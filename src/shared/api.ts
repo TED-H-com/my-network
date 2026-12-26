@@ -1,3 +1,4 @@
+import { isSupportedCountry } from "libphonenumber-js/min";
 import { z } from "zod";
 import { bilingualSchema } from "./bilingual.ts";
 import { relationshipSchema } from "./confirm.ts";
@@ -7,12 +8,15 @@ import { isIsoDate } from "./ids.ts";
 import {
 	faceSchema,
 	organizationSummarySchema,
+	personDetailSchema,
 	personPhotoSchema,
 	personSummarySchema,
+	tagSchema,
 	tagWithCountSchema,
 } from "./model.ts";
 import { personCandidateSchema } from "./review.ts";
 import {
+	AI_PROVIDERS,
 	CARD_SIDES,
 	CARD_STATUSES,
 	DRAFT_SOURCES,
@@ -22,7 +26,9 @@ import {
 	ORG_KINDS,
 	PROCESS_STATUSES,
 	REVIEW_KINDS,
+	REVIEW_STATUSES,
 	TAG_CATEGORIES,
+	UI_LANGUAGES,
 } from "./vocab.ts";
 
 /**
@@ -661,3 +667,134 @@ export const faceSearchResultSchema = z.object({
 	),
 });
 export type FaceSearchResult = z.infer<typeof faceSearchResultSchema>;
+
+// ── people, organisations, tags, review, search, dashboard, settings routes ──
+
+/** Decode before checking the body shape so malformed JSON also gets a validation issue. */
+export const jsonTextSchema = z.string().transform((text, ctx): unknown => {
+	try {
+		return JSON.parse(text);
+	} catch {
+		ctx.addIssue({ code: "custom", message: "Expected valid JSON" });
+		return z.NEVER;
+	}
+});
+
+/** GET /api/self returns a null person until the owner creates an active profile. */
+export const selfSchema = z.object({ person: personDetailSchema.nullable() });
+export type Self = z.infer<typeof selfSchema>;
+
+export const contactedSchema = z.object({ date: dateParam.nullable() });
+export type Contacted = z.infer<typeof contactedSchema>;
+
+/** Keep cards as unassigned drafts unless the owner explicitly asks to erase them too. */
+export const deletePersonSchema = z.strictObject({ deleteCards: z.boolean().default(false) });
+export type DeletePerson = z.infer<typeof deletePersonSchema>;
+
+export const mergeRequestSchema = z.object({ mergedId: z.string().trim().min(1) });
+export type MergeRequest = z.infer<typeof mergeRequestSchema>;
+
+/** Both merge and unmerge identify the pair. The undo history stays on the server. */
+export const mergeResultSchema = mergeRequestSchema.extend({ keptId: z.string() });
+export type MergeResult = z.infer<typeof mergeResultSchema>;
+
+export const duplicateScanSchema = z.object({
+	scanned: z.int().nonnegative(),
+	opened: z.int().nonnegative(),
+});
+export type DuplicateScan = z.infer<typeof duplicateScanSchema>;
+
+export const bulkTagResultSchema = z.object({ tag: tagSchema, changed: z.array(z.string()) });
+export type BulkTagResult = z.infer<typeof bulkTagResultSchema>;
+
+export const tagSuggestClearedSchema = z.object({ cleared: z.int().nonnegative() });
+export type TagSuggestCleared = z.infer<typeof tagSuggestClearedSchema>;
+
+export const reviewQuerySchema = pageQuerySchema.extend({
+	status: z.enum(REVIEW_STATUSES).default("open"),
+	kind: z.enum(REVIEW_KINDS).optional(),
+	cursor: z.string().optional(),
+});
+export type ReviewQuery = z.infer<typeof reviewQuerySchema>;
+
+export const preferencesSchema = z.object({
+	/** Country assumed for phone numbers printed without a country code. */
+	defaultRegion: z
+		.string()
+		.refine(isSupportedCountry, "must be an ISO 3166-1 alpha-2 country code")
+		.default("TW"),
+	language: z.enum(UI_LANGUAGES).default("zh-TW"),
+});
+export type Preferences = z.infer<typeof preferencesSchema>;
+
+/**
+ * Two thresholds, because a resemblance has two uses. Measured on the fixture portraits, 4 of 501
+ * pairs of different people reach 0.363 and none reaches 0.5; of 27 pairs of the same person all
+ * reach 0.363 and 19 reach 0.5. So with a few hundred people stored, almost every new face
+ * resembles somebody at 0.363: enough to list where the owner is looking, too weak to interrupt.
+ */
+export const faceSettingsSchema = z.object({
+	/**
+	 * Cosine similarity from which a stored person is offered as a possible match: listed where the
+	 * owner is looking, and counted as support when other details point to the same person.
+	 */
+	suggestThreshold: z.number().min(0).max(1).default(0.363),
+	/**
+	 * Cosine similarity from which a resemblance alone is put to the owner as a question. Still
+	 * never applied without the owner.
+	 */
+	strongThreshold: z.number().min(0).max(1).default(0.5),
+});
+export type FaceSettings = z.infer<typeof faceSettingsSchema>;
+
+export const aiSettingsInputSchema = z.object({
+	provider: z.enum(AI_PROVIDERS).nullable(),
+	model: z.string().trim().max(200),
+	baseUrl: z
+		.union([z.url({ protocol: /^https?$/ }), z.literal("")])
+		.nullable()
+		.transform((value) => (value === "" ? null : value)),
+	/** A new key replaces the stored one; `null` keeps it; an empty string removes it. */
+	apiKey: z.string().max(500).nullable(),
+});
+export type AiSettingsInput = z.infer<typeof aiSettingsInputSchema>;
+
+// Stored settings have defaults for older installations. PUT replaces the complete section.
+export const preferencesInputSchema = z.object({
+	defaultRegion: preferencesSchema.shape.defaultRegion.removeDefault(),
+	language: preferencesSchema.shape.language.removeDefault(),
+});
+export const faceSettingsInputSchema = z
+	.object({
+		suggestThreshold: faceSettingsSchema.shape.suggestThreshold.removeDefault(),
+		strongThreshold: faceSettingsSchema.shape.strongThreshold.removeDefault(),
+	})
+	.refine((value) => value.suggestThreshold <= value.strongThreshold, {
+		path: ["strongThreshold"],
+		message: "Must be at least the suggestion threshold",
+	});
+
+export const aiSettingsViewSchema = z.object({
+	provider: z.enum(AI_PROVIDERS).nullable(),
+	model: z.string(),
+	baseUrl: z.string().nullable(),
+	hasApiKey: z.boolean(),
+	fromEnvironment: z.boolean(),
+});
+export type AiSettingsView = z.infer<typeof aiSettingsViewSchema>;
+
+export const settingsSchema = z.object({
+	preferences: preferencesSchema,
+	ai: aiSettingsViewSchema,
+	face: faceSettingsSchema,
+	faceModels: faceStatusSchema,
+});
+export type Settings = z.infer<typeof settingsSchema>;
+
+export const aiCheckResultSchema = z.object({
+	ok: z.literal(true),
+	provider: z.enum(AI_PROVIDERS),
+	model: z.string(),
+	latencyMs: z.int().nonnegative(),
+});
+export type AiCheckResult = z.infer<typeof aiCheckResultSchema>;

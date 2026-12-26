@@ -13,8 +13,16 @@ import { appVersion } from "../version.ts";
 import { type AppEnv, buildProxyList, requireAuth } from "./auth.ts";
 import { errorResponse } from "./errors.ts";
 import { registerCardRoutes } from "./routes/cards.ts";
+import { registerDashboardRoutes } from "./routes/dashboard.ts";
+import { registerEventsRoutes } from "./routes/events.ts";
 import { registerFaceRoutes } from "./routes/faces.ts";
+import { registerOrganizationsRoutes } from "./routes/organizations.ts";
+import { registerPeopleRoutes } from "./routes/people.ts";
+import { registerReviewRoutes } from "./routes/review.ts";
+import { registerSearchRoutes } from "./routes/search.ts";
 import { registerSessionRoutes } from "./routes/session.ts";
+import { registerSettingsRoutes } from "./routes/settings.ts";
+import { registerTagsRoutes } from "./routes/tags.ts";
 import { webClient } from "./static.ts";
 
 export interface AppOptions {
@@ -58,6 +66,14 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 		...(options.supabaseAuth === undefined ? {} : { supabaseAuth: options.supabaseAuth }),
 	});
 	registerMcpRoutes(app, ctx);
+	registerPeopleRoutes(app, ctx);
+	registerOrganizationsRoutes(app, ctx);
+	registerTagsRoutes(app, ctx);
+	registerReviewRoutes(app, ctx);
+	registerSearchRoutes(app, ctx);
+	registerDashboardRoutes(app, ctx);
+	registerSettingsRoutes(app, ctx);
+	registerEventsRoutes(app, ctx);
 
 	registerCardRoutes(app, ctx);
 	registerFaceRoutes(app, ctx);

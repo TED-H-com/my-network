@@ -38,7 +38,6 @@ export function isPublicRoute(method: string, path: string): boolean {
  */
 const READ_ONLY_POSTS: readonly RegExp[] = [
 	/^\/api\/mcp$/,
-	/^\/api\/search\/ai$/,
 	/^\/api\/people\/find-by-face$/,
 	/^\/api\/cards\/[^/]+\/preview$/,
 	/^\/api\/print\/[^/]+$/,
