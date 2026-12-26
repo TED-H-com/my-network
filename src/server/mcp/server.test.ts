@@ -1,0 +1,570 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
+import { renderTestCard } from "../../../test/helpers/images.ts";
+import { contact, identity, ouyang, person, wangDaming } from "../../../test/helpers/people.ts";
+import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
+import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
+import { newId } from "../../shared/ids.ts";
+import type { PersonDetail } from "../../shared/model.ts";
+import type { AppContext } from "../context.ts";
+import { createCard } from "../domain/cards.ts";
+import { confirmCard } from "../domain/confirm.ts";
+import { getPerson, markContacted, savePerson } from "../domain/people.ts";
+import * as reads from "../domain/people-read.ts";
+import { createMcpServer } from "./server.ts";
+
+const tag = { name: "Friends", category: "custom" };
+const create = {
+	name: { local: "王大明", latin: "David Wang" },
+	roles: [
+		{
+			organization: { local: "範例科技股份有限公司" },
+			department: { latin: "Sales" },
+			titles: [{ local: "經理", latin: "Manager" }],
+		},
+	],
+	contacts: [{ kind: "email", value: "David.Wang@example.com", label: "Work" }],
+	note: "At the fair",
+	tags: [tag],
+};
+
+function writes(personId: string) {
+	const bulk = { personIds: [personId], tags: [tag] };
+	return {
+		ask_contacts: { question: "誰在協會？" },
+		log_contact: { personId },
+		set_followup: { personId, date: "2027-01-01", note: "Call" },
+		append_note: { personId, text: "Lunch" },
+		add_tags: bulk,
+		remove_tags: bulk,
+		create_contact: create,
+	};
+}
+
+async function call(
+	client: Client,
+	name: string,
+	args: Record<string, unknown> = {},
+	error = false,
+) {
+	const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }));
+	expect(result.isError ?? false, JSON.stringify(result.content)).toBe(error);
+	const [item] = result.content;
+	if (result.content.length !== 1 || item?.type !== "text")
+		throw new Error("Expected a single text result");
+	return item.text;
+}
+
+async function read(
+	client: Client,
+	name: string,
+	args: Record<string, unknown> = {},
+): Promise<unknown> {
+	return JSON.parse(await call(client, name, args));
+}
+
+describe("address book MCP tools", () => {
+	const mock = useMockUpstream();
+	let runtime: TestRuntime;
+	let ctx: AppContext;
+	let wang: PersonDetail;
+	let clock: number;
+	const clients: Client[] = [];
+
+	async function connect(scope: "read" | "write" = "read") {
+		const [local, remote] = InMemoryTransport.createLinkedPair();
+		const server = createMcpServer(ctx, { scope, actor: "token:assistant" });
+		const client = new Client({ name: "test", version: "1" });
+		clients.push(client);
+		await server.connect(remote);
+		await client.connect(local);
+		return client;
+	}
+	beforeEach(async () => {
+		clock = Date.parse("2026-12-26T17:00:00.000Z");
+		runtime = await createTestRuntime(
+			{
+				MYNETWORK_TIME_ZONE: "Asia/Taipei",
+				MYNETWORK_AI_PROVIDER: "openai-compatible",
+				MYNETWORK_AI_MODEL: "mock-gpt-small",
+				MYNETWORK_AI_API_KEY: MOCK_API_KEY,
+				MYNETWORK_AI_BASE_URL: mock().url,
+			},
+			{ now: () => new Date(clock) },
+		);
+		ctx = runtime.ctx;
+		const edit = wangDaming();
+		edit.note = "Met in Taipei";
+		edit.nextFollowupDate = "2026-12-27";
+		edit.nextFollowupNote = "Ask about the fair";
+		wang = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		clock += 1000;
+	});
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		for (const client of clients.splice(0)) await client.close();
+		await runtime.dispose();
+	});
+
+	it.each(["read", "write"] as const)(
+		"lists the same restricted set of tools for %s",
+		async (scope) => {
+			const client = await connect(scope);
+			const { tools } = await client.listTools();
+			expect(tools.map((t) => t.name).sort()).toEqual(
+				[
+					"search_contacts",
+					"get_contact",
+					"list_organizations",
+					"get_organization",
+					"list_tags",
+					"get_dashboard",
+					...Object.keys(writes(wang.id)),
+				].sort(),
+			);
+			for (const tool of tools) {
+				expect(tool.description).toContain("Chinese and Latin");
+				expect(tool.description).toContain("Do not translate");
+				if (tool.name in writes(wang.id))
+					expect(tool.description).toContain("Requires write scope");
+			}
+			expect(tools.find((t) => t.name === "ask_contacts")?.description).toContain("bills");
+		},
+	);
+
+	it("refuses every write and billed tool before it touches the database or provider", async () => {
+		const client = await connect();
+		for (const [name, args] of Object.entries(writes(wang.id))) {
+			expect(await call(client, name, args, true)).toContain("can only read");
+		}
+		expect(mock().control.requests).toHaveLength(0);
+		expect(await getPerson(ctx.db, wang.id)).toEqual(wang);
+		expect(
+			await ctx.db
+				.selectFrom("change_log")
+				.select("id")
+				.where("actor", "=", "token:assistant")
+				.execute(),
+		).toHaveLength(0);
+	});
+
+	it("searches by keyword, tag and organisation ids, sort and due date, and pages the results", async () => {
+		const client = await connect();
+		const other = await savePerson(ctx, null, { edit: ouyang(), baseUpdatedAt: null }, "owner");
+		const organization = wang.identities[0]?.organization;
+		const tag = wang.tags.find((t) => t.name === "客戶");
+		expect(organization).toBeTruthy();
+		expect(tag).toBeTruthy();
+		const search = await read(client, "search_contacts", {
+			query: "台北 Chairman",
+			organization: organization?.id,
+			tags: [tag?.id],
+			followup: "due",
+		});
+		expect(search).toMatchObject({
+			items: [
+				{
+					id: wang.id,
+					name: wang.name,
+					headline: {
+						organization: organization?.name,
+						title: { local: "董事長", latin: "Chairman" },
+					},
+					tags: expect.arrayContaining([expect.objectContaining({ name: "客戶" })]),
+					lastContactedDate: null,
+					nextFollowupDate: "2026-12-27",
+				},
+			],
+			total: 1,
+			nextCursor: null,
+		});
+		expect(JSON.stringify(search)).not.toMatch(/Sha|@example|Met in Taipei/);
+		const filters = { sort: "followup", followup: "scheduled", limit: 1 };
+		expect(await read(client, "search_contacts", filters)).toMatchObject({
+			items: [{ id: wang.id }],
+			nextCursor: "1",
+			total: 2,
+		});
+		expect(await read(client, "search_contacts", { ...filters, cursor: "1" })).toMatchObject({
+			items: [{ id: other.id }],
+			nextCursor: null,
+		});
+		expect(await read(client, "search_contacts", { tags: [newId()] })).toMatchObject({ total: 0 });
+		expect(await read(client, "search_contacts", { organization: newId() })).toMatchObject({
+			total: 0,
+		});
+	});
+
+	it("returns labelled details and both scripts, including past roles, without image or source fields", async () => {
+		const client = await connect();
+		const edit = wangDaming();
+		edit.identities.push(
+			identity({ latin: "Museum" }, [], {
+				isCurrent: false,
+				startDate: "2010-01-01",
+				endDate: "2012-06-30",
+				titles: [{ id: null, title: { local: "館長", latin: "Director" }, isCurrent: false }],
+			}),
+		);
+		const { id } = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const detail = await read(client, "get_contact", { id });
+		expect(detail).toMatchObject({
+			name: wang.name,
+			contacts: [{ kind: "mobile", value: "0912-345-678" }],
+			roles: [
+				{
+					department: { local: "董事長室" },
+					contacts: expect.arrayContaining([
+						expect.objectContaining({ label: "TEL", kind: "phone" }),
+						expect.objectContaining({
+							kind: "address",
+							value: expect.stringContaining("台北"),
+							valueLatin: expect.stringContaining("Taipei"),
+						}),
+					]),
+				},
+				{ organization: { name: { local: "台灣範例產業協會" } } },
+				{
+					isCurrent: false,
+					startDate: "2010-01-01",
+					endDate: "2012-06-30",
+					titles: [{ title: { local: "館長", latin: "Director" }, isCurrent: false }],
+				},
+			],
+		});
+		expect(JSON.stringify(detail)).not.toMatch(
+			/Sha|photos|avatar|sourceCard|normalized|cardIds|identityId|faces/,
+		);
+		const roleId = wang.identities[0]?.id;
+		expect(await read(client, "get_contact", { id: wang.id, limit: 1 })).toMatchObject({
+			roles: [{ id: roleId, nextCursor: "1" }],
+			nextCursor: "1",
+		});
+		expect(
+			await read(client, "get_contact", { id: wang.id, roleId, limit: 1, cursor: "1" }),
+		).toMatchObject({
+			role: {
+				titles: [{ title: { latin: "CEO" } }],
+				contacts: [{ kind: "email" }],
+				nextCursor: "2",
+			},
+		});
+		expect(await read(client, "get_contact", { id: wang.id, limit: 1, cursor: "1" })).toMatchObject(
+			{ roles: [{ id: wang.identities[1]?.id }], nextCursor: null },
+		);
+		expect(await call(client, "get_contact", { id: wang.id, roleId: newId() }, true)).toContain(
+			"not_found",
+		);
+	});
+
+	it("gives the relationship facts for a real card without its image or id", async () => {
+		const client = await connect();
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		const facts = relationship({
+			receivedDate: "2026-06-03",
+			occasion: "Computex",
+			introducerText: "May Lin",
+			note: "Morning",
+		});
+		const saved = await confirmCard(
+			ctx,
+			card.id,
+			{
+				draft: wangFirstCard(),
+				personId: null,
+				baseUpdatedAt: null,
+				isSelf: false,
+				relationship: facts,
+				faceIds: [],
+			},
+			"owner",
+		);
+		const detail = await read(client, "get_contact", { id: saved.personId });
+		expect(detail).toMatchObject({ cards: [facts] });
+		expect(JSON.stringify(detail)).not.toContain(card.id);
+		expect(JSON.stringify(detail)).not.toMatch(/images|Sha|[0-9a-f]{64}/);
+	});
+
+	it("lists organisations and tags with counts, then reads a member's role", async () => {
+		const client = await connect();
+		const org = wang.identities[0]?.organization;
+		expect(
+			await read(client, "list_organizations", { query: "科技", kind: "company" }),
+		).toMatchObject({ total: 1, items: [{ id: org?.id, name: org?.name, personCount: 1 }] });
+		expect(await read(client, "list_organizations", { limit: 1 })).toMatchObject({
+			total: 2,
+			nextCursor: "1",
+		});
+		expect(await read(client, "get_organization", { id: org?.id })).toMatchObject({
+			name: org?.name,
+			members: [
+				{
+					person: { id: wang.id, name: wang.name },
+					roleId: wang.identities[0]?.id,
+					titles: [{ title: { latin: "Chairman" } }, { title: { latin: "CEO" } }],
+				},
+			],
+		});
+		expect(await read(client, "list_tags")).toMatchObject({
+			items: expect.arrayContaining([
+				expect.objectContaining({ name: "半導體", personCount: 1, category: "industry" }),
+			]),
+		});
+		expect(await read(client, "list_tags", { limit: 1, cursor: "1" })).toMatchObject({
+			nextCursor: null,
+			total: 2,
+		});
+	});
+
+	it("shows today's dashboard with due and upcoming notes and no drafts, settings or images", async () => {
+		const edit = person(
+			{ latin: "May" },
+			{ nextFollowupDate: "2027-01-02", nextFollowupNote: "Email" },
+		);
+		await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const dashboard = await read(await connect(), "get_dashboard");
+		expect(dashboard).toMatchObject({
+			today: "2026-12-27",
+			counts: { people: 2, organizations: 2 },
+			review: { total: 0, byKind: expect.any(Object) },
+			followups: {
+				due: [{ person: { id: wang.id }, note: wang.nextFollowupNote }],
+				upcoming: [{ person: { name: { latin: "May" } }, note: "Email" }],
+			},
+			recentPeople: expect.arrayContaining([expect.objectContaining({ id: wang.id })]),
+		});
+		expect(JSON.stringify(dashboard)).not.toMatch(/drafts|aiConfigured|Sha/);
+	});
+
+	it("bounds results and returns tool errors for invalid input without breaking the connection", async () => {
+		const client = await connect("write");
+		expect(await call(client, "get_contact", { id: "bad" }, true)).toContain("UUIDv7");
+		expect(await call(client, "get_contact", { id: newId() }, true)).toContain("not_found");
+		expect(
+			await call(client, "log_contact", { personId: wang.id, date: "2026-02-30" }, true),
+		).toContain("YYYY-MM-DD");
+		expect(await call(client, "search_contacts", { limit: 51 }, true)).toContain("limit");
+		expect(
+			await call(
+				client,
+				"create_contact",
+				{ name: { local: " " }, contacts: create.contacts },
+				true,
+			),
+		).toContain("name");
+		for (let i = 0; i < 20; i++) {
+			await savePerson(
+				ctx,
+				null,
+				{ edit: person({ latin: `May ${i}` }), baseUpdatedAt: null },
+				"owner",
+			);
+		}
+		expect(await read(client, "search_contacts")).toMatchObject({
+			items: expect.any(Array),
+			nextCursor: "20",
+			total: 21,
+		});
+	});
+
+	it("interprets a billed question with the configured provider and returns filters and matches", async () => {
+		mock().control.enqueue({
+			value: {
+				isSearch: true,
+				understood: "在協會的人",
+				keywords: [],
+				tags: [],
+				organizationKinds: ["association"],
+				receivedFrom: "",
+				receivedTo: "",
+				contactedFrom: "",
+				contactedTo: "",
+				notContactedSince: "",
+				followup: "any",
+				face: "any",
+				sort: "name",
+			},
+		});
+		const other = await savePerson(
+			ctx,
+			null,
+			{
+				edit: person(
+					{ local: "林小美" },
+					{ identities: [identity({ local: "台灣範例產業協會" }, [])] },
+				),
+				baseUpdatedAt: null,
+			},
+			"owner",
+		);
+		await savePerson(ctx, null, { edit: ouyang(), baseUpdatedAt: null }, "owner");
+		const client = await connect("write");
+		const answer = await read(client, "ask_contacts", {
+			...writes(wang.id).ask_contacts,
+			limit: 1,
+		});
+		expect(answer).toMatchObject({
+			understood: "在協會的人",
+			fallback: false,
+			query: { orgKinds: ["association"] },
+			people: { nextCursor: "1", total: 2 },
+		});
+		const page = z.object({
+			items: z.array(z.object({ id: z.string() })).length(1),
+			nextCursor: z.string().nullable(),
+		});
+		const { query, people } = z.object({ query: z.unknown(), people: page }).parse(answer);
+		const next = page.parse(
+			await read(client, "search_contacts", { filters: query, cursor: people.nextCursor }),
+		);
+		expect(next.nextCursor).toBeNull();
+		expect([...people.items, ...next.items].map((item) => item.id).sort()).toEqual(
+			[wang.id, other.id].sort(),
+		);
+		expect(JSON.stringify(answer)).not.toContain(MOCK_API_KEY);
+		expect(mock().control.requests).toHaveLength(1);
+	});
+
+	it("logs contact, sets and clears follow-up and appends a local dated paragraph without changing other data", async () => {
+		const client = await connect("write");
+		const args = writes(wang.id);
+		expect(await read(client, "log_contact", args.log_contact)).toEqual({
+			id: wang.id,
+			lastContactedDate: "2026-12-27",
+		});
+		expect(await read(client, "set_followup", args.set_followup)).toMatchObject({
+			nextFollowupDate: "2027-01-01",
+			nextFollowupNote: "Call",
+		});
+		await read(client, "append_note", args.append_note);
+		await read(client, "set_followup", { personId: wang.id, date: null, note: "" });
+		const updated = await getPerson(ctx.db, wang.id);
+		expect(updated).toMatchObject({
+			note: "Met in Taipei\n\n[2026-12-27] Lunch",
+			lastContactedDate: "2026-12-27",
+			nextFollowupDate: null,
+			nextFollowupNote: "",
+			identities: wang.identities,
+			contacts: wang.contacts,
+			tags: wang.tags,
+		});
+		const log = await ctx.db
+			.selectFrom("change_log")
+			.select("action")
+			.where("actor", "=", "token:assistant")
+			.orderBy("id")
+			.execute();
+		expect(log.map((r) => r.action)).toEqual(["contacted", "update", "update", "update"]);
+	});
+
+	it("surfaces an intervening real edit as a conflict without retrying", async () => {
+		const client = await connect("write");
+		const snapshot = reads.snapshotPersonEdit;
+		vi.spyOn(reads, "snapshotPersonEdit").mockImplementationOnce(async (db, id) => {
+			const stale = await snapshot(db, id);
+			await markContacted(ctx, id, "2026-12-24", "owner");
+			return stale;
+		});
+		const failure = await call(client, "set_followup", writes(wang.id).set_followup, true);
+		expect(JSON.parse(failure)).toMatchObject({ error: { code: "conflict" } });
+		expect(await getPerson(ctx.db, wang.id)).toMatchObject({
+			lastContactedDate: "2026-12-24",
+			nextFollowupDate: wang.nextFollowupDate,
+			nextFollowupNote: wang.nextFollowupNote,
+		});
+	});
+
+	it("adds and removes several tags for multiple people and logs each change", async () => {
+		const client = await connect("write");
+		const other = await savePerson(ctx, null, { edit: ouyang(), baseUpdatedAt: null }, "owner");
+		const args = {
+			personIds: [other.id, wang.id],
+			tags: [tag, { name: "Taipei", category: "region" }],
+		};
+		for (const action of ["add", "remove"]) {
+			const result = await read(client, `${action}_tags`, args);
+			expect(result).toEqual({
+				results: args.tags.map((tag) => ({ tag, changed: args.personIds })),
+			});
+			for (const id of args.personIds) {
+				const tags = (await getPerson(ctx.db, id)).tags.map((t) => t.name);
+				expect(tags.includes("Friends")).toBe(action === "add");
+				expect(tags).toContain("客戶");
+			}
+		}
+		const log = await ctx.db
+			.selectFrom("change_log")
+			.select("action")
+			.where("actor", "=", "token:assistant")
+			.execute();
+		expect(log.filter((r) => r.action === "tag_added")).toHaveLength(4);
+		expect(log.filter((r) => r.action === "tag_removed")).toHaveLength(4);
+	});
+
+	it("rolls back earlier tags when a later name fails domain validation", async () => {
+		const client = await connect("write");
+		const args = writes(wang.id).add_tags;
+		const invalid = { ...args, tags: [tag, { ...tag, name: "!!!" }] };
+		expect(await call(client, "add_tags", invalid, true)).toContain("bad_request");
+		expect(await getPerson(ctx.db, wang.id)).toEqual(wang);
+		for (const tool of ["add_tags", "remove_tags"]) {
+			expect(await read(client, tool, args)).toEqual({ results: [{ tag, changed: [wang.id] }] });
+		}
+	});
+
+	it("creates a separate person and reports existing matches without merging", async () => {
+		const client = await connect("write");
+		const created = await read(client, "create_contact", create);
+		expect(created).toMatchObject({
+			name: wang.name,
+			possibleDuplicates: [
+				{ personId: wang.id, name: wang.name, reasons: expect.arrayContaining(["email"]) },
+			],
+		});
+		const { id } = z.object({ id: z.string() }).parse(created);
+		expect(id).not.toBe(wang.id);
+		expect(await getPerson(ctx.db, id)).toMatchObject({
+			name: wang.name,
+			identities: [
+				{
+					organization: wang.identities[0]?.organization,
+					department: { latin: "Sales" },
+					titles: [{ title: { local: "經理", latin: "Manager" } }],
+				},
+			],
+			contacts: create.contacts,
+			note: create.note,
+			tags: [tag],
+		});
+		expect(await getPerson(ctx.db, wang.id)).toEqual(wang);
+		expect(
+			await ctx.db
+				.selectFrom("change_log")
+				.select("actor")
+				.where("entity_id", "=", id)
+				.where("action", "=", "create")
+				.execute(),
+		).toEqual([{ actor: "token:assistant" }]);
+		expect(await read(client, "create_contact", { name: { latin: "  June  " } })).toMatchObject({
+			name: { local: "", latin: "June" },
+			possibleDuplicates: [],
+		});
+	});
+
+	it("does not truncate an existing note to make room for a paragraph", async () => {
+		const edit = person(
+			{ latin: "May" },
+			{ note: "a".repeat(20000), contacts: [contact("email", "may@example.com")] },
+		);
+		const { id } = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		expect(
+			await call(await connect("write"), "append_note", { personId: id, text: "more" }, true),
+		).toContain("bad_request");
+		expect((await getPerson(ctx.db, id)).note).toBe(edit.note);
+	});
+});

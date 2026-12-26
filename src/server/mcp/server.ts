@@ -1,0 +1,294 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import {
+	askRequestSchema,
+	organizationsQuerySchema,
+	peopleQuerySchema,
+	tagSaveSchema,
+} from "../../shared/api.ts";
+import { personEditSchema } from "../../shared/edit.ts";
+import { AppError, toErrorBody } from "../../shared/errors.ts";
+import { isId, isIsoDate, localDate, newId } from "../../shared/ids.ts";
+import type { TokenScope } from "../auth/tokens.ts";
+import type { AppContext } from "../context.ts";
+import { askPeople } from "../domain/ask.ts";
+import { getDashboard } from "../domain/dashboard.ts";
+import { getOrganization, listOrganizations } from "../domain/organizations.ts";
+import { getPerson, listPeople, markContacted, preferredScript } from "../domain/people.ts";
+import { bulkTag, listTags, tagPeople } from "../domain/tags.ts";
+import { toAppError } from "../http/errors.ts";
+import { appVersion } from "../version.ts";
+import { createContact, newContactSchema, updateContact } from "./tools/edits.ts";
+import {
+	contactDetail,
+	DEFAULT_LIMIT,
+	dashboardView,
+	MAX_LIMIT,
+	organizationDetail,
+	pageOf,
+	peoplePage,
+} from "./tools/views.ts";
+
+interface Access {
+	scope: TokenScope;
+	actor: string;
+}
+
+const scripts =
+	"Keep names and details as printed, Chinese and Latin side by side. Do not translate.";
+const id = z.string().refine(isId, "Expected a UUIDv7 id");
+const date = z.string().refine(isIsoDate, "Expected a date in YYYY-MM-DD form");
+const page = {
+	limit: z.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
+	cursor: peopleQuerySchema.shape.cursor,
+};
+
+// Reuse the interpreted filters on later pages without resending the question to the provider.
+const searchFilters = peopleQuerySchema.omit({
+	status: true,
+	self: true,
+	cursor: true,
+	limit: true,
+});
+
+function result(value: unknown): CallToolResult {
+	return { content: [{ type: "text", text: JSON.stringify(value) }] };
+}
+
+/** Both scopes list every tool. Each call checks the authority of this connection before running. */
+export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpServer {
+	const server = new McpServer({ name: "mynetwork", version: appVersion() });
+
+	function tool<S extends z.ZodRawShape>(
+		name: string,
+		required: TokenScope,
+		description: string,
+		inputSchema: z.ZodObject<S, z.core.$strict>,
+		run: (input: z.output<typeof inputSchema>, signal: AbortSignal) => Promise<unknown>,
+	) {
+		server.registerTool<never, typeof inputSchema>(
+			name,
+			{
+				description: [description, required === "write" ? "Requires write scope." : "", scripts]
+					.filter(Boolean)
+					.join(" "),
+				inputSchema,
+				annotations: { readOnlyHint: required === "read", openWorldHint: name === "ask_contacts" },
+			},
+			async (input, { signal }) => {
+				try {
+					if (required === "write" && scope !== "write")
+						throw new AppError(
+							"forbidden",
+							"This token can only read. This tool requires write scope.",
+						);
+					signal.throwIfAborted();
+					return result(await run(input, signal));
+				} catch (error) {
+					const failure = toAppError(error);
+					if (failure.code === "internal")
+						ctx.log.error("MCP tool failed", { name, error: failure });
+					return { ...result(toErrorBody(failure)), isError: true };
+				}
+			},
+		);
+	}
+
+	tool(
+		"search_contacts",
+		"read",
+		"Find contacts by keywords in names, organisations, titles, phones, emails and notes in either script. All supplied tags must match.",
+		z.strictObject({
+			query: peopleQuerySchema.shape.q.removeDefault().optional(),
+			filters: searchFilters
+				.optional()
+				.describe("The query returned by ask_contacts, to continue the same search locally"),
+			tags: z.array(id).max(MAX_LIMIT).optional().describe("Tag ids from list_tags"),
+			organization: id.optional().describe("Organisation id from list_organizations"),
+			followup: z.enum(["due", "scheduled"]).optional(),
+			sort: peopleQuerySchema.shape.sort.removeDefault().optional(),
+			...page,
+		}),
+		async ({ query, tags, organization, filters, ...options }) => {
+			const search = peopleQuerySchema.parse({
+				...filters,
+				q: query ?? filters?.q,
+				tagIds: tags ?? filters?.tagIds,
+				organizationId: organization ?? filters?.organizationId,
+				...options,
+			});
+			return peoplePage(await listPeople(ctx, search));
+		},
+	);
+
+	tool(
+		"get_contact",
+		"read",
+		"Read a person, current and past roles and titles, contact details, tags, notes, card introductions and follow-up. For a role's next page, pass roleId and that role's nextCursor as cursor.",
+		z.strictObject({ id, roleId: id.optional(), ...page }),
+		async (input) => contactDetail(await getPerson(ctx.db, input.id), input),
+	);
+
+	tool(
+		"list_organizations",
+		"read",
+		"List organisations by keyword or kind, with member counts.",
+		z.strictObject({
+			query: organizationsQuerySchema.shape.q,
+			kind: organizationsQuerySchema.shape.kind,
+			sort: organizationsQuerySchema.shape.sort,
+			...page,
+		}),
+		async ({ query, ...options }) => {
+			const filters = organizationsQuerySchema.parse({ q: query, ...options });
+			const { items, total, nextCursor } = await listOrganizations(
+				ctx.db,
+				filters,
+				await preferredScript(ctx.db),
+			);
+			return {
+				items: items.map(({ id, name, kind, website, personCount }) => ({
+					id,
+					name,
+					kind,
+					website,
+					personCount,
+				})),
+				total,
+				nextCursor,
+			};
+		},
+	);
+
+	tool(
+		"get_organization",
+		"read",
+		"Read an organisation and its members with their current and past roles.",
+		z.strictObject({ id, ...page }),
+		async (input) => organizationDetail(await getOrganization(ctx.db, input.id), input),
+	);
+
+	tool(
+		"list_tags",
+		"read",
+		"List tags with their ids, categories and contact counts.",
+		z.strictObject(page),
+		async (input) => pageOf(await listTags(ctx.db), input),
+	);
+
+	tool(
+		"get_dashboard",
+		"read",
+		"Show counts, due and upcoming follow-ups, open question counts by kind and recent contacts.",
+		z.strictObject({}),
+		async () => dashboardView(await getDashboard(ctx)),
+	);
+
+	tool(
+		"ask_contacts",
+		"write",
+		"Find contacts from a question. This bills the configured AI provider. For more pages, call search_contacts with the returned query as filters and people.nextCursor as cursor.",
+		z.strictObject({ question: askRequestSchema.shape.question, limit: page.limit }),
+		async (input, signal) => {
+			const answer = await askPeople(ctx, input, { signal });
+			return {
+				query: searchFilters.parse(answer.query),
+				understood: answer.understood,
+				fallback: answer.fallback,
+				people: peoplePage(answer.people),
+			};
+		},
+	);
+
+	tool(
+		"log_contact",
+		"write",
+		"Record when the owner was in touch. Omit date for today in the installation's time zone.",
+		z.strictObject({ personId: id, date: date.optional() }),
+		async ({ personId, date }) => {
+			const person = await markContacted(ctx, personId, date ?? null, actor);
+			return { id: person.id, lastContactedDate: person.lastContactedDate };
+		},
+	);
+
+	tool(
+		"set_followup",
+		"write",
+		"Set the follow-up date and note. Pass null for date to clear the date and an empty note to clear the note.",
+		z.strictObject({
+			personId: id,
+			date: date.nullable(),
+			note: personEditSchema.shape.nextFollowupNote,
+		}),
+		async ({ personId, date, note }) => {
+			const person = await updateContact(ctx, personId, actor, (edit) => {
+				edit.nextFollowupDate = date;
+				edit.nextFollowupNote = note;
+			});
+			return {
+				id: person.id,
+				nextFollowupDate: person.nextFollowupDate,
+				nextFollowupNote: person.nextFollowupNote,
+			};
+		},
+	);
+
+	tool(
+		"append_note",
+		"write",
+		"Append a paragraph dated today in the installation's time zone, keeping the existing note.",
+		z.strictObject({ personId: id, text: personEditSchema.shape.note.trim().min(1) }),
+		async ({ personId, text }) => {
+			const paragraph = `[${localDate(ctx.config.timeZone, ctx.now())}] ${text}`;
+			const person = await updateContact(ctx, personId, actor, (edit) => {
+				edit.note = [edit.note, paragraph].filter(Boolean).join("\n\n");
+			});
+			return { id: person.id, appended: paragraph };
+		},
+	);
+
+	for (const action of ["add", "remove"] as const) {
+		tool(
+			`${action}_tags`,
+			"write",
+			action === "add"
+				? "Add tags to contacts by name and category, creating missing tags."
+				: "Remove tags by name and category from the specified contacts only.",
+			z.strictObject({
+				personIds: z.array(id).min(1).max(MAX_LIMIT),
+				tags: z.array(tagSaveSchema).min(1).max(MAX_LIMIT),
+			}),
+			async ({ personIds, tags }, signal) => {
+				const [first] = tags;
+				if (first && tags.length === 1) {
+					const { changed } = await bulkTag(ctx, personIds, first, action, actor);
+					return { results: [{ tag: first, changed }] };
+				}
+				// bulkTag owns a transaction for one tag. Use its domain operation in one
+				// transaction for the entire batch so a later failure rolls back earlier tags.
+				const at = ctx.now().toISOString();
+				const change = { actor, groupId: newId() };
+				return ctx.db.transaction().execute(async (tx) => {
+					const results = [];
+					for (const tag of tags) {
+						signal.throwIfAborted();
+						const { changed } = await tagPeople(tx, at, personIds, tag, action, change);
+						results.push({ tag, changed });
+					}
+					return { results };
+				});
+			},
+		);
+	}
+
+	tool(
+		"create_contact",
+		"write",
+		"Create a separate contact with a local or Latin name. Tell the owner about possible duplicates for review in the app. This never merges people.",
+		newContactSchema,
+		async (input) => createContact(ctx, input, actor),
+	);
+
+	return server;
+}
