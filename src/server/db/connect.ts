@@ -1,12 +1,13 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import SqliteDatabase from "better-sqlite3";
-import { Kysely, PostgresDialect, SqliteDialect, sql, WithSchemaPlugin } from "kysely";
+import { Kysely, SqliteDialect, sql, WithSchemaPlugin } from "kysely";
 import { Migrator } from "kysely/migration";
 import pg from "pg";
 import { AppError } from "../../shared/errors.ts";
 import type { AppConfig } from "../config.ts";
 import { buildMigrations } from "./migrations.ts";
+import { PostgresColumnTypesPlugin, postgresTypes, SchemaPostgresDialect } from "./postgres.ts";
 import type { Database, Db, SqlDialect } from "./schema.ts";
 
 export interface DatabaseHandle {
@@ -72,11 +73,12 @@ export async function openPostgres(
 		max: 10,
 		idleTimeoutMillis: 30_000,
 		connectionTimeoutMillis: 10_000,
+		types: postgresTypes,
 	});
 	// An idle client that loses its connection must not crash the process; the pool replaces it.
 	pool.on("error", () => {});
 	const db = new Kysely<Database>({
-		dialect: new PostgresDialect({ pool }),
+		dialect: new SchemaPostgresDialect({ pool }, schema),
 		plugins: [new WithSchemaPlugin(schema)],
 	});
 	try {
@@ -106,7 +108,11 @@ function safeUrl(connectionString: string): string {
 export async function migrateToLatest(handle: DatabaseHandle): Promise<string[]> {
 	const migrations = buildMigrations(handle.dialect);
 	const migrator = new Migrator({
-		db: handle.db,
+		// Postgres is told to store text and numbers the way SQLite does; see `postgres.ts`.
+		db:
+			handle.dialect === "postgres"
+				? handle.db.withPlugin(new PostgresColumnTypesPlugin())
+				: handle.db,
 		provider: { getMigrations: async () => migrations },
 		...(handle.schema === null ? {} : { migrationTableSchema: handle.schema }),
 	});

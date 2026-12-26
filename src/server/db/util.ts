@@ -22,7 +22,11 @@ export function containsPattern(term: string): string {
 	return `%${term.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
 }
 
-/** `column LIKE pattern ESCAPE '\'`, spelled the same way for SQLite and Postgres. */
+/**
+ * `column LIKE pattern ESCAPE '\'`, spelled the same way for SQLite and Postgres. The two differ
+ * on letter case (SQLite ignores it for ASCII, Postgres never does), so both sides have to be
+ * folded already, as the `search_text` columns and the terms of a search are.
+ */
 export function likeEscaped(column: string, pattern: string): RawBuilder<boolean> {
 	return sql<boolean>`${sql.ref(column)} like ${pattern} escape '\\'`;
 }

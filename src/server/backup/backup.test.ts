@@ -194,10 +194,12 @@ it("covers the migrated tables, ordered columns and binary fields", async () => 
 	expect(actual.map((t) => t.name).sort()).toEqual(
 		[...BACKUP_TABLES.map((t) => t.name), "session", "job", "auth_secret"].sort(),
 	);
+	// What each database calls a column of bytes.
+	const bytes = source.database.dialect === "postgres" ? "bytea" : "blob";
 	for (const { name, binary } of BACKUP_TABLES) {
 		const columns = actual.find((t) => t.name === name)?.columns ?? [];
 		expect(columns.map((c) => c.name)).toEqual(BACKUP_COLUMNS[name]);
-		expect(columns.filter((c) => c.dataType.toLowerCase() === "blob").map((c) => c.name)).toEqual(
+		expect(columns.filter((c) => c.dataType.toLowerCase() === bytes).map((c) => c.name)).toEqual(
 			binary,
 		);
 	}

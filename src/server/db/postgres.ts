@@ -1,0 +1,188 @@
+import {
+	type ColumnDefinitionNode,
+	type DatabaseIntrospector,
+	type DatabaseMetadataOptions,
+	DataTypeNode,
+	type Kysely,
+	type KyselyPlugin,
+	OperationNodeTransformer,
+	type PluginTransformQueryArgs,
+	type PluginTransformResultArgs,
+	PostgresDialect,
+	type PostgresDialectConfig,
+	PostgresIntrospector,
+	type QueryId,
+	type QueryResult,
+	type RootOperationNode,
+	type SchemaMetadata,
+	sql,
+	type TableMetadata,
+	type UnknownRow,
+} from "kysely";
+import { DEFAULT_MIGRATION_LOCK_TABLE, DEFAULT_MIGRATION_TABLE } from "kysely/migration";
+import pg from "pg";
+
+/**
+ * Where Postgres has to be told to behave like SQLite, so that the same queries give the same
+ * answers on both: how numbers and text come back, what the migrations create, and what the
+ * migrator gets to see of a database it shares with others.
+ */
+
+/** Object id of `bigint`, the type of every `count(*)`. */
+const INT8 = 20;
+
+/**
+ * `pg` hands 64-bit integers over as text, because not every one fits a JavaScript number. Ours
+ * are counts of rows, which do, and the code that reads them expects numbers, as SQLite gives.
+ * Set for this pool only: the process-wide parsers of `pg` belong to everyone who uses it.
+ */
+export const postgresTypes: pg.CustomTypesConfig = {
+	getTypeParser: (oid, format) =>
+		oid === INT8 && format !== "binary" ? Number : pg.types.getTypeParser(oid, format),
+};
+
+/**
+ * The columns a migration declares, as Postgres must create them to store and compare what SQLite
+ * does. The migrations are written once, in the types both databases know:
+ *
+ * - `text` becomes `text collate "C"`. Ids, timestamps, dates and keys are compared and sorted as
+ *   text everywhere, and SQLite does that byte by byte. A Postgres database sorts by the rules of
+ *   its locale instead (most of them ignore case and punctuation at first), which would order
+ *   lists differently, move the pages of a cursor, and change the checksum of a backup.
+ * - `real` becomes `double precision`: SQLite's `REAL` has eight bytes, Postgres's `real` four,
+ *   and a number that went through four comes back changed.
+ */
+class PortableColumnTypes extends OperationNodeTransformer {
+	protected override transformColumnDefinition(
+		node: ColumnDefinitionNode,
+		queryId?: QueryId,
+	): ColumnDefinitionNode {
+		const column = super.transformColumnDefinition(node, queryId);
+		if (!DataTypeNode.is(column.dataType)) return column;
+		switch (column.dataType.dataType) {
+			case "text":
+				return { ...column, dataType: sql`text collate "C"`.toOperationNode() };
+			case "real":
+				return { ...column, dataType: DataTypeNode.create("double precision") };
+			default:
+				return column;
+		}
+	}
+}
+
+/** Applies `PortableColumnTypes` to every statement of a migration. For Postgres only. */
+export class PostgresColumnTypesPlugin implements KyselyPlugin {
+	readonly #types = new PortableColumnTypes();
+
+	transformQuery(args: PluginTransformQueryArgs): RootOperationNode {
+		return this.#types.transformNode(args.node, args.queryId);
+	}
+
+	async transformResult(args: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> {
+		return args.result;
+	}
+}
+
+interface ColumnRow {
+	table: string;
+	table_type: string;
+	column: string;
+	type: string;
+	type_schema: string;
+	not_null: boolean;
+	has_default: boolean;
+	comment: string | null;
+	sequence: string | null;
+}
+
+/**
+ * Describes the tables of one schema: ours. Kysely's own introspector reads every schema of the
+ * database, which is slow on a Supabase database (it carries a dozen schemas of its own), returns
+ * tables that are not ours, and fails outright when somebody else drops a schema while it looks,
+ * because it resolves each schema by name a second time. The migrator asks on every start.
+ */
+class SchemaIntrospector implements DatabaseIntrospector {
+	readonly #db: Kysely<unknown>;
+	readonly #schema: string;
+
+	constructor(db: Kysely<unknown>, schema: string) {
+		this.#db = db;
+		this.#schema = schema;
+	}
+
+	getSchemas(): Promise<SchemaMetadata[]> {
+		return new PostgresIntrospector(this.#db).getSchemas();
+	}
+
+	async getTables(
+		options: DatabaseMetadataOptions = { withInternalKyselyTables: false },
+	): Promise<TableMetadata[]> {
+		const { rows } = await sql<ColumnRow>`
+			select
+				c.relname as "table",
+				c.relkind as table_type,
+				a.attname as "column",
+				typ.typname as type,
+				dtns.nspname as type_schema,
+				a.attnotnull as not_null,
+				a.atthasdef as has_default,
+				col_description(a.attrelid, a.attnum) as comment,
+				pg_get_serial_sequence(a.attrelid::regclass::text, a.attname) as sequence
+			from pg_catalog.pg_attribute as a
+			inner join pg_catalog.pg_class as c on c.oid = a.attrelid
+			inner join pg_catalog.pg_namespace as ns on ns.oid = c.relnamespace
+			inner join pg_catalog.pg_type as typ on typ.oid = a.atttypid
+			inner join pg_catalog.pg_namespace as dtns on dtns.oid = typ.typnamespace
+			where ns.nspname = ${this.#schema}
+				and c.relkind in ('r', 'v', 'p', 'f')
+				and a.attnum >= 0
+				and not a.attisdropped
+			order by c.relname, a.attnum
+		`.execute(this.#db);
+
+		const tables = new Map<string, TableMetadata>();
+		for (const row of rows) {
+			if (
+				!options.withInternalKyselyTables &&
+				(row.table === DEFAULT_MIGRATION_TABLE || row.table === DEFAULT_MIGRATION_LOCK_TABLE)
+			) {
+				continue;
+			}
+			let table = tables.get(row.table);
+			if (table === undefined) {
+				table = {
+					name: row.table,
+					schema: this.#schema,
+					isView: row.table_type === "v",
+					isForeign: row.table_type === "f",
+					columns: [],
+				};
+				tables.set(row.table, table);
+			}
+			table.columns.push({
+				name: row.column,
+				dataType: row.type,
+				dataTypeSchema: row.type_schema,
+				isNullable: !row.not_null,
+				hasDefaultValue: row.has_default,
+				isAutoIncrementing: row.sequence !== null,
+				...(row.comment === null ? {} : { comment: row.comment }),
+			});
+		}
+		return [...tables.values()];
+	}
+}
+
+/** Kysely's Postgres dialect for one installation in one schema: it describes that schema only. */
+export class SchemaPostgresDialect extends PostgresDialect {
+	readonly #schema: string;
+
+	constructor(config: PostgresDialectConfig, schema: string) {
+		super(config);
+		this.#schema = schema;
+	}
+
+	override createIntrospector(db: Kysely<unknown>): DatabaseIntrospector {
+		return new SchemaIntrospector(db, this.#schema);
+	}
+}
