@@ -1,0 +1,209 @@
+import {
+	ArrowDown,
+	ArrowUpRight,
+	ContactRound,
+	Files,
+	Languages,
+	Layers,
+	Menu,
+	ScanFace,
+	ScanLine,
+	X,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { AppError } from "../../src/shared/errors.ts";
+import { Button } from "../../src/web/ui/Button.tsx";
+import { Card } from "../../src/web/ui/Card.tsx";
+import { IconButton } from "../../src/web/ui/IconButton.tsx";
+import { copy as c, type Translate, why } from "./copy.ts";
+import { Designer } from "./Designer.tsx";
+import { chooseLanguage } from "./language.ts";
+import { Reference } from "./Reference.tsx";
+import { Core, Frame, Gallery, warmGallery } from "./Screens.tsx";
+import "./styles.css";
+
+const repo = "https://github.com/TED-H-com/my-network";
+const key = "my-network.site.language";
+function initial() {
+	let stored = null;
+	try {
+		stored = localStorage.getItem(key);
+	} catch {
+		stored = null;
+	}
+	return chooseLanguage(
+		new URLSearchParams(location.search).get("lang"),
+		stored,
+		navigator.languages,
+	);
+}
+
+function App() {
+	const [language, setLanguage] = useState(initial);
+	const [open, setOpen] = useState(false);
+	const toggle = useRef<HTMLButtonElement>(null);
+	const t: Translate = (label) => label[language];
+	const locale = { t, language };
+	const other = language === "en" ? "zh-TW" : "en";
+	function switchLanguage() {
+		setLanguage(other);
+		try {
+			localStorage.setItem(key, other);
+		} catch {
+			/* Storage is optional in private browsing. */
+		}
+		const url = new URL(location.href);
+		url.searchParams.set("lang", other);
+		history.replaceState(null, "", url);
+	}
+	useEffect(() => {
+		document.documentElement.lang = language;
+		document.title = c.title[language];
+		document.querySelector('meta[property="og:title"]')?.setAttribute("content", document.title);
+		for (const meta of document.querySelectorAll(
+			'meta[name="description"],meta[property="og:description"]',
+		))
+			meta.setAttribute("content", c.description[language]);
+	}, [language]);
+	useEffect(() => {
+		if (document.readyState === "complete") warmGallery();
+		else window.addEventListener("load", warmGallery, { once: true });
+		return () => window.removeEventListener("load", warmGallery);
+	}, []);
+	useEffect(() => {
+		if (!open) return;
+		document.querySelector<HTMLAnchorElement>("#navigation a")?.focus();
+		function close() {
+			setOpen(false);
+		}
+		function handleEscape(event: KeyboardEvent) {
+			if (event.key === "Escape") {
+				close();
+				toggle.current?.focus();
+			}
+		}
+		function click(event: MouseEvent) {
+			// Opening the menu replaces the icon that may have received the click.
+			if (toggle.current && !event.composedPath().includes(toggle.current)) close();
+		}
+		function leave(event: FocusEvent) {
+			if (event.target instanceof Element && !event.target.closest("header")) close();
+		}
+		document.addEventListener("focusin", leave);
+		document.addEventListener("keydown", handleEscape);
+		document.addEventListener("click", click);
+		return () => {
+			document.removeEventListener("focusin", leave);
+			document.removeEventListener("keydown", handleEscape);
+			document.removeEventListener("click", click);
+		};
+	}, [open]);
+	return (
+		<>
+			<header>
+				<div className="wrap bar">
+					<a href="#home" className="brand">
+						<img width={42} height={42} src={`${import.meta.env.BASE_URL}icon.svg`} alt="" />
+						{t(c.name)}
+					</a>
+					<nav id="navigation" className={open ? "open" : ""}>
+						{Object.entries(c.nav).map(([id, label]) => (
+							<a href={`#${id}`} key={id}>
+								{t(label)}
+							</a>
+						))}
+					</nav>
+					<Button
+						size="sm"
+						variant="secondary"
+						leadingIcon={Languages}
+						onClick={switchLanguage}
+						lang={other}
+					>
+						{t(c.other)}
+					</Button>
+					<IconButton
+						className="md:hidden"
+						label={t(c.menu)}
+						icon={open ? X : Menu}
+						ref={toggle}
+						aria-expanded={open}
+						aria-controls="navigation"
+						onClick={() => setOpen(!open)}
+					/>
+				</div>
+			</header>
+			<main>
+				<section id="home">
+					<div className="wrap hero">
+						<div className="hero-copy">
+							<div className="product-name">{t(c.product)}</div>
+							<h1>
+								{t(c.lead)}
+								<br />
+								<span>{t(c.roles)}</span>
+							</h1>
+							<p>{t(c.intro)}</p>
+							<div className="actions">
+								<a href="#install">
+									{t(c.nav.install)}
+									<ArrowDown size={18} />
+								</a>
+								<a href={repo}>
+									GitHub
+									<ArrowUpRight size={17} />
+								</a>
+								<a href={`${repo}/releases/tag/v0.1.0`}>
+									{t(c.release)}
+									<ArrowUpRight size={16} />
+								</a>
+							</div>
+						</div>
+						<div className="devices">
+							<Frame screen="people" hero {...locale} />
+							<Frame screen="cards" hero {...locale} />
+						</div>
+					</div>
+				</section>
+				<section id="why" className="wash">
+					<div className="wrap">
+						<h2>{t(c.why)}</h2>
+						<div className="reasons">
+							{why.map(([question, answer], i) => {
+								const Icon =
+									[ContactRound, Languages, ScanLine, Layers, ScanFace, Files][i] ?? Files;
+								return (
+									<Card key={question.en} as="article">
+										<Icon aria-hidden="true" className="text-brand-700 mb-4" size={24} />
+										<h3>{t(question)}</h3>
+										<p>{t(answer)}</p>
+									</Card>
+								);
+							})}
+						</div>
+					</div>
+				</section>
+				<Core {...locale} />
+				<Designer {...locale} />
+				<Gallery {...locale} />
+				<Reference {...locale} />
+			</main>
+			<footer className="wrap">
+				<a href={repo}>GitHub</a>
+				<a href={`${repo}/blob/main/LICENSE`}>MIT</a>
+				<a href={`${repo}/tree/main/third_party/opencv_zoo`}>{t(c.licences)}</a>
+				<a href={`${repo}/blob/main/README.md`} lang="zh-TW">
+					README 繁體中文
+				</a>
+				<a href={`${repo}/blob/main/README.en.md`} lang="en">
+					README English
+				</a>
+			</footer>
+		</>
+	);
+}
+
+const root = document.getElementById("root");
+if (!root) throw new AppError("internal", "Missing root");
+createRoot(root).render(<App />);

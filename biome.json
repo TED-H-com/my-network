@@ -10,6 +10,7 @@
   },
   "formatter": {
     "enabled": true,
+    "includes": ["**", "!site/src/data/bench.json"],
     "indentStyle": "tab",
     "lineWidth": 100
   },
