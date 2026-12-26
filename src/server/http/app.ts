@@ -27,6 +27,7 @@ import { registerSearchRoutes } from "./routes/search.ts";
 import { registerSessionRoutes } from "./routes/session.ts";
 import { registerSettingsRoutes } from "./routes/settings.ts";
 import { registerTagsRoutes } from "./routes/tags.ts";
+import { securityHeaders } from "./security.ts";
 import { webClient } from "./static.ts";
 
 export interface AppOptions {
@@ -41,6 +42,7 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	const app = new Hono<AppEnv>();
 	const trustedProxies = buildProxyList(ctx.config.trustedProxies);
 
+	app.use("*", securityHeaders());
 	app.onError((error, c) => errorResponse(error, c, ctx.log));
 
 	const limitUpload = bodyLimit({
