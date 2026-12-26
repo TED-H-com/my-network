@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+	contactedSchema,
 	dashboardSchema,
 	type Followup,
 	faceSearchResultSchema,
@@ -27,7 +28,6 @@ import {
 	reviewListSchema,
 } from "../../shared/review-answer.ts";
 import type { ReviewKind } from "../../shared/vocab.ts";
-import { personDocument } from "../features/overview/logic.ts";
 import { jsonBody, queryString, request, requestNoContent } from "./client.ts";
 import { type QueryKeyRoot, queryKeys } from "./keys.ts";
 
@@ -49,23 +49,16 @@ export const overviewApi = {
 	person: (id: string) => request(`/api/people/${id}`, personDetailSchema),
 	savePerson: (id: string, save: PersonSave) =>
 		request(`/api/people/${id}`, personDetailSchema, jsonBody("PUT", personSaveSchema.parse(save))),
-	async contacted({ person, note }: Followup) {
-		const current = await request(
+	contacted({ person, note }: Followup) {
+		const date = person.nextFollowupDate;
+		return request(
 			`/api/people/${person.id}/contacted`,
 			personDetailSchema,
-			jsonBody("POST", { date: null }),
+			jsonBody(
+				"POST",
+				contactedSchema.parse({ date: null, followup: date ? { date, note } : null }),
+			),
 		);
-		// Contact logging doesn't complete the reminder. Leave a rescheduled reminder alone.
-		if (
-			current.id !== person.id ||
-			!current.nextFollowupDate ||
-			current.nextFollowupDate !== person.nextFollowupDate ||
-			current.nextFollowupNote !== note
-		)
-			return current;
-		const save = personDocument(current);
-		save.edit.nextFollowupDate = null;
-		return overviewApi.savePerson(current.id, save);
 	},
 	review: (kind?: ReviewKind, cursor?: string) =>
 		request(

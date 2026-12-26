@@ -261,8 +261,17 @@ export const cardDetailSchema = cardSummarySchema.extend({
 });
 export type CardDetail = z.infer<typeof cardDetailSchema>;
 
-export const cardDraftSaveSchema = z.object({ draft: cardDraftSchema });
+/** Omit base for last-write-wins clients such as API tokens and MCP. */
+export const cardDraftSaveSchema = z.object({
+	draft: cardDraftSchema,
+	base: cardDraftSchema.optional(),
+});
 export type CardDraftSave = z.infer<typeof cardDraftSaveSchema>;
+
+/** Omit base for last-write-wins clients such as API tokens and MCP. */
+export const cardRelationshipSaveSchema = relationshipSchema.extend({
+	base: relationshipSchema.optional(),
+});
 
 /** The outline and orientation of a card picture, set by hand. */
 export const cardImageAdjustSchema = z.object({
@@ -688,7 +697,11 @@ export const jsonTextSchema = z.string().transform((text, ctx): unknown => {
 export const selfSchema = z.object({ person: personDetailSchema.nullable() });
 export type Self = z.infer<typeof selfSchema>;
 
-export const contactedSchema = z.object({ date: dateParam.nullable() });
+export const contactedSchema = z.object({
+	date: dateParam.nullable(),
+	/** Complete only the reminder the owner saw. Missing or null just logs the contact. */
+	followup: z.object({ date: dateParam.unwrap(), note: z.string().max(2000) }).nullish(),
+});
 export type Contacted = z.infer<typeof contactedSchema>;
 
 /** Keep cards as unassigned drafts unless the owner explicitly asks to erase them too. */

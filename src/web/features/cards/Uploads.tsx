@@ -1,31 +1,21 @@
 import { CloudUpload } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { cardsApi } from "../../data/cards.ts";
-import { IndexedUploads, UploadQueue } from "../../data/uploads.ts";
+import { useState, useSyncExternalStore } from "react";
+import { uploads } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
-import { Button, Card, ErrorState, useConfirm, useToast } from "../../ui/index.ts";
-import { useInvalidate, useOnline } from "./shared.tsx";
+import { Button, Card, ErrorState, useConfirm } from "../../ui/index.ts";
+import { useOnline } from "./shared.tsx";
 
-export const uploads = new UploadQueue(new IndexedUploads(), cardsApi.upload);
-
+/** Surface storage failures on card screens even when the queue could not be read. */
 export function UploadBridge() {
+	const { error } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
 	const t = useT();
-	const toast = useToast();
-	const invalidate = useInvalidate();
-	useEffect(
-		() =>
-			uploads.onSuccess(() => {
-				invalidate();
-				toast.success(t("capture.uploaded"));
-			}),
-		[invalidate, t, toast],
-	);
-	useEffect(() => uploads.start(), []);
-	return null;
+	return error ? (
+		<ErrorState compact title={t("capture.storage")} description={error} onRetry={uploads.resume} />
+	) : null;
 }
 
 export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void }) {
-	const { items, error } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
+	const { items } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
 	const t = useT();
 	const confirm = useConfirm();
 	const online = useOnline();
@@ -50,11 +40,11 @@ export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void 
 	}
 	return (
 		<>
-			{(error || problem) && (
+			{problem && (
 				<ErrorState
 					compact
 					title={t("capture.storage")}
-					description={error || problem}
+					description={problem}
 					onRetry={() => {
 						setProblem("");
 						uploads.resume();

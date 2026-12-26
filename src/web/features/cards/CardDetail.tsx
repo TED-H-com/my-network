@@ -35,7 +35,7 @@ import {
 	useOnline,
 	useProvider,
 } from "./shared.tsx";
-import { UploadBridge } from "./Uploads.tsx";
+import { UploadBridge, UploadStatus } from "./Uploads.tsx";
 
 export default function CardDetailPage({ params }: RoutePageProps) {
 	const id = params?.id ?? "";
@@ -45,6 +45,7 @@ export default function CardDetailPage({ params }: RoutePageProps) {
 	return (
 		<>
 			<UploadBridge />
+			<UploadStatus />
 			<QueryError query={query} />
 			{query.isPending && <Skeleton variant="card" />}
 			{query.data && <Review key={id} card={query.data} />}
@@ -81,14 +82,19 @@ function Review({ card }: { card: CardDetail }) {
 	const operation = useMutation({
 		mutationFn: (work: () => Promise<void>) => work(),
 		onSuccess: invalidate,
-		onError: (error) => toast.error(error.message),
+		onError: (error) =>
+			toast.error(
+				error instanceof ApiError && error.code === "conflict"
+					? t("cards.conflict")
+					: error.message,
+			),
 	});
 	const busy = operation.isPending || confirming;
 	const blocked = busy || !online;
 	const changed = (latest: CardDetail) =>
 		!!(
-			(draft && editChanged(draft.base, latest, "draft")) ||
-			(relationship && editChanged(relationship.base, latest, "relationship"))
+			(draft && editChanged(draft.base, latest, "draft", draft.value)) ||
+			(relationship && editChanged(relationship.base, latest, "relationship", relationship.value))
 		);
 	const conflict =
 		changed(card) || (operation.error instanceof ApiError && operation.error.status === 409);
@@ -149,16 +155,17 @@ function Review({ card }: { card: CardDetail }) {
 	function update(next: CardDetail) {
 		client.setQueryData(queryKeys.card(id), next);
 	}
+	async function saveRelationship() {
+		if (!relationship) return;
+		update(await cardsApi.relationship(id, relationship.value, relationship.base.relationship));
+		setRelationship(undefined);
+	}
 	async function save() {
-		await checkLatest();
 		if (draft) {
-			update(await cardsApi.save(id, draft.value));
+			update(await cardsApi.save(id, draft.value, draft.base.draft));
 			setDraft(undefined);
 		}
-		if (relationship) {
-			update(await cardsApi.relationship(id, values));
-			setRelationship(undefined);
-		}
+		await saveRelationship();
 		toast.success(t("capture.saved"));
 	}
 	async function run(action: () => Promise<CardDetail>) {
@@ -334,9 +341,7 @@ function Review({ card }: { card: CardDetail }) {
 						disabled={blocked || !relationship || !valid || conflict}
 						onClick={() =>
 							operation.mutate(async () => {
-								await checkLatest();
-								update(await cardsApi.relationship(id, values));
-								setRelationship(undefined);
+								await saveRelationship();
 								toast.success(t("capture.saved"));
 							})
 						}

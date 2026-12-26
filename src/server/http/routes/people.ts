@@ -48,12 +48,15 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	});
 
 	app.post("/api/people/:id/contacted", async (c) => {
-		const { date } = contactedSchema.parse(jsonTextSchema.parse((await c.req.text()) || "{}"));
+		const { date, followup } = contactedSchema.parse(
+			jsonTextSchema.parse((await c.req.text()) || "{}"),
+		);
 		const person = await markContacted(
 			ctx,
 			c.req.param("id"),
 			date ?? null,
 			c.get("principal").actor,
+			followup,
 		);
 		ctx.events.publish({ type: "person", personId: person.id });
 		return c.json(personDetailSchema.parse(person));

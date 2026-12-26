@@ -8,10 +8,11 @@ import {
 } from "../../../shared/confirm.ts";
 import { localDate } from "../../../shared/ids.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
+import { uploads } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button, Card, cx, ErrorState } from "../../ui/index.ts";
 import { RelationshipFields, useProvider } from "./shared.tsx";
-import { UploadBridge, UploadStatus, uploads } from "./Uploads.tsx";
+import { UploadBridge, UploadStatus } from "./Uploads.tsx";
 
 const steps = ["front", "back", "portrait", "relationship"] as const;
 type Picture = Exclude<(typeof steps)[number], "relationship">;

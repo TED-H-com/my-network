@@ -89,6 +89,30 @@ describe("card HTTP API", () => {
 		};
 	}
 
+	it("returns 409 for stale draft and relationship content without changing either", async () => {
+		const { id } = await capture();
+		const path = `/api/cards/${id}`;
+		const opened = await detail(path);
+		const saved = await detail(`${path}/draft`, json({ draft: first, base: opened.draft }, "PUT"));
+		expect(saved.draft).toEqual(first);
+		const updated = await detail(
+			`${path}/relationship`,
+			json({ ...meeting, base: opened.relationship }, "PUT"),
+		);
+		expect(updated.relationship).toEqual(meeting);
+		for (const [part, body] of [
+			["draft", { draft: second, base: opened.draft }],
+			["relationship", { ...meeting, note: "Changed", base: opened.relationship }],
+		] as const) {
+			const response = await client.request(`${path}/${part}`, json(body, "PUT"));
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({
+				error: { code: "conflict", message: expect.stringContaining(part) },
+			});
+		}
+		expect(await detail(path)).toEqual(updated);
+	});
+
 	it("publishes the confirmed person after both archive and permanent deletion", async () => {
 		const card = await capture();
 		const path = `/api/cards/${card.id}`;

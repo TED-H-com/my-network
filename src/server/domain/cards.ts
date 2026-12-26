@@ -8,7 +8,7 @@ import type {
 	CardsQuery,
 } from "../../shared/api.ts";
 import type { Bilingual } from "../../shared/bilingual.ts";
-import { emptyRelationship, type Relationship } from "../../shared/confirm.ts";
+import { emptyRelationship, type Relationship, relationshipSchema } from "../../shared/confirm.ts";
 import { AppError } from "../../shared/errors.ts";
 import {
 	type CardDraft,
@@ -414,6 +414,16 @@ export async function getCardCandidates(db: Queryable, id: string): Promise<Card
 	return (await cardCandidates(db, card, draftOf(card))).candidates;
 }
 
+function relationshipOf(card: CardTable): Relationship {
+	return {
+		receivedDate: card.received_date,
+		occasion: card.occasion,
+		introducerText: card.introducer_text,
+		introducerPersonId: card.introducer_person_id,
+		note: card.note,
+	};
+}
+
 export async function getCardDetail(db: Queryable, id: string): Promise<CardDetail> {
 	const card = await loadCardRow(db, id);
 	const images = await db.selectFrom("card_image").selectAll().where("card_id", "=", id).execute();
@@ -444,13 +454,7 @@ export async function getCardDetail(db: Queryable, id: string): Promise<CardDeta
 		draftSource: card.draft_source,
 		draft,
 		extraction: extractionOf(card),
-		relationship: {
-			receivedDate: card.received_date,
-			occasion: card.occasion,
-			introducerText: card.introducer_text,
-			introducerPersonId: card.introducer_person_id,
-			note: card.note,
-		},
+		relationship: relationshipOf(card),
 		codes: codes.map((code) => ({
 			id: code.id,
 			imageId: code.card_image_id,
@@ -524,19 +528,37 @@ function assertDraft(card: Pick<CardTable, "status">, what: string): void {
 }
 
 /**
- * Saves the owner's working copy. From here on the draft is the owner's: a reading that finishes
- * later is kept beside it and no longer replaces it.
+ * A changed draft becomes the owner's. A reading that finishes later is kept beside it.
+ * Replaying identical content leaves the draft source and timestamp alone.
  */
-export async function saveCardDraft(ctx: Ctx, cardId: string, draft: CardDraft): Promise<void> {
+export async function saveCardDraft(
+	ctx: Ctx,
+	cardId: string,
+	draft: CardDraft,
+	base?: CardDraft,
+): Promise<void> {
 	const at = ctx.now().toISOString();
 	const card = await loadCardRow(ctx.db, cardId);
 	assertDraft(card, "edit the person instead.");
-	await ctx.db
+	const next = JSON.stringify(cardDraftSchema.parse(draft));
+	const stored = JSON.stringify(draftOf(card));
+	if (stored === next) return;
+	const conflict = () => new AppError("conflict", "The draft changed since you opened it.");
+	let update = ctx.db
 		.updateTable("card")
-		.set({ draft_json: JSON.stringify(draft), draft_source: "owner", updated_at: at })
+		.set({ draft_json: next, draft_source: "owner", updated_at: at })
 		.where("id", "=", cardId)
-		.where("status", "=", "draft")
-		.execute();
+		.where("status", "=", "draft");
+	if (base !== undefined) {
+		if (stored !== JSON.stringify(cardDraftSchema.parse(base))) throw conflict();
+		// Compare the exact bytes read, including the initial SQL NULL.
+		update =
+			card.draft_json === null
+				? update.where("draft_json", "is", null)
+				: update.where("draft_json", "=", card.draft_json);
+	}
+	const result = await update.executeTakeFirst();
+	if (result.numUpdatedRows === 0n) throw conflict();
 	// A corrected e-mail address or name may point at someone already stored.
 	await refreshCardCandidates(ctx, cardId);
 	ctx.events.publish({ type: "card", cardId });
@@ -572,33 +594,36 @@ export async function resetCardDraft(ctx: Ctx, cardId: string): Promise<DraftSou
 	return source;
 }
 
+function canonicalRelationship(value: Relationship): Relationship {
+	const parsed = relationshipSchema.parse(value);
+	return {
+		...parsed,
+		occasion: parsed.occasion.trim(),
+		introducerText: parsed.introducerText.trim(),
+		note: parsed.note.trim(),
+	};
+}
+
 /** Saves when and how the owner came by the card. Allowed at any time, confirmed or not. */
 export async function saveCardRelationship(
 	ctx: Ctx,
 	cardId: string,
 	relationship: Relationship,
 	actor: string,
+	base?: Relationship,
 ): Promise<void> {
 	const at = ctx.now().toISOString();
-	await ctx.db.transaction().execute(async (tx) => {
+	const conflict = () => new AppError("conflict", "The relationship changed since you opened it.");
+	const changed = await ctx.db.transaction().execute(async (tx) => {
 		const card = await loadCardRow(tx, cardId);
-		await assertIntroducer(tx, relationship.introducerPersonId, card.person_id);
-		const before: Relationship = {
-			receivedDate: card.received_date,
-			occasion: card.occasion,
-			introducerText: card.introducer_text,
-			introducerPersonId: card.introducer_person_id,
-			note: card.note,
-		};
-		const after: Relationship = {
-			receivedDate: relationship.receivedDate,
-			occasion: relationship.occasion.trim(),
-			introducerText: relationship.introducerText.trim(),
-			introducerPersonId: relationship.introducerPersonId,
-			note: relationship.note.trim(),
-		};
-		if (JSON.stringify(before) === JSON.stringify(after)) return;
-		await tx
+		const before = canonicalRelationship(relationshipOf(card));
+		const after = canonicalRelationship(relationship);
+		const stored = JSON.stringify(before);
+		if (stored === JSON.stringify(after)) return false;
+		if (base !== undefined && stored !== JSON.stringify(canonicalRelationship(base)))
+			throw conflict();
+		await assertIntroducer(tx, after.introducerPersonId, card.person_id);
+		let update = tx
 			.updateTable("card")
 			.set({
 				received_date: after.receivedDate,
@@ -608,8 +633,21 @@ export async function saveCardRelationship(
 				note: after.note,
 				updated_at: at,
 			})
-			.where("id", "=", cardId)
-			.execute();
+			.where("id", "=", cardId);
+		if (base !== undefined) {
+			update = update
+				.where("occasion", "=", card.occasion)
+				.where("introducer_text", "=", card.introducer_text)
+				.where("note", "=", card.note)
+				.where("received_date", card.received_date === null ? "is" : "=", card.received_date)
+				.where(
+					"introducer_person_id",
+					card.introducer_person_id === null ? "is" : "=",
+					card.introducer_person_id,
+				);
+		}
+		const result = await update.executeTakeFirst();
+		if (result.numUpdatedRows === 0n) throw conflict();
 		await recordChange(tx, at, {
 			groupId: newId(),
 			actor,
@@ -620,8 +658,9 @@ export async function saveCardRelationship(
 			after,
 		});
 		if (card.person_id !== null) await refreshPersonSearch(tx, card.person_id);
+		return true;
 	});
-	ctx.events.publish({ type: "card", cardId });
+	if (changed) ctx.events.publish({ type: "card", cardId });
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -74,7 +74,7 @@ it("uses one multipart photo and validates returned face boxes", async () => {
 		expect([...options.body.entries()]).toEqual([["photo", photo]]);
 });
 
-it("uses the current version after logging contact and preserves concurrent rescheduling", async () => {
+it("logs contact with the displayed reminder in one request even if it was rescheduled", async () => {
 	const record = {
 		...person({ local: "追蹤甲" }),
 		id: "p",
@@ -100,21 +100,21 @@ it("uses the current version after logging contact and preserves concurrent resc
 	};
 	const fetch = vi
 		.spyOn(globalThis, "fetch")
-		.mockResolvedValueOnce(Response.json(record))
-		.mockResolvedValueOnce(Response.json({ ...record, nextFollowupDate: null }))
+		.mockResolvedValueOnce(
+			Response.json({ ...record, nextFollowupDate: null, nextFollowupNote: "" }),
+		)
 		.mockResolvedValueOnce(Response.json({ ...record, nextFollowupDate: "2026-04-02" }));
-	await api.contacted(reminder);
+	expect((await api.contacted(reminder)).nextFollowupDate).toBeNull();
+	expect(fetch).toHaveBeenCalledTimes(1);
 	expect(fetch.mock.calls[0]).toMatchObject([
 		"/api/people/p/contacted",
-		{ method: "POST", body: '{"date":null}' },
+		{
+			method: "POST",
+			body: JSON.stringify({ date: null, followup: { date: "2026-03-31", note: "問候" } }),
+		},
 	]);
-	const body = JSON.parse(String(fetch.mock.calls[1]?.[1]?.body));
-	expect(body).toMatchObject({
-		baseUpdatedAt: "v2",
-		edit: { nextFollowupDate: null, nextFollowupNote: "問候", lastContactedDate: "2026-03-31" },
-	});
 	expect((await api.contacted(reminder)).nextFollowupDate).toBe("2026-04-02");
-	expect(fetch).toHaveBeenCalledTimes(3);
+	expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it("sends the intended merge direction and parses no-content deletions", async () => {

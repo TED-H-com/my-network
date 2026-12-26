@@ -4,7 +4,7 @@ import { bilingual } from "../../src/shared/bilingual.ts";
 import { type CardExtraction, emptyExtraction } from "../../src/shared/extraction.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { renderTestCard } from "../helpers/images.ts";
-import { expect, type Installation, test } from "./support/fixtures.ts";
+import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
 
 const mobile = "+1 202 555 0137";
@@ -33,6 +33,10 @@ async function layout(page: Page) {
 }
 async function start(page: Page, both = false) {
 	await page.goto("/capture");
+	await captureFront(page, both);
+}
+
+async function captureFront(page: Page, both = false) {
 	await expect(page.getByRole("heading", { name: "名片正面" })).toBeVisible();
 	const file = {
 		name: "front.jpg",
@@ -152,6 +156,138 @@ test("failed reading allows manual entry and saving before leaving", async ({
 	await confirmCard(page);
 	await expect(page).toHaveURL(/\/people\/[^/]+$/);
 });
+test("an offline capture uploads on the people screen and appears on the card wall", async ({
+	page,
+	context,
+	installation,
+}, info) => {
+	installation.mock.control.defaultValue = reading("測試離線社");
+	// Visit the lazy-loaded people screen while online so it can open offline.
+	await page.goto("/people");
+	const people = page.getByRole("region", { name: "聯絡人", exact: true });
+	await expect(people).toBeVisible();
+	const add =
+		info.project.name === "phone"
+			? page.getByRole("link", { name: "新增名片", exact: true })
+			: page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true });
+	await add.click();
+	await expect(page.getByRole("heading", { name: "名片正面" })).toBeVisible();
+	const waiting = page.getByRole("link", { name: "1 張名片等待上傳" });
+	await expect(waiting).toHaveCount(0);
+	await context.setOffline(true);
+	await expect(page.getByText(/目前處於離線狀態/)).toBeVisible();
+	await captureFront(page);
+	await expect(waiting).toHaveAttribute("href", "/cards");
+	await expect(waiting).toHaveText("1");
+	await layout(page);
+	await page.getByRole("link", { name: "聯絡人", exact: true }).click();
+	await expect(people).toBeVisible();
+	await expect(waiting).toBeVisible();
+	await layout(page);
+	expect(await list(installation)).toHaveLength(0);
+	await context.setOffline(false);
+	await expect(page.getByText("名片已上傳", { exact: true })).toBeVisible();
+	await expect(waiting).toHaveCount(0);
+	await expect(page).toHaveURL("/people");
+	expect(await list(installation)).toHaveLength(1);
+	await page.getByRole("link", { name: "名片", exact: true }).click();
+	await expect(page.getByRole("link", { name: /林測試/ })).toBeVisible({ timeout: 20000 });
+	await layout(page);
+});
+
+test("a capture rejected by an expired session resumes after signing back in", async ({
+	page,
+	context,
+	installation,
+}) => {
+	await page.goto("/capture");
+	await expect(page.getByRole("heading", { name: "名片正面" })).toBeVisible();
+	const expired = page.waitForResponse((r) => r.url().endsWith("/api/cards") && r.status() === 401);
+	await context.clearCookies();
+	await captureFront(page);
+	await expired;
+	await expect(page).toHaveURL(/\/login\?/);
+	expect(await list(installation)).toHaveLength(0);
+	await page.getByLabel(/^通行密語/).fill(PASSPHRASE);
+	await button(page, "登入").click();
+	await expect(page.getByText("名片已上傳", { exact: true })).toBeVisible();
+	expect(await list(installation)).toHaveLength(1);
+});
+
+test("stale draft and relationship saves keep the typed values until confirmed reload", async ({
+	page,
+	installation,
+}) => {
+	// Exercise the PUT conflict even when the event stream cannot warn the editor first.
+	await page.route("**/api/events", (route) => route.abort());
+	installation.mock.control.defaultValue = reading("測試編輯社");
+	await start(page);
+	await expect
+		.poll(async () => (await list(installation))[0]?.extractionStatus, { timeout: 20000 })
+		.toBe("done");
+	await button(page, "查看這張名片").click();
+	await expect(nameField(page)).toHaveValue("林測試", { timeout: 20000 });
+	const path = `/api${new URL(page.url()).pathname}`;
+	const opened = cardDetailSchema.parse(await (await installation.api.get(path)).json());
+	const draft = structuredClone(opened.draft);
+	draft.person.name.local = "另一台修改";
+	for (const [part, field, save, body, latest] of [
+		["draft", nameField(page), "儲存草稿", { draft }, "另一台修改"],
+		[
+			"relationship",
+			page.getByLabel("場合"),
+			"儲存關係紀錄",
+			{ ...opened.relationship, occasion: "另一場會議" },
+			"另一場會議",
+		],
+	] as const) {
+		await field.fill("本機修改");
+		const url = `${path}/${part}`;
+		expect((await installation.api.put(url, { data: body })).ok()).toBe(true);
+		const rejected = page.waitForResponse(
+			(r) => r.url().endsWith(url) && r.request().method() === "PUT",
+		);
+		await button(page, save).click();
+		expect((await rejected).status()).toBe(409);
+		await expect(page.getByRole("main").getByText(/名片已有變更，已保留你的輸入/)).toBeVisible();
+		await expect(field).toHaveValue("本機修改");
+		await layout(page);
+		await button(page, "載入最新版本").click();
+		await accept(page);
+		await expect(field).toHaveValue(latest);
+		await expect(button(page, "載入最新版本")).toHaveCount(0);
+	}
+});
+
+test("the English waiting count opens the queue and disappears on confirmed discard", async ({
+	page,
+	installation,
+}, info) => {
+	await page.route("**/api/cards", (route) =>
+		route.fulfill({
+			status: 415,
+			json: { error: { code: "unsupported_media", message: "Image rejected" } },
+		}),
+	);
+	await start(page);
+	await expect(page.getByText("Image rejected")).toBeVisible();
+	await page.unroute("**/api/cards");
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	if (info.project.name === "phone") await page.setViewportSize({ width: 320, height: 780 });
+	await page.goto("/people");
+	const waiting = page.getByRole("link", { name: "Cards waiting to upload · 1" });
+	await expect(waiting).toBeVisible();
+	await layout(page);
+	await waiting.click();
+	await expect(page).toHaveURL("/cards");
+	await expect(page.getByText("Image rejected")).toBeVisible();
+	await layout(page);
+	await button(page, "Discard").click();
+	await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
+	await expect(waiting).toHaveCount(0);
+	expect(await list(installation)).toHaveLength(0);
+});
+
 test("an aborted upload survives reload and reconnects once", async ({ page, installation }) => {
 	let attempts = 0;
 	await page.route("**/api/cards", (route) => {

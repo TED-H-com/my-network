@@ -22,6 +22,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
 });
 
 it("commits before sending, orders by age and never runs two sends", async () => {
@@ -77,7 +78,7 @@ it("retries network, server, rate limits and timeouts with one key at each deadl
 	stop();
 });
 
-it.each([400, 413, 415, 401])(
+it.each([400, 413, 415])(
 	"stops on %s, allows discard or explicit retry and does not block other cards",
 	async (status) => {
 		let fails = true;
@@ -143,4 +144,71 @@ it("never sends a capture when persistence fails", async () => {
 	await tick();
 	expect(send).not.toHaveBeenCalled();
 	stop();
+});
+
+it("shares one channel and online listener and notifies once per completed capture", async () => {
+	const target = new EventTarget();
+	const add = vi.spyOn(target, "addEventListener");
+	const remove = vi.spyOn(target, "removeEventListener");
+	const close = vi.fn();
+	const channel = vi.fn(
+		class {
+			close = close;
+			postMessage = vi.fn();
+		},
+	);
+	vi.stubGlobal("window", target);
+	vi.stubGlobal("BroadcastChannel", channel);
+	const queue = new UploadQueue(store(), async ({ clientKey }) => ({ id: clientKey }));
+	const success = vi.fn();
+	queue.onSuccess(success);
+	const first = await queue.add(capture);
+	const second = await queue.add(capture);
+	const stop = queue.start();
+	const again = queue.start();
+	await tick();
+	expect(channel).toHaveBeenCalledTimes(1);
+	expect(add).toHaveBeenCalledExactlyOnceWith("online", queue.resume);
+	expect(success.mock.calls).toEqual([
+		[first, first],
+		[second, second],
+	]);
+	stop();
+	again();
+	expect(close).toHaveBeenCalledTimes(1);
+	expect(remove).toHaveBeenCalledExactlyOnceWith("online", queue.resume);
+	await queue.add(capture);
+	target.dispatchEvent(new Event("online"));
+	await tick();
+	expect(success).toHaveBeenCalledTimes(2);
+});
+
+it("pauses the whole queue on 401 without spending retries and resumes on sign-in", async () => {
+	const storage = store();
+	const send = vi
+		.fn()
+		.mockRejectedValueOnce(new ApiError("unauthorized", "Expired", 401))
+		.mockResolvedValue({ id: "ok" });
+	const queue = new UploadQueue(storage, send);
+	const expired = vi.fn();
+	const success = vi.fn();
+	queue.onSuccess(success);
+	await queue.add(capture);
+	await queue.add(capture);
+	const before = await storage.list();
+	const stop = queue.start(expired);
+	await tick();
+	queue.resume();
+	await vi.advanceTimersByTimeAsync(600000);
+	expect(send).toHaveBeenCalledTimes(1);
+	expect(expired).toHaveBeenCalledTimes(1);
+	expect(await storage.list()).toEqual(before);
+	expect(success).not.toHaveBeenCalled();
+	const finish = queue.start(expired);
+	stop();
+	await tick();
+	expect(send).toHaveBeenCalledTimes(3);
+	expect(success).toHaveBeenCalledTimes(2);
+	expect(await storage.list()).toEqual([]);
+	finish();
 });
