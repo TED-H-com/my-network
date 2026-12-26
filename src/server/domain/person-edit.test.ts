@@ -4,6 +4,7 @@ import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runti
 import type { PersonEdit } from "../../shared/edit.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { AppContext } from "../context.ts";
+import { savePerson } from "./people.ts";
 import { loadPersonDetails, loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
 import { type ApplyOptions, applyPersonEdit } from "./person-edit.ts";
 
@@ -31,6 +32,21 @@ describe("applyPersonEdit", () => {
 	});
 	afterEach(async () => {
 		await runtime.dispose();
+	});
+
+	it.each(["!!!", "🌈"])("rolls back savePerson when tag %s has no match key", async (name) => {
+		const edit = wangDaming();
+		edit.tags.push({ name, category: "custom", source: "user" });
+		await expect(
+			savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner"),
+		).rejects.toMatchObject({
+			code: "bad_request",
+			message: "A tag needs a name",
+		});
+		expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([]);
+		expect(
+			await ctx.db.selectFrom("tag").select("id").where("name_key", "=", "").execute(),
+		).toEqual([]);
 	});
 
 	it("stores several identities, several titles each, and both scripts side by side", async () => {

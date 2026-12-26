@@ -21,6 +21,7 @@ import { recordChange } from "./changelog.ts";
 import { normalizeContact } from "./normalize.ts";
 import { resolveOrganization } from "./organizations.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
+import { ensureTag } from "./tags.ts";
 
 export interface ApplyOptions {
 	actor: string;
@@ -177,23 +178,7 @@ async function resolveTagIds(
 ): Promise<string[]> {
 	const ids: string[] = [];
 	for (const tag of tags) {
-		const key = matchKey(tag.name);
-		const existing = await db
-			.selectFrom("tag")
-			.select("id")
-			.where("category", "=", tag.category)
-			.where("name_key", "=", key)
-			.executeTakeFirst();
-		if (existing !== undefined) {
-			ids.push(existing.id);
-			continue;
-		}
-		const id = newId();
-		await db
-			.insertInto("tag")
-			.values({ id, name: tag.name, name_key: key, category: tag.category, created_at: at })
-			.execute();
-		ids.push(id);
+		ids.push((await ensureTag(db, at, tag)).id);
 	}
 	return ids;
 }

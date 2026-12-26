@@ -139,9 +139,11 @@ describe("address book MCP tools", () => {
 
 	it("refuses every write and billed tool before it touches the database or provider", async () => {
 		const client = await connect();
+		const publish = vi.spyOn(ctx.events, "publish");
 		for (const [name, args] of Object.entries(writes(wang.id))) {
 			expect(await call(client, name, args, true)).toContain("can only read");
 		}
+		expect(publish).not.toHaveBeenCalled();
 		expect(mock().control.requests).toHaveLength(0);
 		expect(await getPerson(ctx.db, wang.id)).toEqual(wang);
 		expect(
@@ -430,6 +432,42 @@ describe("address book MCP tools", () => {
 		expect(mock().control.requests).toHaveLength(1);
 	});
 
+	it.each(["log_contact", "set_followup", "append_note", "create_contact"] as const)(
+		"publishes one person event for the record saved by %s",
+		async (tool) => {
+			const client = await connect("write");
+			const publish = vi.spyOn(ctx.events, "publish");
+			const { id } = z
+				.object({ id: z.string() })
+				.parse(await read(client, tool, writes(wang.id)[tool]));
+			expect(publish.mock.calls).toEqual([[{ type: "person", personId: id }]]);
+		},
+	);
+
+	it.each(["!!!", "🌈"])("rejects the tag %s in create_contact input", async (name) => {
+		const client = await connect("write");
+		const args = { ...create, tags: [tag, { ...tag, name }] };
+		const failure = await call(client, "create_contact", args, true);
+		expect(failure).toContain("A tag needs a name");
+		expect(failure).toContain("tags");
+		expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([{ id: wang.id }]);
+	});
+
+	it("keeps an omitted follow-up note and accepts a replacement or an explicit clear", async () => {
+		const client = await connect("write");
+		const date = "2027-02-01";
+		for (const [input, expected] of [
+			[{}, wang.nextFollowupNote],
+			[{ note: "Call after lunch" }, "Call after lunch"],
+			[{ note: "" }, ""],
+		] as const) {
+			const saved = await read(client, "set_followup", { personId: wang.id, date, ...input });
+			const fields = { nextFollowupDate: date, nextFollowupNote: expected };
+			expect(saved).toMatchObject(fields);
+			expect(await getPerson(ctx.db, wang.id)).toMatchObject(fields);
+		}
+	});
+
 	it("logs contact, sets and clears follow-up and appends a local dated paragraph without changing other data", async () => {
 		const client = await connect("write");
 		const args = writes(wang.id);
@@ -482,12 +520,17 @@ describe("address book MCP tools", () => {
 	it("adds and removes several tags for multiple people and logs each change", async () => {
 		const client = await connect("write");
 		const other = await savePerson(ctx, null, { edit: ouyang(), baseUpdatedAt: null }, "owner");
+		const publish = vi.spyOn(ctx.events, "publish");
 		const args = {
 			personIds: [other.id, wang.id],
 			tags: [tag, { name: "Taipei", category: "region" }],
 		};
 		for (const action of ["add", "remove"]) {
+			publish.mockClear();
 			const result = await read(client, `${action}_tags`, args);
+			expect(publish.mock.calls).toEqual(
+				args.personIds.map((personId) => [{ type: "person", personId }]),
+			);
 			expect(result).toEqual({
 				results: args.tags.map((tag) => ({ tag, changed: args.personIds })),
 			});
@@ -508,12 +551,19 @@ describe("address book MCP tools", () => {
 
 	it("rolls back earlier tags when a later name fails domain validation", async () => {
 		const client = await connect("write");
+		const publish = vi.spyOn(ctx.events, "publish");
 		const args = writes(wang.id).add_tags;
 		const invalid = { ...args, tags: [tag, { ...tag, name: "!!!" }] };
 		expect(await call(client, "add_tags", invalid, true)).toContain("bad_request");
+		expect(publish).not.toHaveBeenCalled();
 		expect(await getPerson(ctx.db, wang.id)).toEqual(wang);
 		for (const tool of ["add_tags", "remove_tags"]) {
+			publish.mockClear();
 			expect(await read(client, tool, args)).toEqual({ results: [{ tag, changed: [wang.id] }] });
+			expect(publish.mock.calls).toEqual([[{ type: "person", personId: wang.id }]]);
+			publish.mockClear();
+			await read(client, tool, args);
+			expect(publish).not.toHaveBeenCalled();
 		}
 	});
 

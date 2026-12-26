@@ -8,6 +8,7 @@ import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
 import { createApiToken } from "../auth/tokens.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
+import { createLogger } from "../log.ts";
 
 const path = "/api/mcp";
 const headers = {
@@ -131,6 +132,8 @@ describe("stateless MCP through the authenticated app", () => {
 	});
 
 	it("cancels a pending provider request when HTTP disconnects", async () => {
+		const errors: string[] = [];
+		runtime.ctx.log = createLogger("error", (line) => errors.push(line));
 		mock().control.enqueue({ delayMs: 10000 });
 		const controller = new AbortController();
 		const pending = http.request(path, {
@@ -141,5 +144,6 @@ describe("stateless MCP through the authenticated app", () => {
 		controller.abort();
 		expect((await pending).status).toBe(499);
 		await waitFor(() => mock().control.requests[0]?.abandoned === true);
+		expect(errors).toEqual([]);
 	});
 });
