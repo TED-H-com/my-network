@@ -30,14 +30,14 @@ export const copy = {
 	lead: pair("一個人，", "One person."),
 	roles: pair("多重身分。", "Many roles."),
 	intro: pair(
-		"自己架設的私人名片管理系統，用一張臉串起同一個人的名片與身分，中英文並列保存，每個身分都能輸出附 QR code 的電子名片。",
+		"自己架設的私人名片管理系統，用一張臉串起同一個人的名片與身分，中英文並列保存，每個身分都能輸出附 QR code 的數位名片。",
 		"Host your own private business card manager, link each person’s cards by face, and make a bilingual digital card for every role.",
 	),
 	release: pair("v0.1.0 版本", "v0.1.0 release"),
 	why: pair("為什麼要做我的人脈？", "Why My Network?"),
 	core: pair("一張臉，串起所有名片", "A face connects the cards"),
 	concept: pair(
-		"同一個人可以在公司、協會與政府各有身分。選定身分就能製作電子名片，也能列印收到的名片，或把聯絡人匯出到手機。",
+		"同一個人可以在公司、協會與政府各有身分。選定身分就能製作數位名片，也能列印收到的名片，或把聯絡人匯出到手機。",
 		"The same person can hold roles in a company, an association and a government body. Pick a role for a digital card, print the cards you received or export the contact to your phone.",
 	),
 	diagram: [
@@ -49,7 +49,7 @@ export const copy = {
 		pair("名片", "Card"),
 		pair("輸出", "Output"),
 	],
-	designer: pair("試做一張電子名片", "Try the digital card"),
+	designer: pair("試做一張數位名片", "Try the digital card"),
 	try: pair(
 		"選擇虛構人物與身分，修改欄位就能看到結果。重新整理後會還原範例。",
 		"Choose a fictional person and role, then edit the fields to see the result. Reload to restore the examples.",
@@ -79,7 +79,7 @@ export const copy = {
 	mobile: pair("手機", "Mobile"),
 	email: pair("電子郵件", "Email"),
 	address: pair("地址", "Address"),
-	preview: pair("電子名片預覽", "Digital card preview"),
+	preview: pair("數位名片預覽", "Digital card preview"),
 	download: pair("下載", "Download"),
 	overflow: pair("以下內容無法完整印出", "These lines do not fit on the card"),
 	full: pair(
@@ -221,7 +221,7 @@ export const why = [
 	[
 		pair("名片只能收進來？", "How do cards come back out?"),
 		pair(
-			"用 A4 或 Letter 等比例列印、為自己或他人製作附 vCard QR code 的電子名片，或匯出給手機和 Google 聯絡人。",
+			"用 A4 或 Letter 等比例列印、為自己或他人製作附 vCard QR code 的數位名片，或匯出給手機和 Google 聯絡人。",
 			"Print true-size scans on A4 or Letter, make digital cards with vCard QR codes for yourself or others, or export to phones and Google Contacts.",
 		),
 	],
@@ -254,7 +254,7 @@ export const captions = {
 		),
 	],
 	"digital-card": [
-		pair("電子名片", "Digital card"),
+		pair("數位名片", "Digital card"),
 		pair(
 			"選擇版型與文字，為一個身分製作附 vCard QR code 的名片。",
 			"Choose a template and script for a role’s digital card with a vCard QR code.",
