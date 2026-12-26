@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { access, stat, statfs } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
+import { access, mkdir, stat, statfs } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { Command } from "commander";
 import { type BlobStore, sha256Hex } from "../../server/blobs/store.ts";
@@ -87,9 +87,18 @@ async function diagnose(options: Options) {
 	}
 	const { dataDir, modelDir, faceModels, publicUrl, backend } = installation;
 	await check("data directory", async () => {
-		if (!(await stat(dataDir)).isDirectory()) return failure(`${dataDir} is not a directory`);
+		let info: Stats;
+		let created = false;
+		try {
+			info = await stat(dataDir);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			created = (await mkdir(dataDir, { recursive: true, mode: 0o700 })) !== undefined;
+			info = await stat(dataDir);
+		}
+		if (!info.isDirectory()) return failure(`${dataDir} is not a directory`);
 		await access(dataDir, constants.W_OK | constants.X_OK);
-		return ok(`${dataDir} is writable`);
+		return ok(created ? `${dataDir} created, writable` : `${dataDir} is writable`);
 	});
 	await check("free space", async () => {
 		const { bavail, bsize } = await statfs(dataDir);
