@@ -9,7 +9,12 @@ const onPostgres = (process.env.MYNETWORK_TEST_PG_URL?.trim() ?? "") !== "";
 
 export default defineConfig({
 	test: {
-		include: ["src/**/*.test.ts", "tools/**/*.test.ts", "test/integration/**/*.test.ts"],
+		include: [
+			"src/**/*.test.ts",
+			"tools/**/*.test.ts",
+			"test/integration/**/*.test.ts",
+			"test/cli/**/*.test.ts",
+		],
 		environment: "node",
 		testTimeout: 30_000,
 		hookTimeout: onPostgres ? 60_000 : 10_000,
