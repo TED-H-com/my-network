@@ -1,8 +1,8 @@
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createApp } from "../../src/server/http/app.ts";
 import { startServer } from "../../src/server/main.ts";
 import { cardListSchema, cardSummarySchema } from "../../src/shared/api.ts";
+import { cookieFrom, signedInApp, TEST_PASSPHRASE } from "../helpers/http.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { createTestRuntime, type TestRuntime } from "../helpers/runtime.ts";
 
@@ -26,7 +26,7 @@ describe("walking skeleton: photo in, stored card out", () => {
 	});
 
 	it("stores an uploaded card, lists it and serves its images", async () => {
-		const app = createApp(runtime.ctx);
+		const app = await signedInApp(runtime);
 		const front = await renderTestCard();
 		const back = await renderTestCard({ lines: ["David Wang", "Example Technology Co., Ltd."] });
 
@@ -64,14 +64,14 @@ describe("walking skeleton: photo in, stored card out", () => {
 	});
 
 	it("keeps cards across a restart", async () => {
-		const first = await createApp(runtime.ctx).request("/api/cards", {
+		const first = await (await signedInApp(runtime)).request("/api/cards", {
 			method: "POST",
 			body: cardForm(await renderTestCard()),
 		});
 		const card = cardSummarySchema.parse(await first.json());
 
 		runtime = await runtime.reopen();
-		const app = createApp(runtime.ctx);
+		const app = await signedInApp(runtime);
 		const list = cardListSchema.parse(await (await app.request("/api/cards")).json());
 		expect(list.items.map((item) => item.id)).toEqual([card.id]);
 		const image = await app.request(`/api/blobs/${card.images[0]?.originalSha}`);
@@ -79,7 +79,7 @@ describe("walking skeleton: photo in, stored card out", () => {
 	});
 
 	it("pages newest first with a cursor", async () => {
-		const app = createApp(runtime.ctx);
+		const app = await signedInApp(runtime);
 		const ids: string[] = [];
 		for (let i = 0; i < 3; i++) {
 			const response = await app.request("/api/cards", {
@@ -99,7 +99,7 @@ describe("walking skeleton: photo in, stored card out", () => {
 	});
 
 	it("rejects what is not an image and stores nothing", async () => {
-		const app = createApp(runtime.ctx);
+		const app = await signedInApp(runtime);
 		const notImage = await app.request("/api/cards", {
 			method: "POST",
 			body: cardForm(Buffer.from("this is not an image")),
@@ -124,7 +124,7 @@ describe("walking skeleton: photo in, stored card out", () => {
 	});
 
 	it("answers unknown API routes and malformed keys with JSON errors", async () => {
-		const app = createApp(runtime.ctx);
+		const app = await signedInApp(runtime);
 		const unknown = await app.request("/api/nope");
 		expect(unknown.status).toBe(404);
 		expect(await unknown.json()).toMatchObject({ error: { code: "not_found" } });
@@ -140,8 +140,24 @@ describe("walking skeleton: photo in, stored card out", () => {
 		try {
 			const health = await fetch(`${server.localUrl}/api/health`);
 			expect(await health.json()).toMatchObject({ status: "ok", backend: "local" });
+			// Nothing but health answers before the owner has signed in.
+			const refused = await fetch(`${server.localUrl}/api/cards`);
+			expect(refused.status).toBe(401);
+
+			// First run, the real way: the code the server printed, then a passphrase.
+			expect(server.setupCode).toMatch(/^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+			const setup = await fetch(`${server.localUrl}/api/setup`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ code: server.setupCode, passphrase: TEST_PASSPHRASE }),
+			});
+			expect(setup.status).toBe(200);
+			const cookie = cookieFrom(setup);
+			if (cookie === null) throw new Error("setup did not set a session cookie");
+
 			const created = await fetch(`${server.localUrl}/api/cards`, {
 				method: "POST",
+				headers: { Cookie: cookie, Origin: server.localUrl },
 				body: cardForm(await renderTestCard()),
 			});
 			expect(created.status).toBe(201);

@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { isIP } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -32,6 +33,11 @@ export interface AppConfig {
 	logLevel: "debug" | "info" | "warn" | "error" | "silent";
 	/** IANA time zone used for "today" in reminders and received dates. */
 	timeZone: string;
+	/**
+	 * Addresses or CIDR ranges of reverse proxies whose `X-Forwarded-*` headers are believed.
+	 * Default: this machine only.
+	 */
+	trustedProxies: string[];
 }
 
 export interface SupabaseConfig {
@@ -94,6 +100,7 @@ const envSchema = z.object({
 		z.enum(["debug", "info", "warn", "error", "silent"]).optional(),
 	),
 	MYNETWORK_TIME_ZONE: optionalText,
+	MYNETWORK_TRUSTED_PROXIES: optionalText,
 });
 
 export type ConfigOverrides = Partial<
@@ -114,6 +121,15 @@ export function packageRoot(): string {
 
 function absolute(path: string): string {
 	return isAbsolute(path) ? path : resolve(process.cwd(), path);
+}
+
+/** `10.0.0.1`, `fd00::1`, `172.16.0.0/12` … */
+function isAddressOrRange(entry: string): boolean {
+	const [address = "", prefix, ...rest] = entry.split("/");
+	const family = isIP(address);
+	if (family === 0 || rest.length > 0) return false;
+	if (prefix === undefined) return true;
+	return /^\d{1,3}$/.test(prefix) && Number(prefix) <= (family === 4 ? 32 : 128);
 }
 
 function isValidTimeZone(zone: string): boolean {
@@ -169,6 +185,18 @@ export function loadConfig(
 		throw new AppError("bad_request", `MYNETWORK_TIME_ZONE is not a known time zone: ${timeZone}`);
 	}
 
+	const trustedProxies = (e.MYNETWORK_TRUSTED_PROXIES ?? "127.0.0.1,::1")
+		.split(",")
+		.map((entry) => entry.trim())
+		.filter((entry) => entry !== "");
+	const badProxy = trustedProxies.find((entry) => !isAddressOrRange(entry));
+	if (badProxy !== undefined) {
+		throw new AppError(
+			"bad_request",
+			`MYNETWORK_TRUSTED_PROXIES has an entry that is neither an address nor a CIDR range: ${badProxy}`,
+		);
+	}
+
 	const dataDir = absolute(overrides.dataDir ?? e.MYNETWORK_DATA_DIR ?? "./data");
 	const defaultWebDir = join(packageRoot(), "dist", "web");
 	const requestedWebDir = overrides.webDir ?? e.MYNETWORK_WEB_DIR;
@@ -198,5 +226,6 @@ export function loadConfig(
 		maxUploadBytes: Math.round((e.MYNETWORK_MAX_UPLOAD_MB ?? 25) * 1024 * 1024),
 		logLevel: overrides.logLevel ?? e.MYNETWORK_LOG_LEVEL ?? "info",
 		timeZone,
+		trustedProxies,
 	};
 }

@@ -7,12 +7,17 @@ import {
 	pageQuerySchema,
 } from "../../shared/api.ts";
 import { AppError, badRequest, toErrorBody } from "../../shared/errors.ts";
+import type { ScryptCost } from "../auth/passphrase.ts";
+import { createLoginLimiter, type LoginLimiter } from "../auth/ratelimit.ts";
+import type { SupabaseAuthDeps } from "../auth/supabase.ts";
 import { readBlob } from "../blobs/blobs.ts";
 import { assertSha256 } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
 import { createCard, getCard, listCards } from "../domain/cards.ts";
 import { appVersion } from "../version.ts";
+import { type AppEnv, buildProxyList, requireAuth } from "./auth.ts";
 import { errorResponse } from "./errors.ts";
+import { registerSessionRoutes } from "./routes/session.ts";
 import { webClient } from "./static.ts";
 
 async function fileBytes(value: unknown, field: string): Promise<Uint8Array | undefined> {
@@ -22,8 +27,17 @@ async function fileBytes(value: unknown, field: string): Promise<Uint8Array | un
 	return new Uint8Array(await value.arrayBuffer());
 }
 
-export function createApp(ctx: AppContext): Hono {
-	const app = new Hono();
+export interface AppOptions {
+	/** Counts failed sign-ins. Default: a fresh limiter with the standard limits. */
+	limiter?: LoginLimiter;
+	/** Cost of new passphrase hashes. Tests lower it; the server never passes one. */
+	scryptCost?: ScryptCost;
+	supabaseAuth?: SupabaseAuthDeps;
+}
+
+export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEnv> {
+	const app = new Hono<AppEnv>();
+	const trustedProxies = buildProxyList(ctx.config.trustedProxies);
 
 	app.onError((error, c) => errorResponse(error, c, ctx.log));
 
@@ -39,11 +53,20 @@ export function createApp(ctx: AppContext): Hono {
 		}),
 	);
 
+	app.use("/api/*", requireAuth(ctx, trustedProxies));
+
 	app.get("/api/health", (c) =>
 		c.json(
 			healthSchema.parse({ status: "ok", version: appVersion(), backend: ctx.config.backend }),
 		),
 	);
+
+	registerSessionRoutes(app, ctx, {
+		limiter: options.limiter ?? createLoginLimiter(),
+		trustedProxies,
+		...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
+		...(options.supabaseAuth === undefined ? {} : { supabaseAuth: options.supabaseAuth }),
+	});
 
 	app.post("/api/cards", async (c) => {
 		const contentType = c.req.header("content-type") ?? "";

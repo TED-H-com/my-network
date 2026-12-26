@@ -23,6 +23,80 @@ export const healthSchema = z.object({
 });
 export type Health = z.infer<typeof healthSchema>;
 
+export const LOGIN_METHODS = ["passphrase", "supabase"] as const;
+export const TOKEN_SCOPES = ["read", "write"] as const;
+
+/** `GET /api/session`: what the client needs to decide between setup, sign-in and the app. */
+export const sessionStateSchema = z.object({
+	authenticated: z.boolean(),
+	/** True until the owner has chosen a passphrase. The setup code is printed by the server. */
+	setupRequired: z.boolean(),
+	/** `supabase`: sign in with the email and password of the owner's Supabase account. */
+	loginMethod: z.enum(LOGIN_METHODS),
+	passphraseMinLength: z.number().int(),
+	/** How this request was recognised. Null when it was not. */
+	via: z.enum(["session", "token"]).nullable(),
+	/** What the caller may do. A browser session may do everything (`write`). */
+	scope: z.enum(TOKEN_SCOPES).nullable(),
+});
+export type SessionState = z.infer<typeof sessionStateSchema>;
+
+const secretText = z.string().min(1).max(2000);
+
+export const setupRequestSchema = z.object({
+	code: z.string().trim().min(1).max(64),
+	passphrase: secretText,
+});
+export type SetupRequest = z.infer<typeof setupRequestSchema>;
+
+export const loginRequestSchema = z.object({
+	/** The passphrase, or the Supabase account password when `loginMethod` is `supabase`. */
+	passphrase: secretText,
+	/** Needed only when `loginMethod` is `supabase`. */
+	email: z.string().trim().max(320).optional(),
+});
+export type LoginRequest = z.infer<typeof loginRequestSchema>;
+
+export const passphraseChangeSchema = z.object({ current: secretText, next: secretText });
+export type PassphraseChange = z.infer<typeof passphraseChangeSchema>;
+
+/** One signed-in browser. */
+export const deviceSessionSchema = z.object({
+	id: z.string(),
+	createdAt: z.string(),
+	lastSeenAt: z.string(),
+	expiresAt: z.string(),
+	userAgent: z.string(),
+	/** The browser making this request. */
+	current: z.boolean(),
+});
+export type DeviceSession = z.infer<typeof deviceSessionSchema>;
+export const deviceSessionListSchema = z.object({ items: z.array(deviceSessionSchema) });
+export type DeviceSessionList = z.infer<typeof deviceSessionListSchema>;
+
+export const apiTokenSchema = z.object({
+	id: z.string(),
+	name: z.string(),
+	/** Start of the token, to tell tokens apart. The token itself is shown once, when created. */
+	prefix: z.string(),
+	scope: z.enum(TOKEN_SCOPES),
+	createdAt: z.string(),
+	lastUsedAt: z.string().nullable(),
+	revokedAt: z.string().nullable(),
+});
+export type ApiToken = z.infer<typeof apiTokenSchema>;
+export const apiTokenListSchema = z.object({ items: z.array(apiTokenSchema) });
+export type ApiTokenList = z.infer<typeof apiTokenListSchema>;
+
+export const apiTokenCreateSchema = z.object({
+	name: z.string().trim().min(1).max(80),
+	scope: z.enum(TOKEN_SCOPES),
+});
+export type ApiTokenCreate = z.infer<typeof apiTokenCreateSchema>;
+
+export const apiTokenCreatedSchema = apiTokenSchema.extend({ token: z.string() });
+export type ApiTokenCreated = z.infer<typeof apiTokenCreatedSchema>;
+
 /**
  * What the server tells open browser tabs over `GET /api/events` (server-sent events). An event
  * says what changed, never the data itself: the client refetches what it is showing.

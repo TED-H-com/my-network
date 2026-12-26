@@ -1,0 +1,255 @@
+import { BlockList, isIP } from "node:net";
+import { getConnInfo } from "@hono/node-server/conninfo";
+import type { Context, MiddlewareHandler } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { AppError } from "../../shared/errors.ts";
+import { findSession, SESSION_COOKIE, SESSION_MAX_MS } from "../auth/sessions.ts";
+import { findApiToken, type TokenScope } from "../auth/tokens.ts";
+import type { AppContext } from "../context.ts";
+
+/** Who is making a request. */
+export type Principal =
+	| { kind: "session"; sessionId: string; scope: "write"; actor: string }
+	| { kind: "token"; tokenId: string; scope: TokenScope; actor: string };
+
+export type AppEnv = { Variables: { principal: Principal } };
+type Ctx = Context<AppEnv>;
+
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/** Routes that answer without a sign-in. Everything else under `/api/` needs one. */
+const PUBLIC_ROUTES = new Set([
+	"GET /api/health",
+	"GET /api/session",
+	"POST /api/setup",
+	"POST /api/login",
+	"POST /api/logout",
+]);
+/** The calendar feed carries its own secret in the address: calendar apps cannot send headers. */
+const CALENDAR_FEED = /^\/api\/calendar\/[A-Za-z0-9_-]{20,}\.ics$/;
+
+export function isPublicRoute(method: string, path: string): boolean {
+	const verb = method === "HEAD" ? "GET" : method;
+	return PUBLIC_ROUTES.has(`${verb} ${path}`) || (verb === "GET" && CALENDAR_FEED.test(path));
+}
+
+/**
+ * Requests that use POST only to carry a body and change nothing: a read-only token may make them.
+ */
+const READ_ONLY_POSTS: readonly RegExp[] = [
+	/^\/api\/search\/ai$/,
+	/^\/api\/people\/find-by-face$/,
+	/^\/api\/cards\/[^/]+\/preview$/,
+	/^\/api\/print\/[^/]+$/,
+	/^\/api\/export\/[^/]+$/,
+];
+
+export function buildProxyList(entries: readonly string[]): BlockList {
+	const list = new BlockList();
+	for (const entry of entries) {
+		const [address = "", prefix] = entry.split("/");
+		const family = isIP(address) === 6 ? "ipv6" : "ipv4";
+		if (prefix === undefined) list.addAddress(address, family);
+		else list.addSubnet(address, Number(prefix), family);
+	}
+	return list;
+}
+
+function plainAddress(address: string): string {
+	const text = address.trim();
+	return text.toLowerCase().startsWith("::ffff:") && isIP(text.slice(7)) === 4
+		? text.slice(7)
+		: text;
+}
+
+function listed(list: BlockList, address: string): boolean {
+	const family = isIP(address);
+	return family !== 0 && list.check(address, family === 6 ? "ipv6" : "ipv4");
+}
+
+function peerAddress(c: Context): string | null {
+	try {
+		const address = getConnInfo(c).remote.address;
+		return address === undefined ? null : plainAddress(address);
+	} catch {
+		// No socket behind this request (it was handed to the app directly).
+		return null;
+	}
+}
+
+export interface RequestOrigin {
+	/** Address failed sign-ins are counted against. */
+	client: string;
+	/** Whether the connection came from a reverse proxy this installation trusts. */
+	viaTrustedProxy: boolean;
+}
+
+/**
+ * Who is on the other end. `X-Forwarded-For` is believed only when the connection comes from a
+ * trusted proxy; then the client is the right-most address in it that is not itself a trusted
+ * proxy. Anyone else's `X-Forwarded-For` is ignored, so it cannot be used to dodge the sign-in
+ * limit.
+ */
+export function requestOrigin(c: Context, trusted: BlockList): RequestOrigin {
+	const peer = peerAddress(c);
+	if (peer === null) return { client: "direct", viaTrustedProxy: false };
+	if (!listed(trusted, peer)) return { client: peer, viaTrustedProxy: false };
+	const hops = (c.req.header("x-forwarded-for") ?? "")
+		.split(",")
+		.map(plainAddress)
+		.filter((hop) => hop !== "");
+	let client = peer;
+	for (let index = hops.length - 1; index >= 0; index--) {
+		const hop = hops[index];
+		if (hop === undefined || isIP(hop) === 0) break;
+		client = hop;
+		if (!listed(trusted, hop)) break;
+	}
+	return { client, viaTrustedProxy: true };
+}
+
+/** Whether the browser reached us over HTTPS, so the cookie can be marked `Secure`. */
+function isHttps(c: Context, ctx: AppContext): boolean {
+	if (ctx.config.publicUrl?.startsWith("https://") === true) return true;
+	if (new URL(c.req.url).protocol === "https:") return true;
+	// Believed from anyone: a false claim only makes the claimant's own cookie stricter.
+	const forwarded = (c.req.header("x-forwarded-proto") ?? "").split(",")[0]?.trim().toLowerCase();
+	return forwarded === "https";
+}
+
+export function setSessionCookie(c: Context, ctx: AppContext, token: string): void {
+	setCookie(c, SESSION_COOKIE, token, {
+		path: "/",
+		httpOnly: true,
+		sameSite: "Lax",
+		secure: isHttps(c, ctx),
+		// The browser may keep it for the longest a session can live; the server decides when it ends.
+		maxAge: Math.floor(SESSION_MAX_MS / 1000),
+	});
+}
+
+export function clearSessionCookie(c: Context, ctx: AppContext): void {
+	deleteCookie(c, SESSION_COOKIE, { path: "/", secure: isHttps(c, ctx) });
+}
+
+export function sessionToken(c: Context): string | undefined {
+	return getCookie(c, SESSION_COOKIE);
+}
+
+/**
+ * Whether a state-changing request carrying the session cookie really comes from this app's own
+ * pages. Browsers attach cookies to requests other sites trigger; this is what stops such a
+ * request from acting as the owner.
+ *
+ * `Sec-Fetch-Site` is set by the browser and cannot be forged by a page. Browsers without it send
+ * `Origin` on every such request, which must then name this server. A request with neither is
+ * refused: programs that are not browsers sign in with an API token instead of the cookie.
+ */
+export function isSameOrigin(c: Context, ctx: AppContext, origin: RequestOrigin): boolean {
+	const site = c.req.header("sec-fetch-site");
+	if (site !== undefined) return site === "same-origin" || site === "none";
+	const header = c.req.header("origin");
+	if (header === undefined) return false;
+	let host: string;
+	try {
+		host = new URL(header).host.toLowerCase();
+	} catch {
+		return false;
+	}
+	if (host === "") return false;
+	const own = new Set<string>([new URL(c.req.url).host.toLowerCase()]);
+	const hostHeader = c.req.header("host");
+	if (hostHeader !== undefined) own.add(hostHeader.toLowerCase());
+	if (ctx.config.publicUrl !== null) own.add(new URL(ctx.config.publicUrl).host.toLowerCase());
+	if (origin.viaTrustedProxy) {
+		const forwarded = c.req.header("x-forwarded-host")?.split(",")[0]?.trim().toLowerCase();
+		if (forwarded !== undefined && forwarded !== "") own.add(forwarded);
+	}
+	return own.has(host);
+}
+
+function bearerToken(c: Context): string | null {
+	const header = c.req.header("authorization");
+	if (header === undefined) return null;
+	const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+	return match?.[1] ?? "";
+}
+
+/**
+ * Recognises the caller from an API token or the session cookie. Returns null when there is
+ * neither, or when what was sent is not valid; never throws for a bad credential.
+ */
+export async function resolvePrincipal(c: Context, ctx: AppContext): Promise<Principal | null> {
+	const at = ctx.now().toISOString();
+	const bearer = bearerToken(c);
+	if (bearer !== null) {
+		// A request that presents a token is judged by the token alone, never by a cookie as well.
+		const token = await findApiToken(ctx.db, at, bearer);
+		if (token === null) return null;
+		return { kind: "token", tokenId: token.id, scope: token.scope, actor: `token:${token.name}` };
+	}
+	const cookie = sessionToken(c);
+	if (cookie === undefined) return null;
+	const session = await findSession(ctx.db, at, cookie);
+	if (session === null) return null;
+	return { kind: "session", sessionId: session.id, scope: "write", actor: "owner" };
+}
+
+const loginRequired = () =>
+	new AppError("unauthorized", "Sign in to continue", { details: { reason: "login_required" } });
+
+/** Guards everything under `/api/`: sign-in, the same-origin rule for cookies, and token scope. */
+export function requireAuth(ctx: AppContext, trusted: BlockList): MiddlewareHandler<AppEnv> {
+	return async (c: Ctx, next) => {
+		const method = c.req.method;
+		const path = c.req.path;
+		if (isPublicRoute(method, path)) return next();
+
+		const principal = await resolvePrincipal(c, ctx);
+		if (principal === null) throw loginRequired();
+
+		if (!SAFE_METHODS.has(method)) {
+			if (principal.kind === "session") {
+				if (!isSameOrigin(c, ctx, requestOrigin(c, trusted))) {
+					throw new AppError("forbidden", "This request did not come from the app itself", {
+						details: { reason: "cross_site" },
+					});
+				}
+			} else if (
+				principal.scope === "read" &&
+				!(method === "POST" && READ_ONLY_POSTS.some((pattern) => pattern.test(path)))
+			) {
+				throw new AppError("forbidden", "This API token can read but not change anything", {
+					details: { reason: "read_only_token" },
+				});
+			}
+		}
+		c.set("principal", principal);
+		return next();
+	};
+}
+
+/**
+ * For what only the owner in person may do: manage tokens and devices, change the passphrase,
+ * point the app at an AI provider, restore a backup. An API token, however broad, is refused, so
+ * a leaked token cannot mint more tokens or redirect card images elsewhere.
+ */
+export const ownerOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
+	if (c.get("principal").kind !== "session") {
+		throw new AppError("forbidden", "Sign in with the passphrase to do this", {
+			details: { reason: "session_required" },
+		});
+	}
+	return next();
+};
+
+/** The session behind a request that passed `ownerOnly`. */
+export function sessionId(c: Ctx): string {
+	const principal = c.get("principal");
+	if (principal.kind !== "session") {
+		throw new AppError("forbidden", "Sign in with the passphrase to do this", {
+			details: { reason: "session_required" },
+		});
+	}
+	return principal.sessionId;
+}

@@ -1,0 +1,231 @@
+import type { BlockList } from "node:net";
+import type { Context, Hono } from "hono";
+import {
+	apiTokenCreatedSchema,
+	apiTokenCreateSchema,
+	apiTokenListSchema,
+	apiTokenSchema,
+	deviceSessionListSchema,
+	loginRequestSchema,
+	passphraseChangeSchema,
+	type SessionState,
+	sessionStateSchema,
+	setupRequestSchema,
+} from "../../../shared/api.ts";
+import { AppError } from "../../../shared/errors.ts";
+import { PASSPHRASE_MIN_LENGTH, type ScryptCost } from "../../auth/passphrase.ts";
+import type { LoginLimiter } from "../../auth/ratelimit.ts";
+import {
+	createSession,
+	deleteSession,
+	deleteSessions,
+	hashToken,
+	listSessions,
+	pruneSessions,
+} from "../../auth/sessions.ts";
+import {
+	changePassphrase,
+	checkPassphrase,
+	completeSetup,
+	hasPassphrase,
+	loginMethod,
+} from "../../auth/setup.ts";
+import { type SupabaseAuthDeps, verifySupabaseOwner } from "../../auth/supabase.ts";
+import {
+	createApiToken,
+	deleteApiToken,
+	listApiTokens,
+	revokeApiToken,
+} from "../../auth/tokens.ts";
+import type { AppContext } from "../../context.ts";
+import {
+	type AppEnv,
+	clearSessionCookie,
+	isSameOrigin,
+	ownerOnly,
+	type Principal,
+	requestOrigin,
+	resolvePrincipal,
+	sessionId,
+	sessionToken,
+	setSessionCookie,
+} from "../auth.ts";
+
+export interface SessionRouteDeps {
+	limiter: LoginLimiter;
+	trustedProxies: BlockList;
+	/** Cost of new passphrase hashes. Tests lower it; the server never passes one. */
+	scryptCost?: ScryptCost;
+	supabaseAuth?: SupabaseAuthDeps;
+}
+
+const wrongCredentials = (reason: string, message: string) =>
+	new AppError("unauthorized", message, { details: { reason } });
+
+export function registerSessionRoutes(
+	app: Hono<AppEnv>,
+	ctx: AppContext,
+	deps: SessionRouteDeps,
+): void {
+	const method = loginMethod(ctx.config);
+	const at = () => ctx.now().toISOString();
+
+	async function state(principal: Principal | null): Promise<SessionState> {
+		return sessionStateSchema.parse({
+			authenticated: principal !== null,
+			setupRequired: method === "passphrase" && !(await hasPassphrase(ctx.db)),
+			loginMethod: method,
+			passphraseMinLength: PASSPHRASE_MIN_LENGTH,
+			via: principal?.kind ?? null,
+			scope: principal?.scope ?? null,
+		});
+	}
+
+	/** Opens a session for the browser that just proved it is the owner. */
+	async function signIn(c: Context<AppEnv>): Promise<Response> {
+		const now = at();
+		await pruneSessions(ctx.db, now);
+		const { token, session } = await createSession(ctx.db, now, c.req.header("user-agent") ?? "");
+		setSessionCookie(c, ctx, token);
+		ctx.log.info("signed in", { sessionId: session.id.slice(0, 12) });
+		return c.json(
+			await state({ kind: "session", sessionId: session.id, scope: "write", actor: "owner" }),
+		);
+	}
+
+	app.get("/api/session", async (c) => c.json(await state(await resolvePrincipal(c, ctx))));
+
+	app.post("/api/setup", async (c) => {
+		if (method !== "passphrase") {
+			throw new AppError("not_configured", "This installation signs in with Supabase", {
+				details: { reason: "supabase_login" },
+			});
+		}
+		const input = setupRequestSchema.parse(await c.req.json());
+		const { client } = requestOrigin(c, deps.trustedProxies);
+		deps.limiter.check(client, ctx.now().getTime());
+		const done = await completeSetup(ctx.db, at(), input, deps.scryptCost);
+		if (!done) {
+			deps.limiter.fail(client, ctx.now().getTime());
+			ctx.log.warn("setup refused: wrong setup code", { client });
+			throw wrongCredentials("invalid_setup_code", "That setup code is not valid");
+		}
+		deps.limiter.succeed(client);
+		return signIn(c);
+	});
+
+	app.post("/api/login", async (c) => {
+		const input = loginRequestSchema.parse(await c.req.json());
+		const { client } = requestOrigin(c, deps.trustedProxies);
+		deps.limiter.check(client, ctx.now().getTime());
+
+		let accepted: boolean;
+		if (method === "supabase") {
+			const supabase = ctx.config.supabase;
+			if (supabase === null) throw new AppError("internal", "Supabase is not configured");
+			accepted = await verifySupabaseOwner(
+				supabase,
+				input.email ?? "",
+				input.passphrase,
+				deps.supabaseAuth,
+			);
+		} else {
+			if (!(await hasPassphrase(ctx.db))) {
+				throw new AppError("not_configured", "Finish the first-run setup before signing in", {
+					details: { reason: "setup_required" },
+				});
+			}
+			accepted = await checkPassphrase(ctx.db, input.passphrase);
+		}
+		if (!accepted) {
+			deps.limiter.fail(client, ctx.now().getTime());
+			ctx.log.warn("sign-in refused", { client });
+			throw wrongCredentials(
+				"invalid_credentials",
+				method === "supabase" ? "Wrong email or password" : "Wrong passphrase",
+			);
+		}
+		deps.limiter.succeed(client);
+		return signIn(c);
+	});
+
+	app.post("/api/logout", async (c) => {
+		const token = sessionToken(c);
+		if (token !== undefined) {
+			// Another site must not be able to sign the owner out either.
+			if (!isSameOrigin(c, ctx, requestOrigin(c, deps.trustedProxies))) {
+				throw new AppError("forbidden", "This request did not come from the app itself", {
+					details: { reason: "cross_site" },
+				});
+			}
+			await deleteSession(ctx.db, hashToken(token));
+		}
+		clearSessionCookie(c, ctx);
+		return c.body(null, 204);
+	});
+
+	app.use("/api/passphrase", ownerOnly);
+	app.post("/api/passphrase", async (c) => {
+		if (method !== "passphrase") {
+			throw new AppError("not_configured", "The password is managed in Supabase", {
+				details: { reason: "supabase_login" },
+			});
+		}
+		const input = passphraseChangeSchema.parse(await c.req.json());
+		const { client } = requestOrigin(c, deps.trustedProxies);
+		// Counted like a sign-in: an unattended, signed-in browser must not be a place to guess from.
+		deps.limiter.check(client, ctx.now().getTime());
+		const changed = await changePassphrase(
+			ctx.db,
+			at(),
+			{ current: input.current, next: input.next, keepSessionId: sessionId(c) },
+			deps.scryptCost,
+		);
+		if (!changed) {
+			deps.limiter.fail(client, ctx.now().getTime());
+			throw new AppError("forbidden", "The current passphrase is wrong", {
+				details: { reason: "wrong_passphrase" },
+			});
+		}
+		ctx.log.info("passphrase changed; other devices signed out");
+		return c.body(null, 204);
+	});
+
+	app.use("/api/sessions/*", ownerOnly);
+	app.get("/api/sessions", async (c) => {
+		const current = sessionId(c);
+		const items = (await listSessions(ctx.db, at())).map((session) => ({
+			...session,
+			current: session.id === current,
+		}));
+		return c.json(deviceSessionListSchema.parse({ items }));
+	});
+	app.post("/api/sessions/revoke-others", async (c) => {
+		const ended = await deleteSessions(ctx.db, sessionId(c));
+		return c.json({ ended });
+	});
+	app.delete("/api/sessions/:id", async (c) => {
+		const id = c.req.param("id");
+		if (!(await deleteSession(ctx.db, id))) throw new AppError("not_found", "Session not found");
+		if (id === sessionId(c)) clearSessionCookie(c, ctx);
+		return c.body(null, 204);
+	});
+
+	app.use("/api/tokens/*", ownerOnly);
+	app.get("/api/tokens", async (c) =>
+		c.json(apiTokenListSchema.parse({ items: await listApiTokens(ctx.db) })),
+	);
+	app.post("/api/tokens", async (c) => {
+		const input = apiTokenCreateSchema.parse(await c.req.json());
+		const { token, view } = await createApiToken(ctx.db, at(), input);
+		ctx.log.info("API token created", { tokenId: view.id, scope: view.scope });
+		return c.json(apiTokenCreatedSchema.parse({ ...view, token }), 201);
+	});
+	app.post("/api/tokens/:id/revoke", async (c) =>
+		c.json(apiTokenSchema.parse(await revokeApiToken(ctx.db, at(), c.req.param("id")))),
+	);
+	app.delete("/api/tokens/:id", async (c) => {
+		await deleteApiToken(ctx.db, c.req.param("id"));
+		return c.body(null, 204);
+	});
+}

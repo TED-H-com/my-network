@@ -39,6 +39,14 @@ program
 		const server = await startServer(loadConfig(process.env, overrides));
 		out(`My Network is running at ${server.localUrl}`);
 		out(`Data directory: ${server.runtime.ctx.config.dataDir}`);
+		if (server.setupCode !== null) {
+			out("");
+			out("First run. Open the address above and enter this setup code to choose your passphrase:");
+			out("");
+			out(`    ${server.setupCode}`);
+			out("");
+			out("The code works once. Restarting the server issues a new one.");
+		}
 
 		const stop = (signal: NodeJS.Signals) => {
 			server.runtime.ctx.log.info("shutting down", { signal });

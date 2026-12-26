@@ -1,5 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
+import { hasPassphrase, issueSetupCode, loginMethod } from "./auth/setup.ts";
 import { type AppRuntime, createRuntime, type RuntimeOverrides } from "./bootstrap.ts";
 import type { AppConfig } from "./config.ts";
 import { createApp } from "./http/app.ts";
@@ -9,6 +10,11 @@ export interface RunningServer {
 	port: number;
 	/** Address for clients on this machine. */
 	localUrl: string;
+	/**
+	 * Set while the installation has no passphrase yet: the one-time code the owner types on the
+	 * setup page. It is shown to whoever started the server and stored only as a hash.
+	 */
+	setupCode: string | null;
 	close(): Promise<void>;
 }
 
@@ -18,6 +24,16 @@ export async function startServer(
 ): Promise<RunningServer> {
 	const runtime = await createRuntime(config, overrides);
 	const app = createApp(runtime.ctx);
+
+	let setupCode: string | null = null;
+	try {
+		if (loginMethod(config) === "passphrase" && !(await hasPassphrase(runtime.ctx.db))) {
+			setupCode = await issueSetupCode(runtime.ctx.db, runtime.ctx.now().toISOString());
+		}
+	} catch (error) {
+		await runtime.close();
+		throw error;
+	}
 
 	const { server, port } = await new Promise<{
 		server: ReturnType<typeof serve>;
@@ -53,5 +69,5 @@ export async function startServer(
 		return closing;
 	};
 
-	return { runtime, port, localUrl, close };
+	return { runtime, port, localUrl, setupCode, close };
 }

@@ -41,5 +41,9 @@ export function errorResponse(error: unknown, c: Context, log: Logger): Response
 	if (appError.code === "internal") {
 		log.error("request failed", { method: c.req.method, path: c.req.path, error: appError });
 	}
+	const retryAfter = appError.details?.retryAfterSeconds;
+	if (appError.code === "rate_limited" && typeof retryAfter === "number") {
+		c.header("Retry-After", String(retryAfter));
+	}
 	return c.json(toErrorBody(appError), appError.status as ContentfulStatusCode);
 }
