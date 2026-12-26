@@ -301,6 +301,23 @@ it("backs up privately, restores to a fresh installation and refuses to replace 
 	);
 });
 
+it("creates a missing data directory before doctor checks free space", async () => {
+	const dataDir = join(dir, "new", "data");
+	const { stdout } = await cli(["doctor"], { dataDir });
+	expect(stdout).toContain(`ok  data directory  ${dataDir} created, writable`);
+	expect(stdout).toContain("ok  free space");
+	const info = await stat(dataDir);
+	expect(info.isDirectory()).toBe(true);
+	expect(info.mode & 0o777).toBe(0o700);
+});
+
+it("fails doctor when the data path is a regular file", async () => {
+	const dataDir = join(dir, "data");
+	await writeFile(dataDir, "file");
+	const { stdout } = await cli(["doctor"], { dataDir }, 1);
+	expect(stdout).toContain(`fail  data directory  ${dataDir} is not a directory`);
+});
+
 describe("AI commands", () => {
 	const mock = useMockUpstream();
 	function providerEnv() {
