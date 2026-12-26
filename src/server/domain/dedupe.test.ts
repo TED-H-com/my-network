@@ -3,13 +3,14 @@ import { cardContact, draft, draftIdentity } from "../../../test/helpers/drafts.
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
-import { reviewSubject } from "../../shared/review.ts";
+import { type MatchReason, reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
 import {
 	findPersonCandidates,
 	probeFromDetail,
 	probeFromDraft,
 	scanDuplicatePeople,
+	worthAsking,
 } from "./dedupe.ts";
 import { loadPersonDetails } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
@@ -154,6 +155,24 @@ describe("finding people who may be the same person", () => {
 		const [detail] = await loadPersonDetails(ctx.db, [kept]);
 		if (detail === undefined) throw new Error("person not found");
 		expect(await findPersonCandidates(ctx.db, probeFromDetail(detail), REGION)).toEqual([]);
+	});
+
+	it("holds back a mild resemblance and a shared office line until they add up", () => {
+		const candidate = (reasons: MatchReason[], faceSimilarity: number | null, score: number) => ({
+			personId: "someone",
+			reasons,
+			faceSimilarity,
+			score,
+		});
+		expect(worthAsking(candidate(["face"], 0.42, 0.42), 0.5)).toBe(false);
+		expect(worthAsking(candidate(["face"], 0.5, 0.5), 0.5)).toBe(true);
+		// The line is the owner's: lowered, the same face is asked about; raised, a closer one is not.
+		expect(worthAsking(candidate(["face"], 0.42, 0.42), 0.4)).toBe(true);
+		expect(worthAsking(candidate(["face"], 0.55, 0.55), 0.6)).toBe(false);
+		expect(worthAsking(candidate(["phone"], null, 0.3), 0.5)).toBe(false);
+		expect(worthAsking(candidate(["face", "phone"], 0.42, 0.594), 0.5)).toBe(true);
+		expect(worthAsking(candidate(["name"], null, 0.5), 0.5)).toBe(true);
+		expect(worthAsking(candidate(["email"], null, 0.9), 0.5)).toBe(true);
 	});
 
 	it("asks about a likely pair once, and not about colleagues who share an office line", async () => {

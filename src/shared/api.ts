@@ -191,7 +191,16 @@ export const cardCodeSchema = z.object({
 export type CardCode = z.infer<typeof cardCodeSchema>;
 
 /** Someone already stored who may be the holder of a card, with the evidence. */
-export const cardCandidateSchema = personCandidateSchema.extend({ person: personSummarySchema });
+/**
+ * `likely`: worth a question to the owner (the same e-mail address, mobile number or name, or a
+ * strong resemblance). `possible`: only a mild resemblance or a shared office line; listed for
+ * the owner who is looking at the card, never asked about.
+ */
+export const CANDIDATE_STRENGTHS = ["likely", "possible"] as const;
+export const cardCandidateSchema = personCandidateSchema.extend({
+	person: personSummarySchema,
+	strength: z.enum(CANDIDATE_STRENGTHS),
+});
 export type CardCandidate = z.infer<typeof cardCandidateSchema>;
 
 /** Everything the review screen of one card shows. */

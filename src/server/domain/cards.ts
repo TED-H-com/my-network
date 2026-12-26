@@ -40,7 +40,7 @@ import { parseQrPayload } from "../qr/payload.ts";
 import { enqueuePrepare, enqueueRead } from "./card-queue.ts";
 import { recordChange } from "./changelog.ts";
 import { faceIdsOfCard } from "./confirm.ts";
-import { findPersonCandidates, probeFromDraft } from "./dedupe.ts";
+import { findPersonCandidates, probeFromDraft, worthAsking } from "./dedupe.ts";
 import {
 	faceMatchesForFaces,
 	getCardFaces,
@@ -50,7 +50,7 @@ import {
 } from "./faces.ts";
 import { loadPersonSummaries, refreshPersonSearch } from "./people-read.ts";
 import { askReviewItem, closeReviewItems } from "./review.ts";
-import { defaultRegion } from "./settings.ts";
+import { defaultRegion, readSetting } from "./settings.ts";
 
 type Ctx = Pick<AppContext, "db" | "blobs" | "now" | "events">;
 
@@ -411,10 +411,13 @@ export async function getCardDetail(db: Queryable, id: string): Promise<CardDeta
 	const people = new Map(
 		(await loadPersonSummaries(db, [...wanted])).map((person) => [person.id, person]),
 	);
+	const { strongThreshold } = await readSetting(db, "face");
 	const candidates: CardCandidate[] = [];
 	for (const candidate of found) {
 		const person = people.get(candidate.personId);
-		if (person !== undefined) candidates.push({ ...candidate, person });
+		if (person === undefined) continue;
+		const strength = worthAsking(candidate, strongThreshold) ? "likely" : "possible";
+		candidates.push({ ...candidate, person, strength });
 	}
 
 	return {
@@ -458,8 +461,9 @@ export async function getCardDetail(db: Queryable, id: string): Promise<CardDeta
 
 /**
  * Brings the "this card may belong to someone you already have" question up to date with the
- * card's draft and faces: asked or refreshed while there are candidates, withdrawn when there
- * are none left. A question the owner has already answered is not asked again.
+ * card's draft and faces: asked or refreshed while someone is worth asking about, withdrawn when
+ * nobody is. The question names only those people; the rest stay on the card's own list. A
+ * question the owner has already answered is not asked again. Returns everyone found.
  */
 export async function refreshCardCandidates(
 	ctx: Pick<AppContext, "db" | "now" | "events">,
@@ -475,7 +479,9 @@ export async function refreshCardCandidates(
 			.executeTakeFirst();
 		if (card === undefined || card.status !== "draft") return { candidates: [], changed: false };
 		const found = await findCardCandidates(tx, cardId, draftOf(card));
-		if (found.length === 0) {
+		const { strongThreshold } = await readSetting(tx, "face");
+		const likely = found.filter((candidate) => worthAsking(candidate, strongThreshold));
+		if (likely.length === 0) {
 			const closed = await closeReviewItems(tx, at, { subjectKey }, "dismissed", {
 				reason: "no_candidates",
 			});
@@ -485,7 +491,7 @@ export async function refreshCardCandidates(
 			kind: "duplicate_person",
 			subjectKey,
 			cardId,
-			payload: { scope: "card", candidates: found },
+			payload: { scope: "card", candidates: likely },
 		});
 		return { candidates: found, changed: true };
 	});

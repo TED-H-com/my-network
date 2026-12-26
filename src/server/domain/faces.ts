@@ -180,8 +180,9 @@ async function cardOfFace(
 }
 
 /**
- * Asks the owner whose face this is, when it resembles someone stored and nobody has claimed it.
- * Returns the candidates either way.
+ * Asks the owner whose face this is, when it strongly resembles someone stored and nobody has
+ * claimed it. The question names only those people. A milder resemblance is not worth a question
+ * of its own; it is returned all the same, for whoever is looking at the face.
  *
  * A question the owner already answered is not asked again, unless `reopenFor` names a person
  * who has become a candidate since: new evidence is a new question.
@@ -196,12 +197,14 @@ export async function suggestForFace(
 	if (face.person_id !== null) return [];
 	const subjectKey = reviewSubject.faceMatch(faceId);
 	const candidates = await matchFace(db, faceId);
-	if (candidates.length === 0) {
+	const { strongThreshold } = await readSetting(db, "face");
+	const strong = candidates.filter((candidate) => candidate.similarity >= strongThreshold);
+	if (strong.length === 0) {
 		await closeReviewItems(db, at, { subjectKey }, "dismissed", { reason: "no_candidates" });
-		return [];
+		return candidates;
 	}
 	let reopen = false;
-	if (subject.reopenFor !== undefined) {
+	if (strong.some((candidate) => candidate.personId === subject.reopenFor)) {
 		const earlier = await db
 			.selectFrom("review_item")
 			.select("payload_json")
@@ -222,7 +225,7 @@ export async function suggestForFace(
 			cardId: subject.cardId ?? (await cardOfFace(db, face)),
 			payload: {
 				faceId,
-				candidates: candidates.map((candidate) => ({
+				candidates: strong.map((candidate) => ({
 					personId: candidate.personId,
 					similarity: candidate.similarity,
 				})),
@@ -234,9 +237,9 @@ export async function suggestForFace(
 }
 
 /**
- * A newly confirmed face is new evidence. Every face nobody has claimed that resembles it is put
- * to the owner: this is how a second card, photographed with the same person, finds its way to
- * the person the first card belongs to. Returns the faces that were asked about.
+ * A newly confirmed face is new evidence. Every face nobody has claimed that strongly resembles
+ * it is put to the owner: this is how a second card, photographed with the same person, finds its
+ * way to the person the first card belongs to. Returns the faces that were asked about.
  */
 async function askAboutLookalikes(
 	db: Queryable,
@@ -245,7 +248,7 @@ async function askAboutLookalikes(
 	personId: string,
 ): Promise<string[]> {
 	if (confirmed.embedding.byteLength !== EMBEDDING_SIZE * 4) return [];
-	const { suggestThreshold } = await readSetting(db, "face");
+	const { strongThreshold } = await readSetting(db, "face");
 	const reference = bytesToEmbedding(confirmed.embedding);
 	const unclaimed = await db
 		.selectFrom("face")
@@ -256,8 +259,9 @@ async function askAboutLookalikes(
 	const asked: string[] = [];
 	for (const row of unclaimed) {
 		if (row.id === confirmed.id || row.embedding.byteLength !== EMBEDDING_SIZE * 4) continue;
-		if (cosineSimilarity(reference, bytesToEmbedding(row.embedding)) < suggestThreshold) continue;
+		if (cosineSimilarity(reference, bytesToEmbedding(row.embedding)) < strongThreshold) continue;
 		const candidates = await suggestForFace(db, at, row.id, { reopenFor: personId });
+		// Not asked when the owner has already said this face is not this person.
 		if (candidates.some((candidate) => candidate.personId === personId)) asked.push(row.id);
 	}
 	return asked;

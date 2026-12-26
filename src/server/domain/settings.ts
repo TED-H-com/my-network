@@ -30,10 +30,22 @@ const storedAiSchema = z.object({
 	apiKeyEncrypted: z.string().nullable().default(null),
 });
 
+/**
+ * Two thresholds, because a resemblance has two uses. Measured on the fixture portraits, 4 of 501
+ * pairs of different people reach 0.363 and none reaches 0.5; of 27 pairs of the same person all
+ * reach 0.363 and 19 reach 0.5. So with a few hundred people stored, almost every new face
+ * resembles somebody at 0.363: enough to list where the owner is looking, too weak to interrupt.
+ */
 export const faceSettingsSchema = z.object({
-	/** Cosine similarity from which a stored person is offered as a possible match. */
+	/**
+	 * Cosine similarity from which a stored person is offered as a possible match: listed where the
+	 * owner is looking, and counted as support when other details point to the same person.
+	 */
 	suggestThreshold: z.number().min(0).max(1).default(0.363),
-	/** Cosine similarity from which a match is shown as likely. Still never applied automatically. */
+	/**
+	 * Cosine similarity from which a resemblance alone is put to the owner as a question. Still
+	 * never applied without the owner.
+	 */
 	strongThreshold: z.number().min(0).max(1).default(0.5),
 });
 export type FaceSettings = z.infer<typeof faceSettingsSchema>;

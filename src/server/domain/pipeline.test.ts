@@ -1,7 +1,7 @@
 import QRCode from "qrcode";
 import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
-import { draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
+import { cardContact, draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
 import {
 	embedding,
 	insertFace,
@@ -488,6 +488,90 @@ describe("the work on a captured card", () => {
 		expect(after.identities[0]?.titles.map((title) => title.title.local)).toEqual(["常務理事"]);
 		expect(await getCard(ctx.db, card.id)).toMatchObject({ status: "confirmed", personId: wang });
 		expect(await questions()).toEqual([]);
+	});
+
+	it("lists a mild resemblance or a shared office line, and asks only once they add up", async () => {
+		// No provider: the owner types the drafts, so each step changes one thing.
+		const running = await open({});
+		const office = "(02) 2345-6789";
+		const wang = await add(
+			person(
+				{ local: "王大明" },
+				{
+					identities: [
+						identity({ local: "範例科技股份有限公司" }, [{ local: "經理" }], {
+							contacts: [contact("phone", office)],
+						}),
+					],
+				},
+			),
+		);
+		await insertFace(ctx, embedding({ 0: 1 }), { personId: wang });
+		const stranger = (contacts: ReturnType<typeof cardContact>[] = []) =>
+			draft({ local: "李小華" }, [
+				draftIdentity({ local: "範例科技股份有限公司" }, [{ local: "專員" }], { contacts }),
+			]);
+		const candidatesOf = async (cardId: string) =>
+			(await getCardDetail(ctx.db, cardId)).candidates.map((candidate) => ({
+				personId: candidate.personId,
+				reasons: candidate.reasons,
+				strength: candidate.strength,
+			}));
+
+		// A portrait that looks a little like Wang, as strangers sometimes do.
+		engine.next();
+		engine.next({ vector: towards(0, 0.42, 9) });
+		const lookalike = await createCard(ctx, {
+			front: await deskPhoto(),
+			portrait: await photoBytes(41),
+		});
+		await running.idle();
+		await saveCardDraft(ctx, lookalike.id, stranger());
+		expect(await candidatesOf(lookalike.id)).toEqual([
+			{ personId: wang, reasons: ["face"], strength: "possible" },
+		]);
+		expect(await questions()).toEqual([]);
+
+		// The same office line on top of it: now the two together are worth a question.
+		await saveCardDraft(ctx, lookalike.id, stranger([cardContact("phone", office)]));
+		expect(await candidatesOf(lookalike.id)).toEqual([
+			{ personId: wang, reasons: ["face", "phone"], strength: "likely" },
+		]);
+		expect(await questions()).toMatchObject([
+			{
+				kind: "duplicate_person",
+				cardId: lookalike.id,
+				payload: { candidates: [{ personId: wang }] },
+			},
+		]);
+		await saveCardDraft(ctx, lookalike.id, stranger());
+		expect(await questions()).toEqual([]);
+
+		// A colleague's card: the office line alone is listed and not asked about.
+		engine.next();
+		const colleague = await createCard(ctx, { front: await deskPhoto(4) });
+		await running.idle();
+		await saveCardDraft(ctx, colleague.id, stranger([cardContact("phone", office)]));
+		expect(await candidatesOf(colleague.id)).toEqual([
+			{ personId: wang, reasons: ["phone"], strength: "possible" },
+		]);
+		expect(await questions()).toEqual([]);
+
+		// A portrait that looks much like Wang is worth a question whatever the card says.
+		engine.next();
+		engine.next({ vector: towards(0, 0.62, 10) });
+		const twin = await createCard(ctx, {
+			front: await deskPhoto(5),
+			portrait: await photoBytes(42),
+		});
+		await running.idle();
+		await saveCardDraft(ctx, twin.id, stranger());
+		expect(await candidatesOf(twin.id)).toEqual([
+			{ personId: wang, reasons: ["face"], strength: "likely" },
+		]);
+		expect(await questions()).toMatchObject([
+			{ kind: "duplicate_person", cardId: twin.id, payload: { candidates: [{ personId: wang }] } },
+		]);
 	});
 
 	it("finds a portrait printed on the card", async () => {

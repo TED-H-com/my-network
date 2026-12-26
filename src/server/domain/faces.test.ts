@@ -35,6 +35,7 @@ import { archivePerson } from "./lifecycle.ts";
 import { mergePeople } from "./merge.ts";
 import { getPerson, listPeople, savePerson } from "./people.ts";
 import { listReviewItems, reviewQuerySchema } from "./review.ts";
+import { writeSetting } from "./settings.ts";
 
 /** Two unit vectors built this way have a cosine similarity of exactly `similarity`. */
 const towards = (axis: number, similarity: number, other: number) =>
@@ -109,6 +110,51 @@ describe("faces", () => {
 		const kept = await add("王大明（另一筆）");
 		await mergePeople(ctx, kept, wang, "owner");
 		expect((await matchEmbedding(ctx.db, probe, options)).map((c) => c.personId)).toEqual([kept]);
+	});
+
+	it("asks about a strong resemblance only; a mild one is listed for whoever is looking", async () => {
+		const wang = await add("王大明");
+		const lin = await add("林小美");
+		await insertFace(ctx, embedding({ 0: 1 }), { personId: wang });
+		await insertFace(ctx, embedding({ 1: 1 }), { personId: lin });
+		const asked = async () =>
+			(await questions()).map((item) => (item.payload as { faceId: string }).faceId).sort();
+		const suggest = (faceId: string) =>
+			inTx<Awaited<ReturnType<typeof suggestForFace>>>((tx) => suggestForFace(tx, at(), faceId));
+
+		// 0.42 is what two strangers reach now and then. Listed, not asked about.
+		const mild = await insertFace(ctx, towards(0, 0.42, 50));
+		const offered = await suggest(mild);
+		expect(offered.map((candidate) => candidate.personId)).toEqual([wang]);
+		expect(offered[0]?.similarity).toBeCloseTo(0.42, 5);
+		expect(await questions()).toEqual([]);
+		expect((await matchFace(ctx.db, mild)).map((candidate) => candidate.personId)).toEqual([wang]);
+		expect((await faceMatchesForFaces(ctx.db, [mild])).get(wang)).toBeCloseTo(0.42, 5);
+
+		// Much like Lin and a little like Wang: both are returned, the question names Lin alone.
+		const both = await insertFace(
+			ctx,
+			embedding({ 0: 0.45, 1: 0.8, 51: Math.sqrt(1 - 0.45 ** 2 - 0.8 ** 2) }),
+		);
+		expect((await suggest(both)).map((candidate) => candidate.personId)).toEqual([lin, wang]);
+		const [question] = await questions();
+		expect(question?.payload).toEqual({
+			faceId: both,
+			candidates: [{ personId: lin, similarity: expect.closeTo(0.8, 5) }],
+		});
+
+		// A newly confirmed face is held against the unclaimed ones by the same rule.
+		const twin = await insertFace(ctx, towards(2, 0.9, 60));
+		await insertFace(ctx, towards(2, 0.45, 61));
+		const chen = await add("陳志明");
+		const chenFace = await insertFace(ctx, embedding({ 2: 1 }));
+		await inTx((tx) => assignFace(tx, at(), chenFace, chen, { actor: "owner" }));
+		expect(await asked()).toEqual([both, twin].sort());
+
+		// The line is the owner's to move.
+		await writeSetting(ctx.db, at(), "face", { suggestThreshold: 0.363, strongThreshold: 0.4 });
+		await suggest(mild);
+		expect(await asked()).toEqual([both, twin, mild].sort());
 	});
 
 	it("asks whose face it is, and never offers again someone the owner ruled out", async () => {

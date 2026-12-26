@@ -222,6 +222,20 @@ export async function findPersonCandidates(
 const PAIR_THRESHOLD = 0.5;
 
 /**
+ * Whether a candidate is worth interrupting the owner for. A strong resemblance is, by itself.
+ * A mild one is not: with a few hundred people stored, nearly every new face mildly resembles
+ * somebody. Nor is a shared office line. Either still counts together with other evidence, and
+ * every candidate stays on the list the owner sees when looking at the card.
+ */
+export function worthAsking(candidate: PersonCandidate, strongFaceThreshold: number): boolean {
+	if (candidate.faceSimilarity !== null && candidate.faceSimilarity >= strongFaceThreshold) {
+		return true;
+	}
+	if (candidate.reasons.every((reason) => reason === "face")) return false;
+	return candidate.score >= PAIR_THRESHOLD;
+}
+
+/**
  * Looks through all stored people for pairs that may be one person and opens a review item for
  * each pair. A pair the owner already answered ("not the same person") is not asked again.
  */
