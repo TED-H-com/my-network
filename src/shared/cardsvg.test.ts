@@ -323,6 +323,7 @@ describe("QR encoding", () => {
 			expect.objectContaining({
 				code: "bad_request",
 				message: expect.stringContaining("too long"),
+				details: { reason: "qr_too_long" },
 			}),
 		);
 	});

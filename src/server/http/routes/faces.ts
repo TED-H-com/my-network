@@ -63,22 +63,24 @@ export function registerFaceRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.post("/api/faces/:id/assign", async (c) => {
 		const { personId } = faceAssignSchema.parse(await jsonBody(c));
-		await applyFaceDecision(
+		const cardId = await applyFaceDecision(
 			ctx,
 			c.req.param("id"),
 			{ action: "assign", personId },
 			c.get("principal").actor,
 		);
+		if (cardId !== null) await refreshCardCandidates(ctx, cardId);
 		return c.body(null, 204);
 	});
 
 	app.post("/api/faces/:id/unassign", async (c) => {
-		await applyFaceDecision(
+		const cardId = await applyFaceDecision(
 			ctx,
 			c.req.param("id"),
 			{ action: "unassign" },
 			c.get("principal").actor,
 		);
+		if (cardId !== null) await refreshCardCandidates(ctx, cardId);
 		return c.body(null, 204);
 	});
 

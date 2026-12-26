@@ -9,7 +9,7 @@ import { cardSvgQuerySchema, scanSheetQuerySchema } from "../../shared/api.ts";
 import { bilingual } from "../../shared/bilingual.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
-import { identityVCard } from "../export/vcard.ts";
+import { identityVCard, parseVCards } from "../export/vcard.ts";
 import { cardSvgToPng } from "../print/card-png.ts";
 import { decodeCodes } from "../qr/decode.ts";
 import { createCard } from "./cards.ts";
@@ -66,13 +66,14 @@ it("keeps printed roles separate and decodes both rasterised QR codes to their e
 		expect(card.titles.map((t) => t.latin)).toEqual(
 			role.isPrimary ? ["Manager", "Director"] : ["President"],
 		);
-		const { svg, overflow } = await renderIdentityCard(
+		const { svg, overflow, qr } = await renderIdentityCard(
 			ctx,
 			saved.id,
 			role.id,
 			cardSvgQuerySchema.parse({}),
 		);
 		expect(overflow).toEqual([]);
+		expect(qr).toBe("full");
 		expect(svg).toContain("王大明");
 		expect(svg).toContain("David Wang");
 		if (role.isPrimary) expect(svg).toContain("電話 02 2345 6789 #23");
@@ -88,6 +89,20 @@ it("keeps printed roles separate and decodes both rasterised QR codes to their e
 			productId: "My Network",
 		});
 		expect(card.qrText).toBe(expected);
+		const [parsed] = parseVCards(expected);
+		if (!parsed) throw new Error("Missing vCard");
+		// Compare every work contact against the values printed for this role.
+		expect(parsed.emails.map((c) => c.value)).toEqual(
+			card.contacts.filter((c) => c.kind === "email").map((c) => c.value),
+		);
+		expect(parsed.phones.map((c) => c.value)).toEqual(role.isPrimary ? ["+886223456789"] : []);
+		expect(parsed.urls.map((c) => c.value)).toEqual(
+			card.contacts.filter((c) => c.kind === "line").map((c) => `https://line.me/ti/p/~${c.value}`),
+		);
+		expect(parsed.addresses.map((c) => c.street)).toEqual(
+			card.contacts.filter((c) => c.kind === "address").flatMap((c) => [c.value, c.valueLatin]),
+		);
+		expect(parsed.socials).toEqual([]);
 		for (const privateText of [
 			"personal@example.com",
 			"old@example.com",
@@ -125,16 +140,14 @@ it("uses the flattened sides in request order, falling back independently to the
 		back: await renderTestCard({ width: 720 }),
 	});
 	const second = await createCard(ctx, { front: await renderTestCard({ width: 730 }) });
-	for (const side of ["front", "back"] as const) {
-		const bytes = await renderTestCard({ width: side === "front" ? 610 : 620 });
-		const cropped = await saveBlob(ctx, ctx.db, { bytes, mime: "image/jpeg" });
-		await ctx.db
-			.updateTable("card_image")
-			.set({ cropped_sha: cropped })
-			.where("card_id", "=", first.id)
-			.where("side", "=", side)
-			.execute();
-	}
+	const bytes = await renderTestCard({ width: 610 });
+	const cropped = await saveBlob(ctx, ctx.db, { bytes, mime: "image/jpeg" });
+	await ctx.db
+		.updateTable("card_image")
+		.set({ cropped_sha: cropped })
+		.where("card_id", "=", first.id)
+		.where("side", "=", "front")
+		.execute();
 	const widths = async (backs: string) => {
 		const { pdf } = await scanSheet(
 			ctx,
@@ -150,5 +163,5 @@ it("uses the flattened sides in request order, falling back independently to the
 			);
 	};
 	expect(await widths("none")).toEqual([730, 610]);
-	expect(await widths("beside")).toEqual([730, 610, 620]);
+	expect(await widths("beside")).toEqual([730, 610, 720]);
 });

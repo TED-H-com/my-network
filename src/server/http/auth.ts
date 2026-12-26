@@ -38,6 +38,7 @@ export function isPublicRoute(method: string, path: string): boolean {
  */
 const READ_ONLY_POSTS: readonly RegExp[] = [
 	/^\/api\/mcp$/,
+	/^\/api\/export\/[^/]+$/,
 	/^\/api\/people\/find-by-face$/,
 	/^\/api\/cards\/[^/]+\/preview$/,
 ];
@@ -107,7 +108,7 @@ export function requestOrigin(c: Context, trusted: BlockList): RequestOrigin {
 }
 
 /** Whether the browser reached us over HTTPS, so the cookie can be marked `Secure`. */
-function isHttps(c: Context, ctx: AppContext): boolean {
+export function isHttps(c: Context, ctx: AppContext): boolean {
 	if (ctx.config.publicUrl?.startsWith("https://") === true) return true;
 	if (new URL(c.req.url).protocol === "https:") return true;
 	// Believed from anyone: a false claim only makes the claimant's own cookie stricter.

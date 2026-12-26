@@ -388,6 +388,32 @@ export async function findCardCandidates(
 	});
 }
 
+async function cardCandidates(db: Queryable, card: CardTable, draft: CardDraft) {
+	const found = card.status === "draft" ? await findCardCandidates(db, card.id, draft) : [];
+
+	const wanted = new Set(found.map((candidate) => candidate.personId));
+	if (card.person_id !== null) wanted.add(card.person_id);
+	if (card.introducer_person_id !== null) wanted.add(card.introducer_person_id);
+	const people = new Map(
+		(await loadPersonSummaries(db, [...wanted])).map((person) => [person.id, person]),
+	);
+	const { strongThreshold } = await readSetting(db, "face");
+	const candidates: CardCandidate[] = [];
+	for (const candidate of found) {
+		const person = people.get(candidate.personId);
+		if (person === undefined) continue;
+		const strength = worthAsking(candidate, strongThreshold) ? "likely" : "possible";
+		candidates.push({ ...candidate, person, strength });
+	}
+
+	return { people, candidates };
+}
+
+export async function getCardCandidates(db: Queryable, id: string): Promise<CardCandidate[]> {
+	const card = await loadCardRow(db, id);
+	return (await cardCandidates(db, card, draftOf(card))).candidates;
+}
+
 export async function getCardDetail(db: Queryable, id: string): Promise<CardDetail> {
 	const card = await loadCardRow(db, id);
 	const images = await db.selectFrom("card_image").selectAll().where("card_id", "=", id).execute();
@@ -407,22 +433,7 @@ export async function getCardDetail(db: Queryable, id: string): Promise<CardDeta
 					.execute();
 	const { photos, printed } = await getCardFaces(db, id);
 	const draft = draftOf(card);
-	const found = card.status === "draft" ? await findCardCandidates(db, id, draft) : [];
-
-	const wanted = new Set(found.map((candidate) => candidate.personId));
-	if (card.person_id !== null) wanted.add(card.person_id);
-	if (card.introducer_person_id !== null) wanted.add(card.introducer_person_id);
-	const people = new Map(
-		(await loadPersonSummaries(db, [...wanted])).map((person) => [person.id, person]),
-	);
-	const { strongThreshold } = await readSetting(db, "face");
-	const candidates: CardCandidate[] = [];
-	for (const candidate of found) {
-		const person = people.get(candidate.personId);
-		if (person === undefined) continue;
-		const strength = worthAsking(candidate, strongThreshold) ? "likely" : "possible";
-		candidates.push({ ...candidate, person, strength });
-	}
+	const { people, candidates } = await cardCandidates(db, card, draft);
 
 	return {
 		...toCardSummary(card, images),

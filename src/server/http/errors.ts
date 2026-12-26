@@ -39,7 +39,8 @@ export function toAppError(error: unknown): AppError {
 export function errorResponse(error: unknown, c: Context, log: Logger): Response {
 	const appError = toAppError(error);
 	if (appError.code === "internal") {
-		log.error("request failed", { method: c.req.method, path: c.req.path, error: appError });
+		const path = c.req.path.startsWith("/api/calendar/") ? "/api/calendar/[redacted]" : c.req.path;
+		log.error("request failed", { method: c.req.method, path, error: appError });
 	}
 	const retryAfter = appError.details?.retryAfterSeconds;
 	if (appError.code === "rate_limited" && typeof retryAfter === "number") {

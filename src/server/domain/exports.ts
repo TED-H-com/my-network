@@ -6,7 +6,7 @@ import type {
 	PersonVCardQuery,
 	VCardExportQuery,
 } from "../../shared/api.ts";
-import { AppError, notFound } from "../../shared/errors.ts";
+import { AppError } from "../../shared/errors.ts";
 import { addDays, localDate } from "../../shared/ids.ts";
 import type { Identity, PersonDetail } from "../../shared/model.ts";
 import { hashToken } from "../auth/sessions.ts";
@@ -16,7 +16,7 @@ import { toCsv, toGoogleCsv } from "../export/csv.ts";
 import { toIcsCalendar } from "../export/ics.ts";
 import { toJsonExport } from "../export/json.ts";
 import type { ExportLanguage } from "../export/labels.ts";
-import { identityVCard, sideBySide, toVCards } from "../export/vcard.ts";
+import { identityVCard, isActiveContact, sideBySide, toVCards } from "../export/vcard.ts";
 import { normalizePhoto } from "../imaging/normalize.ts";
 import { appVersion } from "../version.ts";
 import { filterFromQuery, findPeopleIds, getPerson } from "./people.ts";
@@ -39,7 +39,7 @@ export async function portraitJpeg(ctx: AppContext, sha: string, size: number) {
 export function publicRole(role: Identity): Identity {
 	return {
 		...role,
-		contacts: role.contacts.filter((contact) => contact.status !== "retired"),
+		contacts: role.contacts.filter(isActiveContact),
 		titles: role.titles.filter((title) => title.isCurrent),
 		note: "",
 		startDate: null,
@@ -85,7 +85,18 @@ async function vCard(
 	};
 	if ("photos" in query && query.photos === "1") {
 		const sha = person.avatarSha ?? person.photos[0]?.originalSha;
-		if (sha) options.photos.set(person.id, await portraitJpeg(ctx, sha, 512));
+		if (sha) {
+			try {
+				options.photos.set(person.id, await portraitJpeg(ctx, sha, 512));
+			} catch (error) {
+				// A missing or unreadable portrait should not interrupt the download.
+				if (
+					!(error instanceof AppError) ||
+					(error.code !== "not_found" && error.code !== "unsupported_media")
+				)
+					throw error;
+			}
+		}
 	}
 	const publicV4 = query.version === "4.0" && query.audience === "public";
 	const record = publicV4 ? publicRecord(person, identityId) : person;
@@ -249,7 +260,7 @@ export async function revokeCalendarFeed(ctx: AppContext) {
 export async function calendarFeed(ctx: AppContext, token: string) {
 	const hash = await feedHash(ctx);
 	if (!hash || !timingSafeEqual(Buffer.from(hash, "hex"), Buffer.from(hashToken(token), "hex"))) {
-		throw notFound("Calendar");
+		throw new AppError("not_found", "No such API route");
 	}
 	const now = ctx.now();
 	const today = localDate(ctx.config.timeZone, now);

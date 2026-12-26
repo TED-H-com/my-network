@@ -332,6 +332,11 @@ function roleName(identity: Identity, prefer: Script): string {
 	);
 }
 
+/** Only active details from the selected role belong on a public card. */
+export function isActiveContact(contact: Contact): boolean {
+	return contact.status !== "retired";
+}
+
 /** The 3.0 card: what a phone's address book can show, dial and search. */
 function addressBookCard(
 	person: PersonDetail,
@@ -379,7 +384,7 @@ function addressBookCard(
 		return true;
 	}
 	function contact(c: Contact, scope: "WORK" | "HOME", roleLabel: string) {
-		if (c.status === "retired") return;
+		if (!isActiveContact(c)) return;
 		const raw = c.value || c.normalized;
 		const pref = c.isPrimary ? ",PREF" : "";
 		const label = c.label || roleLabel;

@@ -121,7 +121,7 @@ export function qrPath(text: string, x: number, y: number, size: number, level: 
 	if (![x, y, size].every(Number.isFinite) || size <= 0 || !text)
 		throw badRequest("Invalid QR parameters");
 	const matrix = encode(text, level);
-	if (!matrix) throw badRequest("QR text is too long for the card");
+	if (!matrix) throw badRequest("QR text is too long for the card", { reason: "qr_too_long" });
 	return pathFor(matrix, x, y, size);
 }
 
@@ -141,7 +141,7 @@ function cardCode(text: string, limit: number) {
 				`<g transform="translate(${x} ${y})"><rect width="${size}" height="${size}" fill="white"/><path fill="black" shape-rendering="crispEdges" d="${d}"/></g>`,
 		};
 	}
-	throw badRequest("QR text is too long for the card");
+	throw badRequest("QR text is too long for the card", { reason: "qr_too_long" });
 }
 
 interface Row {

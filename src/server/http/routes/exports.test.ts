@@ -1,13 +1,18 @@
+import { once } from "node:events";
+import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { embedding, insertFace, insertPhoto } from "../../../../test/helpers/faces.ts";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
-import { contact, ouyang, PRIVATE, wangDaming } from "../../../../test/helpers/people.ts";
+import { contact, ouyang, PRIVATE, person, wangDaming } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import { calendarFeedCreatedSchema } from "../../../shared/api.ts";
 import { createApiToken } from "../../auth/tokens.ts";
-import { savePerson } from "../../domain/people.ts";
+import { getPerson, savePerson } from "../../domain/people.ts";
+import { applyPersonEdit } from "../../domain/person-edit.ts";
 import { parseJsonExport } from "../../export/json.ts";
 import { parseVCards } from "../../export/vcard.ts";
 import { parseImportFile } from "../../import/index.ts";
+import { createLogger } from "../../log.ts";
 
 let runtime: TestRuntime;
 let client: TestClient;
@@ -57,6 +62,22 @@ it("serves all download formats to a read token with local dates and a single CS
 		);
 		expect(response.headers.get("cache-control")).toBe("no-store");
 		const bytes = Buffer.from(await response.arrayBuffer());
+		if (path.startsWith("/api/export/")) {
+			const url = new URL(path, "http://localhost");
+			const body = {
+				...Object.fromEntries(url.searchParams),
+				...(url.searchParams.has("ids") ? { ids: [saved.id] } : {}),
+			};
+			const posted = await client.anonymous(url.pathname, {
+				method: "POST",
+				headers: { ...headers, "Content-Type": "application/json" },
+				body: JSON.stringify(body),
+			});
+			expect(posted.status).toBe(200);
+			for (const key of ["content-type", "content-disposition", "cache-control"])
+				expect(posted.headers.get(key)).toBe(response.headers.get(key));
+			expect(Buffer.from(await posted.arrayBuffer()).equals(bytes)).toBe(true);
+		}
 		const text = bytes.toString();
 		if (ext === "csv") {
 			expect(text.startsWith("\uFEFF")).toBe(true);
@@ -136,6 +157,82 @@ it("rejects malformed selections and options before sending a download", async (
 	).toBe(404);
 });
 
+it("exports 3000 selected IDs in order through a real HTTP server", async () => {
+	const { ctx } = runtime;
+	const ids: string[] = [];
+	await ctx.db.transaction().execute(async (tx) => {
+		for (let i = 0; i < 3001; i++) {
+			const { personId } = await applyPersonEdit(
+				tx,
+				now().toISOString(),
+				null,
+				person({ latin: `Person ${i}` }),
+				{ actor: "owner", action: "create", defaultRegion: "TW" },
+			);
+			if (i !== 1500) ids.push(personId);
+		}
+	});
+	ids.reverse();
+	const server = serve({ hostname: "127.0.0.1", port: 0, fetch: client.app.fetch });
+	try {
+		await once(server, "listening");
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("Missing HTTP listener");
+		const response = await fetch(`http://127.0.0.1:${address.port}/api/export/contacts.json`, {
+			method: "POST",
+			headers: { ...(await bearer("read")), "Content-Type": "application/json" },
+			body: JSON.stringify({ ids }),
+		});
+		expect(response.status).toBe(200);
+		expect(parseJsonExport(await response.text()).people.map((p) => p.id)).toEqual(ids);
+	} finally {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
+}, 60000);
+
+it("requires an array of 1 to 5000 nonempty IDs in POST selections", async () => {
+	for (const ids of ["a,b", [], [""], [1], Array(5001).fill("a")]) {
+		const response = await client.request("/api/export/contacts.csv", {
+			method: "POST",
+			body: JSON.stringify({ ids }),
+		});
+		expect(response.status).toBe(400);
+	}
+});
+
+it.each(["missing", "unreadable"])(
+	"skips a %s portrait and still exports both contacts and the other photo",
+	async (problem) => {
+		const { ctx } = runtime;
+		const ids: string[] = [];
+		for (const shade of [40, 90]) {
+			const { id } = await savePerson(
+				ctx,
+				null,
+				{ edit: person({ latin: `Name ${shade}` }), baseUpdatedAt: null },
+				"owner",
+			);
+			const photoId = await insertPhoto(ctx, { personId: id, shade });
+			await insertFace(ctx, embedding({ 0: 1 }), { personId: id, photoId });
+			const { avatarSha } = await getPerson(ctx.db, id);
+			if (!avatarSha) throw new Error("Expected avatar");
+			if (!ids.length) {
+				await ctx.blobs.delete(avatarSha);
+				if (problem === "unreadable")
+					await ctx.blobs.put(avatarSha, Buffer.from("corrupt"), "image/jpeg");
+			}
+			ids.push(id);
+		}
+		const response = await client.request(`/api/export/contacts.vcf?photos=1&ids=${ids.join(",")}`);
+		expect(response.status).toBe(200);
+		const cards = parseVCards(await response.text());
+		expect(cards.map((c) => [c.formattedName, c.photos.length])).toEqual([
+			["Name 40", 0],
+			["Name 90", 1],
+		]);
+	},
+);
+
 const settings = "/api/settings/calendar-feed";
 it("limits even feed status to the owner and never reveals a previous URL", async () => {
 	for (const scope of ["read", "write"] as const) {
@@ -192,4 +289,52 @@ it("uses the request origin including its port for a local installation without 
 	const { url } = calendarFeedCreatedSchema.parse(await response.json());
 	expect(new URL(url).origin).toBe(origin);
 	expect((await client.anonymous(url)).status).toBe(200);
+});
+
+it.each([
+	["127.0.0.1", "https:"],
+	["192.0.2.1", "http:"],
+])(
+	"checks the peer %s before using forwarded HTTPS in feed links",
+	async (remoteAddress, protocol) => {
+		runtime.ctx.config.publicUrl = null;
+		const response = await client.app.request(
+			`http://localhost:8765${settings}`,
+			{
+				method: "POST",
+				headers: {
+					Cookie: client.cookie,
+					Origin: "https://localhost:8765",
+					"X-Forwarded-Proto": "https, http",
+				},
+			},
+			{ incoming: { socket: { remoteAddress, remotePort: 50000, remoteFamily: "IPv4" } } },
+		);
+		expect(response.status).toBe(201);
+		const { url } = calendarFeedCreatedSchema.parse(await response.json());
+		expect(new URL(url).origin).toBe(`${protocol}//localhost:8765`);
+	},
+);
+
+it("answers malformed and unknown feed tokens just like an unknown API route", async () => {
+	const unknown = await client.request("/api/does-not-exist");
+	expect(unknown.status).toBe(404);
+	const body = await unknown.text();
+	for (const length of [20, 43]) {
+		const feed = await client.anonymous(`/api/calendar/${"a".repeat(length)}.ics`);
+		expect(feed.status).toBe(404);
+		expect(await feed.text()).toEqual(body);
+	}
+});
+
+it("redacts the feed secret from internal failure logs", async () => {
+	const created = await client.request(settings, { method: "POST" });
+	const { url } = calendarFeedCreatedSchema.parse(await created.json());
+	const messages: string[] = [];
+	runtime.ctx.log = createLogger("error", (line) => messages.push(line));
+	runtime.ctx.config.timeZone = "Invalid/Zone";
+	expect((await client.anonymous(url)).status).toBe(500);
+	expect(messages).toHaveLength(1);
+	expect(messages.join("")).toContain("/api/calendar/[redacted]");
+	expect(messages.join("")).not.toContain(new URL(url).pathname.slice("/api/calendar/".length, -4));
 });

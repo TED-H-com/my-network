@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	embedding,
 	insertFace,
+	insertPhoto,
 	photoBytes,
 	ScriptedFaceEngine,
 } from "../../../../test/helpers/faces.ts";
@@ -140,6 +141,47 @@ describe("face and photo HTTP API", () => {
 		expect(await photoPeople()).toEqual([null, null]);
 	});
 
+	it("answers repeated candidate GETs for a read token without reviews or events", async () => {
+		const { ctx } = runtime;
+		await insertFace(ctx, vector, { personId });
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		await insertFace(ctx, vector, { photoId: await insertPhoto(ctx, { cardId: card.id }) });
+		const headers = await token("read");
+		const events: string[] = [];
+		ctx.events.subscribe((event) => events.push(event.type));
+		for (let i = 0; i < 3; i++) {
+			const result = await client.anonymous(`/api/cards/${card.id}/candidates`, { headers });
+			expect(result.status).toBe(200);
+			expect(cardCandidateListSchema.parse(await result.json()).items).toMatchObject([
+				{ personId, strength: "likely" },
+			]);
+		}
+		expect(await ctx.db.selectFrom("review_item").selectAll().execute()).toEqual([]);
+		expect(events).toEqual([]);
+	});
+
+	it("refreshes the card question on assignment and removes it on release", async () => {
+		const { ctx } = runtime;
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		const faceId = await insertFace(ctx, vector, {
+			photoId: await insertPhoto(ctx, { cardId: card.id }),
+		});
+		const questions = () =>
+			ctx.db
+				.selectFrom("review_item")
+				.select(["status", "payload_json"])
+				.where("card_id", "=", card.id)
+				.where("kind", "=", "duplicate_person")
+				.execute();
+		const path = `/api/faces/${faceId}`;
+		expect((await client.request(`${path}/assign`, json({ personId }))).status).toBe(204);
+		expect(await questions()).toEqual([
+			{ status: "open", payload_json: expect.stringContaining(personId) },
+		]);
+		expect((await client.request(`${path}/unassign`, { method: "POST" })).status).toBe(204);
+		expect(await questions()).toMatchObject([{ status: "dismissed" }]);
+	});
+
 	it("shows portraits and printed faces and withdraws rejected matches from the card", async () => {
 		const { ctx } = runtime;
 		await insertFace(ctx, vector, { personId });
@@ -174,6 +216,14 @@ describe("face and photo HTTP API", () => {
 		const headers = await token("read");
 		const faceId = await insertFace(runtime.ctx, vector, { personId });
 		engine.next({ vector });
+		const { db } = runtime.ctx;
+		const ids = () =>
+			Promise.all([
+				db.selectFrom("person").select("id").orderBy("id").execute(),
+				db.selectFrom("face").select("id").orderBy("id").execute(),
+				db.selectFrom("person_photo").select("id").orderBy("id").execute(),
+			]);
+		const before = await ids();
 		const result = await client.anonymous(findPath, {
 			method: "POST",
 			headers,
@@ -183,7 +233,7 @@ describe("face and photo HTTP API", () => {
 		expect(faceSearchResultSchema.parse(await result.json()).faces).toMatchObject([
 			{ candidates: [{ personId, faceId, similarity: 1 }], score: 0.99 },
 		]);
-		expect(await runtime.ctx.db.selectFrom("person_photo").select("id").execute()).toHaveLength(1);
+		expect(await ids()).toEqual(before);
 		const refused = await client.anonymous(`/api/faces/${faceId}/unassign`, {
 			method: "POST",
 			headers,

@@ -804,10 +804,11 @@ export type AiCheckResult = z.infer<typeof aiCheckResultSchema>;
 
 // ── exports, calendar feed, print and digital card routes ──
 
+const outputIdList = (max: number) => z.array(z.string().trim().min(1)).min(1).max(max);
 const outputIds = (max: number) =>
 	z.preprocess(
 		(value) => (typeof value === "string" ? value.split(",") : value),
-		z.array(z.string().trim().min(1)).min(1).max(max),
+		outputIdList(max),
 	);
 const outputFlag = z.enum(["0", "1"]);
 const exportScript = z.enum(["local", "latin"]).optional();
@@ -838,6 +839,12 @@ export type PersonVCardQuery = z.infer<typeof personVCardQuerySchema>;
 export const vCardExportQuerySchema = exportQuerySchema.extend(personVCardQuerySchema.shape);
 export type VCardExportQuery = z.infer<typeof vCardExportQuerySchema>;
 
+// A JSON selection is always an array, even for a single person.
+const selection = { ids: outputIdList(5000).optional() };
+export const exportBodySchema = exportQuerySchema.extend(selection);
+export const googleCsvBodySchema = googleCsvQuerySchema.extend(selection);
+export const vCardExportBodySchema = vCardExportQuerySchema.extend(selection);
+
 /** The secret is excluded from backups. Create a new subscription after a restore. */
 export const calendarFeedStatusSchema = z.object({ enabled: z.boolean() });
 /** Returned only when the owner creates or replaces the link. */
@@ -866,6 +873,12 @@ export const cardSvgQuerySchema = z.object({
 	photo: outputFlag.default("0"),
 });
 export type CardSvgQuery = z.infer<typeof cardSvgQuerySchema>;
+export const cardSheetQuerySchema = cardSvgQuerySchema.extend({
+	paper: scanSheetQuerySchema.shape.paper,
+	cropMarks: scanSheetQuerySchema.shape.cropMarks,
+	count: z.coerce.number().int().min(1).max(100).optional(),
+});
+export type CardSheetQuery = z.infer<typeof cardSheetQuerySchema>;
 export const cardPngQuerySchema = cardSvgQuerySchema.extend({
 	dpi: z.coerce.number().int().min(72).max(1200).default(300),
 });

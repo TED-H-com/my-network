@@ -1,12 +1,13 @@
 import type { Hono } from "hono";
 import {
 	cardPngQuerySchema,
+	cardSheetQuerySchema,
 	cardSvgQuerySchema,
 	scanSheetQuerySchema,
 	selfCardsSchema,
 } from "../../../shared/api.ts";
 import type { AppContext } from "../../context.ts";
-import { renderIdentityCard, scanSheet, selfCards } from "../../domain/print.ts";
+import { identityCardSheet, renderIdentityCard, scanSheet, selfCards } from "../../domain/print.ts";
 import { cardSvgToPng } from "../../print/card-png.ts";
 import type { AppEnv } from "../auth.ts";
 import { attachment } from "./exports.ts";
@@ -17,19 +18,31 @@ export function registerPrintRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		return c.body(new Uint8Array(pdf), 200, attachment(ctx, "pdf"));
 	});
 
+	// X-Card-Qr on SVG, PNG and PDF is "full", "none", or "reduced:" followed by the
+	// omitted groups (social,fax,website,address,department,second-script,other-contacts).
 	const role = "/api/people/:id/identities/:identityId";
 	app.get(`${role}/card.svg`, async (c) => {
 		const { id, identityId } = c.req.param();
 		const query = cardSvgQuerySchema.parse(c.req.query());
-		const { svg, overflow } = await renderIdentityCard(ctx, id, identityId, query);
-		return c.body(svg, 200, cardHeaders("image/svg+xml", overflow));
+		const { svg, overflow, qr } = await renderIdentityCard(ctx, id, identityId, query);
+		return c.body(svg, 200, cardHeaders("image/svg+xml", overflow, qr));
 	});
 	app.get(`${role}/card.png`, async (c) => {
 		const { id, identityId } = c.req.param();
 		const query = cardPngQuerySchema.parse(c.req.query());
-		const { svg, overflow } = await renderIdentityCard(ctx, id, identityId, query);
+		const { svg, overflow, qr } = await renderIdentityCard(ctx, id, identityId, query);
 		const png = await cardSvgToPng(svg, query.dpi);
-		return c.body(new Uint8Array(png), 200, cardHeaders("image/png", overflow));
+		return c.body(new Uint8Array(png), 200, cardHeaders("image/png", overflow, qr));
+	});
+	app.get(`${role}/card-sheet.pdf`, async (c) => {
+		const { id, identityId } = c.req.param();
+		const { pdf, qr } = await identityCardSheet(
+			ctx,
+			id,
+			identityId,
+			cardSheetQuerySchema.parse(c.req.query()),
+		);
+		return c.body(new Uint8Array(pdf), 200, { ...attachment(ctx, "pdf"), "X-Card-Qr": qr });
 	});
 	app.get("/api/self/cards", async (c) => {
 		c.header("Cache-Control", "no-store");
@@ -37,9 +50,10 @@ export function registerPrintRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	});
 }
 
-function cardHeaders(type: string, overflow: string[]) {
+function cardHeaders(type: string, overflow: string[], qr: string) {
 	return {
 		"Content-Type": type,
+		"X-Card-Qr": qr,
 		"X-Card-Overflow": encodeURIComponent(JSON.stringify(overflow)),
 		"Cache-Control": "no-store",
 	};
