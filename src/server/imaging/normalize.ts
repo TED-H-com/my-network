@@ -27,6 +27,10 @@ function unsupported(error: unknown): AppError {
  * Turns an uploaded photo into the form that is stored as the "original": upright pixels (the
  * EXIF orientation is applied), sRGB JPEG, longest side at most `MAX_STORED_SIDE`, and no
  * metadata. Dropping metadata removes the GPS position a phone embeds in every photo.
+ *
+ * Plain libjpeg-turbo encoding, not mozjpeg: on a 3000x2250 card photo mozjpeg took 852 ms
+ * against 216 ms for files 15 % smaller (median of 5, Castle-AI4). The owner waits for this on
+ * every photographed side, so speed wins over the disk it saves.
  */
 export async function normalizePhoto(
 	input: Uint8Array,
@@ -38,7 +42,7 @@ export async function normalizePhoto(
 			.resize({ width: maxSide, height: maxSide, fit: "inside", withoutEnlargement: true })
 			.flatten({ background: "#ffffff" })
 			.toColourspace("srgb")
-			.jpeg({ quality: 90, mozjpeg: true })
+			.jpeg({ quality: 90 })
 			.toBuffer({ resolveWithObject: true });
 		return { bytes: data, mime: "image/jpeg", width: info.width, height: info.height };
 	} catch (error) {
@@ -80,7 +84,7 @@ export async function toModelImage(input: Uint8Array): Promise<EncodedImage> {
 			})
 			.flatten({ background: "#ffffff" })
 			.toColourspace("srgb")
-			.jpeg({ quality: 88, mozjpeg: true })
+			.jpeg({ quality: 88 })
 			.toBuffer({ resolveWithObject: true });
 		return { bytes: data, mime: "image/jpeg", width: info.width, height: info.height };
 	} catch (error) {
