@@ -1,0 +1,346 @@
+import type { PeopleQuery, PersonList } from "../../shared/api.ts";
+import { matchKey } from "../../shared/bilingual.ts";
+import type { PersonSave } from "../../shared/edit.ts";
+import { AppError } from "../../shared/errors.ts";
+import { localDate, newId } from "../../shared/ids.ts";
+import type { PersonDetail } from "../../shared/model.ts";
+import type { AppContext } from "../context.ts";
+import type { Queryable } from "../db/schema.ts";
+import { containsPattern, likeEscaped } from "../db/util.ts";
+import { recordChange } from "./changelog.ts";
+import { currentPersonId } from "./merge.ts";
+import { loadPersonDetails, loadPersonSummaries } from "./people-read.ts";
+import { applyPersonEdit } from "./person-edit.ts";
+import { defaultRegion, readSetting } from "./settings.ts";
+
+/**
+ * Finding people: the contact list, keyword search and the filters behind them. Natural-language
+ * search and the MCP tools build the same `PeopleFilter`, so every way of asking gives the same
+ * answer for the same question.
+ */
+
+export interface PeopleFilter {
+	/** Every term must appear somewhere in what is stored about the person. */
+	terms: string[];
+	/** When not empty, at least one of these must appear. */
+	anyOf: string[];
+	/** The person carries all of these tags. */
+	tagIds: string[];
+	organizationId: string | null;
+	status: "active" | "archived";
+	self: "exclude" | "include" | "only";
+	followup: "any" | "due" | "scheduled";
+	face: "any" | "with" | "without";
+	receivedFrom: string | null;
+	receivedTo: string | null;
+}
+
+export function emptyFilter(): PeopleFilter {
+	return {
+		terms: [],
+		anyOf: [],
+		tagIds: [],
+		organizationId: null,
+		status: "active",
+		self: "exclude",
+		followup: "any",
+		face: "any",
+		receivedFrom: null,
+		receivedTo: null,
+	};
+}
+
+/**
+ * Splits what the owner typed into search terms. Words are separated by spaces; each is folded
+ * the same way the stored search text is, so case, width and punctuation never matter
+ * ("0912-345-678" finds "0912 345 678", "ＡＢＣ" finds "abc").
+ */
+export function searchTerms(text: string): string[] {
+	const terms = text
+		.split(/\s+/u)
+		.map(matchKey)
+		.filter((term) => term !== "");
+	return [...new Set(terms)].slice(0, 12);
+}
+
+export function filterFromQuery(query: PeopleQuery): PeopleFilter {
+	return {
+		terms: searchTerms(query.q),
+		anyOf: [],
+		tagIds: query.tagIds,
+		organizationId: query.organizationId ?? null,
+		status: query.status,
+		self: query.self,
+		followup: query.followup,
+		face: query.face,
+		receivedFrom: query.receivedFrom ?? null,
+		receivedTo: query.receivedTo ?? null,
+	};
+}
+
+interface MatchRow {
+	id: string;
+	name_local: string;
+	name_latin: string;
+	updated_at: string;
+	last_contacted_date: string | null;
+	next_followup_date: string | null;
+}
+
+/** The people a filter selects, unsorted, as the few columns sorting needs. */
+async function matchPeople(
+	db: Queryable,
+	filter: PeopleFilter,
+	today: string,
+): Promise<MatchRow[]> {
+	let select = db
+		.selectFrom("person")
+		.select([
+			"person.id as id",
+			"person.name_local as name_local",
+			"person.name_latin as name_latin",
+			"person.updated_at as updated_at",
+			"person.last_contacted_date as last_contacted_date",
+			"person.next_followup_date as next_followup_date",
+		])
+		.where("person.status", "=", filter.status);
+
+	if (filter.self === "exclude") select = select.where("person.is_self", "=", 0);
+	if (filter.self === "only") select = select.where("person.is_self", "=", 1);
+	for (const term of filter.terms) {
+		select = select.where(likeEscaped("person.search_text", containsPattern(term)));
+	}
+	if (filter.anyOf.length > 0) {
+		const patterns = filter.anyOf.map(containsPattern);
+		select = select.where((eb) =>
+			eb.or(patterns.map((pattern) => likeEscaped("person.search_text", pattern))),
+		);
+	}
+	for (const tagId of new Set(filter.tagIds)) {
+		select = select.where((eb) =>
+			eb.exists(
+				eb
+					.selectFrom("person_tag")
+					.select("person_tag.tag_id")
+					.whereRef("person_tag.person_id", "=", "person.id")
+					.where("person_tag.tag_id", "=", tagId),
+			),
+		);
+	}
+	if (filter.organizationId !== null) {
+		const organizationId = filter.organizationId;
+		select = select.where((eb) =>
+			eb.exists(
+				eb
+					.selectFrom("identity")
+					.select("identity.id")
+					.whereRef("identity.person_id", "=", "person.id")
+					.where("identity.organization_id", "=", organizationId),
+			),
+		);
+	}
+	if (filter.followup === "due") {
+		select = select.where("person.next_followup_date", "<=", today);
+	} else if (filter.followup === "scheduled") {
+		select = select.where("person.next_followup_date", "is not", null);
+	}
+	if (filter.face !== "any") {
+		select = select.where((eb) => {
+			const hasFace = eb.exists(
+				eb.selectFrom("face").select("face.id").whereRef("face.person_id", "=", "person.id"),
+			);
+			return filter.face === "with" ? hasFace : eb.not(hasFace);
+		});
+	}
+	if (filter.receivedFrom !== null || filter.receivedTo !== null) {
+		const { receivedFrom, receivedTo } = filter;
+		select = select.where((eb) => {
+			let cards = eb
+				.selectFrom("card")
+				.select("card.id")
+				.whereRef("card.person_id", "=", "person.id")
+				.where("card.status", "=", "confirmed");
+			if (receivedFrom !== null) cards = cards.where("card.received_date", ">=", receivedFrom);
+			if (receivedTo !== null) cards = cards.where("card.received_date", "<=", receivedTo);
+			return eb.exists(cards);
+		});
+	}
+	return select.execute();
+}
+
+type Prefer = "local" | "latin";
+
+/** The name a person is filed under: the preferred script first, the other as a fallback. */
+function filingName(row: MatchRow, prefer: Prefer): string {
+	const first = prefer === "local" ? row.name_local : row.name_latin;
+	const second = prefer === "local" ? row.name_latin : row.name_local;
+	return first !== "" ? first : second;
+}
+
+const byNullableDate = (a: string | null, b: string | null, direction: 1 | -1): number => {
+	// People without a date always come last, whichever way the dates run.
+	if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
+	return a < b ? -direction : a > b ? direction : 0;
+};
+
+/**
+ * Sorting happens here rather than in SQL so that Chinese names sort the way a Taiwanese reader
+ * expects (by stroke count, the `zh-TW` collation) on SQLite and Postgres alike. Only a handful
+ * of short columns per person are read, so a few thousand people sort in milliseconds.
+ */
+export function sortMatches(
+	rows: MatchRow[],
+	sort: PeopleQuery["sort"],
+	prefer: Prefer,
+): MatchRow[] {
+	const collator = new Intl.Collator(prefer === "local" ? "zh-TW" : "en", {
+		numeric: true,
+		sensitivity: "base",
+	});
+	const byName = (a: MatchRow, b: MatchRow) =>
+		collator.compare(filingName(a, prefer), filingName(b, prefer)) || (a.id < b.id ? -1 : 1);
+	const sorted = [...rows];
+	switch (sort) {
+		case "name":
+			return sorted.sort(byName);
+		case "recent":
+			return sorted.sort(
+				(a, b) =>
+					(a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) || byName(a, b),
+			);
+		case "last_contacted":
+			return sorted.sort(
+				(a, b) => byNullableDate(a.last_contacted_date, b.last_contacted_date, -1) || byName(a, b),
+			);
+		case "followup":
+			return sorted.sort(
+				(a, b) => byNullableDate(a.next_followup_date, b.next_followup_date, 1) || byName(a, b),
+			);
+	}
+}
+
+export interface ListOptions {
+	sort: PeopleQuery["sort"];
+	limit: number;
+	cursor?: string | undefined;
+}
+
+type ListContext = Pick<AppContext, "db" | "now" | "config">;
+
+/** Ids of everyone a filter selects, in the requested order. For exports and bulk actions. */
+export async function findPeopleIds(
+	ctx: ListContext,
+	filter: PeopleFilter,
+	sort: PeopleQuery["sort"] = "name",
+): Promise<string[]> {
+	const today = localDate(ctx.config.timeZone, ctx.now());
+	const prefer = await preferredScript(ctx.db);
+	return sortMatches(await matchPeople(ctx.db, filter, today), sort, prefer).map((row) => row.id);
+}
+
+export async function preferredScript(db: Queryable): Promise<Prefer> {
+	return (await readSetting(db, "preferences")).language === "en" ? "latin" : "local";
+}
+
+export async function listPeopleByFilter(
+	ctx: ListContext,
+	filter: PeopleFilter,
+	options: ListOptions,
+): Promise<PersonList> {
+	const ids = await findPeopleIds(ctx, filter, options.sort);
+	const offset = options.cursor === undefined ? 0 : Number(options.cursor);
+	const page = ids.slice(offset, offset + options.limit);
+	const next = offset + page.length;
+	return {
+		items: await loadPersonSummaries(ctx.db, page),
+		nextCursor: next < ids.length ? String(next) : null,
+		total: ids.length,
+	};
+}
+
+export function listPeople(ctx: ListContext, query: PeopleQuery): Promise<PersonList> {
+	return listPeopleByFilter(ctx, filterFromQuery(query), {
+		sort: query.sort,
+		limit: query.limit,
+		cursor: query.cursor,
+	});
+}
+
+/**
+ * The complete picture of one person. An id that was merged into another record answers with
+ * that record, so old links and bookmarks keep working.
+ */
+export async function getPerson(db: Queryable, id: string): Promise<PersonDetail> {
+	const [detail] = await loadPersonDetails(db, [await currentPersonId(db, id)]);
+	if (detail === undefined) throw new AppError("not_found", "Person not found");
+	return detail;
+}
+
+/** Creates (`personId` null) or saves a person from the edit form. */
+export async function savePerson(
+	ctx: Pick<AppContext, "db" | "now">,
+	personId: string | null,
+	save: PersonSave,
+	actor: string,
+): Promise<PersonDetail> {
+	const at = ctx.now().toISOString();
+	const savedId = await ctx.db.transaction().execute(async (tx) => {
+		const result = await applyPersonEdit(tx, at, personId, save.edit, {
+			actor,
+			action: personId === null ? "create" : "update",
+			defaultRegion: await defaultRegion(tx),
+			baseUpdatedAt: save.baseUpdatedAt,
+		});
+		return result.personId;
+	});
+	return getPerson(ctx.db, savedId);
+}
+
+/** The owner's own profile, whose roles are "my cards". Null until it is created. */
+export async function getSelf(db: Queryable): Promise<PersonDetail | null> {
+	const row = await db
+		.selectFrom("person")
+		.select("id")
+		.where("is_self", "=", 1)
+		.where("status", "=", "active")
+		.orderBy("id")
+		.executeTakeFirst();
+	return row === undefined ? null : getPerson(db, row.id);
+}
+
+/** Records that the owner was in touch today (or on the given day). */
+export async function markContacted(
+	ctx: Pick<AppContext, "db" | "now" | "config">,
+	personId: string,
+	date: string | null,
+	actor: string,
+): Promise<PersonDetail> {
+	const day = date ?? localDate(ctx.config.timeZone, ctx.now());
+	const at = ctx.now().toISOString();
+	await ctx.db.transaction().execute(async (tx) => {
+		const person = await tx
+			.selectFrom("person")
+			.select(["status", "last_contacted_date"])
+			.where("id", "=", personId)
+			.executeTakeFirst();
+		if (person === undefined) throw new AppError("not_found", "Person not found");
+		if (person.status === "merged") {
+			throw new AppError("conflict", "This person was merged into another one");
+		}
+		await tx
+			.updateTable("person")
+			.set({ last_contacted_date: day, updated_at: at })
+			.where("id", "=", personId)
+			.execute();
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "person",
+			entityId: personId,
+			action: "contacted",
+			before: { lastContactedDate: person.last_contacted_date },
+			after: { lastContactedDate: day },
+		});
+	});
+	return getPerson(ctx.db, personId);
+}

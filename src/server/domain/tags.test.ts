@@ -1,0 +1,152 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { person } from "../../../test/helpers/people.ts";
+import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { peopleQuerySchema } from "../../shared/api.ts";
+import type { AppContext } from "../context.ts";
+import { getPerson, listPeople, savePerson } from "./people.ts";
+import {
+	bulkTag,
+	createTag,
+	deleteTag,
+	listTags,
+	mergeTags,
+	seedDefaultTags,
+	updateTag,
+} from "./tags.ts";
+
+describe("tags", () => {
+	let runtime: TestRuntime;
+	let ctx: AppContext;
+
+	beforeEach(async () => {
+		runtime = await createTestRuntime();
+		ctx = runtime.ctx;
+	});
+	afterEach(async () => {
+		await runtime.dispose();
+	});
+
+	const add = async (name: string, tags: Array<[string, "industry" | "relationship"]> = []) =>
+		(
+			await savePerson(
+				ctx,
+				null,
+				{
+					edit: person(
+						{ local: name },
+						{ tags: tags.map(([tag, category]) => ({ name: tag, category, source: "user" })) },
+					),
+					baseUpdatedAt: null,
+				},
+				"owner",
+			)
+		).id;
+	const tagNames = async (id: string) => (await getPerson(ctx.db, id)).tags.map((tag) => tag.name);
+	const found = async (q: string) =>
+		(await listPeople(ctx, peopleQuerySchema.parse({ q }))).items.map((item) => item.name.local);
+
+	it("offers the usual relationship tags once, and leaves a deleted one deleted", async () => {
+		const at = ctx.now().toISOString();
+		await seedDefaultTags(ctx.db, at);
+		const seeded = await listTags(ctx.db);
+		expect(seeded.map((tag) => tag.name).sort()).toEqual(
+			["供應商", "合作夥伴", "客戶", "朋友"].sort(),
+		);
+		expect(seeded.every((tag) => tag.category === "relationship" && tag.personCount === 0)).toBe(
+			true,
+		);
+		const friend = seeded.find((tag) => tag.name === "朋友");
+		if (friend === undefined) throw new Error("seed tag missing");
+		await deleteTag(ctx, friend.id, "owner");
+		await seedDefaultTags(ctx.db, at);
+		expect((await listTags(ctx.db)).map((tag) => tag.name)).not.toContain("朋友");
+	});
+
+	it("treats the same name in different writing as one tag, per category", async () => {
+		const tag = await createTag(ctx, { name: "AI 晶片", category: "industry" }, "owner");
+		await expect(
+			createTag(ctx, { name: "ai晶片", category: "industry" }, "owner"),
+		).rejects.toMatchObject({ code: "conflict", details: { tagId: tag.id } });
+		// The same word may exist as another kind of tag.
+		await createTag(ctx, { name: "AI 晶片", category: "expertise" }, "owner");
+		expect(await listTags(ctx.db)).toHaveLength(2);
+	});
+
+	it("renames a tag for everyone and keeps search in step", async () => {
+		const wang = await add("王大明", [["半導體", "industry"]]);
+		const [tag] = await listTags(ctx.db);
+		if (tag === undefined) throw new Error("tag missing");
+		expect(await found("半導體")).toEqual(["王大明"]);
+		await updateTag(ctx, tag.id, { name: "IC 設計", category: "industry" }, "owner");
+		expect(await tagNames(wang)).toEqual(["IC 設計"]);
+		expect(await found("半導體")).toEqual([]);
+		expect(await found("ic設計")).toEqual(["王大明"]);
+
+		const other = await createTag(ctx, { name: "封測", category: "industry" }, "owner");
+		await expect(
+			updateTag(ctx, tag.id, { name: "封測", category: "industry" }, "owner"),
+		).rejects.toMatchObject({ code: "conflict", details: { tagId: other.id } });
+	});
+
+	it("merges two tags without tagging anyone twice, and logs who carried the merged one", async () => {
+		const both = await add("王大明", [
+			["客戶", "relationship"],
+			["顧客", "relationship"],
+		]);
+		const onlyMerged = await add("林小美", [["顧客", "relationship"]]);
+		const tags = await listTags(ctx.db);
+		const kept = tags.find((tag) => tag.name === "客戶");
+		const merged = tags.find((tag) => tag.name === "顧客");
+		if (kept === undefined || merged === undefined) throw new Error("tags missing");
+
+		await mergeTags(ctx, kept.id, merged.id, "owner");
+		expect(await tagNames(both)).toEqual(["客戶"]);
+		expect(await tagNames(onlyMerged)).toEqual(["客戶"]);
+		expect(await listTags(ctx.db)).toEqual([{ ...kept, personCount: 2 }]);
+		const log = await ctx.db
+			.selectFrom("change_log")
+			.select("before_json")
+			.where("entity_type", "=", "tag")
+			.where("action", "=", "merge")
+			.executeTakeFirstOrThrow();
+		expect(JSON.parse(log.before_json ?? "{}").personIds.sort()).toEqual([both, onlyMerged].sort());
+	});
+
+	it("tags and untags many people at once, changing only those it has to", async () => {
+		const a = await add("王大明", [["客戶", "relationship"]]);
+		const b = await add("林小美");
+		const c = await add("陳志明");
+		const tag = { name: "客戶", category: "relationship" } as const;
+
+		const added = await bulkTag(ctx, [a, b, c], tag, "add", "owner");
+		expect(added.changed.sort()).toEqual([b, c].sort());
+		expect(await found("客戶")).toHaveLength(3);
+
+		const removed = await bulkTag(ctx, [a, b], tag, "remove", "owner");
+		expect(removed.changed.sort()).toEqual([a, b].sort());
+		expect(await found("客戶")).toEqual(["陳志明"]);
+		// Removing a tag that does not exist changes nothing and creates nothing.
+		const none = await bulkTag(
+			ctx,
+			[a],
+			{ name: "沒有這個", category: "custom" },
+			"remove",
+			"owner",
+		);
+		expect(none.changed).toEqual([]);
+		expect((await listTags(ctx.db)).map((item) => item.name)).toEqual(["客戶"]);
+		await expect(bulkTag(ctx, [a, "missing"], tag, "add", "owner")).rejects.toMatchObject({
+			code: "not_found",
+		});
+	});
+
+	it("deletes a tag from everyone", async () => {
+		const wang = await add("王大明", [["半導體", "industry"]]);
+		const [tag] = await listTags(ctx.db);
+		if (tag === undefined) throw new Error("tag missing");
+		await deleteTag(ctx, tag.id, "owner");
+		expect(await tagNames(wang)).toEqual([]);
+		expect(await found("半導體")).toEqual([]);
+		expect(await listTags(ctx.db)).toEqual([]);
+	});
+});

@@ -1,9 +1,14 @@
+import type { OrganizationList, OrganizationSave, OrganizationsQuery } from "../../shared/api.ts";
 import { type Bilingual, matchKey, organizationKey } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
+import type { OrganizationDetail, OrganizationSummary } from "../../shared/model.ts";
 import type { OrgKind } from "../../shared/vocab.ts";
+import type { AppContext } from "../context.ts";
 import type { OrganizationTable, Queryable } from "../db/schema.ts";
+import { containsPattern, groupBy, inChunks, likeEscaped } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
+import { loadPersonSummaries, refreshPersonSearch, toTitle } from "./people-read.ts";
 
 export interface ChangeContext {
 	groupId: string;
@@ -136,4 +141,287 @@ export async function resolveOrganization(
 		});
 	}
 	return existing.id;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lists, detail and editing
+// ---------------------------------------------------------------------------------------------
+
+/** How many people (not archived, not merged) have or had a role at each organisation. */
+async function countPeople(db: Queryable, ids: readonly string[]): Promise<Map<string, number>> {
+	const rows = await inChunks(ids, (part) =>
+		db
+			.selectFrom("identity")
+			.innerJoin("person", "person.id", "identity.person_id")
+			.select([
+				"identity.organization_id as organization_id",
+				(eb) => eb.fn.count<number>("identity.person_id").distinct().as("count"),
+			])
+			.where("identity.organization_id", "in", part)
+			.where("person.status", "=", "active")
+			.groupBy("identity.organization_id")
+			.execute(),
+	);
+	return new Map(rows.map((row) => [row.organization_id ?? "", Number(row.count)]));
+}
+
+function toSummary(row: OrganizationTable, personCount: number): OrganizationSummary {
+	return {
+		id: row.id,
+		name: { local: row.name_local, latin: row.name_latin },
+		kind: row.kind,
+		website: row.website,
+		note: row.note,
+		personCount,
+		updatedAt: row.updated_at,
+	};
+}
+
+export async function listOrganizations(
+	db: Queryable,
+	query: OrganizationsQuery,
+	prefer: "local" | "latin" = "local",
+): Promise<OrganizationList> {
+	let select = db.selectFrom("organization").selectAll().where("status", "=", "active");
+	if (query.kind !== undefined) select = select.where("kind", "=", query.kind);
+	const terms = query.q
+		.split(/\s+/u)
+		.map(matchKey)
+		.filter((term) => term !== "");
+	for (const term of new Set(terms)) {
+		select = select.where(likeEscaped("organization.search_text", containsPattern(term)));
+	}
+	const rows = await select.execute();
+	const counts = await countPeople(
+		db,
+		rows.map((row) => row.id),
+	);
+
+	const collator = new Intl.Collator(prefer === "local" ? "zh-TW" : "en", {
+		numeric: true,
+		sensitivity: "base",
+	});
+	const filing = (row: OrganizationTable) => {
+		const first = prefer === "local" ? row.name_local : row.name_latin;
+		return first !== "" ? first : prefer === "local" ? row.name_latin : row.name_local;
+	};
+	const byName = (a: OrganizationTable, b: OrganizationTable) =>
+		collator.compare(filing(a), filing(b)) || (a.id < b.id ? -1 : 1);
+	const sorted = [...rows].sort((a, b) => {
+		if (query.sort === "people") {
+			return (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0) || byName(a, b);
+		}
+		if (query.sort === "recent") {
+			return (
+				(a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) || byName(a, b)
+			);
+		}
+		return byName(a, b);
+	});
+
+	const offset = query.cursor === undefined ? 0 : Number(query.cursor);
+	const page = sorted.slice(offset, offset + query.limit);
+	const next = offset + page.length;
+	return {
+		items: page.map((row) => toSummary(row, counts.get(row.id) ?? 0)),
+		nextCursor: next < sorted.length ? String(next) : null,
+		total: sorted.length,
+	};
+}
+
+/** Follows `merged_into`, so the id of a merged organisation still leads somewhere. */
+export async function currentOrganizationId(db: Queryable, id: string): Promise<string> {
+	let current = id;
+	for (let hop = 0; hop < 50; hop++) {
+		const row = await db
+			.selectFrom("organization")
+			.select(["status", "merged_into"])
+			.where("id", "=", current)
+			.executeTakeFirst();
+		if (row === undefined) throw new AppError("not_found", "Organisation not found");
+		if (row.status !== "merged" || row.merged_into === null) return current;
+		current = row.merged_into;
+	}
+	throw new AppError("internal", "Organisation merge chain does not end");
+}
+
+/** An organisation with everyone who has or had a role there: current roles first. */
+export async function getOrganization(db: Queryable, id: string): Promise<OrganizationDetail> {
+	const currentId = await currentOrganizationId(db, id);
+	const row = await db
+		.selectFrom("organization")
+		.selectAll()
+		.where("id", "=", currentId)
+		.executeTakeFirstOrThrow();
+	const roles = await db
+		.selectFrom("identity")
+		.innerJoin("person", "person.id", "identity.person_id")
+		.selectAll("identity")
+		.where("identity.organization_id", "=", currentId)
+		.where("person.status", "=", "active")
+		.execute();
+	const titles = await inChunks(
+		roles.map((role) => role.id),
+		(part) =>
+			db.selectFrom("identity_title").selectAll().where("identity_id", "in", part).execute(),
+	);
+	const titlesByRole = groupBy(titles, (title) => title.identity_id);
+	const people = await loadPersonSummaries(db, [...new Set(roles.map((role) => role.person_id))]);
+	const personById = new Map(people.map((person) => [person.id, person]));
+	const order = new Map(people.map((person, index) => [person.id, index]));
+
+	const members: OrganizationDetail["members"] = [];
+	for (const role of roles) {
+		const person = personById.get(role.person_id);
+		if (person === undefined) continue;
+		members.push({
+			person,
+			identityId: role.id,
+			department: { local: role.department_local, latin: role.department_latin },
+			titles: [...(titlesByRole.get(role.id) ?? [])]
+				.sort((a, b) => a.sort_order - b.sort_order || (a.id < b.id ? -1 : 1))
+				.map(toTitle),
+			isCurrent: role.is_current === 1,
+		});
+	}
+	members.sort(
+		(a, b) =>
+			Number(b.isCurrent) - Number(a.isCurrent) ||
+			(order.get(a.person.id) ?? 0) - (order.get(b.person.id) ?? 0) ||
+			(a.identityId < b.identityId ? -1 : 1),
+	);
+	return { ...toSummary(row, people.length), members };
+}
+
+type Ctx = Pick<AppContext, "db" | "now">;
+
+/**
+ * Saves the owner's edit of an organisation. Renaming it to a name another organisation already
+ * has is refused with that organisation's id, so the owner can merge the two instead.
+ */
+export async function saveOrganization(
+	ctx: Ctx,
+	id: string | null,
+	save: OrganizationSave,
+	actor: string,
+): Promise<OrganizationDetail> {
+	const at = ctx.now().toISOString();
+	const name = { local: save.name.local.trim(), latin: save.name.latin.trim() };
+	const website = save.website.trim();
+	const note = save.note.trim();
+	const savedId = await ctx.db.transaction().execute(async (tx) => {
+		const clash = await findOrganizationByName(tx, name);
+		if (clash !== undefined && clash.id !== id) {
+			throw new AppError("conflict", "An organisation with this name is already stored", {
+				details: { organizationId: clash.id },
+			});
+		}
+		const change = { groupId: newId(), actor };
+		if (id === null) {
+			return insertOrganization(tx, at, { name, kind: save.kind, website, note }, change);
+		}
+		const stored = await tx
+			.selectFrom("organization")
+			.selectAll()
+			.where("id", "=", id)
+			.executeTakeFirst();
+		if (stored === undefined) throw new AppError("not_found", "Organisation not found");
+		if (stored.status === "merged") {
+			throw new AppError("conflict", "This organisation was merged into another one");
+		}
+		if (save.baseUpdatedAt !== null && save.baseUpdatedAt !== stored.updated_at) {
+			throw new AppError(
+				"conflict",
+				"This organisation changed while you were editing. Reload to see the latest version.",
+				{ details: { updatedAt: stored.updated_at } },
+			);
+		}
+		if (name.local === "" && name.latin === "") {
+			throw new AppError("bad_request", "An organisation needs a name");
+		}
+		await tx
+			.updateTable("organization")
+			.set({
+				name_local: name.local,
+				name_latin: name.latin,
+				name_key_local: name.local === "" ? "" : organizationKey(name.local),
+				name_key_latin: name.latin === "" ? "" : organizationKey(name.latin),
+				kind: save.kind,
+				website,
+				note,
+				search_text: organizationSearchText(name, website, note),
+				updated_at: at,
+			})
+			.where("id", "=", id)
+			.execute();
+		await recordChange(tx, at, {
+			...change,
+			entityType: "organization",
+			entityId: id,
+			action: "update",
+			before: {
+				name: { local: stored.name_local, latin: stored.name_latin },
+				kind: stored.kind,
+				website: stored.website,
+				note: stored.note,
+			},
+			after: { name, kind: save.kind, website, note },
+		});
+		// The organisation's name is part of what each member is found by.
+		const members = await tx
+			.selectFrom("identity")
+			.select("person_id")
+			.where("organization_id", "=", id)
+			.execute();
+		for (const personId of new Set(members.map((row) => row.person_id))) {
+			await refreshPersonSearch(tx, personId);
+		}
+		return id;
+	});
+	return getOrganization(ctx.db, savedId);
+}
+
+/** Deletes an organisation nobody has a role at. One that is still in use is refused. */
+export async function deleteOrganization(ctx: Ctx, id: string, actor: string): Promise<void> {
+	const at = ctx.now().toISOString();
+	await ctx.db.transaction().execute(async (tx) => {
+		const stored = await tx
+			.selectFrom("organization")
+			.selectAll()
+			.where("id", "=", id)
+			.executeTakeFirst();
+		if (stored === undefined) throw new AppError("not_found", "Organisation not found");
+		const role = await tx
+			.selectFrom("identity")
+			.select("id")
+			.where("organization_id", "=", id)
+			.limit(1)
+			.executeTakeFirst();
+		const absorbed = await tx
+			.selectFrom("organization")
+			.select("id")
+			.where("merged_into", "=", id)
+			.limit(1)
+			.executeTakeFirst();
+		if (role !== undefined || absorbed !== undefined) {
+			throw new AppError(
+				"conflict",
+				"This organisation still has people or merged records. Move them first.",
+			);
+		}
+		await tx.deleteFrom("organization").where("id", "=", id).execute();
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "organization",
+			entityId: id,
+			action: "delete",
+			before: {
+				name: { local: stored.name_local, latin: stored.name_latin },
+				kind: stored.kind,
+				website: stored.website,
+				note: stored.note,
+			},
+		});
+	});
 }

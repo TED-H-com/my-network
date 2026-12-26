@@ -1,0 +1,335 @@
+import type { TagSave } from "../../shared/api.ts";
+import { matchKey } from "../../shared/bilingual.ts";
+import { AppError } from "../../shared/errors.ts";
+import { newId } from "../../shared/ids.ts";
+import type { Tag, TagWithCount } from "../../shared/model.ts";
+import { DEFAULT_RELATIONSHIP_TAGS, TAG_CATEGORIES, type TagCategory } from "../../shared/vocab.ts";
+import type { AppContext } from "../context.ts";
+import type { Queryable, TagTable } from "../db/schema.ts";
+import { inChunks } from "../db/util.ts";
+import { recordChange } from "./changelog.ts";
+import { refreshPersonSearch } from "./people-read.ts";
+
+/**
+ * Tags: the owner's own vocabulary for sorting people (industry, function, region, expertise,
+ * relationship, or anything else). A tag is one row; renaming it renames it for everyone.
+ */
+
+type Ctx = Pick<AppContext, "db" | "now">;
+
+const toTag = (row: TagTable): Tag => ({ id: row.id, name: row.name, category: row.category });
+
+async function findByName(
+	db: Queryable,
+	category: TagCategory,
+	name: string,
+): Promise<TagTable | undefined> {
+	return db
+		.selectFrom("tag")
+		.selectAll()
+		.where("category", "=", category)
+		.where("name_key", "=", matchKey(name))
+		.executeTakeFirst();
+}
+
+/** The tag with this name in this category, created when it does not exist yet. */
+export async function ensureTag(db: Queryable, at: string, tag: TagSave): Promise<Tag> {
+	const name = tag.name.trim();
+	if (name === "" || matchKey(name) === "") throw new AppError("bad_request", "A tag needs a name");
+	const existing = await findByName(db, tag.category, name);
+	if (existing !== undefined) return toTag(existing);
+	const row: TagTable = {
+		id: newId(),
+		name,
+		name_key: matchKey(name),
+		category: tag.category,
+		created_at: at,
+	};
+	await db.insertInto("tag").values(row).execute();
+	return toTag(row);
+}
+
+/** The usual relationship tags, offered on a new installation. Runs once: deleted ones stay deleted. */
+export async function seedDefaultTags(db: Queryable, at: string): Promise<void> {
+	const marker = await db
+		.selectFrom("setting")
+		.select("key")
+		.where("key", "=", "seed.tags")
+		.executeTakeFirst();
+	if (marker !== undefined) return;
+	for (const name of DEFAULT_RELATIONSHIP_TAGS) {
+		await ensureTag(db, at, { name, category: "relationship" });
+	}
+	await db
+		.insertInto("setting")
+		.values({ key: "seed.tags", value_json: JSON.stringify({ at }), updated_at: at })
+		.execute();
+}
+
+const CATEGORY_ORDER = new Map<string, number>(TAG_CATEGORIES.map((name, index) => [name, index]));
+
+/** Every tag with the number of people who carry it (archived and merged people not counted). */
+export async function listTags(db: Queryable): Promise<TagWithCount[]> {
+	const [tags, counts] = await Promise.all([
+		db.selectFrom("tag").selectAll().execute(),
+		db
+			.selectFrom("person_tag")
+			.innerJoin("person", "person.id", "person_tag.person_id")
+			.select(["person_tag.tag_id as tag_id", (eb) => eb.fn.countAll<number>().as("count")])
+			.where("person.status", "=", "active")
+			.groupBy("person_tag.tag_id")
+			.execute(),
+	]);
+	const countByTag = new Map(counts.map((row) => [row.tag_id, Number(row.count)]));
+	const collator = new Intl.Collator("zh-TW", { numeric: true, sensitivity: "base" });
+	return tags
+		.map((row) => ({ ...toTag(row), personCount: countByTag.get(row.id) ?? 0 }))
+		.sort(
+			(a, b) =>
+				(CATEGORY_ORDER.get(a.category) ?? 0) - (CATEGORY_ORDER.get(b.category) ?? 0) ||
+				b.personCount - a.personCount ||
+				collator.compare(a.name, b.name),
+		);
+}
+
+async function loadTag(db: Queryable, id: string): Promise<TagTable> {
+	const row = await db.selectFrom("tag").selectAll().where("id", "=", id).executeTakeFirst();
+	if (row === undefined) throw new AppError("not_found", "Tag not found");
+	return row;
+}
+
+async function peopleWithTag(db: Queryable, tagId: string): Promise<string[]> {
+	const rows = await db
+		.selectFrom("person_tag")
+		.select("person_id")
+		.where("tag_id", "=", tagId)
+		.execute();
+	return rows.map((row) => row.person_id);
+}
+
+async function refreshPeople(db: Queryable, personIds: readonly string[]): Promise<void> {
+	for (const personId of new Set(personIds)) await refreshPersonSearch(db, personId);
+}
+
+export async function createTag(ctx: Ctx, tag: TagSave, actor: string): Promise<Tag> {
+	const at = ctx.now().toISOString();
+	return ctx.db.transaction().execute(async (tx) => {
+		const existing = await findByName(tx, tag.category, tag.name);
+		if (existing !== undefined) {
+			throw new AppError("conflict", "A tag with this name already exists in this category", {
+				details: { tagId: existing.id },
+			});
+		}
+		const created = await ensureTag(tx, at, tag);
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "tag",
+			entityId: created.id,
+			action: "create",
+			after: created,
+		});
+		return created;
+	});
+}
+
+/**
+ * Renames a tag or moves it to another category. When that name is already taken the save is
+ * refused with the id of the tag that has it, so the owner can choose to merge the two.
+ */
+export async function updateTag(ctx: Ctx, id: string, tag: TagSave, actor: string): Promise<Tag> {
+	const at = ctx.now().toISOString();
+	return ctx.db.transaction().execute(async (tx) => {
+		const stored = await loadTag(tx, id);
+		const name = tag.name.trim();
+		const clash = await findByName(tx, tag.category, name);
+		if (clash !== undefined && clash.id !== id) {
+			throw new AppError("conflict", "A tag with this name already exists in this category", {
+				details: { tagId: clash.id },
+			});
+		}
+		if (stored.name === name && stored.category === tag.category) return toTag(stored);
+		await tx
+			.updateTable("tag")
+			.set({ name, name_key: matchKey(name), category: tag.category })
+			.where("id", "=", id)
+			.execute();
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "tag",
+			entityId: id,
+			action: "update",
+			before: toTag(stored),
+			after: { id, name, category: tag.category },
+		});
+		await refreshPeople(tx, await peopleWithTag(tx, id));
+		return { id, name, category: tag.category };
+	});
+}
+
+/**
+ * Two tags that mean the same thing become one: everyone who carried the merged tag now carries
+ * the kept one. The change log keeps who carried the merged tag.
+ */
+export async function mergeTags(
+	ctx: Ctx,
+	keptId: string,
+	mergedId: string,
+	actor: string,
+): Promise<Tag> {
+	if (keptId === mergedId) throw new AppError("bad_request", "A tag cannot be merged into itself");
+	const at = ctx.now().toISOString();
+	return ctx.db.transaction().execute(async (tx) => {
+		const kept = await loadTag(tx, keptId);
+		const merged = await loadTag(tx, mergedId);
+		const carriers = await tx
+			.selectFrom("person_tag")
+			.selectAll()
+			.where("tag_id", "=", mergedId)
+			.execute();
+		const already = new Set(await peopleWithTag(tx, keptId));
+		for (const link of carriers) {
+			if (already.has(link.person_id)) continue;
+			await tx
+				.insertInto("person_tag")
+				.values({ ...link, tag_id: keptId })
+				.execute();
+		}
+		await tx.deleteFrom("person_tag").where("tag_id", "=", mergedId).execute();
+		await tx.deleteFrom("tag").where("id", "=", mergedId).execute();
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "tag",
+			entityId: keptId,
+			action: "merge",
+			before: { merged: toTag(merged), personIds: carriers.map((link) => link.person_id) },
+			after: { kept: toTag(kept) },
+		});
+		await refreshPeople(
+			tx,
+			carriers.map((link) => link.person_id),
+		);
+		return toTag(kept);
+	});
+}
+
+/** Removes a tag from everyone and deletes it. The change log keeps who carried it. */
+export async function deleteTag(ctx: Ctx, id: string, actor: string): Promise<void> {
+	const at = ctx.now().toISOString();
+	await ctx.db.transaction().execute(async (tx) => {
+		const stored = await loadTag(tx, id);
+		const personIds = await peopleWithTag(tx, id);
+		await tx.deleteFrom("person_tag").where("tag_id", "=", id).execute();
+		await tx.deleteFrom("tag").where("id", "=", id).execute();
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "tag",
+			entityId: id,
+			action: "delete",
+			before: { tag: toTag(stored), personIds },
+		});
+		await refreshPeople(tx, personIds);
+	});
+}
+
+export interface TagPeopleResult {
+	tag: Tag;
+	/** People whose tags actually changed. */
+	changed: string[];
+}
+
+/**
+ * Adds one tag to several people, or takes it off them. People who already have it (or do not
+ * have it) are left as they are; merged records are refused.
+ */
+export async function tagPeople(
+	db: Queryable,
+	at: string,
+	personIds: readonly string[],
+	tag: TagSave,
+	action: "add" | "remove",
+	change: { actor: string; source?: "user" | "ai"; groupId?: string },
+): Promise<TagPeopleResult> {
+	const ids = [...new Set(personIds)];
+	const people = await inChunks(ids, (part) =>
+		db.selectFrom("person").select(["id", "status"]).where("id", "in", part).execute(),
+	);
+	if (people.length !== ids.length) throw new AppError("not_found", "Person not found");
+	if (people.some((person) => person.status === "merged")) {
+		throw new AppError("conflict", "One of these people was merged into another one");
+	}
+
+	const existing = action === "add" ? undefined : await findByName(db, tag.category, tag.name);
+	if (action === "remove" && existing === undefined) {
+		return { tag: { id: "", name: tag.name.trim(), category: tag.category }, changed: [] };
+	}
+	const target = existing === undefined ? await ensureTag(db, at, tag) : toTag(existing);
+	const holders = new Set(
+		(
+			await inChunks(ids, (part) =>
+				db
+					.selectFrom("person_tag")
+					.select("person_id")
+					.where("tag_id", "=", target.id)
+					.where("person_id", "in", part)
+					.execute(),
+			)
+		).map((row) => row.person_id),
+	);
+	const changed = ids.filter((id) => (action === "add" ? !holders.has(id) : holders.has(id)));
+	if (changed.length === 0) return { tag: target, changed };
+
+	if (action === "add") {
+		for (const personId of changed) {
+			await db
+				.insertInto("person_tag")
+				.values({
+					person_id: personId,
+					tag_id: target.id,
+					source: change.source ?? "user",
+					created_at: at,
+				})
+				.execute();
+		}
+	} else {
+		await inChunks(changed, async (part) => {
+			await db
+				.deleteFrom("person_tag")
+				.where("tag_id", "=", target.id)
+				.where("person_id", "in", part)
+				.execute();
+			return [];
+		});
+	}
+	await inChunks(changed, async (part) => {
+		await db.updateTable("person").set({ updated_at: at }).where("id", "in", part).execute();
+		return [];
+	});
+	const groupId = change.groupId ?? newId();
+	for (const personId of changed) {
+		await recordChange(db, at, {
+			groupId,
+			actor: change.actor,
+			entityType: "person",
+			entityId: personId,
+			action: action === "add" ? "tag_added" : "tag_removed",
+			after: { tag: target, source: change.source ?? "user" },
+		});
+	}
+	await refreshPeople(db, changed);
+	return { tag: target, changed };
+}
+
+export async function bulkTag(
+	ctx: Ctx,
+	personIds: readonly string[],
+	tag: TagSave,
+	action: "add" | "remove",
+	actor: string,
+): Promise<TagPeopleResult> {
+	const at = ctx.now().toISOString();
+	return ctx.db.transaction().execute((tx) => tagPeople(tx, at, personIds, tag, action, { actor }));
+}

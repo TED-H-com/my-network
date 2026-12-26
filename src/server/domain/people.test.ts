@@ -1,0 +1,236 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
+
+import { renderTestCard } from "../../../test/helpers/images.ts";
+import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
+import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { type PeopleQuery, peopleQuerySchema } from "../../shared/api.ts";
+import type { PersonEdit } from "../../shared/edit.ts";
+import { AppError } from "../../shared/errors.ts";
+import type { AppContext } from "../context.ts";
+import { createCard } from "./cards.ts";
+import { confirmCard } from "./confirm.ts";
+import { archivePerson } from "./lifecycle.ts";
+import { mergePeople } from "./merge.ts";
+import {
+	getPerson,
+	getSelf,
+	listPeople,
+	markContacted,
+	savePerson,
+	searchTerms,
+} from "./people.ts";
+import { listTags } from "./tags.ts";
+
+describe("the contact list and keyword search", () => {
+	let runtime: TestRuntime;
+	let ctx: AppContext;
+	let clock: number;
+
+	beforeEach(async () => {
+		clock = Date.parse("2026-12-26T09:00:00.000Z");
+		runtime = await createTestRuntime(
+			{ MYNETWORK_TIME_ZONE: "Asia/Taipei" },
+			{ now: () => new Date(clock) },
+		);
+		ctx = runtime.ctx;
+	});
+	afterEach(async () => {
+		await runtime.dispose();
+	});
+
+	const add = async (edit: PersonEdit) => {
+		clock += 60_000;
+		return (await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner")).id;
+	};
+	const names = async (query: Partial<Record<keyof PeopleQuery, unknown>> = {}) =>
+		(await listPeople(ctx, peopleQuerySchema.parse(query))).items.map(
+			(item) => item.name.local || item.name.latin,
+		);
+
+	it("finds a person by any word stored about them, however it is typed", async () => {
+		await add(wangDaming());
+		await add(
+			person(
+				{ local: "林小美", latin: "May Lin" },
+				{
+					identities: [identity({ local: "另一家貿易有限公司" }, [{ local: "業務經理" }])],
+					contacts: [contact("email", "may@trade.example")],
+					note: "喜歡登山",
+				},
+			),
+		);
+
+		expect(await names({ q: "王大明" })).toEqual(["王大明"]);
+		expect(await names({ q: "david" })).toEqual(["王大明"]);
+		expect(await names({ q: "ＤＡＶＩＤ　wang" })).toEqual(["王大明"]);
+		expect(await names({ q: "範例科技" })).toEqual(["王大明"]);
+		expect(await names({ q: "理事長" })).toEqual(["王大明"]);
+		expect(await names({ q: "信義路五段" })).toEqual(["王大明"]);
+		expect(await names({ q: "0912 345 678" })).toEqual(["王大明"]);
+		expect(await names({ q: "02-2345-6789" })).toEqual(["王大明"]);
+		expect(await names({ q: "半導體" })).toEqual(["王大明"]);
+		expect(await names({ q: "登山" })).toEqual(["林小美"]);
+		expect(await names({ q: "MAY@TRADE.EXAMPLE" })).toEqual(["林小美"]);
+		// Every word must match: a word from each person finds nobody.
+		expect(await names({ q: "王大明 登山" })).toEqual([]);
+		// Punctuation alone is not a search word, so it filters nothing (and can never act as a
+		// LIKE wildcard).
+		expect(await names({ q: "%" })).toHaveLength(2);
+		expect(await names({ q: "_ %" })).toHaveLength(2);
+		expect(await names({ q: "100%" })).toEqual([]);
+		expect(await names()).toHaveLength(2);
+	});
+
+	it("splits what is typed into folded terms", () => {
+		expect(searchTerms("  David   WANG  ")).toEqual(["david", "wang"]);
+		expect(searchTerms("0912-345-678")).toEqual(["0912345678"]);
+		expect(searchTerms("王大明　王大明")).toEqual(["王大明"]);
+		expect(searchTerms(" - % _ ")).toEqual([]);
+	});
+
+	it("sorts Chinese names by stroke count, then Latin names alphabetically", async () => {
+		for (const name of ["陳志明", "丁一", "王大明", "林小美"]) await add(person({ local: name }));
+		await add(person({ latin: "Zoe Chen" }));
+		await add(person({ latin: "adam Lee" }));
+		// 丁 (2 strokes) < 王 (4) < 林 (8) < 陳 (11). People with only a Latin name are filed under
+		// it, after the Chinese names, without regard to capital letters.
+		expect(await names({ sort: "name" })).toEqual([
+			"丁一",
+			"王大明",
+			"林小美",
+			"陳志明",
+			"adam Lee",
+			"Zoe Chen",
+		]);
+		expect((await names({ sort: "recent" }))[0]).toBe("adam Lee");
+	});
+
+	it("pages through the list and reports the total", async () => {
+		for (let index = 1; index <= 5; index++) await add(person({ latin: `Person ${index}` }));
+		const first = await listPeople(ctx, peopleQuerySchema.parse({ limit: 2 }));
+		expect(first.items.map((item) => item.name.latin)).toEqual(["Person 1", "Person 2"]);
+		expect(first.total).toBe(5);
+		const second = await listPeople(
+			ctx,
+			peopleQuerySchema.parse({ limit: 2, cursor: first.nextCursor }),
+		);
+		expect(second.items.map((item) => item.name.latin)).toEqual(["Person 3", "Person 4"]);
+		const last = await listPeople(
+			ctx,
+			peopleQuerySchema.parse({ limit: 2, cursor: second.nextCursor }),
+		);
+		expect(last.items.map((item) => item.name.latin)).toEqual(["Person 5"]);
+		expect(last.nextCursor).toBeNull();
+	});
+
+	it("filters by tags, organisation, follow-up, status and the owner's own profile", async () => {
+		const wang = await add(wangDaming());
+		await add(
+			person(
+				{ local: "林小美" },
+				{
+					tags: [{ name: "客戶", category: "relationship", source: "user" }],
+					nextFollowupDate: "2026-12-26",
+				},
+			),
+		);
+		const chen = await add(person({ local: "陳志明" }, { nextFollowupDate: "2027-01-15" }));
+		const me = await add(person({ local: "我自己" }, { isSelf: true }));
+
+		const tags = await listTags(ctx.db);
+		const customer = tags.find((tag) => tag.name === "客戶");
+		const semiconductor = tags.find((tag) => tag.name === "半導體");
+		expect(customer?.personCount).toBe(2);
+		expect(await names({ tagIds: customer?.id })).toEqual(["王大明", "林小美"]);
+		expect(await names({ tagIds: `${customer?.id},${semiconductor?.id}` })).toEqual(["王大明"]);
+
+		const detail = await getPerson(ctx.db, wang);
+		const company = detail.identities[0]?.organization?.id;
+		expect(await names({ organizationId: company })).toEqual(["王大明"]);
+
+		// "Today" is 26 December in Taipei.
+		expect(await names({ followup: "due" })).toEqual(["林小美"]);
+		expect(await names({ followup: "scheduled", sort: "followup" })).toEqual(["林小美", "陳志明"]);
+
+		expect(await names({ self: "only" })).toEqual(["我自己"]);
+		expect(await names({ self: "include" })).toHaveLength(4);
+		expect((await getSelf(ctx.db))?.id).toBe(me);
+
+		await archivePerson(ctx, chen, "owner");
+		expect(await names()).toEqual(["王大明", "林小美"]);
+		expect(await names({ status: "archived" })).toEqual(["陳志明"]);
+	});
+
+	it("filters by when a card was received, and finds people by where they were met", async () => {
+		const image = await renderTestCard();
+		const card = await createCard(ctx, { front: image });
+		const confirmed = await confirmCard(
+			ctx,
+			card.id,
+			{
+				draft: wangFirstCard(),
+				personId: null,
+				baseUpdatedAt: null,
+				isSelf: false,
+				relationship: relationship({ receivedDate: "2026-06-03", occasion: "Computex 2026 攤位" }),
+				faceIds: [],
+			},
+			"owner",
+		);
+		await add(person({ local: "林小美" }));
+
+		expect(await names({ receivedFrom: "2026-06-01", receivedTo: "2026-06-30" })).toEqual([
+			"王大明",
+		]);
+		expect(await names({ receivedFrom: "2026-07-01" })).toEqual([]);
+		expect(await names({ q: "computex" })).toEqual(["王大明"]);
+		expect((await getPerson(ctx.db, confirmed.personId)).cards[0]?.occasion).toBe(
+			"Computex 2026 攤位",
+		);
+	});
+
+	it("answers with the surviving record when asked for one that was merged away", async () => {
+		const kept = await add(
+			person({ local: "趙六" }, { contacts: [contact("mobile", "0911000111")] }),
+		);
+		const merged = await add(person({ latin: "Liu Zhao" }));
+		await mergePeople(ctx, kept, merged, "owner");
+		const found = await getPerson(ctx.db, merged);
+		expect(found.id).toBe(kept);
+		expect(found.name).toEqual({ local: "趙六", latin: "Liu Zhao" });
+		expect(await names()).toEqual(["趙六"]);
+		await expect(getPerson(ctx.db, "no-such-id")).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("refuses to save over a newer version, and records being in touch", async () => {
+		const id = await add(person({ local: "王大明" }));
+		const loaded = await getPerson(ctx.db, id);
+		clock += 60_000;
+		await markContacted(ctx, id, null, "owner");
+		const after = await getPerson(ctx.db, id);
+		// 09:02 UTC on the 26th is still the 26th in Taipei.
+		expect(after.lastContactedDate).toBe("2026-12-26");
+
+		const stale = savePerson(
+			ctx,
+			id,
+			{ edit: person({ local: "王大明" }, { note: "舊版" }), baseUpdatedAt: loaded.updatedAt },
+			"owner",
+		);
+		await expect(stale).rejects.toBeInstanceOf(AppError);
+		await expect(stale).rejects.toMatchObject({ code: "conflict" });
+
+		clock += 60_000;
+		const saved = await savePerson(
+			ctx,
+			id,
+			{
+				edit: person({ local: "王大明" }, { note: "新版", lastContactedDate: "2026-12-26" }),
+				baseUpdatedAt: after.updatedAt,
+			},
+			"owner",
+		);
+		expect(saved.note).toBe("新版");
+	});
+});

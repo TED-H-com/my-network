@@ -1,6 +1,15 @@
 import { z } from "zod";
+import { bilingualSchema } from "./bilingual.ts";
 import { quadSchema } from "./geometry.ts";
-import { CARD_SIDES, CARD_STATUSES, EXTRACTION_STATUSES } from "./vocab.ts";
+import { isIsoDate } from "./ids.ts";
+import { organizationSummarySchema, personSummarySchema, tagWithCountSchema } from "./model.ts";
+import {
+	CARD_SIDES,
+	CARD_STATUSES,
+	EXTRACTION_STATUSES,
+	ORG_KINDS,
+	TAG_CATEGORIES,
+} from "./vocab.ts";
 
 /**
  * Wire shapes of the HTTP API. The server builds its responses with these schemas and the web
@@ -56,3 +65,96 @@ export type PageQuery = z.infer<typeof pageQuerySchema>;
 export function blobUrl(sha256: string): string {
 	return `/api/blobs/${sha256}`;
 }
+
+/** A list written in a query string as `a,b,c`. */
+const csvList = z.preprocess(
+	(value) =>
+		typeof value === "string"
+			? value
+					.split(",")
+					.map((part) => part.trim())
+					.filter((part) => part !== "")
+			: value,
+	z.array(z.string()).max(50).default([]),
+);
+const dateParam = z.string().refine(isIsoDate, "must be a date written as YYYY-MM-DD").optional();
+
+export const PEOPLE_SORTS = ["name", "recent", "last_contacted", "followup"] as const;
+
+export const peopleQuerySchema = z.object({
+	/** Keywords. Every word must appear somewhere in what is stored about the person. */
+	q: z.string().trim().max(200).default(""),
+	/** People who carry all of these tags. */
+	tagIds: csvList,
+	organizationId: z.string().min(1).optional(),
+	status: z.enum(["active", "archived"]).default("active"),
+	/** The owner's own profile is kept out of the contact list unless asked for. */
+	self: z.enum(["exclude", "include", "only"]).default("exclude"),
+	/** `due`: follow-up date today or earlier. `scheduled`: any follow-up date. */
+	followup: z.enum(["any", "due", "scheduled"]).default("any"),
+	face: z.enum(["any", "with", "without"]).default("any"),
+	/** Received a card from them within these dates (inclusive). */
+	receivedFrom: dateParam,
+	receivedTo: dateParam,
+	sort: z.enum(PEOPLE_SORTS).default("name"),
+	limit: z.coerce.number().int().min(1).max(200).default(50),
+	cursor: z
+		.string()
+		.regex(/^\d{1,9}$/)
+		.optional(),
+});
+export type PeopleQuery = z.infer<typeof peopleQuerySchema>;
+
+export const personListSchema = z.object({
+	items: z.array(personSummarySchema),
+	nextCursor: z.string().nullable(),
+	/** How many people match in all, not only on this page. */
+	total: z.number().int(),
+});
+export type PersonList = z.infer<typeof personListSchema>;
+
+export const organizationsQuerySchema = z.object({
+	q: z.string().trim().max(200).default(""),
+	kind: z.enum(ORG_KINDS).optional(),
+	sort: z.enum(["people", "name", "recent"]).default("people"),
+	limit: z.coerce.number().int().min(1).max(200).default(50),
+	cursor: z
+		.string()
+		.regex(/^\d{1,9}$/)
+		.optional(),
+});
+export type OrganizationsQuery = z.infer<typeof organizationsQuerySchema>;
+
+export const organizationListSchema = z.object({
+	items: z.array(organizationSummarySchema),
+	nextCursor: z.string().nullable(),
+	total: z.number().int(),
+});
+export type OrganizationList = z.infer<typeof organizationListSchema>;
+
+export const organizationSaveSchema = z.object({
+	name: bilingualSchema.extend({ local: z.string().max(500), latin: z.string().max(500) }),
+	kind: z.enum(ORG_KINDS),
+	website: z.string().max(500),
+	note: z.string().max(4000),
+	/** `updatedAt` the form was loaded with; a stale value refuses the save. Null skips the check. */
+	baseUpdatedAt: z.string().nullable(),
+});
+export type OrganizationSave = z.infer<typeof organizationSaveSchema>;
+
+export const tagListSchema = z.object({ items: z.array(tagWithCountSchema) });
+export type TagList = z.infer<typeof tagListSchema>;
+
+export const tagSaveSchema = z.object({
+	name: z.string().trim().min(1).max(60),
+	category: z.enum(TAG_CATEGORIES),
+});
+export type TagSave = z.infer<typeof tagSaveSchema>;
+
+/** Adds or removes one tag on many people at once (multi-select in the contact list). */
+export const bulkTagSchema = z.object({
+	personIds: z.array(z.string()).min(1).max(500),
+	tag: tagSaveSchema,
+	action: z.enum(["add", "remove"]),
+});
+export type BulkTag = z.infer<typeof bulkTagSchema>;
