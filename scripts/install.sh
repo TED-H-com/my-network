@@ -66,9 +66,15 @@ fi
 if [[ -n $data && $data != /* ]]; then data=$PWD/$data; fi
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 command -v docker >/dev/null || fail "Install Docker and Docker Compose v2 first."
-version=$(docker compose version --short) || fail "Install the Docker Compose v2 plugin."
+version=$(docker compose version --short) || fail "Install the Docker Compose plugin, v2.24 or newer."
 # Optional env_file entries require Compose 2.24 or later.
-[[ $version =~ ^v?2\.([0-9]+)\. && ${BASH_REMATCH[1]} -ge 24 ]] ||
+major=0
+minor=0
+if [[ $version =~ ^v?([0-9]+)\.([0-9]+)\. ]]; then
+	major=${BASH_REMATCH[1]}
+	minor=${BASH_REMATCH[2]}
+fi
+(( 10#$major > 2 || (10#$major == 2 && 10#$minor >= 24) )) ||
 	fail "Docker Compose v2.24 or newer is required (found $version)."
 docker info >/dev/null 2>&1 ||
 	fail "Start Docker and run 'docker info'. If only 'sudo docker info' works, ask your administrator for Docker access and rerun the installer as your regular user."
