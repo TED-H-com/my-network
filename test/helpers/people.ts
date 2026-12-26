@@ -96,3 +96,58 @@ export function wangDaming(): PersonEdit {
 		},
 	);
 }
+
+/**
+ * Everything stored about one invented person, each value unlike anything a prompt would say, so
+ * that a test can tell which of it reached a provider.
+ */
+export const PRIVATE = {
+	nameLocal: "歐陽芷晴",
+	nameLatin: "Zhiqing Ouyang",
+	reading: "おうよう しせい",
+	nickname: "晴晴姐",
+	organization: "鯨落海洋科技股份有限公司",
+	organizationLatin: "Whalefall Ocean Technology Inc.",
+	department: "深海事業群",
+	departmentLatin: "Abyssal Business Group",
+	title: "營運長",
+	titleLatin: "Chief Operating Officer",
+	roleNote: "明年可能調去新加坡",
+	office: "(07) 5550-1234",
+	mobile: "0987-654-321",
+	email: "zhiqing@whalefall.example",
+	address: "高雄市鼓山區濱海一路99號",
+	addressLatin: "No. 99, Binhai 1st Rd., Gushan Dist., Kaohsiung",
+	note: "女兒今年考上醫學系",
+	followupNote: "約吃飯談合資",
+} as const;
+
+export function ouyang(): PersonEdit {
+	return person(
+		{ local: PRIVATE.nameLocal, latin: PRIVATE.nameLatin },
+		{
+			reading: PRIVATE.reading,
+			nickname: PRIVATE.nickname,
+			note: PRIVATE.note,
+			nextFollowupDate: "2027-01-15",
+			nextFollowupNote: PRIVATE.followupNote,
+			identities: [
+				identity(
+					{ local: PRIVATE.organization, latin: PRIVATE.organizationLatin },
+					[{ local: PRIVATE.title, latin: PRIVATE.titleLatin }],
+					{
+						isPrimary: true,
+						department: { local: PRIVATE.department, latin: PRIVATE.departmentLatin },
+						note: PRIVATE.roleNote,
+						contacts: [
+							contact("phone", PRIVATE.office),
+							contact("address", PRIVATE.address, { valueLatin: PRIVATE.addressLatin }),
+						],
+					},
+				),
+			],
+			contacts: [contact("mobile", PRIVATE.mobile), contact("email", PRIVATE.email)],
+			tags: [{ name: "客戶", category: "relationship", source: "user" }],
+		},
+	);
+}

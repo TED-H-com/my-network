@@ -18,7 +18,7 @@ import {
 	parseFieldPath,
 } from "../../shared/extraction.ts";
 import { splitExtension } from "../../shared/phone.ts";
-import { PHONE_KINDS, type TagCategory } from "../../shared/vocab.ts";
+import { DESCRIPTIVE_TAG_CATEGORIES, PHONE_KINDS, type TagCategory } from "../../shared/vocab.ts";
 import { emptyQrFacts, type QrFacts } from "./qr.ts";
 
 /**
@@ -56,12 +56,7 @@ const LIMITS = {
 	uncertain: 60,
 } as const;
 
-const TAG_CATEGORIES_FROM_CARD: readonly TagCategory[] = [
-	"industry",
-	"function",
-	"region",
-	"expertise",
-];
+const TAG_CATEGORIES_FROM_CARD: readonly TagCategory[] = DESCRIPTIVE_TAG_CATEGORIES;
 
 const isHolder = (value: unknown): value is Holder =>
 	typeof value === "object" && value !== null && !Array.isArray(value);

@@ -10,6 +10,7 @@ import { AppError, badRequest } from "../../shared/errors.ts";
 import { isIsoDate } from "../../shared/ids.ts";
 import { ORG_KINDS, type OrgKind, type UiLanguage } from "../../shared/vocab.ts";
 import type { StructuredLLM } from "../ai/types.ts";
+import { LANGUAGE_NAMES, oneLine } from "./text.ts";
 
 /**
  * A question in the owner's words, turned into the contact list's own filters.
@@ -128,11 +129,6 @@ UNDERSTOOD
 
 If the question does not ask to find contacts, or you cannot tell what it asks for, set "isSearch" to false, return every list empty, every date empty, "followup" and "face" as "any", "sort" as "name", and say so in "understood". Do not guess.`;
 
-const ANSWER_LANGUAGE: Record<UiLanguage, string> = {
-	"zh-TW": "Traditional Chinese (繁體中文)",
-	en: "English",
-};
-
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 function shift(date: string, days: number): string {
@@ -166,10 +162,8 @@ export function calendarFacts(today: string): string[] {
 	];
 }
 
-/** A tag is one line of the prompt, so a name with a line break in it must not read as two. */
-function promptName(name: string): string {
-	return name.replace(/\s+/g, " ").trim().slice(0, 60);
-}
+/** A tag is one line of the prompt, and no longer than a tag's name may be. */
+const promptName = (name: string): string => oneLine(name, 60);
 
 /** The names to offer: each once, however many tags of different categories share it. */
 function vocabulary(tags: readonly string[]): string[] {
@@ -202,7 +196,7 @@ export function questionPrompt(input: QuestionPromptInput): string {
 			? `The user's tags, one per line:\n${names.join("\n")}`
 			: 'The user has no tags yet, so leave "tags" empty.',
 		"",
-		`Write "understood" in ${ANSWER_LANGUAGE[input.language]}.`,
+		`Write "understood" in ${LANGUAGE_NAMES[input.language]}.`,
 		"",
 		"The question:",
 		input.question,

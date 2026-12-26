@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { bilingualSchema } from "./bilingual.ts";
 import { relationshipSchema } from "./confirm.ts";
-import { cardDraftSchema, cardExtractionSchema } from "./extraction.ts";
+import { cardDraftSchema, cardExtractionSchema, extractedTagSchema } from "./extraction.ts";
 import { quadSchema } from "./geometry.ts";
 import { isIsoDate } from "./ids.ts";
 import {
@@ -462,3 +462,43 @@ export const bulkTagSchema = z.object({
 	action: z.enum(["add", "remove"]),
 });
 export type BulkTag = z.infer<typeof bulkTagSchema>;
+
+/** As many people as tags may be asked for in one go. Each is a request to the AI provider. */
+export const MAX_TAG_SUGGESTION_PEOPLE = 200;
+
+/** Asks the AI which tags the work of these people suggests, in the background. */
+export const tagSuggestRequestSchema = z.object({
+	personIds: z.array(z.string()).min(1).max(MAX_TAG_SUGGESTION_PEOPLE),
+});
+export type TagSuggestRequest = z.infer<typeof tagSuggestRequestSchema>;
+
+export const tagSuggestQueuedSchema = z.object({
+	/** People whose suggestions are now waiting to be worked on. */
+	queued: z.number().int(),
+	/** People who were waiting already. */
+	alreadyQueued: z.number().int(),
+	/** People left out because they are archived, or were merged into someone else. */
+	skipped: z.number().int(),
+});
+export type TagSuggestQueued = z.infer<typeof tagSuggestQueuedSchema>;
+
+/** What asking about one person came to. */
+export const tagSuggestionOutcomeSchema = z.object({
+	/** The person as they are stored today: an id that was merged answers with the one kept. */
+	personId: z.string(),
+	/** The open question that holds the suggestions. Null when there is nothing to suggest. */
+	reviewItemId: z.string().nullable(),
+	tags: z.array(extractedTagSchema),
+});
+export type TagSuggestionOutcome = z.infer<typeof tagSuggestionOutcomeSchema>;
+
+/** Where the suggestions asked for in the background stand. */
+export const tagSuggestionStatusSchema = z.object({
+	/** People whose suggestions are waiting or being worked on. */
+	waiting: z.number().int(),
+	/** People whose latest request was given up. */
+	failedCount: z.number().int(),
+	/** The newest of those, with what went wrong. */
+	failed: z.array(z.object({ personId: z.string(), error: z.string(), at: z.string() })),
+});
+export type TagSuggestionStatus = z.infer<typeof tagSuggestionStatusSchema>;

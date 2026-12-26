@@ -35,6 +35,7 @@ import {
 import { cardQrFacts, refreshCardCandidates, storedQuad } from "./cards.ts";
 import { detectCardImageFaces, scanPersonPhoto, suggestForFace } from "./faces.ts";
 import { readSetting, resolveLlmSettings } from "./settings.ts";
+import { tagJobHandlers } from "./tag-suggest.ts";
 
 /**
  * What happens to a card after it is captured, in the background.
@@ -576,6 +577,8 @@ export function cardJobHandlers(ctx: AppContext): {
 		},
 		reading: {
 			[CARD_JOBS.read]: (payload, run) => readCardJob(ctx, payload, run),
+			// Tags asked of the provider wait on it as a reading does, and share its limit.
+			...tagJobHandlers(ctx),
 		},
 	};
 }

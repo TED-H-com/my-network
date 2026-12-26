@@ -47,6 +47,19 @@ export const TAG_CATEGORIES = [
 ] as const;
 export type TagCategory = (typeof TAG_CATEGORIES)[number];
 
+/**
+ * The kinds of tag that describe someone's work, which is what a business card can support. How
+ * the owner knows a person (`relationship`) and the owner's own groupings (`custom`) are never
+ * suggested by the AI.
+ */
+export const DESCRIPTIVE_TAG_CATEGORIES = [
+	"industry",
+	"function",
+	"region",
+	"expertise",
+] as const satisfies readonly TagCategory[];
+export type DescriptiveTagCategory = (typeof DESCRIPTIVE_TAG_CATEGORIES)[number];
+
 /** Relationship tags created on first start so the owner has the usual choices ready. */
 export const DEFAULT_RELATIONSHIP_TAGS: readonly string[] = ["客戶", "供應商", "合作夥伴", "朋友"];
 
