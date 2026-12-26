@@ -55,6 +55,16 @@ export async function openReviewItem<K extends ReviewKind>(
 	item: NewReviewItem<K>,
 	options: { reopen?: boolean } = {},
 ): Promise<string | null> {
+	return (await askReviewItem(db, at, item, options)).id;
+}
+
+/** As `openReviewItem`, also telling whether the question is newly asked or was open already. */
+export async function askReviewItem<K extends ReviewKind>(
+	db: Queryable,
+	at: string,
+	item: NewReviewItem<K>,
+	options: { reopen?: boolean } = {},
+): Promise<{ id: string | null; asked: boolean }> {
 	const payload = JSON.stringify(reviewPayloadSchemas[item.kind].parse(item.payload));
 	const existing = await db
 		.selectFrom("review_item")
@@ -78,9 +88,9 @@ export async function openReviewItem<K extends ReviewKind>(
 				resolved_at: null,
 			})
 			.execute();
-		return id;
+		return { id, asked: true };
 	}
-	if (existing.status !== "open" && options.reopen !== true) return null;
+	if (existing.status !== "open" && options.reopen !== true) return { id: null, asked: false };
 	await db
 		.updateTable("review_item")
 		.set({
@@ -94,7 +104,7 @@ export async function openReviewItem<K extends ReviewKind>(
 		})
 		.where("id", "=", existing.id)
 		.execute();
-	return existing.id;
+	return { id: existing.id, asked: existing.status !== "open" };
 }
 
 export interface ReviewFilter {

@@ -1,0 +1,274 @@
+import type { CountryCode } from "libphonenumber-js/max";
+import { type Bilingual, matchKey, organizationKey } from "../../shared/bilingual.ts";
+import type { CardDraft } from "../../shared/extraction.ts";
+import type { PersonDetail } from "../../shared/model.ts";
+import { type MatchReason, type PersonCandidate, reviewSubject } from "../../shared/review.ts";
+import type { ContactKind } from "../../shared/vocab.ts";
+import type { AppContext } from "../context.ts";
+import type { Queryable } from "../db/schema.ts";
+import { chunk, inChunks } from "../db/util.ts";
+import { normalizeContact } from "./normalize.ts";
+import { loadPersonDetails } from "./people-read.ts";
+import { askReviewItem } from "./review.ts";
+import { defaultRegion } from "./settings.ts";
+
+/**
+ * Finding stored people who may be the person on a card, or the same person as another record.
+ *
+ * This only ever produces suggestions with their reasons. Nothing here merges, links or changes a
+ * record: the owner decides, every time.
+ */
+
+export interface PersonProbe {
+	name: Bilingual;
+	organizations: Bilingual[];
+	contacts: Array<{ kind: ContactKind; value: string }>;
+	/** A record that must not be offered as its own duplicate. */
+	excludePersonId?: string | null;
+}
+
+export interface CandidateOptions {
+	defaultRegion: CountryCode;
+	limit?: number;
+	/** Best face similarity per person, when the caller compared faces. */
+	faceMatches?: ReadonlyMap<string, number>;
+}
+
+/** How much each kind of evidence counts. Combined as independent evidence, for ordering only. */
+const WEIGHT: Record<MatchReason, number> = {
+	email: 0.9,
+	mobile: 0.85,
+	name_and_organization: 0.8,
+	name: 0.5,
+	phone: 0.3,
+	face: 0,
+};
+
+export function probeFromDraft(draft: CardDraft): PersonProbe {
+	return {
+		name: draft.person.name,
+		organizations: draft.identities.map((identity) => identity.organization),
+		contacts: [
+			...draft.identities.flatMap((identity) => identity.contacts),
+			...draft.sharedContacts,
+		].map((contact) => ({
+			kind: contact.kind,
+			value: contact.value !== "" ? contact.value : contact.valueLatin,
+		})),
+	};
+}
+
+export function probeFromDetail(person: PersonDetail): PersonProbe {
+	return {
+		name: person.name,
+		organizations: person.identities
+			.map((identity) => identity.organization?.name)
+			.filter((name): name is Bilingual => name !== undefined),
+		contacts: [
+			...person.identities.flatMap((identity) => identity.contacts),
+			...person.contacts,
+		].map((contact) => ({
+			kind: contact.kind,
+			value: contact.value !== "" ? contact.value : contact.valueLatin,
+		})),
+		excludePersonId: person.id,
+	};
+}
+
+/**
+ * A Latin name may be printed in either order ("David Wang", "WANG David"). For short names every
+ * order of the words is tried; a CJK name is compared as it stands.
+ */
+function latinNameKeys(name: string): string[] {
+	const words = name
+		.normalize("NFKC")
+		.toLowerCase()
+		.split(/[\s\p{P}\p{S}]+/u)
+		.filter((word) => word !== "");
+	if (words.length === 0) return [];
+	if (words.length > 3) return [words.join("")];
+	const orders = new Set<string>();
+	const permute = (rest: string[], built: string) => {
+		if (rest.length === 0) {
+			orders.add(built);
+			return;
+		}
+		for (const [index, word] of rest.entries()) {
+			permute([...rest.slice(0, index), ...rest.slice(index + 1)], built + word);
+		}
+	};
+	permute(words, "");
+	return [...orders];
+}
+
+const orgKeysOf = (name: Bilingual): string[] =>
+	[name.local, name.latin]
+		.filter((side) => side.trim() !== "")
+		.map(organizationKey)
+		.filter((key) => key !== "");
+
+export async function findPersonCandidates(
+	db: Queryable,
+	probe: PersonProbe,
+	options: CandidateOptions,
+): Promise<PersonCandidate[]> {
+	const reasons = new Map<string, Set<MatchReason>>();
+	const add = (personId: string, reason: MatchReason) => {
+		if (personId === probe.excludePersonId) return;
+		const set = reasons.get(personId) ?? new Set<MatchReason>();
+		set.add(reason);
+		reasons.set(personId, set);
+	};
+
+	// --- contact details: the same e-mail address or number ------------------------------------
+	const wanted = new Map<string, ContactKind>();
+	for (const contact of probe.contacts) {
+		if (contact.kind !== "email" && contact.kind !== "mobile" && contact.kind !== "phone") continue;
+		const { normalized } = normalizeContact(contact.kind, contact.value, options.defaultRegion);
+		if (normalized === "") continue;
+		// A number seen once as a mobile number is treated as one.
+		if (wanted.get(normalized) !== "mobile") wanted.set(normalized, contact.kind);
+	}
+	const contactRows = await inChunks([...wanted.keys()], (part) =>
+		db
+			.selectFrom("contact_point")
+			.innerJoin("person", "person.id", "contact_point.person_id")
+			.select([
+				"contact_point.person_id as person_id",
+				"contact_point.kind as kind",
+				"contact_point.normalized as normalized",
+			])
+			.where("contact_point.normalized", "in", part)
+			.where("contact_point.kind", "in", ["email", "mobile", "phone"])
+			.where("person.status", "!=", "merged")
+			.execute(),
+	);
+	for (const row of contactRows) {
+		const probeKind = wanted.get(row.normalized);
+		if (probeKind === undefined) continue;
+		if (probeKind === "email" || row.kind === "email") {
+			if (probeKind === row.kind) add(row.person_id, "email");
+		} else {
+			add(row.person_id, probeKind === "mobile" || row.kind === "mobile" ? "mobile" : "phone");
+		}
+	}
+
+	// --- the same name, and the same name at the same organisation -----------------------------
+	const keyLocal = matchKey(probe.name.local);
+	const keysLatin = latinNameKeys(probe.name.latin);
+	if (keyLocal !== "" || keysLatin.length > 0) {
+		const named = await db
+			.selectFrom("person")
+			.select("id")
+			.where("status", "!=", "merged")
+			.where((eb) => {
+				const conditions = [];
+				if (keyLocal !== "") conditions.push(eb("name_key_local", "=", keyLocal));
+				if (keysLatin.length > 0) conditions.push(eb("name_key_latin", "in", keysLatin));
+				return eb.or(conditions);
+			})
+			.limit(200)
+			.execute();
+		const namedIds = named.map((row) => row.id).filter((id) => id !== probe.excludePersonId);
+		for (const id of namedIds) add(id, "name");
+
+		const probeOrgKeys = new Set(probe.organizations.flatMap(orgKeysOf));
+		if (probeOrgKeys.size > 0 && namedIds.length > 0) {
+			const roles = await inChunks(namedIds, (part) =>
+				db
+					.selectFrom("identity")
+					.innerJoin("organization", "organization.id", "identity.organization_id")
+					.select([
+						"identity.person_id as person_id",
+						"organization.name_key_local as key_local",
+						"organization.name_key_latin as key_latin",
+					])
+					.where("identity.person_id", "in", part)
+					.execute(),
+			);
+			for (const role of roles) {
+				if (probeOrgKeys.has(role.key_local) || probeOrgKeys.has(role.key_latin)) {
+					add(role.person_id, "name_and_organization");
+				}
+			}
+		}
+	}
+
+	for (const personId of options.faceMatches?.keys() ?? []) add(personId, "face");
+
+	const candidates: PersonCandidate[] = [];
+	for (const [personId, set] of reasons) {
+		const faceSimilarity = options.faceMatches?.get(personId) ?? null;
+		let miss = 1;
+		for (const reason of set) {
+			// A name that also matches at the organisation is one piece of evidence, not two.
+			if (reason === "name" && set.has("name_and_organization")) continue;
+			const weight =
+				reason === "face" ? Math.min(0.95, Math.max(0, faceSimilarity ?? 0)) : WEIGHT[reason];
+			miss *= 1 - weight;
+		}
+		candidates.push({
+			personId,
+			reasons: [...set].sort(),
+			faceSimilarity,
+			score: Math.round((1 - miss) * 1000) / 1000,
+		});
+	}
+	candidates.sort((a, b) => b.score - a.score || (a.personId < b.personId ? -1 : 1));
+	return candidates.slice(0, options.limit ?? 5);
+}
+
+/** A shared office line alone says "colleagues", not "the same person". */
+const PAIR_THRESHOLD = 0.5;
+
+/**
+ * Looks through all stored people for pairs that may be one person and opens a review item for
+ * each pair. A pair the owner already answered ("not the same person") is not asked again.
+ */
+export async function scanDuplicatePeople(
+	ctx: Pick<AppContext, "db" | "now">,
+): Promise<{ scanned: number; opened: number }> {
+	const at = ctx.now().toISOString();
+	const region = await defaultRegion(ctx.db);
+	const people = await ctx.db
+		.selectFrom("person")
+		.select("id")
+		.where("status", "=", "active")
+		.orderBy("id")
+		.execute();
+	let opened = 0;
+	for (const part of chunk(
+		people.map((row) => row.id),
+		100,
+	)) {
+		for (const person of await loadPersonDetails(ctx.db, part)) {
+			const candidates = await findPersonCandidates(ctx.db, probeFromDetail(person), {
+				defaultRegion: region,
+				limit: 10,
+			});
+			for (const candidate of candidates) {
+				// Each pair is examined from both sides; open it once, from the lower id.
+				if (candidate.score < PAIR_THRESHOLD || candidate.personId < person.id) continue;
+				const other = await ctx.db
+					.selectFrom("person")
+					.select("status")
+					.where("id", "=", candidate.personId)
+					.executeTakeFirst();
+				if (other?.status !== "active") continue;
+				const { asked } = await askReviewItem(ctx.db, at, {
+					kind: "duplicate_person",
+					subjectKey: reviewSubject.duplicatePair(person.id, candidate.personId),
+					personId: person.id,
+					payload: {
+						scope: "pair",
+						personIds: [person.id, candidate.personId],
+						reasons: candidate.reasons,
+						faceSimilarity: candidate.faceSimilarity,
+					},
+				});
+				if (asked) opened += 1;
+			}
+		}
+	}
+	return { scanned: people.length, opened };
+}
