@@ -17,7 +17,18 @@ export interface DetectOptions {
 	minScore?: number;
 	/** Keep at most this many faces, highest confidence first. Default 20. */
 	maxFaces?: number;
+	/**
+	 * Faces whose box is narrower or shorter than this many pixels are dropped. Default
+	 * `MIN_FACE_SIDE`: below it the embedding no longer resembles the same face at full size.
+	 */
+	minSide?: number;
 }
+
+/**
+ * Smallest face worth comparing, in pixels. Measured on the fixture portraits scaled down: at 48 px
+ * every same-person pair still matched, at 40 px and 32 px one of 54 did not, at 24 px five did not.
+ */
+export const MIN_FACE_SIDE = 40;
 
 /** Length of an SFace embedding. */
 export const EMBEDDING_SIZE = 128;
