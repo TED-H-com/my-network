@@ -115,12 +115,16 @@ jobs:
         run: npx playwright install-deps chromium
       - name: Run the browser tests at 390 and 1440 px
         run: npx playwright test
+      - name: Build the project site and test it at 390 and 1440 px
+        run: npm run build:site && npm run test:site
       - name: Keep traces of failed tests
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: playwright-results
-          path: test-results/e2e
+          path: |
+            test-results/e2e
+            test-results/site
           retention-days: 7
 
   build:

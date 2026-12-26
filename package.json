@@ -4,6 +4,23 @@
   "description": "My Network 我的人脈 — a private, self-hosted business card manager that links cards to faces, keeps many identities per person, and stores Chinese and English side by side.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://ted-h-com.github.io/my-network/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TED-H-com/my-network.git"
+  },
+  "bugs": {
+    "url": "https://github.com/TED-H-com/my-network/issues"
+  },
+  "keywords": [
+    "business-card",
+    "contacts",
+    "crm",
+    "vcard",
+    "self-hosted",
+    "mcp",
+    "traditional-chinese"
+  ],
   "private": true,
   "engines": {
     "node": ">=22.18"
@@ -11,6 +28,15 @@
   "bin": {
     "mynetwork": "dist/cli/main.js"
   },
+  "files": [
+    "dist/cli",
+    "dist/server",
+    "dist/shared",
+    "dist/web",
+    "!dist/**/*.map",
+    "third_party",
+    "README.en.md"
+  ],
   "scripts": {
     "bench": "node tools/bench/main.ts",
     "showcase": "node tools/showcase/main.ts",
@@ -28,7 +54,8 @@
     "test": "vitest run",
     "check": "npm run typecheck && npm run lint && npm run test",
     "start": "node dist/cli/main.js serve",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "icons": "node src/web/scripts/make-icons.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
