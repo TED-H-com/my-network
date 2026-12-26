@@ -1,0 +1,162 @@
+import { describe, expect, it } from "vitest";
+import { contact, identity, person } from "../../../../test/helpers/people.ts";
+import { bilingual } from "../../../shared/bilingual.ts";
+import { organizationDetailSchema, personDetailSchema } from "../../../shared/model.ts";
+import { translate } from "../../i18n/index.tsx";
+import {
+	byCategory,
+	faceBounds,
+	fieldLabel,
+	matchingPath,
+	orgForm,
+	parseRecent,
+	personDocument,
+	type Recent,
+	remember,
+	targets,
+	validName,
+} from "./logic.ts";
+
+describe("review corrections", () => {
+	const org = { id: "o", kind: "company", name: bilingual("試驗社") };
+	const record = personDetailSchema.parse({
+		...person({ local: "試驗甲" }),
+		id: "p",
+		status: "active",
+		avatarSha: null,
+		createdAt: "v1",
+		updatedAt: "v2",
+		photos: [],
+		cards: [],
+		faces: [],
+		contacts: [
+			{
+				...contact("email", "alpha@example.test"),
+				id: "c",
+				normalized: "alpha@example.test",
+				identityId: null,
+				sourceCardId: "card",
+			},
+		],
+		identities: [
+			{
+				...identity({}, []),
+				organization: org,
+				id: "r",
+				cardIds: ["card"],
+				titles: [{ id: "t", title: bilingual("職員"), isCurrent: false, sourceCardId: "card" }],
+			},
+		],
+	});
+	it("keeps ids, card links and revision, omitting read-only fields", () => {
+		const save = personDocument(record);
+		expect(save.baseUpdatedAt).toBe("v2");
+		expect(save.edit.identities).toMatchObject([
+			{
+				id: "r",
+				organizationId: "o",
+				organization: org.name,
+				organizationKind: "company",
+				cardIds: ["card"],
+				titles: [{ id: "t", isCurrent: false }],
+			},
+		]);
+		expect(save.edit.contacts).toEqual([contact("email", "alpha@example.test", { id: "c" })]);
+		expect(save.edit).not.toHaveProperty("cards");
+	});
+	it("resolves a shifted title by value and never guesses between duplicates", () => {
+		const save = personDocument(record);
+		const path = "identities[3].titles[2].local";
+		expect(matchingPath(save, path, "職員")).toBe("identities[0].titles[0].local");
+		expect(matchingPath(save, path, "其他")).toBe("");
+		save.edit.identities.push(identity({}, [{ local: "職員" }]));
+		expect(matchingPath(save, path, "職員")).toBe("");
+	});
+	it("changes only the chosen fields in a fresh document", () => {
+		const save = personDocument(record);
+		const fields = targets(save);
+		fields.find((field) => field.path === "person.reading")?.set("Reading");
+		fields.find((field) => field.path === "identities[0].organization.latin")?.set("New");
+		fields.find((field) => field.path === "sharedContacts[0].value")?.set("updated@example.test");
+		expect(save.edit.reading).toBe("Reading");
+		expect(save.edit.identities[0]).toMatchObject({
+			organizationId: null,
+			organization: { local: "試驗社", latin: "New" },
+		});
+		expect(save.edit.contacts[0]?.value).toBe("updated@example.test");
+		expect(record.contacts[0]?.value).toBe("alpha@example.test");
+		expect(record.identities[0]?.organization).toEqual(org);
+	});
+	it("localizes labels and numbers roles from one", () => {
+		const t = translate.bind(null, "en");
+		expect(fieldLabel("identities[1].titles[2].latin", t)).toBe("Role · 2 · Title · 3 · Latin");
+		expect(fieldLabel("unknown-field", t)).toBe("unknown-field");
+	});
+});
+
+it("builds organization forms and checks both scripts and length", () => {
+	const form = orgForm();
+	expect(form.baseUpdatedAt).toBeNull();
+	expect(validName(form)).toBe(false);
+	expect(validName({ ...form, name: bilingual(" ", "Example") })).toBe(true);
+	expect(validName({ ...form, name: bilingual("a".repeat(501)) })).toBe(false);
+	const org = organizationDetailSchema.parse({
+		...form,
+		id: "o",
+		personCount: 0,
+		members: [],
+		name: bilingual("試驗社"),
+		website: "example.test",
+		note: "retain",
+		updatedAt: "v1",
+	});
+	expect(orgForm(org)).toEqual({
+		...form,
+		name: org.name,
+		website: org.website,
+		note: org.note,
+		baseUpdatedAt: "v1",
+	});
+});
+
+it("groups categories in vocabulary order, preserving order within groups", () => {
+	const items = [
+		{ category: "custom", name: "B" },
+		{ category: "industry", name: "A" },
+		{ category: "custom", name: "C" },
+	] as const;
+	expect(byCategory([...items])).toEqual([
+		{ category: "industry", items: [items[1]] },
+		{ category: "custom", items: [items[0], items[2]] },
+	]);
+});
+
+it("scales pixel boxes to the displayed image, including normalized large photos", () => {
+	const box = { x: 256, y: 512, width: 128, height: 256 };
+	expect(faceBounds(box, 1024, 2048)).toEqual({
+		left: "25%",
+		top: "25%",
+		width: "12.5%",
+		height: "12.5%",
+	});
+	expect(faceBounds(box, 3200, 6400)).toEqual(faceBounds(box, 2048, 4096));
+});
+
+describe("private search history", () => {
+	it("rejects malformed storage and invalid search modes", () => {
+		for (const value of [null, "{", "[]", '[{"mode":"other","text":"abc"}]'])
+			expect(parseRecent(value)).toEqual([]);
+	});
+	it("deduplicates within a mode and limits history to eight", () => {
+		const keyword: Recent = { mode: "q", text: "example" };
+		const ask: Recent = { mode: "ask", text: "example" };
+		const items = remember([ask, keyword], keyword);
+		expect(parseRecent(JSON.stringify(items))).toEqual([keyword, ask]);
+		expect(
+			remember(
+				Array.from({ length: 12 }, () => ask),
+				keyword,
+			),
+		).toHaveLength(8);
+	});
+});

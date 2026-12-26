@@ -1,0 +1,184 @@
+import { useState } from "react";
+import { parseCheckReason } from "../../../shared/extraction.ts";
+import type { PersonDetail } from "../../../shared/model.ts";
+import type { FieldUncertainPayload } from "../../../shared/review.ts";
+import { overviewApi, useChange, usePerson } from "../../data/overview.ts";
+import { useT } from "../../i18n/index.tsx";
+import { Button, Select, TextField, useToast } from "../../ui/index.ts";
+import { fieldLabel, matchingPath, personDocument, targets } from "./logic.ts";
+import { Problem, Status, useOnline } from "./Shared.tsx";
+
+type Field = FieldUncertainPayload["fields"][number];
+
+function Editor({
+	person,
+	field,
+	close,
+	saved,
+	reload,
+}: {
+	person: PersonDetail;
+	field: Field;
+	close: () => void;
+	saved: (text: string) => void;
+	reload: () => void;
+}) {
+	const t = useT();
+	const toast = useToast();
+	const online = useOnline();
+	const [snapshot] = useState(person);
+	const save = personDocument(snapshot);
+	const options = targets(save);
+	const [path, choose] = useState(() => matchingPath(save, field.path, field.value));
+	const target = options.find((item) => item.path === path);
+	const [value, set] = useState(target?.value ?? "");
+	const change = useChange(
+		() => {
+			target?.set(value);
+			return overviewApi.savePerson(snapshot.id, save);
+		},
+		() => {
+			toast.success(t("overview.corrected"));
+			saved(value.trim());
+			close();
+		},
+	);
+	return (
+		<form
+			className="space-y-3"
+			onSubmit={(event) => {
+				event.preventDefault();
+				if (target && online && value.trim() && value !== target.value && !change.isPending)
+					change.mutate(undefined);
+			}}
+		>
+			<Select
+				label={t("overview.field")}
+				hint={t("overview.correctHelp")}
+				value={path}
+				placeholder={t("common.selectPlaceholder")}
+				onValueChange={(next) => {
+					choose(next);
+					set(options.find((item) => item.path === next)?.value ?? "");
+				}}
+				options={options.map((item) => ({
+					value: item.path,
+					label: [fieldLabel(item.path, t), item.context, item.value].filter(Boolean).join(" · "),
+				}))}
+			/>
+			{target && (
+				<>
+					<p className="text-sm">
+						{t("overview.currentValue")} · {target.value || t("overview.reviewEmptyValue")}
+					</p>
+					<TextField
+						label={t("overview.correction")}
+						required
+						maxLength={target.max}
+						value={value}
+						onValueChange={set}
+						hint={path.includes(".organization.") ? t("overview.relink") : undefined}
+					/>
+				</>
+			)}
+			<Problem error={change.error} reload={reload} />
+			<div className="flex flex-wrap gap-2">
+				<Button variant="ghost" disabled={change.isPending} onClick={close}>
+					{t("common.cancel")}
+				</Button>
+				<Button
+					type="submit"
+					loading={change.isPending}
+					disabled={!target || !value.trim() || value === target.value || !online}
+				>
+					{t("overview.save")}
+				</Button>
+			</div>
+		</form>
+	);
+}
+
+function LoadEditor({
+	id,
+	field,
+	close,
+	saved,
+}: {
+	id: string;
+	field: Field;
+	close: () => void;
+	saved: (text: string) => void;
+}) {
+	const query = usePerson(id);
+	return (
+		<>
+			<Status query={query} />
+			{query.data && (
+				<Editor
+					person={query.data}
+					saved={saved}
+					field={field}
+					close={close}
+					reload={async () => {
+						if ((await query.refetch()).isSuccess) close();
+					}}
+				/>
+			)}
+		</>
+	);
+}
+
+export function Corrections({
+	fields,
+	id,
+	checked,
+}: {
+	fields: Field[];
+	id: string | null;
+	checked: () => void;
+}) {
+	const t = useT();
+	const [editing, edit] = useState<Field>();
+	const [changes, setChanges] = useState(new Map<string, string>());
+	return (
+		<>
+			{fields.map((field) => {
+				const parsed = parseCheckReason(field.reason);
+				return (
+					<div className="space-y-2 rounded-xl bg-surface-subtle p-3" key={field.path}>
+						<strong className="text-sm">{fieldLabel(field.path, t)}</strong>
+						<p>
+							{t("overview.readValue")} · {field.value || t("overview.reviewEmptyValue")}
+						</p>
+						{changes.has(field.path) && (
+							<p className="text-sm font-medium text-success-700">
+								{t("overview.correction")} · {changes.get(field.path)}
+							</p>
+						)}
+						<p className="text-sm text-warning-700">
+							{parsed
+								? t(`overview.check.${parsed.code}`, { detail: parsed.detail })
+								: field.reason}
+						</p>
+						{id &&
+							(editing?.path === field.path ? (
+								<LoadEditor
+									id={id}
+									field={field}
+									close={() => edit(undefined)}
+									saved={(text) => setChanges(new Map(changes).set(field.path, text))}
+								/>
+							) : (
+								<Button variant="secondary" disabled={!!editing} onClick={() => edit(field)}>
+									{t("overview.correct")}
+								</Button>
+							))}
+					</div>
+				);
+			})}
+			<Button fullWidth disabled={!!editing} onClick={checked}>
+				{t("overview.checked")}
+			</Button>
+		</>
+	);
+}

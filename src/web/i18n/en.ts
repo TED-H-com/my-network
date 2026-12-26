@@ -1,5 +1,6 @@
 import { authEn } from "./areas/auth.ts";
 import { cardsEn } from "./areas/cards.ts";
+import { overviewEn } from "./areas/overview.ts";
 import type { TranslationCatalog } from "./zh-TW.ts";
 
 export const en = {
@@ -88,4 +89,5 @@ export const en = {
 	},
 	auth: authEn,
 	cards: cardsEn,
+	overview: overviewEn,
 } as const satisfies TranslationCatalog;

@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Redirect, Route, Router, Switch, useLocation } from "wouter";
 import { ApiError } from "../data/client.ts";
 import { queryKeys } from "../data/keys.ts";
+import { useDashboard } from "../data/overview.ts";
 import { LanguageProvider, useT } from "../i18n/index.tsx";
 import {
 	Button,
@@ -113,6 +114,7 @@ function SwUpdateToastBridge() {
 
 function RoutedViewport() {
 	const [location] = useLocation();
+	const dashboard = useDashboard();
 	const activeRoutes = getActiveRoutes(DESTINATIONS);
 	const homeRedirect = getHomeRedirectPath(DESTINATIONS);
 	const currentDestination = findActiveDestination(location, DESTINATIONS);
@@ -155,7 +157,7 @@ function RoutedViewport() {
 		return routesSwitch;
 	}
 
-	return <AppShell>{routesSwitch}</AppShell>;
+	return <AppShell reviewCount={dashboard.data?.review.total}>{routesSwitch}</AppShell>;
 }
 
 export interface AppProps {
