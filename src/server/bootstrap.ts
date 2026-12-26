@@ -4,6 +4,7 @@ import { type BlobStore, FsBlobStore } from "./blobs/store.ts";
 import type { AppConfig } from "./config.ts";
 import type { AppContext } from "./context.ts";
 import { type DatabaseHandle, openDatabase } from "./db/connect.ts";
+import { createEventBus } from "./events.ts";
 import type { FaceEngine } from "./face/types.ts";
 import { createLogger, type Logger } from "./log.ts";
 import { loadOrCreateMasterKey } from "./secrets.ts";
@@ -36,6 +37,7 @@ export async function createRuntime(
 		dialect: database.dialect,
 		blobs,
 		faces: overrides.faces ?? null,
+		events: createEventBus(),
 		masterKey: loadOrCreateMasterKey(config),
 		log: overrides.log ?? createLogger(config.logLevel),
 		now: overrides.now ?? (() => new Date()),

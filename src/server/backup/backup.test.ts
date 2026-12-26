@@ -162,6 +162,10 @@ async function seed() {
 		})
 		.execute();
 	await db
+		.insertInto("auth_secret")
+		.values({ key: "passphrase", value_json: '{"hash":"source"}', updated_at: at })
+		.execute();
+	await db
 		.insertInto("job")
 		.values({
 			id: "job",
@@ -187,7 +191,7 @@ async function seed() {
 it("covers the migrated tables, ordered columns and binary fields", async () => {
 	const actual = await source.ctx.db.introspection.getTables();
 	expect(actual.map((t) => t.name).sort()).toEqual(
-		[...BACKUP_TABLES.map((t) => t.name), "session", "job"].sort(),
+		[...BACKUP_TABLES.map((t) => t.name), "session", "job", "auth_secret"].sort(),
 	);
 	for (const { name, binary } of BACKUP_TABLES) {
 		const columns = actual.find((t) => t.name === name)?.columns ?? [];
@@ -281,7 +285,7 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	expect(
 		await target.ctx.db.selectFrom("blob").select("sha256").where("sha256", "in", left).execute(),
 	).toEqual([]);
-	for (const table of ["session", "job"] as const) {
+	for (const table of ["session", "job", "auth_secret"] as const) {
 		expect(await target.ctx.db.selectFrom(table).selectAll().execute()).toEqual([]);
 	}
 });

@@ -357,7 +357,14 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("finished_at", "text")
 					.execute();
 				await s.createIndex("job_claim_idx").on("job").columns(["status", "run_after"]).execute();
-				await s.createIndex("job_dedupe_idx").on("job").column("dedupe_key").execute();
+				// At most one waiting or running job per key; finished jobs do not count.
+				await s
+					.createIndex("job_dedupe_active_idx")
+					.on("job")
+					.column("dedupe_key")
+					.unique()
+					.where(sql.ref("status"), "in", ["queued", "running"])
+					.execute();
 
 				await s
 					.createTable("setting")
@@ -373,6 +380,13 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("expires_at", "text", (c) => c.notNull())
 					.addColumn("last_seen_at", "text", (c) => c.notNull())
 					.addColumn("user_agent", "text", (c) => c.notNull().defaultTo(""))
+					.execute();
+
+				await s
+					.createTable("auth_secret")
+					.addColumn("key", "text", (c) => c.primaryKey())
+					.addColumn("value_json", "text", (c) => c.notNull())
+					.addColumn("updated_at", "text", (c) => c.notNull())
 					.execute();
 
 				await s
@@ -392,6 +406,7 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 			async down(db: Kysely<any>): Promise<void> {
 				const tables = [
 					"api_token",
+					"auth_secret",
 					"session",
 					"setting",
 					"job",

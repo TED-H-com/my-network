@@ -23,6 +23,22 @@ export const healthSchema = z.object({
 });
 export type Health = z.infer<typeof healthSchema>;
 
+/**
+ * What the server tells open browser tabs over `GET /api/events` (server-sent events). An event
+ * says what changed, never the data itself: the client refetches what it is showing.
+ */
+export const serverEventSchema = z.discriminatedUnion("type", [
+	/** A card moved along the background pipeline, or its content changed. */
+	z.object({ type: z.literal("card"), cardId: z.string() }),
+	/** A person was created or changed. */
+	z.object({ type: z.literal("person"), personId: z.string() }),
+	/** Questions were added to or removed from the review list. */
+	z.object({ type: z.literal("review") }),
+	/** A background job is waiting. Used inside the server; clients may ignore it. */
+	z.object({ type: z.literal("job") }),
+]);
+export type ServerEvent = z.infer<typeof serverEventSchema>;
+
 export const cardImageSchema = z.object({
 	id: z.string(),
 	side: z.enum(CARD_SIDES),

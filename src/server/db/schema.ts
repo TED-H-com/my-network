@@ -302,6 +302,16 @@ export interface SessionTable {
 	user_agent: string;
 }
 
+/**
+ * Login secrets: the passphrase hash and the one-time setup code. Kept apart from `setting` so
+ * that a backup, which carries settings, never carries anything a password can be guessed from.
+ */
+export interface AuthSecretTable {
+	key: string;
+	value_json: string;
+	updated_at: string;
+}
+
 export interface ApiTokenTable {
 	id: string;
 	name: string;
@@ -335,6 +345,7 @@ export interface Database {
 	job: JobTable;
 	setting: SettingTable;
 	session: SessionTable;
+	auth_secret: AuthSecretTable;
 	api_token: ApiTokenTable;
 }
 

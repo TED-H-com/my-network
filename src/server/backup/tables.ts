@@ -1,7 +1,11 @@
 import type { AnyColumn } from "kysely";
 import type { Database } from "../db/schema.ts";
 
-export type TableName = Exclude<keyof Database, "session" | "job">;
+/**
+ * Everything travels except what belongs to one running installation: its sessions, its job
+ * queue, and its login secrets. A backup never holds anything a passphrase can be guessed from.
+ */
+export type TableName = Exclude<keyof Database, "session" | "job" | "auth_secret">;
 
 export const BACKUP_COLUMNS = {
 	blob: ["sha256", "size", "mime", "width", "height", "created_at"],

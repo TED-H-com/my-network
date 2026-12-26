@@ -1,0 +1,341 @@
+import { AppError } from "../../shared/errors.ts";
+import { newId } from "../../shared/ids.ts";
+import type { AppContext } from "../context.ts";
+import type { JobTable, Queryable } from "../db/schema.ts";
+
+/**
+ * A small persistent job queue in the application's own database.
+ *
+ * Reading a card takes seconds and depends on an outside service, so it must survive a restart
+ * and a failed call. A job is a row; a worker claims it with one atomic statement, keeps its
+ * claim alive while it works, and either finishes it or hands it back with a delay. A worker that
+ * dies simply stops renewing its claim, and the job becomes claimable again.
+ */
+
+export interface NewJob {
+	kind: string;
+	payload: unknown;
+	/** While a job with this key is waiting or running, enqueueing it again returns that job. */
+	dedupeKey?: string;
+	/** How many times the job may be started before it is given up. Default 3. */
+	maxAttempts?: number;
+	/** Earliest start time (ISO). Default: now. */
+	runAfter?: string;
+}
+
+export interface Job {
+	id: string;
+	kind: string;
+	payload: unknown;
+	status: JobTable["status"];
+	attempts: number;
+	maxAttempts: number;
+	runAfter: string;
+	lastError: string;
+	result: unknown;
+	dedupeKey: string | null;
+	createdAt: string;
+	updatedAt: string;
+	finishedAt: string | null;
+}
+
+function parseJson(text: string | null): unknown {
+	if (text === null) return null;
+	try {
+		return JSON.parse(text) as unknown;
+	} catch {
+		return null;
+	}
+}
+
+export function toJob(row: JobTable): Job {
+	return {
+		id: row.id,
+		kind: row.kind,
+		payload: parseJson(row.payload_json),
+		status: row.status,
+		attempts: row.attempts,
+		maxAttempts: row.max_attempts,
+		runAfter: row.run_after,
+		lastError: row.last_error,
+		result: parseJson(row.result_json),
+		dedupeKey: row.dedupe_key,
+		createdAt: row.created_at,
+		updatedAt: row.updated_at,
+		finishedAt: row.finished_at,
+	};
+}
+
+/**
+ * Adds a job. With a `dedupeKey`, a job of that key that is still waiting or running is returned
+ * instead of adding a second one (`created: false`); the unique index makes this hold even when
+ * two requests race.
+ */
+export async function enqueueJob(
+	db: Queryable,
+	at: string,
+	job: NewJob,
+): Promise<{ id: string; created: boolean }> {
+	const id = newId();
+	const inserted = await db
+		.insertInto("job")
+		.values({
+			id,
+			kind: job.kind,
+			payload_json: JSON.stringify(job.payload ?? null),
+			status: "queued",
+			attempts: 0,
+			max_attempts: job.maxAttempts ?? 3,
+			run_after: job.runAfter ?? at,
+			locked_by: null,
+			locked_until: null,
+			last_error: "",
+			result_json: null,
+			dedupe_key: job.dedupeKey ?? null,
+			created_at: at,
+			updated_at: at,
+			finished_at: null,
+		})
+		.onConflict((conflict) => conflict.doNothing())
+		.executeTakeFirst();
+	if (Number(inserted.numInsertedOrUpdatedRows ?? 0) > 0) return { id, created: true };
+	const existing = await db
+		.selectFrom("job")
+		.select("id")
+		.where("dedupe_key", "=", job.dedupeKey ?? "")
+		.where("status", "in", ["queued", "running"])
+		.executeTakeFirst();
+	if (existing === undefined) {
+		throw new AppError("internal", "A job could not be queued");
+	}
+	return { id: existing.id, created: false };
+}
+
+export interface ClaimOptions {
+	workerId: string;
+	/** How long the claim holds without being renewed. */
+	leaseMs: number;
+	/** Only jobs of these kinds. Default: any. */
+	kinds?: readonly string[];
+}
+
+const plus = (iso: string, ms: number): string => new Date(Date.parse(iso) + ms).toISOString();
+
+/**
+ * Claims the next job that is due: one that is waiting, or one whose worker stopped renewing its
+ * claim. One statement, so two workers can never take the same job. Returns null when nothing is
+ * due.
+ */
+export async function claimJob(
+	ctx: Pick<AppContext, "db" | "dialect">,
+	at: string,
+	options: ClaimOptions,
+): Promise<Job | null> {
+	const { db } = ctx;
+	// A job whose worker died on every attempt is given up rather than started for ever.
+	await db
+		.updateTable("job")
+		.set({
+			status: "failed",
+			finished_at: at,
+			updated_at: at,
+			locked_by: null,
+			locked_until: null,
+			last_error: "The worker stopped before finishing this job, on every attempt",
+		})
+		.where("status", "=", "running")
+		.where("locked_until", "<", at)
+		.whereRef("attempts", ">=", "max_attempts")
+		.execute();
+
+	const row = await db
+		.updateTable("job")
+		.set((eb) => ({
+			status: "running",
+			locked_by: options.workerId,
+			locked_until: plus(at, options.leaseMs),
+			attempts: eb("attempts", "+", 1),
+			updated_at: at,
+		}))
+		.where("id", "=", (eb) => {
+			let next = eb
+				.selectFrom("job as next")
+				.select("next.id")
+				.where((inner) =>
+					inner.or([
+						inner.and([inner("next.status", "=", "queued"), inner("next.run_after", "<=", at)]),
+						inner.and([inner("next.status", "=", "running"), inner("next.locked_until", "<", at)]),
+					]),
+				)
+				.orderBy("next.run_after")
+				.orderBy("next.id")
+				.limit(1);
+			if (options.kinds !== undefined) next = next.where("next.kind", "in", [...options.kinds]);
+			// On Postgres a second worker skips the row the first is taking instead of waiting for it.
+			if (ctx.dialect === "postgres") next = next.forUpdate().skipLocked();
+			return next;
+		})
+		// Checked again on the row itself: under Postgres the row may have been claimed in between.
+		.where((eb) =>
+			eb.or([
+				eb.and([eb("status", "=", "queued"), eb("run_after", "<=", at)]),
+				eb.and([eb("status", "=", "running"), eb("locked_until", "<", at)]),
+			]),
+		)
+		.returningAll()
+		.executeTakeFirst();
+	return row === undefined ? null : toJob(row);
+}
+
+/** Renews a claim. False means the claim was lost: the worker must stop working on the job. */
+export async function extendLease(
+	db: Queryable,
+	at: string,
+	jobId: string,
+	workerId: string,
+	leaseMs: number,
+): Promise<boolean> {
+	const result = await db
+		.updateTable("job")
+		.set({ locked_until: plus(at, leaseMs), updated_at: at })
+		.where("id", "=", jobId)
+		.where("status", "=", "running")
+		.where("locked_by", "=", workerId)
+		.executeTakeFirst();
+	return Number(result.numUpdatedRows) > 0;
+}
+
+export async function completeJob(
+	db: Queryable,
+	at: string,
+	jobId: string,
+	workerId: string,
+	result: unknown,
+): Promise<boolean> {
+	const updated = await db
+		.updateTable("job")
+		.set({
+			status: "done",
+			result_json: JSON.stringify(result ?? null),
+			last_error: "",
+			locked_by: null,
+			locked_until: null,
+			finished_at: at,
+			updated_at: at,
+		})
+		.where("id", "=", jobId)
+		.where("status", "=", "running")
+		.where("locked_by", "=", workerId)
+		.executeTakeFirst();
+	return Number(updated.numUpdatedRows) > 0;
+}
+
+/** Wait before attempt n + 1: 5 s, 20 s, 80 s … capped at ten minutes. */
+export function retryDelayMs(attempt: number): number {
+	return Math.min(10 * 60_000, 5_000 * 4 ** Math.max(0, attempt - 1));
+}
+
+export type FailOutcome = "retry" | "failed" | "lost";
+
+/**
+ * Records a failed attempt. The job waits and runs again while attempts remain and the failure
+ * may pass (`retry`); otherwise it ends as failed.
+ */
+export async function failJob(
+	db: Queryable,
+	at: string,
+	jobId: string,
+	workerId: string,
+	failure: { message: string; retry: boolean; delayMs?: number },
+): Promise<FailOutcome> {
+	const row = await db
+		.selectFrom("job")
+		.select(["attempts", "max_attempts"])
+		.where("id", "=", jobId)
+		.where("status", "=", "running")
+		.where("locked_by", "=", workerId)
+		.executeTakeFirst();
+	if (row === undefined) return "lost";
+	const again = failure.retry && row.attempts < row.max_attempts;
+	const updated = await db
+		.updateTable("job")
+		.set({
+			status: again ? "queued" : "failed",
+			run_after: again ? plus(at, failure.delayMs ?? retryDelayMs(row.attempts)) : at,
+			last_error: failure.message.slice(0, 2000),
+			locked_by: null,
+			locked_until: null,
+			finished_at: again ? null : at,
+			updated_at: at,
+		})
+		.where("id", "=", jobId)
+		.where("status", "=", "running")
+		.where("locked_by", "=", workerId)
+		.executeTakeFirst();
+	if (Number(updated.numUpdatedRows) === 0) return "lost";
+	return again ? "retry" : "failed";
+}
+
+/**
+ * Hands a job back untouched, for a worker that is shutting down: the interrupted attempt does
+ * not count, and the next worker may start it at once.
+ */
+export async function releaseJob(
+	db: Queryable,
+	at: string,
+	jobId: string,
+	workerId: string,
+): Promise<void> {
+	await db
+		.updateTable("job")
+		.set((eb) => ({
+			status: "queued",
+			run_after: at,
+			attempts: eb("attempts", "-", 1),
+			locked_by: null,
+			locked_until: null,
+			updated_at: at,
+		}))
+		.where("id", "=", jobId)
+		.where("status", "=", "running")
+		.where("locked_by", "=", workerId)
+		.execute();
+}
+
+export async function getJob(db: Queryable, jobId: string): Promise<Job> {
+	const row = await db.selectFrom("job").selectAll().where("id", "=", jobId).executeTakeFirst();
+	if (row === undefined) throw new AppError("not_found", "Job not found");
+	return toJob(row);
+}
+
+/** The waiting or running job that holds a key, if there is one. */
+export async function findActiveJob(db: Queryable, dedupeKey: string): Promise<Job | null> {
+	const row = await db
+		.selectFrom("job")
+		.selectAll()
+		.where("dedupe_key", "=", dedupeKey)
+		.where("status", "in", ["queued", "running"])
+		.executeTakeFirst();
+	return row === undefined ? null : toJob(row);
+}
+
+export async function countJobs(db: Queryable): Promise<Record<JobTable["status"], number>> {
+	const rows = await db
+		.selectFrom("job")
+		.select(["status", (eb) => eb.fn.countAll<number>().as("count")])
+		.groupBy("status")
+		.execute();
+	const counts = { queued: 0, running: 0, done: 0, failed: 0 };
+	for (const row of rows) counts[row.status] = Number(row.count);
+	return counts;
+}
+
+/** Removes finished jobs older than the given instant. The queue is a work list, not a history. */
+export async function pruneJobs(db: Queryable, finishedBefore: string): Promise<number> {
+	const result = await db
+		.deleteFrom("job")
+		.where("status", "in", ["done", "failed"])
+		.where("finished_at", "<", finishedBefore)
+		.executeTakeFirst();
+	return Number(result.numDeletedRows);
+}
