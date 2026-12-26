@@ -1,0 +1,463 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	embedding,
+	insertFace,
+	insertPhoto,
+	photoBytes,
+	ScriptedFaceEngine,
+	TEST_FACE_MODEL,
+} from "../../../test/helpers/faces.ts";
+import { renderTestCard } from "../../../test/helpers/images.ts";
+import { person } from "../../../test/helpers/people.ts";
+import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { peopleQuerySchema } from "../../shared/api.ts";
+import type { AppContext } from "../context.ts";
+import { createCard } from "./cards.ts";
+import {
+	addPersonPhoto,
+	assignFace,
+	bytesToEmbedding,
+	cosineSimilarity,
+	deletePersonPhoto,
+	detectCardImageFaces,
+	embeddingToBytes,
+	faceMatchesForFaces,
+	findByFace,
+	getCardFaces,
+	matchEmbedding,
+	matchFace,
+	rejectFace,
+	setAvatar,
+	suggestForFace,
+	unassignFace,
+} from "./faces.ts";
+import { archivePerson } from "./lifecycle.ts";
+import { mergePeople } from "./merge.ts";
+import { getPerson, listPeople, savePerson } from "./people.ts";
+import { listReviewItems, reviewQuerySchema } from "./review.ts";
+
+/** Two unit vectors built this way have a cosine similarity of exactly `similarity`. */
+const towards = (axis: number, similarity: number, other: number) =>
+	embedding({ [axis]: similarity, [other]: Math.sqrt(1 - similarity * similarity) });
+
+describe("faces", () => {
+	let runtime: TestRuntime;
+	let ctx: AppContext;
+	let engine: ScriptedFaceEngine;
+	let clock: number;
+
+	beforeEach(async () => {
+		clock = Date.parse("2026-12-26T09:00:00.000Z");
+		engine = new ScriptedFaceEngine();
+		runtime = await createTestRuntime({}, { now: () => new Date(clock), faces: engine });
+		ctx = runtime.ctx;
+	});
+	afterEach(async () => {
+		await runtime.dispose();
+	});
+
+	const add = async (name: string) =>
+		(await savePerson(ctx, null, { edit: person({ local: name }), baseUpdatedAt: null }, "owner"))
+			.id;
+	const at = () => new Date(clock).toISOString();
+	const inTx = <T>(run: Parameters<ReturnType<AppContext["db"]["transaction"]>["execute"]>[0]) =>
+		ctx.db.transaction().execute(run) as Promise<T>;
+	const questions = async (status: "open" | "resolved" | "dismissed" = "open") =>
+		(await listReviewItems(ctx.db, reviewQuerySchema.parse({ status, kind: "face_match" }))).items;
+	const options = { model: TEST_FACE_MODEL, threshold: 0.363 };
+
+	it("stores an embedding as bytes and reads the same numbers back", () => {
+		const vector = towards(3, 0.8, 40);
+		const bytes = embeddingToBytes(vector);
+		expect(bytes.byteLength).toBe(512);
+		expect([...bytesToEmbedding(bytes)]).toEqual([...vector]);
+		expect(cosineSimilarity(vector, embedding({ 3: 1 }))).toBeCloseTo(0.8, 6);
+		expect(cosineSimilarity(vector, new Float32Array(128))).toBe(0);
+		expect(() => embeddingToBytes(new Float32Array(4))).toThrow(/128/);
+		expect(() => bytesToEmbedding(new Uint8Array(8))).toThrow(/wrong length/);
+	});
+
+	it("offers the people a face resembles: best first, once per person, above the threshold only", async () => {
+		const wang = await add("王大明");
+		const lin = await add("林小美");
+		const chen = await add("陳志明");
+		await insertFace(ctx, towards(0, 0.5, 9), { personId: wang });
+		const wangBest = await insertFace(ctx, towards(0, 0.9, 10), { personId: wang });
+		const linFace = await insertFace(ctx, embedding({ 1: 1 }), { personId: lin });
+		await insertFace(ctx, embedding({ 2: 1 }), { personId: chen });
+		// A face nobody is confirmed as, and one from another model, are never offered.
+		await insertFace(ctx, embedding({ 0: 1 }));
+		await insertFace(ctx, embedding({ 0: 1 }), { personId: chen, model: "another-model" });
+
+		const probe = embedding({ 0: 0.8, 1: 0.6 });
+		const found = await matchEmbedding(ctx.db, probe, options);
+		expect(found.map((candidate) => candidate.personId)).toEqual([wang, lin]);
+		expect(found[0]?.faceId).toBe(wangBest);
+		expect(found[0]?.similarity).toBeCloseTo(0.72, 5);
+		expect(found[1]).toMatchObject({ personId: lin, faceId: linFace });
+		expect(found[1]?.similarity).toBeCloseTo(0.6, 5);
+
+		expect(await matchEmbedding(ctx.db, probe, { ...options, threshold: 0.7 })).toHaveLength(1);
+		expect(await matchEmbedding(ctx.db, probe, { ...options, limit: 1 })).toHaveLength(1);
+		expect(
+			await matchEmbedding(ctx.db, probe, { ...options, excludePersonIds: new Set([wang]) }),
+		).toHaveLength(1);
+
+		// Archived people are not offered; a merged record's faces answer as the surviving person.
+		await archivePerson(ctx, lin, "owner");
+		expect((await matchEmbedding(ctx.db, probe, options)).map((c) => c.personId)).toEqual([wang]);
+		const kept = await add("王大明（另一筆）");
+		await mergePeople(ctx, kept, wang, "owner");
+		expect((await matchEmbedding(ctx.db, probe, options)).map((c) => c.personId)).toEqual([kept]);
+	});
+
+	it("asks whose face it is, and never offers again someone the owner ruled out", async () => {
+		const wang = await add("王大明");
+		const lin = await add("林小美");
+		await insertFace(ctx, embedding({ 0: 1 }), { personId: wang });
+		await insertFace(ctx, embedding({ 1: 1 }), { personId: lin });
+		const unknown = await insertFace(ctx, embedding({ 0: 0.8, 1: 0.6 }));
+
+		const offered = await inTx<Awaited<ReturnType<typeof suggestForFace>>>((tx) =>
+			suggestForFace(tx, at(), unknown),
+		);
+		expect(offered.map((candidate) => candidate.personId)).toEqual([wang, lin]);
+		const [question] = await questions();
+		expect(question?.payload).toMatchObject({
+			faceId: unknown,
+			candidates: [{ personId: wang }, { personId: lin }],
+		});
+
+		await inTx((tx) => rejectFace(tx, at(), unknown, [wang]));
+		expect(await questions()).toHaveLength(0);
+		expect((await matchFace(ctx.db, unknown)).map((candidate) => candidate.personId)).toEqual([
+			lin,
+		]);
+		expect([...(await faceMatchesForFaces(ctx.db, [unknown])).keys()]).toEqual([lin]);
+		// The answered question stays answered.
+		await inTx((tx) => suggestForFace(tx, at(), unknown));
+		expect(await questions()).toHaveLength(0);
+		expect(await questions("dismissed")).toHaveLength(1);
+
+		// A face that resembles nobody asks nothing.
+		const stranger = await insertFace(ctx, embedding({ 50: 1 }));
+		expect(await inTx((tx) => suggestForFace(tx, at(), stranger))).toEqual([]);
+		expect(await questions()).toHaveLength(0);
+	});
+
+	it("lets the contact list show only people with, or without, a confirmed face", async () => {
+		const wang = await add("王大明");
+		await add("林小美");
+		await insertFace(ctx, embedding({ 0: 1 }), { personId: wang });
+		await insertFace(ctx, embedding({ 1: 1 }));
+		const names = async (face: "with" | "without") =>
+			(await listPeople(ctx, peopleQuerySchema.parse({ face }))).items.map(
+				(item) => item.name.local,
+			);
+		expect(await names("with")).toEqual(["王大明"]);
+		expect(await names("without")).toEqual(["林小美"]);
+	});
+
+	it("gives the best similarity per person across several faces of one card", async () => {
+		const wang = await add("王大明");
+		await insertFace(ctx, embedding({ 0: 1 }), { personId: wang });
+		const weak = await insertFace(ctx, towards(0, 0.4, 20));
+		const strong = await insertFace(ctx, towards(0, 0.9, 21));
+		const none = await insertFace(ctx, embedding({ 60: 1 }));
+		const best = await faceMatchesForFaces(ctx.db, [weak, strong, none]);
+		expect(best.size).toBe(1);
+		expect(best.get(wang)).toBeCloseTo(0.9, 5);
+	});
+
+	it("confirms a face as a person, files its photo under them, and can take it back", async () => {
+		const wang = await add("王大明");
+		const lin = await add("林小美");
+		await insertFace(ctx, embedding({ 0: 1 }), { personId: wang });
+		const photoId = await insertPhoto(ctx);
+		const face = await insertFace(ctx, towards(0, 0.9, 30), { photoId });
+		await inTx((tx) => suggestForFace(tx, at(), face));
+		await inTx((tx) => rejectFace(tx, at(), face, [lin]));
+		// Ruling someone out answers the question.
+		expect(await questions()).toHaveLength(0);
+
+		clock += 60_000;
+		await inTx((tx) => assignFace(tx, at(), face, wang, { actor: "owner" }));
+		const detail = await getPerson(ctx.db, wang);
+		expect(detail.photos.map((photo) => photo.id)).toContain(photoId);
+		expect(detail.faces.map((item) => item.id)).toContain(face);
+		expect(detail.updatedAt).toBe(at());
+		const log = await ctx.db
+			.selectFrom("change_log")
+			.select(["action", "before_json", "after_json"])
+			.where("entity_type", "=", "face")
+			.where("entity_id", "=", face)
+			.execute();
+		expect(log).toEqual([
+			{
+				action: "assign",
+				before_json: JSON.stringify({ personId: null }),
+				after_json: JSON.stringify({ personId: wang }),
+			},
+		]);
+		// Assigning again is not a change.
+		await inTx((tx) => assignFace(tx, at(), face, wang, { actor: "owner" }));
+		expect(
+			await ctx.db.selectFrom("change_log").select("id").where("entity_id", "=", face).execute(),
+		).toHaveLength(1);
+
+		// Saying "it is Lin after all" forgets that Lin was ruled out.
+		await inTx((tx) => assignFace(tx, at(), face, lin, { actor: "owner" }));
+		expect(
+			await ctx.db.selectFrom("face_rejection").selectAll().where("face_id", "=", face).execute(),
+		).toEqual([]);
+
+		await setAvatar(ctx, lin, face, "owner");
+		expect((await getPerson(ctx.db, lin)).avatarFaceId).toBe(face);
+		await expect(setAvatar(ctx, wang, face, "owner")).rejects.toMatchObject({
+			code: "bad_request",
+		});
+		await inTx((tx) => unassignFace(tx, at(), face, { actor: "owner" }));
+		const after = await getPerson(ctx.db, lin);
+		expect(after.avatarFaceId).toBeNull();
+		expect(after.faces.map((item) => item.id)).not.toContain(face);
+		// The photo and the face are still stored.
+		expect(
+			await ctx.db.selectFrom("face").select("person_id").where("id", "=", face).execute(),
+		).toEqual([{ person_id: null }]);
+
+		await expect(
+			inTx((tx) => assignFace(tx, at(), face, "nobody", { actor: "owner" })),
+		).rejects.toMatchObject({ code: "not_found" });
+		await expect(
+			inTx((tx) => assignFace(tx, at(), "no-face", wang, { actor: "owner" })),
+		).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("closes the question when the owner says who it is", async () => {
+		const wang = await add("王大明");
+		await insertFace(ctx, embedding({ 0: 1 }), { personId: wang });
+		const face = await insertFace(ctx, towards(0, 0.9, 30));
+		await inTx((tx) => suggestForFace(tx, at(), face));
+		expect(await questions()).toHaveLength(1);
+		await inTx((tx) => assignFace(tx, at(), face, wang, { actor: "owner" }));
+		expect(await questions()).toHaveLength(0);
+		expect(await questions("resolved")).toHaveLength(1);
+	});
+
+	it("asks about look-alikes of a newly confirmed face, also where the owner had said “none of these”", async () => {
+		const wang = await add("王大明");
+		const lin = await add("林小美");
+		await insertFace(ctx, embedding({ 0: 1 }), { personId: wang });
+		// Two photos of someone not stored yet, taken with two different cards.
+		const firstCard = await createCard(ctx, { front: await renderTestCard() });
+		const secondCard = await createCard(ctx, {
+			front: await renderTestCard({ lines: ["林小美"] }),
+		});
+		const firstFace = await insertFace(ctx, towards(7, 0.95, 80), {
+			photoId: await insertPhoto(ctx, { cardId: firstCard.id }),
+		});
+		const secondFace = await insertFace(ctx, towards(7, 0.9, 81), {
+			photoId: await insertPhoto(ctx, { cardId: secondCard.id }),
+		});
+		// A third face looks a little like Wang; the owner said it is not him.
+		const third = await insertFace(ctx, embedding({ 0: 0.5, 7: 0.8 }));
+		await inTx((tx) => suggestForFace(tx, at(), third));
+		await inTx((tx) => rejectFace(tx, at(), third, [wang]));
+		expect(await questions()).toHaveLength(0);
+
+		// The owner confirms the first card's photo as Lin: the other two faces now have someone to
+		// be, and each is asked about once, on the card it was captured with.
+		await inTx((tx) => assignFace(tx, at(), firstFace, lin, { actor: "owner" }));
+		const asked = await questions();
+		expect(asked.map((item) => item.payload.faceId).sort()).toEqual([secondFace, third].sort());
+		const second = asked.find((item) => item.payload.faceId === secondFace);
+		expect(second?.cardId).toBe(secondCard.id);
+		expect(second?.payload.candidates).toMatchObject([{ personId: lin }]);
+		// Wang stays ruled out for the third face.
+		expect(asked.find((item) => item.payload.faceId === third)?.payload.candidates).toMatchObject([
+			{ personId: lin },
+		]);
+
+		// "None of these" for Lin as well: confirming more of Lin's faces does not ask again.
+		await inTx((tx) => rejectFace(tx, at(), third, [lin]));
+		await inTx((tx) => assignFace(tx, at(), secondFace, lin, { actor: "owner" }));
+		expect(await questions()).toHaveLength(0);
+	});
+
+	it("takes a photo of one person as that person's face, because the owner chose it", async () => {
+		const wang = await add("王大明");
+		engine.next({ vector: embedding({ 0: 1 }) });
+		const first = await addPersonPhoto(
+			ctx,
+			{ bytes: await photoBytes(10), personId: wang, cardId: null },
+			"owner",
+		);
+		expect(first.photo.personId).toBe(wang);
+		expect(first.photo.faces).toHaveLength(1);
+		expect(first.photo.faces[0]?.personId).toBe(wang);
+		expect(first.suggestions).toEqual([]);
+		expect(first.photo.width).toBe(96);
+
+		// A later photo of an unknown person, taken with a card: the look-alike is offered, not assumed.
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		engine.next({ vector: towards(0, 0.9, 5) });
+		const second = await addPersonPhoto(
+			ctx,
+			{ bytes: await photoBytes(20), personId: null, cardId: card.id },
+			"owner",
+		);
+		expect(second.photo.faces[0]?.personId).toBeNull();
+		expect(second.suggestions).toHaveLength(1);
+		expect(second.suggestions[0]?.candidates[0]?.personId).toBe(wang);
+		const [question] = await questions();
+		expect(question?.cardId).toBe(card.id);
+		const captured = await getCardFaces(ctx.db, card.id);
+		expect(captured.photos.map((photo) => photo.id)).toEqual([second.photo.id]);
+		expect(captured.printed).toEqual([]);
+	});
+
+	it("claims nothing when a photo of a person shows several faces", async () => {
+		const wang = await add("王大明");
+		engine.next({ vector: embedding({ 0: 1 }) }, { vector: embedding({ 1: 1 }) });
+		const group = await addPersonPhoto(
+			ctx,
+			{ bytes: await photoBytes(30), personId: wang, cardId: null },
+			"owner",
+		);
+		expect(group.photo.personId).toBe(wang);
+		expect(group.photo.faces.map((face) => face.personId)).toEqual([null, null]);
+		expect((await getPerson(ctx.db, wang)).faces).toEqual([]);
+
+		await expect(
+			addPersonPhoto(
+				ctx,
+				{ bytes: await photoBytes(31), personId: "nobody", cardId: null },
+				"owner",
+			),
+		).rejects.toMatchObject({ code: "not_found" });
+		await expect(
+			addPersonPhoto(
+				ctx,
+				{ bytes: Buffer.from("not an image"), personId: wang, cardId: null },
+				"owner",
+			),
+		).rejects.toMatchObject({ code: "unsupported_media" });
+	});
+
+	it("keeps photos without face recognition when the models are not installed", async () => {
+		const bare = await createTestRuntime();
+		try {
+			const id = (
+				await savePerson(
+					bare.ctx,
+					null,
+					{ edit: person({ local: "王大明" }), baseUpdatedAt: null },
+					"owner",
+				)
+			).id;
+			const stored = await addPersonPhoto(
+				bare.ctx,
+				{ bytes: await photoBytes(40), personId: id, cardId: null },
+				"owner",
+			);
+			expect(stored.photo.faces).toEqual([]);
+			expect((await getPerson(bare.ctx.db, id)).photos).toHaveLength(1);
+			await expect(findByFace(bare.ctx, await photoBytes(41))).rejects.toMatchObject({
+				code: "not_configured",
+			});
+			expect(await detectCardImageFaces(bare.ctx, "any", await photoBytes(42))).toEqual([]);
+		} finally {
+			await bare.dispose();
+		}
+	});
+
+	it("finds a printed portrait on a card once, however often the card is read", async () => {
+		const wang = await add("王大明");
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		const image = card.images[0];
+		if (image === undefined) throw new Error("card image missing");
+		const bytes = await photoBytes(50);
+
+		// A weak detection is more likely a logo than a portrait.
+		engine.next({ vector: embedding({ 0: 1 }), score: 0.85 });
+		expect(await detectCardImageFaces(ctx, image.id, bytes)).toEqual([]);
+
+		engine.next({ vector: embedding({ 0: 1 }), score: 0.97 });
+		const [first] = await detectCardImageFaces(ctx, image.id, bytes);
+		engine.next({ vector: embedding({ 0: 1 }), score: 0.97 });
+		const [second] = await detectCardImageFaces(ctx, image.id, bytes);
+		expect(second).not.toBe(first);
+		let printed = (await getCardFaces(ctx.db, card.id)).printed;
+		expect(printed.map((face) => face.id)).toEqual([second]);
+		expect(printed[0]?.source).toBe("card_image");
+
+		// Once the owner confirmed it, reading the card again leaves it alone.
+		if (second === undefined) throw new Error("face missing");
+		await inTx((tx) => assignFace(tx, at(), second, wang, { actor: "owner" }));
+		engine.next({ vector: embedding({ 0: 1 }), score: 0.97 });
+		expect(await detectCardImageFaces(ctx, image.id, bytes)).toEqual([]);
+		printed = (await getCardFaces(ctx.db, card.id)).printed;
+		expect(printed.map((face) => [face.id, face.personId])).toEqual([[second, wang]]);
+	});
+
+	it("answers “who is this?” from a photo without keeping the photo", async () => {
+		const wang = await add("王大明");
+		const lin = await add("林小美");
+		await insertFace(ctx, embedding({ 0: 1 }), { personId: wang });
+		await insertFace(ctx, embedding({ 1: 1 }), { personId: lin });
+		const photos = async () =>
+			(await ctx.db.selectFrom("person_photo").select("id").execute()).length;
+		const blobs = async () => (await ctx.db.selectFrom("blob").select("sha256").execute()).length;
+		const before = [await photos(), await blobs()];
+
+		engine.next(
+			{ vector: towards(1, 0.9, 70), size: 20 },
+			{ vector: towards(0, 0.95, 71), size: 60 },
+			{ vector: embedding({ 90: 1 }), size: 10 },
+		);
+		const result = await findByFace(ctx, await photoBytes(60));
+		// Largest face first.
+		expect(result.faces.map((face) => face.candidates.map((c) => c.personId))).toEqual([
+			[wang],
+			[lin],
+			[],
+		]);
+		expect(result.faces[0]?.candidates[0]?.similarity).toBeCloseTo(0.95, 5);
+		expect([await photos(), await blobs()]).toEqual(before);
+	});
+
+	it("deletes a photo with its faces, their questions and the avatar that used one", async () => {
+		const wang = await add("王大明");
+		const lin = await add("林小美");
+		await insertFace(ctx, embedding({ 5: 1 }), { personId: lin });
+		engine.next({ vector: embedding({ 0: 1 }) });
+		const { photo } = await addPersonPhoto(
+			ctx,
+			{ bytes: await photoBytes(70), personId: wang, cardId: null },
+			"owner",
+		);
+		const faceId = photo.faces[0]?.id ?? "";
+		await setAvatar(ctx, wang, faceId, "owner");
+		await inTx((tx) => rejectFace(tx, at(), faceId, [lin]));
+
+		await deletePersonPhoto(ctx, photo.id, "owner");
+		const after = await getPerson(ctx.db, wang);
+		expect(after.photos).toEqual([]);
+		expect(after.faces).toEqual([]);
+		expect(after.avatarFaceId).toBeNull();
+		expect(await ctx.db.selectFrom("face_rejection").selectAll().execute()).toEqual([]);
+		const log = await ctx.db
+			.selectFrom("change_log")
+			.select("before_json")
+			.where("action", "=", "delete_photo")
+			.executeTakeFirstOrThrow();
+		expect(JSON.parse(log.before_json ?? "{}")).toMatchObject({
+			personId: wang,
+			originalSha: photo.originalSha,
+			faces: [{ id: faceId, personId: wang }],
+		});
+		await expect(deletePersonPhoto(ctx, photo.id, "owner")).rejects.toMatchObject({
+			code: "not_found",
+		});
+	});
+});

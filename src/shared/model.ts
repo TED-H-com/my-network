@@ -169,6 +169,8 @@ export const personDetailSchema = z.object({
 	nextFollowupDate: isoDate.nullable(),
 	nextFollowupNote: z.string(),
 	avatarSha: z.string().nullable(),
+	/** The face the owner picked as the avatar. Null: the best confirmed face is used. */
+	avatarFaceId: z.string().nullable(),
 	/** Primary identity first, then current ones, then past ones. */
 	identities: z.array(identitySchema),
 	/** Personal contact details that belong to no single identity. */
@@ -176,6 +178,11 @@ export const personDetailSchema = z.object({
 	tags: z.array(personTagSchema),
 	cards: z.array(personCardSchema),
 	photos: z.array(personPhotoSchema),
+	/**
+	 * Every face confirmed as this person, wherever it was found: in their photos, in a photo
+	 * filed under someone else, or printed on a card. These are what new faces are compared with.
+	 */
+	faces: z.array(faceSchema),
 	createdAt: z.string(),
 	updatedAt: z.string(),
 });

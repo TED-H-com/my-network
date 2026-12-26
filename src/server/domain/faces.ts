@@ -1,0 +1,777 @@
+import { AppError } from "../../shared/errors.ts";
+import { newId } from "../../shared/ids.ts";
+import type { Face, PersonPhoto } from "../../shared/model.ts";
+import { faceMatchPayloadSchema, reviewSubject } from "../../shared/review.ts";
+import { saveBlob } from "../blobs/blobs.ts";
+import type { AppContext } from "../context.ts";
+import type { FaceTable, Queryable } from "../db/schema.ts";
+import { inChunks } from "../db/util.ts";
+import { type DetectedFace, EMBEDDING_SIZE, type FaceEngine } from "../face/types.ts";
+import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
+import { recordChange } from "./changelog.ts";
+import { selectFaces, toFace } from "./people-read.ts";
+import { closeReviewItems, openReviewItem } from "./review.ts";
+import { readSetting } from "./settings.ts";
+
+/**
+ * Faces link cards to people: a face found in a photo is compared with the faces the owner has
+ * already confirmed, and the people it resembles are offered. Whose face it is stays the owner's
+ * decision every time; nothing here assigns a face because it looks similar.
+ */
+
+// ---------------------------------------------------------------------------------------------
+// Embeddings
+// ---------------------------------------------------------------------------------------------
+
+/** Little-endian float32 bytes, the storage form of an embedding on both backends. */
+export function embeddingToBytes(vector: Float32Array): Buffer {
+	if (vector.length !== EMBEDDING_SIZE) {
+		throw new AppError("internal", `A face embedding must have ${EMBEDDING_SIZE} numbers`);
+	}
+	const bytes = Buffer.alloc(vector.length * 4);
+	for (const [index, value] of vector.entries()) bytes.writeFloatLE(value, index * 4);
+	return bytes;
+}
+
+export function bytesToEmbedding(bytes: Uint8Array): Float32Array {
+	if (bytes.byteLength !== EMBEDDING_SIZE * 4) {
+		throw new AppError("internal", "A stored face embedding has the wrong length");
+	}
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const vector = new Float32Array(EMBEDDING_SIZE);
+	for (let index = 0; index < EMBEDDING_SIZE; index++) {
+		vector[index] = view.getFloat32(index * 4, true);
+	}
+	return vector;
+}
+
+/** Cosine similarity. Embeddings are stored L2-normalised, but this does not rely on it. */
+export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
+	let dot = 0;
+	let normA = 0;
+	let normB = 0;
+	for (let index = 0; index < a.length; index++) {
+		const x = a[index] ?? 0;
+		const y = b[index] ?? 0;
+		dot += x * y;
+		normA += x * x;
+		normB += y * y;
+	}
+	if (normA === 0 || normB === 0) return 0;
+	return dot / Math.sqrt(normA * normB);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Matching
+// ---------------------------------------------------------------------------------------------
+
+export interface FaceCandidate {
+	personId: string;
+	/** Best cosine similarity among the person's confirmed faces, 0 to 1. */
+	similarity: number;
+	/** The confirmed face that matched best, to show next to the new one. */
+	faceId: string;
+}
+
+export interface MatchOptions {
+	/** Only faces embedded by the same model are comparable. */
+	model: string;
+	threshold: number;
+	limit?: number;
+	/** People the owner already said this face is not. */
+	excludePersonIds?: ReadonlySet<string>;
+}
+
+/**
+ * People whose confirmed faces resemble an embedding, best first. Every confirmed face is
+ * compared: a few thousand 128-number vectors take a few milliseconds, and nothing approximate
+ * stands between the owner and a possible match.
+ */
+export async function matchEmbedding(
+	db: Queryable,
+	embedding: Float32Array,
+	options: MatchOptions,
+): Promise<FaceCandidate[]> {
+	const rows = await db
+		.selectFrom("face")
+		.innerJoin("person", "person.id", "face.person_id")
+		.select(["face.id as id", "face.person_id as person_id", "face.embedding as embedding"])
+		.where("face.model", "=", options.model)
+		.where("person.status", "=", "active")
+		.execute();
+	const best = new Map<string, FaceCandidate>();
+	for (const row of rows) {
+		if (row.person_id === null || options.excludePersonIds?.has(row.person_id) === true) continue;
+		if (row.embedding.byteLength !== EMBEDDING_SIZE * 4) continue;
+		const similarity = cosineSimilarity(embedding, bytesToEmbedding(row.embedding));
+		if (similarity < options.threshold) continue;
+		const current = best.get(row.person_id);
+		if (current === undefined || similarity > current.similarity) {
+			best.set(row.person_id, { personId: row.person_id, similarity, faceId: row.id });
+		}
+	}
+	return [...best.values()]
+		.sort((a, b) => b.similarity - a.similarity || (a.personId < b.personId ? -1 : 1))
+		.slice(0, options.limit ?? 5);
+}
+
+async function loadFace(db: Queryable, faceId: string): Promise<FaceTable> {
+	const row = await db.selectFrom("face").selectAll().where("id", "=", faceId).executeTakeFirst();
+	if (row === undefined) throw new AppError("not_found", "Face not found");
+	return row;
+}
+
+/** People a stored face may be, leaving out those the owner has ruled out for it. */
+export async function matchFace(db: Queryable, faceId: string): Promise<FaceCandidate[]> {
+	const face = await loadFace(db, faceId);
+	const rejected = await db
+		.selectFrom("face_rejection")
+		.select("person_id")
+		.where("face_id", "=", faceId)
+		.execute();
+	const { suggestThreshold } = await readSetting(db, "face");
+	return matchEmbedding(db, bytesToEmbedding(face.embedding), {
+		model: face.model,
+		threshold: suggestThreshold,
+		excludePersonIds: new Set(rejected.map((row) => row.person_id)),
+	});
+}
+
+/**
+ * Best face similarity per person over several new faces, for the duplicate check of a card:
+ * "this card's portrait looks like someone you already have".
+ */
+export async function faceMatchesForFaces(
+	db: Queryable,
+	faceIds: readonly string[],
+): Promise<Map<string, number>> {
+	const best = new Map<string, number>();
+	for (const faceId of faceIds) {
+		for (const candidate of await matchFace(db, faceId)) {
+			const current = best.get(candidate.personId) ?? 0;
+			if (candidate.similarity > current) best.set(candidate.personId, candidate.similarity);
+		}
+	}
+	return best;
+}
+
+/** The card a face was captured with: the card it is printed on, or the one its photo was taken with. */
+async function cardOfFace(
+	db: Queryable,
+	face: Pick<FaceTable, "card_image_id" | "person_photo_id">,
+): Promise<string | null> {
+	if (face.card_image_id !== null) {
+		const image = await db
+			.selectFrom("card_image")
+			.select("card_id")
+			.where("id", "=", face.card_image_id)
+			.executeTakeFirst();
+		return image?.card_id ?? null;
+	}
+	if (face.person_photo_id !== null) {
+		const photo = await db
+			.selectFrom("person_photo")
+			.select("card_id")
+			.where("id", "=", face.person_photo_id)
+			.executeTakeFirst();
+		return photo?.card_id ?? null;
+	}
+	return null;
+}
+
+/**
+ * Asks the owner whose face this is, when it resembles someone stored and nobody has claimed it.
+ * Returns the candidates either way.
+ *
+ * A question the owner already answered is not asked again, unless `reopenFor` names a person
+ * who has become a candidate since: new evidence is a new question.
+ */
+export async function suggestForFace(
+	db: Queryable,
+	at: string,
+	faceId: string,
+	subject: { cardId?: string | null; reopenFor?: string } = {},
+): Promise<FaceCandidate[]> {
+	const face = await loadFace(db, faceId);
+	if (face.person_id !== null) return [];
+	const subjectKey = reviewSubject.faceMatch(faceId);
+	const candidates = await matchFace(db, faceId);
+	if (candidates.length === 0) {
+		await closeReviewItems(db, at, { subjectKey }, "dismissed", { reason: "no_candidates" });
+		return [];
+	}
+	let reopen = false;
+	if (subject.reopenFor !== undefined) {
+		const earlier = await db
+			.selectFrom("review_item")
+			.select("payload_json")
+			.where("subject_key", "=", subjectKey)
+			.executeTakeFirst();
+		const offered =
+			earlier === undefined
+				? undefined
+				: faceMatchPayloadSchema.safeParse(JSON.parse(earlier.payload_json)).data;
+		reopen = offered?.candidates.every((entry) => entry.personId !== subject.reopenFor) ?? false;
+	}
+	await openReviewItem(
+		db,
+		at,
+		{
+			kind: "face_match",
+			subjectKey,
+			cardId: subject.cardId ?? (await cardOfFace(db, face)),
+			payload: {
+				faceId,
+				candidates: candidates.map((candidate) => ({
+					personId: candidate.personId,
+					similarity: candidate.similarity,
+				})),
+			},
+		},
+		{ reopen },
+	);
+	return candidates;
+}
+
+/**
+ * A newly confirmed face is new evidence. Every face nobody has claimed that resembles it is put
+ * to the owner: this is how a second card, photographed with the same person, finds its way to
+ * the person the first card belongs to. Returns the faces that were asked about.
+ */
+async function askAboutLookalikes(
+	db: Queryable,
+	at: string,
+	confirmed: FaceTable,
+	personId: string,
+): Promise<string[]> {
+	if (confirmed.embedding.byteLength !== EMBEDDING_SIZE * 4) return [];
+	const { suggestThreshold } = await readSetting(db, "face");
+	const reference = bytesToEmbedding(confirmed.embedding);
+	const unclaimed = await db
+		.selectFrom("face")
+		.select(["id", "embedding"])
+		.where("person_id", "is", null)
+		.where("model", "=", confirmed.model)
+		.execute();
+	const asked: string[] = [];
+	for (const row of unclaimed) {
+		if (row.id === confirmed.id || row.embedding.byteLength !== EMBEDDING_SIZE * 4) continue;
+		if (cosineSimilarity(reference, bytesToEmbedding(row.embedding)) < suggestThreshold) continue;
+		const candidates = await suggestForFace(db, at, row.id, { reopenFor: personId });
+		if (candidates.some((candidate) => candidate.personId === personId)) asked.push(row.id);
+	}
+	return asked;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The owner's decisions
+// ---------------------------------------------------------------------------------------------
+
+interface Change {
+	actor: string;
+	groupId?: string;
+}
+
+/** "This face is this person." Also files the photo it came from under that person. */
+export async function assignFace(
+	db: Queryable,
+	at: string,
+	faceId: string,
+	personId: string,
+	change: Change,
+): Promise<void> {
+	const face = await loadFace(db, faceId);
+	const person = await db
+		.selectFrom("person")
+		.select("status")
+		.where("id", "=", personId)
+		.executeTakeFirst();
+	if (person === undefined) throw new AppError("not_found", "Person not found");
+	if (person.status === "merged") {
+		throw new AppError("conflict", "This person was merged into another one");
+	}
+	if (face.person_id !== personId) {
+		await db
+			.updateTable("face")
+			.set({ person_id: personId, assigned_at: at })
+			.where("id", "=", faceId)
+			.execute();
+		await db
+			.deleteFrom("face_rejection")
+			.where("face_id", "=", faceId)
+			.where("person_id", "=", personId)
+			.execute();
+		if (face.person_photo_id !== null) {
+			// A portrait nobody is filed under yet becomes this person's photo.
+			await db
+				.updateTable("person_photo")
+				.set({ person_id: personId })
+				.where("id", "=", face.person_photo_id)
+				.where("person_id", "is", null)
+				.execute();
+		}
+		await db.updateTable("person").set({ updated_at: at }).where("id", "=", personId).execute();
+		await recordChange(db, at, {
+			groupId: change.groupId ?? newId(),
+			actor: change.actor,
+			entityType: "face",
+			entityId: faceId,
+			action: "assign",
+			before: { personId: face.person_id },
+			after: { personId },
+		});
+	}
+	await closeReviewItems(db, at, { subjectKey: reviewSubject.faceMatch(faceId) }, "resolved", {
+		personId,
+	});
+	if (face.person_id !== personId) await askAboutLookalikes(db, at, face, personId);
+}
+
+/** Takes back "this face is this person". The face and its photo stay stored. */
+export async function unassignFace(
+	db: Queryable,
+	at: string,
+	faceId: string,
+	change: Change,
+): Promise<void> {
+	const face = await loadFace(db, faceId);
+	if (face.person_id === null) return;
+	await db
+		.updateTable("face")
+		.set({ person_id: null, assigned_at: null })
+		.where("id", "=", faceId)
+		.execute();
+	await db
+		.updateTable("person")
+		.set({ avatar_face_id: null })
+		.where("id", "=", face.person_id)
+		.where("avatar_face_id", "=", faceId)
+		.execute();
+	await db.updateTable("person").set({ updated_at: at }).where("id", "=", face.person_id).execute();
+	await recordChange(db, at, {
+		groupId: change.groupId ?? newId(),
+		actor: change.actor,
+		entityType: "face",
+		entityId: faceId,
+		action: "unassign",
+		before: { personId: face.person_id },
+		after: { personId: null },
+	});
+}
+
+/** "This face is none of these people." They are not offered for this face again. */
+export async function rejectFace(
+	db: Queryable,
+	at: string,
+	faceId: string,
+	personIds: readonly string[],
+): Promise<void> {
+	await loadFace(db, faceId);
+	const known = new Set(
+		(
+			await db
+				.selectFrom("face_rejection")
+				.select("person_id")
+				.where("face_id", "=", faceId)
+				.execute()
+		).map((row) => row.person_id),
+	);
+	for (const personId of new Set(personIds)) {
+		if (known.has(personId)) continue;
+		await db
+			.insertInto("face_rejection")
+			.values({ face_id: faceId, person_id: personId, created_at: at })
+			.execute();
+	}
+	await closeReviewItems(db, at, { subjectKey: reviewSubject.faceMatch(faceId) }, "dismissed", {
+		rejected: [...new Set(personIds)],
+	});
+}
+
+/** Chooses which confirmed face is shown as the person's avatar. Null goes back to automatic. */
+export async function setAvatar(
+	ctx: Pick<AppContext, "db" | "now">,
+	personId: string,
+	faceId: string | null,
+	actor: string,
+): Promise<void> {
+	const at = ctx.now().toISOString();
+	await ctx.db.transaction().execute(async (tx) => {
+		const person = await tx
+			.selectFrom("person")
+			.select(["status", "avatar_face_id"])
+			.where("id", "=", personId)
+			.executeTakeFirst();
+		if (person === undefined) throw new AppError("not_found", "Person not found");
+		if (faceId !== null) {
+			const face = await loadFace(tx, faceId);
+			if (face.person_id !== personId) {
+				throw new AppError("bad_request", "That face is not confirmed as this person");
+			}
+		}
+		await tx
+			.updateTable("person")
+			.set({ avatar_face_id: faceId, updated_at: at })
+			.where("id", "=", personId)
+			.execute();
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "person",
+			entityId: personId,
+			action: "avatar",
+			before: { avatarFaceId: person.avatar_face_id },
+			after: { avatarFaceId: faceId },
+		});
+	});
+}
+
+// ---------------------------------------------------------------------------------------------
+// Photos in, faces out
+// ---------------------------------------------------------------------------------------------
+
+interface PreparedFace {
+	detected: DetectedFace;
+	embedding: Float32Array;
+	cropSha: string;
+}
+
+/** Detects, embeds and crops every face in an upright image, storing the crops as blobs. */
+async function prepareFaces(
+	ctx: Pick<AppContext, "blobs" | "now" | "db">,
+	engine: FaceEngine,
+	image: Uint8Array,
+): Promise<PreparedFace[]> {
+	const prepared: PreparedFace[] = [];
+	for (const detected of await engine.detect(image)) {
+		const embedding = await engine.embed(image, detected);
+		const crop = await engine.crop(image, detected);
+		prepared.push({ detected, embedding, cropSha: await saveBlob(ctx, ctx.db, crop) });
+	}
+	return prepared;
+}
+
+async function insertFaces(
+	db: Queryable,
+	at: string,
+	engine: FaceEngine,
+	source: { personPhotoId: string | null; cardImageId: string | null },
+	faces: readonly PreparedFace[],
+): Promise<string[]> {
+	const ids: string[] = [];
+	for (const face of faces) {
+		const id = newId();
+		await db
+			.insertInto("face")
+			.values({
+				id,
+				person_photo_id: source.personPhotoId,
+				card_image_id: source.cardImageId,
+				box_json: JSON.stringify(face.detected.box),
+				landmarks_json: JSON.stringify(face.detected.landmarks),
+				score: face.detected.score,
+				embedding: embeddingToBytes(face.embedding),
+				model: engine.model,
+				crop_sha: face.cropSha,
+				person_id: null,
+				assigned_at: null,
+				created_at: at,
+			})
+			.execute();
+		ids.push(id);
+	}
+	return ids;
+}
+
+export interface NewPhotoInput {
+	bytes: Uint8Array;
+	/** The person this is a photo of, when the owner already said so. */
+	personId: string | null;
+	/** The card it was taken with, when it comes from the capture flow. */
+	cardId: string | null;
+}
+
+export interface PhotoResult {
+	photo: PersonPhoto;
+	/** For each face nobody has claimed: who it may be. */
+	suggestions: Array<{ faceId: string; candidates: FaceCandidate[] }>;
+}
+
+type PhotoContext = Pick<AppContext, "db" | "blobs" | "now" | "faces">;
+
+function requireEngine(ctx: Pick<AppContext, "faces">): FaceEngine {
+	if (ctx.faces === null) {
+		throw new AppError(
+			"not_configured",
+			"Face recognition is not available: the model files are missing. Run `mynetwork models`.",
+		);
+	}
+	return ctx.faces;
+}
+
+/**
+ * Stores a photo of a person and the faces in it.
+ *
+ * When the owner attached the photo to a person and it shows exactly one face, that face is theirs:
+ * the owner said so by choosing the photo. With several faces, or with no person given, every
+ * face stays unclaimed and the people it resembles are offered instead.
+ */
+export async function addPersonPhoto(
+	ctx: PhotoContext,
+	input: NewPhotoInput,
+	actor: string,
+): Promise<PhotoResult> {
+	const original = await normalizePhoto(input.bytes);
+	const thumb = await makeThumbnail(original.bytes);
+	const originalSha = await saveBlob(ctx, ctx.db, original);
+	const thumbSha = await saveBlob(ctx, ctx.db, thumb);
+	const engine = ctx.faces;
+	const prepared = engine === null ? [] : await prepareFaces(ctx, engine, original.bytes);
+
+	const at = ctx.now().toISOString();
+	const photoId = newId();
+	const faceIds = await ctx.db.transaction().execute(async (tx) => {
+		if (input.personId !== null) {
+			const person = await tx
+				.selectFrom("person")
+				.select("status")
+				.where("id", "=", input.personId)
+				.executeTakeFirst();
+			if (person === undefined) throw new AppError("not_found", "Person not found");
+			if (person.status === "merged") {
+				throw new AppError("conflict", "This person was merged into another one");
+			}
+		}
+		if (input.cardId !== null) {
+			const card = await tx
+				.selectFrom("card")
+				.select("id")
+				.where("id", "=", input.cardId)
+				.executeTakeFirst();
+			if (card === undefined) throw new AppError("not_found", "Card not found");
+		}
+		await tx
+			.insertInto("person_photo")
+			.values({
+				id: photoId,
+				person_id: input.personId,
+				card_id: input.cardId,
+				original_sha: originalSha,
+				thumb_sha: thumbSha,
+				width: original.width,
+				height: original.height,
+				created_at: at,
+			})
+			.execute();
+		const ids =
+			engine === null
+				? []
+				: await insertFaces(
+						tx,
+						at,
+						engine,
+						{ personPhotoId: photoId, cardImageId: null },
+						prepared,
+					);
+		const only = ids.length === 1 ? ids[0] : undefined;
+		if (input.personId !== null && only !== undefined) {
+			await assignFace(tx, at, only, input.personId, { actor });
+		}
+		return ids;
+	});
+
+	const suggestions: PhotoResult["suggestions"] = [];
+	for (const faceId of faceIds) {
+		const candidates = await ctx.db
+			.transaction()
+			.execute((tx) => suggestForFace(tx, at, faceId, { cardId: input.cardId }));
+		if (candidates.length > 0) suggestions.push({ faceId, candidates });
+	}
+	return { photo: await getPersonPhoto(ctx.db, photoId), suggestions };
+}
+
+export async function getPersonPhoto(db: Queryable, photoId: string): Promise<PersonPhoto> {
+	const photo = await db
+		.selectFrom("person_photo")
+		.selectAll()
+		.where("id", "=", photoId)
+		.executeTakeFirst();
+	if (photo === undefined) throw new AppError("not_found", "Photo not found");
+	const faces = await selectFaces(db).where("person_photo_id", "=", photoId).execute();
+	return {
+		id: photo.id,
+		personId: photo.person_id,
+		cardId: photo.card_id,
+		originalSha: photo.original_sha,
+		thumbSha: photo.thumb_sha,
+		width: photo.width,
+		height: photo.height,
+		createdAt: photo.created_at,
+		faces: faces.map(toFace),
+	};
+}
+
+/** Photos and faces that belong to a card's capture: its portrait photos and printed portraits. */
+export async function getCardFaces(
+	db: Queryable,
+	cardId: string,
+): Promise<{ photos: PersonPhoto[]; printed: Face[] }> {
+	const photos = await db
+		.selectFrom("person_photo")
+		.select("id")
+		.where("card_id", "=", cardId)
+		.orderBy("id")
+		.execute();
+	const printed = await selectFaces(db)
+		.where(
+			"card_image_id",
+			"in",
+			db.selectFrom("card_image").select("card_image.id").where("card_image.card_id", "=", cardId),
+		)
+		.orderBy("id")
+		.execute();
+	return {
+		photos: await Promise.all(photos.map((photo) => getPersonPhoto(db, photo.id))),
+		printed: printed.map(toFace),
+	};
+}
+
+/**
+ * Looks for a portrait printed on a card image and stores what it finds. Replaces earlier
+ * unclaimed results for the same image, so reading a card again does not pile up faces.
+ */
+export async function detectCardImageFaces(
+	ctx: PhotoContext,
+	cardImageId: string,
+	image: Uint8Array,
+): Promise<string[]> {
+	const engine = ctx.faces;
+	if (engine === null) return [];
+	// A printed portrait is small; anything below this is more likely a logo or a pattern.
+	const prepared = (await prepareFaces(ctx, engine, image)).filter(
+		(face) => face.detected.score >= 0.9,
+	);
+	const at = ctx.now().toISOString();
+	return ctx.db.transaction().execute(async (tx) => {
+		const stale = await tx
+			.selectFrom("face")
+			.select("id")
+			.where("card_image_id", "=", cardImageId)
+			.where("person_id", "is", null)
+			.execute();
+		for (const row of stale) {
+			await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(row.id) }, "dismissed", {
+				reason: "card_read_again",
+			});
+		}
+		await tx
+			.deleteFrom("face")
+			.where("card_image_id", "=", cardImageId)
+			.where("person_id", "is", null)
+			.execute();
+		const claimed = await tx
+			.selectFrom("face")
+			.select("id")
+			.where("card_image_id", "=", cardImageId)
+			.limit(1)
+			.executeTakeFirst();
+		// A face the owner already confirmed on this image stands; do not add a twin next to it.
+		if (claimed !== undefined) return [];
+		return insertFaces(tx, at, engine, { personPhotoId: null, cardImageId }, prepared);
+	});
+}
+
+export interface FaceSearchResult {
+	faces: Array<{
+		box: DetectedFace["box"];
+		score: number;
+		candidates: FaceCandidate[];
+	}>;
+}
+
+/**
+ * "Who is this?" — compares the faces in a photo with everyone stored. The photo is not kept.
+ */
+export async function findByFace(
+	ctx: Pick<AppContext, "db" | "faces">,
+	bytes: Uint8Array,
+): Promise<FaceSearchResult> {
+	const engine = requireEngine(ctx);
+	const image = await normalizePhoto(bytes);
+	const { suggestThreshold } = await readSetting(ctx.db, "face");
+	const faces: FaceSearchResult["faces"] = [];
+	for (const detected of await engine.detect(image.bytes)) {
+		const embedding = await engine.embed(image.bytes, detected);
+		faces.push({
+			box: detected.box,
+			score: detected.score,
+			candidates: await matchEmbedding(ctx.db, embedding, {
+				model: engine.model,
+				threshold: suggestThreshold,
+				limit: 5,
+			}),
+		});
+	}
+	// The largest face is most likely the one the owner means.
+	faces.sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height);
+	return { faces };
+}
+
+/** Removes a portrait photo and its faces. Image bytes are swept later with other unused blobs. */
+export async function deletePersonPhoto(
+	ctx: Pick<AppContext, "db" | "now">,
+	photoId: string,
+	actor: string,
+): Promise<void> {
+	const at = ctx.now().toISOString();
+	await ctx.db.transaction().execute(async (tx) => {
+		const photo = await tx
+			.selectFrom("person_photo")
+			.selectAll()
+			.where("id", "=", photoId)
+			.executeTakeFirst();
+		if (photo === undefined) throw new AppError("not_found", "Photo not found");
+		const faces = await tx
+			.selectFrom("face")
+			.select(["id", "person_id"])
+			.where("person_photo_id", "=", photoId)
+			.execute();
+		const faceIds = faces.map((face) => face.id);
+		await inChunks(faceIds, async (part) => {
+			await tx
+				.updateTable("person")
+				.set({ avatar_face_id: null })
+				.where("avatar_face_id", "in", part)
+				.execute();
+			await tx.deleteFrom("face_rejection").where("face_id", "in", part).execute();
+			return [];
+		});
+		for (const faceId of faceIds) {
+			await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(faceId) }, "dismissed", {
+				reason: "photo_deleted",
+			});
+		}
+		await tx.deleteFrom("face").where("person_photo_id", "=", photoId).execute();
+		await tx.deleteFrom("person_photo").where("id", "=", photoId).execute();
+		if (photo.person_id !== null) {
+			await tx
+				.updateTable("person")
+				.set({ updated_at: at })
+				.where("id", "=", photo.person_id)
+				.execute();
+		}
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "face",
+			entityId: photoId,
+			action: "delete_photo",
+			before: {
+				personId: photo.person_id,
+				cardId: photo.card_id,
+				originalSha: photo.original_sha,
+				faces: faces.map((face) => ({ id: face.id, personId: face.person_id })),
+			},
+		});
+	});
+}

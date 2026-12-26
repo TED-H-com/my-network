@@ -34,6 +34,7 @@ import { reviewSubject, type TitleHistoryPayload } from "../../shared/review.ts"
 import type { AppContext } from "../context.ts";
 import type { CardTable, Queryable } from "../db/schema.ts";
 import { recordChange } from "./changelog.ts";
+import { assignFace } from "./faces.ts";
 import { purgePersonRows } from "./lifecycle.ts";
 import { normalizeContact } from "./normalize.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
@@ -731,15 +732,8 @@ export async function confirmCard(
 			if (!ownFaces.has(faceId)) {
 				throw new AppError("bad_request", "A chosen face does not come from this card's photos");
 			}
-			await tx
-				.updateTable("face")
-				.set({ person_id: personId, assigned_at: at })
-				.where("id", "=", faceId)
-				.execute();
-			await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(faceId) }, "resolved", {
-				personId,
-				by: "confirm_card",
-			});
+			// Also asks about other unclaimed faces that resemble this one.
+			await assignFace(tx, at, faceId, personId, { actor, groupId });
 		}
 
 		// Review items: the duplicate question is answered by the choice of person; unreadable

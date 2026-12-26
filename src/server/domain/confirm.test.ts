@@ -6,6 +6,7 @@ import {
 	relationship,
 	wangFirstCard,
 } from "../../../test/helpers/drafts.ts";
+import { embedding, insertFace, insertPhoto } from "../../../test/helpers/faces.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import type { ConfirmRequest } from "../../shared/confirm.ts";
@@ -15,6 +16,7 @@ import type { PersonDetail } from "../../shared/model.ts";
 import type { AppContext } from "../context.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard, detachCard, previewConfirm, resolveTitleHistory } from "./confirm.ts";
+import { faceMatchesForFaces } from "./faces.ts";
 import { loadPersonDetails } from "./people-read.ts";
 import { listReviewItems, openReviewItem } from "./review.ts";
 
@@ -411,6 +413,83 @@ describe("confirming a card", () => {
 		// The same card can then be confirmed again.
 		const again = await confirmCard(ctx, first.cardId, request(wangFirstCard()), "owner");
 		expect(again.created).toBe(true);
+	});
+
+	it("links the face photographed with a card, so the person's next card finds them by face", async () => {
+		// First meeting: a card and a photo of the person, confirmed together.
+		const firstCard = await newCard();
+		const firstFace = await insertFace(ctx, embedding({ 3: 1 }), {
+			photoId: await insertPhoto(ctx, { cardId: firstCard }),
+		});
+		const first = await confirmCard(
+			ctx,
+			firstCard,
+			request(wangFirstCard(), { faceIds: [firstFace] }),
+			"owner",
+		);
+		let wang = await detail(first.personId);
+		expect(wang.faces.map((face) => face.id)).toEqual([firstFace]);
+		expect(wang.photos.map((photo) => photo.cardId)).toEqual([firstCard]);
+		expect(wang.avatarSha).not.toBeNull();
+		expect(await openItems()).toEqual([]);
+		tick();
+
+		// Months later: another card, in English only, from another organisation, with a new photo.
+		// Nothing printed on it matches, but the face does.
+		const secondCard = await newCard();
+		const secondFace = await insertFace(ctx, embedding({ 3: 0.9, 4: 0.3 }), {
+			photoId: await insertPhoto(ctx, { cardId: secondCard }),
+		});
+		const similarity = await faceMatchesForFaces(ctx.db, [secondFace]);
+		expect([...similarity.keys()]).toEqual([first.personId]);
+		expect(similarity.get(first.personId)).toBeGreaterThan(0.9);
+
+		const english = draft({ latin: "Dave Wong" }, [
+			draftIdentity({ latin: "Formosa Chip Alliance" }, [{ latin: "Board Director" }], {
+				organizationKind: "association",
+			}),
+		]);
+		const second = await confirmCard(
+			ctx,
+			secondCard,
+			request(english, { personId: first.personId, faceIds: [secondFace] }),
+			"owner",
+		);
+		expect(second.created).toBe(false);
+		wang = await detail(first.personId);
+		expect(wang.name).toEqual({ local: "王大明", latin: "David Wang" });
+		expect(wang.identities.map((identity) => identity.organization?.name)).toEqual([
+			{ local: "範例科技股份有限公司", latin: "Example Technology Co., Ltd." },
+			{ local: "台灣範例產業協會", latin: "" },
+			{ local: "", latin: "Formosa Chip Alliance" },
+		]);
+		expect(wang.cards.map((card) => card.id).sort()).toEqual([firstCard, secondCard].sort());
+		expect(wang.faces.map((face) => face.id).sort()).toEqual([firstFace, secondFace].sort());
+
+		// A third card whose photo was not chosen at confirmation is asked about, not assumed.
+		const thirdCard = await newCard();
+		const thirdFace = await insertFace(ctx, embedding({ 3: 0.95, 5: 0.2 }), {
+			photoId: await insertPhoto(ctx, { cardId: thirdCard }),
+		});
+		const unrelated = await newCard();
+		const unrelatedFace = await insertFace(ctx, embedding({ 3: 0.9, 4: 0.3 }), {
+			photoId: await insertPhoto(ctx, { cardId: unrelated }),
+		});
+		await confirmCard(
+			ctx,
+			unrelated,
+			request(draft({ local: "王大明" }, []), {
+				personId: first.personId,
+				faceIds: [unrelatedFace],
+			}),
+			"owner",
+		);
+		const [question] = await openItems();
+		expect(question).toMatchObject({
+			kind: "face_match",
+			cardId: thirdCard,
+			payload: { faceId: thirdFace, candidates: [{ personId: first.personId }] },
+		});
 	});
 
 	it("records the owner's own card as their profile", async () => {

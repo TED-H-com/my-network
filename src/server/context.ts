@@ -1,6 +1,7 @@
 import type { BlobStore } from "./blobs/store.ts";
 import type { AppConfig } from "./config.ts";
 import type { Db, SqlDialect } from "./db/schema.ts";
+import type { FaceEngine } from "./face/types.ts";
 import type { Logger } from "./log.ts";
 
 /**
@@ -12,6 +13,8 @@ export interface AppContext {
 	db: Db;
 	dialect: SqlDialect;
 	blobs: BlobStore;
+	/** Face detection and recognition. Null when the model files are not installed. */
+	faces: FaceEngine | null;
 	/** Key that encrypts stored provider secrets. */
 	masterKey: Buffer;
 	log: Logger;

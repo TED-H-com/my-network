@@ -87,6 +87,15 @@ export function selectFaces(db: Queryable) {
 	return db.selectFrom("face").select(FACE_COLUMNS);
 }
 
+/** Portrait photos before printed portraits, then the most confident first. */
+const byFaceQuality = (
+	a: Pick<FaceTable, "person_photo_id" | "score" | "id">,
+	b: Pick<FaceTable, "person_photo_id" | "score" | "id">,
+): number =>
+	Number(b.person_photo_id !== null) - Number(a.person_photo_id !== null) ||
+	b.score - a.score ||
+	(a.id < b.id ? -1 : 1);
+
 /** Primary first, then current roles, then past ones, each group in the owner's order. */
 function compareIdentities(a: IdentityTable, b: IdentityTable): number {
 	return (
@@ -123,11 +132,7 @@ async function loadAvatars(
 		const candidates = byPerson.get(person.id) ?? [];
 		const chosen =
 			candidates.find((face) => face.id === person.avatar_face_id) ??
-			[...candidates].sort(
-				(a, b) =>
-					Number(b.person_photo_id !== null) - Number(a.person_photo_id !== null) ||
-					b.score - a.score,
-			)[0];
+			[...candidates].sort(byFaceQuality)[0];
 		if (chosen?.crop_sha != null) avatars.set(person.id, chosen.crop_sha);
 	}
 	return avatars;
@@ -219,11 +224,12 @@ export async function loadPersonDetails(
 
 	const cardIds = cards.map((card) => card.id);
 	const photoIds = photos.map((photo) => photo.id);
-	const [images, photoFaces] = await Promise.all([
+	const [images, photoFaces, ownFaces] = await Promise.all([
 		inChunks(cardIds, (part) =>
 			db.selectFrom("card_image").selectAll().where("card_id", "in", part).execute(),
 		),
 		inChunks(photoIds, (part) => selectFaces(db).where("person_photo_id", "in", part).execute()),
+		inChunks(personIds, (part) => selectFaces(db).where("person_id", "in", part).execute()),
 	]);
 
 	const identitiesByPerson = groupBy(identities, (row) => row.person_id);
@@ -234,6 +240,7 @@ export async function loadPersonDetails(
 	const photosByPerson = groupBy(photos, (row) => row.person_id ?? "");
 	const imagesByCard = groupBy(images, (row) => row.card_id);
 	const facesByPhoto = groupBy(photoFaces, (row) => row.person_photo_id ?? "");
+	const facesByPerson = groupBy(ownFaces, (row) => row.person_id ?? "");
 	const cardsByIdentity = groupBy(cardLinks, (row) => row.identity_id);
 	const identitiesByCard = groupBy(cardLinks, (row) => row.card_id);
 
@@ -320,11 +327,13 @@ export async function loadPersonDetails(
 			nextFollowupDate: person.next_followup_date,
 			nextFollowupNote: person.next_followup_note,
 			avatarSha: avatars.get(person.id) ?? null,
+			avatarFaceId: person.avatar_face_id,
 			identities: personIdentities,
 			contacts: personContacts.filter((row) => row.identity_id === null).map(toContact),
 			tags: personTags,
 			cards: personCards,
 			photos: personPhotos,
+			faces: [...(facesByPerson.get(person.id) ?? [])].sort(byFaceQuality).map(toFace),
 			createdAt: person.created_at,
 			updatedAt: person.updated_at,
 		});

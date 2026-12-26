@@ -4,6 +4,7 @@ import { type BlobStore, FsBlobStore } from "./blobs/store.ts";
 import type { AppConfig } from "./config.ts";
 import type { AppContext } from "./context.ts";
 import { type DatabaseHandle, openDatabase } from "./db/connect.ts";
+import type { FaceEngine } from "./face/types.ts";
 import { createLogger, type Logger } from "./log.ts";
 import { loadOrCreateMasterKey } from "./secrets.ts";
 
@@ -17,6 +18,8 @@ export interface RuntimeOverrides {
 	log?: Logger;
 	now?: () => Date;
 	blobs?: BlobStore;
+	/** Face engine to use. Omitted: none (face features report that the models are missing). */
+	faces?: FaceEngine | null;
 }
 
 /** Opens storage and assembles the context shared by the HTTP server, the CLI and the MCP server. */
@@ -32,6 +35,7 @@ export async function createRuntime(
 		db: database.db,
 		dialect: database.dialect,
 		blobs,
+		faces: overrides.faces ?? null,
 		masterKey: loadOrCreateMasterKey(config),
 		log: overrides.log ?? createLogger(config.logLevel),
 		now: overrides.now ?? (() => new Date()),
