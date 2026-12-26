@@ -43,6 +43,7 @@ export const CSV_HEADERS: readonly string[] = [
 	"note",
 ];
 
+// Column names and order of Google Contacts' own CSV export; labels are joined by " ::: ".
 // Numbered columns expand to fit the largest contact. Keep the entire template here.
 const GOOGLE_HEADERS = {
 	fixed: [
@@ -231,7 +232,7 @@ function googleRow(person: PersonDetail, prefer: keyof Bilingual, labels: Export
 			case "mobile":
 			case "fax": {
 				const fallback = c.kind === "mobile" ? "Mobile" : c.kind === "fax" ? `${role} Fax` : role;
-				// Google hands the value to the dialler, so the extension is written as a pause.
+				// The value is dialled as written, so the extension follows a pause.
 				groups.Phone.push({
 					label: c.label || fallback,
 					value: dialString(c.normalized.trim() ? c.normalized : c.value, c.extension),

@@ -59,8 +59,8 @@ export function parseTelUri(uri: string) {
 }
 
 /**
- * A number with its extension in the form a phone can dial: the comma is a pause, after which the
- * handset sends the extension digits. Both iOS and Android dial this as written.
+ * A number with its extension as a dial string: the comma is the dialler's pause character,
+ * after which the handset sends the extension digits.
  */
 export function dialString(number: string, extension: string): string {
 	const digits = extension.trim();

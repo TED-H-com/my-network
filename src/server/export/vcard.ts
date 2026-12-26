@@ -16,10 +16,12 @@ import { type ExportLabels, type ExportLanguage, exportLabels } from "./labels.t
  *
  * - "label": the number alone; the extension goes in the label and the note. Every importer dials
  *   the right number and the extension is keyed by hand.
- * - "pause": `number,123` in 3.0 and `tel:number;ext=123` in 4.0, the forms iOS and Google
- *   Contacts keep and dial.
- * - "android": `numberp123`. Android's vCard import turns `p` into a pause and removes every
- *   other separator, which would run the extension digits into the number.
+ * - "pause": `number,123` in 3.0 (the comma is the dialler's pause) and `tel:number;ext=123` in
+ *   4.0 (RFC 3966). For address books that keep the value as written.
+ * - "android": `numberp123`. Android's vCard importer (AOSP `VCardEntry.addPhone`) keeps only
+ *   digits, `*`, `#` and a leading `+`, turns `p` into a pause and `w` into a wait, and drops
+ *   everything else, so `,123`, `x123` and `;ext=123` would all run the extension digits into
+ *   the number. It reads 2.1 and 3.0 only.
  */
 export type ExtensionStyle = "label" | "pause" | "android";
 
@@ -39,10 +41,11 @@ interface SharedOptions {
 /**
  * Two forms, for two kinds of reader.
  *
- * "3.0" is written for address books (iOS, Android, Google Contacts, Outlook). They keep one
- * name, one organisation and one title per contact, so those fields hold both scripts side by
- * side and every further role is spelt out in the note. "public" leaves out everything the owner
- * wrote about the person (notes, tags, history, private numbers): the form to hand to others.
+ * "3.0" is written for address books (iOS, Android, Google Contacts, Outlook). They differ in how
+ * many names, organisations and titles they keep per contact and in which one they show, so the
+ * card carries one of each, holding both scripts side by side, and spells every further role out
+ * in the note. That reads the same everywhere. "public" leaves out everything the owner wrote
+ * about the person (notes, tags, history, private numbers): the form to hand to others.
  *
  * "4.0" is the complete structure: every role, title, script and past entry as its own property.
  */
@@ -364,7 +367,8 @@ function addressBookCard(
 			lines.push(`${property}:${value}`);
 			return true;
 		}
-		// Apple reads X-ABLabel as the label of everything in its group: one group per property.
+		// X-ABLabel labels everything in its group, so each labelled property gets its own group.
+		// Android's importer ignores the label: nothing may be told by the label alone.
 		const group = `item${++groups}`;
 		lines.push(`${group}.${property}:${value}`, `${group}.X-ABLabel:${escapeText(label)}`);
 		return true;
