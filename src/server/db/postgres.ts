@@ -16,6 +16,7 @@ import {
 	type PostgresDialectConfig,
 	PostgresDriver,
 	PostgresIntrospector,
+	PrimitiveValueListNode,
 	type QueryId,
 	type QueryResult,
 	type RootOperationNode,
@@ -24,6 +25,7 @@ import {
 	type TableMetadata,
 	type TransactionSettings,
 	type UnknownRow,
+	type ValueNode,
 } from "kysely";
 import { DEFAULT_MIGRATION_LOCK_TABLE, DEFAULT_MIGRATION_TABLE } from "kysely/migration";
 import pg from "pg";
@@ -31,7 +33,8 @@ import pg from "pg";
 /**
  * Where Postgres has to be told to behave like SQLite, so that the same queries give the same
  * answers on both: how numbers and text come back, what the migrations create, how transactions
- * take turns, and what the migrator gets to see of a database it shares with others.
+ * take turns, and what the migrator gets to see of a database it shares with others. And the one
+ * place where SQLite is held to what Postgres can store: `StorableTextPlugin`.
  */
 
 /** Object id of `bigint`, the type of every `count(*)`. */
@@ -82,6 +85,46 @@ export class PostgresColumnTypesPlugin implements KyselyPlugin {
 
 	transformQuery(args: PluginTransformQueryArgs): RootOperationNode {
 		return this.#types.transformNode(args.node, args.queryId);
+	}
+
+	async transformResult(args: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> {
+		return args.result;
+	}
+}
+
+const NUL = "\u0000";
+
+function storable(value: unknown): unknown {
+	return typeof value === "string" && value.includes(NUL) ? value.replaceAll(NUL, "") : value;
+}
+
+class StorableText extends OperationNodeTransformer {
+	protected override transformValue(node: ValueNode): ValueNode {
+		const value = storable(node.value);
+		return value === node.value ? node : { ...node, value };
+	}
+
+	protected override transformPrimitiveValueList(
+		node: PrimitiveValueListNode,
+	): PrimitiveValueListNode {
+		return node.values.some((value) => storable(value) !== value)
+			? PrimitiveValueListNode.create(node.values.map(storable))
+			: node;
+	}
+}
+
+/**
+ * Drops U+0000 from every text value a statement carries, on both databases. Postgres refuses the
+ * character in text outright, SQLite stores it, and a QR code or the answer of a model can contain
+ * one: the same card would be kept by one installation and fail on the other. It means nothing in
+ * anything kept here, so neither stores it, and what is stored, searched and backed up is the
+ * same on both. Bytes are not text and pass untouched; JSON spells the character as an escape.
+ */
+export class StorableTextPlugin implements KyselyPlugin {
+	readonly #text = new StorableText();
+
+	transformQuery(args: PluginTransformQueryArgs): RootOperationNode {
+		return this.#text.transformNode(args.node, args.queryId);
 	}
 
 	async transformResult(args: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> {

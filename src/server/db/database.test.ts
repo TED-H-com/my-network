@@ -1,13 +1,16 @@
 import { sql } from "kysely";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { person } from "../../../test/helpers/people.ts";
 import {
 	createTestRuntime,
 	TEST_DIALECT,
 	type TestRuntime,
 } from "../../../test/helpers/runtime.ts";
+import { peopleQuerySchema } from "../../shared/api.ts";
 import { newId } from "../../shared/ids.ts";
 import { BACKUP_TABLES } from "../backup/index.ts";
 import type { AppContext } from "../context.ts";
+import { getPerson, listPeople, savePerson } from "../domain/people.ts";
 
 /**
  * What the code above the database relies on without saying so, because SQLite does it that way.
@@ -146,6 +149,58 @@ describe("the database, whichever one it is", () => {
 		expect(face.score).toBe(score);
 		expect(face.embedding).toBeInstanceOf(Uint8Array);
 		expect(Buffer.from(face.embedding).equals(embedding)).toBe(true);
+	});
+
+	it("keeps text without the one character Postgres cannot store", async () => {
+		const at = ctx.now().toISOString();
+		// One row at a time, several at once, and a change: each travels differently.
+		await ctx.db
+			.insertInto("setting")
+			.values({ key: "one\u0000", value_json: '"a\u0000b"', updated_at: at })
+			.execute();
+		await ctx.db
+			.insertInto("setting")
+			.values([
+				{ key: "two", value_json: "\u0000", updated_at: at },
+				{ key: "three", value_json: "plain", updated_at: at },
+			])
+			.execute();
+		await ctx.db
+			.updateTable("setting")
+			.set({ value_json: "\u0000changed\u0000\u0000" })
+			.where("key", "=", "thr\u0000ee")
+			.execute();
+		const rows = await ctx.db
+			.selectFrom("setting")
+			.select(["key", "value_json"])
+			.where("key", "in", ["one", "t\u0000wo", "three"])
+			.orderBy("key")
+			.execute();
+		expect(rows).toEqual([
+			{ key: "one", value_json: '"ab"' },
+			{ key: "three", value_json: "changed" },
+			{ key: "two", value_json: "" },
+		]);
+	});
+
+	it("saves and finds a person whose name arrived with that character in it", async () => {
+		const saved = await savePerson(
+			ctx,
+			null,
+			{
+				edit: person(
+					{ local: "林\u0000雅婷", latin: "Lin Ya\u0000-ting" },
+					{ note: "在展場\u0000認識" },
+				),
+				baseUpdatedAt: null,
+			},
+			"owner",
+		);
+		const detail = await getPerson(ctx.db, saved.id);
+		expect(detail.name).toEqual({ local: "林雅婷", latin: "Lin Ya-ting" });
+		expect(detail.note).toBe("在展場認識");
+		const found = await listPeople(ctx, peopleQuerySchema.parse({ q: "林雅\u0000婷" }));
+		expect(found.items.map((item) => item.id)).toEqual([saved.id]);
 	});
 });
 

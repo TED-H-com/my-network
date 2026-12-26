@@ -7,7 +7,12 @@ import pg from "pg";
 import { AppError } from "../../shared/errors.ts";
 import type { AppConfig } from "../config.ts";
 import { buildMigrations } from "./migrations.ts";
-import { PostgresColumnTypesPlugin, postgresTypes, SchemaPostgresDialect } from "./postgres.ts";
+import {
+	PostgresColumnTypesPlugin,
+	postgresTypes,
+	SchemaPostgresDialect,
+	StorableTextPlugin,
+} from "./postgres.ts";
 import type { Database, Db, SqlDialect } from "./schema.ts";
 
 export interface DatabaseHandle {
@@ -54,7 +59,10 @@ export function openSqlite(file: string): DatabaseHandle {
 	sqlite.pragma("synchronous = NORMAL");
 	sqlite.pragma("foreign_keys = ON");
 	sqlite.pragma("busy_timeout = 5000");
-	const db = new Kysely<Database>({ dialect: new SqliteDialect({ database: sqlite }) });
+	const db = new Kysely<Database>({
+		dialect: new SqliteDialect({ database: sqlite }),
+		plugins: [new StorableTextPlugin()],
+	});
 	return {
 		db,
 		dialect: "sqlite",
@@ -79,7 +87,7 @@ export async function openPostgres(
 	pool.on("error", () => {});
 	const db = new Kysely<Database>({
 		dialect: new SchemaPostgresDialect({ pool }, schema),
-		plugins: [new WithSchemaPlugin(schema)],
+		plugins: [new WithSchemaPlugin(schema), new StorableTextPlugin()],
 	});
 	try {
 		await sql`create schema if not exists ${sql.id(schema)}`.execute(db);
