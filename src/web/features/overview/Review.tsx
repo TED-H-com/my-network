@@ -1,0 +1,575 @@
+import { ClipboardCheck } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Link, useLocation, useSearch } from "wouter";
+import { blobUrl } from "../../../shared/api.ts";
+import { joinBilingual } from "../../../shared/bilingual.ts";
+import { HISTORY_DECISIONS } from "../../../shared/extraction.ts";
+import type { Contact, ReviewItem } from "../../../shared/model.ts";
+import {
+	type DuplicatePersonPayload,
+	type FaceMatchPayload,
+	reviewPayloadSchemas,
+	type TagSuggestionPayload,
+	type TitleHistoryPayload,
+} from "../../../shared/review.ts";
+import type { ReviewAnswer, ReviewList } from "../../../shared/review-answer.ts";
+import { REVIEW_KINDS } from "../../../shared/vocab.ts";
+import { usePageHeader } from "../../app/PageHeader.tsx";
+import { overviewApi, useChange, usePerson, useReview, useSettings } from "../../data/overview.ts";
+import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
+import {
+	Badge,
+	BilingualText,
+	Button,
+	Card,
+	Checkbox,
+	EmptyState,
+	SectionHeader,
+	Select,
+	useConfirm,
+	useToast,
+} from "../../ui/index.ts";
+import { Corrections } from "./Corrections.tsx";
+import { byCategory } from "./logic.ts";
+import { linkStyle, More, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
+
+type Answer = (value: ReviewAnswer) => void;
+
+function Contacts({ items }: { items: Contact[] }) {
+	const t = useT();
+	return items.map((item) => (
+		<p className="mt-1 text-sm text-ink-secondary" key={item.id}>
+			{[item.label, item.value, item.valueLatin, item.extension].filter(Boolean).join(" · ")}{" "}
+			{item.status === "retired" && <Badge>{t("overview.past")}</Badge>}
+		</p>
+	));
+}
+
+function Comparison({ id, person }: { id: string; person: ReturnType<typeof usePerson> }) {
+	const t = useT();
+
+	const data = person.data;
+	return (
+		<div className="min-w-0 rounded-xl bg-surface-subtle p-3">
+			<Status query={person} />
+			{data && (
+				<>
+					<PersonLink person={data} stack />
+					{data.id !== id && <p className="text-sm">{t("overview.reviewMoved")}</p>}
+					<Contacts items={data.contacts} />
+					{data.identities.map((role) => (
+						<div key={role.id} className="mt-2 border-t border-hairline pt-2">
+							{!role.isCurrent && <Badge>{t("overview.past")}</Badge>}
+							{role.organization && <BilingualText size="sm" value={role.organization.name} />}
+							<BilingualText size="sm" value={role.department} />
+							{role.titles.map((title) => (
+								<p className="text-sm" key={title.id}>
+									{joinBilingual(title.title)} {!title.isCurrent && t("overview.past")}
+								</p>
+							))}
+							<Contacts items={role.contacts} />
+						</div>
+					))}
+				</>
+			)}
+		</div>
+	);
+}
+
+function Similarity({ score }: { score: number }) {
+	const t = useT();
+	const settings = useSettings();
+	return (
+		<>
+			<Status query={settings} />
+			{settings.data && (
+				<Badge tone="brand">
+					{t(score >= settings.data.face.strongThreshold ? "overview.strong" : "overview.possible")}
+				</Badge>
+			)}
+		</>
+	);
+}
+
+function Duplicate({
+	payload,
+	page,
+	answer,
+	cardId,
+}: {
+	payload: DuplicatePersonPayload;
+	page: ReviewList;
+	answer: Answer;
+	cardId: string | null;
+}) {
+	const t = useT();
+
+	if (payload.scope === "card")
+		return (
+			<>
+				{payload.candidates.map((candidate) => {
+					const person = page.people[candidate.personId];
+					return (
+						person && (
+							<PersonLink key={person.id} person={person}>
+								{candidate.reasons.map((reason) => t(`overview.reason.${reason}`)).join(" · ")}
+								{candidate.faceSimilarity !== null && (
+									<Similarity score={candidate.faceSimilarity} />
+								)}
+							</PersonLink>
+						)
+					);
+				})}
+				{cardId && (
+					<Link className={linkStyle} href={`/cards/${cardId}`}>
+						{t("overview.pickCard")}
+					</Link>
+				)}
+			</>
+		);
+	return <Pair payload={payload} page={page} answer={answer} />;
+}
+function Pair({
+	payload,
+	page,
+	answer,
+}: {
+	payload: Extract<DuplicatePersonPayload, { scope: "pair" }>;
+	page: ReviewList;
+	answer: Answer;
+}) {
+	const t = useT();
+	const confirm = useConfirm();
+	const [keep, choose] = useState(payload.personIds[0]);
+	const people = [usePerson(payload.personIds[0]), usePerson(payload.personIds[1])] as const;
+	const name = (id: string) => {
+		const person = page.people[id];
+		return (person && (joinBilingual(person.name) || person.nickname)) || t("overview.unnamed");
+	};
+	return (
+		<>
+			<div className="flex flex-wrap gap-2">
+				{payload.reasons.map((reason) => (
+					<Badge key={reason}>{t(`overview.reason.${reason}`)}</Badge>
+				))}
+				{payload.faceSimilarity !== null && <Similarity score={payload.faceSimilarity} />}
+			</div>
+			<div className="grid grid-cols-2 gap-2">
+				{([0, 1] as const).map((i) => {
+					const id = payload.personIds[i];
+					return (
+						<div key={id} className="min-w-0">
+							<label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+								<input
+									className="size-5 shrink-0"
+									aria-label={`${t("overview.keep")} ${i + 1} · ${name(id)}`}
+									name={payload.personIds.join("-")}
+									type="radio"
+									checked={keep === id}
+									onChange={() => choose(id)}
+								/>
+								{t("overview.keep")} {i + 1}
+							</label>
+							<Comparison id={id} person={people[i]} />
+						</div>
+					);
+				})}
+			</div>
+			<div className="flex flex-wrap gap-2">
+				<Button
+					className="flex-1"
+					disabled={payload.personIds.some(
+						(id, index) =>
+							!page.people[id] ||
+							page.people[id]?.status === "merged" ||
+							people[index]?.data?.id !== id,
+					)}
+					onClick={async () => {
+						if (
+							await confirm({
+								title: t("overview.merge"),
+								description: (
+									<span className="wrap-anywhere">
+										{t("overview.mergeHelp", { name: name(keep) })}
+									</span>
+								),
+								confirmLabel: t("overview.merge"),
+							})
+						)
+							answer({ action: "merge", keepPersonId: keep });
+					}}
+				>
+					{t("overview.merge")}
+				</Button>
+				<Button
+					variant="secondary"
+					onClick={async () => {
+						if (
+							await confirm({
+								title: t("overview.different"),
+								description: t("overview.confirmDifferent"),
+							})
+						)
+							answer({ action: "different" });
+					}}
+				>
+					{t("overview.different")}
+				</Button>
+			</div>
+		</>
+	);
+}
+
+function Faces({
+	payload,
+	page,
+	answer,
+}: {
+	payload: FaceMatchPayload;
+	page: ReviewList;
+	answer: Answer;
+}) {
+	const t = useT();
+	const confirm = useConfirm();
+	const crop = page.faceCrops[payload.faceId];
+	const reject = t(payload.candidates.length > 1 ? "overview.none" : "overview.no");
+	return (
+		<>
+			{payload.candidates.map((candidate) => {
+				const person = page.people[candidate.personId];
+				return (
+					<div className="flex flex-wrap items-center gap-3" key={candidate.personId}>
+						{crop && (
+							<img
+								loading="lazy"
+								className="size-20 rounded-xl object-cover"
+								alt={t("overview.faceCrop")}
+								src={blobUrl(crop)}
+							/>
+						)}
+						{person ? (
+							<>
+								<div className="min-w-28 flex-1">
+									<PersonLink person={person}>
+										<Similarity score={candidate.similarity} />
+									</PersonLink>
+								</div>
+								<Button
+									onClick={async () => {
+										if (
+											await confirm({
+												title: t("overview.faceAssign", {
+													name: joinBilingual(person.name) || person.nickname,
+												}),
+												confirmLabel: t("overview.yes"),
+											})
+										)
+											answer({ action: "assign_face", personId: person.id });
+									}}
+								>
+									{t("overview.yes")}
+								</Button>
+							</>
+						) : (
+							t("overview.missing")
+						)}
+					</div>
+				);
+			})}
+			<Button
+				fullWidth
+				variant="secondary"
+				onClick={async () => {
+					if (await confirm({ title: reject, description: t("overview.confirmReject") }))
+						answer({ action: "reject_face" });
+				}}
+			>
+				{reject}
+			</Button>
+		</>
+	);
+}
+
+function Suggestions({ payload, answer }: { payload: TagSuggestionPayload; answer: Answer }) {
+	const t = useT();
+	const confirm = useConfirm();
+	const [selected, set] = useState<string[]>([]);
+	const key = (tag: TagSuggestionPayload["tags"][number]) =>
+		JSON.stringify([tag.category, tag.name]);
+	const tags = payload.tags.filter((tag) => selected.includes(key(tag)));
+	return (
+		<>
+			{byCategory(payload.tags).map((group) => (
+				<div key={group.category}>
+					<SectionHeader title={t(`tagCategories.${group.category}`)} />
+					{group.items.map((tag) => (
+						<Checkbox
+							className="mr-4"
+							key={key(tag)}
+							label={tag.name}
+							checked={selected.includes(key(tag))}
+							onCheckedChange={(checked) =>
+								set(
+									checked
+										? [...selected, key(tag)]
+										: selected.filter((value) => value !== key(tag)),
+								)
+							}
+						/>
+					))}
+				</div>
+			))}
+			<p className="text-sm text-ink-secondary">
+				{t("overview.selected", { count: tags.length })} ·{" "}
+				{t(tags.length > 50 ? "overview.tooMany" : "overview.tagHint")}
+			</p>
+			<Button
+				fullWidth
+				disabled={!tags.length || tags.length > 50}
+				onClick={async () => {
+					if (
+						tags.length === payload.tags.length ||
+						(await confirm({ title: t("overview.accept"), description: t("overview.tagHint") }))
+					)
+						answer({ action: "accept_tags", tags });
+				}}
+			>
+				{t("overview.accept")}
+			</Button>
+		</>
+	);
+}
+
+function History({ payload, answer }: { payload: TitleHistoryPayload; answer: Answer }) {
+	const t = useT();
+	const { language } = useLanguage();
+	const confirm = useConfirm();
+	return (
+		<>
+			<BilingualText value={payload.organization} />
+			<p className="text-sm text-ink-secondary">{t("overview.titleInfo")}</p>
+			<div className="grid grid-cols-2 gap-2">
+				{(["stored", "card"] as const).map((source) => {
+					const stored = source === "stored";
+					const date = stored ? payload.otherCardsLatestDate : payload.cardReceivedDate;
+					return (
+						<div key={source} className="space-y-2 rounded-xl bg-surface-subtle p-3">
+							<SectionHeader title={t(stored ? "overview.stored" : "overview.printed")} />
+							{date && <p className="text-sm">{formatDate(date, language)}</p>}
+							{payload.department && <BilingualText value={payload.department[source]} />}
+							{(stored ? payload.notOnCard : payload.added).map((title) => (
+								<BilingualText key={title.id} value={title.title} />
+							))}
+						</div>
+					);
+				})}
+			</div>
+			<div className="flex flex-wrap gap-2">
+				{HISTORY_DECISIONS.map((decision) => (
+					<Button
+						variant="secondary"
+						key={decision}
+						onClick={async () => {
+							if (
+								await confirm({
+									title: t(`overview.history.${decision}`),
+									description: t(`overview.explain.${decision}`),
+								})
+							)
+								answer({ action: "title_history", decision });
+						}}
+					>
+						{t(`overview.history.${decision}`)}
+					</Button>
+				))}
+			</div>
+		</>
+	);
+}
+
+function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; answer: Answer }) {
+	switch (item.kind) {
+		case "field_uncertain":
+			return (
+				<Corrections
+					fields={reviewPayloadSchemas.field_uncertain.parse(item.payload).fields}
+					id={item.personId}
+					checked={() => answer({ action: "checked" })}
+				/>
+			);
+		case "duplicate_person":
+			return (
+				<Duplicate
+					payload={reviewPayloadSchemas.duplicate_person.parse(item.payload)}
+					page={page}
+					cardId={item.cardId}
+					answer={answer}
+				/>
+			);
+		case "face_match":
+			return (
+				<Faces
+					payload={reviewPayloadSchemas.face_match.parse(item.payload)}
+					page={page}
+					answer={answer}
+				/>
+			);
+		case "title_history":
+			return (
+				<History payload={reviewPayloadSchemas.title_history.parse(item.payload)} answer={answer} />
+			);
+		case "tag_suggestion":
+			return (
+				<Suggestions
+					payload={reviewPayloadSchemas.tag_suggestion.parse(item.payload)}
+					answer={answer}
+				/>
+			);
+	}
+}
+
+function Question({
+	item,
+	page,
+	position,
+	reload,
+}: {
+	item: ReviewItem;
+	page: ReviewList;
+	position: number;
+	reload: () => void;
+}) {
+	const t = useT();
+	const confirm = useConfirm();
+	const toast = useToast();
+	const online = useOnline();
+	const fieldset = useRef<HTMLFieldSetElement>(null);
+	useLayoutEffect(() => {
+		if (position === 0 && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+			fieldset.current?.animate(
+				[
+					{ transform: "translateY(16px)", opacity: 0.6 },
+					{ transform: "none", opacity: 1 },
+				],
+				{ duration: 200, easing: "ease-out" },
+			);
+	}, [position]);
+	const undo = useChange(overviewApi.unmergePerson, () => toast.success(t("overview.undone")));
+	const change = useChange(
+		(answer: ReviewAnswer) => overviewApi.answer(item.id, answer),
+		(result, answer) => {
+			if (answer.action !== "merge") return;
+			const pair = reviewPayloadSchemas.duplicate_person.parse(item.payload);
+			if (pair.scope !== "pair") return;
+			const merged = pair.personIds.find((id) => id !== answer.keepPersonId);
+			if (merged && result.personId === answer.keepPersonId)
+				toast.success(<Link href={`/people/${merged}`}>{t("overview.merged")}</Link>, {
+					durationMs: 12000,
+					action: {
+						label: t("overview.undo"),
+						onClick: () => {
+							void undo.mutateAsync(merged).catch((error: Error) => toast.error(error.message));
+						},
+					},
+				});
+		},
+	);
+	const person = item.personId ? page.people[item.personId] : null;
+	const thumb = item.cardId ? page.cardThumbs[item.cardId] : null;
+	return (
+		<Card as="article" className="space-y-3" padding="sm">
+			<h2 className="text-lg font-semibold">{t(`overview.kind.${item.kind}`)}</h2>
+			{person && item.kind !== "duplicate_person" && <PersonLink person={person} />}
+			{item.cardId && (
+				<Link className={`${linkStyle} max-w-full`} href={`/cards/${item.cardId}`}>
+					{thumb ? (
+						<img
+							className="aspect-[1.75] w-full max-w-72 rounded-lg object-contain"
+							loading="lazy"
+							src={blobUrl(thumb)}
+							alt={t("cards.cardAlt")}
+						/>
+					) : (
+						t("nav.cardDetail")
+					)}
+				</Link>
+			)}
+			<Problem error={change.error} reload={reload} />
+			<fieldset
+				className="min-w-0 space-y-3"
+				ref={fieldset}
+				disabled={!online || change.isPending || change.isSuccess}
+			>
+				{reviewPayloadSchemas[item.kind].safeParse(item.payload).success ? (
+					<Content item={item} page={page} answer={(value) => change.mutate(value)} />
+				) : (
+					<p>{t("overview.missing")}</p>
+				)}
+				<Button
+					variant="ghost"
+					size="sm"
+					onClick={async () => {
+						if (
+							await confirm({
+								title: t("overview.dismiss"),
+								description: t("overview.dismissHelp"),
+							})
+						)
+							change.mutate({ action: "dismiss" });
+					}}
+				>
+					{t("overview.dismiss")}
+				</Button>
+			</fieldset>
+		</Card>
+	);
+}
+
+export default function Review() {
+	const t = useT();
+	usePageHeader({ title: t("nav.review") });
+	const [, navigate] = useLocation();
+	const filter = new URLSearchParams(useSearch()).get("kind");
+	const kind = REVIEW_KINDS.find((value) => value === filter);
+	const query = useReview(kind);
+	const pages = query.data?.pages;
+	const counts = pages?.[0]?.counts;
+	return (
+		<div className="mx-auto max-w-3xl space-y-4 wrap-anywhere pr-4 md:pr-6">
+			<Select
+				value={kind ?? ""}
+				label={t("overview.filter")}
+				placeholder={t("overview.all")}
+				onValueChange={(next) => navigate(next ? `/review?kind=${next}` : "/review")}
+				options={REVIEW_KINDS.map((value) => ({
+					value,
+					label: t(`overview.kind.${value}`) + (counts ? ` · ${counts[value] ?? 0}` : ""),
+				}))}
+			/>
+			<Status query={query} />
+			{pages?.[0]?.items.length === 0 && (
+				<EmptyState
+					icon={ClipboardCheck}
+					title={t("overview.noReview")}
+					action={
+						<Link className={linkStyle} href={kind ? "/review" : "/"}>
+							{t(kind ? "overview.all" : "nav.dashboard")}
+						</Link>
+					}
+				/>
+			)}
+			{pages?.flatMap((page) =>
+				page.items.map((item, position) => (
+					<Question
+						key={item.id}
+						item={item}
+						page={page}
+						position={position}
+						reload={() => query.refetch()}
+					/>
+				)),
+			)}
+			<More query={query} />
+		</div>
+	);
+}

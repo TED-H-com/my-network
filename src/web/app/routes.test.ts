@@ -1,4 +1,3 @@
-import { lazy } from "react";
 import { describe, expect, it } from "vitest";
 import {
 	DESTINATIONS,
@@ -70,14 +69,17 @@ describe("DESTINATIONS route registry", () => {
 		}
 	});
 
-	it("redirects / to the first active primary route until / gets its own component", () => {
-		expect(getHomeRedirectPath()).toBe("/cards");
+	it("serves / with the dashboard, and redirects only a registry that has none", () => {
+		expect(getHomeRedirectPath()).toBeNull();
 
-		const stubComponent = lazy(async () => ({ default: () => null }));
-		const withDashboard: readonly Destination[] = DESTINATIONS.map((entry) =>
-			entry.path === "/" ? { ...entry, component: stubComponent } : entry,
-		);
-		expect(getHomeRedirectPath(withDashboard)).toBeNull();
+		const withoutDashboard: readonly Destination[] = DESTINATIONS.map((entry) => {
+			if (entry.path !== "/") return entry;
+			const { component: _dashboard, ...rest } = entry;
+			return rest;
+		});
+		const firstPrimary = getActivePrimaryRoutes(withoutDashboard)[0]?.path;
+		expect(firstPrimary).toBeDefined();
+		expect(getHomeRedirectPath(withoutDashboard)).toBe(firstPrimary);
 	});
 
 	it("matches static and parameterized paths accurately", () => {

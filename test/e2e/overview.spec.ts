@@ -1,0 +1,604 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { APIRequestContext, Page } from "@playwright/test";
+import {
+	cardDetailSchema,
+	cardSummarySchema,
+	dashboardSchema,
+	photoResultSchema,
+	tagListSchema,
+} from "../../src/shared/api.ts";
+import { confirmResultSchema, emptyRelationship } from "../../src/shared/confirm.ts";
+import type { PersonEdit } from "../../src/shared/edit.ts";
+import { emptyDraft, emptyExtraction } from "../../src/shared/extraction.ts";
+import { organizationDetailSchema, personDetailSchema } from "../../src/shared/model.ts";
+import { cardContact, draftIdentity, draft as makeDraft } from "../helpers/drafts.ts";
+import { renderTestCard } from "../helpers/images.ts";
+import { contact, identity, person } from "../helpers/people.ts";
+import { expect, test } from "./support/fixtures.ts";
+import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
+import { REPO_ROOT, startE2EServer } from "./support/server.ts";
+
+const noAI = test.extend({
+	server: async ({ browserName: _browser }, use) => {
+		const server = await startE2EServer({
+			env: {
+				MYNETWORK_AI_PROVIDER: "",
+				MYNETWORK_FACE_MODELS: "off",
+				MYNETWORK_AI_API_KEY: "",
+				MYNETWORK_AI_MODEL: "",
+				MYNETWORK_AI_BASE_URL: "",
+			},
+		});
+		try {
+			await use(server);
+		} finally {
+			await server.stop();
+		}
+	},
+});
+async function layout(page: Page) {
+	await expectNoHorizontalOverflow(page);
+	await expectImagesLoaded(page);
+}
+async function add(api: APIRequestContext, edit: PersonEdit) {
+	const response = await api.post("/api/people", { data: { edit, baseUpdatedAt: null } });
+	expect(response.status(), await response.text()).toBe(201);
+	return personDetailSchema.parse(await response.json());
+}
+async function load(api: APIRequestContext, id: string) {
+	return personDetailSchema.parse(await (await api.get(`/api/people/${id}`)).json());
+}
+async function dashboard(api: APIRequestContext) {
+	return dashboardSchema.parse(await (await api.get("/api/dashboard")).json());
+}
+async function organization(api: APIRequestContext, local: string, kind = "company") {
+	return organizationDetailSchema.parse(
+		await (
+			await api.post("/api/organizations", {
+				data: { name: { local, latin: "" }, kind, note: "", website: "", baseUpdatedAt: null },
+			})
+		).json(),
+	);
+}
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const accept = async (page: Page, name = "確認") =>
+	page.getByRole("dialog").getByRole("button", { name, exact: true }).click();
+const clear = async (page: Page) => expect(page.getByText("沒有待確認的項目")).toBeVisible();
+
+noAI("fresh dashboard offers capture and explains manual entry", async ({ page, installation }) => {
+	expect((await dashboard(installation.api)).aiConfigured).toBe(false);
+	await page.goto("/");
+	await expect(page.getByRole("link", { name: /尚未設定 AI 供應商/ })).toHaveAttribute(
+		"href",
+		"/settings",
+	);
+	const capture = page.getByRole("main").getByRole("button", { name: "新增名片" });
+	await expect(capture).toBeVisible();
+	await layout(page);
+	await capture.click();
+	await expect(page).toHaveURL(/\/capture$/);
+	await page.goto("/search");
+	await expect(page.getByRole("link", { name: /已關閉臉部辨識/ })).toHaveAttribute(
+		"href",
+		"/settings",
+	);
+	await expect(button(page, "上傳照片")).toHaveCount(0);
+	await layout(page);
+});
+
+test("today's follow-up clears, preserving the note and roles", async ({
+	page,
+	installation: { api },
+}) => {
+	const { today } = await dashboard(api);
+	const entry = await add(
+		api,
+		person(
+			{ local: "測試追蹤甲" },
+			{
+				nextFollowupDate: today,
+				nextFollowupNote: "確認研討會日期",
+				identities: [identity({ local: "測試追蹤組織" }, [{ local: "秘書" }])],
+			},
+		),
+	);
+	await page.goto("/");
+	await expect(page.getByRole("link", { name: /測試追蹤甲.*確認研討會日期/ })).toBeVisible();
+	await layout(page);
+	await button(page, "今天聯絡過").click();
+	await expect(button(page, "今天聯絡過")).toHaveCount(0);
+	expect(await load(api, entry.id)).toMatchObject({
+		nextFollowupDate: null,
+		nextFollowupNote: "確認研討會日期",
+		lastContactedDate: today,
+		identities: [{ id: entry.identities[0]?.id }],
+	});
+});
+
+async function duplicates(api: APIRequestContext) {
+	const contacts = [contact("email", "pair@example.test")];
+	const first = await add(api, person({ local: "測試甲", latin: "Test Alpha" }, { contacts }));
+	const second = await add(api, person({ local: "測試乙", latin: "Test Beta" }, { contacts }));
+	expect((await api.post("/api/people/duplicates/scan")).ok()).toBe(true);
+	return { first, second };
+}
+
+test("review badge, dashboard filter and rejecting a duplicate", async ({
+	page,
+	installation: { api },
+}, info) => {
+	await duplicates(api);
+	await page.goto("/");
+	await expect(page.getByRole("link", { name: /可能是同一人/ })).toBeVisible();
+	if (info.project.name === "phone") await button(page, "更多").click();
+	const nav = page.getByRole("link", { name: /待確認/ });
+	await expect(nav).toHaveText(/待確認\s*1/);
+	if (info.project.name === "phone") await page.keyboard.press("Escape");
+	await page.getByRole("link", { name: /可能是同一人/ }).click();
+	await expect(page.getByRole("combobox", { name: "問題類別" })).toHaveValue("duplicate_person");
+	await expect(page.getByText("pair@example.test")).toHaveCount(2);
+	await layout(page);
+	await button(page, "不是同一人").click();
+	await accept(page);
+	await clear(page);
+	expect((await dashboard(api)).review.total).toBe(0);
+});
+
+test("review merges a pair, the merged id resolves to the kept contact and undo restores it", async ({
+	page,
+	installation: { api },
+}) => {
+	const { first, second } = await duplicates(api);
+	await page.goto("/review");
+	await button(page, "合併").click();
+	await accept(page, "合併");
+	await clear(page);
+	expect((await load(api, second.id)).id).toBe(first.id);
+	const merged = page.getByRole("link", { name: "已合併" });
+	await expect(merged).toHaveAttribute("href", `/people/${second.id}`);
+	// The person page is registered by the contacts area in the integrated client.
+	if (await page.getByRole("navigation").getByRole("link", { name: "聯絡人" }).count()) {
+		await merged.click();
+		await expect(page.getByRole("main").getByText(/合併/).first()).toBeVisible();
+		await layout(page);
+	}
+	await button(page, "復原合併").first().click();
+	await expect.poll(async () => (await load(api, second.id)).id).toBe(second.id);
+});
+
+test("only checked suggestions are attached", async ({ page, installation: { api, mock } }) => {
+	const entry = await add(
+		api,
+		person(
+			{ local: "測試建議甲" },
+			{ identities: [identity({ local: "測試研發社" }, [{ local: "工程師" }])] },
+		),
+	);
+	mock.control.enqueue({
+		value: {
+			tags: [
+				{ category: "industry", name: "光電" },
+				{ category: "function", name: "研發" },
+			],
+		},
+	});
+	const response = await api.post(`/api/people/${entry.id}/tag-suggestions`);
+	expect(response.ok(), await response.text()).toBe(true);
+	await page.goto("/review?kind=tag_suggestion");
+	await page.getByRole("checkbox", { name: "光電" }).check();
+	await layout(page);
+	await button(page, "加入勾選的標籤").click();
+	await accept(page);
+	await clear(page);
+	expect((await load(api, entry.id)).tags).toMatchObject([{ name: "光電", source: "ai" }]);
+});
+
+test("organization filter, roles, stale edit recovery and rename", async ({
+	page,
+	installation: { api },
+}) => {
+	const org = await organization(api, "測試學會", "association");
+	await organization(api, "測試工廠");
+	for (const isCurrent of [true, false]) {
+		await add(
+			api,
+			person(
+				{ local: isCurrent ? "現任甲" : "過去乙" },
+				{
+					identities: [
+						identity(org.name, [{ local: isCurrent ? "會長" : "顧問" }], {
+							organizationId: org.id,
+							isCurrent,
+						}),
+					],
+				},
+			),
+		);
+	}
+	await page.goto("/organizations");
+	await expect(page.getByRole("link", { name: /測試工廠/ })).toBeVisible();
+	await page.getByRole("combobox", { name: "組織類型" }).selectOption("association");
+	await expect(page.getByRole("link", { name: /測試工廠/ })).toHaveCount(0);
+	await expect(page.getByRole("link", { name: /測試學會/ })).toBeVisible();
+	await layout(page);
+	await page.getByRole("link", { name: /測試學會/ }).click();
+	await expect(page.getByRole("heading", { name: "現任" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "曾任" })).toBeVisible();
+	await expect(page.getByRole("link", { name: /現任甲.*會長/ })).toBeVisible();
+	await expect(page.getByRole("link", { name: /過去乙.*顧問/ })).toBeVisible();
+	await layout(page);
+	await button(page, "編輯").click();
+	const field = page.getByRole("textbox", { name: "中文／原文" });
+	await field.fill("新測試學會");
+	expect(
+		(
+			await api.put(`/api/organizations/${org.id}`, {
+				data: { ...org, note: "外部編輯", baseUpdatedAt: null },
+			})
+		).ok(),
+	).toBe(true);
+	await button(page, "儲存").click();
+	await expect(page.getByRole("alert")).toBeVisible();
+	await expect(field).toHaveValue("新測試學會");
+	await button(page, "重新載入最新資料").click();
+	await accept(page, "重新載入最新資料");
+	await expect(page.getByText("外部編輯")).toBeVisible();
+	await button(page, "編輯").click();
+	await field.fill("新測試學會");
+	await button(page, "儲存").click();
+	await expect(page.getByText("新測試學會")).toBeVisible();
+});
+
+test("create, merge, undo and delete an empty organization", async ({
+	page,
+	installation: { api },
+}) => {
+	await organization(api, "第二組織");
+	await page.goto("/organizations");
+	await button(page, "新增組織").click();
+	await page.getByRole("textbox", { name: "中文／原文" }).fill("第一組織");
+	await button(page, "儲存").click();
+	await button(page, "合併組織").click();
+	await page.getByRole("button", { name: /第二組織/ }).click();
+	await accept(page, "合併");
+	await expect(page.getByText(/這個組織已合併至/)).toBeVisible();
+	await layout(page);
+	await button(page, "復原合併").click();
+	await expect(page.getByText("第二組織")).toBeVisible();
+	await button(page, "刪除").click();
+	await accept(page, "刪除");
+	await expect(page.getByRole("link", { name: /第一組織/ })).toBeVisible();
+	await expect(page.getByRole("link", { name: /第二組織/ })).toHaveCount(0);
+});
+
+test("create, rename, recategorize, merge and delete tags", async ({
+	page,
+	installation: { api },
+}) => {
+	const entry = await add(
+		api,
+		person(
+			{ local: "測試標籤甲" },
+			{ tags: [{ name: "舊組別", category: "custom", source: "user" }] },
+		),
+	);
+	await page.goto("/tags");
+	await button(page, "新增標籤").click();
+	const field = page.getByRole("textbox", { name: /標籤名稱/ });
+	await field.fill("新組別");
+	await button(page, "儲存").click();
+	await button(page, "編輯「新組別」").click();
+	await field.fill("設計");
+	await page.getByRole("combobox", { name: "分類" }).selectOption("function");
+	await button(page, "儲存").click();
+	await expect(button(page, "編輯「設計」")).toBeVisible();
+	await layout(page);
+	const kept = tagListSchema
+		.parse(await (await api.get("/api/tags")).json())
+		.items.find((tag) => tag.name === "設計");
+	if (!kept) throw new Error("Missing renamed tag");
+	await expect(page.getByRole("link", { name: /設計/ })).toHaveAttribute(
+		"href",
+		`/people?tagIds=${kept.id}`,
+	);
+	await button(page, "編輯「舊組別」").click();
+	await page.getByRole("combobox", { name: "要保留的標籤" }).selectOption(kept.id);
+	await button(page, "合併標籤").click();
+	await expect(page.getByRole("dialog")).toContainText("1 位聯絡人");
+	await accept(page, "合併");
+	await expect(button(page, "編輯「舊組別」")).toHaveCount(0);
+	expect((await load(api, entry.id)).tags).toMatchObject([{ id: kept.id, name: "設計" }]);
+	await button(page, "編輯「設計」").click();
+	await button(page, "刪除").click();
+	await expect(page.getByRole("dialog")).toContainText("1 位聯絡人");
+	await accept(page, "刪除");
+	await expect(button(page, "編輯「設計」")).toHaveCount(0);
+	expect((await load(api, entry.id)).tags).toEqual([]);
+});
+
+test("keyword and billed search handoff, organization matches and removable history", async ({
+	page,
+	installation: { api },
+}) => {
+	await organization(api, "測試工廠");
+	await page.goto("/search");
+	await page.getByRole("searchbox", { name: "關鍵字" }).fill("測試");
+	await expect(page.getByRole("link", { name: /測試工廠/ })).toBeVisible();
+	await layout(page);
+	await button(page, "搜尋聯絡人").click();
+	await expect(page).toHaveURL(/\/people\?q=/);
+	expect(new URL(page.url()).searchParams.get("q")).toBe("測試");
+	await page.goto("/search");
+	await button(page, "移除 測試").click();
+	await expect(page.getByText("最近搜尋")).toHaveCount(0);
+	await page.getByRole("textbox", { name: "用一句話找人" }).fill("測試工廠有誰");
+	await button(page, "詢問 AI").click();
+	await expect(page.getByRole("dialog")).toContainText("gemini");
+	await accept(page, "詢問 AI");
+	await expect(page).toHaveURL(/\/people\?ask=/);
+	expect(new URL(page.url()).searchParams.get("ask")).toBe("測試工廠有誰");
+});
+
+test("find an assigned face with a different portrait", async ({ page, installation: { api } }) => {
+	const state = (await dashboard(api)).faceState;
+	test.skip(state === "off" || state === "missing", "The local face models are not installed");
+	expect(state).toBe("ready");
+	const entry = await add(api, person({ local: "測試肖像甲" }));
+	const portrait = (n: number) => join(REPO_ROOT, "test/fixtures/faces", `sun-yat-sen-${n}.jpg`);
+	const uploaded = await api.post(`/api/people/${entry.id}/photos`, {
+		multipart: {
+			photo: { name: "photo.jpg", mimeType: "image/jpeg", buffer: await readFile(portrait(1)) },
+		},
+	});
+	const face = photoResultSchema.parse(await uploaded.json()).photo.faces[0];
+	if (!face) throw new Error("No face detected on fixture");
+	expect(
+		(await api.post(`/api/faces/${face.id}/assign`, { data: { personId: entry.id } })).status(),
+	).toBe(204);
+	await page.goto("/search");
+	const chooser = page.waitForEvent("filechooser");
+	await button(page, "上傳照片").click();
+	await (await chooser).setFiles(portrait(2));
+	await expect(page.getByRole("heading", { name: "臉部 1" })).toBeVisible();
+	await expect(page.getByRole("link", { name: /測試肖像甲/ })).toHaveAttribute(
+		"href",
+		`/people/${entry.id}`,
+	);
+	await layout(page);
+	const group = await readFile(join(REPO_ROOT, "test/fixtures/faces/group-1.jpg"));
+	const uploadGroup = async () =>
+		photoResultSchema.parse(
+			await (
+				await api.post(`/api/people/${entry.id}/photos`, {
+					multipart: { photo: { name: "group.jpg", mimeType: "image/jpeg", buffer: group } },
+				})
+			).json(),
+		).photo;
+	const first = await uploadGroup();
+	const chosen = first.faces[0];
+	if (!chosen || first.faces.length < 2) throw new Error("Expected group portrait");
+	expect(
+		(await api.post(`/api/faces/${chosen.id}/assign`, { data: { personId: entry.id } })).status(),
+	).toBe(204);
+	const second = await uploadGroup();
+	await page.goto("/review?kind=face_match");
+	await expect(page.getByRole("img", { name: "待確認的臉部照片" }).first()).toBeVisible();
+	await layout(page);
+	await button(page, "是").first().click();
+	await accept(page, "是");
+	await expect
+		.poll(async () =>
+			(await load(api, entry.id)).faces.some((item) => item.personPhotoId === second.id),
+		)
+		.toBe(true);
+});
+
+test("card thumbnail, uncertain field correction and confirmation", async ({
+	page,
+	installation: { api, mock },
+}) => {
+	const extraction = emptyExtraction();
+	extraction.person.name.local = "測式甲";
+	extraction.uncertain = [{ path: "person.name.local", reason: "字跡模糊" }];
+	mock.control.enqueue({ value: extraction });
+	const upload = await api.post("/api/cards", {
+		multipart: {
+			front: {
+				name: "card.jpg",
+				mimeType: "image/jpeg",
+				buffer: await renderTestCard({ lines: ["測試甲"] }),
+			},
+		},
+	});
+	const { id } = cardSummarySchema.parse(await upload.json());
+	await expect
+		.poll(
+			async () =>
+				cardDetailSchema.parse(await (await api.get(`/api/cards/${id}`)).json()).extractionStatus,
+		)
+		.toBe("done");
+	await page.goto("/");
+	await expect(page.getByRole("img", { name: "名片影像" })).toBeVisible();
+	await layout(page);
+	const draft = emptyDraft();
+	draft.person.name = extraction.person.name;
+	draft.uncertain = extraction.uncertain;
+	const saved = confirmResultSchema.parse(
+		await (
+			await api.post(`/api/cards/${id}/confirm`, {
+				data: {
+					draft,
+					relationship: emptyRelationship(),
+					isSelf: false,
+					personId: null,
+					baseUpdatedAt: null,
+					faceIds: [],
+				},
+			})
+		).json(),
+	);
+	await expect(page.getByRole("link", { name: /待確認的欄位/ })).toBeVisible();
+	await page.getByRole("link", { name: /待確認的欄位/ }).click();
+	await expect(page.getByText("字跡模糊")).toBeVisible();
+	await button(page, "更正資料").click();
+	await page.getByRole("textbox", { name: /更正後的值/ }).fill("測試甲");
+	await button(page, "儲存").click();
+	await expect(page.getByRole("link", { name: /測試甲/ })).toBeVisible();
+	await expect(page.getByText("更正後的值 · 測試甲")).toBeVisible();
+	await layout(page);
+	await button(page, "正確").click();
+	await clear(page);
+	expect((await load(api, saved.personId)).name.local).toBe("測試甲");
+});
+
+test("card duplicates lead to confirmation and newer titles replace old ones", async ({
+	page,
+	installation: { api, mock },
+}) => {
+	const email = "newer@example.test";
+	const entry = await add(
+		api,
+		person(
+			{ local: "測試職稱甲" },
+			{
+				identities: [identity({ local: "測試職稱組織" }, [{ local: "組長" }])],
+				contacts: [contact("email", email)],
+			},
+		),
+	);
+	const role = entry.identities[0];
+	if (!role?.organization) throw new Error("Expected role");
+	const block = draftIdentity(role.organization.name, [{ local: "部長" }], {
+		identityId: role.id,
+		organizationId: role.organization.id,
+	});
+	const draft = makeDraft(entry.name, [block], { sharedContacts: [cardContact("email", email)] });
+	mock.control.enqueue({
+		value: {
+			...emptyExtraction(),
+			person: draft.person,
+			identities: draft.identities,
+			sharedContacts: draft.sharedContacts,
+		},
+	});
+	const upload = await api.post("/api/cards", {
+		multipart: {
+			front: {
+				name: "role.jpg",
+				mimeType: "image/jpeg",
+				buffer: await renderTestCard({ lines: ["測試職稱甲", "測試職稱組織 部長"] }),
+			},
+		},
+	});
+	const { id } = cardSummarySchema.parse(await upload.json());
+	await expect.poll(async () => (await dashboard(api)).review.byKind.duplicate_person).toBe(1);
+	await page.goto("/review?kind=duplicate_person");
+	await expect(page.getByRole("link", { name: "開啟名片並選擇聯絡人" })).toHaveAttribute(
+		"href",
+		`/cards/${id}`,
+	);
+	await layout(page);
+	const response = await api.post(`/api/cards/${id}/confirm`, {
+		data: {
+			draft,
+			relationship: emptyRelationship(),
+			isSelf: false,
+			personId: entry.id,
+			baseUpdatedAt: entry.updatedAt,
+			faceIds: [],
+		},
+	});
+	expect(response.ok(), await response.text()).toBe(true);
+	await page.goto("/review?kind=title_history");
+	await expect(page.getByText("組長", { exact: true })).toBeVisible();
+	await expect(page.getByText("部長", { exact: true })).toBeVisible();
+	await layout(page);
+	await button(page, "名片較新").click();
+	await accept(page);
+	await clear(page);
+	const titles = (await load(api, entry.id)).identities[0]?.titles;
+	expect(titles?.find((item) => item.title.local === "組長")?.isCurrent).toBe(false);
+	expect(titles?.find((item) => item.title.local === "部長")?.isCurrent).toBe(true);
+});
+
+test("failed tag suggestions show the cause and can be cleared", async ({
+	page,
+	installation: { api, mock },
+}) => {
+	const entry = await add(
+		api,
+		person(
+			{ local: "測試失敗甲" },
+			{ identities: [identity({ local: "測試工坊" }, [{ local: "技師" }])] },
+		),
+	);
+	mock.control.enqueue({ status: 401 });
+	expect((await api.post("/api/tags/suggestions", { data: { personIds: [entry.id] } })).ok()).toBe(
+		true,
+	);
+	await page.goto("/tags");
+	await expect(button(page, "清除失敗紀錄")).toBeVisible({ timeout: 20000 });
+	await expect(
+		page
+			.getByRole("link")
+			.filter({ hasText: /401|API|provider/i })
+			.first(),
+	).toBeVisible();
+	await layout(page);
+	await button(page, "清除失敗紀錄").click();
+	await accept(page, "清除失敗紀錄");
+	await expect(page.getByText(/失敗 0 人/)).toBeVisible();
+});
+
+test("narrow English layout, paging and offline controls", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.setViewportSize({ width: 320, height: 780 });
+	for (let i = 0; i < 21; i++) await organization(api, `Narrow organization ${i}`);
+	await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+	await page.goto("/organizations");
+	await expect(page.getByRole("link", { name: /Narrow organization/ })).toHaveCount(20);
+	await button(page, "Load more").click();
+	await expect(page.getByRole("link", { name: /Narrow organization/ })).toHaveCount(21);
+	await layout(page);
+	await page.goto("/search");
+	const keyword = page.getByRole("searchbox", { name: "Keywords" });
+	await keyword.fill("Narrow");
+	await expect(page.getByRole("link", { name: /Narrow organization/ }).first()).toBeVisible();
+	await layout(page);
+	await page.context().setOffline(true);
+	await expect(button(page, "Search contacts")).toBeDisabled();
+	await page.context().setOffline(false);
+	await expect(button(page, "Search contacts")).toBeEnabled();
+});
+
+test("a failed reading is retried only after the billing confirmation", async ({
+	page,
+	installation: { api, mock },
+}) => {
+	mock.control.enqueue({ status: 401 }, { value: emptyExtraction() });
+	const upload = await api.post("/api/cards", {
+		multipart: {
+			front: {
+				name: "card.jpg",
+				mimeType: "image/jpeg",
+				buffer: await renderTestCard({ lines: ["測試重試甲"] }),
+			},
+		},
+	});
+	expect(upload.status()).toBe(201);
+	await expect.poll(async () => (await dashboard(api)).drafts.unread.failed).toBe(1);
+	await page.goto("/");
+	const read = button(page, "讀取所有未讀及失敗的名片");
+	await read.click();
+	await expect(page.getByRole("dialog")).toContainText("gemini");
+	await accept(page, "取消");
+	expect(mock.control.requests).toHaveLength(1);
+	await read.click();
+	await accept(page, "讀取所有未讀及失敗的名片");
+	await expect(read).toHaveCount(0);
+	await expect.poll(() => mock.control.requests.length).toBe(2);
+	await layout(page);
+});

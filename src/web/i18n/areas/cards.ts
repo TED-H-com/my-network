@@ -9,6 +9,7 @@ export const cardsZh = {
 	unnamed: "未填姓名",
 	empty: "這裡還沒有名片",
 	filter: "篩選名片",
+	cardAlt: "名片影像",
 	status: {
 		active: "全部",
 		draft: "待確認",
@@ -204,6 +205,7 @@ export const cardsEn = {
 	unnamed: "Unnamed",
 	empty: "No cards here yet",
 	filter: "Filter cards",
+	cardAlt: "Business card image",
 	status: {
 		active: "All",
 		draft: "Review",

@@ -63,6 +63,7 @@ export const DESTINATIONS: readonly Destination[] = [
 		titleKey: "nav.dashboard",
 		icon: LayoutGrid,
 		nav: "primary",
+		component: lazy(() => import("../features/overview/Dashboard.tsx")),
 	},
 	{
 		path: "/people",
@@ -103,18 +104,21 @@ export const DESTINATIONS: readonly Destination[] = [
 		titleKey: "nav.organizations",
 		icon: Building2,
 		nav: "more",
+		component: lazy(() => import("../features/overview/Organizations.tsx")),
 	},
 	{
 		path: "/organizations/:id",
 		titleKey: "nav.organizationDetail",
 		icon: Building2,
 		nav: "hidden",
+		component: lazy(() => import("../features/overview/Organization.tsx")),
 	},
 	{
 		path: "/tags",
 		titleKey: "nav.tags",
 		icon: Tags,
 		nav: "more",
+		component: lazy(() => import("../features/overview/Tags.tsx")),
 	},
 	{
 		path: "/review",
@@ -122,12 +126,14 @@ export const DESTINATIONS: readonly Destination[] = [
 		icon: ClipboardCheck,
 		nav: "more",
 		supportsBadge: true,
+		component: lazy(() => import("../features/overview/Review.tsx")),
 	},
 	{
 		path: "/search",
 		titleKey: "nav.search",
 		icon: Search,
 		nav: "more",
+		component: lazy(() => import("../features/overview/Search.tsx")),
 	},
 	{
 		path: "/me",
