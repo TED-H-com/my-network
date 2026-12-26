@@ -1,27 +1,27 @@
 import type { CountryCode } from "libphonenumber-js/max";
 import { z } from "zod";
+import { type AiSettingsInput, faceSettingsSchema, preferencesSchema } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
-import { AI_PROVIDERS, UI_LANGUAGES } from "../../shared/vocab.ts";
+import { AI_PROVIDERS } from "../../shared/vocab.ts";
 import type { LlmSettings } from "../ai/types.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
 import { decryptSecret, encryptSecret } from "../secrets.ts";
 import { isCountryCode } from "./normalize.ts";
 
+export {
+	type AiSettingsInput,
+	aiSettingsInputSchema,
+	type FaceSettings,
+	faceSettingsSchema,
+	type Preferences,
+	preferencesSchema,
+} from "../../shared/api.ts";
+
 /**
  * Settings the owner changes in the app, stored as one JSON value per key. Each key has a schema
  * with defaults, so a missing or older value always reads as a complete, valid object.
  */
-
-export const preferencesSchema = z.object({
-	/** Country assumed for phone numbers printed without a country code. */
-	defaultRegion: z
-		.string()
-		.refine(isCountryCode, "must be an ISO 3166-1 alpha-2 country code")
-		.default("TW"),
-	language: z.enum(UI_LANGUAGES).default("zh-TW"),
-});
-export type Preferences = z.infer<typeof preferencesSchema>;
 
 const storedAiSchema = z.object({
 	provider: z.enum(AI_PROVIDERS).nullable().default(null),
@@ -29,26 +29,6 @@ const storedAiSchema = z.object({
 	baseUrl: z.string().nullable().default(null),
 	apiKeyEncrypted: z.string().nullable().default(null),
 });
-
-/**
- * Two thresholds, because a resemblance has two uses. Measured on the fixture portraits, 4 of 501
- * pairs of different people reach 0.363 and none reaches 0.5; of 27 pairs of the same person all
- * reach 0.363 and 19 reach 0.5. So with a few hundred people stored, almost every new face
- * resembles somebody at 0.363: enough to list where the owner is looking, too weak to interrupt.
- */
-export const faceSettingsSchema = z.object({
-	/**
-	 * Cosine similarity from which a stored person is offered as a possible match: listed where the
-	 * owner is looking, and counted as support when other details point to the same person.
-	 */
-	suggestThreshold: z.number().min(0).max(1).default(0.363),
-	/**
-	 * Cosine similarity from which a resemblance alone is put to the owner as a question. Still
-	 * never applied without the owner.
-	 */
-	strongThreshold: z.number().min(0).max(1).default(0.5),
-});
-export type FaceSettings = z.infer<typeof faceSettingsSchema>;
 
 const SCHEMAS = {
 	preferences: preferencesSchema,
@@ -160,18 +140,6 @@ export async function resolveLlmSettings(
 		baseUrl: stored.baseUrl,
 	};
 }
-
-export const aiSettingsInputSchema = z.object({
-	provider: z.enum(AI_PROVIDERS).nullable(),
-	model: z.string().trim().max(200),
-	baseUrl: z
-		.union([z.url({ protocol: /^https?$/ }), z.literal("")])
-		.nullable()
-		.transform((value) => (value === "" ? null : value)),
-	/** A new key replaces the stored one; `null` keeps it; an empty string removes it. */
-	apiKey: z.string().max(500).nullable(),
-});
-export type AiSettingsInput = z.infer<typeof aiSettingsInputSchema>;
 
 export async function saveAiSettings(
 	ctx: Pick<AppContext, "db" | "config" | "masterKey" | "now">,

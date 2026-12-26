@@ -37,7 +37,6 @@ export function isPublicRoute(method: string, path: string): boolean {
  * Requests that use POST only to carry a body and change nothing: a read-only token may make them.
  */
 const READ_ONLY_POSTS: readonly RegExp[] = [
-	/^\/api\/search\/ai$/,
 	/^\/api\/people\/find-by-face$/,
 	/^\/api\/cards\/[^/]+\/preview$/,
 	/^\/api\/print\/[^/]+$/,

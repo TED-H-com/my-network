@@ -1,0 +1,265 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { relationship, wangFirstCard } from "../../../../test/helpers/drafts.ts";
+import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
+import { renderTestCard } from "../../../../test/helpers/images.ts";
+import { person, wangDaming } from "../../../../test/helpers/people.ts";
+import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
+import { MOCK_API_KEY } from "../../../../tools/mock-upstream/server.ts";
+import { useMockUpstream, waitFor } from "../../../../tools/mock-upstream/testkit.ts";
+import {
+	cardSummarySchema,
+	duplicateScanSchema,
+	mergeResultSchema,
+	personListSchema,
+	selfSchema,
+	tagSuggestionOutcomeSchema,
+} from "../../../shared/api.ts";
+import { personDetailSchema } from "../../../shared/model.ts";
+import { createApiToken } from "../../auth/tokens.ts";
+import { createCard } from "../../domain/cards.ts";
+import { confirmCard } from "../../domain/confirm.ts";
+import { saveAiSettings } from "../../domain/settings.ts";
+
+describe("people over HTTP", () => {
+	const mock = useMockUpstream();
+	let runtime: TestRuntime;
+	let client: TestClient;
+	beforeEach(async () => {
+		runtime = await createTestRuntime(
+			{ MYNETWORK_TIME_ZONE: "Asia/Taipei" },
+			{ now: () => new Date("2026-12-26T18:15:00Z") },
+		);
+		client = await signedInApp(runtime);
+	});
+	afterEach(async () => {
+		await runtime.dispose();
+	});
+
+	const root = "/api/people";
+	const post = (path: string, body: unknown = {}) =>
+		client.request(root + path, { method: "POST", body: JSON.stringify(body) });
+	const create = async (edit = wangDaming()) => {
+		const response = await post("", { edit, baseUpdatedAt: null });
+		expect(response.status).toBe(201);
+		return personDetailSchema.parse(await response.json());
+	};
+	const get = async (id: string) =>
+		personDetailSchema.parse(await (await client.request(`${root}/${id}`)).json());
+	const list = async (query: string) =>
+		personListSchema.parse(await (await client.request(`${root}?${query}`)).json());
+	const self = async () =>
+		selfSchema.parse(await (await client.request("/api/self")).json()).person;
+
+	it("saves a complete record, searches it and refuses a stale edit with the current version", async () => {
+		const original = person({ latin: "Ann Li" });
+		const created = await create(original);
+		const path = `${root}/${created.id}`;
+		const put = (baseUpdatedAt: string, nickname: string) =>
+			client.request(path, {
+				method: "PUT",
+				body: JSON.stringify({ edit: { ...original, nickname }, baseUpdatedAt }),
+			});
+		const saved = personDetailSchema.parse(await (await put(created.updatedAt, "Annie")).json());
+		expect(saved.nickname).toBe("Annie");
+		expect(await list("q=Annie")).toMatchObject({
+			total: 1,
+			items: [{ id: created.id, name: { latin: "Ann Li" } }],
+		});
+		const stale = await put("2000-01-01T00:00:00.000Z", "Other");
+		expect(stale.status).toBe(409);
+		expect(await stale.json()).toMatchObject({
+			error: { code: "conflict", details: { updatedAt: saved.updatedAt } },
+		});
+		expect(await get(created.id)).toEqual(saved);
+	});
+
+	it("returns the owner's profile separately and follows archive and restore", async () => {
+		expect(await self()).toBeNull();
+		const owner = await create(person({ latin: "Owner" }, { isSelf: true }));
+		expect(await self()).toEqual(owner);
+		expect((await list("")).total).toBe(0);
+		expect(personDetailSchema.parse(await (await post(`/${owner.id}/archive`)).json()).status).toBe(
+			"archived",
+		);
+		expect(await self()).toBeNull();
+		expect((await list("status=archived&self=only")).items[0]?.id).toBe(owner.id);
+		expect(personDetailSchema.parse(await (await post(`/${owner.id}/restore`)).json()).status).toBe(
+			"active",
+		);
+		expect((await self())?.id).toBe(owner.id);
+	});
+
+	it("records the supplied date, or today in the installation's time zone", async () => {
+		const { id } = await create();
+		for (const [input, day] of [
+			[{ date: "2024-02-29" }, "2024-02-29"],
+			[{ date: null }, "2026-12-27"],
+			[{}, "2026-12-27"],
+		] as const) {
+			const response = await post(`/${id}/contacted`, input);
+			expect(personDetailSchema.parse(await response.json()).lastContactedDate).toBe(day);
+			expect((await get(id)).lastContactedDate).toBe(day);
+		}
+	});
+
+	it.each([true, false])("erases the person and respects deleteCards=%s", async (deleteCards) => {
+		const { ctx } = runtime;
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		const { personId } = await confirmCard(
+			ctx,
+			card.id,
+			{
+				draft: wangFirstCard(),
+				personId: null,
+				baseUpdatedAt: null,
+				isSelf: false,
+				relationship: relationship(),
+				faceIds: [],
+			},
+			"owner",
+		);
+		const path = `${root}/${personId}`;
+		const response = await client.request(path, {
+			method: "DELETE",
+			...(deleteCards ? { body: JSON.stringify({ deleteCards }) } : {}),
+		});
+		expect(response.status).toBe(204);
+		expect((await client.request(path)).status).toBe(404);
+		const after = await client.request(`/api/cards/${card.id}`);
+		if (deleteCards) expect(after.status).toBe(404);
+		else
+			expect(cardSummarySchema.parse(await after.json())).toMatchObject({
+				status: "draft",
+				personId: null,
+			});
+	});
+
+	it("opens one duplicate question without changing people, then follows and undoes a merge", async () => {
+		const { id: keptId } = await create();
+		const { id: mergedId } = await create();
+		const scan = await post("/duplicates/scan");
+		expect(duplicateScanSchema.parse(await scan.json())).toEqual({ scanned: 2, opened: 1 });
+		expect((await list("")).total).toBe(2);
+		const merged = await (await post(`/${keptId}/merge`, { mergedId })).json();
+		expect(merged).toEqual({ keptId, mergedId });
+		expect(mergeResultSchema.parse(merged)).toEqual({ keptId, mergedId });
+		expect((await get(mergedId)).id).toBe(keptId);
+		expect((await list("")).total).toBe(1);
+		const undone = await post(`/${mergedId}/unmerge`);
+		expect(mergeResultSchema.parse(await undone.json())).toEqual({ keptId, mergedId });
+		expect((await get(mergedId)).id).toBe(mergedId);
+		expect((await list("")).total).toBe(2);
+	});
+
+	it("asks for tags once, leaves acceptance to review and stops when the caller leaves", async () => {
+		const { id } = await create();
+		const path = `/${id}/tag-suggestions`;
+		const missing = await post(path);
+		expect(missing.status).toBe(409);
+		expect(await missing.json()).toMatchObject({ error: { code: "not_configured" } });
+		await saveAiSettings(runtime.ctx, {
+			provider: "openai",
+			apiKey: MOCK_API_KEY,
+			baseUrl: mock().url,
+			model: "mock-gpt-small",
+		});
+		const tags = [{ category: "region", name: "Taipei" }];
+		const { control } = mock();
+		control.enqueue({ value: { tags } });
+		const result = tagSuggestionOutcomeSchema.parse(await (await post(path)).json());
+		expect(result).toEqual({ personId: id, reviewItemId: expect.any(String), tags });
+		expect((await get(id)).tags.map((t) => t.name)).not.toContain("Taipei");
+		expect(control.requests).toHaveLength(1);
+		control.enqueue({ delayMs: 10000, value: { tags } });
+		const controller = new AbortController();
+		const pending = client.request(root + path, { method: "POST", signal: controller.signal });
+		await waitFor(() => control.requests.length === 2);
+		controller.abort();
+		expect((await pending).status).toBe(499);
+		await waitFor(() => control.requests[1]?.abandoned === true);
+	});
+
+	it("reports validation issues before making changes", async () => {
+		for (const [method, path, body] of [
+			["GET", "?limit=0"],
+			["GET", "?contactedFrom=2025-02-29"],
+			["POST", "", "{}"],
+			["PUT", "/x", "{"],
+			["POST", "/x/contacted", '{"date":"2025-02-29"}'],
+			["POST", "/x/merge", '{"mergedId":" "}'],
+			["DELETE", "/x", '{"deleteCards":"false"}'],
+			["DELETE", "/x", "{"],
+		] as const) {
+			const response = await client.request(root + path, {
+				method,
+				...(body === undefined ? {} : { body }),
+			});
+			expect(response.status, path).toBe(400);
+			expect(await response.json()).toMatchObject({
+				error: {
+					details: {
+						issues: expect.arrayContaining([
+							expect.objectContaining({ message: expect.any(String) }),
+						]),
+					},
+				},
+			});
+		}
+	});
+
+	const actions = ["contacted", "archive", "restore", "merge", "unmerge", "tag-suggestions"];
+	const save = { edit: person({ latin: "Missing" }), baseUpdatedAt: null };
+	it("returns 404 on unknown records", async () => {
+		const path = `${root}/missing`;
+		for (const method of ["GET", "PUT", "DELETE"]) {
+			const response = await client.request(path, {
+				method,
+				...(method === "PUT" ? { body: JSON.stringify(save) } : {}),
+			});
+			expect(response.status, method).toBe(404);
+		}
+		for (const action of actions)
+			expect((await post(`/missing/${action}`, { mergedId: "other" })).status, action).toBe(404);
+	});
+
+	it("protects all writes, attributes token edits and requires the owner to erase a person", async () => {
+		const { ctx } = runtime;
+		const token = async (scope: "read" | "write") =>
+			(await createApiToken(ctx.db, ctx.now().toISOString(), { scope, name: scope })).token;
+		const headers = { Authorization: `Bearer ${await token("read")}` };
+		const writer = { Authorization: `Bearer ${await token("write")}` };
+		const created = await client.anonymous(root, {
+			method: "POST",
+			headers: writer,
+			body: JSON.stringify(save),
+		});
+		const { id } = personDetailSchema.parse(await created.json());
+		const log = await ctx.db
+			.selectFrom("change_log")
+			.select("actor")
+			.where("entity_id", "=", id)
+			.where("action", "=", "create")
+			.executeTakeFirstOrThrow();
+		expect(log.actor).toBe("token:write");
+		const path = `${root}/${id}`;
+		for (const [method, url] of [
+			["POST", root],
+			["PUT", path],
+			["DELETE", path],
+			["POST", `${root}/duplicates/scan`],
+			...actions.map((action) => ["POST", `${path}/${action}`] as const),
+		] as const) {
+			const response = await client.anonymous(url, { method, headers });
+			expect(response.status, url).toBe(403);
+			expect(await response.json()).toMatchObject({
+				error: { details: { reason: "read_only_token" } },
+			});
+		}
+		const refused = await client.anonymous(path, { method: "DELETE", headers: writer });
+		expect(refused.status).toBe(403);
+		expect(await refused.json()).toMatchObject({
+			error: { details: { reason: "session_required" } },
+		});
+		expect((await get(id)).id).toBe(id);
+	});
+});

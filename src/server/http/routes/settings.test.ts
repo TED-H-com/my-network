@@ -1,0 +1,256 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ScriptedFaceEngine } from "../../../../test/helpers/faces.ts";
+import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
+import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
+import { MOCK_API_KEY } from "../../../../tools/mock-upstream/server.ts";
+import { useMockUpstream, waitFor } from "../../../../tools/mock-upstream/testkit.ts";
+import {
+	aiCheckResultSchema,
+	aiSettingsViewSchema,
+	type FaceStatus,
+	faceSettingsSchema,
+	faceStatusSchema,
+	preferencesSchema,
+	settingsSchema,
+} from "../../../shared/api.ts";
+import { createApiToken } from "../../auth/tokens.ts";
+import { createFaceProvision } from "../../face/provision.ts";
+import { createLogger } from "../../log.ts";
+
+const root = "/api/settings";
+const install = `${root}/face-models/install`;
+
+describe("settings over HTTP", () => {
+	const mock = useMockUpstream();
+	let runtime: TestRuntime;
+	let client: TestClient;
+	beforeEach(async () => {
+		runtime = await createTestRuntime();
+		client = await signedInApp(runtime);
+	});
+	afterEach(async () => {
+		await runtime.dispose();
+	});
+	const get = async () => settingsSchema.parse(await (await client.request(root)).json());
+	const put = (section: string, body: unknown) =>
+		client.request(`${root}/${section}`, { method: "PUT", body: JSON.stringify(body) });
+	const ai = () => ({
+		provider: "openai",
+		baseUrl: mock().url,
+		apiKey: MOCK_API_KEY,
+		model: "mock-gpt-small",
+	});
+	const check = (signal?: AbortSignal) =>
+		client.request(`${root}/ai/check`, { method: "POST", signal: signal ?? null });
+
+	it("shows defaults, saves preferences and accepts equal thresholds", async () => {
+		expect(await get()).toMatchObject({
+			preferences: { defaultRegion: "TW", language: "zh-TW" },
+			ai: { provider: null, hasApiKey: false },
+			face: { suggestThreshold: 0.363, strongThreshold: 0.5 },
+			faceModels: { mode: "manual", state: "missing" },
+		});
+		const preferences = { defaultRegion: "US", language: "en" };
+		const face = { suggestThreshold: 0.6, strongThreshold: 0.6 };
+		expect(preferencesSchema.parse(await (await put("preferences", preferences)).json())).toEqual(
+			preferences,
+		);
+		expect(faceSettingsSchema.parse(await (await put("face", face)).json())).toEqual(face);
+		expect(await get()).toMatchObject({ preferences, face });
+	});
+
+	it("reports invalid regions, languages, provider URLs and thresholds without changing settings", async () => {
+		const before = await get();
+		for (const [section, body] of [
+			["preferences", { defaultRegion: "XX", language: "en" }],
+			["preferences", { language: "de", defaultRegion: "US" }],
+			["ai", { ...ai(), baseUrl: "file:///tmp" }],
+			["ai", { ...ai(), provider: "unknown" }],
+			["face", { suggestThreshold: 0.7, strongThreshold: 0.6 }],
+			["face", { suggestThreshold: 0, strongThreshold: 2 }],
+			["face", {}],
+		] as const) {
+			const response = await put(section, body);
+			expect(response.status, section).toBe(400);
+			expect(await response.json()).toMatchObject({
+				error: { details: { issues: expect.any(Array) } },
+			});
+		}
+		expect(await get()).toEqual(before);
+	});
+
+	it("never returns the key on save or read, and supports keeping and removing it", async () => {
+		for (const apiKey of [MOCK_API_KEY, null, ""]) {
+			const response = await put("ai", { ...ai(), apiKey });
+			expect(response.status).toBe(200);
+			const raw = await response.json();
+			const view = aiSettingsViewSchema.parse(raw);
+			expect(raw).toEqual(view);
+			expect(view).toMatchObject({
+				provider: "openai",
+				model: "mock-gpt-small",
+				hasApiKey: apiKey !== "",
+				fromEnvironment: false,
+			});
+			const settings = await (await client.request(root)).json();
+			expect(settings).toEqual(settingsSchema.parse(settings));
+			expect(settings).toMatchObject({ ai: view });
+			expect(JSON.stringify(settings)).not.toContain(MOCK_API_KEY);
+		}
+	});
+
+	it("requires a configured provider and makes a single tiny structured probe", async () => {
+		const missing = await check();
+		expect(missing.status).toBe(409);
+		expect(await missing.json()).toMatchObject({ error: { code: "not_configured" } });
+		await put("ai", ai());
+		const response = await check();
+		expect(response.status).toBe(200);
+		const result = aiCheckResultSchema.parse(await response.json());
+		expect(result).toMatchObject({ ok: true, provider: "openai", model: "mock-gpt-small" });
+		expect(result.latencyMs).toBeGreaterThanOrEqual(0);
+		expect(mock().control.requests).toMatchObject([
+			{ schemaName: "probe", imageCount: 0, maxOutputTokens: 16, structuredOutput: "json_schema" },
+		]);
+	});
+
+	it.each([401, 503])(
+		"returns the upstream status %i without retrying or disclosing the key",
+		async (status) => {
+			await put("ai", ai());
+			mock().control.enqueue({ status });
+			const response = await check();
+			expect(response.status).toBe(502);
+			const body = await response.json();
+			expect(body).toMatchObject({
+				error: { code: "upstream_failed", details: { status, attempts: 1 } },
+			});
+			expect(JSON.stringify(body)).not.toContain(MOCK_API_KEY);
+			expect(mock().control.requests).toHaveLength(1);
+		},
+	);
+
+	it("abandons a slow check when the client cancels", async () => {
+		await put("ai", ai());
+		const { control } = mock();
+		control.enqueue({ delayMs: 10000 });
+		const controller = new AbortController();
+		const pending = check(controller.signal);
+		await waitFor(() => control.requests.length === 1);
+		controller.abort();
+		expect((await pending).status).toBe(499);
+		await waitFor(() => control.requests[0]?.abandoned === true);
+		expect(control.requests).toHaveLength(1);
+	});
+
+	it("lets tokens read settings while reserving every write, install and check for the owner", async () => {
+		const { ctx } = runtime;
+		for (const scope of ["read", "write"] as const) {
+			const { token } = await createApiToken(ctx.db, ctx.now().toISOString(), {
+				name: scope,
+				scope,
+			});
+			const headers = { Authorization: `Bearer ${token}` };
+			for (const path of [root, `${root}/face-models`])
+				expect((await client.anonymous(path, { headers })).status).toBe(200);
+			for (const [method, path] of [
+				["PUT", "preferences"],
+				["PUT", "ai"],
+				["PUT", "face"],
+				["POST", "face-models/install"],
+				["POST", "ai/check"],
+			] as const) {
+				const response = await client.anonymous(`${root}/${path}`, { method, headers });
+				expect(response.status, path).toBe(403);
+				expect(await response.json()).toMatchObject({
+					error: { details: { reason: scope === "read" ? "read_only_token" : "session_required" } },
+				});
+			}
+		}
+		expect(mock().control.requests).toHaveLength(0);
+	});
+});
+
+describe("model installation over HTTP", () => {
+	it.each(["manual", "auto"] as const)(
+		"starts a %s download and reports progress and readiness via system events",
+		async (mode) => {
+			const modelDir = await mkdtemp(join(tmpdir(), "mn-http-models-"));
+			const bytes = Buffer.from("test model");
+			const engine = new ScriptedFaceEngine();
+			const faceModels = createFaceProvision({
+				modelDir,
+				mode,
+				log: createLogger("silent"),
+				retryDelaysMs: [],
+				files: [
+					{
+						name: "test.onnx",
+						bytes: bytes.length,
+						sha256: createHash("sha256").update(bytes).digest("hex"),
+						url: `data:application/octet-stream;base64,${bytes.toString("base64")}`,
+						licence: "CC0",
+					},
+				],
+				createEngine: async () => engine,
+			});
+			const runtime = await createTestRuntime({}, { faceModels });
+			const statuses: FaceStatus[] = [];
+			const unsubscribe = runtime.ctx.events.subscribe((event) => {
+				if (event.type === "system") statuses.push(faceModels.status());
+			});
+			try {
+				const client = await signedInApp(runtime);
+				const status = async () =>
+					faceStatusSchema.parse(await (await client.request(`${root}/face-models`)).json());
+				expect((await status()).state).toBe("missing");
+				const accepted = await client.request(install, { method: "POST" });
+				expect(accepted.status).toBe(202);
+				expect(faceStatusSchema.parse(await accepted.json()).mode).toBe(mode);
+				await waitFor(() => statuses.some((s) => s.state === "ready"));
+				expect(statuses.some((s) => s.progress?.received === bytes.length)).toBe(true);
+				expect(await status()).toMatchObject({
+					state: "ready",
+					model: engine.model,
+					progress: null,
+				});
+			} finally {
+				unsubscribe();
+				await runtime.dispose();
+				await rm(modelDir, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it("respects disabled face features and environment-controlled AI configuration", async () => {
+		const runtime = await createTestRuntime({
+			MYNETWORK_FACE_MODELS: "off",
+			MYNETWORK_AI_PROVIDER: "openai",
+			MYNETWORK_AI_MODEL: "mock-gpt-small",
+			MYNETWORK_AI_API_KEY: MOCK_API_KEY,
+		});
+		try {
+			const client = await signedInApp(runtime);
+			const response = await client.request(install, { method: "POST" });
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({ error: { code: "not_configured" } });
+			const settings = await (await client.request(root)).json();
+			expect(JSON.stringify(settings)).not.toContain(MOCK_API_KEY);
+			expect(settingsSchema.parse(settings).ai).toMatchObject({
+				hasApiKey: true,
+				fromEnvironment: true,
+			});
+			const refused = await client.request(`${root}/ai`, {
+				method: "PUT",
+				body: JSON.stringify({ provider: null, baseUrl: null, model: "", apiKey: "" }),
+			});
+			expect(refused.status).toBe(409);
+		} finally {
+			await runtime.dispose();
+		}
+	});
+});

@@ -17,7 +17,15 @@ import { createCard, getCard, listCards } from "../domain/cards.ts";
 import { appVersion } from "../version.ts";
 import { type AppEnv, buildProxyList, requireAuth } from "./auth.ts";
 import { errorResponse } from "./errors.ts";
+import { registerDashboardRoutes } from "./routes/dashboard.ts";
+import { registerEventsRoutes } from "./routes/events.ts";
+import { registerOrganizationsRoutes } from "./routes/organizations.ts";
+import { registerPeopleRoutes } from "./routes/people.ts";
+import { registerReviewRoutes } from "./routes/review.ts";
+import { registerSearchRoutes } from "./routes/search.ts";
 import { registerSessionRoutes } from "./routes/session.ts";
+import { registerSettingsRoutes } from "./routes/settings.ts";
+import { registerTagsRoutes } from "./routes/tags.ts";
 import { webClient } from "./static.ts";
 
 async function fileBytes(value: unknown, field: string): Promise<Uint8Array | undefined> {
@@ -67,6 +75,14 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 		...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
 		...(options.supabaseAuth === undefined ? {} : { supabaseAuth: options.supabaseAuth }),
 	});
+	registerPeopleRoutes(app, ctx);
+	registerOrganizationsRoutes(app, ctx);
+	registerTagsRoutes(app, ctx);
+	registerReviewRoutes(app, ctx);
+	registerSearchRoutes(app, ctx);
+	registerDashboardRoutes(app, ctx);
+	registerSettingsRoutes(app, ctx);
+	registerEventsRoutes(app, ctx);
 
 	app.post("/api/cards", async (c) => {
 		const contentType = c.req.header("content-type") ?? "";
