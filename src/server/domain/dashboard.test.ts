@@ -382,11 +382,17 @@ describe("where the data is kept", () => {
 	it("names the places and measures what is in them", async () => {
 		runtime = await createTestRuntime({ MYNETWORK_MAX_UPLOAD_MB: "7" });
 		const { ctx, dataDir } = runtime;
+		// The suite also runs on Postgres (MYNETWORK_TEST_PG_URL), with the pictures still on disk.
+		const onSqlite = ctx.dialect === "sqlite";
+		if (!onSqlite) {
+			// Its address, without the user name and password the connection string holds.
+			expect(ctx.databaseLocation).toMatch(/^postgres(ql)?:\/\/[^@]*$/);
+		}
 
 		const empty = storageInfoSchema.parse(await getStorageInfo(ctx));
 		expect(empty).toMatchObject({
 			backend: "local",
-			database: { location: join(dataDir, "my-network.db") },
+			database: { location: onSqlite ? join(dataDir, "my-network.db") : ctx.databaseLocation },
 			files: { location: join(dataDir, "blobs"), count: 0, bytes: 0 },
 			maxUploadBytes: 7 * 1024 * 1024,
 		});
@@ -401,13 +407,19 @@ describe("where the data is kept", () => {
 		expect(filled.files.count).toBe(onDisk.length);
 		expect(filled.files.bytes).toBe(onDisk.reduce((sum, size) => sum + size, 0));
 
-		// The database is its file and what has not been written back into it yet.
-		const file = (await stat(join(dataDir, "my-network.db"))).size;
-		const log = await stat(join(dataDir, "my-network.db-wal")).then(
-			(found) => found.size,
-			() => 0,
-		);
-		expect(filled.database.bytes).toBe(file + log);
-		expect(log).toBeGreaterThan(0);
+		if (onSqlite) {
+			// The database is its file and what has not been written back into it yet.
+			const file = (await stat(join(dataDir, "my-network.db"))).size;
+			const log = await stat(join(dataDir, "my-network.db-wal")).then(
+				(found) => found.size,
+				() => 0,
+			);
+			expect(filled.database.bytes).toBe(file + log);
+			expect(log).toBeGreaterThan(0);
+		} else {
+			// What the server reports for the whole database; other tests write to it meanwhile.
+			expect(Number.isSafeInteger(filled.database.bytes)).toBe(true);
+			expect(filled.database.bytes).toBeGreaterThan(0);
+		}
 	});
 });

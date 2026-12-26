@@ -841,14 +841,19 @@ describe("suggesting tags in the background", () => {
 	it("says for whom it gave up and why, until the owner has seen it or it worked after all", async () => {
 		const running = await open();
 		const [refused, fine, gone] = [await add(), await add(), await add()];
-		mock().control.enqueue(
-			{ status: 401 },
-			{ value: suggested(["region", "台北"]) },
-			{ status: 401 },
-		);
-		await queueTagSuggestions(ctx, [refused, fine, gone]);
 		await running.start();
-		await running.idle();
+		// One person at a time, so each request meets the answer meant for it: the worker runs
+		// several side by side, and they need not reach the provider in the order they were queued.
+		const askAbout = async (id: string) => {
+			await queueTagSuggestions(ctx, [id]);
+			await running.idle();
+		};
+		mock().control.enqueue({ status: 401 });
+		await askAbout(refused);
+		mock().control.enqueue({ value: suggested(["region", "台北"]) });
+		await askAbout(fine);
+		mock().control.enqueue({ status: 401 });
+		await askAbout(gone);
 
 		// A refused key is not tried again.
 		expect((await jobs()).map((job) => [job.status, job.attempts])).toEqual([
