@@ -1,0 +1,631 @@
+import { Buffer } from "node:buffer";
+import {
+	type Bilingual,
+	displayText,
+	hasLatinLetters,
+	hasNonLatinScript,
+} from "../../shared/bilingual.ts";
+import { notFound } from "../../shared/errors.ts";
+import type { Contact, Identity, PersonDetail } from "../../shared/model.ts";
+
+import { escapeText, foldLine } from "./content-line.ts";
+import { type ExportLabels, type ExportLanguage, exportLabels } from "./labels.ts";
+
+/**
+ * How a phone extension is written.
+ *
+ * - "label": the number alone; the extension goes in the label and the note. Every importer dials
+ *   the right number and the extension is keyed by hand.
+ * - "pause": `number,123` in 3.0 and `tel:number;ext=123` in 4.0, the forms iOS and Google
+ *   Contacts keep and dial.
+ * - "android": `numberp123`. Android's vCard import turns `p` into a pause and removes every
+ *   other separator, which would run the extension digits into the number.
+ */
+export type ExtensionStyle = "label" | "pause" | "android";
+
+interface SharedOptions {
+	/** Which script goes first where both are written side by side. */
+	prefer: "local" | "latin";
+	/** Embedded photo (JPEG bytes), optional, per person id. */
+	photos?: ReadonlyMap<string, Uint8Array>;
+	/** `PRODID` value, e.g. "-//My Network//0.1.0//EN". */
+	productId: string;
+	/** Language of the labels added in notes. The data itself is never translated. */
+	language?: ExportLanguage;
+	/** Default "label". */
+	extension?: ExtensionStyle;
+}
+
+/**
+ * Two forms, for two kinds of reader.
+ *
+ * "3.0" is written for address books (iOS, Android, Google Contacts, Outlook). They keep one
+ * name, one organisation and one title per contact, so those fields hold both scripts side by
+ * side and every further role is spelt out in the note. "public" leaves out everything the owner
+ * wrote about the person (notes, tags, history, private numbers): the form to hand to others.
+ *
+ * "4.0" is the complete structure: every role, title, script and past entry as its own property.
+ */
+export type CardOptions = SharedOptions &
+	({ version: "3.0"; audience?: "owner" | "public" } | { version: "4.0" });
+
+export type VCardOptions = CardOptions & {
+	/** "person": one vCard per person. "identity": one vCard per role. */
+	layout: "person" | "identity";
+};
+
+export * from "./parse-vcard.ts";
+export { escapeText as escapeVCardValue, foldLine as foldVCardLine };
+
+const KANA_PATTERN = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const HANGUL_PATTERN = /\p{Script=Hangul}/u;
+const HAN_OR_BOPOMOFO_PATTERN = /[\p{Script=Han}\p{Script=Bopomofo}]/u;
+const THAI_PATTERN = /\p{Script=Thai}/u;
+const ARABIC_PATTERN = /\p{Script=Arabic}/u;
+const CYRILLIC_PATTERN = /\p{Script=Cyrillic}/u;
+
+const CJK_TWO_TOKEN_NAME =
+	/^([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+)[ 　]+([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+)$/u;
+
+/**
+ * Picks a BCP 47 language tag from the characters actually present in a local-script field,
+ * without guessing Traditional vs Simplified Chinese when only Han characters appear.
+ */
+export function detectLocalLanguage(text: string): string {
+	if (KANA_PATTERN.test(text)) return "ja";
+	if (HANGUL_PATTERN.test(text)) return "ko";
+	if (HAN_OR_BOPOMOFO_PATTERN.test(text)) return "zh";
+	if (THAI_PATTERN.test(text)) return "th";
+	if (ARABIC_PATTERN.test(text)) return "ar";
+	if (CYRILLIC_PATTERN.test(text)) return "und-Cyrl";
+	if (hasLatinLetters(text)) return "en";
+	return "und";
+}
+
+type NameParts = [
+	family: string,
+	given: string,
+	additional: string,
+	prefix: string,
+	suffix: string,
+];
+
+/**
+ * Splits a full name into vCard `N` components (`[family, given, additional, prefix, suffix]`).
+ *
+ * Rule:
+ * - Single-line pure Latin names containing whitespace split at the last space (`Given ... Family`),
+ *   so `"Mary Jane Watson"` -> `family = "Watson", given = "Mary Jane"`.
+ * - CJK names split ONLY when the card itself separates exactly two CJK tokens with space or
+ *   ideographic space (e.g. Japanese `"山田 太郎"` -> `family = "山田", given = "太郎"`).
+ * - Unspaced CJK names (`"王大明"`, `"歐陽修"`) and mixed/multi-line names are never guessed:
+ *   the whole string goes into the `family` slot so nothing is mangled or reordered.
+ */
+export function splitStructuredName(fullName: string): NameParts {
+	if (fullName === "") return ["", "", "", "", ""];
+	if (/[\r\n]/.test(fullName)) return [fullName, "", "", "", ""];
+
+	const trimmed = fullName.trim();
+	if (trimmed === "") return [fullName, "", "", "", ""];
+
+	if (hasNonLatinScript(trimmed)) {
+		if (!hasLatinLetters(trimmed)) {
+			const cjkMatch = CJK_TWO_TOKEN_NAME.exec(trimmed);
+			if (cjkMatch?.[1] !== undefined && cjkMatch[2] !== undefined) {
+				return [cjkMatch[1], cjkMatch[2], "", "", ""];
+			}
+		}
+		return [fullName, "", "", "", ""];
+	}
+
+	const lastSpace = trimmed.lastIndexOf(" ");
+	if (lastSpace > 0 && lastSpace < trimmed.length - 1) {
+		const given = trimmed.slice(0, lastSpace).trim();
+		const family = trimmed.slice(lastSpace + 1).trim();
+		if (given !== "" && family !== "") {
+			return [family, given, "", "", ""];
+		}
+	}
+	return [fullName, "", "", "", ""];
+}
+
+type Script = keyof Bilingual;
+
+const scriptOrder = (prefer: Script): Script[] =>
+	prefer === "local" ? ["local", "latin"] : ["latin", "local"];
+
+/** Both scripts on one line, the preferred one first. */
+export function sideBySide(value: Bilingual, prefer: Script): string {
+	return scriptOrder(prefer)
+		.map((script) => value[script])
+		.filter(Boolean)
+		.join(" ");
+}
+
+/**
+ * Name components for an address book that shows one name. A name printed in two scripts goes in
+ * whole, both scripts side by side, so neither is hidden and either one finds the contact.
+ */
+export function addressBookName(name: Bilingual, prefer: Script): NameParts {
+	const joined = sideBySide(name, prefer);
+	return name.local && name.latin ? [joined, "", "", "", ""] : splitStructuredName(joined);
+}
+
+/**
+ * The titles of a role, each in both scripts, for a single title field: the ones held now, or
+ * for a role that has ended, the ones it had.
+ */
+export function heldTitles(identity: Identity, prefer: Script): string {
+	const held = identity.titles.filter((t) => t.isCurrent);
+	return (held.length || identity.isCurrent ? held : identity.titles)
+		.map((t) => sideBySide(t.title, prefer))
+		.filter(Boolean)
+		.join(" / ");
+}
+
+// RFC 6868 keeps quotes and literal carets unambiguous in quoted parameters.
+function quoted(value: string): string {
+	return `"${value
+		.replaceAll("^", "^^")
+		.replaceAll('"', "^'")
+		.replace(/\r\n?|\n/g, "^n")}"`;
+}
+
+function ordered(identities: readonly Identity[]) {
+	const rank = (id: Identity) => (id.isCurrent ? (id.isPrimary ? 0 : 1) : 2);
+	return identities.toSorted((a, b) => rank(a) - rank(b));
+}
+
+type AccountKind =
+	"line" | "wechat" | "whatsapp" | "telegram" | "facebook" | "instagram" | "linkedin" | "x";
+
+const SERVICE_NAMES: Record<Exclude<AccountKind, "wechat">, string> = {
+	line: "LINE",
+	whatsapp: "WhatsApp",
+	telegram: "Telegram",
+	facebook: "Facebook",
+	instagram: "Instagram",
+	linkedin: "LinkedIn",
+	x: "X",
+};
+
+function accountUri(kind: AccountKind, raw: string) {
+	const value = raw.trim();
+	if (/^https?:\/\//i.test(value)) return value.replace(/\s/g, encodeURIComponent);
+	const handle = encodeURIComponent(value.replace(/^@/, "").replace(/\p{Surrogate}/gu, "�"));
+	switch (kind) {
+		case "line":
+			return `https://line.me/ti/p/~${handle}`;
+		case "wechat":
+			return `weixin://dl/chat?${handle}`;
+		case "whatsapp":
+			return `https://wa.me/${value.replace(/\D/g, "") || handle}`;
+		case "telegram":
+			return `https://t.me/${handle}`;
+		case "facebook":
+			return `https://www.facebook.com/${handle}`;
+		case "instagram":
+			return `https://www.instagram.com/${handle}`;
+		case "linkedin":
+			return `https://www.linkedin.com/in/${handle}`;
+		case "x":
+			return `https://x.com/${handle}`;
+	}
+}
+
+export function relationshipFacts(person: PersonDetail, labels: ExportLabels): string[] {
+	const facts: string[] = [];
+	if (person.lastContactedDate) facts.push(`${labels.lastContacted}: ${person.lastContactedDate}`);
+	if (person.nextFollowupDate) facts.push(`${labels.nextFollowup}: ${person.nextFollowupDate}`);
+	if (person.nextFollowupNote) facts.push(`${labels.followupNote}: ${person.nextFollowupNote}`);
+	for (const card of person.cards) {
+		if (card.receivedDate) facts.push(`${labels.received}: ${card.receivedDate}`);
+		if (card.occasion) facts.push(`${labels.occasion}: ${card.occasion}`);
+		if (card.introducerText) facts.push(`${labels.introducer}: ${card.introducerText}`);
+		if (card.note) facts.push(`${labels.cardNote}: ${card.note}`);
+	}
+	return facts;
+}
+
+const bothScripts = (value: Bilingual) => [value.local, value.latin].filter(Boolean).join(" / ");
+
+/**
+ * True when an address book that keeps one organisation and one title would lose something:
+ * a second role, a past role or title, a period or a remark on a role.
+ */
+export function needsRolesSummary(identities: readonly Identity[]): boolean {
+	return (
+		identities.length > 1 ||
+		identities.some(
+			(id) =>
+				!id.isCurrent ||
+				id.titles.some((t) => !t.isCurrent) ||
+				id.startDate !== null ||
+				id.endDate !== null ||
+				id.note !== "",
+		)
+	);
+}
+
+/**
+ * Every role with its department and titles, in both scripts, as readable text.
+ *
+ * Address books that import a vCard or CSV usually keep one organisation and one title per
+ * contact and silently drop the rest. Written into the note, the complete picture survives any
+ * importer.
+ */
+export function rolesSummary(identities: readonly Identity[], labels: ExportLabels): string {
+	const primary =
+		identities.find((id) => id.isPrimary && id.isCurrent) ?? identities.find((id) => id.isCurrent);
+	const blocks: string[] = [];
+	for (const id of identities) {
+		const role =
+			id === primary ? labels.primaryRole : id.isCurrent ? labels.otherRole : labels.pastRole;
+		const org = id.organization ? bothScripts(id.organization.name) : "";
+		const lines = [`${role}: ${[org, bothScripts(id.department)].filter(Boolean).join(" — ")}`];
+		for (const t of id.titles) {
+			if (!t.title.local && !t.title.latin) continue;
+			lines.push(
+				`  ${t.isCurrent && id.isCurrent ? labels.title : labels.pastTitle}: ${bothScripts(t.title)}`,
+			);
+		}
+		if (id.startDate || id.endDate) {
+			lines.push(
+				`  ${labels.period}: ${id.startDate ?? "?"} ${labels.to} ${id.endDate ?? (id.isCurrent ? labels.present : "?")}`,
+			);
+		}
+		if (id.note) lines.push(`  ${labels.note}: ${id.note}`);
+		blocks.push(lines.join("\n"));
+	}
+	return blocks.join("\n");
+}
+
+function extensionParts(extension: string, style: ExtensionStyle, labels: ExportLabels) {
+	const ext = extension.trim();
+	if (ext === "") return { dial: "", label: "" };
+	// Only digits can be dialled after a pause; anything else stays readable in the label.
+	if (style !== "label" && /^\d+$/.test(ext)) {
+		return { dial: `${style === "pause" ? "," : "p"}${ext}`, label: "" };
+	}
+	return { dial: "", label: `${labels.extension} ${ext}` };
+}
+
+function header(person: PersonDetail, options: CardOptions, only: Identity | undefined) {
+	const lines = [
+		`PRODID:${escapeText(options.productId)}`,
+		`UID:urn:uuid:${escapeText(only ? `${person.id}:${only.id}` : person.id)}`,
+	];
+	const updated = new Date(person.updatedAt);
+	if (Number.isFinite(updated.getTime())) {
+		const iso = updated.toISOString().replace(/\.\d{3}Z$/, "Z");
+		lines.push(`REV:${options.version === "4.0" ? iso.replace(/[-:]/g, "") : iso}`);
+	}
+	return lines;
+}
+
+function photoLine(person: PersonDetail, options: CardOptions): string[] {
+	const photo = options.photos?.get(person.id);
+	if (!photo?.length) return [];
+	const head =
+		options.version === "4.0" ? "PHOTO:data:image/jpeg;base64," : "PHOTO;ENCODING=b;TYPE=JPEG:";
+	return [head + Buffer.from(photo).toString("base64")];
+}
+
+function finish(lines: string[]): string {
+	lines.push("END:VCARD");
+	return `${lines.map(foldLine).join("\r\n")}\r\n`;
+}
+
+function roleName(identity: Identity, prefer: Script): string {
+	return (
+		(identity.organization && displayText(identity.organization.name, prefer)) ||
+		displayText(identity.department, prefer) ||
+		heldTitles(identity, prefer)
+	);
+}
+
+/** The 3.0 card: what a phone's address book can show, dial and search. */
+function addressBookCard(
+	person: PersonDetail,
+	options: Extract<CardOptions, { version: "3.0" }>,
+	only?: Identity,
+): string {
+	const labels = exportLabels(options.language);
+	const style = options.extension ?? "label";
+	const owner = options.audience !== "public";
+	const both = (value: Bilingual) => sideBySide(value, options.prefer);
+	// A past role stays in the note: its numbers should not sit one tap away from a call.
+	const roles = only ? [only] : ordered(person.identities).filter((id) => id.isCurrent);
+	const main = roles[0];
+
+	const lines = ["BEGIN:VCARD", "VERSION:3.0"];
+	if (owner) lines.push(...header(person, options, only));
+	lines.push(
+		`N:${addressBookName(person.name, options.prefer).map(escapeText).join(";")}`,
+		`FN:${escapeText(both(person.name))}`,
+	);
+	if (person.reading) lines.push(`X-PHONETIC-LAST-NAME:${escapeText(person.reading)}`);
+	if (owner && person.nickname) lines.push(`NICKNAME:${escapeText(person.nickname)}`);
+	if (main) {
+		const org = main.organization ? both(main.organization.name) : "";
+		const unit = both(main.department);
+		if (org || unit) lines.push(`ORG:${escapeText(org)}${unit ? `;${escapeText(unit)}` : ""}`);
+		const titles = heldTitles(main, options.prefer);
+		if (titles) lines.push(`TITLE:${escapeText(titles)}`);
+	}
+
+	let groups = 0;
+	const written = new Set<string>();
+	const asides = new Set<string>();
+	function add(key: string, property: string, value: string, label: string): boolean {
+		if (written.has(key)) return false;
+		written.add(key);
+		if (label === "") {
+			lines.push(`${property}:${value}`);
+			return true;
+		}
+		// Apple reads X-ABLabel as the label of everything in its group: one group per property.
+		const group = `item${++groups}`;
+		lines.push(`${group}.${property}:${value}`, `${group}.X-ABLabel:${escapeText(label)}`);
+		return true;
+	}
+	function contact(c: Contact, scope: "WORK" | "HOME", roleLabel: string) {
+		if (c.status === "retired") return;
+		const raw = c.value || c.normalized;
+		const pref = c.isPrimary ? ",PREF" : "";
+		const label = c.label || roleLabel;
+		switch (c.kind) {
+			case "mobile":
+			case "phone":
+			case "fax": {
+				// A dial string is not free text: its separators mean something and stay unescaped.
+				const base = (c.normalized.trim() || raw).replace(/[\\\r\n]+/g, " ");
+				const ext = extensionParts(c.extension, style, labels);
+				const type =
+					c.kind === "mobile" ? "CELL" : `${scope},${c.kind === "fax" ? "FAX" : "VOICE"}`;
+				const text = [label, ext.label].filter(Boolean).join(" ");
+				const added = add(
+					`TEL:${base}${ext.dial}`,
+					`TEL;TYPE=${type}${pref}`,
+					base + ext.dial,
+					text,
+				);
+				if (added && ext.label) asides.add(`${base} ${ext.label}`);
+				break;
+			}
+			case "email":
+				add(
+					`EMAIL:${raw.toLowerCase()}`,
+					`EMAIL;TYPE=INTERNET,${scope}${pref}`,
+					escapeText(raw),
+					label,
+				);
+				break;
+			case "website": {
+				const uri = raw.replace(/[\s\\"]/g, encodeURIComponent);
+				add(`URL:${uri}`, `URL;TYPE=${scope}`, uri, label);
+				break;
+			}
+			case "address":
+				// The whole address, exactly as printed, in the street component. Nothing is split,
+				// reordered or translated, so an importer has nothing to rearrange.
+				for (const script of scriptOrder(options.prefer)) {
+					const street = script === "local" ? c.value : c.valueLatin;
+					if (street) {
+						add(`ADR:${street}`, `ADR;TYPE=${scope}${pref}`, `;;${escapeText(street)};;;;`, label);
+					}
+				}
+				break;
+			case "wechat":
+			case "other":
+				// No web address opens these, so they are kept as readable text.
+				asides.add(`${c.kind === "wechat" ? "WeChat" : c.label || labels.otherContact}: ${raw}`);
+				break;
+			default: {
+				const uri = accountUri(c.kind, raw);
+				add(`URL:${uri}`, "URL", uri, c.label || SERVICE_NAMES[c.kind]);
+			}
+		}
+	}
+	for (const id of roles) {
+		const roleLabel = id === main ? "" : roleName(id, options.prefer);
+		for (const c of id.contacts) contact(c, "WORK", roleLabel);
+	}
+	if (owner) for (const c of person.contacts) contact(c, "HOME", "");
+
+	if (owner && person.tags.length) {
+		lines.push(`CATEGORIES:${person.tags.map((t) => escapeText(t.name)).join(",")}`);
+	}
+	lines.push(...photoLine(person, options));
+	const scope = only ? [only] : ordered(person.identities);
+	const notes = owner
+		? [
+				person.note,
+				needsRolesSummary(scope) ? rolesSummary(scope, labels) : "",
+				[...asides].join("\n"),
+				relationshipFacts(person, labels).join("\n"),
+			]
+		: [[...asides].join("\n")];
+	const note = notes.filter(Boolean).join("\n\n");
+	if (note) lines.push(`NOTE:${escapeText(note)}`);
+	return finish(lines);
+}
+
+/** The 4.0 card: the complete record, one property per role, title, script and past entry. */
+function completeCard(person: PersonDetail, options: CardOptions, only?: Identity): string {
+	const labels = exportLabels(options.language);
+	const style = options.extension ?? "label";
+	const identities = only ? [only] : ordered(person.identities);
+	const lines = ["BEGIN:VCARD", "VERSION:4.0", ...header(person, options, only)];
+
+	let altId = 0;
+	const order = scriptOrder(options.prefer);
+	function variants(value: Bilingual, dept?: Bilingual) {
+		const scripts = order.filter((script) => value[script] || dept?.[script]);
+		const alt = scripts.length > 1 ? `;ALTID=${++altId}` : "";
+		return scripts.map((script) => {
+			const raw = value[script];
+			const unit = dept?.[script] ?? "";
+			const language = script === "latin" ? "en" : detectLocalLanguage(raw + unit);
+			return { script, raw, unit, params: `${alt};LANGUAGE=${language}` };
+		});
+	}
+
+	const names = variants(person.name);
+	for (const { params, raw } of names) lines.push(`FN${params}:${escapeText(raw)}`);
+	if (!names.length) lines.push("FN:");
+	const sort = person.reading ? `;SORT-AS=${quoted(person.reading)}` : "";
+	for (const { raw, params } of variants(person.name)) {
+		lines.push(`N${params}${sort}:${splitStructuredName(raw).map(escapeText).join(";")}`);
+	}
+	if (!names.length) lines.push(`N${sort}:;;;;`);
+	if (person.reading) lines.push(`X-PHONETIC-LAST-NAME:${escapeText(person.reading)}`);
+	if (person.nickname) lines.push(`NICKNAME:${escapeText(person.nickname)}`);
+
+	const asides: string[] = [];
+	function contact(c: Contact, group: string, personal = false) {
+		const role = personal ? "HOME" : "WORK";
+		const status = c.status === "retired" ? ";X-STATUS=RETIRED" : "";
+		const preferred = c.isPrimary && !status;
+		const type = (name: string) => `;TYPE=${name}${preferred ? ";PREF=1" : ""}${status}`;
+		let labelText = c.label;
+		const label = () => {
+			if (labelText) lines.push(`${group}.X-ABLabel:${escapeText(labelText)}`);
+		};
+		const raw = c.value || c.normalized;
+		switch (c.kind) {
+			case "mobile":
+			case "phone":
+			case "fax": {
+				const kind = { mobile: "CELL", phone: `${role},VOICE`, fax: `${role},FAX` }[c.kind];
+				const base = c.normalized.trim() ? c.normalized : raw;
+				const ext = extensionParts(c.extension, style, labels);
+				const printed = raw !== base ? `;X-PRINTED=${quoted(raw)}` : "";
+				const params = type(kind) + printed;
+				if (/^[+\d().*-]+$/.test(base) && (ext.dial === "" || style === "pause")) {
+					const parameter = ext.dial ? `;ext=${c.extension.trim()}` : "";
+					lines.push(`${group}.TEL;VALUE=uri${params}:tel:${base}${parameter}`);
+				} else {
+					lines.push(`${group}.TEL;VALUE=text${params}:${escapeText(base + ext.dial)}`);
+				}
+				if (ext.label) {
+					labelText = [c.label, ext.label].filter(Boolean).join(" ");
+					asides.push(`${base} ${ext.label}`);
+				}
+				break;
+			}
+			case "email":
+				lines.push(`${group}.EMAIL${type(role)}:${escapeText(raw)}`);
+				break;
+			case "website": {
+				const uri = raw.replace(/[\s\\"]/g, encodeURIComponent);
+				const printed = uri !== raw ? `;X-PRINTED=${quoted(raw)}` : "";
+				lines.push(`${group}.URL${type(role)}${printed}:${uri}`);
+				break;
+			}
+			case "address":
+				for (const { params, raw: street } of variants({ local: c.value, latin: c.valueLatin })) {
+					// Standard text has one newline escape. Retain CR vs LF for exact reimport.
+					const original = street.includes("\r")
+						? `;X-ORIGINAL=${Buffer.from(street).toString("base64url")}`
+						: "";
+					lines.push(
+						`${group}.ADR${type(role)}${params};LABEL=${quoted(street)}${original}:;;${escapeText(street)};;;;`,
+					);
+					label();
+				}
+				return;
+			case "other":
+				lines.push(`${group}.X-OTHER-CONTACT${status}:${escapeText(raw)}`);
+				break;
+			default: {
+				const im = ["line", "wechat", "whatsapp", "telegram"].includes(c.kind);
+				const key = im
+					? `IMPP;X-SERVICE-TYPE=${c.kind};X-HANDLE`
+					: `X-SOCIALPROFILE;TYPE=${c.kind};X-USER`;
+				lines.push(`${group}.${key}=${quoted(raw)}${status}:${accountUri(c.kind, raw)}`);
+			}
+		}
+		label();
+	}
+
+	// Importers often take the first ORG and TITLE independently. Defer *all*
+	// historical titles, including those on a current primary identity.
+	const history: string[] = [];
+	let firstOrg = true;
+	let firstTitle = true;
+	identities.forEach((id, index) => {
+		const group = `item${index + 1}`;
+		const orgs = variants(id.organization?.name ?? { local: "", latin: "" }, id.department);
+		if (!orgs.length && !id.titles.some((t) => t.title.local || t.title.latin)) {
+			// Keep even a contact-only role visible when there is no ORG or TITLE to mark.
+			lines.push(
+				`${group}.X-IDENTITY${id.isCurrent ? "" : ";X-CURRENT=FALSE"}:${escapeText(id.id)}`,
+			);
+		}
+		const prefOrg = id.isCurrent ? (firstOrg ? ";PREF=1" : "") : ";X-CURRENT=FALSE";
+		for (const { params, raw, unit } of orgs) {
+			lines.push(
+				`${group}.ORG${params}${prefOrg}:${escapeText(raw)}${unit ? `;${escapeText(unit)}` : ""}`,
+			);
+		}
+		if (orgs.length) firstOrg = false;
+		for (const title of id.titles) {
+			const current = id.isCurrent && title.isCurrent;
+			const pref = current ? (firstTitle ? ";PREF=1" : "") : ";X-CURRENT=FALSE";
+			for (const { raw, params } of variants(title.title)) {
+				(current ? lines : history).push(`${group}.TITLE${params}${pref}:${escapeText(raw)}`);
+				if (current) firstTitle = false;
+			}
+		}
+		for (const c of id.contacts) contact(c, group);
+	});
+	for (const line of history) lines.push(line);
+	person.contacts.forEach((c, i) => {
+		contact(c, `personal${i + 1}`, true);
+	});
+	if (person.tags.length) {
+		lines.push(`CATEGORIES:${person.tags.map((t) => escapeText(t.name)).join(",")}`);
+	}
+	lines.push(...photoLine(person, options));
+
+	const facts = relationshipFacts(person, labels);
+	for (const identity of identities) {
+		const org = roleName(identity, options.prefer) || identity.id;
+		if (identity.startDate || identity.endDate) {
+			facts.push(
+				`${labels.rolePeriod} (${org}): ${identity.startDate ?? "?"} ${labels.to} ${identity.endDate ?? (identity.isCurrent ? labels.present : "?")}`,
+			);
+		}
+		if (identity.note) facts.push(`${labels.roleNote} (${org}): ${identity.note}`);
+	}
+	const note = [person.note, asides.join("\n"), facts.join("\n")].filter(Boolean).join("\n\n");
+	if (note) lines.push(`NOTE:${escapeText(note)}`);
+	return finish(lines);
+}
+
+function buildCard(person: PersonDetail, options: CardOptions, only?: Identity): string {
+	return options.version === "3.0"
+		? addressBookCard(person, options, only)
+		: completeCard(person, options, only);
+}
+
+export function identityVCard(
+	person: PersonDetail,
+	identityId: string,
+	options: CardOptions,
+): string {
+	const identity = person.identities.find((id) => id.id === identityId);
+	if (!identity) throw notFound("Identity", identityId);
+	return buildCard(person, options, identity);
+}
+
+export function toVCards(people: readonly PersonDetail[], options: VCardOptions): string {
+	return people
+		.flatMap((person) =>
+			options.layout === "identity" && person.identities.length
+				? ordered(person.identities).map((id) => buildCard(person, options, id))
+				: [buildCard(person, options)],
+		)
+		.join("");
+}

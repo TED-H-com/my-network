@@ -1,0 +1,421 @@
+import { Buffer } from "node:buffer";
+import { decodeUriPart, parseTelUri, splitDialString, splitEscaped } from "./content-line.ts";
+
+interface Property {
+	group: string;
+	params: Record<string, string>;
+}
+interface Representation extends Property {
+	language: string;
+	altId: string;
+}
+export interface ParsedVCardText extends Representation {
+	value: string;
+}
+
+export interface ParsedStructuredName extends Representation {
+	family: string;
+	given: string;
+	additional: string;
+	prefix: string;
+	suffix: string;
+}
+
+export interface ParsedVCardOrg extends Representation {
+	name: string;
+	department: string;
+	isCurrent: boolean;
+}
+
+export interface ParsedVCardTitle extends ParsedVCardText {
+	isCurrent: boolean;
+}
+
+export interface ParsedVCardContact extends Property {
+	value: string;
+	types: string[];
+	label: string;
+}
+
+export interface ParsedVCardPhone extends ParsedVCardContact {
+	extension: string;
+}
+
+export interface ParsedVCardAddress extends Representation {
+	poBox: string;
+	extended: string;
+	street: string;
+	locality: string;
+	region: string;
+	postalCode: string;
+	country: string;
+	formattedLabel: string;
+	types: string[];
+	label: string;
+}
+
+export interface ParsedVCardSocial extends ParsedVCardContact {
+	service: string;
+	uri: string;
+}
+
+export interface ParsedVCard {
+	version: string;
+	uid: string;
+	rev: string;
+	formattedName: string;
+	formattedNames: ParsedVCardText[];
+	structuredName: ParsedStructuredName | null;
+	structuredNames: ParsedStructuredName[];
+	reading: string;
+	nickname: string;
+	orgs: ParsedVCardOrg[];
+	titles: ParsedVCardTitle[];
+	phones: ParsedVCardPhone[];
+	emails: ParsedVCardContact[];
+	urls: ParsedVCardContact[];
+	addresses: ParsedVCardAddress[];
+	socials: ParsedVCardSocial[];
+	categories: string[];
+	note: string;
+	notes: string[];
+	noteEntries: ParsedVCardText[];
+}
+
+function unescapeText(value: string): string {
+	return value.replace(/\\([nN\\,;:])/g, (_, ch: string) => (ch === "n" || ch === "N" ? "\n" : ch));
+}
+
+function unquote(value: string): string {
+	return value
+		.replace(/^"|"$/g, "")
+		.replace(/\^(['^n])/g, (_, ch: string) => (ch === "n" ? "\n" : ch === "'" ? '"' : "^"));
+}
+
+// A quoted LABEL can itself contain colons, commas and semicolons.
+function parseHeader(lines: string[], index: number) {
+	const tokens: string[] = [];
+	let quoted = false;
+	const first = index;
+	let token = "";
+	let raw: string | undefined;
+	// Headers can span many folds, especially when LABEL is present.
+	while (index < lines.length) {
+		const line = lines[index] ?? "";
+		for (let i = index === first ? 0 : 1; i < line.length; i++) {
+			const ch = line[i];
+			if (ch === '"') quoted = !quoted;
+			if (!quoted && (ch === ";" || ch === ":")) {
+				tokens.push(token.trim());
+				token = "";
+				if (ch === ":") {
+					raw = line.slice(i + 1);
+					break;
+				}
+			} else token += ch;
+		}
+		if (raw !== undefined || !/^[ \t]/.test(lines[index + 1] ?? "")) break;
+		index++;
+	}
+	const prop = /^(?:([\w-]+)\.)?([\w-]+)$/.exec(tokens.shift() ?? "");
+	if (!prop || raw === undefined) return { index };
+	const params: Record<string, string> = {};
+	const types: string[] = [];
+	for (const token of tokens) {
+		const eq = token.indexOf("=");
+		const bare = /^(?:QUOTED-PRINTABLE|BASE64|B)$/i.test(token) ? "ENCODING" : "TYPE";
+		const key = eq < 0 ? bare : token.slice(0, eq).trim().toUpperCase();
+		const value = token.slice(eq + 1).trim();
+		if (key === "TYPE") {
+			for (const type of value.split(",")) {
+				const clean = unquote(type.trim());
+				if (clean) types.push(clean);
+			}
+		} else params[key] = unquote(value);
+	}
+	if (types.length) params.TYPE = types.join(",");
+	const encoding = params.ENCODING?.toUpperCase();
+	return {
+		index,
+		field: {
+			name: prop[2]?.toUpperCase(),
+			group: prop[1] ?? "",
+			types,
+			params,
+			raw,
+			qp: encoding === "QUOTED-PRINTABLE",
+			base64: encoding === "B" || encoding === "BASE64",
+		},
+	};
+}
+
+function* properties(lines: string[]) {
+	for (let i = 0; i < lines.length; i++) {
+		const { index, field } = parseHeader(lines, i);
+		i = index;
+		if (!field) continue;
+		const chunks = [field.raw];
+		while (i + 1 < lines.length) {
+			const next = lines[i + 1] ?? "";
+			const folded = /^[ \t]/.test(next);
+			const last = chunks.at(-1) ?? "";
+			if (field.qp && last.endsWith("=")) {
+				chunks[chunks.length - 1] = last.slice(0, -1);
+			} else if (!folded && !(field.base64 && /^[a-z0-9+/=]+$/i.test(next))) break;
+			chunks.push(folded ? next.slice(1) : next);
+			i++;
+		}
+		if (field.name === "PHOTO" || field.name === "LOGO" || (field.name === "SOUND" && field.base64))
+			continue;
+		const raw = chunks.join("");
+		const charset = field.params.CHARSET || "utf-8";
+		const content = field.base64 ? decode(Buffer.from(raw, "base64"), charset) : raw;
+		// Split structured values before decoding QP so =3B stays inside its component.
+		const text = (part = content) => unescapeText(field.qp ? quotedPrintable(part, charset) : part);
+		const parts = (delimiter: "," | ";") =>
+			splitEscaped(content, delimiter).map((part) => text(part));
+		yield { ...field, text, parts };
+	}
+}
+
+function decode(bytes: Uint8Array, charset: string) {
+	try {
+		return new TextDecoder(charset).decode(bytes);
+	} catch {
+		return new TextDecoder().decode(bytes);
+	}
+}
+
+function quotedPrintable(raw: string, charset: string) {
+	const bytes = Buffer.from(raw);
+	let end = 0;
+	for (let i = 0; i < bytes.length; i++) {
+		const byte = bytes[i] ?? 0;
+		if (byte === 61) {
+			const hex = bytes.toString("latin1", i + 1, i + 3);
+			if (/^[\da-f]{2}$/i.test(hex)) {
+				bytes[end++] = Number.parseInt(hex, 16);
+				i += 2;
+				continue;
+			}
+		}
+		bytes[end++] = byte;
+	}
+	return decode(bytes.subarray(0, end), charset).replace(/\r\n/g, "\n");
+}
+
+function parsePhone(text: string) {
+	if (/^tel:/i.test(text)) return parseTelUri(text);
+	return splitDialString(text);
+}
+
+function parseBlock(lines: string[]): ParsedVCard | null {
+	const card: ParsedVCard = {
+		version: "3.0",
+		uid: "",
+		rev: "",
+		formattedName: "",
+		formattedNames: [],
+		structuredName: null,
+		structuredNames: [],
+		reading: "",
+		nickname: "",
+		orgs: [],
+		titles: [],
+		phones: [],
+		emails: [],
+		urls: [],
+		addresses: [],
+		socials: [],
+		categories: [],
+		note: "",
+		notes: [],
+		noteEntries: [],
+	};
+	const exactNames: ParsedVCardText[] = [];
+	const targets = new Map<string, { label: string }>();
+	const pending = new Map<string, string>();
+	const lastAddress = new Map<string, ParsedVCardAddress>();
+	let phoneticFirst = "";
+	let phoneticLast = "";
+	let recognized = false;
+	for (const { name, params, types, group, text, parts } of properties(lines)) {
+		const key = group.toLowerCase();
+		const language = params.LANGUAGE ?? "";
+		const meta = { group, params, language, altId: params.ALTID ?? "" };
+		const isCurrent = params["X-CURRENT"]?.toUpperCase() !== "FALSE";
+		const contact = { group, params, types, label: pending.get(key) ?? "" };
+		let target: { label: string } | undefined;
+		switch (name) {
+			case "VERSION":
+				card.version = text().trim();
+				continue;
+			case "UID":
+				card.uid = text();
+				break;
+			case "REV":
+				card.rev = text();
+				break;
+			case "FN":
+				card.formattedNames.push({ ...meta, value: text() });
+				break;
+			case "X-NAME-LOCAL":
+			case "X-NAME-LATIN":
+				exactNames.push({ ...meta, value: text() });
+				break;
+			case "N": {
+				const [family = "", given = "", additional = "", prefix = "", suffix = ""] = parts(";");
+				card.structuredNames.push({ ...meta, family, given, additional, prefix, suffix });
+				card.reading ||= params["SORT-AS"] ?? "";
+				break;
+			}
+			case "X-PHONETIC-LAST-NAME":
+				phoneticLast = text();
+				break;
+			case "X-PHONETIC-FIRST-NAME":
+				phoneticFirst = text();
+				break;
+			case "SOUND":
+				card.reading ||= text();
+				break;
+			case "NICKNAME":
+				card.nickname = text();
+				break;
+			case "ORG": {
+				const [org = "", ...units] = parts(";");
+				card.orgs.push({ ...meta, name: org, department: units.join(";"), isCurrent });
+				break;
+			}
+			case "TITLE":
+				card.titles.push({ ...meta, value: text(), isCurrent });
+				break;
+			case "TEL": {
+				const phone = { ...contact, ...parsePhone(text()) };
+				card.phones.push(phone);
+				target = phone;
+				break;
+			}
+			case "EMAIL":
+			case "URL": {
+				let value = params["X-PRINTED"] ?? text();
+				if (name === "EMAIL" && /^mailto:/i.test(value)) value = decodeUriPart(value.slice(7));
+				const entry = { ...contact, value };
+				(name === "EMAIL" ? card.emails : card.urls).push(entry);
+				target = entry;
+				break;
+			}
+			case "ADR": {
+				const [
+					poBox = "",
+					extended = "",
+					street = "",
+					locality = "",
+					region = "",
+					postalCode = "",
+					country = "",
+				] = parts(";");
+				const printed = params["X-ORIGINAL"]
+					? Buffer.from(params["X-ORIGINAL"], "base64url").toString()
+					: undefined;
+				// A private newline hint may restore CRs but must agree with the visible street.
+				const original = printed?.replace(/\r\n?/g, "\n") === street ? printed : undefined;
+				const address = {
+					...contact,
+					...meta,
+					poBox,
+					extended,
+					street: original ?? street,
+					locality,
+					region,
+					postalCode,
+					country,
+					formattedLabel: original ?? params.LABEL ?? "",
+				};
+				card.addresses.push(address);
+				lastAddress.set(key, address);
+				lastAddress.set(`${key}.${language}`, address);
+				target = address;
+				break;
+			}
+			case "LABEL": {
+				const address = lastAddress.get(language ? `${key}.${language}` : key);
+				if (address && !address.formattedLabel) address.formattedLabel = text();
+				break;
+			}
+			case "IMPP":
+			case "X-SOCIALPROFILE":
+			case "X-OTHER-CONTACT": {
+				const uri = text();
+				const service =
+					name === "X-OTHER-CONTACT"
+						? "other"
+						: (params["X-SERVICE-TYPE"] ?? params["SERVICE-TYPE"] ?? types[0] ?? "").toLowerCase();
+				const entry = {
+					...contact,
+					uri,
+					service,
+					value: params["X-HANDLE"] ?? params["X-USER"] ?? uri,
+				};
+				card.socials.push(entry);
+				target = entry;
+				break;
+			}
+			case "X-ABLABEL": {
+				if (!key) continue;
+				const previous = targets.get(key);
+				if (previous && !previous.label) previous.label = text();
+				else pending.set(key, text());
+				continue;
+			}
+			case "CATEGORIES":
+				for (const category of parts(",")) if (category) card.categories.push(category);
+				break;
+			case "NOTE":
+				card.noteEntries.push({ ...meta, value: text() });
+				break;
+			default:
+				continue;
+		}
+		recognized = true;
+		if (target && key) {
+			pending.delete(key);
+			targets.set(key, target);
+		}
+	}
+	if (!recognized) return null;
+	// An extension kept out of the dial string is written at the end of the label.
+	for (const phone of card.phones) {
+		const noted =
+			phone.extension === "" ? /^(.*?)\s*(?:分機|ext\.?)\s*(\d+)$/i.exec(phone.label) : null;
+		if (noted) {
+			phone.label = noted[1] ?? "";
+			phone.extension = noted[2] ?? "";
+		}
+	}
+	const n = card.structuredNames[0];
+	card.structuredName = n ?? null;
+	card.formattedName =
+		card.formattedNames[0]?.value ??
+		(n ? [n.prefix, n.given, n.additional, n.family, n.suffix].filter(Boolean).join(" ") : "");
+	if (exactNames.length) card.formattedNames = exactNames;
+	card.reading = [phoneticLast, phoneticFirst].filter(Boolean).join(" ") || card.reading;
+	card.notes = card.noteEntries.map((entry) => entry.value);
+	card.note = card.notes.join("\n");
+	return card;
+}
+
+export function parseVCards(text: string): ParsedVCard[] {
+	if (typeof text !== "string") return [];
+	const cards: ParsedVCard[] = [];
+	let block: string[] | undefined;
+	for (const line of text.replace(/^\uFEFF/, "").split(/\r\n?|\n/)) {
+		// A space-prefixed marker can be the literal continuation of a long value.
+		if (/^BEGIN:VCARD\s*$/i.test(line)) block = [];
+		else if (block && /^END:VCARD\s*$/i.test(line)) {
+			const card = parseBlock(block);
+			if (card) cards.push(card);
+			block = undefined;
+		} else block?.push(line);
+	}
+	return cards;
+}

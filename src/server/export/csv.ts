@@ -1,0 +1,303 @@
+import type { Bilingual } from "../../shared/bilingual.ts";
+import type { Contact, Identity, PersonDetail } from "../../shared/model.ts";
+import { dialString } from "./content-line.ts";
+import { type ExportLabels, type ExportLanguage, exportLabels } from "./labels.ts";
+import {
+	addressBookName,
+	heldTitles,
+	needsRolesSummary,
+	relationshipFacts,
+	rolesSummary,
+	sideBySide,
+} from "./vcard.ts";
+
+const UTF8_BOM = "\uFEFF";
+const CRLF = "\r\n";
+
+export const CSV_HEADERS: readonly string[] = [
+	"person_id",
+	"name_local",
+	"name_latin",
+	"reading",
+	"nickname",
+	"organization_local",
+	"organization_latin",
+	"organization_kind",
+	"department_local",
+	"department_latin",
+	"titles_local",
+	"titles_latin",
+	"is_primary",
+	"is_current",
+	"mobile_phones",
+	"office_phones",
+	"fax",
+	"emails",
+	"address_local",
+	"address_latin",
+	"websites",
+	"other_contacts",
+	"tags",
+	"last_contacted",
+	"next_followup",
+	"note",
+];
+
+// Numbered columns expand to fit the largest contact. Keep the entire template here.
+const GOOGLE_HEADERS = {
+	fixed: [
+		"First Name",
+		"Middle Name",
+		"Last Name",
+		"Phonetic First Name",
+		"Phonetic Middle Name",
+		"Phonetic Last Name",
+		"Name Prefix",
+		"Name Suffix",
+		"Nickname",
+		"File As",
+		"Organization Name",
+		"Organization Title",
+		"Organization Department",
+		"Birthday",
+		"Notes",
+		"Photo",
+		"Labels",
+	],
+	groups: [
+		{ key: "E-mail", fields: ["Label", "Value"] },
+		{ key: "Phone", fields: ["Label", "Value"] },
+		{
+			key: "Address",
+			fields: [
+				"Label",
+				"Formatted",
+				"Street",
+				"City",
+				"PO Box",
+				"Region",
+				"Postal Code",
+				"Country",
+				"Extended Address",
+			],
+		},
+		{ key: "Website", fields: ["Label", "Value"] },
+	],
+} as const;
+
+// Allow formatted international numbers and semicolon-separated lists only if
+// every token has 7–15 dial digits and, optionally, a numeric extension.
+function plainPhone(token: string) {
+	const match = /^(\+?\d[\d ().-]{5,26}\d)(?: x\d{1,10}|,\d{1,10})?$/.exec(token.trim());
+	if (!match?.[1] || token.includes("--")) return false;
+	const digits = match[1].replace(/\D/g, "").length;
+	return digits >= 7 && digits <= 15;
+}
+
+export function neutralizeFormulaInjection(value: string): string {
+	if (value.startsWith("+") && !/[\r\n\t]/.test(value) && value.split(";").every(plainPhone))
+		return value;
+	return /^[=+\-@\t\r\n]/.test(value) ? `'${value}` : value;
+}
+
+function cell(value: string) {
+	const safe = neutralizeFormulaInjection(value);
+	return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+}
+
+function encode(headers: readonly string[], rows: string[][]) {
+	return UTF8_BOM + [headers, ...rows].map((row) => row.map(cell).join(",")).join(CRLF) + CRLF;
+}
+
+function phone(c: Contact) {
+	const number = c.normalized.trim() ? c.normalized : c.value;
+	return c.extension.trim() ? `${number} x${c.extension.trim()}` : number;
+}
+
+function buildIdentityRow(
+	person: PersonDetail,
+	id: Identity | null,
+	includePersonal: boolean,
+	labels: ExportLabels,
+) {
+	const contacts = [...(id?.contacts ?? []), ...(includePersonal ? person.contacts : [])];
+	const values = (
+		kind: Contact["kind"],
+		read: (c: Contact) => string = (c) => c.value || c.normalized,
+	) =>
+		contacts
+			.filter((c) => c.kind === kind)
+			.map(read)
+			.filter(Boolean)
+			.join("; ");
+	const titles = (script: keyof Bilingual) =>
+		id?.titles
+			.map((t) => t.title[script])
+			.filter(Boolean)
+			.join(" / ") ?? "";
+	const other = contacts
+		.filter((c) => !["phone", "mobile", "fax", "address", "email", "website"].includes(c.kind))
+		.map((c) => `${c.kind}:${c.value || c.normalized}`)
+		.join("; ");
+	const note = [
+		person.note,
+		id?.note,
+		person.nextFollowupNote && `${labels.followupNote}: ${person.nextFollowupNote}`,
+	]
+		.filter(Boolean)
+		.join("\n");
+	return [
+		person.id,
+		person.name.local,
+		person.name.latin,
+		person.reading,
+		person.nickname,
+		id?.organization?.name.local ?? "",
+		id?.organization?.name.latin ?? "",
+		id?.organization?.kind ?? "",
+		id?.department.local ?? "",
+		id?.department.latin ?? "",
+		titles("local"),
+		titles("latin"),
+		id ? String(id.isPrimary) : "",
+		id ? String(id.isCurrent) : "",
+		values("mobile", phone),
+		values("phone", phone),
+		values("fax", phone),
+		values("email"),
+		values("address", (c) => c.value),
+		values("address", (c) => c.valueLatin),
+		values("website"),
+		other,
+		person.tags.map((t) => t.name).join("; "),
+		person.lastContactedDate ?? "",
+		person.nextFollowupDate ?? "",
+		note,
+	];
+}
+
+export function toCsv(
+	people: readonly PersonDetail[],
+	options: { language?: ExportLanguage } = {},
+): string {
+	const labels = exportLabels(options.language);
+	const rows = people.flatMap((person) => {
+		// Personal details appear once, even for a person with no roles.
+		const primary = person.identities.find((id) => id.isPrimary) ?? person.identities[0];
+		if (!primary) return [buildIdentityRow(person, null, true, labels)];
+		return person.identities.map((id) => buildIdentityRow(person, id, id === primary, labels));
+	});
+	return encode(CSV_HEADERS, rows);
+}
+
+function googleNotes(person: PersonDetail, labels: ExportLabels) {
+	return [
+		person.note,
+		needsRolesSummary(person.identities) ? rolesSummary(person.identities, labels) : "",
+		relationshipFacts(person, labels).join("\n"),
+	]
+		.filter(Boolean)
+		.join("\n\n");
+}
+
+type GoogleGroup = (typeof GOOGLE_HEADERS.groups)[number]["key"];
+type Entry = { label: string; value: string };
+
+function googleRow(person: PersonDetail, prefer: keyof Bilingual, labels: ExportLabels) {
+	// Google shows one name, one organisation and one title: each holds both scripts side by side.
+	const [family, given, middle, prefix, suffix] = addressBookName(person.name, prefer);
+	const primary =
+		person.identities.find((id) => id.isPrimary && id.isCurrent) ??
+		person.identities.find((id) => id.isCurrent);
+	const groups: Record<GoogleGroup, Entry[]> = {
+		"E-mail": [],
+		Phone: [],
+		Address: [],
+		Website: [],
+	};
+	const accounts: string[] = [];
+	const identities = primary
+		? [primary, ...person.identities.filter((id) => id !== primary)]
+		: person.identities;
+	for (const c of [...identities.flatMap((id) => id.contacts), ...person.contacts]) {
+		const role = c.identityId === null ? "Home" : "Work";
+		const label = c.label || role;
+		const value = c.value || c.normalized;
+		switch (c.kind) {
+			case "email":
+				groups["E-mail"].push({ label, value });
+				break;
+			case "phone":
+			case "mobile":
+			case "fax": {
+				const fallback = c.kind === "mobile" ? "Mobile" : c.kind === "fax" ? `${role} Fax` : role;
+				// Google hands the value to the dialler, so the extension is written as a pause.
+				groups.Phone.push({
+					label: c.label || fallback,
+					value: dialString(c.normalized.trim() ? c.normalized : c.value, c.extension),
+				});
+				break;
+			}
+			case "address": {
+				const addresses = prefer === "local" ? [c.value, c.valueLatin] : [c.valueLatin, c.value];
+				for (const street of addresses) if (street) groups.Address.push({ label, value: street });
+				break;
+			}
+			case "website":
+				groups.Website.push({ label, value });
+				break;
+			default:
+				accounts.push(`${c.kind}${c.label ? ` (${c.label})` : ""}: ${value}`);
+		}
+	}
+	const notes = [googleNotes(person, labels), accounts.join("\n")].filter(Boolean).join("\n\n");
+	const fixed = [
+		given,
+		middle,
+		family,
+		"",
+		"",
+		person.reading,
+		prefix,
+		suffix,
+		person.nickname,
+		sideBySide(person.name, prefer),
+		primary?.organization ? sideBySide(primary.organization.name, prefer) : "",
+		primary ? heldTitles(primary, prefer) : "",
+		primary ? sideBySide(primary.department, prefer) : "",
+		"",
+		notes,
+		"",
+		person.tags.map((t) => t.name).join(" ::: "),
+	];
+	return { fixed, groups };
+}
+
+export function toGoogleCsv(
+	people: readonly PersonDetail[],
+	options: { prefer: "local" | "latin"; language?: ExportLanguage },
+): string {
+	const labels = exportLabels(options.language);
+	const rows = people.map((p) => googleRow(p, options.prefer, labels));
+	const headers: string[] = [...GOOGLE_HEADERS.fixed];
+	for (const { key, fields } of GOOGLE_HEADERS.groups) {
+		const count = rows.reduce((n, row) => Math.max(n, row.groups[key].length), 1);
+		for (let i = 0; i < count; i++) {
+			for (const field of fields) headers.push(`${key} ${i + 1} - ${field}`);
+			for (const row of rows) {
+				const entry = row.groups[key][i];
+				// Only Formatted and Street contain address data. Never infer components.
+				for (const field of fields) {
+					if (field === "Label") row.fixed.push(entry?.label ?? "");
+					else if (field === "Value" || field === "Formatted" || field === "Street")
+						row.fixed.push(entry?.value ?? "");
+					else row.fixed.push("");
+				}
+			}
+		}
+	}
+	return encode(
+		headers,
+		rows.map((row) => row.fixed),
+	);
+}

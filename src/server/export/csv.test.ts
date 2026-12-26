@@ -1,0 +1,250 @@
+import { expect, it } from "vitest";
+import { bilingual } from "../../shared/bilingual.ts";
+import { CSV_HEADERS, neutralizeFormulaInjection, toCsv, toGoogleCsv } from "./csv.ts";
+import { contact, person, role, title } from "./test-people.ts";
+
+// Read real records, including quoted line breaks and doubled quotes.
+function records(csv: string) {
+	expect(Buffer.from(csv).subarray(0, 3)).toEqual(Buffer.from([239, 187, 191]));
+	expect(csv.endsWith("\r\n")).toBe(true);
+	const rows: string[][] = [];
+	let row: string[] = [];
+	let quoted = false;
+	let value = "";
+	for (let i = 1; i < csv.length; i++) {
+		const ch = csv[i];
+		if (ch === '"') {
+			if (quoted && csv[i + 1] === '"') {
+				value += '"';
+				i++;
+			} else quoted = !quoted;
+		} else if (!quoted && (ch === "," || ch === "\r")) {
+			row.push(value);
+			value = "";
+			if (ch === "\r") {
+				expect(csv[++i]).toBe("\n");
+				rows.push(row);
+				row = [];
+			}
+		} else {
+			if (!quoted && ch === "\n") throw new Error("Bare LF outside quotes");
+			value += ch;
+		}
+	}
+	expect(quoted).toBe(false);
+	const headers = rows.shift() ?? [];
+	return rows.map((fields) => {
+		expect(fields).toHaveLength(headers.length);
+		return Object.fromEntries(headers.map((key, i) => [key, fields[i]]));
+	});
+}
+
+const taiwan = "台北市信義區信義路五段7號89樓";
+const japan = "〒100-0005 東京都千代田区丸の内一丁目９番１号";
+const latin = ' 89F, "Tower"\r\nTaipei ';
+const mobile = "+886 912 345 678";
+const sample = person({
+	reading: "Wang Da Ming",
+	nickname: "Dave",
+	note: 'Met "in person",\non Tuesday',
+	lastContactedDate: "2026-01-02",
+	nextFollowupDate: "2026-05-06",
+	nextFollowupNote: "Invite",
+	tags: [{ name: "Demo", id: "tag", category: "custom", source: "user" }],
+	contacts: [
+		contact("mobile", mobile, { identityId: null }),
+		contact("wechat", "sample", { identityId: null }),
+	],
+	identities: [
+		role({
+			id: "past",
+			isCurrent: false,
+			isPrimary: false,
+			organization: {
+				id: "org2",
+				kind: "academic",
+				name: bilingual("範例大學", "Example University"),
+			},
+			titles: [title("教授", "Professor")],
+			contacts: [
+				contact("address", japan, { identityId: "past" }),
+				contact("email", "old@example.test", { identityId: "past" }),
+			],
+		}),
+		role({
+			note: "Research",
+			titles: [
+				title("助理", "Assistant", false),
+				title("經理", "Manager"),
+				title("顧問", "Advisor"),
+			],
+			contacts: [
+				contact("phone", "02 12345678", {
+					normalized: "+886212345678",
+					extension: "42",
+					label: "Direct",
+				}),
+				contact("fax", "12345678"),
+				contact("email", "Me@example.test"),
+				contact("address", taiwan, { valueLatin: latin, label: "Office" }),
+				contact("website", "https://example.test"),
+				contact("line", "@demo"),
+			],
+		}),
+	],
+});
+
+it("writes all columns per identity and places personal contacts on the primary row once", () => {
+	const csv = toCsv([sample]);
+	expect(csv).toContain('"Met ""in person"",\non Tuesday');
+	const rows = records(csv);
+	expect(rows).toHaveLength(2);
+	expect(rows[0]).toMatchObject({
+		is_current: "false",
+		is_primary: "false",
+		address_local: japan,
+		mobile_phones: "",
+		emails: "old@example.test",
+	});
+	expect(rows[1]).toEqual({
+		person_id: sample.id,
+		name_local: "王大明",
+		name_latin: "David Wang",
+		reading: "Wang Da Ming",
+		nickname: "Dave",
+		organization_local: "範例科技",
+		organization_latin: "Example Co.",
+		organization_kind: "company",
+		department_local: "研發",
+		department_latin: "R&D",
+		titles_local: "助理 / 經理 / 顧問",
+		titles_latin: "Assistant / Manager / Advisor",
+		is_primary: "true",
+		is_current: "true",
+		mobile_phones: mobile,
+		office_phones: "+886212345678 x42",
+		fax: "12345678",
+		emails: "Me@example.test",
+		address_local: taiwan,
+		address_latin: latin,
+		websites: "https://example.test",
+		other_contacts: "line:@demo; wechat:sample",
+		tags: "Demo",
+		last_contacted: "2026-01-02",
+		next_followup: "2026-05-06",
+		note: `${sample.note}\nResearch\n聯絡備註: Invite`,
+	});
+});
+it.each(["local", "latin"] as const)(
+	"preserves both full addresses and every title with %s first",
+	(prefer) => {
+		const rows = records(toGoogleCsv([sample, person()], { prefer, language: "en" }));
+		expect(rows).toHaveLength(2);
+		const [row, empty] = rows;
+		const local = prefer === "local";
+		expect(row).toMatchObject({
+			// One name field holds both scripts, so neither is hidden and either finds the contact.
+			"First Name": "",
+			"Middle Name": "",
+			"Last Name": local ? "王大明 David Wang" : "David Wang 王大明",
+			"Phonetic Last Name": "Wang Da Ming",
+			Nickname: "Dave",
+			"File As": local ? "王大明 David Wang" : "David Wang 王大明",
+			"Organization Name": local ? "範例科技 Example Co." : "Example Co. 範例科技",
+			"Organization Department": local ? "研發 R&D" : "R&D 研發",
+			"Organization Title": local ? "經理 Manager / 顧問 Advisor" : "Manager 經理 / Advisor 顧問",
+			Labels: "Demo",
+			"E-mail 1 - Label": "Work",
+			"E-mail 1 - Value": "Me@example.test",
+			"E-mail 2 - Value": "old@example.test",
+			"Phone 1 - Label": "Direct",
+			// Written as a pause, the form Google hands to the dialler.
+			"Phone 1 - Value": "+886212345678,42",
+			"Phone 2 - Label": "Work Fax",
+			"Phone 3 - Value": mobile,
+			"Address 1 - Label": "Office",
+			"Website 1 - Label": "Work",
+			"Website 1 - Value": "https://example.test",
+		});
+		const addresses = local ? [taiwan, latin, japan] : [latin, taiwan, japan];
+		addresses.forEach((address, i) => {
+			const key = `Address ${i + 1} - `;
+			for (const field of ["Street", "Formatted"])
+				expect(Buffer.from(row?.[key + field] ?? "")).toEqual(Buffer.from(address));
+			for (const field of [
+				"City",
+				"Region",
+				"Postal Code",
+				"Country",
+				"PO Box",
+				"Extended Address",
+			])
+				expect(row?.[key + field]).toBe("");
+		});
+		expect(empty).toMatchObject({
+			"Organization Name": "",
+			"Address 3 - Street": "",
+			"Website 1 - Value": "",
+			"Phone 3 - Label": "",
+		});
+		for (const fact of [
+			sample.note,
+			"Primary identity: 範例科技 / Example Co. — 研發 / R&D",
+			"研發 / R&D",
+			"經理 / Manager",
+			"顧問 / Advisor",
+			"Past title: 助理 / Assistant",
+			"Past identity: 範例大學 / Example University",
+			"教授 / Professor",
+			"Research",
+			"line: @demo",
+			"wechat: sample",
+			"Invite",
+		])
+			expect(row?.Notes).toContain(fact);
+	},
+);
+it("prefixes formula cells in both exports while leaving plain international numbers usable", () => {
+	for (const attack of [
+		'=HYPERLINK("https://example.test","Go")',
+		"+cmd|'/C x'!A0",
+		"-1",
+		"@SUM(A1)",
+		"\tfoo",
+		"\rfoo",
+		"+1+1",
+		"+12345678; +cmd|x",
+	]) {
+		expect(neutralizeFormulaInjection(attack)).toBe(`'${attack}`);
+		const p = person({
+			nickname: attack,
+			contacts: [contact("phone", attack, { identityId: null })],
+		});
+		expect(records(toCsv([p]))[0]).toMatchObject({
+			nickname: `'${attack}`,
+			office_phones: `'${attack}`,
+		});
+		expect(records(toGoogleCsv([p], { prefer: "local" }))[0]).toMatchObject({
+			Nickname: `'${attack}`,
+			"Phone 1 - Value": `'${attack}`,
+		});
+	}
+	for (const value of [mobile, "+886212345678 x42", "+886212345678,42", `${mobile}; +12345678901`])
+		expect(neutralizeFormulaInjection(value)).toBe(value);
+});
+it("writes just headers for empty inputs and keeps a person without a role", () => {
+	expect(toCsv([])).toBe(`\uFEFF${CSV_HEADERS.join(",")}\r\n`);
+	expect(records(toGoogleCsv([], { prefer: "latin" }))).toEqual([]);
+	const p = person({ contacts: [contact("email", "personal@example.test", { identityId: null })] });
+	expect(records(toCsv([p]))).toMatchObject([
+		{
+			name_local: "王大明",
+			is_primary: "",
+			organization_local: "",
+			emails: "personal@example.test",
+		},
+	]);
+	expect(records(toGoogleCsv([p], { prefer: "latin" }))).toMatchObject([
+		{ "E-mail 1 - Label": "Home", "E-mail 1 - Value": "personal@example.test" },
+	]);
+});
