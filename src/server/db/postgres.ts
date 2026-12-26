@@ -1,8 +1,12 @@
+import { createHash } from "node:crypto";
 import {
 	type ColumnDefinitionNode,
+	CompiledQuery,
+	type DatabaseConnection,
 	type DatabaseIntrospector,
 	type DatabaseMetadataOptions,
 	DataTypeNode,
+	type Driver,
 	type Kysely,
 	type KyselyPlugin,
 	OperationNodeTransformer,
@@ -10,6 +14,7 @@ import {
 	type PluginTransformResultArgs,
 	PostgresDialect,
 	type PostgresDialectConfig,
+	PostgresDriver,
 	PostgresIntrospector,
 	type QueryId,
 	type QueryResult,
@@ -17,6 +22,7 @@ import {
 	type SchemaMetadata,
 	sql,
 	type TableMetadata,
+	type TransactionSettings,
 	type UnknownRow,
 } from "kysely";
 import { DEFAULT_MIGRATION_LOCK_TABLE, DEFAULT_MIGRATION_TABLE } from "kysely/migration";
@@ -24,8 +30,8 @@ import pg from "pg";
 
 /**
  * Where Postgres has to be told to behave like SQLite, so that the same queries give the same
- * answers on both: how numbers and text come back, what the migrations create, and what the
- * migrator gets to see of a database it shares with others.
+ * answers on both: how numbers and text come back, what the migrations create, how transactions
+ * take turns, and what the migrator gets to see of a database it shares with others.
  */
 
 /** Object id of `bigint`, the type of every `count(*)`. */
@@ -173,13 +179,73 @@ class SchemaIntrospector implements DatabaseIntrospector {
 	}
 }
 
-/** Kysely's Postgres dialect for one installation in one schema: it describes that schema only. */
+/**
+ * The key of the lock that the transactions of one installation take turns on. Advisory locks
+ * are numbered per database, so the number is drawn from the schema, which is the installation.
+ */
+function writerLockKey(schema: string): bigint {
+	return createHash("sha256").update(`my-network writer ${schema}`).digest().readBigInt64BE(0);
+}
+
+/**
+ * Makes the transactions of one installation take turns, as SQLite does.
+ *
+ * SQLite runs one transaction at a time, and everything above this layer was written, and is
+ * tested, on that: a transaction reads, decides and writes, and nothing changes in between.
+ * Postgres lets transactions run side by side, and at its default isolation each statement sees
+ * what others have committed since the last one. Two requests that both read "no passphrase
+ * yet" would then both set one; two that both read revision 3 of a card would both make it 4.
+ *
+ * So every transaction first takes one lock per installation, held until it commits or rolls
+ * back and shared by every process that uses the schema. Single statements outside a transaction
+ * do not take it: they are atomic by themselves, and the job queue lives on that.
+ *
+ * It is a transaction-level advisory lock, which also works through a pooler in transaction
+ * mode. A transaction that asked for a snapshot (repeatable read, serializable) gets its snapshot
+ * when it starts to wait; should the transaction it waited for have changed a row it then writes,
+ * Postgres fails it with a serialization error instead of letting it overwrite.
+ */
+class SerialTransactionsDriver extends PostgresDriver {
+	readonly #lock: CompiledQuery;
+
+	constructor(config: PostgresDialectConfig, schema: string) {
+		super(config);
+		this.#lock = CompiledQuery.raw(
+			`select pg_advisory_xact_lock('${writerLockKey(schema)}'::bigint)`,
+		);
+	}
+
+	override async beginTransaction(
+		connection: DatabaseConnection,
+		settings: TransactionSettings,
+	): Promise<void> {
+		await super.beginTransaction(connection, settings);
+		try {
+			await connection.executeQuery(this.#lock);
+		} catch (error) {
+			// The caller only rolls back what it knows has begun, and this has.
+			await connection.executeQuery(CompiledQuery.raw("rollback"));
+			throw error;
+		}
+	}
+}
+
+/**
+ * Kysely's Postgres dialect for one installation in one schema: its transactions take turns, and
+ * it describes that schema only.
+ */
 export class SchemaPostgresDialect extends PostgresDialect {
+	readonly #config: PostgresDialectConfig;
 	readonly #schema: string;
 
 	constructor(config: PostgresDialectConfig, schema: string) {
 		super(config);
+		this.#config = config;
 		this.#schema = schema;
+	}
+
+	override createDriver(): Driver {
+		return new SerialTransactionsDriver(this.#config, this.#schema);
 	}
 
 	override createIntrospector(db: Kysely<unknown>): DatabaseIntrospector {
