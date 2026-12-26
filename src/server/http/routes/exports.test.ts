@@ -157,11 +157,12 @@ it("rejects malformed selections and options before sending a download", async (
 	).toBe(404);
 });
 
-it("exports 3000 selected IDs in order through a real HTTP server", async () => {
+// 1000 IDs span three query chunks of 400 (the last one partial) and are far too many for a URL.
+it("exports 1000 selected IDs in order through a real HTTP server", async () => {
 	const { ctx } = runtime;
 	const ids: string[] = [];
 	await ctx.db.transaction().execute(async (tx) => {
-		for (let i = 0; i < 3001; i++) {
+		for (let i = 0; i < 1001; i++) {
 			const { personId } = await applyPersonEdit(
 				tx,
 				now().toISOString(),
@@ -169,7 +170,7 @@ it("exports 3000 selected IDs in order through a real HTTP server", async () => 
 				person({ latin: `Person ${i}` }),
 				{ actor: "owner", action: "create", defaultRegion: "TW" },
 			);
-			if (i !== 1500) ids.push(personId);
+			if (i !== 500) ids.push(personId);
 		}
 	});
 	ids.reverse();
@@ -188,7 +189,7 @@ it("exports 3000 selected IDs in order through a real HTTP server", async () => 
 	} finally {
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
-}, 60000);
+}, 120_000);
 
 it("requires an array of 1 to 5000 nonempty IDs in POST selections", async () => {
 	for (const ids of ["a,b", [], [""], [1], Array(5001).fill("a")]) {

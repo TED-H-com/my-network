@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntime } from "../../src/server/bootstrap.ts";
 import { loadConfig } from "../../src/server/config.ts";
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
@@ -18,6 +18,10 @@ import { MOCK_API_KEY } from "../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../tools/mock-upstream/testkit.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { wangDaming } from "../helpers/people.ts";
+
+// Each test starts the CLI several times as a child process. On a busy four-core CI runner one start
+// can take seconds, so these tests get more time than the suite's default.
+vi.setConfig({ testTimeout: 120_000 });
 
 let dir: string;
 beforeEach(async () => {
