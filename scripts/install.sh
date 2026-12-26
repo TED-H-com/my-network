@@ -8,8 +8,8 @@ fail() {
 }
 
 usage() {
-	printf '%s\n' 'Usage: scripts/install.sh [--yes] [--data DIR] [--bind IP] [--port PORT]' \
-		'Defaults for a new install are ~/my-network-data, 127.0.0.1 and 8787.' \
+	printf '%s\n' 'Usage: scripts/install.sh [--yes] [--data DIR] [--bind IP] [--port PORT] [--time-zone ZONE]' \
+		'Defaults for a new install are ~/my-network-data, 127.0.0.1, 8787 and the host time zone.' \
 		'With an existing .env, options apply to this invocation only.'
 }
 
@@ -17,22 +17,50 @@ yes=false
 data=${MYNETWORK_DATA_PATH:-}
 bind=${MYNETWORK_BIND:-}
 port=${MYNETWORK_HOST_PORT:-}
+zone=${MYNETWORK_TIME_ZONE:-}
 while (($#)); do
 	case "$1" in
 		--help|-h) usage; exit 0 ;;
 		--yes) yes=true ;;
-		--data|--bind|--port)
+		--data|--bind|--port|--time-zone)
 			[[ -n ${2:-} && $2 != --* ]] || fail "$1 requires a value"
 			case "$1" in
 				--data) data=$2 ;;
 				--bind) bind=$2 ;;
 				--port) port=$2 ;;
+				--time-zone) zone=$2 ;;
 			esac
 			shift ;;
 		*) usage >&2; fail "Unknown option: $1" ;;
 	esac
 	shift
 done
+
+# The container's own clock is UTC. Received dates and follow-up reminders follow the owner's
+# day, so a new install takes the host's IANA zone unless one is given.
+host_zone() {
+	local found=""
+	if command -v timedatectl >/dev/null 2>&1; then
+		found=$(timedatectl show -p Timezone --value 2>/dev/null || true)
+	fi
+	if [[ -z $found && -r /etc/timezone ]]; then found=$(head -n 1 /etc/timezone); fi
+	if [[ -z $found && -L /etc/localtime ]]; then
+		found=$(readlink /etc/localtime)
+		found=${found##*/zoneinfo/}
+	fi
+	printf '%s' "$found"
+}
+valid_zone() {
+	[[ $1 =~ ^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$ ]] || return 1
+	# The server checks the name again; this catches a typo before anything is built.
+	[[ ! -d /usr/share/zoneinfo || -f /usr/share/zoneinfo/$1 ]]
+}
+if [[ -n $zone ]]; then
+	valid_zone "$zone" || fail "Not an IANA time zone name: $zone (for example Asia/Taipei)."
+else
+	zone=$(host_zone)
+	valid_zone "$zone" || zone=""
+fi
 
 # Resolve a relative --data from the caller's directory before switching to the Compose project.
 if [[ -n $data && $data != /* ]]; then data=$PWD/$data; fi
@@ -72,6 +100,7 @@ export MYNETWORK_DATA_PATH="$data" MYNETWORK_BIND="$bind" MYNETWORK_HOST_PORT="$
 docker compose config --quiet
 
 printf 'Data folder: %s\nBind address: %s:%s\n' "$data" "$bind" "$port"
+if [[ ! -e .env ]]; then printf 'Time zone: %s\n' "${zone:-UTC (none found on this host)}"; fi
 if [[ $yes == false ]]; then
 	read -r -p "Build and start My Network? [y/N] " answer
 	[[ $answer == [yY] || $answer == [yY][eE][sS] ]] || exit 0
@@ -95,6 +124,7 @@ if [[ ! -e .env ]]; then
 				MYNETWORK_BIND=*) printf 'MYNETWORK_BIND=%s\n' "$bind" ;;
 				MYNETWORK_HOST_PORT=*) printf 'MYNETWORK_HOST_PORT=%s\n' "$port" ;;
 				MYNETWORK_CONTAINER_USER=*) printf 'MYNETWORK_CONTAINER_USER=%s\n' "$user" ;;
+				MYNETWORK_TIME_ZONE=*) printf 'MYNETWORK_TIME_ZONE=%s\n' "$zone" ;;
 				*) printf '%s\n' "$line" ;;
 			esac
 		done < .env.example > .env
