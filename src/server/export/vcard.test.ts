@@ -1,8 +1,8 @@
 import sharp from "sharp";
 import { expect, it } from "vitest";
+import { contact, person, role, title } from "../../../test/helpers/person-detail.ts";
 import { bilingual } from "../../shared/bilingual.ts";
 import { exportLabels } from "./labels.ts";
-import { contact, person, role, title } from "./test-people.ts";
 import {
 	detectLocalLanguage,
 	escapeVCardValue,

@@ -1,9 +1,9 @@
 import { Buffer } from "node:buffer";
 import { expect, it } from "vitest";
+import { contact, person, role, title } from "../../../test/helpers/person-detail.ts";
 import { bilingual } from "../../shared/bilingual.ts";
 import { cardDraftSchema } from "../../shared/extraction.ts";
 import { toCsv, toGoogleCsv } from "../export/csv.ts";
-import { contact, person, role, title } from "../export/test-people.ts";
 import { toVCards } from "../export/vcard.ts";
 import { parseImportFile } from "./index.ts";
 

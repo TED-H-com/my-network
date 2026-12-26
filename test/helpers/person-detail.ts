@@ -1,5 +1,5 @@
-import { bilingual } from "../../shared/bilingual.ts";
-import type { Contact, Identity, PersonDetail, Title } from "../../shared/model.ts";
+import { bilingual } from "../../src/shared/bilingual.ts";
+import type { Contact, Identity, PersonDetail, Title } from "../../src/shared/model.ts";
 
 export function contact(
 	kind: Contact["kind"],

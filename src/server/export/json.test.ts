@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
+import { contact, person, role } from "../../../test/helpers/person-detail.ts";
 import { EXPORT_FORMAT, EXPORT_VERSION, parseJsonExport, toJsonExport } from "./json.ts";
-import { contact, person, role } from "./test-people.ts";
 
 const meta = { exportedAt: "2026-06-01T12:34:56Z", appVersion: "1.2.3" };
 const envelope = { format: EXPORT_FORMAT, version: EXPORT_VERSION, ...meta, people: [] };

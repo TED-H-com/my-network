@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
+import { contact, person, role, title } from "../../../test/helpers/person-detail.ts";
 import { bilingual } from "../../shared/bilingual.ts";
 import { CSV_HEADERS, neutralizeFormulaInjection, toCsv, toGoogleCsv } from "./csv.ts";
-import { contact, person, role, title } from "./test-people.ts";
 
 // Read real records, including quoted line breaks and doubled quotes.
 function records(csv: string) {
