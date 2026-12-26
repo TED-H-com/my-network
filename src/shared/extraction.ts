@@ -72,6 +72,42 @@ export const uncertainFieldSchema = z.object({
 });
 export type UncertainField = z.infer<typeof uncertainFieldSchema>;
 
+/**
+ * Reasons the server itself gives for doubting a value, as opposed to the sentences a model
+ * writes. They start with `@` so the app can show them in the owner's language, and may carry a
+ * value after a colon: `@qr_mismatch:王大明`.
+ */
+export const CHECK_REASONS = {
+	invalidEmail: "@invalid_email",
+	invalidPhone: "@invalid_phone",
+	invalidUrl: "@invalid_url",
+	/**
+	 * The field holds what was read from the print. The card's QR code gives a value that is close
+	 * to it but not the same; that value is the detail.
+	 */
+	qrMismatch: "@qr_mismatch",
+	/**
+	 * The field holds the value from the card's QR code, because the print was read as something
+	 * one or two characters away from it; that reading is the detail.
+	 */
+	qrReplaced: "@qr_replaced",
+} as const;
+export type CheckReason = (typeof CHECK_REASONS)[keyof typeof CHECK_REASONS];
+
+export function checkReason(code: CheckReason, detail = ""): string {
+	return detail === "" ? code : `${code}:${detail}`;
+}
+
+/** Splits a reason written by `checkReason`. Null for a sentence a model or a person wrote. */
+export function parseCheckReason(reason: string): { code: CheckReason; detail: string } | null {
+	if (!reason.startsWith("@")) return null;
+	const cut = reason.indexOf(":");
+	const code = cut === -1 ? reason : reason.slice(0, cut);
+	const known = Object.values(CHECK_REASONS).find((value) => value === code);
+	if (known === undefined) return null;
+	return { code: known, detail: cut === -1 ? "" : reason.slice(cut + 1) };
+}
+
 export const UPRIGHT_ROTATIONS = ["0", "90", "180", "270"] as const;
 
 export const cardExtractionSchema = z.object({
