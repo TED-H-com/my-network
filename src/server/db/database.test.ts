@@ -4,13 +4,17 @@ import { person } from "../../../test/helpers/people.ts";
 import {
 	createTestRuntime,
 	TEST_DIALECT,
+	TEST_PG_URL,
 	type TestRuntime,
+	testSchema,
 } from "../../../test/helpers/runtime.ts";
 import { peopleQuerySchema } from "../../shared/api.ts";
 import { newId } from "../../shared/ids.ts";
 import { BACKUP_TABLES } from "../backup/index.ts";
 import type { AppContext } from "../context.ts";
 import { getPerson, listPeople, savePerson } from "../domain/people.ts";
+import { type DatabaseHandle, openPostgres } from "./connect.ts";
+import type { Queryable } from "./schema.ts";
 
 /**
  * What the code above the database relies on without saying so, because SQLite does it that way.
@@ -260,5 +264,61 @@ describe.skipIf(TEST_DIALECT !== "postgres")("a Postgres schema", () => {
 			withInternalKyselyTables: true,
 		});
 		expect(withKysely).toHaveLength(ours.length + 2);
+	});
+});
+
+// A SQLite file has no server whose settings could round what it hands over.
+describe.skipIf(TEST_PG_URL === null)("a Postgres server set to print fifteen digits", () => {
+	// 0.8299999833106995, which such a server hands over as 0.829999983310699.
+	const score = Math.fround(0.83);
+	let runtime: TestRuntime;
+	let rounding: DatabaseHandle;
+
+	const scoreIn = async (db: Queryable): Promise<number> =>
+		(await db.selectFrom("face").select("score").executeTakeFirstOrThrow()).score;
+
+	beforeEach(async () => {
+		runtime = await createTestRuntime();
+		// What Supabase sets for every database it runs, asked for here by the connection itself.
+		const url = new URL(TEST_PG_URL ?? "");
+		url.searchParams.set("options", "-c extra_float_digits=0");
+		rounding = await openPostgres(url.href, testSchema(runtime.dataDir));
+		await rounding.db
+			.insertInto("face")
+			.values({
+				id: newId(),
+				person_photo_id: null,
+				card_image_id: null,
+				box_json: "{}",
+				landmarks_json: "[]",
+				score,
+				embedding: Buffer.alloc(4),
+				model: "test-model",
+				crop_sha: null,
+				person_id: null,
+				assigned_at: null,
+				created_at: runtime.ctx.now().toISOString(),
+			})
+			.execute();
+	});
+	afterEach(async () => {
+		await rounding.close();
+		await runtime.dispose();
+	});
+
+	it("is asked for every digit by each connection, so a fraction comes back as it was stored", async () => {
+		expect(await scoreIn(rounding.db)).toBe(score);
+		// Several readers at once, so that more connections than the first are opened.
+		const read = await Promise.all(Array.from({ length: 6 }, () => scoreIn(rounding.db)));
+		expect(read).toEqual(Array.from({ length: 6 }, () => score));
+	});
+
+	it("is asked again by every transaction, for the session that never heard the first request", async () => {
+		await rounding.db.connection().execute(async (connection) => {
+			// What a pooler in transaction mode may hand out: a session nobody has prepared.
+			await sql`set extra_float_digits = 0`.execute(connection);
+			expect(await scoreIn(connection)).toBe(0.829999983310699);
+			expect(await connection.transaction().execute(scoreIn)).toBe(score);
+		});
 	});
 });

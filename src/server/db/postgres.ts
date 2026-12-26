@@ -132,6 +132,24 @@ export class StorableTextPlugin implements KyselyPlugin {
 	}
 }
 
+/**
+ * How many digits beyond fifteen a server prints of a `double precision`. With none
+ * (`extra_float_digits = 0`: the default before Postgres 12, and what Supabase configures to this
+ * day) a score stored as 0.8299999833106995 is handed over as 0.829999983310699, which is not
+ * what was stored, not what SQLite gives, and not what a backup of the same records taken on
+ * SQLite holds. With three, every version prints a number that reads back as the one stored.
+ */
+const EXACT_FLOATS = "3";
+
+/**
+ * Asked of every new connection. It is the state of a session, the only one kept here, so it holds
+ * for a connection of our own and for a pooler that gives each client a session. A pooler in
+ * transaction mode keeps none: there the transactions still ask for themselves (see
+ * `SerialTransactionsDriver`), and a single statement outside one may read a fraction rounded in
+ * its sixteenth digit.
+ */
+const exactFloats = CompiledQuery.raw(`set extra_float_digits = ${EXACT_FLOATS}`);
+
 interface ColumnRow {
 	table: string;
 	table_type: string;
@@ -247,6 +265,10 @@ function writerLockKey(schema: string): bigint {
  * mode. A transaction that asked for a snapshot (repeatable read, serializable) gets its snapshot
  * when it starts to wait; should the transaction it waited for have changed a row it then writes,
  * Postgres fails it with a serialization error instead of letting it overwrite.
+ *
+ * The same statement asks for exact fractions for as long as the transaction lasts, whatever the
+ * session it runs in was told: a backup is read in a transaction, and has to be exact wherever
+ * it is taken.
  */
 class SerialTransactionsDriver extends PostgresDriver {
 	readonly #lock: CompiledQuery;
@@ -254,7 +276,7 @@ class SerialTransactionsDriver extends PostgresDriver {
 	constructor(config: PostgresDialectConfig, schema: string) {
 		super(config);
 		this.#lock = CompiledQuery.raw(
-			`select pg_advisory_xact_lock('${writerLockKey(schema)}'::bigint)`,
+			`select pg_advisory_xact_lock('${writerLockKey(schema)}'::bigint), set_config('extra_float_digits', '${EXACT_FLOATS}', true)`,
 		);
 	}
 
@@ -274,16 +296,23 @@ class SerialTransactionsDriver extends PostgresDriver {
 }
 
 /**
- * Kysely's Postgres dialect for one installation in one schema: its transactions take turns, and
- * it describes that schema only.
+ * Kysely's Postgres dialect for one installation in one schema: its transactions take turns, its
+ * connections hand fractions over exactly, and it describes that schema only.
  */
 export class SchemaPostgresDialect extends PostgresDialect {
 	readonly #config: PostgresDialectConfig;
 	readonly #schema: string;
 
 	constructor(config: PostgresDialectConfig, schema: string) {
-		super(config);
-		this.#config = config;
+		const configured: PostgresDialectConfig = {
+			...config,
+			onCreateConnection: async (connection, options) => {
+				await connection.executeQuery(exactFloats);
+				await config.onCreateConnection?.(connection, options);
+			},
+		};
+		super(configured);
+		this.#config = configured;
 		this.#schema = schema;
 	}
 
