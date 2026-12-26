@@ -16,6 +16,7 @@ import {
 	openSqlite,
 } from "../../src/server/db/connect.ts";
 import type { SqlDialect } from "../../src/server/db/schema.ts";
+import { AnyOrder } from "./staging.ts";
 
 /**
  * `MYNETWORK_TEST_PG_URL`: a Postgres connection string. When set, every test runtime keeps its
@@ -26,6 +27,13 @@ export const TEST_PG_URL: string | null = process.env.MYNETWORK_TEST_PG_URL?.tri
 
 /** The dialect the suite runs on, for the few tests that are about one of them only. */
 export const TEST_DIALECT: SqlDialect = TEST_PG_URL === null ? "sqlite" : "postgres";
+
+/**
+ * `MYNETWORK_TEST_ANY_ORDER=1`: every test runtime reads its records through `AnyOrder`, so rows
+ * come in another order each time wherever a query asks for none. The whole suite run this way,
+ * on either database, shows what leans on an order that no database promises.
+ */
+const TEST_ANY_ORDER = process.env.MYNETWORK_TEST_ANY_ORDER === "1";
 
 export interface TestRuntime extends AppRuntime {
 	config: AppConfig;
@@ -49,19 +57,25 @@ export function testSchema(dataDir: string): string {
 	return `mn_test_${createHash("sha256").update(dataDir).digest("hex").slice(0, 24)}`;
 }
 
+/** Brings a database the helper opened itself up to date, as `openDatabase` would have. */
+async function migrated(handle: DatabaseHandle): Promise<DatabaseHandle> {
+	try {
+		await migrateToLatest(handle);
+	} catch (error) {
+		await handle.close();
+		throw error;
+	}
+	return TEST_ANY_ORDER ? { ...handle, db: handle.db.withPlugin(new AnyOrder()) } : handle;
+}
+
 function postgresStorage(url: string, dataDir: string): RuntimeOverrides {
-	return {
-		database: async () => {
-			const handle = await openPostgres(url, testSchema(dataDir));
-			try {
-				await migrateToLatest(handle);
-			} catch (error) {
-				await handle.close();
-				throw error;
-			}
-			return handle;
-		},
-	};
+	return { database: async () => migrated(await openPostgres(url, testSchema(dataDir))) };
+}
+
+/** Nothing as a rule: the data directory says where the file is, and the runtime opens it. */
+function sqliteStorage(dataDir: string): RuntimeOverrides {
+	if (!TEST_ANY_ORDER) return {};
+	return { database: () => migrated(openSqlite(join(dataDir, "my-network.db"))) };
 }
 
 /**
@@ -100,7 +114,8 @@ export async function createTestRuntime(
 		{ MYNETWORK_LOG_LEVEL: "silent", MYNETWORK_FACE_MODELS: "manual", ...env },
 		{ dataDir, port: 0, webDir: join(dataDir, "no-web-client") },
 	);
-	const storage = TEST_PG_URL === null ? {} : postgresStorage(TEST_PG_URL, dataDir);
+	const storage =
+		TEST_PG_URL === null ? sqliteStorage(dataDir) : postgresStorage(TEST_PG_URL, dataDir);
 	const discard = async (): Promise<void> => {
 		if (TEST_PG_URL !== null) await dropSchema(TEST_PG_URL, testSchema(dataDir));
 		await rm(dataDir, { recursive: true, force: true });
