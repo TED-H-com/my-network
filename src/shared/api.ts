@@ -275,16 +275,37 @@ export function blobUrl(sha256: string): string {
 	return `/api/blobs/${sha256}`;
 }
 
+const splitList = (value: unknown, separator: string): unknown =>
+	typeof value === "string"
+		? value
+				.split(separator)
+				.map((part) => part.trim())
+				.filter((part) => part !== "")
+		: value;
+
 /** A list written in a query string as `a,b,c`. */
 const csvList = z.preprocess(
-	(value) =>
-		typeof value === "string"
-			? value
-					.split(",")
-					.map((part) => part.trim())
-					.filter((part) => part !== "")
-			: value,
+	(value) => splitList(value, ","),
 	z.array(z.string()).max(50).default([]),
+);
+
+export const MAX_KEYWORD_GROUPS = 8;
+export const MAX_ALTERNATIVES = 8;
+
+/**
+ * Groups of alternative keywords, written in a query string as `台北|taipei,半導體|semiconductor`:
+ * of each group at least one word must appear. This is how a search reaches text that may be
+ * stored in either language.
+ */
+const keywordGroups = z.preprocess(
+	(value) => {
+		const groups = splitList(value, ",");
+		return Array.isArray(groups) ? groups.map((group) => splitList(group, "|")) : groups;
+	},
+	z
+		.array(z.array(z.string().max(80)).max(MAX_ALTERNATIVES))
+		.max(MAX_KEYWORD_GROUPS)
+		.default([]),
 );
 const dateParam = z.string().refine(isIsoDate, "must be a date written as YYYY-MM-DD").optional();
 
@@ -295,7 +316,14 @@ export const peopleQuerySchema = z.object({
 	q: z.string().trim().max(200).default(""),
 	/** People who carry all of these tags. */
 	tagIds: csvList,
+	/** Keyword groups: every group must be found, by any one of its words. */
+	any: keywordGroups,
 	organizationId: z.string().min(1).optional(),
+	/** People with a role at an organisation of one of these kinds. */
+	orgKinds: z.preprocess(
+		(value) => splitList(value, ","),
+		z.array(z.enum(ORG_KINDS)).max(ORG_KINDS.length).default([]),
+	),
 	status: z.enum(["active", "archived"]).default("active"),
 	/** The owner's own profile is kept out of the contact list unless asked for. */
 	self: z.enum(["exclude", "include", "only"]).default("exclude"),
@@ -305,6 +333,11 @@ export const peopleQuerySchema = z.object({
 	/** Received a card from them within these dates (inclusive). */
 	receivedFrom: dateParam,
 	receivedTo: dateParam,
+	/** Last in touch within these dates (inclusive). */
+	contactedFrom: dateParam,
+	contactedTo: dateParam,
+	/** Never in touch, or not since before this date. */
+	notContactedSince: dateParam,
 	sort: z.enum(PEOPLE_SORTS).default("name"),
 	limit: z.coerce.number().int().min(1).max(200).default(50),
 	cursor: z
@@ -313,6 +346,48 @@ export const peopleQuerySchema = z.object({
 		.optional(),
 });
 export type PeopleQuery = z.infer<typeof peopleQuerySchema>;
+
+/**
+ * The query string that selects what `query` selects. Values that are the default are left out,
+ * so an address stays short and two equal searches have the same address.
+ */
+export function peopleQueryParams(query: Partial<PeopleQuery>): URLSearchParams {
+	const params = new URLSearchParams();
+	const set = (key: string, value: string | undefined, fallback = "") => {
+		if (value !== undefined && value !== fallback) params.set(key, value);
+	};
+	// A separator inside a word would cut it in two when the address is read back.
+	const word = (text: string) => text.replace(/[,|]+/g, " ").trim();
+	set("q", query.q?.trim());
+	set(
+		"any",
+		query.any
+			?.map((group) =>
+				group
+					.map(word)
+					.filter((part) => part !== "")
+					.join("|"),
+			)
+			.filter((group) => group !== "")
+			.join(","),
+	);
+	set("tagIds", query.tagIds?.join(","));
+	set("organizationId", query.organizationId);
+	set("orgKinds", query.orgKinds?.join(","));
+	set("status", query.status, "active");
+	set("self", query.self, "exclude");
+	set("followup", query.followup, "any");
+	set("face", query.face, "any");
+	set("receivedFrom", query.receivedFrom);
+	set("receivedTo", query.receivedTo);
+	set("contactedFrom", query.contactedFrom);
+	set("contactedTo", query.contactedTo);
+	set("notContactedSince", query.notContactedSince);
+	set("sort", query.sort, "name");
+	set("limit", query.limit === undefined ? undefined : String(query.limit), "50");
+	set("cursor", query.cursor);
+	return params;
+}
 
 export const personListSchema = z.object({
 	items: z.array(personSummarySchema),

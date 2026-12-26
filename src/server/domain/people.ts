@@ -4,6 +4,7 @@ import type { PersonSave } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { localDate, newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
+import type { OrgKind } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
 import { containsPattern, likeEscaped } from "../db/util.ts";
@@ -22,17 +23,24 @@ import { defaultRegion, readSetting } from "./settings.ts";
 export interface PeopleFilter {
 	/** Every term must appear somewhere in what is stored about the person. */
 	terms: string[];
-	/** When not empty, at least one of these must appear. */
-	anyOf: string[];
+	/** Groups of alternatives: of each group, at least one must appear. */
+	anyOf: string[][];
 	/** The person carries all of these tags. */
 	tagIds: string[];
 	organizationId: string | null;
+	/** Has or had a role at an organisation of one of these kinds. Empty: no condition. */
+	orgKinds: OrgKind[];
 	status: "active" | "archived";
 	self: "exclude" | "include" | "only";
 	followup: "any" | "due" | "scheduled";
 	face: "any" | "with" | "without";
 	receivedFrom: string | null;
 	receivedTo: string | null;
+	/** Last in touch within these dates (inclusive). */
+	contactedFrom: string | null;
+	contactedTo: string | null;
+	/** Never in touch, or not since before this date. */
+	notContactedSince: string | null;
 }
 
 export function emptyFilter(): PeopleFilter {
@@ -41,12 +49,16 @@ export function emptyFilter(): PeopleFilter {
 		anyOf: [],
 		tagIds: [],
 		organizationId: null,
+		orgKinds: [],
 		status: "active",
 		self: "exclude",
 		followup: "any",
 		face: "any",
 		receivedFrom: null,
 		receivedTo: null,
+		contactedFrom: null,
+		contactedTo: null,
+		notContactedSince: null,
 	};
 }
 
@@ -63,18 +75,32 @@ export function searchTerms(text: string): string[] {
 	return [...new Set(terms)].slice(0, 12);
 }
 
+/**
+ * Folds groups of alternative words like the terms. A group in which no word is left after
+ * folding asks for nothing and is dropped, rather than matching nobody.
+ */
+export function searchGroups(groups: readonly (readonly string[])[]): string[][] {
+	return groups
+		.map((group) => [...new Set(group.map(matchKey).filter((word) => word !== ""))])
+		.filter((group) => group.length > 0);
+}
+
 export function filterFromQuery(query: PeopleQuery): PeopleFilter {
 	return {
 		terms: searchTerms(query.q),
-		anyOf: [],
+		anyOf: searchGroups(query.any),
 		tagIds: query.tagIds,
 		organizationId: query.organizationId ?? null,
+		orgKinds: query.orgKinds,
 		status: query.status,
 		self: query.self,
 		followup: query.followup,
 		face: query.face,
 		receivedFrom: query.receivedFrom ?? null,
 		receivedTo: query.receivedTo ?? null,
+		contactedFrom: query.contactedFrom ?? null,
+		contactedTo: query.contactedTo ?? null,
+		notContactedSince: query.notContactedSince ?? null,
 	};
 }
 
@@ -110,8 +136,9 @@ async function matchPeople(
 	for (const term of filter.terms) {
 		select = select.where(likeEscaped("person.search_text", containsPattern(term)));
 	}
-	if (filter.anyOf.length > 0) {
-		const patterns = filter.anyOf.map(containsPattern);
+	for (const group of filter.anyOf) {
+		if (group.length === 0) continue;
+		const patterns = group.map(containsPattern);
 		select = select.where((eb) =>
 			eb.or(patterns.map((pattern) => likeEscaped("person.search_text", pattern))),
 		);
@@ -137,6 +164,34 @@ async function matchPeople(
 					.whereRef("identity.person_id", "=", "person.id")
 					.where("identity.organization_id", "=", organizationId),
 			),
+		);
+	}
+	if (filter.orgKinds.length > 0) {
+		const kinds = filter.orgKinds;
+		select = select.where((eb) =>
+			eb.exists(
+				eb
+					.selectFrom("identity")
+					.innerJoin("organization", "organization.id", "identity.organization_id")
+					.select("identity.id")
+					.whereRef("identity.person_id", "=", "person.id")
+					.where("organization.kind", "in", kinds),
+			),
+		);
+	}
+	if (filter.contactedFrom !== null) {
+		select = select.where("person.last_contacted_date", ">=", filter.contactedFrom);
+	}
+	if (filter.contactedTo !== null) {
+		select = select.where("person.last_contacted_date", "<=", filter.contactedTo);
+	}
+	if (filter.notContactedSince !== null) {
+		const since = filter.notContactedSince;
+		select = select.where((eb) =>
+			eb.or([
+				eb("person.last_contacted_date", "is", null),
+				eb("person.last_contacted_date", "<", since),
+			]),
 		);
 	}
 	if (filter.followup === "due") {

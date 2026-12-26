@@ -4,7 +4,7 @@ import { relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
-import { type PeopleQuery, peopleQuerySchema } from "../../shared/api.ts";
+import { type PeopleQuery, peopleQueryParams, peopleQuerySchema } from "../../shared/api.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import type { AppContext } from "../context.ts";
@@ -18,6 +18,7 @@ import {
 	listPeople,
 	markContacted,
 	savePerson,
+	searchGroups,
 	searchTerms,
 } from "./people.ts";
 import { listTags } from "./tags.ts";
@@ -188,6 +189,138 @@ describe("the contact list and keyword search", () => {
 		expect((await getPerson(ctx.db, confirmed.personId)).cards[0]?.occasion).toBe(
 			"Computex 2026 攤位",
 		);
+	});
+
+	it("finds what may be stored in either language: of each group of words, one must appear", async () => {
+		await add(wangDaming());
+		await add(
+			person(
+				{ latin: "May Lin" },
+				{
+					identities: [
+						identity({ latin: "Formosa Semiconductor Inc." }, [{ latin: "Sales Manager" }]),
+					],
+					contacts: [contact("address", "", { valueLatin: "No. 1, Science Park Rd, Hsinchu" })],
+				},
+			),
+		);
+		await add(
+			person(
+				{ local: "陳志明" },
+				{ identities: [identity({ local: "另一家貿易有限公司" }, [{ local: "業務經理" }])] },
+			),
+		);
+
+		// One group: the Chinese word finds 王大明 (his tag), the English one finds May Lin.
+		expect(await names({ any: "半導體|semiconductor" })).toEqual(["王大明", "May Lin"]);
+		// Two groups: both must be found, each by any of its words.
+		expect(await names({ any: "半導體|semiconductor,業務|sales" })).toEqual(["May Lin"]);
+		expect(await names({ any: "業務|sales" })).toEqual(["陳志明", "May Lin"]);
+		// Groups narrow what the plain words already select.
+		expect(await names({ q: "hsinchu", any: "業務|sales" })).toEqual(["May Lin"]);
+		expect(await names({ q: "台北", any: "業務|sales" })).toEqual([]);
+		// Typed any way: width, case, spaces and punctuation do not matter, a phrase stays whole.
+		expect(await names({ any: "ＳＡＬＥＳ　manager" })).toEqual(["May Lin"]);
+		expect(await names({ any: "manager sales" })).toEqual([]);
+		// A group with nothing to look for asks for nothing.
+		expect(await names({ any: "%|_, ,|" })).toHaveLength(3);
+		expect(searchGroups([["  Taipei ", "台北", "TAIPEI"], ["-", ""], []])).toEqual([
+			["taipei", "台北"],
+		]);
+		// The same groups given as a list, as a program would.
+		expect(
+			await names({
+				any: [
+					["半導體", "semiconductor"],
+					["業務", "sales"],
+				],
+			}),
+		).toEqual(["May Lin"]);
+	});
+
+	it("filters by the kind of organisation a person has a role in", async () => {
+		// 王大明 chairs a company and presides over an association.
+		await add(wangDaming());
+		await add(
+			person(
+				{ local: "林小美" },
+				{
+					identities: [
+						identity({ local: "範例大學" }, [{ local: "教授" }], { organizationKind: "academic" }),
+					],
+				},
+			),
+		);
+		await add(person({ local: "陳志明" }));
+
+		expect(await names({ orgKinds: "association" })).toEqual(["王大明"]);
+		expect(await names({ orgKinds: "academic" })).toEqual(["林小美"]);
+		expect(await names({ orgKinds: "academic,association" })).toEqual(["王大明", "林小美"]);
+		expect(await names({ orgKinds: "company" })).toEqual(["王大明"]);
+		expect(await names({ orgKinds: "government" })).toEqual([]);
+		expect(await names({ orgKinds: "" })).toHaveLength(3);
+		expect(() => peopleQuerySchema.parse({ orgKinds: "club" })).toThrow();
+	});
+
+	it("filters by when the owner was last in touch", async () => {
+		await add(person({ local: "王大明" }, { lastContactedDate: "2026-12-20" }));
+		await add(person({ local: "林小美" }, { lastContactedDate: "2026-06-30" }));
+		await add(person({ local: "陳志明" }));
+
+		expect(await names({ contactedFrom: "2026-12-01" })).toEqual(["王大明"]);
+		expect(await names({ contactedTo: "2026-06-30" })).toEqual(["林小美"]);
+		expect(await names({ contactedFrom: "2026-06-30", contactedTo: "2026-12-20" })).toEqual([
+			"王大明",
+			"林小美",
+		]);
+		expect(await names({ contactedFrom: "2026-07-01", contactedTo: "2026-12-19" })).toEqual([]);
+		// "Not since": before that day, or never. The day itself counts as being in touch.
+		expect(await names({ notContactedSince: "2026-07-01" })).toEqual(["林小美", "陳志明"]);
+		expect(await names({ notContactedSince: "2026-06-30" })).toEqual(["陳志明"]);
+		expect(await names({ notContactedSince: "2026-12-21" })).toHaveLength(3);
+		expect(() => peopleQuerySchema.parse({ notContactedSince: "last summer" })).toThrow();
+	});
+
+	it("writes a search as a query string that reads back as the same search", () => {
+		const query = peopleQuerySchema.parse({
+			q: "王 經理",
+			any: [
+				["台北", "Taipei"],
+				["半導體", "semi,conductor|x"],
+			],
+			tagIds: ["t1", "t2"],
+			organizationId: "o1",
+			orgKinds: ["association", "guild"],
+			status: "archived",
+			self: "include",
+			followup: "due",
+			face: "with",
+			receivedFrom: "2026-01-01",
+			receivedTo: "2026-12-31",
+			contactedFrom: "2026-02-01",
+			contactedTo: "2026-02-28",
+			notContactedSince: "2026-06-01",
+			sort: "followup",
+			limit: 20,
+			cursor: "40",
+		});
+		const params = peopleQueryParams(query);
+		expect(params.get("any")).toBe("台北|Taipei,半導體|semi conductor x");
+		const back = peopleQuerySchema.parse(Object.fromEntries(params));
+		expect(back).toEqual({
+			...query,
+			any: [
+				["台北", "Taipei"],
+				["半導體", "semi conductor x"],
+			],
+		});
+
+		// Defaults are left out, so the plain list has the plain address.
+		expect(peopleQueryParams(peopleQuerySchema.parse({})).toString()).toBe("");
+		expect(peopleQueryParams({ q: "  王大明 " }).toString()).toBe(
+			new URLSearchParams({ q: "王大明" }).toString(),
+		);
+		expect(peopleQueryParams({ any: [[], [" ", "|"]] }).toString()).toBe("");
 	});
 
 	it("answers with the surviving record when asked for one that was merged away", async () => {
