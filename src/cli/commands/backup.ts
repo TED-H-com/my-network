@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { verifyBackup } from "../../server/backup/index.ts";
+import { requireEmpty, verifyBackup } from "../../server/backup/index.ts";
 import { restoreInstallationBackup, writeInstallationBackup } from "../../server/domain/backup.ts";
 import {
 	config,
@@ -39,6 +39,8 @@ export function backupCommands(program: Command) {
 		.option("--yes", "skip confirmation")
 		.action(async (file: string, options: Installation & { yes?: boolean }) => {
 			await withLock(config(options), async () => {
+				// Refuse before reading a large archive or asking anything.
+				await withRuntime(options, (ctx) => requireEmpty(ctx.db));
 				const manifest = await verifyBackup(file);
 				out(
 					`Backup from ${manifest.createdAt}, app ${manifest.appVersion}, schema ${manifest.schemaVersion}`,
@@ -62,6 +64,7 @@ export function backupCommands(program: Command) {
 					out(
 						`Restored ${report.rows.person ?? 0} people. Image files written: ${report.blobsWritten}, skipped: ${report.blobsSkipped}, missing: ${report.missingBlobs}.`,
 					);
+					if (!report.picturesIncluded) out("The backup held no pictures; cards show no images.");
 					if (report.aiKeyCleared)
 						warn("The saved AI key could not be read. Enter it again in Settings.");
 				});
