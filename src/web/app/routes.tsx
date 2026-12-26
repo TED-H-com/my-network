@@ -78,6 +78,7 @@ export const DESTINATIONS: readonly Destination[] = [
 	},
 	{
 		path: "/capture",
+		component: lazy(() => import("../features/cards/Capture.tsx")),
 		titleKey: "nav.capture",
 		icon: Camera,
 		nav: "primary",
@@ -92,6 +93,7 @@ export const DESTINATIONS: readonly Destination[] = [
 	},
 	{
 		path: "/cards/:id",
+		component: lazy(() => import("../features/cards/CardDetail.tsx")),
 		titleKey: "nav.cardDetail",
 		icon: CreditCard,
 		nav: "hidden",

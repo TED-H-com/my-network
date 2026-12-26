@@ -1,0 +1,393 @@
+import { Plus, Trash2 } from "lucide-react";
+import { type Bilingual, bilingual } from "../../../shared/bilingual.ts";
+import {
+	type CardDraft,
+	type DraftIdentity,
+	type ExtractedContact,
+	parseCheckReason,
+	readFieldPath,
+} from "../../../shared/extraction.ts";
+import { CONTACT_KINDS, ORG_KINDS, TAG_CATEGORIES } from "../../../shared/vocab.ts";
+import { useT } from "../../i18n/index.tsx";
+import {
+	Badge,
+	BilingualField,
+	Button,
+	Card,
+	Checkbox,
+	IconButton,
+	SectionHeader,
+	Select,
+	TextArea,
+	TextField,
+	useConfirm,
+} from "../../ui/index.ts";
+import { newRole, shiftMarks } from "./model.ts";
+
+type Modify = (draft: CardDraft) => void;
+export function DraftEditor({
+	draft,
+	onChange,
+}: {
+	draft: CardDraft;
+	onChange: (value: CardDraft) => void;
+}) {
+	const t = useT();
+	const confirm = useConfirm();
+	function edit(modify: Modify) {
+		const next = structuredClone(draft);
+		modify(next);
+		onChange(next);
+	}
+	const marked = new Set<string>();
+	function marks(path: string) {
+		marked.add(path);
+		return draft.uncertain
+			.filter((item) => item.path === path)
+			.map(({ reason }) => {
+				const parsed = parseCheckReason(reason);
+				return (
+					<div
+						key={`${path}-${reason}`}
+						className="my-1 flex flex-wrap items-center gap-2 rounded-xl bg-warning-50 px-3 py-1 text-sm text-warning-700"
+					>
+						<Badge tone="warning">{t("cards.status.draft")}</Badge>
+						<strong>
+							{readFieldPath(draft, path.replace(/^suggestedTags\[/, "tags[")) || path}
+						</strong>
+						<span>
+							{parsed ? t(`cards.reasons.${parsed.code}`, { detail: parsed.detail }) : reason}
+						</span>
+						<Button
+							className="ml-auto"
+							size="sm"
+							variant="ghost"
+							onClick={() =>
+								edit((d) => {
+									d.uncertain = d.uncertain.filter((m) => m.path !== path);
+								})
+							}
+						>
+							{t("cards.checked")}
+						</Button>
+					</div>
+				);
+			});
+	}
+	function remove(list: string, index: number, label: string, modify: Modify) {
+		return (
+			<IconButton
+				icon={Trash2}
+				variant="ghost"
+				label={t("common.removeItem", { name: label })}
+				onClick={async () => {
+					if (
+						await confirm({
+							title: t("common.removeItem", { name: label }),
+							description: t("cards.removeHint"),
+							tone: "danger",
+						})
+					)
+						edit((d) => {
+							modify(d);
+							d.uncertain = shiftMarks(d.uncertain, list, index);
+						});
+				}}
+			/>
+		);
+	}
+	function pair(
+		path: string,
+		label: string,
+		value: Bilingual,
+		update: (draft: CardDraft, value: Bilingual) => void,
+	) {
+		return (
+			<div>
+				<BilingualField
+					label={label}
+					value={value}
+					onChange={(next) => edit((d) => update(d, next))}
+					localPlaceholder=""
+					latinPlaceholder=""
+					error={
+						(value.latin.length > 500 || value.local.length > 500) &&
+						t("cards.limit", { count: 500 })
+					}
+					className="[&>div]:grid-cols-2 [&_input]:min-w-0"
+				/>
+				{marks(`${path}.local`)}
+				{marks(`${path}.latin`)}
+			</div>
+		);
+	}
+	function contacts(
+		list: ExtractedContact[],
+		path: string,
+		rows: (d: CardDraft) => ExtractedContact[],
+	) {
+		return (
+			<>
+				{list.map((contact, i) => {
+					const base = `${path}[${i}]`;
+					const patch = (part: Partial<ExtractedContact>) =>
+						edit((d) => Object.assign(rows(d)[i] as ExtractedContact, part));
+					return (
+						<div key={base} className="grid min-w-0 gap-2 border-t border-hairline pt-3">
+							<div className="flex items-end gap-1">
+								<Select
+									containerClassName="flex-1 min-w-0"
+									label={t("cards.kind")}
+									value={contact.kind}
+									options={CONTACT_KINDS.map((value) => ({
+										value,
+										label: t(`cards.contacts.${value}`),
+									}))}
+									onValueChange={(kind) => patch({ kind: kind as ExtractedContact["kind"] })}
+								/>
+								{remove(path, i, t("cards.contact"), (d) => rows(d).splice(i, 1))}
+							</div>
+							{marks(`${base}.kind`)}
+							<TextField
+								label={t("cards.label")}
+								value={contact.label}
+								maxLength={100}
+								onValueChange={(label) => patch({ label })}
+							/>
+							{marks(`${base}.label`)}
+							{contact.kind === "address" ? (
+								<TextArea
+									label={t("cards.value")}
+									maxLength={2000}
+									value={contact.value}
+									onValueChange={(value) => patch({ value })}
+								/>
+							) : (
+								<TextField
+									label={t("cards.value")}
+									maxLength={2000}
+									value={contact.value}
+									onValueChange={(value) => patch({ value })}
+								/>
+							)}
+							{marks(`${base}.value`)}
+							{(contact.kind === "address" || contact.valueLatin) && (
+								<TextArea
+									label={t("cards.addressLatin")}
+									maxLength={2000}
+									value={contact.valueLatin}
+									onValueChange={(valueLatin) => patch({ valueLatin })}
+								/>
+							)}
+							{marks(`${base}.valueLatin`)}
+							<TextField
+								label={t("cards.ext")}
+								maxLength={20}
+								value={contact.extension}
+								onValueChange={(extension) => patch({ extension })}
+							/>
+							{marks(`${base}.extension`)}
+						</div>
+					);
+				})}
+				<Button
+					variant="secondary"
+					leadingIcon={Plus}
+					disabled={list.length >= 100}
+					onClick={() =>
+						edit((d) =>
+							rows(d).push({ kind: "mobile", value: "", valueLatin: "", label: "", extension: "" }),
+						)
+					}
+				>
+					{t("cards.addContact")}
+				</Button>
+			</>
+		);
+	}
+	const fields = (
+		<>
+			<Card className="grid gap-3">
+				{pair("person.name", t("cards.name"), draft.person.name, (d, v) => {
+					d.person.name = v;
+				})}
+				{(["reading", "nickname"] as const).map((key) => (
+					<div key={key}>
+						<TextField
+							label={t(`cards.${key}`)}
+							maxLength={200}
+							value={draft.person[key]}
+							onValueChange={(value) =>
+								edit((d) => {
+									d.person[key] = value;
+								})
+							}
+						/>
+						{marks(`person.${key}`)}
+					</div>
+				))}
+			</Card>
+			{draft.identities.map((role, i) => {
+				const path = `identities[${i}]`;
+				const row = (d: CardDraft) => d.identities[i] as DraftIdentity;
+				const label = t("cards.role", { n: i + 1 });
+				return (
+					<Card key={path} className="grid gap-3 min-w-0">
+						<SectionHeader
+							title={label}
+							action={remove("identities", i, label, (d) => {
+								d.identities.splice(i, 1);
+								if (role.isPrimary && d.identities[0]) d.identities[0].isPrimary = true;
+							})}
+						/>
+						<Checkbox
+							label={t("cards.primary")}
+							checked={role.isPrimary}
+							onCheckedChange={(checked) =>
+								edit((d) => {
+									for (const [n, r] of d.identities.entries()) r.isPrimary = checked && i === n;
+								})
+							}
+						/>
+						{pair(`${path}.organization`, t("cards.org"), role.organization, (d, v) => {
+							row(d).organization = v;
+							row(d).organizationId = null;
+						})}
+						<Select
+							label={t("cards.orgKind")}
+							options={ORG_KINDS.map((value) => ({ value, label: t(`cards.orgs.${value}`) }))}
+							value={role.organizationKind}
+							onValueChange={(kind) =>
+								edit((d) => {
+									row(d).organizationKind = kind as DraftIdentity["organizationKind"];
+								})
+							}
+						/>
+						{marks(`${path}.organizationKind`)}
+						{pair(`${path}.department`, t("cards.department"), role.department, (d, v) => {
+							row(d).department = v;
+						})}
+						{role.titles.map((title, j) => {
+							const base = `${path}.titles[${j}]`;
+							return (
+								<div className="flex gap-1 items-end" key={base}>
+									<div className="min-w-0 flex-1">
+										{pair(base, t("cards.title"), title, (d, v) => {
+											row(d).titles[j] = v;
+										})}
+									</div>
+									{remove(`${path}.titles`, j, t("cards.title"), (d) => row(d).titles.splice(j, 1))}
+								</div>
+							);
+						})}
+						<Button
+							leadingIcon={Plus}
+							variant="secondary"
+							disabled={role.titles.length >= 50}
+							onClick={() => edit((d) => row(d).titles.push(bilingual()))}
+						>
+							{t("cards.addTitle")}
+						</Button>
+						{contacts(role.contacts, `${path}.contacts`, (d) => row(d).contacts)}
+					</Card>
+				);
+			})}
+			<Button
+				variant="secondary"
+				fullWidth
+				leadingIcon={Plus}
+				disabled={draft.identities.length >= 100}
+				onClick={() => edit((d) => d.identities.push(newRole(!d.identities.length)))}
+			>
+				{t("cards.addRole")}
+			</Button>
+			<Card className="grid gap-3">
+				<SectionHeader title={t("cards.shared")} />
+				{contacts(draft.sharedContacts, "sharedContacts", (d) => d.sharedContacts)}
+			</Card>
+			<Card className="grid gap-3">
+				{draft.otherText.map((value, i) => {
+					const path = `otherText[${i}]`;
+					return (
+						<div key={path}>
+							<div className="flex items-end gap-2">
+								<TextArea
+									containerClassName="flex-1 min-w-0"
+									label={t("cards.other")}
+									value={value}
+									onValueChange={(next) =>
+										edit((d) => {
+											d.otherText[i] = next;
+										})
+									}
+								/>
+								{remove("otherText", i, t("cards.other"), (d) => d.otherText.splice(i, 1))}
+							</div>
+							{marks(path)}
+						</div>
+					);
+				})}
+				<Button
+					variant="secondary"
+					leadingIcon={Plus}
+					onClick={() => edit((d) => d.otherText.push(""))}
+				>
+					{t("cards.other")}
+				</Button>
+				{draft.tags.map((tag, i) => (
+					// biome-ignore lint/suspicious/noArrayIndexKey: Controlled fields follow the draft path and tags have no ids.
+					<div className="grid gap-2" key={`tags[${i}]`}>
+						<div className="flex items-end gap-2">
+							<TextField
+								containerClassName="flex-1 min-w-0"
+								label={t("cards.tag")}
+								maxLength={60}
+								value={tag.name}
+								error={
+									!tag.name.trim()
+										? t("common.required")
+										: tag.name.length > 60 && t("cards.limit", { count: 60 })
+								}
+								onValueChange={(name) =>
+									edit((d) => {
+										d.tags[i] = { ...tag, name };
+									})
+								}
+							/>
+							{remove("tags", i, t("cards.tag"), (d) => d.tags.splice(i, 1))}
+						</div>
+						<Select
+							label={t("cards.category")}
+							value={tag.category}
+							options={TAG_CATEGORIES.map((value) => ({
+								value,
+								label: t(`tagCategories.${value}`),
+							}))}
+							onValueChange={(category) =>
+								edit((d) => {
+									d.tags[i] = { ...tag, category: category as typeof tag.category };
+								})
+							}
+						/>
+					</div>
+				))}
+				<Button
+					variant="secondary"
+					leadingIcon={Plus}
+					disabled={draft.tags.length >= 200}
+					onClick={() => edit((d) => d.tags.push({ name: "", category: "custom" }))}
+				>
+					{t("cards.tag")}
+				</Button>
+			</Card>
+		</>
+	);
+	return (
+		<div className="grid gap-3">
+			{fields}
+			{[...new Set(draft.uncertain.map((mark) => mark.path))]
+				.filter((path) => !marked.has(path))
+				.map(marks)}
+		</div>
+	);
+}

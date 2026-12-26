@@ -1,0 +1,285 @@
+import { Camera, CheckCircle2, ImagePlus, ScanLine, UserRound } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useLocation } from "wouter";
+import {
+	emptyRelationship,
+	type Relationship,
+	relationshipSchema,
+} from "../../../shared/confirm.ts";
+import { localDate } from "../../../shared/ids.ts";
+import { usePageHeader } from "../../app/PageHeader.tsx";
+import { useT } from "../../i18n/index.tsx";
+import { Button, Card, cx, ErrorState } from "../../ui/index.ts";
+import { RelationshipFields, useProvider } from "./shared.tsx";
+import { UploadBridge, UploadStatus, uploads } from "./Uploads.tsx";
+
+const steps = ["front", "back", "portrait", "relationship"] as const;
+type Picture = Exclude<(typeof steps)[number], "relationship">;
+
+function Photo({
+	kind,
+	file,
+	onPick,
+}: {
+	kind: Picture;
+	file: File | undefined;
+	onPick: (file: File) => void;
+}) {
+	const t = useT();
+	const camera = useRef<HTMLInputElement>(null);
+	const library = useRef<HTMLInputElement>(null);
+	const [source, setSource] = useState("");
+	const [invalid, setInvalid] = useState(false);
+	useEffect(() => {
+		if (!file) return;
+		const url = URL.createObjectURL(file);
+		setSource(url);
+		setInvalid(false);
+		return () => URL.revokeObjectURL(url);
+	}, [file]);
+	const Icon = kind === "portrait" ? UserRound : ScanLine;
+	return (
+		<>
+			{kind === "portrait" && (
+				<p className="text-sm leading-relaxed text-ink-secondary">{t("capture.hint")}</p>
+			)}
+			<div className="aspect-[5/3] w-full rounded-xl bg-surface-subtle border border-dashed border-hairline-strong grid place-items-center overflow-hidden">
+				{source && !invalid ? (
+					<img
+						alt={t(`capture.${kind}`)}
+						src={source}
+						onError={() => setInvalid(true)}
+						className="w-full h-full min-h-0 min-w-0 object-contain"
+					/>
+				) : (
+					<Icon size={52} className="text-brand-500" strokeWidth={1.3} />
+				)}
+			</div>
+			{invalid && (
+				<p role="alert" className="text-danger-700">
+					{t("capture.invalid")}
+				</p>
+			)}
+			{[camera, library].map((ref, index) => (
+				<input
+					key={index === 0 ? "camera" : "library"}
+					ref={ref}
+					type="file"
+					accept="image/*"
+					capture={index === 0 ? "environment" : undefined}
+					aria-label={index === 0 ? t("capture.photo") : t("capture.library")}
+					className="hidden"
+					onChange={(e) => {
+						const selected = e.target.files?.[0];
+						if (selected) onPick(selected);
+						e.target.value = "";
+					}}
+				/>
+			))}
+			<div className={cx("grid gap-2", file && "min-[380px]:grid-cols-2")}>
+				<Button
+					size="lg"
+					leadingIcon={Camera}
+					variant={file ? "secondary" : "primary"}
+					onClick={() => camera.current?.click()}
+				>
+					{file ? t("capture.retake") : t("capture.photo")}
+				</Button>
+				<Button
+					size="lg"
+					leadingIcon={ImagePlus}
+					variant="secondary"
+					onClick={() => library.current?.click()}
+				>
+					{t("capture.library")}
+				</Button>
+			</div>
+		</>
+	);
+}
+
+export default function Capture() {
+	const t = useT();
+	const [, go] = useLocation();
+	const provider = useProvider();
+	const [index, setIndex] = useState(0);
+	const [files, setFiles] = useState<Partial<Record<Picture, File>>>({});
+	const [relationship, setRelationship] = useState<Relationship>(() => {
+		const now = new Date();
+		return {
+			...emptyRelationship(),
+			receivedDate: localDate(Intl.DateTimeFormat().resolvedOptions().timeZone, now),
+		};
+	});
+	const [saving, setSaving] = useState(false);
+	const [error, setError] = useState("");
+	const [key, setKey] = useState("");
+	const [id, setId] = useState("");
+	const activeKey = useRef("");
+	useEffect(
+		() =>
+			uploads.onSuccess((clientKey, cardId) => {
+				if (clientKey === activeKey.current) setId(cardId);
+			}),
+		[],
+	);
+	usePageHeader({ title: t("nav.capture"), back: "/cards" });
+	const step = steps[index] ?? "front";
+	async function save(details = relationship) {
+		if (!files.front || saving) return;
+		setSaving(true);
+		setError("");
+		try {
+			activeKey.current = await uploads.add({
+				...files,
+				front: files.front,
+				relationship: details,
+			});
+			setKey(activeKey.current);
+			setFiles({});
+		} catch (e) {
+			setError(String(e));
+		} finally {
+			setSaving(false);
+		}
+	}
+	return (
+		<div className="mx-auto max-w-lg space-y-4">
+			<UploadBridge />
+			<UploadStatus
+				onDiscard={(discarded) => {
+					if (discarded === key) {
+						setIndex(0);
+						activeKey.current = "";
+						setKey("");
+						setId("");
+					}
+				}}
+			/>
+			<Card className="space-y-5">
+				{key ? (
+					<div className="grid gap-4 text-center py-4">
+						<CheckCircle2 size={44} className="mx-auto text-success-700" />
+						<h2 className="text-xl font-semibold">{t("capture.saved")}</h2>
+						<Button size="lg" disabled={!id} onClick={() => go(`/cards/${id}`)}>
+							{t("capture.view")}
+						</Button>
+						<Button
+							size="lg"
+							variant="secondary"
+							onClick={() => {
+								setIndex(0);
+								activeKey.current = "";
+								setKey("");
+								setId("");
+							}}
+						>
+							{t("capture.continue")}
+						</Button>
+					</div>
+				) : (
+					<>
+						<div className="flex gap-1.5">
+							{steps.map((item, i) => (
+								<div
+									key={item}
+									className={cx(
+										"h-1 flex-1 rounded-full",
+										i <= index ? "bg-brand-600" : "bg-surface-muted",
+									)}
+								/>
+							))}
+						</div>
+						<div aria-live="polite">
+							<p className="text-sm text-brand-700">{t("capture.progress", { step: index + 1 })}</p>
+							<h2 className="text-xl font-semibold">
+								{t(`capture.${step}`)}
+								{index > 0 && (
+									<span className="text-sm font-normal text-ink-secondary">
+										{t("capture.optional")}
+									</span>
+								)}
+							</h2>
+						</div>
+						{step === "relationship" ? (
+							<fieldset disabled={saving} className="min-w-0 space-y-3">
+								<RelationshipFields value={relationship} onChange={setRelationship} />
+								{provider.data !== null && (
+									<p className="text-sm text-ink-secondary">
+										{provider.data
+											? t("cards.bill", { count: 1, provider: provider.data })
+											: t("capture.unknownProvider")}
+									</p>
+								)}
+							</fieldset>
+						) : (
+							<Photo
+								key={step}
+								kind={step}
+								file={files[step]}
+								onPick={(file) => setFiles({ ...files, [step]: file })}
+							/>
+						)}
+						{error && (
+							<ErrorState
+								compact
+								title={t("capture.storage")}
+								description={error}
+								onRetry={() => void save()}
+							/>
+						)}
+						<div className="flex flex-wrap items-center gap-2">
+							{index > 0 && (
+								<Button disabled={saving} variant="ghost" onClick={() => setIndex(index - 1)}>
+									{t("capture.previous")}
+								</Button>
+							)}
+							{step === "relationship" ? (
+								<Button
+									loading={saving}
+									disabled={!relationshipSchema.safeParse(relationship).success}
+									className="flex-1"
+									onClick={() => void save()}
+								>
+									{t("capture.save")}
+								</Button>
+							) : (
+								<>
+									{index > 0 && (
+										<Button
+											className="flex-1"
+											variant={files[step] ? "secondary" : "primary"}
+											onClick={() => {
+												const next = { ...files };
+												delete next[step];
+												setFiles(next);
+												setIndex(index + 1);
+											}}
+										>
+											{t("capture.skip")}
+										</Button>
+									)}
+									{files[step] && (
+										<Button className="flex-1" onClick={() => setIndex(index + 1)}>
+											{t("capture.next")}
+										</Button>
+									)}
+								</>
+							)}
+						</div>
+						{step === "relationship" && (
+							<Button
+								variant="ghost"
+								fullWidth
+								disabled={saving}
+								onClick={() => void save(emptyRelationship())}
+							>
+								{t("capture.skipRelationship")}
+							</Button>
+						)}
+					</>
+				)}
+			</Card>
+		</div>
+	);
+}
