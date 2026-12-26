@@ -12,8 +12,10 @@
     "src/shared",
     "src/cli",
     "tools",
+    "scripts",
     "test",
     "vite.config.ts",
     "vitest.config.ts"
-  ]
+  ],
+  "exclude": ["test/e2e"]
 }
