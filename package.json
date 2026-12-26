@@ -13,6 +13,7 @@
   },
   "scripts": {
     "bench": "node tools/bench/main.ts",
+    "showcase": "node tools/showcase/main.ts",
     "dev:server": "node --watch src/cli/main.ts serve",
     "dev:web": "vite",
     "build": "npm run build:web && npm run build:server",
