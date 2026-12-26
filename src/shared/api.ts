@@ -397,6 +397,26 @@ export const personListSchema = z.object({
 });
 export type PersonList = z.infer<typeof personListSchema>;
 
+export const MAX_QUESTION_LENGTH = 500;
+
+export const askRequestSchema = z.object({
+	/** What to look for, in the owner's own words. */
+	question: z.string().trim().min(1).max(MAX_QUESTION_LENGTH),
+	limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+export type AskRequest = z.infer<typeof askRequestSchema>;
+
+export const askResultSchema = z.object({
+	/** The filters the question was turned into. The list is asked for more pages with them. */
+	query: peopleQuerySchema,
+	/** How the question was read, in the owner's language. */
+	understood: z.string(),
+	/** True when the question could not be turned into filters and was searched word for word. */
+	fallback: z.boolean(),
+	people: personListSchema,
+});
+export type AskResult = z.infer<typeof askResultSchema>;
+
 export const organizationsQuerySchema = z.object({
 	q: z.string().trim().max(200).default(""),
 	kind: z.enum(ORG_KINDS).optional(),
