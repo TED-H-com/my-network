@@ -15,9 +15,11 @@ import { errorResponse } from "./errors.ts";
 import { registerCardRoutes } from "./routes/cards.ts";
 import { registerDashboardRoutes } from "./routes/dashboard.ts";
 import { registerEventsRoutes } from "./routes/events.ts";
+import { registerExportRoutes } from "./routes/exports.ts";
 import { registerFaceRoutes } from "./routes/faces.ts";
 import { registerOrganizationsRoutes } from "./routes/organizations.ts";
 import { registerPeopleRoutes } from "./routes/people.ts";
+import { registerPrintRoutes } from "./routes/print.ts";
 import { registerReviewRoutes } from "./routes/review.ts";
 import { registerSearchRoutes } from "./routes/search.ts";
 import { registerSessionRoutes } from "./routes/session.ts";
@@ -74,6 +76,8 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	registerDashboardRoutes(app, ctx);
 	registerSettingsRoutes(app, ctx);
 	registerEventsRoutes(app, ctx);
+	registerExportRoutes(app, ctx);
+	registerPrintRoutes(app, ctx);
 
 	registerCardRoutes(app, ctx);
 	registerFaceRoutes(app, ctx);
