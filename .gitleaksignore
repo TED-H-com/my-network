@@ -1,0 +1,13 @@
+# gitleaks: made-up keys and request ids in tests (sk-test-0123456789, wrong-key-…, sk-live-0123456789abcdef,
+# req_011…). None of them is or was a real credential. Format: commit:file:rule:line.
+62bb51ee3687ea5a1672ec0d31ba8dad5c9813be:test/integration/read-card.test.ts:generic-api-key:121
+6960dc09eeecc9d65aba7548a016e03285c76cfc:src/server/ai/conformance.test.ts:generic-api-key:75
+6960dc09eeecc9d65aba7548a016e03285c76cfc:src/server/ai/errors.test.ts:generic-api-key:20
+6960dc09eeecc9d65aba7548a016e03285c76cfc:src/server/ai/errors.test.ts:generic-api-key:41
+6960dc09eeecc9d65aba7548a016e03285c76cfc:src/server/ai/gemini.test.ts:generic-api-key:22
+6960dc09eeecc9d65aba7548a016e03285c76cfc:src/server/ai/settings.test.ts:generic-api-key:175
+6960dc09eeecc9d65aba7548a016e03285c76cfc:src/server/ai/settings.test.ts:generic-api-key:18
+6960dc09eeecc9d65aba7548a016e03285c76cfc:src/server/ai/settings.test.ts:generic-api-key:57
+6960dc09eeecc9d65aba7548a016e03285c76cfc:tools/mock-upstream/server.test.ts:generic-api-key:24
+d96cd2f4eb576b29602fb131177ae45cfb8a951d:src/server/domain/settings.test.ts:generic-api-key:62
+d96cd2f4eb576b29602fb131177ae45cfb8a951d:src/server/domain/settings.test.ts:generic-api-key:79
