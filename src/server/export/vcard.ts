@@ -195,10 +195,15 @@ const SERVICE_NAMES: Record<Exclude<AccountKind, "wechat">, string> = {
 function accountUri(kind: AccountKind, raw: string) {
 	const value = raw.trim();
 	if (/^https?:\/\//i.test(value)) return value.replace(/\s/g, encodeURIComponent);
-	const handle = encodeURIComponent(value.replace(/^@/, "").replace(/\p{Surrogate}/gu, "�"));
+	const sound = value.replace(/\p{Surrogate}/gu, "�");
+	const handle = encodeURIComponent(sound.replace(/^@/, ""));
 	switch (kind) {
 		case "line":
-			return `https://line.me/ti/p/~${handle}`;
+			// An ID that begins with "@" is an official account's. LINE documents this form for
+			// one, the ID percent-encoded with its "@"; without it the link leads nowhere.
+			return sound.startsWith("@")
+				? `https://line.me/R/ti/p/${encodeURIComponent(sound)}`
+				: `https://line.me/ti/p/~${handle}`;
 		case "wechat":
 			return `weixin://dl/chat?${handle}`;
 		case "whatsapp":

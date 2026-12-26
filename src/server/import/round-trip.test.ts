@@ -310,7 +310,7 @@ it.each(["zh-TW", "en"] as const)(
 		expect(file.contacts[0]?.draft.sharedContacts).toEqual([
 			{
 				kind: "website",
-				value: "https://line.me/ti/p/~example",
+				value: "https://line.me/R/ti/p/%40example",
 				extension: "",
 				label: "LINE",
 				valueLatin: "",

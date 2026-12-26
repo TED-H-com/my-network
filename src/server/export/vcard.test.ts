@@ -214,7 +214,7 @@ it("hands others a card without anything the owner wrote about the person", () =
 		"TITLE:經理 Manager",
 		"item1.TEL;TYPE=WORK,VOICE:+886288888888",
 		"item1.X-ABLabel:分機 42",
-		"item2.URL:https://line.me/ti/p/~sample",
+		"item2.URL:https://line.me/R/ti/p/%40sample",
 		"item2.X-ABLabel:LINE",
 		"NOTE:+886288888888 分機 42\\nWeChat: sample\\nSkype: live:sample",
 		"END:VCARD",
@@ -673,4 +673,13 @@ it("emits usable profile links and keeps a printed website verbatim", () => {
 		"https://x.com/sample",
 	]);
 	expect(card?.urls[0]?.value).toBe(site);
+	// An official account keeps the "@" of its ID, written the way LINE documents the link.
+	const official = person({ contacts: [contact("line", "@範例 shop")] });
+	expect(parseVCards(toVCards([official], complete))[0]?.socials[0]).toMatchObject({
+		value: "@範例 shop",
+		uri: "https://line.me/R/ti/p/%40%E7%AF%84%E4%BE%8B%20shop",
+	});
+	expect(toVCards([official], options)).toContain(
+		"URL:https://line.me/R/ti/p/%40%E7%AF%84%E4%BE%8B%20shop\r\n",
+	);
 });
