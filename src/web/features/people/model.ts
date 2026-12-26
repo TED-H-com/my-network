@@ -2,6 +2,7 @@ import { type PeopleQuery, peopleQueryParams, peopleQuerySchema } from "../../..
 import { bilingual, isEmptyBilingual } from "../../../shared/bilingual.ts";
 import {
 	type ContactEdit,
+	editFromDetail,
 	emptyPersonEdit,
 	type IdentityEdit,
 	type PersonEdit,
@@ -39,18 +40,9 @@ export const newContact = (): ContactEdit => ({
 	status: "active",
 });
 
-// The edit schema strips read-only fields, retaining source ids, card links and tag provenance.
 export function snapshot(person: PersonDetail | null, isSelf = false): PersonEdit {
 	if (!person) return { ...emptyPersonEdit(), isSelf, identities: [newRole(true)] };
-	return personEditSchema.parse({
-		...person,
-		identities: person.identities.map((role) => ({
-			...role,
-			organizationId: role.organization?.id ?? null,
-			organization: role.organization?.name ?? bilingual(),
-			organizationKind: role.organization?.kind ?? "other",
-		})),
-	});
+	return editFromDetail(person);
 }
 
 export function replaceAt<T>(values: T[], index: number, value: T | null) {

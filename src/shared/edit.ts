@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { bilingualSchema } from "./bilingual.ts";
+import { bilingual, bilingualSchema } from "./bilingual.ts";
 import { isIsoDate } from "./ids.ts";
+import type { PersonDetail } from "./model.ts";
 import { CONTACT_KINDS, ORG_KINDS, TAG_CATEGORIES } from "./vocab.ts";
 
 /**
@@ -113,3 +114,20 @@ export const personSaveSchema = z.object({
 	baseUpdatedAt: z.string().nullable(),
 });
 export type PersonSave = z.infer<typeof personSaveSchema>;
+
+/**
+ * The edit document for a person as the detail view shows them. It equals what the server's own
+ * snapshot gives (tested against it), so an editor that starts from the detail and changes only
+ * what the owner touched never drops ids, card links, title history or tag provenance.
+ */
+export function editFromDetail(person: PersonDetail): PersonEdit {
+	return personEditSchema.parse({
+		...person,
+		identities: person.identities.map((role) => ({
+			...role,
+			organizationId: role.organization?.id ?? null,
+			organization: role.organization?.name ?? bilingual(),
+			organizationKind: role.organization?.kind ?? "other",
+		})),
+	});
+}
