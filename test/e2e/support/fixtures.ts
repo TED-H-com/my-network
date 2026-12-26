@@ -17,6 +17,20 @@ interface Fixtures {
 }
 
 export const test = base.extend<Fixtures>({
+	// Every test fails on a script error the page did not catch, or on anything the Content Security
+	// Policy refused: either means a screen is broken for the owner even if the test's steps passed.
+	page: async ({ page }, use) => {
+		const problems: string[] = [];
+		page.on("pageerror", (error) => problems.push(`uncaught: ${error.message}`));
+		page.on("console", (message) => {
+			const text = message.text();
+			if (message.type() === "error" && /Content Security Policy|Refused to/i.test(text)) {
+				problems.push(`policy: ${text}`);
+			}
+		});
+		await use(page);
+		expect(problems, "errors in the page").toEqual([]);
+	},
 	server: async ({ browserName: _browser }, use, testInfo) => {
 		const server = await startE2EServer();
 		try {
