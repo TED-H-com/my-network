@@ -13,10 +13,11 @@ COPY package.json package-lock.json tsconfig*.json vite.config.ts ./
 COPY src ./src
 COPY scripts/prune-onnxruntime.ts ./scripts/
 COPY tools/packaging/prune-onnxruntime.ts ./tools/packaging/
+# BuildKit sets TARGETARCH; the legacy builder does not, so fall back to the build machine's.
 ARG TARGETARCH
 RUN npm run build \
     && ONNXRUNTIME_NODE_INSTALL=skip npm prune --omit=dev \
-    && node scripts/prune-onnxruntime.ts "${TARGETARCH}"
+    && node scripts/prune-onnxruntime.ts "${TARGETARCH:-$(dpkg --print-architecture)}"
 
 FROM node:24-bookworm-slim AS models
 WORKDIR /app

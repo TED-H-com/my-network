@@ -24,11 +24,11 @@ jobs:
       MYNETWORK_REQUIRE_MODELS: "1"
     steps:
       - &checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
       - &node
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -47,7 +47,7 @@ jobs:
           process.stdout.write(`key=${FACE_MODEL_FILES.map(file => file.sha256).join("-")}\n`);
           JS
       - &models
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         id: models
         with:
           path: models
