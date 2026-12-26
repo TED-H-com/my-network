@@ -35,8 +35,12 @@ LABEL org.opencontainers.image.source="https://github.com/TED-H-com/my-network" 
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}"
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk tini ca-certificates \
+# Digital cards are set in Noto Sans CJK; the serif faces (about 53 MB) are never used.
+# fontconfig gives the card renderer its configuration and a font cache built here, not at first use.
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig tini ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
+    && rm -f /usr/share/fonts/opentype/noto/NotoSerifCJK-*.ttc \
+    && fc-cache -f \
     && install -d -m 0700 -o node -g node /data
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/node_modules ./node_modules
