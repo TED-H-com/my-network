@@ -519,11 +519,19 @@ describe("an API token", () => {
 		expect(allowed.status).toBe(400);
 	});
 
-	it("with read scope may ask questions that travel as POST", async () => {
-		for (const path of ["/api/search/ai", "/api/people/find-by-face", "/api/cards/abc/preview"]) {
+	it("with read scope may ask questions that travel as POST, but not spend money", async () => {
+		for (const path of ["/api/mcp", "/api/people/find-by-face", "/api/cards/abc/preview"]) {
 			const response = await client.anonymous(path, { method: "POST", headers: bearer(read) });
 			expect(response.status, path).not.toBe(403);
 			expect(response.status, path).not.toBe(401);
+		}
+		// A natural-language question is a billed call to the AI provider: write scope only.
+		for (const path of ["/api/search/ask", "/api/search/ai", "/api/export/contacts.vcf"]) {
+			const response = await client.anonymous(path, { method: "POST", headers: bearer(read) });
+			expect(response.status, path).toBe(403);
+			expect(await errorOf(response), path).toMatchObject({
+				details: { reason: "read_only_token" },
+			});
 		}
 	});
 

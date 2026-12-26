@@ -40,8 +40,6 @@ const READ_ONLY_POSTS: readonly RegExp[] = [
 	/^\/api\/mcp$/,
 	/^\/api\/people\/find-by-face$/,
 	/^\/api\/cards\/[^/]+\/preview$/,
-	/^\/api\/print\/[^/]+$/,
-	/^\/api\/export\/[^/]+$/,
 ];
 
 export function buildProxyList(entries: readonly string[]): BlockList {
