@@ -1,5 +1,6 @@
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
+import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
 import { inChunks } from "../db/util.ts";
@@ -274,22 +275,7 @@ export async function sweepUnreferencedBlobs(
 		.selectFrom("blob")
 		.select(["sha256", "size"])
 		.where("created_at", "<", before)
-		.where(({ not, exists, selectFrom, or }) =>
-			not(
-				or([
-					exists(
-						selectFrom("card_image").select("id").whereRef("original_sha", "=", "blob.sha256"),
-					),
-					exists(selectFrom("card_image").select("id").whereRef("cropped_sha", "=", "blob.sha256")),
-					exists(selectFrom("card_image").select("id").whereRef("thumb_sha", "=", "blob.sha256")),
-					exists(
-						selectFrom("person_photo").select("id").whereRef("original_sha", "=", "blob.sha256"),
-					),
-					exists(selectFrom("person_photo").select("id").whereRef("thumb_sha", "=", "blob.sha256")),
-					exists(selectFrom("face").select("id").whereRef("crop_sha", "=", "blob.sha256")),
-				]),
-			),
-		)
+		.where((eb) => eb.not(blobIsReferenced(eb)))
 		.execute();
 	let blobs = 0;
 	let bytes = 0;

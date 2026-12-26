@@ -1,0 +1,231 @@
+import { createWriteStream } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
+import { pipeline } from "node:stream/promises";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { openPromise } from "yauzl";
+import { ZipFile } from "yazl";
+import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { sha256Hex } from "../blobs/store.ts";
+import {
+	type BackupManifest,
+	readBackupManifest,
+	restoreBackup,
+	verifyBackup,
+	writeBackup,
+} from "./index.ts";
+
+const options = {
+	appVersion: "1",
+	createdAt: new Date("2026-12-26T00:00:00Z"),
+	schemaVersion: "0001_initial",
+};
+const contents = Buffer.from("bytes that must not reach the target");
+const key = sha256Hex(contents);
+const setting = "data/setting.ndjson";
+const invalid = { code: "bad_request" };
+let source: TestRuntime;
+let path: string;
+let manifest: BackupManifest;
+const original = new Map<string, Buffer>();
+
+beforeAll(async () => {
+	source = await createTestRuntime();
+	path = join(source.dataDir, "damaged.zip");
+	await source.ctx.db
+		.insertInto("setting")
+		.values({ key: "theme", value_json: '"light"', updated_at: options.createdAt.toISOString() })
+		.execute();
+	// An image a record refers to, so that the backup carries it.
+	const at = options.createdAt.toISOString();
+	await source.ctx.blobs.put(key, contents, "application/octet-stream");
+	await source.ctx.db
+		.insertInto("blob")
+		.values({
+			sha256: key,
+			size: contents.length,
+			mime: "application/octet-stream",
+			width: null,
+			height: null,
+			created_at: at,
+		})
+		.execute();
+	await source.ctx.db
+		.insertInto("person_photo")
+		.values({
+			id: "photo",
+			person_id: null,
+			card_id: null,
+			original_sha: key,
+			thumb_sha: key,
+			width: 1,
+			height: 1,
+			created_at: at,
+		})
+		.execute();
+	manifest = await writeBackup(source.ctx, createWriteStream(path), options);
+	const zip = await openPromise(path);
+	for await (const entry of zip.eachEntry()) {
+		original.set(entry.fileName, await buffer(await zip.openReadStreamPromise(entry)));
+	}
+});
+afterAll(async () => {
+	await source.dispose();
+});
+
+// Rebuild the ZIP so its CRCs are valid even when its contents disagree with the manifest.
+async function repack(files = new Map(original), duplicate?: string) {
+	const zip = new ZipFile();
+	const written = pipeline(zip.outputStream, createWriteStream(path));
+	for (const [name, bytes] of files) {
+		zip.addBuffer(bytes, name, { compress: false });
+		if (name === duplicate) zip.addBuffer(bytes, name, { compress: false });
+	}
+	zip.end();
+	await written;
+}
+
+async function changeManifest(change: (copy: BackupManifest) => void) {
+	const copy = structuredClone(manifest);
+	change(copy);
+	await repack(new Map(original).set("manifest.json", Buffer.from(JSON.stringify(copy))));
+}
+
+it("detects one changed table byte before touching the target, while inspection only reads metadata", async () => {
+	const changed = Buffer.from(original.get(setting) ?? []);
+	changed.write("r", changed.indexOf("light"));
+	await repack(new Map(original).set(setting, changed));
+	expect(await readBackupManifest(path)).toEqual(manifest);
+	await expect(verifyBackup(path)).rejects.toMatchObject({
+		...invalid,
+		message: expect.stringMatching(/SHA-256 mismatch/),
+	});
+	const target = await createTestRuntime();
+	try {
+		await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject(invalid);
+		expect(await target.ctx.blobs.exists(key)).toBe(false);
+		expect(await target.ctx.db.selectFrom("setting").selectAll().execute()).toEqual([]);
+	} finally {
+		await target.dispose();
+	}
+});
+
+it("checks each image against its content address", async () => {
+	await repack(new Map(original).set(`blobs/${key}`, Buffer.alloc(contents.length)));
+	await expect(verifyBackup(path)).rejects.toMatchObject({
+		...invalid,
+		message: expect.stringMatching(/Blob SHA-256/),
+	});
+});
+
+it("rejects an unrecognized column even when the row hash matches", async () => {
+	const row = Buffer.from('{"key":"theme","evil":0,"updated_at":"now"}\n');
+	const copy = structuredClone(manifest);
+	const info = copy.tables.find((table) => table.name === "setting");
+	if (!info) throw new Error("Missing setting");
+	info.sha256 = sha256Hex(row);
+	await repack(
+		new Map(original).set(setting, row).set("manifest.json", Buffer.from(JSON.stringify(copy))),
+	);
+	await expect(verifyBackup(path)).rejects.toMatchObject({
+		...invalid,
+		message: expect.stringMatching(/columns/),
+	});
+});
+
+it("rejects wrong row counts and blob totals", async () => {
+	await changeManifest((copy) => {
+		for (const table of copy.tables) table.rows++;
+	});
+	await expect(verifyBackup(path)).rejects.toMatchObject({
+		...invalid,
+		message: expect.stringMatching(/Row count/),
+	});
+	await changeManifest((copy) => {
+		copy.blobs.bytes++;
+	});
+	await expect(verifyBackup(path)).rejects.toMatchObject({
+		...invalid,
+		message: expect.stringMatching(/byte count/),
+	});
+});
+
+it.each(["manifest.json", setting])("rejects missing %s", async (name) => {
+	const files = new Map(original);
+	files.delete(name);
+	await repack(files);
+	await expect(readBackupManifest(path)).rejects.toMatchObject(invalid);
+	await expect(verifyBackup(path)).rejects.toMatchObject(invalid);
+});
+
+it("rejects an unknown manifest table", async () => {
+	await changeManifest((copy) => {
+		for (const table of copy.tables) if (table.name === "setting") table.name = "session";
+	});
+	await expect(readBackupManifest(path)).rejects.toMatchObject(invalid);
+});
+
+it("rejects an unlisted file and duplicate entries", async () => {
+	await repack(new Map(original).set("data/session.ndjson", Buffer.alloc(0)));
+	await expect(verifyBackup(path)).rejects.toMatchObject(invalid);
+	await repack(new Map(original), setting);
+	await expect(verifyBackup(path)).rejects.toMatchObject(invalid);
+});
+
+it.each(["../x/", "/tmp/", "data\\"])("rejects a ZIP path starting with %s", async (prefix) => {
+	await repack();
+	const bytes = await readFile(path);
+	// yazl refuses unsafe paths. Change both local and central names in place.
+	bytes.write(prefix, bytes.indexOf(setting));
+	bytes.write(prefix, bytes.lastIndexOf(setting));
+	await writeFile(path, bytes);
+	await expect(verifyBackup(path)).rejects.toMatchObject(invalid);
+});
+
+it("rejects a truncated ZIP", async () => {
+	await repack();
+	await writeFile(path, (await readFile(path)).subarray(0, -15));
+	await expect(verifyBackup(path)).rejects.toMatchObject(invalid);
+});
+
+it.each([
+	{ pathName: setting, limit: 64 },
+	{ pathName: `blobs/${key}`, limit: 256 },
+])("enforces the $limit MiB limit on decompressed data", async ({ pathName, limit }) => {
+	const zip = new ZipFile();
+	const writing = pipeline(zip.outputStream, createWriteStream(path));
+	const block = Buffer.alloc(1024 ** 2, 32);
+	for (const [name, data] of original) {
+		if (name === pathName) {
+			const blocks = Array<Buffer>(limit).fill(block);
+			blocks.push(Buffer.from("x"));
+			zip.addReadStream(Readable.from(blocks), name, { compressionLevel: 1 });
+		} else zip.addBuffer(data, name);
+	}
+	zip.end();
+	await writing;
+	await expect(verifyBackup(path)).rejects.toMatchObject({
+		...invalid,
+		message: expect.stringContaining(`${limit} MiB`),
+	});
+});
+
+it("rejects excess ZIP64 entries without allocating the declared index", async () => {
+	const zip = new ZipFile();
+	const writing = pipeline(zip.outputStream, createWriteStream(path));
+	for (const [name, data] of original) zip.addBuffer(data, name);
+	zip.end({ forceZip64Format: true, comment: "" });
+	await writing;
+	const bytes = await readFile(path);
+	const offset = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x06, 0x06]));
+	expect(offset).toBeGreaterThan(0);
+	bytes.writeBigUInt64LE(2_000_001n, offset + 24);
+	bytes.writeBigUInt64LE(2_000_001n, offset + 32);
+	await writeFile(path, bytes);
+	await expect(verifyBackup(path)).rejects.toMatchObject({
+		...invalid,
+		message: "Too many ZIP entries",
+	});
+});

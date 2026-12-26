@@ -1,0 +1,498 @@
+import { createWriteStream } from "node:fs";
+import { stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Writable } from "node:stream";
+import { buffer } from "node:stream/consumers";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { openPromise } from "yauzl";
+import { renderTestCard } from "../../../test/helpers/images.ts";
+import { person, wangDaming } from "../../../test/helpers/people.ts";
+import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { sha256Hex } from "../blobs/store.ts";
+import type { Db } from "../db/schema.ts";
+import { chunk } from "../db/util.ts";
+import { createCard } from "../domain/cards.ts";
+import { applyPersonEdit } from "../domain/person-edit.ts";
+import {
+	BACKUP_COLUMNS,
+	BACKUP_TABLES,
+	readBackupManifest,
+	restoreBackup,
+	verifyBackup,
+	writeBackup,
+} from "./index.ts";
+
+const at = "2026-12-26T12:00:00.000Z";
+const options = { appVersion: "1.2.3", createdAt: new Date(at), schemaVersion: "0001_initial" };
+const edit = { actor: "test", action: "create", defaultRegion: "TW" } as const;
+const setting = (key: string, value: string) => ({
+	key,
+	value_json: JSON.stringify(value),
+	updated_at: at,
+});
+let source: TestRuntime;
+let target: TestRuntime;
+let path: string;
+
+beforeEach(async () => {
+	source = await createTestRuntime();
+	target = await createTestRuntime();
+	path = join(source.dataDir, "backup.zip");
+});
+afterEach(async () => {
+	await Promise.all([source.dispose(), target.dispose()]);
+});
+
+async function save(includeBlobs?: boolean) {
+	return writeBackup(
+		source.ctx,
+		createWriteStream(path),
+		includeBlobs === undefined ? options : { ...options, includeBlobs },
+	);
+}
+
+async function seed() {
+	const { db } = source.ctx;
+	const card = await createCard(source.ctx, {
+		front: await renderTestCard(),
+		back: await renderTestCard({ format: "png", lines: ["Office"] }),
+	});
+	const image = await db
+		.selectFrom("card_image")
+		.selectAll()
+		.where("side", "=", "front")
+		.executeTakeFirstOrThrow();
+	const input = wangDaming();
+	for (const role of input.identities) role.cardIds = [card.id];
+	const { personId } = await applyPersonEdit(db, at, null, input, {
+		...edit,
+		sourceCardId: card.id,
+	});
+	const other = await applyPersonEdit(
+		db,
+		at,
+		null,
+		person({ latin: "Ada Example" }, { note: "\nPhoto 🎉" }),
+		edit,
+	);
+	await db.updateTable("card").set({ person_id: personId }).where("id", "=", card.id).execute();
+	await db
+		.insertInto("person_photo")
+		.values({
+			id: "photo",
+			person_id: personId,
+			card_id: card.id,
+			original_sha: image.original_sha,
+			thumb_sha: image.thumb_sha ?? image.original_sha,
+			width: image.original_width,
+			height: image.original_height,
+			created_at: at,
+		})
+		.execute();
+	await db
+		.insertInto("qr_payload")
+		.values({
+			id: "qr",
+			card_image_id: image.id,
+			format: "qr",
+			text: "https://example.com",
+			kind: "url",
+			created_at: at,
+		})
+		.execute();
+	const embedding = Buffer.from(Array.from({ length: 512 }, (_, i) => i % 256));
+	await db
+		.insertInto("face")
+		.values({
+			id: "face",
+			person_photo_id: "photo",
+			card_image_id: null,
+			box_json: "[1,2,3,4]",
+			landmarks_json: "[]",
+			score: 0.875,
+			embedding,
+			model: "SFace",
+			crop_sha: image.thumb_sha,
+			person_id: personId,
+			assigned_at: at,
+			created_at: at,
+		})
+		.execute();
+	await db
+		.insertInto("face_rejection")
+		.values({ face_id: "face", person_id: other.personId, created_at: at })
+		.execute();
+	await db
+		.insertInto("review_item")
+		.values({
+			id: "review",
+			kind: "field_uncertain",
+			status: "open",
+			card_id: card.id,
+			person_id: personId,
+			subject_key: "subject",
+			payload_json: "{}",
+			resolution_json: null,
+			created_at: at,
+			resolved_at: null,
+		})
+		.execute();
+	await db.insertInto("setting").values(setting("theme", "light")).execute();
+	await db
+		.insertInto("api_token")
+		.values({
+			id: "token",
+			name: "reader",
+			token_hash: sha256Hex(Buffer.from("fixture")),
+			token_prefix: "abc",
+			scope: "read",
+			created_at: at,
+			last_used_at: null,
+			revoked_at: null,
+		})
+		.execute();
+	await db
+		.insertInto("session")
+		.values({
+			id_hash: "session",
+			created_at: at,
+			expires_at: at,
+			last_seen_at: at,
+			user_agent: "test",
+		})
+		.execute();
+	await db
+		.insertInto("job")
+		.values({
+			id: "job",
+			kind: "test",
+			payload_json: "{}",
+			status: "queued",
+			attempts: 0,
+			max_attempts: 3,
+			run_after: at,
+			locked_by: null,
+			locked_until: null,
+			last_error: "",
+			result_json: null,
+			dedupe_key: null,
+			created_at: at,
+			updated_at: at,
+			finished_at: null,
+		})
+		.execute();
+	return { embedding, image };
+}
+
+it("covers the migrated tables, ordered columns and binary fields", async () => {
+	const actual = await source.ctx.db.introspection.getTables();
+	expect(actual.map((t) => t.name).sort()).toEqual(
+		[...BACKUP_TABLES.map((t) => t.name), "session", "job"].sort(),
+	);
+	for (const { name, binary } of BACKUP_TABLES) {
+		const columns = actual.find((t) => t.name === name)?.columns ?? [];
+		expect(columns.map((c) => c.name)).toEqual(BACKUP_COLUMNS[name]);
+		expect(columns.filter((c) => c.dataType.toLowerCase() === "blob").map((c) => c.name)).toEqual(
+			binary,
+		);
+	}
+});
+
+it("round trips every persistent table, real card images and all 512 embedding bytes", async () => {
+	const { image, embedding } = await seed();
+	// A file no record mentions, and an image whose card was deleted but not swept yet: neither
+	// belongs in a backup.
+	const orphan = Buffer.from("orphan");
+	await source.ctx.blobs.put(sha256Hex(orphan), orphan, "application/octet-stream");
+	const deleted = await createCard(source.ctx, {
+		front: await renderTestCard({ lines: ["已刪除的名片"] }),
+	});
+	const deletedShas = (
+		await source.ctx.db
+			.selectFrom("card_image")
+			.select(["original_sha", "cropped_sha", "thumb_sha"])
+			.where("card_id", "=", deleted.id)
+			.execute()
+	).flatMap((row) =>
+		[row.original_sha, row.cropped_sha, row.thumb_sha].filter((sha) => sha !== null),
+	);
+	expect(deletedShas.length).toBeGreaterThan(0);
+	await source.ctx.db.deleteFrom("card").where("id", "=", deleted.id).execute();
+	const left = [sha256Hex(orphan), ...deletedShas];
+	await target.ctx.blobs.put(
+		image.original_sha,
+		await source.ctx.blobs.get(image.original_sha),
+		"image/jpeg",
+	);
+	const manifest = await save();
+	expect(manifest).toMatchObject({
+		format: "my-network-backup",
+		version: 1,
+		createdAt: at,
+		appVersion: options.appVersion,
+		schemaVersion: options.schemaVersion,
+		missingBlobs: [],
+	});
+	expect(await readBackupManifest(path)).toEqual(manifest);
+	expect(await verifyBackup(path)).toEqual(manifest);
+	let last = "";
+	const check = await openPromise(path);
+	for await (const entry of check.eachEntry()) {
+		last = entry.fileName;
+		if (entry.fileName.startsWith("blobs/")) expect(entry.compressionMethod).toBe(0);
+		if (entry.fileName === "data/face.ndjson") {
+			const bytes = await buffer(await check.openReadStreamPromise(entry));
+			expect(bytes.at(-1)).toBe(10);
+			const row = JSON.parse(bytes.toString());
+			expect(Object.keys(row)).toEqual(BACKUP_COLUMNS.face);
+			expect(row.embedding).toEqual({ $bytes: embedding.toString("base64") });
+		}
+	}
+	expect(last).toBe("manifest.json");
+	const report = await restoreBackup(target.ctx, path, options);
+	expect(report.blobsSkipped).toBe(1);
+	expect(report.blobsWritten).toBe(manifest.blobs.count - 1);
+	expect(report.manifest).toEqual(manifest);
+	for (const table of BACKUP_TABLES) {
+		const read = async (db: Db) => {
+			let query = db.selectFrom(table.name).selectAll();
+			for (const key of table.primaryKey) query = query.orderBy(db.dynamic.ref(key));
+			const rows: Record<string, unknown>[] = await query.execute();
+			return table.name === "blob"
+				? rows.filter((row) => !left.includes(String(row.sha256)))
+				: rows;
+		};
+		const rows = await read(source.ctx.db);
+		expect(rows.length, table.name).toBeGreaterThan(0);
+		expect(await read(target.ctx.db), table.name).toStrictEqual(rows);
+		expect(report.rows[table.name]).toBe(rows.length);
+	}
+	let bytes = 0;
+	for await (const key of source.ctx.blobs.list()) {
+		if (left.includes(key)) {
+			expect(await target.ctx.blobs.exists(key), key).toBe(false);
+			continue;
+		}
+		const stored = await target.ctx.blobs.get(key);
+		expect(stored.equals(await source.ctx.blobs.get(key))).toBe(true);
+		bytes += stored.length;
+	}
+	expect(bytes).toBe(manifest.blobs.bytes);
+	expect(
+		await target.ctx.db.selectFrom("blob").select("sha256").where("sha256", "in", left).execute(),
+	).toEqual([]);
+	for (const table of ["session", "job"] as const) {
+		expect(await target.ctx.db.selectFrom(table).selectAll().execute()).toEqual([]);
+	}
+});
+
+it("keeps local settings, adds absent keys and counts only inserted rows after filtering", async () => {
+	await source.ctx.db
+		.insertInto("setting")
+		.values([setting("a", "backup"), setting("b", "new"), setting("c", "skip")])
+		.execute();
+	await target.ctx.db
+		.insertInto("setting")
+		.values([setting("a", "local"), setting("d", "target")])
+		.execute();
+	await save();
+	const report = await restoreBackup(target.ctx, path, {
+		...options,
+		keepExisting: ["setting"],
+		skipRow: (table, row) => table === "setting" && row.key === "c",
+	});
+	expect(report.rows.setting).toBe(1);
+	expect(await target.ctx.db.selectFrom("setting").selectAll().orderBy("key").execute()).toEqual([
+		setting("a", "local"),
+		setting("b", "new"),
+		setting("d", "target"),
+	]);
+});
+
+it("refuses a nonempty installation before writing any blobs", async () => {
+	await createCard(source.ctx, { front: await renderTestCard() });
+	await save();
+	const local = await applyPersonEdit(target.ctx.db, at, null, wangDaming(), edit);
+	await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject({
+		code: "conflict",
+		message: expect.stringMatching(/new installation/),
+	});
+	expect(await target.ctx.db.selectFrom("person").select("id").execute()).toEqual([
+		{ id: local.personId },
+	]);
+	expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
+});
+
+it("names both schema versions in a conflict", async () => {
+	await save();
+	await expect(
+		restoreBackup(target.ctx, path, { schemaVersion: "0002_new" }),
+	).rejects.toMatchObject({
+		code: "conflict",
+		message: expect.stringMatching(/0001_initial.*0002_new/),
+	});
+});
+
+it("rolls back deletes and earlier inserts when a foreign key fails", async () => {
+	await applyPersonEdit(source.ctx.db, at, null, wangDaming(), edit);
+	await target.ctx.db.insertInto("setting").values(setting("a", "keep")).execute();
+	await save();
+	await expect(
+		restoreBackup(target.ctx, path, { ...options, skipRow: (table) => table === "tag" }),
+	).rejects.toMatchObject({ name: "AppError" });
+	expect(await target.ctx.db.selectFrom("setting").selectAll().execute()).toEqual([
+		setting("a", "keep"),
+	]);
+	expect(await target.ctx.db.selectFrom("person").selectAll().execute()).toEqual([]);
+});
+
+it("omits all files for a database-only archive and reports genuinely missing files", async () => {
+	await createCard(source.ctx, { front: await renderTestCard() });
+	const { sha256: key } = await source.ctx.db
+		.selectFrom("blob")
+		.select("sha256")
+		.executeTakeFirstOrThrow();
+	await source.ctx.blobs.delete(key);
+	const dbOnly = await save(false);
+	expect(dbOnly).toMatchObject({ blobs: { count: 0, bytes: 0 }, missingBlobs: [] });
+	const report = await restoreBackup(target.ctx, path, options);
+	expect(report.rows.blob).toBeGreaterThan(0);
+	expect(report.blobsWritten).toBe(0);
+	const complete = await save();
+	expect(complete.missingBlobs).toEqual([key]);
+	expect(await verifyBackup(path)).toEqual(complete);
+});
+
+it("handles output failure and cancellation while writing", async () => {
+	const failing = new Writable({
+		write(_chunk, _enc, done) {
+			done(new Error("disk full"));
+		},
+	});
+	await expect(writeBackup(source.ctx, failing, options)).rejects.toMatchObject({
+		code: "internal",
+	});
+	const controller = new AbortController();
+	const sink = new Writable({
+		write(_chunk, _enc, done) {
+			controller.abort();
+			done();
+		},
+	});
+	await expect(
+		writeBackup(source.ctx, sink, { ...options, signal: controller.signal }),
+	).rejects.toMatchObject({ code: "bad_request", message: "Cancelled" });
+});
+
+it("cancels during restore and rolls back the transaction", async () => {
+	await applyPersonEdit(source.ctx.db, at, null, wangDaming(), edit);
+	await save();
+	const controller = new AbortController();
+	await expect(
+		restoreBackup(target.ctx, path, {
+			...options,
+			signal: controller.signal,
+			skipRow(table) {
+				if (table === "change_log") controller.abort();
+				return false;
+			},
+		}),
+	).rejects.toMatchObject({ code: "bad_request", message: "Cancelled" });
+	expect(await target.ctx.db.selectFrom("person").selectAll().execute()).toEqual([]);
+});
+
+it("pages through a repeated first key in a composite primary key", async () => {
+	const db = source.ctx.db;
+	const { personId } = await applyPersonEdit(db, at, null, person({ latin: "Example" }), edit);
+	const tags = Array.from({ length: 505 }, (_, i) => ({
+		id: String(i),
+		name: String(i),
+		name_key: String(i),
+		category: "industry" as const,
+		created_at: at,
+	}));
+	for (const batch of chunk(tags, 100)) {
+		await db.insertInto("tag").values(batch).execute();
+		await db
+			.insertInto("person_tag")
+			.values(
+				batch.map((tag) => ({
+					person_id: personId,
+					tag_id: tag.id,
+					source: "user" as const,
+					created_at: at,
+				})),
+			)
+			.execute();
+	}
+	await save();
+	const report = await restoreBackup(target.ctx, path, options);
+	expect(report.rows.person_tag).toBe(tags.length);
+});
+
+it("backs up and restores 5,000 people", async () => {
+	const db = source.ctx.db;
+	await applyPersonEdit(db, at, null, person({ local: "測試", latin: "Example" }), edit);
+	const template = await db.selectFrom("person").selectAll().executeTakeFirstOrThrow();
+	await db.deleteFrom("change_log").execute();
+	await db.deleteFrom("person").execute();
+	await db.transaction().execute(async (tx) => {
+		for (let i = 0; i < 5000; i += 40) {
+			const rows = Array.from({ length: 40 }, (_, j) => ({
+				...template,
+				id: String(i + j).padStart(5, "0"),
+				name_latin: `Example ${i + j}`,
+			}));
+			await tx.insertInto("person").values(rows).execute();
+		}
+	});
+	const baseline = process.memoryUsage.rss();
+	let peak = baseline;
+	const sample = () => {
+		peak = Math.max(peak, process.memoryUsage.rss());
+	};
+	const timer = setInterval(sample, 2);
+	try {
+		const start = performance.now();
+		const manifest = await save();
+		const written = performance.now();
+		const report = await restoreBackup(target.ctx, path, options);
+		const restored = performance.now();
+		sample();
+		expect(manifest.tables.find((t) => t.name === "person")?.rows).toBe(5000);
+		expect(report.rows.person).toBe(5000);
+		const total = await target.ctx.db
+			.selectFrom("person")
+			.select((eb) => eb.fn.countAll<number>().as("count"))
+			.executeTakeFirstOrThrow();
+		expect(total.count).toBe(5000);
+		process.stdout.write(
+			`5000 people: ${(await stat(path)).size} bytes, write ${(written - start).toFixed(1)} ms, restore including verification ${(restored - written).toFixed(1)} ms, sampled peak RSS delta ${peak - baseline} bytes\n`,
+		);
+	} finally {
+		clearInterval(timer);
+	}
+});
+
+it("waits for a slow destination to finish and preserves a large row across stream chunks", async () => {
+	const original = setting("long", "照片🌐".repeat(30000));
+	await source.ctx.db.insertInto("setting").values(original).execute();
+	const chunks: Buffer[] = [];
+	const sink = new Writable({
+		highWaterMark: 1,
+		write(data, _encoding, done) {
+			chunks.push(data);
+			setImmediate(done);
+		},
+		final(done) {
+			setImmediate(done);
+		},
+	});
+	await writeBackup(source.ctx, sink, options);
+	expect(sink.writableFinished).toBe(true);
+	await writeFile(path, Buffer.concat(chunks));
+	await restoreBackup(target.ctx, path, options);
+	expect(await target.ctx.db.selectFrom("setting").selectAll().executeTakeFirstOrThrow()).toEqual(
+		original,
+	);
+});
