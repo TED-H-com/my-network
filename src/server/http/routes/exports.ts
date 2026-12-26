@@ -1,0 +1,115 @@
+import type { Hono } from "hono";
+import {
+	calendarFeedCreatedSchema,
+	calendarFeedStatusSchema,
+	exportQuerySchema,
+	googleCsvQuerySchema,
+	identityVCardQuerySchema,
+	personVCardQuerySchema,
+	vCardExportQuerySchema,
+} from "../../../shared/api.ts";
+import { notFound } from "../../../shared/errors.ts";
+import { localDate } from "../../../shared/ids.ts";
+import type { AppContext } from "../../context.ts";
+import {
+	calendarFeed,
+	createCalendarFeed,
+	exportContacts,
+	exportPersonVCard,
+	hasCalendarFeed,
+	revokeCalendarFeed,
+} from "../../domain/exports.ts";
+import { type AppEnv, ownerOnly } from "../auth.ts";
+
+const types = {
+	vcf: "text/vcard; charset=utf-8",
+	csv: "text/csv; charset=utf-8",
+	json: "application/json",
+	pdf: "application/pdf",
+};
+
+export function attachment(ctx: AppContext, ext: keyof typeof types) {
+	const date = localDate(ctx.config.timeZone, ctx.now()).replaceAll("-", "");
+	return {
+		"Content-Type": types[ext],
+		"Content-Disposition": `attachment; filename="my-network-${date}.${ext}"`,
+		"Cache-Control": "no-store",
+	};
+}
+
+async function download(ctx: AppContext, request: Parameters<typeof exportContacts>[1]) {
+	const chunks = exportContacts(ctx, request);
+	// Resolve selection errors before sending headers, then follow backpressure.
+	const first = await chunks.next();
+	const encoder = new TextEncoder();
+	const stream = new ReadableStream<Uint8Array>({
+		start(controller) {
+			if (first.done) controller.close();
+			else controller.enqueue(encoder.encode(first.value));
+		},
+		async pull(controller) {
+			const part = await chunks.next();
+			if (part.done) controller.close();
+			else controller.enqueue(encoder.encode(part.value));
+		},
+		async cancel() {
+			await chunks.return();
+		},
+	});
+	return new Response(stream, {
+		headers: attachment(ctx, request.format === "google" ? "csv" : request.format),
+	});
+}
+
+export function registerExportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
+	app.get("/api/export/contacts.vcf", (c) =>
+		download(ctx, { format: "vcf", query: vCardExportQuerySchema.parse(c.req.query()) }),
+	);
+	app.get("/api/export/contacts.csv", (c) =>
+		download(ctx, { format: "csv", query: exportQuerySchema.parse(c.req.query()) }),
+	);
+	app.get("/api/export/google.csv", (c) =>
+		download(ctx, { format: "google", query: googleCsvQuerySchema.parse(c.req.query()) }),
+	);
+	app.get("/api/export/contacts.json", (c) =>
+		download(ctx, { format: "json", query: exportQuerySchema.parse(c.req.query()) }),
+	);
+
+	app.get("/api/people/:id/contact.vcf", async (c) => {
+		const query = personVCardQuerySchema.parse(c.req.query());
+		return c.body(
+			await exportPersonVCard(ctx, c.req.param("id"), query),
+			200,
+			attachment(ctx, "vcf"),
+		);
+	});
+	app.get("/api/people/:id/identities/:identityId/contact.vcf", async (c) => {
+		const query = identityVCardQuerySchema.parse(c.req.query());
+		const { id, identityId } = c.req.param();
+		return c.body(await exportPersonVCard(ctx, id, query, identityId), 200, attachment(ctx, "vcf"));
+	});
+
+	const settings = "/api/settings/calendar-feed";
+	app.get(settings, ownerOnly, async (c) => {
+		c.header("Cache-Control", "no-store");
+		return c.json(calendarFeedStatusSchema.parse({ enabled: await hasCalendarFeed(ctx) }));
+	});
+	app.post(settings, ownerOnly, async (c) => {
+		c.header("Cache-Control", "no-store");
+		const url = await createCalendarFeed(ctx, new URL(c.req.url).origin);
+		return c.json(calendarFeedCreatedSchema.parse({ url }), 201);
+	});
+	app.delete(settings, ownerOnly, async (c) => {
+		await revokeCalendarFeed(ctx);
+		return c.body(null, 204);
+	});
+
+	app.get("/api/calendar/:file", async (c) => {
+		c.header("Cache-Control", "no-store");
+		const token = /^([a-zA-Z0-9_-]{43})\.ics$/.exec(c.req.param("file"))?.[1];
+		if (!token) throw notFound("Calendar");
+		return c.body(await calendarFeed(ctx, token), 200, {
+			"Content-Type": "text/calendar; charset=utf-8",
+		});
+	});
+}

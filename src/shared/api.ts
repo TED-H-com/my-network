@@ -581,3 +581,93 @@ export const storageInfoSchema = z.object({
 	maxUploadBytes: z.number().int(),
 });
 export type StorageInfo = z.infer<typeof storageInfoSchema>;
+
+// ── exports, calendar feed, print and digital card routes ──
+
+const outputIds = (max: number) =>
+	z.preprocess(
+		(value) => (typeof value === "string" ? value.split(",") : value),
+		z.array(z.string().trim().min(1)).min(1).max(max),
+	);
+const outputFlag = z.enum(["0", "1"]);
+const exportScript = z.enum(["local", "latin"]).optional();
+
+/** Selection covers the whole list, regardless of the current page. */
+export const exportQuerySchema = peopleQuerySchema.extend({
+	ids: outputIds(5000).optional(),
+});
+export type ExportQuery = z.infer<typeof exportQuerySchema>;
+
+export const googleCsvQuerySchema = exportQuerySchema.extend({ prefer: exportScript });
+export type GoogleCsvQuery = z.infer<typeof googleCsvQuerySchema>;
+
+export const identityVCardQuerySchema = z.object({
+	version: z.enum(["3.0", "4.0"]).default("3.0"),
+	audience: z.enum(["owner", "public"]).default("public"),
+});
+export type IdentityVCardQuery = z.infer<typeof identityVCardQuerySchema>;
+
+export const personVCardQuerySchema = identityVCardQuerySchema.extend({
+	audience: z.enum(["owner", "public"]).default("owner"),
+	layout: z.enum(["person", "identity"]).default("person"),
+	extension: z.enum(["label", "pause", "android"]).default("label"),
+	photos: outputFlag.default("0"),
+	prefer: exportScript,
+});
+export type PersonVCardQuery = z.infer<typeof personVCardQuerySchema>;
+export const vCardExportQuerySchema = exportQuerySchema.extend(personVCardQuerySchema.shape);
+export type VCardExportQuery = z.infer<typeof vCardExportQuerySchema>;
+
+/** The secret is excluded from backups. Create a new subscription after a restore. */
+export const calendarFeedStatusSchema = z.object({ enabled: z.boolean() });
+/** Returned only when the owner creates or replaces the link. */
+export const calendarFeedCreatedSchema = z.object({ url: z.url({ protocol: /^https?$/ }) });
+
+const cardSize = z.enum(["90x54", "91x55", "88.9x50.8", "85x55", "85.6x54"]).default("90x54");
+
+export const scanSheetQuerySchema = z.object({
+	cards: outputIds(200),
+	paper: z.enum(["A4", "Letter"]).default("A4"),
+	size: cardSize,
+	backs: z.enum(["none", "beside", "duplex"]).default("none"),
+	cropMarks: outputFlag.default("1"),
+	copies: z.coerce.number().int().min(1).max(20).default(1),
+});
+export type ScanSheetQuery = z.infer<typeof scanSheetQuerySchema>;
+
+export const cardSvgQuerySchema = z.object({
+	template: z.enum(["classic", "modern", "minimal"]).default("classic"),
+	script: z.enum(["both", "local", "latin"]).default("both"),
+	size: cardSize,
+	accent: z
+		.string()
+		.regex(/^#[a-fA-F0-9]{6}$/)
+		.default("#1e3a8a"),
+	photo: outputFlag.default("0"),
+});
+export type CardSvgQuery = z.infer<typeof cardSvgQuerySchema>;
+export const cardPngQuerySchema = cardSvgQuerySchema.extend({
+	dpi: z.coerce.number().int().min(72).max(1200).default(300),
+});
+
+export const selfCardsSchema = z.object({
+	person: z
+		.object({
+			id: z.string(),
+			name: bilingualSchema,
+			roles: z.array(
+				z.object({
+					identityId: z.string(),
+					organization: bilingualSchema,
+					department: bilingualSchema,
+					titles: z.array(bilingualSchema),
+					isCurrent: z.boolean(),
+					svgUrl: z.string(),
+					pngUrl: z.string(),
+					vCardUrl: z.string(),
+				}),
+			),
+		})
+		.nullable(),
+});
+export type SelfCards = z.infer<typeof selfCardsSchema>;

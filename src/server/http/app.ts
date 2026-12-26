@@ -17,6 +17,8 @@ import { createCard, getCard, listCards } from "../domain/cards.ts";
 import { appVersion } from "../version.ts";
 import { type AppEnv, buildProxyList, requireAuth } from "./auth.ts";
 import { errorResponse } from "./errors.ts";
+import { registerExportRoutes } from "./routes/exports.ts";
+import { registerPrintRoutes } from "./routes/print.ts";
 import { registerSessionRoutes } from "./routes/session.ts";
 import { webClient } from "./static.ts";
 
@@ -67,6 +69,8 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 		...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
 		...(options.supabaseAuth === undefined ? {} : { supabaseAuth: options.supabaseAuth }),
 	});
+	registerExportRoutes(app, ctx);
+	registerPrintRoutes(app, ctx);
 
 	app.post("/api/cards", async (c) => {
 		const contentType = c.req.header("content-type") ?? "";
