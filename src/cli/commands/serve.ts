@@ -1,0 +1,42 @@
+import { type Command, InvalidArgumentError } from "commander";
+import { type ConfigOverrides, loadConfig } from "../../server/config.ts";
+import { dataOption, out, printSetupCode } from "../common.ts";
+import { withLock } from "../lock.ts";
+
+export function parsePort(value: string): number {
+	const port = Number(value);
+	if (!Number.isInteger(port) || port < 0 || port > 65535) {
+		throw new InvalidArgumentError("must be a port number between 0 and 65535");
+	}
+	return port;
+}
+
+export function serveCommand(program: Command) {
+	program
+		.command("serve")
+		.description("start the web app and API")
+		.option("-p, --port <port>", "port to listen on (default 8787, or MYNETWORK_PORT)", parsePort)
+		.option("-H, --host <host>", "address to bind (default 127.0.0.1, or MYNETWORK_HOST)")
+		.addOption(dataOption())
+		.action(async (options: ConfigOverrides) => {
+			const config = loadConfig(process.env, options);
+			await withLock(config, async () => {
+				const { startServer } = await import("../../server/main.ts");
+				const server = await startServer(config);
+				out(`My Network is running at ${server.localUrl}`);
+				out(`Data directory: ${config.dataDir}`);
+				if (server.setupCode !== null) printSetupCode(server.setupCode);
+				const signal = await new Promise<NodeJS.Signals>((resolve) => {
+					const stop = (signal: NodeJS.Signals) => {
+						process.off("SIGINT", stop);
+						process.off("SIGTERM", stop);
+						resolve(signal);
+					};
+					process.once("SIGINT", stop);
+					process.once("SIGTERM", stop);
+				});
+				server.runtime.ctx.log.info("shutting down", { signal });
+				await server.close();
+			});
+		});
+}
