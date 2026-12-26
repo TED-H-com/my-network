@@ -97,7 +97,10 @@ Chinese and Japanese text does not turn into boxes. `node dist/cli/main.js docto
 
 The server listens on `127.0.0.1` only. To use it from your phone, put it behind HTTPS on a network you control,
 for example `tailscale serve --bg 8787` on the host, and set `MYNETWORK_PUBLIC_URL` to that address so QR codes
-and calendar links point to it.
+and calendar links point to it. With Docker, the proxy's requests reach the server from the Docker network's
+gateway; add that address to `MYNETWORK_TRUSTED_PROXIES` so failed sign-ins are counted per device instead of for all
+devices together. `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' $(docker compose ps -q)`
+prints it.
 
 **AI card reading is optional and off until you choose a provider** (Settings → AI card reading, or the
 `MYNETWORK_AI_*` variables): an API key for Gemini, Claude or OpenAI, or the address of an OpenAI-compatible

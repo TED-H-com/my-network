@@ -92,7 +92,9 @@ node dist/cli/main.js serve --data-dir ~/my-network-data    # 第一次啟動會
 `node dist/cli/main.js doctor` 會檢查。
 
 伺服器只在 `127.0.0.1` 上提供服務。想用手機連線，請放在你能掌控的網路上並加上 HTTPS，例如在主機上執行
-`tailscale serve --bg 8787`，再把 `MYNETWORK_PUBLIC_URL` 設成那個網址，QR code 與行事曆連結才會指向它。
+`tailscale serve --bg 8787`，再把 `MYNETWORK_PUBLIC_URL` 設成那個網址，QR code 與行事曆連結才會指向它。使用 Docker 時，代理轉送的請求來自 Docker 網路的閘道位址；
+把它加進 `MYNETWORK_TRUSTED_PROXIES`，登入失敗次數才會按裝置分開計算，而不是所有裝置合併計算。閘道位址可用
+`docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' $(docker compose ps -q)` 查詢。
 
 **AI 名片辨識是選用功能，選定服務之前不會啟用**（設定 → AI 名片辨識，或 `MYNETWORK_AI_*` 環境變數）：Gemini、Claude、
 OpenAI 需要 API 金鑰；相容 OpenAI 的伺服器填網址即可，不一定需要金鑰。沒有 AI 時，名片一樣會儲存、裁切、可搜尋，
