@@ -13,7 +13,7 @@
     "language": "zh-TW",
     "file": "cards-phone-zh-TW.webp",
     "width": 390,
-    "height": 2015
+    "height": 1996
   },
   {
     "screen": "draft",
@@ -61,7 +61,7 @@
     "language": "zh-TW",
     "file": "search-phone-zh-TW.webp",
     "width": 390,
-    "height": 1246
+    "height": 1306
   },
   {
     "screen": "print",
@@ -93,7 +93,7 @@
     "language": "en",
     "file": "cards-phone-en.webp",
     "width": 390,
-    "height": 1999
+    "height": 2052
   },
   {
     "screen": "draft",
@@ -141,7 +141,7 @@
     "language": "en",
     "file": "search-phone-en.webp",
     "width": 390,
-    "height": 1266
+    "height": 1326
   },
   {
     "screen": "print",

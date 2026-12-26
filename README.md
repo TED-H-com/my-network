@@ -1,0 +1,353 @@
+# My Network 我的人脈
+
+[![CI](https://github.com/TED-H-com/my-network/actions/workflows/ci.yml/badge.svg)](https://github.com/TED-H-com/my-network/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/TED-H-com/my-network)](https://github.com/TED-H-com/my-network/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**架在自己機器上的私人名片管理系統。** 一個人可以有許多身分與名片；姓名、組織、職稱、地址都同時保存中文與英文；
+用一張臉把這個人的所有名片串在一起；名片不只收進來，也能再輸出：等比例的名片掃描列印頁、每個身分重新排版的中英文
+數位名片（附 vCard QR code），以及手機和 Google 聯絡人匯入時不會把中文地址弄亂的檔案。
+
+[English](README.en.md) · [專案網站](https://ted-h-com.github.io/my-network/) ·
+[v0.1.0 版本](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
+
+<p>
+<img src="docs/screenshots/person-390-zh-TW.webp" width="200" alt="一位在三個組織各有一個身分的聯絡人">
+<img src="docs/screenshots/digital-card-390-zh-TW.webp" width="200" alt="其中一個身分的數位名片與 vCard QR code">
+<img src="docs/screenshots/cards-390-zh-TW.webp" width="200" alt="自動裁切後的名片牆">
+</p>
+
+<img src="docs/screenshots/people-1440-zh-TW.webp" width="820" alt="聯絡人列表與右側選取的聯絡人">
+
+截圖中的人物與組織全是虛構的，由 `npm run showcase` 透過產品自己的 API 建立；人臉照片是合成影像（見[開發](#開發)）。
+
+## 為什麼要做這個
+
+名片掃描 App 拍完正反面、跑完 OCR，只留給你一個備註欄和一個分類。通訊錄一個人只能放一間公司、一個職稱，其餘全塞
+進備註；把名片打進 Google 聯絡人，中文地址還會被改成奇怪的英文地址。市面上的工具，不是中文辨識很差，就是不能存多個
+職稱，最麻煩的是沒辦法同時存中文和英文。
+
+My Network 反過來設計：
+
+| 問題 | My Network 的做法 |
+|---|---|
+| 一個聯絡人只有一間公司、一個職稱 | 一個人可以有許多**身分**（最多 100 個）。每個身分有自己的組織、部門、現任與過去的職稱、自己的電話、電子郵件、地址，以及來源名片。 |
+| 只能存中文或英文 | 姓名、組織、部門、職稱、地址都有**原文**與**拉丁字母**兩個欄位。AI 被要求照名片上印的內容抄寫，不翻譯、不自行音譯。 |
+| OCR 亂猜 | AI 沒把握的內容照它讀到的保留並標示**待確認**；完全讀不出來的留空，也一樣標示。名片上沒印的資訊一律不補。名片上的 QR code 在本機解碼，當作確定的資料。 |
+| 重複資料被自動合併 | 比對一律**先問你**：新名片看起來像已有的人，會變成「待確認」裡的一個問題。任何覆蓋或刪除都會留下變更紀錄，合併也可以復原。 |
+| 名片散在各個 App | 拍下這個人的**臉**，就能把他所有的名片和身分連到同一個人，之後用新照片也能找回他。 |
+| 名片只進不出 | 名片可以再輸出：A4／Letter 的**等比例名片掃描頁**（用名片照片）、每個身分一張**數位名片**（SVG、PNG、列印頁）附 vCard QR code，自己的名片也一樣，還有給手機與 Google 聯絡人用的匯出檔。 |
+
+## 架構
+
+```mermaid
+flowchart LR
+    Photo[名片照片<br/>正面 + 背面] -->|裁切、轉正、透視校正| Card[名片]
+    Card -->|AI 辨識<br/>你選的服務| Draft[草稿<br/>待確認標記]
+    QR[名片上的 QR code] -->|本機解碼| Draft
+    Draft -->|你確認| Person[聯絡人]
+    Face[人臉照片] -->|本機人臉模型| Person
+    Person --> Role1[身分：組織、<br/>職稱、聯絡方式]
+    Person --> Role2[身分 ...]
+    Role1 --> Out1[數位名片<br/>SVG / PNG / 列印頁<br/>+ vCard QR]
+    Card --> Out2[A4 等比例<br/>名片掃描頁]
+    Person --> Out3[vCard 3.0 / 4.0、CSV、<br/>Google CSV、JSON、ICS]
+```
+
+同一套 TypeScript 程式碼：Hono HTTP 伺服器加上 React 網頁 App（可安裝為 PWA）、命令列工具與 MCP 伺服器，底下是同
+一個資料層，可以跑在 **SQLite + 本機檔案**（預設）或 **Supabase**（Postgres + Storage）。
+
+```
+src/shared/   伺服器與網頁共用的資料格式（zod）
+src/server/   設定、資料庫（Kysely）、檔案儲存、影像、人臉、AI 介接、領域邏輯、HTTP、MCP
+src/web/      React 網頁 App，繁體中文優先，英文其次
+src/cli/      mynetwork 指令
+tools/        本機 AI 模擬伺服器、效能測試、展示截圖工具
+site/         專案網站（GitHub Pages）與在瀏覽器裡執行的名片設計器
+test/         測試素材、整合測試輔助、Playwright 端到端測試
+```
+
+## 三步驟開始使用
+
+需要 Docker 與 Compose v2.24 以上。
+
+```sh
+git clone https://github.com/TED-H-com/my-network.git && cd my-network
+scripts/install.sh            # 建置映像檔，資料放在 ~/my-network-data，只在 127.0.0.1:8787 提供服務
+# 打開 http://127.0.0.1:8787，輸入安裝程式印出的一次性設定碼，設定通行密語
+```
+
+`scripts/install.sh --help` 會列出選項（`--data`、`--bind`、`--port`、`--time-zone`、`--yes`）。不用安裝程式的話：
+`cp .env.example .env`，建立 UID 1000 可寫入的資料夾，執行 `docker compose up -d --build`，再用
+`docker compose logs my-network` 查看設定碼。
+
+不用 Docker（Node 22.18 以上）：
+
+```sh
+npm ci && npm run build
+node dist/cli/main.js serve --data-dir ~/my-network-data    # 第一次啟動會印出設定碼
+```
+
+數位名片的 PNG 與 PDF 用系統字型排版，請先安裝 Noto Sans CJK（Debian / Ubuntu 為 `fonts-noto-cjk`），中文與日文才不會變成方框；
+`node dist/cli/main.js doctor` 會檢查。
+
+伺服器只在 `127.0.0.1` 上提供服務。想用手機連線，請放在你能掌控的網路上並加上 HTTPS，例如在主機上執行
+`tailscale serve --bg 8787`，再把 `MYNETWORK_PUBLIC_URL` 設成那個網址，QR code 與行事曆連結才會指向它。
+
+**AI 名片辨識是選用功能，選定服務之前不會啟用**（設定 → AI 名片辨識，或 `MYNETWORK_AI_*` 環境變數）：Gemini、Claude、
+OpenAI 需要 API 金鑰；相容 OpenAI 的伺服器填網址即可，不一定需要金鑰。沒有 AI 時，名片一樣會儲存、裁切、可搜尋，
+QR code 一樣會讀取，內容由你自己輸入。
+
+## 功能
+
+- **拍攝。** 拍照或上傳正面與背面。系統自動找出名片並裁切、轉正、透視校正，也可以手動調整四個角；原始照片與裁切後
+  的影像都會保留。離線時拍的名片先存在瀏覽器，連線恢復後不論停在哪個畫面都會自動上傳。
+- **辨識。** 每張名片一次 AI 呼叫，可用 Gemini、Claude、OpenAI 或任何相容 OpenAI 的伺服器。繁體中文、簡體中文、英文、
+  日文照原樣抄寫，不翻譯。QR code（vCard、MECARD、網址、LINE、WeChat）在伺服器端解碼。沒把握的內容標示待確認。
+- **聯絡人與身分。** 每個人可以有許多身分（最多 100 個，每個身分最多 50 個現任與過去的職稱）；組織分八類（公司、協會、公會、基金會、學術、政府、非營利、
+  其他）；聯絡方式可以掛在某個身分下或掛在個人；標籤分五類，也可以自訂。
+- **人際紀錄。** 收到名片日期、認識場合、介紹人（文字或連到另一位聯絡人）、個人備註、最後聯絡日期、下次聯絡提醒與
+  備註；總覽列出今天到期與逾期的提醒，也有私人行事曆訂閱網址（ICS），手機行事曆可以直接訂閱。
+- **待確認。** 不確定的欄位、可能重複的聯絡人、人臉比對、AI 標籤建議，每一項都是等你回答的問題；合併可以復原。
+- **搜尋。** 關鍵字同時搜尋中英文、電話、電子郵件與備註；可依標籤、組織類型、日期、提醒、人臉篩選；也可以用一句話
+  發問，由 AI 轉成同樣的篩選條件；還能用一張人臉照片找人。
+- **輸出。** 每個身分的數位名片有三種版型（經典、現代、極簡），可選中文、英文或中英並列，輸出 SVG、PNG（300 或
+  600 dpi）或附裁切線的列印頁，並附 vCard QR code；身分資料多到一個 QR code 放不下時，依序拿掉社群帳號與傳真、網站與
+  地址，最後只留姓名、現任職稱、一支電話和一個電子郵件，再放不下就不附 QR code（印出來的名片內容一律完整）。「我的
+  名片」裡自己的身分也一樣。A4 或 Letter 的等比例名片掃描頁用裁切後的名片照片（沒有裁切圖時用原圖），尺寸可選
+  90×54、91×55、88.9×50.8、85×55、85.6×54 mm。
+- **匯出與備份。** 見[匯出與互通](#匯出與互通)。備份是 ZIP 檔，可以還原到任一種後端的空白安裝。
+- **API 與 MCP。** 提供唯讀或可寫入權杖的 REST API，以及 MCP 伺服器（HTTP 與 stdio），讓多個 AI 助理共用同一份通訊錄。
+- **預設私人。** 只有一位擁有者，以通行密語登入，沒有帳號系統，也不回傳任何使用統計。除了你設定的 AI 呼叫（下面列出）、
+  在 Docker 之外第一次下載人臉模型，以及選用 Supabase 後端時存進你自己 Supabase 專案的資料與圖片，沒有任何資料離開
+  這台機器。
+
+## 資料放在哪裡
+
+| 後端 | 資料 | 圖片 |
+|---|---|---|
+| `local`（預設） | `<data>/my-network.db`（SQLite，WAL 模式） | `<data>/blobs/`（以 SHA-256 命名的檔案） |
+| `supabase` | Postgres schema `mynetwork` | Storage bucket `my-network` |
+
+用安裝程式時 `<data>` 是 `~/my-network-data`，在容器內是 `/data`，其他情況是 `./data`。這個資料夾還有 `master.key`
+（用來加密儲存的 AI 金鑰，請和備份一起保管），在 Docker 之外還有放兩個人臉模型檔的 `models/`。
+
+**照片。** 每一面名片保存三張圖：**原圖**，套用 EXIF 方向轉正、移除所有中繼資料（包含手機寫入的 GPS 位置）、最長邊
+不超過 4096 px、JPEG 品質 90；**裁切圖**，透視校正後只剩名片本身、JPEG 品質 90；以及 480 px 的 WebP **縮圖**。人臉照片
+也用同樣方式保存。內容相同的圖片只存一份。
+
+**容量。** 聯絡人與名片的數量沒有內建上限。一個人最多 100 個身分，一個身分最多 50 個職稱、500 張名片，一次名片
+辨識最多保留 20 個身分。每次上傳限制 25 MiB（`MYNETWORK_MAX_UPLOAD_MB`，1–200）。5 000 位聯絡人的實測時間見
+[效能](#效能)，含 1 000 位聯絡人的完整報告在 [`site/src/data/bench.json`](site/src/data/bench.json)。
+
+**備份。** 在「匯出與備份」畫面，或執行 `mynetwork backup [--no-photos]`。備份包含所有資料，除非你選擇不含圖片，也
+包含所有圖片；不包含通行密語、登入工作階段和 master key。`mynetwork restore` 會先檢查備份檔，再還原到空白的安裝，
+SQLite 與 Supabase 之間搬移也是用這個方法。
+
+## 匯出與互通
+
+| 格式 | 內容 | 用途 |
+|---|---|---|
+| vCard 3.0 | 一組姓名／組織／職稱並列中英文，其他身分摘要寫在備註，地址照印出的樣子整段放在街道欄 | 手機與通訊錄，包含 Google 聯絡人 |
+| vCard 4.0 | 每個身分、職稱與聯絡方式完整寫出 | 完整轉移到支援 vCard 4.0 的軟體 |
+| CSV | 32 欄：個人、身分、過去職稱、任職期間、提醒 | 試算表；可再匯回 My Network |
+| Google 聯絡人 CSV | 使用 Google 自己的欄位名稱；姓名、組織、職稱並列中英文；地址原樣保留 | 匯入 Google 聯絡人 |
+| JSON | 完整資料 | 程式與其他工具 |
+| ICS 訂閱 | 下次聯絡日期 | 手機與電腦的行事曆 |
+| ZIP 備份 | 全部資料，可選擇不含圖片 | 還原，以及在後端之間搬移 |
+
+地址不會被拆成城市、行政區、郵遞區號，也不會被轉成拼音：照名片印的樣子、用印的文字輸出；名片上有英文地址時，英文
+版本放在旁邊。
+
+匯入支援 vCard（2.1、3.0、4.0），以及 Google 聯絡人、Outlook 等通訊錄匯出的 CSV，編碼可為 UTF-8、UTF-16、Big5、
+GB18030、Shift_JIS 或 EUC-KR。預覽會列出可能重複的人，相符的聯絡人預設略過。在「匯入」畫面也可以改成新增為另一位
+聯絡人，或合併到相符的那個人；合併只會增加資料（新的身分、職稱與聯絡方式，補上空白欄位，匯入的備註放在註明日期的
+標題下），不會覆蓋已存的內容。命令列只能略過，或用 `--duplicates new` 新增為另一位聯絡人，不會合併。
+
+匯出格式所依據的手機匯入行為與出處：Android 的 vCard 解析器
+（[AOSP `com.android.vcard`](https://android.googlesource.com/platform/frameworks/opt/vcard)）電話號碼只保留數字、
+`*`、`#` 與開頭的 `+`，並把 `p` 轉成暫停、`w` 轉成等待；Google CSV 的欄位名稱依照
+[Google 的範本](https://support.google.com/contacts/answer/15147365)。iPhone 如何處理電話號碼中的暫停符號沒有經過
+驗證，所以分機寫法是一個設定，畫面上說明的是它會寫出什麼。
+
+## AI 名片辨識
+
+| | |
+|---|---|
+| 服務 | Google Gemini、Anthropic Claude、OpenAI、任何相容 OpenAI 的伺服器（例如本機模型伺服器） |
+| 預設模型 | `gemini-helium`、`claude-opus-5-5`、`gpt-6.2-sol`；設定畫面會建議其他模型，也能列出你的金鑰可用的模型 |
+| 每張名片送出 | 裁切後的名片圖片（JPEG，最長邊 2048 px）、圖上 QR code 的文字，以及辨識指示 |
+| 費用 | 每張名片一次計費呼叫，用你自己的帳號。服務中斷或流量限制造成的失敗會自動重試；設定服務之前不會辨識任何名片，最終失敗的辨識只在你要求時才重跑 |
+| 絕不送出 | 你的其他聯絡人、備註、人臉，以及資料庫裡的任何其他內容 |
+
+另外兩個功能也會呼叫 AI 服務，而且只在你使用時才呼叫。一句話搜尋送出問題本身、今天的日期與本週、本月、今年的日期
+範圍、你的標籤名稱，以及一句話解讀要用的語言，不送出任何聯絡人的資料。AI 標籤建議送出這個人的組織、部門、職稱、地址
+與名片上的其他文字、你已在用的產業、職能、地區、專長標籤，以及這個人已有的這幾類標籤；絕不送出姓名、電話、電子郵件
+或備註。
+
+使用 Claude 時，程式會對支援的模型開啟 Anthropic 的伺服器端拒答備援（beta `server-side-fallback-2026-07-01`）：模型
+拒絕的請求會改由 Anthropic 為該情況指定的模型重跑，這次重跑以備援模型的費率計費。
+
+**測過與沒測過的部分。** 每個介接程式都依照各服務的官方文件撰寫，並以本機模擬伺服器（`tools/mock-upstream`）做端到端
+測試，模擬各家的傳輸格式，包含錯誤、流量限制和格式錯誤的回應。這個版本沒有呼叫過任何真正的 AI 服務，因此這裡不宣稱
+實際名片的辨識準確度。請用 `mynetwork eval <資料夾>` 在你自己的名片上量測（照片搭配同名的 `.expected.json`；每一筆
+都是一次計費呼叫）。
+
+## 人臉
+
+人臉偵測與辨識在你的伺服器上執行，使用 [OpenCV Zoo](https://github.com/opencv/opencv_zoo) 的兩個模型：YuNet（MIT）
+與 SFace（Apache-2.0）。這個過程沒有任何圖片離開機器。Docker 映像檔內含模型。在 Docker 之外，
+`MYNETWORK_FACE_MODELS=auto`（那裡的預設值）會從 GitHub 固定版本下載這兩個檔案一次（38.9 MB）並核對 SHA-256；
+`manual` 使用你自行放置的檔案（`mynetwork models fetch|status`），`off` 則關閉人臉功能。
+
+以 13 個人的 33 張公有領域肖像量測（全部 528 組配對）：餘弦門檻 0.363 時，同一人的配對沒有漏掉（27 組中 0 組），不同
+人的配對有 4 組誤判（501 組中）。因為這個誤判率，單憑一張臉要到 0.5 以上才會提出「是同一個人嗎？」的問題；0.363 到
+0.5 之間只作為其他資料已指向同一人時的佐證，並在你查看時列為候選。寬度小於 40 px 的人臉不採用。這些肖像數量少、年代
+久遠、多為黑白棚拍照，沒有量測過現代手機照片。
+
+## API 與 MCP
+
+在 設定 → API 權杖 建立權杖，或執行 `mynetwork token create <名稱> [--scope read|write]`。權杖以雜湊值保存；唯讀權杖
+不能修改任何資料。
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
+```
+
+HTTP 版 MCP 位於 `/api/mcp`（設定畫面與 `token create` 會印出這段設定）：
+
+```json
+{
+  "mcpServers": {
+    "my-network": {
+      "type": "http",
+      "url": "http://127.0.0.1:8787/api/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+本機用 stdio 連線的用戶端：`mynetwork mcp --scope read`（Docker 內：
+`docker compose exec -T my-network mynetwork mcp --scope read`）。
+
+| 工具 | 權限 | 用途 |
+|---|---|---|
+| `search_contacts` | read | 中英文關鍵字、標籤、組織、分頁 |
+| `get_contact` | read | 聯絡人與其現任、過去身分、聯絡方式、標籤、備註、提醒 |
+| `list_organizations`、`get_organization` | read | 依關鍵字或類型列出組織及其成員 |
+| `list_tags` | read | 標籤、分類與人數 |
+| `get_dashboard` | read | 統計、到期與即將到期的提醒、待確認的問題 |
+| `ask_contacts` | write | 把一句話轉成篩選條件（計費的 AI 呼叫） |
+| `log_contact` | write | 記錄你和對方聯絡過 |
+| `set_followup` | write | 設定或清除下次聯絡日期與備註 |
+| `append_note` | write | 在備註後面加上一段註明日期的文字 |
+| `add_tags`、`remove_tags` | write | 為指定的聯絡人加上標籤（沒有的標籤會建立）或移除標籤 |
+| `create_contact` | write | 建立一位獨立的聯絡人；絕不合併，可能重複的會變成「待確認」裡的問題 |
+
+## 命令列
+
+```
+mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
+mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
+mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
+mynetwork backup [--no-photos] | restore <file>
+mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
+```
+
+`mynetwork <指令> --help` 會說明每個選項。在 Docker 內請在前面加上 `docker compose exec my-network`。
+
+## 設定
+
+`.env.example` 列出每個變數與預設值。最常需要設定的：
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `MYNETWORK_DATA_PATH` | `./data`（安裝程式：`~/my-network-data`） | 掛載到 `/data` 的主機資料夾 |
+| `MYNETWORK_BIND`、`MYNETWORK_HOST_PORT` | `127.0.0.1`、`8787` | Compose 對外提供服務的位址與連接埠 |
+| `MYNETWORK_PUBLIC_URL` | 未設定 | QR code 與行事曆連結使用的公開網址 |
+| `MYNETWORK_TIME_ZONE` | 主機的時區（安裝程式） | 收到日期與提醒的日界線 |
+| `MYNETWORK_AI_PROVIDER`、`_MODEL`、`_API_KEY`、`_BASE_URL` | 未設定 | 由環境變數固定 AI 設定（設定畫面會改為唯讀） |
+| `MYNETWORK_BACKEND` | `local` | 設為 `supabase` 並搭配 `MYNETWORK_SUPABASE_URL`、`_SERVICE_KEY`、`_DB_URL`（可加 `_OWNER_EMAIL` 改用 Supabase Auth 登入） |
+| `MYNETWORK_FACE_MODELS` | Docker 內 `manual`，其他 `auto` | 人臉模型下載方式 |
+| `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` | 採信其轉送標頭的代理伺服器 |
+
+金鑰請放在 `.env`，這個檔案不會進入 git。在設定畫面輸入的 AI 金鑰以 `master.key` 加密（AES-256-GCM）後保存。
+
+## 安全性
+
+- 只有一位擁有者。第一次啟動會印出一次性設定碼；通行密語以 scrypt（N = 2^17）雜湊。登入工作階段是 HttpOnly
+  cookie，閒置 30 天或最長 90 天後失效。登入嘗試有次數限制。
+- 拒絕跨站請求（Fetch Metadata 與 Origin 檢查）；回應帶有嚴格的 Content Security Policy，且禁止被嵌入框架。
+- 容器以非特權使用者執行，預設只在 `127.0.0.1` 提供服務，收到 SIGTERM 會正常關閉。
+- 發現安全性問題請透過本專案 GitHub 的 security advisories 私下回報。
+
+## 效能
+
+在開發主機上以專案自己的基準測試（`npm run bench`）量測：先暖機 2 次，再計時 10 次（匯入與備份為 3 次），每格為
+中位數 / p95。Intel Xeon Gold 6132（56 個邏輯核心）、499 GiB 記憶體、Linux x64、Node 24.22.1、commit `c7f6ccb`；
+Postgres 17 在本機容器中執行。資料由基準測試自行產生，全部是合成資料。
+
+日常畫面，5000 位聯絡人（API 時間在同一個行程內量測，不含網路）：
+
+| | SQLite | Postgres |
+|---|---:|---:|
+| 聯絡人清單（`GET /api/people`） | 13.7 / 14.0 ms | 45.3 / 57.8 ms |
+| 關鍵字搜尋（`?q=林`） | 5.9 / 10.1 ms | 32.1 / 32.5 ms |
+| 聯絡人頁面（`GET /api/people/:id`） | 1.3 / 1.8 ms | 8.3 / 21.0 ms |
+| 總覽（`GET /api/dashboard`） | 12.4 / 16.5 ms | 32.0 / 43.7 ms |
+
+名片、照片與人臉：
+
+| | 中位數 / p95 |
+|---|---:|
+| 名片照片找邊框與透視校正，3000×2250 JPEG | 610 / 685 ms |
+| 新增一張名片到草稿（上傳 → 前處理 → 辨識 → 草稿，AI 模擬立即回覆），SQLite · Postgres | 497 / 549 ms · 594 / 632 ms |
+| 人臉引擎啟動 | 184 / 225 ms |
+| 人臉偵測與特徵，606×800 · 4096×3072 | 88 / 97 ms · 224 / 236 ms |
+| 數位名片 SVG · 300 dpi PNG · 整張列印 PDF | 4.9 / 9.7 ms · 53 / 62 ms · 275 / 326 ms |
+| 10 張名片的等比例掃描頁 PDF | 205 / 230 ms |
+
+搬移資料，5000 位聯絡人：
+
+| | SQLite | Postgres |
+|---|---:|---:|
+| 匯出 vCard 3.0 | 365 / 370 ms | 1.3 / 1.4 s |
+| 匯出 Google CSV | 645 / 652 ms | 2.6 / 2.6 s |
+| 備份 ZIP（含 50 張名片） | 1.9 / 1.9 s | 2.6 / 2.6 s |
+| 還原這個 ZIP | 1.8 / 1.8 s | 8.8 / 9.0 s |
+| 匯入預覽，vCard 3.0 | 1.3 / 1.4 s | 10.7 / 11.1 s |
+| 匯入套用，vCard 3.0 | 12.8 / 12.8 s | 120.1 / 122.4 s |
+
+真實的 AI 供應商會在新增名片時再加上它自己的辨識時間；遠端的 Supabase 資料庫則會在每個 Postgres 數字上加上網路往返時間。
+全部 97 項量測：[`site/src/data/bench.json`](site/src/data/bench.json)。
+
+## 開發
+
+```sh
+npm ci
+npm run typecheck && npm run lint && npm test     # 嚴格 TypeScript、Biome、Vitest
+npm run test:e2e                                   # Playwright，手機 390×844 與桌機 1440×900
+npm run bench                                      # 上面的效能測試
+npm run showcase -- --out shots                    # 每個畫面的展示截圖
+```
+
+- `MYNETWORK_TEST_PG_URL=postgres://…` 會在用完即丟的 schema 中，以 Postgres 跑完整測試；
+  `MYNETWORK_TEST_ANY_ORDER=1` 會打亂未排序的查詢結果，抓出依賴順序的錯誤。
+- `node tools/mock-upstream/main.ts --port 4010` 可單獨啟動本機 AI 模擬伺服器。
+- `test/fixtures/faces` 的人臉素材是公有領域肖像，出處列在 `SOURCES.md`。展示截圖工具把其中三到五張混合成一張合成
+  人臉，並用真正的模型確認每張合成臉都不會被認成任何一位來源人物。
+
+## v0.1.0 的限制
+
+- 不會和 Google 聯絡人即時同步；請用 vCard 或 Google CSV 匯出。Google People API 預計在 v0.2 加入。
+- 搜尋比對的是儲存的文字：同一個名字的繁體與簡體寫法還不會視為相同。
+- 更換人臉模型時，只會重新掃描尚未指定給聯絡人的人臉。
+- 匯入時每位聯絡人各用一個交易、數十次資料庫查詢，大量匯入的速度取決於資料庫往返次數：5000 位聯絡人在 SQLite 需
+  12.8 秒，在本機容器的 Postgres 需 120 秒。遠端 Supabase 資料庫的每次查詢都要加上網路往返時間，大量通訊錄請先匯入
+  本機安裝，再用備份與還原搬過去。
+- 真實 AI 服務的辨識準確度與現代手機照片的人臉準確度尚未量測（見上文）。
+
+## 授權
+
+[MIT](LICENSE)。人臉模型依其各自的授權散布，授權文字在 [`third_party/opencv_zoo`](third_party/opencv_zoo)。

@@ -1,0 +1,386 @@
+# My Network 我的人脈
+
+[![CI](https://github.com/TED-H-com/my-network/actions/workflows/ci.yml/badge.svg)](https://github.com/TED-H-com/my-network/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/TED-H-com/my-network)](https://github.com/TED-H-com/my-network/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**A private business card manager you host yourself.** One person can hold many roles and cards,
+every name, organization, title and address is kept in Chinese and English side by side, a photo of the
+person's face ties their cards together, and the cards come back out: as a true-size scan sheet, as a
+re-typeset bilingual digital card per role with a vCard QR code, and as files your phone and Google Contacts
+can import without mangling the Chinese address.
+
+[繁體中文](README.md) · [Project site](https://ted-h-com.github.io/my-network/) ·
+[v0.1.0 release](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
+
+<p>
+<img src="docs/screenshots/person-390-en.webp" width="200" alt="A person with three roles in three organizations">
+<img src="docs/screenshots/digital-card-390-en.webp" width="200" alt="Digital card of one role with a vCard QR code">
+<img src="docs/screenshots/cards-390-en.webp" width="200" alt="Card wall with automatically cropped cards">
+</p>
+
+<img src="docs/screenshots/people-1440-en.webp" width="820" alt="Contact list with the selected person beside it">
+
+All screenshots show invented people and organizations, created through the product's own API by
+`npm run showcase`; the face photos are synthetic composites (see [Development](#development)).
+
+## Why
+
+Card scanner apps photograph the front and back, run OCR and give you one note field and a category. Address
+books keep one company and one title per person and push everything else into notes; typed into Google Contacts,
+a Chinese address comes back as an odd English one. Tools on the market either read Chinese poorly or cannot keep several
+titles, and above all cannot keep Chinese and English at the same time.
+
+My Network is built around the opposite assumptions:
+
+| Problem | What My Network does |
+|---|---|
+| One company and title per contact | A person has many **roles** (up to 100). Each role has an organization, a department, current and past titles, its own phones, e-mails and addresses, and the cards it came from. |
+| Chinese or English, not both | Every name, organization, department, title and address has a **local-script** and a **Latin-script** field. The AI is told to copy each as printed and never to translate or romanize. |
+| Guessing OCR | A value the AI is unsure of is kept exactly as it reads it and marked **待確認 (to confirm)**; a value it cannot read at all stays empty and is marked too. Nothing the card does not print is filled in. QR codes on the card are decoded locally and used as facts. |
+| Duplicates merged behind your back | Matching **always asks first**: a new card that looks like someone you know becomes a question on the Review screen. Nothing is overwritten or deleted without a change log entry, and merges can be undone. |
+| Cards scattered across apps | A photo of the person's **face** links every card and role to one person, and finds them again from a new photo. |
+| Cards only go in | Cards come back out: an A4/Letter **true-size scan sheet** of the card photos, a **digital card** per role (SVG, PNG, print sheet) with a vCard QR code, including your own cards, and exports for phones and Google Contacts. |
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    Photo[Card photo<br/>front + back] -->|crop, rotate, perspective| Card
+    Card -->|AI reading<br/>your provider| Draft[Draft<br/>待確認 marks]
+    QR[QR code on card] -->|decoded locally| Draft
+    Draft -->|you confirm| Person
+    Face[Face photo] -->|local face model| Person
+    Person --> Role1[Role: organization,<br/>titles, contacts]
+    Person --> Role2[Role ...]
+    Role1 --> Out1[Digital card<br/>SVG / PNG / print sheet<br/>+ vCard QR]
+    Card --> Out2[A4 true-size<br/>scan sheet]
+    Person --> Out3[vCard 3.0 / 4.0, CSV,<br/>Google CSV, JSON, ICS]
+```
+
+One TypeScript code base: a Hono HTTP server with a React web app (installable as a PWA), a CLI, and an MCP
+server, over one data layer that runs on **SQLite + local files** (default) or **Supabase** (Postgres + Storage).
+
+```
+src/shared/   data shapes shared by server and web (zod)
+src/server/   config, database (Kysely), blob store, imaging, faces, AI adapters, domain, HTTP, MCP
+src/web/      React web app, Traditional Chinese first, English second
+src/cli/      the mynetwork command
+tools/        local AI mock upstream, benchmark runner, showcase
+site/         the project site (GitHub Pages) and its in-browser card designer
+test/         fixtures, integration helpers, Playwright end-to-end tests
+```
+
+## Quickstart
+
+Needs Docker with Compose v2.24 or newer.
+
+```sh
+git clone https://github.com/TED-H-com/my-network.git && cd my-network
+scripts/install.sh            # builds the image, keeps data in ~/my-network-data, listens on 127.0.0.1:8787
+# open http://127.0.0.1:8787, enter the one-time setup code the installer printed, choose a passphrase
+```
+
+`scripts/install.sh --help` lists the options (`--data`, `--bind`, `--port`, `--time-zone`, `--yes`). Without the
+script: `cp .env.example .env`, create the data folder writable by UID 1000, `docker compose up -d --build`, and
+read the setup code with `docker compose logs my-network`.
+
+Without Docker (Node 22.18 or newer):
+
+```sh
+npm ci && npm run build
+node dist/cli/main.js serve --data-dir ~/my-network-data    # prints the setup code on first start
+```
+
+PNG and PDF cards are set in the system's fonts: install Noto Sans CJK (`fonts-noto-cjk` on Debian or Ubuntu) so
+Chinese and Japanese text does not turn into boxes. `node dist/cli/main.js doctor` checks for it.
+
+The server listens on `127.0.0.1` only. To use it from your phone, put it behind HTTPS on a network you control,
+for example `tailscale serve --bg 8787` on the host, and set `MYNETWORK_PUBLIC_URL` to that address so QR codes
+and calendar links point to it.
+
+**AI card reading is optional and off until you choose a provider** (Settings → AI card reading, or the
+`MYNETWORK_AI_*` variables): an API key for Gemini, Claude or OpenAI, or the address of an OpenAI-compatible
+server, which may not need a key. Without it, cards are still stored, cropped and searchable, QR codes are still
+read, and you type the details yourself.
+
+## Features
+
+- **Capture.** Photograph or upload front and back. The card is found and cropped, rotated and
+  perspective-corrected automatically, with four-corner manual adjustment; the original stays beside the crop.
+  An offline capture waits in the browser and uploads when the connection returns, from any screen.
+- **Reading.** One AI call per card through Gemini, Claude, OpenAI or any OpenAI-compatible server. Traditional
+  and Simplified Chinese, English and Japanese are copied as printed, never translated. QR codes (vCard, MECARD,
+  URL, LINE, WeChat) are decoded on the server. Unclear values are marked 待確認.
+- **People and roles.** Many roles per person (up to 100, each with up to 50 current and past titles);
+  organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
+  contact details per role or per person; tags in five categories plus your own.
+- **Relationship.** Received date, occasion, introducer (free text or a linked person), personal notes, last
+  contacted, next follow-up with a note; follow-ups due today and overdue on the dashboard, and a private calendar
+  feed (ICS) your phone calendar can subscribe to.
+- **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
+  question you answer; merges are reversible.
+- **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
+  follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
+  person from a photo of their face.
+- **Output.** Digital card per role in three templates (classic, modern, minimal), Chinese, English or both,
+  as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks, with a vCard QR code; when a role's details do
+  not fit in one QR code, the code drops social links and fax first, then website and address, and finally keeps
+  only name, current titles, one phone and one e-mail, or is left off (the printed card always shows everything).
+  The same for your own profile under My card. A4 or Letter scan sheet of the cropped card photos (the original
+  where there is no crop) at true size (90×54, 91×55, 88.9×50.8, 85×55 or 85.6×54 mm).
+- **Exports and backup.** See [Exports](#exports-and-interoperability). Backups are ZIP files that restore into an
+  empty installation on either backend.
+- **API and MCP.** A REST API with read or write tokens, and an MCP server (HTTP and stdio) so AI assistants can
+  share the same address book.
+- **Private by default.** One owner, passphrase sign-in, no accounts, no telemetry. Nothing leaves the machine
+  except the AI calls you configure (listed below), outside Docker a one-time face model download, and, if you
+  choose the Supabase backend, your records and pictures, which then live in your own Supabase project.
+
+## Where your data lives
+
+| Backend | Records | Pictures |
+|---|---|---|
+| `local` (default) | `<data>/my-network.db` (SQLite, WAL) | `<data>/blobs/` (files named by SHA-256) |
+| `supabase` | Postgres schema `mynetwork` | Storage bucket `my-network` |
+
+`<data>` is `~/my-network-data` with the installer, `/data` inside the container, `./data` otherwise. It also holds
+`master.key` (encrypts a stored AI key; keep it with your backups) and, outside Docker, `models/` with the two
+face model files.
+
+**Photos.** Each card side keeps three pictures: the *original*, upright with the EXIF orientation applied, all
+metadata removed (including the GPS position phones embed), at most 4096 px on the longest side, JPEG quality 90;
+the *crop*, the card alone after perspective correction, JPEG quality 90; and a 480 px WebP *thumbnail*. Face
+photos are stored the same way. Identical pictures are stored once.
+
+**Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
+a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Uploads are limited to 25 MiB per request
+(`MYNETWORK_MAX_UPLOAD_MB`, 1–200). Timings with 5 000 people are in [Performance](#performance); the full
+report, with 1 000 people as well, is [`site/src/data/bench.json`](site/src/data/bench.json).
+
+**Backups.** The Export & backup screen, or `mynetwork backup [--no-photos]`. A backup holds every record and, unless you
+leave them out, every picture; it never holds the passphrase, sessions or the master key. `mynetwork restore`
+inspects an archive and restores it into an empty installation, which is also how you move between SQLite and
+Supabase.
+
+## Exports and interoperability
+
+| Format | What it carries | Meant for |
+|---|---|---|
+| vCard 3.0 | One name/organization/title with both scripts side by side, further roles summarized in the note, the whole address as printed in the street field | Phones and address books, including Google Contacts |
+| vCard 4.0 | Every role, title and contact detail in full | Complete transfer to software that reads vCard 4.0 |
+| CSV | 32 columns: person, roles, past titles, role periods, follow-up | Spreadsheets; imports back into My Network |
+| Google Contacts CSV | Google's own column headers; both scripts in name, organization and title; the address verbatim | Google Contacts import |
+| JSON | The complete records | Scripts and other tools |
+| ICS feed | Follow-up dates | Phone and desktop calendars |
+| ZIP backup | Everything, optionally without pictures | Restore and moving between backends |
+
+Addresses are never split into city, region and postcode, and never romanized: the address goes out exactly as
+it was printed, in the script it was printed in, with the Latin version beside it when the card had one.
+
+Import reads vCard (2.1, 3.0, 4.0) and CSV files from Google Contacts, Outlook and similar address books, in
+UTF-8, UTF-16, Big5, GB18030, Shift_JIS or EUC-KR. A preview shows the likely duplicates, and each match is
+skipped unless you choose otherwise. On the Import screen you can instead add it as a separate person or merge it
+into the person it matches; a merge only adds (new roles, titles and contact details, empty fields filled, the
+imported note under a dated heading) and never overwrites what is stored. The command line skips matches or, with
+`--duplicates new`, keeps them as separate people; it never merges.
+
+Facts about phone import behavior that the exports rely on, with sources: Android's vCard parser
+([AOSP `com.android.vcard`](https://android.googlesource.com/platform/frameworks/opt/vcard)) keeps only digits,
+`*`, `#` and a leading `+` in phone numbers, and turns `p` into a pause and `w` into a wait; the Google CSV header
+names follow [Google's template](https://support.google.com/contacts/answer/15147365). How iPhones treat a pause
+inside a phone number was not verified, so the extension format is a setting described by what it writes.
+
+## AI card reading
+
+| | |
+|---|---|
+| Providers | Google Gemini, Anthropic Claude, OpenAI, any OpenAI-compatible server (for example a local model server) |
+| Defaults | `gemini-helium`, `claude-opus-5-5`, `gpt-6.2-sol`; Settings suggests others and can list the models your key can use |
+| Sent per card | The cropped card pictures (JPEG, at most 2048 px) and the text of QR codes found on them, with the reading instructions |
+| Cost | One billed call per card, on your own account. A call that fails because of an outage or a rate limit is retried automatically; nothing is read until a provider is configured, and a reading that failed for good runs again only when you ask |
+| Never sent | Your other contacts, notes, faces or anything else in the database |
+
+Two other features also call the provider, and only when you use them. The plain-language search question sends
+the question, today's date with the week, month and year around it, the names of your tags and the language for
+its one-line explanation, and nothing about any contact. AI tag suggestions send one person's organizations,
+departments, titles, addresses and other printed card text, the industry, function, region and expertise tags you
+already use and those the person already carries; never their name, phone numbers, e-mail addresses or notes.
+
+With Claude, the adapter turns on Anthropic's server-side refusal fallback (beta `server-side-fallback-2026-07-01`)
+for the models that accept it: a request the model declines is re-run on the model Anthropic chooses for that case,
+and that run is billed at the fallback model's rate.
+
+**What was and was not tested.** Every adapter was built from the providers' documentation and is tested end to
+end against a local mock server (`tools/mock-upstream`) that speaks each provider's wire format, including errors,
+rate limits and malformed answers. No call to a real provider was made for this release, so reading accuracy on
+real cards is not claimed here. Measure it on your own cards with
+`mynetwork eval <folder>` (photos with matching `.expected.json` files; every case is a billed call).
+
+## Faces
+
+Face detection and recognition run on your server with two models from
+[OpenCV Zoo](https://github.com/opencv/opencv_zoo): YuNet (MIT) and SFace (Apache-2.0). No picture leaves the
+machine for this. The Docker image includes the models. Outside Docker, `MYNETWORK_FACE_MODELS=auto` (the
+default there) downloads the two files (38.9 MB) once from GitHub at a pinned commit and checks their SHA-256;
+`manual` uses files you place yourself (`mynetwork models fetch|status`) and `off` disables faces.
+
+Measured on 33 public-domain portraits of 13 people (all 528 pairs): at the cosine threshold 0.363 no pair of the
+same person was missed (0 of 27) and 4 of 501 pairs of different people matched. Because of that false-match rate a
+face alone opens a "same person?" question only from 0.5; between 0.363 and 0.5 it supports a match other details
+already suggest and is offered wherever you are looking. Faces narrower than 40 px are not used. These portraits are
+few, historical and mostly black-and-white studio photos; no modern phone photos were measured.
+
+## API and MCP
+
+Create a token in Settings → API tokens or with `mynetwork token create <name> [--scope read|write]`. Tokens are
+stored hashed; a read token cannot change anything.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
+```
+
+MCP over HTTP at `/api/mcp` (the settings screen and `token create` print this block):
+
+```json
+{
+  "mcpServers": {
+    "my-network": {
+      "type": "http",
+      "url": "http://127.0.0.1:8787/api/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
+`docker compose exec -T my-network mynetwork mcp --scope read`).
+
+| Tool | Scope | What it does |
+|---|---|---|
+| `search_contacts` | read | Keywords in either script, tags, organization, paging |
+| `get_contact` | read | A person with current and past roles, contacts, tags, notes, follow-up |
+| `list_organizations`, `get_organization` | read | Organizations by keyword or kind, and their members |
+| `list_tags` | read | Tags with categories and counts |
+| `get_dashboard` | read | Counts, due and upcoming follow-ups, open questions |
+| `ask_contacts` | write | A plain-language question turned into filters (billed AI call) |
+| `log_contact` | write | Record that you were in touch |
+| `set_followup` | write | Set or clear the follow-up date and note |
+| `append_note` | write | Add a dated paragraph to a person's note |
+| `add_tags`, `remove_tags` | write | Add tags to (creating missing ones) or remove tags from the listed people |
+| `create_contact` | write | Create a separate contact; never merges; duplicates become questions on the Review screen |
+
+## Command line
+
+```
+mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
+mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
+mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
+mynetwork backup [--no-photos] | restore <file>
+mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
+```
+
+`mynetwork <command> --help` describes every option. In Docker, prefix with `docker compose exec my-network`.
+
+## Configuration
+
+`.env.example` documents every variable with its default. The ones you are most likely to set:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MYNETWORK_DATA_PATH` | `./data` (installer: `~/my-network-data`) | Host folder mounted at `/data` |
+| `MYNETWORK_BIND`, `MYNETWORK_HOST_PORT` | `127.0.0.1`, `8787` | Where Compose publishes the port |
+| `MYNETWORK_PUBLIC_URL` | unset | Public origin used in QR codes and calendar links |
+| `MYNETWORK_TIME_ZONE` | the host's (installer) | Day boundaries for received dates and reminders |
+| `MYNETWORK_AI_PROVIDER`, `_MODEL`, `_API_KEY`, `_BASE_URL` | unset | Fix the AI settings from the environment (the settings screen then shows them read-only) |
+| `MYNETWORK_BACKEND` | `local` | `supabase` with `MYNETWORK_SUPABASE_URL`, `_SERVICE_KEY`, `_DB_URL` (and optionally `_OWNER_EMAIL` for Supabase Auth sign-in) |
+| `MYNETWORK_FACE_MODELS` | `manual` in Docker, `auto` otherwise | Face model download policy |
+| `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` | Proxies whose forwarded headers are believed |
+
+Keys belong in `.env`, which is git-ignored. An AI key entered in the settings screen is stored encrypted
+(AES-256-GCM) with `master.key`.
+
+## Security
+
+- One owner. The first start prints a one-time setup code; the passphrase is hashed with scrypt (N = 2^17).
+  Sessions are HttpOnly cookies that expire after 30 days idle or 90 days at most. Sign-in attempts are rate
+  limited.
+- Cross-site requests are refused (Fetch Metadata and Origin checks); responses carry a strict Content Security
+  Policy and refuse framing.
+- The container runs as an unprivileged user, publishes on `127.0.0.1` by default, and stops cleanly on SIGTERM.
+- Report a vulnerability privately through GitHub's security advisories for this repository.
+
+## Performance
+
+Measured on the development host with the repository's own benchmark (`npm run bench`): 2 warm-up runs, then 10
+timed runs (3 for imports and backups); each cell is median / p95. Intel Xeon Gold 6132 (56 logical CPUs), 499 GiB
+RAM, Linux x64, Node 24.22.1, commit `c7f6ccb`; Postgres 17 in a local container. The benchmark generates its own
+synthetic data.
+
+Everyday screens, 5000 people (API time in-process, without network):
+
+| | SQLite | Postgres |
+|---|---:|---:|
+| Contact list (`GET /api/people`) | 13.7 / 14.0 ms | 45.3 / 57.8 ms |
+| Keyword search (`?q=林`) | 5.9 / 10.1 ms | 32.1 / 32.5 ms |
+| Person page (`GET /api/people/:id`) | 1.3 / 1.8 ms | 8.3 / 21.0 ms |
+| Overview (`GET /api/dashboard`) | 12.4 / 16.5 ms | 32.0 / 43.7 ms |
+
+Cards, pictures and faces:
+
+| | median / p95 |
+|---|---:|
+| Card photo: outline and perspective correction, 3000×2250 JPEG | 610 / 685 ms |
+| New card to draft (upload → prepare → read → draft, AI mock answers at once), SQLite · Postgres | 497 / 549 ms · 594 / 632 ms |
+| Face engine start | 184 / 225 ms |
+| Face detection and embedding, 606×800 · 4096×3072 | 88 / 97 ms · 224 / 236 ms |
+| Digital card SVG · PNG at 300 dpi · card sheet PDF | 4.9 / 9.7 ms · 53 / 62 ms · 275 / 326 ms |
+| True-size scan sheet of 10 cards (PDF) | 205 / 230 ms |
+
+Moving data, 5000 people:
+
+| | SQLite | Postgres |
+|---|---:|---:|
+| Export vCard 3.0 | 365 / 370 ms | 1.3 / 1.4 s |
+| Export Google CSV | 645 / 652 ms | 2.6 / 2.6 s |
+| Backup ZIP with 50 cards | 1.9 / 1.9 s | 2.6 / 2.6 s |
+| Restore that ZIP | 1.8 / 1.8 s | 8.8 / 9.0 s |
+| Import preview, vCard 3.0 | 1.3 / 1.4 s | 10.7 / 11.1 s |
+| Import apply, vCard 3.0 | 12.8 / 12.8 s | 120.1 / 122.4 s |
+
+A real AI provider adds its own reading time to a new card, and a remote Supabase database adds its network round
+trips to every Postgres number. All 97 measurements: [`site/src/data/bench.json`](site/src/data/bench.json).
+
+## Development
+
+```sh
+npm ci
+npm run typecheck && npm run lint && npm test     # strict TypeScript, Biome, Vitest
+npm run test:e2e                                   # Playwright, phone 390×844 and desktop 1440×900
+npm run bench                                      # the benchmark above
+npm run showcase -- --out shots                    # seeded screenshots of every screen
+```
+
+- `MYNETWORK_TEST_PG_URL=postgres://…` runs the whole suite on Postgres in throwaway schemas;
+  `MYNETWORK_TEST_ANY_ORDER=1` shuffles unordered query results to catch order assumptions.
+- `node tools/mock-upstream/main.ts --port 4010` starts the local AI mock on its own.
+- The face fixtures in `test/fixtures/faces` are public-domain portraits listed with their sources in
+  `SOURCES.md`. The showcase blends three to five of them into each synthetic face and checks with the real model
+  that every blend matches none of its sources.
+
+## Limits in v0.1.0
+
+- No live sync with Google Contacts; use the vCard or Google CSV export. The Google People API is planned for v0.2.
+- Search compares text as stored: Traditional and Simplified forms of the same name are not yet treated as equal.
+- A change of face model re-scans unassigned faces only.
+- Import saves each contact in its own transaction with a few dozen database queries, so a large import is bound by
+  database round trips: 5 000 contacts took 12.8 s on SQLite and 120 s on Postgres in a local container. A remote
+  Supabase database adds a network round trip to every query, so import a large address book into a local
+  installation and move it with Backup and Restore.
+- Reading accuracy with real providers and face accuracy on modern phone photos have not been measured (see above).
+
+## License
+
+[MIT](LICENSE). The face models are distributed under their own licenses, in
+[`third_party/opencv_zoo`](third_party/opencv_zoo).
