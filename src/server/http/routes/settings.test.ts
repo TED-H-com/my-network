@@ -176,6 +176,35 @@ describe("settings over HTTP", () => {
 });
 
 describe("model installation over HTTP", () => {
+	it("starts an owner's install immediately while an automatic retry is pending", async () => {
+		const modelDir = await mkdtemp(join(tmpdir(), "mn-http-models-"));
+		let attempts = 0;
+		const faceModels = createFaceProvision({
+			modelDir,
+			mode: "auto",
+			log: createLogger("silent"),
+			retryDelaysMs: [60_000],
+			download: async () => {
+				attempts++;
+				if (attempts === 1) throw new Error("Download interrupted");
+			},
+			createEngine: async () => new ScriptedFaceEngine(),
+		});
+		const runtime = await createTestRuntime({}, { faceModels });
+		try {
+			const client = await signedInApp(runtime);
+			faceModels.installInBackground();
+			await waitFor(() => faceModels.status().state === "failed");
+			expect(attempts).toBe(1);
+			expect((await client.request(install, { method: "POST" })).status).toBe(202);
+			await waitFor(() => faceModels.status().state === "ready");
+			expect(attempts).toBe(2);
+		} finally {
+			await runtime.dispose();
+			await rm(modelDir, { recursive: true, force: true });
+		}
+	});
+
 	it.each(["manual", "auto"] as const)(
 		"starts a %s download and reports progress and readiness via system events",
 		async (mode) => {

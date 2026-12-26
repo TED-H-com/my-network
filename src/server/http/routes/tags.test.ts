@@ -6,6 +6,7 @@ import { MOCK_API_KEY } from "../../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../../tools/mock-upstream/testkit.ts";
 import {
 	bulkTagResultSchema,
+	type ServerEvent,
 	tagListSchema,
 	tagSuggestClearedSchema,
 	tagSuggestionStatusSchema,
@@ -63,22 +64,60 @@ describe("tags over HTTP", () => {
 		});
 
 	it("renames a tag, refuses a name conflict, merges and deletes", async () => {
+		const events: ServerEvent[] = [];
+		const unsubscribe = runtime.ctx.events.subscribe((event) => events.push(event));
+		const changed = { type: "tags" };
 		const kept = await add("Optics");
 		const other = await add("Lenses");
+		expect(events.splice(0)).toEqual([changed, changed]);
 		const clash = await send(`/${other.id}`, tag, "PUT");
 		expect(clash.status).toBe(409);
+		expect(events).toEqual([]);
 		expect(await clash.json()).toMatchObject({ error: { details: { tagId: kept.id } } });
 		const updated = await send(`/${other.id}`, { ...tag, name: "  Lens  " }, "PUT");
 		expect(tagSchema.parse(await updated.json())).toMatchObject({ name: "Lens" });
+		expect(events.splice(0)).toEqual([changed]);
 		const id = await addPerson("Lee");
 		await send("/bulk", { personIds: [id], tag: { ...tag, name: "Lens" }, action: "add" });
+		expect(events.splice(0)).toEqual([changed, { type: "person", personId: id }]);
 		const merged = await send(`/${kept.id}/merge`, { mergedId: other.id });
+		expect(events.splice(0)).toEqual([changed]);
 		expect(tagSchema.parse(await merged.json())).toEqual(kept);
 		const tags = await list();
 		expect(tags).toContainEqual({ ...kept, personCount: 1 });
 		expect(tags.map((t) => t.id)).not.toContain(other.id);
 		expect((await client.request(`${root}/${kept.id}`, { method: "DELETE" })).status).toBe(204);
+		unsubscribe();
+		expect(events).toEqual([changed]);
 		expect((await list()).map((t) => t.id)).not.toContain(kept.id);
+	});
+
+	it("reserves tag merge and deletion for the signed-in owner", async () => {
+		const { ctx } = runtime;
+		const { token } = await createApiToken(ctx.db, ctx.now().toISOString(), {
+			name: "writer",
+			scope: "write",
+		});
+		const kept = await add("Optics");
+		const other = await add("Lens");
+		const merge = { method: "POST", body: JSON.stringify({ mergedId: other.id }) };
+		const remove = { method: "DELETE" };
+		const path = `${root}/${kept.id}`;
+		for (const [url, init] of [
+			[`${path}/merge`, merge],
+			[path, remove],
+		] as const) {
+			const response = await client.anonymous(url, {
+				...init,
+				headers: { Authorization: `Bearer ${token}` },
+			});
+			expect(response.status).toBe(403);
+			expect(await response.json()).toMatchObject({
+				error: { details: { reason: "session_required" } },
+			});
+		}
+		expect((await client.request(`${path}/merge`, merge)).status).toBe(200);
+		expect((await client.request(path, remove)).status).toBe(204);
 	});
 
 	it("adds and removes one tag for several people and returns only the changed ids", async () => {

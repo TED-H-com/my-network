@@ -3,6 +3,8 @@ import { serve } from "@hono/node-server";
 import { hasPassphrase, issueSetupCode, loginMethod } from "./auth/setup.ts";
 import { type AppRuntime, createRuntime, type RuntimeOverrides } from "./bootstrap.ts";
 import type { AppConfig } from "./config.ts";
+import type { AppContext } from "./context.ts";
+import { sweepUnreferencedBlobs } from "./domain/lifecycle.ts";
 import { type CardWork, createCardWork } from "./domain/pipeline.ts";
 import { seedDefaultTags } from "./domain/tags.ts";
 import { createApp } from "./http/app.ts";
@@ -22,9 +24,41 @@ export interface RunningServer {
 	close(): Promise<void>;
 }
 
+interface ServerTimings {
+	sweepInitialDelayMs?: number;
+	sweepIntervalMs?: number;
+	idleTimeoutMs?: number;
+}
+
+function scheduleBlobSweeps(ctx: AppContext, timings: ServerTimings): () => Promise<void> {
+	let running: Promise<void> | undefined;
+	async function sweep(): Promise<void> {
+		try {
+			const freed = await sweepUnreferencedBlobs(ctx);
+			if (freed.blobs > 0) ctx.log.info("unreferenced images removed", freed);
+		} catch (error) {
+			ctx.log.warn("could not sweep unreferenced images", { error });
+		}
+	}
+
+	function tick(): void {
+		timer = setTimeout(tick, timings.sweepIntervalMs ?? 24 * 60 * 60_000).unref();
+		// Skip a tick if storage is still busy with the previous sweep.
+		running ??= sweep().finally(() => {
+			running = undefined;
+		});
+	}
+	let timer = setTimeout(tick, timings.sweepInitialDelayMs ?? 15 * 60_000).unref();
+	return async () => {
+		clearTimeout(timer);
+		await running;
+	};
+}
+
 export async function startServer(
 	config: AppConfig,
 	overrides: RuntimeOverrides = {},
+	timings: ServerTimings = {},
 ): Promise<RunningServer> {
 	const runtime = await createRuntime(config, overrides);
 	const app = createApp(runtime.ctx);
@@ -54,6 +88,10 @@ export async function startServer(
 			{ fetch: app.fetch, port: config.port, hostname: config.host },
 			(info: AddressInfo) => resolve({ server: created, port: info.port }),
 		);
+		// Node derives headersTimeout from requestTimeout at construction. Keep its default
+		// header deadline and let large uploads run as long as bytes keep moving.
+		if ("requestTimeout" in created) created.requestTimeout = 0;
+		created.setTimeout(timings.idleTimeoutMs ?? 120_000);
 		created.once("error", reject);
 	}).catch(async (error: unknown) => {
 		await runtime.close();
@@ -94,11 +132,12 @@ export async function startServer(
 	// Only in `auto` mode, and only when the models are not there: the server does not wait for
 	// them. Once they arrive the card work looks at every photo stored in the meantime.
 	faceModels.installInBackground();
+	const stopSweeps = scheduleBlobSweeps(runtime.ctx, timings);
 
 	let closing: Promise<void> | undefined;
 	const close = (): Promise<void> => {
 		closing ??= (async () => {
-			await closeServer();
+			await Promise.all([closeServer(), stopSweeps()]);
 			// Running jobs are interrupted and handed back to the queue before storage closes.
 			await work.stop();
 			// Stops a download of the face models, releases them, then closes storage.

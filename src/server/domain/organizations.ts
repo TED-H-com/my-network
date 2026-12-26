@@ -394,6 +394,12 @@ export async function deleteOrganization(ctx: Ctx, id: string, actor: string): P
 			.where("id", "=", id)
 			.executeTakeFirst();
 		if (stored === undefined) throw new AppError("not_found", "Organisation not found");
+		if (stored.status === "merged") {
+			throw new AppError(
+				"conflict",
+				"This organisation was merged into another one; delete that one",
+			);
+		}
 		const role = await tx
 			.selectFrom("identity")
 			.select("id")

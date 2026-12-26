@@ -126,6 +126,10 @@ export const serverEventSchema = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("card"), cardId: z.string() }),
 	/** A person was created or changed. */
 	z.object({ type: z.literal("person"), personId: z.string() }),
+	/** An organisation was created, changed, merged, unmerged or deleted. */
+	z.object({ type: z.literal("organization"), organizationId: z.string() }),
+	/** Tags were created, renamed, merged, deleted or put on several people at once. */
+	z.object({ type: z.literal("tags") }),
 	/** Questions were added to or removed from the review list. */
 	z.object({ type: z.literal("review") }),
 	/** A background job is waiting. Used inside the server; clients may ignore it. */
@@ -713,7 +717,6 @@ export type TagSuggestCleared = z.infer<typeof tagSuggestClearedSchema>;
 export const reviewQuerySchema = pageQuerySchema.extend({
 	status: z.enum(REVIEW_STATUSES).default("open"),
 	kind: z.enum(REVIEW_KINDS).optional(),
-	cursor: z.string().optional(),
 });
 export type ReviewQuery = z.infer<typeof reviewQuerySchema>;
 

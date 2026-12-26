@@ -76,6 +76,7 @@ describe("review over HTTP", () => {
 			await client.request("/api/review?kind=bad"),
 			await client.request("/api/review?status=bad"),
 			await client.request("/api/review?limit=0"),
+			await client.request("/api/review?cursor="),
 			await answer("missing", { action: "merge" }),
 		]) {
 			expect(response.status).toBe(400);

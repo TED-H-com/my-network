@@ -261,16 +261,34 @@ export async function deleteCard(ctx: Ctx, cardId: string, actor: string): Promi
 
 /** How long an unreferenced blob is left alone, so uploads in flight are never swept. */
 const SWEEP_GRACE_MS = 60 * 60 * 1000;
+type SweepResult = { blobs: number; bytes: number };
+type SweepContext = Pick<AppContext, "db" | "blobs" | "now">;
+/** The sweep in progress per blob store, so callers holding different context objects still queue. */
+const pendingSweeps = new WeakMap<object, Promise<SweepResult>>();
 
 /**
  * Deletes image bytes that no record refers to any more (after a permanent deletion, a replaced
  * crop, or an upload that failed half-way). Returns what was freed.
  */
 export async function sweepUnreferencedBlobs(
-	ctx: Pick<AppContext, "db" | "blobs" | "now">,
+	ctx: SweepContext,
 	options: { graceMs?: number } = {},
-): Promise<{ blobs: number; bytes: number }> {
-	const before = new Date(ctx.now().getTime() - (options.graceMs ?? SWEEP_GRACE_MS)).toISOString();
+): Promise<SweepResult> {
+	// A backup can start during a scheduled sweep. Wait for it to finish, even on failure,
+	// then select fresh candidates using this caller's grace period.
+	const previous = pendingSweeps.get(ctx.blobs);
+	const run = () => removeUnreferencedBlobs(ctx, options.graceMs ?? SWEEP_GRACE_MS);
+	const sweep = previous ? previous.then(run, run) : run();
+	pendingSweeps.set(ctx.blobs, sweep);
+	try {
+		return await sweep;
+	} finally {
+		if (pendingSweeps.get(ctx.blobs) === sweep) pendingSweeps.delete(ctx.blobs);
+	}
+}
+
+async function removeUnreferencedBlobs(ctx: SweepContext, graceMs: number): Promise<SweepResult> {
+	const before = new Date(ctx.now().getTime() - graceMs).toISOString();
 	const candidates = await ctx.db
 		.selectFrom("blob")
 		.select(["sha256", "size"])
