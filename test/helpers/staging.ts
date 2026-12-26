@@ -1,10 +1,13 @@
 import {
 	type KyselyPlugin,
+	OrderByItemNode,
 	type PluginTransformQueryArgs,
 	type PluginTransformResultArgs,
+	QueryNode,
 	type QueryResult,
 	type RootOperationNode,
 	SelectQueryNode,
+	sql,
 	TableNode,
 	type UnknownRow,
 } from "kysely";
@@ -114,6 +117,31 @@ export class Hold implements KyselyPlugin {
 			this.#arrive();
 			await this.#released;
 		}
+		return args.result;
+	}
+}
+
+/**
+ * Has the database hand rows over in an order of its own choosing wherever a query leaves the
+ * order open, and in another one every time. It always may: SQLite happens to read rows in the
+ * order they were written and Postgres in the order they lie on disk, where a row that is changed
+ * moves behind the others, and neither promises anything. What a query does ask for is kept;
+ * `random()` only decides between rows the query says nothing about. Nothing is faked: it is the
+ * real database that sorts.
+ */
+export class AnyOrder implements KyselyPlugin {
+	transformQuery(args: PluginTransformQueryArgs): RootOperationNode {
+		const node = args.node;
+		if (!SelectQueryNode.is(node)) return node;
+		// Distinct rows, and the rows of a union, can only be sorted by what they select.
+		if (node.distinctOn !== undefined || (node.setOperations?.length ?? 0) > 0) return node;
+		if (node.frontModifiers?.some((modifier) => modifier.modifier === "Distinct")) return node;
+		return QueryNode.cloneWithOrderByItems(node, [
+			OrderByItemNode.create(sql`random()`.toOperationNode()),
+		]);
+	}
+
+	async transformResult(args: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> {
 		return args.result;
 	}
 }

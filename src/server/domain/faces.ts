@@ -256,6 +256,9 @@ async function askAboutLookalikes(
 		.select(["id", "embedding"])
 		.where("person_id", "is", null)
 		.where("model", "=", confirmed.model)
+		// Asked in the order the faces were found, whatever order the database reads them in:
+		// the questions are listed by when they were asked.
+		.orderBy("id")
 		.execute();
 	const asked: string[] = [];
 	for (const row of unclaimed) {
@@ -735,7 +738,11 @@ export async function getPersonPhoto(db: Queryable, photoId: string): Promise<Pe
 		.where("id", "=", photoId)
 		.executeTakeFirst();
 	if (photo === undefined) throw new AppError("not_found", "Photo not found");
-	const faces = await selectFaces(db).where("person_photo_id", "=", photoId).execute();
+	// In the order they were found, as `loadPersonDetails` lists them.
+	const faces = await selectFaces(db)
+		.where("person_photo_id", "=", photoId)
+		.orderBy("id")
+		.execute();
 	return {
 		id: photo.id,
 		personId: photo.person_id,
