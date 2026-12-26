@@ -1,0 +1,15 @@
+{
+  "person": { "name": { "local": "王範例", "latin": "Ada Example" } },
+  "identities": [
+    {
+      "organization": { "local": "範例科技", "latin": "Example Technology" },
+      "department": { "local": "研發處" },
+      "titles": [{ "local": "協理", "latin": "Associate Vice President" }],
+      "contacts": [
+        { "kind": "phone", "value": "(02) 0000-0000", "extension": "123" },
+        { "kind": "address", "value": "台北市範例路一段1號", "valueLatin": "1 Example Rd, Taipei" }
+      ]
+    }
+  ],
+  "sharedContacts": [{ "kind": "email", "value": "ada@example.com" }]
+}

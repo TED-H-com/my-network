@@ -1,0 +1,15 @@
+{
+  "person": { "name": { "latin": "Sam Placeholder" } },
+  "identities": [
+    {
+      "organization": { "latin": "Example Studios" },
+      "titles": [{ "latin": "Director" }],
+      "contacts": [{ "kind": "mobile", "value": "+1 202 555 0142" }]
+    },
+    {
+      "organization": { "latin": "Example Foundation" },
+      "titles": [{ "latin": "Trustee" }],
+      "contacts": [{ "kind": "email", "value": "sam@example.org" }]
+    }
+  ]
+}

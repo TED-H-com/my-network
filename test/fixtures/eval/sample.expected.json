@@ -1,0 +1,10 @@
+{
+  "person": { "name": { "local": "見本花子" } },
+  "identities": [
+    {
+      "organization": { "local": "サンプル株式会社" },
+      "titles": [{ "local": "取締役" }, { "local": "設計部長" }],
+      "contacts": [{ "kind": "website", "value": "https://sample.example.org/" }]
+    }
+  ]
+}
