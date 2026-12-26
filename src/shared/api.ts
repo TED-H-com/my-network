@@ -581,3 +581,83 @@ export const storageInfoSchema = z.object({
 	maxUploadBytes: z.number().int(),
 });
 export type StorageInfo = z.infer<typeof storageInfoSchema>;
+
+// ── cards, faces and photos routes ──
+
+const uploadFileSchema = z.file().min(1);
+const captureRelationshipSchema = z
+	.string()
+	.transform((text, ctx): unknown => {
+		try {
+			return JSON.parse(text);
+		} catch {
+			ctx.addIssue({ code: "custom", message: "Expected the relationship as JSON" });
+			return z.NEVER;
+		}
+	})
+	.pipe(relationshipSchema);
+
+export const cardCaptureSchema = z.object({
+	front: uploadFileSchema,
+	back: uploadFileSchema.optional(),
+	portrait: uploadFileSchema.optional(),
+	relationship: captureRelationshipSchema.optional(),
+	clientKey: z.string().trim().min(8).max(100).optional(),
+});
+export type CardCapture = z.input<typeof cardCaptureSchema>;
+
+export const cardSideUploadSchema = z.object({ image: uploadFileSchema });
+export const photoUploadSchema = z.object({ photo: uploadFileSchema });
+
+export const readWaitingCardsSchema = z.object({ includeFailed: z.boolean() });
+export type ReadWaitingCards = z.infer<typeof readWaitingCardsSchema>;
+export const readWaitingResultSchema = z.object({ queued: z.number().int().nonnegative() });
+export type ReadWaitingResult = z.infer<typeof readWaitingResultSchema>;
+
+export const cardCandidateListSchema = z.object({ items: z.array(cardCandidateSchema) });
+export type CardCandidateList = z.infer<typeof cardCandidateListSchema>;
+
+export const cardDetachSchema = z.object({ removeAdded: z.boolean() });
+export type CardDetach = z.infer<typeof cardDetachSchema>;
+export const cardDetachResultSchema = z.object({
+	personId: z.string(),
+	personRemoved: z.boolean(),
+});
+export type CardDetachResult = z.infer<typeof cardDetachResultSchema>;
+
+export const cardFacesSchema = z.object({
+	photos: z.array(personPhotoSchema),
+	printed: z.array(faceSchema),
+});
+export type CardFaces = z.infer<typeof cardFacesSchema>;
+
+export const faceAssignSchema = z.object({ personId: z.string().trim().min(1) });
+export type FaceAssign = z.infer<typeof faceAssignSchema>;
+export const faceRejectSchema = z.object({
+	personIds: z.array(z.string().trim().min(1)).min(1).max(50),
+});
+export type FaceReject = z.infer<typeof faceRejectSchema>;
+export const avatarSetSchema = z.object({ faceId: z.string().trim().min(1).nullable() });
+export type AvatarSet = z.infer<typeof avatarSetSchema>;
+
+export const faceCandidateSchema = z.object({
+	personId: z.string(),
+	similarity: z.number(),
+	faceId: z.string(),
+});
+export type FaceCandidate = z.infer<typeof faceCandidateSchema>;
+
+export const photoResultSchema = z.object({
+	photo: personPhotoSchema,
+	suggestions: z.array(z.object({ faceId: z.string(), candidates: z.array(faceCandidateSchema) })),
+});
+export type PhotoResult = z.infer<typeof photoResultSchema>;
+
+export const faceSearchResultSchema = z.object({
+	faces: z.array(
+		faceSchema.pick({ box: true, score: true }).extend({
+			candidates: z.array(faceCandidateSchema),
+		}),
+	),
+});
+export type FaceSearchResult = z.infer<typeof faceSearchResultSchema>;
