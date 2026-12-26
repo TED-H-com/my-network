@@ -1,3 +1,7 @@
+import { authZh } from "./areas/auth.ts";
+import { cardsZh } from "./areas/cards.ts";
+import type { WidenStrings } from "./types.ts";
+
 export const zhTW = {
 	app: {
 		name: "我的人脈",
@@ -82,26 +86,9 @@ export const zhTW = {
 		relationship: "關係",
 		custom: "自訂",
 	},
-	cards: {
-		wallTitle: "名片",
-		addCard: "新增名片",
-		uploading: "上傳中…",
-		uploadFailedTitle: "上傳名片失敗",
-		uploadFailed: "上傳失敗：{message}",
-		loadFailedTitle: "無法載入名片",
-		loadFailed: "無法載入名片：{message}",
-		emptyTitle: "還沒有名片",
-		emptyDescription: "按右上角「新增名片」拍下或上傳第一張名片。",
-		cardAlt: "名片影像",
-		statusDraft: "草稿",
-		statusConfirmed: "已確認",
-		statusArchived: "已封存",
-	},
+	auth: authZh,
+	cards: cardsZh,
 } as const;
-
-type WidenStrings<T> = {
-	readonly [K in keyof T]: T[K] extends string ? string : WidenStrings<T[K]>;
-};
 
 export type TranslationCatalog = WidenStrings<typeof zhTW>;
 

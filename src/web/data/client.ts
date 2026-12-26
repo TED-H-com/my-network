@@ -11,12 +11,26 @@ import { ERROR_CODES, type ErrorCode } from "../../shared/errors.ts";
 export class ApiError extends Error {
 	readonly code: ErrorCode | "network";
 	readonly status: number;
+	/** The server's machine-readable context (`reason`, `retryAfterSeconds`, …), when it sent one. */
+	readonly details: Readonly<Record<string, unknown>>;
 
-	constructor(code: ErrorCode | "network", message: string, status: number) {
+	constructor(
+		code: ErrorCode | "network",
+		message: string,
+		status: number,
+		details: Readonly<Record<string, unknown>> = {},
+	) {
 		super(message);
 		this.name = "ApiError";
 		this.code = code;
 		this.status = status;
+		this.details = details;
+	}
+
+	/** `details.reason` when the server gave one, such as `wrong_passphrase` or `read_only_token`. */
+	get reason(): string | null {
+		const reason = this.details.reason;
+		return typeof reason === "string" ? reason : null;
 	}
 }
 
@@ -24,38 +38,94 @@ function isErrorCode(value: unknown): value is ErrorCode {
 	return typeof value === "string" && (ERROR_CODES as readonly string[]).includes(value);
 }
 
-async function request<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {
-	let response: Response;
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Turns a non-2xx answer into an `ApiError`, reading the server's `{ error }` body when present. */
+export function errorFromResponse(status: number, body: unknown): ApiError {
+	const error = isRecord(body) && isRecord(body.error) ? body.error : undefined;
+	return new ApiError(
+		isErrorCode(error?.code) ? error.code : status === 401 ? "unauthorized" : "internal",
+		typeof error?.message === "string" ? error.message : `HTTP ${status}`,
+		status,
+		isRecord(error?.details) ? error.details : {},
+	);
+}
+
+async function send(path: string, init: RequestInit | undefined): Promise<Response> {
 	try {
-		response = await fetch(path, { credentials: "same-origin", ...init });
+		return await fetch(path, { credentials: "same-origin", ...init });
 	} catch (error) {
 		throw new ApiError("network", error instanceof Error ? error.message : "Network error", 0);
 	}
-	const text = await response.text();
-	let body: unknown;
+}
+
+function parseBody(text: string): unknown {
+	if (text === "") return null;
 	try {
-		body = text === "" ? null : JSON.parse(text);
+		return JSON.parse(text);
 	} catch {
-		body = null;
+		return null;
 	}
-	if (!response.ok) {
-		const error =
-			typeof body === "object" && body !== null && "error" in body
-				? (body.error as { code?: unknown; message?: unknown })
-				: undefined;
-		throw new ApiError(
-			isErrorCode(error?.code) ? error.code : "internal",
-			typeof error?.message === "string" ? error.message : `HTTP ${response.status}`,
-			response.status,
-		);
-	}
+}
+
+/**
+ * Calls the API and checks the answer against the shared schema, so a screen only ever sees data
+ * of the shape the server promised.
+ */
+export async function request<T>(
+	path: string,
+	schema: z.ZodType<T>,
+	init?: RequestInit,
+): Promise<T> {
+	const response = await send(path, init);
+	const body = parseBody(await response.text());
+	if (!response.ok) throw errorFromResponse(response.status, body);
 	return schema.parse(body);
+}
+
+/** For calls that answer `204 No Content` (or a body nobody needs). */
+export async function requestNoContent(path: string, init?: RequestInit): Promise<void> {
+	const response = await send(path, init);
+	const text = await response.text();
+	if (!response.ok) throw errorFromResponse(response.status, parseBody(text));
+}
+
+/** Request options for a JSON body. */
+export function jsonBody(method: "POST" | "PUT" | "PATCH" | "DELETE", value: unknown): RequestInit {
+	return {
+		method,
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(value),
+	};
+}
+
+export type QueryValue = string | number | boolean | null | undefined | readonly string[];
+
+/**
+ * `?a=1&b=x` from an object. `undefined`, `null` and `""` are left out; arrays become one
+ * comma-separated value (the server's list parameters read them that way); booleans become 1/0.
+ */
+export function queryString(params: Readonly<Record<string, QueryValue>>): string {
+	const search = new URLSearchParams();
+	for (const [key, value] of Object.entries(params)) {
+		if (value === undefined || value === null || value === "") continue;
+		if (typeof value === "object") {
+			if (value.length > 0) search.set(key, value.join(","));
+		} else if (typeof value === "boolean") {
+			search.set(key, value ? "1" : "0");
+		} else {
+			search.set(key, String(value));
+		}
+	}
+	const text = search.toString();
+	return text === "" ? "" : `?${text}`;
 }
 
 export const api = {
 	listCards(cursor?: string): Promise<CardList> {
-		const query = cursor === undefined ? "" : `?cursor=${encodeURIComponent(cursor)}`;
-		return request(`/api/cards${query}`, cardListSchema);
+		return request(`/api/cards${queryString({ cursor })}`, cardListSchema);
 	},
 	createCard(front: Blob, back?: Blob): Promise<CardSummary> {
 		const form = new FormData();

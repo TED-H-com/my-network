@@ -1,3 +1,5 @@
+import { authEn } from "./areas/auth.ts";
+import { cardsEn } from "./areas/cards.ts";
 import type { TranslationCatalog } from "./zh-TW.ts";
 
 export const en = {
@@ -84,19 +86,6 @@ export const en = {
 		relationship: "Relationship",
 		custom: "Custom",
 	},
-	cards: {
-		wallTitle: "Cards",
-		addCard: "Add card",
-		uploading: "Uploading…",
-		uploadFailedTitle: "Failed to upload card",
-		uploadFailed: "Upload failed: {message}",
-		loadFailedTitle: "Unable to load cards",
-		loadFailed: "Unable to load cards: {message}",
-		emptyTitle: "No business cards yet",
-		emptyDescription: "Use “Add card” to photograph or upload your first card.",
-		cardAlt: "Business card image",
-		statusDraft: "Draft",
-		statusConfirmed: "Confirmed",
-		statusArchived: "Archived",
-	},
+	auth: authEn,
+	cards: cardsEn,
 } as const satisfies TranslationCatalog;

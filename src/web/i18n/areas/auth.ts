@@ -1,0 +1,78 @@
+import type { WidenStrings } from "../types.ts";
+
+/** Signing in, the first-run setup, and the screen shown while the app checks who is there. */
+export const authZh = {
+	checking: "正在確認登入狀態…",
+	serverUnreachableTitle: "連不上伺服器",
+	serverUnreachable: "請確認伺服器正在執行，再重試一次。（{message}）",
+	tagline: "私人名片與人脈管理，資料只存在您自己的伺服器。",
+	loginTitle: "登入",
+	loginIntro: "輸入您設定的通行密語。",
+	loginIntroSupabase: "使用您 Supabase 帳號的電子郵件與密碼登入。",
+	passphrase: "通行密語",
+	password: "密碼",
+	email: "電子郵件",
+	signIn: "登入",
+	signingIn: "登入中…",
+	wrongPassphrase: "通行密語不正確。",
+	wrongEmailOrPassword: "電子郵件或密碼不正確。",
+	tooManyAttempts: "嘗試次數過多，請在 {minutes} 分鐘後再試。",
+	tooManyAttemptsSoon: "嘗試次數過多，請稍後再試。",
+	setupTitle: "第一次使用",
+	setupIntro:
+		"伺服器第一次啟動時，會在終端機印出一組一次性的設定碼。輸入設定碼，再設定之後登入用的通行密語。",
+	setupWhereIsCode:
+		"找不到設定碼？Docker 安裝請執行 docker compose logs my-network；直接執行時看啟動伺服器的終端機。重新啟動伺服器會換一組新的設定碼。",
+	setupCode: "設定碼",
+	setupCodePlaceholder: "XXXX-XXXX-XXXX",
+	newPassphrase: "通行密語",
+	newPassphraseHint: "至少 {min} 個字元。可以是一句只有您知道的話，中英文皆可。",
+	confirmPassphrase: "再輸入一次通行密語",
+	passphraseTooShort: "通行密語至少需要 {min} 個字元。",
+	passphraseMismatch: "兩次輸入的通行密語不一致。",
+	wrongSetupCode: "設定碼不正確。請檢查伺服器印出的最新設定碼。",
+	setupNotNeeded: "這個安裝使用 Supabase 帳號登入，不需要設定通行密語。",
+	finishSetup: "完成設定並登入",
+	finishingSetup: "設定中…",
+	signOut: "登出",
+	failed: "無法完成：{message}",
+} as const;
+
+export const authEn = {
+	checking: "Checking who is signed in…",
+	serverUnreachableTitle: "Cannot reach the server",
+	serverUnreachable: "Make sure the server is running, then try again. ({message})",
+	tagline: "A private business card and contact manager. Your data stays on your own server.",
+	loginTitle: "Sign in",
+	loginIntro: "Enter the passphrase you chose.",
+	loginIntroSupabase: "Sign in with the email and password of your Supabase account.",
+	passphrase: "Passphrase",
+	password: "Password",
+	email: "Email",
+	signIn: "Sign in",
+	signingIn: "Signing in…",
+	wrongPassphrase: "That passphrase is not right.",
+	wrongEmailOrPassword: "Wrong email or password.",
+	tooManyAttempts: "Too many attempts. Try again in {minutes} minutes.",
+	tooManyAttemptsSoon: "Too many attempts. Try again in a moment.",
+	setupTitle: "First run",
+	setupIntro:
+		"When the server starts for the first time it prints a one-time setup code in its terminal. Enter that code, then choose the passphrase you will sign in with.",
+	setupWhereIsCode:
+		"Cannot find the code? With Docker, run docker compose logs my-network; otherwise look at the terminal that started the server. Restarting the server issues a new code.",
+	setupCode: "Setup code",
+	setupCodePlaceholder: "XXXX-XXXX-XXXX",
+	newPassphrase: "Passphrase",
+	newPassphraseHint:
+		"At least {min} characters. A sentence only you know works well, in any language.",
+	confirmPassphrase: "Passphrase again",
+	passphraseTooShort: "The passphrase needs at least {min} characters.",
+	passphraseMismatch: "The two passphrases are not the same.",
+	wrongSetupCode: "That setup code is not valid. Check the latest code the server printed.",
+	setupNotNeeded:
+		"This installation signs in with a Supabase account; there is no passphrase to set.",
+	finishSetup: "Finish setup and sign in",
+	finishingSetup: "Setting up…",
+	signOut: "Sign out",
+	failed: "Could not finish: {message}",
+} as const satisfies WidenStrings<typeof authZh>;

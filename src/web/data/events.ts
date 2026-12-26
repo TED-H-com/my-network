@@ -1,0 +1,94 @@
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { type ServerEvent, serverEventSchema } from "../../shared/api.ts";
+import type { QueryKeyRoot } from "./keys.ts";
+
+/**
+ * Which cached queries an event makes stale. Only the queries a screen is showing refetch, so
+ * erring on the broad side costs a request, while missing a key would leave a screen out of date.
+ */
+export function keysToRefresh(event: ServerEvent): readonly QueryKeyRoot[] {
+	switch (event.type) {
+		case "card":
+			// Reading or confirming a card can create or change people, organisations and questions.
+			return [
+				"cards",
+				"card",
+				"dashboard",
+				"review",
+				"people",
+				"person",
+				"self",
+				"organizations",
+				"organization",
+			];
+		case "person":
+			return [
+				"people",
+				"person",
+				"self",
+				"organizations",
+				"organization",
+				"tags",
+				"dashboard",
+				"review",
+			];
+		case "review":
+			return ["review", "dashboard", "people", "person", "cards", "card", "tags"];
+		case "system":
+			return ["settings", "dashboard", "cards", "card", "people", "person"];
+		case "job":
+			return [];
+	}
+}
+
+/** Parses one `data:` line of the event stream; anything unexpected is ignored, not thrown. */
+export function parseServerEvent(data: string): ServerEvent | null {
+	let value: unknown;
+	try {
+		value = JSON.parse(data);
+	} catch {
+		return null;
+	}
+	const parsed = serverEventSchema.safeParse(value);
+	return parsed.success ? parsed.data : null;
+}
+
+export function refreshFor(client: QueryClient, event: ServerEvent): void {
+	for (const root of keysToRefresh(event)) {
+		void client.invalidateQueries({ queryKey: [root] });
+	}
+}
+
+/** The stream names each event after its type (`event: card`); `job` is for the server itself. */
+export const LISTENED_EVENT_TYPES = [
+	"card",
+	"person",
+	"review",
+	"system",
+] as const satisfies readonly ServerEvent["type"][];
+
+/**
+ * Listens to `GET /api/events` while the owner is signed in and refreshes what the event touched.
+ * The browser reconnects by itself after a dropped connection; events sent meanwhile are lost, so
+ * every reconnection refreshes everything on screen.
+ */
+export function useServerEvents(enabled: boolean): void {
+	const client = useQueryClient();
+	useEffect(() => {
+		if (!enabled || typeof EventSource === "undefined") return;
+		const source = new EventSource("/api/events");
+		let opened = false;
+		const onEvent = (message: MessageEvent<string>) => {
+			const event = parseServerEvent(message.data);
+			if (event !== null) refreshFor(client, event);
+		};
+		source.onopen = () => {
+			if (opened) void client.invalidateQueries();
+			opened = true;
+		};
+		source.onmessage = onEvent;
+		for (const type of LISTENED_EVENT_TYPES) source.addEventListener(type, onEvent);
+		return () => source.close();
+	}, [client, enabled]);
+}

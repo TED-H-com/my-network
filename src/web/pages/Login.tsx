@@ -1,0 +1,87 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useState } from "react";
+import type { SessionState } from "../../shared/api.ts";
+import { ApiError } from "../data/client.ts";
+import { queryKeys } from "../data/keys.ts";
+import { sessionApi } from "../data/session.ts";
+import { type TranslateFn, useT } from "../i18n/index.tsx";
+import { Button, TextField } from "../ui/index.ts";
+import { SignInLayout } from "./SignInLayout.tsx";
+
+/** The words for a refused sign-in or setup, from the server's error code and details. */
+export function signInError(t: TranslateFn, error: Error, supabase: boolean): string {
+	if (!(error instanceof ApiError)) return t("auth.failed", { message: error.message });
+	if (error.code === "rate_limited") {
+		const seconds = error.details.retryAfterSeconds;
+		return typeof seconds === "number" && seconds > 0
+			? t("auth.tooManyAttempts", { minutes: Math.max(1, Math.ceil(seconds / 60)) })
+			: t("auth.tooManyAttemptsSoon");
+	}
+	if (error.reason === "invalid_setup_code") return t("auth.wrongSetupCode");
+	if (error.reason === "invalid_credentials" || error.status === 401) {
+		return supabase ? t("auth.wrongEmailOrPassword") : t("auth.wrongPassphrase");
+	}
+	return t("auth.failed", { message: error.message });
+}
+
+export function Login() {
+	const t = useT();
+	const client = useQueryClient();
+	const session = useQuery({ queryKey: queryKeys.session, queryFn: () => sessionApi.get() });
+	const supabase = session.data?.loginMethod === "supabase";
+	const [email, setEmail] = useState("");
+	const [passphrase, setPassphrase] = useState("");
+	const login = useMutation({
+		mutationFn: () =>
+			sessionApi.login(supabase ? { email: email.trim(), passphrase } : { passphrase }),
+		onSuccess: (state: SessionState) => {
+			setPassphrase("");
+			client.setQueryData(queryKeys.session, state);
+		},
+	});
+
+	const submit = (event: FormEvent<HTMLFormElement>) => {
+		event.preventDefault();
+		if (passphrase === "" || (supabase && email.trim() === "")) return;
+		login.mutate();
+	};
+
+	return (
+		<SignInLayout title={t("auth.loginTitle")}>
+			<p className="text-sm text-ink-secondary">
+				{supabase ? t("auth.loginIntroSupabase") : t("auth.loginIntro")}
+			</p>
+			<form className="flex flex-col gap-4" onSubmit={submit} noValidate>
+				{supabase && (
+					<TextField
+						label={t("auth.email")}
+						type="email"
+						autoComplete="username"
+						required
+						value={email}
+						onValueChange={setEmail}
+					/>
+				)}
+				<TextField
+					label={supabase ? t("auth.password") : t("auth.passphrase")}
+					type="password"
+					autoComplete="current-password"
+					required
+					autoFocus
+					value={passphrase}
+					onValueChange={setPassphrase}
+					error={login.isError ? signInError(t, login.error, supabase) : undefined}
+				/>
+				<Button
+					type="submit"
+					variant="primary"
+					fullWidth
+					loading={login.isPending}
+					disabled={passphrase === "" || (supabase && email.trim() === "")}
+				>
+					{login.isPending ? t("auth.signingIn") : t("auth.signIn")}
+				</Button>
+			</form>
+		</SignInLayout>
+	);
+}

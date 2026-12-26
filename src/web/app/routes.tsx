@@ -46,6 +46,12 @@ export interface ActiveDestination extends Destination {
 const CardWallPage: LazyPageComponent = lazy(() =>
 	import("../pages/CardWall.tsx").then((mod) => ({ default: mod.CardWall })),
 );
+const LoginPage: LazyPageComponent = lazy(() =>
+	import("../pages/Login.tsx").then((mod) => ({ default: mod.Login })),
+);
+const SetupPage: LazyPageComponent = lazy(() =>
+	import("../pages/Setup.tsx").then((mod) => ({ default: mod.Setup })),
+);
 
 /**
  * Complete product route registry. Add `component: lazy(() => import("../pages/..."))` to an
@@ -151,6 +157,7 @@ export const DESTINATIONS: readonly Destination[] = [
 		icon: LogIn,
 		nav: "hidden",
 		chrome: "none",
+		component: LoginPage,
 	},
 	{
 		path: "/setup",
@@ -158,6 +165,7 @@ export const DESTINATIONS: readonly Destination[] = [
 		icon: SlidersHorizontal,
 		nav: "hidden",
 		chrome: "none",
+		component: SetupPage,
 	},
 ];
 

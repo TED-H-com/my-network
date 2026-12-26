@@ -49,10 +49,25 @@ describe("DESTINATIONS route registry", () => {
 		expect(review?.supportsBadge).toBe(true);
 	});
 
-	it("activates only /cards today so navigation never points to unbuilt pages", () => {
-		expect(getActiveRoutes().map((entry) => entry.path)).toEqual(["/cards"]);
-		expect(getActivePrimaryRoutes().map((entry) => entry.path)).toEqual(["/cards"]);
-		expect(getActiveMoreRoutes()).toEqual([]);
+	it("lists in the navigation only routes that have a page", () => {
+		const active = new Set(getActiveRoutes().map((entry) => entry.path));
+		for (const entry of [...getActivePrimaryRoutes(), ...getActiveMoreRoutes()]) {
+			expect(active.has(entry.path), entry.path).toBe(true);
+			expect(entry.nav).not.toBe("hidden");
+		}
+		const unbuilt = DESTINATIONS.filter((entry) => entry.component === undefined);
+		for (const entry of unbuilt) {
+			expect(getActivePrimaryRoutes().some((route) => route.path === entry.path)).toBe(false);
+			expect(getActiveMoreRoutes().some((route) => route.path === entry.path)).toBe(false);
+		}
+	});
+
+	it("serves the sign-in screens without the app's navigation", () => {
+		for (const path of ["/login", "/setup"]) {
+			const entry = getActiveRoutes().find((route) => route.path === path);
+			expect(entry?.nav, path).toBe("hidden");
+			expect(entry?.chrome, path).toBe("none");
+		}
 	});
 
 	it("redirects / to the first active primary route until / gets its own component", () => {
