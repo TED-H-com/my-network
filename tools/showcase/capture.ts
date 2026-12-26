@@ -68,11 +68,13 @@ export async function capture(
 	out: string,
 	entry: Screen,
 	photo: Buffer,
+	deviceScaleFactor = 1,
 ) {
 	const { screen, width, language } = entry;
 	const phone = width < 768;
 	const context = await browser.newContext({
 		baseURL: url,
+		deviceScaleFactor,
 		viewport: { width, height: phone ? 844 : 900 },
 		isMobile: phone,
 		hasTouch: phone,

@@ -1,0 +1,162 @@
+[
+  {
+    "screen": "dashboard",
+    "device": "phone",
+    "language": "zh-TW",
+    "file": "dashboard-phone-zh-TW.webp",
+    "width": 390,
+    "height": 2110
+  },
+  {
+    "screen": "cards",
+    "device": "phone",
+    "language": "zh-TW",
+    "file": "cards-phone-zh-TW.webp",
+    "width": 390,
+    "height": 2015
+  },
+  {
+    "screen": "draft",
+    "device": "phone",
+    "language": "zh-TW",
+    "file": "draft-phone-zh-TW.webp",
+    "width": 390,
+    "height": 2110
+  },
+  {
+    "screen": "person",
+    "device": "phone",
+    "language": "zh-TW",
+    "file": "person-phone-zh-TW.webp",
+    "width": 390,
+    "height": 2110
+  },
+  {
+    "screen": "digital-card",
+    "device": "phone",
+    "language": "zh-TW",
+    "file": "digital-card-phone-zh-TW.webp",
+    "width": 390,
+    "height": 844
+  },
+  {
+    "screen": "people",
+    "device": "desktop",
+    "language": "zh-TW",
+    "file": "people-desktop-zh-TW.webp",
+    "width": 1440,
+    "height": 900
+  },
+  {
+    "screen": "review",
+    "device": "phone",
+    "language": "zh-TW",
+    "file": "review-phone-zh-TW.webp",
+    "width": 390,
+    "height": 2110
+  },
+  {
+    "screen": "search",
+    "device": "phone",
+    "language": "zh-TW",
+    "file": "search-phone-zh-TW.webp",
+    "width": 390,
+    "height": 1246
+  },
+  {
+    "screen": "print",
+    "device": "desktop",
+    "language": "zh-TW",
+    "file": "print-desktop-zh-TW.webp",
+    "width": 1440,
+    "height": 900
+  },
+  {
+    "screen": "settings",
+    "device": "desktop",
+    "language": "zh-TW",
+    "file": "settings-desktop-zh-TW.webp",
+    "width": 1440,
+    "height": 900
+  },
+  {
+    "screen": "dashboard",
+    "device": "phone",
+    "language": "en",
+    "file": "dashboard-phone-en.webp",
+    "width": 390,
+    "height": 2110
+  },
+  {
+    "screen": "cards",
+    "device": "phone",
+    "language": "en",
+    "file": "cards-phone-en.webp",
+    "width": 390,
+    "height": 1999
+  },
+  {
+    "screen": "draft",
+    "device": "phone",
+    "language": "en",
+    "file": "draft-phone-en.webp",
+    "width": 390,
+    "height": 2110
+  },
+  {
+    "screen": "person",
+    "device": "phone",
+    "language": "en",
+    "file": "person-phone-en.webp",
+    "width": 390,
+    "height": 2110
+  },
+  {
+    "screen": "digital-card",
+    "device": "phone",
+    "language": "en",
+    "file": "digital-card-phone-en.webp",
+    "width": 390,
+    "height": 844
+  },
+  {
+    "screen": "people",
+    "device": "desktop",
+    "language": "en",
+    "file": "people-desktop-en.webp",
+    "width": 1440,
+    "height": 900
+  },
+  {
+    "screen": "review",
+    "device": "phone",
+    "language": "en",
+    "file": "review-phone-en.webp",
+    "width": 390,
+    "height": 2110
+  },
+  {
+    "screen": "search",
+    "device": "phone",
+    "language": "en",
+    "file": "search-phone-en.webp",
+    "width": 390,
+    "height": 1266
+  },
+  {
+    "screen": "print",
+    "device": "desktop",
+    "language": "en",
+    "file": "print-desktop-en.webp",
+    "width": 1440,
+    "height": 900
+  },
+  {
+    "screen": "settings",
+    "device": "desktop",
+    "language": "en",
+    "file": "settings-desktop-en.webp",
+    "width": 1440,
+    "height": 900
+  }
+]

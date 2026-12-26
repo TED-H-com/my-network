@@ -20,10 +20,12 @@ async function run() {
 			"web-dir": { type: "string" },
 			widths: { type: "string", default: "390,1440" },
 			langs: { type: "string", default: "zh-TW,en" },
+			scale: { type: "string", default: "1" },
 		},
 	});
 	if (!values.out) throw new AppError("bad_request", "Pass --out <directory>");
 	const out = resolve(values.out);
+	const scale = Number(z.enum(["1", "2"]).parse(values.scale));
 	const widths = new Set(
 		z.array(z.coerce.number().int().min(320).max(4096)).parse(values.widths.split(",")),
 	);
@@ -62,7 +64,7 @@ async function run() {
 		for (const language of languages) {
 			for (const entry of screens(ids, width, language)) {
 				try {
-					index.push(await capture(browser, api, server.url, out, entry, searchPhoto));
+					index.push(await capture(browser, api, server.url, out, entry, searchPhoto, scale));
 				} catch (error) {
 					failed.push(entry.file);
 					process.stderr.write(`${entry.file} failed — ${error}\n`);

@@ -10,7 +10,8 @@ import {
 } from "pdf-lib";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
-import { CARD_SIZES_MM, renderScanSheet, type SheetCard, type SheetOptions } from "./sheet.ts";
+import { CARD_SIZES_MM } from "../../shared/card-sizes.ts";
+import { renderScanSheet, type SheetCard, type SheetOptions } from "./sheet.ts";
 
 const pt = 72 / 25.4;
 const defaults: SheetOptions = {

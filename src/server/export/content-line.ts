@@ -1,15 +1,15 @@
-import { Buffer } from "node:buffer";
+import { utf8Length } from "../../shared/encoding.ts";
 
 // vCard and iCalendar count the continuation space in the next 75 octets.
 // Iterate by code point so no fold can bisect a UTF-8 sequence or surrogate pair.
 export function foldLine(line: string): string {
-	if (Buffer.byteLength(line) <= 75) return line;
+	if (utf8Length(line) <= 75) return line;
 	const chunks: string[] = [];
 	let start = 0;
 	let index = 0;
 	let bytes = 0;
 	for (const ch of line) {
-		const size = Buffer.byteLength(ch);
+		const size = utf8Length(ch);
 		if (bytes + size > 75) {
 			chunks.push(line.slice(start, index));
 			start = index;
