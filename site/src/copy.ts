@@ -64,8 +64,8 @@ export const copy = {
 	script: pair("文字", "Script"),
 	language: pair("名片語言", "Card language"),
 	size: pair("尺寸", "Card size"),
-	accent: pair("主色", "Accent colour"),
-	custom: pair("自訂顏色", "Custom colour"),
+	accent: pair("主色", "Accent color"),
+	custom: pair("自訂顏色", "Custom color"),
 	classic: pair("經典", "Classic"),
 	modern: pair("現代", "Modern"),
 	minimal: pair("極簡", "Minimal"),
@@ -73,7 +73,7 @@ export const copy = {
 	local: pair("原文", "Local"),
 	latin: pair("拉丁字母", "Latin"),
 	nameField: pair("姓名", "Name"),
-	org: pair("組織", "Organisation"),
+	org: pair("組織", "Organization"),
 	titleField: pair("職稱", "Title"),
 	department: pair("部門", "Department"),
 	mobile: pair("手機", "Mobile"),
@@ -105,7 +105,7 @@ export const copy = {
 	gallery: pair("實際操作畫面", "Inside the app"),
 	fiction: pair(
 		"以下截圖來自實際產品，人物和組織為虛構，肖像為合成影像。",
-		"Real app screenshots with fictional people and organisations and composite portraits.",
+		"Real app screenshots with fictional people and organizations and composite portraits.",
 	),
 	privacy: pair("資料與隱私", "Data and privacy"),
 	exports: pair("匯出與 API", "Exports and API"),
@@ -179,7 +179,7 @@ export const copy = {
 			"Accuracy with real AI providers and faces in modern phone photos remains unmeasured.",
 		),
 	],
-	licences: pair("第三方授權", "Third-party licences"),
+	licences: pair("第三方授權", "Third-party licenses"),
 };
 
 export const why = [
@@ -187,14 +187,14 @@ export const why = [
 		pair("一個人只能填一個職稱？", "Only one job title per contact?"),
 		pair(
 			"每個身分各自保存組織、部門、現任與過去的職稱、聯絡方式與來源名片。",
-			"Each role keeps its organisation, department, current and past titles, contact details and source cards.",
+			"Each role keeps its organization, department, current and past titles, contact details and source cards.",
 		),
 	],
 	[
 		pair("中文和英文只能選一種？", "Chinese or English?"),
 		pair(
 			"姓名、組織、部門、職稱與地址都能並列原文與拉丁字母。AI 依照印刷內容抄寫，不翻譯或音譯。",
-			"Names, organisations, departments, titles and addresses have room for both scripts. AI is told to copy what’s printed without translation or romanisation.",
+			"Names, organizations, departments, titles and addresses have room for both scripts. AI is told to copy what’s printed without translation or romanization.",
 		),
 	],
 	[
@@ -334,7 +334,7 @@ export const privacy = [
 		pair("一句話搜尋與標籤建議", "Search and suggested tags"),
 		pair(
 			"這兩項只在使用時呼叫 AI。一句話搜尋會送出問題、今天的日期與本週、本月、今年的日期範圍、標籤名稱與回覆語言，不附上任何聯絡人資料。標籤建議會送出一個人的組織、部門、職稱、地址與其他印刷文字，以及你已在用和這個人已有的產業、職能、地區、專長標籤，排除姓名、電話、電子郵件與備註。",
-			"These features call AI on demand. Plain-language search sends your question, today’s date with the week, month and year around it, your tag names and the reply language, and no contact records. Tag suggestions send one person’s organisations, departments, titles, addresses and other printed text, plus the industry, function, region and expertise tags you use and those the person carries, never their name, phone, email or notes.",
+			"These features call AI on demand. Plain-language search sends your question, today’s date with the week, month and year around it, your tag names and the reply language, and no contact records. Tag suggestions send one person’s organizations, departments, titles, addresses and other printed text, plus the industry, function, region and expertise tags you use and those the person carries, never their name, phone, email or notes.",
 		),
 	],
 	[
@@ -358,7 +358,7 @@ export const formats = [
 		pair("vCard 3.0", "vCard 3.0"),
 		pair(
 			"中英文姓名、組織與職稱並列，其他身分寫在備註，地址整段保留在街道欄。",
-			"Both scripts in one name, organisation and title. Extra roles in notes and the address intact in the street field.",
+			"Both scripts in one name, organization and title. Extra roles in notes and the address intact in the street field.",
 		),
 		pair("手機與通訊錄，含 Google 聯絡人", "Phones and address books, including Google Contacts"),
 	],
@@ -379,7 +379,7 @@ export const formats = [
 		pair("Google 聯絡人 CSV", "Google Contacts CSV"),
 		pair(
 			"Google 欄位名稱、中英文姓名、組織、職稱與原樣地址。",
-			"Google headers, both scripts for name, organisation and title, and verbatim addresses.",
+			"Google headers, both scripts for name, organization and title, and verbatim addresses.",
 		),
 		pair("匯入 Google 聯絡人", "Google Contacts import"),
 	],
@@ -404,7 +404,7 @@ export const tools = [
 	[
 		"search_contacts",
 		"read",
-		pair("中英文關鍵字、標籤、組織與分頁", "Search by keyword, tag or organisation with paging"),
+		pair("中英文關鍵字、標籤、組織與分頁", "Search by keyword, tag or organization with paging"),
 	],
 	[
 		"get_contact",
@@ -414,9 +414,9 @@ export const tools = [
 	[
 		"list_organizations",
 		"read",
-		pair("依關鍵字或類型列出組織", "List organisations by keyword or kind"),
+		pair("依關鍵字或類型列出組織", "List organizations by keyword or kind"),
 	],
-	["get_organization", "read", pair("查看組織與成員", "Get an organisation and its members")],
+	["get_organization", "read", pair("查看組織與成員", "Get an organization and its members")],
 	["list_tags", "read", pair("列出標籤、分類與人數", "List tags, categories and counts")],
 	[
 		"get_dashboard",

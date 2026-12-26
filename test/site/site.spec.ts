@@ -118,7 +118,7 @@ for (const language of ["zh-TW", "en"]) {
 		await expect(preview).toHaveAttribute("viewBox", "0 0 850 550");
 		await page.getByRole("button", { name: /#11645f/ }).click();
 		await expect(preview.locator('[fill="#11645f"]').first()).toBeVisible();
-		await page.getByLabel(zh ? "自訂顏色" : "Custom colour").fill("#224466");
+		await page.getByLabel(zh ? "自訂顏色" : "Custom color").fill("#224466");
 		await expect(preview.locator('[fill="#224466"]').first()).toBeVisible();
 		await page
 			.getByLabel(zh ? "名片語言" : "Card language", { exact: true })
