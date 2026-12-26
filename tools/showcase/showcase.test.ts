@@ -32,6 +32,16 @@ it("rejects an unpainted photo even when its border is visible", async () => {
 		.toBuffer();
 	expect(await portraitPainted(blank, box)).toBe(false);
 	expect(await portraitPainted(photo, box)).toBe(true);
+	// At device scale 2 a portrait in the CSS box x 100–180 sits at x 200–360 of the capture.
+	const capture2x = await sharp({
+		create: { width: 360, height: 160, channels: 3, background: "#f1f5f9" },
+	})
+		.composite([{ input: await sharp(photo).resize(160, 160).png().toBuffer(), left: 200, top: 0 }])
+		.png()
+		.toBuffer();
+	const shifted = { x: 100, y: 0, width: 80, height: 80 };
+	expect(await portraitPainted(capture2x, shifted, 2)).toBe(true);
+	expect(await portraitPainted(capture2x, shifted)).toBe(false);
 });
 
 it.each([0, 36, 98])("generates distinct synthetic contacts for seed %i", (seed) => {

@@ -66,17 +66,19 @@ function observe(page: Page) {
 }
 
 // A decoded portrait can still be a blank compositor tile. Sample the centre
-// to avoid the rounded mask, image border and overlaid delete button.
+// to avoid the rounded mask, image border and overlaid delete button. The box is
+// in CSS pixels; `scale` is the device scale factor of the screenshot.
 export async function portraitPainted(
 	png: Buffer,
 	box: { x: number; y: number; width: number; height: number },
+	scale = 1,
 ) {
 	const pixels = await sharp(png)
 		.extract({
-			left: Math.round(box.x + box.width / 4),
-			top: Math.round(box.y + box.height / 4),
-			width: Math.floor(box.width / 2),
-			height: Math.floor(box.height / 2),
+			left: Math.round((box.x + box.width / 4) * scale),
+			top: Math.round((box.y + box.height / 4) * scale),
+			width: Math.max(1, Math.floor((box.width / 2) * scale)),
+			height: Math.max(1, Math.floor((box.height / 2) * scale)),
 		})
 		.removeAlpha()
 		.greyscale()
@@ -178,7 +180,10 @@ export async function capture(
 				fullPage: entry.fullPage,
 				animations: "disabled",
 			});
-			const painted = await Promise.all(boxes.map((box) => box && portraitPainted(png, box)));
+			// A portrait without a box is not rendered at all, so there is nothing to check.
+			const painted = await Promise.all(
+				boxes.map((box) => (box ? portraitPainted(png, box, deviceScaleFactor) : true)),
+			);
 			if (painted.every(Boolean)) break;
 			if (attempt === 2) throw new AppError("internal", "Blank portrait in screenshot");
 			// Repaint in a fresh layer if Chromium dropped a tile on resize.
