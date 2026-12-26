@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+fail() {
+	printf '%s\n' "$*" >&2
+	exit 1
+}
+
+usage() {
+	printf '%s\n' 'Usage: scripts/install.sh [--yes] [--data DIR] [--bind IP] [--port PORT]' \
+		'Defaults for a new install are ~/my-network-data, 127.0.0.1 and 8787.' \
+		'With an existing .env, options apply to this invocation only.'
+}
+
+yes=false
+data=${MYNETWORK_DATA_PATH:-}
+bind=${MYNETWORK_BIND:-}
+port=${MYNETWORK_HOST_PORT:-}
+while (($#)); do
+	case "$1" in
+		--help|-h) usage; exit 0 ;;
+		--yes) yes=true ;;
+		--data|--bind|--port)
+			[[ -n ${2:-} && $2 != --* ]] || fail "$1 requires a value"
+			case "$1" in
+				--data) data=$2 ;;
+				--bind) bind=$2 ;;
+				--port) port=$2 ;;
+			esac
+			shift ;;
+		*) usage >&2; fail "Unknown option: $1" ;;
+	esac
+	shift
+done
+
+# Resolve a relative --data from the caller's directory before switching to the Compose project.
+if [[ -n $data && $data != /* ]]; then data=$PWD/$data; fi
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+command -v docker >/dev/null || fail "Install Docker and Docker Compose v2 first."
+version=$(docker compose version --short) || fail "Install the Docker Compose v2 plugin."
+# Optional env_file entries require Compose 2.24 or later.
+[[ $version =~ ^v?2\.([0-9]+)\. && ${BASH_REMATCH[1]} -ge 24 ]] ||
+	fail "Docker Compose v2.24 or newer is required (found $version)."
+docker info >/dev/null 2>&1 ||
+	fail "Start Docker and run 'docker info'. If only 'sudo docker info' works, ask your administrator for Docker access and rerun the installer as your regular user."
+
+if [[ -e .env || -L .env ]]; then
+	[[ -f .env && -r .env ]] || fail "Cannot read the existing .env file."
+	# Let Compose parse quotes and expansion. Never execute a user's .env as shell code.
+	settings=$(docker compose config --environment | sed -n -E '/^MYNETWORK_(DATA_PATH|BIND|HOST_PORT)=/p')
+	while IFS= read -r line; do
+		case "$line" in
+			MYNETWORK_DATA_PATH=*) data=${data:-${line#*=}} ;;
+			MYNETWORK_BIND=*) bind=${bind:-${line#*=}} ;;
+			MYNETWORK_HOST_PORT=*) port=${port:-${line#*=}} ;;
+		esac
+	done <<< "$settings"
+	data=${data:-./data}
+	printf '%s\n' 'Keeping .env unchanged. Command-line overrides apply to this run only.'
+fi
+data=${data:-"$HOME/my-network-data"}
+bind=${bind:-127.0.0.1}
+port=${port:-8787}
+[[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || fail "Choose a port from 1 to 65535."
+if [[ $bind == *:* && $bind != \[*\] ]]; then bind="[$bind]"; fi
+[[ $bind =~ ^[0-9.]+$ || $bind =~ ^\[[a-fA-F0-9:.]+\]$ ]] || fail "Use an IPv4 or IPv6 address for --bind."
+[[ $data != *:* && $data != *[[:cntrl:]]* ]] || fail "Choose a folder without colons or control characters."
+
+# Let Compose validate the address and bind mount before saving first-run options.
+export MYNETWORK_DATA_PATH="$data" MYNETWORK_BIND="$bind" MYNETWORK_HOST_PORT="$port"
+docker compose config --quiet
+
+printf 'Data folder: %s\nBind address: %s:%s\n' "$data" "$bind" "$port"
+if [[ $yes == false ]]; then
+	read -r -p "Build and start My Network? [y/N] " answer
+	[[ $answer == [yY] || $answer == [yY][eE][sS] ]] || exit 0
+fi
+
+mkdir -p -- "$data"
+data=$(cd -- "$data" && pwd -P)
+MYNETWORK_DATA_PATH=$data
+if [[ ! -e .env ]]; then
+	user=${MYNETWORK_CONTAINER_USER:-node}
+	# A bind mount on Linux preserves numeric ownership, even inside the container.
+	if [[ -z ${MYNETWORK_CONTAINER_USER:-} && $(uname -s) == Linux && $EUID != 1000 && $EUID != 0 ]]; then
+		user="$EUID:$(id -g)"
+	fi
+	# Single quotes keep spaces, # and dollar signs literal in Compose.
+	(
+		set -C
+		while IFS= read -r line; do
+			case "$line" in
+				MYNETWORK_DATA_PATH=*) printf "MYNETWORK_DATA_PATH='%s'\n" "${data//\'/\\\'}" ;;
+				MYNETWORK_BIND=*) printf 'MYNETWORK_BIND=%s\n' "$bind" ;;
+				MYNETWORK_HOST_PORT=*) printf 'MYNETWORK_HOST_PORT=%s\n' "$port" ;;
+				MYNETWORK_CONTAINER_USER=*) printf 'MYNETWORK_CONTAINER_USER=%s\n' "$user" ;;
+				*) printf '%s\n' "$line" ;;
+			esac
+		done < .env.example > .env
+	)
+fi
+
+docker compose up -d --build --wait --wait-timeout 120 ||
+	fail "Startup failed. Check 'docker compose logs my-network' and write access to $data."
+case "$bind" in
+	0.0.0.0) bind=127.0.0.1 ;;
+	'[::]') bind='[::1]' ;;
+esac
+printf 'Open http://%s:%s/\n' "$bind" "$port"
+
+# A reused container can have old, expired codes in its log. Only show the newest run's code.
+code=$(docker compose logs --no-color --no-log-prefix my-network | awk '
+	/^My Network is running at / { code = "" }
+	/^[[:space:]]*[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}[[:space:]]*$/ { code = $1 }
+	END { print code }
+')
+if [[ -n $code ]]; then
+	printf 'One-time setup code: %s\n' "$code"
+else
+	printf '%s\n' "No new setup code. If setup is pending, check 'docker compose logs my-network'."
+fi

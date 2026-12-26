@@ -1,0 +1,26 @@
+# Create the data directory first, writable by the container user (node, UID 1000).
+# On first start, find the one-time setup code with: docker compose logs my-network
+services:
+  my-network:
+    build: .
+    image: my-network:local
+    env_file:
+      - path: .env
+        required: false
+    user: "${MYNETWORK_CONTAINER_USER:-node}"
+    ports:
+      - "${MYNETWORK_BIND:-127.0.0.1}:${MYNETWORK_HOST_PORT:-8787}:8787"
+    volumes:
+      - "${MYNETWORK_DATA_PATH:-./data}:/data"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
