@@ -2,13 +2,16 @@ import type { Hono } from "hono";
 import {
 	calendarFeedCreatedSchema,
 	calendarFeedStatusSchema,
+	exportBodySchema,
 	exportQuerySchema,
+	googleCsvBodySchema,
 	googleCsvQuerySchema,
 	identityVCardQuerySchema,
 	personVCardQuerySchema,
+	vCardExportBodySchema,
 	vCardExportQuerySchema,
 } from "../../../shared/api.ts";
-import { notFound } from "../../../shared/errors.ts";
+import { AppError } from "../../../shared/errors.ts";
 import { localDate } from "../../../shared/ids.ts";
 import type { AppContext } from "../../context.ts";
 import {
@@ -19,7 +22,8 @@ import {
 	hasCalendarFeed,
 	revokeCalendarFeed,
 } from "../../domain/exports.ts";
-import { type AppEnv, ownerOnly } from "../auth.ts";
+import { type AppEnv, buildProxyList, isHttps, ownerOnly, requestOrigin } from "../auth.ts";
+import { jsonBody } from "./cards.ts";
 
 const types = {
 	vcf: "text/vcard; charset=utf-8",
@@ -75,6 +79,19 @@ export function registerExportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		download(ctx, { format: "json", query: exportQuerySchema.parse(c.req.query()) }),
 	);
 
+	app.post("/api/export/contacts.vcf", async (c) =>
+		download(ctx, { format: "vcf", query: vCardExportBodySchema.parse(await jsonBody(c)) }),
+	);
+	app.post("/api/export/contacts.csv", async (c) =>
+		download(ctx, { format: "csv", query: exportBodySchema.parse(await jsonBody(c)) }),
+	);
+	app.post("/api/export/google.csv", async (c) =>
+		download(ctx, { format: "google", query: googleCsvBodySchema.parse(await jsonBody(c)) }),
+	);
+	app.post("/api/export/contacts.json", async (c) =>
+		download(ctx, { format: "json", query: exportBodySchema.parse(await jsonBody(c)) }),
+	);
+
 	app.get("/api/people/:id/contact.vcf", async (c) => {
 		const query = personVCardQuerySchema.parse(c.req.query());
 		return c.body(
@@ -89,6 +106,7 @@ export function registerExportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		return c.body(await exportPersonVCard(ctx, id, query, identityId), 200, attachment(ctx, "vcf"));
 	});
 
+	const trusted = buildProxyList(ctx.config.trustedProxies);
 	const settings = "/api/settings/calendar-feed";
 	app.get(settings, ownerOnly, async (c) => {
 		c.header("Cache-Control", "no-store");
@@ -96,7 +114,10 @@ export function registerExportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	});
 	app.post(settings, ownerOnly, async (c) => {
 		c.header("Cache-Control", "no-store");
-		const url = await createCalendarFeed(ctx, new URL(c.req.url).origin);
+		const origin = new URL(c.req.url);
+		// Cookie security can accept a stricter scheme from anyone. A published link cannot.
+		if (requestOrigin(c, trusted).viaTrustedProxy && isHttps(c, ctx)) origin.protocol = "https:";
+		const url = await createCalendarFeed(ctx, origin.origin);
 		return c.json(calendarFeedCreatedSchema.parse({ url }), 201);
 	});
 	app.delete(settings, ownerOnly, async (c) => {
@@ -107,7 +128,7 @@ export function registerExportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	app.get("/api/calendar/:file", async (c) => {
 		c.header("Cache-Control", "no-store");
 		const token = /^([a-zA-Z0-9_-]{43})\.ics$/.exec(c.req.param("file"))?.[1];
-		if (!token) throw notFound("Calendar");
+		if (!token) throw new AppError("not_found", "No such API route");
 		return c.body(await calendarFeed(ctx, token), 200, {
 			"Content-Type": "text/calendar; charset=utf-8",
 		});

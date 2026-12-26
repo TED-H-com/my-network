@@ -37,18 +37,23 @@ export function emptyRelationship(): Relationship {
 	};
 }
 
-export const confirmRequestSchema = z.object({
-	draft: cardDraftSchema,
-	/** The person this card belongs to. Null creates a new person. */
-	personId: z.string().nullable(),
-	/** `updatedAt` of that person when the preview was made; a stale value refuses the confirm. */
-	baseUpdatedAt: z.string().nullable(),
-	/** True when this is one of the owner's own cards. */
-	isSelf: z.boolean(),
-	relationship: relationshipSchema,
-	/** Faces found in this card's photos that the owner says are this person. */
-	faceIds: z.array(z.string()).max(50),
-});
+export const confirmRequestSchema = z
+	.object({
+		draft: cardDraftSchema,
+		/** The person this card belongs to. Null creates a new person. */
+		personId: z.string().nullable(),
+		/** `updatedAt` of that person when the preview was made; a stale value refuses the confirm. */
+		baseUpdatedAt: z.string().nullable(),
+		/** True when this is one of the owner's own cards. */
+		isSelf: z.boolean(),
+		relationship: relationshipSchema,
+		/** Faces found in this card's photos that the owner says are this person. */
+		faceIds: z.array(z.string()).max(50),
+	})
+	.refine(({ personId, baseUpdatedAt }) => personId === null || baseUpdatedAt !== null, {
+		path: ["baseUpdatedAt"],
+		message: "An existing person requires the timestamp from the preview",
+	});
 export type ConfirmRequest = z.infer<typeof confirmRequestSchema>;
 
 export const previewRequestSchema = z.object({

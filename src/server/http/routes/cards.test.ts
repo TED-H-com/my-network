@@ -80,6 +80,43 @@ describe("card HTTP API", () => {
 		return { Authorization: `Bearer ${result.token}` };
 	}
 
+	async function snapshot() {
+		const { db } = runtime.ctx;
+		return {
+			cards: await db.selectFrom("card").selectAll().orderBy("id").execute(),
+			people: await db.selectFrom("person").selectAll().orderBy("id").execute(),
+			review: await db.selectFrom("review_item").selectAll().orderBy("id").execute(),
+		};
+	}
+
+	it("publishes the confirmed person after both archive and permanent deletion", async () => {
+		const card = await capture();
+		const path = `/api/cards/${card.id}`;
+		const response = await client.request(
+			`${path}/confirm`,
+			json({
+				draft: first,
+				personId: null,
+				baseUpdatedAt: null,
+				isSelf: false,
+				relationship: meeting,
+				faceIds: [],
+			}),
+		);
+		expect(response.status).toBe(200);
+		const { personId } = confirmResultSchema.parse(await response.json());
+		const events: string[] = [];
+		runtime.ctx.events.subscribe((event) => {
+			if (event.type === "person") events.push(event.personId);
+		});
+		expect((await detail(`${path}/archive`, { method: "POST" })).status).toBe("archived");
+		expect(events).toEqual([personId]);
+		expect((await detail(`${path}/restore`, { method: "POST" })).status).toBe("confirmed");
+		events.length = 0;
+		expect((await client.request(path, { method: "DELETE" })).status).toBe(204);
+		expect(events).toEqual([personId]);
+	});
+
 	it("captures both sides, portrait and meeting once even when a client retries", async () => {
 		const form = upload("front", front);
 		form.set(
@@ -163,6 +200,7 @@ describe("card HTTP API", () => {
 					]);
 				}
 				const previewInput = { draft: saved.draft, personId, isSelf: false, autoLink: true };
+				const before = await snapshot();
 				const previewResponse = await client.anonymous(`${path}/preview`, {
 					...json(previewInput),
 					headers: reader,
@@ -171,7 +209,7 @@ describe("card HTTP API", () => {
 				const preview = confirmPreviewSchema.parse(await previewResponse.json());
 				expect(preview.edit.identities).toHaveLength(cardIds.length);
 				expect(preview.personId).toBe(personId);
-				expect((await detail(path)).status).toBe("draft");
+				expect(await snapshot()).toEqual(before);
 				const confirm = {
 					draft: preview.draft,
 					personId,
@@ -181,6 +219,11 @@ describe("card HTTP API", () => {
 					faceIds: [faceId],
 				};
 				if (personId !== null) {
+					const missing = await client.request(
+						`${path}/confirm`,
+						json({ ...confirm, baseUpdatedAt: null }),
+					);
+					expect(missing.status).toBe(400);
 					const stale = await client.request(
 						`${path}/confirm`,
 						json({ ...confirm, baseUpdatedAt: "stale" }),
@@ -325,24 +368,29 @@ describe("card HTTP API", () => {
 		).toBe(403);
 		const archived = await client.anonymous(`${path}/archive`, { method: "POST", headers: write });
 		expect(cardDetailSchema.parse(await archived.json()).status).toBe("archived");
-		const changes = await runtime.ctx.db
-			.selectFrom("change_log")
-			.select(["actor", "action"])
-			.where("entity_id", "=", card.id)
-			.orderBy("id")
-			.execute();
-		expect(changes).toEqual([
+		const changes = () =>
+			runtime.ctx.db
+				.selectFrom("change_log")
+				.select(["actor", "action"])
+				.where("entity_id", "=", card.id)
+				.orderBy("id")
+				.execute();
+		expect(await changes()).toEqual([
 			{ actor: "token:write", action: "create" },
 			{ actor: "token:write", action: "archive" },
 		]);
 		expect((await client.request(`${path}/reprocess`, json({}))).status).toBe(409);
 		expect(
-			(await client.anonymous(`${path}/restore`, { method: "POST", headers: write })).status,
+			(await client.anonymous(`${path}/restore`, { method: "POST", headers: read })).status,
 		).toBe(403);
-		expect((await detail(`${path}/restore`, { method: "POST" })).status).toBe("draft");
+		const restored = await client.anonymous(`${path}/restore`, { method: "POST", headers: write });
+		expect(restored.status).toBe(200);
+		expect(cardDetailSchema.parse(await restored.json()).status).toBe("draft");
+		expect((await changes()).at(-1)).toEqual({ actor: "token:write", action: "restore" });
 		expect((await client.anonymous(path, { method: "DELETE", headers: write })).status).toBe(403);
 		expect((await client.request(path, { method: "DELETE" })).status).toBe(204);
 		expect((await client.request(path)).status).toBe(404);
+		expect(await changes()).toEqual([{ actor: "owner", action: "delete" }]);
 	});
 
 	it("rejects bad forms, malformed relationships, invalid files and oversized uploads", async () => {

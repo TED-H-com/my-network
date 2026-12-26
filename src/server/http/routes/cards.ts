@@ -28,11 +28,11 @@ import type { AppContext } from "../../context.ts";
 import {
 	adjustCardImage,
 	createCard,
+	getCardCandidates,
 	getCardDetail,
 	listCards,
 	loadCardRow,
 	readWaitingCards,
-	refreshCardCandidates,
 	removeCardBack,
 	reprocessCard,
 	resetCardDraft,
@@ -41,10 +41,7 @@ import {
 	setCardSide,
 } from "../../domain/cards.ts";
 import { confirmCard, detachCard, previewConfirm } from "../../domain/confirm.ts";
-import { worthAsking } from "../../domain/dedupe.ts";
 import { archiveCard, deleteCard, restoreCard } from "../../domain/lifecycle.ts";
-import { loadPersonSummaries } from "../../domain/people-read.ts";
-import { readSetting } from "../../domain/settings.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 
 export async function multipartBody(c: Context<AppEnv>): Promise<unknown> {
@@ -152,20 +149,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.get("/api/cards/:id/candidates", async (c) => {
 		const id = c.req.param("id");
-		await loadCardRow(ctx.db, id);
-		const found = await refreshCardCandidates(ctx, id);
-		// Enrich the refreshed matches without comparing all face embeddings a second time.
-		const people = await loadPersonSummaries(
-			ctx.db,
-			found.map((candidate) => candidate.personId),
-		);
-		const { strongThreshold } = await readSetting(ctx.db, "face");
-		const items = found.flatMap((candidate) => {
-			const person = people.find((entry) => entry.id === candidate.personId);
-			if (person === undefined) return [];
-			const strength = worthAsking(candidate, strongThreshold) ? "likely" : "possible";
-			return [{ ...candidate, person, strength }];
-		});
+		const items = await getCardCandidates(ctx.db, id);
 		return c.json(cardCandidateListSchema.parse({ items }));
 	});
 
@@ -197,10 +181,13 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		const cardId = c.req.param("id");
 		await archiveCard(ctx, cardId, c.get("principal").actor);
 		ctx.events.publish({ type: "card", cardId });
-		return c.json(await detail(cardId));
+		const archived = await detail(cardId);
+		if (archived.personId !== null)
+			ctx.events.publish({ type: "person", personId: archived.personId });
+		return c.json(archived);
 	});
 
-	app.post("/api/cards/:id/restore", ownerOnly, async (c) => {
+	app.post("/api/cards/:id/restore", async (c) => {
 		const cardId = c.req.param("id");
 		await restoreCard(ctx, cardId, c.get("principal").actor);
 		ctx.events.publish({ type: "card", cardId });
@@ -209,7 +196,9 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.delete("/api/cards/:id", ownerOnly, async (c) => {
 		const cardId = c.req.param("id");
+		const { person_id: personId } = await loadCardRow(ctx.db, cardId);
 		await deleteCard(ctx, cardId, c.get("principal").actor);
+		if (personId !== null) ctx.events.publish({ type: "person", personId });
 		ctx.events.publish({ type: "card", cardId });
 		ctx.events.publish({ type: "review" });
 		return c.body(null, 204);

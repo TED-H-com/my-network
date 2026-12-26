@@ -186,13 +186,13 @@ async function cardOfFace(
  * of its own; it is returned all the same, for whoever is looking at the face.
  *
  * A question the owner already answered is not asked again, unless `reopenFor` names a person
- * who has become a candidate since: new evidence is a new question.
+ * who has become a candidate since or a rejection leaves other strong matches to consider.
  */
 export async function suggestForFace(
 	db: Queryable,
 	at: string,
 	faceId: string,
-	subject: { cardId?: string | null; reopenFor?: string } = {},
+	subject: { cardId?: string | null; reopenFor?: string; rejected?: string[] } = {},
 ): Promise<FaceCandidate[]> {
 	const face = await loadFace(db, faceId);
 	if (face.person_id !== null) return [];
@@ -201,10 +201,16 @@ export async function suggestForFace(
 	const { strongThreshold } = await readSetting(db, "face");
 	const strong = candidates.filter((candidate) => candidate.similarity >= strongThreshold);
 	if (strong.length === 0) {
-		await closeReviewItems(db, at, { subjectKey }, "dismissed", { reason: "no_candidates" });
+		await closeReviewItems(
+			db,
+			at,
+			{ subjectKey },
+			"dismissed",
+			subject.rejected ? { rejected: subject.rejected } : { reason: "no_candidates" },
+		);
 		return candidates;
 	}
-	let reopen = false;
+	let reopen = subject.rejected !== undefined;
 	if (strong.some((candidate) => candidate.personId === subject.reopenFor)) {
 		const earlier = await db
 			.selectFrom("review_item")
@@ -384,16 +390,15 @@ export async function rejectFace(
 				.execute()
 		).map((row) => row.person_id),
 	);
-	for (const personId of new Set(personIds)) {
+	const rejected = [...new Set(personIds)];
+	for (const personId of rejected) {
 		if (known.has(personId)) continue;
 		await db
 			.insertInto("face_rejection")
 			.values({ face_id: faceId, person_id: personId, created_at: at })
 			.execute();
 	}
-	await closeReviewItems(db, at, { subjectKey: reviewSubject.faceMatch(faceId) }, "dismissed", {
-		rejected: [...new Set(personIds)],
-	});
+	await suggestForFace(db, at, faceId, { rejected });
 }
 
 /** Chooses which confirmed face is shown as the person's avatar. Null goes back to automatic. */

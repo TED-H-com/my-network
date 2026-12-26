@@ -102,6 +102,10 @@ function gridFor({
 	};
 }
 
+export function sheetCapacity(options: SheetOptions): number {
+	return gridFor(options).slotsPerPage;
+}
+
 type Grid = ReturnType<typeof gridFor>;
 interface Placement {
 	index: number;

@@ -176,11 +176,16 @@ describe("faces", () => {
 		});
 
 		await inTx((tx) => rejectFace(tx, at(), unknown, [wang]));
-		expect(await questions()).toHaveLength(0);
+		expect(await questions()).toMatchObject([
+			{ payload: { faceId: unknown, candidates: [{ personId: lin }] } },
+		]);
 		expect((await matchFace(ctx.db, unknown)).map((candidate) => candidate.personId)).toEqual([
 			lin,
 		]);
 		expect([...(await faceMatchesForFaces(ctx.db, [unknown])).keys()]).toEqual([lin]);
+		await inTx((tx) => rejectFace(tx, at(), unknown, [lin]));
+		expect(await questions()).toHaveLength(0);
+		expect(await questions("dismissed")).toHaveLength(1);
 		// The answered question stays answered.
 		await inTx((tx) => suggestForFace(tx, at(), unknown));
 		expect(await questions()).toHaveLength(0);
@@ -224,8 +229,10 @@ describe("faces", () => {
 		const face = await insertFace(ctx, towards(0, 0.9, 30), { photoId });
 		await inTx((tx) => suggestForFace(tx, at(), face));
 		await inTx((tx) => rejectFace(tx, at(), face, [lin]));
-		// Ruling someone out answers the question.
-		expect(await questions()).toHaveLength(0);
+		// Ruling out someone else leaves Wang as a candidate.
+		expect(await questions()).toMatchObject([
+			{ payload: { faceId: face, candidates: [{ personId: wang }] } },
+		]);
 
 		clock += 60_000;
 		await inTx((tx) => assignFace(tx, at(), face, wang, { actor: "owner" }));
