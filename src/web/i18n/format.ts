@@ -1,0 +1,64 @@
+import { badRequest } from "../../shared/errors.ts";
+import type { UiLanguage } from "../../shared/vocab.ts";
+
+const ISO_CALENDAR_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MS_PER_DAY = 86_400_000;
+
+function intlLocaleFor(language: UiLanguage): string {
+	return language === "zh-TW" ? "zh-Hant-TW" : "en-US";
+}
+
+interface UtcCalendarDate {
+	readonly date: Date;
+	readonly epochDay: number;
+}
+
+/**
+ * Parses either a `YYYY-MM-DD` calendar date or an ISO-8601 timestamp into a UTC calendar date
+ * so formatting never shifts by a day across local time zones.
+ */
+function parseUtcDate(input: string): UtcCalendarDate {
+	const trimmed = input.trim();
+	const calendarMatch = ISO_CALENDAR_DATE.exec(trimmed);
+	if (calendarMatch !== null) {
+		const year = Number(calendarMatch[1]);
+		const month = Number(calendarMatch[2]);
+		const day = Number(calendarMatch[3]);
+		const utcMs = Date.UTC(year, month - 1, day);
+		const check = new Date(utcMs);
+		if (
+			check.getUTCFullYear() !== year ||
+			check.getUTCMonth() !== month - 1 ||
+			check.getUTCDate() !== day
+		) {
+			throw badRequest(`Invalid calendar date: ${input}`);
+		}
+		return { date: check, epochDay: Math.floor(utcMs / MS_PER_DAY) };
+	}
+
+	const parsed = new Date(trimmed);
+	if (Number.isNaN(parsed.getTime())) {
+		throw badRequest(`Invalid ISO date: ${input}`);
+	}
+	const dayMs = Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate());
+	return { date: new Date(dayMs), epochDay: Math.floor(dayMs / MS_PER_DAY) };
+}
+
+export function formatDate(isoDate: string, language: UiLanguage): string {
+	const { date } = parseUtcDate(isoDate);
+	return new Intl.DateTimeFormat(intlLocaleFor(language), {
+		year: "numeric",
+		month: "short",
+		day: "numeric",
+		timeZone: "UTC",
+	}).format(date);
+}
+
+export function formatRelativeDay(isoDate: string, today: string, language: UiLanguage): string {
+	const target = parseUtcDate(isoDate);
+	const reference = parseUtcDate(today);
+	const diffDays = target.epochDay - reference.epochDay;
+	return new Intl.RelativeTimeFormat(intlLocaleFor(language), {
+		numeric: "auto",
+	}).format(diffDays, "day");
+}

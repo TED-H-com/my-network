@@ -1,0 +1,83 @@
+import { lazy } from "react";
+import { describe, expect, it } from "vitest";
+import {
+	DESTINATIONS,
+	type Destination,
+	findActiveDestination,
+	getActiveMoreRoutes,
+	getActivePrimaryRoutes,
+	getActiveRoutes,
+	getHomeRedirectPath,
+	isNavPathActive,
+	matchPathPattern,
+} from "./routes.tsx";
+
+const EXPECTED_DESTINATIONS = [
+	{ path: "/", nav: "primary", chrome: undefined },
+	{ path: "/people", nav: "primary", chrome: undefined },
+	{ path: "/people/:id", nav: "hidden", chrome: undefined },
+	{ path: "/capture", nav: "primary", chrome: undefined },
+	{ path: "/cards", nav: "primary", chrome: undefined },
+	{ path: "/cards/:id", nav: "hidden", chrome: undefined },
+	{ path: "/organizations", nav: "more", chrome: undefined },
+	{ path: "/organizations/:id", nav: "hidden", chrome: undefined },
+	{ path: "/tags", nav: "more", chrome: undefined },
+	{ path: "/review", nav: "more", chrome: undefined },
+	{ path: "/search", nav: "more", chrome: undefined },
+	{ path: "/me", nav: "more", chrome: undefined },
+	{ path: "/print", nav: "more", chrome: undefined },
+	{ path: "/export", nav: "more", chrome: undefined },
+	{ path: "/settings", nav: "more", chrome: undefined },
+	{ path: "/login", nav: "hidden", chrome: "none" },
+	{ path: "/setup", nav: "hidden", chrome: "none" },
+] as const;
+
+describe("DESTINATIONS route registry", () => {
+	it("defines all 17 product destinations with expected nav placement and chrome flags", () => {
+		expect(
+			DESTINATIONS.map((entry) => ({
+				path: entry.path,
+				nav: entry.nav,
+				chrome: entry.chrome,
+			})),
+		).toEqual(EXPECTED_DESTINATIONS);
+
+		const capture = DESTINATIONS.find((entry) => entry.path === "/capture");
+		expect(capture?.isCenterAction).toBe(true);
+
+		const review = DESTINATIONS.find((entry) => entry.path === "/review");
+		expect(review?.supportsBadge).toBe(true);
+	});
+
+	it("activates only /cards today so navigation never points to unbuilt pages", () => {
+		expect(getActiveRoutes().map((entry) => entry.path)).toEqual(["/cards"]);
+		expect(getActivePrimaryRoutes().map((entry) => entry.path)).toEqual(["/cards"]);
+		expect(getActiveMoreRoutes()).toEqual([]);
+	});
+
+	it("redirects / to the first active primary route until / gets its own component", () => {
+		expect(getHomeRedirectPath()).toBe("/cards");
+
+		const stubComponent = lazy(async () => ({ default: () => null }));
+		const withDashboard: readonly Destination[] = DESTINATIONS.map((entry) =>
+			entry.path === "/" ? { ...entry, component: stubComponent } : entry,
+		);
+		expect(getHomeRedirectPath(withDashboard)).toBeNull();
+	});
+
+	it("matches static and parameterized paths accurately", () => {
+		expect(matchPathPattern("/cards", "/cards")).toBe(true);
+		expect(matchPathPattern("/cards", "/cards/123")).toBe(false);
+		expect(matchPathPattern("/people/:id", "/people/abc-123")).toBe(true);
+		expect(matchPathPattern("/people/:id", "/people")).toBe(false);
+
+		expect(isNavPathActive("/cards", "/cards")).toBe(true);
+		expect(isNavPathActive("/cards", "/cards/card_01")).toBe(true);
+		expect(isNavPathActive("/cards", "/cards-other")).toBe(false);
+		expect(isNavPathActive("/", "/")).toBe(true);
+		expect(isNavPathActive("/", "/cards")).toBe(false);
+
+		expect(findActiveDestination("/cards")?.path).toBe("/cards");
+		expect(findActiveDestination("/people")).toBeUndefined();
+	});
+});

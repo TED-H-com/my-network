@@ -8,18 +8,146 @@
 	--color-brand-600: #2347b0;
 	--color-brand-700: #1e3a8a;
 	--color-brand-900: #172554;
+
+	--color-ink-primary: #0f172a;
+	--color-ink-secondary: #475569;
+	--color-ink-tertiary: #94a3b8;
+
+	--color-surface: #ffffff;
+	--color-surface-subtle: #f8fafc;
+	--color-surface-muted: #f1f5f9;
+	--color-surface-tint: #eff4ff;
+
+	--color-hairline: #e2e8f0;
+	--color-hairline-strong: #cbd5e1;
+
+	--color-success-50: #f0fdf4;
+	--color-success-200: #bbf7d0;
+	--color-success-700: #15803d;
+
+	--color-warning-50: #fffbeb;
+	--color-warning-200: #fde68a;
+	--color-warning-700: #b45309;
+
+	--color-danger-50: #fef2f2;
+	--color-danger-200: #fecaca;
+	--color-danger-600: #dc2626;
+	--color-danger-700: #b91c1c;
+	--color-danger-800: #991b1b;
+
+	--radius-card: 1rem;
+	--radius-control: 0.75rem;
+
+	--shadow-overlay: 0 16px 36px -6px rgb(15 23 42 / 0.16), 0 4px 12px -2px rgb(15 23 42 / 0.08);
+	--shadow-popover: 0 10px 24px -4px rgb(15 23 42 / 0.12), 0 2px 6px -1px rgb(15 23 42 / 0.06);
+
+	--spacing-touch: 2.75rem;
+	--spacing-sidebar: 15.5rem;
+	--spacing-sidebar-rail: 4.5rem;
+
 	--font-sans:
 		"Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "Heiti TC", system-ui, -apple-system,
 		"Segoe UI", sans-serif;
 }
 
+:root {
+	--safe-top: env(safe-area-inset-top, 0px);
+	--safe-right: env(safe-area-inset-right, 0px);
+	--safe-bottom: env(safe-area-inset-bottom, 0px);
+	--safe-left: env(safe-area-inset-left, 0px);
+	color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
 html {
+	font-size: 16px;
+	line-height: 1.6;
 	-webkit-text-size-adjust: 100%;
+	overflow-x: clip;
 }
 
 body {
 	margin: 0;
-	background: #ffffff;
-	color: #0f172a;
+	min-height: 100dvh;
+	background-color: var(--color-surface);
+	color: var(--color-ink-primary);
 	font-family: var(--font-sans);
+	font-size: 1rem;
+	line-height: 1.6;
+	overflow-x: clip;
+	-webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+	outline: 2px solid var(--color-brand-500);
+	outline-offset: 2px;
+}
+
+/* Safe-area inset utilities for notches, home indicators and landscape rails. */
+.pt-safe {
+	padding-top: var(--safe-top);
+}
+
+.pr-safe {
+	padding-right: var(--safe-right);
+}
+
+.pb-safe {
+	padding-bottom: var(--safe-bottom);
+}
+
+.pl-safe {
+	padding-left: var(--safe-left);
+}
+
+.px-safe {
+	padding-left: var(--safe-left);
+	padding-right: var(--safe-right);
+}
+
+.mb-safe {
+	margin-bottom: var(--safe-bottom);
+}
+
+@layer utilities {
+	@media (prefers-reduced-motion: reduce) {
+		html *,
+		html *::before,
+		html *::after {
+			animation-duration: 0.01ms;
+			animation-iteration-count: 1;
+			transition-duration: 0.01ms;
+			scroll-behavior: auto;
+		}
+	}
+
+	@media print {
+		html,
+		html body {
+			background: #ffffff;
+			color: #000000;
+			min-height: auto;
+			overflow: visible;
+		}
+
+		html [data-app-chrome],
+		html [data-print-hide] {
+			display: none;
+		}
+
+		html [data-app-shell-offset] {
+			padding-left: 0;
+		}
+
+		html [data-app-main] {
+			padding: 0;
+			margin: 0;
+			max-width: none;
+		}
+	}
 }

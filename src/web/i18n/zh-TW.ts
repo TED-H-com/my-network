@@ -1,0 +1,112 @@
+export const zhTW = {
+	app: {
+		name: "我的人脈",
+		englishName: "My Network",
+		fullName: "我的人脈 My Network",
+		skipToContent: "跳至主要內容",
+		offlineBanner: "目前處於離線狀態，連線恢復後將自動同步最新資料。",
+		updateAvailable: "有新版本，重新整理以更新",
+		reload: "重新整理",
+	},
+	nav: {
+		dashboard: "總覽",
+		people: "聯絡人",
+		personDetail: "聯絡人詳情",
+		capture: "新增名片",
+		cards: "名片",
+		cardDetail: "名片詳情",
+		organizations: "組織",
+		organizationDetail: "組織詳情",
+		tags: "標籤",
+		review: "待確認",
+		search: "搜尋",
+		me: "我的名片",
+		print: "列印",
+		export: "匯出與備份",
+		settings: "設定",
+		login: "登入",
+		setup: "初始設定",
+		more: "更多",
+		moreSection: "更多功能",
+		primaryNavLabel: "主要導覽",
+		sidebarNavLabel: "應用程式導覽",
+		back: "返回",
+		language: "介面語言",
+		switchLanguageToEn: "切換為 English",
+		switchLanguageToZh: "切換為繁體中文",
+		langZhTw: "繁體中文",
+		langEn: "English",
+		langShortZh: "中",
+		langShortEn: "EN",
+	},
+	bilingual: {
+		localLabel: "中文／原文",
+		latinLabel: "English／拉丁字母",
+		localPlaceholder: "例：王大明",
+		latinPlaceholder: "例：David Wang",
+	},
+	common: {
+		loading: "載入中…",
+		loadMore: "載入更多",
+		retry: "重試",
+		cancel: "取消",
+		confirm: "確認",
+		close: "關閉",
+		clear: "清除搜尋",
+		remove: "移除",
+		removeItem: "移除 {name}",
+		required: "必填",
+		optional: "選填",
+		selectPlaceholder: "請選擇…",
+		openMenu: "開啟選單",
+		notifications: "系統通知",
+		searchPlaceholder: "搜尋姓名、組織、職稱或標籤…",
+		emptyTitle: "尚無資料",
+		errorTitle: "無法載入資料",
+		errorDescription: "請檢查網路連線，或稍後再試一次。",
+		boundaryTitle: "畫面發生未預期的錯誤",
+		boundaryDescription: "您可以嘗試重設畫面，或重新整理瀏覽器。",
+		resetView: "重設畫面",
+		reloadPage: "重新整理頁面",
+	},
+	notFound: {
+		title: "找不到這個頁面",
+		description: "您開啟的網址不存在，或該功能頁面尚未啟用。",
+		goHome: "返回首頁",
+	},
+	tagCategories: {
+		industry: "產業",
+		function: "職能",
+		region: "地區",
+		expertise: "專長",
+		relationship: "關係",
+		custom: "自訂",
+	},
+	cards: {
+		wallTitle: "名片",
+		addCard: "新增名片",
+		uploading: "上傳中…",
+		uploadFailedTitle: "上傳名片失敗",
+		uploadFailed: "上傳失敗：{message}",
+		loadFailedTitle: "無法載入名片",
+		loadFailed: "無法載入名片：{message}",
+		emptyTitle: "還沒有名片",
+		emptyDescription: "按右上角「新增名片」拍下或上傳第一張名片。",
+		cardAlt: "名片影像",
+		statusDraft: "草稿",
+		statusConfirmed: "已確認",
+		statusArchived: "已封存",
+	},
+} as const;
+
+type WidenStrings<T> = {
+	readonly [K in keyof T]: T[K] extends string ? string : WidenStrings<T[K]>;
+};
+
+export type TranslationCatalog = WidenStrings<typeof zhTW>;
+
+type DottedKeys<T> = {
+	[K in keyof T & string]: T[K] extends string ? K : `${K}.${DottedKeys<T[K]>}`;
+}[keyof T & string];
+
+export type TranslationKey = DottedKeys<typeof zhTW>;

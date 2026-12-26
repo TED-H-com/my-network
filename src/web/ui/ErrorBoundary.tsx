@@ -1,0 +1,83 @@
+import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
+import { Component, type ReactNode } from "react";
+import { useT } from "../i18n/index.tsx";
+import { Button } from "./Button.tsx";
+import { Card } from "./Card.tsx";
+
+export interface ErrorBoundaryFallbackProps {
+	readonly error: Error;
+	readonly reset: () => void;
+}
+
+export interface ErrorBoundaryProps {
+	readonly fallback?: ReactNode | ((props: ErrorBoundaryFallbackProps) => ReactNode) | undefined;
+	readonly children: ReactNode;
+}
+
+interface ErrorBoundaryState {
+	readonly error: Error | null;
+}
+
+function DefaultErrorBoundaryFallback({ error, reset }: ErrorBoundaryFallbackProps) {
+	const t = useT();
+
+	return (
+		<div className="mx-auto flex min-h-[60dvh] max-w-lg items-center justify-center p-6">
+			<Card padding="lg" className="w-full text-center">
+				<div className="mx-auto mb-4 inline-flex size-12 items-center justify-center rounded-full bg-danger-50 text-danger-700">
+					<AlertTriangle aria-hidden="true" className="size-6" />
+				</div>
+				<h2 className="m-0 text-lg font-semibold text-ink-primary">{t("common.boundaryTitle")}</h2>
+				<p className="m-0 mt-2 text-sm leading-relaxed text-ink-secondary">
+					{t("common.boundaryDescription")}
+				</p>
+				{error.message !== "" && (
+					<p className="m-0 mt-3 rounded-lg bg-surface-subtle px-3 py-2 font-mono text-xs text-ink-secondary break-words">
+						{error.message}
+					</p>
+				)}
+				<div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+					<Button variant="secondary" leadingIcon={RotateCcw} onClick={reset}>
+						{t("common.resetView")}
+					</Button>
+					<Button
+						variant="primary"
+						leadingIcon={RefreshCw}
+						onClick={() => {
+							if (typeof window !== "undefined") window.location.reload();
+						}}
+					>
+						{t("common.reloadPage")}
+					</Button>
+				</div>
+			</Card>
+		</div>
+	);
+}
+
+export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+	override state: ErrorBoundaryState = { error: null };
+
+	static getDerivedStateFromError(thrown: unknown): ErrorBoundaryState {
+		const error = thrown instanceof Error ? thrown : new Error(String(thrown));
+		return { error };
+	}
+
+	readonly reset = (): void => {
+		this.setState({ error: null });
+	};
+
+	override render(): ReactNode {
+		const { error } = this.state;
+		if (error === null) return this.props.children;
+
+		const { fallback } = this.props;
+		if (typeof fallback === "function") {
+			return fallback({ error, reset: this.reset });
+		}
+		if (fallback !== undefined) {
+			return fallback;
+		}
+		return <DefaultErrorBoundaryFallback error={error} reset={this.reset} />;
+	}
+}

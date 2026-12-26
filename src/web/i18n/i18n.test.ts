@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import { AppError } from "../../shared/errors.ts";
+import {
+	en,
+	formatDate,
+	formatRelativeDay,
+	interpolate,
+	resolveInitialLanguage,
+	type TranslationKey,
+	toHtmlLang,
+	translate,
+	zhTW,
+} from "./index.tsx";
+
+function flattenEntries(node: Readonly<Record<string, unknown>>, prefix = ""): Map<string, string> {
+	const entries = new Map<string, string>();
+	for (const [key, value] of Object.entries(node)) {
+		const path = prefix === "" ? key : `${prefix}.${key}`;
+		if (typeof value === "string") {
+			entries.set(path, value);
+		} else if (typeof value === "object" && value !== null) {
+			for (const [childPath, childValue] of flattenEntries(
+				value as Readonly<Record<string, unknown>>,
+				path,
+			)) {
+				entries.set(childPath, childValue);
+			}
+		}
+	}
+	return entries;
+}
+
+function extractTokens(template: string): string[] {
+	return Array.from(template.matchAll(/\{([a-zA-Z0-9_]+)\}/g), (m) => m[1] ?? "").sort();
+}
+
+describe("i18n dictionaries", () => {
+	const zhMap = flattenEntries(zhTW);
+	const enMap = flattenEntries(en);
+
+	it("keeps identical key sets across zh-TW and en", () => {
+		expect([...enMap.keys()].sort()).toEqual([...zhMap.keys()].sort());
+		expect(zhMap.size).toBeGreaterThan(30);
+	});
+
+	it("has no empty or whitespace-only translations in either language", () => {
+		for (const [key, value] of zhMap) {
+			expect(value.trim(), `zh-TW key ${key}`).not.toBe("");
+		}
+		for (const [key, value] of enMap) {
+			expect(value.trim(), `en key ${key}`).not.toBe("");
+		}
+	});
+
+	it("uses identical interpolation placeholder tokens in zh-TW and en", () => {
+		for (const [key, zhValue] of zhMap) {
+			const enValue = enMap.get(key) ?? "";
+			expect(extractTokens(enValue), `tokens for ${key}`).toEqual(extractTokens(zhValue));
+		}
+	});
+
+	it("contains required product signature labels", () => {
+		expect(translate("zh-TW", "bilingual.localLabel")).toBe("中文／原文");
+		expect(translate("zh-TW", "bilingual.latinLabel")).toBe("English／拉丁字母");
+		expect(translate("zh-TW", "app.updateAvailable")).toBe("有新版本，重新整理以更新");
+	});
+});
+
+describe("interpolation and translation lookup", () => {
+	it("interpolates named parameters in both languages", () => {
+		expect(translate("zh-TW", "common.removeItem", { name: "半導體" })).toBe("移除 半導體");
+		expect(translate("en", "common.removeItem", { name: "Semiconductor" })).toBe(
+			"Remove Semiconductor",
+		);
+	});
+
+	it("handles multiple parameters, numbers, and leaves missing tokens intact", () => {
+		expect(interpolate("共 {count} 張，第 {page} 頁", { count: 12, page: 2 })).toBe(
+			"共 12 張，第 2 頁",
+		);
+		expect(interpolate("你好 {name}", {})).toBe("你好 {name}");
+	});
+
+	it("resolves every flattened key through translate()", () => {
+		for (const key of flattenEntries(zhTW).keys()) {
+			const typedKey = key as TranslationKey;
+			expect(translate("zh-TW", typedKey)).not.toBe("");
+			expect(translate("en", typedKey)).not.toBe("");
+		}
+	});
+});
+
+describe("language detection and html lang reflection", () => {
+	it("prefers persisted language over navigator.language", () => {
+		expect(resolveInitialLanguage("en", "zh-TW")).toBe("en");
+		expect(resolveInitialLanguage("zh-TW", "en-US")).toBe("zh-TW");
+	});
+
+	it("uses navigator.language on first visit only to pick between zh-TW and en, defaulting to zh-TW", () => {
+		expect(resolveInitialLanguage(null, "en-US")).toBe("en");
+		expect(resolveInitialLanguage(null, "en")).toBe("en");
+		expect(resolveInitialLanguage(null, "zh-TW")).toBe("zh-TW");
+		expect(resolveInitialLanguage(null, "zh-Hant-TW")).toBe("zh-TW");
+		expect(resolveInitialLanguage(null, "ja-JP")).toBe("zh-TW");
+		expect(resolveInitialLanguage(undefined, undefined)).toBe("zh-TW");
+		expect(resolveInitialLanguage("invalid", "fr-FR")).toBe("zh-TW");
+	});
+
+	it("maps UI languages to BCP-47 html lang values", () => {
+		expect(toHtmlLang("zh-TW")).toBe("zh-Hant-TW");
+		expect(toHtmlLang("en")).toBe("en");
+	});
+});
+
+describe("Intl date helpers", () => {
+	it("formats fixed calendar dates without time-zone drift", () => {
+		expect(formatDate("2026-01-01", "zh-TW")).toBe("2026年1月1日");
+		expect(formatDate("2026-01-01", "en")).toBe("Jan 1, 2026");
+		expect(formatDate("2024-02-29", "zh-TW")).toBe("2024年2月29日");
+		expect(formatDate("2024-02-29", "en")).toBe("Feb 29, 2024");
+	});
+
+	it("formats full ISO timestamps deterministically in UTC", () => {
+		expect(formatDate("2026-12-26T23:30:00.000Z", "en")).toBe("Dec 26, 2026");
+		expect(formatDate("2026-12-26T00:05:00.000Z", "zh-TW")).toBe("2026年12月26日");
+	});
+
+	it("formats relative days accurately across today, past, future and year boundaries", () => {
+		expect(formatRelativeDay("2026-05-10", "2026-05-10", "zh-TW")).toBe("今天");
+		expect(formatRelativeDay("2026-05-09", "2026-05-10", "zh-TW")).toBe("昨天");
+		expect(formatRelativeDay("2026-05-11", "2026-05-10", "zh-TW")).toBe("明天");
+		expect(formatRelativeDay("2026-05-05", "2026-05-10", "zh-TW")).toBe("5 天前");
+		expect(formatRelativeDay("2026-05-17", "2026-05-10", "zh-TW")).toBe("7 天後");
+
+		expect(formatRelativeDay("2026-05-10", "2026-05-10", "en")).toBe("today");
+		expect(formatRelativeDay("2026-05-09", "2026-05-10", "en")).toBe("yesterday");
+		expect(formatRelativeDay("2026-05-11", "2026-05-10", "en")).toBe("tomorrow");
+		expect(formatRelativeDay("2025-12-31", "2026-01-01", "en")).toBe("yesterday");
+		expect(formatRelativeDay("2026-01-04", "2026-01-01", "en")).toBe("in 3 days");
+	});
+
+	it("rejects malformed or impossible dates with AppError bad_request", () => {
+		expect(() => formatDate("not-a-date", "zh-TW")).toThrow(AppError);
+		expect(() => formatDate("2026-02-30", "en")).toThrow(AppError);
+		try {
+			formatRelativeDay("2026-13-01", "2026-05-10", "zh-TW");
+			expect.unreachable("should have thrown");
+		} catch (error) {
+			expect(error).toBeInstanceOf(AppError);
+			expect((error as AppError).code).toBe("bad_request");
+		}
+	});
+});
