@@ -12,11 +12,13 @@ import { registerMcpRoutes } from "../mcp/http.ts";
 import { appVersion } from "../version.ts";
 import { type AppEnv, buildProxyList, requireAuth } from "./auth.ts";
 import { errorResponse } from "./errors.ts";
+import { registerBackupRoutes } from "./routes/backup.ts";
 import { registerCardRoutes } from "./routes/cards.ts";
 import { registerDashboardRoutes } from "./routes/dashboard.ts";
 import { registerEventsRoutes } from "./routes/events.ts";
 import { registerExportRoutes } from "./routes/exports.ts";
 import { registerFaceRoutes } from "./routes/faces.ts";
+import { registerImportRoutes } from "./routes/import.ts";
 import { registerOrganizationsRoutes } from "./routes/organizations.ts";
 import { registerPeopleRoutes } from "./routes/people.ts";
 import { registerPrintRoutes } from "./routes/print.ts";
@@ -41,16 +43,16 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 
 	app.onError((error, c) => errorResponse(error, c, ctx.log));
 
-	app.use(
-		"/api/*",
-		bodyLimit({
-			maxSize: ctx.config.maxUploadBytes,
-			onError: () => {
-				throw new AppError("payload_too_large", "The upload is larger than this server accepts", {
-					details: { maxBytes: ctx.config.maxUploadBytes },
-				});
-			},
-		}),
+	const limitUpload = bodyLimit({
+		maxSize: ctx.config.maxUploadBytes,
+		onError: () => {
+			throw new AppError("payload_too_large", "The upload is larger than this server accepts", {
+				details: { maxBytes: ctx.config.maxUploadBytes },
+			});
+		},
+	});
+	app.use("/api/*", (c, next) =>
+		c.req.method === "POST" && c.req.path === "/api/backup/restore" ? next() : limitUpload(c, next),
 	);
 
 	app.use("/api/*", requireAuth(ctx, trustedProxies));
@@ -78,6 +80,8 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	registerEventsRoutes(app, ctx);
 	registerExportRoutes(app, ctx);
 	registerPrintRoutes(app, ctx);
+	registerBackupRoutes(app, ctx);
+	registerImportRoutes(app, ctx);
 
 	registerCardRoutes(app, ctx);
 	registerFaceRoutes(app, ctx);

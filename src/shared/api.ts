@@ -888,3 +888,121 @@ export const selfCardsSchema = z.object({
 		.nullable(),
 });
 export type SelfCards = z.infer<typeof selfCardsSchema>;
+
+// ── backup, restore and import routes ──
+
+const nonnegativeCount = z.int().nonnegative();
+const fileHash = z.string().regex(/^[a-f0-9]{64}$/);
+
+export const backupQuerySchema = z.object({ photos: z.enum(["1", "0"]).default("1") });
+
+export const backupManifestSchema = z.object({
+	format: z.literal("my-network-backup"),
+	version: z.literal(1),
+	createdAt: z.iso.datetime(),
+	appVersion: z.string().min(1),
+	schemaVersion: z.string().min(1),
+	tables: z.array(z.object({ name: z.string(), rows: nonnegativeCount, sha256: fileHash })),
+	blobs: z.object({ count: nonnegativeCount, bytes: nonnegativeCount }),
+	missingBlobs: z.array(fileHash),
+});
+export type BackupManifest = z.infer<typeof backupManifestSchema>;
+
+export const restoreReportSchema = z.object({
+	createdAt: z.iso.datetime(),
+	appVersion: z.string(),
+	rows: z.record(z.string(), nonnegativeCount),
+	blobsWritten: nonnegativeCount,
+	blobsSkipped: nonnegativeCount,
+	missingBlobs: nonnegativeCount,
+	aiKeyCleared: z.boolean(),
+});
+export type RestoreReport = z.infer<typeof restoreReportSchema>;
+
+const importPosition = z.int().positive();
+const importEncoding = z.enum([
+	"utf-8",
+	"big5",
+	"gb18030",
+	"shift_jis",
+	"euc-kr",
+	"utf-16le",
+	"utf-16be",
+]);
+
+export const importDecisionSchema = z.discriminatedUnion("action", [
+	z.object({ position: importPosition, action: z.literal("new") }),
+	z.object({ position: importPosition, action: z.literal("skip") }),
+	z.object({
+		position: importPosition,
+		action: z.literal("merge"),
+		personId: z.string().trim().min(1),
+	}),
+]);
+export type ImportDecision = z.infer<typeof importDecisionSchema>;
+
+export const importPreviewRequestSchema = z.object({
+	file: z.file().min(1),
+	encoding: importEncoding.optional(),
+});
+export const importApplyRequestSchema = importPreviewRequestSchema.extend({
+	fileSha256: fileHash,
+	decisions: z
+		.array(importDecisionSchema)
+		.max(20_000)
+		.refine(
+			(items) => new Set(items.map((item) => item.position)).size === items.length,
+			"Choose only one action per contact",
+		),
+});
+
+export const importPreviewSchema = z.object({
+	fileSha256: fileHash,
+	format: z.enum(["vcard", "google-csv", "outlook-csv", "my-network-csv", "generic-csv"]),
+	encoding: importEncoding,
+	unmappedColumns: z.array(z.string()),
+	contacts: z.array(
+		z.object({
+			position: importPosition,
+			summary: z.object({
+				name: bilingualSchema,
+				roles: z.array(
+					z.object({
+						organization: bilingualSchema,
+						title: bilingualSchema,
+						isCurrent: z.boolean(),
+					}),
+				),
+				phone: z.string(),
+				email: z.string(),
+			}),
+			counts: z.object({
+				roles: nonnegativeCount,
+				contacts: nonnegativeCount,
+				tags: nonnegativeCount,
+				photo: z.boolean(),
+				note: z.boolean(),
+			}),
+			extras: z.array(z.object({ label: z.string(), value: z.string() })),
+			skipped: z.array(z.string()),
+			candidates: z.array(
+				personCandidateSchema.pick({ personId: true, reasons: true }).extend({
+					displayName: z.string(),
+					headline: personSummarySchema.shape.headline,
+				}),
+			),
+			/** One other matching position, even for the first member of a duplicate group. */
+			duplicatePosition: importPosition.nullable(),
+		}),
+	),
+});
+export type ImportPreview = z.infer<typeof importPreviewSchema>;
+
+const importedPerson = z.object({ position: importPosition, personId: z.string() });
+export const importReportSchema = z.object({
+	created: z.array(importedPerson),
+	merged: z.array(importedPerson),
+	skipped: z.array(importPosition),
+	failed: z.array(z.object({ position: importPosition, message: z.string() })),
+});
+export type ImportReport = z.infer<typeof importReportSchema>;

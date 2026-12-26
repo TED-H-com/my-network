@@ -37,6 +37,7 @@ export interface AppConfig {
 	/** Whether missing face models are fetched (`auto`), left to the owner (`manual`) or unused. */
 	faceModels: FaceModelMode;
 	maxUploadBytes: number;
+	maxRestoreBytes: number;
 	logLevel: "debug" | "info" | "warn" | "error" | "silent";
 	/** IANA time zone used for "today" in reminders and received dates. */
 	timeZone: string;
@@ -102,6 +103,14 @@ const envSchema = z.object({
 	MYNETWORK_MAX_UPLOAD_MB: z.preprocess(
 		emptyToUndefined,
 		z.coerce.number().min(1).max(200).optional(),
+	),
+	MYNETWORK_MAX_RESTORE_MB: z.preprocess(
+		emptyToUndefined,
+		z.coerce
+			.number()
+			.min(1)
+			.max(Math.floor(Number.MAX_SAFE_INTEGER / 1024 ** 2))
+			.optional(),
 	),
 	MYNETWORK_LOG_LEVEL: z.preprocess(
 		emptyToUndefined,
@@ -236,6 +245,7 @@ export function loadConfig(
 		modelDir: absolute(overrides.modelDir ?? e.MYNETWORK_MODEL_DIR ?? join(dataDir, "models")),
 		faceModels: overrides.faceModels ?? e.MYNETWORK_FACE_MODELS ?? "auto",
 		maxUploadBytes: Math.round((e.MYNETWORK_MAX_UPLOAD_MB ?? 25) * 1024 * 1024),
+		maxRestoreBytes: Math.round((e.MYNETWORK_MAX_RESTORE_MB ?? 4096) * 1024 * 1024),
 		logLevel: overrides.logLevel ?? e.MYNETWORK_LOG_LEVEL ?? "info",
 		timeZone,
 		trustedProxies,
