@@ -1,0 +1,402 @@
+import { type Kysely, sql } from "kysely";
+import type { Migration } from "kysely/migration";
+import type { SqlDialect } from "./schema.ts";
+
+/**
+ * Schema migrations, kept in code so the same list runs from source, from the compiled build and
+ * inside tests without scanning the filesystem. Names sort in the order they must run.
+ *
+ * A migration that has shipped in a release is never edited; changes go into a new one.
+ */
+export function buildMigrations(dialect: SqlDialect): Record<string, Migration> {
+	const binary = dialect === "postgres" ? "bytea" : "blob";
+
+	return {
+		"0001_initial": {
+			// biome-ignore lint/suspicious/noExplicitAny: a migration runs against the schema as it was at that point, not today's types
+			async up(db: Kysely<any>): Promise<void> {
+				const s = db.schema;
+
+				await s
+					.createTable("blob")
+					.addColumn("sha256", "text", (c) => c.primaryKey())
+					.addColumn("size", "integer", (c) => c.notNull())
+					.addColumn("mime", "text", (c) => c.notNull())
+					.addColumn("width", "integer")
+					.addColumn("height", "integer")
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.execute();
+
+				await s
+					.createTable("person")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("name_local", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("name_latin", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("name_reading", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("nickname", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("is_self", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("note", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("last_contacted_date", "text")
+					.addColumn("next_followup_date", "text")
+					.addColumn("next_followup_note", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("avatar_face_id", "text")
+					.addColumn("status", "text", (c) => c.notNull().defaultTo("active"))
+					.addColumn("merged_into", "text")
+					.addColumn("search_text", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("updated_at", "text", (c) => c.notNull())
+					.execute();
+				await s.createIndex("person_status_idx").on("person").columns(["status", "id"]).execute();
+				await s
+					.createIndex("person_followup_idx")
+					.on("person")
+					.column("next_followup_date")
+					.execute();
+
+				await s
+					.createTable("organization")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("name_local", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("name_latin", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("kind", "text", (c) => c.notNull().defaultTo("other"))
+					.addColumn("website", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("note", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("status", "text", (c) => c.notNull().defaultTo("active"))
+					.addColumn("merged_into", "text")
+					.addColumn("search_text", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("updated_at", "text", (c) => c.notNull())
+					.execute();
+
+				await s
+					.createTable("card")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("person_id", "text", (c) => c.references("person.id"))
+					.addColumn("status", "text", (c) => c.notNull().defaultTo("draft"))
+					.addColumn("received_date", "text")
+					.addColumn("occasion", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("introducer_text", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("introducer_person_id", "text", (c) => c.references("person.id"))
+					.addColumn("note", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("extraction_status", "text", (c) => c.notNull().defaultTo("pending"))
+					.addColumn("extraction_provider", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("extraction_model", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("extraction_error", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("extraction_json", "text")
+					.addColumn("draft_json", "text")
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("updated_at", "text", (c) => c.notNull())
+					.addColumn("confirmed_at", "text")
+					.execute();
+				await s.createIndex("card_person_idx").on("card").column("person_id").execute();
+				await s.createIndex("card_status_idx").on("card").columns(["status", "id"]).execute();
+
+				await s
+					.createTable("identity")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("person_id", "text", (c) => c.notNull().references("person.id"))
+					.addColumn("organization_id", "text", (c) => c.references("organization.id"))
+					.addColumn("department_local", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("department_latin", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("is_primary", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("is_current", "integer", (c) => c.notNull().defaultTo(1))
+					.addColumn("start_date", "text")
+					.addColumn("end_date", "text")
+					.addColumn("note", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("sort_order", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("updated_at", "text", (c) => c.notNull())
+					.execute();
+				await s.createIndex("identity_person_idx").on("identity").column("person_id").execute();
+				await s.createIndex("identity_org_idx").on("identity").column("organization_id").execute();
+
+				await s
+					.createTable("identity_title")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("identity_id", "text", (c) =>
+						c.notNull().references("identity.id").onDelete("cascade"),
+					)
+					.addColumn("title_local", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("title_latin", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("is_current", "integer", (c) => c.notNull().defaultTo(1))
+					.addColumn("sort_order", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("source_card_id", "text", (c) => c.references("card.id").onDelete("set null"))
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("updated_at", "text", (c) => c.notNull())
+					.execute();
+				await s
+					.createIndex("identity_title_identity_idx")
+					.on("identity_title")
+					.column("identity_id")
+					.execute();
+
+				await s
+					.createTable("contact_point")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("person_id", "text", (c) => c.notNull().references("person.id"))
+					.addColumn("identity_id", "text", (c) => c.references("identity.id").onDelete("set null"))
+					.addColumn("kind", "text", (c) => c.notNull())
+					.addColumn("label", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("value", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("value_latin", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("normalized", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("extension", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("is_primary", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("status", "text", (c) => c.notNull().defaultTo("active"))
+					.addColumn("source_card_id", "text", (c) => c.references("card.id").onDelete("set null"))
+					.addColumn("sort_order", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("updated_at", "text", (c) => c.notNull())
+					.execute();
+				await s
+					.createIndex("contact_point_person_idx")
+					.on("contact_point")
+					.column("person_id")
+					.execute();
+				await s
+					.createIndex("contact_point_normalized_idx")
+					.on("contact_point")
+					.columns(["kind", "normalized"])
+					.execute();
+
+				await s
+					.createTable("card_image")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("card_id", "text", (c) =>
+						c.notNull().references("card.id").onDelete("cascade"),
+					)
+					.addColumn("side", "text", (c) => c.notNull())
+					.addColumn("original_sha", "text", (c) => c.notNull().references("blob.sha256"))
+					.addColumn("cropped_sha", "text", (c) => c.references("blob.sha256"))
+					.addColumn("thumb_sha", "text", (c) => c.references("blob.sha256"))
+					.addColumn("crop_quad_json", "text")
+					.addColumn("crop_method", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("rotation", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("original_width", "integer", (c) => c.notNull())
+					.addColumn("original_height", "integer", (c) => c.notNull())
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("updated_at", "text", (c) => c.notNull())
+					.addUniqueConstraint("card_image_side_unique", ["card_id", "side"])
+					.execute();
+
+				await s
+					.createTable("card_identity")
+					.addColumn("card_id", "text", (c) =>
+						c.notNull().references("card.id").onDelete("cascade"),
+					)
+					.addColumn("identity_id", "text", (c) =>
+						c.notNull().references("identity.id").onDelete("cascade"),
+					)
+					.addPrimaryKeyConstraint("card_identity_pk", ["card_id", "identity_id"])
+					.execute();
+				await s
+					.createIndex("card_identity_identity_idx")
+					.on("card_identity")
+					.column("identity_id")
+					.execute();
+
+				await s
+					.createTable("qr_payload")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("card_image_id", "text", (c) =>
+						c.notNull().references("card_image.id").onDelete("cascade"),
+					)
+					.addColumn("format", "text", (c) => c.notNull())
+					.addColumn("text", "text", (c) => c.notNull())
+					.addColumn("kind", "text", (c) => c.notNull())
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.execute();
+				await s
+					.createIndex("qr_payload_image_idx")
+					.on("qr_payload")
+					.column("card_image_id")
+					.execute();
+
+				await s
+					.createTable("person_photo")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("person_id", "text", (c) => c.references("person.id"))
+					.addColumn("card_id", "text", (c) => c.references("card.id").onDelete("set null"))
+					.addColumn("original_sha", "text", (c) => c.notNull().references("blob.sha256"))
+					.addColumn("thumb_sha", "text", (c) => c.notNull().references("blob.sha256"))
+					.addColumn("width", "integer", (c) => c.notNull())
+					.addColumn("height", "integer", (c) => c.notNull())
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.execute();
+				await s
+					.createIndex("person_photo_person_idx")
+					.on("person_photo")
+					.column("person_id")
+					.execute();
+
+				await s
+					.createTable("face")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("person_photo_id", "text", (c) =>
+						c.references("person_photo.id").onDelete("cascade"),
+					)
+					.addColumn("card_image_id", "text", (c) =>
+						c.references("card_image.id").onDelete("cascade"),
+					)
+					.addColumn("box_json", "text", (c) => c.notNull())
+					.addColumn("landmarks_json", "text", (c) => c.notNull())
+					.addColumn("score", "real", (c) => c.notNull())
+					.addColumn("embedding", sql.raw(binary), (c) => c.notNull())
+					.addColumn("model", "text", (c) => c.notNull())
+					.addColumn("crop_sha", "text", (c) => c.references("blob.sha256"))
+					.addColumn("person_id", "text", (c) => c.references("person.id"))
+					.addColumn("assigned_at", "text")
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.execute();
+				await s.createIndex("face_person_idx").on("face").column("person_id").execute();
+
+				await s
+					.createTable("face_rejection")
+					.addColumn("face_id", "text", (c) =>
+						c.notNull().references("face.id").onDelete("cascade"),
+					)
+					.addColumn("person_id", "text", (c) => c.notNull().references("person.id"))
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addPrimaryKeyConstraint("face_rejection_pk", ["face_id", "person_id"])
+					.execute();
+
+				await s
+					.createTable("tag")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("name", "text", (c) => c.notNull())
+					.addColumn("name_key", "text", (c) => c.notNull())
+					.addColumn("category", "text", (c) => c.notNull())
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addUniqueConstraint("tag_name_unique", ["category", "name_key"])
+					.execute();
+
+				await s
+					.createTable("person_tag")
+					.addColumn("person_id", "text", (c) => c.notNull().references("person.id"))
+					.addColumn("tag_id", "text", (c) => c.notNull().references("tag.id").onDelete("cascade"))
+					.addColumn("source", "text", (c) => c.notNull().defaultTo("user"))
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addPrimaryKeyConstraint("person_tag_pk", ["person_id", "tag_id"])
+					.execute();
+				await s.createIndex("person_tag_tag_idx").on("person_tag").column("tag_id").execute();
+
+				await s
+					.createTable("review_item")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("kind", "text", (c) => c.notNull())
+					.addColumn("status", "text", (c) => c.notNull().defaultTo("open"))
+					.addColumn("card_id", "text", (c) => c.references("card.id").onDelete("cascade"))
+					.addColumn("person_id", "text", (c) => c.references("person.id"))
+					.addColumn("subject_key", "text", (c) => c.notNull().unique())
+					.addColumn("payload_json", "text", (c) => c.notNull())
+					.addColumn("resolution_json", "text")
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("resolved_at", "text")
+					.execute();
+				await s
+					.createIndex("review_item_status_idx")
+					.on("review_item")
+					.columns(["status", "kind"])
+					.execute();
+
+				await s
+					.createTable("change_log")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("group_id", "text", (c) => c.notNull())
+					.addColumn("entity_type", "text", (c) => c.notNull())
+					.addColumn("entity_id", "text", (c) => c.notNull())
+					.addColumn("action", "text", (c) => c.notNull())
+					.addColumn("before_json", "text")
+					.addColumn("after_json", "text")
+					.addColumn("actor", "text", (c) => c.notNull())
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.execute();
+				await s
+					.createIndex("change_log_entity_idx")
+					.on("change_log")
+					.columns(["entity_type", "entity_id"])
+					.execute();
+				await s.createIndex("change_log_group_idx").on("change_log").column("group_id").execute();
+
+				await s
+					.createTable("job")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("kind", "text", (c) => c.notNull())
+					.addColumn("payload_json", "text", (c) => c.notNull())
+					.addColumn("status", "text", (c) => c.notNull().defaultTo("queued"))
+					.addColumn("attempts", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("max_attempts", "integer", (c) => c.notNull().defaultTo(3))
+					.addColumn("run_after", "text", (c) => c.notNull())
+					.addColumn("locked_by", "text")
+					.addColumn("locked_until", "text")
+					.addColumn("last_error", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("result_json", "text")
+					.addColumn("dedupe_key", "text")
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("updated_at", "text", (c) => c.notNull())
+					.addColumn("finished_at", "text")
+					.execute();
+				await s.createIndex("job_claim_idx").on("job").columns(["status", "run_after"]).execute();
+				await s.createIndex("job_dedupe_idx").on("job").column("dedupe_key").execute();
+
+				await s
+					.createTable("setting")
+					.addColumn("key", "text", (c) => c.primaryKey())
+					.addColumn("value_json", "text", (c) => c.notNull())
+					.addColumn("updated_at", "text", (c) => c.notNull())
+					.execute();
+
+				await s
+					.createTable("session")
+					.addColumn("id_hash", "text", (c) => c.primaryKey())
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("expires_at", "text", (c) => c.notNull())
+					.addColumn("last_seen_at", "text", (c) => c.notNull())
+					.addColumn("user_agent", "text", (c) => c.notNull().defaultTo(""))
+					.execute();
+
+				await s
+					.createTable("api_token")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("name", "text", (c) => c.notNull())
+					.addColumn("token_hash", "text", (c) => c.notNull().unique())
+					.addColumn("token_prefix", "text", (c) => c.notNull())
+					.addColumn("scope", "text", (c) => c.notNull().defaultTo("read"))
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("last_used_at", "text")
+					.addColumn("revoked_at", "text")
+					.execute();
+			},
+
+			// biome-ignore lint/suspicious/noExplicitAny: see `up`
+			async down(db: Kysely<any>): Promise<void> {
+				const tables = [
+					"api_token",
+					"session",
+					"setting",
+					"job",
+					"change_log",
+					"review_item",
+					"person_tag",
+					"tag",
+					"face_rejection",
+					"face",
+					"person_photo",
+					"qr_payload",
+					"card_identity",
+					"card_image",
+					"contact_point",
+					"identity_title",
+					"identity",
+					"card",
+					"organization",
+					"person",
+					"blob",
+				];
+				for (const table of tables) {
+					await db.schema.dropTable(table).ifExists().execute();
+				}
+			},
+		},
+	};
+}

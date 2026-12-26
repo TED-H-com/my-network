@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vitest";
+import { AppError } from "../shared/errors.ts";
+import { loadConfig } from "./config.ts";
+
+describe("loadConfig", () => {
+	it("defaults to a private local setup", () => {
+		const config = loadConfig({});
+		expect(config.backend).toBe("local");
+		expect(config.host).toBe("127.0.0.1");
+		expect(config.port).toBe(8787);
+		expect(config.supabase).toBeNull();
+		expect(config.ai).toEqual({ provider: null, model: null, apiKey: null, baseUrl: null });
+		expect(config.maxUploadBytes).toBe(25 * 1024 * 1024);
+	});
+
+	it("treats empty variables as unset", () => {
+		const config = loadConfig({ MYNETWORK_PORT: "", MYNETWORK_AI_PROVIDER: " " });
+		expect(config.port).toBe(8787);
+		expect(config.ai.provider).toBeNull();
+	});
+
+	it("reads the Supabase backend and requires its three settings", () => {
+		expect(() => loadConfig({ MYNETWORK_BACKEND: "supabase" })).toThrow(AppError);
+		const config = loadConfig({
+			MYNETWORK_BACKEND: "supabase",
+			MYNETWORK_SUPABASE_URL: "http://127.0.0.1:54321",
+			MYNETWORK_SUPABASE_SERVICE_KEY: "service-key",
+			MYNETWORK_SUPABASE_DB_URL: "postgresql://postgres:postgres@127.0.0.1:54322/postgres",
+			MYNETWORK_SUPABASE_OWNER_EMAIL: "Owner@Example.com",
+		});
+		expect(config.supabase).toEqual({
+			url: "http://127.0.0.1:54321",
+			serviceKey: "service-key",
+			dbUrl: "postgresql://postgres:postgres@127.0.0.1:54322/postgres",
+			schema: "mynetwork",
+			bucket: "my-network",
+			ownerEmail: "owner@example.com",
+		});
+	});
+
+	it("rejects malformed values with the variable name", () => {
+		expect(() => loadConfig({ MYNETWORK_PORT: "99999" })).toThrow(/MYNETWORK_PORT/);
+		expect(() => loadConfig({ MYNETWORK_TIME_ZONE: "Mars/Olympus" })).toThrow(/time zone/);
+		expect(() => loadConfig({ MYNETWORK_SUPABASE_SCHEMA: "bad-name;drop" })).toThrow(/SCHEMA/);
+	});
+
+	it("lets explicit overrides win over the environment", () => {
+		const config = loadConfig({ MYNETWORK_PORT: "9000" }, { port: 0, dataDir: "/tmp/x" });
+		expect(config.port).toBe(0);
+		expect(config.dataDir).toBe("/tmp/x");
+		expect(config.modelDir).toBe("/tmp/x/models");
+	});
+});

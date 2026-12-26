@@ -1,0 +1,152 @@
+import sharp from "sharp";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "../../src/server/http/app.ts";
+import { startServer } from "../../src/server/main.ts";
+import { cardListSchema, cardSummarySchema } from "../../src/shared/api.ts";
+import { renderTestCard } from "../helpers/images.ts";
+import { createTestRuntime, type TestRuntime } from "../helpers/runtime.ts";
+
+function cardForm(front: Buffer, back?: Buffer): FormData {
+	const form = new FormData();
+	form.append("front", new Blob([new Uint8Array(front)], { type: "image/jpeg" }), "front.jpg");
+	if (back !== undefined) {
+		form.append("back", new Blob([new Uint8Array(back)], { type: "image/jpeg" }), "back.jpg");
+	}
+	return form;
+}
+
+describe("walking skeleton: photo in, stored card out", () => {
+	let runtime: TestRuntime;
+
+	beforeEach(async () => {
+		runtime = await createTestRuntime();
+	});
+	afterEach(async () => {
+		await runtime.dispose();
+	});
+
+	it("stores an uploaded card, lists it and serves its images", async () => {
+		const app = createApp(runtime.ctx);
+		const front = await renderTestCard();
+		const back = await renderTestCard({ lines: ["David Wang", "Example Technology Co., Ltd."] });
+
+		const created = await app.request("/api/cards", {
+			method: "POST",
+			body: cardForm(front, back),
+		});
+		expect(created.status).toBe(201);
+		const card = cardSummarySchema.parse(await created.json());
+		expect(card.status).toBe("draft");
+		expect(card.images.map((image) => image.side)).toEqual(["front", "back"]);
+		expect(card.images[0]).toMatchObject({ width: 900, height: 540 });
+
+		const list = cardListSchema.parse(await (await app.request("/api/cards")).json());
+		expect(list.items.map((item) => item.id)).toEqual([card.id]);
+		expect(list.nextCursor).toBeNull();
+
+		const frontImage = card.images[0];
+		if (frontImage?.thumbSha == null) throw new Error("front image has no thumbnail");
+		const original = await app.request(`/api/blobs/${frontImage.originalSha}`);
+		expect(original.status).toBe(200);
+		expect(original.headers.get("content-type")).toBe("image/jpeg");
+		const originalMeta = await sharp(Buffer.from(await original.arrayBuffer())).metadata();
+		expect([originalMeta.width, originalMeta.height]).toEqual([900, 540]);
+
+		const thumb = await app.request(`/api/blobs/${frontImage.thumbSha}`);
+		expect(thumb.headers.get("content-type")).toBe("image/webp");
+		const thumbMeta = await sharp(Buffer.from(await thumb.arrayBuffer())).metadata();
+		expect(thumbMeta.width).toBe(480);
+
+		const cached = await app.request(`/api/blobs/${frontImage.originalSha}`, {
+			headers: { "If-None-Match": original.headers.get("etag") ?? "" },
+		});
+		expect(cached.status).toBe(304);
+	});
+
+	it("keeps cards across a restart", async () => {
+		const first = await createApp(runtime.ctx).request("/api/cards", {
+			method: "POST",
+			body: cardForm(await renderTestCard()),
+		});
+		const card = cardSummarySchema.parse(await first.json());
+
+		runtime = await runtime.reopen();
+		const app = createApp(runtime.ctx);
+		const list = cardListSchema.parse(await (await app.request("/api/cards")).json());
+		expect(list.items.map((item) => item.id)).toEqual([card.id]);
+		const image = await app.request(`/api/blobs/${card.images[0]?.originalSha}`);
+		expect(image.status).toBe(200);
+	});
+
+	it("pages newest first with a cursor", async () => {
+		const app = createApp(runtime.ctx);
+		const ids: string[] = [];
+		for (let i = 0; i < 3; i++) {
+			const response = await app.request("/api/cards", {
+				method: "POST",
+				body: cardForm(await renderTestCard({ lines: [`Card ${i}`] })),
+			});
+			ids.push(cardSummarySchema.parse(await response.json()).id);
+		}
+		const firstPage = cardListSchema.parse(await (await app.request("/api/cards?limit=2")).json());
+		expect(firstPage.items.map((item) => item.id)).toEqual([ids[2], ids[1]]);
+		expect(firstPage.nextCursor).toBe(ids[1]);
+		const secondPage = cardListSchema.parse(
+			await (await app.request(`/api/cards?limit=2&cursor=${firstPage.nextCursor}`)).json(),
+		);
+		expect(secondPage.items.map((item) => item.id)).toEqual([ids[0]]);
+		expect(secondPage.nextCursor).toBeNull();
+	});
+
+	it("rejects what is not an image and stores nothing", async () => {
+		const app = createApp(runtime.ctx);
+		const notImage = await app.request("/api/cards", {
+			method: "POST",
+			body: cardForm(Buffer.from("this is not an image")),
+		});
+		expect(notImage.status).toBe(415);
+		expect(await notImage.json()).toMatchObject({ error: { code: "unsupported_media" } });
+
+		const missing = await app.request("/api/cards", { method: "POST", body: new FormData() });
+		expect(missing.status).toBe(400);
+
+		const json = await app.request("/api/cards", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: "{}",
+		});
+		expect(json.status).toBe(415);
+
+		const list = cardListSchema.parse(await (await app.request("/api/cards")).json());
+		expect(list.items).toEqual([]);
+		const blobs = await runtime.ctx.db.selectFrom("blob").select("sha256").execute();
+		expect(blobs).toEqual([]);
+	});
+
+	it("answers unknown API routes and malformed keys with JSON errors", async () => {
+		const app = createApp(runtime.ctx);
+		const unknown = await app.request("/api/nope");
+		expect(unknown.status).toBe(404);
+		expect(await unknown.json()).toMatchObject({ error: { code: "not_found" } });
+		const badKey = await app.request("/api/blobs/not-a-hash");
+		expect(badKey.status).toBe(400);
+		const absent = await app.request(`/api/blobs/${"0".repeat(64)}`);
+		expect(absent.status).toBe(404);
+	});
+
+	it("serves the same API over a real socket", async () => {
+		await runtime.close();
+		const server = await startServer(runtime.config);
+		try {
+			const health = await fetch(`${server.localUrl}/api/health`);
+			expect(await health.json()).toMatchObject({ status: "ok", backend: "local" });
+			const created = await fetch(`${server.localUrl}/api/cards`, {
+				method: "POST",
+				body: cardForm(await renderTestCard()),
+			});
+			expect(created.status).toBe(201);
+		} finally {
+			await server.close();
+		}
+	});
+});

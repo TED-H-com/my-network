@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+@theme {
+	--color-brand-50: #eff4ff;
+	--color-brand-100: #dbe6fe;
+	--color-brand-200: #bfd3fe;
+	--color-brand-500: #2f5bd0;
+	--color-brand-600: #2347b0;
+	--color-brand-700: #1e3a8a;
+	--color-brand-900: #172554;
+	--font-sans:
+		"Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "Heiti TC", system-ui, -apple-system,
+		"Segoe UI", sans-serif;
+}
+
+html {
+	-webkit-text-size-adjust: 100%;
+}
+
+body {
+	margin: 0;
+	background: #ffffff;
+	color: #0f172a;
+	font-family: var(--font-sans);
+}

@@ -1,0 +1,70 @@
+import sharp, { type Sharp } from "sharp";
+import { AppError } from "../../shared/errors.ts";
+
+export interface EncodedImage {
+	bytes: Buffer;
+	mime: "image/jpeg" | "image/webp" | "image/png";
+	width: number;
+	height: number;
+}
+
+/** Longest side kept for a stored photo. Enough for small print on a card, small enough to upload. */
+export const MAX_STORED_SIDE = 4096;
+/** Decoding refuses anything larger, which bounds memory on a hostile upload. */
+const MAX_INPUT_PIXELS = 80_000_000;
+
+function decode(input: Uint8Array): Sharp {
+	return sharp(input, { failOn: "error", limitInputPixels: MAX_INPUT_PIXELS });
+}
+
+function unsupported(error: unknown): AppError {
+	return new AppError("unsupported_media", "The file is not an image this server can read", {
+		cause: error,
+	});
+}
+
+/**
+ * Turns an uploaded photo into the form that is stored as the "original": upright pixels (the
+ * EXIF orientation is applied), sRGB JPEG, longest side at most `MAX_STORED_SIDE`, and no
+ * metadata. Dropping metadata removes the GPS position a phone embeds in every photo.
+ */
+export async function normalizePhoto(
+	input: Uint8Array,
+	maxSide: number = MAX_STORED_SIDE,
+): Promise<EncodedImage> {
+	try {
+		const { data, info } = await decode(input)
+			.rotate()
+			.resize({ width: maxSide, height: maxSide, fit: "inside", withoutEnlargement: true })
+			.flatten({ background: "#ffffff" })
+			.toColourspace("srgb")
+			.jpeg({ quality: 90, mozjpeg: true })
+			.toBuffer({ resolveWithObject: true });
+		return { bytes: data, mime: "image/jpeg", width: info.width, height: info.height };
+	} catch (error) {
+		throw unsupported(error);
+	}
+}
+
+/** Small WebP preview for lists and the photo wall. */
+export async function makeThumbnail(input: Uint8Array, maxSide = 480): Promise<EncodedImage> {
+	try {
+		const { data, info } = await decode(input)
+			.rotate()
+			.resize({ width: maxSide, height: maxSide, fit: "inside", withoutEnlargement: true })
+			.webp({ quality: 78 })
+			.toBuffer({ resolveWithObject: true });
+		return { bytes: data, mime: "image/webp", width: info.width, height: info.height };
+	} catch (error) {
+		throw unsupported(error);
+	}
+}
+
+export async function imageSize(input: Uint8Array): Promise<{ width: number; height: number }> {
+	try {
+		const meta = await decode(input).metadata();
+		return { width: meta.width, height: meta.height };
+	} catch (error) {
+		throw unsupported(error);
+	}
+}
