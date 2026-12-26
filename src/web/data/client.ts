@@ -1,10 +1,4 @@
 import type { z } from "zod";
-import {
-	type CardList,
-	type CardSummary,
-	cardListSchema,
-	cardSummarySchema,
-} from "../../shared/api.ts";
 import { ERROR_CODES, type ErrorCode } from "../../shared/errors.ts";
 
 /** A failed API call, carrying the server's error code so screens can react to the cause. */
@@ -122,15 +116,3 @@ export function queryString(params: Readonly<Record<string, QueryValue>>): strin
 	const text = search.toString();
 	return text === "" ? "" : `?${text}`;
 }
-
-export const api = {
-	listCards(cursor?: string): Promise<CardList> {
-		return request(`/api/cards${queryString({ cursor })}`, cardListSchema);
-	},
-	createCard(front: Blob, back?: Blob): Promise<CardSummary> {
-		const form = new FormData();
-		form.append("front", front, "front.jpg");
-		if (back !== undefined) form.append("back", back, "back.jpg");
-		return request("/api/cards", cardSummarySchema, { method: "POST", body: form });
-	},
-};

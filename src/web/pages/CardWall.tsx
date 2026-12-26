@@ -1,124 +1,203 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CreditCard, Plus } from "lucide-react";
-import { type ChangeEvent, useRef } from "react";
-import { blobUrl } from "../../shared/api.ts";
+import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
+import { CreditCard, Plus, ScanText } from "lucide-react";
+import { useState } from "react";
+import { Link, useLocation } from "wouter";
+import { blobUrl, CARD_FILTERS, type CardSummary, type CardsQuery } from "../../shared/api.ts";
+import { isEmptyBilingual } from "../../shared/bilingual.ts";
 import { usePageHeader } from "../app/PageHeader.tsx";
-import { api } from "../data/client.ts";
-import { useT } from "../i18n/index.tsx";
-import { Button, Card, EmptyState, ErrorState, Skeleton } from "../ui/index.ts";
+import { cardsApi } from "../data/cards.ts";
+import { queryKeys } from "../data/keys.ts";
+import { cardStatus } from "../features/cards/model.ts";
+import {
+	ManualNote,
+	QueryError,
+	useInvalidate,
+	useOnline,
+	useProvider,
+} from "../features/cards/shared.tsx";
+import { UploadBridge, UploadStatus } from "../features/cards/Uploads.tsx";
+import { formatDate, useLanguage, useT } from "../i18n/index.tsx";
+import {
+	Badge,
+	BilingualText,
+	Button,
+	Card,
+	Checkbox,
+	EmptyState,
+	ErrorState,
+	LoadMore,
+	SegmentedControl,
+	Skeleton,
+	useConfirm,
+	useToast,
+} from "../ui/index.ts";
+
+function ReadWaiting() {
+	const t = useT();
+	const confirm = useConfirm();
+	const toast = useToast();
+	const online = useOnline();
+	const provider = useProvider();
+	const dashboard = useQuery({ queryKey: queryKeys.dashboard, queryFn: cardsApi.dashboard });
+	const [failed, setFailed] = useState(false);
+	const invalidate = useInvalidate();
+	const read = useMutation({
+		mutationFn: cardsApi.readWaiting,
+		onSuccess: ({ queued }) => {
+			invalidate();
+			toast.success(t("cards.sent", { count: queued }));
+		},
+	});
+	const unread = dashboard.data?.drafts.unread;
+	if (provider.error || dashboard.error)
+		return (
+			<>
+				<QueryError query={provider} />
+				<QueryError query={dashboard} />
+			</>
+		);
+	if (provider.data === null || dashboard.data?.aiConfigured === false) return <ManualNote />;
+	if (!unread || !provider.data || !(unread.skipped + unread.failed)) return null;
+	const count = unread.skipped + (failed ? unread.failed : 0);
+	const start = async () => {
+		if (
+			await confirm({
+				title: t("cards.read"),
+				description: t("cards.bill", { count, provider: provider.data ?? "" }),
+			})
+		)
+			read.mutate(failed);
+	};
+	return (
+		<Card padding="sm" tinted className="flex flex-wrap items-center justify-between gap-3">
+			<div>
+				<p className="text-sm font-medium">{t("cards.unread", unread)}</p>
+				{unread.failed > 0 && (
+					<Checkbox label={t("cards.includeFailed")} checked={failed} onCheckedChange={setFailed} />
+				)}
+			</div>
+			<Button
+				leadingIcon={ScanText}
+				disabled={!online || !count}
+				loading={read.isPending}
+				onClick={start}
+			>
+				{t("cards.read")}
+			</Button>
+			{read.error && (
+				<ErrorState
+					compact
+					description={read.error.message}
+					onRetry={online && count ? start : undefined}
+				/>
+			)}
+		</Card>
+	);
+}
+
+function Tile({ card }: { card: CardSummary }) {
+	const t = useT();
+	const { language } = useLanguage();
+	const front = card.images.find((image) => image.side === "front");
+	const sha = front?.thumbSha ?? front?.croppedSha ?? front?.originalSha;
+	const status = cardStatus(card);
+	const tone = {
+		failed: "danger",
+		draft: "warning",
+		confirmed: "success",
+		processing: "brand",
+		waiting: "neutral",
+		archived: "neutral",
+	} as const;
+	return (
+		<li className="min-w-0">
+			<Link
+				className="block h-full rounded-2xl border border-hairline overflow-hidden hover:border-brand-500 wrap-anywhere"
+				href={`/cards/${card.id}`}
+			>
+				{sha ? (
+					<img
+						loading="lazy"
+						className="aspect-[5/3] w-full object-contain bg-surface-subtle"
+						src={blobUrl(sha)}
+						alt={t("capture.front")}
+					/>
+				) : (
+					<CreditCard className="w-full aspect-[5/3]" />
+				)}
+				<div className="space-y-1.5 p-3">
+					{isEmptyBilingual(card.name) ? (
+						<span className="text-ink-secondary">{t("cards.unnamed")}</span>
+					) : (
+						<BilingualText value={card.name} />
+					)}
+					<BilingualText value={card.organization} size="sm" />
+					<div className="pt-1 flex flex-wrap items-center gap-2 justify-between text-xs text-ink-secondary">
+						<Badge tone={tone[status]}>{t(`cards.status.${status}`)}</Badge>
+						{card.receivedDate && (
+							<time dateTime={card.receivedDate}>{formatDate(card.receivedDate, language)}</time>
+						)}
+					</div>
+				</div>
+			</Link>
+		</li>
+	);
+}
 
 export function CardWall() {
 	const t = useT();
-	const queryClient = useQueryClient();
-	const input = useRef<HTMLInputElement>(null);
-	const cards = useQuery({ queryKey: ["cards"], queryFn: () => api.listCards() });
-	const upload = useMutation({
-		mutationFn: (file: File) => api.createCard(file),
-		onSuccess: () => queryClient.invalidateQueries({ queryKey: ["cards"] }),
+	const online = useOnline();
+	const [, go] = useLocation();
+	const [status, setStatus] = useState<CardsQuery["status"]>("active");
+	usePageHeader({ title: t("nav.cards") });
+	const cards = useInfiniteQuery({
+		queryKey: [...queryKeys.cards, { status }],
+		queryFn: ({ pageParam }) => cardsApi.list(status, pageParam),
+		initialPageParam: null as string | null,
+		getNextPageParam: (page) => page.nextCursor,
 	});
-
-	const triggerPick = () => {
-		input.current?.click();
-	};
-
-	const onPick = (event: ChangeEvent<HTMLInputElement>) => {
-		const file = event.target.files?.[0];
-		event.target.value = "";
-		if (file !== undefined) upload.mutate(file);
-	};
-
-	usePageHeader({
-		title: t("cards.wallTitle"),
-		actions: (
-			<Button
-				variant="primary"
-				size="sm"
-				leadingIcon={Plus}
-				loading={upload.isPending}
-				onClick={triggerPick}
-			>
-				{upload.isPending ? t("cards.uploading") : t("cards.addCard")}
-			</Button>
-		),
-	});
-
+	const items = cards.data?.pages.flatMap((page) => page.items);
 	return (
-		<div className="flex flex-col gap-5">
-			<input
-				ref={input}
-				type="file"
-				accept="image/*"
-				capture="environment"
-				className="hidden"
-				data-testid="card-file"
-				onChange={onPick}
+		<div className="space-y-4">
+			<UploadBridge />
+			<UploadStatus />
+			<SegmentedControl
+				fullWidth
+				className="max-w-lg [&>label]:min-h-11 [&>label]:px-1 max-[380px]:grid max-[380px]:grid-cols-2"
+				ariaLabel={t("cards.filter")}
+				value={status}
+				onChange={setStatus}
+				options={CARD_FILTERS.map((value) => ({ value, label: t(`cards.status.${value}`) }))}
 			/>
-
-			{upload.isError && (
-				<ErrorState compact title={t("cards.uploadFailed", { message: upload.error.message })} />
-			)}
-
-			{cards.isError && (
-				<ErrorState
-					title={t("cards.loadFailedTitle")}
-					description={t("cards.loadFailed", { message: cards.error.message })}
-					onRetry={() => {
-						void cards.refetch();
-					}}
-				/>
-			)}
-
+			<ReadWaiting />
+			<QueryError query={cards} />
 			{cards.isPending && (
-				<div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4">
-					<Skeleton variant="card" className="aspect-[16/10] h-auto" />
-					<Skeleton variant="card" className="aspect-[16/10] h-auto" />
-					<Skeleton variant="card" className="aspect-[16/10] h-auto" />
-					<Skeleton variant="card" className="aspect-[16/10] h-auto" />
+				<div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+					<Skeleton variant="card" />
+					<Skeleton variant="card" />
 				</div>
 			)}
-
-			{cards.data !== undefined && cards.data.items.length === 0 && (
+			{items?.length === 0 && (
 				<EmptyState
 					icon={CreditCard}
-					title={t("cards.emptyTitle")}
-					description={t("cards.emptyDescription")}
+					title={t("cards.empty")}
 					action={
-						<Button
-							variant="primary"
-							leadingIcon={Plus}
-							loading={upload.isPending}
-							onClick={triggerPick}
-						>
-							{t("cards.addCard")}
+						<Button leadingIcon={Plus} onClick={() => go("/capture")}>
+							{t("nav.capture")}
 						</Button>
 					}
 				/>
 			)}
-
-			{cards.data !== undefined && cards.data.items.length > 0 && (
-				<ul className="m-0 grid list-none grid-cols-2 gap-3.5 p-0 sm:grid-cols-3 lg:grid-cols-4">
-					{cards.data.items.map((card) => {
-						const front = card.images[0];
-						const sha = front?.thumbSha ?? front?.originalSha;
-						return (
-							<Card key={card.id} as="li" padding="none">
-								{sha !== undefined ? (
-									<img
-										src={blobUrl(sha)}
-										alt={t("cards.cardAlt")}
-										loading="lazy"
-										className="aspect-[16/10] w-full bg-surface-subtle object-cover"
-									/>
-								) : (
-									<div className="flex aspect-[16/10] w-full items-center justify-center bg-surface-subtle text-ink-tertiary">
-										<CreditCard aria-hidden="true" className="size-6" />
-									</div>
-								)}
-							</Card>
-						);
-					})}
-				</ul>
-			)}
+			<ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+				{items?.map((card) => (
+					<Tile key={card.id} card={card} />
+				))}
+			</ul>
+			<LoadMore
+				hasMore={online && cards.hasNextPage}
+				loading={cards.isFetchingNextPage}
+				onLoadMore={() => void cards.fetchNextPage()}
+			/>
 		</div>
 	);
 }

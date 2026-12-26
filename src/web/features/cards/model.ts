@@ -1,0 +1,93 @@
+import type { CardDetail, CardImage, CardSummary } from "../../../shared/api.ts";
+import { bilingual } from "../../../shared/bilingual.ts";
+import { personEditSchema, tagEditSchema } from "../../../shared/edit.ts";
+import type { CardDraft, DraftIdentity, UncertainField } from "../../../shared/extraction.ts";
+import { isConvexQuad, type Point, type Quad, quadSignedArea } from "../../../shared/geometry.ts";
+
+export function cardStatus(
+	card: Pick<CardSummary, "status" | "processStatus" | "extractionStatus">,
+) {
+	if (card.status !== "draft") return card.status;
+	if (card.processStatus === "failed" || card.extractionStatus === "failed") return "failed";
+	if (card.processStatus !== "ready" || card.extractionStatus === "running") return "processing";
+	if (card.extractionStatus === "pending" || card.extractionStatus === "skipped") return "waiting";
+	return "draft";
+}
+
+export function newRole(isPrimary: boolean): DraftIdentity {
+	return {
+		organization: bilingual(),
+		organizationKind: "other",
+		department: bilingual(),
+		titles: [bilingual()],
+		contacts: [],
+		isPrimary,
+		identityId: null,
+		organizationId: null,
+		historyDecision: null,
+	};
+}
+
+export function forMatch(draft: CardDraft): CardDraft {
+	// A detached card can still refer to the previous holder's roles.
+	return {
+		...draft,
+		identities: draft.identities.map((role) => ({
+			...role,
+			identityId: null,
+			historyDecision: null,
+			organizationId: null,
+		})),
+	};
+}
+
+export function editChanged(
+	base: Pick<CardDetail, "status" | "draft" | "relationship">,
+	current: Pick<CardDetail, "status" | "draft" | "relationship">,
+	field: "draft" | "relationship",
+) {
+	return (
+		base.status !== current.status || JSON.stringify(base[field]) !== JSON.stringify(current[field])
+	);
+}
+
+// Remove only the deleted row's marks and keep later marks attached to their printed values.
+export function shiftMarks(marks: UncertainField[], list: string, index: number) {
+	const prefix = `${list}[`;
+	return marks.flatMap((mark) => {
+		const path = mark.path.replace(/^suggestedTags\[/, "tags[");
+		if (!path.startsWith(prefix)) return [mark];
+		const end = path.indexOf("]", prefix.length);
+		const n = Number(path.slice(prefix.length, end));
+		if (end === -1 || !Number.isInteger(n) || n < index) return [mark];
+		return n === index ? [] : [{ ...mark, path: prefix + (n - 1) + path.slice(end) }];
+	});
+}
+
+export function moveCorner(
+	quad: Quad,
+	index: number,
+	point: Point,
+	image: Pick<CardImage, "width" | "height">,
+): Quad {
+	const next: Quad = [...quad];
+	next[index] = {
+		x: Math.min(image.width, Math.max(0, Math.round(point.x))),
+		y: Math.min(image.height, Math.max(0, Math.round(point.y))),
+	};
+	return isConvexQuad(next) && quadSignedArea(next) >= 400 ? next : quad;
+}
+
+export function canPreview(draft: CardDraft) {
+	const text = personEditSchema.shape.name;
+	return (
+		text.safeParse(draft.person.name).success &&
+		draft.identities.every(
+			(role) =>
+				text.safeParse(role.organization).success &&
+				text.safeParse(role.department).success &&
+				role.titles.every((title) => text.safeParse(title).success),
+		) &&
+		draft.tags.every((tag) => tagEditSchema.shape.name.safeParse(tag.name).success)
+	);
+}
