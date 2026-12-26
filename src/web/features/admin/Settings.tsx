@@ -18,6 +18,7 @@ import {
 	faceSettingsInputSchema,
 	type Preferences,
 	preferencesInputSchema,
+	type Settings as SettingsData,
 } from "../../../shared/api.ts";
 import { AI_PROVIDERS, type AiProvider, type UiLanguage } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
@@ -29,9 +30,11 @@ import {
 	Button,
 	Card,
 	Checkbox,
+	ErrorState,
 	ListRow,
 	SegmentedControl,
 	Select,
+	Skeleton,
 	TextField,
 	useConfirm,
 } from "../../ui/index.ts";
@@ -46,7 +49,8 @@ import {
 	useOnline,
 	useStorage,
 } from "./common.tsx";
-import { aiDraft, aiForm, bytes } from "./logic.ts";
+import { aiDraft, aiForm, bytes, changeProvider, modelSuggestions } from "./logic.ts";
+import { AvailableModels, ModelChoices } from "./ModelChoices.tsx";
 
 function useSettings() {
 	return useQuery({ queryKey: [...queryKeys.settings, "general"], queryFn: admin.settings });
@@ -130,7 +134,9 @@ function AI() {
 	return (
 		<>
 			<Loaded query={settings}>
-				{({ ai }) => <Provider view={ai} reload={() => void settings.refetch()} />}
+				{({ ai, aiModels }) => (
+					<Provider view={ai} models={aiModels} reload={() => void settings.refetch()} />
+				)}
 			</Loaded>
 			<div className="grid gap-2 border-t border-hairline pt-4">
 				<h3 className="font-semibold text-ink-primary">{t("admin.disclosure")}</h3>
@@ -142,9 +148,18 @@ function AI() {
 	);
 }
 
-function Provider({ view, reload }: { view: AiSettingsView; reload: () => void }) {
+function Provider({
+	view,
+	models,
+	reload,
+}: {
+	view: AiSettingsView;
+	models: SettingsData["aiModels"];
+	reload: () => void;
+}) {
 	const [draft, setDraft] = useState<ReturnType<typeof aiDraft>>();
 	const value = draft ?? aiDraft(view);
+	const { language } = useLanguage();
 	const t = useT();
 	const confirm = useConfirm();
 	const online = useOnline();
@@ -152,11 +167,33 @@ function Provider({ view, reload }: { view: AiSettingsView; reload: () => void }
 	const save = useAction(() => admin.ai(input), "settings", true);
 	const check = useAction(admin.check, "none");
 	const locked = view.fromEnvironment;
+	const listing = useAction(
+		() =>
+			admin.listAiModels(locked ? { provider: view.provider, apiKey: null, baseUrl: null } : input),
+		"none",
+	);
+	const canList =
+		online &&
+		!save.isPending &&
+		!check.isPending &&
+		(locked ||
+			(!invalidUrl && !missingKey && (!value.clear || value.provider === "openai-compatible")));
+	const suggestions = value.provider ? modelSuggestions(models[value.provider], language) : [];
 	const result = check.data;
 	const change = (patch: Partial<typeof value>) => {
 		setDraft({ ...value, ...patch });
 		check.reset();
+		if ("provider" in patch || "key" in patch || "baseUrl" in patch || "clear" in patch)
+			listing.reset();
 	};
+	const resetDraft = () => {
+		setDraft(undefined);
+		listing.reset();
+	};
+	const selectModel =
+		locked || save.isPending || check.isPending
+			? undefined
+			: (model: string) => change({ model, modelTyped: false });
 	const keyState = t(view.hasApiKey ? "admin.configured" : "admin.unset");
 	return (
 		<>
@@ -172,13 +209,9 @@ function Provider({ view, reload }: { view: AiSettingsView; reload: () => void }
 						label={t("admin.provider")}
 						value={value.provider ?? ""}
 						onValueChange={(provider) =>
-							change({
-								provider: provider ? (provider as AiProvider) : null,
-								model: "",
-								key: "",
-								baseUrl: "",
-								clear: false,
-							})
+							change(
+								changeProvider(value, provider ? (provider as AiProvider) : null, models, view),
+							)
 						}
 						options={[
 							{ value: "", label: t("admin.off") },
@@ -190,11 +223,30 @@ function Provider({ view, reload }: { view: AiSettingsView; reload: () => void }
 							label={t("admin.model")}
 							value={value.model}
 							maxLength={200}
-							error={!locked && !value.model.trim() && t("common.required")}
-							onValueChange={(model) => change({ model })}
+							error={
+								!locked &&
+								(!value.model.trim()
+									? t("common.required")
+									: value.model.trim().length > 200 && t("admin.modelTooLong"))
+							}
+							onValueChange={(model) => change({ model, modelTyped: true })}
 						/>
 					)}
 				</div>
+				{value.provider &&
+					(suggestions.length ? (
+						<div className="grid min-w-0 grid-cols-1 gap-1.5">
+							<h3 className="font-medium text-ink-primary">{t("admin.suggestedModels")}</h3>
+							<ModelChoices
+								label={t("admin.suggestedModels")}
+								items={suggestions}
+								current={value.model}
+								onSelect={selectModel}
+							/>
+						</div>
+					) : (
+						<p>{t("admin.serverModels")}</p>
+					))}
 				{value.provider === "openai-compatible" && (
 					<TextField
 						label={t("admin.base")}
@@ -231,12 +283,41 @@ function Provider({ view, reload }: { view: AiSettingsView; reload: () => void }
 					)
 				)}
 			</fieldset>
+			{value.provider && (
+				<>
+					<Button
+						variant="secondary"
+						className="sm:justify-self-start"
+						loading={listing.isPending}
+						disabled={!canList}
+						onClick={() => listing.mutate()}
+					>
+						{t("admin.listModels")}
+					</Button>
+					{listing.isPending && <Skeleton variant="line" />}
+					{listing.error && (
+						<ErrorState
+							compact
+							title={t("admin.listFailed")}
+							description={listing.error.message}
+							onRetry={canList ? () => listing.mutate() : undefined}
+						/>
+					)}
+					{listing.data?.provider === value.provider && (
+						<AvailableModels
+							models={listing.data.models}
+							current={value.model}
+							onSelect={selectModel}
+						/>
+					)}
+				</>
+			)}
 			{!locked && (
 				<>
 					<Failure
 						error={save.error}
 						reload={() => {
-							setDraft(undefined);
+							resetDraft();
 							reload();
 						}}
 					/>
@@ -253,7 +334,7 @@ function Provider({ view, reload }: { view: AiSettingsView; reload: () => void }
 								}))
 							)
 								return;
-							save.mutate(undefined, { onSuccess: () => setDraft(undefined) });
+							save.mutate(undefined, { onSuccess: resetDraft });
 						}}
 					/>
 				</>
@@ -263,7 +344,7 @@ function Provider({ view, reload }: { view: AiSettingsView; reload: () => void }
 					variant="secondary"
 					className="sm:justify-self-start"
 					onClick={() => {
-						setDraft(undefined);
+						resetDraft();
 						save.reset();
 					}}
 				>

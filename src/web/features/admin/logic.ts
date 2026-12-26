@@ -5,10 +5,11 @@ import {
 	exportQuerySchema,
 	type ImportDecision,
 	type ImportPreview,
+	type Settings,
 } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import type { Identity } from "../../../shared/model.ts";
-import type { UiLanguage } from "../../../shared/vocab.ts";
+import type { AiProvider, UiLanguage } from "../../../shared/vocab.ts";
 import type { Inspection, Report } from "../../data/admin.ts";
 import { ApiError } from "../../data/client.ts";
 import { formatDate, type TranslateFn } from "../../i18n/index.tsx";
@@ -40,22 +41,63 @@ export function aiDraft(view: AiSettingsView) {
 	return {
 		provider: view.provider,
 		model: view.model,
+		modelTyped: false,
 		baseUrl: view.baseUrl ?? "",
 		key: "",
 		clear: false,
 	};
 }
 
+/**
+ * A model id belongs to its provider. Choosing a provider fills in its default model, or the saved
+ * model and address when the saved provider is chosen again; only an id the owner typed stays.
+ */
+export function changeProvider(
+	draft: ReturnType<typeof aiDraft>,
+	provider: AiProvider | null,
+	models: Settings["aiModels"],
+	saved: AiSettingsView,
+) {
+	const keep = draft.modelTyped && draft.model.trim() !== "";
+	const back = provider !== null && provider === saved.provider;
+	const fallback = provider && ((back && saved.model) || models[provider].default);
+	return {
+		provider,
+		model: keep ? draft.model : (fallback ?? ""),
+		modelTyped: keep,
+		key: "",
+		baseUrl: back ? (saved.baseUrl ?? "") : "",
+		clear: false,
+	};
+}
+
+export function modelSuggestions(models: Settings["aiModels"][AiProvider], language: UiLanguage) {
+	return models.suggested.map(({ id, note }) => ({
+		id,
+		note: language === "en" ? note.en : note.zh,
+	}));
+}
+
+export function filterModels(models: string[], search: string) {
+	const query = search.trim().toLowerCase();
+	return models.filter((id) => id.toLowerCase().includes(query));
+}
+
 export function aiForm(view: AiSettingsView, draft: ReturnType<typeof aiDraft>) {
 	const { provider, model, key, clear } = draft;
 	const compatible = provider === "openai-compatible";
-	const baseUrl = compatible ? draft.baseUrl.trim().replace(/\/+$/, "") : null;
+	const baseUrl = compatible
+		? draft.baseUrl.trim().replace(/\/+$/, "")
+		: provider && provider === view.provider
+			? view.baseUrl
+			: null;
 	const changed =
 		provider !== view.provider || baseUrl !== (view.baseUrl?.replace(/\/+$/, "") ?? null);
 	// A stored credential must never follow a provider or endpoint change.
 	const apiKey = !provider || clear ? "" : key.trim() || (changed ? "" : null);
 	const input = { provider, model: provider ? model.trim() : "", baseUrl, apiKey };
-	const invalidUrl = compatible && (!baseUrl || !aiSettingsInputSchema.safeParse(input).success);
+	const invalidUrl =
+		compatible && (!baseUrl || !aiSettingsInputSchema.shape.baseUrl.safeParse(baseUrl).success);
 	const keepsKey = apiKey === null && view.hasApiKey;
 	const missingKey = Boolean(provider && !compatible && !apiKey && !keepsKey && !clear);
 	return {

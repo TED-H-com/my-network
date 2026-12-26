@@ -1,6 +1,9 @@
 import type { Hono } from "hono";
 import {
+	type AiModelsInput,
 	aiCheckResultSchema,
+	aiModelsInputSchema,
+	aiModelsResultSchema,
 	aiSettingsInputSchema,
 	aiSettingsViewSchema,
 	faceSettingsInputSchema,
@@ -11,8 +14,10 @@ import {
 	preferencesSchema,
 	settingsSchema,
 } from "../../../shared/api.ts";
-import { AppError } from "../../../shared/errors.ts";
+import { AppError, badRequest } from "../../../shared/errors.ts";
+import { AI_PROVIDERS } from "../../../shared/vocab.ts";
 import { createStructuredLLM } from "../../ai/factory.ts";
+import { DEFAULT_MODELS, SUGGESTED_MODELS } from "../../ai/models.ts";
 import type { AppContext } from "../../context.ts";
 import {
 	getAiSettingsView,
@@ -23,6 +28,33 @@ import {
 } from "../../domain/settings.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 
+const aiModels = Object.fromEntries(
+	AI_PROVIDERS.map((provider) => [
+		provider,
+		{ default: DEFAULT_MODELS[provider], suggested: SUGGESTED_MODELS[provider] },
+	]),
+);
+
+/** Environment-controlled installations ignore the submitted provider, URL and key altogether. */
+async function listingSettings(ctx: AppContext, input: AiModelsInput) {
+	const env = ctx.config.ai;
+	if (env.provider !== null) {
+		return { provider: env.provider, baseUrl: env.baseUrl, apiKey: env.apiKey ?? "" };
+	}
+	if (input.apiKey !== null) return { ...input, apiKey: input.apiKey };
+	const stored = await resolveLlmSettings(ctx);
+	if (stored?.provider !== input.provider) {
+		throw badRequest(
+			"Enter an API key for this provider. The saved key belongs to a different provider.",
+		);
+	}
+	// The same provider can point at different servers. Keep a saved key at its own endpoint.
+	if (input.baseUrl !== null && input.baseUrl.replace(/\/+$/, "") !== stored.baseUrl) {
+		throw badRequest("Enter an API key for the new server address.");
+	}
+	return stored;
+}
+
 export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get("/api/settings", async (c) => {
 		const [preferences, ai, face] = await Promise.all([
@@ -31,7 +63,13 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 			readSetting(ctx.db, "face"),
 		]);
 		return c.json(
-			settingsSchema.parse({ preferences, ai, face, faceModels: ctx.faceModels.status() }),
+			settingsSchema.parse({
+				preferences,
+				ai,
+				aiModels,
+				face,
+				faceModels: ctx.faceModels.status(),
+			}),
 		);
 	});
 
@@ -69,6 +107,26 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 			.install()
 			.catch((error) => ctx.log.warn("Face model installation failed", { error }));
 		return c.json(faceStatusSchema.parse(models.status()), 202);
+	});
+
+	app.post("/api/settings/ai/models", ownerOnly, async (c) => {
+		const input = aiModelsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		const settings = await listingSettings(ctx, input);
+		const llm = createStructuredLLM({
+			...settings,
+			// The factory requires a model for diagnostics. Listing never sends it upstream.
+			model: DEFAULT_MODELS[settings.provider] ?? "listModels",
+			timeoutMs: 15_000,
+			maxRetries: 0,
+		});
+		const { signal } = c.req.raw;
+		try {
+			const models = [...new Set(await llm.listModels(signal))].sort();
+			return c.json(aiModelsResultSchema.parse({ provider: llm.provider, models }));
+		} catch (error) {
+			if (signal.aborted) return new Response(null, { status: 499 });
+			throw error;
+		}
 	});
 
 	app.post("/api/settings/ai/check", ownerOnly, async (c) => {

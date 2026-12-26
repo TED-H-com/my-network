@@ -799,9 +799,30 @@ export const aiSettingsViewSchema = z.object({
 });
 export type AiSettingsView = z.infer<typeof aiSettingsViewSchema>;
 
+export const aiModelsInputSchema = aiSettingsInputSchema
+	.pick({ baseUrl: true, apiKey: true })
+	.extend({
+		provider: z.enum(AI_PROVIDERS),
+	});
+export type AiModelsInput = z.infer<typeof aiModelsInputSchema>;
+
+export const aiModelsResultSchema = z.object({
+	provider: z.enum(AI_PROVIDERS),
+	models: z.array(z.string()),
+});
+
 export const settingsSchema = z.object({
 	preferences: preferencesSchema,
 	ai: aiSettingsViewSchema,
+	aiModels: z.record(
+		z.enum(AI_PROVIDERS),
+		z.object({
+			default: z.string().nullable(),
+			suggested: z.array(
+				z.object({ id: z.string(), note: z.object({ zh: z.string(), en: z.string() }) }),
+			),
+		}),
+	),
 	face: faceSettingsSchema,
 	faceModels: faceStatusSchema,
 });

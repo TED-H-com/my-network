@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -17,7 +19,10 @@ import {
 	preferencesSchema,
 	settingsSchema,
 } from "../../../shared/api.ts";
+import { AI_PROVIDERS } from "../../../shared/vocab.ts";
+import { DEFAULT_MODELS, SUGGESTED_MODELS } from "../../ai/models.ts";
 import { createApiToken } from "../../auth/tokens.ts";
+import { readSetting } from "../../domain/settings.ts";
 import { createFaceProvision } from "../../face/provision.ts";
 import { createLogger } from "../../log.ts";
 
@@ -28,8 +33,13 @@ describe("settings over HTTP", () => {
 	const mock = useMockUpstream();
 	let runtime: TestRuntime;
 	let client: TestClient;
+	let logs: string[];
 	beforeEach(async () => {
-		runtime = await createTestRuntime();
+		logs = [];
+		runtime = await createTestRuntime(
+			{},
+			{ log: createLogger("debug", (line) => logs.push(line)) },
+		);
 		client = await signedInApp(runtime);
 	});
 	afterEach(async () => {
@@ -46,6 +56,126 @@ describe("settings over HTTP", () => {
 	});
 	const check = (signal?: AbortSignal) =>
 		client.request(`${root}/ai/check`, { method: "POST", signal: signal ?? null });
+	const list = (body: unknown, owner = client) =>
+		owner.request(`${root}/ai/models`, { method: "POST", body: JSON.stringify(body) });
+
+	it("includes the bilingual suggestions and defaults without calling a provider", async () => {
+		const { aiModels } = await get();
+		for (const provider of AI_PROVIDERS) {
+			expect(aiModels[provider]).toEqual({
+				default: DEFAULT_MODELS[provider],
+				suggested: SUGGESTED_MODELS[provider],
+			});
+		}
+		expect(mock().control.requests).toHaveLength(0);
+	});
+
+	it.each(AI_PROVIDERS)("lists %s models with a one-time key before setup", async (provider) => {
+		const models = {
+			anthropic: ["mock-claude-deprecated", "mock-claude-large", "mock-claude-small"],
+			gemini: ["mock-gemini-large", "mock-gemini-small"],
+			openai: ["mock-embedding", "mock-gpt-large", "mock-gpt-small"],
+			"openai-compatible": ["mock-embedding", "mock-gpt-large", "mock-gpt-small"],
+		};
+		const before = await readSetting(runtime.ctx.db, "ai");
+		const body = { provider, baseUrl: mock().url, apiKey: MOCK_API_KEY };
+		const response = await list(body);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ provider, models: models[provider] });
+		expect(mock().control.requests).toMatchObject([{ operation: "list-models", authValid: true }]);
+		expect(await readSetting(runtime.ctx.db, "ai")).toEqual(before);
+		expect(logs.join("")).not.toContain(MOCK_API_KEY);
+		expect(logs.join("")).not.toContain(mock().url);
+	});
+
+	it("keeps saved keys at the configured provider and endpoint", async () => {
+		await put("ai", ai());
+		const stored = { provider: "openai", baseUrl: null, apiKey: null };
+		const mismatch = await list({ ...stored, provider: "gemini", baseUrl: mock().url });
+		expect(mismatch.status).toBe(400);
+		expect(await mismatch.json()).toMatchObject({
+			error: { code: "bad_request", message: expect.stringMatching(/provider/) },
+		});
+		expect((await list({ ...stored, baseUrl: `${mock().url}/other` })).status).toBe(400);
+		expect(mock().control.requests).toHaveLength(0);
+		expect((await list(stored)).status).toBe(200);
+		expect(mock().control.requests).toMatchObject([{ operation: "list-models", authValid: true }]);
+	});
+
+	it("never saves or logs a rejected key, even when the provider echoes it", async () => {
+		await put("ai", ai());
+		const before = await readSetting(runtime.ctx.db, "ai");
+		const body = { provider: "openai", baseUrl: mock().url, apiKey: "rejected-one-time-secret" };
+		const response = await list(body);
+		expect(response.status).toBe(502);
+		const result = await response.json();
+		expect(result).toMatchObject({
+			error: {
+				code: "upstream_failed",
+				message: expect.stringContaining("rejected the API key"),
+				details: { reason: "auth", status: 401, attempts: 1 },
+			},
+		});
+		expect(JSON.stringify(result)).not.toContain(body.apiKey);
+		expect(logs.join("")).not.toContain(body.apiKey);
+		expect(logs.join("")).not.toContain(body.baseUrl);
+		expect(logs.join("")).not.toContain("apiKey");
+		expect(await readSetting(runtime.ctx.db, "ai")).toEqual(before);
+	});
+
+	it("does not retry a 503 and returns sorted, distinct ids on the next listing", async () => {
+		// The shared mock only consumes queued statuses on generation requests.
+		const statuses = [503, 200];
+		await using server = createServer((_request, response) => {
+			const status = statuses.shift() ?? 500;
+			response.writeHead(status, { "Content-Type": "application/json" });
+			response.end(
+				JSON.stringify(
+					status === 200
+						? { object: "list", data: [{ id: "z" }, { id: "a" }, { id: "z" }] }
+						: { error: { message: "unavailable" } },
+				),
+			);
+		});
+		server.listen(0, "127.0.0.1");
+		await once(server, "listening");
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+		const body = {
+			provider: "openai",
+			baseUrl: `http://127.0.0.1:${address.port}`,
+			apiKey: MOCK_API_KEY,
+		};
+		const failure = await list(body);
+		expect(failure.status).toBe(502);
+		expect(await failure.json()).toMatchObject({
+			error: { code: "upstream_failed", details: { status: 503, attempts: 1 } },
+		});
+		expect(statuses).toEqual([200]);
+		expect(await (await list(body)).json()).toEqual({ provider: "openai", models: ["a", "z"] });
+	});
+
+	it("lists only with the environment's provider, URL and key even without a model", async () => {
+		const fixed = await createTestRuntime({
+			MYNETWORK_AI_PROVIDER: "gemini",
+			MYNETWORK_AI_BASE_URL: mock().url,
+			MYNETWORK_AI_API_KEY: MOCK_API_KEY,
+		});
+		try {
+			const response = await list(
+				{ provider: "openai", baseUrl: `${mock().url}/ignored`, apiKey: "ignored" },
+				await signedInApp(fixed),
+			);
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({
+				provider: "gemini",
+				models: ["mock-gemini-large", "mock-gemini-small"],
+			});
+			expect(mock().control.requests).toMatchObject([{ provider: "gemini", authValid: true }]);
+		} finally {
+			await fixed.dispose();
+		}
+	});
 
 	it("shows defaults, saves preferences and accepts equal thresholds", async () => {
 		expect(await get()).toMatchObject({
@@ -163,6 +293,7 @@ describe("settings over HTTP", () => {
 				["PUT", "face"],
 				["POST", "face-models/install"],
 				["POST", "ai/check"],
+				["POST", "ai/models"],
 			] as const) {
 				const response = await client.anonymous(`${root}/${path}`, { method, headers });
 				expect(response.status, path).toBe(403);
