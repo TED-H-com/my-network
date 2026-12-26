@@ -1,26 +1,16 @@
 import { z } from "zod";
 import { type OrganizationSave, organizationSaveSchema } from "../../../shared/api.ts";
 import { EMPTY_BILINGUAL, isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
-import { type ContactEdit, type PersonSave, personSaveSchema } from "../../../shared/edit.ts";
+import { type ContactEdit, editFromDetail, type PersonSave } from "../../../shared/edit.ts";
 import { parseFieldPath } from "../../../shared/extraction.ts";
 import type { Box } from "../../../shared/geometry.ts";
 import type { OrganizationDetail, PersonDetail } from "../../../shared/model.ts";
 import { TAG_CATEGORIES, type TagCategory } from "../../../shared/vocab.ts";
 import { type TranslateFn, zhTW } from "../../i18n/index.tsx";
 
+/** The person as a fresh, version-checked save document: the editor's own mapping, not a copy of it. */
 export function personDocument(person: PersonDetail): PersonSave {
-	return personSaveSchema.parse({
-		baseUpdatedAt: person.updatedAt,
-		edit: {
-			...person,
-			identities: person.identities.map((role) => ({
-				...role,
-				organization: role.organization?.name ?? EMPTY_BILINGUAL,
-				organizationId: role.organization?.id ?? null,
-				organizationKind: role.organization?.kind ?? "other",
-			})),
-		},
-	});
+	return { baseUpdatedAt: person.updatedAt, edit: editFromDetail(person) };
 }
 
 // Extraction positions describe the card, not the person's merged list. Bind edits to
