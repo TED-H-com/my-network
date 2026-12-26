@@ -3,7 +3,7 @@ import type { Readable } from "node:stream";
 import { crc32 } from "node:zlib";
 import { type Entry, openPromise, type ZipFile } from "yauzl";
 import { AppError, badRequest } from "../../shared/errors.ts";
-import { assertSha256 } from "../blobs/store.ts";
+import { assertSha256, isPictureMime } from "../blobs/store.ts";
 import {
 	type BackupManifest,
 	checkCancelled,
@@ -202,6 +202,12 @@ export async function readBlob(archive: Archive, key: string, entry: Member, out
 	return length;
 }
 
+export function pictureMime(value: unknown): string {
+	if (!isPictureMime(value))
+		throw badRequest("Unsupported backup picture type. Expected JPEG, PNG or WebP.");
+	return value;
+}
+
 async function verify(archive: Archive) {
 	const { manifest, blobs, mime } = archive;
 	for (const table of BACKUP_TABLES) {
@@ -210,10 +216,7 @@ async function verify(archive: Archive) {
 			const key = String(row.sha256);
 			assertSha256(key);
 			if (mime.has(key)) throw badRequest("Duplicate blob row");
-			mime.set(
-				key,
-				typeof row.mime === "string" && row.mime ? row.mime : "application/octet-stream",
-			);
+			mime.set(key, pictureMime(row.mime));
 		}
 	}
 	const missing = new Set(manifest.missingBlobs);

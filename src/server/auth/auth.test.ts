@@ -85,6 +85,40 @@ describe("passphrase", () => {
 });
 
 describe("sign-in limiter", () => {
+	it("reserves five of thirty attempts before any finish", () => {
+		const limiter = createLoginLimiter();
+		for (let i = 0; i < 5; i++) limiter.check("a", 0);
+		for (let i = 5; i < 30; i++) expect(() => limiter.check("a", 0)).toThrow(/Too many/);
+	});
+
+	it("reserves the overall limit across clients until attempts finish", () => {
+		const limiter = createLoginLimiter();
+		for (let i = 0; i < 100; i++) limiter.check(String(i), 0);
+		expect(() => limiter.check("other", 0)).toThrow(/Too many/);
+	});
+
+	it("releases a cancelled attempt without recording or clearing failures", () => {
+		const limiter = createLoginLimiter({ perClient: 2, overall: 2 });
+		limiter.check("a", 0);
+		limiter.fail("a", 0);
+		limiter.check("a", 1);
+		limiter.release("a");
+		limiter.check("a", 2);
+		expect(() => limiter.check("a", 2)).toThrow(/Too many/);
+		limiter.succeed("a");
+		limiter.check("b", 3);
+		expect(() => limiter.check("c", 3)).toThrow(/Too many/);
+	});
+
+	it("keeps other reservations when one attempt succeeds", () => {
+		const limiter = createLoginLimiter({ perClient: 2 });
+		limiter.check("a", 0);
+		limiter.check("a", 0);
+		limiter.succeed("a");
+		limiter.check("a", 1);
+		expect(() => limiter.check("a", 1)).toThrow(/Too many/);
+	});
+
 	it("stops one client after five failures and lets it back in when they age out", () => {
 		const limiter = createLoginLimiter();
 		let now = 1_000_000;

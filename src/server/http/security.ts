@@ -38,7 +38,7 @@ export function securityHeaders(): MiddlewareHandler {
 		const type = headers.get("Content-Type") ?? "";
 		// Only documents need a policy. A PDF opened in a tab must not get `object-src 'none'`,
 		// or the browser's own viewer is refused.
-		if (type.startsWith("text/html"))
+		if (type.startsWith("text/html") && !headers.has("Content-Security-Policy"))
 			headers.set("Content-Security-Policy", CONTENT_SECURITY_POLICY);
 		if (c.req.path.startsWith("/api/") && !headers.has("Cache-Control")) {
 			headers.set("Cache-Control", "no-store");

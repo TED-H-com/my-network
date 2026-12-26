@@ -101,7 +101,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		return c.json(await detail(id));
 	});
 
-	app.delete("/api/cards/:id/draft", async (c) => {
+	app.delete("/api/cards/:id/draft", ownerOnly, async (c) => {
 		const id = c.req.param("id");
 		await resetCardDraft(ctx, id);
 		return c.json(await detail(id));
@@ -114,7 +114,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		return c.json(await detail(id));
 	});
 
-	app.put("/api/cards/:id/sides/:side", async (c) => {
+	app.put("/api/cards/:id/sides/:side", ownerOnly, async (c) => {
 		const id = c.req.param("id");
 		const side = cardImageSchema.shape.side.parse(c.req.param("side"));
 		const { image } = cardSideUploadSchema.parse(await multipartBody(c));
@@ -122,7 +122,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		return c.json(await detail(id));
 	});
 
-	app.delete("/api/cards/:id/sides/back", async (c) => {
+	app.delete("/api/cards/:id/sides/back", ownerOnly, async (c) => {
 		const id = c.req.param("id");
 		await removeCardBack(ctx, id, c.get("principal").actor);
 		return c.json(await detail(id));

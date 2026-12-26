@@ -45,6 +45,40 @@ afterEach(async () => {
 });
 
 describe("before anyone has signed in", () => {
+	it.each(["login", "setup", "logout"])(
+		"rejects oversized %s before reading the body",
+		async (route) => {
+			const app = createApp(runtime.ctx);
+			const body = new ReadableStream<Uint8Array>({}, { highWaterMark: 0 });
+			const init = {
+				method: "POST",
+				headers: { "Content-Length": "1048576" },
+				body,
+				duplex: "half" as const,
+			};
+			const response = await app.request(`/api/${route}`, init);
+			expect(body.locked).toBe(false);
+			expect(response.status).toBe(413);
+			expect(await errorOf(response)).toMatchObject({
+				code: "payload_too_large",
+				details: { maxBytes: 16384 },
+			});
+		},
+		1500,
+	);
+
+	it("limits public bodies without Content-Length to 16 KiB", async () => {
+		const client = await signedInApp(runtime);
+		const body = JSON.stringify({ passphrase: TEST_PASSPHRASE }).padEnd(16384);
+		expect((await client.anonymous("/api/login", { method: "POST", body })).status).toBe(200);
+		for (const path of ["/api/login", "/api/setup", "/api/logout"]) {
+			expect(
+				(await client.anonymous(path, { method: "POST", body: `${body} ` })).status,
+				path,
+			).toBe(413);
+		}
+	});
+
 	it("answers health and the session question, and nothing else", async () => {
 		const app = createApp(runtime.ctx, { scryptCost: TEST_COST });
 		expect((await app.request("/api/health")).status).toBe(200);
@@ -152,6 +186,40 @@ describe("first-run setup and sign-in", () => {
 		);
 		const direct = await configured.request("/api/login", json({ passphrase: TEST_PASSPHRASE }));
 		expect(direct.headers.getSetCookie().join("\n")).toContain("Secure");
+	});
+
+	it("admits only five of thirty concurrent sign-ins from one address", async () => {
+		const { app } = await signedInApp(runtime);
+		const responses = await Promise.all(
+			Array.from({ length: 30 }, () =>
+				app.request("/api/login", json({ passphrase: "wrong" }), from("203.0.113.9")),
+			),
+		);
+		expect(responses.filter((r) => r.status === 401)).toHaveLength(5);
+		expect(responses.filter((r) => r.status === 429)).toHaveLength(25);
+	});
+
+	it("releases reservations on unconfigured and invalid attempts", async () => {
+		const app = createApp(runtime.ctx, {
+			limiter: createLoginLimiter({ overall: 1 }),
+			scryptCost: TEST_COST,
+		});
+		const code = await issueSetupCode(runtime.ctx.db, runtime.ctx.now().toISOString());
+		expect((await app.request("/api/login", json({ passphrase: "wrong" }))).status).toBe(409);
+		expect((await app.request("/api/setup", json({ code, passphrase: "short" }))).status).toBe(400);
+		const setup = await app.request("/api/setup", json({ code, passphrase: TEST_PASSPHRASE }));
+		expect(setup.status).toBe(200);
+		const headers = { Cookie: cookieFrom(setup) ?? "", Origin: TEST_ORIGIN };
+		for (const next of ["short", "another passphrase"]) {
+			const changed = await app.request(
+				"/api/passphrase",
+				json({ current: TEST_PASSPHRASE, next }, headers),
+			);
+			expect(changed.status).toBe(next === "short" ? 400 : 204);
+		}
+		expect(
+			(await app.request("/api/login", json({ passphrase: "another passphrase" }))).status,
+		).toBe(200);
 	});
 
 	it("stops guessing after five wrong passphrases from one address", async () => {

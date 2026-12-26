@@ -12,8 +12,12 @@ import {
 	sessionStateSchema,
 	setupRequestSchema,
 } from "../../../shared/api.ts";
-import { AppError } from "../../../shared/errors.ts";
-import { PASSPHRASE_MIN_LENGTH, type ScryptCost } from "../../auth/passphrase.ts";
+import { AppError, badRequest } from "../../../shared/errors.ts";
+import {
+	assertScryptAvailable,
+	PASSPHRASE_MIN_LENGTH,
+	type ScryptCost,
+} from "../../auth/passphrase.ts";
 import type { LoginLimiter } from "../../auth/ratelimit.ts";
 import {
 	createSession,
@@ -70,6 +74,25 @@ export function registerSessionRoutes(
 	const method = loginMethod(ctx.config);
 	const at = () => ctx.now().toISOString();
 
+	async function attempt(c: Context<AppEnv>, verify: (signal: AbortSignal) => Promise<boolean>) {
+		const { client } = requestOrigin(c, deps.trustedProxies);
+		const { signal } = c.req.raw;
+		deps.limiter.check(client, ctx.now().getTime());
+		let accepted: boolean;
+		try {
+			if (signal.aborted) throw badRequest("Cancelled");
+			if (method === "passphrase") assertScryptAvailable();
+			accepted = await verify(signal);
+			if (signal.aborted) throw badRequest("Cancelled");
+		} catch (error) {
+			deps.limiter.release(client);
+			throw error;
+		}
+		if (accepted) deps.limiter.succeed(client);
+		else deps.limiter.fail(client, ctx.now().getTime());
+		return { client, accepted };
+	}
+
 	async function state(principal: Principal | null): Promise<SessionState> {
 		return sessionStateSchema.parse({
 			authenticated: principal !== null,
@@ -102,50 +125,43 @@ export function registerSessionRoutes(
 			});
 		}
 		const input = setupRequestSchema.parse(await c.req.json());
-		const { client } = requestOrigin(c, deps.trustedProxies);
-		deps.limiter.check(client, ctx.now().getTime());
-		const done = await completeSetup(ctx.db, at(), input, deps.scryptCost);
-		if (!done) {
-			deps.limiter.fail(client, ctx.now().getTime());
+		const { client, accepted } = await attempt(c, (signal) =>
+			completeSetup(ctx.db, at(), input, deps.scryptCost, signal),
+		);
+		if (!accepted) {
 			ctx.log.warn("setup refused: wrong setup code", { client });
 			throw wrongCredentials("invalid_setup_code", "That setup code is not valid");
 		}
-		deps.limiter.succeed(client);
 		return signIn(c);
 	});
 
 	app.post("/api/login", async (c) => {
 		const input = loginRequestSchema.parse(await c.req.json());
-		const { client } = requestOrigin(c, deps.trustedProxies);
-		deps.limiter.check(client, ctx.now().getTime());
-
-		let accepted: boolean;
-		if (method === "supabase") {
-			const supabase = ctx.config.supabase;
-			if (supabase === null) throw new AppError("internal", "Supabase is not configured");
-			accepted = await verifySupabaseOwner(
-				supabase,
-				input.email ?? "",
-				input.passphrase,
-				deps.supabaseAuth,
-			);
-		} else {
+		const { client, accepted } = await attempt(c, async (signal) => {
+			if (method === "supabase") {
+				const supabase = ctx.config.supabase;
+				if (supabase === null) throw new AppError("internal", "Supabase is not configured");
+				return verifySupabaseOwner(
+					supabase,
+					input.email ?? "",
+					input.passphrase,
+					deps.supabaseAuth,
+				);
+			}
 			if (!(await hasPassphrase(ctx.db))) {
 				throw new AppError("not_configured", "Finish the first-run setup before signing in", {
 					details: { reason: "setup_required" },
 				});
 			}
-			accepted = await checkPassphrase(ctx.db, input.passphrase);
-		}
+			return checkPassphrase(ctx.db, input.passphrase, signal);
+		});
 		if (!accepted) {
-			deps.limiter.fail(client, ctx.now().getTime());
 			ctx.log.warn("sign-in refused", { client });
 			throw wrongCredentials(
 				"invalid_credentials",
 				method === "supabase" ? "Wrong email or password" : "Wrong passphrase",
 			);
 		}
-		deps.limiter.succeed(client);
 		return signIn(c);
 	});
 
@@ -172,17 +188,17 @@ export function registerSessionRoutes(
 			});
 		}
 		const input = passphraseChangeSchema.parse(await c.req.json());
-		const { client } = requestOrigin(c, deps.trustedProxies);
 		// Counted like a sign-in: an unattended, signed-in browser must not be a place to guess from.
-		deps.limiter.check(client, ctx.now().getTime());
-		const changed = await changePassphrase(
-			ctx.db,
-			at(),
-			{ current: input.current, next: input.next, keepSessionId: sessionId(c) },
-			deps.scryptCost,
+		const { accepted } = await attempt(c, (signal) =>
+			changePassphrase(
+				ctx.db,
+				at(),
+				{ current: input.current, next: input.next, keepSessionId: sessionId(c) },
+				deps.scryptCost,
+				signal,
+			),
 		);
-		if (!changed) {
-			deps.limiter.fail(client, ctx.now().getTime());
+		if (!accepted) {
 			throw new AppError("forbidden", "The current passphrase is wrong", {
 				details: { reason: "wrong_passphrase" },
 			});

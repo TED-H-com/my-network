@@ -21,6 +21,10 @@ export interface BlobStore {
 	list(): AsyncIterable<string>;
 }
 
+export function isPictureMime(mime: unknown): mime is "image/jpeg" | "image/png" | "image/webp" {
+	return mime === "image/jpeg" || mime === "image/png" || mime === "image/webp";
+}
+
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 export function sha256Hex(bytes: Uint8Array): string {

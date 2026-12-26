@@ -6,11 +6,11 @@ import type { ScryptCost } from "../auth/passphrase.ts";
 import { createLoginLimiter, type LoginLimiter } from "../auth/ratelimit.ts";
 import type { SupabaseAuthDeps } from "../auth/supabase.ts";
 import { readBlob } from "../blobs/blobs.ts";
-import { assertSha256 } from "../blobs/store.ts";
+import { assertSha256, isPictureMime } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
 import { registerMcpRoutes } from "../mcp/http.ts";
 import { appVersion } from "../version.ts";
-import { type AppEnv, buildProxyList, requireAuth } from "./auth.ts";
+import { type AppEnv, buildProxyList, isPublicRoute, requireAuth } from "./auth.ts";
 import { errorResponse } from "./errors.ts";
 import { registerBackupRoutes } from "./routes/backup.ts";
 import { registerCardRoutes } from "./routes/cards.ts";
@@ -45,20 +45,29 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	app.use("*", securityHeaders());
 	app.onError((error, c) => errorResponse(error, c, ctx.log));
 
+	const tooLarge = (maxBytes: number) => {
+		throw new AppError("payload_too_large", "The upload is larger than this server accepts", {
+			details: { maxBytes },
+		});
+	};
+	const publicMax = 16 * 1024;
+	const limitPublic = bodyLimit({ maxSize: publicMax, onError: () => tooLarge(publicMax) });
 	const limitUpload = bodyLimit({
 		maxSize: ctx.config.maxUploadBytes,
-		onError: () => {
-			throw new AppError("payload_too_large", "The upload is larger than this server accepts", {
-				details: { maxBytes: ctx.config.maxUploadBytes },
-			});
-		},
+		onError: () => tooLarge(ctx.config.maxUploadBytes),
 	});
-	app.use("/api/*", (c, next) =>
-		c.req.method === "POST" &&
-		(c.req.path === "/api/backup/restore" || c.req.path === "/api/backup/inspect")
-			? next()
-			: limitUpload(c, next),
-	);
+	app.use("/api/*", (c, next) => {
+		const { method, path } = c.req;
+		if (method === "POST") {
+			if (path === "/api/backup/restore" || path === "/api/backup/inspect") return next();
+			if (isPublicRoute(method, path)) {
+				if (Number(c.req.header("content-length")) > publicMax) return tooLarge(publicMax);
+				// Select the smaller limit before Hono buffers a chunked body.
+				return limitPublic(c, next);
+			}
+		}
+		return limitUpload(c, next);
+	});
 
 	app.use("/api/*", requireAuth(ctx, trustedProxies));
 
@@ -92,6 +101,7 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	registerFaceRoutes(app, ctx);
 
 	app.get("/api/blobs/:sha", async (c) => {
+		c.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
 		const sha = c.req.param("sha");
 		assertSha256(sha);
 		const etag = `"${sha}"`;
@@ -100,8 +110,10 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 			return c.body(null, 304, { ETag: etag, "Cache-Control": cache });
 		}
 		const { meta, bytes } = await readBlob(ctx, sha);
+		const inline = isPictureMime(meta.mime);
+		if (!inline) c.header("Content-Disposition", "attachment");
 		return c.body(new Uint8Array(bytes), 200, {
-			"Content-Type": meta.mime,
+			"Content-Type": inline ? meta.mime : "application/octet-stream",
 			"Content-Length": String(bytes.byteLength),
 			"Cache-Control": cache,
 			ETag: etag,
