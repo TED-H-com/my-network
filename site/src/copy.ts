@@ -305,15 +305,15 @@ export const privacy = [
 	[
 		pair("資料夾與備份", "Data folder and backups"),
 		pair(
-			"安裝程式預設使用 ~/my-network-data，容器內為 /data，其他情況為 ./data。請另行保管加密 AI 金鑰用的 master.key，ZIP 備份不包含它、通行密語或登入工作階段。",
-			"The installer uses ~/my-network-data, the container uses /data and the default otherwise is ./data. Keep master.key with your backups to protect stored AI keys. The ZIP excludes this key, the passphrase and sessions.",
+			"安裝程式預設使用 ~/my-network-data，容器內為 /data，其他情況為 ./data。請另行保管加密 AI 金鑰用的 master.key，ZIP 備份不包含它、通行密語、登入工作階段或私人日曆連結；API 權杖會以雜湊值備份，還原舊備份後請撤銷不再使用的權杖。",
+			"The installer uses ~/my-network-data, the container uses /data and the default otherwise is ./data. Keep master.key with your backups to protect stored AI keys. The ZIP excludes this key, the passphrase, sessions and the private calendar link. API tokens are kept as hashes, so revoke unused ones after restoring an older backup.",
 		),
 	],
 	[
 		pair("照片", "Photos"),
 		pair(
-			"名片每面保存轉正、移除 GPS 等中繼資料的原圖（最長邊 4096 px）、透視校正後的裁切圖（兩者皆為 JPEG 品質 90）與 480 px WebP 縮圖。人臉照片也會轉正並移除中繼資料。相同圖片只存一份。",
-			"Each side keeps an upright original stripped of metadata including GPS (up to 4096 px), a perspective-corrected crop (both JPEG quality 90) and a 480 px WebP thumbnail. Face photos are also rotated and stripped of metadata. Identical pictures are stored once.",
+			"名片每面保存轉正、移除 GPS 等中繼資料的原圖（最長邊 4096 px）、透視校正後的裁切圖（找不到輪廓時為整張照片；兩者皆為 JPEG 品質 90）與 480 px WebP 縮圖。人臉照片也會轉正並移除中繼資料。相同圖片只存一份。",
+			"Each side keeps an upright original stripped of metadata including GPS (up to 4096 px), a perspective-corrected crop (the whole photo when no outline is found; both JPEG quality 90) and a 480 px WebP thumbnail. Face photos are also rotated and stripped of metadata. Identical pictures are stored once.",
 		),
 	],
 	[
@@ -326,8 +326,8 @@ export const privacy = [
 	[
 		pair("選用的 AI 名片辨識", "Optional AI reading"),
 		pair(
-			"設定服務後，會送出裁切後的名片 JPEG（最長邊 2048 px）、QR code 文字及辨識指示，不會附上其他聯絡人、備註或人臉資料。每張名片一次計費呼叫，服務中斷或限流會自動重試。",
-			"Once configured, your provider receives cropped card JPEGs (up to 2048 px), QR text and reading instructions. Other contacts, notes and face records are excluded. Each card uses a billed call. Outages and rate limits trigger retries.",
+			"設定服務後，會送出裁切後的名片 JPEG（找不到名片輪廓時為整張照片，最長邊 2048 px）、QR code 文字及辨識指示，不會附上其他聯絡人、備註或人臉資料。每張名片一次計費呼叫，服務中斷或限流會自動重試。",
+			"Once configured, your provider receives cropped card JPEGs (the whole photo where no card outline was found, up to 2048 px), QR text and reading instructions. Other contacts, notes and face records are excluded. Each card uses a billed call. Outages and rate limits trigger retries.",
 		),
 	],
 	[

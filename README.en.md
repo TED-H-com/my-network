@@ -150,7 +150,7 @@ face model files.
 
 **Photos.** Each card side keeps three pictures: the *original*, upright with the EXIF orientation applied, all
 metadata removed (including the GPS position phones embed), at most 4096 px on the longest side, JPEG quality 90;
-the *crop*, the card alone after perspective correction, JPEG quality 90; and a 480 px WebP *thumbnail*. Face
+the *crop*, the card alone after perspective correction (the whole photo when no outline is found, until you set the corners yourself), JPEG quality 90; and a 480 px WebP *thumbnail*. Face
 photos are stored the same way. Identical pictures are stored once.
 
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
@@ -159,9 +159,10 @@ a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles.
 report, with 1 000 people as well, is [`site/src/data/bench.json`](site/src/data/bench.json).
 
 **Backups.** The Export & backup screen, or `mynetwork backup [--no-photos]`. A backup holds every record and, unless you
-leave them out, every picture; it never holds the passphrase, sessions or the master key. `mynetwork restore`
-inspects an archive and restores it into an empty installation, which is also how you move between SQLite and
-Supabase.
+leave them out, every picture; it never holds the passphrase, sessions, the private calendar link or the master
+key. It does hold your API tokens (as hashes), so after restoring an older backup, check Settings → API tokens and
+revoke the ones you no longer use. `mynetwork restore` inspects an archive and restores it into an empty
+installation, which is also how you move between SQLite and Supabase.
 
 ## Exports and interoperability
 
@@ -197,7 +198,7 @@ inside a phone number was not verified, so the extension format is a setting des
 |---|---|
 | Providers | Google Gemini, Anthropic Claude, OpenAI, any OpenAI-compatible server (for example a local model server) |
 | Defaults | `gemini-helium`, `claude-opus-5-5`, `gpt-6.2-sol`; Settings suggests others and can list the models your key can use |
-| Sent per card | The cropped card pictures (JPEG, at most 2048 px) and the text of QR codes found on them, with the reading instructions |
+| Sent per card | The card pictures, cropped to the card or, where no card outline was found, the whole photo (JPEG, at most 2048 px), and the text of QR codes found on them, with the reading instructions |
 | Cost | One billed call per card, on your own account. A call that fails because of an outage or a rate limit is retried automatically; nothing is read until a provider is configured, and a reading that failed for good runs again only when you ask |
 | Never sent | Your other contacts, notes, faces or anything else in the database |
 
