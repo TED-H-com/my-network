@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Linux CPU binaries ship in the package. The installer downloads optional GPU providers.
+  ONNXRUNTIME_NODE_INSTALL: skip
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    env: &test-env
+      MYNETWORK_MODEL_DIR: ${{ github.workspace }}/models
+      MYNETWORK_REQUIRE_MODELS: "1"
+    steps:
+      - &checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - &fonts
+        name: Install fonts for card rendering
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+      - &digests
+        name: Read pinned model hashes
+        id: digests
+        run: |
+          node --input-type=module <<'JS' >> "$GITHUB_OUTPUT"
+          import { FACE_MODEL_FILES } from "./src/server/face/models.ts";
+          process.stdout.write(`key=${FACE_MODEL_FILES.map(file => file.sha256).join("-")}\n`);
+          JS
+      - &models
+        uses: actions/cache@v5
+        id: models
+        with:
+          path: models
+          key: face-models-${{ steps.digests.outputs.key }}
+      - &download
+        if: steps.models.outputs.cache-hit != 'true'
+        run: node scripts/fetch-models.ts
+      - run: npx vitest run
+
+  postgres:
+    runs-on: ubuntu-24.04
+    env: *test-env
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: mynetwork_test
+          POSTGRES_PASSWORD: mynetwork_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d mynetwork_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - *checkout
+      - *node
+      - run: npm ci
+      - *fonts
+      - *digests
+      - *models
+      - *download
+      - name: Run the suite on Postgres
+        env:
+          MYNETWORK_TEST_PG_URL: postgres://postgres:mynetwork_test@127.0.0.1:5432/mynetwork_test
+        run: npx vitest run
+      - name: Run the suite on SQLite with unordered results shuffled
+        env:
+          MYNETWORK_TEST_ANY_ORDER: "1"
+        run: npx vitest run
+
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *node
+      - run: npm ci
+      - run: npm run build
+      - run: node dist/cli/main.js --version
+      - name: Build the runtime image
+        run: docker build --build-arg VERSION="$(node -p "require('./package.json').version")" -t my-network:ci .
+      - name: Check first startup with bundled models
+        shell: bash
+        run: |
+          set -euo pipefail
+          container=$(docker run -d --rm -p 127.0.0.1:8787:8787 my-network:ci)
+          trap 'docker stop --time 30 "$container" >/dev/null' EXIT
+          for attempt in {1..60}; do
+            status=$(curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/health || true)
+            if [[ $status == 200 ]]; then break; fi
+            sleep 2
+          done
+          [[ $status == 200 ]]
+          # Check the code format without printing credentials to the workflow log.
+          docker logs "$container" 2>&1 | grep -E '^[[:space:]]+[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$' >/dev/null
+          docker logs "$container" 2>&1 | grep -F '"faceModels":"ready"' >/dev/null

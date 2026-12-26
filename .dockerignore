@@ -1,0 +1,26 @@
+# Only send build inputs. In particular, keep local data, models and credentials off the builder.
+**
+!package.json
+!package-lock.json
+!tsconfig*.json
+!vite.config.ts
+!LICENSE
+!src/
+!src/**
+!scripts/
+scripts/*
+!scripts/fetch-models.ts
+!scripts/prune-onnxruntime.ts
+!tools/
+tools/*
+!tools/packaging/
+tools/packaging/*
+!tools/packaging/fetch-models.ts
+!tools/packaging/prune-onnxruntime.ts
+!third_party/
+!third_party/**
+**/*.test.ts
+**/.env*
+**/node_modules
+**/*.db*
+**/*.key
