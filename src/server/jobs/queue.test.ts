@@ -1,5 +1,7 @@
+import { UpdateQueryNode } from "kysely";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { Hold } from "../../../test/helpers/staging.ts";
 import { AppError } from "../../shared/errors.ts";
 import {
 	claimJob,
@@ -304,6 +306,33 @@ it("starts work when told a job is waiting, and hands running work back on stop"
 	expect((await getJob(ctx.db, id)).status).toBe("running");
 
 	await worker.stop();
+	expect(await getJob(ctx.db, id)).toMatchObject({ status: "queued", attempts: 0, lastError: "" });
+});
+
+it("does not start a job it was still claiming when it was told to stop", async () => {
+	const { ctx } = runtime;
+	const { id } = await enqueueJob(ctx.db, at(), { kind: "work", payload: null });
+	// The claim reaches the database, and its answer is kept from the worker for a while: where
+	// the database is another machine, that is every claim.
+	const claimed = new Hold((query) => UpdateQueryNode.is(query) && query.returning !== undefined);
+	const started: string[] = [];
+	const worker = createJobWorker(
+		{ ...ctx, db: ctx.db.withPlugin(claimed) },
+		{
+			work: async (_payload, run) => {
+				started.push(run.id);
+			},
+		},
+		{ pollMs: 60_000 },
+	);
+	worker.start();
+	await claimed.reached;
+	expect((await getJob(ctx.db, id)).status).toBe("running");
+
+	const stopped = worker.stop();
+	claimed.release();
+	await stopped;
+	expect(started).toEqual([]);
 	expect(await getJob(ctx.db, id)).toMatchObject({ status: "queued", attempts: 0, lastError: "" });
 });
 

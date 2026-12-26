@@ -1,5 +1,5 @@
 import { createReadStream, existsSync } from "node:fs";
-import { readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,7 @@ import { EMBEDDING_SIZE } from "../../src/server/face/types.ts";
 import { type RunningServer, startServer } from "../../src/server/main.ts";
 import { draft, draftIdentity } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
-import { createTestRuntime } from "../helpers/runtime.ts";
+import { createTestRuntime, type TestRuntime } from "../helpers/runtime.ts";
 
 const realModels = resolve(
 	import.meta.dirname,
@@ -34,18 +34,19 @@ const portrait = (name: string) =>
  */
 describe.skipIf(!haveModels)("a card and the face that came with it, on the real models", () => {
 	let server: RunningServer;
+	let prepared: TestRuntime;
 	let dataDir: string;
 
 	beforeEach(async () => {
 		// The test runtime only prepares a data directory and a configuration; the server opens it.
-		const prepared = await createTestRuntime({ MYNETWORK_MODEL_DIR: realModels });
+		prepared = await createTestRuntime({ MYNETWORK_MODEL_DIR: realModels });
 		dataDir = prepared.dataDir;
 		await prepared.close();
-		server = await startServer(prepared.config);
+		server = await startServer(prepared.config, prepared.storage);
 	});
 	afterEach(async () => {
 		await server.close();
-		await rm(dataDir, { recursive: true, force: true });
+		await prepared.dispose();
 	});
 
 	it("starts with the installed models and recognises a person on their next card", async () => {
@@ -223,7 +224,7 @@ describe.skipIf(!haveModels)("a card and the face that came with it, on the real
 				})),
 			});
 			const config = { ...server.runtime.ctx.config, modelDir, faceModels: "auto" as const };
-			server = await startServer(config, { faceModels });
+			server = await startServer(config, { ...prepared.storage, faceModels });
 			const ctx = server.runtime.ctx;
 
 			// Up and taking cards while the models are on their way.
@@ -266,7 +267,7 @@ describe.skipIf(!haveModels)("a card and the face that came with it, on the real
 		// The same installation, first run without face features.
 		await server.close();
 		const config = server.runtime.ctx.config;
-		server = await startServer({ ...config, faceModels: "off" });
+		server = await startServer({ ...config, faceModels: "off" }, prepared.storage);
 		let ctx = server.runtime.ctx;
 		expect(ctx.faces).toBeNull();
 		const card = await createCard(ctx, {
@@ -278,7 +279,7 @@ describe.skipIf(!haveModels)("a card and the face that came with it, on the real
 		await server.close();
 
 		// Switched on again: the start finds the backlog by itself.
-		server = await startServer(config);
+		server = await startServer(config, prepared.storage);
 		ctx = server.runtime.ctx;
 		await server.work.idle();
 		const detail = await getCardDetail(ctx.db, card.id);

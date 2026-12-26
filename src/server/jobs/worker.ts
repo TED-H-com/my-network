@@ -179,6 +179,12 @@ export function createJobWorker(
 		while (!stopping && running.size < concurrency) {
 			const job = await claimJob(ctx, now(), { workerId, leaseMs, kinds });
 			if (job === null) break;
+			if (stopping) {
+				// The worker was stopped while the claim was on its way to the database and back.
+				// Nobody would interrupt this job any more, so it goes back unstarted.
+				await releaseJob(ctx.db, now(), job.id, workerId);
+				break;
+			}
 			const abort = new AbortController();
 			const entry = { abort, done: Promise.resolve() };
 			running.set(job.id, entry);

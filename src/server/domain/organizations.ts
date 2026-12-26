@@ -259,6 +259,9 @@ export async function getOrganization(db: Queryable, id: string): Promise<Organi
 		.selectAll("identity")
 		.where("identity.organization_id", "=", currentId)
 		.where("person.status", "=", "active")
+		// Oldest role first: the order the members keep below, among those who hold a role now and
+		// among those who held one. The order a database reads rows in is not the same on both.
+		.orderBy("identity.id")
 		.execute();
 	const titles = await inChunks(
 		roles.map((role) => role.id),

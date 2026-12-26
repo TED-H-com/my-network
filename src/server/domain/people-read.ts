@@ -228,7 +228,11 @@ export async function loadPersonDetails(
 		inChunks(cardIds, (part) =>
 			db.selectFrom("card_image").selectAll().where("card_id", "in", part).execute(),
 		),
-		inChunks(photoIds, (part) => selectFaces(db).where("person_photo_id", "in", part).execute()),
+		// In the order they were found. A database hands rows over in whatever order suits it, and
+		// Postgres in another one as soon as one of these faces has been given to somebody.
+		inChunks(photoIds, (part) =>
+			selectFaces(db).where("person_photo_id", "in", part).orderBy("id").execute(),
+		),
 		inChunks(personIds, (part) => selectFaces(db).where("person_id", "in", part).execute()),
 	]);
 
@@ -284,7 +288,7 @@ export async function loadPersonDetails(
 			introducerText: card.introducer_text,
 			introducerPersonId: card.introducer_person_id,
 			note: card.note,
-			identityIds: (identitiesByCard.get(card.id) ?? []).map((link) => link.identity_id),
+			identityIds: (identitiesByCard.get(card.id) ?? []).map((link) => link.identity_id).sort(),
 			images: [...(imagesByCard.get(card.id) ?? [])]
 				.sort((a, b) => (a.side === b.side ? 0 : a.side === "front" ? -1 : 1))
 				.map((image) => ({
@@ -519,6 +523,8 @@ export async function refreshPersonSearch(db: Queryable, personId: string): Prom
 		.select(["draft_json"])
 		.where("person_id", "=", personId)
 		.where("status", "!=", "archived")
+		// The text is stored: the same cards have to give the same text, on either database.
+		.orderBy("id")
 		.execute();
 
 	const pieces: string[] = [

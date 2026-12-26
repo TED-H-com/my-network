@@ -177,8 +177,9 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 
 	const cardId = newId();
 	const at = nowIso(ctx.now());
+	let stored: CardSummary;
 	try {
-		await ctx.db.transaction().execute(async (tx) => {
+		stored = await ctx.db.transaction().execute(async (tx) => {
 			await tx
 				.insertInto("card")
 				.values({
@@ -219,6 +220,9 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 				after: { sides: sides.map((side) => side.side), portrait: portrait !== null },
 			});
 			await enqueuePrepare(tx, at, cardId, 0);
+			// Read here, not after the job is announced: the answer is the card as it was captured,
+			// whether or not a worker has already begun on it by the time the answer is written.
+			return getCard(tx, cardId);
 		});
 	} catch (error) {
 		// Two copies of one capture arriving together: the second finds the first's card.
@@ -228,7 +232,7 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 	}
 	ctx.events.publish({ type: "card", cardId });
 	ctx.events.publish({ type: "job" });
-	return { ...(await getCard(ctx.db, cardId)), created: true };
+	return { ...stored, created: true };
 }
 
 // ---------------------------------------------------------------------------------------------

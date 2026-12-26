@@ -8,6 +8,7 @@ import type { LlmImage } from "../ai/types.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
+import { isPostgres } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
 import { draftFromQr, readCard } from "../extract/read.ts";
 import { detectCardQuad } from "../imaging/detect.ts";
@@ -76,7 +77,12 @@ async function cardAtRevision(
 	cardId: string,
 	rev: number,
 ): Promise<CardTable | null> {
-	const card = await db.selectFrom("card").selectAll().where("id", "=", cardId).executeTakeFirst();
+	let query = db.selectFrom("card").selectAll().where("id", "=", cardId);
+	// A transaction checks the card in order to write to it. SQLite lets nobody write in between.
+	// Postgres would let a single statement through, the owner saving the draft for one, and the
+	// job would then overwrite what it never saw; locked, that statement waits for the job.
+	if (db.isTransaction && isPostgres(db)) query = query.forUpdate();
+	const card = await query.executeTakeFirst();
 	return card === undefined || card.image_rev !== rev ? null : card;
 }
 

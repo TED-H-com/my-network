@@ -16,6 +16,7 @@ import {
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { draftFromExtraction, emptyDraft } from "../../shared/extraction.ts";
@@ -317,6 +318,40 @@ describe("the work on a captured card", () => {
 		// The reading is there to take over whenever the owner wants it.
 		expect(await resetCardDraft(ctx, card.id)).toBe("ai");
 		expect((await getCardDetail(ctx.db, card.id)).organization.local).toBe("範例科技股份有限公司");
+	});
+
+	it("keeps what the owner saves at the very moment the reading is stored", async () => {
+		await open();
+		await work?.stop();
+		mock().control.enqueue({ value: reading() });
+		const card = await createCard(ctx, { front: await deskPhoto() });
+		// The job that stores the reading stops between looking at the card (nobody has typed
+		// anything: the reading may become the draft) and writing to it.
+		const looked = new Hold(
+			(query) => mock().control.requests.length > 0 && readsTable("card")(query),
+		);
+		work = createCardWork(
+			{ ...ctx, db: ctx.db.withPlugin(looked) },
+			{ retryDelayMs: () => 0, pollMs: 60_000 },
+		);
+		await work.start();
+		const done = work.idle();
+		await looked.reached;
+
+		// Now the owner saves. The save either waits for the job, or it lands first and must then
+		// not be overwritten by a job that decided before it. Either way it is not finished here:
+		// refreshing the card's questions waits for the job's transaction on both databases.
+		const typed = draft({ local: "林雅婷" }, [draftIdentity({ local: "我記得的公司" }, [])]);
+		const saved = saveCardDraft(ctx, card.id, typed);
+		await Promise.race([saved, new Promise((resolve) => setTimeout(resolve, 250))]);
+		looked.release();
+		await saved;
+		await done;
+
+		const detail = await getCardDetail(ctx.db, card.id);
+		expect(detail).toMatchObject({ extractionStatus: "done", draftSource: "owner" });
+		expect(detail.draft).toEqual(typed);
+		expect(detail.extraction?.identities[0]?.organization.local).toBe("範例科技股份有限公司");
 	});
 
 	it.each([
