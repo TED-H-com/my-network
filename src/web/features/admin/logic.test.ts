@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
 	type AiSettingsView,
 	cardSvgQuerySchema,
+	type Settings,
 	scanSheetQuerySchema,
 } from "../../../shared/api.ts";
 import { bilingual } from "../../../shared/bilingual.ts";
@@ -24,9 +25,12 @@ import {
 	aiDraft,
 	aiForm,
 	bytes,
+	changeProvider,
 	decision,
+	filterModels,
 	type Incoming,
 	mcpConfig,
+	modelSuggestions,
 	occupied,
 	pictureStatus,
 	readFilter,
@@ -43,6 +47,102 @@ const ai: AiSettingsView = {
 	hasApiKey: true,
 	fromEnvironment: false,
 };
+
+const models: Settings["aiModels"] = {
+	gemini: {
+		default: "first",
+		suggested: [
+			{ id: "first", note: { zh: "預設", en: "Default" } },
+			{ id: "second", note: { zh: "輕量", en: "Lightweight" } },
+		],
+	},
+	anthropic: { default: "opus", suggested: [] },
+	openai: { default: "sol", suggested: [] },
+	"openai-compatible": { default: null, suggested: [] },
+};
+
+it("prefills each provider's default and keeps only an id the owner typed", () => {
+	const none = { ...ai, provider: null, model: "", baseUrl: null, hasApiKey: false };
+	const first = changeProvider(aiDraft(none), "gemini", models, none);
+	expect(first.model).toBe("first");
+	expect(changeProvider(first, "openai", models, none).model).toBe("sol");
+	expect(changeProvider(first, "openai-compatible", models, none).model).toBe("");
+	// A suggestion chosen from a provider's list means nothing to the next provider.
+	expect(changeProvider({ ...first, model: "second" }, "anthropic", models, none).model).toBe(
+		"opus",
+	);
+	expect(changeProvider({ ...first, modelTyped: true }, "openai", models, none).model).toBe(
+		"first",
+	);
+	expect(
+		changeProvider({ ...first, modelTyped: true, model: " " }, "anthropic", models, none).model,
+	).toBe("opus");
+	const typed = { ...first, model: "custom", modelTyped: true, key: "one-time" };
+	const off = changeProvider(typed, null, models, none);
+	expect(changeProvider(off, "openai", models, none)).toMatchObject({
+		model: "custom",
+		key: "",
+		baseUrl: "",
+	});
+});
+
+it("brings back the saved model and address, and so the saved key, with the saved provider", () => {
+	const away = changeProvider(aiDraft(ai), "gemini", models, ai);
+	expect(away).toMatchObject({ model: "first", baseUrl: "" });
+	expect(aiForm(ai, away).input.apiKey).toBe("");
+	const back = changeProvider(away, "openai-compatible", models, ai);
+	expect(back).toMatchObject({ model: "model", baseUrl: "http://127.0.0.1:8080", key: "" });
+	expect(aiForm(ai, back).input.apiKey).toBeNull();
+});
+
+it("keeps the suggestion order and selects notes in the UI language", () => {
+	expect(modelSuggestions(models.gemini, "zh-TW")).toEqual([
+		{ id: "first", note: "預設" },
+		{ id: "second", note: "輕量" },
+	]);
+	expect(modelSuggestions(models.gemini, "en")).toEqual([
+		{ id: "first", note: "Default" },
+		{ id: "second", note: "Lightweight" },
+	]);
+	expect(modelSuggestions(models["openai-compatible"], "en")).toEqual([]);
+});
+
+it("filters provider ids by case-insensitive substring without changing their spelling", () => {
+	const ids = ["First", "small-V1", "small-v2"];
+	expect(filterModels(ids, "  ")).toEqual(ids);
+	expect(filterModels(ids, " SMALL-v ")).toEqual(ids.slice(1));
+	expect(filterModels(ids, "absent")).toEqual([]);
+});
+
+it("lists before choosing a model, sends only connection fields and validates both directions", async () => {
+	const result = { provider: ai.provider, models: ["a", "b"] };
+	const send = vi
+		.fn<typeof fetch>()
+		.mockResolvedValueOnce(Response.json({ ...result, apiKey: "excluded" }))
+		.mockResolvedValueOnce(Response.json({ ...result, models: [1] }));
+	vi.stubGlobal("fetch", send);
+	const draft = { ...aiDraft(ai), model: "", key: " new-key " };
+	const { input } = aiForm(ai, draft);
+	expect(await admin.listAiModels(input)).toEqual(result);
+	expect(send).toHaveBeenCalledWith(
+		"/api/settings/ai/models",
+		expect.objectContaining({
+			method: "POST",
+			body: JSON.stringify({ baseUrl: ai.baseUrl, apiKey: "new-key", provider: ai.provider }),
+		}),
+	);
+	expect(() => admin.listAiModels({ ...input, baseUrl: "file:///invalid" })).toThrow();
+	await expect(admin.listAiModels(aiForm(ai, aiDraft(ai)).input)).rejects.toThrow();
+	expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("retains a saved hosted provider's server override and key", () => {
+	const hosted = { ...ai, provider: "gemini" } as const;
+	expect(aiForm(hosted, aiDraft(hosted)).input).toMatchObject({
+		baseUrl: ai.baseUrl,
+		apiKey: null,
+	});
+});
 it("retains a key only at the same endpoint and marks destructive changes", () => {
 	const form = aiDraft(ai);
 	expect(form.key).toBe("");

@@ -22,7 +22,7 @@ export const DEFAULT_MODELS: Readonly<Record<AiProvider, string | null>> = {
 
 export interface SuggestedModel {
 	id: string;
-	note: string;
+	note: { zh: string; en: string };
 }
 
 /**
@@ -33,24 +33,93 @@ export interface SuggestedModel {
  */
 export const SUGGESTED_MODELS: Readonly<Record<AiProvider, readonly SuggestedModel[]>> = {
 	gemini: [
-		{ id: "gemini-helium", note: "Default. The model Google recommends for new projects." },
-		{ id: "gemini-4-neon", note: "Frontier-level model that finishes tasks fast." },
-		{ id: "gemini-4-carbon", note: "Strongest reasoning in the Gemini range." },
-		{ id: "gemini-3.5-flash-lite", note: "Lightweight; also recommended for new projects." },
+		{
+			id: "gemini-helium",
+			note: {
+				zh: "預設模型。Google 建議新專案使用這個模型。",
+				en: "Default. The model Google recommends for new projects.",
+			},
+		},
+		{
+			id: "gemini-4-neon",
+			note: {
+				zh: "具備頂尖水準，能快速完成任務。",
+				en: "Frontier-level model that finishes tasks fast.",
+			},
+		},
+		{
+			id: "gemini-4-carbon",
+			note: {
+				zh: "Gemini 系列中推理能力最強的模型。",
+				en: "Strongest reasoning in the Gemini range.",
+			},
+		},
+		{
+			id: "gemini-3.5-flash-lite",
+			note: {
+				zh: "輕量模型，也推薦用於新專案。",
+				en: "Lightweight; also recommended for new projects.",
+			},
+		},
 	],
 	anthropic: [
-		{ id: "claude-opus-5-5", note: "Default. Opus tier." },
-		{ id: "claude-opus-5-6", note: "Newest Opus; the model Anthropic suggests starting with." },
-		{ id: "claude-sonnet-5-6", note: "Mid tier; costs less than Opus." },
-		{ id: "claude-sonnet-5-5", note: "Previous Sonnet." },
-		{ id: "claude-haiku-5-5", note: "Fastest and cheapest; made for high-volume extraction." },
-		{ id: "claude-fable-5-2", note: "Most capable and most expensive." },
+		{
+			id: "claude-opus-5-5",
+			note: { zh: "預設模型，屬於 Opus 等級。", en: "Default. Opus tier." },
+		},
+		{
+			id: "claude-opus-5-6",
+			note: {
+				zh: "最新的 Opus 模型。Anthropic 建議從這個模型開始。",
+				en: "Newest Opus; the model Anthropic suggests starting with.",
+			},
+		},
+		{
+			id: "claude-sonnet-5-6",
+			note: { zh: "中階模型，費用比 Opus 低。", en: "Mid tier; costs less than Opus." },
+		},
+		{ id: "claude-sonnet-5-5", note: { zh: "上一代 Sonnet 模型。", en: "Previous Sonnet." } },
+		{
+			id: "claude-haiku-5-5",
+			note: {
+				zh: "速度最快、費用最低，專為大量資料擷取而設計。",
+				en: "Fastest and cheapest; made for high-volume extraction.",
+			},
+		},
+		{
+			id: "claude-fable-5-2",
+			note: { zh: "能力最強，費用也最高。", en: "Most capable and most expensive." },
+		},
 	],
 	openai: [
-		{ id: "gpt-6.2-sol", note: "Default. OpenAI's general model for everyday work." },
-		{ id: "gpt-6.3-astra", note: "Flagship; the model OpenAI suggests starting with." },
-		{ id: "gpt-6.1-terra", note: "Fast and efficient; aimed at visual reasoning." },
-		{ id: "gpt-6-luna", note: "Most efficient; for focused, high-volume tasks." },
+		{
+			id: "gpt-6.2-sol",
+			note: {
+				zh: "預設模型。OpenAI 為日常工作設計的通用模型。",
+				en: "Default. OpenAI's general model for everyday work.",
+			},
+		},
+		{
+			id: "gpt-6.3-astra",
+			note: {
+				zh: "旗艦模型。OpenAI 建議從這個模型開始。",
+				en: "Flagship; the model OpenAI suggests starting with.",
+			},
+		},
+		{
+			id: "gpt-6.1-terra",
+			note: {
+				zh: "速度快、效率高，著重視覺推理。",
+				en: "Fast and efficient; aimed at visual reasoning.",
+			},
+		},
+		{
+			id: "gpt-6-luna",
+			note: {
+				zh: "效率最高，適合大量處理目標明確的任務。",
+				en: "Most efficient; for focused, high-volume tasks.",
+			},
+		},
 	],
 	"openai-compatible": [],
 };

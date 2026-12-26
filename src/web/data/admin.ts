@@ -30,6 +30,12 @@ export const admin = {
 			jsonBody("PUT", api.aiSettingsInputSchema.parse(input)),
 		),
 	check: () => request("/api/settings/ai/check", api.aiCheckResultSchema, post),
+	listAiModels: (input: Pick<api.AiSettingsInput, "provider" | "baseUrl" | "apiKey">) =>
+		request(
+			"/api/settings/ai/models",
+			api.aiModelsResultSchema,
+			jsonBody("POST", api.aiModelsInputSchema.parse(input)),
+		),
 	face: (input: api.FaceSettings) =>
 		request(
 			"/api/settings/face",

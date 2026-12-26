@@ -38,9 +38,10 @@ describe("SUGGESTED_MODELS", () => {
 		expect(new Set(ids).size).toBe(ids.length);
 		for (const model of suggestions) {
 			expect(model.id).toMatch(/^[a-z0-9][a-z0-9.-]*$/);
-			expect(model.note.trim()).toBe(model.note);
-			expect(model.note.length).toBeGreaterThan(0);
-			expect(model.note.endsWith(".")).toBe(true);
+			expect(model.note.en.trim()).toBe(model.note.en);
+			expect(model.note.en).toMatch(/[a-z].*\.$/);
+			expect(model.note.zh.trim()).toBe(model.note.zh);
+			expect(model.note.zh).toMatch(/\p{Script=Han}.*。$/u);
 		}
 	});
 
