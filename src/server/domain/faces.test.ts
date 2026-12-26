@@ -309,11 +309,24 @@ describe("faces", () => {
 		expect(second.photo.faces[0]?.personId).toBeNull();
 		expect(second.suggestions).toHaveLength(1);
 		expect(second.suggestions[0]?.candidates[0]?.personId).toBe(wang);
-		const [question] = await questions();
-		expect(question?.cardId).toBe(card.id);
+		// While the card is a draft, whose face this is belongs to the card's own question:
+		// nothing is asked about the face by itself.
+		expect(await questions()).toEqual([]);
 		const captured = await getCardFaces(ctx.db, card.id);
 		expect(captured.photos.map((photo) => photo.id)).toEqual([second.photo.id]);
 		expect(captured.printed).toEqual([]);
+
+		// A photo that came with no card is asked about by itself.
+		engine.next({ vector: towards(0, 0.8, 6) });
+		const third = await addPersonPhoto(
+			ctx,
+			{ bytes: await photoBytes(30), personId: null, cardId: null },
+			"owner",
+		);
+		expect(third.suggestions[0]?.candidates[0]?.personId).toBe(wang);
+		const asked = await questions();
+		expect(asked.map((item) => item.payload.faceId)).toEqual([third.photo.faces[0]?.id]);
+		expect(asked[0]?.cardId).toBeNull();
 	});
 
 	it("claims nothing when a photo of a person shows several faces", async () => {

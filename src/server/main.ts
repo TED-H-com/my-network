@@ -3,10 +3,13 @@ import { serve } from "@hono/node-server";
 import { hasPassphrase, issueSetupCode, loginMethod } from "./auth/setup.ts";
 import { type AppRuntime, createRuntime, type RuntimeOverrides } from "./bootstrap.ts";
 import type { AppConfig } from "./config.ts";
+import { type CardWork, createCardWork } from "./domain/pipeline.ts";
 import { createApp } from "./http/app.ts";
 
 export interface RunningServer {
 	runtime: AppRuntime;
+	/** The background work on captured cards. Tests wait on it; nothing else needs to. */
+	work: CardWork;
 	port: number;
 	/** Address for clients on this machine. */
 	localUrl: string;
@@ -57,17 +60,36 @@ export async function startServer(
 		dataDir: config.dataDir,
 	});
 
+	const closeServer = (): Promise<void> =>
+		new Promise<void>((resolve) => {
+			server.close(() => resolve());
+			if ("closeAllConnections" in server) server.closeAllConnections();
+		});
+
+	// Cards captured before the last stop are picked up where they were left.
+	const work = createCardWork(runtime.ctx);
+	try {
+		const found = await work.start();
+		if (found.prepare > 0 || found.read > 0 || found.failed > 0 || found.faces) {
+			runtime.ctx.log.info("unfinished card work picked up", { ...found });
+		}
+	} catch (error) {
+		await work.stop();
+		await closeServer();
+		await runtime.close();
+		throw error;
+	}
+
 	let closing: Promise<void> | undefined;
 	const close = (): Promise<void> => {
 		closing ??= (async () => {
-			await new Promise<void>((resolve) => {
-				server.close(() => resolve());
-				if ("closeAllConnections" in server) server.closeAllConnections();
-			});
+			await closeServer();
+			// Running jobs are interrupted and handed back to the queue before storage closes.
+			await work.stop();
 			await runtime.close();
 		})();
 		return closing;
 	};
 
-	return { runtime, port, localUrl, setupCode, close };
+	return { runtime, work, port, localUrl, setupCode, close };
 }

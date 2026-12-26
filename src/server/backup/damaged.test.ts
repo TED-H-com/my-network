@@ -62,6 +62,7 @@ beforeAll(async () => {
 			thumb_sha: key,
 			width: 1,
 			height: 1,
+			faces_model: "",
 			created_at: at,
 		})
 		.execute();

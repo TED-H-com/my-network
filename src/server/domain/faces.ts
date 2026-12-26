@@ -509,28 +509,66 @@ function requireEngine(ctx: Pick<AppContext, "faces">): FaceEngine {
 	return ctx.faces;
 }
 
-/**
- * Stores a photo of a person and the faces in it.
- *
- * When the owner attached the photo to a person and it shows exactly one face, that face is theirs:
- * the owner said so by choosing the photo. With several faces, or with no person given, every
- * face stays unclaimed and the people it resembles are offered instead.
- */
-export async function addPersonPhoto(
-	ctx: PhotoContext,
-	input: NewPhotoInput,
-	actor: string,
-): Promise<PhotoResult> {
-	const original = await normalizePhoto(input.bytes);
-	const thumb = await makeThumbnail(original.bytes);
-	const originalSha = await saveBlob(ctx, ctx.db, original);
-	const thumbSha = await saveBlob(ctx, ctx.db, thumb);
-	const engine = ctx.faces;
-	const prepared = engine === null ? [] : await prepareFaces(ctx, engine, original.bytes);
+/** A photo whose bytes are stored. No record refers to them until `insertPersonPhoto`. */
+export interface StoredPhoto {
+	originalSha: string;
+	thumbSha: string;
+	width: number;
+	height: number;
+}
 
-	const at = ctx.now().toISOString();
+/** Normalises a photo and stores its bytes and its preview. Fails for a file that is no image. */
+export async function storePhotoBlobs(
+	ctx: Pick<AppContext, "db" | "blobs" | "now">,
+	bytes: Uint8Array,
+): Promise<StoredPhoto> {
+	const original = await normalizePhoto(bytes);
+	const thumb = await makeThumbnail(original.bytes);
+	return {
+		originalSha: await saveBlob(ctx, ctx.db, original),
+		thumbSha: await saveBlob(ctx, ctx.db, thumb),
+		width: original.width,
+		height: original.height,
+	};
+}
+
+/** Records a stored photo. The faces in it are found afterwards, by `scanPersonPhoto`. */
+export async function insertPersonPhoto(
+	db: Queryable,
+	at: string,
+	stored: StoredPhoto,
+	owner: { personId: string | null; cardId: string | null },
+): Promise<string> {
 	const photoId = newId();
-	const faceIds = await ctx.db.transaction().execute(async (tx) => {
+	await db
+		.insertInto("person_photo")
+		.values({
+			id: photoId,
+			person_id: owner.personId,
+			card_id: owner.cardId,
+			original_sha: stored.originalSha,
+			thumb_sha: stored.thumbSha,
+			width: stored.width,
+			height: stored.height,
+			faces_model: "",
+			created_at: at,
+		})
+		.execute();
+	return photoId;
+}
+
+/**
+ * Stores a photo of a person without looking at it yet. This is all a capture does while the
+ * phone waits: nothing slow and nothing that can fail for reasons of its own stands between the
+ * owner and a saved photo. `scanPersonPhoto` finds the faces afterwards.
+ */
+export async function storePersonPhoto(
+	ctx: Pick<AppContext, "db" | "blobs" | "now">,
+	input: NewPhotoInput,
+): Promise<string> {
+	const stored = await storePhotoBlobs(ctx, input.bytes);
+	const at = ctx.now().toISOString();
+	return ctx.db.transaction().execute(async (tx) => {
 		if (input.personId !== null) {
 			const person = await tx
 				.selectFrom("person")
@@ -550,43 +588,129 @@ export async function addPersonPhoto(
 				.executeTakeFirst();
 			if (card === undefined) throw new AppError("not_found", "Card not found");
 		}
-		await tx
-			.insertInto("person_photo")
-			.values({
-				id: photoId,
-				person_id: input.personId,
-				card_id: input.cardId,
-				original_sha: originalSha,
-				thumb_sha: thumbSha,
-				width: original.width,
-				height: original.height,
-				created_at: at,
-			})
+		return insertPersonPhoto(tx, at, stored, { personId: input.personId, cardId: input.cardId });
+	});
+}
+
+export interface PhotoScan {
+	/** Faces this scan stored. Empty when the photo had been looked at before. */
+	faceIds: string[];
+	/** For each of those that nobody has claimed: who it may be. */
+	suggestions: PhotoResult["suggestions"];
+}
+
+/**
+ * Finds the faces in a stored photo, once per face model: a photo the current models have looked
+ * at is left alone, so this can be called again after a restart or a failed attempt.
+ *
+ * When the photo belongs to a person and shows exactly one face, that face is theirs: the owner
+ * said so by choosing the photo. With several faces, or with no person given, every face stays
+ * unclaimed and the people it resembles are offered instead.
+ */
+export async function scanPersonPhoto(
+	ctx: PhotoContext,
+	photoId: string,
+	actor: string,
+): Promise<PhotoScan> {
+	const engine = ctx.faces;
+	const photo = await ctx.db
+		.selectFrom("person_photo")
+		.select(["original_sha", "faces_model", "card_id"])
+		.where("id", "=", photoId)
+		.executeTakeFirst();
+	if (photo === undefined) throw new AppError("not_found", "Photo not found");
+	if (engine === null || photo.faces_model === engine.model)
+		return { faceIds: [], suggestions: [] };
+
+	const prepared = await prepareFaces(ctx, engine, await ctx.blobs.get(photo.original_sha));
+	const at = ctx.now().toISOString();
+	const faceIds = await ctx.db.transaction().execute(async (tx) => {
+		// Read again under the transaction: another scan may have finished in the meantime.
+		const current = await tx
+			.selectFrom("person_photo")
+			.select(["faces_model", "person_id"])
+			.where("id", "=", photoId)
+			.executeTakeFirst();
+		if (current === undefined || current.faces_model === engine.model) return [];
+		// What an earlier model found and nobody claimed is replaced; a confirmed face stands,
+		// and no twin is added next to it.
+		const stale = await tx
+			.selectFrom("face")
+			.select("id")
+			.where("person_photo_id", "=", photoId)
+			.where("person_id", "is", null)
 			.execute();
+		for (const row of stale) {
+			await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(row.id) }, "dismissed", {
+				reason: "photo_scanned_again",
+			});
+		}
+		await tx
+			.deleteFrom("face")
+			.where("person_photo_id", "=", photoId)
+			.where("person_id", "is", null)
+			.execute();
+		const claimed = await tx
+			.selectFrom("face")
+			.select("id")
+			.where("person_photo_id", "=", photoId)
+			.limit(1)
+			.executeTakeFirst();
 		const ids =
-			engine === null
-				? []
-				: await insertFaces(
-						tx,
-						at,
-						engine,
-						{ personPhotoId: photoId, cardImageId: null },
-						prepared,
-					);
+			claimed === undefined
+				? await insertFaces(tx, at, engine, { personPhotoId: photoId, cardImageId: null }, prepared)
+				: [];
+		await tx
+			.updateTable("person_photo")
+			.set({ faces_model: engine.model })
+			.where("id", "=", photoId)
+			.execute();
 		const only = ids.length === 1 ? ids[0] : undefined;
-		if (input.personId !== null && only !== undefined) {
-			await assignFace(tx, at, only, input.personId, { actor });
+		if (current.person_id !== null && only !== undefined) {
+			await assignFace(tx, at, only, current.person_id, { actor });
 		}
 		return ids;
 	});
 
+	// While a card is still a draft, "whose face is this?" is the card's own question: the people
+	// its faces resemble are offered as holders of the card. A second question about the face
+	// alone would ask the owner the same thing twice.
+	const draft =
+		photo.card_id === null
+			? undefined
+			: await ctx.db
+					.selectFrom("card")
+					.select("id")
+					.where("id", "=", photo.card_id)
+					.where("status", "=", "draft")
+					.executeTakeFirst();
 	const suggestions: PhotoResult["suggestions"] = [];
 	for (const faceId of faceIds) {
-		const candidates = await ctx.db
-			.transaction()
-			.execute((tx) => suggestForFace(tx, at, faceId, { cardId: input.cardId }));
+		const candidates =
+			draft === undefined
+				? await ctx.db
+						.transaction()
+						.execute((tx) => suggestForFace(tx, at, faceId, { cardId: photo.card_id }))
+				: await candidatesOfUnclaimed(ctx.db, faceId);
 		if (candidates.length > 0) suggestions.push({ faceId, candidates });
 	}
+	return { faceIds, suggestions };
+}
+
+/** People a face nobody has claimed may be. Looks only; asks the owner nothing. */
+async function candidatesOfUnclaimed(db: Queryable, faceId: string): Promise<FaceCandidate[]> {
+	const face = await loadFace(db, faceId);
+	return face.person_id === null ? matchFace(db, faceId) : [];
+}
+
+/** Stores a photo of a person and the faces in it. */
+export async function addPersonPhoto(
+	ctx: PhotoContext,
+	input: NewPhotoInput,
+	actor: string,
+): Promise<PhotoResult> {
+	const photoId = await storePersonPhoto(ctx, input);
+	const { suggestions } = await scanPersonPhoto(ctx, photoId, actor);
 	return { photo: await getPersonPhoto(ctx.db, photoId), suggestions };
 }
 
@@ -675,6 +799,11 @@ export async function detectCardImageFaces(
 			.where("card_image_id", "=", cardImageId)
 			.limit(1)
 			.executeTakeFirst();
+		await tx
+			.updateTable("card_image")
+			.set({ faces_model: engine.model })
+			.where("id", "=", cardImageId)
+			.execute();
 		// A face the owner already confirmed on this image stands; do not add a twin next to it.
 		if (claimed !== undefined) return [];
 		return insertFaces(tx, at, engine, { personPhotoId: null, cardImageId }, prepared);

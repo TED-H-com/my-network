@@ -64,6 +64,13 @@ export type ProcessStatus = (typeof PROCESS_STATUSES)[number];
 export const EXTRACTION_STATUSES = ["pending", "running", "done", "failed", "skipped"] as const;
 export type ExtractionStatus = (typeof EXTRACTION_STATUSES)[number];
 
+/**
+ * Where a card's draft came from: nothing yet, the card's own QR code, the AI reading, or the
+ * owner's hand. Once it is the owner's, an automatic reading no longer replaces it.
+ */
+export const DRAFT_SOURCES = ["none", "qr", "ai", "owner"] as const;
+export type DraftSource = (typeof DRAFT_SOURCES)[number];
+
 export const PERSON_STATUSES = ["active", "merged", "archived"] as const;
 export type PersonStatus = (typeof PERSON_STATUSES)[number];
 

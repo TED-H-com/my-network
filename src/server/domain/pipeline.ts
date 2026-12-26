@@ -1,0 +1,744 @@
+import { draftFromExtraction } from "../../shared/extraction.ts";
+import { describeFailure, formatFailure } from "../../shared/failure.ts";
+import { fullFrameQuad, type Quad } from "../../shared/geometry.ts";
+import { newId } from "../../shared/ids.ts";
+import type { CardSide } from "../../shared/vocab.ts";
+import { createStructuredLLM } from "../ai/factory.ts";
+import type { LlmImage } from "../ai/types.ts";
+import { saveBlob } from "../blobs/blobs.ts";
+import type { AppContext } from "../context.ts";
+import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
+import { hasQrFacts } from "../extract/qr.ts";
+import { draftFromQr, readCard } from "../extract/read.ts";
+import { detectCardQuad } from "../imaging/detect.ts";
+import { makeThumbnail, toModelImage } from "../imaging/normalize.ts";
+import type { QuarterTurn } from "../imaging/types.ts";
+import { warpCard } from "../imaging/warp.ts";
+import { findActiveJob } from "../jobs/queue.ts";
+import {
+	createJobWorker,
+	isRetryable,
+	type JobHandler,
+	type JobRun,
+	type WorkerOptions,
+} from "../jobs/worker.ts";
+import { type DecodedCode, decodeCodes } from "../qr/decode.ts";
+import { parseQrPayload } from "../qr/payload.ts";
+import {
+	CARD_JOBS,
+	cardJobKey,
+	cardJobPayloadSchema,
+	enqueueFaceBackfill,
+	enqueuePrepare,
+	enqueueRead,
+} from "./card-queue.ts";
+import { cardQrFacts, refreshCardCandidates, storedQuad } from "./cards.ts";
+import { detectCardImageFaces, scanPersonPhoto, suggestForFace } from "./faces.ts";
+import { readSetting, resolveLlmSettings } from "./settings.ts";
+
+/**
+ * What happens to a card after it is captured, in the background.
+ *
+ * `card.prepare` works on the pictures: it finds the card in each photo, flattens it, reads the
+ * codes printed on it and looks for faces, on the card and in the portrait taken with it. None of
+ * that needs a network or a key, and when it is done the card can be reviewed.
+ *
+ * `card.read` has the configured AI provider read the card and turns the reading into the draft.
+ * It is the only step that leaves this machine, and the only one that can cost money. Without a
+ * provider it is skipped, and the card is typed in by hand or filled from its own QR code.
+ *
+ * Each job belongs to one revision of the card's pictures. A job that finds the revision has
+ * moved on stops and writes nothing: the newer job owns the card.
+ */
+
+/** Who the change log names for what these jobs do. */
+const JOB_ACTOR = "job";
+
+/** A reading may think and look at two photos; the default of one minute is too short for that. */
+const READ_TIMEOUT_MS = 120_000;
+
+/** More codes than this on one side of a card is a pattern, not information. */
+const MAX_CODES_PER_SIDE = 8;
+
+const SIDE_ORDER: Record<CardSide, number> = { front: 0, back: 1 };
+
+const now = (ctx: Pick<AppContext, "now">): string => ctx.now().toISOString();
+
+function quarterTurn(degrees: number): QuarterTurn {
+	const turn = ((Math.round(degrees) % 360) + 360) % 360;
+	return turn === 90 || turn === 180 || turn === 270 ? turn : 0;
+}
+
+/** The card a job was queued for, or null when its pictures have changed since or it is gone. */
+async function cardAtRevision(
+	db: Queryable,
+	cardId: string,
+	rev: number,
+): Promise<CardTable | null> {
+	const card = await db.selectFrom("card").selectAll().where("id", "=", cardId).executeTakeFirst();
+	return card === undefined || card.image_rev !== rev ? null : card;
+}
+
+/** Changes the card if it is still at the revision the job works on. Tells open screens. */
+async function patchCard(
+	ctx: AppContext,
+	cardId: string,
+	rev: number,
+	patch: Partial<
+		Pick<
+			CardTable,
+			| "process_status"
+			| "process_error"
+			| "extraction_status"
+			| "extraction_error"
+			| "extraction_provider"
+			| "extraction_model"
+		>
+	>,
+): Promise<boolean> {
+	const result = await ctx.db
+		.updateTable("card")
+		.set({ ...patch, updated_at: now(ctx) })
+		.where("id", "=", cardId)
+		.where("image_rev", "=", rev)
+		.executeTakeFirst();
+	const changed = Number(result.numUpdatedRows) > 0;
+	if (changed) ctx.events.publish({ type: "card", cardId });
+	return changed;
+}
+
+async function sidesOf(db: Queryable, cardId: string): Promise<CardImageTable[]> {
+	const rows = await db
+		.selectFrom("card_image")
+		.selectAll()
+		.where("card_id", "=", cardId)
+		.execute();
+	return rows.sort((a, b) => SIDE_ORDER[a.side] - SIDE_ORDER[b.side]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// card.prepare
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Codes printed on a card. The flattened picture is tried first; a code that the flattening
+ * blurred, or that lies outside the outline that was found, is still in the photo.
+ */
+async function readCodes(
+	ctx: AppContext,
+	where: { cardId: string; side: CardSide },
+	cropped: Uint8Array,
+	original: Uint8Array,
+): Promise<DecodedCode[]> {
+	try {
+		let codes = await decodeCodes(cropped);
+		if (codes.length === 0) codes = await decodeCodes(original);
+		const seen = new Set<string>();
+		const unique: DecodedCode[] = [];
+		for (const code of codes) {
+			if (seen.has(code.text)) continue;
+			seen.add(code.text);
+			unique.push(code);
+		}
+		return unique.slice(0, MAX_CODES_PER_SIDE);
+	} catch (error) {
+		// A card without its code is still a card; the code can be read again later.
+		ctx.log.warn("codes on a card could not be read", { ...where, error });
+		return [];
+	}
+}
+
+/**
+ * Looks for a portrait printed on a card picture. On a card that is already filed, each face
+ * found is put to the owner by itself; on a draft the faces belong to the card's own question.
+ */
+async function findPrintedFaces(
+	ctx: AppContext,
+	cardId: string,
+	imageId: string,
+	picture: Uint8Array,
+): Promise<void> {
+	if (ctx.faces === null) return;
+	try {
+		const faceIds = await detectCardImageFaces(ctx, imageId, picture);
+		if (faceIds.length === 0) return;
+		const card = await ctx.db
+			.selectFrom("card")
+			.select("status")
+			.where("id", "=", cardId)
+			.executeTakeFirst();
+		if (card === undefined || card.status === "draft") return;
+		const at = now(ctx);
+		let asked = false;
+		for (const faceId of faceIds) {
+			const candidates = await ctx.db
+				.transaction()
+				.execute((tx) => suggestForFace(tx, at, faceId, { cardId }));
+			asked ||= candidates.length > 0;
+		}
+		if (asked) ctx.events.publish({ type: "review" });
+	} catch (error) {
+		ctx.log.warn("a card picture could not be searched for faces", { cardId, imageId, error });
+	}
+}
+
+/** Flattens one side and stores what was found on it. False when the job is out of date. */
+async function prepareSide(
+	ctx: AppContext,
+	cardId: string,
+	rev: number,
+	image: CardImageTable,
+): Promise<boolean> {
+	const original = await ctx.blobs.get(image.original_sha);
+	const whole = fullFrameQuad(image.original_width, image.original_height);
+	const rotation = quarterTurn(image.rotation);
+
+	// An outline the owner set stands. Otherwise the card is looked for, and not finding it is
+	// no reason to lose it: the whole photo is then kept as the card.
+	const manual = image.crop_method === "manual" ? storedQuad(image) : null;
+	let quad: Quad = manual ?? whole;
+	let method = manual === null ? "full-frame" : "manual";
+	if (manual === null) {
+		try {
+			const found = await detectCardQuad(original);
+			quad = found.quad;
+			method = found.method;
+		} catch (error) {
+			ctx.log.warn("the outline of a card could not be looked for", {
+				cardId,
+				side: image.side,
+				error,
+			});
+		}
+	}
+	let cropped = await warpCard(original, quad, { rotation }).catch((error: unknown) => {
+		if (manual !== null) throw error;
+		ctx.log.warn("a card could not be flattened along its outline", {
+			cardId,
+			side: image.side,
+			error,
+		});
+		return null;
+	});
+	if (cropped === null) {
+		quad = whole;
+		method = "full-frame";
+		cropped = await warpCard(original, quad, { rotation });
+	}
+	const thumb = await makeThumbnail(cropped.bytes);
+	const croppedSha = await saveBlob(ctx, ctx.db, cropped);
+	const thumbSha = await saveBlob(ctx, ctx.db, thumb);
+	const codes = await readCodes(ctx, { cardId, side: image.side }, cropped.bytes, original);
+
+	const at = now(ctx);
+	const written = await ctx.db.transaction().execute(async (tx) => {
+		if ((await cardAtRevision(tx, cardId, rev)) === null) return false;
+		await tx
+			.updateTable("card_image")
+			.set({
+				cropped_sha: croppedSha,
+				thumb_sha: thumbSha,
+				crop_quad_json: JSON.stringify(quad),
+				crop_method: method,
+				updated_at: at,
+			})
+			.where("id", "=", image.id)
+			.execute();
+		await tx.deleteFrom("qr_payload").where("card_image_id", "=", image.id).execute();
+		for (const code of codes) {
+			await tx
+				.insertInto("qr_payload")
+				.values({
+					id: newId(),
+					card_image_id: image.id,
+					format: code.format,
+					text: code.text,
+					kind: parseQrPayload(code.text).kind,
+					created_at: at,
+				})
+				.execute();
+		}
+		return true;
+	});
+	if (!written) return false;
+	await findPrintedFaces(ctx, cardId, image.id, cropped.bytes);
+	return true;
+}
+
+/**
+ * Fills a draft nobody has written yet from the card's own code, and takes that back when the
+ * code is gone. A draft that was read by the AI or edited by the owner is left alone.
+ */
+async function draftFromCodes(ctx: AppContext, cardId: string, rev: number): Promise<void> {
+	const facts = await cardQrFacts(ctx.db, cardId);
+	const at = now(ctx);
+	await ctx.db.transaction().execute(async (tx) => {
+		const card = await cardAtRevision(tx, cardId, rev);
+		if (card === null || card.status !== "draft") return;
+		if (card.draft_source !== "none" && card.draft_source !== "qr") return;
+		const found = hasQrFacts(facts);
+		await tx
+			.updateTable("card")
+			.set({
+				draft_json: found ? JSON.stringify(draftFromQr(facts)) : null,
+				draft_source: found ? "qr" : "none",
+				updated_at: at,
+			})
+			.where("id", "=", cardId)
+			.execute();
+	});
+}
+
+async function preparePictures(
+	ctx: AppContext,
+	cardId: string,
+	rev: number,
+	run: JobRun,
+): Promise<unknown> {
+	if (!(await patchCard(ctx, cardId, rev, { process_status: "running", process_error: "" }))) {
+		return { skipped: "out_of_date" };
+	}
+	const sides = await sidesOf(ctx.db, cardId);
+	for (const image of sides) {
+		run.signal.throwIfAborted();
+		if (!(await prepareSide(ctx, cardId, rev, image))) return { skipped: "out_of_date" };
+	}
+
+	const photos = await ctx.db
+		.selectFrom("person_photo")
+		.select("id")
+		.where("card_id", "=", cardId)
+		.orderBy("id")
+		.execute();
+	for (const photo of photos) {
+		run.signal.throwIfAborted();
+		try {
+			await scanPersonPhoto(ctx, photo.id, JOB_ACTOR);
+		} catch (error) {
+			// The photo is stored; the faces in it are looked for again at the next start.
+			ctx.log.warn("a portrait could not be searched for faces", {
+				cardId,
+				photoId: photo.id,
+				error,
+			});
+		}
+	}
+
+	await draftFromCodes(ctx, cardId, rev);
+	await refreshCardCandidates(ctx, cardId);
+
+	const at = now(ctx);
+	const next = await ctx.db.transaction().execute(async (tx) => {
+		const card = await cardAtRevision(tx, cardId, rev);
+		if (card === null) return "out_of_date";
+		await tx
+			.updateTable("card")
+			.set({ process_status: "ready", process_error: "", updated_at: at })
+			.where("id", "=", cardId)
+			.execute();
+		if (card.status !== "draft" || card.extraction_status !== "pending") return "nothing";
+		await enqueueRead(tx, at, cardId, rev);
+		return "read";
+	});
+	if (next === "out_of_date") return { skipped: "out_of_date" };
+	ctx.events.publish({ type: "card", cardId });
+	if (next === "read") ctx.events.publish({ type: "job" });
+	return { sides: sides.length, portraits: photos.length, next };
+}
+
+async function prepareCard(ctx: AppContext, payload: unknown, run: JobRun): Promise<unknown> {
+	const { cardId, rev } = cardJobPayloadSchema.parse(payload);
+	if ((await cardAtRevision(ctx.db, cardId, rev)) === null) return { skipped: "out_of_date" };
+	try {
+		return await preparePictures(ctx, cardId, rev, run);
+	} catch (error) {
+		// Shutdown or a lost claim is not a failure of the card: the job simply runs again.
+		if (run.signal.aborted) throw error;
+		if (!isRetryable(error) || run.attempt >= run.maxAttempts) {
+			await patchCard(ctx, cardId, rev, {
+				process_status: "failed",
+				process_error: formatFailure(describeFailure(error)),
+			});
+		}
+		throw error;
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// card.read
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Turns the front picture the way the reading says its text runs. A picture whose outline or
+ * orientation the owner set by hand is theirs and stays as it is.
+ */
+async function turnFrontUpright(
+	ctx: AppContext,
+	cardId: string,
+	rev: number,
+	turn: QuarterTurn,
+): Promise<void> {
+	if (turn === 0) return;
+	const front = await ctx.db
+		.selectFrom("card_image")
+		.selectAll()
+		.where("card_id", "=", cardId)
+		.where("side", "=", "front")
+		.executeTakeFirst();
+	if (front === undefined || front.crop_method === "manual") return;
+	const quad = storedQuad(front) ?? fullFrameQuad(front.original_width, front.original_height);
+	const rotation = quarterTurn(front.rotation + turn);
+	const cropped = await warpCard(await ctx.blobs.get(front.original_sha), quad, { rotation });
+	const thumb = await makeThumbnail(cropped.bytes);
+	const croppedSha = await saveBlob(ctx, ctx.db, cropped);
+	const thumbSha = await saveBlob(ctx, ctx.db, thumb);
+	const at = now(ctx);
+	const written = await ctx.db.transaction().execute(async (tx) => {
+		if ((await cardAtRevision(tx, cardId, rev)) === null) return false;
+		const result = await tx
+			.updateTable("card_image")
+			.set({ cropped_sha: croppedSha, thumb_sha: thumbSha, rotation, updated_at: at })
+			.where("id", "=", front.id)
+			.where("original_sha", "=", front.original_sha)
+			.where("crop_method", "!=", "manual")
+			.executeTakeFirst();
+		return Number(result.numUpdatedRows) > 0;
+	});
+	if (!written) return;
+	// A portrait that lay on its side is only found now.
+	await findPrintedFaces(ctx, cardId, front.id, cropped.bytes);
+}
+
+async function readCardJob(ctx: AppContext, payload: unknown, run: JobRun): Promise<unknown> {
+	const { cardId, rev } = cardJobPayloadSchema.parse(payload);
+	const card = await cardAtRevision(ctx.db, cardId, rev);
+	if (card === null) return { skipped: "out_of_date" };
+	// Only a draft is read, and only once per request: a reading costs money.
+	if (card.status !== "draft") return { skipped: "not_a_draft" };
+	if (card.extraction_status !== "pending" && card.extraction_status !== "running") {
+		return { skipped: "already_read" };
+	}
+
+	const settings = await resolveLlmSettings(ctx);
+	if (settings === null) {
+		await patchCard(ctx, cardId, rev, { extraction_status: "skipped", extraction_error: "" });
+		return { skipped: "no_provider" };
+	}
+	await patchCard(ctx, cardId, rev, {
+		extraction_status: "running",
+		extraction_provider: settings.provider,
+		extraction_model: settings.model,
+	});
+
+	try {
+		const images: LlmImage[] = [];
+		for (const side of await sidesOf(ctx.db, cardId)) {
+			const picture = await ctx.blobs.get(side.cropped_sha ?? side.original_sha);
+			images.push({ mime: "image/jpeg", bytes: (await toModelImage(picture)).bytes });
+		}
+		const qr = await cardQrFacts(ctx.db, cardId);
+		const { language } = await readSetting(ctx.db, "preferences");
+		const llm = createStructuredLLM({ ...settings, timeoutMs: READ_TIMEOUT_MS });
+		const reading = await readCard(llm, {
+			images,
+			language,
+			signal: run.signal,
+			...(hasQrFacts(qr) ? { qr } : {}),
+		});
+
+		const at = now(ctx);
+		const outcome = await ctx.db.transaction().execute(async (tx) => {
+			const current = await cardAtRevision(tx, cardId, rev);
+			if (current === null || current.status !== "draft") return "out_of_date";
+			// What the owner typed in the meantime is theirs; the reading is kept beside it.
+			const replace = current.draft_source !== "owner";
+			await tx
+				.updateTable("card")
+				.set({
+					extraction_status: "done",
+					extraction_error: "",
+					extraction_model: reading.model,
+					extraction_json: JSON.stringify(reading.extraction),
+					...(replace
+						? {
+								draft_json: JSON.stringify(draftFromExtraction(reading.extraction)),
+								draft_source: "ai" as const,
+							}
+						: {}),
+					updated_at: at,
+				})
+				.where("id", "=", cardId)
+				.execute();
+			return replace ? "draft_replaced" : "draft_kept";
+		});
+		if (outcome === "out_of_date") return { skipped: "out_of_date" };
+
+		try {
+			await turnFrontUpright(
+				ctx,
+				cardId,
+				rev,
+				quarterTurn(Number(reading.extraction.uprightRotation)),
+			);
+		} catch (error) {
+			// The reading is stored; a picture that stays sideways can be turned by hand.
+			ctx.log.warn("a card picture could not be turned upright", { cardId, error });
+		}
+		await refreshCardCandidates(ctx, cardId);
+		ctx.events.publish({ type: "card", cardId });
+		return { model: reading.model, usage: reading.usage, draft: outcome };
+	} catch (error) {
+		if (run.signal.aborted) throw error;
+		// While another attempt is coming the card says so; after the last one it says why not.
+		const final = !isRetryable(error) || run.attempt >= run.maxAttempts;
+		await patchCard(ctx, cardId, rev, {
+			extraction_status: final ? "failed" : "running",
+			extraction_error: formatFailure(describeFailure(error)),
+		});
+		throw error;
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// faces.backfill
+// ---------------------------------------------------------------------------------------------
+
+/** Photos and card pictures the installed face models have not looked at. */
+async function unseenByFaceModels(db: Queryable, model: string) {
+	const photos = await db
+		.selectFrom("person_photo")
+		.select(["id", "card_id"])
+		.where("faces_model", "!=", model)
+		.orderBy("id")
+		.execute();
+	// A card whose pictures are still being prepared gets its faces from that job.
+	const images = await db
+		.selectFrom("card_image")
+		.innerJoin("card", "card.id", "card_image.card_id")
+		.select([
+			"card_image.id as id",
+			"card_image.card_id as card_id",
+			"card_image.cropped_sha as sha",
+		])
+		.where("card_image.faces_model", "!=", model)
+		.where("card_image.cropped_sha", "is not", null)
+		.where("card.process_status", "=", "ready")
+		.orderBy("card_image.id")
+		.execute();
+	return { photos, images };
+}
+
+/**
+ * Looks for faces in everything stored before the face models were installed (or before they
+ * were replaced). Runs once at start when there is such a backlog.
+ */
+async function backfillFaces(ctx: AppContext, run: JobRun): Promise<unknown> {
+	const engine = ctx.faces;
+	if (engine === null) return { skipped: "no_face_models" };
+	const { photos, images } = await unseenByFaceModels(ctx.db, engine.model);
+	const cards = new Set<string>();
+	let failed = 0;
+	for (const photo of photos) {
+		run.signal.throwIfAborted();
+		try {
+			await scanPersonPhoto(ctx, photo.id, JOB_ACTOR);
+			if (photo.card_id !== null) cards.add(photo.card_id);
+		} catch (error) {
+			failed += 1;
+			ctx.log.warn("a portrait could not be searched for faces", { photoId: photo.id, error });
+		}
+	}
+	for (const image of images) {
+		run.signal.throwIfAborted();
+		if (image.sha === null) continue;
+		// `findPrintedFaces` reports its own failures and leaves the picture marked as unseen.
+		await findPrintedFaces(ctx, image.card_id, image.id, await ctx.blobs.get(image.sha));
+		cards.add(image.card_id);
+	}
+	// New faces are new evidence for whose card a draft is.
+	for (const cardId of cards) await refreshCardCandidates(ctx, cardId);
+	if (photos.length > 0 || images.length > 0) ctx.events.publish({ type: "review" });
+	return { photos: photos.length, cardPictures: images.length, failed };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Start, stop, and picking up after a restart
+// ---------------------------------------------------------------------------------------------
+
+export function cardJobHandlers(ctx: AppContext): {
+	pictures: Record<string, JobHandler>;
+	reading: Record<string, JobHandler>;
+} {
+	return {
+		pictures: {
+			[CARD_JOBS.prepare]: (payload, run) => prepareCard(ctx, payload, run),
+			[CARD_JOBS.faces]: (_payload, run) => backfillFaces(ctx, run),
+		},
+		reading: {
+			[CARD_JOBS.read]: (payload, run) => readCardJob(ctx, payload, run),
+		},
+	};
+}
+
+export interface Reconciliation {
+	/** Cards whose pictures were queued again. */
+	prepare: number;
+	/** Cards queued again for reading. */
+	read: number;
+	/** Cards marked as failed because their job had been given up. */
+	failed: number;
+	/** Whether a search for faces in older photos was queued. */
+	faces: boolean;
+}
+
+/**
+ * Makes the queue agree with the cards. Normally it does: a card and its job are written in one
+ * transaction. They part ways when a process dies on every attempt and the queue gives the job
+ * up without its handler ever recording why. Then the card would wait for ever; here it is
+ * queued again, or marked as failed if the queue has already given up on exactly this work.
+ */
+export async function reconcileCards(ctx: AppContext): Promise<Reconciliation> {
+	const at = now(ctx);
+	const result: Reconciliation = { prepare: 0, read: 0, failed: 0, faces: false };
+
+	const settle = async (
+		kind: "prepare" | "read",
+		card: { id: string; image_rev: number },
+	): Promise<void> => {
+		const key = cardJobKey(kind, card.id, card.image_rev);
+		if ((await findActiveJob(ctx.db, key)) !== null) return;
+		const last = await ctx.db
+			.selectFrom("job")
+			.select(["status", "last_error"])
+			.where("dedupe_key", "=", key)
+			.orderBy("id", "desc")
+			.limit(1)
+			.executeTakeFirst();
+		if (last?.status === "failed") {
+			const why = formatFailure({
+				code: "internal",
+				reason: "gave_up",
+				message: last.last_error === "" ? "The work was interrupted every time" : last.last_error,
+			});
+			await patchCard(
+				ctx,
+				card.id,
+				card.image_rev,
+				kind === "prepare"
+					? { process_status: "failed", process_error: why }
+					: { extraction_status: "failed", extraction_error: why },
+			);
+			result.failed += 1;
+			return;
+		}
+		if (kind === "prepare") await enqueuePrepare(ctx.db, at, card.id, card.image_rev);
+		else await enqueueRead(ctx.db, at, card.id, card.image_rev);
+		result[kind] += 1;
+	};
+
+	const unprepared = await ctx.db
+		.selectFrom("card")
+		.select(["id", "image_rev"])
+		.where("process_status", "in", ["queued", "running"])
+		.orderBy("id")
+		.execute();
+	for (const card of unprepared) await settle("prepare", card);
+
+	const unread = await ctx.db
+		.selectFrom("card")
+		.select(["id", "image_rev"])
+		.where("status", "=", "draft")
+		.where("process_status", "=", "ready")
+		.where("extraction_status", "in", ["pending", "running"])
+		.orderBy("id")
+		.execute();
+	for (const card of unread) await settle("read", card);
+
+	if (ctx.faces !== null) {
+		const unseen = await unseenByFaceModels(ctx.db, ctx.faces.model);
+		if (unseen.photos.length > 0 || unseen.images.length > 0) {
+			await enqueueFaceBackfill(ctx.db, at);
+			result.faces = true;
+		}
+	}
+	if (result.prepare > 0 || result.read > 0 || result.faces) ctx.events.publish({ type: "job" });
+	return result;
+}
+
+export interface CardWorkOptions
+	extends Pick<WorkerOptions, "pollMs" | "leaseMs" | "retryDelayMs"> {
+	/** Cards read by the AI provider at the same time. Default 3. */
+	readConcurrency?: number;
+	/** How often the queue is checked against the cards while running. Default 10 minutes. */
+	reconcileMs?: number;
+}
+
+export interface CardWork {
+	/** Picks up what an earlier run left unfinished, then starts working. */
+	start(): Promise<Reconciliation>;
+	/** Interrupts what is running and hands it back to the queue. */
+	stop(): Promise<void>;
+	/** Resolves once every card job that is due has run. */
+	idle(): Promise<void>;
+}
+
+/**
+ * The background work of this process. Pictures are worked on one card at a time: flattening is
+ * heavy and happens on the main thread, so doing two at once would only make both slower.
+ * Readings wait on a provider instead, so several run side by side, and a slow answer never
+ * keeps the next captured card from being flattened.
+ */
+export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): CardWork {
+	const handlers = cardJobHandlers(ctx);
+	const shared: WorkerOptions = {
+		...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
+		...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
+		...(options.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
+	};
+	const pictures = createJobWorker(ctx, handlers.pictures, { ...shared, concurrency: 1 });
+	const reading = createJobWorker(ctx, handlers.reading, {
+		...shared,
+		concurrency: Math.max(1, options.readConcurrency ?? 3),
+	});
+	const kinds = [...Object.keys(handlers.pictures), ...Object.keys(handlers.reading)];
+	let timer: NodeJS.Timeout | undefined;
+
+	const due = async (): Promise<boolean> => {
+		const row = await ctx.db
+			.selectFrom("job")
+			.select("id")
+			.where("status", "=", "queued")
+			.where("kind", "in", kinds)
+			.where("run_after", "<=", now(ctx))
+			.limit(1)
+			.executeTakeFirst();
+		return row !== undefined;
+	};
+
+	return {
+		async start() {
+			const found = await reconcileCards(ctx);
+			pictures.start();
+			reading.start();
+			timer = setInterval(() => {
+				reconcileCards(ctx).catch((error: unknown) =>
+					ctx.log.error("cards could not be checked against the queue", { error }),
+				);
+			}, options.reconcileMs ?? 600_000);
+			timer.unref();
+			return found;
+		},
+		async stop() {
+			if (timer !== undefined) clearInterval(timer);
+			timer = undefined;
+			await Promise.all([pictures.stop(), reading.stop()]);
+		},
+		async idle() {
+			do {
+				await pictures.idle();
+				await reading.idle();
+				// A reading may have been queued by the pictures, and the other way round.
+			} while (await due());
+		},
+	};
+}

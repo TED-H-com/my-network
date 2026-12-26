@@ -103,12 +103,23 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("extraction_error", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("extraction_json", "text")
 					.addColumn("draft_json", "text")
+					.addColumn("draft_source", "text", (c) => c.notNull().defaultTo("none"))
+					.addColumn("image_rev", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("client_key", "text")
 					.addColumn("created_at", "text", (c) => c.notNull())
 					.addColumn("updated_at", "text", (c) => c.notNull())
 					.addColumn("confirmed_at", "text")
 					.execute();
 				await s.createIndex("card_person_idx").on("card").column("person_id").execute();
 				await s.createIndex("card_status_idx").on("card").columns(["status", "id"]).execute();
+				// An upload that is sent twice (a retry on a bad connection) makes one card.
+				await s
+					.createIndex("card_client_key_idx")
+					.on("card")
+					.column("client_key")
+					.unique()
+					.where("client_key", "is not", null)
+					.execute();
 
 				await s
 					.createTable("identity")
@@ -194,6 +205,8 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("rotation", "integer", (c) => c.notNull().defaultTo(0))
 					.addColumn("original_width", "integer", (c) => c.notNull())
 					.addColumn("original_height", "integer", (c) => c.notNull())
+					.addColumn("faces_model", "text", (c) => c.notNull().defaultTo(""))
+
 					.addColumn("created_at", "text", (c) => c.notNull())
 					.addColumn("updated_at", "text", (c) => c.notNull())
 					.addUniqueConstraint("card_image_side_unique", ["card_id", "side"])
@@ -241,10 +254,12 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("thumb_sha", "text", (c) => c.notNull().references("blob.sha256"))
 					.addColumn("width", "integer", (c) => c.notNull())
 					.addColumn("height", "integer", (c) => c.notNull())
+					.addColumn("faces_model", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("created_at", "text", (c) => c.notNull())
 					.execute();
 				await s
 					.createIndex("person_photo_person_idx")
+
 					.on("person_photo")
 					.column("person_id")
 					.execute();

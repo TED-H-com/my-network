@@ -1,13 +1,24 @@
 import { z } from "zod";
 import { bilingualSchema } from "./bilingual.ts";
+import { relationshipSchema } from "./confirm.ts";
+import { cardDraftSchema, cardExtractionSchema } from "./extraction.ts";
 import { quadSchema } from "./geometry.ts";
 import { isIsoDate } from "./ids.ts";
-import { organizationSummarySchema, personSummarySchema, tagWithCountSchema } from "./model.ts";
+import {
+	faceSchema,
+	organizationSummarySchema,
+	personPhotoSchema,
+	personSummarySchema,
+	tagWithCountSchema,
+} from "./model.ts";
+import { personCandidateSchema } from "./review.ts";
 import {
 	CARD_SIDES,
 	CARD_STATUSES,
+	DRAFT_SOURCES,
 	EXTRACTION_STATUSES,
 	ORG_KINDS,
+	PROCESS_STATUSES,
 	TAG_CATEGORIES,
 } from "./vocab.ts";
 
@@ -131,10 +142,16 @@ export type CardImage = z.infer<typeof cardImageSchema>;
 export const cardSummarySchema = z.object({
 	id: z.string(),
 	status: z.enum(CARD_STATUSES),
+	/** Where the background work (crop, codes, faces, reading) stands. */
+	processStatus: z.enum(PROCESS_STATUSES),
 	extractionStatus: z.enum(EXTRACTION_STATUSES),
 	personId: z.string().nullable(),
 	receivedDate: z.string().nullable(),
+	/** The holder's name and main organisation as the card's draft has them, for captions. */
+	name: bilingualSchema,
+	organization: bilingualSchema,
 	createdAt: z.string(),
+	updatedAt: z.string(),
 	images: z.array(cardImageSchema),
 });
 export type CardSummary = z.infer<typeof cardSummarySchema>;
@@ -151,6 +168,80 @@ export const pageQuerySchema = z.object({
 	cursor: z.string().min(1).optional(),
 });
 export type PageQuery = z.infer<typeof pageQuerySchema>;
+
+/** `active`: everything that is not archived. `draft`: cards still waiting to be confirmed. */
+export const CARD_FILTERS = ["active", "draft", "confirmed", "archived"] as const;
+
+export const cardsQuerySchema = pageQuerySchema.extend({
+	status: z.enum(CARD_FILTERS).default("active"),
+	personId: z.string().min(1).optional(),
+});
+export type CardsQuery = z.infer<typeof cardsQuerySchema>;
+
+/** A QR or similar code found on a card, as decoded. */
+export const cardCodeSchema = z.object({
+	id: z.string(),
+	imageId: z.string(),
+	side: z.enum(CARD_SIDES),
+	format: z.string(),
+	/** What the content is: vcard, mecard, url, email, phone or text. */
+	kind: z.string(),
+	text: z.string(),
+});
+export type CardCode = z.infer<typeof cardCodeSchema>;
+
+/** Someone already stored who may be the holder of a card, with the evidence. */
+export const cardCandidateSchema = personCandidateSchema.extend({ person: personSummarySchema });
+export type CardCandidate = z.infer<typeof cardCandidateSchema>;
+
+/** Everything the review screen of one card shows. */
+export const cardDetailSchema = cardSummarySchema.extend({
+	processError: z.string(),
+	extractionProvider: z.string(),
+	extractionModel: z.string(),
+	extractionError: z.string(),
+	draftSource: z.enum(DRAFT_SOURCES),
+	/** The working copy. Empty until something has been read or typed. */
+	draft: cardDraftSchema,
+	/** What the AI read, untouched by later edits. Null when nothing was read. */
+	extraction: cardExtractionSchema.nullable(),
+	relationship: relationshipSchema,
+	codes: z.array(cardCodeSchema),
+	/** Photos of the person taken or chosen with this card. */
+	photos: z.array(personPhotoSchema),
+	/** Portraits printed on the card itself. */
+	printedFaces: z.array(faceSchema),
+	/** The person the card belongs to, once confirmed. */
+	person: personSummarySchema.nullable(),
+	introducer: personSummarySchema.nullable(),
+	/** For a draft: people already stored who may be the holder. Never applied automatically. */
+	candidates: z.array(cardCandidateSchema),
+	/** Counts changes to the card's pictures; background results for an older count are dropped. */
+	imageRev: z.number().int(),
+	confirmedAt: z.string().nullable(),
+});
+export type CardDetail = z.infer<typeof cardDetailSchema>;
+
+export const cardDraftSaveSchema = z.object({ draft: cardDraftSchema });
+export type CardDraftSave = z.infer<typeof cardDraftSaveSchema>;
+
+/** The outline and orientation of a card picture, set by hand. */
+export const cardImageAdjustSchema = z.object({
+	/**
+	 * Card corners in pixels of the stored photo, clockwise from the top left. Null keeps the
+	 * outline the picture has now.
+	 */
+	quad: quadSchema.nullable(),
+	/** Quarter turns clockwise applied after flattening. */
+	rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
+});
+export type CardImageAdjust = z.infer<typeof cardImageAdjustSchema>;
+
+export const cardReprocessSchema = z.object({
+	/** True lets the new reading replace a draft the owner has already edited. */
+	replaceDraft: z.boolean().default(false),
+});
+export type CardReprocess = z.infer<typeof cardReprocessSchema>;
 
 export function blobUrl(sha256: string): string {
 	return `/api/blobs/${sha256}`;

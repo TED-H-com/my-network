@@ -60,6 +60,34 @@ export async function makeThumbnail(input: Uint8Array, maxSide = 480): Promise<E
 	}
 }
 
+/** Longest side of a picture sent to a language model. Small print stays legible at this size. */
+export const MAX_MODEL_SIDE = 2048;
+
+/**
+ * The picture as a language model is given it: JPEG, longest side at most `MAX_MODEL_SIDE`. A
+ * stored card can be several megabytes; this keeps a two-sided request well inside every
+ * provider's limits without costing the model anything it could read.
+ */
+export async function toModelImage(input: Uint8Array): Promise<EncodedImage> {
+	try {
+		const { data, info } = await decode(input)
+			.rotate()
+			.resize({
+				width: MAX_MODEL_SIDE,
+				height: MAX_MODEL_SIDE,
+				fit: "inside",
+				withoutEnlargement: true,
+			})
+			.flatten({ background: "#ffffff" })
+			.toColourspace("srgb")
+			.jpeg({ quality: 88, mozjpeg: true })
+			.toBuffer({ resolveWithObject: true });
+		return { bytes: data, mime: "image/jpeg", width: info.width, height: info.height };
+	} catch (error) {
+		throw unsupported(error);
+	}
+}
+
 export async function imageSize(input: Uint8Array): Promise<{ width: number; height: number }> {
 	try {
 		const meta = await decode(input).metadata();

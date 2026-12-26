@@ -23,7 +23,13 @@ export function embedding(weights: Record<number, number>): Float32Array {
 /** Stores a small real image as a portrait photo and returns its id. */
 export async function insertPhoto(
 	ctx: AppContext,
-	options: { personId?: string | null; cardId?: string | null; shade?: number } = {},
+	options: {
+		personId?: string | null;
+		cardId?: string | null;
+		shade?: number;
+		/** Which engine has looked at the photo. Default: the test engine. Empty: none yet. */
+		facesModel?: string;
+	} = {},
 ): Promise<string> {
 	const shade = options.shade ?? Math.floor(Math.random() * 255);
 	const bytes = await sharp({
@@ -43,6 +49,7 @@ export async function insertPhoto(
 			thumb_sha: sha,
 			width: 64,
 			height: 64,
+			faces_model: options.facesModel ?? TEST_FACE_MODEL,
 			created_at: ctx.now().toISOString(),
 		})
 		.execute();

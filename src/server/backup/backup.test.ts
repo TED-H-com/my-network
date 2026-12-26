@@ -86,6 +86,7 @@ async function seed() {
 			thumb_sha: image.thumb_sha ?? image.original_sha,
 			width: image.original_width,
 			height: image.original_height,
+			faces_model: "",
 			created_at: at,
 		})
 		.execute();

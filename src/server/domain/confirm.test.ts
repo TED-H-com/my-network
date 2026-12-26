@@ -331,7 +331,10 @@ describe("confirming a card", () => {
 		).rejects.toMatchObject({ code: "bad_request" });
 		expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([]);
 		expect(await ctx.db.selectFrom("organization").select("id").execute()).toEqual([]);
-		expect(await ctx.db.selectFrom("change_log").select("id").execute()).toEqual([]);
+		// Only the capture itself is on record.
+		expect(
+			await ctx.db.selectFrom("change_log").select(["entity_type", "action"]).execute(),
+		).toEqual([{ entity_type: "card", action: "create" }]);
 	});
 
 	it("keeps unreadable fields on the review list until the owner clears them", async () => {

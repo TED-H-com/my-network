@@ -4,6 +4,7 @@ import type {
 	CardSide,
 	CardStatus,
 	ContactKind,
+	DraftSource,
 	ExtractionStatus,
 	OrgKind,
 	PersonStatus,
@@ -152,7 +153,21 @@ export interface CardTable {
 	extraction_json: string | null;
 	/** The owner's working copy until the card is confirmed, then the confirmed content. */
 	draft_json: string | null;
+	/**
+	 * Where the draft came from. A draft the owner has saved is never replaced by a later
+	 * automatic reading.
+	 */
+	draft_source: DraftSource;
+	/**
+	 * Counts changes to the card's pictures (a side added or retaken, a crop set by hand).
+	 * Background work is queued for one revision and discards its result when the pictures have
+	 * changed since.
+	 */
+	image_rev: number;
+	/** Chosen by the uploading client, so that sending the same capture twice makes one card. */
+	client_key: string | null;
 	created_at: string;
+
 	updated_at: string;
 	confirmed_at: string | null;
 }
@@ -171,6 +186,11 @@ export interface CardImageTable {
 	rotation: number;
 	original_width: number;
 	original_height: number;
+	/**
+	 * Face models that last looked at this picture for a printed portrait. Empty: none has yet,
+	 * for instance because the model files were installed later.
+	 */
+	faces_model: string;
 	created_at: string;
 	updated_at: string;
 }
@@ -198,6 +218,8 @@ export interface PersonPhotoTable {
 	thumb_sha: string;
 	width: number;
 	height: number;
+	/** Face models that last looked at this photo. Empty: none has yet. */
+	faces_model: string;
 	created_at: string;
 }
 

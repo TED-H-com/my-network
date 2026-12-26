@@ -3,8 +3,8 @@ import { bodyLimit } from "hono/body-limit";
 import {
 	cardListSchema,
 	cardSummarySchema,
+	cardsQuerySchema,
 	healthSchema,
-	pageQuerySchema,
 } from "../../shared/api.ts";
 import { AppError, badRequest, toErrorBody } from "../../shared/errors.ts";
 import type { ScryptCost } from "../auth/passphrase.ts";
@@ -82,7 +82,7 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	});
 
 	app.get("/api/cards", async (c) => {
-		const query = pageQuerySchema.parse(c.req.query());
+		const query = cardsQuerySchema.parse(c.req.query());
 		return c.json(cardListSchema.parse(await listCards(ctx.db, query)));
 	});
 

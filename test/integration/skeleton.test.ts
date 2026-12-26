@@ -161,8 +161,69 @@ describe("walking skeleton: photo in, stored card out", () => {
 				body: cardForm(await renderTestCard()),
 			});
 			expect(created.status).toBe(201);
+			const card = cardSummarySchema.parse(await created.json());
+			expect(card.processStatus).toBe("queued");
+
+			// The server works on the card by itself; no provider is configured, so nothing is read.
+			await server.work.idle();
+			const prepared = await fetch(`${server.localUrl}/api/cards/${card.id}`, {
+				headers: { Cookie: cookie },
+			});
+			const after = cardSummarySchema.parse(await prepared.json());
+			expect(after).toMatchObject({ processStatus: "ready", extractionStatus: "skipped" });
+			expect(after.images[0]?.croppedSha).toMatch(/^[0-9a-f]{64}$/);
+			const flattened = await fetch(`${server.localUrl}/api/blobs/${after.images[0]?.croppedSha}`, {
+				headers: { Cookie: cookie },
+			});
+			expect(flattened.status).toBe(200);
+			expect(flattened.headers.get("content-type")).toBe("image/jpeg");
 		} finally {
 			await server.close();
+		}
+	});
+
+	it("finishes a card that was captured just before the server stopped", async () => {
+		await runtime.close();
+		const first = await startServer(runtime.config);
+		let cardId: string;
+		let cookie: string;
+		try {
+			const setup = await fetch(`${first.localUrl}/api/setup`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ code: first.setupCode, passphrase: TEST_PASSPHRASE }),
+			});
+			cookie = cookieFrom(setup) ?? "";
+			const created = await fetch(`${first.localUrl}/api/cards`, {
+				method: "POST",
+				headers: { Cookie: cookie, Origin: first.localUrl },
+				body: cardForm(await renderTestCard()),
+			});
+			cardId = cardSummarySchema.parse(await created.json()).id;
+		} finally {
+			// Stopped at once: the card may or may not have been worked on yet.
+			await first.close();
+		}
+
+		const second = await startServer(runtime.config);
+		try {
+			expect(second.setupCode).toBeNull();
+			await second.work.idle();
+			const response = await fetch(`${second.localUrl}/api/cards/${cardId}`, {
+				headers: { Cookie: cookie },
+			});
+			expect(cardSummarySchema.parse(await response.json())).toMatchObject({
+				processStatus: "ready",
+				extractionStatus: "skipped",
+			});
+			const unfinished = await second.runtime.ctx.db
+				.selectFrom("job")
+				.select("id")
+				.where("status", "in", ["queued", "running"])
+				.execute();
+			expect(unfinished).toEqual([]);
+		} finally {
+			await second.close();
 		}
 	});
 });
