@@ -1,0 +1,218 @@
+import { AppError } from "../../shared/errors.ts";
+import type {
+	DuplicatePersonPayload,
+	FaceMatchPayload,
+	TagSuggestionPayload,
+} from "../../shared/review.ts";
+import type { ReviewAnswer, ReviewAnswerResult, ReviewList } from "../../shared/review-answer.ts";
+import type { AppContext } from "../context.ts";
+import type { Queryable, ReviewItemTable } from "../db/schema.ts";
+import { inChunks } from "../db/util.ts";
+import { resolveTitleHistory, tagKey } from "./confirm.ts";
+import { assignFace, rejectFace } from "./faces.ts";
+import { currentPersonId, mergePeople } from "./merge.ts";
+import { loadPersonSummaries } from "./people-read.ts";
+import {
+	closeReviewItems,
+	countOpenReviewItems,
+	getReviewRow,
+	listReviewItems,
+	type ReviewQuery,
+	reviewPayload,
+	toReviewItem,
+} from "./review.ts";
+import { tagPeople } from "./tags.ts";
+
+/**
+ * What answering a question does. The review list is where the system puts everything it was not
+ * sure about; each answer here is the owner's decision, applied in one transaction.
+ */
+
+type Ctx = Pick<AppContext, "db" | "now">;
+
+function refuse(row: ReviewItemTable, action: string): never {
+	throw new AppError("bad_request", `A ${row.kind} question cannot be answered with "${action}"`);
+}
+
+async function finish(db: Queryable, itemId: string, personId: string | null) {
+	return { item: toReviewItem(await getReviewRow(db, itemId)), personId };
+}
+
+export async function answerReviewItem(
+	ctx: Ctx,
+	itemId: string,
+	answer: ReviewAnswer,
+	actor: string,
+): Promise<ReviewAnswerResult> {
+	const at = ctx.now().toISOString();
+	const row = await getReviewRow(ctx.db, itemId);
+	if (row.status !== "open") throw new AppError("conflict", "This question is already answered");
+
+	if (answer.action === "dismiss") {
+		await closeReviewItems(ctx.db, at, { ids: [itemId] }, "dismissed", { by: actor });
+		return finish(ctx.db, itemId, row.person_id);
+	}
+
+	switch (row.kind) {
+		case "field_uncertain": {
+			if (answer.action !== "checked") refuse(row, answer.action);
+			await closeReviewItems(ctx.db, at, { ids: [itemId] }, "resolved", { by: actor });
+			return finish(ctx.db, itemId, row.person_id);
+		}
+
+		case "title_history": {
+			if (answer.action !== "title_history") refuse(row, answer.action);
+			await resolveTitleHistory(ctx, itemId, answer.decision, actor);
+			return finish(ctx.db, itemId, row.person_id);
+		}
+
+		case "duplicate_person": {
+			const payload: DuplicatePersonPayload = reviewPayload(row, "duplicate_person");
+			if (payload.scope === "card") {
+				// Whose card it is gets decided on the card itself, by confirming it.
+				throw new AppError(
+					"bad_request",
+					"Open the card and choose the person there; that answers this question",
+					{ details: { cardId: row.card_id } },
+				);
+			}
+			if (answer.action === "different") {
+				await closeReviewItems(ctx.db, at, { ids: [itemId] }, "dismissed", {
+					answer: "different",
+				});
+				return finish(ctx.db, itemId, null);
+			}
+			if (answer.action !== "merge") refuse(row, answer.action);
+			// Either record may itself have been merged since the question was asked.
+			const [first, second] = await Promise.all(
+				payload.personIds.map((id) => currentPersonId(ctx.db, id)),
+			);
+			const keep = await currentPersonId(ctx.db, answer.keepPersonId);
+			if (first === undefined || second === undefined || (keep !== first && keep !== second)) {
+				throw new AppError("bad_request", "The record to keep must be one of the two in question");
+			}
+			if (first !== second) {
+				// `mergePeople` closes the pair's question itself, as part of the merge.
+				await mergePeople(ctx, keep, keep === first ? second : first, actor);
+			}
+			await closeReviewItems(ctx.db, at, { ids: [itemId] }, "resolved", { keptId: keep });
+			return finish(ctx.db, itemId, keep);
+		}
+
+		case "face_match": {
+			const payload: FaceMatchPayload = reviewPayload(row, "face_match");
+			if (answer.action === "assign_face") {
+				const personId = await currentPersonId(ctx.db, answer.personId);
+				await ctx.db
+					.transaction()
+					.execute((tx) => assignFace(tx, at, payload.faceId, personId, { actor }));
+				return finish(ctx.db, itemId, personId);
+			}
+			if (answer.action !== "reject_face") refuse(row, answer.action);
+			await ctx.db.transaction().execute((tx) =>
+				rejectFace(
+					tx,
+					at,
+					payload.faceId,
+					payload.candidates.map((candidate) => candidate.personId),
+				),
+			);
+			return finish(ctx.db, itemId, null);
+		}
+
+		case "tag_suggestion": {
+			if (answer.action !== "accept_tags") refuse(row, answer.action);
+			const payload: TagSuggestionPayload = reviewPayload(row, "tag_suggestion");
+			if (row.person_id === null) {
+				await closeReviewItems(ctx.db, at, { ids: [itemId] }, "dismissed", {
+					reason: "person_gone",
+				});
+				return finish(ctx.db, itemId, null);
+			}
+			const personId = await currentPersonId(ctx.db, row.person_id);
+			const offered = new Set(payload.tags.map((tag) => tagKey(tag.category, tag.name)));
+			const accepted = answer.tags.filter((tag) => offered.has(tagKey(tag.category, tag.name)));
+			if (accepted.length !== answer.tags.length) {
+				throw new AppError("bad_request", "Only the suggested tags can be accepted here");
+			}
+			await ctx.db.transaction().execute(async (tx) => {
+				for (const tag of accepted) {
+					await tagPeople(tx, at, [personId], tag, "add", { actor, source: "ai" });
+				}
+				await closeReviewItems(tx, at, { ids: [itemId] }, "resolved", {
+					accepted: accepted.map((tag) => tag.name),
+				});
+			});
+			return finish(ctx.db, itemId, personId);
+		}
+	}
+}
+
+/** The people, faces and cards a page of questions mentions. */
+export async function listReviewWithContext(
+	db: Queryable,
+	query: ReviewQuery,
+): Promise<ReviewList> {
+	const page = await listReviewItems(db, query);
+	const personIds = new Set<string>();
+	const faceIds = new Set<string>();
+	const cardIds = new Set<string>();
+	for (const item of page.items) {
+		if (item.personId !== null) personIds.add(item.personId);
+		if (item.cardId !== null) cardIds.add(item.cardId);
+		const payload = item.payload;
+		if (item.kind === "duplicate_person") {
+			if (Array.isArray(payload.personIds)) {
+				for (const id of payload.personIds) if (typeof id === "string") personIds.add(id);
+			}
+			if (Array.isArray(payload.candidates)) {
+				for (const candidate of payload.candidates as Array<{ personId?: unknown }>) {
+					if (typeof candidate.personId === "string") personIds.add(candidate.personId);
+				}
+			}
+		}
+		if (item.kind === "face_match") {
+			if (typeof payload.faceId === "string") faceIds.add(payload.faceId);
+			if (Array.isArray(payload.candidates)) {
+				for (const candidate of payload.candidates as Array<{ personId?: unknown }>) {
+					if (typeof candidate.personId === "string") personIds.add(candidate.personId);
+				}
+			}
+		}
+	}
+
+	const [people, faces, images, counts] = await Promise.all([
+		loadPersonSummaries(db, [...personIds]),
+		inChunks([...faceIds], (part) =>
+			db.selectFrom("face").select(["id", "crop_sha"]).where("id", "in", part).execute(),
+		),
+		inChunks([...cardIds], (part) =>
+			db
+				.selectFrom("card_image")
+				.select(["card_id", "side", "thumb_sha", "cropped_sha", "original_sha"])
+				.where("card_id", "in", part)
+				.execute(),
+		),
+		countOpenReviewItems(db),
+	]);
+
+	const cardThumbs: Record<string, string> = {};
+	for (const image of [...images].sort((a, b) =>
+		a.side === b.side ? 0 : a.side === "front" ? -1 : 1,
+	)) {
+		if (cardThumbs[image.card_id] === undefined) {
+			cardThumbs[image.card_id] = image.thumb_sha ?? image.cropped_sha ?? image.original_sha;
+		}
+	}
+	const faceCrops: Record<string, string> = {};
+	for (const face of faces) if (face.crop_sha !== null) faceCrops[face.id] = face.crop_sha;
+
+	return {
+		items: page.items,
+		nextCursor: page.nextCursor,
+		people: Object.fromEntries(people.map((person) => [person.id, person])),
+		faceCrops,
+		cardThumbs,
+		counts,
+	};
+}
