@@ -1,8 +1,13 @@
 import { z } from "zod";
 import { type OrganizationSave, organizationSaveSchema } from "../../../shared/api.ts";
-import { EMPTY_BILINGUAL, isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
+import {
+	displayText,
+	EMPTY_BILINGUAL,
+	isEmptyBilingual,
+	joinBilingual,
+} from "../../../shared/bilingual.ts";
 import { type ContactEdit, editFromDetail, type PersonSave } from "../../../shared/edit.ts";
-import { parseFieldPath } from "../../../shared/extraction.ts";
+import { type CardDraft, parseFieldPath } from "../../../shared/extraction.ts";
 import type { Box } from "../../../shared/geometry.ts";
 import type { OrganizationDetail, PersonDetail } from "../../../shared/model.ts";
 import { TAG_CATEGORIES, type TagCategory } from "../../../shared/vocab.ts";
@@ -140,17 +145,48 @@ export function faceBounds(box: Box, width: number, height: number) {
 	};
 }
 
-export function fieldLabel(path: string, t: TranslateFn) {
+export function fieldLabel(
+	path: string,
+	t: TranslateFn,
+	draft?: CardDraft,
+	prefer: "local" | "latin" = "local",
+) {
 	type Key = keyof typeof zhTW.overview.fields;
-	return (
-		parseFieldPath(path)
-			?.map((step) =>
-				typeof step === "number"
-					? step + 1
-					: Object.hasOwn(zhTW.overview.fields, step)
-						? t(`overview.fields.${step as Key}`)
-						: step,
-			)
-			.join(" · ") ?? path
-	);
+	const steps = parseFieldPath(path) ?? [];
+	const roleIndex = steps[0] === "identities" ? steps[1] : undefined;
+	const role = typeof roleIndex === "number" ? draft?.identities[roleIndex] : undefined;
+	const context =
+		typeof roleIndex === "number"
+			? (role &&
+					(displayText(role.organization, prefer) || displayText(role.department, prefer))) ||
+				t("cards.role", { n: roleIndex + 1 })
+			: "";
+	const contactIndex =
+		steps[0] === "sharedContacts" ? steps[1] : steps[2] === "contacts" ? steps[3] : undefined;
+	const contact =
+		typeof contactIndex === "number"
+			? (role?.contacts ?? (steps[0] === "sharedContacts" ? draft?.sharedContacts : undefined))?.[
+					contactIndex
+				]
+			: undefined;
+	const parts = steps.filter((step) => typeof step === "string");
+	const end = parts.at(-1);
+	const script = end === "latin" || end === "local" ? end : undefined;
+	const field = script ? parts.at(-2) : end;
+	let name = path;
+	if (field && Object.hasOwn(zhTW.overview.fields, field))
+		name = t(`overview.fields.${field as Key}`);
+	else if (field === "organizationKind") name = t("cards.orgKind");
+	else if (field === "otherText") name = t("cards.other");
+	else if (field === "kind") name = t("cards.kind");
+	else if (parts.includes("suggestedTags") || parts.includes("tags")) name = t("cards.tag");
+	const kind = contact ? t(`cards.contacts.${contact.kind}`) : "";
+	return [
+		kind,
+		kind && field === "value" ? "" : name,
+		script && t(`overview.fields.${script}`),
+		context,
+	]
+		.filter(Boolean)
+		.join(" · ");
 }

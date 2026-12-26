@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
-import type { CardDetail } from "../../../shared/api.ts";
-import { joinBilingual } from "../../../shared/bilingual.ts";
+import { blobUrl, type CardDetail } from "../../../shared/api.ts";
+import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
@@ -12,7 +13,9 @@ import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
+	Avatar,
 	Badge,
+	BilingualText,
 	Button,
 	Card,
 	Checkbox,
@@ -179,10 +182,21 @@ function Review({ card }: { card: CardDetail }) {
 			return false;
 		}
 	}
+	const reason = !online
+		? t("cards.offline")
+		: busy
+			? t("cards.saving")
+			: conflict
+				? t("cards.reload")
+				: !valid
+					? t("capture.dateError")
+					: "";
+	const draftReason = reason || (!dirty && t("cards.unchanged"));
+	const relationshipReason = reason || (!relationship && t("cards.unchanged"));
 	const saveButton = (
 		<Button
 			fullWidth
-			disabled={!dirty || blocked || !valid || conflict}
+			disabled={!!draftReason}
 			loading={operation.isPending}
 			onClick={() => operation.mutate(save)}
 		>
@@ -191,7 +205,7 @@ function Review({ card }: { card: CardDetail }) {
 	);
 	return (
 		<div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] wrap-anywhere">
-			<div className="min-w-0 grid gap-4 lg:sticky lg:top-20">
+			<div className="min-w-0 grid gap-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:pr-1">
 				<Pictures
 					card={card}
 					run={run}
@@ -214,6 +228,21 @@ function Review({ card }: { card: CardDetail }) {
 						compact
 						title={t("cards.extraction.failed")}
 						description={card.extractionError}
+					/>
+				)}
+				{canEdit && (
+					<Match
+						card={card}
+						draft={data}
+						relationship={values}
+						disabled={blocked || conflict || !valid || !previewValid}
+						beforeConfirm={checkLatest}
+						setConfirming={setConfirming}
+						done={(personId) => {
+							invalidate();
+							toast.success(t("cards.confirmed"));
+							navigate(`/people/${personId}`);
+						}}
 					/>
 				)}
 				<QueryError query={provider} />
@@ -301,14 +330,28 @@ function Review({ card }: { card: CardDetail }) {
 					</Card>
 				)}
 				{card.personId && (
-					<Card>
-						<Link
-							href={`/people/${card.personId}`}
-							className="inline-flex items-center min-h-11 font-semibold text-brand-700 underline"
-						>
-							{t("nav.personDetail")} · {card.person && joinBilingual(card.person.name)}
-						</Link>
-					</Card>
+					<Link
+						href={`/people/${card.personId}`}
+						className="flex items-center gap-3 rounded-xl p-2 hover:bg-surface-subtle"
+					>
+						{card.person ? (
+							<>
+								<Avatar
+									alt=""
+									name={card.person.name}
+									src={card.person.avatarSha && blobUrl(card.person.avatarSha)}
+								/>
+								{isEmptyBilingual(card.person.name) ? (
+									card.person.nickname || t("cards.unnamed")
+								) : (
+									<BilingualText value={card.person.name} />
+								)}
+							</>
+						) : (
+							t("nav.personDetail")
+						)}
+						<ChevronRight className="ml-auto shrink-0 text-ink-secondary" aria-hidden="true" />
+					</Link>
 				)}
 				{(canEdit || draft) && (
 					<fieldset className="min-w-0 grid gap-3" disabled={busy}>
@@ -318,27 +361,35 @@ function Review({ card }: { card: CardDetail }) {
 							onChange={(value) => setDraft({ base: draft?.base ?? card, value })}
 						/>
 						{saveButton}
+						{draftReason && <p className="text-center text-sm text-ink-secondary">{draftReason}</p>}
 					</fieldset>
 				)}
 				<Card className="space-y-3">
 					<SectionHeader title={t("capture.relationship")} />
 					<fieldset className="min-w-0" disabled={busy}>
 						<RelationshipFields
+							introducerLink={
+								card.introducer && (
+									<Link
+										className="inline-flex items-center min-h-11 text-brand-700 underline"
+										href={`/people/${card.introducer.id}`}
+									>
+										{t("cards.viewContact", {
+											name:
+												joinBilingual(card.introducer.name) ||
+												card.introducer.nickname ||
+												t("cards.unnamed"),
+										})}
+									</Link>
+								)
+							}
 							value={values}
 							onChange={(value) => setRelationship({ base: relationship?.base ?? card, value })}
 						/>
 					</fieldset>
-					{card.introducer && (
-						<Link
-							className="inline-flex items-center min-h-11 text-brand-700 underline"
-							href={`/people/${card.introducer.id}`}
-						>
-							{joinBilingual(card.introducer.name)}
-						</Link>
-					)}
 					<Button
-						variant="secondary"
-						disabled={blocked || !relationship || !valid || conflict}
+						fullWidth
+						disabled={!!relationshipReason}
 						onClick={() =>
 							operation.mutate(async () => {
 								await saveRelationship();
@@ -348,30 +399,18 @@ function Review({ card }: { card: CardDetail }) {
 					>
 						{t("cards.saveRelationship")}
 					</Button>
+					{relationshipReason && (
+						<p className="text-center text-sm text-ink-secondary">{relationshipReason}</p>
+					)}
 				</Card>
 				{canEdit && !previewValid && (
 					<p role="alert" className="text-danger-700">
 						{t("cards.reviewErrors")}
 					</p>
 				)}
-				{canEdit && (
-					<Match
-						card={card}
-						draft={data}
-						relationship={values}
-						disabled={blocked || conflict || !valid || !previewValid}
-						beforeConfirm={checkLatest}
-						setConfirming={setConfirming}
-						done={(personId) => {
-							invalidate();
-							toast.success(t("cards.confirmed"));
-							navigate(`/people/${personId}`);
-						}}
-					/>
-				)}
 				<Card className="grid gap-2">
 					{status === "confirmed" && (
-						<>
+						<div className="grid gap-1 border-b border-hairline pb-4 mb-2">
 							<Checkbox
 								label={t("cards.removeAdded")}
 								checked={remove}
@@ -396,7 +435,7 @@ function Review({ card }: { card: CardDetail }) {
 							>
 								{t("cards.detach")}
 							</Button>
-						</>
+						</div>
 					)}
 					<Button
 						variant="secondary"
@@ -413,8 +452,7 @@ function Review({ card }: { card: CardDetail }) {
 						{status === "archived" ? t("cards.restore") : t("cards.archive")}
 					</Button>
 					<Button
-						variant="ghost"
-						className="text-danger-700"
+						variant="danger"
 						disabled={blocked}
 						onClick={async () => {
 							if (

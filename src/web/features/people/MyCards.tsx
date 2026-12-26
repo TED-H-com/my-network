@@ -36,7 +36,7 @@ export default function MyCards() {
 		);
 	const edit = (
 		<Button variant="secondary" onClick={() => go(`/people/${me.id}/edit`)}>
-			{t("people.edit")}
+			{t("people.editMe")}
 		</Button>
 	);
 	const roles = cards.data.person?.id === me.id ? cards.data.person.roles : [];

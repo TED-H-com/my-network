@@ -1,9 +1,12 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { parseCheckReason } from "../../../shared/extraction.ts";
 import type { PersonDetail } from "../../../shared/model.ts";
 import type { FieldUncertainPayload } from "../../../shared/review.ts";
+import { cardsApi } from "../../data/cards.ts";
+import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson } from "../../data/overview.ts";
-import { useT } from "../../i18n/index.tsx";
+import { useLanguage, useT } from "../../i18n/index.tsx";
 import { Button, Select, TextField, useToast } from "../../ui/index.ts";
 import { fieldLabel, matchingPath, personDocument, targets } from "./logic.ts";
 import { Problem, Status, useOnline } from "./Shared.tsx";
@@ -129,26 +132,38 @@ function LoadEditor({
 }
 
 export function Corrections({
+	cardId,
 	fields,
 	id,
 	checked,
 }: {
 	fields: Field[];
+	cardId: string | null;
 	id: string | null;
 	checked: () => void;
 }) {
 	const t = useT();
+	const { language } = useLanguage();
+	// Paths refer to positions on the original card, which may differ from the merged person.
+	const card = useQuery({
+		queryKey: queryKeys.card(cardId ?? ""),
+		queryFn: () => cardsApi.get(cardId ?? ""),
+		enabled: !!cardId,
+	});
 	const [editing, edit] = useState<Field>();
 	const [changes, setChanges] = useState(new Map<string, string>());
 	return (
 		<>
+			{cardId && <Status query={card} />}
 			{fields.map((field) => {
 				const parsed = parseCheckReason(field.reason);
 				return (
 					<div className="space-y-2 rounded-xl bg-surface-subtle p-3" key={field.path}>
-						<strong className="text-sm">{fieldLabel(field.path, t)}</strong>
+						<strong className="text-sm">
+							{fieldLabel(field.path, t, card.data?.draft, language === "en" ? "latin" : "local")}
+						</strong>
 						<p>
-							{t("overview.readValue")} · {field.value || t("overview.reviewEmptyValue")}
+							{t("overview.readValue")} {field.value || t("overview.reviewEmptyValue")}
 						</p>
 						{changes.has(field.path) && (
 							<p className="text-sm font-medium text-success-700">

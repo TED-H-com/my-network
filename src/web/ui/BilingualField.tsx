@@ -1,9 +1,10 @@
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { type Bilingual, normalizeBilingualPlacement } from "../../shared/bilingual.ts";
 import { useT } from "../i18n/index.tsx";
 import { cx } from "./helpers.tsx";
 
 export interface BilingualFieldProps {
+	readonly collapseLatin?: boolean;
 	readonly id?: string | undefined;
 	readonly value: Bilingual;
 	readonly onChange: (next: Bilingual) => void;
@@ -22,6 +23,7 @@ export interface BilingualFieldProps {
 
 export function BilingualField({
 	id,
+	collapseLatin = false,
 	value,
 	onChange,
 	label,
@@ -37,6 +39,8 @@ export function BilingualField({
 	className,
 }: BilingualFieldProps) {
 	const t = useT();
+	const [expanded, setExpanded] = useState(!!value.latin);
+	const showLatin = !collapseLatin || expanded || !!value.latin;
 	const generatedId = useId();
 	const baseId = id ?? generatedId;
 	const localId = `${baseId}-local`;
@@ -82,7 +86,7 @@ export function BilingualField({
 				</legend>
 			)}
 
-			<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+			<div className={cx("grid grid-cols-1 gap-3", showLatin && "sm:grid-cols-2")}>
 				<div className="flex flex-col gap-1">
 					<label htmlFor={localId} className="text-[13px] font-medium text-ink-secondary">
 						{t("bilingual.localLabel")}
@@ -114,38 +118,47 @@ export function BilingualField({
 					)}
 				</div>
 
-				<div className="flex flex-col gap-1">
-					<label htmlFor={latinId} className="text-[13px] font-medium text-ink-secondary">
-						{t("bilingual.latinLabel")}
-					</label>
-					{multiline ? (
-						<textarea
-							id={latinId}
-							rows={rows}
-							value={value.latin}
-							disabled={disabled}
-							aria-invalid={hasError || undefined}
-							placeholder={latinPlaceholder ?? t("bilingual.latinPlaceholder")}
-							onChange={(event) => onChange({ local: value.local, latin: event.target.value })}
-							onBlur={handleBlur}
-							className={cx(inputClasses, "min-h-[76px] leading-relaxed resize-y")}
-						/>
-					) : (
-						<input
-							id={latinId}
-							type="text"
-							value={value.latin}
-							disabled={disabled}
-							aria-invalid={hasError || undefined}
-							placeholder={latinPlaceholder ?? t("bilingual.latinPlaceholder")}
-							onChange={(event) => onChange({ local: value.local, latin: event.target.value })}
-							onBlur={handleBlur}
-							className={inputClasses}
-						/>
-					)}
-				</div>
+				{showLatin ? (
+					<div className="flex min-w-0 flex-col gap-1">
+						<label htmlFor={latinId} className="text-[13px] font-medium text-ink-secondary">
+							{t("bilingual.latinLabel")}
+						</label>
+						{multiline ? (
+							<textarea
+								id={latinId}
+								rows={rows}
+								value={value.latin}
+								disabled={disabled}
+								aria-invalid={hasError || undefined}
+								placeholder={latinPlaceholder ?? t("bilingual.latinPlaceholder")}
+								onChange={(event) => onChange({ local: value.local, latin: event.target.value })}
+								onBlur={handleBlur}
+								className={cx(inputClasses, "min-h-[76px] leading-relaxed resize-y")}
+							/>
+						) : (
+							<input
+								id={latinId}
+								type="text"
+								value={value.latin}
+								disabled={disabled}
+								aria-invalid={hasError || undefined}
+								placeholder={latinPlaceholder ?? t("bilingual.latinPlaceholder")}
+								onChange={(event) => onChange({ local: value.local, latin: event.target.value })}
+								onBlur={handleBlur}
+								className={inputClasses}
+							/>
+						)}
+					</div>
+				) : (
+					<button
+						type="button"
+						className="min-h-11 cursor-pointer justify-self-start text-sm font-medium text-brand-700"
+						onClick={() => setExpanded(true)}
+					>
+						{t("cards.moreFields")}
+					</button>
+				)}
 			</div>
-
 			{hasError ? (
 				<p id={errorId} role="alert" className="m-0 text-[13px] leading-snug text-danger-700">
 					{error}

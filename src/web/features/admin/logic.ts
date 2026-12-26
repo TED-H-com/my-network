@@ -8,14 +8,26 @@ import {
 	type Settings,
 } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
+import { localDate } from "../../../shared/ids.ts";
 import type { Identity } from "../../../shared/model.ts";
 import type { AiProvider, UiLanguage } from "../../../shared/vocab.ts";
 import type { Inspection, Report } from "../../data/admin.ts";
 import { ApiError } from "../../data/client.ts";
 import { formatDate, type TranslateFn } from "../../i18n/index.tsx";
 
-export function timestamp(iso: string, language: UiLanguage) {
-	return `${formatDate(iso, language)} ${new Date(iso).toISOString().slice(11, 16)} UTC`;
+export function timestamp(
+	iso: string,
+	language: UiLanguage,
+	timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
+) {
+	const instant = new Date(iso);
+	const time = new Intl.DateTimeFormat("en-GB", {
+		timeZone,
+		hour: "2-digit",
+		minute: "2-digit",
+		hourCycle: "h23",
+	}).format(instant);
+	return `${formatDate(localDate(timeZone, instant), language)} ${time} ${timeZone}`;
 }
 export function bytes(value: number | null) {
 	if (value === null) return "—";
@@ -163,4 +175,27 @@ export function roleName(role: Identity) {
 	]
 		.filter(Boolean)
 		.join(" · ");
+}
+
+export function deviceLabel(agent: string) {
+	const browser = [
+		[/Edg(?:A|iOS)?\//, "Edge"],
+		[/OPR\//, "Opera"],
+		[/SamsungBrowser\//, "Samsung Internet"],
+		[/Firefox\/|FxiOS\//, "Firefox"],
+		[/Chrome\/|CriOS\//, "Chrome"],
+		[/Version\/.+Safari\//, "Safari"],
+	] as const;
+	const system = [
+		[/Android/, "Android"],
+		[/iPhone|iPod/, "iOS"],
+		[/iPad/, "iPadOS"],
+		[/Windows/, "Windows"],
+		[/CrOS/, "ChromeOS"],
+		[/Macintosh/, "macOS"],
+		[/Linux/, "Linux"],
+	] as const;
+	const app = browser.find(([re]) => re.test(agent))?.[1];
+	const os = system.find(([re]) => re.test(agent))?.[1];
+	return app && os ? `${app} · ${os}` : agent.length > 72 ? `${agent.slice(0, 71)}…` : agent;
 }

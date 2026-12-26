@@ -46,7 +46,12 @@ async function run() {
 	const models = join(temp, "models");
 	await symlink(join(REPO_ROOT, "models"), models, "dir");
 	const server = await startE2EServer({
-		env: { MYNETWORK_MODEL_DIR: models, MYNETWORK_WEB_DIR: web, MYNETWORK_FACE_MODELS: "manual" },
+		env: {
+			MYNETWORK_TIME_ZONE: "Asia/Taipei",
+			MYNETWORK_MODEL_DIR: models,
+			MYNETWORK_WEB_DIR: web,
+			MYNETWORK_FACE_MODELS: "manual",
+		},
 	});
 	cleanup.defer(() => server.stop());
 	const api = await request.newContext({

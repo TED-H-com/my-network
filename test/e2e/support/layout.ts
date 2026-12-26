@@ -5,11 +5,31 @@ export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
 	const report = await page.evaluate(() => {
 		const width = document.documentElement.clientWidth;
 		const offenders = [...document.querySelectorAll<HTMLElement>("body *")]
-			.filter((element) => element.getBoundingClientRect().right > width + 1)
+			.filter((element) => {
+				const { width: w, height, left, right } = element.getBoundingClientRect();
+				if (
+					!w ||
+					!height ||
+					(right <= width + 0.5 && left >= -0.5) ||
+					getComputedStyle(element).visibility === "hidden"
+				)
+					return false;
+				for (
+					let parent = element.parentElement;
+					parent && parent !== document.body;
+					parent = parent.parentElement
+				) {
+					if (getComputedStyle(parent).overflowX !== "visible") return false;
+				}
+				return true;
+			})
 			.slice(0, 5)
-			.map((element) => `${element.tagName.toLowerCase()}.${element.className}`.slice(0, 120));
+			.map((element) =>
+				`${element.tagName.toLowerCase()}.${element.getAttribute("class") ?? ""}`.slice(0, 120),
+			);
 		return { scrollWidth: document.documentElement.scrollWidth, width, offenders };
 	});
+	expect(report.offenders, "visible elements outside the viewport").toEqual([]);
 	expect(
 		report.scrollWidth,
 		`wider than the screen: ${report.offenders.join(" | ")}`,

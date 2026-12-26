@@ -2,7 +2,7 @@ import { ClipboardCheck } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { blobUrl } from "../../../shared/api.ts";
-import { joinBilingual } from "../../../shared/bilingual.ts";
+import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { HISTORY_DECISIONS } from "../../../shared/extraction.ts";
 import type { Contact, ReviewItem } from "../../../shared/model.ts";
 import {
@@ -18,6 +18,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import { overviewApi, useChange, usePerson, useReview, useSettings } from "../../data/overview.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
 import {
+	Avatar,
 	Badge,
 	BilingualText,
 	Button,
@@ -40,7 +41,7 @@ function Contacts({ items }: { items: Contact[] }) {
 	return items.map((item) => (
 		<p className="mt-1 text-sm text-ink-secondary" key={item.id}>
 			{[item.label, item.value, item.valueLatin, item.extension].filter(Boolean).join(" · ")}{" "}
-			{item.status === "retired" && <Badge>{t("overview.past")}</Badge>}
+			{item.status === "retired" && <Badge>{t("people.retired")}</Badge>}
 		</p>
 	));
 }
@@ -57,6 +58,9 @@ function Comparison({ id, person }: { id: string; person: ReturnType<typeof useP
 					<PersonLink person={data} stack />
 					{data.id !== id && <p className="text-sm">{t("overview.reviewMoved")}</p>}
 					<Contacts items={data.contacts} />
+					{!data.identities.length && !data.contacts.length && (
+						<p className="text-sm text-ink-secondary">{t("overview.emptyRecord")}</p>
+					)}
 					{data.identities.map((role) => (
 						<div key={role.id} className="mt-2 border-t border-hairline pt-2">
 							{!role.isCurrent && <Badge>{t("overview.past")}</Badge>}
@@ -83,8 +87,8 @@ function Similarity({ score }: { score: number }) {
 		<>
 			<Status query={settings} />
 			{settings.data && (
-				<Badge tone="brand">
-					{t(score >= settings.data.face.strongThreshold ? "overview.strong" : "overview.possible")}
+				<Badge tone="brand" className="whitespace-normal!">
+					{t(score >= settings.data.face.strongThreshold ? "cards.likely" : "cards.possible")}
 				</Badge>
 			)}
 		</>
@@ -112,16 +116,23 @@ function Duplicate({
 					return (
 						person && (
 							<PersonLink key={person.id} person={person}>
-								{candidate.reasons.map((reason) => t(`overview.reason.${reason}`)).join(" · ")}
-								{candidate.faceSimilarity !== null && (
-									<Similarity score={candidate.faceSimilarity} />
-								)}
+								<span className="flex flex-wrap gap-2 items-center">
+									<span>
+										{candidate.reasons.map((reason) => t(`cards.match.${reason}`)).join(" · ")}
+									</span>
+									{candidate.faceSimilarity !== null && (
+										<Similarity score={candidate.faceSimilarity} />
+									)}
+								</span>
 							</PersonLink>
 						)
 					);
 				})}
 				{cardId && (
-					<Link className={linkStyle} href={`/cards/${cardId}`}>
+					<Link
+						className="flex min-h-11 items-center justify-center rounded-xl bg-brand-700 px-4 py-2 text-center font-medium text-white hover:bg-brand-900"
+						href={`/cards/${cardId}`}
+					>
 						{t("overview.pickCard")}
 					</Link>
 				)}
@@ -150,7 +161,7 @@ function Pair({
 		<>
 			<div className="flex flex-wrap gap-2">
 				{payload.reasons.map((reason) => (
-					<Badge key={reason}>{t(`overview.reason.${reason}`)}</Badge>
+					<Badge key={reason}>{t(`cards.match.${reason}`)}</Badge>
 				))}
 				{payload.faceSimilarity !== null && <Similarity score={payload.faceSimilarity} />}
 			</div>
@@ -175,9 +186,8 @@ function Pair({
 					);
 				})}
 			</div>
-			<div className="flex flex-wrap gap-2">
+			<div className="grid grid-cols-2 gap-2">
 				<Button
-					className="flex-1"
 					disabled={payload.personIds.some(
 						(id, index) =>
 							!page.people[id] ||
@@ -233,59 +243,73 @@ function Faces({
 	const confirm = useConfirm();
 	const crop = page.faceCrops[payload.faceId];
 	const reject = t(payload.candidates.length > 1 ? "overview.none" : "overview.no");
+	const rejectButton = (
+		<Button
+			fullWidth
+			variant="secondary"
+			onClick={async () => {
+				if (await confirm({ title: reject, description: t("overview.confirmReject") }))
+					answer({ action: "reject_face" });
+			}}
+		>
+			{reject}
+		</Button>
+	);
+	const single = payload.candidates.length === 1;
 	return (
 		<>
 			{payload.candidates.map((candidate) => {
 				const person = page.people[candidate.personId];
+				if (!person) return <p key={candidate.personId}>{t("overview.missing")}</p>;
 				return (
-					<div className="flex flex-wrap items-center gap-3" key={candidate.personId}>
-						{crop && (
-							<img
-								loading="lazy"
-								className="size-20 rounded-xl object-cover"
-								alt={t("overview.faceCrop")}
-								src={blobUrl(crop)}
-							/>
-						)}
-						{person ? (
-							<>
-								<div className="min-w-28 flex-1">
-									<PersonLink person={person}>
-										<Similarity score={candidate.similarity} />
-									</PersonLink>
-								</div>
-								<Button
-									onClick={async () => {
-										if (
-											await confirm({
-												title: t("overview.faceAssign", {
-													name: joinBilingual(person.name) || person.nickname,
-												}),
-												confirmLabel: t("overview.yes"),
-											})
-										)
-											answer({ action: "assign_face", personId: person.id });
-									}}
-								>
-									{t("overview.yes")}
-								</Button>
-							</>
-						) : (
-							t("overview.missing")
-						)}
+					<div className="grid gap-3" key={person.id}>
+						<div className="grid grid-cols-2 gap-2 text-center text-sm text-ink-secondary">
+							<figure className="grid justify-items-center gap-1">
+								<Avatar size={96} alt={t("overview.faceCrop")} src={crop && blobUrl(crop)} />
+								<figcaption>{t("overview.faceCrop")}</figcaption>
+							</figure>
+							<figure className="grid justify-items-center gap-1">
+								<Avatar
+									size={96}
+									name={person.name}
+									src={person.avatarSha && blobUrl(person.avatarSha)}
+								/>
+								<figcaption>{t("people.currentAvatar")}</figcaption>
+							</figure>
+						</div>
+						<Link
+							href={`/people/${person.id}`}
+							className="flex flex-wrap items-center justify-center gap-2 min-h-11 hover:underline"
+						>
+							{isEmptyBilingual(person.name) ? (
+								person.nickname || t("people.unnamed")
+							) : (
+								<BilingualText value={person.name} />
+							)}
+							<Similarity score={candidate.similarity} />
+						</Link>
+						<div className={single ? "grid grid-cols-2 gap-2" : "grid"}>
+							<Button
+								onClick={async () => {
+									if (
+										await confirm({
+											title: t("overview.faceAssign", {
+												name: joinBilingual(person.name) || person.nickname,
+											}),
+											confirmLabel: t("overview.yes"),
+										})
+									)
+										answer({ action: "assign_face", personId: person.id });
+								}}
+							>
+								{t("overview.yes")}
+							</Button>
+							{single && rejectButton}
+						</div>
 					</div>
 				);
 			})}
-			<Button
-				fullWidth
-				variant="secondary"
-				onClick={async () => {
-					if (await confirm({ title: reject, description: t("overview.confirmReject") }))
-						answer({ action: "reject_face" });
-				}}
-			>
-				{reject}
-			</Button>
+			{!single && rejectButton}
 		</>
 	);
 }
@@ -320,7 +344,7 @@ function Suggestions({ payload, answer }: { payload: TagSuggestionPayload; answe
 				</div>
 			))}
 			<p className="text-sm text-ink-secondary">
-				{t("overview.selected", { count: tags.length })} ·{" "}
+				{t("overview.selected", { count: tags.length })} {!tags.length && t("overview.selectTag")}{" "}
 				{t(tags.length > 50 ? "overview.tooMany" : "overview.tagHint")}
 			</p>
 			<Button
@@ -392,6 +416,7 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 		case "field_uncertain":
 			return (
 				<Corrections
+					cardId={item.cardId}
 					fields={reviewPayloadSchemas.field_uncertain.parse(item.payload).fields}
 					id={item.personId}
 					checked={() => answer({ action: "checked" })}
@@ -487,7 +512,11 @@ function Question({
 			padding="sm"
 			aria-current={highlighted ? "true" : undefined}
 		>
-			<h2 className="text-lg font-semibold">{t(`overview.kind.${item.kind}`)}</h2>
+			<h2 className="text-lg font-semibold">
+				{item.kind === "duplicate_person"
+					? t(item.payload.scope === "card" ? "overview.cardOwner" : "overview.duplicates")
+					: t(`overview.kind.${item.kind}`)}
+			</h2>
 			{person && item.kind !== "duplicate_person" && <PersonLink person={person} />}
 			{item.cardId && (
 				<Link className={`${linkStyle} max-w-full`} href={`/cards/${item.cardId}`}>
@@ -556,7 +585,7 @@ export default function Review() {
 	}, [focusId, loadedPages]);
 	const counts = pages?.[0]?.counts;
 	return (
-		<div className="mx-auto max-w-3xl space-y-4 wrap-anywhere pr-4 md:pr-6">
+		<div className="mx-auto max-w-3xl space-y-4 wrap-anywhere">
 			<Select
 				value={kind ?? ""}
 				label={t("overview.filter")}
@@ -564,7 +593,7 @@ export default function Review() {
 				onValueChange={(next) => navigate(next ? `/review?kind=${next}` : "/review")}
 				options={REVIEW_KINDS.map((value) => ({
 					value,
-					label: t(`overview.kind.${value}`) + (counts ? ` · ${counts[value] ?? 0}` : ""),
+					label: t(`overview.kind.${value}`) + (counts?.[value] ? ` · ${counts[value]}` : ""),
 				}))}
 			/>
 			<Status query={query} />

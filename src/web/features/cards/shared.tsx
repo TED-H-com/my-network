@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useSyncExternalStore } from "react";
 import { Link } from "wouter";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
 import { cardsApi } from "../../data/cards.ts";
@@ -62,9 +62,11 @@ export function QueryError({
 }
 
 export function RelationshipFields({
+	introducerLink,
 	value,
 	onChange,
 }: {
+	introducerLink?: ReactNode;
 	value: Relationship;
 	onChange: (value: Relationship) => void;
 }) {
@@ -93,6 +95,7 @@ export function RelationshipFields({
 				maxLength={200}
 				onValueChange={(introducerText) => onChange({ ...value, introducerText })}
 			/>
+			{introducerLink}
 			<TextArea
 				label={t("capture.note")}
 				value={value.note}

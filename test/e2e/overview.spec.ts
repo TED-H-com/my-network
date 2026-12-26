@@ -79,7 +79,7 @@ noAI("fresh dashboard offers capture and explains manual entry", async ({ page, 
 	await capture.click();
 	await expect(page).toHaveURL(/\/capture$/);
 	await page.goto("/search");
-	await expect(page.getByRole("link", { name: /已關閉臉部辨識/ })).toHaveAttribute(
+	await expect(page.getByRole("link", { name: /已關閉人臉辨識/ })).toHaveAttribute(
 		"href",
 		"/settings",
 	);
@@ -192,7 +192,9 @@ test("only checked suggestions are attached", async ({ page, installation: { api
 	});
 	const response = await api.post(`/api/people/${entry.id}/tag-suggestions`);
 	expect(response.ok(), await response.text()).toBe(true);
-	await page.goto("/review?kind=tag_suggestion");
+	await page.goto("/tags");
+	await expect(page.getByText("排隊中 0 · 失敗 0")).toBeVisible();
+	await page.getByRole("link", { name: "待你確認 1 ›" }).click();
 	await page.getByRole("checkbox", { name: "光電" }).check();
 	await layout(page);
 	await button(page, "加入勾選的標籤").click();
@@ -231,7 +233,7 @@ test("organization filter, roles, stale edit recovery and rename", async ({
 	await layout(page);
 	await page.getByRole("link", { name: /測試學會/ }).click();
 	await expect(page.getByRole("heading", { name: "現任" })).toBeVisible();
-	await expect(page.getByRole("heading", { name: "曾任" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "過去" })).toBeVisible();
 	await expect(page.getByRole("link", { name: /現任甲.*會長/ })).toBeVisible();
 	await expect(page.getByRole("link", { name: /過去乙.*顧問/ })).toBeVisible();
 	await layout(page);
@@ -367,7 +369,7 @@ test("find an assigned face with a different portrait", async ({ page, installat
 	const chooser = page.waitForEvent("filechooser");
 	await button(page, "上傳照片").click();
 	await (await chooser).setFiles(portrait(2));
-	await expect(page.getByRole("heading", { name: "臉部 1" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "人臉 1" })).toBeVisible();
 	await expect(page.getByRole("link", { name: /測試肖像甲/ })).toHaveAttribute(
 		"href",
 		`/people/${entry.id}`,
@@ -390,7 +392,7 @@ test("find an assigned face with a different portrait", async ({ page, installat
 	).toBe(204);
 	const second = await uploadGroup();
 	await page.goto("/review?kind=face_match");
-	await expect(page.getByRole("img", { name: "待確認的臉部照片" }).first()).toBeVisible();
+	await expect(page.getByRole("img", { name: "照片中的人臉" }).first()).toBeVisible();
 	await layout(page);
 	await button(page, "是").first().click();
 	await accept(page, "是");
@@ -448,13 +450,13 @@ test("card thumbnail, uncertain field correction and confirmation", async ({
 	await expect(page.getByRole("link", { name: /待確認的欄位/ })).toBeVisible();
 	await page.getByRole("link", { name: /待確認的欄位/ }).click();
 	await expect(page.getByText("字跡模糊")).toBeVisible();
-	await button(page, "更正資料").click();
+	await button(page, "修改內容").click();
 	await page.getByRole("textbox", { name: /更正後的值/ }).fill("測試甲");
 	await button(page, "儲存").click();
 	await expect(page.getByRole("link", { name: /測試甲/ })).toBeVisible();
 	await expect(page.getByText("更正後的值 · 測試甲")).toBeVisible();
 	await layout(page);
-	await button(page, "正確").click();
+	await button(page, "內容正確").click();
 	await clear(page);
 	expect((await load(api, saved.personId)).name.local).toBe("測試甲");
 });
@@ -555,7 +557,7 @@ test("failed tag suggestions show the cause and can be cleared", async ({
 	await layout(page);
 	await button(page, "清除失敗紀錄").click();
 	await accept(page, "清除失敗紀錄");
-	await expect(page.getByText(/失敗 0 人/)).toBeVisible();
+	await expect(page.getByText(/失敗 0/)).toBeVisible();
 });
 
 test("narrow English layout, paging and offline controls", async ({

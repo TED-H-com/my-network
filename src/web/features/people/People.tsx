@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { UserPlus, Users } from "lucide-react";
+import { Clock, UserPlus, Users } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation } from "wouter";
 import { useSearch } from "wouter/use-browser-location";
@@ -10,7 +10,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi, peopleUrl } from "../../data/people.ts";
-import { useT } from "../../i18n/index.tsx";
+import { useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Badge,
 	Button,
@@ -20,6 +20,7 @@ import {
 	ErrorState,
 	IconButton,
 	LoadMore,
+	resolveBilingualDisplay,
 	TagChip,
 } from "../../ui/index.ts";
 import { Detail } from "./Detail.tsx";
@@ -55,6 +56,7 @@ function Row({
 		if (active) row.current?.scrollIntoView({ block: "nearest" });
 	}, [active]);
 	const checked = selected.includes(person.id);
+	const { language } = useLanguage();
 	const headline = person.headline;
 	const name = joinBilingual(person.name) || person.nickname || t("people.unnamed");
 	return (
@@ -100,19 +102,32 @@ function Row({
 				<Portrait person={person} />
 				<span className="min-w-0 flex-1 space-y-1">
 					<Name person={person} />
-					{headline && (
-						<span className="block text-sm text-ink-secondary">
-							{[joinBilingual(headline.title), joinBilingual(headline.organization)]
-								.filter(Boolean)
-								.join(" · ")}
-						</span>
-					)}
+					{headline &&
+						(["title", "organization"] as const).map((key) => {
+							const text = resolveBilingualDisplay(
+								headline[key],
+								language === "en" ? "latin" : "local",
+							);
+							if (!text) return null;
+							const line = [text.primary, text.secondary].filter(Boolean).join(" ");
+							return (
+								<span key={key} title={line} className="block truncate text-sm text-ink-secondary">
+									{line}
+								</span>
+							);
+						})}
 					{(due || person.tags.length > 0) && (
 						<span className="flex flex-wrap gap-1">
-							{due && <Badge tone="warning">{t("people.choice.due")}</Badge>}
+							{due && (
+								<span className="inline-flex items-center gap-1 text-xs font-medium text-warning-700">
+									<Clock className="size-4" aria-hidden="true" />
+									{t("people.choice.due")}
+								</span>
+							)}
 							{person.tags.slice(0, 3).map((tag) => (
 								<TagChip key={tag.id} label={tag.name} category={tag.category} />
 							))}
+							{person.tags.length > 3 && <Badge>+{person.tags.length - 3}</Badge>}
 						</span>
 					)}
 				</span>
@@ -159,7 +174,18 @@ function Directory({
 		title: t(id ? "nav.personDetail" : "nav.people"),
 		back: id ? peopleUrl(query) : false,
 		actions: (!id || desktop) && (
-			<IconButton icon={UserPlus} label={t("people.create")} variant="primary" onClick={create} />
+			<>
+				<Button className="max-md:hidden" leadingIcon={UserPlus} onClick={create}>
+					{t("people.create")}
+				</Button>
+				<IconButton
+					className="md:hidden"
+					icon={UserPlus}
+					label={t("people.create")}
+					variant="primary"
+					onClick={create}
+				/>
+			</>
 		),
 	});
 	useEffect(() => {

@@ -112,7 +112,7 @@ function Tile({ card }: { card: CardSummary }) {
 	return (
 		<li className="min-w-0">
 			<Link
-				className="block h-full rounded-2xl border border-hairline overflow-hidden hover:border-brand-500 wrap-anywhere"
+				className="flex flex-col h-full rounded-2xl border border-hairline overflow-hidden hover:border-brand-500 wrap-anywhere"
 				href={`/cards/${card.id}`}
 			>
 				{sha ? (
@@ -125,14 +125,14 @@ function Tile({ card }: { card: CardSummary }) {
 				) : (
 					<CreditCard className="w-full aspect-[5/3]" />
 				)}
-				<div className="space-y-1.5 p-3">
+				<div className="flex flex-col flex-1 gap-1.5 p-3">
 					{isEmptyBilingual(card.name) ? (
 						<span className="text-ink-secondary">{t("cards.unnamed")}</span>
 					) : (
 						<BilingualText value={card.name} />
 					)}
-					<BilingualText value={card.organization} size="sm" />
-					<div className="pt-1 flex flex-wrap items-center gap-2 justify-between text-xs text-ink-secondary">
+					<BilingualText value={card.organization} size="sm" className="text-balance" />
+					<div className="mt-auto pt-1 flex flex-col items-start gap-1 text-xs text-ink-secondary">
 						<Badge tone={tone[status]}>{t(`cards.status.${status}`)}</Badge>
 						{card.receivedDate && (
 							<time dateTime={card.receivedDate}>{formatDate(card.receivedDate, language)}</time>
@@ -147,6 +147,7 @@ function Tile({ card }: { card: CardSummary }) {
 export function CardWall() {
 	const t = useT();
 	const online = useOnline();
+	const { language } = useLanguage();
 	const [, go] = useLocation();
 	const [status, setStatus] = useState<CardsQuery["status"]>("active");
 	usePageHeader({ title: t("nav.cards") });
@@ -158,12 +159,12 @@ export function CardWall() {
 	});
 	const items = cards.data?.pages.flatMap((page) => page.items);
 	return (
-		<div className="space-y-4">
+		<div className="grid gap-4">
 			<UploadBridge />
 			<UploadStatus />
 			<SegmentedControl
 				fullWidth
-				className="max-w-lg [&>label]:min-h-11 [&>label]:px-1 max-[380px]:grid max-[380px]:grid-cols-2"
+				className={`max-w-lg [&>label]:min-h-11 [&>label]:px-1 ${language === "en" ? "max-[420px]:grid! max-[420px]:grid-cols-2" : "max-[360px]:grid! max-[360px]:grid-cols-2"}`}
 				ariaLabel={t("cards.filter")}
 				value={status}
 				onChange={setStatus}

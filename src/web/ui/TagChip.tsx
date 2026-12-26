@@ -15,6 +15,7 @@ export const TAG_CATEGORY_STYLES: Readonly<Record<TagCategory, string>> = {
 export interface TagChipProps {
 	readonly label: string;
 	readonly category?: TagCategory | undefined;
+	readonly removeDisabled?: boolean;
 	readonly onRemove?: (() => void) | undefined;
 	readonly onClick?: (() => void) | undefined;
 	readonly selected?: boolean | undefined;
@@ -24,6 +25,7 @@ export interface TagChipProps {
 export function TagChip({
 	label,
 	category = "custom",
+	removeDisabled = false,
 	onRemove,
 	onClick,
 	selected = false,
@@ -77,6 +79,7 @@ export function TagChip({
 					type="button"
 					aria-label={t("common.removeItem", { name: label })}
 					title={t("common.removeItem", { name: label })}
+					disabled={removeDisabled}
 					onClick={onRemove}
 					className={cx(
 						"relative inline-flex size-6 items-center justify-center rounded-full",

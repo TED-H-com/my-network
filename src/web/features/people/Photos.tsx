@@ -1,4 +1,4 @@
-import { Camera, ImagePlus, Trash2 } from "lucide-react";
+import { Camera, ImageOff, ImagePlus, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { blobUrl, type PhotoResult } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
@@ -111,7 +111,60 @@ export function Photos({ person }: { person: PersonDetail }) {
 	);
 	const remove = useChange(peopleApi.deletePhoto);
 	const avatar = useChange((id: string | null) => peopleApi.avatar(person.id, id));
+	const [failed, markFailed] = useState(new Set<string>());
+	const current =
+		person.avatarFaceId ??
+		person.faces.find((face) => face.cropSha && face.cropSha === person.avatarSha)?.id;
 	const disabled = !online || upload.isPending || remove.isPending || avatar.isPending;
+	function picture(sha: string | null, alt: string, style: string) {
+		if (!sha || failed.has(sha))
+			return (
+				<span
+					className={`grid place-items-center text-ink-secondary ${style}`}
+					role="img"
+					aria-label={alt}
+				>
+					<ImageOff aria-hidden="true" />
+				</span>
+			);
+		return (
+			<img
+				src={blobUrl(sha)}
+				loading="lazy"
+				alt={alt}
+				className={style}
+				onError={() => markFailed((old) => new Set(old).add(sha))}
+			/>
+		);
+	}
+	function confirmed(face: Face) {
+		const photo = person.photos.find((item) => item.id === face.personPhotoId);
+		return (
+			<div key={face.id} className="grid justify-items-center gap-1 text-center text-sm">
+				{picture(
+					face.cropSha,
+					t("people.face"),
+					"size-20 rounded-full bg-surface-muted object-cover",
+				)}
+				{current === face.id ? (
+					<span className="py-2 font-medium">{t("people.currentAvatar")}</span>
+				) : (
+					face.cropSha &&
+					!failed.has(face.cropSha) &&
+					!(photo && failed.has(photo.thumbSha)) && (
+						<Button
+							variant="ghost"
+							size="sm"
+							disabled={disabled}
+							onClick={() => avatar.mutate(face.id)}
+						>
+							{t("people.choose")}
+						</Button>
+					)
+				)}
+			</div>
+		);
+	}
 	function send(input: HTMLInputElement) {
 		const photo = input.files?.[0];
 		if (photo) upload.mutate(photo);
@@ -167,21 +220,20 @@ export function Photos({ person }: { person: PersonDetail }) {
 				/>
 				<Problem error={remove.error} />
 				{person.photos.length > 0 && (
-					<div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-3">
+					<div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
 						{person.photos.map((photo, i) => (
 							<div className="space-y-2" key={photo.id}>
-								<div className="relative max-w-60">
+								<div className="relative">
 									<a
 										href={online ? blobUrl(photo.originalSha) : undefined}
 										target="_blank"
 										rel="noreferrer"
 									>
-										<img
-											src={blobUrl(photo.thumbSha)}
-											alt={t("people.photo", { n: i + 1 })}
-											loading="lazy"
-											className="aspect-square w-full rounded-xl bg-surface-muted object-contain"
-										/>
+										{picture(
+											photo.thumbSha,
+											t("people.photo", { n: i + 1 }),
+											"aspect-square w-full rounded-xl bg-surface-muted object-contain",
+										)}
 									</a>
 									<IconButton
 										icon={Trash2}
@@ -201,6 +253,7 @@ export function Photos({ person }: { person: PersonDetail }) {
 										}}
 									/>
 								</div>
+								{person.faces.filter((face) => face.personPhotoId === photo.id).map(confirmed)}
 								{photo.faces
 									.filter((face) => !face.personId)
 									.map((face) => (
@@ -221,24 +274,10 @@ export function Photos({ person }: { person: PersonDetail }) {
 				)}
 				<Problem error={avatar.error} />
 				{person.faces.length > 0 && (
-					<div className="flex flex-wrap gap-3 border-t border-hairline pt-3">
-						{person.faces.map((face) => (
-							<button
-								key={face.id}
-								type="button"
-								className="flex min-h-11 flex-col items-center gap-1 rounded-xl p-1 text-sm text-brand-700 aria-pressed:bg-surface-tint"
-								aria-pressed={person.avatarFaceId === face.id}
-								disabled={disabled || !face.cropSha}
-								onClick={() => avatar.mutate(face.id)}
-							>
-								<Avatar
-									size={96}
-									src={face.cropSha ? blobUrl(face.cropSha) : null}
-									alt={t("people.face")}
-								/>
-								{t(person.avatarFaceId === face.id ? "people.avatarFaceId" : "people.choose")}
-							</button>
-						))}
+					<div className="grid grid-cols-2 gap-4 sm:grid-cols-3 empty:hidden">
+						{person.faces
+							.filter((face) => !person.photos.some((photo) => photo.id === face.personPhotoId))
+							.map(confirmed)}
 						{person.avatarFaceId && (
 							<Button
 								size="sm"

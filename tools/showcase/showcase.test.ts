@@ -10,12 +10,29 @@ import { personEditSchema } from "../../src/shared/edit.ts";
 import { cardExtractionSchema, readFieldPath } from "../../src/shared/extraction.ts";
 import { DEFAULT_RELATIONSHIP_TAGS, TAG_CATEGORIES, UI_LANGUAGES } from "../../src/shared/vocab.ts";
 import manifest from "../../test/fixtures/faces/manifest.json" with { type: "json" };
+import { portraitPainted } from "./capture.ts";
 import { renderCard } from "./cards.ts";
 import { buildPortraits, selectBlend } from "./faces.ts";
 import { network } from "./network.ts";
 import { screens } from "./screens.ts";
 
 const today = "2026-12-31";
+
+it("rejects an unpainted photo even when its border is visible", async () => {
+	const box = { x: 0, y: 0, width: 80, height: 80 };
+	const blank = await sharp({
+		create: { width: 76, height: 76, channels: 3, background: "#f1f5f9" },
+	})
+		.extend(2)
+		.png()
+		.toBuffer();
+	const photo = await sharp("test/fixtures/faces/amelia-earhart-1.jpg")
+		.resize(80, 80)
+		.png()
+		.toBuffer();
+	expect(await portraitPainted(blank, box)).toBe(false);
+	expect(await portraitPainted(photo, box)).toBe(true);
+});
 
 it.each([0, 36, 98])("generates distinct synthetic contacts for seed %i", (seed) => {
 	const data = network(seed, today);

@@ -41,10 +41,12 @@ import { QueryError, useOnline } from "./shared.tsx";
 function Choice({
 	person,
 	candidate,
+	strongest,
 	pick,
 }: {
 	person: PersonSummary;
 	candidate?: CardCandidate;
+	strongest?: boolean;
 	pick: () => void;
 }) {
 	const t = useT();
@@ -54,7 +56,13 @@ function Choice({
 		enabled: !!candidate,
 	});
 	return (
-		<div className="grid gap-2 border-t border-hairline pt-3">
+		<div
+			className={
+				strongest
+					? "grid gap-2 rounded-xl border border-brand-500 p-3"
+					: "grid gap-2 border-t border-hairline pt-3"
+			}
+		>
 			<div className="flex items-start gap-3">
 				<Avatar size={56} name={person.name} src={person.avatarSha && blobUrl(person.avatarSha)} />
 				<div className="min-w-0 space-y-1">
@@ -83,7 +91,10 @@ function Choice({
 							)}
 					{candidate && (
 						<div className="flex flex-wrap gap-2 items-center text-sm text-ink-secondary">
-							<Badge tone={candidate.strength === "likely" ? "brand" : "neutral"}>
+							<Badge
+								className="whitespace-normal!"
+								tone={strongest || candidate.strength === "likely" ? "brand" : "neutral"}
+							>
 								{t(`cards.${candidate.strength}`)}
 							</Badge>
 							{candidate.reasons.map((reason) => t(`cards.match.${reason}`)).join(" · ")}
@@ -280,7 +291,13 @@ export function Match({
 		queryKey: [...queryKeys.card(card.id), "faces"],
 		queryFn: () => cardsApi.faces(card.id),
 	});
+	const best = card.candidates.reduce<CardCandidate | undefined>(
+		(best, next) => (!best || next.score > best.score ? next : best),
+		undefined,
+	);
 	const photos = faces.data?.photos ?? card.photos;
+	// Keep the source for group shots and photos without a usable crop.
+	const originals = photos.filter((photo) => photo.faces.length !== 1 || !photo.faces[0]?.cropSha);
 	const all = [
 		...photos.flatMap((photo) => photo.faces),
 		...(faces.data?.printed ?? card.printedFaces),
@@ -348,9 +365,9 @@ export function Match({
 		<Card className="space-y-3">
 			<SectionHeader title={t("cards.who")} />
 			<QueryError query={faces} />
-			{photos.length > 0 && (
+			{originals.length > 0 && (
 				<div className="flex flex-wrap gap-2">
-					{photos.map((photo) => (
+					{originals.map((photo) => (
 						<img
 							key={photo.id}
 							alt={t("capture.portrait")}
@@ -377,7 +394,11 @@ export function Match({
 										<span className="block text-sm">
 											{face.cropSha && (
 												<img
-													alt={t("cards.face", { n: i + 1 })}
+													alt={
+														face.source === "person_photo"
+															? t("capture.portrait")
+															: t("cards.face", { n: i + 1 })
+													}
 													loading="lazy"
 													className="size-16 rounded-full object-cover"
 													src={blobUrl(face.cropSha)}
@@ -404,6 +425,7 @@ export function Match({
 						key={candidate.personId}
 						person={candidate.person}
 						candidate={candidate}
+						strongest={candidate === best}
 						pick={() => pick(candidate.personId, candidate.person.isSelf)}
 					/>
 				))}

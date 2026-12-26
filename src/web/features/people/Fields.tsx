@@ -24,6 +24,7 @@ import {
 	TextField,
 	useConfirm,
 } from "../../ui/index.ts";
+import { MoreFields } from "../../ui/MoreFields.tsx";
 import { newContact, newTitle, replaceAt } from "./model.ts";
 import { Choice, Loading, useOnline } from "./shared.tsx";
 
@@ -169,22 +170,24 @@ export function Contacts({
 								)}
 							</>
 						)}
-						<div className="grid gap-3 md:grid-cols-2">
-							<TextField
-								label={t("people.label")}
-								maxLength={100}
-								value={row.label}
-								onValueChange={(label) => patch({ label })}
-							/>
-							{(PHONE_KINDS.includes(row.kind) || row.extension) && (
+						<MoreFields filled={!!(row.label || row.extension)}>
+							<div className="grid gap-3 sm:grid-cols-2">
 								<TextField
-									label={t("people.extension")}
-									maxLength={20}
-									value={row.extension}
-									onValueChange={(extension) => patch({ extension })}
+									label={t("people.label")}
+									maxLength={100}
+									value={row.label}
+									onValueChange={(label) => patch({ label })}
 								/>
-							)}
-						</div>
+								{(PHONE_KINDS.includes(row.kind) || row.extension) && (
+									<TextField
+										label={t("people.extension")}
+										maxLength={20}
+										value={row.extension}
+										onValueChange={(extension) => patch({ extension })}
+									/>
+								)}
+							</div>
+						</MoreFields>
 						<div className="flex flex-wrap gap-x-6">
 							<Checkbox
 								label={t("people.primary")}
@@ -288,19 +291,25 @@ export function RoleFields({
 	const [picker, show] = useState(false);
 	const label = t("people.role", { n });
 	return (
-		<Card as="section" aria-label={label} className="grid gap-4" padding="sm">
-			<SectionHeader title={label} action={<Remove what={label} onRemove={remove} />} />
-			<div className="flex flex-wrap gap-x-6">
-				<Checkbox
-					label={t("people.primary")}
-					checked={role.isPrimary}
-					onCheckedChange={(isPrimary) => patch({ isPrimary })}
+		<Card as="section" aria-label={label} className="grid gap-4">
+			<div>
+				<SectionHeader
+					className="pb-0!"
+					title={label}
+					action={<Remove what={label} onRemove={remove} />}
 				/>
-				<Checkbox
-					label={t("people.current")}
-					checked={role.isCurrent}
-					onCheckedChange={(isCurrent) => patch({ isCurrent })}
-				/>
+				<div className="flex flex-wrap gap-x-6">
+					<Checkbox
+						label={t("people.primary")}
+						checked={role.isPrimary}
+						onCheckedChange={(isPrimary) => patch({ isPrimary })}
+					/>
+					<Checkbox
+						label={t("people.current")}
+						checked={role.isCurrent}
+						onCheckedChange={(isCurrent) => patch({ isCurrent })}
+					/>
+				</div>
 			</div>
 			<div className="space-y-2">
 				<Button size="sm" variant="secondary" disabled={!online} onClick={() => show(true)}>
@@ -376,25 +385,27 @@ export function RoleFields({
 					{t("people.newTitle")}
 				</Button>
 			</div>
-			<div className="grid gap-3 md:grid-cols-2">
-				<DateField
-					label={t("people.start")}
-					value={role.startDate ?? ""}
-					onValueChange={(date) => patch({ startDate: date || null })}
+			<MoreFields filled={!!(role.startDate || role.endDate || role.note)}>
+				<div className="grid gap-3 sm:grid-cols-2">
+					<DateField
+						label={t("people.start")}
+						value={role.startDate ?? ""}
+						onValueChange={(date) => patch({ startDate: date || null })}
+					/>
+					<DateField
+						label={t("people.end")}
+						value={role.endDate ?? ""}
+						onValueChange={(date) => patch({ endDate: date || null })}
+					/>
+				</div>
+				<TextArea
+					rows={2}
+					label={t("people.roleNote")}
+					value={role.note}
+					maxLength={4000}
+					onValueChange={(note) => patch({ note })}
 				/>
-				<DateField
-					label={t("people.end")}
-					value={role.endDate ?? ""}
-					onValueChange={(date) => patch({ endDate: date || null })}
-				/>
-			</div>
-			<TextArea
-				rows={2}
-				label={t("people.roleNote")}
-				value={role.note}
-				maxLength={4000}
-				onValueChange={(note) => patch({ note })}
-			/>
+			</MoreFields>
 			<Contacts
 				label={t("people.roleContacts")}
 				rows={role.contacts}

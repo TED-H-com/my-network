@@ -245,9 +245,7 @@ function Form({ person, self, close }: Props) {
 			</fieldset>
 			<div
 				className={
-					close
-						? ""
-						: "sticky bottom-16 z-10 border-t border-hairline bg-surface/95 py-3 md:bottom-0"
+					close ? "" : "sticky bottom-16 z-10 border-t border-hairline bg-surface py-3 md:bottom-0"
 				}
 			>
 				{action}
@@ -259,7 +257,7 @@ function Form({ person, self, close }: Props) {
 export function Followup({ person, close }: { person: PersonDetail; close: () => void }) {
 	const t = useT();
 	return (
-		<Dialog open title={t("people.followup")} onClose={close}>
+		<Dialog open title={t("people.setReminder")} onClose={close}>
 			<Form person={person} self={person.isSelf} close={close} />
 		</Dialog>
 	);
