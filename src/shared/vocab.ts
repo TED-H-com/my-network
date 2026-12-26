@@ -1,0 +1,82 @@
+/**
+ * Closed vocabularies shared by the database, the AI contract, the API and the UI.
+ * Display labels live in the web i18n catalogue; only stable identifiers live here.
+ */
+
+/** What kind of body an organisation is. A person's identity type follows from this plus `isPrimary`. */
+export const ORG_KINDS = [
+	"company",
+	"association",
+	"guild",
+	"foundation",
+	"academic",
+	"government",
+	"nonprofit",
+	"other",
+] as const;
+export type OrgKind = (typeof ORG_KINDS)[number];
+
+export const CONTACT_KINDS = [
+	"mobile",
+	"phone",
+	"fax",
+	"email",
+	"address",
+	"website",
+	"line",
+	"wechat",
+	"whatsapp",
+	"telegram",
+	"facebook",
+	"instagram",
+	"linkedin",
+	"x",
+	"other",
+] as const;
+export type ContactKind = (typeof CONTACT_KINDS)[number];
+
+export const PHONE_KINDS: readonly ContactKind[] = ["mobile", "phone", "fax"];
+
+export const TAG_CATEGORIES = [
+	"industry",
+	"function",
+	"region",
+	"expertise",
+	"relationship",
+	"custom",
+] as const;
+export type TagCategory = (typeof TAG_CATEGORIES)[number];
+
+/** Relationship tags created on first start so the owner has the usual choices ready. */
+export const DEFAULT_RELATIONSHIP_TAGS: readonly string[] = ["客戶", "供應商", "合作夥伴", "朋友"];
+
+export const CARD_SIDES = ["front", "back"] as const;
+export type CardSide = (typeof CARD_SIDES)[number];
+
+export const CARD_STATUSES = ["draft", "confirmed", "archived"] as const;
+export type CardStatus = (typeof CARD_STATUSES)[number];
+
+/** Where the automatic reading of a card stands. `skipped` means no AI provider is configured. */
+export const EXTRACTION_STATUSES = ["pending", "running", "done", "failed", "skipped"] as const;
+export type ExtractionStatus = (typeof EXTRACTION_STATUSES)[number];
+
+export const PERSON_STATUSES = ["active", "merged", "archived"] as const;
+export type PersonStatus = (typeof PERSON_STATUSES)[number];
+
+export const REVIEW_KINDS = [
+	"field_uncertain",
+	"duplicate_person",
+	"face_match",
+	"tag_suggestion",
+	"title_history",
+] as const;
+export type ReviewKind = (typeof REVIEW_KINDS)[number];
+
+export const REVIEW_STATUSES = ["open", "resolved", "dismissed"] as const;
+export type ReviewStatus = (typeof REVIEW_STATUSES)[number];
+
+export const AI_PROVIDERS = ["gemini", "anthropic", "openai", "openai-compatible"] as const;
+export type AiProvider = (typeof AI_PROVIDERS)[number];
+
+export const UI_LANGUAGES = ["zh-TW", "en"] as const;
+export type UiLanguage = (typeof UI_LANGUAGES)[number];
