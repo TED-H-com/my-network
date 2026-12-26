@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { type BlobStore, FsBlobStore } from "./blobs/store.ts";
+import { SupabaseBlobStore } from "./blobs/supabase.ts";
 import type { AppConfig } from "./config.ts";
 import type { AppContext } from "./context.ts";
 import { type DatabaseHandle, openDatabase } from "./db/connect.ts";
@@ -45,7 +46,11 @@ export async function createRuntime(
 ): Promise<AppRuntime> {
 	await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
 	const database = await (overrides.database?.() ?? openDatabase(config));
-	const blobs = overrides.blobs ?? new FsBlobStore(join(config.dataDir, "blobs"));
+	const blobs =
+		overrides.blobs ??
+		(config.backend === "supabase" && config.supabase !== null
+			? new SupabaseBlobStore(config.supabase)
+			: new FsBlobStore(join(config.dataDir, "blobs")));
 	const log = overrides.log ?? createLogger(config.logLevel);
 	const events = createEventBus();
 	const faceModels =
