@@ -14,6 +14,7 @@ import { readBlob } from "../blobs/blobs.ts";
 import { assertSha256 } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
 import { createCard, getCard, listCards } from "../domain/cards.ts";
+import { registerMcpRoutes } from "../mcp/http.ts";
 import { appVersion } from "../version.ts";
 import { type AppEnv, buildProxyList, requireAuth } from "./auth.ts";
 import { errorResponse } from "./errors.ts";
@@ -67,6 +68,7 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 		...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
 		...(options.supabaseAuth === undefined ? {} : { supabaseAuth: options.supabaseAuth }),
 	});
+	registerMcpRoutes(app, ctx);
 
 	app.post("/api/cards", async (c) => {
 		const contentType = c.req.header("content-type") ?? "";
