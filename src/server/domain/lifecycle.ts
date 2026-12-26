@@ -132,11 +132,17 @@ export async function deletePerson(
 		if (person.status === "merged") {
 			throw new AppError("conflict", "This person was merged into another one; delete that one");
 		}
-		const absorbed = await tx
-			.selectFrom("person")
-			.select("id")
-			.where("merged_into", "=", personId)
-			.execute();
+		// Records merged into this one, and records merged into those, are part of the same person.
+		const absorbed: string[] = [];
+		for (let frontier = [personId]; frontier.length > 0; ) {
+			const rows = await tx
+				.selectFrom("person")
+				.select("id")
+				.where("merged_into", "in", frontier)
+				.execute();
+			frontier = rows.map((row) => row.id).filter((id) => !absorbed.includes(id));
+			absorbed.push(...frontier);
+		}
 		const cards = await tx
 			.selectFrom("card")
 			.select("id")
@@ -174,9 +180,9 @@ export async function deletePerson(
 		await tx
 			.deleteFrom("change_log")
 			.where("entity_type", "=", "merge")
-			.where("entity_id", "=", personId)
+			.where("entity_id", "in", [personId, ...absorbed])
 			.execute();
-		for (const other of absorbed) await purgePersonRows(tx, other.id);
+		for (const other of absorbed) await purgePersonRows(tx, other);
 		await purgePersonRows(tx, personId);
 		// The log keeps the fact of the deletion, not the data.
 		await recordChange(tx, at, {
