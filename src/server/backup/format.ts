@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { badRequest } from "../../shared/errors.ts";
 import type { BlobStore } from "../blobs/store.ts";
-import type { Db } from "../db/schema.ts";
+import type { Db, Tx } from "../db/schema.ts";
 import { BACKUP_TABLES } from "./tables.ts";
 
 export const MAX_LINE = 64 * 1024 ** 2;
@@ -26,6 +26,8 @@ export interface WriteOptions {
 export interface RestoreOptions {
 	schemaVersion: string;
 	keepExisting?: readonly string[];
+	/** Capture local settings and return the reconciliation to run before commit. */
+	prepareSettings?: (tx: Tx) => Promise<() => Promise<void>>;
 	skipRow?: (table: string, row: Record<string, unknown>) => boolean;
 	signal?: AbortSignal;
 }

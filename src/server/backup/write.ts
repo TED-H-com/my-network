@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import type { ExpressionBuilder } from "kysely";
@@ -124,21 +128,40 @@ async function populate(
 		missingBlobs: [],
 	};
 	const pending = options.includeBlobs === false ? undefined : new Set<string>();
-	await source.db
-		.transaction()
-		.setIsolationLevel("repeatable read")
-		.execute(async (tx) => {
+	// Only the local table file can apply backpressure while the snapshot is open.
+	// Keep byte ranges so even a very large table need not fit in memory.
+	const dir = await mkdtemp(join(tmpdir(), "my-network-backup-"));
+	try {
+		const path = join(dir, "tables.ndjson");
+		const ranges: { name: string; start: number; end: number }[] = [];
+		async function* snapshot(tx: Tx) {
+			let end = 0;
 			for (const table of BACKUP_TABLES) {
+				const start = end;
 				const info = { name: table.name, rows: 0, sha256: "" };
-				await addEntry(
-					zip,
-					`data/${table.name}.ndjson`,
-					encodeTable(tx, table, info, pending, signal),
-					signal,
-				);
+				for await (const line of encodeTable(tx, table, info, pending, signal)) {
+					end += line.length;
+					yield line;
+				}
+				ranges.push({ name: table.name, start, end });
 				manifest.tables.push(info);
 			}
-		});
+		}
+		await source.db
+			.transaction()
+			.setIsolationLevel("repeatable read")
+			.execute((tx) =>
+				pipeline(snapshot(tx), createWriteStream(path, { flags: "wx", mode: 0o600 }), { signal }),
+			);
+		for (const { name, start, end } of ranges) {
+			signal.throwIfAborted();
+			const data =
+				end === start ? Buffer.alloc(0) : createReadStream(path, { start, end: end - 1, signal });
+			await addEntry(zip, `data/${name}.ndjson`, data, signal);
+		}
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 	if (pending) {
 		// Exactly the images the backed-up records refer to, in a stable order. Files in the store
 		// that no record mentions are left out.

@@ -230,3 +230,26 @@ it("rejects excess ZIP64 entries without allocating the declared index", async (
 		message: "Too many ZIP entries",
 	});
 });
+
+it("rejects extra picture bytes without a matching blob row before restore", async () => {
+	const extra = Buffer.from("unlisted picture");
+	const copy = structuredClone(manifest);
+	copy.blobs.count++;
+	copy.blobs.bytes += extra.length;
+	await repack(
+		new Map(original)
+			.set(`blobs/${sha256Hex(extra)}`, extra)
+			.set("manifest.json", Buffer.from(JSON.stringify(copy))),
+	);
+	await expect(verifyBackup(path)).rejects.toMatchObject({
+		...invalid,
+		message: "Unknown blob entry",
+	});
+});
+
+it("honors cancellation before verification opens the archive", async () => {
+	await expect(verifyBackup(path, AbortSignal.abort())).rejects.toMatchObject({
+		...invalid,
+		message: "Cancelled",
+	});
+});

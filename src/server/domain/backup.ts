@@ -1,6 +1,6 @@
 import type { RestoreReport } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
-import { restoreBackup, verifyBackup, writeBackup } from "../backup/index.ts";
+import { type Archive, restoreBackup, writeBackup } from "../backup/index.ts";
 import type { AppContext } from "../context.ts";
 import { buildMigrations } from "../db/migrations.ts";
 import type { SqlDialect } from "../db/schema.ts";
@@ -31,41 +31,52 @@ export async function writeInstallationBackup(
 	});
 }
 
-async function clearUnreadableKey(ctx: AppContext): Promise<boolean> {
-	return ctx.db
-		.transaction()
-		.setIsolationLevel("serializable")
-		.execute(async (tx) => {
-			const ai = await readSetting(tx, "ai");
-			if (ai.apiKeyEncrypted === null) return false;
-			try {
-				decryptSecret(ctx.masterKey, ai.apiKeyEncrypted);
-				return false;
-			} catch {
-				await writeSetting(tx, ctx.now().toISOString(), "ai", { ...ai, apiKeyEncrypted: null });
-				return true;
-			}
-		});
+function readable(ctx: AppContext, encrypted: string | null) {
+	if (encrypted === null) return false;
+	try {
+		decryptSecret(ctx.masterKey, encrypted);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 export async function restoreInstallationBackup(
 	ctx: AppContext,
-	zipPath: string,
+	input: string | Archive,
 	options: { signal?: AbortSignal } = {},
 ): Promise<RestoreReport> {
-	await verifyBackup(zipPath);
-	const { manifest, rows, blobsWritten, blobsSkipped } = await restoreBackup(ctx, zipPath, {
+	let aiKeyCleared = false;
+	const { manifest, rows, blobsWritten, blobsSkipped } = await restoreBackup(ctx, input, {
 		schemaVersion: schemaVersion(ctx.dialect),
 		keepExisting: ["api_token"],
+		async prepareSettings(tx) {
+			const local = await readSetting(tx, "ai");
+			return async () => {
+				const incoming = await readSetting(tx, "ai");
+				if (incoming.apiKeyEncrypted === null || readable(ctx, incoming.apiKeyEncrypted)) return;
+				// A local credential must never be sent to a different provider or URL.
+				const keep = readable(ctx, local.apiKeyEncrypted);
+				const settings =
+					keep && (incoming.provider !== local.provider || incoming.baseUrl !== local.baseUrl)
+						? local
+						: incoming;
+				await writeSetting(tx, ctx.now().toISOString(), "ai", {
+					...settings,
+					apiKeyEncrypted: keep ? local.apiKeyEncrypted : null,
+				});
+				aiKeyCleared = !keep;
+			};
+		},
 		...options,
 	});
-	const aiKeyCleared = await clearUnreadableKey(ctx);
 	ctx.events.publish({ type: "system" });
 	return {
 		rows,
 		blobsWritten,
 		blobsSkipped,
-		missingBlobs: manifest.missingBlobs.length,
+		missingBlobs: (rows.blob ?? 0) - blobsWritten - blobsSkipped,
+		picturesIncluded: manifest.blobs.count > 0 || manifest.missingBlobs.length > 0,
 		aiKeyCleared,
 		createdAt: manifest.createdAt,
 		appVersion: manifest.appVersion,

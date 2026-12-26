@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,16 +8,18 @@ import { pipeline } from "node:stream/promises";
 import { MIMEType } from "node:util";
 import type { Hono } from "hono";
 import {
-	backupManifestSchema,
+	backupInspectionSchema,
 	backupQuerySchema,
 	restoreReportSchema,
+	restoreRequestSchema,
 } from "../../../shared/api.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { localDate } from "../../../shared/ids.ts";
-import { readBackupManifest, verifyBackup } from "../../backup/index.ts";
+import { openVerifiedBackup, requireEmpty } from "../../backup/index.ts";
 import type { AppContext } from "../../context.ts";
 import { restoreInstallationBackup, writeInstallationBackup } from "../../domain/backup.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
+import { allowSilentWork } from "../socket.ts";
 
 function filename(ctx: AppContext) {
 	const date = ctx.now();
@@ -129,11 +132,9 @@ async function* backupPart(body: AsyncIterable<Uint8Array>, boundary: string) {
 	if (!found || state !== "done") throw badRequest("A complete backup field is required");
 }
 
-async function withUpload<T>(
-	request: Request,
-	maxBytes: number,
-	processFile: (path: string) => Promise<T>,
-) {
+async function upload(ctx: AppContext, request: Request) {
+	await requireEmpty(ctx.db, request.signal);
+	const maxBytes = ctx.config.maxRestoreBytes;
 	if (Number(request.headers.get("content-length")) > maxBytes) throw tooLarge(maxBytes);
 	const boundary = uploadBoundary(request);
 	const dir = await mkdtemp(join(tmpdir(), "my-network-restore-"));
@@ -145,16 +146,89 @@ async function withUpload<T>(
 			createWriteStream(path, { flags: "wx", mode: 0o600 }),
 			{ signal: request.signal },
 		);
-		return await processFile(path);
+		const archive = await openVerifiedBackup(path, request.signal);
+		return {
+			archive,
+			async dispose() {
+				archive.zip.close();
+				await rm(dir, { recursive: true, force: true });
+			},
+		};
 	} catch (error) {
+		await rm(dir, { recursive: true, force: true });
 		if (request.signal.aborted) throw badRequest("Backup upload cancelled");
 		throw error;
-	} finally {
-		await rm(dir, { recursive: true, force: true });
 	}
 }
 
+type Upload = Awaited<ReturnType<typeof upload>>;
+const lifetime = 30 * 60 * 1000;
+
+function inspectedUploads(ctx: AppContext) {
+	const pending = new Map<string, { file: Upload; expires: number; timer: NodeJS.Timeout }>();
+	let closed = false;
+
+	// Claim synchronously, so a concurrent request or expiry cannot close a file in use.
+	function take(id: string) {
+		const entry = pending.get(id);
+		if (entry) {
+			pending.delete(id);
+			clearTimeout(entry.timer);
+		}
+		return entry;
+	}
+
+	// Held uploads are removed when the server stops, before storage closes.
+	ctx.onClose(async () => {
+		closed = true;
+		await Promise.all([...pending.keys()].map((id) => take(id)?.file.dispose()));
+	});
+
+	return {
+		async inspect(request: Request) {
+			const file = await upload(ctx, request);
+			try {
+				if (closed || request.signal.aborted) throw badRequest("Backup upload cancelled");
+				const uploadId = randomBytes(16).toString("base64url");
+				const expires = ctx.now().getTime() + lifetime;
+				const result = backupInspectionSchema.parse({
+					...file.archive.manifest,
+					uploadId,
+					expiresAt: new Date(expires).toISOString(),
+				});
+				const timer = setTimeout(() => {
+					void take(uploadId)
+						?.file.dispose()
+						.catch((error) => ctx.log.error("Could not remove expired backup", { error }));
+				}, lifetime).unref();
+				pending.set(uploadId, { file, expires, timer });
+				return result;
+			} catch (error) {
+				await file.dispose();
+				throw error;
+			}
+		},
+		async claim(request: Request) {
+			// Only a short JSON identifier belongs here, even on a server allowing large ZIPs.
+			const body = limitedBody(request, 4096);
+			let value: unknown;
+			try {
+				value = await new Response(body).json();
+			} catch (error) {
+				if (error instanceof AppError) throw error;
+				throw badRequest("Invalid restore request");
+			}
+			const { uploadId } = restoreRequestSchema.parse(value);
+			const entry = take(uploadId);
+			if (entry && entry.expires > ctx.now().getTime()) return entry.file;
+			await entry?.file.dispose();
+			throw new AppError("not_found", "Backup upload not found or expired");
+		},
+	};
+}
+
 export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
+	const uploads = inspectedUploads(ctx);
 	app.get("/api/backup", ownerOnly, (c) => {
 		const { photos } = backupQuerySchema.parse(c.req.query());
 		const headers = {
@@ -166,11 +240,19 @@ export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		const output = new PassThrough();
 		const cancelled = new AbortController();
 		const signal = AbortSignal.any([c.req.raw.signal, cancelled.signal]);
-		output.once("close", () => {
-			if (!output.writableFinished) cancelled.abort();
-		});
-		const body = Readable.toWeb(output, {
+		const reader = Readable.toWeb(output, {
 			strategy: new ByteLengthQueuingStrategy({ highWaterMark: output.readableHighWaterMark }),
+		}).getReader();
+		const body = new ReadableStream<Uint8Array>({
+			async pull(controller) {
+				const next = await reader.read();
+				if (next.done) controller.close();
+				else controller.enqueue(next.value);
+			},
+			cancel(reason) {
+				cancelled.abort();
+				return reader.cancel(reason);
+			},
 		});
 		void writeInstallationBackup(ctx, output, { includePhotos: photos === "1", signal }).catch(
 			(error) => {
@@ -182,17 +264,23 @@ export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	});
 
 	app.post("/api/backup/restore", ownerOnly, async (c) => {
-		const report = await withUpload(c.req.raw, ctx.config.maxRestoreBytes, (path) =>
-			restoreInstallationBackup(ctx, path, { signal: c.req.raw.signal }),
-		);
-		return c.json(restoreReportSchema.parse(report));
+		allowSilentWork(c);
+		const request = c.req.raw;
+		const json =
+			request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ===
+			"application/json";
+		const file = json ? await uploads.claim(request) : await upload(ctx, request);
+		try {
+			const report = await restoreInstallationBackup(ctx, file.archive, { signal: request.signal });
+			return c.json(restoreReportSchema.parse(report));
+		} finally {
+			await file.dispose();
+		}
 	});
 
 	app.post("/api/backup/inspect", ownerOnly, async (c) => {
-		const manifest = await withUpload(c.req.raw, ctx.config.maxRestoreBytes, async (path) => {
-			await verifyBackup(path);
-			return readBackupManifest(path);
-		});
-		return c.json(backupManifestSchema.parse(manifest));
+		allowSilentWork(c);
+		c.header("Cache-Control", "no-store");
+		return c.json(await uploads.inspect(c.req.raw));
 	});
 }

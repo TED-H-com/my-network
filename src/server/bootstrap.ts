@@ -60,6 +60,7 @@ export async function createRuntime(
 			: fixedFaceProvision(overrides.faces, config.modelDir));
 	// The settings page shows the state of the models, download progress included.
 	faceModels.onChange(() => events.publish({ type: "system" }));
+	const closeTasks: (() => Promise<void>)[] = [];
 	const ctx: AppContext = {
 		config,
 		db: database.db,
@@ -74,12 +75,21 @@ export async function createRuntime(
 		masterKey: loadOrCreateMasterKey(config),
 		log,
 		now: overrides.now ?? (() => new Date()),
+		onClose(task) {
+			closeTasks.push(task);
+		},
 	};
 	return {
 		ctx,
 		database,
 		async close() {
 			try {
+				const results = await Promise.allSettled(closeTasks.splice(0).map((task) => task()));
+				for (const result of results) {
+					if (result.status === "rejected") {
+						log.warn("clean-up before closing failed", { error: result.reason });
+					}
+				}
 				await faceModels.close();
 			} finally {
 				await database.close();

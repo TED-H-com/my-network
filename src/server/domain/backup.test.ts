@@ -1,6 +1,7 @@
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { TransactionBuilder } from "kysely";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { createApiToken, listApiTokens } from "../auth/tokens.ts";
@@ -96,4 +97,43 @@ it.each([true, false])("retains only a readable AI key (same key: %s)", async (s
 	expect((await readSetting(target.ctx.db, "ai")).apiKeyEncrypted).toBe(
 		same ? original.apiKeyEncrypted : null,
 	);
+});
+
+it.each([null, "https://other.example"])(
+	"keeps a readable local AI key with its own endpoint when restoring from %s",
+	async (baseUrl) => {
+		const local = { provider: "openai", model: "local", baseUrl: null, apiKey: "working" } as const;
+		await saveAiSettings(target.ctx, local);
+		await saveAiSettings(source.ctx, {
+			...local,
+			model: "other",
+			baseUrl,
+			apiKey: "foreign",
+		});
+		await writeInstallationBackup(source.ctx, createWriteStream(path));
+		const report = await restoreInstallationBackup(target.ctx, path);
+		expect.soft(report.aiKeyCleared).toBe(false);
+		expect(await resolveLlmSettings(target.ctx)).toEqual({
+			...local,
+			model: baseUrl === null ? "other" : "local",
+		});
+	},
+);
+
+it("restores with default write isolation and counts every omitted picture", async () => {
+	await createCard(source.ctx, { front: await renderTestCard() });
+	const manifest = await writeInstallationBackup(source.ctx, createWriteStream(path), {
+		includePhotos: false,
+	});
+	const count = manifest.tables.find((table) => table.name === "blob")?.rows;
+	expect(count).toBeGreaterThan(0);
+	using isolation = vi.spyOn(TransactionBuilder.prototype, "setIsolationLevel");
+	const report = await restoreInstallationBackup(target.ctx, path);
+	expect.soft(isolation).not.toHaveBeenCalled();
+	expect(report).toMatchObject({
+		picturesIncluded: false,
+		missingBlobs: count,
+		blobsWritten: 0,
+		blobsSkipped: 0,
+	});
 });

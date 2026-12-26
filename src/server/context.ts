@@ -31,4 +31,9 @@ export interface AppContext {
 	log: Logger;
 	/** The clock. Tests replace it to make time-dependent behaviour deterministic. */
 	now(): Date;
+	/**
+	 * Registers clean-up that must run when the runtime closes, before storage closes: temporary
+	 * files, uploads held between two requests. Each task runs once; a failure is logged.
+	 */
+	onClose(task: () => Promise<void>): void;
 }
