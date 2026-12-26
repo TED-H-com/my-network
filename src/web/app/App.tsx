@@ -1,6 +1,6 @@
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Compass } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 import { Redirect, Route, Router, Switch, useLocation } from "wouter";
 import { ApiError } from "../data/client.ts";
 import { queryKeys } from "../data/keys.ts";
@@ -112,9 +112,14 @@ function SwUpdateToastBridge() {
 	return null;
 }
 
+/** The shell's review count comes from the dashboard, so only screens with the shell ask for it. */
+function Shell({ children }: { readonly children: ReactNode }) {
+	const dashboard = useDashboard();
+	return <AppShell reviewCount={dashboard.data?.review.total}>{children}</AppShell>;
+}
+
 function RoutedViewport() {
 	const [location] = useLocation();
-	const dashboard = useDashboard();
 	const activeRoutes = getActiveRoutes(DESTINATIONS);
 	const homeRedirect = getHomeRedirectPath(DESTINATIONS);
 	const currentDestination = findActiveDestination(location, DESTINATIONS);
@@ -157,7 +162,7 @@ function RoutedViewport() {
 		return routesSwitch;
 	}
 
-	return <AppShell reviewCount={dashboard.data?.review.total}>{routesSwitch}</AppShell>;
+	return <Shell>{routesSwitch}</Shell>;
 }
 
 export interface AppProps {

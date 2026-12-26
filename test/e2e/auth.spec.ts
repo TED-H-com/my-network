@@ -57,9 +57,16 @@ test("an ended session leads to sign-in and back to the same place", async ({
 test("the sign-in screen speaks English when asked", async ({ page, installation }) => {
 	await installation.api.post("/api/logout");
 	await page.context().clearCookies();
+	// Signed-out screens have no app shell, so nothing asks for the owner's data.
+	const refused: string[] = [];
+	page.on("response", (response) => {
+		if (response.status() === 401) refused.push(new URL(response.url()).pathname);
+	});
 	await page.goto("/login");
 	// The radio itself is visually hidden; people press its visible label.
 	await expect(page.getByRole("radio", { name: "中" })).toBeChecked();
+	await page.waitForLoadState("networkidle");
+	expect(refused.filter((path) => path !== "/api/session")).toEqual([]);
 	await page.getByText("EN", { exact: true }).click();
 	await expect(page.getByRole("radio", { name: "EN" })).toBeChecked();
 	await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();

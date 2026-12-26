@@ -5,7 +5,7 @@ import { AppError } from "../../src/shared/errors.ts";
 import type { Screen } from "./screens.ts";
 
 // Signed-in pages keep an EventSource open for their whole lifetime.
-function observe(page: Page, screen: Screen["screen"]) {
+function observe(page: Page) {
 	const pending = new Set<Request>();
 	const errors: string[] = [];
 	const calls = new Set<string>();
@@ -30,13 +30,6 @@ function observe(page: Page, screen: Screen["screen"]) {
 	page.on("requestfailed", done);
 	page.on("pageerror", (error) => errors.push(error.message));
 	page.on("response", (res) => {
-		// RoutedViewport requests the dashboard even on the signed-out page.
-		if (
-			screen === "login" &&
-			res.status() === 401 &&
-			new URL(res.url()).pathname === "/api/dashboard"
-		)
-			return;
 		if (res.status() >= 400) errors.push(`${res.status()} ${res.url()}`);
 	});
 	return async () => {
@@ -97,7 +90,7 @@ export async function capture(
 		);
 		const page = await context.newPage();
 		page.setDefaultTimeout(15000);
-		const idle = observe(page, screen);
+		const idle = observe(page);
 		await page.goto(entry.route);
 		await page.locator("h1:visible").first().waitFor();
 		await page.locator(`html[lang="${language === "en" ? "en" : "zh-Hant-TW"}"]`).waitFor();
