@@ -21,6 +21,11 @@ export interface RuntimeOverrides {
 	now?: () => Date;
 	blobs?: BlobStore;
 	/**
+	 * Opens the database, instead of the one the configuration names; the runtime closes it. The
+	 * tests use it to run an otherwise local installation on Postgres.
+	 */
+	database?: () => Promise<DatabaseHandle>;
+	/**
 	 * Face engine to use instead of the installed models: one the caller built, or null for none.
 	 * It stays the caller's to close. Omitted: the models in the configured folder, loaded by
 	 * whoever needs them with `ctx.faceModels.load()`.
@@ -39,7 +44,7 @@ export async function createRuntime(
 	overrides: RuntimeOverrides = {},
 ): Promise<AppRuntime> {
 	await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
-	const database = await openDatabase(config);
+	const database = await (overrides.database?.() ?? openDatabase(config));
 	const blobs = overrides.blobs ?? new FsBlobStore(join(config.dataDir, "blobs"));
 	const log = overrides.log ?? createLogger(config.logLevel);
 	const events = createEventBus();

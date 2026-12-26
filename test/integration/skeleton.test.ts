@@ -136,7 +136,7 @@ describe("walking skeleton: photo in, stored card out", () => {
 
 	it("serves the same API over a real socket", async () => {
 		await runtime.close();
-		const server = await startServer(runtime.config);
+		const server = await startServer(runtime.config, runtime.storage);
 		try {
 			const health = await fetch(`${server.localUrl}/api/health`);
 			expect(await health.json()).toMatchObject({ status: "ok", backend: "local" });
@@ -184,7 +184,7 @@ describe("walking skeleton: photo in, stored card out", () => {
 
 	it("finishes a card that was captured just before the server stopped", async () => {
 		await runtime.close();
-		const first = await startServer(runtime.config);
+		const first = await startServer(runtime.config, runtime.storage);
 		let cardId: string;
 		let cookie: string;
 		try {
@@ -205,7 +205,7 @@ describe("walking skeleton: photo in, stored card out", () => {
 			await first.close();
 		}
 
-		const second = await startServer(runtime.config);
+		const second = await startServer(runtime.config, runtime.storage);
 		try {
 			expect(second.setupCode).toBeNull();
 			await second.work.idle();
