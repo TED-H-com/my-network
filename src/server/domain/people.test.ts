@@ -21,6 +21,7 @@ import {
 	searchGroups,
 	searchTerms,
 } from "./people.ts";
+import { snapshotPersonEdit } from "./people-read.ts";
 import { listTags } from "./tags.ts";
 
 describe("the contact list and keyword search", () => {
@@ -338,6 +339,78 @@ describe("the contact list and keyword search", () => {
 		expect(found.name).toEqual({ local: "趙六", latin: "Liu Zhao" });
 		expect(await names()).toEqual(["趙六"]);
 		await expect(getPerson(ctx.db, "no-such-id")).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("completes the matching reminder with the contact actor, group and full edit snapshots", async () => {
+		const followup = { date: "2026-12-25", note: "測試研討會" };
+		const id = await add({
+			...wangDaming(),
+			nextFollowupDate: followup.date,
+			nextFollowupNote: followup.note,
+		});
+		const before = await snapshotPersonEdit(ctx.db, id);
+		expect(await names({ q: followup.note })).toHaveLength(1);
+		const actor = "token:assistant";
+		const day = "2026-12-26";
+		const result = await markContacted(ctx, id, day, actor, followup);
+		expect(result).toMatchObject({
+			lastContactedDate: day,
+			nextFollowupDate: null,
+			nextFollowupNote: "",
+		});
+		expect(await names({ q: followup.note })).toEqual([]);
+		const changes = await ctx.db
+			.selectFrom("change_log")
+			.selectAll()
+			.where("entity_id", "=", id)
+			.where("actor", "=", actor)
+			.orderBy("id")
+			.execute();
+		expect(changes).toHaveLength(2);
+		const [contact, update] = changes;
+		expect(contact).toMatchObject({ action: "contacted", entity_type: "person" });
+		expect(JSON.parse(contact?.after_json ?? "null")).toEqual({ lastContactedDate: day });
+		expect(update).toMatchObject({
+			action: "update",
+			group_id: contact?.group_id,
+			entity_type: "person",
+		});
+		expect(JSON.parse(update?.before_json ?? "null")).toEqual({
+			...before,
+			lastContactedDate: day,
+		});
+		expect(JSON.parse(update?.after_json ?? "null")).toEqual(await snapshotPersonEdit(ctx.db, id));
+	});
+
+	it.each([
+		{ date: "2026-12-27", note: "Review" },
+		{ date: "2026-12-25", note: "Review later" },
+		null,
+	])("logs contact alone for a different or absent reminder %j", async (followup) => {
+		const current = { nextFollowupDate: "2026-12-25", nextFollowupNote: "Review" };
+		const id = await add(person({ latin: "Example" }, current));
+		expect(await markContacted(ctx, id, null, "owner", followup)).toMatchObject({
+			...current,
+			lastContactedDate: "2026-12-26",
+		});
+		expect(
+			await ctx.db
+				.selectFrom("change_log")
+				.select("action")
+				.where("entity_id", "=", id)
+				.orderBy("id")
+				.execute(),
+		).toEqual([{ action: "create" }, { action: "contacted" }]);
+	});
+
+	it("refuses to complete a merged person's reminder", async () => {
+		const kept = await add(person({ local: "測試甲" }));
+		const merged = await add(person({ latin: "Example" }));
+		await mergePeople(ctx, kept, merged, "owner");
+		await expect(
+			markContacted(ctx, merged, null, "owner", { date: "2026-12-25", note: "" }),
+		).rejects.toMatchObject({ code: "conflict", status: 409 });
+		expect((await getPerson(ctx.db, kept)).lastContactedDate).toBeNull();
 	});
 
 	it("refuses to save over a newer version, and records being in touch", async () => {

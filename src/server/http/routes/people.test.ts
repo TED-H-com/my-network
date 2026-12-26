@@ -90,6 +90,33 @@ describe("people over HTTP", () => {
 		expect((await self())?.id).toBe(owner.id);
 	});
 
+	it("validates and completes only the reminder sent with a contact", async () => {
+		const followup = { date: "2026-12-26", note: "Call" };
+		const { id } = await create({
+			...wangDaming(),
+			nextFollowupDate: followup.date,
+			nextFollowupNote: followup.note,
+		});
+		const path = `/${id}/contacted`;
+		for (const invalid of [
+			{ date: followup.date },
+			{ ...followup, date: "2026-02-29" },
+			{ note: "Call" },
+		]) {
+			expect((await post(path, { followup: invalid })).status).toBe(400);
+		}
+		for (const seen of [null, { ...followup, note: "Call " }, followup]) {
+			const response = await post(path, { followup: seen });
+			expect(response.status).toBe(200);
+			expect(personDetailSchema.parse(await response.json())).toMatchObject({
+				id,
+				lastContactedDate: "2026-12-27",
+				nextFollowupDate: seen === followup ? null : followup.date,
+				nextFollowupNote: seen === followup ? "" : followup.note,
+			});
+		}
+	});
+
 	it("records the supplied date, or today in the installation's time zone", async () => {
 		const { id } = await create();
 		for (const [input, day] of [

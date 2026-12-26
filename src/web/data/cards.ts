@@ -5,7 +5,6 @@ import {
 	cardDetailSchema,
 	cardFacesSchema,
 	cardListSchema,
-	cardSummarySchema,
 	dashboardSchema,
 	personListSchema,
 	readWaitingResultSchema,
@@ -23,7 +22,7 @@ import type { CardDraft } from "../../shared/extraction.ts";
 import { personDetailSchema } from "../../shared/model.ts";
 import type { CardSide } from "../../shared/vocab.ts";
 import { jsonBody, queryString, request, requestNoContent } from "./client.ts";
-import type { Upload } from "./uploads.ts";
+import { uploadCard } from "./uploads.ts";
 
 const path = (id: string) => `/api/cards/${encodeURIComponent(id)}`;
 const detail = (id: string, suffix = "", init?: RequestInit) =>
@@ -40,25 +39,13 @@ export const cardsApi = {
 			readWaitingResultSchema,
 			jsonBody("POST", { includeFailed }),
 		),
-	upload(item: Upload) {
-		const body = new FormData();
-		for (const key of ["front", "back", "portrait"] as const) {
-			const image = item[key];
-			if (image) body.append(key, image);
-		}
-		body.append("clientKey", item.clientKey);
-		body.append("relationship", JSON.stringify(item.relationship));
-		return request("/api/cards", cardSummarySchema, {
-			method: "POST",
-			body,
-			signal: AbortSignal.timeout(120000),
-		});
-	},
+	upload: uploadCard,
 	get: (id: string) => detail(id),
-	save: (id: string, draft: CardDraft) => detail(id, "/draft", jsonBody("PUT", { draft })),
+	save: (id: string, draft: CardDraft, base: CardDraft) =>
+		detail(id, "/draft", jsonBody("PUT", { draft, base })),
 	reset: (id: string) => detail(id, "/draft", { method: "DELETE" }),
-	relationship: (id: string, value: Relationship) =>
-		detail(id, "/relationship", jsonBody("PUT", value)),
+	relationship: (id: string, value: Relationship, base: Relationship) =>
+		detail(id, "/relationship", jsonBody("PUT", { ...value, base })),
 	reprocess: (id: string, replaceDraft: boolean) =>
 		detail(id, "/reprocess", jsonBody("POST", { replaceDraft })),
 	replace(id: string, side: CardSide, image: File) {

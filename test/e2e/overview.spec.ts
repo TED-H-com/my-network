@@ -87,7 +87,7 @@ noAI("fresh dashboard offers capture and explains manual entry", async ({ page, 
 	await layout(page);
 });
 
-test("today's follow-up clears, preserving the note and roles", async ({
+test("today's follow-up and its note clear in one write, preserving roles", async ({
 	page,
 	installation: { api },
 }) => {
@@ -106,14 +106,21 @@ test("today's follow-up clears, preserving the note and roles", async ({
 	await page.goto("/");
 	await expect(page.getByRole("link", { name: /測試追蹤甲.*確認研討會日期/ })).toBeVisible();
 	await layout(page);
+	const writes: string[] = [];
+	page.on("request", (request) => {
+		const path = new URL(request.url()).pathname;
+		if (path.startsWith(`/api/people/${entry.id}`) && request.method() !== "GET")
+			writes.push(`${request.method()} ${path}`);
+	});
 	await button(page, "今天聯絡過").click();
 	await expect(button(page, "今天聯絡過")).toHaveCount(0);
 	expect(await load(api, entry.id)).toMatchObject({
 		nextFollowupDate: null,
-		nextFollowupNote: "確認研討會日期",
+		nextFollowupNote: "",
 		lastContactedDate: today,
 		identities: [{ id: entry.identities[0]?.id }],
 	});
+	expect(writes).toEqual([`POST /api/people/${entry.id}/contacted`]);
 });
 
 async function duplicates(api: APIRequestContext) {

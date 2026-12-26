@@ -1,7 +1,10 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, MoreHorizontal, Search } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "wouter";
 import type { UiLanguage } from "../../shared/vocab.ts";
+import { queryKeys } from "../data/keys.ts";
+import { uploads } from "../data/uploads.ts";
 import { useLanguage, useT } from "../i18n/index.tsx";
 import {
 	Badge,
@@ -13,6 +16,7 @@ import {
 	SectionHeader,
 	SegmentedControl,
 	Sheet,
+	useToast,
 } from "../ui/index.ts";
 import { BrandMark } from "./BrandMark.tsx";
 import { type PageBackTarget, PageHeaderProvider, usePageHeaderSnapshot } from "./PageHeader.tsx";
@@ -190,6 +194,26 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 	);
 }
 
+function WaitingUploads({ className }: { className?: string }) {
+	const t = useT();
+	const count = useSyncExternalStore(uploads.subscribe, () => uploads.snapshot().items.length);
+	if (count === 0) return null;
+	const label = t("capture.queued", { count });
+	return (
+		<Link
+			href="/cards"
+			aria-label={label}
+			title={label}
+			className={cx(
+				"flex min-h-11 min-w-11 items-center justify-center rounded-full no-underline",
+				className,
+			)}
+		>
+			<Badge tone="brand">{count}</Badge>
+		</Link>
+	);
+}
+
 export function AppShell({
 	destinations = DESTINATIONS,
 	reviewCount = 0,
@@ -199,6 +223,26 @@ export function AppShell({
 	const { language, setLanguage } = useLanguage();
 	const [location, setLocation] = useLocation();
 	const [moreOpen, setMoreOpen] = useState(false);
+	const client = useQueryClient();
+	const toast = useToast();
+
+	useEffect(
+		() =>
+			uploads.onSuccess(() => {
+				void client.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "session" });
+				toast.success(t("capture.uploaded"));
+			}),
+		[client, t, toast],
+	);
+
+	// Uploads run outside TanStack Query, so explicitly refresh AuthGate on session loss.
+	useEffect(
+		() =>
+			uploads.start(() => {
+				void client.invalidateQueries({ queryKey: queryKeys.session });
+			}),
+		[client],
+	);
 
 	const activeRoutes = getActiveRoutes(destinations);
 	const primaryRoutes = getActivePrimaryRoutes(destinations);
@@ -303,8 +347,8 @@ export function AppShell({
 
 					{/* Quick "新增名片" button when capture route is active */}
 					{captureRoute !== undefined && (
-						<div className="px-3 pt-4 lg:px-4">
-							<div className="hidden lg:block">
+						<div className="flex flex-col items-center px-3 pt-4 lg:flex-row lg:px-4">
+							<div className="hidden lg:block lg:flex-1">
 								<Button
 									variant="primary"
 									fullWidth
@@ -322,6 +366,7 @@ export function AppShell({
 									onClick={() => setLocation(captureRoute.path)}
 								/>
 							</div>
+							<WaitingUploads />
 						</div>
 					)}
 
@@ -413,30 +458,32 @@ export function AppShell({
 
 								if (route.isCenterAction) {
 									return (
-										<Link
-											key={route.path}
-											href={route.path}
-											aria-current={active ? "page" : undefined}
-											className="flex min-w-16 flex-col items-center gap-1 no-underline"
-										>
-											<span
-												className={cx(
-													"-mt-5 inline-flex size-12 items-center justify-center rounded-full",
-													"border-2 border-surface bg-brand-700 text-white transition-colors",
-													"hover:bg-brand-900 active:bg-brand-900",
-												)}
+										<div key={route.path} className="relative">
+											<Link
+												href={route.path}
+												aria-current={active ? "page" : undefined}
+												className="flex min-w-16 flex-col items-center gap-1 no-underline"
 											>
-												<Icon aria-hidden="true" className="size-5" />
-											</span>
-											<span
-												className={cx(
-													"text-[11px] font-medium leading-none",
-													active ? "text-brand-700" : "text-ink-secondary",
-												)}
-											>
-												{label}
-											</span>
-										</Link>
+												<span
+													className={cx(
+														"-mt-5 inline-flex size-12 items-center justify-center rounded-full",
+														"border-2 border-surface bg-brand-700 text-white transition-colors",
+														"hover:bg-brand-900 active:bg-brand-900",
+													)}
+												>
+													<Icon aria-hidden="true" className="size-5" />
+												</span>
+												<span
+													className={cx(
+														"text-[11px] font-medium leading-none",
+														active ? "text-brand-700" : "text-ink-secondary",
+													)}
+												>
+													{label}
+												</span>
+											</Link>
+											<WaitingUploads className="absolute -right-5 -top-11" />
+										</div>
 									);
 								}
 

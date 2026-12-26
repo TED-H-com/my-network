@@ -9,6 +9,7 @@ import {
 	cardImageAdjustSchema,
 	cardImageSchema,
 	cardListSchema,
+	cardRelationshipSaveSchema,
 	cardReprocessSchema,
 	cardSideUploadSchema,
 	cardSummarySchema,
@@ -21,7 +22,6 @@ import {
 	confirmRequestSchema,
 	confirmResultSchema,
 	previewRequestSchema,
-	relationshipSchema,
 } from "../../../shared/confirm.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import type { AppContext } from "../../context.ts";
@@ -96,8 +96,8 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.put("/api/cards/:id/draft", async (c) => {
 		const id = c.req.param("id");
-		const { draft } = cardDraftSaveSchema.parse(await jsonBody(c));
-		await saveCardDraft(ctx, id, draft);
+		const { draft, base } = cardDraftSaveSchema.parse(await jsonBody(c));
+		await saveCardDraft(ctx, id, draft, base);
 		return c.json(await detail(id));
 	});
 
@@ -109,8 +109,8 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.put("/api/cards/:id/relationship", async (c) => {
 		const id = c.req.param("id");
-		const relationship = relationshipSchema.parse(await jsonBody(c));
-		await saveCardRelationship(ctx, id, relationship, c.get("principal").actor);
+		const { base, ...relationship } = cardRelationshipSaveSchema.parse(await jsonBody(c));
+		await saveCardRelationship(ctx, id, relationship, c.get("principal").actor, base);
 		return c.json(await detail(id));
 	});
 

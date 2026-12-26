@@ -1,4 +1,4 @@
-import type { PeopleQuery, PersonList } from "../../shared/api.ts";
+import type { Contacted, PeopleQuery, PersonList } from "../../shared/api.ts";
 import { matchKey } from "../../shared/bilingual.ts";
 import type { PersonSave } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
@@ -10,7 +10,7 @@ import type { Queryable } from "../db/schema.ts";
 import { containsPattern, likeEscaped } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
 import { currentPersonId } from "./merge.ts";
-import { loadPersonDetails, loadPersonSummaries } from "./people-read.ts";
+import { loadPersonDetails, loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
 import { defaultRegion, readSetting } from "./settings.ts";
 
@@ -375,6 +375,7 @@ export async function markContacted(
 	personId: string,
 	date: string | null,
 	actor: string,
+	followup?: Contacted["followup"],
 ): Promise<PersonDetail> {
 	const day = date ?? localDate(ctx.config.timeZone, ctx.now());
 	const at = ctx.now().toISOString();
@@ -393,8 +394,9 @@ export async function markContacted(
 			.set({ last_contacted_date: day, updated_at: at })
 			.where("id", "=", personId)
 			.execute();
+		const groupId = newId();
 		await recordChange(tx, at, {
-			groupId: newId(),
+			groupId,
 			actor,
 			entityType: "person",
 			entityId: personId,
@@ -402,6 +404,23 @@ export async function markContacted(
 			before: { lastContactedDate: person.last_contacted_date },
 			after: { lastContactedDate: day },
 		});
+
+		// Read after the contact update holds the row until commit. A reschedule that
+		// landed first must survive, even if only the reminder text changed.
+		if (!followup) return;
+		const edit = await snapshotPersonEdit(tx, personId);
+		if (edit?.nextFollowupDate !== followup.date || edit.nextFollowupNote !== followup.note) return;
+		await applyPersonEdit(
+			tx,
+			at,
+			personId,
+			{
+				...edit,
+				nextFollowupDate: null,
+				nextFollowupNote: "",
+			},
+			{ actor, groupId, action: "update", defaultRegion: await defaultRegion(tx) },
+		);
 	});
 	return getPerson(ctx.db, personId);
 }

@@ -45,10 +45,13 @@ export function editChanged(
 	base: Pick<CardDetail, "status" | "draft" | "relationship">,
 	current: Pick<CardDetail, "status" | "draft" | "relationship">,
 	field: "draft" | "relationship",
+	value?: CardDetail["draft" | "relationship"],
 ) {
-	return (
-		base.status !== current.status || JSON.stringify(base[field]) !== JSON.stringify(current[field])
-	);
+	// Only drafts become read-only on confirmation or archive. A live update can
+	// also be the acknowledgement of our own save, before its response arrives.
+	if (field === "draft" && base.status !== current.status) return true;
+	const stored = JSON.stringify(current[field]);
+	return stored !== JSON.stringify(base[field]) && stored !== JSON.stringify(value);
 }
 
 // Remove only the deleted row's marks and keep later marks attached to their printed values.

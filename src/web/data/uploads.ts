@@ -1,8 +1,8 @@
-import type { CardCapture, CardSummary } from "../../shared/api.ts";
+import { type CardCapture, type CardSummary, cardSummarySchema } from "../../shared/api.ts";
 import type { Relationship } from "../../shared/confirm.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
-import { ApiError } from "./client.ts";
+import { ApiError, request } from "./client.ts";
 
 export type Capture = Pick<CardCapture, "front" | "back" | "portrait"> & {
 	relationship: Relationship;
@@ -69,7 +69,7 @@ export class UploadQueue {
 	private readonly send: Sender;
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private running = false;
-	private enabled = false;
+	private session: { stop: () => void; unauthorized: (() => void) | undefined } | undefined;
 	private pending = false;
 	private force = false;
 	private state: QueueState = { items: [], error: "" };
@@ -98,8 +98,17 @@ export class UploadQueue {
 	private success(key: string, id: string) {
 		for (const listener of this.completed) listener(key, id);
 	}
-	start() {
-		this.enabled = true;
+	start(unauthorized?: () => void) {
+		if (this.session) return this.session.stop;
+		const stop = () => {
+			if (this.session?.stop !== stop) return;
+			this.session = undefined;
+			clearTimeout(this.timer);
+			this.channel?.close();
+			this.channel = undefined;
+			if (typeof window !== "undefined") window.removeEventListener("online", this.resume);
+		};
+		this.session = { stop, unauthorized };
 		if (typeof window !== "undefined") {
 			window.addEventListener("online", this.resume);
 			if (typeof BroadcastChannel !== "undefined") {
@@ -111,13 +120,7 @@ export class UploadQueue {
 			}
 		}
 		this.resume();
-		return () => {
-			this.enabled = false;
-			clearTimeout(this.timer);
-			this.channel?.close();
-			this.channel = undefined;
-			if (typeof window !== "undefined") window.removeEventListener("online", this.resume);
-		};
+		return stop;
 	}
 	async add(capture: Capture) {
 		const clientKey = newId();
@@ -130,6 +133,7 @@ export class UploadQueue {
 			nextAt: 0,
 		};
 		await this.storage.put(item);
+		this.channel?.postMessage(null);
 		this.emit({
 			...this.state,
 			items: [...this.state.items.filter((row) => row.clientKey !== clientKey), item],
@@ -159,12 +163,12 @@ export class UploadQueue {
 	private wake = () => {
 		clearTimeout(this.timer);
 		this.pending = true;
-		if (this.enabled && !this.running) void this.run();
+		if (this.session && !this.running) void this.run();
 	};
 	private async run() {
 		this.running = true;
 		try {
-			while (this.enabled && this.pending) {
+			while (this.session && this.pending) {
 				this.pending = false;
 				await this.exclusive(() => this.step());
 			}
@@ -178,7 +182,8 @@ export class UploadQueue {
 		const items = (await this.storage.list()).sort(
 			(a, b) => a.createdAt - b.createdAt || a.clientKey.localeCompare(b.clientKey),
 		);
-		if (!this.enabled) return;
+		const session = this.session;
+		if (!session) return;
 		this.emit({ items, error: "" });
 		if (typeof navigator !== "undefined" && navigator.onLine === false) return;
 		// On restart or reconnect, release every transient failure once, including later rows.
@@ -191,6 +196,7 @@ export class UploadQueue {
 				}
 			}
 		}
+		if (session !== this.session) return;
 		const waiting = items.filter((item) => item.nextAt !== null);
 		const item = waiting.find((item) => Number(item.nextAt) <= Date.now());
 		if (!item) {
@@ -206,6 +212,14 @@ export class UploadQueue {
 			result = await this.send(item);
 		} catch (error) {
 			const status = error instanceof ApiError ? error.status : 0;
+			// A lost session affects every capture. Only a new sign-in may restart delivery.
+			if (status === 401) {
+				if (session === this.session) {
+					session.stop();
+					session.unauthorized?.();
+				}
+				return;
+			}
 			const permanent = status >= 400 && status < 500 && status !== 408 && status !== 429;
 			await this.storage.put({
 				...item,
@@ -223,3 +237,20 @@ export class UploadQueue {
 		this.pending = true;
 	}
 }
+
+export function uploadCard(item: Upload) {
+	const body = new FormData();
+	for (const key of ["front", "back", "portrait"] as const) {
+		const image = item[key];
+		if (image) body.append(key, image);
+	}
+	body.append("clientKey", item.clientKey);
+	body.append("relationship", JSON.stringify(item.relationship));
+	return request("/api/cards", cardSummarySchema, {
+		method: "POST",
+		body,
+		signal: AbortSignal.timeout(120000),
+	});
+}
+
+export const uploads = new UploadQueue(new IndexedUploads(), uploadCard);

@@ -69,6 +69,10 @@ it("compares only the edited section and lifecycle state", () => {
 	const latest = { ...base, relationship: { ...base.relationship, note: "new" } };
 	expect(editChanged(base, latest, "draft")).toBe(false);
 	expect(editChanged(base, latest, "relationship")).toBe(true);
+	expect(editChanged(base, latest, "relationship", latest.relationship)).toBe(false);
+	expect(editChanged(base, { ...base, status: "confirmed" }, "relationship")).toBe(false);
+	const nextDraft = { ...base.draft, otherText: ["changed"] };
+	expect(editChanged(base, { ...base, draft: nextDraft }, "draft", nextDraft)).toBe(false);
 	expect(editChanged(base, { ...base, status: "confirmed" }, "draft")).toBe(true);
 });
 
