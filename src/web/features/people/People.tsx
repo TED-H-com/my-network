@@ -1,0 +1,268 @@
+import { useQuery } from "@tanstack/react-query";
+import { UserPlus, Users } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLocation } from "wouter";
+import { useSearch } from "wouter/use-browser-location";
+import { type PeopleQuery, peopleQuerySchema } from "../../../shared/api.ts";
+import { joinBilingual } from "../../../shared/bilingual.ts";
+import type { PersonSummary } from "../../../shared/model.ts";
+import { usePageHeader } from "../../app/PageHeader.tsx";
+import type { RoutePageProps } from "../../app/routes.tsx";
+import { queryKeys } from "../../data/keys.ts";
+import { peopleApi, peopleUrl } from "../../data/people.ts";
+import { useT } from "../../i18n/index.tsx";
+import {
+	Badge,
+	Button,
+	Checkbox,
+	cx,
+	EmptyState,
+	ErrorState,
+	IconButton,
+	LoadMore,
+	TagChip,
+} from "../../ui/index.ts";
+import { Detail } from "./Detail.tsx";
+import { toggle } from "./model.ts";
+import { SearchBar } from "./Search.tsx";
+import { Loading, Name, Portrait, useOnline, usePeople } from "./shared.tsx";
+import { Selection } from "./Tags.tsx";
+
+function Row({
+	person,
+	active,
+	due,
+	open,
+	selected,
+	selecting,
+	choose,
+}: {
+	person: PersonSummary;
+	active: boolean;
+	due: boolean;
+	open: () => void;
+	selected: string[];
+	selecting: boolean;
+	choose: () => void;
+}) {
+	const t = useT();
+	const row = useRef<HTMLButtonElement>(null);
+	const timer = useRef<number | undefined>(undefined);
+	const pressed = useRef(false);
+	const stop = () => window.clearTimeout(timer.current);
+	useEffect(() => () => window.clearTimeout(timer.current), []);
+	useEffect(() => {
+		if (active) row.current?.scrollIntoView({ block: "nearest" });
+	}, [active]);
+	const checked = selected.includes(person.id);
+	const headline = person.headline;
+	const name = joinBilingual(person.name) || person.nickname || t("people.unnamed");
+	return (
+		<li
+			className={cx(
+				"flex min-w-0 items-center rounded-xl",
+				active ? "lg:bg-surface-tint" : "hover:bg-surface-subtle",
+			)}
+		>
+			<Checkbox
+				className={cx("w-11 shrink-0 justify-center", !selecting && "max-lg:hidden")}
+				aria-label={t("people.select", { name })}
+				checked={checked}
+				disabled={!checked && selected.length >= 5000}
+				onCheckedChange={choose}
+			/>
+			<button
+				type="button"
+				className="flex min-w-0 flex-1 cursor-pointer touch-pan-y select-none items-center gap-3 rounded-xl py-3 pr-2 text-left"
+				ref={row}
+				aria-current={active ? "page" : undefined}
+				onPointerDown={(event) => {
+					pressed.current = false;
+					if (event.pointerType === "touch")
+						timer.current = window.setTimeout(() => {
+							pressed.current = true;
+							choose();
+						}, 550);
+				}}
+				onPointerUp={stop}
+				onPointerCancel={stop}
+				onPointerLeave={stop}
+				onContextMenu={(event) => event.preventDefault()}
+				onClick={(event) => {
+					if (pressed.current && event.detail) {
+						pressed.current = false;
+						return;
+					}
+					if (selecting) choose();
+					else open();
+				}}
+			>
+				<Portrait person={person} />
+				<span className="min-w-0 flex-1 space-y-1">
+					<Name person={person} />
+					{headline && (
+						<span className="block text-sm text-ink-secondary">
+							{[joinBilingual(headline.title), joinBilingual(headline.organization)]
+								.filter(Boolean)
+								.join(" · ")}
+						</span>
+					)}
+					{(due || person.tags.length > 0) && (
+						<span className="flex flex-wrap gap-1">
+							{due && <Badge tone="warning">{t("people.choice.due")}</Badge>}
+							{person.tags.slice(0, 3).map((tag) => (
+								<TagChip key={tag.id} label={tag.name} category={tag.category} />
+							))}
+						</span>
+					)}
+				</span>
+			</button>
+		</li>
+	);
+}
+
+function watchDesktop(callback: () => void) {
+	const media = window.matchMedia("(min-width: 1024px)");
+	media.addEventListener("change", callback);
+	return () => media.removeEventListener("change", callback);
+}
+function Directory({
+	query,
+	id,
+	question,
+}: {
+	query: PeopleQuery;
+	id: string | undefined;
+	question: string;
+}) {
+	const t = useT();
+	const [, go] = useLocation();
+	const online = useOnline();
+	const desktop = useSyncExternalStore(
+		watchDesktop,
+		() => window.matchMedia("(min-width: 1024px)").matches,
+	);
+	const [selected, select] = useState<string[]>([]);
+	const [selecting, setSelecting] = useState(false);
+	const list = usePeople(query, !question && (desktop || !id));
+	const dashboard = useQuery({
+		queryKey: queryKeys.dashboard,
+		queryFn: peopleApi.dashboard,
+		enabled: desktop || !id,
+		refetchInterval: 60000,
+	});
+	const items = list.data?.pages.flatMap((page) => page.items) ?? [];
+	const current = id ?? items[0]?.id;
+	const today = dashboard.data?.today;
+	const create = () => go("/people/new");
+	usePageHeader({
+		title: t(id ? "nav.personDetail" : "nav.people"),
+		back: id ? peopleUrl(query) : false,
+		actions: (!id || desktop) && (
+			<IconButton icon={UserPlus} label={t("people.create")} variant="primary" onClick={create} />
+		),
+	});
+	useEffect(() => {
+		if (id) window.scrollTo(0, 0);
+	}, [id]);
+	if (!desktop && id) return <Detail key={id} id={id} />;
+	return (
+		<div className="grid items-start gap-6 [overflow-wrap:anywhere] lg:grid-cols-[minmax(17rem,36%)_minmax(0,1fr)]">
+			<section
+				aria-label={t("nav.people")}
+				className="min-w-0 space-y-3 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:border-r lg:border-hairline lg:pr-4"
+			>
+				<SearchBar query={query} question={question} />
+				{selected.length > 0 && (
+					<Selection
+						ids={selected}
+						clear={() => {
+							select([]);
+							setSelecting(false);
+						}}
+					/>
+				)}
+				{question ? null : !list.data || list.error ? (
+					<Loading query={list} />
+				) : items.length === 0 ? (
+					<EmptyState
+						icon={Users}
+						title={t(peopleUrl(query) === "/people" ? "people.missing" : "people.noResults")}
+						action={
+							<div className="flex flex-wrap justify-center gap-2">
+								<Button onClick={() => go("/capture")}>{t("nav.capture")}</Button>
+								<Button variant="secondary" onClick={create}>
+									{t("people.create")}
+								</Button>
+							</div>
+						}
+					/>
+				) : (
+					<>
+						<p className="flex items-center justify-between text-sm text-ink-secondary">
+							{t("people.count", { n: list.data.pages[0]?.total ?? 0 })}
+							{!selected.length && (
+								<Button
+									size="sm"
+									variant="ghost"
+									className="lg:hidden"
+									onClick={() => setSelecting(!selecting)}
+								>
+									{t(selecting ? "common.cancel" : "people.bulk")}
+								</Button>
+							)}
+						</p>
+						<ul className="divide-y divide-hairline">
+							{items.map((person) => (
+								<Row
+									key={person.id}
+									person={person}
+									selected={selected}
+									selecting={selecting || !!selected.length}
+									choose={() =>
+										select((old) =>
+											old.length >= 5000 && !old.includes(person.id) ? old : toggle(old, person.id),
+										)
+									}
+									active={desktop && person.id === current}
+									due={!!today && !!person.nextFollowupDate && person.nextFollowupDate <= today}
+									open={() => go(peopleUrl(query, person.id))}
+								/>
+							))}
+						</ul>
+						<LoadMore
+							hasMore={online && list.hasNextPage}
+							autoLoad={false}
+							loading={list.isFetchingNextPage}
+							onLoadMore={() => void list.fetchNextPage()}
+						/>
+					</>
+				)}
+			</section>
+			{desktop && current && <Detail key={current} id={current} />}
+		</div>
+	);
+}
+export default function People({ params }: RoutePageProps) {
+	const search = useSearch();
+	const values = new URLSearchParams(search);
+	const query = peopleQuerySchema.safeParse(Object.fromEntries(values));
+	const t = useT();
+	const [, go] = useLocation();
+	if (!query.success)
+		return (
+			<ErrorState
+				title={t("people.badQuery")}
+				onRetry={() => go("/people")}
+				retryLabel={t("people.reset")}
+			/>
+		);
+	return (
+		<Directory
+			key={search}
+			query={query.data}
+			id={params?.id}
+			question={values.get("ask")?.trim() ?? ""}
+		/>
+	);
+}

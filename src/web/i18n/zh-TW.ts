@@ -1,5 +1,6 @@
 import { authZh } from "./areas/auth.ts";
 import { cardsZh } from "./areas/cards.ts";
+import { peopleZh } from "./areas/people.ts";
 import type { WidenStrings } from "./types.ts";
 
 export const zhTW = {
@@ -88,6 +89,7 @@ export const zhTW = {
 	},
 	auth: authZh,
 	cards: cardsZh,
+	people: peopleZh,
 } as const;
 
 export type TranslationCatalog = WidenStrings<typeof zhTW>;

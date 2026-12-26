@@ -1,0 +1,460 @@
+import { readFile } from "node:fs/promises";
+import type { Locator, Page } from "@playwright/test";
+import { cardSummarySchema } from "../../src/shared/api.ts";
+import { confirmResultSchema } from "../../src/shared/confirm.ts";
+import { personDetailSchema } from "../../src/shared/model.ts";
+import { cardContact, draft, draftIdentity, relationship } from "../helpers/drafts.ts";
+import { renderTestCard } from "../helpers/images.ts";
+import { identity, person } from "../helpers/people.ts";
+import { expect, type Installation, test } from "./support/fixtures.ts";
+import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
+
+const address = "臺北市測試區星光路三段１２３號８樓";
+const button = (root: Page | Locator, name: string) =>
+	root.getByRole("button", { name, exact: true });
+const pair = (root: Page | Locator, name: string) => root.getByRole("group", { name, exact: true });
+const role = (page: Page, n: number) =>
+	page.getByRole("region", { name: `身分 ${n}`, exact: true });
+async function layout(page: Page) {
+	await expectNoHorizontalOverflow(page);
+	await expectImagesLoaded(page);
+}
+async function seed(installation: Installation, local: string) {
+	const response = await installation.api.post("/api/people", {
+		data: {
+			edit: person(
+				{ local },
+				{
+					identities: [
+						identity({ local: "雲朵測試協會" }, [{ local: "會員" }], {
+							organizationKind: "association",
+						}),
+					],
+				},
+			),
+			baseUpdatedAt: null,
+		},
+	});
+	expect(response.ok(), await response.text()).toBeTruthy();
+	return personDetailSchema.parse(await response.json());
+}
+
+test("two bilingual roles, title history, digital cards and verbatim vCard address", async ({
+	installation,
+	page,
+}) => {
+	await page.goto("/people");
+	await expect(page.getByText("尚無聯絡人")).toBeVisible();
+	await button(page.getByRole("main"), "手動新增聯絡人").click();
+	await pair(page, "姓名").getByLabel("中文／原文").fill("星光測試員");
+	await pair(page, "姓名").getByLabel("English／拉丁字母").fill("Starlight Test");
+	await pair(role(page, 1), "組織").getByLabel("中文／原文").fill("測試星球公司");
+	await pair(role(page, 1), "組織").getByLabel("English／拉丁字母").fill("Sample Planet");
+	await button(role(page, 1), "新增職稱").click();
+	await pair(role(page, 1), "職稱").getByLabel("中文／原文").fill("設計師");
+	await button(role(page, 1), "新增聯絡方式").click();
+	await role(page, 1).getByLabel("聯絡類型").selectOption("address");
+	await pair(role(page, 1), "地址").getByLabel("中文／原文").fill(address);
+	await button(page, "新增身分").click();
+	await pair(role(page, 2), "組織").getByLabel("中文／原文").fill("星雲測試基金會");
+	await role(page, 2).getByLabel("組織類型").selectOption("foundation");
+	await button(role(page, 2), "新增職稱").click();
+	await pair(role(page, 2), "職稱").getByLabel("中文／原文").fill("理事");
+	await layout(page);
+	await button(page, "儲存").click();
+	await expect(page.getByRole("link", { name: address })).toBeVisible();
+	await page.goto("/people");
+	const row = page.getByRole("button", { name: /星光測試員.*Starlight Test/ });
+	await expect(row).toBeVisible();
+	await layout(page);
+	await row.click();
+	const detail = page.getByRole("region", { name: "聯絡人詳情" });
+	await expect(detail.getByRole("article")).toHaveCount(2);
+	await expect(detail.getByText("星雲測試基金會")).toBeVisible();
+	await expect(detail.getByText("Sample Planet")).toBeVisible();
+	await expect(detail.getByRole("link", { name: address })).toHaveText(address);
+	await layout(page);
+	await button(page, "編輯聯絡人").click();
+	await pair(role(page, 1), "職稱").getByLabel("中文／原文").fill("總設計師");
+	await button(page, "儲存").click();
+	await expect(detail.getByText("總設計師", { exact: true })).toBeVisible();
+	await expect(detail.getByText("設計師", { exact: true })).toBeVisible();
+	await expect(detail.getByText("過去")).toBeVisible();
+	const vcard = page.waitForEvent("download");
+	await page.getByRole("link", { name: "下載完整 vCard" }).click();
+	expect((await readFile(await (await vcard).path(), "utf8")).replace(/\r?\n /g, "")).toContain(
+		address,
+	);
+	await button(page, "數位名片").first().click();
+	const dialog = page.getByRole("dialog");
+	const preview = dialog.getByRole("img", { name: "數位名片預覽" });
+	await expect(preview).toHaveAttribute("src", /card\.svg.*template=classic/);
+	await dialog.getByLabel("版型").selectOption("modern");
+	await expect(preview).toHaveAttribute("src", /template=modern/);
+	await dialog.getByLabel("文字").selectOption("local");
+	await expect(preview).toHaveAttribute("src", /script=local/);
+	await dialog.getByLabel("主色", { exact: true }).fill("#123");
+	await expect(dialog.getByRole("alert")).toBeVisible();
+	await dialog.getByLabel("主色", { exact: true }).fill("#123456");
+	await expect(preview).toHaveAttribute("src", /accent=%23123456/);
+	await layout(page);
+	const png = page.waitForEvent("download");
+	await dialog.getByRole("link", { name: "下載 PNG" }).click();
+	expect((await readFile(await (await png).path())).subarray(1, 4).toString()).toEqual("PNG");
+	expect((await installation.api.get("/api/people")).ok()).toBeTruthy();
+});
+
+test("a live edit never clobbers the local draft, tags and follow-up can be changed", async ({
+	installation,
+	page,
+}) => {
+	const p = await seed(installation, "衝突測試員");
+	await page.goto(`/people/${p.id}/edit`);
+	const nickname = page.getByLabel("暱稱");
+	await nickname.fill("我的輸入");
+	expect(
+		(
+			await installation.api.post(`/api/people/${p.id}/contacted`, { data: { date: "2020-01-01" } })
+		).ok(),
+	).toBeTruthy();
+	await button(page, "儲存").click();
+	await expect(page.getByText(/這筆資料已在其他地方變更/)).toBeVisible();
+	await expect(page.getByText(/已變更的欄位.*上次聯絡/)).toBeVisible();
+	await expect(nickname).toHaveValue("我的輸入");
+	await button(page, "重新載入最新版本").click();
+	await expect(nickname).toHaveValue("");
+	await expect(page.getByLabel("上次聯絡")).toHaveValue("2020-01-01");
+	await button(page, "取消").click();
+	await button(page, "加入標籤").click();
+	const dialog = page.getByRole("dialog");
+	await dialog.getByLabel("標籤名稱").fill("測試組別");
+	await button(dialog, "加入標籤").click();
+	await button(page, "移除 測試組別").click();
+	await button(dialog, "確認").click();
+	await expect(button(page, "移除 測試組別")).toHaveCount(0);
+	await button(page, "跟進").click();
+	await dialog.getByLabel("下次跟進").fill("2030-01-02");
+	await dialog.getByLabel("跟進事項").fill("寄送樣本");
+	await button(dialog, "儲存").click();
+	await expect(page.getByText("寄送樣本")).toBeVisible();
+	const contacted = page.waitForResponse(
+		(response) => response.url().endsWith("/contacted") && response.ok(),
+	);
+	await button(page, "今天聯絡過").click();
+	const updated = personDetailSchema.parse(await (await contacted).json());
+	expect(updated.lastContactedDate).not.toEqual("2020-01-01");
+	expect(updated.nextFollowupDate).toBe("2030-01-02");
+	expect(updated.tags).toHaveLength(0);
+	await layout(page);
+});
+
+test("merging two records leaves a link and an undo action on the original URL", async ({
+	installation,
+	page,
+}) => {
+	const keep = await seed(installation, "合併甲測試員");
+	const other = await seed(installation, "合併乙測試員");
+	await page.goto(`/people/${keep.id}`);
+	await button(page, "更多操作").click();
+	await page.getByRole("menuitem", { name: "與其他聯絡人合併" }).click();
+	const dialog = page.getByRole("dialog");
+	await dialog.getByRole("button", { name: /合併乙測試員/ }).click();
+	await expect(dialog.getByText("合併甲測試員")).toBeVisible();
+	await button(dialog, "確認合併").click();
+	await expect(page).toHaveURL(`/people/${other.id}`);
+	await expect(page.getByText(/已合併到/)).toBeVisible();
+	await expect(page.getByRole("link", { name: "合併甲測試員" })).toHaveAttribute(
+		"href",
+		`/people/${keep.id}`,
+	);
+	await button(page, "取消合併").click();
+	await button(dialog, "確認").click();
+	await expect(page.getByRole("heading", { name: "合併乙測試員" })).toBeVisible();
+});
+
+test("owner creates a profile, previews and opens the digital card", async ({
+	installation,
+	page,
+}) => {
+	await page.goto("/me");
+	await expect(button(page, "從名片建立")).toBeVisible();
+	await layout(page);
+	await button(page, "建立我的資料").click();
+	await pair(page, "姓名").getByLabel("中文／原文").fill("測試擁有者");
+	await pair(page, "組織").getByLabel("中文／原文").fill("測試室");
+	await button(page, "儲存").click();
+	await expect(page).toHaveURL("/me");
+	await expect(page.getByRole("img", { name: "數位名片預覽" })).toBeVisible();
+	await layout(page);
+	await button(page, "數位名片").click();
+	await expect(page.getByRole("dialog").getByRole("img")).toBeVisible();
+	expect((await installation.api.get("/api/self/cards")).ok()).toBeTruthy();
+});
+
+test("AI link asks once, shows filters, pages and navigates without rebilling", async ({
+	installation,
+	page,
+}) => {
+	await seed(installation, "雲朵測試甲");
+	await seed(installation, "雲朵測試乙");
+	installation.mock.control.enqueue({
+		value: {
+			isSearch: true,
+			understood: "所有測試協會成員",
+			organizationKinds: ["association"],
+			keywords: [],
+			tags: [],
+			receivedFrom: "",
+			receivedTo: "",
+			contactedFrom: "",
+			contactedTo: "",
+			notContactedSince: "",
+			followup: "any",
+			face: "any",
+			sort: "name",
+		},
+	});
+	await page.goto("/people?limit=1&ask=誰在協會");
+	await expect(page.getByText(/一次付費請求/)).toBeVisible();
+	expect(installation.mock.control.requests).toHaveLength(0);
+	await button(page.getByRole("dialog"), "確認").click();
+	await expect(page.getByText(/我理解.*所有測試協會成員/)).toBeVisible();
+	await expect(page.getByRole("listitem")).toHaveCount(1);
+	await button(page, "載入更多").click();
+	await expect(page.getByRole("listitem")).toHaveCount(2);
+	await button(page, "移除 協會").click();
+	await expect(page).not.toHaveURL(/orgKinds/);
+	await page.goBack();
+	await expect(page).toHaveURL(/orgKinds=association/);
+	await page.reload();
+	await expect(button(page, "移除 協會")).toBeVisible();
+	expect(installation.mock.control.requests).toHaveLength(1);
+	await layout(page);
+});
+
+test("keyword search, filter chips, selection, bulk tagging and canceling a billed operation", async ({
+	installation,
+	page,
+}, testInfo) => {
+	const a = await seed(installation, "星團甲");
+	const b = await seed(installation, "星團乙");
+	await page.goto("/people");
+	const list = page.getByRole("region", { name: "聯絡人", exact: true });
+	await list.getByRole("searchbox").fill("星團");
+	await button(list, "搜尋").click();
+	await expect(page).toHaveURL(/q=/);
+	await button(list, "篩選").click();
+	const dialog = page.getByRole("dialog");
+	await dialog.getByLabel("協會", { exact: true }).check();
+	await dialog.getByLabel("人臉").selectOption("without");
+	await button(dialog, "套用篩選").click();
+	await expect(button(list, "移除 協會")).toBeVisible();
+	await button(list, "移除 無人臉").click();
+	await expect(page).not.toHaveURL(/face=/);
+	const one = list.getByRole("button", { name: /星團甲/ });
+	if (testInfo.project.name === "phone") {
+		await one.dispatchEvent("pointerdown", { pointerType: "touch" });
+		await expect(list.getByText("已選取 1 人")).toBeVisible();
+		await one.dispatchEvent("pointerup", { pointerType: "touch" });
+	} else await list.getByRole("checkbox", { name: "選取 星團甲" }).check();
+	await list.getByRole("checkbox", { name: "選取 星團乙" }).check();
+	await expect(list.getByText("已選取 2 人")).toBeVisible();
+	await button(list, "加入標籤").click();
+	await dialog.getByLabel("標籤名稱").fill("群組測試");
+	await button(dialog, "加入標籤").click();
+	await expect(list.getByText("群組測試")).toHaveCount(2);
+	await button(list, "AI 建議標籤").click();
+	await expect(dialog.getByText(/每人一次付費請求.*2 人/)).toBeVisible();
+	await button(dialog, "取消").click();
+	expect(installation.mock.control.requests).toHaveLength(0);
+	await button(list, "移除標籤").click();
+	const tag = personDetailSchema.parse(
+		await (await installation.api.get(`/api/people/${a.id}`)).json(),
+	).tags[0];
+	if (!tag) throw new Error("Missing tag");
+	await dialog.getByLabel("選擇標籤").selectOption(tag.id);
+	await button(dialog, "移除標籤").click();
+	await button(dialog, "確認").click();
+	await expect(list.getByText("群組測試")).toHaveCount(0);
+	expect(
+		personDetailSchema.parse(await (await installation.api.get(`/api/people/${b.id}`)).json()).tags,
+	).toHaveLength(0);
+	await layout(page);
+});
+
+test("upload and delete a photo, archive, restore and delete the contact", async ({
+	installation,
+	page,
+}) => {
+	const p = await seed(installation, "照片測試員");
+	await page.goto(`/people/${p.id}`);
+	await page
+		.getByLabel("新增照片", { exact: true })
+		.setInputFiles("test/fixtures/faces/amelia-earhart-1.jpg");
+	const photo = page.getByRole("img", { name: "照片 1" });
+	await expect(photo).toBeVisible();
+	await layout(page);
+	const current = personDetailSchema.parse(
+		await (await installation.api.get(`/api/people/${p.id}`)).json(),
+	);
+	if (current.faces.some((face) => face.cropSha)) {
+		await page
+			.getByRole("button", { name: /設為大頭照/ })
+			.first()
+			.click();
+		await expect(button(page, "自動選擇大頭照")).toBeVisible();
+	}
+	await button(page, "刪除照片").click();
+	const dialog = page.getByRole("dialog");
+	await button(dialog, "確認").click();
+	await expect(photo).toHaveCount(0);
+	await button(page, "更多操作").click();
+	await page.getByRole("menuitem", { name: "封存" }).click();
+	await button(dialog, "確認").click();
+	await expect(page.getByText("已封存", { exact: true })).toBeVisible();
+	await button(page, "更多操作").click();
+	await page.getByRole("menuitem", { name: "還原" }).click();
+	await expect(page.getByText("已封存", { exact: true })).toHaveCount(0);
+	await button(page, "更多操作").click();
+	await page.getByRole("menuitem", { name: "永久刪除聯絡人" }).click();
+	await dialog.getByLabel("也永久刪除名片與照片").check();
+	await button(dialog, "永久刪除聯絡人").click();
+	await button(dialog, "確認").click();
+	await expect(page).toHaveURL("/people");
+	await expect(page.getByText("尚無聯絡人")).toBeVisible();
+});
+
+test("narrow phone and two-pane breakpoint handle long names, role removal and organization picker", async ({
+	installation,
+	page,
+}, info) => {
+	await page.setViewportSize({ width: info.project.name === "phone" ? 320 : 1024, height: 800 });
+	const name = "NarrowScreenTest".repeat(10);
+	const p = await seed(installation, name);
+	await page.goto("/people");
+	const row = page.getByRole("button", { name: new RegExp(name) });
+	await expect(row).toBeVisible();
+	await layout(page);
+	await row.click();
+	await expect(button(page, "編輯聯絡人")).toBeVisible();
+	await layout(page);
+	await button(page, "編輯聯絡人").click();
+	await button(page, "新增身分").click();
+	await button(role(page, 2), "搜尋現有組織").click();
+	const dialog = page.getByRole("dialog");
+	await dialog.getByRole("searchbox").fill("雲朵");
+	await dialog.getByRole("button", { name: /雲朵測試協會/ }).click();
+	await expect(pair(role(page, 2), "組織").getByLabel("中文／原文")).toHaveValue("雲朵測試協會");
+	await layout(page);
+	await button(role(page, 2), "移除身分 2").click();
+	await expect(dialog.getByText(/名片影像仍會保留/)).toBeVisible();
+	await button(dialog, "移除").click();
+	await expect(role(page, 2)).toHaveCount(0);
+	await button(page, "儲存").click();
+	await expect(page).toHaveURL(`/people/${p.id}`);
+	await button(page, "數位名片").click();
+	await expect(dialog.getByRole("img")).toBeVisible();
+	await layout(page);
+});
+
+test("a manual AI fallback searches literally and tag suggestions stay in review", async ({
+	installation,
+	page,
+}) => {
+	const p = await seed(installation, "星光字詞");
+	installation.mock.control.enqueue({
+		value: {
+			isSearch: false,
+			understood: "無法理解",
+			organizationKinds: [],
+			keywords: [],
+			tags: [],
+			receivedFrom: "",
+			receivedTo: "",
+			contactedFrom: "",
+			contactedTo: "",
+			notContactedSince: "",
+			followup: "any",
+			face: "any",
+			sort: "name",
+		},
+	});
+	await page.goto("/people");
+	const list = page.getByRole("region", { name: "聯絡人", exact: true });
+	await list.getByRole("switch", { name: "用一句話找人" }).click();
+	await list.getByRole("searchbox").fill("星光字詞");
+	await button(list, "搜尋").click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog.getByText(/gemini.*付費請求/)).toBeVisible();
+	await button(dialog, "確認").click();
+	await expect(list.getByText(/已逐字搜尋/)).toBeVisible();
+	await expect(button(list, "移除 星光字詞")).toBeVisible();
+	await list.getByRole("listitem").getByRole("button").click();
+	installation.mock.control.enqueue({
+		value: { tags: [{ category: "region", name: "星雲地區" }] },
+	});
+	await button(page, "AI 建議標籤").click();
+	await expect(dialog.getByText(/gemini.*每人一次付費請求/)).toBeVisible();
+	await button(dialog, "確認").click();
+	await expect(page.getByRole("link", { name: "查看待確認的標籤" })).toHaveAttribute(
+		"href",
+		/^\/review\?kind=tag_suggestion&id=.+/,
+	);
+	expect(
+		personDetailSchema.parse(await (await installation.api.get(`/api/people/${p.id}`)).json()).tags,
+	).toHaveLength(0);
+	expect(installation.mock.control.requests).toHaveLength(2);
+});
+
+test("confirmed card links, address and relationship survive editing", async ({
+	installation,
+	page,
+}) => {
+	const name = "試驗人員";
+	const organization = "名片試驗所";
+	const upload = await installation.api.post("/api/cards", {
+		multipart: {
+			front: {
+				name: "front.jpg",
+				mimeType: "image/jpeg",
+				buffer: await renderTestCard({ lines: [name, organization] }),
+			},
+		},
+	});
+	expect(upload.ok(), await upload.text()).toBeTruthy();
+	const card = cardSummarySchema.parse(await upload.json());
+	const confirmed = await installation.api.post(`/api/cards/${card.id}/confirm`, {
+		data: {
+			draft: draft({ local: name }, [
+				draftIdentity({ local: organization }, [{ local: "工程師" }], {
+					contacts: [cardContact("address", address)],
+				}),
+			]),
+			personId: null,
+			baseUpdatedAt: null,
+			isSelf: false,
+			faceIds: [],
+			relationship: relationship({
+				receivedDate: "2023-05-03",
+				occasion: "測試交流會",
+				introducerText: "測試介紹人",
+			}),
+		},
+	});
+	expect(confirmed.ok(), await confirmed.text()).toBeTruthy();
+	const result = confirmResultSchema.parse(await confirmed.json());
+	await page.goto(`/people/${result.personId}`);
+	const links = page.getByRole("link", { name: /名片 1/ });
+	await expect(links).toHaveCount(2);
+	await expect(links.first()).toHaveAttribute("href", `/cards/${card.id}`);
+	await expect(page.getByText(/初次認識.*2023/)).toBeVisible();
+	await expect(page.getByText(/介紹人.*測試介紹人/)).toBeVisible();
+	await layout(page);
+	await button(page, "編輯聯絡人").click();
+	await page.getByLabel("暱稱").fill("星際");
+	await button(page, "儲存").click();
+	await expect(page.getByText("星際", { exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: address })).toBeVisible();
+	await expect(links).toHaveCount(2);
+	await layout(page);
+});
