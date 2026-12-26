@@ -14,7 +14,7 @@ import {
 	releaseJob,
 	retryDelayMs,
 } from "./queue.ts";
-import { createJobWorker, isRetryable, type JobHandler } from "./worker.ts";
+import { createJobWorker, isRetryable, type JobHandler, requestedDelayMs } from "./worker.ts";
 
 let runtime: TestRuntime;
 let clock: number;
@@ -188,6 +188,58 @@ it("tells failures worth retrying from those that are not", () => {
 	).toBe(false);
 	expect(isRetryable(new AppError("not_found", "gone"))).toBe(false);
 	expect(isRetryable(new AppError("not_configured", "no key"))).toBe(false);
+});
+
+it("does not repeat a request the provider turned down as such", () => {
+	const turnedDown = (status: number) =>
+		new AppError("upstream_failed", "x", { details: { reason: "server", status } });
+	// Unknown model, unsupported field, image too large: the same request fails the same way.
+	for (const status of [400, 404, 413, 422]) expect(isRetryable(turnedDown(status))).toBe(false);
+	// Turned down for now only.
+	for (const status of [408, 409, 425, 429]) expect(isRetryable(turnedDown(status))).toBe(true);
+	for (const status of [500, 502, 503, 529]) expect(isRetryable(turnedDown(status))).toBe(true);
+	// An answer that arrived (HTTP 200) but was garbled or reported a failure of its own.
+	expect(
+		isRetryable(
+			new AppError("upstream_failed", "x", { details: { reason: "malformed", status: 200 } }),
+		),
+	).toBe(true);
+	expect(isRetryable(turnedDown(200))).toBe(true);
+});
+
+it("reads the wait a failure asks for", () => {
+	const busy = (retryAfterSeconds: unknown) =>
+		new AppError("rate_limited", "busy", { details: { retryAfterSeconds } });
+	expect(requestedDelayMs(busy(30))).toBe(30_000);
+	expect(requestedDelayMs(busy(0.25))).toBe(250);
+	// A quota that resets tomorrow does not park the job for a day.
+	expect(requestedDelayMs(busy(86_400))).toBe(3_600_000);
+	for (const value of [0, -5, "30", null, undefined, Number.NaN]) {
+		expect(requestedDelayMs(busy(value))).toBeNull();
+	}
+	expect(requestedDelayMs(new AppError("rate_limited", "busy"))).toBeNull();
+	expect(requestedDelayMs(new Error("socket hang up"))).toBeNull();
+});
+
+it("waits at least as long as a rate-limited provider asked for", async () => {
+	const { ctx } = runtime;
+	const worker = createJobWorker(
+		ctx,
+		{
+			read: async () => {
+				throw new AppError("rate_limited", "busy", { details: { retryAfterSeconds: 90 } });
+			},
+		},
+		{ retryDelayMs: () => 1000, pollMs: 60_000 },
+	);
+	const job = await enqueueJob(ctx.db, at(), { kind: "read", payload: null });
+	await worker.idle();
+	expect(await getJob(ctx.db, job.id)).toMatchObject({
+		status: "queued",
+		attempts: 1,
+		runAfter: new Date(clock + 90_000).toISOString(),
+	});
+	await worker.stop();
 });
 
 it("runs queued jobs, follow-up jobs included, and retries a passing failure", async () => {

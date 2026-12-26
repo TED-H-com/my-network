@@ -50,9 +50,16 @@ export interface JobWorker {
 
 type Ctx = Pick<AppContext, "db" | "dialect" | "now" | "log" | "events">;
 
+/** HTTP statuses with which a service turns a request down for now, not for good. */
+const PASSING_CLIENT_STATUSES = [408, 409, 425, 429];
+
+/** A failure's own wait is honoured up to this long; beyond it the attempt is simply spent. */
+const MAX_REQUESTED_DELAY_MS = 3_600_000;
+
 /**
- * Whether trying again can help. A refused key, a bad request or a missing record will fail the
- * same way next time; a timeout, a busy provider or an unexpected error may not.
+ * Whether trying again can help. A refused key, a request the other side turns down as such
+ * (unknown model, image too large) or a missing record will fail the same way next time; a
+ * timeout, a busy provider, a garbled answer or an unexpected error may not.
  */
 export function isRetryable(error: unknown): boolean {
 	if (!(error instanceof AppError)) return true;
@@ -63,11 +70,27 @@ export function isRetryable(error: unknown): boolean {
 			return true;
 		case "upstream_failed": {
 			const reason = error.details?.reason;
-			return reason !== "auth" && reason !== "refused";
+			if (reason === "auth" || reason === "refused") return false;
+			const status = error.details?.status;
+			if (typeof status === "number" && status >= 400 && status < 500) {
+				return PASSING_CLIENT_STATUSES.includes(status);
+			}
+			return true;
 		}
 		default:
 			return false;
 	}
+}
+
+/**
+ * The wait a failure itself asks for, such as a provider's `Retry-After`, in milliseconds. Null
+ * when it names none.
+ */
+export function requestedDelayMs(error: unknown): number | null {
+	if (!(error instanceof AppError)) return null;
+	const seconds = error.details?.retryAfterSeconds;
+	if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return null;
+	return Math.min(Math.ceil(seconds * 1000), MAX_REQUESTED_DELAY_MS);
 }
 
 function describe(error: unknown): string {
@@ -137,7 +160,8 @@ export function createJobWorker(
 			const outcome = await failJob(ctx.db, now(), job.id, workerId, {
 				message: describe(error),
 				retry: isRetryable(error),
-				delayMs: delayFor(job.attempts),
+				// Never sooner than the other side asked for.
+				delayMs: Math.max(delayFor(job.attempts), requestedDelayMs(error) ?? 0),
 			});
 			ctx.log[outcome === "failed" ? "error" : "warn"]("job attempt failed", {
 				jobId: job.id,
