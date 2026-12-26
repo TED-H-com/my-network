@@ -11,6 +11,20 @@ export default defineConfig({
 	build: {
 		outDir: fromRoot("./dist/web"),
 		emptyOutDir: true,
+		rolldownOptions: {
+			output: {
+				// Libraries change far less often than the app. In chunks of their own they stay cached
+				// in the browser across app updates. Only libraries the shell itself loads are grouped,
+				// so nothing a lazy screen alone needs moves into the first download.
+				codeSplitting: {
+					groups: [
+						{ name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+						{ name: "query", test: /[\\/]node_modules[\\/]@tanstack[\\/]/ },
+						{ name: "zod", test: /[\\/]node_modules[\\/]zod[\\/]/ },
+					],
+				},
+			},
+		},
 	},
 	server: {
 		port: 5173,
