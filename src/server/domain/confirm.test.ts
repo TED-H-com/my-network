@@ -1,0 +1,426 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	cardContact,
+	draft,
+	draftIdentity,
+	relationship,
+	wangFirstCard,
+} from "../../../test/helpers/drafts.ts";
+import { renderTestCard } from "../../../test/helpers/images.ts";
+import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import type { ConfirmRequest } from "../../shared/confirm.ts";
+import type { CardDraft } from "../../shared/extraction.ts";
+import { newId } from "../../shared/ids.ts";
+import type { PersonDetail } from "../../shared/model.ts";
+import type { AppContext } from "../context.ts";
+import { createCard } from "./cards.ts";
+import { confirmCard, detachCard, previewConfirm, resolveTitleHistory } from "./confirm.ts";
+import { loadPersonDetails } from "./people-read.ts";
+import { listReviewItems, openReviewItem } from "./review.ts";
+
+function request(cardDraft: CardDraft, extra: Partial<ConfirmRequest> = {}): ConfirmRequest {
+	return {
+		draft: cardDraft,
+		personId: null,
+		baseUpdatedAt: null,
+		isSelf: false,
+		relationship: relationship(),
+		faceIds: [],
+		...extra,
+	};
+}
+
+describe("confirming a card", () => {
+	let runtime: TestRuntime;
+	let ctx: AppContext;
+	let clock: number;
+
+	beforeEach(async () => {
+		clock = Date.parse("2026-12-26T09:00:00.000Z");
+		runtime = await createTestRuntime({}, { now: () => new Date(clock) });
+		ctx = runtime.ctx;
+	});
+	afterEach(async () => {
+		await runtime.dispose();
+	});
+
+	const tick = () => {
+		clock += 60_000;
+	};
+	const newCard = async () => (await createCard(ctx, { front: await renderTestCard() })).id;
+	const detail = async (id: string): Promise<PersonDetail> => {
+		const [found] = await loadPersonDetails(ctx.db, [id]);
+		if (found === undefined) throw new Error(`person ${id} not found`);
+		return found;
+	};
+	const openItems = async () =>
+		(await listReviewItems(ctx.db, { status: "open", limit: 50 })).items;
+
+	/** Confirms 王大明's first card and returns the ids the later scenarios build on. */
+	async function confirmFirst() {
+		const cardId = await newCard();
+		const result = await confirmCard(
+			ctx,
+			cardId,
+			request(wangFirstCard(), {
+				relationship: relationship({
+					receivedDate: "2026-11-03",
+					occasion: "半導體展 SEMICON",
+					introducerText: "林小姐",
+				}),
+			}),
+			"owner",
+		);
+		tick();
+		return result;
+	}
+
+	it("creates a person with every role, title and script the card shows", async () => {
+		const { cardId, personId, created, identityIds } = await confirmFirst();
+		expect(created).toBe(true);
+		expect(identityIds).toHaveLength(2);
+
+		const wang = await detail(personId);
+		expect(wang.name).toEqual({ local: "王大明", latin: "David Wang" });
+		const [company, association] = wang.identities;
+		expect(company?.isPrimary).toBe(true);
+		expect(company?.organization?.name).toEqual({
+			local: "範例科技股份有限公司",
+			latin: "Example Technology Co., Ltd.",
+		});
+		expect(company?.titles.map((title) => title.title)).toEqual([
+			{ local: "董事長", latin: "Chairman" },
+			{ local: "執行長", latin: "" },
+		]);
+		expect(company?.cardIds).toEqual([cardId]);
+		expect(association?.organization?.kind).toBe("association");
+		expect(association?.cardIds).toEqual([cardId]);
+
+		// The address is stored whole, in both scripts, exactly as printed.
+		const address = company?.contacts.find((item) => item.kind === "address");
+		expect(address?.value).toBe("台北市信義區信義路五段7號89樓");
+		expect(address?.valueLatin).toBe("89F, No. 7, Sec. 5, Xinyi Rd., Xinyi Dist., Taipei City");
+		expect(company?.contacts.find((item) => item.kind === "phone")).toMatchObject({
+			value: "(02) 2345-6789 分機 123",
+			normalized: "+886223456789",
+			extension: "123",
+			sourceCardId: cardId,
+		});
+		expect(wang.contacts.map((item) => item.normalized)).toEqual(["+886912345678"]);
+		expect(wang.tags.map((tag) => tag.name).sort()).toEqual(["半導體", "客戶"]);
+
+		const card = await ctx.db
+			.selectFrom("card")
+			.selectAll()
+			.where("id", "=", cardId)
+			.executeTakeFirstOrThrow();
+		expect(card).toMatchObject({
+			status: "confirmed",
+			person_id: personId,
+			received_date: "2026-11-03",
+			occasion: "半導體展 SEMICON",
+			introducer_text: "林小姐",
+		});
+		// How the card was received is searchable through the person.
+		const person = await ctx.db
+			.selectFrom("person")
+			.select("search_text")
+			.where("id", "=", personId)
+			.executeTakeFirstOrThrow();
+		expect(person.search_text).toContain("semicon");
+	});
+
+	it("adds a second card to the same person without replacing anything", async () => {
+		const first = await confirmFirst();
+		const before = await detail(first.personId);
+		const secondCard = await newCard();
+		// A newer card: different legal-form spelling, the English title for 執行長, a new title,
+		// the same office number written differently, and a new e-mail address.
+		const second = draft({ local: "王大明" }, [
+			draftIdentity(
+				{ local: "範例科技(股)公司" },
+				[
+					{ local: "執行長", latin: "CEO" },
+					{ local: "技術長", latin: "CTO" },
+				],
+				{
+					contacts: [
+						cardContact("phone", "+886-2-2345-6789"),
+						cardContact("email", "ceo@example.com"),
+					],
+				},
+			),
+		]);
+
+		const preview = await previewConfirm(ctx, secondCard, {
+			draft: second,
+			personId: first.personId,
+			isSelf: false,
+			autoLink: true,
+		});
+		// The legal form does not make it a different company: the role is offered as a match.
+		expect(preview.draft.identities[0]?.identityId).toBe(first.identityIds[0]);
+		expect(preview.changes.map((change) => change.kind)).toEqual(
+			expect.arrayContaining([
+				"identity_matched",
+				"title_filled",
+				"title_added",
+				"contact_added",
+				"title_not_on_card",
+			]),
+		);
+		expect(preview.questions).toHaveLength(1);
+		expect(preview.questions[0]?.notOnCard).toEqual([{ local: "董事長", latin: "Chairman" }]);
+		// A preview writes nothing.
+		expect(await detail(first.personId)).toEqual(before);
+
+		const result = await confirmCard(
+			ctx,
+			secondCard,
+			request(preview.draft, { personId: first.personId, baseUpdatedAt: preview.baseUpdatedAt }),
+			"owner",
+		);
+		expect(result.created).toBe(false);
+		const wang = await detail(first.personId);
+		expect(wang.identities).toHaveLength(2);
+		const company = wang.identities[0];
+		expect(
+			company?.titles.map((title) => [title.title.local, title.title.latin, title.isCurrent]),
+		).toEqual([
+			["董事長", "Chairman", true],
+			["執行長", "CEO", true],
+			["技術長", "CTO", true],
+		]);
+		expect(company?.cardIds.sort()).toEqual([first.cardId, secondCard].sort());
+		// Same number, written another way: still one entry, and its extension is untouched.
+		const phones = company?.contacts.filter((item) => item.kind === "phone") ?? [];
+		expect(phones).toHaveLength(1);
+		expect(phones[0]).toMatchObject({ value: "(02) 2345-6789 分機 123", extension: "123" });
+		expect(
+			company?.contacts.filter((item) => item.kind === "email").map((item) => item.value),
+		).toEqual(["david.wang@example.com", "ceo@example.com"]);
+		expect(company?.department).toEqual({ local: "董事長室", latin: "" });
+
+		// The system does not guess which card is newer; it asks.
+		const items = await openItems();
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({
+			kind: "title_history",
+			personId: first.personId,
+			cardId: secondCard,
+		});
+		expect(result.reviewItemIds).toEqual([items[0]?.id]);
+	});
+
+	it("marks titles as past only on the owner's answer, and keeps them", async () => {
+		const first = await confirmFirst();
+		const secondCard = await newCard();
+		const second = draft({ local: "王大明" }, [
+			draftIdentity({ local: "範例科技" }, [{ local: "榮譽董事長" }], {
+				identityId: first.identityIds[0] ?? null,
+				department: { local: "顧問室", latin: "" },
+			}),
+		]);
+		await confirmCard(ctx, secondCard, request(second, { personId: first.personId }), "owner");
+		tick();
+		const [item] = await openItems();
+		expect(item?.payload).toMatchObject({
+			department: { stored: { local: "董事長室" }, card: { local: "顧問室" } },
+		});
+		// Nothing changed yet.
+		let company = (await detail(first.personId)).identities[0];
+		expect(company?.department.local).toBe("董事長室");
+		expect(company?.titles.every((title) => title.isCurrent)).toBe(true);
+
+		await resolveTitleHistory(ctx, item?.id ?? "", "card_is_newer", "owner");
+		company = (await detail(first.personId)).identities[0];
+		expect(company?.department.local).toBe("顧問室");
+		expect(company?.titles.map((title) => [title.title.local, title.isCurrent])).toEqual([
+			["董事長", false],
+			["執行長", false],
+			["榮譽董事長", true],
+		]);
+		expect(await openItems()).toHaveLength(0);
+		await expect(
+			resolveTitleHistory(ctx, item?.id ?? "", "keep_all", "owner"),
+		).rejects.toMatchObject({
+			code: "conflict",
+		});
+	});
+
+	it("files an older card's titles as history when the owner says the card is older", async () => {
+		const first = await confirmFirst();
+		const oldCard = await newCard();
+		const older = draft({ local: "王大明" }, [
+			draftIdentity({ local: "範例科技" }, [{ local: "總經理" }], {
+				identityId: first.identityIds[0] ?? null,
+				historyDecision: "card_is_older",
+			}),
+		]);
+		const result = await confirmCard(
+			ctx,
+			oldCard,
+			request(older, { personId: first.personId }),
+			"owner",
+		);
+		expect(result.reviewItemIds).toEqual([]);
+		const company = (await detail(first.personId)).identities[0];
+		expect(company?.titles.map((title) => [title.title.local, title.isCurrent])).toEqual([
+			["董事長", true],
+			["執行長", true],
+			["總經理", false],
+		]);
+	});
+
+	it("refuses a second confirmation, a stale preview and a foreign role", async () => {
+		const first = await confirmFirst();
+		await expect(
+			confirmCard(ctx, first.cardId, request(wangFirstCard()), "owner"),
+		).rejects.toMatchObject({
+			code: "conflict",
+		});
+		const other = await newCard();
+		await expect(
+			confirmCard(
+				ctx,
+				other,
+				request(draft({ local: "王大明" }, []), {
+					personId: first.personId,
+					baseUpdatedAt: "2020-01-01T00:00:00.000Z",
+				}),
+				"owner",
+			),
+		).rejects.toMatchObject({ code: "conflict" });
+		await expect(
+			confirmCard(
+				ctx,
+				other,
+				request(
+					draft({ local: "王大明" }, [
+						draftIdentity({ local: "別家公司" }, [], { identityId: newId() }),
+					]),
+					{
+						personId: first.personId,
+					},
+				),
+				"owner",
+			),
+		).rejects.toMatchObject({ code: "bad_request" });
+		const card = await ctx.db
+			.selectFrom("card")
+			.select("status")
+			.where("id", "=", other)
+			.executeTakeFirstOrThrow();
+		expect(card.status).toBe("draft");
+	});
+
+	it("leaves nothing behind when a confirmation fails half-way", async () => {
+		const cardId = await newCard();
+		await expect(
+			confirmCard(
+				ctx,
+				cardId,
+				request(wangFirstCard(), { relationship: relationship({ introducerPersonId: newId() }) }),
+				"owner",
+			),
+		).rejects.toMatchObject({ code: "bad_request" });
+		await expect(
+			confirmCard(ctx, cardId, request(wangFirstCard(), { faceIds: [newId()] }), "owner"),
+		).rejects.toMatchObject({ code: "bad_request" });
+		expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([]);
+		expect(await ctx.db.selectFrom("organization").select("id").execute()).toEqual([]);
+		expect(await ctx.db.selectFrom("change_log").select("id").execute()).toEqual([]);
+	});
+
+	it("keeps unreadable fields on the review list until the owner clears them", async () => {
+		const cardId = await newCard();
+		const at = ctx.now().toISOString();
+		const uncertainDraft: CardDraft = {
+			...wangFirstCard(),
+			uncertain: [{ path: "sharedContacts[0].value", reason: "最後一碼模糊" }],
+		};
+		await openReviewItem(ctx.db, at, {
+			kind: "field_uncertain",
+			subjectKey: `field_uncertain:${cardId}`,
+			cardId,
+			payload: {
+				fields: [
+					{ path: "sharedContacts[0].value", reason: "最後一碼模糊", value: "0912-345-67?" },
+				],
+			},
+		});
+		const result = await confirmCard(ctx, cardId, request(uncertainDraft), "owner");
+		const items = await openItems();
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({
+			kind: "field_uncertain",
+			personId: result.personId,
+			payload: { fields: [{ path: "sharedContacts[0].value", value: "0912-345-678" }] },
+		});
+
+		// A card confirmed with nothing left in doubt closes its question.
+		const clean = await newCard();
+		await openReviewItem(ctx.db, at, {
+			kind: "field_uncertain",
+			subjectKey: `field_uncertain:${clean}`,
+			cardId: clean,
+			payload: { fields: [{ path: "person.name.local", reason: "反光", value: "林?華" }] },
+		});
+		await confirmCard(ctx, clean, request(draft({ local: "林美華" }, [])), "owner");
+		expect((await openItems()).map((item) => item.cardId)).toEqual([cardId]);
+	});
+
+	it("detaches a card from the wrong person and takes back only what that card added", async () => {
+		const first = await confirmFirst();
+		const wrongCard = await newCard();
+		const wrong = draft({ local: "王大明" }, [
+			draftIdentity({ local: "無關企業有限公司" }, [{ local: "業務經理" }], {
+				contacts: [cardContact("email", "sales@unrelated.example")],
+			}),
+		]);
+		await confirmCard(ctx, wrongCard, request(wrong, { personId: first.personId }), "owner");
+		tick();
+		expect((await detail(first.personId)).identities).toHaveLength(3);
+
+		const outcome = await detachCard(ctx, wrongCard, { removeAdded: true }, "owner");
+		expect(outcome).toEqual({ personId: first.personId, personRemoved: false });
+		const wang = await detail(first.personId);
+		expect(wang.identities.map((identity) => identity.organization?.name.local)).toEqual([
+			"範例科技股份有限公司",
+			"台灣範例產業協會",
+		]);
+		expect(wang.cards.map((card) => card.id)).toEqual([first.cardId]);
+		const card = await ctx.db
+			.selectFrom("card")
+			.selectAll()
+			.where("id", "=", wrongCard)
+			.executeTakeFirstOrThrow();
+		expect(card).toMatchObject({ status: "draft", person_id: null, confirmed_at: null });
+		// The draft is still on the card, ready to be confirmed for the right person.
+		expect(JSON.parse(card.draft_json ?? "{}")).toMatchObject({
+			person: { name: { local: "王大明" } },
+		});
+	});
+
+	it("removes a person who existed only because of the detached card", async () => {
+		const first = await confirmFirst();
+		const outcome = await detachCard(ctx, first.cardId, { removeAdded: true }, "owner");
+		expect(outcome.personRemoved).toBe(true);
+		expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([]);
+		expect(await ctx.db.selectFrom("identity").select("id").execute()).toEqual([]);
+		// The same card can then be confirmed again.
+		const again = await confirmCard(ctx, first.cardId, request(wangFirstCard()), "owner");
+		expect(again.created).toBe(true);
+	});
+
+	it("records the owner's own card as their profile", async () => {
+		const cardId = await newCard();
+		const mine = draft({ local: "黃小明", latin: "Sam Huang" }, [
+			draftIdentity({ local: "我的公司" }, [{ local: "創辦人", latin: "Founder" }], {
+				isPrimary: true,
+			}),
+		]);
+		const { personId } = await confirmCard(ctx, cardId, request(mine, { isSelf: true }), "owner");
+		expect((await detail(personId)).isSelf).toBe(true);
+	});
+});

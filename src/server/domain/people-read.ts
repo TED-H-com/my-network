@@ -435,15 +435,19 @@ export async function snapshotPersonEdit(
 		.where("person_id", "=", personId)
 		.execute();
 	const identityIds = identities.map((identity) => identity.id);
-	const [orgs, titles, contacts, tags] = await Promise.all([
+	const [orgs, titles, contacts, tags, cardLinks] = await Promise.all([
 		loadOrganizations(db, identities),
 		inChunks(identityIds, (part) =>
 			db.selectFrom("identity_title").selectAll().where("identity_id", "in", part).execute(),
 		),
 		db.selectFrom("contact_point").selectAll().where("person_id", "=", personId).execute(),
 		loadTags(db, [personId]),
+		inChunks(identityIds, (part) =>
+			db.selectFrom("card_identity").selectAll().where("identity_id", "in", part).execute(),
+		),
 	]);
 	const titlesByIdentity = groupBy(titles, (row) => row.identity_id);
+	const cardsByIdentity = groupBy(cardLinks, (row) => row.identity_id);
 	const sortedContacts = [...contacts].sort(byOrder);
 	const contactEdit = (row: ContactPointTable) => ({
 		id: row.id,
@@ -486,10 +490,11 @@ export async function snapshotPersonEdit(
 					isCurrent: title.is_current === 1,
 				})),
 				contacts: sortedContacts.filter((row) => row.identity_id === identity.id).map(contactEdit),
+				cardIds: (cardsByIdentity.get(identity.id) ?? []).map((link) => link.card_id).sort(),
 			};
 		}),
 		contacts: sortedContacts.filter((row) => row.identity_id === null).map(contactEdit),
-		tags: tags.map((tag) => ({ name: tag.name, category: tag.category })),
+		tags: tags.map((tag) => ({ name: tag.name, category: tag.category, source: tag.source })),
 	};
 }
 

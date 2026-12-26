@@ -1,0 +1,303 @@
+import { AppError } from "../../shared/errors.ts";
+import { newId } from "../../shared/ids.ts";
+import type { AppContext } from "../context.ts";
+import type { Queryable } from "../db/schema.ts";
+import { inChunks } from "../db/util.ts";
+import { recordChange } from "./changelog.ts";
+import { refreshPersonSearch } from "./people-read.ts";
+
+/**
+ * Hiding, restoring and permanently deleting people and cards.
+ *
+ * Archiving hides a record and is undone with one click. Permanent deletion is the owner's
+ * explicit request to erase: it removes the record, what hangs off it, and its history, and the
+ * image bytes are swept afterwards.
+ */
+
+type Ctx = Pick<AppContext, "db" | "now">;
+
+async function setPersonStatus(
+	ctx: Ctx,
+	personId: string,
+	from: "active" | "archived",
+	to: "active" | "archived",
+	actor: string,
+): Promise<void> {
+	const at = ctx.now().toISOString();
+	await ctx.db.transaction().execute(async (tx) => {
+		const person = await tx
+			.selectFrom("person")
+			.select(["status"])
+			.where("id", "=", personId)
+			.executeTakeFirst();
+		if (person === undefined) throw new AppError("not_found", "Person not found");
+		if (person.status === to) return;
+		if (person.status !== from) {
+			throw new AppError("conflict", "This person was merged into another one");
+		}
+		await tx
+			.updateTable("person")
+			.set({ status: to, updated_at: at })
+			.where("id", "=", personId)
+			.execute();
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "person",
+			entityId: personId,
+			action: to === "archived" ? "archive" : "restore",
+			before: { status: from },
+			after: { status: to },
+		});
+	});
+}
+
+export const archivePerson = (ctx: Ctx, personId: string, actor: string) =>
+	setPersonStatus(ctx, personId, "active", "archived", actor);
+export const restorePerson = (ctx: Ctx, personId: string, actor: string) =>
+	setPersonStatus(ctx, personId, "archived", "active", actor);
+
+/**
+ * Removes a person and every row that exists only because of them. Their cards and photos are
+ * not touched here; the caller decides what happens to those first.
+ */
+export async function purgePersonRows(db: Queryable, personId: string): Promise<void> {
+	await db
+		.updateTable("card")
+		.set({ introducer_person_id: null })
+		.where("introducer_person_id", "=", personId)
+		.execute();
+	await db
+		.updateTable("face")
+		.set({ person_id: null, assigned_at: null })
+		.where("person_id", "=", personId)
+		.execute();
+	await db.deleteFrom("face_rejection").where("person_id", "=", personId).execute();
+	await db.deleteFrom("review_item").where("person_id", "=", personId).execute();
+	await db.deleteFrom("person_tag").where("person_id", "=", personId).execute();
+	await db.deleteFrom("contact_point").where("person_id", "=", personId).execute();
+	// Titles and card links go with their identity (cascade).
+	await db.deleteFrom("identity").where("person_id", "=", personId).execute();
+	await db
+		.updateTable("person")
+		.set({ merged_into: null })
+		.where("merged_into", "=", personId)
+		.execute();
+	await db
+		.deleteFrom("change_log")
+		.where("entity_type", "=", "person")
+		.where("entity_id", "=", personId)
+		.execute();
+	await db.deleteFrom("person").where("id", "=", personId).execute();
+}
+
+/** Removes a card with its images, codes, faces found on it and questions about it. */
+export async function purgeCardRows(db: Queryable, cardId: string): Promise<void> {
+	// Portrait photos taken with the card outlive it when they belong to a person.
+	await db
+		.deleteFrom("person_photo")
+		.where("card_id", "=", cardId)
+		.where("person_id", "is", null)
+		.execute();
+	await db
+		.deleteFrom("change_log")
+		.where("entity_type", "=", "card")
+		.where("entity_id", "=", cardId)
+		.execute();
+	// Images, codes, faces on the card, role links and review items cascade; provenance
+	// references on titles and contact details are set to null by the schema.
+	await db.deleteFrom("card").where("id", "=", cardId).execute();
+}
+
+export interface DeletePersonOptions {
+	/** Also erase the person's cards and photos. When false, the cards become unassigned drafts. */
+	deleteCards: boolean;
+}
+
+/** Erases a person for good. People merged into them are erased too. */
+export async function deletePerson(
+	ctx: Ctx,
+	personId: string,
+	options: DeletePersonOptions,
+	actor: string,
+): Promise<void> {
+	const at = ctx.now().toISOString();
+	await ctx.db.transaction().execute(async (tx) => {
+		const person = await tx
+			.selectFrom("person")
+			.select(["id", "status"])
+			.where("id", "=", personId)
+			.executeTakeFirst();
+		if (person === undefined) throw new AppError("not_found", "Person not found");
+		if (person.status === "merged") {
+			throw new AppError("conflict", "This person was merged into another one; delete that one");
+		}
+		const absorbed = await tx
+			.selectFrom("person")
+			.select("id")
+			.where("merged_into", "=", personId)
+			.execute();
+		const cards = await tx
+			.selectFrom("card")
+			.select("id")
+			.where("person_id", "=", personId)
+			.execute();
+		if (options.deleteCards) {
+			const photos = await tx
+				.selectFrom("person_photo")
+				.select("id")
+				.where("person_id", "=", personId)
+				.execute();
+			// Faces go with their photo (cascade).
+			await inChunks(
+				photos.map((photo) => photo.id),
+				(part) =>
+					tx
+						.deleteFrom("person_photo")
+						.where("id", "in", part)
+						.execute()
+						.then(() => []),
+			);
+			for (const card of cards) await purgeCardRows(tx, card.id);
+		} else {
+			await tx
+				.updateTable("card")
+				.set({ person_id: null, status: "draft", confirmed_at: null, updated_at: at })
+				.where("person_id", "=", personId)
+				.execute();
+			await tx
+				.updateTable("person_photo")
+				.set({ person_id: null })
+				.where("person_id", "=", personId)
+				.execute();
+		}
+		await tx
+			.deleteFrom("change_log")
+			.where("entity_type", "=", "merge")
+			.where("entity_id", "=", personId)
+			.execute();
+		for (const other of absorbed) await purgePersonRows(tx, other.id);
+		await purgePersonRows(tx, personId);
+		// The log keeps the fact of the deletion, not the data.
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "person",
+			entityId: personId,
+			action: "delete",
+			after: { cards: cards.length, cardsDeleted: options.deleteCards },
+		});
+	});
+}
+
+async function setCardArchived(
+	ctx: Ctx,
+	cardId: string,
+	archived: boolean,
+	actor: string,
+): Promise<void> {
+	const at = ctx.now().toISOString();
+	await ctx.db.transaction().execute(async (tx) => {
+		const card = await tx
+			.selectFrom("card")
+			.select(["status", "person_id"])
+			.where("id", "=", cardId)
+			.executeTakeFirst();
+		if (card === undefined) throw new AppError("not_found", "Card not found");
+		const next = archived ? "archived" : card.person_id === null ? "draft" : "confirmed";
+		if ((card.status === "archived") === archived) return;
+		await tx
+			.updateTable("card")
+			.set({ status: next, updated_at: at })
+			.where("id", "=", cardId)
+			.execute();
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "card",
+			entityId: cardId,
+			action: archived ? "archive" : "restore",
+			before: { status: card.status },
+			after: { status: next },
+		});
+		if (card.person_id !== null) await refreshPersonSearch(tx, card.person_id);
+	});
+}
+
+export const archiveCard = (ctx: Ctx, cardId: string, actor: string) =>
+	setCardArchived(ctx, cardId, true, actor);
+export const restoreCard = (ctx: Ctx, cardId: string, actor: string) =>
+	setCardArchived(ctx, cardId, false, actor);
+
+/** Erases a card for good. What it taught about its person stays with the person. */
+export async function deleteCard(ctx: Ctx, cardId: string, actor: string): Promise<void> {
+	const at = ctx.now().toISOString();
+	await ctx.db.transaction().execute(async (tx) => {
+		const card = await tx
+			.selectFrom("card")
+			.select(["status", "person_id"])
+			.where("id", "=", cardId)
+			.executeTakeFirst();
+		if (card === undefined) throw new AppError("not_found", "Card not found");
+		await purgeCardRows(tx, cardId);
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "card",
+			entityId: cardId,
+			action: "delete",
+			after: { personId: card.person_id },
+		});
+		if (card.person_id !== null) await refreshPersonSearch(tx, card.person_id);
+	});
+}
+
+/** How long an unreferenced blob is left alone, so uploads in flight are never swept. */
+const SWEEP_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * Deletes image bytes that no record refers to any more (after a permanent deletion, a replaced
+ * crop, or an upload that failed half-way). Returns what was freed.
+ */
+export async function sweepUnreferencedBlobs(
+	ctx: Pick<AppContext, "db" | "blobs" | "now">,
+	options: { graceMs?: number } = {},
+): Promise<{ blobs: number; bytes: number }> {
+	const before = new Date(ctx.now().getTime() - (options.graceMs ?? SWEEP_GRACE_MS)).toISOString();
+	const candidates = await ctx.db
+		.selectFrom("blob")
+		.select(["sha256", "size"])
+		.where("created_at", "<", before)
+		.where(({ not, exists, selectFrom, or }) =>
+			not(
+				or([
+					exists(
+						selectFrom("card_image").select("id").whereRef("original_sha", "=", "blob.sha256"),
+					),
+					exists(selectFrom("card_image").select("id").whereRef("cropped_sha", "=", "blob.sha256")),
+					exists(selectFrom("card_image").select("id").whereRef("thumb_sha", "=", "blob.sha256")),
+					exists(
+						selectFrom("person_photo").select("id").whereRef("original_sha", "=", "blob.sha256"),
+					),
+					exists(selectFrom("person_photo").select("id").whereRef("thumb_sha", "=", "blob.sha256")),
+					exists(selectFrom("face").select("id").whereRef("crop_sha", "=", "blob.sha256")),
+				]),
+			),
+		)
+		.execute();
+	let blobs = 0;
+	let bytes = 0;
+	for (const candidate of candidates) {
+		// The row goes first: if a new record claimed the blob meanwhile, the foreign key refuses
+		// the delete and the bytes stay.
+		try {
+			await ctx.db.deleteFrom("blob").where("sha256", "=", candidate.sha256).execute();
+		} catch {
+			continue;
+		}
+		await ctx.blobs.delete(candidate.sha256);
+		blobs += 1;
+		bytes += Number(candidate.size);
+	}
+	return { blobs, bytes };
+}

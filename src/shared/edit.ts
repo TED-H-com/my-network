@@ -50,12 +50,16 @@ export const identityEditSchema = z.object({
 	note: text(4000),
 	titles: z.array(titleEditSchema).max(50),
 	contacts: z.array(contactEditSchema).max(100),
+	/** Cards of this person that show this role. A card may show several roles. */
+	cardIds: z.array(z.string()).max(500),
 });
 export type IdentityEdit = z.infer<typeof identityEditSchema>;
 
 export const tagEditSchema = z.object({
 	name: z.string().trim().min(1).max(60),
 	category: z.enum(TAG_CATEGORIES),
+	/** "ai" for a tag the AI suggested and the owner kept; "user" for one the owner chose. */
+	source: z.enum(["user", "ai"]),
 });
 export type TagEdit = z.infer<typeof tagEditSchema>;
 

@@ -1,0 +1,114 @@
+import { z } from "zod";
+import { bilingualSchema } from "./bilingual.ts";
+import { extractedTagSchema } from "./extraction.ts";
+
+/**
+ * The questions the system puts to the owner instead of deciding by itself.
+ *
+ * Each kind has its own payload shape. A question is identified by its subject key, so asking the
+ * same thing twice updates the open question instead of adding another one.
+ */
+
+/** Why two records look like the same person. */
+export const MATCH_REASONS = [
+	"email",
+	"mobile",
+	"phone",
+	"name",
+	"name_and_organization",
+	"face",
+] as const;
+export type MatchReason = (typeof MATCH_REASONS)[number];
+
+export const personCandidateSchema = z.object({
+	personId: z.string(),
+	reasons: z.array(z.enum(MATCH_REASONS)),
+	/** Best face similarity (cosine, 0–1) when a face was compared, else null. */
+	faceSimilarity: z.number().nullable(),
+	/** 0–1, for ordering only. It is never used to merge anything without the owner. */
+	score: z.number(),
+});
+export type PersonCandidate = z.infer<typeof personCandidateSchema>;
+
+/** Values the AI marked as not confidently readable on a card. */
+export const fieldUncertainPayloadSchema = z.object({
+	fields: z.array(
+		z.object({
+			path: z.string(),
+			reason: z.string(),
+			/** The value as read, so the question still makes sense after the draft changes. */
+			value: z.string(),
+		}),
+	),
+});
+export type FieldUncertainPayload = z.infer<typeof fieldUncertainPayloadSchema>;
+
+/** A card that may belong to someone already stored, or two stored people who may be one. */
+export const duplicatePersonPayloadSchema = z.discriminatedUnion("scope", [
+	z.object({
+		scope: z.literal("card"),
+		candidates: z.array(personCandidateSchema),
+	}),
+	z.object({
+		scope: z.literal("pair"),
+		personIds: z.tuple([z.string(), z.string()]),
+		reasons: z.array(z.enum(MATCH_REASONS)),
+		faceSimilarity: z.number().nullable(),
+	}),
+]);
+export type DuplicatePersonPayload = z.infer<typeof duplicatePersonPayloadSchema>;
+
+/** A face that resembles people already stored. */
+export const faceMatchPayloadSchema = z.object({
+	faceId: z.string(),
+	candidates: z.array(z.object({ personId: z.string(), similarity: z.number() })),
+});
+export type FaceMatchPayload = z.infer<typeof faceMatchPayloadSchema>;
+
+export const tagSuggestionPayloadSchema = z.object({
+	tags: z.array(extractedTagSchema),
+});
+export type TagSuggestionPayload = z.infer<typeof tagSuggestionPayloadSchema>;
+
+/** A card that disagrees with a role already stored for the person. */
+export const titleHistoryPayloadSchema = z.object({
+	identityId: z.string(),
+	organization: bilingualSchema,
+	/** Set when the card prints a different department from the stored one. */
+	department: z.object({ stored: bilingualSchema, card: bilingualSchema }).nullable(),
+	/** Stored current titles that the card does not print. */
+	notOnCard: z.array(z.object({ id: z.string(), title: bilingualSchema })),
+	/** Titles this card added. */
+	added: z.array(z.object({ id: z.string(), title: bilingualSchema })),
+	cardReceivedDate: z.string().nullable(),
+	/** Latest received date among the person's other cards for this role, if any is dated. */
+	otherCardsLatestDate: z.string().nullable(),
+});
+export type TitleHistoryPayload = z.infer<typeof titleHistoryPayloadSchema>;
+
+export const reviewPayloadSchemas = {
+	field_uncertain: fieldUncertainPayloadSchema,
+	duplicate_person: duplicatePersonPayloadSchema,
+	face_match: faceMatchPayloadSchema,
+	tag_suggestion: tagSuggestionPayloadSchema,
+	title_history: titleHistoryPayloadSchema,
+} as const;
+
+export interface ReviewPayloads {
+	field_uncertain: FieldUncertainPayload;
+	duplicate_person: DuplicatePersonPayload;
+	face_match: FaceMatchPayload;
+	tag_suggestion: TagSuggestionPayload;
+	title_history: TitleHistoryPayload;
+}
+
+/** Subject keys: one open question per subject. */
+export const reviewSubject = {
+	fieldUncertain: (cardId: string) => `field_uncertain:${cardId}`,
+	duplicateCard: (cardId: string) => `duplicate_person:card:${cardId}`,
+	duplicatePair: (a: string, b: string) =>
+		a < b ? `duplicate_person:pair:${a}:${b}` : `duplicate_person:pair:${b}:${a}`,
+	faceMatch: (faceId: string) => `face_match:${faceId}`,
+	tagSuggestion: (personId: string) => `tag_suggestion:${personId}`,
+	titleHistory: (cardId: string, identityId: string) => `title_history:${cardId}:${identityId}`,
+} as const;

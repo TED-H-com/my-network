@@ -84,6 +84,7 @@ export function cleanPersonEdit(edit: PersonEdit): PersonEdit {
 				note: identity.note.trim(),
 				titles: identity.titles.map(cleanTitle).filter(present),
 				contacts: identity.contacts.map(cleanContact).filter(present),
+				cardIds: [...new Set(identity.cardIds)],
 			}),
 		)
 		.filter(
@@ -95,15 +96,18 @@ export function cleanPersonEdit(edit: PersonEdit): PersonEdit {
 				identity.department.local !== "" ||
 				identity.department.latin !== "" ||
 				identity.titles.length > 0 ||
-				identity.contacts.length > 0,
+				identity.contacts.length > 0 ||
+				identity.cardIds.length > 0,
 		);
 
 	// Exactly one identity is the main one whenever there is any.
 	const primaryIndex = (() => {
 		const marked = identities.findIndex((identity) => identity.isPrimary);
 		if (marked >= 0) return marked;
-		const current = identities.findIndex((identity) => identity.isCurrent);
-		return current >= 0 ? current : 0;
+		return Math.max(
+			identities.findIndex((identity) => identity.isCurrent),
+			0,
+		);
 	})();
 
 	const seenTags = new Set<string>();
@@ -113,7 +117,7 @@ export function cleanPersonEdit(edit: PersonEdit): PersonEdit {
 		const key = `${tag.category}\n${matchKey(name)}`;
 		if (name === "" || seenTags.has(key)) continue;
 		seenTags.add(key);
-		tags.push({ name, category: tag.category });
+		tags.push({ name, category: tag.category, source: tag.source });
 	}
 
 	return {
@@ -192,6 +196,57 @@ async function resolveTagIds(
 		ids.push(id);
 	}
 	return ids;
+}
+
+interface CardLink {
+	cardId: string;
+	identityId: string;
+}
+
+/**
+ * Makes the stored card-to-role links of a person equal to the document. A card can be linked
+ * only when it belongs to this person, or is the card being confirmed right now.
+ */
+async function syncCardLinks(
+	db: Queryable,
+	personId: string,
+	sourceCardId: string | null,
+	identityIds: readonly string[],
+	wanted: readonly CardLink[],
+): Promise<void> {
+	const cardIds = [...new Set(wanted.map((link) => link.cardId))];
+	const cards = await inChunks(cardIds, (part) =>
+		db.selectFrom("card").select(["id", "person_id"]).where("id", "in", part).execute(),
+	);
+	const owner = new Map(cards.map((card) => [card.id, card.person_id]));
+	for (const cardId of cardIds) {
+		if (!owner.has(cardId)) throw new AppError("bad_request", "A linked card does not exist");
+		if (owner.get(cardId) !== personId && cardId !== sourceCardId) {
+			throw new AppError("bad_request", "A linked card belongs to another person");
+		}
+	}
+	const stored = await inChunks(identityIds, (part) =>
+		db.selectFrom("card_identity").selectAll().where("identity_id", "in", part).execute(),
+	);
+	const key = (cardId: string, identityId: string) => `${cardId}\n${identityId}`;
+	const wantedKeys = new Set(wanted.map((link) => key(link.cardId, link.identityId)));
+	const storedKeys = new Set(stored.map((row) => key(row.card_id, row.identity_id)));
+	for (const row of stored) {
+		if (wantedKeys.has(key(row.card_id, row.identity_id))) continue;
+		await db
+			.deleteFrom("card_identity")
+			.where("card_id", "=", row.card_id)
+			.where("identity_id", "=", row.identity_id)
+			.execute();
+	}
+	for (const link of wanted) {
+		if (storedKeys.has(key(link.cardId, link.identityId))) continue;
+		storedKeys.add(key(link.cardId, link.identityId));
+		await db
+			.insertInto("card_identity")
+			.values({ card_id: link.cardId, identity_id: link.identityId })
+			.execute();
+	}
 }
 
 /**
@@ -325,6 +380,7 @@ export async function applyPersonEdit(
 	const keptTitleIds = new Set<string>();
 	const keptContactIds = new Set<string>();
 	const identityIds: string[] = [];
+	const cardLinks: CardLink[] = [];
 
 	const writeContact = async (contact: ContactEdit, identityId: string | null, order: number) => {
 		const stored = contact.id === null ? undefined : storedContactById.get(contact.id);
@@ -427,7 +483,13 @@ export async function applyPersonEdit(
 		} else {
 			await db
 				.insertInto("identity")
-				.values({ id: identityId, person_id: id, ...columns, created_at: at })
+				.values({
+					id: identityId,
+					person_id: id,
+					...columns,
+					source_card_id: sourceCardId,
+					created_at: at,
+				})
 				.execute();
 		}
 		identityIds.push(identityId);
@@ -450,6 +512,16 @@ export async function applyPersonEdit(
 					.execute();
 				keptTitleIds.add(storedTitle.id);
 			} else {
+				if (title.id !== null) {
+					const elsewhere = await db
+						.selectFrom("identity_title")
+						.select("id")
+						.where("id", "=", title.id)
+						.executeTakeFirst();
+					if (elsewhere !== undefined) {
+						throw new AppError("bad_request", "A title in the document belongs to another person");
+					}
+				}
 				const titleId = title.id ?? newId();
 				await db
 					.insertInto("identity_title")
@@ -462,10 +534,12 @@ export async function applyPersonEdit(
 		for (const [order, contact] of identity.contacts.entries()) {
 			await writeContact(contact, identityId, order);
 		}
+		cardLinks.push(...identity.cardIds.map((cardId) => ({ cardId, identityId })));
 	}
 	for (const [order, contact] of edit.contacts.entries()) {
 		await writeContact(contact, null, order);
 	}
+	await syncCardLinks(db, id, sourceCardId, identityIds, cardLinks);
 
 	// --- removals: whatever is stored but no longer in the document ---------------------------
 	const removedTitles = storedTitles
@@ -503,11 +577,17 @@ export async function applyPersonEdit(
 			.where("tag_id", "in", removedTags)
 			.execute();
 	}
-	for (const tagId of wantedTagIds) {
+	for (const [index, tagId] of tagIds.entries()) {
 		if (storedTagIds.has(tagId)) continue;
+		storedTagIds.add(tagId);
 		await db
 			.insertInto("person_tag")
-			.values({ person_id: id, tag_id: tagId, source: "user", created_at: at })
+			.values({
+				person_id: id,
+				tag_id: tagId,
+				source: edit.tags[index]?.source ?? "user",
+				created_at: at,
+			})
 			.execute();
 	}
 

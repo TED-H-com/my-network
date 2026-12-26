@@ -92,6 +92,8 @@ export interface IdentityTable {
 	end_date: string | null;
 	note: string;
 	sort_order: number;
+	/** The card whose confirmation created this role, if one did. */
+	source_card_id: string | null;
 	created_at: string;
 	updated_at: string;
 }

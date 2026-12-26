@@ -127,6 +127,14 @@ export function emptyExtraction(): CardExtraction {
  */
 export const draftTitleSchema = bilingualSchema;
 
+/**
+ * What to do when a card disagrees with a role that is already stored: the stored role has a
+ * current title the card does not print, or a different department. Only the owner knows whether
+ * the card is the newer or the older of the two, so the system never decides this itself.
+ */
+export const HISTORY_DECISIONS = ["card_is_newer", "card_is_older", "keep_all"] as const;
+export type HistoryDecision = (typeof HISTORY_DECISIONS)[number];
+
 export const draftIdentitySchema = z.object({
 	organization: bilingualSchema,
 	organizationKind: z.enum(ORG_KINDS),
@@ -138,6 +146,8 @@ export const draftIdentitySchema = z.object({
 	identityId: z.string().nullable(),
 	/** Existing organisation to attach to. Null matches by name or creates a new one. */
 	organizationId: z.string().nullable(),
+	/** The owner's answer when the card disagrees with the stored role. Null asks later. */
+	historyDecision: z.enum(HISTORY_DECISIONS).nullable(),
 });
 export type DraftIdentity = z.infer<typeof draftIdentitySchema>;
 
@@ -182,6 +192,7 @@ export function draftFromExtraction(extraction: CardExtraction): CardDraft {
 			isPrimary: index === 0,
 			identityId: null,
 			organizationId: null,
+			historyDecision: null,
 		})),
 		sharedContacts: extraction.sharedContacts.map((contact) => ({ ...contact })),
 		tags: extraction.suggestedTags.map((tag) => ({ ...tag })),

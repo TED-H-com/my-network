@@ -44,6 +44,7 @@ export function identity(
 			isCurrent: true,
 		})),
 		contacts: [],
+		cardIds: [],
 		...extra,
 	};
 }
@@ -89,8 +90,8 @@ export function wangDaming(): PersonEdit {
 			],
 			contacts: [contact("mobile", "0912-345-678")],
 			tags: [
-				{ name: "客戶", category: "relationship" },
-				{ name: "半導體", category: "industry" },
+				{ name: "客戶", category: "relationship", source: "user" },
+				{ name: "半導體", category: "industry", source: "ai" },
 			],
 		},
 	);

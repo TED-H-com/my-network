@@ -123,6 +123,7 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("end_date", "text")
 					.addColumn("note", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("sort_order", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("source_card_id", "text", (c) => c.references("card.id").onDelete("set null"))
 					.addColumn("created_at", "text", (c) => c.notNull())
 					.addColumn("updated_at", "text", (c) => c.notNull())
 					.execute();

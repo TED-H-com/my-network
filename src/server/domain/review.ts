@@ -1,0 +1,207 @@
+import { z } from "zod";
+import { AppError } from "../../shared/errors.ts";
+import { newId } from "../../shared/ids.ts";
+import type { ReviewItem } from "../../shared/model.ts";
+import { type ReviewPayloads, reviewPayloadSchemas } from "../../shared/review.ts";
+import { REVIEW_KINDS, type ReviewKind, type ReviewStatus } from "../../shared/vocab.ts";
+import type { Queryable, ReviewItemTable } from "../db/schema.ts";
+
+/**
+ * Storage of the questions the system asks the owner. What answering a question does lives with
+ * the feature that asked it; this module only opens, lists and closes them.
+ */
+
+export interface NewReviewItem<K extends ReviewKind> {
+	kind: K;
+	/** One question per subject: see `reviewSubject`. */
+	subjectKey: string;
+	cardId?: string | null;
+	personId?: string | null;
+	payload: ReviewPayloads[K];
+}
+
+export function toReviewItem(row: ReviewItemTable): ReviewItem {
+	let payload: Record<string, unknown> = {};
+	try {
+		const parsed: unknown = JSON.parse(row.payload_json);
+		if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+			payload = parsed as Record<string, unknown>;
+		}
+	} catch {
+		payload = {};
+	}
+	return {
+		id: row.id,
+		kind: row.kind,
+		status: row.status,
+		cardId: row.card_id,
+		personId: row.person_id,
+		payload,
+		createdAt: row.created_at,
+		resolvedAt: row.resolved_at,
+	};
+}
+
+/**
+ * Opens a question, or refreshes it when the same subject is already open.
+ *
+ * A question the owner has already answered or dismissed is not asked again unless `reopen` is
+ * set, which is for the case where the facts changed (the card was read again, for example).
+ * Returns the id of the open question, or null when it stays closed.
+ */
+export async function openReviewItem<K extends ReviewKind>(
+	db: Queryable,
+	at: string,
+	item: NewReviewItem<K>,
+	options: { reopen?: boolean } = {},
+): Promise<string | null> {
+	const payload = JSON.stringify(reviewPayloadSchemas[item.kind].parse(item.payload));
+	const existing = await db
+		.selectFrom("review_item")
+		.select(["id", "status"])
+		.where("subject_key", "=", item.subjectKey)
+		.executeTakeFirst();
+	if (existing === undefined) {
+		const id = newId();
+		await db
+			.insertInto("review_item")
+			.values({
+				id,
+				kind: item.kind,
+				status: "open",
+				card_id: item.cardId ?? null,
+				person_id: item.personId ?? null,
+				subject_key: item.subjectKey,
+				payload_json: payload,
+				resolution_json: null,
+				created_at: at,
+				resolved_at: null,
+			})
+			.execute();
+		return id;
+	}
+	if (existing.status !== "open" && options.reopen !== true) return null;
+	await db
+		.updateTable("review_item")
+		.set({
+			status: "open",
+			card_id: item.cardId ?? null,
+			person_id: item.personId ?? null,
+			payload_json: payload,
+			resolution_json: null,
+			resolved_at: null,
+			...(existing.status === "open" ? {} : { created_at: at }),
+		})
+		.where("id", "=", existing.id)
+		.execute();
+	return existing.id;
+}
+
+export interface ReviewFilter {
+	ids?: readonly string[];
+	kind?: ReviewKind;
+	cardId?: string;
+	personId?: string;
+	subjectKey?: string;
+}
+
+/** Closes every open question that matches all the given conditions. Returns how many. */
+export async function closeReviewItems(
+	db: Queryable,
+	at: string,
+	filter: ReviewFilter,
+	status: Exclude<ReviewStatus, "open">,
+	resolution: unknown,
+): Promise<number> {
+	if (
+		filter.ids === undefined &&
+		filter.cardId === undefined &&
+		filter.personId === undefined &&
+		filter.subjectKey === undefined
+	) {
+		throw new AppError("internal", "Refusing to close review items without a subject");
+	}
+	if (filter.ids !== undefined && filter.ids.length === 0) return 0;
+	let query = db
+		.updateTable("review_item")
+		.set({ status, resolution_json: JSON.stringify(resolution ?? {}), resolved_at: at })
+		.where("status", "=", "open");
+	if (filter.ids !== undefined) query = query.where("id", "in", [...filter.ids]);
+	if (filter.kind !== undefined) query = query.where("kind", "=", filter.kind);
+	if (filter.cardId !== undefined) query = query.where("card_id", "=", filter.cardId);
+	if (filter.personId !== undefined) query = query.where("person_id", "=", filter.personId);
+	if (filter.subjectKey !== undefined) query = query.where("subject_key", "=", filter.subjectKey);
+	const result = await query.executeTakeFirst();
+	return Number(result.numUpdatedRows);
+}
+
+export async function getReviewRow(db: Queryable, id: string): Promise<ReviewItemTable> {
+	const row = await db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("id", "=", id)
+		.executeTakeFirst();
+	if (row === undefined) throw new AppError("not_found", "Review item not found");
+	return row;
+}
+
+/** The typed payload of a question. A payload that no longer validates is an internal error. */
+export function reviewPayload<K extends ReviewKind>(
+	row: ReviewItemTable,
+	kind: K,
+): ReviewPayloads[K] {
+	if (row.kind !== kind) {
+		throw new AppError("bad_request", `This review item is not of kind ${kind}`);
+	}
+	const parsed = reviewPayloadSchemas[kind].safeParse(JSON.parse(row.payload_json));
+	if (!parsed.success) {
+		throw new AppError("internal", "A stored review item has an unreadable payload", {
+			cause: parsed.error,
+		});
+	}
+	return parsed.data as ReviewPayloads[K];
+}
+
+export const reviewQuerySchema = z.object({
+	status: z.enum(["open", "resolved", "dismissed"]).default("open"),
+	kind: z.enum(REVIEW_KINDS).optional(),
+	limit: z.coerce.number().int().min(1).max(200).default(50),
+	cursor: z.string().optional(),
+});
+export type ReviewQuery = z.infer<typeof reviewQuerySchema>;
+
+/** Newest first. Ids are time-ordered, so the id is the cursor. */
+export async function listReviewItems(
+	db: Queryable,
+	query: ReviewQuery,
+): Promise<{ items: ReviewItem[]; nextCursor: string | null }> {
+	let select = db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("status", "=", query.status)
+		.orderBy("id", "desc")
+		.limit(query.limit + 1);
+	if (query.kind !== undefined) select = select.where("kind", "=", query.kind);
+	if (query.cursor !== undefined) select = select.where("id", "<", query.cursor);
+	const rows = await select.execute();
+	const page = rows.slice(0, query.limit);
+	return {
+		items: page.map(toReviewItem),
+		nextCursor: rows.length > query.limit ? (page.at(-1)?.id ?? null) : null,
+	};
+}
+
+export async function countOpenReviewItems(db: Queryable): Promise<Record<ReviewKind, number>> {
+	const rows = await db
+		.selectFrom("review_item")
+		.select(["kind", (eb) => eb.fn.countAll<number>().as("count")])
+		.where("status", "=", "open")
+		.groupBy("kind")
+		.execute();
+	const counts = Object.fromEntries(REVIEW_KINDS.map((kind) => [kind, 0])) as Record<
+		ReviewKind,
+		number
+	>;
+	for (const row of rows) counts[row.kind] = Number(row.count);
+	return counts;
+}

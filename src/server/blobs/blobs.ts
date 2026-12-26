@@ -22,7 +22,10 @@ export async function saveBlob(
 	blob: NewBlob,
 ): Promise<string> {
 	const sha256 = sha256Hex(blob.bytes);
+	const at = nowIso(ctx.now());
 	await ctx.blobs.put(sha256, blob.bytes, blob.mime);
+	// Storing the same bytes again refreshes the timestamp. The sweep of unreferenced blobs skips
+	// recent ones, so a blob stored for a record that is about to be written is never collected.
 	await db
 		.insertInto("blob")
 		.values({
@@ -31,9 +34,9 @@ export async function saveBlob(
 			mime: blob.mime,
 			width: blob.width ?? null,
 			height: blob.height ?? null,
-			created_at: nowIso(ctx.now()),
+			created_at: at,
 		})
-		.onConflict((conflict) => conflict.column("sha256").doNothing())
+		.onConflict((conflict) => conflict.column("sha256").doUpdateSet({ created_at: at }))
 		.execute();
 	return sha256;
 }
