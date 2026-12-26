@@ -32,6 +32,8 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("id", "text", (c) => c.primaryKey())
 					.addColumn("name_local", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("name_latin", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("name_key_local", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("name_key_latin", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("name_reading", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("nickname", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("is_self", "integer", (c) => c.notNull().defaultTo(0))
@@ -47,6 +49,8 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("updated_at", "text", (c) => c.notNull())
 					.execute();
 				await s.createIndex("person_status_idx").on("person").columns(["status", "id"]).execute();
+				await s.createIndex("person_key_local_idx").on("person").column("name_key_local").execute();
+				await s.createIndex("person_key_latin_idx").on("person").column("name_key_latin").execute();
 				await s
 					.createIndex("person_followup_idx")
 					.on("person")
@@ -58,6 +62,8 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("id", "text", (c) => c.primaryKey())
 					.addColumn("name_local", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("name_latin", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("name_key_local", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("name_key_latin", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("kind", "text", (c) => c.notNull().defaultTo("other"))
 					.addColumn("website", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("note", "text", (c) => c.notNull().defaultTo(""))
@@ -66,6 +72,17 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("search_text", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("created_at", "text", (c) => c.notNull())
 					.addColumn("updated_at", "text", (c) => c.notNull())
+					.execute();
+
+				await s
+					.createIndex("organization_key_local_idx")
+					.on("organization")
+					.column("name_key_local")
+					.execute();
+				await s
+					.createIndex("organization_key_latin_idx")
+					.on("organization")
+					.column("name_key_latin")
 					.execute();
 
 				await s
@@ -78,6 +95,8 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("introducer_text", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("introducer_person_id", "text", (c) => c.references("person.id"))
 					.addColumn("note", "text", (c) => c.notNull().defaultTo(""))
+					.addColumn("process_status", "text", (c) => c.notNull().defaultTo("queued"))
+					.addColumn("process_error", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("extraction_status", "text", (c) => c.notNull().defaultTo("pending"))
 					.addColumn("extraction_provider", "text", (c) => c.notNull().defaultTo(""))
 					.addColumn("extraction_model", "text", (c) => c.notNull().defaultTo(""))

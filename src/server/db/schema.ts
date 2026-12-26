@@ -7,6 +7,7 @@ import type {
 	ExtractionStatus,
 	OrgKind,
 	PersonStatus,
+	ProcessStatus,
 	ReviewKind,
 	ReviewStatus,
 	TagCategory,
@@ -39,6 +40,9 @@ export interface PersonTable {
 	id: string;
 	name_local: string;
 	name_latin: string;
+	/** `matchKey` of each side of the name, for finding the same person on another card. */
+	name_key_local: string;
+	name_key_latin: string;
 	name_reading: string;
 	nickname: string;
 	/** 1 for the owner's own profile, whose identities are "my cards". */
@@ -61,6 +65,9 @@ export interface OrganizationTable {
 	id: string;
 	name_local: string;
 	name_latin: string;
+	/** `organizationKey` of each side of the name: folded and without the legal-form suffix. */
+	name_key_local: string;
+	name_key_latin: string;
 	kind: OrgKind;
 	website: string;
 	note: string;
@@ -132,6 +139,9 @@ export interface CardTable {
 	introducer_text: string;
 	introducer_person_id: string | null;
 	note: string;
+	/** Where the background pipeline (crop, QR, faces, reading) stands for this card. */
+	process_status: ProcessStatus;
+	process_error: string;
 	extraction_status: ExtractionStatus;
 	extraction_provider: AiProvider | "";
 	extraction_model: string;

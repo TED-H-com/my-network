@@ -67,6 +67,8 @@ export async function createCard(ctx: AppContext, input: NewCardInput): Promise<
 				introducer_text: "",
 				introducer_person_id: null,
 				note: "",
+				process_status: "queued",
+				process_error: "",
 				extraction_status: "pending",
 				extraction_provider: "",
 				extraction_model: "",

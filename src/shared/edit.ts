@@ -1,0 +1,105 @@
+import { z } from "zod";
+import { bilingualSchema } from "./bilingual.ts";
+import { isIsoDate } from "./ids.ts";
+import { CONTACT_KINDS, ORG_KINDS, TAG_CATEGORIES } from "./vocab.ts";
+
+/**
+ * The editable document of one person.
+ *
+ * Saving a person means sending the whole document; the server makes the stored state equal to
+ * it in one transaction (rows with an `id` are updated, rows without are created, stored rows that
+ * are absent are removed) and records the state before and after in the change log. Manual edits,
+ * confirming a scanned card and restoring an earlier version all go through this one shape, so
+ * there is a single place where a person's identities, titles and contact details are written.
+ */
+
+const text = (max: number) => z.string().max(max);
+const bilingualText = bilingualSchema.extend({ local: text(500), latin: text(500) });
+const dateOrNull = z.string().refine(isIsoDate, "must be a date written as YYYY-MM-DD").nullable();
+
+export const contactEditSchema = z.object({
+	id: z.string().nullable(),
+	kind: z.enum(CONTACT_KINDS),
+	label: text(100),
+	value: text(2000),
+	valueLatin: text(2000),
+	extension: text(20),
+	isPrimary: z.boolean(),
+	status: z.enum(["active", "retired"]),
+});
+export type ContactEdit = z.infer<typeof contactEditSchema>;
+
+export const titleEditSchema = z.object({
+	id: z.string().nullable(),
+	title: bilingualText,
+	isCurrent: z.boolean(),
+});
+export type TitleEdit = z.infer<typeof titleEditSchema>;
+
+export const identityEditSchema = z.object({
+	id: z.string().nullable(),
+	/** Existing organisation to attach to. When null, `organization` is matched by name or created. */
+	organizationId: z.string().nullable(),
+	organization: bilingualText,
+	organizationKind: z.enum(ORG_KINDS),
+	department: bilingualText,
+	isPrimary: z.boolean(),
+	isCurrent: z.boolean(),
+	startDate: dateOrNull,
+	endDate: dateOrNull,
+	note: text(4000),
+	titles: z.array(titleEditSchema).max(50),
+	contacts: z.array(contactEditSchema).max(100),
+});
+export type IdentityEdit = z.infer<typeof identityEditSchema>;
+
+export const tagEditSchema = z.object({
+	name: z.string().trim().min(1).max(60),
+	category: z.enum(TAG_CATEGORIES),
+});
+export type TagEdit = z.infer<typeof tagEditSchema>;
+
+export const personEditSchema = z.object({
+	name: bilingualText,
+	reading: text(200),
+	nickname: text(200),
+	note: text(20_000),
+	isSelf: z.boolean(),
+	lastContactedDate: dateOrNull,
+	nextFollowupDate: dateOrNull,
+	nextFollowupNote: text(2000),
+	avatarFaceId: z.string().nullable(),
+	identities: z.array(identityEditSchema).max(100),
+	/** Personal contact details that belong to no single identity. */
+	contacts: z.array(contactEditSchema).max(100),
+	tags: z.array(tagEditSchema).max(200),
+});
+export type PersonEdit = z.infer<typeof personEditSchema>;
+
+export function emptyPersonEdit(): PersonEdit {
+	return {
+		name: { local: "", latin: "" },
+		reading: "",
+		nickname: "",
+		note: "",
+		isSelf: false,
+		lastContactedDate: null,
+		nextFollowupDate: null,
+		nextFollowupNote: "",
+		avatarFaceId: null,
+		identities: [],
+		contacts: [],
+		tags: [],
+	};
+}
+
+/** Body of `PUT /api/people/:id`: the document plus the version it was edited from. */
+export const personSaveSchema = z.object({
+	edit: personEditSchema,
+	/**
+	 * `updatedAt` of the person when the form was loaded. The save is refused with `conflict` if
+	 * the person has changed since, so a background job's additions are never silently undone.
+	 */
+	baseUpdatedAt: z.string().nullable(),
+});
+export type PersonSave = z.infer<typeof personSaveSchema>;

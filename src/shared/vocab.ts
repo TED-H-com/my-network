@@ -56,6 +56,10 @@ export type CardSide = (typeof CARD_SIDES)[number];
 export const CARD_STATUSES = ["draft", "confirmed", "archived"] as const;
 export type CardStatus = (typeof CARD_STATUSES)[number];
 
+/** Where the background pipeline for a card stands. `ready` means the draft can be reviewed. */
+export const PROCESS_STATUSES = ["queued", "running", "ready", "failed"] as const;
+export type ProcessStatus = (typeof PROCESS_STATUSES)[number];
+
 /** Where the automatic reading of a card stands. `skipped` means no AI provider is configured. */
 export const EXTRACTION_STATUSES = ["pending", "running", "done", "failed", "skipped"] as const;
 export type ExtractionStatus = (typeof EXTRACTION_STATUSES)[number];

@@ -1,0 +1,526 @@
+import type { CountryCode } from "libphonenumber-js/max";
+import { matchKey } from "../../shared/bilingual.ts";
+import type {
+	ContactEdit,
+	IdentityEdit,
+	PersonEdit,
+	TagEdit,
+	TitleEdit,
+} from "../../shared/edit.ts";
+import { AppError } from "../../shared/errors.ts";
+import { newId } from "../../shared/ids.ts";
+import type {
+	ContactPointTable,
+	IdentityTable,
+	IdentityTitleTable,
+	PersonTable,
+	Queryable,
+} from "../db/schema.ts";
+import { flag, inChunks } from "../db/util.ts";
+import { recordChange } from "./changelog.ts";
+import { normalizeContact } from "./normalize.ts";
+import { resolveOrganization } from "./organizations.ts";
+import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
+
+export interface ApplyOptions {
+	actor: string;
+	/** What the owner did, for the change log: create, update, confirm_card, restore, import, merge. */
+	action: string;
+	groupId?: string;
+	/** Card that new titles and contact details were read from. */
+	sourceCardId?: string | null;
+	/** Country assumed for phone numbers written without a country code. */
+	defaultRegion: CountryCode;
+	/**
+	 * `updated_at` the edit was based on. When given and stale, the save is refused, so an edit made
+	 * on an old copy cannot undo what was added in the meantime.
+	 */
+	baseUpdatedAt?: string | null;
+}
+
+export interface ApplyResult {
+	personId: string;
+	/** Ids of the identities, in the order of `edit.identities` after cleaning. */
+	identityIds: string[];
+	groupId: string;
+	changeId: string;
+	created: boolean;
+}
+
+const trimBilingual = (value: { local: string; latin: string }) => ({
+	local: value.local.trim(),
+	latin: value.latin.trim(),
+});
+
+function cleanContact(contact: ContactEdit): ContactEdit | null {
+	const value = contact.value.trim();
+	const valueLatin = contact.valueLatin.trim();
+	if (value === "" && valueLatin === "") return null;
+	return {
+		...contact,
+		label: contact.label.trim(),
+		value,
+		valueLatin,
+		extension: contact.extension.trim(),
+	};
+}
+
+function cleanTitle(title: TitleEdit): TitleEdit | null {
+	const cleaned = trimBilingual(title.title);
+	if (cleaned.local === "" && cleaned.latin === "") return null;
+	return { ...title, title: cleaned };
+}
+
+const present = <T>(value: T | null): value is T => value !== null;
+
+/** Trims text and drops rows that carry nothing, without touching what the owner typed. */
+export function cleanPersonEdit(edit: PersonEdit): PersonEdit {
+	const identities = edit.identities
+		.map(
+			(identity): IdentityEdit => ({
+				...identity,
+				organization: trimBilingual(identity.organization),
+				department: trimBilingual(identity.department),
+				note: identity.note.trim(),
+				titles: identity.titles.map(cleanTitle).filter(present),
+				contacts: identity.contacts.map(cleanContact).filter(present),
+			}),
+		)
+		.filter(
+			(identity) =>
+				identity.id !== null ||
+				identity.organizationId !== null ||
+				identity.organization.local !== "" ||
+				identity.organization.latin !== "" ||
+				identity.department.local !== "" ||
+				identity.department.latin !== "" ||
+				identity.titles.length > 0 ||
+				identity.contacts.length > 0,
+		);
+
+	// Exactly one identity is the main one whenever there is any.
+	const primaryIndex = (() => {
+		const marked = identities.findIndex((identity) => identity.isPrimary);
+		if (marked >= 0) return marked;
+		const current = identities.findIndex((identity) => identity.isCurrent);
+		return current >= 0 ? current : 0;
+	})();
+
+	const seenTags = new Set<string>();
+	const tags: TagEdit[] = [];
+	for (const tag of edit.tags) {
+		const name = tag.name.trim();
+		const key = `${tag.category}\n${matchKey(name)}`;
+		if (name === "" || seenTags.has(key)) continue;
+		seenTags.add(key);
+		tags.push({ name, category: tag.category });
+	}
+
+	return {
+		...edit,
+		name: trimBilingual(edit.name),
+		reading: edit.reading.trim(),
+		nickname: edit.nickname.trim(),
+		note: edit.note.trim(),
+		nextFollowupNote: edit.nextFollowupNote.trim(),
+		identities: identities.map((identity, index) => ({
+			...identity,
+			isPrimary: index === primaryIndex,
+		})),
+		contacts: edit.contacts.map(cleanContact).filter(present),
+		tags,
+	};
+}
+
+function assertHasSubstance(edit: PersonEdit): void {
+	const named = edit.name.local !== "" || edit.name.latin !== "" || edit.nickname !== "";
+	const hasOrg = edit.identities.some(
+		(identity) =>
+			identity.organizationId !== null ||
+			identity.organization.local !== "" ||
+			identity.organization.latin !== "",
+	);
+	const hasContact =
+		edit.contacts.length > 0 || edit.identities.some((identity) => identity.contacts.length > 0);
+	if (!named && !hasOrg && !hasContact) {
+		throw new AppError(
+			"bad_request",
+			"A person needs at least a name, an organisation or one contact detail",
+		);
+	}
+}
+
+function assertUniqueIds(edit: PersonEdit): void {
+	const seen = new Set<string>();
+	const check = (id: string | null, what: string) => {
+		if (id === null) return;
+		if (seen.has(id))
+			throw new AppError("bad_request", `The same ${what} appears twice in the document`);
+		seen.add(id);
+	};
+	for (const identity of edit.identities) {
+		check(identity.id, "identity");
+		for (const title of identity.titles) check(title.id, "title");
+		for (const contact of identity.contacts) check(contact.id, "contact detail");
+	}
+	for (const contact of edit.contacts) check(contact.id, "contact detail");
+}
+
+async function resolveTagIds(
+	db: Queryable,
+	at: string,
+	tags: readonly TagEdit[],
+): Promise<string[]> {
+	const ids: string[] = [];
+	for (const tag of tags) {
+		const key = matchKey(tag.name);
+		const existing = await db
+			.selectFrom("tag")
+			.select("id")
+			.where("category", "=", tag.category)
+			.where("name_key", "=", key)
+			.executeTakeFirst();
+		if (existing !== undefined) {
+			ids.push(existing.id);
+			continue;
+		}
+		const id = newId();
+		await db
+			.insertInto("tag")
+			.values({ id, name: tag.name, name_key: key, category: tag.category, created_at: at })
+			.execute();
+		ids.push(id);
+	}
+	return ids;
+}
+
+/**
+ * Makes the stored state of a person equal to an edit document, inside the caller's transaction.
+ *
+ * Rows with an id are updated; rows without one are created; stored identities, titles and contact
+ * details that the document no longer lists are removed. The state before and after goes to the
+ * change log as two complete documents, so any version can be put back with the same function.
+ */
+export async function applyPersonEdit(
+	db: Queryable,
+	at: string,
+	personId: string | null,
+	input: PersonEdit,
+	options: ApplyOptions,
+): Promise<ApplyResult> {
+	const edit = cleanPersonEdit(input);
+	assertHasSubstance(edit);
+	assertUniqueIds(edit);
+
+	const groupId = options.groupId ?? newId();
+	const change = { groupId, actor: options.actor };
+	const sourceCardId = options.sourceCardId ?? null;
+
+	let existing: PersonTable | undefined;
+	let before: PersonEdit | null = null;
+	if (personId !== null) {
+		existing = await db
+			.selectFrom("person")
+			.selectAll()
+			.where("id", "=", personId)
+			.executeTakeFirst();
+		if (existing === undefined) throw new AppError("not_found", "Person not found");
+		if (existing.status === "merged") {
+			throw new AppError(
+				"conflict",
+				"This person was merged into another one and cannot be edited",
+			);
+		}
+		if (
+			options.baseUpdatedAt !== undefined &&
+			options.baseUpdatedAt !== null &&
+			options.baseUpdatedAt !== existing.updated_at
+		) {
+			throw new AppError(
+				"conflict",
+				"This person changed while you were editing. Reload to see the latest version.",
+				{ details: { updatedAt: existing.updated_at } },
+			);
+		}
+		before = await snapshotPersonEdit(db, personId);
+	}
+	const id = personId ?? newId();
+
+	if (edit.isSelf) {
+		const other = await db
+			.selectFrom("person")
+			.select("id")
+			.where("is_self", "=", 1)
+			.where("id", "!=", id)
+			.where("status", "!=", "merged")
+			.executeTakeFirst();
+		if (other !== undefined) {
+			throw new AppError("conflict", "Another profile is already marked as your own", {
+				details: { personId: other.id },
+			});
+		}
+	}
+
+	if (edit.avatarFaceId !== null) {
+		const face = await db
+			.selectFrom("face")
+			.select("person_id")
+			.where("id", "=", edit.avatarFaceId)
+			.executeTakeFirst();
+		if (face === undefined || face.person_id !== id) {
+			throw new AppError("bad_request", "The chosen avatar is not a confirmed face of this person");
+		}
+	}
+
+	const personColumns = {
+		name_local: edit.name.local,
+		name_latin: edit.name.latin,
+		name_key_local: matchKey(edit.name.local),
+		name_key_latin: matchKey(edit.name.latin),
+		name_reading: edit.reading,
+		nickname: edit.nickname,
+		is_self: flag(edit.isSelf),
+		note: edit.note,
+		last_contacted_date: edit.lastContactedDate,
+		next_followup_date: edit.nextFollowupDate,
+		next_followup_note: edit.nextFollowupNote,
+		avatar_face_id: edit.avatarFaceId,
+		updated_at: at,
+	};
+	if (existing === undefined) {
+		await db
+			.insertInto("person")
+			.values({
+				id,
+				...personColumns,
+				status: "active",
+				merged_into: null,
+				search_text: "",
+				created_at: at,
+			})
+			.execute();
+	} else {
+		await db.updateTable("person").set(personColumns).where("id", "=", id).execute();
+	}
+
+	// --- identities -------------------------------------------------------------------------
+	const storedIdentities = await db
+		.selectFrom("identity")
+		.selectAll()
+		.where("person_id", "=", id)
+		.execute();
+	const storedIdentityById = new Map(storedIdentities.map((row) => [row.id, row]));
+	const storedIdentityIds = storedIdentities.map((row) => row.id);
+	const storedTitles = await inChunks(storedIdentityIds, (part) =>
+		db.selectFrom("identity_title").selectAll().where("identity_id", "in", part).execute(),
+	);
+	const storedTitleById = new Map(storedTitles.map((row) => [row.id, row]));
+	const storedContacts = await db
+		.selectFrom("contact_point")
+		.selectAll()
+		.where("person_id", "=", id)
+		.execute();
+	const storedContactById = new Map(storedContacts.map((row) => [row.id, row]));
+
+	const keptTitleIds = new Set<string>();
+	const keptContactIds = new Set<string>();
+	const identityIds: string[] = [];
+
+	const writeContact = async (contact: ContactEdit, identityId: string | null, order: number) => {
+		const stored = contact.id === null ? undefined : storedContactById.get(contact.id);
+		if (contact.id !== null && stored === undefined) {
+			const elsewhere = await db
+				.selectFrom("contact_point")
+				.select("person_id")
+				.where("id", "=", contact.id)
+				.executeTakeFirst();
+			if (elsewhere !== undefined) {
+				throw new AppError(
+					"bad_request",
+					"A contact detail in the document belongs to another person",
+				);
+			}
+		}
+		const basis = contact.value !== "" ? contact.value : contact.valueLatin;
+		const normal = normalizeContact(contact.kind, basis, options.defaultRegion);
+		const columns = {
+			identity_id: identityId,
+			kind: contact.kind,
+			label: contact.label,
+			value: contact.value,
+			value_latin: contact.valueLatin,
+			normalized: normal.normalized,
+			extension: contact.extension !== "" ? contact.extension : normal.extension,
+			is_primary: flag(contact.isPrimary),
+			status: contact.status,
+			sort_order: order,
+			updated_at: at,
+		} satisfies Partial<ContactPointTable>;
+		if (stored !== undefined) {
+			await db.updateTable("contact_point").set(columns).where("id", "=", stored.id).execute();
+			keptContactIds.add(stored.id);
+			return;
+		}
+		const contactId = contact.id ?? newId();
+		await db
+			.insertInto("contact_point")
+			.values({
+				id: contactId,
+				person_id: id,
+				...columns,
+				source_card_id: sourceCardId,
+				created_at: at,
+			})
+			.execute();
+		keptContactIds.add(contactId);
+	};
+
+	for (const [index, identity] of edit.identities.entries()) {
+		const stored = identity.id === null ? undefined : storedIdentityById.get(identity.id);
+		if (identity.id !== null && stored === undefined) {
+			const elsewhere = await db
+				.selectFrom("identity")
+				.select("person_id")
+				.where("id", "=", identity.id)
+				.executeTakeFirst();
+			if (elsewhere !== undefined) {
+				throw new AppError("bad_request", "An identity in the document belongs to another person");
+			}
+		}
+
+		let organizationId = identity.organizationId;
+		if (organizationId !== null) {
+			const org = await db
+				.selectFrom("organization")
+				.select(["id", "status", "merged_into"])
+				.where("id", "=", organizationId)
+				.executeTakeFirst();
+			if (org === undefined)
+				throw new AppError("bad_request", "The chosen organisation does not exist");
+			// An organisation that was merged away stands for the one it was merged into.
+			if (org.status === "merged" && org.merged_into !== null) organizationId = org.merged_into;
+		} else {
+			organizationId = await resolveOrganization(
+				db,
+				at,
+				identity.organization,
+				identity.organizationKind,
+				change,
+			);
+		}
+
+		const columns = {
+			organization_id: organizationId,
+			department_local: identity.department.local,
+			department_latin: identity.department.latin,
+			is_primary: flag(identity.isPrimary),
+			is_current: flag(identity.isCurrent),
+			start_date: identity.startDate,
+			end_date: identity.endDate,
+			note: identity.note,
+			sort_order: index,
+			updated_at: at,
+		} satisfies Partial<IdentityTable>;
+		const identityId = stored?.id ?? identity.id ?? newId();
+		if (stored !== undefined) {
+			await db.updateTable("identity").set(columns).where("id", "=", identityId).execute();
+		} else {
+			await db
+				.insertInto("identity")
+				.values({ id: identityId, person_id: id, ...columns, created_at: at })
+				.execute();
+		}
+		identityIds.push(identityId);
+
+		for (const [order, title] of identity.titles.entries()) {
+			const storedTitle = title.id === null ? undefined : storedTitleById.get(title.id);
+			const titleColumns = {
+				identity_id: identityId,
+				title_local: title.title.local,
+				title_latin: title.title.latin,
+				is_current: flag(title.isCurrent),
+				sort_order: order,
+				updated_at: at,
+			} satisfies Partial<IdentityTitleTable>;
+			if (storedTitle !== undefined) {
+				await db
+					.updateTable("identity_title")
+					.set(titleColumns)
+					.where("id", "=", storedTitle.id)
+					.execute();
+				keptTitleIds.add(storedTitle.id);
+			} else {
+				const titleId = title.id ?? newId();
+				await db
+					.insertInto("identity_title")
+					.values({ id: titleId, ...titleColumns, source_card_id: sourceCardId, created_at: at })
+					.execute();
+				keptTitleIds.add(titleId);
+			}
+		}
+
+		for (const [order, contact] of identity.contacts.entries()) {
+			await writeContact(contact, identityId, order);
+		}
+	}
+	for (const [order, contact] of edit.contacts.entries()) {
+		await writeContact(contact, null, order);
+	}
+
+	// --- removals: whatever is stored but no longer in the document ---------------------------
+	const removedTitles = storedTitles
+		.filter((row) => !keptTitleIds.has(row.id))
+		.map((row) => row.id);
+	const removedContacts = storedContacts
+		.filter((row) => !keptContactIds.has(row.id))
+		.map((row) => row.id);
+	const keptIdentityIds = new Set(identityIds);
+	const removedIdentities = storedIdentityIds.filter((rowId) => !keptIdentityIds.has(rowId));
+	if (removedTitles.length > 0) {
+		await db.deleteFrom("identity_title").where("id", "in", removedTitles).execute();
+	}
+	if (removedContacts.length > 0) {
+		await db.deleteFrom("contact_point").where("id", "in", removedContacts).execute();
+	}
+	if (removedIdentities.length > 0) {
+		await db.deleteFrom("identity").where("id", "in", removedIdentities).execute();
+	}
+
+	// --- tags ---------------------------------------------------------------------------------
+	const tagIds = await resolveTagIds(db, at, edit.tags);
+	const storedTags = await db
+		.selectFrom("person_tag")
+		.select("tag_id")
+		.where("person_id", "=", id)
+		.execute();
+	const storedTagIds = new Set(storedTags.map((row) => row.tag_id));
+	const wantedTagIds = new Set(tagIds);
+	const removedTags = [...storedTagIds].filter((tagId) => !wantedTagIds.has(tagId));
+	if (removedTags.length > 0) {
+		await db
+			.deleteFrom("person_tag")
+			.where("person_id", "=", id)
+			.where("tag_id", "in", removedTags)
+			.execute();
+	}
+	for (const tagId of wantedTagIds) {
+		if (storedTagIds.has(tagId)) continue;
+		await db
+			.insertInto("person_tag")
+			.values({ person_id: id, tag_id: tagId, source: "user", created_at: at })
+			.execute();
+	}
+
+	await refreshPersonSearch(db, id);
+	const after = await snapshotPersonEdit(db, id);
+	const changeId = await recordChange(db, at, {
+		...change,
+		entityType: "person",
+		entityId: id,
+		action: options.action,
+		...(before === null ? {} : { before }),
+		after,
+	});
+
+	return { personId: id, identityIds, groupId, changeId, created: existing === undefined };
+}

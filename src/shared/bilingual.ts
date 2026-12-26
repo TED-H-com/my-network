@@ -79,3 +79,66 @@ export function matchKey(text: string): string {
 		.toLowerCase()
 		.replace(/[\s\p{P}\p{S}]+/gu, "");
 }
+
+// Legal-form words that do not tell two organisations apart. Longest first, so that
+// "股份有限公司" is removed whole instead of leaving "股份" behind.
+const CJK_LEGAL_FORMS = [
+	"股份有限公司",
+	"有限責任公司",
+	"有限责任公司",
+	"股份公司",
+	"有限公司",
+	"株式会社",
+	"株式會社",
+	"有限会社",
+	"合同会社",
+	"주식회사",
+] as const;
+const LATIN_LEGAL_FORMS = new Set([
+	"co",
+	"ltd",
+	"inc",
+	"corp",
+	"corporation",
+	"incorporated",
+	"limited",
+	"llc",
+	"llp",
+	"plc",
+	"gmbh",
+	"ag",
+	"sa",
+	"bv",
+	"pte",
+	"pty",
+	"sdn",
+	"bhd",
+	"kk",
+	"company",
+]);
+
+/**
+ * Comparison key for an organisation name: `matchKey` after dropping the legal-form words, so
+ * "範例科技股份有限公司", "範例科技(股)公司" and "範例科技" share a key, as do "Example Tech Co., Ltd."
+ * and "Example Tech". Used to suggest that two cards name the same organisation; the stored name
+ * is never changed.
+ */
+export function organizationKey(name: string): string {
+	let text = name.normalize("NFKC").toLowerCase();
+	// "(股)公司" and "㈱" (which NFKC turns into "(株)") are abbreviations of the full forms.
+	text = text
+		.replace(/[(（]\s*股\s*[)）]\s*公司/g, "股份有限公司")
+		.replace(/[(（]\s*株\s*[)）]/g, "株式会社");
+	for (const form of CJK_LEGAL_FORMS) text = text.replaceAll(form, " ");
+
+	const words = text.split(/[\s\p{P}\p{S}]+/u).filter((word) => word !== "");
+	// Latin legal forms are whole trailing words only: "Costco" must not lose its "co".
+	while (words.length > 1) {
+		const last = words.at(-1);
+		if (last === undefined || !LATIN_LEGAL_FORMS.has(last)) break;
+		words.pop();
+	}
+	const key = words.join("");
+	// A name that consists only of legal-form words keeps its plain key rather than becoming empty.
+	return key !== "" ? key : matchKey(name);
+}

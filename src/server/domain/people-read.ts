@@ -1,0 +1,543 @@
+import { matchKey } from "../../shared/bilingual.ts";
+import type { PersonEdit } from "../../shared/edit.ts";
+import { cardDraftSchema } from "../../shared/extraction.ts";
+import { boxSchema, pointSchema } from "../../shared/geometry.ts";
+import type {
+	Contact,
+	Face,
+	Identity,
+	PersonCard,
+	PersonDetail,
+	PersonPhoto,
+	PersonSummary,
+	PersonTag,
+	Tag,
+	Title,
+} from "../../shared/model.ts";
+import type {
+	ContactPointTable,
+	FaceTable,
+	IdentityTable,
+	IdentityTitleTable,
+	OrganizationTable,
+	PersonTable,
+	Queryable,
+} from "../db/schema.ts";
+import { groupBy, inChunks } from "../db/util.ts";
+
+type OrgName = Pick<OrganizationTable, "id" | "name_local" | "name_latin" | "kind">;
+
+export function toContact(row: ContactPointTable): Contact {
+	return {
+		id: row.id,
+		identityId: row.identity_id,
+		kind: row.kind,
+		label: row.label,
+		value: row.value,
+		valueLatin: row.value_latin,
+		normalized: row.normalized,
+		extension: row.extension,
+		isPrimary: row.is_primary === 1,
+		status: row.status,
+		sourceCardId: row.source_card_id,
+	};
+}
+
+export function toTitle(row: IdentityTitleTable): Title {
+	return {
+		id: row.id,
+		title: { local: row.title_local, latin: row.title_latin },
+		isCurrent: row.is_current === 1,
+		sourceCardId: row.source_card_id,
+	};
+}
+
+export function toFace(row: Omit<FaceTable, "embedding">): Face {
+	const box = boxSchema.safeParse(JSON.parse(row.box_json));
+	const landmarks = pointSchema.array().safeParse(JSON.parse(row.landmarks_json));
+	return {
+		id: row.id,
+		source: row.person_photo_id !== null ? "person_photo" : "card_image",
+		personPhotoId: row.person_photo_id,
+		cardImageId: row.card_image_id,
+		box: box.success ? box.data : { x: 0, y: 0, width: 1, height: 1 },
+		landmarks: landmarks.success ? landmarks.data : [],
+		score: row.score,
+		cropSha: row.crop_sha,
+		personId: row.person_id,
+	};
+}
+
+const FACE_COLUMNS = [
+	"id",
+	"person_photo_id",
+	"card_image_id",
+	"box_json",
+	"landmarks_json",
+	"score",
+	"model",
+	"crop_sha",
+	"person_id",
+	"assigned_at",
+	"created_at",
+] as const;
+
+/** Faces without their embeddings, which are large and only needed for matching. */
+export function selectFaces(db: Queryable) {
+	return db.selectFrom("face").select(FACE_COLUMNS);
+}
+
+/** Primary first, then current roles, then past ones, each group in the owner's order. */
+function compareIdentities(a: IdentityTable, b: IdentityTable): number {
+	return (
+		b.is_primary - a.is_primary ||
+		b.is_current - a.is_current ||
+		a.sort_order - b.sort_order ||
+		(a.id < b.id ? -1 : 1)
+	);
+}
+
+const byOrder = <T extends { sort_order: number; id: string }>(a: T, b: T): number =>
+	a.sort_order - b.sort_order || (a.id < b.id ? -1 : 1);
+
+/**
+ * The avatar of each person: the face the owner picked, else the most confident confirmed face
+ * from a portrait photo, else one from a card that prints a portrait.
+ */
+async function loadAvatars(
+	db: Queryable,
+	people: readonly Pick<PersonTable, "id" | "avatar_face_id">[],
+): Promise<Map<string, string>> {
+	const ids = people.map((person) => person.id);
+	const faces = await inChunks(ids, (part) =>
+		db
+			.selectFrom("face")
+			.select(["id", "person_id", "crop_sha", "score", "person_photo_id"])
+			.where("person_id", "in", part)
+			.where("crop_sha", "is not", null)
+			.execute(),
+	);
+	const byPerson = groupBy(faces, (face) => face.person_id ?? "");
+	const avatars = new Map<string, string>();
+	for (const person of people) {
+		const candidates = byPerson.get(person.id) ?? [];
+		const chosen =
+			candidates.find((face) => face.id === person.avatar_face_id) ??
+			[...candidates].sort(
+				(a, b) =>
+					Number(b.person_photo_id !== null) - Number(a.person_photo_id !== null) ||
+					b.score - a.score,
+			)[0];
+		if (chosen?.crop_sha != null) avatars.set(person.id, chosen.crop_sha);
+	}
+	return avatars;
+}
+
+async function loadTags(db: Queryable, personIds: readonly string[]) {
+	return inChunks(personIds, (part) =>
+		db
+			.selectFrom("person_tag")
+			.innerJoin("tag", "tag.id", "person_tag.tag_id")
+			.select([
+				"person_tag.person_id as person_id",
+				"person_tag.source as source",
+				"tag.id as id",
+				"tag.name as name",
+				"tag.category as category",
+			])
+			.where("person_tag.person_id", "in", part)
+			.orderBy("tag.category")
+			.orderBy("tag.name")
+			.execute(),
+	);
+}
+
+async function loadOrganizations(
+	db: Queryable,
+	identities: readonly IdentityTable[],
+): Promise<Map<string, OrgName>> {
+	const orgIds = identities
+		.map((identity) => identity.organization_id)
+		.filter((id): id is string => id !== null);
+	const rows = await inChunks(orgIds, (part) =>
+		db
+			.selectFrom("organization")
+			.select(["id", "name_local", "name_latin", "kind"])
+			.where("id", "in", part)
+			.execute(),
+	);
+	return new Map(rows.map((row) => [row.id, row]));
+}
+
+/** Complete read models for the given people, in the order of `ids`. Unknown ids are skipped. */
+export async function loadPersonDetails(
+	db: Queryable,
+	ids: readonly string[],
+): Promise<PersonDetail[]> {
+	if (ids.length === 0) return [];
+	const people = await inChunks(ids, (part) =>
+		db.selectFrom("person").selectAll().where("id", "in", part).execute(),
+	);
+	if (people.length === 0) return [];
+	const personIds = people.map((person) => person.id);
+
+	const identities = await inChunks(personIds, (part) =>
+		db.selectFrom("identity").selectAll().where("person_id", "in", part).execute(),
+	);
+	const identityIds = identities.map((identity) => identity.id);
+	const [orgs, titles, contacts, tags, cards, photos, cardLinks, avatars] = await Promise.all([
+		loadOrganizations(db, identities),
+		inChunks(identityIds, (part) =>
+			db.selectFrom("identity_title").selectAll().where("identity_id", "in", part).execute(),
+		),
+		inChunks(personIds, (part) =>
+			db.selectFrom("contact_point").selectAll().where("person_id", "in", part).execute(),
+		),
+		loadTags(db, personIds),
+		inChunks(personIds, (part) =>
+			db
+				.selectFrom("card")
+				.selectAll()
+				.where("person_id", "in", part)
+				.where("status", "!=", "archived")
+				.orderBy("id", "desc")
+				.execute(),
+		),
+		inChunks(personIds, (part) =>
+			db
+				.selectFrom("person_photo")
+				.selectAll()
+				.where("person_id", "in", part)
+				.orderBy("id", "desc")
+				.execute(),
+		),
+		inChunks(identityIds, (part) =>
+			db.selectFrom("card_identity").selectAll().where("identity_id", "in", part).execute(),
+		),
+		loadAvatars(db, people),
+	]);
+
+	const cardIds = cards.map((card) => card.id);
+	const photoIds = photos.map((photo) => photo.id);
+	const [images, photoFaces] = await Promise.all([
+		inChunks(cardIds, (part) =>
+			db.selectFrom("card_image").selectAll().where("card_id", "in", part).execute(),
+		),
+		inChunks(photoIds, (part) => selectFaces(db).where("person_photo_id", "in", part).execute()),
+	]);
+
+	const identitiesByPerson = groupBy(identities, (row) => row.person_id);
+	const titlesByIdentity = groupBy(titles, (row) => row.identity_id);
+	const contactsByPerson = groupBy(contacts, (row) => row.person_id);
+	const tagsByPerson = groupBy(tags, (row) => row.person_id);
+	const cardsByPerson = groupBy(cards, (row) => row.person_id ?? "");
+	const photosByPerson = groupBy(photos, (row) => row.person_id ?? "");
+	const imagesByCard = groupBy(images, (row) => row.card_id);
+	const facesByPhoto = groupBy(photoFaces, (row) => row.person_photo_id ?? "");
+	const cardsByIdentity = groupBy(cardLinks, (row) => row.identity_id);
+	const identitiesByCard = groupBy(cardLinks, (row) => row.card_id);
+
+	const details = new Map<string, PersonDetail>();
+	for (const person of people) {
+		const personContacts = [...(contactsByPerson.get(person.id) ?? [])].sort(byOrder);
+		const personIdentities: Identity[] = [...(identitiesByPerson.get(person.id) ?? [])]
+			.sort(compareIdentities)
+			.map((identity) => {
+				const org =
+					identity.organization_id === null ? undefined : orgs.get(identity.organization_id);
+				return {
+					id: identity.id,
+					organization:
+						org === undefined
+							? null
+							: {
+									id: org.id,
+									name: { local: org.name_local, latin: org.name_latin },
+									kind: org.kind,
+								},
+					department: { local: identity.department_local, latin: identity.department_latin },
+					isPrimary: identity.is_primary === 1,
+					isCurrent: identity.is_current === 1,
+					startDate: identity.start_date,
+					endDate: identity.end_date,
+					note: identity.note,
+					titles: [...(titlesByIdentity.get(identity.id) ?? [])].sort(byOrder).map(toTitle),
+					contacts: personContacts.filter((row) => row.identity_id === identity.id).map(toContact),
+					cardIds: (cardsByIdentity.get(identity.id) ?? [])
+						.map((link) => link.card_id)
+						.sort()
+						.reverse(),
+				};
+			});
+
+		const personCards: PersonCard[] = (cardsByPerson.get(person.id) ?? []).map((card) => ({
+			id: card.id,
+			receivedDate: card.received_date,
+			occasion: card.occasion,
+			introducerText: card.introducer_text,
+			introducerPersonId: card.introducer_person_id,
+			note: card.note,
+			identityIds: (identitiesByCard.get(card.id) ?? []).map((link) => link.identity_id),
+			images: [...(imagesByCard.get(card.id) ?? [])]
+				.sort((a, b) => (a.side === b.side ? 0 : a.side === "front" ? -1 : 1))
+				.map((image) => ({
+					id: image.id,
+					side: image.side,
+					displaySha: image.cropped_sha ?? image.original_sha,
+					thumbSha: image.thumb_sha,
+				})),
+			createdAt: card.created_at,
+		}));
+
+		const personPhotos: PersonPhoto[] = (photosByPerson.get(person.id) ?? []).map((photo) => ({
+			id: photo.id,
+			personId: photo.person_id,
+			cardId: photo.card_id,
+			originalSha: photo.original_sha,
+			thumbSha: photo.thumb_sha,
+			width: photo.width,
+			height: photo.height,
+			createdAt: photo.created_at,
+			faces: (facesByPhoto.get(photo.id) ?? []).map(toFace),
+		}));
+
+		const personTags: PersonTag[] = (tagsByPerson.get(person.id) ?? []).map((tag) => ({
+			id: tag.id,
+			name: tag.name,
+			category: tag.category,
+			source: tag.source,
+		}));
+
+		details.set(person.id, {
+			id: person.id,
+			name: { local: person.name_local, latin: person.name_latin },
+			reading: person.name_reading,
+			nickname: person.nickname,
+			isSelf: person.is_self === 1,
+			status: person.status,
+			note: person.note,
+			lastContactedDate: person.last_contacted_date,
+			nextFollowupDate: person.next_followup_date,
+			nextFollowupNote: person.next_followup_note,
+			avatarSha: avatars.get(person.id) ?? null,
+			identities: personIdentities,
+			contacts: personContacts.filter((row) => row.identity_id === null).map(toContact),
+			tags: personTags,
+			cards: personCards,
+			photos: personPhotos,
+			createdAt: person.created_at,
+			updatedAt: person.updated_at,
+		});
+	}
+
+	return ids
+		.map((id) => details.get(id))
+		.filter((detail): detail is PersonDetail => detail !== undefined);
+}
+
+/** List rows for the given people, in the order of `ids`. Unknown ids are skipped. */
+export async function loadPersonSummaries(
+	db: Queryable,
+	ids: readonly string[],
+): Promise<PersonSummary[]> {
+	if (ids.length === 0) return [];
+	const people = await inChunks(ids, (part) =>
+		db.selectFrom("person").selectAll().where("id", "in", part).execute(),
+	);
+	const personIds = people.map((person) => person.id);
+	const identities = await inChunks(personIds, (part) =>
+		db.selectFrom("identity").selectAll().where("person_id", "in", part).execute(),
+	);
+	const identitiesByPerson = groupBy(identities, (row) => row.person_id);
+
+	// Only the identity shown in the one-line subtitle needs its titles.
+	const headlineIdentities = new Map<string, IdentityTable>();
+	for (const [personId, rows] of identitiesByPerson) {
+		const first = [...rows].sort(compareIdentities)[0];
+		if (first !== undefined) headlineIdentities.set(personId, first);
+	}
+	const headlineIds = [...headlineIdentities.values()].map((identity) => identity.id);
+
+	const [orgs, titles, tags, cardCounts, avatars] = await Promise.all([
+		loadOrganizations(db, [...headlineIdentities.values()]),
+		inChunks(headlineIds, (part) =>
+			db.selectFrom("identity_title").selectAll().where("identity_id", "in", part).execute(),
+		),
+		loadTags(db, personIds),
+		inChunks(personIds, (part) =>
+			db
+				.selectFrom("card")
+				.select(["person_id", (eb) => eb.fn.countAll<number>().as("count")])
+				.where("person_id", "in", part)
+				.where("status", "!=", "archived")
+				.groupBy("person_id")
+				.execute(),
+		),
+		loadAvatars(db, people),
+	]);
+	const titlesByIdentity = groupBy(titles, (row) => row.identity_id);
+	const tagsByPerson = groupBy(tags, (row) => row.person_id);
+	const cardCountByPerson = new Map(cardCounts.map((row) => [row.person_id, Number(row.count)]));
+
+	const summaries = new Map<string, PersonSummary>();
+	for (const person of people) {
+		const headline = headlineIdentities.get(person.id);
+		const org = headline?.organization_id == null ? undefined : orgs.get(headline.organization_id);
+		const headlineTitles =
+			headline === undefined ? [] : [...(titlesByIdentity.get(headline.id) ?? [])].sort(byOrder);
+		const title = headlineTitles.find((row) => row.is_current === 1) ?? headlineTitles[0];
+		const personTags: Tag[] = (tagsByPerson.get(person.id) ?? []).map((tag) => ({
+			id: tag.id,
+			name: tag.name,
+			category: tag.category,
+		}));
+		summaries.set(person.id, {
+			id: person.id,
+			name: { local: person.name_local, latin: person.name_latin },
+			nickname: person.nickname,
+			isSelf: person.is_self === 1,
+			status: person.status,
+			avatarSha: avatars.get(person.id) ?? null,
+			headline:
+				headline === undefined
+					? null
+					: {
+							organization: { local: org?.name_local ?? "", latin: org?.name_latin ?? "" },
+							title: { local: title?.title_local ?? "", latin: title?.title_latin ?? "" },
+						},
+			identityCount: identitiesByPerson.get(person.id)?.length ?? 0,
+			cardCount: cardCountByPerson.get(person.id) ?? 0,
+			tags: personTags,
+			lastContactedDate: person.last_contacted_date,
+			nextFollowupDate: person.next_followup_date,
+			updatedAt: person.updated_at,
+		});
+	}
+	return ids
+		.map((id) => summaries.get(id))
+		.filter((summary): summary is PersonSummary => summary !== undefined);
+}
+
+/** The stored state of a person as an edit document, with ids. Null when the person is unknown. */
+export async function snapshotPersonEdit(
+	db: Queryable,
+	personId: string,
+): Promise<PersonEdit | null> {
+	const person = await db
+		.selectFrom("person")
+		.selectAll()
+		.where("id", "=", personId)
+		.executeTakeFirst();
+	if (person === undefined) return null;
+	const identities = await db
+		.selectFrom("identity")
+		.selectAll()
+		.where("person_id", "=", personId)
+		.execute();
+	const identityIds = identities.map((identity) => identity.id);
+	const [orgs, titles, contacts, tags] = await Promise.all([
+		loadOrganizations(db, identities),
+		inChunks(identityIds, (part) =>
+			db.selectFrom("identity_title").selectAll().where("identity_id", "in", part).execute(),
+		),
+		db.selectFrom("contact_point").selectAll().where("person_id", "=", personId).execute(),
+		loadTags(db, [personId]),
+	]);
+	const titlesByIdentity = groupBy(titles, (row) => row.identity_id);
+	const sortedContacts = [...contacts].sort(byOrder);
+	const contactEdit = (row: ContactPointTable) => ({
+		id: row.id,
+		kind: row.kind,
+		label: row.label,
+		value: row.value,
+		valueLatin: row.value_latin,
+		extension: row.extension,
+		isPrimary: row.is_primary === 1,
+		status: row.status,
+	});
+
+	return {
+		name: { local: person.name_local, latin: person.name_latin },
+		reading: person.name_reading,
+		nickname: person.nickname,
+		note: person.note,
+		isSelf: person.is_self === 1,
+		lastContactedDate: person.last_contacted_date,
+		nextFollowupDate: person.next_followup_date,
+		nextFollowupNote: person.next_followup_note,
+		avatarFaceId: person.avatar_face_id,
+		identities: [...identities].sort(byOrder).map((identity) => {
+			const org =
+				identity.organization_id === null ? undefined : orgs.get(identity.organization_id);
+			return {
+				id: identity.id,
+				organizationId: identity.organization_id,
+				organization: { local: org?.name_local ?? "", latin: org?.name_latin ?? "" },
+				organizationKind: org?.kind ?? "other",
+				department: { local: identity.department_local, latin: identity.department_latin },
+				isPrimary: identity.is_primary === 1,
+				isCurrent: identity.is_current === 1,
+				startDate: identity.start_date,
+				endDate: identity.end_date,
+				note: identity.note,
+				titles: [...(titlesByIdentity.get(identity.id) ?? [])].sort(byOrder).map((title) => ({
+					id: title.id,
+					title: { local: title.title_local, latin: title.title_latin },
+					isCurrent: title.is_current === 1,
+				})),
+				contacts: sortedContacts.filter((row) => row.identity_id === identity.id).map(contactEdit),
+			};
+		}),
+		contacts: sortedContacts.filter((row) => row.identity_id === null).map(contactEdit),
+		tags: tags.map((tag) => ({ name: tag.name, category: tag.category })),
+	};
+}
+
+/**
+ * Rebuilds the text that keyword search runs on. One `matchKey`-folded piece per line, so a query
+ * term can never match across two unrelated fields.
+ */
+export async function refreshPersonSearch(db: Queryable, personId: string): Promise<void> {
+	const [detail] = await loadPersonDetails(db, [personId]);
+	if (detail === undefined) return;
+	const cards = await db
+		.selectFrom("card")
+		.select(["draft_json"])
+		.where("person_id", "=", personId)
+		.where("status", "!=", "archived")
+		.execute();
+
+	const pieces: string[] = [
+		detail.name.local,
+		detail.name.latin,
+		detail.reading,
+		detail.nickname,
+		detail.note,
+		detail.nextFollowupNote,
+	];
+	const addContact = (contact: Contact) => {
+		pieces.push(contact.value, contact.valueLatin, contact.normalized, contact.label);
+	};
+	for (const identity of detail.identities) {
+		pieces.push(
+			identity.organization?.name.local ?? "",
+			identity.organization?.name.latin ?? "",
+			identity.department.local,
+			identity.department.latin,
+			identity.note,
+		);
+		for (const title of identity.titles) pieces.push(title.title.local, title.title.latin);
+		identity.contacts.forEach(addContact);
+	}
+	detail.contacts.forEach(addContact);
+	for (const tag of detail.tags) pieces.push(tag.name);
+	for (const card of detail.cards) pieces.push(card.occasion, card.introducerText, card.note);
+	for (const card of cards) {
+		if (card.draft_json === null) continue;
+		const draft = cardDraftSchema.safeParse(JSON.parse(card.draft_json));
+		if (draft.success) pieces.push(...draft.data.otherText);
+	}
+
+	const text = [...new Set(pieces.map(matchKey).filter((piece) => piece !== ""))].join("\n");
+	await db.updateTable("person").set({ search_text: text }).where("id", "=", personId).execute();
+}
