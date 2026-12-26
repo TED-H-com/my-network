@@ -94,11 +94,11 @@ const sample = person({
 	],
 });
 
-it("writes all columns per identity and places personal contacts on the primary row once", () => {
+it("writes all columns per identity and places personal contacts on a separate row once", () => {
 	const csv = toCsv([sample]);
 	expect(csv).toContain('"Met ""in person"",\non Tuesday');
 	const rows = records(csv);
-	expect(rows).toHaveLength(2);
+	expect(rows).toHaveLength(3);
 	expect(rows[0]).toMatchObject({
 		is_current: "false",
 		is_primary: "false",
@@ -117,22 +117,51 @@ it("writes all columns per identity and places personal contacts on the primary 
 		organization_kind: "company",
 		department_local: "研發",
 		department_latin: "R&D",
-		titles_local: "助理 / 經理 / 顧問",
-		titles_latin: "Assistant / Manager / Advisor",
+		titles_local: "經理 / 顧問",
+		past_titles_local: "助理",
+		titles_latin: "Manager / Advisor",
+		past_titles_latin: "Assistant",
+		start_date: "",
+		end_date: "",
+		role_note: "Research",
 		is_primary: "true",
 		is_current: "true",
-		mobile_phones: mobile,
+		mobile_phones: "",
 		office_phones: "+886212345678 x42",
 		fax: "12345678",
 		emails: "Me@example.test",
 		address_local: taiwan,
 		address_latin: latin,
 		websites: "https://example.test",
-		other_contacts: "line:@demo; wechat:sample",
+		other_contacts: "line:@demo",
 		tags: "Demo",
 		last_contacted: "2026-01-02",
 		next_followup: "2026-05-06",
-		note: `${sample.note}\nResearch\n聯絡備註: Invite`,
+		note: sample.note,
+		followup_note: "Invite",
+	});
+	expect(rows[2]).toEqual({
+		...rows[1],
+		organization_local: "",
+		organization_latin: "",
+		organization_kind: "",
+		department_local: "",
+		department_latin: "",
+		titles_local: "",
+		titles_latin: "",
+		past_titles_local: "",
+		past_titles_latin: "",
+		is_primary: "",
+		is_current: "",
+		role_note: "",
+		mobile_phones: mobile,
+		office_phones: "",
+		fax: "",
+		emails: "",
+		address_local: "",
+		address_latin: "",
+		websites: "",
+		other_contacts: "wechat:sample",
 	});
 });
 it.each(["local", "latin"] as const)(
@@ -156,7 +185,7 @@ it.each(["local", "latin"] as const)(
 			Labels: "Demo",
 			"E-mail 1 - Label": "Work",
 			"E-mail 1 - Value": "Me@example.test",
-			"E-mail 2 - Value": "old@example.test",
+
 			"Phone 1 - Label": "Direct",
 			// Written as a pause, the form Google hands to the dialler.
 			"Phone 1 - Value": "+886212345678,42",
@@ -166,7 +195,9 @@ it.each(["local", "latin"] as const)(
 			"Website 1 - Label": "Work",
 			"Website 1 - Value": "https://example.test",
 		});
-		const addresses = local ? [taiwan, latin, japan] : [latin, taiwan, japan];
+		expect(row?.["E-mail 2 - Value"]).toBeUndefined();
+		expect(row?.["Address 3 - Street"]).toBeUndefined();
+		const addresses = local ? [taiwan, latin] : [latin, taiwan];
 		addresses.forEach((address, i) => {
 			const key = `Address ${i + 1} - `;
 			for (const field of ["Street", "Formatted"])
@@ -183,7 +214,7 @@ it.each(["local", "latin"] as const)(
 		});
 		expect(empty).toMatchObject({
 			"Organization Name": "",
-			"Address 3 - Street": "",
+			"Address 2 - Street": "",
 			"Website 1 - Value": "",
 			"Phone 3 - Label": "",
 		});
@@ -247,4 +278,58 @@ it("writes just headers for empty inputs and keeps a person without a role", () 
 	expect(records(toGoogleCsv([p], { prefer: "latin" }))).toMatchObject([
 		{ "E-mail 1 - Label": "Home", "E-mail 1 - Value": "personal@example.test" },
 	]);
+});
+
+it("writes the native header in contract order and preserves missing sides within paired lists", () => {
+	expect(CSV_HEADERS.join(",")).toBe(
+		"person_id,name_local,name_latin,reading,nickname,organization_local,organization_latin,organization_kind,department_local,department_latin,titles_local,titles_latin,past_titles_local,past_titles_latin,is_primary,is_current,start_date,end_date,role_note,mobile_phones,office_phones,fax,emails,address_local,address_latin,websites,other_contacts,tags,last_contacted,next_followup,followup_note,note",
+	);
+	const [row] = records(
+		toCsv([
+			person({
+				identities: [
+					role({
+						titles: [
+							title("經理", "Manager"),
+							title("", "Advisor"),
+							title("顧問", ""),
+							title("", "Lead", false),
+						],
+						contacts: [
+							contact("address", "台北; 樓"),
+							contact("address", "", { valueLatin: "Main St" }),
+						],
+					}),
+				],
+			}),
+		]),
+	);
+	expect(row?.titles_local).toBe("經理 / — / 顧問");
+	expect(row?.titles_latin).toBe("Manager / Advisor / —");
+	expect(row?.past_titles_local).toBe("");
+	expect(row?.past_titles_latin).toBe("Lead");
+	expect(row?.address_local).toBe("台北; 樓 ::: —");
+	expect(row?.address_latin).toBe("— ::: Main St");
+});
+
+it("excludes retired personal and work details in both exports and ended roles' details in Google", () => {
+	const p = person({
+		identities: [
+			role({ contacts: [contact("email", "retired@work.test", { status: "retired" })] }),
+			role({
+				id: "past",
+				isPrimary: false,
+				isCurrent: false,
+				contacts: [contact("phone", "5512345", { identityId: "past" })],
+			}),
+		],
+		contacts: [contact("line", "@retired", { identityId: null, status: "retired" })],
+	});
+	const native = toCsv([p]);
+	const google = toGoogleCsv([p], { prefer: "latin", language: "en" });
+	expect(native.includes("retired")).toBe(false);
+	expect(native.includes("5512345")).toBe(true);
+	expect(google.includes("retired")).toBe(false);
+	expect(google.includes("5512345")).toBe(false);
+	expect(google.includes("Past identity:")).toBe(true);
 });

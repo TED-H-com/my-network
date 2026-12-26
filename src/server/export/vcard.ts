@@ -561,8 +561,10 @@ function completeCard(person: PersonDetail, options: CardOptions, only?: Identit
 	identities.forEach((id, index) => {
 		const group = `item${index + 1}`;
 		const orgs = variants(id.organization?.name ?? { local: "", latin: "" }, id.department);
-		if (!orgs.length && !id.titles.some((t) => t.title.local || t.title.latin)) {
-			// Keep even a contact-only role visible when there is no ORG or TITLE to mark.
+		const titled = id.titles.some((t) => t.title.local || t.title.latin);
+		// With no ORG line nothing else says that a role exists, when it has no title either, or
+		// that it has ended, when it has one: a former TITLE may belong to a role still held.
+		if (!orgs.length && (!titled || !id.isCurrent)) {
 			lines.push(
 				`${group}.X-IDENTITY${id.isCurrent ? "" : ";X-CURRENT=FALSE"}:${escapeText(id.id)}`,
 			);

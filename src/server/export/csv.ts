@@ -27,8 +27,13 @@ export const CSV_HEADERS: readonly string[] = [
 	"department_latin",
 	"titles_local",
 	"titles_latin",
+	"past_titles_local",
+	"past_titles_latin",
 	"is_primary",
 	"is_current",
+	"start_date",
+	"end_date",
+	"role_note",
 	"mobile_phones",
 	"office_phones",
 	"fax",
@@ -40,6 +45,7 @@ export const CSV_HEADERS: readonly string[] = [
 	"tags",
 	"last_contacted",
 	"next_followup",
+	"followup_note",
 	"note",
 ];
 
@@ -115,13 +121,15 @@ function phone(c: Contact) {
 	return c.extension.trim() ? `${number} x${c.extension.trim()}` : number;
 }
 
-function buildIdentityRow(
-	person: PersonDetail,
-	id: Identity | null,
-	includePersonal: boolean,
-	labels: ExportLabels,
-) {
-	const contacts = [...(id?.contacts ?? []), ...(includePersonal ? person.contacts : [])];
+// Missing sides occupy a slot only when the column also has real values.
+function paired(values: readonly Bilingual[], separator: string) {
+	return (["local", "latin"] as const).map((side) =>
+		values.some((v) => v[side]) ? values.map((v) => v[side] || "—").join(separator) : "",
+	);
+}
+
+function buildIdentityRow(person: PersonDetail, id: Identity | null) {
+	const contacts = (id?.contacts ?? person.contacts).filter((c) => c.status !== "retired");
 	const values = (
 		kind: Contact["kind"],
 		read: (c: Contact) => string = (c) => c.value || c.normalized,
@@ -131,22 +139,18 @@ function buildIdentityRow(
 			.map(read)
 			.filter(Boolean)
 			.join("; ");
-	const titles = (script: keyof Bilingual) =>
-		id?.titles
-			.map((t) => t.title[script])
-			.filter(Boolean)
-			.join(" / ") ?? "";
+	const titles = (current: boolean) =>
+		paired(
+			(id?.titles ?? []).filter((t) => t.isCurrent === current).map((t) => t.title),
+			" / ",
+		);
+	const addresses = contacts
+		.filter((c) => c.kind === "address")
+		.map((c) => ({ local: c.value, latin: c.valueLatin }));
 	const other = contacts
 		.filter((c) => !["phone", "mobile", "fax", "address", "email", "website"].includes(c.kind))
 		.map((c) => `${c.kind}:${c.value || c.normalized}`)
 		.join("; ");
-	const note = [
-		person.note,
-		id?.note,
-		person.nextFollowupNote && `${labels.followupNote}: ${person.nextFollowupNote}`,
-	]
-		.filter(Boolean)
-		.join("\n");
 	return [
 		person.id,
 		person.name.local,
@@ -158,35 +162,33 @@ function buildIdentityRow(
 		id?.organization?.kind ?? "",
 		id?.department.local ?? "",
 		id?.department.latin ?? "",
-		titles("local"),
-		titles("latin"),
+		...titles(true),
+		...titles(false),
 		id ? String(id.isPrimary) : "",
 		id ? String(id.isCurrent) : "",
+		id?.startDate ?? "",
+		id?.endDate ?? "",
+		id?.note ?? "",
 		values("mobile", phone),
 		values("phone", phone),
 		values("fax", phone),
 		values("email"),
-		values("address", (c) => c.value),
-		values("address", (c) => c.valueLatin),
+		...paired(addresses, " ::: "),
 		values("website"),
 		other,
 		person.tags.map((t) => t.name).join("; "),
 		person.lastContactedDate ?? "",
 		person.nextFollowupDate ?? "",
-		note,
+		person.nextFollowupNote,
+		person.note,
 	];
 }
 
-export function toCsv(
-	people: readonly PersonDetail[],
-	options: { language?: ExportLanguage } = {},
-): string {
-	const labels = exportLabels(options.language);
+export function toCsv(people: readonly PersonDetail[]): string {
 	const rows = people.flatMap((person) => {
-		// Personal details appear once, even for a person with no roles.
-		const primary = person.identities.find((id) => id.isPrimary) ?? person.identities[0];
-		if (!primary) return [buildIdentityRow(person, null, true, labels)];
-		return person.identities.map((id) => buildIdentityRow(person, id, id === primary, labels));
+		const rows = person.identities.map((id) => buildIdentityRow(person, id));
+		if (!rows.length || person.contacts.length) rows.push(buildIdentityRow(person, null));
+		return rows;
 	});
 	return encode(CSV_HEADERS, rows);
 }
@@ -220,7 +222,9 @@ function googleRow(person: PersonDetail, prefer: keyof Bilingual, labels: Export
 	const identities = primary
 		? [primary, ...person.identities.filter((id) => id !== primary)]
 		: person.identities;
-	for (const c of [...identities.flatMap((id) => id.contacts), ...person.contacts]) {
+	const work = identities.filter((id) => id.isCurrent).flatMap((id) => id.contacts);
+	for (const c of [...work, ...person.contacts]) {
+		if (c.status === "retired") continue;
 		const role = c.identityId === null ? "Home" : "Work";
 		const label = c.label || role;
 		const value = c.value || c.normalized;

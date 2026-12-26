@@ -59,7 +59,10 @@ export interface ParsedVCardSocial extends ParsedVCardContact {
 	uri: string;
 }
 
+export type ParsedVCardPhoto = Uint8Array | "link" | "invalid" | "too-large";
+
 export interface ParsedVCard {
+	photos: ParsedVCardPhoto[];
 	version: string;
 	uid: string;
 	rev: string;
@@ -165,17 +168,63 @@ function* properties(lines: string[]) {
 			chunks.push(folded ? next.slice(1) : next);
 			i++;
 		}
-		if (field.name === "PHOTO" || field.name === "LOGO" || (field.name === "SOUND" && field.base64))
-			continue;
+		if (field.name === "LOGO" || (field.name === "SOUND" && field.base64)) continue;
 		const raw = chunks.join("");
 		const charset = field.params.CHARSET || "utf-8";
-		const content = field.base64 ? decode(Buffer.from(raw, "base64"), charset) : raw;
+		const content =
+			field.base64 && field.name !== "PHOTO" ? decode(Buffer.from(raw, "base64"), charset) : raw;
 		// Split structured values before decoding QP so =3B stays inside its component.
 		const text = (part = content) => unescapeText(field.qp ? quotedPrintable(part, charset) : part);
 		const parts = (delimiter: "," | ";") =>
 			splitEscaped(content, delimiter).map((part) => text(part));
 		yield { ...field, text, parts };
 	}
+}
+
+const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
+const MAX_BASE64_LENGTH = 4 * Math.ceil(MAX_PHOTO_BYTES / 3);
+
+function parsePhoto(value: string, base64: boolean): ParsedVCardPhoto {
+	let data = value.trim();
+	if (/^data:/i.test(data)) {
+		const comma = data.indexOf(",");
+		if (comma < 0) return "invalid";
+		base64 = /;base64$/i.test(data.slice(0, comma));
+		data = data.slice(comma + 1);
+		if (data.includes("%") || !base64) {
+			// Percent escapes represent octets, including non-UTF-8 bytes. Keep
+			// decoding bounded even for a URI made entirely of escapes.
+			const limit = base64 ? MAX_BASE64_LENGTH : MAX_PHOTO_BYTES;
+			const octets = Buffer.alloc(Math.min(data.length, limit));
+			let end = 0;
+			for (let i = 0; i < data.length; i++) {
+				let byte = data.charCodeAt(i);
+				if (byte === 37) {
+					const hex = data.slice(i + 1, i + 3);
+					if (!/^[\da-f]{2}$/i.test(hex)) return "invalid";
+					byte = Number.parseInt(hex, 16);
+					i += 2;
+				} else if (byte > 127) return "invalid";
+				if (base64 && (byte === 32 || byte === 9 || byte === 10 || byte === 13)) continue;
+				if (end === limit) return "too-large";
+				octets[end++] = byte;
+			}
+			if (!base64) return octets.subarray(0, end);
+			data = octets.toString("latin1", 0, end);
+		}
+	} else if (!base64) return data ? "link" : "invalid";
+
+	data = data.replace(/\s/g, "");
+	// Reject oversized payloads before allocating a second copy as binary.
+	if (data.length > MAX_BASE64_LENGTH) return "too-large";
+	if (
+		!/^[a-z0-9+/]+={0,2}$/i.test(data) ||
+		data.length % 4 === 1 ||
+		(data.endsWith("=") && data.length % 4 !== 0)
+	)
+		return "invalid";
+	const bytes = Buffer.from(data, "base64");
+	return bytes.length <= MAX_PHOTO_BYTES ? bytes : "too-large";
 }
 
 function decode(bytes: Uint8Array, charset: string) {
@@ -212,6 +261,7 @@ function parsePhone(text: string) {
 function parseBlock(lines: string[]): ParsedVCard | null {
 	const card: ParsedVCard = {
 		version: "3.0",
+		photos: [],
 		uid: "",
 		rev: "",
 		formattedName: "",
@@ -236,10 +286,11 @@ function parseBlock(lines: string[]): ParsedVCard | null {
 	const targets = new Map<string, { label: string }>();
 	const pending = new Map<string, string>();
 	const lastAddress = new Map<string, ParsedVCardAddress>();
+	let sortString = "";
 	let phoneticFirst = "";
 	let phoneticLast = "";
 	let recognized = false;
-	for (const { name, params, types, group, text, parts } of properties(lines)) {
+	for (const { name, params, types, group, text, parts, base64 } of properties(lines)) {
 		const key = group.toLowerCase();
 		const language = params.LANGUAGE ?? "";
 		const meta = { group, params, language, altId: params.ALTID ?? "" };
@@ -247,6 +298,9 @@ function parseBlock(lines: string[]): ParsedVCard | null {
 		const contact = { group, params, types, label: pending.get(key) ?? "" };
 		let target: { label: string } | undefined;
 		switch (name) {
+			case "PHOTO":
+				card.photos.push(parsePhoto(text(), base64));
+				break;
 			case "VERSION":
 				card.version = text().trim();
 				continue;
@@ -275,8 +329,17 @@ function parseBlock(lines: string[]): ParsedVCard | null {
 			case "X-PHONETIC-FIRST-NAME":
 				phoneticFirst = text();
 				break;
-			case "SOUND":
-				card.reading ||= text();
+			case "SOUND": {
+				const value = text();
+				if (
+					(!params.VALUE || /^text$/i.test(params.VALUE)) &&
+					!/^\s*[a-z][a-z0-9+.-]*:/i.test(value)
+				)
+					card.reading ||= value;
+				break;
+			}
+			case "SORT-STRING":
+				sortString ||= text();
 				break;
 			case "NICKNAME":
 				card.nickname = text();
@@ -398,7 +461,8 @@ function parseBlock(lines: string[]): ParsedVCard | null {
 		card.formattedNames[0]?.value ??
 		(n ? [n.prefix, n.given, n.additional, n.family, n.suffix].filter(Boolean).join(" ") : "");
 	if (exactNames.length) card.formattedNames = exactNames;
-	card.reading = [phoneticLast, phoneticFirst].filter(Boolean).join(" ") || card.reading;
+	card.reading =
+		[phoneticLast, phoneticFirst].filter(Boolean).join(" ") || card.reading || sortString;
 	card.notes = card.noteEntries.map((entry) => entry.value);
 	card.note = card.notes.join("\n");
 	return card;

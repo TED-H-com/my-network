@@ -140,3 +140,50 @@ it("never throws on seeded random bytes and truncated cards", () => {
 		expect(Array.isArray(parseVCards(`BEGIN:VCARD\n${prefix}${raw}\nEND:VCARD`))).toBe(true);
 	}
 });
+
+it("returns binary PHOTO values without decoding them as text or following links", () => {
+	const [card] = parseVCards(
+		[
+			"BEGIN:VCARD",
+			"PHOTO;JPEG;BASE64:",
+			"/9j/",
+			"AA==",
+			"",
+			"PHOTO;ENCODING=b:/9j/",
+			" AA==",
+			"PHOTO:data:image/jpeg;base64,%2F9j%2FAA==",
+			"PHOTO:data:image/jpeg,%ff%d8%ff%00",
+			"PHOTO;VALUE=uri:https://example.test/me.jpg",
+			"PHOTO;ENCODING=b:??",
+			"END:VCARD",
+		].join("\r\n"),
+	);
+	const bytes = Buffer.from([255, 216, 255, 0]);
+	expect(card?.photos).toEqual([bytes, bytes, bytes, bytes, "link", "invalid"]);
+});
+
+it("uses textual SOUND and ignores explicit and implicit sound URIs", () => {
+	for (const [field, expected] of [
+		["SOUND;VALUE=uri:recording.wav", ""],
+		["SOUND:https://example.test/voice", ""],
+		["SOUND:data:audio/ogg;base64,AABB", ""],
+		["SOUND;VALUE=text:やまだ", "やまだ"],
+	]) {
+		const [card] = parseVCards(`BEGIN:VCARD\nFN:山田\n${field}\nEND:VCARD`);
+		expect(card?.reading).toBe(expected);
+	}
+});
+
+it("uses SORT-STRING only as a fallback, independent of field order", () => {
+	for (const [field, expected] of [
+		["", "やまだ"],
+		["SOUND:Yamada", "Yamada"],
+		["N;SORT-AS=Taro:Yamada;Taro;;;", "Taro"],
+		["X-PHONETIC-LAST-NAME:ヤマダ", "ヤマダ"],
+	]) {
+		const [card] = parseVCards(
+			`BEGIN:VCARD\nVERSION:3.0\nFN:山田\nSORT-STRING:やまだ\n${field}\nEND:VCARD`,
+		);
+		expect(card?.reading).toBe(expected);
+	}
+});

@@ -620,6 +620,31 @@ it("marks a historical identity without an organisation or title and keeps its c
 	expect(toVCards([p], options)).not.toContain("123456");
 });
 
+it("says that a role known by its title alone has ended, and nothing more of one still held", () => {
+	const titled = (isCurrent: boolean) =>
+		toVCards(
+			[
+				person({
+					identities: [
+						role({
+							isCurrent,
+							organization: null,
+							department: bilingual(),
+							titles: [title("理事", "", false)],
+						}),
+					],
+				}),
+			],
+			complete,
+		);
+	// A former title on its own is what a role still held looks like when the title was given up.
+	expect(titled(false)).toContain(
+		"item1.X-IDENTITY;X-CURRENT=FALSE:a\r\nitem1.TITLE;LANGUAGE=zh;X-CURRENT=FALSE:理事\r\n",
+	);
+	expect(titled(true)).toContain("item1.TITLE;LANGUAGE=zh;X-CURRENT=FALSE:理事\r\n");
+	expect(titled(true)).not.toContain("X-IDENTITY");
+});
+
 it("emits usable profile links and keeps a printed website verbatim", () => {
 	const accountKinds = [
 		"line",
