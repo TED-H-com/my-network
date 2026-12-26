@@ -1,31 +1,20 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import {
-	cardListSchema,
-	cardSummarySchema,
-	cardsQuerySchema,
-	healthSchema,
-} from "../../shared/api.ts";
-import { AppError, badRequest, toErrorBody } from "../../shared/errors.ts";
+import { healthSchema } from "../../shared/api.ts";
+import { AppError, toErrorBody } from "../../shared/errors.ts";
 import type { ScryptCost } from "../auth/passphrase.ts";
 import { createLoginLimiter, type LoginLimiter } from "../auth/ratelimit.ts";
 import type { SupabaseAuthDeps } from "../auth/supabase.ts";
 import { readBlob } from "../blobs/blobs.ts";
 import { assertSha256 } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
-import { createCard, getCard, listCards } from "../domain/cards.ts";
 import { appVersion } from "../version.ts";
 import { type AppEnv, buildProxyList, requireAuth } from "./auth.ts";
 import { errorResponse } from "./errors.ts";
+import { registerCardRoutes } from "./routes/cards.ts";
+import { registerFaceRoutes } from "./routes/faces.ts";
 import { registerSessionRoutes } from "./routes/session.ts";
 import { webClient } from "./static.ts";
-
-async function fileBytes(value: unknown, field: string): Promise<Uint8Array | undefined> {
-	if (value === undefined || value === "") return undefined;
-	if (!(value instanceof File)) throw badRequest(`Field "${field}" must be an image file`);
-	if (value.size === 0) throw badRequest(`Field "${field}" is an empty file`);
-	return new Uint8Array(await value.arrayBuffer());
-}
 
 export interface AppOptions {
 	/** Counts failed sign-ins. Default: a fresh limiter with the standard limits. */
@@ -68,27 +57,8 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 		...(options.supabaseAuth === undefined ? {} : { supabaseAuth: options.supabaseAuth }),
 	});
 
-	app.post("/api/cards", async (c) => {
-		const contentType = c.req.header("content-type") ?? "";
-		if (!contentType.toLowerCase().startsWith("multipart/form-data")) {
-			throw new AppError("unsupported_media", "Send the photos as multipart/form-data");
-		}
-		const form = await c.req.parseBody();
-		const front = await fileBytes(form.front, "front");
-		const back = await fileBytes(form.back, "back");
-		if (front === undefined) throw badRequest('The front photo is required (field "front")');
-		const card = await createCard(ctx, back === undefined ? { front } : { front, back });
-		return c.json(cardSummarySchema.parse(card), 201);
-	});
-
-	app.get("/api/cards", async (c) => {
-		const query = cardsQuerySchema.parse(c.req.query());
-		return c.json(cardListSchema.parse(await listCards(ctx.db, query)));
-	});
-
-	app.get("/api/cards/:id", async (c) => {
-		return c.json(cardSummarySchema.parse(await getCard(ctx.db, c.req.param("id"))));
-	});
+	registerCardRoutes(app, ctx);
+	registerFaceRoutes(app, ctx);
 
 	app.get("/api/blobs/:sha", async (c) => {
 		const sha = c.req.param("sha");

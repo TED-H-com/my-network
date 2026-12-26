@@ -1,0 +1,108 @@
+import type { Context, Hono } from "hono";
+import {
+	avatarSetSchema,
+	cardFacesSchema,
+	faceAssignSchema,
+	faceRejectSchema,
+	faceSearchResultSchema,
+	photoResultSchema,
+	photoUploadSchema,
+} from "../../../shared/api.ts";
+import { personPhotoSchema } from "../../../shared/model.ts";
+import type { AppContext } from "../../context.ts";
+import { loadCardRow, refreshCardCandidates } from "../../domain/cards.ts";
+import {
+	addPersonPhoto,
+	applyFaceDecision,
+	deletePersonPhoto,
+	findByFace,
+	getCardFaces,
+	getPersonPhoto,
+	setAvatar,
+} from "../../domain/faces.ts";
+import { type AppEnv, ownerOnly } from "../auth.ts";
+import { jsonBody, multipartBody } from "./cards.ts";
+
+async function photoBytes(c: Context<AppEnv>): Promise<Uint8Array> {
+	const { photo } = photoUploadSchema.parse(await multipartBody(c));
+	return photo.bytes();
+}
+
+export function registerFaceRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
+	app.post("/api/people/:id/photos", async (c) => {
+		const personId = c.req.param("id");
+		const input = { bytes: await photoBytes(c), personId, cardId: null };
+		const result = await addPersonPhoto(ctx, input, c.get("principal").actor);
+		ctx.events.publish({ type: "person", personId });
+		ctx.events.publish({ type: "review" });
+		return c.json(photoResultSchema.parse(result), 201);
+	});
+
+	app.get("/api/photos/:id", async (c) =>
+		c.json(personPhotoSchema.parse(await getPersonPhoto(ctx.db, c.req.param("id")))),
+	);
+
+	app.delete("/api/photos/:id", ownerOnly, async (c) => {
+		const id = c.req.param("id");
+		const { personId, cardId } = await getPersonPhoto(ctx.db, id);
+		await deletePersonPhoto(ctx, id, c.get("principal").actor);
+		if (personId !== null) ctx.events.publish({ type: "person", personId });
+		if (cardId !== null) {
+			await refreshCardCandidates(ctx, cardId);
+			ctx.events.publish({ type: "card", cardId });
+		}
+		ctx.events.publish({ type: "review" });
+		return c.body(null, 204);
+	});
+
+	app.get("/api/cards/:id/faces", async (c) => {
+		const cardId = c.req.param("id");
+		await loadCardRow(ctx.db, cardId);
+		return c.json(cardFacesSchema.parse(await getCardFaces(ctx.db, cardId)));
+	});
+
+	app.post("/api/faces/:id/assign", async (c) => {
+		const { personId } = faceAssignSchema.parse(await jsonBody(c));
+		await applyFaceDecision(
+			ctx,
+			c.req.param("id"),
+			{ action: "assign", personId },
+			c.get("principal").actor,
+		);
+		return c.body(null, 204);
+	});
+
+	app.post("/api/faces/:id/unassign", async (c) => {
+		await applyFaceDecision(
+			ctx,
+			c.req.param("id"),
+			{ action: "unassign" },
+			c.get("principal").actor,
+		);
+		return c.body(null, 204);
+	});
+
+	app.post("/api/faces/:id/reject", async (c) => {
+		const { personIds } = faceRejectSchema.parse(await jsonBody(c));
+		const cardId = await applyFaceDecision(
+			ctx,
+			c.req.param("id"),
+			{ action: "reject", personIds },
+			c.get("principal").actor,
+		);
+		if (cardId !== null) await refreshCardCandidates(ctx, cardId);
+		return c.body(null, 204);
+	});
+
+	app.put("/api/people/:id/avatar", async (c) => {
+		const personId = c.req.param("id");
+		const { faceId } = avatarSetSchema.parse(await jsonBody(c));
+		await setAvatar(ctx, personId, faceId, c.get("principal").actor);
+		ctx.events.publish({ type: "person", personId });
+		return c.body(null, 204);
+	});
+
+	app.post("/api/people/find-by-face", async (c) =>
+		c.json(faceSearchResultSchema.parse(await findByFace(ctx, await photoBytes(c)))),
+	);
+}

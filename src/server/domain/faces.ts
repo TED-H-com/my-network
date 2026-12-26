@@ -925,3 +925,66 @@ export async function deletePersonPhoto(
 		});
 	});
 }
+
+type FaceDecision =
+	| { action: "assign"; personId: string }
+	| { action: "unassign" }
+	| { action: "reject"; personIds: readonly string[] };
+
+/** Applies one explicit decision and returns the card whose suggestions may have changed. */
+export async function applyFaceDecision(
+	ctx: Pick<AppContext, "db" | "now" | "events">,
+	faceId: string,
+	decision: FaceDecision,
+	actor: string,
+): Promise<string | null> {
+	const at = ctx.now().toISOString();
+	const change = { actor, groupId: newId() };
+	const { previous, cardId } = await ctx.db.transaction().execute(async (tx) => {
+		const face = await loadFace(tx, faceId);
+		const previous = face.person_id;
+		switch (decision.action) {
+			case "assign":
+				// Moving a face must also clear its former owner's explicit avatar choice.
+				if (previous !== null && previous !== decision.personId) {
+					await unassignFace(tx, at, faceId, change);
+				}
+				await assignFace(tx, at, faceId, decision.personId, change);
+				break;
+			case "unassign":
+				await unassignFace(tx, at, faceId, change);
+				break;
+			case "reject": {
+				const personIds = [...new Set(decision.personIds)];
+				if (personIds.length === 0) throw new AppError("bad_request", "Choose a person to reject");
+				if (previous !== null && personIds.includes(previous)) {
+					throw new AppError(
+						"conflict",
+						"Unassign this face before rejecting its confirmed person",
+					);
+				}
+				const people = await inChunks(personIds, (ids) =>
+					tx.selectFrom("person").select("id").where("id", "in", ids).execute(),
+				);
+				if (people.length !== personIds.length) throw new AppError("not_found", "Person not found");
+				await rejectFace(tx, at, faceId, personIds);
+				await recordChange(tx, at, {
+					...change,
+					entityType: "face",
+					entityId: faceId,
+					action: "reject",
+					after: { personIds },
+				});
+				break;
+			}
+		}
+		return { previous, cardId: await cardOfFace(tx, face) };
+	});
+	if (previous !== null) ctx.events.publish({ type: "person", personId: previous });
+	if (decision.action === "assign" && decision.personId !== previous) {
+		ctx.events.publish({ type: "person", personId: decision.personId });
+	}
+	if (cardId !== null) ctx.events.publish({ type: "card", cardId });
+	ctx.events.publish({ type: "review" });
+	return cardId;
+}

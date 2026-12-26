@@ -1,0 +1,235 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	embedding,
+	insertFace,
+	photoBytes,
+	ScriptedFaceEngine,
+} from "../../../../test/helpers/faces.ts";
+import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
+import { renderTestCard } from "../../../../test/helpers/images.ts";
+import { person } from "../../../../test/helpers/people.ts";
+import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
+import {
+	cardCandidateListSchema,
+	cardFacesSchema,
+	faceSearchResultSchema,
+	photoResultSchema,
+} from "../../../shared/api.ts";
+import { personPhotoSchema } from "../../../shared/model.ts";
+import { createApiToken } from "../../auth/tokens.ts";
+import { createCard } from "../../domain/cards.ts";
+import { detectCardImageFaces, getCardFaces, scanPersonPhoto } from "../../domain/faces.ts";
+import { getPerson, savePerson } from "../../domain/people.ts";
+
+async function photoForm(): Promise<FormData> {
+	const form = new FormData();
+	form.set(
+		"photo",
+		new Blob([new Uint8Array(await photoBytes())], { type: "image/jpeg" }),
+		"portrait.jpg",
+	);
+	return form;
+}
+
+function json(body: unknown, method = "POST"): RequestInit {
+	return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
+const findPath = "/api/people/find-by-face";
+const vector = embedding({ 0: 1 });
+
+describe("face and photo HTTP API", () => {
+	let engine: ScriptedFaceEngine;
+	let runtime: TestRuntime;
+	let client: TestClient;
+	let personId: string;
+	beforeEach(async () => {
+		engine = new ScriptedFaceEngine();
+		runtime = await createTestRuntime({}, { faces: engine });
+		client = await signedInApp(runtime);
+		personId = (
+			await savePerson(
+				runtime.ctx,
+				null,
+				{
+					edit: person({ local: "王大明" }),
+					baseUpdatedAt: null,
+				},
+				"owner",
+			)
+		).id;
+	});
+	afterEach(async () => {
+		await runtime.dispose();
+	});
+
+	async function token(scope: "read" | "write") {
+		const { ctx } = runtime;
+		const result = await createApiToken(ctx.db, ctx.now().toISOString(), { name: scope, scope });
+		return { Authorization: `Bearer ${result.token}` };
+	}
+
+	it("files a single face, returns its photo, sets and clears the avatar and protects deletion", async () => {
+		const write = await token("write");
+		engine.next({ vector });
+		const upload = await client.anonymous(`/api/people/${personId}/photos`, {
+			method: "POST",
+			headers: write,
+			body: await photoForm(),
+		});
+		expect(upload.status).toBe(201);
+		const { photo, suggestions } = photoResultSchema.parse(await upload.json());
+		expect(photo).toMatchObject({ personId, faces: [{ personId, source: "person_photo" }] });
+		expect(suggestions).toEqual([]);
+		const faceId = photo.faces[0]?.id;
+		const path = `/api/photos/${photo.id}`;
+		expect(personPhotoSchema.parse(await (await client.request(path)).json())).toEqual(photo);
+		for (const choice of [faceId, null, faceId]) {
+			const response = await client.request(
+				`/api/people/${personId}/avatar`,
+				json({ faceId: choice }, "PUT"),
+			);
+			expect(response.status).toBe(204);
+			expect((await getPerson(runtime.ctx.db, personId)).avatarFaceId).toBe(choice);
+		}
+		const changes = await runtime.ctx.db
+			.selectFrom("change_log")
+			.select("actor")
+			.where("action", "=", "assign")
+			.execute();
+		expect(changes).toEqual([{ actor: "token:write" }]);
+		expect((await client.anonymous(path, { method: "DELETE", headers: write })).status).toBe(403);
+		expect((await client.request(path, { method: "DELETE" })).status).toBe(204);
+		expect((await client.request(path)).status).toBe(404);
+		expect(await getPerson(runtime.ctx.db, personId)).toMatchObject({
+			avatarFaceId: null,
+			photos: [],
+			faces: [],
+		});
+	});
+
+	it("offers matches in a group photo and lets the owner confirm and release one face", async () => {
+		const known = await insertFace(runtime.ctx, vector, { personId });
+		engine.next({ vector }, { vector: embedding({ 1: 1 }) });
+		const response = await client.request(`/api/people/${personId}/photos`, {
+			method: "POST",
+			body: await photoForm(),
+		});
+		const { photo, suggestions } = photoResultSchema.parse(await response.json());
+		const face = photo.faces[0];
+		if (face === undefined) throw new Error("Expected the first face");
+		expect(photo.faces.map((entry) => entry.personId)).toEqual([null, null]);
+		expect(suggestions).toEqual([
+			{ faceId: face.id, candidates: [{ personId, similarity: 1, faceId: known }] },
+		]);
+		const path = `/api/faces/${face.id}`;
+		const photoPeople = async () =>
+			personPhotoSchema
+				.parse(await (await client.request(`/api/photos/${photo.id}`)).json())
+				.faces.map((entry) => entry.personId);
+		expect(
+			(await client.request(`/api/people/${personId}/avatar`, json({ faceId: face.id }, "PUT")))
+				.status,
+		).toBe(400);
+		expect((await client.request(`${path}/assign`, json({ personId }))).status).toBe(204);
+		expect(await photoPeople()).toEqual([personId, null]);
+		expect((await client.request(`${path}/reject`, json({ personIds: [personId] }))).status).toBe(
+			409,
+		);
+		expect((await client.request(`${path}/unassign`, { method: "POST" })).status).toBe(204);
+		expect(await photoPeople()).toEqual([null, null]);
+	});
+
+	it("shows portraits and printed faces and withdraws rejected matches from the card", async () => {
+		const { ctx } = runtime;
+		await insertFace(ctx, vector, { personId });
+		const front = await renderTestCard();
+		const card = await createCard(ctx, { front, portrait: await photoBytes() });
+		const image = card.images[0];
+		const [photo] = (await getCardFaces(ctx.db, card.id)).photos;
+		if (image === undefined || photo === undefined) throw new Error("Missing card pictures");
+		engine.next({ vector: embedding({ 2: 1 }) });
+		engine.next({ vector });
+		const [printedId] = await detectCardImageFaces(ctx, image.id, front);
+		const [faceId] = (await scanPersonPhoto(ctx, photo.id, "job")).faceIds;
+		const path = `/api/cards/${card.id}`;
+		const result = cardFacesSchema.parse(await (await client.request(`${path}/faces`)).json());
+		expect(result).toMatchObject({
+			photos: [{ id: photo.id, faces: [{ id: faceId, source: "person_photo" }] }],
+			printed: [{ id: printedId, source: "card_image" }],
+		});
+		const candidates = async () =>
+			cardCandidateListSchema.parse(await (await client.request(`${path}/candidates`)).json())
+				.items;
+		expect(await candidates()).toMatchObject([{ personId, reasons: ["face"] }]);
+		const reject = await client.request(
+			`/api/faces/${faceId}/reject`,
+			json({ personIds: [personId] }),
+		);
+		expect(reject.status).toBe(204);
+		expect(await candidates()).toEqual([]);
+	});
+
+	it("allows a read token to match a transient photo but refuses face edits", async () => {
+		const headers = await token("read");
+		const faceId = await insertFace(runtime.ctx, vector, { personId });
+		engine.next({ vector });
+		const result = await client.anonymous(findPath, {
+			method: "POST",
+			headers,
+			body: await photoForm(),
+		});
+		expect(result.status).toBe(200);
+		expect(faceSearchResultSchema.parse(await result.json()).faces).toMatchObject([
+			{ candidates: [{ personId, faceId, similarity: 1 }], score: 0.99 },
+		]);
+		expect(await runtime.ctx.db.selectFrom("person_photo").select("id").execute()).toHaveLength(1);
+		const refused = await client.anonymous(`/api/faces/${faceId}/unassign`, {
+			method: "POST",
+			headers,
+		});
+		expect(refused.status).toBe(403);
+	});
+
+	it("reports bad uploads, malformed decisions and missing records", async () => {
+		const path = `/api/people/${personId}`;
+		for (const [value, status] of [
+			["text", 400],
+			[new Blob([]), 400],
+			[new Blob(["fake"]), 415],
+		] as const) {
+			const form = new FormData();
+			form.set("photo", value);
+			for (const url of [findPath, `${path}/photos`]) {
+				expect((await client.request(url, { method: "POST", body: form })).status).toBe(status);
+			}
+		}
+		expect((await client.request(`${path}/avatar`, json({}, "PUT"))).status).toBe(400);
+		expect((await client.request("/api/faces/x/assign", json({ personId: "" }))).status).toBe(400);
+		expect((await client.request("/api/faces/x/reject", json({ personIds: [] }))).status).toBe(400);
+		for (const [url, init] of [
+			["/api/photos/missing", {}],
+			["/api/photos/missing", { method: "DELETE" }],
+			["/api/cards/missing/faces", {}],
+			["/api/people/missing/photos", { method: "POST", body: await photoForm() }],
+			[`${path}/avatar`, json({ faceId: "missing" }, "PUT")],
+			["/api/faces/missing/assign", json({ personId })],
+			["/api/faces/missing/unassign", { method: "POST" }],
+			["/api/faces/missing/reject", json({ personIds: [personId] })],
+		] as const) {
+			expect((await client.request(url, init)).status, url).toBe(404);
+		}
+	});
+});
+
+it("reports not_configured when face models are unavailable", async () => {
+	const runtime = await createTestRuntime({}, { faces: null });
+	try {
+		const client = await signedInApp(runtime);
+		const response = await client.request(findPath, { method: "POST", body: await photoForm() });
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({ error: { code: "not_configured" } });
+	} finally {
+		await runtime.dispose();
+	}
+});

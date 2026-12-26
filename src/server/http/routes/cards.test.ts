@@ -1,0 +1,420 @@
+import QRCode from "qrcode";
+import sharp from "sharp";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	cardContact,
+	draft,
+	draftIdentity,
+	relationship,
+} from "../../../../test/helpers/drafts.ts";
+import { embedding, photoBytes, ScriptedFaceEngine } from "../../../../test/helpers/faces.ts";
+import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
+import { renderTestCard } from "../../../../test/helpers/images.ts";
+import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
+import {
+	cardCandidateListSchema,
+	cardDetachResultSchema,
+	cardDetailSchema,
+	cardListSchema,
+	cardSummarySchema,
+	readWaitingResultSchema,
+} from "../../../shared/api.ts";
+import { confirmPreviewSchema, confirmResultSchema } from "../../../shared/confirm.ts";
+import { emptyDraft } from "../../../shared/extraction.ts";
+import { fullFrameQuad } from "../../../shared/geometry.ts";
+import { createApiToken } from "../../auth/tokens.ts";
+import { getPerson } from "../../domain/people.ts";
+import { createCardWork } from "../../domain/pipeline.ts";
+
+function upload(field: string, bytes: Uint8Array): FormData {
+	const form = new FormData();
+	form.set(field, new Blob([new Uint8Array(bytes)], { type: "image/jpeg" }), "picture.jpg");
+	return form;
+}
+
+function json(body: unknown, method = "POST"): RequestInit {
+	return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
+const name = { local: "王大明", latin: "David Wang" };
+const contacts = [cardContact("email", "david@example.com"), cardContact("phone", "02-2345-6789")];
+const first = draft(name, [
+	draftIdentity({ latin: "Example Technology" }, [{ latin: "Chairman" }], { contacts }),
+]);
+const second = draft(name, [
+	draftIdentity({ latin: "Example Foods" }, [{ latin: "Director" }], { contacts }),
+]);
+const meeting = relationship({ receivedDate: "2026-12-20", occasion: "Taipei", note: "Follow up" });
+
+describe("card HTTP API", () => {
+	let runtime: TestRuntime;
+	let client: TestClient;
+	let engine: ScriptedFaceEngine;
+	let front: Buffer;
+
+	beforeEach(async () => {
+		engine = new ScriptedFaceEngine();
+		runtime = await createTestRuntime({ MYNETWORK_MAX_UPLOAD_MB: "1" }, { faces: engine });
+		client = await signedInApp(runtime);
+		front = await renderTestCard();
+	});
+	afterEach(async () => {
+		await runtime.dispose();
+	});
+
+	async function capture(form = upload("front", front)) {
+		const result = await client.request("/api/cards", { method: "POST", body: form });
+		expect(result.status).toBe(201);
+		return cardSummarySchema.parse(await result.json());
+	}
+
+	async function detail(path: string, init?: RequestInit) {
+		const result = await client.request(path, init);
+		expect(result.status, path).toBe(200);
+		return cardDetailSchema.parse(await result.json());
+	}
+
+	async function token(scope: "read" | "write") {
+		const { ctx } = runtime;
+		const result = await createApiToken(ctx.db, ctx.now().toISOString(), { name: scope, scope });
+		return { Authorization: `Bearer ${result.token}` };
+	}
+
+	it("captures both sides, portrait and meeting once even when a client retries", async () => {
+		const form = upload("front", front);
+		form.set(
+			"back",
+			new Blob([new Uint8Array(await renderTestCard({ lines: ["Back"] }))]),
+			"back.jpg",
+		);
+		form.set("portrait", new Blob([new Uint8Array(await photoBytes())]), "person.jpg");
+		form.set("relationship", JSON.stringify(meeting));
+		form.set("clientKey", "capture-from-phone");
+		const card = await capture(form);
+		expect(card).toMatchObject({ processStatus: "queued", receivedDate: meeting.receivedDate });
+		expect(card.images.map((image) => image.side)).toEqual(["front", "back"]);
+		const retry = await client.request("/api/cards", { method: "POST", body: form });
+		expect(retry.status).toBe(200);
+		expect(await retry.json()).toEqual(card);
+		const list = await client.request("/api/cards?status=draft&limit=1");
+		expect(cardListSchema.parse(await list.json())).toEqual({ items: [card], nextCursor: null });
+		const path = `/api/cards/${card.id}`;
+		expect(await detail(path)).toMatchObject({
+			relationship: meeting,
+			photos: [{ cardId: card.id, personId: null }],
+			codes: [],
+			draftSource: "none",
+		});
+		const updated = relationship({ occasion: "  Later  ", introducerText: "Lin" });
+		expect((await detail(`${path}/relationship`, json(updated, "PUT"))).relationship).toEqual({
+			...updated,
+			occasion: "Later",
+		});
+	});
+
+	it("prepares a capture offline, reviews two cards and confirms one person with both roles and faces", async () => {
+		const work = createCardWork(runtime.ctx, { retryDelayMs: () => 0, pollMs: 60_000 });
+		const vector = embedding({ 1: 1 });
+		const reader = await token("read");
+		await work.start();
+		try {
+			let personId: string | null = null;
+			const cardIds: string[] = [];
+			const faces: string[] = [];
+			for (const input of [first, second]) {
+				engine.next();
+				engine.next({ vector });
+				const form = upload(
+					"front",
+					await renderTestCard({
+						lines: [name.latin, input.identities[0]?.organization.latin ?? ""],
+					}),
+				);
+				form.set("portrait", new Blob([new Uint8Array(await photoBytes())]), "person.jpg");
+				const card = await capture(form);
+				cardIds.push(card.id);
+				const path = `/api/cards/${card.id}`;
+				await work.idle();
+				const prepared = await detail(path);
+				expect(prepared).toMatchObject({
+					processStatus: "ready",
+					extractionStatus: "skipped",
+					draft: emptyDraft(),
+				});
+				expect(prepared.images[0]?.croppedSha).toBeTypeOf("string");
+				const faceId = prepared.photos[0]?.faces[0]?.id;
+				if (faceId === undefined) throw new Error("Expected a portrait face");
+				faces.push(faceId);
+				const saved = await detail(`${path}/draft`, json({ draft: input }, "PUT"));
+				expect(saved).toMatchObject({ draft: input, draftSource: "owner" });
+				const response = await client.request(`${path}/candidates`);
+				const { items } = cardCandidateListSchema.parse(await response.json());
+				expect(items).toEqual(saved.candidates);
+				if (personId === null) expect(items).toEqual([]);
+				else {
+					expect(items).toMatchObject([
+						{
+							personId,
+							person: { name },
+							strength: "likely",
+							faceSimilarity: 1,
+							reasons: expect.arrayContaining(["name", "email", "phone", "face"]),
+						},
+					]);
+				}
+				const previewInput = { draft: saved.draft, personId, isSelf: false, autoLink: true };
+				const previewResponse = await client.anonymous(`${path}/preview`, {
+					...json(previewInput),
+					headers: reader,
+				});
+				expect(previewResponse.status).toBe(200);
+				const preview = confirmPreviewSchema.parse(await previewResponse.json());
+				expect(preview.edit.identities).toHaveLength(cardIds.length);
+				expect(preview.personId).toBe(personId);
+				expect((await detail(path)).status).toBe("draft");
+				const confirm = {
+					draft: preview.draft,
+					personId,
+					baseUpdatedAt: preview.baseUpdatedAt,
+					isSelf: false,
+					relationship: meeting,
+					faceIds: [faceId],
+				};
+				if (personId !== null) {
+					const stale = await client.request(
+						`${path}/confirm`,
+						json({ ...confirm, baseUpdatedAt: "stale" }),
+					);
+					expect(stale.status).toBe(409);
+				}
+				const confirmed = await client.request(`${path}/confirm`, json(confirm));
+				expect(confirmed.status).toBe(200);
+				const result = confirmResultSchema.parse(await confirmed.json());
+				expect(result.created).toBe(personId === null);
+				if (personId !== null) expect(result.personId).toBe(personId);
+				personId = result.personId;
+				expect(await detail(path)).toMatchObject({
+					status: "confirmed",
+					personId,
+					relationship: meeting,
+					photos: [{ personId, faces: [{ id: faceId, personId }] }],
+				});
+				expect((await client.request(`${path}/draft`, json({ draft: input }, "PUT"))).status).toBe(
+					409,
+				);
+				expect((await client.request(`${path}/confirm`, json(confirm))).status).toBe(409);
+			}
+			if (personId === null) throw new Error("Expected a confirmed person");
+			const stored = await getPerson(runtime.ctx.db, personId);
+			expect(stored.cards).toHaveLength(2);
+			expect(stored.faces.map((face) => face.id).sort()).toEqual(faces.sort());
+			expect(stored.identities).toHaveLength(2);
+			expect(stored.identities).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						cardIds: [cardIds[0]],
+						organization: expect.objectContaining({ name: first.identities[0]?.organization }),
+					}),
+					expect.objectContaining({
+						cardIds: [cardIds[1]],
+						organization: expect.objectContaining({ name: second.identities[0]?.organization }),
+					}),
+				]),
+			);
+			const detached = await client.request(
+				`/api/cards/${cardIds[1]}/detach`,
+				json({ removeAdded: true }),
+			);
+			expect(cardDetachResultSchema.parse(await detached.json())).toEqual({
+				personId,
+				personRemoved: false,
+			});
+			expect((await getPerson(runtime.ctx.db, personId)).identities).toHaveLength(1);
+			expect(await detail(`/api/cards/${cardIds[1]}`)).toMatchObject({
+				status: "draft",
+				personId: null,
+			});
+		} finally {
+			await work.stop();
+		}
+	});
+
+	it("adds, replaces, adjusts and removes pictures and queues each revision", async () => {
+		const card = await capture();
+		const path = `/api/cards/${card.id}/sides`;
+		const picture = await renderTestCard({ lines: ["New side"] });
+		const add = await detail(`${path}/back`, { method: "PUT", body: upload("image", picture) });
+		expect(add.images.map((image) => image.side)).toEqual(["front", "back"]);
+		const replace = await detail(`${path}/front`, {
+			method: "PUT",
+			body: upload("image", picture),
+		});
+		expect(replace.images[0]?.originalSha).not.toBe(card.images[0]?.originalSha);
+		const adjust = { quad: fullFrameQuad(800, 500), rotation: 90 };
+		const adjusted = await detail(`${path}/front/adjust`, json(adjust));
+		expect(adjusted.images[0]).toMatchObject({ ...adjust, cropMethod: "manual" });
+		const removed = await detail(`${path}/back`, { method: "DELETE" });
+		expect(removed.images).toEqual([adjusted.images[0]]);
+		expect(removed).toMatchObject({ imageRev: 4, processStatus: "queued" });
+		expect((await client.request(`${path}/back`, { method: "DELETE" })).status).toBe(404);
+		expect((await client.request(`${path}/front`, { method: "DELETE" })).status).toBe(404);
+		const jobs = await runtime.ctx.db
+			.selectFrom("job")
+			.select("id")
+			.where("kind", "=", "card.prepare")
+			.execute();
+		expect(jobs).toHaveLength(5);
+	});
+
+	it("queues skipped readings once and restores QR data when the owner resets the draft", async () => {
+		const text = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:David Wang\r\nEND:VCARD";
+		const code = await QRCode.toBuffer(text, { width: 250 });
+		const picture = await sharp(front)
+			.composite([{ input: code, left: 630, top: 245 }])
+			.jpeg()
+			.toBuffer();
+		const card = await capture(upload("front", picture));
+		const path = `/api/cards/${card.id}`;
+		const work = createCardWork(runtime.ctx, { retryDelayMs: () => 0, pollMs: 60_000 });
+		await work.start();
+		try {
+			await work.idle();
+		} finally {
+			await work.stop();
+		}
+		const prepared = await detail(path);
+		expect(prepared).toMatchObject({
+			draftSource: "qr",
+			codes: [{ text }],
+			name: { latin: "David Wang" },
+		});
+		for (const queued of [1, 0]) {
+			const response = await client.request(
+				"/api/cards/read-waiting",
+				json({ includeFailed: false }),
+			);
+			expect(readWaitingResultSchema.parse(await response.json())).toEqual({ queued });
+		}
+		await detail(`${path}/draft`, json({ draft: first }, "PUT"));
+		expect(await detail(`${path}/reprocess`, json({}))).toMatchObject({
+			extractionStatus: "pending",
+			draftSource: "owner",
+			draft: first,
+		});
+		expect((await detail(`${path}/reprocess`, json({ replaceDraft: true }))).draftSource).toBe(
+			"none",
+		);
+		expect(await detail(`${path}/draft`, { method: "DELETE" })).toMatchObject({
+			draftSource: "qr",
+			draft: prepared.draft,
+		});
+	});
+
+	it("enforces scopes and records the caller when capturing, archiving, restoring and deleting", async () => {
+		const read = await token("read");
+		const write = await token("write");
+		const result = await client.anonymous("/api/cards", {
+			method: "POST",
+			headers: write,
+			body: upload("front", front),
+		});
+		const card = cardSummarySchema.parse(await result.json());
+		const path = `/api/cards/${card.id}`;
+		expect(
+			(await client.anonymous(`${path}/archive`, { method: "POST", headers: read })).status,
+		).toBe(403);
+		const archived = await client.anonymous(`${path}/archive`, { method: "POST", headers: write });
+		expect(cardDetailSchema.parse(await archived.json()).status).toBe("archived");
+		const changes = await runtime.ctx.db
+			.selectFrom("change_log")
+			.select(["actor", "action"])
+			.where("entity_id", "=", card.id)
+			.orderBy("id")
+			.execute();
+		expect(changes).toEqual([
+			{ actor: "token:write", action: "create" },
+			{ actor: "token:write", action: "archive" },
+		]);
+		expect((await client.request(`${path}/reprocess`, json({}))).status).toBe(409);
+		expect(
+			(await client.anonymous(`${path}/restore`, { method: "POST", headers: write })).status,
+		).toBe(403);
+		expect((await detail(`${path}/restore`, { method: "POST" })).status).toBe("draft");
+		expect((await client.anonymous(path, { method: "DELETE", headers: write })).status).toBe(403);
+		expect((await client.request(path, { method: "DELETE" })).status).toBe(204);
+		expect((await client.request(path)).status).toBe(404);
+	});
+
+	it("rejects bad forms, malformed relationships, invalid files and oversized uploads", async () => {
+		const send = async (body: FormData) => client.request("/api/cards", { method: "POST", body });
+		for (const [key, value] of [
+			["front", "string"],
+			["back", ""],
+			["portrait", new Blob([])],
+			["clientKey", "short"],
+			["relationship", "{"],
+			["relationship", "{}"],
+			["relationship", new Blob(["{}"])],
+		] as const) {
+			const form = upload("front", front);
+			form.set(key, value);
+			expect((await send(form)).status, key).toBe(400);
+		}
+		expect((await send(new FormData())).status).toBe(400);
+		expect((await send(upload("front", new Uint8Array([1, 2])))).status).toBe(415);
+		expect((await client.request("/api/cards", json({}))).status).toBe(415);
+		const malformed = await client.request("/api/cards", {
+			method: "POST",
+			headers: { "Content-Type": "multipart/form-data" },
+			body: "broken",
+		});
+		expect(malformed.status).toBe(400);
+		const oversized = await send(
+			upload("front", new Uint8Array(runtime.config.maxUploadBytes + 1)),
+		);
+		expect(oversized.status).toBe(413);
+		expect(await oversized.json()).toMatchObject({ error: { code: "payload_too_large" } });
+		expect(cardListSchema.parse(await (await client.request("/api/cards")).json()).items).toEqual(
+			[],
+		);
+	});
+
+	it("validates the query, side, geometry and JSON bodies and distinguishes missing cards", async () => {
+		const { id } = await capture();
+		const path = `/api/cards/${id}`;
+		expect((await client.request("/api/cards?limit=0")).status).toBe(400);
+		expect(
+			(await client.request("/api/cards/read-waiting", json({ includeFailed: "yes" }))).status,
+		).toBe(400);
+		expect(
+			(await client.request(`${path}/sides/top`, { method: "PUT", body: upload("image", front) }))
+				.status,
+		).toBe(400);
+		expect(
+			(await client.request(`${path}/sides/back`, { method: "PUT", body: new FormData() })).status,
+		).toBe(400);
+		expect(
+			(
+				await client.request(
+					`${path}/sides/front/adjust`,
+					json({ quad: fullFrameQuad(2, 2), rotation: 0 }),
+				)
+			).status,
+		).toBe(400);
+		for (const suffix of ["preview", "confirm", "detach", "sides/front/adjust"]) {
+			expect((await client.request(`${path}/${suffix}`, json({}))).status, suffix).toBe(400);
+		}
+		for (const suffix of ["draft", "relationship"]) {
+			expect((await client.request(`${path}/${suffix}`, json({}, "PUT"))).status).toBe(400);
+		}
+		expect((await client.request(`${path}/reprocess`, { method: "POST", body: "{" })).status).toBe(
+			400,
+		);
+		for (const suffix of ["", "/candidates"]) {
+			expect((await client.request(`/api/cards/missing${suffix}`)).status).toBe(404);
+		}
+		expect(
+			(await client.request("/api/cards/missing/draft", json({ draft: first }, "PUT"))).status,
+		).toBe(404);
+	});
+});
