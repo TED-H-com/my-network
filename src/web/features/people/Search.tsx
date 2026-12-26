@@ -1,0 +1,289 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Search, SlidersHorizontal } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useLocation } from "wouter";
+import { useHistoryState } from "wouter/use-browser-location";
+import { z } from "zod";
+import { MAX_QUESTION_LENGTH, type PeopleQuery, peopleQuerySchema } from "../../../shared/api.ts";
+import { joinBilingual } from "../../../shared/bilingual.ts";
+import { ORG_KINDS } from "../../../shared/vocab.ts";
+import { queryKeys } from "../../data/keys.ts";
+import { peopleApi, peopleUrl } from "../../data/people.ts";
+import { useLanguage, useT } from "../../i18n/index.tsx";
+import {
+	Button,
+	Checkbox,
+	DateField,
+	IconButton,
+	SearchInput,
+	Sheet,
+	Switch,
+	TagChip,
+	useConfirm,
+} from "../../ui/index.ts";
+import { dates, filters, toggle } from "./model.ts";
+import { Choice, Loading, listKey, Problem, useOnline, useProvider, useTags } from "./shared.tsx";
+
+function FilterSheet({
+	query,
+	close,
+	apply,
+}: {
+	query: PeopleQuery;
+	close: () => void;
+	apply: (query: PeopleQuery) => void;
+}) {
+	const t = useT();
+	const tags = useTags();
+	const [draft, set] = useState(query);
+	const valid = peopleQuerySchema.safeParse(draft).success;
+	return (
+		<Sheet
+			open
+			title={t("people.filter")}
+			onClose={close}
+			footer={
+				<>
+					<Button variant="secondary" onClick={() => set(peopleQuerySchema.parse({}))}>
+						{t("people.reset")}
+					</Button>
+					<Button disabled={!valid} onClick={() => apply(draft)}>
+						{t("people.apply")}
+					</Button>
+				</>
+			}
+		>
+			<div className="grid gap-4 [overflow-wrap:anywhere]">
+				{(["sort", "followup", "face", "self"] as const).map((key) => (
+					<Choice
+						key={key}
+						label={t(`people.${key}`)}
+						values={peopleQuerySchema.shape[key].unwrap().options}
+						value={draft[key]}
+						display={(v) => t(`people.choice.${v}`)}
+						change={(value) => set({ ...draft, [key]: value })}
+					/>
+				))}
+				<Checkbox
+					label={t("people.choice.archived")}
+					checked={draft.status === "archived"}
+					onCheckedChange={(v) => set({ ...draft, status: v ? "archived" : "active" })}
+				/>
+				<fieldset className="min-w-0">
+					<legend className="text-sm font-medium">{t("nav.tags")}</legend>
+					{!tags.data ? (
+						<Loading query={tags} />
+					) : (
+						<div className="flex flex-wrap gap-x-4">
+							{tags.data.items.map((tag) => (
+								<Checkbox
+									key={tag.id}
+									label={tag.name}
+									checked={draft.tagIds.includes(tag.id)}
+									disabled={!draft.tagIds.includes(tag.id) && draft.tagIds.length >= 50}
+									onCheckedChange={() => set({ ...draft, tagIds: toggle(draft.tagIds, tag.id) })}
+								/>
+							))}
+						</div>
+					)}
+				</fieldset>
+				<fieldset className="min-w-0">
+					<legend className="text-sm font-medium">{t("people.orgKind")}</legend>
+					<div className="grid grid-cols-2">
+						{ORG_KINDS.map((kind) => (
+							<Checkbox
+								key={kind}
+								label={t(`people.org.${kind}`)}
+								checked={draft.orgKinds.includes(kind)}
+								onCheckedChange={() => set({ ...draft, orgKinds: toggle(draft.orgKinds, kind) })}
+							/>
+						))}
+					</div>
+				</fieldset>
+				{dates.map((key) => (
+					<DateField
+						key={key}
+						label={t(`people.${key}`)}
+						value={draft[key] ?? ""}
+						onValueChange={(value) => set({ ...draft, [key]: value || undefined })}
+					/>
+				))}
+				{!valid && <p role="alert">{t("people.badQuery")}</p>}
+			</div>
+		</Sheet>
+	);
+}
+
+const reading = z.object({
+	question: z.string(),
+	understood: z.string(),
+	fallback: z.boolean(),
+	provider: z.string(),
+});
+
+export function SearchBar({ query, question }: { query: PeopleQuery; question: string }) {
+	const t = useT();
+	const { language } = useLanguage();
+	const [, go] = useLocation();
+	const state = reading.safeParse(useHistoryState()).data;
+	const tags = useTags();
+	const org = query.organizationId ?? "";
+	const organization = useQuery({
+		queryKey: queryKeys.organization(org),
+		queryFn: () => peopleApi.organization(org),
+		enabled: !!org,
+	});
+	const chips = filters(
+		query,
+		tags.data?.items ?? [],
+		organization.data ? joinBilingual(organization.data.name) : "",
+		t,
+		language,
+	);
+	const [open, show] = useState(false);
+	const [ai, switchMode] = useState(Boolean(question || state));
+	const [text, set] = useState(question || state?.question || query.q);
+	const { provider, pending } = useProvider();
+	const confirm = useConfirm();
+	const client = useQueryClient();
+	const online = useOnline();
+	const [disclosed, acknowledge] = useState(state?.provider);
+	const seen = useRef(false);
+	const ask = useMutation({
+		mutationFn: (value: string) => peopleApi.ask(value, query.limit),
+		retry: false,
+	});
+	function apply(next: PeopleQuery) {
+		show(false);
+		go(peopleUrl({ ...next, cursor: undefined }));
+	}
+	async function run(value: string) {
+		const start = location.href;
+		if (!value.trim() || value.length > MAX_QUESTION_LENGTH || !online || pending || ask.isPending)
+			return;
+		if (disclosed !== provider) {
+			const ok = await confirm({
+				title: t("people.ask"),
+				description: (
+					<>
+						<span className="[overflow-wrap:anywhere]">“{value}”</span> ·{" "}
+						{t("people.privacy", { provider })}
+					</>
+				),
+			});
+			if (!ok) {
+				if (question && start === location.href) go(peopleUrl(query), { replace: true });
+				return;
+			}
+			acknowledge(provider);
+		}
+		if (start !== location.href) return;
+		ask.mutate(value, {
+			onSuccess: (result) => {
+				if (start !== location.href) return;
+				// Replace an incoming question with plain filters so reload and history never repeat a charge.
+				client.setQueryData(listKey(result.query), {
+					pages: [result.people],
+					pageParams: [result.query.cursor],
+				});
+				go(peopleUrl(result.query), {
+					replace: !!question,
+					state: {
+						provider,
+						question: value,
+						understood: result.understood,
+						fallback: result.fallback,
+					},
+				});
+			},
+		});
+	}
+	const runIncoming = useEffectEvent(run);
+	useEffect(() => {
+		if (question && online && !pending && !seen.current) {
+			seen.current = true;
+			void runIncoming(question);
+		}
+	}, [question, online, pending]);
+	return (
+		<div className="space-y-2">
+			<form
+				onSubmit={(event) => {
+					event.preventDefault();
+					if (ai) void run(text);
+					else apply({ ...query, q: text });
+				}}
+				className="flex gap-2"
+			>
+				<SearchInput
+					className="min-w-0 flex-1"
+					value={text}
+					maxLength={ai ? MAX_QUESTION_LENGTH : 200}
+					label={t(ai ? "people.ask" : "nav.search")}
+					placeholder={t(ai ? "people.example" : "common.searchPlaceholder")}
+					onValueChange={(value) => {
+						set(value);
+						if (!value && !ai && query.q) apply({ ...query, q: "" });
+					}}
+				/>
+				<IconButton
+					icon={Search}
+					variant="primary"
+					type="submit"
+					disabled={
+						!online ||
+						(ai && (pending || !text.trim())) ||
+						text.length > (ai ? MAX_QUESTION_LENGTH : 200)
+					}
+					loading={ask.isPending}
+					label={t("nav.search")}
+				/>
+			</form>
+			<div className="flex flex-wrap items-center justify-between gap-x-1">
+				<Switch
+					label={t("people.ask")}
+					checked={ai}
+					disabled={ask.isPending}
+					onCheckedChange={(value) => {
+						switchMode(value);
+						set(value ? "" : query.q);
+						ask.reset();
+						if (question && !value) go(peopleUrl(query), { replace: true });
+					}}
+				/>
+				<Button
+					size="sm"
+					variant="ghost"
+					leadingIcon={SlidersHorizontal}
+					onClick={() => show(true)}
+				>
+					{t("people.filter")}
+				</Button>
+			</div>
+			{ai && text.length > MAX_QUESTION_LENGTH && (
+				<p role="alert">{t("people.tooLong", { n: MAX_QUESTION_LENGTH })}</p>
+			)}
+			{state && (
+				<p className="text-sm text-brand-700" role="status">
+					{state.understood && t("people.understood", { text: state.understood })}{" "}
+					{state.fallback && t("people.fallback")}
+				</p>
+			)}
+			<Problem error={ask.error} retry={() => void run(text)} />
+			{chips.length > 0 && (
+				<div className="flex flex-wrap gap-1">
+					{chips.map((chip) => (
+						<TagChip
+							category="function"
+							className="max-w-full [&>button]:size-11 [&>button]:shrink-0"
+							key={chip.key}
+							label={chip.label}
+							onRemove={() => apply(chip.next)}
+						/>
+					))}
+				</div>
+			)}
+			{open && <FilterSheet query={query} apply={apply} close={() => show(false)} />}
+		</div>
+	);
+}

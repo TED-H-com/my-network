@@ -14,6 +14,8 @@ import {
 const EXPECTED_DESTINATIONS = [
 	{ path: "/", nav: "primary", chrome: undefined },
 	{ path: "/people", nav: "primary", chrome: undefined },
+	{ path: "/people/new", nav: "hidden", chrome: undefined },
+	{ path: "/people/:id/edit", nav: "hidden", chrome: undefined },
 	{ path: "/people/:id", nav: "hidden", chrome: undefined },
 	{ path: "/capture", nav: "primary", chrome: undefined },
 	{ path: "/cards", nav: "primary", chrome: undefined },
@@ -32,7 +34,7 @@ const EXPECTED_DESTINATIONS = [
 ] as const;
 
 describe("DESTINATIONS route registry", () => {
-	it("defines all 17 product destinations with expected nav placement and chrome flags", () => {
+	it("defines all 19 product destinations with expected nav placement and chrome flags", () => {
 		expect(
 			DESTINATIONS.map((entry) => ({
 				path: entry.path,
@@ -95,6 +97,10 @@ describe("DESTINATIONS route registry", () => {
 		expect(isNavPathActive("/", "/cards")).toBe(false);
 
 		expect(findActiveDestination("/cards")?.path).toBe("/cards");
-		expect(findActiveDestination("/people")).toBeUndefined();
+		// The fixed path is listed before the parameterised one, so it wins.
+		expect(findActiveDestination("/people/new")?.path).toBe("/people/new");
+		expect(findActiveDestination("/people/p_01")?.path).toBe("/people/:id");
+		expect(findActiveDestination("/people/p_01/edit")?.path).toBe("/people/:id/edit");
+		expect(findActiveDestination("/nowhere")).toBeUndefined();
 	});
 });

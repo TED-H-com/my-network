@@ -3,6 +3,7 @@ import { authEn } from "./areas/auth.ts";
 import { captureEn } from "./areas/capture.ts";
 import { cardsEn } from "./areas/cards.ts";
 import { overviewEn } from "./areas/overview.ts";
+import { peopleEn } from "./areas/people.ts";
 import type { TranslationCatalog } from "./zh-TW.ts";
 
 export const en = {
@@ -94,4 +95,5 @@ export const en = {
 	cards: cardsEn,
 	capture: captureEn,
 	overview: overviewEn,
+	people: peopleEn,
 } as const satisfies TranslationCatalog;

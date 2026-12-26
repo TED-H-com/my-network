@@ -43,6 +43,9 @@ export interface ActiveDestination extends Destination {
 	readonly component: LazyPageComponent;
 }
 
+const PeoplePage: LazyPageComponent = lazy(() => import("../features/people/People.tsx"));
+const EditorPage: LazyPageComponent = lazy(() => import("../features/people/Editor.tsx"));
+const MyCardsPage: LazyPageComponent = lazy(() => import("../features/people/MyCards.tsx"));
 const CardWallPage: LazyPageComponent = lazy(() =>
 	import("../pages/CardWall.tsx").then((mod) => ({ default: mod.CardWall })),
 );
@@ -70,12 +73,28 @@ export const DESTINATIONS: readonly Destination[] = [
 		titleKey: "nav.people",
 		icon: Users,
 		nav: "primary",
+		component: PeoplePage,
+	},
+	{
+		path: "/people/new",
+		titleKey: "people.create",
+		icon: User,
+		nav: "hidden",
+		component: EditorPage,
+	},
+	{
+		path: "/people/:id/edit",
+		titleKey: "people.edit",
+		icon: User,
+		nav: "hidden",
+		component: EditorPage,
 	},
 	{
 		path: "/people/:id",
 		titleKey: "nav.personDetail",
 		icon: User,
 		nav: "hidden",
+		component: PeoplePage,
 	},
 	{
 		path: "/capture",
@@ -140,6 +159,7 @@ export const DESTINATIONS: readonly Destination[] = [
 		titleKey: "nav.me",
 		icon: Contact,
 		nav: "more",
+		component: MyCardsPage,
 	},
 	{
 		path: "/print",

@@ -1,0 +1,405 @@
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { Plus, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { type Bilingual, isEmptyBilingual } from "../../../shared/bilingual.ts";
+import type { ContactEdit, IdentityEdit, PersonEdit } from "../../../shared/edit.ts";
+import { CONTACT_KINDS, ORG_KINDS, PHONE_KINDS } from "../../../shared/vocab.ts";
+import { queryKeys } from "../../data/keys.ts";
+import { peopleApi } from "../../data/people.ts";
+import { useT } from "../../i18n/index.tsx";
+import {
+	BilingualField,
+	BilingualText,
+	Button,
+	Card,
+	Checkbox,
+	DateField,
+	Dialog,
+	EmptyState,
+	IconButton,
+	LoadMore,
+	SearchInput,
+	SectionHeader,
+	TextArea,
+	TextField,
+	useConfirm,
+} from "../../ui/index.ts";
+import { newContact, newTitle, replaceAt } from "./model.ts";
+import { Choice, Loading, useOnline } from "./shared.tsx";
+
+export function Pair({
+	label,
+	value,
+	change,
+	max = 500,
+	required = false,
+}: {
+	label: string;
+	value: Bilingual;
+	change: (value: Bilingual) => void;
+	max?: number;
+	required?: boolean;
+}) {
+	const t = useT();
+	return (
+		<BilingualField
+			label={label}
+			value={value}
+			multiline={max === 2000}
+			localPlaceholder=""
+			latinPlaceholder=""
+			onChange={change}
+			error={
+				value.local.length > max || value.latin.length > max
+					? t("people.tooLong", { n: max })
+					: required && isEmptyBilingual(value) && t("common.required")
+			}
+		/>
+	);
+}
+function Remove({ what, onRemove }: { what: string; onRemove: () => void }) {
+	const confirm = useConfirm();
+	const t = useT();
+	const title = t("people.remove", { what });
+	return (
+		<IconButton
+			icon={Trash2}
+			variant="ghost"
+			label={title}
+			onClick={async () => {
+				if (
+					await confirm({
+						title,
+						description: t("people.keepImages"),
+						tone: "danger",
+						confirmLabel: t("common.remove"),
+					})
+				)
+					onRemove();
+			}}
+		/>
+	);
+}
+
+export function FollowFields({
+	edit,
+	change,
+}: {
+	edit: PersonEdit;
+	change: (patch: Partial<PersonEdit>) => void;
+}) {
+	const t = useT();
+	return (
+		<>
+			<DateField
+				label={t("people.nextFollowupDate")}
+				value={edit.nextFollowupDate ?? ""}
+				onValueChange={(value) => change({ nextFollowupDate: value || null })}
+			/>
+			<TextArea
+				label={t("people.nextFollowupNote")}
+				maxLength={2000}
+				value={edit.nextFollowupNote}
+				onValueChange={(nextFollowupNote) => change({ nextFollowupNote })}
+			/>
+		</>
+	);
+}
+
+export function Contacts({
+	label,
+	rows,
+	change,
+}: {
+	label: string;
+	rows: ContactEdit[];
+	change: (value: ContactEdit[]) => void;
+}) {
+	const t = useT();
+	return (
+		<section className="space-y-3">
+			<SectionHeader title={label} />
+			{rows.map((row, i) => {
+				const patch = (fields: Partial<ContactEdit>) =>
+					change(replaceAt(rows, i, { ...row, ...fields }));
+				return (
+					<div
+						key={row.id ?? `contact-${i}`}
+						className="grid gap-3 rounded-xl bg-surface-subtle p-3"
+					>
+						<div className="flex items-end gap-2">
+							<div className="min-w-0 flex-1">
+								<Choice
+									label={t("people.kind")}
+									values={CONTACT_KINDS}
+									value={row.kind}
+									display={(v) => t(`people.contact.${v}`)}
+									change={(kind) => patch({ kind })}
+								/>
+							</div>
+							<Remove
+								what={t(`people.contact.${row.kind}`)}
+								onRemove={() => change(replaceAt(rows, i, null))}
+							/>
+						</div>
+						{row.kind === "address" ? (
+							<Pair
+								label={t("people.contact.address")}
+								max={2000}
+								value={{ local: row.value, latin: row.valueLatin }}
+								change={(v) => patch({ value: v.local, valueLatin: v.latin })}
+								required
+							/>
+						) : (
+							<>
+								<TextField
+									label={t("people.value")}
+									maxLength={2000}
+									value={row.value}
+									onValueChange={(value) => patch({ value })}
+									error={!row.value.trim() && !row.valueLatin.trim() && t("common.required")}
+								/>
+								{row.valueLatin && (
+									<TextField
+										label={t("people.latinValue")}
+										value={row.valueLatin}
+										maxLength={2000}
+										onValueChange={(valueLatin) => patch({ valueLatin })}
+									/>
+								)}
+							</>
+						)}
+						<div className="grid gap-3 md:grid-cols-2">
+							<TextField
+								label={t("people.label")}
+								maxLength={100}
+								value={row.label}
+								onValueChange={(label) => patch({ label })}
+							/>
+							{(PHONE_KINDS.includes(row.kind) || row.extension) && (
+								<TextField
+									label={t("people.extension")}
+									maxLength={20}
+									value={row.extension}
+									onValueChange={(extension) => patch({ extension })}
+								/>
+							)}
+						</div>
+						<div className="flex flex-wrap gap-x-6">
+							<Checkbox
+								label={t("people.primary")}
+								checked={row.isPrimary}
+								onCheckedChange={(isPrimary) => patch({ isPrimary })}
+							/>
+							<Checkbox
+								label={t("people.retired")}
+								checked={row.status === "retired"}
+								onCheckedChange={(retired) => patch({ status: retired ? "retired" : "active" })}
+							/>
+						</div>
+					</div>
+				);
+			})}
+			<Button
+				size="sm"
+				variant="secondary"
+				leadingIcon={Plus}
+				disabled={rows.length >= 100}
+				onClick={() => change([...rows, newContact()])}
+			>
+				{t("people.newContact")}
+			</Button>
+		</section>
+	);
+}
+
+type PatchRole = (patch: Partial<IdentityEdit>) => void;
+function OrganizationPicker({ patch, close }: { patch: PatchRole; close: () => void }) {
+	const t = useT();
+	const [q, set] = useState("");
+	const online = useOnline();
+	const result = useInfiniteQuery({
+		queryKey: [...queryKeys.organizations, "picker", q],
+		initialPageParam: undefined as string | undefined,
+		queryFn: ({ pageParam }) => peopleApi.organizations(q, pageParam),
+		getNextPageParam: (page) => page.nextCursor,
+	});
+	return (
+		<Dialog open title={t("people.pickOrg")} onClose={close}>
+			<SearchInput
+				label={t("people.pickOrg")}
+				placeholder={t("people.organization")}
+				onSearch={set}
+				maxLength={200}
+			/>
+			{!result.data || result.error ? (
+				<Loading query={result} />
+			) : (
+				<>
+					{result.data.pages[0]?.total === 0 && (
+						<EmptyState
+							title={t("common.emptyTitle")}
+							action={<Button onClick={close}>{t("nav.back")}</Button>}
+						/>
+					)}
+					{result.data.pages
+						.flatMap((p) => p.items)
+						.map((org) => (
+							<button
+								type="button"
+								className="block min-h-11 w-full border-b border-hairline py-3 text-left [overflow-wrap:anywhere] hover:bg-surface-tint"
+								key={org.id}
+								onClick={() => {
+									patch({
+										organizationId: org.id,
+										organization: org.name,
+										organizationKind: org.kind,
+									});
+									close();
+								}}
+							>
+								<BilingualText value={org.name} inline /> · {t(`people.org.${org.kind}`)}
+							</button>
+						))}
+					<LoadMore
+						hasMore={online && result.hasNextPage}
+						loading={result.isFetchingNextPage}
+						onLoadMore={() => void result.fetchNextPage()}
+					/>
+				</>
+			)}
+		</Dialog>
+	);
+}
+
+export function RoleFields({
+	role,
+	n,
+	patch,
+	remove,
+}: {
+	role: IdentityEdit;
+	n: number;
+	patch: PatchRole;
+	remove: () => void;
+}) {
+	const t = useT();
+	const online = useOnline();
+	const [picker, show] = useState(false);
+	const label = t("people.role", { n });
+	return (
+		<Card as="section" aria-label={label} className="grid gap-4" padding="sm">
+			<SectionHeader title={label} action={<Remove what={label} onRemove={remove} />} />
+			<div className="flex flex-wrap gap-x-6">
+				<Checkbox
+					label={t("people.primary")}
+					checked={role.isPrimary}
+					onCheckedChange={(isPrimary) => patch({ isPrimary })}
+				/>
+				<Checkbox
+					label={t("people.current")}
+					checked={role.isCurrent}
+					onCheckedChange={(isCurrent) => patch({ isCurrent })}
+				/>
+			</div>
+			<div className="space-y-2">
+				<Button size="sm" variant="secondary" disabled={!online} onClick={() => show(true)}>
+					{t("people.pickOrg")}
+				</Button>
+				{picker && <OrganizationPicker close={() => show(false)} patch={patch} />}
+				<Pair
+					label={t("people.organization")}
+					value={role.organization}
+					change={(organization) => patch({ organization, organizationId: null })}
+				/>
+				{!role.organizationId && (
+					<p className="text-sm text-ink-secondary">{t("people.orgHint")}</p>
+				)}
+			</div>
+			{role.organizationId ? (
+				<p>
+					{t("people.orgKind")} · {t(`people.org.${role.organizationKind}`)}
+				</p>
+			) : (
+				<Choice
+					label={t("people.orgKind")}
+					value={role.organizationKind}
+					values={ORG_KINDS}
+					display={(kind) => t(`people.org.${kind}`)}
+					change={(organizationKind) => patch({ organizationKind })}
+				/>
+			)}
+			<Pair
+				label={t("people.department")}
+				value={role.department}
+				change={(department) => patch({ department })}
+			/>
+			<div className="space-y-3">
+				{role.titles.map((row, i) => {
+					const change = (fields: Partial<typeof row>) =>
+						patch({ titles: replaceAt(role.titles, i, { ...row, ...fields }) });
+					return (
+						<div
+							key={row.id ?? `title-${i}`}
+							className="space-y-1 rounded-xl bg-surface-subtle p-3"
+						>
+							<Pair
+								label={t("people.title")}
+								value={row.title}
+								change={(title) => change({ title })}
+								required
+							/>
+							<div className="flex items-center justify-between">
+								<Checkbox
+									label={t("people.current")}
+									checked={row.isCurrent}
+									onCheckedChange={(isCurrent) => change({ isCurrent })}
+								/>
+								<Remove
+									what={t("people.title")}
+									onRemove={() => patch({ titles: replaceAt(role.titles, i, null) })}
+								/>
+							</div>
+							{row.id && row.isCurrent && (
+								<p className="text-sm text-ink-secondary">{t("people.history")}</p>
+							)}
+						</div>
+					);
+				})}
+				<Button
+					size="sm"
+					variant="secondary"
+					leadingIcon={Plus}
+					disabled={role.titles.length >= 50}
+					onClick={() => patch({ titles: [...role.titles, newTitle()] })}
+				>
+					{t("people.newTitle")}
+				</Button>
+			</div>
+			<div className="grid gap-3 md:grid-cols-2">
+				<DateField
+					label={t("people.start")}
+					value={role.startDate ?? ""}
+					onValueChange={(date) => patch({ startDate: date || null })}
+				/>
+				<DateField
+					label={t("people.end")}
+					value={role.endDate ?? ""}
+					onValueChange={(date) => patch({ endDate: date || null })}
+				/>
+			</div>
+			<TextArea
+				rows={2}
+				label={t("people.roleNote")}
+				value={role.note}
+				maxLength={4000}
+				onValueChange={(note) => patch({ note })}
+			/>
+			<Contacts
+				label={t("people.roleContacts")}
+				rows={role.contacts}
+				change={(contacts) => patch({ contacts })}
+			/>
+		</Card>
+	);
+}
