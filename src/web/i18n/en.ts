@@ -1,3 +1,4 @@
+import { adminEn } from "./areas/admin.ts";
 import { authEn } from "./areas/auth.ts";
 import { cardsEn } from "./areas/cards.ts";
 import type { TranslationCatalog } from "./zh-TW.ts";
@@ -86,6 +87,7 @@ export const en = {
 		relationship: "Relationship",
 		custom: "Custom",
 	},
+	admin: adminEn,
 	auth: authEn,
 	cards: cardsEn,
 } as const satisfies TranslationCatalog;

@@ -1,0 +1,161 @@
+import { type UseQueryResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { LucideIcon } from "lucide-react";
+import { type ReactNode, useSyncExternalStore } from "react";
+import { admin } from "../../data/admin.ts";
+import { ApiError } from "../../data/client.ts";
+import { queryKeys } from "../../data/keys.ts";
+import { useT } from "../../i18n/index.tsx";
+import { Button, Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
+
+function subscribe(listener: () => void) {
+	window.addEventListener("online", listener);
+	window.addEventListener("offline", listener);
+	return () => {
+		window.removeEventListener("online", listener);
+		window.removeEventListener("offline", listener);
+	};
+}
+export function useOnline() {
+	return useSyncExternalStore(subscribe, () => navigator.onLine);
+}
+export function useStorage() {
+	return useQuery({ queryKey: [...queryKeys.settings, "storage"], queryFn: admin.storage });
+}
+export function useAction<T>(
+	fn: () => Promise<T>,
+	refresh: "settings" | "session" | "all" | "none" = "settings",
+	saved = false,
+) {
+	const client = useQueryClient();
+	const t = useT();
+	const { showToast } = useToast();
+	return useMutation({
+		mutationFn: fn,
+		gcTime: 0,
+		onSuccess: () => {
+			if (saved) showToast({ message: t("admin.saved"), variant: "success" });
+			if (refresh === "all") void client.invalidateQueries();
+			if (refresh === "settings") {
+				void client.invalidateQueries({ queryKey: queryKeys.settings });
+				void client.invalidateQueries({ queryKey: queryKeys.dashboard });
+			}
+			if (refresh === "session") {
+				void client.invalidateQueries({ queryKey: queryKeys.session });
+				void client.invalidateQueries({ queryKey: queryKeys.settings, refetchType: "none" });
+			}
+		},
+	});
+}
+
+export function Loaded<T>({
+	query,
+	children,
+}: {
+	query: UseQueryResult<T>;
+	children: (data: T) => ReactNode;
+}) {
+	const online = useOnline();
+	return (
+		<>
+			{query.error && (
+				<ErrorState
+					compact
+					description={query.error.message}
+					onRetry={online ? () => void query.refetch() : undefined}
+				/>
+			)}
+			{query.data !== undefined
+				? children(query.data)
+				: query.isPending && <Skeleton variant="card" />}
+		</>
+	);
+}
+export function Failure({
+	error,
+	reload,
+	description,
+}: {
+	error: Error | null;
+	reload?: () => void;
+	description?: string;
+}) {
+	const t = useT();
+	const online = useOnline();
+	if (!error) return null;
+	return (
+		<ErrorState
+			compact
+			title={t("admin.failed")}
+			description={description ?? error.message}
+			retryLabel={t("admin.reload")}
+			onRetry={
+				online && error instanceof ApiError && error.code === "conflict" ? reload : undefined
+			}
+		/>
+	);
+}
+export function Panel({
+	title,
+	icon: Icon,
+	children,
+	id,
+}: {
+	title: string;
+	icon: LucideIcon;
+	children: ReactNode;
+	id?: string;
+}) {
+	return (
+		<Card
+			as="section"
+			aria-label={title}
+			id={id}
+			padding="none"
+			className="min-w-0 scroll-mt-20 [overflow-wrap:anywhere]"
+		>
+			<h2 className="flex items-center gap-3 border-b border-hairline px-4 py-4 text-lg font-semibold md:px-6">
+				<Icon aria-hidden="true" className="size-5 shrink-0 text-brand-700" />
+				{title}
+			</h2>
+			<div className="grid grid-cols-1 gap-4 p-4 text-sm leading-relaxed text-ink-secondary md:p-6">
+				{children}
+			</div>
+		</Card>
+	);
+}
+export function Facts({ rows }: { rows: [string, ReactNode][] }) {
+	return (
+		<dl className="divide-y divide-hairline rounded-xl bg-surface-subtle px-4">
+			{rows.map(([label, value]) => (
+				<div key={label} className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-3 py-2.5">
+					<dt>{label}</dt>
+					<dd className="font-medium text-ink-primary">{value}</dd>
+				</div>
+			))}
+		</dl>
+	);
+}
+export function Save({
+	pending,
+	disabled = false,
+	label,
+	onClick,
+}: {
+	pending: boolean;
+	disabled?: boolean;
+	label?: string;
+	onClick: () => void;
+}) {
+	const online = useOnline();
+	const t = useT();
+	return (
+		<Button
+			className="sm:justify-self-start"
+			disabled={!online || disabled}
+			loading={pending}
+			onClick={onClick}
+		>
+			{label ?? t("admin.save")}
+		</Button>
+	);
+}

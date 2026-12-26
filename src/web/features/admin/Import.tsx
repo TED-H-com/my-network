@@ -1,0 +1,291 @@
+import { useState } from "react";
+import { Link } from "wouter";
+import {
+	type ImportPreview,
+	type ImportReport,
+	importPreviewRequestSchema,
+} from "../../../shared/api.ts";
+import { joinBilingual } from "../../../shared/bilingual.ts";
+import { applyImport, previewImport } from "../../data/admin.ts";
+import { useT } from "../../i18n/index.tsx";
+import { Badge, Card, LoadMore, Select, TextField, useConfirm } from "../../ui/index.ts";
+import { Failure, Save, useAction } from "./common.tsx";
+import { decision, type Incoming } from "./logic.ts";
+
+function ReviewRow({
+	row,
+	choice,
+	choose,
+}: {
+	row: Incoming;
+	choice: string;
+	choose: (value: string) => void;
+}) {
+	const t = useT();
+	const { summary, position, counts, candidates } = row;
+	const name = joinBilingual(summary.name) || t("admin.unnamed");
+	const incoming = t("admin.position", { position, name });
+	return (
+		<Card as="article" padding="sm" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+			<div className="grid min-w-0 content-start gap-1.5">
+				<h3 className="text-base font-semibold text-ink-primary">{incoming}</h3>
+				<p className="whitespace-pre-line">
+					{summary.roles
+						.map((role) =>
+							[
+								joinBilingual(role.organization),
+								joinBilingual(role.title),
+								role.isCurrent ? "" : t("admin.past"),
+							]
+								.filter(Boolean)
+								.join(" "),
+						)
+						.join("\n")}
+				</p>
+				<p>
+					{summary.phone} {summary.email}
+				</p>
+				<p>
+					{t("admin.counts", { roles: counts.roles, contacts: counts.contacts, tags: counts.tags })}
+				</p>
+				<div className="flex flex-wrap gap-2">
+					{counts.photo && <Badge>{t("admin.photo")}</Badge>}
+					{counts.note && <Badge>{t("admin.note")}</Badge>}
+				</div>
+				{row.extras.length > 0 && (
+					<p>
+						{t("admin.extras", {
+							values: row.extras.map((item) => `${item.label} · ${item.value}`).join(", "),
+						})}
+					</p>
+				)}
+				{row.skipped.length > 0 && (
+					<p className="text-warning-700">
+						{t("admin.ignored", { values: row.skipped.join(", ") })}
+					</p>
+				)}
+			</div>
+			<div className="grid min-w-0 content-start gap-3">
+				{row.duplicatePosition !== null && (
+					<p className="font-medium text-warning-700">
+						{t("admin.peer", { position: row.duplicatePosition })}
+					</p>
+				)}
+				{candidates.length > 0 && (
+					<h4 className="font-semibold text-warning-700">{t("admin.duplicates")}</h4>
+				)}
+				{candidates.map(({ personId, displayName, headline, reasons }, index) => (
+					<div className="rounded-lg bg-surface-subtle p-3" key={personId}>
+						<strong>{t("admin.position", { position: index + 1, name: displayName })}</strong>
+						{headline && (
+							<p>
+								{joinBilingual(headline.organization)} {joinBilingual(headline.title)}
+							</p>
+						)}
+						<p>{reasons.map((reason) => t(`admin.reasons.${reason}`)).join(" · ")}</p>
+					</div>
+				))}
+				<Select
+					label={t("admin.action", { incoming })}
+					value={choice}
+					onValueChange={choose}
+					options={[
+						{ value: "skip", label: t("admin.skip") },
+						{ value: "new", label: t("admin.new") },
+						...candidates.map((candidate, index) => ({
+							value: candidate.personId,
+							label: t("admin.merge", { name: candidate.displayName, index: index + 1 }),
+						})),
+					]}
+				/>
+			</div>
+		</Card>
+	);
+}
+
+function Results({ report, preview }: { report: ImportReport; preview: ImportPreview }) {
+	const t = useT();
+	const [limit, setLimit] = useState(50);
+	const names = new Map(
+		preview.contacts.map((row) => [
+			row.position,
+			joinBilingual(row.summary.name) || t("admin.unnamed"),
+		]),
+	);
+	const links = [...report.created, ...report.merged];
+	return (
+		<>
+			<h3 className="font-semibold text-ink-primary">{t("admin.report")}</h3>
+			<p>
+				{t("admin.totals", {
+					created: report.created.length,
+					merged: report.merged.length,
+					skipped: report.skipped.length,
+					failed: report.failed.length,
+				})}
+			</p>
+			{report.skipped.length > 0 && (
+				<p>{t("admin.ignored", { values: report.skipped.join(", ") })}</p>
+			)}
+			{report.failed.map(({ position, message }) => (
+				<p key={position} className="text-danger-700">
+					{t("admin.position", { position, name: message })}
+				</p>
+			))}
+			<div className="grid grid-cols-1 sm:grid-cols-2">
+				{links.slice(0, limit).map(({ position, personId }, i) => (
+					<Link
+						className="min-h-11 py-3 text-brand-700 underline"
+						key={position}
+						href={`/people/${personId}`}
+					>
+						{t(i < report.created.length ? "admin.added" : "admin.changed")} ·{" "}
+						{t("admin.position", { position, name: names.get(position) ?? personId })}
+					</Link>
+				))}
+			</div>
+			<LoadMore
+				autoLoad={false}
+				hasMore={limit < links.length}
+				onLoadMore={() => setLimit(limit + 50)}
+			/>
+		</>
+	);
+}
+function Review({
+	file,
+	preview,
+	reload,
+	setApplying,
+}: {
+	file: File;
+	preview: ImportPreview;
+	reload: () => void;
+	setApplying: (busy: boolean) => void;
+}) {
+	const [choices, setChoices] = useState<Record<number, string>>({});
+	const [limit, setLimit] = useState(30);
+	const t = useT();
+	const confirm = useConfirm();
+	const decisions = preview.contacts.map((row) => decision(row, choices[row.position]));
+	const created = decisions.filter((d) => d.action === "new").length;
+	const merged = decisions.filter((d) => d.action === "merge").length;
+	const apply = useAction(() => applyImport(file, preview, decisions), "all");
+	if (apply.data) return <Results report={apply.data} preview={preview} />;
+	const pending = t("admin.pending", {
+		created,
+		merged,
+		skipped: decisions.length - created - merged,
+	});
+	return (
+		<>
+			<p>
+				{t("admin.previewInfo", {
+					format: t(`admin.types.${preview.format}`),
+					encoding: preview.encoding,
+					count: preview.contacts.length,
+				})}
+			</p>
+			{preview.unmappedColumns.length > 0 && (
+				<p className="text-warning-700">
+					{t("admin.unmapped", { values: preview.unmappedColumns.join(", ") })}
+				</p>
+			)}
+			<p>{t("admin.reviewHint")}</p>
+			<fieldset disabled={apply.isPending} className="grid min-w-0 grid-cols-1 gap-3">
+				{preview.contacts.slice(0, limit).map((row) => {
+					const chosen = decision(row, choices[row.position]);
+					return (
+						<ReviewRow
+							key={row.position}
+							row={row}
+							choice={chosen.action === "merge" ? chosen.personId : chosen.action}
+							choose={(value) => setChoices({ ...choices, [row.position]: value })}
+						/>
+					);
+				})}
+				<LoadMore
+					autoLoad={false}
+					hasMore={limit < decisions.length}
+					onLoadMore={() => setLimit(limit + 30)}
+				/>
+			</fieldset>
+			<p>{pending}</p>
+			<Failure error={apply.error} reload={reload} />
+			<Save
+				label={t("admin.apply")}
+				pending={apply.isPending}
+				onClick={async () => {
+					if (await confirm({ title: t("admin.apply"), description: pending })) {
+						setApplying(true);
+						apply.mutate(undefined, { onSettled: () => setApplying(false) });
+					}
+				}}
+			/>
+		</>
+	);
+}
+
+export function Importer() {
+	const t = useT();
+	const [applying, setApplying] = useState(false);
+	const [file, setFile] = useState<File>();
+	const [encoding, setEncoding] = useState<ImportPreview["encoding"]>();
+	const preview = useAction(async () => {
+		if (!file) throw new Error(t("admin.chooseContacts"));
+		return previewImport(file, encoding);
+	}, "none");
+	return (
+		<>
+			<p>{t("admin.limits")}</p>
+			<fieldset
+				className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2"
+				disabled={preview.isPending || applying}
+			>
+				<TextField
+					className="min-w-0"
+					label={t("admin.chooseContacts")}
+					type="file"
+					accept=".vcf,.vcard,.csv,text/vcard,text/csv"
+					error={file?.size === 0 && t("admin.emptyFile")}
+					onChange={(event) => {
+						setFile(event.target.files?.[0]);
+						preview.reset();
+					}}
+				/>
+				<Select
+					label={t("admin.encoding")}
+					hint={t("admin.garbled")}
+					value={encoding ?? ""}
+					onValueChange={(value) => {
+						setEncoding(value ? (value as ImportPreview["encoding"]) : undefined);
+						preview.reset();
+					}}
+					options={[
+						{ value: "", label: t("admin.auto") },
+						...importPreviewRequestSchema.shape.encoding
+							.unwrap()
+							.options.map((value) => ({ value, label: value.toUpperCase() })),
+					]}
+				/>
+			</fieldset>
+			<Failure error={preview.error} />
+			{!preview.data && (
+				<Save
+					pending={preview.isPending}
+					disabled={!file?.size}
+					label={t("admin.preview")}
+					onClick={() => preview.mutate()}
+				/>
+			)}
+			{file && preview.data && (
+				<Review
+					setApplying={setApplying}
+					file={file}
+					preview={preview.data}
+					reload={() => preview.mutate()}
+				/>
+			)}
+		</>
+	);
+}

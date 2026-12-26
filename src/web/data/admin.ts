@@ -1,0 +1,228 @@
+import { z } from "zod";
+import * as api from "../../shared/api.ts";
+import { personDetailSchema } from "../../shared/model.ts";
+import {
+	ApiError,
+	errorFromResponse,
+	jsonBody,
+	queryString,
+	request,
+	requestNoContent,
+} from "./client.ts";
+import { sessionApi } from "./session.ts";
+
+const post = { method: "POST" };
+const remove = { method: "DELETE" };
+const feed = "/api/settings/calendar-feed";
+
+export const admin = {
+	settings: () => request("/api/settings", api.settingsSchema),
+	preferences: (input: api.Preferences) =>
+		request(
+			"/api/settings/preferences",
+			api.preferencesSchema,
+			jsonBody("PUT", api.preferencesInputSchema.parse(input)),
+		),
+	ai: (input: api.AiSettingsInput) =>
+		request(
+			"/api/settings/ai",
+			api.aiSettingsViewSchema,
+			jsonBody("PUT", api.aiSettingsInputSchema.parse(input)),
+		),
+	check: () => request("/api/settings/ai/check", api.aiCheckResultSchema, post),
+	face: (input: api.FaceSettings) =>
+		request(
+			"/api/settings/face",
+			api.faceSettingsSchema,
+			jsonBody("PUT", api.faceSettingsInputSchema.parse(input)),
+		),
+	models: () => request("/api/settings/face-models", api.faceStatusSchema),
+	install: () => request("/api/settings/face-models/install", api.faceStatusSchema, post),
+	storage: () => request("/api/settings/storage", api.storageInfoSchema),
+	dashboard: () => request("/api/dashboard", api.dashboardSchema),
+	feed: () => request(feed, api.calendarFeedStatusSchema),
+	createFeed: () => request(feed, api.calendarFeedCreatedSchema, post),
+	disableFeed: () => requestNoContent(feed, remove),
+	tokens: () => request("/api/tokens", api.apiTokenListSchema),
+	createToken: (input: api.ApiTokenCreate) =>
+		request(
+			"/api/tokens",
+			api.apiTokenCreatedSchema,
+			jsonBody("POST", api.apiTokenCreateSchema.parse(input)),
+		),
+	revoke: (id: string) =>
+		request(`/api/tokens/${encodeURIComponent(id)}/revoke`, api.apiTokenSchema, post),
+	deleteToken: (id: string) => requestNoContent(`/api/tokens/${encodeURIComponent(id)}`, remove),
+	session: sessionApi.get,
+	logout: sessionApi.logout,
+	sessions: () => request("/api/sessions", api.deviceSessionListSchema),
+	end: (id: string) => requestNoContent(`/api/sessions/${encodeURIComponent(id)}`, remove),
+	endOthers: () =>
+		request("/api/sessions/revoke-others", z.object({ ended: z.int().nonnegative() }), post),
+	change: (input: api.PassphraseChange) =>
+		requestNoContent("/api/passphrase", jsonBody("POST", api.passphraseChangeSchema.parse(input))),
+	people: (q: string, cursor?: string) =>
+		request(`/api/people${queryString({ q, cursor, limit: 12 })}`, api.personListSchema),
+	person: (id: string) => request(`/api/people/${encodeURIComponent(id)}`, personDetailSchema),
+	self: () => request("/api/self", api.selfSchema),
+	cards: (personId: string, cursor?: string) =>
+		request(`/api/cards${queryString({ personId, cursor, limit: 24 })}`, api.cardListSchema),
+};
+
+export type ContactFormat = "v3" | "v4" | "csv" | "google" | "json";
+export function exportUrl(
+	format: ContactFormat,
+	selection: Partial<api.ExportQuery>,
+	photos: boolean,
+) {
+	const { ids, ...filters } = api.exportQuerySchema.parse(selection);
+	// Explicit ids override all search fields on the server.
+	const params = api.peopleQueryParams(filters);
+	params.delete("cursor");
+	params.delete("limit");
+	if (ids) params.set("ids", ids.join(","));
+	const vcard = format === "v3" || format === "v4";
+	if (vcard) {
+		params.set("version", format === "v3" ? "3.0" : "4.0");
+		params.set("photos", photos ? "1" : "0");
+	}
+	const filename = vcard
+		? "contacts.vcf"
+		: format === "google"
+			? "google.csv"
+			: `contacts.${format}`;
+	return `/api/export/${filename}${params.size ? `?${params}` : ""}`;
+}
+
+export function backupUrl(photos: boolean) {
+	return `/api/backup${queryString({ photos })}`;
+}
+
+export function scanUrl(options: api.ScanSheetQuery) {
+	return `/api/print/scan-sheet.pdf${queryString(api.scanSheetQuerySchema.parse(options))}`;
+}
+
+// Digital cards have a total count, independent of the per-scan copy limit.
+export const digitalSheetSchema = api.scanSheetQuerySchema
+	.pick({ paper: true, cropMarks: true })
+	.extend({ count: z.int().positive() });
+export type SheetOptions = z.infer<typeof digitalSheetSchema>;
+export function digitalUrl(
+	personId: string,
+	identityId: string,
+	card: api.CardSvgQuery,
+	sheet?: SheetOptions,
+) {
+	const path = `/api/people/${encodeURIComponent(personId)}/identities/${encodeURIComponent(identityId)}`;
+	const query = api.cardSvgQuerySchema.parse(card);
+	return `${path}/${sheet ? "card-sheet.pdf" : "card.svg"}${queryString({ ...query, ...(sheet && digitalSheetSchema.parse(sheet)) })}`;
+}
+
+export async function cardPreview(url: string, signal: AbortSignal) {
+	const response = await fetch(url, { signal, credentials: "same-origin" });
+	if (!response.ok)
+		throw errorFromResponse(response.status, await response.json().catch(() => null));
+	const overflow = z
+		.array(z.string())
+		.parse(JSON.parse(decodeURIComponent(response.headers.get("X-Card-Overflow") ?? "[]")));
+	return { image: await response.blob(), overflow };
+}
+
+type Encoding = api.ImportPreview["encoding"];
+function contactForm(file: File, encoding?: Encoding) {
+	const input = api.importPreviewRequestSchema.parse({ file, encoding });
+	const form = new FormData();
+	form.set("file", input.file);
+	if (input.encoding) form.set("encoding", input.encoding);
+	return form;
+}
+export function previewImport(file: File, encoding?: Encoding) {
+	return request("/api/import/preview", api.importPreviewSchema, {
+		...post,
+		body: contactForm(file, encoding),
+	});
+}
+export function applyImport(
+	file: File,
+	preview: api.ImportPreview,
+	decisions: api.ImportDecision[],
+) {
+	const input = api.importApplyRequestSchema.parse({
+		file,
+		encoding: preview.encoding,
+		fileSha256: preview.fileSha256,
+		decisions,
+	});
+	const body = contactForm(input.file, input.encoding);
+	body.set("fileSha256", input.fileSha256);
+	body.set("decisions", JSON.stringify(input.decisions));
+	return request("/api/import/apply", api.importReportSchema, { ...post, body });
+}
+
+// The staged upload envelope is being introduced separately from the manifest.
+const manifest = api.backupManifestSchema.extend({ picturesIncluded: z.boolean().optional() });
+const inspectionSchema = z.object({
+	manifest,
+	uploadId: z.string().min(1),
+	expiresAt: z.iso.datetime(),
+});
+const report = api.restoreReportSchema.extend({ picturesIncluded: z.boolean().optional() });
+export type Inspection =
+	| z.infer<typeof inspectionSchema>
+	| { manifest: z.infer<typeof manifest>; uploadId: null; expiresAt: null };
+export type Report = z.infer<typeof report>;
+export interface Upload {
+	file: File;
+	signal: AbortSignal;
+	progress: (percent: number) => void;
+}
+function upload({ file, signal, progress }: Upload, path: string, field: string): Promise<unknown> {
+	return new Promise((resolve, reject) => {
+		signal.throwIfAborted();
+		const xhr = new XMLHttpRequest();
+		xhr.open("POST", path);
+		xhr.responseType = "json";
+		xhr.upload.onprogress = (e) => {
+			if (e.lengthComputable && e.total) progress(Math.floor((e.loaded * 100) / e.total));
+		};
+		xhr.onload = () => {
+			if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.response);
+			else reject(errorFromResponse(xhr.status, xhr.response));
+		};
+		xhr.onerror = () => reject(new ApiError("network", "Network error", 0));
+		xhr.onabort = () => reject(signal.reason);
+		const abort = () => xhr.abort();
+		signal.addEventListener("abort", abort, { once: true });
+		xhr.onloadend = () => signal.removeEventListener("abort", abort);
+		const body = new FormData();
+		body.set(field, file);
+		xhr.send(body);
+	});
+}
+
+export async function inspectBackup(input: Upload): Promise<Inspection> {
+	const path = "/api/backup/inspect";
+	try {
+		return inspectionSchema.parse(await upload(input, path, "file"));
+	} catch (error) {
+		// Older servers explicitly reject the new field and never retain the archive.
+		if (
+			!(
+				error instanceof ApiError &&
+				error.status === 400 &&
+				error.message === "A complete backup field is required"
+			)
+		)
+			throw error;
+		const result = manifest.parse(await upload(input, path, "backup"));
+		return { manifest: result, uploadId: null, expiresAt: null };
+	}
+}
+export async function restoreBackup(input: Upload, inspection: Inspection): Promise<Report> {
+	const path = "/api/backup/restore";
+	if (inspection.uploadId === null) return report.parse(await upload(input, path, "backup"));
+	return request(path, report, {
+		...jsonBody("POST", { uploadId: inspection.uploadId }),
+		signal: input.signal,
+	});
+}

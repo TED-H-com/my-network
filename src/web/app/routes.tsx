@@ -135,18 +135,21 @@ export const DESTINATIONS: readonly Destination[] = [
 	},
 	{
 		path: "/print",
+		component: lazy(() => import("../features/admin/Print.tsx")),
 		titleKey: "nav.print",
 		icon: Printer,
 		nav: "more",
 	},
 	{
 		path: "/export",
+		component: lazy(() => import("../features/admin/Export.tsx")),
 		titleKey: "nav.export",
 		icon: Download,
 		nav: "more",
 	},
 	{
 		path: "/settings",
+		component: lazy(() => import("../features/admin/Settings.tsx")),
 		titleKey: "nav.settings",
 		icon: Settings,
 		nav: "more",

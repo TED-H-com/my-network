@@ -1,0 +1,513 @@
+import { useQuery } from "@tanstack/react-query";
+import {
+	CalendarDays,
+	HardDrive,
+	KeyRound,
+	Languages,
+	LogOut,
+	Monitor,
+	ScanFace,
+	ShieldCheck,
+	Sparkles,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { useSearch } from "wouter";
+import {
+	type AiSettingsView,
+	type FaceSettings,
+	faceSettingsInputSchema,
+	type Preferences,
+	preferencesInputSchema,
+} from "../../../shared/api.ts";
+import { AI_PROVIDERS, type AiProvider, type UiLanguage } from "../../../shared/vocab.ts";
+import { usePageHeader } from "../../app/PageHeader.tsx";
+import { admin } from "../../data/admin.ts";
+import { queryKeys } from "../../data/keys.ts";
+import { useLanguage, useT } from "../../i18n/index.tsx";
+import {
+	Badge,
+	Button,
+	Card,
+	Checkbox,
+	ListRow,
+	SegmentedControl,
+	Select,
+	TextField,
+	useConfirm,
+} from "../../ui/index.ts";
+import { Calendar, Devices, Passphrase, Tokens } from "./Access.tsx";
+import {
+	Facts,
+	Failure,
+	Loaded,
+	Panel,
+	Save,
+	useAction,
+	useOnline,
+	useStorage,
+} from "./common.tsx";
+import { aiDraft, aiForm, bytes } from "./logic.ts";
+
+function useSettings() {
+	return useQuery({ queryKey: [...queryKeys.settings, "general"], queryFn: admin.settings });
+}
+
+function Region() {
+	const { language, setLanguage } = useLanguage();
+	const t = useT();
+	const settings = useSettings();
+	const [draft, setDraft] = useState<{
+		language: Preferences["language"];
+		defaultRegion: string;
+	}>();
+	const options = [
+		{ value: "zh-TW", label: t("nav.langZhTw") },
+		{ value: "en", label: t("nav.langEn") },
+	] as const;
+	const save = useAction(() => admin.preferences(preferencesInputSchema.parse(draft)), "all", true);
+	return (
+		<>
+			<p>{t("nav.language")}</p>
+			<SegmentedControl
+				fullWidth
+				options={options}
+				ariaLabel={t("nav.language")}
+				value={language}
+				onChange={setLanguage}
+			/>
+			<Loaded query={settings}>
+				{({ preferences }) => {
+					const value = draft ?? preferences;
+					return (
+						<>
+							<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+								<Select
+									disabled={save.isPending}
+									label={t("admin.language")}
+									value={value.language}
+									options={options}
+									onValueChange={(language) =>
+										setDraft({ ...value, language: language as UiLanguage })
+									}
+								/>
+								<TextField
+									disabled={save.isPending}
+									label={t("admin.region")}
+									hint={t("admin.iso")}
+									error={
+										!preferencesInputSchema.safeParse(value).success && t("admin.invalidRegion")
+									}
+									value={value.defaultRegion}
+									maxLength={2}
+									onValueChange={(code) =>
+										setDraft({ ...value, defaultRegion: code.toUpperCase() })
+									}
+								/>
+							</div>
+							<Failure
+								error={save.error}
+								reload={() => {
+									setDraft(undefined);
+									void settings.refetch();
+								}}
+							/>
+							<Save
+								pending={save.isPending}
+								disabled={!draft || !preferencesInputSchema.safeParse(draft).success}
+								onClick={() => save.mutate(undefined, { onSuccess: () => setDraft(undefined) })}
+							/>
+						</>
+					);
+				}}
+			</Loaded>
+		</>
+	);
+}
+
+function AI() {
+	const settings = useSettings();
+	const t = useT();
+	return (
+		<>
+			<Loaded query={settings}>
+				{({ ai }) => <Provider view={ai} reload={() => void settings.refetch()} />}
+			</Loaded>
+			<div className="grid gap-2 border-t border-hairline pt-4">
+				<h3 className="font-semibold text-ink-primary">{t("admin.disclosure")}</h3>
+				<p>{t("admin.cardData")}</p>
+				<p>{t("admin.searchData")}</p>
+				<p>{t("admin.tagData")}</p>
+			</div>
+		</>
+	);
+}
+
+function Provider({ view, reload }: { view: AiSettingsView; reload: () => void }) {
+	const [draft, setDraft] = useState<ReturnType<typeof aiDraft>>();
+	const value = draft ?? aiDraft(view);
+	const t = useT();
+	const confirm = useConfirm();
+	const online = useOnline();
+	const { input, missingKey, invalidUrl, valid, replace } = aiForm(view, value);
+	const save = useAction(() => admin.ai(input), "settings", true);
+	const check = useAction(admin.check, "none");
+	const locked = view.fromEnvironment;
+	const result = check.data;
+	const change = (patch: Partial<typeof value>) => {
+		setDraft({ ...value, ...patch });
+		check.reset();
+	};
+	const keyState = t(view.hasApiKey ? "admin.configured" : "admin.unset");
+	return (
+		<>
+			{locked && (
+				<p className="rounded-xl bg-surface-tint p-3 text-brand-700">{t("admin.environment")}</p>
+			)}
+			<fieldset
+				disabled={locked || save.isPending || check.isPending}
+				className="grid min-w-0 grid-cols-1 gap-4"
+			>
+				<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+					<Select
+						label={t("admin.provider")}
+						value={value.provider ?? ""}
+						onValueChange={(provider) =>
+							change({
+								provider: provider ? (provider as AiProvider) : null,
+								model: "",
+								key: "",
+								baseUrl: "",
+								clear: false,
+							})
+						}
+						options={[
+							{ value: "", label: t("admin.off") },
+							...AI_PROVIDERS.map((value) => ({ value, label: t(`admin.providers.${value}`) })),
+						]}
+					/>
+					{value.provider && (
+						<TextField
+							label={t("admin.model")}
+							value={value.model}
+							maxLength={200}
+							error={!locked && !value.model.trim() && t("common.required")}
+							onValueChange={(model) => change({ model })}
+						/>
+					)}
+				</div>
+				{value.provider === "openai-compatible" && (
+					<TextField
+						label={t("admin.base")}
+						type="url"
+						value={value.baseUrl}
+						error={!locked && invalidUrl && t("admin.invalidUrl")}
+						onValueChange={(baseUrl) => change({ baseUrl })}
+					/>
+				)}
+				{locked ? (
+					<Facts rows={[[t("admin.key"), keyState]]} />
+				) : (
+					value.provider && (
+						<>
+							<TextField
+								type="password"
+								label={t("admin.key")}
+								autoComplete="new-password"
+								maxLength={500}
+								disabled={value.clear}
+								hint={keyState}
+								error={missingKey && t("common.required")}
+								value={value.key}
+								onValueChange={(key) => change({ key })}
+							/>
+							{view.hasApiKey && (
+								<Checkbox
+									label={t("admin.clearKey")}
+									checked={value.clear}
+									onCheckedChange={(clear) => change({ clear, key: "" })}
+								/>
+							)}
+						</>
+					)
+				)}
+			</fieldset>
+			{!locked && (
+				<>
+					<Failure
+						error={save.error}
+						reload={() => {
+							setDraft(undefined);
+							reload();
+						}}
+					/>
+					<Save
+						pending={save.isPending}
+						disabled={!draft || !valid || check.isPending}
+						onClick={async () => {
+							if (
+								replace &&
+								!(await confirm({
+									title: t("admin.replaceKey"),
+									description: t("admin.keyWarning"),
+									tone: "danger",
+								}))
+							)
+								return;
+							save.mutate(undefined, { onSuccess: () => setDraft(undefined) });
+						}}
+					/>
+				</>
+			)}
+			{draft && !save.isPending && (
+				<Button
+					variant="secondary"
+					className="sm:justify-self-start"
+					onClick={() => {
+						setDraft(undefined);
+						save.reset();
+					}}
+				>
+					{t("common.cancel")}
+				</Button>
+			)}
+			<p>{t("admin.billed")}</p>
+			<Button
+				className="sm:justify-self-start"
+				variant="secondary"
+				loading={check.isPending}
+				disabled={!online || !!draft || !view.provider || save.isPending}
+				onClick={() => check.mutate()}
+			>
+				{t("admin.test")}
+			</Button>
+			<Failure error={check.error} />
+			{result && (
+				<output className="text-success-700">
+					{t("admin.latency", {
+						provider: t(`admin.providers.${result.provider}`),
+						model: result.model,
+						ms: result.latencyMs,
+					})}
+				</output>
+			)}
+		</>
+	);
+}
+
+function Thresholds({ face, reload }: { face: FaceSettings; reload: () => void }) {
+	const t = useT();
+	const [draft, setDraft] = useState<{ suggestThreshold: string; strongThreshold: string }>();
+	const value = draft ?? {
+		suggestThreshold: String(face.suggestThreshold),
+		strongThreshold: String(face.strongThreshold),
+	};
+	const input = {
+		suggestThreshold: Number(value.suggestThreshold),
+		strongThreshold: Number(value.strongThreshold),
+	};
+	const valid =
+		!!value.suggestThreshold &&
+		!!value.strongThreshold &&
+		faceSettingsInputSchema.safeParse(input).success;
+	const save = useAction(() => admin.face(input), "all", true);
+	return (
+		<>
+			<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				{(["suggestThreshold", "strongThreshold"] as const).map((key) => (
+					<TextField
+						key={key}
+						disabled={save.isPending}
+						type="number"
+						min={0}
+						max={1}
+						step="any"
+						label={t(`admin.${key}`)}
+						value={value[key]}
+						onValueChange={(v) => setDraft({ ...value, [key]: v })}
+					/>
+				))}
+			</div>
+			<p className={valid ? "" : "text-danger-700"}>{t("admin.thresholdHint")}</p>
+			<Failure
+				error={save.error}
+				reload={() => {
+					setDraft(undefined);
+					reload();
+				}}
+			/>
+			<Save
+				disabled={!draft || !valid}
+				pending={save.isPending}
+				onClick={() => save.mutate(undefined, { onSuccess: () => setDraft(undefined) })}
+			/>
+		</>
+	);
+}
+function Face() {
+	const t = useT();
+	const settings = useSettings();
+	const models = useQuery({
+		queryKey: [...queryKeys.settings, "models"],
+		queryFn: admin.models,
+		refetchInterval: (query) => (query.state.data?.state === "downloading" ? 1000 : false),
+	});
+	const install = useAction(admin.install);
+	return (
+		<>
+			<p>{t("admin.source")}</p>
+			<Loaded query={models}>
+				{(status) => (
+					<>
+						<Facts
+							rows={[
+								[t("admin.mode"), t(`admin.modes.${status.mode}`)],
+								[
+									t("admin.state"),
+									<Badge key="state" tone={status.state === "ready" ? "success" : "neutral"}>
+										{t(`admin.states.${status.state}`)}
+									</Badge>,
+								],
+								[t("admin.model"), status.model ?? "—"],
+								[t("admin.folder"), status.modelDir],
+							]}
+						/>
+						<p>{t("admin.modeHint")}</p>
+						{status.progress && (
+							<div>
+								<progress
+									aria-label={t("admin.install")}
+									className="w-full"
+									value={status.progress.received}
+									max={status.progress.total}
+								/>
+								{bytes(status.progress.received)} / {bytes(status.progress.total)}
+							</div>
+						)}
+						{status.error && (
+							<p role="alert" className="text-danger-700">
+								{status.error}
+							</p>
+						)}
+						{status.state !== "ready" && (
+							<Save
+								disabled={status.mode === "off" || status.state === "downloading"}
+								pending={install.isPending}
+								label={t("admin.install")}
+								onClick={() => install.mutate()}
+							/>
+						)}
+						<Failure error={install.error} />
+					</>
+				)}
+			</Loaded>
+			<Loaded query={settings}>
+				{({ face }) => <Thresholds face={face} reload={() => void settings.refetch()} />}
+			</Loaded>
+		</>
+	);
+}
+
+function Storage() {
+	const t = useT();
+	const storage = useStorage();
+	return (
+		<Loaded query={storage}>
+			{(s) => (
+				<>
+					<p>{t(s.backend === "local" ? "admin.local" : "admin.hosted")}</p>
+					<Facts
+						rows={[
+							[t("admin.backend"), s.backend],
+							[t("admin.database"), s.database.location],
+							[t("admin.databaseSize"), bytes(s.database.bytes)],
+							[t("admin.files"), s.files.location],
+							[t("admin.fileCount"), s.files.count],
+							[t("admin.fileSize"), bytes(s.files.bytes)],
+							[t("admin.free"), bytes(s.freeBytes)],
+							[t("admin.max"), bytes(s.maxUploadBytes)],
+						]}
+					/>
+				</>
+			)}
+		</Loaded>
+	);
+}
+
+const sections = [
+	["regionTitle", Languages, Region],
+	["ai", Sparkles, AI],
+	["face", ScanFace, Face],
+	["tokens", KeyRound, Tokens],
+	["devices", Monitor, Devices],
+	["pass", ShieldCheck, Passphrase],
+	["calendar", CalendarDays, Calendar],
+	["storage", HardDrive, Storage],
+] as const;
+
+export default function Settings() {
+	const t = useT();
+	const search = useSearch();
+	const current = new URLSearchParams(search).get("section");
+	const [desktop, setDesktop] = useState(() => window.matchMedia("(min-width: 768px)").matches);
+	useEffect(() => {
+		const media = window.matchMedia("(min-width: 768px)");
+		const update = () => setDesktop(media.matches);
+		media.addEventListener("change", update);
+		return () => media.removeEventListener("change", update);
+	}, []);
+	const active = sections.find(([key]) => key === current);
+	const detail = !desktop && !!active;
+	usePageHeader({ title: t("nav.settings"), back: detail ? "/settings" : false });
+	useEffect(() => {
+		if (desktop && current) document.getElementById(current)?.scrollIntoView();
+		else window.scrollTo(0, 0);
+	}, [current, desktop]);
+	const logout = useAction(admin.logout, "session");
+	const confirm = useConfirm();
+	const online = useOnline();
+	return (
+		<div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[15rem_minmax(0,1fr)]">
+			{!detail && (
+				<div className="grid gap-4 xl:sticky xl:top-20">
+					<Card padding="none" className="divide-y divide-hairline">
+						{sections.map(([key, Icon]) => (
+							<ListRow
+								key={key}
+								title={t(`admin.${key}`)}
+								href={`/settings?section=${key}`}
+								onClick={() => {
+									if (desktop) document.getElementById(key)?.scrollIntoView();
+								}}
+								leading={<Icon aria-hidden="true" className="size-5 text-brand-700" />}
+								className={key === current ? "bg-surface-tint" : ""}
+							/>
+						))}
+					</Card>
+					<Button
+						leadingIcon={LogOut}
+						variant="secondary"
+						disabled={!online}
+						loading={logout.isPending}
+						onClick={async () => {
+							if (await confirm({ title: t("auth.signOut"), description: t("admin.signout") }))
+								logout.mutate();
+						}}
+					>
+						{t("auth.signOut")}
+					</Button>
+					<Failure error={logout.error} />
+				</div>
+			)}
+			<div className="grid min-w-0 grid-cols-1 gap-6">
+				{sections.map(
+					([key, Icon, Component]) =>
+						(desktop || key === current) && (
+							<Panel id={key} key={key} title={t(`admin.${key}`)} icon={Icon}>
+								<Component />
+							</Panel>
+						),
+				)}
+			</div>
+		</div>
+	);
+}
