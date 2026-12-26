@@ -1,3 +1,4 @@
+import { adminZh } from "./areas/admin.ts";
 import { authZh } from "./areas/auth.ts";
 import { captureZh } from "./areas/capture.ts";
 import { cardsZh } from "./areas/cards.ts";
@@ -88,6 +89,7 @@ export const zhTW = {
 		relationship: "關係",
 		custom: "自訂",
 	},
+	admin: adminZh,
 	auth: authZh,
 	cards: cardsZh,
 	capture: captureZh,

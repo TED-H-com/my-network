@@ -1,0 +1,334 @@
+import { afterEach, expect, it, vi } from "vitest";
+import {
+	type AiSettingsView,
+	cardSvgQuerySchema,
+	scanSheetQuerySchema,
+} from "../../../shared/api.ts";
+import { bilingual } from "../../../shared/bilingual.ts";
+import {
+	admin,
+	applyImport,
+	backupUrl,
+	cardPreview,
+	digitalUrl,
+	exportUrl,
+	type Inspection,
+	inspectBackup,
+	previewImport,
+	restoreBackup,
+	scanUrl,
+} from "../../data/admin.ts";
+import { ApiError } from "../../data/client.ts";
+import { translate } from "../../i18n/index.tsx";
+import {
+	aiDraft,
+	aiForm,
+	bytes,
+	decision,
+	type Incoming,
+	mcpConfig,
+	occupied,
+	pictureStatus,
+	readFilter,
+	roleName,
+	timestamp,
+	uploadError,
+} from "./logic.ts";
+
+afterEach(() => vi.unstubAllGlobals());
+const ai: AiSettingsView = {
+	provider: "openai-compatible",
+	model: "model",
+	baseUrl: "http://127.0.0.1:8080",
+	hasApiKey: true,
+	fromEnvironment: false,
+};
+it("retains a key only at the same endpoint and marks destructive changes", () => {
+	const form = aiDraft(ai);
+	expect(form.key).toBe("");
+	expect(aiForm(ai, { ...form, baseUrl: `${ai.baseUrl}/` })).toMatchObject({
+		input: { apiKey: null },
+		replace: false,
+		valid: true,
+	});
+	expect(aiForm(ai, { ...form, baseUrl: "https://example.test" })).toMatchObject({
+		input: { apiKey: "" },
+		replace: true,
+	});
+	expect(aiForm(ai, { ...form, provider: "gemini" })).toMatchObject({
+		valid: false,
+		missingKey: true,
+	});
+	expect(aiForm(ai, { ...form, provider: "openai", key: " test " })).toMatchObject({
+		input: { apiKey: "test", baseUrl: null },
+		valid: true,
+	});
+	expect(aiForm(ai, { ...form, clear: true }).input.apiKey).toBe("");
+	expect(aiForm(ai, { ...form, provider: null }).input).toEqual({
+		provider: null,
+		apiKey: "",
+		baseUrl: null,
+		model: "",
+	});
+	expect(aiForm(ai, { ...form, baseUrl: "file:///bad" }).valid).toBe(false);
+	expect(aiForm(ai, { ...form, model: " " }).valid).toBe(false);
+});
+it("formats server sizes and timestamps and produces valid HTTP client JSON", () => {
+	expect([null, 0, 1024, 1572864, 2 ** 40].map(bytes)).toEqual([
+		"—",
+		"0 B",
+		"1 KiB",
+		"1.5 MiB",
+		"1 TiB",
+	]);
+	expect(timestamp("2026-01-01T23:30:00Z", "en")).toBe("Jan 1, 2026 23:30 UTC");
+	expect(
+		JSON.parse(mcpConfig("https://example.test:8443", "token")).mcpServers["my-network"],
+	).toEqual({
+		type: "http",
+		url: "https://example.test:8443/api/mcp",
+		headers: { Authorization: "Bearer token" },
+	});
+});
+it("preserves filters, groups, ids and archive state independent of pagination", () => {
+	const selection = readFilter(
+		"q=abc&any=one%7Ctwo,three&tagIds=a,b&limit=5&cursor=10&status=archived",
+	);
+	if (!selection.success) throw selection.error;
+	const link = new URL(exportUrl("v4", selection.data, true), "http://localhost");
+	expect(Object.fromEntries(link.searchParams)).toEqual({
+		version: "4.0",
+		photos: "1",
+		q: "abc",
+		any: "one|two,three",
+		tagIds: "a,b",
+		status: "archived",
+	});
+	expect(readFilter("status=missing").success).toBe(false);
+	expect(exportUrl("v3", { ids: ["a", "b"] }, false)).toBe(
+		"/api/export/contacts.vcf?ids=a%2Cb&version=3.0&photos=0",
+	);
+	expect(exportUrl("csv", {}, true)).toBe("/api/export/contacts.csv");
+	expect(exportUrl("google", {}, false)).toBe("/api/export/google.csv");
+	expect(exportUrl("json", {}, false)).toBe("/api/export/contacts.json");
+	expect(backupUrl(false)).toBe("/api/backup?photos=0");
+});
+it("keeps preview options in the digital print URL and enforces scan limits", () => {
+	const scan = scanSheetQuerySchema.parse({ cards: ["a", "b"], backs: "duplex", copies: 20 });
+	expect(scanUrl(scan)).toBe(
+		"/api/print/scan-sheet.pdf?cards=a%2Cb&paper=A4&size=90x54&backs=duplex&cropMarks=1&copies=20",
+	);
+	expect(() => scanUrl({ ...scan, copies: 21 })).toThrow();
+	expect(() => scanUrl({ ...scan, cards: Array(201).fill("a") })).toThrow();
+	const card = cardSvgQuerySchema.parse({ template: "minimal", script: "latin", photo: "1" });
+	const preview = digitalUrl("a", "b", card);
+	expect(() => digitalUrl("a", "b", card, { paper: "Letter", cropMarks: "0", count: 0 })).toThrow();
+	expect(preview).toContain(
+		"/api/people/a/identities/b/card.svg?template=minimal&script=latin&size=90x54&accent=%231e3a8a&photo=1",
+	);
+	expect(digitalUrl("a", "b", card, { paper: "Letter", cropMarks: "0", count: 4 })).toBe(
+		`${preview.replace("card.svg", "card-sheet.pdf")}&paper=Letter&cropMarks=0&count=4`,
+	);
+});
+it("joins the current titles of a bilingual role without displaying retired titles", () => {
+	expect(
+		roleName({
+			id: "id",
+			organization: null,
+			department: bilingual("甲", "A"),
+			titles: [
+				{ id: "t", title: bilingual("乙"), isCurrent: true, sourceCardId: null },
+				{ id: "u", title: bilingual("丙"), isCurrent: false, sourceCardId: null },
+			],
+			isPrimary: true,
+			isCurrent: true,
+			startDate: null,
+			endDate: null,
+			note: "",
+			contacts: [],
+			cardIds: [],
+		}),
+	).toBe("甲 A · 乙");
+});
+const row: Incoming = {
+	position: 1,
+	summary: { name: bilingual("甲"), roles: [], phone: "", email: "" },
+	counts: { roles: 0, contacts: 0, tags: 0, note: false, photo: false },
+	extras: [],
+	skipped: [],
+	duplicatePosition: null,
+	candidates: [],
+};
+it("never silently merges an ambiguous record or a stale candidate", () => {
+	expect(decision(row).action).toBe("new");
+	expect(decision({ ...row, duplicatePosition: 2 }).action).toBe("skip");
+	const match: Incoming = {
+		...row,
+		candidates: [{ personId: "a", displayName: "甲", headline: null, reasons: ["name"] }],
+	};
+	expect(decision(match).action).toBe("skip");
+	expect(decision(match, "a")).toEqual({ action: "merge", position: 1, personId: "a" });
+	expect(decision(match, "b").action).toBe("skip");
+	expect(decision(match, "new").action).toBe("new");
+});
+it("sends the original import file, encoding, digest and explicit decisions", async () => {
+	const file = new File(["abc"], "test.csv");
+	const sha = "a".repeat(64);
+	const send = vi.fn(async (path: string, init: RequestInit) => {
+		const body = init.body;
+		if (!(body instanceof FormData)) throw new Error("Expected multipart form");
+		expect(body.get("file")).toBe(file);
+		expect(body.get("encoding")).toBe("big5");
+		if (path === "/api/import/preview")
+			return Response.json({
+				format: "generic-csv",
+				encoding: "big5",
+				contacts: [row],
+				fileSha256: sha,
+				unmappedColumns: [],
+			});
+		expect(path).toBe("/api/import/apply");
+		expect(body.get("fileSha256")).toBe(sha);
+		expect(body.get("decisions")).toBe(JSON.stringify([decision(row)]));
+		return Response.json({
+			created: [{ personId: "a", position: 1 }],
+			skipped: [],
+			failed: [],
+			merged: [],
+		});
+	});
+	vi.stubGlobal("fetch", send);
+	const preview = await previewImport(file, "big5");
+	expect((await applyImport(file, preview, [decision(row)])).created[0]?.personId).toBe("a");
+	expect(() => applyImport(file, preview, [decision(row), decision(row)])).toThrow();
+});
+const inspection: Inspection = {
+	manifest: {
+		format: "my-network-backup",
+		version: 1,
+		createdAt: "2026-01-01T00:00:00Z",
+		appVersion: "1",
+		schemaVersion: "1",
+		tables: [],
+		blobs: { count: 0, bytes: 0 },
+		missingBlobs: [],
+		picturesIncluded: false,
+	},
+	uploadId: "stage",
+	expiresAt: "2026-01-01T01:00:00Z",
+};
+it("checks dashboard counts and preserves explicitly excluded pictures", () => {
+	const counts = { people: 0, cards: 0, organizations: 0, tags: 4, peopleWithFace: 0 };
+	expect(occupied({ counts, self: null })).toBe(false);
+	expect(occupied({ counts: { ...counts, cards: 1 }, self: null })).toBe(true);
+	expect(pictureStatus(inspection)).toBe(false);
+	expect(
+		pictureStatus({
+			...inspection,
+			manifest: {
+				...inspection.manifest,
+				picturesIncluded: undefined,
+				tables: [{ name: "blob", rows: 2, sha256: "a".repeat(64) }],
+			},
+		}),
+	).toBe(false);
+	expect(
+		pictureStatus({
+			...inspection,
+			manifest: {
+				...inspection.manifest,
+				picturesIncluded: undefined,
+				blobs: { count: 1, bytes: 15 },
+			},
+		}),
+	).toBe(true);
+});
+it("displays server limits, expiry and conflict details", () => {
+	const t = translate.bind(null, "en");
+	expect(
+		uploadError(new ApiError("payload_too_large", "large", 413, { maxBytes: 1024 }), t),
+	).toContain("1 KiB");
+	expect(uploadError(new ApiError("not_found", "gone", 404), t)).toContain("expired");
+	expect(uploadError(new ApiError("conflict", "schema mismatch", 409), t)).toContain(
+		"schema mismatch",
+	);
+	expect(uploadError(new ApiError("network", "failed", 0), t)).toContain("interrupted");
+});
+it("stages the file with progress and commits via JSON without uploading a second time", async () => {
+	const input = {
+		signal: new AbortController().signal,
+		file: new File(["abc"], "test.zip"),
+		progress: vi.fn(),
+	};
+	class UploadRequest {
+		status = 200;
+		response = inspection;
+		upload: { onprogress?: (event: Partial<ProgressEvent>) => void } = {};
+		onload?: () => void;
+		onloadend?: () => void;
+		open(method: string, path: string) {
+			expect([method, path]).toEqual(["POST", "/api/backup/inspect"]);
+		}
+		send(body: FormData) {
+			expect(body.get("file")).toBe(input.file);
+			this.upload.onprogress?.({ lengthComputable: true, loaded: 5, total: 10 });
+			this.onload?.();
+			this.onloadend?.();
+		}
+	}
+	vi.stubGlobal("XMLHttpRequest", UploadRequest);
+	const staged = await inspectBackup(input);
+	expect(staged).toEqual(inspection);
+	expect(input.progress).toHaveBeenCalledWith(50);
+	const report = {
+		createdAt: inspection.manifest.createdAt,
+		appVersion: "1",
+		rows: { person: 1 },
+		blobsWritten: 0,
+		blobsSkipped: 0,
+		missingBlobs: 0,
+		picturesIncluded: false,
+		aiKeyCleared: true,
+	};
+	const send = vi.fn(async () => Response.json(report));
+	vi.stubGlobal("fetch", send);
+	expect(await restoreBackup(input, staged)).toEqual(report);
+	expect(send).toHaveBeenCalledWith(
+		"/api/backup/restore",
+		expect.objectContaining({ body: JSON.stringify({ uploadId: "stage" }), method: "POST" }),
+	);
+	await expect(inspectBackup({ ...input, signal: AbortSignal.abort() })).rejects.toMatchObject({
+		name: "AbortError",
+	});
+});
+it("decodes preview overflow and surfaces HTTP errors", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response("<svg/>", {
+					headers: { "X-Card-Overflow": encodeURIComponent(JSON.stringify(["甲"])) },
+				}),
+			)
+			.mockResolvedValueOnce(
+				Response.json({ error: { code: "not_found", message: "missing" } }, { status: 404 }),
+			),
+	);
+	const signal = new AbortController().signal;
+	const result = await cardPreview("/preview", signal);
+	expect(result.overflow).toEqual(["甲"]);
+	expect(await result.image.text()).toBe("<svg/>");
+	await expect(cardPreview("/missing", signal)).rejects.toMatchObject({ message: "missing" });
+});
+it("validates thresholds before sending and parses AI key status without a secret", async () => {
+	const send = vi.fn(async () => Response.json({ ...ai, apiKey: "excluded" }));
+	vi.stubGlobal("fetch", send);
+	expect(() => admin.face({ suggestThreshold: 0.8, strongThreshold: 0.4 })).toThrow();
+	const input = aiForm(ai, aiDraft(ai)).input;
+	expect(await admin.ai(input)).toEqual(ai);
+	expect(send).toHaveBeenCalledWith(
+		"/api/settings/ai",
+		expect.objectContaining({ method: "PUT", body: JSON.stringify(input) }),
+	);
+});

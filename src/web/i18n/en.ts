@@ -1,3 +1,4 @@
+import { adminEn } from "./areas/admin.ts";
 import { authEn } from "./areas/auth.ts";
 import { captureEn } from "./areas/capture.ts";
 import { cardsEn } from "./areas/cards.ts";
@@ -88,6 +89,7 @@ export const en = {
 		relationship: "Relationship",
 		custom: "Custom",
 	},
+	admin: adminEn,
 	auth: authEn,
 	cards: cardsEn,
 	capture: captureEn,

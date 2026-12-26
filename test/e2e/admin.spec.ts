@@ -1,0 +1,394 @@
+import { readFile } from "node:fs/promises";
+import type { Page } from "@playwright/test";
+import { storageInfoSchema } from "../../src/shared/api.ts";
+import { MOCK_API_KEY } from "../../tools/mock-upstream/server.ts";
+import { renderTestCard } from "../helpers/images.ts";
+import { contact, identity, person } from "../helpers/people.ts";
+import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
+import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
+import { startE2EServer } from "./support/server.ts";
+
+async function check(page: Page) {
+	await expectImagesLoaded(page);
+	await expectNoHorizontalOverflow(page);
+}
+function button(page: Page, name: string) {
+	return page.getByRole("button", { name, exact: true });
+}
+async function confirm(page: Page) {
+	await page.getByRole("dialog").getByRole("button", { name: "確認", exact: true }).click();
+}
+async function settings(page: Page, name: string) {
+	await page.goto("/settings");
+	await page.getByRole("link", { name, exact: true }).click();
+	await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+	await check(page);
+}
+const address = "台北市測試區範例路八號";
+const name = "範例小星";
+async function seed({ api }: Installation) {
+	const edit = person(
+		{ local: name },
+		{
+			identities: [
+				identity({ local: "測試工坊" }, [{ local: "研究員" }], {
+					isPrimary: true,
+					contacts: [contact("address", address), contact("email", "star@example.test")],
+				}),
+			],
+		},
+	);
+	const result = await api.post("/api/people", { data: { edit, baseUpdatedAt: null } });
+	expect(result.status(), await result.text()).toBe(201);
+}
+test("AI uses the configured mock and displays latency, device, face models and storage", async ({
+	page,
+	installation,
+}) => {
+	await settings(page, "AI 名片辨識");
+	await expect(page.getByText(/伺服器環境變數已指定/)).toBeVisible();
+	await expect(page.getByLabel("服務供應商")).toBeDisabled();
+	await button(page, "測試連線").click();
+	await expect(page.getByText(/Gemini · mock-gemini-large · 延遲 \d+ ms/)).toBeVisible();
+	await check(page);
+	await settings(page, "登入裝置");
+	await expect(page.getByText("這部裝置", { exact: true })).toBeVisible();
+	await settings(page, "人臉辨識");
+	await expect(page.getByText("模型資料夾", { exact: true })).toBeVisible();
+	await settings(page, "儲存空間");
+	const storage = storageInfoSchema.parse(
+		await (await installation.api.get("/api/settings/storage")).json(),
+	);
+	await expect(page.getByText(storage.database.location, { exact: true })).toBeVisible();
+	await check(page);
+	await settings(page, "語言與地區");
+	await page.getByLabel("預設電話地區").fill("US");
+	await page
+		.getByRole("region", { name: "語言與地區" })
+		.getByRole("button", { name: "儲存" })
+		.click();
+	await expect(page.getByText("已儲存", { exact: true })).toBeVisible();
+	await page.reload();
+	await expect(page.getByLabel("預設電話地區")).toHaveValue("US");
+});
+test("read token and MCP configuration are shown once, then revoke and delete", async ({
+	page,
+	installation,
+}) => {
+	await settings(page, "API 權杖");
+	await page.getByLabel("權杖名稱").fill("測試助理");
+	await expect(page.getByLabel("權限", { exact: true })).toHaveValue("read");
+	await button(page, "建立權杖").click();
+	const token = await page.getByLabel("新權杖", { exact: true }).inputValue();
+	expect(token.length).toBeGreaterThan(20);
+	const config = await page.getByLabel("MCP 用戶端設定", { exact: true }).inputValue();
+	expect(JSON.parse(config)).toMatchObject({
+		mcpServers: {
+			"my-network": {
+				url: `${installation.url}/api/mcp`,
+				headers: { Authorization: `Bearer ${token}` },
+			},
+		},
+	});
+	await check(page);
+	await button(page, "已保存，隱藏內容").click();
+	await page.reload();
+	await expect(page.getByText("測試助理", { exact: true })).toBeVisible();
+	await expect(page.getByLabel("新權杖")).toHaveCount(0);
+	await expect(page.getByText(token)).toHaveCount(0);
+	await button(page, "撤銷權杖").click();
+	await confirm(page);
+	await expect(page.getByText("已撤銷", { exact: true })).toBeVisible();
+	await button(page, "刪除權杖").click();
+	await confirm(page);
+	await expect(page.getByText("尚無權杖")).toBeVisible();
+});
+
+test("change passphrase, sign out and sign in again", async ({ page, installation }) => {
+	await settings(page, "通行密語");
+	const next = `${PASSPHRASE} test 2`;
+	await page.getByLabel("目前的通行密語").fill(PASSPHRASE);
+	await page.getByLabel("新的通行密語").fill(next);
+	await page.getByLabel("再輸入一次通行密語").fill(next);
+	await button(page, "變更通行密語").click();
+	await confirm(page);
+	await expect(page.getByText("已儲存", { exact: true })).toBeVisible();
+	await page.goto(`${installation.url}/settings`);
+	await button(page, "登出").click();
+	await confirm(page);
+	await expect(page).toHaveURL(/\/login/);
+	await page.getByLabel("通行密語").fill(next);
+	await button(page, "登入").click();
+	await expect(page).toHaveURL(/\/settings$/);
+	await check(page);
+});
+
+test("calendar subscriptions work without cookies and stop on rotation or disable", async ({
+	page,
+	installation,
+	request,
+}) => {
+	await seed(installation);
+	await settings(page, "追蹤提醒日曆");
+	await button(page, "啟用日曆").click();
+	const field = page.getByLabel("私人日曆網址", { exact: true });
+	const first = await field.inputValue();
+	await check(page);
+	const ics = await request.get(first);
+	expect(ics.status()).toBe(200);
+	expect(await ics.text()).toContain("BEGIN:VCALENDAR");
+	await button(page, "更換連結").click();
+	await confirm(page);
+	await expect(field).not.toHaveValue(first);
+	const next = await field.inputValue();
+	expect((await request.get(first)).status()).toBe(404);
+	expect((await request.get(next)).status()).toBe(200);
+	await button(page, "關閉日曆").click();
+	await confirm(page);
+	await expect(field).toHaveCount(0);
+	expect((await request.get(next)).status()).toBe(404);
+});
+
+test("download all five contact formats with Chinese addresses", async ({ page, installation }) => {
+	await seed(installation);
+	await page.goto("/export");
+	await expect(page.getByText("已有資料，無法還原")).toBeVisible();
+	await check(page);
+	for (const [format, ext] of [
+		["vCard 3.0", "vcf"],
+		["vCard 4.0", "vcf"],
+		["CSV", "csv"],
+		["Google 聯絡人 CSV", "csv"],
+		["JSON", "json"],
+	] as const) {
+		const download = page.waitForEvent("download");
+		await button(page, `下載 ${format}`).click();
+		const file = await download;
+		expect(file.suggestedFilename()).toMatch(new RegExp(`^my-network-\\d{8}\\.${ext}$`));
+		const content = await readFile(await file.path(), "utf8");
+		if (format === "vCard 3.0") expect(content.replaceAll("\r\n ", "")).toContain(address);
+		if (ext === "vcf") expect(content).toContain(`VERSION:${format.slice(-3)}`);
+		if (ext === "csv") expect(content).toContain(address);
+		if (ext === "json") expect(content).toContain(name);
+	}
+});
+
+test("backup, inspect and restore on a second installation", async ({
+	page,
+	installation,
+	context,
+}) => {
+	await seed(installation);
+	await page.goto("/export");
+	const download = page.waitForEvent("download");
+	await button(page, "下載備份 ZIP").click();
+	const zip = await download;
+	expect(zip.suggestedFilename()).toMatch(/^my-network-backup-\d{8}-\d{4}\.zip$/);
+	const fresh = await startE2EServer();
+	try {
+		const setup = await context.request.post(`${fresh.url}/api/setup`, {
+			headers: { Origin: fresh.url },
+			data: { code: fresh.setupCode, passphrase: PASSPHRASE },
+		});
+		expect(setup.status(), await setup.text()).toBe(200);
+		await page.goto(`${fresh.url}/export`);
+		await page.getByLabel("選擇備份 ZIP").setInputFiles(await zip.path());
+		await button(page, "檢查備份").click();
+		await expect(page.getByRole("heading", { name: "備份內容" })).toBeVisible();
+		await check(page);
+		await button(page, "還原").click();
+		await confirm(page);
+		await expect(page.getByRole("heading", { name: "還原完成" })).toBeVisible();
+		await check(page);
+		const people = await context.request.get(`${fresh.url}/api/people`);
+		expect(await people.json()).toMatchObject({ items: [{ name: { local: name } }] });
+	} finally {
+		await fresh.stop();
+	}
+});
+
+test("import shows the match, skips by default and creates only when chosen", async ({
+	page,
+	installation,
+}) => {
+	await seed(installation);
+	await page.goto("/export");
+	await page.getByLabel("選擇 vCard 或 CSV").setInputFiles({
+		name: "sample.vcf",
+		mimeType: "text/vcard",
+		buffer: Buffer.from(
+			`BEGIN:VCARD\r\nVERSION:3.0\r\nFN:${name}\r\nEMAIL:star@example.test\r\nEND:VCARD\r\n`,
+		),
+	});
+	await button(page, "預覽匯入").click();
+	await expect(page.getByRole("heading", { name: "可能重複的聯絡人" })).toBeVisible();
+	await expect(page.getByText("測試工坊 研究員")).toBeVisible();
+	const choice = page.getByRole("combobox", { name: /處理方式/ });
+	await expect(choice).toHaveValue("skip");
+	await check(page);
+	await choice.selectOption("new");
+	await button(page, "確認匯入").click();
+	await confirm(page);
+	await expect(page.getByText(/新增 1 筆 · 更新 0 筆/)).toBeVisible();
+	await expect(page.getByRole("link", { name: /已新增/ })).toHaveAttribute("href", /^\/people\//);
+	await check(page);
+});
+
+test("print a card scan and preview a digital role", async ({ page, installation, context }) => {
+	await seed(installation);
+	const card = await installation.api.post("/api/cards", {
+		multipart: {
+			front: {
+				name: "scan.jpg",
+				mimeType: "image/jpeg",
+				buffer: await renderTestCard({ lines: [name] }),
+			},
+		},
+	});
+	expect(card.status(), await card.text()).toBe(201);
+	await page.goto("/print");
+	await page.getByRole("checkbox", { name: / · / }).check();
+	await check(page);
+	const pdf = context.waitForEvent("response", (r) => r.url().includes("scan-sheet.pdf"));
+	await button(page, "開啟列印 PDF").click();
+	expect((await pdf).headers()["content-type"]).toContain("application/pdf");
+	await page.getByText("數位名片列印", { exact: true }).click();
+	await page.getByRole("searchbox").fill(name);
+	await page.getByRole("button", { name: new RegExp(name) }).click();
+	await expect(page.getByRole("img", { name: "數位名片預覽" })).toBeVisible();
+	await check(page);
+	await page.getByLabel("版型").selectOption("modern");
+	await expect(page.getByLabel("版型")).toHaveValue("modern");
+	await check(page);
+});
+
+test("editable AI settings store a write-only key and test a compatible provider", async ({
+	context,
+	page,
+	installation,
+}) => {
+	const fresh = await startE2EServer({
+		env: {
+			MYNETWORK_AI_PROVIDER: "",
+			MYNETWORK_AI_MODEL: "",
+			MYNETWORK_AI_API_KEY: "",
+			MYNETWORK_AI_BASE_URL: "",
+		},
+	});
+	try {
+		const setup = await context.request.post(`${fresh.url}/api/setup`, {
+			headers: { Origin: fresh.url },
+			data: { code: fresh.setupCode, passphrase: PASSPHRASE },
+		});
+		expect(setup.status()).toBe(200);
+		await page.goto(`${fresh.url}/settings?section=ai`);
+		const section = page.getByRole("region", { name: "AI 名片辨識" });
+		await section.getByLabel("服務供應商").selectOption("openai-compatible");
+		await section.getByLabel("模型", { exact: true }).fill("mock-openai");
+		await section.getByLabel("服務網址").fill(installation.mock.url);
+		const field = section.getByLabel("API 金鑰", { exact: true });
+		await field.fill(MOCK_API_KEY);
+		await section.getByRole("button", { name: "儲存" }).click();
+		await expect(section.getByText("已設定", { exact: true })).toBeVisible();
+		await expect(field).toHaveValue("");
+		await button(page, "測試連線").click();
+		await expect(page.getByText(/mock-openai · 延遲 \d+ ms/)).toBeVisible();
+		await check(page);
+	} finally {
+		await fresh.stop();
+	}
+});
+
+test("face threshold validation, narrow English screens and offline actions", async ({
+	page,
+	context,
+	installation,
+}) => {
+	await settings(page, "人臉辨識");
+	const section = page.getByRole("region", { name: "人臉辨識" });
+	const threshold = section.getByLabel("列為候選的相似度");
+	await threshold.fill("0.75");
+	const save = section.getByRole("button", { name: "儲存" });
+	await expect(save).toBeDisabled();
+	await threshold.fill("0.4");
+	await save.click();
+	await expect(page.getByText("已儲存", { exact: true })).toBeVisible();
+	await page.reload();
+	await expect(threshold).toHaveValue("0.4");
+	await page.setViewportSize({ width: 320, height: 730 });
+	await settings(page, "語言與地區");
+	await page
+		.getByRole("region", { name: "語言與地區" })
+		.getByRole("radio", { name: "English" })
+		.press("Space");
+	await expect(page.getByLabel("Default phone region")).toBeVisible();
+	await check(page);
+	await page.goto(`${installation.url}/export`);
+	const download = button(page, "Download backup ZIP");
+	await expect(download).toBeEnabled();
+	await check(page);
+	await context.setOffline(true);
+	await expect(download).toBeDisabled();
+	await context.setOffline(false);
+	await page.goto("/print");
+	await expect(page.getByRole("heading", { name: "Print scans" })).toBeVisible();
+	await check(page);
+});
+
+test("device sessions can be ended individually or in bulk", async ({
+	page,
+	request,
+	installation,
+}) => {
+	const signIn = async () =>
+		expect(
+			(
+				await request.post("/api/login", {
+					headers: { Origin: installation.url },
+					data: { passphrase: PASSPHRASE },
+				})
+			).ok(),
+		).toBeTruthy();
+	await signIn();
+	await settings(page, "登入裝置");
+	const end = button(page, "登出此裝置");
+	await expect(end).toHaveCount(2);
+	await button(page, "登出其他所有裝置").click();
+	await confirm(page);
+	await expect(end).toHaveCount(1);
+	await expect(page.getByText("這部裝置", { exact: true })).toBeVisible();
+	await signIn();
+	await page.reload();
+	await expect(end).toHaveCount(2);
+	await page
+		.getByRole("article")
+		.filter({ hasNotText: "這部裝置" })
+		.getByRole("button", { name: "登出此裝置" })
+		.click();
+	await confirm(page);
+	await expect(end).toHaveCount(1);
+	await check(page);
+});
+
+test("CSV preview shows unmapped columns and can add to an existing person", async ({
+	page,
+	installation,
+}) => {
+	await seed(installation);
+	await page.goto("/export");
+	await page.getByLabel("選擇 vCard 或 CSV").setInputFiles({
+		name: "sample.csv",
+		mimeType: "text/csv",
+		buffer: Buffer.from("Name,Email,Phone,Mystery\r\nExample,star@example.test,5550100,abc\r\n"),
+	});
+	await page.getByLabel("文字編碼").selectOption("utf-8");
+	await button(page, "預覽匯入").click();
+	await expect(page.getByText(/無法對應的欄位.*Mystery/)).toBeVisible();
+	const choice = page.getByRole("combobox", { name: /處理方式/ });
+	await expect(choice).toHaveValue("skip");
+	await choice.selectOption({ label: `加入第 1 筆 · ${name}` });
+	await button(page, "確認匯入").click();
+	await confirm(page);
+	await expect(page.getByText(/新增 0 筆 · 更新 1 筆/)).toBeVisible();
+	await check(page);
+});

@@ -1,0 +1,124 @@
+import {
+	type AiSettingsView,
+	aiSettingsInputSchema,
+	type Dashboard,
+	exportQuerySchema,
+	type ImportDecision,
+	type ImportPreview,
+} from "../../../shared/api.ts";
+import { joinBilingual } from "../../../shared/bilingual.ts";
+import type { Identity } from "../../../shared/model.ts";
+import type { UiLanguage } from "../../../shared/vocab.ts";
+import type { Inspection, Report } from "../../data/admin.ts";
+import { ApiError } from "../../data/client.ts";
+import { formatDate, type TranslateFn } from "../../i18n/index.tsx";
+
+export function timestamp(iso: string, language: UiLanguage) {
+	return `${formatDate(iso, language)} ${new Date(iso).toISOString().slice(11, 16)} UTC`;
+}
+export function bytes(value: number | null) {
+	if (value === null) return "—";
+	const unit = value < 1024 ? 0 : Math.min(4, Math.floor(Math.log2(value) / 10));
+	return `${Number((value / 1024 ** unit).toFixed(2))} ${["B", "KiB", "MiB", "GiB", "TiB"][unit]}`;
+}
+export function mcpConfig(origin: string, token: string) {
+	return JSON.stringify(
+		{
+			mcpServers: {
+				"my-network": {
+					type: "http",
+					url: new URL("/api/mcp", origin).href,
+					headers: { Authorization: `Bearer ${token}` },
+				},
+			},
+		},
+		null,
+		2,
+	);
+}
+export function aiDraft(view: AiSettingsView) {
+	return {
+		provider: view.provider,
+		model: view.model,
+		baseUrl: view.baseUrl ?? "",
+		key: "",
+		clear: false,
+	};
+}
+
+export function aiForm(view: AiSettingsView, draft: ReturnType<typeof aiDraft>) {
+	const { provider, model, key, clear } = draft;
+	const compatible = provider === "openai-compatible";
+	const baseUrl = compatible ? draft.baseUrl.trim().replace(/\/+$/, "") : null;
+	const changed =
+		provider !== view.provider || baseUrl !== (view.baseUrl?.replace(/\/+$/, "") ?? null);
+	// A stored credential must never follow a provider or endpoint change.
+	const apiKey = !provider || clear ? "" : key.trim() || (changed ? "" : null);
+	const input = { provider, model: provider ? model.trim() : "", baseUrl, apiKey };
+	const invalidUrl = compatible && (!baseUrl || !aiSettingsInputSchema.safeParse(input).success);
+	const keepsKey = apiKey === null && view.hasApiKey;
+	const missingKey = Boolean(provider && !compatible && !apiKey && !keepsKey && !clear);
+	return {
+		input,
+		invalidUrl,
+		missingKey,
+		valid:
+			!invalidUrl &&
+			!missingKey &&
+			(!provider || !!model.trim()) &&
+			aiSettingsInputSchema.safeParse(input).success,
+		replace: view.hasApiKey && apiKey !== null,
+	};
+}
+export function readFilter(search: string) {
+	const params = Object.fromEntries(new URLSearchParams(search));
+	return exportQuerySchema.safeParse(params);
+}
+export function occupied({ counts, self }: Pick<Dashboard, "counts" | "self">) {
+	return !!(self || counts.people || counts.cards || counts.organizations);
+}
+export function pictureStatus(inspection: Inspection, report?: Report) {
+	const { manifest } = inspection;
+	return (
+		report?.picturesIncluded ??
+		manifest.picturesIncluded ??
+		(manifest.blobs.count > 0 || manifest.missingBlobs.length > 0
+			? true
+			: manifest.tables.some((table) => table.name === "blob" && table.rows > 0)
+				? false
+				: null)
+	);
+}
+export function uploadError(error: Error | null, t: TranslateFn) {
+	if (!(error instanceof ApiError)) return undefined;
+	const limit = error.details.maxBytes;
+	if (error.status === 413)
+		return typeof limit === "number"
+			? t("admin.tooLarge", { limit: bytes(limit) })
+			: t("admin.large");
+	if (error.status === 404) return t("admin.expired");
+	if (error.status === 409) return t("admin.conflict", { message: error.message });
+	if (error.status === 0) return t("admin.network");
+	return undefined;
+}
+
+export type Incoming = ImportPreview["contacts"][number];
+export function decision(row: Incoming, value?: string): ImportDecision {
+	const position = row.position;
+	if (value === undefined)
+		value = row.candidates.length || row.duplicatePosition !== null ? "skip" : "new";
+	if (value === "new") return { position, action: "new" };
+	const match = row.candidates.find((c) => value === c.personId);
+	return match
+		? { position, action: "merge", personId: match.personId }
+		: { position, action: "skip" };
+}
+export function roleName(role: Identity) {
+	return [
+		role.organization && joinBilingual(role.organization.name),
+		joinBilingual(role.department),
+		...role.titles.filter((item) => item.isCurrent).map((item) => joinBilingual(item.title)),
+	]
+		.filter(Boolean)
+		.join(" · ");
+}
