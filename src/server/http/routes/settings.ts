@@ -64,13 +64,10 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 		const models = ctx.faceModels;
 		const { mode } = models.status();
 		if (mode === "off") throw new AppError("not_configured", "Face features are switched off");
-		if (mode === "auto") models.installInBackground();
-		else {
-			// Automatic installation is disabled in manual mode. An explicit request still runs once.
-			void models
-				.install()
-				.catch((error) => ctx.log.warn("Face model installation failed", { error }));
-		}
+		// An explicit request joins a download in progress but never waits for a scheduled retry.
+		void models
+			.install()
+			.catch((error) => ctx.log.warn("Face model installation failed", { error }));
 		return c.json(faceStatusSchema.parse(models.status()), 202);
 	});
 

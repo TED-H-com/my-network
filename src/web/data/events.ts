@@ -24,6 +24,8 @@ export function keysToRefresh(event: ServerEvent): readonly QueryKeyRoot[] {
 			];
 		case "person":
 			return [
+				"cards",
+				"card",
 				"people",
 				"person",
 				"self",
@@ -33,6 +35,10 @@ export function keysToRefresh(event: ServerEvent): readonly QueryKeyRoot[] {
 				"dashboard",
 				"review",
 			];
+		case "organization":
+			return ["organizations", "organization", "people", "person", "self", "dashboard"];
+		case "tags":
+			return ["tags", "people", "person", "self", "dashboard", "review"];
 		case "review":
 			return ["review", "dashboard", "people", "person", "cards", "card", "tags"];
 		case "system":
@@ -64,6 +70,8 @@ export function refreshFor(client: QueryClient, event: ServerEvent): void {
 export const LISTENED_EVENT_TYPES = [
 	"card",
 	"person",
+	"organization",
+	"tags",
 	"review",
 	"system",
 ] as const satisfies readonly ServerEvent["type"][];

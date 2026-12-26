@@ -1,8 +1,11 @@
+import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import { type ServerEvent, serverEventSchema } from "../../../shared/api.ts";
 import { createApiToken } from "../../auth/tokens.ts";
+import { type AppEnv, buildProxyList, requireAuth } from "../auth.ts";
+import { registerEventsRoutes } from "./events.ts";
 
 describe("server-sent events", () => {
 	let runtime: TestRuntime;
@@ -45,6 +48,8 @@ describe("server-sent events", () => {
 		const events: ServerEvent[] = [
 			{ type: "card", cardId: "a" },
 			{ type: "person", personId: "b" },
+			{ type: "organization", organizationId: "c" },
+			{ type: "tags" },
 			{ type: "review" },
 			{ type: "job" },
 			{ type: "system" },
@@ -79,6 +84,59 @@ describe("server-sent events", () => {
 		}
 		expect(active()).toBe(0);
 		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it.each(["session", "token"])("ends a revoked %s stream on the next heartbeat", async (kind) => {
+		const { ctx } = runtime;
+		const active = trackSubscriptions();
+		const app = new Hono<AppEnv>();
+		app.use("/api/*", requireAuth(ctx, buildProxyList([])));
+		const heartbeatMs = 100;
+		registerEventsRoutes(app, ctx, heartbeatMs);
+		const headers = new Headers({ Cookie: client.cookie });
+		let revoke = "/api/logout";
+		if (kind === "token") {
+			const { token, view } = await createApiToken(ctx.db, ctx.now().toISOString(), {
+				name: "stream",
+				scope: "read",
+			});
+			headers.set("Authorization", `Bearer ${token}`);
+			revoke = `/api/tokens/${view.id}/revoke`;
+		}
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const response = await app.request(path, { headers });
+		const reader = response.body?.getReader();
+		if (!reader) throw new Error("Expected an event stream");
+		try {
+			expect(active()).toBe(1);
+			ctx.events.publish({ type: "review" });
+			expect((await reader.read()).done).toBe(false);
+			expect((await client.request(revoke, { method: "POST" })).ok).toBe(true);
+			await vi.advanceTimersByTimeAsync(heartbeatMs);
+			expect((await reader.read()).done).toBe(true);
+			expect(active()).toBe(0);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			await reader.cancel();
+		}
+	});
+
+	it("checks again before sending an event once a positive check is five seconds old", async () => {
+		const active = trackSubscriptions();
+		vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+		const reader = (await client.request(path)).body?.getReader();
+		if (!reader) throw new Error("Expected an event stream");
+		try {
+			runtime.ctx.events.publish({ type: "review" });
+			expect((await reader.read()).done).toBe(false);
+			expect((await client.request("/api/logout", { method: "POST" })).status).toBe(204);
+			await vi.advanceTimersByTimeAsync(5_000);
+			runtime.ctx.events.publish({ type: "review" });
+			expect((await reader.read()).done).toBe(true);
+			expect(active()).toBe(0);
+		} finally {
+			await reader.cancel();
+		}
 	});
 
 	it("requires authentication, allows read tokens and never keeps a HEAD subscription", async () => {

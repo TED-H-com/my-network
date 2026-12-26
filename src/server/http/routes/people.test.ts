@@ -11,6 +11,7 @@ import {
 	duplicateScanSchema,
 	mergeResultSchema,
 	personListSchema,
+	type ServerEvent,
 	selfSchema,
 	tagSuggestionOutcomeSchema,
 } from "../../../shared/api.ts";
@@ -140,7 +141,15 @@ describe("people over HTTP", () => {
 		const scan = await post("/duplicates/scan");
 		expect(duplicateScanSchema.parse(await scan.json())).toEqual({ scanned: 2, opened: 1 });
 		expect((await list("")).total).toBe(2);
+		const events: ServerEvent[] = [];
+		const unsubscribe = runtime.ctx.events.subscribe((event) => events.push(event));
 		const merged = await (await post(`/${keptId}/merge`, { mergedId })).json();
+		unsubscribe();
+		expect(events).toEqual([
+			{ type: "person", personId: keptId },
+			{ type: "person", personId: mergedId },
+			{ type: "review" },
+		]);
 		expect(merged).toEqual({ keptId, mergedId });
 		expect(mergeResultSchema.parse(merged)).toEqual({ keptId, mergedId });
 		expect((await get(mergedId)).id).toBe(keptId);

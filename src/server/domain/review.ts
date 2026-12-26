@@ -1,4 +1,4 @@
-import { z } from "zod";
+import type { ReviewQuery } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { ReviewItem } from "../../shared/model.ts";
@@ -172,13 +172,7 @@ export function reviewPayload<K extends ReviewKind>(
 	return parsed.data as ReviewPayloads[K];
 }
 
-export const reviewQuerySchema = z.object({
-	status: z.enum(["open", "resolved", "dismissed"]).default("open"),
-	kind: z.enum(REVIEW_KINDS).optional(),
-	limit: z.coerce.number().int().min(1).max(200).default(50),
-	cursor: z.string().optional(),
-});
-export type ReviewQuery = z.infer<typeof reviewQuerySchema>;
+export { type ReviewQuery, reviewQuerySchema } from "../../shared/api.ts";
 
 /** Newest first. Ids are time-ordered, so the id is the cursor. */
 export async function listReviewItems(

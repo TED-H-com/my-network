@@ -33,17 +33,21 @@ export function registerOrganizationsRoutes(app: Hono<AppEnv>, ctx: AppContext):
 	app.post("/api/organizations", async (c) => {
 		const input = organizationSaveSchema.parse(jsonTextSchema.parse(await c.req.text()));
 		const result = await saveOrganization(ctx, null, input, c.get("principal").actor);
+		ctx.events.publish({ type: "organization", organizationId: result.id });
 		return c.json(organizationDetailSchema.parse(result), 201);
 	});
 
 	app.put("/api/organizations/:id", async (c) => {
 		const input = organizationSaveSchema.parse(jsonTextSchema.parse(await c.req.text()));
 		const result = await saveOrganization(ctx, c.req.param("id"), input, c.get("principal").actor);
+		ctx.events.publish({ type: "organization", organizationId: result.id });
 		return c.json(organizationDetailSchema.parse(result));
 	});
 
 	app.delete("/api/organizations/:id", async (c) => {
-		await deleteOrganization(ctx, c.req.param("id"), c.get("principal").actor);
+		const organizationId = c.req.param("id");
+		await deleteOrganization(ctx, organizationId, c.get("principal").actor);
+		ctx.events.publish({ type: "organization", organizationId });
 		return c.body(null, 204);
 	});
 
@@ -55,12 +59,16 @@ export function registerOrganizationsRoutes(app: Hono<AppEnv>, ctx: AppContext):
 			mergedId,
 			c.get("principal").actor,
 		);
+		ctx.events.publish({ type: "organization", organizationId: result.keptId });
+		ctx.events.publish({ type: "organization", organizationId: result.mergedId });
 		return c.json(mergeResultSchema.parse(result));
 	});
 
 	app.post("/api/organizations/:id/unmerge", async (c) => {
 		const mergedId = c.req.param("id");
 		const { keptId } = await undoMergeOrganizations(ctx, mergedId, c.get("principal").actor);
+		ctx.events.publish({ type: "organization", organizationId: keptId });
+		ctx.events.publish({ type: "organization", organizationId: mergedId });
 		return c.json(mergeResultSchema.parse({ keptId, mergedId }));
 	});
 }

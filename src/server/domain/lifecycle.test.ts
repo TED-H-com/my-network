@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draft, draftIdentity, relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
@@ -120,6 +121,20 @@ describe("archiving and erasing", () => {
 		let stored = 0;
 		for await (const _ of ctx.blobs.list()) stored += 1;
 		expect(stored).toBe(blobsBefore - 2);
+	});
+
+	it("serializes the scheduled and pre-backup sweeps on the same installation", async () => {
+		const bytes = await renderTestCard();
+		await saveBlob(ctx, ctx.db, { bytes, mime: "image/jpeg" });
+		clock += 2 * 60 * 60 * 1000;
+		const remove = vi.spyOn(ctx.blobs, "delete");
+		const [scheduled, backup] = await Promise.all([
+			sweepUnreferencedBlobs(ctx),
+			sweepUnreferencedBlobs(ctx),
+		]);
+		expect(remove).toHaveBeenCalledTimes(1);
+		expect(scheduled).toEqual({ blobs: 1, bytes: bytes.length });
+		expect(backup).toEqual({ blobs: 0, bytes: 0 });
 	});
 
 	it("can erase a person and leave their cards as unassigned drafts", async () => {

@@ -20,6 +20,34 @@ describe("server events", () => {
 		expect([...LISTENED_EVENT_TYPES, "job"].sort()).toEqual([...all].sort());
 	});
 
+	it("refreshes related queries for organization, tag and person changes", () => {
+		const organization = { type: "organization", organizationId: "o1" } as const;
+		const tags = { type: "tags" } as const;
+		for (const event of [organization, tags]) {
+			expect(parseServerEvent(JSON.stringify(event))).toEqual(event);
+			expect(LISTENED_EVENT_TYPES).toContain(event.type);
+		}
+		expect(keysToRefresh(organization)).toEqual([
+			"organizations",
+			"organization",
+			"people",
+			"person",
+			"self",
+			"dashboard",
+		]);
+		expect(keysToRefresh(tags)).toEqual([
+			"tags",
+			"people",
+			"person",
+			"self",
+			"dashboard",
+			"review",
+		]);
+		expect(keysToRefresh({ type: "person", personId: "p1" })).toEqual(
+			expect.arrayContaining(["cards", "card"]),
+		);
+	});
+
 	it("refreshes what an event touches, and only that", async () => {
 		const client = new QueryClient();
 		const stale = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated === true;

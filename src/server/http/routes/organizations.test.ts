@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { identity, person } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
-import { mergeResultSchema, organizationListSchema } from "../../../shared/api.ts";
+import {
+	mergeResultSchema,
+	organizationListSchema,
+	type ServerEvent,
+} from "../../../shared/api.ts";
 import { organizationDetailSchema } from "../../../shared/model.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { savePerson } from "../../domain/people.ts";
@@ -56,7 +60,11 @@ describe("organizations over HTTP", () => {
 	});
 
 	it("edits, reports the latest timestamp on stale writes and deletes an unused organization", async () => {
+		const events: ServerEvent[] = [];
+		const unsubscribe = runtime.ctx.events.subscribe((event) => events.push(event));
 		const org = await add("Seahorse");
+		const changed = { type: "organization", organizationId: org.id };
+		expect(events.splice(0)).toEqual([changed]);
 		const path = `/${org.id}`;
 		const update = {
 			...input("Seahorse Labs"),
@@ -65,6 +73,7 @@ describe("organizations over HTTP", () => {
 		};
 		const saved = organizationDetailSchema.parse(await (await send("PUT", path, update)).json());
 		expect(saved).toMatchObject({ name: { latin: "Seahorse Labs" }, note: "Meet in May" });
+		expect(events.splice(0)).toEqual([changed]);
 		const stale = await send("PUT", path, {
 			...update,
 			note: "Discard",
@@ -75,8 +84,33 @@ describe("organizations over HTTP", () => {
 			error: { details: { updatedAt: saved.updatedAt } },
 		});
 		expect(await get(org.id)).toEqual(saved);
+		expect(events).toEqual([]);
 		expect((await client.request(root + path, { method: "DELETE" })).status).toBe(204);
+		unsubscribe();
+		expect(events).toEqual([changed]);
 		expect((await client.request(root + path)).status).toBe(404);
+	});
+
+	it("refuses to delete a merged organization and preserves the survivor's members and undo", async () => {
+		const acorn = await add("Acorn");
+		const oak = await add("Oak");
+		const edit = person(
+			{ latin: "Lee" },
+			{ identities: [identity(acorn.name, [{ latin: "Designer" }], { organizationId: acorn.id })] },
+		);
+		await savePerson(runtime.ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const before = await get(acorn.id);
+		expect(before.personCount).toBe(1);
+		expect((await send("POST", `/${acorn.id}/merge`, { mergedId: oak.id })).status).toBe(200);
+		const merged = await get(acorn.id);
+		const refused = await client.request(`${root}/${oak.id}`, { method: "DELETE" });
+		expect(refused.status).toBe(409);
+		expect(await refused.json()).toMatchObject({ error: { code: "conflict" } });
+		expect(await get(oak.id)).toEqual(merged);
+		expect(await get(acorn.id)).toEqual(merged);
+		expect((await send("POST", `/${oak.id}/unmerge`, {})).status).toBe(200);
+		expect(await get(oak.id)).toMatchObject({ id: oak.id, name: oak.name, members: [] });
+		expect(await get(acorn.id)).toMatchObject({ name: acorn.name, members: before.members });
 	});
 
 	it("keeps roles attached across a reversible merge and refuses to delete a member's organization", async () => {
@@ -89,13 +123,22 @@ describe("organizations over HTTP", () => {
 		await savePerson(runtime.ctx, null, { edit, baseUpdatedAt: null }, "owner");
 		const refused = await client.request(`${root}/${mergedId}`, { method: "DELETE" });
 		expect(refused.status).toBe(409);
+		const events: ServerEvent[] = [];
+		const unsubscribe = runtime.ctx.events.subscribe((event) => events.push(event));
+		const changes = [keptId, mergedId].map((organizationId) => ({
+			type: "organization",
+			organizationId,
+		}));
 		const merged = await send("POST", `/${keptId}/merge`, { mergedId });
+		expect(events.splice(0)).toEqual(changes);
 		expect(mergeResultSchema.parse(await merged.json())).toEqual({ keptId, mergedId });
 		expect(await get(mergedId)).toMatchObject({
 			id: keptId,
 			members: [{ person: { name: { latin: "Jane" } } }],
 		});
 		const undone = await client.request(`${root}/${mergedId}/unmerge`, { method: "POST" });
+		unsubscribe();
+		expect(events).toEqual(changes);
 		expect(mergeResultSchema.parse(await undone.json())).toEqual({ keptId, mergedId });
 		expect(await get(mergedId)).toMatchObject({ id: mergedId, personCount: 1 });
 		expect((await get(keptId)).members).toEqual([]);
