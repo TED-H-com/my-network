@@ -49,7 +49,7 @@ export const zhTW = {
 	},
 	bilingual: {
 		localLabel: "中文／原文",
-		latinLabel: "English／拉丁字母",
+		latinLabel: "英文／拉丁字母",
 		localPlaceholder: "例：王大明",
 		latinPlaceholder: "例：David Wang",
 	},

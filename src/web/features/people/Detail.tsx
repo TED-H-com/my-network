@@ -14,26 +14,28 @@ function CardWall({ cards }: { cards: PersonCard[] }) {
 	const t = useT();
 	const { language } = useLanguage();
 	return (
-		<div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+		<div className="grid gap-4 divide-y divide-hairline">
 			{cards.map((card, i) => {
 				const label = t("people.card", { n: i + 1 });
 				return (
 					<Link
 						key={card.id}
 						to={`/cards/${card.id}`}
-						className="space-y-1 rounded-xl text-sm text-brand-700"
+						className="space-y-1 pb-3 text-sm text-brand-700"
 					>
-						{card.images.length
-							? card.images.map((image) => (
-									<img
-										key={image.id}
-										loading="lazy"
-										alt={label}
-										src={blobUrl(image.thumbSha ?? image.displaySha)}
-										className="aspect-[5/3] w-full rounded-lg border border-hairline bg-surface-subtle object-contain"
-									/>
-								))
-							: label}
+						<div className="grid grid-cols-2 gap-3">
+							{card.images.length
+								? card.images.map((image) => (
+										<img
+											key={image.id}
+											loading="lazy"
+											alt={label}
+											src={blobUrl(image.thumbSha ?? image.displaySha)}
+											className="aspect-[5/3] w-full rounded-lg border border-hairline bg-surface-subtle object-contain"
+										/>
+									))
+								: label}
+						</div>
 						{card.receivedDate && <p>{formatDate(card.receivedDate, language)}</p>}
 						{card.occasion && <p>{card.occasion}</p>}
 						{card.note && <p className="whitespace-pre-wrap text-ink-secondary">{card.note}</p>}
@@ -62,7 +64,13 @@ function Details({ contacts }: { contacts: Contact[] }) {
 							return href ? (
 								<a
 									key={index === 0 ? "local" : "latin"}
-									className="flex min-h-11 items-center text-brand-700 hover:underline"
+									className={
+										contact.kind === "address" && index === 1 && contact.value
+											? "flex min-h-11 items-start text-sm text-ink-secondary hover:underline"
+											: contact.kind === "address" && contact.valueLatin
+												? "flex min-h-11 items-end text-brand-700 hover:underline"
+												: "flex min-h-11 items-center text-brand-700 hover:underline"
+									}
 									href={href}
 									target={href.startsWith("http") ? "_blank" : undefined}
 									rel="noreferrer"
@@ -168,7 +176,7 @@ function Relationship({ person }: { person: PersonDetail }) {
 					{person.nextFollowupDate ? formatDate(person.nextFollowupDate, language) : "—"}
 				</p>
 				{person.nextFollowupNote && (
-					<p className="whitespace-pre-wrap text-brand-700">{person.nextFollowupNote}</p>
+					<p className="whitespace-pre-wrap text-ink-primary">{person.nextFollowupNote}</p>
 				)}
 				{person.note && (
 					<p className="whitespace-pre-wrap border-t border-hairline pt-2">{person.note}</p>

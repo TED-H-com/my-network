@@ -173,41 +173,47 @@ export function Tags({ person }: { person: PersonDetail }) {
 	const remove = useChange((tag: TagSave) => peopleApi.tag(ids, tag, "remove"));
 	return (
 		<Card className="space-y-3" padding="sm">
-			{TAG_CATEGORIES.map((category) => {
-				const group = person.tags.filter((tag) => tag.category === category);
-				return (
-					group.length > 0 && (
-						<div key={category}>
-							<h3 className="mb-1 text-sm text-ink-secondary">{t(`tagCategories.${category}`)}</h3>
-							<div className="flex flex-wrap gap-2">
-								{group.map((tag) => (
-									<TagChip
-										className="[&>button]:size-11"
-										key={tag.id}
-										category={category}
-										label={tag.name}
-										onRemove={
-											online && !remove.isPending
-												? async () => {
-														if (
-															await confirm({
-																title: t("people.removeTag"),
-																description: t("people.removeTagConfirm", { n: 1, tag: tag.name }),
-																tone: "danger",
-															})
-														)
-															remove.mutate(tag);
-													}
-												: undefined
-										}
-									/>
-								))}
+			<div className="flex flex-wrap gap-x-4 gap-y-2">
+				{TAG_CATEGORIES.map((category) => {
+					const group = person.tags.filter((tag) => tag.category === category);
+					return (
+						group.length > 0 && (
+							<div key={category} className="flex flex-wrap items-center gap-2">
+								<h3 className="text-sm text-ink-secondary">{t(`tagCategories.${category}`)}</h3>
+								<div className="flex flex-wrap gap-2">
+									{group.map((tag) => (
+										<TagChip
+											className="[&>button]:size-11"
+											key={tag.id}
+											category={category}
+											label={tag.name}
+											removeDisabled={remove.isPending}
+											onRemove={
+												online
+													? async () => {
+															if (
+																await confirm({
+																	title: t("people.removeTag"),
+																	description: t("people.removeTagConfirm", {
+																		n: 1,
+																		tag: tag.name,
+																	}),
+																	tone: "danger",
+																})
+															)
+																remove.mutate(tag);
+														}
+													: undefined
+											}
+										/>
+									))}
+								</div>
 							</div>
-						</div>
-					)
-				);
-			})}
-			<Problem error={remove.error} />
+						)
+					);
+				})}
+				<Problem error={remove.error} />
+			</div>
 			<div className="flex flex-wrap items-start gap-2">
 				<Button
 					size="sm"

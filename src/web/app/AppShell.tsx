@@ -117,7 +117,7 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 				data-app-chrome
 				className="sticky top-0 z-20 border-b border-hairline bg-surface/95 backdrop-blur-sm pt-safe md:hidden"
 			>
-				<div className="flex min-h-14 items-center justify-between gap-2 px-4 py-1.5">
+				<div className="flex min-h-14 items-center justify-between gap-2 px-page py-1.5">
 					<div className="flex min-w-0 flex-1 items-center gap-2">
 						{hasBack && headerConfig.back !== undefined ? (
 							<BackControl back={headerConfig.back} />
@@ -164,9 +164,9 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 			{/* Tablet & desktop sticky page header (>= 768px) */}
 			<header
 				data-app-chrome
-				className="sticky top-0 z-10 hidden border-b border-hairline bg-surface/95 backdrop-blur-sm pr-safe md:block"
+				className="sticky top-0 z-10 hidden border-b border-hairline bg-surface/95 backdrop-blur-sm md:block"
 			>
-				<div className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-4 px-6 py-2">
+				<div className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-4 px-page py-2">
 					<div className="flex min-w-0 flex-1 items-center gap-2.5">
 						{hasBack && headerConfig.back !== undefined && <BackControl back={headerConfig.back} />}
 						<h1 className="m-0 truncate text-[22px] font-semibold leading-tight text-ink-primary lg:text-2xl">
@@ -309,7 +309,7 @@ export function AppShell({
 					href="#main-content"
 					data-print-hide
 					className={cx(
-						"sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50",
+						"sr-only left-4 top-4 focus:not-sr-only focus:fixed focus:z-50",
 						"focus:rounded-[var(--radius-control)] focus:bg-brand-700 focus:px-4 focus:py-2.5",
 						"focus:text-sm focus:font-medium focus:text-white",
 					)}
@@ -392,7 +392,7 @@ export function AppShell({
 					</nav>
 
 					{/* Language switch at bottom of sidebar */}
-					<div className="shrink-0 border-t border-hairline p-2.5 pb-safe lg:p-4">
+					<div className="shrink-0 border-t border-hairline p-2.5 pb-[max(0.625rem,var(--safe-bottom))] lg:p-4 lg:pb-[max(1rem,var(--safe-bottom))]">
 						<div className="hidden lg:block">
 							<SegmentedControl<UiLanguage>
 								fullWidth
@@ -435,7 +435,7 @@ export function AppShell({
 						id="main-content"
 						data-app-main
 						className={cx(
-							"mx-auto w-full max-w-5xl flex-1 px-4 pt-5 md:px-6 md:pt-7 md:pb-12 pr-safe",
+							"mx-auto w-full max-w-5xl flex-1 px-page pt-5 md:pt-7 md:pb-12",
 							showMobileTabBar ? "pb-28" : "pb-10",
 						)}
 					>

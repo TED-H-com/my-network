@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { APIRequestContext, Browser, Page, Request } from "@playwright/test";
+import sharp from "sharp";
 import { AppError } from "../../src/shared/errors.ts";
 import type { Screen } from "./screens.ts";
 
@@ -46,7 +47,10 @@ function observe(page: Page) {
 				// Chromium defers even decode() for lazy images far below the fold.
 				await page.waitForFunction(`() => {
 					const images = Array.from(document.images);
-					for (const image of images) if (image.loading === "lazy") image.loading = "eager";
+					for (const image of images) {
+						image.decoding = "sync";
+						if (image.loading === "lazy") image.loading = "eager";
+					}
 					return document.fonts.status === "loaded" && images.every(image => image.complete && image.naturalWidth > 0);
 				}`);
 				if (!pending.size && Date.now() - changed >= 500 && !errors.length) break;
@@ -59,6 +63,26 @@ function observe(page: Page) {
 		if (failures.length) throw new AppError("internal", failures.join("\n"));
 		return [...calls].sort();
 	};
+}
+
+// A decoded portrait can still be a blank compositor tile. Sample the centre
+// to avoid the rounded mask, image border and overlaid delete button.
+export async function portraitPainted(
+	png: Buffer,
+	box: { x: number; y: number; width: number; height: number },
+) {
+	const pixels = await sharp(png)
+		.extract({
+			left: Math.round(box.x + box.width / 4),
+			top: Math.round(box.y + box.height / 4),
+			width: Math.floor(box.width / 2),
+			height: Math.floor(box.height / 2),
+		})
+		.removeAlpha()
+		.greyscale()
+		.raw()
+		.toBuffer();
+	return pixels.some((value) => value !== pixels[0]);
 }
 
 export async function capture(
@@ -116,11 +140,51 @@ export async function capture(
 			)
 		)
 			throw new AppError("internal", "Horizontal overflow");
-		await page.screenshot({
-			path: join(out, entry.file),
-			fullPage: entry.fullPage,
-			animations: "disabled",
-		});
+		// Full-page screenshots can omit decoded images outside Chromium's painted tiles.
+		if (entry.fullPage) {
+			await page.evaluate(`async () => {
+				const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+				for (let y = 0; y < document.documentElement.scrollHeight; y += innerHeight) {
+					scrollTo(0, y);
+					await Promise.all(Array.from(document.images).filter(image => {
+						const { top, bottom } = image.getBoundingClientRect();
+						return bottom > 0 && top < innerHeight;
+					}).map(image => image.decode()));
+					await paint();
+				}
+				scrollTo(0, 0);
+				await paint();
+			}`);
+			// Returning to the top can evict the last raster tiles of long documents.
+			// Keep them in view while taking the shot, with fixed bars at the page edges.
+			const height = await page.evaluate<number>("document.documentElement.scrollHeight");
+			if (height > (page.viewportSize()?.height ?? 0)) {
+				await page.setViewportSize({ width, height });
+				await page.evaluate(`async () => {
+					await Promise.all(Array.from(document.images, image => image.decode()));
+					await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+				}`);
+			}
+		}
+		const portraits = entry.fullPage
+			? await page.locator("#person-photos img, fieldset label img").all()
+			: [];
+		const boxes = await Promise.all(portraits.map((portrait) => portrait.boundingBox()));
+		for (let attempt = 0; ; attempt++) {
+			const png = await page.screenshot({
+				path: join(out, entry.file),
+				fullPage: entry.fullPage,
+				animations: "disabled",
+			});
+			const painted = await Promise.all(boxes.map((box) => box && portraitPainted(png, box)));
+			if (painted.every(Boolean)) break;
+			if (attempt === 2) throw new AppError("internal", "Blank portrait in screenshot");
+			// Repaint in a fresh layer if Chromium dropped a tile on resize.
+			await page.evaluate(`async () => {
+				for (const image of document.images) image.style.willChange = "transform";
+				await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+			}`);
+		}
 		return { ...entry, calls };
 	} finally {
 		await context.close();

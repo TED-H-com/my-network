@@ -1,11 +1,14 @@
 import type { WidenStrings } from "../types.ts";
 export const captureZh = {
+	frontHint: "拍下名片正面，或從相簿選取",
+	drop: "拖放名片照片到這裡，或選擇檔案",
+	dropPortrait: "拖放照片到這裡，或選擇檔案",
 	front: "名片正面",
 	back: "名片背面",
 	portrait: "拍下這個人",
-	relationship: "關係紀錄",
+	relationship: "認識經過",
 	optional: "（選填）",
-	hint: "用人臉串起這個人的名片與職務，日後也能用照片找到對方。",
+	hint: "用人臉串起這個人的名片與身分，日後也能用照片找到對方。",
 	photo: "拍照",
 	retake: "重拍",
 	library: "從相簿選取",
@@ -30,10 +33,13 @@ export const captureZh = {
 	dateError: "請輸入有效日期",
 	progress: "第 {step} 步，共 4 步",
 	invalid: "無法預覽這張圖片，請重新選取。",
-	skipRelationship: "略過關係紀錄並儲存",
+	skipRelationship: "略過認識經過並儲存",
 	unknownProvider: "若已設定 AI，每張名片將計費辨識一次。",
 } as const;
 export const captureEn = {
+	frontHint: "Photograph the front or choose from your library",
+	drop: "Drop a card photo here, or choose a file",
+	dropPortrait: "Drop a photo here, or choose a file",
 	front: "Card front",
 	back: "Card back",
 	portrait: "Photograph the person",

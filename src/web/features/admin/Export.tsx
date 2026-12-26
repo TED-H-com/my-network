@@ -29,6 +29,7 @@ import {
 import {
 	Facts,
 	Failure,
+	FileField,
 	Loaded,
 	Panel,
 	Save,
@@ -243,18 +244,16 @@ function Restore() {
 				) : (
 					<>
 						<p>{t("admin.emptyOnly")}</p>
-						<TextField
-							type="file"
+						<FileField
+							file={file}
 							accept=".zip,application/zip"
-							className="min-w-0"
 							label={t("admin.chooseZip")}
 							disabled={busy}
-							onChange={(event) => {
-								setFile(event.target.files?.[0]);
+							onPick={(next) => {
+								setFile(next);
 								inspect.reset();
 								restore.reset();
 							}}
-							error={file?.size === 0 && t("admin.emptyFile")}
 						/>
 						{uploading && (
 							<div className="grid gap-2">

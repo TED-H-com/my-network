@@ -95,8 +95,8 @@ export function Sheet({
 				className={cx(
 					"relative inset-auto m-0 flex w-full flex-col overflow-hidden bg-surface p-0 text-ink-primary",
 					"shadow-[var(--shadow-overlay)]",
-					"max-h-[85dvh] rounded-t-[var(--radius-card)] border-t border-hairline pb-safe",
-					"md:h-full md:max-h-none md:max-w-md md:rounded-none md:border-t-0 md:border-l md:pr-safe",
+					"max-h-[85dvh] rounded-t-[var(--radius-card)] border-t border-hairline",
+					"md:h-full md:max-h-none md:max-w-md md:rounded-none md:border-t-0 md:border-l",
 					className,
 				)}
 			>
@@ -105,7 +105,7 @@ export function Sheet({
 					className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-hairline-strong md:hidden"
 				/>
 
-				<div className="flex items-start justify-between gap-3 border-b border-hairline px-5 py-4">
+				<div className="flex items-start justify-between gap-3 border-b border-hairline px-sheet py-4">
 					<div className="min-w-0 flex-1 pt-0.5">
 						<h2 id={titleId} className="m-0 text-lg font-semibold leading-snug text-ink-primary">
 							{title}
@@ -129,11 +129,13 @@ export function Sheet({
 				</div>
 
 				{children !== undefined && (
-					<div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+					<div className="flex-1 overflow-y-auto px-sheet pt-4 last:pb-[max(1rem,var(--safe-bottom))] pb-4">
+						{children}
+					</div>
 				)}
 
 				{footer !== undefined && (
-					<div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-hairline bg-surface-subtle px-5 py-3.5">
+					<div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-hairline bg-surface-subtle px-sheet pt-3.5 pb-[max(0.875rem,var(--safe-bottom))]">
 						{footer}
 					</div>
 				)}

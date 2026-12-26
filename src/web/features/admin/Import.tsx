@@ -8,8 +8,8 @@ import {
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import { applyImport, previewImport } from "../../data/admin.ts";
 import { useT } from "../../i18n/index.tsx";
-import { Badge, Card, LoadMore, Select, TextField, useConfirm } from "../../ui/index.ts";
-import { Failure, Save, useAction } from "./common.tsx";
+import { Badge, Card, LoadMore, Select, useConfirm } from "../../ui/index.ts";
+import { Failure, FileField, Save, useAction } from "./common.tsx";
 import { decision, type Incoming } from "./logic.ts";
 
 function ReviewRow({
@@ -82,7 +82,7 @@ function ReviewRow({
 								{joinBilingual(headline.organization)} {joinBilingual(headline.title)}
 							</p>
 						)}
-						<p>{reasons.map((reason) => t(`admin.reasons.${reason}`)).join(" · ")}</p>
+						<p>{reasons.map((reason) => t(`cards.match.${reason}`)).join(" · ")}</p>
 					</div>
 				))}
 				<Select
@@ -242,14 +242,12 @@ export function Importer() {
 				className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2"
 				disabled={preview.isPending || applying}
 			>
-				<TextField
-					className="min-w-0"
+				<FileField
 					label={t("admin.chooseContacts")}
-					type="file"
+					file={file}
 					accept=".vcf,.vcard,.csv,text/vcard,text/csv"
-					error={file?.size === 0 && t("admin.emptyFile")}
-					onChange={(event) => {
-						setFile(event.target.files?.[0]);
+					onPick={(next) => {
+						setFile(next);
 						preview.reset();
 					}}
 				/>

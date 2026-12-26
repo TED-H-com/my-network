@@ -138,7 +138,7 @@ test("calendar subscriptions work without cookies and stop on rotation or disabl
 	request,
 }) => {
 	await seed(installation);
-	await settings(page, "追蹤提醒日曆");
+	await settings(page, "聯絡提醒日曆");
 	await button(page, "啟用日曆").click();
 	const field = page.getByLabel("私人日曆網址", { exact: true });
 	const first = await field.inputValue();
@@ -222,13 +222,17 @@ test("import shows the match, skips by default and creates only when chosen", as
 }) => {
 	await seed(installation);
 	await page.goto("/export");
-	await page.getByLabel("選擇 vCard 或 CSV").setInputFiles({
+	await expect(page.getByText("尚未選擇檔案")).toBeVisible();
+	const selection = page.waitForEvent("filechooser");
+	await page.getByLabel("選擇 vCard 或 CSV").press("Enter");
+	await (await selection).setFiles({
 		name: "sample.vcf",
 		mimeType: "text/vcard",
 		buffer: Buffer.from(
 			`BEGIN:VCARD\r\nVERSION:3.0\r\nFN:${name}\r\nEMAIL:star@example.test\r\nEND:VCARD\r\n`,
 		),
 	});
+	await expect(page.getByText("sample.vcf")).toBeVisible();
 	await button(page, "預覽匯入").click();
 	await expect(page.getByRole("heading", { name: "可能重複的聯絡人" })).toBeVisible();
 	await expect(page.getByText("測試工坊 研究員")).toBeVisible();
@@ -256,7 +260,9 @@ test("print a card scan and preview a digital role", async ({ page, installation
 	});
 	expect(card.status(), await card.text()).toBe(201);
 	await page.goto("/print");
-	await page.getByRole("checkbox", { name: / · / }).check();
+	await expect(page.getByText("請先選擇名片")).toBeVisible();
+	await page.getByRole("checkbox", { name: "未填姓名" }).check();
+	await expect(page.getByText("已選 1 張（上限 200 張）")).toBeVisible();
 	await check(page);
 	const pdf = context.waitForEvent("response", (r) => r.url().includes("scan-sheet.pdf"));
 	await button(page, "開啟列印 PDF").click();

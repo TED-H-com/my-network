@@ -7,7 +7,7 @@ import {
 	parseCheckReason,
 	readFieldPath,
 } from "../../../shared/extraction.ts";
-import { CONTACT_KINDS, ORG_KINDS, TAG_CATEGORIES } from "../../../shared/vocab.ts";
+import { CONTACT_KINDS, ORG_KINDS, PHONE_KINDS, TAG_CATEGORIES } from "../../../shared/vocab.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
 	Badge,
@@ -22,6 +22,7 @@ import {
 	TextField,
 	useConfirm,
 } from "../../ui/index.ts";
+import { MoreFields } from "../../ui/MoreFields.tsx";
 import { newRole, shiftMarks } from "./model.ts";
 
 type Modify = (draft: CardDraft) => void;
@@ -114,7 +115,8 @@ export function DraftEditor({
 						(value.latin.length > 500 || value.local.length > 500) &&
 						t("cards.limit", { count: 500 })
 					}
-					className="[&>div]:grid-cols-2 [&_input]:min-w-0"
+					collapseLatin={!draft.uncertain.some((mark) => mark.path === `${path}.latin`)}
+					className="[&_input]:min-w-0"
 				/>
 				{marks(`${path}.local`)}
 				{marks(`${path}.latin`)}
@@ -134,7 +136,7 @@ export function DraftEditor({
 						edit((d) => Object.assign(rows(d)[i] as ExtractedContact, part));
 					return (
 						<div key={base} className="grid min-w-0 gap-2 border-t border-hairline pt-3">
-							<div className="flex items-end gap-1">
+							<div className="flex items-start gap-1">
 								<Select
 									containerClassName="flex-1 min-w-0"
 									label={t("cards.kind")}
@@ -148,13 +150,6 @@ export function DraftEditor({
 								{remove(path, i, t("cards.contact"), (d) => rows(d).splice(i, 1))}
 							</div>
 							{marks(`${base}.kind`)}
-							<TextField
-								label={t("cards.label")}
-								value={contact.label}
-								maxLength={100}
-								onValueChange={(label) => patch({ label })}
-							/>
-							{marks(`${base}.label`)}
 							{contact.kind === "address" ? (
 								<TextArea
 									label={t("cards.value")}
@@ -171,22 +166,48 @@ export function DraftEditor({
 								/>
 							)}
 							{marks(`${base}.value`)}
-							{(contact.kind === "address" || contact.valueLatin) && (
-								<TextArea
-									label={t("cards.addressLatin")}
-									maxLength={2000}
-									value={contact.valueLatin}
-									onValueChange={(valueLatin) => patch({ valueLatin })}
+							<MoreFields
+								filled={
+									!!(
+										contact.label ||
+										contact.valueLatin ||
+										(PHONE_KINDS.includes(contact.kind) && contact.extension) ||
+										draft.uncertain.some((mark) =>
+											["label", "valueLatin", "extension"].some(
+												(key) => mark.path === `${base}.${key}`,
+											),
+										)
+									)
+								}
+							>
+								{(contact.kind === "address" ||
+									contact.valueLatin ||
+									draft.uncertain.some((mark) => mark.path === `${base}.valueLatin`)) && (
+									<TextArea
+										label={t("cards.addressLatin")}
+										maxLength={2000}
+										value={contact.valueLatin}
+										onValueChange={(valueLatin) => patch({ valueLatin })}
+									/>
+								)}
+								{marks(`${base}.valueLatin`)}
+								<TextField
+									label={t("cards.label")}
+									value={contact.label}
+									maxLength={100}
+									onValueChange={(label) => patch({ label })}
 								/>
-							)}
-							{marks(`${base}.valueLatin`)}
-							<TextField
-								label={t("cards.ext")}
-								maxLength={20}
-								value={contact.extension}
-								onValueChange={(extension) => patch({ extension })}
-							/>
-							{marks(`${base}.extension`)}
+								{marks(`${base}.label`)}
+								{PHONE_KINDS.includes(contact.kind) && (
+									<TextField
+										label={t("cards.ext")}
+										maxLength={20}
+										value={contact.extension}
+										onValueChange={(extension) => patch({ extension })}
+									/>
+								)}
+								{marks(`${base}.extension`)}
+							</MoreFields>
 						</div>
 					);
 				})}
@@ -270,13 +291,17 @@ export function DraftEditor({
 						{role.titles.map((title, j) => {
 							const base = `${path}.titles[${j}]`;
 							return (
-								<div className="flex gap-1 items-end" key={base}>
+								<div className="relative" key={base}>
 									<div className="min-w-0 flex-1">
 										{pair(base, t("cards.title"), title, (d, v) => {
 											row(d).titles[j] = v;
 										})}
 									</div>
-									{remove(`${path}.titles`, j, t("cards.title"), (d) => row(d).titles.splice(j, 1))}
+									<div className="absolute -right-2 -top-2">
+										{remove(`${path}.titles`, j, t("cards.title"), (d) =>
+											row(d).titles.splice(j, 1),
+										)}
+									</div>
 								</div>
 							);
 						})}
@@ -306,11 +331,12 @@ export function DraftEditor({
 				{contacts(draft.sharedContacts, "sharedContacts", (d) => d.sharedContacts)}
 			</Card>
 			<Card className="grid gap-3">
+				<SectionHeader title={t("cards.other")} />
 				{draft.otherText.map((value, i) => {
 					const path = `otherText[${i}]`;
 					return (
 						<div key={path}>
-							<div className="flex items-end gap-2">
+							<div className="flex items-start gap-2">
 								<TextArea
 									containerClassName="flex-1 min-w-0"
 									label={t("cards.other")}
@@ -332,12 +358,13 @@ export function DraftEditor({
 					leadingIcon={Plus}
 					onClick={() => edit((d) => d.otherText.push(""))}
 				>
-					{t("cards.other")}
+					{t("cards.addOther")}
 				</Button>
+				<SectionHeader title={t("nav.tags")} />
 				{draft.tags.map((tag, i) => (
 					// biome-ignore lint/suspicious/noArrayIndexKey: Controlled fields follow the draft path and tags have no ids.
 					<div className="grid gap-2" key={`tags[${i}]`}>
-						<div className="flex items-end gap-2">
+						<div className="flex items-start gap-2">
 							<TextField
 								containerClassName="flex-1 min-w-0"
 								label={t("cards.tag")}
@@ -377,7 +404,7 @@ export function DraftEditor({
 					disabled={draft.tags.length >= 200}
 					onClick={() => edit((d) => d.tags.push({ name: "", category: "custom" }))}
 				>
-					{t("cards.tag")}
+					{t("cards.addTag")}
 				</Button>
 			</Card>
 		</>

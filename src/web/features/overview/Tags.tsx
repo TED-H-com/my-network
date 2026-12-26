@@ -8,7 +8,7 @@ import type { TagWithCount } from "../../../shared/model.ts";
 import { TAG_CATEGORIES } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { queryKeys } from "../../data/keys.ts";
-import { overviewApi, useChange } from "../../data/overview.ts";
+import { overviewApi, useChange, useDashboard } from "../../data/overview.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Badge,
@@ -36,17 +36,21 @@ function Suggestions() {
 	});
 	const clear = useChange(overviewApi.clearFailed);
 	const status = query.data;
+	const count = useDashboard().data?.review.byKind.tag_suggestion;
 	return (
 		<Card padding="sm">
-			<Link href="/review?kind=tag_suggestion" className={linkStyle}>
-				{t("overview.kind.tag_suggestion")}
-			</Link>
+			<SectionHeader title={t("overview.jobs")} />
 			<Status query={query} />
 			{status && (
 				<>
 					<p className="text-sm text-ink-secondary">
 						{t("overview.suggestStatus", { waiting: status.waiting, failed: status.failedCount })}
 					</p>
+					{count && count > 0 ? (
+						<Link href="/review?kind=tag_suggestion" className={linkStyle}>
+							{t("overview.toReview", { count })}
+						</Link>
+					) : null}
 					{status.failed.map((item) => (
 						<Link
 							className="block min-h-11 py-2 text-sm text-danger-700 hover:underline"
@@ -237,7 +241,7 @@ export default function Tags() {
 		/>
 	);
 	return (
-		<div className="grid items-start gap-5 wrap-anywhere lg:grid-cols-[minmax(0,1fr)_19rem] pr-4 md:pr-6">
+		<div className="grid items-start gap-5 wrap-anywhere lg:grid-cols-[minmax(0,1fr)_19rem]">
 			<div className="space-y-4">
 				{editing === "" ? (
 					<Card>{form()}</Card>
@@ -263,7 +267,11 @@ export default function Tags() {
 											href={`/people?tagIds=${item.id}`}
 										>
 											{item.name}
-											<Badge>{t("overview.count", { count: item.personCount })}</Badge>
+											<Badge>
+												{t(item.personCount === 1 ? "overview.onePerson" : "overview.count", {
+													count: item.personCount,
+												})}
+											</Badge>
 										</Link>
 										<IconButton
 											variant="ghost"

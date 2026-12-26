@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { contact, identity, person } from "../../../../test/helpers/people.ts";
 import { bilingual } from "../../../shared/bilingual.ts";
+import { emptyDraft } from "../../../shared/extraction.ts";
 import { organizationDetailSchema, personDetailSchema } from "../../../shared/model.ts";
 import { translate } from "../../i18n/index.tsx";
+import { newRole } from "../cards/model.ts";
 import {
 	byCategory,
 	faceBounds,
@@ -89,7 +91,18 @@ describe("review corrections", () => {
 	});
 	it("localizes labels and numbers roles from one", () => {
 		const t = translate.bind(null, "en");
-		expect(fieldLabel("identities[1].titles[2].latin", t)).toBe("Role · 2 · Title · 3 · Latin");
+		expect(fieldLabel("identities[1].titles[2].latin", t)).toBe("Title · Latin · Role 2");
+		const draft = emptyDraft();
+		const role = newRole(true);
+		role.organization = bilingual("測試組織", "Sample");
+		role.contacts.push({ kind: "address", value: "", valueLatin: "", label: "", extension: "" });
+		draft.identities.push(role);
+		expect(fieldLabel("identities[0].contacts[0].value", t, draft, "latin")).toBe(
+			"Address · Sample",
+		);
+		expect(fieldLabel("identities[0].contacts[0].extension", t, draft)).toBe(
+			"Address · Extension · 測試組織",
+		);
 		expect(fieldLabel("unknown-field", t)).toBe("unknown-field");
 	});
 });

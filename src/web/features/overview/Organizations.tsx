@@ -146,9 +146,16 @@ export function OrgResults({
 									key={item.id}
 									href={pick ? undefined : `/organizations/${item.id}`}
 									onClick={pick ? () => pick(item) : undefined}
-									title={<BilingualText value={item.name} />}
+									title={
+										<BilingualText
+											value={item.name}
+											className="whitespace-normal wrap-anywhere [&>span]:line-clamp-2"
+										/>
+									}
 									subtitle={<Badge>{t(`overview.org.${item.kind}`)}</Badge>}
-									trailing={t("overview.count", { count: item.personCount })}
+									trailing={t(item.personCount === 1 ? "overview.onePerson" : "overview.count", {
+										count: item.personCount,
+									})}
 								/>
 							))}
 						</Card>
@@ -168,7 +175,7 @@ export default function Organizations() {
 	const [sort, setSort] = useState<OrganizationsQuery["sort"]>("people");
 	const [creating, create] = useState(false);
 	return (
-		<div className="grid items-start gap-5 lg:grid-cols-[19rem_minmax(0,1fr)] pr-4 md:pr-6">
+		<div className="grid items-start gap-5 lg:grid-cols-[19rem_minmax(0,1fr)]">
 			<div className="space-y-4">
 				<SearchInput
 					label={t("overview.orgSearch")}

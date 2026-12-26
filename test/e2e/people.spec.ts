@@ -47,9 +47,12 @@ test("two bilingual roles, title history, digital cards and verbatim vCard addre
 	await expect(page.getByText("尚無聯絡人")).toBeVisible();
 	await button(page.getByRole("main"), "手動新增聯絡人").click();
 	await pair(page, "姓名").getByLabel("中文／原文").fill("星光測試員");
-	await pair(page, "姓名").getByLabel("English／拉丁字母").fill("Starlight Test");
+	await pair(page, "姓名").getByLabel("英文／拉丁字母").fill("Starlight Test");
 	await pair(role(page, 1), "組織").getByLabel("中文／原文").fill("測試星球公司");
-	await pair(role(page, 1), "組織").getByLabel("English／拉丁字母").fill("Sample Planet");
+	await pair(role(page, 1), "組織").getByLabel("英文／拉丁字母").fill("Sample Planet");
+	await expect(role(page, 1).getByLabel("開始日期")).toHaveCount(0);
+	await button(role(page, 1), "更多欄位").click();
+	await role(page, 1).getByLabel("開始日期").fill("2021-04-10");
 	await button(role(page, 1), "新增職稱").click();
 	await pair(role(page, 1), "職稱").getByLabel("中文／原文").fill("設計師");
 	await button(role(page, 1), "新增聯絡方式").click();
@@ -132,9 +135,9 @@ test("a live edit never clobbers the local draft, tags and follow-up can be chan
 	await button(page, "移除 測試組別").click();
 	await button(dialog, "確認").click();
 	await expect(button(page, "移除 測試組別")).toHaveCount(0);
-	await button(page, "跟進").click();
-	await dialog.getByLabel("下次跟進").fill("2030-01-02");
-	await dialog.getByLabel("跟進事項").fill("寄送樣本");
+	await button(page, "設定提醒").click();
+	await dialog.getByLabel("下次聯絡日期").fill("2030-01-02");
+	await dialog.getByLabel("下次聯絡事項").fill("寄送樣本");
 	await button(dialog, "儲存").click();
 	await expect(page.getByText("寄送樣本")).toBeVisible();
 	const contacted = page.waitForResponse(
@@ -298,11 +301,28 @@ test("upload and delete a photo, archive, restore and delete the contact", async
 		await (await installation.api.get(`/api/people/${p.id}`)).json(),
 	);
 	if (current.faces.some((face) => face.cropSha)) {
+		await expect(page.getByText("目前的大頭照")).toBeVisible();
+		await expect(button(page, "設為大頭照")).toHaveCount(0);
 		await page
-			.getByRole("button", { name: /設為大頭照/ })
-			.first()
-			.click();
+			.getByLabel("新增照片", { exact: true })
+			.setInputFiles("test/fixtures/faces/amelia-earhart-2.jpg");
+		await expect(page.getByRole("img", { name: "照片 2" })).toBeVisible();
+		const choose = button(page, "設為大頭照");
+		const crop = page.locator("#person-photos div").filter({ has: choose }).locator("> img");
+		const src = await crop.evaluate((image: HTMLImageElement) => image.src);
+		await page.route(src, (route) => route.abort());
+		await page.reload();
+		const placeholder = page.locator("#person-photos span[role=img]");
+		await page.locator("#person-photos").scrollIntoViewIfNeeded();
+		await expect(placeholder).toBeVisible();
+		await expect(choose).toHaveCount(0);
+		await page.unroute(src);
+		await page.reload();
+		await choose.click();
 		await expect(button(page, "自動選擇大頭照")).toBeVisible();
+		await button(page, "刪除照片").first().click();
+		await button(page.getByRole("dialog"), "確認").click();
+		await expect(button(page, "刪除照片")).toHaveCount(1);
 	}
 	await button(page, "刪除照片").click();
 	const dialog = page.getByRole("dialog");

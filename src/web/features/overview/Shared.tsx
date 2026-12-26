@@ -1,4 +1,5 @@
 import { onlineManager } from "@tanstack/react-query";
+import { ChevronRight } from "lucide-react";
 import { type ReactNode, useSyncExternalStore } from "react";
 import { Link } from "wouter";
 import { blobUrl } from "../../../shared/api.ts";
@@ -100,17 +101,21 @@ export function PersonLink({
 	person,
 	children,
 	stack = false,
+	segments = false,
+	member = false,
 }: {
 	person: PersonSummary | PersonDetail;
 	children?: ReactNode;
 	stack?: boolean;
+	segments?: boolean;
+	member?: boolean;
 }) {
 	const t = useT();
 	const role = "headline" in person ? person.headline : null;
 	return (
 		<Link
 			href={`/people/${person.id}`}
-			className={`flex min-h-11 min-w-0 gap-3 rounded-xl py-2 hover:bg-surface-subtle wrap-anywhere ${stack ? "flex-col" : "items-center"}`}
+			className={`flex min-h-11 min-w-0 gap-3 rounded-xl py-2 hover:bg-surface-subtle wrap-anywhere ${stack ? "flex-col" : member ? "items-start" : "items-center"}`}
 		>
 			<Avatar
 				alt=""
@@ -127,11 +132,27 @@ export function PersonLink({
 				<span className="block text-sm text-ink-secondary">
 					{children ??
 						(role &&
-							[joinBilingual(role.organization), joinBilingual(role.title)]
-								.filter(Boolean)
-								.join(" · "))}
+							(segments ? (
+								<span className="flex flex-wrap gap-x-2">
+									{(["organization", "title"] as const).map((key) => (
+										<span className="inline-block max-w-full" key={key}>
+											{joinBilingual(role[key])}
+										</span>
+									))}
+								</span>
+							) : (
+								[joinBilingual(role.organization), joinBilingual(role.title)]
+									.filter(Boolean)
+									.join(" · ")
+							)))}
 				</span>
 			</span>
+			{member && (
+				<ChevronRight
+					aria-hidden="true"
+					className="ml-auto size-4 shrink-0 self-center text-ink-tertiary"
+				/>
+			)}
 		</Link>
 	);
 }

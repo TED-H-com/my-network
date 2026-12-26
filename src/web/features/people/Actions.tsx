@@ -203,10 +203,10 @@ export function Actions({ person }: { person: PersonDetail }) {
 	});
 	return (
 		<>
-			<div className="flex flex-wrap items-center gap-1">
+			<div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
 				<Button
 					size="sm"
-					variant="secondary"
+					variant="primary"
 					disabled={disabled}
 					leadingIcon={Pencil}
 					onClick={() => go(`/people/${person.id}/edit`)}
@@ -229,10 +229,10 @@ export function Actions({ person }: { person: PersonDetail }) {
 					leadingIcon={CalendarDays}
 					onClick={() => show("follow")}
 				>
-					{t("people.followup")}
+					{t("people.setReminder")}
 				</Button>
 				<Menu
-					className="ml-auto"
+					className="max-sm:[&>button]:w-full sm:ml-auto"
 					label={t("people.other")}
 					items={[
 						{

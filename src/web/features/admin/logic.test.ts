@@ -27,6 +27,7 @@ import {
 	bytes,
 	changeProvider,
 	decision,
+	deviceLabel,
 	filterModels,
 	type Incoming,
 	mcpConfig,
@@ -181,7 +182,10 @@ it("formats server sizes and timestamps and produces valid HTTP client JSON", ()
 		"1.5 MiB",
 		"1 TiB",
 	]);
-	expect(timestamp("2026-01-01T23:30:00Z", "en")).toBe("Jan 1, 2026 23:30 UTC");
+	expect(timestamp("2026-01-01T23:30:00Z", "en", "UTC")).toBe("Jan 1, 2026 23:30 UTC");
+	expect(timestamp("2026-01-01T23:30:00Z", "zh-TW", "Asia/Taipei")).toBe(
+		"2026年1月2日 07:30 Asia/Taipei",
+	);
 	expect(
 		JSON.parse(mcpConfig("https://example.test:8443", "token")).mcpServers["my-network"],
 	).toEqual({
@@ -431,4 +435,14 @@ it("validates thresholds before sending and parses AI key status without a secre
 		"/api/settings/ai",
 		expect.objectContaining({ method: "PUT", body: JSON.stringify(input) }),
 	);
+});
+
+it("recognizes browser and OS before shortening unknown device strings", () => {
+	expect(deviceLabel("Mozilla (Windows NT 10.0) Chrome/140 Safari/537 Edg/140")).toBe(
+		"Edge · Windows",
+	);
+	expect(deviceLabel("Mozilla (iPhone) Version/20 Mobile Safari/605")).toBe("Safari · iOS");
+	expect(deviceLabel("Mozilla (X11 Linux) Firefox/133")).toBe("Firefox · Linux");
+	expect(deviceLabel("Unknown")).toBe("Unknown");
+	expect(deviceLabel("x".repeat(90))).toBe(`${"x".repeat(71)}…`);
 });

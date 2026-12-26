@@ -11,7 +11,7 @@
 
 	--color-ink-primary: #0f172a;
 	--color-ink-secondary: #475569;
-	--color-ink-tertiary: #94a3b8;
+	--color-ink-tertiary: #607087;
 
 	--color-surface: #ffffff;
 	--color-surface-subtle: #f8fafc;
@@ -72,6 +72,7 @@ html {
 }
 
 body {
+	text-wrap: pretty;
 	margin: 0;
 	min-height: 100dvh;
 	background-color: var(--color-surface);
@@ -83,34 +84,63 @@ body {
 	-webkit-font-smoothing: antialiased;
 }
 
+@layer base {
+	h1,
+	h2,
+	h3,
+	h4,
+	h5,
+	h6 {
+		text-wrap: balance;
+	}
+	input[type="radio"] {
+		accent-color: var(--color-brand-700);
+	}
+}
+@utility px-page {
+	padding-left: max(1rem, var(--safe-left));
+	padding-right: max(1rem, var(--safe-right));
+	@media (width >= 48rem) {
+		padding-left: max(1.5rem, var(--safe-left));
+		padding-right: max(1.5rem, var(--safe-right));
+	}
+}
+
 :focus-visible {
 	outline: 2px solid var(--color-brand-500);
 	outline-offset: 2px;
 }
 
 /* Safe-area inset utilities for notches, home indicators and landscape rails. */
-.pt-safe {
+@utility pt-safe {
 	padding-top: var(--safe-top);
 }
 
-.pr-safe {
+@utility pr-safe {
 	padding-right: var(--safe-right);
 }
 
-.pb-safe {
+@utility pb-safe {
 	padding-bottom: var(--safe-bottom);
 }
 
-.pl-safe {
+@utility pl-safe {
 	padding-left: var(--safe-left);
 }
 
-.px-safe {
+@utility px-safe {
 	padding-left: var(--safe-left);
 	padding-right: var(--safe-right);
 }
 
-.mb-safe {
+@utility px-sheet {
+	padding-left: max(1.25rem, var(--safe-left));
+	padding-right: max(1.25rem, var(--safe-right));
+	@media (width >= 48rem) {
+		padding-left: 1.25rem;
+	}
+}
+@utility mb-safe {
 	margin-bottom: var(--safe-bottom);
 }
 

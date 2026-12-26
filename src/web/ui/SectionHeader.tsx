@@ -15,7 +15,7 @@ export function SectionHeader({ title, count, action, className }: SectionHeader
 				<h2 className="m-0 text-[13px] font-semibold tracking-wider uppercase text-ink-secondary">
 					{title}
 				</h2>
-				{count !== undefined && (
+				{count !== undefined && count > 0 && (
 					<span className="text-[13px] font-medium text-ink-tertiary">{count}</span>
 				)}
 			</div>

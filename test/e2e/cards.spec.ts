@@ -91,6 +91,13 @@ test("capture both sides and a face, review, then add a second role by mobile", 
 	await expect(page.getByRole("img", { name: "拍下這個人" })).toBeVisible();
 	await expect(page.locator("#main-content").getByText("待確認", { exact: true })).toBeVisible();
 	await expect(nameField(page)).toHaveValue("林測式");
+	await expect(button(page, "確認名片")).toHaveCount(0);
+	await expect(page.getByLabel("分機")).toHaveCount(0);
+	await button(page, "更多欄位").last().click();
+	await expect(page.getByLabel("分機")).toBeVisible();
+	await page.getByLabel("聯絡類型").selectOption("email");
+	await expect(page.getByLabel("分機")).toHaveCount(0);
+	await page.getByLabel("聯絡類型").selectOption("mobile");
 	await layout(page);
 	await nameField(page).fill("林測試");
 	await button(page, "確認無誤").click();
@@ -111,7 +118,7 @@ test("capture both sides and a face, review, then add a second role by mobile", 
 				).draft.uncertain,
 		)
 		.toEqual([]);
-	const face = page.getByRole("checkbox", { name: /照片中的臉孔/ }).first();
+	const face = page.getByRole("checkbox", { name: /照片中的人臉/ }).first();
 	if (await face.count()) await face.check();
 	await button(page, "新聯絡人").click();
 	await confirmCard(page);
@@ -122,7 +129,7 @@ test("capture both sides and a face, review, then add a second role by mobile", 
 	await button(page, "查看這張名片").click();
 	await expect(page.getByText(/手機相同/)).toBeVisible({ timeout: 20000 });
 	await page.getByRole("button", { name: /是這位：林測試/ }).click();
-	await expect(page.getByText(/新增職務 藍星測試社/)).toBeVisible();
+	await expect(page.getByText(/新增身分 藍星測試社/)).toBeVisible();
 	const changed = await installation.api.post(`/api${path}/contacted`, {
 		data: { date: "2026-01-02" },
 	});
@@ -144,7 +151,7 @@ test("failed reading allows manual entry and saving before leaving", async ({
 	await button(page, "查看這張名片").click();
 	await expect(page.getByText("辨識失敗", { exact: true }).first()).toBeVisible({ timeout: 20000 });
 	await nameField(page).fill("方測試");
-	await button(page, "新增職務").click();
+	await button(page, "新增身分").click();
 	await page
 		.getByRole("group", { name: "組織名稱", exact: true })
 		.getByLabel("中文／原文")
@@ -236,7 +243,7 @@ test("stale draft and relationship saves keep the typed values until confirmed r
 		[
 			"relationship",
 			page.getByLabel("場合"),
-			"儲存關係紀錄",
+			"儲存認識經過",
 			{ ...opened.relationship, occasion: "另一場會議" },
 			"另一場會議",
 		],
@@ -351,7 +358,7 @@ test("edit the outline, add and remove a back, restore and delete", async ({
 	);
 	await expect(page.getByText("辨識完成")).toBeVisible();
 	await page.getByLabel("場合").fill("第二場");
-	await button(page, "儲存關係紀錄").click();
+	await button(page, "儲存認識經過").click();
 	await button(page, "封存名片").click();
 	await accept(page);
 	await button(page, "還原名片").click();
@@ -462,13 +469,13 @@ test("search for an existing contact, edit the link and review title history", a
 		.getByRole("button", { name: /是這位：林測試/ })
 		.last()
 		.click();
-	const link = page.getByRole("combobox", { name: "連結至職務" });
+	const link = page.getByRole("combobox", { name: "連結至身分" });
 	const initial = await link.inputValue();
 	expect(initial).not.toBe("");
 	await link.selectOption("");
-	await expect(page.getByText(/新增職務 測試學社/)).toBeVisible();
+	await expect(page.getByText(/新增身分 測試學社/)).toBeVisible();
 	await link.selectOption(initial);
-	await page.getByRole("combobox", { name: "職務歷程" }).selectOption({ label: "名片較新" });
+	await page.getByRole("combobox", { name: "身分歷程" }).selectOption({ label: "名片較新" });
 	await expect(page.getByText(/改列為過去職稱/)).toBeVisible();
 	await layout(page);
 	await confirmCard(page);
@@ -479,4 +486,28 @@ test("search for an existing contact, edit the link and review title history", a
 	expect(person.identities).toHaveLength(1);
 	expect(person.identities[0]?.titles.find((t) => t.title.local === "主任")?.isCurrent).toBe(false);
 	expect(person.identities[0]?.titles.find((t) => t.title.local === "總監")?.isCurrent).toBe(true);
+});
+
+test("capture accepts a dropped front image and offers the appropriate primary action", async ({
+	page,
+	installation,
+}, info) => {
+	await page.goto(`${installation.url}/capture`);
+	const desktop = info.project.name === "desktop";
+	await expect(button(page, desktop ? "選擇檔案" : "拍照")).toHaveClass(/bg-brand-700/);
+	const bytes = await renderTestCard({ lines: ["測試工作室"] });
+	const drop = await page.evaluateHandle(
+		(data) => {
+			const transfer = new DataTransfer();
+			transfer.items.add(new File([new Uint8Array(data)], "front.jpg", { type: "image/jpeg" }));
+			return transfer;
+		},
+		[...bytes],
+	);
+	await button(page, "名片正面").dispatchEvent("drop", { dataTransfer: drop });
+	await drop.dispose();
+	await expect(page.getByRole("img", { name: "名片正面" })).toBeVisible();
+	await layout(page);
+	await button(page, "下一步").click();
+	await expect(page.getByRole("heading", { name: /名片背面/ })).toBeVisible();
 });

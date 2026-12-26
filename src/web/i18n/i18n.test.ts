@@ -61,7 +61,7 @@ describe("i18n dictionaries", () => {
 
 	it("contains required product signature labels", () => {
 		expect(translate("zh-TW", "bilingual.localLabel")).toBe("中文／原文");
-		expect(translate("zh-TW", "bilingual.latinLabel")).toBe("English／拉丁字母");
+		expect(translate("zh-TW", "bilingual.latinLabel")).toBe("英文／拉丁字母");
 		expect(translate("zh-TW", "app.updateAvailable")).toBe("有新版本，重新整理以更新");
 	});
 });

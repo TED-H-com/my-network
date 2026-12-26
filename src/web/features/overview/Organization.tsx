@@ -46,7 +46,7 @@ function Members({ org }: { org: OrganizationDetail }) {
 								count={members.length}
 							/>
 							{members.map((member) => (
-								<PersonLink key={member.identityId} person={member.person}>
+								<PersonLink member key={member.identityId} person={member.person}>
 									<span className="block">{joinBilingual(member.department)}</span>
 									{member.titles.map((title) => (
 										<span key={title.id} className="block">
@@ -139,7 +139,7 @@ function Detail({ id }: { id: string }) {
 	if (!org) return <Status query={query} />;
 	const name = joinBilingual(org.name);
 	return (
-		<div className="space-y-4 wrap-anywhere pr-4 md:pr-6">
+		<div className="space-y-4 wrap-anywhere">
 			<Status query={query} />
 			{id !== org.id && (
 				<Card tinted className="space-y-3">

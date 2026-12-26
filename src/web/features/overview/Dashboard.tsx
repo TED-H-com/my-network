@@ -81,9 +81,6 @@ function Reminder({ item, today, reload }: { item: Followup; today: string; relo
 				>
 					{t("overview.contacted")}
 				</Button>
-				<span className="flex-1 min-w-32 text-xs text-ink-secondary">
-					{t("overview.clearDate")}
-				</span>
 			</div>
 			<Problem error={contacted.error} reload={reload} />
 		</div>
@@ -117,7 +114,7 @@ function Pending({ data }: { data: Summary }) {
 						review.byKind[kind] > 0 && (
 							<ListRow
 								key={kind}
-								title={t(`overview.kind.${kind}`)}
+								title={<span className="whitespace-normal">{t(`overview.kind.${kind}`)}</span>}
 								trailing={<Badge tone="brand">{review.byKind[kind]}</Badge>}
 								href={`/review?kind=${kind}`}
 							/>
@@ -188,7 +185,7 @@ export default function Dashboard() {
 	const query = useDashboard();
 	const data = query.data;
 	return (
-		<div className="space-y-5 wrap-anywhere pr-4 md:pr-6">
+		<div className="space-y-5 wrap-anywhere">
 			<div className="flex flex-col gap-4 sm:flex-row sm:items-center">
 				<Button size="lg" leadingIcon={Camera} onClick={() => navigate("/capture")}>
 					{t("nav.capture")}
@@ -212,8 +209,8 @@ export default function Dashboard() {
 			</div>
 			<Status query={query} />
 			{data && (
-				<div className="grid items-start gap-5 lg:grid-cols-2">
-					<div className="space-y-5">
+				<div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
+					<div className="contents lg:block lg:space-y-5">
 						{(!data.aiConfigured || !data.self || data.faceState !== "ready") && (
 							<Card tinted padding="sm" className="flex flex-col items-start">
 								{!data.aiConfigured && (
@@ -230,8 +227,33 @@ export default function Dashboard() {
 							</Card>
 						)}
 						<Pending data={data} />
+						<Card as="section" className="max-lg:order-last" padding="sm">
+							<SectionHeader
+								title={t("overview.recent")}
+								action={
+									<Link className={linkStyle} href="/people?sort=recent">
+										{t("overview.all")}
+									</Link>
+								}
+							/>
+							{data.recentPeople.length === 0 ? (
+								<EmptyState
+									title={t("overview.noPeople")}
+									icon={Users}
+									action={
+										<Link className={linkStyle} href="/capture">
+											{t("nav.capture")}
+										</Link>
+									}
+								/>
+							) : (
+								data.recentPeople.map((person) => (
+									<PersonLink segments key={person.id} person={person} />
+								))
+							)}
+						</Card>
 					</div>
-					<div className="space-y-5">
+					<div className="contents lg:block lg:space-y-5">
 						<Card as="section" padding="sm">
 							<SectionHeader
 								title={t("overview.followups")}
@@ -241,7 +263,9 @@ export default function Dashboard() {
 									</Link>
 								}
 							/>
-							{data.followups.dueCount + data.followups.upcomingCount === 0 && (
+							{data.followups.dueCount + data.followups.upcomingCount > 0 ? (
+								<p className="pb-3 text-sm text-ink-secondary">{t("overview.clearDate")}</p>
+							) : (
 								<p className="pb-3 text-sm text-ink-secondary">{t("overview.noFollowups")}</p>
 							)}
 							{(["due", "upcoming"] as const).map(
@@ -262,29 +286,6 @@ export default function Dashboard() {
 											))}
 										</div>
 									),
-							)}
-						</Card>
-						<Card as="section" padding="sm">
-							<SectionHeader
-								title={t("overview.recent")}
-								action={
-									<Link className={linkStyle} href="/people?sort=recent">
-										{t("overview.all")}
-									</Link>
-								}
-							/>
-							{data.recentPeople.length === 0 ? (
-								<EmptyState
-									title={t("overview.noPeople")}
-									icon={Users}
-									action={
-										<Link className={linkStyle} href="/capture">
-											{t("nav.capture")}
-										</Link>
-									}
-								/>
-							) : (
-								data.recentPeople.map((person) => <PersonLink key={person.id} person={person} />)
 							)}
 						</Card>
 					</div>

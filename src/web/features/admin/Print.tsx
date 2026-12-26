@@ -180,33 +180,38 @@ function Thumbnail({
 	const { language } = useLanguage();
 	const t = useT();
 	const front = card.images.find((image) => image.side === "front");
-	const name =
-		joinBilingual(card.name) ||
-		joinBilingual(card.organization) ||
-		formatDate(card.receivedDate ?? card.createdAt, language);
-	const caption = t("admin.caption", { name, id: card.id.slice(-6) });
+	const details =
+		[joinBilingual(card.name), joinBilingual(card.organization)].filter(Boolean).join(" · ") ||
+		t("cards.unnamed");
+	const date = card.receivedDate && formatDate(card.receivedDate, language);
 	return (
-		<Checkbox
-			className="relative rounded-xl border border-hairline p-2 has-checked:border-brand-500 has-checked:bg-brand-50 [&>span:first-child]:absolute [&>span:first-child]:top-3 [&>span:first-child]:left-3 [&>span:last-child]:w-full"
-			checked={selected}
-			disabled={(!selected && limit) || !front}
-			onCheckedChange={toggle}
-			aria-label={caption}
-			label={
-				<>
-					{front && (
-						<img
-							className="aspect-[5/3] w-full rounded-lg bg-surface-muted object-contain"
-							loading="lazy"
-							alt={name}
-							src={blobUrl(front.thumbSha ?? front.croppedSha ?? front.originalSha)}
-						/>
-					)}
-					<span className="mt-2 block text-sm">{caption}</span>
-					{card.status === "draft" && <Badge tone="warning">{t("nav.review")}</Badge>}
-				</>
-			}
-		/>
+		<div className="relative rounded-xl border border-hairline p-2 has-checked:border-brand-500 has-checked:bg-brand-50">
+			{front && (
+				<img
+					className="aspect-[5/3] w-full rounded-lg bg-surface-muted object-contain"
+					loading="lazy"
+					alt={t("cards.cardAlt")}
+					src={blobUrl(front.thumbSha ?? front.croppedSha ?? front.originalSha)}
+				/>
+			)}
+			<Checkbox
+				className="w-full gap-2! items-start! before:absolute before:inset-0 [&>span:first-child]:mt-0.5"
+				checked={selected}
+				disabled={(!selected && limit) || !front}
+				onCheckedChange={toggle}
+				label={
+					<span className="block text-sm wrap-anywhere text-pretty">
+						{details}
+						{date && (
+							<span className="inline-block max-w-full text-[13px] text-ink-secondary">
+								&nbsp;·&nbsp;<time dateTime={card.receivedDate ?? undefined}>{date}</time>
+							</span>
+						)}
+					</span>
+				}
+			/>
+			{card.status === "draft" && <Badge tone="warning">{t("cards.status.draft")}</Badge>}
+		</div>
 	);
 }
 function Scans() {
@@ -271,7 +276,7 @@ function Scans() {
 								{list.length === 0 ? (
 									<EmptyState title={t("admin.noCards")} description={t("admin.moreCards")} />
 								) : (
-									<div className="grid grid-cols-2 items-stretch gap-3 sm:grid-cols-3">
+									<div className="grid grid-cols-1 items-stretch gap-3 min-[375px]:grid-cols-2 sm:grid-cols-3">
 										{list.map((card) => {
 											const checked = selected.some((item) => item.id === card.id);
 											return (
@@ -317,6 +322,7 @@ function Scans() {
 				/>
 				<Paper scan size={size} changeSize={setSize} sheet={sheet} changeSheet={setSheet} />
 				<OpenPdf url={parsed.success ? scanUrl(parsed.data) : null} />
+				{!selected.length && <p className="text-center text-sm">{t("admin.selectFirst")}</p>}
 			</div>
 		</div>
 	);

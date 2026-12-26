@@ -115,6 +115,7 @@ function Region() {
 									void settings.refetch();
 								}}
 							/>
+							{!draft && <p>{t("cards.unchanged")}</p>}
 							<Save
 								pending={save.isPending}
 								disabled={!draft || !preferencesInputSchema.safeParse(draft).success}
@@ -321,6 +322,7 @@ function Provider({
 							reload();
 						}}
 					/>
+					{!draft && <p>{t("cards.unchanged")}</p>}
 					<Save
 						pending={save.isPending}
 						disabled={!draft || !valid || check.isPending}
@@ -351,7 +353,7 @@ function Provider({
 					{t("common.cancel")}
 				</Button>
 			)}
-			<p>{t("admin.billed")}</p>
+
 			<Button
 				className="sm:justify-self-start"
 				variant="secondary"
@@ -361,6 +363,7 @@ function Provider({
 			>
 				{t("admin.test")}
 			</Button>
+			<p>{t("admin.billed")}</p>
 			<Failure error={check.error} />
 			{result && (
 				<output className="text-success-700">
@@ -416,6 +419,7 @@ function Thresholds({ face, reload }: { face: FaceSettings; reload: () => void }
 					reload();
 				}}
 			/>
+			{!draft && <p>{t("cards.unchanged")}</p>}
 			<Save
 				disabled={!draft || !valid}
 				pending={save.isPending}
@@ -498,7 +502,10 @@ function Storage() {
 					<p>{t(s.backend === "local" ? "admin.local" : "admin.hosted")}</p>
 					<Facts
 						rows={[
-							[t("admin.backend"), s.backend],
+							[
+								t("admin.backend"),
+								t(s.backend === "local" ? "admin.localStorage" : "admin.supabaseStorage"),
+							],
 							[t("admin.database"), s.database.location],
 							[t("admin.databaseSize"), bytes(s.database.bytes)],
 							[t("admin.files"), s.files.location],
@@ -547,14 +554,14 @@ export default function Settings() {
 	const confirm = useConfirm();
 	const online = useOnline();
 	return (
-		<div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[15rem_minmax(0,1fr)]">
+		<div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[18rem_minmax(0,1fr)]">
 			{!detail && (
 				<div className="grid gap-4 xl:sticky xl:top-20">
 					<Card padding="none" className="divide-y divide-hairline">
 						{sections.map(([key, Icon]) => (
 							<ListRow
 								key={key}
-								title={t(`admin.${key}`)}
+								title={<span className="whitespace-normal">{t(`admin.${key}`)}</span>}
 								href={`/settings?section=${key}`}
 								onClick={() => {
 									if (desktop) document.getElementById(key)?.scrollIntoView();

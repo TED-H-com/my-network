@@ -27,6 +27,15 @@ function Photo({
 	onPick: (file: File) => void;
 }) {
 	const t = useT();
+	const [desktop, setDesktop] = useState(
+		() => matchMedia("(pointer: fine), (min-width: 1024px)").matches,
+	);
+	useEffect(() => {
+		const media = matchMedia("(pointer: fine), (min-width: 1024px)");
+		const update = () => setDesktop(media.matches);
+		media.addEventListener("change", update);
+		return () => media.removeEventListener("change", update);
+	}, []);
 	const camera = useRef<HTMLInputElement>(null);
 	const library = useRef<HTMLInputElement>(null);
 	const [source, setSource] = useState("");
@@ -44,7 +53,18 @@ function Photo({
 			{kind === "portrait" && (
 				<p className="text-sm leading-relaxed text-ink-secondary">{t("capture.hint")}</p>
 			)}
-			<div className="aspect-[5/3] w-full rounded-xl bg-surface-subtle border border-dashed border-hairline-strong grid place-items-center overflow-hidden">
+			<button
+				type="button"
+				aria-label={t(`capture.${kind}`)}
+				onClick={() => library.current?.click()}
+				onDragOver={(event) => event.preventDefault()}
+				onDrop={(event) => {
+					event.preventDefault();
+					const first = event.dataTransfer.files[0];
+					if (first) onPick(first);
+				}}
+				className="aspect-[5/3] w-full rounded-xl bg-surface-subtle border border-dashed border-hairline-strong grid place-items-center overflow-hidden"
+			>
 				{source && !invalid ? (
 					<img
 						alt={t(`capture.${kind}`)}
@@ -53,9 +73,14 @@ function Photo({
 						className="w-full h-full min-h-0 min-w-0 object-contain"
 					/>
 				) : (
-					<Icon size={52} className="text-brand-500" strokeWidth={1.3} />
+					<span className="grid justify-items-center text-center gap-3 px-3 text-sm text-ink-secondary">
+						<Icon size={52} className="text-brand-500" strokeWidth={1.3} />
+						{desktop
+							? t(kind === "portrait" ? "capture.dropPortrait" : "capture.drop")
+							: kind === "front" && t("capture.frontHint")}
+					</span>
 				)}
-			</div>
+			</button>
 			{invalid && (
 				<p role="alert" className="text-danger-700">
 					{t("capture.invalid")}
@@ -81,7 +106,7 @@ function Photo({
 				<Button
 					size="lg"
 					leadingIcon={Camera}
-					variant={file ? "secondary" : "primary"}
+					variant={file || desktop ? "secondary" : "primary"}
 					onClick={() => camera.current?.click()}
 				>
 					{file ? t("capture.retake") : t("capture.photo")}
@@ -89,10 +114,11 @@ function Photo({
 				<Button
 					size="lg"
 					leadingIcon={ImagePlus}
-					variant="secondary"
+					className={desktop ? "order-first" : ""}
+					variant={desktop && !file ? "primary" : "secondary"}
 					onClick={() => library.current?.click()}
 				>
-					{t("capture.library")}
+					{t(desktop ? "admin.chooseFile" : "capture.library")}
 				</Button>
 			</div>
 		</>
@@ -186,7 +212,7 @@ export default function Capture() {
 									key={item}
 									className={cx(
 										"h-1 flex-1 rounded-full",
-										i <= index ? "bg-brand-600" : "bg-surface-muted",
+										i <= index ? "bg-brand-600" : "bg-hairline-strong",
 									)}
 								/>
 							))}

@@ -1,6 +1,6 @@
 import { type UseQueryResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { LucideIcon } from "lucide-react";
-import { type ReactNode, useSyncExternalStore } from "react";
+import { type ReactNode, useId, useSyncExternalStore } from "react";
 import { admin } from "../../data/admin.ts";
 import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
@@ -157,5 +157,54 @@ export function Save({
 		>
 			{label ?? t("admin.save")}
 		</Button>
+	);
+}
+
+export function FileField({
+	label,
+	accept,
+	file,
+	disabled,
+	onPick,
+}: {
+	label: string;
+	accept: string;
+	file: File | undefined;
+	disabled?: boolean;
+	onPick: (file: File | undefined) => void;
+}) {
+	const t = useT();
+	const id = useId();
+	return (
+		<div className="grid min-w-0 content-start gap-1.5">
+			<label htmlFor={id} className="text-sm font-medium text-ink-primary">
+				{label}
+			</label>
+			<div className="relative">
+				<input
+					id={id}
+					className="peer sr-only left-1 top-1"
+					type="file"
+					accept={accept}
+					disabled={disabled}
+					aria-describedby={`${id}-name`}
+					onChange={(event) => onPick(event.currentTarget.files?.[0])}
+				/>
+				<label
+					htmlFor={id}
+					className="inline-flex min-h-11 items-center rounded-xl border border-hairline px-4 font-medium text-ink-primary cursor-pointer hover:bg-surface-subtle peer-disabled:opacity-55 peer-focus-visible:outline-2 peer-focus-visible:outline-brand-500"
+				>
+					{t("admin.chooseFile")}
+				</label>
+			</div>
+			<span id={`${id}-name`} aria-live="polite" className="wrap-anywhere">
+				{file?.name || t("admin.noFile")}
+			</span>
+			{file?.size === 0 && (
+				<p role="alert" className="text-danger-700">
+					{t("admin.emptyFile")}
+				</p>
+			)}
+		</div>
 	);
 }

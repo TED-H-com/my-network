@@ -41,7 +41,7 @@ function Candidate({ candidate, threshold }: { candidate: FaceCandidate; thresho
 			<Status query={person} />
 			{person.data && (
 				<PersonLink person={person.data}>
-					{t(candidate.similarity >= threshold ? "overview.strong" : "overview.possible")}
+					{t(candidate.similarity >= threshold ? "cards.likely" : "cards.possible")}
 				</PersonLink>
 			)}
 		</>
@@ -167,7 +167,7 @@ function PhotoPicker({ threshold }: { threshold: number }) {
 
 export default function Search() {
 	const t = useT();
-	usePageHeader({ title: t("nav.search"), back: true });
+	usePageHeader({ title: t("nav.search") });
 	const [, navigate] = useLocation();
 	const confirm = useConfirm();
 	const settings = useSettings();
@@ -202,7 +202,7 @@ export default function Search() {
 		navigate(`/people${queryString({ [entry.mode]: entry.text })}`);
 	}
 	return (
-		<div className="grid items-start gap-5 wrap-anywhere lg:grid-cols-2 pr-4 md:pr-6">
+		<div className="grid items-start gap-5 wrap-anywhere lg:grid-cols-2">
 			<div className="space-y-5">
 				<form
 					className="flex flex-wrap gap-2"
@@ -223,6 +223,9 @@ export default function Search() {
 					<Button type="submit" disabled={!online || !q.trim()}>
 						{t("overview.find")}
 					</Button>
+					{!q.trim() && (
+						<p className="w-full text-sm text-ink-secondary">{t("overview.keywordsHint")}</p>
+					)}
 				</form>
 				{search && <OrgResults filters={{ q: search }} />}
 				<Status query={settings} />
@@ -234,6 +237,9 @@ export default function Search() {
 						value={question}
 						onValueChange={ask}
 					/>
+					{provider && !question.trim() && (
+						<p className="text-sm text-ink-secondary">{t("overview.askHint")}</p>
+					)}
 					{provider ? (
 						<Button
 							disabled={!online || !question.trim()}

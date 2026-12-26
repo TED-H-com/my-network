@@ -25,7 +25,7 @@ import {
 	useToast,
 } from "../../ui/index.ts";
 import { Failure, Loaded, Save, useAction, useOnline } from "./common.tsx";
-import { mcpConfig, timestamp } from "./logic.ts";
+import { deviceLabel, mcpConfig, timestamp } from "./logic.ts";
 
 function CopyField({
 	label,
@@ -188,6 +188,7 @@ export function Tokens() {
 							]}
 						/>
 					</fieldset>
+					{!name.trim() && <p>{t("admin.enterName")}</p>}
 					<Save
 						label={t("admin.create")}
 						pending={create.isPending}
@@ -247,7 +248,7 @@ function Device({ device }: { device: DeviceSession }) {
 				<Monitor className="mt-1 size-5 shrink-0" aria-hidden="true" />
 				<div>
 					{device.current && <Badge tone="brand">{t("admin.thisDevice")}</Badge>}
-					<p>{device.userAgent || t("admin.unknown")}</p>
+					<p>{deviceLabel(device.userAgent) || t("admin.unknown")}</p>
 					<p>{t("admin.lastSeen", { when: timestamp(device.lastSeenAt, language) })}</p>
 				</div>
 			</div>
@@ -263,7 +264,7 @@ function Device({ device }: { device: DeviceSession }) {
 							description: t("admin.endHint", {
 								device: device.current
 									? t("admin.thisDevice")
-									: device.userAgent || t("admin.unknown"),
+									: deviceLabel(device.userAgent) || t("admin.unknown"),
 							}),
 							tone: "danger",
 						})
@@ -294,6 +295,7 @@ export function Devices() {
 							<Device key={device.id} device={device} />
 						))}
 					</div>
+					{!items.some((item) => !item.current) && <p>{t("admin.noOthers")}</p>}
 					<Save
 						disabled={!items.some((item) => !item.current)}
 						pending={others.isPending}
@@ -365,6 +367,7 @@ export function Passphrase() {
 								error={again && problem === "mismatch" && t("auth.passphraseMismatch")}
 							/>
 						</fieldset>
+						{(!current || !!problem) && <p>{t("admin.passwords")}</p>}
 						<Save
 							pending={change.isPending}
 							disabled={!current || !!problem}

@@ -46,7 +46,30 @@ function Options({ id, role, updatedAt, close }: RoleProps & { close: () => void
 		retry(version + 1);
 	};
 	return (
-		<Dialog open title={t("people.digital")} onClose={close} size="lg">
+		<Dialog
+			open
+			title={t("people.digital")}
+			onClose={close}
+			size="lg"
+			footer={
+				<>
+					{" "}
+					<FileLink href={urls.png} disabled={!valid}>
+						{t("people.png")}
+					</FileLink>
+					<FileLink href={urls.svg} disabled={!valid}>
+						{t("people.svg")}
+					</FileLink>
+					<FileLink href={peopleApi.vcard(id, role)}>{t("people.roleVcard")}</FileLink>
+					<Button
+						disabled={!online || !valid}
+						onClick={() => window.open(urls.sheet, "_blank", "noopener,noreferrer")}
+					>
+						{t("people.sheet")}
+					</Button>
+				</>
+			}
+		>
 			<div className="grid gap-4 [overflow-wrap:anywhere]">
 				<img
 					key={urls.svg + version + updatedAt}
@@ -123,15 +146,7 @@ function Options({ id, role, updatedAt, close }: RoleProps & { close: () => void
 				/>
 				<div className="flex flex-wrap items-end gap-2 border-t border-hairline pt-4">
 					<Choice label={t("people.dpi")} value={dpi} values={["300", "600"]} change={setDpi} />
-					<FileLink href={urls.png} disabled={!valid}>
-						{t("people.png")}
-					</FileLink>
-					<FileLink href={urls.svg} disabled={!valid}>
-						{t("people.svg")}
-					</FileLink>
-					<FileLink href={peopleApi.vcard(id, role)}>{t("people.roleVcard")}</FileLink>
-				</div>
-				<div className="flex flex-wrap items-end gap-4">
+
 					<Choice
 						label={t("people.paper")}
 						value={paper}
@@ -139,12 +154,6 @@ function Options({ id, role, updatedAt, close }: RoleProps & { close: () => void
 						change={setPaper}
 					/>
 					<Checkbox label={t("people.crop")} checked={crop} onCheckedChange={setCrop} />
-					<Button
-						disabled={!online || !valid}
-						onClick={() => window.open(urls.sheet, "_blank", "noopener,noreferrer")}
-					>
-						{t("people.sheet")}
-					</Button>
 				</div>
 			</div>
 		</Dialog>
@@ -156,7 +165,13 @@ export function DigitalCard(props: RoleProps) {
 	const online = useOnline();
 	return (
 		<div className="flex flex-wrap items-center gap-1">
-			<Button size="sm" disabled={!online} leadingIcon={CreditCard} onClick={() => set(true)}>
+			<Button
+				size="sm"
+				variant="secondary"
+				disabled={!online}
+				leadingIcon={CreditCard}
+				onClick={() => set(true)}
+			>
 				{t("people.digital")}
 			</Button>
 			<FileLink href={peopleApi.vcard(props.id, props.role)}>{t("people.roleVcard")}</FileLink>
