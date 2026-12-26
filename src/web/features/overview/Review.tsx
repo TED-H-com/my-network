@@ -1,5 +1,5 @@
 import { ClipboardCheck } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { blobUrl } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
@@ -433,11 +433,14 @@ function Question({
 	page,
 	position,
 	reload,
+	highlighted,
 }: {
 	item: ReviewItem;
 	page: ReviewList;
 	position: number;
 	reload: () => void;
+	/** The question a link pointed at (`/review?id=…`). */
+	highlighted: boolean;
 }) {
 	const t = useT();
 	const confirm = useConfirm();
@@ -477,7 +480,13 @@ function Question({
 	const person = item.personId ? page.people[item.personId] : null;
 	const thumb = item.cardId ? page.cardThumbs[item.cardId] : null;
 	return (
-		<Card as="article" className="space-y-3" padding="sm">
+		<Card
+			as="article"
+			id={`review-${item.id}`}
+			className={highlighted ? "space-y-3 ring-2 ring-brand-500" : "space-y-3"}
+			padding="sm"
+			aria-current={highlighted ? "true" : undefined}
+		>
 			<h2 className="text-lg font-semibold">{t(`overview.kind.${item.kind}`)}</h2>
 			{person && item.kind !== "duplicate_person" && <PersonLink person={person} />}
 			{item.cardId && (
@@ -529,10 +538,21 @@ export default function Review() {
 	const t = useT();
 	usePageHeader({ title: t("nav.review") });
 	const [, navigate] = useLocation();
-	const filter = new URLSearchParams(useSearch()).get("kind");
+	const search = new URLSearchParams(useSearch());
+	const filter = search.get("kind");
+	const focusId = search.get("id");
 	const kind = REVIEW_KINDS.find((value) => value === filter);
 	const query = useReview(kind);
 	const pages = query.data?.pages;
+	// A link to one question (from a person page) brings it into view once it has loaded.
+	const scrolledTo = useRef<string | null>(null);
+	useEffect(() => {
+		if (!focusId || scrolledTo.current === focusId) return;
+		const target = document.getElementById(`review-${focusId}`);
+		if (!target) return;
+		scrolledTo.current = focusId;
+		target.scrollIntoView({ block: "center" });
+	}, [focusId, pages]);
 	const counts = pages?.[0]?.counts;
 	return (
 		<div className="mx-auto max-w-3xl space-y-4 wrap-anywhere pr-4 md:pr-6">
@@ -566,6 +586,7 @@ export default function Review() {
 						page={page}
 						position={position}
 						reload={() => query.refetch()}
+						highlighted={item.id === focusId}
 					/>
 				)),
 			)}

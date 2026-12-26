@@ -400,6 +400,10 @@ test("a manual AI fallback searches literally and tag suggestions stay in review
 		"href",
 		/^\/review\?kind=tag_suggestion&id=.+/,
 	);
+	// The link opens the review list with that very question marked.
+	await page.getByRole("link", { name: "查看待確認的標籤" }).click();
+	await expect(page.locator("article[aria-current='true']")).toContainText("星雲地區");
+	await page.goBack();
 	expect(
 		personDetailSchema.parse(await (await installation.api.get(`/api/people/${p.id}`)).json()).tags,
 	).toHaveLength(0);
