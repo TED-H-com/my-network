@@ -17,6 +17,8 @@ import { createCard, getCard, listCards } from "../domain/cards.ts";
 import { appVersion } from "../version.ts";
 import { type AppEnv, buildProxyList, requireAuth } from "./auth.ts";
 import { errorResponse } from "./errors.ts";
+import { registerBackupRoutes } from "./routes/backup.ts";
+import { registerImportRoutes } from "./routes/import.ts";
 import { registerSessionRoutes } from "./routes/session.ts";
 import { webClient } from "./static.ts";
 
@@ -41,16 +43,16 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 
 	app.onError((error, c) => errorResponse(error, c, ctx.log));
 
-	app.use(
-		"/api/*",
-		bodyLimit({
-			maxSize: ctx.config.maxUploadBytes,
-			onError: () => {
-				throw new AppError("payload_too_large", "The upload is larger than this server accepts", {
-					details: { maxBytes: ctx.config.maxUploadBytes },
-				});
-			},
-		}),
+	const limitUpload = bodyLimit({
+		maxSize: ctx.config.maxUploadBytes,
+		onError: () => {
+			throw new AppError("payload_too_large", "The upload is larger than this server accepts", {
+				details: { maxBytes: ctx.config.maxUploadBytes },
+			});
+		},
+	});
+	app.use("/api/*", (c, next) =>
+		c.req.method === "POST" && c.req.path === "/api/backup/restore" ? next() : limitUpload(c, next),
 	);
 
 	app.use("/api/*", requireAuth(ctx, trustedProxies));
@@ -67,6 +69,8 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 		...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
 		...(options.supabaseAuth === undefined ? {} : { supabaseAuth: options.supabaseAuth }),
 	});
+	registerBackupRoutes(app, ctx);
+	registerImportRoutes(app, ctx);
 
 	app.post("/api/cards", async (c) => {
 		const contentType = c.req.header("content-type") ?? "";

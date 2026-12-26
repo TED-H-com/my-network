@@ -47,7 +47,7 @@ import { defaultRegion } from "./settings.ts";
 // ---------------------------------------------------------------------------------------------
 
 export interface MergeOptions {
-	cardId: string;
+	cardId: string | null;
 	isSelf: boolean;
 	defaultRegion: CountryCode;
 	/** `tagKey` of every tag the AI suggested for this card. */
@@ -297,7 +297,7 @@ export function mergeDraftIntoPerson(
 				note: "",
 				titles: cardTitles.map((title) => ({ id: null, title, isCurrent: true })),
 				contacts: mergeContacts([], block.contacts, index, options, []),
-				cardIds: [options.cardId],
+				cardIds: options.cardId === null ? [] : [options.cardId],
 			});
 			identityIndexes.push(edit.identities.length - 1);
 			note("identity_added", index, joinBilingual(cardOrganization));
@@ -443,9 +443,10 @@ export function mergeDraftIntoPerson(
 		}
 
 		merged.contacts = mergeContacts(target.contacts, block.contacts, index, options, changes);
-		merged.cardIds = target.cardIds.includes(options.cardId)
-			? target.cardIds
-			: [...target.cardIds, options.cardId];
+		merged.cardIds =
+			options.cardId === null || target.cardIds.includes(options.cardId)
+				? target.cardIds
+				: [...target.cardIds, options.cardId];
 		edit.identities[position] = merged;
 	}
 

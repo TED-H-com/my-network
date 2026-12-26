@@ -15,6 +15,19 @@ describe("loadConfig", () => {
 		expect(config.faceModels).toBe("auto");
 	});
 
+	it("allows a separate limit for streamed restores", () => {
+		expect(loadConfig({}).maxRestoreBytes).toBe(4096 * 1024 ** 2);
+		expect(loadConfig({ MYNETWORK_MAX_RESTORE_MB: " " }).maxRestoreBytes).toBe(4096 * 1024 ** 2);
+		const config = loadConfig({ MYNETWORK_MAX_RESTORE_MB: "1.5" });
+		expect(config.maxRestoreBytes).toBe(1.5 * 1024 ** 2);
+		expect(config.maxUploadBytes).toBe(25 * 1024 ** 2);
+		for (const value of ["0", "-1", "lots", "1e20"]) {
+			expect(() => loadConfig({ MYNETWORK_MAX_RESTORE_MB: value })).toThrow(
+				/MYNETWORK_MAX_RESTORE_MB/,
+			);
+		}
+	});
+
 	it("reads how the face models are to be provided", () => {
 		expect(loadConfig({ MYNETWORK_FACE_MODELS: "manual" }).faceModels).toBe("manual");
 		expect(loadConfig({ MYNETWORK_FACE_MODELS: "off" }).faceModels).toBe("off");
