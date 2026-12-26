@@ -1,0 +1,362 @@
+[
+  {
+    "file": "abraham-lincoln-1.jpg",
+    "person": "abraham-lincoln",
+    "personName": "Abraham Lincoln",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Abraham_Lincoln_by_Byers,_1858_-_crop.jpg",
+    "license": "Public domain (PD-US)",
+    "author": "Abraham Byers",
+    "year": "1858"
+  },
+  {
+    "file": "abraham-lincoln-2.jpg",
+    "person": "abraham-lincoln",
+    "personName": "Abraham Lincoln",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Abraham_Lincoln_O-55,_1861-crop.jpg",
+    "license": "Public domain (PD-old)",
+    "author": "Unknown",
+    "year": "1861"
+  },
+  {
+    "file": "abraham-lincoln-3.jpg",
+    "person": "abraham-lincoln",
+    "personName": "Abraham Lincoln",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Abraham_Lincoln_O-77_matte_collodion_print.jpg",
+    "license": "Public domain (PD-old-auto-1923; photographer died 1882)",
+    "author": "Alexander Gardner",
+    "year": "1863"
+  },
+  {
+    "file": "amelia-earhart-1.jpg",
+    "person": "amelia-earhart",
+    "personName": "Amelia Earhart",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Earhart.jpg",
+    "license": "Public domain (PD-Underwood; Library of Congress: no known copyright restrictions)",
+    "author": "Underwood & Underwood",
+    "year": "c. 1928"
+  },
+  {
+    "file": "amelia-earhart-2.jpg",
+    "person": "amelia-earhart",
+    "personName": "Amelia Earhart",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:NPG_2011_77_8_Earhart.jpg",
+    "license": "CC0 (Cc-zero; Smithsonian Open Access, National Portrait Gallery)",
+    "author": "Underwood & Underwood",
+    "year": "1937"
+  },
+  {
+    "file": "frederick-douglass-1.jpg",
+    "person": "frederick-douglass",
+    "personName": "Frederick Douglass",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Frederick_Douglass_by_Samuel_J_Miller,_1847-52.png",
+    "license": "Public domain (PD-US)",
+    "author": "Samuel J. Miller",
+    "year": "1847-1852"
+  },
+  {
+    "file": "frederick-douglass-2.jpg",
+    "person": "frederick-douglass",
+    "personName": "Frederick Douglass",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Frederick_Douglass_c1860s.jpg",
+    "license": "Public domain (PD-US)",
+    "author": "Unknown (not listed on the file page)",
+    "year": "c. 1860s"
+  },
+  {
+    "file": "frederick-douglass-3.jpg",
+    "person": "frederick-douglass",
+    "personName": "Frederick Douglass",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Frederick_Douglass_LOC_collodion_c1865-80.jpg",
+    "license": "Public domain (PD-US; Library of Congress: no known restrictions)",
+    "author": "Brady-Handy studio (Brady-Handy Photograph Collection, Library of Congress)",
+    "year": "c. 1865-1880"
+  },
+  {
+    "file": "fukuzawa-yukichi-1.jpg",
+    "person": "fukuzawa-yukichi",
+    "personName": "Fukuzawa Yukichi",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:FukuzawaYukichi.jpg",
+    "license": "Public domain (PD-Japan-oldphoto; photographer died 1876)",
+    "author": "Philippe-Jacques Potteau",
+    "year": "1862"
+  },
+  {
+    "file": "fukuzawa-yukichi-2.jpg",
+    "person": "fukuzawa-yukichi",
+    "personName": "Fukuzawa Yukichi",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Fukuzawa_Yukichi_1891.jpg",
+    "license": "Public domain (PD-Japan-oldphoto)",
+    "author": "Unknown photographer (the file page credits the Fukuzawa Research Center, Keio University)",
+    "year": "c. 1891"
+  },
+  {
+    "file": "fukuzawa-yukichi-3.jpg",
+    "person": "fukuzawa-yukichi",
+    "personName": "Fukuzawa Yukichi",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Fukuzawa_Yukichi.jpg",
+    "license": "Public domain (PD-Japan-oldphoto)",
+    "author": "Unknown",
+    "year": "before 1901 (published 1934-1935)"
+  },
+  {
+    "file": "liang-qichao-1.jpg",
+    "person": "liang-qichao",
+    "personName": "Liang Qichao",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Liang_qichao.jpg",
+    "license": "Public domain (PD-China, PD-US-expired)",
+    "author": "Unknown",
+    "year": "1890s"
+  },
+  {
+    "file": "liang-qichao-2.jpg",
+    "person": "liang-qichao",
+    "personName": "Liang Qichao",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Liang_Qichao,_Liangyou_1928-12-30.jpg",
+    "license": "Public domain (PD-China, PD-US-expired)",
+    "author": "Unknown",
+    "year": "no later than 1928 (published in Liangyou, 30 December 1928)"
+  },
+  {
+    "file": "marie-curie-1.jpg",
+    "person": "marie-curie",
+    "personName": "Marie Curie",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Mariecurie.jpg",
+    "license": "Public domain (PD-US)",
+    "author": "Unknown",
+    "year": "c. 1898"
+  },
+  {
+    "file": "marie-curie-2.jpg",
+    "person": "marie-curie",
+    "personName": "Marie Curie",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Marie_Curie_(Nobel-Chem).jpg",
+    "license": "Public domain (PD-Sweden-photo, PD-old)",
+    "author": "Unknown photographer; photogravure by Generalstabens Litografiska Anstalt, Stockholm",
+    "year": "1911 (published 1912)"
+  },
+  {
+    "file": "marie-curie-3.jpg",
+    "person": "marie-curie",
+    "personName": "Marie Curie",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Marie_Curie_c1920.jpg",
+    "license": "Public domain (PD-old-auto-1923; photographer died 1947; Smithsonian Institution Archives copy on Commons: no known copyright restrictions)",
+    "author": "Henri Manuel",
+    "year": "c. 1920"
+  },
+  {
+    "file": "mark-twain-1.jpg",
+    "person": "mark-twain",
+    "personName": "Mark Twain",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Mark_Twain_by_Abdullah_Fr%C3%A8res,_1867.jpg",
+    "license": "Public domain (PD-old; Library of Congress: no known restrictions)",
+    "author": "Abdullah Frères",
+    "year": "1867"
+  },
+  {
+    "file": "mark-twain-2.jpg",
+    "person": "mark-twain",
+    "personName": "Mark Twain",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Mark_Twain_Sarony.jpg",
+    "license": "Public domain (PD-old-100-expired)",
+    "author": "Napoleon Sarony",
+    "year": "1895"
+  },
+  {
+    "file": "mark-twain-3.jpg",
+    "person": "mark-twain",
+    "personName": "Mark Twain",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Mark_Twain_by_AF_Bradley.jpg",
+    "license": "Public domain (PD-US)",
+    "author": "A. F. Bradley",
+    "year": "1907"
+  },
+  {
+    "file": "natsume-soseki-1.jpg",
+    "person": "natsume-soseki",
+    "personName": "Natsume Sōseki",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Natsume_Soseki_in_March_1894.jpg",
+    "license": "Public domain (PD-Japan-oldphoto)",
+    "author": "Unknown",
+    "year": "1894 (published 1936)"
+  },
+  {
+    "file": "natsume-soseki-2.jpg",
+    "person": "natsume-soseki",
+    "personName": "Natsume Sōseki",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Natsume_Soseki,_an_English_teacher_at_Matsuyama_Middle_School.jpg",
+    "license": "Public domain (PD-Japan-oldphoto)",
+    "author": "Unknown",
+    "year": "1896 (published 1936)"
+  },
+  {
+    "file": "natsume-soseki-3.jpg",
+    "person": "natsume-soseki",
+    "personName": "Natsume Sōseki",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Natsume_Souseki.jpg",
+    "license": "Public domain (PD-Japan-oldphoto)",
+    "author": "Ogawa Kazumasa",
+    "year": "1912 (published 1929)"
+  },
+  {
+    "file": "nikola-tesla-1.jpg",
+    "person": "nikola-tesla",
+    "personName": "Nikola Tesla",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Nikola_Tesla_by_Sarony_c1885-crop.png",
+    "license": "Public domain (PD-old-100-expired)",
+    "author": "Napoleon Sarony",
+    "year": "c. 1885"
+  },
+  {
+    "file": "nikola-tesla-2.jpg",
+    "person": "nikola-tesla",
+    "personName": "Nikola Tesla",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Tesla_circa_1890.jpeg",
+    "license": "Public domain (PD-old-100-expired)",
+    "author": "Napoleon Sarony",
+    "year": "c. 1890"
+  },
+  {
+    "file": "soong-ching-ling-1.jpg",
+    "person": "soong-ching-ling",
+    "personName": "Soong Ching-ling",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Soong_Ching-ling.jpg",
+    "license": "Public domain (PD-Japan-oldphoto)",
+    "author": "Unknown",
+    "year": "no later than 1941 (published 1941)"
+  },
+  {
+    "file": "soong-ching-ling-2.jpg",
+    "person": "soong-ching-ling",
+    "personName": "Soong Ching-ling",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Madame_Sun_Yat-Sen_-_Cecil_Beaton.jpg",
+    "license": "Public domain (PD-UKGov; Crown copyright expired)",
+    "author": "Cecil Beaton",
+    "year": "between 1939 and 1945"
+  },
+  {
+    "file": "sun-yat-sen-1.jpg",
+    "person": "sun-yat-sen",
+    "personName": "Sun Yat-sen",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Sun_Yat-sen_1920s.jpg",
+    "license": "Public domain (PD-China, PD-1996, PD-Japan-oldphoto)",
+    "author": "Unknown per the file page (other Commons copies of this portrait credit 上海同生照相馆, K. T. Thompson)",
+    "year": "1911 per another Commons copy of this portrait (the file page says before 1925)"
+  },
+  {
+    "file": "sun-yat-sen-2.jpg",
+    "person": "sun-yat-sen",
+    "personName": "Sun Yat-sen",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:%E5%AD%99%E4%B8%AD%E5%B1%B1%E8%82%96%E5%83%8F.jpg",
+    "license": "Public domain (PD-China, PD-US-expired)",
+    "author": "上海波尔照相馆",
+    "year": "1922 (printed in a 1929 book)"
+  },
+  {
+    "file": "sun-yat-sen-3.jpg",
+    "person": "sun-yat-sen",
+    "personName": "Sun Yat-sen",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Yat-Sen_Sun_1866-1925_LCCN2004672775.jpg",
+    "license": "Public domain (PD-old-70-1923; Library of Congress: no known restrictions on publication)",
+    "author": "Unknown (Library of Congress, Prints and Photographs Division)",
+    "year": "undated; no later than 1925"
+  },
+  {
+    "file": "tsuda-umeko-1.jpg",
+    "person": "tsuda-umeko",
+    "personName": "Tsuda Umeko",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Umeko_Tsuda_at_graduation_1890.jpg",
+    "license": "Public domain (PD-old-100)",
+    "author": "Unknown",
+    "year": "1890"
+  },
+  {
+    "file": "tsuda-umeko-2.jpg",
+    "person": "tsuda-umeko",
+    "personName": "Tsuda Umeko",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Tsuda_Umeko_Portrait_c1900.png",
+    "license": "Public domain (PD-old-100-expired)",
+    "author": "Unknown",
+    "year": "c. 1900"
+  },
+  {
+    "file": "yosano-akiko-1.jpg",
+    "person": "yosano-akiko",
+    "personName": "Yosano Akiko",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Akiko_Yosano_younger.jpg",
+    "license": "Public domain (PD-Japan-oldphoto)",
+    "author": "Unknown",
+    "year": "undated; no later than 1942 (published 1955)"
+  },
+  {
+    "file": "yosano-akiko-2.jpg",
+    "person": "yosano-akiko",
+    "personName": "Yosano Akiko",
+    "expectedFaces": 1,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:YOSANO_Akiko.jpg",
+    "license": "Public domain (PD-Japan-oldphoto)",
+    "author": "Unknown",
+    "year": "no later than 1942 (published 1952)"
+  },
+  {
+    "file": "group-1.jpg",
+    "person": null,
+    "personName": null,
+    "expectedFaces": 2,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Pierre_Curie_et_Marie_Sklodowska_Curie_1895.jpg",
+    "license": "Public domain (PD-France, PD-1996, PD-old-auto, PD-EU-no author disclosure)",
+    "author": "Unknown",
+    "year": "c. 1895"
+  },
+  {
+    "file": "group-2.jpg",
+    "person": null,
+    "personName": null,
+    "expectedFaces": 4,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Sutematsu,_Alice,_Ukeko,_Shigeko.jpg",
+    "license": "Public domain (PD-Japan-oldphoto)",
+    "author": "Unknown",
+    "year": "c. 1900-1902 (the file page says late 1910s)"
+  },
+  {
+    "file": "group-3.jpg",
+    "person": null,
+    "personName": null,
+    "expectedFaces": 5,
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Iwakura_mission.jpg",
+    "license": "Public domain (PD-Japan-oldphoto, PD-old-auto-expired)",
+    "author": "Unknown",
+    "year": "1872"
+  }
+]
