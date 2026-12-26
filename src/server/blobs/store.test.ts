@@ -4,9 +4,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createClient } from "@supabase/supabase-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { removeBuckets, supabaseAdmin, TEST_SUPABASE } from "../../../test/helpers/supabase.ts";
 import { AppError } from "../../shared/errors.ts";
 import { openSqlite } from "../db/connect.ts";
 import { createLogger } from "../log.ts";
@@ -14,17 +14,11 @@ import { type BlobStore, FsBlobStore, sha256Hex } from "./store.ts";
 import { SupabaseBlobStore } from "./supabase.ts";
 
 /**
- * `MYNETWORK_TEST_SUPABASE_URL` and `MYNETWORK_TEST_SUPABASE_SERVICE_KEY`: a Supabase project to
- * run the store on, the local one of `supabase start` for instance. Every test that needs it makes
- * buckets of its own and removes them. Without the two, only the files on disk are tested, and how
- * the Supabase store fails when there is nothing behind its address.
+ * The Supabase half runs when the tests are given a project (see `test/helpers/supabase.ts`).
+ * Without one, only the files on disk are tested, and how the Supabase store fails when there is
+ * nothing, or nothing good, behind its address.
  */
-const SUPABASE_URL = process.env.MYNETWORK_TEST_SUPABASE_URL?.trim() || null;
-const SUPABASE_KEY = process.env.MYNETWORK_TEST_SUPABASE_SERVICE_KEY?.trim() || null;
-const supabase =
-	SUPABASE_URL === null || SUPABASE_KEY === null
-		? null
-		: { url: SUPABASE_URL, serviceKey: SUPABASE_KEY };
+const supabase = TEST_SUPABASE;
 
 async function keysOf(store: BlobStore): Promise<string[]> {
 	const keys: string[] = [];
@@ -51,25 +45,6 @@ async function onDisk(): Promise<Place> {
 }
 
 const bucketName = (): string => `mn-test-${randomBytes(6).toString("hex")}`;
-
-/** Removes test buckets with everything in them. One that was never created is not an error. */
-async function removeBuckets(
-	project: { url: string; serviceKey: string },
-	buckets: readonly string[],
-): Promise<void> {
-	const { storage } = createClient(project.url, project.serviceKey, {
-		auth: { persistSession: false, autoRefreshToken: false },
-	});
-	for (const bucket of buckets) {
-		for (;;) {
-			const { data } = await storage.from(bucket).listV2({ limit: 500, with_delimiter: false });
-			const paths = (data?.objects ?? []).map((object) => object.key ?? object.name);
-			if (paths.length === 0) break;
-			await storage.from(bucket).remove(paths);
-		}
-		await storage.deleteBucket(bucket);
-	}
-}
 
 function inSupabase(project: { url: string; serviceKey: string }): Place {
 	const buckets: string[] = [];
@@ -177,10 +152,7 @@ describe.each(places)("$name", ({ open }) => {
 describe.skipIf(supabase === null)("SupabaseBlobStore and its bucket", () => {
 	// Skipped as a whole without a project, so there is one inside every test.
 	const project = supabase ?? { url: "", serviceKey: "" };
-	const admin = () =>
-		createClient(project.url, project.serviceKey, {
-			auth: { persistSession: false, autoRefreshToken: false },
-		}).storage;
+	const admin = () => supabaseAdmin(project).storage;
 	let buckets: string[];
 
 	beforeEach(() => {
