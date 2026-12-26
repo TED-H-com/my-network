@@ -49,7 +49,13 @@ export async function ensureTag(db: Queryable, at: string, tag: TagSave): Promis
 	return toTag(row);
 }
 
-/** The usual relationship tags, offered on a new installation. Runs once: deleted ones stay deleted. */
+/**
+ * The usual relationship tags, offered on a new installation. Runs once: deleted ones stay
+ * deleted, and a tag the owner already has under one of these names is left as they spelled it.
+ *
+ * Every row is written so that finding it there is no error. Two servers that start on one fresh
+ * database at the same moment both get this far, and the second one adds nothing.
+ */
 export async function seedDefaultTags(db: Queryable, at: string): Promise<void> {
 	const marker = await db
 		.selectFrom("setting")
@@ -58,11 +64,22 @@ export async function seedDefaultTags(db: Queryable, at: string): Promise<void> 
 		.executeTakeFirst();
 	if (marker !== undefined) return;
 	for (const name of DEFAULT_RELATIONSHIP_TAGS) {
-		await ensureTag(db, at, { name, category: "relationship" });
+		await db
+			.insertInto("tag")
+			.values({
+				id: newId(),
+				name,
+				name_key: matchKey(name),
+				category: "relationship",
+				created_at: at,
+			})
+			.onConflict((conflict) => conflict.columns(["category", "name_key"]).doNothing())
+			.execute();
 	}
 	await db
 		.insertInto("setting")
 		.values({ key: "seed.tags", value_json: JSON.stringify({ at }), updated_at: at })
+		.onConflict((conflict) => conflict.column("key").doNothing())
 		.execute();
 }
 

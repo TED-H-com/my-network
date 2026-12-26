@@ -4,6 +4,7 @@ import { hasPassphrase, issueSetupCode, loginMethod } from "./auth/setup.ts";
 import { type AppRuntime, createRuntime, type RuntimeOverrides } from "./bootstrap.ts";
 import type { AppConfig } from "./config.ts";
 import { type CardWork, createCardWork } from "./domain/pipeline.ts";
+import { seedDefaultTags } from "./domain/tags.ts";
 import { createApp } from "./http/app.ts";
 
 export interface RunningServer {
@@ -34,6 +35,9 @@ export async function startServer(
 		if (loginMethod(config) === "passphrase" && !(await hasPassphrase(runtime.ctx.db))) {
 			setupCode = await issueSetupCode(runtime.ctx.db, runtime.ctx.now().toISOString());
 		}
+		// A new installation is given the usual relationship tags, once.
+		const at = runtime.ctx.now().toISOString();
+		await runtime.ctx.db.transaction().execute((tx) => seedDefaultTags(tx, at));
 		// Before the first request and the first job, so neither sees a server without faces
 		// when the models are installed. A failure is recorded in the state, not thrown.
 		await faceModels.load();

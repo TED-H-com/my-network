@@ -1,7 +1,9 @@
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { deleteTag, listTags } from "../../src/server/domain/tags.ts";
 import { startServer } from "../../src/server/main.ts";
 import { cardListSchema, cardSummarySchema } from "../../src/shared/api.ts";
+import { DEFAULT_RELATIONSHIP_TAGS } from "../../src/shared/vocab.ts";
 import { cookieFrom, signedInApp, TEST_PASSPHRASE } from "../helpers/http.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { createTestRuntime, type TestRuntime } from "../helpers/runtime.ts";
@@ -179,6 +181,33 @@ describe("walking skeleton: photo in, stored card out", () => {
 			expect(flattened.headers.get("content-type")).toBe("image/jpeg");
 		} finally {
 			await server.close();
+		}
+	});
+
+	it("gives a new installation the usual relationship tags, once", async () => {
+		await runtime.close();
+		const first = await startServer(runtime.config);
+		try {
+			const tags = await listTags(first.runtime.ctx.db);
+			expect(tags.map((tag) => [tag.category, tag.name]).sort()).toEqual(
+				DEFAULT_RELATIONSHIP_TAGS.map((name) => ["relationship", name]).sort(),
+			);
+			const friend = tags.find((tag) => tag.name === "朋友");
+			if (friend === undefined) throw new Error("the tag 朋友 was not offered");
+			await deleteTag(first.runtime.ctx, friend.id, "owner");
+		} finally {
+			await first.close();
+		}
+
+		// What the owner threw away does not come back with the next start.
+		const second = await startServer(runtime.config);
+		try {
+			const names = (await listTags(second.runtime.ctx.db)).map((tag) => tag.name);
+			expect(names.sort()).toEqual(
+				DEFAULT_RELATIONSHIP_TAGS.filter((name) => name !== "朋友").sort(),
+			);
+		} finally {
+			await second.close();
 		}
 	});
 

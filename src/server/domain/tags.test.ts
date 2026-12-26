@@ -62,6 +62,31 @@ describe("tags", () => {
 		expect((await listTags(ctx.db)).map((tag) => tag.name)).not.toContain("朋友");
 	});
 
+	it("leaves a tag the owner already has under one of the usual names as they wrote it", async () => {
+		const at = ctx.now().toISOString();
+		// Made before the first start, by an import for one. The same word, spaced differently.
+		const own = await createTag(ctx, { name: "客 戶", category: "relationship" }, "owner");
+		// The same word as another kind of tag is another tag.
+		await createTag(ctx, { name: "朋友", category: "custom" }, "owner");
+
+		await seedDefaultTags(ctx.db, at);
+
+		const tags = await listTags(ctx.db);
+		expect(
+			tags
+				.filter((tag) => tag.category === "relationship")
+				.map((tag) => tag.name)
+				.sort(),
+		).toEqual(["供應商", "合作夥伴", "客 戶", "朋友"].sort());
+		expect(tags.find((tag) => tag.name === "客 戶")?.id).toBe(own.id);
+		expect(
+			tags
+				.filter((tag) => tag.name === "朋友")
+				.map((tag) => tag.category)
+				.sort(),
+		).toEqual(["custom", "relationship"]);
+	});
+
 	it("treats the same name in different writing as one tag, per category", async () => {
 		const tag = await createTag(ctx, { name: "AI 晶片", category: "industry" }, "owner");
 		await expect(
