@@ -5,6 +5,7 @@ import type { AppConfig } from "./config.ts";
 import type { AppContext } from "./context.ts";
 import { type DatabaseHandle, openDatabase } from "./db/connect.ts";
 import { createEventBus } from "./events.ts";
+import { createFaceProvision, type FaceProvision, fixedFaceProvision } from "./face/provision.ts";
 import type { FaceEngine } from "./face/types.ts";
 import { createLogger, type Logger } from "./log.ts";
 import { loadOrCreateMasterKey } from "./secrets.ts";
@@ -19,8 +20,17 @@ export interface RuntimeOverrides {
 	log?: Logger;
 	now?: () => Date;
 	blobs?: BlobStore;
-	/** Face engine to use. Omitted: none (face features report that the models are missing). */
+	/**
+	 * Face engine to use instead of the installed models: one the caller built, or null for none.
+	 * It stays the caller's to close. Omitted: the models in the configured folder, loaded by
+	 * whoever needs them with `ctx.faceModels.load()`.
+	 */
 	faces?: FaceEngine | null;
+	/**
+	 * The whole provision of face models, for a caller that decides how they are fetched and
+	 * loaded. The runtime closes it. Wins over `faces`.
+	 */
+	faceModels?: FaceProvision;
 }
 
 /** Opens storage and assembles the context shared by the HTTP server, the CLI and the MCP server. */
@@ -31,20 +41,38 @@ export async function createRuntime(
 	await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
 	const database = await openDatabase(config);
 	const blobs = overrides.blobs ?? new FsBlobStore(join(config.dataDir, "blobs"));
+	const log = overrides.log ?? createLogger(config.logLevel);
+	const events = createEventBus();
+	const faceModels =
+		overrides.faceModels ??
+		(overrides.faces === undefined
+			? createFaceProvision({ modelDir: config.modelDir, mode: config.faceModels, log })
+			: fixedFaceProvision(overrides.faces, config.modelDir));
+	// The settings page shows the state of the models, download progress included.
+	faceModels.onChange(() => events.publish({ type: "system" }));
 	const ctx: AppContext = {
 		config,
 		db: database.db,
 		dialect: database.dialect,
 		blobs,
-		faces: overrides.faces ?? null,
-		events: createEventBus(),
+		get faces() {
+			return faceModels.engine;
+		},
+		faceModels,
+		events,
 		masterKey: loadOrCreateMasterKey(config),
-		log: overrides.log ?? createLogger(config.logLevel),
+		log,
 		now: overrides.now ?? (() => new Date()),
 	};
 	return {
 		ctx,
 		database,
-		close: () => database.close(),
+		async close() {
+			try {
+				await faceModels.close();
+			} finally {
+				await database.close();
+			}
+		},
 	};
 }

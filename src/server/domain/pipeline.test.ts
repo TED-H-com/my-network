@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import QRCode from "qrcode";
 import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
@@ -17,6 +21,8 @@ import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { draftFromExtraction, emptyDraft } from "../../shared/extraction.ts";
 import { parseFailure } from "../../shared/failure.ts";
 import type { AppContext } from "../context.ts";
+import type { ModelFile } from "../face/models.ts";
+import { createFaceProvision } from "../face/provision.ts";
 import { generateScene } from "../imaging/synthetic.ts";
 import { CARD_JOBS } from "./card-queue.ts";
 import {
@@ -865,5 +871,92 @@ describe("the work on a captured card", () => {
 		expect((await questions()).map((item) => item.kind)).toEqual(["duplicate_person"]);
 		// Everything has been seen by these models now: nothing is left to look for.
 		expect(await reconcileCards(ctx)).toEqual({ prepare: 0, read: 0, failed: 0, faces: false });
+	});
+
+	/**
+	 * An installation whose face models are not there yet. `install()` puts a stand-in file in
+	 * place the way a download would, and the scripted engine plays the networks.
+	 */
+	async function openWithoutModels(): Promise<CardWork> {
+		engine = new ScriptedFaceEngine();
+		const body = Buffer.from("stand-in model file");
+		const file: ModelFile = {
+			name: "stand-in.onnx",
+			url: "http://127.0.0.1:9/never-asked",
+			bytes: body.length,
+			sha256: createHash("sha256").update(body).digest("hex"),
+			licence: "CC0",
+		};
+		const silent = () => undefined;
+		const dataDir = await mkdtemp(join(tmpdir(), "mynetwork-test-"));
+		const faceModels = createFaceProvision({
+			modelDir: join(dataDir, "models"),
+			mode: "manual",
+			log: { debug: silent, info: silent, warn: silent, error: silent },
+			files: [file],
+			createEngine: async () => engine,
+			download: async (dir) => {
+				await mkdir(dir, { recursive: true });
+				await writeFile(join(dir, file.name), body);
+			},
+		});
+		runtime = await createTestRuntime({}, { faceModels }, dataDir);
+		ctx = runtime.ctx;
+		work = createCardWork(ctx, { retryDelayMs: () => 0, pollMs: 60_000 });
+		return work;
+	}
+
+	it("looks at the photos it has as soon as face models arrive while it runs", async () => {
+		const running = await openWithoutModels();
+		const heard: string[] = [];
+		ctx.events.subscribe((event) => heard.push(event.type));
+		await running.start();
+		const wang = await add();
+		await insertFace(ctx, embedding({ 0: 1 }), { personId: wang });
+		const card = await createCard(ctx, {
+			front: await deskPhoto(),
+			portrait: await photoBytes(50),
+		});
+		await running.idle();
+		expect(ctx.faces).toBeNull();
+		expect(ctx.faceModels.status().state).toBe("missing");
+		expect((await getCardDetail(ctx.db, card.id)).photos[0]?.faces).toEqual([]);
+		expect((await jobs()).map((job) => job.kind)).not.toContain(CARD_JOBS.faces);
+
+		// The portrait is looked at first, then the card's own picture.
+		engine.next({ vector: towards(0, 0.9, 7) });
+		engine.next();
+		heard.length = 0;
+		await ctx.faceModels.install();
+		expect(ctx.faces).toBe(engine);
+		// The settings page hears that the state of the models changed.
+		expect(heard).toContain("system");
+		await running.idle();
+
+		expect(await jobs()).toContainEqual({
+			kind: CARD_JOBS.faces,
+			status: "done",
+			attempts: 1,
+			result: { photos: 1, cardPictures: 1, failed: 0 },
+		});
+		const detail = await getCardDetail(ctx.db, card.id);
+		expect(detail.photos[0]?.faces).toHaveLength(1);
+		expect(detail.candidates).toMatchObject([{ personId: wang, reasons: ["face"] }]);
+		expect((await questions()).map((item) => item.kind)).toEqual(["duplicate_person"]);
+	});
+
+	it("leaves the photos alone when the models arrive after it was stopped", async () => {
+		const running = await openWithoutModels();
+		await running.start();
+		await createCard(ctx, { front: await deskPhoto(), portrait: await photoBytes(50) });
+		await running.idle();
+		await running.stop();
+
+		await ctx.faceModels.install();
+		expect(ctx.faces).toBe(engine);
+		await new Promise((done) => setTimeout(done, 50));
+		// Nothing was queued behind its back; the next start finds the backlog.
+		expect((await jobs()).map((job) => job.kind)).not.toContain(CARD_JOBS.faces);
+		expect(await reconcileCards(ctx)).toEqual({ prepare: 0, read: 0, failed: 0, faces: true });
 	});
 });

@@ -71,6 +71,17 @@ export type ExtractionStatus = (typeof EXTRACTION_STATUSES)[number];
 export const DRAFT_SOURCES = ["none", "qr", "ai", "owner"] as const;
 export type DraftSource = (typeof DRAFT_SOURCES)[number];
 
+/**
+ * How the face models get onto the machine: fetched when missing, used only if someone installed
+ * them, or not used at all.
+ */
+export const FACE_MODEL_MODES = ["auto", "manual", "off"] as const;
+export type FaceModelMode = (typeof FACE_MODEL_MODES)[number];
+
+/** Where face recognition stands. `missing` and `failed` leave everything else working. */
+export const FACE_STATES = ["off", "missing", "downloading", "ready", "failed"] as const;
+export type FaceState = (typeof FACE_STATES)[number];
+
 export const PERSON_STATUSES = ["active", "merged", "archived"] as const;
 export type PersonStatus = (typeof PERSON_STATUSES)[number];
 

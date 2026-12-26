@@ -4,7 +4,12 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { AppError } from "../shared/errors.ts";
-import { AI_PROVIDERS, type AiProvider } from "../shared/vocab.ts";
+import {
+	AI_PROVIDERS,
+	type AiProvider,
+	FACE_MODEL_MODES,
+	type FaceModelMode,
+} from "../shared/vocab.ts";
 
 /**
  * Runtime configuration, read once at start from environment variables.
@@ -29,6 +34,8 @@ export interface AppConfig {
 	webDir: string | null;
 	/** Directory with the face model files. */
 	modelDir: string;
+	/** Whether missing face models are fetched (`auto`), left to the owner (`manual`) or unused. */
+	faceModels: FaceModelMode;
 	maxUploadBytes: number;
 	logLevel: "debug" | "info" | "warn" | "error" | "silent";
 	/** IANA time zone used for "today" in reminders and received dates. */
@@ -91,6 +98,7 @@ const envSchema = z.object({
 	MYNETWORK_AI_BASE_URL: z.preprocess(emptyToUndefined, z.url().optional()),
 	MYNETWORK_WEB_DIR: optionalText,
 	MYNETWORK_MODEL_DIR: optionalText,
+	MYNETWORK_FACE_MODELS: z.preprocess(emptyToUndefined, z.enum(FACE_MODEL_MODES).optional()),
 	MYNETWORK_MAX_UPLOAD_MB: z.preprocess(
 		emptyToUndefined,
 		z.coerce.number().min(1).max(200).optional(),
@@ -104,7 +112,10 @@ const envSchema = z.object({
 });
 
 export type ConfigOverrides = Partial<
-	Pick<AppConfig, "dataDir" | "host" | "port" | "webDir" | "modelDir" | "logLevel" | "publicUrl">
+	Pick<
+		AppConfig,
+		"dataDir" | "host" | "port" | "webDir" | "modelDir" | "faceModels" | "logLevel" | "publicUrl"
+	>
 >;
 
 /** Root of the installed package: the nearest ancestor of this file that has a `package.json`. */
@@ -223,6 +234,7 @@ export function loadConfig(
 		},
 		webDir,
 		modelDir: absolute(overrides.modelDir ?? e.MYNETWORK_MODEL_DIR ?? join(dataDir, "models")),
+		faceModels: overrides.faceModels ?? e.MYNETWORK_FACE_MODELS ?? "auto",
 		maxUploadBytes: Math.round((e.MYNETWORK_MAX_UPLOAD_MB ?? 25) * 1024 * 1024),
 		logLevel: overrides.logLevel ?? e.MYNETWORK_LOG_LEVEL ?? "info",
 		timeZone,

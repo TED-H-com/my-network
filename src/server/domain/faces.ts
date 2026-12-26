@@ -2,6 +2,7 @@ import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { Face, PersonPhoto } from "../../shared/model.ts";
 import { faceMatchPayloadSchema, reviewSubject } from "../../shared/review.ts";
+import type { FaceState } from "../../shared/vocab.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import type { FaceTable, Queryable } from "../db/schema.ts";
@@ -503,14 +504,23 @@ export interface PhotoResult {
 
 type PhotoContext = Pick<AppContext, "db" | "blobs" | "now" | "faces">;
 
-function requireEngine(ctx: Pick<AppContext, "faces">): FaceEngine {
-	if (ctx.faces === null) {
-		throw new AppError(
-			"not_configured",
-			"Face recognition is not available: the model files are missing. Run `mynetwork models`.",
-		);
-	}
-	return ctx.faces;
+/** Why there is no face engine, said so that the owner knows what to do about it. */
+const NO_ENGINE: Record<Exclude<FaceState, "ready">, string> = {
+	off: "Face features are switched off on this installation (MYNETWORK_FACE_MODELS=off).",
+	missing:
+		"The face models are not installed. Install them from the settings page, or run `mynetwork models fetch`.",
+	downloading: "The face models are still being downloaded. Try again in a moment.",
+	failed:
+		"The face models could not be loaded. The settings page says why; `mynetwork models fetch` installs them again.",
+};
+
+function requireEngine(ctx: Pick<AppContext, "faces" | "faceModels">): FaceEngine {
+	const engine = ctx.faces;
+	if (engine !== null) return engine;
+	const { state } = ctx.faceModels.status();
+	throw new AppError("not_configured", NO_ENGINE[state === "ready" ? "missing" : state], {
+		details: { faceModels: state },
+	});
 }
 
 /** A photo whose bytes are stored. No record refers to them until `insertPersonPhoto`. */
@@ -826,7 +836,7 @@ export interface FaceSearchResult {
  * "Who is this?" — compares the faces in a photo with everyone stored. The photo is not kept.
  */
 export async function findByFace(
-	ctx: Pick<AppContext, "db" | "faces">,
+	ctx: Pick<AppContext, "db" | "faces" | "faceModels">,
 	bytes: Uint8Array,
 ): Promise<FaceSearchResult> {
 	const engine = requireEngine(ctx);

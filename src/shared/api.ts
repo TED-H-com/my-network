@@ -17,6 +17,8 @@ import {
 	CARD_STATUSES,
 	DRAFT_SOURCES,
 	EXTRACTION_STATUSES,
+	FACE_MODEL_MODES,
+	FACE_STATES,
 	ORG_KINDS,
 	PROCESS_STATUSES,
 	TAG_CATEGORIES,
@@ -121,8 +123,25 @@ export const serverEventSchema = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("review") }),
 	/** A background job is waiting. Used inside the server; clients may ignore it. */
 	z.object({ type: z.literal("job") }),
+	/** Something about the installation changed: the face models arrived, for one. */
+	z.object({ type: z.literal("system") }),
 ]);
 export type ServerEvent = z.infer<typeof serverEventSchema>;
+
+/** Where face recognition stands on this installation. */
+export const faceStatusSchema = z.object({
+	state: z.enum(FACE_STATES),
+	mode: z.enum(FACE_MODEL_MODES),
+	/** The models in use, as stored with every face. Null until they are loaded. */
+	model: z.string().nullable(),
+	/** The folder the model files live in, for the owner who installs them by hand. */
+	modelDir: z.string(),
+	/** Bytes fetched so far and in all, while downloading. */
+	progress: z.object({ received: z.number().int(), total: z.number().int() }).nullable(),
+	/** Why the last attempt failed, as `code: message`. See `parseFailure`. */
+	error: z.string().nullable(),
+});
+export type FaceStatus = z.infer<typeof faceStatusSchema>;
 
 export const cardImageSchema = z.object({
 	id: z.string(),

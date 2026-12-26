@@ -11,6 +11,21 @@ describe("loadConfig", () => {
 		expect(config.supabase).toBeNull();
 		expect(config.ai).toEqual({ provider: null, model: null, apiKey: null, baseUrl: null });
 		expect(config.maxUploadBytes).toBe(25 * 1024 * 1024);
+		// Face models are fetched without being asked for, unless the installation says otherwise.
+		expect(config.faceModels).toBe("auto");
+	});
+
+	it("reads how the face models are to be provided", () => {
+		expect(loadConfig({ MYNETWORK_FACE_MODELS: "manual" }).faceModels).toBe("manual");
+		expect(loadConfig({ MYNETWORK_FACE_MODELS: "off" }).faceModels).toBe("off");
+		expect(loadConfig({ MYNETWORK_FACE_MODELS: "" }).faceModels).toBe("auto");
+		expect(loadConfig({ MYNETWORK_FACE_MODELS: "off" }, { faceModels: "manual" }).faceModels).toBe(
+			"manual",
+		);
+		expect(() => loadConfig({ MYNETWORK_FACE_MODELS: "sometimes" })).toThrow(
+			/MYNETWORK_FACE_MODELS/,
+		);
+		expect(loadConfig({ MYNETWORK_MODEL_DIR: "/srv/models" }).modelDir).toBe("/srv/models");
 	});
 
 	it("treats empty variables as unset", () => {

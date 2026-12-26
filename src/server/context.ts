@@ -2,6 +2,7 @@ import type { BlobStore } from "./blobs/store.ts";
 import type { AppConfig } from "./config.ts";
 import type { Db, SqlDialect } from "./db/schema.ts";
 import type { EventBus } from "./events.ts";
+import type { FaceProvision } from "./face/provision.ts";
 import type { FaceEngine } from "./face/types.ts";
 import type { Logger } from "./log.ts";
 
@@ -14,8 +15,13 @@ export interface AppContext {
 	db: Db;
 	dialect: SqlDialect;
 	blobs: BlobStore;
-	/** Face detection and recognition. Null when the model files are not installed. */
-	faces: FaceEngine | null;
+	/**
+	 * Face detection and recognition. Null while the model files are not loaded: they may arrive
+	 * while the server runs, so read this when the work is done, not once at the start.
+	 */
+	readonly faces: FaceEngine | null;
+	/** What stands behind `faces`: its state for the owner, and the way to install the models. */
+	faceModels: FaceProvision;
 	/** Notifications for open browser tabs and for the job worker. */
 	events: EventBus;
 	/** Key that encrypts stored provider secrets. */

@@ -27,12 +27,16 @@ export async function startServer(
 ): Promise<RunningServer> {
 	const runtime = await createRuntime(config, overrides);
 	const app = createApp(runtime.ctx);
+	const faceModels = runtime.ctx.faceModels;
 
 	let setupCode: string | null = null;
 	try {
 		if (loginMethod(config) === "passphrase" && !(await hasPassphrase(runtime.ctx.db))) {
 			setupCode = await issueSetupCode(runtime.ctx.db, runtime.ctx.now().toISOString());
 		}
+		// Before the first request and the first job, so neither sees a server without faces
+		// when the models are installed. A failure is recorded in the state, not thrown.
+		await faceModels.load();
 	} catch (error) {
 		await runtime.close();
 		throw error;
@@ -54,10 +58,13 @@ export async function startServer(
 
 	const browsable = config.host === "0.0.0.0" || config.host === "::" ? "127.0.0.1" : config.host;
 	const localUrl = `http://${browsable.includes(":") ? `[${browsable}]` : browsable}:${port}`;
+	const faces = faceModels.status();
 	runtime.ctx.log.info("server listening", {
 		url: localUrl,
 		backend: config.backend,
 		dataDir: config.dataDir,
+		faceModels: faces.state,
+		faceModelDir: faces.modelDir,
 	});
 
 	const closeServer = (): Promise<void> =>
@@ -80,12 +87,17 @@ export async function startServer(
 		throw error;
 	}
 
+	// Only in `auto` mode, and only when the models are not there: the server does not wait for
+	// them. Once they arrive the card work looks at every photo stored in the meantime.
+	faceModels.installInBackground();
+
 	let closing: Promise<void> | undefined;
 	const close = (): Promise<void> => {
 		closing ??= (async () => {
 			await closeServer();
 			// Running jobs are interrupted and handed back to the queue before storage closes.
 			await work.stop();
+			// Stops a download of the face models, releases them, then closes storage.
 			await runtime.close();
 		})();
 		return closing;

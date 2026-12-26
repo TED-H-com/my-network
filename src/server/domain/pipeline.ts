@@ -702,6 +702,19 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 	});
 	const kinds = [...Object.keys(handlers.pictures), ...Object.keys(handlers.reading)];
 	let timer: NodeJS.Timeout | undefined;
+	let stopListening: (() => void) | undefined;
+	/** The checks asked for while running, one after the other. `idle` and `stop` wait for them. */
+	let checking: Promise<void> = Promise.resolve();
+
+	const check = (): void => {
+		checking = checking.then(async () => {
+			try {
+				await reconcileCards(ctx);
+			} catch (error) {
+				ctx.log.error("cards could not be checked against the queue", { error });
+			}
+		});
+	};
 
 	const due = async (): Promise<boolean> => {
 		const row = await ctx.db
@@ -720,21 +733,24 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 			const found = await reconcileCards(ctx);
 			pictures.start();
 			reading.start();
-			timer = setInterval(() => {
-				reconcileCards(ctx).catch((error: unknown) =>
-					ctx.log.error("cards could not be checked against the queue", { error }),
-				);
-			}, options.reconcileMs ?? 600_000);
+			timer = setInterval(check, options.reconcileMs ?? 600_000);
 			timer.unref();
+			// Face models that arrive while running: the photos stored without them are looked at
+			// now, not at the next round.
+			stopListening = ctx.faceModels.onReady(check);
 			return found;
 		},
 		async stop() {
 			if (timer !== undefined) clearInterval(timer);
 			timer = undefined;
+			stopListening?.();
+			stopListening = undefined;
+			await checking;
 			await Promise.all([pictures.stop(), reading.stop()]);
 		},
 		async idle() {
 			do {
+				await checking;
 				await pictures.idle();
 				await reading.idle();
 				// A reading may have been queued by the pictures, and the other way round.

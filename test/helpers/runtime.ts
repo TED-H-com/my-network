@@ -28,7 +28,8 @@ export async function createTestRuntime(
 ): Promise<TestRuntime> {
 	const dataDir = existingDir ?? (await mkdtemp(join(tmpdir(), "mynetwork-test-")));
 	const config = loadConfig(
-		{ MYNETWORK_LOG_LEVEL: "silent", ...env },
+		// `manual`: a test never fetches face models by itself. One that wants an engine passes it.
+		{ MYNETWORK_LOG_LEVEL: "silent", MYNETWORK_FACE_MODELS: "manual", ...env },
 		{ dataDir, port: 0, webDir: join(dataDir, "no-web-client") },
 	);
 	const runtime = await createRuntime(config, overrides);

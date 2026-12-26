@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	embedding,
 	insertFace,
@@ -12,6 +12,7 @@ import { person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { peopleQuerySchema } from "../../shared/api.ts";
 import type { AppContext } from "../context.ts";
+import { createFaceProvision } from "../face/provision.ts";
 import { createCard } from "./cards.ts";
 import {
 	addPersonPhoto,
@@ -423,10 +424,94 @@ describe("faces", () => {
 			expect((await getPerson(bare.ctx.db, id)).photos).toHaveLength(1);
 			await expect(findByFace(bare.ctx, await photoBytes(41))).rejects.toMatchObject({
 				code: "not_configured",
+				message: expect.stringContaining("mynetwork models fetch"),
+				details: { faceModels: "missing" },
 			});
 			expect(await detectCardImageFaces(bare.ctx, "any", await photoBytes(42))).toEqual([]);
 		} finally {
 			await bare.dispose();
+		}
+	});
+
+	it("says why there is no face engine, so the owner knows what to do", async () => {
+		const silent = () => undefined;
+		const log = { debug: silent, info: silent, warn: silent, error: silent };
+		const photo = await photoBytes(43);
+
+		const off = await createTestRuntime({ MYNETWORK_FACE_MODELS: "off" });
+		try {
+			await expect(findByFace(off.ctx, photo)).rejects.toMatchObject({
+				code: "not_configured",
+				message: expect.stringContaining("MYNETWORK_FACE_MODELS=off"),
+				details: { faceModels: "off" },
+			});
+		} finally {
+			await off.dispose();
+		}
+
+		// Models that are there but cannot be used.
+		const broken = await createTestRuntime(
+			{},
+			{
+				faceModels: createFaceProvision({
+					modelDir: "/nowhere",
+					mode: "manual",
+					log,
+					files: [],
+					createEngine: async () => {
+						throw new Error("the runtime could not be started");
+					},
+				}),
+			},
+		);
+		try {
+			expect(await broken.ctx.faceModels.load()).toBeNull();
+			await expect(findByFace(broken.ctx, photo)).rejects.toMatchObject({
+				code: "not_configured",
+				message: expect.stringContaining("could not be loaded"),
+				details: { faceModels: "failed" },
+			});
+			expect(broken.ctx.faceModels.status().error).toBe(
+				"internal: the runtime could not be started",
+			);
+		} finally {
+			await broken.dispose();
+		}
+
+		// A download that has not finished.
+		let finish: () => void = () => undefined;
+		const fetching = await createTestRuntime(
+			{},
+			{
+				faceModels: createFaceProvision({
+					modelDir: "/nowhere",
+					mode: "manual",
+					log,
+					files: [
+						{ name: "one", url: "http://127.0.0.1:9/one", sha256: "", bytes: 1, licence: "" },
+					],
+					createEngine: async () => engine,
+					download: () =>
+						new Promise<void>((done) => {
+							finish = done;
+						}),
+				}),
+			},
+		);
+		try {
+			const installing = fetching.ctx.faceModels.install();
+			await vi.waitFor(() => expect(fetching.ctx.faceModels.status().state).toBe("downloading"));
+			await expect(findByFace(fetching.ctx, photo)).rejects.toMatchObject({
+				code: "not_configured",
+				message: expect.stringContaining("still being downloaded"),
+				details: { faceModels: "downloading" },
+			});
+			// Once they are there, the same question is answered.
+			finish();
+			await installing;
+			expect(await findByFace(fetching.ctx, photo)).toEqual({ faces: [] });
+		} finally {
+			await fetching.dispose();
 		}
 	});
 
