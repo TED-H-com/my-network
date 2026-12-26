@@ -161,6 +161,10 @@ describe("the contact list and keyword search", () => {
 		await archivePerson(ctx, chen, "owner");
 		expect(await names()).toEqual(["王大明", "林小美"]);
 		expect(await names({ status: "archived" })).toEqual(["陳志明"]);
+
+		// Their own profile, once put away, is not offered as theirs.
+		await archivePerson(ctx, me, "owner");
+		expect(await getSelf(ctx.db)).toBeNull();
 	});
 
 	it("filters by when a card was received, and finds people by where they were met", async () => {

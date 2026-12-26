@@ -14,6 +14,8 @@ export interface AppContext {
 	config: AppConfig;
 	db: Db;
 	dialect: SqlDialect;
+	/** Where the database is, for people to read: a file, or an address without its password. */
+	databaseLocation: string;
 	blobs: BlobStore;
 	/**
 	 * Face detection and recognition. Null while the model files are not loaded: they may arrive

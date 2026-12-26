@@ -65,6 +65,16 @@ export function isIsoDate(value: string): boolean {
 	return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+/**
+ * The calendar date `days` after (or, negative, before) a date written as `YYYY-MM-DD`. Dates are
+ * counted in the calendar, not in hours, so a change of clocks never shifts the answer.
+ */
+export function addDays(date: string, days: number): string {
+	const start = new Date(`${date}T00:00:00Z`);
+	start.setUTCDate(start.getUTCDate() + days);
+	return start.toISOString().slice(0, 10);
+}
+
 /** Calendar date in the given IANA time zone as `YYYY-MM-DD`. */
 export function localDate(timeZone: string, now: Date = new Date()): string {
 	const parts = new Intl.DateTimeFormat("en-CA", {

@@ -21,6 +21,7 @@ import {
 	FACE_STATES,
 	ORG_KINDS,
 	PROCESS_STATUSES,
+	REVIEW_KINDS,
 	TAG_CATEGORIES,
 } from "./vocab.ts";
 
@@ -502,3 +503,81 @@ export const tagSuggestionStatusSchema = z.object({
 	failed: z.array(z.object({ personId: z.string(), error: z.string(), at: z.string() })),
 });
 export type TagSuggestionStatus = z.infer<typeof tagSuggestionStatusSchema>;
+
+/** How many days ahead the dashboard looks for people to get back to. */
+export const DASHBOARD_UPCOMING_DAYS = 14;
+
+/** Someone the owner meant to get back to, with what they noted for the occasion. */
+export const followupSchema = z.object({
+	/** The day is the summary's `nextFollowupDate`. */
+	person: personSummarySchema,
+	note: z.string(),
+});
+export type Followup = z.infer<typeof followupSchema>;
+
+/** `GET /api/dashboard`: what the first screen shows. */
+export const dashboardSchema = z.object({
+	/** Today where the installation is. What is due is measured against it. */
+	today: z.string(),
+	counts: z.object({
+		/** Contacts. The owner's own profile is not one of them. */
+		people: z.number().int(),
+		/** Of those, the ones with a face on record. */
+		peopleWithFace: z.number().int(),
+		organizations: z.number().int(),
+		/** Cards, archived ones not counted. */
+		cards: z.number().int(),
+		tags: z.number().int(),
+	}),
+	/** Open questions waiting for the owner. */
+	review: z.object({
+		total: z.number().int(),
+		byKind: z.record(z.enum(REVIEW_KINDS), z.number().int()),
+	}),
+	followups: z.object({
+		/** Due today or earlier, the longest overdue first. */
+		due: z.array(followupSchema),
+		dueCount: z.number().int(),
+		/** Due after today, within `DASHBOARD_UPCOMING_DAYS` days, the soonest first. */
+		upcoming: z.array(followupSchema),
+		upcomingCount: z.number().int(),
+	}),
+	/** The contacts added or changed last. */
+	recentPeople: z.array(personSummarySchema),
+	drafts: z.object({
+		/** The newest cards still waiting to be confirmed. */
+		items: z.array(cardSummarySchema),
+		count: z.number().int(),
+		/** Of them, cards no provider has read: for want of one, or because the reading failed. */
+		unread: z.object({ skipped: z.number().int(), failed: z.number().int() }),
+	}),
+	/** The owner's own profile, whose roles are "my cards". Null until it is made. */
+	self: personSummarySchema.nullable(),
+	/** False while no AI provider is chosen: cards are then typed in by hand. */
+	aiConfigured: z.boolean(),
+	faceState: z.enum(FACE_STATES),
+});
+export type Dashboard = z.infer<typeof dashboardSchema>;
+
+/** `GET /api/settings/storage`: where the data lives and how much there is of it. */
+export const storageInfoSchema = z.object({
+	backend: z.enum(["local", "supabase"]),
+	database: z.object({
+		/** The file on the server's disk, or the address of the database. Never a password. */
+		location: z.string(),
+		/** Bytes the database takes. Null when the server cannot tell. */
+		bytes: z.number().int().nullable(),
+	}),
+	files: z.object({
+		/** The folder, or the storage bucket, that holds every picture. */
+		location: z.string(),
+		/** Stored files: a photo, its flattened card and its thumbnail are three, each kept once. */
+		count: z.number().int(),
+		bytes: z.number().int(),
+	}),
+	/** Free space on the disk the data folder is on. Null when the data is not on this machine. */
+	freeBytes: z.number().int().nullable(),
+	/** The largest photo the server takes. */
+	maxUploadBytes: z.number().int(),
+});
+export type StorageInfo = z.infer<typeof storageInfoSchema>;

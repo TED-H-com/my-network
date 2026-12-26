@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isId, isIsoDate, localDate, newId } from "./ids.ts";
+import { addDays, isId, isIsoDate, localDate, newId } from "./ids.ts";
 
 describe("newId", () => {
 	it("produces valid UUIDv7 text", () => {
@@ -37,5 +37,16 @@ describe("dates", () => {
 		const instant = new Date("2026-12-31T17:30:00Z");
 		expect(localDate("Asia/Taipei", instant)).toBe("2027-01-01");
 		expect(localDate("America/Los_Angeles", instant)).toBe("2026-12-31");
+	});
+
+	it("counts days in the calendar, across months, years and leap days", () => {
+		expect(addDays("2026-12-26", 0)).toBe("2026-12-26");
+		expect(addDays("2026-12-26", 14)).toBe("2027-01-09");
+		expect(addDays("2027-01-09", -14)).toBe("2026-12-26");
+		expect(addDays("2028-02-28", 1)).toBe("2028-02-29");
+		expect(addDays("2027-02-28", 1)).toBe("2027-03-01");
+		// The night the clocks change in most of the United States is a day like any other.
+		expect(addDays("2027-03-13", 1)).toBe("2027-03-14");
+		expect(addDays("2027-03-14", 1)).toBe("2027-03-15");
 	});
 });

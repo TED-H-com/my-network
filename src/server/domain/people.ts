@@ -351,8 +351,8 @@ export async function savePerson(
 	return getPerson(ctx.db, savedId);
 }
 
-/** The owner's own profile, whose roles are "my cards". Null until it is created. */
-export async function getSelf(db: Queryable): Promise<PersonDetail | null> {
+/** Which record is the owner's own profile. Null until it is created, and while it is archived. */
+export async function findSelfId(db: Queryable): Promise<string | null> {
 	const row = await db
 		.selectFrom("person")
 		.select("id")
@@ -360,7 +360,13 @@ export async function getSelf(db: Queryable): Promise<PersonDetail | null> {
 		.where("status", "=", "active")
 		.orderBy("id")
 		.executeTakeFirst();
-	return row === undefined ? null : getPerson(db, row.id);
+	return row?.id ?? null;
+}
+
+/** The owner's own profile, whose roles are "my cards". */
+export async function getSelf(db: Queryable): Promise<PersonDetail | null> {
+	const id = await findSelfId(db);
+	return id === null ? null : getPerson(db, id);
 }
 
 /** Records that the owner was in touch today (or on the given day). */
