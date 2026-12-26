@@ -5,6 +5,7 @@ import type { AppConfig } from "./config.ts";
 import type { AppContext } from "./context.ts";
 import { type DatabaseHandle, openDatabase } from "./db/connect.ts";
 import { createLogger, type Logger } from "./log.ts";
+import { loadOrCreateMasterKey } from "./secrets.ts";
 
 export interface AppRuntime {
 	ctx: AppContext;
@@ -31,6 +32,7 @@ export async function createRuntime(
 		db: database.db,
 		dialect: database.dialect,
 		blobs,
+		masterKey: loadOrCreateMasterKey(config),
 		log: overrides.log ?? createLogger(config.logLevel),
 		now: overrides.now ?? (() => new Date()),
 	};

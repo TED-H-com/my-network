@@ -12,6 +12,8 @@ export interface AppContext {
 	db: Db;
 	dialect: SqlDialect;
 	blobs: BlobStore;
+	/** Key that encrypts stored provider secrets. */
+	masterKey: Buffer;
 	log: Logger;
 	/** The clock. Tests replace it to make time-dependent behaviour deterministic. */
 	now(): Date;
