@@ -80,6 +80,12 @@ export const personEditSchema = z.object({
 });
 export type PersonEdit = z.infer<typeof personEditSchema>;
 
+/** A follow-up can move to a new date without replacing its note. */
+export const followupEditSchema = z.strictObject({
+	date: personEditSchema.shape.nextFollowupDate,
+	note: personEditSchema.shape.nextFollowupNote.optional(),
+});
+
 export function emptyPersonEdit(): PersonEdit {
 	return {
 		name: { local: "", latin: "" },

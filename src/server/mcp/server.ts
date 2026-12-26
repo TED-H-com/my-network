@@ -7,7 +7,7 @@ import {
 	peopleQuerySchema,
 	tagSaveSchema,
 } from "../../shared/api.ts";
-import { personEditSchema } from "../../shared/edit.ts";
+import { followupEditSchema, personEditSchema } from "../../shared/edit.ts";
 import { AppError, toErrorBody } from "../../shared/errors.ts";
 import { isId, isIsoDate, localDate, newId } from "../../shared/ids.ts";
 import type { TokenScope } from "../auth/tokens.ts";
@@ -16,7 +16,7 @@ import { askPeople } from "../domain/ask.ts";
 import { getDashboard } from "../domain/dashboard.ts";
 import { getOrganization, listOrganizations } from "../domain/organizations.ts";
 import { getPerson, listPeople, markContacted, preferredScript } from "../domain/people.ts";
-import { bulkTag, listTags, tagPeople } from "../domain/tags.ts";
+import { listTags, tagPeople } from "../domain/tags.ts";
 import { toAppError } from "../http/errors.ts";
 import { appVersion } from "../version.ts";
 import { createContact, newContactSchema, updateContact } from "./tools/edits.ts";
@@ -86,6 +86,7 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 					signal.throwIfAborted();
 					return result(await run(input, signal));
 				} catch (error) {
+					if (signal.aborted) throw error;
 					const failure = toAppError(error);
 					if (failure.code === "internal")
 						ctx.log.error("MCP tool failed", { name, error: failure });
@@ -208,6 +209,7 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 		z.strictObject({ personId: id, date: date.optional() }),
 		async ({ personId, date }) => {
 			const person = await markContacted(ctx, personId, date ?? null, actor);
+			ctx.events.publish({ type: "person", personId: person.id });
 			return { id: person.id, lastContactedDate: person.lastContactedDate };
 		},
 	);
@@ -215,17 +217,14 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 	tool(
 		"set_followup",
 		"write",
-		"Set the follow-up date and note. Pass null for date to clear the date and an empty note to clear the note.",
-		z.strictObject({
-			personId: id,
-			date: date.nullable(),
-			note: personEditSchema.shape.nextFollowupNote,
-		}),
+		"Set the follow-up date or pass null to clear it. Omit note to keep the current note, pass an empty string to clear it, or supply new text to replace it.",
+		followupEditSchema.extend({ personId: id }),
 		async ({ personId, date, note }) => {
 			const person = await updateContact(ctx, personId, actor, (edit) => {
 				edit.nextFollowupDate = date;
-				edit.nextFollowupNote = note;
+				if (note !== undefined) edit.nextFollowupNote = note;
 			});
+			ctx.events.publish({ type: "person", personId: person.id });
 			return {
 				id: person.id,
 				nextFollowupDate: person.nextFollowupDate,
@@ -244,6 +243,7 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 			const person = await updateContact(ctx, personId, actor, (edit) => {
 				edit.note = [edit.note, paragraph].filter(Boolean).join("\n\n");
 			});
+			ctx.events.publish({ type: "person", personId: person.id });
 			return { id: person.id, appended: paragraph };
 		},
 	);
@@ -260,24 +260,22 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 				tags: z.array(tagSaveSchema).min(1).max(MAX_LIMIT),
 			}),
 			async ({ personIds, tags }, signal) => {
-				const [first] = tags;
-				if (first && tags.length === 1) {
-					const { changed } = await bulkTag(ctx, personIds, first, action, actor);
-					return { results: [{ tag: first, changed }] };
-				}
-				// bulkTag owns a transaction for one tag. Use its domain operation in one
-				// transaction for the entire batch so a later failure rolls back earlier tags.
+				// Commit the whole batch before notifying anyone about a changed person.
 				const at = ctx.now().toISOString();
 				const change = { actor, groupId: newId() };
-				return ctx.db.transaction().execute(async (tx) => {
-					const results = [];
+				const results = await ctx.db.transaction().execute(async (tx) => {
+					const batch = [];
 					for (const tag of tags) {
 						signal.throwIfAborted();
 						const { changed } = await tagPeople(tx, at, personIds, tag, action, change);
-						results.push({ tag, changed });
+						batch.push({ tag, changed });
 					}
-					return { results };
+					return batch;
 				});
+				for (const personId of new Set(results.flatMap(({ changed }) => changed))) {
+					ctx.events.publish({ type: "person", personId });
+				}
+				return { results };
 			},
 		);
 	}
@@ -287,7 +285,11 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 		"write",
 		"Create a separate contact with a local or Latin name. Tell the owner about possible duplicates for review in the app. This never merges people.",
 		newContactSchema,
-		async (input) => createContact(ctx, input, actor),
+		async (input) => {
+			const person = await createContact(ctx, input, actor);
+			ctx.events.publish({ type: "person", personId: person.id });
+			return person;
+		},
 	);
 
 	return server;
