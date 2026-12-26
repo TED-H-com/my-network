@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { CountryCode } from "libphonenumber-js/max";
 import type { ImportDecision, ImportPreview, ImportReport } from "../../shared/api.ts";
 import { displayText, EMPTY_BILINGUAL, matchKey } from "../../shared/bilingual.ts";
@@ -18,7 +19,7 @@ import {
 } from "../import/index.ts";
 import { linkDraftToPerson, type MergeOutcome, mergeDraftIntoPerson } from "./confirm.ts";
 import { findPersonCandidates, type PersonProbe, probeFromDraft } from "./dedupe.ts";
-import { addPersonPhoto } from "./faces.ts";
+import { insertPersonPhoto, scanPersonPhoto, storePhotoBlobs } from "./faces.ts";
 import { currentPersonId } from "./merge.ts";
 import { normalizeContact } from "./normalize.ts";
 import { loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
@@ -27,6 +28,10 @@ import { readSetting } from "./settings.ts";
 
 type ImportOptions = { encoding?: ImportEncoding | undefined };
 type ApplyOptions = ImportOptions & { fileSha256: string; decisions: readonly ImportDecision[] };
+
+function fingerprint(bytes: Uint8Array, encoding: ImportEncoding) {
+	return createHash("sha256").update(encoding).update("\0").update(bytes).digest("hex");
+}
 
 function readFile(bytes: Uint8Array, { encoding }: ImportOptions) {
 	return parseImportFile(bytes, encoding === undefined ? {} : { encoding });
@@ -110,7 +115,7 @@ export async function previewImport(
 	const people = await loadPersonSummaries(ctx.db, [...ids]);
 	const byId = new Map(people.map((p) => [p.id, p]));
 	return {
-		fileSha256: sha256Hex(bytes),
+		fileSha256: fingerprint(bytes, encoding),
 		format,
 		encoding,
 		unmappedColumns,
@@ -119,7 +124,7 @@ export async function previewImport(
 			duplicatePosition: duplicates.get(row.position) ?? null,
 			candidates: (matches.get(row.position) ?? []).flatMap(({ personId, reasons }) => {
 				const person = byId.get(personId);
-				if (!person) return [];
+				if (person?.status !== "active") return [];
 				const prefer = language === "en" ? "latin" : "local";
 				const displayName =
 					displayText(person.name, prefer) ||
@@ -271,44 +276,92 @@ async function saveContact(
 	actor: string,
 ) {
 	const now = ctx.now();
-	return ctx.db
-		.transaction()
-		.setIsolationLevel("serializable")
-		.execute(async (tx) => {
-			const { defaultRegion, language } = await readSetting(tx, "preferences");
-			const { personId, base } =
-				target === null ? { personId: null, base: null } : await mergeTarget(tx, target);
-			const draft = base ? linkImportRoles(base, contact) : contact.draft;
-			const outcome = mergeDraftIntoPerson(base, draft, {
-				cardId: null,
-				isSelf: false,
-				defaultRegion,
-				aiTagKeys: new Set(),
-			});
-			applyRoles(contact, base, outcome);
-			const { edit } = outcome;
-			const note = importNote(contact, language);
-			if (!base) edit.note = note;
-			else if (note) {
-				const day = localDate(ctx.config.timeZone, now);
-				const heading = `— ${language === "zh-TW" ? "匯入" : "Imported"} ${day} —`;
-				edit.note = [edit.note, heading, note].filter(Boolean).join("\n");
-			}
-			edit.lastContactedDate ??= contact.lastContactedDate;
-			edit.nextFollowupDate ??= contact.nextFollowupDate;
-			edit.nextFollowupNote ||= contact.nextFollowupNote;
-			await addTags(tx, edit, contact.tags);
-			const validated = personEditSchema.safeParse(edit);
-			if (!validated.success) {
-				const issue = validated.error.issues[0];
-				throw badRequest(`Invalid contact field ${issue?.path.join(".")}: ${issue?.message}`);
-			}
-			return applyPersonEdit(tx, now.toISOString(), personId, validated.data, {
-				actor,
-				action: "import",
-				defaultRegion,
-			});
+	return ctx.db.transaction().execute(async (tx) => {
+		const { defaultRegion, language } = await readSetting(tx, "preferences");
+		const { personId, base } =
+			target === null ? { personId: null, base: null } : await mergeTarget(tx, target);
+		const draft = base ? linkImportRoles(base, contact) : contact.draft;
+		const outcome = mergeDraftIntoPerson(base, draft, {
+			cardId: null,
+			isSelf: false,
+			defaultRegion,
+			aiTagKeys: new Set(),
 		});
+		applyRoles(contact, base, outcome);
+		const { edit } = outcome;
+		const note = importNote(contact, language);
+		if (!base) edit.note = note;
+		else if (note) {
+			const day = localDate(ctx.config.timeZone, now);
+			const heading = `— ${language === "zh-TW" ? "匯入" : "Imported"} ${day} —`;
+			edit.note = [edit.note, heading, note].filter(Boolean).join("\n");
+		}
+		edit.lastContactedDate ??= contact.lastContactedDate;
+		if (edit.nextFollowupDate === null && !edit.nextFollowupNote) {
+			edit.nextFollowupDate = contact.nextFollowupDate;
+			edit.nextFollowupNote = contact.nextFollowupNote;
+		}
+		await addTags(tx, edit, contact.tags);
+		const validated = personEditSchema.safeParse(edit);
+		if (!validated.success) {
+			const issue = validated.error.issues[0];
+			throw badRequest(`Invalid contact field ${issue?.path.join(".")}: ${issue?.message}`);
+		}
+		return applyPersonEdit(tx, now.toISOString(), personId, validated.data, {
+			actor,
+			action: "import",
+			defaultRegion,
+		});
+	});
+}
+
+function hasPhoto(db: Queryable, personId: string, sha: string) {
+	return db
+		.selectFrom("person_photo")
+		.select("id")
+		.where("person_id", "=", personId)
+		.where("original_sha", "=", sha)
+		.executeTakeFirst();
+}
+
+async function importPhoto(ctx: AppContext, personId: string, bytes: Uint8Array, actor: string) {
+	// Native exports may already contain the stored JPEG. Other files acquire
+	// their stored hash only after normalization. Check it atomically with insertion.
+	if (await hasPhoto(ctx.db, personId, sha256Hex(bytes))) return;
+	const stored = await storePhotoBlobs(ctx, bytes);
+	const id = await ctx.db.transaction().execute(async (tx) => {
+		if (await hasPhoto(tx, personId, stored.originalSha)) return null;
+		const person = await tx
+			.selectFrom("person")
+			.select("status")
+			.where("id", "=", personId)
+			.executeTakeFirst();
+		if (person?.status !== "active")
+			throw new AppError("conflict", "Import target is no longer active");
+		return insertPersonPhoto(tx, ctx.now().toISOString(), stored, { personId, cardId: null });
+	});
+	if (id) await scanPersonPhoto(ctx, id, actor);
+}
+
+function readPreviewedFile(bytes: Uint8Array, options: ApplyOptions) {
+	const mismatch = new AppError(
+		"conflict",
+		"The file or encoding differs from the preview. Preview it again before importing.",
+	);
+	if (options.encoding !== undefined) {
+		if (fingerprint(bytes, options.encoding) !== options.fileSha256) throw mismatch;
+		return readFile(bytes, options);
+	}
+	let parsed: ReturnType<typeof readFile>;
+	try {
+		parsed = readFile(bytes, options);
+	} catch (error) {
+		// The preview parsed successfully. A different decoding may not even find a header.
+		if (error instanceof AppError) throw mismatch;
+		throw error;
+	}
+	if (fingerprint(bytes, parsed.encoding) !== options.fileSha256) throw mismatch;
+	return parsed;
 }
 
 export async function applyImport(
@@ -317,13 +370,7 @@ export async function applyImport(
 	options: ApplyOptions,
 	actor: string,
 ): Promise<ImportReport> {
-	if (sha256Hex(bytes) !== options.fileSha256) {
-		throw new AppError(
-			"conflict",
-			"This file differs from the preview. Preview it again before importing.",
-		);
-	}
-	const { contacts } = readFile(bytes, options);
+	const { contacts } = readPreviewedFile(bytes, options);
 	const decisions = new Map(options.decisions.map((d) => [d.position, d]));
 	if (decisions.size !== options.decisions.length)
 		throw badRequest("Choose only one action per contact");
@@ -342,6 +389,8 @@ export async function applyImport(
 			personId = saved.personId;
 			(saved.created ? report.created : report.merged).push({ position, personId });
 		} catch (error) {
+			if (!(error instanceof AppError))
+				ctx.log.error("Could not save imported contact", { position, error });
 			report.failed.push({
 				position,
 				message: error instanceof AppError ? error.message : "Could not save this contact",
@@ -350,7 +399,7 @@ export async function applyImport(
 		}
 		if (photo) {
 			try {
-				await addPersonPhoto(ctx, { bytes: photo.bytes, personId, cardId: null }, actor);
+				await importPhoto(ctx, personId, photo.bytes, actor);
 			} catch {
 				// The person is already committed. Preserve its id so a retry need not create a duplicate.
 				report.failed.push({

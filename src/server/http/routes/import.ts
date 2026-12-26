@@ -9,6 +9,7 @@ import { AppError, badRequest } from "../../../shared/errors.ts";
 import type { AppContext } from "../../context.ts";
 import { applyImport, previewImport } from "../../domain/import.ts";
 import type { AppEnv } from "../auth.ts";
+import { allowSilentWork } from "../socket.ts";
 
 async function upload(c: Context<AppEnv>) {
 	if (!/^multipart\/form-data(?:\s*;|$)/i.test(c.req.header("content-type") ?? "")) {
@@ -39,6 +40,7 @@ export function registerImportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		return c.json(importPreviewSchema.parse(preview));
 	});
 	app.post("/api/import/apply", async (c) => {
+		allowSilentWork(c);
 		const form = await upload(c);
 		const { file, ...options } = importApplyRequestSchema.parse({
 			...form,

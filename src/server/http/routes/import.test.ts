@@ -54,7 +54,7 @@ it("accepts a Big5 file and records the write token as actor", async () => {
 	expect(result).toMatchObject({
 		encoding: "big5",
 		format: "generic-csv",
-		fileSha256: sha256Hex(bytes),
+		fileSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
 		contacts: [
 			{
 				position: 1,
@@ -166,4 +166,19 @@ it("requires write scope and enforces the normal upload limit on both steps", as
 		expect((await client.anonymous(path, { ...upload(csv), headers })).status).toBe(403);
 		expect((await small.request(path, upload(csv))).status).toBe(413);
 	}
+});
+
+it("binds decisions to the effective preview encoding, including automatic detection", async () => {
+	const bytes = Buffer.from("Name,Email\n王大明,wang@example.com");
+	const { fileSha256 } = importPreviewSchema.parse(
+		await (await client.request(preview, upload(bytes))).json(),
+	);
+	const fields = { fileSha256, decisions: JSON.stringify([{ position: 1, action: "new" }]) };
+	for (const encoding of ["big5", "utf-16le"]) {
+		expect((await client.request(apply, upload(bytes, { ...fields, encoding }))).status).toBe(409);
+	}
+	expect(await runtime.ctx.db.selectFrom("person").selectAll().execute()).toEqual([]);
+	expect(
+		(await client.request(apply, upload(bytes, { ...fields, encoding: "utf-8" }))).status,
+	).toBe(200);
 });

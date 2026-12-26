@@ -1,17 +1,19 @@
+import { randomBytes } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ZipFile } from "yauzl";
 import { insertPhoto } from "../../../../test/helpers/faces.ts";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../../test/helpers/images.ts";
-import { ouyang } from "../../../../test/helpers/people.ts";
+import { ouyang, wangDaming } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
-import { backupManifestSchema, restoreReportSchema } from "../../../shared/api.ts";
+import { backupInspectionSchema, restoreReportSchema } from "../../../shared/api.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { createCard, getCard } from "../../domain/cards.ts";
 import { getPerson, savePerson } from "../../domain/people.ts";
 import { readSetting, saveAiSettings, writeSetting } from "../../domain/settings.ts";
-import { listTags, seedDefaultTags } from "../../domain/tags.ts";
+import { createTag, listTags, seedDefaultTags } from "../../domain/tags.ts";
 
 const at = "2026-12-26T18:03:00.000Z";
 const inspect = "/api/backup/inspect";
@@ -22,9 +24,17 @@ let target: TestRuntime;
 let client: TestClient;
 let destination: TestClient;
 
+function byId(uploadId: string) {
+	return destination.request(restore, {
+		method: "POST",
+		headers: { "Content-Type": "application/json; charset=utf-8" },
+		body: JSON.stringify({ uploadId }),
+	});
+}
+
 function tempDirs() {
 	return readdir(target.dataDir).then((names) =>
-		names.filter((name) => name.startsWith("my-network-restore-")),
+		names.filter((name) => /^my-network-(restore|backup)-/.test(name)),
 	);
 }
 
@@ -33,7 +43,7 @@ beforeEach(async () => {
 		{ MYNETWORK_TIME_ZONE: "Asia/Taipei" },
 		{ now: () => new Date(at) },
 	);
-	target = await createTestRuntime();
+	target = await createTestRuntime({}, { now: () => new Date(at) });
 	vi.stubEnv("TMPDIR", target.dataDir);
 	client = await signedInApp(source);
 	destination = await signedInApp(target);
@@ -65,25 +75,31 @@ it("downloads, verifies without changing anything and restores an address book i
 	expect(response.headers.get("Content-Type")).toBe("application/zip");
 	expect(response.headers.get("Cache-Control")).toBe("no-store");
 	const bytes = await response.arrayBuffer();
+	using reads = vi.spyOn(ZipFile.prototype, "openReadStreamLowLevel");
 	const before = await destination.request(inspect, { method: "POST", headers: zip, body: bytes });
 	expect(before.status).toBe(200);
-	const manifest = backupManifestSchema.parse(await before.json());
+	const manifest = backupInspectionSchema.parse(await before.json());
+	expect(manifest.uploadId).toMatch(/^[A-Za-z0-9_-]{22}$/);
+	expect(manifest.expiresAt).toBe("2026-12-26T18:33:00.000Z");
 	expect(manifest.createdAt).toBe(at);
 	expect(manifest.blobs.count).toBeGreaterThan(1);
 	expect(await target.ctx.db.selectFrom("person").selectAll().execute()).toEqual([]);
+	const [dir] = await tempDirs();
+	expect((await stat(join(target.dataDir, dir ?? "", "backup.zip"))).mode & 0o777).toBe(0o600);
+	// Read the manifest once and each member once for verification, once for replay.
+	const entries = manifest.tables.length + manifest.blobs.count;
+	expect(reads).toHaveBeenCalledTimes(1 + entries);
+	const result = await byId(manifest.uploadId);
+	expect(reads).toHaveBeenCalledTimes(1 + 2 * entries);
+	expect((await byId(manifest.uploadId)).status).toBe(404);
 	expect(await tempDirs()).toEqual([]);
-
-	const form = new FormData();
-	form.set("other", "ignored");
-	form.set("backup", new File([new Uint8Array(bytes)], "contacts.zip"));
-	form.set("last", "ignored");
-	const result = await destination.request(restore, { method: "POST", body: form });
 	expect(result.status).toBe(200);
 	expect(restoreReportSchema.parse(await result.json())).toMatchObject({
 		rows: { person: 1, person_photo: 1, card: 1 },
 		aiKeyCleared: true,
 		createdAt: at,
 		appVersion: manifest.appVersion,
+		picturesIncluded: true,
 		blobsWritten: manifest.blobs.count,
 		blobsSkipped: 0,
 		missingBlobs: 0,
@@ -97,10 +113,21 @@ it("downloads, verifies without changing anything and restores an address book i
 	expect(await db.selectFrom("auth_secret").selectAll().execute()).toEqual(auth);
 	for await (const key of ctx.blobs.list())
 		expect(await target.ctx.blobs.get(key)).toEqual(await ctx.blobs.get(key));
-	expect(
-		(await destination.request(restore, { method: "POST", body: bytes, headers: zip })).status,
-	).toBe(409);
-	expect(await getPerson(db, saved.id)).toEqual(await getPerson(ctx.db, saved.id));
+});
+
+it("still restores directly from a multipart upload with other fields", async () => {
+	await insertPhoto(source.ctx, { shade: 43 });
+	const bytes = await (await client.request("/api/backup")).arrayBuffer();
+	const form = new FormData();
+	form.set("other", "ignored");
+	form.set("backup", new File([new Uint8Array(bytes)], "contacts.zip"));
+	form.set("last", "ignored");
+	using reads = vi.spyOn(ZipFile.prototype, "openReadStreamLowLevel");
+	const result = await destination.request(restore, { method: "POST", body: form });
+	expect(result.status).toBe(200);
+	const report = restoreReportSchema.parse(await result.json());
+	expect(report.blobsWritten).toBe(1);
+	expect(reads).toHaveBeenCalledTimes(1 + 2 * (Object.keys(report.rows).length + 1));
 });
 
 it("inspects a database-only backup across split multipart delimiters", async () => {
@@ -127,7 +154,13 @@ it("inspects a database-only backup across split multipart delimiters", async ()
 	};
 	const response = await destination.request(inspect, init);
 	expect(response.status).toBe(200);
-	expect(await response.json()).toMatchObject({ blobs: { count: 0, bytes: 0 }, missingBlobs: [] });
+	const manifest = backupInspectionSchema.parse(await response.json());
+	expect(manifest).toMatchObject({ blobs: { count: 0, bytes: 0 }, missingBlobs: [] });
+	const result = await byId(manifest.uploadId);
+	expect(result.status).toBe(200);
+	const report = restoreReportSchema.parse(await result.json());
+	expect(report.rows.blob).toBeGreaterThan(0);
+	expect(report).toMatchObject({ picturesIncluded: false, missingBlobs: report.rows.blob });
 });
 
 it("rejects damaged archives before changing settings, contacts or files", async () => {
@@ -149,13 +182,29 @@ it("rejects damaged archives before changing settings, contacts or files", async
 	expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
 });
 
-it("exempts only restore from the normal limit and counts the stream even without a length", async () => {
+it("exempts only inspect and restore from the normal limit and counts the stream even without a length", async () => {
 	const bytes = await (await client.request("/api/backup")).arrayBuffer();
 	target.config.maxUploadBytes = 20;
 	target.config.maxRestoreBytes = bytes.byteLength;
 	destination = await signedInApp(target);
 	const init = { method: "POST", headers: zip, body: bytes };
-	expect((await destination.request(inspect, init)).status).toBe(413);
+	const inspected = await destination.request(inspect, init);
+	expect(inspected.status).toBe(200);
+	expect((await byId(backupInspectionSchema.parse(await inspected.json()).uploadId)).status).toBe(
+		200,
+	);
+	expect(
+		(
+			await destination.request(`${inspect}/extra`, {
+				...init,
+				headers: { ...zip, "Content-Length": String(bytes.byteLength) },
+			})
+		).status,
+	).toBe(413);
+	expect(
+		(await destination.request(inspect, { ...init, body: new Uint8Array(bytes.byteLength + 1) }))
+			.status,
+	).toBe(413);
 	expect((await destination.request(restore, init)).status).toBe(200);
 	const response = await destination.request(restore, {
 		...init,
@@ -214,11 +263,14 @@ it("forbids even a write token on all three routes", async () => {
 
 it("releases the database when the browser cancels the download", async () => {
 	await createCard(source.ctx, { front: await renderTestCard() });
+	const log = vi.spyOn(source.ctx.log, "error");
 	const response = await client.request("/api/backup");
 	const reader = response.body?.getReader();
 	expect((await reader?.read())?.done).toBe(false);
 	await reader?.cancel();
 	expect(await source.ctx.db.selectFrom("card").select("id").execute()).toHaveLength(1);
+	await expect.poll(tempDirs).toEqual([]);
+	expect(log).not.toHaveBeenCalled();
 });
 
 it("cleans up a disconnected upload even when the next chunk never arrives", async () => {
@@ -235,4 +287,187 @@ it("cleans up a disconnected upload even when the next chunk never arrives", asy
 	controller.abort();
 	expect((await response).status).toBe(400);
 	expect(await tempDirs()).toEqual([]);
+});
+
+it("reports the corrupt source picture once when the download fails", async () => {
+	const { ctx } = source;
+	await insertPhoto(ctx, { shade: 27 });
+	const { original_sha: key } = await ctx.db
+		.selectFrom("person_photo")
+		.select("original_sha")
+		.executeTakeFirstOrThrow();
+	await ctx.blobs.delete(key);
+	await ctx.blobs.put(key, Buffer.from("damaged"), "image/jpeg");
+	const log = vi.spyOn(ctx.log, "error");
+	const response = await client.request("/api/backup");
+	await expect(response.arrayBuffer()).rejects.toThrow();
+	await expect.poll(() => log.mock.calls.length).toBe(1);
+	expect(log).toHaveBeenCalledWith("Backup download failed", {
+		error: expect.objectContaining({ message: `Corrupt source blob ${key}` }),
+	});
+});
+
+it("releases a large table snapshot before the first chunk and reports a later sweep", async () => {
+	const { ctx } = source;
+	const saved = await savePerson(ctx, null, { edit: ouyang(), baseUpdatedAt: null }, "owner");
+	await insertPhoto(ctx, { personId: saved.id, shade: 72 });
+	const { original_sha: key } = await ctx.db
+		.selectFrom("person_photo")
+		.select("original_sha")
+		.executeTakeFirstOrThrow();
+	// Incompressible data fills the output buffers even with the reader paused.
+	const value_json = JSON.stringify(randomBytes(1024 * 1024).toString("base64"));
+	await ctx.db.insertInto("setting").values({ key: "large", value_json, updated_at: at }).execute();
+	const reader = (await client.request("/api/backup")).body?.getReader();
+	if (!reader) throw new Error("No download");
+	const first = await reader.read();
+	if (first.done) throw new Error("Empty download");
+	const chunks = [first.value];
+	try {
+		const writing = savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
+		await expect(
+			Promise.race([writing, new Promise((resolve) => setTimeout(() => resolve(null), 1000))]),
+		).resolves.toHaveProperty("id");
+		const [dir] = await tempDirs();
+		const [file] = await readdir(join(target.dataDir, dir ?? ""));
+		expect((await stat(join(target.dataDir, dir ?? "", file ?? ""))).mode & 0o777).toBe(0o600);
+		await ctx.blobs.delete(key);
+		while (true) {
+			const next = await reader.read();
+			if (next.done) break;
+			chunks.push(next.value);
+		}
+	} finally {
+		await reader.cancel();
+	}
+	const result = await destination.request(restore, {
+		method: "POST",
+		headers: zip,
+		body: Buffer.concat(chunks),
+	});
+	expect(result.status).toBe(200);
+	expect(await result.json()).toMatchObject({
+		rows: { person: 1 },
+		missingBlobs: 1,
+		picturesIncluded: true,
+	});
+	expect(await target.ctx.db.selectFrom("person").select("id").execute()).toEqual([
+		{ id: saved.id },
+	]);
+	expect(
+		(
+			await target.ctx.db
+				.selectFrom("setting")
+				.select("value_json")
+				.where("key", "=", "large")
+				.executeTakeFirstOrThrow()
+		).value_json,
+	).toBe(value_json);
+});
+
+it("refuses uploads before reading the body and preserves unrelated people, settings and tags", async () => {
+	await savePerson(source.ctx, null, { edit: ouyang(), baseUpdatedAt: null }, "owner");
+	const bytes = await (await client.request("/api/backup")).arrayBuffer();
+	const { ctx } = target;
+	const saved = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
+	await writeSetting(ctx.db, at, "preferences", { language: "en", defaultRegion: "CA" });
+	await createTag(ctx, { category: "custom", name: "Local only" }, "owner");
+	const local = await getPerson(ctx.db, saved.id);
+	const settings = await ctx.db.selectFrom("setting").selectAll().orderBy("key").execute();
+	const tags = await listTags(ctx.db);
+	for (const path of [inspect, restore]) {
+		const pull = vi.fn((controller: ReadableStreamDefaultController) => {
+			controller.enqueue(new Uint8Array(bytes));
+			controller.close();
+		});
+		const body = new ReadableStream({ pull }, { highWaterMark: 0 });
+		const res = await destination.request(path, {
+			method: "POST",
+			headers: zip,
+			body,
+			duplex: "half",
+		});
+		expect(res.status).toBe(409);
+		expect(pull).not.toHaveBeenCalled();
+	}
+	expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([{ id: saved.id }]);
+	expect(await getPerson(ctx.db, saved.id)).toEqual(local);
+	expect(await ctx.db.selectFrom("setting").selectAll().orderBy("key").execute()).toEqual(settings);
+	expect(await listTags(ctx.db)).toEqual(tags);
+});
+
+async function stage() {
+	const body = await (await client.request("/api/backup")).arrayBuffer();
+	const response = await destination.request(inspect, { method: "POST", headers: zip, body });
+	expect(response.status).toBe(200);
+	const { uploadId } = backupInspectionSchema.parse(await response.json());
+	expect(await tempDirs()).toHaveLength(1);
+	return uploadId;
+}
+
+it("expires an inspected upload at thirty minutes using the runtime clock", async () => {
+	const id = await stage();
+	target.ctx.now = () => new Date("2026-12-26T18:33:00Z");
+	expect((await byId(id)).status).toBe(404);
+	expect(await tempDirs()).toEqual([]);
+});
+
+it("discards a pending inspection on runtime close", async () => {
+	await stage();
+	await target.close();
+	expect(await tempDirs()).toEqual([]);
+});
+
+it("consumes an inspected file even if contacts arrived before restore", async () => {
+	const id = await stage();
+	await savePerson(target.ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
+	expect((await byId(id)).status).toBe(409);
+	expect((await byId(id)).status).toBe(404);
+	expect(await tempDirs()).toEqual([]);
+});
+
+it("removes expired inspections without waiting for another request", async () => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		const id = await stage();
+		target.ctx.now = () => new Date("2026-12-26T18:33:00Z");
+		await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+		vi.useRealTimers();
+		await expect.poll(tempDirs).toEqual([]);
+		expect((await byId(id)).status).toBe(404);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it.each([inspect, restore])("stops verification on disconnect at %s", async (path) => {
+	const body = await (await client.request("/api/backup")).arrayBuffer();
+	const controller = new AbortController();
+	const open = ZipFile.prototype.openReadStreamLowLevel;
+	using reads = vi
+		.spyOn(ZipFile.prototype, "openReadStreamLowLevel")
+		.mockImplementationOnce(function (this: ZipFile, ...args) {
+			controller.abort();
+			return open.apply(this, args);
+		});
+	const response = await destination.request(path, {
+		method: "POST",
+		headers: zip,
+		body,
+		signal: controller.signal,
+	});
+	expect(response.status).toBe(400);
+	expect(reads).toHaveBeenCalledTimes(1);
+	expect(await tempDirs()).toEqual([]);
+});
+
+it("validates and bounds the JSON restore request", async () => {
+	const headers = { "Content-Type": "application/json" };
+	for (const body of ["{", "{}", '{"uploadId":5}']) {
+		expect((await destination.request(restore, { method: "POST", headers, body })).status).toBe(
+			400,
+		);
+	}
+	expect((await byId("unknown")).status).toBe(404);
+	expect((await byId("x".repeat(4096))).status).toBe(413);
 });

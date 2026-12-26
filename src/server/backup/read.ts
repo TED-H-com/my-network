@@ -227,17 +227,19 @@ async function verify(archive: Archive) {
 		}
 	}
 	let bytes = 0;
-	for (const [key, member] of blobs) bytes += await readBlob(archive, key, member);
+	for (const [key, member] of blobs) {
+		if (!mime.has(key)) throw badRequest("Unknown blob entry");
+		bytes += await readBlob(archive, key, member);
+	}
 	if (bytes !== manifest.blobs.bytes) throw badRequest("Blob byte count mismatch");
 }
 
 // Keep one descriptor from verification through replay, even if the path is replaced.
-export async function withArchive<T>(
+async function openArchive(
 	path: string,
 	full: boolean,
 	signal: AbortSignal | undefined,
-	run: (archive: Archive) => Promise<T>,
-): Promise<T> {
+): Promise<Archive> {
 	checkCancelled(signal);
 	let zip: ZipFile | undefined;
 	try {
@@ -245,20 +247,28 @@ export async function withArchive<T>(
 		const archive = await inspect(zip, full, signal);
 		if (full) await verify(archive);
 		checkCancelled(signal);
-		return await run(archive);
+		return archive;
 	} catch (error) {
+		zip?.close();
 		checkCancelled(signal);
 		if (error instanceof AppError) throw error;
 		throw new AppError("bad_request", "Invalid or damaged backup archive", { cause: error });
-	} finally {
-		zip?.close();
 	}
 }
 
-export async function readBackupManifest(zipPath: string): Promise<BackupManifest> {
-	return withArchive(zipPath, false, undefined, async (archive) => archive.manifest);
+/** The caller owns the verified descriptor until restore, expiry or shutdown. */
+export function openVerifiedBackup(path: string, signal?: AbortSignal): Promise<Archive> {
+	return openArchive(path, true, signal);
 }
 
-export async function verifyBackup(zipPath: string): Promise<BackupManifest> {
-	return withArchive(zipPath, true, undefined, async (archive) => archive.manifest);
+export async function readBackupManifest(zipPath: string): Promise<BackupManifest> {
+	const archive = await openArchive(zipPath, false, undefined);
+	archive.zip.close();
+	return archive.manifest;
+}
+
+export async function verifyBackup(zipPath: string, signal?: AbortSignal): Promise<BackupManifest> {
+	const archive = await openVerifiedBackup(zipPath, signal);
+	archive.zip.close();
+	return archive.manifest;
 }

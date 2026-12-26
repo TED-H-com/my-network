@@ -52,7 +52,10 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 		},
 	});
 	app.use("/api/*", (c, next) =>
-		c.req.method === "POST" && c.req.path === "/api/backup/restore" ? next() : limitUpload(c, next),
+		c.req.method === "POST" &&
+		(c.req.path === "/api/backup/restore" || c.req.path === "/api/backup/inspect")
+			? next()
+			: limitUpload(c, next),
 	);
 
 	app.use("/api/*", requireAuth(ctx, trustedProxies));

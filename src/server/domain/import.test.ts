@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { TransactionBuilder } from "kysely";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { embedding, photoBytes, ScriptedFaceEngine } from "../../../test/helpers/faces.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { importPreviewSchema, type ServerEvent } from "../../shared/api.ts";
 import { bilingual, displayText } from "../../shared/bilingual.ts";
-import { sha256Hex } from "../blobs/store.ts";
 import { toCsv, toGoogleCsv } from "../export/csv.ts";
 import { toVCards } from "../export/vcard.ts";
 import { IMPORT_ENCODINGS, IMPORT_FORMATS } from "../import/types.ts";
@@ -187,7 +187,7 @@ it("merges a native export through a former id without replacing stored data", a
 		ctx,
 		bytes,
 		{
-			fileSha256: sha256Hex(bytes),
+			fileSha256: (await previewImport(ctx, bytes)).fileSha256,
 			decisions: [{ position: 1, action: "merge", personId: alias.id }],
 		},
 		"owner",
@@ -344,7 +344,7 @@ it("applies decisions in file order, skips omissions and continues after individ
 		ctx,
 		bytes,
 		{
-			fileSha256: sha256Hex(bytes),
+			fileSha256: (await previewImport(ctx, bytes)).fileSha256,
 			decisions: [
 				{ position: 6, action: "new" },
 				{ position: 2, action: "merge", personId: archived.id },
@@ -380,7 +380,10 @@ it("reports a photo failure with the committed person's id and still publishes t
 	const report = await applyImport(
 		ctx,
 		bytes,
-		{ fileSha256: sha256Hex(bytes), decisions: [{ position: 1, action: "new" }] },
+		{
+			fileSha256: (await previewImport(ctx, bytes)).fileSha256,
+			decisions: [{ position: 1, action: "new" }],
+		},
 		"owner",
 	);
 	expect(report.created).toHaveLength(1);
@@ -425,7 +428,7 @@ it("keeps past jobs and separate departments at the same organisation distinct o
 			ctx,
 			bytes,
 			{
-				fileSha256: sha256Hex(bytes),
+				fileSha256: (await previewImport(ctx, bytes)).fileSha256,
 				decisions: [{ position: 1, action: "merge", personId: existing.id }],
 			},
 			"owner",
@@ -452,4 +455,93 @@ it("keeps past jobs and separate departments at the same organisation distinct o
 			},
 		]);
 	}
+});
+
+it.each([
+	{ nextFollowupDate: "2027-01-05", nextFollowupNote: "" },
+	{ nextFollowupDate: null, nextFollowupNote: "Call first" },
+])("keeps an existing follow-up together on merge ($nextFollowupDate)", async (followup) => {
+	const { ctx } = runtime;
+	const edit = person({ latin: "Ada" }, followup);
+	const stored = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	const bytes = Buffer.from(
+		toCsv([{ ...stored, nextFollowupDate: "2027-03-01", nextFollowupNote: "Send contract" }]),
+	);
+	const { fileSha256 } = await previewImport(ctx, bytes);
+	const report = await applyImport(
+		ctx,
+		bytes,
+		{ fileSha256, decisions: [{ position: 1, action: "merge", personId: stored.id }] },
+		"owner",
+	);
+	expect(report.failed).toEqual([]);
+	expect(await getPerson(ctx.db, stored.id)).toMatchObject(followup);
+});
+
+it("offers only active merge targets in the preview", async () => {
+	const { ctx } = runtime;
+	const edit = person({ latin: "Ada West" });
+	const old = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	await archivePerson(ctx, old.id, "owner");
+	const active = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	const preview = await previewImport(ctx, Buffer.from("Name,Email\nAda West,ada@example.com"));
+	expect(preview.contacts[0]?.candidates.map((c) => c.personId)).toEqual([active.id]);
+});
+
+it("merging a vCard twice stores one normalized photo and scans one face", async () => {
+	const { ctx } = runtime;
+	const original = await exportedPerson();
+	const bytes = Buffer.from(
+		toVCards([original], {
+			version: "3.0",
+			layout: "person",
+			productId: "-//My Network//1//EN",
+			prefer: "local",
+			photos: new Map([[original.id, await photoBytes()]]),
+		}),
+	);
+	const { fileSha256 } = await previewImport(ctx, bytes);
+	for (let n = 0; n < 2; n++) {
+		engine.next({ vector: embedding({ 0: 1 }) });
+		const report = await applyImport(
+			ctx,
+			bytes,
+			{ fileSha256, decisions: [{ position: 1, action: "merge", personId: original.id }] },
+			"owner",
+		);
+		expect(report.failed).toEqual([]);
+	}
+	const merged = await getPerson(ctx.db, original.id);
+	expect(merged.photos).toHaveLength(1);
+	expect(merged.faces).toHaveLength(1);
+});
+
+it("uses default write isolation and logs the cause of an unexpected contact failure", async () => {
+	const { ctx } = runtime;
+	const bytes = Buffer.from("Name,Email\nAda,ada@example.com\nBob,bob@example.com");
+	const { fileSha256 } = await previewImport(ctx, bytes);
+	const error = new Error("database unavailable");
+	const log = vi.spyOn(ctx.log, "error");
+	using isolation = vi.spyOn(TransactionBuilder.prototype, "setIsolationLevel");
+	vi.spyOn(ctx.db, "transaction").mockImplementationOnce(() => {
+		throw error;
+	});
+	const report = await applyImport(
+		ctx,
+		bytes,
+		{
+			fileSha256,
+			decisions: [
+				{ position: 1, action: "new" },
+				{ position: 2, action: "new" },
+			],
+		},
+		"owner",
+	);
+	expect(report.failed).toEqual([{ position: 1, message: "Could not save this contact" }]);
+	expect(report.created).toMatchObject([{ position: 2 }]);
+	expect
+		.soft(log)
+		.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error, position: 1 }));
+	expect(isolation).not.toHaveBeenCalled();
 });

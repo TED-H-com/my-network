@@ -908,6 +908,14 @@ export const backupManifestSchema = z.object({
 });
 export type BackupManifest = z.infer<typeof backupManifestSchema>;
 
+export const backupInspectionSchema = backupManifestSchema.extend({
+	uploadId: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
+	expiresAt: z.iso.datetime(),
+});
+export type BackupInspection = z.infer<typeof backupInspectionSchema>;
+
+export const restoreRequestSchema = z.object({ uploadId: z.string().min(1) });
+
 export const restoreReportSchema = z.object({
 	createdAt: z.iso.datetime(),
 	appVersion: z.string(),
@@ -915,6 +923,7 @@ export const restoreReportSchema = z.object({
 	blobsWritten: nonnegativeCount,
 	blobsSkipped: nonnegativeCount,
 	missingBlobs: nonnegativeCount,
+	picturesIncluded: z.boolean(),
 	aiKeyCleared: z.boolean(),
 });
 export type RestoreReport = z.infer<typeof restoreReportSchema>;
@@ -946,6 +955,7 @@ export const importPreviewRequestSchema = z.object({
 	encoding: importEncoding.optional(),
 });
 export const importApplyRequestSchema = importPreviewRequestSchema.extend({
+	/** Echo the preview fingerprint. It covers both the file bytes and effective encoding. */
 	fileSha256: fileHash,
 	decisions: z
 		.array(importDecisionSchema)
