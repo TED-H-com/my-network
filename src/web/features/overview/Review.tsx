@@ -546,13 +546,14 @@ export default function Review() {
 	const pages = query.data?.pages;
 	// A link to one question (from a person page) brings it into view once it has loaded.
 	const scrolledTo = useRef<string | null>(null);
+	const loadedPages = pages?.length ?? 0;
 	useEffect(() => {
-		if (!focusId || scrolledTo.current === focusId) return;
+		if (!focusId || loadedPages === 0 || scrolledTo.current === focusId) return;
 		const target = document.getElementById(`review-${focusId}`);
 		if (!target) return;
 		scrolledTo.current = focusId;
 		target.scrollIntoView({ block: "center" });
-	}, [focusId, pages]);
+	}, [focusId, loadedPages]);
 	const counts = pages?.[0]?.counts;
 	return (
 		<div className="mx-auto max-w-3xl space-y-4 wrap-anywhere pr-4 md:pr-6">
