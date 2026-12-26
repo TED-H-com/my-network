@@ -3,11 +3,12 @@ import { stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openPromise } from "yauzl";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { saveBlob } from "../blobs/blobs.ts";
 import { sha256Hex } from "../blobs/store.ts";
 import type { Db } from "../db/schema.ts";
 import { chunk } from "../db/util.ts";
@@ -16,6 +17,7 @@ import { applyPersonEdit } from "../domain/person-edit.ts";
 import {
 	BACKUP_COLUMNS,
 	BACKUP_TABLES,
+	openVerifiedBackup,
 	readBackupManifest,
 	restoreBackup,
 	verifyBackup,
@@ -205,8 +207,55 @@ it("covers the migrated tables, ordered columns and binary fields", async () => 
 	}
 });
 
+it.each(["image/svg+xml", "text/html"])(
+	"rejects %s blob rows before writing anything",
+	async (mime) => {
+		await createCard(source.ctx, { front: await renderTestCard() });
+		await source.ctx.db
+			.updateTable("blob")
+			.set({ mime })
+			.where("mime", "=", "image/jpeg")
+			.execute();
+		await save();
+		using put = vi.spyOn(target.ctx.blobs, "put");
+		const invalid = { code: "bad_request", message: expect.stringMatching(/type/i) };
+		await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject(invalid);
+		await expect(verifyBackup(path)).rejects.toMatchObject(invalid);
+		expect(await target.ctx.db.selectFrom("blob").selectAll().execute()).toEqual([]);
+		expect(await target.ctx.db.selectFrom("card").selectAll().execute()).toEqual([]);
+		expect(put).not.toHaveBeenCalled();
+	},
+);
+
+it("checks archive picture types again before uploading any bytes", async () => {
+	await createCard(source.ctx, { front: await renderTestCard() });
+	await save();
+	const archive = await openVerifiedBackup(path);
+	try {
+		using put = vi.spyOn(target.ctx.blobs, "put");
+		const last = [...archive.blobs.keys()].at(-1);
+		if (!last) throw new Error("Missing picture");
+		archive.mime.set(last, "text/html");
+		await expect(restoreBackup(target.ctx, archive, options)).rejects.toMatchObject({
+			code: "bad_request",
+		});
+		expect(put).not.toHaveBeenCalled();
+	} finally {
+		archive.zip.close();
+	}
+});
+
 it("round trips every persistent table, real card images and all 512 embedding bytes", async () => {
 	const { image, embedding } = await seed();
+	const png = await saveBlob(source.ctx, source.ctx.db, {
+		bytes: await renderTestCard({ format: "png" }),
+		mime: "image/png",
+	});
+	await source.ctx.db
+		.updateTable("card_image")
+		.set({ cropped_sha: png })
+		.where("id", "=", image.id)
+		.execute();
 	// A file no record mentions, and an image whose card was deleted but not swept yet: neither
 	// belongs in a backup.
 	const orphan = Buffer.from("orphan");
@@ -257,6 +306,13 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	}
 	expect(last).toBe("manifest.json");
 	const report = await restoreBackup(target.ctx, path, options);
+	const types = await target.ctx.db
+		.selectFrom("blob")
+		.select("mime")
+		.distinct()
+		.orderBy("mime")
+		.execute();
+	expect(types.map((row) => row.mime)).toEqual(["image/jpeg", "image/png", "image/webp"]);
 	expect(report.blobsSkipped).toBe(1);
 	expect(report.blobsWritten).toBe(manifest.blobs.count - 1);
 	expect(report.manifest).toEqual(manifest);

@@ -89,6 +89,29 @@ describe("card HTTP API", () => {
 		};
 	}
 
+	it.each([
+		["PUT", "sides/front"],
+		["DELETE", "sides/back"],
+		["DELETE", "draft"],
+	])("reserves %s %s for the owner", async (method, suffix) => {
+		const form = upload("front", front);
+		form.set("back", new Blob([new Uint8Array(front)]), "back.jpg");
+		const { id } = await capture(form);
+		const path = `/api/cards/${id}`;
+		const saved = await detail(`${path}/draft`, json({ draft: first }, "PUT"));
+		const url = `${path}/${suffix}`;
+		const init =
+			method === "PUT"
+				? { method, body: upload("image", await renderTestCard({ lines: ["Replacement"] })) }
+				: { method };
+		for (const scope of ["read", "write"] as const) {
+			const response = await client.anonymous(url, { ...init, headers: await token(scope) });
+			expect(response.status, scope).toBe(403);
+		}
+		expect(await detail(path)).toEqual(saved);
+		expect(await detail(url, init)).not.toEqual(saved);
+	});
+
 	it("returns 409 for stale draft and relationship content without changing either", async () => {
 		const { id } = await capture();
 		const path = `/api/cards/${id}`;

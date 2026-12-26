@@ -103,6 +103,7 @@ export async function completeSetup(
 	at: string,
 	input: { code: string; passphrase: string },
 	cost: ScryptCost = DEFAULT_COST,
+	signal?: AbortSignal,
 ): Promise<boolean> {
 	if (await hasPassphrase(db)) {
 		throw new AppError("conflict", "This installation already has a passphrase", {
@@ -112,7 +113,7 @@ export async function completeSetup(
 	if (!(await setupCodeMatches(db, input.code))) return false;
 	assertAcceptablePassphrase(input.passphrase);
 	// Hashing takes a third of a second: done before the transaction, checked again inside it.
-	const stored = await hashPassphrase(input.passphrase, cost);
+	const stored = await hashPassphrase(input.passphrase, cost, signal);
 	return db.transaction().execute(async (tx) => {
 		if (await hasPassphrase(tx)) {
 			throw new AppError("conflict", "This installation already has a passphrase", {
@@ -126,10 +127,14 @@ export async function completeSetup(
 	});
 }
 
-export async function checkPassphrase(db: Queryable, passphrase: string): Promise<boolean> {
+export async function checkPassphrase(
+	db: Queryable,
+	passphrase: string,
+	signal?: AbortSignal,
+): Promise<boolean> {
 	const stored = await readAuthSecret(db, "passphrase", storedPassphraseSchema);
 	if (stored === null) return false;
-	return verifyPassphrase(stored, passphrase);
+	return verifyPassphrase(stored, passphrase, signal);
 }
 
 /**
@@ -142,10 +147,11 @@ export async function changePassphrase(
 	at: string,
 	input: { current: string; next: string; keepSessionId?: string },
 	cost: ScryptCost = DEFAULT_COST,
+	signal?: AbortSignal,
 ): Promise<boolean> {
 	assertAcceptablePassphrase(input.next);
-	if (!(await checkPassphrase(db, input.current))) return false;
-	const stored = await hashPassphrase(input.next, cost);
+	if (!(await checkPassphrase(db, input.current, signal))) return false;
+	const stored = await hashPassphrase(input.next, cost, signal);
 	await db.transaction().execute(async (tx) => {
 		await writeAuthSecret(tx, "passphrase", stored, at);
 		await deleteSessions(tx, input.keepSessionId);

@@ -7,7 +7,7 @@ import {
 	type RestoreOptions,
 	type RestoreReport,
 } from "./format.ts";
-import { type Archive, openVerifiedBackup, readBlob, tableRows } from "./read.ts";
+import { type Archive, openVerifiedBackup, pictureMime, readBlob, tableRows } from "./read.ts";
 import { BACKUP_COLUMNS, BACKUP_TABLES, type Table, type TableName } from "./tables.ts";
 
 const contacts: readonly TableName[] = ["person", "organization", "card", "person_photo", "face"];
@@ -71,6 +71,11 @@ export async function restoreBackup(
 			);
 		}
 		const report: RestoreReport = { manifest, rows: {}, blobsWritten: 0, blobsSkipped: 0 };
+		// An inspected archive may be reused. Check all types before the first upload.
+		for (const mime of archive.mime.values()) pictureMime(mime);
+		for (const key of archive.blobs.keys()) {
+			if (!archive.mime.has(key)) throw new AppError("bad_request", "Missing backup picture type");
+		}
 		await requireEmpty(target.db, options.signal);
 		for (const [key, entry] of archive.blobs) {
 			checkCancelled(options.signal);
@@ -82,7 +87,7 @@ export async function restoreBackup(
 			const bytes = Buffer.alloc(entry.size);
 			await readBlob(archive, key, entry, bytes);
 			checkCancelled(options.signal);
-			await target.blobs.put(key, bytes, archive.mime.get(key) ?? "application/octet-stream");
+			await target.blobs.put(key, bytes, pictureMime(archive.mime.get(key)));
 			report.blobsWritten++;
 		}
 		await target.db.transaction().execute(async (tx) => {

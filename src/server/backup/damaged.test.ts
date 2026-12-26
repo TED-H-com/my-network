@@ -40,13 +40,13 @@ beforeAll(async () => {
 		.execute();
 	// An image a record refers to, so that the backup carries it.
 	const at = options.createdAt.toISOString();
-	await source.ctx.blobs.put(key, contents, "application/octet-stream");
+	await source.ctx.blobs.put(key, contents, "image/jpeg");
 	await source.ctx.db
 		.insertInto("blob")
 		.values({
 			sha256: key,
 			size: contents.length,
-			mime: "application/octet-stream",
+			mime: "image/jpeg",
 			width: null,
 			height: null,
 			created_at: at,

@@ -1,9 +1,11 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { signedInApp, type TestClient } from "../../../test/helpers/http.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
-import { CONTENT_SECURITY_POLICY } from "./security.ts";
+import { saveBlob } from "../blobs/blobs.ts";
+import { CONTENT_SECURITY_POLICY, securityHeaders } from "./security.ts";
 
 let runtime: TestRuntime;
 let client: TestClient;
@@ -50,12 +52,39 @@ describe("security headers", () => {
 		expect(unknown.headers.get("Cache-Control")).toBe("no-store");
 	});
 
+	const policy = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+	it.each(["image/svg+xml", "text/html", "image/jpeg", "image/png", "image/webp"])(
+		"serves %s blobs with a sandbox and only safe images inline",
+		async (mime) => {
+			const sha = await saveBlob(runtime.ctx, runtime.ctx.db, {
+				mime,
+				bytes: Buffer.from("picture"),
+			});
+			const response = await client.request(`/api/blobs/${sha}`);
+			expect(response.status).toBe(200);
+			const safe = ["image/jpeg", "image/png", "image/webp"].includes(mime);
+			expect(response.headers.get("Content-Type")).toBe(safe ? mime : "application/octet-stream");
+			expect(response.headers.get("Content-Disposition")).toBe(safe ? null : "attachment");
+			expect(response.headers.get("Content-Security-Policy")).toBe(policy);
+			expect(response.headers.get("ETag")).toBe(`"${sha}"`);
+			expectCommonHeaders(response);
+		},
+	);
+
+	it("preserves an HTML route's own policy", async () => {
+		const app = new Hono();
+		app.use(securityHeaders());
+		app.get("/", (c) => c.html("page", 200, { "Content-Security-Policy": policy }));
+		expect((await app.request("/")).headers.get("Content-Security-Policy")).toBe(policy);
+	});
+
 	it("leave a route's own caching alone", async () => {
 		const sha = "a".repeat(64);
 		const response = await client.request(`/api/blobs/${sha}`, {
 			headers: { "If-None-Match": `"${sha}"` },
 		});
 		expect(response.status).toBe(304);
+		expect(response.headers.get("Content-Security-Policy")).toBe(policy);
 		expect(response.headers.get("Cache-Control")).toBe("private, max-age=31536000, immutable");
 		expectCommonHeaders(response);
 	});
