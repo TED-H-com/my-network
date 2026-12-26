@@ -85,7 +85,7 @@ test("capture both sides and a face, review, then add a second role by mobile", 
 	await tile.click();
 	await expect(page.getByRole("tab", { name: "名片背面" })).toBeVisible();
 	await expect(page.getByRole("img", { name: "拍下這個人" })).toBeVisible();
-	await expect(page.getByText("待確認", { exact: true })).toBeVisible();
+	await expect(page.locator("#main-content").getByText("待確認", { exact: true })).toBeVisible();
 	await expect(nameField(page)).toHaveValue("林測式");
 	await layout(page);
 	await nameField(page).fill("林測試");
