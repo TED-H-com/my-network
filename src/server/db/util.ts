@@ -1,4 +1,5 @@
-import { type RawBuilder, sql } from "kysely";
+import { PostgresAdapter, type RawBuilder, sql } from "kysely";
+import type { Queryable } from "./schema.ts";
 
 /** Splits a list so that an `IN (...)` never exceeds what either database accepts as parameters. */
 export function chunk<T>(items: readonly T[], size = 400): T[][] {
@@ -43,3 +44,11 @@ export function groupBy<T, K>(items: readonly T[], key: (item: T) => K): Map<K, 
 }
 
 export const flag = (value: boolean): 0 | 1 => (value ? 1 : 0);
+
+/**
+ * Whether a handle talks to Postgres, for the rare statement that has to be spelled for one
+ * database in a place that has no `AppContext` to ask.
+ */
+export function isPostgres(db: Queryable): boolean {
+	return db.getExecutor().adapter instanceof PostgresAdapter;
+}
