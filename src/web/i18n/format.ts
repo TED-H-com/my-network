@@ -1,4 +1,5 @@
 import { badRequest } from "../../shared/errors.ts";
+import { localDate } from "../../shared/ids.ts";
 import type { UiLanguage } from "../../shared/vocab.ts";
 
 const ISO_CALENDAR_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -52,6 +53,21 @@ export function formatDate(isoDate: string, language: UiLanguage): string {
 		day: "numeric",
 		timeZone: "UTC",
 	}).format(date);
+}
+
+export function timestamp(
+	iso: string,
+	language: UiLanguage,
+	timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
+) {
+	const instant = new Date(iso);
+	const time = new Intl.DateTimeFormat("en-GB", {
+		timeZone,
+		hour: "2-digit",
+		minute: "2-digit",
+		hourCycle: "h23",
+	}).format(instant);
+	return `${formatDate(localDate(timeZone, instant), language)} ${time} ${timeZone}`;
 }
 
 export function formatRelativeDay(isoDate: string, today: string, language: UiLanguage): string {

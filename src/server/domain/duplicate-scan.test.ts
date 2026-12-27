@@ -11,7 +11,12 @@ import type { AppContext } from "../context.ts";
 import { chunk } from "../db/util.ts";
 import { claimJob, getJob } from "../jobs/queue.ts";
 import { findPersonCandidates, probeFromDetail } from "./dedupe.ts";
-import { cancelDuplicateScan, getDuplicateScan, startDuplicateScan } from "./duplicate-scan.ts";
+import {
+	cancelDuplicateScan,
+	getDuplicateScan,
+	latestDuplicateScan,
+	startDuplicateScan,
+} from "./duplicate-scan.ts";
 import { applyImport, previewImport } from "./import.ts";
 import { savePerson } from "./people.ts";
 import { loadPersonDetails } from "./people-read.ts";
@@ -167,6 +172,26 @@ async function seed(count = 150) {
 	expect(report.created).toHaveLength(count);
 }
 
+it("keeps the latest scan's finish time after completion or cancellation", async () => {
+	const { ctx } = runtime;
+	const queued = await startDuplicateScan(ctx);
+	expect(queued).toMatchObject({ state: "queued", finishedAt: null });
+	expect(await latestDuplicateScan(ctx.db)).toEqual(queued);
+
+	clock += 1000;
+	const done = await runDuplicateScan(ctx);
+	expect(done).toMatchObject({ id: queued.id, state: "done", finishedAt: now().toISOString() });
+	clock += 1000;
+	expect(await latestDuplicateScan(ctx.db)).toEqual(done);
+
+	const next = await startDuplicateScan(ctx);
+	clock += 1000;
+	const cancelled = await cancelDuplicateScan(ctx, next.id);
+	expect(cancelled).toMatchObject({ state: "cancelled", finishedAt: now().toISOString() });
+	clock += 1000;
+	expect(await latestDuplicateScan(ctx.db)).toEqual(cancelled);
+});
+
 it("joins concurrent starts, reports progress and keeps committed questions on cancellation", async () => {
 	await seed();
 	const { ctx } = runtime;
@@ -182,18 +207,22 @@ it("joins concurrent starts, reports progress and keeps committed questions on c
 	const work = createCardWork(ctx);
 	await work.idle();
 	await work.stop();
-	expect(await cancelled).toEqual({
+	const stopped = await cancelled;
+	expect(stopped).toEqual({
 		id: job.id,
 		state: "cancelled",
+		finishedAt: now().toISOString(),
 		scanned: 100,
 		total: 150,
 		opened: 2,
 	});
 	unsubscribe();
+	expect(events).toContainEqual({ type: "duplicateScan", ...stopped });
 	expect(events).toContainEqual({
 		type: "duplicateScan",
 		id: job.id,
 		state: "running",
+		finishedAt: null,
 		scanned: 0,
 		total: 150,
 		opened: 0,
@@ -202,6 +231,7 @@ it("joins concurrent starts, reports progress and keeps committed questions on c
 		type: "duplicateScan",
 		id: job.id,
 		state: "running",
+		finishedAt: null,
 		scanned: 100,
 		total: 150,
 		opened: 2,
@@ -214,6 +244,7 @@ it("joins concurrent starts, reports progress and keeps committed questions on c
 	expect(await runDuplicateScan(ctx)).toEqual({
 		...next,
 		state: "done",
+		finishedAt: now().toISOString(),
 		scanned: 150,
 		total: 150,
 		opened: 1,
@@ -227,7 +258,7 @@ it("recovers an expired claim after restart and counts each pair only once", asy
 	const { id } = await startDuplicateScan(ctx);
 	const job = await claimJob(ctx, now().toISOString(), { workerId: "lost", leaseMs: 1000 });
 	if (!job) throw new Error("Missing scan");
-	expect(await startDuplicateScan(ctx)).toMatchObject({ id, state: "running" });
+	expect(await startDuplicateScan(ctx)).toMatchObject({ id, state: "running", finishedAt: null });
 	const handler = cardJobHandlers(ctx).pictures[job.kind];
 	if (!handler) throw new Error("Missing handler");
 	const abort = new AbortController();
@@ -247,6 +278,7 @@ it("recovers an expired claim after restart and counts each pair only once", asy
 	expect(await getDuplicateScan(runtime.ctx.db, id)).toEqual({
 		id,
 		state: "done",
+		finishedAt: now().toISOString(),
 		scanned: 150,
 		total: 150,
 		opened: 3,

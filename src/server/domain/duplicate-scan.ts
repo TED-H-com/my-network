@@ -20,6 +20,7 @@ function status(job: Job): DuplicateScan {
 	return {
 		id: job.id,
 		state: job.result === "cancelled" ? "cancelled" : job.status,
+		finishedAt: job.finishedAt,
 		...duplicateScanProgressSchema.parse(job.payload),
 	};
 }
@@ -133,7 +134,13 @@ async function scanDuplicatePeople(ctx: AppContext, payload: unknown, run: JobRu
 		opened: duplicateScanProgressSchema.parse(payload).opened,
 	};
 	const publish = () =>
-		ctx.events.publish({ type: "duplicateScan", id: run.id, state: "running", ...progress });
+		ctx.events.publish({
+			type: "duplicateScan",
+			id: run.id,
+			state: "running",
+			finishedAt: null,
+			...progress,
+		});
 	const checkpoint = (db: Queryable) =>
 		db
 			.updateTable("job")

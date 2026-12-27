@@ -4,10 +4,9 @@ import { Link } from "wouter";
 import { type AiLimits, type AiUsage, aiLimitsInputSchema } from "../../../shared/api.ts";
 import { admin } from "../../data/admin.ts";
 import { queryKeys } from "../../data/keys.ts";
-import { useLanguage, useT } from "../../i18n/index.tsx";
+import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, TextField } from "../../ui/index.ts";
 import { Failure, Loaded, Save, useAction } from "./common.tsx";
-import { timestamp } from "./logic.ts";
 
 export const usageLink = "/settings?section=ai&panel=usage";
 

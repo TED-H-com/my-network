@@ -218,7 +218,7 @@ describe("people over HTTP", () => {
 		const scan = await post("/duplicates/scan");
 		expect(scan.status).toBe(202);
 		const job = duplicateScanSchema.parse(await scan.json());
-		expect(job.state).toBe("queued");
+		expect(job).toMatchObject({ state: "queued", finishedAt: null });
 		const worker = createCardWork(runtime.ctx);
 		await worker.idle();
 		await worker.stop();
@@ -226,6 +226,7 @@ describe("people over HTTP", () => {
 		expect(duplicateScanSchema.parse(await result.json())).toEqual({
 			id: job.id,
 			state: "done",
+			finishedAt: runtime.ctx.now().toISOString(),
 			total: 2,
 			scanned: 2,
 			opened: 1,
@@ -366,7 +367,11 @@ describe("people over HTTP", () => {
 		const cancel = `${path}/${job.id}/cancel`;
 		expect((await client.anonymous(cancel, { method: "POST", headers: reader })).status).toBe(403);
 		const stopped = await client.anonymous(cancel, { method: "POST", headers: writer });
-		expect(await stopped.json()).toMatchObject({ id: job.id, state: "cancelled" });
+		expect(await stopped.json()).toMatchObject({
+			id: job.id,
+			state: "cancelled",
+			finishedAt: now().toISOString(),
+		});
 		expect((await client.request(`${path}?id=missing`)).status).toBe(404);
 		expect((await post("/duplicates/scan/missing/cancel")).status).toBe(404);
 	});
