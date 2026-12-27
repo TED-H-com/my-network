@@ -360,7 +360,8 @@ it("opens a review for the original extra Google contact after 120 successive me
 	expect(questions.map((q) => reviewPayload(q, "google_merged"))).toMatchObject([
 		{ mergedId: extra, linkedResourceName: resource_name },
 	]);
-});
+	// 119 real merges: about 9 s on Postgres alone, over 30 s beside parallel suites.
+}, 120_000);
 
 it.each([50, 51])("agrees with the domain on the keeper after %i merges", async (depth) => {
 	const { ctx } = fixture();
