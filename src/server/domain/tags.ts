@@ -41,19 +41,29 @@ async function findByName(
 
 /** The tag with this name in this category, created when it does not exist yet. */
 export async function ensureTag(db: Queryable, at: string, tag: TagSave): Promise<Tag> {
-	const name = tag.name.trim();
-	if (name === "" || matchKey(name) === "") throw new AppError("bad_request", "A tag needs a name");
+	const name = validTagName(tag.name);
 	const existing = await findByName(db, tag.category, name);
 	if (existing !== undefined) return toTag(existing);
-	const row: TagTable = {
+	const row = tagRow(at, tag);
+	await db.insertInto("tag").values(row).execute();
+	return toTag(row);
+}
+
+export function validTagName(raw: string) {
+	const name = raw.trim();
+	if (name === "" || matchKey(name) === "") throw new AppError("bad_request", "A tag needs a name");
+	return name;
+}
+
+export function tagRow(at: string, tag: TagSave): TagTable {
+	const name = tag.name.trim();
+	return {
 		id: newId(),
 		name,
 		name_key: matchKey(name),
 		category: tag.category,
 		created_at: at,
 	};
-	await db.insertInto("tag").values(row).execute();
-	return toTag(row);
 }
 
 /**
