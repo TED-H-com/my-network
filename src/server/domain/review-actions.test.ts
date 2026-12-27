@@ -13,6 +13,7 @@ import type { AppContext } from "../context.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
 import { suggestForFace } from "./faces.ts";
+import { mergePeople } from "./merge.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { getReviewRow, openReviewItem, reviewQuerySchema } from "./review.ts";
 import { answerReviewItem, listReviewWithContext } from "./review-actions.ts";
@@ -90,6 +91,160 @@ describe("answering the questions in the review list", () => {
 		).rejects.toMatchObject({ code: "conflict" });
 	});
 
+	it("keeps the first suggested record after refusing an unrelated answer", async () => {
+		const { first, second, itemId } = await duplicatePair();
+		await expect(
+			answerReviewItem(ctx, itemId, { action: "checked" }, "owner"),
+		).rejects.toMatchObject({ code: "bad_request" });
+		const result = await answerReviewItem(
+			ctx,
+			itemId,
+			{ action: "merge", keepPersonId: first },
+			"owner",
+		);
+		expect(result.item.status).toBe("resolved");
+		expect(result.personId).toBe(first);
+		expect((await getPerson(ctx.db, second)).id).toBe(first);
+	});
+
+	it("closes a pair already united through a third contact without merging again", async () => {
+		const { first, second, itemId } = await duplicatePair();
+		const keptId = await add(person({ latin: "Liu Zhao" }));
+		await mergePeople(ctx, keptId, first, "owner");
+		await mergePeople(ctx, keptId, second, "owner");
+		const result = await answerReviewItem(
+			ctx,
+			itemId,
+			{ action: "merge", keepPersonId: first },
+			"owner",
+		);
+		expect(result.personId).toBe(keptId);
+		expect(await status(itemId)).toEqual(["resolved", { keptId }]);
+		expect(
+			await ctx.db
+				.selectFrom("change_log")
+				.select("id")
+				.where("entity_type", "=", "merge")
+				.execute(),
+		).toHaveLength(2);
+	});
+
+	it("requires an explicit Google decision even from the owner", async () => {
+		const personId = await add(person({ local: "王大明" }));
+		const mine = {
+			name: "王大明",
+			organization: "",
+			phones: [],
+			emails: [],
+			addresses: [],
+			websites: [],
+			labels: [],
+			notes: "",
+		};
+		const id = await openReviewItem(ctx.db, at(), {
+			kind: "google_conflict",
+			personId,
+			subjectKey: reviewSubject.googleConflict(personId),
+			payload: {
+				resourceName: "people/123",
+				etag: "v2",
+				hash: "abc",
+				mine,
+				google: { ...mine, name: "David Wang" },
+			},
+		});
+		expect.assert(id);
+		await expect(answerReviewItem(ctx, id, { action: "dismiss" }, "owner")).rejects.toMatchObject({
+			code: "bad_request",
+		});
+		expect(await status(id)).toEqual(["open", null]);
+	});
+
+	it("dismisses an orphaned suggestion without creating tags", async () => {
+		const tags = [{ name: "新竹", category: "region" as const }];
+		const id = await openReviewItem(ctx.db, at(), {
+			kind: "tag_suggestion",
+			subjectKey: reviewSubject.tagSuggestion("gone"),
+			payload: { tags },
+		});
+		expect.assert(id);
+		const result = await answerReviewItem(ctx, id, { action: "accept_tags", tags }, "owner");
+		expect(result.personId).toBeNull();
+		expect(await status(id)).toEqual(["dismissed", { reason: "person_gone" }]);
+		expect(await ctx.db.selectFrom("tag").selectAll().execute()).toEqual([]);
+	});
+
+	it("shows the crop or original when thumbnails are missing and omits missing face crops", async () => {
+		const cardId = await newCard();
+		await openReviewItem(ctx.db, at(), {
+			kind: "field_uncertain",
+			cardId,
+			subjectKey: reviewSubject.fieldUncertain(cardId),
+			payload: { fields: [{ path: "person.name.local", reason: "blurred", value: "王大明" }] },
+		});
+		const faceId = await insertFace(ctx, embedding({ 0: 1 }));
+		await ctx.db.updateTable("face").set({ crop_sha: null }).where("id", "=", faceId).execute();
+		const personId = await add(person({ local: "王大明" }));
+		await openReviewItem(ctx.db, at(), {
+			kind: "face_match",
+			subjectKey: reviewSubject.faceMatch(faceId),
+			payload: { faceId, candidates: [{ personId, similarity: 0.8 }] },
+		});
+		const image = await ctx.db
+			.selectFrom("card_image")
+			.selectAll()
+			.where("card_id", "=", cardId)
+			.executeTakeFirstOrThrow();
+		for (const crop of [image.thumb_sha, null]) {
+			await ctx.db
+				.updateTable("card_image")
+				.set({ thumb_sha: null, cropped_sha: crop })
+				.where("id", "=", image.id)
+				.execute();
+			const list = await listReviewWithContext(ctx.db, reviewQuerySchema.parse({}));
+			expect(list.cardThumbs).toEqual({ [cardId]: crop ?? image.original_sha });
+			expect(list.faceCrops).toEqual({});
+			expect(list.people[personId]?.name.local).toBe("王大明");
+		}
+	});
+
+	it("keeps the review list usable with damaged stored match references", async () => {
+		// Restore preserves payload_json verbatim. Keep valid references on the same page.
+		const { first, second, itemId } = await duplicatePair();
+		const faceId = await insertFace(ctx, embedding({ 0: 1 }));
+		const match = await openReviewItem(ctx.db, at(), {
+			kind: "face_match",
+			subjectKey: reviewSubject.faceMatch(faceId),
+			payload: { faceId, candidates: [{ personId: second, similarity: 0.9 }] },
+		});
+		expect.assert(match);
+		const damage = (id: string, payload: unknown) =>
+			ctx.db
+				.updateTable("review_item")
+				.set({ payload_json: JSON.stringify(payload) })
+				.where("id", "=", id)
+				.execute();
+		await damage(itemId, { scope: "pair", personIds: [first, null] });
+		await damage(match, { faceId: null });
+		const list = () => listReviewWithContext(ctx.db, reviewQuerySchema.parse({}));
+		expect((await list()).faceCrops).toEqual({});
+		const cardId = await newCard();
+		const card = await openReviewItem(ctx.db, at(), {
+			kind: "duplicate_person",
+			cardId,
+			subjectKey: reviewSubject.duplicateCard(cardId),
+			payload: { scope: "card", candidates: [] },
+		});
+		expect.assert(card);
+		const third = await add(person({ local: "李明" }));
+		await damage(card, { scope: "card", candidates: [null, { personId: third }] });
+		await damage(match, { faceId, candidates: [null, { personId: second }] });
+		const page = await list();
+		expect(page.items).toHaveLength(3);
+		expect(Object.keys(page.people).sort()).toEqual([first, second, third].sort());
+		expect(page.faceCrops[faceId]).toBeTruthy();
+	});
+
 	it("remembers that two people are different and does not ask again", async () => {
 		const { first, second, itemId } = await duplicatePair();
 		const result = await answerReviewItem(ctx, itemId, { action: "different" }, "owner");
@@ -152,6 +307,9 @@ describe("answering the questions in the review list", () => {
 			return item.id;
 		};
 
+		await expect(
+			answerReviewItem(ctx, itemFor(mine), { action: "checked" }, "owner"),
+		).rejects.toMatchObject({ code: "bad_request" });
 		// The owner may name someone who was not among the candidates.
 		const assigned = await answerReviewItem(
 			ctx,
@@ -262,6 +420,9 @@ describe("answering the questions in the review list", () => {
 		const [question] = await open("title_history");
 		if (question === undefined) throw new Error("no title question");
 		clock += 60_000;
+		await expect(
+			answerReviewItem(ctx, question.id, { action: "checked" }, "owner"),
+		).rejects.toMatchObject({ code: "bad_request" });
 		const answered = await answerReviewItem(
 			ctx,
 			question.id,
