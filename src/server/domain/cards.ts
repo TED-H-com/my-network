@@ -42,10 +42,10 @@ import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
 import { parseQrPayload } from "../qr/payload.ts";
 import { enqueuePrepare, enqueueRead, requestRead } from "./card-queue.ts";
 import { recordChange } from "./changelog.ts";
-import { faceIdsOfCard } from "./confirm.ts";
 import { findPersonCandidates, probeFromDraft, worthAsking } from "./dedupe.ts";
 import {
 	clearAvatarsForRemovedFaces,
+	faceIdsOfCard,
 	faceMatchesForFaces,
 	getCardFaces,
 	insertPersonPhoto,
