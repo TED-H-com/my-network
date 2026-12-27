@@ -413,6 +413,17 @@ npm run showcase -- --out shots                    # seeded screenshots of every
   `SOURCES.md`. The showcase blends three to five of them into each synthetic face and checks with the real model
   that every blend matches none of its sources.
 
+CI runs the Supabase integration tests and the full suite on Supabase Postgres on every push to `main`
+and every pull request. To run them locally with Docker, use the commands below. The stack's images take about
+4.5 GB of disk space. The API and database ports listen only on `127.0.0.1`.
+
+```sh
+npm run test:supabase:up
+eval "$(scripts/supabase-test.sh env)"    # Optional for running individual tests with Vitest
+npm run test:supabase
+npm run test:supabase:down
+```
+
 ## Limits in v0.1.0
 
 - No live sync with Google Contacts; use the vCard or Google CSV export. The Google People API is planned for v0.2.

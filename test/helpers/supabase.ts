@@ -15,14 +15,20 @@ export interface TestSupabase {
 	dbUrl: string | null;
 }
 
-const given = (value: string | undefined): string | null => value?.trim() || null;
-const url = given(process.env.MYNETWORK_TEST_SUPABASE_URL);
-const serviceKey = given(process.env.MYNETWORK_TEST_SUPABASE_SERVICE_KEY);
+function setting(name: string): string | null {
+	const value = process.env[name]?.trim() || null;
+	if (value === null && process.env.MYNETWORK_REQUIRE_SUPABASE === "1") {
+		throw new Error(`Missing ${name}. Run npm run test:supabase:up and npm run test:supabase.`);
+	}
+	return value;
+}
+
+const url = setting("MYNETWORK_TEST_SUPABASE_URL");
+const serviceKey = setting("MYNETWORK_TEST_SUPABASE_SERVICE_KEY");
+const dbUrl = setting("MYNETWORK_TEST_SUPABASE_DB_URL");
 
 export const TEST_SUPABASE: TestSupabase | null =
-	url === null || serviceKey === null
-		? null
-		: { url, serviceKey, dbUrl: given(process.env.MYNETWORK_TEST_SUPABASE_DB_URL) };
+	url === null || serviceKey === null ? null : { url, serviceKey, dbUrl };
 
 type Project = Pick<TestSupabase, "url" | "serviceKey">;
 
