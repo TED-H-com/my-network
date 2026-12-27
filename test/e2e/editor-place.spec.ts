@@ -1,37 +1,16 @@
-import type { APIResponse, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { emptyExtraction } from "../../src/shared/extraction.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { person } from "../helpers/people.ts";
-import { expect, test } from "./support/fixtures.ts";
+import { expect, type Installation, test } from "./support/fixtures.ts";
+import { holdReply } from "./support/holdReply.ts";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const nameField = (page: Page) =>
 	page.getByRole("group", { name: "姓名", exact: true }).getByLabel("中文／原文");
 
-// Let the server commit and publish the change. Only the submitting tab's reply is delayed.
-async function holdPost(page: Page, path: string, submit = "儲存") {
-	let release!: () => void;
-	const wait = new Promise<void>((resolve) => {
-		release = resolve;
-	});
-	let stored!: (reply: APIResponse) => void;
-	const saved = new Promise<APIResponse>((resolve) => {
-		stored = resolve;
-	});
-	await page.route(`**/api${path}`, async (route) => {
-		if (route.request().method() !== "POST") return route.continue();
-		const response = await route.fetch();
-		expect(response.ok()).toBeTruthy();
-		stored(response);
-		await wait;
-		await route.fulfill({ response });
-	});
-	await button(page, submit).click();
-	return { response: await saved, release };
-}
-
 async function saveAndHoldReply(page: Page, path: string) {
-	const { response, release } = await holdPost(page, path);
+	const { response, release } = await holdReply(page, path, button(page, "儲存"));
 	return { href: `${path}/${(await response.json()).id}`, release };
 }
 
@@ -85,15 +64,19 @@ test("a late organization save offers its detail without leaving the contact dra
 	await expect(page.getByText("First organization", { exact: true })).toBeVisible();
 });
 
-test("a late tag save links back to Tags in English", async ({
+test("a late tag save links back in English and scrolls the new tag into view", async ({
 	page,
-	installation: _installation,
+	installation: { api },
 }) => {
+	for (let i = 0; i < 30; i++) {
+		const tag = await api.post("/api/tags", { data: { name: `Group ${i}`, category: "industry" } });
+		expect(tag.ok()).toBeTruthy();
+	}
 	await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
 	await page.goto("/tags");
 	await button(page, "New tag").click();
 	await page.getByLabel("Tag name").fill("Colleagues");
-	const save = await holdPost(page, "/tags", "Save");
+	const save = await holdReply(page, "/tags", button(page, "Save"));
 	await page.locator('a[href="/people"]:visible').first().click();
 	await expect(page).toHaveURL("/people");
 	save.release();
@@ -102,13 +85,12 @@ test("a late tag save links back to Tags in English", async ({
 	await expect(link).toHaveAttribute("href", `/tags?id=${(await save.response.json()).id}`);
 	await expect(page).toHaveURL("/people");
 	await link.click();
-	await expect(page.locator('[aria-current="true"]')).toContainText("Colleagues");
+	const row = page.locator('[aria-current="true"]');
+	await expect(row).toContainText("Colleagues");
+	await expect(row).toBeInViewport();
 });
 
-test("a late confirmation links to the contact when live updates already closed the card preview", async ({
-	page,
-	installation: { api, mock },
-}) => {
+async function openCard(page: Page, { api, mock }: Installation) {
 	const extraction = emptyExtraction();
 	extraction.person.name.local = "方測試";
 	mock.control.enqueue({ value: extraction });
@@ -120,9 +102,35 @@ test("a late confirmation links to the contact when live updates already closed 
 	const path = `/cards/${(await upload.json()).id}`;
 	await page.goto(path);
 	await expect(nameField(page)).toHaveValue("方測試");
+	return path;
+}
+
+test("a late card draft save leaves the replacement screen in place", async ({
+	page,
+	installation,
+}) => {
+	const path = await openCard(page, installation);
+	await nameField(page).fill("方明");
+	await button(page, "返回").click();
+	const save = await holdReply(page, `${path}/draft`, button(page, "儲存並離開"), "PUT");
+	// The busy card guards pushes and Back. A route replacement can still leave the editor.
+	await page.evaluate(() => history.replaceState(null, "", "/people"));
+	await expect(page.getByRole("searchbox")).toBeVisible();
+	save.release();
+	const toast = page.getByRole("status").filter({ hasText: "已儲存" });
+	await expect(toast).toBeVisible();
+	await expect(page).toHaveURL("/people");
+	await expect(toast.getByRole("link", { name: "查看儲存結果" })).toHaveAttribute("href", path);
+});
+
+test("a late confirmation links to the contact when live updates already closed the card preview", async ({
+	page,
+	installation,
+}) => {
+	const path = await openCard(page, installation);
 	await button(page, "新聯絡人").click();
 	await button(page, "確認名片").click();
-	const save = await holdPost(page, `${path}/confirm`, "確認");
+	const save = await holdReply(page, `${path}/confirm`, button(page, "確認"));
 	const { personId } = await save.response.json();
 	await expect(button(page, "取消確認")).toBeVisible();
 	save.release();
@@ -144,7 +152,7 @@ test.describe("Google authorization", () => {
 		const id = section.getByLabel("OAuth 用戶端 ID");
 		await id.fill("browser-client");
 		await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
-		const auth = await holdPost(page, "/google/start", "連結 Google");
+		const auth = await holdReply(page, "/google/start", button(page, "連結 Google"));
 		await page.locator('a[href="/settings?section=ai"]').first().click();
 		await expect(page).toHaveURL("/settings?section=ai");
 		await expect(id).toBeDisabled();

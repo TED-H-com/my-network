@@ -10,6 +10,7 @@ import { renderTestCard } from "../helpers/images.ts";
 import { identity, person, wangDaming } from "../helpers/people.ts";
 import { withSqliteWriter } from "../helpers/sqlite.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
+import { holdReply } from "./support/holdReply.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
 
 const address = "臺北市測試區星光路三段１２３號８樓";
@@ -411,12 +412,27 @@ test("owner creates a profile, previews and opens the digital card", async ({
 	expect((await installation.api.get("/api/self/cards")).ok()).toBeTruthy();
 });
 
-test("AI link asks once, shows filters, pages and navigates without rebilling", async ({
-	installation,
+test("the phone list remembers no implicit contact when the first row changes", async ({
 	page,
-}) => {
-	await seed(installation, "雲朵測試甲");
-	await seed(installation, "雲朵測試乙");
+	installation,
+}, info) => {
+	test.skip(info.project.name !== "phone");
+	await seed(installation, "Beta");
+	await page.goto("/people");
+	const list = page.getByRole("region", { name: "聯絡人", exact: true });
+	const first = list.getByRole("listitem").first();
+	await expect(first).toContainText("Beta");
+	await seed(installation, "Alpha");
+	await expect(first).toContainText("Alpha");
+	await expect(list.locator('[aria-current="page"]')).toHaveCount(0);
+	await expect(page.getByRole("region", { name: "聯絡人詳情" })).toHaveCount(0);
+
+	// Only widening the same list reveals whether the phone silently pinned Beta.
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expect(list.locator('[aria-current="page"]')).toContainText("Alpha");
+});
+
+function answerAssociationQuestion(installation: Installation) {
 	installation.mock.control.enqueue({
 		value: {
 			isSearch: true,
@@ -434,6 +450,59 @@ test("AI link asks once, shows filters, pages and navigates without rebilling", 
 			sort: "name",
 		},
 	});
+}
+
+async function askFromList(page: Page) {
+	const list = page.getByRole("region", { name: "聯絡人", exact: true });
+	await list.getByRole("switch", { name: "用一句話找人" }).click();
+	const question = list.getByRole("searchbox", { name: "用一句話找人" });
+	await question.fill("誰在協會");
+	await button(list, "搜尋").click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toContainText("一次付費請求");
+	return button(dialog, "確認");
+}
+
+test("confirming after Back leaves People sends no AI request", async ({ page, installation }) => {
+	const asks: string[] = [];
+	page.on("request", (request) => {
+		if (request.url().endsWith("/api/search/ask")) asks.push(request.url());
+	});
+	await page.goto("/cards");
+	await page.locator('a[href="/people"]:visible').first().click();
+	const confirm = await askFromList(page);
+	await page.goBack();
+	await expect(page).toHaveURL("/cards");
+	await confirm.click();
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(page.getByRole("heading", { name: "名片", exact: true })).toBeVisible();
+	expect(asks).toHaveLength(0);
+	expect(installation.mock.control.requests).toHaveLength(0);
+});
+
+test("a late AI answer cannot navigate a reused People search", async ({ page, installation }) => {
+	answerAssociationQuestion(installation);
+	// Both paths match the same route. Unmounting SearchBar would drop its mutation callback.
+	await page.goto("/people/");
+	const confirm = await askFromList(page);
+	const answer = await holdReply(page, "/search/ask", confirm);
+	await page.locator('a[href="/people"]:visible').first().click();
+	await expect(page).toHaveURL("/people");
+	const question = page.getByRole("searchbox", { name: "用一句話找人" });
+	await expect(question).toBeDisabled();
+	answer.release();
+	await expect(question).toBeEnabled();
+	await expect(page).toHaveURL("/people");
+	expect(installation.mock.control.requests).toHaveLength(1);
+});
+
+test("AI link asks once, shows filters, pages and navigates without rebilling", async ({
+	installation,
+	page,
+}) => {
+	await seed(installation, "雲朵測試甲");
+	await seed(installation, "雲朵測試乙");
+	answerAssociationQuestion(installation);
 	await page.goto("/people?limit=1&ask=誰在協會");
 	await expect(page.getByText(/一次付費請求/)).toBeVisible();
 	expect(installation.mock.control.requests).toHaveLength(0);

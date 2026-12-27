@@ -19,6 +19,7 @@ import { cardContact, draftIdentity, draft as makeDraft } from "../helpers/draft
 import { renderTestCard } from "../helpers/images.ts";
 import { contact, identity, person } from "../helpers/people.ts";
 import { expect, test } from "./support/fixtures.ts";
+import { holdReply } from "./support/holdReply.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
 import { REPO_ROOT, startE2EServer } from "./support/server.ts";
 
@@ -412,6 +413,29 @@ test("organization undo explains a later merge and a missing role", async ({
 	await button(page, "復原合併").click();
 	await expect(page.getByText(/身分已刪除或改隸其他組織/)).toBeVisible();
 	await layout(page);
+});
+
+test("a late organization merge stays on People and links to the kept organization", async ({
+	page,
+	installation: { api },
+}) => {
+	const kept = await organization(api, "第一組織");
+	await organization(api, "第二組織");
+	const path = `/organizations/${kept.id}`;
+	await page.goto(path);
+	await button(page, "合併組織").click();
+	await page.getByRole("button", { name: /第二組織/ }).click();
+	const merge = await holdReply(
+		page,
+		`${path}/merge`,
+		page.getByRole("dialog").getByRole("button", { name: "合併", exact: true }),
+	);
+	await page.locator('a[href="/people"]:visible').first().click();
+	await expect(page.getByRole("searchbox")).toBeVisible();
+	merge.release();
+	const link = page.getByRole("status").getByRole("link", { name: "查看儲存結果" });
+	await expect(link).toHaveAttribute("href", path);
+	await expect(page).toHaveURL("/people");
 });
 
 test("create, merge, undo and delete an empty organization", async ({
