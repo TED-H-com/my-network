@@ -19,23 +19,34 @@ async function confirmations(db: Queryable, model: string) {
 		.execute();
 	// Merges normally move faces. Resolve any remaining links once per merged person.
 	const merged = new Map<string, string>();
-	const counts = new Map<string, number>();
 	const faces = [];
-	let sameTotal = 0;
-	let peopleWithMultipleFaces = 0;
 	for (const row of rows) {
 		let id = row.id;
 		if (row.status === "merged") {
 			id = merged.get(row.id) ?? (await currentPersonId(db, row.id));
 			merged.set(row.id, id);
 		}
+		faces.push({ id, vector: bytesToEmbedding(row.embedding) });
+	}
+	return faces;
+}
+
+interface LabelledFace {
+	id: string;
+	vector: Float32Array;
+}
+
+function countPairs(faces: readonly LabelledFace[]) {
+	const counts = new Map<string, number>();
+	let sameTotal = 0;
+	let peopleWithMultipleFaces = 0;
+	for (const { id } of faces) {
 		const previous = counts.get(id) ?? 0;
 		sameTotal += previous;
 		if (previous === 1) peopleWithMultipleFaces++;
 		counts.set(id, previous + 1);
-		faces.push({ id, vector: bytesToEmbedding(row.embedding) });
 	}
-	return { faces, peopleWithMultipleFaces, sameTotal };
+	return { peopleWithMultipleFaces, sameTotal };
 }
 
 function summarize(scores: number[]) {
@@ -51,12 +62,11 @@ function summarize(scores: number[]) {
 	};
 }
 
-function thresholds(same: number[], different: number[]) {
+function thresholds(same: number[], different: number[], levels: number[]) {
 	// Both lists are sorted. Equality is a match, just as it is in matchEmbedding.
 	let missed = 0;
 	let below = 0;
-	return Array.from({ length: 31 }, (_, i) => {
-		const threshold = (30 + i) / 100;
+	return levels.map((threshold) => {
 		while ((same[missed] ?? Infinity) < threshold) missed++;
 		while ((different[below] ?? Infinity) < threshold) below++;
 		return { threshold, missed, falseMatches: different.length - below };
@@ -89,17 +99,43 @@ interface Pair {
 	score: number;
 }
 
-/** Visit every unordered pair once. Only the reported different-person distribution is sampled:
- * each face's closest other person is exact, so a zero false-match count really is zero. */
+interface CalibrationOptions {
+	seed?: number;
+	progress?: (fraction: number) => Promise<void>;
+}
+
 export async function calibrateFaces(
 	db: Queryable,
 	model: string,
-	{ seed = 731, progress }: { seed?: number; progress?: (fraction: number) => Promise<void> } = {},
+	options: CalibrationOptions = {},
 ): Promise<FaceCalibration> {
-	const { faces, peopleWithMultipleFaces, sameTotal } = await confirmations(db, model);
+	const faces = await confirmations(db, model);
+	const { report } = await measureFaces(faces, { ...options, sampleLargeSets: true });
+	return { model, current: await readSetting(db, "face"), ...report };
+}
+
+interface MeasurementOptions<T> extends CalibrationOptions {
+	sampleLargeSets?: boolean;
+	extraThresholds?: number[];
+	onPair?: (a: T, b: T, score: number) => void;
+}
+
+/** Visit every unordered pair once. Only the reported different-person distribution is sampled:
+ * each face's closest other person is exact, so a zero false-match count really is zero. */
+export async function measureFaces<T extends LabelledFace>(
+	faces: readonly T[],
+	{
+		seed = 731,
+		progress,
+		sampleLargeSets = false,
+		extraThresholds = [],
+		onPair,
+	}: MeasurementOptions<T> = {},
+) {
+	const { peopleWithMultipleFaces, sameTotal } = countPairs(faces);
 	const total = pairs(faces.length);
 	const differentTotal = total - sameTotal;
-	const sample = differentTotal > ALL_PAIRS_LIMIT;
+	const sample = sampleLargeSets && differentTotal > ALL_PAIRS_LIMIT;
 	const same: number[] = [];
 	const different: number[] = [];
 	const nearest: Pair[] = [];
@@ -113,6 +149,7 @@ export async function calibrateFaces(
 			const b = faces[j];
 			if (!b) continue;
 			const score = cosineSimilarity(a.vector, b.vector);
+			onPair?.(a, b, score);
 			if (a.id === b.id) same.push(score);
 			else if (!sample) different.push(score);
 			else {
@@ -142,10 +179,12 @@ export async function calibrateFaces(
 	for (const score of selected.values()) different.push(score);
 	const sameSummary = summarize(same);
 	const differentSummary = summarize(different);
-	const rows = thresholds(same, different);
-	return {
-		model,
-		current: await readSetting(db, "face"),
+	const rows = thresholds(
+		same,
+		different,
+		Array.from({ length: 31 }, (_, i) => (30 + i) / 100),
+	);
+	const report = {
 		peopleWithMultipleFaces,
 		same: sameSummary,
 		different: differentSummary,
@@ -153,5 +192,13 @@ export async function calibrateFaces(
 		sample: sampling,
 		rows,
 		...recommend(peopleWithMultipleFaces, same.length, different.length, rows),
+	};
+	return {
+		report,
+		extraRows: thresholds(
+			same,
+			different,
+			extraThresholds.toSorted((a, b) => a - b),
+		),
 	};
 }
