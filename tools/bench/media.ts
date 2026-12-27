@@ -6,10 +6,6 @@ import { type CardWork, createCardWork } from "../../src/server/domain/pipeline.
 import { identityCardSheet, renderIdentityCard, scanSheet } from "../../src/server/domain/print.ts";
 import { createFaceEngine } from "../../src/server/face/engine.ts";
 import type { FaceEngine } from "../../src/server/face/types.ts";
-import { detectCardQuad } from "../../src/server/imaging/detect.ts";
-import { normalizePhoto } from "../../src/server/imaging/normalize.ts";
-import { generateScene } from "../../src/server/imaging/synthetic.ts";
-import { warpCard } from "../../src/server/imaging/warp.ts";
 import { cardSvgToPng } from "../../src/server/print/card-png.ts";
 import {
 	cardSheetQuerySchema,
@@ -23,6 +19,7 @@ import { createTestRuntime, type TestRuntime } from "../../test/helpers/runtime.
 import { MOCK_API_KEY, startMockUpstream } from "../mock-upstream/server.ts";
 import { seedPeople, storeCards } from "./data.ts";
 import type { Bench } from "./harness.ts";
+import { imagingScene, processPhoto } from "./imaging-delay.ts";
 
 export async function cards(bench: Bench) {
 	const runtime = await createTestRuntime();
@@ -60,23 +57,10 @@ export async function cards(bench: Bench) {
 }
 
 export async function imaging(bench: Bench) {
-	const { image } = await generateScene({
-		width: 3000,
-		height: 2250,
-		seed: 42,
-		background: "wood",
-		shadow: false,
+	const { image } = await imagingScene();
+	await bench.time("Normalize + outline + warp", () => processPhoto(image), {
+		bytes: (v) => v.bytes.byteLength,
 	});
-	await bench.time(
-		"Normalize + outline + warp",
-		async () => {
-			const { bytes } = await normalizePhoto(image);
-			const { quad, method } = await detectCardQuad(bytes);
-			if (method === "full-frame") throw new AppError("internal", "No card outline detected");
-			return warpCard(bytes, quad);
-		},
-		{ bytes: (v) => v.bytes.byteLength },
-	);
 }
 
 export async function faces(bench: Bench) {

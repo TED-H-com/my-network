@@ -1,9 +1,8 @@
 import sharp from "sharp";
-import { loadOpenCv, withCvResources } from "../../src/server/imaging/opencv.ts";
 import { generateScene } from "../../src/server/imaging/synthetic.ts";
+import { standaloneWorker } from "../../src/server/imaging/worker.ts";
 import { estimateTextWidth } from "../../src/shared/cardsvg.ts";
 import { AppError } from "../../src/shared/errors.ts";
-import { fullFrameQuad, type Quad } from "../../src/shared/geometry.ts";
 import type { SeedCard } from "./network.ts";
 
 const palettes = [
@@ -68,35 +67,18 @@ async function onDesk(front: Buffer, seed: number) {
 		noise: false,
 		gradient: true,
 	});
-	const pixels = await sharp(front).ensureAlpha().raw().toBuffer();
-	const cv = await loadOpenCv();
-	const layer = withCvResources((own) => {
-		const corners = (q: Quad) =>
-			own(
-				cv.matFromArray(
-					4,
-					1,
-					cv.CV_32FC2,
-					q.flatMap(({ x, y }) => [x, y]),
-				),
-			);
-		const source = own(cv.matFromArray(face.height, face.width, cv.CV_8UC4, pixels));
-		const map = own(
-			cv.getPerspectiveTransform(corners(fullFrameQuad(face.width, face.height)), corners(quad)),
-		);
-		const out = own(new cv.Mat());
-		cv.warpPerspective(
-			source,
-			out,
-			map,
-			new cv.Size(width, height),
-			cv.INTER_LINEAR,
-			cv.BORDER_CONSTANT,
-		);
-		return Buffer.from(out.data);
+	const { data } = await sharp(front).ensureAlpha().raw().toUint8Array();
+	const { card: layer } = await standaloneWorker.run({
+		kind: "project",
+		data,
+		width: face.width,
+		height: face.height,
+		quad,
+		output: { width, height },
+		shadow: false,
 	});
 	return sharp(image)
-		.composite([{ input: layer, raw: { width, height, channels: 4 } }])
+		.composite([{ input: Buffer.from(layer.buffer), raw: { width, height, channels: 4 } }])
 		.jpeg({ quality: 94 })
 		.toBuffer();
 }

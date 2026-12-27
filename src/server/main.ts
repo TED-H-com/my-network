@@ -109,6 +109,11 @@ export async function startServer(
 		faceModelDir: faces.modelDir,
 	});
 
+	const { imaging, log } = runtime.ctx;
+	void imaging.warmUp().catch((error: unknown) => {
+		if (!imaging.closed) log.warn("could not warm up OpenCV", { error });
+	});
+
 	const closeServer = (): Promise<void> =>
 		new Promise<void>((resolve) => {
 			server.close(() => resolve());
@@ -123,7 +128,7 @@ export async function startServer(
 			runtime.ctx.log.info("unfinished card work picked up", { ...found });
 		}
 	} catch (error) {
-		await work.stop();
+		await Promise.all([work.stop(), imaging.close()]);
 		await closeServer();
 		await runtime.close();
 		throw error;
@@ -139,7 +144,7 @@ export async function startServer(
 		closing ??= (async () => {
 			await Promise.all([closeServer(), stopSweeps()]);
 			// Running jobs are interrupted and handed back to the queue before storage closes.
-			await work.stop();
+			await Promise.all([work.stop(), imaging.close()]);
 			// Stops a download of the face models, releases them, then closes storage.
 			await runtime.close();
 		})();

@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import { AppError } from "../../shared/errors.ts";
 import { fullFrameQuad, orderQuad, type Quad, quadArea, scaleQuad } from "../../shared/geometry.ts";
-import { loadOpenCv, withCvResources } from "./opencv.ts";
+import { standaloneWorker } from "./worker.ts";
 
 export interface SceneOptions {
 	seed: number;
@@ -83,44 +83,7 @@ async function renderFace(face: SceneOptions["face"]) {
 			<text x="692" y="535" font-size="32">canopy.example</text>
 		</g>
 	</svg>`;
-	return sharp(Buffer.from(svg)).ensureAlpha().raw().toBuffer();
-}
-
-async function project(face: Buffer, quad: Quad, width: number, height: number, shadow: boolean) {
-	const cv = await loadOpenCv();
-	return withCvResources((own) => {
-		const source = own(cv.matFromArray(FACE_HEIGHT, FACE_WIDTH, cv.CV_8UC4, face));
-		const corners = (q: Quad) =>
-			own(
-				cv.matFromArray(
-					4,
-					1,
-					cv.CV_32FC2,
-					q.flatMap(({ x, y }) => [x, y]),
-				),
-			);
-		const map = own(
-			cv.getPerspectiveTransform(corners(fullFrameQuad(FACE_WIDTH, FACE_HEIGHT)), corners(quad)),
-		);
-		const layer = own(new cv.Mat());
-		cv.warpPerspective(
-			source,
-			layer,
-			map,
-			new cv.Size(width, height),
-			cv.INTER_LINEAR,
-			cv.BORDER_CONSTANT,
-		);
-		const alpha = own(new cv.Mat());
-		if (shadow) {
-			alpha.create(height, width, cv.CV_8UC1);
-			const mask = alpha.data;
-			const rgba = layer.data;
-			for (let i = 0; i < mask.length; i++) mask[i] = rgba[4 * i + 3] ?? 0;
-			cv.GaussianBlur(alpha, alpha, new cv.Size(0, 0), Math.max(2, width / 120));
-		}
-		return { card: Buffer.from(layer.data), shade: shadow ? Buffer.from(alpha.data) : undefined };
-	});
+	return sharp(Buffer.from(svg)).ensureAlpha().raw().toUint8Array();
 }
 
 /** The source face is included as raw RGBA for pixel-level round-trip comparisons. */
@@ -153,8 +116,20 @@ export async function generateScene(options: SceneOptions) {
 	const sensor = noise ? 6 + random() * 10 : 0;
 	const offset = Math.round(width / 100);
 	try {
-		const original = await renderFace(face);
-		const { card, shade } = await project(original, quad, width, height, shadow);
+		const { data } = await renderFace(face);
+		const {
+			card,
+			shade,
+			face: original,
+		} = await standaloneWorker.run({
+			kind: "project",
+			data,
+			width: FACE_WIDTH,
+			height: FACE_HEIGHT,
+			quad,
+			output: { width, height },
+			shadow,
+		});
 		const pixels = Buffer.alloc(width * height * 3);
 		for (let y = 0; y < height; y++) {
 			for (let x = 0; x < width; x++) {
@@ -186,7 +161,12 @@ export async function generateScene(options: SceneOptions) {
 			quad,
 			width,
 			height,
-			face: { data: original, width: FACE_WIDTH, height: FACE_HEIGHT, channels: 4 as const },
+			face: {
+				data: Buffer.from(original.buffer),
+				width: FACE_WIDTH,
+				height: FACE_HEIGHT,
+				channels: 4 as const,
+			},
 		};
 	} catch (cause) {
 		throw new AppError("internal", "Could not render the synthetic scene", { cause });

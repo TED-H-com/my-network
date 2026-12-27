@@ -45,3 +45,13 @@ The face engine reads local files from `models/` or `MYNETWORK_MODEL_DIR`. Missi
 damaged models cause a skip. RSS is for the entire worker process, sampled before warm-ups
 and after the last timed run of each measurement. It includes native caches and allocations
 retained from earlier work.
+
+## Event-loop delay
+
+Run `node tools/bench/imaging-delay.ts` on each revision with the same script. The parent
+generates the imaging suite's 3000×2250 JPEG once. Each of five fresh Node processes
+receives the JPEG before timing begins, processes it once with OpenCV cold, then processes
+it ten more times back to back. The HTTP server's background warm-up is intentionally
+excluded. A 10 ms interval measures the maximum excess time between ticks in each phase.
+JSON on stdout includes both delays, wall time for the ten-card batch, the five samples,
+their medians in milliseconds, and machine details.

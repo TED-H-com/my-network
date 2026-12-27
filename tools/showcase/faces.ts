@@ -7,7 +7,7 @@ import { similarityTransform, TEMPLATE } from "../../src/server/face/align.ts";
 import { createFaceEngine } from "../../src/server/face/engine.ts";
 import type { FaceEngine, FaceLandmarks } from "../../src/server/face/types.ts";
 import { normalizePhoto } from "../../src/server/imaging/normalize.ts";
-import { loadOpenCv, withCvResources } from "../../src/server/imaging/opencv.ts";
+import { standaloneWorker } from "../../src/server/imaging/worker.ts";
 import { AppError } from "../../src/shared/errors.ts";
 import manifest from "../../test/fixtures/faces/manifest.json" with { type: "json" };
 
@@ -35,27 +35,21 @@ export function selectBlend(trial: number) {
 }
 
 async function align(bytes: Buffer, landmarks: FaceLandmarks) {
-	const { data, info } = await sharp(bytes).greyscale().raw().toBuffer({ resolveWithObject: true });
+	const { data, info } = await sharp(bytes).greyscale().raw().toUint8Array();
 	const target = TEMPLATE.map(({ x, y }) => ({
 		x: side / 2 + (x - 56) * 2.55,
 		y: side / 2 + (y - 64) * 2.55,
 	}));
 	const { a, b, tx, ty } = similarityTransform(landmarks, target);
-	const cv = await loadOpenCv();
-	return withCvResources((own) => {
-		const source = own(cv.matFromArray(info.height, info.width, cv.CV_8UC1, data));
-		const map = own(cv.matFromArray(2, 3, cv.CV_64F, [a, -b, tx, b, a, ty]));
-		const output = own(new cv.Mat());
-		cv.warpAffine(
-			source,
-			output,
-			map,
-			new cv.Size(side, side),
-			cv.INTER_LINEAR,
-			cv.BORDER_REPLICATE,
-		);
-		return Buffer.from(output.data);
+	const pixels = await standaloneWorker.run({
+		kind: "align",
+		data,
+		width: info.width,
+		height: info.height,
+		transform: [a, -b, tx, b, a, ty],
+		side,
 	});
+	return Buffer.from(pixels.buffer);
 }
 
 async function references(engine: FaceEngine) {

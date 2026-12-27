@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import sharp from "sharp";
 import { expect, it } from "vitest";
 import {
@@ -9,21 +11,11 @@ import {
 	quadArea,
 } from "../../shared/geometry.ts";
 import { detectCardQuad } from "./detect.ts";
-import { loadOpenCv, withCvResources } from "./opencv.ts";
 import { generateScene } from "./synthetic.ts";
 
 it("shares one ready OpenCV runtime and releases native allocations on failure", async () => {
-	const first = loadOpenCv();
-	expect(loadOpenCv()).toBe(first);
-	const cv = await first;
-	const mat = new cv.Mat();
-	expect(() =>
-		withCvResources((own) => {
-			own(mat);
-			throw new Error("interrupted");
-		}),
-	).toThrow("interrupted");
-	expect(mat.isDeleted()).toBe(true);
+	const worker = new Worker(new URL("../../../test/helpers/imaging-resources.ts", import.meta.url));
+	expect(await once(worker, "exit")).toEqual([0]);
 });
 
 it.each([

@@ -3,9 +3,9 @@ import { expect, it } from "vitest";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { fullFrameQuad, type Quad } from "../../shared/geometry.ts";
 import { detectCardQuad } from "./detect.ts";
-import { loadOpenCv, withCvResources } from "./opencv.ts";
 import { generateScene } from "./synthetic.ts";
 import { warpCard } from "./warp.ts";
+import { standaloneWorker } from "./worker.ts";
 
 it("rejects crossed, concave, non-finite and degenerate crops", async () => {
 	const image = await renderTestCard();
@@ -132,19 +132,16 @@ it("recovers the card face through detection and rectification", async () => {
 });
 
 it("reuses WASM memory for 20 consecutive 4096×3072 warps with the default cap", async () => {
-	const cv = await loadOpenCv();
-	const heapSize = () =>
-		withCvResources((own) => own(new cv.Mat(1, 1, cv.CV_8UC1)).data.buffer.byteLength);
 	const image = await renderTestCard({ width: 4096, height: 3072 });
 	const quad = fullFrameQuad(4096, 3072);
 	const first = await warpCard(image, quad);
 	expect(first).toMatchObject({ width: 2400, height: 1800 });
-	const initial = heapSize();
+	const initial = await standaloneWorker.warmUp();
 	for (let i = 0; i < 20; i++) {
 		const result = await warpCard(image, quad);
 		expect(result.bytes.equals(first.bytes)).toBe(true);
 	}
-	expect(heapSize()).toBe(initial);
+	expect(await standaloneWorker.warmUp()).toBe(initial);
 	process.stdout.write(`WASM heap after warm-up and 20 warps ${initial} bytes\n`);
 }, 90_000);
 
