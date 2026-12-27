@@ -116,6 +116,104 @@ async function attachPortrait(api: APIRequestContext, id: string, portrait: Port
 		throw new AppError("internal", `Missing face for ${id}`);
 }
 
+function createPerson(api: APIRequestContext, edit: PersonEdit) {
+	return response(
+		api.post("/api/people", { data: { edit, baseUpdatedAt: null } }),
+		personDetailSchema,
+	);
+}
+
+function getPerson(api: APIRequestContext, id: string) {
+	return response(api.get(`/api/people/${id}`), personDetailSchema);
+}
+
+async function importWithDuplicate(api: APIRequestContext, vcard: string) {
+	const rows = await importContacts(api, vcard);
+	const first = rows.find((r) => r.position === 1);
+	if (!first) throw new AppError("internal", "Missing first vCard");
+	const original = await getPerson(api, first.personId);
+	const duplicate = emptyPersonEdit();
+	duplicate.name = original.name;
+	duplicate.contacts = editFromDetail(original).contacts.map((c) => ({ ...c, id: null }));
+	await createPerson(api, duplicate);
+	const scan = await response(api.post("/api/people/duplicates/scan"), duplicateScanSchema);
+	if (!scan.opened) throw new AppError("internal", "Duplicate pair missing from review");
+	return rows;
+}
+
+async function confirmCard(
+	api: APIRequestContext,
+	server: E2EServer,
+	card: SeedCard,
+	portrait: Portrait,
+	personId: string | null,
+) {
+	const link = card.design === 1;
+	// Leave one capture unassigned until a later profile photo supplies matching evidence.
+	const detail = await upload(api, server, card, link || card.design === 7 ? portrait : undefined);
+	const path = `/api/cards/${detail.id}`;
+	if (link) {
+		const face = detail.photos[0]?.faces[0];
+		if (
+			!face ||
+			!personId ||
+			!detail.candidates.some((c) => c.personId === personId && c.reasons.includes("face"))
+		)
+			throw new AppError("internal", "No face suggestion for the second role");
+		await api.post(`/api/faces/${face.id}/assign`, {
+			data: { personId },
+			failOnStatusCode: true,
+		});
+	}
+	const preview = await response(
+		api.post(`${path}/preview`, {
+			data: { personId, draft: detail.draft, isSelf: false, autoLink: true },
+		}),
+		confirmPreviewSchema,
+	);
+	const data: ConfirmRequest = {
+		personId,
+		baseUpdatedAt: preview.baseUpdatedAt,
+		draft: preview.draft,
+		isSelf: false,
+		faceIds: [],
+		relationship: detail.relationship,
+	};
+	const result = await response(api.post(`${path}/confirm`, { data }), confirmResultSchema);
+	if (!personId) await attachPortrait(api, result.personId, portrait);
+	return result.personId;
+}
+
+async function updateContact(
+	api: APIRequestContext,
+	personId: string,
+	contact: ReturnType<typeof network>["contacts"][number],
+	index: number,
+	today: string,
+) {
+	const stored = await getPerson(api, personId);
+	const edit = editFromDetail(stored);
+	edit.tags = contact.tags.map((t) => ({ ...t, source: "user" }));
+	edit.lastContactedDate = addDays(today, -(index + 4));
+	edit.nextFollowupDate = contact.date;
+	edit.nextFollowupNote = contact.followup;
+	if (index === 0) {
+		const primary = edit.identities.find((i) => i.isPrimary);
+		if (!primary || edit.identities.length !== 3)
+			throw new AppError("internal", "Missing one of three roles");
+		primary.titles.push({
+			id: null,
+			title: bilingual("產品經理", "Product Manager"),
+			isCurrent: false,
+		});
+		edit.note = "負責潮汐計畫。偏好週四下午開會，先以電子郵件分享議程。";
+	}
+	return response(
+		api.put(`/api/people/${personId}`, { data: { baseUpdatedAt: stored.updatedAt, edit } }),
+		personDetailSchema,
+	);
+}
+
 export async function seed(api: APIRequestContext, server: E2EServer) {
 	await response(
 		api.post("/api/setup", { data: { code: server.setupCode, passphrase: crypto.randomUUID() } }),
@@ -126,20 +224,8 @@ export async function seed(api: APIRequestContext, server: E2EServer) {
 	const { contacts, drafts, owner, imported, vcard } = network(36, today);
 	const portraits = await buildPortraits(contacts.length + 1);
 	const recipes = [];
-	const create = (edit: PersonEdit) =>
-		response(api.post("/api/people", { data: { edit, baseUpdatedAt: null } }), personDetailSchema);
-	const get = (id: string) => response(api.get(`/api/people/${id}`), personDetailSchema);
-	const rows = await importContacts(api, vcard);
-	const first = rows.find((r) => r.position === 1);
-	if (!first) throw new AppError("internal", "Missing first vCard");
-	const original = await get(first.personId);
-	const duplicate = emptyPersonEdit();
-	duplicate.name = original.name;
-	duplicate.contacts = editFromDetail(original).contacts.map((c) => ({ ...c, id: null }));
-	await create(duplicate);
-	const scan = await response(api.post("/api/people/duplicates/scan"), duplicateScanSchema);
-	if (!scan.opened) throw new AppError("internal", "Duplicate pair missing from review");
-	const self = await create(owner);
+	const rows = await importWithDuplicate(api, vcard);
+	const self = await createPerson(api, owner);
 	const ownPortrait = portraits.at(-1);
 	const searchPhoto = portraits[0]?.bytes;
 	if (!searchPhoto || !ownPortrait || self.identities.length !== 2)
@@ -160,68 +246,10 @@ export async function seed(api: APIRequestContext, server: E2EServer) {
 			const position = imported.findIndex((p) => p.name === card.relationship.introducerText) + 1;
 			card.relationship.introducerPersonId =
 				rows.find((r) => r.position === position)?.personId ?? null;
-			const link = card.design === 1;
-			// Leave one capture unassigned until a later profile photo supplies matching evidence.
-			const detail = await upload(
-				api,
-				server,
-				card,
-				link || card.design === 7 ? portrait : undefined,
-			);
-			const path = `/api/cards/${detail.id}`;
-			if (link) {
-				const face = detail.photos[0]?.faces[0];
-				if (
-					!face ||
-					!personId ||
-					!detail.candidates.some((c) => c.personId === personId && c.reasons.includes("face"))
-				)
-					throw new AppError("internal", "No face suggestion for the second role");
-				await api.post(`/api/faces/${face.id}/assign`, {
-					data: { personId },
-					failOnStatusCode: true,
-				});
-			}
-			const preview = await response(
-				api.post(`${path}/preview`, {
-					data: { personId, draft: detail.draft, isSelf: false, autoLink: true },
-				}),
-				confirmPreviewSchema,
-			);
-			const data: ConfirmRequest = {
-				personId,
-				baseUpdatedAt: preview.baseUpdatedAt,
-				draft: preview.draft,
-				isSelf: false,
-				faceIds: [],
-				relationship: detail.relationship,
-			};
-			const result = await response(api.post(`${path}/confirm`, { data }), confirmResultSchema);
-			if (!personId) await attachPortrait(api, result.personId, portrait);
-			personId = result.personId;
+			personId = await confirmCard(api, server, card, portrait, personId);
 		}
 		if (!personId) throw new AppError("internal", "Missing confirmed person");
-		const stored = await get(personId);
-		const edit = editFromDetail(stored);
-		edit.tags = contact.tags.map((t) => ({ ...t, source: "user" }));
-		edit.lastContactedDate = addDays(today, -(index + 4));
-		edit.nextFollowupDate = contact.date;
-		edit.nextFollowupNote = contact.followup;
-		if (index === 0) {
-			const primary = edit.identities.find((i) => i.isPrimary);
-			if (!primary || edit.identities.length !== 3)
-				throw new AppError("internal", "Missing one of three roles");
-			primary.titles.push({
-				id: null,
-				title: bilingual("產品經理", "Product Manager"),
-				isCurrent: false,
-			});
-			edit.note = "負責潮汐計畫。偏好週四下午開會，先以電子郵件分享議程。";
-		}
-		const person = await response(
-			api.put(`/api/people/${personId}`, { data: { baseUpdatedAt: stored.updatedAt, edit } }),
-			personDetailSchema,
-		);
+		const person = await updateContact(api, personId, contact, index, today);
 		people.push(person);
 		recipes.push({ name: displayText(person.name), ...portrait.recipe });
 	}
