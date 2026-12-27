@@ -1,6 +1,7 @@
 import {
 	type AiLimits,
 	type AiSettingsView,
+	aiLimitValuesSchema,
 	aiSettingsInputSchema,
 	type Dashboard,
 	exportQuerySchema,
@@ -13,6 +14,7 @@ import { joinBilingual } from "../../../shared/bilingual.ts";
 import type { Identity } from "../../../shared/model.ts";
 import type { AiProvider, UiLanguage } from "../../../shared/vocab.ts";
 import type { Inspection, Report } from "../../data/admin.ts";
+import { ApiError } from "../../data/client.ts";
 import { errorText } from "../../data/errors.ts";
 import type { TranslateFn } from "../../i18n/index.tsx";
 
@@ -28,16 +30,32 @@ export function editLimit(draft: LimitDraft, limits: AiLimits, key: keyof AiLimi
 	return next;
 }
 
-export function reconcileLimits(limits: AiLimits, draft: LimitDraft) {
+export function limitConflict(error: Error | null) {
+	if (error instanceof ApiError && error.code === "conflict" && error.reason === "limits_changed")
+		return aiLimitValuesSchema.safeParse(error.details.stored).data;
+	return undefined;
+}
+
+export function reconcileLimits(limits: AiLimits, draft: LimitDraft, refusedBase?: AiLimits) {
 	const form = { monthlyCalls: "", monthlyTokens: "", warningPercent: "" };
 	const changed: Partial<typeof form> = {};
 	for (const key of limitFields) {
 		const stored = String(limits[key] ?? "");
 		const edit = draft[key];
 		form[key] = edit?.value ?? stored;
-		if (edit && stored !== edit.base && stored !== edit.value) changed[key] = stored;
+		// On refusal, also identify untouched fields that changed, such as a new pause.
+		if (refusedBase) {
+			if (limits[key] !== refusedBase[key] || stored !== form[key]) changed[key] = stored;
+		} else if (edit && stored !== edit.base && stored !== edit.value) changed[key] = stored;
 	}
-	return { form, changed };
+	const parse = (s: string) => (/^\d+$/.test(s) ? Number(s) : Number.NaN);
+	const input = {
+		monthlyCalls: form.monthlyCalls === "" ? null : parse(form.monthlyCalls),
+		monthlyTokens: form.monthlyTokens === "" ? null : parse(form.monthlyTokens),
+		warningPercent: parse(form.warningPercent),
+		base: limits,
+	};
+	return { form, changed, input };
 }
 
 export { bytes } from "../../i18n/format.ts";

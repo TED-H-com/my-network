@@ -732,7 +732,7 @@ test("confirmed card links, address and relationship survive editing", async ({
 test("AI search and tag suggestions explain the monthly quota", async ({ page, installation }) => {
 	const p = await seed(installation, "星光字詞");
 	const response = await installation.api.put("/api/settings/ai/limits", {
-		data: { monthlyCalls: 0, monthlyTokens: null, warningPercent: 80 },
+		data: { monthlyCalls: 0, monthlyTokens: null, warningPercent: 80, base: null },
 	});
 	expect(response.status()).toBe(200);
 	await page.goto("/people");

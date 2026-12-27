@@ -31,6 +31,7 @@ import {
 	editLimit,
 	filterModels,
 	type Incoming,
+	limitConflict,
 	mcpConfig,
 	modelSuggestions,
 	occupied,
@@ -49,6 +50,7 @@ it("refreshes untouched limits and compares each draft with the value at its fir
 	const tokens = { ...initial, monthlyTokens: 456 };
 	expect(reconcileLimits(tokens, calls)).toEqual({
 		form: { monthlyCalls: "123", monthlyTokens: "456", warningPercent: "80" },
+		input: { ...tokens, monthlyCalls: 123, base: tokens },
 		changed: {},
 	});
 	const draft = editLimit(calls, tokens, "monthlyTokens", "");
@@ -56,9 +58,38 @@ it("refreshes untouched limits and compares each draft with the value at its fir
 	const continued = editLimit(draft, remote, "monthlyCalls", "1234");
 	expect(reconcileLimits(remote, continued)).toEqual({
 		form: { monthlyCalls: "1234", monthlyTokens: "", warningPercent: "90" },
+		input: { ...remote, monthlyCalls: 1234, monthlyTokens: null, base: remote },
 		changed: { monthlyCalls: "0", monthlyTokens: "999" },
 	});
 	expect(reconcileLimits(initial, continued).changed).toEqual({});
+});
+
+it("rebases only edited limits after a refusal and shows the newly saved pause", () => {
+	const original = { monthlyCalls: null, monthlyTokens: 100, warningPercent: 80 };
+	const warning = editLimit({}, original, "warningPercent", "090");
+	const draft = editLimit(warning, original, "monthlyTokens", "");
+	const stored = { ...original, monthlyCalls: 0, monthlyTokens: 200 };
+	const retry = reconcileLimits(stored, draft, original);
+	expect(retry.form).toEqual({ monthlyCalls: "0", monthlyTokens: "", warningPercent: "090" });
+	expect(retry.changed).toEqual({ monthlyCalls: "0", monthlyTokens: "200", warningPercent: "80" });
+	expect(retry.input).toEqual({
+		monthlyCalls: 0,
+		monthlyTokens: null,
+		warningPercent: 90,
+		base: stored,
+	});
+	expect(reconcileLimits(stored, {}).input).toEqual({ ...stored, base: stored });
+});
+
+it("accepts only a complete limits_changed conflict as a new base", () => {
+	const stored = { monthlyCalls: 0, monthlyTokens: null, warningPercent: 80 };
+	const details = { reason: "limits_changed", stored };
+	expect(limitConflict(new ApiError("conflict", "", 409, details))).toEqual(stored);
+	expect(
+		limitConflict(new ApiError("conflict", "", 409, { ...details, stored: {} })),
+	).toBeUndefined();
+	expect(limitConflict(new ApiError("conflict", "", 409, { stored }))).toBeUndefined();
+	expect(limitConflict(new ApiError("network", "", 0, details))).toBeUndefined();
 });
 
 it("shows a limit cleared elsewhere and follows live changes again after reverting", () => {

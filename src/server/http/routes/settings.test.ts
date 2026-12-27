@@ -303,6 +303,61 @@ describe("settings over HTTP", () => {
 		expect(control.requests).toHaveLength(1);
 	});
 
+	it("requires all three original limits or an explicit null to skip the comparison", async () => {
+		const limits = { monthlyCalls: 0, monthlyTokens: null, warningPercent: 90 };
+		expect((await put("ai/limits", limits)).status).toBe(400);
+		expect((await put("ai/limits", { ...limits, base: { monthlyCalls: null } })).status).toBe(400);
+		const saved = await put("ai/limits", { ...limits, base: null });
+		expect(saved.status).toBe(200);
+		expect(await saved.json()).toEqual(limits);
+		expect(await readSetting(runtime.ctx.db, "aiLimits")).toEqual(limits);
+	});
+
+	it("rejects a stale limit on any field without changing the saved pause", async () => {
+		const base = { monthlyCalls: null, monthlyTokens: null, warningPercent: 80 };
+		const stored = { ...base, monthlyCalls: 0 };
+		const saved = await put("ai/limits", { ...stored, base });
+		expect(saved.status).toBe(200);
+		expect(await saved.json()).toEqual(stored);
+		const row = () =>
+			runtime.ctx.db
+				.selectFrom("setting")
+				.selectAll()
+				.where("key", "=", "aiLimits")
+				.executeTakeFirstOrThrow();
+		const before = await row();
+		for (const stale of [
+			base,
+			{ ...stored, monthlyTokens: 10 },
+			{ ...stored, warningPercent: 70 },
+		]) {
+			const response = await put("ai/limits", { ...stale, warningPercent: 90, base: stale });
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({
+				error: { code: "conflict", details: { reason: "limits_changed", stored } },
+			});
+			expect(await row()).toEqual(before);
+		}
+		const next = { ...stored, warningPercent: 90 };
+		expect(await (await put("ai/limits", { ...next, base: stored })).json()).toEqual(next);
+		expect(await readSetting(runtime.ctx.db, "aiLimits")).toEqual(next);
+	});
+
+	it("allows only one concurrent limits edit from the same base", async () => {
+		const base = { monthlyCalls: null, monthlyTokens: null, warningPercent: 80 };
+		const changes = [
+			{ ...base, monthlyCalls: 0 },
+			{ ...base, warningPercent: 90 },
+		];
+		const results = await Promise.all(
+			changes.map((limits) => put("ai/limits", { ...limits, base })),
+		);
+		expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+		expect(await readSetting(runtime.ctx.db, "aiLimits")).toEqual(
+			changes[results.findIndex((r) => r.ok)],
+		);
+	});
+
 	it("validates owner limits and months and reports quota refusals as 429", async () => {
 		const url = `${root}/ai/usage`;
 		expect((await client.anonymous(url)).status).toBe(401);
@@ -312,9 +367,11 @@ describe("settings over HTTP", () => {
 			limits: { warningPercent: 80 },
 		});
 		const limits = { monthlyCalls: 1, monthlyTokens: null, warningPercent: 70 };
-		expect((await put("ai/limits", { ...limits, warningPercent: 101 })).status).toBe(400);
-		expect((await put("ai/limits", { ...limits, monthlyTokens: -1 })).status).toBe(400);
-		expect(await (await put("ai/limits", limits)).json()).toEqual(limits);
+		expect((await put("ai/limits", { ...limits, base: null, warningPercent: 101 })).status).toBe(
+			400,
+		);
+		expect((await put("ai/limits", { ...limits, base: null, monthlyTokens: -1 })).status).toBe(400);
+		expect(await (await put("ai/limits", { ...limits, base: null })).json()).toEqual(limits);
 		await put("ai", ai());
 		expect((await check()).status).toBe(200);
 		const blocked = await check();

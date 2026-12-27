@@ -259,6 +259,27 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 
 ## Settings
 
+For `PUT /api/settings/ai/limits`, send all three new values and copy the `limits` object from
+`GET /api/settings/ai/usage` into `base`. This request changes only the warning and keeps calls paused.
+
+```json
+{
+  "monthlyCalls": 0,
+  "monthlyTokens": null,
+  "warningPercent": 90,
+  "base": { "monthlyCalls": 0, "monthlyTokens": null, "warningPercent": 80 }
+}
+```
+
+Each monthly limit accepts a nonnegative integer or `null` for unlimited use. Zero pauses billed
+calls. `warningPercent` is an integer from 1 to 100. A missing or incomplete `base` returns 400
+`bad_request`. Scripts can send `"base": null` to replace all three values unconditionally.
+
+Success returns the three saved values. If any original value differs, the server writes nothing
+and returns 409 `conflict` with `error.details.reason` set to `limits_changed` and all three current
+values in `error.details.stored`. Review the changes before retrying. Use `stored` as the new `base`
+and copy its values for any fields you did not edit.
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/settings` | read | Get preferences, AI configuration, model choices and face recognition settings and status. |

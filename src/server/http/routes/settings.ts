@@ -33,6 +33,7 @@ import {
 	getAiSettingsView,
 	readSetting,
 	resolveLlmSettings,
+	saveAiLimits,
 	saveAiSettings,
 	writeSetting,
 } from "../../domain/settings.ts";
@@ -105,8 +106,8 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 		return c.json(await getAiUsage(ctx, month));
 	});
 	app.put("/api/settings/ai/limits", ownerOnly, async (c) => {
-		const limits = aiLimitsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
-		await writeSetting(ctx.db, ctx.now().toISOString(), "aiLimits", limits);
+		const input = aiLimitsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		const limits = await saveAiLimits(ctx, input);
 		ctx.events.publish({ type: "system" });
 		return c.json(limits);
 	});

@@ -18,7 +18,7 @@ const feed = "/api/settings/calendar-feed";
 
 export const admin = {
 	usage: () => request("/api/settings/ai/usage", api.aiUsageSchema),
-	limits: (input: api.AiLimits) =>
+	limits: (input: api.AiLimitsInput) =>
 		request(
 			"/api/settings/ai/limits",
 			api.aiLimitsSchema,

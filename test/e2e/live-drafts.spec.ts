@@ -141,6 +141,107 @@ test("a deletion discovered on save leaves the tag draft available to cancel", a
 	await expect(name).toHaveCount(0);
 });
 
+const limitsPath = "/api/settings/ai/limits";
+const usagePath = "/api/settings/ai/usage";
+const initialLimits = { monthlyCalls: null, monthlyTokens: null, warningPercent: 80 };
+
+async function submitLimits(page: Page, label: string, status: number) {
+	const result = page.waitForResponse(
+		(r) => r.url().endsWith(limitsPath) && r.request().method() === "PUT",
+	);
+	await button(page, label).click();
+	const response = await result;
+	expect(response.status()).toBe(status);
+	return response.request().postDataJSON();
+}
+
+test("a stale first usage read cannot undo a pause when only the warning changes", async ({
+	page,
+	installation: { api },
+}) => {
+	const paused = { ...initialLimits, monthlyCalls: 0 };
+	// A second client pauses after the GET but before the form sees it. No event can help.
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.route(
+		`**${usagePath}`,
+		async (route) => {
+			const response = await route.fetch();
+			expect(
+				(await api.put(limitsPath, { data: { ...paused, base: initialLimits } })).ok(),
+			).toBeTruthy();
+			await route.fulfill({ response });
+		},
+		{ times: 1 },
+	);
+	await page.goto("/settings?section=ai&panel=usage");
+	const calls = page.getByLabel("每月次數上限");
+	const warning = page.getByLabel("提醒比例（%）");
+	await expect(calls).toHaveValue("");
+	await warning.fill("90");
+	expect(await submitLimits(page, "套用額度", 409)).toEqual({
+		...initialLimits,
+		warningPercent: 90,
+		base: initialLimits,
+	});
+	await expect(page.getByRole("alert")).toContainText("額度已在別處變更");
+	await expect(calls).toHaveValue("0");
+	await expect(calls).toHaveAccessibleDescription(/目前儲存的值為「0」/);
+	await expect(warning).toHaveValue("90");
+	await expect(warning).toHaveAccessibleDescription(/目前儲存的值為「80」/);
+	await expectNoHorizontalOverflow(page);
+	const read = async () => aiUsageSchema.parse(await (await api.get(usagePath)).json()).limits;
+	expect(await read()).toEqual(paused);
+	expect(await submitLimits(page, "套用我的變更", 200)).toEqual({
+		...paused,
+		warningPercent: 90,
+		base: paused,
+	});
+	await expect(button(page, "套用額度")).toBeDisabled();
+	await expect(calls).toHaveValue("0");
+	expect(await read()).toEqual({ ...paused, warningPercent: 90 });
+});
+
+test("a second limits conflict keeps the draft until the owner chooses the saved values", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/settings?section=ai&panel=usage");
+	const calls = page.getByLabel("每月次數上限");
+	const tokens = page.getByLabel("每月 Token 上限");
+	const warning = page.getByLabel("提醒比例（%）");
+	await calls.fill("12");
+	await warning.fill("95");
+	// The refusal must be enough to recover even if the usage refresh fails.
+	await page.route(`**${usagePath}`, (route) => route.abort());
+	const first = { monthlyCalls: 0, monthlyTokens: 200, warningPercent: 75 };
+	expect(
+		(await api.put(limitsPath, { data: { ...first, base: initialLimits } })).ok(),
+	).toBeTruthy();
+	await submitLimits(page, "套用額度", 409);
+	await expect(calls).toHaveAccessibleDescription(/目前儲存的值為「0」/);
+	await expect(tokens).toHaveValue("200");
+	const second = { ...first, monthlyTokens: null, warningPercent: 70 };
+	expect((await api.put(limitsPath, { data: { ...second, base: first } })).ok()).toBeTruthy();
+	expect(await submitLimits(page, "套用我的變更", 409)).toEqual({
+		monthlyCalls: 12,
+		monthlyTokens: 200,
+		warningPercent: 95,
+		base: first,
+	});
+	await expect(tokens).toHaveValue("");
+	await expect(tokens).toHaveAccessibleDescription(/無上限/);
+	await expect(calls).toHaveValue("12");
+	await expect(warning).toHaveValue("95");
+	await expect(warning).toHaveAccessibleDescription(/目前儲存的值為「70」/);
+	await button(page, "使用已儲存的值").click();
+	await expect(calls).toHaveValue("0");
+	await expect(warning).toHaveValue("70");
+	await expect(button(page, "套用額度")).toBeDisabled();
+	await expect(page.getByText(/額度已在別處變更/)).toHaveCount(0);
+	expect(aiUsageSchema.parse(await (await api.get(usagePath)).json()).limits).toEqual(second);
+});
+
 test("AI limits refresh untouched fields, show conflicting values and save the displayed limits", async ({
 	page,
 	installation: { api },
@@ -149,10 +250,13 @@ test("AI limits refresh untouched fields, show conflicting values and save the d
 	const calls = page.getByLabel("每月次數上限");
 	const tokens = page.getByLabel("每月 Token 上限");
 	const warning = page.getByLabel("提醒比例（%）");
-	const path = "/api/settings/ai/limits";
 	const update = async (monthlyCalls: number | null, warningPercent: number) => {
 		expect(
-			(await api.put(path, { data: { monthlyCalls, monthlyTokens: 456, warningPercent } })).ok(),
+			(
+				await api.put(limitsPath, {
+					data: { monthlyCalls, monthlyTokens: 456, warningPercent, base: null },
+				})
+			).ok(),
 		).toBeTruthy();
 	};
 	await calls.fill("123");
@@ -174,11 +278,7 @@ test("AI limits refresh untouched fields, show conflicting values and save the d
 		await gate;
 		await route.continue();
 	});
-	const result = page.waitForResponse(
-		(r) => r.url().endsWith(path) && r.request().method() === "PUT",
-	);
-	await button(page, "套用額度").click();
-	expect((await result).ok()).toBeTruthy();
+	await submitLimits(page, "套用額度", 200);
 	const usage = aiUsageSchema.parse(await (await api.get("/api/settings/ai/usage")).json());
 	expect(usage.limits).toEqual({ monthlyCalls: 123, monthlyTokens: 456, warningPercent: 90 });
 	try {

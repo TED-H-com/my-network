@@ -253,6 +253,25 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 
 ## 設定
 
+`PUT /api/settings/ai/limits` 須傳入三個新值，並將 `GET /api/settings/ai/usage` 回應中的 `limits`
+物件放入 `base`。以下範例只調整提醒比例，計費呼叫仍維持暫停。
+
+```json
+{
+  "monthlyCalls": 0,
+  "monthlyTokens": null,
+  "warningPercent": 90,
+  "base": { "monthlyCalls": 0, "monthlyTokens": null, "warningPercent": 80 }
+}
+```
+
+每月次數與 Token 上限可填非負整數或 `null`（不限），填 0 可暫停計費呼叫。`warningPercent` 須為 1 到 100 的整數。
+若省略 `base` 或未提供完整的三個原值，會回傳 400 `bad_request`。指令碼可明確傳入 `"base": null` 略過檢查，直接覆寫三個值。
+
+成功時會回傳儲存後的三個值。若任一原值已變更，伺服器不會寫入任何資料，並回傳 409 `conflict`。
+`error.details.reason` 為 `limits_changed`，`error.details.stored` 包含目前儲存的三個值。
+請先核對差異，再以 `stored` 作為新的 `base` 重試，未編輯的欄位也請沿用 `stored` 中的值。
+
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/settings` | read | 取得偏好設定、AI 設定、可選模型與人臉辨識設定及狀態。 |

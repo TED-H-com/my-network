@@ -823,15 +823,20 @@ export type FaceSettings = z.infer<typeof faceSettingsSchema>;
 export const aiMonthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Expected YYYY-MM");
 export const aiUsageQuerySchema = z.strictObject({ month: aiMonthSchema.optional() });
 
-export const aiLimitsInputSchema = z.strictObject({
+export const aiLimitValuesSchema = z.strictObject({
 	monthlyCalls: z.int().nonnegative().nullable(),
 	monthlyTokens: z.int().nonnegative().nullable(),
 	warningPercent: z.int().min(1).max(100),
 });
-export const aiLimitsSchema = aiLimitsInputSchema.extend({
-	monthlyCalls: aiLimitsInputSchema.shape.monthlyCalls.default(null),
-	monthlyTokens: aiLimitsInputSchema.shape.monthlyTokens.default(null),
-	warningPercent: aiLimitsInputSchema.shape.warningPercent.default(80),
+export const aiLimitsInputSchema = aiLimitValuesSchema.extend({
+	/** Only explicit null skips the comparison. A partial base must never acquire defaults. */
+	base: aiLimitValuesSchema.nullable(),
+});
+export type AiLimitsInput = z.infer<typeof aiLimitsInputSchema>;
+export const aiLimitsSchema = aiLimitValuesSchema.extend({
+	monthlyCalls: aiLimitValuesSchema.shape.monthlyCalls.default(null),
+	monthlyTokens: aiLimitValuesSchema.shape.monthlyTokens.default(null),
+	warningPercent: aiLimitValuesSchema.shape.warningPercent.default(80),
 });
 export type AiLimits = z.infer<typeof aiLimitsSchema>;
 

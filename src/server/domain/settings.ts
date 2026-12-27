@@ -1,6 +1,8 @@
 import type { CountryCode } from "libphonenumber-js/max";
 import { z } from "zod";
 import {
+	type AiLimits,
+	type AiLimitsInput,
 	type AiSettingsInput,
 	aiLimitsSchema,
 	faceSettingsSchema,
@@ -13,6 +15,7 @@ import { AI_PROVIDERS } from "../../shared/vocab.ts";
 import type { LlmSettings } from "../ai/types.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
+import { writeTransaction } from "../db/util.ts";
 import { decryptSecret, encryptSecret } from "../secrets.ts";
 import { isCountryCode } from "./normalize.ts";
 
@@ -95,6 +98,28 @@ export async function writeSetting<K extends SettingKey>(
 			conflict.column("key").doUpdateSet({ value_json: json, updated_at: at }),
 		)
 		.execute();
+}
+
+export function saveAiLimits(
+	ctx: Pick<AppContext, "db" | "now">,
+	{ base, ...limits }: AiLimitsInput,
+): Promise<AiLimits> {
+	return writeTransaction(ctx.db, async (tx) => {
+		if (base !== null) {
+			const stored = await readSetting(tx, "aiLimits");
+			if (
+				base.monthlyCalls !== stored.monthlyCalls ||
+				base.monthlyTokens !== stored.monthlyTokens ||
+				base.warningPercent !== stored.warningPercent
+			) {
+				throw new AppError("conflict", "AI limits changed while you were editing.", {
+					details: { reason: "limits_changed", stored },
+				});
+			}
+		}
+		await writeSetting(tx, ctx.now().toISOString(), "aiLimits", limits);
+		return limits;
+	});
 }
 
 export async function defaultRegion(db: Queryable): Promise<CountryCode> {
