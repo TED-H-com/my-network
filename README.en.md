@@ -127,6 +127,9 @@ read, and you type the details yourself.
   organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
   contact details per role or per person; tags in five categories plus your own.
   If a shared tag or organization changes your contact while you edit, the editor keeps your draft and flags the conflict.
+  Fields lock during a save and keep your draft if it fails. If a new contact’s save reply is lost,
+  retry without changes in the same editor to open the saved contact. If you change the draft
+  before retrying, the editor keeps your changes and links to the saved contact. Neither retry creates a duplicate.
 - **Relationship.** Received date, occasion, introducer (free text or a linked person), personal notes, last
   contacted, next follow-up with a note; follow-ups due today and overdue on the dashboard, and a private calendar
   feed (ICS) your phone calendar can subscribe to.

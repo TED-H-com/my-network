@@ -54,6 +54,7 @@ function Connect({ state }: { state: GoogleStatus }) {
 			<TextField
 				label={t("admin.googleId")}
 				autoComplete="off"
+				disabled={connect.isPending}
 				value={clientId}
 				onValueChange={setId}
 			/>
@@ -61,6 +62,7 @@ function Connect({ state }: { state: GoogleStatus }) {
 				type="password"
 				autoComplete="new-password"
 				label={t("admin.googleSecret")}
+				disabled={connect.isPending}
 				value={clientSecret}
 				onValueChange={setSecret}
 			/>

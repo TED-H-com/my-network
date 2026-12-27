@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClipboardCheck, UsersRound } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -21,6 +21,7 @@ import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson, useReview, useSettings } from "../../data/overview.ts";
 import { peopleApi } from "../../data/people.ts";
+import { useSubmission } from "../../data/submission.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Avatar,
@@ -771,7 +772,7 @@ function ScanContacts() {
 		queryFn: overviewApi.duplicateScan,
 		refetchInterval: (current) => (scanning(current.state.data) ? 1000 : false),
 	});
-	const change = useMutation({
+	const change = useSubmission({
 		mutationFn: (id: string | undefined) =>
 			id ? overviewApi.cancelDuplicateScan(id) : overviewApi.startDuplicateScan(),
 		onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.duplicateScan }),

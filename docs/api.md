@@ -64,6 +64,16 @@ The same body works for organizations. Role merge and undo also require the pers
 For role undo, send `{"baseUpdatedAt":"<updatedAt>","mergeId":"<mergeId>"}`. For compatibility,
 omitting `mergeId` skips the operation check. Contact and organization undo still accept an empty body.
 
+For `POST /api/people`, send `edit`, `baseUpdatedAt: null` and an optional top-level `clientKey`
+(string, 8–100 characters after trimming). Generate a fresh opaque key for each new contact.
+Retrying with the same key and the same `edit` after schema parsing returns the current contact
+(201) without applying the edit again. Object field order is ignored. Array order matters.
+If the edit differs or the original fingerprint is missing, the server changes nothing and returns
+409 `conflict` with `details.reason` set to `client_key_reused`. Use `details.personId` with
+`GET /api/people/:id` to open the saved contact, even after a merge.
+The key and fingerprint stay with the record until deletion and survive backup and restore.
+Omitting the key creates a separate contact on each request. See the [request schema](../src/shared/edit.ts).
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/people` | read | Search, filter, sort and page through contacts. |

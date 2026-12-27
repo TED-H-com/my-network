@@ -8,7 +8,8 @@ import {
 } from "../../../shared/confirm.ts";
 import { localDate } from "../../../shared/ids.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
-import { uploads } from "../../data/uploads.ts";
+import { useSubmission } from "../../data/submission.ts";
+import { type Capture as CaptureInput, uploads } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button, Card, cx, ErrorState } from "../../ui/index.ts";
 import { RelationshipFields, useOnline, useProvider } from "./shared.tsx";
@@ -136,8 +137,7 @@ function useCapture() {
 			receivedDate: localDate(Intl.DateTimeFormat().resolvedOptions().timeZone, now),
 		};
 	});
-	const [saving, setSaving] = useState(false);
-	const [error, setError] = useState("");
+
 	const [key, setKey] = useState("");
 	const [id, setId] = useState("");
 	const activeKey = useRef("");
@@ -149,26 +149,22 @@ function useCapture() {
 		[],
 	);
 	const step = steps[index] ?? "front";
-	async function save(details = relationship) {
-		if (!files.front || saving) return;
-		setSaving(true);
-		setError("");
-		try {
-			activeKey.current = await uploads.add({
-				...files,
-				front: files.front,
-				relationship: details,
-			});
-			setKey(activeKey.current);
+	const enqueue = useSubmission({
+		networkMode: "always",
+		gcTime: 0,
+		mutationFn: (input: CaptureInput) => uploads.add(input),
+		onSuccess: (clientKey) => {
+			activeKey.current = clientKey;
+			setKey(clientKey);
 			setFiles({});
-		} catch (e) {
-			setError(String(e));
-		} finally {
-			setSaving(false);
-		}
+		},
+	});
+	function save(details = relationship) {
+		if (files.front) enqueue.mutate({ ...files, front: files.front, relationship: details });
 	}
 
 	function restart() {
+		enqueue.reset();
 		setIndex(0);
 		activeKey.current = "";
 		setKey("");
@@ -183,8 +179,8 @@ function useCapture() {
 		setFiles,
 		relationship,
 		setRelationship,
-		saving,
-		error,
+		saving: enqueue.isPending,
+		error: enqueue.error ? String(enqueue.error) : "",
 		key,
 		id,
 		step,

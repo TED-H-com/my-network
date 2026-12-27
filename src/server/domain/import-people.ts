@@ -216,6 +216,8 @@ export async function insertImportPeople(
 	for (const { edit, personId: id, tags, native } of people) {
 		const change = { groupId: newId(), actor };
 		const person: PersonTable = {
+			client_key: null,
+			client_key_hash: null,
 			id,
 			...personValues(edit, at),
 			status: "active",

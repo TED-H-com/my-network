@@ -1,9 +1,10 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import type { SessionState } from "../../shared/api.ts";
 import { ApiError } from "../data/client.ts";
 import { queryKeys } from "../data/keys.ts";
 import { sessionApi } from "../data/session.ts";
+import { useSubmission } from "../data/submission.ts";
 import { type TranslateFn, useT } from "../i18n/index.tsx";
 import { Button, TextField } from "../ui/index.ts";
 import { SignInLayout } from "./SignInLayout.tsx";
@@ -31,7 +32,7 @@ export function Login() {
 	const supabase = session.data?.loginMethod === "supabase";
 	const [email, setEmail] = useState("");
 	const [passphrase, setPassphrase] = useState("");
-	const login = useMutation({
+	const login = useSubmission({
 		mutationFn: () =>
 			sessionApi.login(supabase ? { email: email.trim(), passphrase } : { passphrase }),
 		onSuccess: (state: SessionState) => {
@@ -54,6 +55,7 @@ export function Login() {
 			<form className="flex flex-col gap-4" onSubmit={submit} noValidate>
 				{supabase && (
 					<TextField
+						disabled={login.isPending}
 						label={t("auth.email")}
 						type="email"
 						autoComplete="username"
@@ -63,6 +65,7 @@ export function Login() {
 					/>
 				)}
 				<TextField
+					disabled={login.isPending}
 					label={supabase ? t("auth.password") : t("auth.passphrase")}
 					type="password"
 					autoComplete="current-password"

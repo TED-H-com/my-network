@@ -48,6 +48,8 @@ export const peopleZh = {
 	keepImages: "儲存後會移除這筆資料，名片影像仍會保留。",
 	discard: "放棄尚未儲存的變更？",
 	conflict: "這筆資料已在其他地方變更，您的輸入仍在。",
+	creationConflict: "這位新聯絡人先前已經存過，但內容和目前的表單不同。您輸入的內容仍在這裡。",
+	openSaved: "開啟已存的聯絡人",
 	changes: "已變更的欄位：{fields}",
 	reload: "重新載入最新版本",
 	substance: "請輸入姓名、暱稱、組織或聯絡方式。",
@@ -286,6 +288,9 @@ export const peopleEn = {
 	keepImages: "Saving removes this entry. Card images will be kept.",
 	discard: "Discard unsaved changes?",
 	conflict: "This record changed elsewhere. Your input is still here.",
+	creationConflict:
+		"This new contact was already saved with different details. Your input is still here.",
+	openSaved: "Open the saved contact",
 	changes: "Changed fields include {fields}.",
 	reload: "Reload latest version",
 	substance: "Enter a name, nickname, organization or contact detail.",

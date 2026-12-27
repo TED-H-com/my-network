@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Search, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { blobUrl, type CardCandidate, type CardDetail } from "../../../shared/api.ts";
@@ -18,6 +18,7 @@ import type { PersonSummary } from "../../../shared/model.ts";
 import { cardsApi } from "../../data/cards.ts";
 import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
+import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
 	Avatar,
@@ -297,7 +298,7 @@ type MatchFaces = ReturnType<typeof useMatchFaces>;
 
 /** Keep each preview tied to the draft that requested it. */
 function useMatchPreview(card: CardDetail, draft: CardDraft) {
-	const preview = useMutation({
+	const preview = useSubmission({
 		mutationFn: async ({ input, source }: { input: PreviewRequest; source: CardDraft }) => {
 			const personId =
 				input.isSelf && input.autoLink
@@ -324,7 +325,7 @@ function useCardMatch(props: Props, faceIds: string[]) {
 	const [changed, setChanged] = useState(false);
 
 	const { preview, showPreview, current } = useMatchPreview(card, draft);
-	const save = useMutation({
+	const save = useSubmission({
 		onMutate: () => setConfirming(true),
 		onSettled: () => setConfirming(false),
 		mutationFn: async ({ result, isSelf, source }: NonNullable<typeof current>) => {

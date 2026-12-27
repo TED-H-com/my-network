@@ -1,13 +1,14 @@
+import { createHash } from "node:crypto";
 import type { Contacted, PeopleQuery, PersonList } from "../../shared/api.ts";
 import { matchKey } from "../../shared/bilingual.ts";
-import type { PersonSave } from "../../shared/edit.ts";
+import type { PersonEdit, PersonSave } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { localDate, newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { OrgKind } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
-import { containsPattern, likeEscaped } from "../db/util.ts";
+import { containsPattern, likeEscaped, writeTransaction } from "../db/util.ts";
 import { latestMerge, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { currentPersonId } from "./merge.ts";
@@ -336,6 +337,20 @@ export async function getPerson(db: Queryable, id: string): Promise<PersonDetail
 	return detail;
 }
 
+/** Compare the parsed creation edit, before storage assigns row ids or cleans up fields. */
+function creationHash(edit: PersonEdit): string {
+	const json = JSON.stringify(edit, (_, value: unknown) => {
+		if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+		const fields = value as Record<string, unknown>;
+		return Object.fromEntries(
+			Object.keys(fields)
+				.sort()
+				.map((key) => [key, fields[key]]),
+		);
+	});
+	return createHash("sha256").update(json, "utf8").digest("hex");
+}
+
 /** Creates (`personId` null) or saves a person from the edit form. */
 export async function savePerson(
 	ctx: Pick<AppContext, "db" | "now">,
@@ -344,15 +359,38 @@ export async function savePerson(
 	actor: string,
 ): Promise<PersonDetail> {
 	const at = ctx.now().toISOString();
-	const savedId = await ctx.db.transaction().execute(async (tx) => {
+	const creation =
+		personId === null && save.clientKey !== undefined
+			? { key: save.clientKey, hash: creationHash(save.edit) }
+			: null;
+	async function persist(tx: Queryable) {
+		if (creation !== null) {
+			const prior = await tx
+				.selectFrom("person")
+				.select(["id", "client_key_hash"])
+				.where("client_key", "=", creation.key)
+				.executeTakeFirst();
+			if (prior) {
+				if (prior.client_key_hash === creation.hash) return prior.id;
+				throw new AppError("conflict", "This key was already used to create a contact", {
+					details: { reason: "client_key_reused", personId: prior.id },
+				});
+			}
+		}
 		const result = await applyPersonEdit(tx, at, personId, save.edit, {
+			creation,
 			actor,
 			action: personId === null ? "create" : "update",
 			defaultRegion: await defaultRegion(tx),
 			baseUpdatedAt: save.baseUpdatedAt,
 		});
 		return result.personId;
-	});
+	}
+	// Serialize the lookup and insert across processes, including SQLite's first read.
+	const savedId =
+		creation === null
+			? await ctx.db.transaction().execute(persist)
+			: await writeTransaction(ctx.db, persist);
 	return getPerson(ctx.db, savedId);
 }
 

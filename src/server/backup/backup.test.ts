@@ -26,6 +26,7 @@ import { chunk } from "../db/util.ts";
 import { CARD_JOBS } from "../domain/card-queue.ts";
 import { createCard, reprocessCard } from "../domain/cards.ts";
 import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
+import { savePerson } from "../domain/people.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
 import { cardJobHandlers, reconcileCards } from "../domain/pipeline.ts";
 import { searchKeysCurrent } from "../domain/search-keys.ts";
@@ -248,6 +249,25 @@ async function seed() {
 		.execute();
 	return { embedding, image };
 }
+
+it("retains person creation keys and fingerprints across backup and restore", async () => {
+	const input = { edit: wangDaming(), baseUpdatedAt: null, clientKey: "backup-retry" };
+	const original = await savePerson(source.ctx, null, input, "owner");
+	const keys = (db: Db) =>
+		db.selectFrom("person").select(["id", "client_key", "client_key_hash"]).execute();
+	const before = await keys(source.ctx.db);
+	expect(before).toEqual([
+		{
+			id: original.id,
+			client_key: input.clientKey,
+			client_key_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+		},
+	]);
+	await save();
+	await restoreBackup(target.ctx, path, options);
+	expect((await savePerson(target.ctx, null, input, "owner")).id).toBe(original.id);
+	expect(await keys(target.ctx.db)).toEqual(before);
+});
 
 it("covers the migrated tables, ordered columns and binary fields", async () => {
 	const actual = await source.ctx.db.introspection.getTables();

@@ -532,5 +532,23 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				await db.schema.dropTable("capture_key").execute();
 			},
 		},
+		"0006_person_client_key": {
+			async up(db) {
+				await db.schema.alterTable("person").addColumn("client_key", "text").execute();
+				await db.schema.alterTable("person").addColumn("client_key_hash", "text").execute();
+				await db.schema
+					.createIndex("person_client_key_idx")
+					.on("person")
+					.column("client_key")
+					.unique()
+					.where("client_key", "is not", null)
+					.execute();
+			},
+			async down(db) {
+				await db.schema.dropIndex("person_client_key_idx").execute();
+				await db.schema.alterTable("person").dropColumn("client_key_hash").execute();
+				await db.schema.alterTable("person").dropColumn("client_key").execute();
+			},
+		},
 	};
 }

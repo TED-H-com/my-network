@@ -1,4 +1,3 @@
-import { useMutation } from "@tanstack/react-query";
 import { Plus, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Link } from "wouter";
@@ -6,6 +5,7 @@ import { MAX_TAG_SUGGESTION_PEOPLE, type TagSave } from "../../../shared/api.ts"
 import type { PersonDetail } from "../../../shared/model.ts";
 import { TAG_CATEGORIES, type TagCategory } from "../../../shared/vocab.ts";
 import { exportFiles, exportSelected, peopleApi } from "../../data/people.ts";
+import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
 	Button,
@@ -42,9 +42,9 @@ function TagDialog({ ids, remove, close }: { ids: string[]; remove: boolean; clo
 	return (
 		<Dialog open={!confirming} title={title} onClose={close} dismissible={!save.isPending}>
 			<form
-				className="grid gap-4"
 				onSubmit={async (event) => {
 					event.preventDefault();
+					if (save.isPending || confirming || !online || !chosen.name || (remove && !tag)) return;
 					if (remove) {
 						setConfirming(true);
 						const ok = await confirm({
@@ -58,46 +58,48 @@ function TagDialog({ ids, remove, close }: { ids: string[]; remove: boolean; clo
 					save.mutate(chosen);
 				}}
 			>
-				{tags.data ? (
-					<Select
-						label={t("people.selectTag")}
-						value={id}
-						onValueChange={pick}
-						placeholder={remove ? t("common.selectPlaceholder") : t("people.newTag")}
-						options={tags.data.items.map((item) => ({
-							value: item.id,
-							label: `${t(`tagCategories.${item.category}`)} · ${item.name}`,
-						}))}
-					/>
-				) : (
-					<Loading query={tags} />
-				)}
-				{!remove && !tag && (
-					<>
-						<TextField
-							label={t("people.tagName")}
-							maxLength={60}
-							required
-							value={name}
-							onValueChange={setName}
+				<fieldset disabled={save.isPending} className="min-w-0 grid gap-4">
+					{tags.data ? (
+						<Select
+							label={t("people.selectTag")}
+							value={id}
+							onValueChange={pick}
+							placeholder={remove ? t("common.selectPlaceholder") : t("people.newTag")}
+							options={tags.data.items.map((item) => ({
+								value: item.id,
+								label: `${t(`tagCategories.${item.category}`)} · ${item.name}`,
+							}))}
 						/>
-						<Choice
-							label={t("people.category")}
-							values={TAG_CATEGORIES}
-							value={category}
-							display={(v) => t(`tagCategories.${v}`)}
-							change={setCategory}
-						/>
-					</>
-				)}
-				<Problem error={save.error} />
-				<Button
-					type="submit"
-					disabled={!online || !chosen.name || (remove && !tag)}
-					loading={save.isPending}
-				>
-					{title}
-				</Button>
+					) : (
+						<Loading query={tags} />
+					)}
+					{!remove && !tag && (
+						<>
+							<TextField
+								label={t("people.tagName")}
+								maxLength={60}
+								required
+								value={name}
+								onValueChange={setName}
+							/>
+							<Choice
+								label={t("people.category")}
+								values={TAG_CATEGORIES}
+								value={category}
+								display={(v) => t(`tagCategories.${v}`)}
+								change={setCategory}
+							/>
+						</>
+					)}
+					<Problem error={save.error} />
+					<Button
+						type="submit"
+						disabled={!online || !chosen.name || (remove && !tag)}
+						loading={save.isPending}
+					>
+						{title}
+					</Button>
+				</fieldset>
 			</form>
 		</Dialog>
 	);
@@ -236,7 +238,7 @@ export function Selection({ ids, clear }: { ids: string[]; clear: () => void }) 
 	const online = useOnline();
 	const [tag, showTag] = useState<"add" | "remove" | null>(null);
 	const [file, choose] = useState<(typeof exportFiles)[number]>("contacts.vcf");
-	const download = useMutation({ mutationFn: () => exportSelected(file, ids) });
+	const download = useSubmission({ mutationFn: () => exportSelected(file, ids) });
 	return (
 		<Card tinted padding="sm" className="space-y-3">
 			<div className="flex flex-wrap items-center justify-between gap-1">
@@ -262,7 +264,9 @@ export function Selection({ ids, clear }: { ids: string[]; clear: () => void }) 
 			{ids.length > MAX_TAG_SUGGESTION_PEOPLE && (
 				<p className="text-sm">{t("people.maxSelection")}</p>
 			)}
-			<Choice label={t("people.format")} values={exportFiles} value={file} change={choose} />
+			<fieldset disabled={download.isPending} className="min-w-0">
+				<Choice label={t("people.format")} values={exportFiles} value={file} change={choose} />
+			</fieldset>
 			<Button
 				size="sm"
 				loading={download.isPending}
