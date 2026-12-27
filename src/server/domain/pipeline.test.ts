@@ -1212,6 +1212,63 @@ describe("the work on a captured card", () => {
 			},
 		);
 
+		it("spends no provider call if the last draft check fails", async () => {
+			const id = await prepared();
+			let loaded = false;
+			const db = ctx.db.withPlugin({
+				transformQuery({ node }) {
+					if (readsTable("card_image")(node)) loaded = true;
+					if (loaded && readsTable("card")(node)) {
+						loaded = false;
+						throw new AppError("busy", "Interrupted draft check");
+					}
+					return node;
+				},
+				async transformResult({ result }) {
+					return result;
+				},
+			});
+			await ctx.db
+				.updateTable("job")
+				.set({ max_attempts: 1 })
+				.where("kind", "=", CARD_JOBS.read)
+				.execute();
+			await read(db);
+			expect(mock().control.requests).toHaveLength(0);
+			expect((await jobs())[1]).toMatchObject({ status: "failed", attempts: 1 });
+			const card = await getCardDetail(ctx.db, id);
+			expect(card.extractionStatus).toBe("failed");
+			expect(card.extractionError).toContain("Interrupted draft check");
+		});
+
+		it("keeps a replacement pending when the old picture fails to load", async () => {
+			const id = await prepared();
+			const held = new Hold(readsTable("card_image"));
+			const done = read(ctx.db.withPlugin(held));
+			await held.reached;
+			try {
+				const image = await ctx.db
+					.selectFrom("card_image")
+					.select("cropped_sha")
+					.where("card_id", "=", id)
+					.executeTakeFirstOrThrow();
+				expect.assert(image.cropped_sha);
+				await setCardSide(ctx, id, "front", await renderTestCard(), "owner");
+				await ctx.blobs.delete(image.cropped_sha);
+			} finally {
+				held.release();
+			}
+			await done;
+			expect(mock().control.requests).toHaveLength(0);
+			expect((await jobs())[1]).toMatchObject({ status: "failed", attempts: 1 });
+			expect(await getCardDetail(ctx.db, id)).toMatchObject({
+				imageRev: 1,
+				processStatus: "queued",
+				extractionStatus: "pending",
+				extractionError: "",
+			});
+		});
+
 		function trackListeners() {
 			const subscribe = ctx.events.subscribe;
 			const removed = vi.fn();
@@ -1353,22 +1410,41 @@ describe("the work on a captured card", () => {
 				await expectStored(id);
 			});
 
-			it("recognizes a commit whose acknowledgement was lost", async () => {
-				const id = await prepared();
-				mock().control.enqueue({ value: reading({ otherText: ["paid"] }) });
-				const original = transactions.writeTransaction;
-				using write = vi.spyOn(transactions, "writeTransaction");
-				let committed: Awaited<ReturnType<typeof cards.loadCardRow>> | undefined;
-				write.mockImplementationOnce(async (db, work) => {
-					await original(db, work);
-					committed = await cards.loadCardRow(db, id);
-					throw Object.assign(new Error("Connection lost"), { code: "ECONNRESET" });
-				});
-				await read();
-				expect(write).toHaveBeenCalledTimes(2);
-				expect(await cards.loadCardRow(ctx.db, id)).toEqual(committed);
-				await expectStored(id);
-			});
+			it.each(["ai", "owner"])(
+				"recognizes a commit whose acknowledgement was lost with a %s draft",
+				async (source) => {
+					const id = await prepared();
+					const typed = draft({ local: "林雅婷" }, []);
+					if (source === "owner") await saveCardDraft(ctx, id, typed);
+					mock().control.enqueue({ value: reading({ otherText: ["paid"] }) });
+					const original = transactions.writeTransaction;
+					using write = vi.spyOn(transactions, "writeTransaction");
+					let committed: Awaited<ReturnType<typeof cards.loadCardRow>> | undefined;
+					write.mockImplementationOnce(async (db, work) => {
+						await original(db, work);
+						committed = await cards.loadCardRow(db, id);
+						throw Object.assign(new Error("Connection lost"), { code: "ECONNRESET" });
+					});
+					await read();
+					expect(write).toHaveBeenCalledTimes(2);
+					expect(await cards.loadCardRow(ctx.db, id)).toEqual(committed);
+					if (source === "ai") await expectStored(id);
+					else {
+						expect(mock().control.requests).toHaveLength(1);
+						expect(await getCardDetail(ctx.db, id)).toMatchObject({
+							draftSource: "owner",
+							draft: typed,
+							extractionStatus: "done",
+							extraction: { otherText: ["paid"] },
+						});
+						expect((await jobs())[1]).toMatchObject({
+							status: "done",
+							attempts: 1,
+							result: { draft: "draft_kept" },
+						});
+					}
+				},
+			);
 
 			it.skipIf(TEST_DIALECT !== "sqlite")("waits out a SQLite writer after metering", async () => {
 				const id = await prepared();
