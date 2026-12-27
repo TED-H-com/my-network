@@ -1,10 +1,11 @@
-import type { ExpressionBuilder } from "kysely";
+import { type ExpressionBuilder, expressionBuilder } from "kysely";
 import { newId } from "../../shared/ids.ts";
 import { type ReviewPayloads, reviewSubject } from "../../shared/review.ts";
 import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { Database, GoogleLinkTable, PersonTable, Queryable } from "../db/schema.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
 import { closeReviewItems, openReviewItem, reviewPayload } from "../domain/review.ts";
+import { readBaseline } from "./mapping.ts";
 import { batchSize, type peopleApi, type Remote } from "./people.ts";
 
 type Link = Pick<GoogleLinkTable, "person_id" | "resource_name">;
@@ -22,34 +23,91 @@ function sharedTarget(name: string) {
 		: null;
 }
 
-/** A local alias reserves its exact target for import and full-read counts, even
- * when it cannot resolve for sync. Stopped links retain the same reservation. */
-export async function linkedResourceNames(db: Queryable, only?: string) {
-	let query = db.selectFrom("google_link").select("resource_name");
-	// A row commit needs one exact name plus aliases. Use the resource_name
-	// index to skip the other people/ links instead of scanning them per row.
-	if (only !== undefined)
-		query = query.where((eb) =>
-			eb.or([eb("resource_name", "=", only), eb("resource_name", ">=", sharedPrefix)]),
-		);
+// Only the alias suffix participates in ownership checks. Keep Google's current
+// name alongside the local link identity so Stop, backup and restore retain it.
+function reserve(baseline: string, name: string) {
+	return JSON.stringify({ ...readBaseline(baseline), sharedReservation: name });
+}
+
+function reservation(link: Pick<GoogleLinkTable, "resource_name" | "baseline_json">) {
+	const target = sharedTarget(link.resource_name);
+	if (!target) return;
+	const { sharedReservation } = readBaseline(link.baseline_json);
+	// Earlier backups contain only the alias. Its target can still redirect.
+	return typeof sharedReservation === "string" ? sharedReservation : target;
+}
+
+export function hasSharedLinks() {
+	const eb = expressionBuilder<Database>();
+	return eb.exists(
+		eb.selectFrom("google_link").select("resource_name").where("resource_name", ">=", sharedPrefix),
+	);
+}
+
+function aliasRows(db: Queryable) {
+	// Use the resource_name index to skip ordinary people/ links.
+	return db
+		.selectFrom("google_link")
+		.select(["resource_name", "baseline_json"])
+		.where("resource_name", ">=", sharedPrefix)
+		.execute();
+}
+
+export async function sharedReservations(db: Queryable) {
 	const names = new Set<string>();
-	for (const { resource_name } of await query.execute()) {
-		names.add(resource_name);
-		const target = sharedTarget(resource_name);
-		if (target) names.add(target);
+	for (const link of await aliasRows(db)) {
+		const name = reservation(link);
+		if (name) names.add(name);
 	}
+	return names;
+}
+
+export async function moveReservations(tx: Queryable, redirects: ReadonlyMap<string, string>) {
+	if (!redirects.size) return;
+	for (const link of await aliasRows(tx)) {
+		const name = reservation(link);
+		const current = name && redirects.get(name);
+		if (!current || current === name) continue;
+		await tx
+			.updateTable("google_link")
+			.set({ baseline_json: reserve(link.baseline_json, current) })
+			.where("resource_name", "=", link.resource_name)
+			.execute();
+	}
+}
+
+/** Import and full reads count reservations, including stopped aliases. */
+export async function linkedResourceNames(db: Queryable, only?: string) {
+	const names = await sharedReservations(db);
+	let query = db.selectFrom("google_link").select("resource_name");
+	if (only !== undefined) query = query.where("resource_name", "=", only);
+	for (const link of await query.execute()) names.add(link.resource_name);
 	return names;
 }
 
 /** Once the other owner is gone, a Google redirect must not turn a pending
  * Stop/recreate decision into permission to send. Restored links already use
  * a local reference. Give a folded link the same protection. */
-export async function detachSharedLink(db: Queryable, personId: string, name: string) {
+export async function detachSharedLink(
+	db: Queryable,
+	personId: string,
+	name: string,
+	shared: string,
+	stopped: boolean,
+) {
 	if (name.startsWith(sharedPrefix)) return name;
+	const link = await db
+		.selectFrom("google_link")
+		.select("baseline_json")
+		.where("person_id", "=", personId)
+		.where("resource_name", "=", name)
+		.where("deleted_in_google", "=", stopped ? 1 : 0)
+		.executeTakeFirst();
+	if (!link) return;
 	const alias = sharedName(name);
 	const saved = await db
 		.updateTable("google_link")
-		.set({ resource_name: alias })
+		.set({ resource_name: alias, baseline_json: reserve(link.baseline_json, shared) })
 		.where("person_id", "=", personId)
 		.where("resource_name", "=", name)
 		.returning("resource_name")
@@ -66,6 +124,7 @@ export async function restoreSharedLink(
 	const link = {
 		...original,
 		resource_name: sharedName(original.resource_name),
+		baseline_json: reserve(original.baseline_json, original.resource_name),
 	};
 	await db.insertInto("google_link").values(link).execute();
 	if (!link.deleted_in_google)
@@ -251,7 +310,8 @@ export async function moveGoogleLink(db: Queryable, at: string, from: string, to
 		.where("resource_name", "=", from)
 		.returning("person_id")
 		.executeTakeFirst();
-	if (saved)
+	if (saved) {
+		await moveReservations(db, new Map([[from, to]]));
 		await closeReviewItems(
 			db,
 			at,
@@ -259,6 +319,7 @@ export async function moveGoogleLink(db: Queryable, at: string, from: string, to
 			"dismissed",
 			{ reason: "renamed" },
 		);
+	}
 	return saved?.person_id;
 }
 

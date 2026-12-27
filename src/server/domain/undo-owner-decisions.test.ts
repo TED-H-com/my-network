@@ -3,6 +3,7 @@ import { draft, draftIdentity, relationship } from "../../../test/helpers/drafts
 import { embedding, insertFace, insertPhoto } from "../../../test/helpers/faces.ts";
 import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
+import { legacyMergeRecord } from "../../../test/helpers/legacy-merge.ts";
 import { fillRoleCards } from "../../../test/helpers/merge-cards.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
@@ -28,9 +29,11 @@ import { mergeTags, tagPeople } from "./tags.ts";
 
 let runtime: TestRuntime;
 let ctx: AppContext;
+let clock: number;
 const actor = "owner";
 beforeEach(async () => {
-	runtime = await createTestRuntime({}, { now: () => new Date("2026-12-26T12:00:00Z") });
+	clock = Date.parse("2026-12-26T12:00:00Z");
+	runtime = await createTestRuntime({}, { now: () => new Date(clock) });
 	ctx = runtime.ctx;
 });
 afterEach(async () => {
@@ -612,6 +615,7 @@ it("reports legacy tag and face associations created at the same time as the mer
 	const face = await insertFace(ctx, embedding({ 1: 1 }));
 	await applyFaceDecision(ctx, face, { action: "reject", personIds: [source] }, actor);
 	await merge(source, keeper);
+	await legacyMergeRecord(ctx.db, source);
 	// 0008_owner_decisions adds the provenance columns without a backfill: every
 	// association copied by a merge made on 0007 or earlier is unmarked after the upgrade.
 	await ctx.db.updateTable("person_tag").set({ copied_by_merge: null }).execute();
@@ -814,6 +818,7 @@ it("removes only matching legacy copies from before the merge", async () => {
 	const face = await insertFace(ctx, vec);
 	await applyFaceDecision(ctx, face, { action: "reject", personIds: [source] }, actor);
 	await merge(source, keeper);
+	await legacyMergeRecord(ctx.db, source);
 	const old = { copied_by_merge: null, created_at: "2026-12-01T00:00:00.000Z" };
 	await ctx.db.updateTable("person_tag").set(old).execute();
 	await ctx.db.updateTable("face_rejection").set(old).execute();
@@ -923,6 +928,106 @@ it("redacts only the filled role and script during the merge, preserving edits o
 
 const tagLinks = (personId: string) =>
 	ctx.db.selectFrom("person_tag").selectAll().where("person_id", "=", personId).execute();
+
+async function importCsv(csv: string) {
+	const bytes = Buffer.from(csv);
+	const { contacts, fileSha256 } = await previewImport(ctx, bytes);
+	const report = await applyImport(
+		ctx,
+		bytes,
+		{ fileSha256, decisions: contacts.map((row) => ({ position: row.position, action: "new" })) },
+		actor,
+	);
+	expect(report.failed).toEqual([]);
+	return report.created.map((row) => row.personId);
+}
+
+it.each(["one CSV", "separate CSVs", "same-millisecond saves", "bulk tagging"])(
+	"keeps the keeper's folded tag without an origin notice after %s",
+	async (writer) => {
+		const tag = (name: string) => ({ name, category: "custom" as const, source: "user" as const });
+		let keeper: string | undefined, source: string | undefined;
+		if (writer === "one CSV") {
+			[keeper, source] = await importCsv("Name,Tags\nKeeper Lin,customer\nSource Lin,client");
+		} else if (writer === "separate CSVs") {
+			[keeper] = await importCsv("Name,Tags\nKeeper Lin,customer");
+			clock++;
+			[source] = await importCsv("Name,Tags\nSource Lin,client");
+		} else if (writer === "bulk tagging") {
+			keeper = await add("Keeper Lin");
+			source = await add("Source Lin");
+			const at = ctx.now().toISOString();
+			await tagPeople(ctx.db, at, [keeper], tag("customer"), "add", { actor });
+			await tagPeople(ctx.db, at, [source], tag("client"), "add", { actor });
+		} else {
+			keeper = await add("Keeper Lin", { tags: [tag("customer")] });
+			source = await add("Source Lin", { tags: [tag("client")] });
+		}
+		expect.assert(keeper && source);
+		const [own] = await tagLinks(keeper);
+		const [copied] = await tagLinks(source);
+		expect.assert(own && copied);
+		expect(own.source).toBe(copied.source);
+		expect(own.created_at === copied.created_at).toBe(writer !== "separate CSVs");
+		clock += 86_400_000;
+		const { mergeId } = await merge(source, keeper);
+		expect(await tagLinks(keeper)).toContainEqual({
+			...copied,
+			person_id: keeper,
+			copied_by_merge: mergeId,
+		});
+		clock += 86_400_000;
+		await mergeTags(ctx, copied.tag_id, own.tag_id, actor);
+		const folded = [{ ...own, tag_id: copied.tag_id }];
+		expect(await tagLinks(keeper)).toEqual(folded);
+		clock += 86_400_000;
+		const result = await undo(source);
+		expect(await tagLinks(keeper)).toEqual(folded);
+		expect(result.keptTags).toBeUndefined();
+	},
+);
+
+it("removes a common tag when undoing the only merge that copied it", async () => {
+	const [keeper, first, second] = await importCsv(
+		"Name,Tags\nKeeper Lin,\nFirst Lin,client\nSecond Lin,client",
+	);
+	expect.assert(keeper && first && second);
+	await merge(first, keeper);
+	expect((await merge(second, keeper)).tagIds).toEqual([]);
+	await undo(first);
+	expect(await tagLinks(keeper)).toEqual([]);
+	expect(
+		await ctx.db
+			.selectFrom("person")
+			.select(["status", "merged_into"])
+			.where("id", "=", second)
+			.executeTakeFirstOrThrow(),
+	).toEqual({ status: "merged", merged_into: keeper });
+});
+
+it("keeps a re-added tag and a renewed face rejection without origin notices", async () => {
+	const tag = { name: "vip", category: "custom", source: "user" } as const;
+	const source = await add("Source Lin", { tags: [tag] });
+	const keeper = await add("Keeper Lin");
+	const face = await insertFace(ctx, vec);
+	await applyFaceDecision(ctx, face, { action: "reject", personIds: [source] }, actor);
+	clock++;
+	await merge(source, keeper);
+	clock++;
+	await save(keeper, { ...(await edit(keeper)), tags: [] });
+	await save(keeper, { ...(await edit(keeper)), tags: [tag] });
+	await applyFaceDecision(ctx, face, { action: "reject", personIds: [keeper] }, actor);
+	clock++;
+	expect(await undo(source)).toEqual({ keptId: keeper });
+	expect((await get(keeper)).tags).toMatchObject([{ name: "vip", source: "user" }]);
+	expect(
+		await ctx.db
+			.selectFrom("face_rejection")
+			.select(["face_id", "copied_by_merge"])
+			.where("person_id", "=", keeper)
+			.execute(),
+	).toEqual([{ face_id: face, copied_by_merge: null }]);
+});
 
 async function addClientTags(customer: string, client: string) {
 	const kept = await tagPeople(
@@ -1118,6 +1223,7 @@ it("keeps an independently dated legacy tag on the keeper", async () => {
 	const { mergeId } = await merge(source, keeper);
 	const tagId = (await get(keeper)).tags[0]?.id;
 	expect.assert(tagId);
+	await legacyMergeRecord(ctx.db, source);
 	// A legacy undo lists a possible copy without a copied_by_merge marker.
 	const row = (await logs()).find((r) => r.group_id === mergeId && r.entity_type === "merge");
 	expect.assert(row?.after_json);

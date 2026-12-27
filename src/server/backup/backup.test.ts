@@ -8,6 +8,7 @@ import { sql } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openPromise } from "yauzl";
 import { renderTestCard } from "../../../test/helpers/images.ts";
+import { legacyMergeRecord } from "../../../test/helpers/legacy-merge.ts";
 import { person, wangDaming } from "../../../test/helpers/people.ts";
 import {
 	createTestRuntime,
@@ -939,6 +940,48 @@ it("waits for a slow destination to finish and preserves a large row across stre
 			.executeTakeFirstOrThrow(),
 	).toEqual(original);
 });
+
+it.each(["legacy", "current"])(
+	"restores %s merge history before classifying unmarked tags",
+	async (era) => {
+		const add = async (latin: string, tags: string[]) =>
+			(
+				await savePerson(
+					source.ctx,
+					null,
+					{
+						edit: person(
+							{ latin },
+							{ tags: tags.map((name) => ({ name, category: "custom", source: "user" })) },
+						),
+						baseUpdatedAt: null,
+					},
+					"owner",
+				)
+			).id;
+		const keeper = await add("Keeper", []);
+		const merged = await add("Source", ["Partner"]);
+		await mergePeople(source.ctx, keeper, merged, "owner");
+		if (era === "legacy") await legacyMergeRecord(source.ctx.db, merged);
+		// The same rows can mean an older copy or a tag the owner added back.
+		await source.ctx.db
+			.updateTable("person_tag")
+			.set({
+				copied_by_merge: null,
+				created_at: new Date(source.ctx.now().getTime() - 86_400_000).toISOString(),
+			})
+			.execute();
+		await save();
+		await restoreBackup(target.ctx, path, options);
+		expect(await undoMergePeople(target.ctx, merged, "owner")).toEqual({ keptId: keeper });
+		const links = await target.ctx.db
+			.selectFrom("person_tag")
+			.select("person_id")
+			.where("person_id", "=", keeper)
+			.execute();
+		expect(links).toHaveLength(era === "legacy" ? 0 : 1);
+	},
+);
 
 it("restores provenance for copied tags and face rejections so undo removes only the copies", async () => {
 	await seed();

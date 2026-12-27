@@ -31,7 +31,7 @@ import { currentGoogleLease, exclusiveGoogle } from "./lease.ts";
 import { linkedResourceNames } from "./links.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, peopleApi, type Remote } from "./people.ts";
-import { checkMissing, listing } from "./receive.ts";
+import { checkMissing, checkReservations, listing } from "./receive.ts";
 
 export const importKind = "google_import";
 type Row = Database["google_import"];
@@ -333,6 +333,7 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: GoogleI
 	const preferences = await readSetting(ctx.db, "preferences");
 	const api = peopleApi(ctx, run.signal, true);
 	const groups = chosen.size ? await api.labels() : null;
+	if (groups) await checkReservations(ctx, api, () => cancelled(ctx.db, run));
 	let stopped = false;
 	for (const batch of chunk(rows, batchSize)) {
 		await setImmediate();
