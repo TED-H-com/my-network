@@ -292,6 +292,21 @@ confirmed faces are current, pending or unmatched. Unmatched faces stay linked b
 from matching. In Settings you can review their old crops and keep or remove each face without
 deleting the photo or card.
 
+When you adjust a card or the server turns it upright, the server moves confirmed face boxes to
+the new crop and scans it again. With the same model, a strong resemblance can also identify a
+confirmed portrait whose box shifted. If the crop cuts out the portrait, its saved thumbnail
+stays linked to the person.
+
+If you replace or adjust a card photo during a face scan, the server discards the old results.
+When preparing a card again, it rescans changed crops and skips identical crops already scanned
+with the current model.
+
+Measured on 33 public-domain portraits of 13 people (all 528 pairs): at the cosine threshold 0.363 no pair of the
+same person was missed (0 of 27) and 4 of 501 pairs of different people matched. Because of that false-match rate a
+face alone opens a "same person?" question only from 0.5; between 0.363 and 0.5 it supports a match other details
+already suggest and is offered wherever you are looking. Faces narrower than 40 px are not used. These portraits are
+few, historical and mostly black-and-white studio photos; no modern phone photos were measured.
+
 In Settings → Face recognition, choose **Measure on my contacts**, or run `mynetwork models calibrate`
 (add `--json` for JSON). The server compares only confirmed faces on the current model, locally. Archived
 people count and merged contacts count as the person kept. No images or face data go to an AI provider.
@@ -305,17 +320,6 @@ Suggestions require at least five people with two or more confirmed faces each a
 pairs. From 0.30 to 0.60, the prompt uses the lowest threshold with no measured false matches. The
 candidate uses the highest threshold missing at most 5% of same-person pairs, capped at the prompt.
 If either target is out of reach, there is no suggestion. Only **Use suggested values** applies the result.
-
-When you adjust a card or the server turns it upright, the server moves confirmed face boxes to
-the new crop and scans it again. With the same model, a strong resemblance can also identify a
-confirmed portrait whose box shifted. If the crop cuts out the portrait, its saved thumbnail
-stays linked to the person.
-
-Measured on 33 public-domain portraits of 13 people (all 528 pairs): at the cosine threshold 0.363 no pair of the
-same person was missed (0 of 27) and 4 of 501 pairs of different people matched. Because of that false-match rate a
-face alone opens a "same person?" question only from 0.5; between 0.363 and 0.5 it supports a match other details
-already suggest and is offered wherever you are looking. Faces narrower than 40 px are not used. These portraits are
-few, historical and mostly black-and-white studio photos; no modern phone photos were measured.
 
 ## API and MCP
 

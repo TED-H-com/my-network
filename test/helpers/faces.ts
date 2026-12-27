@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import { saveBlob } from "../../src/server/blobs/blobs.ts";
 import type { AppContext } from "../../src/server/context.ts";
-import { embeddingToBytes } from "../../src/server/domain/faces.ts";
+import { type CardCrop, embeddingToBytes } from "../../src/server/domain/faces.ts";
 import { type DetectedFace, EMBEDDING_SIZE, type FaceEngine } from "../../src/server/face/types.ts";
 import type { EncodedImage } from "../../src/server/imaging/normalize.ts";
 import { newId } from "../../src/shared/ids.ts";
@@ -18,6 +18,19 @@ export function embedding(weights: Record<number, number>): Float32Array {
 	for (const [axis, weight] of Object.entries(weights)) vector[Number(axis)] = weight;
 	const norm = Math.hypot(...vector);
 	return norm === 0 ? vector : vector.map((value) => value / norm);
+}
+
+/** Use the stored front as a full-frame crop for tests that scan without the pictures worker. */
+export async function frontCrop(ctx: AppContext, cardId: string): Promise<CardCrop> {
+	const { id, sha, rev } = await ctx.db
+		.selectFrom("card_image")
+		.innerJoin("card", "card.id", "card_image.card_id")
+		.select(["card_image.id", "card_image.original_sha as sha", "card.image_rev as rev"])
+		.where("card.id", "=", cardId)
+		.where("card_image.side", "=", "front")
+		.executeTakeFirstOrThrow();
+	await ctx.db.updateTable("card_image").set({ cropped_sha: sha }).where("id", "=", id).execute();
+	return { id, sha, rev, bytes: await ctx.blobs.get(sha) };
 }
 
 /** Stores a small real image as a portrait photo and returns its id. */

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { seedCalibration } from "../../../../test/helpers/calibration.ts";
 import {
 	embedding,
+	frontCrop,
 	insertFace,
 	insertPhoto,
 	photoBytes,
@@ -288,12 +289,12 @@ describe("face and photo HTTP API", () => {
 		await insertFace(ctx, vector, { personId });
 		const front = await renderTestCard();
 		const card = await createCard(ctx, { front, portrait: await photoBytes() });
-		const image = card.images[0];
+		const image = await frontCrop(ctx, card.id);
 		const [photo] = (await getCardFaces(ctx.db, card.id)).photos;
-		if (image === undefined || photo === undefined) throw new Error("Missing card pictures");
+		if (photo === undefined) throw new Error("Missing card pictures");
 		engine.next({ vector: embedding({ 2: 1 }) });
 		engine.next({ vector });
-		const [printedId] = await detectCardImageFaces(ctx, image.id, front);
+		const [printedId] = await detectCardImageFaces(ctx, image);
 		const [faceId] = (await scanPersonPhoto(ctx, photo.id, "job")).faceIds;
 		const path = `/api/cards/${card.id}`;
 		const result = cardFacesSchema.parse(await (await client.request(`${path}/faces`)).json());
