@@ -80,15 +80,17 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 		if (responses.length !== names.length) malformed();
 		const remaining = new Set(names);
 		const people = new Map<string, Remote>();
-		for (const [index, response] of responses.entries()) {
+		for (const response of responses) {
 			const person = readPerson(response);
-			const row = asRecord(response);
+			const row = asRecord(response) ?? malformed();
 			const name =
-				asString(row?.requestedResourceName) ??
-				(person && remaining.has(person.resourceName) ? person.resourceName : names[index]);
+				"requestedResourceName" in row ? asString(row.requestedResourceName) : person?.resourceName;
 			if (!name || !remaining.delete(name)) malformed();
-			if (person) people.set(name, person);
-			else if (asRecord(row?.status)?.code !== 5) malformed();
+			const status = row.status === undefined ? {} : (asRecord(row.status) ?? malformed());
+			if (person) {
+				if (status.code !== undefined && status.code !== 0) malformed();
+				people.set(name, person);
+			} else if (row.person != null || status.code !== 5) malformed();
 		}
 		return people;
 	}

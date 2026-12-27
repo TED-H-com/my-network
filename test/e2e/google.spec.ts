@@ -418,3 +418,53 @@ test("reviews extra Google contacts in both languages, keeps one and confirms de
 	).toBeVisible();
 	await expectNoHorizontalOverflow(page);
 });
+
+test("identifies the other person sharing a Google contact in both languages", async ({
+	installation,
+	page,
+}) => {
+	const { api, mock } = installation;
+	const { google } = mock.control;
+	for (const latin of ["Alex", "Taylor"]) {
+		const result = await api.post("/api/people", {
+			data: { edit: person({ latin }), baseUpdatedAt: null },
+		});
+		expect(result.ok()).toBe(true);
+	}
+	await page.goto("/settings?section=google");
+	const section = page.getByRole("region", { name: "Google 聯絡人" });
+	await section.getByLabel("OAuth 用戶端 ID").fill("browser-client");
+	await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
+	await section.getByRole("button", { name: "連結 Google", exact: true }).click();
+	const send = section.getByRole("button", { name: "立即傳送" });
+	await send.click();
+	await expect(section.getByText(/新增 2 · 更新 0/)).toBeVisible();
+	function resource(name: string) {
+		const entry = [...google.contacts].find(([, fields]) =>
+			JSON.stringify(fields.names).includes(name),
+		);
+		if (!entry) throw new Error(`Missing ${name}`);
+		return entry[0];
+	}
+	google.fold(resource("Taylor"), resource("Alex"));
+	await send.click();
+	await section.getByRole("link", { name: /查看 Google 待確認項目/ }).click();
+	const card = page.getByRole("article");
+	await expect(card.getByRole("heading")).toHaveText("兩人連結到同一筆 Google 聯絡人");
+	await expect(card.getByRole("link", { name: /Taylor/ })).toBeVisible();
+	await expect(card).toContainText("Google 現在將這位聯絡人列在「Alex」的聯絡人資料中");
+	await expect(card.getByRole("button", { name: "保留在這裡並停止傳送" })).toBeVisible();
+	await expect(card.getByRole("button", { name: "下次傳送時重新建立" })).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	await page.reload();
+	await expect(card.getByRole("heading")).toHaveText("Two people share one Google contact");
+	await expect(card).toContainText(
+		"Google now lists this person under the contact linked to “Alex”",
+	);
+	await expect(card.getByRole("button", { name: "Keep here and stop sending" })).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+	await card.getByRole("button", { name: "Create again at the next send" }).click();
+	await expect(card).toHaveCount(0);
+	expect(google.contacts.size).toBe(1);
+});

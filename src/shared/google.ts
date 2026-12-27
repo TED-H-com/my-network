@@ -111,7 +111,10 @@ export const googleValuesSchema = z
 	})
 	.partial();
 export type GoogleValues = z.infer<typeof googleValuesSchema>;
-export const googleDeletedSchema = z.object({ resourceName: z.string() });
+export const googleDeletedSchema = z.object({
+	resourceName: z.string(),
+	mergedWith: z.object({ personId: z.string(), resourceName: z.string() }).optional(),
+});
 export const googleMergedSchema = z.object({
 	mergedId: z.string(),
 	mergedName: z.string(),

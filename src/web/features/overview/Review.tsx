@@ -538,14 +538,29 @@ function GoogleConflict({ item, answer }: { item: ReviewItem; answer: Answer }) 
 	);
 }
 
-function GoogleDeleted({ item, answer }: { item: ReviewItem; answer: Answer }) {
+function GoogleDeleted({
+	item,
+	page,
+	answer,
+}: {
+	item: ReviewItem;
+	page: ReviewList;
+	answer: Answer;
+}) {
 	const t = useT();
-	const { resourceName } = reviewPayloadSchemas.google_deleted.parse(item.payload);
+	const { resourceName, mergedWith } = reviewPayloadSchemas.google_deleted.parse(item.payload);
+	const other = mergedWith && page.people[mergedWith.personId];
 	const choose = (decision: "stop" | "recreate") =>
 		answer({ action: "google_deleted", resourceName, decision });
 	return (
 		<>
-			<p>{t("overview.googleDeleted")}</p>
+			<p className="wrap-anywhere">
+				{mergedWith
+					? t("overview.googleShared", {
+							name: (other && (joinBilingual(other.name) || other.nickname)) || t("people.unnamed"),
+						})
+					: t("overview.googleDeleted")}
+			</p>
 			<div className="flex flex-wrap gap-2">
 				<Button onClick={() => choose("stop")}>{t("overview.googleStop")}</Button>
 				<Button variant="secondary" onClick={() => choose("recreate")}>
@@ -561,7 +576,7 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 		case "google_merged":
 			return <GoogleMerged item={item} page={page} answer={answer} />;
 		case "google_deleted":
-			return <GoogleDeleted item={item} answer={answer} />;
+			return <GoogleDeleted item={item} page={page} answer={answer} />;
 		case "google_conflict":
 			return <GoogleConflict item={item} answer={answer} />;
 		case "field_uncertain":
@@ -668,7 +683,9 @@ function Question({
 			<h2 className="text-lg font-semibold">
 				{item.kind === "duplicate_person"
 					? t(item.payload.scope === "card" ? "overview.cardOwner" : "overview.duplicates")
-					: t(`overview.kind.${item.kind}`)}
+					: item.kind === "google_deleted" && item.payload.mergedWith
+						? t("overview.googleSharedTitle")
+						: t(`overview.kind.${item.kind}`)}
 			</h2>
 			{person && item.kind !== "duplicate_person" && <PersonLink person={person} />}
 			{item.cardId && (
