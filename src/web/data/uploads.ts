@@ -21,6 +21,26 @@ export interface Upload extends Capture {
 	nextAt: number | null;
 }
 
+/** Allocate the key once, before the first IndexedDB attempt. */
+export function prepareUpload(capture: Capture): Upload {
+	return {
+		...capture,
+		relationship: { ...capture.relationship },
+		clientKey: newId(),
+		createdAt: Date.now(),
+		attempts: 0,
+		lastError: "",
+		nextAt: 0,
+	};
+}
+
+/** The capture screen owns the receipt across Activity hides. The queue releases
+ * it on completion, so no result or photo history survives a new owner tree. */
+export interface UploadReceipt {
+	readonly clientKey: string;
+	id: string;
+}
+
 interface Storage {
 	list(): Promise<Upload[]>;
 	get(key: string): Promise<Upload | undefined>;
@@ -71,13 +91,92 @@ class IndexedUploads implements Storage {
 	}
 }
 
+interface Row {
+	readonly item: Upload;
+	readonly next: Row | undefined;
+}
+
+/** Immutable snapshots share the unprocessed tail. Deferred rows are in reverse
+ * insertion order so the next pass can put them back in FIFO order in one walk. */
+class UploadRows {
+	readonly ready: Row | undefined;
+	readonly deferred: Row | undefined;
+	readonly length: number;
+
+	constructor(ready?: Row, deferred?: Row, length = 0) {
+		this.ready = ready;
+		this.deferred = deferred;
+		this.length = length;
+	}
+	*[Symbol.iterator]() {
+		for (let row = this.ready; row; row = row.next) yield row.item;
+		for (let row = this.deferred; row; row = row.next) yield row.item;
+	}
+	some(matches: (item: Upload) => boolean) {
+		for (const item of this) if (matches(item)) return true;
+		return false;
+	}
+	map<T>(render: (item: Upload) => T) {
+		return Array.from(this, render);
+	}
+	defer(item: Upload) {
+		return new UploadRows(this.ready, { item, next: this.deferred }, this.length + 1);
+	}
+	without(key: string) {
+		const ready = removeRow(this.ready, key);
+		const deferred = ready === this.ready ? removeRow(this.deferred, key) : this.deferred;
+		if (ready === this.ready && deferred === this.deferred) return this;
+		return new UploadRows(ready, deferred, this.length - 1);
+	}
+	// A refusal joins the deferred list and cannot overtake a ready card,
+	// even if its deadline passes while another request is in flight.
+	nextPass(now: number) {
+		let earliest = Infinity;
+		let ready: Row | undefined;
+		const waiting: Upload[] = [];
+		for (const item of this) {
+			const { nextAt } = item;
+			if (nextAt !== null && nextAt <= now) ready = { item, next: ready };
+			else {
+				waiting.push(item);
+				if (nextAt !== null) earliest = Math.min(earliest, nextAt);
+			}
+		}
+		if (!ready) return { items: this, earliest };
+		let deferred: Row | undefined;
+		for (const item of waiting.reverse()) deferred = { item, next: deferred };
+		return { items: new UploadRows(ready, deferred, this.length), earliest };
+	}
+}
+
+// A delivery drops the head in constant time. Only owner edits and cross-tab
+// reconciliation can need to replace a row in the middle.
+function removeRow(head: Row | undefined, key: string): Row | undefined {
+	if (!head || head.item.clientKey === key) return head?.next;
+	const before: Upload[] = [];
+	let row: Row | undefined = head;
+	while (row && row.item.clientKey !== key) {
+		before.push(row.item);
+		row = row.next;
+	}
+	if (!row) return head;
+	let tail = row.next;
+	for (const item of before.reverse()) tail = { item, next: tail };
+	return tail;
+}
+
 interface QueueState {
-	items: Upload[];
+	items: UploadRows;
 	error: boolean;
 }
 const delays = [2000, 5000, 15000, 60000];
 function byAge(a: Upload, b: Upload) {
 	return a.createdAt - b.createdAt || a.clientKey.localeCompare(b.clientKey);
+}
+
+/** The delivery order rotates after every attempt. The owner sees captures in the order taken. */
+export function inCaptureOrder(items: Iterable<Upload>): Upload[] {
+	return Array.from(items).sort(byAge);
 }
 
 function failedUpload(item: Upload, error: unknown): Upload {
@@ -86,9 +185,10 @@ function failedUpload(item: Upload, error: unknown): Upload {
 	const quota = api?.code === "quota_exceeded";
 	const paused = quota || (status >= 400 && status < 500 && status !== 408 && status !== 429);
 	const seconds = api?.details.retryAfterSeconds;
+	// Even a zero or expired deadline allows at most one retry per second per card.
 	const delay =
 		typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0
-			? seconds * 1000
+			? Math.max(1000, seconds * 1000)
 			: undefined;
 	return {
 		...item,
@@ -114,9 +214,11 @@ export class UploadQueue {
 	private session: { stop: () => void; unauthorized: (() => void) | undefined } | undefined;
 	private pending = false;
 	private refresh = false;
+	private listing = false;
 	private changed = new Set<string>();
 	private deleted = new Set<(key: string) => void>();
-	private state: QueueState = { items: [], error: false };
+	private readonly receipts = new Map<string, UploadReceipt>();
+	private state: QueueState = { items: new UploadRows(), error: false };
 	private listeners = new Set<() => void>();
 	private completed = new Set<(key: string, id: string) => void>();
 	private channel: BroadcastChannel | undefined;
@@ -146,66 +248,77 @@ export class UploadQueue {
 		for (const listener of this.listeners) listener();
 	}
 	private update(key: string, item?: Upload) {
-		const items = this.state.items.slice();
-		const index = items.findIndex((row) => row.clientKey === key);
-		if (item && index >= 0) items[index] = item;
-		else if (item) {
-			const after = items.findLastIndex((other) => byAge(other, item) < 0);
-			items.splice(after + 1, 0, item);
-		} else if (index >= 0) items.splice(index, 1);
-		else return;
-		this.emit({ items, error: false });
+		const rest = this.state.items.without(key);
+		if (item || rest !== this.state.items)
+			this.emit({ items: item ? rest.defer(item) : rest, error: false });
 	}
 	private finish(key: string, id: string | null) {
-		this.update(key);
+		const receipt = this.receipts.get(key);
+		if (receipt && id !== null) receipt.id = id;
+		this.receipts.delete(key);
+		// A lock recheck may already have removed the row before the sending
+		// tab's broadcast arrives. Publish the receipt even in that case.
+		this.emit({ items: this.state.items.without(key), error: false });
 		if (id === null) {
 			for (const listener of this.deleted) listener(key);
 		} else {
 			for (const listener of this.completed) listener(key, id);
 		}
 	}
+	// Another tab may own the upload lock when this screen is hidden. Keep
+	// listening for its receipt without starting any work in the paused tab.
+	private closeIfIdle() {
+		if (this.session || this.running || this.receipts.size) return;
+		this.channel?.close();
+		this.channel = undefined;
+	}
+	private receive = ({ data }: MessageEvent) => {
+		if (data?.key && (data.id || data.deleted || data.discard)) {
+			if (!this.session && !this.receipts.has(data.key)) return;
+			if (data.discard) {
+				this.receipts.delete(data.key);
+				this.update(data.key);
+			} else this.finish(data.key, data.id ?? null);
+			this.closeIfIdle();
+			if (!this.listing) {
+				this.changed.delete(data.key);
+				return;
+			}
+		}
+		if (!this.session) return;
+		if (data?.key) this.changed.add(data.key);
+		else this.refresh = true;
+		this.wake();
+	};
 	start(unauthorized?: () => void) {
 		if (this.session) return this.session.stop;
 		const stop = () => {
 			if (this.session?.stop !== stop) return;
 			this.session = undefined;
 			clearTimeout(this.timer);
-			this.channel?.close();
-			this.channel = undefined;
+			this.closeIfIdle();
 			if (typeof window !== "undefined") window.removeEventListener("online", this.resume);
 		};
 		this.session = { stop, unauthorized };
 		if (typeof window !== "undefined") {
 			window.addEventListener("online", this.resume);
-			if (typeof BroadcastChannel !== "undefined") {
+			if (!this.channel && typeof BroadcastChannel !== "undefined") {
 				this.channel = new BroadcastChannel("my-network-uploads");
-				this.channel.onmessage = ({ data }) => {
-					if (data?.key) {
-						this.changed.add(data.key);
-						if (data.id || data.deleted) this.finish(data.key, data.id ?? null);
-					} else this.refresh = true;
-					this.wake();
-				};
+				this.channel.onmessage = this.receive;
 			}
 		}
 		this.resume();
 		return stop;
 	}
-	async add(capture: Capture) {
-		const clientKey = newId();
-		const item = {
-			...capture,
-			clientKey,
-			createdAt: Date.now(),
-			attempts: 0,
-			lastError: "",
-			nextAt: 0,
-		};
+	async add(capture: Capture | Upload, receipt?: UploadReceipt) {
+		const item = "clientKey" in capture ? capture : prepareUpload(capture);
+		const { clientKey } = item;
 		await this.storage.put(item);
+		if (receipt) this.receipts.set(clientKey, receipt);
 		this.channel?.postMessage({ key: clientKey });
-		this.update(clientKey, item);
+		this.emit({ items: this.state.items.defer(item), error: false });
 		// An initial scan already in flight may have missed this commit.
-		if (this.running) this.changed.add(clientKey);
+		if (this.listing) this.changed.add(clientKey);
 		this.wake();
 		return clientKey;
 	}
@@ -220,6 +333,7 @@ export class UploadQueue {
 			if (item?.nextAt !== null) return;
 			if (discard) {
 				await this.storage.remove(key);
+				this.receipts.delete(key);
 				this.update(key);
 			} else {
 				const retry = { ...item, nextAt: 0, attempts: 0, lastError: "", serverDelay: false };
@@ -228,7 +342,7 @@ export class UploadQueue {
 				await this.storage.put(retry);
 				this.update(key, retry);
 			}
-			this.channel?.postMessage({ key });
+			this.channel?.postMessage({ key, discard });
 		});
 		this.wake();
 	}
@@ -251,7 +365,9 @@ export class UploadQueue {
 		} catch {
 			this.emit({ ...this.state, error: true });
 		} finally {
+			this.listing = false;
 			this.running = false;
+			this.closeIfIdle();
 		}
 	}
 	private async step() {
@@ -260,6 +376,7 @@ export class UploadQueue {
 		if (this.refresh) {
 			this.refresh = false;
 			this.changed.clear();
+			this.listing = true;
 			const items = (await this.storage.list()).sort(byAge);
 			if (typeof navigator === "undefined" || navigator.onLine !== false) {
 				for (const item of items) {
@@ -269,7 +386,11 @@ export class UploadQueue {
 					}
 				}
 			}
-			this.emit({ items, error: false });
+			this.listing = false;
+			if (session !== this.session) return;
+			let rows = new UploadRows();
+			for (const item of items) rows = rows.defer(item);
+			this.emit({ items: rows, error: false });
 		}
 		// Reconcile individual commits from other tabs without rescanning all the photos.
 		for (const key of this.changed) {
@@ -281,20 +402,19 @@ export class UploadQueue {
 			(typeof navigator !== "undefined" && navigator.onLine === false)
 		)
 			return;
-		const now = Date.now();
-		let earliest = Infinity;
-		const candidate = this.state.items.find(({ nextAt }) => {
-			if (nextAt === null) return false;
-			earliest = Math.min(earliest, nextAt);
-			return nextAt <= now;
-		});
-		if (!candidate) {
-			if (Number.isFinite(earliest))
-				this.timer = setTimeout(this.wake, Math.min(earliest - now, 2_147_483_647));
-			return;
+		if (!this.state.items.ready) {
+			const now = Date.now();
+			const { items, earliest } = this.state.items.nextPass(now);
+			if (!items.ready) {
+				if (Number.isFinite(earliest))
+					this.timer = setTimeout(this.wake, Math.min(earliest - now, 2_147_483_647));
+				return;
+			}
+			this.emit({ items, error: false });
 		}
+		const key = this.state.items.ready?.item.clientKey;
+		if (key === undefined) return;
 		// Another tab may have held the upload lock while its broadcast was still in flight.
-		const key = candidate.clientKey;
 		const item = await this.storage.get(key);
 		if (session !== this.session) return;
 		if (!item || item.nextAt === null || item.nextAt > Date.now()) {
