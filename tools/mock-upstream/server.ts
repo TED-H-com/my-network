@@ -34,13 +34,17 @@ export type { AuthScheme, MockProvider } from "./dialects.ts";
 export { MOCK_API_KEY } from "./dialects.ts";
 export { MOCK_BODIES, type MockBody, type MockStep } from "./steps.ts";
 
-/** What the mock saw of one upstream call. It never holds the key or any request content. */
+/** What the mock saw of one upstream call. Keys and authorization headers are never recorded. */
 export interface RecordedRequest {
 	provider: MockProvider | "google";
 	operation: "google" | "generate" | "list-models" | "unknown";
 	method: string;
 	/** Path without the query string, which can carry a key. */
 	path: string;
+	/** Present only while waiting for release. */
+	hold?: string;
+	/** The held request's JSON body, or null for an empty body. OAuth form values are redacted. */
+	body?: unknown;
 	model: string | null;
 	schemaName: string | null;
 	structuredOutput: "json_schema" | "json_object" | null;
@@ -71,9 +75,11 @@ export interface MockControl {
 	readonly google: GoogleMock;
 	/** Appends steps to the script. */
 	enqueue(...steps: MockStep[]): void;
+	/** Release the oldest request held under this name, or remember a release for its next use. */
+	release(name: string): void;
 	/**
-	 * Back to a mock that has just started: empties the script and the recorded requests, unsets
-	 * `defaultValue`, and starts the request ids over at `req_mock_1`.
+	 * Drops held connections and early releases, empties the script and the recorded requests,
+	 * unsets `defaultValue`, and starts the request ids over at `req_mock_1`.
 	 */
 	reset(): void;
 	/** Every upstream call so far, oldest first. The array is live. */
@@ -89,7 +95,15 @@ export interface MockUpstream {
 	close(): Promise<void>;
 }
 
-const STEP_FIELDS = ["status", "retryAfterSeconds", "delayMs", "body", "value", "rejectJsonSchema"];
+const STEP_FIELDS = [
+	"status",
+	"retryAfterSeconds",
+	"delayMs",
+	"hold",
+	"body",
+	"value",
+	"rejectJsonSchema",
+];
 const MAX_DELAY_MS = 600_000;
 /** The smallest request limit among the emulated providers (Anthropic: 32 MB). */
 export const MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -99,13 +113,17 @@ function numberBetween(value: unknown, low: number, high: number): value is numb
 	return typeof value === "number" && Number.isFinite(value) && value >= low && value <= high;
 }
 
+function validHoldName(name: unknown): name is string {
+	return typeof name === "string" && name.trim() !== "";
+}
+
 /** Says what is wrong with a step, or null when it can be queued. */
 export function stepProblem(candidate: unknown): string | null {
 	const step = asRecord(candidate);
 	if (step === null) return "a step must be an object";
 	const unknown = Object.keys(step).find((key) => !STEP_FIELDS.includes(key));
 	if (unknown !== undefined) return `unknown field "${unknown}"`;
-	const { status, retryAfterSeconds, delayMs, body, rejectJsonSchema } = step;
+	const { status, retryAfterSeconds, delayMs, hold, body, rejectJsonSchema } = step;
 	const failure = numberBetween(status, 400, 599) && Number.isInteger(status);
 	if (status !== undefined && status !== 200 && !failure) {
 		return "status must be 200 or an integer from 400 to 599";
@@ -116,6 +134,7 @@ export function stepProblem(candidate: unknown): string | null {
 	if (delayMs !== undefined && !numberBetween(delayMs, 0, MAX_DELAY_MS)) {
 		return `delayMs must be a number from 0 to ${MAX_DELAY_MS}`;
 	}
+	if (hold !== undefined && !validHoldName(hold)) return "hold must be a non-empty string";
 	if (body !== undefined && !MOCK_BODIES.some((kind) => kind === body)) {
 		return `body must be one of ${MOCK_BODIES.join(", ")}`;
 	}
@@ -199,6 +218,16 @@ function parseJson(raw: Buffer): { ok: true; value: unknown } | { ok: false } {
 	}
 }
 
+function googleRequestBody(path: string, raw: Buffer): unknown {
+	if (raw.length === 0) return null;
+	if (path === "/token" || path === "/revoke") {
+		const form = new URLSearchParams(raw.toString());
+		return Object.fromEntries(Array.from(form.keys(), (key) => [key, "[redacted]"]));
+	}
+	const json = parseJson(raw);
+	return json.ok ? json.value : null;
+}
+
 /** Puts a reply on the wire. False when the caller is no longer there to receive it. */
 function send(response: ServerResponse, reply: MockReply): boolean {
 	if (response.destroyed || response.writableEnded) return false;
@@ -236,8 +265,13 @@ export async function startMockUpstream(
 	const port = options.port ?? 0;
 	const script: MockStep[] = [];
 	const requests: RecordedRequest[] = [];
-	/** Ends each delay that is still running; used when the mock shuts down. */
-	const pendingDelays = new Set<() => void>();
+	const earlyReleases: string[] = [];
+	const pending = new Set<{
+		step: MockStep;
+		record: RecordedRequest;
+		release(): void;
+		drop(): void;
+	}>();
 	let defaultValue: unknown;
 	let serial = 0;
 
@@ -253,7 +287,22 @@ export async function startMockUpstream(
 			});
 			script.push(...steps.map((step) => ({ ...step })));
 		},
+		release(name) {
+			if (!validHoldName(name))
+				throw new AppError("bad_request", "name must be a non-empty string.");
+			for (const wait of pending) {
+				if (wait.record.hold === name) {
+					wait.release();
+					return;
+				}
+			}
+			earlyReleases.push(name);
+		},
 		reset() {
+			for (const wait of pending) {
+				if (wait.step.hold !== undefined) wait.drop();
+			}
+			earlyReleases.length = 0;
 			google.reset();
 			script.length = 0;
 			requests.length = 0;
@@ -271,19 +320,59 @@ export async function startMockUpstream(
 		},
 	};
 
-	/** Resolves true after the delay, or false as soon as the caller hangs up or the mock closes. */
-	function delay(ms: number, response: ServerResponse): Promise<boolean> {
+	/** Both a delay and a hold must finish before the provider can act on this request. */
+	async function nextStep(
+		response: ServerResponse,
+		record: RecordedRequest,
+		body: () => unknown,
+	): Promise<MockStep | null> {
+		const step = script.shift() ?? {};
+		if (response.destroyed) return null;
+		if (step.hold !== undefined) {
+			const index = earlyReleases.indexOf(step.hold);
+			if (index !== -1) earlyReleases.splice(index, 1);
+			else {
+				record.body = body();
+				record.hold = step.hold;
+			}
+		}
+		if (!step.delayMs && !record.hold) return step;
 		return new Promise((resolve) => {
-			const settle = (elapsed: boolean) => {
+			let timer: NodeJS.Timeout | undefined;
+			const clearHold = () => {
+				delete record.hold;
+				delete record.body;
+			};
+			const settle = (result: MockStep | null) => {
 				clearTimeout(timer);
 				response.off("close", abandon);
-				pendingDelays.delete(abandon);
-				resolve(elapsed);
+				pending.delete(wait);
+				resolve(result);
 			};
-			const abandon = () => settle(false);
-			const timer = setTimeout(() => settle(true), ms);
+			const abandon = () => {
+				clearHold();
+				settle(null);
+			};
+			const wait = {
+				step,
+				record,
+				release() {
+					clearHold();
+					if (!timer) settle(step);
+				},
+				drop() {
+					abandon();
+					response.destroy();
+				},
+			};
+			if (step.delayMs) {
+				timer = setTimeout(() => {
+					timer = undefined;
+					if (!record.hold) settle(step);
+				}, step.delayMs);
+			}
 			response.once("close", abandon);
-			pendingDelays.add(abandon);
+			pending.add(wait);
 		});
 	}
 
@@ -391,11 +480,11 @@ export async function startMockUpstream(
 		) {
 			record.provider = "google";
 			record.operation = "google";
-			requests.push(record);
 			const raw = await readBody(request);
+			requests.push(record);
 			if (!raw) return answer({ status: 413, headers: {}, body: {} });
-			const step = script.shift() ?? {};
-			if (step.delayMs && !(await delay(step.delayMs, response))) return;
+			const step = await nextStep(response, record, () => googleRequestBody(url.pathname, raw));
+			if (!step) return;
 			const reply = google.respond(
 				url,
 				method,
@@ -438,7 +527,7 @@ export async function startMockUpstream(
 			? dialect.parseCall(json.value, request.headers, route.pathModel)
 			: { ok: false, message: "The request body is not valid JSON.", param: null };
 		if (parsed.ok) describeCall(record, parsed.call);
-		// Recorded before any delay, so a test can see a call that is still waiting for its answer.
+		// Recorded before any delay or hold, so a test can see a call still waiting for its answer.
 		requests.push(record);
 
 		if (!record.authValid) {
@@ -449,11 +538,8 @@ export async function startMockUpstream(
 			answer(dialect.error(400, parsed.message, id, { param: parsed.param }));
 			return;
 		}
-		const step = script.shift() ?? {};
-		if (step.delayMs !== undefined && step.delayMs > 0) {
-			const elapsed = await delay(step.delayMs, response);
-			if (!elapsed) return;
-		}
+		const step = await nextStep(response, record, () => (json.ok ? json.value : null));
+		if (!step) return;
 		answer(react(dialect, parsed.call, step, id, record));
 	}
 
@@ -471,6 +557,18 @@ export async function startMockUpstream(
 			request.resume();
 			control.reset();
 			sendJson(response, 200, { reset: true });
+			return;
+		}
+		if (method === "POST" && path === "/__mock/release") {
+			const raw = await readBody(request);
+			const json = raw === null ? { ok: false as const } : parseJson(raw);
+			const name = json.ok ? asRecord(json.value)?.name : undefined;
+			if (!validHoldName(name)) {
+				sendJson(response, 400, { error: "name must be a non-empty string." });
+				return;
+			}
+			control.release(name);
+			sendJson(response, 200, { released: name });
 			return;
 		}
 		if (method === "POST" && path === "/__mock/script") {
@@ -535,7 +633,8 @@ export async function startMockUpstream(
 		url: `http://${authority}:${address.port}`,
 		control,
 		async close() {
-			for (const abandon of [...pendingDelays]) abandon();
+			for (const wait of pending) wait.drop();
+			earlyReleases.length = 0;
 			server.closeAllConnections();
 			await new Promise<void>((resolve) => {
 				server.close(() => resolve());

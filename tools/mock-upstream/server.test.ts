@@ -12,6 +12,7 @@ import {
 } from "./server.ts";
 import {
 	dig,
+	held,
 	rejection,
 	SAMPLE_MINIMAL,
 	SAMPLE_SCHEMA,
@@ -1542,6 +1543,160 @@ describe("the script", () => {
 	});
 });
 
+describe.each([
+	{
+		provider: CHAT.provider,
+		path: CHAT.path,
+		headers: CHAT.headers(),
+		json: CHAT.body(),
+		status: 200,
+		value: SAMPLE_VALUE,
+	},
+	{
+		provider: "google",
+		path: "/v1/contactGroups",
+		headers: {},
+		json: { contactGroup: { name: "Colleagues" } },
+		status: 409,
+		value: { error: { code: 409, status: "ALREADY_EXISTS" } },
+	},
+])("held $provider requests", ({ provider, path, headers, json, status, value }) => {
+	const request = (options: SendOptions = {}) => send(path, { headers, json, ...options });
+
+	it("records the body before release and answers with the scripted status and value", async () => {
+		mock.control.enqueue({ hold: "first", status, value, retryAfterSeconds: 7 });
+		const pending = request();
+		await held(mock.control, "first");
+		const [record] = mock.control.requests;
+		expect(record).toMatchObject({
+			provider,
+			path,
+			body: json,
+			responseStatus: null,
+			abandoned: false,
+		});
+		mock.control.release("first");
+		const reply = await pending;
+		expect(reply.status).toBe(status);
+		expect(reply.headers.get("retry-after")).toBe("7");
+		expect(provider === "google" ? reply.body : JSON.parse(textOf(CHAT, reply))).toEqual(value);
+		expect(record).toMatchObject({ responseStatus: status, abandoned: false });
+		expect(record).not.toHaveProperty("body");
+		expect(record).not.toHaveProperty("hold");
+	});
+
+	it("remembers one request per early release", async () => {
+		mock.control.release("early");
+		await send("/__mock/release", { json: { name: "early" } });
+		mock.control.enqueue(
+			{ hold: "early", status: 503 },
+			{ hold: "early", status: 500 },
+			{ hold: "early", status: 429 },
+		);
+		expect((await request()).status).toBe(503);
+		expect((await request()).status).toBe(500);
+		const pending = request();
+		await held(mock.control, "early");
+		mock.control.release("early");
+		expect((await pending).status).toBe(429);
+	});
+
+	it("drops held requests and forgets early releases on reset", async () => {
+		mock.control.enqueue({ hold: "old", status: 500 });
+		const pending = rejection(request());
+		await held(mock.control, "old");
+		const [old] = mock.control.requests;
+		mock.control.release("next");
+		mock.control.reset();
+		expect(await pending).toBeInstanceOf(TypeError);
+		expect(mock.control.requests).toHaveLength(0);
+		mock.control.enqueue({ hold: "next", status: 429 });
+		const next = request();
+		await held(mock.control, "next");
+		mock.control.release("next");
+		expect((await next).status).toBe(429);
+		await waitFor(() => old?.abandoned === true);
+		expect(old?.responseStatus).toBeNull();
+	});
+
+	it("drops a disconnected caller without consuming the next release", async () => {
+		mock.control.enqueue({ hold: "batch" }, { hold: "batch", status: 503 });
+		const controller = new AbortController();
+		const pending = rejection(request({ signal: controller.signal }));
+		await held(mock.control, "batch");
+		controller.abort();
+		expect(await pending).toMatchObject({ name: "AbortError" });
+		const [old] = mock.control.requests;
+		await waitFor(() => old?.abandoned === true);
+		expect(old).not.toHaveProperty("hold");
+		expect(old).not.toHaveProperty("body");
+		mock.control.release("batch");
+		expect((await request()).status).toBe(503);
+		expect(old?.responseStatus).toBeNull();
+		expect(old?.usage).toBeNull();
+	});
+
+	it("releases only the named request through POST /__mock/release", async () => {
+		const script = [
+			{ hold: "one", status: 429 },
+			{ hold: "two", status: 503 },
+		];
+		expect((await send("/__mock/script", { json: script })).status).toBe(200);
+		const one = request();
+		await held(mock.control, "one");
+		const two = request();
+		await held(mock.control, "two");
+		const released = await send("/__mock/release", { json: { name: "two" } });
+		expect(released).toMatchObject({ status: 200, body: { released: "two" } });
+		expect((await two).status).toBe(503);
+		const records = await send("/__mock/requests");
+		expect(records.body).toMatchObject([
+			{ hold: "one", body: json, responseStatus: null },
+			{ responseStatus: 503 },
+		]);
+		await send("/__mock/release", { json: { name: "one" } });
+		expect((await one).status).toBe(429);
+	});
+});
+
+describe("hold controls", () => {
+	it("closes a held connection without sending a reply", async () => {
+		const other = await startMockUpstream();
+		other.control.enqueue({ hold: "closing" });
+		const pending = rejection(send("/v1/people/me/connections", { origin: other.url }));
+		try {
+			await held(other.control, "closing");
+			expect(other.control.requests[0]?.body).toBeNull();
+		} finally {
+			await other.close();
+		}
+		expect(await pending).toBeInstanceOf(TypeError);
+		await waitFor(() => other.control.requests[0]?.abandoned === true);
+		expect(other.control.requests[0]?.responseStatus).toBeNull();
+	});
+
+	it("rejects missing, blank and non-string release names", async () => {
+		expect(() => mock.control.release("")).toThrow(AppError);
+		for (const json of [{}, { name: " " }, { name: false }]) {
+			expect((await send("/__mock/release", { json })).status).toBe(400);
+		}
+		expect((await send("/__mock/release", { raw: "{" })).status).toBe(400);
+	});
+
+	it("redacts OAuth form values and defers Google changes until release", async () => {
+		const { google } = mock.control;
+		google.refresh.set("refresh", "client");
+		mock.control.enqueue({ hold: "revoke" });
+		const pending = send("/revoke", { raw: "token=refresh" });
+		await held(mock.control, "revoke");
+		expect(mock.control.requests[0]?.body).toEqual({ token: "[redacted]" });
+		expect(google.revoked).toEqual([]);
+		mock.control.release("revoke");
+		expect((await pending).status).toBe(200);
+		expect(google.revoked).toEqual(["refresh"]);
+	});
+});
+
 describe("request bodies over the size limit", () => {
 	it("are answered with 413 after being read to the end", async () => {
 		mock.control.enqueue({ value: SAMPLE_VALUE });
@@ -1577,6 +1732,7 @@ describe("stepProblem", () => {
 		[{ retryAfterSeconds: 0.5 }],
 		[{ delayMs: 0 }],
 		[{ delayMs: 600_000 }],
+		[{ hold: "batch" }],
 		[{ value: null }],
 		[{ value: { nested: [1, "two"] } }],
 		[{ rejectJsonSchema: true }],
@@ -1608,6 +1764,10 @@ describe("stepProblem", () => {
 		[{ delayMs: -1 }, "delayMs must be a number from 0 to 600000"],
 		[{ delayMs: 600_001 }, "delayMs must be a number from 0 to 600000"],
 		[{ delayMs: Number.NaN }, "delayMs must be a number from 0 to 600000"],
+		[{ hold: "" }, "hold must be a non-empty string"],
+		[{ hold: "  " }, "hold must be a non-empty string"],
+		[{ hold: 1 }, "hold must be a non-empty string"],
+		[{ hold: null }, "hold must be a non-empty string"],
 		[{ body: "garbage" }, "body must be one of malformed, truncated, refusal, empty"],
 		[{ rejectJsonSchema: "yes" }, "rejectJsonSchema must be true or false"],
 	])("rejects %j", (step, problem) => {
