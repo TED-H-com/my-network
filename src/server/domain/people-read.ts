@@ -15,6 +15,7 @@ import type {
 	Title,
 } from "../../shared/model.ts";
 import type {
+	CardIdentityTable,
 	ContactPointTable,
 	FaceTable,
 	IdentityTable,
@@ -174,6 +175,62 @@ async function loadOrganizations(
 	return new Map(rows.map((row) => [row.id, row]));
 }
 
+export function personFields(
+	person: PersonTable,
+	identities: readonly IdentityTable[],
+	orgs: ReadonlyMap<string, OrgName>,
+	titlesByIdentity: ReadonlyMap<string, IdentityTitleTable[]>,
+	contacts: readonly ContactPointTable[],
+	tags: PersonTag[],
+	cardsByIdentity: ReadonlyMap<string, CardIdentityTable[]>,
+	avatarSha: string | null = null,
+) {
+	const personContacts = [...contacts].sort(byOrder);
+	const personIdentities: Identity[] = [...identities].sort(compareIdentities).map((identity) => {
+		const org = identity.organization_id === null ? undefined : orgs.get(identity.organization_id);
+		return {
+			id: identity.id,
+			organization:
+				org === undefined
+					? null
+					: {
+							id: org.id,
+							name: { local: org.name_local, latin: org.name_latin },
+							kind: org.kind,
+						},
+			department: { local: identity.department_local, latin: identity.department_latin },
+			isPrimary: identity.is_primary === 1,
+			isCurrent: identity.is_current === 1,
+			startDate: identity.start_date,
+			endDate: identity.end_date,
+			note: identity.note,
+			titles: [...(titlesByIdentity.get(identity.id) ?? [])].sort(byOrder).map(toTitle),
+			contacts: personContacts.filter((row) => row.identity_id === identity.id).map(toContact),
+			cardIds: (cardsByIdentity.get(identity.id) ?? [])
+				.map((link) => link.card_id)
+				.sort()
+				.reverse(),
+		};
+	});
+
+	return {
+		name: { local: person.name_local, latin: person.name_latin },
+		reading: person.name_reading,
+		nickname: person.nickname,
+		isSelf: person.is_self === 1,
+		status: person.status,
+		note: person.note,
+		lastContactedDate: person.last_contacted_date,
+		nextFollowupDate: person.next_followup_date,
+		nextFollowupNote: person.next_followup_note,
+		avatarSha,
+		avatarFaceId: person.avatar_face_id,
+		identities: personIdentities,
+		contacts: personContacts.filter((row) => row.identity_id === null).map(toContact),
+		tags,
+	};
+}
+
 /** Complete read models for the given people, in the order of `ids`. Unknown ids are skipped. */
 export async function loadPersonDetails(
 	db: Queryable,
@@ -250,37 +307,6 @@ export async function loadPersonDetails(
 
 	const details = new Map<string, PersonDetail>();
 	for (const person of people) {
-		const personContacts = [...(contactsByPerson.get(person.id) ?? [])].sort(byOrder);
-		const personIdentities: Identity[] = [...(identitiesByPerson.get(person.id) ?? [])]
-			.sort(compareIdentities)
-			.map((identity) => {
-				const org =
-					identity.organization_id === null ? undefined : orgs.get(identity.organization_id);
-				return {
-					id: identity.id,
-					organization:
-						org === undefined
-							? null
-							: {
-									id: org.id,
-									name: { local: org.name_local, latin: org.name_latin },
-									kind: org.kind,
-								},
-					department: { local: identity.department_local, latin: identity.department_latin },
-					isPrimary: identity.is_primary === 1,
-					isCurrent: identity.is_current === 1,
-					startDate: identity.start_date,
-					endDate: identity.end_date,
-					note: identity.note,
-					titles: [...(titlesByIdentity.get(identity.id) ?? [])].sort(byOrder).map(toTitle),
-					contacts: personContacts.filter((row) => row.identity_id === identity.id).map(toContact),
-					cardIds: (cardsByIdentity.get(identity.id) ?? [])
-						.map((link) => link.card_id)
-						.sort()
-						.reverse(),
-				};
-			});
-
 		const personCards: PersonCard[] = (cardsByPerson.get(person.id) ?? []).map((card) => ({
 			id: card.id,
 			receivedDate: card.received_date,
@@ -321,20 +347,16 @@ export async function loadPersonDetails(
 
 		details.set(person.id, {
 			id: person.id,
-			name: { local: person.name_local, latin: person.name_latin },
-			reading: person.name_reading,
-			nickname: person.nickname,
-			isSelf: person.is_self === 1,
-			status: person.status,
-			note: person.note,
-			lastContactedDate: person.last_contacted_date,
-			nextFollowupDate: person.next_followup_date,
-			nextFollowupNote: person.next_followup_note,
-			avatarSha: avatars.get(person.id) ?? null,
-			avatarFaceId: person.avatar_face_id,
-			identities: personIdentities,
-			contacts: personContacts.filter((row) => row.identity_id === null).map(toContact),
-			tags: personTags,
+			...personFields(
+				person,
+				identitiesByPerson.get(person.id) ?? [],
+				orgs,
+				titlesByIdentity,
+				contactsByPerson.get(person.id) ?? [],
+				personTags,
+				cardsByIdentity,
+				avatars.get(person.id) ?? null,
+			),
 			cards: personCards,
 			photos: personPhotos,
 			faces: [...(facesByPerson.get(person.id) ?? [])].sort(byFaceQuality).map(toFace),
@@ -459,6 +481,18 @@ export async function snapshotPersonEdit(
 			db.selectFrom("card_identity").selectAll().where("identity_id", "in", part).execute(),
 		),
 	]);
+	return snapshotFromRows(person, identities, orgs, titles, contacts, tags, cardLinks);
+}
+
+export function snapshotFromRows(
+	person: PersonTable,
+	identities: readonly IdentityTable[],
+	orgs: ReadonlyMap<string, OrgName>,
+	titles: readonly IdentityTitleTable[],
+	contacts: readonly ContactPointTable[],
+	tags: readonly PersonTag[],
+	cardLinks: readonly CardIdentityTable[],
+): PersonEdit {
 	const titlesByIdentity = groupBy(titles, (row) => row.identity_id);
 	const cardsByIdentity = groupBy(cardLinks, (row) => row.identity_id);
 	const sortedContacts = [...contacts].sort(byOrder);
@@ -512,8 +546,8 @@ export async function snapshotPersonEdit(
 }
 
 /** One folded piece per line, so a query cannot match across unrelated fields. */
-function personSearchText(
-	detail: PersonDetail,
+export function personSearchText(
+	detail: ReturnType<typeof personFields> & { cards: PersonCard[] },
 	cards: readonly { draft_json: string | null }[],
 ): string {
 	const pieces: string[] = [

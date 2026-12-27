@@ -172,6 +172,87 @@ function assertUniqueIds(edit: PersonEdit): void {
 	for (const contact of edit.contacts) check(contact.id, "contact detail");
 }
 
+export function personValues(edit: PersonEdit, at: string) {
+	return {
+		name_local: edit.name.local,
+		name_latin: edit.name.latin,
+		name_key_local: matchKey(edit.name.local),
+		name_key_latin: matchKey(edit.name.latin),
+		name_reading: edit.reading,
+		nickname: edit.nickname,
+		is_self: flag(edit.isSelf),
+		note: edit.note,
+		last_contacted_date: edit.lastContactedDate,
+		next_followup_date: edit.nextFollowupDate,
+		next_followup_note: edit.nextFollowupNote,
+		avatar_face_id: edit.avatarFaceId,
+		updated_at: at,
+	};
+}
+
+export function contactValues(
+	contact: ContactEdit,
+	identityId: string | null,
+	order: number,
+	at: string,
+	defaultRegion: CountryCode,
+) {
+	const basis = contact.value !== "" ? contact.value : contact.valueLatin;
+	const normal = normalizeContact(contact.kind, basis, defaultRegion);
+	return {
+		identity_id: identityId,
+		kind: contact.kind,
+		label: contact.label,
+		value: contact.value,
+		value_latin: contact.valueLatin,
+		normalized: normal.normalized,
+		extension: contact.extension !== "" ? contact.extension : normal.extension,
+		is_primary: flag(contact.isPrimary),
+		status: contact.status,
+		sort_order: order,
+		updated_at: at,
+	} satisfies Partial<ContactPointTable>;
+}
+
+export function identityValues(
+	identity: IdentityEdit,
+	organizationId: string | null,
+	index: number,
+	at: string,
+) {
+	return {
+		organization_id: organizationId,
+		department_local: identity.department.local,
+		department_latin: identity.department.latin,
+		is_primary: flag(identity.isPrimary),
+		is_current: flag(identity.isCurrent),
+		start_date: identity.startDate,
+		end_date: identity.endDate,
+		note: identity.note,
+		sort_order: index,
+		updated_at: at,
+	} satisfies Partial<IdentityTable>;
+}
+
+export function titleValues(title: TitleEdit, identityId: string, order: number, at: string) {
+	return {
+		identity_id: identityId,
+		title_local: title.title.local,
+		title_latin: title.title.latin,
+		is_current: flag(title.isCurrent),
+		sort_order: order,
+		updated_at: at,
+	} satisfies Partial<IdentityTitleTable>;
+}
+
+export function preparePersonEdit(input: PersonEdit) {
+	const edit = cleanPersonEdit(input);
+	assertHasSubstance(edit);
+	assertUniqueIds(edit);
+
+	return edit;
+}
+
 async function resolveTagIds(
 	db: Queryable,
 	at: string,
@@ -249,10 +330,7 @@ export async function applyPersonEdit(
 	input: PersonEdit,
 	options: ApplyOptions,
 ): Promise<ApplyResult> {
-	const edit = cleanPersonEdit(input);
-	assertHasSubstance(edit);
-	assertUniqueIds(edit);
-
+	const edit = preparePersonEdit(input);
 	const groupId = options.groupId ?? newId();
 	const change = { groupId, actor: options.actor };
 	const sourceCardId = options.sourceCardId ?? null;
@@ -313,21 +391,7 @@ export async function applyPersonEdit(
 		}
 	}
 
-	const personColumns = {
-		name_local: edit.name.local,
-		name_latin: edit.name.latin,
-		name_key_local: matchKey(edit.name.local),
-		name_key_latin: matchKey(edit.name.latin),
-		name_reading: edit.reading,
-		nickname: edit.nickname,
-		is_self: flag(edit.isSelf),
-		note: edit.note,
-		last_contacted_date: edit.lastContactedDate,
-		next_followup_date: edit.nextFollowupDate,
-		next_followup_note: edit.nextFollowupNote,
-		avatar_face_id: edit.avatarFaceId,
-		updated_at: at,
-	};
+	const personColumns = personValues(edit, at);
 	if (existing === undefined) {
 		await db
 			.insertInto("person")
@@ -383,21 +447,7 @@ export async function applyPersonEdit(
 				);
 			}
 		}
-		const basis = contact.value !== "" ? contact.value : contact.valueLatin;
-		const normal = normalizeContact(contact.kind, basis, options.defaultRegion);
-		const columns = {
-			identity_id: identityId,
-			kind: contact.kind,
-			label: contact.label,
-			value: contact.value,
-			value_latin: contact.valueLatin,
-			normalized: normal.normalized,
-			extension: contact.extension !== "" ? contact.extension : normal.extension,
-			is_primary: flag(contact.isPrimary),
-			status: contact.status,
-			sort_order: order,
-			updated_at: at,
-		} satisfies Partial<ContactPointTable>;
+		const columns = contactValues(contact, identityId, order, at, options.defaultRegion);
 		if (stored !== undefined) {
 			await db.updateTable("contact_point").set(columns).where("id", "=", stored.id).execute();
 			keptContactIds.add(stored.id);
@@ -451,18 +501,7 @@ export async function applyPersonEdit(
 			);
 		}
 
-		const columns = {
-			organization_id: organizationId,
-			department_local: identity.department.local,
-			department_latin: identity.department.latin,
-			is_primary: flag(identity.isPrimary),
-			is_current: flag(identity.isCurrent),
-			start_date: identity.startDate,
-			end_date: identity.endDate,
-			note: identity.note,
-			sort_order: index,
-			updated_at: at,
-		} satisfies Partial<IdentityTable>;
+		const columns = identityValues(identity, organizationId, index, at);
 		const identityId = stored?.id ?? identity.id ?? newId();
 		if (stored !== undefined) {
 			await db.updateTable("identity").set(columns).where("id", "=", identityId).execute();
@@ -482,14 +521,7 @@ export async function applyPersonEdit(
 
 		for (const [order, title] of identity.titles.entries()) {
 			const storedTitle = title.id === null ? undefined : storedTitleById.get(title.id);
-			const titleColumns = {
-				identity_id: identityId,
-				title_local: title.title.local,
-				title_latin: title.title.latin,
-				is_current: flag(title.isCurrent),
-				sort_order: order,
-				updated_at: at,
-			} satisfies Partial<IdentityTitleTable>;
+			const titleColumns = titleValues(title, identityId, order, at);
 			if (storedTitle !== undefined) {
 				await db
 					.updateTable("identity_title")

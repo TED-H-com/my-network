@@ -8,7 +8,7 @@ import { bilingual, displayText } from "../../shared/bilingual.ts";
 import { toCsv, toGoogleCsv } from "../export/csv.ts";
 import { toVCards } from "../export/vcard.ts";
 import { IMPORT_ENCODINGS, IMPORT_FORMATS } from "../import/types.ts";
-import { applyImport, previewImport } from "./import.ts";
+import { applyImport, IMPORT_CHUNK_SIZE, previewImport } from "./import.ts";
 import { archivePerson } from "./lifecycle.ts";
 import { mergePeople } from "./merge.ts";
 import { getPerson, savePerson } from "./people.ts";
@@ -363,7 +363,7 @@ it("applies decisions in file order, skips omissions and continues after individ
 		{ position: 2, message: expect.stringContaining("active") },
 		{ position: 5, message: "Person not found" },
 	]);
-	expect(events).toEqual(result.created.map(({ personId }) => ({ type: "person", personId })));
+	expect(events).toEqual([{ type: "person", personId: result.created[0]?.personId }]);
 	const first = await getPerson(ctx.db, result.created[0]?.personId ?? "");
 	expect(first.tags).toEqual(
 		expect.arrayContaining([
@@ -389,7 +389,9 @@ it("reports a photo failure with the committed person's id and still publishes t
 		"owner",
 	);
 	expect(report.created).toHaveLength(1);
-	expect(report.failed).toMatchObject([{ position: 1, message: expect.stringContaining("photo") }]);
+	expect(report.failed).toMatchObject([
+		{ position: 1, message: "Contact saved, but the photo could not be processed" },
+	]);
 	expect(events).toEqual([{ type: "person", personId: report.created[0]?.personId }]);
 });
 
@@ -525,9 +527,11 @@ it("uses default write isolation and logs the cause of an unexpected contact fai
 	const error = new Error("database unavailable");
 	const log = vi.spyOn(ctx.log, "error");
 	using isolation = vi.spyOn(TransactionBuilder.prototype, "setIsolationLevel");
-	vi.spyOn(ctx.db, "transaction").mockImplementationOnce(() => {
+	const fail = () => {
 		throw error;
-	});
+	};
+	// Both the batch and the first individual save fail.
+	vi.spyOn(ctx.db, "transaction").mockImplementationOnce(fail).mockImplementationOnce(fail);
 	const report = await applyImport(
 		ctx,
 		bytes,
@@ -546,4 +550,283 @@ it("uses default write isolation and logs the cause of an unexpected contact fai
 		.soft(log)
 		.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error, position: 1 }));
 	expect(isolation).not.toHaveBeenCalled();
+});
+
+async function allNew(bytes: Buffer) {
+	const { contacts, fileSha256 } = await previewImport(runtime.ctx, bytes);
+	return {
+		fileSha256,
+		decisions: contacts.map(({ position }) => ({ position, action: "new" as const })),
+	};
+}
+
+function addressBook(count: number) {
+	return Buffer.from(
+		[
+			"Name,Company,Email,Tags",
+			...Array.from({ length: count }, (_, i) => `Person ${i},Grove,p${i}@example.test,Team`),
+		].join("\n"),
+	);
+}
+
+it.each([-1, 0, 1])(
+	"commits and notifies once per chunk at the boundary offset %i",
+	async (offset) => {
+		const { ctx } = runtime;
+		const count = IMPORT_CHUNK_SIZE + offset;
+		const bytes = addressBook(count);
+		const options = await allNew(bytes);
+		const transactions = vi.spyOn(ctx.db, "transaction");
+		const report = await applyImport(ctx, bytes, options, "owner");
+		expect(report.failed).toEqual([]);
+		expect(report.created).toHaveLength(count);
+		const expected = Math.ceil(count / IMPORT_CHUNK_SIZE);
+		expect(transactions).toHaveBeenCalledTimes(expected);
+		expect(events).toHaveLength(expected);
+		expect(
+			await ctx.db.selectFrom("tag").select("name").where("name", "=", "Team").execute(),
+		).toHaveLength(1);
+		expect(await ctx.db.selectFrom("organization").select("id").execute()).toHaveLength(1);
+	},
+);
+
+it("stops between chunks and reports only the committed prefix on cancellation", async () => {
+	const { ctx } = runtime;
+	const controller = new AbortController();
+	ctx.events.subscribe(() => controller.abort());
+	const bytes = addressBook(IMPORT_CHUNK_SIZE + 1);
+	const report = await applyImport(
+		ctx,
+		bytes,
+		{ ...(await allNew(bytes)), signal: controller.signal },
+		"owner",
+	);
+	expect(report).toEqual({ created: expect.any(Array), merged: [], skipped: [], failed: [] });
+	expect(report.created.map((r) => r.position)).toEqual(
+		Array.from({ length: IMPORT_CHUNK_SIZE }, (_, i) => i + 1),
+	);
+	expect(events).toHaveLength(1);
+	expect(await ctx.db.selectFrom("person").select("id").orderBy("id").execute()).toEqual(
+		report.created.map((r) => ({ id: r.personId })),
+	);
+});
+
+it("rolls back a failed chunk and retries each row without leaking tags or changes", async () => {
+	const { ctx } = runtime;
+	await ctx.db.schema
+		.createIndex("unique_import_name")
+		.on("person")
+		.column("name_latin")
+		.unique()
+		.execute();
+	const bytes = Buffer.from(
+		"Name,Company,Tags\nAda,Grove,Team\nAda,Rejected,Unused\nBob,Grove,team",
+	);
+	const options = await allNew(bytes);
+	const transactions = vi.spyOn(ctx.db, "transaction");
+	const report = await applyImport(ctx, bytes, options, "owner");
+	expect(transactions).toHaveBeenCalledTimes(4);
+	expect(report.created.map((r) => r.position)).toEqual([1, 3]);
+	expect(report.failed).toEqual([{ position: 2, message: "Could not save this contact" }]);
+	expect(await ctx.db.selectFrom("organization").select("name_latin").execute()).toEqual([
+		{ name_latin: "Grove" },
+	]);
+	expect(
+		await ctx.db.selectFrom("tag").select("id").where("name", "=", "Unused").execute(),
+	).toEqual([]);
+	expect(
+		await ctx.db.selectFrom("change_log").select("id").where("action", "=", "import").execute(),
+	).toHaveLength(2);
+	expect(events).toHaveLength(1);
+});
+
+it("keeps file order across new people and repeated merges into the same person", async () => {
+	const { ctx } = runtime;
+	const { id } = await savePerson(
+		ctx,
+		null,
+		{ edit: person({ latin: "Ada" }), baseUpdatedAt: null },
+		"owner",
+	);
+	const bytes = Buffer.from(
+		"Name,Note,Tags\nFirst,,Team\nAda,Lunch,team\nLast,,Next\nAda,Call,NEXT",
+	);
+	const { fileSha256 } = await previewImport(ctx, bytes);
+	const report = await applyImport(
+		ctx,
+		bytes,
+		{
+			fileSha256,
+			decisions: [
+				{ position: 1, action: "new" },
+				{ position: 2, action: "merge", personId: id },
+				{ position: 3, action: "new" },
+				{ position: 4, action: "merge", personId: id },
+			],
+		},
+		"owner",
+	);
+	expect(report.failed).toEqual([]);
+	expect(report.merged.map((r) => r.position)).toEqual([2, 4]);
+	const saved = await getPerson(ctx.db, id);
+	expect(saved.note).toMatch(/Lunch[\s\S]*Call/);
+	expect(saved.tags.map((t) => t.name)).toEqual(["Next", "Team"]);
+	const changes = await ctx.db
+		.selectFrom("change_log")
+		.select("entity_id")
+		.where("action", "=", "import")
+		.orderBy("id")
+		.execute();
+	expect(changes.map((c) => c.entity_id)).toEqual([
+		report.created[0]?.personId,
+		id,
+		report.created[1]?.personId,
+		id,
+	]);
+	expect(events).toHaveLength(1);
+});
+
+// Canonicalize each table's ids in creation order, reusing the same mapping inside
+// snapshots and foreign keys. Keep log order, per-contact groups and every text field.
+async function importState({ ctx: { db } }: TestRuntime) {
+	const tables = {
+		person: await db.selectFrom("person").selectAll().orderBy("id").execute(),
+		organization: await db.selectFrom("organization").selectAll().orderBy("id").execute(),
+		identity: await db.selectFrom("identity").selectAll().orderBy("id").execute(),
+		title: await db.selectFrom("identity_title").selectAll().orderBy("id").execute(),
+		contact: await db.selectFrom("contact_point").selectAll().orderBy("id").execute(),
+		tag: await db.selectFrom("tag").selectAll().orderBy("id").execute(),
+		links: await db
+			.selectFrom("person_tag")
+			.selectAll()
+			.orderBy("person_id")
+			.orderBy("tag_id")
+			.execute(),
+		changes: await db.selectFrom("change_log").selectAll().orderBy("id").execute(),
+	};
+	const ids = new Map<string, string>();
+	const normalized = JSON.stringify(tables, (key, value) =>
+		key === "created_at" || key === "updated_at" ? undefined : value,
+	).replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/g, (id) => {
+		const alias = ids.get(id) ?? `id-${ids.size}`;
+		ids.set(id, alias);
+		return alias;
+	});
+	return JSON.parse(normalized);
+}
+
+it("matches individual saves for bilingual history, search, tags, extras and an invalid row", async () => {
+	const original = await exportedPerson();
+	const native = toVCards([original], {
+		version: "3.0",
+		layout: "person",
+		productId: "-//My Network//1//EN",
+		prefer: "local",
+	});
+	const card = (...lines: string[]) =>
+		["BEGIN:VCARD", "VERSION:3.0", ...lines, "END:VCARD", ""].join("\r\n");
+	const bytes = Buffer.from(
+		[
+			card(
+				"FN:Jo",
+				"ORG:Grove",
+				"TEL;TYPE=WORK:02 2345 6789 ext 123",
+				"CATEGORIES:Zebra,Trade,台北",
+				"BDAY:1980-02-03",
+			),
+			card("FN:Broken", `NOTE:${"x".repeat(20001)}`, "ORG:Unused", "CATEGORIES:Unused"),
+			`${native.trimEnd()}\r\n`,
+			card(
+				"FN:林愛 May Lin",
+				"ORG:Grove Inc.",
+				"TITLE:主任 Director",
+				"ADR;TYPE=WORK:;;台北市信義路1號;;;;",
+				"ADR;TYPE=HOME:;;10 Main St;;;;",
+				"CATEGORIES:zebra,臺北,Alpha",
+				"NOTE:Met in Taipei",
+				"EMAIL:may@example.test",
+			),
+		].join(""),
+	);
+	const options = await allNew(bytes);
+	expect(options.decisions).toHaveLength(4);
+	const run = async (individual: boolean) => {
+		const target = await createTestRuntime();
+		try {
+			const { ctx } = target;
+			await createTag(ctx, { name: "Trade", category: "industry" }, "owner");
+			await createTag(ctx, { name: "Trade", category: "custom" }, "owner");
+			const transactions = vi.spyOn(ctx.db, "transaction");
+			// Force the real rollback/replay path to exercise the original single-person writer.
+			if (individual)
+				transactions.mockImplementationOnce(() => {
+					throw new Error("retry individually");
+				});
+			const report = await applyImport(ctx, bytes, options, "token:book");
+			expect(transactions).toHaveBeenCalledTimes(individual ? 5 : 1);
+			expect(report.created.map((r) => r.position)).toEqual([1, 3, 4]);
+			expect(report.failed).toEqual([
+				{ position: 2, message: expect.stringContaining("Invalid contact field note") },
+			]);
+			const state = await importState(target);
+			expect(state.person[0].note).toContain("1980-02-03");
+			expect(state.person[1].next_followup_note).toBe("Call");
+			expect(state.title).toContainEqual(expect.objectContaining({ is_current: 0 }));
+			expect(state.contact).toContainEqual(expect.objectContaining({ kind: "address" }));
+			expect(state.changes).toContainEqual(
+				expect.objectContaining({ action: "fill", actor: "token:book" }),
+			);
+			expect(state.tag).not.toContainEqual(expect.objectContaining({ name: "Unused" }));
+			return state;
+		} finally {
+			await target.dispose();
+		}
+	};
+	expect(await run(false)).toEqual(await run(true));
+});
+
+it("keeps the history snapshot identical to stored text around an embedded NUL", async () => {
+	const { ctx } = runtime;
+	const bytes = Buffer.from("Name,Note\nFirst,Hello\nA\u0000da,Meet\u0000ing\nLast,Goodbye");
+	const report = await applyImport(ctx, bytes, await allNew(bytes), "owner");
+	expect(report.created).toHaveLength(3);
+	const id = report.created[1]?.personId ?? "";
+	const entry = await ctx.db
+		.selectFrom("change_log")
+		.select("after_json")
+		.where("entity_id", "=", id)
+		.executeTakeFirstOrThrow();
+	const saved = await getPerson(ctx.db, id);
+	expect(saved).toMatchObject({ name: { latin: "Ada" }, note: "Meeting" });
+	expect(JSON.parse(entry.after_json ?? "null")).toMatchObject({
+		name: saved.name,
+		note: saved.note,
+	});
+});
+
+it("batches preview reads while keeping each row's evidence and in-file peers separate", async () => {
+	const { ctx } = runtime;
+	const stored = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
+	const bytes = Buffer.from(
+		[
+			"Name,Email",
+			"David Wang,",
+			...Array.from({ length: 400 }, (_, i) => `Test ${i},test${i}@example.test`),
+			"Other,david.wang@example.com",
+			"Wang David,",
+		].join("\n"),
+	);
+	const reads = vi.spyOn(ctx.db, "selectFrom");
+	const { contacts } = await previewImport(ctx, bytes);
+	expect(reads.mock.calls.length).toBeLessThan(25);
+	expect(contacts[0]).toMatchObject({
+		duplicatePosition: 403,
+		candidates: [{ personId: stored.id, reasons: ["name"] }],
+	});
+	expect(contacts[400]?.candidates).toEqual([]);
+	expect(contacts[401]?.candidates).toMatchObject([{ personId: stored.id, reasons: ["email"] }]);
+	expect(contacts[402]).toMatchObject({
+		duplicatePosition: 1,
+		candidates: contacts[0]?.candidates,
+	});
 });

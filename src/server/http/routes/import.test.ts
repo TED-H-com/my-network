@@ -6,6 +6,7 @@ import { importPreviewSchema, importReportSchema } from "../../../shared/api.ts"
 import { bilingual } from "../../../shared/bilingual.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { sha256Hex } from "../../blobs/store.ts";
+import { IMPORT_CHUNK_SIZE } from "../../domain/import.ts";
 import { getPerson, savePerson } from "../../domain/people.ts";
 
 const preview = "/api/import/preview";
@@ -181,4 +182,41 @@ it("binds decisions to the effective preview encoding, including automatic detec
 	expect(
 		(await client.request(apply, upload(bytes, { ...fields, encoding: "utf-8" }))).status,
 	).toBe(200);
+});
+
+it("returns the same four report arrays for a batch with a rejected contact", async () => {
+	const bytes = Buffer.from(`Name,Note\nAda,Hello\nMax,${"x".repeat(20001)}\nBob,Hi\nSkip,`);
+	const { fileSha256 } = importPreviewSchema.parse(
+		await (await client.request(preview, upload(bytes))).json(),
+	);
+	const decisions = JSON.stringify([1, 2, 3].map((position) => ({ position, action: "new" })));
+	const response = await client.request(apply, upload(bytes, { fileSha256, decisions }));
+	expect(response.status).toBe(200);
+	expect(await response.json()).toEqual({
+		created: [
+			{ position: 1, personId: expect.any(String) },
+			{ position: 3, personId: expect.any(String) },
+		],
+		merged: [],
+		skipped: [4],
+		failed: [{ position: 2, message: expect.stringContaining("Invalid contact field note") }],
+	});
+});
+
+it("passes request cancellation through to the next import boundary", async () => {
+	const controller = new AbortController();
+	const rows = Array.from({ length: IMPORT_CHUNK_SIZE + 1 }, (_, i) => `Contact ${i},`);
+	const bytes = Buffer.from(["Name,Email", ...rows].join("\n"));
+	const { fileSha256, contacts } = importPreviewSchema.parse(
+		await (await client.request(preview, upload(bytes))).json(),
+	);
+	const decisions = JSON.stringify(contacts.map(({ position }) => ({ position, action: "new" })));
+	runtime.ctx.events.subscribe(() => controller.abort());
+	const response = await client.request(apply, {
+		...upload(bytes, { fileSha256, decisions }),
+		signal: controller.signal,
+	});
+	const report = importReportSchema.parse(await response.json());
+	expect(report.created).toHaveLength(IMPORT_CHUNK_SIZE);
+	expect(report.failed).toEqual([]);
 });
