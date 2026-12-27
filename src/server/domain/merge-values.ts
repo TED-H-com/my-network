@@ -213,13 +213,7 @@ const roleLabels = new Set(
 	Object.values(EXPORT_LABELS).flatMap((l) => [l.primaryRole, l.otherRole, l.pastRole]),
 );
 
-export function projectedValues(
-	originals: PersonMergeRecord["originals"],
-	data: Transfer,
-	start: string,
-	end?: string,
-) {
-	const inWindow = (written?: string) => !written || (start < written && (!end || written < end));
+function projectedContacts(originals: PersonMergeRecord["originals"], data: Transfer) {
 	// The earliest merge records identified individual moves only by ID
 	// and omitted the children of whole roles. Without a row ID or an
 	// original, no rendered contact value can be safely ruled out.
@@ -250,6 +244,11 @@ export function projectedValues(
 		else if (kind === "address") add("addresses", value, value_latin);
 		else noteParts.add(value || normalized);
 	}
+	return { fields, unknownContacts, contacts, noteParts };
+}
+
+function googleMatchers(originals: PersonMergeRecord["originals"], data: Transfer) {
+	const { fields, unknownContacts, contacts, noteParts } = projectedContacts(originals, data);
 	const roles = projectedRoles(originals, data);
 	const names = [fields.name_local, fields.name_latin].flatMap((name) =>
 		name ? [splitStructuredName(name)] : [],
@@ -310,6 +309,17 @@ export function projectedValues(
 			)
 		);
 	}
+	return { roles, matches, columns };
+}
+
+export function projectedValues(
+	originals: PersonMergeRecord["originals"],
+	data: Transfer,
+	start: string,
+	end?: string,
+) {
+	const inWindow = (written?: string) => !written || (start < written && (!end || written < end));
+	const { roles, matches, columns } = googleMatchers(originals, data);
 	return {
 		inWindow,
 		owns: (id: string) => data.ids.has(id),
