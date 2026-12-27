@@ -23,11 +23,15 @@ import { migrateToLatest, openSqlite, schemaVersion } from "../db/connect.ts";
 import type { Db, Tx } from "../db/schema.ts";
 import * as fold from "../db/search-fold.ts";
 import { chunk } from "../db/util.ts";
-import { createCard } from "../domain/cards.ts";
+import { CARD_JOBS } from "../domain/card-queue.ts";
+import { createCard, reprocessCard } from "../domain/cards.ts";
 import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
+import { cardJobHandlers, reconcileCards } from "../domain/pipeline.ts";
 import { searchKeysCurrent } from "../domain/search-keys.ts";
 import { writeSetting } from "../domain/settings.ts";
+import { claimJob } from "../jobs/queue.ts";
+import { createJobWorker } from "../jobs/worker.ts";
 import {
 	BACKUP_COLUMNS,
 	BACKUP_TABLES,
@@ -234,6 +238,7 @@ async function seed() {
 			last_error: "",
 			result_json: null,
 			dedupe_key: null,
+			after_job_id: null,
 			created_at: at,
 			updated_at: at,
 			finished_at: null,
@@ -398,6 +403,26 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	for (const table of ["session", "job", "auth_secret"] as const) {
 		expect(await target.ctx.db.selectFrom(table).selectAll().execute()).toEqual([]);
 	}
+});
+
+it("restores a pending Read again as one reading without its old queue dependency", async () => {
+	const { ctx } = source;
+	const { id } = await createCard(ctx, { front: await renderTestCard() });
+	await createJobWorker(ctx, cardJobHandlers(ctx).pictures).idle();
+	expect(
+		await claimJob(ctx, ctx.now().toISOString(), {
+			workerId: "reader",
+			leaseMs: 60_000,
+			kinds: [CARD_JOBS.read],
+		}),
+	).toMatchObject({ kind: CARD_JOBS.read });
+	await reprocessCard(ctx, id, { replaceDraft: false });
+	await save();
+	await restoreBackup(target.ctx, path, options);
+	expect(await reconcileCards(target.ctx, "startup")).toMatchObject({ read: 1, failed: 0 });
+	expect(
+		await target.ctx.db.selectFrom("job").select(["kind", "status", "after_job_id"]).execute(),
+	).toEqual([{ kind: CARD_JOBS.read, status: "queued", after_job_id: null }]);
 });
 
 it("keeps local settings, adds absent keys and counts only inserted rows after filtering", async () => {
