@@ -41,6 +41,8 @@ export interface BlobTable {
 export interface PersonTable {
 	/** Set only on creation, retained until this row is deleted. */
 	client_key: string | null;
+	/** SHA-256 of the parsed creation edit for this key. */
+	client_key_hash: string | null;
 	id: string;
 	name_local: string;
 	name_latin: string;

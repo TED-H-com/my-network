@@ -39,6 +39,7 @@ export const BACKUP_COLUMNS = {
 		"created_at",
 		"updated_at",
 		"client_key",
+		"client_key_hash",
 	],
 	organization: [
 		"id",

@@ -206,6 +206,45 @@ test("a double click creates one contact and a lost response reuses the same key
 	expect(await (await api.get("/api/people")).json()).toMatchObject({ total: 1 });
 });
 
+test("editing after a lost reply keeps the draft and links to the saved contact", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.goto("/people/new");
+	const name = page.getByRole("group", { name: "姓名", exact: true }).getByLabel("中文／原文");
+	await name.fill("王大民");
+	let savedId: string | undefined;
+	await page.route("**/api/people", async (route) => {
+		if (route.request().method() !== "POST" || savedId) return route.continue();
+		const response = await route.fetch();
+		expect(response.status()).toBe(201);
+		savedId = personDetailSchema.parse(await response.json()).id;
+		await route.abort("failed");
+	});
+	const submit = button(page, "儲存");
+	await submit.click();
+	await expect.poll(() => savedId).toBeTruthy();
+	await expect(submit).toBeEnabled();
+	await name.fill("王大明");
+	await submit.click();
+
+	const notice = page.getByRole("alert");
+	await expect(notice).toContainText(
+		"這位新聯絡人先前已經存過，但內容和目前的表單不同。您輸入的內容仍在這裡。",
+	);
+	await expect(name).toHaveValue("王大明");
+	await expect(name).toBeEditable();
+	await expect(submit).toBeEnabled();
+	expect(await (await api.get("/api/people")).json()).toMatchObject({
+		total: 1,
+		items: [{ id: savedId, name: { local: "王大民" } }],
+	});
+	const link = notice.getByRole("link", { name: "開啟已存的聯絡人" });
+	await expect(link).toHaveAttribute("href", `/people/${savedId}`);
+	await link.click();
+	await expect(page.getByRole("heading", { name: "王大民" })).toBeVisible();
+});
+
 test("setup and login lock credentials until a failed submit settles", async ({ page, server }) => {
 	await page.goto("/setup");
 	const code = page.getByLabel("設定碼");

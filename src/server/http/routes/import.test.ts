@@ -114,11 +114,14 @@ it("previews a stored match and applies new, skip and merge as the owner", async
 		skipped: [3],
 		failed: [],
 	});
-	const keys = await ctx.db.selectFrom("person").select(["id", "client_key"]).execute();
+	const keys = await ctx.db
+		.selectFrom("person")
+		.select(["id", "client_key", "client_key_hash"])
+		.execute();
 	expect(keys).toEqual(
 		expect.arrayContaining([
-			{ id: existing.id, client_key: "original-contact" },
-			expect.objectContaining({ client_key: null }),
+			{ id: existing.id, client_key: "original-contact", client_key_hash: expect.any(String) },
+			expect.objectContaining({ client_key: null, client_key_hash: null }),
 		]),
 	);
 	const saved = await getPerson(ctx.db, existing.id);

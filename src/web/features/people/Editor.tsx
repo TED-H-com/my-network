@@ -141,8 +141,21 @@ type PersonEditor = ReturnType<typeof usePersonEditor>;
 function SaveConflict({ editor }: { editor: PersonEditor }) {
 	const t = useT();
 	const { save, person, changed, latest, readLatest, failure, back, reload } = editor;
-	if (!(save.error instanceof ApiError && save.error.code === "conflict" && person))
+	if (!(save.error instanceof ApiError && save.error.code === "conflict"))
 		return <Problem error={save.error} />;
+	if (!person) {
+		const { personId } = save.error.details;
+		if (save.error.reason !== "client_key_reused" || typeof personId !== "string")
+			return <Problem error={save.error} />;
+		return (
+			<div role="alert" className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700">
+				<p>{t("people.creationConflict")}</p>
+				<Link className="underline" href={`/people/${personId}`}>
+					{t("people.openSaved")}
+				</Link>
+			</div>
+		);
+	}
 	return (
 		<div role="alert" className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700">
 			<p>

@@ -47,9 +47,13 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 
 For `POST /api/people`, send `edit`, `baseUpdatedAt: null` and an optional top-level `clientKey`
 (string, 8–100 characters after trimming). Generate a fresh opaque key for each new contact.
-Retrying with the same key returns the current contact (201) without applying the edit again.
-The key stays with the record until deletion and survives backup and restore. Omitting it creates
-a separate contact on each request. See the [request schema](../src/shared/edit.ts).
+Retrying with the same key and the same `edit` after schema parsing returns the current contact
+(201) without applying the edit again. Object field order is ignored. Array order matters.
+If the edit differs or the original fingerprint is missing, the server changes nothing and returns
+409 `conflict` with `details.reason` set to `client_key_reused`. Use `details.personId` with
+`GET /api/people/:id` to open the saved contact, even after a merge.
+The key and fingerprint stay with the record until deletion and survive backup and restore.
+Omitting the key creates a separate contact on each request. See the [request schema](../src/shared/edit.ts).
 
 | Method | Path | Access | What it does |
 |---|---|---|---|

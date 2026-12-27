@@ -23,7 +23,7 @@ import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
 import { ensureTag } from "./tags.ts";
 
 export interface ApplyOptions {
-	clientKey?: string | null;
+	creation?: { key: string; hash: string } | null;
 	nativeImport?: boolean;
 	actor: string;
 	/** What the owner did, for the change log: create, update, confirm_card, restore, import, merge. */
@@ -380,7 +380,7 @@ async function writePerson(
 	id: string,
 	edit: PersonEdit,
 	created: boolean,
-	clientKey: string | null,
+	creation: ApplyOptions["creation"],
 ) {
 	const personColumns = personValues(edit, at);
 	if (created) {
@@ -389,7 +389,8 @@ async function writePerson(
 			.values({
 				id,
 				...personColumns,
-				client_key: clientKey,
+				client_key: creation?.key ?? null,
+				client_key_hash: creation?.hash ?? null,
 				status: "active",
 				merged_into: null,
 				search_text: "",
@@ -697,7 +698,7 @@ export async function applyPersonEdit(
 	const id = personId ?? newId();
 	const write = { id, at, sourceCardId, options, change };
 	await validateProfile(db, id, edit);
-	await writePerson(db, at, id, edit, created, options.clientKey ?? null);
+	await writePerson(db, at, id, edit, created, options.creation);
 
 	const stored = await loadStoredRows(db, id);
 	const kept = await writeEditRows(db, write, stored, edit);
