@@ -857,11 +857,15 @@ test("Review undo uses the actual absorbed contact after a duplicate is remapped
 }) => {
 	const { first, second } = await duplicates(api);
 	const keeper = await add(api, person({ latin: "New keeper" }));
+	// Keep the tab on its original question while another client merges the second contact.
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/review");
+	const secondChoice = page.getByRole("radio", { name: /測試乙/ });
+	await expect(secondChoice).toBeVisible();
 	expect(
 		(await api.post(`/api/people/${keeper.id}/merge`, { data: { mergedId: second.id } })).ok(),
 	).toBeTruthy();
-	await page.goto("/review");
-	await expect(page.getByRole("radio", { name: /New keeper/ })).toBeVisible();
+	await expect(secondChoice).toBeVisible();
 	await button(page, "合併").click();
 	await accept(page, "合併");
 	await expect(page.getByRole("link", { name: "已合併" })).toHaveAttribute(
@@ -915,23 +919,28 @@ for (const language of ["en", "zh-TW"]) {
 		}
 		const [keeper, source] = people;
 		if (!keeper || !source) throw new Error("Missing contacts");
-		const upload = await api.post("/api/cards", {
-			multipart: {
-				front: { name: "front.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
-			},
-		});
-		const card = cardSummarySchema.parse(await upload.json());
-		const confirmed = await api.post(`/api/cards/${card.id}/confirm`, {
-			data: {
-				draft: makeDraft({ latin: "Source" }, []),
-				personId: source.id,
-				baseUpdatedAt: source.updatedAt,
-				isSelf: false,
-				faceIds: [],
-				relationship: { ...emptyRelationship(), introducerPersonId: keeper.id },
-			},
-		});
-		expect(confirmed.ok(), await confirmed.text()).toBeTruthy();
+		for (const [holder, introducer] of [
+			[source, keeper],
+			[keeper, source],
+		] as const) {
+			const upload = await api.post("/api/cards", {
+				multipart: {
+					front: { name: "front.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
+				},
+			});
+			const card = cardSummarySchema.parse(await upload.json());
+			const confirmed = await api.post(`/api/cards/${card.id}/confirm`, {
+				data: {
+					draft: makeDraft(holder.name, []),
+					personId: holder.id,
+					baseUpdatedAt: holder.updatedAt,
+					isSelf: false,
+					faceIds: [],
+					relationship: { ...emptyRelationship(), introducerPersonId: introducer.id },
+				},
+			});
+			expect(confirmed.ok(), await confirmed.text()).toBeTruthy();
+		}
 		await api.post("/api/people/duplicates/scan");
 		await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);
 		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
@@ -944,7 +953,9 @@ for (const language of ["en", "zh-TW"]) {
 			page.getByText(en ? /Move as a separate role/ : /移入並保留為獨立身分/),
 		).toBeVisible();
 		await expect(
-			page.getByText(en ? /clear the introducer link/ : /清除這些名片的介紹人連結/),
+			page.getByText(
+				en ? /clear the introducer link.*\(2\)/ : /2 張名片.*清除這些名片的介紹人連結/,
+			),
 		).toBeVisible();
 		await layout(page);
 		const merge = en ? "Merge" : "合併";

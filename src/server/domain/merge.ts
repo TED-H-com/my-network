@@ -211,7 +211,13 @@ export function checkMergeDepth(edges: number) {
 
 /** The record a person id stands for today: follows merges to the one that was kept. */
 export async function currentPersonId(db: Queryable, personId: string): Promise<string> {
+	return (await personTarget(db, personId)).id;
+}
+
+// The last link identifies the merge that can change this endpoint next.
+async function personTarget(db: Queryable, personId: string) {
 	let id = personId;
+	let previous: string | undefined;
 	const path = new Set<string>();
 	for (;;) {
 		if (path.has(id))
@@ -223,7 +229,8 @@ export async function currentPersonId(db: Queryable, personId: string): Promise<
 			.where("id", "=", id)
 			.executeTakeFirst();
 		if (row === undefined) throw new AppError("not_found", "Person not found");
-		if (row.status !== "merged" || row.merged_into === null) return id;
+		if (row.status !== "merged" || row.merged_into === null) return { id, previous };
+		previous = id;
 		id = row.merged_into;
 	}
 }
@@ -251,6 +258,28 @@ function sameContact(a: ContactPointTable, b: ContactPointTable): boolean {
 		);
 	}
 	return sameText(a.value, b.value);
+}
+
+/** Kept already holds this part of the incoming detail: the incoming part is empty or the same. */
+const covers = (kept: string, incoming: string) => incoming === "" || kept === incoming;
+
+/**
+ * A match can suggest a duplicate, but an incoming detail stays hidden only when the kept one already
+ * holds all of it: an extension, label, translation or local-script address only the incoming detail
+ * has keeps it as its own row.
+ */
+function hasContactDetail(existing: ContactPointTable, contact: ContactPointTable) {
+	return (
+		existing.kind === contact.kind &&
+		existing.status === contact.status &&
+		covers(existing.extension, contact.extension) &&
+		covers(existing.label, contact.label) &&
+		covers(existing.value_latin, contact.value_latin) &&
+		(contact.kind !== "address" ||
+			contact.value === "" ||
+			matchKey(existing.value) === matchKey(contact.value)) &&
+		sameContact(existing, contact)
+	);
 }
 
 function fill<T extends object, K extends keyof T>(
@@ -485,18 +514,7 @@ async function moveRoleContacts(
 	const contacts: RoleMoves["contacts"] = [];
 	const twinContacts = keptContacts.filter((contact) => contact.identity_id === twin.id);
 	for (const contact of mergedContacts.filter((row) => row.identity_id === identity.id)) {
-		if (
-			twinContacts.some(
-				(existing) =>
-					existing.kind === contact.kind &&
-					existing.extension === contact.extension &&
-					existing.label === contact.label &&
-					existing.status === contact.status &&
-					(!contact.value_latin || existing.value_latin === contact.value_latin) &&
-					sameContact(existing, contact),
-			)
-		)
-			continue;
+		if (twinContacts.some((existing) => hasContactDetail(existing, contact))) continue;
 		await tx
 			.updateTable("contact_point")
 			.set({ person_id: keptId, identity_id: twin.id, updated_at: at })
@@ -698,7 +716,7 @@ async function movePersonalContacts(
 	const contacts: RoleMoves["contacts"] = [];
 	// Personal details the kept record does not have anywhere yet.
 	for (const contact of mergedContacts.filter((row) => row.identity_id === null)) {
-		if (keptContacts.some((existing) => sameContact(existing, contact))) continue;
+		if (keptContacts.some((existing) => hasContactDetail(existing, contact))) continue;
 		await tx
 			.updateTable("contact_point")
 			.set({ person_id: keptId, updated_at: at })
@@ -747,11 +765,18 @@ async function moveCardsAndPhotos(tx: Tx, { keptId, mergedId }: MergePair) {
 		await tx
 			.updateTable("card")
 			.set({ introducer_person_id: null })
-			.where("person_id", "=", mergedId)
-			.where("introducer_person_id", "=", keptId)
-			.returning("id")
+			.where((eb) =>
+				eb.or([
+					eb.and({ person_id: mergedId, introducer_person_id: keptId }),
+					eb.and({ person_id: keptId, introducer_person_id: mergedId }),
+				]),
+			)
+			.returning(["id", "person_id"])
 			.execute()
-	).map((card) => ({ cardId: card.id, introducerId: keptId }));
+	).map((card) => ({
+		cardId: card.id,
+		introducerId: card.person_id === keptId ? mergedId : keptId,
+	}));
 	const photoIds = await idsOf("person_photo");
 	const faceIds = await idsOf("face");
 	await tx
@@ -911,17 +936,12 @@ async function askAboutRoles(
 	const ids: string[] = [];
 	for (const move of plan) {
 		for (const peer of move.askAbout) {
-			const id = await openReviewItem(
-				tx,
-				at,
-				{
-					kind: "duplicate_role",
-					personId: keptId,
-					subjectKey: reviewSubject.duplicateRole(peer, move.id),
-					payload: { identityIds: [peer, move.id] },
-				},
-				{ reopen: true },
-			);
+			const id = await openReviewItem(tx, at, {
+				kind: "duplicate_role",
+				personId: keptId,
+				subjectKey: reviewSubject.duplicateRole(peer, move.id),
+				payload: { identityIds: [peer, move.id] },
+			});
 			if (id) ids.push(id);
 		}
 	}
@@ -1014,7 +1034,7 @@ export async function mergePeople(
 				.where("id", "=", question.id)
 				.executeTakeFirst();
 			if (current?.status !== "open" || current.payload_json !== question.payload_json)
-				throw new AppError("conflict", "This question changed. Reload before merging.");
+				throw new AppError("conflict", "These contacts changed. Reload before merging.");
 			const payload = reviewPayload(current, "duplicate_person");
 			if (payload.scope !== "pair")
 				throw new AppError("bad_request", "Only a duplicate pair can be merged.");
@@ -1898,7 +1918,8 @@ async function returnMediaAndReviews(
 
 async function restoreIntroductions(tx: Tx, record: UndoRecord, returning: Set<string>) {
 	for (const { cardId, introducerId } of record.clearedIntroductions ?? []) {
-		if (!returning.has(cardId)) continue;
+		const stayed = introducerId === record.mergedId;
+		if (!stayed && !returning.has(cardId)) continue;
 		// The owner may have chosen another introducer and then removed the link.
 		const later = await tx
 			.selectFrom("change_log")
@@ -1919,6 +1940,7 @@ async function restoreIntroductions(tx: Tx, record: UndoRecord, returning: Set<s
 		await tx
 			.updateTable("card")
 			.set({ introducer_person_id: introducerId })
+			.where("person_id", "=", stayed ? record.keptId : record.mergedId)
 			.where("id", "=", cardId)
 			.where("introducer_person_id", "is", null)
 			.execute();
@@ -2148,7 +2170,21 @@ export async function undoMergePeople(
 		await removeMergeCopies(tx, keptId, record);
 		await returnMediaAndReviews(tx, pair, record, changes.skippedCardIds);
 		await restoreIntroductions(tx, record, returning);
-		await restoreReviews(tx, record.reviewChanges ?? [], record.mergeId, changes.skippedCardIds);
+		await restoreReviews(
+			tx,
+			at,
+			record.reviewChanges ?? [],
+			record.mergeId,
+			changes.skippedCardIds,
+			{
+				...pair,
+				async endpoint(source) {
+					const { id, previous } = await personTarget(tx, source);
+					const last = previous && (await currentMerge(tx, previous, "merge"));
+					return { id, mergeId: last ? last.group_id : undefined };
+				},
+			},
+		);
 		await retireRoleQuestions(tx, at, record);
 		await reconcileTitleHistory(tx, record, changes, at);
 		await writeUnmergedPeople(tx, pair, kept, merged, record, at);
@@ -2479,7 +2515,7 @@ async function changeRoles(
 			revertedMergeId = last.group_id;
 			record = JSON.parse(last.after_json) as IdentityMergeRecord;
 			await restoreRoles(tx, personId, mergedId, record);
-			await restoreReviews(tx, record.reviewChanges ?? [], last.group_id);
+			await restoreReviews(tx, at, record.reviewChanges ?? [], last.group_id);
 		}
 		await tx
 			.updateTable("person")

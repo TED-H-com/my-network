@@ -148,7 +148,7 @@ export const peopleZh = {
 	moveRole: "移入並保留為獨立身分。",
 	combineRole: "併入保留聯絡人的身分 {n}。",
 	askRole: "先保留兩個身分，再到「待確認」決定是否合併。",
-	removeIntroducer: "移入的名片中有 {n} 張會變成自己介紹自己，將清除這些名片的介紹人連結。",
+	removeIntroducer: "合併後有 {n} 張名片的持有人會成為自己的介紹人，將清除這些名片的介紹人連結。",
 	mergeHelp: "右側的身分、名片與聯絡方式會併入左側，可取消合併。",
 	cards: "收到的名片",
 	card: "名片 {n}",

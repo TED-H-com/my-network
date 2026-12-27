@@ -6,19 +6,21 @@ import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
-import type { PersonEdit } from "../../shared/edit.ts";
+import { Hold, readsTable } from "../../../test/helpers/staging.ts";
+import type { IdentityEdit, PersonEdit } from "../../shared/edit.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject as key } from "../../shared/review.ts";
 import { type ReviewAnswer, reviewAnswerResultSchema } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
 import { createCard, getCardDetail, saveCardRelationship } from "./cards.ts";
-import { confirmCard } from "./confirm.ts";
+import { confirmCard, detachCard } from "./confirm.ts";
 import { suggestForFace } from "./faces.ts";
 import { currentPersonId, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
 import { organizationTargets } from "./organizations.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { snapshotPersonEdit } from "./people-read.ts";
-import { getReviewRow, openReviewItem } from "./review.ts";
+import { closeReviewItems, getReviewRow, openReviewItem } from "./review.ts";
+import { answerReviewItem } from "./review-actions.ts";
 
 function required<T>(value: T | null | undefined): T {
 	if (value == null) throw new Error("Missing review fixture");
@@ -490,6 +492,524 @@ describe("Review across merge and undo", () => {
 		await expect(organizationTargets(c.db, [o])).rejects.toMatchObject({
 			code: "bad_request",
 			message: expect.stringContaining(org),
+		});
+	});
+	it("undo of an independent merge does not fail on a pair the owner already answered", async () => {
+		const a = await add("Ann Example"),
+			b = await add("Ben Example"),
+			d = await add("Dee Example"),
+			e = await add("Eve Example");
+		// The owner already said Ann and Eve are different people.
+		const ae = required(await pair(a, e));
+		await answer(ae, { action: "different" });
+		const ad = required(await pair(a, d));
+		await merge(a, b); // Ann -> Ben: the Ann/Dee question becomes Ben/Dee
+		const remaining = await merge(d, e); // Dee -> Eve: it becomes Ben/Eve
+		// Undo the first merge while the second stays in effect.
+		await expect(undo(a)).resolves.toMatchObject({ keptId: b });
+		expect(await getReviewRow(c.db, ae)).toMatchObject({ status: "dismissed" });
+		expect(JSON.parse(required((await getReviewRow(c.db, ae)).resolution_json))).toMatchObject({
+			answer: "different",
+		});
+		// Dee is part of Eve now, and Ann vs Eve is already answered: no open question asks it again.
+		const open = (await reviews()).filter((row) => row.status === "open");
+		expect(open.map((row) => row.subject_key)).not.toContain(key.duplicatePair(a, e));
+		const replaced = await getReviewRow(c.db, ad);
+		expect(replaced.status).toBe("dismissed");
+		expect(JSON.parse(required(replaced.resolution_json))).toEqual({
+			replacementId: ae,
+			mergeId: remaining.mergeId,
+		});
+		await undo(d);
+		expect(await getReviewRow(c.db, ad)).toMatchObject({
+			status: "open",
+			person_id: a,
+			subject_key: key.duplicatePair(a, d),
+		});
+		expect((await getReviewRow(c.db, ae)).status).toBe("dismissed");
+	});
+
+	it("over HTTP the owner can undo the first merge while an independent later merge stays", async () => {
+		const a = await add("Ann Example"),
+			b = await add("Ben Example"),
+			d = await add("Dee Example"),
+			e = await add("Eve Example");
+		const ae = required(await pair(a, e));
+		await answer(ae, { action: "different" });
+		required(await pair(a, d));
+		await merge(a, b);
+		await merge(d, e);
+		const client = await signedInApp(rt);
+		const response = await client.request(`/api/people/${a}/unmerge`, { method: "POST" });
+		expect(response.status).toBe(200);
+		expect((await get(a)).id).toBe(a);
+	});
+
+	it("undoing two merges in the other order restores the original pair question", async () => {
+		const a = await add("Ann Example"),
+			b = await add("Ben Example"),
+			d = await add("Cal Example");
+		const id = required(await pair(a, d));
+		const before = await getReviewRow(c.db, id);
+		await merge(a, b); // Ann -> Ben: the question becomes Ben/Cal
+		await merge(d, b); // Cal -> Ben: Ben/Cal collapses and closes as merged
+		await undo(a); // Ann is separate again; Cal is still part of Ben
+		await undo(d); // Cal is separate again
+		expect(await getReviewRow(c.db, id)).toEqual(before);
+	});
+
+	it("undoing the first merge reopens the question while the later merge stays", async () => {
+		const a = await add("Ann Example"),
+			b = await add("Ben Example"),
+			d = await add("Cal Example");
+		const id = required(await pair(a, d));
+		await merge(a, b);
+		await merge(d, b);
+		await undo(a);
+		// Ann is no longer merged with anybody: a question about Ann and Cal (now Ben) is open again.
+		const row = await getReviewRow(c.db, id);
+		expect(row.status).toBe("open");
+		expect(JSON.parse(row.payload_json).personIds.sort()).toEqual([a, b].sort());
+	});
+
+	it("answering the remapped question by merging, then undoing both merges, restores the original pair", async () => {
+		const a = await add("Ann Example"),
+			b = await add("Ben Example"),
+			d = await add("Cal Example");
+		const id = required(await pair(a, d));
+		const before = await getReviewRow(c.db, id);
+		await merge(a, b); // People page merge: Review now asks about Ben and Cal
+		const result = await answer(id, { action: "merge", keepPersonId: b }); // Cal -> Ben
+		expect(result).toMatchObject({ keptId: b, mergedId: d });
+		await undo(a);
+		await undo(d);
+		const row = await getReviewRow(c.db, id);
+		expect(row.status).toBe("open");
+		expect(row.subject_key).toBe(before.subject_key);
+		expect(JSON.parse(row.payload_json).personIds.sort()).toEqual([a, d].sort());
+	});
+
+	it("a repeated merge does not reopen a role question the owner answered with keep separate", async () => {
+		const lab = identity({ latin: "Acme" }, [{ latin: "Lab Lead" }], {
+			department: { local: "", latin: "Laboratory" },
+		});
+		const sales = identity({ latin: "Acme" }, [{ latin: "Sales Lead" }], {
+			department: { local: "", latin: "Sales" },
+		});
+		const a = await add("Ann Example", { identities: [lab] }),
+			b = await add("Ben Example", { identities: [sales] });
+		await merge(a, b);
+		const q = required((await reviews()).find((row) => row.kind === "duplicate_role"));
+		expect(q.status).toBe("open");
+		await answer(q.id, { action: "dismiss" });
+		await undo(a);
+		await merge(a, b);
+		expect((await getReviewRow(c.db, q.id)).status).toBe("dismissed");
+	});
+
+	it("a personal phone extension does not stay hidden on the absorbed record", async () => {
+		const a = await add("Ann Example", {
+			contacts: [contact("phone", "0223456789", { extension: "23" })],
+		});
+		const b = await add("Ben Example", { contacts: [contact("phone", "0223456789")] });
+		await merge(a, b);
+		const kept = await get(b);
+		expect(kept.contacts.map((row) => row.extension)).toContain("23");
+	});
+
+	it("a personal address translation does not stay hidden on the absorbed record", async () => {
+		const a = await add("Ann Example", {
+			contacts: [
+				contact("address", "台北市信義路一段1號", { valueLatin: "No. 1, Sec. 1, Xinyi Rd." }),
+			],
+		});
+		const b = await add("Ben Example", { contacts: [contact("address", "台北市信義路一段1號")] });
+		await merge(a, b);
+		const kept = await get(b);
+		expect(kept.contacts.map((row) => row.valueLatin)).toContain("No. 1, Sec. 1, Xinyi Rd.");
+	});
+
+	it("a personal detail that adds nothing to the keeper's stays hidden", async () => {
+		const a = await add("Ann Example", {
+			contacts: [contact("phone", "0223456789"), contact("address", "台北市信義路一段1號")],
+		});
+		const b = await add("Ben Example", {
+			contacts: [
+				contact("phone", "0223456789", { extension: "23", label: "Office" }),
+				contact("address", "台北市信義路一段1號", { valueLatin: "No. 1, Sec. 1, Xinyi Rd." }),
+			],
+		});
+		await merge(a, b);
+		expect((await get(b)).contacts).toMatchObject([
+			{ kind: "phone", extension: "23", label: "Office" },
+			{ kind: "address", valueLatin: "No. 1, Sec. 1, Xinyi Rd." },
+		]);
+		expect((await get(b)).contacts).toHaveLength(2);
+	});
+
+	it("a combined role hides an address that only repeats the kept role's translation", async () => {
+		const role = (address: { value: string; valueLatin: string }) =>
+			identity({ latin: "Acme" }, [{ latin: "Engineer" }], {
+				department: { local: "", latin: "Sales" },
+				contacts: [contact("address", address.value, { valueLatin: address.valueLatin })],
+			});
+		const a = await add("Ann Example", {
+			identities: [role({ value: "", valueLatin: "No. 1, Sec. 1, Xinyi Rd." })],
+		});
+		const b = await add("Ben Example", {
+			identities: [role({ value: "台北市信義路一段1號", valueLatin: "No. 1, Sec. 1, Xinyi Rd." })],
+		});
+		await merge(a, b);
+		const kept = await get(b);
+		expect(kept.identities).toHaveLength(1);
+		expect(kept.identities.flatMap((r) => r.contacts)).toMatchObject([
+			{ value: "台北市信義路一段1號", valueLatin: "No. 1, Sec. 1, Xinyi Rd." },
+		]);
+	});
+
+	it("a combined role keeps the local-script address that only the absorbed role had", async () => {
+		const role = (address: { value: string; valueLatin: string }) =>
+			identity({ latin: "Acme" }, [{ latin: "Engineer" }], {
+				department: { local: "", latin: "Sales" },
+				contacts: [contact("address", address.value, { valueLatin: address.valueLatin })],
+			});
+		const a = await add("Ann Example", {
+			identities: [role({ value: "台北市信義路一段1號", valueLatin: "No. 1, Sec. 1, Xinyi Rd." })],
+		});
+		const b = await add("Ben Example", {
+			identities: [role({ value: "", valueLatin: "No. 1, Sec. 1, Xinyi Rd." })],
+		});
+		await merge(a, b);
+		const kept = await get(b);
+		expect(kept.identities).toHaveLength(1);
+		expect(kept.identities.flatMap((r) => r.contacts).map((row) => row.value)).toContain(
+			"台北市信義路一段1號",
+		);
+	});
+
+	it("merging the introducer into the holder clears and restores the kept card's link", async () => {
+		const a = await add("Ann"),
+			b = await add("Ben"),
+			id = await card();
+		await confirm(id, b, undefined, a);
+		const record = await merge(a, b);
+		expect((await getCardDetail(c.db, id)).introducer).toBeNull();
+		const log = await c.db
+			.selectFrom("change_log")
+			.select("after_json")
+			.where("entity_type", "=", "person")
+			.where("entity_id", "=", b)
+			.where("action", "=", "merge")
+			.where("group_id", "=", record.mergeId)
+			.executeTakeFirstOrThrow();
+		expect(JSON.parse(required(log.after_json)).clearedIntroductions).toEqual([
+			{ cardId: id, introducerId: a },
+		]);
+		await undo(a);
+		expect((await getCardDetail(c.db, id)).introducer?.id).toBe(a);
+	});
+
+	it("undo preserves the introducer chosen when reconfirming a kept card", async () => {
+		const a = await add("Ann"),
+			b = await add("Ben"),
+			other = await add("Other"),
+			id = await card();
+		await confirm(id, b, undefined, a);
+		await merge(a, b);
+		await detachCard(c, id, { removeAdded: false }, actor);
+		await confirm(id, b, undefined, other);
+		await undo(a);
+		expect((await getCardDetail(c.db, id)).introducer?.id).toBe(other);
+	});
+
+	it("reopens a replaced pair when its other endpoint returns, in either undo order", async () => {
+		const a = await add("Ann"),
+			b = await add("Ben"),
+			d = await add("Dee"),
+			e = await add("Eve");
+		const id = required(await pair(a, d));
+		const original = await getReviewRow(c.db, id);
+		const existing = required(await pair(b, e));
+		await answer(existing, { action: "different" });
+		for (const first of [a, d]) {
+			await merge(a, b);
+			await merge(d, e);
+			expect((await getReviewRow(c.db, id)).status).toBe("dismissed");
+			await undo(first);
+			expect(await getReviewRow(c.db, id)).toMatchObject({
+				status: "open",
+				subject_key: first === a ? key.duplicatePair(a, e) : key.duplicatePair(b, d),
+			});
+			await undo(first === a ? d : a);
+			expect(await getReviewRow(c.db, id)).toEqual(original);
+			expect((await getReviewRow(c.db, existing)).status).toBe("dismissed");
+		}
+	});
+
+	it("undo follows a pair through two later moves of the other contact", async () => {
+		const a = await add("Ann"),
+			b = await add("Ben"),
+			d = await add("Dee"),
+			e = await add("Eve");
+		const id = required(await pair(a, d));
+		const original = await getReviewRow(c.db, id);
+		await merge(a, b);
+		await merge(d, e);
+		await merge(e, b);
+		await undo(a);
+		expect(await getReviewRow(c.db, id)).toMatchObject({
+			status: "open",
+			subject_key: key.duplicatePair(a, b),
+		});
+		await undo(e);
+		expect(await getReviewRow(c.db, id)).toMatchObject({
+			status: "open",
+			subject_key: key.duplicatePair(a, e),
+		});
+		await undo(d);
+		expect(await getReviewRow(c.db, id)).toEqual(original);
+	});
+
+	it("a collision after several moves reopens on undo of the last move", async () => {
+		const a = await add("Ann"),
+			b = await add("Ben"),
+			d = await add("Dee"),
+			e = await add("Eve"),
+			f = await add("Fran");
+		const existing = required(await pair(a, f));
+		await answer(existing, { action: "different" });
+		const id = required(await pair(a, d));
+		await merge(a, b);
+		await merge(d, e);
+		const last = await merge(e, f);
+		await undo(a);
+		const closed = await getReviewRow(c.db, id);
+		expect(JSON.parse(required(closed.resolution_json))).toEqual({
+			replacementId: existing,
+			mergeId: last.mergeId,
+		});
+		await undo(e);
+		expect(await getReviewRow(c.db, id)).toMatchObject({
+			status: "open",
+			subject_key: key.duplicatePair(a, e),
+		});
+		await undo(d);
+		expect(await getReviewRow(c.db, id)).toMatchObject({
+			status: "open",
+			subject_key: key.duplicatePair(a, d),
+		});
+	});
+
+	it("merging again asks about a role comparison retired by undo", async () => {
+		const a = await add("Ann", { identities: [role("Acme", "Lead")] }),
+			b = await add("Ben", { identities: [role("Acme", "Engineer")] });
+		await merge(a, b);
+		const id = required((await reviews())[0]).id;
+		await undo(a);
+		expect((await getReviewRow(c.db, id)).status).toBe("dismissed");
+		await merge(a, b);
+		expect((await getReviewRow(c.db, id)).status).toBe("open");
+	});
+
+	const engineer = (extra: Partial<IdentityEdit> = {}) =>
+		identity({ latin: "Acme" }, [{ latin: "Engineer" }], extra);
+	const pastTitle = { id: null, title: { latin: "Engineer", local: "" }, isCurrent: false };
+
+	it("combining roles keeps a past version of the keeper's current title", async () => {
+		const incoming = engineer();
+		incoming.titles.push(pastTitle);
+		const a = await add("Ann", { identities: [incoming] }),
+			b = await add("Ben", { identities: [engineer()] });
+		await merge(a, b);
+		expect((await get(b)).identities).toMatchObject([
+			{ titles: [{ isCurrent: true }, { isCurrent: false }] },
+		]);
+	});
+
+	it("combining roles keeps the incoming title translation", async () => {
+		const local = { local: "工程師" };
+		const job = (translated: boolean) =>
+			identity({ latin: "Acme" }, translated ? [local, { ...local, latin: "Engineer" }] : [local]);
+		const a = await add("Ann", { identities: [job(true)] }),
+			b = await add("Ben", { identities: [job(false)] });
+		await merge(a, b);
+		expect((await get(b)).identities).toMatchObject([
+			{ titles: [{ title: { latin: "" } }, { title: { latin: "Engineer" } }] },
+		]);
+	});
+
+	it.each([
+		["label", { label: "Office" }, { label: "Branch" }],
+		["Latin address", { valueLatin: "1 Xinyi Rd." }, { valueLatin: "No. 1, Xinyi Rd." }],
+	] as const)("combined roles keep contacts differing only in %s", async (_, left, right) => {
+		const withAddress = (extra: Partial<ReturnType<typeof contact>>) => ({
+			identities: [engineer({ contacts: [contact("address", "信義路1號", extra)] })],
+		});
+		const a = await add("Ann", withAddress(left)),
+			b = await add("Ben", withAddress(right));
+		await merge(a, b);
+		expect((await get(b)).identities).toMatchObject([
+			{
+				contacts: expect.arrayContaining([
+					expect.objectContaining(left),
+					expect.objectContaining(right),
+				]),
+			},
+		]);
+	});
+
+	const sales = engineer({ department: { latin: "Sales", local: "" } });
+	it.each([
+		["a current and a past role", [engineer()], [engineer({ isCurrent: false })]],
+		[
+			"departments that disagree",
+			[sales],
+			[engineer({ department: { latin: "Support", local: "" } })],
+		],
+		[
+			"departments without a shared script",
+			[sales],
+			[engineer({ department: { latin: "", local: "業務" } })],
+		],
+		["titles differing in current status", [engineer()], [engineer({ titles: [pastTitle] })]],
+		["two matching kept roles", [engineer(), engineer()], [engineer()]],
+		["two matching incoming roles", [engineer()], [engineer(), engineer()]],
+	] as const)("asks before combining %s", async (_, kept, incoming) => {
+		const a = await add("Ann", { identities: [...incoming] }),
+			b = await add("Ben", { identities: [...kept] });
+		await merge(a, b);
+		expect((await get(b)).identities).toHaveLength(incoming.length + kept.length);
+		expect(
+			(await reviews()).filter((q) => q.kind === "duplicate_role" && q.status === "open"),
+		).toHaveLength(incoming.length * kept.length);
+	});
+
+	it("refuses a merge when a scan refreshed the evidence after the question was read", async () => {
+		const phone = { contacts: [contact("mobile", "0912345678")] };
+		const a = await add("Ann", phone),
+			b = await add("Ben", phone);
+		const id = required(await pair(a, b));
+		const question = await getReviewRow(c.db, id);
+		await runDuplicateScan(c);
+		expect((await getReviewRow(c.db, id)).payload_json).not.toBe(question.payload_json);
+		await expect(mergePeople(c, b, a, actor, question)).rejects.toMatchObject({
+			code: "conflict",
+			message: "These contacts changed. Reload before merging.",
+		});
+	});
+
+	it("refuses a merge when the pair resolves to different contacts", async () => {
+		const a = await add("Ann"),
+			b = await add("Ben"),
+			d = await add("Dee");
+		const question = await getReviewRow(c.db, required(await pair(a, b)));
+		await expect(mergePeople(c, b, d, actor, question)).rejects.toMatchObject({
+			code: "conflict",
+			message: "These contacts changed. Reload before merging.",
+		});
+	});
+
+	it("undo leaves a moved pair and its owner answer on the contacts actually compared", async () => {
+		const a = await add("Ann"),
+			b = await add("Ben"),
+			d = await add("Dee");
+		const id = required(await pair(a, d));
+		await merge(a, b);
+		await answer(id, { action: "different" });
+		const closed = await getReviewRow(c.db, id);
+		await undo(a);
+		expect(await getReviewRow(c.db, id)).toEqual(closed);
+	});
+
+	it("a scan leaves a resolved pair closed without a merge resolution", async () => {
+		const mail = { contacts: [contact("email", "same@example.org")] };
+		const a = await add("Ann", mail),
+			b = await add("Ben", mail);
+		const id = required(await pair(a, b));
+		await closeReviewItems(c.db, c.now().toISOString(), { ids: [id] }, "resolved", { by: actor });
+		expect(await runDuplicateScan(c)).toMatchObject({ opened: 0 });
+		expect((await getReviewRow(c.db, id)).status).toBe("resolved");
+	});
+
+	it("a legacy pair closes with the actual merge ids and returns on undo", async () => {
+		const a = await add("Ann"),
+			b = await add("Ben"),
+			d = await add("Dee"),
+			e = await add("Eve");
+		await merge(a, b);
+		await merge(d, e);
+		// A pre-upgrade row names neither current person, even in person_id.
+		const id = required(await pair(a, d));
+		const before = await getReviewRow(c.db, id);
+		const result = await answer(id, { action: "merge", keepPersonId: a });
+		expect(result).toMatchObject({
+			keptId: b,
+			mergedId: e,
+			item: { status: "resolved", mergeId: expect.any(String) },
+		});
+		expect(JSON.parse(required((await getReviewRow(c.db, id)).resolution_json))).toMatchObject({
+			mergeId: result.item.mergeId,
+		});
+		await undoMergePeople(c, e, actor, result.item.mergeId);
+		expect(await getReviewRow(c.db, id)).toEqual(before);
+	});
+
+	it("undo leaves a pair resolved by a different merge closed", async () => {
+		const a = await add("Ann"),
+			b = await add("Ben"),
+			d = await add("Dee");
+		const id = required(await pair(a, d));
+		await merge(a, b);
+		await merge(d, b);
+		await undo(a);
+		await merge(a, b);
+		const closed = await getReviewRow(c.db, id);
+		expect(closed.status).toBe("resolved");
+		await undo(d);
+		expect(await getReviewRow(c.db, id)).toEqual(closed);
+	});
+
+	it("undo preserves a refreshed face shortlist", async () => {
+		const a = await add("Ann"),
+			b = await add("Ben"),
+			d = await add("Dee");
+		const faceId = await insertFace(c, vec);
+		const offer = (personId: string) =>
+			openReviewItem(c.db, c.now().toISOString(), {
+				kind: "face_match",
+				subjectKey: key.faceMatch(faceId),
+				payload: { faceId, candidates: [{ personId, similarity: 0.9 }] },
+			});
+		const id = required(await offer(a));
+		await merge(a, b);
+		await offer(d);
+		const refreshed = await getReviewRow(c.db, id);
+		await undo(a);
+		expect(await getReviewRow(c.db, id)).toEqual(refreshed);
+	});
+
+	it("a second tab cannot answer a face question after another tab answered it", async () => {
+		const a = await add("Ann");
+		await insertFace(c, vec, { personId: a });
+		const face = await insertFace(c, vec);
+		await suggestForFace(c.db, c.now().toISOString(), face);
+		const id = required((await reviews())[0]).id;
+		const hold = new Hold(readsTable("review_item"));
+		const stale = answerReviewItem(
+			{ ...c, db: c.db.withPlugin(hold) },
+			id,
+			{ action: "reject_face" },
+			actor,
+		);
+		await hold.reached;
+		try {
+			await answer(id, { action: "dismiss" });
+		} finally {
+			hold.release();
+		}
+		await expect(stale).rejects.toMatchObject({
+			code: "conflict",
+			message: "This question is already answered",
 		});
 	});
 });
