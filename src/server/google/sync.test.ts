@@ -15,6 +15,7 @@ import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { savePerson } from "../domain/people.ts";
 import { answerReviewItem } from "../domain/review-actions.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
+import { bulkTag, createTag, deleteTag, mergeTags, updateTag } from "../domain/tags.ts";
 import { getJob } from "../jobs/queue.ts";
 import { cancelSend, dailySend, googleStatus, googleWorker, queueSend } from "./jobs.ts";
 import { peopleApi } from "./people.ts";
@@ -104,21 +105,34 @@ describe("Google Contacts", () => {
 		expect((await client.request(used)).status).toBe(400);
 		expect((await status()).email).toBe("me@example.com");
 	});
-	it.each(["missing scope", "unverified", "invalid email"])(
-		"rejects an ID token with %s and explains Data Access",
+	it.each(["missing scope", "missing email", "unverified email", "invalid email"])(
+		"revokes a refused grant with %s and explains Data Access",
 		async (problem) => {
 			const callback = await authorization();
 			for (const grant of control().google.codes.values()) {
 				if (problem === "missing scope") grant.scopes = ["openid"];
-				if (problem === "unverified") grant.verified = false;
+				if (problem === "missing email") delete grant.email;
+				if (problem === "unverified email") grant.verified = false;
 				if (problem === "invalid email") grant.email = "invalid";
 			}
 			const response = await client.request(callback);
 			expect(response.status).toBe(409);
 			expect(await response.text()).toContain("email scope under Data Access");
 			expect(await status()).toMatchObject({ connected: false, email: null });
+			expect(control().google.revoked).toHaveLength(1);
+			expect(control().google.refresh.size).toBe(0);
 		},
 	);
+	it("still explains Data Access when revocation fails", async () => {
+		control().google.emailVerified = false;
+		const callback = await authorization();
+		control().enqueue({}, { status: 400 });
+		const response = await client.request(callback);
+		expect(response.status).toBe(409);
+		expect(await response.text()).toContain("email scope under Data Access");
+		expect(calls("/revoke")).toHaveLength(1);
+		expect((await status()).connected).toBe(false);
+	});
 	it("requires a public URL and an owner session for connections and sends, permits read status", async () => {
 		runtime.config.publicUrl = null;
 		expect((await client.request("/api/google/start", start)).status).toBe(409);
@@ -218,7 +232,7 @@ describe("Google Contacts", () => {
 		async (code) => {
 			await connect();
 			await seed();
-			control().enqueue({}, { status: code, retryAfterSeconds: 0 });
+			control().enqueue({}, {}, { status: code, retryAfterSeconds: 0 });
 			expect(await send()).toMatchObject({ failed: 1, httpStatus: code });
 			expect(calls("batchCreateContacts")).toHaveLength(1);
 			expect(await status()).toMatchObject({ pending: 1, linkEmail: "me@example.com" });
@@ -228,7 +242,7 @@ describe("Google Contacts", () => {
 	it("retries a create Google refused with 429", async () => {
 		await connect();
 		await seed();
-		control().enqueue({}, { status: 429, retryAfterSeconds: 0 });
+		control().enqueue({}, {}, { status: 429, retryAfterSeconds: 0 });
 		expect(await send()).toMatchObject({ created: 1, failed: 0 });
 		expect(calls("batchCreateContacts")).toHaveLength(2);
 		expect((await status()).pending).toBe(0);
@@ -346,6 +360,279 @@ describe("Google Contacts", () => {
 	const membership = (contactGroupResourceName: string) => ({
 		contactGroupMembership: { contactGroupResourceName },
 	});
+	const star = membership("contactGroups/starred");
+	const myContacts = membership("contactGroups/myContacts");
+	const userGroups = () =>
+		[...control().google.groups.values()].filter((g) => g.groupType === "USER_CONTACT_GROUP");
+	const groupWrites = () =>
+		control().requests.filter((r) => r.method === "PUT" && r.path.startsWith("/v1/contactGroups/"));
+	const marker = (value: string) => ({ key: "myNetworkTag", value });
+	const other = { key: "other", value: "keep" };
+	async function tagEveryone(name: string, category: "industry" | "region" = "industry") {
+		const { ctx } = runtime;
+		const ids = (await ctx.db.selectFrom("person").select("id").execute()).map((p) => p.id);
+		return (await bulkTag(ctx, ids, { name, category }, "add", "owner")).tag;
+	}
+	it("renames one marked group without resending contacts or conflicting with a star", async () => {
+		await connect();
+		await seed(2);
+		const tag = await tagEveryone("North");
+		expect(await send()).toMatchObject({ created: 2 });
+		const google = control().google;
+		const [group] = userGroups();
+		if (!group) throw new Error("Missing Google label");
+		expect(group.clientData).toEqual([marker(tag.id)]);
+		group.clientData.push(other);
+		const { resource_name, person_id } = await firstLink();
+		const label = membership(group.resourceName);
+		google.edit(resource_name, { memberships: [star, label, myContacts] });
+		await updateTag(runtime.ctx, tag.id, { ...tag, name: "South" }, "owner");
+		expect(await send()).toMatchObject({ unchanged: 2, updated: 0, conflicts: 0 });
+		expect(groupWrites()).toHaveLength(1);
+		expect(calls("batchUpdateContacts")).toHaveLength(0);
+		expect(userGroups()).toEqual([
+			{ ...group, name: "South", clientData: [marker(tag.id), other] },
+		]);
+		for (const contact of google.contacts.values())
+			expect(contact.memberships).toContainEqual(label);
+		// A later field edit exercises the saved remote hash against Google's new etag.
+		await runtime.ctx.db
+			.updateTable("person")
+			.set({ note: "edited" })
+			.where("id", "=", person_id)
+			.execute();
+		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+		expect(google.contacts.get(resource_name)?.memberships).toEqual([myContacts, label, star]);
+		expect(groupWrites()).toHaveLength(1);
+	});
+	it("renames and re-marks one group in a single send with the etag Google returned", async () => {
+		await connect();
+		await seed();
+		const tag = await tagEveryone("Before");
+		await send();
+		const [group] = userGroups();
+		if (!group) throw new Error("Missing Google label");
+		const { resourceName } = group;
+		// Another category's tag takes the new name before any send gives it a label.
+		const region = await tagEveryone("After", "region");
+		await updateTag(runtime.ctx, tag.id, { ...tag, name: "After" }, "owner");
+		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+		expect(groupWrites()).toHaveLength(2);
+		expect(userGroups()).toMatchObject([
+			{ resourceName, name: "After", clientData: [tag.id, region.id].sort().map(marker) },
+		]);
+		for (const contact of control().google.contacts.values())
+			expect(contact.memberships).toEqual([myContacts, membership(resourceName)]);
+	});
+	it("removes deleted and merged tags from linked contacts while keeping empty groups", async () => {
+		await connect();
+		await seed(2);
+		const { ctx } = runtime;
+		const deleted = await tagEveryone("Old");
+		const merged = await tagEveryone("Source");
+		const kept = await createTag(ctx, { name: "Target", category: "industry" }, "owner");
+		await send();
+		const google = control().google;
+		const labels = userGroups();
+		expect(labels).toHaveLength(2);
+		const personal = membership(google.addGroup("Personal").resourceName);
+		for (const name of google.contacts.keys()) {
+			google.edit(name, {
+				memberships: [myContacts, ...labels.map((g) => membership(g.resourceName)), star, personal],
+			});
+		}
+		await deleteTag(ctx, deleted.id, "owner");
+		await mergeTags(ctx, kept.id, merged.id, "owner");
+		expect(await send()).toMatchObject({ updated: 2, conflicts: 0 });
+		const target = userGroups().find((g) => g.name === kept.name);
+		if (!target) throw new Error("Missing merge target");
+		expect(target.clientData).toEqual([marker(kept.id)]);
+		for (const contact of google.contacts.values())
+			expect(contact.memberships).toEqual([
+				myContacts,
+				membership(target.resourceName),
+				star,
+				personal,
+			]);
+		for (const group of labels) expect(google.groups.get(group.resourceName)).toEqual(group);
+	});
+	it("adopts matching unmarked and orphaned groups without changing unrelated client data", async () => {
+		await connect();
+		await seed();
+		const a = await tagEveryone("Adopt");
+		const b = await tagEveryone("Restored");
+		const google = control().google;
+		const adopt = google.addGroup(a.name, [other, other]);
+		const restored = google.addGroup(b.name, [marker(newId()), other]);
+		const untouched = google.addGroup("Private", [other]);
+		expect(await send()).toMatchObject({ created: 1 });
+		expect(adopt.clientData).toEqual([other, other, marker(a.id)]);
+		expect(restored.clientData).toEqual([other, marker(b.id)]);
+		expect(untouched.clientData).toEqual([other]);
+		expect(userGroups()).toHaveLength(3);
+		expect(await send()).toMatchObject({ unchanged: 1 });
+		expect(
+			groupWrites()
+				.map((r) => r.path)
+				.sort(),
+		).toEqual([adopt, restored].map((g) => `/v1/${g.resourceName}`).sort());
+	});
+	it("adopts the 409 target and retires the old group even across a failed contact write", async () => {
+		await connect();
+		await seed();
+		const tag = await tagEveryone("Before");
+		await send();
+		const google = control().google;
+		const [old] = userGroups();
+		if (!old) throw new Error("Missing Google label");
+		old.clientData.push(other);
+		const target = google.addGroup("Taken", [other]);
+		await updateTag(runtime.ctx, tag.id, { ...tag, name: target.name }, "owner");
+		control().enqueue({}, {}, {}, {}, {}, {}, { status: 400 });
+		expect(await send()).toMatchObject({ failed: 1, httpStatus: 400 });
+		expect(groupWrites().map((r) => r.responseStatus)).toEqual([409, 200, 200]);
+		expect(target.clientData).toEqual([other, marker(tag.id)]);
+		expect(old.clientData).toEqual([other, marker("retired")]);
+		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+		expect(await send()).toMatchObject({ updated: 0, unchanged: 1 });
+		expect(groupWrites()).toHaveLength(3);
+		expect(userGroups()).toHaveLength(2);
+		expect(google.contacts.get((await firstLink()).resource_name)?.memberships).toEqual([
+			myContacts,
+			membership(target.resourceName),
+		]);
+	});
+	it("adopts a rename target created after the group list was read", async () => {
+		await connect();
+		await seed();
+		const tag = await tagEveryone("First");
+		await send();
+		await updateTag(runtime.ctx, tag.id, { ...tag, name: "Second" }, "owner");
+		control().enqueue({}, {}, { delayMs: 300 });
+		const running = send();
+		await waitFor(() => groupWrites().length === 1);
+		const target = control().google.addGroup("Second", [other]);
+		expect(await running).toMatchObject({ updated: 1, conflicts: 0 });
+		expect(target.clientData).toEqual([other, marker(tag.id)]);
+		expect(control().google.contacts.get((await firstLink()).resource_name)?.memberships).toEqual([
+			myContacts,
+			membership(target.resourceName),
+		]);
+	});
+	it("adopts an existing label even when no selected person carries that tag", async () => {
+		await connect();
+		await seed();
+		await send();
+		const tag = await createTag(runtime.ctx, { name: "Unused", category: "industry" }, "owner");
+		const existing = control().google.addGroup(tag.name);
+		expect(await send()).toMatchObject({ unchanged: 1 });
+		expect(existing.clientData).toEqual([marker(tag.id)]);
+		expect(userGroups()).toHaveLength(1);
+		expect(calls("batchUpdateContacts")).toHaveLength(0);
+	});
+	it("changes the outbound hash when a replacement tag reuses the same Google group", async () => {
+		await connect();
+		await seed();
+		const original = await tagEveryone("Clients");
+		await send();
+		const before = await firstLink();
+		const [group] = userGroups();
+		await deleteTag(runtime.ctx, original.id, "owner");
+		const replacement = await tagEveryone(original.name);
+		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+		const after = await firstLink();
+		expect(after.fields_hash).not.toBe(before.fields_hash);
+		expect(after.remote_hash).toBe(before.remote_hash);
+		expect(userGroups()).toEqual([{ ...group, clientData: [marker(replacement.id)] }]);
+	});
+	it("honors group field masks, rejects duplicate creates and protects system names", async () => {
+		await connect();
+		const token = await peopleApi(runtime.ctx).authenticate();
+		const request = (path: string, method = "GET", body?: unknown) =>
+			fetch(`${mock().url}/v1/contactGroups${path}`, {
+				method,
+				headers: { authorization: `Bearer ${token}` },
+				...(body ? { body: JSON.stringify(body) } : {}),
+			});
+		const group = control().google.addGroup("Private", [other]);
+		const listed = await request("?groupFields=clientData,memberCount,metadata");
+		expect(await listed.json()).toEqual({
+			contactGroups: [...control().google.groups.values()].map(
+				({ resourceName, etag, clientData }) => ({
+					resourceName,
+					etag,
+					clientData,
+					memberCount: 0,
+					metadata: { deleted: false },
+				}),
+			),
+		});
+		expect((await request("", "POST", { contactGroup: { name: group.name } })).status).toBe(409);
+		const stale = { resourceName: group.resourceName, etag: "stale", name: "Renamed" };
+		expect(
+			(await request(`/${group.resourceName.split("/")[1]}`, "PUT", { contactGroup: stale }))
+				.status,
+		).toBe(400);
+		expect(control().google.groups.get(group.resourceName)?.name).toBe("Private");
+		for (const name of ["myContacts", "starred"]) {
+			const resourceName = `contactGroups/${name}`;
+			const etag = control().google.groups.get(resourceName)?.etag;
+			const contactGroup = { resourceName, etag, name: "Changed" };
+			expect(
+				(await request(`/${name}`, "PUT", { contactGroup, updateGroupFields: "name" })).status,
+			).toBe(400);
+			expect(control().google.groups.get(contactGroup.resourceName)?.name).toBe(name);
+		}
+	});
+	it("shares one Google label across categories until the tag names diverge", async () => {
+		await connect();
+		await seed();
+		const a = await tagEveryone("Shared");
+		const b = await tagEveryone("Shared", "region");
+		await send();
+		expect(userGroups()).toHaveLength(1);
+		expect(userGroups()[0]?.clientData).toEqual([marker(a.id), marker(b.id)]);
+		await updateTag(runtime.ctx, b.id, { ...b, name: "West" }, "owner");
+		expect(await send()).toMatchObject({ updated: 1 });
+		expect(userGroups()).toMatchObject([
+			{ name: "Shared", clientData: [marker(a.id)] },
+			{ name: "West", clientData: [marker(b.id)] },
+		]);
+	});
+	it("shows label names in Review and removes deleted labels on Send mine", async () => {
+		await connect();
+		await seed();
+		const tag = await tagEveryone("Former");
+		await tagEveryone("Current");
+		await send();
+		const google = control().google;
+		const { resource_name } = await firstLink();
+		const keep = google.addGroup("Personal");
+		google.edit(resource_name, { phoneNumbers: [{ value: "123" }] });
+		await deleteTag(runtime.ctx, tag.id, "owner");
+		expect(await send()).toMatchObject({ conflicts: 1 });
+		const row = await question();
+		const payload = googleConflictSchema.parse(JSON.parse(row.payload_json));
+		expect(payload.mine.labels).toEqual(["Current"]);
+		expect(payload.google.labels).toEqual(["Current", "Former"]);
+		google.edit(resource_name, {
+			memberships: [star, ...userGroups().map((g) => membership(g.resourceName))],
+		});
+		await answerReviewItem(
+			runtime.ctx,
+			row.id,
+			{ action: "google_conflict", decision: "send_mine", etag: payload.etag, hash: payload.hash },
+			"owner",
+		);
+		const current = userGroups().find((g) => g.name === "Current");
+		if (!current) throw new Error("Missing current label");
+		expect(google.contacts.get(resource_name)?.memberships).toEqual([
+			myContacts,
+			membership(current.resourceName),
+			star,
+			membership(keep.resourceName),
+		]);
+	});
 	it("preserves stars and Google-only labels, removes old tags and reviews only managed fields", async () => {
 		await connect();
 		const { ctx } = runtime;
@@ -353,9 +640,8 @@ describe("Google Contacts", () => {
 		await send();
 		const google = control().google;
 		const { resource_name } = await firstLink();
-		const managed = [...google.groups.values()].map(membership);
-		const keep = [membership("contactGroups/starred"), membership("contactGroups/friends")];
-		google.groups.set("Friends", "contactGroups/friends");
+		const managed = userGroups().map((g) => membership(g.resourceName));
+		const keep = [star, membership(google.addGroup("Friends").resourceName)];
 		google.edit(resource_name, { memberships: [...managed.reverse(), ...keep] });
 		await ctx.db.deleteFrom("person_tag").where("person_id", "=", saved.id).execute();
 		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
@@ -482,7 +768,7 @@ describe("Google Contacts", () => {
 	it("pauses after an uncertain create until the owner confirms retry and revokes on disconnect", async () => {
 		await connect();
 		await seed();
-		control().enqueue({}, { body: "malformed" });
+		control().enqueue({}, {}, { body: "malformed" });
 		expect(await send()).toMatchObject({ failed: 1, error: "upstream_failed" });
 		expect((await status()).pending).toBe(1);
 		expect((await client.request("/api/google/send", post)).status).toBe(409);
@@ -535,6 +821,38 @@ describe("Google Contacts", () => {
 			expect(await send()).toMatchObject({ unchanged: 1 });
 		},
 	);
+	it("keeps Google's version for a person whose new tag has no Google label yet", async () => {
+		await connect();
+		await seed();
+		await send();
+		const { ctx } = runtime;
+		const { resource_name } = await firstLink();
+		const google = control().google;
+		google.edit(resource_name, { biographies: [{ value: "theirs" }] });
+		await ctx.db.updateTable("person").set({ note: "mine" }).execute();
+		expect(await send()).toMatchObject({ conflicts: 1 });
+		const asked = googleConflictSchema.parse(JSON.parse((await question()).payload_json));
+		// Tagging after the question changes my version, so the first answer only refreshes it.
+		await tagEveryone("Fresh");
+		const answer = async (hash: string, etag: string) =>
+			answerReviewItem(
+				ctx,
+				(await question()).id,
+				{ action: "google_conflict", decision: "keep_google", etag, hash },
+				"owner",
+			);
+		await expect(answer(asked.hash, asked.etag)).rejects.toMatchObject({ code: "conflict" });
+		const refreshed = googleConflictSchema.parse(JSON.parse((await question()).payload_json));
+		expect(refreshed.mine.labels).toEqual(["Fresh"]);
+		expect(userGroups().map((g) => g.name)).toEqual([]);
+		expect((await answer(refreshed.hash, refreshed.etag)).item.status).toBe("resolved");
+		expect(google.contacts.get(resource_name)).toMatchObject({
+			biographies: [{ value: "theirs" }],
+			memberships: [myContacts],
+		});
+		expect(userGroups().map((g) => g.name)).toEqual(["Fresh"]);
+		expect(await send()).toMatchObject({ unchanged: 1 });
+	});
 	it("selects any chosen tag, transfers a link on merge and undo, never removes a Google contact", async () => {
 		await connect();
 		const { ctx } = runtime;
@@ -560,7 +878,7 @@ describe("Google Contacts", () => {
 			).status,
 		).toBe(200);
 		expect(await send()).toMatchObject({ created: 1 });
-		expect(control().google.groups.size).toBe(2);
+		expect(userGroups()).toHaveLength(2);
 		await mergePeople(ctx, kept.id, first.id, "owner");
 		const linked = async () =>
 			(await ctx.db.selectFrom("google_link").selectAll().executeTakeFirstOrThrow()).person_id;
@@ -587,7 +905,7 @@ describe("Google Contacts", () => {
 		});
 		await dailySend(ctx);
 		expect((await queueSend(ctx)).created).toBe(false);
-		control().enqueue({}, { delayMs: 160 });
+		control().enqueue({}, {}, { delayMs: 160 });
 		const work = googleWorker(ctx);
 		work.start();
 		await waitFor(() => calls("batchCreateContacts").length === 1);
@@ -598,7 +916,7 @@ describe("Google Contacts", () => {
 		await dailySend(ctx);
 		expect((await status()).active).toBe(false);
 		await ctx.db.updateTable("person").set({ note: "edited" }).execute();
-		control().enqueue({}, { delayMs: 150 });
+		control().enqueue({}, {}, { delayMs: 150 });
 		await queueSend(ctx);
 		work.start();
 		await waitFor(() => calls("batchGet").length === 1);

@@ -11,10 +11,11 @@ import {
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { AnyOrder } from "../../../test/helpers/staging.ts";
 import { peopleQuerySchema } from "../../shared/api.ts";
 import type { AppContext } from "../context.ts";
 import { createFaceProvision } from "../face/provision.ts";
-import { createCard } from "./cards.ts";
+import { createCard, refreshDraftCandidates } from "./cards.ts";
 import { confirmedFaceCounts } from "./face-status.ts";
 import {
 	addPersonPhoto,
@@ -31,8 +32,10 @@ import {
 	matchEmbedding,
 	matchFace,
 	rejectFace,
+	removeUnmatchedFace,
 	scanPersonPhoto,
 	setAvatar,
+	storePersonPhoto,
 	suggestForFace,
 	unassignFace,
 } from "./faces.ts";
@@ -71,6 +74,151 @@ describe("faces", () => {
 	const questions = async (status: "open" | "resolved" | "dismissed" = "open") =>
 		(await listReviewItems(ctx.db, reviewQuerySchema.parse({ status, kind: "face_match" }))).items;
 	const options = { model: TEST_FACE_MODEL, threshold: 0.363 };
+
+	it("skips damaged vectors and keeps the strongest match across tied portraits", async () => {
+		const first = await add("林玉");
+		const second = await add("王怡");
+		const vector = embedding({ 0: 1 });
+		await insertFace(ctx, vector, { personId: second });
+		const early = await insertFace(ctx, vector, { personId: first });
+		const late = await insertFace(ctx, vector, { personId: first });
+		const broken = await insertFace(ctx, vector, { personId: await add("陳宇") });
+		await ctx.db
+			.updateTable("face")
+			.set({ embedding: Buffer.alloc(4) })
+			.where("id", "=", broken)
+			.execute();
+		await ctx.db
+			.updateTable("face")
+			.set({ landmarks_json: "[{}]" })
+			.where("id", "=", early)
+			.execute();
+		const db = ctx.db.withPlugin(new AnyOrder());
+		for (let i = 0; i < 8; i++) {
+			expect((await getPerson(db, first)).faces).toMatchObject([
+				{ id: early, landmarks: [] },
+				{ id: late },
+			]);
+			expect((await matchEmbedding(db, vector, options)).map((c) => c.personId)).toEqual([
+				first,
+				second,
+			]);
+		}
+		const weak = await insertFace(ctx, towards(0, 0.7, 1));
+		expect(await faceMatchesForFaces(ctx.db, [early, weak])).toEqual(
+			new Map([
+				[first, 1],
+				[second, 1],
+			]),
+		);
+	});
+
+	it("skips damaged lookalikes and never guesses from a truncated confirmation", async () => {
+		const personId = await add("王怡");
+		const vector = embedding({ 0: 1 });
+		const probe = await insertFace(ctx, vector);
+		const damaged = await insertFace(ctx, vector);
+		const valid = await insertFace(ctx, vector);
+		await ctx.db
+			.updateTable("face")
+			.set({ embedding: Buffer.alloc(4) })
+			.where("id", "in", [probe, damaged])
+			.execute();
+		await inTx((tx) => assignFace(tx, at(), probe, personId, { actor: "owner" }));
+		expect(await questions()).toEqual([]);
+		await inTx((tx) => assignFace(tx, at(), valid, personId, { actor: "owner" }));
+		expect(await questions()).toEqual([]);
+		expect((await getPerson(ctx.db, personId)).faces).toHaveLength(2);
+	});
+
+	it("ignores a lookalike without a source picture during backfill", async () => {
+		const personId = await add("林玉");
+		const vector = embedding({ 0: 1 });
+		const photoId = await insertPhoto(ctx, { personId, facesModel: "old" });
+		const confirmed = await insertFace(ctx, vector, { personId, photoId, model: "old" });
+		// Both source columns are nullable in a restored database.
+		const orphan = await insertFace(ctx, vector);
+		await ctx.db
+			.updateTable("face")
+			.set({ person_photo_id: null })
+			.where("id", "=", orphan)
+			.execute();
+		engine.next({ vector });
+		expect((await scanPersonPhoto(ctx, photoId, "job")).faceIds).toEqual([confirmed]);
+		expect(await questions()).toEqual([]);
+		expect((await getPerson(ctx.db, personId)).faces).toMatchObject([{ id: confirmed }]);
+	});
+
+	it("refuses missing inputs and a photo for a merged person", async () => {
+		const id = await add("林玉");
+		await mergePeople(ctx, await add("林鈺"), id, "owner");
+		const bytes = await photoBytes();
+		await expect(
+			storePersonPhoto(ctx, { personId: id, cardId: null, bytes }),
+		).rejects.toMatchObject({ code: "conflict" });
+		await expect(
+			storePersonPhoto(ctx, { personId: null, cardId: "gone", bytes }),
+		).rejects.toMatchObject({ code: "not_found" });
+		await expect(setAvatar(ctx, "gone", null, "owner")).rejects.toMatchObject({
+			code: "not_found",
+		});
+		await expect(matchFace(ctx.db, "gone")).rejects.toMatchObject({ code: "not_found" });
+		expect(await ctx.db.selectFrom("person_photo").select("id").execute()).toEqual([]);
+	});
+
+	it("deletes an unfiled photo and refuses a late scan", async () => {
+		const id = await insertPhoto(ctx);
+		const face = await insertFace(ctx, embedding({ 0: 1 }), { photoId: id });
+		await deletePersonPhoto(ctx, id, "owner");
+		await expect(scanPersonPhoto(ctx, id, "job")).rejects.toMatchObject({ code: "not_found" });
+		await expect(matchFace(ctx.db, face)).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("refreshes a solo portrait on a draft without suggesting its confirmed owner", async () => {
+		const personId = await add("林玉");
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		const photoId = await insertPhoto(ctx, { personId, cardId: card.id, facesModel: "" });
+		const publish = vi.spyOn(ctx.events, "publish");
+		engine.next({ vector: embedding({ 0: 1 }) });
+		const scan = await scanPersonPhoto(ctx, photoId, "job", refreshDraftCandidates);
+		expect(scan.suggestions).toEqual([]);
+		expect((await getPerson(ctx.db, personId)).faces).toMatchObject([{ id: scan.faceIds[0] }]);
+		expect(publish).toHaveBeenCalledWith({ type: "person", personId });
+	});
+
+	it("preserves a claim with an unreadable box until removal and updates the card", async () => {
+		const personId = await add("林玉");
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		const photoId = await insertPhoto(ctx, { personId, cardId: card.id, facesModel: "old" });
+		const vector = embedding({ 0: 1 });
+		const id = await insertFace(ctx, vector, { personId, photoId, model: "old" });
+		await ctx.db.updateTable("face").set({ box_json: "{}" }).where("id", "=", id).execute();
+		engine.next({ vector });
+		await scanPersonPhoto(ctx, photoId, "job");
+		expect(await confirmedFaceCounts(ctx.db, engine.model)).toMatchObject({ unmatched: 1 });
+		await expect(removeUnmatchedFace({ ...ctx, faces: null }, id, "owner")).rejects.toMatchObject({
+			code: "not_configured",
+		});
+		const publish = vi.spyOn(ctx.events, "publish");
+		expect(await removeUnmatchedFace(ctx, id, "owner")).toBe(card.id);
+		expect(publish).toHaveBeenCalledWith({ type: "card", cardId: card.id });
+		expect((await getPerson(ctx.db, personId)).faces).toEqual([]);
+	});
+
+	it("reports an unavailable engine when search arrives during shutdown", async () => {
+		const models = createFaceProvision({
+			modelDir: runtime.dataDir,
+			mode: "manual",
+			log: ctx.log,
+			files: [],
+			createEngine: async () => engine,
+		});
+		await models.load();
+		await models.close();
+		await expect(
+			findByFace({ ...ctx, faceModels: models, faces: models.engine }, await photoBytes()),
+		).rejects.toMatchObject({ code: "not_configured", details: { faceModels: "ready" } });
+	});
 
 	it("stores an embedding as bytes and reads the same numbers back", () => {
 		const vector = towards(3, 0.8, 40);

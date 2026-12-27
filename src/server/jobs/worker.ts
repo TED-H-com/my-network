@@ -64,6 +64,7 @@ const MAX_REQUESTED_DELAY_MS = 3_600_000;
 export function isRetryable(error: unknown): boolean {
 	if (!(error instanceof AppError)) return true;
 	switch (error.code) {
+		case "busy":
 		case "upstream_timeout":
 		case "rate_limited":
 		case "internal":

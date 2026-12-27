@@ -14,6 +14,7 @@ export const ERROR_CODES = [
 	"quota_exceeded",
 	"not_configured",
 	"upstream_failed",
+	"busy",
 	"upstream_timeout",
 	"internal",
 ] as const;
@@ -32,6 +33,7 @@ export const HTTP_STATUS: Readonly<Record<ErrorCode, number>> = {
 	quota_exceeded: 429,
 	not_configured: 409,
 	upstream_failed: 502,
+	busy: 503,
 	upstream_timeout: 504,
 	internal: 500,
 };

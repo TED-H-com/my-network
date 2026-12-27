@@ -102,6 +102,12 @@ export const peopleApi = {
 			`${personPath(id)}/avatar`,
 			jsonBody("PUT", api.avatarSetSchema.parse({ faceId })),
 		),
+	unassign: (id: string, rejectPersonId: string) =>
+		request(
+			`/api/faces/${encodeURIComponent(id)}/unassign`,
+			api.faceSuggestionSchema,
+			jsonBody("POST", api.faceUnassignSchema.parse({ rejectPersonId })),
+		),
 	decide: (id: string, personId: string, action: "assign" | "reject") =>
 		requestNoContent(
 			`/api/faces/${encodeURIComponent(id)}/${action}`,

@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { embedding, insertFace } from "../../../test/helpers/faces.ts";
+import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { AppContext } from "../context.ts";
+import { createCard } from "./cards.ts";
+import { mergeOrganizations, mergePeople } from "./merge.ts";
 import { savePerson } from "./people.ts";
 import { loadPersonDetails, loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
 import { type ApplyOptions, applyPersonEdit } from "./person-edit.ts";
@@ -274,5 +278,83 @@ describe("applyPersonEdit", () => {
 		expect(lines).toContain("0912345678");
 		expect(lines).toContain("886912345678");
 		expect(lines).toContain("半导体");
+	});
+
+	describe("editing linked records", () => {
+		it("drops blank rows but retains a role with only a contact", async () => {
+			const edit = person(
+				{},
+				{
+					identities: [
+						identity({}, [{ latin: "  " }], { contacts: [contact("email", " ")] }),
+						identity({}, [], { contacts: [contact("phone", "123")] }),
+					],
+				},
+			);
+			const { personId } = await save(ctx, null, edit);
+			expect((await detail(ctx, personId)).identities).toMatchObject([
+				{ isPrimary: true, titles: [], contacts: [{ value: "123" }] },
+			]);
+		});
+
+		it("refuses missing and foreign links without changing either person", async () => {
+			const { personId } = await save(ctx, null, wangDaming());
+			const other = await save(ctx, null, person({ latin: "Lin" }));
+			const before = await detail(ctx, personId);
+			const original = await detail(ctx, other.personId);
+			const card = await createCard(ctx, { front: await renderTestCard() });
+			const foreignTitle = before.identities[0]?.titles[0];
+			const foreignContact = before.contacts[0];
+			expect.assert(foreignTitle && foreignContact);
+			const changes: Partial<PersonEdit>[] = [
+				{ identities: [identity({}, [], { cardIds: ["gone"] })] },
+				{ identities: [identity({}, [], { cardIds: [card.id] })] },
+				{ identities: [identity({}, [], { organizationId: "gone" })] },
+				{
+					identities: [
+						identity({}, [], {
+							titles: [{ id: foreignTitle.id, title: foreignTitle.title, isCurrent: true }],
+						}),
+					],
+				},
+				{ contacts: [contact("email", "other@example.test", { id: foreignContact.id })] },
+			];
+			for (const change of changes) {
+				await expect(
+					save(ctx, other.personId, person({ latin: "Changed" }, change)),
+				).rejects.toMatchObject({ code: "bad_request" });
+			}
+			expect(await detail(ctx, personId)).toEqual(before);
+			expect(await detail(ctx, other.personId)).toEqual(original);
+		});
+
+		it("accepts only a confirmed face of the person as the chosen avatar", async () => {
+			const edit = person({ latin: "Lin" });
+			const { personId } = await save(ctx, null, edit);
+			const own = await insertFace(ctx, embedding({ 1: 1 }), { personId });
+			const unclaimed = await insertFace(ctx, embedding({ 2: 1 }));
+			await save(ctx, personId, { ...edit, avatarFaceId: own });
+			for (const avatarFaceId of ["gone", unclaimed]) {
+				await expect(save(ctx, personId, { ...edit, avatarFaceId })).rejects.toMatchObject({
+					code: "bad_request",
+				});
+			}
+			expect((await detail(ctx, personId)).avatarFaceId).toBe(own);
+		});
+
+		it("redirects a merged organisation selection and refuses edits to a merged person", async () => {
+			const { personId } = await save(ctx, null, wangDaming());
+			const [kept, other] = (await detail(ctx, personId)).identities.map((i) => i.organization?.id);
+			expect.assert(kept && other);
+			await mergeOrganizations(ctx, kept, other, "owner");
+			const edit = person(
+				{ latin: "Lin" },
+				{ identities: [identity({}, [], { organizationId: other })] },
+			);
+			const created = await save(ctx, null, edit);
+			expect((await detail(ctx, created.personId)).identities[0]?.organization?.id).toBe(kept);
+			await mergePeople(ctx, personId, created.personId, "owner");
+			await expect(save(ctx, created.personId, edit)).rejects.toMatchObject({ code: "conflict" });
+		});
 	});
 });

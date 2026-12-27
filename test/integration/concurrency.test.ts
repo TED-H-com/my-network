@@ -1,4 +1,3 @@
-import SqliteDatabase from "better-sqlite3";
 import { sql } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkPassphrase, completeSetup, issueSetupCode } from "../../src/server/auth/setup.ts";
@@ -24,6 +23,7 @@ import {
 	TEST_DIALECT,
 	type TestRuntime,
 } from "../helpers/runtime.ts";
+import { withSqliteWriter } from "../helpers/sqlite.ts";
 import { Rendezvous, readsTable } from "../helpers/staging.ts";
 
 /**
@@ -277,34 +277,33 @@ describe.skipIf(TEST_DIALECT !== "sqlite")("waiting for the SQLite writer", () =
 	async function withWriter(run: () => Promise<void>, holdMs = 10 * busyMs) {
 		const { db, databaseLocation } = runtime.ctx;
 		await sql`pragma busy_timeout = ${sql.lit(busyMs)}`.execute(db);
-		const other = new SqliteDatabase(databaseLocation);
-		other.exec("begin immediate");
-		const release = setTimeout(() => other.exec("rollback"), holdMs);
-		const start = performance.now();
-		try {
-			await run();
-			return performance.now() - start;
-		} finally {
-			clearTimeout(release);
-			other.close();
-		}
+		return withSqliteWriter(databaseLocation, run, holdMs);
 	}
 
-	it("rejects a role merge after one busy timeout without changing the person", async () => {
+	it("returns 503 busy after one role merge timeout without changing the person", async () => {
 		const { ctx } = runtime;
 		const client = await signedInApp(runtime);
 		const saved = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
 		const [kept, merged] = saved.identities;
 		if (!kept || !merged) throw new Error("Expected two roles");
+		using log = vi.spyOn(ctx.log, "error");
+		using warn = vi.spyOn(ctx.log, "warn");
 		const elapsed = await withWriter(async () => {
 			const response = await client.request(`/api/people/${saved.id}/identities/${kept.id}/merge`, {
 				method: "POST",
 				body: JSON.stringify({ mergedId: merged.id, baseUpdatedAt: saved.updatedAt }),
 			});
-			expect(response.status).toBe(500);
-			expect(await response.json()).toMatchObject({
-				error: { code: "internal", message: "Something went wrong on the server" },
+			expect(response.status).toBe(503);
+			expect(response.headers.get("Retry-After")).toBe("3");
+			expect(await response.json()).toEqual({
+				error: {
+					code: "busy",
+					message: "Another My Network process is writing to the database. Try again in a moment.",
+					details: { retryAfterSeconds: 3 },
+				},
 			});
+			expect(log).not.toHaveBeenCalled();
+			expect(warn).toHaveBeenCalledWith("database busy", { method: "POST" });
 		});
 		expect(elapsed).toBeGreaterThanOrEqual(busyMs - 10);
 		expect(elapsed).toBeLessThan(10 * busyMs);

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import QRCode from "qrcode";
 import sharp from "sharp";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cardContact, draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
 import {
 	embedding,
@@ -15,12 +15,14 @@ import {
 	ScriptedFaceEngine,
 	TEST_FACE_MODEL,
 } from "../../../test/helpers/faces.ts";
+import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
+import { recordingLlm } from "../../../test/helpers/llm.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
-import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
+import { useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
 import { draftFromExtraction, emptyDraft } from "../../shared/extraction.ts";
 import { parseFailure } from "../../shared/failure.ts";
 import {
@@ -29,12 +31,16 @@ import {
 	intersectionOverUnion,
 	type Quad,
 } from "../../shared/geometry.ts";
+import * as factory from "../ai/factory.ts";
 import { sha256Hex } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
 import type { ModelFile } from "../face/models.ts";
 import { createFaceProvision } from "../face/provision.ts";
 import { generateScene } from "../imaging/synthetic.ts";
-import { createJobWorker } from "../jobs/worker.ts";
+import * as warp from "../imaging/warp.ts";
+import { claimJob } from "../jobs/queue.ts";
+import { createJobWorker, type JobWorker } from "../jobs/worker.ts";
+import { getAiUsage } from "./ai-usage.ts";
 import { CARD_JOBS, cardJobKey, enqueuePrepare } from "./card-queue.ts";
 import {
 	adjustCardImage,
@@ -44,14 +50,18 @@ import {
 	getCardDetail,
 	readWaitingCards,
 	refreshCardCandidates,
+	removeCardBack,
 	reprocessCard,
 	resetCardDraft,
 	saveCardDraft,
 	setCardSide,
 } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
+import { startDuplicateScan } from "./duplicate-scan.ts";
+import { CALIBRATION_JOB, queueCalibration } from "./face-calibration-job.ts";
 import { confirmedFaceCounts } from "./face-status.ts";
 import { assignFace, suggestForFace } from "./faces.ts";
+import { archiveCard } from "./lifecycle.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { type CardWork, cardJobHandlers, createCardWork, reconcileCards } from "./pipeline.ts";
 import { listReviewItems, reviewQuerySchema } from "./review.ts";
@@ -180,6 +190,59 @@ describe("the work on a captured card", () => {
 		(await listReviewItems(ctx.db, reviewQuerySchema.parse({ status }))).items;
 	const add = async (edit = person({ local: "王大明" })) =>
 		(await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner")).id;
+
+	async function duringMaintenance(
+		kind: typeof CALIBRATION_JOB | typeof CARD_JOBS.duplicates,
+		check: () => Promise<void>,
+	) {
+		runtime = await createTestRuntime({}, { faces: new ScriptedFaceEngine() });
+		ctx = runtime.ctx;
+		// Pause the handler after its first read of confirmed faces or active contacts.
+		const hold = new Hold(readsTable(kind === CALIBRATION_JOB ? "face" : "person"));
+		work = createCardWork({ ...ctx, db: ctx.db.withPlugin(hold) }, { pollMs: 60_000 });
+		work.startWorkers();
+		try {
+			if (kind === CALIBRATION_JOB) await queueCalibration(ctx);
+			else await startDuplicateScan(ctx);
+			await hold.reached;
+			await check();
+			expect(await jobs()).toContainEqual(expect.objectContaining({ kind, status: "running" }));
+		} finally {
+			hold.release();
+		}
+		await work.idle();
+		expect(await jobs()).toContainEqual(expect.objectContaining({ kind, status: "done" }));
+	}
+
+	it.each([CALIBRATION_JOB, CARD_JOBS.duplicates] as const)(
+		"prepares a newly captured card while %s is running",
+		async (kind) => {
+			await duringMaintenance(kind, async () => {
+				const card = await createCard(ctx, { front: await renderTestCard() });
+				await expect
+					.poll(jobs, { timeout: 10_000 })
+					.toContainEqual(expect.objectContaining({ kind: CARD_JOBS.prepare, status: "done" }));
+				expect((await getCardDetail(ctx.db, card.id)).processStatus).toBe("ready");
+			});
+		},
+	);
+
+	it("keeps calibration queued behind a duplicate scan while face backfill finishes", async () => {
+		await duringMaintenance(CARD_JOBS.duplicates, async () => {
+			await queueCalibration(ctx);
+			await insertPhoto(ctx, { facesModel: "" });
+			expect((await reconcileCards(ctx)).faces).toBe(true);
+			await expect
+				.poll(jobs, { timeout: 10_000 })
+				.toContainEqual(expect.objectContaining({ kind: CARD_JOBS.faces, status: "done" }));
+			expect(await jobs()).toContainEqual(
+				expect.objectContaining({ kind: CALIBRATION_JOB, status: "queued", attempts: 0 }),
+			);
+		});
+		expect(await jobs()).toContainEqual(
+			expect.objectContaining({ kind: CALIBRATION_JOB, status: "done" }),
+		);
+	});
 
 	it("processes a card without loading OpenCV on the main thread", async () => {
 		const running = await open({}, false);
@@ -980,6 +1043,497 @@ describe("the work on a captured card", () => {
 		).rejects.toMatchObject({ code: "not_found" });
 	});
 
+	describe("reading revision guard", () => {
+		let reader: JobWorker | undefined;
+
+		afterEach(async () => {
+			await reader?.stop();
+			reader = undefined;
+		});
+
+		async function prepared(env: Record<string, string> = aiEnv()) {
+			await open(env, false);
+			const { id } = await createCard(ctx, { front: await deskPhoto() });
+			await createJobWorker(ctx, cardJobHandlers(ctx).pictures).idle();
+			return id;
+		}
+
+		// Run just the reading, so a retake's preparation waits for our assertions.
+		function read(db = ctx.db) {
+			reader = createJobWorker(ctx, cardJobHandlers({ ...ctx, db }).reading);
+			return reader.idle();
+		}
+
+		const adjust = (id: string) =>
+			adjustCardImage(ctx, id, "front", { quad: null, rotation: 90 }, "owner");
+
+		const skipped = {
+			kind: CARD_JOBS.read,
+			status: "done",
+			attempts: 1,
+			result: { skipped: "out_of_date" },
+		};
+
+		async function changeStatus(id: string, action: "files" | "deletes") {
+			if (!runtime) throw new Error("no runtime");
+			const owner = await signedInApp(runtime);
+			const path = `/api/cards/${id}`;
+			const response =
+				action === "files"
+					? await owner.request(`${path}/confirm`, {
+							method: "POST",
+							headers: { "Content-Type": "application/json" },
+							body: JSON.stringify({
+								draft: draft({ local: "林雅婷" }, []),
+								personId: null,
+								baseUpdatedAt: null,
+								isSelf: false,
+								faceIds: [],
+								relationship: relationship(),
+							}),
+						})
+					: await owner.request(path, { method: "DELETE" });
+			expect(response.status).toBe(action === "files" ? 200 : 204);
+		}
+
+		it.each(["a photo change", "a photo change without a provider", "filing"])(
+			"skips image loading when %s precedes the reading status update",
+			async (change) => {
+				const id = await prepared(change === "a photo change without a provider" ? {} : aiEnv());
+				const checked = new Hold(readsTable("card"));
+				const get = vi.spyOn(ctx.blobs, "get");
+				const done = read(ctx.db.withPlugin(checked));
+				await checked.reached;
+				try {
+					if (change === "filing") await changeStatus(id, "files");
+					else await adjust(id);
+				} finally {
+					checked.release();
+				}
+				await done;
+				expect(get).not.toHaveBeenCalled();
+				expect(mock().control.requests).toHaveLength(0);
+				expect((await jobs())[1]).toEqual(skipped);
+			},
+		);
+
+		it.each(["adjusts the photo", "files the card"])(
+			"skips the provider when the owner %s during loading",
+			async (action) => {
+				const id = await prepared();
+				const get = ctx.blobs.get.bind(ctx.blobs);
+				vi.spyOn(ctx.blobs, "get").mockImplementationOnce(async (sha) => {
+					const bytes = await get(sha);
+					if (action === "files the card") await changeStatus(id, "files");
+					else await adjust(id);
+					return bytes;
+				});
+				await read();
+				expect(mock().control.requests).toHaveLength(0);
+				expect((await getAiUsage(ctx)).totals.calls).toBe(0);
+				expect((await jobs())[1]).toEqual(skipped);
+			},
+		);
+
+		function trackListeners() {
+			const subscribe = ctx.events.subscribe;
+			const removed = vi.fn();
+			const added = vi.spyOn(ctx.events, "subscribe").mockImplementation((listener) => {
+				const stop = subscribe(listener);
+				return () => {
+					stop();
+					removed();
+				};
+			});
+			return () => {
+				expect(added).toHaveBeenCalledTimes(1);
+				expect(removed).toHaveBeenCalledTimes(1);
+			};
+		}
+
+		async function heldReading(db = ctx.db, delayMs = 60_000) {
+			mock().control.enqueue({ value: reading(), delayMs });
+			const checkCleanup = trackListeners();
+			const done = read(db);
+			await waitFor(() => mock().control.requests.length === 1);
+			return { done, checkCleanup };
+		}
+
+		async function expectAbandoned() {
+			await waitFor(() => mock().control.requests[0]?.abandoned === true);
+			expect(mock().control.requests).toMatchObject([{ responseStatus: null }]);
+		}
+
+		describe("Read again", () => {
+			const press = (id: string, replaceDraft = false) => reprocessCard(ctx, id, { replaceDraft });
+			const readJobs = async () => (await jobs()).filter((job) => job.kind === CARD_JOBS.read);
+			const clean = { prepare: 0, read: 0, failed: 0, faces: false };
+
+			const holdUprightTurn = () =>
+				new Hold(
+					(query) =>
+						mock().control.requests[0]?.responseStatus === 200 && readsTable("card_image")(query),
+				);
+
+			async function restart() {
+				expect.assert(runtime);
+				runtime = await runtime.reopen();
+				ctx = runtime.ctx;
+				work = createCardWork(ctx);
+				expect(await work.start()).toEqual(clean);
+				await work.idle();
+			}
+
+			async function checkWaiting() {
+				for (const phase of ["periodic", "startup"] as const) {
+					expect(await reconcileCards(ctx, phase)).toEqual(clean);
+				}
+				expect(await readJobs()).toMatchObject([{ status: "running" }, { status: "queued" }]);
+				// Even another worker with a free slot must leave the follow-up alone.
+				expect(
+					await claimJob(ctx, ctx.now().toISOString(), {
+						workerId: "spare",
+						kinds: [CARD_JOBS.read],
+						leaseMs: 60_000,
+					}),
+				).toBeNull();
+			}
+
+			const chooseModel = (model: string) =>
+				saveAiSettings(ctx, {
+					provider: "openai-compatible",
+					model,
+					baseUrl: mock().url,
+					apiKey: MOCK_API_KEY,
+				});
+
+			it("joins an unclaimed reading", async () => {
+				const id = await prepared();
+				mock().control.enqueue({ value: reading() });
+				await press(id);
+				expect(await reconcileCards(ctx)).toEqual(clean);
+				await work?.idle();
+				expect(await readJobs()).toMatchObject([{ status: "done" }]);
+				expect(mock().control.requests).toHaveLength(1);
+				expect((await getCard(ctx.db, id)).extractionStatus).toBe("done");
+			});
+
+			it.each([
+				"before the call",
+				"during the call",
+				"three times during the call",
+				"during the upright turn",
+			])("runs one follow-up when pressed %s", async (phase) => {
+				const id = await prepared({});
+				await chooseModel("mock-gpt-small");
+				const typed = draft({ local: "林雅婷" }, [draftIdentity({ local: "我記得的公司" }, [])]);
+				if (phase === "before the call") await saveCardDraft(ctx, id, typed);
+				const before = new Hold(readsTable("card"));
+				const tail = holdUprightTurn();
+				const during = phase.includes("during the call");
+				mock().control.enqueue(
+					{
+						value: reading({ uprightRotation: "90", otherText: ["first"] }),
+						delayMs: during ? 1000 : 0,
+					},
+					{ value: reading({ otherText: ["second"] }) },
+				);
+				work = createCardWork(
+					{ ...ctx, db: ctx.db.withPlugin(before).withPlugin(tail) },
+					{ readConcurrency: 3, pollMs: 20 },
+				);
+				work.startWorkers();
+				try {
+					await before.reached;
+					if (phase === "before the call") {
+						expect(mock().control.requests).toHaveLength(0);
+						await press(id, true);
+					}
+					before.release();
+					if (during) {
+						await waitFor(() => mock().control.requests.length === 1);
+						await chooseModel("mock-gpt-large");
+						await press(id);
+						if (phase.startsWith("three")) {
+							await Promise.all([press(id), press(id)]);
+						}
+						await checkWaiting();
+						expect(mock().control.requests).toMatchObject([
+							{ responseStatus: null, abandoned: false },
+						]);
+					}
+					await tail.reached;
+					if (phase === "during the upright turn") {
+						expect((await getCard(ctx.db, id)).extractionStatus).toBe("done");
+						await press(id);
+					}
+					await checkWaiting();
+					expect(mock().control.requests).toMatchObject([
+						{ responseStatus: 200, abandoned: false },
+					]);
+					expect(await getCardDetail(ctx.db, id)).toMatchObject({
+						extractionStatus: "pending",
+						extraction: { otherText: ["first"] },
+						...(phase === "before the call" ? { draft: typed } : { draftSource: "ai" }),
+					});
+				} finally {
+					before.release();
+					tail.release();
+				}
+				await work.idle();
+				expect(mock().control.requests).toMatchObject([
+					{ responseStatus: 200, abandoned: false, model: "mock-gpt-small" },
+					{
+						responseStatus: 200,
+						abandoned: false,
+						model: during ? "mock-gpt-large" : "mock-gpt-small",
+					},
+				]);
+				expect(await readJobs()).toMatchObject([{ status: "done" }, { status: "done" }]);
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					extractionStatus: "done",
+					extractionError: "",
+					extraction: { otherText: ["second"] },
+					draftSource: "ai",
+				});
+			});
+
+			it.each([false, true])(
+				"honours replaceDraft=%s after a restart in the tail",
+				async (replaceDraft) => {
+					const id = await prepared();
+					const typed = draft({ local: "林雅婷" }, [draftIdentity({ local: "我記得的公司" }, [])]);
+					await saveCardDraft(ctx, id, typed);
+					mock().control.enqueue(
+						{ value: reading({ otherText: ["first"], uprightRotation: "90" }) },
+						{ value: reading({ otherText: ["second"] }) },
+					);
+					const tail = holdUprightTurn();
+					work = createCardWork({ ...ctx, db: ctx.db.withPlugin(tail) });
+					work.startWorkers();
+					await tail.reached;
+					try {
+						await press(id, replaceDraft);
+						await checkWaiting();
+					} finally {
+						const stopped = work.stop();
+						tail.release();
+						await stopped;
+					}
+					expect(await readJobs()).toMatchObject([{ status: "done" }, { status: "queued" }]);
+					expect(mock().control.requests).toHaveLength(1);
+					await restart();
+					expect(mock().control.requests).toHaveLength(2);
+					expect(await getCardDetail(ctx.db, id)).toMatchObject({
+						extractionStatus: "done",
+						extraction: { otherText: ["second"] },
+						draftSource: replaceDraft ? "ai" : "owner",
+						draft: replaceDraft ? { person: { name: { latin: "Ya-Ting Lin" } } } : typed,
+					});
+				},
+			);
+
+			it("keeps the request when the first provider refuses the call", async () => {
+				const id = await prepared();
+				mock().control.enqueue(
+					{ status: 401, delayMs: 1000 },
+					{ value: reading({ otherText: ["retry"] }) },
+				);
+				expect.assert(work);
+				work.startWorkers();
+				await waitFor(() => mock().control.requests.length === 1);
+				await press(id);
+				await work.idle();
+				expect(await readJobs()).toMatchObject([{ status: "failed" }, { status: "done" }]);
+				expect(mock().control.requests).toHaveLength(2);
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					extractionStatus: "done",
+					extractionError: "",
+					extraction: { otherText: ["retry"] },
+				});
+			});
+
+			it("resumes only the requested reading after shutdown interrupts the call", async () => {
+				const id = await prepared();
+				mock().control.enqueue(
+					{ value: reading(), delayMs: 60_000 },
+					{ value: reading({ otherText: ["resumed"] }) },
+				);
+				expect.assert(work);
+				work.startWorkers();
+				await waitFor(() => mock().control.requests.length === 1);
+				await press(id);
+				await work.stop();
+				await expectAbandoned();
+				await restart();
+				expect(mock().control.requests).toHaveLength(2);
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					extractionStatus: "done",
+					extraction: { otherText: ["resumed"] },
+				});
+			});
+		});
+
+		it("hangs up on a retake and stores only the replacement reading", async () => {
+			const id = await prepared();
+			const { done, checkCleanup } = await heldReading();
+			await setCardSide(ctx, id, "front", await deskPhoto(5), "owner");
+			await expectAbandoned();
+			await done;
+			checkCleanup();
+			expect((await jobs())[1]).toEqual(skipped);
+			expect(await getCardDetail(ctx.db, id)).toMatchObject({
+				imageRev: 1,
+				extraction: null,
+				extractionStatus: "pending",
+				extractionError: "",
+			});
+			expect(
+				await ctx.db.selectFrom("ai_usage").select(["outcome", "error_code"]).execute(),
+			).toEqual([{ outcome: "error", error_code: "internal" }]);
+			expect(
+				(await getAiUsage(ctx)).byPurpose.find((row) => row.purpose === "card_read"),
+			).toMatchObject({
+				calls: 1,
+				inputTokens: 0,
+				outputTokens: 0,
+			});
+
+			mock().control.enqueue({ value: reading({ otherText: ["retake"] }) });
+			await work?.idle();
+			expect(mock().control.requests).toHaveLength(2);
+			expect(await getCardDetail(ctx.db, id)).toMatchObject({
+				imageRev: 1,
+				extractionStatus: "done",
+				extraction: { otherText: ["retake"] },
+			});
+		});
+
+		it.each(["files", "deletes"] as const)(
+			"hangs up when the owner %s the card",
+			async (action) => {
+				const id = await prepared();
+				const { done, checkCleanup } = await heldReading();
+				await changeStatus(id, action);
+				await expectAbandoned();
+				await done;
+				checkCleanup();
+				expect((await jobs())[1]).toEqual(skipped);
+				const rows = await ctx.db
+					.selectFrom("card")
+					.select(["status", "extraction_json", "extraction_error"])
+					.execute();
+				expect(rows).toEqual(
+					action === "files"
+						? [{ status: "confirmed", extraction_json: null, extraction_error: "" }]
+						: [],
+				);
+			},
+		);
+
+		it.each(["succeeds", "fails"])(
+			"coalesces bursts and checks again when the first check %s",
+			async (outcome) => {
+				const id = await prepared();
+				const held = new Hold(
+					(query) => mock().control.requests.length > 0 && readsTable("card")(query),
+				);
+				const queries = vi.spyOn(held, "transformQuery");
+				const checks = () =>
+					queries.mock.calls.filter(([args]) => readsTable("card")(args.node)).length;
+				const { done, checkCleanup } = await heldReading(ctx.db.withPlugin(held));
+				queries.mockClear();
+				if (outcome === "fails") {
+					const transform = held.transformResult.bind(held);
+					vi.spyOn(held, "transformResult").mockImplementationOnce(async (args) => {
+						await transform(args);
+						throw new Error("Interrupted card query");
+					});
+				}
+				try {
+					ctx.events.publish({ type: "card", cardId: "another-card" });
+					expect(checks()).toBe(0);
+					ctx.events.publish({ type: "card", cardId: id });
+					await waitFor(() => checks() > 0);
+					await held.reached;
+					for (let i = 0; i < 10; i++) ctx.events.publish({ type: "card", cardId: id });
+					await adjust(id);
+					expect(checks()).toBe(1);
+				} finally {
+					held.release();
+				}
+				await expectAbandoned();
+				await done;
+				expect(checks()).toBe(2);
+				checkCleanup();
+				expect((await jobs())[1]).toEqual(skipped);
+			},
+		);
+
+		it("ignores other cards and saves the reading beside an owner edit", async () => {
+			const id = await prepared();
+			const typed = draft({ local: "林雅婷" }, [draftIdentity({ local: "我記得的公司" }, [])]);
+			const { done, checkCleanup } = await heldReading(ctx.db, 750);
+			ctx.events.publish({ type: "card", cardId: "another-card" });
+			await saveCardDraft(ctx, id, typed);
+			await done;
+			checkCleanup();
+			expect(mock().control.requests).toMatchObject([{ abandoned: false, responseStatus: 200 }]);
+			expect(await getCardDetail(ctx.db, id)).toMatchObject({
+				extractionStatus: "done",
+				draftSource: "owner",
+				draft: typed,
+				extraction: { person: { name: { latin: "Ya-Ting Lin" } } },
+			});
+			expect((await jobs())[1]).toMatchObject({ result: { draft: "draft_kept" } });
+		});
+
+		it("removes the listener after provider failure", async () => {
+			await prepared();
+			mock().control.enqueue({ status: 401 });
+			const checkCleanup = trackListeners();
+			await read();
+			checkCleanup();
+			expect((await jobs())[1]).toMatchObject({ status: "failed", attempts: 1 });
+		});
+
+		it("releases the reading for restart on shutdown", async () => {
+			const id = await prepared();
+			const { done, checkCleanup } = await heldReading();
+			await reader?.stop();
+			await expectAbandoned();
+			await done;
+			checkCleanup();
+			expect((await jobs())[1]).toMatchObject({ status: "queued", attempts: 0, result: null });
+			expect(await getCardDetail(ctx.db, id)).toMatchObject({
+				extractionStatus: "running",
+				extractionError: "",
+				extraction: null,
+			});
+		});
+	});
+
+	it("waits for the adjusted crop when the owner asks to read again during preparation", async () => {
+		const running = await open(aiEnv(), false);
+		mock().control.enqueue({ value: reading() }, { value: reading() });
+		const { id } = await createCard(ctx, { front: await deskPhoto() });
+		await running.idle();
+		await adjustCardImage(ctx, id, "front", { quad: null, rotation: 90 }, "owner");
+		await reprocessCard(ctx, id, { replaceDraft: false });
+
+		// The previous crop is still on screen. Let the reader run before the imaging worker.
+		await createJobWorker(ctx, cardJobHandlers(ctx).reading).idle();
+		expect(mock().control.requests).toHaveLength(1);
+		await running.idle();
+		expect(mock().control.requests).toHaveLength(2);
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			imageRev: 1,
+			processStatus: "ready",
+			extractionStatus: "done",
+			images: [{ rotation: 90 }],
+		});
+	});
+
 	it("drops work on pictures that have since been replaced", async () => {
 		const running = await open();
 		mock().control.enqueue({ value: reading() });
@@ -1596,5 +2150,298 @@ describe("the work on a captured card", () => {
 		// Nothing was queued behind its back; the next start finds the backlog.
 		expect((await jobs()).map((job) => job.kind)).not.toContain(CARD_JOBS.faces);
 		expect(await reconcileCards(ctx)).toEqual({ prepare: 0, read: 0, failed: 0, faces: true });
+	});
+});
+
+describe("card jobs interrupted by edits or unavailable resources", () => {
+	let runtime: TestRuntime;
+	let ctx: AppContext;
+	let engine: ScriptedFaceEngine;
+	let front: Buffer;
+	beforeEach(async () => {
+		engine = new ScriptedFaceEngine();
+		runtime = await createTestRuntime(
+			{ MYNETWORK_AI_PROVIDER: "openai-compatible", MYNETWORK_AI_MODEL: "recorded-model" },
+			{ faces: engine, now: () => new Date("2026-12-26T09:00:00Z") },
+		);
+		ctx = runtime.ctx;
+		front = await renderTestCard();
+	});
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		await runtime.dispose();
+	});
+
+	function run(kind: string, attempt = 1, signal = new AbortController().signal) {
+		return { id: "card-job", kind, attempt, maxAttempts: 2, signal };
+	}
+	async function prepare(cardId: string, rev = 0, attempt = 1, context = ctx) {
+		const handler = cardJobHandlers(context).pictures[CARD_JOBS.prepare];
+		expect.assert(handler);
+		return handler({ cardId, rev }, run(CARD_JOBS.prepare, attempt));
+	}
+	async function read(cardId: string, rev = 0, signal?: AbortSignal) {
+		const handler = cardJobHandlers(ctx).reading[CARD_JOBS.read];
+		expect.assert(handler);
+		return handler({ cardId, rev }, run(CARD_JOBS.read, 1, signal));
+	}
+
+	it.each(["card", "card_image"])("drops obsolete preparation after reading %s", async (table) => {
+		const { id } = await createCard(ctx, { front });
+		const hold = new Hold(readsTable(table));
+		const pending = prepare(id, 0, 1, { ...ctx, db: ctx.db.withPlugin(hold) });
+		await hold.reached;
+		try {
+			await setCardSide(ctx, id, "front", await renderTestCard({ lines: ["New"] }), "owner");
+		} finally {
+			hold.release();
+		}
+		expect(await pending).toEqual({ skipped: "out_of_date" });
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			imageRev: 1,
+			processStatus: "queued",
+			images: [{ croppedSha: null }],
+		});
+	});
+
+	it("uses the full photo when outline detection and the first warp fail", async () => {
+		const { id, images } = await createCard(ctx, { front });
+		vi.spyOn(ctx.imaging, "run")
+			.mockRejectedValueOnce(new Error("Detection stopped"))
+			.mockRejectedValueOnce(new Error("Warp stopped"));
+		await prepare(id);
+		const [image] = images;
+		expect.assert(image);
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			processStatus: "ready",
+			images: [
+				{
+					cropMethod: "full-frame",
+					quad: fullFrameQuad(image.width, image.height),
+					croppedSha: expect.any(String),
+				},
+			],
+		});
+	});
+
+	it("retries a failed manual crop without replacing the owner's corners", async () => {
+		const { id } = await createCard(ctx, { front });
+		const quad = fullFrameQuad(320, 180);
+		await adjustCardImage(ctx, id, "front", { quad, rotation: 90 }, "owner");
+		vi.spyOn(ctx.imaging, "run").mockRejectedValue(new Error("Warp stopped"));
+		await expect(prepare(id, 1)).rejects.toThrow("Warp stopped");
+		expect((await getCardDetail(ctx.db, id)).processStatus).toBe("running");
+		await expect(prepare(id, 1, 2)).rejects.toThrow("Warp stopped");
+		const failed = await getCardDetail(ctx.db, id);
+		expect(failed).toMatchObject({
+			processStatus: "failed",
+			images: [{ cropMethod: "manual", rotation: 90, quad, croppedSha: null }],
+		});
+		expect(parseFailure(failed.processError)).toMatchObject({ code: "internal" });
+	});
+
+	it("prepares an archived card without requesting a reading", async () => {
+		const { id } = await createCard(ctx, { front });
+		await archiveCard(ctx, id, "owner");
+		expect(await prepare(id)).toMatchObject({ next: "nothing" });
+		expect(await read(id)).toEqual({ skipped: "not_a_draft" });
+		expect(await getCard(ctx.db, id)).toMatchObject({ status: "archived", processStatus: "ready" });
+		expect(
+			await ctx.db.selectFrom("job").select("id").where("kind", "=", CARD_JOBS.read).execute(),
+		).toEqual([]);
+	});
+
+	it("stores repeated printed codes just once per side", async () => {
+		const text = "mailto:lin@example.test";
+		const code = await QRCode.toBuffer(text, { width: 240 });
+		const sheet = await sharp({
+			create: { width: 700, height: 320, channels: 3, background: "white" },
+		})
+			.composite([
+				{ input: code, left: 40, top: 40 },
+				{ input: code, left: 420, top: 40 },
+			])
+			.png()
+			.toBuffer();
+		const { id } = await createCard(ctx, { front: sheet });
+		await adjustCardImage(ctx, id, "front", { quad: null, rotation: 0 }, "owner");
+		await prepare(id, 1);
+		expect((await getCardDetail(ctx.db, id)).codes).toMatchObject([{ text, kind: "email" }]);
+	});
+
+	it("skips obsolete and completed reads without a second provider call", async () => {
+		const llm = recordingLlm(reading());
+		vi.spyOn(factory, "createStructuredLLM").mockReturnValue(llm);
+		const { id } = await createCard(ctx, { front });
+		await prepare(id);
+		expect(await read(id, 1)).toEqual({ skipped: "out_of_date" });
+		await read(id);
+		expect(await read(id)).toEqual({ skipped: "already_read" });
+		expect(llm.requests).toHaveLength(1);
+		expect((await getCardDetail(ctx.db, id)).draft.person.name.local).toBe("林雅婷");
+	});
+
+	it("discards a provider reply when a replacement arrived during the read", async () => {
+		const llm = recordingLlm(reading());
+		vi.spyOn(factory, "createStructuredLLM").mockReturnValue(llm);
+		const { id } = await createCard(ctx, { front });
+		await prepare(id);
+		const generate = llm.generate;
+		vi.spyOn(llm, "generate").mockImplementationOnce(async (request) => {
+			await setCardSide(ctx, id, "back", front, "owner");
+			return generate(request);
+		});
+		expect(await read(id)).toEqual({ skipped: "out_of_date" });
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			imageRev: 1,
+			extraction: null,
+			draftSource: "none",
+			extractionStatus: "pending",
+		});
+	});
+
+	it("lets a cancelled read resume without recording a provider failure", async () => {
+		const { id } = await createCard(ctx, { front });
+		await prepare(id);
+		vi.spyOn(factory, "createStructuredLLM").mockReturnValue(recordingLlm(reading()));
+		await expect(read(id, 0, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			extractionStatus: "running",
+			extractionError: "",
+		});
+		await read(id);
+		expect((await getCard(ctx.db, id)).extractionStatus).toBe("done");
+	});
+
+	it("keeps a new manual rotation when the automatic turn is already under way", async () => {
+		const { id } = await createCard(ctx, { front });
+		await prepare(id);
+		vi.spyOn(factory, "createStructuredLLM").mockReturnValue(
+			recordingLlm(reading({ uprightRotation: "90" })),
+		);
+		const original = warp.warpWith;
+		vi.spyOn(warp, "warpWith").mockImplementationOnce(async (...args) => {
+			await adjustCardImage(ctx, id, "front", { quad: null, rotation: 180 }, "owner");
+			return original(...args);
+		});
+		await read(id);
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			imageRev: 1,
+			images: [{ rotation: 180, cropMethod: "manual" }],
+			extractionStatus: "pending",
+		});
+	});
+
+	it("uses the original when a ready card lacks a saved crop and outline", async () => {
+		const { id } = await createCard(ctx, { front });
+		await prepare(id);
+		await ctx.db
+			.updateTable("card_image")
+			.set({ cropped_sha: null, crop_quad_json: null })
+			.where("card_id", "=", id)
+			.execute();
+		vi.spyOn(factory, "createStructuredLLM").mockReturnValue(
+			recordingLlm(reading({ uprightRotation: "90" })),
+		);
+		await read(id);
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			extractionStatus: "done",
+			images: [{ rotation: 90, croppedSha: expect.any(String) }],
+		});
+	});
+
+	it("backfills a printed portrait only once and skips work without a model", async () => {
+		const { id } = await createCard(ctx, { front });
+		await prepare(id);
+		const without = cardJobHandlers({ ...ctx, faces: null }).pictures[CARD_JOBS.faces];
+		const scan = cardJobHandlers(ctx).pictures[CARD_JOBS.faces];
+		expect.assert(without && scan);
+		engine.model = "next-model";
+		engine.next({ vector: embedding({ 1: 1 }) });
+		expect(await without(null, run(CARD_JOBS.faces))).toEqual({ skipped: "no_face_models" });
+		expect(await scan(null, run(CARD_JOBS.faces))).toEqual({
+			cardPictures: 1,
+			photos: 0,
+			failed: 0,
+		});
+		const faces = (await getCardDetail(ctx.db, id)).printedFaces;
+		expect(faces).toHaveLength(1);
+		expect(await scan(null, run(CARD_JOBS.faces))).toEqual({
+			cardPictures: 0,
+			photos: 0,
+			failed: 0,
+		});
+		expect((await getCardDetail(ctx.db, id)).printedFaces).toEqual(faces);
+	});
+
+	it("keeps a claimed back portrait outside a crop whose vanishing line crosses its corner", async () => {
+		const back = await sharp({
+			create: { width: 400, height: 300, channels: 3, background: "white" },
+		})
+			.jpeg()
+			.toBuffer();
+		const { id } = await createCard(ctx, { front, back });
+		engine.next();
+		engine.next({ vector: embedding({ 2: 1 }), x: 100, y: 0 });
+		await prepare(id);
+		const [face] = (await getCardDetail(ctx.db, id)).printedFaces;
+		expect.assert(face);
+		const { personId } = await confirmCard(
+			ctx,
+			id,
+			{
+				draft: draft({ latin: "Lin" }, []),
+				isSelf: false,
+				personId: null,
+				baseUpdatedAt: null,
+				relationship: relationship(),
+				faceIds: [face.id],
+			},
+			"owner",
+		);
+		await expect(removeCardBack(ctx, id, "owner")).rejects.toMatchObject({ code: "conflict" });
+		await setCardSide(ctx, id, "back", back, "owner");
+		// Extending the two sloping edges meets at y=0, the top of the confirmed face.
+		const quad: Quad = [
+			{ x: 128, y: 128 },
+			{ x: 256, y: 128 },
+			{ x: 320, y: 256 },
+			{ x: 64, y: 256 },
+		];
+		await adjustCardImage(ctx, id, "back", { quad, rotation: 0 }, "owner");
+		const [moved] = (await getCardDetail(ctx.db, id)).printedFaces;
+		expect(moved).toMatchObject({
+			id: face.id,
+			personId,
+			box: { x: -41, y: -41, width: 40, height: 40 },
+		});
+		expect(moved?.landmarks).toEqual(face.landmarks.map((p) => ({ x: p.x - 141, y: p.y - 41 })));
+	});
+
+	it("reports an interrupted job without a diagnostic and allows a retry under a custom lease", async () => {
+		const { id } = await createCard(ctx, { front });
+		await ctx.db
+			.updateTable("job")
+			.set({ status: "failed", last_error: "" })
+			.where("dedupe_key", "=", cardJobKey("prepare", id, 0))
+			.execute();
+		expect((await reconcileCards(ctx)).failed).toBe(1);
+		expect(parseFailure((await getCardDetail(ctx.db, id)).processError)).toMatchObject({
+			reason: "gave_up",
+			message: "The work was interrupted every time",
+		});
+		vi.spyOn(factory, "createStructuredLLM").mockReturnValue(recordingLlm(reading()));
+		await reprocessCard(ctx, id, { replaceDraft: false });
+		const work = createCardWork(ctx, { leaseMs: 120000 });
+		try {
+			await work.idle();
+		} finally {
+			await work.stop();
+		}
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			processStatus: "ready",
+			processError: "",
+			extractionStatus: "done",
+		});
 	});
 });

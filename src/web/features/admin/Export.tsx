@@ -16,7 +16,7 @@ import {
 } from "../../data/admin.ts";
 import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
-import { useLanguage, useT } from "../../i18n/index.tsx";
+import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Badge,
 	Button,
@@ -38,7 +38,7 @@ import {
 	useStorage,
 } from "./common.tsx";
 import { Importer } from "./Import.tsx";
-import { bytes, occupied, pictureStatus, readFilter, timestamp, uploadError } from "./logic.ts";
+import { bytes, occupied, pictureStatus, readFilter, uploadError } from "./logic.ts";
 
 function Contacts() {
 	const t = useT();

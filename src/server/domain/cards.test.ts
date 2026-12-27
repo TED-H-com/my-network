@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draft, relationship } from "../../../test/helpers/drafts.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
+import { person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
@@ -10,11 +11,18 @@ import type { AppContext } from "../context.ts";
 import {
 	createCard,
 	getCardDetail,
+	listCards,
 	loadCardRow,
+	readWaitingCards,
+	refreshCardCandidates,
 	resetCardDraft,
 	saveCardDraft,
 	saveCardRelationship,
+	setCardSide,
 } from "./cards.ts";
+import { confirmCard, previewConfirm } from "./confirm.ts";
+import { archiveCard, deleteCard, deletePerson } from "./lifecycle.ts";
+import { emptyFilter, findPeopleIds, savePerson } from "./people.ts";
 import { createCardWork } from "./pipeline.ts";
 
 const first = draft({ local: "測試甲" }, []);
@@ -167,5 +175,185 @@ describe("saving an open card", () => {
 			saveCardRelationship({ ...ctx, db }, id, meeting, "owner", relationship()),
 		).rejects.toMatchObject(conflict);
 		expect(await changes()).toHaveLength(1);
+	});
+});
+
+describe("cards across edits and deletions", () => {
+	let runtime: TestRuntime;
+	let ctx: AppContext;
+	let front: Buffer;
+	beforeEach(async () => {
+		runtime = await createTestRuntime({}, { now: () => new Date("2026-12-26T09:00:00Z") });
+		ctx = runtime.ctx;
+		front = await renderTestCard();
+	});
+	afterEach(async () => runtime.dispose());
+
+	const add = async () =>
+		(await savePerson(ctx, null, { edit: person(first.person.name), baseUpdatedAt: null }, "owner"))
+			.id;
+
+	it("filters by holder and refreshes search after changing a dated introduction", async () => {
+		const introducerPersonId = await add();
+		const base = { ...meeting, introducerPersonId };
+		const { id } = await createCard(ctx, { front, relationship: base });
+		await createCard(ctx, { front });
+		const { personId } = await confirmCard(
+			ctx,
+			id,
+			{
+				personId: null,
+				baseUpdatedAt: null,
+				isSelf: false,
+				relationship: base,
+				faceIds: [],
+				draft: second,
+			},
+			"owner",
+		);
+		expect(
+			(await listCards(ctx.db, { status: "active", limit: 10, personId })).items.map((c) => c.id),
+		).toEqual([id]);
+		expect(await refreshCardCandidates(ctx, id)).toEqual([]);
+		await expect(
+			saveCardRelationship(ctx, id, { ...base, introducerPersonId: personId }, "owner", base),
+		).rejects.toMatchObject({ code: "bad_request" });
+		await saveCardRelationship(ctx, id, { ...base, note: "Meadowbrook" }, "owner", base);
+		expect((await getCardDetail(ctx.db, id)).introducer?.id).toBe(introducerPersonId);
+		expect(await findPeopleIds(ctx, { ...emptyFilter(), terms: ["meadowbrook"] })).toEqual([
+			personId,
+		]);
+		await setCardSide(ctx, id, "back", front, "owner");
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			status: "confirmed",
+			personId,
+			images: [{ side: "front" }, { side: "back" }],
+		});
+		await archiveCard(ctx, id, "owner");
+		await expect(setCardSide(ctx, id, "front", front, "owner")).rejects.toMatchObject(conflict);
+	});
+
+	it("rolls back capture when the chosen introducer disappears before storage", async () => {
+		const introducerPersonId = await add();
+		const hold = new Hold(readsTable("person"));
+		const creating = createCard(
+			{ ...ctx, db: ctx.db.withPlugin(hold) },
+			{ front, relationship: relationship({ introducerPersonId }) },
+		);
+		await hold.reached;
+		try {
+			await deletePerson(ctx, introducerPersonId, { deleteCards: false }, "owner");
+		} finally {
+			hold.release();
+		}
+		await expect(creating).rejects.toMatchObject({
+			code: "bad_request",
+			message: "The introducer does not exist",
+		});
+		expect((await listCards(ctx.db, { status: "active", limit: 10 })).items).toEqual([]);
+	});
+
+	it("drops a deleted candidate and introducer while loading a draft", async () => {
+		const introducerPersonId = await add();
+		const { id } = await createCard(ctx, {
+			front,
+			relationship: relationship({ introducerPersonId }),
+		});
+		await saveCardDraft(ctx, id, first);
+		expect((await getCardDetail(ctx.db, id)).candidates.map((c) => c.person.id)).toEqual([
+			introducerPersonId,
+		]);
+		const hold = new Hold(readsTable("person"));
+		const loading = getCardDetail(ctx.db.withPlugin(hold), id);
+		await hold.reached;
+		try {
+			await deletePerson(ctx, introducerPersonId, { deleteCards: false }, "owner");
+		} finally {
+			hold.release();
+		}
+		expect(await loading).toMatchObject({ candidates: [], introducer: null });
+	});
+
+	it("finishes an in-flight detail or list read when the card and its holder are erased", async () => {
+		const { id } = await createCard(ctx, { front });
+		const { personId } = await confirmCard(
+			ctx,
+			id,
+			{
+				personId: null,
+				baseUpdatedAt: null,
+				isSelf: false,
+				relationship: relationship(),
+				faceIds: [],
+				draft: second,
+			},
+			"owner",
+		);
+		const one = new Hold(readsTable("card"));
+		const many = new Hold(readsTable("card"));
+		const loading = getCardDetail(ctx.db.withPlugin(one), id);
+		const listing = listCards(ctx.db.withPlugin(many), { status: "active", limit: 5 });
+		await Promise.all([one.reached, many.reached]);
+		try {
+			await deletePerson(ctx, personId, { deleteCards: true }, "owner");
+		} finally {
+			one.release();
+			many.release();
+		}
+		expect(await loading).toMatchObject({ person: null, images: [], codes: [] });
+		expect((await listing).items).toMatchObject([{ id, images: [] }]);
+		await expect(getCardDetail(ctx.db, id)).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("does not queue a waiting draft deleted during the bulk read", async () => {
+		const { id } = await createCard(ctx, { front });
+		await ctx.db
+			.updateTable("card")
+			.set({ process_status: "ready", extraction_status: "skipped" })
+			.where("id", "=", id)
+			.execute();
+		const hold = new Hold(readsTable("card"));
+		const starting = readWaitingCards(
+			{ ...ctx, db: ctx.db.withPlugin(hold) },
+			{ includeFailed: true },
+		);
+		await hold.reached;
+		try {
+			await deleteCard(ctx, id, "owner");
+		} finally {
+			hold.release();
+		}
+		expect(await starting).toBe(0);
+		expect(
+			await ctx.db.selectFrom("job").select("id").where("kind", "=", "card.read").execute(),
+		).toEqual([]);
+	});
+
+	it("leaves incompatible saved readings editable with no attributed AI tags", async () => {
+		const { id } = await createCard(ctx, { front });
+		await ctx.db
+			.updateTable("card")
+			.set({ draft_json: "{}", extraction_json: "{}" })
+			.where("id", "=", id)
+			.execute();
+		await ctx.db
+			.updateTable("card_image")
+			.set({ crop_quad_json: "[]" })
+			.where("card_id", "=", id)
+			.execute();
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			draft: emptyDraft(),
+			extraction: null,
+			images: [{ quad: null }],
+		});
+		const next = draft({ latin: "Lin" }, [], { tags: [{ name: "Optics", category: "industry" }] });
+		await saveCardDraft(ctx, id, next);
+		const preview = await previewConfirm(ctx, id, {
+			personId: null,
+			draft: next,
+			autoLink: false,
+			isSelf: false,
+		});
+		expect(preview.edit.tags).toEqual([{ name: "Optics", category: "industry", source: "user" }]);
 	});
 });

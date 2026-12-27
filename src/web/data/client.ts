@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import { ERROR_CODES, type ErrorCode } from "../../shared/errors.ts";
+import { resolveInitialLanguage, translate } from "../i18n/index.tsx";
 
 /** A failed API call, carrying the server's error code so screens can react to the cause. */
 export class ApiError extends Error {
@@ -45,12 +46,18 @@ export function errorFromResponse(status: number, body: unknown): ApiError {
 		window.dispatchEvent(new Event(SESSION_ENDED));
 	}
 	const error = isRecord(body) && isRecord(body.error) ? body.error : undefined;
-	return new ApiError(
-		isErrorCode(error?.code) ? error.code : status === 401 ? "unauthorized" : "internal",
-		typeof error?.message === "string" ? error.message : `HTTP ${status}`,
-		status,
-		isRecord(error?.details) ? error.details : {},
-	);
+	const code = isErrorCode(error?.code) ? error.code : status === 401 ? "unauthorized" : "internal";
+	// LanguageProvider reflects the active language on <html>, even when storage is disabled.
+	const message =
+		code === "busy"
+			? translate(
+					resolveInitialLanguage(null, globalThis.document?.documentElement.lang),
+					"common.databaseBusy",
+				)
+			: typeof error?.message === "string"
+				? error.message
+				: `HTTP ${status}`;
+	return new ApiError(code, message, status, isRecord(error?.details) ? error.details : {});
 }
 
 async function send(path: string, init: RequestInit | undefined): Promise<Response> {

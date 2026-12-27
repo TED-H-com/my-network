@@ -3,6 +3,7 @@ import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod";
 import { AppError, type ErrorCode, toErrorBody } from "../../shared/errors.ts";
+import { sqliteBusyError } from "../db/errors.ts";
 import type { Logger } from "../log.ts";
 
 const STATUS_TO_CODE: Record<number, ErrorCode> = {
@@ -18,6 +19,8 @@ const STATUS_TO_CODE: Record<number, ErrorCode> = {
 
 /** Maps anything thrown inside a handler onto the product's error vocabulary. */
 export function toAppError(error: unknown): AppError {
+	const busy = sqliteBusyError(error);
+	if (busy) return busy;
 	if (error instanceof AppError) return error;
 	if (error instanceof ZodError) {
 		return new AppError("bad_request", "The request does not have the expected shape", {
@@ -41,9 +44,14 @@ export function errorResponse(error: unknown, c: Context, log: Logger): Response
 	if (appError.code === "internal") {
 		const path = c.req.path.startsWith("/api/calendar/") ? "/api/calendar/[redacted]" : c.req.path;
 		log.error("request failed", { method: c.req.method, path, error: appError });
+	} else if (appError.code === "busy") {
+		log.warn("database busy", { method: c.req.method });
 	}
 	const retryAfter = appError.details?.retryAfterSeconds;
-	if (appError.code === "rate_limited" && typeof retryAfter === "number") {
+	if (
+		(appError.code === "rate_limited" || appError.code === "busy") &&
+		typeof retryAfter === "number"
+	) {
 		c.header("Retry-After", String(retryAfter));
 	}
 	return c.json(toErrorBody(appError), appError.status as ContentfulStatusCode);

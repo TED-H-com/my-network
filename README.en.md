@@ -119,7 +119,9 @@ read, and you type the details yourself.
   An offline capture waits in the browser and uploads when the connection returns, from any screen.
 - **Reading.** One AI call per card through Gemini, Claude, OpenAI or any OpenAI-compatible server. Traditional
   and Simplified Chinese, English and Japanese are copied as printed, never translated. QR codes (vCard, MECARD,
-  URL, LINE, WeChat) are decoded on the server. Unclear values are marked 待確認.
+  URL, LINE, WeChat) are decoded on the server. When a vCard QR code has no formatted name, the draft puts
+  Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
+  Unclear values are marked 待確認.
 - **People and roles.** Many roles per person (up to 100, each with up to 50 current and past titles);
   organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
   contact details per role or per person; tags in five categories plus your own.
@@ -129,6 +131,8 @@ read, and you type the details yourself.
 - **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
   question you answer; merges are reversible.
   In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.
+  The result shows when the scan finished.
+  The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
 - **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
   follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
@@ -213,7 +217,7 @@ migration, all 93 images and cleanup.
 **What comes back when you import a file as new people**
 
 - **vCard 4.0** (owner, one card per person) restores both scripts, reading, nickname, every role and ordered title, contact ownership and history, categorized tags, notes and follow-up. Keep the My Network properties intact. An embedded PHOTO becomes one normalized portrait.
-- **My Network CSV** restores those same fields without photos. The header now ends in `title_order`, `contact_metadata` and `tag_categories`. The original 32-column files still import as before.
+- **My Network CSV** restores those same fields without photos. The header now ends in `title_order`, `contact_metadata` and `tag_categories`. Imports also accept the original 32-column files. Blank titles are ignored without changing which titles are current or past.
 - **vCard 3.0** restores visible fields and recognizable role summaries. Accounts remain links or notes. Shared numbers, script boundaries, labels and role ownership can be ambiguous.
 - **Google Contacts CSV** restores the main role, visible contact details and labels. Additional roles, accounts and follow-up remain in Notes. Address variants import separately.
 
@@ -269,8 +273,14 @@ Google receives all Google CSV fields for the people you select, including bilin
 organization, department, titles, current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
 vCard metadata are sent. The first send creates new contacts even if you imported a CSV earlier. Later sends
-update linked contacts only when those fields change. Stars and Google labels whose names do not match a My Network tag
-are preserved. Review shows both versions only if Google’s copy of the fields being sent also changed.
+update linked contacts only when those fields change.
+
+My Network stores a marker on each Google label it manages. If a label already has a tag’s name, My Network
+adopts it and adds the marker. On the next send, renaming a tag renames its label. Deleting or merging a tag
+removes the old label from linked contacts and a merge applies the remaining tag’s label. Empty labels stay
+in Google. Stars and labels without a marker are preserved.
+
+Review shows both versions only if Google’s copy of the fields being sent also changed.
 **Send mine** replaces the displayed fields, **Keep Google’s** leaves both copies alone and **Decide later**
 keeps the question open. Archiving, deleting or deselecting a person stops sends. Nothing is deleted in Google.
 
@@ -306,6 +316,11 @@ new billed calls stop with `quota_exceeded` (HTTP 429). Cards stay editable draf
 after raising the limit or after the monthly reset. Tokens are counted when the provider reports them,
 so calls already in progress can take you over the token limit.
 
+Choosing **Read again** during a reading queues one more reading after the current one finishes.
+
+Replacing or adjusting a photo, deleting the card or confirming it during a reading stops that reading,
+but AI usage still counts a call already in progress and adds only the tokens the provider reports.
+
 The usage ledger stores timestamps, provider, model, purpose, counts, token totals, outcome and error
 code. It never stores prompts, images or answers. Backups include the ledger and limits.
 An owner session or either token scope can read `GET /api/settings/ai/usage?month=YYYY-MM` (omit the
@@ -329,6 +344,8 @@ Face detection and recognition run on your server with two models from
 machine for this. The Docker image includes the models. Outside Docker, `MYNETWORK_FACE_MODELS=auto` (the
 default there) downloads the two files (38.9 MB) once from GitHub at a pinned commit and checks their SHA-256;
 `manual` uses files you place yourself (`mynetwork models fetch|status`) and `off` disables faces.
+
+On a person’s page, choose **Not {name}** to undo a face confirmation and stop suggesting that person for that face.
 
 When models change, the server rescans photos and printed portraits. Where face boxes overlap
 closely, it updates faces in place and keeps your assignments and rejections, including rejections
@@ -372,6 +389,8 @@ If either target is out of reach, there is no suggestion. Only **Use suggested v
 
 Create a token in Settings → API tokens or with `mynetwork token create <name> [--scope read|write]`. Tokens are
 stored hashed; a read token cannot change anything.
+
+The [HTTP API reference](docs/api.md) lists every route and who can call it.
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
@@ -427,6 +446,7 @@ mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--che
 ```
 
 `mynetwork <command> --help` describes every option. In Docker, prefix with `docker compose exec my-network`.
+With SQLite, saving in the web app while `mynetwork import <file> --apply` is running may show a message that the database is busy and ask you to try again shortly.
 
 ## Configuration
 

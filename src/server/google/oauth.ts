@@ -116,12 +116,14 @@ function verifiedEmail(token: unknown) {
 		const parsed = claims.safeParse(Buffer.from(parts[1], "base64url").toString("utf8"));
 		if (parsed.success) return parsed.data.email.toLowerCase();
 	}
-	throw new AppError(
-		"not_configured",
-		"Add the email scope under Data Access, then connect Google again.",
-		{
-			details: { reason: "google_email" },
-		},
+	return null;
+}
+
+async function revoke(ctx: AppContext, token: string) {
+	await googleRequest(
+		endpoints(ctx).revoke,
+		{ method: "POST", body: new URLSearchParams({ token }) },
+		[token],
 	);
 }
 
@@ -142,6 +144,15 @@ export async function finishGoogle(ctx: AppContext, session: string, state: stri
 		redirect_uri: requiredUri(ctx),
 	});
 	const email = verifiedEmail(result.id_token);
+	if (!email) {
+		if (typeof result.refresh_token === "string" && result.refresh_token)
+			await revoke(ctx, result.refresh_token).catch(() => undefined);
+		throw new AppError(
+			"not_configured",
+			"Add the email scope under Data Access, then connect Google again.",
+			{ details: { reason: "google_email" } },
+		);
+	}
 	if (typeof result.refresh_token !== "string" || !result.refresh_token) malformed();
 	await writeSetting(ctx.db, ctx.now().toISOString(), "googleAuth", {
 		clientEncrypted: auth.clientEncrypted,
@@ -222,15 +233,7 @@ export async function disconnectGoogle(ctx: AppContext) {
 	});
 	if (auth.refreshEncrypted) {
 		try {
-			const token = decryptSecret(ctx.masterKey, auth.refreshEncrypted);
-			await googleRequest(
-				endpoints(ctx).revoke,
-				{
-					method: "POST",
-					body: new URLSearchParams({ token }),
-				},
-				[token],
-			);
+			await revoke(ctx, decryptSecret(ctx.masterKey, auth.refreshEncrypted));
 		} catch {
 			return { revoked: false };
 		}

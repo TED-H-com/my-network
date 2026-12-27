@@ -4,18 +4,18 @@ import { describeFailure, formatFailure } from "../../shared/failure.ts";
 import { fullFrameQuad, type Quad } from "../../shared/geometry.ts";
 import { newId } from "../../shared/ids.ts";
 import type { CardSide } from "../../shared/vocab.ts";
-import type { LlmImage } from "../ai/types.ts";
+import type { LlmImage, StructuredLLM } from "../ai/types.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
 import { isPostgres, startupTransaction, writeTransaction } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
-import { draftFromQr, readCard } from "../extract/read.ts";
+import { draftFromQr, type ReadCardInput, type ReadCardResult, readCard } from "../extract/read.ts";
 import { detectWith } from "../imaging/detect.ts";
 import { makeThumbnail, toModelImage } from "../imaging/normalize.ts";
 import type { QuarterTurn } from "../imaging/types.ts";
 import { warpWith } from "../imaging/warp.ts";
-import { findActiveJob } from "../jobs/queue.ts";
+import { findActiveJob, unblockedJobs } from "../jobs/queue.ts";
 import {
 	createJobWorker,
 	isRetryable,
@@ -28,11 +28,13 @@ import { parseQrPayload } from "../qr/payload.ts";
 import { meteredLLM } from "./ai-usage.ts";
 import {
 	CARD_JOBS,
+	type CardJobPayload,
 	cardJobKey,
 	cardJobPayloadSchema,
 	enqueueFaceBackfill,
 	enqueuePrepare,
 	enqueueRead,
+	readJobPayloadSchema,
 } from "./card-queue.ts";
 import {
 	cardQrFacts,
@@ -117,6 +119,7 @@ async function patchCard(
 		.set({ ...patch, updated_at: now(ctx) })
 		.where("id", "=", cardId)
 		.where("image_rev", "=", rev)
+		.$if(patch.extraction_status !== undefined, (query) => query.where("status", "=", "draft"))
 		.executeTakeFirst();
 	const changed = Number(result.numUpdatedRows) > 0;
 	if (changed) ctx.events.publish({ type: "card", cardId });
@@ -423,13 +426,102 @@ async function turnFrontUpright(
 	await findPrintedFaces(ctx, cardId, { id: front.id, sha: croppedSha, rev, bytes: cropped.bytes });
 }
 
+/** Watch before the last check so a change during that query cannot slip past the listener. */
+async function readCurrentDraft(
+	ctx: AppContext,
+	{ cardId, rev }: CardJobPayload,
+	run: JobRun,
+	llm: StructuredLLM,
+	input: ReadCardInput,
+) {
+	const stale = new AbortController();
+	const signal = AbortSignal.any([run.signal, stale.signal]);
+	let checking = false;
+	let again = false;
+
+	async function check(phase: "before" | "during") {
+		checking = true;
+		do {
+			again = false;
+			try {
+				const current = await cardAtRevision(ctx.db, cardId, rev);
+				if (current?.status !== "draft") stale.abort();
+			} catch (error) {
+				// Only start a call we know we can use. Once started, the final write also checks.
+				if (phase === "before") throw error;
+				ctx.log.warn("could not check a card during reading", { cardId, error });
+			}
+		} while (again && !signal.aborted);
+		checking = false;
+	}
+
+	const unsubscribe = ctx.events.subscribe((event) => {
+		if (event.type !== "card" || event.cardId !== cardId || signal.aborted) return;
+		if (checking) again = true;
+		else void check("during");
+	});
+	try {
+		await check("before");
+		signal.throwIfAborted();
+		return await readCard(llm, { ...input, signal });
+	} catch (error) {
+		if (stale.signal.aborted && !run.signal.aborted) return null;
+		throw error;
+	} finally {
+		unsubscribe();
+		again = false;
+	}
+}
+
+/** Store this attempt's answer without consuming a request made after its claim. */
+async function finishReading(
+	ctx: AppContext,
+	{ cardId, rev }: CardJobPayload,
+	jobId: string,
+	result:
+		| { status: "done"; reading: ReadCardResult }
+		| { status: "skipped" | "failed" | "running"; error: string },
+) {
+	return writeTransaction(ctx.db, async (tx) => {
+		const current = await cardAtRevision(tx, cardId, rev);
+		if (current === null || current.status !== "draft") return "out_of_date";
+		const next = await tx
+			.selectFrom("job")
+			.select("id")
+			.where("dedupe_key", "=", cardJobKey("read", cardId, rev))
+			.where("status", "=", "queued")
+			.where("after_job_id", "=", jobId)
+			.executeTakeFirst();
+		const patch: Partial<CardTable> = {
+			extraction_status: next ? "pending" : result.status,
+			extraction_error: next || result.status === "done" ? "" : result.error,
+			updated_at: now(ctx),
+		};
+		// An owner edit released for replacement by the next reading stays until it arrives.
+		const released = current.draft_source === "none" && current.draft_json !== null;
+		const replace = current.draft_source !== "owner" && !(next && released);
+		if (result.status === "done") {
+			patch.extraction_model = result.reading.model;
+			patch.extraction_json = JSON.stringify(result.reading.extraction);
+			if (replace) {
+				patch.draft_json = JSON.stringify(draftFromExtraction(result.reading.extraction));
+				patch.draft_source = "ai";
+			}
+		}
+		await tx.updateTable("card").set(patch).where("id", "=", cardId).execute();
+		return patch.draft_source === "ai" ? "draft_replaced" : "draft_kept";
+	});
+}
+
 async function readCardJob(
 	ctx: AppContext,
 	payload: unknown,
 	run: JobRun,
 	evalOwner?: AppContext,
 ): Promise<unknown> {
-	const { cardId, rev } = cardJobPayloadSchema.parse(payload);
+	const request = readJobPayloadSchema.parse(payload);
+	if (request.superseded) return { skipped: "superseded" };
+	const { cardId, rev } = request;
 	const card = await cardAtRevision(ctx.db, cardId, rev);
 	if (card === null) return { skipped: "out_of_date" };
 	// Only a draft is read, and only once per request: a reading costs money.
@@ -440,14 +532,17 @@ async function readCardJob(
 
 	const settings = await resolveLlmSettings(ctx);
 	if (settings === null) {
-		await patchCard(ctx, cardId, rev, { extraction_status: "skipped", extraction_error: "" });
+		const outcome = await finishReading(ctx, request, run.id, { status: "skipped", error: "" });
+		if (outcome === "out_of_date") return { skipped: outcome };
+		ctx.events.publish({ type: "card", cardId });
 		return { skipped: "no_provider" };
 	}
-	await patchCard(ctx, cardId, rev, {
+	const marked = await patchCard(ctx, cardId, rev, {
 		extraction_status: "running",
 		extraction_provider: settings.provider,
 		extraction_model: settings.model,
 	});
+	if (!marked) return { skipped: "out_of_date" };
 
 	try {
 		const images: LlmImage[] = [];
@@ -461,38 +556,14 @@ async function readCardJob(
 			...settings,
 			timeoutMs: READ_TIMEOUT_MS,
 		});
-		const reading = await readCard(llm, {
+		const reading = await readCurrentDraft(ctx, { cardId, rev }, run, llm, {
 			images,
 			language,
-			signal: run.signal,
 			...(hasQrFacts(qr) ? { qr } : {}),
 		});
+		if (reading === null) return { skipped: "out_of_date" };
 
-		const at = now(ctx);
-		const outcome = await ctx.db.transaction().execute(async (tx) => {
-			const current = await cardAtRevision(tx, cardId, rev);
-			if (current === null || current.status !== "draft") return "out_of_date";
-			// What the owner typed in the meantime is theirs; the reading is kept beside it.
-			const replace = current.draft_source !== "owner";
-			await tx
-				.updateTable("card")
-				.set({
-					extraction_status: "done",
-					extraction_error: "",
-					extraction_model: reading.model,
-					extraction_json: JSON.stringify(reading.extraction),
-					...(replace
-						? {
-								draft_json: JSON.stringify(draftFromExtraction(reading.extraction)),
-								draft_source: "ai" as const,
-							}
-						: {}),
-					updated_at: at,
-				})
-				.where("id", "=", cardId)
-				.execute();
-			return replace ? "draft_replaced" : "draft_kept";
-		});
+		const outcome = await finishReading(ctx, request, run.id, { status: "done", reading });
 		if (outcome === "out_of_date") return { skipped: "out_of_date" };
 
 		try {
@@ -513,15 +584,16 @@ async function readCardJob(
 		if (run.signal.aborted) throw error;
 		// While another attempt is coming the card says so; after the last one it says why not.
 		const final = !isRetryable(error) || run.attempt >= run.maxAttempts;
-		await patchCard(ctx, cardId, rev, {
-			extraction_status:
+		const outcome = await finishReading(ctx, request, run.id, {
+			status:
 				error instanceof AppError && error.code === "quota_exceeded"
 					? "skipped"
 					: final
 						? "failed"
 						: "running",
-			extraction_error: formatFailure(describeFailure(error)),
+			error: formatFailure(describeFailure(error)),
 		});
+		if (outcome !== "out_of_date") ctx.events.publish({ type: "card", cardId });
 		throw error;
 	}
 }
@@ -599,14 +671,17 @@ export function cardJobHandlers(
 	evalOwner?: AppContext,
 ): {
 	pictures: Record<string, JobHandler>;
+	maintenance: Record<string, JobHandler>;
 	reading: Record<string, JobHandler>;
 } {
 	return {
 		pictures: {
-			[CALIBRATION_JOB]: (payload, run) => runCalibration(ctx, payload, run),
 			[CARD_JOBS.prepare]: (payload, run) => prepareCard(ctx, payload, run),
-			...duplicateScanHandlers(ctx),
 			[CARD_JOBS.faces]: (_payload, run) => backfillFaces(ctx, run),
+		},
+		maintenance: {
+			[CALIBRATION_JOB]: (payload, run) => runCalibration(ctx, payload, run),
+			...duplicateScanHandlers(ctx),
 		},
 		reading: {
 			[CARD_JOBS.read]: (payload, run) => readCardJob(ctx, payload, run, evalOwner),
@@ -746,6 +821,7 @@ export interface CardWork {
 /**
  * The background work of this process. One card at a time keeps the imaging worker busy
  * without queuing more full-resolution decoded pictures in memory.
+ * Calibration and duplicate scans take turns on a separate worker so pictures needn't wait.
  * Readings wait on a provider instead, so several run side by side, and a slow answer never
  * keeps the next captured card from being flattened.
  */
@@ -756,12 +832,15 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 		...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
 		...(options.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
 	};
-	const pictures = createJobWorker(ctx, handlers.pictures, { ...shared, concurrency: 1 });
-	const reading = createJobWorker(ctx, handlers.reading, {
-		...shared,
-		concurrency: Math.max(1, options.readConcurrency ?? 3),
-	});
-	const kinds = [...Object.keys(handlers.pictures), ...Object.keys(handlers.reading)];
+	const workers = [
+		createJobWorker(ctx, handlers.pictures, { ...shared, concurrency: 1 }),
+		createJobWorker(ctx, handlers.reading, {
+			...shared,
+			concurrency: Math.max(1, options.readConcurrency ?? 3),
+		}),
+		createJobWorker(ctx, handlers.maintenance, { ...shared, concurrency: 1 }),
+	];
+	const kinds = Object.values(handlers).flatMap(Object.keys);
 	let timer: NodeJS.Timeout | undefined;
 	let stopListening: (() => void) | undefined;
 	/** The checks asked for while running, one after the other. `idle` and `stop` wait for them. */
@@ -778,20 +857,17 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 	};
 
 	const due = async (): Promise<boolean> => {
-		const row = await ctx.db
-			.selectFrom("job")
-			.select("id")
-			.where("status", "=", "queued")
-			.where("kind", "in", kinds)
-			.where("run_after", "<=", now(ctx))
+		const row = await unblockedJobs(ctx.db)
+			.where("next.status", "=", "queued")
+			.where("next.kind", "in", kinds)
+			.where("next.run_after", "<=", now(ctx))
 			.limit(1)
 			.executeTakeFirst();
 		return row !== undefined;
 	};
 
 	function startWorkers() {
-		pictures.start();
-		reading.start();
+		for (const worker of workers) worker.start();
 		timer = setInterval(check, options.reconcileMs ?? 600_000);
 		timer.unref();
 		// Face models that arrive while running: the photos stored without them are looked at
@@ -812,13 +888,13 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 			stopListening?.();
 			stopListening = undefined;
 			await checking;
-			await Promise.all([pictures.stop(), reading.stop()]);
+			await Promise.all(workers.map((worker) => worker.stop()));
 		},
 		async idle() {
 			do {
 				await checking;
-				await pictures.idle();
-				await reading.idle();
+				// Wait for pictures first. A reading they start may already be running when we check due().
+				for (const worker of workers) await worker.idle();
 				// A reading may have been queued by the pictures, and the other way round.
 			} while (await due());
 		},

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { seedCalibration } from "../../../../test/helpers/calibration.ts";
+import { relationship, wangFirstCard } from "../../../../test/helpers/drafts.ts";
 import {
 	embedding,
 	frontCrop,
@@ -25,7 +26,13 @@ import {
 import { personPhotoSchema } from "../../../shared/model.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { createCard } from "../../domain/cards.ts";
-import { detectCardImageFaces, getCardFaces, scanPersonPhoto } from "../../domain/faces.ts";
+import { confirmCard } from "../../domain/confirm.ts";
+import {
+	detectCardImageFaces,
+	getCardFaces,
+	matchFace,
+	scanPersonPhoto,
+} from "../../domain/faces.ts";
 import { getPerson, savePerson } from "../../domain/people.ts";
 import { createCardWork } from "../../domain/pipeline.ts";
 
@@ -241,6 +248,131 @@ describe("face and photo HTTP API", () => {
 		);
 		expect((await client.request(`${path}/unassign`, { method: "POST" })).status).toBe(204);
 		expect(await photoPeople()).toEqual([null, null]);
+	});
+
+	it("takes back a confirmation, suggests only remaining matches and allows explicit reassignment", async () => {
+		const { ctx } = runtime;
+		const other = async (local: string) =>
+			(await savePerson(ctx, null, { edit: person({ local }), baseUpdatedAt: null }, "owner")).id;
+		const ruledOut = await other("林小美");
+		const alternative = await other("陳明");
+		const match = await insertFace(ctx, vector, { personId: alternative });
+		await insertFace(ctx, vector, { personId: ruledOut });
+		// A second matching face would suggest the original person again after a plain unassign.
+		await insertFace(ctx, vector, { personId });
+		const faceId = await insertFace(ctx, vector, { personId });
+		const path = `/api/faces/${faceId}`;
+		expect((await client.request(`${path}/reject`, json({ personIds: [ruledOut] }))).status).toBe(
+			204,
+		);
+		expect(
+			(await client.request(`/api/people/${personId}/avatar`, json({ faceId }, "PUT"))).status,
+		).toBe(204);
+		const before = await getPerson(ctx.db, personId);
+		const photo = before.photos.find((entry) => entry.faces[0]?.id === faceId);
+		if (!photo) throw new Error("Missing portrait");
+		const rejected = async () =>
+			(
+				await ctx.db
+					.selectFrom("face_rejection")
+					.select("person_id")
+					.where("face_id", "=", faceId)
+					.execute()
+			)
+				.map((row) => row.person_id)
+				.sort();
+		const response = await client.request(`${path}/unassign`, json({ rejectPersonId: personId }));
+		expect(response.status).toBe(200);
+		const candidates = [{ personId: alternative, similarity: 1, faceId: match }];
+		expect(await response.json()).toEqual({ faceId, candidates });
+		expect(await matchFace(ctx.db, faceId)).toEqual(candidates);
+		expect(await rejected()).toEqual([personId, ruledOut].sort());
+		const after = await getPerson(ctx.db, personId);
+		expect(after.avatarFaceId).toBeNull();
+		expect(after.faces).toEqual(before.faces.filter((face) => face.id !== faceId));
+		expect(after.photos).toContainEqual({
+			...photo,
+			faces: [{ ...photo.faces[0], personId: null }],
+		});
+		const log = await ctx.db
+			.selectFrom("change_log")
+			.select(["group_id", "action", "actor", "before_json", "after_json"])
+			.where("entity_id", "=", faceId)
+			.orderBy("id")
+			.execute();
+		expect(log).toMatchObject([
+			{ action: "reject", after_json: JSON.stringify({ personIds: [ruledOut] }) },
+			{ action: "unassign", actor: "owner", before_json: JSON.stringify({ personId }) },
+			{ action: "reject", actor: "owner", after_json: JSON.stringify({ personIds: [personId] }) },
+		]);
+		expect(log[1]?.group_id).toBe(log[2]?.group_id);
+		expect(log[1]?.group_id).not.toBe(log[0]?.group_id);
+		expect((await client.request(`${path}/assign`, json({ personId }))).status).toBe(204);
+		expect(await rejected()).toEqual([ruledOut]);
+		expect((await getPerson(ctx.db, personId)).photos).toContainEqual(photo);
+	});
+
+	it("keeps plain unassign for missing and empty bodies and refuses invalid or stale decisions", async () => {
+		const { ctx } = runtime;
+		const faceId = await insertFace(ctx, vector, { personId });
+		const path = `/api/faces/${faceId}/unassign`;
+		const read = await client.anonymous(path, {
+			...json({ rejectPersonId: personId }),
+			headers: { ...(await token("read")), "Content-Type": "application/json" },
+		});
+		expect(read.status).toBe(403);
+		for (const input of [
+			{ ...json({}), body: "{" },
+			json(null),
+			json({ rejectPersonId: true }),
+			json({ rejectPersonId: " " }),
+			json({ reject: true }),
+		]) {
+			expect((await client.request(path, input)).status).toBe(400);
+		}
+		expect((await client.request(path, json({ rejectPersonId: "stale" }))).status).toBe(409);
+		expect((await getPerson(ctx.db, personId)).faces).toMatchObject([{ id: faceId }]);
+		for (const input of [{ method: "POST" }, { ...json({}), body: "" }, json({})]) {
+			const id = await insertFace(ctx, vector, { personId });
+			expect((await client.request(`/api/faces/${id}/unassign`, input)).status).toBe(204);
+			expect((await getPerson(ctx.db, personId)).faces).toMatchObject([{ id: faceId }]);
+			expect(await matchFace(ctx.db, id)).toMatchObject([{ personId }]);
+		}
+		expect(await ctx.db.selectFrom("face_rejection").selectAll().execute()).toEqual([]);
+	});
+
+	it("releases a printed face without moving the confirmed card or losing the crop", async () => {
+		const { ctx } = runtime;
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		engine.next({ vector });
+		const faceIds = await detectCardImageFaces(ctx, await frontCrop(ctx, card.id));
+		await confirmCard(
+			ctx,
+			card.id,
+			{
+				draft: wangFirstCard(),
+				personId,
+				baseUpdatedAt: null,
+				isSelf: false,
+				relationship: relationship(),
+				faceIds,
+			},
+			"owner",
+		);
+		const before = await getPerson(ctx.db, personId);
+		expect(before.cards).toMatchObject([{ id: card.id }]);
+		expect(before.faces).toMatchObject([{ id: faceIds[0], source: "card_image" }]);
+		const result = await client.request(
+			`/api/faces/${faceIds[0]}/unassign`,
+			json({ rejectPersonId: personId }),
+		);
+		expect(result.status).toBe(200);
+		const after = await getPerson(ctx.db, personId);
+		expect(after.cards).toEqual(before.cards);
+		expect(after.faces).toEqual([]);
+		expect((await getCardFaces(ctx.db, card.id)).printed).toEqual([
+			{ ...before.faces[0], personId: null },
+		]);
 	});
 
 	it("answers repeated candidate GETs for a read token without reviews or events", async () => {

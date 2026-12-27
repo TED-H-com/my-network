@@ -231,6 +231,9 @@ export const peopleZh = {
 	noCards: "還沒有名片",
 	cardCount: "{n} 張名片",
 	confirmFace: "確認是 {name}",
+	notPerson: "不是 {name}",
+	unassignPrompt:
+		"這張人臉會與這位聯絡人解除連結，之後比對這張人臉時也不會再建議這位聯絡人。照片或名片會留在原處。",
 } as const;
 export const peopleEn = {
 	setReminder: "Set follow-up",
@@ -469,4 +472,7 @@ export const peopleEn = {
 	noCards: "No cards yet",
 	cardCount: "{n} cards",
 	confirmFace: "Confirm as {name}",
+	notPerson: "Not {name}",
+	unassignPrompt:
+		"This face will no longer be linked to this person. The photo or card will stay where it is. This person won’t be suggested for this face again.",
 } as const satisfies WidenStrings<typeof peopleZh>;

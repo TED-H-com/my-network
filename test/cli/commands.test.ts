@@ -12,6 +12,7 @@ import { createRuntime } from "../../src/server/bootstrap.ts";
 import { loadConfig } from "../../src/server/config.ts";
 import { SEARCH_KEY_VERSION } from "../../src/server/db/search-fold.ts";
 import { schemaVersion } from "../../src/server/domain/backup.ts";
+import { latestDuplicateScan } from "../../src/server/domain/duplicate-scan.ts";
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
 import { savePerson } from "../../src/server/domain/people.ts";
 import { FACE_MODEL_FILES, FACE_MODEL_ID } from "../../src/server/face/models.ts";
@@ -23,7 +24,8 @@ import { seedCalibration } from "../helpers/calibration.ts";
 import { embedding, insertFace, insertPhoto } from "../helpers/faces.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { wangDaming } from "../helpers/people.ts";
-import { createTestRuntime, TEST_PG_URL, testSchema } from "../helpers/runtime.ts";
+import { createTestRuntime, TEST_DIALECT, TEST_PG_URL, testSchema } from "../helpers/runtime.ts";
+import { withSqliteWriter } from "../helpers/sqlite.ts";
 
 // Each test starts the CLI several times as a child process. On a busy four-core CI runner one start
 // can take seconds, so these tests get more time than the suite's default.
@@ -37,7 +39,17 @@ afterEach(async () => {
 	await rm(dir, { recursive: true, force: true });
 });
 
-type Options = { env?: Record<string, string>; input?: string; dataDir?: string; preload?: string };
+type Options = {
+	env?: Record<string, string>;
+	input?: string;
+	dataDir?: string;
+	preload?: string;
+	/** Kill the child after this long. A one-shot command gets 25 s. */
+	lifetime?: number;
+};
+// A server outlives the other commands its test runs, which on a busy CI runner took longer than
+// 25 s together. Stop it just before the test's own timeout instead.
+const SERVER_LIFETIME = 110_000;
 
 function start(args: string[], options: Options = {}) {
 	const env = Object.fromEntries(
@@ -55,7 +67,7 @@ function start(args: string[], options: Options = {}) {
 		{
 			cwd: dir,
 			env: { ...env, MYNETWORK_FACE_MODELS: "off", ...options.env },
-			timeout: 25000,
+			timeout: options.lifetime ?? 25000,
 		},
 	);
 	const stdout: string[] = [];
@@ -111,6 +123,16 @@ function storageEnv() {
 	return env;
 }
 
+it.skipIf(TEST_DIALECT !== "sqlite")("asks the owner to retry a busy CLI write", async () => {
+	await seed();
+	await withSqliteWriter(join(dir, "my-network.db"), async () => {
+		const result = await cli(["token", "create", "desk"], {}, 1);
+		expect(result.stderr.trim()).toBe(
+			"mynetwork: Another My Network process is writing to the database. Try again in a moment.",
+		);
+	});
+});
+
 it("scans contacts from the CLI, prints progress and counts only new questions", async () => {
 	const runtime = await createTestRuntime({}, {}, dir);
 	try {
@@ -120,7 +142,11 @@ it("scans contacts from the CLI, prints progress and counts only new questions",
 		const first = await cli(["scan-duplicates"], { env });
 		expect(first.stdout).toContain("Scanned 0/2 contacts");
 		expect(first.stdout).toContain("Scanned 2/2 contacts · New questions: 1");
-		expect(first.stdout).toContain("Duplicate scan complete.");
+		const scan = await latestDuplicateScan(runtime.ctx.db);
+		expect(scan?.finishedAt).toBeTypeOf("string");
+		expect(first.stdout.trimEnd().split("\n").at(-1)).toBe(
+			`Duplicate scan complete. Finished at ${scan?.finishedAt}`,
+		);
 		expect((await cli(["scan-duplicates"], { env })).stdout).toContain(
 			"Scanned 2/2 contacts · New questions: 0",
 		);
@@ -167,7 +193,7 @@ it("explains account sign-in before opening Supabase storage", async () => {
 
 it("locks a running local server, accepts a reset code over HTTP and releases on shutdown", async () => {
 	const lock = join(dir, "mynetwork.lock");
-	const { child, done } = start(["serve", "--port", "0"]);
+	const { child, done } = start(["serve", "--port", "0"], { lifetime: SERVER_LIFETIME });
 	const lines = createInterface({ input: child.stdout });
 	try {
 		const first = await lines[Symbol.asyncIterator]().next();
@@ -230,7 +256,10 @@ it("shows a token once in MCP settings, lists metadata and revokes by name and I
 });
 
 it("keeps MCP stdout exclusively for JSON-RPC through initialize and tools/list", async () => {
-	const { child, done } = start(["mcp"], { env: { MYNETWORK_LOG_LEVEL: "debug" } });
+	const { child, done } = start(["mcp"], {
+		env: { MYNETWORK_LOG_LEVEL: "debug" },
+		lifetime: SERVER_LIFETIME,
+	});
 	const lines = createInterface({ input: child.stdout });
 	const replies = lines[Symbol.asyncIterator]();
 	function send(method: string, params: unknown, id?: number) {

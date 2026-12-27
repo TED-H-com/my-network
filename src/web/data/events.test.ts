@@ -50,10 +50,20 @@ describe("server events", () => {
 
 	it("updates scan progress without refetching the review list for each batch", () => {
 		const client = new QueryClient();
-		const scan = { id: "scan", state: "running", scanned: 100, total: 200, opened: 3 } as const;
+		const scan = {
+			id: "scan",
+			state: "running",
+			finishedAt: null,
+			scanned: 100,
+			total: 200,
+			opened: 3,
+		} as const;
 		client.setQueryData(["review"], 1);
 		refreshFor(client, { type: "duplicateScan", ...scan });
 		expect(client.getQueryData(["duplicateScan"])).toEqual(scan);
+		const stopped = { ...scan, state: "cancelled", finishedAt: "2026-01-01T23:30:00.000Z" };
+		refreshFor(client, serverEventSchema.parse({ type: "duplicateScan", ...stopped }));
+		expect(client.getQueryData(["duplicateScan"])).toEqual(stopped);
 		expect(client.getQueryState(["review"])?.isInvalidated).toBe(false);
 		refreshFor(client, { type: "review" });
 		expect(client.getQueryState(["review"])?.isInvalidated).toBe(true);

@@ -126,6 +126,7 @@ export const duplicateScanProgressSchema = z.object({
 export const duplicateScanSchema = duplicateScanProgressSchema.extend({
 	id: z.string(),
 	state: z.enum(["queued", "running", "done", "failed", "cancelled"]),
+	finishedAt: z.iso.datetime().nullable(),
 });
 export type DuplicateScan = z.infer<typeof duplicateScanSchema>;
 
@@ -682,6 +683,11 @@ export type CardFaces = z.infer<typeof cardFacesSchema>;
 
 export const faceAssignSchema = z.object({ personId: z.string().trim().min(1) });
 export type FaceAssign = z.infer<typeof faceAssignSchema>;
+/** Omit the person for plain unassign. Otherwise only undo that person's confirmation. */
+export const faceUnassignSchema = z.strictObject({
+	rejectPersonId: faceAssignSchema.shape.personId.optional(),
+});
+export type FaceUnassign = z.infer<typeof faceUnassignSchema>;
 export const faceRejectSchema = z.object({
 	personIds: z.array(z.string().trim().min(1)).min(1).max(50),
 });
@@ -696,9 +702,13 @@ export const faceCandidateSchema = z.object({
 });
 export type FaceCandidate = z.infer<typeof faceCandidateSchema>;
 
+export const faceSuggestionSchema = z.object({
+	faceId: z.string(),
+	candidates: z.array(faceCandidateSchema),
+});
 export const photoResultSchema = z.object({
 	photo: personPhotoSchema,
-	suggestions: z.array(z.object({ faceId: z.string(), candidates: z.array(faceCandidateSchema) })),
+	suggestions: z.array(faceSuggestionSchema),
 });
 export type PhotoResult = z.infer<typeof photoResultSchema>;
 

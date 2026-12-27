@@ -494,5 +494,13 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				await db.schema.dropTable("google_link").execute();
 			},
 		},
+		"0004_card_read_request": {
+			async up(db) {
+				await db.schema.alterTable("job").addColumn("after_job_id", "text").execute();
+			},
+			async down(db) {
+				await db.schema.alterTable("job").dropColumn("after_job_id").execute();
+			},
+		},
 	};
 }

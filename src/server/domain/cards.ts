@@ -35,11 +35,12 @@ import type { CardSide, DraftSource } from "../../shared/vocab.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
+import { writeTransaction } from "../db/util.ts";
 import { collectQrFacts, hasQrFacts, type QrFacts } from "../extract/qr.ts";
 import { draftFromQr } from "../extract/read.ts";
 import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
 import { parseQrPayload } from "../qr/payload.ts";
-import { enqueuePrepare, enqueueRead } from "./card-queue.ts";
+import { enqueuePrepare, enqueueRead, requestRead } from "./card-queue.ts";
 import { recordChange } from "./changelog.ts";
 import { faceIdsOfCard } from "./confirm.ts";
 import { findPersonCandidates, probeFromDraft, worthAsking } from "./dedupe.ts";
@@ -182,6 +183,8 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 	let stored: CardSummary;
 	try {
 		stored = await ctx.db.transaction().execute(async (tx) => {
+			// The introducer may have been deleted while the photos were being stored.
+			await assertIntroducer(tx, relationship.introducerPersonId, null);
 			await tx
 				.insertInto("card")
 				.values({
@@ -974,7 +977,7 @@ export async function reprocessCard(
 	options: { replaceDraft: boolean },
 ): Promise<void> {
 	const at = ctx.now().toISOString();
-	await ctx.db.transaction().execute(async (tx) => {
+	await writeTransaction(ctx.db, async (tx) => {
 		const card = await loadCardRow(tx, cardId);
 		assertDraft(card, "it is no longer read again.");
 		const unprepared = await tx
@@ -998,9 +1001,9 @@ export async function reprocessCard(
 			})
 			.where("id", "=", cardId)
 			.execute();
-		// Pictures that were never flattened are done first; the reading follows by itself.
+		// An adjusted picture still shows the old crop until preparation queues the reading.
 		if (again) await enqueuePrepare(tx, at, cardId, card.image_rev);
-		else await enqueueRead(tx, at, cardId, card.image_rev);
+		else if (card.process_status === "ready") await requestRead(tx, at, cardId, card.image_rev);
 	});
 	ctx.events.publish({ type: "card", cardId });
 	ctx.events.publish({ type: "job" });

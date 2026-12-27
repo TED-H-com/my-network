@@ -12,11 +12,10 @@ import {
 import { jsonBody, request, requestNoContent } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
-import { useLanguage, useT } from "../../i18n/index.tsx";
+import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, Checkbox, TextField, useConfirm } from "../../ui/index.ts";
 import { CopyField } from "./Access.tsx";
 import { Failure, Loaded, Save, useAction, useOnline } from "./common.tsx";
-import { timestamp } from "./logic.ts";
 
 const post = { method: "POST" };
 function Connect({ state }: { state: GoogleStatus }) {

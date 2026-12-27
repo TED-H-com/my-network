@@ -11,7 +11,7 @@ import { SessionContext } from "../../app/AuthGate.tsx";
 import { admin } from "../../data/admin.ts";
 import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
-import { useLanguage, useT } from "../../i18n/index.tsx";
+import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { signInError } from "../../pages/Login.tsx";
 import { passphraseProblem } from "../../pages/Setup.tsx";
 import {
@@ -26,7 +26,7 @@ import {
 	useToast,
 } from "../../ui/index.ts";
 import { Failure, Loaded, Save, signOutDescription, useAction, useOnline } from "./common.tsx";
-import { deviceLabel, mcpConfig, timestamp } from "./logic.ts";
+import { deviceLabel, mcpConfig } from "./logic.ts";
 
 export function CopyField({
 	label,
