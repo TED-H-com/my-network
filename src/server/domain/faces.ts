@@ -1249,3 +1249,20 @@ export async function removeUnmatchedFace(ctx: AppContext, faceId: string, actor
 	ctx.events.publish({ type: "system" });
 	return cardId;
 }
+
+/** Faces that were found in the photos of one card: its portrait photos and the card itself. */
+export async function faceIdsOfCard(db: Queryable, cardId: string): Promise<Set<string>> {
+	const fromPhotos = await db
+		.selectFrom("face")
+		.innerJoin("person_photo", "person_photo.id", "face.person_photo_id")
+		.select("face.id as id")
+		.where("person_photo.card_id", "=", cardId)
+		.execute();
+	const fromImages = await db
+		.selectFrom("face")
+		.innerJoin("card_image", "card_image.id", "face.card_image_id")
+		.select("face.id as id")
+		.where("card_image.card_id", "=", cardId)
+		.execute();
+	return new Set([...fromPhotos, ...fromImages].map((row) => row.id));
+}

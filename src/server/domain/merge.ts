@@ -35,8 +35,8 @@ import {
 	mergedHash,
 } from "../google/mapping.ts";
 import { currentMerge, currentRoleMerges, recordChange } from "./changelog.ts";
-import { faceIdsOfCard } from "./confirm.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
+import { faceIdsOfCard } from "./faces.ts";
 import {
 	foldRole,
 	type IdentityMergeRecord,
