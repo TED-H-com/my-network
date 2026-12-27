@@ -11,6 +11,7 @@ import type {
 	OrganizationTable,
 	PersonTable,
 	PersonTagTable,
+	Queryable,
 	TagTable,
 	Tx,
 } from "../db/schema.ts";
@@ -19,8 +20,10 @@ import { changeRow } from "./changelog.ts";
 import { tagKey } from "./confirm.ts";
 import {
 	type ChangeContext,
+	chosenOrganization,
 	fillOrganization,
 	newOrganization,
+	organizationTargets,
 	refreshOrganizationMembers,
 } from "./organizations.ts";
 import { personFields, personSearchText, snapshotFromRows } from "./people-read.ts";
@@ -96,23 +99,19 @@ async function orderTags(tx: Tx, people: NewPerson[]) {
 	}
 }
 
-// Match the oldest active row on either side, just like findOrganizationByName.
-// Make fills visible to later roles immediately, without changing earlier snapshots.
-async function organizations(tx: Tx, people: NewPerson[], at: string, changes: ChangeLogTable[]) {
+type ImportRole = Pick<IdentityEdit, "organization" | "organizationKind" | "organizationId">;
+
+// Native transfers distinguish spelling and kind. Address books use the oldest match in
+// either script. Keep active names ahead of historical ones if a name has been reused.
+function nameIndex() {
 	const local = new Map<string, string>();
 	const latin = new Map<string, string>();
-	const byId = new Map<string, OrganizationTable>();
-	// Two distinct organisations can share a spelling or a folded search key.
 	const exact = new Map<string, string>();
 	const signature = (local: string, latin: string, kind: string) =>
 		JSON.stringify([local, latin, kind]);
-	const pending = new Map<string, OrganizationTable>();
 	function index(row: OrganizationTable) {
-		byId.set(row.id, row);
-		const key = signature(row.name_local, row.name_latin, row.kind);
-		const prior = exact.get(key);
-		if (!prior || row.id < prior) exact.set(key, row.id);
 		for (const [keys, key] of [
+			[exact, signature(row.name_local, row.name_latin, row.kind)],
 			[local, row.name_key_local],
 			[latin, row.name_key_latin],
 		] as const) {
@@ -120,40 +119,64 @@ async function organizations(tx: Tx, people: NewPerson[], at: string, changes: C
 			if (key && (!previous || row.id < previous)) keys.set(key, row.id);
 		}
 	}
-	const keys = people
-		.flatMap(({ edit }) =>
-			edit.identities.flatMap(({ organization: name }) => [
-				organizationKey(name.local),
-				organizationKey(name.latin),
-			]),
-		)
+	function find({ organization: name, organizationKind: kind }: ImportRole, native: boolean) {
+		if (native) return exact.get(signature(name.local.trim(), name.latin.trim(), kind));
+		const left = local.get(organizationKey(name.local));
+		const right = latin.get(organizationKey(name.latin));
+		return left && (!right || left < right) ? left : right;
+	}
+	return { index, find };
+}
+
+/** Preview, batch creation and individual saves use the same organisation choices. */
+export async function importOrganizations(db: Queryable, roles: ImportRole[]) {
+	const keys = roles
+		.flatMap(({ organization: name }) => [organizationKey(name.local), organizationKey(name.latin)])
 		.filter(Boolean);
 	const rows = await inChunks(keys, (part) =>
-		tx
+		db
 			.selectFrom("organization")
 			.selectAll()
-			.where("status", "=", "active")
 			.where((eb) => eb.or([eb("name_key_local", "in", part), eb("name_key_latin", "in", part)]))
 			.execute(),
 	);
-	for (const row of rows) index(row);
-	function resolve(
-		{ organization: name, organizationKind: kind }: IdentityEdit,
-		change: ChangeContext,
-		native: boolean,
-	) {
-		if (isEmptyBilingual(name)) return null;
-		const left = local.get(organizationKey(name.local));
-		const right = latin.get(organizationKey(name.latin));
-		const id = native
-			? exact.get(signature(name.local, name.latin, kind))
-			: left && (!right || left < right)
-				? left
-				: right;
-		const existing = id && byId.get(id);
+	const active = nameIndex();
+	const former = nameIndex();
+	for (const row of rows) (row.status === "active" ? active : former).index(row);
+	const byId = await organizationTargets(
+		db,
+		roles.flatMap((role) => role.organizationId ?? []),
+		rows,
+	);
+	function match(role: ImportRole, native: boolean) {
+		const direct = active.find(role, native);
+		const id = role.organizationId ?? direct ?? former.find(role, native);
+		if (!id) return undefined;
+		const row = chosenOrganization(byId, id);
+		// A historical name or a different selection must never fill the keeper's fields.
+		return { row, direct: row.id === direct };
+	}
+	return { match, byId, index: active.index };
+}
+
+// Make fills visible to later roles immediately, without changing earlier snapshots.
+async function organizations(tx: Tx, people: NewPerson[], at: string, changes: ChangeLogTable[]) {
+	const { match, byId, index } = await importOrganizations(
+		tx,
+		people.flatMap((p) => p.edit.identities),
+	);
+	const pending = new Map<string, OrganizationTable>();
+	const filled = new Set<string>();
+	function resolve(role: IdentityEdit, change: ChangeContext, native: boolean) {
+		const { organization: name, organizationKind: kind } = role;
+		if (isEmptyBilingual(name) && !role.organizationId) return null;
+		const found = match(role, native);
+		if (found && !found.direct) return found.row.id;
+		const existing = found?.row;
 		if (!existing) {
 			const { row, entry } = newOrganization(at, { name, kind }, change);
 			index(row);
+			byId.set(row.id, row);
 			pending.set(row.id, row);
 			changes.push(changeRow(at, entry));
 			return row.id;
@@ -161,7 +184,9 @@ async function organizations(tx: Tx, people: NewPerson[], at: string, changes: C
 		const fill = fillOrganization(at, existing, { name, kind }, change);
 		if (fill) {
 			const row = { ...existing, ...fill.columns };
+			filled.add(row.id);
 			index(row);
+			byId.set(row.id, row);
 			pending.set(row.id, row);
 			changes.push(changeRow(at, fill.entry));
 		}
@@ -185,11 +210,7 @@ async function organizations(tx: Tx, people: NewPerson[], at: string, changes: C
 				)
 				.execute();
 		}
-		await refreshOrganizationMembers(
-			tx,
-			at,
-			rows.filter((row) => pending.has(row.id)).map((row) => row.id),
-		);
+		await refreshOrganizationMembers(tx, at, [...filled]);
 	}
 	return { resolve, byId, flush };
 }

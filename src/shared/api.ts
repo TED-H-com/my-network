@@ -1132,12 +1132,16 @@ const importEncoding = z.enum([
 	"utf-16be",
 ]);
 
+/** One optional selection per file role, in preview order. Null keeps name matching. */
+const organizationIds = z.array(z.string().trim().min(1).nullable()).max(100).optional();
+
 export const importDecisionSchema = z.discriminatedUnion("action", [
-	z.object({ position: importPosition, action: z.literal("new") }),
+	z.object({ position: importPosition, action: z.literal("new"), organizationIds }),
 	z.object({ position: importPosition, action: z.literal("skip") }),
 	z.object({
 		position: importPosition,
 		action: z.literal("merge"),
+		organizationIds,
 		personId: z.string().trim().min(1),
 	}),
 ]);
@@ -1171,6 +1175,7 @@ export const importPreviewSchema = z.object({
 				name: bilingualSchema,
 				roles: z.array(
 					z.object({
+						organizationMatch: organizationSummarySchema.pick({ id: true, name: true }).optional(),
 						organization: bilingualSchema,
 						title: bilingualSchema,
 						isCurrent: z.boolean(),

@@ -683,13 +683,22 @@ export async function refreshPersonSearch(db: Queryable, personId: string): Prom
 		.execute();
 }
 
-/** A shared name, category or role changed in the edit documents of these people. */
-export async function refreshPeople(db: Queryable, at: string, ids: readonly string[]) {
+/** Refresh search for everyone listed. Only advance versions for changed edit documents. */
+export async function refreshPeople(
+	db: Queryable,
+	at: string,
+	ids: readonly string[],
+	changed?: ReadonlySet<string>,
+) {
 	for (const part of chunk([...new Set(ids)])) {
 		for (const row of await personSearchRows(db, part)) {
 			await db
 				.updateTable("person")
-				.set({ search_text: row.search_text, updated_at: nextUpdatedAt(at, row.updatedAt) })
+				.set({
+					search_text: row.search_text,
+					updated_at:
+						changed && !changed.has(row.id) ? undefined : nextUpdatedAt(at, row.updatedAt),
+				})
 				.where("id", "=", row.id)
 				.execute();
 		}

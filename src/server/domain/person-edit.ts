@@ -19,7 +19,7 @@ import { flag, inChunks } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { normalizeContact } from "./normalize.ts";
-import { resolveOrganization } from "./organizations.ts";
+import { chosenOrganization, organizationTargets, resolveOrganization } from "./organizations.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
 import { ensureTag } from "./tags.ts";
 
@@ -483,28 +483,18 @@ async function resolveIdentityOrganization(
 	{ at, change, options }: EditWrite,
 	identity: IdentityEdit,
 ) {
-	let organizationId = identity.organizationId;
+	const { organizationId } = identity;
 	if (organizationId !== null) {
-		const org = await db
-			.selectFrom("organization")
-			.select(["id", "status", "merged_into"])
-			.where("id", "=", organizationId)
-			.executeTakeFirst();
-		if (org === undefined)
-			throw new AppError("bad_request", "The chosen organisation does not exist");
-		// An organisation that was merged away stands for the one it was merged into.
-		if (org.status === "merged" && org.merged_into !== null) organizationId = org.merged_into;
-	} else {
-		organizationId = await resolveOrganization(
-			db,
-			at,
-			identity.organization,
-			identity.organizationKind,
-			change,
-			options.nativeImport,
-		);
+		return chosenOrganization(await organizationTargets(db, [organizationId]), organizationId).id;
 	}
-	return organizationId;
+	return resolveOrganization(
+		db,
+		at,
+		identity.organization,
+		identity.organizationKind,
+		change,
+		options.nativeImport,
+	);
 }
 
 async function writeIdentity(

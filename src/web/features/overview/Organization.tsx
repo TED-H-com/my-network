@@ -5,6 +5,7 @@ import { joinBilingual } from "../../../shared/bilingual.ts";
 import type { OrganizationDetail, OrganizationSummary } from "../../../shared/model.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
+import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange } from "../../data/overview.ts";
 import { useT } from "../../i18n/index.tsx";
@@ -128,10 +129,17 @@ function MergeNotice({ id, org }: { id: string; org: OrganizationDetail }) {
 	const undo = useChange(overviewApi.unmergeOrganization, () =>
 		toast.success(t("overview.undone")),
 	);
+	const reason = undo.error instanceof ApiError ? undo.error.reason : null;
+	const description =
+		reason === "organization_merged_again"
+			? t("overview.undoLaterOrganization")
+			: reason === "organization_role_changed"
+				? t("overview.undoChangedRole")
+				: undefined;
 	return (
 		<Card tinted className="space-y-3">
 			<p>{t("overview.absorbed", { name })}</p>
-			<Problem error={undo.error} />
+			<Problem error={undo.error} description={description} />
 			<Button
 				disabled={!online || !mergeId}
 				loading={undo.isPending}

@@ -217,7 +217,17 @@ export function Contacts({
 }
 
 type PatchRole = (patch: Partial<IdentityEdit>) => void;
-function OrganizationPicker({ patch, close }: { patch: PatchRole; close: () => void }) {
+export function OrganizationPicker({
+	patch,
+	close,
+}: {
+	patch: (choice: {
+		organizationId: string;
+		organization: Bilingual;
+		organizationKind: IdentityEdit["organizationKind"];
+	}) => void;
+	close: () => void;
+}) {
 	const t = useT();
 	const [q, set] = useState("");
 	const online = useOnline();

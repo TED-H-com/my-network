@@ -139,6 +139,8 @@ read, and you type the details yourself.
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
+  Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned.
+  Merging or undoing refreshes search for all members. Saved card drafts follow the chain to the active organization.
 - **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
   follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
   person from a photo of their face. Traditional and Simplified Chinese match in either direction without
@@ -251,6 +253,8 @@ skipped unless you choose otherwise. On the Import screen you can instead add it
 into the person it matches; a merge only adds (new roles, titles and contact details, empty fields filled, the
 imported note under a dated heading) and never overwrites what is stored. The command line skips matches or, with
 `--duplicates new`, keeps them as separate people; it never merges.
+The import preview shows which organization each role will use, including matches through former names.
+You can choose a different existing organization before importing. Unmatched names are marked for creation.
 
 Facts about phone import behavior that the exports rely on, with sources: Android's vCard parser
 ([AOSP `com.android.vcard`](https://android.googlesource.com/platform/frameworks/opt/vcard)) keeps only digits,

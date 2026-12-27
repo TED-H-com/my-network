@@ -40,7 +40,12 @@ import { nextUpdatedAt } from "./edit-version.ts";
 import { assignFace } from "./faces.ts";
 import { purgePersonRows } from "./lifecycle.ts";
 import { normalizeContact } from "./normalize.ts";
-import { organizationSearchText, refreshOrganizationMembers } from "./organizations.ts";
+import {
+	chosenOrganization,
+	organizationSearchText,
+	organizationTargets,
+	refreshOrganizationMembers,
+} from "./organizations.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
 import { closeReviewItems, getReviewRow, openReviewItem, reviewPayload } from "./review.ts";
@@ -579,8 +584,7 @@ export function linkDraftToPerson(base: PersonEdit, draft: CardDraft): CardDraft
 		const [local, latin] = orgKeys(block.organization);
 		const match = base.identities.find((stored) => {
 			if (stored.id === null || taken.has(stored.id)) return false;
-			if (block.organizationId !== null && stored.organizationId === block.organizationId)
-				return true;
+			if (block.organizationId !== null) return stored.organizationId === block.organizationId;
 			const [storedLocal, storedLatin] = orgKeys(stored.organization);
 			return (local !== "" && local === storedLocal) || (latin !== "" && latin === storedLatin);
 		});
@@ -637,8 +641,18 @@ export async function previewConfirm(
 ): Promise<ConfirmPreview> {
 	const card = await loadCard(ctx.db, cardId);
 	const { base, updatedAt } = await loadBase(ctx.db, request.personId);
-	const draft =
-		request.autoLink && base !== null ? linkDraftToPerson(base, request.draft) : request.draft;
+	const targets = await organizationTargets(
+		ctx.db,
+		request.draft.identities.flatMap((role) => role.organizationId ?? []),
+	);
+	const current = {
+		...request.draft,
+		identities: request.draft.identities.map((role) => {
+			if (role.organizationId === null) return role;
+			return { ...role, organizationId: chosenOrganization(targets, role.organizationId).id };
+		}),
+	};
+	const draft = request.autoLink && base !== null ? linkDraftToPerson(base, current) : current;
 	const outcome = mergeDraftIntoPerson(base, draft, {
 		cardId,
 		isSelf: request.isSelf,

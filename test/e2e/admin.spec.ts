@@ -13,7 +13,7 @@ import {
 	settingsSchema,
 	storageInfoSchema,
 } from "../../src/shared/api.ts";
-import { personDetailSchema } from "../../src/shared/model.ts";
+import { organizationDetailSchema, personDetailSchema } from "../../src/shared/model.ts";
 import { MOCK_API_KEY } from "../../tools/mock-upstream/server.ts";
 import { seedCalibration } from "../helpers/calibration.ts";
 import { renderTestCard } from "../helpers/images.ts";
@@ -394,6 +394,63 @@ test("import shows the match, skips by default and creates only when chosen", as
 	await expect(page.getByText(/新增 1 筆 · 更新 0 筆/)).toBeVisible();
 	await expect(page.getByRole("link", { name: /已新增/ })).toHaveAttribute("href", /^\/people\//);
 	await check(page);
+});
+
+test("import shows the final organization and lets the owner change it", async ({
+	page,
+	installation: { api },
+}) => {
+	async function organization(latin: string) {
+		const result = await api.post("/api/organizations", {
+			data: {
+				name: { local: "", latin },
+				kind: "company",
+				website: "",
+				note: "",
+				baseUpdatedAt: null,
+			},
+		});
+		expect(result.status()).toBe(201);
+		return organizationDetailSchema.parse(await result.json()).id;
+	}
+	const first = await organization("Alpha");
+	const middle = await organization("Bravo");
+	const last = await organization("Charlie");
+	const chosen = await organization("Delta");
+	for (const [id, mergedId] of [
+		[middle, first],
+		[last, middle],
+	]) {
+		const response = await api.post(`/api/organizations/${id}/merge`, { data: { mergedId } });
+		expect(response.ok()).toBe(true);
+	}
+	await page.goto("/export");
+	await page.getByLabel("選擇 vCard 或 CSV").setInputFiles({
+		name: "members.csv",
+		mimeType: "text/csv",
+		buffer: Buffer.from("Name,Company\nAlex,Alpha\nPat,Bay"),
+	});
+	await button(page, "預覽匯入").click();
+	await expect(page.getByText("匯入至組織 · Charlie")).toBeVisible();
+	await expect(page.getByText("將新增組織 · Bay")).toBeVisible();
+	await check(page);
+	async function choose() {
+		await button(page, "搜尋現有組織").first().click();
+		await page.getByRole("dialog").getByRole("button", { name: /Delta/ }).click();
+		await expect(page.getByText("匯入至組織 · Delta")).toBeVisible();
+	}
+	await choose();
+	await button(page, "恢復原先選擇").click();
+	await expect(page.getByText("匯入至組織 · Charlie")).toBeVisible();
+	await choose();
+	await check(page);
+	await button(page, "確認匯入").click();
+	await confirm(page);
+	const href = await page.getByRole("link", { name: /已新增.*Alex/ }).getAttribute("href");
+	const detail = await api.get(`/api${href}`);
+	expect(personDetailSchema.parse(await detail.json()).identities[0]?.organization?.id).toBe(
+		chosen,
+	);
 });
 
 test("print a card scan and preview a digital role", async ({ page, installation, context }) => {

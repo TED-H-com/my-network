@@ -364,6 +364,45 @@ test("organization filter, roles, stale edit recovery and rename", async ({
 	await expect(page.getByText("新測試學會")).toBeVisible();
 });
 
+test("organization undo explains a later merge and a missing role", async ({
+	page,
+	installation: { api },
+}) => {
+	const first = await organization(api, "第一組織");
+	const middle = await organization(api, "第二組織");
+	const last = await organization(api, "第三組織");
+	const member = await add(
+		api,
+		person({ latin: "Pat" }, { identities: [identity(first.name, [])] }),
+	);
+	for (const [kept, source] of [
+		[middle, first],
+		[last, middle],
+	] as const) {
+		expect(
+			(
+				await api.post(`/api/organizations/${kept.id}/merge`, { data: { mergedId: source.id } })
+			).ok(),
+		).toBe(true);
+	}
+	await page.goto(`/organizations/${first.id}`);
+	await button(page, "復原合併").click();
+	await expect(page.getByText(/請先復原後一次合併/)).toBeVisible();
+	await layout(page);
+	const current = await load(api, member.id);
+	expect(
+		(
+			await api.put(`/api/people/${member.id}`, {
+				data: { edit: person(current.name), baseUpdatedAt: current.updatedAt },
+			})
+		).ok(),
+	).toBe(true);
+	await page.goto(`/organizations/${middle.id}`);
+	await button(page, "復原合併").click();
+	await expect(page.getByText(/身分已刪除或改隸其他組織/)).toBeVisible();
+	await layout(page);
+});
+
 test("create, merge, undo and delete an empty organization", async ({
 	page,
 	installation: { api },
