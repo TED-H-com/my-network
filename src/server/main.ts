@@ -7,6 +7,7 @@ import type { AppContext } from "./context.ts";
 import { sweepUnreferencedBlobs } from "./domain/lifecycle.ts";
 import { type CardWork, createCardWork, reconcileCards } from "./domain/pipeline.ts";
 import { seedDefaultTags } from "./domain/tags.ts";
+import { startGoogleWorker } from "./google/jobs.ts";
 import { createApp } from "./http/app.ts";
 
 export interface RunningServer {
@@ -141,6 +142,7 @@ export async function startServer(
 	// Only in `auto` mode, and only when the models are not there: the server does not wait for
 	// them. Once they arrive the card work looks at every photo stored in the meantime.
 	faceModels.installInBackground();
+	startGoogleWorker(runtime.ctx);
 	const stopSweeps = scheduleBlobSweeps(runtime.ctx, timings);
 
 	let closing: Promise<void> | undefined;

@@ -77,6 +77,8 @@ export function backupCommands(program: Command) {
 							`Restored ${report.rows.person ?? 0} people. Image files written: ${report.blobsWritten}, skipped: ${report.blobsSkipped}, missing: ${report.missingBlobs}.`,
 						);
 						if (!report.picturesIncluded) out("The backup held no pictures; cards show no images.");
+						if (report.googleCredentialsCleared)
+							warn("Reconnect Google Contacts in Settings. 請在設定中重新連結 Google 聯絡人。");
 						if (report.aiKeyCleared)
 							warn("The saved AI key could not be read. Enter it again in Settings.");
 					} finally {

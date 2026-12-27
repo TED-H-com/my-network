@@ -18,6 +18,7 @@ import { registerDashboardRoutes } from "./routes/dashboard.ts";
 import { registerEventsRoutes } from "./routes/events.ts";
 import { registerExportRoutes } from "./routes/exports.ts";
 import { registerFaceRoutes } from "./routes/faces.ts";
+import { registerGoogleRoutes } from "./routes/google.ts";
 import { registerImportRoutes } from "./routes/import.ts";
 import { registerOrganizationsRoutes } from "./routes/organizations.ts";
 import { registerPeopleRoutes } from "./routes/people.ts";
@@ -96,6 +97,7 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	registerPrintRoutes(app, ctx);
 	registerBackupRoutes(app, ctx);
 	registerImportRoutes(app, ctx);
+	registerGoogleRoutes(app, ctx);
 
 	registerCardRoutes(app, ctx);
 	registerFaceRoutes(app, ctx);

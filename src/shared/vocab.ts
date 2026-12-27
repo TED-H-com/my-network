@@ -103,6 +103,7 @@ export const REVIEW_KINDS = [
 	"duplicate_person",
 	"face_match",
 	"tag_suggestion",
+	"google_conflict",
 	"title_history",
 ] as const;
 export type ReviewKind = (typeof REVIEW_KINDS)[number];

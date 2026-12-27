@@ -21,6 +21,7 @@ import { mergeIdentities, undoMergeIdentities } from "../domain/merge.ts";
 import { getOrganization, listOrganizations } from "../domain/organizations.ts";
 import { getPerson, listPeople, markContacted, preferredScript } from "../domain/people.ts";
 import { listTags, tagPeople } from "../domain/tags.ts";
+import { googleStatus } from "../google/jobs.ts";
 import { toAppError } from "../http/errors.ts";
 import { appVersion } from "../version.ts";
 import { createContact, newContactSchema, updateContact } from "./tools/edits.ts";
@@ -182,6 +183,13 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 		async (input) => pageOf(await listTags(ctx.db), input),
 	);
 
+	tool(
+		"get_google_sync_status",
+		"read",
+		"Google Contacts connection, send selection, progress and conflicts. 查詢 Google 聯絡人同步狀態。",
+		z.strictObject({}),
+		async () => googleStatus(ctx),
+	);
 	tool(
 		"get_ai_usage",
 		"read",

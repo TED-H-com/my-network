@@ -8,6 +8,7 @@ import type { ReviewAnswer, ReviewAnswerResult, ReviewList } from "../../shared/
 import type { AppContext } from "../context.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
 import { inChunks } from "../db/util.ts";
+import { answerGoogle } from "../google/sync.ts";
 import { resolveTitleHistory, tagKey } from "./confirm.ts";
 import { assignFace, rejectFace } from "./faces.ts";
 import { currentPersonId, mergePeople } from "./merge.ts";
@@ -28,8 +29,6 @@ import { tagPeople } from "./tags.ts";
  * sure about; each answer here is the owner's decision, applied in one transaction.
  */
 
-type Ctx = Pick<AppContext, "db" | "now">;
-
 function refuse(row: ReviewItemTable, action: string): never {
 	throw new AppError("bad_request", `A ${row.kind} question cannot be answered with "${action}"`);
 }
@@ -39,7 +38,7 @@ async function finish(db: Queryable, itemId: string, personId: string | null) {
 }
 
 export async function answerReviewItem(
-	ctx: Ctx,
+	ctx: AppContext,
 	itemId: string,
 	answer: ReviewAnswer,
 	actor: string,
@@ -48,6 +47,13 @@ export async function answerReviewItem(
 	const row = await getReviewRow(ctx.db, itemId);
 	if (row.status !== "open") throw new AppError("conflict", "This question is already answered");
 
+	if (row.kind === "google_conflict") {
+		if (actor !== "owner")
+			throw new AppError("forbidden", "Only the owner can resolve Google conflicts.");
+		if (answer.action !== "google_conflict") refuse(row, answer.action);
+		await answerGoogle(ctx, row, answer);
+		return finish(ctx.db, itemId, row.person_id);
+	}
 	if (answer.action === "dismiss") {
 		await closeReviewItems(ctx.db, at, { ids: [itemId] }, "dismissed", { by: actor });
 		return finish(ctx.db, itemId, row.person_id);

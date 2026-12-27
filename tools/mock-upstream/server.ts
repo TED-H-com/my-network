@@ -17,6 +17,7 @@ import {
 	type ParsedCall,
 	type ParseResult,
 } from "./dialects.ts";
+import { GoogleMock } from "./google.ts";
 import { asRecord, minimalValue } from "./values.ts";
 
 /**
@@ -56,8 +57,8 @@ export interface MockStep {
 
 /** What the mock saw of one upstream call. It never holds the key or any request content. */
 export interface RecordedRequest {
-	provider: MockProvider;
-	operation: "generate" | "list-models" | "unknown";
+	provider: MockProvider | "google";
+	operation: "google" | "generate" | "list-models" | "unknown";
 	method: string;
 	/** Path without the query string, which can carry a key. */
 	path: string;
@@ -88,6 +89,7 @@ export interface RecordedRequest {
 }
 
 export interface MockControl {
+	readonly google: GoogleMock;
 	/** Appends steps to the script. */
 	enqueue(...steps: MockStep[]): void;
 	/**
@@ -260,7 +262,9 @@ export async function startMockUpstream(
 	let defaultValue: unknown;
 	let serial = 0;
 
+	const google = new GoogleMock();
 	const control: MockControl = {
+		google,
 		enqueue(...steps) {
 			steps.forEach((step, index) => {
 				const problem = stepProblem(step);
@@ -271,6 +275,7 @@ export async function startMockUpstream(
 			script.push(...steps.map((step) => ({ ...step })));
 		},
 		reset() {
+			google.reset();
 			script.length = 0;
 			requests.length = 0;
 			defaultValue = undefined;
@@ -391,6 +396,35 @@ export async function startMockUpstream(
 			if (send(response, { ...reply, headers })) record.responseStatus = reply.status;
 		};
 
+		if (
+			[
+				"/o/oauth2/v2/auth",
+				"/token",
+				"/revoke",
+				"/v1/contactGroups",
+				"/v1/people:batchGet",
+				"/v1/people:batchCreateContacts",
+				"/v1/people:batchUpdateContacts",
+			].includes(url.pathname)
+		) {
+			record.provider = "google";
+			record.operation = "google";
+			requests.push(record);
+			const raw = await readBody(request);
+			if (!raw) return answer({ status: 413, headers: {}, body: {} });
+			const step = script.shift() ?? {};
+			if (step.delayMs && !(await delay(step.delayMs, response))) return;
+			const reply = google.respond(
+				url,
+				method,
+				request.headers.authorization,
+				raw.toString(),
+				step,
+			);
+			record.authValid = reply.status !== 401;
+			answer(reply);
+			return;
+		}
 		if (route.kind === "unknown") {
 			request.resume();
 			requests.push(record);
