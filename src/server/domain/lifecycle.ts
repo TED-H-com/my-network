@@ -159,7 +159,6 @@ export async function deletePerson(
 			.where("id", "=", personId)
 			.executeTakeFirst();
 		if (person === undefined) throw new AppError("not_found", "Person not found");
-		await checkGoogleDelete(tx, personId, ctx.now());
 		if (person.status === "merged") {
 			throw new AppError("conflict", "This person was merged into another one; delete that one");
 		}

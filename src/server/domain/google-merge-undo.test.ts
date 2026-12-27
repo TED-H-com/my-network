@@ -7,6 +7,8 @@ import { createTestRuntime, openSecondDatabase } from "../../../test/helpers/run
 import type { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import { requireEmpty } from "../backup/restore.ts";
 import { googleStatus, googleWorker, queueSend } from "../google/jobs.ts";
+import * as lease from "../google/lease.ts";
+import * as links from "../google/links.ts";
 import { sendAgainGoogle, startOverGoogle } from "../google/sync.ts";
 import { restoreInstallationBackup, writeInstallationBackup } from "./backup.ts";
 import { deletePerson } from "./lifecycle.ts";
@@ -61,8 +63,8 @@ async function setup(inherit = false) {
 	const kept = target ?? (await add("Alex"));
 	const merge = () => mergePeople(ctx, kept, source, "owner");
 	const undo = () => undoMergePeople(ctx, source, "owner");
-	async function missing(decision?: "stop" | "recreate") {
-		control.google.deleteContact(original.resource_name);
+	async function missing(decision?: "stop" | "recreate", resourceName = original.resource_name) {
+		control.google.deleteContact(resourceName);
 		await send();
 		const { row, payload } = await question("google_deleted");
 		if (decision)
@@ -154,6 +156,59 @@ async function deletion() {
 		});
 	return { ...pair, mergeId, row, answer };
 }
+
+it("refuses DELETE if undo wins between the Google lookup and reservation", async () => {
+	const { ctx, source, original, control, answer, undo } = await deletion();
+	// Let the first plan identify an extra before undo makes it an active contact.
+	const plan = links.planGoogleLinks;
+	vi.spyOn(links, "planGoogleLinks").mockImplementationOnce(async (...args) => {
+		const initial = await plan(...args);
+		await undo();
+		return initial;
+	});
+	const result = await answer();
+	expect({
+		status: result.status,
+		sentDelete: control.requests.some((r) => r.method === "DELETE"),
+		present: control.google.contacts.has(original.resource_name),
+	}).toEqual({ status: 409, sentDelete: false, present: true });
+	expect(await result.json()).toMatchObject({ error: { code: "conflict" } });
+	expect(await link(source)).toEqual(original);
+	expect(
+		await ctx.db
+			.selectFrom("person")
+			.select(["status", "merged_into"])
+			.where("id", "=", source)
+			.executeTakeFirstOrThrow(),
+	).toEqual({ status: "active", merged_into: null });
+});
+
+it("rejects a second answer before taking the Google lease during DELETE", async () => {
+	const { ctx, row, answer } = await deletion();
+	const { hash } = reviewPayload(row, "google_merged");
+	const real = globalThis.fetch;
+	let secondError: unknown;
+	vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+		if (init?.method === "DELETE") {
+			vi.spyOn(lease, "exclusiveGoogle").mockRejectedValueOnce(new Error("lease reached"));
+			await answerReviewItem(
+				ctx,
+				row.id,
+				{ action: "google_merged", decision: "keep", hash },
+				"owner",
+			).catch((error) => {
+				secondError = error;
+			});
+		}
+		return real(url, init);
+	});
+	expect((await answer()).status).toBe(200);
+	expect(secondError).toMatchObject({
+		code: "conflict",
+		details: { reason: "google_delete_in_progress" },
+	});
+	expect(lease.exclusiveGoogle).not.toHaveBeenCalled();
+});
 
 it("refuses HTTP undo during DELETE, then reports and logs the deletion", async () => {
 	const { source, mergeId, ctx, row, control, answer, undo } = await deletion();
@@ -437,6 +492,35 @@ it("restores the deferred earlier merge after a send under the outer keeper", as
 		["open", true, true],
 	]);
 });
+it("answers a restored extra question on the first attempt with its original keeper's hash", async () => {
+	const { ctx, kept, source, row, original, control } = await deletion();
+	const initial = reviewPayload(row, "google_merged");
+	const outer = await add("Outer");
+	await mergePeople(ctx, outer, kept, "owner");
+	await send();
+	const reused = await getReviewRow(ctx.db, row.id);
+	expect(reused.person_id).toBe(outer);
+	expect(reviewPayload(reused, "google_merged").hash).not.toBe(initial.hash);
+	await undoMergePeople(ctx, kept, "owner");
+	const restored = await getReviewRow(ctx.db, row.id);
+	expect(restored).toMatchObject({ person_id: kept, status: "open" });
+	// A screen that still shows the question under Outer is stale once Alex keeps it again.
+	const shownUnderOuter = await fixture().client.request(`/api/review/${row.id}/answer`, {
+		method: "POST",
+		body: JSON.stringify({
+			action: "google_merged",
+			decision: "keep",
+			hash: reviewPayload(reused, "google_merged").hash,
+		}),
+	});
+	expect(shownUnderOuter.status).toBe(409);
+	expect((await choose(row.id, "keep")).status).toBe(200);
+	expect(reviewPayload(restored, "google_merged").hash).toBe(initial.hash);
+	expect((await getReviewRow(ctx.db, row.id)).status).toBe("resolved");
+	expect((await link(source)).keep_after_merge).toBe(1);
+	expect(control.google.contacts.has(original.resource_name)).toBe(true);
+});
+
 it("restores the active extra question when only its keeper is stopped", async () => {
 	const { ctx, control, row, kept } = await deletion();
 	control.google.deleteContact((await link(kept)).resource_name);
@@ -590,8 +674,9 @@ it("Send again only works after undo of a stopped extra", async () => {
 	expect((await link(source)).deleted_in_google).toBe(0);
 	expect((await send())?.created).toBe(0);
 });
-it("records a committed DELETE after a lost reply, NOT_FOUND retry and failed recheck", async () => {
-	const { ctx, source, row, answer, control, original, undo } = await deletion();
+async function unconfirmedDeletion() {
+	const pair = await deletion();
+	const { ctx, row, answer, control, original, undo } = pair;
 	const real = globalThis.fetch;
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
 		if (init?.method === "DELETE") {
@@ -614,6 +699,21 @@ it("records a committed DELETE after a lost reply, NOT_FOUND retry and failed re
 	expect((await getReviewRow(ctx.db, row.id)).status).toBe("open");
 	fixture().advance(120_000);
 	await expect(undo()).rejects.toMatchObject({ details: { reason: "google_delete_unconfirmed" } });
+	return pair;
+}
+
+it("allows undo after Start over clears an unconfirmed DELETE", async () => {
+	const { ctx, control, undo, kept } = await unconfirmedDeletion();
+	const linkEmail = control.google.email;
+	const email = "new@example.com";
+	await switchTo(email);
+	await startOverGoogle(ctx, { email, linkEmail });
+	await expect(undo()).resolves.toEqual({ keptId: kept });
+	expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
+});
+
+it("records a committed DELETE after a lost reply, NOT_FOUND retry and failed recheck", async () => {
+	const { ctx, source, row, undo } = await unconfirmedDeletion();
 	await send();
 	const state = (await getReviewRow(ctx.db, row.id)).status;
 	const count = (
@@ -718,19 +818,35 @@ it("allows undo when another person now owns the original resource name", async 
 		).status,
 	).toBe("active");
 });
+async function switchTo(email: string) {
+	const { client, control, connect } = fixture();
+	expect((await client.request("/api/google/disconnect", { method: "POST" })).ok).toBe(true);
+	control.google.email = email;
+	await connect();
+}
+
+it("does not restore an inherited link after rebinding accounts without Start over", async () => {
+	const { ctx, control, kept, merge, missing, undo } = await setup(true);
+	const initial = control.google.email;
+	await merge();
+	// Create again removes the last link, allowing the next send to bind a different account.
+	await missing("recreate");
+	await switchTo("new@example.com");
+	expect((await send())?.created).toBe(1);
+	await missing("recreate", (await link(kept)).resource_name);
+	await switchTo(initial);
+	expect((await send())?.created).toBe(1);
+	const replacement = await link(kept);
+	await undo();
+	expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([replacement]);
+});
+
 it("does not revive a stopped link after Start over and a later return to the old account", async () => {
 	const { ctx, source, control, missing, undo } = await setup();
 	await missing("stop");
 	const target = await add("Unlinked");
 	await mergePeople(ctx, target, source, "owner");
 	const initial = control.google.email;
-	const switchTo = async (email: string) => {
-		expect((await fixture().client.request("/api/google/disconnect", { method: "POST" })).ok).toBe(
-			true,
-		);
-		control.google.email = email;
-		await fixture().connect();
-	};
 	await switchTo("new@example.com");
 	expect(
 		(
@@ -828,23 +944,13 @@ it.each([false, true])(
 				fixture().advance(46000);
 				const linkEmail = control.google.email;
 				const email = "new@example.com";
-				expect(
-					(await fixture().client.request("/api/google/disconnect", { method: "POST" })).ok,
-				).toBe(true);
-				control.google.email = email;
-				await fixture().connect();
+				await switchTo(email);
 				const r = await fixture().client.request("/api/google/start-over", {
 					method: "POST",
 					body: JSON.stringify({ email, linkEmail, confirmed: true }),
 				});
 				expect(r.status).toBe(204);
-				if (reconnect) {
-					expect(
-						(await fixture().client.request("/api/google/disconnect", { method: "POST" })).ok,
-					).toBe(true);
-					control.google.email = linkEmail;
-					await fixture().connect();
-				}
+				if (reconnect) await switchTo(linkEmail);
 				await send();
 				// Model a resource name collision between accounts using the emulator.
 				control.google.rename((await link(kept)).resource_name, original.resource_name);
