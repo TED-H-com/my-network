@@ -153,7 +153,10 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
+  The merge preview flags any edit limit the combined contact would exceed. The merge stops without cutting any text or dropping details.
   When you undo a contact merge, later titles, contact details and card links stay with the contact you kept. This includes translations and phone extensions added to existing entries. The other contact gets the original values back. Undo leaves changed or recreated card links and later card assignments in place and tells you what stayed. If a later role merge used any of these records, undo the indicated role merge first.
+  Undo keeps tags you added back, renewed face rejections and your newer choice of profile. It removes only the note added by that merge. If you edited the combined note, undo leaves it intact and asks you to check it.
+  Permanent deletion also clears the contact’s private data from shared merge history and Review, even after undo. You cannot undo a merge to recover a deleted contact.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
   Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
   even if it later returned to the same organization. It also stops if the organization you kept would
@@ -238,6 +241,7 @@ sign-in secrets (including the passphrase hash), pending Google authorization st
 the private calendar link and the master key. It includes API token hashes. After restoring an older backup,
 check Settings → API tokens and revoke any you no longer use. `mynetwork restore` inspects an archive
 and restores it into an empty installation, which is also how you move between SQLite and Supabase.
+Restoring an archived contact or a backup stops if it would mark multiple contacts as your own profile.
 The web app inspects one upload at a time and keeps only the last successful inspection for up to 30 minutes.
 
 Before extracting any files, the web app and CLI check the combined size of all ZIP entries.

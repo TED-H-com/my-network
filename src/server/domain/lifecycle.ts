@@ -1,15 +1,18 @@
 import type { ExpressionBuilder } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
-import { type ExtractionStatus, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
+import { type ExtractionStatus, GOOGLE_REVIEW_KINDS, isGoogleReview } from "../../shared/vocab.ts";
 import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Database, Queryable } from "../db/schema.ts";
+import { chunk, groupBy, inChunks } from "../db/util.ts";
+import { fieldNames } from "../google/fields.ts";
+import { readBaseline } from "../google/mapping.ts";
 import { recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
-import { checkGoogleDelete } from "./merge.ts";
+import { checkGoogleDelete, type PersonMergeRecord } from "./merge.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
 
@@ -34,7 +37,7 @@ async function setPersonStatus(
 	await ctx.db.transaction().execute(async (tx) => {
 		const person = await tx
 			.selectFrom("person")
-			.select(["status", "updated_at"])
+			.select(["status", "updated_at", "is_self"])
 			.where("id", "=", personId)
 			.executeTakeFirst();
 		if (person === undefined) throw new AppError("not_found", "Person not found");
@@ -42,6 +45,19 @@ async function setPersonStatus(
 		if (person.status !== from) {
 			throw new AppError("conflict", "This person was merged into another one");
 		}
+		if (
+			to === "active" &&
+			person.is_self &&
+			(await tx
+				.selectFrom("person")
+				.select("id")
+				.where("status", "=", "active")
+				.where("is_self", "=", 1)
+				.executeTakeFirst())
+		)
+			throw new AppError("conflict", "Another profile is already marked as your own", {
+				details: { reason: "multiple_self_profiles" },
+			});
 		await tx
 			.updateTable("person")
 			.set({ status: to, updated_at: nextUpdatedAt(at, person.updated_at) })
@@ -145,6 +161,234 @@ export interface DeletePersonOptions {
 	deleteCards: boolean;
 }
 
+function contributedNote(record: PersonMergeRecord) {
+	if (record.noteContribution !== undefined) return record.noteContribution;
+	const { before, after } = record.fields;
+	if (!after.note) return undefined;
+	return before.note?.trim() ? after.note.slice(before.note.length + 2) : after.note;
+}
+
+/** A person's edit history is indexed by their id. The other copies are indexed
+ * by the keeper, a role, or a review subject. Track what actually crossed over. */
+function transferredPersonData(ids: string[]) {
+	const references = new Set(ids);
+	const notes = new Set<string>();
+	const values = new Set<string>();
+	const rendered = new Set<string>();
+	const reviewIds = new Set<string>();
+
+	function include(record: PersonMergeRecord) {
+		for (const item of [...record.identities, ...record.contacts, ...record.titles])
+			references.add(item.id);
+		for (const role of record.identities) {
+			for (const id of role.children?.contactIds ?? []) references.add(id);
+			for (const id of role.children?.titleIds ?? []) references.add(id);
+		}
+		for (const id of [...record.cardIds, ...record.faceIds]) references.add(id);
+		for (const id of record.reviewItemIds) reviewIds.add(id);
+		// Google previews contain rendered text without the local contact or title ids.
+		for (const { fields, normalized } of record.originals?.contacts ?? [])
+			for (const value of [fields.value, fields.value_latin, normalized])
+				if (value) rendered.add(value);
+		for (const { fields } of record.originals?.titles ?? [])
+			for (const value of [fields.title_local, fields.title_latin]) if (value) rendered.add(value);
+		for (const change of [record.fields, ...record.identityFields]) {
+			for (const value of Object.values(change.after))
+				if (typeof value === "string" && value) values.add(value);
+		}
+		const contribution = contributedNote(record);
+		if (contribution) notes.add(contribution);
+	}
+
+	// Only note fields contain concatenated text. Never substring-match short notes
+	// against ids, dates, names, or the structure of another person's merge.
+	function contains(value: unknown, note = false, google = false): boolean {
+		if (typeof value === "string")
+			return (
+				references.has(value) ||
+				values.has(value) ||
+				(google && rendered.has(value)) ||
+				(note && [...notes].some((part) => value.includes(part)))
+			);
+		return (
+			!!value &&
+			typeof value === "object" &&
+			Object.entries(value).some(([key, item]) =>
+				contains(
+					item,
+					note || ["note", "noteContribution", "base", "notes", "biographies"].includes(key),
+					google,
+				),
+			)
+		);
+	}
+	// Forget only the affected field agreements. Retain link identity and stopped status.
+	function redactBaseline(json: string) {
+		const baseline = readBaseline(json);
+		let changed = false;
+		for (const field of fieldNames) {
+			if (!contains(baseline[field], field === "biographies", true)) continue;
+			delete baseline[field];
+			changed = true;
+		}
+		return changed ? JSON.stringify(baseline) : json;
+	}
+	return { references, reviewIds, include, contains, redactBaseline };
+}
+
+/** A merge writes two entries in the same group, one under each participant.
+ * Fetch ids first, so unrelated notes and Google baselines never enter memory. */
+async function eraseSharedSnapshots(db: Queryable, ids: string[]) {
+	const erased = new Set(ids);
+	const shared = transferredPersonData(ids);
+	const links = await db
+		.selectFrom("change_log as source")
+		.innerJoin("change_log as keeper", "keeper.group_id", "source.group_id")
+		.select(["source.group_id", "source.entity_id as sourceId", "keeper.entity_id as keptId"])
+		.where("source.entity_type", "=", "merge")
+		.where("source.action", "=", "merge")
+		.where("keeper.entity_type", "=", "person")
+		.where("keeper.action", "=", "merge")
+		.execute();
+	const outgoing = groupBy(links, (row) => row.sourceId);
+	const affected = new Set(ids);
+	// A combined contact may itself have moved on before both merges were undone.
+	for (const id of affected) for (const link of outgoing.get(id) ?? []) affected.add(link.keptId);
+
+	const groups = links.filter((row) => affected.has(row.keptId)).map((row) => row.group_id);
+	const related = await inChunks(groups, (part) =>
+		db
+			.selectFrom("change_log")
+			.select(["id", "after_json"])
+			.where("entity_type", "=", "merge")
+			.where("group_id", "in", part)
+			.execute(),
+	);
+	const indirect = [];
+	for (const row of related) {
+		if (!row.after_json) continue;
+		const record = JSON.parse(row.after_json) as PersonMergeRecord;
+		if (erased.has(record.mergedId)) shared.include(record);
+		else if (!erased.has(record.keptId)) indirect.push({ id: row.id, record });
+	}
+	// Erase both halves, including the keeper's copy of the source name.
+	const direct = links.filter((row) => erased.has(row.sourceId) || erased.has(row.keptId));
+	for (const part of chunk(direct.map((row) => row.group_id)))
+		await db.deleteFrom("change_log").where("group_id", "in", part).execute();
+
+	for (const { id, record } of indirect) {
+		// Another source may have appended its note while the erased note was
+		// there. The independent sequence base still permits that source's undo.
+		const contribution = contributedNote(record);
+		let changed = false;
+		for (const fields of [record.fields.before, record.fields.after]) {
+			if (!shared.contains(fields.note, true)) continue;
+			delete fields.note;
+			changed = true;
+		}
+		// Keep the other source's contribution identifiable for a later erasure.
+		if (changed && contribution && !shared.contains(contribution, true))
+			record.noteContribution = contribution;
+		// Never replay a partially erased snapshot of transferred details.
+		const link = record.googleLinkBeforeMerge;
+		if (link) {
+			const clean = shared.redactBaseline(link.baseline_json);
+			changed ||= clean !== link.baseline_json;
+			link.baseline_json = clean;
+		}
+		const invalid = shared.contains(record);
+		if (!changed && !invalid) continue;
+		await db
+			.updateTable("change_log")
+			.set({ after_json: invalid ? null : JSON.stringify(record) })
+			.where("id", "=", id)
+			.execute();
+	}
+	for (const part of chunk([...affected].filter((id) => !erased.has(id)))) {
+		const baselines = await db
+			.selectFrom("google_link")
+			.select(["person_id", "baseline_json"])
+			.where("person_id", "in", part)
+			.execute();
+		for (const link of baselines) {
+			const clean = shared.redactBaseline(link.baseline_json);
+			if (clean !== link.baseline_json)
+				await db
+					.updateTable("google_link")
+					.set({ baseline_json: clean })
+					.where("person_id", "=", link.person_id)
+					.execute();
+		}
+		const edits = await db
+			.selectFrom("change_log")
+			.select(["id", "before_json", "after_json"])
+			.where("entity_type", "=", "person")
+			.where("entity_id", "in", part)
+			.where("action", "not in", ["unmerge", "unmerge_identity"])
+			.execute();
+		const redact = edits.filter((row) =>
+			[row.before_json, row.after_json].some((json) => json && shared.contains(JSON.parse(json))),
+		);
+		for (const batch of chunk(redact.map((row) => row.id)))
+			await db
+				.updateTable("change_log")
+				.set({ before_json: null, after_json: null })
+				.where("id", "in", batch)
+				.execute();
+	}
+	await eraseSharedReviews(db, erased, affected, shared);
+}
+
+/** A closed question may still hold a preview under a card, face or Google link.
+ * Keep unrelated candidates when the question can still be answered. */
+async function eraseSharedReviews(
+	db: Queryable,
+	erased: Set<string>,
+	affected: Set<string>,
+	shared: ReturnType<typeof transferredPersonData>,
+) {
+	const { references, reviewIds } = shared;
+	const personKeys = [...erased].map((id) => JSON.stringify(id));
+	const reviews = await db.selectFrom("review_item").selectAll().execute();
+	for (const row of reviews) {
+		if (row.person_id && erased.has(row.person_id)) continue; // purgePersonRows
+		const subject = row.subject_key.split(":").some((id) => references.has(id));
+		const related = row.person_id && affected.has(row.person_id);
+		if (
+			!subject &&
+			!related &&
+			![row.payload_json, row.resolution_json].some(
+				(json) => json && personKeys.some((key) => json.includes(key)),
+			)
+		)
+			continue;
+		const payload = JSON.parse(row.payload_json);
+		const resolution = row.resolution_json && JSON.parse(row.resolution_json);
+		if (!subject && !shared.contains(resolution) && Array.isArray(payload?.candidates)) {
+			const candidates = payload.candidates.filter(
+				(candidate: { personId: string }) => !erased.has(candidate.personId),
+			);
+			if (candidates.length) {
+				if (candidates.length !== payload.candidates.length)
+					await db
+						.updateTable("review_item")
+						.set({ payload_json: JSON.stringify({ ...payload, candidates }) })
+						.where("id", "=", row.id)
+						.execute();
+				continue;
+			}
+		}
+		if (
+			subject ||
+			shared.contains(payload, false, isGoogleReview(row.kind)) ||
+			shared.contains(resolution)
+		)
+			reviewIds.add(row.id);
+	}
+	for (const part of chunk([...reviewIds]))
+		await db.deleteFrom("review_item").where("id", "in", part).execute();
+}
+
 /** Erases a person for good. People merged into them are erased too. */
 export async function deletePerson(
 	ctx: Ctx,
@@ -175,6 +419,7 @@ export async function deletePerson(
 			absorbed.push(...frontier);
 		}
 		for (const id of absorbed) await checkGoogleDelete(tx, id, ctx.now());
+		await eraseSharedSnapshots(tx, [personId, ...absorbed]);
 		const cards = await tx
 			.selectFrom("card")
 			.select("id")

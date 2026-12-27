@@ -9,6 +9,8 @@ export function personUndoMessage(t: TranslateFn, result: MergeResult) {
 	];
 	if (result.keptLaterAdditions) messages.push(t("people.undoKeptAdditions"));
 	if (result.skippedCardLinks) messages.push(t("people.undoSkippedCards"));
+	if (result.selfNotRestored) messages.push(t("people.undoSelf"));
+	if (result.noteNeedsReview) messages.push(t("people.undoNote"));
 	return messages.join(" ");
 }
 

@@ -168,9 +168,9 @@ export const BACKUP_COLUMNS = {
 		"assigned_at",
 		"created_at",
 	],
-	face_rejection: ["face_id", "person_id", "created_at"],
+	face_rejection: ["face_id", "person_id", "created_at", "copied_by_merge"],
 	tag: ["id", "name", "name_key", "category", "created_at"],
-	person_tag: ["person_id", "tag_id", "source", "created_at"],
+	person_tag: ["person_id", "tag_id", "source", "created_at", "copied_by_merge"],
 	review_item: [
 		"id",
 		"kind",

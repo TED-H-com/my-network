@@ -100,6 +100,19 @@ async function applyRows(
 		for (const table of currentTables) {
 			report.rows[table.name] = await insertTable(tx, rows(table), table, options);
 		}
+		const profiles = await tx
+			.selectFrom("person")
+			.select("id")
+			.where("status", "!=", "merged")
+			.where("is_self", "=", 1)
+			.limit(2)
+			.execute();
+		if (profiles.length > 1)
+			throw new AppError(
+				"bad_request",
+				"This backup marks more than one contact as your own profile.",
+				{ details: { reason: "multiple_self_profiles" } },
+			);
 		// A sweep or another restore's cleanup may have removed a picture since the
 		// upload pass. The transaction now excludes both until the references commit.
 		await ensurePictures();

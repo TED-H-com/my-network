@@ -767,6 +767,8 @@ export const mergeResultSchema = mergeRequestSchema.extend({
 	googleContactDeleted: z.literal(true).optional(),
 	keptLaterAdditions: z.literal(true).optional(),
 	skippedCardLinks: z.literal(true).optional(),
+	selfNotRestored: z.literal(true).optional(),
+	noteNeedsReview: z.literal(true).optional(),
 });
 export type MergeResult = z.infer<typeof mergeResultSchema>;
 

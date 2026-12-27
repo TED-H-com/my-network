@@ -51,8 +51,9 @@ it.each([
 	"0004_card_read_request",
 	"0005_capture_keys",
 	"0006_person_client_key",
+	"0007_card_reading_settled",
 ])("serializes two startups on %s and logs one rebuild", async (schema) => {
-	expect(schemaVersion(runtime.ctx.dialect)).toBe("0007_card_reading_settled");
+	expect(schemaVersion(runtime.ctx.dialect)).toBe("0008_owner_decisions");
 	await migrateTo(runtime.database, schema);
 	await runtime.ctx.db
 		.insertInto("setting")

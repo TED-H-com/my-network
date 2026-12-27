@@ -26,6 +26,7 @@ import { chunk } from "../db/util.ts";
 import { CARD_JOBS } from "../domain/card-queue.ts";
 import { createCard, reprocessCard } from "../domain/cards.ts";
 import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
+import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { savePerson } from "../domain/people.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
 import { cardJobHandlers, reconcileCards } from "../domain/pipeline.ts";
@@ -922,4 +923,48 @@ it("waits for a slow destination to finish and preserves a large row across stre
 			.where("key", "=", "long")
 			.executeTakeFirstOrThrow(),
 	).toEqual(original);
+});
+
+it("restores provenance for copied tags and face rejections so undo removes only the copies", async () => {
+	await seed();
+	const { db } = source.ctx;
+	const { person_id: a } = await db
+		.selectFrom("person_tag")
+		.select("person_id")
+		.executeTakeFirstOrThrow();
+	const { person_id: b } = await db
+		.selectFrom("face_rejection")
+		.select("person_id")
+		.executeTakeFirstOrThrow();
+	await db.updateTable("face_rejection").set({ person_id: a }).execute();
+	const { mergeId } = await mergePeople(source.ctx, b, a, "owner");
+	await save();
+	await restoreBackup(target.ctx, path, options);
+	const copies = async () =>
+		Promise.all(
+			(["person_tag", "face_rejection"] as const).map((table) =>
+				target.ctx.db
+					.selectFrom(table)
+					.select("copied_by_merge")
+					.where("person_id", "=", b)
+					.execute(),
+			),
+		);
+	expect(await copies()).toEqual([
+		[{ copied_by_merge: mergeId }, { copied_by_merge: mergeId }],
+		[{ copied_by_merge: mergeId }],
+	]);
+	await undoMergePeople(target.ctx, a, "owner", mergeId);
+	expect(await copies()).toEqual([[], []]);
+});
+
+it("rejects a backup with two self profiles before committing any rows", async () => {
+	await seed();
+	await source.ctx.db.updateTable("person").set({ is_self: 1 }).execute();
+	await save();
+	await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject({
+		code: "bad_request",
+		message: expect.stringContaining("profile"),
+	});
+	expect(await target.ctx.db.selectFrom("person").select("id").execute()).toEqual([]);
 });
