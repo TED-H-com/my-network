@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExpressionBuilder } from "kysely";
 import { AppError } from "../../shared/errors.ts";
-import type { GoogleResult, GoogleSendAgain } from "../../shared/google.ts";
+import { type GoogleResult, type GoogleSendAgain, googleBusyMessage } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
@@ -11,7 +11,6 @@ import { transientWriteError } from "../db/errors.ts";
 import type { Database, Db, GoogleLinkTable, Queryable, ReviewItemTable } from "../db/schema.ts";
 import { chunk, writeTransaction } from "../db/util.ts";
 import { recordChange } from "../domain/changelog.ts";
-import { currentPersonId } from "../domain/merge.ts";
 import { loadPersonDetails } from "../domain/people-read.ts";
 import { closeReviewItems, getReviewRow, openReviewItem, reviewPayload } from "../domain/review.ts";
 import { defaultRegion, readSetting, writeSetting } from "../domain/settings.ts";
@@ -254,21 +253,90 @@ async function updateBatch(
 	}
 }
 
+type RunState = Awaited<ReturnType<typeof readSetting<"googleRun">>>;
+
+// Preserve the outcome if both the local retries and the final progress write fail.
+export interface SendAttempt {
+	linkEmail?: string;
+	fallback?: { pending: number; last: GoogleResult };
+}
+
+async function ownedRun(ctx: AppContext, db: Db, expected: string | null | undefined) {
+	const state = await readSetting(db, "googleRun");
+	// A job that failed before it could start has no owner yet.
+	if (expected === undefined || state.linkEmail === expected) return state;
+	ctx.log.warn("Google account changed during send. Skipping the old account's writes.");
+	return null;
+}
+
+export async function writeRun(
+	ctx: AppContext,
+	expected: string | null | undefined,
+	change: (tx: Db, state: RunState) => Promise<RunState> | RunState,
+) {
+	return writeTransaction(ctx.db, async (tx) => {
+		const state = await ownedRun(ctx, tx, expected);
+		if (!state) return null;
+		const next = await change(tx, state);
+		await writeSetting(tx, ctx.now().toISOString(), "googleRun", next);
+		return next;
+	});
+}
+
 // Retry only the local commit. Even shutdown gets one last try with the response in hand.
-async function saveCreates<T>(ctx: AppContext, signal: AbortSignal, save: (tx: Db) => Promise<T>) {
+async function saveCreates<T>(ctx: AppContext, signal: AbortSignal, save: () => Promise<T>) {
 	for (let attempt = 0; ; attempt++) {
 		try {
-			return await writeTransaction(ctx.db, save);
+			return await save();
 		} catch (error) {
 			if (attempt >= 4 || !transientWriteError(error, ctx.dialect)) throw error;
 			try {
 				await delay(250 * 2 ** attempt, undefined, { signal });
 			} catch (interrupted) {
 				if (!signal.aborted) throw interrupted;
-				return writeTransaction(ctx.db, save);
+				return save();
 			}
 		}
 	}
+}
+
+export function sendFailure(result: GoogleResult, count: number, error: unknown): GoogleResult {
+	const status = error instanceof AppError ? error.details?.status : null;
+	const last: GoogleResult = {
+		...result,
+		failed: result.failed + count,
+		error: error instanceof AppError ? error.code : "internal",
+		httpStatus: typeof status === "number" ? status : result.httpStatus,
+	};
+	if (error instanceof AppError && error.details?.reason === "google_busy") {
+		last.reason = "google_busy";
+		last.message = googleBusyMessage;
+	}
+	return last;
+}
+
+// A merged person's own link stays dormant until undo. A survivor may have
+// inherited another link during the request. Never replace that link.
+async function insertCreatedLinks(tx: Db, links: GoogleLinkTable[]) {
+	if (!links.length) return 0;
+	const people = await tx
+		.selectFrom("person")
+		.leftJoin("google_link", "google_link.person_id", "person.id")
+		.select(["person.id", "google_link.resource_name"])
+		.where(
+			"person.id",
+			"in",
+			links.map((link) => link.person_id),
+		)
+		.execute();
+	const existing = new Map(people.map((row) => [row.id, row.resource_name]));
+	const insert = links.filter((link) => existing.get(link.person_id) === null);
+	for (const rows of chunk(insert, 120)) await tx.insertInto("google_link").values(rows).execute();
+	// A previous attempt may have committed despite losing its reply.
+	return (
+		insert.length +
+		links.filter((link) => existing.get(link.person_id) === link.resource_name).length
+	);
 }
 
 async function createBatch(
@@ -279,69 +347,77 @@ async function createBatch(
 	result: GoogleResult,
 	linkEmail: string,
 	signal: AbortSignal,
+	attempt: SendAttempt,
 ) {
 	const at = ctx.now().toISOString();
 	await api.authenticate();
 	// Google has no idempotency key for creates. If the process dies after Google commits,
 	// a resumed or daily job must not automatically repeat a batch whose outcome is unknown.
-	await writeSetting(ctx.db, at, "googleRun", { linkEmail, last: result, pending: items.length });
-	const next = { ...result };
+	const staged = await writeRun(ctx, linkEmail, () => ({
+		linkEmail,
+		last: result,
+		pending: items.length,
+	}));
+	if (!staged) return null;
+	const dispatch = { dispatched: false };
 	let created: Awaited<ReturnType<Api["create"]>>;
+	let failure: GoogleResult | undefined;
 	try {
-		created = await api.create(items.map((item) => projection(item, groups)));
-	} catch (error) {
-		if (!(error instanceof AppError)) throw error;
-		const status = error.details?.status;
-		if (typeof status !== "number" || status < 400 || status >= 500) throw error;
-		// A refusal applies to the whole request. Clear pending with the failure record.
-		next.httpStatus = status;
-		next.error = error.code;
-		created = items.map(() => "refused");
-	}
-	const pending = created.filter((remote) => remote === null).length;
-	const failed = created.filter((remote) => !remote || remote === "refused").length;
-	next.created += items.length - failed;
-	next.failed += failed;
-	if (failed) next.error ??= "upstream_failed";
-	return saveCreates(ctx, signal, async (tx) => {
-		if ((await readSetting(tx, "googleRun")).linkEmail !== linkEmail) return null;
-		const owners = new Map(
-			(
-				await tx
-					.selectFrom("person")
-					.select(["id", "merged_into"])
-					.where(
-						"id",
-						"in",
-						items.map((item) => item.id),
-					)
-					.execute()
-			).map((row) => [row.id, row.merged_into]),
+		created = await api.create(
+			items.map((item) => projection(item, groups)),
+			dispatch,
 		);
-		const links: GoogleLinkTable[] = [];
-		for (const [i, item] of items.entries()) {
-			const remote = created[i];
-			if (!remote || remote === "refused" || !owners.has(item.id)) continue;
-			const person_id = owners.get(item.id) ? await currentPersonId(tx, item.id) : item.id;
-			links.push({
-				person_id,
-				resource_name: remote.resourceName,
-				deleted_in_google: 0,
-				keep_after_merge: 0,
-				...linkFields(at, item, remote, groups),
-			});
-		}
-		// Stay under the portable SQL parameter limit. A merge may have supplied a link already.
-		for (const rows of chunk(links, 120)) {
-			await tx
-				.insertInto("google_link")
-				.values(rows)
-				.onConflict((c) => c.column("person_id").doNothing())
-				.execute();
-		}
-		await writeSetting(tx, at, "googleRun", { linkEmail, last: next, pending });
-		return next;
-	});
+	} catch (error) {
+		failure = sendFailure(result, items.length, error);
+		const status = failure.httpStatus;
+		const refused = !dispatch.dispatched || (status !== null && status >= 400 && status < 500);
+		created = items.map(() => (refused ? "refused" : null));
+	}
+
+	// Without a committed link, every success and every unreadable entry remains pending.
+	const pending = created.filter((remote) => remote !== "refused").length;
+	const unknown = created.filter((remote) => remote === null).length;
+	const links: GoogleLinkTable[] = [];
+	for (const [i, item] of items.entries()) {
+		const remote = created[i];
+		if (!remote || remote === "refused") continue;
+		links.push({
+			person_id: item.id,
+			resource_name: remote.resourceName,
+			deleted_in_google: 0,
+			keep_after_merge: 0,
+			...linkFields(at, item, remote, groups),
+		});
+	}
+	try {
+		const saved = await saveCreates(ctx, signal, () =>
+			writeRun(ctx, linkEmail, async (tx) => {
+				const linked = await insertCreatedLinks(tx, links);
+				const failed = items.length - linked;
+				const last: GoogleResult = failure ?? {
+					...result,
+					created: result.created + linked,
+					failed: result.failed + failed,
+					error: failed ? "upstream_failed" : result.error,
+				};
+				return { linkEmail, last, pending: pending - linked };
+			}),
+		);
+		if (saved && saved.pending > unknown)
+			ctx.log.warn(
+				"New Google contacts could not be linked. Check Google Contacts before retrying.",
+			);
+		return saved?.last ?? null;
+	} catch (error) {
+		// The staged marker is already correct if every contact may exist.
+		if (failure) attempt.fallback = { pending, last: failure };
+		else if (pending < items.length)
+			attempt.fallback = {
+				pending,
+				last: { ...result, failed: result.failed + items.length, error: "upstream_failed" },
+			};
+		throw error;
+	}
 }
 
 async function selectedIds(ctx: AppContext) {
@@ -374,7 +450,7 @@ export function emptyResult(ctx: AppContext, run: JobRun): GoogleResult {
 	};
 }
 
-export async function runSend(ctx: AppContext, run: JobRun) {
+export async function runSend(ctx: AppContext, run: JobRun, attempt: SendAttempt = {}) {
 	const account = await googleAccount(ctx.db);
 	const linkEmail = requireGoogleAccount(account);
 	if (account.run.pending)
@@ -382,7 +458,12 @@ export async function runSend(ctx: AppContext, run: JobRun) {
 	let result = emptyResult(ctx, run);
 	const ids = await selectedIds(ctx);
 	const extras = await mergedLinks(ctx.db);
-	await writeSetting(ctx.db, result.at, "googleRun", { linkEmail, last: result, pending: 0 });
+	// The first send binds an unowned account. Compare the raw owner read at preflight.
+	if (
+		!(await writeRun(ctx, account.run.linkEmail, () => ({ linkEmail, last: result, pending: 0 })))
+	)
+		return { ...result, cancelled: true };
+	attempt.linkEmail = linkEmail;
 	const api = peopleApi(ctx, run.signal);
 	const { language } = await readSetting(ctx.db, "preferences");
 	const progress = () =>
@@ -407,7 +488,8 @@ export async function runSend(ctx: AppContext, run: JobRun) {
 	let sending = new Set<string>();
 	let failure: GoogleResult | undefined;
 	try {
-		for (const part of chunk(ids, batchSize)) {
+		const batches = chunk(ids, batchSize);
+		for (const part of batches) {
 			if (await cancelled()) break;
 			const links = new Map(
 				(
@@ -454,13 +536,17 @@ export async function runSend(ctx: AppContext, run: JobRun) {
 			if (create.length) {
 				if (await cancelled()) break;
 				sending = new Set(create.map((p) => p.id));
-				const saved = await createBatch(ctx, api, create, groups, result, linkEmail, run.signal);
-				if (!saved) {
-					ctx.log.warn(
-						"Google account changed during contact creation. Skipping the old account's links.",
-					);
-					return { ...result, cancelled: true };
-				}
+				const saved = await createBatch(
+					ctx,
+					api,
+					create,
+					groups,
+					result,
+					linkEmail,
+					run.signal,
+					attempt,
+				);
+				if (!saved) return { ...result, cancelled: true };
 				sending.clear();
 				const failed = saved.failed > result.failed;
 				result = saved;
@@ -480,37 +566,33 @@ export async function runSend(ctx: AppContext, run: JobRun) {
 				await updateBatch(ctx, api, update, copies, groups, result, sending);
 			}
 			sending.clear();
-			await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
-				linkEmail,
-				last: result,
-				pending: 0,
-			});
+			// The final write below also records the last batch.
+			if (part === batches.at(-1)) break;
+			if (!(await writeRun(ctx, linkEmail, () => ({ linkEmail, last: result, pending: 0 }))))
+				return { ...result, cancelled: true };
 			progress();
 		}
 		await cancelled();
 	} catch (error) {
 		if (run.signal.aborted) throw error;
-		currentGoogleLease()?.check();
-		failure = {
-			...result,
-			failed: result.failed + sending.size,
-			error: error instanceof AppError ? error.code : "internal",
-		};
-		if (error instanceof AppError && typeof error.details?.status === "number")
-			failure.httpStatus = error.details.status;
+		// A lost lease normally retries. A reset by the new holder ends this job.
+		const lease = currentGoogleLease();
+		if (lease?.signal.aborted && !(await ownedRun(ctx, ctx.db, linkEmail)))
+			return { ...result, cancelled: true };
+		lease?.check();
+		failure = attempt.fallback?.last ?? sendFailure(result, sending.size, error);
 	}
 	const last = failure ?? result;
-	await writeTransaction(ctx.db, async (tx) => {
-		const state = await readSetting(tx, "googleRun");
-		if (state.linkEmail !== linkEmail) return;
+	const saved = await writeRun(ctx, linkEmail, async (tx, state) => {
 		if (sending.size && last.error)
 			await tx
 				.updateTable("google_link")
 				.set({ last_error: last.error })
 				.where("person_id", "in", [...sending])
 				.execute();
-		await writeSetting(tx, ctx.now().toISOString(), "googleRun", { ...state, last });
+		return { ...state, last, pending: attempt.fallback?.pending ?? state.pending };
 	});
+	if (!saved) return { ...last, cancelled: true };
 	result = last;
 	if (result.conflicts) ctx.events.publish({ type: "review" });
 	progress();

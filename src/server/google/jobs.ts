@@ -1,15 +1,22 @@
 import { joinBilingual } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
-import { type GoogleStatus, googleBusyMessage } from "../../shared/google.ts";
+import type { GoogleStatus } from "../../shared/google.ts";
 import { localDate } from "../../shared/ids.ts";
 import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
-import { writeTransaction } from "../db/util.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { enqueueJob, findActiveJob } from "../jobs/queue.ts";
 import { createJobWorker, isRetryable, type JobRun } from "../jobs/worker.ts";
 import { googleAccount, redirectUri, requireGoogleAccount } from "./oauth.ts";
-import { emptyResult, exclusiveGoogle, runSend, stoppedLinks } from "./sync.ts";
+import {
+	emptyResult,
+	exclusiveGoogle,
+	runSend,
+	type SendAttempt,
+	sendFailure,
+	stoppedLinks,
+	writeRun,
+} from "./sync.ts";
 
 const kind = "google_send";
 async function stoppedStatus(ctx: AppContext, includeContacts: boolean) {
@@ -109,22 +116,22 @@ export async function cancelSend(ctx: AppContext) {
 	ctx.events.publish({ type: "job" });
 }
 async function sendJob(ctx: AppContext, run: JobRun) {
+	const attempt: SendAttempt = {};
 	try {
-		return await exclusiveGoogle(ctx, () => runSend(ctx, run));
+		return await exclusiveGoogle(ctx, () => runSend(ctx, run, attempt));
 	} catch (error) {
-		if (!run.signal.aborted && (!isRetryable(error) || run.attempt >= run.maxAttempts)) {
-			// The lease has been released. Serialize with start-over before reading
-			// the ownership and pending-create state that must survive this failure.
-			await writeTransaction(ctx.db, async (tx) => {
-				const state = await readSetting(tx, "googleRun");
+		const terminal = !run.signal.aborted && (!isRetryable(error) || run.attempt >= run.maxAttempts);
+		if (terminal || attempt.fallback) {
+			// The lease has been released. Serialize with Start over and preserve any
+			// outcome that failed to commit before handing the job back to the worker.
+			const saved = await writeRun(ctx, attempt.linkEmail, (_, state) => {
+				if (attempt.fallback) return { ...state, ...attempt.fallback };
 				const last = state.last?.jobId === run.id ? state.last : emptyResult(ctx, run);
-				last.error = error instanceof AppError ? error.code : "internal";
-				if (error instanceof AppError && error.details?.reason === "google_busy") {
-					last.reason = "google_busy";
-					last.message = googleBusyMessage;
-				}
-				await writeSetting(tx, ctx.now().toISOString(), "googleRun", { ...state, last });
+				if (last.httpStatus !== null && last.httpStatus >= 400 && last.httpStatus < 500)
+					return { ...state, last };
+				return { ...state, last: sendFailure(last, 0, error) };
 			});
+			if (!saved) return { ...emptyResult(ctx, run), cancelled: true };
 		}
 		throw error;
 	}
