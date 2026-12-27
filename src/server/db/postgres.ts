@@ -12,6 +12,7 @@ import {
 	OperationNodeTransformer,
 	type PluginTransformQueryArgs,
 	type PluginTransformResultArgs,
+	PostgresAdapter,
 	PostgresDialect,
 	type PostgresDialectConfig,
 	PostgresDriver,
@@ -242,11 +243,32 @@ class SchemaIntrospector implements DatabaseIntrospector {
 }
 
 /**
- * The key of the lock that the transactions of one installation take turns on. Advisory locks
- * are numbered per database, so the number is drawn from the schema, which is the installation.
+ * Advisory locks are numbered per database. One schema is one installation, and its migrations
+ * take a session lock before their transaction takes the ordinary writer lock.
  */
-function writerLockKey(schema: string): bigint {
-	return createHash("sha256").update(`my-network writer ${schema}`).digest().readBigInt64BE(0);
+function lockKey(purpose: "writer" | "migration", schema: string): bigint {
+	return createHash("sha256").update(`my-network ${purpose} ${schema}`).digest().readBigInt64BE(0);
+}
+
+/** Keep Kysely's one-hour wait and session lock, scoped to the schema it migrates. */
+class SchemaPostgresAdapter extends PostgresAdapter {
+	readonly #key: bigint;
+
+	constructor(schema: string) {
+		super();
+		this.#key = lockKey("migration", schema);
+	}
+
+	override async acquireMigrationLock(db: Kysely<unknown>): Promise<void> {
+		await sql`
+			with set_timeout as (select set_config('lock_timeout', '1h', true))
+			select pg_advisory_lock(${this.#key}) from set_timeout
+		`.execute(db);
+	}
+
+	override async releaseMigrationLock(db: Kysely<unknown>): Promise<void> {
+		await sql`select pg_advisory_unlock(${this.#key})`.execute(db);
+	}
 }
 
 /**
@@ -276,7 +298,7 @@ class SerialTransactionsDriver extends PostgresDriver {
 	constructor(config: PostgresDialectConfig, schema: string) {
 		super(config);
 		this.#lock = CompiledQuery.raw(
-			`select pg_advisory_xact_lock('${writerLockKey(schema)}'::bigint), set_config('extra_float_digits', '${EXACT_FLOATS}', true)`,
+			`select pg_advisory_xact_lock('${lockKey("writer", schema)}'::bigint), set_config('extra_float_digits', '${EXACT_FLOATS}', true)`,
 		);
 	}
 
@@ -302,8 +324,8 @@ class SerialTransactionsDriver extends PostgresDriver {
 }
 
 /**
- * Kysely's Postgres dialect for one installation in one schema: its writers take turns, its
- * connections hand fractions over exactly, and it describes that schema only.
+ * Kysely's Postgres dialect for one installation in one schema: its writers and migrations
+ * take turns, its connections hand fractions over exactly, and it describes that schema only.
  */
 export class SchemaPostgresDialect extends PostgresDialect {
 	readonly #config: PostgresDialectConfig;
@@ -320,6 +342,10 @@ export class SchemaPostgresDialect extends PostgresDialect {
 		super(configured);
 		this.#config = configured;
 		this.#schema = schema;
+	}
+
+	override createAdapter(): PostgresAdapter {
+		return new SchemaPostgresAdapter(this.#schema);
 	}
 
 	override createDriver(): Driver {
