@@ -10,6 +10,7 @@ import { peopleApi, peopleUrl } from "../../data/people.ts";
 import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Avatar, BilingualText, ErrorState, Select, Skeleton } from "../../ui/index.ts";
+import { personUndoError } from "./Undo.tsx";
 
 function subscribe(callback: () => void) {
 	window.addEventListener("online", callback);
@@ -107,7 +108,7 @@ export function Problem({
 			title={missing ? t("people.unconfigured") : t("common.errorTitle")}
 			description={
 				<>
-					{quota ? t("admin.quotaReached") : error.message}{" "}
+					{quota ? t("admin.quotaReached") : personUndoError(t, error)}{" "}
 					{missing && (
 						<Link className="underline" to="/settings">
 							{t("nav.settings")}

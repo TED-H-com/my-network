@@ -130,7 +130,13 @@ export const peopleZh = {
 	undo: "取消合併",
 	undoKeptAdditions: "合併後新增的身分資料與名片連結仍留在保留的聯絡人名下。",
 	undoSkippedCards: "部分名片的歸屬或連結已變更，這次未還原。",
-	undoLaterRoleMerge: "轉入的身分後來又合併了。請先復原該次身分合併。",
+	undoStale: "這個復原按鈕對應的是另一次合併。請重新載入聯絡人。",
+	undoLaterPersonMerge: "保留的聯絡人後來又併入其他聯絡人。請先復原該次聯絡人合併。",
+	undoNotMerged: "這位聯絡人目前沒有併入其他聯絡人。",
+	undoPersonMissing: "找不到這位聯絡人，無法復原合併。",
+	undoMissingMerge: "找不到這次合併的紀錄，無法復原。",
+	undoMismatch: "合併紀錄與目前的聯絡人資料不符，無法復原。",
+	undoLaterRoleMerge: "轉入的身分或資料後來又參與了身分合併。請先復原該次身分合併。",
 	undoGoogleDeleted:
 		"已取消合併。原本的 Google 聯絡人已刪除，下次傳送時若包含這位聯絡人，就會在 Google 新增一筆。",
 	undoPrompt: "將兩筆聯絡人資料分開，移回合併時轉入的資料。",
@@ -379,7 +385,15 @@ export const peopleEn = {
 	undoKeptAdditions:
 		"Role details and card links added after the merge stayed with the contact you kept.",
 	undoSkippedCards: "Some cards changed owners or links. Those changes were left in place.",
-	undoLaterRoleMerge: "A transferred role was merged later. Undo that role merge first.",
+	undoStale: "This undo belongs to a different merge. Reload the contact.",
+	undoLaterPersonMerge:
+		"The contact you kept was later merged into another contact. Undo that contact merge first.",
+	undoNotMerged: "This contact is no longer merged into another contact.",
+	undoPersonMissing: "This contact could not be found. The merge cannot be undone.",
+	undoMissingMerge: "The record of this merge is missing. The merge cannot be undone.",
+	undoMismatch: "The merge record no longer matches these contacts. The merge cannot be undone.",
+	undoLaterRoleMerge:
+		"A later role merge used the transferred role or its details. Undo that role merge first.",
 	undoGoogleDeleted:
 		"Merge undone. The original Google contact was deleted. The next send that includes this person will create a new Google contact.",
 	undoPrompt: "Separate the contacts and return the records moved during the merge.",

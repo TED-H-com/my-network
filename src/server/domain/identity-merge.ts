@@ -202,6 +202,17 @@ function changed() {
 	);
 }
 
+/** A person edit rewrites modification times even for unchanged roles and children. */
+function roleContent(role: Role) {
+	const withoutUpdate = <T extends { updated_at: string }>({ updated_at: _, ...rest }: T) => rest;
+	return {
+		identity: withoutUpdate(role.identity),
+		titles: role.titles.map(withoutUpdate),
+		contacts: role.contacts.map(withoutUpdate),
+		cardIds: role.cardIds,
+	};
+}
+
 export async function restoreRoles(
 	db: Queryable,
 	personId: string,
@@ -218,7 +229,7 @@ export async function restoreRoles(
 	)
 		throw changed();
 	const current = await readRole(db, personId, kept.identity.id, true);
-	if (!isDeepStrictEqual(current, after)) throw changed();
+	if (!isDeepStrictEqual(roleContent(current), roleContent(after))) throw changed();
 	const reused = await db
 		.selectFrom("identity")
 		.select("id")

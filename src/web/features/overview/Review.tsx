@@ -36,7 +36,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
-import { laterRoleMergeLink, personUndoMessage } from "../people/Undo.tsx";
+import { laterRoleMergeLink, personUndoError, personUndoMessage } from "../people/Undo.tsx";
 import { Corrections } from "./Corrections.tsx";
 import { googleValue } from "./google.ts";
 import { byCategory, scanMessage } from "./logic.ts";
@@ -671,7 +671,9 @@ function Question({
 							void undo
 								.mutateAsync({ mergedId: merged, mergeId })
 								.catch((error: Error) =>
-									toast.error(laterRoleMergeLink(t, error, answer.keepPersonId) ?? error.message),
+									toast.error(
+										laterRoleMergeLink(t, error, answer.keepPersonId) ?? personUndoError(t, error),
+									),
 								);
 						},
 					},

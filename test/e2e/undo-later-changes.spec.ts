@@ -78,36 +78,67 @@ for (const [language, undo, confirm, additions, skipped] of [
 		await expect(page.getByText(skipped)).toBeVisible();
 		await expectNoHorizontalOverflow(page);
 	});
-}
 
-test("the conflict opens the specific role merge that has to be undone first", async ({
-	installation,
-	page,
-}) => {
-	const { api } = installation;
-	const edit = person(
-		{ latin: "Source" },
-		{ identities: [identity({ latin: "Atlas" }, [{ latin: "Lead" }])] },
-	);
-	const created = await api.post("/api/people", { data: { edit, baseUpdatedAt: null } });
-	const source = personDetailSchema.parse(await created.json());
-	const path = await mergeIntoKeeper(installation, source.id);
-	const combined = personDetailSchema.parse(await (await api.get(path)).json());
-	const mergedId = source.identities[0]?.id;
-	const keptId = combined.identities.find((role) => role.id !== mergedId)?.id;
-	const fold = await api.post(`${path}/identities/${keptId}/merge`, {
-		data: { mergedId, baseUpdatedAt: combined.updatedAt },
+	test(`the later contact merge refusal is localized in ${language}`, async ({
+		installation,
+		page,
+	}) => {
+		const { api } = installation;
+		const created = await api.post("/api/people", {
+			data: { edit: person({ latin: "Source" }), baseUpdatedAt: null },
+		});
+		const source = personDetailSchema.parse(await created.json());
+		const path = await mergeIntoKeeper(installation, source.id);
+		const keeper = personDetailSchema.parse(await (await api.get(path)).json());
+		await mergeIntoKeeper(installation, keeper.id);
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await page.goto(`/people/${source.id}`);
+		await page.getByRole("button", { name: undo, exact: true }).click();
+		await page.getByRole("dialog").getByRole("button", { name: confirm, exact: true }).click();
+		await expect(
+			page.getByText(
+				language === "en"
+					? "The contact you kept was later merged into another contact. Undo that contact merge first."
+					: "保留的聯絡人後來又併入其他聯絡人。請先復原該次聯絡人合併。",
+			),
+		).toBeVisible();
+		await expectNoHorizontalOverflow(page);
 	});
-	const nested = roleMergeResultSchema.parse(await fold.json());
-	await page.goto(`/people/${source.id}`);
-	await page.getByRole("button", { name: "取消合併", exact: true }).click();
-	await page.getByRole("dialog").getByRole("button", { name: "確認", exact: true }).click();
-	const link = page.getByRole("link", { name: /請先復原該次身分合併/ });
-	await expect(link).toHaveAttribute(
-		"href",
-		`/people/${combined.id}?mergedRole=${mergedId}&mergeId=${nested.mergeId}`,
-	);
-	await link.click();
-	await expect(page.getByText("已合併身分。")).toBeVisible();
-	await expectNoHorizontalOverflow(page);
-});
+
+	test(`the conflict opens the specific role merge that has to be undone first in ${language}`, async ({
+		installation,
+		page,
+	}) => {
+		const { api } = installation;
+		const edit = person(
+			{ latin: "Source" },
+			{ identities: [identity({ latin: "Atlas" }, [{ latin: "Lead" }])] },
+		);
+		const created = await api.post("/api/people", { data: { edit, baseUpdatedAt: null } });
+		const source = personDetailSchema.parse(await created.json());
+		const path = await mergeIntoKeeper(installation, source.id);
+		const combined = personDetailSchema.parse(await (await api.get(path)).json());
+		const mergedId = source.identities[0]?.id;
+		const keptId = combined.identities.find((role) => role.id !== mergedId)?.id;
+		const fold = await api.post(`${path}/identities/${keptId}/merge`, {
+			data: { mergedId, baseUpdatedAt: combined.updatedAt },
+		});
+		const nested = roleMergeResultSchema.parse(await fold.json());
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await page.goto(`/people/${source.id}`);
+		await page.getByRole("button", { name: undo, exact: true }).click();
+		await page.getByRole("dialog").getByRole("button", { name: confirm, exact: true }).click();
+		const link = page.getByRole("link", {
+			name: language === "en" ? /Undo that role merge first/ : /請先復原該次身分合併/,
+		});
+		await expect(link).toHaveAttribute(
+			"href",
+			`/people/${combined.id}?mergedRole=${mergedId}&mergeId=${nested.mergeId}`,
+		);
+		await link.click();
+		await expect(
+			page.getByText(language === "en" ? "Roles merged." : "已合併身分。"),
+		).toBeVisible();
+		await expectNoHorizontalOverflow(page);
+	});
+}
