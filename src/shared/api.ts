@@ -790,12 +790,13 @@ export const reviewQuerySchema = pageQuerySchema.extend({
 });
 export type ReviewQuery = z.infer<typeof reviewQuerySchema>;
 
-/** Settings fields are scalars or ordered lists of tag IDs. */
+/** Compare scalars strictly and tag selections as sets, ignoring order and repeated IDs. */
 export function sameSettingField(a: unknown, b: unknown) {
-	return (
-		a === b ||
-		(Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]))
-	);
+	if (a === b) return true;
+	if (!Array.isArray(a) || !Array.isArray(b)) return false;
+	const left = new Set(a);
+	const right = new Set(b);
+	return left.size === right.size && a.every((id) => right.has(id));
 }
 
 export const preferencesSchema = z.object({
