@@ -36,10 +36,11 @@ import type { AppContext } from "../context.ts";
 import type { CardTable, Queryable, Tx } from "../db/schema.ts";
 import { recordChange } from "./changelog.ts";
 import { loadCardAdditions, personAfterDetach } from "./detach.ts";
+import { nextUpdatedAt } from "./edit-version.ts";
 import { assignFace } from "./faces.ts";
 import { purgePersonRows } from "./lifecycle.ts";
 import { normalizeContact } from "./normalize.ts";
-import { organizationSearchText } from "./organizations.ts";
+import { organizationSearchText, refreshOrganizationMembers } from "./organizations.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
 import { closeReviewItems, getReviewRow, openReviewItem, reviewPayload } from "./review.ts";
@@ -687,10 +688,11 @@ async function fillOrganizationName(
 			name_key_local: next.value.local === "" ? "" : organizationKey(next.value.local),
 			name_key_latin: next.value.latin === "" ? "" : organizationKey(next.value.latin),
 			search_text: organizationSearchText(next.value, org.website, org.note),
-			updated_at: at,
+			updated_at: nextUpdatedAt(at, org.updated_at),
 		})
 		.where("id", "=", organizationId)
 		.execute();
+	await refreshOrganizationMembers(db, at, [organizationId]);
 	await recordChange(db, at, {
 		...change,
 		entityType: "organization",
@@ -855,7 +857,9 @@ async function linkCardPhotos(
 			throw new AppError("bad_request", "A chosen face does not come from this card's photos");
 		}
 		// Also asks about other unclaimed faces that resemble this one.
-		await assignFace(tx, at, faceId, personId, { actor, groupId });
+		// applyCardDraft already wrote the person in this transaction. A new person must
+		// still be identifiable as untouched when the owner detaches this card.
+		await assignFace(tx, at, faceId, personId, { actor, groupId, personAlreadyUpdated: true });
 	}
 }
 

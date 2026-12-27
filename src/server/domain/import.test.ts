@@ -11,6 +11,7 @@ import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runti
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { importPreviewSchema, type ServerEvent } from "../../shared/api.ts";
 import { bilingual, displayText } from "../../shared/bilingual.ts";
+import { editFromDetail } from "../../shared/edit.ts";
 import { LEGACY_CSV_HEADERS, toCsv, toGoogleCsv } from "../export/csv.ts";
 import { toVCards } from "../export/vcard.ts";
 import { IMPORT_ENCODINGS, IMPORT_FORMATS } from "../import/types.ts";
@@ -565,6 +566,22 @@ async function allNew(bytes: Buffer) {
 		decisions: contacts.map(({ position }) => ({ position, action: "new" as const })),
 	};
 }
+
+it("rejects edits loaded before an import fills a shared organization kind", async () => {
+	const { ctx } = runtime;
+	const edit = person(
+		{ latin: "Sam" },
+		{ identities: [identity({ latin: "Grove" }, [], { organizationKind: "other" })] },
+	);
+	const p = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	const bytes = Buffer.from("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Jo\r\nORG:Grove\r\nEND:VCARD\r\n");
+	const report = await applyImport(ctx, bytes, await allNew(bytes), "owner");
+	expect(report.created).toHaveLength(1);
+	expect((await getPerson(ctx.db, p.id)).identities[0]?.organization?.kind).toBe("company");
+	await expect(
+		savePerson(ctx, p.id, { edit: editFromDetail(p), baseUpdatedAt: p.updatedAt }, "owner"),
+	).rejects.toMatchObject({ code: "conflict" });
+});
 
 function addressBook(count: number) {
 	return Buffer.from(

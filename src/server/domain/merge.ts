@@ -13,7 +13,8 @@ import type {
 	Tx,
 } from "../db/schema.ts";
 import { chunk, writeTransaction } from "../db/util.ts";
-import { recordChange } from "./changelog.ts";
+import { latestMerge, recordChange } from "./changelog.ts";
+import { nextUpdatedAt } from "./edit-version.ts";
 import {
 	foldRole,
 	type IdentityMergeRecord,
@@ -21,8 +22,8 @@ import {
 	restoreRoles,
 	sameTitle,
 } from "./identity-merge.ts";
-import { organizationSearchText } from "./organizations.ts";
-import { refreshPersonSearch } from "./people-read.ts";
+import { organizationSearchText, refreshOrganizationMembers } from "./organizations.ts";
+import { loadConfirmedAvatar, refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems, reviewPayload } from "./review.ts";
 
 /**
@@ -68,6 +69,8 @@ export interface PersonMergeRecord {
 	keptId: string;
 	mergedId: string;
 	mergedStatus: "active" | "archived";
+	/** The original choice is kept here while the face belongs to the kept person. */
+	mergedAvatarFaceId?: string;
 	fields: FieldChange<PersonFields>;
 	identityFields: Array<{ id: string } & FieldChange<IdentityFields>>;
 	/** Whole roles that changed owner. */
@@ -213,7 +216,9 @@ async function loadMergePeople(tx: Tx, { keptId, mergedId }: MergePair) {
 	if (kept.status === "merged" || merged.status === "merged") {
 		throw new AppError("conflict", "One of these records was already merged into another");
 	}
-	return { merged, mergedStatus: merged.status, fields: personFill(kept, merged) };
+	kept.avatar_face_id = await loadConfirmedAvatar(tx, keptId, kept.avatar_face_id);
+	merged.avatar_face_id = await loadConfirmedAvatar(tx, mergedId, merged.avatar_face_id);
+	return { kept, merged, mergedStatus: merged.status, fields: personFill(kept, merged) };
 }
 
 async function loadMergeRoles(tx: Tx, { keptId, mergedId }: MergePair) {
@@ -582,16 +587,28 @@ async function moveOpenReviews(tx: Tx, { keptId, mergedId }: MergePair, at: stri
 async function writeMergedPeople(
 	tx: Tx,
 	{ keptId, mergedId, fields }: PersonMergeRecord,
+	kept: PersonTable,
+	merged: PersonTable,
 	at: string,
 ) {
 	await tx
 		.updateTable("person")
-		.set({ ...fields.after, ...nameKeys(fields.after), updated_at: at })
+		.set({
+			avatar_face_id: kept.avatar_face_id,
+			...fields.after,
+			...nameKeys(fields.after),
+			updated_at: nextUpdatedAt(at, kept.updated_at),
+		})
 		.where("id", "=", keptId)
 		.execute();
 	await tx
 		.updateTable("person")
-		.set({ status: "merged", merged_into: keptId, updated_at: at })
+		.set({
+			status: "merged",
+			merged_into: keptId,
+			avatar_face_id: null,
+			updated_at: nextUpdatedAt(at, merged.updated_at),
+		})
 		.where("id", "=", mergedId)
 		.execute();
 	await refreshPersonSearch(tx, keptId);
@@ -603,9 +620,9 @@ async function logPersonMerge(
 	merged: PersonTable,
 	actor: string,
 	at: string,
+	groupId: string,
 ) {
 	const { keptId, mergedId } = record;
-	const groupId = newId();
 	await recordChange(tx, at, {
 		groupId,
 		actor,
@@ -637,26 +654,27 @@ export async function mergePeople(
 	keptId: string,
 	mergedId: string,
 	actor: string,
-): Promise<PersonMergeRecord> {
+): Promise<PersonMergeRecord & { mergeId: string }> {
 	if (keptId === mergedId)
 		throw new AppError("bad_request", "A person cannot be merged into itself");
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
 		const pair = { keptId, mergedId };
-		const { merged, mergedStatus, fields } = await loadMergePeople(tx, pair);
+		const { kept, merged, mergedStatus, fields } = await loadMergePeople(tx, pair);
 		const rows = await loadMergeRoles(tx, pair);
 		const moves = await mergePersonRoles(tx, keptId, rows, at);
 		moves.contacts.push(...(await movePersonalContacts(tx, keptId, rows, at)));
 		const tagIds = await copyMissingTags(tx, pair);
 		const media = await moveCardsAndPhotos(tx, pair);
 		const rejectedFaceIds = await copyFaceRejections(tx, pair);
+		const mergeId = newId();
 
 		await closeReviewItems(
 			tx,
 			at,
 			{ subjectKey: reviewSubject.duplicatePair(keptId, mergedId) },
 			"resolved",
-			{ answer: "merged", keptId },
+			{ answer: "merged", keptId, mergeId },
 		);
 		const inheritedGoogleLink = await inheritGoogleLink(tx, pair);
 		const reviewItemIds = await moveOpenReviews(tx, pair, at);
@@ -671,26 +689,32 @@ export async function mergePeople(
 			reviewItemIds,
 			tagIds,
 		};
+		if (merged.avatar_face_id !== null) record.mergedAvatarFaceId = merged.avatar_face_id;
 		if (inheritedGoogleLink) record.inheritedGoogleLink = true;
 		if (inheritedGoogleLink?.deleted_in_google) record.inheritedStoppedGoogleLink = true;
-		await writeMergedPeople(tx, record, at);
-		await logPersonMerge(tx, record, merged, actor, at);
-		return record;
+		await writeMergedPeople(tx, record, kept, merged, at);
+		await logPersonMerge(tx, record, merged, actor, at, mergeId);
+		return { ...record, mergeId };
 	});
 }
 
-async function latestRecord<T>(db: Queryable, entityId: string, action: string): Promise<T> {
-	const row = await db
-		.selectFrom("change_log")
-		.select("after_json")
-		.where("entity_type", "=", "merge")
-		.where("entity_id", "=", entityId)
-		.where("action", "=", action)
-		.orderBy("id", "desc")
-		.executeTakeFirst();
+function checkMergeId(actual: string, expected?: string) {
+	if (expected !== undefined && actual !== expected) {
+		throw new AppError("conflict", "This undo was offered for a different merge.");
+	}
+}
+
+async function latestRecord<T>(
+	db: Queryable,
+	entityId: string,
+	action: "merge" | "merge_organization",
+	mergeId?: string,
+): Promise<T> {
+	const row = await latestMerge(db, entityId, action).select("after_json").executeTakeFirst();
 	if (row?.after_json == null) {
 		throw new AppError("conflict", "The record of this merge is gone, so it cannot be undone");
 	}
+	checkMergeId(row.group_id, mergeId);
 	return JSON.parse(row.after_json) as T;
 }
 
@@ -705,7 +729,7 @@ function restored<T extends object>(current: T, change: FieldChange<T>): Partial
 	return back;
 }
 
-async function loadPersonMerge(tx: Tx, mergedId: string) {
+async function loadPersonMerge(tx: Tx, mergedId: string, mergeId?: string) {
 	const merged = await loadPerson(tx, mergedId);
 	if (merged.status !== "merged" || merged.merged_into === null) {
 		throw new AppError("conflict", "This record is not merged into another one");
@@ -718,11 +742,11 @@ async function loadPersonMerge(tx: Tx, mergedId: string) {
 			"The record this was merged into was itself merged later; undo that merge first",
 		);
 	}
-	const record = await latestRecord<PersonMergeRecord>(tx, mergedId, "merge");
+	const record = await latestRecord<PersonMergeRecord>(tx, mergedId, "merge", mergeId);
 	if (record.keptId !== keptId) {
 		throw new AppError("conflict", "The record of this merge does not match its current state");
 	}
-	return { kept, keptId, record };
+	return { kept, merged, keptId, record };
 }
 
 async function returnGoogleLink(tx: Tx, { keptId, mergedId }: MergePair, at: string) {
@@ -931,18 +955,30 @@ async function writeUnmergedPeople(
 	tx: Tx,
 	{ keptId, mergedId }: MergePair,
 	kept: PersonTable,
+	merged: PersonTable,
 	record: PersonMergeRecord,
 	at: string,
 ) {
 	const fields = restored<PersonFields>(kept, record.fields);
+	// A choice made after the merge may return to the other person. Older merge
+	// records left the original choice on the hidden row. Check both after moving faces.
+	const keptChoice =
+		fields.avatar_face_id === undefined ? kept.avatar_face_id : fields.avatar_face_id;
+	fields.avatar_face_id = await loadConfirmedAvatar(tx, keptId, keptChoice);
+	const mergedChoice = record.mergedAvatarFaceId ?? merged.avatar_face_id;
 	await tx
 		.updateTable("person")
-		.set({ ...fields, ...nameKeys(fields), updated_at: at })
+		.set({ ...fields, ...nameKeys(fields), updated_at: nextUpdatedAt(at, kept.updated_at) })
 		.where("id", "=", keptId)
 		.execute();
 	await tx
 		.updateTable("person")
-		.set({ status: record.mergedStatus, merged_into: null, updated_at: at })
+		.set({
+			status: record.mergedStatus,
+			merged_into: null,
+			avatar_face_id: await loadConfirmedAvatar(tx, mergedId, mergedChoice),
+			updated_at: nextUpdatedAt(at, merged.updated_at),
+		})
 		.where("id", "=", mergedId)
 		.execute();
 	await refreshPersonSearch(tx, keptId);
@@ -979,10 +1015,11 @@ export async function undoMergePeople(
 	ctx: Ctx,
 	mergedId: string,
 	actor: string,
+	mergeId?: string,
 ): Promise<{ keptId: string; googleContactDeleted?: true }> {
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
-		const { kept, keptId, record } = await loadPersonMerge(tx, mergedId);
+		const { kept, merged, keptId, record } = await loadPersonMerge(tx, mergedId, mergeId);
 		const pair = { keptId, mergedId };
 		if (record.inheritedGoogleLink) await returnGoogleLink(tx, pair, at);
 		await restoreCardLinks(tx, record.cardLinks);
@@ -992,7 +1029,7 @@ export async function undoMergePeople(
 		await restoreIdentityFields(tx, record.identityFields, at);
 		await removeMergeCopies(tx, keptId, record);
 		await returnMediaAndReviews(tx, pair, record);
-		await writeUnmergedPeople(tx, pair, kept, record, at);
+		await writeUnmergedPeople(tx, pair, kept, merged, record, at);
 		const deleted = await undoMergedGoogleContact(tx, pair, at);
 		await logPersonUnmerge(tx, pair, actor, at);
 		return deleted ? { keptId, googleContactDeleted: true } : { keptId };
@@ -1027,24 +1064,15 @@ async function writeOrganizationFields(
 				next.website,
 				next.note,
 			),
-			updated_at: at,
+			updated_at: nextUpdatedAt(at, organization.updated_at),
 		})
 		.where("id", "=", organization.id)
 		.execute();
 }
 
-async function refreshPeopleOf(db: Queryable, identityIds: readonly string[]): Promise<void> {
-	const people = new Set<string>();
-	for (const part of chunk(identityIds)) {
-		for (const row of await db
-			.selectFrom("identity")
-			.select("person_id")
-			.where("id", "in", part)
-			.execute()) {
-			people.add(row.person_id);
-		}
-	}
-	for (const personId of people) await refreshPersonSearch(db, personId);
+// A filled or restored name also changes the roles that stayed at the kept organization.
+function affectedOrganizations(keptId: string, fields: Partial<OrganizationFields>) {
+	return fields.name_local !== undefined || fields.name_latin !== undefined ? [keptId] : [];
 }
 
 /**
@@ -1056,7 +1084,7 @@ export async function mergeOrganizations(
 	keptId: string,
 	mergedId: string,
 	actor: string,
-): Promise<OrganizationMergeRecord> {
+): Promise<OrganizationMergeRecord & { mergeId: string }> {
 	if (keptId === mergedId) {
 		throw new AppError("bad_request", "An organisation cannot be merged into itself");
 	}
@@ -1071,21 +1099,29 @@ export async function mergeOrganizations(
 		for (const key of ["name_local", "name_latin", "website", "note"] as const) {
 			if (kept[key] === "" && merged[key] !== "") fill(fields, kept, key, merged[key]);
 		}
-		const identityIds = (
-			await tx.selectFrom("identity").select("id").where("organization_id", "=", mergedId).execute()
-		).map((row) => row.id);
-		await tx
+		const moved = await tx
 			.updateTable("identity")
 			.set({ organization_id: keptId, updated_at: at })
 			.where("organization_id", "=", mergedId)
+			.returning(["id", "person_id"])
 			.execute();
+		const identityIds = moved.map((row) => row.id);
 		await writeOrganizationFields(tx, at, kept, fields.after);
 		await tx
 			.updateTable("organization")
-			.set({ status: "merged", merged_into: keptId, updated_at: at })
+			.set({
+				status: "merged",
+				merged_into: keptId,
+				updated_at: nextUpdatedAt(at, merged.updated_at),
+			})
 			.where("id", "=", mergedId)
 			.execute();
-		await refreshPeopleOf(tx, identityIds);
+		await refreshOrganizationMembers(
+			tx,
+			at,
+			affectedOrganizations(keptId, fields.after),
+			moved.map((row) => row.person_id),
+		);
 
 		const record: OrganizationMergeRecord = { version: 1, keptId, mergedId, fields, identityIds };
 		const groupId = newId();
@@ -1105,7 +1141,7 @@ export async function mergeOrganizations(
 			action: "merge",
 			after: { mergedId, name: { local: merged.name_local, latin: merged.name_latin } },
 		});
-		return record;
+		return { ...record, mergeId: groupId };
 	});
 }
 
@@ -1113,6 +1149,7 @@ export async function undoMergeOrganizations(
 	ctx: Ctx,
 	mergedId: string,
 	actor: string,
+	mergeId?: string,
 ): Promise<{ keptId: string }> {
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
@@ -1122,25 +1159,38 @@ export async function undoMergeOrganizations(
 		}
 		const keptId = merged.merged_into;
 		const kept = await loadOrganization(tx, keptId);
-		const record = await latestRecord<OrganizationMergeRecord>(tx, mergedId, "merge_organization");
+		const record = await latestRecord<OrganizationMergeRecord>(
+			tx,
+			mergedId,
+			"merge_organization",
+			mergeId,
+		);
 		if (record.keptId !== keptId) {
 			throw new AppError("conflict", "The record of this merge does not match its current state");
 		}
+		const moved: string[] = [];
 		for (const part of chunk(record.identityIds)) {
-			await tx
+			const rows = await tx
 				.updateTable("identity")
 				.set({ organization_id: mergedId, updated_at: at })
 				.where("id", "in", part)
 				.where("organization_id", "=", keptId)
+				.returning("person_id")
 				.execute();
+			moved.push(...rows.map((row) => row.person_id));
 		}
-		await writeOrganizationFields(tx, at, kept, restored<OrganizationFields>(kept, record.fields));
+		const fields = restored<OrganizationFields>(kept, record.fields);
+		await writeOrganizationFields(tx, at, kept, fields);
 		await tx
 			.updateTable("organization")
-			.set({ status: "active", merged_into: null, updated_at: at })
+			.set({
+				status: "active",
+				merged_into: null,
+				updated_at: nextUpdatedAt(at, merged.updated_at),
+			})
 			.where("id", "=", mergedId)
 			.execute();
-		await refreshPeopleOf(tx, record.identityIds);
+		await refreshOrganizationMembers(tx, at, affectedOrganizations(keptId, fields), moved);
 
 		const groupId = newId();
 		await recordChange(tx, at, {
@@ -1172,6 +1222,7 @@ async function changeRoles(
 	actor: string,
 	baseUpdatedAt: string | undefined,
 	keptId?: string,
+	mergeId?: string,
 ) {
 	const result = await writeTransaction(ctx.db, async (tx) => {
 		const person = await loadPerson(tx, personId);
@@ -1183,9 +1234,7 @@ async function changeRoles(
 				details: { updatedAt: person.updated_at },
 			});
 		}
-		const at = new Date(
-			Math.max(ctx.now().getTime(), Date.parse(person.updated_at) + 1),
-		).toISOString();
+		const at = nextUpdatedAt(ctx.now().toISOString(), person.updated_at);
 		const action = keptId === undefined ? "unmerge_identity" : "merge_identity";
 		let record: IdentityMergeRecord;
 		if (keptId !== undefined) {
@@ -1199,7 +1248,7 @@ async function changeRoles(
 			const last = await tx
 				.selectFrom("change_log as marker")
 				.innerJoin("change_log as change", "change.group_id", "marker.group_id")
-				.select(["change.after_json", "change.action"])
+				.select(["change.after_json", "change.action", "change.group_id"])
 				.where("marker.entity_type", "=", "merge")
 				.where("marker.entity_id", "=", mergedId)
 				.where("change.entity_type", "=", "person")
@@ -1210,6 +1259,7 @@ async function changeRoles(
 			if (last?.action !== "merge_identity" || last.after_json === null) {
 				throw new AppError("conflict", "There is no role merge to undo for this person.");
 			}
+			checkMergeId(last.group_id, mergeId);
 			record = JSON.parse(last.after_json) as IdentityMergeRecord;
 			await restoreRoles(tx, personId, mergedId, record);
 		}
@@ -1238,6 +1288,7 @@ async function changeRoles(
 				: null;
 		return {
 			...pair,
+			...(keptId !== undefined && { mergeId: change.groupId }),
 			updatedAt: at,
 			organizationsDiffer: organizations !== null,
 			organizationMerge: keptId !== undefined ? organizations : null,
@@ -1265,6 +1316,7 @@ export async function undoMergeIdentities(
 	mergedId: string,
 	actor: string,
 	baseUpdatedAt?: string,
+	mergeId?: string,
 ) {
-	return changeRoles(ctx, personId, mergedId, actor, baseUpdatedAt);
+	return changeRoles(ctx, personId, mergedId, actor, baseUpdatedAt, undefined, mergeId);
 }

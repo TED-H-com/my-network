@@ -45,6 +45,7 @@ import { recordChange } from "./changelog.ts";
 import { faceIdsOfCard } from "./confirm.ts";
 import { findPersonCandidates, probeFromDraft, worthAsking } from "./dedupe.ts";
 import {
+	clearAvatarsForRemovedFaces,
 	faceMatchesForFaces,
 	getCardFaces,
 	insertPersonPhoto,
@@ -721,21 +722,17 @@ async function forgetFindings(db: Queryable, at: string, imageId: string): Promi
 
 async function forgetUnclaimedFaces(db: Queryable, at: string, imageId: string) {
 	const unclaimed = await db
-		.selectFrom("face")
-		.select("id")
+		.deleteFrom("face")
 		.where("card_image_id", "=", imageId)
 		.where("person_id", "is", null)
+		.returning(["id", "person_id"])
 		.execute();
+	await clearAvatarsForRemovedFaces(db, at, unclaimed);
 	for (const face of unclaimed) {
 		await closeReviewItems(db, at, { subjectKey: reviewSubject.faceMatch(face.id) }, "dismissed", {
 			reason: "picture_changed",
 		});
 	}
-	await db
-		.deleteFrom("face")
-		.where("card_image_id", "=", imageId)
-		.where("person_id", "is", null)
-		.execute();
 }
 
 /** A new crop of the same original invalidates detections but preserves the owner's claims. */

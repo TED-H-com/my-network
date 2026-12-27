@@ -227,7 +227,7 @@ export function Detail({ id }: { id: string }) {
 	const [, go] = useLocation();
 	const person = result.data;
 	if (!person) return <Loading query={result} />;
-	if (person.id !== id) return <RedirectedPerson person={person} id={id} />;
+	if (person.id !== id) return <RedirectedPerson key={id} person={person} id={id} />;
 	return (
 		<section
 			aria-label={t("nav.personDetail")}

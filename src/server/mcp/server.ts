@@ -7,6 +7,7 @@ import {
 	organizationsQuerySchema,
 	peopleQuerySchema,
 	roleBaseSchema,
+	roleUndoSchema,
 	tagSaveSchema,
 } from "../../shared/api.ts";
 import { followupEditSchema, personEditSchema } from "../../shared/edit.ts";
@@ -234,10 +235,10 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 	tool(
 		"undo_merge_roles",
 		"write",
-		"Undo a role merge using the mergedId and updatedAt (as baseUpdatedAt) from merge_roles. Refuses if the roles changed.",
-		roleBaseSchema.extend({ personId: id, mergedId: id }),
-		async ({ personId, mergedId, baseUpdatedAt }) =>
-			undoMergeIdentities(ctx, personId, mergedId, actor, baseUpdatedAt),
+		"Undo a role merge using mergedId, mergeId and updatedAt (as baseUpdatedAt) from merge_roles. Refuses if the roles changed.",
+		roleUndoSchema.extend({ personId: id, mergedId: id }),
+		async ({ personId, mergedId, baseUpdatedAt, mergeId }) =>
+			undoMergeIdentities(ctx, personId, mergedId, actor, baseUpdatedAt, mergeId),
 	);
 
 	tool(

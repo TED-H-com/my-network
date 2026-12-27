@@ -6,9 +6,11 @@ import {
 	organizationListSchema,
 	organizationSaveSchema,
 	organizationsQuerySchema,
+	unmergeRequestSchema,
 } from "../../../shared/api.ts";
 import { organizationDetailSchema } from "../../../shared/model.ts";
 import type { AppContext } from "../../context.ts";
+import { readTransaction } from "../../db/util.ts";
 import { mergeOrganizations, undoMergeOrganizations } from "../../domain/merge.ts";
 import {
 	deleteOrganization,
@@ -27,7 +29,11 @@ export function registerOrganizationsRoutes(app: Hono<AppEnv>, ctx: AppContext):
 	});
 
 	app.get("/api/organizations/:id", async (c) =>
-		c.json(organizationDetailSchema.parse(await getOrganization(ctx.db, c.req.param("id")))),
+		c.json(
+			organizationDetailSchema.parse(
+				await readTransaction(ctx.db, (tx) => getOrganization(tx, c.req.param("id"))),
+			),
+		),
 	);
 
 	app.post("/api/organizations", async (c) => {
@@ -67,7 +73,15 @@ export function registerOrganizationsRoutes(app: Hono<AppEnv>, ctx: AppContext):
 
 	app.post("/api/organizations/:id/unmerge", async (c) => {
 		const mergedId = c.req.param("id");
-		const { keptId } = await undoMergeOrganizations(ctx, mergedId, c.get("principal").actor);
+		const { mergeId } = unmergeRequestSchema.parse(
+			jsonTextSchema.parse((await c.req.text()) || "{}"),
+		);
+		const { keptId } = await undoMergeOrganizations(
+			ctx,
+			mergedId,
+			c.get("principal").actor,
+			mergeId,
+		);
 		ctx.events.publish({ type: "organization", organizationId: keptId });
 		ctx.events.publish({ type: "organization", organizationId: mergedId });
 		return c.json(mergeResultSchema.parse({ keptId, mergedId }));

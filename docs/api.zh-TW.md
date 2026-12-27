@@ -49,6 +49,18 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 
 ## 聯絡人
 
+編輯聯絡人或組織時，請將載入時的 `updatedAt` 當作 `baseUpdatedAt` 送出。共用標籤或組織的變更也可能更新聯絡人的版本。
+若收到 409 `conflict`，請保留草稿，重新用 GET 取得最新資料並比對後再儲存。
+
+合併聯絡人、組織或身分時，回應會包含 `keptId`、`mergedId` 和這次合併專屬的 `mergeId`。復原時，
+請將被合併的 `mergedId` 放在 unmerge 路徑中，並在 JSON 本文送出當時取得的 `mergeId`。
+若對應到另一次合併，即使是同一對紀錄，伺服器也會回傳 409 `conflict`。
+用被合併的聯絡人或組織 ID 查詢詳情時，回應會包含 `mergeId`。在待確認項目中合併重複聯絡人時，請讀取 `item.mergeId`。
+
+例如，復原聯絡人合併時，請向 `/api/people/<mergedId>/unmerge` POST `{"mergeId":"<mergeId>"}`。組織也使用相同的本文。
+合併與復原身分還需要聯絡人的 `baseUpdatedAt`，復原時請送出 `{"baseUpdatedAt":"<updatedAt>","mergeId":"<mergeId>"}`。
+為了相容舊版，省略 `mergeId` 時會略過合併識別碼檢查。復原聯絡人或組織合併時仍可省略本文。
+
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/people` | read | 搜尋、篩選、排序及分頁列出聯絡人。 |

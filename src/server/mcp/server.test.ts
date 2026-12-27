@@ -290,15 +290,29 @@ describe("address book MCP tools", () => {
 		});
 		const args = { personId, keptId, mergedId, baseUpdatedAt: wang.updatedAt };
 		const result = z
-			.object({ updatedAt: z.string(), organizationsDiffer: z.literal(true) })
+			.object({ mergeId: z.string(), updatedAt: z.string(), organizationsDiffer: z.literal(true) })
 			.parse(await read(client, "merge_roles", args));
 		expect(await call(client, "merge_roles", args, true)).toContain("conflict");
 		expect((await getPerson(ctx.db, personId)).identities).toHaveLength(1);
+		expect(
+			await call(
+				client,
+				"undo_merge_roles",
+				{
+					personId,
+					mergedId,
+					baseUpdatedAt: result.updatedAt,
+					mergeId: newId(),
+				},
+				true,
+			),
+		).toContain("conflict");
 		expect(
 			await read(client, "undo_merge_roles", {
 				personId,
 				mergedId,
 				baseUpdatedAt: result.updatedAt,
+				mergeId: result.mergeId,
 			}),
 		).toMatchObject({ keptId, mergedId });
 		expect((await getPerson(ctx.db, personId)).identities).toEqual(wang.identities);

@@ -126,11 +126,12 @@ read, and you type the details yourself.
 - **People and roles.** Many roles per person (up to 100, each with up to 50 current and past titles);
   organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
   contact details per role or per person; tags in five categories plus your own.
+  If a shared tag or organization changes your contact while you edit, the editor keeps your draft and flags the conflict.
 - **Relationship.** Received date, occasion, introducer (free text or a linked person), personal notes, last
   contacted, next follow-up with a note; follow-ups due today and overdue on the dashboard, and a private calendar
   feed (ICS) your phone calendar can subscribe to.
 - **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
-  question you answer; merges are reversible.
+  question you answer. Undo applies only to the merge you were shown, even if the same records are merged again.
   In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.

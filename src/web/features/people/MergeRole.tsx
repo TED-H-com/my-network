@@ -101,6 +101,7 @@ export function MergeRole({
 		(result) => {
 			close();
 			params.set("mergedRole", result.mergedId);
+			if (result.mergeId) params.set("mergeId", result.mergeId);
 			params.delete("mergeOrg");
 			if (result.organizationMerge) params.set("mergeOrg", result.organizationMerge.keptId);
 			go(`/people/${person.id}?${params}`);
@@ -169,15 +170,18 @@ export function RoleMergeNotice({ person }: { person: PersonDetail }) {
 	const params = new URLSearchParams(useSearch());
 	const mergedId = params.get("mergedRole") ?? "";
 	const org = params.get("mergeOrg");
+	const mergeId = params.get("mergeId") ?? "";
 	const undo = useChange(
-		() => peopleApi.undoMergeRoles(person.id, mergedId, person.updatedAt),
+		(baseUpdatedAt: string) =>
+			peopleApi.undoMergeRoles(person.id, mergedId, baseUpdatedAt, mergeId),
 		() => {
 			params.delete("mergedRole");
+			params.delete("mergeId");
 			params.delete("mergeOrg");
 			go(`/people/${person.id}${params.size ? `?${params}` : ""}`, { replace: true });
 		},
 	);
-	if (!mergedId || person.identities.some((row) => row.id === mergedId)) return null;
+	if (!mergedId || !mergeId || person.identities.some((row) => row.id === mergedId)) return null;
 	return (
 		<Card tinted className="space-y-2">
 			<p role="status">{t("people.rolesMerged")}</p>
@@ -187,7 +191,7 @@ export function RoleMergeNotice({ person }: { person: PersonDetail }) {
 					disabled={!online}
 					onClick={async () => {
 						if (await confirm({ title: t("people.undo"), description: t("people.undoRolePrompt") }))
-							undo.mutate(undefined);
+							undo.mutate(person.updatedAt);
 					}}
 				>
 					{t("people.undo")}

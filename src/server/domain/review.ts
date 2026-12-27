@@ -25,17 +25,27 @@ export interface NewReviewItem<K extends ReviewKind> {
 	payload: ReviewPayloads[K];
 }
 
-export function toReviewItem(row: ReviewItemTable): ReviewItem {
-	let payload: Record<string, unknown> = {};
+function reviewObject(json: string): Record<string, unknown> {
 	try {
-		const parsed: unknown = JSON.parse(row.payload_json);
+		const parsed: unknown = JSON.parse(json);
 		if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-			payload = parsed as Record<string, unknown>;
+			return parsed as Record<string, unknown>;
 		}
 	} catch {
-		payload = {};
+		return {};
 	}
+	return {};
+}
+
+export function toReviewItem(row: ReviewItemTable): ReviewItem {
+	const payload = reviewObject(row.payload_json);
+	// Carry the operation that closed the question even if the pair is later merged again.
+	const mergeId =
+		row.kind === "duplicate_person" && row.resolution_json
+			? reviewObject(row.resolution_json).mergeId
+			: undefined;
 	return {
+		...(typeof mergeId === "string" && { mergeId }),
 		id: row.id,
 		kind: row.kind,
 		status: row.status,
