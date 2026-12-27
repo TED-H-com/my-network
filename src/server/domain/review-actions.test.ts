@@ -131,16 +131,7 @@ describe("answering the questions in the review list", () => {
 
 	it("requires an explicit Google decision even from the owner", async () => {
 		const personId = await add(person({ local: "王大明" }));
-		const mine = {
-			name: "王大明",
-			organization: "",
-			phones: [],
-			emails: [],
-			addresses: [],
-			websites: [],
-			labels: [],
-			notes: "",
-		};
+		const name = (familyName: string) => ({ name: { entries: [{ familyName }] } });
 		const id = await openReviewItem(ctx.db, at(), {
 			kind: "google_conflict",
 			personId,
@@ -149,8 +140,9 @@ describe("answering the questions in the review list", () => {
 				resourceName: "people/123",
 				etag: "v2",
 				hash: "abc",
-				mine,
-				google: { ...mine, name: "David Wang" },
+				deferred: false,
+				mine: name("王大明"),
+				google: name("David Wang"),
 			},
 		});
 		expect.assert(id);

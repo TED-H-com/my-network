@@ -4,7 +4,7 @@ import { personSummarySchema, reviewItemSchema } from "./model.ts";
 
 /**
  * The owner's answers to the questions in the review list. Each kind of question accepts its own
- * answers; `dismiss` ("leave it, do not ask again") is accepted by all of them.
+ * answers; `dismiss` ("leave it, do not ask again") is unavailable for Google questions.
  */
 export const reviewAnswerSchema = z.discriminatedUnion("action", [
 	z.object({
@@ -13,7 +13,11 @@ export const reviewAnswerSchema = z.discriminatedUnion("action", [
 		etag: z.string(),
 		hash: z.string(),
 	}),
-	/** Any question: close it without doing anything. */
+	z.object({
+		action: z.literal("google_deleted"),
+		decision: z.enum(["stop", "recreate"]),
+		resourceName: z.string(),
+	}),
 	z.object({ action: z.literal("dismiss") }),
 	/** `field_uncertain`: the owner checked the values (and corrected the person if needed). */
 	z.object({ action: z.literal("checked") }),

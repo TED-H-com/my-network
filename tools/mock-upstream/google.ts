@@ -31,6 +31,8 @@ function idToken(grant: Grant) {
 export class GoogleMock {
 	email = account;
 	emailVerified = true;
+	loseNextUpdate: "500" | "drop" | null = null;
+	private lastWrite = 0;
 	readonly contacts = new Map<string, Fields>();
 	readonly groups = new Map<string, Group>();
 	readonly revoked: string[] = [];
@@ -55,6 +57,7 @@ export class GoogleMock {
 	reset() {
 		this.email = account;
 		this.emailVerified = true;
+		this.loseNextUpdate = null;
 		this.contacts.clear();
 		this.groups.clear();
 		for (const name of ["myContacts", "starred"]) {
@@ -72,14 +75,19 @@ export class GoogleMock {
 		this.refresh.clear();
 		this.access.clear();
 	}
+	deleteContact(resourceName: string) {
+		return this.contacts.delete(resourceName);
+	}
 	edit(resourceName: string, patch: Fields) {
 		const etag = randomUUID();
+		this.lastWrite = Math.max(Date.now(), this.lastWrite + 1);
+		const updateTime = new Date(this.lastWrite).toISOString();
 		const value = {
 			...this.contacts.get(resourceName),
 			...patch,
 			resourceName,
 			etag,
-			metadata: { sources: [{ type: "CONTACT", id: resourceName.slice(7), etag }] },
+			metadata: { sources: [{ type: "CONTACT", id: resourceName.slice(7), etag, updateTime }] },
 		};
 		this.contacts.set(resourceName, value);
 		return { person: value };
@@ -90,7 +98,7 @@ export class GoogleMock {
 		bearer: string | undefined,
 		raw: string,
 		step: MockStep,
-	): MockReply {
+	): MockReply & { drop?: boolean } {
 		const headers: Record<string, string> = {};
 		const reply = (body: unknown, status = 200) => ({ body, status, headers });
 		const path = url.pathname;
@@ -256,17 +264,24 @@ export class GoogleMock {
 		if (path === "/v1/people:batchUpdateContacts") {
 			const entries = Object.entries(asRecord(body.contacts) ?? {});
 			if (!entries.length || entries.length > 200 || !body.updateMask) return bad();
+			const mask = String(body.updateMask).split(",");
 			const updateResult: Fields = {};
 			for (const [name, value] of entries) {
 				const fields = asRecord(value);
 				const contact = this.contacts.get(name);
-				const source = asRecord(asArray(asRecord(fields?.metadata)?.sources)[0]);
+				const source = asArray(asRecord(fields?.metadata)?.sources)
+					.map(asRecord)
+					.find((s) => s?.type === "CONTACT");
 				updateResult[name] = !contact
 					? { status: { code: 5 } }
-					: !fields || source?.etag !== contact.etag
+					: !fields || (source?.etag ?? fields.etag) !== contact.etag
 						? { status: { code: 9, message: "failedPrecondition" } }
-						: this.edit(name, fields);
+						: this.edit(name, Object.fromEntries(mask.map((key) => [key, fields[key] ?? []])));
 			}
+			const lost = this.loseNextUpdate;
+			this.loseNextUpdate = null;
+			if (lost === "drop") return { ...reply(null), drop: true };
+			if (lost === "500") return reply({ error: { code: 500 } }, 500);
 			return reply({ updateResult });
 		}
 		return reply({}, 404);

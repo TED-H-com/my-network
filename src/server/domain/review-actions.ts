@@ -47,10 +47,10 @@ export async function answerReviewItem(
 	const row = await getReviewRow(ctx.db, itemId);
 	if (row.status !== "open") throw new AppError("conflict", "This question is already answered");
 
-	if (row.kind === "google_conflict") {
+	if (row.kind === "google_conflict" || row.kind === "google_deleted") {
 		if (actor !== "owner")
-			throw new AppError("forbidden", "Only the owner can resolve Google conflicts.");
-		if (answer.action !== "google_conflict") refuse(row, answer.action);
+			throw new AppError("forbidden", "Only the owner can answer Google questions.");
+		if (answer.action !== row.kind) refuse(row, answer.action);
 		await answerGoogle(ctx, row, answer);
 		return finish(ctx.db, itemId, row.person_id);
 	}

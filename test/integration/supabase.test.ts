@@ -210,8 +210,8 @@ async function fill(ctx: AppContext): Promise<{ cardId: string }> {
 			person_id: personId,
 			resource_name: "people/c1",
 			etag: "rev1",
-			fields_hash: "digest",
-			remote_hash: "remote-digest",
+			baseline_json: JSON.stringify({ names: { mine: [], google: [], updateTime: at } }),
+			deleted_in_google: 1,
 			last_synced_at: at,
 			last_error: "",
 		})

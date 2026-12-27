@@ -15,16 +15,20 @@ export const googleOptionsInputSchema = z.strictObject({
 	daily: googleOptionsSchema.shape.daily.removeDefault(),
 });
 export type GoogleOptions = z.infer<typeof googleOptionsSchema>;
+export const googleBusyMessage = "A Google Contacts send is running. Try again when it finishes.";
 export const googleResultSchema = z.object({
 	jobId: z.string(),
 	at: z.string(),
 	created: z.number(),
 	updated: z.number(),
 	unchanged: z.number(),
+	skipped: z.number().default(0),
 	conflicts: z.number(),
 	failed: z.number(),
 	cancelled: z.boolean(),
 	error: z.enum(ERROR_CODES).nullable(),
+	reason: z.literal("google_busy").optional(),
+	message: z.literal(googleBusyMessage).optional(),
 	httpStatus: z.number().nullable(),
 });
 export type GoogleResult = z.infer<typeof googleResultSchema>;
@@ -50,20 +54,46 @@ export const googleStatusSchema = z.object({
 export type GoogleStatus = z.infer<typeof googleStatusSchema>;
 
 // Only mapped fields are kept in a review. Never include transport metadata or credentials.
-export const googleValuesSchema = z.object({
-	name: z.string(),
-	organization: z.string(),
-	phones: z.array(z.string()),
-	emails: z.array(z.string()),
-	addresses: z.array(z.string()),
-	websites: z.array(z.string()),
-	labels: z.array(z.string()),
-	notes: z.string(),
+const part = z.union([
+	z.string(),
+	z.boolean(),
+	z.number(),
+	z.object({
+		year: z.number().optional(),
+		month: z.number().optional(),
+		day: z.number().optional(),
+	}),
+]);
+export type GooglePart = z.infer<typeof part>;
+const row = z.record(z.string(), part);
+const differences = z.object({
+	// The nth entry on each side describes the same edit. Unpaired rows
+	// never occupy a slot in those parallel lists.
+	entries: z.array(row),
+	added: z.array(row).optional(),
+	removed: z.array(row).optional(),
+	orderOnly: z.boolean().optional(),
 });
+export const googleValuesSchema = z
+	.object({
+		name: differences,
+		nickname: differences,
+		organization: differences,
+		phones: differences,
+		emails: differences,
+		addresses: differences,
+		websites: differences,
+		labels: z.array(z.string()),
+		notes: z.union([z.string(), differences]),
+	})
+	.partial();
+export type GoogleValues = z.infer<typeof googleValuesSchema>;
+export const googleDeletedSchema = z.object({ resourceName: z.string() });
 export const googleConflictSchema = z.object({
 	resourceName: z.string(),
 	etag: z.string(),
 	hash: z.string(),
+	deferred: z.boolean().default(false),
 	mine: googleValuesSchema,
 	google: googleValuesSchema,
 });

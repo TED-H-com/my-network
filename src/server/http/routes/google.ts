@@ -35,10 +35,12 @@ export function registerGoogleRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 			);
 			return c.redirect(settings);
 		} catch (error) {
-			if (error instanceof AppError && c.req.header("sec-fetch-mode") === "navigate")
-				return c.redirect(
-					`${settings}&authorization=${error.details?.reason === "google_email" ? "email" : "failed"}`,
-				);
+			if (error instanceof AppError && c.req.header("sec-fetch-mode") === "navigate") {
+				const reason = error.details?.reason;
+				const authorization =
+					reason === "google_busy" ? "busy" : reason === "google_email" ? "email" : "failed";
+				return c.redirect(`${settings}&authorization=${authorization}`);
+			}
 			throw error;
 		}
 	});

@@ -401,6 +401,10 @@ export async function startMockUpstream(
 				raw.toString(),
 				step,
 			);
+			if (reply.drop) {
+				response.destroy();
+				return;
+			}
 			record.authValid = reply.status !== 401;
 			answer(reply);
 			return;

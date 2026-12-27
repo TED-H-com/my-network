@@ -92,9 +92,11 @@ export function Failure({
 			compact
 			title={t("admin.failed")}
 			description={
-				error instanceof ApiError && error.code === "quota_exceeded"
-					? t("admin.quotaReached")
-					: (description ?? error.message)
+				error instanceof ApiError && error.reason === "google_busy"
+					? t("admin.googleBusy")
+					: error instanceof ApiError && error.code === "quota_exceeded"
+						? t("admin.quotaReached")
+						: (description ?? error.message)
 			}
 			retryLabel={t("admin.reload")}
 			onRetry={

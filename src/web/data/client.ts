@@ -62,7 +62,9 @@ export function errorFromResponse(status: number, body: unknown, headers?: Heade
 		code === "busy"
 			? translate(
 					resolveInitialLanguage(null, globalThis.document?.documentElement.lang),
-					"common.databaseBusy",
+					isRecord(error?.details) && error.details.reason === "google_busy"
+						? "admin.googleBusy"
+						: "common.databaseBusy",
 				)
 			: typeof error?.message === "string"
 				? error.message

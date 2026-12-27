@@ -1,5 +1,6 @@
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
+import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
@@ -44,7 +45,7 @@ async function setPersonStatus(
 			.where("id", "=", personId)
 			.execute();
 		if (to === "archived")
-			await closeReviewItems(tx, at, { personId, kind: "google_conflict" }, "dismissed", {
+			await closeReviewItems(tx, at, { personId, kind: GOOGLE_REVIEW_KINDS }, "dismissed", {
 				reason: "archived",
 			});
 		await recordChange(tx, at, {

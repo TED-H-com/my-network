@@ -98,12 +98,13 @@ export type FaceState = (typeof FACE_STATES)[number];
 export const PERSON_STATUSES = ["active", "merged", "archived"] as const;
 export type PersonStatus = (typeof PERSON_STATUSES)[number];
 
+export const GOOGLE_REVIEW_KINDS = ["google_conflict", "google_deleted"] as const;
 export const REVIEW_KINDS = [
 	"field_uncertain",
 	"duplicate_person",
 	"face_match",
 	"tag_suggestion",
-	"google_conflict",
+	...GOOGLE_REVIEW_KINDS,
 	"title_history",
 ] as const;
 export type ReviewKind = (typeof REVIEW_KINDS)[number];

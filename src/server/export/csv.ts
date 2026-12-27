@@ -248,7 +248,7 @@ function googleNotes(person: PersonDetail, labels: ExportLabels) {
 }
 
 type GoogleGroup = (typeof GOOGLE_HEADERS.groups)[number]["key"];
-type Entry = { label: string; value: string };
+type Entry = { contactId: string; label: string; value: string };
 
 export function googleFields(person: PersonDetail, prefer: keyof Bilingual, labels: ExportLabels) {
 	// Google shows one name, one organisation and one title: each holds both scripts side by side.
@@ -274,7 +274,7 @@ export function googleFields(person: PersonDetail, prefer: keyof Bilingual, labe
 		const value = c.value || c.normalized;
 		switch (c.kind) {
 			case "email":
-				groups["E-mail"].push({ label, value });
+				groups["E-mail"].push({ contactId: c.id, label, value });
 				break;
 			case "phone":
 			case "mobile":
@@ -282,6 +282,7 @@ export function googleFields(person: PersonDetail, prefer: keyof Bilingual, labe
 				const fallback = c.kind === "mobile" ? "Mobile" : c.kind === "fax" ? `${role} Fax` : role;
 				// The value is dialled as written, so the extension follows a pause.
 				groups.Phone.push({
+					contactId: c.id,
 					label: c.label || fallback,
 					value: dialString(c.normalized.trim() ? c.normalized : c.value, c.extension),
 				});
@@ -289,11 +290,12 @@ export function googleFields(person: PersonDetail, prefer: keyof Bilingual, labe
 			}
 			case "address": {
 				const addresses = prefer === "local" ? [c.value, c.valueLatin] : [c.valueLatin, c.value];
-				for (const street of addresses) if (street) groups.Address.push({ label, value: street });
+				for (const street of addresses)
+					if (street) groups.Address.push({ contactId: c.id, label, value: street });
 				break;
 			}
 			case "website":
-				groups.Website.push({ label, value });
+				groups.Website.push({ contactId: c.id, label, value });
 				break;
 			default:
 				accounts.push(`${c.kind}${c.label ? ` (${c.label})` : ""}: ${value}`);
