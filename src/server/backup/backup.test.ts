@@ -26,6 +26,7 @@ import { chunk } from "../db/util.ts";
 import { CARD_JOBS } from "../domain/card-queue.ts";
 import { createCard, reprocessCard } from "../domain/cards.ts";
 import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
+import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { savePerson } from "../domain/people.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
 import { cardJobHandlers, reconcileCards } from "../domain/pipeline.ts";
@@ -922,4 +923,68 @@ it("waits for a slow destination to finish and preserves a large row across stre
 			.where("key", "=", "long")
 			.executeTakeFirstOrThrow(),
 	).toEqual(original);
+});
+
+it("restores provenance for copied tags and face rejections so undo removes only the copies", async () => {
+	await seed();
+	const { db } = source.ctx;
+	const { person_id: a } = await db
+		.selectFrom("person_tag")
+		.select("person_id")
+		.executeTakeFirstOrThrow();
+	const { person_id: b } = await db
+		.selectFrom("face_rejection")
+		.select("person_id")
+		.executeTakeFirstOrThrow();
+	await db.updateTable("face_rejection").set({ person_id: a }).execute();
+	const { mergeId } = await mergePeople(source.ctx, b, a, "owner");
+	await save();
+	await restoreBackup(target.ctx, path, options);
+	const copies = async () =>
+		Promise.all(
+			(["person_tag", "face_rejection"] as const).map((table) =>
+				target.ctx.db
+					.selectFrom(table)
+					.select("copied_by_merge")
+					.where("person_id", "=", b)
+					.execute(),
+			),
+		);
+	expect(await copies()).toEqual([
+		[{ copied_by_merge: mergeId }, { copied_by_merge: mergeId }],
+		[{ copied_by_merge: mergeId }],
+	]);
+	await undoMergePeople(target.ctx, a, "owner", mergeId);
+	expect(await copies()).toEqual([[], []]);
+});
+
+it("restores all contacts and reports the names of every conflicting profile without choosing one", async () => {
+	const ids: string[] = [];
+	for (const latin of ["Self Example", "Other Example", "Third Example"]) {
+		const saved = await savePerson(
+			source.ctx,
+			null,
+			{ edit: person({ latin }, { note: `${latin} note` }), baseUpdatedAt: null },
+			"owner",
+		);
+		ids.push(saved.id);
+	}
+	// On the released version, undoing a merge of the self profile after another
+	// contact became self leaves two active self profiles. Such installations exist today.
+	await source.ctx.db
+		.updateTable("person")
+		.set({ is_self: 1 })
+		.where("id", "in", ids.slice(0, 2))
+		.execute();
+	await save();
+	// The backup is the only copy after a disk loss, and the only way to move to Supabase.
+	const report = await restoreBackup(target.ctx, path, options);
+	expect(report.clearedProfiles).toEqual(["Self Example", "Other Example"]);
+	const restored = await target.ctx.db
+		.selectFrom("person")
+		.select(["id", "is_self"])
+		.orderBy("id")
+		.execute();
+	expect(restored.map((row) => row.id)).toEqual([...ids].sort());
+	expect(restored.filter((row) => row.is_self === 1).length).toBe(0);
 });

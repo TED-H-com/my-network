@@ -14,6 +14,8 @@ export const adminZh = {
 	googleConnected: "已連結",
 	googleDisconnect: "中斷連結",
 	googleDenied: "授權未完成。請檢查用戶端設定，再試一次。",
+	clearedProfiles:
+		"備份將多位聯絡人設為本人（{names}）。已全部取消標記。請編輯自己的聯絡人，重新勾選「我的資料」。",
 	googleReconnect: "請重新連結 Google 聯絡人。",
 	googleEmailScope:
 		"無法確認 Google 帳戶的電子郵件地址。請在 Google Cloud 的「資料存取權」加入 email 權限，再重新連結。",
@@ -457,6 +459,8 @@ export const adminEn = {
 	googleConnected: "Connected",
 	googleDisconnect: "Disconnect",
 	googleDenied: "Authorization did not finish. Check your client settings and try again.",
+	clearedProfiles:
+		"The backup marked several contacts as yours ({names}). All profile marks were cleared. Edit your contact and select “My profile”.",
 	googleReconnect: "Reconnect Google Contacts.",
 	googleEmailScope:
 		"Google could not verify your email address. Add the email scope under Data Access in Google Cloud, then connect again.",

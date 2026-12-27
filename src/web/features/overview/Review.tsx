@@ -6,6 +6,7 @@ import { blobUrl, type DuplicateScan } from "../../../shared/api.ts";
 import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { HISTORY_DECISIONS } from "../../../shared/extraction.ts";
 import type { GoogleValues } from "../../../shared/google.ts";
+import { previewMergeLimit } from "../../../shared/merge-preview.ts";
 import type { Contact, ReviewItem } from "../../../shared/model.ts";
 import {
 	type DuplicatePersonPayload,
@@ -17,7 +18,7 @@ import {
 import type { ReviewAnswer, ReviewList } from "../../../shared/review-answer.ts";
 import { isGoogleReview, REVIEW_KINDS } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
-import { errorText, googleMessages } from "../../data/errors.ts";
+import { errorText, googleMessages, mergeLimitMessage } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson, useReview, useSettings } from "../../data/overview.ts";
 import { peopleApi } from "../../data/people.ts";
@@ -167,6 +168,7 @@ function Pair({
 	const people = [usePerson(payload.personIds[0]), usePerson(payload.personIds[1])] as const;
 	const kept = people[keep === payload.personIds[0] ? 0 : 1].data;
 	const incoming = people[keep === payload.personIds[0] ? 1 : 0].data;
+	const limit = kept && incoming && previewMergeLimit(kept, incoming);
 	const name = (id: string) => {
 		const person = page.people[id];
 		return (person && (joinBilingual(person.name) || person.nickname)) || t("overview.unnamed");
@@ -201,14 +203,22 @@ function Pair({
 				})}
 			</div>
 			{kept && incoming && <PersonMergePreview kept={kept} incoming={incoming} />}
+			{limit && (
+				<p role="alert" className="text-danger-700">
+					{mergeLimitMessage(t, limit)}
+				</p>
+			)}
 			<div className="grid grid-cols-2 gap-2">
 				<Button
-					disabled={payload.personIds.some(
-						(id, index) =>
-							!page.people[id] ||
-							page.people[id]?.status === "merged" ||
-							people[index]?.data?.id !== id,
-					)}
+					disabled={
+						!!limit ||
+						payload.personIds.some(
+							(id, index) =>
+								!page.people[id] ||
+								page.people[id]?.status === "merged" ||
+								people[index]?.data?.id !== id,
+						)
+					}
 					onClick={async () => {
 						if (
 							await confirm({

@@ -566,5 +566,16 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				// The schema is unchanged. A downgrade cannot reconstruct abandoned readings.
 			},
 		},
+		"0008_owner_decisions": {
+			async up(db) {
+				// Recreating either composite key can also reproduce its timestamp and source.
+				for (const table of ["person_tag", "face_rejection"])
+					await db.schema.alterTable(table).addColumn("copied_by_merge", "text").execute();
+			},
+			async down(db) {
+				for (const table of ["person_tag", "face_rejection"])
+					await db.schema.alterTable(table).dropColumn("copied_by_merge").execute();
+			},
+		},
 	};
 }

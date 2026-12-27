@@ -70,6 +70,8 @@ export type Title = z.infer<typeof titleSchema>;
 
 export const identitySchema = z.object({
 	id: z.string(),
+	/** Absent on detail responses from older servers. */
+	sortOrder: z.number().int().optional(),
 	organization: organizationRefSchema.nullable(),
 	department: bilingualSchema,
 	isPrimary: z.boolean(),

@@ -393,9 +393,9 @@ export interface Database {
 	qr_payload: QrPayloadTable;
 	person_photo: PersonPhotoTable;
 	face: FaceTable;
-	face_rejection: FaceRejectionTable;
+	face_rejection: FaceRejectionTable & { copied_by_merge: string | null };
 	tag: TagTable;
-	person_tag: PersonTagTable;
+	person_tag: PersonTagTable & { copied_by_merge: string | null };
 	review_item: ReviewItemTable;
 	change_log: ChangeLogTable;
 	job: JobTable;

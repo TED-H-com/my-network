@@ -435,21 +435,17 @@ export async function rejectFace(
 	change?: Change,
 ): Promise<FaceCandidate[]> {
 	await loadFace(db, faceId);
-	const known = new Set(
-		(
-			await db
-				.selectFrom("face_rejection")
-				.select("person_id")
-				.where("face_id", "=", faceId)
-				.execute()
-		).map((row) => row.person_id),
-	);
 	const rejected = [...new Set(personIds)];
 	for (const personId of rejected) {
-		if (known.has(personId)) continue;
 		await db
 			.insertInto("face_rejection")
 			.values({ face_id: faceId, person_id: personId, created_at: at })
+			.onConflict((conflict) =>
+				conflict
+					.columns(["face_id", "person_id"])
+					.doUpdateSet({ copied_by_merge: null, created_at: at })
+					.where("face_rejection.copied_by_merge", "is not", null),
+			)
 			.execute();
 	}
 	if (change) {
