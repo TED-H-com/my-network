@@ -128,6 +128,9 @@ export const peopleZh = {
 	merge: "與其他聯絡人合併",
 	combine: "確認合併",
 	undo: "取消合併",
+	googleDeleting: "Google 正在刪除這筆聯絡人，請等刪除完成後再試一次。",
+	googleDeleteUnconfirmed:
+		"尚未確認 Google 是否已刪除這筆聯絡人。請再次傳送至 Google 或回答待確認項目。",
 	undoGoogleDeleted:
 		"已取消合併。原本的 Google 聯絡人已刪除，下次傳送時若包含這位聯絡人，就會在 Google 新增一筆。",
 	undoPrompt: "將兩筆聯絡人資料分開，移回合併時轉入的資料。",
@@ -373,6 +376,9 @@ export const peopleEn = {
 	merge: "Merge with another contact",
 	combine: "Confirm merge",
 	undo: "Undo merge",
+	googleDeleting: "Google is deleting this contact. Try again when deletion finishes.",
+	googleDeleteUnconfirmed:
+		"To check whether Google deleted this contact, send to Google again or answer the question in Review.",
 	undoGoogleDeleted:
 		"Merge undone. The original Google contact was deleted. The next send that includes this person will create a new Google contact.",
 	undoPrompt: "Separate the contacts and return the records moved during the merge.",

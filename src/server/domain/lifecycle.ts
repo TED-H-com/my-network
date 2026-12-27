@@ -8,6 +8,7 @@ import type { Queryable } from "../db/schema.ts";
 import { recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
+import { checkGoogleDelete } from "./merge.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
 
@@ -172,6 +173,7 @@ export async function deletePerson(
 			frontier = rows.map((row) => row.id).filter((id) => !absorbed.includes(id));
 			absorbed.push(...frontier);
 		}
+		for (const id of absorbed) await checkGoogleDelete(tx, id, ctx.now());
 		const cards = await tx
 			.selectFrom("card")
 			.select("id")

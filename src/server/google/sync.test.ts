@@ -2184,7 +2184,11 @@ describe("Google Contacts", () => {
 			}),
 			await client.request("/api/google/start-over", {
 				...post,
-				body: JSON.stringify({ email: "a@example.com", linkEmail: null, confirmed: true }),
+				body: JSON.stringify({
+					email: "a@example.com",
+					linkEmail: null,
+					confirmed: true,
+				}),
 			}),
 			await client.request(callback),
 		]) {
@@ -2207,6 +2211,7 @@ describe("Google Contacts", () => {
 		const { id } = await queueSend(ctx);
 		const linkEmail = "previous@example.com";
 		await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
+			generation: 0,
 			linkEmail,
 			pending: 3,
 			last: null,
@@ -2228,7 +2233,12 @@ describe("Google Contacts", () => {
 		expect(reset).toBeDefined();
 		await reset;
 		expect((await getJob(ctx.db, id)).status).toBe("failed");
-		expect(await read(ctx.db, "googleRun")).toEqual({ linkEmail: null, pending: 0, last: null });
+		expect(await read(ctx.db, "googleRun")).toEqual({
+			generation: 1,
+			linkEmail: null,
+			pending: 0,
+			last: null,
+		});
 	});
 	it("preserves Google name, organization and email details on a title edit", async () => {
 		const resource = await linkedPerson();
@@ -2592,20 +2602,32 @@ describe("Google Contacts", () => {
 				[third.person_id, "open"],
 			]);
 			await undoMergePeople(ctx, kept.person_id, "owner");
-			expect((await status()).conflicts).toBe(0);
+			expect((await status()).conflicts).toBe(1);
+			expect((await questions()).filter((item) => item.status === "open")).toMatchObject([
+				{ person_id: kept.person_id },
+			]);
 			await send();
 			expect((await questions()).filter((item) => item.status === "open")).toMatchObject([
 				{ person_id: kept.person_id },
 			]);
 		});
 
-		it("checks stopped merged links and forgets only an explicit NOT_FOUND", async () => {
-			const { ctx, merged, kept, google } = await merge();
+		it("skips stopped extras even when their Google contact still exists", async () => {
+			const { ctx, merged, google } = await merge();
 			await ctx.db
 				.updateTable("google_link")
 				.set({ deleted_in_google: 1 })
 				.where("person_id", "=", merged.person_id)
 				.execute();
+			await send();
+			google.deleteContact(merged.resource_name);
+			await send();
+			expect(await questions()).toEqual([]);
+			expect(await links()).toHaveLength(2);
+		});
+
+		it("forgets an active extra only on explicit NOT_FOUND", async () => {
+			const { merged, kept, google } = await merge();
 			control().enqueue(
 				{},
 				{},

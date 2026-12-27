@@ -49,11 +49,14 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 		body?: Fields,
 		method = body ? "POST" : "GET",
 		create?: CreateDispatch,
+		beforeDelete?: () => Promise<void>,
 	) {
 		const bearer = await authenticate();
 		signal?.throwIfAborted();
-		const send = (token: string) =>
-			googleRequest(
+		const send = async (token: string) => {
+			// A 401 refresh starts a new transport timeout. Revalidate and renew first.
+			if (beforeDelete) await beforeDelete();
+			return googleRequest(
 				endpoints(ctx).people + path,
 				{
 					headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -65,6 +68,7 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 				method === "GET" || create ? signal : undefined,
 				create,
 			);
+		};
 		try {
 			return await send(bearer);
 		} catch (error) {
@@ -105,9 +109,9 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 		async lookup(name: string): Promise<Remote | null> {
 			return (await get([name])).get(name) ?? null;
 		},
-		async deleteContact(name: string) {
+		async deleteContact(name: string, reserve?: () => Promise<void>) {
 			if (!/^people\/[^/?#]+$/.test(name)) malformed();
-			await request(`${name}:deleteContact`, undefined, "DELETE");
+			await request(`${name}:deleteContact`, undefined, "DELETE", undefined, reserve);
 		},
 		async create(people: Fields[], dispatch: CreateDispatch = { dispatched: false }) {
 			checkSize(people);

@@ -61,6 +61,10 @@ export function errorText(
 			return t("people.roleLimit", ROLE_LIMITS);
 		case "google_busy":
 			return t("admin.googleBusy");
+		case "google_delete_in_progress":
+			return t("people.googleDeleting");
+		case "google_delete_unconfirmed":
+			return t("people.googleDeleteUnconfirmed");
 		case "google_email":
 			return t("admin.googleEmailScope");
 		case "backup_replaced":

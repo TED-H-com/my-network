@@ -1,4 +1,5 @@
 import type { ExpressionBuilder } from "kysely";
+import { newId } from "../../shared/ids.ts";
 import { type ReviewPayloads, reviewSubject } from "../../shared/review.ts";
 import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { Database, GoogleLinkTable, PersonTable, Queryable } from "../db/schema.ts";
@@ -8,6 +9,27 @@ import { batchSize, type peopleApi, type Remote } from "./people.ts";
 
 type Link = Pick<GoogleLinkTable, "person_id" | "resource_name">;
 type Other = NonNullable<ReviewPayloads["google_deleted"]["mergedWith"]>;
+
+// An occupied resource cannot have a second google_link row. Keep a local
+// reference for the restored person so sends and Stop use the normal shared
+// question. Only the actual owner's name may go to Google.
+const sharedPrefix = "shared:";
+export async function restoreSharedLink(
+	db: Queryable,
+	at: string,
+	original: GoogleLinkTable,
+	personId: string,
+) {
+	const link = {
+		...original,
+		resource_name: `${sharedPrefix}${newId()}:${original.resource_name}`,
+	};
+	await db.insertInto("google_link").values(link).execute();
+	if (!link.deleted_in_google)
+		await askGoogle(db, at, link, {
+			mergedWith: { personId, resourceName: original.resource_name },
+		});
+}
 
 // A new name can also be the destination of a link outside this batch. Only
 // look beyond the requested links for renames and potentially destructive reviews.
@@ -19,8 +41,28 @@ export async function readLinkedContacts(
 ) {
 	const requested = new Set(names);
 	const copies = new Map<string, Remote>();
-	for (const batch of chunk([...requested], batchSize)) {
+	const aliases = new Map<string, string>();
+	for (const name of requested)
+		if (name.startsWith(sharedPrefix))
+			aliases.set(name, name.slice(name.indexOf(":", sharedPrefix.length) + 1));
+	const targetsToRead = new Set([...requested].map((name) => aliases.get(name) ?? name));
+	for (const batch of chunk([...targetsToRead], batchSize)) {
 		for (const [name, remote] of await api.get(batch)) copies.set(name, remote);
+	}
+	if (aliases.size) {
+		const occupied = await inChunks([...aliases.values()], (part) =>
+			db
+				.selectFrom("google_link")
+				.select("resource_name")
+				.where("resource_name", "in", part)
+				.execute(),
+		);
+		const owners = new Set(occupied.map((row) => row.resource_name));
+		for (const [alias, name] of aliases) {
+			const remote = copies.get(name);
+			if (remote && remote.resourceName === name && owners.has(name)) copies.set(alias, remote);
+		}
+		for (const name of aliases.values()) if (!requested.has(name)) copies.delete(name);
 	}
 	const targets = new Set<string>();
 	for (const remote of copies.values()) {
@@ -36,7 +78,9 @@ export async function readLinkedContacts(
 		// grants permission to delete that contact in a merge review.
 		if (!protectMerged) query = query.where("deleted_in_google", "=", 0);
 		const active = await query.execute();
-		const others = active.map((link) => link.resource_name).filter((name) => !requested.has(name));
+		const others = active
+			.map((link) => link.resource_name)
+			.filter((name) => !requested.has(name) && !name.startsWith(sharedPrefix));
 		for (const batch of chunk(others, batchSize)) {
 			for (const [name, remote] of await api.get(batch)) {
 				if (targets.has(remote.resourceName)) copies.set(name, remote);
@@ -112,9 +156,11 @@ export function linkOwnership(
 		const candidates =
 			live.length > 1 ? live.filter((link) => !questions.has(link.person_id)) : live;
 		let owner = exact;
-		if (!owner && candidates.length === 1) owner = candidates[0];
+		if (!owner && candidates.length === 1 && !candidates[0]?.resource_name.startsWith(sharedPrefix))
+			owner = candidates[0];
 		if (returning) live.push(returning);
 		for (const link of live) {
+			if (!owner && link.resource_name.startsWith(sharedPrefix)) continue;
 			active.set(link.resource_name, link);
 			if (link === owner) continue;
 			// Stable presentation only. No one wins a tie by sort order.
@@ -127,7 +173,12 @@ export function linkOwnership(
 			if (exact?.status === "merged") protectedMerges.add(exact.person_id);
 		} else {
 			const extra = exact ?? (links.length === 1 ? links[0] : undefined);
-			if (extra?.status === "merged" && links.includes(extra)) extras.add(extra.resource_name);
+			if (
+				extra?.status === "merged" &&
+				!extra.resource_name.startsWith(sharedPrefix) &&
+				links.includes(extra)
+			)
+				extras.add(extra.resource_name);
 		}
 		for (const link of links)
 			if (link.status === "merged" && !extras.has(link.resource_name))

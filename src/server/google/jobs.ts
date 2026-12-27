@@ -4,7 +4,7 @@ import type { GoogleStatus } from "../../shared/google.ts";
 import { localDate } from "../../shared/ids.ts";
 import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
-import { readSetting, writeSetting } from "../domain/settings.ts";
+import { readSetting } from "../domain/settings.ts";
 import { enqueueJob, findActiveJob } from "../jobs/queue.ts";
 import { createJobWorker, isRetryable, type JobRun } from "../jobs/worker.ts";
 import { googleAccount, redirectUri, requireGoogleAccount } from "./oauth.ts";
@@ -90,11 +90,7 @@ export async function queueSend(ctx: AppContext, retry = false) {
 				"conflict",
 				"Check interrupted creates in Google Contacts before retrying in Settings.",
 			);
-		await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
-			linkEmail: state.linkEmail,
-			last: state.last,
-			pending: 0,
-		});
+		await writeRun(ctx, state.linkEmail, (_, current) => ({ ...current, pending: 0 }));
 	}
 	const job = await enqueueJob(ctx.db, ctx.now().toISOString(), {
 		kind,

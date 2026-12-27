@@ -1,13 +1,24 @@
 import { sql } from "kysely";
 import { joinBilingual } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
+import { newId } from "../../shared/ids.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
-import { groupBy, inChunks, writeTransaction } from "../db/util.ts";
-import { checkMergeDepth, currentPersonId, mergeChainLimit } from "../domain/merge.ts";
+import { chunk, groupBy, inChunks, likeEscaped, writeTransaction } from "../db/util.ts";
+import { recordChange } from "../domain/changelog.ts";
+import {
+	checkGoogleDelete,
+	checkMergeDepth,
+	currentPersonId,
+	googleDeleteCutoff,
+	googleDeleteKey,
+	mergeChainLimit,
+	pendingDeleteKey,
+} from "../domain/merge.ts";
 import { closeReviewItems, getReviewRow, reviewPayload } from "../domain/review.ts";
+import { readSetting } from "../domain/settings.ts";
 import type { ManagedGroups } from "./labels.ts";
 import {
 	moveGoogleLink,
@@ -44,6 +55,7 @@ export async function mergedLinks(db: Queryable) {
 		])
 		.where("person.status", "=", "merged")
 		.where("keep_after_merge", "=", 0)
+		.where("deleted_in_google", "=", 0)
 		.execute();
 	const links: MergedLink[] = [];
 	for (const row of rows) {
@@ -69,6 +81,7 @@ async function stillMerged(db: Queryable, { keptId, mergedId, linkedResourceName
 		.where("extra.person_id", "=", mergedId)
 		.where("extra.resource_name", "=", linkedResourceName)
 		.where("extra.keep_after_merge", "=", 0)
+		.where("extra.deleted_in_google", "=", 0)
 		.executeTakeFirst();
 	return pair &&
 		pair.resource_name !== linkedResourceName &&
@@ -170,6 +183,236 @@ export function reviewMergedLinks(
 	}
 }
 
+interface Deletion {
+	mergedId: string;
+	keptId: string;
+	rowId: string;
+	linkedResourceName: string;
+	name: string;
+	linkEmail: string | null;
+	generation: number;
+}
+
+async function currentAccount(db: Queryable, operation: Deletion) {
+	const run = await readSetting(db, "googleRun");
+	return run.linkEmail === operation.linkEmail && run.generation === operation.generation;
+}
+
+// A fresh reservation takes precedence over the shorter Google lease, even
+// when a second answer arrives before that lease expires.
+export async function checkAnswerReservation(ctx: AppContext, row: ReviewItemTable) {
+	const { mergedId } = reviewPayload(row, "google_merged");
+	const active = await ctx.db
+		.selectFrom("auth_secret")
+		.select("key")
+		.where("key", "=", googleDeleteKey(mergedId))
+		.where("updated_at", ">", googleDeleteCutoff(ctx.now()))
+		.executeTakeFirst();
+	if (active) await checkGoogleDelete(ctx.db, mergedId, ctx.now());
+}
+
+function deleteReservation(
+	ctx: AppContext,
+	operation: Deletion,
+	validate: (db: Queryable) => Promise<void>,
+) {
+	const key = googleDeleteKey(operation.mergedId);
+	const value_json = JSON.stringify({ ...operation, token: newId() });
+	const release = (db: Queryable) =>
+		db
+			.deleteFrom("auth_secret")
+			.where("key", "=", key)
+			.where("value_json", "=", value_json)
+			.execute();
+	return {
+		value_json,
+		reserve: () =>
+			writeTransaction(ctx.db, async (tx) => {
+				await checkGoogleDelete(tx, operation.mergedId, ctx.now(), value_json);
+				await validate(tx);
+				const values = { value_json, updated_at: ctx.now().toISOString() };
+				await tx
+					.insertInto("auth_secret")
+					.values({ key, ...values })
+					.onConflict((c) => c.column("key").doUpdateSet(values))
+					.execute();
+			}),
+		release,
+		finish: (db: Queryable) =>
+			db
+				.deleteFrom("auth_secret")
+				.where("key", "in", [key, pendingDeleteKey(operation.mergedId)])
+				.where("value_json", "=", value_json)
+				.execute(),
+		// A retry can return NOT_FOUND after a lost success reply, or after a
+		// rename. Persist the uncertainty before the fallible verification read.
+		pending: () =>
+			writeTransaction(ctx.db, async (tx) => {
+				if (!(await currentAccount(tx, operation))) return;
+				await tx
+					.updateTable("auth_secret")
+					.set({ key: pendingDeleteKey(operation.mergedId) })
+					.where("key", "=", key)
+					.where("value_json", "=", value_json)
+					.execute();
+			}),
+	};
+}
+
+export function clearPendingDeletes(db: Queryable) {
+	return db
+		.deleteFrom("auth_secret")
+		.where("key", "like", `${pendingDeleteKey("")}%`)
+		.execute();
+}
+
+async function verifyPending(
+	ctx: AppContext,
+	api: ReturnType<typeof peopleApi>,
+	mergedId?: string,
+) {
+	const query = ctx.db.selectFrom("auth_secret").selectAll();
+	const rows = await (mergedId
+		? query.where("key", "=", pendingDeleteKey(mergedId))
+		: query.where("key", "like", `${pendingDeleteKey("")}%`)
+	).execute();
+	for (const row of rows) {
+		const operation = JSON.parse(row.value_json) as Deletion;
+		if (!(await currentAccount(ctx.db, operation))) continue;
+		// peopleApi accepts absence only for an explicit per-contact NOT_FOUND.
+		const remote = await api.lookup(operation.name);
+		const settled = await writeTransaction(ctx.db, async (tx) => {
+			const removed = await tx
+				.deleteFrom("auth_secret")
+				.where("key", "=", row.key)
+				.where("value_json", "=", row.value_json)
+				.executeTakeFirst();
+			if (!removed.numDeletedRows || !(await currentAccount(tx, operation))) return false;
+			if (!remote) await recordDeletion(tx, ctx.now().toISOString(), operation);
+			return true;
+		});
+		if (settled) {
+			ctx.events.publish({ type: "review" });
+			if (mergedId) return remote ? "present" : "gone";
+		}
+	}
+	return undefined;
+}
+
+export async function prepareMergedLinks(ctx: AppContext, signal: AbortSignal) {
+	const now = ctx.now();
+	const changed = await writeTransaction(ctx.db, async (tx) => {
+		const expired = await tx
+			.selectFrom("auth_secret")
+			.select("key")
+			.where(likeEscaped("key", `${googleDeleteKey("").replaceAll("_", "\\_")}%`))
+			.where("updated_at", "<=", googleDeleteCutoff(now))
+			.limit(100)
+			.execute();
+		if (expired.length)
+			await tx
+				.deleteFrom("auth_secret")
+				.where(
+					"key",
+					"in",
+					expired.map((r) => r.key),
+				)
+				.execute();
+		const stopped = await tx
+			.selectFrom("google_link")
+			.select("person_id")
+			.where("deleted_in_google", "=", 1)
+			.execute();
+		let dismissed = 0;
+		for (const part of chunk(stopped)) {
+			const rows = await tx
+				.selectFrom("review_item")
+				.select("id")
+				.where("status", "=", "open")
+				.where("kind", "=", "google_merged")
+				.where(
+					"subject_key",
+					"in",
+					part.map((link) => reviewSubject.googleMerged(link.person_id)),
+				)
+				.execute();
+			if (rows.length)
+				dismissed += await closeReviewItems(
+					tx,
+					now.toISOString(),
+					{ ids: rows.map((row) => row.id) },
+					"dismissed",
+					{ reason: "stopped" },
+				);
+		}
+		return dismissed > 0;
+	});
+	if (changed) ctx.events.publish({ type: "review" });
+	await verifyPending(ctx, peopleApi(ctx, signal));
+}
+
+async function deleteContact(
+	api: ReturnType<typeof peopleApi>,
+	name: string,
+	reserve: () => Promise<void>,
+) {
+	try {
+		await api.deleteContact(name, reserve);
+		return true;
+	} catch (error) {
+		if (
+			error instanceof AppError &&
+			error.details?.status === 404 &&
+			error.details.upstreamCode === "NOT_FOUND"
+		)
+			return false;
+		throw error;
+	}
+}
+
+// Once Google confirms deletion, the resource is gone even if local ownership
+// changed. Never delete a replacement link just because it has the same owner.
+async function recordDeletion(db: Queryable, at: string, operation: Deletion) {
+	const { mergedId, keptId, linkedResourceName, name, rowId } = operation;
+	const people = await db
+		.selectFrom("person")
+		.select("id")
+		.where("id", "in", [mergedId, keptId])
+		.execute();
+	if (people.length !== 2) return false;
+	const current = await currentAccount(db, operation);
+	if (current) {
+		await db
+			.deleteFrom("google_link")
+			.where("resource_name", "in", [linkedResourceName, name])
+			.where("deleted_in_google", "=", 0)
+			.execute();
+		await db
+			.updateTable("review_item")
+			.set({
+				status: "resolved",
+				resolved_at: at,
+				resolution_json: JSON.stringify({ decision: "delete" }),
+			})
+			.where("id", "=", rowId)
+			.execute();
+	}
+	await recordChange(db, at, {
+		groupId: newId(),
+		actor: "owner",
+		entityType: "person",
+		entityId: mergedId,
+		action: "google_contact_deleted",
+		before: {
+			resourceName: name,
+			linkEmail: operation.linkEmail,
+			generation: operation.generation,
+		},
+		after: { googleContactDeleted: true },
+	});
+	return current;
+}
+
 export async function answerMerged(
 	ctx: AppContext,
 	row: ReviewItemTable,
@@ -182,11 +425,22 @@ export async function answerMerged(
 	if (answer.hash !== payload.hash) throw stale;
 	const link = { ...payload, keptId };
 	const at = ctx.now().toISOString();
+	const { generation, linkEmail } = await readSetting(ctx.db, "googleRun");
+	const operation: Deletion = {
+		generation,
+		linkEmail,
+		mergedId: payload.mergedId,
+		keptId,
+		linkedResourceName: payload.linkedResourceName,
+		name: payload.linkedResourceName,
+		rowId: row.id,
+	};
 	async function check(db: Queryable) {
 		const current = await getReviewRow(db, row.id);
 		const kept = await stillMerged(db, link);
 		if (
 			!kept ||
+			!(await currentAccount(db, operation)) ||
 			current.status !== "open" ||
 			current.person_id !== keptId ||
 			current.payload_json !== row.payload_json
@@ -195,6 +449,11 @@ export async function answerMerged(
 		return kept;
 	}
 	const api = peopleApi(ctx);
+	const verified = await verifyPending(ctx, api, payload.mergedId);
+	if (verified === "gone") {
+		if (decision !== "delete") throw stale;
+		return;
+	}
 	const kept = await check(ctx.db);
 	const extra = payload.linkedResourceName;
 	async function read(name: string) {
@@ -211,25 +470,42 @@ export async function answerMerged(
 	let copies = await read(extra);
 	let remote = copies.get(extra);
 	let protectedContact = remote && !(await planGoogleLinks(ctx.db, copies)).extras.has(extra);
-	let refresh = decision === "delete" && remote && remote.etag !== payload.etag;
+	let refresh =
+		decision === "delete" && remote && (verified === "present" || remote.etag !== payload.etag);
 	if (decision === "delete" && remote && !refresh && !protectedContact) {
-		if ((await check(ctx.db)) !== kept) throw stale;
+		const name = remote.resourceName;
+		operation.name = name;
+		const reservation = deleteReservation(ctx, operation, async (tx) => {
+			if ((await check(tx)) !== kept || !(await planGoogleLinks(tx, copies)).extras.has(extra))
+				throw stale;
+		});
 		try {
-			await api.deleteContact(remote.resourceName);
+			const deleted = await deleteContact(api, name, reservation.reserve);
+			// A rename between the lookup and DELETE also answers NOT_FOUND.
+			if (!deleted) {
+				await reservation.pending();
+				copies = await read(name);
+			}
+			remote = deleted ? undefined : copies.get(extra);
 		} catch (error) {
-			if (
-				!(
-					error instanceof AppError &&
-					error.details?.status === 404 &&
-					error.details.upstreamCode === "NOT_FOUND"
-				)
-			)
-				throw error;
-			copies = await read(remote.resourceName);
-			remote = copies.get(extra);
-			refresh = !!remote;
-			protectedContact = remote && !(await planGoogleLinks(ctx.db, copies)).extras.has(extra);
+			await reservation.release(ctx.db);
+			throw error;
 		}
+		if (!remote) {
+			await writeTransaction(ctx.db, async (tx) => {
+				const finished = ctx.now().toISOString();
+				await checkGoogleDelete(tx, payload.mergedId, ctx.now(), reservation.value_json);
+				if (await recordDeletion(tx, finished, operation)) {
+					copies.delete(extra);
+					await reconcileGoogleLinks(tx, finished, copies);
+				}
+				await reservation.finish(tx);
+			});
+			return;
+		}
+		await reservation.finish(ctx.db);
+		refresh = true;
+		protectedContact = !(await planGoogleLinks(ctx.db, copies)).extras.has(extra);
 	}
 	const replacement =
 		remote &&
@@ -243,6 +519,7 @@ export async function answerMerged(
 				)
 			: payload;
 	const same = await writeTransaction(ctx.db, async (tx) => {
+		await checkGoogleDelete(tx, payload.mergedId, ctx.now());
 		if ((await check(tx)) !== kept) throw stale;
 		const plan = await reconcileGoogleLinks(tx, at, copies);
 		if (remote && !plan.extras.has(extra)) return true;
@@ -257,14 +534,17 @@ export async function answerMerged(
 				.execute();
 			return false;
 		}
+		if (decision === "delete") {
+			// Already absent at lookup. No DELETE was sent, so the merge must still apply.
+			await recordDeletion(tx, at, operation);
+			return false;
+		}
 		if (decision === "keep") {
 			await tx
 				.updateTable("google_link")
 				.set({ keep_after_merge: 1 })
 				.where("person_id", "=", payload.mergedId)
 				.execute();
-		} else {
-			await tx.deleteFrom("google_link").where("person_id", "=", payload.mergedId).execute();
 		}
 		await closeReviewItems(tx, at, { ids: [row.id] }, "resolved", { decision });
 		return false;

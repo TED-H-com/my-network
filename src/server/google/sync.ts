@@ -39,8 +39,11 @@ import {
 } from "./mapping.ts";
 import {
 	answerMerged,
+	checkAnswerReservation,
+	clearPendingDeletes,
 	type MergedLink,
 	mergedLinks,
+	prepareMergedLinks,
 	readMergedState,
 	reviewMergedLinks,
 } from "./merged.ts";
@@ -80,7 +83,13 @@ export async function startOverGoogle(
 			.where("kind", "in", GOOGLE_REVIEW_KINDS)
 			.where("status", "=", "open")
 			.execute();
-		await writeSetting(tx, at, "googleRun", { linkEmail: null, pending: 0, last: null });
+		await clearPendingDeletes(tx);
+		await writeSetting(tx, at, "googleRun", {
+			generation: state.run.generation + 1,
+			linkEmail: null,
+			pending: 0,
+			last: null,
+		});
 	});
 	ctx.events.publish({ type: "review" });
 }
@@ -448,12 +457,18 @@ async function ownedRun(ctx: AppContext, db: Db, expected: string | null | undef
 export async function writeRun(
 	ctx: AppContext,
 	expected: string | null | undefined,
-	change: (tx: Db, state: RunState) => Promise<RunState> | RunState,
+	change: (
+		tx: Db,
+		state: RunState,
+	) => Promise<Omit<RunState, "generation">> | Omit<RunState, "generation">,
 ) {
 	return writeTransaction(ctx.db, async (tx) => {
 		const state = await ownedRun(ctx, tx, expected);
 		if (!state) return null;
-		const next = await change(tx, state);
+		const value = await change(tx, state);
+		// All links may have been individually removed before binding another account.
+		const rebound = state.linkEmail !== null && state.linkEmail !== value.linkEmail;
+		const next = { ...value, generation: state.generation + (rebound ? 1 : 0) };
 		await writeSetting(tx, ctx.now().toISOString(), "googleRun", next);
 		return next;
 	});
@@ -633,6 +648,7 @@ export async function runSend(ctx: AppContext, run: JobRun, attempt: SendAttempt
 		throw new AppError("conflict", "Check Google Contacts before repeating an interrupted create.");
 	let result = emptyResult(ctx, run);
 	const ids = await selectedIds(ctx);
+	await prepareMergedLinks(ctx, run.signal);
 	const extras = await mergedLinks(ctx.db);
 	// The first send binds an unowned account. Compare the raw owner read at preflight.
 	if (
@@ -923,6 +939,7 @@ async function answerDeletion(
 type GoogleAnswer = Extract<ReviewAnswer, { action: (typeof GOOGLE_REVIEW_KINDS)[number] }>;
 
 export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer: GoogleAnswer) {
+	if (answer.action === "google_merged") await checkAnswerReservation(ctx, row);
 	await exclusiveGoogle(ctx, async () => {
 		const current = await getReviewRow(ctx.db, row.id);
 		const stale = new AppError("conflict", "The contact changed. Review both values again.");
