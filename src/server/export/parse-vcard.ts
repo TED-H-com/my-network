@@ -258,7 +258,9 @@ function parsePhone(text: string) {
 	return splitDialString(text);
 }
 
-function parseBlock(lines: string[]): ParsedVCard | null {
+type CardField = ReturnType<typeof properties> extends Iterable<infer Field> ? Field : never;
+
+function startBlock() {
 	const card: ParsedVCard = {
 		version: "3.0",
 		photos: [],
@@ -286,167 +288,224 @@ function parseBlock(lines: string[]): ParsedVCard | null {
 	const targets = new Map<string, { label: string }>();
 	const pending = new Map<string, string>();
 	const lastAddress = new Map<string, ParsedVCardAddress>();
-	let sortString = "";
-	let phoneticFirst = "";
-	let phoneticLast = "";
-	let recognized = false;
-	for (const { name, params, types, group, text, parts, base64 } of properties(lines)) {
-		const key = group.toLowerCase();
-		const language = params.LANGUAGE ?? "";
-		const meta = { group, params, language, altId: params.ALTID ?? "" };
-		const isCurrent = params["X-CURRENT"]?.toUpperCase() !== "FALSE";
-		const contact = { group, params, types, label: pending.get(key) ?? "" };
-		let target: { label: string } | undefined;
-		switch (name) {
-			case "PHOTO":
-				card.photos.push(parsePhoto(text(), base64));
-				break;
-			case "VERSION":
-				card.version = text().trim();
-				continue;
-			case "UID":
-				card.uid = text();
-				break;
-			case "REV":
-				card.rev = text();
-				break;
-			case "FN":
-				card.formattedNames.push({ ...meta, value: text() });
-				break;
-			case "X-NAME-LOCAL":
-			case "X-NAME-LATIN":
-				exactNames.push({ ...meta, value: text() });
-				break;
-			case "N": {
-				const [family = "", given = "", additional = "", prefix = "", suffix = ""] = parts(";");
-				card.structuredNames.push({ ...meta, family, given, additional, prefix, suffix });
-				card.reading ||= params["SORT-AS"] ?? "";
-				break;
-			}
-			case "X-PHONETIC-LAST-NAME":
-				phoneticLast = text();
-				break;
-			case "X-PHONETIC-FIRST-NAME":
-				phoneticFirst = text();
-				break;
-			case "SOUND": {
-				const value = text();
-				if (
-					(!params.VALUE || /^text$/i.test(params.VALUE)) &&
-					!/^\s*[a-z][a-z0-9+.-]*:/i.test(value)
-				)
-					card.reading ||= value;
-				break;
-			}
-			case "SORT-STRING":
-				sortString ||= text();
-				break;
-			case "NICKNAME":
-				card.nickname = text();
-				break;
-			case "ORG": {
-				const [org = "", ...units] = parts(";");
-				card.orgs.push({ ...meta, name: org, department: units.join(";"), isCurrent });
-				break;
-			}
-			case "TITLE":
-				card.titles.push({ ...meta, value: text(), isCurrent });
-				break;
-			case "TEL": {
-				const phone = { ...contact, ...parsePhone(text()) };
-				card.phones.push(phone);
-				target = phone;
-				break;
-			}
-			case "EMAIL":
-			case "URL": {
-				let value = params["X-PRINTED"] ?? text();
-				if (name === "EMAIL" && /^mailto:/i.test(value)) value = decodeUriPart(value.slice(7));
-				const entry = { ...contact, value };
-				(name === "EMAIL" ? card.emails : card.urls).push(entry);
-				target = entry;
-				break;
-			}
-			case "ADR": {
-				const [
-					poBox = "",
-					extended = "",
-					street = "",
-					locality = "",
-					region = "",
-					postalCode = "",
-					country = "",
-				] = parts(";");
-				const printed = params["X-ORIGINAL"]
-					? Buffer.from(params["X-ORIGINAL"], "base64url").toString()
-					: undefined;
-				// A private newline hint may restore CRs but must agree with the visible street.
-				const original = printed?.replace(/\r\n?/g, "\n") === street ? printed : undefined;
-				const address = {
-					...contact,
-					...meta,
-					poBox,
-					extended,
-					street: original ?? street,
-					locality,
-					region,
-					postalCode,
-					country,
-					formattedLabel: original ?? params.LABEL ?? "",
-				};
-				card.addresses.push(address);
-				lastAddress.set(key, address);
-				lastAddress.set(`${key}.${language}`, address);
-				target = address;
-				break;
-			}
-			case "LABEL": {
-				const address = lastAddress.get(language ? `${key}.${language}` : key);
-				if (address && !address.formattedLabel) address.formattedLabel = text();
-				break;
-			}
-			case "IMPP":
-			case "X-SOCIALPROFILE":
-			case "X-OTHER-CONTACT": {
-				const uri = text();
-				const service =
-					name === "X-OTHER-CONTACT"
-						? "other"
-						: (params["X-SERVICE-TYPE"] ?? params["SERVICE-TYPE"] ?? types[0] ?? "").toLowerCase();
-				const entry = {
-					...contact,
-					uri,
-					service,
-					value: params["X-HANDLE"] ?? params["X-USER"] ?? uri,
-				};
-				card.socials.push(entry);
-				target = entry;
-				break;
-			}
-			case "X-ABLABEL": {
-				if (!key) continue;
-				const previous = targets.get(key);
-				if (previous && !previous.label) previous.label = text();
-				else pending.set(key, text());
-				continue;
-			}
-			case "CATEGORIES":
-				for (const category of parts(",")) if (category) card.categories.push(category);
-				break;
-			case "NOTE":
-				card.noteEntries.push({ ...meta, value: text() });
-				break;
-			default:
-				continue;
+
+	return {
+		card,
+		exactNames,
+		targets,
+		pending,
+		lastAddress,
+		sortString: "",
+		phoneticFirst: "",
+		phoneticLast: "",
+	};
+}
+
+type BlockState = ReturnType<typeof startBlock>;
+
+function readNameProperty(
+	state: BlockState,
+	{ name, text, parts, params }: CardField,
+	meta: Representation,
+) {
+	const { card, exactNames } = state;
+	switch (name) {
+		case "FN":
+			card.formattedNames.push({ ...meta, value: text() });
+			break;
+		case "X-NAME-LOCAL":
+		case "X-NAME-LATIN":
+			exactNames.push({ ...meta, value: text() });
+			break;
+		case "N": {
+			const [family = "", given = "", additional = "", prefix = "", suffix = ""] = parts(";");
+			card.structuredNames.push({ ...meta, family, given, additional, prefix, suffix });
+			card.reading ||= params["SORT-AS"] ?? "";
+			break;
 		}
-		recognized = true;
-		if (target && key) {
-			pending.delete(key);
-			targets.set(key, target);
+		case "X-PHONETIC-LAST-NAME":
+			state.phoneticLast = text();
+			break;
+		case "X-PHONETIC-FIRST-NAME":
+			state.phoneticFirst = text();
+			break;
+		case "SOUND": {
+			const value = text();
+			if ((!params.VALUE || /^text$/i.test(params.VALUE)) && !/^\s*[a-z][a-z0-9+.-]*:/i.test(value))
+				card.reading ||= value;
+			break;
 		}
+		case "SORT-STRING":
+			state.sortString ||= text();
+			break;
+		case "NICKNAME":
+			card.nickname = text();
+			break;
+
+		default:
+			return false;
 	}
-	if (!recognized) return null;
-	// An extension kept out of the dial string is written at the end of the label.
+	return true;
+}
+
+function readAddress(
+	{ card, lastAddress }: BlockState,
+	{ parts, params }: CardField,
+	meta: Representation,
+	contact: Omit<ParsedVCardContact, "value">,
+) {
+	const key = meta.group.toLowerCase();
+	const { language } = meta;
+	const [
+		poBox = "",
+		extended = "",
+		street = "",
+		locality = "",
+		region = "",
+		postalCode = "",
+		country = "",
+	] = parts(";");
+	const printed = params["X-ORIGINAL"]
+		? Buffer.from(params["X-ORIGINAL"], "base64url").toString()
+		: undefined;
+	// A private newline hint may restore CRs but must agree with the visible street.
+	const original = printed?.replace(/\r\n?/g, "\n") === street ? printed : undefined;
+	const address = {
+		...contact,
+		...meta,
+		poBox,
+		extended,
+		street: original ?? street,
+		locality,
+		region,
+		postalCode,
+		country,
+		formattedLabel: original ?? params.LABEL ?? "",
+	};
+	card.addresses.push(address);
+	lastAddress.set(key, address);
+	lastAddress.set(`${key}.${language}`, address);
+
+	return address;
+}
+
+/** A grouped Apple label may precede its contact or follow it. */
+function readGroupLabel({ targets, pending }: BlockState, { group, text }: CardField) {
+	const key = group.toLowerCase();
+	if (!key) return;
+	const previous = targets.get(key);
+	if (previous && !previous.label) previous.label = text();
+	else pending.set(key, text());
+}
+
+function readContactProperty(state: BlockState, field: CardField, meta: Representation) {
+	const { card, pending, targets, lastAddress } = state;
+	const { name, group, params, types, text } = field;
+	const { language } = meta;
+	const key = group.toLowerCase();
+	const contact = { group, params, types, label: pending.get(key) ?? "" };
+	let target: { label: string } | undefined;
+	switch (name) {
+		case "TEL": {
+			const phone = { ...contact, ...parsePhone(text()) };
+			card.phones.push(phone);
+			target = phone;
+			break;
+		}
+		case "EMAIL":
+		case "URL": {
+			let value = params["X-PRINTED"] ?? text();
+			if (name === "EMAIL" && /^mailto:/i.test(value)) value = decodeUriPart(value.slice(7));
+			const entry = { ...contact, value };
+			(name === "EMAIL" ? card.emails : card.urls).push(entry);
+			target = entry;
+			break;
+		}
+
+		case "ADR":
+			target = readAddress(state, field, meta, contact);
+			break;
+		case "LABEL": {
+			const address = lastAddress.get(language ? `${key}.${language}` : key);
+			if (address && !address.formattedLabel) address.formattedLabel = text();
+			break;
+		}
+		case "IMPP":
+		case "X-SOCIALPROFILE":
+		case "X-OTHER-CONTACT": {
+			const uri = text();
+			const service =
+				name === "X-OTHER-CONTACT"
+					? "other"
+					: (params["X-SERVICE-TYPE"] ?? params["SERVICE-TYPE"] ?? types[0] ?? "").toLowerCase();
+			const entry = {
+				...contact,
+				uri,
+				service,
+				value: params["X-HANDLE"] ?? params["X-USER"] ?? uri,
+			};
+			card.socials.push(entry);
+			target = entry;
+			break;
+		}
+
+		default:
+			return false;
+	}
+	if (target && key) {
+		pending.delete(key);
+		targets.set(key, target);
+	}
+
+	return true;
+}
+
+/** VERSION and group labels update the block but cannot establish a card on their own. */
+function readProperty(state: BlockState, field: CardField): boolean {
+	const { card } = state;
+	const { name, group, params, text, parts, base64 } = field;
+	const language = params.LANGUAGE ?? "";
+	const meta = { group, params, language, altId: params.ALTID ?? "" };
+	const isCurrent = params["X-CURRENT"]?.toUpperCase() !== "FALSE";
+	switch (name) {
+		case "PHOTO":
+			card.photos.push(parsePhoto(text(), base64));
+			break;
+		case "VERSION":
+			card.version = text().trim();
+			return false;
+		case "UID":
+			card.uid = text();
+			break;
+		case "REV":
+			card.rev = text();
+			break;
+		case "ORG": {
+			const [org = "", ...units] = parts(";");
+			card.orgs.push({ ...meta, name: org, department: units.join(";"), isCurrent });
+			break;
+		}
+		case "TITLE":
+			card.titles.push({ ...meta, value: text(), isCurrent });
+			break;
+
+		case "X-ABLABEL":
+			readGroupLabel(state, field);
+			return false;
+		case "CATEGORIES":
+			for (const category of parts(",")) if (category) card.categories.push(category);
+			break;
+		case "NOTE":
+			card.noteEntries.push({ ...meta, value: text() });
+			break;
+		default:
+			return readNameProperty(state, field, meta) || readContactProperty(state, field, meta);
+	}
+	return true;
+}
+
+/** A phone extension may be written at the end of a label that follows the number. */
+function readLabelExtensions(card: ParsedVCard) {
 	for (const phone of card.phones) {
 		const noted =
 			phone.extension === "" ? /^(.*?)\s*(?:分機|ext\.?)\s*(\d+)$/i.exec(phone.label) : null;
@@ -455,6 +514,10 @@ function parseBlock(lines: string[]): ParsedVCard | null {
 			phone.extension = noted[2] ?? "";
 		}
 	}
+}
+
+function finishBlock({ card, exactNames, phoneticLast, phoneticFirst, sortString }: BlockState) {
+	readLabelExtensions(card);
 	const n = card.structuredNames[0];
 	card.structuredName = n ?? null;
 	card.formattedName =
@@ -466,6 +529,15 @@ function parseBlock(lines: string[]): ParsedVCard | null {
 	card.notes = card.noteEntries.map((entry) => entry.value);
 	card.note = card.notes.join("\n");
 	return card;
+}
+
+function parseBlock(lines: string[]): ParsedVCard | null {
+	const state = startBlock();
+	let recognized = false;
+	for (const field of properties(lines)) {
+		if (readProperty(state, field)) recognized = true;
+	}
+	return recognized ? finishBlock(state) : null;
 }
 
 export function parseVCards(text: string): ParsedVCard[] {
