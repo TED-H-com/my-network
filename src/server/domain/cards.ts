@@ -182,6 +182,8 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 	let stored: CardSummary;
 	try {
 		stored = await ctx.db.transaction().execute(async (tx) => {
+			// The introducer may have been deleted while the photos were being stored.
+			await assertIntroducer(tx, relationship.introducerPersonId, null);
 			await tx
 				.insertInto("card")
 				.values({

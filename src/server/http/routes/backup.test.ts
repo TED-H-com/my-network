@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ZipFile } from "yauzl";
 import { insertPhoto } from "../../../../test/helpers/faces.ts";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
@@ -11,6 +11,7 @@ import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/ru
 import { Hold, readsTable } from "../../../../test/helpers/staging.ts";
 import { backupInspectionSchema, restoreReportSchema } from "../../../shared/api.ts";
 import { createApiToken } from "../../auth/tokens.ts";
+import * as archives from "../../backup/index.ts";
 import { createCard, getCard } from "../../domain/cards.ts";
 import { getPerson, savePerson } from "../../domain/people.ts";
 import { readSetting, saveAiSettings, writeSetting } from "../../domain/settings.ts";
@@ -585,4 +586,159 @@ it("validates and bounds the JSON restore request", async () => {
 	}
 	expect((await byId("unknown")).status).toBe(404);
 	expect((await byId("x".repeat(4096))).status).toBe(413);
+});
+
+describe("backup request boundaries and inspection lifetime", () => {
+	it("returns private download metadata without producing a body for HEAD", async () => {
+		const response = await client.request("/api/backup", { method: "HEAD" });
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-disposition")).toContain(
+			"my-network-backup-20261227-0203.zip",
+		);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(response.body).toBeNull();
+	});
+
+	it("rejects missing media, missing bodies and over-limit declared lengths", async () => {
+		target.config.maxRestoreBytes = 100;
+		expect((await destination.request(inspect, { method: "POST" })).status).toBe(415);
+		const empty = await destination.request(inspect, { method: "POST", headers: zip });
+		expect(empty.status).toBe(400);
+		expect(await empty.json()).toMatchObject({ error: { message: "A backup file is required" } });
+		const oversized = await destination.request(restore, {
+			method: "POST",
+			headers: { ...zip, "Content-Length": "101" },
+		});
+		expect(oversized.status).toBe(413);
+		expect(await oversized.json()).toMatchObject({ error: { details: { maxBytes: 100 } } });
+	});
+
+	it("rejects malformed multipart delimiters and headers before archive verification", async () => {
+		for (const [boundary, body, message] of [
+			["", "--part", "Invalid multipart boundary"],
+			["a".repeat(71), "--part", "Invalid multipart boundary"],
+			["part", "--other boundary", "Invalid multipart body"],
+			["part", "junk\r\n--part--", "Invalid multipart body"],
+			[
+				"part",
+				"--part\r\nContent-Type: application/zip\r\n\r\nzip",
+				"Missing form-data disposition",
+			],
+			["part", `--part\r\n${"a".repeat(16385)}`, "Multipart headers too large"],
+		] as const) {
+			const res = await destination.request(inspect, {
+				method: "POST",
+				headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
+				body,
+			});
+			expect(res.status).toBe(400);
+			expect(await res.json()).toMatchObject({ error: { message } });
+			expect(await tempDirs()).toEqual([]);
+		}
+	});
+
+	it("preserves a false boundary in the ZIP comment across chunks and ignores the epilogue", async () => {
+		const bytes = Buffer.from(await (await client.request("/api/backup")).arrayBuffer());
+		const comment = Buffer.from("\r\n--partX!inside");
+		// The last two bytes of the ZIP end record are the comment length.
+		bytes.writeUInt16LE(comment.length, bytes.length - 2);
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(
+					Buffer.from('--part\r\nContent-Disposition: form-data; name="other"\r\n\r\nignored text'),
+				);
+				controller.enqueue(
+					Buffer.from(
+						'\r\n--partX!\r\n--part\r\nContent-Disposition: form-data; name="backup"\r\n\r\n',
+					),
+				);
+				controller.enqueue(Buffer.concat([bytes, comment, Buffer.from("\r\n--part-")]));
+				controller.enqueue(Buffer.from("-\r\n"));
+				controller.enqueue(Buffer.from("epilogue"));
+				controller.close();
+			},
+		});
+		const response = await destination.request(restore, {
+			method: "POST",
+			headers: { "Content-Type": "multipart/form-data; boundary=part" },
+			body,
+			duplex: "half",
+		});
+		expect(response.status).toBe(200);
+		expect(restoreReportSchema.parse(await response.json()).createdAt).toBe(at);
+	});
+
+	it("forgets expired replacement notices while retaining newer ones", async () => {
+		const old = await stage();
+		target.ctx.now = () => new Date("2026-12-26T18:13:00Z");
+		const recent = await stage();
+		await stage();
+		target.ctx.now = () => new Date("2026-12-26T18:33:00Z");
+		const last = await stage();
+		expect(await (await byId(old)).json()).toMatchObject({
+			error: { message: "Backup upload not found or expired" },
+		});
+		expect(await (await byId(recent)).json()).toMatchObject({
+			error: { details: { reason: "backup_replaced" } },
+		});
+		expect((await byId(last)).status).toBe(200);
+	});
+
+	it("clears replacement notices even when the last upload has already been claimed", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const old = await stage();
+			expect((await byId(await stage())).status).toBe(200);
+			await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+			expect(await (await byId(old)).json()).toMatchObject({
+				error: { message: "Backup upload not found or expired" },
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("discards a verified upload cancelled before inspection and preserves the previous one", async () => {
+		const previous = await stage();
+		const body = await (await client.request("/api/backup")).arrayBuffer();
+		const controller = new AbortController();
+		const verify = archives.openVerifiedBackup;
+		using verifying = vi
+			.spyOn(archives, "openVerifiedBackup")
+			.mockImplementationOnce(async (...args) => {
+				const archive = await verify(...args);
+				controller.abort();
+				return archive;
+			});
+		const response = await destination.request(inspect, {
+			method: "POST",
+			headers: zip,
+			body,
+			signal: controller.signal,
+		});
+		expect(verifying).toHaveBeenCalledOnce();
+		expect(response.status).toBe(400);
+		expect(await tempDirs()).toHaveLength(1);
+		expect((await byId(previous)).status).toBe(200);
+	});
+
+	it("rejects late inspections once shutdown has cancelled uploads", async () => {
+		const close = target.database.close;
+		let response: Response | undefined;
+		using closing = vi.spyOn(target.database, "close").mockImplementation(async () => {
+			try {
+				response = await destination.request(inspect, {
+					method: "POST",
+					headers: zip,
+					body: "late",
+				});
+			} finally {
+				await close();
+			}
+		});
+		await target.close();
+		expect(closing).toHaveBeenCalledOnce();
+		expect(response?.status).toBe(400);
+		expect(await response?.json()).toMatchObject({ error: { message: "Backup upload cancelled" } });
+	});
 });
