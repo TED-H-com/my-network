@@ -38,7 +38,7 @@ import { recordChange } from "./changelog.ts";
 import { loadCardAdditions, personAfterDetach } from "./detach.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { assignFace } from "./faces.ts";
-import { purgePersonRows } from "./lifecycle.ts";
+import { purgePersonRows, settleCardReading } from "./lifecycle.ts";
 import { normalizeContact } from "./normalize.ts";
 import {
 	chosenOrganization,
@@ -849,6 +849,7 @@ async function writeConfirmedCard(
 			draft_json: JSON.stringify(request.draft),
 			updated_at: at,
 		})
+		.set(settleCardReading)
 		.where("id", "=", cardId)
 		.execute();
 }

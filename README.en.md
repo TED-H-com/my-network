@@ -425,8 +425,10 @@ If the database is temporarily busy, the server retries saving the AI answer bef
 Once the answer is saved, a failed duplicate check is retried separately without another AI call.
 Choosing **Read again** during a reading queues one more reading after the current one finishes.
 
-Replacing or adjusting a photo, deleting the card or confirming it during a reading stops that reading,
-but AI usage still counts a call already in progress and adds only the tokens the provider reports.
+If a reading is queued or in progress when you confirm or archive a draft, it stops and the card shows **Unread**.
+If it becomes a draft again, choose **Read again** to start a new reading.
+Replacing or adjusting a photo or deleting the card also stops the current reading.
+AI usage still counts a call already in progress and adds only the tokens the provider reports.
 
 The usage ledger stores timestamps, provider, model, purpose, counts, token totals, outcome and error
 code. It never stores prompts, images or answers. Backups include the ledger and limits.

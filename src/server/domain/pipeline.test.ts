@@ -66,12 +66,12 @@ import {
 	saveCardDraft,
 	setCardSide,
 } from "./cards.ts";
-import { confirmCard } from "./confirm.ts";
+import { confirmCard, detachCard } from "./confirm.ts";
 import { startDuplicateScan } from "./duplicate-scan.ts";
 import { CALIBRATION_JOB, queueCalibration } from "./face-calibration-job.ts";
 import { confirmedFaceCounts } from "./face-status.ts";
 import { assignFace, suggestForFace } from "./faces.ts";
-import { archiveCard } from "./lifecycle.ts";
+import { archiveCard, deletePerson, restoreCard } from "./lifecycle.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { type CardWork, cardJobHandlers, createCardWork, reconcileCards } from "./pipeline.ts";
 import { listReviewItems, reviewQuerySchema } from "./review.ts";
@@ -1173,28 +1173,112 @@ describe("the work on a captured card", () => {
 			expect(response.status).toBe(action === "files" ? 200 : 204);
 		}
 
-		it.each(["a photo change", "a photo change without a provider", "filing"])(
-			"skips image loading when %s precedes the reading status update",
-			async (change) => {
-				const id = await prepared(change === "a photo change without a provider" ? {} : aiEnv());
-				const checked = new Hold(readsTable("card"));
-				const get = vi.spyOn(ctx.blobs, "get");
-				const done = read(ctx.db.withPlugin(checked));
-				await checked.reached;
-				try {
-					if (change === "filing") await changeStatus(id, "files");
-					else await adjust(id);
-				} finally {
-					checked.release();
+		const unread = { extractionStatus: "skipped", extractionError: "" };
+
+		async function expectUnreadDraft(id: string) {
+			expect(await getCardDetail(ctx.db, id)).toMatchObject({ status: "draft", ...unread });
+			expect(await reconcileCards(ctx)).toMatchObject({ read: 0, failed: 0 });
+			expect(await countUnreadCards(ctx.db)).toEqual({ skipped: 1, failed: 0 });
+			expect(mock().control.requests).toHaveLength(0);
+		}
+
+		it.each(["detach", "delete person", "restore"])(
+			"settles a queued reading and leaves the card unread after %s",
+			async (action) => {
+				const id = await prepared();
+				await ctx.db
+					.updateTable("card")
+					.set({ extraction_error: "retrying" })
+					.where("id", "=", id)
+					.execute();
+				if (action === "restore") await archiveCard(ctx, id, "owner");
+				else await changeStatus(id, "files");
+				const card = await getCardDetail(ctx.db, id);
+				expect(card).toMatchObject({
+					status: action === "restore" ? "archived" : "confirmed",
+					...unread,
+				});
+				await read();
+				expect((await jobs())[1]).toEqual({ ...skipped, result: { skipped: "not_a_draft" } });
+				if (action === "restore") await restoreCard(ctx, id, "owner");
+				else if (action === "detach") await detachCard(ctx, id, { removeAdded: true }, "owner");
+				else {
+					expect.assert(card.personId);
+					await deletePerson(ctx, card.personId, { deleteCards: false }, "owner");
 				}
-				await done;
-				expect(get).not.toHaveBeenCalled();
-				expect(mock().control.requests).toHaveLength(0);
-				expect((await jobs())[1]).toEqual(skipped);
+				await expectUnreadDraft(id);
+				expect(await readWaitingCards(ctx, { includeFailed: false })).toBe(1);
 			},
 		);
 
-		it.each(["adjusts the photo", "files the card"])(
+		it.each(["done", "failed", "skipped"])(
+			"preserves a %s reading through archive, restore, filing and detach",
+			async (status) => {
+				const id = await prepared();
+				if (status === "skipped") {
+					await writeSetting(ctx.db, ctx.now().toISOString(), "aiLimits", {
+						monthlyCalls: 0,
+						monthlyTokens: null,
+						warningPercent: 80,
+					});
+				} else mock().control.enqueue(status === "done" ? { value: reading() } : { status: 401 });
+				await read();
+				const before = await getCardDetail(ctx.db, id);
+				expect(before.extractionStatus).toBe(status);
+				await archiveCard(ctx, id, "owner");
+				await restoreCard(ctx, id, "owner");
+				const filed = status === "done" ? before.draft : draft({ local: "林雅婷" }, []);
+				await confirmCard(
+					ctx,
+					id,
+					{
+						draft: filed,
+						personId: null,
+						baseUpdatedAt: null,
+						isSelf: false,
+						faceIds: [],
+						relationship: relationship(),
+					},
+					"owner",
+				);
+				await detachCard(ctx, id, { removeAdded: true }, "owner");
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					status: "draft",
+					extractionStatus: status,
+					extractionError: before.extractionError,
+					extraction: before.extraction,
+					draft: filed,
+				});
+			},
+		);
+
+		it.each([
+			"a photo change",
+			"a photo change without a provider",
+			"filing",
+			"filing then detaching",
+		])("skips image loading when %s precedes the reading status update", async (change) => {
+			const id = await prepared(change === "a photo change without a provider" ? {} : aiEnv());
+			const checked = new Hold(readsTable("card"));
+			const get = vi.spyOn(ctx.blobs, "get");
+			const done = read(ctx.db.withPlugin(checked));
+			await checked.reached;
+			try {
+				if (change === "filing" || change === "filing then detaching") {
+					await changeStatus(id, "files");
+					if (change === "filing then detaching")
+						await detachCard(ctx, id, { removeAdded: true }, "owner");
+				} else await adjust(id);
+			} finally {
+				checked.release();
+			}
+			await done;
+			expect(get).not.toHaveBeenCalled();
+			expect(mock().control.requests).toHaveLength(0);
+			expect((await jobs())[1]).toEqual(skipped);
+		});
+
+		it.each(["adjusts the photo", "files the card", "archives and restores the card"])(
 			"skips the provider when the owner %s during loading",
 			async (action) => {
 				const id = await prepared();
@@ -1202,13 +1286,22 @@ describe("the work on a captured card", () => {
 				vi.spyOn(ctx.blobs, "get").mockImplementationOnce(async (sha) => {
 					const bytes = await get(sha);
 					if (action === "files the card") await changeStatus(id, "files");
-					else await adjust(id);
+					else if (action === "archives and restores the card") {
+						await archiveCard(ctx, id, "owner");
+						await restoreCard(ctx, id, "owner");
+					} else await adjust(id);
 					return bytes;
 				});
 				await read();
 				expect(mock().control.requests).toHaveLength(0);
 				expect((await getAiUsage(ctx)).totals.calls).toBe(0);
 				expect((await jobs())[1]).toEqual(skipped);
+				if (action === "files the card") {
+					expect(await getCardDetail(ctx.db, id)).toMatchObject({ status: "confirmed", ...unread });
+					await detachCard(ctx, id, { removeAdded: true }, "owner");
+					await expectUnreadDraft(id);
+				}
+				if (action === "archives and restores the card") await expectUnreadDraft(id);
 			},
 		);
 
@@ -1797,11 +1890,18 @@ describe("the work on a captured card", () => {
 				expect((await jobs())[1]).toEqual(skipped);
 				const rows = await ctx.db
 					.selectFrom("card")
-					.select(["status", "extraction_json", "extraction_error"])
+					.select(["status", "extraction_json", "extraction_error", "extraction_status"])
 					.execute();
 				expect(rows).toEqual(
 					action === "files"
-						? [{ status: "confirmed", extraction_json: null, extraction_error: "" }]
+						? [
+								{
+									status: "confirmed",
+									extraction_json: null,
+									extraction_error: "",
+									extraction_status: "skipped",
+								},
+							]
 						: [],
 				);
 			},
@@ -2655,6 +2755,27 @@ describe("card jobs interrupted by edits or unavailable resources", () => {
 		expect(await read(id)).toEqual({ skipped: "already_read" });
 		expect(llm.requests).toHaveLength(1);
 		expect((await getCardDetail(ctx.db, id)).draft.person.name.local).toBe("林雅婷");
+	});
+
+	it("discards a provider reply after an archive and restore during the read", async () => {
+		const llm = recordingLlm(reading());
+		vi.spyOn(factory, "createStructuredLLM").mockReturnValue(llm);
+		const { id } = await createCard(ctx, { front });
+		await prepare(id);
+		const generate = llm.generate;
+		vi.spyOn(llm, "generate").mockImplementationOnce(async (request) => {
+			await archiveCard(ctx, id, "owner");
+			await restoreCard(ctx, id, "owner");
+			return generate(request);
+		});
+		expect(await read(id)).toEqual({ skipped: "out_of_date" });
+		expect(llm.requests).toHaveLength(1);
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			status: "draft",
+			extraction: null,
+			extractionStatus: "skipped",
+			extractionError: "",
+		});
 	});
 
 	it("discards a provider reply when a replacement arrived during the read", async () => {

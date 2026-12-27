@@ -550,5 +550,21 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				await db.schema.alterTable("person").dropColumn("client_key").execute();
 			},
 		},
+		"0007_card_reading_settled": {
+			async up(db) {
+				await db
+					.withTables<{
+						card: { status: string; extraction_status: string; extraction_error: string };
+					}>()
+					.updateTable("card")
+					.set({ extraction_status: "skipped", extraction_error: "" })
+					.where("status", "!=", "draft")
+					.where("extraction_status", "in", ["pending", "running"])
+					.execute();
+			},
+			async down() {
+				// The schema is unchanged. A downgrade cannot reconstruct abandoned readings.
+			},
+		},
 	};
 }
