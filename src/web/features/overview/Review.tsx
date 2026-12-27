@@ -551,7 +551,7 @@ function GoogleDeleted({
 	const { resourceName, mergedWith } = reviewPayloadSchemas.google_deleted.parse(item.payload);
 	const other = mergedWith && page.people[mergedWith.personId];
 	const choose = (decision: "stop" | "recreate") =>
-		answer({ action: "google_deleted", resourceName, decision });
+		answer({ action: "google_deleted", resourceName, decision, mergedWith });
 	return (
 		<>
 			<p className="wrap-anywhere">

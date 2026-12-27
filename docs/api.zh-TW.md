@@ -137,6 +137,10 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | GET | `/api/review` | read | 依狀態或類型列出待確認的問題與相關資料。 |
 | POST | `/api/review/:id/answer` | write | 回答待確認的問題。只有擁有者可處理 Google 資料衝突。 |
 
+回答 `action: "google_deleted"` 時，請傳送 `decision`（`stop` 或 `recreate`）與問題卡片上的 `resourceName`。
+若卡片含有 `mergedWith`，請在該物件中一併傳送其 `personId` 與 `resourceName`；否則不要傳送 `mergedWith`。
+內容不一致時會回傳 409，須重新查看待確認問題。
+
 ## 搜尋
 
 | 方法 | 路徑 | 權限 | 用途 |

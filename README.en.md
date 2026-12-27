@@ -301,8 +301,10 @@ the question open and skips the person on subsequent sends. Matching edits need 
 After you merge two people linked to different Google contacts, the next send asks in Review whether to delete
 the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion.
 
-A contact stays linked when its Google resource name changes, and if it now appears as another linked
-person’s contact, Review asks whether to stop sending or create it again.
+A contact stays linked when its Google resource name changes. If several people share one Google contact,
+Review asks whether to stop sending or create a separate contact. When ownership is unclear, My Network
+pauses sends for everyone involved. Answer for each person who should give up the shared contact.
+The next send keeps the remaining person linked. Review won’t offer to delete a contact used by an active person.
 
 If a linked contact disappears from Google, choose **Keep here and stop sending** or **Create again at the
 next send**. Both keep the person here. Archiving, deleting or deselecting a person here stops sends and

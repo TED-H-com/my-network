@@ -4,15 +4,20 @@ import { reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
-import { chunk, groupBy, writeTransaction } from "../db/util.ts";
+import { groupBy, writeTransaction } from "../db/util.ts";
 import { currentPersonId } from "../domain/merge.ts";
 import { closeReviewItems, getReviewRow, openReviewItem, reviewPayload } from "../domain/review.ts";
 import type { ManagedGroups } from "./labels.ts";
-import { followGoogleLink, googleLinkOwner, moveGoogleLink } from "./links.ts";
+import {
+	moveGoogleLink,
+	planGoogleLinks,
+	readLinkedContacts,
+	reconcileGoogleLinks,
+} from "./links.ts";
 import { mergedReviewData } from "./mapping.ts";
-import { batchSize, peopleApi, type Remote } from "./people.ts";
+import { peopleApi, type Remote } from "./people.ts";
 
-interface MergedLink {
+export interface MergedLink {
 	keptId: string;
 	mergedId: string;
 	mergedName: string;
@@ -70,32 +75,12 @@ async function stillMerged(db: Queryable, { keptId, mergedId, linkedResourceName
 		: null;
 }
 
-// Fill spare places in the normal update read before requesting another batch.
-export async function readLinkedContacts(
-	ctx: AppContext,
-	api: ReturnType<typeof peopleApi>,
-	names: string[],
-	merged: MergedLink[],
-	groups: ManagedGroups,
-) {
-	if (!merged.length) return api.get(names);
-	const copies = new Map<string, Remote>();
-	const all = [...names, ...merged.map((link) => link.linkedResourceName)];
-	for (const batch of chunk(all, batchSize)) {
-		for (const [name, remote] of await api.get(batch)) copies.set(name, remote);
-	}
-	const changed = await writeTransaction(ctx.db, (tx) =>
-		reviewMergedLinks(tx, ctx.now().toISOString(), merged, copies, groups),
-	);
-	if (changed) ctx.events.publish({ type: "review" });
-	return copies;
-}
-
-async function reviewMergedLinks(
+export async function reviewMergedLinks(
 	db: Queryable,
 	at: string,
 	links: MergedLink[],
 	copies: Map<string, Remote>,
+	extras: Set<string>,
 	groups: ManagedGroups,
 ) {
 	let changed = false;
@@ -111,15 +96,9 @@ async function reviewMergedLinks(
 				changed = true;
 			continue;
 		}
-		// Google can return the same contact for two different requested names.
-		if (
-			remote.resourceName === (copies.get(kept)?.resourceName ?? kept) ||
-			(await moveGoogleLink(db, linkedResourceName, remote.resourceName))
-		) {
-			if (await closeReviewItems(db, at, { subjectKey }, "dismissed", { reason: "same_contact" }))
-				changed = true;
-			continue;
-		}
+		if (!extras.has(linkedResourceName)) continue;
+		if (remote.resourceName !== linkedResourceName)
+			await moveGoogleLink(db, at, linkedResourceName, remote.resourceName);
 		const open = await db
 			.selectFrom("review_item")
 			.selectAll()
@@ -173,28 +152,23 @@ export async function answerMerged(
 	}
 	const api = peopleApi(ctx);
 	const kept = await check(ctx.db);
-	// Recheck both names even for Keep and Later so undo and later reads use the current link.
-	const copies = await api.get([payload.linkedResourceName, kept]);
-	const remote = copies.get(payload.linkedResourceName);
-	const keptName = copies.get(kept)?.resourceName ?? kept;
-	const renamed = remote && remote.resourceName !== payload.linkedResourceName;
-	const same =
-		remote &&
-		(remote.resourceName === keptName ||
-			(renamed && (await googleLinkOwner(ctx.db, remote.resourceName))));
-	const refresh = remote && decision === "delete" && remote.etag !== payload.etag;
-	const replacement =
-		remote && !same && (refresh || (decision === "later" && renamed))
-			? mergedReviewData(
-					keptId,
-					{ ...link, linkedResourceName: remote.resourceName },
-					remote,
-					await api.labels(),
-				)
-			: payload;
-
-	if (decision === "delete" && remote && !same && !refresh) {
-		// Undo or a further merge can happen while Google answers the lookup.
+	const extra = payload.linkedResourceName;
+	async function read(name: string) {
+		const copies = await readLinkedContacts(ctx.db, api, [name, kept], true);
+		// A failed mutation was addressed to the returned name. Attribute its
+		// recheck to the original link until we commit the answer.
+		const remote = copies.get(name);
+		if (name !== extra) {
+			copies.delete(name);
+			if (remote) copies.set(extra, remote);
+		}
+		return copies;
+	}
+	let copies = await read(extra);
+	let remote = copies.get(extra);
+	let protectedContact = remote && !(await planGoogleLinks(ctx.db, copies)).extras.has(extra);
+	let refresh = decision === "delete" && remote && remote.etag !== payload.etag;
+	if (decision === "delete" && remote && !refresh && !protectedContact) {
 		if ((await check(ctx.db)) !== kept) throw stale;
 		try {
 			await api.deleteContact(remote.resourceName);
@@ -207,30 +181,37 @@ export async function answerMerged(
 				)
 			)
 				throw error;
+			copies = await read(remote.resourceName);
+			remote = copies.get(extra);
+			refresh = !!remote;
+			protectedContact = remote && !(await planGoogleLinks(ctx.db, copies)).extras.has(extra);
 		}
 	}
-	await writeTransaction(ctx.db, async (tx) => {
+	const replacement =
+		remote &&
+		!protectedContact &&
+		(refresh || (decision === "later" && remote.resourceName !== extra))
+			? mergedReviewData(
+					keptId,
+					{ ...link, linkedResourceName: remote.resourceName },
+					remote,
+					await api.labels(),
+				)
+			: payload;
+	const same = await writeTransaction(ctx.db, async (tx) => {
 		if ((await check(tx)) !== kept) throw stale;
-		if (keptName !== kept && keptName !== payload.linkedResourceName) {
-			const active = { person_id: keptId, resource_name: kept };
-			if (await followGoogleLink(tx, at, active, keptName))
-				await closeReviewItems(tx, at, { personId: keptId, kind: "google_deleted" }, "dismissed", {
-					reason: "restored",
-				});
-		}
-		if (same) {
-			await closeReviewItems(tx, at, { ids: [row.id] }, "dismissed", { reason: "same_contact" });
-			return;
-		}
-		if (remote && (await moveGoogleLink(tx, payload.linkedResourceName, remote.resourceName)))
-			throw stale;
+		const plan = await reconcileGoogleLinks(tx, at, copies);
+		if (remote && !plan.extras.has(extra)) return true;
+		if (protectedContact) throw stale;
+		if (remote && remote.resourceName !== extra)
+			await moveGoogleLink(tx, at, extra, remote.resourceName);
 		if (decision === "later" || refresh) {
 			await tx
 				.updateTable("review_item")
 				.set({ payload_json: JSON.stringify({ ...replacement, deferred: decision === "later" }) })
 				.where("id", "=", row.id)
 				.execute();
-			return;
+			return false;
 		}
 		if (decision === "keep") {
 			await tx
@@ -242,6 +223,7 @@ export async function answerMerged(
 			await tx.deleteFrom("google_link").where("person_id", "=", payload.mergedId).execute();
 		}
 		await closeReviewItems(tx, at, { ids: [row.id] }, "resolved", { decision });
+		return false;
 	});
 	if (same || refresh) {
 		ctx.events.publish({ type: "review" });

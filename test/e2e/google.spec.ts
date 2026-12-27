@@ -425,11 +425,13 @@ test("identifies the other person sharing a Google contact in both languages", a
 }) => {
 	const { api, mock } = installation;
 	const { google } = mock.control;
+	let alexId = "";
 	for (const latin of ["Alex", "Taylor"]) {
 		const result = await api.post("/api/people", {
 			data: { edit: person({ latin }), baseUpdatedAt: null },
 		});
 		expect(result.ok()).toBe(true);
+		if (latin === "Alex") alexId = personDetailSchema.parse(await result.json()).id;
 	}
 	await page.goto("/settings?section=google");
 	const section = page.getByRole("region", { name: "Google 聯絡人" });
@@ -446,7 +448,9 @@ test("identifies the other person sharing a Google contact in both languages", a
 		if (!entry) throw new Error(`Missing ${name}`);
 		return entry[0];
 	}
-	google.fold(resource("Taylor"), resource("Alex"));
+	const taylor = resource("Taylor");
+	const alex = resource("Alex");
+	google.fold(taylor, alex);
 	await send.click();
 	await section.getByRole("link", { name: /查看 Google 待確認項目/ }).click();
 	const card = page.getByRole("article");
@@ -464,7 +468,14 @@ test("identifies the other person sharing a Google contact in both languages", a
 	);
 	await expect(card.getByRole("button", { name: "Keep here and stop sending" })).toBeVisible();
 	await expectNoHorizontalOverflow(page);
+	const answer = page.waitForRequest("**/api/review/*/answer");
 	await card.getByRole("button", { name: "Create again at the next send" }).click();
+	expect((await answer).postDataJSON()).toEqual({
+		action: "google_deleted",
+		decision: "recreate",
+		resourceName: taylor,
+		mergedWith: { personId: alexId, resourceName: alex },
+	});
 	await expect(card).toHaveCount(0);
 	expect(google.contacts.size).toBe(1);
 });

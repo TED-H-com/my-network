@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { extractedTagSchema, HISTORY_DECISIONS } from "./extraction.ts";
+import { googleDeletedSchema } from "./google.ts";
 import { personSummarySchema, reviewItemSchema } from "./model.ts";
 
 /**
@@ -16,7 +17,7 @@ export const reviewAnswerSchema = z.discriminatedUnion("action", [
 	z.object({
 		action: z.literal("google_deleted"),
 		decision: z.enum(["stop", "recreate"]),
-		resourceName: z.string(),
+		...googleDeletedSchema.shape,
 	}),
 	z.object({
 		action: z.literal("google_merged"),

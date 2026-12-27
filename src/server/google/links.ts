@@ -1,42 +1,174 @@
 import type { ExpressionBuilder } from "kysely";
 import { type ReviewPayloads, reviewSubject } from "../../shared/review.ts";
+import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { Database, GoogleLinkTable, Queryable } from "../db/schema.ts";
-import { closeReviewItems, openReviewItem } from "../domain/review.ts";
+import { chunk, groupBy, inChunks } from "../db/util.ts";
+import { closeReviewItems, openReviewItem, reviewPayload } from "../domain/review.ts";
+import { batchSize, type peopleApi, type Remote } from "./people.ts";
 
 type Link = Pick<GoogleLinkTable, "person_id" | "resource_name">;
+type Other = NonNullable<ReviewPayloads["google_deleted"]["mergedWith"]>;
 
-export function googleLinkOwner(db: Queryable, name: string) {
-	return db
-		.selectFrom("google_link")
-		.select(["person_id as personId", "resource_name as resourceName"])
-		.where("resource_name", "=", name)
-		.executeTakeFirst();
+// A new name can also be the destination of a link outside this batch. Only
+// look beyond the requested links for renames and potentially destructive reviews.
+export async function readLinkedContacts(
+	db: Queryable,
+	api: ReturnType<typeof peopleApi>,
+	names: string[],
+	protectMerged = false,
+) {
+	const requested = new Set(names);
+	const copies = new Map<string, Remote>();
+	for (const batch of chunk([...requested], batchSize)) {
+		for (const [name, remote] of await api.get(batch)) copies.set(name, remote);
+	}
+	const targets = new Set<string>();
+	for (const remote of copies.values()) {
+		if (protectMerged || !requested.has(remote.resourceName)) targets.add(remote.resourceName);
+	}
+	if (targets.size) {
+		let query = db
+			.selectFrom("google_link")
+			.innerJoin("person", "person.id", "person_id")
+			.select("resource_name")
+			.where("person.status", "=", "active");
+		// Stopping sends relinquishes a claim on a new name, but never
+		// grants permission to delete that contact in a merge review.
+		if (!protectMerged) query = query.where("deleted_in_google", "=", 0);
+		const active = await query.execute();
+		const others = active.map((link) => link.resource_name).filter((name) => !requested.has(name));
+		for (const batch of chunk(others, batchSize)) {
+			for (const [name, remote] of await api.get(batch)) {
+				if (targets.has(remote.resourceName)) copies.set(name, remote);
+			}
+		}
+	}
+	return copies;
 }
 
-// Call inside the transaction recording the read. Follow ownership changes during
-// a local merge by matching the unique old name. Leave the field agreements intact.
-export async function moveGoogleLink(db: Queryable, from: string, to: string) {
-	if (from === to) return null;
-	const owner = await googleLinkOwner(db, to);
-	if (owner) return owner;
-	await db
+// Decide every destination against the same snapshot. In particular, opening
+// one shared question must not break a tie for the next link in this read.
+export async function planGoogleLinks(
+	db: Queryable,
+	copies: Map<string, Remote>,
+	resuming?: string,
+) {
+	const groups = groupBy([...copies], ([, remote]) => remote.resourceName);
+	const names = [...copies.keys(), ...groups.keys()];
+	const rows = await inChunks(names, (part) =>
+		db
+			.selectFrom("google_link")
+			.innerJoin("person", "person.id", "google_link.person_id")
+			.select(["resource_name", "person_id", "person.status", "deleted_in_google"])
+			.where("resource_name", "in", part)
+			.execute(),
+	);
+	const byName = new Map(rows.map((row) => [row.resource_name, row]));
+	const questions = new Set<string>();
+	if (groups.size < copies.size) {
+		const open = await inChunks(
+			rows.map((row) => row.person_id),
+			(part) =>
+				db
+					.selectFrom("review_item")
+					.selectAll()
+					.where("person_id", "in", part)
+					.where("status", "=", "open")
+					.where("kind", "=", "google_deleted")
+					.execute(),
+		);
+		for (const row of open)
+			if (row.person_id && reviewPayload(row, "google_deleted").mergedWith)
+				questions.add(row.person_id);
+	}
+	const active = new Map<string, Link>();
+	const shared = new Map<string, Other>();
+	const extras = new Set<string>();
+	const protectedMerges = new Set<string>();
+	for (const [resourceName, entries] of groups) {
+		const links = entries.flatMap(([name]) => byName.get(name) ?? []);
+		const live = links
+			.filter((link) => link.status === "active" && !link.deleted_in_google)
+			.sort((a, b) => a.person_id.localeCompare(b.person_id));
+		const returning = links.find(
+			(link) => link.resource_name === resuming && link.deleted_in_google,
+		);
+		const exact = byName.get(resourceName);
+		const candidates =
+			live.length > 1 ? live.filter((link) => !questions.has(link.person_id)) : live;
+		let owner = exact;
+		if (!owner && candidates.length === 1) owner = candidates[0];
+		if (returning) live.push(returning);
+		for (const link of live) {
+			active.set(link.resource_name, link);
+			if (link === owner) continue;
+			// Stable presentation only. No one wins a tie by sort order.
+			const other = owner ?? live.find((peer) => peer !== link);
+			if (other) shared.set(link.resource_name, { personId: other.person_id, resourceName });
+		}
+		if (links.some((link) => link.status === "active")) {
+			// A single-card answer can discover an existing merge question
+			// even when the extra link was not among the requested names.
+			if (exact?.status === "merged") protectedMerges.add(exact.person_id);
+		} else {
+			const extra = exact ?? (links.length === 1 ? links[0] : undefined);
+			if (extra?.status === "merged" && links.includes(extra)) extras.add(extra.resource_name);
+		}
+		for (const link of links)
+			if (link.status === "merged" && !extras.has(link.resource_name))
+				protectedMerges.add(link.person_id);
+	}
+	return { active, shared, extras, protectedMerges };
+}
+
+// Match the unique old name so an intervening merge or undo keeps the rename.
+// The returned person id gates any pending write of that person's projection.
+export async function moveGoogleLink(db: Queryable, at: string, from: string, to: string) {
+	const saved = await db
 		.updateTable("google_link")
 		.set({ resource_name: to })
 		.where("resource_name", "=", from)
-		.execute();
-	return null;
+		.returning("person_id")
+		.executeTakeFirst();
+	if (saved)
+		await closeReviewItems(
+			db,
+			at,
+			{ personId: saved.person_id, kind: GOOGLE_CONTACT_REVIEW_KINDS },
+			"dismissed",
+			{ reason: "renamed" },
+		);
+	return saved?.person_id;
 }
 
-// A returned name belonging to another person must never enter the write batch.
-export async function followGoogleLink(db: Queryable, at: string, link: Link, name: string) {
-	if (link.resource_name === name) return true;
-	const owner = await moveGoogleLink(db, link.resource_name, name);
-	if (owner) {
-		await askGoogle(db, at, link, { mergedWith: owner });
-		return false;
+export async function reconcileGoogleLinks(
+	db: Queryable,
+	at: string,
+	copies: Map<string, Remote>,
+	resuming?: string,
+) {
+	const plan = await planGoogleLinks(db, copies, resuming);
+	let dismissed = 0;
+	for (const id of plan.protectedMerges)
+		dismissed += await closeReviewItems(
+			db,
+			at,
+			{ subjectKey: reviewSubject.googleMerged(id) },
+			"dismissed",
+			{
+				reason: "same_contact",
+			},
+		);
+	for (const [name, link] of plan.active) {
+		const mergedWith = plan.shared.get(name);
+		const remote = copies.get(name);
+		if (mergedWith) await askGoogle(db, at, link, { mergedWith });
+		else if (remote && name !== remote.resourceName) {
+			const personId = await moveGoogleLink(db, at, name, remote.resourceName);
+			if (personId !== link.person_id) plan.active.delete(name);
+		}
 	}
-	link.resource_name = name;
-	return true;
+	return { ...plan, dismissed };
 }
 
 export async function askGoogle(
