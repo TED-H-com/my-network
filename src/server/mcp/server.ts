@@ -22,7 +22,7 @@ import { mergeIdentities, undoMergeIdentities } from "../domain/merge.ts";
 import { getOrganization, listOrganizations } from "../domain/organizations.ts";
 import { getPerson, listPeople, markContacted, preferredScript } from "../domain/people.ts";
 import { listTags, tagPeople } from "../domain/tags.ts";
-import { googleStatus } from "../google/jobs.ts";
+import { googleStatus, receiveNotes } from "../google/jobs.ts";
 import { toAppError } from "../http/errors.ts";
 import { appVersion } from "../version.ts";
 import { createContact, newContactSchema, updateContact } from "./tools/edits.ts";
@@ -189,7 +189,11 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 		"read",
 		"Google Contacts connection, send selection, last send and receive, open questions and stopped count. 查詢 Google 聯絡人同步狀態與停止傳送人數。",
 		z.strictObject({}),
-		async () => googleStatus(ctx),
+		async () => {
+			const status = await googleStatus(ctx);
+			const notes = status.lastReceive ? receiveNotes(status.lastReceive, ctx.config.timeZone) : [];
+			return notes.length ? { ...status, receiveNotes: notes } : status;
+		},
 	);
 	tool(
 		"get_ai_usage",

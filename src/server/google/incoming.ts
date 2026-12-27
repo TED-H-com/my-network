@@ -31,7 +31,7 @@ import type { Remote } from "./people.ts";
 
 type ContactField = "phoneNumbers" | "emailAddresses" | "urls" | "addresses";
 type Incoming = NonNullable<ReviewPayloads["google_conflict"]["received"]>;
-type Match = Pair & { index?: number; primary?: boolean; ambiguous?: boolean };
+type Match = Pair & { index?: number; primary?: boolean; ambiguous?: boolean; fallback?: string };
 
 // Date.parse alone would collapse every write in the same millisecond.
 export function instant(time: string) {
@@ -41,7 +41,13 @@ export function instant(time: string) {
 	);
 }
 
-function contacts(key: ContactField, prior: Agreement, current: Fields[], region: CountryCode) {
+function contacts(
+	key: ContactField,
+	prior: Agreement,
+	current: Fields[],
+	mapped: Mapped,
+	region: CountryCode,
+) {
 	const remaining = pool(key, current, region);
 	const saved = pool(key, prior.google, region);
 	const owners = new Map<Fields, number>();
@@ -62,7 +68,40 @@ function contacts(key: ContactField, prior: Agreement, current: Fields[], region
 		if (index !== undefined) pair.index = index;
 		if (prior.google.filter((other) => same(key, other, found)).length > 1) pair.ambiguous = true;
 	}
-	for (const next of remaining.available) matches.push({ next, found: undefined });
+	// A Google-only row cannot claim a detail that still belongs to a sibling.
+	// Older agreements may have only a value, without a local detail ID.
+	const reserved = new Set<string>();
+	const ids = mapped.contactIds[key];
+	const local = mapped.fields[key].map((row, i) => ({
+		id: ids?.[i],
+		value: contactKey(key, row, region),
+	}));
+	const owner = (pair: Match) =>
+		pair.index === undefined ? undefined : prior.contactIds?.[pair.index];
+	for (const pair of matches) {
+		if (!pair.next || !pair.found) continue;
+		const id = owner(pair);
+		if (id) reserved.add(id);
+		else if (same(key, pair.found, pair.next)) {
+			const value = contactKey(key, pair.next, region);
+			for (const row of local) if (row.id && row.value === value) reserved.add(row.id);
+		}
+	}
+	let unmatchedRemoval = false;
+	for (const pair of matches) {
+		if (!pair.found || owner(pair)) continue;
+		const value = contactKey(key, pair.found, region);
+		const candidates = local.filter(
+			(row) => row.id && !reserved.has(row.id) && row.value === value,
+		);
+		const id = candidates.length === 1 && candidates[0]?.id;
+		if (id) pair.fallback = id;
+		else if (!pair.next) unmatchedRemoval = true;
+	}
+	// A replacement with a different normalized value is a removal plus an
+	// addition. If the old half is ambiguous, don't apply just the new half.
+	for (const next of remaining.available)
+		matches.push({ next, found: undefined, ambiguous: unmatchedRemoval });
 	return matches;
 }
 
@@ -112,13 +151,52 @@ function pairsFor(
 		const switched = prior.language && prior.language !== mapped.language;
 		return primaries(key, prior, current, switched ? mapped.fields[key][0] : undefined);
 	}
-	return contacts(key, prior, current, region);
+	return contacts(key, prior, current, mapped, region);
 }
 
-function contactValue(key: ContactField, row: Fields) {
-	const label = String(row.type ?? "");
+// People API predefined types are field-specific. Never use formattedType as
+// the label: its locale is Google's, which can differ from the export language.
+const commonLabels = {
+	home: ["住家", "Home"],
+	work: ["公司", "Work"],
+	other: ["其他", "Other"],
+};
+const typeLabels: Record<ContactField, Record<string, string[]>> = {
+	addresses: commonLabels,
+	emailAddresses: commonLabels,
+	phoneNumbers: {
+		...commonLabels,
+		mobile: ["手機", "Mobile"],
+		homeFax: ["住家傳真", "Home fax"],
+		workFax: ["公司傳真", "Work fax"],
+		otherFax: ["其他傳真", "Other fax"],
+		pager: ["呼叫器", "Pager"],
+		workMobile: ["公司手機", "Work mobile"],
+		workPager: ["公司呼叫器", "Work pager"],
+		main: ["總機", "Main"],
+		googleVoice: ["Google Voice", "Google Voice"],
+	},
+	urls: {
+		...commonLabels,
+		blog: ["部落格", "Blog"],
+		profile: ["個人檔案", "Profile"],
+		homePage: ["首頁", "Home page"],
+		ftp: ["FTP", "FTP"],
+		reservations: ["預約", "Reservations"],
+		appInstallPage: ["應用程式安裝頁面", "App install page"],
+	},
+};
+
+function contactValue(key: ContactField, row: Fields, language: Mapped["language"]) {
+	const raw = typeof row.type === "string" ? row.type : "";
+	const labels = typeLabels[key];
+	const label = Object.hasOwn(labels, raw)
+		? labels[raw]?.[language === "en" ? 1 : 0]
+		: raw.trim() && (!row.formattedType || row.formattedType === raw)
+			? raw
+			: undefined;
 	const value = String(row.value ?? "");
-	const type = label.trim().toLowerCase().replace(/[ _-]/g, "");
+	const type = raw.trim().toLowerCase().replace(/[ _-]/g, "");
 	const work = [
 		"work",
 		"workfax",
@@ -142,7 +220,7 @@ function contactValue(key: ContactField, row: Fields) {
 	const detail: ContactEdit = {
 		id: null,
 		kind,
-		label,
+		label: label ?? "",
 		value: key === "phoneNumbers" ? phone.number : value,
 		valueLatin: "",
 		extension: key === "phoneNumbers" ? phone.extension : "",
@@ -163,17 +241,12 @@ function takeContact(
 ) {
 	const { found, next, index } = pair;
 	if (key === "addresses" || pair.ambiguous) return false;
-	const probe = found ?? next;
-	if (!probe) return false;
 	const ids = mapped.contactIds[key];
 	const id = index === undefined ? undefined : prior.contactIds?.[index];
 	// A local change of kind or a retired detail cannot be treated as the
 	// old phone/email/website even if its database id still exists.
 	if (id && !ids?.includes(id)) return false;
-	const matching = mapped.fields[key].flatMap((row, i) =>
-		contactKey(key, row, region) === contactKey(key, probe, region) ? [ids?.[i]] : [],
-	);
-	const target = id ?? (matching.length === 1 ? matching[0] : undefined);
+	const target = id ?? pair.fallback;
 	const lists = [
 		edit.contacts,
 		...edit.identities.filter((role) => role.isCurrent).map((role) => role.contacts),
@@ -186,16 +259,18 @@ function takeContact(
 		list.splice(list.indexOf(existing), 1);
 		return true;
 	}
-	const { work, detail } = contactValue(key, next);
+	const { work, detail } = contactValue(key, next, mapped.language);
 	if (!detail.value.trim() || !contactEditSchema.safeParse(detail).success) return false;
 	if (found && existing) {
-		if ((found.type ?? "") !== (next.type ?? "")) existing.label = detail.label;
+		if (detail.label && found.type !== next.type) existing.label = detail.label;
 		if (found.value !== next.value) {
 			existing.value = detail.value;
 			existing.extension = detail.extension;
 		}
 		return true;
 	}
+	const value = contactKey(key, next, region);
+	const matching = mapped.fields[key].filter((row) => contactKey(key, row, region) === value);
 	if (matching.length)
 		return matching.length === 1 && mapped.fields[key].some((row) => same(key, row, next));
 	const role = work ? edit.identities.find((i) => i.isCurrent && i.isPrimary) : undefined;

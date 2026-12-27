@@ -1,6 +1,12 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { Command } from "commander";
-import { googleStatus, googleWorker, queueReceive, queueSend } from "../../server/google/jobs.ts";
+import {
+	googleStatus,
+	googleWorker,
+	queueReceive,
+	queueSend,
+	receiveNotes,
+} from "../../server/google/jobs.ts";
 import { sendAgainGoogle } from "../../server/google/sync.ts";
 import { getJob } from "../../server/jobs/queue.ts";
 import { AppError } from "../../shared/errors.ts";
@@ -13,9 +19,9 @@ import { dataOption, type Installation, out, withRuntime } from "../common.ts";
 
 type Options = Installation & { json?: boolean };
 
-function receiveSummary(result: GoogleReceive) {
+function receiveSummary(result: GoogleReceive, zone: string) {
 	out(`Changed: ${result.changed}  Deleted: ${result.deleted}  Failed: ${result.failed}`);
-	out(`${result.unlinked} contacts in Google are not linked to anyone here.`);
+	for (const note of receiveNotes(result, zone)) out(note);
 	if (result.cancelled) out("Cancelled");
 	if (result.error) out(result.message ?? result.error);
 }
@@ -40,7 +46,7 @@ export function googleCommands(program: Command) {
 				);
 				const { last, lastReceive } = state;
 				out(`Last receive: ${lastReceive?.at ?? "never"}`);
-				if (lastReceive) receiveSummary(lastReceive);
+				if (lastReceive) receiveSummary(lastReceive, ctx.config.timeZone);
 				out(`Last send: ${last?.at ?? "never"}`);
 				if (last) {
 					out(
@@ -96,7 +102,7 @@ export function googleCommands(program: Command) {
 						throw new AppError("upstream_failed", job.lastError);
 					const result = googleReceiveSchema.parse(job.result ?? status.lastReceive);
 					if (options.json) out(JSON.stringify(result));
-					else receiveSummary(result);
+					else receiveSummary(result, ctx.config.timeZone);
 					if (result.error) process.exitCode = 1;
 					return;
 				}

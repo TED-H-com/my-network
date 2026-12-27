@@ -1,3 +1,4 @@
+import { receiveMessages } from "../../../shared/google.ts";
 import type { WidenStrings } from "../types.ts";
 export const adminZh = {
 	google: "Google 聯絡人",
@@ -32,7 +33,7 @@ export const adminZh = {
 	googleNoReceive: "尚未接收",
 	googleReceiveCancelled: "已取消接收",
 	googleReceiveCounts: "變更 {changed} · 刪除 {deleted} · 失敗 {failed}",
-	googleUnlinked: "Google 中有 {count} 筆聯絡人尚未連結到這裡的任何人。",
+	...receiveMessages["zh-TW"],
 	googleSend: "立即傳送",
 	googleStopped: "已停止傳送 {count} 人",
 	googleLastSent: "上次傳送於 {at}",
@@ -465,7 +466,7 @@ export const adminEn = {
 	googleNoReceive: "No receives yet",
 	googleReceiveCancelled: "Receive cancelled",
 	googleReceiveCounts: "Changed {changed} · Deleted {deleted} · Failed {failed}",
-	googleUnlinked: "{count} contacts in Google are not linked to anyone here.",
+	...receiveMessages.en,
 	googleSend: "Send now",
 	googleStopped: "Stopped {count}",
 	googleLastSent: "Last sent {at}",

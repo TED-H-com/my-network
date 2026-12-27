@@ -55,6 +55,8 @@ const SCHEMAS = {
 		last: googleResultSchema.nullable().default(null),
 		lastReceive: googleReceiveSchema.optional(),
 		syncToken: z.string().optional(),
+		syncParams: z.string().optional(),
+		dailyDay: z.string().optional(),
 	}),
 
 	preferences: preferencesSchema,

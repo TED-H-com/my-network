@@ -3,6 +3,8 @@ import { googleFixture } from "../../../test/helpers/google.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { waitFor } from "../../../tools/mock-upstream/testkit.ts";
 import { editFromDetail, personEditSchema } from "../../shared/edit.ts";
+import { localDate } from "../../shared/ids.ts";
+import { archivePerson } from "../domain/lifecycle.ts";
 import { mergePeople } from "../domain/merge.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
 import { reviewPayload } from "../domain/review.ts";
@@ -19,6 +21,8 @@ import {
 	queueReceive,
 	queueSend,
 } from "./jobs.ts";
+import * as linkActions from "./links.ts";
+import { runReceive } from "./receive.ts";
 import { exclusiveGoogle, startOverGoogle } from "./sync.ts";
 
 const fixture = googleFixture({ restoreMocks: true });
@@ -324,7 +328,7 @@ it("matches paging parameters, retries expired tokens, and only counts unlinked 
 	const bearer = [...google.access.keys()][0];
 	expect((await fetch(bad, { headers: { authorization: `Bearer ${bearer}` } })).status).toBe(400);
 	patch({ phoneNumbers: [phone] });
-	expect(await receive()).toMatchObject({ changed: 1, unlinked: 0 });
+	expect(await receive()).toMatchObject({ changed: 1, unlinked: 1000 });
 	google.ageToken((await state()).syncToken ?? "");
 	expect(await receive()).toMatchObject({ changed: 0, unlinked: 1000 });
 	expect(control.requests.some((r) => r.responseStatus === 410)).toBe(true);
@@ -428,7 +432,7 @@ it("keeps the previous token and no partial questions when a later page fails", 
 		lastReceive: { httpStatus: 403, failed: 1 },
 	});
 	expect(await open()).toHaveLength(0);
-	expect(await receive()).toMatchObject({ changed: 1, unlinked: 1000 });
+	expect(await receive()).toMatchObject({ changed: 1, unlinked: 0 });
 });
 it("recognizes ErrorInfo expiry without relying on status 410", async () => {
 	const { control, patch } = await setup();
@@ -621,6 +625,24 @@ it("reports Google receive status and the open kind through CLI and read-only MC
 		const status = await read("get_google_sync_status");
 		expect(status).toMatchObject({ conflicts: 1, lastReceive: { changed: 0 } });
 		expect(status).not.toHaveProperty("syncToken");
+		expect(status).not.toHaveProperty("syncParams");
+		await enableDaily();
+		fixture().control.enqueue({}, { status: 403 });
+		await dailySend(ctx);
+		await googleWorker(ctx).idle();
+		output.mockClear();
+		await run("status");
+		const failed = await read("get_google_sync_status");
+		expect(failed.lastReceive).toMatchObject({ dailyStopped: true, httpStatus: 403 });
+		for (const message of [
+			"Daily sync stopped while receiving",
+			"每日同步在接收變更時停止",
+			`at the last full read on ${localDate(ctx.config.timeZone, new Date(status.lastReceive.at))}`,
+			`上次完整讀取（${localDate(ctx.config.timeZone, new Date(status.lastReceive.at))}）`,
+		]) {
+			expect(output).toHaveBeenCalledWith(expect.stringContaining(message));
+			expect(failed.receiveNotes).toContainEqual(expect.stringContaining(message));
+		}
 	} finally {
 		await client.close();
 	}
@@ -680,4 +702,564 @@ it("reports google_busy on a receive worker excluded by the send lease", async (
 		last: { created: 1 },
 		lastReceive: { jobId: id, error: "busy", reason: "google_busy", failed: 1 },
 	});
+});
+
+const mobile = contact("mobile", "0912345678");
+const duplicate = { type: "work", value: "+886 912 345 678" };
+
+async function withDuplicate(decision: "keep_mine" | "take_google" = "take_google") {
+	const test = await setup(person({ latin: "Taylor" }, { contacts: [mobile] }));
+	const ours = test.google.contacts.get(test.resource)?.phoneNumbers;
+	if (!Array.isArray(ours)) throw new Error("Missing mobile");
+	await receive();
+	test.patch({ phoneNumbers: [...ours, duplicate] });
+	await receive();
+	const { payload, choose } = await question();
+	expect(payload.received?.manual).toEqual(["phones"]);
+	await choose(decision);
+	expect((await test.detail()).contacts).toEqual(test.first.contacts);
+	return { ...test, ours };
+}
+
+it.each(["keep_mine", "take_google"] as const)(
+	"keeps our mobile when Google drops a duplicate after %s",
+	async (decision) => {
+		const { patch, first, detail, ours } = await withDuplicate(decision);
+		patch({ phoneNumbers: ours });
+		await receive();
+		const { payload, choose } = await question();
+		expect(payload.received?.manual).toEqual(["phones"]);
+		await choose("take_google");
+		expect((await detail()).contacts).toEqual(first.contacts);
+	},
+);
+
+it.each([
+	["label", { ...duplicate, type: "home" }],
+	["format", { ...duplicate, value: "+886912345678" }],
+	["number", { ...duplicate, value: "+886933333333" }],
+] as const)("leaves a Google-only duplicate %s change for manual editing", async (_, changed) => {
+	const { patch, first, detail, ours } = await withDuplicate();
+	patch({ phoneNumbers: [...ours, changed] });
+	await receive();
+	const { payload, choose } = await question();
+	expect(payload.received).toMatchObject({ manual: ["phones"], destinations: [] });
+	await choose("take_google");
+	expect((await detail()).contacts).toEqual(first.contacts);
+});
+
+it("keeps our number through the send and receive after taking a duplicate removal", async () => {
+	const { patch, first, detail, google, resource, ours } = await withDuplicate();
+	patch({ phoneNumbers: ours });
+	await receive();
+	await (await question()).choose("take_google");
+	expect(await send()).toMatchObject({ unchanged: 1 });
+	expect(await receive()).toMatchObject({ changed: 0 });
+	expect(await open()).toHaveLength(0);
+	expect(google.contacts.get(resource)?.phoneNumbers).toEqual(ours);
+	expect((await detail()).contacts).toEqual(first.contacts);
+});
+
+it("reserves unchanged values even when the agreement has no contact IDs", async () => {
+	const { ctx, patch, detail, first, ours } = await withDuplicate();
+	const baseline = JSON.parse((await links())[0]?.baseline_json ?? "{}");
+	delete baseline.phoneNumbers.contactIds;
+	await ctx.db
+		.updateTable("google_link")
+		.set({ baseline_json: JSON.stringify(baseline) })
+		.execute();
+	patch({ phoneNumbers: ours });
+	await receive();
+	await (await question()).choose("take_google");
+	expect((await detail()).contacts).toEqual(first.contacts);
+});
+
+it("reserves the exact second phone before matching the first by number", async () => {
+	const { patch, detail, first, google, resource } = await setup(
+		person(
+			{ latin: "Taylor" },
+			{
+				contacts: [
+					{ ...mobile, label: "First" },
+					{ ...mobile, label: "Second" },
+				],
+			},
+		),
+	);
+	const original = google.contacts.get(resource)?.phoneNumbers;
+	if (!Array.isArray(original)) throw new Error("Missing phones");
+	patch({ phoneNumbers: [original[1]] });
+	await receive();
+	await (await question()).choose("take_google");
+	expect((await detail()).contacts).toEqual([first.contacts[1]]);
+});
+
+it("does not choose between indistinguishable phones when one disappears", async () => {
+	const { patch, first, detail, google, resource } = await setup(
+		person(
+			{ latin: "Taylor" },
+			{
+				contacts: [mobile, mobile],
+			},
+		),
+	);
+	const original = google.contacts.get(resource)?.phoneNumbers;
+	if (!Array.isArray(original)) throw new Error("Missing phones");
+	patch({ phoneNumbers: original.slice(1) });
+	await receive();
+	const { payload, choose } = await question();
+	expect(payload.received?.manual).toEqual(["phones"]);
+	await choose("take_google");
+	expect((await detail()).contacts).toEqual(first.contacts);
+});
+
+it("does not delete a bilingual detail when one script disappears", async () => {
+	const { patch, first, detail } = await setup(
+		person(
+			{ latin: "Taylor" },
+			{
+				contacts: [{ ...mobile, valueLatin: "0912-345-678" }],
+			},
+		),
+	);
+	patch({ phoneNumbers: [] });
+	await receive();
+	const { payload, choose } = await question();
+	expect(payload.received?.manual).toEqual(["phones"]);
+	await choose("take_google");
+	expect((await detail()).contacts).toEqual(first.contacts);
+});
+
+it("leaves a Google group for manual editing when two tags share it", async () => {
+	const { ctx, google, patch, detail } = await setup();
+	const tags = [];
+	for (const category of ["region", "custom"] as const)
+		tags.push(await createTag(ctx, { category, name: "West" }, "owner"));
+	const group = google.addGroup(
+		"West",
+		tags.map((tag) => ({ key: "myNetworkTag", value: tag.id })),
+	);
+	patch({
+		memberships: [{ contactGroupMembership: { contactGroupResourceName: group.resourceName } }],
+	});
+	await receive();
+	const { payload, choose } = await question();
+	expect(payload.received?.manual).toEqual(["labels"]);
+	await choose("take_google");
+	expect((await detail()).tags).toEqual([]);
+});
+
+it("does not add a relabelled Google entry whose local match is gone", async () => {
+	const { ctx, first, patch, detail, ours } = await withDuplicate();
+	await savePerson(
+		ctx,
+		first.id,
+		{ edit: { ...editFromDetail(first), contacts: [] }, baseUpdatedAt: first.updatedAt },
+		"owner",
+	);
+	patch({ phoneNumbers: [...ours, { ...duplicate, type: "home" }] });
+	await receive();
+	const { payload, choose } = await question();
+	expect(payload.received?.manual).toEqual(["phones"]);
+	await choose("take_google");
+	expect((await detail()).contacts).toEqual([]);
+});
+
+it.each([
+	["zh-TW", ["公司手機", "總機", "住家", "首頁", "私人專線"]],
+	["en", ["Work mobile", "Main", "Home", "Home page", "私人專線"]],
+] as const)("uses %s export labels and preserves custom types", async (language, labels) => {
+	const { ctx, patch, detail } = await setup();
+	await writeSetting(ctx.db, ctx.now().toISOString(), "preferences", {
+		...(await readSetting(ctx.db, "preferences")),
+		language,
+	});
+	patch({
+		phoneNumbers: [phone, { value: "+886222222222", type: "main" }],
+		emailAddresses: [{ value: "t@example.com", type: "home" }],
+		urls: [
+			{ value: "https://example.com", type: "homePage" },
+			{ value: "https://example.org", type: "私人專線" },
+		],
+	});
+	await receive();
+	await (await question()).choose("take_google");
+	expect((await detail()).contacts.map((c) => c.label).sort()).toEqual([...labels].sort());
+});
+
+it("translates a mobile relabel and keeps it when the type becomes unknown", async () => {
+	const { patch, detail } = await setup(person({ latin: "Taylor" }, { contacts: [mobile] }));
+	for (const type of [{ type: "home" }, { type: "futureType", formattedType: "Future type" }, {}]) {
+		patch({ phoneNumbers: [{ value: "+886912345678", ...type }] });
+		await receive();
+		await (await question()).choose("take_google");
+		expect((await detail()).contacts).toMatchObject([{ kind: "mobile", label: "住家" }]);
+	}
+});
+
+it.each(["stopped", "archived"])("ignores a deletion when the link is %s", async (status) => {
+	const { ctx, first, google, resource } = await setup();
+	await receive();
+	if (status === "archived") await archivePerson(ctx, first.id, "owner");
+	else await ctx.db.updateTable("google_link").set({ deleted_in_google: 1 }).execute();
+	google.deleteContact(resource);
+	expect(await receive()).toMatchObject({ deleted: 0, changed: 0 });
+	expect(await open()).toHaveLength(0);
+});
+
+it("keeps the newer question when an older copy arrives out of order", async () => {
+	const { google, patch, resource } = await setup();
+	const older = patch({ nicknames: [{ value: "Earlier" }] }).person;
+	patch({ nicknames: [{ value: "Latest" }] });
+	await receive();
+	const before = await question();
+	patch({});
+	google.contacts.set(resource, older);
+	expect(await receive()).toMatchObject({ changed: 0 });
+	expect((await question()).payload).toEqual(before.payload);
+});
+
+it("keeps Decide later when a newer copy replaces the question", async () => {
+	const { patch } = await setup();
+	patch({ phoneNumbers: [phone] });
+	await receive();
+	await (await question()).choose("later");
+	patch({ nicknames: [{ value: "New" }] });
+	expect(await receive()).toMatchObject({ changed: 1 });
+	expect((await question()).payload).toMatchObject({
+		deferred: true,
+		google: { nickname: { added: [{ value: "New" }] } },
+	});
+});
+
+it("excludes unlinked tombstones from a full read", async () => {
+	const { connect, control } = fixture();
+	await connect();
+	control.enqueue(
+		{},
+		{
+			value: {
+				connections: [{ resourceName: "people/gone", metadata: { deleted: true } }],
+				nextSyncToken: "next",
+			},
+		},
+	);
+	expect(await receive()).toMatchObject({ unlinked: 0, deleted: 0 });
+});
+
+it.each(["abort", "lease loss"])(
+	"rolls back staged questions and token on %s during processing",
+	async (failure) => {
+		const { ctx, patch } = await setup();
+		await receive();
+		const before = await state();
+		patch({ phoneNumbers: [phone] });
+		const { id } = await queueReceive(ctx);
+		const controller = new AbortController();
+		const run = {
+			id,
+			kind: "google_receive",
+			attempt: 1,
+			maxAttempts: 4,
+			signal: controller.signal,
+		};
+		const ask = linkActions.askGoogle;
+		const staged = vi.spyOn(linkActions, "askGoogle").mockImplementation(async (...args) => {
+			await ask(...args);
+			if (failure === "abort") controller.abort();
+			else vi.spyOn(performance, "now").mockReturnValue(performance.now() + 31000);
+		});
+		await expect(exclusiveGoogle(ctx, () => runReceive(ctx, run, {}))).rejects.toMatchObject(
+			failure === "abort" ? { name: "AbortError" } : { details: { reason: "google_busy" } },
+		);
+		expect(staged).toHaveBeenCalledOnce();
+		expect(await state()).toEqual(before);
+		expect(await open()).toHaveLength(0);
+	},
+);
+
+it.each(["take_google", "later"] as const)(
+	"refuses %s if the question changes during the label lookup",
+	async (decision) => {
+		const { ctx, patch, first, detail } = await setup();
+		patch({ phoneNumbers: [phone] });
+		await receive();
+		const { id, choose, payload } = await question();
+		const request = globalThis.fetch;
+		const replacement = JSON.stringify({ ...payload, hash: "replaced" });
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+			if (String(input).includes("/v1/contactGroups?"))
+				await ctx.db
+					.updateTable("review_item")
+					.set({ payload_json: replacement })
+					.where("id", "=", id)
+					.execute();
+			return request(input, init);
+		});
+		await expect(choose(decision)).rejects.toMatchObject({ code: "conflict" });
+		expect((await question()).payload.hash).toBe("replaced");
+		expect(await detail()).toEqual(first);
+	},
+);
+
+it("refuses an etag-only change even when the preview hash still matches", async () => {
+	const { patch, google, resource, detail } = await setup();
+	const { person } = patch({ phoneNumbers: [phone] });
+	await receive();
+	const { choose, payload } = await question();
+	google.contacts.set(resource, {
+		...person,
+		etag: "new",
+		metadata: { sources: person.metadata.sources.map((source) => ({ ...source, etag: "new" })) },
+	});
+	await expect(choose("take_google")).rejects.toMatchObject({ code: "conflict" });
+	expect((await question()).payload).toMatchObject({ hash: payload.hash, etag: "new" });
+	expect((await detail()).contacts).toEqual([]);
+});
+
+it("refuses Take and opens a deletion when the reviewed copy vanished", async () => {
+	const { patch, google, resource, first, detail } = await setup();
+	patch({ phoneNumbers: [phone] });
+	await receive();
+	const { choose } = await question();
+	google.deleteContact(resource);
+	await expect(choose("take_google")).rejects.toMatchObject({ code: "conflict" });
+	expect(await open()).toMatchObject([{ kind: "google_deleted" }]);
+	expect(await detail()).toEqual(first);
+});
+
+async function enableDaily() {
+	const { ctx, advance } = fixture();
+	await writeSetting(ctx.db, ctx.now().toISOString(), "googleOptions", {
+		daily: true,
+		tagIds: null,
+	});
+	// A pre-upgrade run has only last.at. Today's send already used this day.
+	await dailySend(ctx);
+	expect((await googleStatus(ctx)).active).toBe(false);
+	advance(86400000);
+}
+
+it("stops at a failed daily receive and remembers the queued day across restart", async () => {
+	const { ctx, runtime, control, advance, first } = await setup();
+	await receive();
+	const before = await state();
+	await savePerson(
+		ctx,
+		first.id,
+		{
+			edit: { ...editFromDetail(first), contacts: [mobile] },
+			baseUpdatedAt: first.updatedAt,
+		},
+		"owner",
+	);
+	await enableDaily();
+	const start = control.requests.length;
+	control.enqueue({}, { status: 400 }, { status: 400 });
+	await dailySend(ctx);
+	expect((await state()).dailyDay).toBe(localDate(ctx.config.timeZone, ctx.now()));
+	await googleWorker(ctx).idle();
+	const restarted = await runtime.reopen();
+	for (let tick = 0; tick < 3; tick++) {
+		advance(60000);
+		await dailySend(restarted.ctx);
+		await googleWorker(restarted.ctx).idle();
+	}
+	const jobs = await restarted.ctx.db
+		.selectFrom("job")
+		.select(["status", "attempts"])
+		.where("payload_json", "=", JSON.stringify("daily"))
+		.execute();
+	expect(jobs).toEqual([{ status: "failed", attempts: 1 }]);
+	expect(control.requests.slice(start).filter((r) => r.path === path)).toHaveLength(2);
+	expect(control.requests.some((r) => r.path.endsWith("batchUpdateContacts"))).toBe(false);
+	expect(await state()).toMatchObject({
+		last: before.last,
+		lastReceive: {
+			failed: 1,
+			httpStatus: 400,
+			dailyStopped: true,
+			fullReadAt: before.lastReceive?.fullReadAt,
+		},
+	});
+	expect((await state()).syncToken).toBeUndefined();
+	advance(86400000);
+	await dailySend(restarted.ctx);
+	await googleWorker(restarted.ctx).idle();
+	expect((await state()).last).toMatchObject({ updated: 1 });
+});
+
+it("does not restart a daily run cancelled during receive on the next tick", async () => {
+	const { ctx, advance, control } = await setup();
+	await enableDaily();
+	const before = await state();
+	control.enqueue({}, { delayMs: 350 });
+	await dailySend(ctx);
+	const work = googleWorker(ctx).idle();
+	await waitFor(() => control.requests.some((r) => r.path === path));
+	await cancelSend(ctx);
+	await work;
+	advance(60000);
+	await dailySend(ctx);
+	expect(await googleStatus(ctx)).toMatchObject({
+		active: false,
+		last: before.last,
+		lastReceive: { cancelled: true, dailyStopped: true },
+	});
+	expect((await state()).lastReceive?.unlinked).toBeUndefined();
+});
+
+it("rolls back the daily enqueue if recording the day fails", async () => {
+	const { ctx } = await setup();
+	await enableDaily();
+	const settings = await import("../domain/settings.ts");
+	const fail = vi.spyOn(settings, "writeSetting").mockRejectedValueOnce(new Error("write failed"));
+	await expect(dailySend(ctx)).rejects.toThrow("write failed");
+	fail.mockRestore();
+	expect((await googleStatus(ctx)).active).toBe(false);
+	expect((await state()).dailyDay).toBeUndefined();
+	await dailySend(ctx);
+	expect((await googleStatus(ctx)).active).toBe(true);
+});
+
+it("retries the same daily job after a retryable receive failure", async () => {
+	const { ctx, advance, control } = await setup();
+	await enableDaily();
+	control.enqueue({}, { value: {} });
+	await dailySend(ctx);
+	await googleWorker(ctx).idle();
+	const { id } = await ctx.db
+		.selectFrom("job")
+		.select("id")
+		.where("payload_json", "=", JSON.stringify("daily"))
+		.executeTakeFirstOrThrow();
+	expect(await getJob(ctx.db, id)).toMatchObject({ attempts: 1, status: "queued" });
+	advance(60000);
+	await dailySend(ctx);
+	await googleWorker(ctx).idle();
+	expect(await getJob(ctx.db, id)).toMatchObject({ attempts: 2, status: "done" });
+	expect((await state()).last).toMatchObject({ jobId: id, unchanged: 1 });
+});
+
+it.each(["pageSize=5", undefined])(
+	"reads in full before using a token with incompatible parameters %s",
+	async (syncParams) => {
+		const { ctx, google } = await setup();
+		google.edit("people/u0", {});
+		await receive();
+		const before = await state();
+		expect(Object.fromEntries(new URLSearchParams(before.syncParams))).toEqual({
+			personFields: `${mask},metadata`,
+			sources: "READ_SOURCE_TYPE_CONTACT",
+			pageSize: "1000",
+			requestSyncToken: "true",
+		});
+		await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", { ...before, syncParams });
+		const spy = vi.spyOn(globalThis, "fetch");
+		expect(await receive()).toMatchObject({ unlinked: 1 });
+		const calls = spy.mock.calls.filter(([url]) => String(url).includes(path));
+		expect(calls).toHaveLength(1);
+		expect(String(calls[0]?.[0])).not.toContain("syncToken=");
+		expect((await state()).syncParams).toEqual(before.syncParams);
+	},
+);
+
+it("falls back once on a rejected sync token and saves the full read", async () => {
+	const { ctx, control, google } = await setup();
+	await receive();
+	await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
+		...(await state()),
+		syncToken: "unknown",
+	});
+	google.edit("people/u0", {});
+	const start = control.requests.length;
+	expect(await receive()).toMatchObject({ unlinked: 1 });
+	expect(
+		control.requests
+			.slice(start)
+			.filter((r) => r.path === path)
+			.map((r) => r.responseStatus),
+	).toEqual([400, 200]);
+	expect((await state()).syncToken).not.toBe("unknown");
+});
+
+async function failReceive() {
+	const { ctx } = fixture();
+	const { id } = await queueReceive(ctx);
+	await googleWorker(ctx).idle();
+	expect(await getJob(ctx.db, id)).toMatchObject({ status: "failed", attempts: 1 });
+	return (await googleStatus(ctx)).lastReceive;
+}
+
+it("fails a 400 on the first full read without reporting an unlinked count", async () => {
+	const { control } = await setup();
+	control.enqueue({}, { status: 400 });
+	const result = await failReceive();
+	expect(result).toMatchObject({ failed: 1, httpStatus: 400 });
+	expect(result).not.toHaveProperty("unlinked");
+	expect(result).not.toHaveProperty("fullReadAt");
+	expect(control.requests.filter((r) => r.path === path)).toHaveLength(1);
+});
+
+it("retains the unlinked total and date through quiet, changed and failed reads", async () => {
+	const { google, control, advance } = await setup();
+	for (let i = 0; i < 3; i++) google.edit(`people/u${i}`, {});
+	const first = await receive();
+	const snapshot = { unlinked: 3, fullReadAt: first?.at };
+	expect(first).toMatchObject(snapshot);
+	advance(86400000);
+	expect(await receive()).toMatchObject(snapshot);
+	google.edit("people/u0", { names: [{ givenName: "Edited" }] });
+	expect(await receive()).toMatchObject(snapshot);
+	google.deleteContact("people/u1");
+	control.enqueue({}, { status: 403 });
+	expect(await failReceive()).toMatchObject(snapshot);
+	google.ageToken((await state()).syncToken ?? "");
+	const full = await receive();
+	expect(full).toMatchObject({ unlinked: 2, fullReadAt: full?.at });
+	expect(full?.fullReadAt).not.toEqual(first?.fullReadAt);
+});
+
+it("confirms a deletion omitted from the full listing after expiry", async () => {
+	const { google, resource, first, detail } = await setup();
+	await receive();
+	google.deleteContact(resource);
+	google.ageToken((await state()).syncToken ?? "");
+	expect(await receive()).toMatchObject({ deleted: 1 });
+	const questions = await open();
+	expect(questions).toMatchObject([{ kind: "google_deleted" }]);
+	await send();
+	expect(await open()).toEqual(questions);
+	expect(await detail()).toEqual(first);
+});
+
+it("resolves an omitted former name on full read without counting the new name as unlinked", async () => {
+	const { google, resource, control } = await setup();
+	const moved = google.rename(resource);
+	google.edit(moved, { phoneNumbers: [phone] });
+	expect(await receive()).toMatchObject({ changed: 1, deleted: 0, unlinked: 0 });
+	expect(await links()).toMatchObject([{ resource_name: moved }]);
+	expect(control.requests.filter((r) => r.path.endsWith("batchGet"))).toHaveLength(1);
+	expect((await question()).payload.resourceName).toBe(moved);
+});
+
+it("does not treat a missing lookup response as NOT_FOUND", async () => {
+	const { google, resource, control, ctx } = await setup();
+	google.deleteContact(resource);
+	control.enqueue({}, {}, { value: { responses: [] } });
+	const { id } = await queueReceive(ctx);
+	await googleWorker(ctx).idle();
+	expect(await getJob(ctx.db, id)).toMatchObject({ status: "queued", attempts: 1 });
+	expect((await state()).syncToken).toBeUndefined();
+	expect(await open()).toHaveLength(0);
+});
+
+it("hides a legacy per-receive count until a full read supplies its date", async () => {
+	const { ctx } = await setup();
+	await receive();
+	const run = await state();
+	if (!run.lastReceive) throw new Error("Missing receive");
+	delete run.lastReceive.fullReadAt;
+	await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", run);
+	expect((await googleStatus(ctx)).lastReceive).not.toHaveProperty("unlinked");
 });

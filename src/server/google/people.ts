@@ -8,6 +8,12 @@ import { type CreateDispatch, endpoints, googleRequest, malformed } from "./tran
 
 const readMask = `${mask},metadata`;
 const sources = ["READ_SOURCE_TYPE_CONTACT"] as const;
+export const connectionParams = new URLSearchParams({
+	personFields: readMask,
+	sources: sources[0],
+	requestSyncToken: "true",
+	pageSize: "1000",
+}).toString();
 export const batchSize = 200;
 export interface Remote {
 	resourceName: string;
@@ -134,12 +140,7 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 		authenticate,
 		get,
 		async connections(syncToken?: string, pageToken?: string) {
-			const params = new URLSearchParams({
-				personFields: readMask,
-				sources: sources[0],
-				requestSyncToken: "true",
-				pageSize: "1000",
-			});
+			const params = new URLSearchParams(connectionParams);
 			if (syncToken) params.set("syncToken", syncToken);
 			if (pageToken) params.set("pageToken", pageToken);
 			const page = await request(`people/me/connections?${params}`);

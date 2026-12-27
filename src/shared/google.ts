@@ -43,8 +43,24 @@ export const googleReceiveSchema = googleResultSchema
 		message: true,
 		httpStatus: true,
 	})
-	.extend({ changed: z.number(), deleted: z.number(), unlinked: z.number() });
+	.extend({
+		changed: z.number(),
+		deleted: z.number(),
+		unlinked: z.number().optional(),
+		fullReadAt: z.string().optional(),
+		dailyStopped: z.boolean().optional(),
+	});
 export type GoogleReceive = z.infer<typeof googleReceiveSchema>;
+export const receiveMessages = {
+	en: {
+		googleDailyStopped: "Daily sync stopped while receiving changes. Nothing was sent.",
+		googleUnlinked: "Unlinked Google contacts at the last full read on {date} · {count}",
+	},
+	"zh-TW": {
+		googleDailyStopped: "每日同步在接收變更時停止，未傳送任何資料。",
+		googleUnlinked: "上次完整讀取（{date}）時，Google 中有 {count} 筆聯絡人尚未連結。",
+	},
+} as const;
 export const googleStartOverSchema = z.strictObject({
 	email: z.email(),
 	linkEmail: z.email().nullable(),

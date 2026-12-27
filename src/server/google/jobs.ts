@@ -1,14 +1,15 @@
 import { joinBilingual } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
-import type { GoogleStatus } from "../../shared/google.ts";
+import { type GoogleReceive, type GoogleStatus, receiveMessages } from "../../shared/google.ts";
 import { localDate } from "../../shared/ids.ts";
 import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
+import type { Queryable } from "../db/schema.ts";
 import { readSetting } from "../domain/settings.ts";
 import { enqueueJob, findActiveJob } from "../jobs/queue.ts";
 import { createJobWorker, isRetryable, type JobRun } from "../jobs/worker.ts";
 import { googleAccount, redirectUri, requireGoogleAccount } from "./oauth.ts";
-import { type ReceiveAttempt, receiveResult, runReceive } from "./receive.ts";
+import { type ReceiveAttempt, receiveResult, retainFullRead, runReceive } from "./receive.ts";
 import {
 	emptyResult,
 	exclusiveGoogle,
@@ -69,6 +70,8 @@ export async function googleStatus(
 		stoppedStatus(ctx, includeContacts),
 	]);
 	const { auth, run, email, linkEmail, accountMismatch } = account;
+	// Older versions reported a per-receive count with no full-read timestamp.
+	if (run.lastReceive && !run.lastReceive.fullReadAt) delete run.lastReceive.unlinked;
 	return {
 		redirectUri: redirectUri(ctx),
 		configured: !!auth.clientEncrypted,
@@ -86,7 +89,22 @@ export async function googleStatus(
 		pending: run.pending,
 	};
 }
-export async function queueSend(ctx: AppContext, retry = false, daily = false) {
+// CLI and MCP have no viewer locale. Include both languages and use the installation's day.
+export function receiveNotes(result: GoogleReceive, zone: string) {
+	const notes: string[] = [];
+	for (const text of Object.values(receiveMessages)) {
+		if (result.dailyStopped) notes.push(text.googleDailyStopped);
+		if (result.fullReadAt && result.unlinked !== undefined)
+			notes.push(
+				text.googleUnlinked
+					.replace("{date}", localDate(zone, new Date(result.fullReadAt)))
+					.replace("{count}", String(result.unlinked)),
+			);
+	}
+	return notes;
+}
+
+export async function queueSend(ctx: AppContext, retry = false) {
 	const state = await googleStatus(ctx);
 	requireGoogleAccount(state);
 	if (state.pending && !state.active) {
@@ -97,20 +115,23 @@ export async function queueSend(ctx: AppContext, retry = false, daily = false) {
 			);
 		await writeRun(ctx, state.linkEmail, (_, run) => ({ ...run, pending: 0 }));
 	}
-	return queueGoogle(ctx, kind, daily ? "daily" : null);
+	return queueGoogle(ctx, kind);
 }
 export async function queueReceive(ctx: AppContext) {
 	requireGoogleAccount(await googleAccount(ctx.db));
-	return queueGoogle(ctx, receiveKind, null);
+	return queueGoogle(ctx, receiveKind);
 }
-async function queueGoogle(ctx: AppContext, kind: string, payload: string | null) {
-	const job = await enqueueJob(ctx.db, ctx.now().toISOString(), {
+function enqueueGoogle(db: Queryable, at: string, kind: string, payload: string | null) {
+	return enqueueJob(db, at, {
 		kind,
 		dedupeKey: kind,
 		// The worker retries after 5, 20 and 80 seconds, beyond a stale 45s Google lease.
 		maxAttempts: 4,
 		payload,
 	});
+}
+async function queueGoogle(ctx: AppContext, kind: string) {
+	const job = await enqueueGoogle(ctx.db, ctx.now().toISOString(), kind, null);
 	ctx.events.publish({ type: "job" });
 	return job;
 }
@@ -139,7 +160,7 @@ async function receiveJob(ctx: AppContext, run: JobRun) {
 			const lastReceive = receiveResult(ctx, run, error);
 			const saved = await writeRun(ctx, attempt.linkEmail, (_, state) => ({
 				...state,
-				lastReceive,
+				lastReceive: retainFullRead(lastReceive, state.lastReceive),
 			}));
 			if (!saved) return { ...receiveResult(ctx, run), cancelled: true };
 		}
@@ -185,11 +206,23 @@ export function googleWorker(ctx: AppContext) {
 export async function dailySend(ctx: AppContext) {
 	const options = await readSetting(ctx.db, "googleOptions");
 	if (!options.daily) return;
-	const status = await googleStatus(ctx);
-	if (status.active || status.pending || status.accountMismatch || !status.connected) return;
+	const { run, email, accountMismatch } = await googleAccount(ctx.db);
+	if (!email || accountMismatch || run.pending) return;
 	const zone = ctx.config.timeZone;
-	if (!status.last || localDate(zone, new Date(status.last.at)) < localDate(zone, ctx.now()))
-		await queueSend(ctx, false, true);
+	const now = ctx.now();
+	const today = localDate(zone, now);
+	const due = (state: typeof run) =>
+		(state.dailyDay ?? (state.last ? localDate(zone, new Date(state.last.at)) : "")) < today;
+	if (!due(run)) return;
+	// Recheck under the writer lock. A failed or cancelled job still used today's slot.
+	let queued = false;
+	await writeRun(ctx, run.linkEmail, async (tx, state) => {
+		if (!due(state) || state.pending || (await findActiveJob(tx, receiveKind))) return state;
+		const job = await enqueueGoogle(tx, now.toISOString(), kind, "daily");
+		queued = job.created;
+		return queued ? { ...state, dailyDay: today } : state;
+	});
+	if (queued) ctx.events.publish({ type: "job" });
 }
 export function startGoogleWorker(ctx: AppContext) {
 	const worker = googleWorker(ctx);

@@ -400,7 +400,15 @@ export function Google() {
 											failed: lastReceive.failed,
 										})}
 									</p>
-									<p>{t("admin.googleUnlinked", { count: lastReceive.unlinked })}</p>
+									{lastReceive.dailyStopped && <p>{t("admin.googleDailyStopped")}</p>}
+									{lastReceive.fullReadAt && lastReceive.unlinked !== undefined && (
+										<p>
+											{t("admin.googleUnlinked", {
+												count: lastReceive.unlinked,
+												date: timestamp(lastReceive.fullReadAt, language),
+											})}
+										</p>
+									)}
 									{lastReceive.cancelled && <p>{t("admin.googleReceiveCancelled")}</p>}
 									{lastReceive.error && (
 										<p role="alert">

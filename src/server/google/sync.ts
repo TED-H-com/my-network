@@ -72,6 +72,17 @@ export async function startOverGoogle(
 	ctx.events.publish({ type: "review" });
 }
 
+export async function askDeleted(
+	tx: Db,
+	at: string,
+	link: GoogleLinkTable,
+	question?: ReviewItemTable,
+) {
+	const deletion = question?.kind === "google_deleted" && reviewPayload(question, "google_deleted");
+	if (!deletion || deletion.resourceName !== link.resource_name || deletion.mergedWith)
+		await askGoogle(tx, at, link);
+}
+
 type Api = ReturnType<typeof peopleApi>;
 type Linked = { mapped: Mapped; link: GoogleLinkTable; question?: ReviewItemTable | undefined };
 
@@ -166,10 +177,7 @@ async function updateBatch(
 				const name = link.resource_name;
 				const remote = remotes.get(name);
 				if (!remote) {
-					const deletion =
-						question?.kind === "google_deleted" && reviewPayload(question, "google_deleted");
-					if (!deletion || deletion.resourceName !== name || deletion.mergedWith)
-						await askGoogle(tx, at, link);
+					await askDeleted(tx, at, link, question);
 					result.conflicts++;
 				} else if (ownership.active.get(name)?.person_id !== mapped.id) {
 					result.skipped++;
