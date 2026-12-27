@@ -1,8 +1,8 @@
 import { AppError } from "../../shared/errors.ts";
 import { asArray, asRecord, asString } from "../ai/shape.ts";
 import type { AppContext } from "../context.ts";
+import { type Fields, mask } from "./fields.ts";
 import { googleLabels } from "./labels.ts";
-import { type Fields, mask } from "./mapping.ts";
 import { refreshGoogle } from "./oauth.ts";
 import { endpoints, googleRequest, malformed } from "./transport.ts";
 
