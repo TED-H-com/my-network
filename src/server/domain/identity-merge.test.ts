@@ -6,7 +6,9 @@ import { editFromDetail } from "../../shared/edit.ts";
 import type { AppContext } from "../context.ts";
 import { createCard } from "./cards.ts";
 import { readRole } from "./identity-merge.ts";
+import { purgeCardRows } from "./lifecycle.ts";
 import { mergeIdentities, undoMergeIdentities } from "./merge.ts";
+import { deleteOrganization } from "./organizations.ts";
 import { getPerson, savePerson } from "./people.ts";
 
 describe("merging roles on one person", () => {
@@ -52,6 +54,117 @@ describe("merging roles on one person", () => {
 		if (!a || !b) throw new Error("Expected two roles");
 		return { id: saved.id, keptId: b.id, mergedId: a.id, base: saved.updatedAt };
 	}
+
+	it("fills local titles, keeps the wider period and compares short numbers verbatim", async () => {
+		const kept = identity({ latin: "Cove" }, [{ latin: "Lead" }], {
+			isCurrent: false,
+			startDate: "2019-01-01",
+			endDate: "2025-01-01",
+			contacts: [contact("phone", "123")],
+		});
+		const other = identity({ latin: "Cove" }, [{ local: "主管", latin: "Lead" }], {
+			isCurrent: false,
+			startDate: "2020-01-01",
+			endDate: "2024-01-01",
+			contacts: [contact("phone", "123"), contact("phone", "456")],
+		});
+		const edit = person(
+			{ latin: "Su Yu" },
+			{ identities: [kept, other, identity({ latin: "Bay" }, [])] },
+		);
+		const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const [a, b] = saved.identities.filter((r) => !r.isCurrent);
+		const current = saved.identities.find((r) => r.isCurrent);
+		if (!a || !b || !current) throw new Error("Missing roles");
+		await mergeIdentities(ctx, saved.id, a.id, b.id, "owner");
+		const role = (await getPerson(ctx.db, saved.id)).identities.find((r) => r.id === a.id);
+		expect(role).toMatchObject({
+			startDate: kept.startDate,
+			endDate: kept.endDate,
+			titles: [{ title: { local: "主管", latin: "Lead" } }],
+			contacts: [{ value: "123" }, { value: "456" }],
+		});
+		await mergeIdentities(ctx, saved.id, a.id, current.id, "owner");
+		await undoMergeIdentities(ctx, saved.id, current.id, "owner");
+		expect((await getPerson(ctx.db, saved.id)).identities.find((r) => r.id === current.id)).toEqual(
+			current,
+		);
+	});
+
+	it.each([
+		"unknown version",
+		"moved role",
+		"reused role",
+		"removed organisation",
+		"reused contact",
+		"deleted source card",
+	])("refuses undo without losing later data after a %s", async (problem) => {
+		const { id, keptId, mergedId } = await seed();
+		const { db } = ctx;
+		const other = await savePerson(
+			ctx,
+			null,
+			{ edit: person({ latin: "Bo Yu" }), baseUpdatedAt: null },
+			"owner",
+		);
+		if (problem === "deleted source card") {
+			const card = await createCard(ctx, { front: await renderTestCard() });
+			await db
+				.updateTable("identity")
+				.set({ source_card_id: card.id })
+				.where("id", "=", mergedId)
+				.execute();
+		}
+		const original = await readRole(db, id, mergedId);
+		await mergeIdentities(ctx, id, keptId, mergedId, "owner");
+		switch (problem) {
+			case "unknown version":
+				await db
+					.updateTable("change_log")
+					.set({ after_json: '{"version":2}' })
+					.where("entity_id", "=", id)
+					.where("action", "=", "merge_identity")
+					.execute();
+				break;
+			case "moved role":
+				await db
+					.updateTable("identity")
+					.set({ person_id: other.id })
+					.where("id", "=", keptId)
+					.execute();
+				break;
+			case "reused role":
+				await db
+					.insertInto("identity")
+					.values({ ...original.identity, person_id: other.id })
+					.execute();
+				break;
+			case "removed organisation":
+				if (!original.identity.organization_id) throw new Error("Missing organisation");
+				await deleteOrganization(ctx, original.identity.organization_id, "owner");
+				break;
+			case "reused contact": {
+				const email = original.contacts.find((c) => c.kind === "email");
+				if (!email) throw new Error("Missing email");
+				await db
+					.insertInto("contact_point")
+					.values({ ...email, person_id: other.id, identity_id: null })
+					.execute();
+				break;
+			}
+			case "deleted source card":
+				if (!original.identity.source_card_id) throw new Error("Missing card");
+				await purgeCardRows(db, original.identity.source_card_id);
+				break;
+		}
+		const both = () => Promise.all([getPerson(db, id), getPerson(db, other.id)]);
+		const before = await both();
+		await expect(undoMergeIdentities(ctx, id, mergedId, "owner")).rejects.toMatchObject({
+			code: "conflict",
+			message: expect.stringContaining("cannot be undone"),
+		});
+		expect(await both()).toEqual(before);
+	});
 
 	it("fills a missing organization from the merged role and keeps a current role open", async () => {
 		const kept = identity({}, [{ local: "顧問" }], { startDate: "2022-01-01" });

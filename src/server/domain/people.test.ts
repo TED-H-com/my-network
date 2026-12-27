@@ -4,15 +4,18 @@ import { relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { AnyOrder, Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { type PeopleQuery, peopleQueryParams, peopleQuerySchema } from "../../shared/api.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import type { AppContext } from "../context.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
-import { archivePerson } from "./lifecycle.ts";
+import { archivePerson, deletePerson } from "./lifecycle.ts";
 import { mergePeople } from "./merge.ts";
 import {
+	emptyFilter,
+	findPeopleIds,
 	getPerson,
 	getSelf,
 	listPeople,
@@ -20,8 +23,9 @@ import {
 	savePerson,
 	searchGroups,
 	searchTerms,
+	sortMatches,
 } from "./people.ts";
-import { snapshotPersonEdit } from "./people-read.ts";
+import { loadPersonDetails, refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
 import { listTags } from "./tags.ts";
 
 describe("the contact list and keyword search", () => {
@@ -49,6 +53,118 @@ describe("the contact list and keyword search", () => {
 		(await listPeople(ctx, peopleQuerySchema.parse(query))).items.map(
 			(item) => item.name.local || item.name.latin,
 		);
+
+	it("sorts dates in opposite directions, breaking ties by name and leaving missing dates last", async () => {
+		const rows = [
+			["Zen", null],
+			["Bee", "2026-01-01"],
+			["Ada", "2026-01-01"],
+			["Dee", "2026-03-01"],
+			["Kit", null],
+		] as const;
+		for (const [latin, date] of rows)
+			await add(person({ latin }, { lastContactedDate: date, nextFollowupDate: date }));
+		expect(await names({ sort: "last_contacted" })).toEqual(["Dee", "Ada", "Bee", "Kit", "Zen"]);
+		expect(await names({ sort: "followup" })).toEqual(["Ada", "Bee", "Dee", "Kit", "Zen"]);
+	});
+
+	it("orders simultaneous changes by name and id even when a page arrives out of order", () => {
+		const row = (id: string, name_latin: string, day: number) => ({
+			id,
+			name_latin,
+			name_local: "",
+			updated_at: new Date(2026, 1, day).toISOString(),
+			last_contacted_date: null,
+			next_followup_date: null,
+		});
+		const rows = [row("c", "Lee", 2), row("b", "Lee", 2), row("d", "Bo", 1), row("a", "Yu", 3)];
+		expect(sortMatches(rows, "recent", "latin").map((p) => p.id)).toEqual(["a", "b", "c", "d"]);
+	});
+
+	it("ignores empty alternatives and shows a title without an organisation", async () => {
+		const id = await add(
+			person({ latin: "Yu Lin" }, { identities: [identity({}, [{ latin: "Writer" }])] }),
+		);
+		await add(wangDaming());
+		expect(await findPeopleIds(ctx, { ...emptyFilter(), anyOf: [[], ["writer"]] })).toEqual([id]);
+		expect((await listPeople(ctx, peopleQuerySchema.parse({ q: "writer" }))).items).toMatchObject([
+			{ id, headline: { organization: { local: "", latin: "" }, title: { latin: "Writer" } } },
+		]);
+	});
+
+	it("skips missing people during bulk reads and search refreshes", async () => {
+		const id = await add(wangDaming());
+		expect(await loadPersonDetails(ctx.db, [])).toEqual([]);
+		expect(await snapshotPersonEdit(ctx.db, "gone")).toBeNull();
+		await refreshPersonSearch(ctx.db, "gone");
+		expect((await loadPersonDetails(ctx.db, ["gone", id])).map((p) => p.id)).toEqual([id]);
+		expect(await names({ q: "David" })).toEqual(["王大明"]);
+	});
+
+	it("reports not found if a person disappears after resolving their id", async () => {
+		const id = await add(wangDaming());
+		const hold = new Hold(readsTable("person"));
+		const result = getPerson(ctx.db.withPlugin(hold), id);
+		await hold.reached;
+		try {
+			await deletePerson(ctx, id, { deleteCards: true }, "owner");
+		} finally {
+			hold.release();
+		}
+		await expect(result).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("keeps confirmed card metadata searchable with an obsolete draft and missing scans", async () => {
+		const personId = await add(person({ latin: "Kai Yu" }));
+		const image = await renderTestCard();
+		const card = await createCard(ctx, { front: image, back: image });
+		await ctx.db
+			.updateTable("card")
+			.set({
+				person_id: personId,
+				status: "confirmed",
+				received_date: "2026-02-01",
+				occasion: "Atrium",
+				draft_json: '{"otherText":["obsolete"]}',
+			})
+			.where("id", "=", card.id)
+			.execute();
+		const db = ctx.db.withPlugin(new AnyOrder());
+		for (let i = 0; i < 8; i++)
+			expect((await getPerson(db, personId)).cards[0]?.images.map((i) => i.side)).toEqual([
+				"front",
+				"back",
+			]);
+		await ctx.db.deleteFrom("card_image").where("card_id", "=", card.id).execute();
+		await refreshPersonSearch(ctx.db, personId);
+		expect((await getPerson(ctx.db, personId)).cards).toMatchObject([{ id: card.id, images: [] }]);
+		expect(await names({ receivedTo: "2026-01-31" })).toEqual([]);
+		expect(await names({ receivedTo: "2026-02-01", q: "atrium" })).toEqual(["Kai Yu"]);
+		expect(await names({ q: "obsolete" })).toEqual([]);
+	});
+
+	it("orders equally ranked roles by id in both the headline and detail", async () => {
+		const id = await add(
+			person(
+				{ latin: "Jo Yu" },
+				{ identities: ["A", "B", "C"].map((latin) => identity({ latin }, [])) },
+			),
+		);
+		await ctx.db
+			.updateTable("identity")
+			.set({ is_primary: 0, sort_order: 0 })
+			.where("person_id", "=", id)
+			.execute();
+		const db = ctx.db.withPlugin(new AnyOrder());
+		for (let i = 0; i < 5; i++) {
+			const roles = (await getPerson(db, id)).identities;
+			expect(roles.map((r) => r.organization?.name.latin)).toEqual(["A", "B", "C"]);
+			expect(
+				(await listPeople({ ...ctx, db }, peopleQuerySchema.parse({}))).items[0]?.headline
+					?.organization.latin,
+			).toBe("A");
+		}
+	});
 
 	it("finds a person by any word stored about them, however it is typed", async () => {
 		await add(wangDaming());

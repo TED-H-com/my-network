@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import type { CountryCode } from "libphonenumber-js/max";
 import type { ImportDecision, ImportPreview, ImportReport, Preferences } from "../../shared/api.ts";
-import { displayText, EMPTY_BILINGUAL, matchKey } from "../../shared/bilingual.ts";
+import {
+	displayText,
+	EMPTY_BILINGUAL,
+	isEmptyBilingual,
+	matchKey,
+} from "../../shared/bilingual.ts";
 import { type PersonEdit, personEditSchema } from "../../shared/edit.ts";
 import { AppError, badRequest } from "../../shared/errors.ts";
 import { localDate, newId } from "../../shared/ids.ts";
@@ -105,7 +110,9 @@ export async function previewImport(
 				roles: draft.identities.map((role, index) => ({
 					organization: role.organization,
 					title:
-						role.titles.find((_, i) => !roles[index]?.pastTitles.includes(i)) ?? EMPTY_BILINGUAL,
+						role.titles.find(
+							(title, i) => !isEmptyBilingual(title) && !roles[index]?.pastTitles.includes(i),
+						) ?? EMPTY_BILINGUAL,
 					isCurrent: roles[index]?.isCurrent ?? true,
 				})),
 				phone: probe.contacts.find((c) => c.kind === "phone" || c.kind === "mobile")?.value ?? "",
@@ -193,7 +200,8 @@ function applyRoles(
 	for (const [index, info] of contact.roles.entries()) {
 		const position = identityIndexes[index] ?? -1;
 		const role = edit.identities[position];
-		if (!role) continue;
+		const block = contact.draft.identities[index];
+		if (!role || !block) continue;
 		const stored = base?.identities[position];
 		if (!stored) role.isCurrent = info.isCurrent;
 		role.startDate ??= info.startDate;
@@ -202,17 +210,19 @@ function applyRoles(
 			role.note = [role.note, info.note].filter(Boolean).join("\n");
 
 		if (!stored) {
-			for (const i of info.pastTitles) {
-				const title = role.titles[i];
-				if (title) title.isCurrent = false;
-			}
+			// The card merger drops blank titles. Keep the history flags in the same order.
+			const past = new Set(info.pastTitles);
+			const flags = block.titles.flatMap((title, i) =>
+				isEmptyBilingual(title) ? [] : [past.has(i)],
+			);
+			for (const [i, title] of role.titles.entries()) title.isCurrent = !flags[i];
 			continue;
 		}
 		// A linked role keeps its original titles first. Only titles appended by
 		// the merge can be marked past, and their indexes may differ from the file.
 		const added = role.titles.slice(stored.titles.length);
 		for (const i of info.pastTitles) {
-			const source = contact.draft.identities[index]?.titles[i];
+			const source = block.titles[i];
 			const title = added.find(
 				(t) =>
 					t.isCurrent &&

@@ -217,7 +217,7 @@ migration, all 93 images and cleanup.
 **What comes back when you import a file as new people**
 
 - **vCard 4.0** (owner, one card per person) restores both scripts, reading, nickname, every role and ordered title, contact ownership and history, categorized tags, notes and follow-up. Keep the My Network properties intact. An embedded PHOTO becomes one normalized portrait.
-- **My Network CSV** restores those same fields without photos. The header now ends in `title_order`, `contact_metadata` and `tag_categories`. The original 32-column files still import as before.
+- **My Network CSV** restores those same fields without photos. The header now ends in `title_order`, `contact_metadata` and `tag_categories`. Imports also accept the original 32-column files. Blank titles are ignored without changing which titles are current or past.
 - **vCard 3.0** restores visible fields and recognizable role summaries. Accounts remain links or notes. Shared numbers, script boundaries, labels and role ownership can be ambiguous.
 - **Google Contacts CSV** restores the main role, visible contact details and labels. Additional roles, accounts and follow-up remain in Notes. Address variants import separately.
 
@@ -345,6 +345,8 @@ machine for this. The Docker image includes the models. Outside Docker, `MYNETWO
 default there) downloads the two files (38.9 MB) once from GitHub at a pinned commit and checks their SHA-256;
 `manual` uses files you place yourself (`mynetwork models fetch|status`) and `off` disables faces.
 
+On a person’s page, choose **Not {name}** to undo a face confirmation and stop suggesting that person for that face.
+
 When models change, the server rescans photos and printed portraits. Where face boxes overlap
 closely, it updates faces in place and keeps your assignments and rejections, including rejections
 for unassigned faces. Settings → Face recognition and `mynetwork models status` show how many
@@ -385,6 +387,8 @@ If either target is out of reach, there is no suggestion. Only **Use suggested v
 
 Create a token in Settings → API tokens or with `mynetwork token create <name> [--scope read|write]`. Tokens are
 stored hashed; a read token cannot change anything.
+
+The [HTTP API reference](docs/api.md) lists every route and who can call it.
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"

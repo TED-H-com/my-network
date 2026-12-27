@@ -683,3 +683,64 @@ it("emits usable profile links and keeps a printed website verbatim", () => {
 		"URL:https://line.me/R/ti/p/%40%E7%AF%84%E4%BE%8B%20shop\r\n",
 	);
 });
+
+it.each([
+	["ดาว", "th"],
+	["نور", "ar"],
+	["Луна", "und-Cyrl"],
+])("tags the local script of %s in the complete export", (name, language) => {
+	const text = toVCards([person({ name: bilingual(name) })], complete);
+	expect(text).toContain(`LANGUAGE=${language}:${name}`);
+});
+
+it("preserves a whitespace spelling and omits invalid revision and empty relationship fields", () => {
+	const p = person({
+		name: bilingual("   "),
+		updatedAt: "unknown",
+		cards: [
+			{
+				id: "card",
+				receivedDate: null,
+				occasion: "",
+				introducerText: "",
+				introducerPersonId: null,
+				note: "",
+				identityIds: [],
+				images: [],
+				createdAt: "2026-03-01T00:00:00Z",
+			},
+		],
+	});
+	expect(splitStructuredName(p.name.local)).toEqual(["   ", "", "", "", ""]);
+	const text = toVCards([p], options);
+	expect(text).not.toContain("REV:");
+	expect(text).not.toContain("NOTE:");
+});
+
+it("exports a preferred number and an existing profile URL with encoded spaces", () => {
+	const p = person({
+		contacts: [
+			contact("mobile", "0912345678", { isPrimary: true }),
+			contact("linkedin", "https://www.linkedin.com/in/yu lin"),
+		],
+	});
+	const text = toVCards([p], options);
+	expect(text).toContain("TEL;TYPE=CELL,PREF:0912345678");
+	expect(text).toContain("URL:https://www.linkedin.com/in/yu%20lin");
+});
+
+it("marks an unknown end date on a former role and omits blank titles", () => {
+	const p = person({
+		identities: [
+			role({
+				isCurrent: false,
+				startDate: "2020-01-01",
+				titles: [title("", ""), title("", "Editor")],
+			}),
+		],
+	});
+	const [card] = parseVCards(toVCards([p], { ...options, language: "en" }));
+	expect(card?.note).toBe(
+		"Past identity: 範例科技 / Example Co. — 研發 / R&D\n  Past title: Editor\n  Period: 2020-01-01 to ?",
+	);
+});
