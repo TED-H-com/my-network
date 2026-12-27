@@ -153,6 +153,8 @@ interface NoteSequence {
 }
 
 export interface PersonMergeRecord {
+	/** Every tag and face rejection copied by this merge was marked. */
+	copyMarkers?: true;
 	reviewChanges?: ReviewChange[];
 	roleReviewIds?: string[];
 	clearedIntroductions?: Array<{ cardId: string; introducerId: string }>;
@@ -1091,6 +1093,7 @@ export async function mergePeople(
 		const roleReviewIds = await askAboutRoles(tx, at, keptId, plan);
 		const record: PersonMergeRecord = {
 			version: 1,
+			copyMarkers: true,
 			...pair,
 			mergedStatus,
 			fields,
@@ -1949,6 +1952,9 @@ async function removeMergeCopies(tx: Tx, record: UndoRecord): Promise<UndoNotice
 			.where("person_id", "=", keptId)
 			.where("copied_by_merge", "=", mergeId)
 			.execute();
+
+	// A null marker now belongs to the keeper, even if both links came from one import.
+	if (record.copyMarkers === true) return {};
 
 	const people = [keptId, mergedId];
 	const tags = await inChunks(record.tagIds, (ids) =>

@@ -295,7 +295,7 @@ async function mergeChain(depth: number) {
 	const { ctx } = fixture();
 	const { extra, kept } = await mergeLinkedPair();
 	// Keep the two real Google links and extend their chain with unlinked
-	// intermediate records in one insert. Only the number of edges varies.
+	// intermediate records in batches. Only the number of edges varies.
 	const merged = await ctx.db
 		.selectFrom("person")
 		.selectAll()
@@ -307,7 +307,8 @@ async function mergeChain(depth: number) {
 		parent = row.id;
 		return row;
 	});
-	await ctx.db.insertInto("person").values(intermediate).execute();
+	for (const rows of transactions.chunk(intermediate, 100))
+		await ctx.db.insertInto("person").values(rows).execute();
 	await ctx.db.updateTable("person").set({ merged_into: parent }).where("id", "=", extra).execute();
 	return { extra, kept };
 }
@@ -390,6 +391,31 @@ it("rechecks the full depth and link state past an unlinked fiftieth person", as
 		keptId: kept,
 		payload_json: null,
 	});
+});
+
+it("finds the keeper across 900 people and rejects a cycle in the chain", async () => {
+	const { ctx } = fixture();
+	const { extra, kept } = await mergeChain(899);
+	const { resource_name } = await link(extra);
+	const read = () =>
+		readMergedState(ctx.db, [
+			{ keptId: kept, mergedId: extra, mergedName: "First", linkedResourceName: resource_name },
+		]);
+	expect((await read()).get(extra)).toMatchObject({ keptId: kept, depth: 899 });
+	const middle = await ctx.db
+		.selectFrom("person")
+		.select("id")
+		.where("status", "=", "merged")
+		.orderBy("id")
+		.offset(450)
+		.limit(1)
+		.executeTakeFirstOrThrow();
+	await ctx.db
+		.updateTable("person")
+		.set({ status: "merged", merged_into: middle.id })
+		.where("id", "=", kept)
+		.execute();
+	await expect(read()).rejects.toMatchObject({ code: "bad_request" });
 });
 
 it("fails the batch read and send with bad_request for a person merge cycle", async () => {

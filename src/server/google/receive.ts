@@ -3,7 +3,7 @@ import type { GoogleReceive } from "../../shared/google.ts";
 import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Db } from "../db/schema.ts";
-import { chunk, inChunks } from "../db/util.ts";
+import { chunk, inChunks, writeTransaction } from "../db/util.ts";
 import { loadPersonDetails } from "../domain/people-read.ts";
 import { closeReviewItems, reviewPayload } from "../domain/review.ts";
 import { defaultRegion, readSetting } from "../domain/settings.ts";
@@ -12,7 +12,14 @@ import type { JobRun } from "../jobs/worker.ts";
 import { incomingPlan, instant } from "./incoming.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease, googleBusy } from "./lease.ts";
-import { askGoogle, linkedResourceNames, readLinkedCopies, reconcileGoogleLinks } from "./links.ts";
+import {
+	askGoogle,
+	linkedResourceNames,
+	moveReservations,
+	readLinkedCopies,
+	reconcileGoogleLinks,
+	sharedReservations,
+} from "./links.ts";
 import { googlePerson } from "./mapping.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, type Connection, connectionParams, peopleApi, type Remote } from "./people.ts";
@@ -95,16 +102,41 @@ export async function checkMissing(
 				.where("deleted_in_google", "=", 0)
 	).execute();
 	const missing = links.map((link) => link.resource_name).filter((name) => !listed.has(name));
-	for (const batch of chunk(missing, batchSize)) {
+	await checkReservations(ctx, api, cancelled, { listed, missing, entries });
+}
+
+// A full read can share the lookup with missing links. An apply has only a
+// saved preview, so look up the reservations again before committing rows.
+export async function checkReservations(
+	ctx: AppContext,
+	api: ReturnType<typeof peopleApi>,
+	cancelled: () => Promise<boolean>,
+	page?: { listed: Map<string, Connection>; missing: string[]; entries: Connection[] },
+) {
+	const missing = new Set(page?.missing);
+	const targets = await sharedReservations(ctx.db);
+	const names = new Set(missing);
+	for (const target of targets) if (!page?.listed.has(target)) names.add(target);
+	const redirects = new Map<string, string>();
+	for (const batch of chunk([...names], batchSize)) {
 		if (await cancelled()) return;
 		const copies = await readLinkedCopies(ctx.db, api, new Set(batch));
 		for (const name of batch) {
 			const remote = copies.get(name);
-			const entry = remote && listed.get(remote.resourceName);
+			if (remote && targets.has(name) && name !== remote.resourceName)
+				redirects.set(name, remote.resourceName);
+			// A reservation alone must never reach receive's ownership plan.
+			if (!page || !missing.has(name)) continue;
+			const entry = remote && page.listed.get(remote.resourceName);
 			if (entry) entry.names.push(name);
-			else entries.push({ names: [name], remote: remote ?? null });
+			else page.entries.push({ names: [name], remote: remote ?? null });
 		}
 	}
+	if (redirects.size)
+		await writeTransaction(ctx.db, async (tx) => {
+			await currentGoogleLease()?.verify(tx);
+			await moveReservations(tx, redirects);
+		});
 }
 
 // Resolve all names against one snapshot, including contacts on separate pages.
@@ -131,7 +163,12 @@ async function processCopies(
 	const linked = new Map(links.map((link) => [link.resource_name, link]));
 	const copies = new Map<string, Remote>();
 	const deleted = new Set<string>();
+	const redirects = new Map<string, string>();
 	for (const { names, remote } of entries) {
+		// Incremental listings include previousResourceNames, even for stopped aliases.
+		if (!reserved && remote)
+			for (const name of names)
+				if (name !== remote.resourceName) redirects.set(name, remote.resourceName);
 		const matches = names.filter((name) => linked.has(name));
 		if (result.unlinked !== undefined && remote && !names.some((name) => reserved?.has(name)))
 			result.unlinked++;
@@ -142,6 +179,7 @@ async function processCopies(
 			else deleted.add(name);
 		}
 	}
+	await moveReservations(tx, redirects);
 	const questions = await inChunks(
 		links.map((link) => link.person_id),
 		(ids) =>

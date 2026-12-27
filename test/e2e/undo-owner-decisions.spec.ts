@@ -5,6 +5,7 @@ import { photoResultSchema } from "../../src/shared/api.ts";
 import { editFromDetail, type PersonEdit } from "../../src/shared/edit.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { renderTestCard } from "../helpers/images.ts";
+import { legacyMergeRecord } from "../helpers/legacy-merge.ts";
 import { fillRoleCards } from "../helpers/merge-cards.ts";
 import { contact, identity, person } from "../helpers/people.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
@@ -193,6 +194,7 @@ for (const language of ["en", "zh-TW"] as const) {
 					(await api.post(`${path}/merge`, { data: { mergedId: source.id } })).ok(),
 				).toBeTruthy();
 			// Reproduce a legacy backup whose associations have ambiguous timestamps.
+			await legacyMergeRecord(store.db, second.id);
 			for (const table of ["person_tag", "face_rejection"] as const)
 				await store.db
 					.updateTable(table)

@@ -6,6 +6,7 @@ import type { Db, GoogleLinkTable, ReviewItemTable } from "../db/schema.ts";
 import { chunk, inChunks } from "../db/util.ts";
 import { closeReviewItems, type NewReviewItem } from "../domain/review.ts";
 import { currentGoogleLease } from "./lease.ts";
+import { hasSharedLinks, moveReservations } from "./links.ts";
 
 // An answer can change only the payload (Decide later), close the question,
 // or advance the link. Read all three with ownership in the same statement.
@@ -200,8 +201,10 @@ export class UpdateWrites {
 				.from("moves")
 				.set((eb) => ({ resource_name: eb.ref("moves.new_name") }))
 				.whereRef("resource_name", "=", "moves.old_name")
-				.returning("person_id")
+				.returning(["person_id", hasSharedLinks().as("hasAliases")])
 				.execute();
+			// Keep the ordinary batch to one rename statement when there are no aliases.
+			if (moved[0]?.hasAliases) await moveReservations(tx, new Map(part));
 			await closeReviewItems(
 				tx,
 				at,

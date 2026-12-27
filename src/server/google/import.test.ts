@@ -22,7 +22,7 @@ import { getPerson, savePerson } from "../domain/people.ts";
 import { reviewPayload } from "../domain/review.ts";
 import { answerReviewItem } from "../domain/review-actions.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
-import { createTag } from "../domain/tags.ts";
+import { createTag, mergeTags } from "../domain/tags.ts";
 import * as queue from "../jobs/queue.ts";
 import { getJob } from "../jobs/queue.ts";
 import {
@@ -162,6 +162,46 @@ it("previews every page, excludes stopped and renamed links, and finds stored an
 		at: ctx.now().toISOString(),
 	});
 	expect(await links()).toEqual([{ ...link, deleted_in_google: 1 }]);
+});
+
+it("keeps a folded managed label when Google imports both tag links in the same millisecond", async () => {
+	const {
+		ctx,
+		connect,
+		control: { google },
+		advance,
+	} = fixture();
+	await connect();
+	for (const name of ["customer", "client"]) {
+		const tag = await createTag(ctx, { name, category: "custom" }, "owner");
+		const group = google.addGroup(name, [{ key: "myNetworkTag", value: tag.id }]);
+		google.edit(`people/${name}`, {
+			names: [{ givenName: name }],
+			memberships: [...memberships, membership(group.resourceName)],
+		});
+	}
+	const { previewId, contacts } = await preview();
+	const { created } = await apply(
+		previewId,
+		contacts.map(({ position }) => ({ position, action: "new" })),
+	);
+	const [keeper, source] = created.map((row) => row.personId);
+	expect.assert(keeper && source);
+	const tagLink = (id: string) =>
+		ctx.db
+			.selectFrom("person_tag")
+			.selectAll()
+			.where("person_id", "=", id)
+			.executeTakeFirstOrThrow();
+	const own = await tagLink(keeper);
+	const copied = await tagLink(source);
+	expect(own.source).toBe("user");
+	expect(copied).toMatchObject({ created_at: own.created_at, source: own.source });
+	advance(1000);
+	await mergePeople(ctx, keeper, source, "owner");
+	await mergeTags(ctx, copied.tag_id, own.tag_id, "owner");
+	expect(await undoMergePeople(ctx, source, "owner")).toEqual({ keptId: keeper });
+	expect(await tagLink(keeper)).toEqual({ ...own, tag_id: copied.tag_id });
 });
 
 it("imports bilingual fields, verbatim addresses, birthdays and only managed labels", async () => {

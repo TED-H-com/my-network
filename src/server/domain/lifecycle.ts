@@ -30,7 +30,7 @@ import {
 	transferred,
 } from "./merge-values.ts";
 import { refreshPersonSearch } from "./people-read.ts";
-import { closeReviewItems } from "./review.ts";
+import { closeReviewItems, reviewPayload } from "./review.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 
 /**
@@ -643,13 +643,25 @@ async function eraseSharedReviews(
 	for (const row of await db.selectFrom("review_item").selectAll().execute()) {
 		let payload_json = clean(row);
 		if (payload_json === row.payload_json) continue;
-		if (payload_json && row.kind === "google_deleted" && row.status === "open" && row.person_id) {
-			const resourceName = await detachSharedLink(
-				db,
-				row.person_id,
-				JSON.parse(payload_json).resourceName,
-			);
-			payload_json = resourceName ? JSON.stringify({ resourceName }) : null;
+		if (
+			payload_json &&
+			row.kind === "google_deleted" &&
+			row.person_id &&
+			(row.status === "open" ||
+				(row.status === "resolved" &&
+					JSON.parse(row.resolution_json ?? "null")?.decision === "stop"))
+		) {
+			const original = reviewPayload(row, "google_deleted");
+			if (original.mergedWith) {
+				const resourceName = await detachSharedLink(
+					db,
+					row.person_id,
+					original.resourceName,
+					original.mergedWith.resourceName,
+					row.status === "resolved",
+				);
+				payload_json = resourceName ? JSON.stringify({ resourceName }) : null;
+			}
 		}
 		if (payload_json === null) {
 			removed.add(row.id);
