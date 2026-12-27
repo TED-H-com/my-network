@@ -865,6 +865,46 @@ export const faceSettingsInputSchema = z
 		message: "Must be at least the suggestion threshold",
 	});
 
+const pairSummarySchema = z.object({
+	count: z.int().nonnegative(),
+	min: z.number().nullable(),
+	median: z.number().nullable(),
+	max: z.number().nullable(),
+});
+
+export const calibrationRule = { people: 5, different: 100, missPercent: 5 } as const;
+
+export const faceCalibrationSchema = z.object({
+	model: z.string(),
+	current: faceSettingsSchema,
+	peopleWithMultipleFaces: z.int().nonnegative(),
+	same: pairSummarySchema,
+	different: pairSummarySchema,
+	differentTotal: z.int().nonnegative(),
+	/** Null when every different-person pair is included. Overlaps count only once. */
+	sample: z.object({ seed: z.int(), random: z.int(), nearest: z.int() }).nullable(),
+	rows: z
+		.array(
+			z.object({
+				threshold: z.number(),
+				missed: z.int().nonnegative(),
+				falseMatches: z.int().nonnegative(),
+			}),
+		)
+		.length(31),
+	suggestion: faceSettingsInputSchema.nullable(),
+	reason: z.enum(["insufficient", "tooManyMisses", "falseMatchesRemain"]).nullable(),
+});
+export type FaceCalibration = z.infer<typeof faceCalibrationSchema>;
+
+export const calibrationJobSchema = z.object({
+	id: z.string(),
+	status: z.enum(["queued", "running", "done", "cancelled", "failed"]),
+	progress: z.number().min(0).max(1),
+	report: faceCalibrationSchema.nullable(),
+});
+export type CalibrationJob = z.infer<typeof calibrationJobSchema>;
+
 export const aiSettingsViewSchema = z.object({
 	provider: z.enum(AI_PROVIDERS).nullable(),
 	model: z.string(),

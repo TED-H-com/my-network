@@ -27,8 +27,8 @@ export async function signOutDescription(t: TranslateFn, message: string) {
 	return count ? `${message} ${t("admin.unsent", { count })}` : message;
 }
 
-export function useAction<T>(
-	fn: () => Promise<T>,
+export function useAction<T, Input = void>(
+	fn: (input: Input) => Promise<T>,
 	refresh: "settings" | "session" | "all" | "none" = "settings",
 	saved = false,
 ) {

@@ -255,6 +255,18 @@ GB18030、Shift_JIS 或 EUC-KR。預覽會列出可能重複的人，相符的�
 會列出已確認的人臉中，已使用目前模型、等待重新掃描和重新掃描後未找到的數量。未找到的人臉仍會連結到原本的
 聯絡人，但不參與比對。您可以在設定中查看原本的裁切圖，逐一決定保留或移除人臉，原始照片和名片都會保留。
 
+在「設定 → 人臉辨識」選擇「**用我的聯絡人量測**」，或執行 `mynetwork models calibrate`（加上 `--json`
+可輸出 JSON）。伺服器只在本機比對使用目前模型且已確認的人臉，包含已封存的聯絡人。合併後的人臉歸入保留的
+聯絡人。圖片和人臉資料都不會傳給 AI 服務商。
+
+報表列出各門檻下的漏判（同一人的相似度低於門檻）和誤判（不同人的相似度達到門檻）組數。同一人的配對全部
+納入。不同人的配對超過 100,000 組時，每張臉取其他人中最相似的一張，再用固定種子隨機抽取 10,000 組，
+重複只算一次。這種抽樣會提高長相相似者的占比。量測途中可在設定中取消。
+
+至少要有 5 人各有兩張以上已確認的人臉，且不同人的配對達 100 組，才會提供建議。在 0.30 到 0.60 之間，
+主動詢問採本次量測無誤判的最低門檻，候選採漏判不超過 5% 的最高門檻，且不高於主動詢問門檻。
+任一條件無法達成時就不提供建議。選擇「**套用建議值**」才會儲存量測結果。
+
 手動調整名片或由伺服器自動轉正時，伺服器會依新的裁切範圍移動已確認的人臉框，再重新掃描。若使用同一個模型，
 即使人臉框偏移，系統也能透過高度相似的人臉特徵認出已確認的肖像。若肖像完全落在裁切範圍外，原本的縮圖仍會
 連結到該聯絡人。
@@ -316,7 +328,7 @@ mynetwork backup [--no-photos] | restore <file>
 mynetwork ai usage [--month YYYY-MM] [--json]
 mynetwork ai limits [--calls <n|clear>] [--tokens <n|clear>] [--warning <percent>] [--json]
 mynetwork ai limits --clear
-mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
+mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--check-ai]
 ```
 
 `mynetwork <指令> --help` 會說明每個選項。在 Docker 內請在前面加上 `docker compose exec my-network`。

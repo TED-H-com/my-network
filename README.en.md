@@ -291,6 +291,20 @@ confirmed faces are current, pending or unmatched. Unmatched faces stay linked b
 from matching. In Settings you can review their old crops and keep or remove each face without
 deleting the photo or card.
 
+In Settings → Face recognition, choose **Measure on my contacts**, or run `mynetwork models calibrate`
+(add `--json` for JSON). The server compares only confirmed faces on the current model, locally. Archived
+people count and merged contacts count as the person kept. No images or face data go to an AI provider.
+
+The report counts same-person pairs below each threshold (misses) and different-person pairs at or above
+it (false matches). It includes all same-person pairs. Above 100,000 different-person pairs it keeps each
+face’s closest match to another person plus 10,000 random pairs with a fixed seed, counting overlaps once.
+This sample favors lookalikes. You can cancel the measurement in Settings.
+
+Suggestions require at least five people with two or more confirmed faces each and 100 different-person
+pairs. From 0.30 to 0.60, the prompt uses the lowest threshold with no measured false matches. The
+candidate uses the highest threshold missing at most 5% of same-person pairs, capped at the prompt.
+If either target is out of reach, there is no suggestion. Only **Use suggested values** applies the result.
+
 When you adjust a card or the server turns it upright, the server moves confirmed face boxes to
 the new crop and scans it again. With the same model, a strong resemblance can also identify a
 confirmed portrait whose box shifted. If the crop cuts out the portrait, its saved thumbnail
@@ -354,7 +368,7 @@ mynetwork backup [--no-photos] | restore <file>
 mynetwork ai usage [--month YYYY-MM] [--json]
 mynetwork ai limits [--calls <n|clear>] [--tokens <n|clear>] [--warning <percent>] [--json]
 mynetwork ai limits --clear
-mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
+mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--check-ai]
 ```
 
 `mynetwork <command> --help` describes every option. In Docker, prefix with `docker compose exec my-network`.

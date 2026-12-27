@@ -15,13 +15,15 @@ import { schemaVersion } from "../../src/server/domain/backup.ts";
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
 import { savePerson } from "../../src/server/domain/people.ts";
 import { FACE_MODEL_FILES, FACE_MODEL_ID } from "../../src/server/face/models.ts";
+import { faceCalibrationSchema } from "../../src/shared/api.ts";
 import { emptyExtraction } from "../../src/shared/extraction.ts";
 import { MOCK_API_KEY } from "../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../tools/mock-upstream/testkit.ts";
+import { seedCalibration } from "../helpers/calibration.ts";
 import { embedding, insertFace, insertPhoto } from "../helpers/faces.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { wangDaming } from "../helpers/people.ts";
-import { TEST_PG_URL, testSchema } from "../helpers/runtime.ts";
+import { createTestRuntime, TEST_PG_URL, testSchema } from "../helpers/runtime.ts";
 
 // Each test starts the CLI several times as a child process. On a busy four-core CI runner one start
 // can take seconds, so these tests get more time than the suite's default.
@@ -468,6 +470,35 @@ it("reports missing and damaged models and fails on an unreadable directory", as
 });
 
 const installed = resolve(process.env.MYNETWORK_MODEL_DIR ?? "models");
+it.skipIf(!FACE_MODEL_FILES.every((f) => existsSync(join(installed, f.name))))(
+	"prints calibration requirements and the measured report without fetching models",
+	async () => {
+		const runtime = await createTestRuntime();
+		const { dataDir, ctx } = runtime;
+		const env: Record<string, string> = {
+			MYNETWORK_MODEL_DIR: installed,
+			MYNETWORK_FACE_MODELS: "manual",
+		};
+		if (TEST_PG_URL !== null) {
+			env.MYNETWORK_BACKEND = "supabase";
+			env.MYNETWORK_SUPABASE_URL = "http://127.0.0.1";
+			env.MYNETWORK_SUPABASE_SERVICE_KEY = "test";
+			env.MYNETWORK_SUPABASE_DB_URL = TEST_PG_URL;
+			env.MYNETWORK_SUPABASE_SCHEMA = testSchema(dataDir);
+		}
+		try {
+			const args = ["models", "calibrate"];
+			expect((await cli(args, { env, dataDir })).stdout).toContain("Need at least 5 people");
+			await seedCalibration(ctx, FACE_MODEL_ID);
+			const output = await cli([...args, "--json"], { env, dataDir });
+			const report = faceCalibrationSchema.parse(JSON.parse(output.stdout));
+			expect(report.suggestion).toEqual({ suggestThreshold: 0.5, strongThreshold: 0.56 });
+			expect(report.rows[20]).toEqual({ threshold: 0.5, missed: 0, falseMatches: 1 });
+		} finally {
+			await runtime.dispose();
+		}
+	},
+);
 it.skipIf(!FACE_MODEL_FILES.every((f) => existsSync(join(installed, f.name))))(
 	"reports current, pending and unmatched confirmations in models status",
 	async () => {

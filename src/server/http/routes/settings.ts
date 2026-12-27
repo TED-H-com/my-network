@@ -23,6 +23,11 @@ import { AI_PROVIDERS } from "../../../shared/vocab.ts";
 import { DEFAULT_MODELS, SUGGESTED_MODELS } from "../../ai/models.ts";
 import type { AppContext } from "../../context.ts";
 import { getAiUsage, meteredLLM } from "../../domain/ai-usage.ts";
+import {
+	calibrationStatus,
+	cancelCalibration,
+	queueCalibration,
+} from "../../domain/face-calibration-job.ts";
 import { confirmedFaceCounts, listUnmatchedFaces } from "../../domain/face-status.ts";
 import {
 	getAiSettingsView,
@@ -123,6 +128,15 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 	app.get("/api/settings/face-models", async (c) => c.json(await faceStatus(ctx)));
 	app.get("/api/settings/face-models/unmatched", ownerOnly, async (c) =>
 		c.json(unmatchedFaceSchema.array().parse(await listUnmatchedFaces(ctx))),
+	);
+
+	const calibration = "/api/settings/face-models/calibration";
+	app.post(calibration, ownerOnly, async (c) => c.json(await queueCalibration(ctx), 202));
+	app.get(`${calibration}/:id`, async (c) =>
+		c.json(await calibrationStatus(ctx, c.req.param("id"))),
+	);
+	app.delete(`${calibration}/:id`, ownerOnly, async (c) =>
+		c.json(await cancelCalibration(ctx, c.req.param("id"))),
 	);
 
 	app.post("/api/settings/face-models/install", ownerOnly, async (c) => {
