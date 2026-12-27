@@ -43,6 +43,7 @@ export function keysToRefresh(event: ServerEvent): readonly QueryKeyRoot[] {
 			return ["review", "dashboard", "people", "person", "cards", "card", "tags"];
 		case "system":
 			return ["settings", "dashboard", "cards", "card", "people", "person"];
+		case "duplicateScan":
 		case "job":
 			return [];
 	}
@@ -61,6 +62,12 @@ export function parseServerEvent(data: string): ServerEvent | null {
 }
 
 export function refreshFor(client: QueryClient, event: ServerEvent): void {
+	if (event.type === "duplicateScan") {
+		// Avoid a status request for every batch. The active query polls for the worker's
+		// final commit, and reconnecting reads the persisted counts.
+		const { type: _, ...scan } = event;
+		client.setQueryData(queryKeys.duplicateScan, scan);
+	}
 	for (const root of keysToRefresh(event)) {
 		void client.invalidateQueries({ queryKey: [root] });
 	}
@@ -73,6 +80,7 @@ export const LISTENED_EVENT_TYPES = [
 	"organization",
 	"tags",
 	"review",
+	"duplicateScan",
 	"system",
 ] as const satisfies readonly ServerEvent["type"][];
 

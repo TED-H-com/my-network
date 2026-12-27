@@ -128,6 +128,7 @@ read, and you type the details yourself.
   feed (ICS) your phone calendar can subscribe to.
 - **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
   question you answer; merges are reversible.
+  In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
 - **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
   follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
@@ -364,6 +365,7 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
 mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
 mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
+mynetwork scan-duplicates
 mynetwork backup [--no-photos] | restore <file>
 mynetwork ai usage [--month YYYY-MM] [--json]
 mynetwork ai limits [--calls <n|clear>] [--tokens <n|clear>] [--warning <percent>] [--json]

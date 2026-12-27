@@ -21,6 +21,7 @@ import { personDetailSchema } from "../../../shared/model.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { createCard } from "../../domain/cards.ts";
 import { confirmCard } from "../../domain/confirm.ts";
+import { createCardWork } from "../../domain/pipeline.ts";
 import { saveAiSettings } from "../../domain/settings.ts";
 
 describe("people over HTTP", () => {
@@ -215,7 +216,20 @@ describe("people over HTTP", () => {
 		const { id: keptId } = await create();
 		const { id: mergedId } = await create();
 		const scan = await post("/duplicates/scan");
-		expect(duplicateScanSchema.parse(await scan.json())).toEqual({ scanned: 2, opened: 1 });
+		expect(scan.status).toBe(202);
+		const job = duplicateScanSchema.parse(await scan.json());
+		expect(job.state).toBe("queued");
+		const worker = createCardWork(runtime.ctx);
+		await worker.idle();
+		await worker.stop();
+		const result = await client.request(`${root}/duplicates/scan?id=${job.id}`);
+		expect(duplicateScanSchema.parse(await result.json())).toEqual({
+			id: job.id,
+			state: "done",
+			total: 2,
+			scanned: 2,
+			opened: 1,
+		});
 		expect((await list("")).total).toBe(2);
 		const events: ServerEvent[] = [];
 		const unsubscribe = runtime.ctx.events.subscribe((event) => events.push(event));
@@ -333,6 +347,28 @@ describe("people over HTTP", () => {
 		}
 		for (const action of actions)
 			expect((await post(`/missing/${action}`, { mergedId: "other" })).status, action).toBe(404);
+	});
+
+	it("lets write tokens start and cancel a scan and read tokens follow it", async () => {
+		const path = `${root}/duplicates/scan`;
+		const { db, now } = runtime.ctx;
+		const token = async (scope: "read" | "write") => ({
+			Authorization: `Bearer ${(await createApiToken(db, now().toISOString(), { scope, name: scope })).token}`,
+		});
+		const reader = await token("read");
+		const writer = await token("write");
+		expect((await client.anonymous(path, { method: "POST" })).status).toBe(401);
+		expect(await (await client.request(path)).json()).toBeNull();
+		const start = await client.anonymous(path, { method: "POST", headers: writer });
+		expect(start.status).toBe(202);
+		const job = duplicateScanSchema.parse(await start.json());
+		expect(await (await client.anonymous(path, { headers: reader })).json()).toEqual(job);
+		const cancel = `${path}/${job.id}/cancel`;
+		expect((await client.anonymous(cancel, { method: "POST", headers: reader })).status).toBe(403);
+		const stopped = await client.anonymous(cancel, { method: "POST", headers: writer });
+		expect(await stopped.json()).toMatchObject({ id: job.id, state: "cancelled" });
+		expect((await client.request(`${path}?id=missing`)).status).toBe(404);
+		expect((await post("/duplicates/scan/missing/cancel")).status).toBe(404);
 	});
 
 	it("protects all writes, attributes token edits and requires the owner to erase a person", async () => {

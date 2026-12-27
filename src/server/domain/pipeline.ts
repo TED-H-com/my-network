@@ -41,6 +41,7 @@ import {
 	refreshDraftCandidates,
 	storedQuad,
 } from "./cards.ts";
+import { duplicateScanHandlers } from "./duplicate-scan.ts";
 import { CALIBRATION_JOB, runCalibration } from "./face-calibration-job.ts";
 import { detectCardImageFaces, scanPersonPhoto } from "./faces.ts";
 import { readSetting, resolveLlmSettings } from "./settings.ts";
@@ -598,6 +599,7 @@ export function cardJobHandlers(
 		pictures: {
 			[CALIBRATION_JOB]: (payload, run) => runCalibration(ctx, payload, run),
 			[CARD_JOBS.prepare]: (payload, run) => prepareCard(ctx, payload, run),
+			...duplicateScanHandlers(ctx),
 			[CARD_JOBS.faces]: (_payload, run) => backfillFaces(ctx, run),
 		},
 		reading: {
