@@ -35,18 +35,19 @@ import { suggestTagsForPerson } from "../../domain/tag-suggest.ts";
 import { stoppedLinks } from "../../google/sync.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 
-export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
-	async function detail(person: PersonDetail, owner: boolean) {
-		if (owner) {
-			const stopped = await stoppedLinks(ctx.db)
-				.select("resource_name")
-				.where("person_id", "=", person.id)
-				.executeTakeFirst();
-			if (stopped) person.googleStoppedResourceName = stopped.resource_name;
-		}
-		return personDetailSchema.parse(person);
+/** An owner session also sees which Google contact stopped receiving this person. */
+async function personDetail(ctx: AppContext, person: PersonDetail, owner: boolean) {
+	if (owner) {
+		const stopped = await stoppedLinks(ctx.db)
+			.select("resource_name")
+			.where("person_id", "=", person.id)
+			.executeTakeFirst();
+		if (stopped) person.googleStoppedResourceName = stopped.resource_name;
 	}
+	return personDetailSchema.parse(person);
+}
 
+export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get("/api/people", async (c) => {
 		const query = peopleQuerySchema.parse(c.req.query());
 		return c.json(personListSchema.parse(await listPeople(ctx, query)));
@@ -54,7 +55,8 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.get("/api/people/:id", async (c) =>
 		c.json(
-			await detail(
+			await personDetail(
+				ctx,
 				await getPerson(ctx.db, c.req.param("id")),
 				c.get("principal").kind === "session",
 			),
@@ -74,7 +76,7 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		const input = personSaveSchema.parse(jsonTextSchema.parse(await c.req.text()));
 		const person = await savePerson(ctx, c.req.param("id"), input, c.get("principal").actor);
 		ctx.events.publish({ type: "person", personId: person.id });
-		return c.json(await detail(person, c.get("principal").kind === "session"));
+		return c.json(await personDetail(ctx, person, c.get("principal").kind === "session"));
 	});
 
 	app.post("/api/people/:id/contacted", async (c) => {
@@ -89,7 +91,7 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 			followup,
 		);
 		ctx.events.publish({ type: "person", personId: person.id });
-		return c.json(await detail(person, c.get("principal").kind === "session"));
+		return c.json(await personDetail(ctx, person, c.get("principal").kind === "session"));
 	});
 
 	for (const [action, change] of [
@@ -101,7 +103,11 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 			await change(ctx, personId, c.get("principal").actor);
 			ctx.events.publish({ type: "person", personId });
 			return c.json(
-				await detail(await getPerson(ctx.db, personId), c.get("principal").kind === "session"),
+				await personDetail(
+					ctx,
+					await getPerson(ctx.db, personId),
+					c.get("principal").kind === "session",
+				),
 			);
 		});
 	}
