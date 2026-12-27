@@ -18,20 +18,21 @@ export interface ChangeEntry {
  * every write to a person records the state before and after, and nothing ever edits the log.
  */
 export async function recordChange(db: Queryable, at: string, entry: ChangeEntry): Promise<string> {
-	const id = newId();
-	await db
-		.insertInto("change_log")
-		.values({
-			id,
-			group_id: entry.groupId,
-			entity_type: entry.entityType,
-			entity_id: entry.entityId,
-			action: entry.action,
-			before_json: entry.before === undefined ? null : JSON.stringify(entry.before),
-			after_json: entry.after === undefined ? null : JSON.stringify(entry.after),
-			actor: entry.actor,
-			created_at: at,
-		})
-		.execute();
-	return id;
+	const row = changeRow(at, entry);
+	await db.insertInto("change_log").values(row).execute();
+	return row.id;
+}
+
+export function changeRow(at: string, entry: ChangeEntry) {
+	return {
+		id: newId(),
+		group_id: entry.groupId,
+		entity_type: entry.entityType,
+		entity_id: entry.entityId,
+		action: entry.action,
+		before_json: entry.before === undefined ? null : JSON.stringify(entry.before),
+		after_json: entry.after === undefined ? null : JSON.stringify(entry.after),
+		actor: entry.actor,
+		created_at: at,
+	};
 }
