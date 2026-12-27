@@ -187,3 +187,49 @@ it("uses SORT-STRING only as a fallback, independent of field order", () => {
 		expect(card?.reading).toBe(expected);
 	}
 });
+
+it("distinguishes malformed photo URIs, escaped whitespace and raw octet limits", () => {
+	const [card] = parseVCards(
+		[
+			"BEGIN:VCARD",
+			"VERSION:4.0",
+			"FN:Yu Lin",
+			"PHOTO:",
+			"PHOTO:data:image/png",
+			"PHOTO:data:image/jpeg,玉",
+			"PHOTO:data:image/jpeg;base64,%2F9%20j%09%2F",
+			`PHOTO:data:image/png,${"x".repeat(15 * 1024 * 1024 + 1)}`,
+			"END:VCARD",
+		].join("\n"),
+	);
+	expect(card?.photos).toEqual([
+		"invalid",
+		"invalid",
+		"invalid",
+		Buffer.from([255, 216, 255]),
+		"too-large",
+	]);
+});
+
+it("applies labels by language, preserves explicit labels and discards empty list items", () => {
+	const [card] = parseVCards(
+		[
+			"BEGIN:VCARD",
+			"FN:Yu Lin",
+			"X-ABLabel:Unscoped",
+			"TEL;TYPE=,CELL,,:1234567",
+			"CATEGORIES:Bay,,Grove,",
+			"a.ADR;LANGUAGE=en:;;Lane;;;;",
+			'a.ADR;LANGUAGE=zh;LABEL="海路":;;路;;;;',
+			"a.LABEL;LANGUAGE=en:Bay Lane",
+			"a.LABEL;LANGUAGE=zh:Other",
+			"END:VCARD",
+		].join("\n"),
+	);
+	expect(card?.phones).toMatchObject([{ label: "", types: ["CELL"] }]);
+	expect(card?.categories).toEqual(["Bay", "Grove"]);
+	expect(card?.addresses).toMatchObject([
+		{ formattedLabel: "Bay Lane" },
+		{ formattedLabel: "海路" },
+	]);
+});

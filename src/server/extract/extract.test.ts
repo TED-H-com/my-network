@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { AppError } from "../../shared/errors.ts";
 import {
+	bilingualPaths,
 	type CardExtraction,
 	CHECK_REASONS,
 	cardExtractionSchema,
 	checkReason,
+	draftFromExtraction,
 	type ExtractedContact,
 	type ExtractedIdentity,
 	emptyDraft,
@@ -891,5 +893,112 @@ describe("contact details from incomplete and repeated QR codes", () => {
 			{ kind: "line", url: "https://line.me/ti/p/~lin", handle: "lin" },
 			{ kind: "other", url: "lin", handle: "lin" },
 		]);
+	});
+});
+
+describe("review fields and QR evidence", () => {
+	it("keeps only actionable doubts and follows a moved Latin address", () => {
+		const raw = reading({
+			otherText: ["badge"],
+			identities: [identity(), identity({ organizationKind: "other" })],
+			sharedContacts: [
+				contact("address", "", { valueLatin: "Bay Lane" }),
+				contact("address", "Hill Lane"),
+			],
+			uncertain: [
+				"person[0]",
+				"otherText[0]",
+				"missing",
+				"person",
+				"sharedContacts[0]",
+				"sharedContacts[1].valueLatin",
+				"sharedContacts[1].value",
+			].map((path, i) => ({ path, reason: `reading ${i}` })),
+		});
+		const result = finishExtraction(raw);
+		expect(result.uncertain).toEqual([
+			{ path: "sharedContacts[0].valueLatin", reason: "reading 4" },
+			{ path: "sharedContacts[1].valueLatin", reason: "reading 5" },
+		]);
+		expect(result.identities).toMatchObject([{ organizationKind: "company" }]);
+		expect(result.sharedContacts.map((c) => c.valueLatin)).toEqual(["Bay Lane", "Hill Lane"]);
+	});
+
+	it("keeps short lines and distinct emails separate but confirms the local form of a long number", () => {
+		const raw = reading({
+			sharedContacts: [contact("phone", "+886 912 345 678"), contact("email", "yu@bay.example")],
+			uncertain: [{ path: "sharedContacts[0]", reason: "smudge" }],
+		});
+		const qr = emptyQrFacts();
+		qr.phones.push(
+			{ kind: "phone", value: "45679", extension: "" },
+			{ kind: "mobile", value: "0912345678", extension: "" },
+		);
+		qr.emails.push("yu@northbay.example", "YU@NORTHBAY.EXAMPLE");
+		const result = finishExtraction(raw, { qr });
+		expect(result.uncertain).toEqual([]);
+		expect(result.sharedContacts.map((c) => c.value)).toEqual([
+			"+886 912 345 678",
+			"yu@bay.example",
+			"yu@northbay.example",
+			"45679",
+		]);
+	});
+
+	it("keeps QR script boundaries and adds the reading, social link and Latin address", () => {
+		const qr = emptyQrFacts();
+		qr.names.push("林玉 Yu Lin");
+		qr.readings.push("りん".repeat(120));
+		qr.addresses.push("1 Bay Lane");
+		qr.links.push({ kind: "telegram", url: "https://t.me/yu", handle: "yu" });
+		const result = finishExtraction(emptyExtraction(), { qr });
+		expect(result.person).toEqual({ name: { local: "", latin: "" }, reading: "りん".repeat(100) });
+		expect(result.sharedContacts).toMatchObject([
+			{ kind: "telegram", value: "https://t.me/yu", label: "QR" },
+			{ kind: "address", value: "", valueLatin: "1 Bay Lane", label: "QR" },
+		]);
+	});
+
+	it("accepts a reordered QR name without the printed middle name", () => {
+		const raw = reading({
+			person: { name: { local: "", latin: "Yu Dawn Lin" }, reading: "" },
+			uncertain: [{ path: "person.name.latin", reason: "blur" }],
+		});
+		const result = finishExtraction(raw, { qr: { ...emptyQrFacts(), names: ["Lin Yu"] } });
+		expect(result.person).toEqual(raw.person);
+		expect(result.uncertain).toEqual([]);
+	});
+
+	it("distinguishes plain review messages from known checks without details", () => {
+		expect(parseCheckReason("smudge")).toBeNull();
+		expect(parseCheckReason("@other")).toBeNull();
+		const code = CHECK_REASONS.invalidEmail;
+		expect(checkReason(code)).toBe(code);
+		expect(parseCheckReason(code)).toEqual({ code, detail: "" });
+	});
+
+	it("copies contacts and tags into an independent draft with readable script paths", () => {
+		const raw = reading({
+			sharedContacts: [contact("email", "yu@bay.example")],
+			suggestedTags: [{ name: "Books", category: "industry" }],
+			uncertain: [{ path: "sharedContacts[0].value", reason: "blur" }],
+		});
+		const draft = draftFromExtraction(raw);
+		const paths = bilingualPaths("person.name", draft.person.name);
+		expect(paths.map((path) => readFieldPath(draft, path))).toEqual(["王大明", "David Wang"]);
+		expect(bilingualPaths("person.name", emptyDraft().person.name)).toEqual([]);
+		for (const path of ["person.name.", "person[0]", ""])
+			expect(readFieldPath(draft, path)).toBeUndefined();
+		const [point] = draft.sharedContacts;
+		const [tag] = draft.tags;
+		const [doubt] = draft.uncertain;
+		if (!point || !tag || !doubt) throw new Error("Missing draft fields");
+		expect(readFieldPath(draft, doubt.path)).toBe(point.value);
+		point.value = "new@bay.example";
+		tag.name = "Design";
+		doubt.reason = "checked";
+		expect(raw.uncertain[0]?.reason).toBe("blur");
+		expect(raw.sharedContacts[0]?.value).toBe("yu@bay.example");
+		expect(raw.suggestedTags[0]?.name).toBe("Books");
 	});
 });

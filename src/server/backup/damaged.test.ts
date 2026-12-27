@@ -22,6 +22,7 @@ import {
 	verifyBackup,
 	writeBackup,
 } from "./index.ts";
+import { BACKUP_COLUMNS } from "./tables.ts";
 
 const options = {
 	appVersion: "1",
@@ -298,6 +299,7 @@ it("rejects a truncated ZIP", async () => {
 
 it.each([
 	{ pathName: setting, limit: 64 },
+	{ pathName: "manifest.json", limit: 144 },
 	{ pathName: `blobs/${key}`, limit: 256 },
 ])("enforces the $limit MiB limit on decompressed data", async ({ pathName, limit }) => {
 	const zip = new ZipFile();
@@ -314,7 +316,10 @@ it.each([
 	await writing;
 	await expect(verifyBackup(path)).rejects.toMatchObject({
 		...invalid,
-		message: expect.stringContaining(`${limit} MiB`),
+		message:
+			pathName === "manifest.json"
+				? "Backup manifest too large"
+				: expect.stringContaining(`${limit} MiB`),
 	});
 });
 
@@ -357,4 +362,94 @@ it("honors cancellation before verification opens the archive", async () => {
 		...invalid,
 		message: "Cancelled",
 	});
+});
+
+it("rejects a local ZIP name that disagrees with the index", async () => {
+	await repack();
+	const bytes = await readFile(path);
+	bytes.write("x", bytes.indexOf(setting));
+	await writeFile(path, bytes);
+	await refused({ ...invalid, message: "Inconsistent ZIP entry header" });
+});
+
+it("rejects a bad ZIP checksum even when manifest JSON still parses", async () => {
+	await repack();
+	const bytes = await readFile(path);
+	const offset = bytes.indexOf('"appVersion":"1"');
+	expect(offset).toBeGreaterThan(0);
+	bytes.write("2", offset + '"appVersion":"'.length);
+	await writeFile(path, bytes);
+	await expect(readBackupManifest(path)).rejects.toMatchObject({
+		...invalid,
+		message: "ZIP checksum or size mismatch",
+	});
+});
+
+it("rejects a stray file outside the table and picture directories", async () => {
+	await repack(new Map(original).set("info.txt", Buffer.from("extra")));
+	await expect(readBackupManifest(path)).rejects.toMatchObject({
+		...invalid,
+		message: "Invalid backup entry name",
+	});
+});
+
+async function replaceRows(table: string, rows: unknown[]) {
+	const copy = structuredClone(manifest);
+	const entry = copy.tables.find((t) => t.name === table);
+	if (!entry) throw new Error("Missing table");
+	const data = Buffer.from(rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+	entry.rows = rows.length;
+	entry.sha256 = sha256Hex(data);
+	await repack(
+		new Map(original)
+			.set(`data/${table}.ndjson`, data)
+			.set("manifest.json", Buffer.from(JSON.stringify(copy))),
+	);
+}
+
+it.each([
+	["not encoded", "Invalid binary column in face"],
+	[{ $bytes: "YQ" }, "Invalid base64"],
+] as const)("rejects malformed face data %j before restoring", async (embedding, message) => {
+	const row = Object.fromEntries(BACKUP_COLUMNS.face.map((key) => [key, null]));
+	await replaceRows("face", [{ ...row, id: "portrait", embedding }]);
+	await refused({ ...invalid, message });
+});
+
+it.each([
+	[{ key: 42 }, "Invalid backup primary key"],
+	[{ value_json: {} }, "Invalid value in setting"],
+] as const)(
+	"refuses invalid setting fields %j with a matching checksum",
+	async (change, message) => {
+		await replaceRows("setting", [
+			{
+				key: "theme",
+				value_json: '"light"',
+				updated_at: options.createdAt.toISOString(),
+				...change,
+			},
+		]);
+		await refused({ ...invalid, message });
+	},
+);
+
+it("rejects an unterminated final setting", async () => {
+	const row = original.get(setting);
+	if (!row) throw new Error("Missing setting");
+	await repack(new Map(original).set(setting, row.subarray(0, -1)));
+	await refused({ ...invalid, message: "Unterminated backup row in setting" });
+});
+
+it("checks duplicate, missing and unaccounted picture keys before writing", async () => {
+	const row = JSON.parse(original.get("data/blob.ndjson")?.toString() ?? "");
+	const other = sha256Hex(Buffer.from("another picture"));
+	await replaceRows("blob", [row, row]);
+	await refused({ ...invalid, message: "Duplicate blob row" });
+	await changeManifest((copy) => {
+		copy.missingBlobs.push(other);
+	});
+	await refused({ ...invalid, message: "Unknown missing blob" });
+	await replaceRows("blob", [row, { ...row, sha256: other }]);
+	await refused({ ...invalid, message: "Unaccounted for blob" });
 });
