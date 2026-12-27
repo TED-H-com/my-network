@@ -14,13 +14,8 @@ import { createCard, getCardDetail } from "./cards.ts";
 import { currentMerge } from "./changelog.ts";
 import { confirmCard } from "./confirm.ts";
 import { deletePerson } from "./lifecycle.ts";
-import {
-	mergeIdentities,
-	mergePeople,
-	type PersonMergeRecord,
-	undoMergeIdentities,
-	undoMergePeople,
-} from "./merge.ts";
+import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
+import type { PersonMergeRecord } from "./merge-record.ts";
 import { savePerson } from "./people.ts";
 import { snapshotPersonEdit } from "./people-read.ts";
 import { getReviewRow, openReviewItem, reviewPayload } from "./review.ts";

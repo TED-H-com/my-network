@@ -25,6 +25,7 @@ import {
 } from "../../ui/index.ts";
 import { ReviewRoles } from "../people/MergeRole.tsx";
 import { laterRoleMergeLink, personUndoMessage } from "../people/Undo.tsx";
+import type { Answer } from "./answer.ts";
 import { Corrections } from "./Corrections.tsx";
 import { GoogleConflict, GoogleDeleted, GoogleMerged } from "./GoogleQuestions.tsx";
 import { GoogleUpdate } from "./GoogleUpdate.tsx";
@@ -32,8 +33,6 @@ import { answerSubject, byCategory } from "./logic.ts";
 import { Duplicate, Faces } from "./MatchQuestions.tsx";
 import { useReviewNotice } from "./ReviewNotices.tsx";
 import { linkStyle, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
-
-export type Answer = (value: ReviewAnswer) => void;
 
 function Suggestions({ payload, answer }: { payload: TagSuggestionPayload; answer: Answer }) {
 	const t = useT();

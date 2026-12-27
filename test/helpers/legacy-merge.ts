@@ -1,6 +1,6 @@
 import type { Db } from "../../src/server/db/schema.ts";
 import { currentMerge } from "../../src/server/domain/changelog.ts";
-import type { PersonMergeRecord } from "../../src/server/domain/merge.ts";
+import type { PersonMergeRecord } from "../../src/server/domain/merge-record.ts";
 
 /** Reproduce the merge history that accompanied unmarked rows before 0008. */
 export async function legacyMergeRecord(db: Db, source: string) {

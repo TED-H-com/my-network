@@ -18,7 +18,8 @@ import { currentRoleMerges, mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
 import { type IdentityMergeRecord, sameTitle } from "./identity-merge.ts";
-import { checkGoogleDelete, type PersonMergeRecord } from "./merge.ts";
+import { checkGoogleDelete } from "./merge.ts";
+import type { PersonMergeRecord } from "./merge-record.ts";
 import {
 	contributedNote,
 	contributionIndex,
