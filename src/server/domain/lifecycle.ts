@@ -485,20 +485,7 @@ async function erasureReferences(db: Queryable, ids: string[], deleteCards: bool
 	return { references, cardIds };
 }
 
-/** Both halves of a merge share one group. Visit them in change-log order so a
- * transfer is visible only between its own merge and the matching undo. */
-async function eraseSharedSnapshots(
-	db: Queryable,
-	ids: string[],
-	deleteCards: boolean,
-	masterKey: Buffer,
-	at: string,
-) {
-	const erased = new Set(ids);
-	const { references, cardIds } = await erasureReferences(db, ids, deleteCards);
-	const windows = new Map<string, MergeWindow[]>();
-	const active = (id: string, at: string) =>
-		(windows.get(id) ?? []).filter((w) => w.start < at && (!w.end || at < w.end));
+async function loadRelatedMerges(db: Queryable, ids: string[]) {
 	const links = await db
 		.selectFrom("change_log as source")
 		.innerJoin("change_log as keeper", "keeper.group_id", "source.group_id")
@@ -533,6 +520,26 @@ async function eraseSharedSnapshots(
 		);
 		for (const [group, undo] of reverted) ends.set(group, undo.id);
 	}
+	return { related, json, ends };
+}
+
+function activeTransfers(history: MergeWindow[] | undefined, at: string) {
+	return (history ?? []).filter((w) => w.start < at && (!w.end || at < w.end));
+}
+
+/** Both halves of a merge share one group. Visit them in change-log order so a
+ * transfer is visible only between its own merge and the matching undo. */
+async function eraseSharedSnapshots(
+	db: Queryable,
+	ids: string[],
+	deleteCards: boolean,
+	masterKey: Buffer,
+	at: string,
+) {
+	const erased = new Set(ids);
+	const { references, cardIds } = await erasureReferences(db, ids, deleteCards);
+	const windows = new Map<string, MergeWindow[]>();
+	const { related, json, ends } = await loadRelatedMerges(db, ids);
 	const update = async (id: string, after: unknown) => {
 		const after_json = JSON.stringify(after);
 		if (after_json !== json.get(id))
@@ -572,8 +579,8 @@ async function eraseSharedSnapshots(
 			if (!erased.has(keeper)) track(data, record.originals);
 			continue;
 		}
-		const incoming = active(source, row.id);
-		const current = active(keeper, row.id);
+		const incoming = activeTransfers(windows.get(source), row.id);
+		const current = activeTransfers(windows.get(keeper), row.id);
 		// A later merge can inherit a link still carrying fields sent before
 		// an earlier undo. Each field has its own revision.
 		const link = record.googleLinkBeforeMerge;
@@ -608,6 +615,16 @@ async function eraseSharedSnapshots(
 		await update(row.id, record);
 		await update(row.summary, summary);
 	}
+	await eraseKeeperSnapshots(db, windows, cardIds);
+	await eraseSharedReviews(db, erased, references, cardIds, at, windows);
+	return cardIds;
+}
+
+async function eraseKeeperSnapshots(
+	db: Queryable,
+	windows: Map<string, MergeWindow[]>,
+	cardIds: Set<string>,
+) {
 	for (const [id, history] of windows) {
 		const link = await db
 			.selectFrom("google_link")
@@ -632,7 +649,7 @@ async function eraseSharedSnapshots(
 			.where("id", ">", history[0]?.start ?? "")
 			.execute();
 		for (const row of edits) {
-			const transfers = active(id, row.id);
+			const transfers = activeTransfers(history, row.id);
 			if (!transfers.length) continue;
 			// When the entire previous note was the copied paragraph, an
 			// append in this very edit still has that known prefix.
@@ -665,8 +682,6 @@ async function eraseSharedSnapshots(
 					.execute();
 		}
 	}
-	await eraseSharedReviews(db, erased, references, cardIds, at, windows);
-	return cardIds;
 }
 
 function reviewCleaner(
@@ -827,6 +842,27 @@ async function eraseSharedReviews(
 				.execute();
 		}
 	}
+	await cleanReviewResolutions(db, rows, removed, erased);
+	if (reread) {
+		const run = await readSetting(db, "googleRun");
+		if (run.syncToken)
+			await writeSetting(db, at, "googleRun", {
+				...run,
+				syncToken: undefined,
+				syncParams: undefined,
+			});
+	}
+	for (const part of chunk([...removed]))
+		await db.deleteFrom("review_item").where("id", "in", part).execute();
+	await eraseMergeReviews(db, clean, removed, cardIds, erased);
+}
+
+async function cleanReviewResolutions(
+	db: Queryable,
+	rows: ReviewItemTable[],
+	removed: Set<string>,
+	erased: Set<string>,
+) {
 	// A collision can point to a question that has since gone back to
 	// another owner. Only the pointer is obsolete, not the surviving pair.
 	for (const row of rows) {
@@ -844,18 +880,15 @@ async function eraseSharedReviews(
 			.where("id", "=", row.id)
 			.execute();
 	}
-	if (reread) {
-		const run = await readSetting(db, "googleRun");
-		if (run.syncToken)
-			await writeSetting(db, at, "googleRun", {
-				...run,
-				syncToken: undefined,
-				syncParams: undefined,
-			});
-	}
-	for (const part of chunk([...removed]))
-		await db.deleteFrom("review_item").where("id", "in", part).execute();
+}
 
+async function eraseMergeReviews(
+	db: Queryable,
+	clean: ReturnType<typeof reviewCleaner>,
+	removed: Set<string>,
+	cardIds: Set<string>,
+	erased: Set<string>,
+) {
 	// A shortlist can name a third person even when neither endpoint of the
 	// merge is affected. Re-read after provenance cleanup, including summaries
 	// and role folds. Never restore half of a removed question on undo.
