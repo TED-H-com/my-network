@@ -141,35 +141,15 @@ function watchDesktop(callback: () => void) {
 	media.addEventListener("change", callback);
 	return () => media.removeEventListener("change", callback);
 }
-function Directory({
-	query,
-	id,
-	question,
-}: {
+
+type DirectoryProps = {
 	query: PeopleQuery;
 	id: string | undefined;
 	question: string;
-}) {
+};
+
+function useDirectoryHeader({ query, id }: DirectoryProps, desktop: boolean, create: () => void) {
 	const t = useT();
-	const [, go] = useLocation();
-	const online = useOnline();
-	const desktop = useSyncExternalStore(
-		watchDesktop,
-		() => window.matchMedia("(min-width: 1024px)").matches,
-	);
-	const [selected, select] = useState<string[]>([]);
-	const [selecting, setSelecting] = useState(false);
-	const list = usePeople(query, !question && (desktop || !id));
-	const dashboard = useQuery({
-		queryKey: queryKeys.dashboard,
-		queryFn: peopleApi.dashboard,
-		enabled: desktop || !id,
-		refetchInterval: 60000,
-	});
-	const items = list.data?.pages.flatMap((page) => page.items) ?? [];
-	const current = id ?? items[0]?.id;
-	const today = dashboard.data?.today;
-	const create = () => go("/people/new");
 	usePageHeader({
 		title: t(id ? "nav.personDetail" : "nav.people"),
 		back: id ? peopleUrl(query) : false,
@@ -191,6 +171,120 @@ function Directory({
 	useEffect(() => {
 		if (id) window.scrollTo(0, 0);
 	}, [id]);
+}
+
+function useDirectorySelection() {
+	const [selected, select] = useState<string[]>([]);
+	const [selecting, setSelecting] = useState(false);
+
+	function choose(personId: string) {
+		select((old) => (old.length >= 5000 && !old.includes(personId) ? old : toggle(old, personId)));
+	}
+
+	function clear() {
+		select([]);
+		setSelecting(false);
+	}
+
+	return { selected, selecting, setSelecting, choose, clear };
+}
+
+/** Keep the selection and queries mounted when a phone shows just the detail. */
+function useDirectory(props: DirectoryProps) {
+	const { query, id, question } = props;
+	const [, go] = useLocation();
+	const online = useOnline();
+	const desktop = useSyncExternalStore(
+		watchDesktop,
+		() => window.matchMedia("(min-width: 1024px)").matches,
+	);
+	const selection = useDirectorySelection();
+	const list = usePeople(query, !question && (desktop || !id));
+	const dashboard = useQuery({
+		queryKey: queryKeys.dashboard,
+		queryFn: peopleApi.dashboard,
+		enabled: desktop || !id,
+		refetchInterval: 60000,
+	});
+	const items = list.data?.pages.flatMap((page) => page.items) ?? [];
+	const current = id ?? items[0]?.id;
+	const today = dashboard.data?.today;
+	const create = () => go("/people/new");
+	useDirectoryHeader(props, desktop, create);
+	return { query, go, create, online, desktop, list, items, current, today, selection };
+}
+
+type DirectoryState = ReturnType<typeof useDirectory>;
+
+function EmptyDirectory({ directory }: { directory: DirectoryState }) {
+	const t = useT();
+	const { query, go, create } = directory;
+	return (
+		<EmptyState
+			icon={Users}
+			title={t(peopleUrl(query) === "/people" ? "people.missing" : "people.noResults")}
+			action={
+				<div className="flex flex-wrap justify-center gap-2">
+					<Button onClick={() => go("/capture")}>{t("nav.capture")}</Button>
+					<Button variant="secondary" onClick={create}>
+						{t("people.create")}
+					</Button>
+				</div>
+			}
+		/>
+	);
+}
+
+function DirectoryResults({ directory }: { directory: DirectoryState }) {
+	const t = useT();
+	const { list, items, desktop, current, today, go, query, online } = directory;
+	const { selected, selecting, setSelecting, choose } = directory.selection;
+	if (!list.data || list.error) return <Loading query={list} />;
+	if (!items.length) return <EmptyDirectory directory={directory} />;
+	return (
+		<>
+			<p className="flex items-center justify-between text-sm text-ink-secondary">
+				{t("people.count", { n: list.data.pages[0]?.total ?? 0 })}
+				{!selected.length && (
+					<Button
+						size="sm"
+						variant="ghost"
+						className="lg:hidden"
+						onClick={() => setSelecting(!selecting)}
+					>
+						{t(selecting ? "common.cancel" : "people.bulk")}
+					</Button>
+				)}
+			</p>
+			<ul className="divide-y divide-hairline">
+				{items.map((person) => (
+					<Row
+						key={person.id}
+						person={person}
+						selected={selected}
+						selecting={selecting || !!selected.length}
+						choose={() => choose(person.id)}
+						active={desktop && person.id === current}
+						due={!!today && !!person.nextFollowupDate && person.nextFollowupDate <= today}
+						open={() => go(peopleUrl(query, person.id))}
+					/>
+				))}
+			</ul>
+			<LoadMore
+				hasMore={online && list.hasNextPage}
+				autoLoad={false}
+				loading={list.isFetchingNextPage}
+				onLoadMore={() => void list.fetchNextPage()}
+			/>
+		</>
+	);
+}
+
+function Directory(props: DirectoryProps) {
+	const t = useT();
+	const { query, id, question } = props;
+	const directory = useDirectory(props);
+	const { desktop, current, selection } = directory;
 	if (!desktop && id) return <Detail key={id} id={id} />;
 	return (
 		<div className="grid items-start gap-6 [overflow-wrap:anywhere] lg:grid-cols-[minmax(17rem,36%)_minmax(0,1fr)]">
@@ -199,76 +293,16 @@ function Directory({
 				className="min-w-0 space-y-3 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:border-r lg:border-hairline lg:pr-4"
 			>
 				<SearchBar query={query} question={question} />
-				{selected.length > 0 && (
-					<Selection
-						ids={selected}
-						clear={() => {
-							select([]);
-							setSelecting(false);
-						}}
-					/>
+				{selection.selected.length > 0 && (
+					<Selection ids={selection.selected} clear={selection.clear} />
 				)}
-				{question ? null : !list.data || list.error ? (
-					<Loading query={list} />
-				) : items.length === 0 ? (
-					<EmptyState
-						icon={Users}
-						title={t(peopleUrl(query) === "/people" ? "people.missing" : "people.noResults")}
-						action={
-							<div className="flex flex-wrap justify-center gap-2">
-								<Button onClick={() => go("/capture")}>{t("nav.capture")}</Button>
-								<Button variant="secondary" onClick={create}>
-									{t("people.create")}
-								</Button>
-							</div>
-						}
-					/>
-				) : (
-					<>
-						<p className="flex items-center justify-between text-sm text-ink-secondary">
-							{t("people.count", { n: list.data.pages[0]?.total ?? 0 })}
-							{!selected.length && (
-								<Button
-									size="sm"
-									variant="ghost"
-									className="lg:hidden"
-									onClick={() => setSelecting(!selecting)}
-								>
-									{t(selecting ? "common.cancel" : "people.bulk")}
-								</Button>
-							)}
-						</p>
-						<ul className="divide-y divide-hairline">
-							{items.map((person) => (
-								<Row
-									key={person.id}
-									person={person}
-									selected={selected}
-									selecting={selecting || !!selected.length}
-									choose={() =>
-										select((old) =>
-											old.length >= 5000 && !old.includes(person.id) ? old : toggle(old, person.id),
-										)
-									}
-									active={desktop && person.id === current}
-									due={!!today && !!person.nextFollowupDate && person.nextFollowupDate <= today}
-									open={() => go(peopleUrl(query, person.id))}
-								/>
-							))}
-						</ul>
-						<LoadMore
-							hasMore={online && list.hasNextPage}
-							autoLoad={false}
-							loading={list.isFetchingNextPage}
-							onLoadMore={() => void list.fetchNextPage()}
-						/>
-					</>
-				)}
+				{!question && <DirectoryResults directory={directory} />}
 			</section>
 			{desktop && current && <Detail key={current} id={current} />}
 		</div>
 	);
 }
+
 export default function People({ params }: RoutePageProps) {
 	const search = useSearch();
 	const values = new URLSearchParams(search);

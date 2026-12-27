@@ -91,19 +91,14 @@ function Suggestions() {
 	);
 }
 
-function TagForm({
-	item,
-	tags,
-	close,
-	reload,
-}: {
+type TagFormProps = {
 	item: TagWithCount | undefined;
 	tags: TagWithCount[];
 	close: () => void;
 	reload: () => unknown;
-}) {
-	const t = useT();
-	const confirm = useConfirm();
+};
+
+function useTagForm({ item, tags, close, reload }: TagFormProps) {
 	const online = useOnline();
 	const [form, set] = useState<TagSave>(() =>
 		item ? tagSaveSchema.parse(item) : { name: "", category: "custom" },
@@ -115,114 +110,168 @@ function TagForm({
 	const merge = useChange((id: string) => overviewApi.mergeTag(target, id), close);
 	const busy = save.isPending || remove.isPending || merge.isPending;
 	const invalid = !tagSaveSchema.safeParse(form).success || !hasMatchableText(form.name);
+	return {
+		form,
+		set,
+		invalid,
+		online,
+		busy,
+		save,
+		close,
+		reload,
+		tags,
+		target,
+		pick,
+		kept,
+		merge,
+		remove,
+	};
+}
+
+type TagEditor = ReturnType<typeof useTagForm>;
+
+function TagFields({ editor }: { editor: TagEditor }) {
+	const t = useT();
+	const { form, set, invalid, online, busy, save, close, reload } = editor;
 	return (
-		<fieldset disabled={busy} className="min-w-0 space-y-3 py-3">
-			<form
-				className="space-y-3"
-				onSubmit={(event) => {
-					event.preventDefault();
-					if (online && !invalid && !busy) save.mutate(undefined);
-				}}
-			>
-				<TextField
-					required
-					label={t("overview.tagName")}
-					maxLength={60}
-					value={form.name}
-					onValueChange={(name) => set({ ...form, name })}
-					error={form.name && invalid ? t("overview.badValue") : undefined}
-				/>
+		<form
+			className="space-y-3"
+			onSubmit={(event) => {
+				event.preventDefault();
+				if (online && !invalid && !busy) save.mutate(undefined);
+			}}
+		>
+			<TextField
+				required
+				label={t("overview.tagName")}
+				maxLength={60}
+				value={form.name}
+				onValueChange={(name) => set({ ...form, name })}
+				error={form.name && invalid ? t("overview.badValue") : undefined}
+			/>
+			<Select
+				label={t("overview.category")}
+				options={TAG_CATEGORIES.map((value) => ({ value, label: t(`tagCategories.${value}`) }))}
+				value={form.category}
+				onValueChange={(next) =>
+					set({ ...form, category: tagSaveSchema.shape.category.parse(next) })
+				}
+			/>
+			<Problem error={save.error} reload={reload} />
+			<div className="flex flex-wrap justify-end gap-2">
+				<Button variant="ghost" onClick={close}>
+					{t("common.cancel")}
+				</Button>
+				<Button type="submit" disabled={invalid || !online} loading={save.isPending}>
+					{t("overview.save")}
+				</Button>
+			</div>
+		</form>
+	);
+}
+
+type TagActionProps = { item: TagWithCount; editor: TagEditor };
+
+function MergeTagButton({ item, editor }: TagActionProps) {
+	const t = useT();
+	const confirm = useConfirm();
+	const { online, kept, merge } = editor;
+	return (
+		<Button
+			variant="secondary"
+			disabled={!online || !kept}
+			loading={merge.isPending}
+			onClick={async () => {
+				if (
+					kept &&
+					(await confirm({
+						title: t("overview.mergeTag"),
+						description: (
+							<span className="wrap-anywhere">
+								{t("overview.mergeTagHelp", {
+									name: item.name,
+									count: item.personCount,
+									kept: kept.name,
+									total: kept.personCount,
+								})}
+							</span>
+						),
+						confirmLabel: t("overview.merge"),
+						tone: "danger",
+					}))
+				)
+					merge.mutate(item.id);
+			}}
+		>
+			{t("overview.mergeTag")}
+		</Button>
+	);
+}
+
+function DeleteTagButton({ item, editor }: TagActionProps) {
+	const t = useT();
+	const confirm = useConfirm();
+	const { online, remove } = editor;
+	return (
+		<Button
+			variant="danger"
+			disabled={!online}
+			loading={remove.isPending}
+			onClick={async () => {
+				if (
+					await confirm({
+						title: t("overview.delete"),
+						description: (
+							<span className="wrap-anywhere">
+								{t("overview.deleteTagHelp", { name: item.name, count: item.personCount })}
+							</span>
+						),
+						confirmLabel: t("overview.delete"),
+						tone: "danger",
+					})
+				)
+					remove.mutate(item.id);
+			}}
+		>
+			{t("overview.delete")}
+		</Button>
+	);
+}
+
+function TagActions({ item, editor }: TagActionProps) {
+	const t = useT();
+	const { tags, target, pick, merge, remove, reload } = editor;
+	return (
+		<div className="space-y-3 border-t border-hairline pt-3">
+			{tags.length > 1 && (
 				<Select
-					label={t("overview.category")}
-					options={TAG_CATEGORIES.map((value) => ({ value, label: t(`tagCategories.${value}`) }))}
-					value={form.category}
-					onValueChange={(next) =>
-						set({ ...form, category: tagSaveSchema.shape.category.parse(next) })
-					}
+					label={t("overview.target")}
+					placeholder={t("common.selectPlaceholder")}
+					value={target}
+					onValueChange={pick}
+					options={tags
+						.filter((tag) => tag.id !== item.id)
+						.map((tag) => ({
+							value: tag.id,
+							label: `${t(`tagCategories.${tag.category}`)} · ${tag.name}`,
+						}))}
 				/>
-				<Problem error={save.error} reload={reload} />
-				<div className="flex flex-wrap justify-end gap-2">
-					<Button variant="ghost" onClick={close}>
-						{t("common.cancel")}
-					</Button>
-					<Button type="submit" disabled={invalid || !online} loading={save.isPending}>
-						{t("overview.save")}
-					</Button>
-				</div>
-			</form>
-			{item && (
-				<div className="space-y-3 border-t border-hairline pt-3">
-					{tags.length > 1 && (
-						<Select
-							label={t("overview.target")}
-							placeholder={t("common.selectPlaceholder")}
-							value={target}
-							onValueChange={pick}
-							options={tags
-								.filter((tag) => tag.id !== item.id)
-								.map((tag) => ({
-									value: tag.id,
-									label: `${t(`tagCategories.${tag.category}`)} · ${tag.name}`,
-								}))}
-						/>
-					)}
-					<Problem error={merge.error ?? remove.error} reload={reload} />
-					<div className="flex flex-wrap justify-end gap-2">
-						{tags.length > 1 && (
-							<Button
-								variant="secondary"
-								disabled={!online || !kept}
-								loading={merge.isPending}
-								onClick={async () => {
-									if (
-										kept &&
-										(await confirm({
-											title: t("overview.mergeTag"),
-											description: (
-												<span className="wrap-anywhere">
-													{t("overview.mergeTagHelp", {
-														name: item.name,
-														count: item.personCount,
-														kept: kept.name,
-														total: kept.personCount,
-													})}
-												</span>
-											),
-											confirmLabel: t("overview.merge"),
-											tone: "danger",
-										}))
-									)
-										merge.mutate(item.id);
-								}}
-							>
-								{t("overview.mergeTag")}
-							</Button>
-						)}
-						<Button
-							variant="danger"
-							disabled={!online}
-							loading={remove.isPending}
-							onClick={async () => {
-								if (
-									await confirm({
-										title: t("overview.delete"),
-										description: (
-											<span className="wrap-anywhere">
-												{t("overview.deleteTagHelp", { name: item.name, count: item.personCount })}
-											</span>
-										),
-										confirmLabel: t("overview.delete"),
-										tone: "danger",
-									})
-								)
-									remove.mutate(item.id);
-							}}
-						>
-							{t("overview.delete")}
-						</Button>
-					</div>
-				</div>
 			)}
+			<Problem error={merge.error ?? remove.error} reload={reload} />
+			<div className="flex flex-wrap justify-end gap-2">
+				{tags.length > 1 && <MergeTagButton item={item} editor={editor} />}
+				<DeleteTagButton item={item} editor={editor} />
+			</div>
+		</div>
+	);
+}
+
+function TagForm(props: TagFormProps) {
+	const editor = useTagForm(props);
+	return (
+		<fieldset disabled={editor.busy} className="min-w-0 space-y-3 py-3">
+			<TagFields editor={editor} />
+			{props.item && <TagActions item={props.item} editor={editor} />}
 		</fieldset>
 	);
 }
