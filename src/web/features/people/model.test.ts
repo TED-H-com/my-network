@@ -129,6 +129,19 @@ describe("editable people", () => {
 		expect(validation({ ...base, name: bilingual("a".repeat(501)) })).toBe("people.limits");
 		expect(validation({ ...emptyPersonEdit(), contacts: [address] })).toBeNull();
 	});
+	it("accepts a role's organization or contact as the only substance of a person", () => {
+		const empty = newRole(true);
+		const draft = { ...emptyPersonEdit(), identities: [empty] };
+		const { validation } = editorChecks(draft);
+		expect(validation(draft)).toBe("people.substance");
+		for (const detail of [
+			{ organization: role.organization },
+			{ contacts: [address] },
+			{ organizationId: role.organizationId },
+		]) {
+			expect(validation({ ...draft, identities: [{ ...empty, ...detail }] })).toBeNull();
+		}
+	});
 	it("checks each changed role once and reuses title history across unrelated edits", () => {
 		const draft = { ...base, identities: [role, newRole(false)] };
 		const { validation, preserveTitles } = editorChecks(draft);

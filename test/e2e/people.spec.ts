@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { cardSummarySchema, dashboardSchema, photoResultSchema } from "../../src/shared/api.ts";
 import { confirmResultSchema } from "../../src/shared/confirm.ts";
+import { editFromDetail } from "../../src/shared/edit.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { cardContact, draft, draftIdentity, relationship } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
@@ -52,45 +53,49 @@ test("typing leaves unrelated role fields untouched and keeps the caret", async 
 	await page.goto(`/people/${(await created.json()).id}/edit`);
 
 	// React reads a controlled text input's value when reconciling the field. Count those
-	// reads on each untouched department without adding instrumentation to the editor.
-	async function watchDepartment(n: number) {
-		return pair(role(page, n), "部門")
-			.getByLabel("中文／原文")
-			.evaluateHandle((input) => {
-				const value = Object.getOwnPropertyDescriptor(input, "value");
-				if (!value?.get) throw new Error("Expected a controlled input");
-				const read = value.get;
-				// Limit counting to input dispatch, since Playwright also reads values for traces.
-				let typing = false;
-				document.addEventListener(
-					"input",
-					() => {
-						typing = true;
-					},
-					true,
-				);
-				document.addEventListener("input", () => {
-					typing = false;
-				});
-				let reads = 0;
-				Object.defineProperty(input, "value", {
-					...value,
-					get() {
-						if (typing) reads++;
-						return read.call(this);
-					},
-				});
-				return () => reads;
+	// reads on untouched fields without adding instrumentation to the editor.
+	function watchReads(field: Locator) {
+		return field.evaluateHandle((input) => {
+			const value = Object.getOwnPropertyDescriptor(input, "value");
+			if (!value?.get) throw new Error("Expected a controlled input");
+			const read = value.get;
+			// Limit counting to input dispatch, since Playwright also reads values for traces.
+			let typing = false;
+			document.addEventListener(
+				"input",
+				() => {
+					typing = true;
+				},
+				true,
+			);
+			document.addEventListener("input", () => {
+				typing = false;
 			});
+			let reads = 0;
+			Object.defineProperty(input, "value", {
+				...value,
+				get() {
+					if (typing) reads++;
+					return read.call(this);
+				},
+			});
+			return () => reads;
+		});
 	}
-	const first = await watchDepartment(1);
-	const second = await watchDepartment(2);
+	const department = (n: number) => pair(role(page, n), "部門").getByLabel("中文／原文");
+	const first = await watchReads(department(1));
+	const second = await watchReads(department(2));
+	const personal = page
+		.locator("section")
+		.filter({ has: page.getByRole("heading", { name: "個人聯絡方式" }) });
+	const mobile = await watchReads(personal.getByLabel("內容", { exact: true }));
 	const nickname = page.getByLabel("暱稱");
 	await nickname.pressSequentially("Ada");
 	await expect(nickname).toBeFocused();
 	await expect(nickname).toHaveValue("Ada");
 	expect(await first.evaluate((reads) => reads())).toBe(0);
 	expect(await second.evaluate((reads) => reads())).toBe(0);
+	expect(await mobile.evaluate((reads) => reads())).toBe(0);
 
 	const title = pair(role(page, 1), "職稱").first().getByLabel("中文／原文");
 	await title.press("Home");
@@ -197,6 +202,80 @@ test("two bilingual roles, title history, digital cards and verbatim vCard addre
 	await dialog.getByRole("link", { name: "下載 PNG" }).click();
 	expect((await readFile(await (await png).path())).subarray(1, 4).toString()).toEqual("PNG");
 	expect((await installation.api.get("/api/people")).ok()).toBeTruthy();
+});
+
+test("Cancel asks before discarding edits and leaves an untouched contact immediately", async ({
+	installation,
+	page,
+}) => {
+	const p = await seed(installation, "編輯測試員");
+	const path = `/people/${p.id}`;
+	await page.goto(`${path}/edit`);
+	const nickname = page.getByLabel("暱稱");
+	const cancel = button(page, "取消");
+	const discard = page.getByRole("dialog", { name: "放棄尚未儲存的變更？", exact: true });
+	await nickname.fill("我的輸入");
+	await cancel.click();
+	await expect(discard).toBeVisible();
+	await button(discard, "取消").click();
+	await expect(discard).toBeHidden();
+	await expect(page).toHaveURL(`${path}/edit`);
+	await expect(nickname).toHaveValue("我的輸入");
+
+	await cancel.click();
+	await button(discard, "確認").click();
+	await expect(page).toHaveURL(path);
+	await button(page, "編輯聯絡人").click();
+	await expect(nickname).toHaveValue("");
+	await cancel.click();
+	await expect(discard).toBeHidden();
+	await expect(page).toHaveURL(path);
+});
+
+test("title history follows the saved version reloaded after a conflict", async ({
+	page,
+	installation: { api },
+}) => {
+	const edit = person(
+		{ latin: "Ada" },
+		{ identities: [identity({ latin: "Shop" }, [{ latin: "Manager" }])] },
+	);
+	const created = await api.post("/api/people", { data: { baseUpdatedAt: null, edit } });
+	expect(created.status()).toBe(201);
+	const original = personDetailSchema.parse(await created.json());
+	const path = `/people/${original.id}`;
+	await page.goto(`${path}/edit`);
+	const title = pair(role(page, 1), "職稱").first().getByLabel("英文／拉丁字母");
+	await expect(title).toHaveValue("Manager");
+
+	// Another device promotes Manager to Director, retaining the old title as past.
+	const remote = editFromDetail(original);
+	const job = remote.identities[0];
+	const manager = job?.titles[0];
+	if (!job || !manager) throw new Error("Expected a role with a current title");
+	job.titles = [
+		{ id: null, title: { local: "", latin: "Director" }, isCurrent: true },
+		{ ...manager, isCurrent: false },
+	];
+	const updated = await api.put(`/api${path}`, {
+		data: { baseUpdatedAt: original.updatedAt, edit: remote },
+	});
+	expect(updated.status(), await updated.text()).toBe(200);
+
+	await page.getByLabel("暱稱").fill("Local");
+	await button(page, "儲存").click();
+	await expect(page.getByRole("alert")).toContainText("這筆資料已在其他地方變更");
+	await button(page, "重新載入最新版本").click();
+	await expect(title).toHaveValue("Director");
+	await title.fill("VP");
+	await button(page, "儲存").click();
+	await expect(page).toHaveURL(path);
+	const saved = personDetailSchema.parse(await (await api.get(`/api${path}`)).json());
+	expect(saved.identities[0]?.titles).toMatchObject([
+		{ title: { latin: "VP" }, isCurrent: true },
+		{ title: { latin: "Director" }, isCurrent: false },
+		{ title: { latin: "Manager" }, isCurrent: false },
+	]);
 });
 
 test("a busy save keeps the draft for a manual retry", async ({ installation, page }) => {
