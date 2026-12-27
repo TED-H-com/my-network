@@ -55,8 +55,8 @@ export async function createRuntime(
 	const now = overrides.now ?? (() => new Date());
 	// Register each resource as soon as we own it. A failed start unwinds the same
 	// stack as a normal shutdown, even if one of the close methods fails.
-	const closeTasks = new AsyncDisposableStack();
-	const close = () => closeTasks.disposeAsync();
+	const closeTasks = closeStack();
+	const close = closeTasks.close;
 	function onClose(task: () => Promise<void>) {
 		closeTasks.defer(async () => {
 			try {
@@ -118,4 +118,38 @@ export async function createRuntime(
 		});
 		throw error;
 	}
+}
+
+/**
+ * Close tasks that run last registered first, like AsyncDisposableStack, which Node 22 lacks.
+ * Every task runs even when an earlier one fails. A second `close` waits for the first and
+ * then resolves, so only the first caller sees a failure.
+ */
+function closeStack() {
+	const tasks: (() => Promise<void> | void)[] = [];
+	let closing: Promise<void> | undefined;
+	async function run(): Promise<void> {
+		const errors: unknown[] = [];
+		for (let task = tasks.pop(); task !== undefined; task = tasks.pop()) {
+			try {
+				await task();
+			} catch (error) {
+				errors.push(error);
+			}
+		}
+		if (errors.length === 1) throw errors[0];
+		if (errors.length > 1)
+			throw new AggregateError(errors, "Several resources could not be closed");
+	}
+	return {
+		defer(task: () => Promise<void> | void): void {
+			if (closing !== undefined) throw new Error("The runtime is already closed");
+			tasks.push(task);
+		},
+		close(): Promise<void> {
+			if (closing !== undefined) return closing.catch(() => {});
+			closing = run();
+			return closing;
+		},
+	};
 }
