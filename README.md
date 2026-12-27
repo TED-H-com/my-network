@@ -341,6 +341,16 @@ npm run showcase -- --out shots                    # 每個畫面的展示截圖
 - `test/fixtures/faces` 的人臉素材是公有領域肖像，出處列在 `SOURCES.md`。展示截圖工具把其中三到五張混合成一張合成
   人臉，並用真正的模型確認每張合成臉都不會被認成任何一位來源人物。
 
+每次推送到 `main` 或提出拉取請求時，CI 都會執行 Supabase 整合測試，並在 Supabase 的 Postgres 上跑完整測試。
+在本機可用 Docker 執行下列指令。映像檔約占 4.5 GB 磁碟空間，API 和資料庫的連接埠只在 `127.0.0.1` 上監聽。
+
+```sh
+npm run test:supabase:up
+eval "$(scripts/supabase-test.sh env)"    # 要用 Vitest 單獨跑測試時才需要
+npm run test:supabase
+npm run test:supabase:down
+```
+
 ## v0.1.0 的限制
 
 - 不會和 Google 聯絡人即時同步；請用 vCard 或 Google CSV 匯出。Google People API 預計在 v0.2 加入。
