@@ -137,6 +137,8 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 | GET | `/api/review` | read | List review questions with context, filtered by status or kind. |
 | POST | `/api/review/:id/answer` | write | Answer a review question. Only the owner can resolve Google conflicts. |
 
+For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`. A `google_conflict` also accepts `take_google`.
+
 For `action: "google_deleted"`, send `decision` (`stop` or `recreate`) and the card’s `resourceName`.
 If the card contains `mergedWith`, include both its `personId` and `resourceName` in that object.
 Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
@@ -201,16 +203,17 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| GET | `/api/google/status` | read | Check the account, selection, send status, conflicts and `stopped` count. Owner sessions also receive `stoppedContacts`. |
+| GET | `/api/google/status` | read | Check the account, selection, last send and receive (`lastReceive`), conflicts and `stopped` count. Owner sessions also receive `stoppedContacts`. |
 | POST | `/api/google/start` | owner | Start Google OAuth with new or saved client credentials. |
 | GET | `/api/google/authorize` | owner | Redirect the current session to Google for consent. |
 | GET | `/api/google/callback` | owner | Complete Google authorization and redirect to settings. A running send redirects the browser with `authorization=busy`. |
 | POST | `/api/google/start-over` | owner | Clear local links and pending creates to start over with the confirmed account. |
 | POST | `/api/google/disconnect` | owner | Disconnect the Google account and remove its local refresh token. |
 | PUT | `/api/google/options` | owner | Set the contact selection and daily sending preference. |
+| POST | `/api/google/receive` | owner | Queue a receive for linked contacts. Changes wait in Review. |
 | POST | `/api/google/send` | owner | Queue a send to Google Contacts. |
 | POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` for an existing Google contact or `create` for a new one next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
-| POST | `/api/google/cancel` | owner | Request cancellation of a send. |
+| POST | `/api/google/cancel` | owner | Request cancellation of a send or receive. |
 
 ## Settings
 

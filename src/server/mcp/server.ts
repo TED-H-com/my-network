@@ -186,7 +186,7 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 	tool(
 		"get_google_sync_status",
 		"read",
-		"Google Contacts connection, send selection, progress, conflicts and stopped count. 查詢 Google 聯絡人同步狀態與停止傳送人數。",
+		"Google Contacts connection, send selection, last send and receive, open questions and stopped count. 查詢 Google 聯絡人同步狀態與停止傳送人數。",
 		z.strictObject({}),
 		async () => googleStatus(ctx),
 	);

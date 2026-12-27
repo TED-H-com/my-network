@@ -213,9 +213,9 @@ GB18030、Shift_JIS 或 EUC-KR。預覽會列出可能重複的人，相符的�
 [Google 的範本](https://support.google.com/contacts/answer/15147365)。iPhone 如何處理電話號碼中的暫停符號沒有經過
 驗證，所以分機寫法是一個設定，畫面上說明的是它會寫出什麼。
 
-## 傳送到 Google 聯絡人
+## 與 Google 聯絡人同步
 
-這項單向連結功能可自行選用，僅用本機模擬服務測試，未使用真實 Google 帳戶。
+這項同步功能可自行選用，僅用本機模擬服務測試，未使用真實 Google 帳戶。
 
 1. 將 `MYNETWORK_PUBLIC_URL` 設為登入時使用的 HTTPS 網址，重新啟動後從該網址登入。在「設定 → Google 聯絡人」
    複製重新導向 URI `<MYNETWORK_PUBLIC_URL>/api/google/callback`。
@@ -227,7 +227,7 @@ GB18030、Shift_JIS 或 EUC-KR。預覽會列出可能重複的人，相符的�
 3. 在「用戶端」[建立 OAuth 用戶端](https://developers.google.com/workspace/guides/create-credentials)，類型選「網頁應用程式」。
    在「已授權的重新導向 URI」貼上完全相同的網址。回到設定，輸入用戶端 ID 和密鑰，按「連結 Google」並授權。
    需要重新連結時請使用原本的帳戶。
-4. 選擇所有使用中的聯絡人，或符合任一所選標籤的人。儲存變更後按「立即傳送」。每天自動傳送預設關閉。
+4. 選擇所有使用中的聯絡人，或符合任一所選標籤的人。儲存變更後按「立即傳送」。每天自動同步預設關閉，開啟後會先接收再傳送。
    按取消後會先完成目前這一批。若傳送有 30 秒無法確認對 Google 的獨佔權（例如資料庫沒有回應），
    會在下一次變更前停止，並自動重試。
 
@@ -236,8 +236,18 @@ GB18030、Shift_JIS 或 EUC-KR。預覽會列出可能重複的人，相符的�
 [未經驗證的應用程式](https://support.google.com/cloud/answer/7454865)最多可新增 100 位使用者，授權時可能出現警告，
 自己的應用程式可選擇繼續。若只有自己的帳戶使用，可選[個人模式](https://console.cloud.google.com/auth/overview/personal)，免驗證也不會出現警告。
 
-「設定」、`google status` 和 `get_google_sync_status` 會顯示已連結的帳戶。若與原本的帳戶不同，也會顯示原帳戶並暫停傳送。
-請重新連結原帳戶，或在「設定」確認「使用新帳戶重新開始」。重新開始會清除本機的舊連結和未確認的新增紀錄，並關閉 Google 待確認項目。
+按「立即接收」或執行 `mynetwork google receive [--json]`。已連結聯絡人的每項變更都會先列入「待確認」。
+每次接收時，遇到尚未連結的 Google 聯絡人只計算筆數，不會匯入。Google 可能要幾分鐘才會顯示最近的變更。
+首次完整讀取後，只會接收有變更的資料。同步權杖會在完整讀取 7 天後失效，屆時會重新完整讀取，沿用尚未回答的問題。
+
+「採用 Google 的變更」會一次套用能明確對應的電話、電子郵件、網站、暱稱、讀音與受管理的標籤變更，並留下修改紀錄。
+「待確認」會顯示新增的聯絡方式要放在哪裡。有工作標籤且目前有主要身分時會加到該身分，其餘加到個人聯絡方式。
+姓名、組織、職稱、部門、地址、備註及無法明確對應的項目請手動編輯，否則下次傳送時會以這裡的內容取代
+Google 中由「我的人脈」管理的部分。「保留我的版本」會立即將相關欄位傳回 Google。「稍後決定」會暫停傳送這位聯絡人。
+即使在 Google 刪除聯絡人，這裡也會保留。
+
+「設定」、`google status` 和 `get_google_sync_status` 會顯示已連結的帳戶及上次傳送和接收的結果。若與原本的帳戶不同，也會顯示原帳戶並暫停同步。
+請重新連結原帳戶，或在「設定」確認「使用新帳戶重新開始」。重新開始會清除本機的舊連結、同步權杖和未確認的新增紀錄，並關閉 Google 待確認項目。
 原帳戶的 Google 聯絡人會保留。下次傳送時，會在新帳戶重新新增所有選取的聯絡人。
 
 只會傳送所選聯絡人的所有 Google CSV 欄位，包含雙語姓名、讀音、暱稱、組織、部門、職稱、現用電話與分機、
@@ -416,6 +426,7 @@ HTTP 版 MCP 位於 `/api/mcp`（設定畫面與 `token create` 會印出這段�
 mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
 mynetwork google status [--json]
 mynetwork google send
+mynetwork google receive [--json]
 mynetwork google send-again <person> [--json]
 mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
 mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]

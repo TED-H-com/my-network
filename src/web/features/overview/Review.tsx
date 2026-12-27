@@ -35,6 +35,7 @@ import {
 	useToast,
 } from "../../ui/index.ts";
 import { Corrections } from "./Corrections.tsx";
+import { GoogleUpdate } from "./GoogleUpdate.tsx";
 import { googleValue } from "./google.ts";
 import { byCategory, scanMessage } from "./logic.ts";
 import { linkStyle, More, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
@@ -577,8 +578,15 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 			return <GoogleMerged item={item} page={page} answer={answer} />;
 		case "google_deleted":
 			return <GoogleDeleted item={item} page={page} answer={answer} />;
+		case "google_update":
+			return <GoogleUpdate item={item} answer={answer} />;
 		case "google_conflict":
-			return <GoogleConflict item={item} answer={answer} />;
+			return (
+				<>
+					<GoogleConflict item={item} answer={answer} />
+					<GoogleUpdate item={item} answer={answer} />
+				</>
+			);
 		case "field_uncertain":
 			return (
 				<Corrections

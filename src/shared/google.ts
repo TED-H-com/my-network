@@ -32,6 +32,19 @@ export const googleResultSchema = z.object({
 	httpStatus: z.number().nullable(),
 });
 export type GoogleResult = z.infer<typeof googleResultSchema>;
+export const googleReceiveSchema = googleResultSchema
+	.pick({
+		jobId: true,
+		at: true,
+		failed: true,
+		cancelled: true,
+		error: true,
+		reason: true,
+		message: true,
+		httpStatus: true,
+	})
+	.extend({ changed: z.number(), deleted: z.number(), unlinked: z.number() });
+export type GoogleReceive = z.infer<typeof googleReceiveSchema>;
 export const googleStartOverSchema = z.strictObject({
 	email: z.email(),
 	linkEmail: z.email().nullable(),
@@ -73,6 +86,7 @@ export const googleStatusSchema = z.object({
 		.optional(),
 	conflicts: z.number(),
 	last: googleResultSchema.nullable(),
+	lastReceive: googleReceiveSchema.nullable(),
 });
 export type GoogleStatus = z.infer<typeof googleStatusSchema>;
 
@@ -125,7 +139,16 @@ export const googleMergedSchema = z.object({
 	deferred: z.boolean().default(false),
 	google: googleValuesSchema,
 });
+const incomingSchema = z.object({
+	before: googleValuesSchema,
+	after: googleValuesSchema,
+	manual: z.array(googleValuesSchema.keyof()),
+	destinations: z.array(z.object({ value: z.string(), role: z.string().nullable() })),
+	updateTime: z.string().nullable(),
+});
 export const googleConflictSchema = z.object({
+	received: incomingSchema.optional(),
+	take: incomingSchema.optional(),
 	resourceName: z.string(),
 	etag: z.string(),
 	hash: z.string(),

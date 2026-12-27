@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual as equal } from "node:util";
 import type { CountryCode } from "libphonenumber-js/max";
 import { z } from "zod";
+import { editFromDetail } from "../../shared/edit.ts";
 import type { GooglePart, GoogleValues } from "../../shared/google.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import { asArray, asRecord } from "../ai/shape.ts";
@@ -69,6 +70,7 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage) {
 		...renderFields(person, language),
 		tagIds,
 		language,
+		edit: () => editFromDetail(person),
 		render: (other: ExportLanguage) => renderFields(person, other).fields,
 	};
 }
@@ -78,6 +80,9 @@ type Rows = Fields[];
 type Projection = Mapped["fields"] & { memberships: Rows };
 const entries = z.array(z.record(z.string(), z.unknown()));
 const agreement = z.object({
+	// A manual field accepted in Review still needs a send. Compare from the
+	// owned rows Google holds, keeping the actual local snapshot intact.
+	resend: entries.optional(),
 	mine: entries,
 	google: entries,
 	updateTime: z.string().nullable(),
@@ -88,7 +93,7 @@ const agreement = z.object({
 	language: z.enum(["en", "zh-TW"]).optional(),
 });
 
-function readBaseline(previous?: string): Fields {
+export function readBaseline(previous?: string): Fields {
 	try {
 		return previous ? (asRecord(JSON.parse(previous)) ?? {}) : {};
 	} catch {
@@ -96,7 +101,7 @@ function readBaseline(previous?: string): Fields {
 	}
 }
 
-function readAgreement(key: Field, value: unknown) {
+export function readAgreement(key: Field, value: unknown) {
 	const parsed = agreement.safeParse(value);
 	if (!parsed.success) return;
 	const { mine, google } = parsed.data;
@@ -122,7 +127,7 @@ function readAgreement(key: Field, value: unknown) {
 	return parsed.data;
 }
 
-function resource(row: Fields) {
+export function resource(row: Fields) {
 	return asRecord(row.contactGroupMembership)?.contactGroupResourceName;
 }
 function managed(row: Fields, groups: ManagedGroups) {
@@ -132,7 +137,7 @@ function managed(row: Fields, groups: ManagedGroups) {
 function rows(remote: Remote, key: Field) {
 	return asArray(remote.fields[key]).map((row) => asRecord(row) ?? {});
 }
-function snapshot(remote: Remote, key: Field, groups: ManagedGroups) {
+export function snapshot(remote: Remote, key: Field, groups: ManagedGroups) {
 	const current = rows(remote, key);
 	return key === "memberships" ? current.filter((row) => managed(row, groups)) : current;
 }
@@ -143,7 +148,9 @@ export function projection(mapped: Mapped, groups: ManagedGroups): Projection {
 	return { ...mapped.fields, memberships };
 }
 
+export type Agreement = z.infer<typeof agreement>;
 export type BaselineChange = {
+	resend?: Rows;
 	key: Field;
 	localOnly?: boolean;
 	carried?: Carried;
@@ -163,9 +170,10 @@ export function baseline(
 ) {
 	const saved = readBaseline(previous);
 	const mine = projection(mapped, groups);
-	for (const { key, localOnly, carried, keptPastJob } of changes) {
+	for (const { key, localOnly, carried, keptPastJob, resend } of changes) {
 		const prior = localOnly ? readAgreement(key, saved[key]) : undefined;
 		saved[key] = {
+			resend,
 			mine: mine[key],
 			language: mapped.language,
 			contactIds: mapped.contactIds[key],
@@ -232,7 +240,18 @@ export function compare(
 	const pairs = new Map<Field, Pair[]>();
 	let original: Mapped["fields"] | undefined;
 	for (const key of fieldNames) {
-		const before = readAgreement(key, saved[key]);
+		const stored = readAgreement(key, saved[key]);
+		const before = stored?.resend
+			? {
+					...stored,
+					mine: stored.resend,
+					contactIds: undefined,
+					carried:
+						(key === "organizations" || key === "nicknames") && stored.resend[0]
+							? { 0: stored.resend[0] }
+							: undefined,
+				}
+			: stored;
 		if (
 			before &&
 			equal(before.mine, mine[key]) &&
@@ -287,12 +306,10 @@ export function compare(
 			continue;
 		}
 		writes.set(key, change.outgoing);
-		if (change.conflict) {
-			conflicts.push(key);
-			if ("pairs" in change) pairs.set(key, change.pairs);
-		}
+		if (change.conflict) conflicts.push(key);
+		if ("pairs" in change) pairs.set(key, change.pairs);
 	}
-	return { changed, writes, conflicts, pairs };
+	return { changed, writes, conflicts, pairs, previous, region };
 }
 
 function display(value: unknown): string {
@@ -344,7 +361,7 @@ function naming(key: Field, found: Fields, shown: ReviewRow): ReviewRow {
 	return {};
 }
 
-function differences(key: Field, pairs: Pair[]) {
+export function differences(key: Field, pairs: Pair[]) {
 	const mine: ReviewRow[] = [],
 		google: ReviewRow[] = [];
 	const added: ReviewRow[] = [],
@@ -438,7 +455,7 @@ export function reviewData(
 	};
 }
 
-function reviewHash(value: unknown) {
+export function reviewHash(value: unknown) {
 	return createHash("sha256")
 		.update(
 			JSON.stringify(value, (_, v: unknown) => {

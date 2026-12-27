@@ -98,7 +98,11 @@ export type FaceState = (typeof FACE_STATES)[number];
 export const PERSON_STATUSES = ["active", "merged", "archived"] as const;
 export type PersonStatus = (typeof PERSON_STATUSES)[number];
 
-export const GOOGLE_CONTACT_REVIEW_KINDS = ["google_conflict", "google_deleted"] as const;
+export const GOOGLE_CONTACT_REVIEW_KINDS = [
+	"google_conflict",
+	"google_deleted",
+	"google_update",
+] as const;
 export const GOOGLE_REVIEW_KINDS = [...GOOGLE_CONTACT_REVIEW_KINDS, "google_merged"] as const;
 export function isGoogleReview(kind: ReviewKind): kind is (typeof GOOGLE_REVIEW_KINDS)[number] {
 	return GOOGLE_REVIEW_KINDS.some((value) => value === kind);

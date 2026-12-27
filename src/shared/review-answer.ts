@@ -9,8 +9,14 @@ import { personSummarySchema, reviewItemSchema } from "./model.ts";
  */
 export const reviewAnswerSchema = z.discriminatedUnion("action", [
 	z.object({
+		action: z.literal("google_update"),
+		decision: z.enum(["keep_mine", "take_google", "later"]),
+		etag: z.string(),
+		hash: z.string(),
+	}),
+	z.object({
 		action: z.literal("google_conflict"),
-		decision: z.enum(["send_mine", "keep_google", "later"]),
+		decision: z.enum(["send_mine", "keep_google", "take_google", "later"]),
 		etag: z.string(),
 		hash: z.string(),
 	}),

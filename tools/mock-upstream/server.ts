@@ -381,6 +381,7 @@ export async function startMockUpstream(
 				"/token",
 				"/revoke",
 				"/v1/contactGroups",
+				"/v1/people/me/connections",
 				"/v1/people:batchGet",
 				"/v1/people:batchCreateContacts",
 				"/v1/people:batchUpdateContacts",

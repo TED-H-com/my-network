@@ -1,19 +1,30 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { Command } from "commander";
-import { googleStatus, googleWorker, queueSend } from "../../server/google/jobs.ts";
+import { googleStatus, googleWorker, queueReceive, queueSend } from "../../server/google/jobs.ts";
 import { sendAgainGoogle } from "../../server/google/sync.ts";
 import { getJob } from "../../server/jobs/queue.ts";
 import { AppError } from "../../shared/errors.ts";
-import { googleResultSchema } from "../../shared/google.ts";
+import {
+	type GoogleReceive,
+	googleReceiveSchema,
+	googleResultSchema,
+} from "../../shared/google.ts";
 import { dataOption, type Installation, out, withRuntime } from "../common.ts";
 
 type Options = Installation & { json?: boolean };
+
+function receiveSummary(result: GoogleReceive) {
+	out(`Changed: ${result.changed}  Deleted: ${result.deleted}  Failed: ${result.failed}`);
+	out(`${result.unlinked} contacts in Google are not linked to anyone here.`);
+	if (result.cancelled) out("Cancelled");
+	if (result.error) out(result.message ?? result.error);
+}
 
 export function googleCommands(program: Command) {
 	const google = program.command("google").description("Google Contacts · Google 聯絡人");
 	google
 		.command("status")
-		.description("Show connection and last send · 顯示連線與上次傳送結果")
+		.description("Show connection and last sync results · 顯示連線與上次同步結果")
 		.addOption(dataOption())
 		.option("--json", "print status as JSON")
 		.action((options: Options) =>
@@ -22,12 +33,14 @@ export function googleCommands(program: Command) {
 				if (options.json) return out(JSON.stringify(state));
 				out(`Account: ${state.email ?? (state.reconnect ? "reconnect required" : "disconnected")}`);
 				if (state.accountMismatch)
-					out(`Sending paused. Links belong to ${state.linkEmail ?? "an unknown account"}.`);
+					out(`Sync paused. Links belong to ${state.linkEmail ?? "an unknown account"}.`);
 				else if (!state.connected && state.linkEmail) out(`Linked account: ${state.linkEmail}`);
 				out(
-					`Sending: ${state.active ? "running" : "idle"}  Pending: ${state.pending}  Conflicts: ${state.conflicts}  Stopped: ${state.stopped}`,
+					`Sync: ${state.active ? "running" : "idle"}  Pending: ${state.pending}  Conflicts: ${state.conflicts}  Stopped: ${state.stopped}`,
 				);
-				const { last } = state;
+				const { last, lastReceive } = state;
+				out(`Last receive: ${lastReceive?.at ?? "never"}`);
+				if (lastReceive) receiveSummary(lastReceive);
 				out(`Last send: ${last?.at ?? "never"}`);
 				if (last) {
 					out(
@@ -54,13 +67,20 @@ export function googleCommands(program: Command) {
 				);
 			}),
 		);
-	google
-		.command("send")
-		.description("Send selected contacts now · 立即傳送選取的聯絡人")
-		.addOption(dataOption())
-		.action((options: Installation) =>
+	for (const direction of ["send", "receive"] as const) {
+		const receive = direction === "receive";
+		const command = google
+			.command(direction)
+			.description(
+				receive
+					? "Receive changes for Review · 接收 Google 變更以供確認"
+					: "Send selected contacts now · 立即傳送選取的聯絡人",
+			)
+			.addOption(dataOption());
+		if (receive) command.option("--json", "print result as JSON");
+		command.action((options: Options) =>
 			withRuntime(options, async (ctx) => {
-				const { id } = await queueSend(ctx);
+				const { id } = await (receive ? queueReceive(ctx) : queueSend(ctx));
 				const worker = googleWorker(ctx);
 				ctx.onClose(() => worker.stop());
 				await worker.idle();
@@ -70,10 +90,21 @@ export function googleCommands(program: Command) {
 					await worker.idle();
 					job = await getJob(ctx.db, id);
 				}
+				if (receive) {
+					const status = await googleStatus(ctx);
+					if (job.status === "failed" && status.lastReceive?.jobId !== id)
+						throw new AppError("upstream_failed", job.lastError);
+					const result = googleReceiveSchema.parse(job.result ?? status.lastReceive);
+					if (options.json) out(JSON.stringify(result));
+					else receiveSummary(result);
+					if (result.error) process.exitCode = 1;
+					return;
+				}
 				if (job.status === "failed") throw new AppError("upstream_failed", job.lastError);
 				const result = googleResultSchema.parse(job.result);
 				out(JSON.stringify(result));
 				if (result.error) process.exitCode = 1;
 			}),
 		);
+	}
 }
