@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sql, UpdateQueryNode } from "kysely";
 import QRCode from "qrcode";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,10 +20,16 @@ import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { recordingLlm } from "../../../test/helpers/llm.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import {
+	createTestRuntime,
+	TEST_DIALECT,
+	type TestRuntime,
+} from "../../../test/helpers/runtime.ts";
+import { withSqliteWriter } from "../../../test/helpers/sqlite.ts";
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
+import { AppError } from "../../shared/errors.ts";
 import { draftFromExtraction, emptyDraft } from "../../shared/extraction.ts";
 import { parseFailure } from "../../shared/failure.ts";
 import {
@@ -34,14 +41,17 @@ import {
 import * as factory from "../ai/factory.ts";
 import { sha256Hex } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
+import * as transactions from "../db/util.ts";
 import type { ModelFile } from "../face/models.ts";
 import { createFaceProvision } from "../face/provision.ts";
 import { generateScene } from "../imaging/synthetic.ts";
 import * as warp from "../imaging/warp.ts";
 import { claimJob } from "../jobs/queue.ts";
-import { createJobWorker, type JobWorker } from "../jobs/worker.ts";
+import { createJobWorker, type JobWorker, type WorkerOptions } from "../jobs/worker.ts";
 import { getAiUsage } from "./ai-usage.ts";
+import * as cardQueue from "./card-queue.ts";
 import { CARD_JOBS, cardJobKey, enqueuePrepare } from "./card-queue.ts";
+import * as cards from "./cards.ts";
 import {
 	adjustCardImage,
 	countUnreadCards,
@@ -404,6 +414,73 @@ describe("the work on a captured card", () => {
 		expect(read.draft.identities[0]?.titles[0]?.latin).toBe("Associate Vice President");
 		expect(await countUnreadCards(ctx.db)).toEqual({ skipped: 0, failed: 0 });
 		expect(await readWaitingCards(ctx, { includeFailed: true })).toBe(0);
+	});
+
+	it("resumes at the back when the front was already prepared", async () => {
+		const running = await open({}, false);
+		const { id, images } = await createCard(ctx, {
+			front: await photoWithCode(LIN_VCARD),
+			back: await deskPhoto(),
+		});
+		const back = images.find((image) => image.side === "back");
+		expect.assert(back);
+		const get = ctx.blobs.get.bind(ctx.blobs);
+		let failed = false;
+		using load = vi.spyOn(ctx.blobs, "get");
+		load.mockImplementation(async (sha) => {
+			if (sha === back.originalSha && !failed) {
+				failed = true;
+				throw new AppError("busy", "Back unavailable");
+			}
+			return get(sha);
+		});
+		using flatten = vi.spyOn(warp, "warpWith");
+		await running.idle();
+		expect((await jobs())[0]).toMatchObject({ status: "done", attempts: 2 });
+		expect(flatten).toHaveBeenCalledTimes(2);
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			processStatus: "ready",
+			draftSource: "qr",
+			codes: [{ side: "front", text: LIN_VCARD }],
+		});
+	});
+
+	it("retries the duplicate check without preparing the pictures again", async () => {
+		const running = await open({}, false);
+		const { id } = await createCard(ctx, { front: await photoWithCode(LIN_VCARD) });
+		using flatten = vi.spyOn(warp, "warpWith");
+		using refresh = vi.spyOn(cards, "refreshCardCandidates");
+		refresh.mockRejectedValueOnce(new AppError("busy", "Writer busy"));
+		await running.idle();
+		expect(flatten).toHaveBeenCalledTimes(1);
+		expect(refresh).toHaveBeenCalledTimes(2);
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			processStatus: "ready",
+			processError: "",
+			draftSource: "qr",
+			extractionStatus: "skipped",
+		});
+		expect((await jobs())[0]).toMatchObject({
+			status: "done",
+			attempts: 1,
+			result: { candidateRefresh: { error: "busy" } },
+		});
+		expect(mock().control.requests).toHaveLength(0);
+	});
+
+	it("retries the ready write without flattening the card again", async () => {
+		const running = await open({}, false);
+		const { id } = await createCard(ctx, { front: await deskPhoto() });
+		using flatten = vi.spyOn(warp, "warpWith");
+		using write = vi.spyOn(transactions, "writeTransaction");
+		write.mockRejectedValueOnce(new AppError("busy", "Writer busy"));
+		await running.idle();
+		expect(flatten).toHaveBeenCalledTimes(1);
+		expect((await jobs())[0]).toMatchObject({ status: "done", attempts: 1 });
+		expect(await getCard(ctx.db, id)).toMatchObject({
+			processStatus: "ready",
+			extractionStatus: "skipped",
+		});
 	});
 
 	it("leaves a card nothing could read for the owner to type in", async () => {
@@ -1059,8 +1136,8 @@ describe("the work on a captured card", () => {
 		}
 
 		// Run just the reading, so a retake's preparation waits for our assertions.
-		function read(db = ctx.db) {
-			reader = createJobWorker(ctx, cardJobHandlers({ ...ctx, db }).reading);
+		function read(db = ctx.db, options: WorkerOptions = {}) {
+			reader = createJobWorker(ctx, cardJobHandlers({ ...ctx, db }).reading, options);
 			return reader.idle();
 		}
 
@@ -1163,6 +1240,198 @@ describe("the work on a captured card", () => {
 			await waitFor(() => mock().control.requests[0]?.abandoned === true);
 			expect(mock().control.requests).toMatchObject([{ responseStatus: null }]);
 		}
+
+		describe("storing a paid reading", () => {
+			async function expectStored(id: string) {
+				expect(mock().control.requests).toHaveLength(1);
+				const card = await getCardDetail(ctx.db, id);
+				expect(card).toMatchObject({
+					extractionStatus: "done",
+					extractionError: "",
+					extractionModel: "mock-gpt-small",
+					extraction: { otherText: ["paid"] },
+					draftSource: "ai",
+				});
+				expect.assert(card.extraction);
+				expect(card.draft).toEqual(draftFromExtraction(card.extraction));
+				expect((await jobs())[1]).toMatchObject({ status: "done", attempts: 1 });
+			}
+
+			it.each(["busy", "bad_request"] as const)(
+				"keeps the reading and retries only the duplicate check after %s",
+				async (code) => {
+					const id = await prepared();
+					const lin = await add(
+						person(
+							{ local: "林雅婷" },
+							{
+								identities: [
+									identity({ local: "舊公司" }, [], {
+										contacts: [contact("email", "yating.lin@example.com")],
+									}),
+								],
+							},
+						),
+					);
+					mock().control.enqueue({ value: reading({ otherText: ["paid"] }) });
+					using refresh = vi.spyOn(cards, "refreshCardCandidates");
+					using warn = vi.spyOn(ctx.log, "warn");
+					const error = new AppError(code, "Cannot refresh candidates");
+					refresh.mockRejectedValueOnce(error);
+					await read(ctx.db, { retryDelayMs: () => 0 });
+					await expectStored(id);
+					expect(warn).toHaveBeenCalledWith(expect.any(String), { cardId: id, error });
+					expect((await jobs())[1]?.result).toMatchObject({
+						draft: "draft_replaced",
+						candidateRefresh: { error: code, jobId: expect.any(String) },
+					});
+					expect(await questions()).toEqual([]);
+					await work?.idle();
+					expect(refresh).toHaveBeenCalledTimes(2);
+					expect(await questions()).toMatchObject([
+						{
+							kind: "duplicate_person",
+							cardId: id,
+							payload: { candidates: [{ personId: lin }] },
+						},
+					]);
+					await expectStored(id);
+				},
+			);
+
+			it.each([true, false])(
+				"keeps the reading when queueing fails and the inline retry succeeds=%s",
+				async (refreshed) => {
+					const id = await prepared();
+					mock().control.enqueue({ value: reading({ otherText: ["paid"] }) });
+					using refresh = vi.spyOn(cards, "refreshCardCandidates");
+					using enqueue = vi.spyOn(cardQueue, "enqueueCandidateRefresh");
+					using log = vi.spyOn(ctx.log, "error");
+					const error = Object.assign(new Error("Writer busy"), { code: "SQLITE_BUSY" });
+					refresh.mockRejectedValueOnce(error);
+					if (!refreshed)
+						refresh.mockRejectedValueOnce(new AppError("bad_request", "Cannot refresh"));
+					enqueue.mockRejectedValueOnce(error);
+					await read();
+					expect(refresh).toHaveBeenCalledTimes(2);
+					expect(log).toHaveBeenCalledWith(expect.any(String), { cardId: id, error });
+					expect((await jobs())[1]?.result).toMatchObject({
+						candidateRefresh: { error: "busy", jobId: null, refreshed },
+					});
+					await expectStored(id);
+				},
+			);
+
+			it("drops a deferred duplicate check after a retake", async () => {
+				const id = await prepared();
+				mock().control.enqueue({ value: reading({ otherText: ["paid"] }) });
+				using refresh = vi.spyOn(cards, "refreshCardCandidates");
+				refresh.mockRejectedValueOnce(new AppError("busy", "Writer busy"));
+				await read();
+				await expectStored(id);
+				await adjust(id);
+				const retry = cardJobHandlers(ctx).pictures[CARD_JOBS.candidates];
+				expect.assert(retry);
+				await createJobWorker(ctx, { [CARD_JOBS.candidates]: retry }).idle();
+				expect(refresh).toHaveBeenCalledTimes(1);
+				expect((await jobs())[2]).toMatchObject({
+					kind: CARD_JOBS.candidates,
+					status: "done",
+					result: { skipped: "out_of_date" },
+				});
+			});
+
+			it("retries the final transaction with the same answer", async () => {
+				const id = await prepared();
+				mock().control.enqueue({ value: reading({ otherText: ["paid"] }) });
+				using write = vi.spyOn(transactions, "writeTransaction");
+				write
+					.mockRejectedValueOnce(new AppError("busy", "Writer busy"))
+					.mockRejectedValueOnce(Object.assign(new Error("Deadlock"), { code: "40P01" }));
+				await read();
+				expect(write).toHaveBeenCalledTimes(3);
+				await expectStored(id);
+			});
+
+			it("recognizes a commit whose acknowledgement was lost", async () => {
+				const id = await prepared();
+				mock().control.enqueue({ value: reading({ otherText: ["paid"] }) });
+				const original = transactions.writeTransaction;
+				using write = vi.spyOn(transactions, "writeTransaction");
+				let committed: Awaited<ReturnType<typeof cards.loadCardRow>> | undefined;
+				write.mockImplementationOnce(async (db, work) => {
+					await original(db, work);
+					committed = await cards.loadCardRow(db, id);
+					throw Object.assign(new Error("Connection lost"), { code: "ECONNRESET" });
+				});
+				await read();
+				expect(write).toHaveBeenCalledTimes(2);
+				expect(await cards.loadCardRow(ctx.db, id)).toEqual(committed);
+				await expectStored(id);
+			});
+
+			it.skipIf(TEST_DIALECT !== "sqlite")("waits out a SQLite writer after metering", async () => {
+				const id = await prepared();
+				mock().control.enqueue({ value: reading({ otherText: ["paid"] }) });
+				await sql`pragma busy_timeout = 50`.execute(ctx.db);
+				const metered = new Hold(
+					(query) => UpdateQueryNode.is(query) && mock().control.requests.length === 1,
+				);
+				using write = vi.spyOn(transactions, "writeTransaction");
+				const done = read(ctx.db.withPlugin(metered));
+				await metered.reached;
+				await withSqliteWriter(
+					ctx.databaseLocation,
+					async () => {
+						metered.release();
+						await done;
+					},
+					150,
+				);
+				expect(write.mock.calls.length).toBeGreaterThan(1);
+				await expectStored(id);
+			});
+
+			it("reports a failed reading after the last write retry is spent", async () => {
+				const id = await prepared();
+				await ctx.db
+					.updateTable("job")
+					.set({ max_attempts: 1 })
+					.where("kind", "=", CARD_JOBS.read)
+					.execute();
+				mock().control.enqueue({ value: reading() });
+				using write = vi.spyOn(transactions, "writeTransaction");
+				const error = Object.assign(new Error("Serialization failure"), { code: "40001" });
+				for (let i = 0; i < 5; i++) write.mockRejectedValueOnce(error);
+				await read();
+				expect(write).toHaveBeenCalledTimes(6);
+				expect(mock().control.requests).toHaveLength(1);
+				expect((await jobs())[1]).toMatchObject({ status: "failed", attempts: 1 });
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					extractionStatus: "failed",
+					extraction: null,
+					extractionError: expect.stringContaining("Serialization failure"),
+				});
+			});
+
+			it("stops retrying the write on shutdown", async () => {
+				const id = await prepared();
+				mock().control.enqueue({ value: reading() });
+				using write = vi.spyOn(transactions, "writeTransaction");
+				write.mockRejectedValueOnce(new AppError("busy", "Writer busy"));
+				const done = read();
+				await waitFor(() => write.mock.calls.length > 0);
+				await reader?.stop();
+				await done;
+				expect(write).toHaveBeenCalledTimes(1);
+				expect(mock().control.requests).toHaveLength(1);
+				expect((await jobs())[1]).toMatchObject({ status: "queued", attempts: 0 });
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					extractionStatus: "running",
+					extractionError: "",
+				});
+			});
+		});
 
 		describe("Read again", () => {
 			const press = (id: string, replaceDraft = false) => reprocessCard(ctx, id, { replaceDraft });
@@ -1332,6 +1601,37 @@ describe("the work on a captured card", () => {
 					});
 				},
 			);
+
+			it("runs exactly one follow-up when the first duplicate check fails", async () => {
+				const id = await prepared();
+				mock().control.enqueue(
+					{ value: reading({ otherText: ["first"], uprightRotation: "90" }) },
+					{ value: reading({ otherText: ["second"] }) },
+				);
+				using refresh = vi.spyOn(cards, "refreshCardCandidates");
+				refresh.mockRejectedValueOnce(new AppError("busy", "Writer busy"));
+				const tail = holdUprightTurn();
+				const done = read(ctx.db.withPlugin(tail));
+				await tail.reached;
+				try {
+					await press(id);
+					await checkWaiting();
+				} finally {
+					tail.release();
+				}
+				await done;
+				await work?.idle();
+				expect(mock().control.requests).toHaveLength(2);
+				expect(await readJobs()).toMatchObject([
+					{ status: "done", attempts: 1, result: { candidateRefresh: { error: "busy" } } },
+					{ status: "done", attempts: 1 },
+				]);
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					extractionStatus: "done",
+					extractionError: "",
+					extraction: { otherText: ["second"] },
+				});
+			});
 
 			it("keeps the request when the first provider refuses the call", async () => {
 				const id = await prepared();
