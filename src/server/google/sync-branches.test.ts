@@ -1,0 +1,474 @@
+import { beforeEach, expect, it } from "vitest";
+import { googleFixture } from "../../../test/helpers/google.ts";
+import { identity, person } from "../../../test/helpers/people.ts";
+import { archivePerson, deletePerson } from "../domain/lifecycle.ts";
+import { mergePeople, undoMergePeople } from "../domain/merge.ts";
+import { savePerson } from "../domain/people.ts";
+import { getReviewRow, reviewPayload } from "../domain/review.ts";
+import { readSetting, writeSetting } from "../domain/settings.ts";
+import { bulkTag } from "../domain/tags.ts";
+import { getJob } from "../jobs/queue.ts";
+import { cancelSend, googleStatus, googleWorker, queueReceive, queueSend } from "./jobs.ts";
+import { answerGoogle, sendAgainGoogle } from "./sync.ts";
+
+const fixture = googleFixture();
+const david = { local: "王大明", latin: "David Wang" };
+const ching = { local: "林美晴", latin: "Meiching Lin" };
+const calls = (path: string) => fixture().control.requests.filter((r) => r.path === path);
+const updates = () => calls("/v1/people:batchUpdateContacts");
+
+beforeEach(async () => {
+	await fixture().connect();
+});
+
+async function add(edit = person(david)) {
+	return (await savePerson(fixture().ctx, null, { edit, baseUpdatedAt: null }, "owner")).id;
+}
+
+async function send(workerContext = fixture().ctx) {
+	const { ctx } = fixture();
+	const { id } = await queueSend(ctx);
+	await googleWorker(workerContext).idle();
+	const job = await getJob(ctx.db, id);
+	expect(job.status, job.lastError).toBe("done");
+	const { last } = await googleStatus(ctx);
+	expect(last?.jobId).toBe(id);
+	return last;
+}
+
+async function receive() {
+	const { ctx } = fixture();
+	const { id } = await queueReceive(ctx);
+	await googleWorker(ctx).idle();
+	const { lastReceive } = await googleStatus(ctx);
+	expect(lastReceive).toMatchObject({ jobId: id, error: null });
+	return lastReceive;
+}
+
+function link(personId: string) {
+	return fixture()
+		.ctx.db.selectFrom("google_link")
+		.selectAll()
+		.where("person_id", "=", personId)
+		.executeTakeFirstOrThrow();
+}
+
+async function setup(edit = person(david)) {
+	const personId = await add(edit);
+	expect(await send()).toMatchObject({ created: 1 });
+	const original = await link(personId);
+	return { ...fixture(), personId, original, resourceName: original.resource_name };
+}
+
+async function question<K extends "google_deleted" | "google_conflict" | "google_update">(kind: K) {
+	const row = await fixture()
+		.ctx.db.selectFrom("review_item")
+		.selectAll()
+		.where("kind", "=", kind)
+		.where("status", "=", "open")
+		.executeTakeFirstOrThrow();
+	return { row, payload: reviewPayload(row, kind) };
+}
+
+async function missing() {
+	const data = await setup();
+	data.control.google.deleteContact(data.resourceName);
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	const { row, payload } = await question("google_deleted");
+	return {
+		...data,
+		row,
+		answer: { action: "google_deleted", decision: "stop", ...payload } as const,
+	};
+}
+
+async function conflict() {
+	const data = await setup();
+	await data.ctx.db.updateTable("person").set({ note: "台北" }).execute();
+	data.control.google.edit(data.resourceName, { biographies: [{ value: "台中" }] });
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	const {
+		row,
+		payload: { etag, hash },
+	} = await question("google_conflict");
+	return {
+		...data,
+		row,
+		answer: { action: "google_conflict", decision: "send_mine", etag, hash } as const,
+	};
+}
+
+// Interleave one owner action after a standalone read has released its connection.
+// The caller still sees the original snapshot, on both SQLite and Postgres.
+function afterRead(
+	matches: (rows: Record<string, unknown>[]) => boolean,
+	action: () => Promise<unknown>,
+) {
+	const { ctx } = fixture();
+	let done = false;
+	const db = ctx.db.withPlugin({
+		transformQuery: ({ node }) => node,
+		async transformResult({ result }) {
+			if (!done && matches(result.rows)) {
+				done = true;
+				await action();
+			}
+			return result;
+		},
+	});
+	return { ...ctx, db };
+}
+
+it("reuses the send's deletion question on a full receive", async () => {
+	const { row, advance, original, personId } = await missing();
+	advance(60_000);
+	expect(await receive()).toMatchObject({ deleted: 1 });
+	expect((await question("google_deleted")).row).toEqual(row);
+	expect(await link(personId)).toEqual(original);
+});
+
+it("selects nobody when the saved tag list is empty", async () => {
+	const { ctx, control } = fixture();
+	await add();
+	await writeSetting(ctx.db, ctx.now().toISOString(), "googleOptions", {
+		tagIds: [],
+		daily: false,
+	});
+	const count = control.requests.length;
+	expect(await send()).toMatchObject({ created: 0, skipped: 0, failed: 0 });
+	expect(control.requests).toHaveLength(count);
+	expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
+});
+
+it("omits a person archived between selection and loading the batch", async () => {
+	const { ctx, control } = fixture();
+	const id = await add();
+	const worker = afterRead(
+		([row]) => row?.id === id && Object.keys(row).length === 1,
+		() => archivePerson(ctx, id, "owner"),
+	);
+	expect(await send(worker)).toMatchObject({ created: 0, failed: 0 });
+	expect(control.google.contacts.size).toBe(0);
+	expect(calls("/v1/people:batchCreateContacts")).toHaveLength(0);
+});
+
+it.each(["create", "update"])(
+	"honors cancellation during label lookup before a batch %s",
+	async (kind) => {
+		const { ctx, control } = fixture();
+		const id = await add();
+		if (kind === "update") {
+			expect(await send()).toMatchObject({ created: 1 });
+			await ctx.db.updateTable("person").set({ note: "新竹" }).execute();
+		}
+		const previous = await ctx.db
+			.selectFrom("google_link")
+			.selectAll()
+			.where("person_id", "=", id)
+			.execute();
+		const start = control.requests.length;
+		const worker = afterRead(
+			() =>
+				control.requests.length > start && control.requests.at(-1)?.path === "/v1/contactGroups",
+			() => cancelSend(ctx),
+		);
+		expect(await send(worker)).toMatchObject({
+			cancelled: true,
+			created: 0,
+			updated: 0,
+			failed: 0,
+		});
+		expect(control.requests.slice(start).map((r) => r.path)).toEqual([
+			"/token",
+			"/v1/contactGroups",
+		]);
+		expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual(previous);
+		expect((await googleStatus(ctx)).pending).toBe(0);
+	},
+);
+
+it("blocks an already queued send when an interrupted create becomes pending", async () => {
+	const { ctx, control } = fixture();
+	await add();
+	const job = await queueSend(ctx);
+	const run = await readSetting(ctx.db, "googleRun");
+	await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
+		...run,
+		linkEmail: control.google.email,
+		pending: 1,
+	});
+	const count = control.requests.length;
+	await googleWorker(ctx).idle();
+	expect(await getJob(ctx.db, job.id)).toMatchObject({ status: "failed", attempts: 1 });
+	expect(await googleStatus(ctx)).toMatchObject({
+		pending: 1,
+		last: { jobId: job.id, error: "conflict" },
+	});
+	expect(control.requests).toHaveLength(count);
+});
+
+it("skips a deferred conflict for one send when a rename removes the disagreement", async () => {
+	const { ctx, row, answer, control, resourceName, personId } = await conflict();
+	await answerGoogle(ctx, row, { ...answer, decision: "later" });
+	const renamed = control.google.rename(resourceName);
+	control.google.edit(renamed, { biographies: [] });
+	expect(await send()).toMatchObject({ skipped: 1, conflicts: 0, updated: 0 });
+	expect(updates()).toHaveLength(0);
+	expect((await link(personId)).resource_name).toBe(renamed);
+	expect(await getReviewRow(ctx.db, row.id)).toMatchObject({
+		status: "dismissed",
+		resolution_json: JSON.stringify({ reason: "renamed" }),
+	});
+	expect(await send()).toMatchObject({ updated: 1 });
+	expect(control.google.contacts.get(renamed)?.biographies).toMatchObject([{ value: "台北" }]);
+});
+
+async function restoreSharedLink() {
+	const { ctx, personId, resourceName, control } = await setup();
+	const keeper = await add(person(ching));
+	await mergePeople(ctx, keeper, personId, "owner");
+	control.google.deleteContact(resourceName);
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	const { row, payload } = await question("google_deleted");
+	await answerGoogle(ctx, row, { action: "google_deleted", decision: "recreate", ...payload });
+	expect(await send()).toMatchObject({ created: 1 });
+	// The replacement has taken the old name, so undo restores a shared reference.
+	control.google.rename((await link(keeper)).resource_name, resourceName);
+	await send();
+	await undoMergePeople(ctx, personId, "owner");
+	const shared = await question("google_deleted");
+	expect(shared.payload.mergedWith).toEqual({ personId: keeper, resourceName });
+	// A shared reference is checked against the local owner after the Google read.
+	const afterLookup = (action: () => Promise<unknown>) =>
+		afterRead(
+			([row]) => row?.resource_name === resourceName && Object.keys(row).length === 1,
+			action,
+		);
+	return { ...fixture(), personId, keeper, resourceName, shared, afterLookup };
+}
+
+it("skips a restored shared link if its owner is deleted during lookup", async () => {
+	const { ctx, keeper, resourceName, shared, afterLookup, control } = await restoreSharedLink();
+	const worker = afterLookup(() => deletePerson(ctx, keeper, { deleteCards: false }, "owner"));
+	const before = control.google.contacts.get(resourceName);
+	expect(await send(worker)).toMatchObject({ skipped: 2, created: 0, updated: 0, conflicts: 0 });
+	expect(control.google.contacts.get(resourceName)).toEqual(before);
+	expect((await question("google_deleted")).row).toEqual(shared.row);
+});
+
+it("rolls back a stale Stop when a replacement reuses the deletion question", async () => {
+	const { ctx, keeper, personId, resourceName, afterLookup, control, advance } =
+		await restoreSharedLink();
+	await archivePerson(ctx, keeper, "owner");
+	control.google.deleteContact(resourceName);
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	const { row, payload } = await question("google_deleted");
+	expect(payload.mergedWith).toBeUndefined();
+	const answer = { action: "google_deleted", decision: "stop", ...payload } as const;
+	const answering = afterLookup(async () => {
+		// A new lease holder recreates the missing contact while the old answer
+		// is waiting to commit. A second deletion reopens the same subject.
+		advance(46_000);
+		await answerGoogle(ctx, row, { ...answer, decision: "recreate" });
+		expect(await send()).toMatchObject({ created: 1 });
+		control.google.deleteContact((await link(personId)).resource_name);
+		expect(await send()).toMatchObject({ conflicts: 1 });
+	});
+	await expect(answerGoogle(answering, row, answer)).rejects.toMatchObject({ code: "conflict" });
+	const replacement = await link(personId);
+	expect(replacement.resource_name).not.toBe(payload.resourceName);
+	expect(replacement.deleted_in_google).toBe(0);
+	const reopened = await question("google_deleted");
+	expect(reopened.row.id).toBe(row.id);
+	expect(reopened.payload.resourceName).toBe(replacement.resource_name);
+});
+
+it("rejects Send again when a merge transfers the stopped link", async () => {
+	const { ctx, personId, row, answer, resourceName, control } = await missing();
+	await answerGoogle(ctx, row, answer);
+	const keeper = await add(person(ching));
+	control.google.edit(resourceName, { biographies: [{ value: "台中" }] });
+	const resuming = afterRead(
+		([result]) => result?.resource_name === resourceName,
+		() => mergePeople(ctx, keeper, personId, "owner"),
+	);
+	await expect(sendAgainGoogle(resuming, { personId, resourceName })).rejects.toMatchObject({
+		code: "conflict",
+	});
+	expect(await link(keeper)).toMatchObject({ resource_name: resourceName, deleted_in_google: 1 });
+	expect(
+		await ctx.db
+			.selectFrom("change_log")
+			.select("id")
+			.where("action", "=", "google_send_again")
+			.execute(),
+	).toEqual([]);
+});
+
+it.each(["restored", "missing"])(
+	"preserves the archive dismissal when answering a deletion for a %s contact",
+	async (state) => {
+		const { ctx, row, personId, answer, control, resourceName, original } = await missing();
+		if (state === "restored")
+			control.google.edit(resourceName, { biographies: [{ value: "台北" }] });
+		const answering = afterRead(
+			([result]) => result?.resource_name === resourceName,
+			() => archivePerson(ctx, personId, "owner"),
+		);
+		await expect(answerGoogle(answering, row, answer)).rejects.toMatchObject({ code: "conflict" });
+		expect(await getReviewRow(ctx.db, row.id)).toMatchObject({
+			status: "dismissed",
+			resolution_json: JSON.stringify({ reason: "archived" }),
+		});
+		expect(await link(personId)).toEqual(original);
+	},
+);
+
+it("rejects a second answer without looking up a resolved deletion", async () => {
+	const { ctx, row, answer, control, personId } = await missing();
+	await answerGoogle(ctx, row, answer);
+	const count = control.requests.length;
+	await expect(answerGoogle(ctx, row, { ...answer, decision: "recreate" })).rejects.toMatchObject({
+		code: "conflict",
+	});
+	expect(control.requests).toHaveLength(count);
+	expect((await link(personId)).deleted_in_google).toBe(1);
+	expect((await getReviewRow(ctx.db, row.id)).resolution_json).toBe(
+		JSON.stringify({ decision: "stop" }),
+	);
+});
+
+it("rejects a deletion answer if a merge takes the link after the question is read", async () => {
+	const { ctx, row, personId, answer, original, control } = await missing();
+	const keeper = await add(person(ching));
+	const count = control.requests.length;
+	const answering = afterRead(
+		([result]) => result?.id === row.id,
+		() => mergePeople(ctx, keeper, personId, "owner"),
+	);
+	await expect(answerGoogle(answering, row, answer)).rejects.toMatchObject({ code: "conflict" });
+	expect(control.requests).toHaveLength(count);
+	expect(await link(keeper)).toEqual({ ...original, person_id: keeper });
+	expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
+});
+
+it("refuses Send mine if the person is archived after reading the link", async () => {
+	const { ctx, row, answer, resourceName, personId } = await conflict();
+	const previous = await link(personId);
+	const answering = afterRead(
+		([result]) => result?.resource_name === resourceName,
+		() => archivePerson(ctx, personId, "owner"),
+	);
+	await expect(answerGoogle(answering, row, answer)).rejects.toMatchObject({ code: "conflict" });
+	expect(updates()).toHaveLength(0);
+	expect(await link(personId)).toEqual(previous);
+	expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
+});
+
+it("resolves a superseded conflict without writing when Google now agrees", async () => {
+	const { ctx, row, answer, control, resourceName } = await conflict();
+	control.google.edit(resourceName, {
+		biographies: [{ value: "台北", contentType: "TEXT_PLAIN" }],
+	});
+	await expect(answerGoogle(ctx, row, answer)).rejects.toMatchObject({ code: "conflict" });
+	expect(await getReviewRow(ctx.db, row.id)).toMatchObject({
+		status: "resolved",
+		resolution_json: JSON.stringify({ reason: "superseded" }),
+	});
+	expect(updates()).toHaveLength(0);
+});
+
+it("refreshes Send mine when creating a missing label changes the proposal", async () => {
+	const { ctx, control, personId, resourceName } = await setup();
+	await bulkTag(ctx, [personId], { name: "客戶", category: "relationship" }, "add", "owner");
+	control.google.edit(resourceName, { phoneNumbers: [{ value: "+886912345678" }] });
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const {
+		row,
+		payload: { hash, etag },
+	} = await question("google_conflict");
+	await expect(
+		answerGoogle(ctx, row, { action: "google_conflict", decision: "send_mine", hash, etag }),
+	).rejects.toMatchObject({ code: "conflict" });
+	expect([...control.google.groups.values()].some((g) => g.name === "客戶")).toBe(true);
+	expect(updates()).toHaveLength(0);
+	const refreshed = await question("google_conflict");
+	expect(refreshed.payload.hash).not.toBe(hash);
+	await answerGoogle(ctx, refreshed.row, {
+		action: "google_conflict",
+		decision: "send_mine",
+		hash: refreshed.payload.hash,
+		etag: refreshed.payload.etag,
+	});
+	expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual([]);
+});
+
+// Only the review's preflight read sees the old copy. The emulator handles
+// the write against its current contacts, then answers the verification read.
+function preflight(resourceName: string) {
+	const { control } = fixture();
+	const person = control.google.contacts.get(resourceName);
+	control.enqueue({}, { value: { responses: [{ requestedResourceName: resourceName, person }] } });
+}
+
+it("replaces Send mine with a deletion question when the contact disappears at write time", async () => {
+	const { ctx, row, answer, control, resourceName, personId, original } = await conflict();
+	preflight(resourceName);
+	control.google.deleteContact(resourceName);
+	await answerGoogle(ctx, row, answer);
+	expect(updates()).toHaveLength(1);
+	expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
+	expect((await question("google_deleted")).payload).toEqual({ resourceName });
+	expect(await link(personId)).toEqual(original);
+});
+
+it("confirms Keep mine when a concurrent Google edit omits the emptied phone list", async () => {
+	const { ctx, control, resourceName, personId } = await setup();
+	control.google.edit(resourceName, { phoneNumbers: [{ value: "+886912345678" }] });
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const {
+		row,
+		payload: { hash, etag },
+	} = await question("google_update");
+	preflight(resourceName);
+	const latest = control.google.edit(resourceName, { phoneNumbers: undefined });
+	await answerGoogle(ctx, row, { action: "google_update", decision: "keep_mine", hash, etag });
+	expect(updates()).toHaveLength(1);
+	expect((await link(personId)).etag).toBe(latest.person.etag);
+	expect(await getReviewRow(ctx.db, row.id)).toMatchObject({
+		status: "resolved",
+		resolution_json: JSON.stringify({ decision: "keep_mine" }),
+	});
+});
+
+it("keeps the past job protected through a second incoming organization change", async () => {
+	const { ctx, control, resourceName, personId } = await setup(
+		person(david, { identities: [identity({ latin: "North" }, [{ latin: "Director" }])] }),
+	);
+	await ctx.db.updateTable("organization").set({ name_latin: "South" }).execute();
+	async function keepTitle(title: string) {
+		control.google.edit(resourceName, { organizations: [{ name: "North", title }] });
+		expect(await receive()).toMatchObject({ changed: 1 });
+		const {
+			row,
+			payload: { hash, etag },
+		} = await question("google_conflict");
+		await answerGoogle(ctx, row, {
+			action: "google_conflict",
+			decision: "keep_google",
+			hash,
+			etag,
+		});
+	}
+	await keepTitle("VP");
+	// An unrelated local edit makes the next incoming question a conflict.
+	await ctx.db.updateTable("person").set({ note: "新竹" }).execute();
+	await keepTitle("CEO");
+	expect(JSON.parse((await link(personId)).baseline_json).organizations).toMatchObject({
+		keptPastJob: true,
+		google: [{ name: "North", title: "CEO" }],
+	});
+	await ctx.db.updateTable("identity_title").set({ title_latin: "Chair" }).execute();
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	expect(updates()).toHaveLength(0);
+});
