@@ -16,14 +16,13 @@ import { AppError } from "../../src/shared/errors.ts";
 import { Button } from "../../src/web/ui/Button.tsx";
 import { Card } from "../../src/web/ui/Card.tsx";
 import { IconButton } from "../../src/web/ui/IconButton.tsx";
-import { copy as c, type Translate, why } from "./copy.ts";
+import { copy as c, repo, type Translate, why } from "./copy.ts";
 import { Designer } from "./Designer.tsx";
 import { chooseLanguage } from "./language.ts";
 import { Reference } from "./Reference.tsx";
 import { Core, Frame, Gallery, warmGallery } from "./Screens.tsx";
 import "./styles.css";
 
-const repo = "https://github.com/TED-H-com/my-network";
 const key = "my-network.site.language";
 function initial() {
 	let stored = null;

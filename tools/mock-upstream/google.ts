@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { AppError } from "../../src/shared/errors.ts";
 import type { MockReply } from "./dialects.ts";
 import type { MockStep } from "./steps.ts";
 import { asArray, asRecord } from "./values.ts";
@@ -33,6 +34,7 @@ export class GoogleMock {
 	emailVerified = true;
 	loseNextUpdate: "500" | "drop" | null = null;
 	private lastWrite = 0;
+	private readonly aliases = new Map<string, string>();
 	readonly contacts = new Map<string, Fields>();
 	readonly groups = new Map<string, Group>();
 	readonly revoked: string[] = [];
@@ -59,6 +61,7 @@ export class GoogleMock {
 		this.emailVerified = true;
 		this.loseNextUpdate = null;
 		this.contacts.clear();
+		this.aliases.clear();
 		this.groups.clear();
 		for (const name of ["myContacts", "starred"]) {
 			const resourceName = `contactGroups/${name}`;
@@ -78,7 +81,25 @@ export class GoogleMock {
 	deleteContact(resourceName: string) {
 		return this.contacts.delete(resourceName);
 	}
+	rename(from: string, to = `people/c${randomUUID()}`) {
+		const person = this.contacts.get(from);
+		if (!person || this.contacts.has(to))
+			throw new AppError("bad_request", "Invalid contact rename");
+		this.aliases.delete(to);
+		this.contacts.set(to, { ...person, resourceName: to });
+		this.fold(from, to);
+		return to;
+	}
+	fold(from: string, into: string) {
+		if (from === into || !this.contacts.has(into) || !this.contacts.delete(from))
+			throw new AppError("bad_request", "Invalid contact fold");
+		for (const [alias, target] of this.aliases) {
+			if (target === from) this.aliases.set(alias, into);
+		}
+		this.aliases.set(from, into);
+	}
 	edit(resourceName: string, patch: Fields) {
+		this.aliases.delete(resourceName);
 		const etag = randomUUID();
 		this.lastWrite = Math.max(Date.now(), this.lastWrite + 1);
 		const updateTime = new Date(this.lastWrite).toISOString();
@@ -253,11 +274,14 @@ export class GoogleMock {
 			if (!query.get("personFields") || !names.length || names.length > 200) return bad();
 			if (step.value !== undefined) return reply(step.value);
 			return reply({
-				responses: names.map((name) =>
-					this.contacts.has(name)
-						? { requestedResourceName: name, person: this.contacts.get(name) }
-						: { requestedResourceName: name, status: { code: 5 } },
-				),
+				responses: names.map((requestedResourceName) => {
+					const person = this.contacts.get(
+						this.aliases.get(requestedResourceName) ?? requestedResourceName,
+					);
+					return person
+						? { requestedResourceName, person }
+						: { requestedResourceName, status: { code: 5 } };
+				}),
 			});
 		}
 		if (method !== "POST" || !body.readMask) return bad();
@@ -273,6 +297,8 @@ export class GoogleMock {
 		if (path === "/v1/people:batchUpdateContacts") {
 			const entries = Object.entries(asRecord(body.contacts) ?? {});
 			if (!entries.length || entries.length > 200 || !body.updateMask) return bad();
+			if (entries.some(([name]) => this.aliases.has(name)))
+				return reply({ error: { code: 404, status: "NOT_FOUND" } }, 404);
 			const mask = String(body.updateMask).split(",");
 			const updateResult: Fields = {};
 			for (const [name, value] of entries) {

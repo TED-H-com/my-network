@@ -1,11 +1,12 @@
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { googleCredentials as credentials, googleFixture } from "../../../test/helpers/google.ts";
 import { signedInApp, type TestClient } from "../../../test/helpers/http.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
-import { useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
+import { waitFor } from "../../../tools/mock-upstream/testkit.ts";
 import { googleConflictSchema, googleMergedSchema } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import { createApiToken } from "../auth/tokens.ts";
@@ -25,50 +26,25 @@ import { peopleApi } from "./people.ts";
 import { startOverGoogle } from "./sync.ts";
 
 describe("Google Contacts", () => {
-	const mock = useMockUpstream();
 	let runtime: TestRuntime;
 	let client: TestClient;
 	let clock = Date.now();
-	const credentials = { clientId: "local-client-id", clientSecret: "local-client-secret" };
+	const mock = googleFixture({
+		clock: () => clock,
+		publicUrl: "http://localhost/",
+		restoreMocks: true,
+	});
 	const post = { method: "POST" };
 	const start = { ...post, body: JSON.stringify(credentials) };
 	const control = () => mock().control;
 	const calls = (path: string) => control().requests.filter((r) => r.path.endsWith(path));
 	const status = () => googleStatus(runtime.ctx);
-	beforeEach(async () => {
-		runtime = await createTestRuntime(
-			{ MYNETWORK_PUBLIC_URL: "http://localhost/", MYNETWORK_TEST_GOOGLE_ORIGIN: mock().url },
-			{ now: () => new Date(clock) },
-		);
-		client = await signedInApp(runtime);
+	beforeEach(() => {
+		({ runtime, client } = mock());
 	});
-	afterEach(async () => {
-		vi.restoreAllMocks();
-		await runtime.dispose();
-	});
-	async function authorization(reuse = false) {
-		const response = await client.request(
-			"/api/google/start",
-			reuse ? { ...post, body: "null" } : start,
-		);
-		expect(response.status).toBe(200);
-		const { url } = z.object({ url: z.string() }).parse(await response.json());
-		const redirect = await client.request(url);
-		const target = new URL(redirect.headers.get("location") ?? "");
-		expect(target.searchParams.get("scope")).toBe(
-			"openid email https://www.googleapis.com/auth/contacts",
-		);
-		expect(target.searchParams.get("code_challenge_method")).toBe("S256");
-		expect(target.searchParams.get("redirect_uri")).toBe("http://localhost/api/google/callback");
-		expect(target.href).not.toContain(credentials.clientSecret);
-		const approved = await fetch(target, { redirect: "manual" });
-		const callback = new URL(approved.headers.get("location") ?? "");
-		return callback.pathname + callback.search;
-	}
+	const authorization = (reuse = false) => mock().authorizationPath(reuse);
 	async function connect() {
-		const callback = await authorization();
-		const response = await client.request(callback);
-		expect(response.status, await response.text()).toBe(302);
+		const callback = await mock().connectPath();
 		expect(await status()).toMatchObject({ connected: true, configured: true });
 		return callback;
 	}
@@ -232,15 +208,20 @@ describe("Google Contacts", () => {
 		expect(await send()).toMatchObject({ created: 1 });
 	});
 	it.each([503, 401])(
-		"never repeats a create after HTTP %i and keeps the pending marker",
+		"never repeats a create after HTTP %i and keeps only uncertain creates pending",
 		async (code) => {
 			await connect();
 			await seed();
 			control().enqueue({}, {}, { status: code, retryAfterSeconds: 0 });
 			expect(await send()).toMatchObject({ failed: 1, httpStatus: code });
 			expect(calls("batchCreateContacts")).toHaveLength(1);
-			expect(await status()).toMatchObject({ pending: 1, linkEmail: "me@example.com" });
-			await expect(queueSend(runtime.ctx)).rejects.toMatchObject({ code: "conflict" });
+			if (code === 401) {
+				expect(await status()).toMatchObject({ pending: 0, linkEmail: null });
+				await expect(queueSend(runtime.ctx)).resolves.toMatchObject({ created: true });
+			} else {
+				expect(await status()).toMatchObject({ pending: 1, linkEmail: "me@example.com" });
+				await expect(queueSend(runtime.ctx)).rejects.toMatchObject({ code: "conflict" });
+			}
 		},
 	);
 	it("retries a create Google refused with 429", async () => {
@@ -2239,7 +2220,7 @@ describe("Google Contacts", () => {
 			// after the Google lease is gone, with a confirmed reset.
 			if (key === "googleRun" && ++reads === 2) {
 				reset = startOverGoogle(ctx, { email: control().google.email, linkEmail });
-				if (!db.isTransaction) await reset;
+				if (db === ctx.db) await reset;
 			}
 			return value;
 		});
@@ -2534,12 +2515,16 @@ describe("Google Contacts", () => {
 			expect((await extra()).row.status).toBe("resolved");
 		});
 
-		it("keeps the link without Google requests and restores normal sending on undo", async () => {
+		it("rechecks the names before keeping the link and restores normal sending on undo", async () => {
 			const { ctx, merged, google, kept } = await merge();
 			await send();
 			const before = control().requests.length;
 			expect((await (await extra()).choose("keep")).status).toBe(200);
-			expect(control().requests).toHaveLength(before);
+			expect(
+				control()
+					.requests.slice(before)
+					.map((r) => r.path),
+			).toEqual(["/token", "/v1/people:batchGet"]);
 			expect(await links()).toEqual([kept, { ...merged, keep_after_merge: 1 }]);
 			const requests = vi.spyOn(globalThis, "fetch");
 			await send();
@@ -2673,7 +2658,10 @@ describe("Google Contacts", () => {
 				requestedResourceName: kept.resource_name,
 				person: google.contacts.get(kept.resource_name),
 			};
-			control().enqueue({}, { value: { responses: [response, keptResponse] } });
+			control().enqueue(
+				{},
+				{ value: { responses: [{ ...response, requestedResourceName: canonical }, keptResponse] } },
+			);
 			expect((await choose("delete")).status).toBe(200);
 			expect(calls("deleteContact")).toMatchObject([{ path: "/v1/people/renamed:deleteContact" }]);
 			expect(await links()).toEqual([kept]);
@@ -3114,7 +3102,7 @@ describe("Google Contacts", () => {
 				"owner",
 			),
 		).rejects.toMatchObject({ code: "conflict" });
-		expect((await firstLink()).resource_name).toBe(resourceName);
+		expect((await firstLink()).resource_name).toBe(renamed.resourceName);
 		expect(calls("batchCreateContacts")).toHaveLength(1);
 	});
 	it.each(["send", "answer"])("supersedes an open conflict on deletion during %s", async (when) => {

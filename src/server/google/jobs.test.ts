@@ -18,12 +18,21 @@ it("keeps confirmed creates when a settings read fails through the final attempt
 	await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
 	const { id } = await queueSend(ctx);
 	const worker = googleWorker(ctx);
-	// Fail ordinary reads after the create commits. The final failure is recorded in a transaction.
+	// Fail the first read after commit and all ordinary reads on retry. The final
+	// failure record has a private connection on SQLite and a transaction on Postgres.
+	let failed = false;
 	const read = settings.readSetting;
 	const reads = vi.spyOn(settings, "readSetting").mockImplementation(async (db, key) => {
 		const value = await read(db, key);
-		if (key === "googleRun" && !db.isTransaction && "last" in value && value.last?.created)
+		if (
+			key === "googleRun" &&
+			"last" in value &&
+			value.last?.created &&
+			(!failed || db === ctx.db)
+		) {
+			failed = true;
 			throw new Error("Google settings unavailable");
+		}
 		return value;
 	});
 	for (let attempt = 1; attempt <= 4; attempt++) {

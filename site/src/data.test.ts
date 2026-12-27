@@ -1,10 +1,11 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import sharp from "sharp";
 import { expect, it } from "vitest";
 import { renderDigitalCard } from "../../src/server/print/digital-card.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { UI_LANGUAGES } from "../../src/shared/vocab.ts";
-import { copy } from "./copy.ts";
+import { copy, tools } from "./copy.ts";
 import report from "./data/bench.json" with { type: "json" };
 import { selectBench, timing } from "./data/bench-selection.ts";
 import { people } from "./data/people.ts";
@@ -27,9 +28,8 @@ it("selects exact benchmark tuples without relying on ordering", () => {
 	const cells = tables.flatMap((group) => group.rows.flatMap((row) => row.cells));
 	expect(cells).toHaveLength(30);
 	expect(cells[0]).toBe("13.7 / 14.0 ms");
-	expect(cells.at(-1)).toBe("120.1 / 122.4 s");
+	expect(cells.at(-1)).toBe("3.826 / 3.833 s");
 	expect(timing({ median: 995, p95: 1000 })).toBe("995 ms / 1.0 s");
-	expect(copy.notes).toHaveLength(report.notes.length);
 	expect(() =>
 		selectBench(
 			report.rows.filter(
@@ -44,6 +44,30 @@ it("selects exact benchmark tuples without relying on ordering", () => {
 		),
 	).toThrow(/Missing benchmark/);
 });
+
+for (const language of UI_LANGUAGES) {
+	const file = language === "en" ? "README.en.md" : "README.md";
+	const readme = readFileSync(resolve(import.meta.dirname, "../..", file), "utf8");
+
+	it(`uses the install steps and HTTP reference from ${file}`, () => {
+		expect(readme).toContain(copy.commands.map((line) => line[language]).join("\n"));
+		expect(readme).toContain(`](docs/${copy.apiFile[language]})`);
+	});
+
+	it(`lists the MCP tools and scopes documented in ${file}`, () => {
+		const documented = readme.split("\n").flatMap((line) => {
+			const [names, scope] = line.split(" | ");
+			if (!names || (scope !== "read" && scope !== "write")) return [];
+			return Array.from(names.matchAll(/`(\w+)`/g), ([, name]) => [name, scope]);
+		});
+		expect(tools.map(([name, scope]) => [name, scope]).sort()).toEqual(documented.sort());
+	});
+
+	it(`shows only timings reported in ${file}, including the batch import rerun`, () => {
+		for (const group of selectBench(report.rows))
+			for (const { cells } of group.rows) for (const cell of cells) expect(readme).toContain(cell);
+	});
+}
 
 it("indexes a real WebP at the right CSS size for each screen and language", async () => {
 	expect(manifest).toHaveLength(Object.keys(screens).length * UI_LANGUAGES.length);

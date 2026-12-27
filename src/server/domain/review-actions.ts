@@ -1,4 +1,5 @@
 import { AppError } from "../../shared/errors.ts";
+import { googleDeletedSchema } from "../../shared/google.ts";
 import type {
 	DuplicatePersonPayload,
 	FaceMatchPayload,
@@ -168,6 +169,10 @@ export async function listReviewWithContext(
 		if (item.personId !== null) personIds.add(item.personId);
 		if (item.cardId !== null) cardIds.add(item.cardId);
 		const payload = item.payload;
+		if (item.kind === "google_deleted") {
+			const { mergedWith } = googleDeletedSchema.parse(payload);
+			if (mergedWith) personIds.add(mergedWith.personId);
+		}
 		if (item.kind === "duplicate_person") {
 			if (Array.isArray(payload.personIds)) {
 				for (const id of payload.personIds) if (typeof id === "string") personIds.add(id);

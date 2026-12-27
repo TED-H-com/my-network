@@ -419,7 +419,15 @@ export function reviewData(
 	}
 	// Bind both the hidden carry-over and the actual proposal, including label names.
 	const labels = mapped.tagIds.map((id) => groups.byTag.get(id));
-	const hash = reviewHash({ mapped, labels, copies, proposed, mine, google });
+	const hash = reviewHash({
+		resourceName: remote.resourceName,
+		mapped,
+		labels,
+		copies,
+		proposed,
+		mine,
+		google,
+	});
 	return {
 		resourceName: remote.resourceName,
 		etag: remote.etag,

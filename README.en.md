@@ -255,6 +255,8 @@ This optional, one-way connection was tested only with the local emulator. No re
    in Settings, select **Connect Google** and approve access. Reconnect with the same account if prompted.
 4. Choose everyone active or people with any selected tag. Save changes and choose **Send now**. Automatic
    daily sending is off by default. Cancel stops after the current batch.
+   If a send cannot confirm its hold on Google for 30 seconds, for example because the database stops
+   answering, it stops before the next change and retries automatically.
 
 For an external app in **Testing** with Contacts access, the refresh token
 [expires after 7 days](https://developers.google.com/identity/protocols/oauth2). Daily sends stop and Settings
@@ -298,6 +300,11 @@ the question open and skips the person on subsequent sends. Matching edits need 
 
 After you merge two people linked to different Google contacts, the next send asks in Review whether to delete
 the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion.
+
+A contact stays linked when its Google resource name changes. If several people share one Google contact,
+Review asks whether to stop sending or create a separate contact. When ownership is unclear, My Network
+pauses sends for everyone involved. Answer for each person who should give up the shared contact.
+The next send keeps the remaining person linked. Review won’t offer to delete a contact used by an active person.
 
 If a linked contact disappears from Google, choose **Keep here and stop sending** or **Create again at the
 next send**. Both keep the person here. Archiving, deleting or deselecting a person here stops sends and

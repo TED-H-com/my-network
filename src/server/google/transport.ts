@@ -9,6 +9,7 @@ import {
 } from "../ai/retry.ts";
 import { asArray, asRecord } from "../ai/shape.ts";
 import type { AppContext } from "../context.ts";
+import { currentGoogleLease } from "./lease.ts";
 
 export function endpoints(ctx: AppContext) {
 	const test = ctx.config.googleTestOrigin;
@@ -62,13 +63,24 @@ function errorCode(error: unknown) {
 		: null;
 }
 
+export interface CreateDispatch {
+	dispatched: boolean;
+}
+
 export async function googleRequest(
 	url: string,
 	init: RequestInit,
 	secrets: string[],
 	callerSignal?: AbortSignal,
-	create = false,
+	create?: CreateDispatch,
 ) {
+	const lease = currentGoogleLease();
+	const read = (init.method ?? "GET") === "GET";
+	// A request already sent must return its mutation result for local bookkeeping.
+	// Shutdown can prevent dispatch but must not abort a create already in flight.
+	let cancel = create ? undefined : callerSignal;
+	if (read && lease)
+		cancel = callerSignal ? AbortSignal.any([callerSignal, lease.signal]) : lease.signal;
 	return runWithRetries({
 		scope: { provider: "google", model: "", secrets },
 		policy: {
@@ -78,7 +90,7 @@ export async function googleRequest(
 			maxDelayMs: DEFAULT_RETRY_MAX_DELAY_MS,
 			random: Math.random,
 		},
-		callerSignal,
+		callerSignal: cancel,
 		classify: (e) =>
 			e instanceof GoogleFailure
 				? e.fault
@@ -86,7 +98,18 @@ export async function googleRequest(
 					? connectionFault()
 					: null,
 		async run({ signal }) {
-			const response = await fetch(url, { ...init, redirect: "error", signal });
+			// Retry attempts and requests after a token refresh each need their own check.
+			if (lease && !read) await lease.beforeMutation();
+			lease?.check();
+			const options: RequestInit = { ...init, redirect: "error", signal };
+			if (create) {
+				callerSignal?.throwIfAborted();
+				signal.throwIfAborted();
+				create.dispatched = true;
+			}
+			const response = await fetch(url, options);
+			// Only 429 can lead to another create attempt, and it created nothing.
+			if (create && response.status === 429) create.dispatched = false;
 			if (init.method === "DELETE" && response.ok) {
 				if (emptyMessage(await response.text())) return {};
 				malformed();
@@ -95,7 +118,7 @@ export async function googleRequest(
 			if (!response.ok) {
 				// Neither the service's message nor an arbitrary error code is safe to echo.
 				const code = errorCode(body?.error);
-				throw new GoogleFailure(response, code, create && response.status !== 429);
+				throw new GoogleFailure(response, code, !!create && response.status !== 429);
 			}
 			return body ?? malformed();
 		},

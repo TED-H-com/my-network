@@ -4,7 +4,7 @@ import type { AppContext } from "../context.ts";
 import { type Fields, mask } from "./fields.ts";
 import { googleLabels } from "./labels.ts";
 import { refreshGoogle } from "./oauth.ts";
-import { endpoints, googleRequest, malformed } from "./transport.ts";
+import { type CreateDispatch, endpoints, googleRequest, malformed } from "./transport.ts";
 
 const readMask = `${mask},metadata`;
 const sources = ["READ_SOURCE_TYPE_CONTACT"] as const;
@@ -44,9 +44,13 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 		access ??= await refreshGoogle(ctx, signal);
 		return access;
 	}
-	async function request(path: string, body?: Fields, method = body ? "POST" : "GET") {
+	async function request(
+		path: string,
+		body?: Fields,
+		method = body ? "POST" : "GET",
+		create?: CreateDispatch,
+	) {
 		const bearer = await authenticate();
-		const create = path === "people:batchCreateContacts";
 		signal?.throwIfAborted();
 		const send = (token: string) =>
 			googleRequest(
@@ -58,7 +62,7 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 				},
 				[token],
 				// Finish a mutation before releasing the worker lease. Reads can stop immediately.
-				method === "GET" ? signal : undefined,
+				method === "GET" || create ? signal : undefined,
 				create,
 			);
 		try {
@@ -80,15 +84,17 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 		if (responses.length !== names.length) malformed();
 		const remaining = new Set(names);
 		const people = new Map<string, Remote>();
-		for (const [index, response] of responses.entries()) {
+		for (const response of responses) {
 			const person = readPerson(response);
-			const row = asRecord(response);
+			const row = asRecord(response) ?? malformed();
 			const name =
-				asString(row?.requestedResourceName) ??
-				(person && remaining.has(person.resourceName) ? person.resourceName : names[index]);
+				"requestedResourceName" in row ? asString(row.requestedResourceName) : person?.resourceName;
 			if (!name || !remaining.delete(name)) malformed();
-			if (person) people.set(name, person);
-			else if (asRecord(row?.status)?.code !== 5) malformed();
+			const status = row.status === undefined ? {} : (asRecord(row.status) ?? malformed());
+			if (person) {
+				if (status.code !== undefined && status.code !== 0) malformed();
+				people.set(name, person);
+			} else if (row.person != null || status.code !== 5) malformed();
 		}
 		return people;
 	}
@@ -103,16 +109,29 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 			if (!/^people\/[^/?#]+$/.test(name)) malformed();
 			await request(`${name}:deleteContact`, undefined, "DELETE");
 		},
-		async create(people: Fields[]) {
+		async create(people: Fields[], dispatch: CreateDispatch = { dispatched: false }) {
 			checkSize(people);
-			const result = await request("people:batchCreateContacts", {
-				contacts: people.map((contactPerson) => ({ contactPerson })),
-				readMask,
-				sources,
-			});
+			const result = await request(
+				"people:batchCreateContacts",
+				{
+					contacts: people.map((contactPerson) => ({ contactPerson })),
+					readMask,
+					sources,
+				},
+				"POST",
+				dispatch,
+			);
 			const created = asArray(result.createdPeople);
 			if (created.length !== people.length) malformed();
-			return created.map(readPerson);
+			return created.map((entry) => {
+				const row = asRecord(entry);
+				const code = asRecord(row?.status)?.code;
+				// An unreadable person could still have been created. Only a definite
+				// error in place of a person makes it safe to send this entry again.
+				if (row?.person == null && typeof code === "number" && Number.isInteger(code) && code > 0)
+					return "refused" as const;
+				return readPerson(entry);
+			});
 		},
 		async update(items: { remote: Remote; fields: Fields }[]) {
 			checkSize(items);
