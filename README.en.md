@@ -255,6 +255,8 @@ This optional, one-way connection was tested only with the local emulator. No re
    in Settings, select **Connect Google** and approve access. Reconnect with the same account if prompted.
 4. Choose everyone active or people with any selected tag. Save changes and choose **Send now**. Automatic
    daily sending is off by default. Cancel stops after the current batch.
+   If a send cannot confirm its hold on Google for 30 seconds, for example because the database stops
+   answering, it stops before the next change and retries automatically.
 
 For an external app in **Testing** with Contacts access, the refresh token
 [expires after 7 days](https://developers.google.com/identity/protocols/oauth2). Daily sends stop and Settings
