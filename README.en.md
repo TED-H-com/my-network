@@ -116,7 +116,8 @@ read, and you type the details yourself.
 
 - **Capture.** Photograph or upload front and back. The card is found and cropped, rotated and
   perspective-corrected automatically, with four-corner manual adjustment; the original stays beside the crop.
-  An offline capture waits in the browser and uploads when the connection returns, from any screen.
+  Once the signed-in app has loaded online, you can open **Add card** for the first time offline.
+  Photos and meeting details stay in this browser until the server confirms the upload.
 - **Reading.** One AI call per card through Gemini, Claude, OpenAI or any OpenAI-compatible server. Traditional
   and Simplified Chinese, English and Japanese are copied as printed, never translated. QR codes (vCard, MECARD,
   URL, LINE, WeChat) are decoded on the server. When a vCard QR code has no formatted name, the draft puts
@@ -181,6 +182,15 @@ Sharp decodes and encodes images asynchronously.
 At startup and periodically, the server checks for missing jobs. It rechecks each card before
 queuing work so a photo or reading that just finished is left alone. If a job ended but the card
 is still waiting, the server marks that step as failed so you can retry it.
+
+**Upload queue.** Select the unsent count to see the queue. Uploads resume from any screen when you reconnect.
+Each card respects the server’s retry time, even after a reload. Without a retry time, temporary failures
+retry at increasing intervals. If the monthly quota runs out, choose **Retry** when quota is available again.
+If the server refuses a photo, replace it in the queue to retry with the other photos and meeting details intact.
+
+If the server received a card but its reply was lost, retrying cannot recreate a card you deleted.
+The queue removes that entry and tells you. The server and backups retain only the capture key and time
+for this check.
 
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
 a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Uploads are limited to 25 MiB per request

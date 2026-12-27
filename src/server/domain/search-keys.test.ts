@@ -47,7 +47,7 @@ it("rebuilds unversioned keys once and skips writes on the next startup", async 
 it.each(["0001_initial", "0002_ai_usage", "0003_google_sync"])(
 	"serializes two startups on %s and logs one rebuild",
 	async (schema) => {
-		expect(schemaVersion(runtime.ctx.dialect)).toBe("0004_card_read_request");
+		expect(schemaVersion(runtime.ctx.dialect)).toBe("0005_capture_keys");
 		await migrateTo(runtime.database, schema);
 		await runtime.ctx.db
 			.insertInto("setting")

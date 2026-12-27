@@ -1,5 +1,5 @@
 import { Camera, CheckCircle2, ImagePlus, ScanLine, UserRound } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation } from "wouter";
 import {
 	emptyRelationship,
@@ -11,7 +11,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import { uploads } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button, Card, cx, ErrorState } from "../../ui/index.ts";
-import { RelationshipFields, useProvider } from "./shared.tsx";
+import { RelationshipFields, useOnline, useProvider } from "./shared.tsx";
 import { UploadBridge, UploadStatus } from "./Uploads.tsx";
 
 const steps = ["front", "back", "portrait", "relationship"] as const;
@@ -195,19 +195,34 @@ function useCapture() {
 
 type CaptureState = ReturnType<typeof useCapture>;
 
-function SavedCard({
+function CaptureResult({
+	clientKey,
 	id,
 	restart,
 	view,
-}: Pick<CaptureState, "id" | "restart"> & { view: () => void }) {
+}: Pick<CaptureState, "id" | "restart"> & { clientKey: string; view: () => void }) {
 	const t = useT();
+	const online = useOnline();
+	const { items } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
+	const item = items.find((row) => row.clientKey === clientKey);
 	return (
-		<div className="grid gap-4 text-center py-4">
-			<CheckCircle2 size={44} className="mx-auto text-success-700" />
-			<h2 className="text-xl font-semibold">{t("capture.saved")}</h2>
-			<Button size="lg" disabled={!id} onClick={view}>
-				{t("capture.view")}
-			</Button>
+		<div className="grid gap-4 text-center py-4" aria-live="polite">
+			{id ? (
+				<>
+					<CheckCircle2 size={44} className="mx-auto text-success-700" />
+					<h2 className="text-xl font-semibold">{t("capture.sent")}</h2>
+					<Button size="lg" onClick={view}>
+						{t("capture.view")}
+					</Button>
+				</>
+			) : (
+				item &&
+				item.nextAt !== null && (
+					<h2 className="text-xl font-semibold">
+						{t(online ? "capture.waiting" : "capture.local")}
+					</h2>
+				)
+			)}
 			<Button size="lg" variant="secondary" onClick={restart}>
 				{t("capture.continue")}
 			</Button>
@@ -354,7 +369,12 @@ export default function Capture() {
 			/>
 			<Card className="space-y-5">
 				{key ? (
-					<SavedCard id={id} restart={restart} view={() => go(`/cards/${id}`)} />
+					<CaptureResult
+						clientKey={key}
+						id={id}
+						restart={restart}
+						view={() => go(`/cards/${id}`)}
+					/>
 				) : (
 					<>
 						<CaptureProgress index={capture.index} step={capture.step} />

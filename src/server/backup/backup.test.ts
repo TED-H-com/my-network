@@ -19,7 +19,7 @@ import { newId } from "../../shared/ids.ts";
 import { issueDeviceCookie } from "../auth/device.ts";
 import { findBlob, saveBlob } from "../blobs/blobs.ts";
 import { sha256Hex } from "../blobs/store.ts";
-import { migrateToLatest, openSqlite, schemaVersion } from "../db/connect.ts";
+import { migrateTo, migrateToLatest, openSqlite, schemaVersion } from "../db/connect.ts";
 import type { Db, Tx } from "../db/schema.ts";
 import * as fold from "../db/search-fold.ts";
 import { chunk } from "../db/util.ts";
@@ -78,6 +78,7 @@ async function save(includeBlobs?: boolean) {
 async function seed() {
 	const { db } = source.ctx;
 	const card = await createCard(source.ctx, {
+		clientKey: "live-capture",
 		front: await renderTestCard(),
 		back: await renderTestCard({ format: "png", lines: ["Office"] }),
 	});
@@ -302,6 +303,25 @@ it("checks archive picture types again before uploading any bytes", async () => 
 	}
 });
 
+it("backfills consumed keys when upgrading a 0004 installation", async () => {
+	const { ctx, database } = source;
+	const front = await renderTestCard();
+	const clientKey = "pre-upgrade";
+	const { id } = await createCard(ctx, { front, clientKey });
+	await createCard(ctx, { front });
+	await migrateTo(database, "0004_card_read_request");
+	await migrateToLatest(database);
+	expect(await ctx.db.selectFrom("capture_key").selectAll().execute()).toEqual([
+		{ client_key: clientKey, created_at: expect.any(String) },
+	]);
+	expect(await createCard(ctx, { front, clientKey })).toMatchObject({ id, created: false });
+	await ctx.db.deleteFrom("card").where("id", "=", id).execute();
+	await expect(createCard(ctx, { front, clientKey })).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "capture_deleted" },
+	});
+});
+
 it("round trips every persistent table, real card images and all 512 embedding bytes", async () => {
 	const { image, embedding } = await seed();
 	const png = await saveBlob(source.ctx, source.ctx.db, {
@@ -318,6 +338,7 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	const orphan = Buffer.from("orphan");
 	await source.ctx.blobs.put(sha256Hex(orphan), orphan, "application/octet-stream");
 	const deleted = await createCard(source.ctx, {
+		clientKey: "deleted-capture",
 		front: await renderTestCard({ lines: ["已刪除的名片"] }),
 	});
 	const deletedShas = (
@@ -373,6 +394,13 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	expect(report.blobsSkipped).toBe(1);
 	expect(report.blobsWritten).toBe(manifest.blobs.count - 1);
 	expect(report.manifest).toEqual(manifest);
+	expect(report.rows.capture_key).toBe(2);
+	await expect(
+		createCard(target.ctx, { clientKey: "deleted-capture", front: orphan }),
+	).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "capture_deleted" },
+	});
 	for (const table of BACKUP_TABLES) {
 		const read = async (db: Db) => {
 			let query = db.selectFrom(table.name).selectAll();

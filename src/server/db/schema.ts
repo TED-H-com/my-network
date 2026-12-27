@@ -382,6 +382,7 @@ export interface Database {
 	identity: IdentityTable;
 	identity_title: IdentityTitleTable;
 	contact_point: ContactPointTable;
+	capture_key: { client_key: string; created_at: string };
 	card: CardTable;
 	card_image: CardImageTable;
 	card_identity: CardIdentityTable;

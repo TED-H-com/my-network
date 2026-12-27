@@ -44,7 +44,7 @@ export async function restoreInstallationBackup(
 	let googleCredentialsCleared = false;
 	const { manifest, rows, blobsWritten, blobsSkipped } = await restoreBackup(ctx, input, {
 		schemaVersion: schemaVersion(ctx.dialect),
-		keepExisting: ["api_token"],
+		keepExisting: ["api_token", "capture_key"],
 		async prepareSettings(tx) {
 			const googleLocal = await readSetting(tx, "googleAuth");
 			const local = await readSetting(tx, "ai");
