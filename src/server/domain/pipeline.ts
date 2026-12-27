@@ -8,7 +8,7 @@ import type { CardSide } from "../../shared/vocab.ts";
 import type { LlmImage, StructuredLLM } from "../ai/types.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
-import { sqliteBusyError, transientWriteError } from "../db/errors.ts";
+import { databaseBusyError, transientWriteError } from "../db/errors.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
 import { isPostgres, startupTransaction, writeTransaction } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
@@ -166,7 +166,7 @@ async function refreshAfterJob(ctx: AppContext, card: CardJobPayload, run: JobRu
 		return {};
 	} catch (error) {
 		ctx.log.warn("a card's duplicate check failed", { cardId, error });
-		const code = sqliteBusyError(error)?.code ?? describeFailure(error).code;
+		const code = databaseBusyError(error)?.code ?? describeFailure(error).code;
 		try {
 			const job = await enqueueCandidateRefresh(ctx.db, now(ctx), card, run.id);
 			ctx.events.publish({ type: "job" });

@@ -1,6 +1,6 @@
 import type { ExpressionBuilder } from "kysely";
 import { AppError } from "../../shared/errors.ts";
-import { type GoogleResult, type GoogleSendAgain, googleBusyMessage } from "../../shared/google.ts";
+import type { GoogleResult, GoogleSendAgain } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
@@ -16,6 +16,7 @@ import { defaultRegion, readSetting, writeSetting } from "../domain/settings.ts"
 import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { ManagedGroups } from "./labels.ts";
+import { currentGoogleLease, exclusiveGoogle } from "./lease.ts";
 import {
 	type Attempt,
 	type BaselineChange,
@@ -31,43 +32,7 @@ import { answerMerged, mergedLinks, readLinkedContacts } from "./merged.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, peopleApi, type Remote } from "./people.ts";
 
-// The queue deduplicates sends. This lease also excludes review writes and credential changes
-// from other processes. Do not hold a database transaction over a network round trip.
-export async function exclusiveGoogle<T>(ctx: AppContext, work: () => Promise<T>) {
-	const key = "google_busy";
-	const owner = newId();
-	const lease = await ctx.db
-		.insertInto("auth_secret")
-		.values({ key, value_json: owner, updated_at: ctx.now().toISOString() })
-		.onConflict((c) =>
-			c
-				.column("key")
-				.doUpdateSet({ value_json: owner, updated_at: ctx.now().toISOString() })
-				.where("auth_secret.updated_at", "<", new Date(ctx.now().getTime() - 45000).toISOString()),
-		)
-		.executeTakeFirst();
-	if (!lease.numInsertedOrUpdatedRows)
-		throw new AppError("busy", googleBusyMessage, { details: { reason: "google_busy" } });
-	const timer = setInterval(() => {
-		void ctx.db
-			.updateTable("auth_secret")
-			.set({ updated_at: ctx.now().toISOString() })
-			.where("key", "=", key)
-			.where("value_json", "=", owner)
-			.execute()
-			.catch(() => ctx.log.warn("Google lease renewal failed"));
-	}, 10000).unref();
-	try {
-		return await work();
-	} finally {
-		clearInterval(timer);
-		await ctx.db
-			.deleteFrom("auth_secret")
-			.where("key", "=", key)
-			.where("value_json", "=", owner)
-			.execute();
-	}
-}
+export { exclusiveGoogle };
 
 export async function startOverGoogle(
 	ctx: AppContext,
@@ -400,6 +365,7 @@ export async function runSend(ctx: AppContext, run: JobRun) {
 		});
 	async function cancelled() {
 		run.signal.throwIfAborted();
+		currentGoogleLease()?.check();
 		const job = await getJob(ctx.db, run.id);
 		result.cancelled = job.payload === "cancel";
 		return result.cancelled;
@@ -481,6 +447,7 @@ export async function runSend(ctx: AppContext, run: JobRun) {
 		await cancelled();
 	} catch (error) {
 		if (run.signal.aborted) throw error;
+		currentGoogleLease()?.check();
 		result.failed += sending.size;
 		result.error = error instanceof AppError ? error.code : "internal";
 		if (error instanceof AppError && typeof error.details?.status === "number")
