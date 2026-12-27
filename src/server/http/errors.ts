@@ -3,7 +3,7 @@ import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod";
 import { AppError, type ErrorCode, toErrorBody } from "../../shared/errors.ts";
-import { sqliteBusyError } from "../db/errors.ts";
+import { databaseBusyError } from "../db/errors.ts";
 import type { Logger } from "../log.ts";
 
 const STATUS_TO_CODE: Record<number, ErrorCode> = {
@@ -19,7 +19,7 @@ const STATUS_TO_CODE: Record<number, ErrorCode> = {
 
 /** Maps anything thrown inside a handler onto the product's error vocabulary. */
 export function toAppError(error: unknown): AppError {
-	const busy = sqliteBusyError(error);
+	const busy = databaseBusyError(error);
 	if (busy) return busy;
 	if (error instanceof AppError) return error;
 	if (error instanceof ZodError) {
