@@ -198,14 +198,13 @@ function confirmation(
 
 // If a request outlives its lease, undo can change the person and erasure
 // can redact the link without changing the Google etag. Start from the live
-// agreement and retain only verifiable digests for the fields actually sent.
+// agreement. redactSent keeps the owner's tag memberships and retains
+// only verifiable digests for the other fields sent.
 function lateBaseline(masterKey: Buffer, accepted: string, fields: Field[], current?: string) {
 	const saved = readBaseline(current);
 	const sent = readBaseline(accepted);
 	if (!current) saved.linkId = sent.linkId;
-	for (const key of fields) {
-		if (key !== "memberships") saved[key] = redactSent(masterKey, key, sent[key]);
-	}
+	for (const key of fields) saved[key] = redactSent(masterKey, key, sent[key]);
 	return JSON.stringify(saved);
 }
 
@@ -244,7 +243,9 @@ async function recordLateUpdate(
 				: lateBaseline(
 						masterKey,
 						saved.baseline_json,
-						changed.map((c) => c.key),
+						// A language change can re-render a declined move without
+						// writing the job. Keep the live decision, including any erasure.
+						changed.filter((c) => !c.keptPastJob).map((c) => c.key),
 						live.baseline_json,
 					),
 		})
