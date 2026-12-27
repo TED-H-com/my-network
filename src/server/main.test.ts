@@ -70,7 +70,7 @@ describe("server lifetime", () => {
 		} finally {
 			await thread.terminate();
 		}
-	}, 10000);
+	});
 
 	it("cancels pending imaging work when a standalone runtime closes", async () => {
 		const pending = expect(runtime.ctx.imaging.warmUp()).rejects.toMatchObject({
