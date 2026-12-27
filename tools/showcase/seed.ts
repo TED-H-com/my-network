@@ -136,8 +136,24 @@ async function importWithDuplicate(api: APIRequestContext, vcard: string) {
 	duplicate.name = original.name;
 	duplicate.contacts = editFromDetail(original).contacts.map((c) => ({ ...c, id: null }));
 	await createPerson(api, duplicate);
-	const scan = await response(api.post("/api/people/duplicates/scan"), duplicateScanSchema);
-	if (!scan.opened) throw new AppError("internal", "Duplicate pair missing from review");
+	const path = "/api/people/duplicates/scan";
+	let scan = await response(api.post(path), duplicateScanSchema);
+	const { id } = scan;
+	const deadline = Date.now() + 60_000;
+	while (scan.state === "queued" || scan.state === "running") {
+		if (Date.now() >= deadline)
+			throw new AppError(
+				"upstream_timeout",
+				`Duplicate scan ${id} still ${scan.state} after one minute`,
+			);
+		await delay(120);
+		scan = await response(api.get(path, { params: { id } }), duplicateScanSchema);
+	}
+	if (scan.state !== "done" || scan.opened < 1)
+		throw new AppError(
+			"internal",
+			`Duplicate scan ${id} ended in state ${scan.state} with ${scan.opened} new Review questions`,
+		);
 	return rows;
 }
 
