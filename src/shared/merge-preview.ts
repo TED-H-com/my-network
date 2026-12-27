@@ -24,11 +24,9 @@ type Detail = Pick<Contact, "kind" | "normalized" | "extension" | "value" | "lab
 
 const latin = (detail: Detail) => ("valueLatin" in detail ? detail.valueLatin : detail.value_latin);
 const sameText = (a: string, b: string) => matchKey(a) !== "" && matchKey(a) === matchKey(b);
-const isVoiceLine = (kind: Detail["kind"]) => kind === "mobile" || kind === "phone";
 
-/** The same detail filed twice. The same number with another extension is another desk. */
+/** Compare details of the same kind. The same number with another extension is another desk. */
 function sameContact(a: Detail, b: Detail): boolean {
-	if (a.kind !== b.kind && !(isVoiceLine(a.kind) && isVoiceLine(b.kind))) return false;
 	if (a.kind === "address") return sameText(a.value, b.value) || sameText(latin(a), latin(b));
 	if (a.normalized !== "" && b.normalized !== "") {
 		return (

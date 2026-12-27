@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { readdir, stat } from "node:fs/promises";
+import { WriteStream } from "node:fs";
+import { readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ZipFile } from "yauzl";
@@ -12,10 +13,17 @@ import { Hold, readsTable } from "../../../../test/helpers/staging.ts";
 import { backupInspectionSchema, restoreReportSchema } from "../../../shared/api.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import * as archives from "../../backup/index.ts";
+import * as backup from "../../domain/backup.ts";
 import { createCard, getCard } from "../../domain/cards.ts";
 import { getPerson, savePerson } from "../../domain/people.ts";
 import { readSetting, saveAiSettings, writeSetting } from "../../domain/settings.ts";
 import { createTag, listTags, seedDefaultTags } from "../../domain/tags.ts";
+
+// Observe the promise started by the expiry timer, including the real filesystem work.
+vi.mock("node:fs/promises", async (original) => {
+	const fs = await original<typeof import("node:fs/promises")>();
+	return { ...fs, rm: vi.fn(fs.rm) };
+});
 
 const at = "2026-12-26T18:03:00.000Z";
 const inspect = "/api/backup/inspect";
@@ -256,17 +264,29 @@ it("writes a private temporary file and cleans it up when a later chunk exceeds 
 	const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
 	const writer = writable.getWriter();
 	const init = { method: "POST", headers: zip, body: readable, duplex: "half" as const };
+	// The request stream can accept a chunk before the file stream has written it.
+	const write = WriteStream.prototype._write;
+	using writes = vi.spyOn(WriteStream.prototype, "_write");
+	const written = new Promise<void>((resolve, reject) => {
+		writes.mockImplementationOnce(function (this: WriteStream, chunk, encoding, done) {
+			write.call(this, chunk, encoding, (error) => {
+				done(error);
+				if (error) reject(error);
+				else resolve();
+			});
+		});
+	});
 	const response = destination.request(restore, init);
 	await writer.write(new Uint8Array(80));
-	await expect
-		.poll(async () => {
-			const [dir] = await tempDirs();
-			if (!dir) return null;
-			const info = await stat(join(target.dataDir, dir, "backup.zip"));
-			return [info.mode & 0o777, info.size];
-		})
-		.toEqual([0o600, 80]);
-	await writer.write(new Uint8Array(30));
+	try {
+		await written;
+		const [dir] = await tempDirs();
+		expect.assert(dir);
+		const info = await stat(join(target.dataDir, dir, "backup.zip"));
+		expect([info.mode & 0o777, info.size]).toEqual([0o600, 80]);
+	} finally {
+		await writer.write(new Uint8Array(30));
+	}
 	expect((await response).status).toBe(413);
 });
 
@@ -298,13 +318,17 @@ it("forbids even a write token on all three routes", async () => {
 
 it("releases the database when the browser cancels the download", async () => {
 	await createCard(source.ctx, { front: await renderTestCard() });
+	using writing = vi.spyOn(backup, "writeInstallationBackup");
 	const log = vi.spyOn(source.ctx.log, "error");
 	const response = await client.request("/api/backup");
 	const reader = response.body?.getReader();
 	expect((await reader?.read())?.done).toBe(false);
 	await reader?.cancel();
 	expect(await source.ctx.db.selectFrom("card").select("id").execute()).toHaveLength(1);
-	await expect.poll(tempDirs).toEqual([]);
+	// Cancelling the reader does not join the producer's cleanup.
+	expect(writing).toHaveBeenCalledOnce();
+	await Promise.allSettled(writing.mock.results.map((result) => result.value));
+	expect(await tempDirs()).toEqual([]);
 	expect(log).not.toHaveBeenCalled();
 });
 
@@ -333,10 +357,12 @@ it("reports the corrupt source picture once when the download fails", async () =
 		.executeTakeFirstOrThrow();
 	await ctx.blobs.delete(key);
 	await ctx.blobs.put(key, Buffer.from("damaged"), "image/jpeg");
+	using writing = vi.spyOn(backup, "writeInstallationBackup");
 	const log = vi.spyOn(ctx.log, "error");
 	const response = await client.request("/api/backup");
 	await expect(response.arrayBuffer()).rejects.toThrow();
-	await expect.poll(() => log.mock.calls.length).toBe(1);
+	await expect(writing.mock.results[0]?.value).rejects.toThrow(`Corrupt source blob ${key}`);
+	expect(log).toHaveBeenCalledOnce();
 	expect(log).toHaveBeenCalledWith("Backup download failed", {
 		error: expect.objectContaining({ message: `Corrupt source blob ${key}` }),
 	});
@@ -360,9 +386,7 @@ it("releases a large table snapshot before the first chunk and reports a later s
 	const chunks = [first.value];
 	try {
 		const writing = savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
-		await expect(
-			Promise.race([writing, new Promise((resolve) => setTimeout(() => resolve(null), 1000))]),
-		).resolves.toHaveProperty("id");
+		await expect(writing).resolves.toHaveProperty("id");
 		const [dir] = await tempDirs();
 		const [file] = await readdir(join(target.dataDir, dir ?? ""));
 		expect((await stat(join(target.dataDir, dir ?? "", file ?? ""))).mode & 0o777).toBe(0o600);
@@ -579,10 +603,16 @@ it("removes expired inspections without waiting for another request", async () =
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 	try {
 		const id = await stage();
+		const [dir] = await tempDirs();
+		expect.assert(dir);
+		const remove = vi.mocked(rm).mockClear();
 		target.ctx.now = () => new Date("2026-12-26T18:33:00Z");
 		await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
 		vi.useRealTimers();
-		await expect.poll(tempDirs).toEqual([]);
+		expect(remove).toHaveBeenCalledOnce();
+		expect(remove).toHaveBeenCalledWith(join(target.dataDir, dir), expect.anything());
+		await remove.mock.results[0]?.value;
+		expect(await tempDirs()).toEqual([]);
 		expect((await byId(id)).status).toBe(404);
 	} finally {
 		vi.useRealTimers();

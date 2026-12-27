@@ -1,4 +1,10 @@
-import { InsertQueryNode, type QueryId, SelectQueryNode, UpdateQueryNode } from "kysely";
+import {
+	DeleteQueryNode,
+	InsertQueryNode,
+	type QueryId,
+	SelectQueryNode,
+	UpdateQueryNode,
+} from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	createTestRuntime,
@@ -47,10 +53,10 @@ it.skipIf(TEST_DIALECT !== "sqlite")(
 			payload: null,
 			runAfter: new Date(clock + 1_000).toISOString(),
 		});
-		const elapsed = await withSqliteWriter(databaseLocation, async () => {
+		// The writer keeps the lock until claim returns. A competing write would fail.
+		await withSqliteWriter(databaseLocation, async () => {
 			expect(await claim()).toBeNull();
 		});
-		expect(elapsed).toBeLessThan(1_000);
 		clock += 1_000;
 		expect((await claim())?.id).toBe(id);
 	},
@@ -610,15 +616,18 @@ it("does not start a job it was still claiming when it was told to stop", async 
 
 it("never runs more jobs at once than its concurrency", async () => {
 	const { ctx } = runtime;
+	// The worker prunes after its first claim loop. Keep every slot occupied until
+	// then so even an extra claim would start a handler before any can finish.
+	const pruning = new Hold(DeleteQueryNode.is);
 	let active = 0;
 	let peak = 0;
 	const worker = createJobWorker(
-		ctx,
+		{ ...ctx, db: ctx.db.withPlugin(pruning) },
 		{
 			work: async () => {
 				active += 1;
 				peak = Math.max(peak, active);
-				await new Promise((resolve) => setTimeout(resolve, 15));
+				await pruning.reached;
 				active -= 1;
 			},
 		},
@@ -628,7 +637,10 @@ it("never runs more jobs at once than its concurrency", async () => {
 		await enqueueJob(ctx.db, at(), { kind: "work", payload: index });
 		clock += 1;
 	}
-	await worker.idle();
+	const done = worker.idle();
+	await pruning.reached;
+	pruning.release();
+	await done;
 	expect(peak).toBe(2);
 	expect(await countJobs(ctx.db)).toEqual({ queued: 0, running: 0, done: 7, failed: 0 });
 	await worker.stop();

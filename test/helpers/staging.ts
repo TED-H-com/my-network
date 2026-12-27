@@ -1,4 +1,5 @@
 import {
+	ColumnNode,
 	type KyselyPlugin,
 	OrderByItemNode,
 	type PluginTransformQueryArgs,
@@ -10,6 +11,7 @@ import {
 	sql,
 	TableNode,
 	type UnknownRow,
+	UpdateQueryNode,
 } from "kysely";
 
 /**
@@ -28,6 +30,17 @@ export function readsTable(table: string): (node: RootOperationNode) => boolean 
 		const from = node.from?.froms[0];
 		return from !== undefined && TableNode.is(from) && from.table.identifier.name === table;
 	};
+}
+
+/** An update that writes the given column, including when other columns change with it. */
+export function writesColumn(table: string, name: string): (node: RootOperationNode) => boolean {
+	return (node) =>
+		UpdateQueryNode.is(node) &&
+		node.table !== undefined &&
+		TableNode.is(node.table) &&
+		node.table.table.identifier.name === table &&
+		node.updates?.some(({ column }) => ColumnNode.is(column) && column.column.name === name) ===
+			true;
 }
 
 /**
