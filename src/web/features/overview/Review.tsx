@@ -16,6 +16,7 @@ import {
 import type { ReviewAnswer, ReviewList } from "../../../shared/review-answer.ts";
 import { REVIEW_KINDS } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
+import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson, useReview, useSettings } from "../../data/overview.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
@@ -413,8 +414,71 @@ function History({ payload, answer }: { payload: TitleHistoryPayload; answer: An
 	);
 }
 
+function GoogleConflict({ item, answer }: { item: ReviewItem; answer: Answer }) {
+	const t = useT();
+	const payload = reviewPayloadSchemas.google_conflict.parse(item.payload);
+	const [deferred, setDeferred] = useState(false);
+	const choose = (decision: "send_mine" | "keep_google" | "later") => {
+		setDeferred(decision === "later");
+		answer({ action: "google_conflict", decision, etag: payload.etag, hash: payload.hash });
+	};
+	return (
+		<>
+			<p>{t("overview.googleChoice")}</p>
+			<div className="grid min-w-0 gap-3 sm:grid-cols-2">
+				{(["mine", "google"] as const).map((side) => (
+					<div className="min-w-0 rounded-xl bg-surface-subtle p-3" key={side}>
+						<strong>{t(side === "mine" ? "overview.googleMine" : "overview.googleRemote")}</strong>
+						<dl className="space-y-2 text-sm">
+							{(
+								[
+									"name",
+									"organization",
+									"phones",
+									"emails",
+									"addresses",
+									"websites",
+									"labels",
+									"notes",
+								] as const
+							).map((key) => {
+								const value = payload[side][key];
+								const changed =
+									JSON.stringify(payload.mine[key]) !== JSON.stringify(payload.google[key]);
+								if (!value.length && !changed) return null;
+								return (
+									<div key={key}>
+										<dt className={changed ? "font-semibold text-brand-700" : "text-ink-secondary"}>
+											{t(`overview.googleFields.${key}`)}
+										</dt>
+										<dd className="whitespace-pre-wrap break-words">
+											{(Array.isArray(value) ? value.join("\n") : value) || "—"}
+										</dd>
+									</div>
+								);
+							})}
+						</dl>
+					</div>
+				))}
+			</div>
+			<div className="flex flex-wrap gap-2">
+				<Button onClick={() => choose("send_mine")}>{t("overview.sendMine")}</Button>
+				<Button variant="secondary" onClick={() => choose("keep_google")}>
+					{t("overview.keepGoogle")}
+				</Button>
+				<Button variant="ghost" onClick={() => choose("later")}>
+					{t("overview.googleLater")}
+				</Button>
+			</div>
+			{deferred && <p role="status">{t("overview.googleDeferred")}</p>}
+		</>
+	);
+}
+
 function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; answer: Answer }) {
 	switch (item.kind) {
+		case "google_conflict":
+			return <GoogleConflict item={item} answer={answer} />;
 		case "field_uncertain":
 			return (
 				<Corrections
@@ -534,32 +598,50 @@ function Question({
 					)}
 				</Link>
 			)}
-			<Problem error={change.error} reload={reload} />
+			<Problem
+				error={change.error}
+				reload={reload}
+				description={
+					item.kind === "google_conflict"
+						? t(
+								change.error instanceof ApiError && change.error.code === "conflict"
+									? "overview.googleStale"
+									: change.error instanceof ApiError && change.error.code === "not_configured"
+										? "admin.googleReconnect"
+										: "admin.googleError",
+							)
+						: undefined
+				}
+			/>
 			<fieldset
 				className="min-w-0 space-y-3"
 				ref={fieldset}
-				disabled={!online || change.isPending || change.isSuccess}
+				disabled={
+					!online || change.isPending || (change.isSuccess && change.data.item.status !== "open")
+				}
 			>
 				{reviewPayloadSchemas[item.kind].safeParse(item.payload).success ? (
 					<Content item={item} page={page} answer={(value) => change.mutate(value)} />
 				) : (
 					<p>{t("overview.missing")}</p>
 				)}
-				<Button
-					variant="ghost"
-					size="sm"
-					onClick={async () => {
-						if (
-							await confirm({
-								title: t("overview.dismiss"),
-								description: t("overview.dismissHelp"),
-							})
-						)
-							change.mutate({ action: "dismiss" });
-					}}
-				>
-					{t("overview.dismiss")}
-				</Button>
+				{item.kind !== "google_conflict" && (
+					<Button
+						variant="ghost"
+						size="sm"
+						onClick={async () => {
+							if (
+								await confirm({
+									title: t("overview.dismiss"),
+									description: t("overview.dismissHelp"),
+								})
+							)
+								change.mutate({ action: "dismiss" });
+						}}
+					>
+						{t("overview.dismiss")}
+					</Button>
+				)}
 			</fieldset>
 		</Card>
 	);

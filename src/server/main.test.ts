@@ -27,6 +27,22 @@ describe("server lifetime", () => {
 		await runtime.dispose();
 	});
 
+	it("finishes the startup card check before listening", async () => {
+		await createCard(runtime.ctx, { front: await photoBytes() });
+		await runtime.ctx.db.updateTable("job").set({ status: "failed" }).execute();
+		await runtime.close();
+
+		const listen = vi.spyOn(Server.prototype, "listen");
+		const pickedUp = vi.fn();
+		const log = runtime.ctx.log;
+		vi.spyOn(log, "info").mockImplementation((message, fields) => {
+			if (message === "unfinished card work picked up") pickedUp(fields);
+		});
+		server = await startServer(runtime.config, { ...runtime.storage, log });
+		expect(pickedUp).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ failed: 1 }));
+		expect(pickedUp).toHaveBeenCalledBefore(listen);
+	});
+
 	it("warns on failed background warm-up and starts a fresh worker", async () => {
 		await runtime.close();
 		let starts = 0;

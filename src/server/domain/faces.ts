@@ -490,9 +490,15 @@ type PriorFace = Pick<
 	"id" | "person_id" | "box_json" | "model" | "crop_sha" | "embedding"
 >;
 type RefreshDraft = (db: Queryable, at: string, cardId: string) => Promise<unknown>;
+export interface CardCrop {
+	id: string;
+	sha: string;
+	rev: number;
+	bytes: Uint8Array;
+}
+
 type Picture =
-	| { kind: "person_photo"; id: string }
-	| { kind: "card_image"; id: string; croppedSha: string | null };
+	{ kind: "person_photo"; id: string } | ({ kind: "card_image" } & Omit<CardCrop, "bytes">);
 
 /** Reserve the best overlaps first, including unclaimed faces. Ties follow id and detector order. */
 async function matchDetections(
@@ -563,7 +569,16 @@ async function markScanned(db: Queryable, picture: Picture, model: string) {
 		.set({ faces_model: model })
 		.where("id", "=", picture.id)
 		.where("faces_model", "!=", model)
-		.where("cropped_sha", picture.croppedSha === null ? "is" : "=", picture.croppedSha)
+		// A turn can change the crop at the same revision. An outline edit can do the reverse.
+		.where("cropped_sha", "=", picture.sha)
+		.where(({ exists, selectFrom }) =>
+			exists(
+				selectFrom("card")
+					.select("id")
+					.whereRef("card.id", "=", "card_image.card_id")
+					.where("image_rev", "=", picture.rev),
+			),
+		)
 		.returning("card_id")
 		.executeTakeFirst();
 	return image && { ...image, person_id: null };
@@ -982,20 +997,19 @@ export async function getCardFaces(
 /** Looks for printed portraits once per card picture and model. */
 export async function detectCardImageFaces(
 	ctx: PhotoContext,
-	cardImageId: string,
-	image: Uint8Array,
+	{ bytes, ...crop }: CardCrop,
 	refreshDraft?: RefreshDraft,
 ): Promise<string[]> {
 	const engine = ctx.faces;
 	if (engine === null) return [];
 	const current = await ctx.db
 		.selectFrom("card_image")
-		.select(["faces_model", "cropped_sha"])
-		.where("id", "=", cardImageId)
+		.select("faces_model")
+		.where("id", "=", crop.id)
 		.executeTakeFirst();
 	if (!current || current.faces_model === engine.model) return [];
-	const picture = { kind: "card_image" as const, id: cardImageId, croppedSha: current.cropped_sha };
-	return (await scanPicture(ctx, engine, picture, image, "job", refreshDraft)).faceIds;
+	const picture: Picture = { kind: "card_image", ...crop };
+	return (await scanPicture(ctx, engine, picture, bytes, "job", refreshDraft)).faceIds;
 }
 
 export interface FaceSearchResult {

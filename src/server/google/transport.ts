@@ -1,0 +1,87 @@
+import { AppError } from "../../shared/errors.ts";
+import { connectionFault, httpFault, type UpstreamFault } from "../ai/errors.ts";
+import {
+	DEFAULT_MAX_RETRIES,
+	DEFAULT_RETRY_BASE_DELAY_MS,
+	DEFAULT_RETRY_MAX_DELAY_MS,
+	DEFAULT_TIMEOUT_MS,
+	runWithRetries,
+} from "../ai/retry.ts";
+import { asArray, asRecord } from "../ai/shape.ts";
+import type { AppContext } from "../context.ts";
+
+export function endpoints(ctx: AppContext) {
+	const test = ctx.config.googleTestOrigin;
+	return {
+		authorize: `${test ?? "https://accounts.google.com"}/o/oauth2/v2/auth`,
+		token: `${test ?? "https://oauth2.googleapis.com"}/token`,
+		revoke: `${test ?? "https://oauth2.googleapis.com"}/revoke`,
+		people: `${test ?? "https://people.googleapis.com"}/v1/`,
+	};
+}
+
+class GoogleFailure extends Error {
+	readonly fault: UpstreamFault;
+	constructor(response: Response, code: string | null, permanent: boolean) {
+		super("Google request failed");
+		this.fault = httpFault({
+			status: response.status,
+			headers: response.headers,
+			permanent,
+			code,
+			requestId: null,
+		});
+	}
+}
+
+export function malformed(): never {
+	throw new AppError("upstream_failed", "Google returned an incomplete response", {
+		details: { reason: "malformed" },
+	});
+}
+
+function errorCode(error: unknown) {
+	if (error === "invalid_grant") return error;
+	const detail = asRecord(error);
+	const reasons = asArray(detail?.errors);
+	return detail?.status === "FAILED_PRECONDITION" ||
+		reasons.some((e) => asRecord(e)?.reason === "failedPrecondition")
+		? "failedPrecondition"
+		: null;
+}
+
+export async function googleRequest(
+	url: string,
+	init: RequestInit,
+	secrets: string[],
+	callerSignal?: AbortSignal,
+	create = false,
+) {
+	return runWithRetries({
+		scope: { provider: "google", model: "", secrets },
+		policy: {
+			maxRetries: DEFAULT_MAX_RETRIES,
+			timeoutMs: DEFAULT_TIMEOUT_MS,
+			baseDelayMs: DEFAULT_RETRY_BASE_DELAY_MS,
+			maxDelayMs: DEFAULT_RETRY_MAX_DELAY_MS,
+			random: Math.random,
+		},
+		callerSignal,
+		classify: (e) =>
+			e instanceof GoogleFailure
+				? e.fault
+				: e instanceof TypeError && !create
+					? connectionFault()
+					: null,
+		async run({ signal }) {
+			const response = await fetch(url, { ...init, redirect: "error", signal });
+			const body = asRecord(await response.json().catch(() => null));
+			if (!response.ok) {
+				// Neither the service's message nor an arbitrary error code is safe to echo.
+				const code = errorCode(body?.error);
+				throw new GoogleFailure(response, code, create && response.status !== 429);
+			}
+			return body ?? malformed();
+		},
+	});
+}

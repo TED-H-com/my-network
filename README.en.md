@@ -148,7 +148,7 @@ read, and you type the details yourself.
 - **API and MCP.** A REST API with read or write tokens, and an MCP server (HTTP and stdio) so AI assistants can
   share the same address book.
 - **Private by default.** One owner, passphrase sign-in, no accounts, no telemetry. Nothing leaves the machine
-  except the AI calls you configure (listed below), outside Docker a one-time face model download, and, if you
+  except configured AI calls, optional Google Contacts sends, a one-time face model download outside Docker and, if you
   choose the Supabase backend, your records and pictures, which then live in your own Supabase project.
 
 ## Where your data lives
@@ -159,7 +159,7 @@ read, and you type the details yourself.
 | `supabase` | Postgres schema `mynetwork` | Storage bucket `my-network` |
 
 `<data>` is `~/my-network-data` with the installer, `/data` inside the container, `./data` otherwise. It also holds
-`master.key` (encrypts a stored AI key; keep it with your backups) and, outside Docker, `models/` with the two
+`master.key` (encrypts stored AI and Google credentials, so keep it with your backups) and, outside Docker, `models/` with the two
 face model files.
 
 **Photos.** Each card side keeps three pictures: the *original*, upright with the EXIF orientation applied, all
@@ -237,6 +237,51 @@ Facts about phone import behavior that the exports rely on, with sources: Androi
 names follow [Google's template](https://support.google.com/contacts/answer/15147365). How iPhones treat a pause
 inside a phone number was not verified, so the extension format is a setting described by what it writes.
 
+## Send to Google Contacts
+
+This optional, one-way connection was tested only with the local emulator. No real Google account was used.
+
+1. Set `MYNETWORK_PUBLIC_URL` to the HTTPS origin where you sign in, restart My Network and open that address.
+   In **Settings → Google Contacts**, copy the redirect URI `<MYNETWORK_PUBLIC_URL>/api/google/callback`.
+2. In your [Google Cloud project](https://console.cloud.google.com/), enable the People API. Set up the
+   [Google Auth Platform consent screen](https://developers.google.com/workspace/guides/configure-oauth-consent).
+   For an external app in Testing, add your Google account under Audience → Test users. Under Data Access,
+   add `openid`, `email` and `https://www.googleapis.com/auth/contacts`. The first two identify the
+   [connected account](https://developers.google.com/identity/openid-connect/openid-connect).
+3. Under Clients, [create an OAuth client](https://developers.google.com/workspace/guides/create-credentials)
+   of type Web application. Add the exact URI under Authorized redirect URIs. Enter the client ID and secret
+   in Settings, select **Connect Google** and approve access. Reconnect with the same account if prompted.
+4. Choose everyone active or people with any selected tag. Save changes and choose **Send now**. Automatic
+   daily sending is off by default. Cancel stops after the current batch.
+
+For an external app in **Testing** with Contacts access, the refresh token
+[expires after 7 days](https://developers.google.com/identity/protocols/oauth2). Daily sends stop and Settings
+asks you to reconnect. Publishing the app (**In production**) avoids that limit. An
+[unverified app](https://support.google.com/cloud/answer/7454865) can have up to 100 new users and may show
+a warning you can accept for your own app. For your account alone,
+[Personal mode](https://console.cloud.google.com/auth/overview/personal) skips verification and the warning.
+
+Settings, `google status` and `get_google_sync_status` show the connected account. If the links belong to a
+different account, you’ll see both addresses. Sending pauses until you reconnect the original account or confirm
+**Start over with this account** in Settings. Starting over forgets local links, closes open Google conflicts
+and clears pending creates. The original Google contacts stay in place. The next send creates all selected
+contacts in the new account.
+
+Google receives all Google CSV fields for the people you select, including bilingual names, readings, nicknames,
+organization, department, titles, current numbers with extensions, emails, verbatim addresses, websites, all
+labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
+vCard metadata are sent. The first send creates new contacts even if you imported a CSV earlier. Later sends
+update linked contacts only when those fields change. Stars and Google labels whose names do not match a My Network tag
+are preserved. Review shows both versions only if Google’s copy of the fields being sent also changed.
+**Send mine** replaces the displayed fields, **Keep Google’s** leaves both copies alone and **Decide later**
+keeps the question open. Archiving, deleting or deselecting a person stops sends. Nothing is deleted in Google.
+
+Disconnect removes the local refresh token even if Google cannot revoke access. In that case remove access
+in your Google Account. Backups include links and encrypted credentials. Restore clears unusable credentials
+and asks you to reconnect if the master key differs. Restoring an older backup loses links made since that backup.
+The next send creates those selected contacts again. If a create was interrupted, check Google before retrying
+to avoid duplicates.
+
 ## AI card reading
 
 | | |
@@ -294,6 +339,21 @@ confirmed faces are current, pending or unmatched. Unmatched faces stay linked b
 from matching. In Settings you can review their old crops and keep or remove each face without
 deleting the photo or card.
 
+When you adjust a card or the server turns it upright, the server moves confirmed face boxes to
+the new crop and scans it again. With the same model, a strong resemblance can also identify a
+confirmed portrait whose box shifted. If the crop cuts out the portrait, its saved thumbnail
+stays linked to the person.
+
+If you replace or adjust a card photo during a face scan, the server discards the old results.
+When preparing a card again, it rescans changed crops and skips identical crops already scanned
+with the current model.
+
+Measured on 33 public-domain portraits of 13 people (all 528 pairs): at the cosine threshold 0.363 no pair of the
+same person was missed (0 of 27) and 4 of 501 pairs of different people matched. Because of that false-match rate a
+face alone opens a "same person?" question only from 0.5; between 0.363 and 0.5 it supports a match other details
+already suggest and is offered wherever you are looking. Faces narrower than 40 px are not used. These portraits are
+few, historical and mostly black-and-white studio photos; no modern phone photos were measured.
+
 In Settings → Face recognition, choose **Measure on my contacts**, or run `mynetwork models calibrate`
 (add `--json` for JSON). The server compares only confirmed faces on the current model, locally. Archived
 people count and merged contacts count as the person kept. No images or face data go to an AI provider.
@@ -307,17 +367,6 @@ Suggestions require at least five people with two or more confirmed faces each a
 pairs. From 0.30 to 0.60, the prompt uses the lowest threshold with no measured false matches. The
 candidate uses the highest threshold missing at most 5% of same-person pairs, capped at the prompt.
 If either target is out of reach, there is no suggestion. Only **Use suggested values** applies the result.
-
-When you adjust a card or the server turns it upright, the server moves confirmed face boxes to
-the new crop and scans it again. With the same model, a strong resemblance can also identify a
-confirmed portrait whose box shifted. If the crop cuts out the portrait, its saved thumbnail
-stays linked to the person.
-
-Measured on 33 public-domain portraits of 13 people (all 528 pairs): at the cosine threshold 0.363 no pair of the
-same person was missed (0 of 27) and 4 of 501 pairs of different people matched. Because of that false-match rate a
-face alone opens a "same person?" question only from 0.5; between 0.363 and 0.5 it supports a match other details
-already suggest and is offered wherever you are looking. Faces narrower than 40 px are not used. These portraits are
-few, historical and mostly black-and-white studio photos; no modern phone photos were measured.
 
 ## API and MCP
 
@@ -352,6 +401,7 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 | `list_organizations`, `get_organization` | read | Organizations by keyword or kind, and their members |
 | `list_tags` | read | Tags with categories and counts |
 | `get_dashboard` | read | Counts, due and upcoming follow-ups, open questions |
+| `get_google_sync_status` | read | Google connection, selection, last send and conflict counts |
 | `get_ai_usage` | read | Monthly AI usage by purpose and model, limits and 12 months of totals |
 | `ask_contacts` | write | A plain-language question turned into filters (billed AI call) |
 | `log_contact` | write | Record that you were in touch |
@@ -365,6 +415,7 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 
 ```
 mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
+mynetwork google status|send
 mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
 mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
 mynetwork scan-duplicates
@@ -385,14 +436,14 @@ mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--che
 |---|---|---|
 | `MYNETWORK_DATA_PATH` | `./data` (installer: `~/my-network-data`) | Host folder mounted at `/data` |
 | `MYNETWORK_BIND`, `MYNETWORK_HOST_PORT` | `127.0.0.1`, `8787` | Where Compose publishes the port |
-| `MYNETWORK_PUBLIC_URL` | unset | Public origin used in QR codes and calendar links |
+| `MYNETWORK_PUBLIC_URL` | unset | Public origin for QR codes, calendar links and the Google OAuth callback |
 | `MYNETWORK_TIME_ZONE` | the host's (installer) | Day boundaries for received dates and reminders, monthly AI quotas |
 | `MYNETWORK_AI_PROVIDER`, `_MODEL`, `_API_KEY`, `_BASE_URL` | unset | Fix the AI settings from the environment (the settings screen then shows them read-only) |
 | `MYNETWORK_BACKEND` | `local` | `supabase` with `MYNETWORK_SUPABASE_URL`, `_SERVICE_KEY`, `_DB_URL` (and optionally `_OWNER_EMAIL` for Supabase Auth sign-in) |
 | `MYNETWORK_FACE_MODELS` | `manual` in Docker, `auto` otherwise | Face model download policy |
 | `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` plus default gateways in the official image | Comma-separated IPs or CIDRs trusted for forwarded headers. Replaces the defaults. An empty value trusts no proxies. |
 
-Keys belong in `.env`, which is git-ignored. An AI key entered in the settings screen is encrypted
+Keys belong in `.env`, which is git-ignored. Stored AI and Google credentials are encrypted
 (AES-256-GCM) with `MYNETWORK_MASTER_KEY` if set, or with `master.key` otherwise. The server and CLI check
 the master key before opening or migrating the database. If the key cannot be read or has the wrong
 length, startup stops with an error.
@@ -504,7 +555,7 @@ npm run test:supabase:down
 
 ## Limits in v0.1.0
 
-- No live sync with Google Contacts; use the vCard or Google CSV export. The Google People API is planned for v0.2.
+- Receiving changes from Google Contacts with review is planned. File import is available now.
 - Import accepts up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
   photos are processed individually. If the connection drops, the current batch finishes and earlier saves
   remain. Preview the file again to identify contacts already saved before retrying.

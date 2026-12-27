@@ -10,7 +10,7 @@ import type {
 	PersonTable,
 	Queryable,
 } from "../db/schema.ts";
-import { chunk, startupTransaction } from "../db/util.ts";
+import { chunk, writeTransaction } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
 import {
 	foldRole,
@@ -60,6 +60,7 @@ interface FieldChange<T> {
 }
 
 export interface PersonMergeRecord {
+	inheritedGoogleLink?: boolean;
 	version: 1;
 	keptId: string;
 	mergedId: string;
@@ -475,6 +476,23 @@ export async function mergePeople(
 			"resolved",
 			{ answer: "merged", keptId },
 		);
+		const existingLink = await tx
+			.selectFrom("google_link")
+			.select("person_id")
+			.where("person_id", "=", keptId)
+			.executeTakeFirst();
+		if (!existingLink) {
+			const moved = await tx
+				.updateTable("google_link")
+				.set({ person_id: keptId })
+				.where("person_id", "=", mergedId)
+				.executeTakeFirst();
+			if (moved.numUpdatedRows) record.inheritedGoogleLink = true;
+		}
+		// A conflict must compare the merged values on the next send.
+		await closeReviewItems(tx, at, { personId: mergedId, kind: "google_conflict" }, "dismissed", {
+			keptId,
+		});
 		record.reviewItemIds = (
 			await tx
 				.selectFrom("review_item")
@@ -575,6 +593,16 @@ export async function undoMergePeople(
 			throw new AppError("conflict", "The record of this merge does not match its current state");
 		}
 
+		if (record.inheritedGoogleLink) {
+			await tx
+				.updateTable("google_link")
+				.set({ person_id: mergedId })
+				.where("person_id", "=", keptId)
+				.execute();
+			await closeReviewItems(tx, at, { personId: keptId, kind: "google_conflict" }, "dismissed", {
+				mergedId,
+			});
+		}
 		for (const link of record.cardLinks) {
 			if (link.added) {
 				await tx
@@ -902,7 +930,7 @@ async function changeRoles(
 	baseUpdatedAt: string | undefined,
 	keptId?: string,
 ) {
-	const result = await startupTransaction(ctx.db, async (tx) => {
+	const result = await writeTransaction(ctx.db, async (tx) => {
 		const person = await loadPerson(tx, personId);
 		if (
 			person.status === "merged" ||

@@ -5,8 +5,9 @@ import { type AppRuntime, createRuntime, type RuntimeOverrides } from "./bootstr
 import type { AppConfig } from "./config.ts";
 import type { AppContext } from "./context.ts";
 import { sweepUnreferencedBlobs } from "./domain/lifecycle.ts";
-import { type CardWork, createCardWork } from "./domain/pipeline.ts";
+import { type CardWork, createCardWork, reconcileCards } from "./domain/pipeline.ts";
 import { seedDefaultTags } from "./domain/tags.ts";
+import { startGoogleWorker } from "./google/jobs.ts";
 import { createApp } from "./http/app.ts";
 
 export interface RunningServer {
@@ -75,6 +76,12 @@ export async function startServer(
 		// Before the first request and the first job, so neither sees a server without faces
 		// when the models are installed. A failure is recorded in the state, not thrown.
 		await faceModels.load();
+		// This pass can wait out a rebuild. Finish it before accepting any requests,
+		// but only let workers claim jobs once the server has bound its port.
+		const found = await reconcileCards(runtime.ctx, "startup");
+		if (found.prepare > 0 || found.read > 0 || found.failed > 0 || found.faces) {
+			runtime.ctx.log.info("unfinished card work picked up", { ...found });
+		}
 	} catch (error) {
 		await runtime.close();
 		throw error;
@@ -122,13 +129,9 @@ export async function startServer(
 			if ("closeAllConnections" in server) server.closeAllConnections();
 		});
 
-	// Cards captured before the last stop are picked up where they were left.
 	const work = createCardWork(runtime.ctx);
 	try {
-		const found = await work.start();
-		if (found.prepare > 0 || found.read > 0 || found.failed > 0 || found.faces) {
-			runtime.ctx.log.info("unfinished card work picked up", { ...found });
-		}
+		work.startWorkers();
 	} catch (error) {
 		await Promise.all([work.stop(), imaging.close()]);
 		await closeServer();
@@ -139,6 +142,7 @@ export async function startServer(
 	// Only in `auto` mode, and only when the models are not there: the server does not wait for
 	// them. Once they arrive the card work looks at every photo stored in the meantime.
 	faceModels.installInBackground();
+	startGoogleWorker(runtime.ctx);
 	const stopSweeps = scheduleBlobSweeps(runtime.ctx, timings);
 
 	let closing: Promise<void> | undefined;

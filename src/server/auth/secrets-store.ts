@@ -6,7 +6,7 @@ import type { Queryable } from "../db/schema.ts";
  * Reads and writes rows of `auth_secret`: the passphrase hash, setup code and device signing key.
  * They never leave the installation. They are not part of a backup, and no API returns them.
  */
-export type AuthSecretKey = "passphrase" | "setup_code" | "device_key";
+export type AuthSecretKey = "passphrase" | "setup_code" | "device_key" | "google_state";
 
 export async function readAuthSecret<T>(
 	db: Queryable,

@@ -8,6 +8,15 @@ import type { Database } from "../db/schema.ts";
 export type TableName = Exclude<keyof Database, "session" | "job" | "auth_secret">;
 
 export const BACKUP_COLUMNS = {
+	google_link: [
+		"person_id",
+		"resource_name",
+		"etag",
+		"fields_hash",
+		"remote_hash",
+		"last_synced_at",
+		"last_error",
+	],
 	blob: ["sha256", "size", "mime", "width", "height", "created_at"],
 	person: [
 		"id",
@@ -232,6 +241,7 @@ export const BACKUP_TABLES: readonly Table[] = [
 	{ name: "person_tag", primaryKey: ["person_id", "tag_id"], binary: [] },
 	{ name: "review_item", primaryKey: ["id"], binary: [] },
 	{ name: "change_log", primaryKey: ["id"], binary: [] },
+	{ name: "google_link", primaryKey: ["person_id"], binary: [] },
 	{ name: "ai_usage", primaryKey: ["id"], binary: [] },
 	{ name: "setting", primaryKey: ["key"], binary: [] },
 	{ name: "api_token", primaryKey: ["id"], binary: [] },

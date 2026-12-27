@@ -41,12 +41,34 @@ export async function restoreInstallationBackup(
 	options: { signal?: AbortSignal } = {},
 ): Promise<RestoreReport> {
 	let aiKeyCleared = false;
+	let googleCredentialsCleared = false;
 	const { manifest, rows, blobsWritten, blobsSkipped } = await restoreBackup(ctx, input, {
 		schemaVersion: schemaVersion(ctx.dialect),
 		keepExisting: ["api_token"],
 		async prepareSettings(tx) {
+			const googleLocal = await readSetting(tx, "googleAuth");
 			const local = await readSetting(tx, "ai");
 			return async () => {
+				await tx.deleteFrom("auth_secret").where("key", "=", "google_state").execute();
+				const auth = await readSetting(tx, "googleAuth");
+				const clientLost = auth.clientEncrypted !== null && !readable(ctx, auth.clientEncrypted);
+				if (
+					clientLost ||
+					(auth.refreshEncrypted !== null && !readable(ctx, auth.refreshEncrypted))
+				) {
+					googleCredentialsCleared = true;
+					// Keep a usable local client, but never send restored contacts to a different account automatically.
+					await writeSetting(tx, ctx.now().toISOString(), "googleAuth", {
+						clientEncrypted: clientLost
+							? readable(ctx, googleLocal.clientEncrypted)
+								? googleLocal.clientEncrypted
+								: null
+							: auth.clientEncrypted,
+						refreshEncrypted: null,
+						email: null,
+						reconnect: true,
+					});
+				}
 				const incoming = await readSetting(tx, "ai");
 				if (incoming.apiKeyEncrypted === null || readable(ctx, incoming.apiKeyEncrypted)) return;
 				// A local credential must never be sent to a different provider or URL.
@@ -71,6 +93,7 @@ export async function restoreInstallationBackup(
 		blobsSkipped,
 		missingBlobs: (rows.blob ?? 0) - blobsWritten - blobsSkipped,
 		picturesIncluded: manifest.blobs.count > 0 || manifest.missingBlobs.length > 0,
+		googleCredentialsCleared,
 		aiKeyCleared,
 		createdAt: manifest.createdAt,
 		appVersion: manifest.appVersion,
