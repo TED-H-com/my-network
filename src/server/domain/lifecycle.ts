@@ -12,7 +12,7 @@ import { chunk, groupBy, inChunks } from "../db/util.ts";
 import { fieldNames } from "../google/fields.ts";
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { detachSharedLink } from "../google/links.ts";
-import { readBaseline, redactAgreement } from "../google/mapping.ts";
+import { linkIdentity, readBaseline, redactAgreement } from "../google/mapping.ts";
 import { mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
@@ -20,6 +20,7 @@ import { type IdentityMergeRecord, sameTitle } from "./identity-merge.ts";
 import { checkGoogleDelete, type PersonMergeRecord } from "./merge.ts";
 import {
 	contributedNote,
+	contributionIndex,
 	type ProjectedValues,
 	projectedValues,
 	type Transfer,
@@ -216,16 +217,15 @@ function redactFields(snapshot: object, values: object, paths: Record<string, st
 }
 
 function hasNote(note: string | undefined, data: Transfer) {
-	return !!(data.note && note?.includes(data.note));
+	return !!(data.note && note && contributionIndex(note, data.note) >= 0);
 }
 
-/** Prefer the exact appended part over a substring of another contribution.
- * A manual edit can also have moved the text to the beginning of the note. */
 function withoutContribution(note: string, part: string) {
-	if (note === part) return "";
-	if (note.startsWith(`${part}\n\n`)) return note.slice(part.length + 2);
-	if (note.includes(`\n\n${part}`)) return note.replace(`\n\n${part}`, "");
-	return note.replace(part, "");
+	const index = contributionIndex(note, part);
+	if (index < 0) return note;
+	const paragraphs = note.split("\n\n");
+	paragraphs.splice(index, part.split("\n\n").length);
+	return paragraphs.join("\n\n");
 }
 
 function cleanEdit(edit: PersonEdit, data: Transfer) {
@@ -339,7 +339,7 @@ function cleanOnward(record: PersonMergeRecord, data: Transfer, references: Set<
 			record.fieldsErased = true;
 		}
 	}
-	if (data.note && onward.note?.includes(data.note)) {
+	if (data.note && onward.note && hasNote(onward.note, data)) {
 		const own = withoutContribution(onward.note, data.note);
 		if (own) record.noteContribution = own;
 		else delete record.noteContribution;
@@ -378,6 +378,13 @@ function cleanOnward(record: PersonMergeRecord, data: Transfer, references: Set<
 	record.contacts = record.contacts.filter(keepRow);
 	record.titles = record.titles.filter(keepRow);
 	if (record.originals) {
+		if (record.originals.roles)
+			record.originals.roles = record.originals.roles.filter(keepRow).map((role) => {
+				const fields = data.roleFields.get(role.id);
+				const saved = { ...role };
+				if (fields) redactFields(saved, fields);
+				return saved;
+			});
 		record.originals.contacts = record.originals.contacts.filter(keepRow);
 		record.originals.titles = record.originals.titles.filter(keepRow);
 	}
@@ -520,9 +527,9 @@ async function eraseSharedSnapshots(
 		if (!raw) continue;
 		if (erased.has(keeper) && !erased.has(source)) continue;
 		const record = JSON.parse(raw) as PersonMergeRecord;
-		const track = async (data: Transfer, originals: PersonMergeRecord["originals"]) => {
+		const track = (data: Transfer, originals: PersonMergeRecord["originals"]) => {
 			const list = windows.get(keeper) ?? [];
-			const values = await projectedValues(db, originals, data);
+			const values = projectedValues(originals, data, row.summary, ends.get(row.group_id));
 			list.push({
 				start: row.summary,
 				end: ends.get(row.group_id),
@@ -537,21 +544,41 @@ async function eraseSharedSnapshots(
 			// Its media and question IDs say nothing about ownership today.
 			const data = transferred(record);
 			for (const id of data.detailIds) references.add(id);
-			if (!erased.has(keeper)) await track(data, record.originals);
+			if (!erased.has(keeper)) track(data, record.originals);
 			continue;
 		}
 		const incoming = active(source, row.id);
 		const current = active(keeper, row.id);
-		if (!incoming.length && !current.length) continue;
+		// A later merge can inherit a link still carrying fields sent before
+		// an earlier undo. Each field has its own revision.
+		const link = record.googleLinkBeforeMerge;
+		if (link) {
+			const linkId = linkIdentity(link.baseline_json);
+			for (const window of windows.get(source) ?? []) {
+				const cleaned = window.cleanBaseline(link.baseline_json);
+				if (cleaned === link.baseline_json) continue;
+				link.baseline_json = cleaned;
+				// Only the agreement crossed over at this point. A closed
+				// window excludes local edits and still covers Google previews.
+				const history = windows.get(keeper) ?? [];
+				history.push({
+					...window,
+					start: row.summary,
+					end: row.summary,
+					cleanBaseline: (json) =>
+						linkIdentity(json) === linkId ? window.cleanBaseline(json) : json,
+				});
+				windows.set(keeper, history);
+			}
+		}
+		if (!incoming.length && !current.length && !link) continue;
 		for (const { data } of current) cleanKeeper(record, data);
 		const summary = JSON.parse(json.get(row.summary) ?? "{}") as Pick<PersonEdit, "name">;
-		for (const { data, cleanBaseline } of incoming) {
-			const link = record.googleLinkBeforeMerge;
-			if (link) link.baseline_json = cleanBaseline(link.baseline_json);
+		for (const { data } of incoming) {
 			if (summary.name) redactFields(summary, data.fields, personPaths);
 			const originals = record.originals && { ...record.originals };
 			const onward = cleanOnward(record, data, references);
-			await track(onward, originals);
+			track(onward, originals);
 		}
 		await update(row.id, record);
 		await update(row.summary, summary);
@@ -582,12 +609,24 @@ async function eraseSharedSnapshots(
 		for (const row of edits) {
 			const transfers = active(id, row.id);
 			if (!transfers.length) continue;
+			// When the entire previous note was the copied paragraph, an
+			// append in this very edit still has that known prefix.
+			const previous = row.before_json && JSON.parse(row.before_json).note;
 			function clean(json: string | null) {
 				if (!json) return json;
 				const snapshot = JSON.parse(json);
 				for (const { data } of transfers) {
 					if (row.action === "merge_identity") cleanRoleMerge(snapshot, data, references);
-					else cleanEdit(snapshot, data);
+					else {
+						if (
+							data.note &&
+							previous === data.note &&
+							snapshot.note?.startsWith(previous) &&
+							!hasNote(snapshot.note, data)
+						)
+							snapshot.note = snapshot.note.slice(previous.length);
+						cleanEdit(snapshot, data);
+					}
 				}
 				return JSON.stringify(snapshot);
 			}

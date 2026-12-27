@@ -10,6 +10,7 @@ import { restoreBackup, writeBackup } from "../backup/index.ts";
 import { schemaVersion } from "../db/connect.ts";
 import { archivePerson, deletePerson } from "../domain/lifecycle.ts";
 import { mergePeople, undoMergePeople } from "../domain/merge.ts";
+import { getOrganization, saveOrganization } from "../domain/organizations.ts";
 import { savePerson } from "../domain/people.ts";
 import { snapshotPersonEdit } from "../domain/people-read.ts";
 import { getReviewRow, reviewPayload } from "../domain/review.ts";
@@ -2125,3 +2126,315 @@ it.each([false, true])(
 		expect(control.google.contacts.get(resourceName)?.organizations).toEqual(past);
 	},
 );
+
+async function renameEmployer(personId: string) {
+	const { ctx } = fixture();
+	const id = (await snapshotPersonEdit(ctx.db, personId))?.identities[0]?.organizationId;
+	expect.assert(id);
+	const org = await getOrganization(ctx.db, id);
+	await saveOrganization(
+		ctx,
+		id,
+		{ ...org, baseUpdatedAt: org.updatedAt, name: { local: "", latin: "South Holdings" } },
+		"owner",
+	);
+}
+
+const south = (department = "", titles = ["Director"]) =>
+	identity(
+		{ latin: "South" },
+		titles.map((latin) => ({ latin })),
+		{ isPrimary: true, department: { local: "", latin: department } },
+	);
+
+async function removeMarkers(personId: string) {
+	const saved = JSON.parse((await link(personId)).baseline_json);
+	for (const key of ["names", "organizations", "biographies"]) {
+		const field = saved[key];
+		for (const k of ["written", "split", "noteLength", "summaryIds", "roleId", "titleIds"])
+			delete field[k];
+	}
+	await fixture()
+		.ctx.db.updateTable("google_link")
+		.set({ baseline_json: JSON.stringify(saved) })
+		.where("person_id", "=", personId)
+		.execute();
+}
+
+it.each([false, true])(
+	"erases filled scripts and departments after both renames (legacy %s)",
+	async (legacy) => {
+		const { ctx, personId, control, resourceName } = await setup(
+			person({ local: david.local }, { identities: [south()] }),
+		);
+		const source = await add(person(ching, { identities: [south("Private Dept")] }));
+		await mergePeople(ctx, personId, source, "owner");
+		await send();
+		if (legacy) await removeMarkers(personId);
+		await undoMergePeople(ctx, source, "owner");
+		const edit = await snapshotPersonEdit(ctx.db, personId);
+		expect.assert(edit);
+		edit.name.local = "王小明";
+		await savePerson(ctx, personId, { edit, baseUpdatedAt: null }, "owner");
+		await renameEmployer(personId);
+		control.google.edit(resourceName, {
+			names: [{ familyName: "王大明 (Google)" }],
+			organizations: [{ name: "South", title: "Chief" }],
+		});
+		expect(await receive()).toMatchObject({ changed: 1 });
+		const before = await reviewText();
+		expect(before).toContain("Meiching Lin");
+		expect(before).toContain("Private Dept");
+		await retireSource(source, true);
+		const saved = JSON.parse((await link(personId)).baseline_json);
+		expect(JSON.stringify(saved)).not.toMatch(/Meiching|Private Dept/);
+		expect(saved.organizations.google).toEqual([{ name: "South", title: "Director" }]);
+		expect(await reviewText()).not.toMatch(/Meiching|Private Dept/);
+		expect(await receive()).toMatchObject({ changed: 1 });
+		expect(await reviewText()).not.toMatch(/Meiching|Private Dept/);
+	},
+);
+
+it.each(["Moved to the Taipei office", "Taipei", "Office\n\nTaipei"])(
+	"preserves the keeper's later note and comparison for %s",
+	async (note) => {
+		const { ctx, personId, control, resourceName } = await setup(
+			person(david, { note: "Hsinchu" }),
+		);
+		const source = await add(person(ching, { note: "Taipei" }));
+		await mergePeople(ctx, personId, source, "owner");
+		await send();
+		await undoMergePeople(ctx, source, "owner");
+		await savePerson(
+			ctx,
+			personId,
+			{ edit: person(david, { note }), baseUpdatedAt: null },
+			"owner",
+		);
+		await archivePerson(ctx, source, "owner");
+		expect(await send()).toMatchObject({ updated: 1 });
+		const before = await link(personId);
+		control.google.edit(resourceName, { biographies: [{ value: "Changed in May" }] });
+		expect(await receive()).toMatchObject({ changed: 1 });
+		const { row, payload } = await question("google_update");
+		expect(JSON.stringify(payload.received?.before)).toContain(JSON.stringify(note));
+		await retireSource(source, true);
+		expect((await link(personId)).baseline_json).toBe(before.baseline_json);
+		expect(await getReviewRow(ctx.db, row.id)).toEqual(row);
+	},
+);
+
+it.each([false, true])(
+	"keeps a shared number question from a keeper agreement after undo (answered %s)",
+	async (answered) => {
+		const { ctx, personId, control, resourceName } = await setup(
+			person(david, { contacts: [sourceMobile()] }),
+		);
+		const source = await add(person(ching, { contacts: [{ ...sourceMobile(), label: "Desk" }] }));
+		const merge = await mergePeople(ctx, personId, source, "owner");
+		expect(merge.contacts).toHaveLength(1);
+		await undoMergePeople(ctx, source, "owner");
+		control.google.edit(resourceName, { phoneNumbers: [mobileRow(replacement)] });
+		expect(await receive()).toMatchObject({ changed: 1 });
+		const { row, payload } = await question("google_update");
+		expect(row.payload_json).toContain(sourceNumber);
+		if (answered)
+			await answerGoogle(ctx, row, {
+				action: "google_update",
+				decision: "keep_mine",
+				etag: payload.etag,
+				hash: payload.hash,
+			});
+		const saved = await getReviewRow(ctx.db, row.id);
+		const token = (await readSetting(ctx.db, "googleRun")).syncToken;
+		expect(token).toBeTruthy();
+		await retireSource(source, true);
+		expect(await getReviewRow(ctx.db, row.id)).toEqual(saved);
+		expect((await readSetting(ctx.db, "googleRun")).syncToken).toBe(token);
+	},
+);
+
+it("keeps the keeper contact ID when a moved contact has the same number", async () => {
+	const { ctx, personId, original } = await setup(person(david, { contacts: [sourceMobile()] }));
+	const source = await add(person(ching, { contacts: [{ ...sourceMobile(), label: "Desk" }] }));
+	await mergePeople(ctx, personId, source, "owner");
+	await send();
+	expect(JSON.parse((await link(personId)).baseline_json).phoneNumbers.mine).toHaveLength(2);
+	await undoMergePeople(ctx, source, "owner");
+	await retireSource(source, true);
+	const phones = JSON.parse((await link(personId)).baseline_json).phoneNumbers;
+	const own = JSON.parse(original.baseline_json).phoneNumbers;
+	expect(phones.mine).toEqual(own.mine);
+	expect(phones.contactIds).toEqual(own.contactIds);
+	expect(phones.google).toContainEqual(own.google[0]);
+});
+
+it("keeps the role ID across two deletions of filled job columns", async () => {
+	const { ctx, personId, original } = await setup(person(david, { identities: [south("", [])] }));
+	const first = await add(person(ching, { identities: [south("Private Dept", [])] }));
+	const second = await add(person({ latin: "Morgan" }, { identities: [south()] }));
+	await mergePeople(ctx, personId, first, "owner");
+	await mergePeople(ctx, personId, second, "owner");
+	await send();
+	await undoMergePeople(ctx, second, "owner");
+	await undoMergePeople(ctx, first, "owner");
+	await retireSource(second, true);
+	const job = JSON.parse((await link(personId)).baseline_json).organizations;
+	expect(job.roleId).toBe(JSON.parse(original.baseline_json).organizations.roleId);
+	expect(job.google).toEqual([{ name: "South", department: "Private Dept" }]);
+	await retireSource(first, true);
+	expect(JSON.parse((await link(personId)).baseline_json).organizations.google).toEqual([
+		{ name: "South" },
+	]);
+});
+
+it("uses title IDs to keep an equal title on the keeper's own role", async () => {
+	const { ctx } = fixture();
+	const personId = await add(person(david, { identities: [south("Sales")] }));
+	const source = await add(person(ching, { identities: [south("Design")] }));
+	const merge = await mergePeople(ctx, personId, source, "owner");
+	expect(merge.identities).toHaveLength(1);
+	await send();
+	const before = JSON.parse((await link(personId)).baseline_json).organizations;
+	await undoMergePeople(ctx, source, "owner");
+	await retireSource(source, true);
+	expect(JSON.parse((await link(personId)).baseline_json).organizations).toEqual(before);
+});
+
+it("finds a whole moved role by ID after its employer changes before sending", async () => {
+	const { ctx, personId } = await setup();
+	const source = await add(person(ching, { identities: [south("", [])] }));
+	await mergePeople(ctx, personId, source, "owner");
+	await renameEmployer(personId);
+	await send();
+	expect((await link(personId)).baseline_json).toContain("South Holdings");
+	await undoMergePeople(ctx, source, "owner");
+	await retireSource(source, true);
+	expect((await link(personId)).baseline_json).not.toContain("South Holdings");
+});
+
+it.each(["mixed titles", "different department", "indistinguishable job"])(
+	"handles a legacy job with %s beside a moved role",
+	async (scenario) => {
+		const role = south(
+			scenario === "different department" ? "Sales" : "",
+			scenario === "mixed titles" ? ["Director", "Lead"] : ["Director"],
+		);
+		const { ctx, personId } = await setup(
+			person(david, { identities: [{ ...role, startDate: "2022-02-02" }] }),
+		);
+		await removeMarkers(personId);
+		const source = await add(
+			person(ching, { identities: [{ ...south(), startDate: "2023-03-03" }] }),
+		);
+		const merge = await mergePeople(ctx, personId, source, "owner");
+		expect(merge.identities).toHaveLength(1);
+		await undoMergePeople(ctx, source, "owner");
+		await retireSource(source, true);
+		const job = JSON.parse((await link(personId)).baseline_json).organizations;
+		expect(job.google).toEqual(
+			scenario === "indistinguishable job"
+				? [{}]
+				: [{ name: "South", department: role.department.latin }],
+		);
+	},
+);
+
+it("redacts a filled department shown only in a secondary role summary", async () => {
+	const { ctx, personId } = await setup(
+		person(david, {
+			identities: [
+				identity({ latin: "North" }, [], { isPrimary: true }),
+				{ ...south(), isPrimary: false },
+			],
+		}),
+	);
+	const source = await add(person(ching, { identities: [south("Private Dept")] }));
+	await mergePeople(ctx, personId, source, "owner");
+	await send();
+	const saved = JSON.parse((await link(personId)).baseline_json);
+	expect(saved.biographies.mine[0].value).toContain("South — Private Dept");
+	expect(JSON.stringify(saved.organizations)).not.toContain("Private Dept");
+	await undoMergePeople(ctx, source, "owner");
+	await retireSource(source, true);
+	expect((await link(personId)).baseline_json).not.toContain("Private Dept");
+});
+
+it("erases a filled phonetic name from the agreement and Review", async () => {
+	const { ctx, personId, control, resourceName } = await setup();
+	const source = await add(person(ching, { reading: "Private reading" }));
+	await mergePeople(ctx, personId, source, "owner");
+	await send();
+	expect((await link(personId)).baseline_json).toContain("Private reading");
+	await undoMergePeople(ctx, source, "owner");
+	control.google.edit(resourceName, { names: [{ familyName: "Changed" }] });
+	await receive();
+	expect(await reviewText()).toContain("Private reading");
+	await retireSource(source, true);
+	expect((await link(personId)).baseline_json).not.toContain("Private reading");
+	expect(await reviewText()).not.toContain("Private reading");
+});
+
+it("cleans an old agreement inherited by another keeper after undo", async () => {
+	const { ctx, personId, source, control, resourceName } = await undoSentNote();
+	const next = await add(person({ latin: "Taylor" }));
+	const merge = await mergePeople(ctx, next, personId, "owner");
+	expect(merge.googleLinkBeforeMerge?.baseline_json).toContain("S secret note");
+	control.google.edit(resourceName, { biographies: [{ value: "Replacement" }] });
+	await receive();
+	expect(await reviewText()).toContain("S secret note");
+	await retireSource(source, true);
+	const snapshot = await ctx.db
+		.selectFrom("change_log")
+		.select("after_json")
+		.where("group_id", "=", merge.mergeId)
+		.where("entity_type", "=", "merge")
+		.executeTakeFirstOrThrow();
+	expect(snapshot.after_json).not.toContain("S secret note");
+	expect((await link(next)).baseline_json).not.toContain("S secret note");
+	expect(await reviewText()).not.toContain("S secret note");
+	await undoMergePeople(ctx, personId, "owner");
+	expect((await link(personId)).baseline_json).not.toContain("S secret note");
+});
+
+it("forgets unmarked contact and job rows when old history has only moved IDs", async () => {
+	const { ctx, personId, control, resourceName } = await setup(
+		person(david, { identities: [south("", [])] }),
+	);
+	const source = await add(person(ching, { identities: [south()], contacts: [sourceMobile()] }));
+	const merge = await mergePeople(ctx, personId, source, "owner");
+	expect(merge.titles).toHaveLength(1);
+	await send();
+	await undoMergePeople(ctx, source, "owner");
+	await removeMarkers(personId);
+	const saved = JSON.parse((await link(personId)).baseline_json);
+	delete saved.phoneNumbers.contactIds;
+	delete saved.phoneNumbers.written;
+	delete saved.phoneNumbers.returned;
+	await ctx.db
+		.updateTable("google_link")
+		.set({ baseline_json: JSON.stringify(saved) })
+		.where("person_id", "=", personId)
+		.execute();
+	const row = await ctx.db
+		.selectFrom("change_log")
+		.select(["id", "after_json"])
+		.where("group_id", "=", merge.mergeId)
+		.where("entity_type", "=", "merge")
+		.executeTakeFirstOrThrow();
+	const old = JSON.parse(row.after_json ?? "{}");
+	delete old.originals;
+	await ctx.db
+		.updateTable("change_log")
+		.set({ after_json: JSON.stringify(old) })
+		.where("id", "=", row.id)
+		.execute();
+	await retireSource(source, true);
+	expect((await link(personId)).baseline_json).not.toMatch(/Director|911555666/);
+	control.google.edit(resourceName, {
+		phoneNumbers: [mobileRow(replacement)],
+		organizations: [{ name: "South", title: "Chief" }],
+	});
+	expect(await receive()).toMatchObject({ changed: 1 });
+	expect(await reviewText()).not.toMatch(/Director|911555666/);
+});

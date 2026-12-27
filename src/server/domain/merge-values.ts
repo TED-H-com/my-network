@@ -1,8 +1,10 @@
 import { joinBilingual } from "../../shared/bilingual.ts";
+import type { GoogleOrigin } from "../../shared/google.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
-import type { Queryable, ReviewItemTable } from "../db/schema.ts";
-import { inChunks } from "../db/util.ts";
+import type { ReviewItemTable } from "../db/schema.ts";
 import { dialString } from "../export/content-line.ts";
+import { EXPORT_LABELS } from "../export/labels.ts";
+import { splitStructuredName } from "../export/vcard-writer.ts";
 import { type Field, type Fields, reviewKeys } from "../google/fields.ts";
 import type { PersonMergeRecord } from "./merge.ts";
 
@@ -47,9 +49,9 @@ export function transferred(record: PersonMergeRecord) {
 		...record.reviewItemIds,
 	]);
 	return {
-		keeper: record.keptId,
 		roles: record.identities,
 		titles: record.titles,
+		contactIds,
 		detailIds,
 		copiedQuestions,
 		ids,
@@ -69,13 +71,34 @@ function renderings(local = "", latin = "") {
 	);
 }
 
-// Old agreements and Review contain rendered rows. Associate each department
-// and title with its own employer before comparing those rows.
-async function projectedRoles(
-	db: Queryable,
-	originals: PersonMergeRecord["originals"],
-	data: Transfer,
-) {
+// A bilingual Google column contains one whole script on each side of a
+// single space. The separator's position is recorded for new projections.
+// With no marker, only consider complete script boundaries in this column.
+function copiedScript(value: string, local?: string, latin?: string, split?: number) {
+	if (!value || (!local && !latin)) return false;
+	if (value === local || value === latin) return true;
+	if (split !== undefined) {
+		if (split <= 0 || value[split] !== " ") return false;
+		const first = value.slice(0, split),
+			second = value.slice(split + 1);
+		return first === local || second === local || first === latin || second === latin;
+	}
+	return [local, latin].some(
+		(part) => part && (value.startsWith(`${part} `) || value.endsWith(` ${part}`)),
+	);
+}
+
+// Match complete paragraphs, including a contribution spanning several of
+// them. A phrase inside an owner-written sentence is not a contribution.
+export function contributionIndex(note: string, part: string) {
+	const paragraphs = note.split("\n\n");
+	const parts = part.split("\n\n");
+	return paragraphs.findIndex(
+		(text, i) => text === parts[0] && parts.every((p, j) => p === paragraphs[i + j]),
+	);
+}
+
+function projectedRoles(originals: PersonMergeRecord["originals"], data: Transfer) {
 	const whole = data.roles.filter((role) => data.ids.has(role.id));
 	const titleRoles = new Map(
 		data.titles
@@ -89,68 +112,66 @@ async function projectedRoles(
 		...data.roleFields.keys(),
 		...titleRoles.values(),
 	]);
-	const rows = await inChunks([...ids], (part) =>
-		db
-			.selectFrom("identity as i")
-			.leftJoin("organization as o", "o.id", "i.organization_id")
-			.select(["i.id", "i.department_local", "i.department_latin", "o.name_local", "o.name_latin"])
-			.where("i.id", "in", part)
-			.execute(),
-	);
+	const unknownTitle = !originals && titleRoles.size > 0;
 	const organizations = new Set<string>();
-	const roles = rows.map((role) => {
-		const moved = data.ids.has(role.id);
-		const fill = data.roleFields.get(role.id);
-		const org = { local: role.name_local ?? "", latin: role.name_latin ?? "" };
+	const roles = [...ids].map((id) => {
+		const role = originals?.roles?.find((r) => r.id === id);
+		const moved = data.ids.has(id);
+		const fill = data.roleFields.get(id);
+		const org = { local: role?.name_local ?? "", latin: role?.name_latin ?? "" };
 		const names = renderings(org.local, org.latin);
 		if (moved) for (const name of names) organizations.add(name);
 		const department = {
-			local: fill?.department_local ?? role.department_local,
-			latin: fill?.department_latin ?? role.department_latin,
+			local: fill?.department_local ?? role?.department_local ?? "",
+			latin: fill?.department_latin ?? role?.department_latin ?? "",
 		};
-		const departments =
-			moved || fill?.department_local || fill?.department_latin
-				? renderings(department.local, department.latin)
-				: [];
+		const departments = renderings(department.local, department.latin);
 		const titles = new Set<string>();
 		const summary = new Set<string>();
 		if (departments.length) summary.add(joinBilingual(department, " / "));
-		if (fill?.note) summary.add(fill.note);
-		for (const { id, fields } of originals?.titles ?? []) {
-			if (titleRoles.get(id) !== role.id || !data.ids.has(id)) continue;
-			const { title_local: local, title_latin: latin } = fields;
-			for (const title of renderings(local, latin)) titles.add(title);
+		if (fill?.note) summary.add(fill.note.replace(/\r\n?|\n/g, "\n    "));
+		for (const title of originals?.titles ?? []) {
+			if (titleRoles.get(title.id) !== id) continue;
+			const { title_local: local, title_latin: latin } = title.fields;
+			for (const text of renderings(local, latin)) titles.add(text);
 			summary.add(joinBilingual({ local, latin }, " / "));
 		}
 		return {
-			id: role.id,
+			id,
 			moved,
 			names,
 			departments,
 			titles,
 			summary,
-			organization: joinBilingual(org, " / "),
+			fill,
+			organization: role && joinBilingual(org, " / "),
 		};
 	});
-	function columns(row: Fields, roleId?: string, titleIds?: string[]) {
+	function columns(row: Fields, roleId?: string, titleIds?: string[], split?: number) {
 		const name = String(row.name ?? "");
 		const parts = String(row.title ?? "").split(" / ");
 		const department = String(row.department ?? "");
-		const candidates = roles.filter((role) => !name || role.names.includes(name));
+		// Old records without an employer snapshot cannot rule out any employer.
+		const candidates = roles.filter(
+			(role) => !name || role.organization === undefined || role.names.includes(name),
+		);
 		const moved = roleId
 			? data.ids.has(roleId)
 			: candidates.some(
 					(role) =>
 						role.moved &&
-						name &&
-						(!department || role.departments.includes(department)) &&
-						(!row.title || parts.every((title) => role.titles.has(title))),
+						(role.organization === undefined ||
+							(name &&
+								(!department || role.departments.includes(department)) &&
+								(!row.title || parts.every((title) => role.titles.has(title))))),
 				);
-		if (moved) return ["name", "title", "department"];
+		if (moved || (!titleIds && unknownTitle && row.title)) return ["name", "title", "department"];
 		const result = [];
 		if (
-			candidates.some(
-				(role) => (!roleId || roleId === role.id) && role.departments.includes(department),
+			(roleId ? roles.filter((role) => role.id === roleId) : candidates).some(
+				(role) =>
+					role.departments.includes(department) ||
+					copiedScript(department, role.fill?.department_local, role.fill?.department_latin, split),
 			)
 		)
 			result.push("department");
@@ -162,17 +183,23 @@ async function projectedRoles(
 			result.push("title");
 		return result;
 	}
-	function inSummary(lines: string[]) {
+	function inSummary(lines: string[], summaryIds?: string[][]) {
+		let index = 0;
 		let current: typeof roles = [];
 		for (const line of lines) {
 			const start = line.indexOf(": ");
 			if (start < 0) continue;
 			const text = line.slice(start + 2);
 			if (line.startsWith("  ")) {
-				if (current.some((role) => role.summary.has(text))) return true;
-			} else {
+				if (unknownTitle || current.some((role) => role.summary.has(text))) return true;
+			} else if (roleLabels.has(line.slice(0, start))) {
 				const [organization, department] = text.split(" — ");
-				current = roles.filter((role) => role.organization === organization);
+				const id = summaryIds?.[index++]?.[0];
+				current = roles.filter((role) =>
+					id
+						? role.id === id
+						: role.organization === undefined || role.organization === organization,
+				);
 				if (current.some((role) => role.moved || (department && role.summary.has(department))))
 					return true;
 			}
@@ -182,11 +209,23 @@ async function projectedRoles(
 	return { organizations, columns, inSummary };
 }
 
-export async function projectedValues(
-	db: Queryable,
+const roleLabels = new Set(
+	Object.values(EXPORT_LABELS).flatMap((l) => [l.primaryRole, l.otherRole, l.pastRole]),
+);
+
+export function projectedValues(
 	originals: PersonMergeRecord["originals"],
 	data: Transfer,
+	start: string,
+	end?: string,
 ) {
+	const inWindow = (written?: string) => !written || (start < written && (!end || written < end));
+	// The earliest merge records identified individual moves only by ID
+	// and omitted the children of whole roles. Without a row ID or an
+	// original, no rendered contact value can be safely ruled out.
+	const unknownContacts =
+		(!originals && [...data.contactIds].some((id) => data.ids.has(id))) ||
+		data.roles.some((role) => data.ids.has(role.id) && !role.children);
 	const contacts = new Map<Field, Set<string>>();
 	const noteParts = new Set<string>();
 	const fields = data.fields;
@@ -211,96 +250,105 @@ export async function projectedValues(
 		else if (kind === "address") add("addresses", value, value_latin);
 		else noteParts.add(value || normalized);
 	}
-	const names = new Set<string>();
-	if (fields.name_local || fields.name_latin) {
-		const keeper = await db
-			.selectFrom("person")
-			.select(["name_local", "name_latin"])
-			.where("id", "=", data.keeper)
-			.executeTakeFirst();
-		for (const name of renderings(
-			fields.name_local ?? keeper?.name_local,
-			fields.name_latin ?? keeper?.name_latin,
-		))
-			names.add(name);
-	}
-	const roles = await projectedRoles(db, originals, data);
-	function biography(value: string) {
-		if (data.note && value.includes(data.note)) return true;
-		const lines = value.split("\n");
+	const roles = projectedRoles(originals, data);
+	const names = [fields.name_local, fields.name_latin].flatMap((name) =>
+		name ? [splitStructuredName(name)] : [],
+	);
+	function biography(value: string, noteLength?: number, summaryIds?: string[][]) {
+		if (summaryIds?.some((ids) => ids.some((id) => data.ids.has(id)))) return true;
+		const note = value.slice(0, noteLength);
+		if (data.note && contributionIndex(note, data.note) >= 0) return true;
+		const lines = value.slice(noteLength ?? 0).split("\n");
 		return (
-			roles.inSummary(lines) ||
+			roles.inSummary(lines, summaryIds) ||
 			lines.some((line) => {
 				const start = line.indexOf(": ");
-				return start >= 0 && noteParts.has(line.slice(start + 2));
+				return start >= 0 && (unknownContacts || noteParts.has(line.slice(start + 2)));
 			})
 		);
 	}
 	// Return the actual columns to erase. In particular, filling a department
 	// does not erase the old job name or the keeper's title.
-	function columns(key: Field, row: Fields, roleId?: string, titleIds?: string[]): string[] {
+	function columns(
+		key: Field,
+		row: Fields,
+		{ roleId, titleIds, split, noteLength, summaryIds }: GoogleOrigin = {},
+	): string[] {
 		switch (key) {
 			case "names":
 				return Object.keys(row).filter((k) =>
 					k === "phoneticFamilyName"
 						? !!fields.name_reading && row[k] === fields.name_reading
-						: names.has(String(row[k])),
+						: (k === "familyName" &&
+								(copiedScript(String(row[k]), fields.name_local, fields.name_latin, split) ||
+									names.some(([family]) => family === row[k]))) ||
+							(k === "givenName" && !!row[k] && names.some(([, given]) => given === row[k])),
 				);
 			case "nicknames":
 				return fields.nickname && fields.nickname === row.value ? ["value"] : [];
 			case "biographies":
-				return biography(String(row.value ?? "")) ? ["value"] : [];
+				return biography(String(row.value ?? ""), noteLength, summaryIds) ? ["value"] : [];
 			case "organizations":
-				return roles.columns(row, roleId, titleIds);
+				return roles.columns(row, roleId, titleIds, split);
 			default:
-				return ["value", "formattedValue", "streetAddress"].filter((k) =>
-					contacts.get(key)?.has(String(row[k])),
+				return ["value", "formattedValue", "streetAddress"].filter(
+					(k) => (unknownContacts && !!row[k]) || contacts.get(key)?.has(String(row[k])),
 				);
 		}
 	}
-	function matches(field: Field, value: unknown): boolean {
-		if (typeof value === "string") return field === "biographies" && biography(value);
+	function matches(field: Field, value: unknown, origin?: GoogleOrigin): boolean {
+		if (typeof value === "string")
+			return field === "biographies" && !!columns(field, { value }, origin).length;
 		if (!value || typeof value !== "object") return false;
-		if (Array.isArray(value)) return value.some((item) => matches(field, item));
+		if (Array.isArray(value)) return value.some((item) => matches(field, item, origin));
 		const row = value as Fields;
 		return (
-			!!columns(field, row).length ||
+			!!columns(field, row, origin).length ||
 			[row.entries, row.added, row.removed].some(
-				(list) => Array.isArray(list) && matches(field, list),
+				(list) => Array.isArray(list) && matches(field, list, origin),
 			)
 		);
 	}
 	return {
+		inWindow,
 		owns: (id: string) => data.ids.has(id),
 		wholeEmployer: (row: Fields) => roles.organizations.has(String(row.name)),
 		matches,
 		columns,
 		inReview(row: ReviewItemTable, payload: Record<string, unknown>, afterUndo = false) {
 			if (row.kind !== "google_conflict" && row.kind !== "google_update") return false;
-			const { mine, google, take, received } = payload as Partial<
-				ReviewPayloads["google_conflict"]
-			>;
+			const { mine, google, take, received, agreements, localJob, destinationRoleId } =
+				payload as Partial<ReviewPayloads["google_conflict"]>;
 			if (
 				!afterUndo &&
-				[take, received].some((change) =>
-					change?.destinations.some(({ role }) => role && roles.organizations.has(role)),
-				)
+				(destinationRoleId
+					? data.ids.has(destinationRoleId)
+					: [take, received].some((change) =>
+							change?.destinations.some(({ role }) => role && roles.organizations.has(role)),
+						))
 			)
 				return true;
 			// After undo, a new local edit belongs to the keeper. The old
 			// agreement and Google's copy can still show the returned rows.
-			const sides = [
-				afterUndo ? undefined : mine,
-				google,
-				take?.before,
-				take?.after,
-				received?.before,
-				received?.after,
-			];
-			return (Object.keys(reviewKeys) as Field[]).some((field) =>
-				sides.some((side) => matches(field, side?.[reviewKeys[field]])),
-			);
+			const before = [take?.before, received?.before];
+			const remote = [google, take?.after, received?.after];
+			return (Object.keys(reviewKeys) as Field[]).some((field) => {
+				const key = reviewKeys[field];
+				if (
+					!afterUndo &&
+					row.kind === "google_conflict" &&
+					matches(field, mine?.[key], field === "organizations" ? localJob : undefined)
+				)
+					return true;
+				const prior = agreements?.[key];
+				if (!inWindow(prior?.written)) return false;
+				if (before.some((side) => matches(field, side?.[key], prior))) return true;
+				// A remote edit may have changed the text length or script order.
+				return remote.some((side) =>
+					matches(field, side?.[key], field === "organizations" ? prior : undefined),
+				);
+			});
 		},
 	};
 }
-export type ProjectedValues = Awaited<ReturnType<typeof projectedValues>>;
+export type ProjectedValues = ReturnType<typeof projectedValues>;

@@ -25,6 +25,7 @@ it("rebuilds a non-object baseline and keeps the positions of incomplete Google 
 		mine: [],
 		google: [{}, { value: "0912345678" }],
 		contactIds: [],
+		written: expect.any(String),
 		language: "en",
 		updateTime: null,
 	});

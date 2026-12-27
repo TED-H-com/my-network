@@ -3,7 +3,7 @@ import { isDeepStrictEqual as equal } from "node:util";
 import type { CountryCode } from "libphonenumber-js/max";
 import { z } from "zod";
 import { editFromDetail } from "../../shared/edit.ts";
-import type { GooglePart, GoogleValues } from "../../shared/google.ts";
+import { type GooglePart, type GoogleValues, googleOriginSchema } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
@@ -11,6 +11,7 @@ import { asArray, asRecord } from "../ai/shape.ts";
 import type { ProjectedValues } from "../domain/merge-values.ts";
 import { googleFields } from "../export/csv.ts";
 import { type ExportLanguage, exportLabels } from "../export/labels.ts";
+import { needsRolesSummary } from "../export/vcard-writer.ts";
 import {
 	type Carried,
 	entryChanges,
@@ -71,6 +72,9 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage, mas
 	const primary =
 		person.identities.find((r) => r.isPrimary && r.isCurrent) ??
 		person.identities.find((r) => r.isCurrent);
+	const written = newId();
+	const separator = ({ local, latin }: PersonDetail["name"]) =>
+		local && latin ? (language === "en" ? latin : local).length : 0;
 	const tagIds = person.tags.map((tag) => tag.id).sort();
 	return {
 		id: person.id,
@@ -80,6 +84,21 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage, mas
 		language,
 		edit: () => editFromDetail(person),
 		// Like render and edit, this stays out of serialized projections and review hashes.
+		origin: (key: Field) => {
+			if (key === "memberships") return;
+			if (key === "names") return { written, split: separator(person.name) };
+			if (key === "organizations" && primary)
+				return { written, split: separator(primary.department) };
+			if (key === "biographies")
+				return {
+					written,
+					noteLength: person.note.length,
+					summaryIds: needsRolesSummary(person.identities)
+						? person.identities.map((role) => [role.id, ...role.titles.map((title) => title.id)])
+						: undefined,
+				};
+			return { written };
+		},
 		role: () => ({
 			roleId: primary?.id,
 			titleIds: primary?.titles.filter((t) => t.isCurrent).map((t) => t.id),
@@ -103,9 +122,8 @@ const agreement = z.object({
 	mine: entries,
 	google: entries,
 	updateTime: z.string().nullable(),
+	...googleOriginSchema.shape,
 	returned: z.array(z.number().int().nonnegative()).optional(),
-	roleId: z.string().optional(),
-	titleIds: z.array(z.string()).optional(),
 	contactIds: z.array(z.string()).optional(),
 	keptPastJob: z.boolean().optional(),
 	carried: z.record(z.string(), z.record(z.string(), z.string())).optional(),
@@ -219,6 +237,7 @@ export function redactAgreement(
 			? undefined
 			: value;
 	}
+	if (!source.inWindow(prior.written)) return value;
 	const hidden = markers.safeParse(asRecord(value)?.redacted).data ?? {};
 	const salt = randomBytes(16).toString("base64url");
 	const digest = agreementDigest(masterKey, salt, key);
@@ -229,7 +248,7 @@ export function redactAgreement(
 		carried: Carried = {};
 	const paired = new Map<number, boolean>();
 	let changed = false;
-	const erased = (row: Fields) => source.columns(key, row, prior.roleId, prior.titleIds);
+	const erased = (row: Fields) => source.columns(key, row, prior);
 	for (const [i, row] of prior.mine.entries()) {
 		const id = prior.contactIds?.[i];
 		const remove = id ? source.owns(id) : erased(row).length > 0;
@@ -247,18 +266,28 @@ export function redactAgreement(
 			// A declined job move points at the past employer. When that
 			// employer is erased, keep the decision and the new local role.
 			if (prior.keptPastJob && source.wholeEmployer(saved)) carried[mine.length] = row;
-			else if (!source.columns(key, saved).length) carried[mine.length] = saved;
+			else if (!prior.keptPastJob || !source.columns(key, saved).length)
+				carried[mine.length] = saved;
 		}
 		mine.push(row);
 		if (id) contactIds.push(id);
 	}
 	const google = prior.google.map((row, i) => {
-		if (hidden[i]) return row;
+		if (hidden[i]) {
+			// A different deletion may already have removed part of this job.
+			if (key !== "organizations") return row;
+			const remove = erased(row);
+			if (!remove.some((column) => column in row)) return row;
+			changed = true;
+			return Object.fromEntries(Object.entries(row).filter(([column]) => !remove.includes(column)));
+		}
 		const managed = paired.get(i);
 		const columns =
 			prior.keptPastJob && source.wholeEmployer(row)
 				? owned.organizations
-				: source.columns(key, row);
+				: managed
+					? erased(row)
+					: source.columns(key, row);
 		if (!managed && (!columns.length || (managed === false && !prior.keptPastJob))) return row;
 		changed = true;
 		hidden[i] = {
@@ -269,7 +298,11 @@ export function redactAgreement(
 		};
 		// A filled department or title leaves the other job columns available
 		// for the before side even if Google no longer has the merged job.
-		if (key === "organizations" && prior.roleId && !source.owns(prior.roleId) && columns.length) {
+		if (
+			key === "organizations" &&
+			(!prior.roleId || !source.owns(prior.roleId)) &&
+			columns.length
+		) {
 			return Object.fromEntries(
 				Object.entries(parts(key, row)).filter(([k]) => !columns.includes(k)),
 			);
@@ -285,6 +318,8 @@ export function redactAgreement(
 		resend,
 		contactIds: prior.contactIds ? contactIds : undefined,
 		roleId: prior.roleId && !source.owns(prior.roleId) ? prior.roleId : undefined,
+		summaryIds: mine.length ? prior.summaryIds : undefined,
+		noteLength: mine.length ? prior.noteLength : undefined,
 		titleIds: prior.titleIds?.filter((id) => !source.owns(id)),
 		carried: Object.keys(carried).length ? carried : undefined,
 		redacted: hidden,
@@ -301,6 +336,7 @@ export function redactAgreement(
 // A write that outlived its lease cannot tell which rows came from a merge
 // undone in the meantime. Keep only verifiable digests of every row it sent.
 const everyRow: ProjectedValues = {
+	inWindow: () => true,
 	owns: () => true,
 	wholeEmployer: () => true,
 	matches: () => true,
@@ -469,6 +505,7 @@ export function baseline(
 		saved[key] = {
 			resend,
 			mine: mine[key],
+			...mapped.origin(key),
 			language: mapped.language,
 			contactIds: mapped.contactIds[key],
 			...(key === "organizations" ? mapped.role() : {}),

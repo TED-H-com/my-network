@@ -7,7 +7,7 @@ import {
 	type PersonEdit,
 	personEditSchema,
 } from "../../shared/edit.ts";
-import type { GoogleValues } from "../../shared/google.ts";
+import { type GoogleOrigin, type GoogleValues, googleOriginSchema } from "../../shared/google.ts";
 import { splitExtension } from "../../shared/phone.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
 import { contactKey, findPrimary, type Pair, parts, pool, same } from "./entries.ts";
@@ -475,6 +475,23 @@ export function incomingChanges(
 	};
 }
 
+// Keep the revisions used for this exact preview, even if a later answer
+// replaces the agreement or the same question ID is refreshed.
+function reviewOrigins(mapped: Mapped, saved: Fields, keys: Field[], comparison: Incoming) {
+	const agreements: Record<string, GoogleOrigin> = {};
+	for (const key of keys) {
+		const origin = googleOriginSchema.safeParse(saved[key]).data;
+		if (origin) agreements[reviewKeys[key]] = origin;
+	}
+	return {
+		agreements,
+		localJob: keys.includes("organizations") ? mapped.role() : undefined,
+		destinationRoleId: comparison.destinations.some((item) => item.role)
+			? mapped.role().roleId
+			: undefined,
+	};
+}
+
 export function incomingPlan(
 	mapped: Mapped,
 	remote: Remote,
@@ -510,7 +527,15 @@ export function incomingPlan(
 		update,
 	});
 	const hash = combinedReviewHash(preview.hash, previewHash);
-	const payload = { ...preview, previewHash, hash, mine: mineShown, google, received };
+	const payload = {
+		...preview,
+		...reviewOrigins(mapped, agreements, plan.conflicts, received),
+		previewHash,
+		hash,
+		mine: mineShown,
+		google,
+		received,
+	};
 	return { payload, update, edit, changes, plan };
 }
 
@@ -541,5 +566,11 @@ export function sendReviewData(
 		destinations,
 	});
 	const hash = combinedReviewHash(question.hash, previewHash);
-	return { ...question, previewHash, hash, take };
+	return {
+		...question,
+		...reviewOrigins(mapped, readBaseline(plan.previous), plan.conflicts, take),
+		previewHash,
+		hash,
+		take,
+	};
 }
