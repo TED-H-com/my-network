@@ -173,8 +173,8 @@ export const copy = {
 	limits: pair("目前的限制", "Current limits"),
 	limitations: [
 		pair(
-			"從 Google 聯絡人接收只涵蓋已連結的聯絡人。尚未連結的 Google 聯絡人不會匯入，如需加入請匯入檔案。姓名、組織、職稱、部門、地址和備註的變更請手動編輯。",
-			"Receiving from Google Contacts covers linked people only. Unlinked Google contacts are not imported; import a file to add them. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.",
+			"從 Google 聯絡人接收只涵蓋已連結的聯絡人。如需加入未連結的 Google 聯絡人，請使用「預覽匯入」。姓名、組織、職稱、部門、地址和備註的變更請手動編輯。",
+			"Receiving from Google Contacts covers linked people only. Use Preview import for unlinked Google contacts. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.",
 		),
 		pair(
 			"每個檔案最多 20,000 位聯絡人。新增時每批最多 400 位，合併與照片逐筆處理。斷線時會完成當前批次，已儲存的資料會保留。重試前請重新預覽。",
@@ -322,8 +322,8 @@ export const privacy = [
 	[
 		pair("資料夾與備份", "Data folder and backups"),
 		pair(
-			"安裝程式預設使用 ~/my-network-data，容器內為 /data，其他情況為 ./data。請妥善保管加密 AI 金鑰與 Google 憑證的 master.key。ZIP 備份不含此金鑰、通行密語、登入工作階段或私人日曆連結。備份含 API 權杖雜湊值，還原舊備份後請撤銷不用的權杖。",
-			"The installer uses ~/my-network-data, the container uses /data and the default otherwise is ./data. Keep master.key for encrypted AI and Google credentials. The ZIP excludes this key, the passphrase, sessions and private calendar link. It includes API token hashes. Revoke unused tokens after restoring an older backup.",
+			"安裝程式預設使用 ~/my-network-data，容器內為 /data，其他情況為 ./data。請妥善保管加密 AI 金鑰與 Google 憑證的 master.key。ZIP 備份不含此金鑰、通行密語、登入工作階段、Google 匯入預覽或私人日曆連結。備份含 API 權杖雜湊值，還原舊備份後請撤銷不用的權杖。",
+			"The installer uses ~/my-network-data, the container uses /data and the default otherwise is ./data. Keep master.key for encrypted AI and Google credentials. The ZIP excludes this key, the passphrase, sessions, Google import previews and private calendar link. It includes API token hashes. Revoke unused tokens after restoring an older backup.",
 		),
 	],
 	[
@@ -331,6 +331,13 @@ export const privacy = [
 		pair(
 			"名片每面保存轉正後的原圖、透視校正後的裁切圖與縮圖。找不到輪廓時，裁切圖為整張照片。名片與人臉照片都會移除 GPS 等中繼資料。相同圖片只存一份。",
 			"Each side keeps an upright original, a perspective-corrected crop and a thumbnail. The crop is the whole photo if no outline is found. Card and face photos lose metadata including GPS. Identical pictures are stored once.",
+		),
+	],
+	[
+		pair("永久刪除", "Permanent deletion"),
+		pair(
+			"永久刪除聯絡人時，可一併刪除名片與照片，或讓名片回到草稿。即使已取消合併，合併紀錄、「待確認」與 Google 同步紀錄中這位聯絡人的資料也會清除。其他聯絡人的資料與回答會保留。",
+			"When you delete a contact permanently, their cards and photos can go too or return to drafts. Even after an undo, their details are cleared from merge history, Review and Google sync records. Other contacts keep their details and answers.",
 		),
 	],
 	[
@@ -343,8 +350,8 @@ export const privacy = [
 	[
 		pair("與 Google 聯絡人同步", "Sync with Google Contacts"),
 		pair(
-			"可傳送所有使用中的聯絡人，或只傳送符合任一所選標籤的人。內容包含備註與標籤，不含照片或名片掃描檔。已連結的聯絡人在 Google 中的變更會先列入「待確認」。每天自動同步預設關閉，開啟後會先接收再傳送。雙方修改有衝突時，在「待確認」選擇傳送自己的版本、保留 Google 的版本或稍後決定。",
-			"Send all active contacts or only those with any selected tag. Google receives notes and labels. Photos and scans stay out of the transfer. Changes made in Google to linked contacts wait in Review. Daily sync is off by default; when on, it receives before it sends. If edits conflict, Review lets you send your version, keep Google’s or decide later.",
+			"可傳送所有使用中的聯絡人，或只傳送符合任一所選標籤的人。內容包含備註與標籤，不含照片或名片掃描檔。已連結的聯絡人在 Google 中的變更會先列入「待確認」。Google 中原有的聯絡人可先預覽再匯入，可能重複的項目預設略過。每天自動同步預設關閉，開啟後會先接收再傳送。雙方修改有衝突時，在「待確認」選擇傳送自己的版本、保留 Google 的版本或稍後決定。傳送只記錄自己寫入的內容，尚未確認的 Google 變更會留到下次接收時詢問。同步進行中無法取消合併或永久刪除聯絡人。",
+			"Send all active contacts or only those with any selected tag. Google receives notes and labels. Photos and scans stay out of the transfer. Changes made in Google to linked contacts wait in Review. You can preview existing Google contacts before importing them; possible duplicates start as Skip. Daily sync is off by default; when on, it receives before it sends. If edits conflict, Review lets you send your version, keep Google’s or decide later. A send records only what it wrote; Google changes you haven’t reviewed wait for the next receive. You can’t undo a merge or permanently delete a contact while sync runs.",
 		),
 	],
 	[
@@ -463,8 +470,8 @@ export const tools = [
 		"get_google_sync_status",
 		"read",
 		pair(
-			"查看 Google 連線、傳送對象、上次傳送結果與衝突筆數",
-			"Check the Google connection, selection, last send and conflict counts",
+			"查看 Google 連線、傳送對象、上次傳送與接收結果、待匯入筆數與衝突筆數",
+			"Check the Google connection, selection, last send and receive, pending import count and conflict counts",
 		),
 	],
 	[
