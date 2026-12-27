@@ -15,22 +15,30 @@ import {
 	readWaitingResultSchema,
 	reviewQuerySchema,
 	settingsSchema,
+	type TagList,
 	type TagSave,
 	tagListSchema,
 	tagSaveSchema,
 	tagSuggestClearedSchema,
 	tagSuggestionStatusSchema,
+	tagUpdateSchema,
 } from "../../shared/api.ts";
 import { type PersonSave, personSaveSchema } from "../../shared/edit.ts";
-import { organizationDetailSchema, personDetailSchema, tagSchema } from "../../shared/model.ts";
+import {
+	organizationDetailSchema,
+	personDetailSchema,
+	type Tag,
+	tagSchema,
+} from "../../shared/model.ts";
 import {
 	type ReviewAnswer,
 	reviewAnswerResultSchema,
 	reviewAnswerSchema,
 	reviewListSchema,
 } from "../../shared/review-answer.ts";
-import { jsonBody, queryString, request, requestNoContent } from "./client.ts";
-import { type QueryKeyRoot, queryKeys } from "./keys.ts";
+import { ApiError, jsonBody, queryString, request, requestNoContent } from "./client.ts";
+import { overviewRoots } from "./events.ts";
+import { queryKeys } from "./keys.ts";
 import { useSubmission } from "./submission.ts";
 
 const organizations = "/api/organizations";
@@ -107,12 +115,14 @@ export const overviewApi = {
 			jsonBody("POST", { mergeId }),
 		),
 	tags: () => request(tags, tagListSchema),
-	saveTag: (id: string | undefined, save: TagSave) =>
-		request(
-			id ? `${tags}/${id}` : tags,
-			tagSchema,
-			jsonBody(id ? "PUT" : "POST", tagSaveSchema.parse(save)),
-		),
+	saveTag: (base: Tag | undefined, save: TagSave) =>
+		base
+			? request(
+					`${tags}/${base.id}`,
+					tagSchema,
+					jsonBody("PUT", tagUpdateSchema.parse({ ...save, base })),
+				)
+			: request(tags, tagSchema, jsonBody("POST", tagSaveSchema.parse(save))),
 	deleteTag: (id: string) => requestNoContent(`${tags}/${id}`, remove),
 	mergeTag: (id: string, mergedId: string) =>
 		request(`${tags}/${id}/merge`, tagSchema, jsonBody("POST", { mergedId })),
@@ -146,20 +156,36 @@ export function useReview(kind: ReviewQuery["kind"]) {
 	});
 }
 
-// A merge can change every view of a person, including card and role summaries.
-const affected: QueryKeyRoot[] = [
-	"dashboard",
-	"person",
-	"people",
-	"self",
-	"card",
-	"cards",
-	"organization",
-	"organizations",
-	"review",
-	"tags",
-	"settings",
-];
+export function useTagSave(form: TagSave, close: () => void) {
+	const client = useQueryClient();
+	const save = useChange((base: Tag | undefined) => overviewApi.saveTag(base, form), close);
+	// The refusal can arrive before the event, or while the stream is disconnected.
+	function reconcile(error: Error, base: Tag | undefined) {
+		if (!base || !(error instanceof ApiError)) return;
+		const stored = tagSchema.safeParse(error.details.stored).data;
+		if (error.code !== "not_found" && !(error.reason === "tag_changed" && stored?.id === base.id))
+			return;
+		client.setQueryData<TagList>(queryKeys.tags, (list) => {
+			if (!list) return list;
+			return {
+				items: list.items.flatMap((tag) => {
+					if (tag.id !== base.id || tag.name !== base.name || tag.category !== base.category)
+						return [tag];
+					return stored ? [{ ...tag, ...stored }] : [];
+				}),
+			};
+		});
+		void client.invalidateQueries({ queryKey: queryKeys.tags });
+	}
+	return {
+		...save,
+		handled:
+			save.error instanceof ApiError &&
+			(save.error.reason === "tag_changed" || save.error.code === "not_found"),
+		mutate: (base: Tag | undefined) => save.mutate(base, { onError: reconcile }),
+	};
+}
+
 export function useChange<Input, Output>(
 	mutationFn: (input: Input) => Promise<Output>,
 	onSuccess?: (result: Output, input: Input) => void,
@@ -170,7 +196,7 @@ export function useChange<Input, Output>(
 		...(onSuccess ? { onSuccess } : {}),
 		onSettled: (_data, error) => {
 			// A multi-step write may already have committed its first step.
-			for (const root of affected)
+			for (const root of overviewRoots)
 				void client.invalidateQueries({ queryKey: [root], refetchType: error ? "none" : "active" });
 		},
 	});

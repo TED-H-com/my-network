@@ -3,52 +3,37 @@ import { useEffect } from "react";
 import { type ServerEvent, serverEventSchema } from "../../shared/api.ts";
 import { type QueryKeyRoot, queryKeys } from "./keys.ts";
 
-/**
- * Which cached queries an event makes stale. Only the queries a screen is showing refetch, so
- * erring on the broad side costs a request, while missing a key would leave a screen out of date.
- */
+// A person summary embeds both the organization headline and tags, including on
+// members of an organization, linked cards, follow-ups and Review questions.
+const personViews = [
+	"people",
+	"person",
+	"self",
+	"dashboard",
+	"review",
+	"cards",
+	"card",
+	"organization",
+] as const;
+const directory = [...personViews, "organizations", "tags"] as const;
+export const overviewRoots = [...directory, "settings"] as const;
+
+// Only active queries refetch. Card confirmations and review answers can create
+// people, organizations and tags. A system event can also mean a backup restore.
+const eventRoots = {
+	card: directory,
+	person: directory,
+	organization: [...personViews, "organizations"],
+	tags: [...personViews, "tags"],
+	review: directory,
+	system: [...overviewRoots, "duplicateScan"],
+	google: ["settings"],
+	duplicateScan: [], // Progress is carried by the event itself.
+	job: [],
+} as const satisfies Record<ServerEvent["type"], readonly QueryKeyRoot[]>;
+
 export function keysToRefresh(event: ServerEvent): readonly QueryKeyRoot[] {
-	switch (event.type) {
-		case "card":
-			// Reading or confirming a card can create or change people, organisations and questions.
-			return [
-				"cards",
-				"card",
-				"dashboard",
-				"review",
-				"people",
-				"person",
-				"self",
-				"organizations",
-				"organization",
-			];
-		case "person":
-			return [
-				"cards",
-				"card",
-				"people",
-				"person",
-				"self",
-				"organizations",
-				"organization",
-				"tags",
-				"dashboard",
-				"review",
-			];
-		case "organization":
-			return ["organizations", "organization", "people", "person", "self", "dashboard"];
-		case "tags":
-			return ["tags", "people", "person", "self", "dashboard", "review"];
-		case "review":
-			return ["review", "dashboard", "people", "person", "cards", "card", "tags"];
-		case "system":
-			return ["settings", "dashboard", "cards", "card", "people", "person"];
-		case "google":
-			return ["settings"];
-		case "duplicateScan":
-		case "job":
-			return [];
-	}
+	return eventRoots[event.type];
 }
 
 /** Parses one `data:` line of the event stream; anything unexpected is ignored, not thrown. */

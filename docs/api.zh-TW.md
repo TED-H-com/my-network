@@ -143,6 +143,13 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 
 ## 標籤
 
+呼叫 `PUT /api/tags/:id` 時，請送出新的 `name` 和 `category`，並將先前從 `GET /api/tags` 讀到的名稱與分類放在 `base`，
+例如 `{"name":"Optics","category":"industry","base":{"name":"Lens","category":"custom"}}`。
+原始名稱與分類必須完全相符，否則會回傳 409 `conflict`，不寫入任何變更。
+`error.details.reason` 為 `tag_changed`，`error.details.stored` 包含目前的 `id`、`name` 和 `category`。
+請先與草稿比對，再用回傳的名稱與分類作為 `base` 重試。省略 `base` 會回傳 400 `bad_request`。
+明確送出 `base: null` 可略過比對，與更新組織時送出 `baseUpdatedAt: null` 相同。新增標籤仍只需要 `name` 和 `category`。
+
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/tags` | read | 列出標籤、分類與聯絡人人數。 |

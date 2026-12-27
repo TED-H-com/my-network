@@ -1,4 +1,5 @@
 import {
+	type AiLimits,
 	type AiSettingsView,
 	aiSettingsInputSchema,
 	type Dashboard,
@@ -14,6 +15,30 @@ import type { AiProvider, UiLanguage } from "../../../shared/vocab.ts";
 import type { Inspection, Report } from "../../data/admin.ts";
 import { ApiError } from "../../data/client.ts";
 import type { TranslateFn } from "../../i18n/index.tsx";
+
+export const limitFields = ["monthlyCalls", "monthlyTokens", "warningPercent"] as const;
+export type LimitDraft = Partial<Record<keyof AiLimits, { base: string; value: string }>>;
+
+// Remember what was stored when each edit began, even when that value was blank.
+export function editLimit(draft: LimitDraft, limits: AiLimits, key: keyof AiLimits, value: string) {
+	const next = { ...draft };
+	const stored = String(limits[key] ?? "");
+	if (value === stored) delete next[key];
+	else next[key] = { base: draft[key]?.base ?? stored, value };
+	return next;
+}
+
+export function reconcileLimits(limits: AiLimits, draft: LimitDraft) {
+	const form = { monthlyCalls: "", monthlyTokens: "", warningPercent: "" };
+	const changed: Partial<typeof form> = {};
+	for (const key of limitFields) {
+		const stored = String(limits[key] ?? "");
+		const edit = draft[key];
+		form[key] = edit?.value ?? stored;
+		if (edit && stored !== edit.base && stored !== edit.value) changed[key] = stored;
+	}
+	return { form, changed };
+}
 
 export function bytes(value: number | null) {
 	if (value === null) return "—";
