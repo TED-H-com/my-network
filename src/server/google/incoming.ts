@@ -372,9 +372,8 @@ export function incomingChanges(
 	let local = false;
 	const reverse: Fields = {};
 	for (const key of fieldNames) {
-		const prior =
-			readAgreement(key, saved[key]) ??
-			mapped.agreedRows(key, saved[key], snapshot(remote, key, groups))?.prior;
+		const verified = mapped.agreedRows(key, saved[key], snapshot(remote, key, groups), true);
+		const prior = verified?.prior ?? readAgreement(key, saved[key]);
 		if (!prior) continue;
 		const original =
 			key !== "memberships" && prior.language && prior.language !== mapped.language
@@ -382,7 +381,7 @@ export function incomingChanges(
 				: mine[key];
 		const here =
 			key === "memberships" ? !equal(prior.tagIds, mapped.tagIds) : !equal(original, prior.mine);
-		local ||= here;
+		local ||= here || !!verified?.missing;
 		if (only && !only.includes(key)) continue;
 		if (
 			!only &&
@@ -403,6 +402,7 @@ export function incomingChanges(
 			// A matching edit (including a completed language rewrite) is
 			// already in the desired form. Leave its bookkeeping to compare.
 			if (
+				!verified?.missing &&
 				(here || prior.language !== mapped.language) &&
 				current.length === mine[key].length &&
 				current.every((row, i) => same(key, row, mine[key][i] ?? {}))

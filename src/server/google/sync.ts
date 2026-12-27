@@ -1213,6 +1213,7 @@ async function resolveReview(review: ContactReview, remote: Remote, initial: Rev
 			: { saved: remote, plan };
 	if (!outcome) return;
 	const changes = reviewAgreements(review, remote, initial, outcome.plan, send);
+	if (!send) for (const change of changes) change.acceptGoogle = true;
 	const { groups } = review;
 	await writeTransaction(ctx.db, async (tx) => {
 		await verifyReview(tx, review);

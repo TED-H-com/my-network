@@ -1775,3 +1775,62 @@ it("keeps a refreshed card question and a face match for a portrait that stayed 
 		},
 	]);
 });
+
+it("erases a department from a title question reopened by confirming the same card during a merge", async () => {
+	const acme = (latin = "") =>
+		identity({ latin: "Acme" }, [{ latin: "Lead" }], { department: { local: "", latin } });
+	const keeper = await add("Keeper", { identities: [acme()] });
+	const source = await add("Source", { identities: [acme("Private Dept")] });
+	const role = (await get(keeper)).identities[0];
+	expect.assert(role);
+	const id = await card();
+	const read = (latin = "") =>
+		confirm(
+			id,
+			keeper,
+			draft({ latin: "Keeper" }, [
+				draftIdentity({ latin: "Acme" }, [{ latin: "VP" }], {
+					identityId: role.id,
+					department: { local: "", latin },
+				}),
+			]),
+		);
+	await read();
+	const item = await ctx.db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("kind", "=", "title_history")
+		.executeTakeFirstOrThrow();
+	await detachCard(ctx, id, { removeAdded: true }, actor);
+	await merge(source, keeper);
+	await read("Printed");
+	expect((await getReviewRow(ctx.db, item.id)).payload_json).toContain("Private Dept");
+	await resolveTitleHistory(ctx, item.id, "keep_all", actor);
+	await undo(source);
+	await erase(source);
+	expect(
+		JSON.stringify(await ctx.db.selectFrom("review_item").selectAll().execute()),
+	).not.toContain("Private Dept");
+});
+
+it("erases the keeper and its absorbed person's questions together", async () => {
+	const keeper = await add("Keeper");
+	const source = await add("Source", { note: "Absorbed note" });
+	await merge(source, keeper);
+	await openReviewItem(ctx.db, ctx.now().toISOString(), {
+		kind: "google_conflict",
+		personId: keeper,
+		subjectKey: reviewSubject.googleConflict(keeper),
+		payload: {
+			resourceName: "people/keeper",
+			etag: "one",
+			hash: "conflict",
+			deferred: false,
+			mine: { notes: "Absorbed note" },
+			google: { notes: "Other" },
+		},
+	});
+	await erase(keeper);
+	expect(await ctx.db.selectFrom("review_item").selectAll().execute()).toEqual([]);
+	expect(await historyText()).not.toContain("Absorbed note");
+});

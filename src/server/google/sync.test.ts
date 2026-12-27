@@ -2275,11 +2275,14 @@ describe("Google Contacts", () => {
 			organizations: [{ name: "North", title: "Chair", jobDescription: "Research" }, extra],
 		});
 		const baseline = JSON.parse((await firstLink()).baseline_json);
-		expect(baseline.organizations.google).toEqual(google.contacts.get(resource)?.organizations);
+		// The send wrote only the title. The new description and East still need a receive.
+		expect(baseline.organizations.google).toEqual([
+			{ name: "North", title: "Chair", department: "" },
+		]);
 		expect(google.contacts.get(resource)?.metadata).toMatchObject({
 			sources: [{ updateTime: expect.any(String) }],
 		});
-		expect(baseline.organizations.updateTime).not.toBe(baseline.names.updateTime);
+		expect(baseline.organizations.updateTime).toBe(baseline.names.updateTime);
 	});
 	it("keeps Google phone edits and their previous baseline when only notes change here", async () => {
 		const resource = await linkedPerson();

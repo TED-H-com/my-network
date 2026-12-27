@@ -8,6 +8,7 @@ import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Database, Queryable, ReviewItemTable } from "../db/schema.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
+import { fieldNames } from "../google/fields.ts";
 import { detachSharedLink } from "../google/links.ts";
 import { readBaseline, redactAgreement } from "../google/mapping.ts";
 import { mergeHistory, recordChange } from "./changelog.ts";
@@ -15,9 +16,16 @@ import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
 import { type IdentityMergeRecord, sameTitle } from "./identity-merge.ts";
 import { checkGoogleDelete, type PersonMergeRecord, returningMedia } from "./merge.ts";
-import { contributedNote, projectedValues, type Transfer, transferred } from "./merge-values.ts";
+import {
+	contributedNote,
+	type ProjectedValues,
+	projectedValues,
+	type Transfer,
+	transferred,
+} from "./merge-values.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
+import { readSetting, writeSetting } from "./settings.ts";
 
 /**
  * Hiding, restoring and permanently deleting people and cards.
@@ -374,21 +382,24 @@ function cleanOnward(record: PersonMergeRecord, data: Transfer) {
 	return onward;
 }
 
-function baselineCleaner(values: ReturnType<typeof projectedValues>, masterKey: Buffer) {
+function baselineCleaner(values: ProjectedValues, masterKey: Buffer) {
 	return (json: string) => {
 		const baseline = readBaseline(json);
 		let changed = false;
-		for (const field of values.fields)
-			if (values.matches(field, baseline[field])) {
-				baseline[field] = redactAgreement(masterKey, field, baseline[field]);
+		for (const field of fieldNames) {
+			const prior = baseline[field];
+			const cleaned = redactAgreement(masterKey, field, prior, values);
+			if (cleaned !== prior) {
+				baseline[field] = cleaned;
 				changed = true;
 			}
+		}
 		return changed ? JSON.stringify(baseline) : json;
 	};
 }
 
 type MergeWindow = {
-	values: ReturnType<typeof projectedValues>;
+	values: ProjectedValues;
 	start: string;
 	end: string | undefined;
 	data: Transfer;
@@ -402,6 +413,7 @@ async function eraseSharedSnapshots(
 	ids: string[],
 	deletedCards: string[],
 	masterKey: Buffer,
+	at: string,
 ) {
 	const erased = new Set(ids);
 	const references = new Set([...ids, ...deletedCards]);
@@ -466,9 +478,9 @@ async function eraseSharedSnapshots(
 		if (erased.has(keeper) && !erased.has(source)) continue;
 		const record = JSON.parse(raw) as PersonMergeRecord;
 		const undo = ends.get(row.group_id);
-		const track = (data: Transfer, originals: PersonMergeRecord["originals"]) => {
+		const track = async (data: Transfer, originals: PersonMergeRecord["originals"]) => {
 			const list = windows.get(keeper) ?? [];
-			const values = projectedValues(originals, data);
+			const values = await projectedValues(db, originals, data);
 			list.push({
 				start: row.summary,
 				end: undo?.id,
@@ -482,7 +494,7 @@ async function eraseSharedSnapshots(
 			const media = await returningMedia(db, record, undo?.skippedCardIds ?? []);
 			const data = transferred({ ...record, ...media });
 			for (const id of data.ids) references.add(id);
-			if (!erased.has(keeper)) track(data, record.originals);
+			if (!erased.has(keeper)) await track(data, record.originals);
 			continue;
 		}
 		const incoming = active(source, row.id);
@@ -496,7 +508,7 @@ async function eraseSharedSnapshots(
 			if (summary.name) redactFields(summary, data.fields, personPaths);
 			const originals = record.originals && { ...record.originals };
 			const onward = cleanOnward(record, data);
-			track(onward, originals);
+			await track(onward, originals);
 		}
 		await update(row.id, record);
 		await update(row.summary, summary);
@@ -546,11 +558,13 @@ async function eraseSharedSnapshots(
 					.execute();
 		}
 	}
-	await eraseSharedReviews(db, erased, references, active);
+	await eraseSharedReviews(db, erased, references, at, (id, at) =>
+		(windows.get(id) ?? []).filter((w) => w.start < at),
+	);
 }
 
-type ActiveWindows = (personId: string, at: string) => MergeWindow[];
-function reviewCleaner(erased: Set<string>, references: Set<string>, active: ActiveWindows) {
+type ReviewWindows = (personId: string, at: string) => MergeWindow[];
+function reviewCleaner(erased: Set<string>, references: Set<string>, active: ReviewWindows) {
 	function named(value: unknown, key = ""): boolean {
 		if (typeof value === "string") return /ids?$/i.test(key) && references.has(value);
 		if (Array.isArray(value)) return value.some((item) => named(item, key));
@@ -570,11 +584,14 @@ function reviewCleaner(erased: Set<string>, references: Set<string>, active: Act
 		)
 			return null;
 		const payload = JSON.parse(row.payload_json);
+		const revision = payload.revision ?? row.id;
 		// A preview binds both sides of an answer. Removing individual parts would
 		// leave an inaccurate question or an invalid answer hash.
 		if (
 			row.person_id &&
-			active(row.person_id, payload.revision ?? row.id).some((w) => w.values.inReview(row, payload))
+			active(row.person_id, revision).some((w) =>
+				w.values.inReview(row, payload, !!w.end && w.end <= revision),
+			)
 		)
 			return null;
 		if (!named(payload)) return row.payload_json;
@@ -594,9 +611,11 @@ async function eraseSharedReviews(
 	db: Queryable,
 	erased: Set<string>,
 	references: Set<string>,
-	active: ActiveWindows,
+	at: string,
+	active: ReviewWindows,
 ) {
 	const clean = reviewCleaner(erased, references, active);
+	let reread = false;
 	const removed = new Set<string>();
 	for (const row of await db.selectFrom("review_item").selectAll().execute()) {
 		let payload_json = clean(row);
@@ -609,9 +628,25 @@ async function eraseSharedReviews(
 			);
 			payload_json = resourceName ? JSON.stringify({ resourceName }) : null;
 		}
-		if (payload_json === null) removed.add(row.id);
-		else
+		if (payload_json === null) {
+			removed.add(row.id);
+			if (
+				row.status === "open" &&
+				(row.kind === "google_update" || row.kind === "google_conflict") &&
+				JSON.parse(row.payload_json).received
+			)
+				reread = true;
+		} else
 			await db.updateTable("review_item").set({ payload_json }).where("id", "=", row.id).execute();
+	}
+	if (reread) {
+		const run = await readSetting(db, "googleRun");
+		if (run.syncToken)
+			await writeSetting(db, at, "googleRun", {
+				...run,
+				syncToken: undefined,
+				syncParams: undefined,
+			});
 	}
 	for (const part of chunk([...removed]))
 		await db.deleteFrom("review_item").where("id", "in", part).execute();
@@ -702,6 +737,7 @@ export async function deletePerson(
 			[personId, ...absorbed],
 			options.deleteCards ? cards.map((card) => card.id) : [],
 			ctx.masterKey,
+			at,
 		);
 		if (options.deleteCards) {
 			const photos = tx.selectFrom("person_photo").select("id").where("person_id", "=", personId);

@@ -381,7 +381,9 @@ This includes bilingual names, readings, nicknames, organization, department, ti
 current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
 vCard metadata are sent. The first send creates contacts for selected people without links, including CSV imports. Later sends
-update only entries edited here and keep entries added in Google. Changing the export language updates
+update only entries edited here and keep entries added in Google. Sending leaves Google changes you haven’t
+reviewed for the next receive, even when you send another change to the same field.
+Changing the export language updates
 only entries that still match what My Network sent. It leaves Google edits and versions you kept alone.
 
 My Network writes given, middle and family names, phonetic family name, prefix and suffix, the nickname value,
@@ -418,10 +420,14 @@ finish before answering again, undoing the merge or permanently deleting the peo
 is uncertain, send again or answer the question in Review to check whether the contact is gone.
 If you stopped sending a contact, merging and undoing keep that choice. You won’t be asked to delete it.
 
-Undo restores unanswered Google questions that still apply, including **Decide later**. It closes send and receive
-questions that show merged values. The next send or receive asks again if needed.
-If you then permanently delete the other contact, the next send replaces an unchanged merged note in Google
-with the remaining contact’s note. If you edited the note in Google, Review asks before replacing it.
+Undo restores unanswered Google questions that still apply, including **Decide later**. It closes questions
+that show the other contact’s details, including where a new work number would go. The next send or receive
+asks again if needed.
+
+Permanently deleting the other contact after undo preserves the last agreed values for the contact you kept.
+Sending respects changes you made in Google. Receiving shows the previous values alongside any replacements
+or removals. The next send removes or replaces unchanged details sent by the merge, including the combined
+note. If you edited or relabelled those details in Google, Review asks first.
 
 If you recreated an inherited Google contact, the new contact stays with the person you kept. The next send asks what to
 do about the restored person’s missing contact before creating anything for them.
