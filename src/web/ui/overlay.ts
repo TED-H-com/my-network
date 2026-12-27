@@ -16,7 +16,7 @@ let savedOverflow = "";
  * Reference-counted scroll lock on `document.body` so stacked overlays (e.g. a confirm dialog
  * opened on top of a sheet) release body scrolling only after the last overlay closes.
  */
-export function acquireScrollLock(): () => void {
+function acquireScrollLock(): () => void {
 	if (typeof document === "undefined") return () => {};
 	if (activeLocks === 0) {
 		savedOverflow = document.body.style.overflow;
@@ -34,12 +34,12 @@ export function acquireScrollLock(): () => void {
 	};
 }
 
-export function getFocusableElements(container: HTMLElement): HTMLElement[] {
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
 	const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
 	return nodes.filter((node) => !node.hasAttribute("disabled") && node.tabIndex >= 0);
 }
 
-export function trapFocusOnTab(event: KeyboardEvent, container: HTMLElement): void {
+function trapFocusOnTab(event: KeyboardEvent, container: HTMLElement): void {
 	if (event.key !== "Tab") return;
 	const focusable = getFocusableElements(container);
 	if (focusable.length === 0) {
