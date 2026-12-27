@@ -211,6 +211,7 @@ export function personFields(
 		const org = identity.organization_id === null ? undefined : orgs.get(identity.organization_id);
 		return {
 			id: identity.id,
+			sortOrder: identity.sort_order,
 			organization:
 				org === undefined
 					? null

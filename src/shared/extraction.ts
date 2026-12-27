@@ -18,7 +18,7 @@ import { CONTACT_KINDS, ORG_KINDS, TAG_CATEGORIES } from "./vocab.ts";
  *   organisations and several titles are never squeezed into one text field.
  */
 
-export const extractedContactSchema = z.object({
+const extractedContactSchema = z.object({
 	kind: z.enum(CONTACT_KINDS).describe("What this contact detail is."),
 	label: z
 		.string()
@@ -41,7 +41,7 @@ export const extractedContactSchema = z.object({
 });
 export type ExtractedContact = z.infer<typeof extractedContactSchema>;
 
-export const extractedIdentitySchema = z.object({
+const extractedIdentitySchema = z.object({
 	organization: bilingualSchema.describe("Organisation name in each script as printed."),
 	organizationKind: z
 		.enum(ORG_KINDS)
@@ -62,7 +62,7 @@ export const extractedTagSchema = z.object({
 });
 export type ExtractedTag = z.infer<typeof extractedTagSchema>;
 
-export const uncertainFieldSchema = z.object({
+const uncertainFieldSchema = z.object({
 	path: z
 		.string()
 		.describe(
@@ -92,7 +92,7 @@ export const CHECK_REASONS = {
 	 */
 	qrReplaced: "@qr_replaced",
 } as const;
-export type CheckReason = (typeof CHECK_REASONS)[keyof typeof CHECK_REASONS];
+type CheckReason = (typeof CHECK_REASONS)[keyof typeof CHECK_REASONS];
 
 export function checkReason(code: CheckReason, detail = ""): string {
 	return detail === "" ? code : `${code}:${detail}`;
@@ -108,7 +108,7 @@ export function parseCheckReason(reason: string): { code: CheckReason; detail: s
 	return { code: known, detail: cut === -1 ? "" : reason.slice(cut + 1) };
 }
 
-export const UPRIGHT_ROTATIONS = ["0", "90", "180", "270"] as const;
+const UPRIGHT_ROTATIONS = ["0", "90", "180", "270"] as const;
 
 export const cardExtractionSchema = z.object({
 	person: z.object({
@@ -161,7 +161,7 @@ export function emptyExtraction(): CardExtraction {
  * decisions only the owner can make: which existing records a block updates, which identity is
  * the main one, and which tags to keep.
  */
-export const draftTitleSchema = bilingualSchema;
+const draftTitleSchema = bilingualSchema;
 
 /**
  * What to do when a card disagrees with a role that is already stored: the stored role has a
@@ -171,7 +171,7 @@ export const draftTitleSchema = bilingualSchema;
 export const HISTORY_DECISIONS = ["card_is_newer", "card_is_older", "keep_all"] as const;
 export type HistoryDecision = (typeof HISTORY_DECISIONS)[number];
 
-export const draftIdentitySchema = z.object({
+const draftIdentitySchema = z.object({
 	organization: bilingualSchema,
 	organizationKind: z.enum(ORG_KINDS),
 	department: bilingualSchema,

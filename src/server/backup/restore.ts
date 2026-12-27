@@ -1,4 +1,5 @@
 import type { InsertObject } from "kysely";
+import { joinBilingual } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import { blobTransaction } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
@@ -84,6 +85,7 @@ async function applyRows(
 		// Blob uploads can take time. Recheck inside the transaction and never
 		// issue a blanket delete against a contact table, even when empty.
 		await requireEmpty(tx, options.signal);
+		await tx.deleteFrom("google_import").execute();
 		const reconcileSettings = await options.prepareSettings?.(tx);
 		for (const { name } of BACKUP_TABLES.toReversed()) {
 			checkCancelled(options.signal);
@@ -99,6 +101,26 @@ async function applyRows(
 		}
 		for (const table of currentTables) {
 			report.rows[table.name] = await insertTable(tx, rows(table), table, options);
+		}
+		const profiles = await tx
+			.selectFrom("person")
+			.select(["id", "name_local", "name_latin", "nickname"])
+			.where("status", "!=", "merged")
+			.where("is_self", "=", 1)
+			.orderBy("id")
+			.execute();
+		if (profiles.length > 1) {
+			// Old undo could leave multiple profiles. Only the owner can identify the right one.
+			report.clearedProfiles = profiles.map(
+				(row) =>
+					joinBilingual({ local: row.name_local, latin: row.name_latin }) || row.nickname || row.id,
+			);
+			await tx
+				.updateTable("person")
+				.set({ is_self: 0 })
+				.where("status", "!=", "merged")
+				.where("is_self", "=", 1)
+				.execute();
 		}
 		// A sweep or another restore's cleanup may have removed a picture since the
 		// upload pass. The transaction now excludes both until the references commit.

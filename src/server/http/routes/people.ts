@@ -37,9 +37,20 @@ import { suggestTagsForPerson } from "../../domain/tag-suggest.ts";
 import { stoppedLinks } from "../../google/sync.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 
-/** An owner session also sees which Google contact stopped receiving this person. */
+/** Only the owner sees stopped Google links and counts that include archived cards. */
 async function personDetail(ctx: AppContext, person: PersonDetail, owner: boolean) {
 	if (owner) {
+		const counts = await ctx.db
+			.selectFrom("card")
+			.select(["introducer_person_id", (eb) => eb.fn.countAll().as("count")])
+			.where("person_id", "=", person.id)
+			.where("introducer_person_id", "is not", null)
+			.groupBy("introducer_person_id")
+			.execute();
+		if (counts.length)
+			person.introducerCounts = Object.fromEntries(
+				counts.map((row) => [row.introducer_person_id, Number(row.count)]),
+			);
 		const stopped = await stoppedLinks(ctx.db)
 			.select("resource_name")
 			.where("person_id", "=", person.id)

@@ -310,7 +310,10 @@ export async function organizationTargets(
 		while (row.status === "merged") {
 			const next = row.merged_into && (targets.get(row.merged_into) ?? rows.get(row.merged_into));
 			if (!next || path.has(row.id))
-				throw new AppError("internal", "Organisation merge chain does not end");
+				throw new AppError(
+					"bad_request",
+					`Invalid organisation merge chain: ${[...path, row.id].join(" → ")}`,
+				);
 			path.add(row.id);
 			row = next;
 		}

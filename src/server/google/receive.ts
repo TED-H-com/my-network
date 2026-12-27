@@ -3,7 +3,7 @@ import type { GoogleReceive } from "../../shared/google.ts";
 import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Db } from "../db/schema.ts";
-import { chunk, inChunks } from "../db/util.ts";
+import { chunk, groupBy, inChunks, writeTransaction } from "../db/util.ts";
 import { loadPersonDetails } from "../domain/people-read.ts";
 import { closeReviewItems, reviewPayload } from "../domain/review.ts";
 import { defaultRegion, readSetting } from "../domain/settings.ts";
@@ -11,8 +11,15 @@ import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { incomingPlan, instant } from "./incoming.ts";
 import type { ManagedGroups } from "./labels.ts";
-import { currentGoogleLease } from "./lease.ts";
-import { askGoogle, reconcileGoogleLinks } from "./links.ts";
+import { currentGoogleLease, googleBusy } from "./lease.ts";
+import {
+	askGoogle,
+	linkedResourceNames,
+	moveReservations,
+	readLinkedCopies,
+	reconcileGoogleLinks,
+	sharedReservations,
+} from "./links.ts";
 import { googlePerson } from "./mapping.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, type Connection, connectionParams, peopleApi, type Remote } from "./people.ts";
@@ -54,7 +61,7 @@ export function retainFullRead(result: GoogleReceive, previous?: GoogleReceive) 
 	return result;
 }
 
-async function listing(
+export async function listing(
 	api: ReturnType<typeof peopleApi>,
 	cancelled: () => Promise<boolean>,
 	syncToken?: string,
@@ -75,33 +82,74 @@ async function listing(
 
 // A full listing omits tombstones and former names. Only get() can confirm
 // NOT_FOUND. Attach aliases to the listed copy so it is counted just once.
-async function checkMissing(
+export async function checkMissing(
 	ctx: AppContext,
 	api: ReturnType<typeof peopleApi>,
 	entries: Connection[],
 	cancelled: () => Promise<boolean>,
+	allLinks = false,
 ) {
 	const listed = new Map(
 		entries.flatMap((entry) => entry.names.map((name) => [name, entry] as const)),
 	);
-	const links = await ctx.db
-		.selectFrom("google_link")
-		.innerJoin("person", "person.id", "person_id")
-		.select("resource_name")
-		.where("person.status", "in", ["active", "merged"])
-		.where("deleted_in_google", "=", 0)
-		.execute();
+	const links = await (allLinks
+		? ctx.db.selectFrom("google_link").select("resource_name")
+		: ctx.db
+				.selectFrom("google_link")
+				.innerJoin("person", "person.id", "person_id")
+				.select("resource_name")
+				.where("person.status", "in", ["active", "merged"])
+				.where("deleted_in_google", "=", 0)
+	).execute();
 	const missing = links.map((link) => link.resource_name).filter((name) => !listed.has(name));
-	for (const batch of chunk(missing, batchSize)) {
+	await checkReservations(ctx, api, cancelled, { listed, missing, entries });
+}
+
+// A full read can share the lookup with missing links. An apply has only a
+// saved preview, so look up the reservations again before committing rows.
+export async function checkReservations(
+	ctx: AppContext,
+	api: ReturnType<typeof peopleApi>,
+	cancelled: () => Promise<boolean>,
+	page?: { listed: Map<string, Connection>; missing: string[]; entries: Connection[] },
+) {
+	const missing = new Set(page?.missing);
+	const targets = await sharedReservations(ctx.db);
+	const names = new Set(missing);
+	for (const target of targets.keys()) if (!page?.listed.has(target)) names.add(target);
+	const redirects = new Map<string, string>();
+	const expired = [];
+	for (const batch of chunk([...names], batchSize)) {
 		if (await cancelled()) return;
-		const copies = await api.get(batch);
+		const copies = await readLinkedCopies(ctx.db, api, new Set(batch));
 		for (const name of batch) {
 			const remote = copies.get(name);
-			const entry = remote && listed.get(remote.resourceName);
+			const reservations = targets.get(name);
+			if (reservations) {
+				// For a real resource name, get() omits only explicit NOT_FOUNDs.
+				if (!remote) expired.push(...reservations.filter((r) => r.target !== name));
+				else if (name !== remote.resourceName) redirects.set(name, remote.resourceName);
+			}
+			// A reservation alone must never reach receive's ownership plan.
+			if (!page || !missing.has(name)) continue;
+			const entry = remote && page.listed.get(remote.resourceName);
 			if (entry) entry.names.push(name);
-			else entries.push({ names: [name], remote: remote ?? null });
+			else page.entries.push({ names: [name], remote: remote ?? null });
 		}
 	}
+	// The folded contact may still redirect after the survivor's old name
+	// expires. Never attach this lookup to the receive page.
+	const byTarget = groupBy(expired, (r) => r.target);
+	for (const batch of chunk([...byTarget.keys()], batchSize)) {
+		if (await cancelled()) return;
+		for (const [target, remote] of await api.get(batch))
+			for (const { alias } of byTarget.get(target) ?? []) redirects.set(alias, remote.resourceName);
+	}
+	if (redirects.size && !(await cancelled()))
+		await writeTransaction(ctx.db, async (tx) => {
+			await currentGoogleLease()?.verify(tx);
+			await moveReservations(tx, redirects);
+		});
 }
 
 // Resolve all names against one snapshot, including contacts on separate pages.
@@ -110,6 +158,7 @@ async function processCopies(
 	entries: Connection[],
 	groups: ManagedGroups,
 	result: GoogleReceive,
+	masterKey: Buffer,
 ) {
 	const links = await inChunks(
 		entries.flatMap((entry) => entry.names),
@@ -122,12 +171,20 @@ async function processCopies(
 				.where("resource_name", "in", names)
 				.execute(),
 	);
+	// Count alias targets as linked without treating them as authorized sync destinations.
+	const reserved = result.unlinked === undefined ? null : await linkedResourceNames(tx);
 	const linked = new Map(links.map((link) => [link.resource_name, link]));
 	const copies = new Map<string, Remote>();
 	const deleted = new Set<string>();
+	const redirects = new Map<string, string>();
 	for (const { names, remote } of entries) {
+		// Incremental listings include previousResourceNames, even for stopped aliases.
+		if (!reserved && remote)
+			for (const name of names)
+				if (name !== remote.resourceName) redirects.set(name, remote.resourceName);
 		const matches = names.filter((name) => linked.has(name));
-		if (result.unlinked !== undefined && !matches.length && remote) result.unlinked++;
+		if (result.unlinked !== undefined && remote && !names.some((name) => reserved?.has(name)))
+			result.unlinked++;
 		for (const name of matches) {
 			const link = linked.get(name);
 			if (!link || link.deleted_in_google || link.status !== "active") continue;
@@ -135,6 +192,7 @@ async function processCopies(
 			else deleted.add(name);
 		}
 	}
+	await moveReservations(tx, redirects);
 	const questions = await inChunks(
 		links.map((link) => link.person_id),
 		(ids) =>
@@ -175,7 +233,7 @@ async function processCopies(
 		const remote = copies.get(name);
 		if (!link || !remote || !person) continue;
 		const incoming = incomingPlan(
-			googlePerson(person, language),
+			googlePerson(person, language, masterKey),
 			remote,
 			groups,
 			link.baseline_json,
@@ -220,11 +278,15 @@ export async function runReceive(ctx: AppContext, run: JobRun, attempt: ReceiveA
 		return (await getJob(ctx.db, run.id)).payload === "cancel";
 	};
 	const token = account.run.syncParams === connectionParams ? account.run.syncToken : undefined;
-	const discardToken = () =>
-		writeRun(ctx, attempt.linkEmail, (_, state) => {
-			currentGoogleLease()?.check();
+	let expected = account.run.syncToken;
+	const discardToken = async () => {
+		await writeRun(ctx, attempt.linkEmail, async (tx, state) => {
+			await currentGoogleLease()?.verify(tx);
+			if (state.syncToken !== expected) throw googleBusy();
 			return { ...state, syncToken: undefined, syncParams: undefined };
 		});
+		expected = undefined;
+	};
 	if (account.run.syncToken && !token) await discardToken();
 	const result = receiveResult(ctx, run);
 	if (token && !(await cancelled())) await api.authenticate();
@@ -246,11 +308,12 @@ export async function runReceive(ctx: AppContext, run: JobRun, attempt: ReceiveA
 	result.cancelled = !groups || (await cancelled());
 	if (result.cancelled && run.kind === "google_send") result.dailyStopped = true;
 	const saved = await writeRun(ctx, attempt.linkEmail, async (tx, state) => {
-		currentGoogleLease()?.check();
+		await currentGoogleLease()?.verify(tx);
+		if (state.syncToken !== expected) throw googleBusy();
 		if (!page || !groups || result.cancelled)
 			return { ...state, lastReceive: retainFullRead(result, state.lastReceive) };
 		if (page.full) result.unlinked = 0;
-		await processCopies(tx, page.entries, groups, result);
+		await processCopies(tx, page.entries, groups, result, ctx.masterKey);
 		run.signal.throwIfAborted();
 		if (page.full) result.fullReadAt = ctx.now().toISOString();
 		else retainFullRead(result, state.lastReceive);
@@ -258,6 +321,7 @@ export async function runReceive(ctx: AppContext, run: JobRun, attempt: ReceiveA
 			...state,
 			linkEmail,
 			lastReceive: result,
+			unlinkedRead: undefined,
 			syncToken: page.token,
 			syncParams: connectionParams,
 		};

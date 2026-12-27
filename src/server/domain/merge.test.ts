@@ -257,6 +257,7 @@ describe("merging two records of one person", () => {
 		const reopened = (await listReviewItems(ctx.db, { status: "open", limit: 50 })).items;
 		expect(reopened.map((item) => [item.kind, item.personId])).toEqual([
 			["tag_suggestion", merged],
+			["duplicate_person", kept],
 		]);
 	});
 

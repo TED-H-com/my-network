@@ -14,6 +14,8 @@ export const adminZh = {
 	googleConnected: "已連結",
 	googleDisconnect: "中斷連結",
 	googleDenied: "授權未完成。請檢查用戶端設定，再試一次。",
+	clearedProfiles:
+		"備份將多位聯絡人設為本人（{names}）。已全部取消標記。請編輯自己的聯絡人，重新勾選「我的資料」。",
 	googleReconnect: "請重新連結 Google 聯絡人。",
 	googleEmailScope:
 		"無法確認 Google 帳戶的電子郵件地址。請在 Google Cloud 的「資料存取權」加入 email 權限，再重新連結。",
@@ -28,6 +30,16 @@ export const adminZh = {
 	googleEveryone: "所有使用中的聯絡人",
 	googleTagHelp: "只傳送符合任一所選標籤的聯絡人。",
 	googleDaily: "每天自動先接收再傳送",
+	googleImportReady: "預覽已就緒 · 檢視 {count} 筆聯絡人（{at}）",
+	googleImportHint:
+		"共 {count} 筆 Google 聯絡人。新增或合併後會連結到原本的 Google 聯絡人，之後傳送時會更新同一筆資料。若已有其他連結，只合併資料並保留原連結。",
+	googleImportStale: "這份預覽已失效，請回到 Google 聯絡人設定重新預覽。",
+	importNotices: {
+		google_changed: "Google 中的資料已變更，請重新預覽。",
+		resource_linked: "這筆 Google 聯絡人已連結，已略過。",
+		person_stopped: "已合併資料，仍維持停止傳送，未建立新連結。",
+		person_linked: "已合併資料，但此人已連結到另一筆 Google 聯絡人。",
+	},
 	googleReceive: "立即接收",
 	googleLastReceive: "上次接收",
 	googleNoReceive: "尚未接收",
@@ -53,7 +65,7 @@ export const adminZh = {
 		"上次新增的 {count} 筆聯絡人無法確認結果。請先檢查 Google 聯絡人，重試可能會產生重複資料。",
 	googleCounts:
 		"新增 {created} · 更新 {updated} · 未變更 {unchanged} · 略過 {skipped} · 待確認 {conflicts} · 失敗 {failed}",
-	googleBusy: "正在傳送至 Google 聯絡人，請等傳送完成後再試一次。",
+	googleBusy: "正在同步 Google 聯絡人，請等同步完成後再試一次。",
 	googleError: "操作失敗。請檢查連線和 Google 存取權，再試一次。",
 	googleQuota: "已達 Google 速率限制，請稍後再試。",
 	googleMissing: "在 Google 找不到已連結的聯絡人。",
@@ -372,7 +384,7 @@ export const adminZh = {
 	note: "備註",
 	extras: "加入備註 · {values}",
 	ignored: "略過 · {values}",
-	peer: "與檔案中第 {position} 筆可能重複",
+	peer: "與預覽中第 {position} 筆可能重複",
 	duplicates: "可能重複的聯絡人",
 	action: "處理方式 · {incoming}",
 	"new": "建立新聯絡人",
@@ -457,6 +469,8 @@ export const adminEn = {
 	googleConnected: "Connected",
 	googleDisconnect: "Disconnect",
 	googleDenied: "Authorization did not finish. Check your client settings and try again.",
+	clearedProfiles:
+		"The backup marked several contacts as yours ({names}). All profile marks were cleared. Edit your contact and select “My profile”.",
 	googleReconnect: "Reconnect Google Contacts.",
 	googleEmailScope:
 		"Google could not verify your email address. Add the email scope under Data Access in Google Cloud, then connect again.",
@@ -472,6 +486,17 @@ export const adminEn = {
 	googleEveryone: "Everyone active",
 	googleTagHelp: "Send people with any of these tags.",
 	googleDaily: "Receive, then send automatically each day",
+	googleImportReady: "Preview ready · Review {count} contacts ({at})",
+	googleImportHint:
+		"{count} Google contacts. Each new or merged person links to the original Google contact. Later sends keep that contact up to date. If the person already has a link, merging keeps the existing link.",
+	googleImportStale:
+		"This preview has expired. Preview the import again in Google Contacts settings.",
+	importNotices: {
+		google_changed: "Changed in Google, preview again.",
+		resource_linked: "Skipped because this Google contact is already linked.",
+		person_stopped: "Merged. Sending stays stopped and no new link was created.",
+		person_linked: "Merged, but already linked to another Google contact.",
+	},
 	googleReceive: "Receive now",
 	googleLastReceive: "Last receive",
 	googleNoReceive: "No receives yet",
@@ -500,7 +525,7 @@ export const adminEn = {
 		"The last batch of {count} new contacts could not be confirmed. Check Google Contacts first. Retrying may create duplicates.",
 	googleCounts:
 		"Created {created} · Updated {updated} · Unchanged {unchanged} · Skipped {skipped} · Review {conflicts} · Failed {failed}",
-	googleBusy: "A Google Contacts send is running. Try again when it finishes.",
+	googleBusy: "Google Contacts sync is running. Try again when it finishes.",
 	googleError:
 		"The operation failed. Check your connection and Google permissions, then try again.",
 	googleQuota: "Google rate limit reached. Try again later.",
@@ -837,7 +862,7 @@ export const adminEn = {
 	note: "Note",
 	extras: "Added to notes · {values}",
 	ignored: "Skipped · {values}",
-	peer: "Possible duplicate of #{position} in this file",
+	peer: "Possible duplicate of #{position} in this preview",
 	duplicates: "Possible matches",
 	action: "Decision · {incoming}",
 	"new": "Create new contact",

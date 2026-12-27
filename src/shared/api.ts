@@ -2,6 +2,7 @@ import { isSupportedCountry } from "libphonenumber-js/min";
 import { z } from "zod";
 import { bilingualSchema } from "./bilingual.ts";
 import { relationshipSchema } from "./confirm.ts";
+import { ERROR_CODES } from "./errors.ts";
 import { cardDraftSchema, cardExtractionSchema, extractedTagSchema } from "./extraction.ts";
 import { quadSchema } from "./geometry.ts";
 import { isIsoDate } from "./ids.ts";
@@ -42,9 +43,8 @@ export const healthSchema = z.object({
 	version: z.string(),
 	backend: z.enum(["local", "supabase"]),
 });
-export type Health = z.infer<typeof healthSchema>;
 
-export const LOGIN_METHODS = ["passphrase", "supabase"] as const;
+const LOGIN_METHODS = ["passphrase", "supabase"] as const;
 export const TOKEN_SCOPES = ["read", "write"] as const;
 
 /** `GET /api/session`: what the client needs to decide between setup, sign-in and the app. */
@@ -82,7 +82,7 @@ export const passphraseChangeSchema = z.object({ current: secretText, next: secr
 export type PassphraseChange = z.infer<typeof passphraseChangeSchema>;
 
 /** One signed-in browser. */
-export const deviceSessionSchema = z.object({
+const deviceSessionSchema = z.object({
 	id: z.string(),
 	createdAt: z.string(),
 	lastSeenAt: z.string(),
@@ -93,7 +93,6 @@ export const deviceSessionSchema = z.object({
 });
 export type DeviceSession = z.infer<typeof deviceSessionSchema>;
 export const deviceSessionListSchema = z.object({ items: z.array(deviceSessionSchema) });
-export type DeviceSessionList = z.infer<typeof deviceSessionListSchema>;
 
 export const apiTokenSchema = z.object({
 	id: z.string(),
@@ -107,7 +106,6 @@ export const apiTokenSchema = z.object({
 });
 export type ApiToken = z.infer<typeof apiTokenSchema>;
 export const apiTokenListSchema = z.object({ items: z.array(apiTokenSchema) });
-export type ApiTokenList = z.infer<typeof apiTokenListSchema>;
 
 export const apiTokenCreateSchema = z.object({
 	name: z.string().trim().min(1).max(80),
@@ -116,7 +114,6 @@ export const apiTokenCreateSchema = z.object({
 export type ApiTokenCreate = z.infer<typeof apiTokenCreateSchema>;
 
 export const apiTokenCreatedSchema = apiTokenSchema.extend({ token: z.string() });
-export type ApiTokenCreated = z.infer<typeof apiTokenCreatedSchema>;
 
 export const duplicateScanProgressSchema = z.object({
 	scanned: z.int().nonnegative(),
@@ -224,11 +221,10 @@ export const cardListSchema = z.object({
 });
 export type CardList = z.infer<typeof cardListSchema>;
 
-export const pageQuerySchema = z.object({
+const pageQuerySchema = z.object({
 	limit: z.coerce.number().int().min(1).max(200).default(50),
 	cursor: z.string().min(1).optional(),
 });
-export type PageQuery = z.infer<typeof pageQuerySchema>;
 
 /** `active`: everything that is not archived. `draft`: cards still waiting to be confirmed. */
 export const CARD_FILTERS = ["active", "draft", "confirmed", "archived"] as const;
@@ -240,7 +236,7 @@ export const cardsQuerySchema = pageQuerySchema.extend({
 export type CardsQuery = z.infer<typeof cardsQuerySchema>;
 
 /** A QR or similar code found on a card, as decoded. */
-export const cardCodeSchema = z.object({
+const cardCodeSchema = z.object({
 	id: z.string(),
 	imageId: z.string(),
 	side: z.enum(CARD_SIDES),
@@ -249,7 +245,6 @@ export const cardCodeSchema = z.object({
 	kind: z.string(),
 	text: z.string(),
 });
-export type CardCode = z.infer<typeof cardCodeSchema>;
 
 /** Someone already stored who may be the holder of a card, with the evidence. */
 /**
@@ -257,8 +252,8 @@ export type CardCode = z.infer<typeof cardCodeSchema>;
  * strong resemblance). `possible`: only a mild resemblance or a shared office line; listed for
  * the owner who is looking at the card, never asked about.
  */
-export const CANDIDATE_STRENGTHS = ["likely", "possible"] as const;
-export const cardCandidateSchema = personCandidateSchema.extend({
+const CANDIDATE_STRENGTHS = ["likely", "possible"] as const;
+const cardCandidateSchema = personCandidateSchema.extend({
 	person: personSummarySchema,
 	strength: z.enum(CANDIDATE_STRENGTHS),
 });
@@ -297,7 +292,6 @@ export const cardDraftSaveSchema = z.object({
 	draft: cardDraftSchema,
 	base: cardDraftSchema.optional(),
 });
-export type CardDraftSave = z.infer<typeof cardDraftSaveSchema>;
 
 /** Omit base for last-write-wins clients such as API tokens and MCP. */
 export const cardRelationshipSaveSchema = relationshipSchema.extend({
@@ -320,7 +314,6 @@ export const cardReprocessSchema = z.object({
 	/** True lets the new reading replace a draft the owner has already edited. */
 	replaceDraft: z.boolean().default(false),
 });
-export type CardReprocess = z.infer<typeof cardReprocessSchema>;
 
 export function blobUrl(sha256: string): string {
 	return `/api/blobs/${sha256}`;
@@ -527,7 +520,6 @@ export const MAX_TAG_SUGGESTION_PEOPLE = 200;
 export const tagSuggestRequestSchema = z.object({
 	personIds: z.array(z.string()).min(1).max(MAX_TAG_SUGGESTION_PEOPLE),
 });
-export type TagSuggestRequest = z.infer<typeof tagSuggestRequestSchema>;
 
 export const tagSuggestQueuedSchema = z.object({
 	/** People whose suggestions are now waiting to be worked on. */
@@ -564,7 +556,7 @@ export type TagSuggestionStatus = z.infer<typeof tagSuggestionStatusSchema>;
 export const DASHBOARD_UPCOMING_DAYS = 14;
 
 /** Someone the owner meant to get back to, with what they noted for the occasion. */
-export const followupSchema = z.object({
+const followupSchema = z.object({
 	/** The day is the summary's `nextFollowupDate`. */
 	person: personSummarySchema,
 	note: z.string(),
@@ -666,29 +658,22 @@ export const cardSideUploadSchema = z.object({ image: uploadFileSchema });
 export const photoUploadSchema = z.object({ photo: uploadFileSchema });
 
 export const readWaitingCardsSchema = z.object({ includeFailed: z.boolean() });
-export type ReadWaitingCards = z.infer<typeof readWaitingCardsSchema>;
 export const readWaitingResultSchema = z.object({ queued: z.number().int().nonnegative() });
-export type ReadWaitingResult = z.infer<typeof readWaitingResultSchema>;
 
 export const cardCandidateListSchema = z.object({ items: z.array(cardCandidateSchema) });
-export type CardCandidateList = z.infer<typeof cardCandidateListSchema>;
 
 export const cardDetachSchema = z.object({ removeAdded: z.boolean() });
-export type CardDetach = z.infer<typeof cardDetachSchema>;
 export const cardDetachResultSchema = z.object({
 	personId: z.string(),
 	personRemoved: z.boolean(),
 });
-export type CardDetachResult = z.infer<typeof cardDetachResultSchema>;
 
 export const cardFacesSchema = z.object({
 	photos: z.array(personPhotoSchema),
 	printed: z.array(faceSchema),
 });
-export type CardFaces = z.infer<typeof cardFacesSchema>;
 
 export const faceAssignSchema = z.object({ personId: z.string().trim().min(1) });
-export type FaceAssign = z.infer<typeof faceAssignSchema>;
 /** Omit the person for plain unassign. Otherwise only undo that person's confirmation. */
 export const faceUnassignSchema = z.strictObject({
 	rejectPersonId: faceAssignSchema.shape.personId.optional(),
@@ -697,11 +682,9 @@ export type FaceUnassign = z.infer<typeof faceUnassignSchema>;
 export const faceRejectSchema = z.object({
 	personIds: z.array(z.string().trim().min(1)).min(1).max(50),
 });
-export type FaceReject = z.infer<typeof faceRejectSchema>;
 export const avatarSetSchema = z.object({ faceId: z.string().trim().min(1).nullable() });
-export type AvatarSet = z.infer<typeof avatarSetSchema>;
 
-export const faceCandidateSchema = z.object({
+const faceCandidateSchema = z.object({
 	personId: z.string(),
 	similarity: z.number(),
 	faceId: z.string(),
@@ -752,10 +735,8 @@ export type Contacted = z.infer<typeof contactedSchema>;
 
 /** Keep cards as unassigned drafts unless the owner explicitly asks to erase them too. */
 export const deletePersonSchema = z.strictObject({ deleteCards: z.boolean().default(false) });
-export type DeletePerson = z.infer<typeof deletePersonSchema>;
 
 export const mergeRequestSchema = z.object({ mergedId: z.string().trim().min(1) });
-export type MergeRequest = z.infer<typeof mergeRequestSchema>;
 
 export const unmergeRequestSchema = z.object({ mergeId: z.string().trim().min(1).optional() });
 
@@ -767,6 +748,11 @@ export const mergeResultSchema = mergeRequestSchema.extend({
 	googleContactDeleted: z.literal(true).optional(),
 	keptLaterAdditions: z.literal(true).optional(),
 	skippedCardLinks: z.literal(true).optional(),
+	selfNotRestored: z.literal(true).optional(),
+	noteNeedsReview: z.literal(true).optional(),
+	fieldsErased: z.literal(true).optional(),
+	keptTags: z.array(z.string()).optional(),
+	keptRejections: z.array(z.string()).optional(),
 });
 export type MergeResult = z.infer<typeof mergeResultSchema>;
 
@@ -778,13 +764,10 @@ export const roleMergeResultSchema = mergeResultSchema.extend({
 	organizationsDiffer: z.boolean(),
 	organizationMerge: mergeResultSchema.nullable(),
 });
-export type RoleMergeResult = z.infer<typeof roleMergeResultSchema>;
 
 export const bulkTagResultSchema = z.object({ tag: tagSchema, changed: z.array(z.string()) });
-export type BulkTagResult = z.infer<typeof bulkTagResultSchema>;
 
 export const tagSuggestClearedSchema = z.object({ cleared: z.int().nonnegative() });
-export type TagSuggestCleared = z.infer<typeof tagSuggestClearedSchema>;
 
 export const reviewQuerySchema = pageQuerySchema.extend({
 	status: z.enum(REVIEW_STATUSES).default("open"),
@@ -792,12 +775,13 @@ export const reviewQuerySchema = pageQuerySchema.extend({
 });
 export type ReviewQuery = z.infer<typeof reviewQuerySchema>;
 
-/** Settings fields are scalars or ordered lists of tag IDs. */
+/** Compare scalars strictly and tag selections as sets, ignoring order and repeated IDs. */
 export function sameSettingField(a: unknown, b: unknown) {
-	return (
-		a === b ||
-		(Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]))
-	);
+	if (a === b) return true;
+	if (!Array.isArray(a) || !Array.isArray(b)) return false;
+	const left = new Set(a);
+	const right = new Set(b);
+	return left.size === right.size && a.every((id) => right.has(id));
 }
 
 export const preferencesSchema = z.object({
@@ -1010,7 +994,6 @@ export const aiCheckResultSchema = z.object({
 	model: z.string(),
 	latencyMs: z.int().nonnegative(),
 });
-export type AiCheckResult = z.infer<typeof aiCheckResultSchema>;
 
 // ── exports, calendar feed, print and digital card routes ──
 
@@ -1140,11 +1123,11 @@ export const backupInspectionSchema = backupManifestSchema.extend({
 	uploadId: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
 	expiresAt: z.iso.datetime(),
 });
-export type BackupInspection = z.infer<typeof backupInspectionSchema>;
 
 export const restoreRequestSchema = z.object({ uploadId: z.string().min(1) });
 
 export const restoreReportSchema = z.object({
+	clearedProfiles: z.array(z.string()).optional(),
 	createdAt: z.iso.datetime(),
 	appVersion: z.string(),
 	rows: z.record(z.string(), nonnegativeCount),
@@ -1175,7 +1158,7 @@ const organizationIds = z
 	.max(IMPORT_ORGANIZATION_LIMIT)
 	.optional();
 
-export const importDecisionSchema = z.discriminatedUnion("action", [
+const importDecisionSchema = z.discriminatedUnion("action", [
 	z.object({ position: importPosition, action: z.literal("new"), organizationIds }),
 	z.object({ position: importPosition, action: z.literal("skip") }),
 	z.object({
@@ -1191,16 +1174,16 @@ export const importPreviewRequestSchema = z.object({
 	file: z.file().min(1),
 	encoding: importEncoding.optional(),
 });
+const importDecisions = z
+	.array(importDecisionSchema)
+	.refine(
+		(items) => new Set(items.map((item) => item.position)).size === items.length,
+		"Choose only one action per contact",
+	);
 export const importApplyRequestSchema = importPreviewRequestSchema.extend({
 	/** Echo the preview fingerprint. It covers both the file bytes and effective encoding. */
 	fileSha256: fileHash,
-	decisions: z
-		.array(importDecisionSchema)
-		.max(20_000)
-		.refine(
-			(items) => new Set(items.map((item) => item.position)).size === items.length,
-			"Choose only one action per contact",
-		),
+	decisions: importDecisions.max(20_000),
 });
 
 export const importPreviewSchema = z.object({
@@ -1247,7 +1230,25 @@ export const importPreviewSchema = z.object({
 export type ImportPreview = z.infer<typeof importPreviewSchema>;
 
 const importedPerson = z.object({ position: importPosition, personId: z.string() });
+export const googleImportPreviewSchema = importPreviewSchema
+	.pick({ contacts: true })
+	.extend({ previewId: z.string() });
+export type GoogleImportPreview = z.infer<typeof googleImportPreviewSchema>;
+export const googleImportApplySchema = z.strictObject({
+	previewId: z.string().min(1),
+	decisions: importDecisions,
+});
+export type GoogleImportApply = z.infer<typeof googleImportApplySchema>;
+
 export const importReportSchema = z.object({
+	notices: z
+		.array(
+			z.object({
+				position: importPosition,
+				reason: z.enum(["google_changed", "resource_linked", "person_linked", "person_stopped"]),
+			}),
+		)
+		.optional(),
 	created: z.array(importedPerson),
 	merged: z.array(importedPerson),
 	skipped: z.array(importPosition),
@@ -1260,3 +1261,12 @@ export const importReportSchema = z.object({
 	),
 });
 export type ImportReport = z.infer<typeof importReportSchema>;
+
+export const googleImportJobSchema = z.object({
+	error: z.enum(ERROR_CODES).optional(),
+	reason: z.string().nullable().optional(),
+	count: z.int().nonnegative().optional(),
+	status: z.enum(["queued", "running", "failed", "done"]),
+	report: importReportSchema.optional(),
+	cancelled: z.boolean().optional(),
+});

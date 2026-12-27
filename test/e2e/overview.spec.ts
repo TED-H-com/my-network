@@ -850,3 +850,142 @@ test("organization undo explains why the keeper needs a name", async ({
 	await expect(page.getByText(/without a name/)).toBeVisible();
 	await layout(page);
 });
+
+test("Review undo uses the actual absorbed contact after a duplicate is remapped", async ({
+	page,
+	installation: { api },
+}) => {
+	const { first, second } = await duplicates(api);
+	const keeper = await add(api, person({ latin: "New keeper" }));
+	// Keep the tab on its original question while another client merges the second contact.
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/review");
+	const secondChoice = page.getByRole("radio", { name: /測試乙/ });
+	await expect(secondChoice).toBeVisible();
+	expect(
+		(await api.post(`/api/people/${keeper.id}/merge`, { data: { mergedId: second.id } })).ok(),
+	).toBeTruthy();
+	await expect(secondChoice).toBeVisible();
+	await button(page, "合併").click();
+	await accept(page, "合併");
+	await expect(page.getByRole("link", { name: "已合併" })).toHaveAttribute(
+		"href",
+		`/people/${keeper.id}`,
+	);
+	expect((await load(api, second.id)).id).toBe(first.id);
+	const undo = page.waitForResponse(`**/people/${keeper.id}/unmerge`);
+	await button(page, "復原合併").click();
+	expect((await undo).status()).toBe(200);
+	expect((await load(api, second.id)).id).toBe(keeper.id);
+	await expect(page.getByRole("radio", { name: /New keeper/ })).toBeVisible();
+	await layout(page);
+});
+
+for (const language of ["en", "zh-TW"]) {
+	test(`Review previews the role decision, combines and undoes in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		const en = language === "en";
+		const contacts = [contact("email", "department@example.test")];
+		const people = [];
+		for (const department of ["Sales", "Laboratory"]) {
+			const lab = department === "Laboratory";
+			people.push(
+				await add(
+					api,
+					person(
+						{ latin: lab ? "Source" : "Keeper" },
+						{
+							contacts,
+							identities: [
+								identity(
+									{ latin: "Acme" },
+									lab
+										? [{ latin: "Engineer", local: "工程師" }, { latin: "Lab Lead" }]
+										: [{ latin: "Engineer" }],
+									{
+										department: { latin: department, local: "" },
+										contacts: [contact("phone", "0223456789", { extension: lab ? "23" : "" })],
+									},
+								),
+								identity({ latin: "Bridge" }, [{ latin: "Lead" }]),
+								...(lab ? [identity({ latin: "Atlas" }, [{ latin: "Director" }])] : []),
+							],
+						},
+					),
+				),
+			);
+		}
+		const [keeper, source] = people;
+		if (!keeper || !source) throw new Error("Missing contacts");
+		for (const [holder, introducer] of [
+			[source, keeper],
+			[keeper, source],
+		] as const) {
+			const upload = await api.post("/api/cards", {
+				multipart: {
+					front: { name: "front.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
+				},
+			});
+			const card = cardSummarySchema.parse(await upload.json());
+			const confirmed = await api.post(`/api/cards/${card.id}/confirm`, {
+				data: {
+					draft: makeDraft(holder.name, []),
+					personId: holder.id,
+					baseUpdatedAt: holder.updatedAt,
+					isSelf: false,
+					faceIds: [],
+					relationship: { ...emptyRelationship(), introducerPersonId: introducer.id },
+				},
+			});
+			expect(confirmed.ok(), await confirmed.text()).toBeTruthy();
+			// The merge clears both introductions even when only one card is visible.
+			if (holder === source)
+				expect((await api.post(`/api/cards/${card.id}/archive`)).ok()).toBe(true);
+		}
+		await api.post("/api/people/duplicates/scan");
+		await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await page.goto("/review");
+		await expect(
+			page.getByText(en ? /Keep the roles separate and ask/ : /先保留兩個身分/),
+		).toBeVisible();
+		await expect(page.getByText(en ? /Combine with role/ : /併入保留聯絡人的身分/)).toBeVisible();
+		await expect(
+			page.getByText(en ? /Move as a separate role/ : /移入並保留為獨立身分/),
+		).toBeVisible();
+		await expect(
+			page.getByText(
+				en ? /clear the introducer link.*\(2\)/ : /2 張名片.*清除這些名片的介紹人連結/,
+			),
+		).toBeVisible();
+		await layout(page);
+		const merge = en ? "Merge" : "合併";
+		await button(page, merge).click();
+		await accept(page, merge);
+		const heading = page.getByRole("heading", {
+			name: en ? "Combine these roles?" : "要合併這兩個身分嗎？",
+		});
+		await expect(heading).toBeVisible();
+		await expect(page.getByText(/Laboratory.*Lab Lead/)).toBeVisible();
+		await layout(page);
+		await button(page, en ? "Merge into another role…" : "併入另一個身分…").click();
+		const dialog = page.getByRole("dialog");
+		await expect(dialog.getByText(/0223456789.*23/)).toBeVisible();
+		await layout(page);
+		await accept(page, en ? "Confirm merge" : "確認合併");
+		await expect(page.getByText(en ? "Roles merged." : "已合併身分。")).toBeVisible();
+		expect((await dashboard(api)).review.total).toBe(0);
+		await page
+			.getByRole("main")
+			.getByRole("button", { name: en ? "Undo merge" : "取消合併", exact: true })
+			.click();
+		await accept(page, en ? "Confirm" : "確認");
+		await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);
+		await page.goto("/review");
+		await expect(heading).toBeVisible();
+		await button(page, en ? "Keep roles separate" : "保留兩個身分").click();
+		await expect(heading).toHaveCount(0);
+	});
+}

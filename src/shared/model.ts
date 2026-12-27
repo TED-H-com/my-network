@@ -30,10 +30,10 @@ export type Tag = z.infer<typeof tagSchema>;
 export const tagWithCountSchema = tagSchema.extend({ personCount: z.number().int() });
 export type TagWithCount = z.infer<typeof tagWithCountSchema>;
 
-export const personTagSchema = tagSchema.extend({ source: z.enum(["user", "ai"]) });
+const personTagSchema = tagSchema.extend({ source: z.enum(["user", "ai"]) });
 export type PersonTag = z.infer<typeof personTagSchema>;
 
-export const contactSchema = z.object({
+const contactSchema = z.object({
 	id: z.string(),
 	/** Null for personal details that belong to no single role. */
 	identityId: z.string().nullable(),
@@ -52,14 +52,13 @@ export const contactSchema = z.object({
 });
 export type Contact = z.infer<typeof contactSchema>;
 
-export const organizationRefSchema = z.object({
+const organizationRefSchema = z.object({
 	id: z.string(),
 	name: bilingualSchema,
 	kind: z.enum(ORG_KINDS),
 });
-export type OrganizationRef = z.infer<typeof organizationRefSchema>;
 
-export const titleSchema = z.object({
+const titleSchema = z.object({
 	id: z.string(),
 	title: bilingualSchema,
 	/** False for a title the person no longer holds. Past titles are kept as history. */
@@ -68,8 +67,10 @@ export const titleSchema = z.object({
 });
 export type Title = z.infer<typeof titleSchema>;
 
-export const identitySchema = z.object({
+const identitySchema = z.object({
 	id: z.string(),
+	/** Absent on detail responses from older servers. */
+	sortOrder: z.number().int().optional(),
 	organization: organizationRefSchema.nullable(),
 	department: bilingualSchema,
 	isPrimary: z.boolean(),
@@ -136,7 +137,7 @@ export const personSummarySchema = z.object({
 });
 export type PersonSummary = z.infer<typeof personSummarySchema>;
 
-export const personCardSchema = z.object({
+const personCardSchema = z.object({
 	id: z.string(),
 	receivedDate: isoDate.nullable(),
 	occasion: z.string(),
@@ -160,6 +161,8 @@ export type PersonCard = z.infer<typeof personCardSchema>;
 export const personDetailSchema = z.object({
 	mergeId: z.string().optional(),
 	googleStoppedResourceName: z.string().optional(),
+	/** Owner only. Number of cards per linked introducer, including archived cards. */
+	introducerCounts: z.record(z.string(), z.number().int().positive()).optional(),
 	id: z.string(),
 	name: bilingualSchema,
 	reading: z.string(),

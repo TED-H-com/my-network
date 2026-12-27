@@ -347,8 +347,9 @@ async function loadEditBase(
 	return { before: await snapshotPersonEdit(db, personId), updatedAt: existing.updated_at };
 }
 
-async function validateProfile(db: Queryable, id: string, edit: PersonEdit) {
-	if (edit.isSelf) {
+async function validateProfile(db: Queryable, id: string, edit: PersonEdit, alreadySelf: boolean) {
+	// An unchanged legacy mark must not prevent editing either conflicting contact.
+	if (edit.isSelf && !alreadySelf) {
 		const other = await db
 			.selectFrom("person")
 			.select("id")
@@ -701,7 +702,7 @@ export async function applyPersonEdit(
 	const base = created ? null : await loadEditBase(db, personId, options.baseUpdatedAt);
 	const id = personId ?? newId();
 	const write = { id, at, sourceCardId, options, change };
-	await validateProfile(db, id, edit);
+	await validateProfile(db, id, edit, base?.before?.isSelf === true);
 	await writePerson(db, at, id, edit, base?.updatedAt, options.creation);
 
 	const stored = await loadStoredRows(db, id);

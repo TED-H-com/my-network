@@ -1,5 +1,6 @@
 import { z } from "zod";
 import * as api from "../../shared/api.ts";
+import { HTTP_STATUS } from "../../shared/errors.ts";
 import { personDetailSchema } from "../../shared/model.ts";
 import {
 	ApiError,
@@ -250,4 +251,30 @@ export async function restoreBackup(input: Upload, inspection: Inspection): Prom
 		...jsonBody("POST", { uploadId: inspection.uploadId }),
 		signal: input.signal,
 	});
+}
+
+const googleImport = "/api/google/import";
+export function readGooglePreview() {
+	return request(`${googleImport}/preview`, api.googleImportPreviewSchema);
+}
+
+export async function runGoogleImport(input?: api.GoogleImportApply, onQueued?: () => void) {
+	const { id } = await request(
+		`${googleImport}/${input ? "apply" : "preview"}`,
+		z.object({ id: z.string() }),
+		input ? jsonBody("POST", input) : post,
+	);
+	onQueued?.();
+	for (;;) {
+		await new Promise((resolve) => setTimeout(resolve, 750));
+		const job = await request(
+			`${googleImport}/jobs/${encodeURIComponent(id)}`,
+			api.googleImportJobSchema,
+		);
+		if (job.status === "failed") {
+			const code = job.error ?? "internal";
+			throw new ApiError(code, "Google import failed", HTTP_STATUS[code], { reason: job.reason });
+		}
+		if (job.status === "done") return job;
+	}
 }

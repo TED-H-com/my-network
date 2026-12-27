@@ -42,7 +42,7 @@ export async function restoreInstallationBackup(
 ): Promise<RestoreReport> {
 	let aiKeyCleared = false;
 	let googleCredentialsCleared = false;
-	const { manifest, rows, blobsWritten, blobsSkipped } = await restoreBackup(ctx, input, {
+	const report = await restoreBackup(ctx, input, {
 		schemaVersion: schemaVersion(ctx.dialect),
 		keepExisting: ["api_token", "capture_key"],
 		async prepareSettings(tx) {
@@ -86,8 +86,10 @@ export async function restoreInstallationBackup(
 		},
 		...options,
 	});
+	const { manifest, rows, blobsWritten, blobsSkipped, clearedProfiles } = report;
 	ctx.events.publish({ type: "system" });
 	return {
+		...(clearedProfiles && { clearedProfiles }),
 		rows,
 		blobsWritten,
 		blobsSkipped,

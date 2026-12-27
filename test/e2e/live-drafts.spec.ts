@@ -3,6 +3,7 @@ import { aiUsageSchema, tagListSchema } from "../../src/shared/api.ts";
 import { personDetailSchema, tagSchema } from "../../src/shared/model.ts";
 import { wangDaming } from "../helpers/people.ts";
 import { expect, test } from "./support/fixtures.ts";
+import { holdReply } from "./support/holdReply.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
@@ -386,6 +387,33 @@ test("a live Region refresh follows the language while keeping a partial phone e
 	await expect(region).toHaveValue("U");
 	await region.fill("US");
 	await expect(region).toHaveAccessibleDescription(/目前儲存的值為「JP」/);
+});
+
+test("a late Region reply preserves newer live preferences when the refresh fails", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.goto("/settings?section=regionTitle");
+	const section = page.getByRole("region", { name: "語言與地區" });
+	const region = section.getByLabel("預設電話地區");
+	const language = section.getByLabel("匯出與日曆語言");
+	await region.fill("US");
+	const save = section.getByRole("button", { name: "儲存", exact: true });
+	const path = "/settings/preferences";
+	const { response, release } = await holdReply(page, path, save, "PUT");
+	try {
+		const data = { language: "en", defaultRegion: "JP", base: await response.json() };
+		expect((await api.put(`/api${path}`, { data })).ok()).toBeTruthy();
+		// The draft shadows the region until success, but the untouched language follows live data.
+		await expect(language).toHaveValue("en");
+		await page.route("**/api/settings", (route) => route.abort());
+	} finally {
+		release();
+	}
+	await expect(region).toBeEnabled();
+	await expect(section.getByText(/無法連上伺服器/)).toBeVisible();
+	await expect(language).toHaveValue("en");
+	await expect(region).toHaveValue("JP");
 });
 
 test("a manual face edit reviews a newer prompt threshold even if the refresh fails", async ({

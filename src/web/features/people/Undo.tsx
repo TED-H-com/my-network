@@ -9,6 +9,13 @@ export function personUndoMessage(t: TranslateFn, result: MergeResult) {
 	];
 	if (result.keptLaterAdditions) messages.push(t("people.undoKeptAdditions"));
 	if (result.skippedCardLinks) messages.push(t("people.undoSkippedCards"));
+	if (result.selfNotRestored) messages.push(t("people.undoSelf"));
+	if (result.noteNeedsReview) messages.push(t("people.undoNote"));
+	if (result.fieldsErased) messages.push(t("people.undoErased"));
+	if (result.keptTags)
+		messages.push(t("people.undoKeptTags", { tags: result.keptTags.join(", ") }));
+	if (result.keptRejections)
+		messages.push(t("people.undoKeptRejections", { faces: result.keptRejections.join(", ") }));
 	return messages.join(" ");
 }
 

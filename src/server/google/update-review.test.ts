@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { googleFixture } from "../../../test/helpers/google.ts";
 import { person } from "../../../test/helpers/people.ts";
+import { held } from "../../../tools/mock-upstream/testkit.ts";
 import { newId } from "../../shared/ids.ts";
 import * as transactions from "../db/util.ts";
 import { archivePerson } from "../domain/lifecycle.ts";
@@ -238,15 +239,63 @@ it("records every accepted update when the lease expires after Google answers", 
 	}
 });
 
-async function mergeChain(depth: number) {
+async function mergeLinkedPair() {
 	const { ctx, connect } = fixture();
 	await connect();
 	const extra = await add("First");
 	const kept = await add("Second");
 	expect(await send()).toMatchObject({ created: 2 });
 	await mergePeople(ctx, kept, extra, "owner");
+	return { extra, kept };
+}
+
+it.each(["present", "missing"])(
+	"keeps the question dismissed and the link intact when the keeper is archived during the Google read (extra %s)",
+	async (remote) => {
+		const { ctx, control, advance } = fixture();
+		const { extra, kept } = await mergeLinkedPair();
+		expect(await send()).toMatchObject({ error: null, failed: 0 });
+		const questions = ctx.db
+			.selectFrom("review_item")
+			.select(["person_id", "status", "resolution_json"])
+			.where("kind", "=", "google_merged");
+		expect(await questions.execute()).toMatchObject([{ person_id: kept, status: "open" }]);
+		const before = await link(extra);
+		if (remote === "missing") control.google.deleteContact(before.resource_name);
+
+		advance(1000);
+		const start = control.requests.length;
+		control.enqueue({}, {}, { hold: "contacts" });
+		const sending = send();
+		try {
+			await held(control, "contacts");
+			expect(control.requests.at(-1)?.path).toBe("/v1/people:batchGet");
+			await archivePerson(ctx, kept, "owner");
+		} finally {
+			control.release("contacts");
+		}
+		expect(await sending).toMatchObject({ error: null, failed: 0, skipped: 1, updated: 0 });
+		expect(control.requests.slice(start)).toMatchObject([
+			{ method: "POST", path: "/token", responseStatus: 200 },
+			{ method: "GET", path: "/v1/contactGroups", responseStatus: 200 },
+			{ method: "GET", path: "/v1/people:batchGet", responseStatus: 200 },
+		]);
+		expect(await questions.execute()).toEqual([
+			{
+				person_id: kept,
+				status: "dismissed",
+				resolution_json: JSON.stringify({ reason: "archived" }),
+			},
+		]);
+		await expect(link(extra)).resolves.toEqual(before);
+	},
+);
+
+async function mergeChain(depth: number) {
+	const { ctx } = fixture();
+	const { extra, kept } = await mergeLinkedPair();
 	// Keep the two real Google links and extend their chain with unlinked
-	// intermediate records in one insert. Only the number of edges varies.
+	// intermediate records in batches. Only the number of edges varies.
 	const merged = await ctx.db
 		.selectFrom("person")
 		.selectAll()
@@ -258,7 +307,8 @@ async function mergeChain(depth: number) {
 		parent = row.id;
 		return row;
 	});
-	await ctx.db.insertInto("person").values(intermediate).execute();
+	for (const rows of transactions.chunk(intermediate, 100))
+		await ctx.db.insertInto("person").values(rows).execute();
 	await ctx.db.updateTable("person").set({ merged_into: parent }).where("id", "=", extra).execute();
 	return { extra, kept };
 }
@@ -288,40 +338,104 @@ it.each(["keep", "delete"])(
 	},
 );
 
-it("refuses 50 successive merges before opening an extra contact question", async () => {
+it("opens a review for the original extra Google contact after 120 successive merges", async () => {
 	const { ctx } = fixture();
-	await mergeChain(50);
-	expect(await send()).toMatchObject({ error: "internal", failed: 1, updated: 0 });
+	const { extra, kept: second } = await mergeLinkedPair();
+	const { resource_name } = await link(extra);
+	let kept = second;
+	for (let i = 3; i <= 121; i++) {
+		const next = await add(`Contact ${i}`);
+		await mergePeople(ctx, next, kept, "owner");
+		kept = next;
+	}
+
+	expect(await send()).toMatchObject({ error: null, failed: 0 });
+	const questions = await ctx.db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("kind", "=", "google_merged")
+		.where("status", "=", "open")
+		.execute();
+	expect(questions).toMatchObject([{ person_id: kept }]);
+	expect(questions.map((q) => reviewPayload(q, "google_merged"))).toMatchObject([
+		{ mergedId: extra, linkedResourceName: resource_name },
+	]);
+	// 119 real merges: about 9 s on Postgres alone, over 30 s beside parallel suites.
+}, 120_000);
+
+it.each([50, 51])("agrees with the domain on the keeper after %i merges", async (depth) => {
+	const { ctx } = fixture();
+	const { extra, kept } = await mergeChain(depth);
+	expect(await currentPersonId(ctx.db, extra)).toBe(kept);
+	expect(await send()).toMatchObject({ error: null, failed: 0 });
 	expect(
 		await ctx.db
 			.selectFrom("review_item")
-			.select("id")
+			.select("person_id")
 			.where("kind", "=", "google_merged")
+			.where("status", "=", "open")
 			.execute(),
-	).toEqual([]);
+	).toEqual([{ person_id: kept }]);
 });
 
-it("refuses a merge chain that is still going at its fiftieth record", async () => {
+it("rechecks the full depth and link state past an unlinked fiftieth person", async () => {
 	const { ctx } = fixture();
-	// A merge during a send can lengthen a chain after the send found it. The record
-	// at the limit is then still merged and has no Google link of its own.
 	const { extra, kept } = await mergeChain(51);
 	const { resource_name } = await link(extra);
+	const state = await readMergedState(ctx.db, [
+		{ keptId: kept, mergedId: extra, mergedName: "First", linkedResourceName: resource_name },
+	]);
+	expect(state.get(extra)).toEqual({
+		person_id: extra,
+		depth: 51,
+		resource_name,
+		keptId: kept,
+		payload_json: null,
+	});
+});
+
+it("finds the keeper across 900 people and rejects a cycle in the chain", async () => {
+	const { ctx } = fixture();
+	const { extra, kept } = await mergeChain(899);
+	const { resource_name } = await link(extra);
+	const read = () =>
+		readMergedState(ctx.db, [
+			{ keptId: kept, mergedId: extra, mergedName: "First", linkedResourceName: resource_name },
+		]);
+	expect((await read()).get(extra)).toMatchObject({ keptId: kept, depth: 899 });
+	const middle = await ctx.db
+		.selectFrom("person")
+		.select("id")
+		.where("status", "=", "merged")
+		.orderBy("id")
+		.offset(450)
+		.limit(1)
+		.executeTakeFirstOrThrow();
+	await ctx.db
+		.updateTable("person")
+		.set({ status: "merged", merged_into: middle.id })
+		.where("id", "=", kept)
+		.execute();
+	await expect(read()).rejects.toMatchObject({ code: "bad_request" });
+});
+
+it("fails the batch read and send with bad_request for a person merge cycle", async () => {
+	const { ctx } = fixture();
+	const { extra, kept } = await mergeLinkedPair();
+	const { resource_name } = await link(extra);
+	await ctx.db
+		.updateTable("person")
+		.set({ status: "merged", merged_into: extra })
+		.where("id", "=", kept)
+		.execute();
+
 	await expect(
 		readMergedState(ctx.db, [
 			{ keptId: kept, mergedId: extra, mergedName: "First", linkedResourceName: resource_name },
 		]),
-	).rejects.toThrow("Merge chain does not end");
-});
-
-it("follows 49 merges to the kept person and refuses a fiftieth", async () => {
-	const { ctx } = fixture();
-	const { extra, kept } = await mergeChain(50);
-	const { merged_into } = await ctx.db
-		.selectFrom("person")
-		.select("merged_into")
-		.where("id", "=", extra)
-		.executeTakeFirstOrThrow();
-	expect(await currentPersonId(ctx.db, merged_into ?? "")).toBe(kept);
-	await expect(currentPersonId(ctx.db, extra)).rejects.toThrow("Merge chain does not end");
+	).rejects.toMatchObject({
+		code: "bad_request",
+		message: `Person merge cycle: ${extra} → ${kept} → ${extra}`,
+	});
+	expect(await send()).toMatchObject({ error: "bad_request", updated: 0 });
 });

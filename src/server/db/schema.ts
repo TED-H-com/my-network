@@ -379,6 +379,17 @@ export interface GoogleLinkTable {
 
 export interface Database {
 	google_link: GoogleLinkTable;
+	google_import: {
+		job_id: string;
+		position: number;
+		created_at: string;
+		email: string;
+		resource_name: string;
+		etag: string;
+		contact_json: string;
+		summary_json: string;
+		saved_json: string | null;
+	};
 	ai_usage: AiUsageTable;
 	blob: BlobTable;
 	person: PersonTable;
@@ -393,9 +404,9 @@ export interface Database {
 	qr_payload: QrPayloadTable;
 	person_photo: PersonPhotoTable;
 	face: FaceTable;
-	face_rejection: FaceRejectionTable;
+	face_rejection: FaceRejectionTable & { copied_by_merge: string | null };
 	tag: TagTable;
-	person_tag: PersonTagTable;
+	person_tag: PersonTagTable & { copied_by_merge: string | null };
 	review_item: ReviewItemTable;
 	change_log: ChangeLogTable;
 	job: JobTable;

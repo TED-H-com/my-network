@@ -18,7 +18,7 @@ export const googleOptionsInputSchema = googleOptionValuesSchema.extend({
 	base: googleOptionValuesSchema.refine(({ tagIds }) => tagIds?.length !== 0).nullable(),
 });
 export type GoogleOptions = z.infer<typeof googleOptionsSchema>;
-export const googleBusyMessage = "A Google Contacts send is running. Try again when it finishes.";
+export const googleBusyMessage = "Google Contacts sync is running. Try again when it finishes.";
 export const googleResultSchema = z.object({
 	jobId: z.string(),
 	at: z.string(),
@@ -31,7 +31,10 @@ export const googleResultSchema = z.object({
 	cancelled: z.boolean(),
 	error: z.enum(ERROR_CODES).nullable(),
 	reason: z.literal("google_busy").optional(),
-	message: z.literal(googleBusyMessage).optional(),
+	// Older installations stored the send-specific wording in run history.
+	message: z
+		.literal([googleBusyMessage, "A Google Contacts send is running. Try again when it finishes."])
+		.optional(),
 	httpStatus: z.number().nullable(),
 });
 export type GoogleResult = z.infer<typeof googleResultSchema>;
@@ -92,6 +95,8 @@ export const googleStatusSchema = z.object({
 	options: googleOptionsSchema,
 	pending: z.number(),
 	active: z.boolean(),
+	importPreview: z.object({ count: z.number(), at: z.string() }).optional(),
+	unlinkedRead: z.object({ unlinked: z.number(), fullReadAt: z.string() }).optional(),
 	stopped: z.number(),
 	stoppedContacts: z
 		.array(
@@ -165,7 +170,24 @@ const incomingSchema = z.object({
 	destinations: z.array(z.object({ value: z.string(), role: z.string().nullable() })),
 	updateTime: z.string().nullable(),
 });
+// Local provenance accompanies the stored comparison, never the People API payload.
+export const googleOriginSchema = z.object({
+	written: z.string().optional(),
+	split: z.number().optional(),
+	noteLength: z.number().optional(),
+	/** Each exported role followed by its titles, in summary order. */
+	summaryIds: z.array(z.array(z.string())).optional(),
+	roleId: z.string().optional(),
+	titleIds: z.array(z.string()).optional(),
+});
+export type GoogleOrigin = z.infer<typeof googleOriginSchema>;
 export const googleConflictSchema = z.object({
+	/** Ordered with change-log IDs, even when a refreshed question retains its ID. */
+	revision: z.string().optional(),
+	/** Field revisions on which this comparison was based, including after an answer. */
+	agreements: z.record(z.string(), googleOriginSchema).optional(),
+	localJob: googleOriginSchema.optional(),
+	destinationRoleId: z.string().optional(),
 	proposalHash: z.string().optional(),
 	previewHash: z.string().optional(),
 	received: incomingSchema.optional(),

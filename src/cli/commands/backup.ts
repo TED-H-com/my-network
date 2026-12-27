@@ -82,6 +82,10 @@ export function backupCommands(program: Command) {
 							`Restored ${report.rows.person ?? 0} people. Image files written: ${report.blobsWritten}, skipped: ${report.blobsSkipped}, missing: ${report.missingBlobs}.`,
 						);
 						if (!report.picturesIncluded) out("The backup held no pictures; cards show no images.");
+						if (report.clearedProfiles)
+							warn(
+								`Multiple profiles were marked as yours. All marks were cleared. Edit your contact to mark it again. 多位聯絡人設為本人，已全部取消標記。請編輯自己的聯絡人，重新設為本人。 ${report.clearedProfiles.join(", ")}`,
+							);
 						if (report.googleCredentialsCleared)
 							warn("Reconnect Google Contacts in Settings. 請在設定中重新連結 Google 聯絡人。");
 						if (report.aiKeyCleared)

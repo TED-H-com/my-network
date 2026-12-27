@@ -30,7 +30,7 @@ import { personFields, personSearchText, snapshotFromRows } from "./people-read.
 import { contactValues, identityValues, personValues, titleValues } from "./person-edit.ts";
 import { tagNameKey, tagRow, validTagName } from "./tags.ts";
 
-export async function importTags(db: Tx, names: string[]) {
+export async function importTags(db: Queryable, names: string[]) {
 	const existing = await inChunks(names.map(matchKey), (part) =>
 		db
 			.selectFrom("tag")

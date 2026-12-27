@@ -1,7 +1,8 @@
 import { join } from "node:path";
+import type { Page } from "@playwright/test";
 import { openSqlite } from "../../src/server/db/connect.ts";
 import { googleDeleteKey } from "../../src/server/domain/merge.ts";
-import { personDetailSchema } from "../../src/shared/model.ts";
+import { personDetailSchema, tagSchema } from "../../src/shared/model.ts";
 import { contact, identity, person } from "../helpers/people.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -28,57 +29,99 @@ async function withGoogleLease(dataDir: string, check: () => Promise<void>, key 
 	}
 }
 
-test("explains why undo and permanent erasure wait for Google deletion in both languages", async ({
-	installation,
+for (const reason of ["sync", "deletion"] as const)
+	test(`explains why undo and permanent erasure wait for Google ${reason} in both languages`, async ({
+		installation,
+		page,
+	}) => {
+		const { api, dataDir } = installation;
+		async function add(latin: string) {
+			const result = await api.post("/api/people", {
+				data: { edit: person({ latin }), baseUpdatedAt: null },
+			});
+			return personDetailSchema.parse(await result.json());
+		}
+		const kept = await add("Alex");
+		const source = await add("Taylor");
+		expect(
+			(await api.post(`/api/people/${kept.id}/merge`, { data: { mergedId: source.id } })).ok(),
+		).toBe(true);
+		await page.goto(`/people/${source.id}`);
+		await withGoogleLease(
+			dataDir,
+			async () => {
+				for (const [undo, confirm, deleting] of [
+					["取消合併", "確認", "Google 正在刪除這筆聯絡人，請等刪除完成後再試一次。"],
+					[
+						"Undo merge",
+						"Confirm",
+						"Google is deleting this contact. Try again when deletion finishes.",
+					],
+				] as const) {
+					const zh = undo === "取消合併";
+					const message =
+						reason === "deletion"
+							? deleting
+							: zh
+								? "正在同步 Google 聯絡人，請等同步完成後再試一次。"
+								: "Google Contacts sync is running. Try again when it finishes.";
+					await page.getByRole("button", { name: undo, exact: true }).click();
+					await page
+						.getByRole("dialog")
+						.getByRole("button", { name: confirm, exact: true })
+						.click();
+					await expect(page.getByText(message)).toBeVisible();
+					await expectNoHorizontalOverflow(page);
+					await page.goto(`/people/${kept.id}`);
+					await page.getByRole("button", { name: zh ? "更多操作" : "More actions" }).click();
+					const erase = zh ? "永久刪除聯絡人" : "Delete contact permanently";
+					await page.getByRole("menuitem", { name: erase }).click();
+					const dialog = page.getByRole("dialog");
+					await dialog.getByRole("button", { name: erase }).click();
+					await dialog.getByRole("button", { name: confirm, exact: true }).click();
+					await expect(page.getByText(message)).toBeVisible();
+					await expectNoHorizontalOverflow(page);
+					if (zh) {
+						await page.goto(`/people/${source.id}`);
+						await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+						await page.reload();
+					}
+				}
+			},
+			reason === "deletion" ? googleDeleteKey(source.id) : "google_busy",
+		);
+	});
+
+test("role undo explains Google sync and succeeds on retry", async ({
+	installation: { api, dataDir },
 	page,
 }) => {
-	const { api, dataDir } = installation;
-	async function add(latin: string) {
-		const result = await api.post("/api/people", {
-			data: { edit: person({ latin }), baseUpdatedAt: null },
-		});
-		return personDetailSchema.parse(await result.json());
-	}
-	const kept = await add("Alex");
-	const source = await add("Taylor");
-	expect(
-		(await api.post(`/api/people/${kept.id}/merge`, { data: { mergedId: source.id } })).ok(),
-	).toBe(true);
-	await page.goto(`/people/${source.id}`);
-	await withGoogleLease(
-		dataDir,
-		async () => {
-			for (const [undo, confirm, message] of [
-				["取消合併", "確認", "Google 正在刪除這筆聯絡人，請等刪除完成後再試一次。"],
-				[
-					"Undo merge",
-					"Confirm",
-					"Google is deleting this contact. Try again when deletion finishes.",
-				],
-			] as const) {
-				await page.getByRole("button", { name: undo, exact: true }).click();
-				await page.getByRole("dialog").getByRole("button", { name: confirm, exact: true }).click();
-				await expect(page.getByText(message)).toBeVisible();
-				await expectNoHorizontalOverflow(page);
-				const zh = undo === "取消合併";
-				await page.goto(`/people/${kept.id}`);
-				await page.getByRole("button", { name: zh ? "更多操作" : "More actions" }).click();
-				const erase = zh ? "永久刪除聯絡人" : "Delete contact permanently";
-				await page.getByRole("menuitem", { name: erase }).click();
-				const dialog = page.getByRole("dialog");
-				await dialog.getByRole("button", { name: erase }).click();
-				await dialog.getByRole("button", { name: confirm, exact: true }).click();
-				await expect(page.getByText(message)).toBeVisible();
-				await expectNoHorizontalOverflow(page);
-				if (zh) {
-					await page.goto(`/people/${source.id}`);
-					await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
-					await page.reload();
-				}
-			}
-		},
-		googleDeleteKey(source.id),
+	const edit = person(
+		{ latin: "Taylor" },
+		{ identities: [identity({ latin: "North" }, []), identity({ latin: "South" }, [])] },
 	);
+	const saved = personDetailSchema.parse(
+		await (await api.post("/api/people", { data: { edit, baseUpdatedAt: null } })).json(),
+	);
+	const [kept, merged] = saved.identities;
+	if (!kept || !merged) throw new Error("Expected two roles");
+	const result = await api.post(`/api/people/${saved.id}/identities/${kept.id}/merge`, {
+		data: { mergedId: merged.id, baseUpdatedAt: saved.updatedAt },
+	});
+	expect(result.ok()).toBeTruthy();
+	const { mergeId } = await result.json();
+	await page.goto(`/people/${saved.id}?mergedRole=${merged.id}&mergeId=${mergeId}`);
+	const undo = async () => {
+		await page.getByRole("button", { name: "取消合併", exact: true }).click();
+		await page.getByRole("dialog").getByRole("button", { name: "確認", exact: true }).click();
+	};
+	await withGoogleLease(dataDir, async () => {
+		await undo();
+		await expect(page.getByText("正在同步 Google 聯絡人，請等同步完成後再試一次。")).toBeVisible();
+		await expectNoHorizontalOverflow(page);
+	});
+	await undo();
+	await expect(page).toHaveURL(`/people/${saved.id}`);
 });
 
 test("reviews just the differing Google subfields and a deleted contact in both languages", async ({
@@ -146,7 +189,7 @@ test("reviews just the differing Google subfields and a deleted contact in both 
 	await withGoogleLease(installation.dataDir, async () => {
 		await button("Send mine").click();
 		await expect(
-			page.getByText("A Google Contacts send is running. Try again when it finishes."),
+			page.getByText("Google Contacts sync is running. Try again when it finishes."),
 		).toBeVisible();
 	});
 	await expectNoHorizontalOverflow(page);
@@ -279,7 +322,7 @@ test("explains missing email access and confirms starting over with another acco
 	await withGoogleLease(installation.dataDir, async () => {
 		await connect();
 		await expect(
-			section.getByText("正在傳送至 Google 聯絡人，請等傳送完成後再試一次。"),
+			section.getByText("正在同步 Google 聯絡人，請等同步完成後再試一次。"),
 		).toBeVisible();
 	});
 	await connect();
@@ -553,6 +596,39 @@ test("identifies the other person sharing a Google contact in both languages", a
 	expect(google.contacts.size).toBe(1);
 });
 
+async function connectGoogle(page: Page) {
+	await page.goto("/settings?section=google");
+	const section = page.getByRole("region", { name: "Google 聯絡人" });
+	await section.getByLabel("OAuth 用戶端 ID").fill("browser-client");
+	await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
+	await section.getByRole("button", { name: "連結 Google", exact: true }).click();
+	return section;
+}
+
+test("an Everyone draft names a newly selected Google tag in the live hint", async ({
+	page,
+	installation: { api },
+}) => {
+	const path = "/api/google/options";
+	const createTag = async (name: string) =>
+		tagSchema.parse(
+			await (await api.post("/api/tags", { data: { name, category: "custom" } })).json(),
+		);
+	const first = await createTag("Team");
+	const base = { daily: false, tagIds: [first.id] };
+	expect((await api.put(path, { data: { ...base, base: null } })).ok()).toBeTruthy();
+	const section = await connectGoogle(page);
+	await expect(section.getByLabel(first.name, { exact: true })).toBeChecked();
+	const everyone = section.getByLabel("所有使用中的聯絡人");
+	await everyone.check();
+	const second = await createTag("Partners");
+	const data = { daily: false, tagIds: [second.id], base };
+	expect((await api.put(path, { data })).ok()).toBeTruthy();
+	await expect(section.getByText(`目前儲存的值為「${second.name}」。`)).toBeVisible();
+	await expect(everyone).toBeChecked();
+	await expectNoHorizontalOverflow(page);
+});
+
 test("a stale Google schedule cannot restore everyone and both review actions work", async ({
 	page,
 	installation: { api },
@@ -562,12 +638,8 @@ test("a stale Google schedule cannot restore everyone and both review actions wo
 		await api.post("/api/tags", { data: { name: "Team", category: "custom" } })
 	).json();
 	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
-	await page.goto("/settings?section=google");
-	const section = page.getByRole("region", { name: "Google 聯絡人" });
+	const section = await connectGoogle(page);
 	const button = (name: string) => section.getByRole("button", { name, exact: true });
-	await section.getByLabel("OAuth 用戶端 ID").fill("browser-client");
-	await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
-	await button("連結 Google").click();
 	const daily = section.getByLabel("每天自動先接收再傳送");
 	const everyone = section.getByLabel("所有使用中的聯絡人");
 	await expect(everyone).toBeChecked();
@@ -610,4 +682,51 @@ test("a stale Google schedule cannot restore everyone and both review actions wo
 	await expect(section.getByLabel("Team", { exact: true })).toBeChecked();
 	await expect(button("立即傳送")).toBeEnabled();
 	expect(await read()).toEqual(limited);
+});
+
+test("previews unlinked Google contacts, merges a match and reports the remaining count", async ({
+	installation,
+	page,
+}) => {
+	const { api, mock } = installation;
+	const edit = person(
+		{ latin: "Juniper Kite" },
+		{ contacts: [contact("email", "juniper@example.test")] },
+	);
+	const original = personDetailSchema.parse(
+		await (await api.post("/api/people", { data: { edit, baseUpdatedAt: null } })).json(),
+	);
+	const { google } = mock.control;
+	google.edit("people/kite", {
+		names: [{ givenName: "Juniper", familyName: "Kite" }],
+		emailAddresses: [{ value: "juniper@example.test" }],
+	});
+	google.edit("people/fern", { names: [{ givenName: "Orbit", familyName: "Fern" }] });
+	google.edit("people/wisp", { names: [{ givenName: "Amber", familyName: "Wisp" }] });
+	await page.goto("/settings?section=google");
+	const panel = page.getByRole("region", { name: "Google 聯絡人" });
+	const button = (name: string) => page.getByRole("button", { name, exact: true });
+	await panel.getByLabel("OAuth 用戶端 ID").fill("browser-client");
+	await panel.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
+	await button("連結 Google").click();
+	await button("立即接收").click();
+	await expect(panel.getByText(/有 3 筆聯絡人尚未連結/)).toBeVisible();
+	await button("預覽匯入").click();
+	await panel.getByRole("link", { name: /預覽已就緒 · 檢視 3 筆/ }).click();
+	const match = page.getByRole("combobox", { name: /Juniper Kite/ });
+	await expect(match).toHaveValue("skip");
+	await match.selectOption(original.id);
+	await page.getByRole("combobox", { name: /Amber Wisp/ }).selectOption("skip");
+	await expectNoHorizontalOverflow(page);
+	await button("確認匯入").click();
+	await page.getByRole("dialog").getByRole("button", { name: "確認", exact: true }).click();
+	await expect(page.getByText("新增 1 筆 · 更新 1 筆 · 略過 1 筆 · 錯誤 0 筆")).toBeVisible();
+	await expect(page.getByRole("link", { name: /已更新.*Juniper/ })).toHaveAttribute(
+		"href",
+		`/people/${original.id}`,
+	);
+	await expectNoHorizontalOverflow(page);
+	await page.getByRole("link", { name: "Google 聯絡人", exact: true }).click();
+	await expect(panel.getByText(/有 1 筆聯絡人尚未連結/)).toBeVisible();
+	await expect(panel.getByRole("link", { name: /預覽已就緒/ })).toHaveCount(0);
 });

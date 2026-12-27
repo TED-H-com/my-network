@@ -7,10 +7,18 @@ import {
 	type PersonEdit,
 	personEditSchema,
 } from "../../shared/edit.ts";
-import type { GoogleValues } from "../../shared/google.ts";
+import { type GoogleOrigin, type GoogleValues, googleOriginSchema } from "../../shared/google.ts";
 import { splitExtension } from "../../shared/phone.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
-import { contactKey, findPrimary, type Pair, parts, pool, same } from "./entries.ts";
+import {
+	contactKey,
+	findPrimary,
+	matchingGoogle,
+	type Pair,
+	parts,
+	pool,
+	same,
+} from "./entries.ts";
 import { type Field, type Fields, fieldNames, reviewKeys } from "./fields.ts";
 import type { ManagedGroups } from "./labels.ts";
 import {
@@ -188,7 +196,7 @@ const typeLabels: Record<ContactField, Record<string, string[]>> = {
 	},
 };
 
-function contactValue(key: ContactField, row: Fields, language: Mapped["language"]) {
+export function contactValue(key: ContactField, row: Fields, language: Mapped["language"]) {
 	const raw = typeof row.type === "string" ? row.type : "";
 	const labels = typeLabels[key];
 	const label = Object.hasOwn(labels, raw)
@@ -372,7 +380,8 @@ export function incomingChanges(
 	let local = false;
 	const reverse: Fields = {};
 	for (const key of fieldNames) {
-		const prior = readAgreement(key, saved[key]);
+		const verified = mapped.agreedRows(key, saved[key], snapshot(remote, key, groups), true);
+		const prior = verified?.prior ?? readAgreement(key, saved[key]);
 		if (!prior) continue;
 		const original =
 			key !== "memberships" && prior.language && prior.language !== mapped.language
@@ -380,7 +389,7 @@ export function incomingChanges(
 				: mine[key];
 		const here =
 			key === "memberships" ? !equal(prior.tagIds, mapped.tagIds) : !equal(original, prior.mine);
-		local ||= here;
+		local ||= here || !!verified?.missing;
 		if (only && !only.includes(key)) continue;
 		if (
 			!only &&
@@ -397,15 +406,14 @@ export function incomingChanges(
 			if (!takeLabels(prior, current, groups, edit, received)) continue;
 			resend = current;
 		} else {
-			const pairs = pairsFor(key, prior, current, mapped, region);
-			// A matching edit (including a completed language rewrite) is
-			// already in the desired form. Leave its bookkeeping to compare.
-			if (
-				(here || prior.language !== mapped.language) &&
-				current.length === mine[key].length &&
-				current.every((row, i) => same(key, row, mine[key][i] ?? {}))
-			)
-				continue;
+			// Leave matching edits to compare, but still show unrelated
+			// Google changes in the same field.
+			const google =
+				!verified?.missing && (here || prior.language !== mapped.language)
+					? matchingGoogle(key, prior, mine[key], current, mapped.contactIds[key])
+					: prior.google;
+			if (equal(google, current)) continue;
+			const pairs = pairsFor(key, { ...prior, google }, current, mapped, region);
 			const changed = pairs.filter((pair) => !differences(key, [pair]).mine.orderOnly);
 			if (!changed.length) continue;
 			const name = reviewKeys[key];
@@ -473,6 +481,23 @@ export function incomingChanges(
 	};
 }
 
+// Keep the revisions used for this exact preview, even if a later answer
+// replaces the agreement or the same question ID is refreshed.
+function reviewOrigins(mapped: Mapped, saved: Fields, keys: Field[], comparison: Incoming) {
+	const agreements: Record<string, GoogleOrigin> = {};
+	for (const key of keys) {
+		const origin = googleOriginSchema.safeParse(saved[key]).data;
+		if (origin) agreements[reviewKeys[key]] = origin;
+	}
+	return {
+		agreements,
+		localJob: keys.includes("organizations") ? mapped.role() : undefined,
+		destinationRoleId: comparison.destinations.some((item) => item.role)
+			? mapped.role().roleId
+			: undefined,
+	};
+}
+
 export function incomingPlan(
 	mapped: Mapped,
 	remote: Remote,
@@ -508,7 +533,15 @@ export function incomingPlan(
 		update,
 	});
 	const hash = combinedReviewHash(preview.hash, previewHash);
-	const payload = { ...preview, previewHash, hash, mine: mineShown, google, received };
+	const payload = {
+		...preview,
+		...reviewOrigins(mapped, agreements, plan.conflicts, received),
+		previewHash,
+		hash,
+		mine: mineShown,
+		google,
+		received,
+	};
 	return { payload, update, edit, changes, plan };
 }
 
@@ -539,5 +572,11 @@ export function sendReviewData(
 		destinations,
 	});
 	const hash = combinedReviewHash(question.hash, previewHash);
-	return { ...question, previewHash, hash, take };
+	return {
+		...question,
+		...reviewOrigins(mapped, readBaseline(plan.previous), plan.conflicts, take),
+		previewHash,
+		hash,
+		take,
+	};
 }

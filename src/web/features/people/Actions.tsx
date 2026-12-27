@@ -3,7 +3,9 @@ import { CalendarDays, MessageCircle, Pencil } from "lucide-react";
 import { useState } from "react";
 import { Link, useLocation } from "wouter";
 import { joinBilingual } from "../../../shared/bilingual.ts";
+import { previewMergeLimit } from "../../../shared/merge-preview.ts";
 import type { PersonDetail } from "../../../shared/model.ts";
+import { mergeLimitMessage } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
 import { useT } from "../../i18n/index.tsx";
@@ -21,6 +23,7 @@ import {
 } from "../../ui/index.ts";
 import { StoppedGoogleContact } from "../admin/SendAgain.tsx";
 import { Followup } from "./Editor.tsx";
+import { PersonMergePreview } from "./MergeRole.tsx";
 import {
 	FileLink,
 	Loading,
@@ -41,9 +44,11 @@ function Compare({ person, label }: { person: PersonDetail; label: string }) {
 			<h3 className="font-semibold text-brand-700">{label}</h3>
 			<Portrait person={person} size={56} />
 			<Name person={person} />
-			{person.identities.map((role) => (
+			{person.identities.map((role, i) => (
 				<div key={role.id}>
+					{t("people.role", { n: i + 1 })} ·{" "}
 					{role.organization && joinBilingual(role.organization.name)}
+					<p>{joinBilingual(role.department)}</p>
 					{role.titles.map((title) => (
 						<p key={title.id}>{joinBilingual(title.title)}</p>
 					))}
@@ -66,6 +71,7 @@ function Merge({ person, close }: { person: PersonDetail; close: () => void }) {
 	const [target, choose] = useState("");
 	const results = usePeople({ q, self: "include" }, !target);
 	const other = usePerson(target);
+	const limit = other.data && previewMergeLimit(person, other.data);
 	const [, go] = useLocation();
 	const client = useQueryClient();
 	const merge = useChange(
@@ -90,14 +96,21 @@ function Merge({ person, close }: { person: PersonDetail; close: () => void }) {
 								<Compare person={person} label={t("people.keep")} />
 								<Compare person={other.data} label={t("people.move")} />
 							</div>
+							<PersonMergePreview kept={person} incoming={other.data} />
 							<p className="text-sm text-ink-secondary">{t("people.mergeHelp")}</p>
-							<Problem error={merge.error} />
+							{limit ? (
+								<p role="alert" className="text-danger-700">
+									{mergeLimitMessage(t, limit)}
+								</p>
+							) : (
+								<Problem error={merge.error} />
+							)}
 							<div className="flex flex-wrap gap-2">
 								<Button variant="secondary" disabled={merge.isPending} onClick={() => choose("")}>
 									{t("nav.back")}
 								</Button>
 								<Button
-									disabled={!online || other.data.id !== target}
+									disabled={!online || !!limit || other.data.id !== target}
 									loading={merge.isPending}
 									onClick={() => merge.mutate(undefined)}
 								>
@@ -162,7 +175,16 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 	// A live refresh must not retarget an already displayed undo.
 	const [mergeId] = useState(person.mergeId);
 	const undo = useChange(peopleApi.unmerge, (result) => {
-		if (result.googleContactDeleted || result.keptLaterAdditions || result.skippedCardLinks)
+		if (
+			result.fieldsErased ||
+			result.keptTags ||
+			result.keptRejections ||
+			result.selfNotRestored ||
+			result.noteNeedsReview ||
+			result.googleContactDeleted ||
+			result.keptLaterAdditions ||
+			result.skippedCardLinks
+		)
 			toast.success(personUndoMessage(t, result), { durationMs: 12000 });
 	});
 	return (

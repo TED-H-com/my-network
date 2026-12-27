@@ -513,30 +513,72 @@ describe("Google commands", () => {
 		}
 		return env;
 	}
-	it("explains the Google lease in send and status output", async () => {
+	it.each(["send", "receive"] as const)(
+		"explains the Google lease in %s and status output",
+		async (direction) => {
+			const env = await connectGoogle();
+			const runtime = await createRuntime(loadConfig(env, { dataDir: dir, faceModels: "off" }));
+			try {
+				const { ctx } = runtime;
+				const { queueSend, queueReceive } = await import("../../src/server/google/jobs.ts");
+				const { id } = await (direction === "send" ? queueSend(ctx) : queueReceive(ctx));
+				await ctx.db.updateTable("job").set({ attempts: 3 }).where("id", "=", id).execute();
+				await ctx.db
+					.insertInto("auth_secret")
+					.values({ key: "google_busy", value_json: "review", updated_at: ctx.now().toISOString() })
+					.execute();
+			} finally {
+				await runtime.close();
+			}
+			const message = "Google Contacts sync is running. Try again when it finishes.";
+			const command = start(["google", direction], { env });
+			command.child.stdin.end();
+			const output = await command.done;
+			expect(output.code).toBe(1);
+			if (direction === "send") expect(output.stderr).toContain(`mynetwork: ${message}`);
+			else expect(output.stdout).toContain(message);
+			expect(
+				JSON.parse((await cli(["google", "status", "--json"], { env })).stdout)[
+					direction === "send" ? "last" : "lastReceive"
+				],
+			).toMatchObject({
+				error: "busy",
+				reason: "google_busy",
+				message,
+			});
+		},
+	);
+	it("shows only count and time for a pending Google import in status", async () => {
 		const env = await connectGoogle();
 		const runtime = await createRuntime(loadConfig(env, { dataDir: dir, faceModels: "off" }));
 		try {
 			const { ctx } = runtime;
-			const { queueSend } = await import("../../src/server/google/jobs.ts");
-			const { id } = await queueSend(ctx);
-			await ctx.db.updateTable("job").set({ attempts: 3 }).where("id", "=", id).execute();
-			await ctx.db
-				.insertInto("auth_secret")
-				.values({ key: "google_busy", value_json: "review", updated_at: ctx.now().toISOString() })
-				.execute();
+			mock().control.google.edit("people/private", { names: [{ familyName: "PrivatePreview" }] });
+			const { queueGoogleImport, googleWorker } = await import("../../src/server/google/jobs.ts");
+			await queueGoogleImport(ctx, null);
+			await googleWorker(ctx).idle();
 		} finally {
 			await runtime.close();
 		}
-		const message = "A Google Contacts send is running. Try again when it finishes.";
-		expect((await cli(["google", "send"], { env }, 1)).stderr).toContain(message);
+		const { stdout } = await cli(["google", "status", "--json"], { env });
+		const { importPreview } = JSON.parse(stdout);
+		expect(importPreview).toEqual({ count: 1, at: expect.any(String) });
+		expect(stdout).not.toContain("PrivatePreview");
+		expect((await cli(["google", "status"], { env })).stdout).toContain(
+			`Pending Google import preview: 1 · ${importPreview.at}`,
+		);
+		mock().control.enqueue({ status: 400 });
+		const receive = start(["google", "receive", "--json"], { env });
+		receive.child.stdin.end();
+		const failed = await receive.done;
+		expect(failed.code).toBe(1);
+		expect(JSON.parse(failed.stdout)).toMatchObject({ error: "not_configured" });
+		expect((await cli(["google", "status"], { env })).stdout).not.toContain(
+			"Pending Google import preview",
+		);
 		expect(
-			JSON.parse((await cli(["google", "status", "--json"], { env })).stdout).last,
-		).toMatchObject({
-			error: "busy",
-			reason: "google_busy",
-			message,
-		});
+			JSON.parse((await cli(["google", "status", "--json"], { env })).stdout),
+		).not.toHaveProperty("importPreview");
 	});
 	it("counts open merged contacts in Google status text and JSON", async () => {
 		const env = await connectGoogle();

@@ -8,6 +8,7 @@ import { sql } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openPromise } from "yauzl";
 import { renderTestCard } from "../../../test/helpers/images.ts";
+import { legacyMergeRecord } from "../../../test/helpers/legacy-merge.ts";
 import { person, wangDaming } from "../../../test/helpers/people.ts";
 import {
 	createTestRuntime,
@@ -26,6 +27,7 @@ import { chunk } from "../db/util.ts";
 import { CARD_JOBS } from "../domain/card-queue.ts";
 import { createCard, reprocessCard } from "../domain/cards.ts";
 import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
+import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { savePerson } from "../domain/people.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
 import { cardJobHandlers, reconcileCards } from "../domain/pipeline.ts";
@@ -223,6 +225,20 @@ async function seed() {
 		.execute();
 	await issueDeviceCookie(db, new Date(at));
 	await db
+		.insertInto("google_import")
+		.values({
+			job_id: "preview",
+			position: 1,
+			created_at: at,
+			email: "owner@example.com",
+			resource_name: "people/private",
+			etag: "original",
+			contact_json: '{"note":"private Google preview"}',
+			summary_json: "{}",
+			saved_json: null,
+		})
+		.execute();
+	await db
 		.insertInto("auth_secret")
 		.values({ key: "passphrase", value_json: '{"hash":"source"}', updated_at: at })
 		.execute();
@@ -272,7 +288,7 @@ it("retains person creation keys and fingerprints across backup and restore", as
 it("covers the migrated tables, ordered columns and binary fields", async () => {
 	const actual = await source.ctx.db.introspection.getTables();
 	expect(actual.map((t) => t.name).sort()).toEqual(
-		[...BACKUP_TABLES.map((t) => t.name), "session", "job", "auth_secret"].sort(),
+		[...BACKUP_TABLES.map((t) => t.name), "session", "job", "auth_secret", "google_import"].sort(),
 	);
 	// What each database calls a column of bytes.
 	const bytes = source.database.dialect === "postgres" ? "bytea" : "blob";
@@ -455,6 +471,7 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	const check = await openPromise(path);
 	for await (const entry of check.eachEntry()) {
 		last = entry.fileName;
+		expect(entry.fileName).not.toBe("data/google_import.ndjson");
 		if (entry.fileName.startsWith("blobs/")) expect(entry.compressionMethod).toBe(0);
 		if (entry.fileName === "data/face.ndjson") {
 			const bytes = await buffer(await check.openReadStreamPromise(entry));
@@ -511,7 +528,7 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	expect(
 		await target.ctx.db.selectFrom("blob").select("sha256").where("sha256", "in", left).execute(),
 	).toEqual([]);
-	for (const table of ["session", "job", "auth_secret"] as const) {
+	for (const table of ["session", "job", "auth_secret", "google_import"] as const) {
 		expect(await target.ctx.db.selectFrom(table).selectAll().execute()).toEqual([]);
 	}
 });
@@ -922,4 +939,110 @@ it("waits for a slow destination to finish and preserves a large row across stre
 			.where("key", "=", "long")
 			.executeTakeFirstOrThrow(),
 	).toEqual(original);
+});
+
+it.each(["legacy", "current"])(
+	"restores %s merge history before classifying unmarked tags",
+	async (era) => {
+		const add = async (latin: string, tags: string[]) =>
+			(
+				await savePerson(
+					source.ctx,
+					null,
+					{
+						edit: person(
+							{ latin },
+							{ tags: tags.map((name) => ({ name, category: "custom", source: "user" })) },
+						),
+						baseUpdatedAt: null,
+					},
+					"owner",
+				)
+			).id;
+		const keeper = await add("Keeper", []);
+		const merged = await add("Source", ["Partner"]);
+		await mergePeople(source.ctx, keeper, merged, "owner");
+		if (era === "legacy") await legacyMergeRecord(source.ctx.db, merged);
+		// The same rows can mean an older copy or a tag the owner added back.
+		await source.ctx.db
+			.updateTable("person_tag")
+			.set({
+				copied_by_merge: null,
+				created_at: new Date(source.ctx.now().getTime() - 86_400_000).toISOString(),
+			})
+			.execute();
+		await save();
+		await restoreBackup(target.ctx, path, options);
+		expect(await undoMergePeople(target.ctx, merged, "owner")).toEqual({ keptId: keeper });
+		const links = await target.ctx.db
+			.selectFrom("person_tag")
+			.select("person_id")
+			.where("person_id", "=", keeper)
+			.execute();
+		expect(links).toHaveLength(era === "legacy" ? 0 : 1);
+	},
+);
+
+it("restores provenance for copied tags and face rejections so undo removes only the copies", async () => {
+	await seed();
+	const { db } = source.ctx;
+	const { person_id: a } = await db
+		.selectFrom("person_tag")
+		.select("person_id")
+		.executeTakeFirstOrThrow();
+	const { person_id: b } = await db
+		.selectFrom("face_rejection")
+		.select("person_id")
+		.executeTakeFirstOrThrow();
+	await db.updateTable("face_rejection").set({ person_id: a }).execute();
+	const { mergeId } = await mergePeople(source.ctx, b, a, "owner");
+	await save();
+	await restoreBackup(target.ctx, path, options);
+	const copies = async () =>
+		Promise.all(
+			(["person_tag", "face_rejection"] as const).map((table) =>
+				target.ctx.db
+					.selectFrom(table)
+					.select("copied_by_merge")
+					.where("person_id", "=", b)
+					.execute(),
+			),
+		);
+	expect(await copies()).toEqual([
+		[{ copied_by_merge: mergeId }, { copied_by_merge: mergeId }],
+		[{ copied_by_merge: mergeId }],
+	]);
+	await undoMergePeople(target.ctx, a, "owner", mergeId);
+	expect(await copies()).toEqual([[], []]);
+});
+
+it("restores all contacts and reports the names of every conflicting profile without choosing one", async () => {
+	const ids: string[] = [];
+	for (const latin of ["Self Example", "Other Example", "Third Example"]) {
+		const saved = await savePerson(
+			source.ctx,
+			null,
+			{ edit: person({ latin }, { note: `${latin} note` }), baseUpdatedAt: null },
+			"owner",
+		);
+		ids.push(saved.id);
+	}
+	// On the released version, undoing a merge of the self profile after another
+	// contact became self leaves two active self profiles. Such installations exist today.
+	await source.ctx.db
+		.updateTable("person")
+		.set({ is_self: 1 })
+		.where("id", "in", ids.slice(0, 2))
+		.execute();
+	await save();
+	// The backup is the only copy after a disk loss, and the only way to move to Supabase.
+	const report = await restoreBackup(target.ctx, path, options);
+	expect(report.clearedProfiles).toEqual(["Self Example", "Other Example"]);
+	const restored = await target.ctx.db
+		.selectFrom("person")
+		.select(["id", "is_self"])
+		.orderBy("id")
+		.execute();
+	expect(restored.map((row) => row.id)).toEqual([...ids].sort());
+	expect(restored.filter((row) => row.is_self === 1).length).toBe(0);
 });

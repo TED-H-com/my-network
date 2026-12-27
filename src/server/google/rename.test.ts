@@ -660,7 +660,7 @@ it("asks again without the other person when the shared contact is gone before t
 	expect(await link(personId)).toMatchObject({ resource_name: resourceName, deleted_in_google: 1 });
 });
 
-it("undo returns the renamed link without sending the former owner's fields", async () => {
+it("an expired send cannot follow a rename after undo returns the inherited link", async () => {
 	const { ctx, google, personId, resourceName } = await setup();
 	const kept = await savePerson(
 		ctx,
@@ -676,13 +676,19 @@ it("undo returns the renamed link without sending the former owner's fields", as
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
 		const response = await real(url, init);
 		if (!undone && String(url).includes("batchGet")) {
+			fixture().advance(46_000);
 			await undoMergePeople(ctx, personId, "owner");
 			undone = true;
 		}
 		return response;
 	});
-	const result = await send();
+	const { id } = await queueSend(ctx);
+	await ctx.db.updateTable("job").set({ max_attempts: 1 }).where("id", "=", id).execute();
+	await googleWorker(ctx).idle();
+	expect((await googleStatus(ctx)).last).toMatchObject({ reason: "google_busy" });
 	expect(undone).toBe(true);
+	expect((await link(personId)).resource_name).toBe(resourceName);
+	const result = await send();
 	expect((await link(personId)).resource_name).toBe(name);
 	expect.soft(google.contacts.get(name)?.biographies).toEqual(before?.biographies);
 	expect.soft(google.contacts.get(name)?.names).toEqual(before?.names);

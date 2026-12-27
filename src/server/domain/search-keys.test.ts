@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { person } from "../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import {
+	createTestRuntime,
+	TEST_DIALECT,
+	type TestRuntime,
+} from "../../../test/helpers/runtime.ts";
 import { createRuntime } from "../bootstrap.ts";
-import { migrateTo, schemaVersion } from "../db/connect.ts";
+import { migrateTo } from "../db/connect.ts";
+import { buildMigrations } from "../db/migrations.ts";
 import * as fold from "../db/search-fold.ts";
 import { savePerson } from "./people.ts";
 import { searchKeysCurrent } from "./search-keys.ts";
@@ -44,39 +49,34 @@ it("rebuilds unversioned keys once and skips writes on the next startup", async 
 	expect(rebuild).toHaveBeenCalledOnce();
 });
 
-it.each([
-	"0001_initial",
-	"0002_ai_usage",
-	"0003_google_sync",
-	"0004_card_read_request",
-	"0005_capture_keys",
-	"0006_person_client_key",
-])("serializes two startups on %s and logs one rebuild", async (schema) => {
-	expect(schemaVersion(runtime.ctx.dialect)).toBe("0007_card_reading_settled");
-	await migrateTo(runtime.database, schema);
-	await runtime.ctx.db
-		.insertInto("setting")
-		.values({
-			key: "searchKeyVersion",
-			value_json: "0",
-			updated_at: runtime.ctx.now().toISOString(),
-		})
-		.execute();
-	const info = vi.fn();
-	const start = () =>
-		createRuntime(runtime.config, { ...runtime.storage, log: { ...runtime.ctx.log, info } });
-	const started = await Promise.all([start(), start()]);
-	try {
-		await checkKeys();
-		expect(info).toHaveBeenCalledExactlyOnceWith("Rebuilt search keys", {
-			version: fold.SEARCH_KEY_VERSION,
-			count: 1,
-			elapsedMs: expect.any(Number),
-		});
-	} finally {
-		await Promise.all(started.map((other) => other.close()));
-	}
-});
+it.each(Object.keys(buildMigrations(TEST_DIALECT)).sort().slice(0, -1))(
+	"serializes two startups on %s and logs one rebuild",
+	async (schema) => {
+		await migrateTo(runtime.database, schema);
+		await runtime.ctx.db
+			.insertInto("setting")
+			.values({
+				key: "searchKeyVersion",
+				value_json: "0",
+				updated_at: runtime.ctx.now().toISOString(),
+			})
+			.execute();
+		const info = vi.fn();
+		const start = () =>
+			createRuntime(runtime.config, { ...runtime.storage, log: { ...runtime.ctx.log, info } });
+		const started = await Promise.all([start(), start()]);
+		try {
+			await checkKeys();
+			expect(info).toHaveBeenCalledExactlyOnceWith("Rebuilt search keys", {
+				version: fold.SEARCH_KEY_VERSION,
+				count: 1,
+				elapsedMs: expect.any(Number),
+			});
+		} finally {
+			await Promise.all(started.map((other) => other.close()));
+		}
+	},
+);
 
 it("rolls back a failed startup rebuild and retries at the next start", async () => {
 	const original = fold.rebuildSearchKeys;

@@ -1,14 +1,16 @@
 import { sql, UpdateQueryBuilder, type UpdateResult } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import { googleFixture } from "../../../test/helpers/google.ts";
-import { person } from "../../../test/helpers/people.ts";
+import { identity, person } from "../../../test/helpers/people.ts";
 import { TEST_DIALECT } from "../../../test/helpers/runtime.ts";
-import { rejection, waitFor } from "../../../tools/mock-upstream/testkit.ts";
+import { held, rejection, waitFor } from "../../../tools/mock-upstream/testkit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { googleBusyMessage } from "../../shared/google.ts";
 import { transientWriteError } from "../db/errors.ts";
 import type { Database } from "../db/schema.ts";
+import { mergeIdentities } from "../domain/merge.ts";
 import { savePerson } from "../domain/people.ts";
+import { readSetting, writeSetting } from "../domain/settings.ts";
 import { createTag } from "../domain/tags.ts";
 import { toAppError } from "../http/errors.ts";
 import { getJob } from "../jobs/queue.ts";
@@ -61,15 +63,16 @@ it.each(["heartbeat", "before the write"])(
 		// Exercise the final failure record without waiting for the worker's retries.
 		await ctx.db.updateTable("job").set({ max_attempts: 1 }).where("id", "=", id).execute();
 		const heartbeat = when === "heartbeat";
-		control.enqueue({}, { delayMs: heartbeat ? 5000 : 400 });
+		control.enqueue({}, { hold: "groups" });
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 		const done = googleWorker(ctx).idle();
-		const path = "/v1/contactGroups";
-		await waitFor(() => control.requests.at(-1)?.path === path);
+		await held(control, "groups");
 		const read = control.requests.at(-1);
+		expect(read?.path).toBe("/v1/contactGroups");
 		const count = control.requests.length;
 		await takeOver(async () => {
 			if (heartbeat) await vi.advanceTimersByTimeAsync(10_000);
+			else control.release("groups");
 			await done;
 			if (heartbeat) await waitFor(() => !!read?.abandoned);
 			else expect(read?.responseStatus).toBe(200);
@@ -166,12 +169,13 @@ it("checks ownership again before retrying a group write", async () => {
 	const api = await connect();
 	await api.authenticate();
 	const tag = await createTag(ctx, { name: "Friends", category: "relationship" }, "owner");
-	control.enqueue({}, { delayMs: 400, status: 503, retryAfterSeconds: 0 });
+	control.enqueue({}, { hold: "create-group", status: 503, retryAfterSeconds: 0 });
 	const done = rejection(exclusiveGoogle(ctx, () => api.labels([tag.id])));
 	const writes = () =>
 		control.requests.filter((r) => r.path === "/v1/contactGroups" && r.method === "POST");
-	await waitFor(() => writes().length > 0);
+	await held(control, "create-group");
 	await takeOver(async () => {
+		control.release("create-group");
 		expect(await done).toMatchObject(busy);
 		expect(writes()).toHaveLength(1);
 	});
@@ -186,12 +190,19 @@ it("records an in-flight update in the baseline after losing the lease", async (
 	const before = await link();
 	await ctx.db.updateTable("person").set({ note: "Call on Friday" }).execute();
 	const { id } = await queueSend(ctx);
-	control.enqueue({}, {}, {}, { delayMs: 500 });
+	control.enqueue({}, {}, {}, { hold: "update" });
 	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 	const done = worker.idle();
-	await waitFor(() => control.requests.at(-1)?.path === "/v1/people:batchUpdateContacts");
+	await held(control, "update");
+	expect(control.requests.at(-1)?.path).toBe("/v1/people:batchUpdateContacts");
 	await takeOver(async () => {
+		// On Postgres the renewal can still be awaiting its query after the interval fires.
+		const warning = new Promise<string>((resolve) => {
+			vi.spyOn(ctx.log, "warn").mockImplementationOnce(resolve);
+		});
 		await vi.advanceTimersByTimeAsync(10_000);
+		expect(await warning).toBe("Google lease renewal failed");
+		control.release("update");
 		await done;
 		// The run still stops before its own bookkeeping, which could overwrite the new holder's.
 		expect((await getJob(ctx.db, id)).lastError).toBe(busy.message);
@@ -304,3 +315,48 @@ it.skipIf(TEST_DIALECT !== "postgres")(
 		});
 	},
 );
+
+it("reports busy on HTTP role undo until the lease is released", async () => {
+	const { ctx, client } = google();
+	const edit = person(
+		{ latin: "Taylor" },
+		{ identities: [identity({ latin: "North" }, []), identity({ latin: "South" }, [])] },
+	);
+	const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	const [kept, other] = saved.identities;
+	expect.assert(kept && other);
+	const merged = await mergeIdentities(ctx, saved.id, kept.id, other.id, "owner");
+	const undo = () =>
+		client.request(`/api/people/${saved.id}/identities/${other.id}/unmerge`, {
+			method: "POST",
+			body: JSON.stringify({ baseUpdatedAt: merged.updatedAt, mergeId: merged.mergeId }),
+		});
+	await exclusiveGoogle(ctx, async () => {
+		const response = await undo();
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({ error: busy });
+	});
+	expect((await undo()).status).toBe(200);
+});
+
+it("keeps the sync token when reading an older busy message", async () => {
+	const { ctx } = google();
+	const { id } = await prepareSend();
+	await googleWorker(ctx).idle();
+	const run = await readSetting(ctx.db, "googleRun");
+	expect.assert(run.last);
+	await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
+		...run,
+		syncToken: "position",
+		last: {
+			...run.last,
+			error: "busy",
+			reason: "google_busy",
+			message: "A Google Contacts send is running. Try again when it finishes.",
+		},
+	});
+	expect(await readSetting(ctx.db, "googleRun")).toMatchObject({
+		syncToken: "position",
+		last: { jobId: id, reason: "google_busy" },
+	});
+});

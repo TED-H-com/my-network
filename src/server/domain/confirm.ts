@@ -37,8 +37,9 @@ import type { CardTable, Queryable, Tx } from "../db/schema.ts";
 import { recordChange } from "./changelog.ts";
 import { loadCardAdditions, personAfterDetach } from "./detach.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
-import { assignFace } from "./faces.ts";
+import { assignFace, faceIdsOfCard } from "./faces.ts";
 import { purgePersonRows, settleCardReading } from "./lifecycle.ts";
+import { currentPersonId, currentTitleHistory } from "./merge.ts";
 import { normalizeContact } from "./normalize.ts";
 import {
 	chosenOrganization,
@@ -717,23 +718,6 @@ async function fillOrganizationName(
 	});
 }
 
-/** Faces that were found in the photos of one card: its portrait photos and the card itself. */
-export async function faceIdsOfCard(db: Queryable, cardId: string): Promise<Set<string>> {
-	const fromPhotos = await db
-		.selectFrom("face")
-		.innerJoin("person_photo", "person_photo.id", "face.person_photo_id")
-		.select("face.id as id")
-		.where("person_photo.card_id", "=", cardId)
-		.execute();
-	const fromImages = await db
-		.selectFrom("face")
-		.innerJoin("card_image", "card_image.id", "face.card_image_id")
-		.select("face.id as id")
-		.where("card_image.card_id", "=", cardId)
-		.execute();
-	return new Set([...fromPhotos, ...fromImages].map((row) => row.id));
-}
-
 async function loadConfirmation(tx: Tx, cardId: string, request: ConfirmRequest) {
 	const card = await loadCard(tx, cardId);
 	if (card.status === "confirmed") {
@@ -1066,8 +1050,11 @@ export async function resolveTitleHistory(
 	await ctx.db.transaction().execute(async (tx) => {
 		const row = await getReviewRow(tx, itemId);
 		if (row.status !== "open") throw new AppError("conflict", "This question is already answered");
-		const payload = reviewPayload(row, "title_history");
-		const personId = row.person_id;
+		const original = reviewPayload(row, "title_history");
+		const personId = row.person_id && (await currentPersonId(tx, row.person_id));
+		const payload = personId
+			? await currentTitleHistory(tx, personId, row.card_id, original)
+			: original;
 		const snapshot = personId === null ? null : await snapshotPersonEdit(tx, personId);
 		const position =
 			snapshot?.identities.findIndex((identity) => identity.id === payload.identityId) ?? -1;

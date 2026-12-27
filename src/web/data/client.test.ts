@@ -35,8 +35,8 @@ describe("queryString", () => {
 
 describe("errorFromResponse", () => {
 	it.each([
-		["zh-TW", "正在傳送至 Google 聯絡人，請等傳送完成後再試一次。"],
-		["en", "A Google Contacts send is running. Try again when it finishes."],
+		["zh-TW", "正在同步 Google 聯絡人，請等同步完成後再試一次。"],
+		["en", "Google Contacts sync is running. Try again when it finishes."],
 	] as const)("explains the Google lease in %s", (language, message) => {
 		const error = errorFromResponse(503, {
 			error: { code: "busy", details: { reason: "google_busy" } },

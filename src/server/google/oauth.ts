@@ -7,6 +7,7 @@ import { deleteAuthSecret, readAuthSecret, writeAuthSecret } from "../auth/secre
 import { hashToken } from "../auth/sessions.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
+import { writeTransaction } from "../db/util.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { decryptSecret, encryptSecret } from "../secrets.ts";
 import { endpoints, googleRequest, malformed } from "./transport.ts";
@@ -154,11 +155,15 @@ export async function finishGoogle(ctx: AppContext, session: string, state: stri
 		);
 	}
 	if (typeof result.refresh_token !== "string" || !result.refresh_token) malformed();
-	await writeSetting(ctx.db, ctx.now().toISOString(), "googleAuth", {
-		clientEncrypted: auth.clientEncrypted,
-		refreshEncrypted: encryptSecret(ctx.masterKey, result.refresh_token),
-		email,
-		reconnect: false,
+	const refreshEncrypted = encryptSecret(ctx.masterKey, result.refresh_token);
+	await writeTransaction(ctx.db, async (tx) => {
+		await tx.deleteFrom("google_import").where("email", "!=", email).execute();
+		await writeSetting(tx, ctx.now().toISOString(), "googleAuth", {
+			clientEncrypted: auth.clientEncrypted,
+			refreshEncrypted,
+			email,
+			reconnect: false,
+		});
 	});
 }
 
@@ -206,11 +211,16 @@ export async function refreshGoogle(ctx: AppContext, signal?: AbortSignal) {
 		return result.access_token;
 	} catch (error) {
 		if (error instanceof AppError && error.details?.upstreamCode === "invalid_grant") {
-			await writeSetting(ctx.db, ctx.now().toISOString(), "googleAuth", {
-				...auth,
-				refreshEncrypted: null,
-				email: null,
-				reconnect: true,
+			await writeTransaction(ctx.db, async (tx) => {
+				const current = await readSetting(tx, "googleAuth");
+				if (current.refreshEncrypted !== auth.refreshEncrypted) return;
+				await tx.deleteFrom("google_import").execute();
+				await writeSetting(tx, ctx.now().toISOString(), "googleAuth", {
+					...auth,
+					refreshEncrypted: null,
+					email: null,
+					reconnect: true,
+				});
 			});
 			throw new AppError("not_configured", "Reconnect Google Contacts.");
 		}
@@ -222,6 +232,7 @@ export async function disconnectGoogle(ctx: AppContext) {
 	const auth = await readSetting(ctx.db, "googleAuth");
 	await ctx.db.transaction().execute(async (tx) => {
 		await deleteAuthSecret(tx, "google_state");
+		await tx.deleteFrom("google_import").execute();
 		await writeSetting(tx, ctx.now().toISOString(), "googleAuth", {
 			...auth,
 			refreshEncrypted: null,
