@@ -1,4 +1,8 @@
+import type * as cv from "@techstark/opencv-js";
 import type { Quad } from "../../shared/geometry.ts";
+
+export type Mat = cv.Mat;
+export type Cv = typeof cv;
 
 export const CROP_METHODS = ["contour", "flood", "min-area-rect", "full-frame", "manual"] as const;
 export type CropMethod = (typeof CROP_METHODS)[number];

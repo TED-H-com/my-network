@@ -2,8 +2,8 @@ import { badRequest } from "../../shared/errors.ts";
 import { fullFrameQuad, type Quad } from "../../shared/geometry.ts";
 import { detect } from "./cv-detect.ts";
 import { withCvResources } from "./opencv.ts";
-import type { Cv } from "./opencv-worker.ts";
 import type { Operation, Results } from "./protocol.ts";
+import type { Cv } from "./types.ts";
 
 export function runOperation(cv: Cv, operation: Operation): Results[keyof Results] {
 	return withCvResources((own) => {

@@ -17,14 +17,15 @@ afterEach(async () => {
 	worker = undefined;
 });
 
-it("restricts the OpenCV dependency to the worker entry", async () => {
+it("restricts the OpenCV runtime dependency to the worker entry", async () => {
 	const references: string[] = [];
 	const dependency = ["@techstark", "opencv-js"].join("/");
 	for (const dir of ["src", "tools", "test", "scripts", "site/src"]) {
 		for (const file of await readdir(dir, { recursive: true })) {
 			if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
 			const source = await readFile(join(dir, file), "utf8");
-			if (source.includes(dependency)) references.push(join(dir, file));
+			const runtime = source.replace(`import type * as cv from "${dependency}";`, "");
+			if (runtime.includes(dependency)) references.push(join(dir, file));
 		}
 	}
 	expect(references).toEqual([join("src", "server", "imaging", "opencv-worker.ts")]);

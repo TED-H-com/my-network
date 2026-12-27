@@ -7,8 +7,7 @@ import {
 	quadOutputSize,
 } from "../../shared/geometry.ts";
 import { withCvResources } from "./opencv.ts";
-import type { Cv, Mat } from "./opencv-worker.ts";
-import type { QuadDetection } from "./types.ts";
+import type { Cv, Mat, QuadDetection } from "./types.ts";
 
 type Method = Exclude<QuadDetection["method"], "full-frame">;
 const MIN_SHARE = 0.08;
