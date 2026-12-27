@@ -107,6 +107,8 @@ export async function startServer(
 		dataDir: config.dataDir,
 		faceModels: faces.state,
 		faceModelDir: faces.modelDir,
+		trustedProxies: config.trustedProxies,
+		trustedProxiesSource: config.trustedProxiesSource,
 	});
 
 	const { imaging, log } = runtime.ctx;
