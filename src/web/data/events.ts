@@ -1,7 +1,7 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { type ServerEvent, serverEventSchema } from "../../shared/api.ts";
-import type { QueryKeyRoot } from "./keys.ts";
+import { type QueryKeyRoot, queryKeys } from "./keys.ts";
 
 /**
  * Which cached queries an event makes stale. Only the queries a screen is showing refetch, so
@@ -81,12 +81,14 @@ export const LISTENED_EVENT_TYPES = [
  * The browser reconnects by itself after a dropped connection; events sent meanwhile are lost, so
  * every reconnection refreshes everything on screen.
  */
-export function useServerEvents(enabled: boolean): void {
-	const client = useQueryClient();
+export function useServerEvents(client: QueryClient): void {
+	const auth = useQueryClient();
 	useEffect(() => {
-		if (!enabled || typeof EventSource === "undefined") return;
+		if (typeof EventSource === "undefined") return;
 		const source = new EventSource("/api/events");
 		let opened = false;
+		// Revoked sessions close the stream. A network interruption alone is not a sign-out.
+		source.onerror = () => void auth.invalidateQueries({ queryKey: queryKeys.session });
 		const onEvent = (message: MessageEvent<string>) => {
 			const event = parseServerEvent(message.data);
 			if (event !== null) refreshFor(client, event);
@@ -98,5 +100,5 @@ export function useServerEvents(enabled: boolean): void {
 		source.onmessage = onEvent;
 		for (const type of LISTENED_EVENT_TYPES) source.addEventListener(type, onEvent);
 		return () => source.close();
-	}, [client, enabled]);
+	}, [auth, client]);
 }

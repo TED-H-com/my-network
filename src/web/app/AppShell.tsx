@@ -3,7 +3,6 @@ import { ArrowLeft, MoreHorizontal, Search } from "lucide-react";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "wouter";
 import type { UiLanguage } from "../../shared/vocab.ts";
-import { queryKeys } from "../data/keys.ts";
 import { uploads } from "../data/uploads.ts";
 import { useLanguage, useT } from "../i18n/index.tsx";
 import {
@@ -229,20 +228,13 @@ export function AppShell({
 	useEffect(
 		() =>
 			uploads.onSuccess(() => {
-				void client.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "session" });
+				void client.invalidateQueries();
 				toast.success(t("capture.uploaded"));
 			}),
 		[client, t, toast],
 	);
 
-	// Uploads run outside TanStack Query, so explicitly refresh AuthGate on session loss.
-	useEffect(
-		() =>
-			uploads.start(() => {
-				void client.invalidateQueries({ queryKey: queryKeys.session });
-			}),
-		[client],
-	);
+	useEffect(() => uploads.start(), []);
 
 	const activeRoutes = getActiveRoutes(destinations);
 	const primaryRoutes = getActivePrimaryRoutes(destinations);

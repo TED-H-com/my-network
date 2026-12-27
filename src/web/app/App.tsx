@@ -1,9 +1,8 @@
-import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Compass } from "lucide-react";
 import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 import { Redirect, Route, Router, Switch, useLocation } from "wouter";
 import { ApiError } from "../data/client.ts";
-import { queryKeys } from "../data/keys.ts";
 import { useDashboard } from "../data/overview.ts";
 import { LanguageProvider, useT } from "../i18n/index.tsx";
 import {
@@ -36,15 +35,7 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
 }
 
 export function createDefaultQueryClient(): QueryClient {
-	// A 401 anywhere means the session ended: refresh the sign-in state and let AuthGate decide.
-	const onError = (error: unknown) => {
-		if (error instanceof ApiError && error.status === 401) {
-			void client.invalidateQueries({ queryKey: queryKeys.session });
-		}
-	};
-	const client: QueryClient = new QueryClient({
-		queryCache: new QueryCache({ onError }),
-		mutationCache: new MutationCache({ onError }),
+	return new QueryClient({
 		defaultOptions: {
 			queries: {
 				staleTime: 15_000,
@@ -52,7 +43,6 @@ export function createDefaultQueryClient(): QueryClient {
 			},
 		},
 	});
-	return client;
 }
 
 function PageLoadingFallback() {
@@ -170,24 +160,24 @@ export interface AppProps {
 }
 
 export function App({ queryClient }: AppProps) {
-	const [defaultClient] = useState(createDefaultQueryClient);
-	const client = queryClient ?? defaultClient;
+	// Keep public login metadata separate so the entire owner's cache can be discarded.
+	const [auth] = useState(createDefaultQueryClient);
 
 	return (
-		<QueryClientProvider client={client}>
+		<QueryClientProvider client={auth}>
 			<LanguageProvider>
-				<ToastProvider>
-					<ConfirmProvider>
-						<ErrorBoundary>
-							<SwUpdateToastBridge />
-							<Router>
-								<AuthGate>
+				<Router>
+					<AuthGate createOwner={() => queryClient ?? createDefaultQueryClient()}>
+						<ToastProvider>
+							<ConfirmProvider>
+								<ErrorBoundary>
+									<SwUpdateToastBridge />
 									<RoutedViewport />
-								</AuthGate>
-							</Router>
-						</ErrorBoundary>
-					</ConfirmProvider>
-				</ToastProvider>
+								</ErrorBoundary>
+							</ConfirmProvider>
+						</ToastProvider>
+					</AuthGate>
+				</Router>
 			</LanguageProvider>
 		</QueryClientProvider>
 	);

@@ -6,6 +6,7 @@ import { type FaceCandidate, MAX_QUESTION_LENGTH } from "../../../shared/api.ts"
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { queryString } from "../../data/client.ts";
 import { overviewApi, usePerson, useSettings } from "../../data/overview.ts";
+import { RECENT_SEARCHES } from "../../data/privacy.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
 	Badge,
@@ -24,10 +25,9 @@ import { faceBounds, parseRecent, type Recent, remember } from "./logic.ts";
 import { OrgResults } from "./Organizations.tsx";
 import { FaceNotice, linkStyle, PersonLink, Status, useOnline } from "./Shared.tsx";
 
-const storageKey = "my-network.recent-searches";
 function historyFromBrowser() {
 	try {
-		return parseRecent(localStorage.getItem(storageKey));
+		return parseRecent(localStorage.getItem(RECENT_SEARCHES));
 	} catch {
 		return [];
 	}
@@ -180,8 +180,8 @@ export default function Search() {
 	function update(items: Recent[]) {
 		setRecent(items);
 		try {
-			if (items.length) localStorage.setItem(storageKey, JSON.stringify(items));
-			else localStorage.removeItem(storageKey);
+			if (items.length) localStorage.setItem(RECENT_SEARCHES, JSON.stringify(items));
+			else localStorage.removeItem(RECENT_SEARCHES);
 		} catch {
 			// Storage can be disabled in private browsing. Keep this page usable.
 		}

@@ -303,7 +303,9 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 - 每 15 分鐘內，沒有有效裝置 cookie 的瀏覽器合計最多可登入失敗 100 次，每個 IP 位址最多 5 次。已辨識的瀏覽器各有
   10 次的額度，不受上述限制影響。完成初次設定或登入成功時，伺服器會簽發有效期 365 天的裝置 cookie。登出或變更
   通行密語後仍會保留，單靠它無法登入。執行 `mynetwork passphrase reset` 會讓所有舊的裝置 cookie 失效。
-- 拒絕跨站請求（Fetch Metadata 與 Origin 檢查）；回應帶有嚴格的 Content Security Policy，且禁止被嵌入框架。
+- 登出時會清除快取中的個人資料和最近的搜尋紀錄。尚未上傳的名片會保留在裝置上，待下次登入後上傳。
+- 拒絕跨站請求（Fetch Metadata 與 Origin 檢查）。所有回應都透過 Content Security Policy 禁止嵌入框架。PDF 只套用這項限制，讓瀏覽器能正常顯示文件。
+- 變更 AI 供應商或伺服器網址時，系統會移除已儲存的金鑰，除非在同一次儲存時提供新金鑰。
 - 容器以非特權使用者執行，預設只在 `127.0.0.1` 提供服務，收到 SIGTERM 會正常關閉。
 - 發現安全性問題請透過本專案 GitHub 的 security advisories 私下回報。
 

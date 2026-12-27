@@ -202,6 +202,106 @@ test("an offline capture uploads on the people screen and appears on the card wa
 	await layout(page);
 });
 
+const cacheSizes = (page: Page) =>
+	page.evaluate(() =>
+		(
+			window as Window & typeof globalThis & { ownerCacheSizes(): [number, number] }
+		).ownerCacheSizes(),
+	);
+
+async function cachedPersonalData(page: Page) {
+	return page.evaluate(async () => {
+		const entries: string[] = [];
+		for (const name of await caches.keys()) {
+			const cache = await caches.open(name);
+			for (const request of await cache.keys()) {
+				const path = new URL(request.url).pathname;
+				if (
+					path.startsWith("/api/") ||
+					(await cache.match(request))?.headers.get("content-type")?.startsWith("image/")
+				)
+					entries.push(path);
+			}
+		}
+		return { entries, searches: localStorage.getItem("my-network.recent-searches") };
+	});
+}
+
+test("sign-out clears private data in both tabs and keeps unsent captures for the next sign-in", async ({
+	page,
+	context,
+	installation,
+}, info) => {
+	const { api } = installation;
+	const created = await api.post("/api/cards", {
+		multipart: {
+			front: { name: "original.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
+		},
+	});
+	expect(created.status()).toBe(201);
+	await page.goto("/people");
+	await expect(page.getByRole("region", { name: "聯絡人", exact: true })).toBeVisible();
+	await page.evaluate(async () => {
+		await navigator.serviceWorker.ready;
+	});
+	await page.getByRole("link", { name: "名片", exact: true }).click();
+	await page.locator('#main-content a[href^="/cards/"]').first().click();
+	const front = page.locator('#main-content img[src^="/api/blobs/"]').first();
+	await front.click();
+	const photo = page.getByRole("dialog").getByRole("img");
+	await expect(photo).toBeVisible();
+	await layout(page);
+	// Simulate responses left by an older worker, including an image with no file extension.
+	await photo.evaluate(async (image) => {
+		const cache = await caches.open("my-network-previous");
+		const url = (image as HTMLImageElement).src;
+		await cache.addAll(["/api/people", url]);
+		await cache.put("/preview", await fetch(url));
+		localStorage.setItem(
+			"my-network.recent-searches",
+			JSON.stringify([{ mode: "q", text: "王大明" }]),
+		);
+	});
+	expect((await cachedPersonalData(page)).entries).toContain("/preview");
+	await page.keyboard.press("Escape");
+	const other = await context.newPage();
+	await other.goto("/people");
+	await expect(other.getByRole("region", { name: "聯絡人", exact: true })).toBeVisible();
+	expect((await cacheSizes(other))[0]).toBeGreaterThan(0);
+	await context.route("**/api/cards", (route) =>
+		route.request().method() === "POST" ? route.fulfill({ status: 503 }) : route.continue(),
+	);
+	const phone = info.project.name === "phone";
+	await (phone
+		? page.getByRole("link", { name: "新增名片", exact: true })
+		: page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true })
+	).click();
+	await captureFront(page);
+	await expect(page.getByRole("link", { name: "1 張名片等待上傳" })).toBeVisible();
+	if (phone) await button(page, "更多").click();
+	await page.getByRole("link", { name: "設定", exact: true }).click();
+	expect((await cacheSizes(page))[0]).toBeGreaterThan(2);
+	await button(page, "登出").click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toContainText("尚有 1 張名片未上傳");
+	await expectNoHorizontalOverflow(page);
+	await dialog.getByRole("button", { name: "確認", exact: true }).click();
+	for (const tab of [page, other]) {
+		await expect(tab.getByLabel("通行密語")).toBeVisible();
+		expect(await cacheSizes(tab)).toEqual([0, 0]);
+	}
+	await expect.poll(() => cachedPersonalData(page)).toEqual({ entries: [], searches: null });
+	await other.close();
+	await context.unroute("**/api/cards");
+	await page.reload();
+	await page.getByLabel("通行密語").fill(PASSPHRASE);
+	await button(page, "登入").click();
+	await expect(page.getByText("名片已上傳", { exact: true })).toBeVisible();
+	expect(
+		cardListSchema.parse(await (await context.request.get("/api/cards")).json()).items,
+	).toHaveLength(2);
+});
+
 test("a capture rejected by an expired session resumes after signing back in", async ({
 	page,
 	context,
@@ -210,10 +310,13 @@ test("a capture rejected by an expired session resumes after signing back in", a
 	await page.goto("/capture");
 	await expect(page.getByRole("heading", { name: "名片正面" })).toBeVisible();
 	const expired = page.waitForResponse((r) => r.url().endsWith("/api/cards") && r.status() === 401);
+	await page.evaluate(() => localStorage.setItem("my-network.recent-searches", "[]"));
 	await context.clearCookies();
 	await captureFront(page);
 	await expired;
 	await expect(page).toHaveURL(/\/login\?/);
+	expect(await cacheSizes(page)).toEqual([0, 0]);
+	await expect.poll(() => cachedPersonalData(page)).toEqual({ entries: [], searches: null });
 	expect(await list(installation)).toHaveLength(0);
 	await page.getByLabel(/^通行密語/).fill(PASSPHRASE);
 	await button(page, "登入").click();

@@ -44,6 +44,7 @@ import {
 import type { AppContext } from "../../context.ts";
 import {
 	type AppEnv,
+	clearBrowserCache,
 	clearSessionCookie,
 	isSameOrigin,
 	ownerOnly,
@@ -143,7 +144,12 @@ export function registerSessionRoutes(
 		);
 	}
 
-	app.get("/api/session", async (c) => c.json(await state(await resolvePrincipal(c, ctx))));
+	app.get("/api/session", async (c) => {
+		const principal = await resolvePrincipal(c, ctx);
+		// This may be the first request after expiry or revocation from another device.
+		if (!principal && sessionToken(c) !== undefined) clearBrowserCache(c);
+		return c.json(await state(principal));
+	});
 
 	app.post("/api/setup", async (c) => {
 		if (method !== "passphrase") {

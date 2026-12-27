@@ -806,10 +806,24 @@ export const aiSettingsInputSchema = z.object({
 		.union([z.url({ protocol: /^https?$/ }), z.literal("")])
 		.nullable()
 		.transform((value) => (value === "" ? null : value)),
-	/** A new key replaces the stored one; `null` keeps it; an empty string removes it. */
+	/** A new key replaces the stored one; `null` keeps it only at the same provider and URL; an empty string removes it. */
 	apiKey: z.string().max(500).nullable(),
 });
 export type AiSettingsInput = z.infer<typeof aiSettingsInputSchema>;
+
+type AiServer = Pick<AiSettingsInput, "provider" | "baseUrl">;
+
+/** URL parsing folds scheme and host case but preserves case-sensitive paths. Drafts may be incomplete. */
+export function sameAiServer(saved: AiServer, next: AiServer): boolean {
+	if (saved.provider !== next.provider) return false;
+	if (saved.baseUrl === null || next.baseUrl === null) return saved.baseUrl === next.baseUrl;
+	try {
+		const normalize = (url: string) => new URL(url).href.replace(/\/+$/, "");
+		return normalize(saved.baseUrl) === normalize(next.baseUrl);
+	} catch {
+		return false;
+	}
+}
 
 // Stored settings have defaults for older installations. PUT replaces the complete section.
 export const preferencesInputSchema = z.object({
