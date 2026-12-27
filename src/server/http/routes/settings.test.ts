@@ -89,7 +89,7 @@ describe("settings over HTTP", () => {
 	});
 
 	it("keeps saved keys at the configured provider and endpoint for lists and probes", async () => {
-		await put("ai", ai());
+		await put("ai", { ...ai(), base: null });
 		const stored = { ...ai(), baseUrl: `${mock().url}///`, apiKey: null };
 		const probe = (body: unknown) =>
 			client.request(`${root}/ai/check`, { method: "POST", body: JSON.stringify(body) });
@@ -114,22 +114,40 @@ describe("settings over HTTP", () => {
 	});
 
 	it("drops, replaces or keeps the key when saving a server address", async () => {
-		await put("ai", ai());
+		await put("ai", { ...ai(), base: null });
 		for (const [baseUrl, apiKey, expected] of [
 			[`${mock().url}///`, null, MOCK_API_KEY],
 			[`${mock().url}/other`, null, ""],
 			[mock().url, "replacement", "replacement"],
 			[null, null, ""],
 		] as const) {
-			const response = await put("ai", { ...ai(), baseUrl, apiKey });
+			const response = await put("ai", { ...ai(), base: null, baseUrl, apiKey });
 			expect(response.status).toBe(200);
 			expect(await response.json()).toMatchObject({ hasApiKey: Boolean(expected) });
 			expect((await resolveLlmSettings(runtime.ctx))?.apiKey).toBe(expected);
 		}
 	});
 
+	it("keeps a newly rotated key when only the model changes at the same server", async () => {
+		const base = { provider: "openai", model: "first", baseUrl: mock().url };
+		expect((await put("ai", { ...base, apiKey: "original", base: null })).status).toBe(200);
+		expect((await put("ai", { ...base, apiKey: "replacement", base })).status).toBe(200);
+		expect((await put("ai", { ...base, model: "second", apiKey: null, base })).status).toBe(200);
+		expect((await resolveLlmSettings(runtime.ctx))?.apiKey).toBe("replacement");
+		const rejected = await put("ai", { ...base, apiKey: "rejected", base });
+		expect(rejected.status).toBe(409);
+		expect(await rejected.json()).toEqual({
+			error: {
+				code: "conflict",
+				message: expect.any(String),
+				details: { reason: "ai_changed", stored: { ...base, model: "second" } },
+			},
+		});
+		expect((await resolveLlmSettings(runtime.ctx))?.apiKey).toBe("replacement");
+	});
+
 	it("never saves or logs a rejected key, even when the provider echoes it", async () => {
-		await put("ai", ai());
+		await put("ai", { ...ai(), base: null });
 		const before = await readSetting(runtime.ctx.db, "ai");
 		const body = { provider: "openai", baseUrl: mock().url, apiKey: "rejected-one-time-secret" };
 		const response = await list(body);
@@ -212,10 +230,14 @@ describe("settings over HTTP", () => {
 		});
 		const preferences = { defaultRegion: "US", language: "en" };
 		const face = { suggestThreshold: 0.6, strongThreshold: 0.6 };
-		expect(preferencesSchema.parse(await (await put("preferences", preferences)).json())).toEqual(
-			preferences,
-		);
-		expect(faceSettingsSchema.parse(await (await put("face", face)).json())).toEqual(face);
+		expect(
+			preferencesSchema.parse(
+				await (await put("preferences", { ...preferences, base: null })).json(),
+			),
+		).toEqual(preferences);
+		expect(
+			faceSettingsSchema.parse(await (await put("face", { ...face, base: null })).json()),
+		).toEqual(face);
 		expect(await get()).toMatchObject({ preferences, face });
 	});
 
@@ -230,7 +252,7 @@ describe("settings over HTTP", () => {
 			["face", { suggestThreshold: 0, strongThreshold: 2 }],
 			["face", {}],
 		] as const) {
-			const response = await put(section, body);
+			const response = await put(section, { ...body, base: null });
 			expect(response.status, section).toBe(400);
 			expect(await response.json()).toMatchObject({
 				error: { details: { issues: expect.any(Array) } },
@@ -241,7 +263,7 @@ describe("settings over HTTP", () => {
 
 	it("never returns the key on save or read, and supports keeping and removing it", async () => {
 		for (const apiKey of [MOCK_API_KEY, null, ""]) {
-			const response = await put("ai", { ...ai(), apiKey });
+			const response = await put("ai", { ...ai(), base: null, apiKey });
 			expect(response.status).toBe(200);
 			const raw = await response.json();
 			const view = aiSettingsViewSchema.parse(raw);
@@ -263,7 +285,7 @@ describe("settings over HTTP", () => {
 		const missing = await check();
 		expect(missing.status).toBe(409);
 		expect(await missing.json()).toMatchObject({ error: { code: "not_configured" } });
-		await put("ai", ai());
+		await put("ai", { ...ai(), base: null });
 		const response = await check();
 		expect(response.status).toBe(200);
 		const result = aiCheckResultSchema.parse(await response.json());
@@ -277,7 +299,7 @@ describe("settings over HTTP", () => {
 	it.each([401, 503])(
 		"returns the upstream status %i without retrying or disclosing the key",
 		async (status) => {
-			await put("ai", ai());
+			await put("ai", { ...ai(), base: null });
 			mock().control.enqueue({ status });
 			const response = await check();
 			expect(response.status).toBe(502);
@@ -291,7 +313,7 @@ describe("settings over HTTP", () => {
 	);
 
 	it("abandons a slow check when the client cancels", async () => {
-		await put("ai", ai());
+		await put("ai", { ...ai(), base: null });
 		const { control } = mock();
 		control.enqueue({ delayMs: 10000 });
 		const controller = new AbortController();
@@ -303,6 +325,61 @@ describe("settings over HTTP", () => {
 		expect(control.requests).toHaveLength(1);
 	});
 
+	it("requires all three original limits or an explicit null to skip the comparison", async () => {
+		const limits = { monthlyCalls: 0, monthlyTokens: null, warningPercent: 90 };
+		expect((await put("ai/limits", limits)).status).toBe(400);
+		expect((await put("ai/limits", { ...limits, base: { monthlyCalls: null } })).status).toBe(400);
+		const saved = await put("ai/limits", { ...limits, base: null });
+		expect(saved.status).toBe(200);
+		expect(await saved.json()).toEqual(limits);
+		expect(await readSetting(runtime.ctx.db, "aiLimits")).toEqual(limits);
+	});
+
+	it("rejects a stale limit on any field without changing the saved pause", async () => {
+		const base = { monthlyCalls: null, monthlyTokens: null, warningPercent: 80 };
+		const stored = { ...base, monthlyCalls: 0 };
+		const saved = await put("ai/limits", { ...stored, base });
+		expect(saved.status).toBe(200);
+		expect(await saved.json()).toEqual(stored);
+		const row = () =>
+			runtime.ctx.db
+				.selectFrom("setting")
+				.selectAll()
+				.where("key", "=", "aiLimits")
+				.executeTakeFirstOrThrow();
+		const before = await row();
+		for (const stale of [
+			base,
+			{ ...stored, monthlyTokens: 10 },
+			{ ...stored, warningPercent: 70 },
+		]) {
+			const response = await put("ai/limits", { ...stale, warningPercent: 90, base: stale });
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({
+				error: { code: "conflict", details: { reason: "limits_changed", stored } },
+			});
+			expect(await row()).toEqual(before);
+		}
+		const next = { ...stored, warningPercent: 90 };
+		expect(await (await put("ai/limits", { ...next, base: stored })).json()).toEqual(next);
+		expect(await readSetting(runtime.ctx.db, "aiLimits")).toEqual(next);
+	});
+
+	it("allows only one concurrent limits edit from the same base", async () => {
+		const base = { monthlyCalls: null, monthlyTokens: null, warningPercent: 80 };
+		const changes = [
+			{ ...base, monthlyCalls: 0 },
+			{ ...base, warningPercent: 90 },
+		];
+		const results = await Promise.all(
+			changes.map((limits) => put("ai/limits", { ...limits, base })),
+		);
+		expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+		expect(await readSetting(runtime.ctx.db, "aiLimits")).toEqual(
+			changes[results.findIndex((r) => r.ok)],
+		);
+	});
+
 	it("validates owner limits and months and reports quota refusals as 429", async () => {
 		const url = `${root}/ai/usage`;
 		expect((await client.anonymous(url)).status).toBe(401);
@@ -312,10 +389,12 @@ describe("settings over HTTP", () => {
 			limits: { warningPercent: 80 },
 		});
 		const limits = { monthlyCalls: 1, monthlyTokens: null, warningPercent: 70 };
-		expect((await put("ai/limits", { ...limits, warningPercent: 101 })).status).toBe(400);
-		expect((await put("ai/limits", { ...limits, monthlyTokens: -1 })).status).toBe(400);
-		expect(await (await put("ai/limits", limits)).json()).toEqual(limits);
-		await put("ai", ai());
+		expect((await put("ai/limits", { ...limits, base: null, warningPercent: 101 })).status).toBe(
+			400,
+		);
+		expect((await put("ai/limits", { ...limits, base: null, monthlyTokens: -1 })).status).toBe(400);
+		expect(await (await put("ai/limits", { ...limits, base: null })).json()).toEqual(limits);
+		await put("ai", { ...ai(), base: null });
 		expect((await check()).status).toBe(200);
 		const blocked = await check();
 		expect(blocked.status).toBe(429);
@@ -464,7 +543,7 @@ describe("model installation over HTTP", () => {
 			});
 			const refused = await client.request(`${root}/ai`, {
 				method: "PUT",
-				body: JSON.stringify({ provider: null, baseUrl: null, model: "", apiKey: "" }),
+				body: JSON.stringify({ provider: null, baseUrl: null, model: "", apiKey: "", base: null }),
 			});
 			expect(refused.status).toBe(409);
 		} finally {

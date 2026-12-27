@@ -3,10 +3,11 @@ import { useState } from "react";
 import { Link, useSearch } from "wouter";
 import { z } from "zod";
 import {
-	type GoogleOptions,
 	type GoogleStatus,
 	googleClientSchema,
+	googleOptionsInputSchema,
 	googleOptionsSchema,
+	googleOptionValuesSchema,
 	googleStatusSchema,
 } from "../../../shared/google.ts";
 import { jsonBody, request, requestNoContent } from "../../data/client.ts";
@@ -17,8 +18,9 @@ import { useCurrentScreen } from "../../data/saveCompletion.tsx";
 import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, Checkbox, TextField, useConfirm } from "../../ui/index.ts";
 import { CopyField } from "./Access.tsx";
-import { Failure, Loaded, Save, useAction, useOnline } from "./common.tsx";
+import { Failure, Loaded, useAction, useOnline } from "./common.tsx";
 import { SendAgain } from "./SendAgain.tsx";
+import { SettingButtons, useSettingEditor } from "./SettingEditor.tsx";
 
 const post = { method: "POST" };
 function Connect({ state }: { state: GoogleStatus }) {
@@ -130,22 +132,35 @@ function StartOver({ state }: { state: GoogleStatus }) {
 }
 
 function Selection({ state }: { state: GoogleStatus }) {
+	const { language } = useLanguage();
 	const t = useT();
 	const online = useOnline();
 	const confirm = useConfirm();
-	const [draft, setDraft] = useState<GoogleOptions>();
-	const options = draft ?? state.options;
+	const save = useSettingEditor({
+		section: "options",
+		snapshot: state.options,
+		fields: state.options,
+		reason: "google_options_changed",
+		schema: googleOptionValuesSchema,
+		refresh: "settings",
+		send: (input: z.infer<typeof googleOptionsInputSchema>) =>
+			request(
+				"/api/google/options",
+				googleOptionsSchema,
+				jsonBody("PUT", googleOptionsInputSchema.parse(input)),
+			),
+	});
+	const options = save.value;
 	const ids = options.tagIds;
 	const tags = useQuery({
 		queryKey: queryKeys.tags,
 		queryFn: peopleApi.tags,
-		enabled: ids !== null,
+		enabled: ids !== null || state.options.tagIds !== null,
 	});
-	const save = useAction(
-		() => request("/api/google/options", googleOptionsSchema, jsonBody("PUT", options)),
-		"settings",
-		true,
-	);
+	const selection =
+		state.options.tagIds
+			?.map((id) => tags.data?.items.find((tag) => tag.id === id)?.name ?? id)
+			.join(language === "en" ? ", " : "、") ?? t("admin.googleEveryone");
 	const send = useAction(() =>
 		request(
 			`/api/google/send${state.pending ? "?retry=confirmed" : ""}`,
@@ -161,10 +176,12 @@ function Selection({ state }: { state: GoogleStatus }) {
 		<>
 			<fieldset disabled={state.active || save.isPending} className="grid min-w-0 gap-3">
 				<legend className="mb-2 font-semibold">{t("admin.googleSelect")}</legend>
+				{save.notice}
 				<Checkbox
 					label={t("admin.googleEveryone")}
+					description={save.hint("tagIds", selection)}
 					checked={ids === null}
-					onCheckedChange={(all) => setDraft({ ...options, tagIds: all ? null : [] })}
+					onCheckedChange={(all) => save.change({ tagIds: all ? null : [] })}
 				/>
 				{ids && (
 					<>
@@ -178,8 +195,7 @@ function Selection({ state }: { state: GoogleStatus }) {
 											label={tag.name}
 											checked={ids.includes(tag.id)}
 											onCheckedChange={(checked) =>
-												setDraft({
-													...options,
+												save.change({
 													tagIds: checked ? [...ids, tag.id] : ids.filter((id) => id !== tag.id),
 												})
 											}
@@ -192,14 +208,15 @@ function Selection({ state }: { state: GoogleStatus }) {
 				)}
 				<Checkbox
 					label={t("admin.googleDaily")}
+					description={save.hint("daily", t(state.options.daily ? "admin.on" : "admin.off"))}
 					checked={options.daily}
-					onCheckedChange={(daily) => setDraft({ ...options, daily })}
+					onCheckedChange={(daily) => save.change({ daily })}
 				/>
-				{draft && (
-					<Save
+				{(save.dirty || save.refused) && (
+					<SettingButtons
+						editor={save}
 						disabled={ids?.length === 0}
-						pending={save.isPending}
-						onClick={() => save.mutate(undefined, { onSuccess: () => setDraft(undefined) })}
+						onSave={() => save.submit({ ...options, base: state.options })}
 					/>
 				)}
 			</fieldset>
@@ -220,7 +237,7 @@ function Selection({ state }: { state: GoogleStatus }) {
 				<>
 					<Button
 						variant="secondary"
-						disabled={!online || !!draft || save.isPending || send.isPending}
+						disabled={!online || save.dirty || save.refused || save.isPending || send.isPending}
 						loading={receive.isPending}
 						onClick={() => receive.mutate()}
 					>
@@ -230,7 +247,7 @@ function Selection({ state }: { state: GoogleStatus }) {
 						<p role="alert">{t("admin.googlePending", { count: state.pending })}</p>
 					)}
 					<Button
-						disabled={!online || !!draft || save.isPending || receive.isPending}
+						disabled={!online || save.dirty || save.refused || save.isPending || receive.isPending}
 						loading={send.isPending}
 						onClick={async () => {
 							if (

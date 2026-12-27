@@ -792,6 +792,14 @@ export const reviewQuerySchema = pageQuerySchema.extend({
 });
 export type ReviewQuery = z.infer<typeof reviewQuerySchema>;
 
+/** Settings fields are scalars or ordered lists of tag IDs. */
+export function sameSettingField(a: unknown, b: unknown) {
+	return (
+		a === b ||
+		(Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]))
+	);
+}
+
 export const preferencesSchema = z.object({
 	/** Country assumed for phone numbers printed without a country code. */
 	defaultRegion: z
@@ -825,15 +833,20 @@ export type FaceSettings = z.infer<typeof faceSettingsSchema>;
 export const aiMonthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Expected YYYY-MM");
 export const aiUsageQuerySchema = z.strictObject({ month: aiMonthSchema.optional() });
 
-export const aiLimitsInputSchema = z.strictObject({
+export const aiLimitValuesSchema = z.strictObject({
 	monthlyCalls: z.int().nonnegative().nullable(),
 	monthlyTokens: z.int().nonnegative().nullable(),
 	warningPercent: z.int().min(1).max(100),
 });
-export const aiLimitsSchema = aiLimitsInputSchema.extend({
-	monthlyCalls: aiLimitsInputSchema.shape.monthlyCalls.default(null),
-	monthlyTokens: aiLimitsInputSchema.shape.monthlyTokens.default(null),
-	warningPercent: aiLimitsInputSchema.shape.warningPercent.default(80),
+export const aiLimitsInputSchema = aiLimitValuesSchema.extend({
+	/** Only explicit null skips the comparison. A partial base must never acquire defaults. */
+	base: aiLimitValuesSchema.nullable(),
+});
+export type AiLimitsInput = z.infer<typeof aiLimitsInputSchema>;
+export const aiLimitsSchema = aiLimitValuesSchema.extend({
+	monthlyCalls: aiLimitValuesSchema.shape.monthlyCalls.default(null),
+	monthlyTokens: aiLimitValuesSchema.shape.monthlyTokens.default(null),
+	warningPercent: aiLimitValuesSchema.shape.warningPercent.default(80),
 });
 export type AiLimits = z.infer<typeof aiLimitsSchema>;
 
@@ -857,17 +870,25 @@ export const aiUsageSchema = z.object({
 });
 export type AiUsage = z.infer<typeof aiUsageSchema>;
 
-export const aiSettingsInputSchema = z.object({
+// A base is the stored configuration verbatim, before any edits or input normalization.
+export const aiBaseSchema = z.strictObject({
 	provider: z.enum(AI_PROVIDERS).nullable(),
+	model: z.string().max(200),
+	baseUrl: z.url({ protocol: /^https?$/ }).nullable(),
+});
+export type AiBase = z.infer<typeof aiBaseSchema>;
+
+export const aiSettingsInputSchema = z.object({
+	provider: aiBaseSchema.shape.provider,
 	model: z.string().trim().max(200),
 	baseUrl: z
-		.union([z.url({ protocol: /^https?$/ }), z.literal("")])
-		.nullable()
+		.union([aiBaseSchema.shape.baseUrl, z.literal("")])
 		.transform((value) => (value === "" ? null : value)),
 	/** A new key replaces the stored one; `null` keeps it only at the same provider and URL; an empty string removes it. */
 	apiKey: z.string().max(500).nullable(),
 });
 export type AiSettingsInput = z.infer<typeof aiSettingsInputSchema>;
+export const aiSettingsPutSchema = aiSettingsInputSchema.extend({ base: aiBaseSchema.nullable() });
 
 type AiServer = Pick<AiSettingsInput, "provider" | "baseUrl">;
 
@@ -884,12 +905,15 @@ export function sameAiServer(saved: AiServer, next: AiServer): boolean {
 }
 
 // Stored settings have defaults for older installations. PUT replaces the complete section.
-export const preferencesInputSchema = z.object({
+export const preferencesInputSchema = z.strictObject({
 	defaultRegion: preferencesSchema.shape.defaultRegion.removeDefault(),
 	language: preferencesSchema.shape.language.removeDefault(),
 });
+export const preferencesPutSchema = preferencesInputSchema.extend({
+	base: preferencesInputSchema.nullable(),
+});
 export const faceSettingsInputSchema = z
-	.object({
+	.strictObject({
 		suggestThreshold: faceSettingsSchema.shape.suggestThreshold.removeDefault(),
 		strongThreshold: faceSettingsSchema.shape.strongThreshold.removeDefault(),
 	})
@@ -897,6 +921,10 @@ export const faceSettingsInputSchema = z
 		path: ["strongThreshold"],
 		message: "Must be at least the suggestion threshold",
 	});
+
+export const faceSettingsPutSchema = faceSettingsInputSchema.safeExtend({
+	base: faceSettingsInputSchema.nullable(),
+});
 
 const pairSummarySchema = z.object({
 	count: z.int().nonnegative(),

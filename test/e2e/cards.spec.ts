@@ -624,7 +624,7 @@ test("a skipped card explains the quota in both languages and can be read again"
 }) => {
 	const limit = async (monthlyCalls: number) => {
 		const response = await installation.api.put("/api/settings/ai/limits", {
-			data: { monthlyCalls, monthlyTokens: null, warningPercent: 80 },
+			data: { monthlyCalls, monthlyTokens: null, warningPercent: 80, base: null },
 		});
 		expect(response.status()).toBe(200);
 	};

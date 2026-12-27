@@ -1,11 +1,13 @@
 import type { CountryCode } from "libphonenumber-js/max";
 import { z } from "zod";
 import {
+	type AiBase,
 	type AiSettingsInput,
 	aiLimitsSchema,
 	faceSettingsSchema,
 	preferencesSchema,
 	sameAiServer,
+	sameSettingField,
 } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import {
@@ -17,6 +19,8 @@ import { AI_PROVIDERS } from "../../shared/vocab.ts";
 import type { LlmSettings } from "../ai/types.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
+import { writeTransaction } from "../db/util.ts";
+import { exclusiveGoogle } from "../google/lease.ts";
 import { decryptSecret, encryptSecret } from "../secrets.ts";
 import { isCountryCode } from "./normalize.ts";
 
@@ -106,6 +110,45 @@ export async function writeSetting<K extends SettingKey>(
 		.execute();
 }
 
+const forms = {
+	aiLimits: ["limits_changed", "AI limits"],
+	ai: ["ai_changed", "AI settings"],
+	face: ["face_changed", "Face thresholds"],
+	preferences: ["preferences_changed", "Preferences"],
+	googleOptions: ["google_options_changed", "Google options"],
+} as const;
+
+// Both objects have been parsed against complete schemas. Compare each JSON value,
+// including the contents of a tag selection. Only public fields belong in stored.
+function compareBase<T extends object>(key: keyof typeof forms, base: T | null, stored: T) {
+	if (base === null) return;
+	for (const field of Object.keys(stored) as (keyof T)[]) {
+		if (!sameSettingField(base[field], stored[field])) {
+			const [reason, name] = forms[key];
+			throw new AppError("conflict", `${name} changed while you were editing.`, {
+				details: { reason, stored },
+			});
+		}
+	}
+}
+
+export function saveSettingForm<K extends Exclude<keyof typeof forms, "ai">>(
+	ctx: AppContext,
+	key: K,
+	values: SettingValue<K>,
+	base: SettingValue<K> | null,
+): Promise<SettingValue<K>> {
+	return writeTransaction(ctx.db, async (tx) => {
+		if (base !== null) compareBase(key, base, await readSetting(tx, key));
+		const save = () => writeSetting(tx, ctx.now().toISOString(), key, values);
+		// Serialize short edits before taking the Google lease, so competing forms
+		// see the committed selection. An active send still excludes the write.
+		if (key === "googleOptions") await exclusiveGoogle({ ...ctx, db: tx }, save);
+		else await save();
+		return values;
+	});
+}
+
 export async function defaultRegion(db: Queryable): Promise<CountryCode> {
 	const { defaultRegion: region } = await readSetting(db, "preferences");
 	return isCountryCode(region) ? region : "TW";
@@ -174,6 +217,7 @@ export async function resolveLlmSettings(
 export async function saveAiSettings(
 	ctx: Pick<AppContext, "db" | "config" | "masterKey" | "now">,
 	input: AiSettingsInput,
+	base: AiBase | null = null,
 ): Promise<AiSettingsView> {
 	if (ctx.config.ai.provider !== null) {
 		throw new AppError(
@@ -181,19 +225,23 @@ export async function saveAiSettings(
 			"The AI provider is set through environment variables and cannot be changed here",
 		);
 	}
-	const stored = await readSetting(ctx.db, "ai");
-	let apiKeyEncrypted = stored.apiKeyEncrypted;
-	if (input.apiKey !== null) {
-		apiKeyEncrypted =
-			input.apiKey.trim() === "" ? null : encryptSecret(ctx.masterKey, input.apiKey.trim());
-	} else if (!sameAiServer(stored, input)) {
-		apiKeyEncrypted = null;
-	}
-	await writeSetting(ctx.db, ctx.now().toISOString(), "ai", {
-		provider: input.provider,
-		model: input.model,
-		baseUrl: input.baseUrl?.replace(/\/+$/, "") ?? null,
-		apiKeyEncrypted,
+	return writeTransaction(ctx.db, async (tx) => {
+		const stored = await readSetting(tx, "ai");
+		const { provider, model, baseUrl } = stored;
+		compareBase("ai", base, { provider, model, baseUrl });
+		let apiKeyEncrypted = stored.apiKeyEncrypted;
+		if (input.apiKey !== null) {
+			apiKeyEncrypted =
+				input.apiKey.trim() === "" ? null : encryptSecret(ctx.masterKey, input.apiKey.trim());
+		} else if (!sameAiServer(stored, input)) {
+			apiKeyEncrypted = null;
+		}
+		await writeSetting(tx, ctx.now().toISOString(), "ai", {
+			provider: input.provider,
+			model: input.model,
+			baseUrl: input.baseUrl?.replace(/\/+$/, "") ?? null,
+			apiKeyEncrypted,
+		});
+		return getAiSettingsView({ config: ctx.config, db: tx });
 	});
-	return getAiSettingsView(ctx);
 }

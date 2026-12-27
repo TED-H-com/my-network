@@ -7,7 +7,13 @@ import { queryKeys } from "../../data/keys.ts";
 import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, TextField } from "../../ui/index.ts";
 import { Failure, Loaded, Save, useAction } from "./common.tsx";
-import { editLimit, type LimitDraft, limitFields, reconcileLimits } from "./logic.ts";
+import {
+	editLimit,
+	type LimitDraft,
+	limitConflict,
+	limitFields,
+	reconcileLimits,
+} from "./logic.ts";
 
 const usageLink = "/settings?section=ai&panel=usage";
 const usageKey = [...queryKeys.dashboard, "ai-usage"] as const;
@@ -93,28 +99,47 @@ function Limits({ limits }: { limits: AiLimits }) {
 	const t = useT();
 	const client = useQueryClient();
 	const [draft, setDraft] = useState<LimitDraft>({});
-	const { form, changed } = reconcileLimits(limits, draft);
+	const [refusedBase, setRefusedBase] = useState<AiLimits>();
+	const { form, changed, input } = reconcileLimits(limits, draft, refusedBase);
 	const change = (key: keyof AiLimits, value: string) =>
 		setDraft((current) => editLimit(current, limits, key, value));
-	const parse = (s: string) => (/^\d+$/.test(s) ? Number(s) : Number.NaN);
-	const input = {
-		monthlyCalls: form.monthlyCalls === "" ? null : parse(form.monthlyCalls),
-		monthlyTokens: form.monthlyTokens === "" ? null : parse(form.monthlyTokens),
-		warningPercent: parse(form.warningPercent),
-	};
 	const valid = aiLimitsInputSchema.safeParse(input).success;
-	const save = useAction(() => admin.limits(input), "settings", true);
-	function saved(next: AiLimits) {
-		// Don't fall back to the old fields during a slow refresh, or replace newer live data.
+	const save = useAction(admin.limits, "settings", true);
+	function updateLimits(next: AiLimits) {
+		// Use the reply even during a slow refresh, without replacing newer live data.
 		client.setQueryData<AiUsage>(usageKey, (data) =>
 			data?.limits === limits ? { ...data, limits: next } : undefined,
 		);
+	}
+	function resetDraft() {
 		setDraft({});
+		setRefusedBase(undefined);
+		save.reset();
+	}
+	function submit() {
+		save.mutate(input, {
+			onSuccess: (next) => {
+				updateLimits(next);
+				resetDraft();
+			},
+			onError: (error) => {
+				const stored = limitConflict(error);
+				if (!stored) return;
+				setRefusedBase(limits);
+				updateLimits(stored);
+				void client.invalidateQueries({ queryKey: usageKey });
+			},
+		});
 	}
 	return (
 		<fieldset disabled={save.isPending} className="grid min-w-0 grid-cols-1 gap-3">
 			<legend className="mb-2 font-semibold text-ink-primary">{t("admin.editLimits")}</legend>
 			<p>{t("admin.quotaHelp")}</p>
+			{refusedBase && (
+				<p role="alert" className="rounded-xl bg-warning-50 p-3 text-warning-700">
+					{t("admin.limitsChanged")}
+				</p>
+			)}
 			<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
 				{limitFields.map((key) => (
 					<TextField
@@ -138,14 +163,19 @@ function Limits({ limits }: { limits: AiLimits }) {
 					{t("admin.badLimit")}
 				</p>
 			)}
-			<Failure error={save.error} />
+			<Failure error={limitConflict(save.error) ? null : save.error} />
 			<div className="flex flex-wrap gap-2">
 				<Save
 					pending={save.isPending}
 					disabled={!valid || limitFields.every((k) => input[k] === limits[k])}
-					label={t("admin.applyLimits")}
-					onClick={() => save.mutate(undefined, { onSuccess: saved })}
+					label={t(refusedBase ? "admin.applyMyLimits" : "admin.applyLimits")}
+					onClick={submit}
 				/>
+				{refusedBase && (
+					<Button variant="secondary" onClick={resetDraft}>
+						{t("admin.useSavedLimits")}
+					</Button>
+				)}
 				<Button
 					variant="secondary"
 					onClick={() => {

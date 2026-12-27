@@ -114,6 +114,12 @@ The key is optional if the server allows it. For environment setup, set `MYNETWO
 AI connection settings from the environment. They appear read-only in Settings. Without AI, you can
 still store, crop and search cards, read QR codes and enter details yourself.
 
+**Editing settings on two devices.** The export and calendar language, default phone region, AI connection,
+face thresholds (including suggestions) and Google Contacts selection and schedule follow changes on other
+devices in fields you haven’t edited. If a save finds a change you haven’t seen, the form keeps your edits
+and shows the saved values. Review them, then choose **Apply mine over these** or **Use the saved values**.
+[API clients](docs/api.md#settings) must include the original values in `base` or send `base: null` to overwrite them.
+
 ## Features
 
 - **Capture.** Photograph or upload front and back. The card is found and cropped, rotated and
@@ -422,8 +428,9 @@ already use and those the person already carries; never their name, phone number
 **Usage and limits.** Under Settings → AI card reading, the owner can limit monthly calls and total
 input plus output tokens. Both limits start unlimited. Leave a field blank to clear it or set it to zero
 to pause billed calls. The dashboard warns at 80% by default. Months follow `MYNETWORK_TIME_ZONE`.
-Changes from another device update untouched fields. For a limit you’re editing, the form keeps your input
-and shows any conflicting saved value. **Apply limits** saves the values in the fields.
+Changes from another device update untouched fields. If **Apply limits** finds a change you haven’t
+seen, nothing is saved. The form keeps your edits and shows the saved values beside the affected
+fields. Choose **Apply mine over these** to save your edits or **Use the saved values** to discard them.
 
 Card readings, AI searches, tag suggestions, key checks and evaluation cases count, including pending
 and failed calls. Model listings are recorded separately and use no quota. Once either limit is reached,
@@ -444,7 +451,9 @@ The usage ledger stores timestamps, provider, model, purpose, counts, token tota
 code. It never stores prompts, images or answers. Backups include the ledger and limits.
 An owner session or either token scope can read `GET /api/settings/ai/usage?month=YYYY-MM` (omit the
 month for the current one). Only an owner session can `PUT /api/settings/ai/limits` with
-`monthlyCalls`, `monthlyTokens` (integer or `null`) and `warningPercent` (1–100).
+`monthlyCalls`, `monthlyTokens` (nonnegative integers or `null`), `warningPercent` (1–100) and
+`base` (the three values read from `usage.limits`). A stale base returns 409. Scripts can explicitly
+send `base: null` to skip the check.
 
 With Claude, the adapter turns on Anthropic's server-side refusal fallback (beta `server-side-fallback-2026-07-01`)
 for the models that accept it: a request the model declines is re-run on the model Anthropic chooses for that case,
