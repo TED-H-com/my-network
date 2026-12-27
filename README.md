@@ -138,6 +138,9 @@ QR code 一樣會讀取，內容由你自己輸入。
 不超過 4096 px、JPEG 品質 90；**裁切圖**，透視校正後只剩名片本身（找不到輪廓時是整張照片，直到你自己設定四個角）、JPEG 品質 90；以及 480 px 的 WebP **縮圖**。人臉照片
 也用同樣方式保存。內容相同的圖片只存一份。
 
+伺服器開始監聽後，會立即在背景啟動一個工作執行緒，預先載入 OpenCV。這個執行緒依序找出名片輪廓、校正透視，
+讓主執行緒的事件迴圈能繼續處理 HTTP 請求。圖片的解碼與編碼則由 Sharp 非同步處理。
+
 **容量。** 聯絡人與名片的數量沒有內建上限。一個人最多 100 個身分，一個身分最多 50 個職稱、500 張名片，一次名片
 辨識最多保留 20 個身分。每次上傳限制 25 MiB（`MYNETWORK_MAX_UPLOAD_MB`，1–200）。5 000 位聯絡人的實測時間見
 [效能](#效能)，含 1 000 位聯絡人的完整報告在 [`site/src/data/bench.json`](site/src/data/bench.json)。
@@ -351,6 +354,19 @@ Postgres 17 在本機容器中執行。資料由基準測試自行產生，全�
 真實的 AI 供應商會在新增名片時再加上它自己的辨識時間；遠端的 Supabase 資料庫則會在每個 Postgres 數字上加上網路往返時間。
 全部 97 項量測：[`site/src/data/bench.json`](site/src/data/bench.json)。
 
+### 處理名片時的事件迴圈延遲
+
+執行 `node tools/bench/imaging-delay.ts` 即可重測。每次啟動新的行程，不先暖機，將一張 3000×2250 JPEG
+轉正並統一格式、偵測輪廓、校正透視，再連續處理同一張照片 10 次。計時器每 10 毫秒觸發一次，分別記錄兩個階段
+超出預定間隔的最大延遲。下表為每個版本各測 5 次的中位數。測試主機搭載兩顆 Intel Xeon Gold 6132 2.60 GHz
+（共 56 個邏輯核心），執行 Linux x64 與 Node 24.22.1。
+
+| 量測項目 | OpenCV 在主執行緒 | OpenCV 在工作執行緒 |
+|---|---:|---:|
+| 第一張的最大延遲 | 256.9 ms | 20.0 ms |
+| 接下來 10 張的最大延遲 | 142.7 ms | 40.2 ms |
+| 接下來 10 張的總耗時 | 6.75 s | 6.22 s |
+
 ## 開發
 
 ```sh
@@ -366,6 +382,16 @@ npm run showcase -- --out shots                    # 每個畫面的展示截圖
 - `node tools/mock-upstream/main.ts --port 4010` 可單獨啟動本機 AI 模擬伺服器。
 - `test/fixtures/faces` 的人臉素材是公有領域肖像，出處列在 `SOURCES.md`。展示截圖工具把其中三到五張混合成一張合成
   人臉，並用真正的模型確認每張合成臉都不會被認成任何一位來源人物。
+
+每次推送到 `main` 或提出拉取請求時，CI 都會執行 Supabase 整合測試，並在 Supabase 的 Postgres 上跑完整測試。
+在本機可用 Docker 執行下列指令。映像檔約占 4.5 GB 磁碟空間，API 和資料庫的連接埠只在 `127.0.0.1` 上監聽。
+
+```sh
+npm run test:supabase:up
+eval "$(scripts/supabase-test.sh env)"    # 要用 Vitest 單獨跑測試時才需要
+npm run test:supabase
+npm run test:supabase:down
+```
 
 ## v0.1.0 的限制
 

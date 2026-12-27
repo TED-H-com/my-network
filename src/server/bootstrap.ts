@@ -8,6 +8,7 @@ import { type DatabaseHandle, openDatabase } from "./db/connect.ts";
 import { createEventBus } from "./events.ts";
 import { createFaceProvision, type FaceProvision, fixedFaceProvision } from "./face/provision.ts";
 import type { FaceEngine } from "./face/types.ts";
+import { createImagingWorker } from "./imaging/worker.ts";
 import { createLogger, type Logger } from "./log.ts";
 import { loadOrCreateMasterKey } from "./secrets.ts";
 
@@ -60,7 +61,8 @@ export async function createRuntime(
 			: fixedFaceProvision(overrides.faces, config.modelDir));
 	// The settings page shows the state of the models, download progress included.
 	faceModels.onChange(() => events.publish({ type: "system" }));
-	const closeTasks: (() => Promise<void>)[] = [];
+	const imaging = createImagingWorker();
+	const closeTasks: (() => Promise<void>)[] = [imaging.close];
 	const ctx: AppContext = {
 		config,
 		db: database.db,
@@ -68,6 +70,7 @@ export async function createRuntime(
 		databaseLocation: database.location,
 		withStaging: database.withStaging,
 		blobs,
+		imaging,
 		get faces() {
 			return faceModels.engine;
 		},

@@ -10,7 +10,12 @@
   },
   "formatter": {
     "enabled": true,
-    "includes": ["**", "!site/src/data/bench.json", "!**/*.md"],
+    "includes": [
+      "**",
+      "!site/src/data/bench.json",
+      "!test/supabase/supabase/config.jsonc",
+      "!**/*.md"
+    ],
     "indentStyle": "tab",
     "lineWidth": 100
   },

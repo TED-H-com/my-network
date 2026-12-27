@@ -1,7 +1,6 @@
 import sharp from "sharp";
 import { AppError } from "../../shared/errors.ts";
 import {
-	fullFrameQuad,
 	isConvexQuad,
 	type Quad,
 	quadOutputSize,
@@ -9,8 +8,8 @@ import {
 	quadSignedArea,
 } from "../../shared/geometry.ts";
 import type { EncodedImage } from "./normalize.ts";
-import { loadOpenCv, withCvResources } from "./opencv.ts";
 import type { WarpOptions } from "./types.ts";
+import { type ImagingWorker, standaloneWorker } from "./worker.ts";
 
 function outputSize(quad: Quad, maxSide: number) {
 	if (!quadSchema.safeParse(quad).success || !Number.isSafeInteger(maxSide) || maxSide < 1) {
@@ -32,7 +31,8 @@ function outputSize(quad: Quad, maxSide: number) {
 	return { width, height };
 }
 
-export async function warpCard(
+export async function warpWith(
+	worker: ImagingWorker,
 	image: Uint8Array,
 	quad: Quad,
 	options: WarpOptions = {},
@@ -43,34 +43,15 @@ export async function warpCard(
 	}
 	const { width, height } = outputSize(quad, maxSide);
 	const { data, info } = await decode(image);
-	const cv = await loadOpenCv();
+	const pixels = await worker.run({
+		kind: "warp",
+		data,
+		width: info.width,
+		height: info.height,
+		quad,
+		output: { width, height },
+	});
 	try {
-		const pixels = withCvResources((own) => {
-			const src = own(cv.matFromArray(info.height, info.width, cv.CV_8UC3, data));
-			const dst = own(new cv.Mat());
-			const corners = (q: Quad) =>
-				own(
-					cv.matFromArray(
-						4,
-						1,
-						cv.CV_32FC2,
-						q.flatMap(({ x, y }) => [x, y]),
-					),
-				);
-			const map = own(
-				cv.getPerspectiveTransform(corners(quad), corners(fullFrameQuad(width, height))),
-			);
-			cv.warpPerspective(
-				src,
-				dst,
-				map,
-				new cv.Size(width, height),
-				cv.INTER_LINEAR,
-				cv.BORDER_REPLICATE,
-			);
-			// WASM memory can move during a concurrent request while Sharp encodes.
-			return Buffer.from(dst.data);
-		});
 		const result = await sharp(pixels, { raw: { width, height, channels: 3 } })
 			.rotate(rotation)
 			.toColourspace("srgb")
@@ -87,6 +68,8 @@ export async function warpCard(
 	}
 }
 
+export const warpCard = warpWith.bind(null, standaloneWorker);
+
 async function decode(image: Uint8Array) {
 	try {
 		return await sharp(image, { failOn: "error", limitInputPixels: 80_000_000 })
@@ -94,7 +77,7 @@ async function decode(image: Uint8Array) {
 			.flatten({ background: "#ffffff" })
 			.toColourspace("srgb")
 			.raw()
-			.toBuffer({ resolveWithObject: true });
+			.toUint8Array();
 	} catch (cause) {
 		throw new AppError("unsupported_media", "Could not read the card image", { cause });
 	}
