@@ -41,6 +41,96 @@ async function seed(installation: Installation, local: string) {
 	return personDetailSchema.parse(await response.json());
 }
 
+test("typing leaves unrelated role fields untouched and keeps the caret", async ({
+	page,
+	installation: { api },
+}) => {
+	const created = await api.post("/api/people", {
+		data: { baseUpdatedAt: null, edit: wangDaming() },
+	});
+	expect(created.status()).toBe(201);
+	await page.goto(`/people/${(await created.json()).id}/edit`);
+
+	// React reads a controlled text input's value when reconciling the field. Count those
+	// reads on each untouched department without adding instrumentation to the editor.
+	async function watchDepartment(n: number) {
+		return pair(role(page, n), "部門")
+			.getByLabel("中文／原文")
+			.evaluateHandle((input) => {
+				const value = Object.getOwnPropertyDescriptor(input, "value");
+				if (!value?.get) throw new Error("Expected a controlled input");
+				const read = value.get;
+				// Limit counting to input dispatch, since Playwright also reads values for traces.
+				let typing = false;
+				document.addEventListener(
+					"input",
+					() => {
+						typing = true;
+					},
+					true,
+				);
+				document.addEventListener("input", () => {
+					typing = false;
+				});
+				let reads = 0;
+				Object.defineProperty(input, "value", {
+					...value,
+					get() {
+						if (typing) reads++;
+						return read.call(this);
+					},
+				});
+				return () => reads;
+			});
+	}
+	const first = await watchDepartment(1);
+	const second = await watchDepartment(2);
+	const nickname = page.getByLabel("暱稱");
+	await nickname.pressSequentially("Ada");
+	await expect(nickname).toBeFocused();
+	await expect(nickname).toHaveValue("Ada");
+	expect(await first.evaluate((reads) => reads())).toBe(0);
+	expect(await second.evaluate((reads) => reads())).toBe(0);
+
+	const title = pair(role(page, 1), "職稱").first().getByLabel("中文／原文");
+	await title.press("Home");
+	await title.pressSequentially("AB");
+	await expect(title).toBeFocused();
+	await expect(title).toHaveValue("AB董事長");
+	await expect(title).toHaveJSProperty("selectionStart", 2);
+	expect(await second.evaluate((reads) => reads())).toBe(0);
+});
+
+test("Save follows blank titles and the title history limit while typing in English", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+	const titles = Array.from({ length: 50 }, (_, i) => ({ local: `Title ${i}` }));
+	const edit = person({ local: "Ada" }, { identities: [identity({ local: "Shop" }, titles)] });
+	const created = await api.post("/api/people", { data: { baseUpdatedAt: null, edit } });
+	expect(created.status()).toBe(201);
+	await page.goto(`/people/${(await created.json()).id}/edit`);
+	const title = pair(page, "Title").first().getByLabel("Local script");
+	const save = button(page, "Save");
+	await expect(save).toBeEnabled();
+	const original = await title.inputValue();
+	await title.fill("");
+	await expect(
+		page.getByText("Fill in each title and contact detail or remove blank entries."),
+	).toBeVisible();
+	await expect(save).toBeDisabled();
+	await title.press("A");
+	const limit = page.getByText(/up to 50 titles including past titles/);
+	await expect(limit).toBeVisible();
+	await expect(save).toBeDisabled();
+	await page.getByLabel("Nickname").fill("A");
+	await expect(save).toBeDisabled();
+	await title.fill(` ${original} `);
+	await expect(limit).toHaveCount(0);
+	await expect(save).toBeEnabled();
+});
+
 test("two bilingual roles, title history, digital cards and verbatim vCard address", async ({
 	installation,
 	page,

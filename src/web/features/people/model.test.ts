@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cardSvgQuerySchema, peopleQuerySchema } from "../../../shared/api.ts";
 import { bilingual } from "../../../shared/bilingual.ts";
-import { emptyPersonEdit } from "../../../shared/edit.ts";
+import { emptyPersonEdit, identityEditSchema, personEditSchema } from "../../../shared/edit.ts";
 import { type Contact, type PersonCard, personDetailSchema } from "../../../shared/model.ts";
 import { digitalUrls, peopleUrl } from "../../data/people.ts";
 import { translate } from "../../i18n/index.tsx";
@@ -9,17 +9,16 @@ import {
 	changedFields,
 	contactLink,
 	earliest,
+	editorChecks,
 	filters,
 	implicitPerson,
 	newContact,
 	newRole,
 	newTitle,
-	preserveTitles,
 	replaceAt,
 	snapshot,
 	toggle,
 	updateRole,
-	validation,
 } from "./model.ts";
 
 describe("implicit desktop selection", () => {
@@ -104,29 +103,87 @@ describe("editable people", () => {
 			...base,
 			identities: [{ ...role, titles: [{ ...title, title: bilingual("總編", "Chief") }] }],
 		};
-		const saved = preserveTitles(base, edited);
+		const { preserveTitles } = editorChecks(base);
+		const saved = preserveTitles(edited);
 		expect(saved.identities[0]?.titles).toEqual([
 			{ ...newTitle(), title: bilingual("總編", "Chief") },
 			{ ...title, isCurrent: false },
 		]);
-		expect(preserveTitles(base, base)).toEqual(base);
-		expect(preserveTitles(saved, saved)).toEqual(saved);
+		expect(preserveTitles(base)).toEqual(base);
+		expect(editorChecks(saved).preserveTitles(saved)).toEqual(saved);
 		expect(edited.identities[0]?.titles).toHaveLength(1);
 		expect(changedFields(base, { ...saved, note: "new" })).toEqual(["note", "identities"]);
 	});
 	it("rejects blanks that the server would drop, invalid dates and excess fields", () => {
-		expect(validation(base, base)).toBeNull();
-		expect(validation(base, emptyPersonEdit())).toBe("people.substance");
-		expect(validation(base, { ...base, contacts: [newContact()] })).toBe("people.blank");
-		expect(validation(base, { ...base, identities: [{ ...role, titles: [newTitle()] }] })).toBe(
+		const { validation } = editorChecks(base);
+		expect(validation(base)).toBeNull();
+		expect(validation(emptyPersonEdit())).toBe("people.substance");
+		expect(validation({ ...base, contacts: [newContact()] })).toBe("people.blank");
+		expect(validation({ ...base, identities: [{ ...role, titles: [newTitle()] }] })).toBe(
 			"people.blank",
 		);
-		expect(validation(base, { ...base, identities: [{ ...newRole(true), note: "text" }] })).toBe(
+		expect(validation({ ...base, identities: [{ ...newRole(true), note: "text" }] })).toBe(
 			"people.emptyRole",
 		);
-		expect(validation(base, { ...base, nextFollowupDate: "2026-02-29" })).toBe("people.limits");
-		expect(validation(base, { ...base, name: bilingual("a".repeat(501)) })).toBe("people.limits");
-		expect(validation(base, { ...emptyPersonEdit(), contacts: [address] })).toBeNull();
+		expect(validation({ ...base, nextFollowupDate: "2026-02-29" })).toBe("people.limits");
+		expect(validation({ ...base, name: bilingual("a".repeat(501)) })).toBe("people.limits");
+		expect(validation({ ...emptyPersonEdit(), contacts: [address] })).toBeNull();
+	});
+	it("checks each changed role once and reuses title history across unrelated edits", () => {
+		const draft = { ...base, identities: [role, newRole(false)] };
+		const { validation, preserveTitles } = editorChecks(draft);
+		const parse = vi.spyOn(identityEditSchema, "safeParse");
+		try {
+			expect(validation(draft)).toBeNull();
+			expect(parse).toHaveBeenCalledTimes(2);
+			for (const nickname of ["A", "Ad", "Ada"]) {
+				expect(validation({ ...draft, nickname })).toBeNull();
+			}
+			expect(parse).toHaveBeenCalledTimes(2);
+
+			const renamed = { ...role, titles: [{ ...title, title: bilingual("總編") }] };
+			const edit = { ...draft, identities: updateRole(draft.identities, 0, renamed) };
+			expect(edit.identities[1]).toBe(draft.identities[1]);
+			expect(validation(edit)).toBeNull();
+			const saved = preserveTitles(edit);
+			expect(saved.identities[0]?.titles).toHaveLength(2);
+			expect(parse).toHaveBeenCalledTimes(3);
+
+			const noted = {
+				...edit,
+				identities: updateRole(edit.identities, 0, { ...renamed, note: "編輯部" }),
+			};
+			expect(validation(noted)).toBeNull();
+			expect(preserveTitles(noted).identities[0]?.titles).toBe(saved.identities[0]?.titles);
+			expect(parse).toHaveBeenCalledTimes(4);
+		} finally {
+			parse.mockRestore();
+		}
+	});
+	it("matches document limits and gives blank and empty fields priority", () => {
+		const { validation } = editorChecks(base);
+		const most = { ...base, identities: Array.from({ length: 100 }, () => newRole(false)) };
+		expect(personEditSchema.safeParse(most).success).toBe(true);
+		expect(validation(most)).toBeNull();
+		for (const draft of [
+			{ ...base, identities: Array.from({ length: 101 }, () => newRole(false)) },
+			{ ...base, contacts: Array(101).fill(address) },
+			{
+				...base,
+				tags: [...base.tags, { name: "", source: "user" as const, category: "custom" as const }],
+			},
+			{ ...base, identities: [{ ...role, startDate: "2025-02-29" }] },
+		]) {
+			expect(personEditSchema.safeParse(draft).success).toBe(false);
+			expect(validation(draft)).toBe("people.limits");
+		}
+		const empty = { ...newRole(true), note: "text" };
+		const draft = { ...emptyPersonEdit(), identities: [empty], nextFollowupDate: "invalid" };
+		expect(validation({ ...draft, identities: [empty, { ...role, titles: [newTitle()] }] })).toBe(
+			"people.blank",
+		);
+		expect(validation(draft)).toBe("people.substance");
+		expect(validation({ ...draft, nickname: "A" })).toBe("people.emptyRole");
 	});
 	it("changes the primary role and removes only the selected entry", () => {
 		const roles = updateRole([role, newRole(false)], 1, newRole(true));

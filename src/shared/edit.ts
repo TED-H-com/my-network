@@ -38,6 +38,7 @@ export const titleEditSchema = z.object({
 export type TitleEdit = z.infer<typeof titleEditSchema>;
 
 export const ROLE_LIMITS = { titles: 50, contacts: 100, cards: 500 } as const;
+export const PERSON_LIMITS = { identities: 100, contacts: 100, tags: 200 } as const;
 
 export const identityEditSchema = z.object({
 	id: z.string().nullable(),
@@ -76,10 +77,10 @@ export const personEditSchema = z.object({
 	nextFollowupDate: dateOrNull,
 	nextFollowupNote: text(2000),
 	avatarFaceId: z.string().nullable(),
-	identities: z.array(identityEditSchema).max(100),
+	identities: z.array(identityEditSchema).max(PERSON_LIMITS.identities),
 	/** Personal contact details that belong to no single identity. */
-	contacts: z.array(contactEditSchema).max(100),
-	tags: z.array(tagEditSchema).max(200),
+	contacts: z.array(contactEditSchema).max(PERSON_LIMITS.contacts),
+	tags: z.array(tagEditSchema).max(PERSON_LIMITS.tags),
 });
 export type PersonEdit = z.infer<typeof personEditSchema>;
 
