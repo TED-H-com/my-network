@@ -66,6 +66,7 @@ export async function createRuntime(
 		db: database.db,
 		dialect: database.dialect,
 		databaseLocation: database.location,
+		withStaging: database.withStaging,
 		blobs,
 		get faces() {
 			return faceModels.engine;

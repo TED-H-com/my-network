@@ -172,17 +172,17 @@ export function applyImport(
 	return request("/api/import/apply", api.importReportSchema, { ...post, body });
 }
 
-// The staged upload envelope is being introduced separately from the manifest.
+// A server predating upload IDs returns just the manifest.
 const manifest = api.backupManifestSchema.extend({ picturesIncluded: z.boolean().optional() });
-const inspectionSchema = z.object({
-	manifest,
-	uploadId: z.string().min(1),
-	expiresAt: z.iso.datetime(),
-});
 const report = api.restoreReportSchema.extend({ picturesIncluded: z.boolean().optional() });
 export type Inspection =
-	| z.infer<typeof inspectionSchema>
-	| { manifest: z.infer<typeof manifest>; uploadId: null; expiresAt: null };
+	| {
+			manifest: z.infer<typeof manifest>;
+			uploadId: string;
+			expiresAt: string;
+			upgradeTo?: string | undefined;
+	  }
+	| { manifest: z.infer<typeof manifest>; uploadId: null; expiresAt: null; upgradeTo?: undefined };
 export type Report = z.infer<typeof report>;
 export interface Upload {
 	file: File;
@@ -214,22 +214,12 @@ function upload({ file, signal, progress }: Upload, path: string, field: string)
 }
 
 export async function inspectBackup(input: Upload): Promise<Inspection> {
-	const path = "/api/backup/inspect";
-	try {
-		return inspectionSchema.parse(await upload(input, path, "file"));
-	} catch (error) {
-		// Older servers explicitly reject the new field and never retain the archive.
-		if (
-			!(
-				error instanceof ApiError &&
-				error.status === 400 &&
-				error.message === "A complete backup field is required"
-			)
-		)
-			throw error;
-		const result = manifest.parse(await upload(input, path, "backup"));
-		return { manifest: result, uploadId: null, expiresAt: null };
-	}
+	const result = await upload(input, "/api/backup/inspect", "backup");
+	const inspection = api.backupInspectionSchema.safeParse(result);
+	if (!inspection.success)
+		return { manifest: manifest.parse(result), uploadId: null, expiresAt: null };
+	const { uploadId, expiresAt, upgradeTo, ...details } = inspection.data;
+	return { manifest: details, uploadId, expiresAt, upgradeTo };
 }
 export async function restoreBackup(input: Upload, inspection: Inspection): Promise<Report> {
 	const path = "/api/backup/restore";

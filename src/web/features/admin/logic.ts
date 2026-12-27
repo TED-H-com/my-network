@@ -145,6 +145,8 @@ export function pictureStatus(inspection: Inspection, report?: Report) {
 }
 export function uploadError(error: Error | null, t: TranslateFn) {
 	if (!(error instanceof ApiError)) return undefined;
+	if (error.reason === "backup_newer") return t("admin.backupNewer");
+	if (error.reason === "backup_unknown_schema") return t("admin.backupUnknown");
 	const limit = error.details.maxBytes;
 	if (error.status === 413)
 		return typeof limit === "number"

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
+import { schemaVersion } from "../../src/server/db/connect.ts";
 import { storageInfoSchema } from "../../src/shared/api.ts";
 import { MOCK_API_KEY } from "../../tools/mock-upstream/server.ts";
 import { renderTestCard } from "../helpers/images.ts";
@@ -180,6 +181,27 @@ test("download all five contact formats with Chinese addresses", async ({ page, 
 		if (ext === "csv") expect(content).toContain(address);
 		if (ext === "json") expect(content).toContain(name);
 	}
+});
+
+test("shows the v0.1.0 schema upgrade before restore and lists the restored people", async ({
+	installation: _installation,
+	page,
+}) => {
+	await page.goto("/export");
+	await page.getByLabel("選擇備份 ZIP").setInputFiles("test/fixtures/backups/v0.1.0.zip");
+	await button(page, "檢查備份").click();
+	await expect(
+		page.getByText(`還原時會自動升級資料庫版本（0001_initial → ${schemaVersion("sqlite")}）。`),
+	).toBeVisible();
+	await check(page);
+	await button(page, "還原").click();
+	await confirm(page);
+	await expect(page.getByRole("heading", { name: "還原完成" })).toBeVisible();
+	await check(page);
+	await page.goto("/people");
+	await expect(page.getByText("沐知嶼", { exact: true })).toBeVisible();
+	await expect(page.getByText("榆映澗", { exact: true })).toBeVisible();
+	await check(page);
 });
 
 test("backup, inspect and restore on a second installation", async ({
