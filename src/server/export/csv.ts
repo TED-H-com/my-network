@@ -1,7 +1,9 @@
 import type { Bilingual } from "../../shared/bilingual.ts";
 import type { Contact, Identity, PersonDetail } from "../../shared/model.ts";
+import { PHONE_KINDS } from "../../shared/vocab.ts";
 import { dialString } from "./content-line.ts";
 import { type ExportLabels, type ExportLanguage, exportLabels } from "./labels.ts";
+import { titleOrder } from "./transfer.ts";
 import {
 	addressBookName,
 	heldTitles,
@@ -14,7 +16,7 @@ import {
 const UTF8_BOM = "\uFEFF";
 const CRLF = "\r\n";
 
-export const CSV_HEADERS: readonly string[] = [
+export const LEGACY_CSV_HEADERS: readonly string[] = [
 	"person_id",
 	"name_local",
 	"name_latin",
@@ -47,6 +49,13 @@ export const CSV_HEADERS: readonly string[] = [
 	"next_followup",
 	"followup_note",
 	"note",
+];
+
+export const CSV_HEADERS: readonly string[] = [
+	...LEGACY_CSV_HEADERS,
+	"title_order",
+	"contact_metadata",
+	"tag_categories",
 ];
 
 // Column names and order of Google Contacts' own CSV export; labels are joined by " ::: ".
@@ -121,24 +130,39 @@ function phone(c: Contact) {
 	return c.extension.trim() ? `${number} x${c.extension.trim()}` : number;
 }
 
+// Keep ordinary cells readable. Use a JSON list only if joining would lose a
+// boundary, a literal missing-side marker or a leading bracket.
+function list(values: string[], separator = "; ", paired = false) {
+	if (!values.length) return "";
+	const parts = values.map((value) => (paired && !value ? "—" : value));
+	const joined = parts.join(separator);
+	const split = joined.split(separator);
+	const ambiguous = parts.length !== split.length || parts.some((part, i) => part !== split[i]);
+	return ambiguous || joined.startsWith("[") || (paired && values.includes("—"))
+		? JSON.stringify(values)
+		: joined;
+}
+
 // Missing sides occupy a slot only when the column also has real values.
 function paired(values: readonly Bilingual[], separator: string) {
 	return (["local", "latin"] as const).map((side) =>
-		values.some((v) => v[side]) ? values.map((v) => v[side] || "—").join(separator) : "",
+		values.some((v) => v[side])
+			? list(
+					values.map((v) => v[side]),
+					separator,
+					true,
+				)
+			: "",
 	);
 }
 
 function buildIdentityRow(person: PersonDetail, id: Identity | null) {
-	const contacts = (id?.contacts ?? person.contacts).filter((c) => c.status !== "retired");
+	const all = id?.contacts ?? person.contacts;
+	const contacts = all.filter((c) => c.status !== "retired");
 	const values = (
 		kind: Contact["kind"],
 		read: (c: Contact) => string = (c) => c.value || c.normalized,
-	) =>
-		contacts
-			.filter((c) => c.kind === kind)
-			.map(read)
-			.filter(Boolean)
-			.join("; ");
+	) => list(contacts.filter((c) => c.kind === kind).map(read));
 	const titles = (current: boolean) =>
 		paired(
 			(id?.titles ?? []).filter((t) => t.isCurrent === current).map((t) => t.title),
@@ -147,10 +171,27 @@ function buildIdentityRow(person: PersonDetail, id: Identity | null) {
 	const addresses = contacts
 		.filter((c) => c.kind === "address")
 		.map((c) => ({ local: c.value, latin: c.valueLatin }));
-	const other = contacts
-		.filter((c) => !["phone", "mobile", "fax", "address", "email", "website"].includes(c.kind))
-		.map((c) => `${c.kind}:${c.value || c.normalized}`)
-		.join("; ");
+	const other = list(
+		contacts
+			.filter((c) => !["phone", "mobile", "fax", "address", "email", "website"].includes(c.kind))
+			.map((c) => `${c.kind}:${c.value || c.normalized}`),
+	);
+	// Active values stay in their spreadsheet columns. Record their order, labels
+	// and any text that differs from the dial string. Retired values stay off
+	// the active lists so they cannot be mistaken for current numbers.
+	const metadata = all.map((c) => ({
+		kind: c.kind,
+		label: c.label || undefined,
+		extension: c.extension || undefined,
+		primary: c.isPrimary || undefined,
+		retired: c.status === "retired" || undefined,
+		value:
+			c.status === "retired" || (PHONE_KINDS.includes(c.kind) && phone(c) !== c.value) || !c.value
+				? c.value
+				: undefined,
+		valueLatin:
+			c.kind !== "address" || c.status === "retired" ? c.valueLatin || undefined : undefined,
+	}));
 	return [
 		person.id,
 		person.name.local,
@@ -176,12 +217,15 @@ function buildIdentityRow(person: PersonDetail, id: Identity | null) {
 		...paired(addresses, " ::: "),
 		values("website"),
 		other,
-		person.tags.map((t) => t.name).join("; "),
+		list(person.tags.map((t) => t.name)),
 		person.lastContactedDate ?? "",
 		person.nextFollowupDate ?? "",
 		person.nextFollowupNote,
 		person.note,
-	];
+		id ? titleOrder(id) : "",
+		JSON.stringify(metadata),
+		person.tags.map((t) => t.category).join("; "),
+	].map((value) => (value.startsWith("'") ? `'${value}` : value));
 }
 
 export function toCsv(people: readonly PersonDetail[]): string {

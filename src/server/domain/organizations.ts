@@ -149,12 +149,23 @@ export async function resolveOrganization(
 	name: Bilingual,
 	kind: OrgKind,
 	change: ChangeContext,
+	exact = false,
 ): Promise<string | null> {
 	const local = name.local.trim();
 	const latin = name.latin.trim();
 	if (local === "" && latin === "") return null;
 
-	const existing = await findOrganizationByName(db, { local, latin });
+	const existing = exact
+		? await db
+				.selectFrom("organization")
+				.selectAll()
+				.where("status", "=", "active")
+				.where("name_local", "=", local)
+				.where("name_latin", "=", latin)
+				.where("kind", "=", kind)
+				.orderBy("id")
+				.executeTakeFirst()
+		: await findOrganizationByName(db, { local, latin });
 	if (existing === undefined)
 		return insertOrganization(db, at, { name: { local, latin }, kind }, change);
 

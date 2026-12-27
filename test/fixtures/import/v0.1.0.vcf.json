@@ -1,0 +1,85 @@
+{
+  "format": "vcard",
+  "encoding": "utf-8",
+  "contacts": [
+    {
+      "position": 1,
+      "draft": {
+        "person": {
+          "name": {
+            "local": "王大明",
+            "latin": "David Wang"
+          },
+          "reading": "Wang",
+          "nickname": "@Dave"
+        },
+        "identities": [
+          {
+            "organization": {
+              "local": "範例科技",
+              "latin": "Example Co."
+            },
+            "organizationKind": "company",
+            "department": {
+              "local": "研發",
+              "latin": "R&D"
+            },
+            "titles": [
+              {
+                "local": "經理",
+                "latin": "Manager"
+              },
+              {
+                "local": "助理",
+                "latin": "Assistant"
+              }
+            ],
+            "contacts": [
+              {
+                "kind": "phone",
+                "value": "02 12345678",
+                "label": "",
+                "extension": "42",
+                "valueLatin": ""
+              }
+            ],
+            "isPrimary": true,
+            "identityId": null,
+            "organizationId": null,
+            "historyDecision": null
+          }
+        ],
+        "sharedContacts": [
+          {
+            "kind": "wechat",
+            "value": "@test",
+            "label": "Home",
+            "extension": "",
+            "valueLatin": ""
+          }
+        ],
+        "tags": [],
+        "uncertain": [],
+        "otherText": []
+      },
+      "note": "=1, \"two\"\n三",
+      "tags": ["朋友"],
+      "photo": null,
+      "lastContactedDate": "2025-02-02",
+      "nextFollowupDate": "2026-01-15",
+      "nextFollowupNote": "Call",
+      "roles": [
+        {
+          "isCurrent": true,
+          "startDate": "2023-01-01",
+          "endDate": null,
+          "note": "Board",
+          "pastTitles": [1]
+        }
+      ],
+      "extras": [],
+      "skipped": ["Retired fax 55567"]
+    }
+  ],
+  "unmappedColumns": []
+}

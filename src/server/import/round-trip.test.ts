@@ -74,10 +74,10 @@ it("reassembles nonadjacent native CSV rows, pairs scripts, reverses only neutra
 						isPrimary: true,
 						titles: main.titles.map((t) => t.title),
 						contacts: [
-							{ kind: "phone", value: "+886212345678", extension: "42" },
+							{ kind: "phone", value: "02 12345678", extension: "42" },
 							{ kind: "email", value: "work@example.test" },
-							{ kind: "website", value: "https://example.test/a b" },
 							{ kind: "address", value: street, valueLatin: latin },
+							{ kind: "website", value: "https://example.test/a b" },
 							{ kind: "line", value: "@example" },
 						],
 					},
@@ -87,7 +87,7 @@ it("reassembles nonadjacent native CSV rows, pairs scripts, reverses only neutra
 						department: bilingual(),
 						isPrimary: false,
 						titles: [bilingual("教授", "Professor")],
-						contacts: [],
+						contacts: [{ kind: "fax", value: "55567" }],
 					},
 				],
 			},
@@ -202,7 +202,7 @@ it.each(["label", "pause", "android"] as const)(
 			tags: ["朋友", "Co-worker"],
 			lastContactedDate: sample.lastContactedDate,
 			nextFollowupDate: sample.nextFollowupDate,
-			skipped: ["Retired fax 55567"],
+			skipped: [],
 			draft: {
 				person: expected,
 				sharedContacts: accounts.map((kind) => ({ kind, value: "@test", label: "Account" })),
@@ -230,7 +230,7 @@ it.each(["label", "pause", "android"] as const)(
 						organization: prior.organization?.name,
 						isPrimary: false,
 						titles: [bilingual("教授", "Professor")],
-						contacts: [],
+						contacts: [{ kind: "fax", value: "55567" }],
 					},
 				],
 			},
@@ -470,7 +470,16 @@ it("leaves a period in the note when two roles go by the name it gives, or it sa
 		"Role period (Example Co.): 2020-01-01 to present",
 		"Role period (Example Co.): ? to 2031-01-01",
 	];
-	const row = parseImportFile(Buffer.from(text)).contacts[0];
+	const current = parseImportFile(Buffer.from(text)).contacts[0];
+	expect(current?.roles).toEqual([
+		{ ...active, startDate: first.startDate },
+		{ ...active, endDate: second.endDate },
+	]);
+	expect(current?.note).toBe("");
+	// Before structured history, the reader could only use unambiguous names.
+	const legacy = (vcf: string) =>
+		vcf.replace(/^X-MYNETWORK-METADATA:.*(?:\r\n .*)*\r\n/gm, "").replace("summary.NOTE:", "NOTE:");
+	const row = parseImportFile(Buffer.from(legacy(text))).contacts[0];
 	expect(row?.roles).toEqual([active, active]);
 	expect(row?.note).toBe(lines.join("\n"));
 
@@ -480,7 +489,8 @@ it("leaves a period in the note when two roles go by the name it gives, or it sa
 		language: "en",
 	});
 	const read = (note: string) =>
-		parseImportFile(Buffer.from(alone.replace(/NOTE:.*\r\n/, `NOTE:${note}\r\n`))).contacts[0];
+		parseImportFile(Buffer.from(legacy(alone).replace(/NOTE:.*\r\n/, `NOTE:${note}\r\n`)))
+			.contacts[0];
 	// As written, then with each thing that makes it something else.
 	expect(read("Role period (Example Co.): 2020-01-01 to present")).toMatchObject({
 		note: "",
@@ -555,7 +565,7 @@ it("round trips native role history, separate notes, paired lists and personal o
 		contacts: [contact("email", "home@example.test", { identityId: null })],
 	});
 	const csv = toCsv([value]);
-	expect(csv.includes("55567")).toBe(false);
+	expect(csv.includes("55567")).toBe(true);
 	const row = parseImportFile(Buffer.from(csv)).contacts[0];
 	expect(row?.note).toBe(value.note);
 	expect(row?.nextFollowupNote).toBe(value.nextFollowupNote);
@@ -567,7 +577,7 @@ it("round trips native role history, separate notes, paired lists and personal o
 			note: old.note,
 			pastTitles: [0],
 		},
-		{ ...active, pastTitles: [3] },
+		{ ...active, pastTitles: [1] },
 	]);
 	expect(row?.roles.length).toBe(row?.draft.identities.length);
 	expect(row?.draft.identities.map((r) => r.isPrimary)).toEqual([false, true]);
@@ -575,9 +585,9 @@ it("round trips native role history, separate notes, paired lists and personal o
 		[bilingual("教授", "Professor")],
 		[
 			bilingual("經理", "Manager"),
+			bilingual("前任", "Lead"),
 			bilingual("", "Advisor"),
 			bilingual("顧問", ""),
-			bilingual("前任", "Lead"),
 		],
 	]);
 	const email = (value: string) => ({
@@ -587,7 +597,10 @@ it("round trips native role history, separate notes, paired lists and personal o
 		valueLatin: "",
 		extension: "",
 	});
-	expect(row?.draft.identities[0]?.contacts).toEqual([email("past@example.test")]);
+	expect(row?.draft.identities[0]?.contacts).toEqual([
+		{ ...email("55567"), kind: "fax" },
+		email("past@example.test"),
+	]);
 	expect(row?.draft.identities[1]?.contacts).toEqual([
 		email("work@example.test"),
 		{ kind: "address", label: "", value: "台北; 八樓", valueLatin: "", extension: "" },
@@ -621,8 +634,8 @@ it("aligns complete vCard history with sorted roles and leaves literal title sep
 		{ ...active, isCurrent: false, pastTitles: [0] },
 		{ ...active, isCurrent: false },
 	]);
-	expect(row?.draft.identities[1]?.contacts).toEqual([]);
-	expect(row?.skipped).toEqual(["Retired fax 55567"]);
+	expect(row?.draft.identities[1]?.contacts).toMatchObject([{ kind: "fax", value: "55567" }]);
+	expect(row?.skipped).toEqual([]);
 });
 
 it.each(["en", "zh-TW"] as const)(
@@ -690,3 +703,126 @@ it("restores a 3.0 primary role with only a past title and no visible ORG or TIT
 	expect(row?.roles).toEqual([{ ...active, pastTitles: [0] }]);
 	expect(row?.draft.identities[0]?.titles).toEqual([bilingual("", "Lead")]);
 });
+
+it.each(["en", "zh-TW"] as const)(
+	"keeps a department-only final role and its full %s multiline remark",
+	(language) => {
+		const last = role({
+			id: "b",
+			organization: null,
+			department: bilingual("志工隊", "Volunteers"),
+			titles: [],
+			isPrimary: false,
+			note: "First\n\nLast\n  Indented",
+		});
+		const value = person({ ...sample, identities: [main, last] });
+		const text = toVCards([value], { ...options, version: "3.0", language });
+		expect(text).not.toContain("X-MYNETWORK");
+		const row = parseImportFile(Buffer.from(text)).contacts[0];
+		expect(row?.draft.identities[1]).toMatchObject({
+			organization: bilingual(),
+			department: last.department,
+		});
+		expect(row?.roles[1]?.note).toBe(last.note);
+		expect(row?.note).toBe(value.note);
+		expect(row?.nextFollowupDate).toBe(value.nextFollowupDate);
+	},
+);
+
+it("keeps adjacent single-script streets apart from each other and a bilingual 3.0 address", () => {
+	const contacts = [
+		contact("address", "台北市1號"),
+		contact("address", "", { valueLatin: "2 Other Road" }),
+		contact("address", "高雄市3號", { valueLatin: "3 Third St" }),
+	];
+	const value = person({ identities: [role({ contacts })] });
+	const row = parseImportFile(Buffer.from(toVCards([value], { ...options, version: "3.0" })))
+		.contacts[0];
+	expect(
+		row?.draft.identities[0]?.contacts.map(({ value, valueLatin }) => [value, valueLatin]),
+	).toEqual(contacts.map((c) => [c.value, c.valueLatin]));
+});
+
+it("splits Latin titles on the Google export template and keeps a third-party job title whole", () => {
+	const titles = [title("", "Manager"), title("", "Advisor")];
+	const value = person({ identities: [role({ titles })] });
+	const read = (csv: string) =>
+		parseImportFile(Buffer.from(csv)).contacts[0]?.draft.identities[0]?.titles;
+	expect(read(toGoogleCsv([value], { prefer: "latin" }))).toEqual(titles.map((t) => t.title));
+	expect(read("First Name,Organization Title\nAda,Sales / Marketing Manager")).toEqual([
+		bilingual("", "Sales / Marketing Manager"),
+	]);
+});
+
+it("requires a single My Network PRODID and 4.0 before reading transfer metadata", () => {
+	const card = toVCards([person({ identities: [prior], nextFollowupNote: "Reminder" })], {
+		...options,
+		version: "4.0",
+	});
+	const product = `PRODID:${options.productId}`;
+	const read = (text: string) => parseImportFile(Buffer.from(text)).contacts[0];
+	expect(read(card)?.nextFollowupNote).toBe("Reminder");
+	for (const changed of [
+		card.replace(product, ""),
+		card.replace(product, "PRODID:-//Other My Network//1//EN"),
+		card.replace(product, `${product}\r\nPRODID:Other`),
+		card.replace("VERSION:4.0", "VERSION:3.0"),
+		card.replace('{"version":1', '{"version":2'),
+	]) {
+		const row = read(changed);
+		expect(row?.native).toBeUndefined();
+		expect(row?.skipped).toContain("Retired fax 55567");
+	}
+	expect(read(card.replace("David Wang", "David Li"))?.draft.person.name.latin).toBe("David Li");
+});
+
+it.each(["4.0", "csv"] as const)(
+	"preserves %s literal lists, point state, tag categories and exact title order",
+	(format) => {
+		const titles = [
+			title("—", "Lead / Chair", false),
+			title("評議 / 顧問", ""),
+			title("", "Advisor", false),
+		];
+		const addresses = [
+			contact("address", "南區 ::: 1號", { label: "HomePage", valueLatin: "South ::: 1" }),
+		];
+		const value = person({
+			nickname: "'=literal",
+			note: "Last contacted: 2025-01-01",
+			nextFollowupNote: "Meet\n\nAfter lunch",
+			identities: [role({ ...prior, isPrimary: true, titles, contacts: addresses })],
+			contacts: [
+				contact("other", "a; b", { identityId: null, status: "retired", label: "Old" }),
+				contact("wechat", "a; b", { identityId: null, isPrimary: true }),
+			],
+			tags: [
+				{ id: "a", category: "relationship", name: "starred", source: "user" },
+				{ id: "b", category: "custom", name: "a; b", source: "user" },
+			],
+		});
+		const bytes = Buffer.from(
+			format === "csv" ? toCsv([value]) : toVCards([value], { ...options, version: "4.0" }),
+		);
+		const row = parseImportFile(bytes).contacts[0];
+		expect(row?.skipped).toEqual([]);
+		expect(row?.draft.person.nickname).toBe(value.nickname);
+		expect(row?.note).toBe(value.note);
+		expect(row?.lastContactedDate).toBeNull();
+		expect(row?.nextFollowupNote).toBe(value.nextFollowupNote);
+		expect(row?.draft.tags).toEqual(value.tags.map(({ category, name }) => ({ category, name })));
+		expect(row?.roles[0]?.pastTitles).toEqual([0, 2]);
+		expect(row?.draft.identities[0]).toMatchObject({
+			isPrimary: true,
+			organizationKind: "academic",
+			titles: titles.map((t) => t.title),
+			contacts: [{ value: "南區 ::: 1號", valueLatin: "South ::: 1", label: "HomePage" }],
+		});
+		expect(
+			row?.draft.sharedContacts.map((point) => ({ ...point, ...row.native?.get(point) })),
+		).toMatchObject([
+			{ kind: "other", value: "a; b", status: "retired", label: "Old" },
+			{ kind: "wechat", value: "a; b", status: "active", isPrimary: true },
+		]);
+	},
+);

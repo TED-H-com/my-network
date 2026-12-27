@@ -47,6 +47,7 @@ export function parseImportFile(
 		const { person, identities, sharedContacts } = contact.draft;
 		if (
 			isEmptyBilingual(person.name) &&
+			!(contact.native && person.nickname.trim()) &&
 			!sharedContacts.length &&
 			!identities.some((i) => !isEmptyBilingual(i.organization) || i.contacts.length)
 		)

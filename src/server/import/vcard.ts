@@ -20,6 +20,7 @@ import {
 	structuredName,
 } from "./draft.ts";
 import { alternatives, readPeriod, readRoles, roleNames, variant } from "./roles.ts";
+import { nativeTags, pointState, restoreTitles } from "./transfer.ts";
 import type { ImportedContact, ImportedRole } from "./types.ts";
 
 function mimeType(bytes: Uint8Array) {
@@ -128,7 +129,7 @@ function isRetired(entry: Entry) {
 	return entry.params["X-STATUS"]?.toUpperCase() === "RETIRED";
 }
 
-function addresses({ card, labels, own }: CardFields, contact: ImportedContact) {
+function addresses({ card, labels, own, metadata }: CardFields, contact: ImportedContact) {
 	const result = new Map<ParsedVCardAddress, ExtractedContact>();
 	for (const group of alternatives(card.addresses)) {
 		// Never merge a retired alternative into a live address with the same ALTID.
@@ -148,7 +149,15 @@ function addresses({ card, labels, own }: CardFields, contact: ImportedContact) 
 			const retired = isRetired(address);
 			const first = paired.get(retired);
 			const value = addressText(retired ? null : contact, address, param || formatted);
-			const entry = detail("address", value, label(address));
+			const entry = metadata
+				? {
+						kind: "address" as const,
+						label: address.label,
+						extension: "",
+						value: address.language === "en" ? "" : address.street,
+						valueLatin: address.language === "en" ? address.street : "",
+					}
+				: detail("address", value, label(address));
 			if (first && !(first.value && entry.value) && !(first.valueLatin && entry.valueLatin)) {
 				first.value ||= entry.value;
 				first.valueLatin ||= entry.valueLatin;
@@ -192,9 +201,23 @@ function details(fields: CardFields, contact: ImportedContact) {
 		const work = !entry.label && entry.types.some((type) => /^work$/i.test(type));
 		return work || roles.length === 1 ? main : undefined;
 	}
+	let pointIndex = 0;
 	function place(entry: Entry, value: ExtractedContact) {
+		if (fields.metadata) {
+			const correction = fields.metadata.points[pointIndex++];
+			value.label = correction?.label ?? entry.label;
+			value.value = correction?.value ?? value.value;
+			value.valueLatin = correction?.valueLatin ?? value.valueLatin;
+			value.extension = correction?.extension ?? value.extension;
+			pointState(
+				contact,
+				value,
+				correction?.primary ?? entry.params.PREF === "1",
+				isRetired(entry),
+			);
+		}
 		if (!value.value.trim() && !value.valueLatin.trim()) return false;
-		if (isRetired(entry)) {
+		if (!fields.metadata && isRetired(entry)) {
 			contact.skipped.push(`Retired ${value.kind} ${value.value || value.valueLatin}`);
 			return false;
 		}
@@ -226,9 +249,12 @@ function details(fields: CardFields, contact: ImportedContact) {
 				: entry.types.some((t) => /^(cell|mobile)$/i.test(t))
 					? "mobile"
 					: "phone";
+			const value = entry.params["X-PRINTED"] ?? entry.value;
 			place(
 				entry,
-				detail(kind, entry.params["X-PRINTED"] ?? entry.value, label(entry), entry.extension),
+				fields.metadata
+					? { kind, value, valueLatin: "", label: entry.label, extension: entry.extension }
+					: detail(kind, value, label(entry), entry.extension),
 			);
 		} else if (key === "EMAIL" || key === "URL") {
 			const entry = key === "EMAIL" ? card.emails[email++] : card.urls[url++];
@@ -246,6 +272,7 @@ function details(fields: CardFields, contact: ImportedContact) {
 				previous &&
 				!previous.value.value !== !value.value &&
 				!previous.value.valueLatin !== !value.valueLatin &&
+				(!/^adr\d+$/i.test(entry.group) || previous.entry.group === entry.group) &&
 				previous.entry.label === entry.label &&
 				previous.entry.types.join().toLowerCase() === entry.types.join().toLowerCase()
 			) {
@@ -372,6 +399,32 @@ function ownerNote(fields: CardFields, contact: ImportedContact) {
 	contact.note = paragraphs.join("\n\n");
 }
 
+function restoreMetadata(contact: ImportedContact, data: NonNullable<CardFields["metadata"]>) {
+	const { person, identities } = contact.draft;
+	Object.assign(person.name, data.name);
+	person.nickname = data.nickname ?? person.nickname;
+	person.reading = data.reading ?? person.reading;
+	contact.note = data.note ?? contact.note;
+	contact.lastContactedDate = data.lastContactedDate;
+	contact.nextFollowupDate = data.nextFollowupDate;
+	contact.nextFollowupNote = data.nextFollowupNote;
+	for (const [i, role] of identities.entries()) {
+		const info = contact.roles[i];
+		const source = data.roles[i];
+		if (!info || !source) continue;
+		role.organizationKind = source.kind ?? role.organizationKind;
+		role.isPrimary = source.primary;
+		Object.assign(role.organization, source.organization);
+		Object.assign(role.department, source.department);
+		info.startDate = source.startDate;
+		info.endDate = source.endDate;
+		info.note = source.note;
+		restoreTitles(role, info, source.titleOrder, info.isCurrent);
+		for (const [index, title] of role.titles.entries())
+			Object.assign(title, source.titles?.[index]);
+	}
+}
+
 export function readCards(text: string, accept: (contact: ImportedContact) => void) {
 	let position = 0;
 	for (const lines of blocks(text)) {
@@ -381,13 +434,18 @@ export function readCards(text: string, accept: (contact: ImportedContact) => vo
 		const contact = newContact(position);
 		contact.skipped = fields.skipped;
 		contact.extras = fields.extras;
-		contact.tags = fields.card.categories.filter(
-			(tag) => !/^(?:\* )?(?:myContacts|starred)$/i.test(tag.trim()),
-		);
+		if (fields.metadata) {
+			contact.tags = fields.card.categories.map((name, i) => fields.metadata?.tags?.[i] ?? name);
+			nativeTags(contact, fields.metadata.categories);
+		} else
+			contact.tags = fields.card.categories.filter(
+				(tag) => !/^(?:\* )?(?:myContacts|starred)$/i.test(tag.trim()),
+			);
 		contact.note = fields.notes.join("\n\n");
 		names(fields, contact);
 		details(fields, contact);
-		if (fields.own) ownerNote(fields, contact);
+		if (fields.metadata) restoreMetadata(contact, fields.metadata);
+		else if (fields.own) ownerNote(fields, contact);
 		photos(fields, contact);
 		accept(contact);
 	}

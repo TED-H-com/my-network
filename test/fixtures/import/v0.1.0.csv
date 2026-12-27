@@ -1,0 +1,5 @@
+﻿person_id,name_local,name_latin,reading,nickname,organization_local,organization_latin,organization_kind,department_local,department_latin,titles_local,titles_latin,past_titles_local,past_titles_latin,is_primary,is_current,start_date,end_date,role_note,mobile_phones,office_phones,fax,emails,address_local,address_latin,websites,other_contacts,tags,last_contacted,next_followup,followup_note,note
+01912345-6789-7abc-8123-456789abcdef,王大明,David Wang,Wang,'@Dave,範例科技,Example Co.,company,研發,R&D,經理,Manager,助理,Assistant,true,true,2023-01-01,,Board,,+886212345678 x42,,,,,,,朋友,2025-02-02,2026-01-15,Call,"'=1, ""two""
+三"
+01912345-6789-7abc-8123-456789abcdef,王大明,David Wang,Wang,'@Dave,,,,,,,,,,,,,,,,,,,,,,wechat:@test,朋友,2025-02-02,2026-01-15,Call,"'=1, ""two""
+三"

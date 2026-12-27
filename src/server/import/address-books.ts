@@ -20,11 +20,17 @@ function entered(value: string): string {
 	return /^0+[/.-]0+[/.-]0+$/.test(value.trim()) ? "" : value;
 }
 
-function addRole(contact: ImportedContact, company: string, department: string, title: string) {
+function addRole(
+	contact: ImportedContact,
+	company: string,
+	department: string,
+	title: string,
+	ownFile = false,
+) {
 	const role = newRole(!contact.draft.identities.length);
 	role.organization = byScript(company);
 	role.department = byScript(department);
-	role.titles = splitTitles(title);
+	role.titles = splitTitles(title, ownFile);
 	if (
 		!isEmptyBilingual(role.organization) ||
 		!isEmptyBilingual(role.department) ||
@@ -65,7 +71,12 @@ function googleDetail(contact: ImportedContact, kind: ContactKind, raw: string, 
 	addDetail(contact, detail(kind, raw, standard ? "" : label), /^home\b/i.test(label));
 }
 
-export function googleRow(contact: ImportedContact, get: Cell, groups: ReadonlySet<string>) {
+export function googleRow(
+	contact: ImportedContact,
+	get: Cell,
+	groups: ReadonlySet<string>,
+	ownFile: boolean,
+) {
 	readNames(contact, get, true);
 	const { person } = contact.draft;
 	const fileAs = get("file as");
@@ -90,6 +101,7 @@ export function googleRow(contact: ImportedContact, get: Cell, groups: ReadonlyS
 		get("organization name"),
 		get("organization department"),
 		get("organization title"),
+		ownFile,
 	);
 	for (const group of groups) {
 		if (group.startsWith("organization"))
