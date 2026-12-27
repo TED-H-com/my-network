@@ -11,7 +11,7 @@ import { Bench, type Results, type Suite } from "./harness.ts";
 import type { Options } from "./main.ts";
 import { cards, faces, imaging, pipeline } from "./media.ts";
 
-// Import writes one transaction per contact. Backup serializes the entire installation
+// Import creates contacts in batches. Backup serializes the entire installation
 // and replays it on restore. Use three timed samples for each unless --runs is explicit.
 const defaults: Record<Suite, number> = {
 	api: 10,
