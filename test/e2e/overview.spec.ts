@@ -940,6 +940,9 @@ for (const language of ["en", "zh-TW"]) {
 				},
 			});
 			expect(confirmed.ok(), await confirmed.text()).toBeTruthy();
+			// The merge clears both introductions even when only one card is visible.
+			if (holder === source)
+				expect((await api.post(`/api/cards/${card.id}/archive`)).ok()).toBe(true);
 		}
 		await api.post("/api/people/duplicates/scan");
 		await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);

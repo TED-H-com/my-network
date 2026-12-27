@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { googleFixture } from "../../../test/helpers/google.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
+import type { GoogleImportApply } from "../../shared/api.ts";
 import { archivePerson, deletePerson } from "../domain/lifecycle.ts";
 import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { savePerson } from "../domain/people.ts";
@@ -8,7 +9,17 @@ import { getReviewRow, reviewPayload } from "../domain/review.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { bulkTag } from "../domain/tags.ts";
 import { getJob } from "../jobs/queue.ts";
-import { cancelSend, googleStatus, googleWorker, queueReceive, queueSend } from "./jobs.ts";
+import { googleImportJob, readGooglePreview } from "./import.ts";
+import {
+	cancelSend,
+	googleStatus,
+	googleWorker,
+	queueGoogleImport,
+	queueReceive,
+	queueSend,
+} from "./jobs.ts";
+import { readLinkedCopies } from "./links.ts";
+import { peopleApi } from "./people.ts";
 import { answerGoogle, sendAgainGoogle } from "./sync.ts";
 
 const fixture = googleFixture({ restoreMocks: true });
@@ -271,6 +282,133 @@ async function restoreSharedLink() {
 	return { ...fixture(), personId, keeper, resourceName, shared, stop, afterLookup };
 }
 
+it("does not follow a shared alias to a different Google contact after a fold", async () => {
+	const { ctx, personId, resourceName, control } = await restoreSharedLink();
+	const alias = (await link(personId)).resource_name;
+	const target = "people/other";
+	control.google.edit(target, { names: [{ givenName: "Other" }] });
+	control.google.fold(resourceName, target);
+	const start = control.requests.length;
+	const copies = await readLinkedCopies(ctx.db, peopleApi(ctx), new Set([alias, resourceName]));
+	expect(control.requests.slice(start).map((r) => `${r.method} ${r.path}`)).toEqual([
+		"POST /token",
+		"GET /v1/people:batchGet",
+	]);
+	expect(copies.get(resourceName)?.resourceName).toBe(target);
+	expect(copies.has(alias)).toBe(false);
+});
+
+async function withoutSharedOwner() {
+	const data = await restoreSharedLink();
+	const { ctx, keeper, personId } = data;
+	await deletePerson(ctx, keeper, { deleteCards: false }, "owner");
+	const survivor = await link(personId);
+	const { row, payload } = await question("google_deleted");
+	expect(payload).toEqual({ resourceName: survivor.resource_name });
+	return { ...data, survivor, row, payload };
+}
+
+async function importJob(input: GoogleImportApply | null = null) {
+	const { ctx } = fixture();
+	const { id } = await queueGoogleImport(ctx, input);
+	await googleWorker(ctx).idle();
+	const job = await googleImportJob(ctx.db, id);
+	expect(job.status).toBe("done");
+	return job;
+}
+
+it("excludes a pending shared alias from import and full receive after deleting the owner", async () => {
+	const { ctx, row, personId, survivor } = await withoutSharedOwner();
+	expect.soft((await importJob()).count).toBe(0);
+	expect.soft((await googleStatus(ctx)).unlinkedRead?.unlinked).toBe(0);
+	expect.soft(await receive()).toMatchObject({ unlinked: 0, deleted: 1 });
+	expect(await link(personId)).toEqual(survivor);
+	expect((await question("google_deleted")).row).toEqual(row);
+});
+
+it.each(["new", "merge"] as const)(
+	"refuses a stale %s import claimed by a shared alias",
+	async (action) => {
+		const { ctx, control, resourceName, survivor, row } = await withoutSharedOwner();
+		const target = await add(person({ latin: "Ember Moss" }));
+		control.google.edit(resourceName, { names: [{ givenName: "Ember", familyName: "Moss" }] });
+		// Reproduce a preview saved before the alias claimed this resource.
+		await ctx.db.deleteFrom("google_link").where("person_id", "=", survivor.person_id).execute();
+		expect((await importJob()).count).toBe(1);
+		const { previewId, contacts } = await readGooglePreview(ctx.db);
+		expect(contacts[0]?.candidates).toContainEqual(expect.objectContaining({ personId: target }));
+		await ctx.db.insertInto("google_link").values(survivor).execute();
+		const decision =
+			action === "new" ? { position: 1, action } : { position: 1, action, personId: target };
+		const { report } = await importJob({ previewId, decisions: [decision] });
+		expect(report).toEqual({
+			created: [],
+			merged: [],
+			failed: [],
+			skipped: [1],
+			notices: [{ position: 1, reason: "resource_linked" }],
+		});
+		expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([survivor]);
+		expect((await question("google_deleted")).row).toEqual(row);
+	},
+);
+
+it.each(["stop", "recreate"] as const)(
+	"reserves the original Google contact until the alias is released after %s",
+	async (decision) => {
+		const { ctx, control, personId, resourceName, survivor, row, payload } =
+			await withoutSharedOwner();
+		const original = control.google.contacts.get(resourceName);
+		const start = control.requests.length;
+		await answerGoogle(ctx, row, { action: "google_deleted", decision, ...payload });
+		expect(control.requests.slice(start).map((r) => r.path)).toEqual([
+			"/token",
+			"/v1/people:batchGet",
+		]);
+		expect((await getReviewRow(ctx.db, row.id)).status).toBe("resolved");
+		if (decision === "stop") {
+			expect(await link(personId)).toMatchObject({
+				resource_name: survivor.resource_name,
+				deleted_in_google: 1,
+			});
+			const stopped = control.requests.length;
+			expect(await send()).toMatchObject({ skipped: 1, created: 0, updated: 0 });
+			expect(control.requests.slice(stopped)).toEqual([]);
+			expect.soft((await importJob()).count).toBe(0);
+			expect.soft(await receive()).toMatchObject({ unlinked: 0 });
+			const resume = control.requests.length;
+			expect(
+				await sendAgainGoogle(ctx, { personId, resourceName: survivor.resource_name }),
+			).toEqual({ personId, outcome: "create" });
+			expect(control.requests.slice(resume).map((r) => r.path)).toEqual([
+				"/token",
+				"/v1/people:batchGet",
+			]);
+		}
+		expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
+		const sending = control.requests.length;
+		expect(await send()).toMatchObject({ created: 1, updated: 0 });
+		expect(control.requests.slice(sending).map((r) => `${r.method} ${r.path}`)).toEqual([
+			"POST /token",
+			"GET /v1/contactGroups",
+			"POST /v1/people:batchCreateContacts",
+		]);
+		expect((await link(personId)).resource_name).not.toBe(resourceName);
+		expect(control.google.contacts.get(resourceName)).toEqual(original);
+		expect((await importJob()).count).toBe(1);
+		expect(await ctx.db.selectFrom("google_import").select("resource_name").execute()).toEqual([
+			{ resource_name: resourceName },
+		]);
+		const status = await googleStatus(ctx);
+		expect((status.lastReceive ?? status.unlinkedRead)?.unlinked).toBe(1);
+		const { previewId } = await readGooglePreview(ctx.db);
+		const applied = await importJob({ previewId, decisions: [{ position: 1, action: "new" }] });
+		expect(applied.report?.created).toHaveLength(1);
+		const after = await googleStatus(ctx);
+		expect((after.lastReceive ?? after.unlinkedRead)?.unlinked).toBe(0);
+	},
+);
+
 async function checkSurvivingLink(
 	personId: string,
 	original: Awaited<ReturnType<typeof link>>,
@@ -284,7 +422,7 @@ async function checkSurvivingLink(
 		...shared.row,
 		payload_json: JSON.stringify({ resourceName: original.resource_name }),
 	});
-	expect(await receive()).toMatchObject({ deleted: 1, changed: 0, unlinked: 1 });
+	expect(await receive()).toMatchObject({ deleted: 1, changed: 0, unlinked: 0 });
 	expect((await question("google_deleted")).row).toEqual(before);
 	expect(await send()).toMatchObject({ created: 0, updated: 0, conflicts: 1 });
 	const lookups = requests.mock.calls

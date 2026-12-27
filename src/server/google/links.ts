@@ -16,6 +16,31 @@ type Other = NonNullable<ReviewPayloads["google_deleted"]["mergedWith"]>;
 const sharedPrefix = "shared:";
 const sharedName = (name: string) => `${sharedPrefix}${newId()}:${name}`;
 
+function sharedTarget(name: string) {
+	return name.startsWith(sharedPrefix)
+		? name.slice(name.indexOf(":", sharedPrefix.length) + 1)
+		: null;
+}
+
+/** A local alias reserves its exact target for import and full-read counts, even
+ * when it cannot resolve for sync. Stopped links retain the same reservation. */
+export async function linkedResourceNames(db: Queryable, only?: string) {
+	let query = db.selectFrom("google_link").select("resource_name");
+	// A row commit needs one exact name plus aliases. Use the resource_name
+	// index to skip the other people/ links instead of scanning them per row.
+	if (only !== undefined)
+		query = query.where((eb) =>
+			eb.or([eb("resource_name", "=", only), eb("resource_name", ">=", sharedPrefix)]),
+		);
+	const names = new Set<string>();
+	for (const { resource_name } of await query.execute()) {
+		names.add(resource_name);
+		const target = sharedTarget(resource_name);
+		if (target) names.add(target);
+	}
+	return names;
+}
+
 /** Once the other owner is gone, a Google redirect must not turn a pending
  * Stop/recreate decision into permission to send. Restored links already use
  * a local reference. Give a folded link the same protection. */
@@ -58,9 +83,10 @@ export async function readLinkedCopies(
 ) {
 	const copies = new Map<string, Remote>();
 	const aliases = new Map<string, string>();
-	for (const name of requested)
-		if (name.startsWith(sharedPrefix))
-			aliases.set(name, name.slice(name.indexOf(":", sharedPrefix.length) + 1));
+	for (const name of requested) {
+		const target = sharedTarget(name);
+		if (target) aliases.set(name, target);
+	}
 	const targetsToRead = new Set([...requested].map((name) => aliases.get(name) ?? name));
 	for (const batch of chunk([...targetsToRead], batchSize)) {
 		for (const [name, remote] of await api.get(batch)) copies.set(name, remote);

@@ -232,12 +232,23 @@ export async function mergeTags(
 			.selectAll()
 			.where("tag_id", "=", mergedId)
 			.execute();
-		const already = new Set(await peopleWithTag(tx, keptId));
 		for (const link of carriers) {
-			if (already.has(link.person_id)) continue;
 			await tx
 				.insertInto("person_tag")
 				.values({ ...link, tag_id: keptId })
+				.onConflict((conflict) => {
+					const existing = conflict.columns(["person_id", "tag_id"]);
+					// Undo may remove a copy only if neither link was the person's own.
+					return link.copied_by_merge === null
+						? existing
+								.doUpdateSet({
+									copied_by_merge: null,
+									source: link.source,
+									created_at: link.created_at,
+								})
+								.where("person_tag.copied_by_merge", "is not", null)
+						: existing.doNothing();
+				})
 				.execute();
 		}
 		await tx.deleteFrom("person_tag").where("tag_id", "=", mergedId).execute();

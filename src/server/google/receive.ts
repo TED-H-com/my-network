@@ -12,7 +12,7 @@ import type { JobRun } from "../jobs/worker.ts";
 import { incomingPlan, instant } from "./incoming.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease } from "./lease.ts";
-import { askGoogle, readLinkedCopies, reconcileGoogleLinks } from "./links.ts";
+import { askGoogle, linkedResourceNames, readLinkedCopies, reconcileGoogleLinks } from "./links.ts";
 import { googlePerson } from "./mapping.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, type Connection, connectionParams, peopleApi, type Remote } from "./people.ts";
@@ -126,12 +126,15 @@ async function processCopies(
 				.where("resource_name", "in", names)
 				.execute(),
 	);
+	// Count alias targets as linked without treating them as authorized sync destinations.
+	const reserved = result.unlinked === undefined ? null : await linkedResourceNames(tx);
 	const linked = new Map(links.map((link) => [link.resource_name, link]));
 	const copies = new Map<string, Remote>();
 	const deleted = new Set<string>();
 	for (const { names, remote } of entries) {
 		const matches = names.filter((name) => linked.has(name));
-		if (result.unlinked !== undefined && !matches.length && remote) result.unlinked++;
+		if (result.unlinked !== undefined && remote && !names.some((name) => reserved?.has(name)))
+			result.unlinked++;
 		for (const name of matches) {
 			const link = linked.get(name);
 			if (!link || link.deleted_in_google || link.status !== "active") continue;

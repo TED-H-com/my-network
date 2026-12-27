@@ -33,8 +33,7 @@ export function PersonMergePreview({
 }) {
 	const t = useT();
 	const cleared =
-		incoming.cards.filter((card) => card.introducerPersonId === kept.id).length +
-		kept.cards.filter((card) => card.introducerPersonId === incoming.id).length;
+		(incoming.introducerCounts?.[kept.id] ?? 0) + (kept.introducerCounts?.[incoming.id] ?? 0);
 	const moves = planRoleMoves(kept.identities, incoming.identities);
 	return (
 		<div className="space-y-2 text-sm wrap-anywhere">
