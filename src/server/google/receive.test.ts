@@ -1676,3 +1676,76 @@ it("rejects a receive if the stored token changed during listing even with a liv
 	expect(await open()).toEqual([]);
 	expect(await receive()).toMatchObject({ changed: 1 });
 });
+
+it.each(["remove", "add"])(
+	"still receives a Google replacement after sending a local phone %s",
+	async (action) => {
+		const { ctx, patch, detail, first, link } = await setup(
+			person({ latin: "Taylor" }, { contacts: [contact("mobile", "0912-111-222")] }),
+		);
+		patch({ phoneNumbers: [{ type: "Mobile", value: "+886933777888" }] });
+		const edit = editFromDetail(await detail());
+		if (action === "remove") edit.contacts = [];
+		else edit.contacts.push(contact("mobile", "0911-555-666"));
+		await savePerson(ctx, first.id, { edit, baseUpdatedAt: null }, "owner");
+		expect(await send()).toMatchObject({ conflicts: 0 });
+		expect(await receive()).toMatchObject({ changed: 1 });
+		const { payload } = await question();
+		expect(JSON.stringify(payload.received?.before)).toContain("+886912111222");
+		expect(JSON.stringify(payload.received?.after)).toContain("+886933777888");
+		expect(JSON.stringify(payload.received)).not.toContain("+886911555666");
+		const saved = JSON.parse((await links())[0]?.baseline_json ?? "{}").phoneNumbers;
+		expect(saved.updateTime).toBe(JSON.parse(link.baseline_json).phoneNumbers.updateTime);
+	},
+);
+
+it.each(["added", "relabelled", "removed"])(
+	"a sibling send leaves a Google phone %s since the agreement for receive",
+	async (change) => {
+		const { ctx, first, patch } = await setup(
+			person({ latin: "Taylor" }, { contacts: [contact("mobile", "0912-111-222")] }),
+		);
+		const original = { value: "+886912111222", type: "Mobile" };
+		const extra = { value: "+886933777888", type: "Work" };
+		patch({
+			phoneNumbers:
+				change === "added"
+					? [original, extra]
+					: change === "removed"
+						? []
+						: [{ ...original, type: "Custom" }],
+		});
+		const edit = editFromDetail(first);
+		edit.contacts.push(contact("mobile", "0911-555-666"));
+		await savePerson(ctx, first.id, { edit, baseUpdatedAt: null }, "owner");
+		expect(await send()).toMatchObject({ conflicts: 0 });
+		expect(await receive()).toMatchObject({ changed: 1 });
+		const { payload } = await question();
+		expect(JSON.stringify(payload.received)).toContain(
+			change === "added" ? extra.value : change === "removed" ? original.value : "Custom",
+		);
+		expect(JSON.stringify(payload.received)).not.toContain("+886911555666");
+	},
+);
+
+it("receives a Google title and additional employer after sending a local department", async () => {
+	const { ctx, first, patch } = await setup(
+		person(
+			{ latin: "Taylor" },
+			{ identities: [identity({ latin: "North" }, [{ latin: "Lead" }])] },
+		),
+	);
+	patch({ organizations: [{ name: "North", title: "VP" }, { name: "East" }] });
+	const edit = editFromDetail(first);
+	const role = edit.identities[0];
+	expect.assert(role);
+	role.department.latin = "Sales";
+	await savePerson(ctx, first.id, { edit, baseUpdatedAt: null }, "owner");
+	expect(await send()).toMatchObject({ conflicts: 0 });
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const { payload } = await question();
+	expect(JSON.stringify(payload.received?.before)).toContain("Lead");
+	expect(JSON.stringify(payload.received?.after)).toContain("VP");
+	expect(JSON.stringify(payload.received?.after)).toContain("East");
+	expect(JSON.stringify(payload.received)).not.toContain("Sales");
+});

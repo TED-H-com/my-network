@@ -1821,3 +1821,99 @@ it.each(["current", "legacy", "skipped cards only", "detached portrait"])(
 		]);
 	},
 );
+
+it("keeps a refreshed card question and a face match for a portrait that stayed on undo", async () => {
+	const source = await add("Source"),
+		keeper = await add("Keeper"),
+		candidate = await add("Candidate");
+	const cardId = await card();
+	const photoId = await insertPhoto(ctx, { cardId });
+	const faceId = await insertFace(ctx, vec, { photoId });
+	const uncertain = (latin: string) =>
+		draft({ latin }, [], { uncertain: [{ path: "person.name.latin", reason: "blurred" }] });
+	await confirm(cardId, source, uncertain("Source"), [faceId]);
+	const record = await merge(source, keeper);
+	expect(record.faceIds).toContain(faceId);
+	expect(record.photoIds).toContain(photoId);
+	expect(record.reviewItemIds).toHaveLength(1);
+	await detachCard(ctx, cardId, { removeAdded: false }, actor);
+	await confirm(cardId, keeper, uncertain("Keeper"));
+	await insertFace(ctx, vec, { personId: candidate });
+	await suggestForFace(ctx.db, ctx.now().toISOString(), faceId);
+	expect(await undo(source)).toMatchObject({ skippedCardLinks: true });
+	await erase(source);
+	const rows = await ctx.db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("card_id", "=", cardId)
+		.where("status", "=", "open")
+		.orderBy("kind")
+		.execute();
+	expect(rows).toMatchObject([
+		{ kind: "face_match", subject_key: reviewSubject.faceMatch(faceId) },
+		{
+			kind: "field_uncertain",
+			id: record.reviewItemIds[0],
+			payload_json: expect.stringContaining("Keeper"),
+		},
+	]);
+});
+
+it("erases a department from a title question reopened by confirming the same card during a merge", async () => {
+	const acme = (latin = "") =>
+		identity({ latin: "Acme" }, [{ latin: "Lead" }], { department: { local: "", latin } });
+	const keeper = await add("Keeper", { identities: [acme()] });
+	const source = await add("Source", { identities: [acme("Private Dept")] });
+	const role = (await get(keeper)).identities[0];
+	expect.assert(role);
+	const id = await card();
+	const read = (latin = "") =>
+		confirm(
+			id,
+			keeper,
+			draft({ latin: "Keeper" }, [
+				draftIdentity({ latin: "Acme" }, [{ latin: "VP" }], {
+					identityId: role.id,
+					department: { local: "", latin },
+				}),
+			]),
+		);
+	await read();
+	const item = await ctx.db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("kind", "=", "title_history")
+		.executeTakeFirstOrThrow();
+	await detachCard(ctx, id, { removeAdded: true }, actor);
+	await merge(source, keeper);
+	await read("Printed");
+	expect((await getReviewRow(ctx.db, item.id)).payload_json).toContain("Private Dept");
+	await resolveTitleHistory(ctx, item.id, "keep_all", actor);
+	await undo(source);
+	await erase(source);
+	expect(
+		JSON.stringify(await ctx.db.selectFrom("review_item").selectAll().execute()),
+	).not.toContain("Private Dept");
+});
+
+it("erases the keeper and its absorbed person's questions together", async () => {
+	const keeper = await add("Keeper");
+	const source = await add("Source", { note: "Absorbed note" });
+	await merge(source, keeper);
+	await openReviewItem(ctx.db, ctx.now().toISOString(), {
+		kind: "google_conflict",
+		personId: keeper,
+		subjectKey: reviewSubject.googleConflict(keeper),
+		payload: {
+			resourceName: "people/keeper",
+			etag: "one",
+			hash: "conflict",
+			deferred: false,
+			mine: { notes: "Absorbed note" },
+			google: { notes: "Other" },
+		},
+	});
+	await erase(keeper);
+	expect(await ctx.db.selectFrom("review_item").selectAll().execute()).toEqual([]);
+	expect(await historyText()).not.toContain("Absorbed note");
+});

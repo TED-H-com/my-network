@@ -8,13 +8,14 @@ import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
 import { asArray, asRecord } from "../ai/shape.ts";
+import type { ProjectedValues } from "../domain/merge-values.ts";
 import { googleFields } from "../export/csv.ts";
 import { type ExportLanguage, exportLabels } from "../export/labels.ts";
 import {
 	type Carried,
 	entryChanges,
+	findPrimary,
 	type Kept,
-	matchesProjection,
 	owned,
 	type Pair,
 	parts,
@@ -67,6 +68,9 @@ function renderFields(person: PersonDetail, language: ExportLanguage) {
 	return { fields, labels, contactIds };
 }
 export function googlePerson(person: PersonDetail, language: ExportLanguage, masterKey?: Buffer) {
+	const primary =
+		person.identities.find((r) => r.isPrimary && r.isCurrent) ??
+		person.identities.find((r) => r.isCurrent);
 	const tagIds = person.tags.map((tag) => tag.id).sort();
 	return {
 		id: person.id,
@@ -76,8 +80,14 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage, mas
 		language,
 		edit: () => editFromDetail(person),
 		// Like render and edit, this stays out of serialized projections and review hashes.
-		agreedRows: (key: Field, value: unknown, current: Rows) =>
-			masterKey && agreedRows(masterKey, key, value, current),
+		role: () => ({
+			roleId: primary?.id,
+			titleIds: primary?.titles.filter((t) => t.isCurrent).map((t) => t.id),
+		}),
+		agreedRows: (key: Field, value: unknown, current: Rows, incoming = false) =>
+			masterKey && agreedRows(masterKey, key, value, current, incoming),
+		sentRows: (key: Field, value: unknown, rows: Rows, mine: Rows) =>
+			masterKey ? sentRows(masterKey, key, value, rows, mine) : rows,
 		render: (other: ExportLanguage) => renderFields(person, other).fields,
 	};
 }
@@ -93,6 +103,9 @@ const agreement = z.object({
 	mine: entries,
 	google: entries,
 	updateTime: z.string().nullable(),
+	returned: z.array(z.number().int().nonnegative()).optional(),
+	roleId: z.string().optional(),
+	titleIds: z.array(z.string()).optional(),
 	contactIds: z.array(z.string()).optional(),
 	keptPastJob: z.boolean().optional(),
 	carried: z.record(z.string(), z.record(z.string(), z.string())).optional(),
@@ -134,6 +147,31 @@ export function readAgreement(key: Field, value: unknown) {
 	return parsed.data;
 }
 
+// Undo returns these contacts to their original owner. Keep the old copy
+// for receive, but require a decision if a written row has since changed.
+export function returnedContacts(previous: string, ids: Set<string>) {
+	const saved = readBaseline(previous);
+	let changed = false;
+	for (const key of ["phoneNumbers", "emailAddresses", "urls", "addresses"] as const) {
+		const prior = readAgreement(key, saved[key]);
+		if (!prior?.contactIds?.some((id) => ids.has(id))) continue;
+		const returned = new Set(prior.returned);
+		const used = new Set<number>();
+		for (const [i, row] of prior.mine.entries()) {
+			const index = prior.google.findIndex(
+				(g, j) => !used.has(j) && same(key, g, prior.carried?.[i] ?? row),
+			);
+			if (index < 0) continue;
+			used.add(index);
+			if (ids.has(prior.contactIds[i] ?? "")) returned.add(index);
+		}
+		if (!returned.size) continue;
+		saved[key] = { ...asRecord(saved[key]), returned: [...returned] };
+		changed = true;
+	}
+	return changed ? JSON.stringify(saved) : previous;
+}
+
 // The master key stays outside the database. A separate key per redaction also
 // prevents linking equal values across contacts. Ignore Google-only metadata.
 function agreementDigest(masterKey: Buffer, salt: string, key: Exclude<Field, "memberships">) {
@@ -146,50 +184,238 @@ function agreementDigest(masterKey: Buffer, salt: string, key: Exclude<Field, "m
 			.digest("base64url");
 }
 
-const redactedAgreement = z.object({
+// Only rows belonging to the erased person get a digest. Keep the other
+// rows in their original slots, including Google's unmanaged entries.
+const marker = z.object({
 	salt: z.string(),
-	redacted: z.array(z.object({ digest: z.string(), managed: z.boolean() })),
+	digest: z.string(),
+	identity: z.string().optional(),
+	managed: z.boolean(),
 });
+const markers = z.record(z.string(), marker);
+type Marker = z.infer<typeof marker>;
 
-export function redactAgreement(masterKey: Buffer, key: Field, value: unknown) {
-	const prior = readAgreement(key, value);
-	if (!prior || key === "memberships") return redactedAgreement.safeParse(value).data;
-	const salt = randomBytes(16).toString("base64url");
-	const digest = agreementDigest(masterKey, salt, key);
-	const pending = new Set(prior.mine.map((row, i) => prior.carried?.[i] ?? row));
-	const redacted = prior.google.map((row, i) => {
-		const match = [...pending].find((old) => same(key, old, row));
-		if (match) pending.delete(match);
-		const managed =
-			key === "names" || key === "biographies" ? i === 0 : !!match && !prior.keptPastJob;
-		return { digest: digest(row), managed };
-	});
-	return { salt, redacted };
+function identityParts(key: Exclude<Field, "memberships">, row: Fields) {
+	const identity = parts(key, row);
+	delete identity.type;
+	if (key === "organizations") return { name: identity.name };
+	return identity;
 }
 
-// Only use values we can verify against the live copy. In particular an
-// unrelated Google-only row must never become a local deletion on undo.
-function agreedRows(masterKey: Buffer, key: Field, value: unknown, current: Rows) {
-	if (key === "memberships" || !asRecord(value)?.redacted) return;
-	const parsed = redactedAgreement.safeParse(value);
-	if (!parsed.success) return;
-	const { salt, redacted } = parsed.data;
-	const digest = agreementDigest(masterKey, salt, key);
-	const remaining = current.map(digest);
-	const mine: Rows = [],
-		google: Rows = [];
-	for (const [i, entry] of redacted.entries()) {
-		const index = remaining.indexOf(entry.digest);
-		const row = current[index];
-		if (!row || ((key === "names" || key === "biographies") && i !== index)) continue;
-		remaining[index] = "";
-		google.push(row);
-		if (entry.managed) mine.push(parts(key, row));
+export function redactAgreement(
+	masterKey: Buffer,
+	key: Field,
+	value: unknown,
+	source: ProjectedValues,
+) {
+	if (key === "memberships" || !value) return value;
+	const prior = readAgreement(key, value);
+	if (!prior) {
+		const raw = asRecord(value);
+		if (!raw || legacy.safeParse(raw).success) return value;
+		return [raw.mine, raw.google, raw.resend, ...Object.values(asRecord(raw.carried) ?? {})].some(
+			(rows) => source.matches(key, rows),
+		) || asArray(raw.contactIds).some((id) => typeof id === "string" && source.owns(id))
+			? undefined
+			: value;
 	}
-	const carried =
-		(key === "organizations" || key === "nicknames") && mine[0] ? { 0: mine[0] } : undefined;
-	const prior = readAgreement(key, { mine, google, updateTime: null, carried });
-	return prior && { prior, missing: google.length !== redacted.length };
+	const hidden = markers.safeParse(asRecord(value)?.redacted).data ?? {};
+	const salt = randomBytes(16).toString("base64url");
+	const digest = agreementDigest(masterKey, salt, key);
+	const single = key === "names" || key === "biographies";
+	const primary = key === "organizations" || key === "nicknames";
+	const mine: Rows = [],
+		contactIds: string[] = [],
+		carried: Carried = {};
+	const paired = new Map<number, boolean>();
+	let changed = false;
+	const erased = (row: Fields) => source.columns(key, row, prior.roleId, prior.titleIds);
+	for (const [i, row] of prior.mine.entries()) {
+		const id = prior.contactIds?.[i];
+		const remove = id ? source.owns(id) : erased(row).length > 0;
+		const agreed = prior.carried?.[i] ?? row;
+		const index = prior.google.findIndex(
+			(g, j) => !hidden[j] && !paired.has(j) && same(key, agreed, g),
+		);
+		if (index >= 0) paired.set(index, remove && !prior.keptPastJob);
+		if (remove) {
+			changed = true;
+			continue;
+		}
+		const saved = prior.carried?.[i];
+		if (saved) {
+			// A declined job move points at the past employer. When that
+			// employer is erased, keep the decision and the new local role.
+			if (prior.keptPastJob && source.wholeEmployer(saved)) carried[mine.length] = row;
+			else if (!source.columns(key, saved).length) carried[mine.length] = saved;
+		}
+		mine.push(row);
+		if (id) contactIds.push(id);
+	}
+	const google = prior.google.map((row, i) => {
+		if (hidden[i]) return row;
+		const managed = paired.get(i);
+		const columns =
+			prior.keptPastJob && source.wholeEmployer(row)
+				? owned.organizations
+				: source.columns(key, row);
+		if (!managed && (!columns.length || (managed === false && !prior.keptPastJob))) return row;
+		changed = true;
+		hidden[i] = {
+			salt,
+			digest: digest(row),
+			identity: digest(identityParts(key, row)),
+			managed: single ? i === 0 : !!managed,
+		};
+		// A filled department or title leaves the other job columns available
+		// for the before side even if Google no longer has the merged job.
+		if (key === "organizations" && prior.roleId && !source.owns(prior.roleId) && columns.length) {
+			return Object.fromEntries(
+				Object.entries(parts(key, row)).filter(([k]) => !columns.includes(k)),
+			);
+		}
+		return {};
+	});
+	const resend = prior.resend?.filter((row) => !source.columns(key, row).length);
+	if (!changed && resend?.length === prior.resend?.length) return value;
+	return {
+		...prior,
+		mine,
+		google,
+		resend,
+		contactIds: prior.contactIds ? contactIds : undefined,
+		roleId: prior.roleId && !source.owns(prior.roleId) ? prior.roleId : undefined,
+		titleIds: prior.titleIds?.filter((id) => !source.owns(id)),
+		carried: Object.keys(carried).length ? carried : undefined,
+		redacted: hidden,
+		returned: prior.returned?.filter((i) => !hidden[i]),
+		// A declined job move still has to ask before adding the new role.
+		...(primary &&
+			prior.keptPastJob &&
+			prior.carried &&
+			!source.wholeEmployer(prior.carried[0] ?? {}) &&
+			!source.columns(key, prior.carried[0] ?? {}).length && { carried: prior.carried }),
+	};
+}
+
+// A write that outlived its lease cannot tell which rows came from a merge
+// undone in the meantime. Keep only verifiable digests of every row it sent.
+const everyRow: ProjectedValues = {
+	owns: () => true,
+	wholeEmployer: () => true,
+	matches: () => true,
+	columns: (key) => (key === "memberships" ? [] : [...owned[key]]),
+	inReview: () => true,
+};
+export function redactSent(masterKey: Buffer, key: Field, value: unknown) {
+	return redactAgreement(masterKey, key, value, everyRow);
+}
+
+// W10.10 stored a single salt and a digest for every Google row.
+const legacy = z.object({ salt: z.string(), redacted: z.array(marker.omit({ salt: true })) });
+function hiddenRows(value: unknown): Record<string, Marker> {
+	const old = legacy.safeParse(value).data;
+	return old
+		? Object.fromEntries(old.redacted.map((entry, i) => [i, { ...entry, salt: old.salt }]))
+		: (markers.safeParse(asRecord(value)?.redacted).data ?? {});
+}
+
+// A write can echo a duplicate, or a merged biography Google moved out of
+// the primary slot. Sending our answer does not authorize saving that text.
+function sentRows(masterKey: Buffer, key: Field, value: unknown, rows: Rows, mine: Rows) {
+	if (key === "memberships" || !asRecord(value)?.redacted) return rows;
+	const hidden = Object.values(hiddenRows(value));
+	return rows.filter(
+		(row) =>
+			mine.some((local) => same(key, local, row)) ||
+			!hidden.some((entry) => {
+				const digest = agreementDigest(masterKey, entry.salt, key);
+				return (
+					digest(row) === entry.digest ||
+					("type" in row && digest(identityParts(key, row)) === entry.identity)
+				);
+			}),
+	);
+}
+
+function agreedRows(
+	masterKey: Buffer,
+	key: Field,
+	value: unknown,
+	current: Rows,
+	incoming = false,
+) {
+	const raw = asRecord(value);
+	if (key === "memberships" || (!raw?.redacted && (incoming || !raw?.returned))) return;
+	const entries = hiddenRows(value);
+	const prior: Agreement | undefined =
+		readAgreement(key, value) ??
+		(Array.isArray(raw?.redacted)
+			? { mine: [], google: Object.keys(entries).map(() => ({})), updateTime: null }
+			: undefined);
+	if (!prior) return;
+	const remaining = new Set(current);
+	const single = key === "names" || key === "biographies";
+	const primary = key === "organizations" || key === "nicknames";
+	let missing = false;
+	// Reserve exact occurrences before looking for a changed label.
+	const matched = new Map<number, Fields>();
+	for (const [i, row] of prior.google.entries()) {
+		const entry = entries[i];
+		const digest = entry && agreementDigest(masterKey, entry.salt, key);
+		const found = [...remaining].find(
+			(candidate) =>
+				(!single || current[i] === candidate) &&
+				(entry ? digest?.(candidate) === entry.digest : same(key, row, candidate)),
+		);
+		if (found) {
+			remaining.delete(found);
+			matched.set(i, found);
+		}
+	}
+	const google: Rows = [];
+	const unmatched = prior.google.length - matched.size;
+	// A changed value has no stable Google ID. Offer a removal only for
+	// an unambiguous substitution, and only behind an explicit decision.
+	const replacement =
+		!incoming && !single && unmatched === 1 && remaining.size === 1 ? [...remaining][0] : undefined;
+	for (const [i, row] of prior.google.entries()) {
+		const entry = entries[i];
+		if (!entry) {
+			google.push(row);
+			if (!incoming && prior.returned?.includes(i) && !matched.has(i)) {
+				missing = true;
+				if (replacement) {
+					google.push(replacement);
+					prior.mine.push(parts(key, replacement));
+				}
+			}
+			continue;
+		}
+		let found = matched.get(i);
+		if (!found && entry.managed) {
+			missing = true;
+			if (!incoming && !single && entry.identity) {
+				const digest = agreementDigest(masterKey, entry.salt, key);
+				found = [...remaining].find(
+					(candidate) => digest(identityParts(key, candidate)) === entry.identity,
+				);
+				found ??= replacement;
+				if (found) remaining.delete(found);
+			}
+		}
+		if (!found) {
+			if (Object.keys(row).length) google.push(row);
+			continue;
+		}
+		google.push(found);
+		if (entry.managed) {
+			const local = parts(key, found);
+			prior.mine.push(local);
+			if (primary) prior.carried = { 0: z.record(z.string(), z.string()).parse(local) };
+		}
+	}
+	return { prior: { ...prior, google }, missing };
 }
 
 export function resource(row: Fields) {
@@ -217,7 +443,8 @@ export type Agreement = z.infer<typeof agreement>;
 export type BaselineChange = {
 	resend?: Rows;
 	key: Field;
-	localOnly?: boolean;
+	pending?: Pick<Agreement, "google" | "updateTime">;
+	acceptGoogle?: boolean;
 	carried?: Carried;
 	kept?: Kept;
 	keptPastJob?: true;
@@ -237,21 +464,22 @@ export function baseline(
 	// A rename keeps this local identity. A recreated contact starts a new baseline.
 	if (previous === undefined) saved.linkId = newId();
 	const mine = projection(mapped, groups);
-	for (const { key, localOnly, carried, keptPastJob, resend } of changes) {
-		const prior = localOnly ? readAgreement(key, saved[key]) : undefined;
+	for (const { key, pending, carried, keptPastJob, resend, acceptGoogle } of changes) {
+		const google = pending?.google ?? snapshot(remote, key, groups);
 		saved[key] = {
 			resend,
 			mine: mine[key],
 			language: mapped.language,
 			contactIds: mapped.contactIds[key],
-			keptPastJob: keptPastJob ?? prior?.keptPastJob,
+			...(key === "organizations" ? mapped.role() : {}),
+			keptPastJob,
 			carried:
 				carried ??
 				((key === "organizations" || key === "nicknames") && mine[key][0]
 					? { 0: mine[key][0] }
 					: undefined),
-			google: prior ? prior.google : snapshot(remote, key, groups),
-			updateTime: prior ? prior.updateTime : remote.updateTime,
+			google: acceptGoogle ? google : mapped.sentRows(key, saved[key], google, mine[key]),
+			updateTime: pending ? pending.updateTime : remote.updateTime,
 			...(key === "memberships" ? { tagIds: mapped.tagIds } : {}),
 		};
 	}
@@ -309,6 +537,39 @@ function resendCarried(key: Field, stored: Agreement, resend: Rows) {
 	return carried;
 }
 
+// Replay just our writes on the last agreed Google copy. A batch echoes
+// unrelated rows and even untouched columns of a job. Neither a successful
+// echo nor a send with no write is consent to those Google changes.
+function pendingGoogle(
+	key: Exclude<Field, "memberships">,
+	before: Pick<Agreement, "google" | "updateTime"> & { carried?: Carried | undefined },
+	current: Rows,
+	pairs: Pair[],
+	carried?: Carried,
+) {
+	if (equal(before.google, current)) return;
+	const google = [...before.google];
+	for (const { next, found } of pairs) {
+		if (!found) {
+			if (next) google.push(next);
+			continue;
+		}
+		const index =
+			key === "names" || key === "biographies"
+				? 0
+				: google.findIndex((row) => same(key, row, found));
+		if (key === "organizations" && next && carried?.[0]) {
+			const old = before.carried?.[0];
+			const job = old && findPrimary(key, old, google);
+			if (job) google[google.indexOf(job)] = { ...job, ...carried[0] };
+		} else if (index >= 0) {
+			if (next) google[index] = next;
+			else google.splice(index, 1);
+		}
+	}
+	return { google, updateTime: before.updateTime };
+}
+
 export function compare(
 	mapped: Mapped,
 	remote: Remote,
@@ -341,7 +602,7 @@ export function compare(
 			: stored;
 		if (
 			before &&
-			!verified &&
+			(!verified || (before.keptPastJob && !verified.missing)) &&
 			equal(before.mine, mine[key]) &&
 			(key !== "memberships" || equal(before.tagIds, mapped.tagIds))
 		)
@@ -380,20 +641,24 @@ export function compare(
 				);
 		if (kept) advance.kept = kept;
 		if (carried && Object.keys(carried).length) advance.carried = carried;
-		if (!change) {
-			// A language switch cannot accept an unreviewed Google edit. Remember
-			// the new rendering while keeping the previous Google copy for later.
-			if (
-				key !== "memberships" &&
-				switched &&
-				equal(original?.[key], before?.mine) &&
-				!matchesProjection(key, mine[key], current)
-			)
-				advance.localOnly = true;
-			continue;
+		const conflict =
+			change?.conflict ||
+			verified?.missing ||
+			(verified && before?.keptPastJob && !before.mine.length && mine[key].length);
+		if (conflict) conflicts.push(key);
+		else if (before && key !== "memberships") {
+			const pending = pendingGoogle(
+				key,
+				before,
+				current,
+				change && "pairs" in change ? change.pairs : [],
+				carried,
+			);
+			if (pending) advance.pending = pending;
+			if (!change && before.keptPastJob) advance.keptPastJob = true;
 		}
+		if (!change) continue;
 		writes.set(key, change.outgoing);
-		if (change.conflict) conflicts.push(key);
 		if ("pairs" in change) pairs.set(key, change.pairs);
 	}
 	return { changed, writes, conflicts, pairs, previous, region };

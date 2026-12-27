@@ -53,10 +53,6 @@ function values(key: Key, row: Fields) {
 	return owned[key].map((k) => row[k] ?? (k === "contentType" ? "TEXT_PLAIN" : ""));
 }
 
-export function matchesProjection(key: Key, mine: Rows, current: Rows) {
-	return mine.every((row) => current.some((other) => equal(values(key, row), values(key, other))));
-}
-
 function overlay(key: Key, current: Fields | undefined, mine: Fields) {
 	const row = { ...current, ...mine };
 	if (key === "names") delete row.unstructuredName;

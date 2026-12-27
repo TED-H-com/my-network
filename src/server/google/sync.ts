@@ -46,7 +46,7 @@ import {
 	type Mapped,
 	projection,
 	readBaseline,
-	redactAgreement,
+	redactSent,
 	updateFields,
 } from "./mapping.ts";
 import {
@@ -204,7 +204,7 @@ function lateBaseline(masterKey: Buffer, accepted: string, fields: Field[], curr
 	const sent = readBaseline(accepted);
 	if (!current) saved.linkId = sent.linkId;
 	for (const key of fields) {
-		if (key !== "memberships") saved[key] = redactAgreement(masterKey, key, sent[key]);
+		if (key !== "memberships") saved[key] = redactSent(masterKey, key, sent[key]);
 	}
 	return JSON.stringify(saved);
 }
@@ -1290,6 +1290,7 @@ async function resolveReview(review: ContactReview, remote: Remote, initial: Rev
 	const outcome = sending ? await sendReviewChanges(review, remote) : { saved: remote, plan };
 	if (!outcome) return;
 	const changes = reviewAgreements(review, remote, initial, outcome.plan, send);
+	if (!send) for (const change of changes) change.acceptGoogle = true;
 	const { groups } = review;
 	const recorded = await writeTransaction(ctx.db, async (tx) => {
 		const lease = currentGoogleLease();

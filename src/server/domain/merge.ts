@@ -34,6 +34,7 @@ import {
 	identifyLink,
 	linkIdentity,
 	mergedHash,
+	returnedContacts,
 } from "../google/mapping.ts";
 import { currentMerge, currentRoleMerges, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
@@ -1322,6 +1323,23 @@ async function undoMergedGoogleContact(tx: Tx, record: UndoRecord, at: string) {
 	const unchanged =
 		sameAccount && (!record.inheritedGoogleLink || (await returnGoogleLink(tx, record, at)));
 	if (unchanged) await restoreGoogleReviews(tx, record);
+	const { contactIds } = transferredRows(record);
+	if (contactIds.size) {
+		const link = await tx
+			.selectFrom("google_link")
+			.select("baseline_json")
+			.where("person_id", "=", keptId)
+			.executeTakeFirst();
+		if (link) {
+			const baseline_json = returnedContacts(link.baseline_json, contactIds);
+			if (baseline_json !== link.baseline_json)
+				await tx
+					.updateTable("google_link")
+					.set({ baseline_json })
+					.where("person_id", "=", keptId)
+					.execute();
+		}
+	}
 	// These previews bind the merged values. A new comparison needs the
 	// current Google copy. Re-read even unchanged contacts on the next receive.
 	const previews = await tx
@@ -1332,7 +1350,7 @@ async function undoMergedGoogleContact(tx: Tx, record: UndoRecord, at: string) {
 		.where("kind", "in", ["google_conflict", "google_update"])
 		.execute();
 	if (previews.length) {
-		const values = projectedValues(record.originals, transferred(record));
+		const values = await projectedValues(tx, record.originals, transferred(record));
 		for (const item of previews) {
 			if (item.kind !== "google_update" && item.kind !== "google_conflict") continue;
 			const payload = reviewPayload(item, item.kind);
