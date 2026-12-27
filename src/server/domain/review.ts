@@ -458,6 +458,7 @@ function replaceEndpoint(row: ReviewItemTable, from: string, to: string) {
  * closed this question, apply it to the original pair instead. Once reopened,
  * the live endpoints reflect any splits since the later snapshot was taken. */
 async function undoPairEndpoint(
+	db: Queryable,
 	row: ReviewItemTable,
 	{ before, after }: ReviewChange,
 	undo: PersonUndo,
@@ -473,12 +474,38 @@ async function undoPairEndpoint(
 		const other = otherEndpoint(before, undo);
 		if (!other) return;
 		const later = await undo.endpoint(other);
-		if (later.mergeId !== resolution.mergeId) return;
+		if (later.mergeId !== resolution.mergeId) {
+			// A further merge moved the replacement, not this closed question.
+			// Remember the split on its pre-collapse pair without reopening it
+			// under a merge that has no undo snapshot for this question.
+			if (later.mergeId && resolution.replacementId) {
+				const split = replaceEndpoint(row, undo.keptId, undo.mergedId);
+				if (split)
+					await db
+						.updateTable("review_item")
+						.set({ ...split, subject_key: `replaced:${row.id}` })
+						.where("id", "=", row.id)
+						.execute();
+			}
+			return;
+		}
 		return replaceEndpoint(before, other, later.id);
 	}
 	if (row.subject_key === (after ?? before).subject_key) return before;
 	const current = reviewPayload(row, "duplicate_person");
-	if (current.scope !== "pair" || !current.personIds.includes(undo.keptId)) return;
+	if (current.scope !== "pair" || !current.personIds.includes(undo.keptId)) {
+		// A split recorded while this pair stayed closed already names the person
+		// being restored. Resolve the other end in case it has since moved.
+		if (
+			current.scope === "pair" &&
+			resolution.replacementId &&
+			current.personIds.includes(undo.mergedId)
+		) {
+			const other = otherEndpoint(row, undo);
+			if (other) return replaceEndpoint(row, other, (await undo.endpoint(other)).id);
+		}
+		return;
+	}
 	return replaceEndpoint(row, undo.keptId, undo.mergedId);
 }
 
@@ -539,7 +566,7 @@ export async function restoreReviews(
 			if (resolution.mergeId !== mergeId || resolution.answer === "different") continue;
 		}
 		if (pair && undo) {
-			const target = await undoPairEndpoint(row, change, undo, mergeId);
+			const target = await undoPairEndpoint(db, row, change, undo, mergeId);
 			if (target) await restoreQuestion(db, at, row, before, target, mergeId, undo);
 			continue;
 		}
