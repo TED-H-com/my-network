@@ -300,6 +300,10 @@ If a linked contact disappears from Google, choose **Keep here and stop sending*
 next send**. Both keep the person here. Archiving, deleting or deselecting a person here stops sends and
 leaves the Google contact in place.
 
+Choose **Send again** in **Settings → Google Contacts** or on the person’s page to resume sending.
+If Google still has the contact, the next send compares changes on both sides first,
+and if the contact is missing, the next send creates a new Google contact.
+
 Disconnect removes the local refresh token even if Google cannot revoke access. In that case remove access
 in your Google Account. Backups include links and encrypted credentials. Restore clears unusable credentials
 and asks you to reconnect if the master key differs. Restoring an older backup loses links made since that backup.
@@ -458,7 +462,9 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 
 ```
 mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
-mynetwork google status|send
+mynetwork google status [--json]
+mynetwork google send
+mynetwork google send-again <person> [--json]
 mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
 mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
 mynetwork scan-duplicates

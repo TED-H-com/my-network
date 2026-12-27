@@ -1,3 +1,4 @@
+import { joinBilingual } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import { type GoogleStatus, googleBusyMessage } from "../../shared/google.ts";
 import { localDate } from "../../shared/ids.ts";
@@ -7,11 +8,43 @@ import { readSetting, writeSetting } from "../domain/settings.ts";
 import { enqueueJob, findActiveJob } from "../jobs/queue.ts";
 import { createJobWorker, isRetryable, type JobRun } from "../jobs/worker.ts";
 import { googleAccount, redirectUri, requireGoogleAccount } from "./oauth.ts";
-import { emptyResult, exclusiveGoogle, runSend } from "./sync.ts";
+import { emptyResult, exclusiveGoogle, runSend, stoppedLinks } from "./sync.ts";
 
 const kind = "google_send";
-export async function googleStatus(ctx: AppContext): Promise<GoogleStatus> {
-	const [account, options, active, conflicts] = await Promise.all([
+async function stoppedStatus(ctx: AppContext, includeContacts: boolean) {
+	const query = stoppedLinks(ctx.db);
+	if (!includeContacts) {
+		const row = await query.select((eb) => eb.fn.countAll().as("count")).executeTakeFirstOrThrow();
+		return { stopped: Number(row.count) };
+	}
+	const rows = await query
+		.select([
+			"person_id",
+			"resource_name",
+			"last_synced_at",
+			"name_local",
+			"name_latin",
+			"nickname",
+		])
+		.orderBy("last_synced_at", "desc")
+		.orderBy("person_id")
+		.execute();
+	return {
+		stopped: rows.length,
+		stoppedContacts: rows.map((row) => ({
+			personId: row.person_id,
+			resourceName: row.resource_name,
+			lastSyncedAt: row.last_synced_at,
+			name: joinBilingual({ local: row.name_local, latin: row.name_latin }) || row.nickname,
+		})),
+	};
+}
+
+export async function googleStatus(
+	ctx: AppContext,
+	includeContacts = false,
+): Promise<GoogleStatus> {
+	const [account, options, active, conflicts, stopped] = await Promise.all([
 		googleAccount(ctx.db),
 		readSetting(ctx.db, "googleOptions"),
 		findActiveJob(ctx.db, kind),
@@ -21,6 +54,7 @@ export async function googleStatus(ctx: AppContext): Promise<GoogleStatus> {
 			.where("kind", "in", GOOGLE_REVIEW_KINDS)
 			.where("status", "=", "open")
 			.executeTakeFirstOrThrow(),
+		stoppedStatus(ctx, includeContacts),
 	]);
 	const { auth, run, email, linkEmail, accountMismatch } = account;
 	return {
@@ -34,6 +68,7 @@ export async function googleStatus(ctx: AppContext): Promise<GoogleStatus> {
 		options,
 		active: !!active,
 		conflicts: Number(conflicts.count),
+		...stopped,
 		last: run.last,
 		pending: run.pending,
 	};

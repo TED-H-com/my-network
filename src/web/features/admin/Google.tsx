@@ -16,6 +16,7 @@ import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, Checkbox, TextField, useConfirm } from "../../ui/index.ts";
 import { CopyField } from "./Access.tsx";
 import { Failure, Loaded, Save, useAction, useOnline } from "./common.tsx";
+import { SendAgain } from "./SendAgain.tsx";
 
 const post = { method: "POST" };
 function Connect({ state }: { state: GoogleStatus }) {
@@ -233,12 +234,54 @@ function Selection({ state }: { state: GoogleStatus }) {
 	);
 }
 
+function StoppedContacts({ state }: { state: GoogleStatus }) {
+	const t = useT();
+	const { language } = useLanguage();
+	if (!state.stoppedContacts?.length) return null;
+	return (
+		<ul
+			aria-label={t("admin.googleStopped", { count: state.stopped })}
+			className="divide-y divide-hairline"
+		>
+			{state.stoppedContacts.map((contact) => {
+				const name = contact.name || t("people.unnamed");
+				return (
+					<li
+						key={contact.personId}
+						className="flex flex-wrap items-center justify-between gap-2 py-2"
+					>
+						<div className="min-w-0">
+							<Link
+								className="font-medium text-brand-700 underline"
+								href={`/people/${contact.personId}`}
+							>
+								{name}
+							</Link>
+							<p>
+								{t("admin.googleLastSent", {
+									at: timestamp(contact.lastSyncedAt, language),
+								})}
+							</p>
+						</div>
+						<SendAgain
+							personId={contact.personId}
+							name={name}
+							resourceName={contact.resourceName}
+							disabled={state.active || !state.connected || state.accountMismatch}
+						/>
+					</li>
+				);
+			})}
+		</ul>
+	);
+}
+
 export function Google() {
 	const t = useT();
 	const { language } = useLanguage();
 	const online = useOnline();
 	const query = useQuery({
-		queryKey: [...queryKeys.settings, "google"],
+		queryKey: queryKeys.googleStatus,
 		queryFn: () => request("/api/google/status", googleStatusSchema),
 		refetchInterval: (q) => (q.state.data?.active ? 1000 : false),
 	});
@@ -333,12 +376,14 @@ export function Google() {
 							) : (
 								<p>{t("admin.googleNever")}</p>
 							)}
+							<p>{t("admin.googleStopped", { count: state.stopped })}</p>
 							{state.conflicts > 0 && !state.accountMismatch && (
 								<Link href="/review?kind=google" className="text-brand-700 underline">
 									{t("admin.googleConflicts", { count: state.conflicts })}
 								</Link>
 							)}
 						</div>
+						<StoppedContacts state={state} />
 					</>
 				);
 			}}

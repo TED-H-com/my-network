@@ -63,6 +63,7 @@ interface FieldChange<T> {
 
 export interface PersonMergeRecord {
 	inheritedGoogleLink?: boolean;
+	inheritedStoppedGoogleLink?: boolean;
 	version: 1;
 	keptId: string;
 	mergedId: string;
@@ -546,15 +547,13 @@ async function inheritGoogleLink(tx: Tx, { keptId, mergedId }: MergePair) {
 		.select("person_id")
 		.where("person_id", "=", keptId)
 		.executeTakeFirst();
-	if (!existingLink) {
-		const moved = await tx
-			.updateTable("google_link")
-			.set({ person_id: keptId })
-			.where("person_id", "=", mergedId)
-			.executeTakeFirst();
-		return !!moved.numUpdatedRows;
-	}
-	return false;
+	if (existingLink) return;
+	return tx
+		.updateTable("google_link")
+		.set({ person_id: keptId })
+		.where("person_id", "=", mergedId)
+		.returning("deleted_in_google")
+		.executeTakeFirst();
 }
 
 async function moveOpenReviews(tx: Tx, { keptId, mergedId }: MergePair, at: string) {
@@ -621,7 +620,11 @@ async function logPersonMerge(
 		entityType: "person",
 		entityId: keptId,
 		action: "merge",
-		after: { mergedId, name: { local: merged.name_local, latin: merged.name_latin } },
+		after: {
+			mergedId,
+			name: { local: merged.name_local, latin: merged.name_latin },
+			inheritedStoppedGoogleLink: record.inheritedStoppedGoogleLink,
+		},
 	});
 }
 
@@ -669,6 +672,7 @@ export async function mergePeople(
 			tagIds,
 		};
 		if (inheritedGoogleLink) record.inheritedGoogleLink = true;
+		if (inheritedGoogleLink?.deleted_in_google) record.inheritedStoppedGoogleLink = true;
 		await writeMergedPeople(tx, record, at);
 		await logPersonMerge(tx, record, merged, actor, at);
 		return record;

@@ -19,6 +19,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { StoppedGoogleContact } from "../admin/SendAgain.tsx";
 import { Followup } from "./Editor.tsx";
 import {
 	FileLink,
@@ -163,6 +164,7 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 					{joinBilingual(person.name) || person.nickname || t("people.unnamed")}
 				</Link>
 			</p>
+			<StoppedGoogleContact person={person} merged />
 			<Button
 				loading={undo.isPending}
 				disabled={!online}

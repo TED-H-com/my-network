@@ -15,25 +15,11 @@ import {
 	owned,
 	type Pair,
 } from "./entries.ts";
+import { type Field, type Fields, fieldNames, reviewKeys } from "./fields.ts";
 import type { ManagedGroups } from "./labels.ts";
 import type { Remote } from "./people.ts";
 
-export type Fields = Record<string, unknown>;
-const reviewKeys = {
-	names: "name",
-	nicknames: "nickname",
-	organizations: "organization",
-	emailAddresses: "emails",
-	phoneNumbers: "phones",
-	addresses: "addresses",
-	urls: "websites",
-	biographies: "notes",
-	memberships: "labels",
-} as const;
-export type Field = keyof typeof reviewKeys;
-const fieldNames = Object.keys(reviewKeys) as Field[];
-export const mask = fieldNames.join(",");
-export const myContacts = "contactGroups/myContacts";
+const myContacts = "contactGroups/myContacts";
 
 function renderFields(person: PersonDetail, language: ExportLanguage) {
 	const f = googleFields(person, language === "en" ? "latin" : "local", exportLabels(language));

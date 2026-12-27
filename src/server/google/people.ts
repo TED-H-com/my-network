@@ -1,8 +1,8 @@
 import { AppError } from "../../shared/errors.ts";
 import { asArray, asRecord, asString } from "../ai/shape.ts";
 import type { AppContext } from "../context.ts";
+import { type Fields, mask } from "./fields.ts";
 import { googleLabels } from "./labels.ts";
-import { type Fields, mask } from "./mapping.ts";
 import { refreshGoogle } from "./oauth.ts";
 import { endpoints, googleRequest, malformed } from "./transport.ts";
 
@@ -68,22 +68,36 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 			return send(access);
 		}
 	}
+	/** One entry per response: the contact, or null where Google answered NOT_FOUND. */
+	async function batchGet(names: string[]) {
+		checkSize(names);
+		const params = new URLSearchParams({ personFields: readMask, sources: sources[0] });
+		for (const name of names) params.append("resourceNames", name);
+		const result = await request(`people:batchGet?${params}`);
+		if (!Array.isArray(result.responses)) malformed();
+		return asArray(result.responses).map((response) => {
+			const person = readPerson(response);
+			if (!person && asRecord(asRecord(response)?.status)?.code !== 5) malformed();
+			return person;
+		});
+	}
 	return {
 		labels: googleLabels(ctx, request),
 		authenticate,
 		async get(names: string[]) {
-			checkSize(names);
-			const params = new URLSearchParams({ personFields: readMask, sources: sources[0] });
-			for (const name of names) params.append("resourceNames", name);
-			const result = await request(`people:batchGet?${params}`);
 			const people = new Map<string, Remote>();
-			if (!Array.isArray(result.responses)) malformed();
-			for (const response of asArray(result.responses)) {
-				const person = readPerson(response);
+			for (const person of await batchGet(names))
 				if (person) people.set(person.resourceName, person);
-				else if (asRecord(asRecord(response)?.status)?.code !== 5) malformed();
-			}
 			return people;
+		},
+		/**
+		 * Whether Google still has one contact. Only Google's explicit NOT_FOUND counts as gone: a
+		 * contact can come back under another resource name (`requestedResourceName` in the reference).
+		 */
+		async exists(name: string) {
+			const [person, ...rest] = await batchGet([name]);
+			if (person === undefined || rest.length) malformed();
+			return person !== null;
 		},
 		async create(people: Fields[]) {
 			checkSize(people);

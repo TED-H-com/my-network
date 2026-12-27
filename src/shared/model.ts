@@ -158,6 +158,7 @@ export const personCardSchema = z.object({
 export type PersonCard = z.infer<typeof personCardSchema>;
 
 export const personDetailSchema = z.object({
+	googleStoppedResourceName: z.string().optional(),
 	id: z.string(),
 	name: bilingualSchema,
 	reading: z.string(),

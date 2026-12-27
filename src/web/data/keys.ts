@@ -18,6 +18,7 @@ export const queryKeys = {
 	duplicateScan: ["duplicateScan"] as const,
 	/** Settings, face models, storage, tokens, sessions, the calendar feed. */
 	settings: ["settings"] as const,
+	googleStatus: ["settings", "google"] as const,
 } as const;
 
 export type QueryKeyRoot =

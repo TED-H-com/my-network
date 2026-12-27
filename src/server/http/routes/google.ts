@@ -4,6 +4,7 @@ import { AppError } from "../../../shared/errors.ts";
 import {
 	googleClientSchema,
 	googleOptionsInputSchema,
+	googleSendAgainSchema,
 	googleStartOverSchema,
 } from "../../../shared/google.ts";
 import type { AppContext } from "../../context.ts";
@@ -15,11 +16,13 @@ import {
 	finishGoogle,
 	startGoogle,
 } from "../../google/oauth.ts";
-import { exclusiveGoogle, startOverGoogle } from "../../google/sync.ts";
+import { exclusiveGoogle, sendAgainGoogle, startOverGoogle } from "../../google/sync.ts";
 import { type AppEnv, ownerOnly, sessionId } from "../auth.ts";
 
 export function registerGoogleRoutes(app: Hono<AppEnv>, ctx: AppContext) {
-	app.get("/api/google/status", async (c) => c.json(await googleStatus(ctx)));
+	app.get("/api/google/status", async (c) =>
+		c.json(await googleStatus(ctx, c.get("principal").kind === "session")),
+	);
 	app.post("/api/google/start", ownerOnly, async (c) => {
 		const input = googleClientSchema.nullable().parse(jsonTextSchema.parse(await c.req.text()));
 		return c.json(await exclusiveGoogle(ctx, () => startGoogle(ctx, sessionId(c), input)));
@@ -59,6 +62,10 @@ export function registerGoogleRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 			writeSetting(ctx.db, ctx.now().toISOString(), "googleOptions", options),
 		);
 		return c.json(options);
+	});
+	app.post("/api/google/send-again", ownerOnly, async (c) => {
+		const input = googleSendAgainSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		return c.json(await sendAgainGoogle(ctx, input));
 	});
 	app.post("/api/google/send", ownerOnly, async (c) =>
 		c.json(await queueSend(ctx, c.req.query("retry") === "confirmed"), 202),

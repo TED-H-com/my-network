@@ -2,7 +2,7 @@ import { AppError } from "../../shared/errors.ts";
 import { asArray, asRecord, asString } from "../ai/shape.ts";
 import type { AppContext } from "../context.ts";
 import { groupBy } from "../db/util.ts";
-import type { Fields } from "./mapping.ts";
+import type { Fields } from "./fields.ts";
 import { malformed } from "./transport.ts";
 
 const marker = "myNetworkTag";

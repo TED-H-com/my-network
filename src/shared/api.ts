@@ -752,7 +752,10 @@ export const mergeRequestSchema = z.object({ mergedId: z.string().trim().min(1) 
 export type MergeRequest = z.infer<typeof mergeRequestSchema>;
 
 /** Both merge and unmerge identify the pair. The undo history stays on the server. */
-export const mergeResultSchema = mergeRequestSchema.extend({ keptId: z.string() });
+export const mergeResultSchema = mergeRequestSchema.extend({
+	keptId: z.string(),
+	inheritedStoppedGoogleLink: z.literal(true).optional(),
+});
 export type MergeResult = z.infer<typeof mergeResultSchema>;
 
 export const roleBaseSchema = z.strictObject({ baseUpdatedAt: z.string().trim().min(1) });

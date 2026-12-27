@@ -263,6 +263,9 @@ Google 的其他資料都會保留，包含其他組織，以及比對到相同�
 若在 Google 找不到已連結的聯絡人，可選「保留在這裡並停止傳送」或「下次傳送時重新建立」。
 兩種選擇都會保留「我的人脈」中的資料。在這裡封存、刪除或取消選取後就停止傳送，不會刪除 Google 聯絡人。
 
+要恢復傳送，請在「設定 → Google 聯絡人」或該聯絡人的頁面選「恢復傳送」。
+若 Google 仍有這位聯絡人，下次傳送時會先比對雙方的修改，若找不到，下次傳送時會在 Google 新增一筆聯絡人。
+
 中斷連結時即使 Google 撤銷授權失敗，也會移除本機的更新權杖。若失敗，請到 Google 帳戶移除存取權。
 備份包含連結紀錄與加密憑證。還原時若主金鑰不同，會清除無法解密的憑證並提示重新連結。
 還原較舊的備份會遺失備份之後建立的連結，下次傳送時會再次新增這些仍在傳送範圍內的聯絡人。
@@ -403,7 +406,9 @@ HTTP 版 MCP 位於 `/api/mcp`（設定畫面與 `token create` 會印出這段�
 
 ```
 mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
-mynetwork google status|send
+mynetwork google status [--json]
+mynetwork google send
+mynetwork google send-again <person> [--json]
 mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
 mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
 mynetwork scan-duplicates
