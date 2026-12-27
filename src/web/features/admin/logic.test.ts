@@ -5,6 +5,7 @@ import {
 	aiBaseSchema,
 	cardSvgQuerySchema,
 	type Settings,
+	sameSettingField,
 	scanSheetQuerySchema,
 } from "../../../shared/api.ts";
 import { bilingual } from "../../../shared/bilingual.ts";
@@ -128,6 +129,20 @@ it("refreshes untouched preferences and shows both saved values on refusal", () 
 	expect(editSettings(draft, saved, { defaultRegion: "JP" })).toEqual({});
 });
 
+it("compares tag selections as sets and distinguishes empty from everyone", () => {
+	expect(sameSettingField(["a", "b"], ["b", "a"])).toBe(true);
+	expect(sameSettingField(["a", "a"], ["a", "b"])).toBe(false);
+	expect(sameSettingField(["a", "b"], ["a", "a"])).toBe(false);
+	expect(sameSettingField(["a", "a"], ["a"])).toBe(true);
+	expect(sameSettingField([], null)).toBe(false);
+});
+
+it("drops the tag draft when a rechecked tag restores the saved selection", () => {
+	const stored = { tagIds: ["a", "b"] };
+	const draft = editSettings({}, stored, { tagIds: ["b"] });
+	expect(editSettings(draft, stored, { tagIds: ["b", "a"] })).toEqual({});
+});
+
 it("keeps daily edits apart from everyone and compares tag IDs by value", () => {
 	const initial: { tagIds: string[] | null; daily: boolean } = { tagIds: null, daily: false };
 	const draft = editSettings({}, initial, { daily: true });
@@ -171,6 +186,23 @@ it("rebases a model edit on the saved endpoint and excludes key fields from AI s
 	expect(aiForm(updated, value).input).toEqual({ ...next, model: "mine", apiKey: null });
 });
 
+it.each([
+	["URL", { baseUrl: "https://example.org" }],
+	["provider", { provider: "gemini" }],
+] as const)("pins the connection for a %s change alone", (_, patch) => {
+	expect(aiEdit(ai, aiDraft(ai), patch).pin).toEqual(["provider", "baseUrl", "serverProvider"]);
+});
+
+it("keeps an edited URL with its provider across a live provider change", () => {
+	const fields = aiDraft(ai);
+	const baseUrl = "https://example.org";
+	const edit = aiEdit(ai, fields, { baseUrl });
+	const draft = editSettings({}, fields, edit.patch, edit.pin);
+	const live = aiDraft({ ...ai, provider: "gemini", baseUrl: null });
+	const { value } = reconcileSettings(live, draft);
+	expect(value).toMatchObject({ provider: ai.provider, serverProvider: ai.provider, baseUrl });
+});
+
 it("keeps a typed key at the original server when a new address arrives", () => {
 	const hosted = { ...ai, provider: "openai" as const };
 	const fields = aiDraft(hosted);
@@ -203,6 +235,21 @@ const models: Settings["aiModels"] = {
 	openai: { default: "sol", suggested: [] },
 	"openai-compatible": { default: null, suggested: [] },
 };
+
+it("clears the typed flag for the saved model only under its saved provider", () => {
+	const fields = aiDraft(ai);
+	const typed = { model: ai.model, modelTyped: true };
+	const away = changeProvider(fields, "gemini", models, ai);
+	expect(aiEdit(ai, away, typed).patch.modelTyped).toBe(true);
+	expect(aiEdit(ai, fields, typed).patch.modelTyped).toBe(false);
+});
+
+it("uses the next provider's default after typing the saved model back", () => {
+	const edited = { ...aiDraft(ai), model: "custom", modelTyped: true };
+	const { patch } = aiEdit(ai, edited, { model: ai.model, modelTyped: true });
+	const next = changeProvider({ ...edited, ...patch }, "gemini", models, ai);
+	expect(next.model).toBe(models.gemini.default);
+});
 
 it("prefills each provider's default and keeps only an id the owner typed", () => {
 	const none = { ...ai, provider: null, model: "", baseUrl: null, hasApiKey: false };

@@ -18,6 +18,13 @@ const forms = [
 		changes: [{ provider: "gemini" }, { model: "new" }, { baseUrl: "https://example.org" }],
 	},
 	{
+		path: "/api/settings/ai/limits",
+		reason: "limits_changed",
+		bad: { warningPercent: 101 },
+		base: { monthlyCalls: null, monthlyTokens: null, warningPercent: 80 },
+		changes: [{ monthlyCalls: 0 }, { monthlyTokens: 100 }, { warningPercent: 90 }],
+	},
+	{
 		path: "/api/settings/face",
 		reason: "face_changed",
 		bad: { suggestThreshold: 0.9 },
@@ -55,6 +62,27 @@ describe.each(forms)("PUT $path", ({ path, reason, base, changes, bad }) => {
 	afterEach(async () => {
 		await runtime.dispose();
 	});
+
+	it("publishes exactly one system event after a successful save", async () => {
+		const events: unknown[] = [];
+		const unsubscribe = runtime.ctx.events.subscribe((event) => events.push(event));
+		const response = await put(first, { ...base, ...changes[0] }, base);
+		unsubscribe();
+		expect(response.status).toBe(200);
+		expect(events).toEqual([{ type: "system" }]);
+	});
+
+	if (path === "/api/google/options") {
+		it("accepts a base with the saved tags in another order", async () => {
+			const stored = { tagIds: ["one", "two"], daily: false };
+			expect((await put(first, stored, base)).status).toBe(200);
+			const reordered = { ...stored, tagIds: ["two", "one"] };
+			const updated = { ...reordered, daily: true };
+			const response = await put(second, updated, reordered);
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual(updated);
+		});
+	}
 
 	it("rejects a stale second client on every field without a write or event", async () => {
 		const rows = () => runtime.ctx.db.selectFrom("setting").selectAll().orderBy("key").execute();

@@ -1,7 +1,8 @@
 import { join } from "node:path";
+import type { Page } from "@playwright/test";
 import { openSqlite } from "../../src/server/db/connect.ts";
 import { googleDeleteKey } from "../../src/server/domain/merge.ts";
-import { personDetailSchema } from "../../src/shared/model.ts";
+import { personDetailSchema, tagSchema } from "../../src/shared/model.ts";
 import { contact, identity, person } from "../helpers/people.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -553,6 +554,39 @@ test("identifies the other person sharing a Google contact in both languages", a
 	expect(google.contacts.size).toBe(1);
 });
 
+async function connectGoogle(page: Page) {
+	await page.goto("/settings?section=google");
+	const section = page.getByRole("region", { name: "Google 聯絡人" });
+	await section.getByLabel("OAuth 用戶端 ID").fill("browser-client");
+	await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
+	await section.getByRole("button", { name: "連結 Google", exact: true }).click();
+	return section;
+}
+
+test("an Everyone draft names a newly selected Google tag in the live hint", async ({
+	page,
+	installation: { api },
+}) => {
+	const path = "/api/google/options";
+	const createTag = async (name: string) =>
+		tagSchema.parse(
+			await (await api.post("/api/tags", { data: { name, category: "custom" } })).json(),
+		);
+	const first = await createTag("Team");
+	const base = { daily: false, tagIds: [first.id] };
+	expect((await api.put(path, { data: { ...base, base: null } })).ok()).toBeTruthy();
+	const section = await connectGoogle(page);
+	await expect(section.getByLabel(first.name, { exact: true })).toBeChecked();
+	const everyone = section.getByLabel("所有使用中的聯絡人");
+	await everyone.check();
+	const second = await createTag("Partners");
+	const data = { daily: false, tagIds: [second.id], base };
+	expect((await api.put(path, { data })).ok()).toBeTruthy();
+	await expect(section.getByText(`目前儲存的值為「${second.name}」。`)).toBeVisible();
+	await expect(everyone).toBeChecked();
+	await expectNoHorizontalOverflow(page);
+});
+
 test("a stale Google schedule cannot restore everyone and both review actions work", async ({
 	page,
 	installation: { api },
@@ -562,12 +596,8 @@ test("a stale Google schedule cannot restore everyone and both review actions wo
 		await api.post("/api/tags", { data: { name: "Team", category: "custom" } })
 	).json();
 	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
-	await page.goto("/settings?section=google");
-	const section = page.getByRole("region", { name: "Google 聯絡人" });
+	const section = await connectGoogle(page);
 	const button = (name: string) => section.getByRole("button", { name, exact: true });
-	await section.getByLabel("OAuth 用戶端 ID").fill("browser-client");
-	await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
-	await button("連結 Google").click();
 	const daily = section.getByLabel("每天自動先接收再傳送");
 	const everyone = section.getByLabel("所有使用中的聯絡人");
 	await expect(everyone).toBeChecked();

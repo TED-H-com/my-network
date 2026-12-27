@@ -123,15 +123,19 @@ test("measure confirmed contacts and explicitly apply face thresholds", async ({
 	);
 	await check(page);
 	expect((await read()).face).toEqual(face);
-	// Another session changes a threshold between the owner's choice and the write.
-	const changed = { ...face, strongThreshold: 0.65 };
+	// The candidate already matches the suggestion when the owner applies the pair.
+	const path = "/api/settings/face";
+	const candidate = page.getByLabel("Candidate threshold");
+	const base = { ...face, suggestThreshold: 0.5 };
+	expect((await api.put(path, { data: { ...base, base: face } })).ok()).toBeTruthy();
+	await expect(candidate).toHaveValue("0.5");
+	// Another session changes the prompt between the owner's choice and the write.
+	const changed = { ...base, strongThreshold: 0.65 };
 	await page.route(
-		"**/api/settings/face",
+		`**${path}`,
 		async (route) => {
-			expect(route.request().postDataJSON().base).toEqual(face);
-			expect(
-				(await api.put("/api/settings/face", { data: { ...changed, base: face } })).ok(),
-			).toBeTruthy();
+			expect(route.request().postDataJSON().base).toEqual(base);
+			expect((await api.put(path, { data: { ...changed, base } })).ok()).toBeTruthy();
 			await route.continue();
 		},
 		{ times: 1 },
@@ -142,12 +146,16 @@ test("measure confirmed contacts and explicitly apply face thresholds", async ({
 	await expect(page.getByLabel("Prompt threshold")).toHaveAccessibleDescription(/0.65/);
 	expect((await read()).face).toEqual(changed);
 	await check(page);
-	const retry = page.waitForResponse((r) => r.url().endsWith("/api/settings/face"));
+	const latest = { ...changed, suggestThreshold: 0.42 };
+	expect((await api.put(path, { data: { ...latest, base: changed } })).ok()).toBeTruthy();
+	await expect(candidate).toHaveAccessibleDescription("The saved value is now 0.42.");
+	await expect(candidate).toHaveValue("0.5");
+	const retry = page.waitForResponse((r) => r.url().endsWith(path));
 	await button(page, "Apply mine over these").click();
-	expect((await retry).request().postDataJSON().base).toEqual(changed);
+	expect((await retry).request().postDataJSON().base).toEqual(latest);
 	await expect(page.getByText(/Settings changed elsewhere/)).toHaveCount(0);
 	await page.reload();
-	await expect(page.getByLabel("Candidate threshold")).toHaveValue("0.5");
+	await expect(candidate).toHaveValue("0.5");
 	expect((await read()).face).toEqual({ suggestThreshold: 0.5, strongThreshold: 0.56 });
 	await check(page);
 });
@@ -578,6 +586,10 @@ test("editable AI settings store a write-only key and test a compatible provider
 		await confirm(page);
 		await expect(warning).toHaveCount(0);
 		await expect(section.getByText("未設定", { exact: true })).toBeVisible();
+		// Without live events only the post-conflict refresh can reveal a newly saved key.
+		await page.route("**/api/events", (route) => route.abort());
+		await page.reload();
+		await expect(field).toHaveAccessibleDescription("未設定");
 		await model.fill("model-edit");
 		const base = {
 			provider: "openai-compatible",
@@ -585,21 +597,18 @@ test("editable AI settings store a write-only key and test a compatible provider
 			baseUrl: `${installation.mock.url}/other`,
 		};
 		const changed = { ...base, baseUrl: installation.mock.url };
-		await page.route(
-			"**/api/settings/ai",
-			async (route) => {
-				expect(route.request().postDataJSON().base).toEqual(base);
-				const response = await context.request.put(`${fresh.url}/api/settings/ai`, {
-					headers: { Origin: fresh.url },
-					data: { ...changed, apiKey: null, base },
-				});
-				expect(response.status()).toBe(200);
-				await route.continue();
-			},
-			{ times: 1 },
-		);
+		const remote = await context.request.put(`${fresh.url}/api/settings/ai`, {
+			headers: { Origin: fresh.url },
+			data: { ...changed, apiKey: MOCK_API_KEY, base },
+		});
+		expect(remote.status()).toBe(200);
+		const refused = page.waitForResponse((r) => r.url().endsWith("/api/settings/ai"));
 		await section.getByRole("button", { name: "儲存", exact: true }).click();
+		const conflict = await refused;
+		expect(conflict.status()).toBe(409);
+		expect(conflict.request().postDataJSON().base).toEqual(base);
 		await expect(section.getByText(/設定已在別處變更/)).toBeVisible();
+		await expect(field).toHaveAccessibleDescription("已設定");
 		await expect(model).toHaveValue("model-edit");
 		await expect(model).toHaveAccessibleDescription(/mock-openai/);
 		await expect(address).toHaveValue(changed.baseUrl);
