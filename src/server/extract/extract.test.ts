@@ -825,3 +825,71 @@ describe("readCard", () => {
 		});
 	});
 });
+
+describe("contact details from incomplete and repeated QR codes", () => {
+	it("reads structured names in script order when there is no formatted name", () => {
+		const facts = qrOf(
+			"BEGIN:VCARD\nN:林;雅婷;;;\nEND:VCARD",
+			"BEGIN:VCARD\nFN:\nN:West;Kim;A;Dr;Jr\nEND:VCARD",
+			"BEGIN:VCARD\nN:;;;;\nEND:VCARD",
+			"BEGIN:VCARD\nFN:Lin\nX-NAME-LATIN:\nEND:VCARD",
+			"BEGIN:VCARD\nEMAIL:office@example.test\nEND:VCARD",
+		);
+		expect(facts.names).toEqual(["林雅婷", "Dr Kim A West Jr", "Lin"]);
+		expect(draftFromQr(facts).person.name.local).toBe("林雅婷");
+	});
+
+	it("preserves non-CJK name order and affixes in structured names", () => {
+		const facts = qrOf(
+			"BEGIN:VCARD\nN:Петров;Иван;;;\nEND:VCARD",
+			"BEGIN:VCARD\nN:林;雅婷;;Dr;\nEND:VCARD",
+		);
+		expect(facts.names).toEqual(["Иван Петров", "Dr 林雅婷"]);
+	});
+
+	it("keeps two desks on one switchboard and collapses repeated codes", () => {
+		const card = [
+			"BEGIN:VCARD",
+			"TEL;VALUE=uri:tel:+886223456789;ext=21",
+			"TEL;VALUE=uri:tel:+886223456789;ext=22",
+			"TEL;TYPE=MOBILE:+886912345678",
+			"END:VCARD",
+		].join("\n");
+		const facts = qrOf(card, card, "MECARD:TEL:123;;", "tel:123", "mailto:office@example.test");
+		expect(describeQrFacts(facts).split("\n")).toEqual([
+			"email: office@example.test",
+			"phone: +886223456789 extension 21",
+			"phone: +886223456789 extension 22",
+			"mobile: +886912345678",
+			"phone: 123",
+		]);
+		expect(
+			draftFromQr(facts)
+				.sharedContacts.filter((c) => c.extension)
+				.map((c) => c.extension),
+		).toEqual(["21", "22"]);
+	});
+
+	it("prefers address labels and retains both known and unfamiliar social profiles", () => {
+		const card = [
+			"BEGIN:VCARD",
+			"ORG:;Sales",
+			"ORG:;Support",
+			"ADR:;;Office;Taipei;;;",
+			"LABEL:Front   desk",
+			"X-SOCIALPROFILE;TYPE=LINE;X-USER=lin:https://line.me/ti/p/~lin",
+			"X-SOCIALPROFILE;TYPE=forum;X-HANDLE=lin:",
+			"END:VCARD",
+		].join("\n");
+		const facts = qrOf(card, card);
+		expect(facts.roles).toEqual([
+			{ organization: "", department: "Sales", title: "" },
+			{ organization: "", department: "Support", title: "" },
+		]);
+		expect(facts.addresses).toEqual(["Front desk"]);
+		expect(facts.links).toEqual([
+			{ kind: "line", url: "https://line.me/ti/p/~lin", handle: "lin" },
+			{ kind: "other", url: "lin", handle: "lin" },
+		]);
+	});
+});
