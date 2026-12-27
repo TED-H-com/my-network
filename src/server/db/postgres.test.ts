@@ -109,7 +109,9 @@ describe.skipIf(TEST_DIALECT !== "postgres")("Postgres migration locks", () => {
 		});
 	});
 
-	it("makes a second migration wait on the same schema's lock and apply nothing twice", async () => {
+	it("makes a second migration wait on the same schema's lock and apply nothing twice", async ({
+		signal,
+	}) => {
 		await runtime.database.withStaging(async (stage) => {
 			const first = await pauseAtHistory(stage, async (pid, resume) => {
 				const waiting = async () => {
@@ -121,8 +123,17 @@ describe.skipIf(TEST_DIALECT !== "postgres")("Postgres migration locks", () => {
 					return rows;
 				};
 				const second = migrateToLatest(stage);
+				// Postgres exposes the wait only once the other backend requests the lock.
+				// Each query yields to that backend. Stop if it finishes without blocking.
+				let settled = false;
+				const finished = () => {
+					settled = true;
+				};
+				void second.then(finished, finished);
 				try {
-					await expect.poll(waiting, { timeout: 3000 }).toEqual([{ scoped: true }]);
+					let rows = await waiting();
+					while (rows.length === 0 && !settled && !signal.aborted) rows = await waiting();
+					expect(rows).toEqual([{ scoped: true }]);
 				} finally {
 					resume();
 					expect(await second).toEqual([]);

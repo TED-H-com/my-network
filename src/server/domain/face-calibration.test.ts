@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { calibrationPerson, seedCalibration } from "../../../test/helpers/calibration.ts";
 import {
 	embedding,
@@ -7,6 +7,7 @@ import {
 	TEST_FACE_MODEL,
 } from "../../../test/helpers/faces.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { Hold, writesColumn } from "../../../test/helpers/staging.ts";
 import { newId } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
 import { chunk } from "../db/util.ts";
@@ -137,21 +138,26 @@ it("samples deterministically and retains the closest different-person pairs onc
 });
 
 it("publishes progress and cancels a running measurement without a late result", async () => {
-	await manyFaces(2500);
+	// Enough pairs for two progress checkpoints. Cross both time thresholds at each one.
+	await manyFaces(300);
+	let elapsed = 0;
+	using clock = vi.spyOn(performance, "now");
+	clock.mockImplementation(() => (elapsed += 200));
 	const { id } = await queueCalibration(ctx);
-	const work = createCardWork(ctx);
-	await work.start();
+	const progress = new Hold(writesColumn("job", "result_json"));
+	const work = createCardWork({ ...ctx, db: ctx.db.withPlugin(progress) });
 	try {
-		await expect
-			.poll(async () => (await calibrationStatus(ctx, id)).progress, {
-				interval: 10,
-				timeout: 5000,
-			})
-			.toBeGreaterThan(0);
+		await work.start();
+		await progress.reached;
+		const current = await calibrationStatus(ctx, id);
+		expect(current.status).toBe("running");
+		expect(current.progress).toBeGreaterThan(0);
 		expect((await cancelCalibration(ctx, id)).status).toBe("cancelled");
+		progress.release();
 		await work.idle();
 		expect(await calibrationStatus(ctx, id)).toMatchObject({ status: "cancelled", report: null });
 	} finally {
+		progress.release();
 		await work.stop();
 	}
 });
