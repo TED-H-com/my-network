@@ -8,6 +8,7 @@ import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../../test/helpers/images.ts";
 import { ouyang, wangDaming } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../../test/helpers/staging.ts";
 import { backupInspectionSchema, restoreReportSchema } from "../../../shared/api.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { createCard, getCard } from "../../domain/cards.ts";
@@ -396,14 +397,128 @@ it("refuses uploads before reading the body and preserves unrelated people, sett
 	expect(await listTags(ctx.db)).toEqual(tags);
 });
 
-async function stage() {
+async function stage(expectedDirs = 1) {
 	const body = await (await client.request("/api/backup")).arrayBuffer();
 	const response = await destination.request(inspect, { method: "POST", headers: zip, body });
 	expect(response.status).toBe(200);
 	const { uploadId } = backupInspectionSchema.parse(await response.json());
-	expect(await tempDirs()).toHaveLength(1);
+	expect(await tempDirs()).toHaveLength(expectedDirs);
 	return uploadId;
 }
+
+it("closes and removes the replaced inspection and explains a stale confirmation", async () => {
+	using reads = vi.spyOn(ZipFile.prototype, "openReadStreamLowLevel");
+	const first = await stage();
+	const [dir] = await tempDirs();
+	const archive = reads.mock.contexts[0];
+	expect.assert(archive instanceof ZipFile);
+	expect(archive.isOpen).toBe(true);
+	destination = await signedInApp(target);
+	const second = await stage();
+	expect(archive.isOpen).toBe(false);
+	expect(await tempDirs()).not.toContain(dir);
+	const stale = await byId(first);
+	expect(stale.status).toBe(404);
+	expect(await stale.json()).toMatchObject({
+		error: {
+			code: "not_found",
+			message: expect.stringContaining("newer inspection"),
+			details: { reason: "backup_replaced" },
+		},
+	});
+	expect((await byId(second)).status).toBe(200);
+});
+
+it("keeps the held inspection and releases the slot after failed verification", async () => {
+	const first = await stage();
+	const dirs = await tempDirs();
+	const invalid = await destination.request(inspect, {
+		method: "POST",
+		headers: zip,
+		body: "damaged",
+	});
+	expect(invalid.status).toBe(400);
+	expect(await tempDirs()).toEqual(dirs);
+	expect((await byId(first)).status).toBe(200);
+	expect((await byId(await stage())).status).toBe(200);
+});
+
+async function startInspection(signal: AbortSignal) {
+	const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+	const response = destination.request(inspect, {
+		method: "POST",
+		headers: zip,
+		body: readable,
+		duplex: "half",
+		signal,
+	});
+	await writable.getWriter().write(new Uint8Array(50));
+	return { response };
+}
+
+it("refuses a concurrent inspection without reading or writing it and releases the slot on abort", async () => {
+	const controller = new AbortController();
+	const { response } = await startInspection(controller.signal);
+	try {
+		const dirs = await tempDirs();
+		expect(dirs).toHaveLength(1);
+		const pull = vi.fn((stream: ReadableStreamDefaultController) => stream.close());
+		const other = await destination.request(inspect, {
+			method: "POST",
+			headers: zip,
+			body: new ReadableStream({ pull }, { highWaterMark: 0 }),
+			duplex: "half",
+		});
+		expect(other.status).toBe(409);
+		expect(await other.json()).toMatchObject({
+			error: { code: "conflict", details: { reason: "backup_inspection_busy" } },
+		});
+		expect(pull).not.toHaveBeenCalled();
+		expect(await tempDirs()).toEqual(dirs);
+	} finally {
+		controller.abort();
+	}
+	expect((await response).status).toBe(400);
+	expect(await tempDirs()).toEqual([]);
+	expect((await byId(await stage())).status).toBe(200);
+});
+
+it("cancels a stalled inspection and removes both uploads before closing storage", async () => {
+	await stage();
+	const { response } = await startInspection(new AbortController().signal);
+	expect(await tempDirs()).toHaveLength(2);
+	const close = target.database.close;
+	using closing = vi.spyOn(target.database, "close").mockImplementation(async () => {
+		expect(await tempDirs()).toEqual([]);
+		await close();
+	});
+	await target.close();
+	expect(closing).toHaveBeenCalled();
+	expect((await response).status).toBe(400);
+});
+
+it("leaves a claimed archive open while a newer inspection succeeds", async () => {
+	await insertPhoto(source.ctx, { shade: 68 });
+	using reads = vi.spyOn(ZipFile.prototype, "openReadStreamLowLevel");
+	const first = await stage();
+	const archive = reads.mock.contexts[0];
+	expect.assert(archive instanceof ZipFile);
+	// Restore checks for existing people after claiming the file, before replay.
+	const hold = new Hold(readsTable("person"));
+	target.ctx.db = target.ctx.db.withPlugin(hold);
+	const restoring = byId(first);
+	try {
+		await expect(Promise.race([hold.reached, restoring])).resolves.toBeUndefined();
+		await stage(2);
+		expect(archive.isOpen).toBe(true);
+	} finally {
+		hold.release();
+	}
+	expect((await restoring).status).toBe(200);
+	expect(archive.isOpen).toBe(false);
+	expect(await tempDirs()).toHaveLength(1);
+	await target.close();
+});
 
 it("expires an inspected upload at thirty minutes using the runtime clock", async () => {
 	const id = await stage();
