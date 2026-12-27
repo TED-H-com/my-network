@@ -9,6 +9,7 @@ import { joinBilingual } from "../../../shared/bilingual.ts";
 import { ORG_KINDS } from "../../../shared/vocab.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi, peopleUrl } from "../../data/people.ts";
+import { useCurrentScreen } from "../../data/saveCompletion.tsx";
 import { useSubmission } from "../../data/submission.ts";
 import { useLanguage, useT } from "../../i18n/index.tsx";
 import {
@@ -155,12 +156,12 @@ function useQuestionSearch(
 	const online = useOnline();
 	const [disclosed, acknowledge] = useState(disclosedProvider);
 	const seen = useRef(false);
+	const current = useCurrentScreen();
 	const ask = useSubmission({
 		mutationFn: (value: string) => peopleApi.ask(value, query.limit),
 		retry: false,
 	});
 	async function run(value: string) {
-		const start = location.href;
 		if (!value.trim() || value.length > MAX_QUESTION_LENGTH || !online || pending || ask.isPending)
 			return;
 		if (disclosed !== provider) {
@@ -174,15 +175,15 @@ function useQuestionSearch(
 				),
 			});
 			if (!ok) {
-				if (question && start === location.href) go(peopleUrl(query), { replace: true });
+				if (question && current()) go(peopleUrl(query), { replace: true });
 				return;
 			}
 			acknowledge(provider);
 		}
-		if (start !== location.href) return;
+		if (!current()) return;
 		ask.mutate(value, {
 			onSuccess: (result) => {
-				if (start !== location.href) return;
+				if (!current()) return;
 				// Replace an incoming question with plain filters so reload and history never repeat a charge.
 				client.setQueryData(listKey(result.query), {
 					pages: [result.people],

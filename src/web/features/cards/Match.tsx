@@ -19,6 +19,7 @@ import { cardsApi } from "../../data/cards.ts";
 import { ApiError } from "../../data/client.ts";
 import { errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
+import { useSaveCompletion } from "../../data/saveCompletion.tsx";
 import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
@@ -38,7 +39,7 @@ import {
 	useConfirm,
 } from "../../ui/index.ts";
 import { forMatch } from "./model.ts";
-import { QueryError, useOnline } from "./shared.tsx";
+import { QueryError, useInvalidate, useOnline } from "./shared.tsx";
 
 function Choice({
 	person,
@@ -326,6 +327,8 @@ function useCardMatch(props: Props, faceIds: string[]) {
 	const [changed, setChanged] = useState(false);
 
 	const { preview, showPreview, current } = useMatchPreview(card, draft);
+	const finish = useSaveCompletion();
+	const invalidate = useInvalidate();
 	const save = useSubmission({
 		onMutate: () => setConfirming(true),
 		onSettled: () => setConfirming(false),
@@ -342,7 +345,10 @@ function useCardMatch(props: Props, faceIds: string[]) {
 				faceIds,
 			});
 		},
-		onSuccess: (result) => done(result.personId),
+		onSuccess: ({ personId }) => {
+			invalidate();
+			finish(`/people/${personId}`, () => done(personId));
+		},
 		onError: (error, value) => {
 			if (
 				error instanceof ApiError &&

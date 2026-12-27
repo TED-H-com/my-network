@@ -100,11 +100,14 @@ function usePersonEditor({ person, self, close }: Props) {
 				throw error;
 			}
 		},
-		(saved) => {
+		(saved, finish) => {
 			client.setQueryData(queryKeys.person(saved.id), saved);
-			toast.success(t("people.saved"));
-			if (close) close();
-			else go(saved.isSelf ? "/me" : `/people/${saved.id}`, { replace: true });
+			const href = saved.isSelf ? "/me" : `/people/${saved.id}`;
+			finish(href, () => {
+				toast.success(t("people.saved"));
+				if (close) close();
+				else go(href, { replace: true });
+			});
 		},
 	);
 	const problem = validation(base.edit, edit);

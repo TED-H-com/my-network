@@ -5,7 +5,7 @@ import { emptyDraft, emptyExtraction } from "../../src/shared/extraction.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { wangDaming } from "../helpers/people.ts";
-import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
+import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
@@ -113,10 +113,7 @@ test("double submitting a contact tag sends one request and keeps the draft on f
 	expect(latest.tags.map((tag) => tag.name)).toContain("FIRST");
 });
 
-test("Review locks corrections, retries and displays the returned field", async ({
-	page,
-	installation: { api, mock },
-}) => {
+async function openCorrection(page: Page, { api, mock }: Installation) {
 	const extraction = emptyExtraction();
 	extraction.person.name.local = "測式甲";
 	extraction.uncertain = [{ path: "person.name.local", reason: "字跡模糊" }];
@@ -148,7 +145,43 @@ test("Review locks corrections, retries and displays the returned field", async 
 	).json();
 	await page.goto("/review");
 	await page.getByRole("button", { name: "修改內容" }).click();
-	const field = page.getByRole("textbox", { name: /更正後的值/ });
+	return { personId, field: page.getByRole("textbox", { name: /更正後的值/ }) };
+}
+
+test("a correction completed after leaving Review links to the updated contact", async ({
+	page,
+	installation,
+}) => {
+	const { personId, field } = await openCorrection(page, installation);
+	await field.fill("Corrected");
+	const gate = pause();
+	const stored = pause();
+	await page.route(`**/api/people/${personId}`, async (route) => {
+		if (route.request().method() !== "PUT") return route.continue();
+		const response = await route.fetch();
+		expect(response.ok()).toBeTruthy();
+		stored.resolve();
+		await gate.promise;
+		await route.fulfill({ response });
+	});
+	await button(page, "儲存").click();
+	await stored.promise;
+	await page.locator('a[href="/people"]:visible').first().click();
+	await expect(page).toHaveURL("/people");
+	gate.resolve();
+	const link = page.getByRole("status").getByRole("link", { name: "查看儲存結果" });
+	await expect(link).toHaveAttribute("href", `/people/${personId}`);
+	await expect(page).toHaveURL("/people");
+	await link.click();
+	await expect(page.getByRole("heading", { name: "Corrected" })).toBeVisible();
+});
+
+test("Review locks corrections, retries and displays the returned field", async ({
+	page,
+	installation,
+}) => {
+	const { api } = installation;
+	const { personId, field } = await openCorrection(page, installation);
 	await field.fill("First");
 	const gate = await hold(page, `**/api/people/${personId}`, "PUT", async (route) => {
 		// Make the stored and returned spelling distinct from the submission.

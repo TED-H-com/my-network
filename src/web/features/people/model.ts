@@ -40,6 +40,10 @@ export const newContact = (): ContactEdit => ({
 	status: "active",
 });
 
+export function implicitPerson(items: readonly { id: string }[], shown: string | undefined) {
+	return shown && items.some((item) => item.id === shown) ? shown : items[0]?.id;
+}
+
 export function snapshot(person: PersonDetail | null, isSelf = false): PersonEdit {
 	if (!person) return { ...emptyPersonEdit(), isSelf, identities: [newRole(true)] };
 	return editFromDetail(person);

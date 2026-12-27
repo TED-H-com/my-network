@@ -69,10 +69,12 @@ function Merge({ person, close }: { person: PersonDetail; close: () => void }) {
 	const client = useQueryClient();
 	const merge = useChange(
 		() => peopleApi.merge(person.id, target),
-		(result) => {
+		(result, finish) => {
 			client.removeQueries({ queryKey: queryKeys.person(result.mergedId) });
-			close();
-			go(`/people/${result.mergedId}`);
+			finish(`/people/${result.keptId}`, () => {
+				close();
+				go(`/people/${result.mergedId}`);
+			});
 		},
 	);
 	const rows =
@@ -204,7 +206,7 @@ export function Actions({ person }: { person: PersonDetail }) {
 	);
 	const remove = useChange(
 		() => peopleApi.remove(person.id, cards),
-		() => go("/people", { replace: true }),
+		(_, finish) => finish("/people", () => go("/people", { replace: true })),
 	);
 	const disabled = !online || action.isPending || remove.isPending;
 	const archived = person.status === "archived";

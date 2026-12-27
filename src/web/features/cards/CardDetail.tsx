@@ -13,6 +13,7 @@ import { cardsApi } from "../../data/cards.ts";
 import { ApiError } from "../../data/client.ts";
 import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
+import { useSaveCompletion } from "../../data/saveCompletion.tsx";
 import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
@@ -105,6 +106,7 @@ function useReviewNavigation(dirty: boolean, busy: boolean) {
 
 /** Each working copy keeps the server version on which the first edit was made. */
 function useCardEdits(card: CardDetail) {
+	const finish = useSaveCompletion();
 	const t = useT();
 	const client = useQueryClient();
 	const toast = useToast();
@@ -141,13 +143,16 @@ function useCardEdits(card: CardDetail) {
 		update(await cardsApi.relationship(id, relationship.value, relationship.base.relationship));
 		setRelationship(undefined);
 	}
-	async function save() {
+	async function save(afterSave?: () => void) {
 		if (draft) {
 			update(await cardsApi.save(id, draft.value, draft.base.draft));
 			setDraft(undefined);
 		}
 		await saveRelationship();
-		toast.success(t("capture.saved"));
+		finish(`/cards/${id}`, () => {
+			toast.success(t("capture.saved"));
+			afterSave?.();
+		});
 	}
 	async function reload() {
 		update(await cardsApi.get(id));
@@ -169,6 +174,7 @@ function useCardEdits(card: CardDetail) {
 		reload,
 		saveRelationship,
 		save,
+		finish,
 	};
 }
 
@@ -214,7 +220,6 @@ function useCardReview(card: CardDetail) {
 	const draftReason = reason || (!dirty && t("cards.unchanged"));
 	const relationshipReason = reason || (!relationship && t("cards.unchanged"));
 	function confirmed(personId: string) {
-		invalidate();
 		toast.success(t("cards.confirmed"));
 		navigation.navigate(`/people/${personId}`);
 	}
@@ -531,7 +536,7 @@ function CardActions({ review }: { review: ReviewState }) {
 		run,
 		blocked,
 		navigation: { navigate },
-		edits: { dirty, update },
+		edits: { dirty, update, finish },
 	} = review;
 	return (
 		<Card className="grid gap-2">
@@ -591,7 +596,7 @@ function CardActions({ review }: { review: ReviewState }) {
 					)
 						operation.mutate(async () => {
 							await cardsApi.delete(id);
-							navigate("/cards");
+							finish("/cards", () => navigate("/cards"));
 						});
 				}}
 			>
@@ -613,10 +618,7 @@ function LeaveDialog({ review }: { review: ReviewState }) {
 					disabled={blocked || !valid || conflict}
 					onClick={() => {
 						setLeave("");
-						operation.mutate(async () => {
-							await save();
-							navigate(leave);
-						});
+						operation.mutate(() => save(() => navigate(leave)));
 					}}
 				>
 					{t("cards.saveLeave")}

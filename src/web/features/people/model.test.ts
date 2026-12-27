@@ -10,6 +10,7 @@ import {
 	contactLink,
 	earliest,
 	filters,
+	implicitPerson,
 	newContact,
 	newRole,
 	newTitle,
@@ -20,6 +21,23 @@ import {
 	updateRole,
 	validation,
 } from "./model.ts";
+
+describe("implicit desktop selection", () => {
+	const alpha = { id: "alpha" };
+	const beta = { id: "beta" };
+
+	it("keeps the shown contact through insertions and reordering", () => {
+		const shown = implicitPerson([beta], undefined);
+		expect(shown).toBe(beta.id);
+		expect(implicitPerson([alpha, beta], shown)).toBe(beta.id);
+	});
+
+	it("starts fresh for a new search or a missing contact, including empty results", () => {
+		expect(implicitPerson([alpha, beta], undefined)).toBe(alpha.id);
+		expect(implicitPerson([alpha], beta.id)).toBe(alpha.id);
+		expect(implicitPerson([], beta.id)).toBeUndefined();
+	});
+});
 
 describe("editable people", () => {
 	const address = {
