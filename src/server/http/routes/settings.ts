@@ -16,12 +16,14 @@ import {
 	preferencesSchema,
 	sameAiServer,
 	settingsSchema,
+	unmatchedFaceSchema,
 } from "../../../shared/api.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { AI_PROVIDERS } from "../../../shared/vocab.ts";
 import { DEFAULT_MODELS, SUGGESTED_MODELS } from "../../ai/models.ts";
 import type { AppContext } from "../../context.ts";
 import { getAiUsage, meteredLLM } from "../../domain/ai-usage.ts";
+import { confirmedFaceCounts, listUnmatchedFaces } from "../../domain/face-status.ts";
 import {
 	getAiSettingsView,
 	readSetting,
@@ -60,6 +62,14 @@ async function connectionSettings(
 	return { ...stored, model: input.model ?? stored.model };
 }
 
+async function faceStatus(ctx: AppContext) {
+	const status = ctx.faceModels.status();
+	return faceStatusSchema.parse({
+		...status,
+		confirmed: await confirmedFaceCounts(ctx.db, status.model),
+	});
+}
+
 export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get("/api/settings", async (c) => {
 		const [preferences, ai, face] = await Promise.all([
@@ -73,7 +83,7 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 				ai,
 				aiModels,
 				face,
-				faceModels: ctx.faceModels.status(),
+				faceModels: await faceStatus(ctx),
 			}),
 		);
 	});
@@ -110,11 +120,12 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 		return c.json(faceSettingsSchema.parse(input));
 	});
 
-	app.get("/api/settings/face-models", (c) =>
-		c.json(faceStatusSchema.parse(ctx.faceModels.status())),
+	app.get("/api/settings/face-models", async (c) => c.json(await faceStatus(ctx)));
+	app.get("/api/settings/face-models/unmatched", ownerOnly, async (c) =>
+		c.json(unmatchedFaceSchema.array().parse(await listUnmatchedFaces(ctx))),
 	);
 
-	app.post("/api/settings/face-models/install", ownerOnly, (c) => {
+	app.post("/api/settings/face-models/install", ownerOnly, async (c) => {
 		const models = ctx.faceModels;
 		const { mode } = models.status();
 		if (mode === "off") throw new AppError("not_configured", "Face features are switched off");
@@ -122,7 +133,7 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 		void models
 			.install()
 			.catch((error) => ctx.log.warn("Face model installation failed", { error }));
-		return c.json(faceStatusSchema.parse(models.status()), 202);
+		return c.json(await faceStatus(ctx), 202);
 	});
 
 	app.post("/api/settings/ai/models", ownerOnly, async (c) => {

@@ -50,6 +50,10 @@ export const admin = {
 			jsonBody("PUT", api.faceSettingsInputSchema.parse(input)),
 		),
 	models: () => request("/api/settings/face-models", api.faceStatusSchema),
+	unmatchedFaces: () =>
+		request("/api/settings/face-models/unmatched", api.unmatchedFaceSchema.array()),
+	removeUnmatchedFace: (faceId: string) =>
+		requestNoContent(`/api/faces/${faceId}/unmatched`, remove),
 	install: () => request("/api/settings/face-models/install", api.faceStatusSchema, post),
 	storage: () => request("/api/settings/storage", api.storageInfoSchema),
 	dashboard: () => request("/api/dashboard", api.dashboardSchema),

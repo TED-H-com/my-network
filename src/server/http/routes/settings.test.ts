@@ -13,7 +13,7 @@ import { useMockUpstream, waitFor } from "../../../../tools/mock-upstream/testki
 import {
 	aiCheckResultSchema,
 	aiSettingsViewSchema,
-	type FaceStatus,
+	type FaceModelStatus,
 	faceSettingsSchema,
 	faceStatusSchema,
 	preferencesSchema,
@@ -417,7 +417,7 @@ describe("model installation over HTTP", () => {
 				createEngine: async () => engine,
 			});
 			const runtime = await createTestRuntime({}, { faceModels });
-			const statuses: FaceStatus[] = [];
+			const statuses: FaceModelStatus[] = [];
 			const unsubscribe = runtime.ctx.events.subscribe((event) => {
 				if (event.type === "system") statuses.push(faceModels.status());
 			});

@@ -1,4 +1,4 @@
-import type { FaceStatus } from "../../shared/api.ts";
+import type { FaceModelStatus } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { describeFailure, formatFailure } from "../../shared/failure.ts";
 import type { FaceModelMode } from "../../shared/vocab.ts";
@@ -19,7 +19,7 @@ import type { FaceEngine } from "./types.ts";
 export interface FaceProvision {
 	/** The engine, once the models are loaded. Null before, and always null when switched off. */
 	readonly engine: FaceEngine | null;
-	status(): FaceStatus;
+	status(): FaceModelStatus;
 	/** Loads the models when they are installed. Never downloads. Returns the engine or null. */
 	load(): Promise<FaceEngine | null>;
 	/**
@@ -94,8 +94,8 @@ export function createFaceProvision(options: FaceProvisionOptions): FaceProvisio
 	const total = files.reduce((sum, file) => sum + file.bytes, 0);
 
 	let engine: FaceEngine | null = null;
-	let state: FaceStatus["state"] = mode === "off" ? "off" : "missing";
-	let progress: FaceStatus["progress"] = null;
+	let state: FaceModelStatus["state"] = mode === "off" ? "off" : "missing";
+	let progress: FaceModelStatus["progress"] = null;
 	let error: string | null = null;
 	let loading: Promise<FaceEngine | null> | null = null;
 	let installing: Promise<FaceEngine> | null = null;
@@ -105,7 +105,7 @@ export function createFaceProvision(options: FaceProvisionOptions): FaceProvisio
 	const changed = createListeners<void>(log, "the state of the face models");
 	const ready = createListeners<FaceEngine>(log, "the arrival of the face models");
 
-	function set(next: FaceStatus["state"], failure: string | null = null): void {
+	function set(next: FaceModelStatus["state"], failure: string | null = null): void {
 		state = next;
 		error = failure;
 		if (next !== "downloading") progress = null;

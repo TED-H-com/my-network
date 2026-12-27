@@ -12,10 +12,11 @@ import { createRuntime } from "../../src/server/bootstrap.ts";
 import { loadConfig } from "../../src/server/config.ts";
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
 import { savePerson } from "../../src/server/domain/people.ts";
-import { FACE_MODEL_FILES } from "../../src/server/face/models.ts";
+import { FACE_MODEL_FILES, FACE_MODEL_ID } from "../../src/server/face/models.ts";
 import { emptyExtraction } from "../../src/shared/extraction.ts";
 import { MOCK_API_KEY } from "../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../tools/mock-upstream/testkit.ts";
+import { embedding, insertFace, insertPhoto } from "../helpers/faces.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { wangDaming } from "../helpers/people.ts";
 
@@ -406,6 +407,38 @@ it("reports missing and damaged models and fails on an unreadable directory", as
 });
 
 const installed = resolve(process.env.MYNETWORK_MODEL_DIR ?? "models");
+it.skipIf(!FACE_MODEL_FILES.every((f) => existsSync(join(installed, f.name))))(
+	"reports current, pending and unmatched confirmations in models status",
+	async () => {
+		const runtime = await createRuntime(loadConfig({}, { dataDir: dir }));
+		try {
+			const { ctx } = runtime;
+			const { id: personId } = await savePerson(
+				ctx,
+				null,
+				{ edit: wangDaming(), baseUpdatedAt: null },
+				"owner",
+			);
+			const vector = embedding({ 0: 1 });
+			await insertFace(ctx, vector, {
+				personId,
+				model: FACE_MODEL_ID,
+				photoId: await insertPhoto(ctx, { facesModel: FACE_MODEL_ID }),
+			});
+			await insertFace(ctx, vector, { personId });
+			await insertFace(ctx, vector, {
+				personId,
+				photoId: await insertPhoto(ctx, { facesModel: FACE_MODEL_ID }),
+			});
+		} finally {
+			await runtime.close();
+		}
+		const result = await cli(["models", "status"], {
+			env: { MYNETWORK_MODEL_DIR: installed, MYNETWORK_FACE_MODELS: "manual" },
+		});
+		expect(result.stdout).toContain("Confirmed faces: 1 current, 1 pending, 1 unmatched");
+	},
+);
 it.skipIf(!FACE_MODEL_FILES.every((f) => existsSync(join(installed, f.name))))(
 	"fetches missing models from loopback, verifies files and refuses HTTP redirects",
 	async () => {

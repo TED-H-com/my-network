@@ -1,6 +1,15 @@
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { storageInfoSchema } from "../../src/shared/api.ts";
+import SqliteDatabase from "better-sqlite3";
+import {
+	blobUrl,
+	cardDetailSchema,
+	cardSummarySchema,
+	faceStatusSchema,
+	storageInfoSchema,
+} from "../../src/shared/api.ts";
+import { personDetailSchema } from "../../src/shared/model.ts";
 import { MOCK_API_KEY } from "../../tools/mock-upstream/server.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { contact, identity, person } from "../helpers/people.ts";
@@ -40,6 +49,7 @@ async function seed({ api }: Installation) {
 	);
 	const result = await api.post("/api/people", { data: { edit, baseUpdatedAt: null } });
 	expect(result.status(), await result.text()).toBe(201);
+	return personDetailSchema.parse(await result.json()).id;
 }
 test("AI uses the configured mock and displays latency, device, face models and storage", async ({
 	page,
@@ -80,6 +90,71 @@ test("AI uses the configured mock and displays latency, device, face models and 
 	await page.reload();
 	await expect(page.getByLabel("預設電話地區")).toHaveValue("US");
 });
+test("review and remove an unmatched face after a model change", async ({ page, installation }) => {
+	const { api, dataDir } = installation;
+	const status = async () =>
+		faceStatusSchema.parse(await (await api.get("/api/settings/face-models")).json());
+	test.skip((await status()).state === "off", "The local face models are not installed");
+	const personId = await seed(installation);
+	const front = { name: "front.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() };
+	const card = cardSummarySchema.parse(
+		await (
+			await api.post("/api/cards", {
+				multipart: {
+					front,
+					portrait: {
+						...front,
+						name: "portrait.jpg",
+						buffer: await readFile("test/fixtures/faces/sun-yat-sen-1.jpg"),
+					},
+				},
+			})
+		).json(),
+	);
+	const path = `/api/cards/${card.id}`;
+	const detail = async () => cardDetailSchema.parse(await (await api.get(path)).json());
+	await expect.poll(async () => (await detail()).processStatus).toBe("ready");
+	const photo = (await detail()).photos[0];
+	const face = photo?.faces[0];
+	if (!photo || !face?.cropSha) throw new Error("Expected a portrait on the card");
+	expect((await api.post(`/api/faces/${face.id}/assign`, { data: { personId } })).status()).toBe(
+		204,
+	);
+
+	// The harness has one installed engine. Simulate its predecessor finding a different
+	// box in this test's private database, then let the real prepare job rescan the photo.
+	const db = new SqliteDatabase(join(dataDir, "my-network.db"));
+	try {
+		db.transaction(() => {
+			db.prepare("UPDATE person_photo SET faces_model = ? WHERE id = ?").run("previous", photo.id);
+			db.prepare("UPDATE face SET model = ?, box_json = ? WHERE id = ?").run(
+				"previous",
+				JSON.stringify({ x: 0, y: 0, width: 40, height: 40 }),
+				face.id,
+			);
+		})();
+	} finally {
+		db.close();
+	}
+	expect((await status()).confirmed.pending).toBe(1);
+	expect((await api.put(`${path}/sides/back`, { multipart: { image: front } })).status()).toBe(200);
+	await expect.poll(async () => (await status()).confirmed.unmatched).toBe(1);
+	await settings(page, "人臉辨識");
+	await button(page, "查看未找到的人臉").click();
+	const list = page.getByRole("list", { name: "重新掃描後未找到" });
+	await expect(list.getByRole("link", { name })).toHaveAttribute("href", `/people/${personId}`);
+	await expect(list.getByRole("img", { name })).toHaveAttribute("src", blobUrl(face.cropSha));
+	await check(page);
+	await button(page, "收合人臉清單").click();
+	expect((await status()).confirmed.unmatched).toBe(1);
+	await button(page, "查看未找到的人臉").click();
+	await button(page, "移除人臉").click();
+	await confirm(page);
+	await expect(list).toHaveCount(0);
+	expect((await status()).confirmed.unmatched).toBe(0);
+	await check(page);
+});
+
 test("read token and MCP configuration are shown once, then revoke and delete", async ({
 	page,
 	installation,

@@ -5,7 +5,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FaceStatus } from "../../shared/api.ts";
+import type { FaceModelStatus } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import type { FaceModelMode } from "../../shared/vocab.ts";
 import type { EncodedImage } from "../imaging/normalize.ts";
@@ -199,7 +199,7 @@ describe("face model provision", () => {
 
 	it("auto: fetches in the background, says how far it is, and tells when the engine is there", async () => {
 		const provision = provisionFor("auto");
-		const seen: FaceStatus[] = [];
+		const seen: FaceModelStatus[] = [];
 		provision.onChange(() => seen.push(provision.status()));
 		const arrivals: FaceEngine[] = [];
 		provision.onReady((engine) => arrivals.push(engine));
@@ -270,7 +270,7 @@ describe("face model provision", () => {
 			expect.objectContaining({ level: "warn", message: "the face models could not be loaded" }),
 		);
 
-		const seen: FaceStatus[] = [];
+		const seen: FaceModelStatus[] = [];
 		provision.onChange(() => seen.push(provision.status()));
 		const engine = await provision.install();
 		expect(requests).toEqual(["/two"]);
@@ -290,7 +290,7 @@ describe("face model provision", () => {
 			else send(url, res);
 		};
 		const provision = provisionFor("auto", { retryDelaysMs: [20] });
-		const seen: FaceStatus[] = [];
+		const seen: FaceModelStatus[] = [];
 		provision.onChange(() => seen.push(provision.status()));
 		provision.installInBackground();
 		await vi.waitFor(() => expect(provision.status().state).toBe("ready"));

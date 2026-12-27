@@ -34,8 +34,14 @@ import {
 	enqueuePrepare,
 	enqueueRead,
 } from "./card-queue.ts";
-import { cardQrFacts, refreshCardCandidates, storedQuad } from "./cards.ts";
-import { detectCardImageFaces, scanPersonPhoto, suggestForFace } from "./faces.ts";
+import {
+	cardQrFacts,
+	reframePrintedFaces,
+	refreshCardCandidates,
+	refreshDraftCandidates,
+	storedQuad,
+} from "./cards.ts";
+import { detectCardImageFaces, scanPersonPhoto } from "./faces.ts";
 import { readSetting, resolveLlmSettings } from "./settings.ts";
 import { tagJobHandlers } from "./tag-suggest.ts";
 
@@ -168,23 +174,7 @@ async function findPrintedFaces(
 ): Promise<void> {
 	if (ctx.faces === null) return;
 	try {
-		const faceIds = await detectCardImageFaces(ctx, imageId, picture);
-		if (faceIds.length === 0) return;
-		const card = await ctx.db
-			.selectFrom("card")
-			.select("status")
-			.where("id", "=", cardId)
-			.executeTakeFirst();
-		if (card === undefined || card.status === "draft") return;
-		const at = now(ctx);
-		let asked = false;
-		for (const faceId of faceIds) {
-			const candidates = await ctx.db
-				.transaction()
-				.execute((tx) => suggestForFace(tx, at, faceId, { cardId }));
-			asked ||= candidates.length > 0;
-		}
-		if (asked) ctx.events.publish({ type: "review" });
+		await detectCardImageFaces(ctx, imageId, picture);
 	} catch (error) {
 		ctx.log.warn("a card picture could not be searched for faces", { cardId, imageId, error });
 	}
@@ -410,12 +400,20 @@ async function turnFrontUpright(
 		if ((await cardAtRevision(tx, cardId, rev)) === null) return false;
 		const result = await tx
 			.updateTable("card_image")
-			.set({ cropped_sha: croppedSha, thumb_sha: thumbSha, rotation, updated_at: at })
+			.set({
+				cropped_sha: croppedSha,
+				thumb_sha: thumbSha,
+				rotation,
+				faces_model: "",
+				updated_at: at,
+			})
 			.where("id", "=", front.id)
 			.where("original_sha", "=", front.original_sha)
 			.where("crop_method", "!=", "manual")
 			.executeTakeFirst();
-		return Number(result.numUpdatedRows) > 0;
+		if (Number(result.numUpdatedRows) === 0) return false;
+		await reframePrintedFaces(tx, at, front, { quad, rotation });
+		return true;
 	});
 	if (!written) return;
 	// A portrait that lay on its side is only found now.
@@ -533,7 +531,7 @@ async function readCardJob(
 async function unseenByFaceModels(db: Queryable, model: string) {
 	const photos = await db
 		.selectFrom("person_photo")
-		.select(["id", "card_id"])
+		.select("id")
 		.where("faces_model", "!=", model)
 		.orderBy("id")
 		.execute();
@@ -541,11 +539,7 @@ async function unseenByFaceModels(db: Queryable, model: string) {
 	const images = await db
 		.selectFrom("card_image")
 		.innerJoin("card", "card.id", "card_image.card_id")
-		.select([
-			"card_image.id as id",
-			"card_image.card_id as card_id",
-			"card_image.cropped_sha as sha",
-		])
+		.select(["card_image.id as id", "card_image.cropped_sha as sha"])
 		.where("card_image.faces_model", "!=", model)
 		.where("card_image.cropped_sha", "is not", null)
 		.where("card.process_status", "=", "ready")
@@ -562,13 +556,13 @@ async function backfillFaces(ctx: AppContext, run: JobRun): Promise<unknown> {
 	const engine = ctx.faces;
 	if (engine === null) return { skipped: "no_face_models" };
 	const { photos, images } = await unseenByFaceModels(ctx.db, engine.model);
-	const cards = new Set<string>();
+	const refresh = (tx: Queryable, at: string, cardId: string) =>
+		refreshDraftCandidates(tx, at, cardId, "backfill");
 	let failed = 0;
 	for (const photo of photos) {
 		run.signal.throwIfAborted();
 		try {
-			await scanPersonPhoto(ctx, photo.id, JOB_ACTOR);
-			if (photo.card_id !== null) cards.add(photo.card_id);
+			await scanPersonPhoto(ctx, photo.id, JOB_ACTOR, refresh);
 		} catch (error) {
 			failed += 1;
 			ctx.log.warn("a portrait could not be searched for faces", { photoId: photo.id, error });
@@ -577,13 +571,14 @@ async function backfillFaces(ctx: AppContext, run: JobRun): Promise<unknown> {
 	for (const image of images) {
 		run.signal.throwIfAborted();
 		if (image.sha === null) continue;
-		// `findPrintedFaces` reports its own failures and leaves the picture marked as unseen.
-		await findPrintedFaces(ctx, image.card_id, image.id, await ctx.blobs.get(image.sha));
-		cards.add(image.card_id);
+		try {
+			await detectCardImageFaces(ctx, image.id, await ctx.blobs.get(image.sha), refresh);
+		} catch (error) {
+			failed += 1;
+			ctx.log.warn("a card picture could not be searched for faces", { imageId: image.id, error });
+		}
 	}
-	// New faces are new evidence for whose card a draft is.
-	for (const cardId of cards) await refreshCardCandidates(ctx, cardId);
-	if (photos.length > 0 || images.length > 0) ctx.events.publish({ type: "review" });
+	if (photos.length > 0 || images.length > 0) ctx.events.publish({ type: "system" });
 	return { photos: photos.length, cardPictures: images.length, failed };
 }
 

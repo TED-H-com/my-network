@@ -11,21 +11,25 @@ import {
 	Sparkles,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useSearch } from "wouter";
+import { Link, useSearch } from "wouter";
 import {
 	type AiSettingsView,
+	blobUrl,
 	type FaceSettings,
 	faceSettingsInputSchema,
 	type Preferences,
 	preferencesInputSchema,
 	type Settings as SettingsData,
+	type UnmatchedFace,
 } from "../../../shared/api.ts";
+import { joinBilingual } from "../../../shared/bilingual.ts";
 import { AI_PROVIDERS, type AiProvider, type UiLanguage } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { admin } from "../../data/admin.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useLanguage, useT } from "../../i18n/index.tsx";
 import {
+	Avatar,
 	Badge,
 	Button,
 	Card,
@@ -441,6 +445,78 @@ function Thresholds({ face, reload }: { face: FaceSettings; reload: () => void }
 		</>
 	);
 }
+
+function UnmatchedRow({ face }: { face: UnmatchedFace }) {
+	const t = useT();
+	const online = useOnline();
+	const confirm = useConfirm();
+	const remove = useAction(() => admin.removeUnmatchedFace(face.faceId), "all");
+	const name = joinBilingual(face.name) || face.nickname || t("admin.unnamed");
+	return (
+		<li className="py-3">
+			<div className="flex items-center gap-3">
+				<Avatar name={name} src={face.cropSha ? blobUrl(face.cropSha) : null} size={56} />
+				<Link
+					className="min-w-0 flex-1 font-medium text-brand-700 underline"
+					href={`/people/${face.personId}`}
+				>
+					{name}
+				</Link>
+				<Button
+					variant="ghost"
+					className="shrink-0 text-danger-700"
+					disabled={!online}
+					loading={remove.isPending}
+					onClick={async () => {
+						if (
+							await confirm({
+								title: t("admin.removeFace"),
+								description: t("admin.removeFaceHint", { name }),
+								tone: "danger",
+							})
+						)
+							remove.mutate();
+					}}
+				>
+					{t("admin.removeFace")}
+				</Button>
+			</div>
+			<Failure error={remove.error} />
+		</li>
+	);
+}
+
+function UnmatchedFaces() {
+	const t = useT();
+	const [open, setOpen] = useState(false);
+	const faces = useQuery({
+		queryKey: [...queryKeys.settings, "unmatched"],
+		queryFn: admin.unmatchedFaces,
+		enabled: open,
+	});
+	return (
+		<div>
+			<Button variant="secondary" aria-expanded={open} onClick={() => setOpen(!open)}>
+				{t(open ? "admin.hideUnmatched" : "admin.showUnmatched")}
+			</Button>
+			{open && (
+				<Loaded query={faces}>
+					{(rows) => (
+						<>
+							<p className="mt-3">{t("admin.unmatchedHint")}</p>
+							<ul className="divide-y divide-hairline" aria-label={t("admin.unmatchedFaces")}>
+								{rows.map((face) => (
+									<UnmatchedRow key={face.faceId} face={face} />
+								))}
+							</ul>
+						</>
+					)}
+				</Loaded>
+			)}
+		</div>
+	);
+}
+
 function Face() {
 	const t = useT();
 	const settings = useSettings();
@@ -470,6 +546,15 @@ function Face() {
 							]}
 						/>
 						<p>{t("admin.modeHint")}</p>
+						<h3 className="font-medium text-ink-primary">{t("admin.confirmedFaces")}</h3>
+						<Facts
+							rows={[
+								[t("admin.currentFaces"), status.confirmed.current],
+								[t("admin.pendingFaces"), status.confirmed.pending],
+								[t("admin.unmatchedFaces"), status.confirmed.unmatched],
+							]}
+						/>
+						{status.confirmed.unmatched > 0 && <UnmatchedFaces />}
 						{status.progress && (
 							<div>
 								<progress

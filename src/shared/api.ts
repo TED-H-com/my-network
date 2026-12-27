@@ -141,7 +141,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
 export type ServerEvent = z.infer<typeof serverEventSchema>;
 
 /** Where face recognition stands on this installation. */
-export const faceStatusSchema = z.object({
+const faceModelStatusSchema = z.object({
 	state: z.enum(FACE_STATES),
 	mode: z.enum(FACE_MODEL_MODES),
 	/** The models in use, as stored with every face. Null until they are loaded. */
@@ -153,6 +153,22 @@ export const faceStatusSchema = z.object({
 	/** Why the last attempt failed, as `code: message`. See `parseFailure`. */
 	error: z.string().nullable(),
 });
+export type FaceModelStatus = z.infer<typeof faceModelStatusSchema>;
+export const faceStatusSchema = faceModelStatusSchema.extend({
+	confirmed: z.object({
+		current: z.number().int().nonnegative(),
+		pending: z.number().int().nonnegative(),
+		unmatched: z.number().int().nonnegative(),
+	}),
+});
+export const unmatchedFaceSchema = z.object({
+	faceId: z.string(),
+	personId: z.string(),
+	name: bilingualSchema,
+	nickname: z.string(),
+	cropSha: z.string().nullable(),
+});
+export type UnmatchedFace = z.infer<typeof unmatchedFaceSchema>;
 export type FaceStatus = z.infer<typeof faceStatusSchema>;
 
 export const cardImageSchema = z.object({

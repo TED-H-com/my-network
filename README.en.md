@@ -249,6 +249,18 @@ machine for this. The Docker image includes the models. Outside Docker, `MYNETWO
 default there) downloads the two files (38.9 MB) once from GitHub at a pinned commit and checks their SHA-256;
 `manual` uses files you place yourself (`mynetwork models fetch|status`) and `off` disables faces.
 
+When models change, the server rescans photos and printed portraits. Where face boxes overlap
+closely, it updates faces in place and keeps your assignments and rejections, including rejections
+for unassigned faces. Settings → Face recognition and `mynetwork models status` show how many
+confirmed faces are current, pending or unmatched. Unmatched faces stay linked but are excluded
+from matching. In Settings you can review their old crops and keep or remove each face without
+deleting the photo or card.
+
+When you adjust a card or the server turns it upright, the server moves confirmed face boxes to
+the new crop and scans it again. With the same model, a strong resemblance can also identify a
+confirmed portrait whose box shifted. If the crop cuts out the portrait, its saved thumbnail
+stays linked to the person.
+
 Measured on 33 public-domain portraits of 13 people (all 528 pairs): at the cosine threshold 0.363 no pair of the
 same person was missed (0 of 27) and 4 of 501 pairs of different people matched. Because of that false-match rate a
 face alone opens a "same person?" question only from 0.5; between 0.363 and 0.5 it supports a match other details
@@ -429,7 +441,6 @@ npm run test:supabase:down
 
 - No live sync with Google Contacts; use the vCard or Google CSV export. The Google People API is planned for v0.2.
 - Search compares text as stored: Traditional and Simplified forms of the same name are not yet treated as equal.
-- A change of face model re-scans unassigned faces only.
 - Import saves each contact in its own transaction with a few dozen database queries, so a large import is bound by
   database round trips: 5 000 contacts took 12.8 s on SQLite and 120 s on Postgres in a local container. A remote
   Supabase database adds a network round trip to every query, so import a large address book into a local
