@@ -144,6 +144,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("tags") }),
 	/** Questions were added to or removed from the review list. */
 	z.object({ type: z.literal("review") }),
+	z.object({ type: z.literal("google"), processed: z.number(), total: z.number() }),
 	duplicateScanSchema.extend({ type: z.literal("duplicateScan") }),
 	/** A background job is waiting. Used inside the server; clients may ignore it. */
 	z.object({ type: z.literal("job") }),
@@ -1098,6 +1099,7 @@ export const restoreReportSchema = z.object({
 	missingBlobs: nonnegativeCount,
 	picturesIncluded: z.boolean(),
 	aiKeyCleared: z.boolean(),
+	googleCredentialsCleared: z.boolean(),
 });
 export type RestoreReport = z.infer<typeof restoreReportSchema>;
 

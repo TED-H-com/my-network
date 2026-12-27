@@ -96,6 +96,7 @@ it("upgrades the released v0.1.0 ZIP, serves its contacts and round-trips every 
 	const report = await restoreBackup(ctx, fixture, { schemaVersion: latest });
 	expect(stage?.dialect).toBe(ctx.dialect);
 	expect(report.manifest.tables).toHaveLength(19);
+	expect(await db.selectFrom("google_link").selectAll().execute()).toEqual([]);
 	for (const { name } of BACKUP_TABLES) {
 		const expected = report.manifest.tables.find((table) => table.name === name)?.rows ?? 0;
 		const { count } = await db

@@ -421,6 +421,7 @@ it("stages the file with progress and commits via JSON without uploading a secon
 		missingBlobs: 0,
 		picturesIncluded: false,
 		aiKeyCleared: true,
+		googleCredentialsCleared: false,
 	};
 	const send = vi.fn(async () => Response.json(report));
 	vi.stubGlobal("fetch", send);

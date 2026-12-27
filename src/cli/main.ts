@@ -9,6 +9,7 @@ import { backupCommands } from "./commands/backup.ts";
 import { doctorCommand } from "./commands/doctor.ts";
 import { evalCommand } from "./commands/eval.ts";
 import { exportCommand } from "./commands/export.ts";
+import { googleCommands } from "./commands/google.ts";
 import { importCommand } from "./commands/import.ts";
 import { mcpCommand } from "./commands/mcp.ts";
 import { modelCommands } from "./commands/models.ts";
@@ -27,6 +28,7 @@ const program = new Command()
 serveCommand(program);
 authCommands(program);
 aiCommands(program);
+googleCommands(program);
 tokenCommands(program);
 mcpCommand(program);
 exportCommand(program);

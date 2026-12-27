@@ -7,6 +7,7 @@ import type { Queryable } from "../db/schema.ts";
 import { inChunks } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
 import { refreshPersonSearch } from "./people-read.ts";
+import { closeReviewItems } from "./review.ts";
 
 /**
  * Hiding, restoring and permanently deleting people and cards.
@@ -42,6 +43,10 @@ async function setPersonStatus(
 			.set({ status: to, updated_at: at })
 			.where("id", "=", personId)
 			.execute();
+		if (to === "archived")
+			await closeReviewItems(tx, at, { personId, kind: "google_conflict" }, "dismissed", {
+				reason: "archived",
+			});
 		await recordChange(tx, at, {
 			groupId: newId(),
 			actor,

@@ -43,6 +43,8 @@ export function keysToRefresh(event: ServerEvent): readonly QueryKeyRoot[] {
 			return ["review", "dashboard", "people", "person", "cards", "card", "tags"];
 		case "system":
 			return ["settings", "dashboard", "cards", "card", "people", "person"];
+		case "google":
+			return ["settings"];
 		case "duplicateScan":
 		case "job":
 			return [];
@@ -75,6 +77,7 @@ export function refreshFor(client: QueryClient, event: ServerEvent): void {
 
 /** The stream names each event after its type (`event: card`); `job` is for the server itself. */
 export const LISTENED_EVENT_TYPES = [
+	"google",
 	"card",
 	"person",
 	"organization",

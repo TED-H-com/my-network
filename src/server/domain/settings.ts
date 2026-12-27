@@ -8,6 +8,7 @@ import {
 	sameAiServer,
 } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
+import { googleOptionsSchema, googleResultSchema } from "../../shared/google.ts";
 import { AI_PROVIDERS } from "../../shared/vocab.ts";
 import type { LlmSettings } from "../ai/types.ts";
 import type { AppContext } from "../context.ts";
@@ -37,6 +38,19 @@ const storedAiSchema = z.object({
 });
 
 const SCHEMAS = {
+	googleAuth: z.object({
+		clientEncrypted: z.string().nullable().default(null),
+		refreshEncrypted: z.string().nullable().default(null),
+		email: z.email().nullable().default(null),
+		reconnect: z.boolean().default(false),
+	}),
+	googleOptions: googleOptionsSchema,
+	googleRun: z.object({
+		linkEmail: z.email().nullable().default(null),
+		pending: z.number().default(0),
+		last: googleResultSchema.nullable().default(null),
+	}),
+
 	preferences: preferencesSchema,
 	ai: storedAiSchema,
 	aiLimits: aiLimitsSchema,

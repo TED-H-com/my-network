@@ -7,6 +7,12 @@ import { personSummarySchema, reviewItemSchema } from "./model.ts";
  * answers; `dismiss` ("leave it, do not ask again") is accepted by all of them.
  */
 export const reviewAnswerSchema = z.discriminatedUnion("action", [
+	z.object({
+		action: z.literal("google_conflict"),
+		decision: z.enum(["send_mine", "keep_google", "later"]),
+		etag: z.string(),
+		hash: z.string(),
+	}),
 	/** Any question: close it without doing anything. */
 	z.object({ action: z.literal("dismiss") }),
 	/** `field_uncertain`: the owner checked the values (and corrected the person if needed). */

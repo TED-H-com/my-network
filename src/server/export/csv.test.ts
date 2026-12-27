@@ -349,3 +349,38 @@ it("keeps retired details in native metadata and excludes them and ended rolesâ€
 	expect(google.includes("5512345")).toBe(false);
 	expect(google.includes("Past identity:")).toBe(true);
 });
+
+it.each(["zh-TW", "en"] as const)(
+	"maps the same Google CSV values to People fields in %s",
+	async (language) => {
+		const { googlePerson } = await import("../google/mapping.ts");
+		const { fields, labels } = googlePerson(sample, language);
+		const [row] = records(
+			toGoogleCsv([sample], { language, prefer: language === "en" ? "latin" : "local" }),
+		);
+		expect(fields.names[0]).toMatchObject({
+			givenName: row?.["First Name"],
+			familyName: row?.["Last Name"],
+			phoneticFamilyName: row?.["Phonetic Last Name"],
+		});
+		expect(fields.organizations[0]).toEqual({
+			name: row?.["Organization Name"],
+			title: row?.["Organization Title"],
+			department: row?.["Organization Department"],
+		});
+		expect(fields.biographies[0]?.value).toBe(row?.Notes);
+		expect(labels.join(" ::: ")).toBe(row?.Labels);
+		for (const [i, a] of fields.addresses.entries())
+			expect(a).toMatchObject({
+				formattedValue: row?.[`Address ${i + 1} - Formatted`],
+				streetAddress: row?.[`Address ${i + 1} - Street`],
+			});
+		for (const [i, p] of fields.phoneNumbers.entries())
+			expect(p).toEqual({
+				type: row?.[`Phone ${i + 1} - Label`],
+				value: row?.[`Phone ${i + 1} - Value`],
+			});
+		expect(JSON.stringify(fields)).not.toContain("X-MYNETWORK-METADATA");
+		expect(fields).not.toHaveProperty("birthdays");
+	},
+);

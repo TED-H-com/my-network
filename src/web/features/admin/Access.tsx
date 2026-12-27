@@ -28,7 +28,7 @@ import {
 import { Failure, Loaded, Save, signOutDescription, useAction, useOnline } from "./common.tsx";
 import { deviceLabel, mcpConfig, timestamp } from "./logic.ts";
 
-function CopyField({
+export function CopyField({
 	label,
 	value,
 	multiline = false,
