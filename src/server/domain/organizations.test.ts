@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { identity, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { AnyOrder, Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { organizationsQuerySchema, peopleQuerySchema } from "../../shared/api.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import type { AppContext } from "../context.ts";
-import { archivePerson } from "./lifecycle.ts";
+import { archivePerson, deletePerson } from "./lifecycle.ts";
 import { mergeOrganizations } from "./merge.ts";
 import {
 	deleteOrganization,
@@ -31,6 +32,98 @@ describe("organisations", () => {
 	const list = async (query: Record<string, unknown> = {}) =>
 		(await listOrganizations(ctx.db, organizationsQuerySchema.parse(query))).items;
 	const company = { local: "範例科技股份有限公司", latin: "Example Technology Co., Ltd." };
+
+	const save = (id: string | null, local: string, latin: string, day = 1) =>
+		saveOrganization(
+			{ ...ctx, now: () => new Date(Date.UTC(2026, 1, day)) },
+			id,
+			{ name: { local, latin }, kind: "other", note: "", website: "", baseUpdatedAt: null },
+			"owner",
+		);
+
+	it("rejects blank names and edits to an absorbed organisation", async () => {
+		const one = await save(null, "甲社", "First");
+		const two = await save(null, "乙社", "Second");
+		for (const id of [null, one.id])
+			await expect(save(id, " ", " ")).rejects.toMatchObject({ code: "bad_request" });
+		expect((await getOrganization(ctx.db, one.id)).name).toEqual(one.name);
+		await mergeOrganizations(ctx, one.id, two.id, "owner");
+		await expect(save(two.id, "丙社", "")).rejects.toMatchObject({ code: "conflict" });
+		expect((await save(one.id, "新社", "")).name).toEqual({ local: "新社", latin: "" });
+		expect(await list({ q: "First" })).toEqual([]);
+	});
+
+	it("fills the kind of a single-script organisation without inventing a translation", async () => {
+		const local = await save(null, "藍杉", "");
+		const latin = await save(null, "", "Amber");
+		await add(
+			person(
+				{ latin: "Bo Yu" },
+				{ identities: [identity(local.name, []), identity(latin.name, [])] },
+			),
+		);
+		expect(await list({ kind: "company" })).toMatchObject([
+			{ id: local.id, name: local.name, personCount: 1 },
+			{ id: latin.id, name: latin.name, personCount: 1 },
+		]);
+	});
+
+	it("breaks ties by filing name and id across scripts, empty membership and dates", async () => {
+		const a = await save(null, "", "Lab 02", 2);
+		const b = await save(null, "木屋", "", 1);
+		const c = await save(null, "", "Lab 2", 3);
+		const d = await save(null, "", "Lab 1", 3);
+		const db = ctx.db.withPlugin(new AnyOrder());
+		const ids = async (sort: string, prefer: "local" | "latin") =>
+			(await listOrganizations(db, organizationsQuerySchema.parse({ sort }), prefer)).items.map(
+				(o) => o.id,
+			);
+		for (let i = 0; i < 8; i++) {
+			expect(await ids("name", "local")).toEqual([b.id, d.id, a.id, c.id]);
+			expect(await ids("people", "latin")).toEqual([d.id, a.id, c.id, b.id]);
+			expect(await ids("recent", "local")).toEqual([d.id, c.id, a.id, b.id]);
+		}
+	});
+
+	it("keeps tied roles and titles in creation order for the same member", async () => {
+		await add(
+			person(
+				{ latin: "Yu Lin" },
+				{
+					identities: [
+						identity(company, [{ latin: "Writer" }, { latin: "Editor" }]),
+						identity(company, [{ latin: "Designer" }]),
+					],
+				},
+			),
+		);
+		await ctx.db.updateTable("identity_title").set({ sort_order: 0 }).execute();
+		const [org] = await list();
+		if (!org) throw new Error("Missing organisation");
+		const db = ctx.db.withPlugin(new AnyOrder());
+		for (let i = 0; i < 8; i++) {
+			const { members } = await getOrganization(db, org.id);
+			expect(members.map((m) => m.titles.map((t) => t.title.latin))).toEqual([
+				["Writer", "Editor"],
+				["Designer"],
+			]);
+		}
+	});
+
+	it("omits a member deleted while the organisation is loading", async () => {
+		const id = await add(person({ latin: "Yu Lin" }, { identities: [identity(company, [])] }));
+		const [org] = await list();
+		if (!org) throw new Error("Missing organisation");
+		const hold = new Hold(readsTable("identity"));
+		const detail = getOrganization(ctx.db.withPlugin(hold), org.id);
+		await hold.reached;
+		try {
+			await deletePerson(ctx, id, { deleteCards: true }, "owner");
+		} finally {
+			hold.release();
+		}
+		expect(await detail).toMatchObject({ members: [], personCount: 0 });
+	});
 
 	it("lists organisations with how many people have a role there", async () => {
 		await add(wangDaming());

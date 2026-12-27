@@ -843,3 +843,121 @@ it("reads roles out of a note only in a file this product wrote", () => {
 	expect(row?.draft.identities.map((role) => role.organization)).toEqual([bilingual("甲")]);
 	expect(row?.note).toBe("主要身份: 甲\n其他身份: 乙");
 });
+
+it("keeps the first usable portrait and reports alternate names and unsupported brands", () => {
+	const [row] = read(
+		"VERSION:4.0",
+		"FN:林玉",
+		"FN:王芳",
+		"FN:Yu Lin",
+		"FN:Fang Wang",
+		"PHOTO:data:image/avif,%00%00%00%18ftypavif%00%00%00%00avifmif1",
+		"PHOTO:data:image/heif,%00%00%00%18ftypmif1%00%00%00%00avifmif1",
+		"PHOTO:data:image/gif,GIF89a",
+		"PHOTO:data:image/jpeg,%FF%D8%FF",
+	).contacts;
+	expect(row?.draft.person.name).toEqual(bilingual("林玉", "Yu Lin"));
+	expect(row?.photo?.mime).toBe("image/gif");
+	expect(row?.skipped).toEqual([
+		"Alternate name 王芳",
+		"Alternate name Fang Wang",
+		"Photo is not a supported image",
+		"Photo is not a supported image",
+		"Additional photo",
+	]);
+});
+
+it("matches translated labels, retains standalone addresses and identifies chat links", () => {
+	const [row] = read(
+		"VERSION:3.0",
+		"FN:Yu Lin",
+		"ORG:Bay",
+		"ADR;TYPE=WORK;LANGUAGE=en:;;Lane;;;;",
+		"LABEL;LANGUAGE=en:1 Bay Lane",
+		"LABEL;TYPE=HOME:Home Lane",
+		"LABEL:Side Lane",
+		"IMPP:https://wa.me/123",
+		"X-SOCIALPROFILE:https://line.me/ti/p/~yu",
+	).contacts;
+	expect(row?.draft.sharedContacts).toMatchObject([{ kind: "address", valueLatin: "Home Lane" }]);
+	expect(row?.draft.identities[0]?.contacts).toMatchObject([
+		{ kind: "address", valueLatin: "Side Lane" },
+		{ kind: "address", valueLatin: "1 Bay Lane" },
+		{ kind: "whatsapp", value: "https://wa.me/123" },
+		{ kind: "line", value: "https://line.me/ti/p/~yu" },
+	]);
+});
+
+it("ignores empty details and incomplete property headers without dropping the contact", () => {
+	const [row] = read(
+		"FN:Yu Lin",
+		"EMAIL:  ",
+		"TEL;TYPE=WORK",
+		"EMAIL;TYPE=HOME",
+		"ADR;TYPE=HOME",
+		"IMPP;TYPE=LINE",
+	).contacts;
+	expect(row?.draft).toMatchObject({
+		person: { name: bilingual("", "Yu Lin") },
+		identities: [],
+		sharedContacts: [],
+	});
+});
+
+it("retains added roles beyond the owner metadata and orders numbered groups first", () => {
+	const metadata = {
+		version: 1,
+		categories: [],
+		lastContactedDate: null,
+		nextFollowupDate: null,
+		nextFollowupNote: "",
+		roles: [],
+		points: {},
+	};
+	const [row] = read(
+		"VERSION:4.0",
+		"PRODID:-//My Network//EN",
+		"FN:Yu Lin",
+		"ORG:Bay",
+		"team.ORG:Grove",
+		"item2.ORG:Lake",
+		"item2.TITLE:",
+		"ORG:Hill",
+		`X-MYNETWORK-METADATA:${JSON.stringify(metadata)}`,
+	).contacts;
+	expect(row?.draft.identities.map((r) => [r.organization.latin, r.titles])).toEqual([
+		["Lake", []],
+		["Bay", []],
+		["Grove", []],
+		["Hill", []],
+	]);
+});
+
+it("routes multiline remarks to title-only roles including a former role", () => {
+	const [row] = read(
+		...own,
+		"TITLE:Lead",
+		"NOTE:Primary identity: \\n  Title: Lead\\nOther identity: \\n  Title: 顧問 / Advisor\\nPast identity: \\n  Past title: Intern\\n\\nRole note (Advisor 顧問): First\\nSecond\\nRole note (Intern): Summer",
+	).contacts;
+	expect(row?.roles).toMatchObject([
+		{ note: "" },
+		{ note: "First\nSecond" },
+		{ note: "Summer", isCurrent: false, pastTitles: [0] },
+	]);
+	expect(row?.note).toBe("");
+});
+
+it("recovers a department without a company and removes an extension-only note", () => {
+	const [row] = read(
+		...own,
+		"ORG:;Studio",
+		"NOTE:Primary identity: Studio\\nOther identity: Bay",
+	).contacts;
+	expect(row?.draft.identities).toMatchObject([
+		{ organization: bilingual(), department: bilingual("", "Studio") },
+		{ organization: bilingual("", "Bay") },
+	]);
+	const [phone] = read(...own, "TEL:tel:1234567;ext=42", "NOTE:1234567 ext. 42").contacts;
+	expect(phone?.draft.sharedContacts).toMatchObject([{ value: "1234567", extension: "42" }]);
+	expect(phone?.note).toBe("");
+});

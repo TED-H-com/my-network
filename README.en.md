@@ -217,7 +217,7 @@ migration, all 93 images and cleanup.
 **What comes back when you import a file as new people**
 
 - **vCard 4.0** (owner, one card per person) restores both scripts, reading, nickname, every role and ordered title, contact ownership and history, categorized tags, notes and follow-up. Keep the My Network properties intact. An embedded PHOTO becomes one normalized portrait.
-- **My Network CSV** restores those same fields without photos. The header now ends in `title_order`, `contact_metadata` and `tag_categories`. The original 32-column files still import as before.
+- **My Network CSV** restores those same fields without photos. The header now ends in `title_order`, `contact_metadata` and `tag_categories`. Imports also accept the original 32-column files. Blank titles are ignored without changing which titles are current or past.
 - **vCard 3.0** restores visible fields and recognizable role summaries. Accounts remain links or notes. Shared numbers, script boundaries, labels and role ownership can be ambiguous.
 - **Google Contacts CSV** restores the main role, visible contact details and labels. Additional roles, accounts and follow-up remain in Notes. Address variants import separately.
 

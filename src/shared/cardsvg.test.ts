@@ -337,3 +337,74 @@ it("estimates CJK, full-width, kana, digits and Latin classes in em", () => {
 	expect(estimateTextWidth("e\u0301", 20)).toBe(estimateTextWidth("e", 20));
 	expect(estimateTextWidth("", 10)).toBe(0);
 });
+
+it("distinguishes invalid QR geometry, oversized content and insufficient card space", () => {
+	expect(() => qrPath("Yu", 0, 0, 0)).toThrow("Invalid QR parameters");
+	expect(() => qrPath("a".repeat(8000), 0, 0, 1)).toThrowError(
+		expect.objectContaining({ details: { reason: "qr_too_long" } }),
+	);
+	expect(() => renderCardSvg(card, { ...options, heightMm: 35 })).toThrow("Card is too small");
+});
+
+it("uses dark initials on a light band and omits the monogram without an organisation", () => {
+	const settings = { ...options, template: "modern", accent: "#fffacc" } as const;
+	const data = {
+		...card,
+		organization: bilingual("", "Bay Grove"),
+		qrText: "",
+		contacts: [contact("telegram", "@bay")],
+		titles: [],
+	};
+	const rows = lines(renderCardSvg(data, settings).svg);
+	expect(rows.find((r) => r.text === "BG")?.attrs).toContain('fill="#0f172a"');
+	expect(rows.map((r) => r.text)).toContain("@bay");
+	const plain = lines(renderCardSvg({ ...data, organization: bilingual() }, settings).svg);
+	expect(plain.map((r) => r.text)).toEqual(["王大明", "David Wang", "營運部  Operations", "@bay"]);
+});
+
+it("reserves room beside a minimal portrait without a QR code", () => {
+	const photoDataUrl = "data:image/png;base64,iVBORw0KGgo=";
+	const { svg } = renderCardSvg(
+		{ ...card, photoDataUrl, qrText: "" },
+		{ ...options, template: "minimal" },
+	);
+	checkMarkup(svg);
+	expect(svg).toContain(`xlink:href="${photoDataUrl}"`);
+	expect(svg).not.toContain("<path");
+	expect(lines(svg).find((r) => r.text === "王大明")?.x).toBeGreaterThan(162);
+});
+
+it("reports unbreakable text and marks the last visible line of a wrapped name", () => {
+	const name = "林".repeat(40);
+	const data = {
+		...card,
+		name: bilingual(name),
+		organization: bilingual(),
+		department: bilingual(),
+		titles: [],
+		contacts: [],
+		qrText: "",
+	};
+	const result = renderCardSvg(data, { ...options, heightMm: 7 });
+	expect(result.overflow).toEqual([name]);
+	expect(lines(result.svg).map((r) => r.text)).toEqual([expect.stringMatching(/^林+…$/u)]);
+	const long = "W".repeat(60);
+	const clipped = renderCardSvg({ ...data, name: bilingual("", long) }, options);
+	expect(clipped.overflow).toEqual([long]);
+	expect(lines(clipped.svg).map((r) => r.text)).toEqual([expect.stringMatching(/^W+…$/u)]);
+});
+
+it("omits a name when even an ellipsis cannot fit in the band", () => {
+	const data = {
+		...card,
+		name: bilingual("林玉"),
+		organization: bilingual(),
+		department: bilingual(),
+		titles: [],
+		contacts: [],
+		qrText: "",
+	};
+	const result = renderCardSvg(data, { ...options, template: "modern", widthMm: 10 });
+	expect(result.overflow).toEqual(["林玉"]);
+	expect(lines(result.svg)).toEqual([]);
+});
