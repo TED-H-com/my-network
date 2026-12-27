@@ -9,7 +9,7 @@ import {
 } from "../../../shared/google.ts";
 import type { AppContext } from "../../context.ts";
 import { writeSetting } from "../../domain/settings.ts";
-import { cancelSend, googleStatus, queueSend } from "../../google/jobs.ts";
+import { cancelSend, googleStatus, queueReceive, queueSend } from "../../google/jobs.ts";
 import {
 	authorizeGoogle,
 	disconnectGoogle,
@@ -67,6 +67,7 @@ export function registerGoogleRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		const input = googleSendAgainSchema.parse(jsonTextSchema.parse(await c.req.text()));
 		return c.json(await sendAgainGoogle(ctx, input));
 	});
+	app.post("/api/google/receive", ownerOnly, async (c) => c.json(await queueReceive(ctx), 202));
 	app.post("/api/google/send", ownerOnly, async (c) =>
 		c.json(await queueSend(ctx, c.req.query("retry") === "confirmed"), 202),
 	);

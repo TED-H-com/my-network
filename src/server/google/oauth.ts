@@ -169,7 +169,7 @@ export async function googleAccount(db: Queryable) {
 		readSetting(db, "googleRun"),
 		db.selectFrom("google_link").select("person_id").limit(1).executeTakeFirst(),
 	]);
-	const hasLinks = !!link || run.pending > 0;
+	const hasLinks = !!link || run.pending > 0 || !!run.syncToken;
 	const linkEmail = hasLinks ? run.linkEmail : null;
 	const email = auth.refreshEncrypted ? auth.email : null;
 	const accountMismatch = !!email && hasLinks && email !== linkEmail;

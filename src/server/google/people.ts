@@ -1,13 +1,19 @@
 import { AppError } from "../../shared/errors.ts";
 import { asArray, asRecord, asString } from "../ai/shape.ts";
 import type { AppContext } from "../context.ts";
-import { type Fields, mask } from "./fields.ts";
+import { type Fields, fieldNames, mask } from "./fields.ts";
 import { googleLabels } from "./labels.ts";
 import { refreshGoogle } from "./oauth.ts";
 import { type CreateDispatch, endpoints, googleRequest, malformed } from "./transport.ts";
 
 const readMask = `${mask},metadata`;
 const sources = ["READ_SOURCE_TYPE_CONTACT"] as const;
+export const connectionParams = new URLSearchParams({
+	personFields: readMask,
+	sources: sources[0],
+	requestSyncToken: "true",
+	pageSize: "1000",
+}).toString();
 export const batchSize = 200;
 export interface Remote {
 	resourceName: string;
@@ -16,6 +22,37 @@ export interface Remote {
 	updateTime: string | null;
 	fields: Fields;
 }
+export type Connection = { names: string[]; remote: Remote | null };
+
+function connection(value: unknown): Connection {
+	const row = asRecord(value);
+	const name = asString(row?.resourceName);
+	const meta = asRecord(row?.metadata);
+	if (
+		!name ||
+		!meta ||
+		(meta.previousResourceNames !== undefined && !Array.isArray(meta.previousResourceNames))
+	)
+		malformed();
+	const names = [
+		name,
+		...asArray(meta.previousResourceNames).map((n) => asString(n) || malformed()),
+	];
+	if (meta.deleted === true) return { names, remote: null };
+	const remote = readPerson({ person: row }) ?? malformed();
+	if (!remote.updateTime || !Number.isFinite(Date.parse(remote.updateTime))) malformed();
+	// An invalid list of values is not a deletion. Do not checkpoint such a page.
+	for (const key of fieldNames) {
+		const values = remote.fields[key];
+		if (
+			values !== undefined &&
+			(!Array.isArray(values) || values.some((value) => !asRecord(value)))
+		)
+			malformed();
+	}
+	return { names, remote };
+}
+
 function readPerson(response: unknown): Remote | null {
 	const fields = asRecord(asRecord(response)?.person);
 	const resourceName = asString(fields?.resourceName);
@@ -106,6 +143,20 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 		labels: googleLabels(ctx, request),
 		authenticate,
 		get,
+		async connections(syncToken?: string, pageToken?: string) {
+			const params = new URLSearchParams(connectionParams);
+			if (syncToken) params.set("syncToken", syncToken);
+			if (pageToken) params.set("pageToken", pageToken);
+			const page = await request(`people/me/connections?${params}`);
+			const next = asString(page.nextPageToken);
+			const token = asString(page.nextSyncToken);
+			if (
+				!!next === !!token ||
+				(page.connections !== undefined && !Array.isArray(page.connections))
+			)
+				malformed();
+			return { connections: asArray(page.connections).map(connection), next, token };
+		},
 		async lookup(name: string): Promise<Remote | null> {
 			return (await get([name])).get(name) ?? null;
 		},

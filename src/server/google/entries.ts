@@ -37,7 +37,7 @@ const contactKinds = {
 	urls: "website",
 	addresses: "address",
 } as const;
-function contactKey(key: keyof typeof contactKinds, row: Fields, region: CountryCode) {
+export function contactKey(key: keyof typeof contactKinds, row: Fields, region: CountryCode) {
 	const value = String(
 		key === "addresses" ? row.formattedValue || row.streetAddress || "" : (row.value ?? ""),
 	);
@@ -99,11 +99,11 @@ type Changes = {
 	kept?: Kept;
 };
 
-function parts(key: Key, row: Fields): Fields {
+export function parts(key: Key, row: Fields): Fields {
 	return Object.fromEntries(owned[key].map((k) => [k, row[k] ?? ""]));
 }
 
-function same(key: Key, a: Fields, b: Fields) {
+export function same(key: Key, a: Fields, b: Fields) {
 	return equal(values(key, a), values(key, b));
 }
 
@@ -127,7 +127,7 @@ function namesake(key: Primary, row: Fields, current: Rows, skip?: Fields) {
  * Find the agreed role by its values or name, or a nickname by value or an unambiguous
  * substitution. After a language switch Google may already hold the new `rendered` form.
  */
-function findPrimary(
+export function findPrimary(
 	key: Primary,
 	agreed: Fields,
 	current: Rows,
@@ -280,7 +280,7 @@ function primaryChanges(
 }
 
 // Consume each occurrence once, preferring equal owned values after a reorder.
-function pool(key: Contact, rows: Rows, region: CountryCode) {
+export function pool(key: Contact, rows: Rows, region: CountryCode) {
 	const available = new Set(rows);
 	const ids = new Map(rows.map((row) => [row, contactKey(key, row, region)]));
 	function take(probe: Fields, exact = false) {

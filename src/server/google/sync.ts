@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { ExpressionBuilder } from "kysely";
+import { editFromDetail } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { type GoogleResult, type GoogleSendAgain, googleBusyMessage } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
@@ -13,10 +14,17 @@ import type { Database, Db, GoogleLinkTable, Queryable, ReviewItemTable } from "
 import { chunk, writeTransaction } from "../db/util.ts";
 import { recordChange } from "../domain/changelog.ts";
 import { loadPersonDetails } from "../domain/people-read.ts";
+import { applyPersonEdit } from "../domain/person-edit.ts";
 import { closeReviewItems, getReviewRow, reviewPayload } from "../domain/review.ts";
 import { defaultRegion, readSetting, writeSetting } from "../domain/settings.ts";
 import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
+import {
+	incomingChanges,
+	incomingPlan,
+	knownTags,
+	sendReviewData as reviewData,
+} from "./incoming.ts";
 import { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease, exclusiveGoogle } from "./lease.ts";
 import {
@@ -34,7 +42,6 @@ import {
 	googlePerson,
 	type Mapped,
 	projection,
-	reviewData,
 	updateFields,
 } from "./mapping.ts";
 import {
@@ -92,6 +99,17 @@ export async function startOverGoogle(
 		});
 	});
 	ctx.events.publish({ type: "review" });
+}
+
+export async function askDeleted(
+	tx: Db,
+	at: string,
+	link: GoogleLinkTable,
+	question?: ReviewItemTable,
+) {
+	const deletion = question?.kind === "google_deleted" && reviewPayload(question, "google_deleted");
+	if (!deletion || deletion.resourceName !== link.resource_name || deletion.mergedWith)
+		await askGoogle(tx, at, link);
 }
 
 type Api = ReturnType<typeof peopleApi>;
@@ -446,11 +464,11 @@ export interface SendAttempt {
 	fallback?: { pending: number; last: GoogleResult };
 }
 
-async function ownedRun(ctx: AppContext, db: Db, expected: string | null | undefined) {
+export async function ownedRun(ctx: AppContext, db: Db, expected: string | null | undefined) {
 	const state = await readSetting(db, "googleRun");
 	// A job that failed before it could start has no owner yet.
 	if (expected === undefined || state.linkEmail === expected) return state;
-	ctx.log.warn("Google account changed during send. Skipping the old account's writes.");
+	ctx.log.warn("Google account changed during sync. Skipping the old account's writes.");
 	return null;
 }
 
@@ -468,7 +486,9 @@ export async function writeRun(
 		const value = await change(tx, state);
 		// All links may have been individually removed before binding another account.
 		const rebound = state.linkEmail !== null && state.linkEmail !== value.linkEmail;
-		const next = { ...value, generation: state.generation + (rebound ? 1 : 0) };
+		// The same account keeps what this change does not mention; another account starts clean.
+		const kept = value.linkEmail === state.linkEmail ? { ...state, ...value } : value;
+		const next = { ...kept, generation: state.generation + (rebound ? 1 : 0) };
 		await writeSetting(tx, ctx.now().toISOString(), "googleRun", next);
 		return next;
 	});
@@ -709,7 +729,12 @@ export async function runSend(ctx: AppContext, run: JobRun, attempt: SendAttempt
 			const people = (await loadPersonDetails(ctx.db, part))
 				.filter((person) => {
 					if (person.status !== "active") return false;
-					if (!links.get(person.id)?.deleted_in_google) return true;
+					const question = questions.get(person.id);
+					const received =
+						question?.kind === "google_update" ||
+						(question?.kind === "google_conflict" &&
+							reviewPayload(question, "google_conflict").received);
+					if (!received && !links.get(person.id)?.deleted_in_google) return true;
 					result.skipped++;
 					return false;
 				})
@@ -964,7 +989,7 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 				throw stale;
 			return answerDeletion(ctx, current, link, answer.decision);
 		}
-		const payload = reviewPayload(current, "google_conflict");
+		const payload = reviewPayload(current, answer.action);
 		if (answer.hash !== payload.hash || answer.etag !== payload.etag) throw stale;
 		const api = peopleApi(ctx);
 		const read = () => readLinkedContacts(ctx.db, api, [link.resource_name]);
@@ -974,17 +999,27 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 		if (person?.status !== "active") throw stale;
 		const mapped = googlePerson(person, (await readSetting(ctx.db, "preferences")).language);
 		const item = { link, mapped };
-		const missing = () => writeTransaction(ctx.db, (tx) => askGoogle(tx, at, link));
+		const missing = async () => {
+			await writeTransaction(ctx.db, (tx) => {
+				currentGoogleLease()?.check();
+				return askGoogle(tx, at, link);
+			});
+			if (payload.received || answer.decision === "take_google") throw stale;
+		};
 		if (!remote) return missing();
 		const region = await defaultRegion(ctx.db);
 		let groups = await api.labels();
-		// A stale answer or Keep Google's must never provision a missing group.
-		const known = () => ({ ...mapped, tagIds: mapped.tagIds.filter((id) => groups.byTag.has(id)) });
+
+		const known = () => knownTags(mapped, groups);
 		function check(copy: Remote, attempted?: Attempt) {
-			return compare(known(), copy, groups, item.link.baseline_json, region, attempted);
+			if (payload.received)
+				return incomingPlan(mapped, copy, groups, item.link.baseline_json, region);
+			const plan = compare(known(), copy, groups, item.link.baseline_json, region, attempted);
+			return { plan, payload: reviewData(mapped, copy, groups, plan), update: false };
 		}
-		async function refresh(copy: Remote, plan: ReturnType<typeof check>) {
+		async function refresh(copy: Remote, latest: ReturnType<typeof check>) {
 			await writeTransaction(ctx.db, async (tx) => {
+				currentGoogleLease()?.check();
 				const ownership = await reconcileGoogleLinks(tx, at, copies);
 				if (
 					ownership.active.get(item.link.resource_name)?.person_id !== personId ||
@@ -992,8 +1027,11 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 				)
 					return;
 				item.link.resource_name = copy.resourceName;
-				if (plan.conflicts.length)
-					await askGoogle(tx, at, item.link, { conflict: reviewData(mapped, copy, groups, plan) });
+				if (latest.plan.conflicts.length)
+					await askGoogle(tx, at, item.link, {
+						conflict: { ...latest.payload, deferred: payload.deferred },
+						update: latest.update,
+					});
 				else
 					await closeReviewItems(tx, at, { ids: [row.id] }, "resolved", { reason: "superseded" });
 			});
@@ -1004,25 +1042,80 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 		if (
 			remote.resourceName !== link.resource_name ||
 			payload.resourceName !== link.resource_name ||
-			reviewData(mapped, remote, groups, initial).hash !== payload.hash
+			((payload.received || answer.decision === "take_google") && remote.etag !== payload.etag) ||
+			initial.payload.hash !== payload.hash
 		)
 			return refresh(remote, initial);
+		const verify = async (tx: Db) => {
+			currentGoogleLease()?.check();
+			const question = await getReviewRow(tx, row.id);
+			const [latest] = await loadPersonDetails(tx, [personId]);
+			if (
+				question.status !== "open" ||
+				question.payload_json !== current.payload_json ||
+				!isDeepStrictEqual(person, latest)
+			)
+				throw stale;
+		};
 		if (answer.decision === "later") {
-			await ctx.db
-				.updateTable("review_item")
-				.set({ payload_json: JSON.stringify({ ...payload, deferred: true }) })
-				.where("id", "=", row.id)
-				.where("status", "=", "open")
-				.execute();
+			await writeTransaction(ctx.db, async (tx) => {
+				await verify(tx);
+				await tx
+					.updateTable("review_item")
+					.set({ payload_json: JSON.stringify({ ...payload, deferred: true }) })
+					.where("id", "=", row.id)
+					.where("status", "=", "open")
+					.execute();
+			});
 			return;
 		}
-		let plan = initial;
+		if (answer.decision === "take_google") {
+			const take =
+				"edit" in initial
+					? initial
+					: incomingChanges(
+							mapped,
+							remote,
+							groups,
+							link.baseline_json,
+							region,
+							initial.plan.conflicts,
+						);
+			await writeTransaction(ctx.db, async (tx) => {
+				await verify(tx);
+				if (!isDeepStrictEqual(take.edit, editFromDetail(person))) {
+					await applyPersonEdit(tx, at, personId, take.edit, {
+						actor: "owner",
+						action: "update",
+						baseUpdatedAt: person.updatedAt,
+						defaultRegion: region,
+					});
+				}
+				const [after] = await loadPersonDetails(tx, [personId]);
+				if (!after) throw stale;
+				const agreed = knownTags(googlePerson(after, mapped.language), groups);
+				currentGoogleLease()?.check();
+				await updateLink(
+					tx,
+					at,
+					{ link, mapped: agreed },
+					remote,
+					groups,
+					take.changes,
+					answer.decision,
+				);
+			});
+			return;
+		}
+		let { plan } = initial;
 		let saved = remote;
-		if (answer.decision === "send_mine") {
+		const send = answer.decision === "send_mine" || answer.decision === "keep_mine";
+		if (send && plan.conflicts.some((key) => plan.writes.has(key))) {
+			await writeTransaction(ctx.db, verify);
 			groups = await api.labels(mapped.tagIds);
-			plan = check(remote);
-			if (reviewData(mapped, remote, groups, plan).hash !== payload.hash)
-				return refresh(remote, plan);
+			const confirmed = check(remote);
+			plan = confirmed.plan;
+			if (confirmed.payload.hash !== payload.hash) return refresh(remote, confirmed);
 			const { conflicts } = plan;
 			const fields = updateFields(remote, plan.writes, conflicts);
 			const updated = (await writeUpdates(api, [{ remote, fields }]))?.[0];
@@ -1037,28 +1130,47 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 				});
 				if (
 					latest.resourceName !== link.resource_name ||
-					conflicts.some((key) => now.writes.has(key))
+					(payload.received
+						? conflicts.some((key) => !isDeepStrictEqual(latest.fields[key] ?? [], fields[key]))
+						: conflicts.some((key) => now.plan.writes.has(key)))
 				)
 					return refresh(latest, now);
 				saved = latest;
 			}
 		}
-		await writeTransaction(ctx.db, (tx) =>
-			updateLink(
+		// Keep Google's must retain the send path's agreement about a
+		// declined move to another organization, including keptPastJob.
+		const kept =
+			!send && "changes" in initial
+				? compare(known(), remote, groups, link.baseline_json, region).changed
+				: [];
+		const changes: BaselineChange[] =
+			"changes" in initial
+				? initial.changes.map(({ key, carried, keptPastJob }) => {
+						if (send && plan.writes.has(key)) return { key };
+						const accepted = kept.find((change) => change.key === key)?.kept;
+						return accepted
+							? { key, ...accepted }
+							: { key, ...(carried && { carried }), ...(keptPastJob && { keptPastJob }) };
+					})
+				: plan.changed
+						.filter(({ key }) => plan.conflicts.includes(key))
+						.map((change) =>
+							answer.decision === "keep_google" && change.kept
+								? { key: change.key, ...change.kept }
+								: change,
+						);
+		await writeTransaction(ctx.db, async (tx) => {
+			await verify(tx);
+			await updateLink(
 				tx,
 				at,
 				{ ...item, mapped: known() },
 				saved,
 				groups,
-				plan.changed
-					.filter(({ key }) => plan.conflicts.includes(key))
-					.map((change) =>
-						answer.decision === "keep_google" && change.kept
-							? { key: change.key, ...change.kept }
-							: change,
-					),
+				changes,
 				answer.decision,
-			),
-		);
+			);
+		});
 	});
 }

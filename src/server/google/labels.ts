@@ -1,4 +1,5 @@
 import { AppError } from "../../shared/errors.ts";
+import type { Tag } from "../../shared/model.ts";
 import { asArray, asRecord, asString } from "../ai/shape.ts";
 import type { AppContext } from "../context.ts";
 import { groupBy } from "../db/util.ts";
@@ -17,7 +18,9 @@ export class ManagedGroups {
 	readonly byTag = new Map<string, string>();
 	// Includes deleted and retired tags. Their memberships still belong to us.
 	readonly byResource = new Map<string, string>();
-	constructor(groups: Iterable<Group>) {
+	readonly tags: Tag[];
+	constructor(groups: Iterable<Group>, tags: Tag[] = []) {
+		this.tags = tags;
 		for (const group of groups) this.add(group);
 	}
 	add({ name, resourceName, ids }: Group) {
@@ -88,8 +91,7 @@ async function mark(request: Request, group: ListedGroup, ids: string[]) {
 
 // Reconcile identities before matching by name. Otherwise a rename can adopt the target
 // prematurely or give the old group to a new tag that reused its name.
-async function reconcile(ctx: AppContext, request: Request, groups: Map<string, ListedGroup>) {
-	const tags = await ctx.db.selectFrom("tag").select(["id", "name"]).orderBy("id").execute();
+async function reconcile(tags: Tag[], request: Request, groups: Map<string, ListedGroup>) {
 	const names = new Map(tags.map((t) => [t.id, t.name]));
 	const retired: ListedGroup[] = [];
 	for (const group of [...groups.values()]) {
@@ -130,15 +132,21 @@ async function reconcile(ctx: AppContext, request: Request, groups: Map<string, 
 
 // A fresh directory for each send or Review answer, shared across all batches.
 export function googleLabels(ctx: AppContext, request: Request) {
+	let tags: Tag[] | undefined;
 	let listed: Map<string, ListedGroup> | undefined;
 	let missing: Map<string, Label> | undefined;
 	let managed: ManagedGroups | undefined;
 	return async function labels(tagIds?: string[]) {
 		listed ??= await listGroups(request);
+		tags ??= await ctx.db
+			.selectFrom("tag")
+			.select(["id", "name", "category"])
+			.orderBy("id")
+			.execute();
 		// Review reads the current memberships without changing the owner's groups.
-		if (!tagIds) return managed ?? new ManagedGroups(listed.values());
-		missing ??= await reconcile(ctx, request, listed);
-		managed ??= new ManagedGroups(listed.values());
+		if (!tagIds) return managed ?? new ManagedGroups(listed.values(), tags);
+		missing ??= await reconcile(tags, request, listed);
+		managed ??= new ManagedGroups(listed.values(), tags);
 		// Only create groups needed by contacts selected for this batch.
 		for (const id of tagIds) {
 			if (managed.byTag.has(id)) continue;

@@ -150,6 +150,9 @@ function Selection({ state }: { state: GoogleStatus }) {
 			post,
 		),
 	);
+	const receive = useAction(() =>
+		request("/api/google/receive", z.object({ id: z.string() }), post),
+	);
 	const cancel = useAction(() => requestNoContent("/api/google/cancel", post));
 	return (
 		<>
@@ -197,7 +200,10 @@ function Selection({ state }: { state: GoogleStatus }) {
 					/>
 				)}
 			</fieldset>
-			<Failure error={save.error ?? send.error ?? cancel.error} messages={googleMessages} />
+			<Failure
+				error={save.error ?? send.error ?? receive.error ?? cancel.error}
+				messages={googleMessages}
+			/>
 			{state.active ? (
 				<Button
 					variant="secondary"
@@ -209,11 +215,19 @@ function Selection({ state }: { state: GoogleStatus }) {
 				</Button>
 			) : (
 				<>
+					<Button
+						variant="secondary"
+						disabled={!online || !!draft || save.isPending || send.isPending}
+						loading={receive.isPending}
+						onClick={() => receive.mutate()}
+					>
+						{t("admin.googleReceive")}
+					</Button>
 					{state.pending > 0 && (
 						<p role="alert">{t("admin.googlePending", { count: state.pending })}</p>
 					)}
 					<Button
-						disabled={!online || !!draft || save.isPending}
+						disabled={!online || !!draft || save.isPending || receive.isPending}
 						loading={send.isPending}
 						onClick={async () => {
 							if (
@@ -291,7 +305,7 @@ export function Google() {
 	return (
 		<Loaded query={query}>
 			{(state) => {
-				const { last } = state;
+				const { last, lastReceive } = state;
 				return (
 					<>
 						<p>{t("admin.googlePrivacy")}</p>
@@ -369,6 +383,45 @@ export function Google() {
 								</>
 							) : (
 								<p>{t("admin.googleNever")}</p>
+							)}
+							<strong className="mt-2">{t("admin.googleLastReceive")}</strong>
+							{lastReceive ? (
+								<>
+									<p>{timestamp(lastReceive.at, language)}</p>
+									<p>
+										{t("admin.googleReceiveCounts", {
+											changed: lastReceive.changed,
+											deleted: lastReceive.deleted,
+											failed: lastReceive.failed,
+										})}
+									</p>
+									{lastReceive.dailyStopped && <p>{t("admin.googleDailyStopped")}</p>}
+									{lastReceive.fullReadAt && lastReceive.unlinked !== undefined && (
+										<p>
+											{t("admin.googleUnlinked", {
+												count: lastReceive.unlinked,
+												date: timestamp(lastReceive.fullReadAt, language),
+											})}
+										</p>
+									)}
+									{lastReceive.cancelled && <p>{t("admin.googleReceiveCancelled")}</p>}
+									{lastReceive.error && (
+										<p role="alert">
+											{t(
+												lastReceive.reason === "google_busy"
+													? "admin.googleBusy"
+													: lastReceive.error === "rate_limited"
+														? "admin.googleQuota"
+														: lastReceive.error === "not_configured"
+															? "admin.googleReconnect"
+															: "admin.googleError",
+											)}{" "}
+											{lastReceive.httpStatus && `HTTP ${lastReceive.httpStatus}`}
+										</p>
+									)}
+								</>
+							) : (
+								<p>{t("admin.googleNoReceive")}</p>
 							)}
 							<p>{t("admin.googleStopped", { count: state.stopped })}</p>
 							{state.conflicts > 0 && !state.accountMismatch && (

@@ -243,9 +243,11 @@ export async function askGoogle(
 	link: Link,
 	{
 		conflict,
+		update = false,
 		mergedWith,
 	}: {
 		conflict?: ReviewPayloads["google_conflict"];
+		update?: boolean;
 		mergedWith?: ReviewPayloads["google_deleted"]["mergedWith"];
 	} = {},
 ) {
@@ -270,7 +272,13 @@ export async function askGoogle(
 	await closeReviewItems(
 		db,
 		at,
-		{ personId, kind: conflict ? "google_deleted" : "google_conflict" },
+		{
+			personId,
+			kind: GOOGLE_CONTACT_REVIEW_KINDS.filter(
+				(kind) =>
+					kind !== (!conflict ? "google_deleted" : update ? "google_update" : "google_conflict"),
+			),
+		},
 		"dismissed",
 		{ reason: "superseded" },
 	);
@@ -291,8 +299,10 @@ export async function askGoogle(
 			db,
 			at,
 			{
-				kind: "google_conflict",
-				subjectKey: reviewSubject.googleConflict(personId),
+				kind: update ? "google_update" : "google_conflict",
+				subjectKey: update
+					? reviewSubject.googleUpdate(personId)
+					: reviewSubject.googleConflict(personId),
 				personId,
 				payload: conflict,
 			},

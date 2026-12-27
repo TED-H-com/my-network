@@ -88,6 +88,7 @@ export const titleHistoryPayloadSchema = z.object({
 export type TitleHistoryPayload = z.infer<typeof titleHistoryPayloadSchema>;
 
 export const reviewPayloadSchemas = {
+	google_update: googleConflictSchema,
 	google_conflict: googleConflictSchema,
 	google_deleted: googleDeletedSchema,
 	google_merged: googleMergedSchema,
@@ -99,6 +100,7 @@ export const reviewPayloadSchemas = {
 } as const;
 
 export interface ReviewPayloads {
+	google_update: z.infer<typeof googleConflictSchema>;
 	google_conflict: z.infer<typeof googleConflictSchema>;
 	google_deleted: z.infer<typeof googleDeletedSchema>;
 	google_merged: z.infer<typeof googleMergedSchema>;
@@ -113,6 +115,7 @@ export interface ReviewPayloads {
 export const reviewSubject = {
 	googleMerged: (mergedId: string) => `google_merged:${mergedId}`,
 	googleDeleted: (personId: string) => `google_deleted:${personId}`,
+	googleUpdate: (personId: string) => `google_update:${personId}`,
 	googleConflict: (personId: string) => `google_conflict:${personId}`,
 	fieldUncertain: (cardId: string) => `field_uncertain:${cardId}`,
 	duplicateCard: (cardId: string) => `duplicate_person:card:${cardId}`,

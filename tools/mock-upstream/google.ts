@@ -29,7 +29,14 @@ function idToken(grant: Grant) {
 	return `${encode({ alg: "none", typ: "JWT" })}.${encode({ email: grant.email, email_verified: grant.verified })}.`;
 }
 
+type Cursor = { params: string; version: number; expires: number };
+type Page = Cursor & { syncToken: string | null; remaining: Fields[] };
+
 export class GoogleMock {
+	private version = 0;
+	private readonly revisions = new Map<string, number>();
+	private readonly tokens = new Map<string, Cursor>();
+	private readonly pages = new Map<string, Page>();
 	email = account;
 	emailVerified = true;
 	loseNextUpdate: "500" | "drop" | null = null;
@@ -61,6 +68,9 @@ export class GoogleMock {
 		this.emailVerified = true;
 		this.loseNextUpdate = null;
 		this.contacts.clear();
+		this.tokens.clear();
+		this.pages.clear();
+		this.revisions.clear();
 		this.aliases.clear();
 		this.groups.clear();
 		for (const name of ["myContacts", "starred"]) {
@@ -79,7 +89,9 @@ export class GoogleMock {
 		this.access.clear();
 	}
 	deleteContact(resourceName: string) {
-		return this.contacts.delete(resourceName);
+		if (!this.contacts.delete(resourceName)) return false;
+		this.revisions.set(resourceName, ++this.version);
+		return true;
 	}
 	rename(from: string, to = `people/c${randomUUID()}`) {
 		const person = this.contacts.get(from);
@@ -97,6 +109,8 @@ export class GoogleMock {
 			if (target === from) this.aliases.set(alias, into);
 		}
 		this.aliases.set(from, into);
+		this.revisions.delete(from);
+		this.revisions.set(into, ++this.version);
 	}
 	edit(resourceName: string, patch: Fields) {
 		this.aliases.delete(resourceName);
@@ -111,7 +125,100 @@ export class GoogleMock {
 			metadata: { sources: [{ type: "CONTACT", id: resourceName.slice(7), etag, updateTime }] },
 		};
 		this.contacts.set(resourceName, value);
+		this.revisions.set(resourceName, ++this.version);
 		return { person: value };
+	}
+	ageToken(token: string, days = 8) {
+		const cursor = this.tokens.get(token);
+		if (!cursor) throw new AppError("bad_request", "Unknown sync token");
+		cursor.expires -= days * 86400000;
+	}
+	private connections(query: URLSearchParams): MockReply {
+		const bad = { status: 400, headers: {}, body: { error: { status: "INVALID_ARGUMENT" } } };
+		const mask = query.get("personFields");
+		const size = Number(query.get("pageSize") ?? 0);
+		const syncToken = query.get("syncToken");
+		const requestSync = query.get("requestSyncToken") === "true";
+		const pageToken = query.get("pageToken");
+		if (
+			!mask ||
+			!Number.isInteger(size) ||
+			size < 0 ||
+			size > 1000 ||
+			((syncToken || requestSync) && query.has("sortOrder"))
+		)
+			return bad;
+		const stable = new URLSearchParams(query);
+		stable.delete("syncToken");
+		stable.delete("pageToken");
+		stable.sort();
+		const params = stable.toString();
+		const cursor = syncToken && this.tokens.get(syncToken);
+		if (syncToken !== null && (!cursor || cursor.params !== params)) return bad;
+		if (cursor && cursor.expires <= Date.now())
+			return {
+				status: 410,
+				headers: {},
+				body: {
+					error: {
+						code: 410,
+						details: [
+							{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "EXPIRED_SYNC_TOKEN" },
+						],
+					},
+				},
+			};
+		let page: Page;
+		if (pageToken !== null) {
+			const saved = this.pages.get(pageToken);
+			if (!saved || saved.params !== params || saved.syncToken !== syncToken) return bad;
+			page = saved;
+		} else {
+			// Freeze the page set and watermark together. Writes during pagination
+			// appear in the next incremental read.
+			const remaining: Fields[] = [];
+			const fields = mask.split(",");
+			const names = cursor
+				? [...this.revisions].filter(([, v]) => v > cursor.version).map(([name]) => name)
+				: this.contacts.keys();
+			for (const resourceName of names) {
+				const person = this.contacts.get(resourceName);
+				const row: Fields = { resourceName, etag: person?.etag };
+				for (const key of fields) {
+					if (key === "metadata") {
+						const previousResourceNames = syncToken
+							? [...this.aliases]
+									.filter(([, target]) => target === resourceName)
+									.map(([name]) => name)
+							: [];
+						row.metadata = {
+							...(person ? asRecord(person.metadata) : { deleted: true }),
+							...(previousResourceNames.length && { previousResourceNames }),
+						};
+					} else if (person) row[key] = person[key];
+				}
+				remaining.push(row);
+			}
+			page = {
+				params,
+				syncToken,
+				version: this.version,
+				expires: cursor ? cursor.expires : Date.now() + 7 * 86400000,
+				remaining,
+			};
+		}
+		const limit = size || 100;
+		const body: Fields = { connections: page.remaining.slice(0, limit) };
+		if (page.remaining.length > limit) {
+			const next = randomUUID();
+			this.pages.set(next, { ...page, remaining: page.remaining.slice(limit) });
+			body.nextPageToken = next;
+		} else if (requestSync) {
+			const next = randomUUID();
+			this.tokens.set(next, { params, version: page.version, expires: page.expires });
+			body.nextSyncToken = next;
+		}
+		return { status: 200, headers: {}, body };
 	}
 	respond(
 		url: URL,
@@ -269,6 +376,8 @@ export class GoogleMock {
 				? reply(undefined)
 				: reply({ error: { code: 404, status: "NOT_FOUND" } }, 404);
 		}
+		if (path === "/v1/people/me/connections" && method === "GET")
+			return step.value === undefined ? this.connections(query) : reply(step.value);
 		if (path === "/v1/people:batchGet" && method === "GET") {
 			const names = query.getAll("resourceNames");
 			if (!query.get("personFields") || !names.length || names.length > 200) return bad();

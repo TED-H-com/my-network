@@ -8,7 +8,11 @@ import {
 	sameAiServer,
 } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
-import { googleOptionsSchema, googleResultSchema } from "../../shared/google.ts";
+import {
+	googleOptionsSchema,
+	googleReceiveSchema,
+	googleResultSchema,
+} from "../../shared/google.ts";
 import { AI_PROVIDERS } from "../../shared/vocab.ts";
 import type { LlmSettings } from "../ai/types.ts";
 import type { AppContext } from "../context.ts";
@@ -50,6 +54,10 @@ const SCHEMAS = {
 		linkEmail: z.email().nullable().default(null),
 		pending: z.number().default(0),
 		last: googleResultSchema.nullable().default(null),
+		lastReceive: googleReceiveSchema.optional(),
+		syncToken: z.string().optional(),
+		syncParams: z.string().optional(),
+		dailyDay: z.string().optional(),
 	}),
 
 	preferences: preferencesSchema,

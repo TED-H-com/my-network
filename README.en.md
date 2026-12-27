@@ -278,9 +278,9 @@ Facts about phone import behavior that the exports rely on, with sources: Androi
 names follow [Google's template](https://support.google.com/contacts/answer/15147365). How iPhones treat a pause
 inside a phone number was not verified, so the extension format is a setting described by what it writes.
 
-## Send to Google Contacts
+## Sync with Google Contacts
 
-This optional, one-way connection was tested only with the local emulator. No real Google account was used.
+This optional connection was tested only with the local emulator. No real Google account was used.
 
 1. Set `MYNETWORK_PUBLIC_URL` to the HTTPS origin where you sign in, restart My Network and open that address.
    In **Settings → Google Contacts**, copy the redirect URI `<MYNETWORK_PUBLIC_URL>/api/google/callback`.
@@ -292,8 +292,10 @@ This optional, one-way connection was tested only with the local emulator. No re
 3. Under Clients, [create an OAuth client](https://developers.google.com/workspace/guides/create-credentials)
    of type Web application. Add the exact URI under Authorized redirect URIs. Enter the client ID and secret
    in Settings, select **Connect Google** and approve access. Reconnect with the same account if prompted.
-4. Choose everyone active or people with any selected tag. Save changes and choose **Send now**. Automatic
-   daily sending is off by default. Cancel stops after the current batch.
+4. Choose everyone active or people with any selected tag. Save changes and choose **Send now**. Daily sync is
+   off by default. When enabled, it runs once per local day and receives before sending. If the receive fails
+   or you cancel it, the send is skipped and the next scheduled run is tomorrow. During a send, cancellation
+   takes effect after the current batch.
    If a send cannot confirm its hold on Google for 30 seconds, for example because the database stops
    answering, it stops before the next change and retries automatically.
 
@@ -304,12 +306,27 @@ asks you to reconnect. Publishing the app (**In production**) avoids that limit.
 a warning you can accept for your own app. For your account alone,
 [Personal mode](https://console.cloud.google.com/auth/overview/personal) skips verification and the warning.
 
-Settings, `google status` and `get_google_sync_status` show the connected account. If the links belong to a
-different account, you’ll see both addresses. Sending pauses until you reconnect the original account or confirm
+Choose **Receive now** or run `mynetwork google receive [--json]`. Every incoming change to a linked
+person waits in **Review**. The unlinked count and date come from the last successful full read.
+Unlinked Google contacts are never imported automatically.
+Google may take several minutes to show recent changes. After the first full read, only changes are requested.
+The sync token expires seven days after a full read. My Network then reads all contacts again and reuses
+open questions.
+
+**Take Google’s changes** applies unambiguous phone, email, website, nickname, reading and managed label
+changes in one logged edit. Standard Google labels use the export language. Custom labels keep their
+original wording. Review shows where new details will go. Work labels use the current primary
+role when available. Other additions go to personal details. Edit names, organizations, titles, departments,
+addresses, notes and ambiguous entries by hand. The next send replaces the parts My Network manages
+unless you edit them first. **Keep mine** sends the affected fields back immediately. **Decide later** keeps
+the person out of sends. Deleting a Google contact always leaves the person here.
+
+Settings, `google status` and `get_google_sync_status` show the account and last send and receive. If the links belong to a
+different account, you’ll see both addresses. Sync pauses until you reconnect the original account or confirm
 **Start over with this account** in Settings. Starting over forgets local links, closes open Google questions
-and clears pending creates. Undoing a merge cannot bring back forgotten links, even if you reconnect the
-original account. The original Google contacts stay in place. The next send creates all selected contacts
-in the new account.
+and clears pending creates and the sync token. Undoing a merge cannot bring back forgotten links, even if you
+reconnect the original account. The original Google contacts stay in place. The next send creates all selected
+contacts in the new account.
 
 For selected contacts, My Network sends Google the same data as in Google CSV except `File As`.
 This includes bilingual names, readings, nicknames, organization, department, titles,
@@ -521,7 +538,7 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 | `list_organizations`, `get_organization` | read | Organizations by keyword or kind, and their members |
 | `list_tags` | read | Tags with categories and counts |
 | `get_dashboard` | read | Counts, due and upcoming follow-ups, open questions |
-| `get_google_sync_status` | read | Google connection, selection, last send and conflict counts |
+| `get_google_sync_status` | read | Google connection, selection, last send and receive, and conflict counts |
 | `get_ai_usage` | read | Monthly AI usage by purpose and model, limits and 12 months of totals |
 | `ask_contacts` | write | A plain-language question turned into filters (billed AI call) |
 | `log_contact` | write | Record that you were in touch |
@@ -537,6 +554,7 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
 mynetwork google status [--json]
 mynetwork google send
+mynetwork google receive [--json]
 mynetwork google send-again <person> [--json]
 mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
 mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
@@ -712,7 +730,8 @@ npm run test:supabase:down
 
 ## Current limits
 
-- Sending to Google Contacts is one-way. To bring Google changes into My Network, import a file.
+- Receiving from Google Contacts covers linked people only. Unlinked Google contacts are not imported; import a
+  file to add them. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.
 - Import accepts up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
   photos are processed individually. If the connection drops, the current batch finishes and earlier saves
   remain. Preview the file again to identify contacts already saved before retrying.

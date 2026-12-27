@@ -29,6 +29,7 @@ function part(key: string, value: GooglePart, language: UiLanguage) {
 export function googleValue(
 	value: NonNullable<GoogleValues[keyof GoogleValues]>,
 	language: UiLanguage,
+	received = false,
 ) {
 	if (typeof value === "string") return value;
 	if (Array.isArray(value)) return value.join("\n");
@@ -51,10 +52,12 @@ export function googleValue(
 	return [
 		...value.entries.map(rowText),
 		...(value.added ?? []).map(
-			(row) => `${translate(language, "overview.googleAdded")}\n${rowText(row)}`,
+			(row) =>
+				`${translate(language, received ? "overview.googleWasAdded" : "overview.googleAdded")}\n${rowText(row)}`,
 		),
 		...(value.removed ?? []).map(
-			(row) => `${translate(language, "overview.googleRemoved")}\n${rowText(row)}`,
+			(row) =>
+				`${translate(language, received ? "overview.googleWasRemoved" : "overview.googleRemoved")}\n${rowText(row)}`,
 		),
 	].join("\n\n");
 }
