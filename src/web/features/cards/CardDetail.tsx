@@ -62,54 +62,10 @@ interface Edit<T> {
 	value: T;
 }
 
-function Review({ card }: { card: CardDetail }) {
-	const t = useT();
+function useReviewNavigation(dirty: boolean, busy: boolean) {
 	const [, go] = useLocation();
-	const online = useOnline();
-	const provider = useProvider();
-	const client = useQueryClient();
-	const invalidate = useInvalidate();
-	const toast = useToast();
-	const ask = useConfirm();
-	const [draft, setDraft] = useState<Edit<CardDraft>>();
-	const [relationship, setRelationship] = useState<Edit<Relationship>>();
-	const [replace, setReplace] = useState(false);
-	const [remove, setRemove] = useState(false);
 	const [leave, setLeave] = useState("");
-	const [confirming, setConfirming] = useState(false);
 	const bypass = useRef(false);
-	const dirty = !!draft || !!relationship;
-	const { id, status } = card;
-	const values = relationship?.value ?? card.relationship;
-	const data = draft?.value ?? card.draft;
-	const valid = relationshipSchema.safeParse(values).success;
-	const operation = useMutation({
-		mutationFn: (work: () => Promise<void>) => work(),
-		onSuccess: invalidate,
-		onError: (error) =>
-			toast.error(
-				error instanceof ApiError && error.code === "conflict"
-					? t("cards.conflict")
-					: error.message,
-			),
-	});
-	const busy = operation.isPending || confirming;
-	const blocked = busy || !online;
-	const changed = (latest: CardDetail) =>
-		!!(
-			(draft && editChanged(draft.base, latest, "draft", draft.value)) ||
-			(relationship && editChanged(relationship.base, latest, "relationship", relationship.value))
-		);
-	const conflict =
-		changed(card) || (operation.error instanceof ApiError && operation.error.status === 409);
-	const warn =
-		provider.data && status === "draft"
-			? t("cards.bill", { provider: provider.data, count: 1 })
-			: "";
-	const pictureHint = [t("cards.pictureHint"), warn].join(" ");
-	const previewValid = canPreview(data);
-	const canEdit = status === "draft";
-
 	function navigate(path: string) {
 		bypass.current = true;
 		go(path);
@@ -142,7 +98,26 @@ function Review({ card }: { card: CardDetail }) {
 			window.removeEventListener("pushState", guard, true);
 		};
 	}, [dirty, busy]);
+	return { navigate, leave, setLeave };
+}
 
+/** Each working copy keeps the server version on which the first edit was made. */
+function useCardEdits(card: CardDetail) {
+	const t = useT();
+	const client = useQueryClient();
+	const toast = useToast();
+	const [draft, setDraft] = useState<Edit<CardDraft>>();
+	const [relationship, setRelationship] = useState<Edit<Relationship>>();
+	const dirty = !!draft || !!relationship;
+	const { id, status } = card;
+	const values = relationship?.value ?? card.relationship;
+	const data = draft?.value ?? card.draft;
+	const valid = relationshipSchema.safeParse(values).success;
+	const changed = (latest: CardDetail) =>
+		!!(
+			(draft && editChanged(draft.base, latest, "draft", draft.value)) ||
+			(relationship && editChanged(relationship.base, latest, "relationship", relationship.value))
+		);
 	async function checkLatest() {
 		const latest = await cardsApi.get(id);
 		if (
@@ -152,7 +127,7 @@ function Review({ card }: { card: CardDetail }) {
 			(!draft && editChanged(card, latest, "draft")) ||
 			(!relationship && editChanged(card, latest, "relationship"))
 		) {
-			client.setQueryData(queryKeys.card(id), latest);
+			update(latest);
 			throw new ApiError("conflict", t("cards.conflict"), 409, { cardChanged: true });
 		}
 	}
@@ -172,6 +147,53 @@ function Review({ card }: { card: CardDetail }) {
 		await saveRelationship();
 		toast.success(t("capture.saved"));
 	}
+	async function reload() {
+		update(await cardsApi.get(id));
+		setDraft(undefined);
+		setRelationship(undefined);
+	}
+	return {
+		draft,
+		relationship,
+		setDraft,
+		setRelationship,
+		dirty,
+		values,
+		data,
+		valid,
+		changed: changed(card),
+		checkLatest,
+		update,
+		reload,
+		saveRelationship,
+		save,
+	};
+}
+
+/** All review actions share a single pending state and conflict notification. */
+function useCardReview(card: CardDetail) {
+	const t = useT();
+	const online = useOnline();
+	const invalidate = useInvalidate();
+	const toast = useToast();
+	const edits = useCardEdits(card);
+	const { dirty, valid, draft, relationship, data, checkLatest, update } = edits;
+	const [confirming, setConfirming] = useState(false);
+	const operation = useMutation({
+		mutationFn: (work: () => Promise<void>) => work(),
+		onSuccess: invalidate,
+		onError: (error) =>
+			toast.error(
+				error instanceof ApiError && error.code === "conflict"
+					? t("cards.conflict")
+					: error.message,
+			),
+	});
+	const busy = operation.isPending || confirming;
+	const blocked = busy || !online;
+	const conflict =
+		edits.changed || (operation.error instanceof ApiError && operation.error.status === 409);
+	const navigation = useReviewNavigation(dirty, busy);
 	async function run(action: () => Promise<CardDetail>) {
 		try {
 			await operation.mutateAsync(async () => {
@@ -194,305 +216,426 @@ function Review({ card }: { card: CardDetail }) {
 					: "";
 	const draftReason = reason || (!dirty && t("cards.unchanged"));
 	const relationshipReason = reason || (!relationship && t("cards.unchanged"));
+	function confirmed(personId: string) {
+		invalidate();
+		toast.success(t("cards.confirmed"));
+		navigation.navigate(`/people/${personId}`);
+	}
+	return {
+		card,
+		edits,
+		operation,
+		navigation,
+		run,
+		busy,
+		blocked,
+		conflict,
+		setConfirming,
+		confirmed,
+		draftReason,
+		relationshipReason,
+		canEdit: card.status === "draft",
+		previewValid: canPreview(data),
+		showDraft: card.status === "draft" || !!draft,
+	};
+}
+
+type ReviewState = ReturnType<typeof useCardReview>;
+
+function ProcessingStatus({ card }: { card: CardDetail }) {
+	const t = useT();
 	const quota = parseFailure(card.extractionError)?.code === "quota_exceeded";
-	const saveButton = (
-		<Button
-			fullWidth
-			disabled={!!draftReason}
-			loading={operation.isPending}
-			onClick={() => operation.mutate(save)}
-		>
-			{t("cards.save")}
-		</Button>
-	);
 	return (
-		<div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] wrap-anywhere">
-			<div className="min-w-0 grid gap-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:pr-1">
-				<Pictures
-					card={card}
-					run={run}
-					disabled={blocked || provider.isPending || provider.isError}
-					warning={pictureHint}
-				/>
-				<div className="flex flex-wrap items-center gap-2 text-sm" aria-live="polite">
-					<Badge tone={card.processStatus === "failed" ? "danger" : "neutral"}>
-						{t(`cards.process.${card.processStatus}`)}
-					</Badge>
-					<Badge tone={card.extractionStatus === "failed" ? "danger" : "brand"}>
-						{t(`cards.extraction.${card.extractionStatus}`)}
-					</Badge>
-				</div>
-				{card.processError && (
-					<ErrorState compact title={t("cards.process.failed")} description={card.processError} />
-				)}
-				{card.extractionError && (
-					<ErrorState
-						compact
-						title={quota ? t("admin.quotaReached") : t("cards.extraction.failed")}
-						description={quota ? t("admin.quotaDraft") : card.extractionError}
-					/>
-				)}
-				{canEdit && (
-					<Match
-						card={card}
-						draft={data}
-						relationship={values}
-						disabled={blocked || conflict || !valid || !previewValid}
-						beforeConfirm={checkLatest}
-						setConfirming={setConfirming}
-						done={(personId) => {
-							invalidate();
-							toast.success(t("cards.confirmed"));
-							navigate(`/people/${personId}`);
-						}}
-					/>
-				)}
-				<QueryError query={provider} />
-				{canEdit && provider.data === null && <ManualNote />}
-				{canEdit && (
-					<div className="space-y-2">
-						{provider.data && (
-							<>
-								<Checkbox
-									label={t("cards.replaceDraft")}
-									checked={replace}
-									onCheckedChange={setReplace}
-								/>
-								<Button
-									fullWidth
-									variant="secondary"
-									disabled={blocked || dirty}
-									onClick={async () => {
-										if (
-											await ask({
-												title: t("cards.reprocess"),
-												description: [
-													warn,
-													replace ? t("cards.replaceDraft") : t("cards.keep"),
-												].join(" "),
-												tone: replace ? "danger" : "primary",
-											})
-										) {
-											if (await run(() => cardsApi.reprocess(id, replace))) setReplace(false);
-										}
-									}}
-								>
-									{t("cards.reprocess")}
-								</Button>
-							</>
-						)}
-						<Button
-							fullWidth
-							variant="ghost"
-							disabled={blocked}
-							onClick={async () => {
-								if (
-									await ask({
-										title: t("cards.reset"),
-										description: t("cards.resetHint"),
-										tone: "danger",
-									})
-								) {
-									if (await run(() => cardsApi.reset(id))) setDraft(undefined);
-								}
-							}}
-						>
-							{t("cards.reset")}
-						</Button>
-					</div>
-				)}
+		<>
+			<div className="flex flex-wrap items-center gap-2 text-sm" aria-live="polite">
+				<Badge tone={card.processStatus === "failed" ? "danger" : "neutral"}>
+					{t(`cards.process.${card.processStatus}`)}
+				</Badge>
+				<Badge tone={card.extractionStatus === "failed" ? "danger" : "brand"}>
+					{t(`cards.extraction.${card.extractionStatus}`)}
+				</Badge>
 			</div>
-			<div className="min-w-0 grid gap-4">
-				{operation.error && (
-					<ErrorState compact title={t("cards.saveFailed")} description={operation.error.message} />
-				)}
-				{conflict && (
-					<Card className="space-y-3">
-						<p role="alert">{t("cards.conflict")}</p>
-						<Button
-							disabled={blocked}
-							onClick={async () => {
-								if (
-									await ask({
-										title: t("cards.reload"),
-										description: t("cards.reloadHint"),
-										tone: "danger",
-									})
-								) {
-									operation.mutate(async () => {
-										update(await cardsApi.get(id));
-										setDraft(undefined);
-										setRelationship(undefined);
-									});
-								}
-							}}
-						>
-							{t("cards.reload")}
-						</Button>
-					</Card>
-				)}
-				{card.personId && (
-					<Link
-						href={`/people/${card.personId}`}
-						className="flex items-center gap-3 rounded-xl p-2 hover:bg-surface-subtle"
-					>
-						{card.person ? (
-							<>
-								<Avatar
-									alt=""
-									name={card.person.name}
-									src={card.person.avatarSha && blobUrl(card.person.avatarSha)}
-								/>
-								{isEmptyBilingual(card.person.name) ? (
-									card.person.nickname || t("cards.unnamed")
-								) : (
-									<BilingualText value={card.person.name} />
-								)}
-							</>
-						) : (
-							t("nav.personDetail")
-						)}
-						<ChevronRight className="ml-auto shrink-0 text-ink-secondary" aria-hidden="true" />
-					</Link>
-				)}
-				{(canEdit || draft) && (
-					<fieldset className="min-w-0 grid gap-3" disabled={busy}>
-						<SectionHeader title={t("cards.editor")} count={data.uncertain.length} />
-						<DraftEditor
-							draft={data}
-							onChange={(value) => setDraft({ base: draft?.base ?? card, value })}
-						/>
-						{saveButton}
-						{draftReason && <p className="text-center text-sm text-ink-secondary">{draftReason}</p>}
-					</fieldset>
-				)}
-				<Card className="space-y-3">
-					<SectionHeader title={t("capture.relationship")} />
-					<fieldset className="min-w-0" disabled={busy}>
-						<RelationshipFields
-							introducerLink={
-								card.introducer && (
-									<Link
-										className="inline-flex items-center min-h-11 text-brand-700 underline"
-										href={`/people/${card.introducer.id}`}
-									>
-										{t("cards.viewContact", {
-											name:
-												joinBilingual(card.introducer.name) ||
-												card.introducer.nickname ||
-												t("cards.unnamed"),
-										})}
-									</Link>
-								)
-							}
-							value={values}
-							onChange={(value) => setRelationship({ base: relationship?.base ?? card, value })}
-						/>
-					</fieldset>
+			{card.processError && (
+				<ErrorState compact title={t("cards.process.failed")} description={card.processError} />
+			)}
+			{card.extractionError && (
+				<ErrorState
+					compact
+					title={quota ? t("admin.quotaReached") : t("cards.extraction.failed")}
+					description={quota ? t("admin.quotaDraft") : card.extractionError}
+				/>
+			)}
+		</>
+	);
+}
+
+function DraftActions({
+	review,
+	hasProvider,
+	warn,
+}: {
+	review: ReviewState;
+	hasProvider: boolean;
+	warn: string;
+}) {
+	const t = useT();
+	const ask = useConfirm();
+	const [replace, setReplace] = useState(false);
+	const {
+		card: { id },
+		edits: { dirty, setDraft },
+		run,
+		blocked,
+		canEdit,
+	} = review;
+	if (!canEdit) return null;
+	return (
+		<div className="space-y-2">
+			{hasProvider && (
+				<>
+					<Checkbox
+						label={t("cards.replaceDraft")}
+						checked={replace}
+						onCheckedChange={setReplace}
+					/>
 					<Button
 						fullWidth
-						disabled={!!relationshipReason}
-						onClick={() =>
-							operation.mutate(async () => {
-								await saveRelationship();
-								toast.success(t("capture.saved"));
-							})
-						}
+						variant="secondary"
+						disabled={blocked || dirty}
+						onClick={async () => {
+							if (
+								await ask({
+									title: t("cards.reprocess"),
+									description: [warn, replace ? t("cards.replaceDraft") : t("cards.keep")].join(
+										" ",
+									),
+									tone: replace ? "danger" : "primary",
+								})
+							) {
+								if (await run(() => cardsApi.reprocess(id, replace))) setReplace(false);
+							}
+						}}
 					>
-						{t("cards.saveRelationship")}
+						{t("cards.reprocess")}
 					</Button>
-					{relationshipReason && (
-						<p className="text-center text-sm text-ink-secondary">{relationshipReason}</p>
-					)}
+				</>
+			)}
+			<Button
+				fullWidth
+				variant="ghost"
+				disabled={blocked}
+				onClick={async () => {
+					if (
+						await ask({
+							title: t("cards.reset"),
+							description: t("cards.resetHint"),
+							tone: "danger",
+						})
+					) {
+						if (await run(() => cardsApi.reset(id))) setDraft(undefined);
+					}
+				}}
+			>
+				{t("cards.reset")}
+			</Button>
+		</div>
+	);
+}
+
+function ReviewPictures({ review }: { review: ReviewState }) {
+	const t = useT();
+	const provider = useProvider();
+	const { card, run, blocked, canEdit, conflict, previewValid, setConfirming, confirmed } = review;
+	const { data, values, valid, checkLatest } = review.edits;
+	const warn =
+		provider.data && card.status === "draft"
+			? t("cards.bill", { provider: provider.data, count: 1 })
+			: "";
+	const pictureHint = [t("cards.pictureHint"), warn].join(" ");
+	return (
+		<div className="min-w-0 grid gap-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:pr-1">
+			<Pictures
+				card={card}
+				run={run}
+				disabled={blocked || provider.isPending || provider.isError}
+				warning={pictureHint}
+			/>
+			<ProcessingStatus card={card} />
+			{canEdit && (
+				<Match
+					card={card}
+					draft={data}
+					relationship={values}
+					disabled={blocked || conflict || !valid || !previewValid}
+					beforeConfirm={checkLatest}
+					setConfirming={setConfirming}
+					done={confirmed}
+				/>
+			)}
+			<QueryError query={provider} />
+			{canEdit && provider.data === null && <ManualNote />}
+			<DraftActions review={review} hasProvider={!!provider.data} warn={warn} />
+		</div>
+	);
+}
+
+function ReviewErrors({ review }: { review: ReviewState }) {
+	const t = useT();
+	const ask = useConfirm();
+	const { operation, blocked, conflict, edits } = review;
+	return (
+		<>
+			{operation.error && (
+				<ErrorState compact title={t("cards.saveFailed")} description={operation.error.message} />
+			)}
+			{conflict && (
+				<Card className="space-y-3">
+					<p role="alert">{t("cards.conflict")}</p>
+					<Button
+						disabled={blocked}
+						onClick={async () => {
+							if (
+								await ask({
+									title: t("cards.reload"),
+									description: t("cards.reloadHint"),
+									tone: "danger",
+								})
+							) {
+								operation.mutate(edits.reload);
+							}
+						}}
+					>
+						{t("cards.reload")}
+					</Button>
 				</Card>
+			)}
+		</>
+	);
+}
+
+function LinkedPerson({ card }: { card: CardDetail }) {
+	const t = useT();
+	return (
+		<Link
+			href={`/people/${card.personId}`}
+			className="flex items-center gap-3 rounded-xl p-2 hover:bg-surface-subtle"
+		>
+			{card.person ? (
+				<>
+					<Avatar
+						alt=""
+						name={card.person.name}
+						src={card.person.avatarSha && blobUrl(card.person.avatarSha)}
+					/>
+					{isEmptyBilingual(card.person.name) ? (
+						card.person.nickname || t("cards.unnamed")
+					) : (
+						<BilingualText value={card.person.name} />
+					)}
+				</>
+			) : (
+				t("nav.personDetail")
+			)}
+			<ChevronRight className="ml-auto shrink-0 text-ink-secondary" aria-hidden="true" />
+		</Link>
+	);
+}
+
+function DraftPanel({ review }: { review: ReviewState }) {
+	const t = useT();
+	const { card, busy, operation, draftReason } = review;
+	const { draft, data, setDraft, save } = review.edits;
+	return (
+		<fieldset className="min-w-0 grid gap-3" disabled={busy}>
+			<SectionHeader title={t("cards.editor")} count={data.uncertain.length} />
+			<DraftEditor
+				draft={data}
+				onChange={(value) => setDraft({ base: draft?.base ?? card, value })}
+			/>
+			<Button
+				fullWidth
+				disabled={!!draftReason}
+				loading={operation.isPending}
+				onClick={() => operation.mutate(save)}
+			>
+				{t("cards.save")}
+			</Button>
+			{draftReason && <p className="text-center text-sm text-ink-secondary">{draftReason}</p>}
+		</fieldset>
+	);
+}
+
+function RelationshipPanel({ review }: { review: ReviewState }) {
+	const t = useT();
+	const toast = useToast();
+	const { card, busy, operation, relationshipReason } = review;
+	const { relationship, values, setRelationship, saveRelationship } = review.edits;
+	return (
+		<Card className="space-y-3">
+			<SectionHeader title={t("capture.relationship")} />
+			<fieldset className="min-w-0" disabled={busy}>
+				<RelationshipFields
+					introducerLink={
+						card.introducer && (
+							<Link
+								className="inline-flex items-center min-h-11 text-brand-700 underline"
+								href={`/people/${card.introducer.id}`}
+							>
+								{t("cards.viewContact", {
+									name:
+										joinBilingual(card.introducer.name) ||
+										card.introducer.nickname ||
+										t("cards.unnamed"),
+								})}
+							</Link>
+						)
+					}
+					value={values}
+					onChange={(value) => setRelationship({ base: relationship?.base ?? card, value })}
+				/>
+			</fieldset>
+			<Button
+				fullWidth
+				disabled={!!relationshipReason}
+				onClick={() =>
+					operation.mutate(async () => {
+						await saveRelationship();
+						toast.success(t("capture.saved"));
+					})
+				}
+			>
+				{t("cards.saveRelationship")}
+			</Button>
+			{relationshipReason && (
+				<p className="text-center text-sm text-ink-secondary">{relationshipReason}</p>
+			)}
+		</Card>
+	);
+}
+
+function CardActions({ review }: { review: ReviewState }) {
+	const t = useT();
+	const ask = useConfirm();
+	const [remove, setRemove] = useState(false);
+	const {
+		card: { id, status },
+		operation,
+		run,
+		blocked,
+		navigation: { navigate },
+		edits: { dirty, update },
+	} = review;
+	return (
+		<Card className="grid gap-2">
+			{status === "confirmed" && (
+				<div className="grid gap-1 border-b border-hairline pb-4 mb-2">
+					<Checkbox label={t("cards.removeAdded")} checked={remove} onCheckedChange={setRemove} />
+					<Button
+						variant="secondary"
+						disabled={blocked || dirty}
+						onClick={async () => {
+							if (
+								await ask({
+									title: t("cards.detach"),
+									description: remove ? t("cards.detachRemove") : t("cards.detachKeep"),
+									tone: "danger",
+								})
+							)
+								operation.mutate(async () => {
+									await cardsApi.detach(id, remove);
+									update(await cardsApi.get(id));
+								});
+						}}
+					>
+						{t("cards.detach")}
+					</Button>
+				</div>
+			)}
+			<Button
+				variant="secondary"
+				disabled={blocked || dirty}
+				onClick={async () => {
+					const restore = status === "archived";
+					if (
+						restore ||
+						(await ask({ title: t("cards.archive"), description: t("cards.archiveHint") }))
+					)
+						await run(() => cardsApi.archive(id, restore));
+				}}
+			>
+				{status === "archived" ? t("cards.restore") : t("cards.archive")}
+			</Button>
+			<Button
+				variant="danger"
+				disabled={blocked}
+				onClick={async () => {
+					if (
+						await ask({
+							title: t("cards.delete"),
+							description: t("cards.deleteHint"),
+							tone: "danger",
+						})
+					)
+						operation.mutate(async () => {
+							await cardsApi.delete(id);
+							navigate("/cards");
+						});
+				}}
+			>
+				{t("cards.delete")}
+			</Button>
+		</Card>
+	);
+}
+
+function LeaveDialog({ review }: { review: ReviewState }) {
+	const t = useT();
+	const { operation, busy, blocked, conflict, navigation, edits } = review;
+	const { navigate, leave, setLeave } = navigation;
+	const { valid, save } = edits;
+	return (
+		<Dialog open={!!leave} title={t("cards.leave")} onClose={() => setLeave("")}>
+			<div className="grid gap-2">
+				<Button
+					disabled={blocked || !valid || conflict}
+					onClick={() => {
+						setLeave("");
+						operation.mutate(async () => {
+							await save();
+							navigate(leave);
+						});
+					}}
+				>
+					{t("cards.saveLeave")}
+				</Button>
+				<Button variant="danger" disabled={busy} onClick={() => navigate(leave)}>
+					{t("cards.dropLeave")}
+				</Button>
+			</div>
+		</Dialog>
+	);
+}
+
+function Review({ card }: { card: CardDetail }) {
+	const t = useT();
+	const review = useCardReview(card);
+	const { showDraft, canEdit, previewValid } = review;
+	return (
+		<div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] wrap-anywhere">
+			<ReviewPictures review={review} />
+			<div className="min-w-0 grid gap-4">
+				<ReviewErrors review={review} />
+				{card.personId && <LinkedPerson card={card} />}
+				{showDraft && <DraftPanel review={review} />}
+				<RelationshipPanel review={review} />
 				{canEdit && !previewValid && (
 					<p role="alert" className="text-danger-700">
 						{t("cards.reviewErrors")}
 					</p>
 				)}
-				<Card className="grid gap-2">
-					{status === "confirmed" && (
-						<div className="grid gap-1 border-b border-hairline pb-4 mb-2">
-							<Checkbox
-								label={t("cards.removeAdded")}
-								checked={remove}
-								onCheckedChange={setRemove}
-							/>
-							<Button
-								variant="secondary"
-								disabled={blocked || dirty}
-								onClick={async () => {
-									if (
-										await ask({
-											title: t("cards.detach"),
-											description: remove ? t("cards.detachRemove") : t("cards.detachKeep"),
-											tone: "danger",
-										})
-									)
-										operation.mutate(async () => {
-											await cardsApi.detach(id, remove);
-											update(await cardsApi.get(id));
-										});
-								}}
-							>
-								{t("cards.detach")}
-							</Button>
-						</div>
-					)}
-					<Button
-						variant="secondary"
-						disabled={blocked || dirty}
-						onClick={async () => {
-							const restore = status === "archived";
-							if (
-								restore ||
-								(await ask({ title: t("cards.archive"), description: t("cards.archiveHint") }))
-							)
-								await run(() => cardsApi.archive(id, restore));
-						}}
-					>
-						{status === "archived" ? t("cards.restore") : t("cards.archive")}
-					</Button>
-					<Button
-						variant="danger"
-						disabled={blocked}
-						onClick={async () => {
-							if (
-								await ask({
-									title: t("cards.delete"),
-									description: t("cards.deleteHint"),
-									tone: "danger",
-								})
-							)
-								operation.mutate(async () => {
-									await cardsApi.delete(id);
-									navigate("/cards");
-								});
-						}}
-					>
-						{t("cards.delete")}
-					</Button>
-				</Card>
+				<CardActions review={review} />
 			</div>
-			<Dialog open={!!leave} title={t("cards.leave")} onClose={() => setLeave("")}>
-				<div className="grid gap-2">
-					<Button
-						disabled={blocked || !valid || conflict}
-						onClick={() => {
-							setLeave("");
-							operation.mutate(async () => {
-								await save();
-								navigate(leave);
-							});
-						}}
-					>
-						{t("cards.saveLeave")}
-					</Button>
-					<Button variant="danger" disabled={busy} onClick={() => navigate(leave)}>
-						{t("cards.dropLeave")}
-					</Button>
-				</div>
-			</Dialog>
+			<LeaveDialog review={review} />
 		</div>
 	);
 }
