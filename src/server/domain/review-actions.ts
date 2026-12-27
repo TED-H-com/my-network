@@ -79,46 +79,8 @@ export async function answerReviewItem(
 				"bad_request",
 				"Use the role merge preview to combine these roles, or dismiss to keep both.",
 			);
-		case "duplicate_person": {
-			const payload: DuplicatePersonPayload = reviewPayload(row, "duplicate_person");
-			if (payload.scope === "card") {
-				// Whose card it is gets decided on the card itself, by confirming it.
-				throw new AppError(
-					"bad_request",
-					"Open the card and choose the person there; that answers this question",
-					{ details: { cardId: row.card_id } },
-				);
-			}
-			if (answer.action === "different") {
-				await closeReviewItems(ctx.db, at, { ids: [itemId] }, "dismissed", {
-					answer: "different",
-				});
-				return finish(ctx.db, itemId, null);
-			}
-			if (answer.action !== "merge") refuse(row, answer.action);
-			// Either record may itself have been merged since the question was asked.
-			const [first, second] = await Promise.all(
-				payload.personIds.map((id) => currentPersonId(ctx.db, id)),
-			);
-			const keep = await currentPersonId(ctx.db, answer.keepPersonId);
-			if (first === undefined || second === undefined || (keep !== first && keep !== second)) {
-				throw new AppError("bad_request", "The record to keep must be one of the two in question");
-			}
-			if (first !== second) {
-				// `mergePeople` closes the pair's question itself, as part of the merge.
-				const { mergedId, keptId, mergeId } = await mergePeople(
-					ctx,
-					keep,
-					keep === first ? second : first,
-					actor,
-					row,
-				);
-				const result = await finish(ctx.db, itemId, keep);
-				return { ...result, keptId, mergedId, item: { ...result.item, mergeId } };
-			}
-			await closeReviewItems(ctx.db, at, { ids: [itemId] }, "resolved", { keptId: keep });
-			return finish(ctx.db, itemId, keep);
-		}
+		case "duplicate_person":
+			return answerDuplicatePerson(ctx, itemId, row, answer, actor, at);
 
 		case "face_match": {
 			if (answer.action !== "assign_face" && answer.action !== "reject_face")
@@ -167,6 +129,54 @@ export async function answerReviewItem(
 			return finish(ctx.db, itemId, personId);
 		}
 	}
+}
+
+async function answerDuplicatePerson(
+	ctx: AppContext,
+	itemId: string,
+	row: ReviewItemTable,
+	answer: ReviewAnswer,
+	actor: string,
+	at: string,
+): Promise<ReviewAnswerResult> {
+	const payload: DuplicatePersonPayload = reviewPayload(row, "duplicate_person");
+	if (payload.scope === "card") {
+		// Whose card it is gets decided on the card itself, by confirming it.
+		throw new AppError(
+			"bad_request",
+			"Open the card and choose the person there; that answers this question",
+			{ details: { cardId: row.card_id } },
+		);
+	}
+	if (answer.action === "different") {
+		await closeReviewItems(ctx.db, at, { ids: [itemId] }, "dismissed", {
+			answer: "different",
+		});
+		return finish(ctx.db, itemId, null);
+	}
+	if (answer.action !== "merge") refuse(row, answer.action);
+	// Either record may itself have been merged since the question was asked.
+	const [first, second] = await Promise.all(
+		payload.personIds.map((id) => currentPersonId(ctx.db, id)),
+	);
+	const keep = await currentPersonId(ctx.db, answer.keepPersonId);
+	if (first === undefined || second === undefined || (keep !== first && keep !== second)) {
+		throw new AppError("bad_request", "The record to keep must be one of the two in question");
+	}
+	if (first !== second) {
+		// `mergePeople` closes the pair's question itself, as part of the merge.
+		const { mergedId, keptId, mergeId } = await mergePeople(
+			ctx,
+			keep,
+			keep === first ? second : first,
+			actor,
+			row,
+		);
+		const result = await finish(ctx.db, itemId, keep);
+		return { ...result, keptId, mergedId, item: { ...result.item, mergeId } };
+	}
+	await closeReviewItems(ctx.db, at, { ids: [itemId] }, "resolved", { keptId: keep });
+	return finish(ctx.db, itemId, keep);
 }
 
 /** The people, faces and cards a page of questions mentions. */
