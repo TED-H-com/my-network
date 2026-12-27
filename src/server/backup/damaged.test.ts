@@ -4,12 +4,18 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { openPromise } from "yauzl";
 import { ZipFile } from "yazl";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
-import { sha256Hex } from "../blobs/store.ts";
 import {
+	createTestRuntime,
+	TEST_DIALECT,
+	type TestRuntime,
+} from "../../../test/helpers/runtime.ts";
+import { sha256Hex } from "../blobs/store.ts";
+import { schemaVersion } from "../db/connect.ts";
+import {
+	BACKUP_TABLES,
 	type BackupManifest,
 	readBackupManifest,
 	restoreBackup,
@@ -20,7 +26,7 @@ import {
 const options = {
 	appVersion: "1",
 	createdAt: new Date("2026-12-26T00:00:00Z"),
-	schemaVersion: "0002_ai_usage",
+	schemaVersion: schemaVersion(TEST_DIALECT),
 };
 const contents = Buffer.from("bytes that must not reach the target");
 const key = sha256Hex(contents);
@@ -88,16 +94,20 @@ async function repack(files = new Map(original), duplicate?: string) {
 	await written;
 }
 
-it("restores an initial-release archive with an empty AI ledger", async () => {
+function initialArchive() {
 	const legacy = {
 		...manifest,
 		schemaVersion: "0001_initial",
-		tables: manifest.tables.filter((t) => t.name !== "ai_usage"),
+		tables: structuredClone(manifest.tables).filter((t) => t.name !== "ai_usage"),
 	};
 	const files = new Map(original);
 	files.delete("data/ai_usage.ndjson");
-	files.set("manifest.json", Buffer.from(JSON.stringify(legacy)));
-	await repack(files);
+	return { files, legacy };
+}
+
+it("restores an initial-release archive with an empty AI ledger", async () => {
+	const { files, legacy } = initialArchive();
+	await repack(files.set("manifest.json", Buffer.from(JSON.stringify(legacy))));
 	const target = await createTestRuntime();
 	try {
 		const result = await restoreBackup(target.ctx, path, options);
@@ -112,6 +122,56 @@ async function changeManifest(change: (copy: BackupManifest) => void) {
 	change(copy);
 	await repack(new Map(original).set("manifest.json", Buffer.from(JSON.stringify(copy))));
 }
+
+async function refused(error: object) {
+	const target = await createTestRuntime();
+	try {
+		using stage = vi.spyOn(target.ctx, "withStaging");
+		await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject(error);
+		expect(stage).not.toHaveBeenCalled();
+		for (const { name } of BACKUP_TABLES)
+			expect(await target.ctx.db.selectFrom(name).selectAll().execute()).toEqual([]);
+		expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
+	} finally {
+		await target.dispose();
+	}
+}
+
+it.each([
+	["0099_future", "backup_newer"],
+	["0001_unknown", "backup_unknown_schema"],
+] as const)(
+	"refuses schema %s before staging or writing anything",
+	async (backupSchema, reason) => {
+		await changeManifest((copy) => {
+			copy.schemaVersion = backupSchema;
+		});
+		await refused({
+			code: "conflict",
+			details: { reason, backupSchema, installationSchema: options.schemaVersion },
+		});
+	},
+);
+
+it("rejects an initial manifest with the later ledger table", async () => {
+	await changeManifest((copy) => {
+		copy.schemaVersion = "0001_initial";
+	});
+	await refused({ ...invalid, message: expect.stringMatching(/table/) });
+});
+
+it("rejects a column absent from the historical schema even with a valid checksum", async () => {
+	const { files, legacy } = initialArchive();
+	const row = Buffer.from(
+		JSON.stringify({ ...JSON.parse(files.get(setting)?.toString() ?? ""), future_column: 1 }) +
+			"\n",
+	);
+	const info = legacy.tables.find((table) => table.name === "setting");
+	if (!info) throw new Error("Missing setting");
+	info.sha256 = sha256Hex(row);
+	await repack(files.set(setting, row).set("manifest.json", Buffer.from(JSON.stringify(legacy))));
+	await refused({ ...invalid, message: expect.stringMatching(/columns/) });
+});
 
 it("detects one changed table byte before touching the target, while inspection only reads metadata", async () => {
 	const changed = Buffer.from(original.get(setting) ?? []);

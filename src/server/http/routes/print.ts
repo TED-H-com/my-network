@@ -12,6 +12,9 @@ import { cardSvgToPng } from "../../print/card-png.ts";
 import type { AppEnv } from "../auth.ts";
 import { attachment } from "./exports.ts";
 
+export const CARD_SVG_POLICY =
+	"default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; sandbox";
+
 export function registerPrintRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	app.get("/api/print/scan-sheet.pdf", async (c) => {
 		const { pdf } = await scanSheet(ctx, scanSheetQuerySchema.parse(c.req.query()));
@@ -25,6 +28,9 @@ export function registerPrintRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		const { id, identityId } = c.req.param();
 		const query = cardSvgQuerySchema.parse(c.req.query());
 		const { svg, overflow, qr } = await renderIdentityCard(ctx, id, identityId, query);
+		// The portrait is embedded as a data: image. Opened in a tab, the card would lose it under
+		// default-src 'none' alone; an <img> element shows it either way.
+		c.header("Content-Security-Policy", CARD_SVG_POLICY);
 		return c.body(svg, 200, cardHeaders("image/svg+xml", overflow, qr));
 	});
 	app.get(`${role}/card.png`, async (c) => {

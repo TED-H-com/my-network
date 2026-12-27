@@ -1,19 +1,13 @@
 import type { RestoreReport } from "../../shared/api.ts";
-import { AppError } from "../../shared/errors.ts";
 import { type Archive, restoreBackup, writeBackup } from "../backup/index.ts";
 import type { AppContext } from "../context.ts";
-import { buildMigrations } from "../db/migrations.ts";
-import type { SqlDialect } from "../db/schema.ts";
+import { schemaVersion } from "../db/connect.ts";
 import { decryptSecret } from "../secrets.ts";
 import { appVersion } from "../version.ts";
 import { sweepUnreferencedBlobs } from "./lifecycle.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 
-export function schemaVersion(dialect: SqlDialect): string {
-	const latest = Object.keys(buildMigrations(dialect)).sort().at(-1);
-	if (!latest) throw new AppError("internal", "No database migrations found");
-	return latest;
-}
+export { schemaVersion };
 
 export async function writeInstallationBackup(
 	ctx: AppContext,

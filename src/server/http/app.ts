@@ -101,7 +101,6 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	registerFaceRoutes(app, ctx);
 
 	app.get("/api/blobs/:sha", async (c) => {
-		c.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
 		const sha = c.req.param("sha");
 		assertSha256(sha);
 		const etag = `"${sha}"`;

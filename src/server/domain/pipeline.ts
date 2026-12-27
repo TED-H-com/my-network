@@ -11,10 +11,10 @@ import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
 import { isPostgres } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
 import { draftFromQr, readCard } from "../extract/read.ts";
-import { detectCardQuad } from "../imaging/detect.ts";
+import { detectWith } from "../imaging/detect.ts";
 import { makeThumbnail, toModelImage } from "../imaging/normalize.ts";
 import type { QuarterTurn } from "../imaging/types.ts";
-import { warpCard } from "../imaging/warp.ts";
+import { warpWith } from "../imaging/warp.ts";
 import { findActiveJob } from "../jobs/queue.ts";
 import {
 	createJobWorker,
@@ -208,10 +208,11 @@ async function prepareSide(
 	let method = manual === null ? "full-frame" : "manual";
 	if (manual === null) {
 		try {
-			const found = await detectCardQuad(original);
+			const found = await detectWith(ctx.imaging, original);
 			quad = found.quad;
 			method = found.method;
 		} catch (error) {
+			if (ctx.imaging.closed) throw error;
 			ctx.log.warn("the outline of a card could not be looked for", {
 				cardId,
 				side: image.side,
@@ -219,19 +220,21 @@ async function prepareSide(
 			});
 		}
 	}
-	let cropped = await warpCard(original, quad, { rotation }).catch((error: unknown) => {
-		if (manual !== null) throw error;
-		ctx.log.warn("a card could not be flattened along its outline", {
-			cardId,
-			side: image.side,
-			error,
-		});
-		return null;
-	});
+	let cropped = await warpWith(ctx.imaging, original, quad, { rotation }).catch(
+		(error: unknown) => {
+			if (manual !== null || ctx.imaging.closed) throw error;
+			ctx.log.warn("a card could not be flattened along its outline", {
+				cardId,
+				side: image.side,
+				error,
+			});
+			return null;
+		},
+	);
 	if (cropped === null) {
 		quad = whole;
 		method = "full-frame";
-		cropped = await warpCard(original, quad, { rotation });
+		cropped = await warpWith(ctx.imaging, original, quad, { rotation });
 	}
 	const thumb = await makeThumbnail(cropped.bytes);
 	const croppedSha = await saveBlob(ctx, ctx.db, cropped);
@@ -396,7 +399,9 @@ async function turnFrontUpright(
 	if (front === undefined || front.crop_method === "manual") return;
 	const quad = storedQuad(front) ?? fullFrameQuad(front.original_width, front.original_height);
 	const rotation = quarterTurn(front.rotation + turn);
-	const cropped = await warpCard(await ctx.blobs.get(front.original_sha), quad, { rotation });
+	const cropped = await warpWith(ctx.imaging, await ctx.blobs.get(front.original_sha), quad, {
+		rotation,
+	});
 	const thumb = await makeThumbnail(cropped.bytes);
 	const croppedSha = await saveBlob(ctx, ctx.db, cropped);
 	const thumbSha = await saveBlob(ctx, ctx.db, thumb);
@@ -709,8 +714,8 @@ export interface CardWork {
 }
 
 /**
- * The background work of this process. Pictures are worked on one card at a time: flattening is
- * heavy and happens on the main thread, so doing two at once would only make both slower.
+ * The background work of this process. One card at a time keeps the imaging worker busy
+ * without queuing more full-resolution decoded pictures in memory.
  * Readings wait on a provider instead, so several run side by side, and a slow answer never
  * keeps the next captured card from being flattened.
  */

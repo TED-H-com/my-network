@@ -2,9 +2,10 @@ import { type UseQueryResult, useMutation, useQuery, useQueryClient } from "@tan
 import type { LucideIcon } from "lucide-react";
 import { type ReactNode, useId, useSyncExternalStore } from "react";
 import { admin } from "../../data/admin.ts";
-import { ApiError } from "../../data/client.ts";
+import { ApiError, SESSION_ENDED } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
-import { useT } from "../../i18n/index.tsx";
+import { unsentCount } from "../../data/uploads.ts";
+import { type TranslateFn, useT } from "../../i18n/index.tsx";
 import { Button, Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
 
 function subscribe(listener: () => void) {
@@ -21,6 +22,11 @@ export function useOnline() {
 export function useStorage() {
 	return useQuery({ queryKey: [...queryKeys.settings, "storage"], queryFn: admin.storage });
 }
+export async function signOutDescription(t: TranslateFn, message: string) {
+	const count = await unsentCount();
+	return count ? `${message} ${t("admin.unsent", { count })}` : message;
+}
+
 export function useAction<T>(
 	fn: () => Promise<T>,
 	refresh: "settings" | "session" | "all" | "none" = "settings",
@@ -40,8 +46,7 @@ export function useAction<T>(
 				void client.invalidateQueries({ queryKey: queryKeys.dashboard });
 			}
 			if (refresh === "session") {
-				void client.invalidateQueries({ queryKey: queryKeys.session });
-				void client.invalidateQueries({ queryKey: queryKeys.settings, refetchType: "none" });
+				window.dispatchEvent(new Event(SESSION_ENDED));
 			}
 		},
 	});

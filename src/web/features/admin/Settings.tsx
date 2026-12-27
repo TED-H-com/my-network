@@ -45,6 +45,7 @@ import {
 	Loaded,
 	Panel,
 	Save,
+	signOutDescription,
 	useAction,
 	useOnline,
 	useStorage,
@@ -166,7 +167,7 @@ function Provider({
 	const t = useT();
 	const confirm = useConfirm();
 	const online = useOnline();
-	const { input, missingKey, invalidUrl, valid, replace } = aiForm(view, value);
+	const { input, missingKey, invalidUrl, valid, replace, addressChanged } = aiForm(view, value);
 	const save = useAction(() => admin.ai(input), "settings", true);
 	const client = useQueryClient();
 	const refreshUsage = {
@@ -263,6 +264,11 @@ function Provider({
 						error={!locked && invalidUrl && t("admin.invalidUrl")}
 						onValueChange={(baseUrl) => change({ baseUrl })}
 					/>
+				)}
+				{addressChanged && !locked && (
+					<p role="status" className="text-danger-700">
+						{t("admin.addressWarning")}
+					</p>
 				)}
 				{locked ? (
 					<Facts rows={[[t("admin.key"), keyState]]} />
@@ -587,7 +593,12 @@ export default function Settings() {
 						disabled={!online}
 						loading={logout.isPending}
 						onClick={async () => {
-							if (await confirm({ title: t("auth.signOut"), description: t("admin.signout") }))
+							if (
+								await confirm({
+									title: t("auth.signOut"),
+									description: await signOutDescription(t, t("admin.signout")),
+								})
+							)
 								logout.mutate();
 						}}
 					>

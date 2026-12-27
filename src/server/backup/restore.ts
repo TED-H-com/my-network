@@ -1,7 +1,9 @@
 import type { InsertObject } from "kysely";
 import { AppError } from "../../shared/errors.ts";
+import { findBlob } from "../blobs/blobs.ts";
+import type { AppContext } from "../context.ts";
+import { type DatabaseHandle, migrateToLatest } from "../db/connect.ts";
 import type { Database, Queryable, Tx } from "../db/schema.ts";
-import { rebuildSearchKeys } from "../db/search-fold.ts";
 import {
 	type BackupSource,
 	checkCancelled,
@@ -9,7 +11,12 @@ import {
 	type RestoreReport,
 } from "./format.ts";
 import { type Archive, openVerifiedBackup, pictureMime, readBlob, tableRows } from "./read.ts";
-import { BACKUP_COLUMNS, BACKUP_TABLES, type Table, type TableName } from "./tables.ts";
+import { type ArchiveTable, currentTables, historicalTables, needsUpgrade } from "./schema.ts";
+import { BACKUP_TABLES, type TableName } from "./tables.ts";
+import { tablePages } from "./write.ts";
+
+type RestoreTarget = BackupSource & Pick<AppContext, "dialect" | "withStaging">;
+type Rows = AsyncIterable<Record<string, unknown>>;
 
 const contacts: readonly TableName[] = ["person", "organization", "card", "person_photo", "face"];
 
@@ -27,16 +34,16 @@ export async function requireEmpty(db: Queryable, signal?: AbortSignal) {
 
 async function insertTable(
 	tx: Tx,
-	archive: Archive,
-	table: Table,
-	options: RestoreOptions,
+	rows: Rows,
+	table: ArchiveTable,
+	options: Pick<RestoreOptions, "skipRow" | "keepExisting"> & { signal?: AbortSignal | undefined },
 ): Promise<number> {
-	const limit = Math.floor(899 / BACKUP_COLUMNS[table.name].length);
+	const limit = Math.floor(899 / table.columns.length);
 	const batch: Record<string, unknown>[] = [];
 	let inserted = 0;
 	async function flush() {
 		checkCancelled(options.signal);
-		// The runtime table and columns have been checked against BACKUP_TABLES and BACKUP_COLUMNS.
+		// The runtime table and columns have been checked against the schema for this version.
 		let query = tx.insertInto(table.name).values(batch as InsertObject<Database, TableName>[]);
 		if (options.keepExisting?.includes(table.name)) {
 			query = query.onConflict((conflict) => conflict.columns(table.primaryKey).doNothing());
@@ -45,7 +52,7 @@ async function insertTable(
 		inserted += Number(result.numInsertedOrUpdatedRows);
 		batch.length = 0;
 	}
-	for await (const row of tableRows(archive, table)) {
+	for await (const row of rows) {
 		if (options.skipRow?.(table.name, row)) continue;
 		batch.push(row);
 		if (batch.length >= limit) await flush();
@@ -54,35 +61,46 @@ async function insertTable(
 	return inserted;
 }
 
-export async function restoreBackup(
+async function* stagedRows(tx: Tx, table: ArchiveTable, signal?: AbortSignal) {
+	for await (const page of tablePages(tx, table, signal)) yield* page;
+}
+
+async function applyRows(
 	target: BackupSource,
-	input: string | Archive,
 	options: RestoreOptions,
-): Promise<RestoreReport> {
-	const archive =
-		typeof input === "string"
-			? await openVerifiedBackup(input, options.signal)
-			: { ...input, signal: options.signal };
+	report: RestoreReport,
+	rows: (table: ArchiveTable) => Rows,
+) {
+	await target.db.transaction().execute(async (tx) => {
+		// Blob uploads can take time. Recheck inside the transaction and never
+		// issue a blanket delete against a contact table, even when empty.
+		await requireEmpty(tx, options.signal);
+		const reconcileSettings = await options.prepareSettings?.(tx);
+		for (const { name } of BACKUP_TABLES.toReversed()) {
+			checkCancelled(options.signal);
+			if (!contacts.includes(name) && !options.keepExisting?.includes(name)) {
+				await tx.deleteFrom(name).execute();
+			}
+		}
+		for (const table of currentTables) {
+			report.rows[table.name] = await insertTable(tx, rows(table), table, options);
+		}
+		await reconcileSettings?.();
+		checkCancelled(options.signal);
+	});
+}
+
+async function replay(
+	target: BackupSource,
+	archive: Archive,
+	options: RestoreOptions,
+	report: RestoreReport,
+	stage?: DatabaseHandle,
+) {
+	// Only an upgrade needs to undo new uploads on cancellation. Never remove
+	// pre-existing files or content another request has since claimed.
+	const written: string[] | undefined = stage ? [] : undefined;
 	try {
-		const { manifest } = archive;
-		const beforeLedger =
-			manifest.schemaVersion === "0001_initial" && options.schemaVersion === "0002_ai_usage";
-		const beforeFold =
-			options.schemaVersion === "0003_search_fold" &&
-			["0001_initial", "0002_ai_usage"].includes(manifest.schemaVersion);
-		if (manifest.schemaVersion !== options.schemaVersion && !beforeLedger && !beforeFold) {
-			throw new AppError(
-				"conflict",
-				`Backup schema ${manifest.schemaVersion} does not match installation schema ${options.schemaVersion}`,
-			);
-		}
-		const report: RestoreReport = { manifest, rows: {}, blobsWritten: 0, blobsSkipped: 0 };
-		// An inspected archive may be reused. Check all types before the first upload.
-		for (const mime of archive.mime.values()) pictureMime(mime);
-		for (const key of archive.blobs.keys()) {
-			if (!archive.mime.has(key)) throw new AppError("bad_request", "Missing backup picture type");
-		}
-		await requireEmpty(target.db, options.signal);
 		for (const [key, entry] of archive.blobs) {
 			checkCancelled(options.signal);
 			if (await target.blobs.exists(key)) {
@@ -94,27 +112,65 @@ export async function restoreBackup(
 			await readBlob(archive, key, entry, bytes);
 			checkCancelled(options.signal);
 			await target.blobs.put(key, bytes, pictureMime(archive.mime.get(key)));
+			written?.push(key);
 			report.blobsWritten++;
 		}
-		await target.db.transaction().execute(async (tx) => {
-			// Blob uploads can take time. Recheck inside the transaction and never
-			// issue a blanket delete against a contact table, even when empty.
-			await requireEmpty(tx, options.signal);
-			const reconcileSettings = await options.prepareSettings?.(tx);
-			for (const { name } of BACKUP_TABLES.toReversed()) {
-				checkCancelled(options.signal);
-				if (!contacts.includes(name) && !options.keepExisting?.includes(name)) {
-					await tx.deleteFrom(name).execute();
-				}
-			}
-			for (const table of BACKUP_TABLES) {
-				report.rows[table.name] = await insertTable(tx, archive, table, options);
-			}
-			if (beforeFold) await rebuildSearchKeys(tx);
-			await reconcileSettings?.();
-			checkCancelled(options.signal);
-		});
+		if (stage) {
+			// Read in a transaction for exact floating-point values on Supabase poolers.
+			await stage.db
+				.transaction()
+				.execute((tx) =>
+					applyRows(target, options, report, (table) => stagedRows(tx, table, options.signal)),
+				);
+		} else {
+			await applyRows(target, options, report, (table) => tableRows(archive, table));
+		}
 		return report;
+	} catch (error) {
+		if (written) {
+			for (const key of written) {
+				if (!(await findBlob(target.db, key))) await target.blobs.delete(key);
+			}
+		}
+		throw error;
+	}
+}
+
+export async function restoreBackup(
+	target: RestoreTarget,
+	input: string | Archive,
+	options: RestoreOptions,
+): Promise<RestoreReport> {
+	const archive =
+		typeof input === "string"
+			? await openVerifiedBackup(input, options.signal, target.dialect)
+			: { ...input, signal: options.signal };
+	try {
+		const { manifest } = archive;
+		const upgrade = needsUpgrade(manifest.schemaVersion, options.schemaVersion, target.dialect);
+		const report: RestoreReport = { manifest, rows: {}, blobsWritten: 0, blobsSkipped: 0 };
+		// An inspected archive may be reused. Check all types before the first upload.
+		for (const mime of archive.mime.values()) pictureMime(mime);
+		for (const key of archive.blobs.keys()) {
+			if (!archive.mime.has(key)) throw new AppError("bad_request", "Missing backup picture type");
+		}
+		await requireEmpty(target.db, options.signal);
+		if (!upgrade) return await replay(target, archive, options, report);
+		return await target.withStaging(async (stage) => {
+			const tables = await historicalTables(stage, manifest);
+			// The migrations must see the original rows, before any installation-specific
+			// filtering, token handling or settings reconciliation.
+			await stage.db.transaction().execute(async (tx) => {
+				for (const table of tables) {
+					checkCancelled(options.signal);
+					await insertTable(tx, tableRows(archive, table), table, { signal: options.signal });
+				}
+			});
+			checkCancelled(options.signal);
+			await migrateToLatest(stage);
+			checkCancelled(options.signal);
+			return replay(target, archive, options, report, stage);
+		});
 	} catch (error) {
 		checkCancelled(options.signal);
 		if (error instanceof AppError) throw error;

@@ -3,8 +3,13 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { signedInApp, type TestClient } from "../../../test/helpers/http.ts";
+import { renderTestCard } from "../../../test/helpers/images.ts";
+import { wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { saveBlob } from "../blobs/blobs.ts";
+import { createCard } from "../domain/cards.ts";
+import { savePerson } from "../domain/people.ts";
+import { CARD_SVG_POLICY } from "./routes/print.ts";
 import { CONTENT_SECURITY_POLICY, securityHeaders } from "./security.ts";
 
 let runtime: TestRuntime;
@@ -32,18 +37,21 @@ function expectCommonHeaders(response: Response) {
 }
 
 describe("security headers", () => {
-	it("keep API answers out of every cache and give them no document policy", async () => {
+	const policy = "default-src 'none'; frame-ancestors 'none'; sandbox";
+
+	it("keep API answers out of every cache", async () => {
 		const response = await client.request("/api/people");
 		expect(response.status).toBe(200);
 		expectCommonHeaders(response);
 		expect(response.headers.get("Cache-Control")).toBe("no-store");
-		expect(response.headers.get("Content-Security-Policy")).toBeNull();
+		expect(response.headers.get("Content-Security-Policy")).toBe(policy);
 	});
 
 	it("are on error answers too, thrown or routed", async () => {
 		const thrown = await client.request("/api/people/0190f0e0-0000-7000-8000-000000000000");
 		expect(thrown.status).toBe(404);
 		expectCommonHeaders(thrown);
+		expect(thrown.headers.get("Content-Security-Policy")).toBe(policy);
 		expect(thrown.headers.get("Cache-Control")).toBe("no-store");
 
 		const unknown = await client.anonymous("/api/no-such-route");
@@ -52,7 +60,42 @@ describe("security headers", () => {
 		expect(unknown.headers.get("Cache-Control")).toBe("no-store");
 	});
 
-	const policy = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+	it("sets the policy for each API, download and static response type", async () => {
+		const { ctx, config } = runtime;
+		const web = config.webDir;
+		if (!web) throw new Error("Missing web folder");
+		await writeFile(join(web, "main.js"), "export {}");
+		await writeFile(join(web, "sw.js"), "self.skipWaiting()");
+		const front = await renderTestCard();
+		const card = await createCard(ctx, { front });
+		const sha = await saveBlob(ctx, ctx.db, { mime: "image/jpeg", bytes: front });
+		const saved = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
+		const role = `/api/people/${saved.id}/identities/${saved.identities[0]?.id}`;
+		for (const [path, type, expected, status = 200] of [
+			["/api/people", "application/json", policy],
+			[`/api/blobs/${sha}`, "image/jpeg", policy],
+			[`${role}/card.svg`, "image/svg+xml", CARD_SVG_POLICY],
+			[`${role}/card.png`, "image/png", policy],
+			[`/api/print/scan-sheet.pdf?cards=${card.id}`, "application/pdf", "frame-ancestors 'none'"],
+			[`${role}/contact.vcf`, "text/vcard", policy],
+			["/api/export/contacts.csv", "text/csv", policy],
+			["/api/backup", "application/zip", policy],
+			["/api/no-such-route", "application/json", policy, 404],
+			["/main.js", "text/javascript", policy],
+			[
+				"/sw.js",
+				"text/javascript",
+				"default-src 'none'; connect-src 'self'; frame-ancestors 'none'",
+			],
+		] as const) {
+			const response = await client.request(path);
+			expect(response.status, path).toBe(status);
+			expect(response.headers.get("Content-Type"), path).toContain(type);
+			expect(response.headers.get("Content-Security-Policy"), path).toBe(expected);
+			await response.arrayBuffer();
+		}
+	});
+
 	it.each(["image/svg+xml", "text/html", "image/jpeg", "image/png", "image/webp"])(
 		"serves %s blobs with a sandbox and only safe images inline",
 		async (mime) => {
@@ -72,6 +115,7 @@ describe("security headers", () => {
 	);
 
 	it("preserves an HTML route's own policy", async () => {
+		const policy = "default-src 'none'";
 		const app = new Hono();
 		app.use(securityHeaders());
 		app.get("/", (c) => c.html("page", 200, { "Content-Security-Policy": policy }));

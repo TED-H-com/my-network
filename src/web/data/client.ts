@@ -36,8 +36,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// This also covers uploads, previews and downloads outside TanStack Query.
+export const SESSION_ENDED = "my-network-session-ended";
+
 /** Turns a non-2xx answer into an `ApiError`, reading the server's `{ error }` body when present. */
 export function errorFromResponse(status: number, body: unknown): ApiError {
+	if (status === 401 && typeof window !== "undefined") {
+		window.dispatchEvent(new Event(SESSION_ENDED));
+	}
 	const error = isRecord(body) && isRecord(body.error) ? body.error : undefined;
 	return new ApiError(
 		isErrorCode(error?.code) ? error.code : status === 401 ? "unauthorized" : "internal",

@@ -22,7 +22,7 @@ import {
 import { AI_PROVIDERS } from "../../../shared/vocab.ts";
 import { DEFAULT_MODELS, SUGGESTED_MODELS } from "../../ai/models.ts";
 import { createApiToken } from "../../auth/tokens.ts";
-import { readSetting } from "../../domain/settings.ts";
+import { readSetting, resolveLlmSettings } from "../../domain/settings.ts";
 import { createFaceProvision } from "../../face/provision.ts";
 import { createLogger } from "../../log.ts";
 
@@ -88,18 +88,44 @@ describe("settings over HTTP", () => {
 		expect(logs.join("")).not.toContain(mock().url);
 	});
 
-	it("keeps saved keys at the configured provider and endpoint", async () => {
+	it("keeps saved keys at the configured provider and endpoint for lists and probes", async () => {
 		await put("ai", ai());
-		const stored = { provider: "openai", baseUrl: null, apiKey: null };
-		const mismatch = await list({ ...stored, provider: "gemini", baseUrl: mock().url });
-		expect(mismatch.status).toBe(400);
-		expect(await mismatch.json()).toMatchObject({
-			error: { code: "bad_request", message: expect.stringMatching(/provider/) },
-		});
-		expect((await list({ ...stored, baseUrl: `${mock().url}/other` })).status).toBe(400);
+		const stored = { ...ai(), baseUrl: `${mock().url}///`, apiKey: null };
+		const probe = (body: unknown) =>
+			client.request(`${root}/ai/check`, { method: "POST", body: JSON.stringify(body) });
+		for (const request of [list, probe]) {
+			for (const patch of [
+				{ provider: "gemini" },
+				{ baseUrl: `${mock().url}/other` },
+				{ baseUrl: null },
+			]) {
+				const mismatch = await request({ ...stored, ...patch });
+				expect(mismatch.status).toBe(400);
+				expect(await mismatch.json()).toMatchObject({ error: { code: "bad_request" } });
+			}
+		}
 		expect(mock().control.requests).toHaveLength(0);
 		expect((await list(stored)).status).toBe(200);
-		expect(mock().control.requests).toMatchObject([{ operation: "list-models", authValid: true }]);
+		expect((await probe(stored)).status).toBe(200);
+		expect(mock().control.requests).toMatchObject([
+			{ operation: "list-models", authValid: true },
+			{ schemaName: "probe", authValid: true },
+		]);
+	});
+
+	it("drops, replaces or keeps the key when saving a server address", async () => {
+		await put("ai", ai());
+		for (const [baseUrl, apiKey, expected] of [
+			[`${mock().url}///`, null, MOCK_API_KEY],
+			[`${mock().url}/other`, null, ""],
+			[mock().url, "replacement", "replacement"],
+			[null, null, ""],
+		] as const) {
+			const response = await put("ai", { ...ai(), baseUrl, apiKey });
+			expect(response.status).toBe(200);
+			expect(await response.json()).toMatchObject({ hasApiKey: Boolean(expected) });
+			expect((await resolveLlmSettings(runtime.ctx))?.apiKey).toBe(expected);
+		}
 	});
 
 	it("never saves or logs a rejected key, even when the provider echoes it", async () => {

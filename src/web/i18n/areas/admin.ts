@@ -69,6 +69,7 @@ export const adminZh = {
 	noModelMatches: "找不到符合的模型",
 	modelTooLong: "模型 ID 不可超過 200 個字元。",
 	base: "服務網址",
+	addressWarning: "儲存新網址會移除原有的 API 金鑰。若新伺服器需要金鑰，請在儲存前輸入。",
 	invalidUrl: "請輸入完整的 HTTP 或 HTTPS 網址。",
 	key: "API 金鑰",
 	configured: "已設定",
@@ -167,6 +168,7 @@ export const adminZh = {
 	fileSize: "檔案大小",
 	free: "剩餘空間",
 	max: "單張照片上限",
+	unsent: "尚有 {count} 張名片未上傳，會保留在這部裝置上，直到下次登入並完成上傳。",
 	signout: "在這部裝置上結束登入，下次使用需重新登入。",
 	tooLarge: "檔案太大。伺服器上限為 {limit}。",
 	large: "檔案超過伺服器上限。",
@@ -219,6 +221,9 @@ export const adminZh = {
 	emptyFile: "檔案是空的。",
 	upload: "上傳中",
 	inspect: "檢查備份",
+	upgradeBackup: "還原時會自動升級資料庫版本（{from} → {to}）。",
+	backupNewer: "這份備份由較新版的「我的人脈」建立，請先更新應用程式。",
+	backupUnknown: "無法辨識這份備份的資料庫版本，無法還原。",
 	restoreHint:
 		"備份中的設定與標籤會取代目前的設定與標籤。匯入的有效 API 權杖可存取資料。確定要還原嗎？",
 	manifest: "備份內容",
@@ -398,6 +403,8 @@ export const adminEn = {
 	noModelMatches: "No matching models",
 	modelTooLong: "Model IDs must be 200 characters or fewer.",
 	base: "Base URL",
+	addressWarning:
+		"Saving a new server address removes the saved API key. If the new server needs a key, enter it before saving.",
 	invalidUrl: "Enter an HTTP or HTTPS URL.",
 	key: "API key",
 	configured: "Configured",
@@ -502,6 +509,8 @@ export const adminEn = {
 	fileSize: "File size",
 	free: "Free space",
 	max: "Photo size limit",
+	unsent:
+		"Unsent cards ({count}) will stay on this device until you sign in again and they finish uploading.",
 	signout: "You’ll need to sign in again on this device.",
 	tooLarge: "This upload exceeds the server limit of {limit}.",
 	large: "The file exceeds the server limit.",
@@ -555,6 +564,9 @@ export const adminEn = {
 	emptyFile: "This file is empty.",
 	upload: "Uploading",
 	inspect: "Inspect backup",
+	upgradeBackup: "Restore will upgrade the database schema ({from} → {to}).",
+	backupNewer: "This backup was made by a newer version of My Network. Update My Network first.",
+	backupUnknown: "My Network cannot restore this backup because its schema version is unknown.",
 	restoreHint:
 		"Backup settings and tags will replace current ones. Imported active API tokens can access your data. Restore now?",
 	manifest: "Backup details",

@@ -5,6 +5,7 @@ import {
 	aiLimitsSchema,
 	faceSettingsSchema,
 	preferencesSchema,
+	sameAiServer,
 } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { AI_PROVIDERS } from "../../shared/vocab.ts";
@@ -158,13 +159,11 @@ export async function saveAiSettings(
 		);
 	}
 	const stored = await readSetting(ctx.db, "ai");
-	const providerChanged = input.provider !== stored.provider;
 	let apiKeyEncrypted = stored.apiKeyEncrypted;
 	if (input.apiKey !== null) {
 		apiKeyEncrypted =
 			input.apiKey.trim() === "" ? null : encryptSecret(ctx.masterKey, input.apiKey.trim());
-	} else if (providerChanged) {
-		// A key belongs to the provider it was issued by. Never send it to a different one.
+	} else if (!sameAiServer(stored, input)) {
 		apiKeyEncrypted = null;
 	}
 	await writeSetting(ctx.db, ctx.now().toISOString(), "ai", {

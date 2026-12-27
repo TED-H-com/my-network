@@ -2,7 +2,6 @@ import { z } from "zod";
 import { badRequest } from "../../shared/errors.ts";
 import type { BlobStore } from "../blobs/store.ts";
 import type { Db, Tx } from "../db/schema.ts";
-import { BACKUP_TABLES } from "./tables.ts";
 
 export const MAX_LINE = 64 * 1024 ** 2;
 export const MAX_BLOB = 256 * 1024 ** 2;
@@ -58,15 +57,6 @@ export function parseManifest(value: unknown): BackupManifest {
 	const parsed = manifestSchema.safeParse(value);
 	if (!parsed.success) throw badRequest("Invalid backup manifest");
 	const manifest = parsed.data;
-	const names = new Set(manifest.tables.map(({ name }) => name));
-	// The initial release predates the ledger. Its other tables have identical columns.
-	const expected =
-		manifest.schemaVersion === "0001_initial"
-			? BACKUP_TABLES.filter((table) => table.name !== "ai_usage")
-			: BACKUP_TABLES;
-	if (manifest.tables.length !== expected.length || expected.some(({ name }) => !names.has(name))) {
-		throw badRequest("Unknown, duplicate or missing backup table");
-	}
 	if (new Set(manifest.missingBlobs).size !== manifest.missingBlobs.length) {
 		throw badRequest("Duplicate missing blob key");
 	}

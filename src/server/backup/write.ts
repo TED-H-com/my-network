@@ -24,16 +24,21 @@ import {
 } from "./format.ts";
 import { BACKUP_COLUMNS, BACKUP_TABLES, type Table } from "./tables.ts";
 
-async function* pages(tx: Tx, table: Table, signal: AbortSignal) {
+export async function* tablePages(
+	tx: Tx,
+	table: Table,
+	signal?: AbortSignal,
+	referencedOnly = false,
+) {
 	const [first, second] = table.primaryKey;
 	const a = tx.dynamic.ref(first);
 	const b = second === undefined ? undefined : tx.dynamic.ref(second);
 	let cursor: Record<string, unknown> | undefined;
 	while (true) {
-		signal.throwIfAborted();
+		signal?.throwIfAborted();
 		let query = tx.selectFrom(table.name).selectAll().orderBy(a).limit(500);
 		if (b) query = query.orderBy(b);
-		if (table.name === "blob") {
+		if (referencedOnly && table.name === "blob") {
 			// Image bytes no record shows any more (a deleted card's photo that has not been swept
 			// yet) stay behind: a backup carries what the owner still has, not what they deleted.
 			query = query.where((eb) => blobIsReferenced(eb as ExpressionBuilder<Database, "blob">));
@@ -64,7 +69,7 @@ async function* encodeTable(
 	signal: AbortSignal,
 ) {
 	const hash = createHash("sha256");
-	for await (const page of pages(tx, table, signal)) {
+	for await (const page of tablePages(tx, table, signal, true)) {
 		for (const row of page) {
 			signal.throwIfAborted();
 			const record: Record<string, unknown> = {};

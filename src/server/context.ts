@@ -1,9 +1,11 @@
 import type { BlobStore } from "./blobs/store.ts";
 import type { AppConfig } from "./config.ts";
+import type { DatabaseHandle } from "./db/connect.ts";
 import type { Db, SqlDialect } from "./db/schema.ts";
 import type { EventBus } from "./events.ts";
 import type { FaceProvision } from "./face/provision.ts";
 import type { FaceEngine } from "./face/types.ts";
+import type { ImagingWorker } from "./imaging/worker.ts";
 import type { Logger } from "./log.ts";
 
 /**
@@ -16,7 +18,9 @@ export interface AppContext {
 	dialect: SqlDialect;
 	/** Where the database is, for people to read: a file, or an address without its password. */
 	databaseLocation: string;
+	withStaging: DatabaseHandle["withStaging"];
 	blobs: BlobStore;
+	imaging: ImagingWorker;
 	/**
 	 * Face detection and recognition. Null while the model files are not loaded: they may arrive
 	 * while the server runs, so read this when the work is done, not once at the start.

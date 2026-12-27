@@ -158,6 +158,10 @@ metadata removed (including the GPS position phones embed), at most 4096 px on t
 the *crop*, the card alone after perspective correction (the whole photo when no outline is found, until you set the corners yourself), JPEG quality 90; and a 480 px WebP *thumbnail*. Face
 photos are stored the same way. Identical pictures are stored once.
 
+The server warms up OpenCV in a single worker thread as soon as it starts listening. That worker finds
+card outlines and corrects perspective in order, leaving the HTTP event loop free to handle requests.
+Sharp decodes and encodes images asynchronously.
+
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
 a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Uploads are limited to 25 MiB per request
 (`MYNETWORK_MAX_UPLOAD_MB`, 1–200). Timings with 5 000 people are in [Performance](#performance); the full
@@ -168,6 +172,14 @@ leave them out, every picture; it never holds the passphrase, sessions, the priv
 key. It does hold your API tokens (as hashes), so after restoring an older backup, check Settings → API tokens and
 revoke the ones you no longer use. `mynetwork restore` inspects an archive and restores it into an empty
 installation, which is also how you move between SQLite and Supabase.
+
+The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
+temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.
+
+Restoring `test/fixtures/backups/v0.1.0.zip` took **201 ms on SQLite** and **717 ms on local Postgres 17**.
+These are medians of three calls to `restoreInstallationBackup` after one warm-up per backend, each on a fresh
+installation with local image storage (Intel Xeon Gold 6132, Node 24.22.1). Timing includes ZIP verification,
+migration, all 93 images and cleanup.
 
 ## Exports and interoperability
 
@@ -335,8 +347,9 @@ Keys belong in `.env`, which is git-ignored. An AI key entered in the settings s
   IP address. Each recognised browser has its own limit of 10, even when the shared limits are reached. Setup and
   sign-in issue a signed device cookie valid for 365 days. It survives sign-out and passphrase changes, grants no
   access on its own and is invalidated by `mynetwork passphrase reset`.
-- Cross-site requests are refused (Fetch Metadata and Origin checks); responses carry a strict Content Security
-  Policy and refuse framing.
+- Sign-out clears cached personal data and recent searches. Unsent captures stay on the device for upload after the next sign-in.
+- Cross-site requests are refused (Fetch Metadata and Origin checks). Every response has a Content Security Policy that blocks framing. PDFs use only this restriction so the browser viewer works.
+- Changing the AI provider or server address removes its saved key unless you supply a replacement in the same save.
 - The container runs as an unprivileged user, publishes on `127.0.0.1` by default, and stops cleanly on SIGTERM.
 - Report a vulnerability privately through GitHub's security advisories for this repository.
 
@@ -381,6 +394,19 @@ Moving data, 5000 people:
 A real AI provider adds its own reading time to a new card, and a remote Supabase database adds its network round
 trips to every Postgres number. All 97 measurements: [`site/src/data/bench.json`](site/src/data/bench.json).
 
+### Event-loop delay during card processing
+
+Run `node tools/bench/imaging-delay.ts` to repeat this comparison. Each fresh process normalizes, detects
+and flattens a 3000×2250 JPEG once without warm-up, then ten more times in sequence. A 10 ms timer records
+the longest delay beyond its scheduled interval in each phase. Values are medians of five runs per version
+on two Intel Xeon Gold 6132 CPUs at 2.60 GHz (56 logical CPUs), Linux x64, Node 24.22.1.
+
+| Measurement | OpenCV on main thread | OpenCV in worker |
+|---|---:|---:|
+| First card, peak delay | 256.9 ms | 20.0 ms |
+| Next ten cards, peak delay | 142.7 ms | 40.2 ms |
+| Next ten cards, total time | 6.75 s | 6.22 s |
+
 ## Development
 
 ```sh
@@ -397,6 +423,17 @@ npm run showcase -- --out shots                    # seeded screenshots of every
 - The face fixtures in `test/fixtures/faces` are public-domain portraits listed with their sources in
   `SOURCES.md`. The showcase blends three to five of them into each synthetic face and checks with the real model
   that every blend matches none of its sources.
+
+CI runs the Supabase integration tests and the full suite on Supabase Postgres on every push to `main`
+and every pull request. To run them locally with Docker, use the commands below. The stack's images take about
+4.5 GB of disk space. The API and database ports listen only on `127.0.0.1`.
+
+```sh
+npm run test:supabase:up
+eval "$(scripts/supabase-test.sh env)"    # Optional for running individual tests with Vitest
+npm run test:supabase
+npm run test:supabase:down
+```
 
 ## Limits in v0.1.0
 

@@ -139,6 +139,9 @@ QR code 一樣會讀取，內容由你自己輸入。
 不超過 4096 px、JPEG 品質 90；**裁切圖**，透視校正後只剩名片本身（找不到輪廓時是整張照片，直到你自己設定四個角）、JPEG 品質 90；以及 480 px 的 WebP **縮圖**。人臉照片
 也用同樣方式保存。內容相同的圖片只存一份。
 
+伺服器開始監聽後，會立即在背景啟動一個工作執行緒，預先載入 OpenCV。這個執行緒依序找出名片輪廓、校正透視，
+讓主執行緒的事件迴圈能繼續處理 HTTP 請求。圖片的解碼與編碼則由 Sharp 非同步處理。
+
 **容量。** 聯絡人與名片的數量沒有內建上限。一個人最多 100 個身分，一個身分最多 50 個職稱、500 張名片，一次名片
 辨識最多保留 20 個身分。每次上傳限制 25 MiB（`MYNETWORK_MAX_UPLOAD_MB`，1–200）。5 000 位聯絡人的實測時間見
 [效能](#效能)，含 1 000 位聯絡人的完整報告在 [`site/src/data/bench.json`](site/src/data/bench.json)。
@@ -147,6 +150,13 @@ QR code 一樣會讀取，內容由你自己輸入。
 包含所有圖片；不包含通行密語、登入工作階段、私人日曆連結和 master key。備份會包含 API 權杖（雜湊值），所以還原較舊的
 備份後，請到 設定 → API 權杖 撤銷不再使用的權杖。`mynetwork restore` 會先檢查備份檔，再還原到空白的安裝，
 SQLite 與 Supabase 之間搬移也是用這個方法。
+
+還原舊版備份時，「匯出與備份」畫面和命令列都會在確認前顯示資料庫版本的變化。還原時會先在暫存資料庫中逐版升級，
+再寫入正式資料庫。若備份來自較新的版本，請先更新「我的人脈」。無法辨識資料庫版本的備份也會拒絕還原。
+
+還原 `test/fixtures/backups/v0.1.0.zip` 時，SQLite 耗時 **201 毫秒**，本機 Postgres 17 耗時 **717 毫秒**。
+兩種後端各暖機 1 次，再呼叫 `restoreInstallationBackup` 3 次取中位數。每次都使用空白安裝，圖片存放在本機，
+計時包含 ZIP 驗證、資料庫升級、寫入全部 93 張圖片和清除暫存資料（Intel Xeon Gold 6132、Node 24.22.1）。
 
 ## 匯出與互通
 
@@ -301,7 +311,9 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 - 每 15 分鐘內，沒有有效裝置 cookie 的瀏覽器合計最多可登入失敗 100 次，每個 IP 位址最多 5 次。已辨識的瀏覽器各有
   10 次的額度，不受上述限制影響。完成初次設定或登入成功時，伺服器會簽發有效期 365 天的裝置 cookie。登出或變更
   通行密語後仍會保留，單靠它無法登入。執行 `mynetwork passphrase reset` 會讓所有舊的裝置 cookie 失效。
-- 拒絕跨站請求（Fetch Metadata 與 Origin 檢查）；回應帶有嚴格的 Content Security Policy，且禁止被嵌入框架。
+- 登出時會清除快取中的個人資料和最近的搜尋紀錄。尚未上傳的名片會保留在裝置上，待下次登入後上傳。
+- 拒絕跨站請求（Fetch Metadata 與 Origin 檢查）。所有回應都透過 Content Security Policy 禁止嵌入框架。PDF 只套用這項限制，讓瀏覽器能正常顯示文件。
+- 變更 AI 供應商或伺服器網址時，系統會移除已儲存的金鑰，除非在同一次儲存時提供新金鑰。
 - 容器以非特權使用者執行，預設只在 `127.0.0.1` 提供服務，收到 SIGTERM 會正常關閉。
 - 發現安全性問題請透過本專案 GitHub 的 security advisories 私下回報。
 
@@ -345,6 +357,19 @@ Postgres 17 在本機容器中執行。資料由基準測試自行產生，全�
 真實的 AI 供應商會在新增名片時再加上它自己的辨識時間；遠端的 Supabase 資料庫則會在每個 Postgres 數字上加上網路往返時間。
 全部 97 項量測：[`site/src/data/bench.json`](site/src/data/bench.json)。
 
+### 處理名片時的事件迴圈延遲
+
+執行 `node tools/bench/imaging-delay.ts` 即可重測。每次啟動新的行程，不先暖機，將一張 3000×2250 JPEG
+轉正並統一格式、偵測輪廓、校正透視，再連續處理同一張照片 10 次。計時器每 10 毫秒觸發一次，分別記錄兩個階段
+超出預定間隔的最大延遲。下表為每個版本各測 5 次的中位數。測試主機搭載兩顆 Intel Xeon Gold 6132 2.60 GHz
+（共 56 個邏輯核心），執行 Linux x64 與 Node 24.22.1。
+
+| 量測項目 | OpenCV 在主執行緒 | OpenCV 在工作執行緒 |
+|---|---:|---:|
+| 第一張的最大延遲 | 256.9 ms | 20.0 ms |
+| 接下來 10 張的最大延遲 | 142.7 ms | 40.2 ms |
+| 接下來 10 張的總耗時 | 6.75 s | 6.22 s |
+
 ## 開發
 
 ```sh
@@ -360,6 +385,16 @@ npm run showcase -- --out shots                    # 每個畫面的展示截圖
 - `node tools/mock-upstream/main.ts --port 4010` 可單獨啟動本機 AI 模擬伺服器。
 - `test/fixtures/faces` 的人臉素材是公有領域肖像，出處列在 `SOURCES.md`。展示截圖工具把其中三到五張混合成一張合成
   人臉，並用真正的模型確認每張合成臉都不會被認成任何一位來源人物。
+
+每次推送到 `main` 或提出拉取請求時，CI 都會執行 Supabase 整合測試，並在 Supabase 的 Postgres 上跑完整測試。
+在本機可用 Docker 執行下列指令。映像檔約占 4.5 GB 磁碟空間，API 和資料庫的連接埠只在 `127.0.0.1` 上監聽。
+
+```sh
+npm run test:supabase:up
+eval "$(scripts/supabase-test.sh env)"    # 要用 Vitest 單獨跑測試時才需要
+npm run test:supabase
+npm run test:supabase:down
+```
 
 ## v0.1.0 的限制
 
