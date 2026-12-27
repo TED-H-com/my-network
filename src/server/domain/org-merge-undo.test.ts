@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
+import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { importPreviewSchema } from "../../shared/api.ts";
 import { editFromDetail } from "../../shared/edit.ts";
+import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { AppContext } from "../context.ts";
 import { toCsv } from "../export/csv.ts";
@@ -63,6 +65,47 @@ async function state() {
 		history: await ctx.db.selectFrom("change_log").selectAll().orderBy("id").execute(),
 	};
 }
+
+it("offers and undoes only the current organization merge when the first sorts last", async () => {
+	const { a, b } = await chain();
+	const first = await mergeOrganizations(ctx, org(b), org(a), actor);
+	await undoMergeOrganizations(ctx, org(a), actor);
+	const extra = await member("Four", { latin: "Alpha" });
+	const second = await mergeOrganizations(ctx, org(b), org(a), actor);
+	await ctx.db
+		.updateTable("change_log")
+		.set({ id: newId() })
+		.where("entity_type", "=", "merge")
+		.where("group_id", "=", first.mergeId)
+		.execute();
+	const client = await signedInApp(runtime);
+	const detail = await client.request(`/api/organizations/${org(a)}`);
+	expect(await detail.json()).toMatchObject({ id: org(b), mergeId: second.mergeId });
+	const before = await state();
+	await expect(undoMergeOrganizations(ctx, org(a), actor, first.mergeId)).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "stale_merge" },
+	});
+	expect(await state()).toEqual(before);
+	await undoMergeOrganizations(ctx, org(a), actor, second.mergeId);
+	for (const p of [a, b, extra]) expect(org(await get(p.id))).toBe(org(p));
+});
+
+it("pairs a legacy organization undo with the closest earlier merge", async () => {
+	const { a, b } = await chain();
+	const first = await mergeOrganizations(ctx, org(b), org(a), actor);
+	await undoMergeOrganizations(ctx, org(a), actor);
+	const second = await mergeOrganizations(ctx, org(b), org(a), actor);
+	// The original pair stays in order, but both ids precede the clock rollback.
+	const log = ctx.db.updateTable("change_log").where("entity_id", "=", org(a));
+	await log.set({ id: newId() }).where("group_id", "=", first.mergeId).execute();
+	await log
+		.set({ id: newId(), after_json: null })
+		.where("action", "=", "unmerge_organization")
+		.execute();
+	await undoMergeOrganizations(ctx, org(a), actor, second.mergeId);
+	expect(org(await get(a.id))).toBe(org(a));
+});
 
 it("refuses out-of-order undo without writes and restores each role in reverse order", async () => {
 	const { a, b, c, merge } = await chain();

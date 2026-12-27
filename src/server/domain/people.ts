@@ -9,7 +9,7 @@ import type { OrgKind } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
 import { containsPattern, likeEscaped, writeTransaction } from "../db/util.ts";
-import { latestMerge, recordChange } from "./changelog.ts";
+import { currentMerge, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { currentPersonId } from "./merge.ts";
 import { loadPersonDetails, loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
@@ -331,7 +331,7 @@ export async function getPerson(db: Queryable, id: string): Promise<PersonDetail
 	const [detail] = await loadPersonDetails(db, [await currentPersonId(db, id)]);
 	if (detail === undefined) throw new AppError("not_found", "Person not found");
 	if (id !== detail.id) {
-		const merge = await latestMerge(db, id, "merge").executeTakeFirst();
+		const merge = await currentMerge(db, id, "merge");
 		if (merge) detail.mergeId = merge.group_id;
 	}
 	return detail;
