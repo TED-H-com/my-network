@@ -414,6 +414,8 @@ compares the changes and retries any remaining updates once.
 When edits conflict, Review shows what **Send mine** would change. **Keep Google’s** remembers your choice
 until you edit that entry here again. **Decide later** keeps
 the question open and skips the person on subsequent sends. Matching edits need no decision.
+If you edit an entry by hand to match Google, the next read of that contact closes the question
+when no differences remain. After sending, even a full read skips the matching edit.
 
 After you merge two people linked to different Google contacts, the next send asks in Review whether to delete
 the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion. Wait for Google to

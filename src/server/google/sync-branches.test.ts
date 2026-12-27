@@ -2118,10 +2118,64 @@ it.each([false, true])(
 		});
 		await undoMergePeople(ctx, source, "owner");
 		await retireSource(source, erase);
+		const declined = JSON.parse((await link(personId)).baseline_json).organizations;
 		expect(await sendWithLog(false)).toMatchObject({ conflicts: 0 });
 		const saved = (await link(personId)).baseline_json;
-		expect(JSON.parse(saved).organizations.keptPastJob).toBe(true);
+		expect(declined.keptPastJob).toBe(true);
+		expect(JSON.parse(saved).organizations).toEqual(declined);
 		if (erase) expect(saved).not.toMatch(/Secret Corp|Skunkworks/);
 		expect(control.google.contacts.get(resourceName)?.organizations).toEqual(past);
 	},
 );
+
+it.each([false, true])(
+	"treats a missing managed phone as a conflict on receive (matching keeper edit %s)",
+	async (matching) => {
+		const { ctx, source, control, resourceName, personId } = await mergePhones();
+		await undoMergePeople(ctx, source, "owner");
+		await retireSource(source, true);
+		if (matching) {
+			const edit = await snapshotPersonEdit(ctx.db, personId);
+			const mobile = edit?.contacts[0];
+			expect.assert(edit && mobile);
+			mobile.value = replacement;
+			await savePerson(ctx, personId, { edit, baseUpdatedAt: null }, "owner");
+		}
+		control.google.edit(resourceName, {
+			phoneNumbers: matching
+				? [mobileRow(replacement)]
+				: [mobileRow(keeperNumber), mobileRow(replacement)],
+		});
+		expect(await receive()).toMatchObject({ changed: 1 });
+		const { row, payload } = await question("google_conflict");
+		expect(JSON.stringify(payload.received?.after)).toContain(replacement);
+		expect(row.payload_json).not.toContain(sourceNumber);
+	},
+);
+
+it("preserves a declined job move when a matching promotion needs no write", async () => {
+	const { ctx, personId, resourceName, control } = await setup(
+		person(david, { identities: [identity({ latin: "North" }, [{ latin: "Director" }])] }),
+	);
+	await ctx.db.updateTable("organization").set({ name_latin: "South" }).execute();
+	const past = { name: "North", title: "VP" };
+	control.google.edit(resourceName, { organizations: [past] });
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	const {
+		row,
+		payload: { hash, etag },
+	} = await question("google_conflict");
+	await answerGoogle(ctx, row, { action: "google_conflict", decision: "keep_google", hash, etag });
+	await ctx.db.updateTable("identity_title").set({ title_latin: "Chair" }).execute();
+	const jobs = [past, { name: "South", title: "Chair" }];
+	control.google.edit(resourceName, { organizations: jobs });
+	expect(await sendWithLog(false)).toMatchObject({ conflicts: 0 });
+	expect(JSON.parse((await link(personId)).baseline_json).organizations).toMatchObject({
+		keptPastJob: true,
+		google: jobs,
+	});
+	expect(await receive()).toMatchObject({ changed: 0 });
+	await ctx.db.updateTable("identity_title").set({ title_latin: "CEO" }).execute();
+	expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
+	expect(control.google.contacts.get(resourceName)?.organizations).toEqual(jobs);
+});

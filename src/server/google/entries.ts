@@ -23,7 +23,7 @@ export const owned = {
 type Key = keyof typeof owned;
 type Rows = Fields[];
 export type Carried = Record<string, Fields>;
-type Copies = {
+export type Copies = {
 	mine: Rows;
 	google: Rows;
 	contactIds?: string[] | undefined;
@@ -115,6 +115,64 @@ export function parts(key: Key, row: Fields): Fields {
 
 export function same(key: Key, a: Fields, b: Fields) {
 	return equal(values(key, a), values(key, b));
+}
+
+// Recognize the same edits on both sides before looking for incoming changes
+// or replaying a send. Reserve unchanged occurrences first, so a duplicate
+// added only in Google cannot borrow the agreement of its sibling.
+export function matchingGoogle(
+	key: Key,
+	before: Copies,
+	mine: Rows,
+	current: Rows,
+	contactIds?: string[],
+) {
+	if (key === "names" || key === "biographies") {
+		const next = mine[0];
+		if (!next && !current.length) return [];
+		return next && current[0] && same(key, next, current[0])
+			? [current[0], ...before.google.slice(1)]
+			: before.google;
+	}
+	const take = (rows: Set<Fields>, probe: Fields) => {
+		const match = [...rows].find((row) => same(key, row, probe));
+		if (match) rows.delete(match);
+		return match;
+	};
+	const local = new Set(mine);
+	const remote = new Set(current);
+	const missing = new Set<Fields>();
+	let extraChanges = false;
+	for (const row of before.google) {
+		const found = take(remote, row);
+		if (!found) missing.add(row);
+		else if (!equal({ ...row, metadata: null }, { ...found, metadata: null })) extraChanges = true;
+	}
+	const removed = before.mine.flatMap((row, i) => (take(local, row) ? [] : [i]));
+	const matches: Rows = [];
+	const replaced = new Set<string>();
+	for (const row of local) {
+		const match = take(remote, row);
+		if (!match) continue;
+		local.delete(row);
+		matches.push(match);
+		const id = contactIds?.[mine.indexOf(row)];
+		if (id) replaced.add(id);
+	}
+	// A local deletion paired with an unfamiliar Google value could be
+	// a competing replacement. Keep the old side for Review in that case.
+	const google = new Set(before.google);
+	for (const i of removed) {
+		const old = before.carried?.[i] ?? before.mine[i];
+		const id = before.contactIds?.[i];
+		const replacement = id ? replaced.has(id) : !contactIds && matches.length > 0;
+		const deleted = !local.size || (id && !contactIds?.includes(id));
+		if (!old || before.keptPastJob || (!replacement && (!deleted || remote.size))) continue;
+		const gone = take(missing, old);
+		if (gone) google.delete(gone);
+	}
+	if (!missing.size && !remote.size && !extraChanges) return current;
+	return [...google, ...matches];
 }
 
 function organizationName(row: Fields) {

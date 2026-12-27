@@ -3,7 +3,7 @@ import { contact, person, role } from "../../../test/helpers/person-detail.ts";
 import { googleConflictSchema } from "../../shared/google.ts";
 import type { Fields } from "./fields.ts";
 import { ManagedGroups } from "./labels.ts";
-import { baseline, compare, googlePerson, projection, reviewData } from "./mapping.ts";
+import { baseline, compare, googlePerson, projection, redactSent, reviewData } from "./mapping.ts";
 import type { Remote } from "./people.ts";
 
 const groups = new ManagedGroups([]);
@@ -127,4 +127,38 @@ it.each([
 	const review = reviewData(mapped, current, groups, plan);
 	expect(review.mine).toEqual({ notes: mine });
 	expect(review.google).toEqual({ notes: google });
+});
+
+it("keeps an owner's identical echo but drops a relabelled echo of a hidden phone", () => {
+	const masterKey = Buffer.alloc(32, 1);
+	const mapped = googlePerson(
+		person({ contacts: [contact("mobile", "+886912111222")] }),
+		"en",
+		masterKey,
+	);
+	const phones = mapped.fields.phoneNumbers;
+	const prior = JSON.parse(baseline(mapped, remote(mapped.fields), groups));
+	prior.phoneNumbers = redactSent(masterKey, "phoneNumbers", prior.phoneNumbers);
+	const echoed = remote({ phoneNumbers: [...phones, { ...phones[0], type: "Desk" }] });
+	const saved = baseline(mapped, echoed, groups, JSON.stringify(prior), [{ key: "phoneNumbers" }]);
+	expect(JSON.parse(saved).phoneNumbers.google).toEqual(phones);
+});
+
+it("keeps a Google-only removal pending even when the remaining nickname matches", () => {
+	const before = googlePerson(person({ nickname: "Dave" }), "en");
+	const extra = { value: "Coach" };
+	const original = remote({ nicknames: [...before.fields.nicknames, extra] });
+	original.updateTime = "2026-05-01T12:00:00Z";
+	const previous = baseline(before, original, groups);
+	const mapped = googlePerson(person({ nickname: "Davy" }), "en");
+	const current = remote(mapped.fields);
+	current.updateTime = "2026-05-02T12:00:00Z";
+	const plan = compare(mapped, current, groups, previous, "TW");
+	expect(plan.conflicts).toEqual([]);
+	expect(plan.writes.size).toBe(0);
+	const saved = baseline(mapped, current, groups, previous, plan.changed);
+	expect(JSON.parse(saved).nicknames).toMatchObject({
+		google: expect.arrayContaining([extra, ...mapped.fields.nicknames]),
+		updateTime: original.updateTime,
+	});
 });
