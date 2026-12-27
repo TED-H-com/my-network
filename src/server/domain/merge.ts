@@ -9,6 +9,7 @@ import type {
 	OrganizationTable,
 	PersonTable,
 	Queryable,
+	Tx,
 } from "../db/schema.ts";
 import { chunk, writeTransaction } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
@@ -199,6 +200,430 @@ const nameKeys = (fields: Partial<PersonFields>) => ({
 
 const isEmpty = (object: object) => Object.keys(object).length === 0;
 
+interface MergePair {
+	keptId: string;
+	mergedId: string;
+}
+
+async function loadMergePeople(tx: Tx, { keptId, mergedId }: MergePair) {
+	const kept = await loadPerson(tx, keptId);
+	const merged = await loadPerson(tx, mergedId);
+	if (kept.status === "merged" || merged.status === "merged") {
+		throw new AppError("conflict", "One of these records was already merged into another");
+	}
+	return { merged, mergedStatus: merged.status, fields: personFill(kept, merged) };
+}
+
+async function loadMergeRoles(tx: Tx, { keptId, mergedId }: MergePair) {
+	const identitiesOf = (personId: string) =>
+		tx
+			.selectFrom("identity")
+			.selectAll()
+			.where("person_id", "=", personId)
+			.orderBy("sort_order")
+			.execute();
+	const keptIdentities = await identitiesOf(keptId);
+	const mergedIdentities = await identitiesOf(mergedId);
+	const keptContacts = await tx
+		.selectFrom("contact_point")
+		.selectAll()
+		.where("person_id", "=", keptId)
+		.execute();
+	const mergedContacts = await tx
+		.selectFrom("contact_point")
+		.selectAll()
+		.where("person_id", "=", mergedId)
+		.orderBy("sort_order")
+		.execute();
+	const titlesOf = async (identityIds: string[]) =>
+		identityIds.length === 0
+			? []
+			: tx
+					.selectFrom("identity_title")
+					.selectAll()
+					.where("identity_id", "in", identityIds)
+					.orderBy("sort_order")
+					.execute();
+	const keptTitles = await titlesOf(keptIdentities.map((identity) => identity.id));
+	const mergedTitles = await titlesOf(mergedIdentities.map((identity) => identity.id));
+	return {
+		keptIdentities,
+		mergedIdentities,
+		keptContacts,
+		mergedContacts,
+		keptTitles,
+		mergedTitles,
+	};
+}
+
+type MergeRoles = Awaited<ReturnType<typeof loadMergeRoles>>;
+type RoleMoves = Pick<
+	PersonMergeRecord,
+	"identities" | "identityFields" | "titles" | "contacts" | "cardLinks"
+>;
+
+async function moveWholeRole(
+	tx: Tx,
+	keptId: string,
+	identity: IdentityTable,
+	primary: boolean,
+	nextSort: number,
+	at: string,
+) {
+	await tx
+		.updateTable("identity")
+		.set({
+			person_id: keptId,
+			is_primary: primary ? 1 : 0,
+			sort_order: nextSort,
+			updated_at: at,
+		})
+		.where("id", "=", identity.id)
+		.execute();
+	await tx
+		.updateTable("contact_point")
+		.set({ person_id: keptId })
+		.where("identity_id", "=", identity.id)
+		.execute();
+	return {
+		id: identity.id,
+		wasPrimary: identity.is_primary === 1,
+		sortOrder: identity.sort_order,
+	};
+}
+
+async function moveRoleTitles(
+	tx: Tx,
+	{ keptTitles, mergedTitles }: MergeRoles,
+	twin: IdentityTable,
+	identity: IdentityTable,
+	at: string,
+) {
+	const titles: RoleMoves["titles"] = [];
+	const twinTitles = keptTitles.filter((title) => title.identity_id === twin.id);
+	let titleSort = twinTitles.reduce((max, title) => Math.max(max, title.sort_order), -1);
+	for (const title of mergedTitles.filter((row) => row.identity_id === identity.id)) {
+		if (twinTitles.some((existing) => sameTitle(existing, title))) continue;
+		titleSort += 1;
+		await tx
+			.updateTable("identity_title")
+			.set({ identity_id: twin.id, sort_order: titleSort, updated_at: at })
+			.where("id", "=", title.id)
+			.execute();
+		titles.push({
+			id: title.id,
+			fromIdentityId: identity.id,
+			sortOrder: title.sort_order,
+		});
+		twinTitles.push(title);
+	}
+	return titles;
+}
+
+/** Keep the combined contact list current for the personal detail check after all roles move. */
+async function moveRoleContacts(
+	tx: Tx,
+	{ keptContacts, mergedContacts }: MergeRoles,
+	keptId: string,
+	twin: IdentityTable,
+	identity: IdentityTable,
+	at: string,
+) {
+	const contacts: RoleMoves["contacts"] = [];
+	const twinContacts = keptContacts.filter((contact) => contact.identity_id === twin.id);
+	for (const contact of mergedContacts.filter((row) => row.identity_id === identity.id)) {
+		if (twinContacts.some((existing) => sameContact(existing, contact))) continue;
+		await tx
+			.updateTable("contact_point")
+			.set({ person_id: keptId, identity_id: twin.id, updated_at: at })
+			.where("id", "=", contact.id)
+			.execute();
+		contacts.push({
+			id: contact.id,
+			fromIdentityId: identity.id,
+			sortOrder: contact.sort_order,
+		});
+		twinContacts.push(contact);
+		keptContacts.push({ ...contact, identity_id: twin.id });
+	}
+	return contacts;
+}
+
+async function moveRoleCardLinks(tx: Tx, fromIdentityId: string, toIdentityId: string) {
+	const cardLinks: RoleMoves["cardLinks"] = [];
+	// Cards that showed the merged role now show the kept one.
+	const links = await tx
+		.selectFrom("card_identity")
+		.select("card_id")
+		.where("identity_id", "=", fromIdentityId)
+		.execute();
+	for (const link of links) {
+		const present = await tx
+			.selectFrom("card_identity")
+			.select("card_id")
+			.where("card_id", "=", link.card_id)
+			.where("identity_id", "=", toIdentityId)
+			.executeTakeFirst();
+		if (present === undefined) {
+			await tx
+				.insertInto("card_identity")
+				.values({ card_id: link.card_id, identity_id: toIdentityId })
+				.execute();
+		}
+		await tx
+			.deleteFrom("card_identity")
+			.where("card_id", "=", link.card_id)
+			.where("identity_id", "=", fromIdentityId)
+			.execute();
+		cardLinks.push({
+			cardId: link.card_id,
+			fromIdentityId,
+			toIdentityId,
+			added: present === undefined,
+		});
+	}
+	return cardLinks;
+}
+
+async function mergePersonRoles(
+	tx: Tx,
+	keptId: string,
+	rows: MergeRoles,
+	at: string,
+): Promise<RoleMoves> {
+	const { keptIdentities, mergedIdentities, keptContacts, mergedContacts } = rows;
+	const moves: RoleMoves = {
+		identityFields: [],
+		identities: [],
+		titles: [],
+		contacts: [],
+		cardLinks: [],
+	};
+	let nextSort = keptIdentities.reduce((max, identity) => Math.max(max, identity.sort_order), -1);
+	let hasPrimary = keptIdentities.some((identity) => identity.is_primary === 1);
+	const taken = new Set<string>();
+	for (const identity of mergedIdentities) {
+		// The same role is the same organisation in the same state (held now, or ended).
+		const twin =
+			identity.organization_id === null
+				? undefined
+				: keptIdentities.find(
+						(candidate) =>
+							!taken.has(candidate.id) &&
+							candidate.organization_id === identity.organization_id &&
+							candidate.is_current === identity.is_current,
+					);
+		if (twin === undefined) {
+			const primary = identity.is_primary === 1 && !hasPrimary;
+			hasPrimary ||= primary;
+			nextSort += 1;
+			moves.identities.push(await moveWholeRole(tx, keptId, identity, primary, nextSort, at));
+			keptContacts.push(...mergedContacts.filter((contact) => contact.identity_id === identity.id));
+			continue;
+		}
+		taken.add(twin.id);
+		const filled = identityFill(twin, identity);
+		if (!isEmpty(filled.after)) {
+			await tx
+				.updateTable("identity")
+				.set({ ...filled.after, updated_at: at })
+				.where("id", "=", twin.id)
+				.execute();
+			moves.identityFields.push({ id: twin.id, ...filled });
+		}
+		moves.titles.push(...(await moveRoleTitles(tx, rows, twin, identity, at)));
+		moves.contacts.push(...(await moveRoleContacts(tx, rows, keptId, twin, identity, at)));
+		moves.cardLinks.push(...(await moveRoleCardLinks(tx, identity.id, twin.id)));
+	}
+	return moves;
+}
+
+async function movePersonalContacts(
+	tx: Tx,
+	keptId: string,
+	{ keptContacts, mergedContacts }: MergeRoles,
+	at: string,
+) {
+	const contacts: RoleMoves["contacts"] = [];
+	// Personal details the kept record does not have anywhere yet.
+	for (const contact of mergedContacts.filter((row) => row.identity_id === null)) {
+		if (keptContacts.some((existing) => sameContact(existing, contact))) continue;
+		await tx
+			.updateTable("contact_point")
+			.set({ person_id: keptId, updated_at: at })
+			.where("id", "=", contact.id)
+			.execute();
+		contacts.push({ id: contact.id, fromIdentityId: null, sortOrder: contact.sort_order });
+		keptContacts.push(contact);
+	}
+	return contacts;
+}
+
+async function copyMissingTags(tx: Tx, { keptId, mergedId }: MergePair) {
+	const tagIds: string[] = [];
+	const keptTags = new Set(
+		(
+			await tx.selectFrom("person_tag").select("tag_id").where("person_id", "=", keptId).execute()
+		).map((row) => row.tag_id),
+	);
+	for (const tag of await tx
+		.selectFrom("person_tag")
+		.selectAll()
+		.where("person_id", "=", mergedId)
+		.execute()) {
+		if (keptTags.has(tag.tag_id)) continue;
+		await tx
+			.insertInto("person_tag")
+			.values({
+				person_id: keptId,
+				tag_id: tag.tag_id,
+				source: tag.source,
+				created_at: tag.created_at,
+			})
+			.execute();
+		tagIds.push(tag.tag_id);
+	}
+	return tagIds;
+}
+
+async function moveCardsAndPhotos(tx: Tx, { keptId, mergedId }: MergePair) {
+	const idsOf = async (table: "card" | "person_photo" | "face") =>
+		(await tx.selectFrom(table).select("id").where("person_id", "=", mergedId).execute()).map(
+			(row) => row.id,
+		);
+	const cardIds = await idsOf("card");
+	const photoIds = await idsOf("person_photo");
+	const faceIds = await idsOf("face");
+	await tx
+		.updateTable("card")
+		.set({ person_id: keptId })
+		.where("person_id", "=", mergedId)
+		.execute();
+	await tx
+		.updateTable("person_photo")
+		.set({ person_id: keptId })
+		.where("person_id", "=", mergedId)
+		.execute();
+	await tx
+		.updateTable("face")
+		.set({ person_id: keptId })
+		.where("person_id", "=", mergedId)
+		.execute();
+	return { cardIds, photoIds, faceIds };
+}
+
+async function copyFaceRejections(tx: Tx, { keptId, mergedId }: MergePair) {
+	const rejectedFaceIds: string[] = [];
+	// "This face is not that person" holds for the kept record as well.
+	const keptRejected = new Set(
+		(
+			await tx
+				.selectFrom("face_rejection")
+				.select("face_id")
+				.where("person_id", "=", keptId)
+				.execute()
+		).map((row) => row.face_id),
+	);
+	for (const rejection of await tx
+		.selectFrom("face_rejection")
+		.selectAll()
+		.where("person_id", "=", mergedId)
+		.execute()) {
+		if (keptRejected.has(rejection.face_id)) continue;
+		await tx
+			.insertInto("face_rejection")
+			.values({ face_id: rejection.face_id, person_id: keptId, created_at: rejection.created_at })
+			.execute();
+		rejectedFaceIds.push(rejection.face_id);
+	}
+	return rejectedFaceIds;
+}
+
+async function inheritGoogleLink(tx: Tx, { keptId, mergedId }: MergePair) {
+	const existingLink = await tx
+		.selectFrom("google_link")
+		.select("person_id")
+		.where("person_id", "=", keptId)
+		.executeTakeFirst();
+	if (!existingLink) {
+		const moved = await tx
+			.updateTable("google_link")
+			.set({ person_id: keptId })
+			.where("person_id", "=", mergedId)
+			.executeTakeFirst();
+		return !!moved.numUpdatedRows;
+	}
+	return false;
+}
+
+async function moveOpenReviews(tx: Tx, { keptId, mergedId }: MergePair, at: string) {
+	// A conflict must compare the merged values on the next send.
+	await closeReviewItems(tx, at, { personId: mergedId, kind: "google_conflict" }, "dismissed", {
+		keptId,
+	});
+	const reviewItemIds = (
+		await tx
+			.selectFrom("review_item")
+			.select("id")
+			.where("person_id", "=", mergedId)
+			.where("status", "=", "open")
+			.execute()
+	).map((row) => row.id);
+	for (const part of chunk(reviewItemIds)) {
+		await tx
+			.updateTable("review_item")
+			.set({ person_id: keptId })
+			.where("id", "in", part)
+			.execute();
+	}
+	return reviewItemIds;
+}
+
+async function writeMergedPeople(
+	tx: Tx,
+	{ keptId, mergedId, fields }: PersonMergeRecord,
+	at: string,
+) {
+	await tx
+		.updateTable("person")
+		.set({ ...fields.after, ...nameKeys(fields.after), updated_at: at })
+		.where("id", "=", keptId)
+		.execute();
+	await tx
+		.updateTable("person")
+		.set({ status: "merged", merged_into: keptId, updated_at: at })
+		.where("id", "=", mergedId)
+		.execute();
+	await refreshPersonSearch(tx, keptId);
+}
+
+async function logPersonMerge(
+	tx: Tx,
+	record: PersonMergeRecord,
+	merged: PersonTable,
+	actor: string,
+	at: string,
+) {
+	const { keptId, mergedId } = record;
+	const groupId = newId();
+	await recordChange(tx, at, {
+		groupId,
+		actor,
+		entityType: "merge",
+		entityId: mergedId,
+		action: "merge",
+		after: record,
+	});
+	await recordChange(tx, at, {
+		groupId,
+		actor,
+		entityType: "person",
+		entityId: keptId,
+		action: "merge",
+		after: { mergedId, name: { local: merged.name_local, latin: merged.name_latin } },
+	});
+}
+
 /**
  * Merges `mergedId` into `keptId`. Both must be records the owner can see (not already merged).
  * Returns the record of what moved, which is also what the undo reads.
@@ -213,261 +638,14 @@ export async function mergePeople(
 		throw new AppError("bad_request", "A person cannot be merged into itself");
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
-		const kept = await loadPerson(tx, keptId);
-		const merged = await loadPerson(tx, mergedId);
-		if (kept.status === "merged" || merged.status === "merged") {
-			throw new AppError("conflict", "One of these records was already merged into another");
-		}
-		const record: PersonMergeRecord = {
-			version: 1,
-			keptId,
-			mergedId,
-			mergedStatus: merged.status,
-			fields: personFill(kept, merged),
-			identityFields: [],
-			identities: [],
-			titles: [],
-			contacts: [],
-			cardLinks: [],
-			cardIds: [],
-			photoIds: [],
-			faceIds: [],
-			rejectedFaceIds: [],
-			reviewItemIds: [],
-			tagIds: [],
-		};
-
-		const identitiesOf = (personId: string) =>
-			tx
-				.selectFrom("identity")
-				.selectAll()
-				.where("person_id", "=", personId)
-				.orderBy("sort_order")
-				.execute();
-		const keptIdentities = await identitiesOf(keptId);
-		const mergedIdentities = await identitiesOf(mergedId);
-		const keptContacts = await tx
-			.selectFrom("contact_point")
-			.selectAll()
-			.where("person_id", "=", keptId)
-			.execute();
-		const mergedContacts = await tx
-			.selectFrom("contact_point")
-			.selectAll()
-			.where("person_id", "=", mergedId)
-			.orderBy("sort_order")
-			.execute();
-		const titlesOf = async (identityIds: string[]) =>
-			identityIds.length === 0
-				? []
-				: tx
-						.selectFrom("identity_title")
-						.selectAll()
-						.where("identity_id", "in", identityIds)
-						.orderBy("sort_order")
-						.execute();
-		const keptTitles = await titlesOf(keptIdentities.map((identity) => identity.id));
-		const mergedTitles = await titlesOf(mergedIdentities.map((identity) => identity.id));
-
-		let nextSort = keptIdentities.reduce((max, identity) => Math.max(max, identity.sort_order), -1);
-		let hasPrimary = keptIdentities.some((identity) => identity.is_primary === 1);
-		const taken = new Set<string>();
-		for (const identity of mergedIdentities) {
-			// The same role is the same organisation in the same state (held now, or ended).
-			const twin =
-				identity.organization_id === null
-					? undefined
-					: keptIdentities.find(
-							(candidate) =>
-								!taken.has(candidate.id) &&
-								candidate.organization_id === identity.organization_id &&
-								candidate.is_current === identity.is_current,
-						);
-			if (twin === undefined) {
-				const primary = identity.is_primary === 1 && !hasPrimary;
-				hasPrimary ||= primary;
-				nextSort += 1;
-				await tx
-					.updateTable("identity")
-					.set({
-						person_id: keptId,
-						is_primary: primary ? 1 : 0,
-						sort_order: nextSort,
-						updated_at: at,
-					})
-					.where("id", "=", identity.id)
-					.execute();
-				await tx
-					.updateTable("contact_point")
-					.set({ person_id: keptId })
-					.where("identity_id", "=", identity.id)
-					.execute();
-				record.identities.push({
-					id: identity.id,
-					wasPrimary: identity.is_primary === 1,
-					sortOrder: identity.sort_order,
-				});
-				keptContacts.push(
-					...mergedContacts.filter((contact) => contact.identity_id === identity.id),
-				);
-				continue;
-			}
-			taken.add(twin.id);
-			const filled = identityFill(twin, identity);
-			if (!isEmpty(filled.after)) {
-				await tx
-					.updateTable("identity")
-					.set({ ...filled.after, updated_at: at })
-					.where("id", "=", twin.id)
-					.execute();
-				record.identityFields.push({ id: twin.id, ...filled });
-			}
-			const twinTitles = keptTitles.filter((title) => title.identity_id === twin.id);
-			let titleSort = twinTitles.reduce((max, title) => Math.max(max, title.sort_order), -1);
-			for (const title of mergedTitles.filter((row) => row.identity_id === identity.id)) {
-				if (twinTitles.some((existing) => sameTitle(existing, title))) continue;
-				titleSort += 1;
-				await tx
-					.updateTable("identity_title")
-					.set({ identity_id: twin.id, sort_order: titleSort, updated_at: at })
-					.where("id", "=", title.id)
-					.execute();
-				record.titles.push({
-					id: title.id,
-					fromIdentityId: identity.id,
-					sortOrder: title.sort_order,
-				});
-				twinTitles.push(title);
-			}
-			const twinContacts = keptContacts.filter((contact) => contact.identity_id === twin.id);
-			for (const contact of mergedContacts.filter((row) => row.identity_id === identity.id)) {
-				if (twinContacts.some((existing) => sameContact(existing, contact))) continue;
-				await tx
-					.updateTable("contact_point")
-					.set({ person_id: keptId, identity_id: twin.id, updated_at: at })
-					.where("id", "=", contact.id)
-					.execute();
-				record.contacts.push({
-					id: contact.id,
-					fromIdentityId: identity.id,
-					sortOrder: contact.sort_order,
-				});
-				twinContacts.push(contact);
-				keptContacts.push({ ...contact, identity_id: twin.id });
-			}
-			// Cards that showed the merged role now show the kept one.
-			const links = await tx
-				.selectFrom("card_identity")
-				.select("card_id")
-				.where("identity_id", "=", identity.id)
-				.execute();
-			for (const link of links) {
-				const present = await tx
-					.selectFrom("card_identity")
-					.select("card_id")
-					.where("card_id", "=", link.card_id)
-					.where("identity_id", "=", twin.id)
-					.executeTakeFirst();
-				if (present === undefined) {
-					await tx
-						.insertInto("card_identity")
-						.values({ card_id: link.card_id, identity_id: twin.id })
-						.execute();
-				}
-				await tx
-					.deleteFrom("card_identity")
-					.where("card_id", "=", link.card_id)
-					.where("identity_id", "=", identity.id)
-					.execute();
-				record.cardLinks.push({
-					cardId: link.card_id,
-					fromIdentityId: identity.id,
-					toIdentityId: twin.id,
-					added: present === undefined,
-				});
-			}
-		}
-
-		// Personal details the kept record does not have anywhere yet.
-		for (const contact of mergedContacts.filter((row) => row.identity_id === null)) {
-			if (keptContacts.some((existing) => sameContact(existing, contact))) continue;
-			await tx
-				.updateTable("contact_point")
-				.set({ person_id: keptId, updated_at: at })
-				.where("id", "=", contact.id)
-				.execute();
-			record.contacts.push({ id: contact.id, fromIdentityId: null, sortOrder: contact.sort_order });
-			keptContacts.push(contact);
-		}
-
-		const keptTags = new Set(
-			(
-				await tx.selectFrom("person_tag").select("tag_id").where("person_id", "=", keptId).execute()
-			).map((row) => row.tag_id),
-		);
-		for (const tag of await tx
-			.selectFrom("person_tag")
-			.selectAll()
-			.where("person_id", "=", mergedId)
-			.execute()) {
-			if (keptTags.has(tag.tag_id)) continue;
-			await tx
-				.insertInto("person_tag")
-				.values({
-					person_id: keptId,
-					tag_id: tag.tag_id,
-					source: tag.source,
-					created_at: tag.created_at,
-				})
-				.execute();
-			record.tagIds.push(tag.tag_id);
-		}
-
-		const idsOf = async (table: "card" | "person_photo" | "face") =>
-			(await tx.selectFrom(table).select("id").where("person_id", "=", mergedId).execute()).map(
-				(row) => row.id,
-			);
-		record.cardIds = await idsOf("card");
-		record.photoIds = await idsOf("person_photo");
-		record.faceIds = await idsOf("face");
-		await tx
-			.updateTable("card")
-			.set({ person_id: keptId })
-			.where("person_id", "=", mergedId)
-			.execute();
-		await tx
-			.updateTable("person_photo")
-			.set({ person_id: keptId })
-			.where("person_id", "=", mergedId)
-			.execute();
-		await tx
-			.updateTable("face")
-			.set({ person_id: keptId })
-			.where("person_id", "=", mergedId)
-			.execute();
-
-		// "This face is not that person" holds for the kept record as well.
-		const keptRejected = new Set(
-			(
-				await tx
-					.selectFrom("face_rejection")
-					.select("face_id")
-					.where("person_id", "=", keptId)
-					.execute()
-			).map((row) => row.face_id),
-		);
-		for (const rejection of await tx
-			.selectFrom("face_rejection")
-			.selectAll()
-			.where("person_id", "=", mergedId)
-			.execute()) {
-			if (keptRejected.has(rejection.face_id)) continue;
-			await tx
-				.insertInto("face_rejection")
-				.values({ face_id: rejection.face_id, person_id: keptId, created_at: rejection.created_at })
-				.execute();
-			record.rejectedFaceIds.push(rejection.face_id);
-		}
+		const pair = { keptId, mergedId };
+		const { merged, mergedStatus, fields } = await loadMergePeople(tx, pair);
+		const rows = await loadMergeRoles(tx, pair);
+		const moves = await mergePersonRoles(tx, keptId, rows, at);
+		moves.contacts.push(...(await movePersonalContacts(tx, keptId, rows, at)));
+		const tagIds = await copyMissingTags(tx, pair);
+		const media = await moveCardsAndPhotos(tx, pair);
+		const rejectedFaceIds = await copyFaceRejections(tx, pair);
 
 		await closeReviewItems(
 			tx,
@@ -476,68 +654,22 @@ export async function mergePeople(
 			"resolved",
 			{ answer: "merged", keptId },
 		);
-		const existingLink = await tx
-			.selectFrom("google_link")
-			.select("person_id")
-			.where("person_id", "=", keptId)
-			.executeTakeFirst();
-		if (!existingLink) {
-			const moved = await tx
-				.updateTable("google_link")
-				.set({ person_id: keptId })
-				.where("person_id", "=", mergedId)
-				.executeTakeFirst();
-			if (moved.numUpdatedRows) record.inheritedGoogleLink = true;
-		}
-		// A conflict must compare the merged values on the next send.
-		await closeReviewItems(tx, at, { personId: mergedId, kind: "google_conflict" }, "dismissed", {
-			keptId,
-		});
-		record.reviewItemIds = (
-			await tx
-				.selectFrom("review_item")
-				.select("id")
-				.where("person_id", "=", mergedId)
-				.where("status", "=", "open")
-				.execute()
-		).map((row) => row.id);
-		for (const part of chunk(record.reviewItemIds)) {
-			await tx
-				.updateTable("review_item")
-				.set({ person_id: keptId })
-				.where("id", "in", part)
-				.execute();
-		}
-
-		await tx
-			.updateTable("person")
-			.set({ ...record.fields.after, ...nameKeys(record.fields.after), updated_at: at })
-			.where("id", "=", keptId)
-			.execute();
-		await tx
-			.updateTable("person")
-			.set({ status: "merged", merged_into: keptId, updated_at: at })
-			.where("id", "=", mergedId)
-			.execute();
-		await refreshPersonSearch(tx, keptId);
-
-		const groupId = newId();
-		await recordChange(tx, at, {
-			groupId,
-			actor,
-			entityType: "merge",
-			entityId: mergedId,
-			action: "merge",
-			after: record,
-		});
-		await recordChange(tx, at, {
-			groupId,
-			actor,
-			entityType: "person",
-			entityId: keptId,
-			action: "merge",
-			after: { mergedId, name: { local: merged.name_local, latin: merged.name_latin } },
-		});
+		const inheritedGoogleLink = await inheritGoogleLink(tx, pair);
+		const reviewItemIds = await moveOpenReviews(tx, pair, at);
+		const record: PersonMergeRecord = {
+			version: 1,
+			...pair,
+			mergedStatus,
+			fields,
+			...moves,
+			...media,
+			rejectedFaceIds,
+			reviewItemIds,
+			tagIds,
+		};
+		if (inheritedGoogleLink) record.inheritedGoogleLink = true;
+		await writeMergedPeople(tx, record, at);
+		await logPersonMerge(tx, record, merged, actor, at);
 		return record;
 	});
 }
