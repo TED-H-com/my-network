@@ -432,8 +432,8 @@ const onSide = (text: string): Bilingual =>
 		? { local: clip(text, LIMITS.name), latin: "" }
 		: { local: "", latin: clip(text, LIMITS.name) };
 
-/** Checks the reading against the card's own QR code, and adds what only the code carries. */
-function applyQrFacts(x: CardExtraction, qr: QrFacts, doubts: Doubts): Set<ExtractedContact> {
+/** Track printed and added contacts by reference as each kind of QR fact is applied. */
+function qrContactMatches(x: CardExtraction, doubts: Doubts) {
 	/** Contact details taken from the code. They are exact, so they are not checked again. */
 	const fromCode = new Set<ExtractedContact>();
 	/** Printed values the code confirmed or replaced; each can answer for one value in the code. */
@@ -463,11 +463,28 @@ function applyQrFacts(x: CardExtraction, qr: QrFacts, doubts: Doubts): Set<Extra
 		doubts.clear(contact, "value");
 		settled.add(contact);
 	};
+	const replace = (contact: ExtractedContact, value: string) => {
+		doubts.set(contact, "value", checkReason(CHECK_REASONS.qrReplaced, contact.value));
+		contact.value = clip(value, LIMITS.value);
+		settled.add(contact);
+	};
+	const flagMismatch = (contact: ExtractedContact, value: string) => {
+		doubts.set(contact, "value", checkReason(CHECK_REASONS.qrMismatch, value));
+		settled.add(contact);
+	};
+	return { printed, open, confirm, replace, flagMismatch, append, fromCode };
+}
 
-	for (const email of qr.emails) {
+type QrContactMatches = ReturnType<typeof qrContactMatches>;
+
+function applyQrEmails(
+	{ printed, open, confirm, replace, append }: QrContactMatches,
+	emails: QrFacts["emails"],
+) {
+	for (const email of emails) {
 		const target = email.toLowerCase();
-		const emails = printed().filter((contact) => contact.kind === "email");
-		const exact = emails.find((contact) => contact.value.toLowerCase() === target);
+		const printedEmails = printed().filter((contact) => contact.kind === "email");
+		const exact = printedEmails.find((contact) => contact.value.toLowerCase() === target);
 		if (exact !== undefined) {
 			confirm(exact);
 			continue;
@@ -481,12 +498,15 @@ function applyQrFacts(x: CardExtraction, qr: QrFacts, doubts: Doubts): Set<Extra
 		}
 		// Two addresses a character apart on one card: the print was misread. The exact one is
 		// kept and the owner is shown what the print was read as.
-		doubts.set(near, "value", checkReason(CHECK_REASONS.qrReplaced, near.value));
-		near.value = clip(email, LIMITS.value);
-		settled.add(near);
+		replace(near, email);
 	}
+}
 
-	for (const phone of qr.phones) {
+function applyQrPhones(
+	{ printed, open, confirm, flagMismatch, append }: QrContactMatches,
+	phones: QrFacts["phones"],
+) {
+	for (const phone of phones) {
 		const exact = printed().find(
 			(contact) => isPhone(contact) && samePhone(contact.value, phone.value),
 		);
@@ -499,14 +519,16 @@ function applyQrFacts(x: CardExtraction, qr: QrFacts, doubts: Doubts): Set<Extra
 		const near = open(
 			(contact) => isPhone(contact) && (contact.kind === "fax") === (phone.kind === "fax"),
 		).find((contact) => nearPhone(contact.value, phone.value));
-		if (near !== undefined) {
-			doubts.set(near, "value", checkReason(CHECK_REASONS.qrMismatch, phone.value));
-			settled.add(near);
-		}
+		if (near !== undefined) flagMismatch(near, phone.value);
 		append(phone.kind, phone.value, phone.extension);
 	}
+}
 
-	for (const link of qr.links) {
+function applyQrLinks(
+	{ printed, open, confirm, replace, append }: QrContactMatches,
+	links: QrFacts["links"],
+) {
+	for (const link of links) {
 		const target = webParts(link.url);
 		const handle = link.handle.toLowerCase().replace(/^@/, "");
 		const sameKind = (contact: ExtractedContact) => contact.kind === link.kind;
@@ -534,15 +556,17 @@ function applyQrFacts(x: CardExtraction, qr: QrFacts, doubts: Doubts): Set<Extra
 			append(link.kind, link.url);
 			continue;
 		}
-		doubts.set(near, "value", checkReason(CHECK_REASONS.qrReplaced, near.value));
-		near.value = clip(link.url, LIMITS.value);
-		settled.add(near);
+		replace(near, link.url);
 	}
+}
 
+function applyQrAddresses({ printed, append }: QrContactMatches, addresses: QrFacts["addresses"]) {
 	if (!printed().some((contact) => contact.kind === "address")) {
-		for (const address of qr.addresses) append("address", address);
+		for (const address of addresses) append("address", address);
 	}
+}
 
+function applyQrNames(x: CardExtraction, qr: QrFacts, doubts: Doubts) {
 	// A code on a company's card may name the company where a person's name would go.
 	const organizationKeys = new Set(
 		[
@@ -578,12 +602,14 @@ function applyQrFacts(x: CardExtraction, qr: QrFacts, doubts: Doubts): Set<Extra
 	if (x.person.reading === "" && qr.readings[0] !== undefined) {
 		x.person.reading = clip(qr.readings[0], LIMITS.reading);
 	}
+}
 
+function applyQrRoles(x: CardExtraction, roles: QrFacts["roles"], fromCode: Set<ExtractedContact>) {
 	// Organisations and titles from the code are used only when the reading found none at all:
 	// which printed organisation a title in the code belongs to is not something the code says.
-	if (x.identities.length === 0 && qr.roles.length > 0) {
+	if (x.identities.length === 0 && roles.length > 0) {
 		const byKey = new Map<string, ExtractedIdentity>();
-		for (const role of qr.roles) {
+		for (const role of roles) {
 			const key = `${matchKey(role.organization)}\n${matchKey(role.department)}`;
 			const identity = byKey.get(key) ?? {
 				organization: onSide(role.organization),
@@ -606,7 +632,18 @@ function applyQrFacts(x: CardExtraction, qr: QrFacts, doubts: Doubts): Set<Extra
 			x.sharedContacts = x.sharedContacts.filter((contact) => !fromCode.has(contact));
 		}
 	}
-	return fromCode;
+}
+
+/** Checks the reading against the card's own QR code, and adds what only the code carries. */
+function applyQrFacts(x: CardExtraction, qr: QrFacts, doubts: Doubts): Set<ExtractedContact> {
+	const matches = qrContactMatches(x, doubts);
+	applyQrEmails(matches, qr.emails);
+	applyQrPhones(matches, qr.phones);
+	applyQrLinks(matches, qr.links);
+	applyQrAddresses(matches, qr.addresses);
+	applyQrNames(x, qr, doubts);
+	applyQrRoles(x, qr.roles, matches.fromCode);
+	return matches.fromCode;
 }
 
 function cleanTags(tags: ExtractedTag[]): ExtractedTag[] {
