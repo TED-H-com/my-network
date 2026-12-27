@@ -318,7 +318,7 @@ test("a capture rejected by an expired session resumes after signing back in", a
 	await captureFront(page);
 	await expired;
 	await expect(page).toHaveURL(/\/login\?/);
-	expect(await cacheSizes(page)).toEqual([0, 0]);
+	expect((await cacheSizes(page))[0]).toBeGreaterThan(0);
 	await expect.poll(() => cachedPersonalData(page)).toEqual({ entries: [], searches: null });
 	expect(await list(installation)).toHaveLength(0);
 	await page.getByLabel(/^通行密語/).fill(PASSPHRASE);

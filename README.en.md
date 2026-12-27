@@ -539,7 +539,10 @@ length, startup stops with an error.
   IP address. Each recognised browser has its own limit of 10, even when the shared limits are reached. Setup and
   sign-in issue a signed device cookie valid for 365 days. It survives sign-out and passphrase changes, grants no
   access on its own and is invalidated by `mynetwork passphrase reset`.
-- Sign-out clears cached personal data and recent searches. Unsent captures stay on the device for upload after the next sign-in.
+- Signing out returns all tabs to sign-in and clears unsaved edits, cached personal data and recent searches.
+  Unsent captures stay on the device for upload after the next sign-in.
+- If your session expires, sign in again in the same tab to continue editing, then press Save again.
+  Reloading or closing the tab loses those edits. The sign-in address omits search text and AI questions.
 - Cross-site requests are refused (Fetch Metadata and Origin checks). Every response has a Content Security Policy that blocks framing. PDFs use only this restriction so the browser viewer works.
 - Changing the AI provider or server address removes its saved key unless you supply a replacement in the same save.
 - The container runs as an unprivileged user, publishes on `127.0.0.1` by default, and stops cleanly on SIGTERM.
