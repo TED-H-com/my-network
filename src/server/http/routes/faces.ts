@@ -5,12 +5,15 @@ import {
 	faceAssignSchema,
 	faceRejectSchema,
 	faceSearchResultSchema,
+	faceSuggestionSchema,
+	faceUnassignSchema,
+	jsonTextSchema,
 	photoResultSchema,
 	photoUploadSchema,
 } from "../../../shared/api.ts";
 import { personPhotoSchema } from "../../../shared/model.ts";
 import type { AppContext } from "../../context.ts";
-import { loadCardRow, refreshCardCandidates } from "../../domain/cards.ts";
+import { loadCardRow, refreshCardCandidates, refreshDraftCandidates } from "../../domain/cards.ts";
 import {
 	addPersonPhoto,
 	applyFaceDecision,
@@ -70,36 +73,39 @@ export function registerFaceRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.post("/api/faces/:id/assign", async (c) => {
 		const { personId } = faceAssignSchema.parse(await jsonBody(c));
-		const cardId = await applyFaceDecision(
+		await applyFaceDecision(
 			ctx,
 			c.req.param("id"),
 			{ action: "assign", personId },
 			c.get("principal").actor,
+			refreshDraftCandidates,
 		);
-		if (cardId !== null) await refreshCardCandidates(ctx, cardId);
 		return c.body(null, 204);
 	});
 
 	app.post("/api/faces/:id/unassign", async (c) => {
-		const cardId = await applyFaceDecision(
+		const faceId = c.req.param("id");
+		const input = faceUnassignSchema.parse(jsonTextSchema.parse((await c.req.text()) || "{}"));
+		const candidates = await applyFaceDecision(
 			ctx,
-			c.req.param("id"),
-			{ action: "unassign" },
+			faceId,
+			{ action: "unassign", ...input },
 			c.get("principal").actor,
+			refreshDraftCandidates,
 		);
-		if (cardId !== null) await refreshCardCandidates(ctx, cardId);
-		return c.body(null, 204);
+		if (input.rejectPersonId === undefined) return c.body(null, 204);
+		return c.json(faceSuggestionSchema.parse({ faceId, candidates }));
 	});
 
 	app.post("/api/faces/:id/reject", async (c) => {
 		const { personIds } = faceRejectSchema.parse(await jsonBody(c));
-		const cardId = await applyFaceDecision(
+		await applyFaceDecision(
 			ctx,
 			c.req.param("id"),
 			{ action: "reject", personIds },
 			c.get("principal").actor,
+			refreshDraftCandidates,
 		);
-		if (cardId !== null) await refreshCardCandidates(ctx, cardId);
 		return c.body(null, 204);
 	});
 
