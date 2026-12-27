@@ -330,6 +330,10 @@ export function projectedValues(
 				return true;
 			// After undo, a new local edit belongs to the keeper. The old
 			// agreement and Google's copy can still show the returned rows.
+			for (const id of data.contactIds) {
+				const origin = agreements?.[id];
+				if (data.ids.has(id) && origin && inWindow(origin.written)) return true;
+			}
 			const before = [take?.before, received?.before];
 			const remote = [google, take?.after, received?.after];
 			return (Object.keys(reviewKeys) as Field[]).some((field) => {
