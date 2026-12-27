@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { draft, draftIdentity, relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
+import { runDuplicateScan } from "../../../test/helpers/duplicate-scan.ts";
 import { embedding, insertFace } from "../../../test/helpers/faces.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, person } from "../../../test/helpers/people.ts";
@@ -11,7 +12,6 @@ import { reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
-import { scanDuplicatePeople } from "./dedupe.ts";
 import { suggestForFace } from "./faces.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { getReviewRow, openReviewItem, reviewQuerySchema } from "./review.ts";
@@ -59,7 +59,7 @@ describe("answering the questions in the review list", () => {
 		const second = await add(
 			person({ local: "趙六", latin: "Liu Zhao" }, { contacts: [contact("mobile", "0911000111")] }),
 		);
-		expect(await scanDuplicatePeople(ctx)).toMatchObject({ opened: 1 });
+		expect(await runDuplicateScan(ctx)).toMatchObject({ opened: 1 });
 		const [item] = await open("duplicate_person");
 		if (item === undefined) throw new Error("no duplicate question");
 		return { first, second, itemId: item.id };
@@ -95,7 +95,7 @@ describe("answering the questions in the review list", () => {
 		const result = await answerReviewItem(ctx, itemId, { action: "different" }, "owner");
 		expect(result).toMatchObject({ personId: null, item: { status: "dismissed" } });
 		expect(await status(itemId)).toEqual(["dismissed", { answer: "different" }]);
-		expect(await scanDuplicatePeople(ctx)).toMatchObject({ opened: 0 });
+		expect(await runDuplicateScan(ctx)).toMatchObject({ opened: 0 });
 		expect(await open()).toEqual([]);
 		expect((await getPerson(ctx.db, first)).id).toBe(first);
 		expect((await getPerson(ctx.db, second)).id).toBe(second);

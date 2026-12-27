@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { seedCalibration } from "../../../../test/helpers/calibration.ts";
 import {
 	embedding,
+	frontCrop,
 	insertFace,
 	insertPhoto,
 	photoBytes,
@@ -11,6 +13,7 @@ import { renderTestCard } from "../../../../test/helpers/images.ts";
 import { person } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import {
+	calibrationJobSchema,
 	cardCandidateListSchema,
 	cardFacesSchema,
 	faceSearchResultSchema,
@@ -24,6 +27,7 @@ import { createApiToken } from "../../auth/tokens.ts";
 import { createCard } from "../../domain/cards.ts";
 import { detectCardImageFaces, getCardFaces, scanPersonPhoto } from "../../domain/faces.ts";
 import { getPerson, savePerson } from "../../domain/people.ts";
+import { createCardWork } from "../../domain/pipeline.ts";
 
 async function photoForm(): Promise<FormData> {
 	const form = new FormData();
@@ -72,6 +76,40 @@ describe("face and photo HTTP API", () => {
 		const result = await createApiToken(ctx.db, ctx.now().toISOString(), { name: scope, scope });
 		return { Authorization: `Bearer ${result.token}` };
 	}
+
+	it("restricts calibration controls to the owner and lets read tokens inspect the report", async () => {
+		const { ctx } = runtime;
+		const base = "/api/settings/face-models/calibration";
+		const read = await token("read");
+		const write = await token("write");
+		const start = async () => {
+			const response = await client.request(base, { method: "POST" });
+			expect(response.status).toBe(202);
+			return calibrationJobSchema.parse(await response.json());
+		};
+		expect((await client.anonymous(base, { method: "POST", headers: write })).status).toBe(403);
+		const first = await start();
+		expect((await start()).id).toBe(first.id);
+		const path = `${base}/${first.id}`;
+		expect((await client.anonymous(path, { method: "DELETE", headers: write })).status).toBe(403);
+		expect(await (await client.request(path, { method: "DELETE" })).json()).toMatchObject({
+			status: "cancelled",
+		});
+		await seedCalibration(ctx);
+		const job = await start();
+		await createCardWork(ctx).idle();
+		const result = await client.anonymous(`${base}/${job.id}`, { headers: read });
+		expect(result.status).toBe(200);
+		expect(calibrationJobSchema.parse(await result.json())).toMatchObject({
+			status: "done",
+			progress: 1,
+			report: { suggestion: { suggestThreshold: 0.5, strongThreshold: 0.56 } },
+		});
+		expect(
+			settingsSchema.parse(await (await client.request("/api/settings")).json()).face
+				.suggestThreshold,
+		).toBe(0.363);
+	});
 
 	it("files a single face, returns its photo, sets and clears the avatar and protects deletion", async () => {
 		const write = await token("write");
@@ -251,12 +289,12 @@ describe("face and photo HTTP API", () => {
 		await insertFace(ctx, vector, { personId });
 		const front = await renderTestCard();
 		const card = await createCard(ctx, { front, portrait: await photoBytes() });
-		const image = card.images[0];
+		const image = await frontCrop(ctx, card.id);
 		const [photo] = (await getCardFaces(ctx.db, card.id)).photos;
-		if (image === undefined || photo === undefined) throw new Error("Missing card pictures");
+		if (photo === undefined) throw new Error("Missing card pictures");
 		engine.next({ vector: embedding({ 2: 1 }) });
 		engine.next({ vector });
-		const [printedId] = await detectCardImageFaces(ctx, image.id, front);
+		const [printedId] = await detectCardImageFaces(ctx, image);
 		const [faceId] = (await scanPersonPhoto(ctx, photo.id, "job")).faceIds;
 		const path = `/api/cards/${card.id}`;
 		const result = cardFacesSchema.parse(await (await client.request(`${path}/faces`)).json());

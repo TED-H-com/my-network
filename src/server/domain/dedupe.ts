@@ -2,15 +2,11 @@ import type { CountryCode } from "libphonenumber-js/max";
 import { type Bilingual, matchKey, organizationKey } from "../../shared/bilingual.ts";
 import type { CardDraft } from "../../shared/extraction.ts";
 import type { PersonDetail } from "../../shared/model.ts";
-import { type MatchReason, type PersonCandidate, reviewSubject } from "../../shared/review.ts";
+import type { MatchReason, PersonCandidate } from "../../shared/review.ts";
 import type { ContactKind } from "../../shared/vocab.ts";
-import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
-import { chunk, groupBy, inChunks } from "../db/util.ts";
+import { groupBy, inChunks } from "../db/util.ts";
 import { normalizeContact } from "./normalize.ts";
-import { loadPersonDetails } from "./people-read.ts";
-import { askReviewItem } from "./review.ts";
-import { defaultRegion } from "./settings.ts";
 
 /**
  * Finding stored people who may be the person on a card, or the same person as another record.
@@ -263,7 +259,7 @@ export async function findCandidateBatch(
 }
 
 /** A shared office line alone says "colleagues", not "the same person". */
-const PAIR_THRESHOLD = 0.5;
+export const PAIR_THRESHOLD = 0.5;
 
 /**
  * Whether a candidate is worth interrupting the owner for. A strong resemblance is, by itself.
@@ -277,56 +273,4 @@ export function worthAsking(candidate: PersonCandidate, strongFaceThreshold: num
 	}
 	if (candidate.reasons.every((reason) => reason === "face")) return false;
 	return candidate.score >= PAIR_THRESHOLD;
-}
-
-/**
- * Looks through all stored people for pairs that may be one person and opens a review item for
- * each pair. A pair the owner already answered ("not the same person") is not asked again.
- */
-export async function scanDuplicatePeople(
-	ctx: Pick<AppContext, "db" | "now">,
-): Promise<{ scanned: number; opened: number }> {
-	const at = ctx.now().toISOString();
-	const region = await defaultRegion(ctx.db);
-	const people = await ctx.db
-		.selectFrom("person")
-		.select("id")
-		.where("status", "=", "active")
-		.orderBy("id")
-		.execute();
-	let opened = 0;
-	for (const part of chunk(
-		people.map((row) => row.id),
-		100,
-	)) {
-		for (const person of await loadPersonDetails(ctx.db, part)) {
-			const candidates = await findPersonCandidates(ctx.db, probeFromDetail(person), {
-				defaultRegion: region,
-				limit: 10,
-			});
-			for (const candidate of candidates) {
-				// Each pair is examined from both sides; open it once, from the lower id.
-				if (candidate.score < PAIR_THRESHOLD || candidate.personId < person.id) continue;
-				const other = await ctx.db
-					.selectFrom("person")
-					.select("status")
-					.where("id", "=", candidate.personId)
-					.executeTakeFirst();
-				if (other?.status !== "active") continue;
-				const { asked } = await askReviewItem(ctx.db, at, {
-					kind: "duplicate_person",
-					subjectKey: reviewSubject.duplicatePair(person.id, candidate.personId),
-					personId: person.id,
-					payload: {
-						scope: "pair",
-						personIds: [person.id, candidate.personId],
-						reasons: candidate.reasons,
-						faceSimilarity: candidate.faceSimilarity,
-					},
-				});
-				if (asked) opened += 1;
-			}
-		}
-	}
-	return { scanned: people.length, opened };
 }

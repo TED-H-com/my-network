@@ -17,7 +17,12 @@ import {
 import { personSaveSchema } from "../../../shared/edit.ts";
 import { personDetailSchema } from "../../../shared/model.ts";
 import type { AppContext } from "../../context.ts";
-import { scanDuplicatePeople } from "../../domain/dedupe.ts";
+import {
+	cancelDuplicateScan,
+	getDuplicateScan,
+	latestDuplicateScan,
+	startDuplicateScan,
+} from "../../domain/duplicate-scan.ts";
 import { archivePerson, deletePerson, restorePerson } from "../../domain/lifecycle.ts";
 import {
 	mergeIdentities,
@@ -136,11 +141,19 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		return c.json(mergeResultSchema.parse({ keptId, mergedId }));
 	});
 
-	app.post("/api/people/duplicates/scan", async (c) => {
-		const result = await scanDuplicatePeople(ctx);
-		if (result.opened > 0) ctx.events.publish({ type: "review" });
-		return c.json(duplicateScanSchema.parse(result));
+	const scanPath = "/api/people/duplicates/scan";
+	app.post(scanPath, async (c) =>
+		c.json(duplicateScanSchema.parse(await startDuplicateScan(ctx)), 202),
+	);
+	app.get(scanPath, async (c) => {
+		const id = c.req.query("id");
+		const scan =
+			id === undefined ? await latestDuplicateScan(ctx.db) : await getDuplicateScan(ctx.db, id);
+		return c.json(duplicateScanSchema.nullable().parse(scan));
 	});
+	app.post(`${scanPath}/:id/cancel`, async (c) =>
+		c.json(duplicateScanSchema.parse(await cancelDuplicateScan(ctx, c.req.param("id")))),
+	);
 
 	app.post("/api/people/:id/tag-suggestions", async (c) => {
 		const { signal } = c.req.raw;

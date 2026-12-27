@@ -4,6 +4,7 @@ import { bilingual } from "../../shared/bilingual.ts";
 import { emptyRelationship } from "../../shared/confirm.ts";
 import { emptyDraft } from "../../shared/extraction.ts";
 import { cardsApi } from "./cards.ts";
+import { uploadCard } from "./uploads.ts";
 
 const relationship = { ...emptyRelationship(), occasion: "會議" };
 const draft = emptyDraft();
@@ -43,7 +44,7 @@ it("sends the original files, key and JSON text, accepting both create and repla
 		nextAt: 0,
 	};
 	for (let i = 0; i < 2; i++) {
-		expect(await cardsApi.upload(input)).toEqual(response);
+		expect(await uploadCard(input)).toEqual(response);
 		const [url, init] = send.mock.calls[i] ?? [];
 		expect(url).toBe("/api/cards");
 		expect(init.method).toBe("POST");

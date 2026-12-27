@@ -55,6 +55,7 @@ import {
 	useOnline,
 	useStorage,
 } from "./common.tsx";
+import { FaceCalibrationPanel } from "./FaceCalibration.tsx";
 import { Google } from "./Google.tsx";
 import { aiDraft, aiForm, bytes, changeProvider, modelSuggestions } from "./logic.ts";
 import { AvailableModels, ModelChoices } from "./ModelChoices.tsx";
@@ -397,7 +398,15 @@ function Provider({
 	);
 }
 
-function Thresholds({ face, reload }: { face: FaceSettings; reload: () => void }) {
+function Thresholds({
+	face,
+	model,
+	reload,
+}: {
+	face: FaceSettings;
+	model: string | null;
+	reload: () => void;
+}) {
 	const t = useT();
 	const [draft, setDraft] = useState<{ suggestThreshold: string; strongThreshold: string }>();
 	const value = draft ?? {
@@ -412,7 +421,9 @@ function Thresholds({ face, reload }: { face: FaceSettings; reload: () => void }
 		!!value.suggestThreshold &&
 		!!value.strongThreshold &&
 		faceSettingsInputSchema.safeParse(input).success;
-	const save = useAction(() => admin.face(input), "all", true);
+	const save = useAction(admin.face, "all", true);
+	const apply = (values: FaceSettings) =>
+		save.mutate(values, { onSuccess: () => setDraft(undefined) });
 	return (
 		<>
 			<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -439,11 +450,10 @@ function Thresholds({ face, reload }: { face: FaceSettings; reload: () => void }
 				}}
 			/>
 			{!draft && <p>{t("cards.unchanged")}</p>}
-			<Save
-				disabled={!draft || !valid}
-				pending={save.isPending}
-				onClick={() => save.mutate(undefined, { onSuccess: () => setDraft(undefined) })}
-			/>
+			<Save disabled={!draft || !valid} pending={save.isPending} onClick={() => apply(input)} />
+			{model && (
+				<FaceCalibrationPanel key={model} current={face} saving={save.isPending} apply={apply} />
+			)}
 		</>
 	);
 }
@@ -586,7 +596,13 @@ function Face() {
 				)}
 			</Loaded>
 			<Loaded query={settings}>
-				{({ face }) => <Thresholds face={face} reload={() => void settings.refetch()} />}
+				{({ face }) => (
+					<Thresholds
+						face={face}
+						model={models.data?.model ?? null}
+						reload={() => void settings.refetch()}
+					/>
+				)}
 			</Loaded>
 		</>
 	);

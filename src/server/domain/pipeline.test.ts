@@ -35,7 +35,7 @@ import type { ModelFile } from "../face/models.ts";
 import { createFaceProvision } from "../face/provision.ts";
 import { generateScene } from "../imaging/synthetic.ts";
 import { createJobWorker } from "../jobs/worker.ts";
-import { CARD_JOBS, cardJobKey } from "./card-queue.ts";
+import { CARD_JOBS, cardJobKey, enqueuePrepare } from "./card-queue.ts";
 import {
 	adjustCardImage,
 	countUnreadCards,
@@ -1219,6 +1219,171 @@ describe("the work on a captured card", () => {
 			processError: "",
 			extractionStatus: "skipped",
 		});
+	});
+
+	function signal() {
+		let resolve!: () => void;
+		const promise = new Promise<void>((done) => {
+			resolve = done;
+		});
+		return { promise, resolve };
+	}
+
+	/** Stop after loading the listed crop, before the scan reads the model marker. */
+	async function holdBackfill() {
+		const loaded = signal();
+		const resume = signal();
+		const get = ctx.blobs.get.bind(ctx.blobs);
+		vi.spyOn(ctx.blobs, "get").mockImplementationOnce(async (sha) => {
+			const bytes = await get(sha);
+			loaded.resolve();
+			await resume.promise;
+			return bytes;
+		});
+		const handler = cardJobHandlers(ctx).pictures[CARD_JOBS.faces];
+		if (!handler) throw new Error("Missing backfill handler");
+		const scanning = handler(
+			{},
+			{
+				id: "backfill",
+				kind: CARD_JOBS.faces,
+				attempt: 1,
+				maxAttempts: 3,
+				signal: new AbortController().signal,
+			},
+		);
+		await loaded.promise;
+		return async () => {
+			resume.resolve();
+			expect(await scanning).toEqual({ photos: 0, cardPictures: 1, failed: 0 });
+		};
+	}
+
+	const frontRow = (cardId: string) =>
+		ctx.db
+			.selectFrom("card_image")
+			.select(["cropped_sha", "faces_model"])
+			.where("card_id", "=", cardId)
+			.where("side", "=", "front")
+			.executeTakeFirstOrThrow();
+
+	it("drops a backfill after a side is replaced and scans the replacement", async () => {
+		const running = await open({});
+		const card = await createCard(ctx, { front: await photoBytes(20) });
+		await running.idle();
+		const old = await frontRow(card.id);
+		engine.model = "v2";
+		const vector = embedding({ 0: 1 });
+		const personId = await add();
+		const photoId = await insertPhoto(ctx, { personId, facesModel: engine.model });
+		await insertFace(ctx, vector, { personId, photoId, model: engine.model });
+		engine.next({ vector, x: 5 });
+		const finish = await holdBackfill();
+		await setCardSide(ctx, card.id, "front", await photoBytes(180), "owner");
+		await finish();
+		expect(await getCardDetail(ctx.db, card.id)).toMatchObject({
+			printedFaces: [],
+			candidates: [],
+		});
+		expect(await questions()).toEqual([]);
+		expect(await frontRow(card.id)).toEqual({ cropped_sha: null, faces_model: "" });
+
+		engine.next({ vector: embedding({ 1: 1 }), x: 45 });
+		await running.idle();
+		const fresh = await frontRow(card.id);
+		expect(fresh.cropped_sha).not.toBe(old.cropped_sha);
+		expect(fresh.faces_model).toBe(engine.model);
+		expect((await getCardDetail(ctx.db, card.id)).printedFaces).toMatchObject([{ box: { x: 45 } }]);
+	});
+
+	it("drops a backfill after an outline edit and keeps the claim in the new frame", async () => {
+		const { running, card, face, personId, vector } = await claimedPortrait();
+		const old = await frontRow(card.id);
+		engine.model = "v2";
+		const other = embedding({ 1: 1 });
+		engine.next({ vector, x: 100, y: 80 }, { vector: other, x: 260, y: 120 });
+		const finish = await holdBackfill();
+		await adjustCardImage(ctx, card.id, "front", { quad: inset, rotation: 0 }, "owner");
+		const mapped = (await getCardDetail(ctx.db, card.id)).printedFaces;
+		await finish();
+		expect(await frontRow(card.id)).toEqual({ cropped_sha: old.cropped_sha, faces_model: "" });
+		expect((await getCardDetail(ctx.db, card.id)).printedFaces).toEqual(mapped);
+
+		engine.next({ vector, x: 41, y: 40 }, { vector: other, x: 200, y: 80 });
+		mock().control.enqueue({ value: reading() });
+		await running.idle();
+		expect((await frontRow(card.id)).cropped_sha).not.toBe(old.cropped_sha);
+		expect((await getCardDetail(ctx.db, card.id)).printedFaces).toMatchObject([
+			{ id: face.id, personId, box: { x: 41, y: 40 } },
+			{ personId: null, box: { x: 200, y: 80 } },
+		]);
+	});
+
+	it("drops a backfill between the upright turn and its scan at the same revision", async () => {
+		const running = await open();
+		mock().control.enqueue({ value: reading() }, { value: reading({ uprightRotation: "90" }) });
+		const card = await createCard(ctx, { front: await photoBytes() });
+		await running.idle();
+		const old = await frontRow(card.id);
+		engine.model = "v2";
+		const finish = await holdBackfill();
+		engine.next({ vector: embedding({ 0: 1 }), x: 5 });
+		engine.next({ vector: embedding({ 1: 1 }), x: 65 });
+		// Let the old bytes reach the detector while the new crop is still unmarked.
+		const detect = engine.detect.bind(engine);
+		const turned = signal();
+		const resume = signal();
+		vi.spyOn(engine, "detect").mockImplementationOnce(async () => {
+			turned.resolve();
+			await resume.promise;
+			return detect();
+		});
+		await reprocessCard(ctx, card.id, { replaceDraft: false });
+		const readingCard = running.idle();
+		await turned.promise;
+		try {
+			await finish();
+			const front = await frontRow(card.id);
+			expect(front.cropped_sha).not.toBe(old.cropped_sha);
+			expect(front.faces_model).toBe("");
+			expect((await getCardDetail(ctx.db, card.id)).printedFaces).toEqual([]);
+		} finally {
+			resume.resolve();
+			await readingCard;
+		}
+		expect(await getCardDetail(ctx.db, card.id)).toMatchObject({
+			imageRev: 0,
+			images: [{ rotation: 90 }],
+			printedFaces: [{ box: { x: 65 } }],
+		});
+		expect((await frontRow(card.id)).faces_model).toBe(engine.model);
+	});
+
+	it("rescans only changed crops when preparing again at the same revision", async () => {
+		const running = await open({});
+		const detect = vi.spyOn(engine, "detect");
+		const card = await createCard(ctx, { front: await photoBytes() });
+		await running.idle();
+		const old = await frontRow(card.id);
+		const prepareAgain = async () => {
+			await enqueuePrepare(ctx.db, ctx.now().toISOString(), card.id, 0);
+			await running.idle();
+		};
+		await prepareAgain();
+		expect(await frontRow(card.id)).toEqual(old);
+		expect(detect).toHaveBeenCalledTimes(1);
+
+		// A different outline detector on retry. The warp and storage still run normally.
+		vi.spyOn(ctx.imaging, "run").mockResolvedValueOnce({
+			method: "contour",
+			confidence: 1,
+			quad: fullFrameQuad(80, 100),
+		});
+		engine.next({ vector: embedding({ 0: 1 }) });
+		await prepareAgain();
+		expect((await frontRow(card.id)).cropped_sha).not.toBe(old.cropped_sha);
+		expect(detect).toHaveBeenCalledTimes(2);
+		expect((await getCardDetail(ctx.db, card.id)).printedFaces).toHaveLength(1);
 	});
 
 	it("resumes an interrupted model backfill without repeating the first picture", async () => {

@@ -116,6 +116,7 @@ QR code 一樣會讀取，內容由你自己輸入。
 - **人際紀錄。** 收到名片日期、認識場合、介紹人（文字或連到另一位聯絡人）、個人備註、最後聯絡日期、下次聯絡提醒與
   備註；總覽列出今天到期與逾期的提醒，也有私人行事曆訂閱網址（ICS），手機行事曆可以直接訂閱。
 - **待確認。** 不確定的欄位、可能重複的聯絡人、人臉比對、AI 標籤建議，每一項都是等你回答的問題；合併可以復原。
+  在「待確認」選擇「掃描所有聯絡人，找出可能重複的人」，或執行 `mynetwork scan-duplicates`，即可在背景比對使用中的聯絡人。掃描會略過已回答的配對，即使取消，已新增的問題仍會留在「待確認」。
   在聯絡人頁面可手動合併同一人的兩個身分，保留職稱、聯絡方式與名片連結。資料未變更前可以復原，組織需另行合併。
 - **搜尋。** 關鍵字同時搜尋中英文、電話、電子郵件與備註；可依標籤、組織類型、日期、提醒、人臉篩選；也可以用一句話
   發問，由 AI 轉成同樣的篩選條件；還能用一張人臉照片找人。繁簡中文可互相搜尋，原文保持不變。
@@ -297,10 +298,25 @@ vCard 私人中繼資料。首次傳送會新增聯絡人，即使曾手動匯�
 即使人臉框偏移，系統也能透過高度相似的人臉特徵認出已確認的肖像。若肖像完全落在裁切範圍外，原本的縮圖仍會
 連結到該聯絡人。
 
+人臉掃描期間若更換或調整名片照片，伺服器會捨棄這次掃描的結果。重新處理名片時，伺服器會重新掃描有變動的
+裁切圖。若裁切圖完全相同且已用目前的模型掃描過，就會略過。
+
 以 13 個人的 33 張公有領域肖像量測（全部 528 組配對）：餘弦門檻 0.363 時，同一人的配對沒有漏掉（27 組中 0 組），不同
 人的配對有 4 組誤判（501 組中）。因為這個誤判率，單憑一張臉要到 0.5 以上才會提出「是同一個人嗎？」的問題；0.363 到
 0.5 之間只作為其他資料已指向同一人時的佐證，並在你查看時列為候選。寬度小於 40 px 的人臉不採用。這些肖像數量少、年代
 久遠、多為黑白棚拍照，沒有量測過現代手機照片。
+
+在「設定 → 人臉辨識」選擇「**用我的聯絡人量測**」，或執行 `mynetwork models calibrate`（加上 `--json`
+可輸出 JSON）。伺服器只在本機比對使用目前模型且已確認的人臉，包含已封存的聯絡人。合併後的人臉歸入保留的
+聯絡人。圖片和人臉資料都不會傳給 AI 服務商。
+
+報表列出各門檻下的漏判（同一人的相似度低於門檻）和誤判（不同人的相似度達到門檻）組數。同一人的配對全部
+納入。不同人的配對超過 100,000 組時，每張臉取其他人中最相似的一張，再用固定種子隨機抽取 10,000 組，
+重複只算一次。這種抽樣會提高長相相似者的占比。量測途中可在設定中取消。
+
+至少要有 5 人各有兩張以上已確認的人臉，且不同人的配對達 100 組，才會提供建議。在 0.30 到 0.60 之間，
+主動詢問採本次量測無誤判的最低門檻，候選採漏判不超過 5% 的最高門檻，且不高於主動詢問門檻。
+任一條件無法達成時就不提供建議。選擇「**套用建議值**」才會儲存量測結果。
 
 ## API 與 MCP
 
@@ -352,11 +368,12 @@ mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
 mynetwork google status|send
 mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
 mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
+mynetwork scan-duplicates
 mynetwork backup [--no-photos] | restore <file>
 mynetwork ai usage [--month YYYY-MM] [--json]
 mynetwork ai limits [--calls <n|clear>] [--tokens <n|clear>] [--warning <percent>] [--json]
 mynetwork ai limits --clear
-mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
+mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--check-ai]
 ```
 
 `mynetwork <指令> --help` 會說明每個選項。在 Docker 內請在前面加上 `docker compose exec my-network`。

@@ -1,6 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { APIRequestContext, Page } from "@playwright/test";
+import { openSqlite } from "../../src/server/db/connect.ts";
+import { CARD_JOBS } from "../../src/server/domain/card-queue.ts";
+import { claimJob, enqueueJob } from "../../src/server/jobs/queue.ts";
 import {
 	cardDetailSchema,
 	cardSummarySchema,
@@ -123,13 +126,85 @@ test("today's follow-up and its note clear in one write, preserving roles", asyn
 	expect(writes).toEqual([`POST /api/people/${entry.id}/contacted`]);
 });
 
-async function duplicates(api: APIRequestContext) {
+async function seedPair(api: APIRequestContext) {
 	const contacts = [contact("email", "pair@example.test")];
 	const first = await add(api, person({ local: "測試甲", latin: "Test Alpha" }, { contacts }));
 	const second = await add(api, person({ local: "測試乙", latin: "Test Beta" }, { contacts }));
-	expect((await api.post("/api/people/duplicates/scan")).ok()).toBe(true);
 	return { first, second };
 }
+
+async function duplicates(api: APIRequestContext) {
+	const pair = await seedPair(api);
+	expect((await api.post("/api/people/duplicates/scan")).status()).toBe(202);
+	await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);
+	return pair;
+}
+
+for (const language of ["zh-TW", "en"]) {
+	test(`Review scans contacts and shows the new pair without a reload in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		await seedPair(api);
+		await page.addInitScript(
+			(value) => localStorage.setItem("my-network.language", value),
+			language,
+		);
+		await page.goto("/review");
+		const en = language === "en";
+		await expect(page.getByText(en ? "Nothing to review" : "沒有待確認的項目")).toBeVisible();
+		const start = button(
+			page,
+			en ? "Scan all contacts for duplicates" : "掃描所有聯絡人，找出可能重複的人",
+		);
+		await layout(page);
+		await start.click();
+		await expect(
+			page.getByText(en ? "Scan complete · New questions: 1" : "掃描完成，新增 1 個問題"),
+		).toBeVisible();
+		await expect(page.getByText("pair@example.test")).toHaveCount(2);
+		await layout(page);
+		await start.click();
+		await expect(
+			page.getByText(
+				en ? "Scan complete · No new duplicate questions" : "掃描完成，沒有新的重複聯絡人問題",
+			),
+		).toBeVisible();
+		await expect(page.getByRole("article")).toHaveCount(1);
+	});
+}
+
+test("Review rejoins and cancels a running duplicate scan", async ({
+	page,
+	installation: { api, dataDir },
+}) => {
+	await seedPair(api);
+	// Hold a real claim in this process so the browser need not race a two-person scan.
+	const store = openSqlite(join(dataDir, "my-network.db"));
+	const at = new Date(Date.now() + 60_000).toISOString();
+	const kind = CARD_JOBS.duplicates;
+	try {
+		const { id } = await enqueueJob(store.db, at, {
+			kind,
+			dedupeKey: kind,
+			payload: { scanned: 0, total: 2, opened: 0 },
+		});
+		const claim = await claimJob(store, at, { workerId: "review", leaseMs: 60_000, kinds: [kind] });
+		expect(claim?.id).toBe(id);
+		await page.goto("/review");
+		await expect(page.getByText("已掃描 0／2 位聯絡人，新增 0 個問題")).toBeVisible();
+		await layout(page);
+		await button(page, "取消").click();
+		await expect(page.getByText("已取消掃描，保留 0 個新增的問題")).toBeVisible();
+		expect(await (await api.get("/api/people/duplicates/scan")).json()).toMatchObject({
+			id,
+			state: "cancelled",
+		});
+		await layout(page);
+	} finally {
+		await store.close();
+	}
+});
 
 test("review badge, dashboard filter and rejecting a duplicate", async ({
 	page,

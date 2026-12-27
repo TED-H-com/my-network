@@ -8,7 +8,7 @@ import type { LlmImage } from "../ai/types.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
-import { isPostgres, startupTransaction } from "../db/util.ts";
+import { isPostgres, startupTransaction, writeTransaction } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
 import { draftFromQr, readCard } from "../extract/read.ts";
 import { detectWith } from "../imaging/detect.ts";
@@ -41,7 +41,9 @@ import {
 	refreshDraftCandidates,
 	storedQuad,
 } from "./cards.ts";
-import { detectCardImageFaces, scanPersonPhoto } from "./faces.ts";
+import { duplicateScanHandlers } from "./duplicate-scan.ts";
+import { CALIBRATION_JOB, runCalibration } from "./face-calibration-job.ts";
+import { type CardCrop, detectCardImageFaces, scanPersonPhoto } from "./faces.ts";
 import { readSetting, resolveLlmSettings } from "./settings.ts";
 import { tagJobHandlers } from "./tag-suggest.ts";
 
@@ -166,17 +168,16 @@ async function readCodes(
  * Looks for a portrait printed on a card picture. On a card that is already filed, each face
  * found is put to the owner by itself; on a draft the faces belong to the card's own question.
  */
-async function findPrintedFaces(
-	ctx: AppContext,
-	cardId: string,
-	imageId: string,
-	picture: Uint8Array,
-): Promise<void> {
+async function findPrintedFaces(ctx: AppContext, cardId: string, crop: CardCrop): Promise<void> {
 	if (ctx.faces === null) return;
 	try {
-		await detectCardImageFaces(ctx, imageId, picture);
+		await detectCardImageFaces(ctx, crop);
 	} catch (error) {
-		ctx.log.warn("a card picture could not be searched for faces", { cardId, imageId, error });
+		ctx.log.warn("a card picture could not be searched for faces", {
+			cardId,
+			imageId: crop.id,
+			error,
+		});
 	}
 }
 
@@ -238,6 +239,8 @@ async function prepareSide(
 			.updateTable("card_image")
 			.set({
 				cropped_sha: croppedSha,
+				faces_model: (eb) =>
+					eb.case().when("cropped_sha", "=", croppedSha).then(eb.ref("faces_model")).else("").end(),
 				thumb_sha: thumbSha,
 				crop_quad_json: JSON.stringify(quad),
 				crop_method: method,
@@ -262,7 +265,7 @@ async function prepareSide(
 		return true;
 	});
 	if (!written) return false;
-	await findPrintedFaces(ctx, cardId, image.id, cropped.bytes);
+	await findPrintedFaces(ctx, cardId, { id: image.id, sha: croppedSha, rev, bytes: cropped.bytes });
 	return true;
 }
 
@@ -417,7 +420,7 @@ async function turnFrontUpright(
 	});
 	if (!written) return;
 	// A portrait that lay on its side is only found now.
-	await findPrintedFaces(ctx, cardId, front.id, cropped.bytes);
+	await findPrintedFaces(ctx, cardId, { id: front.id, sha: croppedSha, rev, bytes: cropped.bytes });
 }
 
 async function readCardJob(
@@ -539,7 +542,7 @@ async function unseenByFaceModels(db: Queryable, model: string) {
 	const images = await db
 		.selectFrom("card_image")
 		.innerJoin("card", "card.id", "card_image.card_id")
-		.select(["card_image.id as id", "card_image.cropped_sha as sha"])
+		.select(["card_image.id as id", "card_image.cropped_sha as sha", "card.image_rev as rev"])
 		.where("card_image.faces_model", "!=", model)
 		.where("card_image.cropped_sha", "is not", null)
 		.where("card.process_status", "=", "ready")
@@ -572,7 +575,12 @@ async function backfillFaces(ctx: AppContext, run: JobRun): Promise<unknown> {
 		run.signal.throwIfAborted();
 		if (image.sha === null) continue;
 		try {
-			await detectCardImageFaces(ctx, image.id, await ctx.blobs.get(image.sha), refresh);
+			const bytes = await ctx.blobs.get(image.sha);
+			await detectCardImageFaces(
+				ctx,
+				{ id: image.id, sha: image.sha, rev: image.rev, bytes },
+				refresh,
+			);
 		} catch (error) {
 			failed += 1;
 			ctx.log.warn("a card picture could not be searched for faces", { imageId: image.id, error });
@@ -595,7 +603,9 @@ export function cardJobHandlers(
 } {
 	return {
 		pictures: {
+			[CALIBRATION_JOB]: (payload, run) => runCalibration(ctx, payload, run),
 			[CARD_JOBS.prepare]: (payload, run) => prepareCard(ctx, payload, run),
+			...duplicateScanHandlers(ctx),
 			[CARD_JOBS.faces]: (_payload, run) => backfillFaces(ctx, run),
 		},
 		reading: {
@@ -686,13 +696,17 @@ async function settle(
  * transaction. They part ways when a process dies on every attempt and the queue gives the job
  * up without its handler ever recording why. Recover missing jobs and report terminal ones.
  */
-export async function reconcileCards(ctx: AppContext): Promise<Reconciliation> {
+export async function reconcileCards(
+	ctx: AppContext,
+	phase: "startup" | "periodic" = "periodic",
+): Promise<Reconciliation> {
+	const transaction = phase === "startup" ? startupTransaction : writeTransaction;
 	const result: Reconciliation = { prepare: 0, read: 0, failed: 0, faces: false };
 
 	for (const kind of ["prepare", "read"] as const) {
 		const cards = await waitingCards(ctx.db, kind).orderBy("id").execute();
 		for (const card of cards) {
-			const outcome = await startupTransaction(ctx.db, (tx) => settle(tx, now(ctx), kind, card));
+			const outcome = await transaction(ctx.db, (tx) => settle(tx, now(ctx), kind, card));
 			if (outcome === null) continue;
 			result[outcome] += 1;
 			if (outcome === "failed") ctx.events.publish({ type: "card", cardId: card.id });
@@ -721,6 +735,8 @@ export interface CardWorkOptions
 export interface CardWork {
 	/** Picks up what an earlier run left unfinished, then starts working. */
 	start(): Promise<Reconciliation>;
+	/** Starts workers when the server already reconciled the queue before listening. */
+	startWorkers(): void;
 	/** Interrupts what is running and hands it back to the queue. */
 	stop(): Promise<void>;
 	/** Resolves once every card job that is due has run. */
@@ -754,7 +770,7 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 	const check = (): void => {
 		checking = checking.then(async () => {
 			try {
-				await reconcileCards(ctx);
+				await reconcileCards(ctx, "periodic");
 			} catch (error) {
 				ctx.log.error("cards could not be checked against the queue", { error });
 			}
@@ -773,18 +789,23 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 		return row !== undefined;
 	};
 
+	function startWorkers() {
+		pictures.start();
+		reading.start();
+		timer = setInterval(check, options.reconcileMs ?? 600_000);
+		timer.unref();
+		// Face models that arrive while running: the photos stored without them are looked at
+		// now, not at the next round.
+		stopListening = ctx.faceModels.onReady(check);
+	}
+
 	return {
 		async start() {
-			const found = await reconcileCards(ctx);
-			pictures.start();
-			reading.start();
-			timer = setInterval(check, options.reconcileMs ?? 600_000);
-			timer.unref();
-			// Face models that arrive while running: the photos stored without them are looked at
-			// now, not at the next round.
-			stopListening = ctx.faceModels.onReady(check);
+			const found = await reconcileCards(ctx, "startup");
+			startWorkers();
 			return found;
 		},
+		startWorkers,
 		async stop() {
 			if (timer !== undefined) clearInterval(timer);
 			timer = undefined;

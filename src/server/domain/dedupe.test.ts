@@ -1,17 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cardContact, draft, draftIdentity } from "../../../test/helpers/drafts.ts";
+import { runDuplicateScan } from "../../../test/helpers/duplicate-scan.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import { type MatchReason, reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
-import {
-	findPersonCandidates,
-	probeFromDetail,
-	probeFromDraft,
-	scanDuplicatePeople,
-	worthAsking,
-} from "./dedupe.ts";
+import { findPersonCandidates, probeFromDetail, probeFromDraft, worthAsking } from "./dedupe.ts";
 import { loadPersonDetails } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
 import { closeReviewItems, listReviewItems } from "./review.ts";
@@ -109,7 +104,7 @@ describe("finding people who may be the same person", () => {
 			save(person({ local }, { identities: [identity({ local: company }, [])] }));
 		const a = await saveAt(first, "臺灣積體電路股份有限公司");
 		const b = await saveAt(second, "台湾积体电路");
-		expect(await scanDuplicatePeople(ctx)).toEqual({ scanned: 2, opened: 1 });
+		expect(await runDuplicateScan(ctx)).toMatchObject({ state: "done", scanned: 2, opened: 1 });
 		expect(await openPairs()).toMatchObject([
 			{
 				payload: {
@@ -208,7 +203,7 @@ describe("finding people who may be the same person", () => {
 		const second = await save(person({ local: "王大明" }, { identities: [company] }));
 		const colleague = await save(person({ local: "林小美" }, { identities: [company] }));
 
-		expect(await scanDuplicatePeople(ctx)).toEqual({ scanned: 3, opened: 1 });
+		expect(await runDuplicateScan(ctx)).toMatchObject({ state: "done", scanned: 3, opened: 1 });
 		const [pair] = await openPairs();
 		expect(pair?.payload).toEqual({
 			scope: "pair",
@@ -219,7 +214,7 @@ describe("finding people who may be the same person", () => {
 		expect(JSON.stringify(pair?.payload)).not.toContain(colleague);
 
 		// Scanning again asks nothing new, and an answer of "different people" is remembered.
-		expect(await scanDuplicatePeople(ctx)).toEqual({ scanned: 3, opened: 0 });
+		expect(await runDuplicateScan(ctx)).toMatchObject({ state: "done", scanned: 3, opened: 0 });
 		expect(await openPairs()).toHaveLength(1);
 		await closeReviewItems(
 			ctx.db,
@@ -228,7 +223,7 @@ describe("finding people who may be the same person", () => {
 			"dismissed",
 			{ answer: "different" },
 		);
-		expect(await scanDuplicatePeople(ctx)).toEqual({ scanned: 3, opened: 0 });
+		expect(await runDuplicateScan(ctx)).toMatchObject({ state: "done", scanned: 3, opened: 0 });
 		expect(await openPairs()).toHaveLength(0);
 	});
 });

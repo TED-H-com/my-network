@@ -1,7 +1,8 @@
-import { ClipboardCheck } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ClipboardCheck, UsersRound } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
-import { blobUrl } from "../../../shared/api.ts";
+import { blobUrl, type DuplicateScan } from "../../../shared/api.ts";
 import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { HISTORY_DECISIONS } from "../../../shared/extraction.ts";
 import type { Contact, ReviewItem } from "../../../shared/model.ts";
@@ -16,6 +17,7 @@ import type { ReviewAnswer, ReviewList } from "../../../shared/review-answer.ts"
 import { REVIEW_KINDS } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { ApiError } from "../../data/client.ts";
+import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson, useReview, useSettings } from "../../data/overview.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
 import {
@@ -645,6 +647,64 @@ function Question({
 	);
 }
 
+function scanning(scan: DuplicateScan | null | undefined) {
+	return scan?.state === "queued" || scan?.state === "running";
+}
+
+function ScanContacts() {
+	const t = useT();
+	const online = useOnline();
+	const client = useQueryClient();
+	const query = useQuery({
+		queryKey: queryKeys.duplicateScan,
+		queryFn: overviewApi.duplicateScan,
+		refetchInterval: (current) => (scanning(current.state.data) ? 1000 : false),
+	});
+	const change = useMutation({
+		mutationFn: (id: string | undefined) =>
+			id ? overviewApi.cancelDuplicateScan(id) : overviewApi.startDuplicateScan(),
+		onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.duplicateScan }),
+	});
+	const scan = query.data;
+	const active = scanning(scan);
+	function message() {
+		if (!scan) return null;
+		const { scanned, total, opened } = scan;
+		switch (scan.state) {
+			case "queued":
+				return t("overview.scanQueued");
+			case "running":
+				return t("overview.scanProgress", { scanned, total, opened });
+			case "cancelled":
+				return t("overview.scanCancelled", { opened });
+			case "failed":
+				return t("overview.scanFailed");
+			case "done":
+				return opened ? t("overview.scanDone", { opened }) : t("overview.scanNone");
+		}
+	}
+	return (
+		<div className="space-y-2">
+			<div className="flex flex-wrap items-center gap-3">
+				<Button
+					variant="secondary"
+					size="sm"
+					leadingIcon={active ? undefined : UsersRound}
+					disabled={!online || query.isPending}
+					loading={change.isPending}
+					onClick={() => change.mutate(active ? scan?.id : undefined)}
+				>
+					{t(active ? "common.cancel" : "overview.scan")}
+				</Button>
+				<p role="status" className="text-sm text-ink-secondary">
+					{message()}
+				</p>
+			</div>
+			<Problem error={change.error ?? query.error} />
+		</div>
+	);
+}
+
 export default function Review() {
 	const t = useT();
 	usePageHeader({ title: t("nav.review") });
@@ -668,6 +728,7 @@ export default function Review() {
 	const counts = pages?.[0]?.counts;
 	return (
 		<div className="mx-auto max-w-3xl space-y-4 wrap-anywhere">
+			<ScanContacts />
 			<Select
 				value={kind ?? ""}
 				label={t("overview.filter")}

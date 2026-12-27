@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import {
 	contactedSchema,
 	dashboardSchema,
+	duplicateScanSchema,
 	type Followup,
 	faceSearchResultSchema,
 	mergeResultSchema,
@@ -32,6 +33,7 @@ import { jsonBody, queryString, request, requestNoContent } from "./client.ts";
 import { type QueryKeyRoot, queryKeys } from "./keys.ts";
 
 const organizations = "/api/organizations";
+const duplicateScan = "/api/people/duplicates/scan";
 const tags = "/api/tags";
 const post = { method: "POST" };
 const remove = { method: "DELETE" };
@@ -60,6 +62,10 @@ export const overviewApi = {
 			),
 		);
 	},
+	duplicateScan: () => request(duplicateScan, duplicateScanSchema.nullable()),
+	startDuplicateScan: () => request(duplicateScan, duplicateScanSchema, post),
+	cancelDuplicateScan: (id: string) =>
+		request(`${duplicateScan}/${encodeURIComponent(id)}/cancel`, duplicateScanSchema, post),
 	review: (kind?: ReviewKind, cursor?: string) =>
 		request(
 			`/api/review${queryString(reviewQuerySchema.parse({ kind, cursor, limit: 10 }))}`,

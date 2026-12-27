@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	embedding,
+	frontCrop,
 	insertFace,
 	insertPhoto,
 	photoBytes,
@@ -437,7 +438,8 @@ describe("faces", () => {
 				message: expect.stringContaining("mynetwork models fetch"),
 				details: { faceModels: "missing" },
 			});
-			expect(await detectCardImageFaces(bare.ctx, "any", await photoBytes(42))).toEqual([]);
+			const card = await createCard(bare.ctx, { front: await photoBytes(42) });
+			expect(await detectCardImageFaces(bare.ctx, await frontCrop(bare.ctx, card.id))).toEqual([]);
 		} finally {
 			await bare.dispose();
 		}
@@ -646,10 +648,8 @@ describe("faces", () => {
 
 	it("reserves overlaps before matching remaining claims by strongest same-model similarity", async () => {
 		const personId = await add("王大明");
-		const bytes = await renderTestCard();
-		const card = await createCard(ctx, { front: bytes });
-		const image = card.images[0];
-		if (!image) throw new Error("Missing card image");
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		const image = await frontCrop(ctx, card.id);
 		const vector = embedding({ 0: 1 });
 		engine.next(
 			{ vector, x: 4 },
@@ -657,7 +657,7 @@ describe("faces", () => {
 			{ vector: embedding({ 2: 1 }), x: 115 },
 			{ vector: embedding({ 3: 1 }), x: 170 },
 		);
-		const ids = await detectCardImageFaces(ctx, image.id, bytes);
+		const ids = await detectCardImageFaces(ctx, image);
 		const older = ids[3];
 		if (!older) throw new Error("Missing fourth face");
 		for (const id of ids)
@@ -676,7 +676,7 @@ describe("faces", () => {
 			{ vector: towards(2, 0.7, 7), x: 340 },
 			{ vector: embedding({ 3: 1 }), x: 395 },
 		);
-		const found = await detectCardImageFaces(ctx, image.id, bytes);
+		const found = await detectCardImageFaces(ctx, image);
 		expect(found[0]).toBe(ids[1]);
 		expect(found[2]).toBe(ids[0]);
 		expect(found.filter((id) => ids.includes(id))).toEqual([ids[1], ids[0]]);
@@ -841,13 +841,11 @@ describe("faces", () => {
 
 	it("rescans printed portraits once per model and excludes weak detections and missed claims", async () => {
 		const personId = await add("王大明");
-		const bytes = await renderTestCard();
-		const card = await createCard(ctx, { front: bytes });
-		const image = card.images[0];
-		if (!image) throw new Error("card image missing");
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		const image = await frontCrop(ctx, card.id);
 		const vector = embedding({ 0: 1 });
 		engine.next({ vector, score: 0.85 }, { vector, x: 5, score: 0.9 });
-		const ids = await detectCardImageFaces(ctx, image.id, bytes);
+		const ids = await detectCardImageFaces(ctx, image);
 		expect(ids).toHaveLength(1);
 		const first = ids[0];
 		if (!first) throw new Error("face missing");
@@ -855,8 +853,8 @@ describe("faces", () => {
 		const next = embedding({ 1: 1 });
 		engine.model = "v2";
 		engine.next({ vector: next, x: 6, score: 0.9 }, { vector, x: 56 });
-		expect(await detectCardImageFaces(ctx, image.id, bytes)).toHaveLength(2);
-		expect(await detectCardImageFaces(ctx, image.id, bytes)).toEqual([]);
+		expect(await detectCardImageFaces(ctx, image)).toHaveLength(2);
+		expect(await detectCardImageFaces(ctx, image)).toEqual([]);
 		expect((await getCardFaces(ctx.db, card.id)).printed).toMatchObject([
 			{ id: first, personId, box: { x: 6 }, source: "card_image" },
 			{ personId: null, box: { x: 56 } },
@@ -866,7 +864,7 @@ describe("faces", () => {
 		]);
 		engine.model = "v3";
 		engine.next({ vector: next, x: 6, score: 0.89 });
-		expect(await detectCardImageFaces(ctx, image.id, bytes)).toEqual([]);
+		expect(await detectCardImageFaces(ctx, image)).toEqual([]);
 		expect((await getCardFaces(ctx.db, card.id)).printed).toMatchObject([{ id: first, personId }]);
 		expect(await matchFace(ctx.db, first)).toEqual([]);
 		expect(await confirmedFaceCounts(ctx.db, engine.model)).toEqual({
