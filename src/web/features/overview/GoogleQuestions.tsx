@@ -5,8 +5,8 @@ import { reviewPayloadSchemas } from "../../../shared/review.ts";
 import type { ReviewList } from "../../../shared/review-answer.ts";
 import { useLanguage, useT } from "../../i18n/index.tsx";
 import { Button, useConfirm } from "../../ui/index.ts";
+import type { Answer } from "./answer.ts";
 import { googleValue } from "./google.ts";
-import type { Answer } from "./Question.tsx";
 
 function GoogleFields({ values }: { values: GoogleValues }) {
 	const t = useT();

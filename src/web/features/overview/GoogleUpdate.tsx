@@ -2,9 +2,9 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { type GoogleValues, googleConflictSchema } from "../../../shared/google.ts";
 import type { ReviewItem } from "../../../shared/model.ts";
-import type { ReviewAnswer } from "../../../shared/review-answer.ts";
 import { useLanguage, useT } from "../../i18n/index.tsx";
 import { Button } from "../../ui/index.ts";
+import type { Answer } from "./answer.ts";
 import { googleValue } from "./google.ts";
 
 function ReceivedFields({ values }: { values: GoogleValues }) {
@@ -28,13 +28,7 @@ function ReceivedFields({ values }: { values: GoogleValues }) {
 	);
 }
 
-export function GoogleUpdate({
-	item,
-	answer,
-}: {
-	item: ReviewItem;
-	answer: (value: ReviewAnswer) => void;
-}) {
+export function GoogleUpdate({ item, answer }: { item: ReviewItem; answer: Answer }) {
 	const t = useT();
 	const { hash, etag, deferred, received, take } = googleConflictSchema.parse(item.payload);
 	const update = item.kind === "google_update";

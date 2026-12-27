@@ -6,7 +6,7 @@ import { dialString } from "../export/content-line.ts";
 import { EXPORT_LABELS } from "../export/labels.ts";
 import { splitStructuredName } from "../export/vcard-writer.ts";
 import { type Field, type Fields, reviewKeys } from "../google/fields.ts";
-import type { PersonMergeRecord } from "./merge.ts";
+import type { PersonMergeRecord } from "./merge-record.ts";
 
 export function transferredRows(
 	record: Pick<PersonMergeRecord, "identities" | "titles" | "contacts">,

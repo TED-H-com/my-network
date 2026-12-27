@@ -11,7 +11,7 @@ import { usePerson, useSettings } from "../../data/overview.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Avatar, Badge, BilingualText, Button, useConfirm } from "../../ui/index.ts";
 import { PersonMergePreview } from "../people/MergeRole.tsx";
-import type { Answer } from "./Question.tsx";
+import type { Answer } from "./answer.ts";
 import { PersonLink, Status } from "./Shared.tsx";
 
 function Contacts({ items }: { items: Contact[] }) {
