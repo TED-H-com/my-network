@@ -6,7 +6,7 @@ import { googleCredentials as credentials, googleFixture } from "../../../test/h
 import { signedInApp, type TestClient } from "../../../test/helpers/http.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
-import { waitFor } from "../../../tools/mock-upstream/testkit.ts";
+import { held } from "../../../tools/mock-upstream/testkit.ts";
 import { googleConflictSchema, googleMergedSchema } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import { createApiToken } from "../auth/tokens.ts";
@@ -39,6 +39,10 @@ describe("Google Contacts", () => {
 	const control = () => mock().control;
 	const calls = (path: string) => control().requests.filter((r) => r.path.endsWith(path));
 	const status = () => googleStatus(runtime.ctx);
+	async function heldCall(name: string, path: string) {
+		await held(control(), name);
+		expect(calls(path).at(-1)?.hold).toBe(name);
+	}
 	beforeEach(() => {
 		({ runtime, client } = mock());
 	});
@@ -498,10 +502,12 @@ describe("Google Contacts", () => {
 		const tag = await tagEveryone("First");
 		await send();
 		await updateTag(runtime.ctx, tag.id, { ...tag, base: tag, name: "Second" }, "owner");
-		control().enqueue({}, {}, { delayMs: 300 });
+		control().enqueue({}, {}, { hold: "rename" });
 		const running = send();
-		await waitFor(() => groupWrites().length === 1);
+		await held(control(), "rename");
+		expect(groupWrites().at(-1)?.hold).toBe("rename");
 		const target = control().google.addGroup("Second", [other]);
+		control().release("rename");
 		expect(await running).toMatchObject({ updated: 1, conflicts: 0 });
 		expect(target.clientData).toEqual([other, marker(tag.id)]);
 		expect(control().google.contacts.get((await firstLink()).resource_name)?.memberships).toEqual([
@@ -699,14 +705,15 @@ describe("Google Contacts", () => {
 		await send();
 		const { resource_name } = await firstLink();
 		await runtime.ctx.db.updateTable("person").set({ note: "local" }).execute();
-		control().enqueue({}, {}, {}, { delayMs: 300 });
+		control().enqueue({}, {}, {}, { hold: "update" });
 		const running = send();
-		await waitFor(() => calls("batchUpdateContacts").length === 1);
+		await heldCall("update", "batchUpdateContacts");
 		const memberships = [
 			membership("contactGroups/myContacts"),
 			membership("contactGroups/starred"),
 		];
 		control().google.edit(resource_name, { memberships });
+		control().release("update");
 		expect(await running).toMatchObject({ updated: 1, conflicts: 0 });
 		expect(control().google.contacts.get(resource_name)?.memberships).toEqual(memberships);
 	});
@@ -737,10 +744,11 @@ describe("Google Contacts", () => {
 			.selectAll()
 			.executeTakeFirstOrThrow();
 		await ctx.db.updateTable("person").set({ note: "local edit" }).execute();
-		control().enqueue({}, {}, {}, { delayMs: 300 });
+		control().enqueue({}, {}, {}, { hold: "update" });
 		const running = send();
-		await waitFor(() => calls("batchUpdateContacts").length === 1);
+		await heldCall("update", "batchUpdateContacts");
 		control().google.edit(resource_name, { biographies: [{ value: "concurrent" }] });
+		control().release("update");
 		expect(await running).toMatchObject({ conflicts: 1, updated: 0 });
 		const row = await ctx.db
 			.selectFrom("review_item")
@@ -919,23 +927,25 @@ describe("Google Contacts", () => {
 		});
 		await dailySend(ctx);
 		expect((await queueSend(ctx)).created).toBe(false);
-		// The cancel must land while the first batch is still in flight, even on a slow runner.
-		control().enqueue({}, {}, { delayMs: 1_000 });
+		// Daily receive uses three calls before the send authenticates and lists groups.
+		control().enqueue({}, {}, {}, {}, {}, { hold: "first-batch" });
 		const work = googleWorker(ctx);
 		work.start();
-		await waitFor(() => calls("batchCreateContacts").length === 1);
+		await heldCall("first-batch", "batchCreateContacts");
 		await cancelSend(ctx);
+		control().release("first-batch");
 		await work.idle();
 		await work.stop();
 		expect((await status()).last).toMatchObject({ cancelled: true, created: 200 });
 		await dailySend(ctx);
 		expect((await status()).active).toBe(false);
 		await ctx.db.updateTable("person").set({ note: "edited" }).execute();
-		control().enqueue({}, {}, { delayMs: 1_000 });
+		control().enqueue({}, {}, { hold: "preflight" });
 		await queueSend(ctx);
 		work.start();
-		await waitFor(() => calls("batchGet").length === 1);
+		await heldCall("preflight", "batchGet");
 		await work.stop();
+		control().release("preflight");
 		expect((await status()).active).toBe(true);
 		runtime = await runtime.reopen();
 		await googleWorker(runtime.ctx).idle();
@@ -2774,10 +2784,11 @@ describe("Google Contacts", () => {
 			const { ctx, merged } = await merge();
 			await send();
 			const { choose } = await extra();
-			control().enqueue({}, { delayMs: 400 });
+			control().enqueue({}, { hold: "delete-lookup" });
 			const pending = choose("delete");
-			await waitFor(() => calls("batchGet").length === 2);
+			await heldCall("delete-lookup", "batchGet");
 			await undoMergePeople(ctx, merged.person_id, "owner");
+			control().release("delete-lookup");
 			expect((await pending).status).toBe(409);
 			expect(calls("deleteContact")).toHaveLength(0);
 			expect(await links()).toHaveLength(2);
@@ -2785,10 +2796,11 @@ describe("Google Contacts", () => {
 
 		it("opens nothing when the merge is undone while Google answers the send's read", async () => {
 			const { ctx, merged } = await merge();
-			control().enqueue({}, {}, { delayMs: 400 });
+			control().enqueue({}, {}, { hold: "preflight" });
 			const sending = send();
-			await waitFor(() => calls("batchGet").length === 1);
+			await heldCall("preflight", "batchGet");
 			await undoMergePeople(ctx, merged.person_id, "owner");
+			control().release("preflight");
 			await sending;
 			expect(await questions()).toEqual([]);
 			expect(await links()).toHaveLength(2);
@@ -2810,17 +2822,19 @@ describe("Google Contacts", () => {
 					})
 				).status,
 			).toBe(403);
-			control().enqueue({}, {}, { delayMs: 400 });
+			control().enqueue({}, {}, { hold: "preflight" });
 			const sending = send();
-			await waitFor(() => calls("batchGet").length === 2);
+			await heldCall("preflight", "batchGet");
 			expect((await choose("keep")).status).toBe(503);
+			control().release("preflight");
 			await sending;
-			control().enqueue({}, {}, { delayMs: 400 });
+			control().enqueue({}, {}, { hold: "delete" });
 			const deleting = choose("delete");
-			await waitFor(() => calls("deleteContact").length === 1);
+			await heldCall("delete", "deleteContact");
 			const { id } = await queueSend(ctx);
 			await googleWorker(ctx).idle();
 			expect((await getJob(ctx.db, id)).status).toBe("queued");
+			control().release("delete");
 			expect((await deleting).status).toBe(200);
 		});
 	});
@@ -2991,18 +3005,19 @@ describe("Google Contacts", () => {
 			const { resource, personId } = await stop();
 			const { ctx } = runtime;
 			await seed();
-			control().enqueue({}, {}, { delayMs: 400 });
+			control().enqueue({}, {}, { hold: "create" });
 			const sending = send();
-			await waitFor(() => calls("batchCreateContacts").length === 2);
+			await heldCall("create", "batchCreateContacts");
 			expect((await again(personId, resource)).status).toBe(503);
+			control().release("create");
 			expect(await sending).toMatchObject({ skipped: 1, created: 1 });
-			const reads = calls("batchGet").length;
-			control().enqueue({}, { delayMs: 400 });
+			control().enqueue({}, { hold: "resume-lookup" });
 			const resuming = again(personId, resource);
-			await waitFor(() => calls("batchGet").length > reads);
+			await heldCall("resume-lookup", "batchGet");
 			const { id } = await queueSend(ctx);
 			await googleWorker(ctx).idle();
 			expect((await getJob(ctx.db, id)).status).toBe("queued");
+			control().release("resume-lookup");
 			expect((await resuming).status).toBe(200);
 		});
 
@@ -3061,11 +3076,11 @@ describe("Google Contacts", () => {
 				{ edit: person({ latin: "Kept" }), baseUpdatedAt: null },
 				"owner",
 			);
-			const reads = calls("batchGet").length;
-			control().enqueue({}, { delayMs: 400 });
+			control().enqueue({}, { hold: "resume-lookup" });
 			const pending = again(personId, resource);
-			await waitFor(() => calls("batchGet").length > reads);
+			await heldCall("resume-lookup", "batchGet");
 			await mergePeople(ctx, kept.id, personId, "owner");
+			control().release("resume-lookup");
 			expect((await pending).status).toBe(409);
 			expect(await firstLink()).toEqual({ ...link, person_id: kept.id });
 		});
@@ -3142,19 +3157,19 @@ describe("Google Contacts", () => {
 	it("retries a send queued behind a Review answer", async () => {
 		const { row, answer } = await phoneConflict();
 		const { ctx } = runtime;
-		const reads = calls("batchGet").length;
-		control().enqueue({}, { delayMs: 400 });
+		control().enqueue({}, { hold: "review-lookup" });
 		const answering = answerReviewItem(
 			ctx,
 			row.id,
 			{ ...answer, decision: "keep_google" },
 			"owner",
 		);
-		await waitFor(() => calls("batchGet").length > reads);
+		await heldCall("review-lookup", "batchGet");
 		const { id } = await queueSend(ctx);
 		const worker = googleWorker(ctx);
 		await worker.idle();
 		const job = await getJob(ctx.db, id);
+		control().release("review-lookup");
 		await answering;
 		expect(job.status).toBe("queued");
 		clock = Date.parse(job.runAfter);
