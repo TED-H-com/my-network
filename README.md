@@ -93,7 +93,7 @@ node dist/cli/main.js serve --data-dir ~/my-network-data    # 第一次啟動會
 
 伺服器只在 `127.0.0.1` 上提供服務。想用手機連線，請放在你能掌控的網路上並加上 HTTPS，例如在主機上執行
 `tailscale serve --bg 8787`，再把 `MYNETWORK_PUBLIC_URL` 設成那個網址，QR code 與行事曆連結才會指向它。使用 Docker 時，代理轉送的請求來自 Docker 網路的閘道位址；
-把它加進 `MYNETWORK_TRUSTED_PROXIES`，登入失敗次數才會按裝置分開計算，而不是所有裝置合併計算。閘道位址可用
+把它加進 `MYNETWORK_TRUSTED_PROXIES`，伺服器才能依原始 IP 位址計算未辨識瀏覽器的登入失敗次數。閘道位址可用
 `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' $(docker compose ps -q)` 查詢。
 
 **AI 名片辨識是選用功能，選定服務之前不會啟用**（設定 → AI 名片辨識，或 `MYNETWORK_AI_*` 環境變數）：Gemini、Claude、
@@ -280,7 +280,10 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 ## 安全性
 
 - 只有一位擁有者。第一次啟動會印出一次性設定碼；通行密語以 scrypt（N = 2^17）雜湊。登入工作階段是 HttpOnly
-  cookie，閒置 30 天或最長 90 天後失效。登入嘗試有次數限制。
+  cookie，閒置 30 天或最長 90 天後失效。
+- 每 15 分鐘內，沒有有效裝置 cookie 的瀏覽器合計最多可登入失敗 100 次，每個 IP 位址最多 5 次。已辨識的瀏覽器各有
+  10 次的額度，不受上述限制影響。完成初次設定或登入成功時，伺服器會簽發有效期 365 天的裝置 cookie。登出或變更
+  通行密語後仍會保留，單靠它無法登入。執行 `mynetwork passphrase reset` 會讓所有舊的裝置 cookie 失效。
 - 拒絕跨站請求（Fetch Metadata 與 Origin 檢查）；回應帶有嚴格的 Content Security Policy，且禁止被嵌入框架。
 - 容器以非特權使用者執行，預設只在 `127.0.0.1` 提供服務，收到 SIGTERM 會正常關閉。
 - 發現安全性問題請透過本專案 GitHub 的 security advisories 私下回報。

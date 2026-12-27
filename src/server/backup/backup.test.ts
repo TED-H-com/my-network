@@ -8,6 +8,7 @@ import { openPromise } from "yauzl";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { issueDeviceCookie } from "../auth/device.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import { sha256Hex } from "../blobs/store.ts";
 import type { Db } from "../db/schema.ts";
@@ -164,6 +165,7 @@ async function seed() {
 			user_agent: "test",
 		})
 		.execute();
+	await issueDeviceCookie(db, new Date(at));
 	await db
 		.insertInto("auth_secret")
 		.values({ key: "passphrase", value_json: '{"hash":"source"}', updated_at: at })

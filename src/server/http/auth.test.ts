@@ -9,7 +9,11 @@ import {
 	TEST_PASSPHRASE,
 	type TestClient,
 } from "../../../test/helpers/http.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import {
+	createTestRuntime,
+	openSecondDatabase,
+	type TestRuntime,
+} from "../../../test/helpers/runtime.ts";
 import {
 	apiTokenCreatedSchema,
 	apiTokenListSchema,
@@ -17,8 +21,9 @@ import {
 	sessionStateSchema,
 } from "../../shared/api.ts";
 import { createLoginLimiter } from "../auth/ratelimit.ts";
-import { issueSetupCode } from "../auth/setup.ts";
+import { issueSetupCode, resetPassphrase, setPassphrase } from "../auth/setup.ts";
 import { createApiToken, revokeApiToken } from "../auth/tokens.ts";
+import { startServer } from "../main.ts";
 import { createApp } from "./app.ts";
 
 /** Hands the app a request as if it arrived on a socket from this address. */
@@ -32,6 +37,22 @@ const json = (body: unknown, headers: Record<string, string> = {}): RequestInit 
 });
 const errorOf = async (response: Response) =>
 	((await response.json()) as { error: { code: string; details?: Record<string, unknown> } }).error;
+
+function deviceCookie(response: Response, secure = false): string {
+	const header = response.headers.getSetCookie().find((value) => value.startsWith("mn_device="));
+	const [pair = "", ...attributes] = header?.split("; ") ?? [];
+	expect(pair).toMatch(/^mn_device=.+/);
+	expect(attributes.sort()).toEqual(
+		[
+			"Path=/api",
+			"HttpOnly",
+			"SameSite=Strict",
+			"Max-Age=31536000",
+			...(secure ? ["Secure"] : []),
+		].sort(),
+	);
+	return pair;
+}
 
 let runtime: TestRuntime;
 let clock: number;
@@ -128,7 +149,7 @@ describe("first-run setup and sign-in", () => {
 		);
 		expect(wrong.status).toBe(401);
 		expect(await errorOf(wrong)).toMatchObject({ details: { reason: "invalid_setup_code" } });
-		expect(cookieFrom(wrong)).toBeNull();
+		expect(wrong.headers.getSetCookie()).toEqual([]);
 
 		const weak = await app.request("/api/setup", json({ code, passphrase: "too short" }));
 		expect(weak.status).toBe(400);
@@ -144,7 +165,8 @@ describe("first-run setup and sign-in", () => {
 			via: "session",
 			scope: "write",
 		});
-		const setCookie = done.headers.getSetCookie().join("\n");
+		deviceCookie(done);
+		const setCookie = done.headers.getSetCookie()[0];
 		expect(setCookie).toMatch(/^mn_session=[A-Za-z0-9_-]{43};/);
 		expect(setCookie).toContain("HttpOnly");
 		expect(setCookie).toContain("SameSite=Lax");
@@ -174,18 +196,145 @@ describe("first-run setup and sign-in", () => {
 
 	it("marks the cookie Secure when the browser is on HTTPS", async () => {
 		const client = await signedInApp(runtime);
-		const viaProxy = await client.anonymous(
+		const viaProxy = await client.app.request(
 			"/api/login",
 			json({ passphrase: TEST_PASSPHRASE }, { "X-Forwarded-Proto": "https" }),
+			from("127.0.0.1"),
 		);
-		expect(viaProxy.headers.getSetCookie().join("\n")).toContain("Secure");
+		expect(viaProxy.headers.getSetCookie()[0]).toContain("Secure");
+		deviceCookie(viaProxy, true);
 
 		const configured = createApp(
 			{ ...runtime.ctx, config: { ...runtime.ctx.config, publicUrl: "https://cards.example.net" } },
 			{ scryptCost: TEST_COST },
 		);
 		const direct = await configured.request("/api/login", json({ passphrase: TEST_PASSPHRASE }));
-		expect(direct.headers.getSetCookie().join("\n")).toContain("Secure");
+		expect(direct.headers.getSetCookie()[0]).toContain("Secure");
+		deviceCookie(direct, true);
+	});
+
+	it("renews a known device after 100 failures block even new addresses", async () => {
+		await setPassphrase(
+			runtime.ctx.db,
+			runtime.ctx.now().toISOString(),
+			TEST_PASSPHRASE,
+			TEST_COST,
+		);
+		await runtime.close();
+		const server = await startServer(runtime.config, runtime.storage);
+		try {
+			const login = async (address: string, passphrase: string, cookie = "") => {
+				const response = await fetch(
+					`${server.localUrl}/api/login`,
+					json({ passphrase }, { Cookie: cookie, "X-Forwarded-For": address }),
+				);
+				await response.arrayBuffer();
+				return response;
+			};
+			const owner = "203.0.113.1";
+			const first = await login(owner, TEST_PASSPHRASE);
+			const device = deviceCookie(first);
+			const out = await fetch(`${server.localUrl}/api/logout`, {
+				method: "POST",
+				headers: { Cookie: `${cookieFrom(first)}; ${device}`, Origin: server.localUrl },
+			});
+			expect(out.status).toBe(204);
+			expect(out.headers.getSetCookie().join(" ")).not.toContain("mn_device");
+			const cards = await fetch(`${server.localUrl}/api/cards`, { headers: { Cookie: device } });
+			expect(cards.status).toBe(401);
+
+			for (let i = 0; i < 100; i++) {
+				const address = `203.0.113.${1 + Math.floor(i / 5)}`;
+				expect((await login(address, "wrong")).status).toBe(401);
+			}
+			const fresh = "198.51.100.8";
+			expect((await login(fresh, TEST_PASSPHRASE)).status).toBe(429);
+			const accepted = await login(owner, TEST_PASSPHRASE, device);
+			expect(accepted.status).toBe(200);
+			const renewed = deviceCookie(accepted);
+			expect(renewed).not.toBe(device);
+			expect((await login(fresh, TEST_PASSPHRASE, renewed)).status).toBe(200);
+			expect((await login(fresh, TEST_PASSPHRASE)).status).toBe(429);
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("counts tampered, foreign, malformed and expired device cookies as unknown", async () => {
+		const { app } = await signedInApp(runtime, { limiter: createLoginLimiter({ overall: 1 }) });
+		const login = (cookie = "", passphrase = TEST_PASSPHRASE) =>
+			app.request("/api/login", json({ passphrase }, { Cookie: cookie }));
+		const expired = deviceCookie(await login());
+		clock += 365 * 86_400_000;
+		const valid = deviceCookie(await login());
+		const tampered = valid.slice(0, -2) + (valid.endsWith("00") ? "01" : "00");
+		const other = await createTestRuntime({}, { now: () => new Date(clock) });
+		try {
+			const client = await signedInApp(other);
+			const foreign = deviceCookie(
+				await client.anonymous("/api/login", json({ passphrase: TEST_PASSPHRASE })),
+			);
+			expect((await login("", "wrong")).status).toBe(401);
+			for (const cookie of [tampered, foreign, "mn_device=broken", expired]) {
+				expect((await login(cookie)).status).toBe(429);
+			}
+			expect((await login(valid)).status).toBe(200);
+		} finally {
+			await other.dispose();
+		}
+	});
+
+	it("admits ten of thirty parallel guesses and locks only that device for the window", async () => {
+		const { app } = await signedInApp(runtime);
+		const login = (cookie = "", passphrase = TEST_PASSPHRASE, address = "203.0.113.1") =>
+			app.request("/api/login", json({ passphrase }, { Cookie: cookie }), from(address));
+		const phone = deviceCookie(await login());
+		const laptop = deviceCookie(await login());
+		const responses = await Promise.all(Array.from({ length: 30 }, () => login(phone, "wrong")));
+		expect(responses.filter((r) => r.status === 401)).toHaveLength(10);
+		expect(responses.filter((r) => r.status === 429)).toHaveLength(20);
+		const blocked = await login(phone, TEST_PASSPHRASE, "198.51.100.5");
+		expect(blocked.status).toBe(429);
+		expect(blocked.headers.get("retry-after")).toBe("900");
+		expect((await login(laptop)).status).toBe(200);
+		expect((await login()).status).toBe(200);
+		clock += 900_000 - 1;
+		expect((await login(phone)).status).toBe(429);
+		clock++;
+		expect((await login(phone)).status).toBe(200);
+	});
+
+	it("keeps device trust on change but forgets it on a server-side passphrase reset", async () => {
+		const { app } = await signedInApp(runtime, { limiter: createLoginLimiter({ overall: 1 }) });
+		const login = (passphrase: string, cookie = "") =>
+			app.request("/api/login", json({ passphrase }, { Cookie: cookie }));
+		const first = await login(TEST_PASSPHRASE);
+		const device = deviceCookie(first);
+		const next = "a different passphrase";
+		const changed = await app.request(
+			"/api/passphrase",
+			json(
+				{ current: TEST_PASSPHRASE, next },
+				{ Cookie: `${cookieFrom(first)}; ${device}`, Origin: TEST_ORIGIN },
+			),
+		);
+		expect(changed.status).toBe(204);
+		expect((await login("wrong")).status).toBe(401);
+		expect((await login(next)).status).toBe(429);
+		expect((await login(next, device)).status).toBe(200);
+
+		const cli = await openSecondDatabase(runtime.dataDir);
+		try {
+			const code = await resetPassphrase(cli.db, runtime.ctx.now().toISOString());
+			clock += 900_000;
+			const setup = await app.request("/api/setup", json({ code, passphrase: TEST_PASSPHRASE }));
+			const fresh = deviceCookie(setup);
+			expect((await login("wrong")).status).toBe(401);
+			expect((await login(TEST_PASSPHRASE, device)).status).toBe(429);
+			expect((await login(TEST_PASSPHRASE, fresh)).status).toBe(200);
+		} finally {
+			await cli.close();
+		}
 	});
 
 	it("admits only five of thirty concurrent sign-ins from one address", async () => {
@@ -335,6 +484,12 @@ describe("first-run setup and sign-in", () => {
 				json({ email: "owner@example.com", passphrase: "supabase-password" }),
 			);
 			expect(good.status).toBe(200);
+			const device = deviceCookie(good);
+			const renewed = await app.request(
+				"/api/login",
+				json({ email: "owner@example.com", passphrase: "supabase-password" }, { Cookie: device }),
+			);
+			expect(deviceCookie(renewed)).not.toBe(device);
 			const cookie = cookieFrom(good) ?? "";
 			expect((await app.request("/api/cards", { headers: { Cookie: cookie } })).status).toBe(200);
 
@@ -562,6 +717,13 @@ describe("an API token", () => {
 	it("is recognised without a cookie and without an origin", async () => {
 		const state = await client.anonymous("/api/session", { headers: bearer(read) });
 		expect(await state.json()).toMatchObject({ authenticated: true, via: "token", scope: "read" });
+		expect(state.headers.getSetCookie()).toEqual([]);
+		const login = await client.anonymous(
+			"/api/login",
+			json({ passphrase: TEST_PASSPHRASE }, bearer(write)),
+		);
+		expect(login.status).toBe(200);
+		expect(login.headers.getSetCookie().join(" ")).not.toContain("mn_device");
 		expect((await client.anonymous("/api/cards", { headers: bearer(read) })).status).toBe(200);
 		expect((await client.anonymous("/api/cards", { headers: bearer(write) })).status).toBe(200);
 	});
