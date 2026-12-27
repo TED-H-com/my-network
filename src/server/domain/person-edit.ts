@@ -115,7 +115,8 @@ export function cleanPersonEdit(edit: PersonEdit): PersonEdit {
 	const tags: TagEdit[] = [];
 	for (const tag of edit.tags) {
 		const name = tag.name.trim();
-		const key = `${tag.category}\n${matchKey(name)}`;
+		// Legacy script variants can be distinct tags. Resolve equivalent names by id below.
+		const key = `${tag.category}\n${name}`;
 		if (name === "" || seenTags.has(key)) continue;
 		seenTags.add(key);
 		tags.push({ name, category: tag.category, source: tag.source });

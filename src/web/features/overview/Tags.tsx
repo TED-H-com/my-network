@@ -3,7 +3,7 @@ import { Pencil, Plus } from "lucide-react";
 import { useState } from "react";
 import { Link } from "wouter";
 import { type TagSave, tagSaveSchema } from "../../../shared/api.ts";
-import { matchKey } from "../../../shared/bilingual.ts";
+import { hasMatchableText } from "../../../shared/bilingual.ts";
 import { parseFailure } from "../../../shared/failure.ts";
 import type { TagWithCount } from "../../../shared/model.ts";
 import { TAG_CATEGORIES } from "../../../shared/vocab.ts";
@@ -114,7 +114,7 @@ function TagForm({
 	const remove = useChange(overviewApi.deleteTag, close);
 	const merge = useChange((id: string) => overviewApi.mergeTag(target, id), close);
 	const busy = save.isPending || remove.isPending || merge.isPending;
-	const invalid = !tagSaveSchema.safeParse(form).success || !matchKey(form.name);
+	const invalid = !tagSaveSchema.safeParse(form).success || !hasMatchableText(form.name);
 	return (
 		<fieldset disabled={busy} className="min-w-0 space-y-3 py-3">
 			<form

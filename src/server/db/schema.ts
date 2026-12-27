@@ -251,7 +251,7 @@ export interface FaceRejectionTable {
 export interface TagTable {
 	id: string;
 	name: string;
-	/** `matchKey(name)`; unique together with the category. */
+	/** `matchKey(name)`, plus a newline and id for pre-existing collisions within a category. */
 	name_key: string;
 	category: TagCategory;
 	created_at: string;

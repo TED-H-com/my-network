@@ -269,10 +269,10 @@ describe("applyPersonEdit", () => {
 		const lines = row.search_text.split("\n");
 		expect(lines).toContain("王大明");
 		expect(lines).toContain("davidwang");
-		expect(lines).toContain("範例科技股份有限公司");
-		expect(lines).toContain("董事長");
+		expect(lines).toContain("范例科技股份有限公司");
+		expect(lines).toContain("董事长");
 		expect(lines).toContain("0912345678");
 		expect(lines).toContain("886912345678");
-		expect(lines).toContain("半導體");
+		expect(lines).toContain("半导体");
 	});
 });

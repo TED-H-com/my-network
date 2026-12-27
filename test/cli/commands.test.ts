@@ -231,11 +231,11 @@ it.each(["vcf", "csv", "google-csv", "json"])(
 			"--out",
 			"-",
 			"--tag",
-			"半導體",
+			"半导体",
 			"--tag",
 			"客戶",
 			"--query",
-			"王大明",
+			"王大明 范例科技",
 			...(format === "vcf" ? ["--vcard", "4.0", "--photos"] : []),
 		]);
 		expect(result.stderr).toBe("");

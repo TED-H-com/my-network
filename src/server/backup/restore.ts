@@ -1,6 +1,7 @@
 import type { InsertObject } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import type { Database, Queryable, Tx } from "../db/schema.ts";
+import { rebuildSearchKeys } from "../db/search-fold.ts";
 import {
 	type BackupSource,
 	checkCancelled,
@@ -66,7 +67,10 @@ export async function restoreBackup(
 		const { manifest } = archive;
 		const beforeLedger =
 			manifest.schemaVersion === "0001_initial" && options.schemaVersion === "0002_ai_usage";
-		if (manifest.schemaVersion !== options.schemaVersion && !beforeLedger) {
+		const beforeFold =
+			options.schemaVersion === "0003_search_fold" &&
+			["0001_initial", "0002_ai_usage"].includes(manifest.schemaVersion);
+		if (manifest.schemaVersion !== options.schemaVersion && !beforeLedger && !beforeFold) {
 			throw new AppError(
 				"conflict",
 				`Backup schema ${manifest.schemaVersion} does not match installation schema ${options.schemaVersion}`,
@@ -106,6 +110,7 @@ export async function restoreBackup(
 			for (const table of BACKUP_TABLES) {
 				report.rows[table.name] = await insertTable(tx, archive, table, options);
 			}
+			if (beforeFold) await rebuildSearchKeys(tx);
 			await reconcileSettings?.();
 			checkCancelled(options.signal);
 		});

@@ -75,16 +75,20 @@ export function probeFromDetail(person: PersonDetail): PersonProbe {
 	};
 }
 
+export function latinNameWords(name: string): string[] {
+	return name
+		.normalize("NFKC")
+		.split(/[\s\p{P}\p{S}]+/u)
+		.map(matchKey)
+		.filter((word) => word !== "");
+}
+
 /**
  * A Latin name may be printed in either order ("David Wang", "WANG David"). For short names every
  * order of the words is tried; a CJK name is compared as it stands.
  */
 function latinNameKeys(name: string): string[] {
-	const words = name
-		.normalize("NFKC")
-		.toLowerCase()
-		.split(/[\s\p{P}\p{S}]+/u)
-		.filter((word) => word !== "");
+	const words = latinNameWords(name);
 	if (words.length === 0) return [];
 	if (words.length > 3) return [words.join("")];
 	const orders = new Set<string>();

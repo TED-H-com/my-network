@@ -410,6 +410,17 @@ it("refuses a nonempty installation before writing any blobs", async () => {
 	expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
 });
 
+it("rebuilds pre-fold search keys when restoring a 0002 backup", async () => {
+	const { db } = source.ctx;
+	await applyPersonEdit(db, at, null, person({ local: "張偉" }), edit);
+	await db.updateTable("person").set({ name_key_local: "張偉", search_text: "張偉" }).execute();
+	await save();
+	await restoreBackup(target.ctx, path, { schemaVersion: "0003_search_fold" });
+	expect(await target.ctx.db.selectFrom("person").selectAll().execute()).toMatchObject([
+		{ name_local: "張偉", name_key_local: "张伟", search_text: "张伟" },
+	]);
+});
+
 it("names both schema versions in a conflict", async () => {
 	await save();
 	await expect(

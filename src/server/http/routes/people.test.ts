@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { relationship, wangFirstCard } from "../../../../test/helpers/drafts.ts";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../../test/helpers/images.ts";
-import { person, wangDaming } from "../../../../test/helpers/people.ts";
+import { contact, identity, person, wangDaming } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import { MOCK_API_KEY } from "../../../../tools/mock-upstream/server.ts";
 import { useMockUpstream, waitFor } from "../../../../tools/mock-upstream/testkit.ts";
@@ -10,6 +10,7 @@ import {
 	cardSummarySchema,
 	duplicateScanSchema,
 	mergeResultSchema,
+	organizationListSchema,
 	personListSchema,
 	type ServerEvent,
 	selfSchema,
@@ -73,6 +74,53 @@ describe("people over HTTP", () => {
 		});
 		expect(await get(created.id)).toEqual(saved);
 	});
+
+	const traditional = { name: "張偉", org: "臺灣積體電路", tag: "半導體", address: "信義區廣場" };
+	const simplified = { name: "张伟", org: "台湾积体电路", tag: "半导体", address: "信义区广场" };
+	it.each([
+		[traditional, simplified],
+		[simplified, traditional],
+	])(
+		"finds people, organizations, tags and contact text across scripts (%s)",
+		async (stored, query) => {
+			const saved = await create(
+				person(
+					{ local: stored.name },
+					{
+						identities: [identity({ local: stored.org }, [])],
+						contacts: [contact("address", stored.address)],
+						tags: [{ name: stored.tag, category: "industry", source: "user" }],
+					},
+				),
+			);
+			await create(person({ local: "李明" }));
+			for (const term of Object.values(query)) {
+				expect(await list(`q=${encodeURIComponent(term)}`)).toMatchObject({
+					total: 1,
+					items: [{ id: saved.id, name: { local: stored.name } }],
+				});
+			}
+			const response = await client.request(
+				`/api/organizations?q=${encodeURIComponent(query.org)}`,
+			);
+			expect(organizationListSchema.parse(await response.json())).toMatchObject({
+				total: 1,
+				items: [{ name: { local: stored.org } }],
+			});
+			const clash = await client.request("/api/tags", {
+				method: "POST",
+				body: JSON.stringify({ name: query.tag, category: "industry" }),
+			});
+			expect(clash.status).toBe(409);
+			expect(await clash.json()).toMatchObject({
+				error: { details: { tagId: saved.tags[0]?.id } },
+			});
+			expect(await get(saved.id)).toMatchObject({
+				contacts: [{ value: stored.address }],
+				tags: [{ name: stored.tag }],
+			});
+		},
+	);
 
 	it("returns the owner's profile separately and follows archive and restore", async () => {
 		expect(await self()).toBeNull();

@@ -235,6 +235,23 @@ test("AI link asks once, shows filters, pages and navigates without rebilling", 
 	await layout(page);
 });
 
+test("a Simplified query finds a Traditional name and preserves the spelling", async ({
+	installation,
+	page,
+}) => {
+	await seed(installation, "張偉");
+	await seed(installation, "李明");
+	await page.goto("/people");
+	const list = page.getByRole("region", { name: "聯絡人", exact: true });
+	await expect(list.getByText("李明", { exact: true })).toBeVisible();
+	await list.getByRole("searchbox").fill("张伟");
+	await button(list, "搜尋").click();
+	await expect(page).toHaveURL(/q=/);
+	await expect(list.getByText("李明", { exact: true })).toHaveCount(0);
+	await expect(list.getByText("張偉", { exact: true })).toBeVisible();
+	await layout(page);
+});
+
 test("keyword search, filter chips, selection, bulk tagging and canceling a billed operation", async ({
 	installation,
 	page,

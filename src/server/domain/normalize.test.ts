@@ -96,7 +96,7 @@ describe("normalizeContact", () => {
 		const a = normalizeContact("address", "台北市信義區信義路五段７號 89樓", "TW");
 		const b = normalizeContact("address", "台北市信義區信義路五段7號89樓", "TW");
 		expect(a.normalized).toBe(b.normalized);
-		expect(a.normalized).toBe("台北市信義區信義路五段7號89樓");
+		expect(a.normalized).toBe("台北市信义区信义路五段7号89楼");
 	});
 
 	it("normalises handles", () => {
