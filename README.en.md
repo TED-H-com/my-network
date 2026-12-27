@@ -318,7 +318,13 @@ until you edit that entry here again. **Decide later** keeps
 the question open and skips the person on subsequent sends. Matching edits need no decision.
 
 After you merge two people linked to different Google contacts, the next send asks in Review whether to delete
-the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion.
+the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion. Wait for Google
+to finish deleting before undoing the merge. If you stopped sending a contact, merging and undoing keep
+that choice. You won’t be asked to delete a stopped contact.
+
+Undo restores unanswered Google questions that still apply, including **Decide later**. If you recreated
+an inherited Google contact, the new contact stays with the person you kept. The next send asks what to
+do about the restored person’s missing contact before creating anything for them.
 
 A contact stays linked when its Google resource name changes. If several people share one Google contact,
 Review asks whether to stop sending or create a separate contact. When ownership is unclear, My Network

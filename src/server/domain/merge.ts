@@ -1,18 +1,27 @@
+import { createHash } from "node:crypto";
 import { matchKey, organizationKey } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject } from "../../shared/review.ts";
-import { GOOGLE_CONTACT_REVIEW_KINDS, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
+import {
+	GOOGLE_CONTACT_REVIEW_KINDS,
+	GOOGLE_REVIEW_KINDS,
+	isGoogleReview,
+} from "../../shared/vocab.ts";
+import { DEFAULT_TIMEOUT_MS } from "../ai/retry.ts";
 import type { AppContext } from "../context.ts";
 import type {
 	ContactPointTable,
+	GoogleLinkTable,
 	IdentityTable,
 	OrganizationTable,
 	PersonTable,
 	Queryable,
+	ReviewItemTable,
 	Tx,
 } from "../db/schema.ts";
 import { chunk, writeTransaction } from "../db/util.ts";
+import { googlePerson } from "../google/mapping.ts";
 import { latestMerge, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import {
@@ -23,8 +32,9 @@ import {
 	sameTitle,
 } from "./identity-merge.ts";
 import { organizationSearchText, refreshOrganizationMembers } from "./organizations.ts";
-import { loadConfirmedAvatar, refreshPersonSearch } from "./people-read.ts";
+import { loadConfirmedAvatar, loadPersonDetails, refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems, reviewPayload } from "./review.ts";
+import { readSetting } from "./settings.ts";
 
 /**
  * Merging two records of the same person, and taking a merge back.
@@ -62,7 +72,17 @@ interface FieldChange<T> {
 	after: Partial<T>;
 }
 
+interface DismissedGoogleReview {
+	id: string;
+	kind: (typeof GOOGLE_REVIEW_KINDS)[number];
+	deferred: boolean;
+	fingerprint: string | null;
+}
+
 export interface PersonMergeRecord {
+	googleLinkBeforeMerge?: GoogleLinkTable;
+	googleLinkAccount?: string | null;
+	dismissedGoogleReviews?: DismissedGoogleReview[];
 	inheritedGoogleLink?: boolean;
 	inheritedStoppedGoogleLink?: boolean;
 	version: 1;
@@ -557,15 +577,76 @@ async function inheritGoogleLink(tx: Tx, { keptId, mergedId }: MergePair) {
 		.updateTable("google_link")
 		.set({ person_id: keptId })
 		.where("person_id", "=", mergedId)
-		.returning("deleted_in_google")
+		.returningAll()
 		.executeTakeFirst();
 }
 
-async function moveOpenReviews(tx: Tx, { keptId, mergedId }: MergePair, at: string) {
-	// A conflict must compare the merged values on the next send.
-	await closeReviewItems(tx, at, { personId: mergedId, kind: GOOGLE_REVIEW_KINDS }, "dismissed", {
-		keptId,
-	});
+// Keep only a fingerprint of the question and its inputs in history. The original
+// payload remains on the review row. An answer still rechecks Google before writing.
+async function googleReviewState(tx: Tx, row: ReviewItemTable, personId: string) {
+	if (!isGoogleReview(row.kind) || row.person_id !== personId) return null;
+	const payload = reviewPayload(row, row.kind);
+	const linkFor = (id: string) =>
+		tx.selectFrom("google_link").selectAll().where("person_id", "=", id).executeTakeFirst();
+	const link = await linkFor(personId);
+	if (!link || link.deleted_in_google) return null;
+	const hash = createHash("sha256").update(row.payload_json).update(JSON.stringify(link));
+	if ("mergedId" in payload) {
+		const extra = await linkFor(payload.mergedId);
+		if (
+			!extra ||
+			extra.deleted_in_google ||
+			extra.keep_after_merge ||
+			extra.resource_name !== payload.linkedResourceName ||
+			(await currentPersonId(tx, payload.mergedId)) !== personId
+		)
+			return null;
+		hash.update(JSON.stringify(extra));
+	} else {
+		if (link.resource_name !== payload.resourceName) return null;
+		if ("mergedWith" in payload && payload.mergedWith) {
+			const peer = await linkFor(payload.mergedWith.personId);
+			if (!peer) return null;
+			hash.update(JSON.stringify(peer));
+		}
+		if (row.kind === "google_conflict") {
+			const [person] = await loadPersonDetails(tx, [personId]);
+			if (!person) return null;
+			const mapped = googlePerson(person, (await readSetting(tx, "preferences")).language);
+			// Merge and undo advance the edit version even for an exact round trip.
+			hash.update(JSON.stringify({ ...mapped, updatedAt: undefined }));
+		}
+	}
+	return hash.digest("hex");
+}
+
+async function dismissGoogleReviews(tx: Tx, { keptId, mergedId }: MergePair, at: string) {
+	const rows = await tx
+		.selectFrom("review_item")
+		.selectAll()
+		.where("person_id", "=", mergedId)
+		.where("status", "=", "open")
+		.where("kind", "in", GOOGLE_REVIEW_KINDS)
+		.execute();
+	const dismissed: DismissedGoogleReview[] = [];
+	for (const row of rows) {
+		if (!isGoogleReview(row.kind)) continue;
+		const payload = reviewPayload(row, row.kind);
+		dismissed.push({
+			id: row.id,
+			kind: row.kind,
+			deferred: "deferred" in payload && payload.deferred,
+			fingerprint: await googleReviewState(tx, row, mergedId),
+		});
+	}
+	if (rows.length)
+		await closeReviewItems(tx, at, { personId: mergedId, kind: GOOGLE_REVIEW_KINDS }, "dismissed", {
+			keptId,
+		});
+	return dismissed;
+}
+
+async function moveOpenReviews(tx: Tx, { keptId, mergedId }: MergePair) {
 	const reviewItemIds = (
 		await tx
 			.selectFrom("review_item")
@@ -661,6 +742,7 @@ export async function mergePeople(
 	return ctx.db.transaction().execute(async (tx) => {
 		const pair = { keptId, mergedId };
 		const { kept, merged, mergedStatus, fields } = await loadMergePeople(tx, pair);
+		const dismissed = await dismissGoogleReviews(tx, pair, at);
 		const rows = await loadMergeRoles(tx, pair);
 		const moves = await mergePersonRoles(tx, keptId, rows, at);
 		moves.contacts.push(...(await movePersonalContacts(tx, keptId, rows, at)));
@@ -677,7 +759,7 @@ export async function mergePeople(
 			{ answer: "merged", keptId, mergeId },
 		);
 		const inheritedGoogleLink = await inheritGoogleLink(tx, pair);
-		const reviewItemIds = await moveOpenReviews(tx, pair, at);
+		const reviewItemIds = await moveOpenReviews(tx, pair);
 		const record: PersonMergeRecord = {
 			version: 1,
 			...pair,
@@ -690,7 +772,12 @@ export async function mergePeople(
 			tagIds,
 		};
 		if (merged.avatar_face_id !== null) record.mergedAvatarFaceId = merged.avatar_face_id;
-		if (inheritedGoogleLink) record.inheritedGoogleLink = true;
+		if (dismissed.length) record.dismissedGoogleReviews = dismissed;
+		if (inheritedGoogleLink) {
+			record.inheritedGoogleLink = true;
+			record.googleLinkBeforeMerge = { ...inheritedGoogleLink, person_id: mergedId };
+			record.googleLinkAccount = (await readSetting(tx, "googleRun")).linkEmail;
+		}
 		if (inheritedGoogleLink?.deleted_in_google) record.inheritedStoppedGoogleLink = true;
 		await writeMergedPeople(tx, record, kept, merged, at);
 		await logPersonMerge(tx, record, merged, actor, at, mergeId);
@@ -749,12 +836,50 @@ async function loadPersonMerge(tx: Tx, mergedId: string, mergeId?: string) {
 	return { kept, merged, keptId, record };
 }
 
-async function returnGoogleLink(tx: Tx, { keptId, mergedId }: MergePair, at: string) {
-	await tx
+// Like the Google lease, a pending external write is installation-local. A
+// second merge can dismiss or retarget its question while DELETE is outstanding.
+export const googleDeleteKey = (mergedId: string) => `google_delete:${mergedId}`;
+const googleDeleteReservationMs = DEFAULT_TIMEOUT_MS + 10_000;
+export const googleDeleteCutoff = (now: Date) =>
+	new Date(now.getTime() - googleDeleteReservationMs).toISOString();
+
+async function checkGoogleDelete(tx: Tx, mergedId: string, now: Date) {
+	const key = googleDeleteKey(mergedId);
+	const reservation = await tx
+		.selectFrom("auth_secret")
+		.select("updated_at")
+		.where("key", "=", key)
+		.executeTakeFirst();
+	if (!reservation) return;
+	if (reservation.updated_at > googleDeleteCutoff(now))
+		throw new AppError(
+			"conflict",
+			"Google is deleting this contact. Try undo again when it finishes.",
+			{
+				details: { reason: "google_delete_in_progress" },
+			},
+		);
+	await tx.deleteFrom("auth_secret").where("key", "=", key).execute();
+}
+
+async function returnGoogleLink(tx: Tx, record: PersonMergeRecord, at: string) {
+	const { keptId, mergedId, googleLinkBeforeMerge: original } = record;
+	// Starting over with a different account intentionally forgets all the old links.
+	if (original && (await readSetting(tx, "googleRun")).linkEmail !== record.googleLinkAccount)
+		return false;
+	let move = tx
 		.updateTable("google_link")
 		.set({ person_id: mergedId })
-		.where("person_id", "=", keptId)
-		.execute();
+		.where("person_id", "=", keptId);
+	// Older records only know that a link moved.
+	if (original) move = move.where("resource_name", "=", original.resource_name);
+	const returned = await move.returning("person_id").executeTakeFirst();
+	if (original && !returned) {
+		// A replacement belongs to the keeper. Restore the missing name so the
+		// next lookup asks the owner before creating anything for the other person.
+		await tx.insertInto("google_link").values(original).execute();
+		return false;
+	}
 	await closeReviewItems(
 		tx,
 		at,
@@ -762,9 +887,34 @@ async function returnGoogleLink(tx: Tx, { keptId, mergedId }: MergePair, at: str
 		"dismissed",
 		{ mergedId },
 	);
+	return true;
 }
 
-async function undoMergedGoogleContact(tx: Tx, { keptId, mergedId }: MergePair, at: string) {
+async function restoreGoogleReviews(tx: Tx, record: PersonMergeRecord) {
+	const { keptId, mergedId } = record;
+	for (const saved of record.dismissedGoogleReviews ?? []) {
+		if (!saved.fingerprint) continue;
+		const row = await tx
+			.selectFrom("review_item")
+			.selectAll()
+			.where("id", "=", saved.id)
+			.where("kind", "=", saved.kind)
+			.where("status", "=", "dismissed")
+			.where("person_id", "=", mergedId)
+			.where("resolution_json", "=", JSON.stringify({ keptId }))
+			.executeTakeFirst();
+		if (!row || (await googleReviewState(tx, row, mergedId)) !== saved.fingerprint) continue;
+		await tx
+			.updateTable("review_item")
+			.set({ status: "open", resolution_json: null, resolved_at: null })
+			.where("id", "=", row.id)
+			.execute();
+	}
+}
+
+async function undoMergedGoogleContact(tx: Tx, record: PersonMergeRecord, at: string) {
+	const { keptId, mergedId } = record;
+	const unchanged = !record.inheritedGoogleLink || (await returnGoogleLink(tx, record, at));
 	// An outer undo can also move earlier merges back under their original person.
 	const open = await tx
 		.selectFrom("review_item")
@@ -784,7 +934,10 @@ async function undoMergedGoogleContact(tx: Tx, { keptId, mergedId }: MergePair, 
 		.where("person_id", "=", mergedId)
 		.returning("person_id")
 		.executeTakeFirst();
-	if (restored) return false;
+	if (restored) {
+		if (unchanged) await restoreGoogleReviews(tx, record);
+		return false;
+	}
 	const question = await tx
 		.selectFrom("review_item")
 		.select("resolution_json")
@@ -1021,7 +1174,7 @@ export async function undoMergePeople(
 	return ctx.db.transaction().execute(async (tx) => {
 		const { kept, merged, keptId, record } = await loadPersonMerge(tx, mergedId, mergeId);
 		const pair = { keptId, mergedId };
-		if (record.inheritedGoogleLink) await returnGoogleLink(tx, pair, at);
+		await checkGoogleDelete(tx, mergedId, ctx.now());
 		await restoreCardLinks(tx, record.cardLinks);
 		await returnWholeRoles(tx, pair, record.identities, at);
 		await returnTitles(tx, record.titles, at);
@@ -1030,7 +1183,7 @@ export async function undoMergePeople(
 		await removeMergeCopies(tx, keptId, record);
 		await returnMediaAndReviews(tx, pair, record);
 		await writeUnmergedPeople(tx, pair, kept, merged, record, at);
-		const deleted = await undoMergedGoogleContact(tx, pair, at);
+		const deleted = await undoMergedGoogleContact(tx, record, at);
 		await logPersonUnmerge(tx, pair, actor, at);
 		return deleted ? { keptId, googleContactDeleted: true } : { keptId };
 	});

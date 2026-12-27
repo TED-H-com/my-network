@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { openSqlite } from "../../src/server/db/connect.ts";
+import { googleDeleteKey } from "../../src/server/domain/merge.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { contact, identity, person } from "../helpers/people.ts";
 import { expect, test } from "./support/fixtures.ts";
@@ -7,10 +8,9 @@ import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
 test.use({ google: true });
 
-// Hold the installation's lease so both screens receive the server's real 503.
-async function withGoogleLease(dataDir: string, check: () => Promise<void>) {
+// Hold the same lease or reservation as a running Google request.
+async function withGoogleLease(dataDir: string, check: () => Promise<void>, key = "google_busy") {
 	const store = openSqlite(join(dataDir, "my-network.db"));
-	const key = "google_busy";
 	const owner = "browser-test";
 	try {
 		await store.db
@@ -27,6 +27,48 @@ async function withGoogleLease(dataDir: string, check: () => Promise<void>) {
 		await store.close();
 	}
 }
+
+test("explains why undo waits for Google deletion in both languages", async ({
+	installation,
+	page,
+}) => {
+	const { api, dataDir } = installation;
+	async function add(latin: string) {
+		const result = await api.post("/api/people", {
+			data: { edit: person({ latin }), baseUpdatedAt: null },
+		});
+		return personDetailSchema.parse(await result.json());
+	}
+	const kept = await add("Alex");
+	const source = await add("Taylor");
+	expect(
+		(await api.post(`/api/people/${kept.id}/merge`, { data: { mergedId: source.id } })).ok(),
+	).toBe(true);
+	await page.goto(`/people/${source.id}`);
+	await withGoogleLease(
+		dataDir,
+		async () => {
+			for (const [undo, confirm, message] of [
+				["取消合併", "確認", "Google 正在刪除這筆聯絡人，請等刪除完成後再取消合併。"],
+				[
+					"Undo merge",
+					"Confirm",
+					"Google is deleting this contact. Try undoing the merge again when deletion finishes.",
+				],
+			] as const) {
+				await page.getByRole("button", { name: undo, exact: true }).click();
+				await page.getByRole("dialog").getByRole("button", { name: confirm, exact: true }).click();
+				await expect(page.getByText(message)).toBeVisible();
+				await expectNoHorizontalOverflow(page);
+				if (undo === "取消合併") {
+					await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+					await page.reload();
+				}
+			}
+		},
+		googleDeleteKey(source.id),
+	);
+});
 
 test("reviews just the differing Google subfields and a deleted contact in both languages", async ({
 	installation,

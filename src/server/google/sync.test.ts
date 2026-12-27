@@ -2599,13 +2599,22 @@ describe("Google Contacts", () => {
 			]);
 		});
 
-		it("checks stopped merged links and forgets only an explicit NOT_FOUND", async () => {
-			const { ctx, merged, kept, google } = await merge();
+		it("skips stopped extras even when their Google contact still exists", async () => {
+			const { ctx, merged, google } = await merge();
 			await ctx.db
 				.updateTable("google_link")
 				.set({ deleted_in_google: 1 })
 				.where("person_id", "=", merged.person_id)
 				.execute();
+			await send();
+			google.deleteContact(merged.resource_name);
+			await send();
+			expect(await questions()).toEqual([]);
+			expect(await links()).toHaveLength(2);
+		});
+
+		it("forgets an active extra only on explicit NOT_FOUND", async () => {
+			const { merged, kept, google } = await merge();
 			control().enqueue(
 				{},
 				{},

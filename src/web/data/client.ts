@@ -64,17 +64,15 @@ export function errorFromResponse(status: number, body: unknown, headers?: Heade
 				? "rate_limited"
 				: "internal";
 	// LanguageProvider reflects the active language on <html>, even when storage is disabled.
-	const message =
-		code === "busy"
-			? translate(
-					resolveInitialLanguage(null, globalThis.document?.documentElement.lang),
-					isRecord(error?.details) && error.details.reason === "google_busy"
-						? "admin.googleBusy"
-						: "common.databaseBusy",
-				)
-			: typeof error?.message === "string"
-				? error.message
-				: `HTTP ${status}`;
+	const language = resolveInitialLanguage(null, globalThis.document?.documentElement.lang);
+	let message = typeof error?.message === "string" ? error.message : `HTTP ${status}`;
+	if (code === "busy")
+		message = translate(
+			language,
+			details.reason === "google_busy" ? "admin.googleBusy" : "common.databaseBusy",
+		);
+	if (code === "conflict" && details.reason === "google_delete_in_progress")
+		message = translate(language, "people.undoGoogleDeleting");
 	return new ApiError(
 		code,
 		message,
