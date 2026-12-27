@@ -1,6 +1,11 @@
-import { UpdateQueryNode } from "kysely";
+import { type QueryId, UpdateQueryNode } from "kysely";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import {
+	createTestRuntime,
+	TEST_DIALECT,
+	type TestRuntime,
+} from "../../../test/helpers/runtime.ts";
+import { withSqliteWriter } from "../../../test/helpers/sqlite.ts";
 import { Hold } from "../../../test/helpers/staging.ts";
 import { AppError } from "../../shared/errors.ts";
 import {
@@ -30,6 +35,91 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	await runtime.dispose();
+});
+
+it.skipIf(TEST_DIALECT !== "sqlite")(
+	"checks an idle queue without waiting for the SQLite writer",
+	async () => {
+		const { db, databaseLocation } = runtime.ctx;
+		const { id } = await enqueueJob(db, at(), {
+			kind: "read",
+			payload: null,
+			runAfter: new Date(clock + 1_000).toISOString(),
+		});
+		const elapsed = await withSqliteWriter(databaseLocation, async () => {
+			expect(await claim()).toBeNull();
+		});
+		expect(elapsed).toBeLessThan(1_000);
+		clock += 1_000;
+		expect((await claim())?.id).toBe(id);
+	},
+);
+
+function traceClaims() {
+	const statements: string[] = [];
+	// Kysely transforms subqueries too. Count only statements sent to the database.
+	const kinds = new WeakMap<QueryId, string>();
+	const db = runtime.ctx.db.withPlugin({
+		transformQuery({ node, queryId }) {
+			kinds.set(queryId, node.kind);
+			return node;
+		},
+		async transformResult({ result, queryId }) {
+			statements.push(kinds.get(queryId) ?? "unknown");
+			return result;
+		},
+	});
+	return {
+		statements,
+		check: () =>
+			claimJob({ ...runtime.ctx, db }, at(), { workerId: "w2", leaseMs: 1_000, kinds: ["read"] }),
+	};
+}
+
+it("uses one read and no writes when this pool has no unblocked job due", async () => {
+	const { db } = runtime.ctx;
+	const { statements, check } = traceClaims();
+	expect(await check()).toBeNull();
+	expect(statements).toEqual(["SelectQueryNode"]);
+
+	const prior = await enqueueJob(db, at(), { kind: "read", payload: null });
+	expect((await claim("w1", 1_000))?.id).toBe(prior.id);
+	const follow = await enqueueJob(db, at(), { kind: "read", payload: null, afterJobId: prior.id });
+	await enqueueJob(db, at(), { kind: "prepare", payload: null });
+	await enqueueJob(db, at(), {
+		kind: "read",
+		payload: null,
+		runAfter: new Date(clock + 2_000).toISOString(),
+	});
+	clock += 1_000;
+	statements.length = 0;
+	expect(await check()).toBeNull();
+	expect(statements).toEqual(["SelectQueryNode"]);
+
+	await completeJob(db, at(), prior.id, "w1", null);
+	statements.length = 0;
+	expect((await check())?.id).toBe(follow.id);
+	expect(statements).toEqual(["SelectQueryNode", "UpdateQueryNode"]);
+});
+
+it("gives up dead jobs across pools and claims a newly unblocked job in the same check", async () => {
+	const { db } = runtime.ctx;
+	const { statements, check } = traceClaims();
+	const first = await enqueueJob(db, at(), { kind: "read", payload: null, maxAttempts: 1 });
+	await claim("w1", 1_000);
+	clock += 1_001;
+	expect(await check()).toBeNull();
+	expect((await getJob(db, first.id)).status).toBe("failed");
+	expect(statements).toEqual(["SelectQueryNode", "UpdateQueryNode"]);
+
+	const prior = await enqueueJob(db, at(), { kind: "prepare", payload: null, maxAttempts: 1 });
+	await claim("w1", 1_000);
+	const follow = await enqueueJob(db, at(), { kind: "read", payload: null, afterJobId: prior.id });
+	clock += 1_001;
+	statements.length = 0;
+	expect((await check())?.id).toBe(follow.id);
+	expect((await getJob(db, prior.id)).status).toBe("failed");
+	expect(statements).toEqual(["SelectQueryNode", "UpdateQueryNode", "UpdateQueryNode"]);
 });
 
 it("hands out jobs oldest first, each to one worker only", async () => {

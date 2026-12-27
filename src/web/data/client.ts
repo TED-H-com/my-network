@@ -41,12 +41,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export const SESSION_ENDED = "my-network-session-ended";
 
 /** Turns a non-2xx answer into an `ApiError`, reading the server's `{ error }` body when present. */
-export function errorFromResponse(status: number, body: unknown): ApiError {
+export function errorFromResponse(status: number, body: unknown, headers?: Headers): ApiError {
 	if (status === 401 && typeof window !== "undefined") {
 		window.dispatchEvent(new Event(SESSION_ENDED));
 	}
 	const error = isRecord(body) && isRecord(body.error) ? body.error : undefined;
-	const code = isErrorCode(error?.code) ? error.code : status === 401 ? "unauthorized" : "internal";
+	// The API sends delay-seconds in both places. HEAD responses have no JSON body.
+	const header = headers?.get("Retry-After");
+	const seconds = header && /^\d+$/.test(header) ? Number(header) : NaN;
+	const details = isRecord(error?.details) ? error.details : {};
+	const code = isErrorCode(error?.code)
+		? error.code
+		: status === 401
+			? "unauthorized"
+			: status === 429 && Number.isFinite(seconds)
+				? "rate_limited"
+				: "internal";
 	// LanguageProvider reflects the active language on <html>, even when storage is disabled.
 	const message =
 		code === "busy"
@@ -57,7 +67,12 @@ export function errorFromResponse(status: number, body: unknown): ApiError {
 			: typeof error?.message === "string"
 				? error.message
 				: `HTTP ${status}`;
-	return new ApiError(code, message, status, isRecord(error?.details) ? error.details : {});
+	return new ApiError(
+		code,
+		message,
+		status,
+		Number.isFinite(seconds) ? { ...details, retryAfterSeconds: seconds } : details,
+	);
 }
 
 async function send(path: string, init: RequestInit | undefined): Promise<Response> {
@@ -88,7 +103,7 @@ export async function request<T>(
 ): Promise<T> {
 	const response = await send(path, init);
 	const body = parseBody(await response.text());
-	if (!response.ok) throw errorFromResponse(response.status, body);
+	if (!response.ok) throw errorFromResponse(response.status, body, response.headers);
 	return schema.parse(body);
 }
 
@@ -96,7 +111,7 @@ export async function request<T>(
 export async function requestNoContent(path: string, init?: RequestInit): Promise<void> {
 	const response = await send(path, init);
 	const text = await response.text();
-	if (!response.ok) throw errorFromResponse(response.status, parseBody(text));
+	if (!response.ok) throw errorFromResponse(response.status, parseBody(text), response.headers);
 }
 
 /** Request options for a JSON body. */

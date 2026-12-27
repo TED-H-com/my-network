@@ -27,10 +27,27 @@ import { subscribeSwUpdate } from "./swRegistration.ts";
 
 const DevGalleryPage = import.meta.env.DEV ? lazy(() => import("../pages/DevGallery.tsx")) : null;
 
-/** Retries only what may pass on a second try: a dropped connection or a server error. */
+/** Limit each wait to a minute so a long provider cooldown cannot stall an interactive query. */
+function requestedDelay(error: ApiError): number | undefined {
+	if (error.code !== "busy" && error.code !== "rate_limited" && error.status !== 503)
+		return undefined;
+	const seconds = error.details.retryAfterSeconds;
+	return typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0
+		? Math.min(seconds * 1000, 60_000)
+		: undefined;
+}
+
+function retryDelay(failureCount: number, error: unknown): number {
+	const delay = error instanceof ApiError ? requestedDelay(error) : undefined;
+	// TanStack Query's default exponential backoff for failures without a server delay.
+	return delay ?? Math.min(1000 * 2 ** failureCount, 30_000);
+}
+
+/** Only retry a rate limit when the server says when to try again. */
 export function shouldRetry(failureCount: number, error: unknown): boolean {
 	if (failureCount >= 2) return false;
 	if (!(error instanceof ApiError)) return failureCount < 1;
+	if (error.code === "rate_limited") return requestedDelay(error) !== undefined;
 	return error.code === "network" || error.status >= 500;
 }
 
@@ -40,6 +57,7 @@ export function createDefaultQueryClient(): QueryClient {
 			queries: {
 				staleTime: 15_000,
 				retry: shouldRetry,
+				retryDelay,
 			},
 		},
 	});

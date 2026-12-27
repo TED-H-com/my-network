@@ -126,7 +126,11 @@ export const exportFiles = ["contacts.vcf", "contacts.csv", "contacts.json", "go
 async function fileResponse(path: string, init: RequestInit) {
 	const response = await fetch(path, { credentials: "same-origin", ...init });
 	if (!response.ok)
-		throw errorFromResponse(response.status, await response.json().catch(() => null));
+		throw errorFromResponse(
+			response.status,
+			await response.json().catch(() => null),
+			response.headers,
+		);
 	return response;
 }
 

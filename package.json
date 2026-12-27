@@ -39,6 +39,8 @@
   ],
   "scripts": {
     "bench": "node tools/bench/main.ts",
+    "face-eval": "node tools/face-eval/main.ts",
+    "face-eval:download": "node tools/face-eval/download.ts",
     "showcase": "node tools/showcase/main.ts",
     "dev:server": "node --watch src/cli/main.ts serve",
     "dev:web": "vite",
