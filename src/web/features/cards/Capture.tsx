@@ -9,7 +9,7 @@ import {
 import { localDate } from "../../../shared/ids.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { useSubmission } from "../../data/submission.ts";
-import { type Capture as CaptureInput, uploads } from "../../data/uploads.ts";
+import { prepareUpload, type Upload, type UploadReceipt, uploads } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button, Card, cx, ErrorState } from "../../ui/index.ts";
 import { RelationshipFields, useOnline, useProvider } from "./shared.tsx";
@@ -138,37 +138,30 @@ function useCapture() {
 		};
 	});
 
-	const [key, setKey] = useState("");
-	const [id, setId] = useState("");
-	const activeKey = useRef("");
-	useEffect(
-		() =>
-			uploads.onSuccess((clientKey, cardId) => {
-				if (clientKey === activeKey.current) setId(cardId);
-			}),
-		[],
-	);
+	const [receipt, setReceipt] = useState<UploadReceipt>();
 	const step = steps[index] ?? "front";
 	const enqueue = useSubmission({
 		networkMode: "always",
 		gcTime: 0,
-		mutationFn: (input: CaptureInput) => uploads.add(input),
-		onSuccess: (clientKey) => {
-			activeKey.current = clientKey;
-			setKey(clientKey);
+		mutationFn: async (item: Upload) => {
+			const result = { clientKey: item.clientKey, id: "" };
+			await uploads.add(item, result);
+			return result;
+		},
+		onSuccess: (result) => {
+			setReceipt(result);
 			setFiles({});
 		},
 	});
 	function save(details = relationship) {
-		if (files.front) enqueue.mutate({ ...files, front: files.front, relationship: details });
+		if (files.front)
+			enqueue.mutate(prepareUpload({ ...files, front: files.front, relationship: details }));
 	}
 
 	function restart() {
 		enqueue.reset();
 		setIndex(0);
-		activeKey.current = "";
-		setKey("");
-		setId("");
+		setReceipt(undefined);
 	}
 
 	return {
@@ -180,9 +173,8 @@ function useCapture() {
 		relationship,
 		setRelationship,
 		saving: enqueue.isPending,
-		error: enqueue.isError,
-		key,
-		id,
+		retry: enqueue.isError ? () => enqueue.mutate(enqueue.variables) : undefined,
+		receipt,
 		step,
 		save,
 		restart,
@@ -191,29 +183,25 @@ function useCapture() {
 
 type CaptureState = ReturnType<typeof useCapture>;
 
-function CaptureResult({
-	clientKey,
-	id,
-	restart,
-	view,
-}: Pick<CaptureState, "id" | "restart"> & { clientKey: string; view: () => void }) {
+function CaptureResult({ receipt, restart }: { receipt: UploadReceipt; restart: () => void }) {
 	const t = useT();
+	const [, go] = useLocation();
 	const online = useOnline();
 	const { items } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
-	const item = items.find((row) => row.clientKey === clientKey);
+	const { clientKey, id } = receipt;
+	const waiting = !id && items.some((row) => row.clientKey === clientKey && row.nextAt !== null);
 	return (
 		<div className="grid gap-4 text-center py-4" aria-live="polite">
 			{id ? (
 				<>
 					<CheckCircle2 size={44} className="mx-auto text-success-700" />
 					<h2 className="text-xl font-semibold">{t("capture.sent")}</h2>
-					<Button size="lg" onClick={view}>
+					<Button size="lg" onClick={() => go(`/cards/${id}`)}>
 						{t("capture.view")}
 					</Button>
 				</>
 			) : (
-				item &&
-				item.nextAt !== null && (
+				waiting && (
 					<h2 className="text-xl font-semibold">
 						{t(online ? "capture.waiting" : "capture.local")}
 					</h2>
@@ -314,8 +302,7 @@ function CaptureActions({ capture }: { capture: CaptureState }) {
 
 function CaptureStep({ capture }: { capture: CaptureState }) {
 	const t = useT();
-	const { provider, files, setFiles, relationship, setRelationship, saving, step, error, save } =
-		capture;
+	const { provider, files, setFiles, relationship, setRelationship, saving, step, retry } = capture;
 	return (
 		<>
 			{step === "relationship" ? (
@@ -337,12 +324,12 @@ function CaptureStep({ capture }: { capture: CaptureState }) {
 					onPick={(file) => setFiles({ ...files, [step]: file })}
 				/>
 			)}
-			{error && (
+			{retry && (
 				<ErrorState
 					compact
 					title={t("capture.storage")}
 					description={t("errors.storage")}
-					onRetry={() => void save()}
+					onRetry={retry}
 				/>
 			)}
 		</>
@@ -351,26 +338,20 @@ function CaptureStep({ capture }: { capture: CaptureState }) {
 
 export default function Capture() {
 	const t = useT();
-	const [, go] = useLocation();
 	const capture = useCapture();
-	const { key, id, restart } = capture;
+	const { receipt, restart } = capture;
 	usePageHeader({ title: t("nav.capture"), back: "/cards" });
 	return (
 		<div className="mx-auto max-w-lg space-y-4">
 			<UploadBridge />
 			<UploadStatus
 				onDiscard={(discarded) => {
-					if (discarded === key) restart();
+					if (discarded === receipt?.clientKey) restart();
 				}}
 			/>
 			<Card className="space-y-5">
-				{key ? (
-					<CaptureResult
-						clientKey={key}
-						id={id}
-						restart={restart}
-						view={() => go(`/cards/${id}`)}
-					/>
+				{receipt ? (
+					<CaptureResult receipt={receipt} restart={restart} />
 				) : (
 					<>
 						<CaptureProgress index={capture.index} step={capture.step} />

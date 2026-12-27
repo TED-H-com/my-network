@@ -197,7 +197,12 @@ queuing work so a photo or reading that just finished is left alone. If a job en
 is still waiting, the server marks that step as failed so you can retry it.
 
 **Upload queue.** Select the unsent count to see the queue. Uploads resume from any screen when you reconnect.
-Each card respects the server’s retry time, even after a reload. Without a retry time, temporary failures
+If saving on this device fails, **Retry** uses the original photos and your choice to include or skip meeting details.
+If an upload finishes while you sign back in after a session expires, **Add card** shows the confirmation and
+card link when you return. Reloading or signing out clears this confirmation.
+
+Other ready cards get a turn before a failed upload retries. When the server specifies a delay, the queue
+waits at least one second and honors longer delays even after a reload. Without a retry time, temporary failures
 retry at increasing intervals. If the monthly quota runs out, choose **Retry** when quota is available again.
 If the server refuses a photo, replace it in the queue to retry with the other photos and meeting details intact.
 

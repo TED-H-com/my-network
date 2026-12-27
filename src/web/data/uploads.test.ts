@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { emptyRelationship } from "../../shared/confirm.ts";
 import { HTTP_STATUS } from "../../shared/errors.ts";
 import { ApiError, errorFromResponse } from "./client.ts";
-import { type Upload, UploadQueue } from "./uploads.ts";
+import { inCaptureOrder, prepareUpload, type Upload, UploadQueue } from "./uploads.ts";
 
 const capture = { front: new File(["original"], "front.png"), relationship: emptyRelationship() };
 function store() {
@@ -84,7 +84,7 @@ it("retries network, server, rate limits and timeouts with one key at each deadl
 	expect(times.map((time) => time - now)).toEqual([0, 2000, 7000, 22000, 82000, 382000, 682000]);
 	expect(new Set(keys)).toEqual(new Set([key]));
 	expect(success).toHaveBeenCalledWith(key, "server-id");
-	expect(queue.snapshot().items).toEqual([]);
+	expect([...queue.snapshot().items]).toEqual([]);
 	unsubscribe();
 	stop();
 });
@@ -138,7 +138,7 @@ it("resumes without waiting on restart and when the connection returns", async (
 	const unsubscribe = resumed.subscribe(listener);
 	const finish = resumed.start();
 	await tick();
-	expect(resumed.snapshot().items[0]).toMatchObject({ clientKey: key, attempts: 2 });
+	expect([...resumed.snapshot().items][0]).toMatchObject({ clientKey: key, attempts: 2 });
 	resumed.resume();
 	await tick();
 	expect(sender).toHaveBeenCalledTimes(3);
@@ -242,7 +242,7 @@ it("batch listing stays linear while draining 200 captures in order", async () =
 	stop();
 	expect(keys).toEqual(expected);
 	expect(storage.enumerated()).toBeLessThanOrEqual(400);
-	expect(queue.snapshot().items).toEqual([]);
+	expect([...queue.snapshot().items]).toEqual([]);
 });
 
 it.each(["rate_limited", "busy", "quota_exceeded"] as const)(
@@ -275,7 +275,7 @@ it.each(["rate_limited", "busy", "quota_exceeded"] as const)(
 		if (code === "quota_exceeded") {
 			await vi.advanceTimersByTimeAsync(600000);
 			expect(times).toEqual([0]);
-			expect(queue.snapshot().items[0]).toMatchObject({ nextAt: null, failure: "quota" });
+			expect([...queue.snapshot().items][0]).toMatchObject({ nextAt: null, failure: "quota" });
 			await queue.resolve(key, false);
 			await tick();
 			expect(times).toEqual([0, 629999]);
@@ -367,4 +367,173 @@ it("replaces only the refused photo and retries with the original key", async ()
 	expect(sent[1]).toMatchObject({ ...original, back: file, clientKey: key, attempts: 0 });
 	expect(sent[1]?.back).toBe(file);
 	expect(await storage.list()).toEqual([]);
+});
+
+it("replays the same key, photos and relationship after an aborted put", async () => {
+	const storage = store();
+	const put = vi.fn(storage.put).mockRejectedValueOnce(new Error("aborted"));
+	const queue = new UploadQueue({ ...storage, put }, async ({ clientKey }) => ({ id: clientKey }));
+	const draft = {
+		...capture,
+		back: new File(["back"], "back.jpg"),
+		portrait: new File(["portrait"], "portrait.jpg"),
+		relationship: { ...emptyRelationship(), occasion: "Coffee" },
+	};
+	const submission = prepareUpload(draft);
+	await expect(queue.add(submission)).rejects.toThrow("aborted");
+	draft.relationship.occasion = "Edited";
+	draft.back = new File(["changed"], "changed.jpg");
+	await vi.advanceTimersByTimeAsync(100);
+	const key = await queue.add(submission);
+	const first = put.mock.calls[0]?.[0];
+	const saved = await storage.get(key);
+	expect(saved).toEqual(first);
+	expect(saved?.back).toBe(first?.back);
+	expect(saved?.portrait).toBe(draft.portrait);
+	expect(saved?.front).toBe(draft.front);
+	expect(saved?.relationship.occasion).toBe("Coffee");
+	expect(saved?.back?.name).toBe("back.jpg");
+});
+
+it.each(["0", "Sat, 01 Jan 2000 00:00:00 GMT"])(
+	"floors Retry-After %s across reconnect while another capture passes",
+	async (header) => {
+		const sent: string[] = [];
+		const queue = new UploadQueue(store(), async ({ clientKey, attempts }) => {
+			sent.push(clientKey);
+			if (clientKey === first && attempts < 50)
+				throw errorFromResponse(429, null, new Headers({ "Retry-After": header }));
+			return { id: clientKey };
+		});
+		const first = await queue.add(capture);
+		const second = await queue.add(capture);
+		const stop = queue.start();
+		await tick();
+		queue.resume();
+		await vi.advanceTimersByTimeAsync(999);
+		expect(sent).toEqual([first, second]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(sent).toEqual([first, second, first]);
+		stop();
+	},
+);
+
+it("rotates a refusal behind ready cards even when a slow send outlasts its delay", async () => {
+	const sent: string[] = [];
+	const queue = new UploadQueue(store(), async ({ clientKey, attempts }) => {
+		sent.push(clientKey);
+		if (clientKey === first && !attempts)
+			throw new ApiError("busy", "busy", 503, { retryAfterSeconds: 1 });
+		if (clientKey === second) await new Promise((resolve) => setTimeout(resolve, 1500));
+		return { id: clientKey };
+	});
+	const first = await queue.add(capture);
+	const second = await queue.add(capture);
+	const third = await queue.add(capture);
+	const stop = queue.start();
+	await vi.advanceTimersByTimeAsync(1500);
+	stop();
+	expect(sent).toEqual([first, second, third, first]);
+});
+
+it("drains past a paused prefix with linear deadline reads and no per-send array copies", async () => {
+	const storage = store();
+	const size = 800;
+	for (let i = 0; i < size; i++) {
+		await storage.put({
+			...capture,
+			clientKey: String(i),
+			createdAt: i,
+			attempts: 0,
+			lastError: "",
+			nextAt: i < size / 2 ? null : 0,
+		});
+	}
+	let inspected = 0;
+	let shared = 0;
+	const queue = new UploadQueue(
+		{
+			...storage,
+			list: async () =>
+				(await storage.list()).map((row) => ({
+					...row,
+					get nextAt() {
+						inspected++;
+						return row.nextAt;
+					},
+				})),
+		},
+		async ({ clientKey }) => ({ id: clientKey }),
+	);
+	let previous = queue.snapshot().items;
+	queue.subscribe(() => {
+		const { items } = queue.snapshot();
+		if (
+			previous.ready &&
+			previous.ready.next === items.ready &&
+			previous.deferred === items.deferred
+		)
+			shared++;
+		previous = items;
+	});
+	const stop = queue.start();
+	await tick();
+	stop();
+	expect(queue.snapshot().items).toHaveLength(size / 2);
+	expect(storage.enumerated()).toBe(size + size / 2);
+	expect(inspected).toBeLessThanOrEqual(6 * size);
+	expect(shared).toBe(size / 2);
+});
+
+it("keeps only the matching receipt when another tab delivers during a pause", async () => {
+	const close = vi.fn();
+	let channel!: BroadcastChannel;
+	vi.stubGlobal("window", new EventTarget());
+	vi.stubGlobal(
+		"BroadcastChannel",
+		class {
+			constructor() {
+				channel = this as unknown as BroadcastChannel;
+			}
+			close = close;
+			postMessage = vi.fn();
+		},
+	);
+	const send = vi.fn();
+	const queue = new UploadQueue(store(), send);
+	const item = prepareUpload(capture);
+	const receipt = { clientKey: item.clientKey, id: "" };
+	await queue.add(item, receipt);
+	const stop = queue.start();
+	stop();
+	const deliver = (key: string, id: string) =>
+		channel.onmessage?.(new MessageEvent("message", { data: { key, id } }));
+	expect(close).not.toHaveBeenCalled();
+	deliver("other", "unrelated");
+	expect(receipt.id).toBe("");
+	deliver(item.clientKey, "delivered");
+	await tick();
+	expect(receipt).toEqual({ clientKey: item.clientKey, id: "delivered" });
+	expect(queue.snapshot().items).toHaveLength(0);
+	expect(close).toHaveBeenCalledOnce();
+	expect(send).not.toHaveBeenCalled();
+});
+
+it("lists captures in the order taken while their delivery order rotates", async () => {
+	const queue = new UploadQueue(store(), async () => {
+		throw new ApiError("network", "down", 0);
+	});
+	const first = await queue.add(capture);
+	await vi.advanceTimersByTimeAsync(1);
+	const second = await queue.add(capture);
+	const stop = queue.start();
+	// Both fail; the second failure lands last and rotates ahead in the queue's own order.
+	await vi.advanceTimersByTimeAsync(10);
+	const rows = [...queue.snapshot().items].map((item) => item.clientKey);
+	expect(rows).toEqual([second, first]);
+	expect(inCaptureOrder(queue.snapshot().items).map((item) => item.clientKey)).toEqual([
+		first,
+		second,
+	]);
+	stop();
 });
