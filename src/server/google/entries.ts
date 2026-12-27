@@ -134,8 +134,9 @@ export function matchingGoogle(
 			? [current[0], ...before.google.slice(1)]
 			: before.google;
 	}
-	const take = (rows: Set<Fields>, probe: Fields) => {
-		const match = [...rows].find((row) => same(key, row, probe));
+	const ids = new Map(mine.map((row, i) => [row, contactIds?.[i]]));
+	const take = (rows: Set<Fields>, probe: Fields, id?: string) => {
+		const match = [...rows].find((row) => (!id || ids.get(row) === id) && same(key, row, probe));
 		if (match) rows.delete(match);
 		return match;
 	};
@@ -148,7 +149,13 @@ export function matchingGoogle(
 		if (!found) missing.add(row);
 		else if (!equal({ ...row, metadata: null }, { ...found, metadata: null })) extraChanges = true;
 	}
-	const removed = before.mine.flatMap((row, i) => (take(local, row) ? [] : [i]));
+	// Reserve unchanged details by ID before falling back to value. Otherwise
+	// deleting the first of two equal rows consumes the surviving sibling.
+	const unpaired = before.mine.flatMap((row, i) => {
+		const id = before.contactIds?.[i];
+		return id && take(local, row, id) ? [] : [{ row, i }];
+	});
+	const removed = unpaired.flatMap(({ row, i }) => (take(local, row) ? [] : [i]));
 	const matches: Rows = [];
 	const replaced = new Set<string>();
 	for (const row of local) {
@@ -156,7 +163,7 @@ export function matchingGoogle(
 		if (!match) continue;
 		local.delete(row);
 		matches.push(match);
-		const id = contactIds?.[mine.indexOf(row)];
+		const id = ids.get(row);
 		if (id) replaced.add(id);
 	}
 	// A local deletion paired with an unfamiliar Google value could be

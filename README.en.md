@@ -418,6 +418,8 @@ until you edit that entry here again. **Decide later** keeps
 the question open and skips the person on subsequent sends. Matching edits need no decision.
 If you edit an entry by hand to match Google, the next read of that contact closes the question
 when no differences remain. After sending, even a full read skips the matching edit.
+If you and Google each remove one of two identical numbers, whichever copy you keep, numbers you added here
+are sent without a question about the removal.
 
 After you merge two people linked to different Google contacts, the next send asks in Review whether to delete
 the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion. Wait for Google to
