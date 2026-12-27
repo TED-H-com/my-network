@@ -25,6 +25,7 @@ import { AppError } from "../../shared/errors.ts";
 import {
 	type CardDraft,
 	cardExtractionSchema,
+	type DraftIdentity,
 	type ExtractedContact,
 	type HistoryDecision,
 	readFieldPath,
@@ -32,7 +33,7 @@ import {
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject, type TitleHistoryPayload } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
-import type { CardTable, Queryable } from "../db/schema.ts";
+import type { CardTable, Queryable, Tx } from "../db/schema.ts";
 import { recordChange } from "./changelog.ts";
 import { assignFace } from "./faces.ts";
 import { purgePersonRows } from "./lifecycle.ts";
@@ -229,23 +230,9 @@ const trimmed = (value: Bilingual): Bilingual => ({
 	latin: value.latin.trim(),
 });
 
-/**
- * Works out the person document that results from adding a reviewed card to a person.
- *
- * `base` is the stored person, or null for a new one. The merge only adds: new roles, new titles
- * and new contact details are appended, and empty fields are filled. Where the card contradicts a
- * stored role (a current title it does not print, another department) nothing is changed unless
- * the draft carries the owner's `historyDecision`; otherwise the contradiction is returned as a
- * question.
- */
-export function mergeDraftIntoPerson(
-	base: PersonEdit | null,
-	draft: CardDraft,
-	options: MergeOptions,
-): MergeOutcome {
+/** All steps append to one list in preview order, including contact merges. */
+function draftChanges(options: MergeOptions) {
 	const changes: ConfirmChange[] = [];
-	const questions: PendingQuestion[] = [];
-	const edit: PersonEdit = base === null ? emptyPersonEdit() : structuredClone(base);
 	const note = (
 		kind: ConfirmChangeKind,
 		identityIndex: number | null,
@@ -255,7 +242,17 @@ export function mergeDraftIntoPerson(
 		changes.push({ kind, identityIndex, value, stored });
 	};
 
-	// --- the person ---------------------------------------------------------------------------
+	return { changes, note, options };
+}
+
+type DraftMerge = ReturnType<typeof draftChanges>;
+
+function mergePersonFields(
+	base: PersonEdit | null,
+	draft: CardDraft,
+	{ note, options }: DraftMerge,
+) {
+	const edit: PersonEdit = base === null ? emptyPersonEdit() : structuredClone(base);
 	const cardName = trimmed(draft.person.name);
 	if (base === null) {
 		edit.name = cardName;
@@ -279,7 +276,210 @@ export function mergeDraftIntoPerson(
 	}
 	if (options.isSelf) edit.isSelf = true;
 
-	// --- roles --------------------------------------------------------------------------------
+	return edit;
+}
+
+interface DraftRole {
+	index: number;
+	block: DraftIdentity;
+	cardOrganization: Bilingual;
+	cardDepartment: Bilingual;
+	cardTitles: Bilingual[];
+}
+
+function newDraftRole(
+	{ index, block, cardOrganization, cardDepartment, cardTitles }: DraftRole,
+	hadIdentities: boolean,
+	{ options, note }: DraftMerge,
+): IdentityEdit {
+	const role: IdentityEdit = {
+		id: null,
+		organizationId: block.organizationId,
+		organization: cardOrganization,
+		organizationKind: block.organizationKind,
+		department: cardDepartment,
+		isPrimary: !hadIdentities && block.isPrimary,
+		isCurrent: true,
+		startDate: null,
+		endDate: null,
+		note: "",
+		titles: cardTitles.map((title) => ({ id: null, title, isCurrent: true })),
+		contacts: mergeContacts([], block.contacts, index, options, []),
+		cardIds: options.cardId === null ? [] : [options.cardId],
+	};
+	note("identity_added", index, joinBilingual(cardOrganization));
+	for (const title of cardTitles) note("title_added", index, joinBilingual(title));
+	for (const contact of role.contacts) {
+		note("contact_added", index, describeContact(contact));
+	}
+
+	return role;
+}
+
+/** The organisation record itself is completed by fillOrganizationName at confirm time. */
+function noteMatchedOrganization(
+	target: IdentityEdit,
+	{ index, cardOrganization }: DraftRole,
+	{ note }: DraftMerge,
+) {
+	note(
+		"identity_matched",
+		index,
+		joinBilingual(cardOrganization),
+		joinBilingual(target.organization),
+	);
+	const organization = fillSides(target.organization, cardOrganization);
+	if (organization.filled !== "" && !bilingualClashes(target.organization, cardOrganization)) {
+		note(
+			"organization_name_filled",
+			index,
+			organization.filled,
+			joinBilingual(target.organization),
+		);
+	}
+}
+
+function mergeDepartment(
+	merged: IdentityEdit,
+	{ index, cardDepartment, block }: DraftRole,
+	{ note }: DraftMerge,
+): PendingQuestion["department"] {
+	const stored = merged.department;
+	const decision = block.historyDecision;
+	let departmentQuestion: PendingQuestion["department"] = null;
+	if (bilingualClashes(stored, cardDepartment)) {
+		if (decision === "card_is_newer") {
+			merged.department = cardDepartment;
+			note("department_replaced", index, joinBilingual(cardDepartment), joinBilingual(stored));
+		} else {
+			note("department_differs", index, joinBilingual(cardDepartment), joinBilingual(stored));
+			if (decision === null) {
+				departmentQuestion = { stored: { ...stored }, card: cardDepartment };
+			}
+		}
+	} else {
+		const department = fillSides(stored, cardDepartment);
+		if (department.filled !== "") {
+			merged.department = department.value;
+			note("department_filled", index, department.filled, joinBilingual(stored));
+		}
+	}
+
+	return departmentQuestion;
+}
+
+/** Match each stored title at most once, then identify current titles missing from the card. */
+function matchDraftTitles(
+	target: IdentityEdit,
+	{ index, cardTitles }: DraftRole,
+	{ note }: DraftMerge,
+) {
+	const titles: TitleEdit[] = target.titles.map((title) => ({ ...title }));
+	const onCard = new Set<number>();
+	const added: Array<{ id: string; title: Bilingual }> = [];
+	for (const cardTitle of cardTitles) {
+		const found = titles.findIndex(
+			(title, at) => !onCard.has(at) && bilingualMatches(title.title, cardTitle),
+		);
+		const existing = found < 0 ? undefined : titles[found];
+		if (existing === undefined) {
+			const id = newId();
+			titles.push({ id, title: cardTitle, isCurrent: true });
+			onCard.add(titles.length - 1);
+			added.push({ id, title: cardTitle });
+			continue;
+		}
+		onCard.add(found);
+		const filled = fillSides(existing.title, cardTitle);
+		if (filled.filled !== "") {
+			titles[found] = { ...existing, title: filled.value };
+			note("title_filled", index, filled.filled, joinBilingual(existing.title));
+		}
+	}
+	const notOnCard =
+		cardTitles.length === 0
+			? []
+			: titles
+					.map((title, at) => ({ title, at }))
+					.filter(({ title, at }) => !onCard.has(at) && title.isCurrent && title.id !== null);
+
+	return { titles, added, notOnCard };
+}
+
+function applyTitleDecision(
+	{ titles, added, notOnCard }: ReturnType<typeof matchDraftTitles>,
+	{ index, block }: DraftRole,
+	{ note }: DraftMerge,
+) {
+	const decision = block.historyDecision;
+	if (decision === "card_is_older") {
+		// The card shows an earlier state: what it adds is history, not the present.
+		for (const item of added) {
+			const at = titles.findIndex((title) => title.id === item.id);
+			const title = titles[at];
+			if (title !== undefined) titles[at] = { ...title, isCurrent: false };
+			note("title_added_as_past", index, joinBilingual(item.title));
+		}
+	} else {
+		for (const item of added) note("title_added", index, joinBilingual(item.title));
+	}
+	if (decision === "card_is_newer") {
+		for (const { title, at } of notOnCard) {
+			titles[at] = { ...title, isCurrent: false };
+			note("title_marked_past", index, "", joinBilingual(title.title));
+		}
+	} else {
+		for (const { title } of notOnCard) {
+			note("title_not_on_card", index, "", joinBilingual(title.title));
+		}
+	}
+}
+
+function mergeMatchedRole(
+	target: IdentityEdit,
+	role: DraftRole,
+	identityId: string,
+	questions: PendingQuestion[],
+	merge: DraftMerge,
+): IdentityEdit {
+	const { index, block } = role;
+	const { options, changes } = merge;
+	noteMatchedOrganization(target, role, merge);
+	const decision = block.historyDecision;
+	const merged: IdentityEdit = { ...target };
+
+	const departmentQuestion = mergeDepartment(merged, role, merge);
+	const matched = matchDraftTitles(target, role, merge);
+	applyTitleDecision(matched, role, merge);
+	const { titles, added, notOnCard } = matched;
+	merged.titles = titles;
+
+	if (decision === null && (departmentQuestion !== null || notOnCard.length > 0)) {
+		questions.push({
+			identityIndex: index,
+			identityId,
+			organization: { ...target.organization },
+			department: departmentQuestion,
+			notOnCard: notOnCard.map(({ title }) => ({
+				id: title.id ?? "",
+				title: { ...title.title },
+			})),
+			added,
+		});
+	}
+
+	merged.contacts = mergeContacts(target.contacts, block.contacts, index, options, changes);
+	merged.cardIds =
+		options.cardId === null || target.cardIds.includes(options.cardId)
+			? target.cardIds
+			: [...target.cardIds, options.cardId];
+
+	return merged;
+}
+
+function mergeDraftRoles(edit: PersonEdit, draft: CardDraft, isNew: boolean, merge: DraftMerge) {
+	const { options } = merge;
+	const questions: PendingQuestion[] = [];
 	const hadIdentities = edit.identities.length > 0;
 	const identityIndexes: number[] = [];
 	const claimed = new Set<string>();
@@ -293,34 +493,16 @@ export function mergeDraftIntoPerson(
 		const cardDepartment = trimmed(block.department);
 		const cardOrganization = trimmed(block.organization);
 
+		const role = { index, block, cardTitles, cardDepartment, cardOrganization };
 		if (block.identityId === null) {
-			edit.identities.push({
-				id: null,
-				organizationId: block.organizationId,
-				organization: cardOrganization,
-				organizationKind: block.organizationKind,
-				department: cardDepartment,
-				isPrimary: !hadIdentities && block.isPrimary,
-				isCurrent: true,
-				startDate: null,
-				endDate: null,
-				note: "",
-				titles: cardTitles.map((title) => ({ id: null, title, isCurrent: true })),
-				contacts: mergeContacts([], block.contacts, index, options, []),
-				cardIds: options.cardId === null ? [] : [options.cardId],
-			});
+			edit.identities.push(newDraftRole(role, hadIdentities, merge));
 			identityIndexes.push(edit.identities.length - 1);
-			note("identity_added", index, joinBilingual(cardOrganization));
-			for (const title of cardTitles) note("title_added", index, joinBilingual(title));
-			for (const contact of edit.identities.at(-1)?.contacts ?? []) {
-				note("contact_added", index, describeContact(contact));
-			}
 			continue;
 		}
 
 		const position = edit.identities.findIndex((identity) => identity.id === block.identityId);
 		const target = position < 0 ? undefined : edit.identities[position];
-		if (target === undefined || base === null) {
+		if (target === undefined || isNew) {
 			throw new AppError(
 				"bad_request",
 				"A role in the draft is linked to a role this person does not have",
@@ -334,135 +516,13 @@ export function mergeDraftIntoPerson(
 		}
 		claimed.add(block.identityId);
 		identityIndexes.push(position);
-		note(
-			"identity_matched",
-			index,
-			joinBilingual(cardOrganization),
-			joinBilingual(target.organization),
-		);
 
-		const decision = block.historyDecision;
-		const merged: IdentityEdit = { ...target };
-
-		// The organisation record itself is completed by `fillOrganizationName` at confirm time.
-		const organization = fillSides(target.organization, cardOrganization);
-		if (organization.filled !== "" && !bilingualClashes(target.organization, cardOrganization)) {
-			note(
-				"organization_name_filled",
-				index,
-				organization.filled,
-				joinBilingual(target.organization),
-			);
-		}
-
-		// Department: fill what is missing; a contradiction waits for the owner's answer.
-		let departmentQuestion: PendingQuestion["department"] = null;
-		if (bilingualClashes(target.department, cardDepartment)) {
-			if (decision === "card_is_newer") {
-				merged.department = cardDepartment;
-				note(
-					"department_replaced",
-					index,
-					joinBilingual(cardDepartment),
-					joinBilingual(target.department),
-				);
-			} else {
-				note(
-					"department_differs",
-					index,
-					joinBilingual(cardDepartment),
-					joinBilingual(target.department),
-				);
-				if (decision === null) {
-					departmentQuestion = { stored: { ...target.department }, card: cardDepartment };
-				}
-			}
-		} else {
-			const department = fillSides(target.department, cardDepartment);
-			if (department.filled !== "") {
-				merged.department = department.value;
-				note("department_filled", index, department.filled, joinBilingual(target.department));
-			}
-		}
-
-		// Titles: match by text, fill the missing script, append what is new.
-		const titles: TitleEdit[] = target.titles.map((title) => ({ ...title }));
-		const onCard = new Set<number>();
-		const added: Array<{ id: string; title: Bilingual }> = [];
-		for (const cardTitle of cardTitles) {
-			const found = titles.findIndex(
-				(title, at) => !onCard.has(at) && bilingualMatches(title.title, cardTitle),
-			);
-			const existing = found < 0 ? undefined : titles[found];
-			if (existing === undefined) {
-				const id = newId();
-				titles.push({ id, title: cardTitle, isCurrent: true });
-				onCard.add(titles.length - 1);
-				added.push({ id, title: cardTitle });
-				continue;
-			}
-			onCard.add(found);
-			const filled = fillSides(existing.title, cardTitle);
-			if (filled.filled !== "") {
-				titles[found] = { ...existing, title: filled.value };
-				note("title_filled", index, filled.filled, joinBilingual(existing.title));
-			}
-		}
-		const notOnCard =
-			cardTitles.length === 0
-				? []
-				: titles
-						.map((title, at) => ({ title, at }))
-						.filter(({ title, at }) => !onCard.has(at) && title.isCurrent && title.id !== null);
-
-		if (decision === "card_is_older") {
-			// The card shows an earlier state: what it adds is history, not the present.
-			for (const item of added) {
-				const at = titles.findIndex((title) => title.id === item.id);
-				const title = titles[at];
-				if (title !== undefined) titles[at] = { ...title, isCurrent: false };
-				note("title_added_as_past", index, joinBilingual(item.title));
-			}
-		} else {
-			for (const item of added) note("title_added", index, joinBilingual(item.title));
-		}
-		if (decision === "card_is_newer") {
-			for (const { title, at } of notOnCard) {
-				titles[at] = { ...title, isCurrent: false };
-				note("title_marked_past", index, "", joinBilingual(title.title));
-			}
-		} else {
-			for (const { title } of notOnCard) {
-				note("title_not_on_card", index, "", joinBilingual(title.title));
-			}
-		}
-		merged.titles = titles;
-
-		if (decision === null && (departmentQuestion !== null || notOnCard.length > 0)) {
-			questions.push({
-				identityIndex: index,
-				identityId: block.identityId,
-				organization: { ...target.organization },
-				department: departmentQuestion,
-				notOnCard: notOnCard.map(({ title }) => ({
-					id: title.id ?? "",
-					title: { ...title.title },
-				})),
-				added,
-			});
-		}
-
-		merged.contacts = mergeContacts(target.contacts, block.contacts, index, options, changes);
-		merged.cardIds =
-			options.cardId === null || target.cardIds.includes(options.cardId)
-				? target.cardIds
-				: [...target.cardIds, options.cardId];
-		edit.identities[position] = merged;
+		edit.identities[position] = mergeMatchedRole(target, role, block.identityId, questions, merge);
 	}
+	return { questions, identityIndexes };
+}
 
-	edit.contacts = mergeContacts(edit.contacts, draft.sharedContacts, null, options, changes);
-
-	// --- tags ---------------------------------------------------------------------------------
+function mergeDraftTags(edit: PersonEdit, draft: CardDraft, { options, note }: DraftMerge) {
 	const known = new Set(edit.tags.map((tag) => tagKey(tag.category, tag.name)));
 	for (const tag of draft.tags) {
 		const name = tag.name.trim();
@@ -476,7 +536,28 @@ export function mergeDraftIntoPerson(
 		});
 		note("tag_added", null, name);
 	}
+}
 
+/**
+ * Works out the person document that results from adding a reviewed card to a person.
+ *
+ * `base` is the stored person, or null for a new one. The merge only adds: new roles, new titles
+ * and new contact details are appended, and empty fields are filled. Where the card contradicts a
+ * stored role (a current title it does not print, another department) nothing is changed unless
+ * the draft carries the owner's `historyDecision`; otherwise the contradiction is returned as a
+ * question.
+ */
+export function mergeDraftIntoPerson(
+	base: PersonEdit | null,
+	draft: CardDraft,
+	options: MergeOptions,
+): MergeOutcome {
+	const merge = draftChanges(options);
+	const { changes } = merge;
+	const edit = mergePersonFields(base, draft, merge);
+	const { questions, identityIndexes } = mergeDraftRoles(edit, draft, base === null, merge);
+	edit.contacts = mergeContacts(edit.contacts, draft.sharedContacts, null, options, changes);
+	mergeDraftTags(edit, draft, merge);
 	return { edit, changes, questions, identityIndexes };
 }
 
@@ -636,6 +717,269 @@ export async function faceIdsOfCard(db: Queryable, cardId: string): Promise<Set<
 	return new Set([...fromPhotos, ...fromImages].map((row) => row.id));
 }
 
+async function loadConfirmation(tx: Tx, cardId: string, request: ConfirmRequest) {
+	const card = await loadCard(tx, cardId);
+	if (card.status === "confirmed") {
+		throw new AppError("conflict", "This card is already confirmed", {
+			details: { personId: card.person_id },
+		});
+	}
+	if (card.status === "archived") {
+		throw new AppError("conflict", "This card is archived. Restore it before confirming.");
+	}
+	const { base, updatedAt } = await loadBase(tx, request.personId);
+	if (
+		request.personId !== null &&
+		request.baseUpdatedAt !== null &&
+		request.baseUpdatedAt !== updatedAt
+	) {
+		throw new AppError(
+			"conflict",
+			"This person changed since the preview. Review the card again.",
+			{ details: { updatedAt } },
+		);
+	}
+
+	return { card, base };
+}
+
+async function validateIntroducer(tx: Tx, request: ConfirmRequest) {
+	const relationship = request.relationship;
+	if (relationship.introducerPersonId !== null) {
+		const introducer = await tx
+			.selectFrom("person")
+			.select("id")
+			.where("id", "=", relationship.introducerPersonId)
+			.executeTakeFirst();
+		if (introducer === undefined)
+			throw new AppError("bad_request", "The introducer does not exist");
+		if (introducer.id === request.personId) {
+			throw new AppError("bad_request", "A person cannot be their own introducer");
+		}
+	}
+}
+
+async function applyCardDraft(
+	tx: Tx,
+	at: string,
+	cardId: string,
+	request: ConfirmRequest,
+	actor: string,
+	{ card, base }: Awaited<ReturnType<typeof loadConfirmation>>,
+) {
+	const region = await defaultRegion(tx);
+	const outcome = mergeDraftIntoPerson(base, request.draft, {
+		cardId,
+		isSelf: request.isSelf,
+		defaultRegion: region,
+		aiTagKeys: aiTagKeysOf(card),
+	});
+	const groupId = newId();
+	const applied = await applyPersonEdit(tx, at, request.personId, outcome.edit, {
+		actor,
+		action: "confirm_card",
+		groupId,
+		sourceCardId: cardId,
+		defaultRegion: region,
+	});
+
+	return { outcome, groupId, applied };
+}
+
+interface Confirmation {
+	at: string;
+	cardId: string;
+	personId: string;
+	actor: string;
+	groupId: string;
+}
+
+async function fillMatchedOrganizations(
+	tx: Tx,
+	{ at, groupId, actor }: Confirmation,
+	draft: CardDraft,
+	outcome: MergeOutcome,
+) {
+	for (const [index, block] of draft.identities.entries()) {
+		const position = outcome.identityIndexes[index] ?? -1;
+		const stored = position < 0 ? undefined : outcome.edit.identities[position];
+		if (block.identityId !== null && stored?.organizationId != null) {
+			await fillOrganizationName(tx, at, stored.organizationId, block.organization, {
+				groupId,
+				actor,
+			});
+		}
+	}
+}
+
+async function writeConfirmedCard(
+	tx: Tx,
+	{ at, cardId, personId }: Confirmation,
+	request: ConfirmRequest,
+) {
+	const relationship = request.relationship;
+	await tx
+		.updateTable("card")
+		.set({
+			person_id: personId,
+			status: "confirmed",
+			confirmed_at: at,
+			received_date: relationship.receivedDate,
+			occasion: relationship.occasion.trim(),
+			introducer_text: relationship.introducerText.trim(),
+			introducer_person_id: relationship.introducerPersonId,
+			note: relationship.note.trim(),
+			draft_json: JSON.stringify(request.draft),
+			updated_at: at,
+		})
+		.where("id", "=", cardId)
+		.execute();
+}
+
+async function linkCardPhotos(
+	tx: Tx,
+	{ at, cardId, personId, actor, groupId }: Confirmation,
+	faceIds: string[],
+) {
+	// The portrait taken with this card is a photo of this person; which face in it is theirs
+	// is the owner's call.
+	await tx
+		.updateTable("person_photo")
+		.set({ person_id: personId })
+		.where("card_id", "=", cardId)
+		.execute();
+	const ownFaces = await faceIdsOfCard(tx, cardId);
+	for (const faceId of new Set(faceIds)) {
+		if (!ownFaces.has(faceId)) {
+			throw new AppError("bad_request", "A chosen face does not come from this card's photos");
+		}
+		// Also asks about other unclaimed faces that resemble this one.
+		await assignFace(tx, at, faceId, personId, { actor, groupId });
+	}
+}
+
+/** Unreadable fields left flagged stay open, now attached to the person. */
+async function reviewUncertainFields(
+	tx: Tx,
+	{ at, cardId, personId }: Confirmation,
+	draft: CardDraft,
+) {
+	const uncertain = draft.uncertain.map((field) => ({
+		path: field.path,
+		reason: field.reason,
+		value: readFieldPath(draft, field.path) ?? "",
+	}));
+	if (uncertain.length === 0) {
+		await closeReviewItems(
+			tx,
+			at,
+			{ subjectKey: reviewSubject.fieldUncertain(cardId) },
+			"resolved",
+			{ by: "confirm_card" },
+		);
+
+		return null;
+	}
+	return openReviewItem(
+		tx,
+		at,
+		{
+			kind: "field_uncertain",
+			subjectKey: reviewSubject.fieldUncertain(cardId),
+			cardId,
+			personId,
+			payload: { fields: uncertain },
+		},
+		{ reopen: true },
+	);
+}
+
+async function reviewTitleHistory(
+	tx: Tx,
+	{ at, cardId, personId }: Confirmation,
+	question: PendingQuestion,
+	receivedDate: string | null,
+) {
+	const otherDates = await tx
+		.selectFrom("card_identity")
+		.innerJoin("card", "card.id", "card_identity.card_id")
+		.select("card.received_date as received_date")
+		.where("card_identity.identity_id", "=", question.identityId)
+		.where("card.id", "!=", cardId)
+		.where("card.received_date", "is not", null)
+		.orderBy("card.received_date", "desc")
+		.limit(1)
+		.executeTakeFirst();
+	const payload: TitleHistoryPayload = {
+		identityId: question.identityId,
+		organization: question.organization,
+		department: question.department,
+		notOnCard: question.notOnCard,
+		added: question.added,
+		cardReceivedDate: receivedDate,
+		otherCardsLatestDate: otherDates?.received_date ?? null,
+	};
+
+	return openReviewItem(
+		tx,
+		at,
+		{
+			kind: "title_history",
+			subjectKey: reviewSubject.titleHistory(cardId, question.identityId),
+			cardId,
+			personId,
+			payload,
+		},
+		{ reopen: true },
+	);
+}
+
+async function updateConfirmationReviews(
+	tx: Tx,
+	confirmation: Confirmation,
+	request: ConfirmRequest,
+	created: boolean,
+	questions: PendingQuestion[],
+) {
+	const { at, cardId, personId } = confirmation;
+	await closeReviewItems(tx, at, { subjectKey: reviewSubject.duplicateCard(cardId) }, "resolved", {
+		personId,
+		created,
+	});
+	const reviewItemIds: string[] = [];
+
+	const fieldsId = await reviewUncertainFields(tx, confirmation, request.draft);
+	if (fieldsId !== null) reviewItemIds.push(fieldsId);
+	for (const question of questions) {
+		const id = await reviewTitleHistory(
+			tx,
+			confirmation,
+			question,
+			request.relationship.receivedDate,
+		);
+		if (id !== null) reviewItemIds.push(id);
+	}
+
+	return reviewItemIds;
+}
+
+async function logConfirmation(
+	tx: Tx,
+	{ at, groupId, actor, cardId, personId }: Confirmation,
+	card: CardTable,
+	faceIds: string[],
+) {
+	await recordChange(tx, at, {
+		groupId,
+		actor,
+		entityType: "card",
+		entityId: cardId,
+		action: "confirm",
+		before: { status: card.status, personId: card.person_id },
+		after: { status: "confirmed", personId, faceIds: [...new Set(faceIds)] },
+	});
+}
+
 /**
  * Confirms a reviewed card: writes the person, links the card and its faces to them, and turns
  * what the owner left undecided into review items. One transaction; all or nothing.
@@ -648,185 +992,29 @@ export async function confirmCard(
 ): Promise<ConfirmResult> {
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
-		const card = await loadCard(tx, cardId);
-		if (card.status === "confirmed") {
-			throw new AppError("conflict", "This card is already confirmed", {
-				details: { personId: card.person_id },
-			});
-		}
-		if (card.status === "archived") {
-			throw new AppError("conflict", "This card is archived. Restore it before confirming.");
-		}
-		const { base, updatedAt } = await loadBase(tx, request.personId);
-		if (
-			request.personId !== null &&
-			request.baseUpdatedAt !== null &&
-			request.baseUpdatedAt !== updatedAt
-		) {
-			throw new AppError(
-				"conflict",
-				"This person changed since the preview. Review the card again.",
-				{ details: { updatedAt } },
-			);
-		}
-		const relationship = request.relationship;
-		if (relationship.introducerPersonId !== null) {
-			const introducer = await tx
-				.selectFrom("person")
-				.select("id")
-				.where("id", "=", relationship.introducerPersonId)
-				.executeTakeFirst();
-			if (introducer === undefined)
-				throw new AppError("bad_request", "The introducer does not exist");
-			if (introducer.id === request.personId) {
-				throw new AppError("bad_request", "A person cannot be their own introducer");
-			}
-		}
-
-		const region = await defaultRegion(tx);
-		const outcome = mergeDraftIntoPerson(base, request.draft, {
-			cardId,
-			isSelf: request.isSelf,
-			defaultRegion: region,
-			aiTagKeys: aiTagKeysOf(card),
-		});
-		const groupId = newId();
-		const applied = await applyPersonEdit(tx, at, request.personId, outcome.edit, {
-			actor,
-			action: "confirm_card",
-			groupId,
-			sourceCardId: cardId,
-			defaultRegion: region,
-		});
-		const personId = applied.personId;
-
-		for (const [index, block] of request.draft.identities.entries()) {
-			const position = outcome.identityIndexes[index] ?? -1;
-			const stored = position < 0 ? undefined : outcome.edit.identities[position];
-			if (block.identityId !== null && stored?.organizationId != null) {
-				await fillOrganizationName(tx, at, stored.organizationId, block.organization, {
-					groupId,
-					actor,
-				});
-			}
-		}
-
-		await tx
-			.updateTable("card")
-			.set({
-				person_id: personId,
-				status: "confirmed",
-				confirmed_at: at,
-				received_date: relationship.receivedDate,
-				occasion: relationship.occasion.trim(),
-				introducer_text: relationship.introducerText.trim(),
-				introducer_person_id: relationship.introducerPersonId,
-				note: relationship.note.trim(),
-				draft_json: JSON.stringify(request.draft),
-				updated_at: at,
-			})
-			.where("id", "=", cardId)
-			.execute();
-
-		// The portrait taken with this card is a photo of this person; which face in it is theirs
-		// is the owner's call.
-		await tx
-			.updateTable("person_photo")
-			.set({ person_id: personId })
-			.where("card_id", "=", cardId)
-			.execute();
-		const ownFaces = await faceIdsOfCard(tx, cardId);
-		for (const faceId of new Set(request.faceIds)) {
-			if (!ownFaces.has(faceId)) {
-				throw new AppError("bad_request", "A chosen face does not come from this card's photos");
-			}
-			// Also asks about other unclaimed faces that resemble this one.
-			await assignFace(tx, at, faceId, personId, { actor, groupId });
-		}
-
-		// Review items: the duplicate question is answered by the choice of person; unreadable
-		// fields the owner left flagged stay open, now attached to the person.
-		await closeReviewItems(
+		const loaded = await loadConfirmation(tx, cardId, request);
+		await validateIntroducer(tx, request);
+		const { outcome, groupId, applied } = await applyCardDraft(
 			tx,
 			at,
-			{ subjectKey: reviewSubject.duplicateCard(cardId) },
-			"resolved",
-			{ personId, created: applied.created },
-		);
-		const reviewItemIds: string[] = [];
-		const uncertain = request.draft.uncertain.map((field) => ({
-			path: field.path,
-			reason: field.reason,
-			value: readFieldPath(request.draft, field.path) ?? "",
-		}));
-		if (uncertain.length === 0) {
-			await closeReviewItems(
-				tx,
-				at,
-				{ subjectKey: reviewSubject.fieldUncertain(cardId) },
-				"resolved",
-				{ by: "confirm_card" },
-			);
-		} else {
-			const id = await openReviewItem(
-				tx,
-				at,
-				{
-					kind: "field_uncertain",
-					subjectKey: reviewSubject.fieldUncertain(cardId),
-					cardId,
-					personId,
-					payload: { fields: uncertain },
-				},
-				{ reopen: true },
-			);
-			if (id !== null) reviewItemIds.push(id);
-		}
-
-		for (const question of outcome.questions) {
-			const otherDates = await tx
-				.selectFrom("card_identity")
-				.innerJoin("card", "card.id", "card_identity.card_id")
-				.select("card.received_date as received_date")
-				.where("card_identity.identity_id", "=", question.identityId)
-				.where("card.id", "!=", cardId)
-				.where("card.received_date", "is not", null)
-				.orderBy("card.received_date", "desc")
-				.limit(1)
-				.executeTakeFirst();
-			const payload: TitleHistoryPayload = {
-				identityId: question.identityId,
-				organization: question.organization,
-				department: question.department,
-				notOnCard: question.notOnCard,
-				added: question.added,
-				cardReceivedDate: relationship.receivedDate,
-				otherCardsLatestDate: otherDates?.received_date ?? null,
-			};
-			const id = await openReviewItem(
-				tx,
-				at,
-				{
-					kind: "title_history",
-					subjectKey: reviewSubject.titleHistory(cardId, question.identityId),
-					cardId,
-					personId,
-					payload,
-				},
-				{ reopen: true },
-			);
-			if (id !== null) reviewItemIds.push(id);
-		}
-
-		await recordChange(tx, at, {
-			groupId,
+			cardId,
+			request,
 			actor,
-			entityType: "card",
-			entityId: cardId,
-			action: "confirm",
-			before: { status: card.status, personId: card.person_id },
-			after: { status: "confirmed", personId, faceIds: [...new Set(request.faceIds)] },
-		});
+			loaded,
+		);
+		const { personId } = applied;
+		const confirmation = { at, cardId, personId, groupId, actor };
+		await fillMatchedOrganizations(tx, confirmation, request.draft, outcome);
+		await writeConfirmedCard(tx, confirmation, request);
+		await linkCardPhotos(tx, confirmation, request.faceIds);
+		const reviewItemIds = await updateConfirmationReviews(
+			tx,
+			confirmation,
+			request,
+			applied.created,
+			outcome.questions,
+		);
+		await logConfirmation(tx, confirmation, loaded.card, request.faceIds);
 		// The card's occasion and notes are searchable through the person.
 		await refreshPersonSearch(tx, personId);
 

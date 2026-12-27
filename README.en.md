@@ -327,6 +327,8 @@ new billed calls stop with `quota_exceeded` (HTTP 429). Cards stay editable draf
 after raising the limit or after the monthly reset. Tokens are counted when the provider reports them,
 so calls already in progress can take you over the token limit.
 
+If the database is temporarily busy, the server retries saving the AI answer before retrying the reading.
+Once the answer is saved, a failed duplicate check is retried separately without another AI call.
 Choosing **Read again** during a reading queues one more reading after the current one finishes.
 
 Replacing or adjusting a photo, deleting the card or confirming it during a reading stops that reading,
@@ -378,7 +380,15 @@ Measured on 33 public-domain portraits of 13 people (all 528 pairs): at the cosi
 same person was missed (0 of 27) and 4 of 501 pairs of different people matched. Because of that false-match rate a
 face alone opens a "same person?" question only from 0.5; between 0.363 and 0.5 it supports a match other details
 already suggest and is offered wherever you are looking. Faces narrower than 40 px are not used. These portraits are
-few, historical and mostly black-and-white studio photos; no modern phone photos were measured.
+few, historical and mostly black-and-white studio photos.
+
+A second set has 46 colour public-domain photos of 19 people from US federal sources (official portraits and
+event photos, dated 1971 to 2021 where known; all 1,035 pairs). At 0.363 no same-person pair was missed (0 of 39)
+and 1 of 996 different-person pairs matched. At 0.5, 7 of the 39 same-person pairs fell short and no
+different-person pair matched. [`tools/face-eval/modern.json`](tools/face-eval/modern.json) pins each photo by
+URL and SHA-256; the photos are not in the repository. Casual phone snapshots have not been measured.
+
+Use [`npm run face-eval`](tools/face-eval/README.md) to measure any labelled photo set locally in the same way.
 
 In Settings → Face recognition, choose **Measure on my contacts**, or run `mynetwork models calibrate`
 (add `--json` for JSON). The server compares only confirmed faces on the current model, locally. Archived
@@ -588,7 +598,7 @@ npm run test:supabase:down
 - Import accepts up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
   photos are processed individually. If the connection drops, the current batch finishes and earlier saves
   remain. Preview the file again to identify contacts already saved before retrying.
-- Reading accuracy with real providers and face accuracy on modern phone photos have not been measured (see above).
+- Reading accuracy with real providers and face accuracy on casual phone snapshots have not been measured (see above).
 
 ## License
 

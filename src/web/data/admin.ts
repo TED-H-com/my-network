@@ -143,7 +143,11 @@ export function digitalUrl(
 export async function cardPreview(url: string, signal: AbortSignal) {
 	const response = await fetch(url, { signal, credentials: "same-origin" });
 	if (!response.ok)
-		throw errorFromResponse(response.status, await response.json().catch(() => null));
+		throw errorFromResponse(
+			response.status,
+			await response.json().catch(() => null),
+			response.headers,
+		);
 	const overflow = z
 		.array(z.string())
 		.parse(JSON.parse(decodeURIComponent(response.headers.get("X-Card-Overflow") ?? "[]")));

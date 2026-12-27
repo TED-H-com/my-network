@@ -175,8 +175,8 @@ export const copy = {
 			"Import saves each contact in its own transaction. Every query to a remote Supabase database adds a network round trip. Import large address books locally, then move them with Backup and Restore.",
 		),
 		pair(
-			"尚未量測真實 AI 服務的辨識準確度與現代手機照片的人臉準確度。",
-			"Accuracy with real AI providers and faces in modern phone photos remains unmeasured.",
+			"尚未量測真實 AI 服務的辨識準確度與手機隨手拍照片的人臉準確度。",
+			"Accuracy with real AI providers and faces in casual phone snapshots remains unmeasured.",
 		),
 	],
 	licences: pair("第三方授權", "Third-party licenses"),
@@ -319,8 +319,8 @@ export const privacy = [
 	[
 		pair("本機人臉比對", "Local face matching"),
 		pair(
-			"YuNet 與 SFace 在你的伺服器上執行，人臉比對不會送出照片。Docker 內含模型，其他安裝預設從 GitHub 下載一次。測試使用少量公有領域歷史肖像，尚未量測現代手機照片。",
-			"YuNet and SFace run on your server. Face matching sends no pictures out. Docker includes the models. Other installations download them once from GitHub by default. Tests used a small set of historical public-domain portraits. Modern phone photos remain untested.",
+			"YuNet 與 SFace 在你的伺服器上執行，人臉比對不會送出照片。Docker 內含模型，其他安裝預設從 GitHub 下載一次。測試使用少量公有領域歷史肖像，以及 46 張來自美國聯邦政府的彩色公有領域照片，尚未量測手機隨手拍照片。",
+			"YuNet and SFace run on your server. Face matching sends no pictures out. Docker includes the models. Other installations download them once from GitHub by default. Tests used a small set of historical public-domain portraits and 46 colour public-domain photos from US federal sources. Casual phone snapshots remain untested.",
 		),
 	],
 	[

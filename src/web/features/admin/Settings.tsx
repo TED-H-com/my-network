@@ -159,20 +159,16 @@ function AI() {
 	);
 }
 
-function Provider({
-	view,
-	models,
-	reload,
-}: {
+interface ProviderProps {
 	view: AiSettingsView;
 	models: SettingsData["aiModels"];
 	reload: () => void;
-}) {
+}
+
+/** A model change keeps the list, while a connection change invalidates it. */
+function useProviderForm(view: AiSettingsView) {
 	const [draft, setDraft] = useState<ReturnType<typeof aiDraft>>();
 	const value = draft ?? aiDraft(view);
-	const { language } = useLanguage();
-	const t = useT();
-	const confirm = useConfirm();
 	const online = useOnline();
 	const { input, missingKey, invalidUrl, valid, replace, addressChanged } = aiForm(view, value);
 	const save = useAction(() => admin.ai(input), "settings", true);
@@ -194,8 +190,6 @@ function Provider({
 		!check.isPending &&
 		(locked ||
 			(!invalidUrl && !missingKey && (!value.clear || value.provider === "openai-compatible")));
-	const suggestions = value.provider ? modelSuggestions(models[value.provider], language) : [];
-	const result = check.data;
 	const change = (patch: Partial<typeof value>) => {
 		setDraft({ ...value, ...patch });
 		check.reset();
@@ -210,129 +204,174 @@ function Provider({
 		locked || save.isPending || check.isPending
 			? undefined
 			: (model: string) => change({ model, modelTyped: false });
-	const keyState = t(view.hasApiKey ? "admin.configured" : "admin.unset");
+
+	return {
+		view,
+		draft,
+		value,
+		change,
+		resetDraft,
+		locked,
+		online,
+		save,
+		check,
+		listing,
+		refreshUsage,
+		canList,
+		selectModel,
+		missingKey,
+		invalidUrl,
+		valid,
+		replace,
+		addressChanged,
+	};
+}
+
+type ProviderForm = ReturnType<typeof useProviderForm>;
+
+function ProviderModels({ form, models }: { form: ProviderForm; models: ProviderProps["models"] }) {
+	const t = useT();
+	const { view, value, locked, change, selectModel } = form;
+	const { language } = useLanguage();
+	const suggestions = value.provider ? modelSuggestions(models[value.provider], language) : [];
 	return (
 		<>
-			{locked && (
-				<p className="rounded-xl bg-surface-tint p-3 text-brand-700">{t("admin.environment")}</p>
-			)}
-			<fieldset
-				disabled={locked || save.isPending || check.isPending}
-				className="grid min-w-0 grid-cols-1 gap-4"
-			>
-				<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-					<Select
-						label={t("admin.provider")}
-						value={value.provider ?? ""}
-						onValueChange={(provider) =>
-							change(
-								changeProvider(value, provider ? (provider as AiProvider) : null, models, view),
-							)
-						}
-						options={[
-							{ value: "", label: t("admin.off") },
-							...AI_PROVIDERS.map((value) => ({ value, label: t(`admin.providers.${value}`) })),
-						]}
-					/>
-					{value.provider && (
-						<TextField
-							label={t("admin.model")}
-							value={value.model}
-							maxLength={200}
-							error={
-								!locked &&
-								(!value.model.trim()
-									? t("common.required")
-									: value.model.trim().length > 200 && t("admin.modelTooLong"))
-							}
-							onValueChange={(model) => change({ model, modelTyped: true })}
-						/>
-					)}
-				</div>
-				{value.provider &&
-					(suggestions.length ? (
-						<div className="grid min-w-0 grid-cols-1 gap-1.5">
-							<h3 className="font-medium text-ink-primary">{t("admin.suggestedModels")}</h3>
-							<ModelChoices
-								label={t("admin.suggestedModels")}
-								items={suggestions}
-								current={value.model}
-								onSelect={selectModel}
-							/>
-						</div>
-					) : (
-						<p>{t("admin.serverModels")}</p>
-					))}
-				{value.provider === "openai-compatible" && (
+			<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+				<Select
+					label={t("admin.provider")}
+					value={value.provider ?? ""}
+					onValueChange={(provider) =>
+						change(changeProvider(value, provider ? (provider as AiProvider) : null, models, view))
+					}
+					options={[
+						{ value: "", label: t("admin.off") },
+						...AI_PROVIDERS.map((value) => ({ value, label: t(`admin.providers.${value}`) })),
+					]}
+				/>
+				{value.provider && (
 					<TextField
-						label={t("admin.base")}
-						type="url"
-						value={value.baseUrl}
-						error={!locked && invalidUrl && t("admin.invalidUrl")}
-						onValueChange={(baseUrl) => change({ baseUrl })}
+						label={t("admin.model")}
+						value={value.model}
+						maxLength={200}
+						error={
+							!locked &&
+							(!value.model.trim()
+								? t("common.required")
+								: value.model.trim().length > 200 && t("admin.modelTooLong"))
+						}
+						onValueChange={(model) => change({ model, modelTyped: true })}
 					/>
 				)}
-				{addressChanged && !locked && (
-					<p role="status" className="text-danger-700">
-						{t("admin.addressWarning")}
-					</p>
-				)}
-				{locked ? (
-					<Facts rows={[[t("admin.key"), keyState]]} />
-				) : (
-					value.provider && (
-						<>
-							<TextField
-								type="password"
-								label={t("admin.key")}
-								autoComplete="new-password"
-								maxLength={500}
-								disabled={value.clear}
-								hint={keyState}
-								error={missingKey && t("common.required")}
-								value={value.key}
-								onValueChange={(key) => change({ key })}
-							/>
-							{view.hasApiKey && (
-								<Checkbox
-									label={t("admin.clearKey")}
-									checked={value.clear}
-									onCheckedChange={(clear) => change({ clear, key: "" })}
-								/>
-							)}
-						</>
-					)
-				)}
-			</fieldset>
-			{value.provider && (
-				<>
-					<Button
-						variant="secondary"
-						className="sm:justify-self-start"
-						loading={listing.isPending}
-						disabled={!canList}
-						onClick={() => listing.mutate(undefined, refreshUsage)}
-					>
-						{t("admin.listModels")}
-					</Button>
-					{listing.isPending && <Skeleton variant="line" />}
-					{listing.error && (
-						<ErrorState
-							compact
-							title={t("admin.listFailed")}
-							description={listing.error.message}
-							onRetry={canList ? () => listing.mutate(undefined, refreshUsage) : undefined}
-						/>
-					)}
-					{listing.data?.provider === value.provider && (
-						<AvailableModels
-							models={listing.data.models}
+			</div>
+			{value.provider &&
+				(suggestions.length ? (
+					<div className="grid min-w-0 grid-cols-1 gap-1.5">
+						<h3 className="font-medium text-ink-primary">{t("admin.suggestedModels")}</h3>
+						<ModelChoices
+							label={t("admin.suggestedModels")}
+							items={suggestions}
 							current={value.model}
 							onSelect={selectModel}
 						/>
-					)}
-				</>
+					</div>
+				) : (
+					<p>{t("admin.serverModels")}</p>
+				))}
+		</>
+	);
+}
+
+function ProviderConnection({ form }: { form: ProviderForm }) {
+	const t = useT();
+	const { view, value, change, locked, invalidUrl, addressChanged, missingKey } = form;
+	const keyState = t(view.hasApiKey ? "admin.configured" : "admin.unset");
+	return (
+		<>
+			{value.provider === "openai-compatible" && (
+				<TextField
+					label={t("admin.base")}
+					type="url"
+					value={value.baseUrl}
+					error={!locked && invalidUrl && t("admin.invalidUrl")}
+					onValueChange={(baseUrl) => change({ baseUrl })}
+				/>
 			)}
+			{addressChanged && !locked && (
+				<p role="status" className="text-danger-700">
+					{t("admin.addressWarning")}
+				</p>
+			)}
+			{locked ? (
+				<Facts rows={[[t("admin.key"), keyState]]} />
+			) : (
+				value.provider && (
+					<>
+						<TextField
+							type="password"
+							label={t("admin.key")}
+							autoComplete="new-password"
+							maxLength={500}
+							disabled={value.clear}
+							hint={keyState}
+							error={missingKey && t("common.required")}
+							value={value.key}
+							onValueChange={(key) => change({ key })}
+						/>
+						{view.hasApiKey && (
+							<Checkbox
+								label={t("admin.clearKey")}
+								checked={value.clear}
+								onCheckedChange={(clear) => change({ clear, key: "" })}
+							/>
+						)}
+					</>
+				)
+			)}
+		</>
+	);
+}
+
+function ProviderModelList({ form }: { form: ProviderForm }) {
+	const t = useT();
+	const { value, listing, canList, selectModel, refreshUsage } = form;
+	if (!value.provider) return null;
+	return (
+		<>
+			<Button
+				variant="secondary"
+				className="sm:justify-self-start"
+				loading={listing.isPending}
+				disabled={!canList}
+				onClick={() => listing.mutate(undefined, refreshUsage)}
+			>
+				{t("admin.listModels")}
+			</Button>
+			{listing.isPending && <Skeleton variant="line" />}
+			{listing.error && (
+				<ErrorState
+					compact
+					title={t("admin.listFailed")}
+					description={listing.error.message}
+					onRetry={canList ? () => listing.mutate(undefined, refreshUsage) : undefined}
+				/>
+			)}
+			{listing.data?.provider === value.provider && (
+				<AvailableModels
+					models={listing.data.models}
+					current={value.model}
+					onSelect={selectModel}
+				/>
+			)}
+		</>
+	);
+}
+
+function ProviderActions({ form, reload }: { form: ProviderForm; reload: () => void }) {
+	const t = useT();
+	const confirm = useConfirm();
+	const { locked, draft, save, check, valid, replace, resetDraft } = form;
+	return (
+		<>
 			{!locked && (
 				<>
 					<Failure
@@ -373,7 +412,16 @@ function Provider({
 					{t("common.cancel")}
 				</Button>
 			)}
+		</>
+	);
+}
 
+function ProviderCheck({ form }: { form: ProviderForm }) {
+	const t = useT();
+	const { check, view, online, draft, save, refreshUsage } = form;
+	const result = check.data;
+	return (
+		<>
 			<Button
 				className="sm:justify-self-start"
 				variant="secondary"
@@ -394,6 +442,29 @@ function Provider({
 					})}
 				</output>
 			)}
+		</>
+	);
+}
+
+function Provider({ view, models, reload }: ProviderProps) {
+	const t = useT();
+	const form = useProviderForm(view);
+	const { locked, save, check } = form;
+	return (
+		<>
+			{locked && (
+				<p className="rounded-xl bg-surface-tint p-3 text-brand-700">{t("admin.environment")}</p>
+			)}
+			<fieldset
+				disabled={locked || save.isPending || check.isPending}
+				className="grid min-w-0 grid-cols-1 gap-4"
+			>
+				<ProviderModels form={form} models={models} />
+				<ProviderConnection form={form} />
+			</fieldset>
+			<ProviderModelList form={form} />
+			<ProviderActions form={form} reload={reload} />
+			<ProviderCheck form={form} />
 		</>
 	);
 }
