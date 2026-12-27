@@ -166,7 +166,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Only older merges without copy tracking can trigger an uncertain origin notice. Undo removes identifiable copies of tags and face rejections and lists the ones it cannot identify.
   Undo updates the stored department in open title questions. Questions about cards that stayed with the contact you kept stay with those cards.
   Permanent deletion clears the contact’s private data from shared merge history and Review, including answered questions, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
-  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. If you keep the deleted contact’s cards, they return to drafts without that contact’s questions.
+  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. If you keep the deleted contact’s cards, they return to drafts without that contact’s questions. Questions about other people and unassigned faces stay. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details.
   You can still undo other merges. If deletion removed a field’s previous value, undo leaves that field unchanged and asks you to check it.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
   Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
