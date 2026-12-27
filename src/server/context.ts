@@ -18,6 +18,7 @@ export interface AppContext {
 	dialect: SqlDialect;
 	/** Where the database is, for people to read: a file, or an address without its password. */
 	databaseLocation: string;
+	withSnapshot: DatabaseHandle["withSnapshot"];
 	withStaging: DatabaseHandle["withStaging"];
 	blobs: BlobStore;
 	imaging: ImagingWorker;

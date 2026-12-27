@@ -15,7 +15,7 @@ import {
 	SchemaPostgresDialect,
 	StorableTextPlugin,
 } from "./postgres.ts";
-import type { Database, Db, SqlDialect } from "./schema.ts";
+import type { Database, Db, SqlDialect, Tx } from "./schema.ts";
 import { startupTransaction } from "./util.ts";
 
 export interface DatabaseHandle {
@@ -25,6 +25,8 @@ export interface DatabaseHandle {
 	schema: string | null;
 	/** Human-readable location for `doctor` and the settings screen. Never contains a password. */
 	location: string;
+	/** A consistent view for the whole read, scoped to the callback. */
+	withSnapshot<T>(work: (tx: Tx) => Promise<T>): Promise<T>;
 	/** A separate, initially unmigrated database on this same backend, scoped to the callback. */
 	withStaging<T>(work: (stage: DatabaseHandle) => Promise<T>): Promise<T>;
 	close(): Promise<void>;
@@ -55,6 +57,13 @@ export async function openDatabase(
 	return handle;
 }
 
+function sqliteDb(sqlite: SqliteDatabase.Database) {
+	return new Kysely<Database>({
+		dialect: new SqliteDialect({ database: sqlite }),
+		plugins: [new StorableTextPlugin()],
+	});
+}
+
 export function openSqlite(file: string): DatabaseHandle {
 	if (file !== ":memory:") mkdirSync(join(file, ".."), { recursive: true });
 	const sqlite = new SqliteDatabase(file);
@@ -64,15 +73,27 @@ export function openSqlite(file: string): DatabaseHandle {
 	sqlite.pragma("synchronous = NORMAL");
 	sqlite.pragma("foreign_keys = ON");
 	sqlite.pragma("busy_timeout = 5000");
-	const db = new Kysely<Database>({
-		dialect: new SqliteDialect({ database: sqlite }),
-		plugins: [new StorableTextPlugin()],
-	});
+	const db = sqliteDb(sqlite);
 	return {
 		db,
 		dialect: "sqlite",
 		schema: null,
 		location: file,
+		async withSnapshot(work) {
+			// A private in-memory database has no second connection. Keep sharing its queue.
+			if (sqlite.memory) return db.transaction().execute(work);
+			// In WAL mode the first SELECT pins a snapshot until the read transaction
+			// ends. A separate connection leaves the live connection free to write.
+			const connection = new SqliteDatabase(file, { readonly: true });
+			// A WAL reader rarely waits, but recovery or a checkpoint restart can make it.
+			connection.pragma("busy_timeout = 5000");
+			const reader = sqliteDb(connection);
+			try {
+				return await reader.transaction().execute(work);
+			} finally {
+				await reader.destroy();
+			}
+		},
 		async withStaging(work) {
 			// Table data can dwarf the compressed ZIP. Keep it and any WAL files together
 			// in a private directory beside the live file, with the same disk budget.
@@ -122,6 +143,14 @@ export async function openPostgres(
 		dialect: "postgres",
 		schema,
 		location: `${safeUrl(connectionString)} (schema ${schema})`,
+		// READ ONLY skips the writer lock. REPEATABLE READ keeps every page of
+		// every table on the same snapshot even as other transactions commit.
+		withSnapshot: (work) =>
+			db
+				.transaction()
+				.setIsolationLevel("repeatable read")
+				.setAccessMode("read only")
+				.execute(work),
 		async withStaging(work) {
 			const name = `mn_restore_${randomBytes(16).toString("hex")}`;
 			// Only drop a schema we created exclusively. Use the live connection for

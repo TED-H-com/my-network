@@ -302,6 +302,18 @@ test("backup, inspect and restore on a second installation", async ({
 		await button(page, "檢查備份").click();
 		await expect(page.getByRole("heading", { name: "備份內容" })).toBeVisible();
 		await check(page);
+		// Another tab successfully inspects a ZIP before this tab confirms.
+		const newer = await context.request.post(`${fresh.url}/api/backup/inspect`, {
+			headers: { Origin: fresh.url, "Content-Type": "application/zip" },
+			data: await readFile(await zip.path()),
+		});
+		expect(newer.status()).toBe(200);
+		await button(page, "還原").click();
+		await confirm(page);
+		await expect(page.getByText("較新的檢查已取代這次上傳的檔案，請重新檢查備份。")).toBeVisible();
+		await expect(button(page, "還原")).toHaveCount(0);
+		await check(page);
+		await button(page, "檢查備份").click();
 		await button(page, "還原").click();
 		await confirm(page);
 		await expect(page.getByRole("heading", { name: "還原完成" })).toBeVisible();

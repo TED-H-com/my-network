@@ -3,6 +3,8 @@ import { stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
+import { sql } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openPromise } from "yauzl";
 import { renderTestCard } from "../../../test/helpers/images.ts";
@@ -12,12 +14,13 @@ import {
 	TEST_DIALECT,
 	type TestRuntime,
 } from "../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { newId } from "../../shared/ids.ts";
 import { issueDeviceCookie } from "../auth/device.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import { sha256Hex } from "../blobs/store.ts";
-import { schemaVersion } from "../db/connect.ts";
-import type { Db } from "../db/schema.ts";
+import { migrateToLatest, openSqlite, schemaVersion } from "../db/connect.ts";
+import type { Db, Tx } from "../db/schema.ts";
 import * as fold from "../db/search-fold.ts";
 import { chunk } from "../db/util.ts";
 import { createCard } from "../domain/cards.ts";
@@ -627,6 +630,76 @@ it("backs up and restores 5,000 people", async () => {
 		);
 	} finally {
 		clearInterval(timer);
+	}
+});
+
+it("lets a writer commit between table reads and restores the pre-write snapshot", async () => {
+	const { db } = source.ctx;
+	const before = setting("concurrent", "before");
+	const after = setting("concurrent", "after");
+	await db.insertInto("setting").values(before).execute();
+	// Pause after a real SELECT has pinned the snapshot, before the setting
+	// table. ZIP output only starts after all tables are read.
+	const hold = new Hold(readsTable("person"));
+	let tx!: Tx;
+	source.ctx.withSnapshot = (work) =>
+		source.database.withSnapshot((snapshot) => {
+			tx = snapshot;
+			return work(snapshot.withPlugin(hold));
+		});
+	const dump = save();
+	try {
+		await expect(Promise.race([hold.reached, dump])).resolves.toBeUndefined();
+		if (TEST_DIALECT === "postgres") {
+			const state = await sql`
+				select current_setting('transaction_isolation') as isolation,
+					current_setting('transaction_read_only') as readonly,
+					current_setting('extra_float_digits') as digits,
+					exists(select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory') as locked
+			`.execute(tx);
+			expect(state.rows).toEqual([
+				{ isolation: "repeatable read", readonly: "on", digits: "3", locked: false },
+			]);
+		}
+		const write = db
+			.transaction()
+			.execute((writer) =>
+				writer
+					.updateTable("setting")
+					.set({ value_json: after.value_json })
+					.where("key", "=", before.key)
+					.executeTakeFirstOrThrow(),
+			);
+		await expect(Promise.race([write, delay(3000, null, { ref: false })])).resolves.toMatchObject({
+			numUpdatedRows: 1n,
+		});
+	} finally {
+		hold.release();
+		await dump;
+	}
+	await restoreBackup(target.ctx, path, options);
+	const read = (db: Db) =>
+		db.selectFrom("setting").selectAll().where("key", "=", before.key).executeTakeFirstOrThrow();
+	expect(await read(db)).toEqual(after);
+	expect(await read(target.ctx.db)).toEqual(before);
+});
+
+it("backs up private in-memory SQLite through its original connection", async () => {
+	const memory = openSqlite(":memory:");
+	try {
+		await migrateToLatest(memory);
+		await memory.db.insertInto("setting").values(setting("memory", "kept")).execute();
+		const manifest = await writeBackup(
+			{ ...memory, blobs: source.ctx.blobs },
+			createWriteStream(path),
+			{
+				...options,
+				schemaVersion: schemaVersion("sqlite"),
+			},
+		);
+		expect(manifest.tables.find((table) => table.name === "setting")?.rows).toBe(1);
+	} finally {
+		await memory.close();
 	}
 });
 

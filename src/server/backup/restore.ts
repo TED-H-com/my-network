@@ -5,18 +5,13 @@ import type { AppContext } from "../context.ts";
 import { type DatabaseHandle, migrateToLatest } from "../db/connect.ts";
 import type { Database, Queryable, Tx } from "../db/schema.ts";
 import { refreshSearchKeys } from "../domain/search-keys.ts";
-import {
-	type BackupSource,
-	checkCancelled,
-	type RestoreOptions,
-	type RestoreReport,
-} from "./format.ts";
+import { checkCancelled, type RestoreOptions, type RestoreReport } from "./format.ts";
 import { type Archive, openVerifiedBackup, pictureMime, readBlob, tableRows } from "./read.ts";
 import { type ArchiveTable, currentTables, historicalTables, needsUpgrade } from "./schema.ts";
 import { BACKUP_TABLES, type TableName } from "./tables.ts";
 import { tablePages } from "./write.ts";
 
-type RestoreTarget = BackupSource & Pick<AppContext, "dialect" | "withStaging" | "now">;
+type RestoreTarget = Pick<AppContext, "db" | "blobs" | "dialect" | "withStaging" | "now">;
 type Rows = AsyncIterable<Record<string, unknown>>;
 
 const contacts: readonly TableName[] = ["person", "organization", "card", "person_photo", "face"];
@@ -120,11 +115,9 @@ async function replay(
 		}
 		if (stage) {
 			// Read in a transaction for exact floating-point values on Supabase poolers.
-			await stage.db
-				.transaction()
-				.execute((tx) =>
-					applyRows(target, options, report, (table) => stagedRows(tx, table, options.signal)),
-				);
+			await stage.withSnapshot((tx) =>
+				applyRows(target, options, report, (table) => stagedRows(tx, table, options.signal)),
+			);
 		} else {
 			await applyRows(target, options, report, (table) => tableRows(archive, table));
 		}

@@ -97,6 +97,7 @@ export async function createRuntime(
 			db: database.db,
 			dialect: database.dialect,
 			databaseLocation: database.location,
+			withSnapshot: database.withSnapshot,
 			withStaging: database.withStaging,
 			blobs,
 			imaging,

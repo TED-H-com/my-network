@@ -152,12 +152,9 @@ async function populate(
 				manifest.tables.push(info);
 			}
 		}
-		await source.db
-			.transaction()
-			.setIsolationLevel("repeatable read")
-			.execute((tx) =>
-				pipeline(snapshot(tx), createWriteStream(path, { flags: "wx", mode: 0o600 }), { signal }),
-			);
+		await source.withSnapshot((tx) =>
+			pipeline(snapshot(tx), createWriteStream(path, { flags: "wx", mode: 0o600 }), { signal }),
+		);
 		for (const { name, start, end } of ranges) {
 			signal.throwIfAborted();
 			const data =

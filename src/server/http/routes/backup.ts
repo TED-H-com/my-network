@@ -58,7 +58,7 @@ function tooLarge(maxBytes: number) {
 	});
 }
 
-function limitedBody(request: Request, maxBytes: number) {
+function limitedBody(request: Request, maxBytes: number, signal = request.signal) {
 	if (!request.body) throw badRequest("A backup file is required");
 	let size = 0;
 	// Bind cancellation to the input too, in case the next chunk never arrives.
@@ -70,7 +70,7 @@ function limitedBody(request: Request, maxBytes: number) {
 				controller.enqueue(chunk);
 			},
 		}),
-		{ signal: request.signal },
+		{ signal },
 	);
 }
 
@@ -136,21 +136,21 @@ async function* backupPart(body: AsyncIterable<Uint8Array>, boundary: string) {
 	if (!found || state !== "done") throw badRequest("A complete backup field is required");
 }
 
-async function upload(ctx: AppContext, request: Request) {
-	await requireEmpty(ctx.db, request.signal);
+async function upload(ctx: AppContext, request: Request, signal = request.signal) {
+	await requireEmpty(ctx.db, signal);
 	const maxBytes = ctx.config.maxRestoreBytes;
 	if (Number(request.headers.get("content-length")) > maxBytes) throw tooLarge(maxBytes);
 	const boundary = uploadBoundary(request);
 	const dir = await mkdtemp(join(tmpdir(), "my-network-restore-"));
 	try {
 		const path = join(dir, "backup.zip");
-		const body = limitedBody(request, maxBytes);
+		const body = limitedBody(request, maxBytes, signal);
 		await pipeline(
 			boundary === null ? body : backupPart(body, boundary),
 			createWriteStream(path, { flags: "wx", mode: 0o600 }),
-			{ signal: request.signal },
+			{ signal },
 		);
-		const archive = await openVerifiedBackup(path, request.signal, ctx.dialect);
+		const archive = await openVerifiedBackup(path, signal, ctx.dialect);
 		return {
 			archive,
 			async dispose() {
@@ -160,7 +160,7 @@ async function upload(ctx: AppContext, request: Request) {
 		};
 	} catch (error) {
 		await rm(dir, { recursive: true, force: true });
-		if (request.signal.aborted) throw badRequest("Backup upload cancelled");
+		if (signal.aborted) throw badRequest("Backup upload cancelled");
 		throw error;
 	}
 }
@@ -169,49 +169,96 @@ type Upload = Awaited<ReturnType<typeof upload>>;
 const lifetime = 30 * 60 * 1000;
 
 function inspectedUploads(ctx: AppContext) {
-	const pending = new Map<string, { file: Upload; expires: number; timer: NodeJS.Timeout }>();
-	let closed = false;
+	const shutdown = new AbortController();
+	let active: Promise<unknown> | undefined;
+	let held: { id: string; file: Upload; expires: number } | undefined;
+	let timer: NodeJS.Timeout | undefined;
+	let expiring: Promise<void> | undefined;
+	// Keep only the id and original deadline for a replaced upload, so even an
+	// older tab can explain why it needs to inspect again. No file or timer per id.
+	const replaced = new Map<string, number>();
 
 	// Claim synchronously, so a concurrent request or expiry cannot close a file in use.
 	function take(id: string) {
-		const entry = pending.get(id);
-		if (entry) {
-			pending.delete(id);
-			clearTimeout(entry.timer);
-		}
+		if (held?.id !== id) return;
+		const entry = held;
+		held = undefined;
 		return entry;
 	}
 
-	// Held uploads are removed when the server stops, before storage closes.
+	// One deadline covers the latest upload and all earlier ids, even if
+	// the latest file has already been claimed.
+	function expire() {
+		replaced.clear();
+		if (held) {
+			expiring = take(held.id)
+				?.file.dispose()
+				.catch((error) => ctx.log.error("Could not remove expired backup", { error }));
+		}
+	}
+
+	async function inspect(request: Request) {
+		const signal = AbortSignal.any([request.signal, shutdown.signal]);
+		const file = await upload(ctx, request, signal);
+		try {
+			if (signal.aborted) throw badRequest("Backup upload cancelled");
+			const uploadId = randomBytes(16).toString("base64url");
+			const now = ctx.now().getTime();
+			const expires = now + lifetime;
+			const latest = schemaVersion(ctx.dialect);
+			const result = backupInspectionSchema.parse({
+				...file.archive.manifest,
+				...(file.archive.manifest.schemaVersion === latest ? {} : { upgradeTo: latest }),
+				uploadId,
+				expiresAt: new Date(expires).toISOString(),
+			});
+			for (const [id, deadline] of replaced) {
+				if (deadline > now) break;
+				replaced.delete(id);
+			}
+			const previous = held;
+			clearTimeout(timer);
+			timer = setTimeout(expire, lifetime).unref();
+			held = { id: uploadId, file, expires };
+			if (previous) {
+				replaced.set(previous.id, previous.expires);
+				await previous.file
+					.dispose()
+					.catch((error) => ctx.log.error("Could not remove replaced backup", { error }));
+			}
+			return result;
+		} catch (error) {
+			await file.dispose();
+			throw error;
+		}
+	}
+
+	// Stop even a stalled request body and wait for its cleanup before storage closes.
 	ctx.onClose(async () => {
-		closed = true;
-		await Promise.all([...pending.keys()].map((id) => take(id)?.file.dispose()));
+		shutdown.abort();
+		clearTimeout(timer);
+		await Promise.allSettled([active, expiring]);
+		replaced.clear();
+		if (held) await take(held.id)?.file.dispose();
 	});
 
 	return {
 		async inspect(request: Request) {
-			const file = await upload(ctx, request);
+			if (shutdown.signal.aborted) throw badRequest("Backup upload cancelled");
+			if (active)
+				throw new AppError(
+					"conflict",
+					"Another backup inspection is in progress. Try again when it finishes.",
+					{
+						details: { reason: "backup_inspection_busy" },
+					},
+				);
+			const task = inspect(request);
+			active = task;
 			try {
-				if (closed || request.signal.aborted) throw badRequest("Backup upload cancelled");
-				const uploadId = randomBytes(16).toString("base64url");
-				const expires = ctx.now().getTime() + lifetime;
-				const latest = schemaVersion(ctx.dialect);
-				const result = backupInspectionSchema.parse({
-					...file.archive.manifest,
-					...(file.archive.manifest.schemaVersion === latest ? {} : { upgradeTo: latest }),
-					uploadId,
-					expiresAt: new Date(expires).toISOString(),
-				});
-				const timer = setTimeout(() => {
-					void take(uploadId)
-						?.file.dispose()
-						.catch((error) => ctx.log.error("Could not remove expired backup", { error }));
-				}, lifetime).unref();
-				pending.set(uploadId, { file, expires, timer });
-				return result;
-			} catch (error) {
-				await file.dispose();
-				throw error;
+				return await task;
+			} finally {
+				active = undefined;
 			}
 		},
 		async claim(request: Request) {
@@ -226,15 +273,29 @@ function inspectedUploads(ctx: AppContext) {
 			}
 			const { uploadId } = restoreRequestSchema.parse(value);
 			const entry = take(uploadId);
-			if (entry && entry.expires > ctx.now().getTime()) return entry.file;
+			const now = ctx.now().getTime();
+			if (entry && entry.expires > now) return entry.file;
+			const deadline = replaced.get(uploadId);
+			if (deadline !== undefined && deadline > now) {
+				throw new AppError(
+					"not_found",
+					"A newer inspection replaced this upload. Inspect the backup again.",
+					{
+						details: { reason: "backup_replaced" },
+					},
+				);
+			}
 			await entry?.file.dispose();
 			throw new AppError("not_found", "Backup upload not found or expired");
 		},
 	};
 }
 
+const inspections = new WeakMap<AppContext, ReturnType<typeof inspectedUploads>>();
+
 export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
-	const uploads = inspectedUploads(ctx);
+	const uploads = inspections.get(ctx) ?? inspectedUploads(ctx);
+	inspections.set(ctx, uploads);
 	app.get("/api/backup", ownerOnly, (c) => {
 		const { photos } = backupQuerySchema.parse(c.req.query());
 		const headers = {

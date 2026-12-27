@@ -177,6 +177,7 @@ leave them out, every picture; it never holds the passphrase, sessions, the priv
 key. It does hold your API tokens (as hashes), so after restoring an older backup, check Settings → API tokens and
 revoke the ones you no longer use. `mynetwork restore` inspects an archive and restores it into an empty
 installation, which is also how you move between SQLite and Supabase.
+The web app inspects one upload at a time and keeps only the last successful inspection for up to 30 minutes.
 
 The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
 temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.

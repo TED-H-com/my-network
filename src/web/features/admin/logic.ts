@@ -146,6 +146,8 @@ export function pictureStatus(inspection: Inspection, report?: Report) {
 }
 export function uploadError(error: Error | null, t: TranslateFn) {
 	if (!(error instanceof ApiError)) return undefined;
+	if (error.reason === "backup_replaced") return t("admin.backupReplaced");
+	if (error.reason === "backup_inspection_busy") return t("admin.backupInspectionBusy");
 	if (error.reason === "backup_newer") return t("admin.backupNewer");
 	if (error.reason === "backup_unknown_schema") return t("admin.backupUnknown");
 	const limit = error.details.maxBytes;
