@@ -2,6 +2,7 @@ import type { ExpressionBuilder } from "kysely";
 import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
+import type { TitleHistoryPayload } from "../../shared/review.ts";
 import { type ExtractionStatus, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
@@ -16,12 +17,7 @@ import { mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
 import { type IdentityMergeRecord, sameTitle } from "./identity-merge.ts";
-import {
-	checkGoogleDelete,
-	type PersonMergeRecord,
-	returningMedia,
-	type UndoMedia,
-} from "./merge.ts";
+import { checkGoogleDelete, type PersonMergeRecord } from "./merge.ts";
 import {
 	contributedNote,
 	type ProjectedValues,
@@ -251,7 +247,7 @@ function cleanEdit(edit: PersonEdit, data: Transfer) {
 
 /** A dependent fold must already have been undone before the source could be
  * separated. Preserve the keeper's own roles even in these historical folds. */
-function cleanRoleMerge(record: IdentityMergeRecord, data: Transfer) {
+function cleanRoleMerge(record: IdentityMergeRecord, data: Transfer, references: Set<string>) {
 	const { kept, merged, after } = record;
 	// Folding can fill a translation on a different id. Only remove a script
 	// supplied by a moved title, leaving unrelated translations intact.
@@ -274,7 +270,7 @@ function cleanRoleMerge(record: IdentityMergeRecord, data: Transfer) {
 		if (fields) redactFields(role.identity, fields);
 		role.titles = role.titles.filter((row) => !data.ids.has(row.id));
 		role.contacts = role.contacts.filter((row) => !data.ids.has(row.id));
-		role.cardIds = role.cardIds.filter((cardId) => !data.ids.has(cardId));
+		role.cardIds = role.cardIds.filter((cardId) => !references.has(cardId));
 	}
 	if (data.ids.has(merged.identity.id) || data.roleFields.has(merged.identity.id)) {
 		// Folding may also have filled the kept role or a translation of a kept title.
@@ -321,11 +317,20 @@ function cleanKeeper(record: PersonMergeRecord, data: Transfer) {
 
 /** The keeper itself moved on. Trace only the subset carried into the next
  * keeper, and remove that subset from the historical instructions for undo. */
-function cleanOnward(record: PersonMergeRecord, data: Transfer) {
+function cleanOnward(record: PersonMergeRecord, data: Transfer, references: Set<string>) {
 	const onward = transferred(record);
 	const keep = (id: string) => !data.ids.has(id);
 	const keepRow = (row: { id: string }) => keep(row.id);
+	const keepMedia = (id: string) => !references.has(id);
 	for (const id of onward.ids) if (keep(id)) onward.ids.delete(id);
+	// The historical question may contain private text even when the same
+	// card has since been read again for someone else. Drop only that copy.
+	if (record.reviewChanges)
+		record.reviewChanges = record.reviewChanges.filter(({ before }) => {
+			if (data.copiedQuestions.get(before.id) === before.payload_json) return false;
+			onward.copiedQuestions.delete(before.id);
+			return true;
+		});
 	for (const key of Object.keys(onward.fields) as (keyof PersonValues)[]) {
 		if (onward.fields[key] !== data.fields[key]) delete onward.fields[key];
 		else {
@@ -364,7 +369,7 @@ function cleanOnward(record: PersonMergeRecord, data: Transfer) {
 		if (!role.children) continue;
 		role.children.titleIds = role.children.titleIds.filter(keep);
 		role.children.contactIds = role.children.contactIds.filter(keep);
-		role.children.cardIds = role.children.cardIds.filter(keep);
+		role.children.cardIds = role.children.cardIds.filter(keepMedia);
 	}
 	record.identityFields = record.identityFields.filter(
 		(row) => !row.sourceId || keep(row.sourceId),
@@ -377,13 +382,12 @@ function cleanOnward(record: PersonMergeRecord, data: Transfer) {
 		record.originals.titles = record.originals.titles.filter(keepRow);
 	}
 	record.cardLinks = record.cardLinks.filter(
-		(link) => keep(link.cardId) && keep(link.fromIdentityId),
+		(link) => keepMedia(link.cardId) && keep(link.fromIdentityId),
 	);
-	record.cardIds = record.cardIds.filter(keep);
-	record.faceIds = record.faceIds.filter(keep);
-	record.photoIds = record.photoIds.filter(keep);
-	record.reviewItemIds = record.reviewItemIds.filter(keep);
-	if (record.mergedAvatarFaceId && !keep(record.mergedAvatarFaceId))
+	record.cardIds = record.cardIds.filter(keepMedia);
+	record.faceIds = record.faceIds.filter(keepMedia);
+	record.photoIds = record.photoIds.filter(keepMedia);
+	if (record.mergedAvatarFaceId && !keepMedia(record.mergedAvatarFaceId))
 		delete record.mergedAvatarFaceId;
 	return onward;
 }
@@ -412,18 +416,41 @@ type MergeWindow = {
 	cleanBaseline: ReturnType<typeof baselineCleaner>;
 };
 
-// v0.1.0 returned every card still held by the keeper. A transferred card
-// held by someone else could have been reassigned before that undo.
-async function legacySkippedCards(db: Queryable, record: PersonMergeRecord) {
-	const rows = await inChunks(record.cardIds, (part) =>
-		db
-			.selectFrom("card")
+/** Take ownership before the cards become drafts or disappear. A photo can
+ * have a different owner from its card, and a face from its photo. Include
+ * unassigned children only when their backing image will also be deleted. */
+async function erasureReferences(db: Queryable, ids: string[], deleteCards: boolean) {
+	const references = new Set(ids);
+	for (const part of chunk(ids)) {
+		const cards = db.selectFrom("card").select("id").where("person_id", "in", part);
+		const photos = db
+			.selectFrom("person_photo")
 			.select("id")
-			.where("id", "in", part)
-			.where("person_id", "not in", [record.mergedId, record.keptId])
-			.execute(),
-	);
-	return rows.map((row) => row.id);
+			.where((eb) =>
+				deleteCards
+					? eb.or([
+							eb("person_id", "in", part),
+							eb.and([eb("person_id", "is", null), eb("card_id", "in", cards)]),
+						])
+					: eb("person_id", "in", part),
+			);
+		const images = db.selectFrom("card_image").select("id").where("card_id", "in", cards);
+		const faces = db
+			.selectFrom("face")
+			.select("id")
+			.where((eb) =>
+				deleteCards
+					? eb.or([
+							eb("person_id", "in", part),
+							eb("person_photo_id", "in", photos),
+							eb("card_image_id", "in", images),
+						])
+					: eb("person_id", "in", part),
+			);
+		for (const query of [cards, photos, faces])
+			for (const row of await query.execute()) references.add(row.id);
+	}
+	return references;
 }
 
 /** Both halves of a merge share one group. Visit them in change-log order so a
@@ -431,12 +458,12 @@ async function legacySkippedCards(db: Queryable, record: PersonMergeRecord) {
 async function eraseSharedSnapshots(
 	db: Queryable,
 	ids: string[],
-	deletedCards: string[],
+	deleteCards: boolean,
 	masterKey: Buffer,
 	at: string,
 ) {
 	const erased = new Set(ids);
-	const references = new Set([...ids, ...deletedCards]);
+	const references = await erasureReferences(db, ids, deleteCards);
 	const windows = new Map<string, MergeWindow[]>();
 	const active = (id: string, at: string) =>
 		(windows.get(id) ?? []).filter((w) => w.start < at && (!w.end || at < w.end));
@@ -467,16 +494,12 @@ async function eraseSharedSnapshots(
 			db.selectFrom("change_log").select(["id", "after_json"]).where("id", "in", part).execute(),
 	);
 	const json = new Map(snapshots.map((row) => [row.id, row.after_json]));
-	const ends = new Map<string, { id: string; media: Partial<UndoMedia> }>();
+	const ends = new Map<string, string>();
 	for (const history of groupBy(related, (row) => row.entity_id).values()) {
 		const { reverted } = mergeHistory(
 			history.map((row) => ({ ...row, after_json: json.get(row.id) ?? null })),
 		);
-		for (const [group, undo] of reverted)
-			ends.set(group, {
-				id: undo.id,
-				media: JSON.parse(undo.after_json ?? "{}") ?? {},
-			});
+		for (const [group, undo] of reverted) ends.set(group, undo.id);
 	}
 	const update = async (id: string, after: unknown) => {
 		const after_json = JSON.stringify(after);
@@ -497,13 +520,12 @@ async function eraseSharedSnapshots(
 		if (!raw) continue;
 		if (erased.has(keeper) && !erased.has(source)) continue;
 		const record = JSON.parse(raw) as PersonMergeRecord;
-		const undo = ends.get(row.group_id);
 		const track = async (data: Transfer, originals: PersonMergeRecord["originals"]) => {
 			const list = windows.get(keeper) ?? [];
 			const values = await projectedValues(db, originals, data);
 			list.push({
 				start: row.summary,
-				end: undo?.id,
+				end: ends.get(row.group_id),
 				data,
 				values,
 				cleanBaseline: baselineCleaner(values, masterKey),
@@ -511,12 +533,10 @@ async function eraseSharedSnapshots(
 			windows.set(keeper, list);
 		};
 		if (erased.has(source)) {
-			const skippedCardIds = undo
-				? (undo.media.skippedCardIds ?? (await legacySkippedCards(db, record)))
-				: [];
-			const media = await returningMedia(db, record, { ...undo?.media, skippedCardIds });
-			const data = transferred({ ...record, ...media });
-			for (const id of data.ids) references.add(id);
+			// The historical transfer still identifies private values in snapshots.
+			// Its media and question IDs say nothing about ownership today.
+			const data = transferred(record);
+			for (const id of data.detailIds) references.add(id);
 			if (!erased.has(keeper)) await track(data, record.originals);
 			continue;
 		}
@@ -530,7 +550,7 @@ async function eraseSharedSnapshots(
 			if (link) link.baseline_json = cleanBaseline(link.baseline_json);
 			if (summary.name) redactFields(summary, data.fields, personPaths);
 			const originals = record.originals && { ...record.originals };
-			const onward = cleanOnward(record, data);
+			const onward = cleanOnward(record, data, references);
 			await track(onward, originals);
 		}
 		await update(row.id, record);
@@ -566,7 +586,7 @@ async function eraseSharedSnapshots(
 				if (!json) return json;
 				const snapshot = JSON.parse(json);
 				for (const { data } of transfers) {
-					if (row.action === "merge_identity") cleanRoleMerge(snapshot, data);
+					if (row.action === "merge_identity") cleanRoleMerge(snapshot, data, references);
 					else cleanEdit(snapshot, data);
 				}
 				return JSON.stringify(snapshot);
@@ -581,13 +601,39 @@ async function eraseSharedSnapshots(
 					.execute();
 		}
 	}
-	await eraseSharedReviews(db, erased, references, at, (id, at) =>
-		(windows.get(id) ?? []).filter((w) => w.start < at),
-	);
+	await eraseSharedReviews(db, erased, references, at, windows);
 }
 
-type ReviewWindows = (personId: string, at: string) => MergeWindow[];
-function reviewCleaner(erased: Set<string>, references: Set<string>, active: ReviewWindows) {
+function reviewCleaner(
+	erased: Set<string>,
+	references: Set<string>,
+	windows: Map<string, MergeWindow[]>,
+) {
+	// Detaching a card clears person_id even on answered title questions.
+	// Its role and revision still identify the copied department precisely.
+	const byRole = groupBy(
+		[...windows.values()].flatMap((history) =>
+			history.flatMap(({ start, end, data }) =>
+				[...data.roleFields].map(([id, fields]) => ({ id, fields, start, end })),
+			),
+		),
+		(entry) => entry.id,
+	);
+	function redactDepartment(payload: TitleHistoryPayload, revision: string) {
+		const stored = payload.department?.stored;
+		if (!stored) return false;
+		let changed = false;
+		for (const { fields, start, end } of byRole.get(payload.identityId) ?? []) {
+			if (revision <= start || (end && end <= revision)) continue;
+			for (const side of ["local", "latin"] as const) {
+				if (stored[side] && stored[side] === fields[`department_${side}`]) {
+					stored[side] = "";
+					changed = true;
+				}
+			}
+		}
+		return changed;
+	}
 	function named(value: unknown, key = ""): boolean {
 		if (typeof value === "string") return /ids?$/i.test(key) && references.has(value);
 		if (Array.isArray(value)) return value.some((item) => named(item, key));
@@ -606,18 +652,27 @@ function reviewCleaner(erased: Set<string>, references: Set<string>, active: Rev
 			(row.resolution_json && named(JSON.parse(row.resolution_json)))
 		)
 			return null;
+		// A dismissed suggestion can still display the source's tags on the keeper.
+		const history = row.person_id ? windows.get(row.person_id) : undefined;
+		if (
+			row.kind === "tag_suggestion" &&
+			history?.some(({ data }) => data.copiedQuestions.get(row.id) === row.payload_json)
+		)
+			return null;
 		const payload = JSON.parse(row.payload_json);
 		const revision = payload.revision ?? row.id;
 		// A preview binds both sides of an answer. Removing individual parts would
 		// leave an inaccurate question or an invalid answer hash.
 		if (
-			row.person_id &&
-			active(row.person_id, revision).some((w) =>
-				w.values.inReview(row, payload, !!w.end && w.end <= revision),
+			history?.some(
+				(w) => w.start < revision && w.values.inReview(row, payload, !!w.end && w.end <= revision),
 			)
 		)
 			return null;
-		if (!named(payload)) return row.payload_json;
+		if (!named(payload))
+			return row.kind === "title_history" && redactDepartment(payload, revision)
+				? JSON.stringify(payload)
+				: row.payload_json;
 		if (Array.isArray(payload.candidates)) {
 			payload.candidates = payload.candidates.filter(
 				(candidate: { personId: string }) => !erased.has(candidate.personId),
@@ -635,12 +690,19 @@ async function eraseSharedReviews(
 	erased: Set<string>,
 	references: Set<string>,
 	at: string,
-	active: ReviewWindows,
+	windows: Map<string, MergeWindow[]>,
 ) {
-	const clean = reviewCleaner(erased, references, active);
+	const rows = await db.selectFrom("review_item").selectAll().execute();
+	for (const row of rows)
+		if (
+			(row.person_id && erased.has(row.person_id)) ||
+			(row.card_id && references.has(row.card_id))
+		)
+			references.add(row.id);
+	const clean = reviewCleaner(erased, references, windows);
 	let reread = false;
 	const removed = new Set<string>();
-	for (const row of await db.selectFrom("review_item").selectAll().execute()) {
+	for (const row of rows) {
 		let payload_json = clean(row);
 		if (payload_json === row.payload_json) continue;
 		if (payload_json && row.kind === "google_deleted" && row.status === "open" && row.person_id) {
@@ -756,13 +818,7 @@ export async function deletePerson(
 			.select("id")
 			.where("person_id", "=", personId)
 			.execute();
-		await eraseSharedSnapshots(
-			tx,
-			[personId, ...absorbed],
-			options.deleteCards ? cards.map((card) => card.id) : [],
-			ctx.masterKey,
-			at,
-		);
+		await eraseSharedSnapshots(tx, [personId, ...absorbed], options.deleteCards, ctx.masterKey, at);
 		if (options.deleteCards) {
 			const photos = tx.selectFrom("person_photo").select("id").where("person_id", "=", personId);
 			const faces = await tx

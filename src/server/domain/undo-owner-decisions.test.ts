@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
 import { embedding, insertFace, insertPhoto } from "../../../test/helpers/faces.ts";
 import { signedInApp } from "../../../test/helpers/http.ts";
@@ -23,6 +23,7 @@ import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } fr
 import { getPerson, savePerson } from "./people.ts";
 import { snapshotPersonEdit } from "./people-read.ts";
 import { getReviewRow, openReviewItem } from "./review.ts";
+import { answerReviewItem } from "./review-actions.ts";
 import { mergeTags, tagPeople } from "./tags.ts";
 
 let runtime: TestRuntime;
@@ -1916,4 +1917,297 @@ it("erases the keeper and its absorbed person's questions together", async () =>
 	await erase(keeper);
 	expect(await ctx.db.selectFrom("review_item").selectAll().execute()).toEqual([]);
 	expect(await historyText()).not.toContain("Absorbed note");
+});
+
+describe("ownership at erasure", () => {
+	const uncertain = (latin: string) =>
+		draft({ latin }, [], { uncertain: [{ path: "person.name.latin", reason: "blurred" }] });
+	const questions = () => ctx.db.selectFrom("review_item").selectAll().orderBy("id").execute();
+	const detach = (id: string) => detachCard(ctx, id, { removeAdded: false }, actor);
+
+	async function returnedCard(content = draft({ latin: "Source" }, [])) {
+		const source = await add("Source");
+		const keeper = await add("Keeper");
+		const id = await card();
+		await confirm(id, source, content);
+		const record = await merge(source, keeper);
+		await undo(source);
+		expect((await detach(id)).personId).toBe(source);
+		return { source, keeper, id, record };
+	}
+
+	it.each(["open", "resolved"])(
+		"keeps a third person's %s question on a returned card",
+		async (state) => {
+			const { source, id, record } = await returnedCard();
+			expect(record.reviewItemIds).toEqual([]);
+			const owner = await add("Third");
+			await confirm(id, owner, uncertain("Third"));
+			const [question] = await questions();
+			expect.assert(question);
+			if (state === "resolved")
+				await answerReviewItem(ctx, question.id, { action: "checked" }, actor);
+			const before = await questions();
+			expect(before).toMatchObject([{ person_id: owner, status: state, card_id: id }]);
+			await deletePerson(ctx, source, { deleteCards: state === "open" }, actor);
+			expect(await questions()).toEqual(before);
+		},
+	);
+
+	it("restores the introducer of a returned card moved back to the keeper", async () => {
+		const { source, keeper, id } = await returnedCard();
+		const friend = await add("Friend");
+		await confirmCard(
+			ctx,
+			id,
+			{
+				draft: draft({ latin: "Keeper" }, []),
+				personId: keeper,
+				isSelf: false,
+				baseUpdatedAt: null,
+				faceIds: [],
+				relationship: relationship({ introducerPersonId: friend }),
+			},
+			actor,
+		);
+		const later = await merge(friend, keeper);
+		expect(later.clearedIntroductions).toEqual([{ cardId: id, introducerId: friend }]);
+		await erase(source);
+		await undo(friend);
+		expect(await introducer(id)).toBe(friend);
+	});
+
+	it("preserves a refreshed question and the later merge that moved it", async () => {
+		const { source, keeper, id, record } = await returnedCard(uncertain("Source"));
+		const owner = await add("Third");
+		await confirm(id, owner, uncertain("Third"));
+		const before = await questions();
+		expect(before).toMatchObject([
+			{
+				id: record.reviewItemIds[0],
+				person_id: owner,
+				payload_json: expect.stringContaining("Third"),
+			},
+		]);
+		const later = await merge(owner, keeper);
+		expect(later.reviewItemIds).toEqual(record.reviewItemIds);
+		const entries = async () => (await logs()).filter((row) => row.group_id === later.mergeId);
+		const saved = await entries();
+		await erase(source);
+		expect.soft(await entries()).toEqual(saved);
+		await undo(owner);
+		expect(await questions()).toEqual(before);
+	});
+
+	it("keeps a resolved match for a returned face reassigned independently of its photo", async () => {
+		const source = await add("Source");
+		const keeper = await add("Keeper");
+		const owner = await add("Third");
+		const photoId = await insertPhoto(ctx, { personId: owner });
+		const faceId = await insertFace(ctx, vec, { photoId, personId: source });
+		const record = await merge(source, keeper);
+		expect(record.faceIds).toEqual([faceId]);
+		expect(record.photoIds).toEqual([]);
+		await undo(source);
+		await applyFaceDecision(ctx, faceId, { action: "unassign" }, actor);
+		await insertFace(ctx, vec, { personId: owner });
+		await suggestForFace(ctx.db, ctx.now().toISOString(), faceId);
+		await applyFaceDecision(ctx, faceId, { action: "assign", personId: owner }, actor);
+		const before = await questions();
+		expect(before).toMatchObject([
+			{ card_id: null, subject_key: reviewSubject.faceMatch(faceId), status: "resolved" },
+		]);
+		await erase(source);
+		expect((await get(owner)).faces.map((face) => face.id)).toContain(faceId);
+		expect(await questions()).toEqual(before);
+	});
+
+	it("keeps a moved portrait, face and card in an onward merge record", async () => {
+		const source = await add("Source");
+		const keeper = await add("Keeper");
+		const owner = await add("Third");
+		const cardId = await card();
+		const photoId = await insertPhoto(ctx, { cardId });
+		const faceId = await insertFace(ctx, vec, { photoId });
+		await confirm(cardId, source, draft({ latin: "Source" }, []), [faceId]);
+		await merge(source, keeper);
+		const onward = await merge(keeper, owner);
+		await undo(keeper);
+		await undo(source);
+		await detach(cardId);
+		await confirm(cardId, owner, draft({ latin: "Third" }, []), [faceId]);
+		await erase(source);
+		expect(
+			await ctx.db
+				.selectFrom("person_photo")
+				.select("person_id")
+				.where("id", "=", photoId)
+				.executeTakeFirst(),
+		).toEqual({ person_id: owner });
+		expect((await get(owner)).faces.map((face) => face.id)).toContain(faceId);
+		const row = (await logs()).find(
+			(r) => r.entity_type === "merge" && r.group_id === onward.mergeId,
+		);
+		expect(JSON.parse(row?.after_json ?? "{}")).toMatchObject({
+			cardIds: [cardId],
+			photoIds: [photoId],
+			faceIds: [faceId],
+		});
+	});
+
+	it.each(["keeper", "draft"])(
+		"keeps the question on a legacy returned card (%s)",
+		async (target) => {
+			const { source, keeper, id } = await returnedCard(uncertain("Card text"));
+			for (const row of (await logs()).filter((r) => r.action === "unmerge")) {
+				const data = JSON.parse(row.after_json ?? "{}");
+				delete data.skippedCardIds;
+				delete data.stayedMedia;
+				delete data.mergeId;
+				await ctx.db
+					.updateTable("change_log")
+					.set({ after_json: JSON.stringify(data) })
+					.where("id", "=", row.id)
+					.execute();
+			}
+			if (target === "keeper") await confirm(id, keeper, uncertain("Keeper"));
+			const before = await questions();
+			expect(before).toMatchObject([
+				{ card_id: id, person_id: target === "keeper" ? keeper : null, status: "open" },
+			]);
+			await deletePerson(ctx, source, { deleteCards: target === "draft" }, actor);
+			expect(await questions()).toEqual(before);
+		},
+	);
+
+	it("redacts a copied department after detachment while keeping the new owner's question", async () => {
+		const acme = (latin = "") =>
+			identity({ latin: "Acme" }, [{ latin: "Lead" }], { department: { local: "", latin } });
+		const source = await add("Source", { identities: [acme("Private Dept")] });
+		const keeper = await add("Keeper", { identities: [acme()] });
+		const owner = await add("Third");
+		const role = (await get(keeper)).identities[0];
+		expect.assert(role);
+		await merge(source, keeper);
+		const id = await card();
+		await confirm(
+			id,
+			keeper,
+			draft({ latin: "Keeper" }, [
+				draftIdentity({ latin: "Acme" }, [{ latin: "Lead" }], {
+					identityId: role.id,
+					department: { local: "", latin: "Printed" },
+				}),
+			]),
+		);
+		expect(JSON.stringify(await questions())).toContain("Private Dept");
+		const [title] = await questions();
+		expect.assert(title);
+		await resolveTitleHistory(ctx, title.id, "keep_all", actor);
+		await undo(source);
+		await detach(id);
+		await confirm(id, owner, uncertain("Third"));
+		const fresh = (await questions()).find((row) => row.person_id === owner);
+		expect.assert(fresh);
+		await erase(source);
+		expect(await questions()).toContainEqual(fresh);
+		const answered = await getReviewRow(ctx.db, title.id);
+		expect(answered.status).toBe("resolved");
+		expect(JSON.parse(answered.payload_json).department).toEqual({
+			stored: { local: "", latin: "" },
+			card: { local: "", latin: "Printed" },
+		});
+		expect(JSON.stringify(await questions())).not.toContain("Private Dept");
+	});
+
+	it("clears the old question from an onward snapshot when its ID is reused", async () => {
+		const source = await add("Source");
+		const keeper = await add("Keeper");
+		const owner = await add("Third");
+		const id = await card();
+		await confirm(id, source, uncertain("Private reading"));
+		const first = await merge(source, keeper);
+		const onward = await merge(keeper, owner);
+		expect(JSON.stringify(onward.reviewChanges)).toContain("Private reading");
+		await undo(keeper);
+		await undo(source);
+		await detach(id);
+		await confirm(id, owner, uncertain("Third"));
+		const before = await questions();
+		expect(before).toMatchObject([{ id: first.reviewItemIds[0], person_id: owner }]);
+		await erase(source);
+		expect(await questions()).toEqual(before);
+		const saved = (await logs()).filter((row) => row.group_id === onward.mergeId);
+		expect(JSON.stringify(saved)).not.toContain("Private reading");
+	});
+
+	it("removes a dismissed source suggestion without touching the keeper's own suggestion", async () => {
+		const source = await add("Source");
+		const keeper = await add("Keeper");
+		const suggest = (personId: string, name: string) =>
+			openReviewItem(ctx.db, ctx.now().toISOString(), {
+				kind: "tag_suggestion",
+				personId,
+				subjectKey: reviewSubject.tagSuggestion(personId),
+				payload: { tags: [{ name, category: "custom" }] },
+			});
+		const copied = await suggest(source, "Private tag");
+		const own = await suggest(keeper, "Keeper tag");
+		expect.assert(copied && own);
+		const original = await getReviewRow(ctx.db, own);
+		await merge(source, keeper);
+		await answerReviewItem(ctx, copied, { action: "dismiss" }, actor);
+		await undo(source);
+		expect(await getReviewRow(ctx.db, copied)).toMatchObject({
+			person_id: keeper,
+			status: "dismissed",
+		});
+		await erase(source);
+		expect(await questions()).toEqual([original]);
+	});
+
+	it.each([true, false])(
+		"erases questions still owned at deletion (deleteCards %s)",
+		async (deleteCards) => {
+			const source = await add("Source");
+			const keeper = await add("Keeper");
+			const id = await card();
+			await confirm(id, source, uncertain("Source"));
+			await merge(source, keeper);
+			await undo(source);
+			const [question] = await questions();
+			expect.assert(question);
+			expect(question.person_id).toBe(source);
+			await deletePerson(ctx, source, { deleteCards }, actor);
+			expect(await questions()).toEqual([]);
+			const row = await ctx.db
+				.selectFrom("card")
+				.select(["person_id", "status"])
+				.where("id", "=", id)
+				.executeTakeFirst();
+			expect(row).toEqual(deleteCards ? undefined : { person_id: null, status: "draft" });
+		},
+	);
+
+	it.each([true, false])(
+		"follows a portrait's deletion for an unassigned face (deleteCards %s)",
+		async (deleteCards) => {
+			const source = await add("Source");
+			const keeper = await add("Keeper");
+			const owner = await add("Third");
+			const photoId = await insertPhoto(ctx, { personId: source });
+			const faceId = await insertFace(ctx, vec, { photoId, personId: source });
+			await merge(source, keeper);
+			await undo(source);
+			await applyFaceDecision(ctx, faceId, { action: "unassign" }, actor);
+			await insertFace(ctx, vec, { personId: owner });
+			await suggestForFace(ctx.db, ctx.now().toISOString(), faceId);
+			const before = await questions();
+			expect(before).toMatchObject([
+				{ card_id: null, subject_key: reviewSubject.faceMatch(faceId), status: "open" },
+			]);
+			await deletePerson(ctx, source, { deleteCards }, actor);
+			expect(await questions()).toEqual(deleteCards ? [] : before);
+		},
+	);
 });
