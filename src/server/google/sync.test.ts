@@ -919,7 +919,8 @@ describe("Google Contacts", () => {
 		});
 		await dailySend(ctx);
 		expect((await queueSend(ctx)).created).toBe(false);
-		control().enqueue({}, {}, { delayMs: 160 });
+		// The cancel must land while the first batch is still in flight, even on a slow runner.
+		control().enqueue({}, {}, { delayMs: 1_000 });
 		const work = googleWorker(ctx);
 		work.start();
 		await waitFor(() => calls("batchCreateContacts").length === 1);
@@ -930,7 +931,7 @@ describe("Google Contacts", () => {
 		await dailySend(ctx);
 		expect((await status()).active).toBe(false);
 		await ctx.db.updateTable("person").set({ note: "edited" }).execute();
-		control().enqueue({}, {}, { delayMs: 150 });
+		control().enqueue({}, {}, { delayMs: 1_000 });
 		await queueSend(ctx);
 		work.start();
 		await waitFor(() => calls("batchGet").length === 1);
