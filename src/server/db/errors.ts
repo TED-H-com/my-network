@@ -1,4 +1,5 @@
 import { AppError } from "../../shared/errors.ts";
+import type { SqlDialect } from "./schema.ts";
 
 /** Migrations and other layers can wrap the driver's error, even in an AppError. */
 export function sqliteBusyError(error: unknown): AppError | undefined {
@@ -17,4 +18,30 @@ export function sqliteBusyError(error: unknown): AppError | undefined {
 		current = "cause" in current ? current.cause : undefined;
 	}
 	return undefined;
+}
+
+// Postgres serialization, deadlock, lock unavailable, shutdown/restart and socket errors.
+const TRANSIENT_CODES = new Set([
+	"40001",
+	"40P01",
+	"55P03",
+	"57P01",
+	"57P02",
+	"57P03",
+	"ECONNRESET",
+	"ECONNREFUSED",
+	"EPIPE",
+	"ETIMEDOUT",
+]);
+
+/** Only for writes safe to repeat even if the connection was lost during COMMIT. */
+export function transientWriteError(error: unknown, dialect: SqlDialect): boolean {
+	if (sqliteBusyError(error)) return true;
+	if (error instanceof AppError) return error.code === "busy";
+	if (typeof error !== "object" || error === null) return false;
+	if ("code" in error && typeof error.code === "string") {
+		return TRANSIENT_CODES.has(error.code) || /^08[A-Z0-9]{3}$/.test(error.code);
+	}
+	// pg also reports a disconnected client and pool timeouts as plain, uncoded Errors.
+	return dialect === "postgres" && error instanceof Error && error.name === "Error";
 }

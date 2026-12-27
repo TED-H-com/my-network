@@ -14,6 +14,7 @@ import { enqueueJob } from "../jobs/queue.ts";
 export const CARD_JOBS = {
 	prepare: "card.prepare",
 	read: "card.read",
+	candidates: "card.candidates",
 	/** Looks at photos and card pictures no face model has seen yet. */
 	faces: "faces.backfill",
 	duplicates: "people.duplicates",
@@ -21,6 +22,10 @@ export const CARD_JOBS = {
 
 export const cardJobPayloadSchema = z.object({ cardId: z.string(), rev: z.number().int() });
 export type CardJobPayload = z.infer<typeof cardJobPayloadSchema>;
+export const prepareJobPayloadSchema = cardJobPayloadSchema.extend({
+	prepared: z.array(z.string()).default([]),
+});
+export type PrepareJobPayload = z.infer<typeof prepareJobPayloadSchema>;
 export const readJobPayloadSchema = cardJobPayloadSchema.extend({
 	superseded: z.boolean().optional(),
 });
@@ -34,6 +39,20 @@ export function enqueuePrepare(db: Queryable, at: string, cardId: string, rev: n
 		kind: CARD_JOBS.prepare,
 		payload: { cardId, rev } satisfies CardJobPayload,
 		dedupeKey: cardJobKey("prepare", cardId, rev),
+	});
+}
+
+/** A failed duplicate check belongs to one preparation or reading, including a Read again. */
+export function enqueueCandidateRefresh(
+	db: Queryable,
+	at: string,
+	card: CardJobPayload,
+	jobId: string,
+) {
+	return enqueueJob(db, at, {
+		kind: CARD_JOBS.candidates,
+		payload: card,
+		dedupeKey: `${CARD_JOBS.candidates}:${jobId}`,
 	});
 }
 
