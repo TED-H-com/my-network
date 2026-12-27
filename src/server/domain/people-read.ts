@@ -231,16 +231,8 @@ export function personFields(
 	};
 }
 
-/** Complete read models for the given people, in the order of `ids`. Unknown ids are skipped. */
-export async function loadPersonDetails(
-	db: Queryable,
-	ids: readonly string[],
-): Promise<PersonDetail[]> {
-	if (ids.length === 0) return [];
-	const people = await inChunks(ids, (part) =>
-		db.selectFrom("person").selectAll().where("id", "in", part).execute(),
-	);
-	if (people.length === 0) return [];
+/** Load the rows shared by the whole batch, then the images and faces for those rows. */
+async function loadDetailRows(db: Queryable, people: readonly PersonTable[]) {
 	const personIds = people.map((person) => person.id);
 
 	const identities = await inChunks(personIds, (part) =>
@@ -279,8 +271,35 @@ export async function loadPersonDetails(
 		loadAvatars(db, people),
 	]);
 
-	const cardIds = cards.map((card) => card.id);
-	const photoIds = photos.map((photo) => photo.id);
+	const { images, photoFaces, ownFaces } = await loadDetailImages(
+		db,
+		personIds,
+		cards.map((card) => card.id),
+		photos.map((photo) => photo.id),
+	);
+	return {
+		orgs,
+		avatars,
+		identitiesByPerson: groupBy(identities, (row) => row.person_id),
+		titlesByIdentity: groupBy(titles, (row) => row.identity_id),
+		contactsByPerson: groupBy(contacts, (row) => row.person_id),
+		tagsByPerson: groupBy(tags, (row) => row.person_id),
+		cardsByPerson: groupBy(cards, (row) => row.person_id ?? ""),
+		photosByPerson: groupBy(photos, (row) => row.person_id ?? ""),
+		imagesByCard: groupBy(images, (row) => row.card_id),
+		facesByPhoto: groupBy(photoFaces, (row) => row.person_photo_id ?? ""),
+		facesByPerson: groupBy(ownFaces, (row) => row.person_id ?? ""),
+		cardsByIdentity: groupBy(cardLinks, (row) => row.identity_id),
+		identitiesByCard: groupBy(cardLinks, (row) => row.card_id),
+	};
+}
+
+async function loadDetailImages(
+	db: Queryable,
+	personIds: readonly string[],
+	cardIds: readonly string[],
+	photoIds: readonly string[],
+) {
 	const [images, photoFaces, ownFaces] = await Promise.all([
 		inChunks(cardIds, (part) =>
 			db.selectFrom("card_image").selectAll().where("card_id", "in", part).execute(),
@@ -292,78 +311,105 @@ export async function loadPersonDetails(
 		),
 		inChunks(personIds, (part) => selectFaces(db).where("person_id", "in", part).execute()),
 	]);
+	return { images, photoFaces, ownFaces };
+}
 
-	const identitiesByPerson = groupBy(identities, (row) => row.person_id);
-	const titlesByIdentity = groupBy(titles, (row) => row.identity_id);
-	const contactsByPerson = groupBy(contacts, (row) => row.person_id);
-	const tagsByPerson = groupBy(tags, (row) => row.person_id);
-	const cardsByPerson = groupBy(cards, (row) => row.person_id ?? "");
-	const photosByPerson = groupBy(photos, (row) => row.person_id ?? "");
-	const imagesByCard = groupBy(images, (row) => row.card_id);
-	const facesByPhoto = groupBy(photoFaces, (row) => row.person_photo_id ?? "");
-	const facesByPerson = groupBy(ownFaces, (row) => row.person_id ?? "");
-	const cardsByIdentity = groupBy(cardLinks, (row) => row.identity_id);
-	const identitiesByCard = groupBy(cardLinks, (row) => row.card_id);
+type DetailRows = Awaited<ReturnType<typeof loadDetailRows>>;
 
+function personCards(
+	personId: string,
+	{ cardsByPerson, identitiesByCard, imagesByCard }: DetailRows,
+): PersonCard[] {
+	return (cardsByPerson.get(personId) ?? []).map((card) => ({
+		id: card.id,
+		receivedDate: card.received_date,
+		occasion: card.occasion,
+		introducerText: card.introducer_text,
+		introducerPersonId: card.introducer_person_id,
+		note: card.note,
+		identityIds: (identitiesByCard.get(card.id) ?? []).map((link) => link.identity_id).sort(),
+		images: [...(imagesByCard.get(card.id) ?? [])]
+			.sort((a, b) => (a.side === b.side ? 0 : a.side === "front" ? -1 : 1))
+			.map((image) => ({
+				id: image.id,
+				side: image.side,
+				displaySha: image.cropped_sha ?? image.original_sha,
+				thumbSha: image.thumb_sha,
+			})),
+		createdAt: card.created_at,
+	}));
+}
+
+function personPhotos(
+	personId: string,
+	{ photosByPerson, facesByPhoto }: DetailRows,
+): PersonPhoto[] {
+	return (photosByPerson.get(personId) ?? []).map((photo) => ({
+		id: photo.id,
+		personId: photo.person_id,
+		cardId: photo.card_id,
+		originalSha: photo.original_sha,
+		thumbSha: photo.thumb_sha,
+		width: photo.width,
+		height: photo.height,
+		createdAt: photo.created_at,
+		faces: (facesByPhoto.get(photo.id) ?? []).map(toFace),
+	}));
+}
+
+function personDetail(person: PersonTable, rows: DetailRows): PersonDetail {
+	const {
+		identitiesByPerson,
+		orgs,
+		titlesByIdentity,
+		contactsByPerson,
+		tagsByPerson,
+		cardsByIdentity,
+		avatars,
+		facesByPerson,
+	} = rows;
+	const cards = personCards(person.id, rows);
+	const photos = personPhotos(person.id, rows);
+	const personTags: PersonTag[] = (tagsByPerson.get(person.id) ?? []).map((tag) => ({
+		id: tag.id,
+		name: tag.name,
+		category: tag.category,
+		source: tag.source,
+	}));
+
+	return {
+		id: person.id,
+		...personFields(
+			person,
+			identitiesByPerson.get(person.id) ?? [],
+			orgs,
+			titlesByIdentity,
+			contactsByPerson.get(person.id) ?? [],
+			personTags,
+			cardsByIdentity,
+			avatars.get(person.id) ?? null,
+		),
+		cards,
+		photos,
+		faces: [...(facesByPerson.get(person.id) ?? [])].sort(byFaceQuality).map(toFace),
+		createdAt: person.created_at,
+		updatedAt: person.updated_at,
+	};
+}
+
+/** Complete read models for the given people, in the order of `ids`. Unknown ids are skipped. */
+export async function loadPersonDetails(
+	db: Queryable,
+	ids: readonly string[],
+): Promise<PersonDetail[]> {
+	if (ids.length === 0) return [];
+	const people = await inChunks(ids, (part) =>
+		db.selectFrom("person").selectAll().where("id", "in", part).execute(),
+	);
+	if (people.length === 0) return [];
+	const rows = await loadDetailRows(db, people);
 	const details = new Map<string, PersonDetail>();
-	for (const person of people) {
-		const personCards: PersonCard[] = (cardsByPerson.get(person.id) ?? []).map((card) => ({
-			id: card.id,
-			receivedDate: card.received_date,
-			occasion: card.occasion,
-			introducerText: card.introducer_text,
-			introducerPersonId: card.introducer_person_id,
-			note: card.note,
-			identityIds: (identitiesByCard.get(card.id) ?? []).map((link) => link.identity_id).sort(),
-			images: [...(imagesByCard.get(card.id) ?? [])]
-				.sort((a, b) => (a.side === b.side ? 0 : a.side === "front" ? -1 : 1))
-				.map((image) => ({
-					id: image.id,
-					side: image.side,
-					displaySha: image.cropped_sha ?? image.original_sha,
-					thumbSha: image.thumb_sha,
-				})),
-			createdAt: card.created_at,
-		}));
-
-		const personPhotos: PersonPhoto[] = (photosByPerson.get(person.id) ?? []).map((photo) => ({
-			id: photo.id,
-			personId: photo.person_id,
-			cardId: photo.card_id,
-			originalSha: photo.original_sha,
-			thumbSha: photo.thumb_sha,
-			width: photo.width,
-			height: photo.height,
-			createdAt: photo.created_at,
-			faces: (facesByPhoto.get(photo.id) ?? []).map(toFace),
-		}));
-
-		const personTags: PersonTag[] = (tagsByPerson.get(person.id) ?? []).map((tag) => ({
-			id: tag.id,
-			name: tag.name,
-			category: tag.category,
-			source: tag.source,
-		}));
-
-		details.set(person.id, {
-			id: person.id,
-			...personFields(
-				person,
-				identitiesByPerson.get(person.id) ?? [],
-				orgs,
-				titlesByIdentity,
-				contactsByPerson.get(person.id) ?? [],
-				personTags,
-				cardsByIdentity,
-				avatars.get(person.id) ?? null,
-			),
-			cards: personCards,
-			photos: personPhotos,
-			faces: [...(facesByPerson.get(person.id) ?? [])].sort(byFaceQuality).map(toFace),
-			createdAt: person.created_at,
-			updatedAt: person.updated_at,
-		});
-	}
+	for (const person of people) details.set(person.id, personDetail(person, rows));
 
 	return ids
 		.map((id) => details.get(id))
