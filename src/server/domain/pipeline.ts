@@ -4,13 +4,13 @@ import { describeFailure, formatFailure } from "../../shared/failure.ts";
 import { fullFrameQuad, type Quad } from "../../shared/geometry.ts";
 import { newId } from "../../shared/ids.ts";
 import type { CardSide } from "../../shared/vocab.ts";
-import type { LlmImage } from "../ai/types.ts";
+import type { LlmImage, StructuredLLM } from "../ai/types.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
 import { isPostgres, startupTransaction, writeTransaction } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
-import { draftFromQr, readCard } from "../extract/read.ts";
+import { draftFromQr, type ReadCardInput, readCard } from "../extract/read.ts";
 import { detectWith } from "../imaging/detect.ts";
 import { makeThumbnail, toModelImage } from "../imaging/normalize.ts";
 import type { QuarterTurn } from "../imaging/types.ts";
@@ -28,6 +28,7 @@ import { parseQrPayload } from "../qr/payload.ts";
 import { meteredLLM } from "./ai-usage.ts";
 import {
 	CARD_JOBS,
+	type CardJobPayload,
 	cardJobKey,
 	cardJobPayloadSchema,
 	enqueueFaceBackfill,
@@ -117,6 +118,7 @@ async function patchCard(
 		.set({ ...patch, updated_at: now(ctx) })
 		.where("id", "=", cardId)
 		.where("image_rev", "=", rev)
+		.$if(patch.extraction_status !== undefined, (query) => query.where("status", "=", "draft"))
 		.executeTakeFirst();
 	const changed = Number(result.numUpdatedRows) > 0;
 	if (changed) ctx.events.publish({ type: "card", cardId });
@@ -423,6 +425,53 @@ async function turnFrontUpright(
 	await findPrintedFaces(ctx, cardId, { id: front.id, sha: croppedSha, rev, bytes: cropped.bytes });
 }
 
+/** Watch before the last check so a change during that query cannot slip past the listener. */
+async function readCurrentDraft(
+	ctx: AppContext,
+	{ cardId, rev }: CardJobPayload,
+	run: JobRun,
+	llm: StructuredLLM,
+	input: ReadCardInput,
+) {
+	const stale = new AbortController();
+	const signal = AbortSignal.any([run.signal, stale.signal]);
+	let checking = false;
+	let again = false;
+
+	async function check(phase: "before" | "during") {
+		checking = true;
+		do {
+			again = false;
+			try {
+				const current = await cardAtRevision(ctx.db, cardId, rev);
+				if (current?.status !== "draft") stale.abort();
+			} catch (error) {
+				// Only start a call we know we can use. Once started, the final write also checks.
+				if (phase === "before") throw error;
+				ctx.log.warn("could not check a card during reading", { cardId, error });
+			}
+		} while (again && !signal.aborted);
+		checking = false;
+	}
+
+	const unsubscribe = ctx.events.subscribe((event) => {
+		if (event.type !== "card" || event.cardId !== cardId || signal.aborted) return;
+		if (checking) again = true;
+		else void check("during");
+	});
+	try {
+		await check("before");
+		signal.throwIfAborted();
+		return await readCard(llm, { ...input, signal });
+	} catch (error) {
+		if (stale.signal.aborted && !run.signal.aborted) return null;
+		throw error;
+	} finally {
+		unsubscribe();
+		again = false;
+	}
+}
+
 async function readCardJob(
 	ctx: AppContext,
 	payload: unknown,
@@ -440,14 +489,18 @@ async function readCardJob(
 
 	const settings = await resolveLlmSettings(ctx);
 	if (settings === null) {
-		await patchCard(ctx, cardId, rev, { extraction_status: "skipped", extraction_error: "" });
-		return { skipped: "no_provider" };
+		const marked = await patchCard(ctx, cardId, rev, {
+			extraction_status: "skipped",
+			extraction_error: "",
+		});
+		return { skipped: marked ? "no_provider" : "out_of_date" };
 	}
-	await patchCard(ctx, cardId, rev, {
+	const marked = await patchCard(ctx, cardId, rev, {
 		extraction_status: "running",
 		extraction_provider: settings.provider,
 		extraction_model: settings.model,
 	});
+	if (!marked) return { skipped: "out_of_date" };
 
 	try {
 		const images: LlmImage[] = [];
@@ -461,12 +514,12 @@ async function readCardJob(
 			...settings,
 			timeoutMs: READ_TIMEOUT_MS,
 		});
-		const reading = await readCard(llm, {
+		const reading = await readCurrentDraft(ctx, { cardId, rev }, run, llm, {
 			images,
 			language,
-			signal: run.signal,
 			...(hasQrFacts(qr) ? { qr } : {}),
 		});
+		if (reading === null) return { skipped: "out_of_date" };
 
 		const at = now(ctx);
 		const outcome = await ctx.db.transaction().execute(async (tx) => {
