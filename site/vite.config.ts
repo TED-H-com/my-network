@@ -7,13 +7,12 @@ import benchmark from "./src/data/bench.json" with { type: "json" };
 import { selectBench } from "./src/data/bench-selection.ts";
 
 const root = import.meta.dirname;
-const { environment, notes, rows } = benchmark;
-const tables = selectBench(rows);
+const tables = selectBench(benchmark.rows);
 export default defineConfig({
 	root,
 	base: "/my-network/",
 	server: { host: "127.0.0.1", fs: { allow: [resolve(root, "..")] } },
-	define: { __BENCH__: JSON.stringify({ environment, notes, tables }) },
+	define: { __BENCH__: JSON.stringify(tables) },
 	plugins: [
 		react(),
 		tailwindcss(),

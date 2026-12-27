@@ -1,14 +1,11 @@
 import { Check, Copy } from "lucide-react";
 import { useState } from "react";
 import { Button } from "../../src/web/ui/Button.tsx";
-import { copy as c, formats, privacy, type Translate, tools } from "./copy.ts";
-import type benchmark from "./data/bench.json";
+import { copy as c, formats, privacy, repo, type Translate, tools } from "./copy.ts";
 import type { selectBench } from "./data/bench-selection.ts";
 import type { Locale } from "./Screens.tsx";
 
-declare const __BENCH__: Pick<typeof benchmark, "environment" | "notes"> & {
-	tables: ReturnType<typeof selectBench>;
-};
+declare const __BENCH__: ReturnType<typeof selectBench>;
 const mcp = `{
   "mcpServers": {
     "my-network": {
@@ -50,22 +47,18 @@ function Snippet({ text, title, t }: { text: string; title: string; t: Translate
 	);
 }
 
-function Performance({ t, language }: Locale) {
-	const { environment: e, notes, tables } = __BENCH__;
+function Performance({ t }: Locale) {
 	return (
 		<section className="wash" id="performance">
 			<div className="wrap">
 				<h2>{t(c.performance)}</h2>
-				<p className="intro">
-					{e.cpu} · {e.logicalCpus} {t(c.cpu)} · {(e.totalMemoryBytes / 2 ** 30).toFixed(1)} GiB ·{" "}
-					{e.platform}/{e.arch} · Node {e.node} · <code>{e.commit.slice(0, 7)}</code>
-				</p>
+				<p className="intro">{t(c.environment)}</p>
 				<ul className="notes">
-					{notes.map((note, i) => (
-						<li key={note}>{language === "en" ? note : c.notes[i]}</li>
+					{c.notes.map((note) => (
+						<li key={note.en}>{t(note)}</li>
 					))}
 				</ul>
-				{tables.map((group) => (
+				{__BENCH__.map((group) => (
 					<table key={group.title.en}>
 						<caption>{t(group.title)}</caption>
 						<thead>
@@ -130,6 +123,7 @@ export function Reference(props: Locale) {
 			<section id="exports">
 				<div className="wrap">
 					<h2>{t(c.exports)}</h2>
+					<p className="intro">{t(c.roundTrip)}</p>
 					<dl className="formats">
 						{formats.map(([title, content, use]) => (
 							<div key={title.en}>
@@ -142,7 +136,15 @@ export function Reference(props: Locale) {
 					<div className="api">
 						<div>
 							<h3>REST API &amp; MCP</h3>
-							<p className="mt-2 mb-5 text-ink-secondary">{t(c.api)}</p>
+							<p className="mt-2 mb-5 text-ink-secondary">
+								{t(c.api)}{" "}
+								<a
+									className="text-brand-700 underline"
+									href={`${repo}/blob/main/docs/${t(c.apiFile)}`}
+								>
+									{t(c.apiReference)}
+								</a>
+							</p>
 							<Snippet title="MCP · HTTP" text={mcp} t={t} />
 						</div>
 						<dl>
