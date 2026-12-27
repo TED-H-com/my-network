@@ -287,6 +287,9 @@ test("sign-out clears private data in both tabs and keeps unsent captures for th
 	await expectNoHorizontalOverflow(page);
 	await dialog.getByRole("button", { name: "確認", exact: true }).click();
 	for (const tab of [page, other]) {
+		// Settings labels its own passphrase section and fields the same way, and a strict-mode
+		// clash fails at once instead of retrying, so wait for the sign-in screen first.
+		await expect(tab.getByRole("heading", { level: 1, name: "登入" })).toBeVisible();
 		await expect(tab.getByLabel("通行密語")).toBeVisible();
 		expect(await cacheSizes(tab)).toEqual([0, 0]);
 	}
