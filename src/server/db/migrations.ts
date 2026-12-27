@@ -485,6 +485,7 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					.addColumn("resource_name", "text", (c) => c.notNull().unique())
 					.addColumn("etag", "text", (c) => c.notNull())
 					.addColumn("fields_hash", "text", (c) => c.notNull())
+					.addColumn("remote_hash", "text", (c) => c.notNull())
 					.addColumn("last_synced_at", "text", (c) => c.notNull())
 					.addColumn("last_error", "text", (c) => c.notNull().defaultTo(""))
 					.execute();

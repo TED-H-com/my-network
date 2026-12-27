@@ -41,11 +41,12 @@ const SCHEMAS = {
 	googleAuth: z.object({
 		clientEncrypted: z.string().nullable().default(null),
 		refreshEncrypted: z.string().nullable().default(null),
-		email: z.string().nullable().default(null),
+		email: z.email().nullable().default(null),
 		reconnect: z.boolean().default(false),
 	}),
 	googleOptions: googleOptionsSchema,
 	googleRun: z.object({
+		linkEmail: z.email().nullable().default(null),
 		pending: z.number().default(0),
 		last: googleResultSchema.nullable().default(null),
 	}),

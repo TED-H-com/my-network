@@ -28,12 +28,19 @@ export const googleResultSchema = z.object({
 	httpStatus: z.number().nullable(),
 });
 export type GoogleResult = z.infer<typeof googleResultSchema>;
+export const googleStartOverSchema = z.strictObject({
+	email: z.email(),
+	linkEmail: z.email().nullable(),
+	confirmed: z.literal(true),
+});
 export const googleStatusSchema = z.object({
 	redirectUri: z.string().nullable(),
 	configured: z.boolean(),
 	connected: z.boolean(),
 	reconnect: z.boolean(),
-	email: z.string().nullable(),
+	email: z.email().nullable(),
+	linkEmail: z.email().nullable(),
+	accountMismatch: z.boolean(),
 	options: googleOptionsSchema,
 	pending: z.number(),
 	active: z.boolean(),

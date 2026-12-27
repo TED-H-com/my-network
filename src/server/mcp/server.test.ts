@@ -118,6 +118,9 @@ describe("address book MCP tools", () => {
 		const client = await connect();
 		expect(await read(client, "get_google_sync_status")).toMatchObject({
 			connected: false,
+			email: null,
+			linkEmail: null,
+			accountMismatch: false,
 			active: false,
 			options: { daily: false },
 		});

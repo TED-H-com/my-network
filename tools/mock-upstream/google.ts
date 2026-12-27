@@ -4,14 +4,34 @@ import type { MockStep } from "./server.ts";
 import { asArray, asRecord } from "./values.ts";
 
 type Fields = Record<string, unknown>;
-type Grant = { client: string; challenge: string; redirect: string };
+type Grant = {
+	client: string;
+	challenge: string;
+	redirect: string;
+	scopes: string[];
+	email: string;
+	verified: boolean;
+};
+const account = "me@example.com";
+const scopes = ["openid", "email", "https://www.googleapis.com/auth/contacts"];
+
+function idToken(grant: Grant) {
+	if (!grant.scopes.includes("openid") || !grant.scopes.includes("email")) return undefined;
+	const encode = (data: Fields) => Buffer.from(JSON.stringify(data)).toString("base64url");
+	return `${encode({ alg: "none", typ: "JWT" })}.${encode({ email: grant.email, email_verified: grant.verified })}.`;
+}
+
 export class GoogleMock {
+	email = account;
+	emailVerified = true;
 	readonly contacts = new Map<string, Fields>();
 	readonly groups = new Map<string, string>();
 	readonly codes = new Map<string, Grant>();
 	readonly refresh = new Map<string, string>();
 	readonly access = new Map<string, string>();
 	reset() {
+		this.email = account;
+		this.emailVerified = true;
 		this.contacts.clear();
 		this.groups.clear();
 		this.codes.clear();
@@ -51,6 +71,7 @@ export class GoogleMock {
 		}
 		if (step.body === "malformed") return reply(null);
 		if (path === "/o/oauth2/v2/auth" && method === "GET") {
+			const requested = query.get("scope")?.split(" ") ?? [];
 			const client = query.get("client_id"),
 				challenge = query.get("code_challenge"),
 				redirect = query.get("redirect_uri");
@@ -60,13 +81,21 @@ export class GoogleMock {
 				!challenge ||
 				query.get("code_challenge_method") !== "S256" ||
 				query.get("response_type") !== "code" ||
-				query.get("scope") !== "https://www.googleapis.com/auth/contacts"
+				requested.length !== scopes.length ||
+				!scopes.every((scope) => requested.includes(scope))
 			)
 				return invalid();
 			const callback = new URL(redirect);
 			if (!["localhost", "127.0.0.1"].includes(callback.hostname)) return invalid();
 			const code = randomUUID();
-			this.codes.set(code, { client, challenge, redirect });
+			this.codes.set(code, {
+				client,
+				challenge,
+				redirect,
+				scopes: requested,
+				email: this.email,
+				verified: this.emailVerified,
+			});
 			callback.searchParams.set("code", code);
 			callback.searchParams.set("state", query.get("state") ?? "");
 			headers.location = callback.href;
@@ -93,7 +122,7 @@ export class GoogleMock {
 				const refresh_token = randomUUID();
 				this.refresh.set(refresh_token, client);
 				this.access.set(access_token, refresh_token);
-				return reply({ access_token, refresh_token, expires_in: 3600, ...asRecord(step.value) });
+				return reply({ access_token, refresh_token, expires_in: 3600, id_token: idToken(grant) });
 			}
 			const refresh = form.get("refresh_token") ?? "";
 			if (form.get("grant_type") !== "refresh_token" || this.refresh.get(refresh) !== client)

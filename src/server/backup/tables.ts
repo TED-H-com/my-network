@@ -13,6 +13,7 @@ export const BACKUP_COLUMNS = {
 		"resource_name",
 		"etag",
 		"fields_hash",
+		"remote_hash",
 		"last_synced_at",
 		"last_error",
 	],

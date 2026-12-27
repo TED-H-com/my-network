@@ -243,24 +243,40 @@ This optional, one-way connection was tested only with the local emulator. No re
 2. In your [Google Cloud project](https://console.cloud.google.com/), enable the People API. Set up the
    [Google Auth Platform consent screen](https://developers.google.com/workspace/guides/configure-oauth-consent).
    For an external app in Testing, add your Google account under Audience → Test users. Under Data Access,
-   add only `https://www.googleapis.com/auth/contacts`.
+   add `openid`, `email` and `https://www.googleapis.com/auth/contacts`. The first two identify the
+   [connected account](https://developers.google.com/identity/openid-connect/openid-connect).
 3. Under Clients, [create an OAuth client](https://developers.google.com/workspace/guides/create-credentials)
    of type Web application. Add the exact URI under Authorized redirect URIs. Enter the client ID and secret
    in Settings, select **Connect Google** and approve access. Reconnect with the same account if prompted.
 4. Choose everyone active or people with any selected tag. Save changes and choose **Send now**. Automatic
    daily sending is off by default. Cancel stops after the current batch.
 
+For an external app in **Testing** with Contacts access, the refresh token
+[expires after 7 days](https://developers.google.com/identity/protocols/oauth2). Daily sends stop and Settings
+asks you to reconnect. Publishing the app (**In production**) avoids that limit. An
+[unverified app](https://support.google.com/cloud/answer/7454865) can have up to 100 new users and may show
+a warning you can accept for your own app. For your account alone,
+[Personal mode](https://console.cloud.google.com/auth/overview/personal) skips verification and the warning.
+
+Settings, `google status` and `get_google_sync_status` show the connected account. If the links belong to a
+different account, you’ll see both addresses. Sending pauses until you reconnect the original account or confirm
+**Start over with this account** in Settings. Starting over forgets local links, closes open Google conflicts
+and clears pending creates. The original Google contacts stay in place. The next send creates all selected
+contacts in the new account.
+
 Google receives all Google CSV fields for the people you select, including bilingual names, readings, nicknames,
 organization, department, titles, current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
 vCard metadata are sent. The first send creates new contacts even if you imported a CSV earlier. Later sends
-update linked contacts only when those fields change. If Google’s copy changed too, Review shows both versions.
+update linked contacts only when those fields change. Stars and Google labels whose names do not match a My Network tag
+are preserved. Review shows both versions only if Google’s copy of the fields being sent also changed.
 **Send mine** replaces the displayed fields, **Keep Google’s** leaves both copies alone and **Decide later**
 keeps the question open. Archiving, deleting or deselecting a person stops sends. Nothing is deleted in Google.
 
 Disconnect removes the local refresh token even if Google cannot revoke access. In that case remove access
 in your Google Account. Backups include links and encrypted credentials. Restore clears unusable credentials
-and asks you to reconnect if the master key differs. If a create was interrupted, check Google before retrying
+and asks you to reconnect if the master key differs. Restoring an older backup loses links made since that backup.
+The next send creates those selected contacts again. If a create was interrupted, check Google before retrying
 to avoid duplicates.
 
 ## AI card reading

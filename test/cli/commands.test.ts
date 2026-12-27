@@ -431,7 +431,12 @@ describe("Google commands", () => {
 			await runtime.close();
 		}
 		const { stdout } = await cli(["google", "status"], { env });
-		expect(JSON.parse(stdout)).toMatchObject({ connected: true });
+		expect(JSON.parse(stdout)).toMatchObject({
+			connected: true,
+			email: mock().control.google.email,
+			linkEmail: null,
+			accountMismatch: false,
+		});
 		expect(stdout).not.toContain("secret-client");
 		expect(JSON.parse((await cli(["google", "send"], { env })).stdout)).toMatchObject({
 			created: 1,

@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
+import { jsonTextSchema } from "../../shared/api.ts";
 import { AppError, badRequest } from "../../shared/errors.ts";
 import { googleClientSchema } from "../../shared/google.ts";
 import { deleteAuthSecret, readAuthSecret, writeAuthSecret } from "../auth/secrets-store.ts";
 import { hashToken } from "../auth/sessions.ts";
 import type { AppContext } from "../context.ts";
+import type { Queryable } from "../db/schema.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { decryptSecret, encryptSecret } from "../secrets.ts";
 import { endpoints, googleRequest, malformed } from "./transport.ts";
@@ -82,7 +84,7 @@ export async function authorizeGoogle(ctx: AppContext, session: string, state: s
 		response_type: "code",
 		access_type: "offline",
 		prompt: "consent",
-		scope: "https://www.googleapis.com/auth/contacts",
+		scope: "openid email https://www.googleapis.com/auth/contacts",
 		state,
 		code_challenge_method: "S256",
 		code_challenge: createHash("sha256")
@@ -98,12 +100,31 @@ function token(
 	params: Record<string, string>,
 	signal?: AbortSignal,
 ) {
+	const credentials = client(ctx, encrypted);
 	return googleRequest(
 		endpoints(ctx).token,
-		{ method: "POST", body: new URLSearchParams({ ...client(ctx, encrypted), ...params }) },
+		{ method: "POST", body: new URLSearchParams({ ...credentials, ...params }) },
+		[credentials.client_secret, ...Object.values(params)],
 		signal,
 	);
 }
+// Only decode ID tokens received directly from the authenticated token exchange.
+const claims = jsonTextSchema.pipe(z.object({ email: z.email(), email_verified: z.literal(true) }));
+function verifiedEmail(token: unknown) {
+	const parts = typeof token === "string" ? token.split(".") : [];
+	if (parts.length === 3 && parts[1]) {
+		const parsed = claims.safeParse(Buffer.from(parts[1], "base64url").toString("utf8"));
+		if (parsed.success) return parsed.data.email.toLowerCase();
+	}
+	throw new AppError(
+		"not_configured",
+		"Add the email scope under Data Access, then connect Google again.",
+		{
+			details: { reason: "google_email" },
+		},
+	);
+}
+
 export async function finishGoogle(ctx: AppContext, session: string, state: string, code: string) {
 	const auth = await pending(ctx, session, state);
 	// Compare and delete before the exchange. Only one concurrent callback can win.
@@ -120,18 +141,44 @@ export async function finishGoogle(ctx: AppContext, session: string, state: stri
 		code_verifier: decryptSecret(ctx.masterKey, auth.verifier),
 		redirect_uri: requiredUri(ctx),
 	});
+	const email = verifiedEmail(result.id_token);
 	if (typeof result.refresh_token !== "string" || !result.refresh_token) malformed();
-	const email = z.email().safeParse(result.email);
 	await writeSetting(ctx.db, ctx.now().toISOString(), "googleAuth", {
 		clientEncrypted: auth.clientEncrypted,
 		refreshEncrypted: encryptSecret(ctx.masterKey, result.refresh_token),
-		email: email.success ? email.data : null,
+		email,
 		reconnect: false,
 	});
 }
 
+// The link owner survives credential loss, including a restore under a different master key.
+export async function googleAccount(db: Queryable) {
+	const [auth, run, link] = await Promise.all([
+		readSetting(db, "googleAuth"),
+		readSetting(db, "googleRun"),
+		db.selectFrom("google_link").select("person_id").limit(1).executeTakeFirst(),
+	]);
+	const hasLinks = !!link || run.pending > 0;
+	const linkEmail = hasLinks ? run.linkEmail : null;
+	const email = auth.refreshEncrypted ? auth.email : null;
+	const accountMismatch = !!email && hasLinks && email !== linkEmail;
+	return { auth, run, email, linkEmail, accountMismatch };
+}
+
+export function requireGoogleAccount(state: { email: string | null; accountMismatch: boolean }) {
+	if (!state.email) throw new AppError("not_configured", "Connect Google Contacts first.");
+	if (state.accountMismatch)
+		throw new AppError(
+			"conflict",
+			"Reconnect the original Google account or start over in Settings.",
+		);
+	return state.email;
+}
+
 export async function refreshGoogle(ctx: AppContext, signal?: AbortSignal) {
-	const auth = await readSetting(ctx.db, "googleAuth");
+	const account = await googleAccount(ctx.db);
+	requireGoogleAccount(account);
+	const { auth } = account;
 	if (!auth.refreshEncrypted || !auth.clientEncrypted)
 		throw new AppError("not_configured", "Connect Google Contacts first.");
 	try {
@@ -175,10 +222,15 @@ export async function disconnectGoogle(ctx: AppContext) {
 	});
 	if (auth.refreshEncrypted) {
 		try {
-			await googleRequest(endpoints(ctx).revoke, {
-				method: "POST",
-				body: new URLSearchParams({ token: decryptSecret(ctx.masterKey, auth.refreshEncrypted) }),
-			});
+			const token = decryptSecret(ctx.masterKey, auth.refreshEncrypted);
+			await googleRequest(
+				endpoints(ctx).revoke,
+				{
+					method: "POST",
+					body: new URLSearchParams({ token }),
+				},
+				[token],
+			);
 		} catch {
 			return { revoked: false };
 		}

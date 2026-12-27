@@ -216,22 +216,34 @@ GB18030、Shift_JIS 或 EUC-KR。預覽會列出可能重複的人，相符的�
    複製重新導向 URI `<MYNETWORK_PUBLIC_URL>/api/google/callback`。
 2. 在自己的 [Google Cloud 專案](https://console.cloud.google.com/) 啟用 People API，設定
    [Google Auth Platform 同意畫面](https://developers.google.com/workspace/guides/configure-oauth-consent)。
-   外部應用程式仍在測試時，請在「目標對象 → 測試使用者」加入自己的 Google 帳戶。在「資料存取權」只加入
-   `https://www.googleapis.com/auth/contacts`。
+   外部應用程式仍在測試時，請在「目標對象 → 測試使用者」加入自己的 Google 帳戶。在「資料存取權」加入
+   `openid`、`email` 和 `https://www.googleapis.com/auth/contacts`。前兩項用來
+   [確認連結的帳戶](https://developers.google.com/identity/openid-connect/openid-connect)。
 3. 在「用戶端」[建立 OAuth 用戶端](https://developers.google.com/workspace/guides/create-credentials)，類型選「網頁應用程式」。
    在「已授權的重新導向 URI」貼上完全相同的網址。回到設定，輸入用戶端 ID 和密鑰，按「連結 Google」並授權。
    需要重新連結時請使用原本的帳戶。
 4. 選擇所有使用中的聯絡人，或符合任一所選標籤的人。儲存變更後按「立即傳送」。每天自動傳送預設關閉。
    按取消後會先完成目前這一批。
 
+外部應用程式在「測試中」取得聯絡人存取權後，Google 核發的[更新權杖會在 7 天後失效](https://developers.google.com/identity/protocols/oauth2)。
+屆時每天自動傳送會停止，「設定」會提示你重新連結。發布應用程式（In production）可避免這項期限。
+[未經驗證的應用程式](https://support.google.com/cloud/answer/7454865)最多可新增 100 位使用者，授權時可能出現警告，
+自己的應用程式可選擇繼續。若只有自己的帳戶使用，可選[個人模式](https://console.cloud.google.com/auth/overview/personal)，免驗證也不會出現警告。
+
+「設定」、`google status` 和 `get_google_sync_status` 會顯示已連結的帳戶。若與原本的帳戶不同，也會顯示原帳戶並暫停傳送。
+請重新連結原帳戶，或在「設定」確認「使用新帳戶重新開始」。重新開始會清除本機的舊連結和未確認的新增紀錄，並關閉待確認的 Google 衝突。
+原帳戶的 Google 聯絡人會保留。下次傳送時，會在新帳戶重新新增所有選取的聯絡人。
+
 只會傳送所選聯絡人的所有 Google CSV 欄位，包含雙語姓名、讀音、暱稱、組織、部門、職稱、現用電話與分機、
 電子郵件、原文地址、網站、所有標籤及備註（含其他身分、社群帳號與聯絡提醒）。不傳送其他紀錄、照片、名片掃描檔或
 vCard 私人中繼資料。首次傳送會新增聯絡人，即使曾手動匯入 CSV 也一樣。之後只更新欄位有變動的已連結聯絡人。
-若 Google 端也有變更，「待確認」會列出雙方資料。「傳送我的版本」會覆寫畫面所列欄位，「保留 Google 的版本」
+會保留星號，以及與「我的人脈」標籤不同名的 Google 標籤。只有傳送的欄位在 Google 端也有變更時，「待確認」才會列出雙方資料。
+「傳送我的版本」會覆寫畫面所列欄位，「保留 Google 的版本」
 會維持雙方現狀，「稍後決定」會保留問題。封存、刪除或取消選取後就停止傳送，不會刪除 Google 聯絡人。
 
 中斷連結時即使 Google 撤銷授權失敗，也會移除本機的更新權杖。若失敗，請到 Google 帳戶移除存取權。
 備份包含連結紀錄與加密憑證。還原時若主金鑰不同，會清除無法解密的憑證並提示重新連結。
+還原較舊的備份會遺失備份之後建立的連結，下次傳送時會再次新增這些仍在傳送範圍內的聯絡人。
 新增途中若中斷，重試前請先檢查 Google 聯絡人，以免重複新增。
 
 ## AI 名片辨識

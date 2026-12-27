@@ -22,7 +22,7 @@ const post = { method: "POST" };
 function Connect({ state }: { state: GoogleStatus }) {
 	const t = useT();
 	const online = useOnline();
-	const search = useSearch();
+	const authorization = new URLSearchParams(useSearch()).get("authorization");
 	const [clientId, setId] = useState("");
 	const [clientSecret, setSecret] = useState("");
 	const input = state.configured && !clientId && !clientSecret ? null : { clientId, clientSecret };
@@ -39,8 +39,10 @@ function Connect({ state }: { state: GoogleStatus }) {
 	return (
 		<>
 			{state.reconnect && <p role="alert">{t("admin.googleReconnect")}</p>}
-			{new URLSearchParams(search).has("authorization") && (
-				<p role="alert">{t("admin.googleDenied")}</p>
+			{authorization && (
+				<p role="alert">
+					{t(authorization === "email" ? "admin.googleEmailScope" : "admin.googleDenied")}
+				</p>
 			)}
 			<p>{t(state.configured ? "admin.googleReuse" : "admin.googleSetup")}</p>
 			<TextField
@@ -69,6 +71,52 @@ function Connect({ state }: { state: GoogleStatus }) {
 		</>
 	);
 }
+function StartOver({ state }: { state: GoogleStatus }) {
+	const t = useT();
+	const online = useOnline();
+	const confirm = useConfirm();
+	const reset = useAction(
+		() =>
+			requestNoContent(
+				"/api/google/start-over",
+				jsonBody("POST", {
+					email: state.email,
+					linkEmail: state.linkEmail,
+					confirmed: true,
+				}),
+			),
+		"all",
+	);
+	return (
+		<>
+			<p role="alert">{t("admin.googleMismatch")}</p>
+			<Failure error={reset.error} description={t("admin.googleError")} />
+			<Button
+				variant="danger"
+				disabled={!online || state.active}
+				loading={reset.isPending}
+				onClick={async () => {
+					if (
+						await confirm({
+							title: t("admin.googleStartOver"),
+							description: (
+								<span className="break-words">
+									{t("admin.googleForget", { email: state.email ?? "" })}
+								</span>
+							),
+							confirmLabel: t("admin.googleStartOver"),
+							tone: "danger",
+						})
+					)
+						reset.mutate();
+				}}
+			>
+				{t("admin.googleStartOver")}
+			</Button>
+		</>
+	);
+}
+
 function Selection({ state }: { state: GoogleStatus }) {
 	const t = useT();
 	const online = useOnline();
@@ -208,7 +256,7 @@ export function Google() {
 						{state.connected ? (
 							<div className="flex flex-wrap items-center gap-3">
 								<Badge>{t("admin.googleConnected")}</Badge>
-								{state.email && <span className="break-all">{state.email}</span>}
+								<span className="break-all">{state.email}</span>
 								<Button
 									variant="secondary"
 									disabled={!online || state.active}
@@ -227,7 +275,16 @@ export function Google() {
 							</>
 						)}
 						<Failure error={disconnect.error} description={t("admin.googleError")} />
-						{state.connected && <Selection state={state} />}
+						{state.linkEmail && state.linkEmail !== state.email && (
+							<p className="break-words">
+								{t("admin.googleLinkOwner", { email: state.linkEmail })}
+							</p>
+						)}
+						{state.accountMismatch ? (
+							<StartOver key={state.email} state={state} />
+						) : (
+							state.connected && <Selection state={state} />
+						)}
 						<div aria-live="polite" className="grid gap-1 rounded-xl bg-surface-subtle p-3">
 							<strong>
 								{t(
@@ -268,7 +325,7 @@ export function Google() {
 							) : (
 								<p>{t("admin.googleNever")}</p>
 							)}
-							{state.conflicts > 0 && (
+							{state.conflicts > 0 && !state.accountMismatch && (
 								<Link href="/review?kind=google_conflict" className="text-brand-700 underline">
 									{t("admin.googleConflicts", { count: state.conflicts })}
 								</Link>

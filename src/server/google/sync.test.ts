@@ -1,6 +1,6 @@
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { signedInApp, type TestClient } from "../../../test/helpers/http.ts";
 import { person, wangDaming } from "../../../test/helpers/people.ts";
@@ -38,6 +38,7 @@ describe("Google Contacts", () => {
 		client = await signedInApp(runtime);
 	});
 	afterEach(async () => {
+		vi.restoreAllMocks();
 		await runtime.dispose();
 	});
 	async function authorization(reuse = false) {
@@ -49,7 +50,9 @@ describe("Google Contacts", () => {
 		const { url } = z.object({ url: z.string() }).parse(await response.json());
 		const redirect = await client.request(url);
 		const target = new URL(redirect.headers.get("location") ?? "");
-		expect(target.searchParams.get("scope")).toBe("https://www.googleapis.com/auth/contacts");
+		expect(target.searchParams.get("scope")).toBe(
+			"openid email https://www.googleapis.com/auth/contacts",
+		);
 		expect(target.searchParams.get("code_challenge_method")).toBe("S256");
 		expect(target.searchParams.get("redirect_uri")).toBe("http://localhost/api/google/callback");
 		expect(target.href).not.toContain(credentials.clientSecret);
@@ -99,8 +102,23 @@ describe("Google Contacts", () => {
 		expect((await client.request(bad)).status).toBe(400);
 		const used = await connect();
 		expect((await client.request(used)).status).toBe(400);
-		expect((await status()).email).toBeNull();
+		expect((await status()).email).toBe("me@example.com");
 	});
+	it.each(["missing scope", "unverified", "invalid email"])(
+		"rejects an ID token with %s and explains Data Access",
+		async (problem) => {
+			const callback = await authorization();
+			for (const grant of control().google.codes.values()) {
+				if (problem === "missing scope") grant.scopes = ["openid"];
+				if (problem === "unverified") grant.verified = false;
+				if (problem === "invalid email") grant.email = "invalid";
+			}
+			const response = await client.request(callback);
+			expect(response.status).toBe(409);
+			expect(await response.text()).toContain("email scope under Data Access");
+			expect(await status()).toMatchObject({ connected: false, email: null });
+		},
+	);
 	it("requires a public URL and an owner session for connections and sends, permits read status", async () => {
 		runtime.config.publicUrl = null;
 		expect((await client.request("/api/google/start", start)).status).toBe(409);
@@ -112,14 +130,13 @@ describe("Google Contacts", () => {
 			});
 			const headers = { authorization: `Bearer ${token}` };
 			expect((await client.anonymous("/api/google/status", { headers })).status).toBe(200);
-			for (const path of ["start", "send", "cancel", "disconnect"])
+			for (const path of ["start", "send", "cancel", "disconnect", "start-over"])
 				expect((await client.anonymous(`/api/google/${path}`, { ...start, headers })).status).toBe(
 					403,
 				);
 		}
 	});
-	it("stores only encrypted credentials, accepts an optional email and disconnects despite failed revocation", async () => {
-		control().enqueue({}, { value: { email: "me@example.com" } });
+	it("stores only encrypted credentials, reads the verified ID token email and disconnects despite failed revocation", async () => {
 		await connect();
 		expect((await status()).email).toBe("me@example.com");
 		const stored = JSON.stringify(await runtime.ctx.db.selectFrom("setting").selectAll().execute());
@@ -134,6 +151,35 @@ describe("Google Contacts", () => {
 		});
 		expect(await status()).toMatchObject({ connected: false, email: null });
 		expect((await readSetting(runtime.ctx.db, "googleAuth")).refreshEncrypted).toBeNull();
+	});
+	it("redacts credentials echoed in token and People request errors", async () => {
+		const callback = await authorization();
+		const requests = vi.spyOn(globalThis, "fetch");
+		// A transport error's short name can appear in retry details.
+		const echoForm = (...keys: string[]) =>
+			requests.mockImplementationOnce(async (_url, init) => {
+				const form = new URLSearchParams(String(init?.body));
+				const name = keys.map((key) => form.get(key)).join(".");
+				throw Object.assign(new Error(), { name });
+			});
+		echoForm("client_secret", "code", "code_verifier");
+		expect(await (await client.request(callback)).json()).toMatchObject({
+			error: { details: { error: "[redacted].[redacted].[redacted]" } },
+		});
+		await connect();
+		const api = peopleApi(runtime.ctx);
+		echoForm("client_secret", "refresh_token");
+		await expect(api.authenticate()).rejects.toMatchObject({
+			details: { error: "[redacted].[redacted]" },
+		});
+		await api.authenticate();
+		requests.mockImplementationOnce(async (_url, init) => {
+			const name = new Headers(init?.headers).get("authorization")?.slice(7);
+			throw Object.assign(new Error(), { name });
+		});
+		await expect(api.get(["people/c1"])).rejects.toMatchObject({
+			details: { error: "[redacted]" },
+		});
 	});
 	it("refreshes once on 401, retries quota and server errors and stops on client errors", async () => {
 		await connect();
@@ -167,6 +213,119 @@ describe("Google Contacts", () => {
 		expect((await client.request(await authorization(true))).status).toBe(302);
 		expect(await send()).toMatchObject({ created: 1 });
 	});
+	it.each([503, 401])(
+		"never repeats a create after HTTP %i and keeps the pending marker",
+		async (code) => {
+			await connect();
+			await seed();
+			control().enqueue({}, { status: code, retryAfterSeconds: 0 });
+			expect(await send()).toMatchObject({ failed: 1, httpStatus: code });
+			expect(calls("batchCreateContacts")).toHaveLength(1);
+			expect(await status()).toMatchObject({ pending: 1, linkEmail: "me@example.com" });
+			await expect(queueSend(runtime.ctx)).rejects.toMatchObject({ code: "conflict" });
+		},
+	);
+	it("retries a create Google refused with 429", async () => {
+		await connect();
+		await seed();
+		control().enqueue({}, { status: 429, retryAfterSeconds: 0 });
+		expect(await send()).toMatchObject({ created: 1, failed: 0 });
+		expect(calls("batchCreateContacts")).toHaveLength(2);
+		expect((await status()).pending).toBe(0);
+	});
+	const firstLink = () =>
+		runtime.ctx.db.selectFrom("google_link").selectAll().executeTakeFirstOrThrow();
+	const question = () =>
+		runtime.ctx.db
+			.selectFrom("review_item")
+			.selectAll()
+			.where("kind", "=", "google_conflict")
+			.executeTakeFirstOrThrow();
+	it("keeps links after invalid_grant and reconnecting the same account", async () => {
+		await connect();
+		await seed();
+		await send();
+		const original = await firstLink();
+		await runtime.ctx.db.updateTable("person").set({ note: "changed" }).execute();
+		control().enqueue({ status: 400 });
+		expect(await send()).toMatchObject({ error: "not_configured" });
+		expect(await status()).toMatchObject({
+			email: null,
+			linkEmail: "me@example.com",
+			reconnect: true,
+		});
+		expect((await client.request(await authorization(true))).status).toBe(302);
+		expect(await send()).toMatchObject({ created: 0, updated: 1 });
+		expect((await firstLink()).resource_name).toBe(original.resource_name);
+	});
+	it("blocks daily, manual, queued and Review writes to a different account until confirmed start over", async () => {
+		await connect();
+		await seed(2);
+		await send();
+		const { ctx } = runtime;
+		const original = await firstLink();
+		control().google.edit(original.resource_name, { phoneNumbers: [{ value: "123" }] });
+		await ctx.db.updateTable("person").set({ note: "new" }).execute();
+		expect(await send()).toMatchObject({ conflicts: 1 });
+		const row = await question();
+		const payload = googleConflictSchema.parse(JSON.parse(row.payload_json));
+		const queued = await queueSend(ctx);
+		await client.request("/api/google/disconnect", post);
+		const linkEmail = "me@example.com",
+			email = "second@example.com";
+		expect(await status()).toMatchObject({ email: null, linkEmail });
+		control().google.email = email;
+		await connect();
+		expect(await status()).toMatchObject({ email, linkEmail, accountMismatch: true });
+		const before = control().requests.length;
+		await googleWorker(ctx).idle();
+		expect((await getJob(ctx.db, queued.id)).status).toBe("failed");
+		await writeSetting(ctx.db, ctx.now().toISOString(), "googleOptions", {
+			daily: true,
+			tagIds: null,
+		});
+		clock += 86400000;
+		await dailySend(ctx);
+		expect((await status()).active).toBe(false);
+		await expect(queueSend(ctx)).rejects.toMatchObject({ code: "conflict" });
+		await expect(
+			answerReviewItem(
+				ctx,
+				row.id,
+				{
+					action: "google_conflict",
+					decision: "send_mine",
+					etag: payload.etag,
+					hash: payload.hash,
+				},
+				"owner",
+			),
+		).rejects.toMatchObject({ code: "conflict" });
+		expect(control().requests).toHaveLength(before);
+		await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
+			...(await readSetting(ctx.db, "googleRun")),
+			pending: 1,
+		});
+		expect((await client.request("/api/google/send?retry=confirmed", post)).status).toBe(409);
+		const reset = (confirmed: boolean, account = email) =>
+			client.request("/api/google/start-over", {
+				...post,
+				body: JSON.stringify({ email: account, linkEmail, confirmed }),
+			});
+		expect((await reset(false)).status).toBe(400);
+		expect((await reset(true, "stale@example.com")).status).toBe(409);
+		expect(await status()).toMatchObject({ conflicts: 1, pending: 1 });
+		expect((await reset(true)).status).toBe(204);
+		expect((await question()).status).toBe("dismissed");
+		expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
+		expect(await status()).toMatchObject({ accountMismatch: false, pending: 0, conflicts: 0 });
+		expect(await send()).toMatchObject({ created: 2, updated: 0 });
+		expect((await status()).linkEmail).toBe(email);
+		expect(control().google.contacts.size).toBe(4);
+		expect(control().google.contacts.get(original.resource_name)).toMatchObject({
+			phoneNumbers: [{ value: "123" }],
+		});
+	});
 	it("batches 201 creates and updates sequentially, skips unchanged people and reports progress", async () => {
 		await connect();
 		await seed(201);
@@ -183,6 +342,79 @@ describe("Google Contacts", () => {
 		expect(await send()).toMatchObject({ unchanged: 201 });
 		expect(calls("batchGet")).toHaveLength(2);
 		expect(control().google.contacts.size).toBe(201);
+	});
+	const membership = (contactGroupResourceName: string) => ({
+		contactGroupMembership: { contactGroupResourceName },
+	});
+	it("preserves stars and Google-only labels, removes old tags and reviews only managed fields", async () => {
+		await connect();
+		const { ctx } = runtime;
+		const saved = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
+		await send();
+		const google = control().google;
+		const { resource_name } = await firstLink();
+		const managed = [...google.groups.values()].map(membership);
+		const keep = [membership("contactGroups/starred"), membership("contactGroups/friends")];
+		google.groups.set("Friends", "contactGroups/friends");
+		google.edit(resource_name, { memberships: [...managed.reverse(), ...keep] });
+		await ctx.db.deleteFrom("person_tag").where("person_id", "=", saved.id).execute();
+		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+		const memberships = [membership("contactGroups/myContacts"), ...keep];
+		expect(google.contacts.get(resource_name)?.memberships).toEqual(memberships);
+		google.edit(resource_name, { birthdays: [{ date: { month: 1, day: 1 } }] });
+		await ctx.db.updateTable("person").set({ note: "one" }).execute();
+		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+		google.edit(resource_name, { phoneNumbers: [{ value: "555-0123" }] });
+		await ctx.db.updateTable("person").set({ note: "two" }).execute();
+		expect(await send()).toMatchObject({ updated: 0, conflicts: 1 });
+		const row = await question();
+		const payload = googleConflictSchema.parse(JSON.parse(row.payload_json));
+		expect(payload.google).toMatchObject({ phones: ["555-0123"], labels: [] });
+		expect(payload.mine.labels).toEqual([]);
+		google.edit(resource_name, { photos: [{ url: "photo" }] });
+		await answerReviewItem(
+			ctx,
+			row.id,
+			{ action: "google_conflict", decision: "send_mine", etag: payload.etag, hash: payload.hash },
+			"owner",
+		);
+		expect(google.contacts.get(resource_name)?.memberships).toEqual(memberships);
+		google.edit(resource_name, { memberships: [membership("contactGroups/myContacts")] });
+		await ctx.db.updateTable("person").set({ note: "three" }).execute();
+		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+		expect((await status()).conflicts).toBe(0);
+	});
+	it("closes a reverted conflict without writing when both managed copies return to their baselines", async () => {
+		await connect();
+		await seed();
+		await send();
+		const { resource_name } = await firstLink();
+		control().google.edit(resource_name, { phoneNumbers: [{ value: "555-0123" }] });
+		await runtime.ctx.db.updateTable("person").set({ note: "new" }).execute();
+		expect(await send()).toMatchObject({ conflicts: 1 });
+		const reverted = control().google.edit(resource_name, { phoneNumbers: [] });
+		await runtime.ctx.db.updateTable("person").set({ note: "" }).execute();
+		expect(await send()).toMatchObject({ unchanged: 1, updated: 0, conflicts: 0 });
+		expect((await firstLink()).etag).toBe(reverted.person.etag);
+		expect((await question()).status).toBe("resolved");
+		expect(calls("batchUpdateContacts")).toHaveLength(0);
+	});
+	it("merges a star added between the preflight read and update", async () => {
+		await connect();
+		await seed();
+		await send();
+		const { resource_name } = await firstLink();
+		await runtime.ctx.db.updateTable("person").set({ note: "local" }).execute();
+		control().enqueue({}, {}, {}, { delayMs: 300 });
+		const running = send();
+		await waitFor(() => calls("batchUpdateContacts").length === 1);
+		const memberships = [
+			membership("contactGroups/myContacts"),
+			membership("contactGroups/starred"),
+		];
+		control().google.edit(resource_name, { memberships });
+		expect(await running).toMatchObject({ updated: 1, conflicts: 0 });
+		expect(control().google.contacts.get(resource_name)?.memberships).toEqual(memberships);
 	});
 	it("counts only rejected updates as failed when the batch also contains a conflict", async () => {
 		await connect();
@@ -396,6 +628,8 @@ describe("Google Contacts", () => {
 				);
 				expect(await googleStatus(target.ctx)).toMatchObject({
 					configured: same,
+					linkEmail: "me@example.com",
+					email: same ? "me@example.com" : null,
 					connected: same,
 					reconnect: !same,
 				});

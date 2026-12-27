@@ -22,11 +22,12 @@ export function endpoints(ctx: AppContext) {
 
 class GoogleFailure extends Error {
 	readonly fault: UpstreamFault;
-	constructor(response: Response, code: string | null) {
+	constructor(response: Response, code: string | null, permanent: boolean) {
 		super("Google request failed");
 		this.fault = httpFault({
 			status: response.status,
 			headers: response.headers,
+			permanent,
 			code,
 			requestId: null,
 		});
@@ -49,9 +50,15 @@ function errorCode(error: unknown) {
 		: null;
 }
 
-export async function googleRequest(url: string, init: RequestInit, callerSignal?: AbortSignal) {
+export async function googleRequest(
+	url: string,
+	init: RequestInit,
+	secrets: string[],
+	callerSignal?: AbortSignal,
+	create = false,
+) {
 	return runWithRetries({
-		scope: { provider: "google", model: "", secrets: [] },
+		scope: { provider: "google", model: "", secrets },
 		policy: {
 			maxRetries: DEFAULT_MAX_RETRIES,
 			timeoutMs: DEFAULT_TIMEOUT_MS,
@@ -63,7 +70,7 @@ export async function googleRequest(url: string, init: RequestInit, callerSignal
 		classify: (e) =>
 			e instanceof GoogleFailure
 				? e.fault
-				: e instanceof TypeError && !url.endsWith("people:batchCreateContacts")
+				: e instanceof TypeError && !create
 					? connectionFault()
 					: null,
 		async run({ signal }) {
@@ -72,7 +79,7 @@ export async function googleRequest(url: string, init: RequestInit, callerSignal
 			if (!response.ok) {
 				// Neither the service's message nor an arbitrary error code is safe to echo.
 				const code = errorCode(body?.error);
-				throw new GoogleFailure(response, code);
+				throw new GoogleFailure(response, code, create && response.status !== 429);
 			}
 			return body ?? malformed();
 		},

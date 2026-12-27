@@ -1,7 +1,7 @@
 import { AppError } from "../../shared/errors.ts";
 import { asArray, asRecord, asString } from "../ai/shape.ts";
 import type { AppContext } from "../context.ts";
-import { type Fields, mask } from "./mapping.ts";
+import { type Fields, ManagedGroups, mask } from "./mapping.ts";
 import { refreshGoogle } from "./oauth.ts";
 import { endpoints, googleRequest, malformed } from "./transport.ts";
 
@@ -34,32 +34,39 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 	let access: string | undefined;
 	async function authenticate() {
 		access ??= await refreshGoogle(ctx, signal);
+		return access;
 	}
 	async function request(path: string, body?: Fields) {
-		await authenticate();
+		const bearer = await authenticate();
+		const create = path === "people:batchCreateContacts";
 		signal?.throwIfAborted();
-		const send = () =>
+		const send = (token: string) =>
 			googleRequest(
 				endpoints(ctx).people + path,
 				{
-					headers: { authorization: `Bearer ${access}`, "content-type": "application/json" },
+					headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 					...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
 				},
+				[token],
 				// Finish a mutation before releasing the worker lease. Reads can stop immediately.
 				body ? undefined : signal,
+				create,
 			);
 		try {
-			return await send();
+			return await send(bearer);
 		} catch (error) {
-			if (!(error instanceof AppError) || error.details?.status !== 401) throw error;
+			if (create || !(error instanceof AppError) || error.details?.status !== 401) throw error;
 			access = await refreshGoogle(ctx, signal);
-			return send();
+			return send(access);
 		}
 	}
-	const groups = new Map<string, string>();
+	const groups = new ManagedGroups();
 	let loaded = false;
 	async function labels(names: string[]) {
 		if (!loaded) {
+			const tags = new Set(
+				(await ctx.db.selectFrom("tag").select("name").execute()).map((t) => t.name),
+			);
 			let pageToken = "";
 			do {
 				const params = new URLSearchParams({ pageSize: "1000", groupFields: "name,groupType" });
@@ -69,18 +76,19 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 					if (
 						group?.groupType === "USER_CONTACT_GROUP" &&
 						typeof group.name === "string" &&
+						tags.has(group.name) &&
 						typeof group.resourceName === "string"
 					)
-						groups.set(group.name, group.resourceName);
+						groups.add(group.name, group.resourceName);
 				}
 				pageToken = asString(result.nextPageToken) ?? "";
 			} while (pageToken);
 			loaded = true;
 		}
 		for (const name of names) {
-			if (groups.has(name)) continue;
+			if (groups.byName.has(name)) continue;
 			const result = await request("contactGroups", { contactGroup: { name } });
-			groups.set(name, asString(result.resourceName) ?? malformed());
+			groups.add(name, asString(result.resourceName) ?? malformed());
 		}
 		return groups;
 	}

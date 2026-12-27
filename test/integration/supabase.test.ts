@@ -211,6 +211,7 @@ async function fill(ctx: AppContext): Promise<{ cardId: string }> {
 			resource_name: "people/c1",
 			etag: "rev1",
 			fields_hash: "digest",
+			remote_hash: "remote-digest",
 			last_synced_at: at,
 			last_error: "",
 		})

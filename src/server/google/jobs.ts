@@ -5,15 +5,14 @@ import type { AppContext } from "../context.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { enqueueJob, findActiveJob } from "../jobs/queue.ts";
 import { createJobWorker } from "../jobs/worker.ts";
-import { redirectUri } from "./oauth.ts";
+import { googleAccount, redirectUri, requireGoogleAccount } from "./oauth.ts";
 import { exclusiveGoogle, runSend } from "./sync.ts";
 
 const kind = "google_send";
 export async function googleStatus(ctx: AppContext): Promise<GoogleStatus> {
-	const [auth, options, run, active, conflicts] = await Promise.all([
-		readSetting(ctx.db, "googleAuth"),
+	const [account, options, active, conflicts] = await Promise.all([
+		googleAccount(ctx.db),
 		readSetting(ctx.db, "googleOptions"),
-		readSetting(ctx.db, "googleRun"),
 		findActiveJob(ctx.db, kind),
 		ctx.db
 			.selectFrom("review_item")
@@ -22,21 +21,25 @@ export async function googleStatus(ctx: AppContext): Promise<GoogleStatus> {
 			.where("status", "=", "open")
 			.executeTakeFirstOrThrow(),
 	]);
+	const { auth, run, email, linkEmail, accountMismatch } = account;
 	return {
 		redirectUri: redirectUri(ctx),
 		configured: !!auth.clientEncrypted,
-		connected: !!auth.refreshEncrypted,
+		connected: !!email,
 		reconnect: auth.reconnect,
-		email: auth.email,
+		email,
+		linkEmail,
+		accountMismatch,
 		options,
 		active: !!active,
 		conflicts: Number(conflicts.count),
-		...run,
+		last: run.last,
+		pending: run.pending,
 	};
 }
 export async function queueSend(ctx: AppContext, retry = false) {
 	const state = await googleStatus(ctx);
-	if (!state.connected) throw new AppError("not_configured", "Connect Google Contacts first.");
+	requireGoogleAccount(state);
 	if (state.pending && !state.active) {
 		if (!retry)
 			throw new AppError(
@@ -44,6 +47,7 @@ export async function queueSend(ctx: AppContext, retry = false) {
 				"Check interrupted creates in Google Contacts before retrying in Settings.",
 			);
 		await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
+			linkEmail: state.linkEmail,
 			last: state.last,
 			pending: 0,
 		});
@@ -77,7 +81,7 @@ export async function dailySend(ctx: AppContext) {
 	const options = await readSetting(ctx.db, "googleOptions");
 	if (!options.daily) return;
 	const status = await googleStatus(ctx);
-	if (status.active || status.pending || !status.connected) return;
+	if (status.active || status.pending || status.accountMismatch || !status.connected) return;
 	const zone = ctx.config.timeZone;
 	if (!status.last || localDate(zone, new Date(status.last.at)) < localDate(zone, ctx.now()))
 		await queueSend(ctx);

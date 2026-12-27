@@ -1,7 +1,11 @@
 import type { Hono } from "hono";
 import { jsonTextSchema } from "../../../shared/api.ts";
 import { AppError } from "../../../shared/errors.ts";
-import { googleClientSchema, googleOptionsInputSchema } from "../../../shared/google.ts";
+import {
+	googleClientSchema,
+	googleOptionsInputSchema,
+	googleStartOverSchema,
+} from "../../../shared/google.ts";
 import type { AppContext } from "../../context.ts";
 import { writeSetting } from "../../domain/settings.ts";
 import { cancelSend, googleStatus, queueSend } from "../../google/jobs.ts";
@@ -11,7 +15,7 @@ import {
 	finishGoogle,
 	startGoogle,
 } from "../../google/oauth.ts";
-import { exclusiveGoogle } from "../../google/sync.ts";
+import { exclusiveGoogle, startOverGoogle } from "../../google/sync.ts";
 import { type AppEnv, ownerOnly, sessionId } from "../auth.ts";
 
 export function registerGoogleRoutes(app: Hono<AppEnv>, ctx: AppContext) {
@@ -32,9 +36,16 @@ export function registerGoogleRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 			return c.redirect(settings);
 		} catch (error) {
 			if (error instanceof AppError && c.req.header("sec-fetch-mode") === "navigate")
-				return c.redirect(`${settings}&authorization=failed`);
+				return c.redirect(
+					`${settings}&authorization=${error.details?.reason === "google_email" ? "email" : "failed"}`,
+				);
 			throw error;
 		}
+	});
+	app.post("/api/google/start-over", ownerOnly, async (c) => {
+		const confirmed = googleStartOverSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		await exclusiveGoogle(ctx, () => startOverGoogle(ctx, confirmed));
+		return c.body(null, 204);
 	});
 	app.post("/api/google/disconnect", ownerOnly, async (c) =>
 		c.json(await exclusiveGoogle(ctx, () => disconnectGoogle(ctx))),

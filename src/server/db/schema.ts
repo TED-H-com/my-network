@@ -365,6 +365,7 @@ export interface GoogleLinkTable {
 	resource_name: string;
 	etag: string;
 	fields_hash: string;
+	remote_hash: string;
 	last_synced_at: string;
 	last_error: string;
 }
