@@ -2,7 +2,7 @@ import type { WidenStrings } from "../types.ts";
 export const adminZh = {
 	google: "Google 聯絡人",
 	googlePrivacy:
-		"只會傳送所選聯絡人的 Google CSV 欄位，包含備註、後續聯絡資訊和所有標籤。若雙方修改同一欄位且內容不同，或在 Google 找不到聯絡人，會先詢問。封存或刪除後停止傳送，不會刪除 Google 聯絡人。",
+		"只會傳送所選聯絡人的 Google CSV 欄位，包含備註、後續聯絡資訊和所有標籤。若雙方修改同一筆資料且內容不同，或在 Google 找不到聯絡人，會先詢問。封存或刪除後停止傳送，不會刪除 Google 聯絡人。",
 	googlePublic: "請設定 MYNETWORK_PUBLIC_URL，讓 Google 授權後能回到這個網站。",
 	googleRedirect: "授權重新導向 URI",
 	googleSetup: "請在 Google Cloud 啟用 People API，建立網頁應用程式 OAuth 用戶端，並登錄此 URI。",
@@ -37,6 +37,7 @@ export const adminZh = {
 		"上次新增的 {count} 筆聯絡人無法確認結果。請先檢查 Google 聯絡人，重試可能會產生重複資料。",
 	googleCounts:
 		"新增 {created} · 更新 {updated} · 未變更 {unchanged} · 略過 {skipped} · 待確認 {conflicts} · 失敗 {failed}",
+	googleBusy: "正在傳送至 Google 聯絡人，請等傳送完成後再試一次。",
 	googleError: "操作失敗。請檢查連線和 Google 存取權，再試一次。",
 	googleQuota: "已達 Google 速率限制，請稍後再試。",
 	googleMissing: "在 Google 找不到已連結的聯絡人。",
@@ -414,7 +415,7 @@ export const adminZh = {
 export const adminEn = {
 	google: "Google Contacts",
 	googlePrivacy:
-		"Sends the Google CSV fields of selected contacts, including notes, follow-ups and all labels. Review asks about conflicting edits and missing Google contacts. Archiving or deleting here stops future sends. Nothing is deleted in Google.",
+		"Sends the Google CSV fields of selected contacts, including notes, follow-ups and all labels. Review asks about conflicting edits and missing Google contacts. Archiving or deleting here stops future sends. The Google contact stays in place.",
 	googlePublic: "Set MYNETWORK_PUBLIC_URL so Google can return to this site after authorization.",
 	googleRedirect: "Authorized redirect URI",
 	googleSetup:
@@ -452,6 +453,7 @@ export const adminEn = {
 		"The last batch of {count} new contacts could not be confirmed. Check Google Contacts first. Retrying may create duplicates.",
 	googleCounts:
 		"Created {created} · Updated {updated} · Unchanged {unchanged} · Skipped {skipped} · Review {conflicts} · Failed {failed}",
+	googleBusy: "A Google Contacts send is running. Try again when it finishes.",
 	googleError:
 		"The operation failed. Check your connection and Google permissions, then try again.",
 	googleQuota: "Google rate limit reached. Try again later.",

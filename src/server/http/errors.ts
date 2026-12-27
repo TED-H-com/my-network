@@ -44,7 +44,7 @@ export function errorResponse(error: unknown, c: Context, log: Logger): Response
 	if (appError.code === "internal") {
 		const path = c.req.path.startsWith("/api/calendar/") ? "/api/calendar/[redacted]" : c.req.path;
 		log.error("request failed", { method: c.req.method, path, error: appError });
-	} else if (appError.code === "busy") {
+	} else if (appError.code === "busy" && appError.details?.reason !== "google_busy") {
 		log.warn("database busy", { method: c.req.method });
 	}
 	const retryAfter = appError.details?.retryAfterSeconds;

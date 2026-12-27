@@ -273,20 +273,22 @@ Google receives all Google CSV fields for the people you select, including bilin
 organization, department, titles, current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
 vCard metadata are sent. The first send creates new contacts even if you imported a CSV earlier. Later sends
-update only fields that changed here, including changes caused by the export language.
+update only entries edited here and keep entries added in Google. Changing the export language updates
+only entries that still match what My Network sent. It leaves Google edits and versions you kept alone.
 
 My Network writes given, middle and family names, phonetic family name, prefix and suffix, the nickname value,
 and the primary organization’s name, department and title. It writes type and value for phones, email and URLs,
 type, formatted address and street for addresses, and the notes value as plain text. It keeps other Google
-details, including extra organizations and additional properties on matching contact values.
+details, including extra organizations and additional properties on matching contact values. When a name
+changes, Google rebuilds the full name from its parts.
 
 My Network stores a marker on each Google label it manages. If a label already has a tag’s name, My Network
 adopts it and adds the marker. On the next send, renaming a tag renames its label. Deleting or merging a tag
 removes the old label from linked contacts and a merge applies the remaining tag’s label. Empty labels stay
 in Google. My Network maintains My Contacts membership and keeps stars and unmarked labels.
 
-Review lists only fields where both sides made conflicting edits. **Send mine** updates those fields.
-**Keep Google’s** leaves both copies alone until you change that field here again. **Decide later** keeps
+When edits conflict, Review shows what **Send mine** would change. **Keep Google’s** leaves both copies
+alone until you edit that entry here again. **Decide later** keeps
 the question open and skips the person on subsequent sends. Matching edits need no decision.
 
 If a linked contact disappears from Google, choose **Keep here and stop sending** or **Create again at the

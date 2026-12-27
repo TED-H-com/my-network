@@ -1,10 +1,34 @@
+import { join } from "node:path";
+import { openSqlite } from "../../src/server/db/connect.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { person } from "../helpers/people.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
 test.use({ google: true });
-test("reviews just the conflicting Google field and a deleted contact in both languages", async ({
+
+// Hold the installation's lease so both screens receive the server's real 503.
+async function withGoogleLease(dataDir: string, check: () => Promise<void>) {
+	const store = openSqlite(join(dataDir, "my-network.db"));
+	const key = "google_busy";
+	const owner = "browser-test";
+	try {
+		await store.db
+			.insertInto("auth_secret")
+			.values({ key, value_json: owner, updated_at: new Date().toISOString() })
+			.execute();
+		await check();
+	} finally {
+		await store.db
+			.deleteFrom("auth_secret")
+			.where("key", "=", key)
+			.where("value_json", "=", owner)
+			.execute();
+		await store.close();
+	}
+}
+
+test("reviews just the differing Google subfields and a deleted contact in both languages", async ({
 	installation,
 	page,
 }) => {
@@ -29,23 +53,49 @@ test("reviews just the conflicting Google field and a deleted contact in both la
 	const resource = [...mock.control.google.contacts.keys()][0];
 	if (!resource) throw new Error("Expected a Google contact");
 	mock.control.google.edit(resource, {
+		names: [
+			{
+				familyName: "測試聯絡人 Local Contact",
+				phoneticFamilyName: "Remote reading",
+				phoneticGivenName: "Unchanged reading",
+			},
+		],
 		biographies: [{ value: "Google edit" }],
 		phoneNumbers: [{ value: "555-0111" }],
 	});
 	const response = await api.put(`/api/people/${first.id}`, {
-		data: { edit: { ...edit, note: "My edit" }, baseUpdatedAt: first.updatedAt },
+		data: {
+			edit: { ...edit, reading: "Local reading", note: "My edit" },
+			baseUpdatedAt: first.updatedAt,
+		},
 	});
 	expect(response.status(), await response.text()).toBe(200);
 	await button("立即傳送").click();
 	await section.getByRole("link", { name: /查看 Google 待確認項目/ }).click();
 	await expect(page.getByText("My edit", { exact: true })).toBeVisible();
 	await expect(page.getByText("Google edit", { exact: true })).toBeVisible();
-	await expect(page.locator("fieldset dt")).toHaveText(["備註", "備註"]);
+	await expect(page.locator("fieldset dt")).toHaveText(["姓名", "備註", "姓名", "備註"]);
+	await expect(page.getByText("姓的讀音 · Local reading")).toBeVisible();
+	await expect(page.getByText("姓的讀音 · Remote reading")).toBeVisible();
+	await expect(page.locator("fieldset:has(dt)")).not.toContainText(
+		/Unchanged reading|phonetic|familyName/,
+	);
 	await expect(page.getByText("555-0111")).toHaveCount(0);
 	await expectNoHorizontalOverflow(page);
 	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
 	await page.reload();
-	await expect(page.locator("fieldset dt")).toHaveText(["Notes", "Notes"]);
+	await expect(page.locator("fieldset dt")).toHaveText(["Name", "Notes", "Name", "Notes"]);
+	await expect(page.getByText("Phonetic family name · Local reading")).toBeVisible();
+	await expect(page.getByText("Phonetic family name · Remote reading")).toBeVisible();
+	await expect(page.locator("fieldset:has(dt)")).not.toContainText(
+		/Unchanged reading|phonetic|familyName/,
+	);
+	await withGoogleLease(installation.dataDir, async () => {
+		await button("Send mine").click();
+		await expect(
+			page.getByText("A Google Contacts send is running. Try again when it finishes."),
+		).toBeVisible();
+	});
 	await expectNoHorizontalOverflow(page);
 	await page.evaluate(() => localStorage.setItem("my-network.language", "zh-TW"));
 	await page.reload();
@@ -54,6 +104,13 @@ test("reviews just the conflicting Google field and a deleted contact in both la
 	await button("傳送我的版本").click();
 	await expect(button("傳送我的版本")).toHaveCount(0);
 	expect(mock.control.google.contacts.get(resource)).toMatchObject({
+		names: [
+			{
+				familyName: "測試聯絡人 Local Contact",
+				phoneticFamilyName: "Local reading",
+				phoneticGivenName: "Unchanged reading",
+			},
+		],
 		biographies: [{ value: "My edit" }],
 		phoneNumbers: [{ value: "555-0111" }],
 	});
@@ -93,6 +150,12 @@ test("explains missing email access and confirms starting over with another acco
 		await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
 		await button("連結 Google").click();
 	};
+	await withGoogleLease(installation.dataDir, async () => {
+		await connect();
+		await expect(
+			section.getByText("正在傳送至 Google 聯絡人，請等傳送完成後再試一次。"),
+		).toBeVisible();
+	});
 	await connect();
 	await expect(section.getByText(/資料存取權.*email/)).toBeVisible();
 	google.emailVerified = true;

@@ -25,6 +25,8 @@ import { confirmCard } from "../domain/confirm.ts";
 import { getPerson, markContacted, savePerson } from "../domain/people.ts";
 import * as reads from "../domain/people-read.ts";
 import { openReviewItem } from "../domain/review.ts";
+import { googleWorker } from "../google/jobs.ts";
+import { enqueueJob } from "../jobs/queue.ts";
 import { createMcpServer } from "./server.ts";
 
 const tag = { name: "Friends", category: "custom" };
@@ -152,6 +154,23 @@ describe("address book MCP tools", () => {
 			accountMismatch: false,
 			active: false,
 			options: { daily: false },
+		});
+	});
+
+	it("explains the Google lease in MCP send status", async () => {
+		const at = ctx.now().toISOString();
+		await ctx.db
+			.insertInto("auth_secret")
+			.values({ key: "google_busy", value_json: "review", updated_at: at })
+			.execute();
+		await enqueueJob(ctx.db, at, { kind: "google_send", payload: null, maxAttempts: 1 });
+		await googleWorker(ctx).idle();
+		expect(await read(await connect(), "get_google_sync_status")).toMatchObject({
+			last: {
+				error: "busy",
+				reason: "google_busy",
+				message: "A Google Contacts send is running. Try again when it finishes.",
+			},
 		});
 	});
 

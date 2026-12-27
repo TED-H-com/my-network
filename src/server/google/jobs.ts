@@ -1,5 +1,5 @@
 import { AppError } from "../../shared/errors.ts";
-import type { GoogleStatus } from "../../shared/google.ts";
+import { type GoogleStatus, googleBusyMessage } from "../../shared/google.ts";
 import { localDate } from "../../shared/ids.ts";
 import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
@@ -77,10 +77,18 @@ async function sendJob(ctx: AppContext, run: JobRun) {
 		return await exclusiveGoogle(ctx, () => runSend(ctx, run));
 	} catch (error) {
 		if (!run.signal.aborted && (!isRetryable(error) || run.attempt >= run.maxAttempts)) {
-			const state = await readSetting(ctx.db, "googleRun");
-			const last = state.last?.jobId === run.id ? state.last : emptyResult(ctx, run);
-			last.error = error instanceof AppError ? error.code : "internal";
-			await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", { ...state, last });
+			// The lease has been released. Serialize with start-over before reading
+			// the ownership and pending-create state that must survive this failure.
+			await ctx.db.transaction().execute(async (tx) => {
+				const state = await readSetting(tx, "googleRun");
+				const last = state.last?.jobId === run.id ? state.last : emptyResult(ctx, run);
+				last.error = error instanceof AppError ? error.code : "internal";
+				if (error instanceof AppError && error.details?.reason === "google_busy") {
+					last.reason = "google_busy";
+					last.message = googleBusyMessage;
+				}
+				await writeSetting(tx, ctx.now().toISOString(), "googleRun", { ...state, last });
+			});
 		}
 		throw error;
 	}

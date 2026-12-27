@@ -15,6 +15,7 @@ export const googleOptionsInputSchema = z.strictObject({
 	daily: googleOptionsSchema.shape.daily.removeDefault(),
 });
 export type GoogleOptions = z.infer<typeof googleOptionsSchema>;
+export const googleBusyMessage = "A Google Contacts send is running. Try again when it finishes.";
 export const googleResultSchema = z.object({
 	jobId: z.string(),
 	at: z.string(),
@@ -26,6 +27,8 @@ export const googleResultSchema = z.object({
 	failed: z.number(),
 	cancelled: z.boolean(),
 	error: z.enum(ERROR_CODES).nullable(),
+	reason: z.literal("google_busy").optional(),
+	message: z.literal(googleBusyMessage).optional(),
 	httpStatus: z.number().nullable(),
 });
 export type GoogleResult = z.infer<typeof googleResultSchema>;
@@ -51,17 +54,24 @@ export const googleStatusSchema = z.object({
 export type GoogleStatus = z.infer<typeof googleStatusSchema>;
 
 // Only mapped fields are kept in a review. Never include transport metadata or credentials.
+const differences = z.object({
+	entries: z.array(z.record(z.string(), z.string())),
+	orderOnly: z.boolean().optional(),
+});
+// Keep existing questions readable until a fresh send or answer refreshes them.
+const single = z.union([z.string(), differences]);
+const multiple = z.union([z.array(z.string()), differences]);
 export const googleValuesSchema = z
 	.object({
-		name: z.string(),
-		nickname: z.string(),
-		organization: z.string(),
-		phones: z.array(z.string()),
-		emails: z.array(z.string()),
-		addresses: z.array(z.string()),
-		websites: z.array(z.string()),
-		labels: z.array(z.string()),
-		notes: z.string(),
+		name: single,
+		nickname: single,
+		organization: single,
+		phones: multiple,
+		emails: multiple,
+		addresses: multiple,
+		websites: multiple,
+		labels: multiple,
+		notes: single,
 	})
 	.partial();
 export type GoogleValues = z.infer<typeof googleValuesSchema>;

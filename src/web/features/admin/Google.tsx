@@ -40,7 +40,13 @@ function Connect({ state }: { state: GoogleStatus }) {
 			{state.reconnect && <p role="alert">{t("admin.googleReconnect")}</p>}
 			{authorization && (
 				<p role="alert">
-					{t(authorization === "email" ? "admin.googleEmailScope" : "admin.googleDenied")}
+					{t(
+						authorization === "busy"
+							? "admin.googleBusy"
+							: authorization === "email"
+								? "admin.googleEmailScope"
+								: "admin.googleDenied",
+					)}
 				</p>
 			)}
 			<p>{t(state.configured ? "admin.googleReuse" : "admin.googleSetup")}</p>
@@ -310,13 +316,15 @@ export function Google() {
 									{last.error && (
 										<p role="alert">
 											{t(
-												last.error === "rate_limited"
-													? "admin.googleQuota"
-													: last.error === "not_configured"
-														? "admin.googleReconnect"
-														: last.error === "not_found"
-															? "admin.googleMissing"
-															: "admin.googleError",
+												last.reason === "google_busy"
+													? "admin.googleBusy"
+													: last.error === "rate_limited"
+														? "admin.googleQuota"
+														: last.error === "not_configured"
+															? "admin.googleReconnect"
+															: last.error === "not_found"
+																? "admin.googleMissing"
+																: "admin.googleError",
 											)}{" "}
 											{last.httpStatus && `HTTP ${last.httpStatus}`}
 										</p>

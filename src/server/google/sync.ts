@@ -1,5 +1,5 @@
 import { AppError } from "../../shared/errors.ts";
-import type { GoogleResult } from "../../shared/google.ts";
+import { type GoogleResult, googleBusyMessage } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
@@ -15,9 +15,9 @@ import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { ManagedGroups } from "./labels.ts";
 import {
+	type BaselineChange,
 	baseline,
 	compare,
-	type Field,
 	type Fields,
 	googlePerson,
 	type Mapped,
@@ -43,7 +43,8 @@ export async function exclusiveGoogle<T>(ctx: AppContext, work: () => Promise<T>
 				.where("auth_secret.updated_at", "<", new Date(ctx.now().getTime() - 45000).toISOString()),
 		)
 		.executeTakeFirst();
-	if (!lease.numInsertedOrUpdatedRows) throw new AppError("busy", "Google Contacts is busy.");
+	if (!lease.numInsertedOrUpdatedRows)
+		throw new AppError("busy", googleBusyMessage, { details: { reason: "google_busy" } });
 	const timer = setInterval(() => {
 		void ctx.db
 			.updateTable("auth_secret")
@@ -103,7 +104,7 @@ function linkFields(
 	remote: Remote,
 	groups: ManagedGroups,
 	previous?: string,
-	keys?: Field[],
+	keys?: BaselineChange[],
 ) {
 	return {
 		etag: remote.etag,
@@ -119,7 +120,7 @@ async function updateLink(
 	{ mapped, link }: Linked,
 	remote: Remote,
 	groups: ManagedGroups,
-	keys: Field[],
+	keys: BaselineChange[],
 	decision = "sent",
 ) {
 	// Follow a merge while the request was in flight. Never reinsert a deleted link.
@@ -216,7 +217,7 @@ async function updateBatch(
 	const attempted = new Map<string, { etag: string; fields: Fields }>();
 	while (pending.length) {
 		const remotes = await api.get(pending.map((i) => i.link.resource_name));
-		const ready: (Linked & { remote: Remote; fields: Fields; changed: Field[] })[] = [];
+		const ready: (Linked & { remote: Remote; fields: Fields; changed: BaselineChange[] })[] = [];
 		await ctx.db.transaction().execute(async (tx) => {
 			for (const item of pending) {
 				const { link, mapped, question } = item;
@@ -231,7 +232,7 @@ async function updateBatch(
 					result.skipped++;
 				} else {
 					const previous = attempted.get(mapped.id);
-					const { changed, conflicts, writes } = compare(
+					const plan = compare(
 						mapped,
 						remote,
 						groups,
@@ -239,8 +240,9 @@ async function updateBatch(
 						region,
 						previous?.fields,
 					);
+					const { changed, conflicts, writes } = plan;
 					if (conflicts.length) {
-						await askGoogle(tx, at, item, reviewData(mapped, remote, groups, conflicts));
+						await askGoogle(tx, at, item, reviewData(mapped, remote, groups, plan));
 						result.conflicts++;
 					} else if (!writes.size) {
 						if (changed.length || question || link.last_error)
@@ -580,18 +582,19 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 				attempted,
 			);
 		}
-		async function refresh(copy: Remote, keys: Field[]) {
+		async function refresh(copy: Remote, plan: ReturnType<typeof check>) {
 			await ctx.db.transaction().execute(async (tx) => {
-				if (keys.length) await askGoogle(tx, at, item, reviewData(mapped, copy, groups, keys));
+				if (plan.conflicts.length)
+					await askGoogle(tx, at, item, reviewData(mapped, copy, groups, plan));
 				else
 					await closeReviewItems(tx, at, { ids: [row.id] }, "resolved", { reason: "superseded" });
 			});
 			ctx.events.publish({ type: "review" });
 			throw stale;
 		}
-		const { conflicts } = check(remote);
-		if (reviewData(mapped, remote, groups, conflicts).hash !== payload.hash)
-			return refresh(remote, conflicts);
+		const initial = check(remote);
+		if (reviewData(mapped, remote, groups, initial).hash !== payload.hash)
+			return refresh(remote, initial);
 		if (answer.decision === "later") {
 			await ctx.db
 				.updateTable("review_item")
@@ -603,8 +606,9 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 		}
 		groups = await api.labels(mapped.tagIds);
 		const plan = check(remote);
-		if (reviewData(mapped, remote, groups, plan.conflicts).hash !== payload.hash)
-			return refresh(remote, plan.conflicts);
+		if (reviewData(mapped, remote, groups, plan).hash !== payload.hash)
+			return refresh(remote, plan);
+		const { conflicts } = plan;
 		let saved = remote;
 		if (answer.decision === "send_mine") {
 			const fields = updateFields(remote, plan.writes, conflicts);
@@ -614,12 +618,20 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 				const latest = await read();
 				if (!latest) return missing();
 				const now = check(latest, fields);
-				if (conflicts.some((key) => now.writes.has(key))) return refresh(latest, now.conflicts);
+				if (conflicts.some((key) => now.writes.has(key))) return refresh(latest, now);
 				saved = latest;
 			}
 		}
-		await ctx.db
-			.transaction()
-			.execute((tx) => updateLink(tx, at, item, saved, groups, conflicts, answer.decision));
+		await ctx.db.transaction().execute((tx) =>
+			updateLink(
+				tx,
+				at,
+				item,
+				saved,
+				groups,
+				plan.changed.filter(({ key }) => conflicts.includes(key)),
+				answer.decision,
+			),
+		);
 	});
 }
