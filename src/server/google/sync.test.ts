@@ -232,15 +232,20 @@ describe("Google Contacts", () => {
 		expect(await send()).toMatchObject({ created: 1 });
 	});
 	it.each([503, 401])(
-		"never repeats a create after HTTP %i and keeps the pending marker",
+		"never repeats a create after HTTP %i and keeps only uncertain creates pending",
 		async (code) => {
 			await connect();
 			await seed();
 			control().enqueue({}, {}, { status: code, retryAfterSeconds: 0 });
 			expect(await send()).toMatchObject({ failed: 1, httpStatus: code });
 			expect(calls("batchCreateContacts")).toHaveLength(1);
-			expect(await status()).toMatchObject({ pending: 1, linkEmail: "me@example.com" });
-			await expect(queueSend(runtime.ctx)).rejects.toMatchObject({ code: "conflict" });
+			if (code === 401) {
+				expect(await status()).toMatchObject({ pending: 0, linkEmail: null });
+				await expect(queueSend(runtime.ctx)).resolves.toMatchObject({ created: true });
+			} else {
+				expect(await status()).toMatchObject({ pending: 1, linkEmail: "me@example.com" });
+				await expect(queueSend(runtime.ctx)).rejects.toMatchObject({ code: "conflict" });
+			}
 		},
 	);
 	it("retries a create Google refused with 429", async () => {
@@ -2239,7 +2244,7 @@ describe("Google Contacts", () => {
 			// after the Google lease is gone, with a confirmed reset.
 			if (key === "googleRun" && ++reads === 2) {
 				reset = startOverGoogle(ctx, { email: control().google.email, linkEmail });
-				if (!db.isTransaction) await reset;
+				if (db === ctx.db) await reset;
 			}
 			return value;
 		});

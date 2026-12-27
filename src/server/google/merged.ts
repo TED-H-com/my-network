@@ -4,7 +4,7 @@ import { reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
-import { chunk, groupBy } from "../db/util.ts";
+import { chunk, groupBy, writeTransaction } from "../db/util.ts";
 import { currentPersonId } from "../domain/merge.ts";
 import { closeReviewItems, getReviewRow, openReviewItem, reviewPayload } from "../domain/review.ts";
 import type { ManagedGroups } from "./labels.ts";
@@ -83,9 +83,9 @@ export async function readLinkedContacts(
 	for (const batch of chunk(all, batchSize)) {
 		for (const [name, remote] of await api.get(batch)) copies.set(name, remote);
 	}
-	const changed = await ctx.db
-		.transaction()
-		.execute((tx) => reviewMergedLinks(tx, ctx.now().toISOString(), merged, copies, groups));
+	const changed = await writeTransaction(ctx.db, (tx) =>
+		reviewMergedLinks(tx, ctx.now().toISOString(), merged, copies, groups),
+	);
 	if (changed) ctx.events.publish({ type: "review" });
 	return copies;
 }
@@ -164,7 +164,7 @@ export async function answerMerged(
 		return kept;
 	}
 	async function replace(data: typeof payload) {
-		await ctx.db.transaction().execute(async (tx) => {
+		await writeTransaction(ctx.db, async (tx) => {
 			await check(tx);
 			await tx
 				.updateTable("review_item")
@@ -182,7 +182,7 @@ export async function answerMerged(
 		const remote = copies.get(payload.linkedResourceName);
 		if (remote) {
 			if (remote.resourceName === (copies.get(kept)?.resourceName ?? kept)) {
-				await ctx.db.transaction().execute(async (tx) => {
+				await writeTransaction(ctx.db, async (tx) => {
 					await check(tx);
 					await closeReviewItems(tx, at, { ids: [row.id] }, "dismissed", {
 						reason: "same_contact",
@@ -212,7 +212,7 @@ export async function answerMerged(
 			}
 		}
 	}
-	await ctx.db.transaction().execute(async (tx) => {
+	await writeTransaction(ctx.db, async (tx) => {
 		await check(tx);
 		if (decision === "keep") {
 			await tx

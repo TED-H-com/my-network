@@ -4,6 +4,7 @@ import { type GoogleStatus, googleBusyMessage } from "../../shared/google.ts";
 import { localDate } from "../../shared/ids.ts";
 import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
+import { writeTransaction } from "../db/util.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { enqueueJob, findActiveJob } from "../jobs/queue.ts";
 import { createJobWorker, isRetryable, type JobRun } from "../jobs/worker.ts";
@@ -114,7 +115,7 @@ async function sendJob(ctx: AppContext, run: JobRun) {
 		if (!run.signal.aborted && (!isRetryable(error) || run.attempt >= run.maxAttempts)) {
 			// The lease has been released. Serialize with start-over before reading
 			// the ownership and pending-create state that must survive this failure.
-			await ctx.db.transaction().execute(async (tx) => {
+			await writeTransaction(ctx.db, async (tx) => {
 				const state = await readSetting(tx, "googleRun");
 				const last = state.last?.jobId === run.id ? state.last : emptyResult(ctx, run);
 				last.error = error instanceof AppError ? error.code : "internal";
