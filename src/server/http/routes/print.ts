@@ -9,14 +9,14 @@ import {
 import type { AppContext } from "../../context.ts";
 import { identityCardSheet, renderIdentityCard, scanSheet, selfCards } from "../../domain/print.ts";
 import { cardSvgToPng } from "../../print/card-png.ts";
-import type { AppEnv } from "../auth.ts";
+import { type AppEnv, rejectCrossSite } from "../auth.ts";
 import { attachment } from "./exports.ts";
 
 export const CARD_SVG_POLICY =
 	"default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; sandbox";
 
 export function registerPrintRoutes(app: Hono<AppEnv>, ctx: AppContext) {
-	app.get("/api/print/scan-sheet.pdf", async (c) => {
+	app.get("/api/print/scan-sheet.pdf", rejectCrossSite, async (c) => {
 		const { pdf } = await scanSheet(ctx, scanSheetQuerySchema.parse(c.req.query()));
 		return c.body(new Uint8Array(pdf), 200, attachment(ctx, "pdf"));
 	});
@@ -24,7 +24,7 @@ export function registerPrintRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	// X-Card-Qr on SVG, PNG and PDF is "full", "none", or "reduced:" followed by the
 	// omitted groups (social,fax,website,address,department,second-script,other-contacts).
 	const role = "/api/people/:id/identities/:identityId";
-	app.get(`${role}/card.svg`, async (c) => {
+	app.get(`${role}/card.svg`, rejectCrossSite, async (c) => {
 		const { id, identityId } = c.req.param();
 		const query = cardSvgQuerySchema.parse(c.req.query());
 		const { svg, overflow, qr } = await renderIdentityCard(ctx, id, identityId, query);
@@ -33,14 +33,14 @@ export function registerPrintRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		c.header("Content-Security-Policy", CARD_SVG_POLICY);
 		return c.body(svg, 200, cardHeaders("image/svg+xml", overflow, qr));
 	});
-	app.get(`${role}/card.png`, async (c) => {
+	app.get(`${role}/card.png`, rejectCrossSite, async (c) => {
 		const { id, identityId } = c.req.param();
 		const query = cardPngQuerySchema.parse(c.req.query());
 		const { svg, overflow, qr } = await renderIdentityCard(ctx, id, identityId, query);
 		const png = await cardSvgToPng(svg, query.dpi);
 		return c.body(new Uint8Array(png), 200, cardHeaders("image/png", overflow, qr));
 	});
-	app.get(`${role}/card-sheet.pdf`, async (c) => {
+	app.get(`${role}/card-sheet.pdf`, rejectCrossSite, async (c) => {
 		const { id, identityId } = c.req.param();
 		const { pdf, qr } = await identityCardSheet(
 			ctx,

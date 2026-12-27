@@ -11,7 +11,10 @@ import type { AppEnv } from "../auth.ts";
 
 export function registerReviewRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get("/api/review", async (c) => {
-		const query = reviewQuerySchema.parse(c.req.query());
+		const query = {
+			...reviewQuerySchema.parse(c.req.query()),
+			excludeGoogle: c.get("principal").kind === "token",
+		};
 		return c.json(reviewListSchema.parse(await listReviewWithContext(ctx.db, query)));
 	});
 

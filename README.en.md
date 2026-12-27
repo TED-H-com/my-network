@@ -204,6 +204,11 @@ revoke the ones you no longer use. `mynetwork restore` inspects an archive and r
 installation, which is also how you move between SQLite and Supabase.
 The web app inspects one upload at a time and keeps only the last successful inspection for up to 30 minutes.
 
+`MYNETWORK_MAX_RESTORE_MB` caps web uploads (default 4096 MiB). Before extracting any files, the web app and CLI
+check the combined size of all ZIP entries. The uncompressed total must fit within four times the upload limit
+(16 GiB by default) and 100 times the combined compressed size. The first limit bounds the work for large archives
+while allowing room for compressed records. The second also limits how far a small ZIP can expand.
+
 The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
 temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.
 
@@ -340,6 +345,8 @@ to avoid duplicates.
 | Cost | One billed call per card, on your own account. A call that fails because of an outage or a rate limit is retried automatically; nothing is read until a provider is configured, and a reading that failed for good runs again only when you ask |
 | Never sent | Your other contacts, notes, faces or anything else in the database |
 
+Use the provider’s final API URL. AI requests reject redirects, including redirects on the same server.
+
 Search and tag suggestions call the provider only when you request them. The plain-language search question sends
 the question, today's date with the week, month and year around it, the names of your tags and the language for
 its one-line explanation, and nothing about any contact. AI tag suggestions send one person's organizations,
@@ -436,7 +443,9 @@ If either target is out of reach, there is no suggestion. Only **Use suggested v
 ## API and MCP
 
 Create a token in Settings → API tokens or with `mynetwork token create <name> [--scope read|write]`. Tokens are
-stored hashed; a read token cannot change anything.
+stored hashed. A read token cannot change anything. Write tokens can request another card reading.
+Only the owner’s session can discard draft edits or view and answer Google review questions.
+Review counts still include Google questions for both token scopes.
 
 The [HTTP API reference](docs/api.md) lists every route and who can call it.
 

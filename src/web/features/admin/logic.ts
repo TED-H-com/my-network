@@ -136,6 +136,10 @@ export function uploadError(error: Error | null, t: TranslateFn) {
 	if (error.reason === "backup_newer") return t("admin.backupNewer");
 	if (error.reason === "backup_unknown_schema") return t("admin.backupUnknown");
 	const limit = error.details.maxBytes;
+	if (error.reason === "backup_expanded_size" && typeof limit === "number")
+		return t("admin.backupExpandedSize", { limit: bytes(limit) });
+	if (error.reason === "backup_compression_ratio" && typeof error.details.maxRatio === "number")
+		return t("admin.backupCompressionRatio", { ratio: error.details.maxRatio });
 	if (error.status === 413)
 		return typeof limit === "number"
 			? t("admin.tooLarge", { limit: bytes(limit) })

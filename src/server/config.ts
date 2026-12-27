@@ -12,6 +12,8 @@ import {
 } from "../shared/vocab.ts";
 import { containerGateways } from "./container-gateways.ts";
 
+export const DEFAULT_MAX_RESTORE_MB = 4096;
+
 /**
  * Runtime configuration, read once at start from environment variables.
  *
@@ -261,7 +263,9 @@ export function loadConfig(
 		modelDir: absolute(overrides.modelDir ?? e.MYNETWORK_MODEL_DIR ?? join(dataDir, "models")),
 		faceModels: overrides.faceModels ?? e.MYNETWORK_FACE_MODELS ?? "auto",
 		maxUploadBytes: Math.round((e.MYNETWORK_MAX_UPLOAD_MB ?? 25) * 1024 * 1024),
-		maxRestoreBytes: Math.round((e.MYNETWORK_MAX_RESTORE_MB ?? 4096) * 1024 * 1024),
+		maxRestoreBytes: Math.round(
+			(e.MYNETWORK_MAX_RESTORE_MB ?? DEFAULT_MAX_RESTORE_MB) * 1024 * 1024,
+		),
 		logLevel: overrides.logLevel ?? e.MYNETWORK_LOG_LEVEL ?? "info",
 		timeZone,
 		trustedProxies,
