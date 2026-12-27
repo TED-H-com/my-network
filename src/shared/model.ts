@@ -162,6 +162,8 @@ export type PersonCard = z.infer<typeof personCardSchema>;
 export const personDetailSchema = z.object({
 	mergeId: z.string().optional(),
 	googleStoppedResourceName: z.string().optional(),
+	/** Owner only. Number of cards per linked introducer, including archived cards. */
+	introducerCounts: z.record(z.string(), z.number().int().positive()).optional(),
 	id: z.string(),
 	name: bilingualSchema,
 	reading: z.string(),

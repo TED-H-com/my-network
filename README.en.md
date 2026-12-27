@@ -155,11 +155,12 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
   Pending questions follow the contact and role you keep. Undo independent contact merges in either order. Duplicate questions reopen for the correct pair. Decisions to keep people or roles separate still stand.
-  The preview shows which roles will move or combine and counts cards on both contacts that would list the holder as introducer. Merging clears those links. Undo restores them unless you’ve changed them since.
+  The preview shows which roles will move or combine and counts cards on both contacts, including archived cards, that would list the holder as introducer. Merging clears those links. Undo restores them unless you’ve changed them since.
   Distinct extensions and address translations stay visible on the contact you keep.
   When roles at the same organization differ in department, dates or titles, both stay visible. In Review, preview a role merge or keep them separate.
   The preview counts separate roles and details with a new extension, label, translation or status. If the result exceeds an edit limit, the preview warns you and the merge stops without losing data.
   When you undo a contact merge, later titles, contact details and card links stay with the contact you kept. This includes translations and phone extensions added to existing entries. The other contact gets the original values back. Undo leaves changed or recreated card links and later card assignments in place and tells you what stayed. If a later role merge used any of these records, undo the indicated role merge first.
+  If you combine a tag the keeper already had with a tag copied during the merge, undo keeps the combined tag.
   Undo keeps tags you added back, renewed face rejections and your newer choice of profile. It removes only the note added by that merge. If you edited the combined note, undo leaves it intact and asks you to check it.
   For merges made before the upgrade, undo removes identifiable copies of tags and face rejections. It keeps and lists any whose origin is uncertain.
   Permanent deletion clears the contact’s private data from shared merge history and Review, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
@@ -425,6 +426,8 @@ pauses sends for everyone involved. Answer for each person who should give up th
 The next send keeps the remaining person linked. Review won’t offer to delete a contact used by an active person.
 If you permanently delete the person who owns the shared Google link, the other person’s pending question
 stays open without the deleted person’s details. Sending stays paused until you choose to stop or create a separate contact.
+The shared contact stays out of imports and the unlinked count while you decide and if you stop sending.
+Choosing **Create again at the next send** or using **Send again** after stopping releases it for import. The next send creates a separate contact.
 
 If a linked contact disappears from Google, choose **Keep here and stop sending** or **Create again at the
 next send**. Both keep the person here. Archiving, deleting or deselecting a person here stops sends and

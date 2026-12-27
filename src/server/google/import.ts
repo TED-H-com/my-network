@@ -28,6 +28,7 @@ import type { JobRun } from "../jobs/worker.ts";
 import { type GoogleContact, googleContact, importBaseline } from "./import-contact.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease, exclusiveGoogle } from "./lease.ts";
+import { linkedResourceNames } from "./links.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, peopleApi, type Remote } from "./people.ts";
 import { checkMissing, listing } from "./receive.ts";
@@ -142,11 +143,7 @@ async function preview(ctx: AppContext, run: JobRun, email: string) {
 	if (await stopped()) return { cancelled: true };
 	const groups = await api.labels();
 	const { language } = await readSetting(ctx.db, "preferences");
-	const linked = new Set(
-		(await ctx.db.selectFrom("google_link").select("resource_name").execute()).map(
-			(row) => row.resource_name,
-		),
-	);
+	const linked = await linkedResourceNames(ctx.db);
 	const unlinked = new Map<string, Remote>();
 	for (const { remote, names } of page.entries) {
 		if (remote && !names.some((name) => linked.has(name)) && !linked.has(remote.resourceName))
@@ -256,12 +253,8 @@ async function saveRow(
 			.where("position", "=", row.position)
 			.executeTakeFirst();
 		if (!current) throw staleGoogleImport();
-		const claimed = await tx
-			.selectFrom("google_link")
-			.select("person_id")
-			.where("resource_name", "=", row.resource_name)
-			.executeTakeFirst();
-		if (claimed) return null;
+		const claimed = await linkedResourceNames(tx, row.resource_name);
+		if (claimed.has(row.resource_name)) return null;
 		const now = ctx.now();
 		const target = decision.action === "merge" ? decision.personId : null;
 		// File import can follow a merge. Google may only merge into the

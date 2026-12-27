@@ -5,21 +5,19 @@ import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { fillRoleCards } from "../../../test/helpers/merge-cards.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
-import {
-	createTestRuntime,
-	TEST_DIALECT,
-	type TestRuntime,
-} from "../../../test/helpers/runtime.ts";
+import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
+import { newId } from "../../shared/ids.ts";
 import { mergeLimits, previewMergeLimit } from "../../shared/merge-preview.ts";
 import { reviewSubject } from "../../shared/review.ts";
+import { createApiToken } from "../auth/tokens.ts";
 import type { AppContext } from "../context.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
 import { applyFaceDecision, setAvatar } from "./faces.ts";
 import { applyImport, previewImport } from "./import.ts";
-import { archivePerson, deletePerson, restorePerson } from "./lifecycle.ts";
+import { archiveCard, archivePerson, deletePerson, restorePerson } from "./lifecycle.ts";
 import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { snapshotPersonEdit } from "./people-read.ts";
@@ -921,19 +919,23 @@ it("redacts only the filled role and script during the merge, preserving edits o
 	expect(JSON.parse(after.after_json).name.latin).toBe("Xiaoming Wang");
 });
 
-it("keeps a pre-existing tag on the keeper when the copied tag is combined with it", async () => {
-	const tag = (name: string) => ({ name, category: "custom" as const, source: "user" as const });
-	const source = await add("Source", { tags: [tag("client")] });
-	const keeper = await add("Keeper", { tags: [tag("customer")] });
-	const from = (await get(source)).tags[0],
-		to = (await get(keeper)).tags[0];
-	expect.assert(from && to);
-	await merge(source, keeper);
-	await mergeTags(ctx, to.id, from.id, actor);
-	await undo(source);
-	for (const id of [source, keeper])
-		expect((await get(id)).tags.map((row) => row.id)).toEqual([to.id]);
-});
+it.each(["own", "copied"])(
+	"keeps the keeper's tag after folding its %s tag into the other",
+	async (folded) => {
+		const tag = (name: string) => ({ name, category: "custom" as const, source: "user" as const });
+		const source = await add("Source", { tags: [{ ...tag("client"), source: "ai" }] });
+		const keeper = await add("Keeper", { tags: [tag("customer")] });
+		const copied = (await get(source)).tags[0];
+		const own = (await get(keeper)).tags[0];
+		const [from, to] = folded === "own" ? [own, copied] : [copied, own];
+		expect.assert(from && to);
+		await merge(source, keeper);
+		await mergeTags(ctx, to.id, from.id, actor);
+		await undo(source);
+		expect((await get(source)).tags).toMatchObject([{ id: to.id, source: "ai" }]);
+		expect((await get(keeper)).tags).toMatchObject([{ id: to.id, source: "user" }]);
+	},
+);
 
 it("removes a transferred translation from a folded title without deleting the keeper's title", async () => {
 	const keeper = await add("Keeper", {
@@ -1243,6 +1245,37 @@ it("keeps an unrelated introduction undoable after another card is erased", asyn
 		]);
 });
 
+it("previews archived introductions only for the owner and counts what the merge clears", async () => {
+	const source = await add("Source");
+	const keeper = await add("Keeper");
+	const id = await card();
+	await confirm(id, source, draft({ latin: "Source" }, []));
+	await ctx.db
+		.updateTable("card")
+		.set({ introducer_person_id: keeper })
+		.where("id", "=", id)
+		.execute();
+	await archiveCard(ctx, id, actor);
+	const client = await signedInApp(runtime);
+	const path = `/api/people/${source}`;
+	const { token } = await createApiToken(ctx.db, ctx.now().toISOString(), {
+		name: "reader",
+		scope: "read",
+	});
+	const reader = await client.anonymous(path, { headers: { Authorization: `Bearer ${token}` } });
+	expect(reader.status).toBe(200);
+	const detail = await reader.json();
+	expect(detail).toMatchObject({ cards: [] });
+	expect(detail).not.toHaveProperty("introducerCounts");
+	const owner = await (await client.request(path)).json();
+	const { clearedIntroductions } = await merge(source, keeper);
+	expect(clearedIntroductions).toEqual([{ cardId: id, introducerId: keeper }]);
+	expect(owner).toMatchObject({
+		cards: [],
+		introducerCounts: { [keeper]: clearedIntroductions?.length },
+	});
+});
+
 it("moves disjoint titles as a whole role over HTTP without a limit warning", async () => {
 	const fields = (n: number) => ({
 		identities: [
@@ -1294,64 +1327,185 @@ it.each(["contacts", "roleContacts"] as const)(
 	},
 );
 
-it.runIf(TEST_DIALECT === "sqlite")(
-	"matches the server for 160 seeded pairs near edit limits",
-	async () => {
-		let seed = 1009;
-		const random = (n: number) => {
-			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-			return Math.floor((seed / 2 ** 32) * n);
-		};
-		const sample = <T>(...values: T[]) => values[random(values.length)] as T;
-		const variants = () => [
-			contact(sample("phone", "mobile"), "02-2345-6789", {
-				extension: sample("", "123", "456"),
-				label: sample("", "Desk"),
-				status: sample("active", "retired"),
-			}),
-			contact("address", sample("台北市", "台北市", ""), { valueLatin: "Taipei" }),
-			contact("address", "高雄市", { valueLatin: sample("", "Kaohsiung") }),
-		];
-		const outcomes = new Set<string | null>();
-		for (let i = 0; i < 160; i++) {
-			const roles = i % 8 === 0,
-				personal = i % 2 === 1;
-			const titles = list(48 + random(3), (j) => ({ latin: `Title ${j}` }));
-			const extra = { latin: "Director" };
-			const incoming = sample(titles.slice(0, 3), titles, [...titles.slice(1), extra], [extra]);
-			const shared = (source: boolean) =>
-				identity({ latin: "Shared" }, source ? incoming : titles, {
-					department: { local: "", latin: sample("", "Sales", source ? "Support" : "Sales") },
-					startDate: sample(null, "2020-01-01", source ? "2021-01-01" : null),
-					endDate: sample(null, "2024-01-01"),
-					contacts:
-						personal || roles ? [] : [...(source ? [] : details(95 + random(3))), ...variants()],
-				});
-			const keeper = await add(`Keeper ${i}`, {
-				identities: [shared(false), ...(roles ? list(99, (j) => role(`Office ${j}`)) : [])],
-				contacts: personal ? [...details(95 + random(3)), ...variants()] : [],
+async function expectMergeLimit(source: string, keeper: string, field: keyof typeof mergeLimits) {
+	const preview = previewMergeLimit(await get(keeper), await get(source));
+	await expect(merge(source, keeper)).rejects.toMatchObject({
+		details: { reason: "person_merge_limit", field },
+	});
+	expect(preview).toBe(field);
+}
+
+// Repeated titles fill the role while leaving its set of titles a subset of the incoming set.
+const fullTitles = () =>
+	identity(
+		{ latin: "Board" },
+		list(mergeLimits.titles, () => ({ latin: "Lead" })),
+	);
+const moreTitles = () => identity({ latin: "Board" }, [{ latin: "Lead" }, { latin: "Chair" }]);
+const fullContacts = () => ({ ...role("Office"), contacts: details(mergeLimits.roleContacts) });
+const moreContacts = () => ({
+	...role("Office"),
+	contacts: [contact("email", "desk@example.org")],
+});
+
+it("checks roles in stored order even when the primary role appears first", async () => {
+	const keeper = await add("Keeper", {
+		identities: [fullTitles(), { ...fullContacts(), isPrimary: true }],
+	});
+	const source = await add("Source", { identities: [moreTitles(), moreContacts()] });
+	expect((await get(keeper)).identities.map((r) => r.sortOrder)).toEqual([1, 0]);
+	await expectMergeLimit(source, keeper, "titles");
+});
+
+it("reports a role limit before an overflowing tag list", async () => {
+	const tags = (n: number) =>
+		list(n, (i) => ({
+			name: `Tag${n}-${i}`,
+			source: "user" as const,
+			category: "custom" as const,
+		}));
+	const keeper = await add("Keeper", {
+		identities: [fullContacts()],
+		tags: tags(mergeLimits.tags),
+	});
+	const source = await add("Source", { identities: [moreContacts()], tags: tags(1) });
+	await expectMergeLimit(source, keeper, "roleContacts");
+});
+
+it("counts a personal detail already on a whole moving role only once", async () => {
+	const keeper = await add("Keeper", { contacts: details(mergeLimits.contacts) });
+	const source = await add("Source", {
+		identities: [moreContacts()],
+		contacts: moreContacts().contacts,
+	});
+	const preview = previewMergeLimit(await get(keeper), await get(source));
+	await merge(source, keeper);
+	const saved = await get(keeper);
+	expect(saved.contacts).toHaveLength(mergeLimits.contacts);
+	expect(saved.identities[0]?.contacts).toHaveLength(1);
+	expect(preview).toBeNull();
+});
+
+it("reports titles before excess card links on the same role", async () => {
+	const keeper = await add("Keeper", { identities: [fullTitles()] });
+	const source = await add("Source", { identities: [moreTitles()] });
+	await fillRoleCards(ctx.db, await card(), [source, keeper]);
+	await expectMergeLimit(source, keeper, "titles");
+});
+
+it("breaks equal contact sort orders by id before checking the personal limit", async () => {
+	const keeper = await add("Keeper", { contacts: details(mergeLimits.contacts - 1) });
+	const phone = contact("phone", "02-2345-6789");
+	// The plain number has the earlier id but was inserted last. Only the extension covers both.
+	const id = newId();
+	const source = await add("Source", { contacts: [{ ...phone, extension: "123" }, phone] });
+	await ctx.db
+		.updateTable("contact_point")
+		.set({ id, sort_order: 0 })
+		.where("person_id", "=", source)
+		.where("extension", "=", "")
+		.execute();
+	await expectMergeLimit(source, keeper, "contacts");
+});
+
+it("breaks equal title sort orders by id before checking the role limit", async () => {
+	const chair = { latin: "Chair" };
+	const keeper = await add("Keeper", {
+		identities: [
+			identity(
+				{ latin: "Board" },
+				list(mergeLimits.titles - 1, () => chair),
+			),
+		],
+	});
+	const id = newId();
+	const source = await add("Source", {
+		identities: [
+			identity({ latin: "Board" }, [{ latin: "Lead", local: "主任" }, { latin: "Lead" }, chair]),
+		],
+	});
+	const [role] = (await get(source)).identities;
+	expect.assert(role);
+	await ctx.db
+		.updateTable("identity_title")
+		.set({ id, sort_order: 0 })
+		.where("identity_id", "=", role.id)
+		.where("sort_order", "=", 1)
+		.execute();
+	await expectMergeLimit(source, keeper, "titles");
+});
+
+it("matches the server for 160 seeded pairs near edit limits", async () => {
+	let seed = 1009;
+	const random = (n: number) => {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		return Math.floor((seed / 2 ** 32) * n);
+	};
+	const sample = <T>(...values: T[]) => values[random(values.length)] as T;
+	const variants = () => [
+		contact(sample("phone", "mobile"), "02-2345-6789", {
+			extension: sample("", "123", "456"),
+			label: sample("", "Desk"),
+			status: sample("active", "retired"),
+		}),
+		contact("address", sample("台北市", "台北市", ""), { valueLatin: "Taipei" }),
+		contact("address", "高雄市", { valueLatin: sample("", "Kaohsiung") }),
+	];
+	const outcomes = new Set<string | null>();
+	for (let i = 0; i < 160; i++) {
+		const roles = i % 8 === 0,
+			personal = i % 2 === 1;
+		const titles = list(48 + random(3), (j) => ({ latin: `Title ${j}` }));
+		const extra = { latin: "Director" };
+		const incoming = sample(titles.slice(0, 3), titles, [...titles.slice(1), extra], [extra]);
+		const shared = (source: boolean) =>
+			identity({ latin: "Shared" }, source ? incoming : titles, {
+				department: { local: "", latin: sample("", "Sales", source ? "Support" : "Sales") },
+				startDate: sample(null, "2020-01-01", source ? "2021-01-01" : null),
+				endDate: sample(null, "2024-01-01"),
+				contacts:
+					personal || roles ? [] : [...(source ? [] : details(95 + random(3))), ...variants()],
 			});
-			const source = await add(`Source ${i}`, {
-				identities: [shared(true)],
-				contacts: personal ? variants() : [],
-			});
-			const preview = previewMergeLimit(await get(keeper), await get(source));
-			let field: string | null = null;
-			try {
-				await merge(source, keeper);
-			} catch (error) {
-				if (
-					!(error instanceof AppError) ||
-					error.details?.reason !== "person_merge_limit" ||
-					typeof error.details.field !== "string"
-				)
-					throw error;
-				field = error.details.field;
-			}
-			outcomes.add(field);
-			expect(preview, `case ${i}`).toBe(field);
+		// In 40 pairs both titles and role contacts overflow. Vary stored and display order independently.
+		const extraKept = [];
+		const extraSource = [];
+		if (i % 4 === 1) {
+			const boardFirst = sample(true, false);
+			const primary = sample(true, false);
+			const board = { ...fullTitles(), isPrimary: primary };
+			const office = { ...fullContacts(), isPrimary: !primary };
+			extraKept.push(...(boardFirst ? [board, office] : [office, board]));
+			extraSource.push(moreContacts(), moreTitles());
 		}
-		expect(outcomes).toEqual(new Set([null, "contacts", "roleContacts", "identities"]));
-	},
-	120_000,
-);
+		const keeper = await add(`Keeper ${i}`, {
+			identities: [
+				shared(false),
+				...extraKept,
+				...(roles ? list(99, (j) => role(`Office ${j}`)) : []),
+			],
+			contacts: personal ? [...details(95 + random(3)), ...variants()] : [],
+		});
+		const source = await add(`Source ${i}`, {
+			identities: [shared(true), ...extraSource],
+			contacts: personal ? variants() : [],
+		});
+		const preview = previewMergeLimit(await get(keeper), await get(source));
+		let field: string | null = null;
+		try {
+			await merge(source, keeper);
+		} catch (error) {
+			if (
+				!(error instanceof AppError) ||
+				error.details?.reason !== "person_merge_limit" ||
+				typeof error.details.field !== "string"
+			)
+				throw error;
+			field = error.details.field;
+		}
+		if (extraKept.length)
+			expect(field).toBe(extraKept[0]?.organization.latin === "Board" ? "titles" : "roleContacts");
+		outcomes.add(field);
+		expect(preview, `case ${i}`).toBe(field);
+	}
+	expect(outcomes).toEqual(new Set([null, "contacts", "roleContacts", "identities", "titles"]));
+}, 300_000);
