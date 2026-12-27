@@ -105,6 +105,17 @@ describe("people requests", () => {
 			["/api/people/p", { method: "DELETE", body: '{"deleteCards":false}' }],
 		]);
 	});
+	it("takes back a face and gets other suggestions in one request", async () => {
+		const result = {
+			faceId: "f/1",
+			candidates: [{ personId: "q", faceId: "f2", similarity: 0.8 }],
+		};
+		const fetcher = responses(Response.json(result));
+		expect(await peopleApi.unassign("f/1", "p")).toEqual(result);
+		expect(fetcher.mock.calls).toMatchObject([
+			["/api/faces/f%2F1/unassign", { method: "POST", body: '{"rejectPersonId":"p"}' }],
+		]);
+	});
 	it("builds filtered URLs, asks once, queues suggestions and validates results", async () => {
 		const page = { items: [], nextCursor: null, total: 0 };
 		const fetcher = responses(

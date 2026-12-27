@@ -58,6 +58,29 @@ describe("direct face decisions", () => {
 		expect((await getPerson(ctx.db, lin)).faces).toEqual([]);
 	});
 
+	it("rolls back unassign, rejection, avatar and history if matching fails", async () => {
+		const { ctx } = runtime;
+		const faceId = await insertFace(ctx, vector, { personId: wang });
+		await setAvatar(ctx, wang, faceId, actor);
+		// Reading this damaged embedding fails when the rejection refreshes suggestions.
+		await ctx.db
+			.updateTable("face")
+			.set({ embedding: Buffer.alloc(0) })
+			.where("id", "=", faceId)
+			.execute();
+		await expect(
+			applyFaceDecision(ctx, faceId, { action: "unassign", rejectPersonId: wang }, actor),
+		).rejects.toThrow("A stored face embedding has the wrong length");
+		expect(await getPerson(ctx.db, wang)).toMatchObject({
+			avatarFaceId: faceId,
+			faces: [{ id: faceId, personId: wang }],
+		});
+		expect(await ctx.db.selectFrom("face_rejection").selectAll().execute()).toEqual([]);
+		expect(
+			await ctx.db.selectFrom("change_log").selectAll().where("entity_id", "=", faceId).execute(),
+		).toEqual([]);
+	});
+
 	it("validates the entire rejection, keeps other matches and logs the actor", async () => {
 		const { ctx } = runtime;
 		await insertFace(ctx, vector, { personId: wang });

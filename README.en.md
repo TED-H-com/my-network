@@ -345,6 +345,8 @@ machine for this. The Docker image includes the models. Outside Docker, `MYNETWO
 default there) downloads the two files (38.9 MB) once from GitHub at a pinned commit and checks their SHA-256;
 `manual` uses files you place yourself (`mynetwork models fetch|status`) and `off` disables faces.
 
+On a person’s page, choose **Not {name}** to undo a face confirmation and stop suggesting that person for that face.
+
 When models change, the server rescans photos and printed portraits. Where face boxes overlap
 closely, it updates faces in place and keeps your assignments and rejections, including rejections
 for unassigned faces. Settings → Face recognition and `mynetwork models status` show how many

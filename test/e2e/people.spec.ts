@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
-import { cardSummarySchema } from "../../src/shared/api.ts";
+import { cardSummarySchema, dashboardSchema, photoResultSchema } from "../../src/shared/api.ts";
 import { confirmResultSchema } from "../../src/shared/confirm.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { cardContact, draft, draftIdentity, relationship } from "../helpers/drafts.ts";
@@ -322,6 +322,86 @@ test("keyword search, filter chips, selection, bulk tagging and canceling a bill
 		personDetailSchema.parse(await (await installation.api.get(`/api/people/${b.id}`)).json()).tags,
 	).toHaveLength(0);
 	await layout(page);
+});
+
+test("cancel, take back an avatar face and confirm it again after reload", async ({
+	installation,
+	page,
+}) => {
+	const { api } = installation;
+	const { faceState } = dashboardSchema.parse(await (await api.get("/api/dashboard")).json());
+	test.skip(
+		faceState === "off" || faceState === "missing",
+		"The local face models are not installed",
+	);
+	expect(faceState).toBe("ready");
+	const name = "照片測試員";
+	const p = await seed(installation, name);
+	const path = `/api/people/${p.id}`;
+	const detail = async () => personDetailSchema.parse(await (await api.get(path)).json());
+	const portrait = await readFile("test/fixtures/faces/amelia-earhart-1.jpg");
+	const upload = async (id: string) => {
+		const response = await api.post(`/api/people/${id}/photos`, {
+			multipart: { photo: { name: "portrait.jpg", mimeType: "image/jpeg", buffer: portrait } },
+		});
+		return photoResultSchema.parse(await response.json()).photo;
+	};
+	await upload((await seed(installation, "肖像測試員")).id);
+	const photo = await upload(p.id);
+	const [face] = photo.faces;
+	if (!face) throw new Error("Expected a portrait face");
+	expect(face.personId).toBe(p.id);
+	expect((await api.put(`${path}/avatar`, { data: { faceId: face.id } })).status()).toBe(204);
+	await page.goto(`/people/${p.id}`);
+	const photos = page.locator("#person-photos");
+	const takeBack = button(photos, `不是 ${name}`);
+	const confirmAgain = button(photos, `確認是 ${name}`);
+	const avatar = photos.getByText("目前的大頭照");
+	const automatic = button(photos, "自動選擇大頭照");
+	const dialog = page.getByRole("dialog");
+	await expect(automatic).toBeVisible();
+	await page.context().setOffline(true);
+	await expect(takeBack).toBeDisabled();
+	await page.context().setOffline(false);
+	await takeBack.click();
+	await expect(dialog).toContainText("照片或名片會留在原處");
+	await layout(page);
+	await button(dialog, "取消").click();
+	await expect(avatar).toBeVisible();
+	await expect(confirmAgain).toHaveCount(0);
+	expect(await detail()).toMatchObject({ avatarFaceId: face.id, faces: [face] });
+	await takeBack.click();
+	await button(dialog, "確認").click();
+	const checkUnassigned = async () => {
+		await expect(photos.getByRole("img", { name: "照片 1" })).toBeVisible();
+		await expect(confirmAgain).toBeVisible();
+		await expect(photos.getByText(`這是 ${name} 嗎？`)).toHaveCount(0);
+		await expect(takeBack).toHaveCount(0);
+		await expect(avatar).toHaveCount(0);
+		await expect(automatic).toHaveCount(0);
+		expect(await detail()).toMatchObject({
+			avatarFaceId: null,
+			faces: [],
+			photos: [{ ...photo, faces: [{ ...face, personId: null }] }],
+		});
+		await layout(page);
+	};
+	await expect(photos.getByText("這是 肖像測試員 嗎？")).toBeVisible();
+	await checkUnassigned();
+	await page.reload();
+	await checkUnassigned();
+	await confirmAgain.click();
+	await expect(takeBack).toBeVisible();
+	await expect(avatar).toBeVisible();
+	await expect(automatic).toHaveCount(0);
+	await layout(page);
+
+	await page.route(`**/api/faces/${face.id}/unassign`, (route) => route.abort(), { times: 1 });
+	await takeBack.click();
+	await button(dialog, "確認").click();
+	await expect(photos.getByRole("alert")).toBeVisible();
+	await expect(takeBack).toBeEnabled();
+	await expect(avatar).toBeVisible();
 });
 
 test("upload and delete a photo, archive, restore and delete the contact", async ({
