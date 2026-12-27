@@ -96,6 +96,8 @@ export interface ScriptedFace {
 	score?: number;
 	/** Side of the square face box in pixels; larger faces are listed first by find-by-face. */
 	size?: number;
+	x?: number;
+	y?: number;
 }
 
 /**
@@ -104,7 +106,7 @@ export interface ScriptedFace {
  * consumes the next scripted image; an image nobody scripted shows no face.
  */
 export class ScriptedFaceEngine implements FaceEngine {
-	readonly model = TEST_FACE_MODEL;
+	model = TEST_FACE_MODEL;
 	private readonly queue: ScriptedFace[][] = [];
 	private readonly vectors = new WeakMap<DetectedFace, Float32Array>();
 	closed = false;
@@ -118,10 +120,11 @@ export class ScriptedFaceEngine implements FaceEngine {
 		const faces = this.queue.shift() ?? [];
 		return faces.map((face, index) => {
 			const size = face.size ?? 40;
-			const x = 4 + index * 2;
-			const point = (dx: number, dy: number) => ({ x: x + size * dx, y: 4 + size * dy });
+			const x = face.x ?? 4 + index * 2;
+			const y = face.y ?? 4;
+			const point = (dx: number, dy: number) => ({ x: x + size * dx, y: y + size * dy });
 			const detected: DetectedFace = {
-				box: { x, y: 4, width: size, height: size },
+				box: { x, y, width: size, height: size },
 				landmarks: [
 					point(0.3, 0.4),
 					point(0.7, 0.4),

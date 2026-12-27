@@ -18,6 +18,7 @@ import {
 	findByFace,
 	getCardFaces,
 	getPersonPhoto,
+	removeUnmatchedFace,
 	setAvatar,
 } from "../../domain/faces.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
@@ -59,6 +60,12 @@ export function registerFaceRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		const cardId = c.req.param("id");
 		await loadCardRow(ctx.db, cardId);
 		return c.json(cardFacesSchema.parse(await getCardFaces(ctx.db, cardId)));
+	});
+
+	app.delete("/api/faces/:id/unmatched", ownerOnly, async (c) => {
+		const cardId = await removeUnmatchedFace(ctx, c.req.param("id"), c.get("principal").actor);
+		if (cardId !== null) await refreshCardCandidates(ctx, cardId);
+		return c.body(null, 204);
 	});
 
 	app.post("/api/faces/:id/assign", async (c) => {

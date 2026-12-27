@@ -1,4 +1,5 @@
 import { AppError } from "../../shared/errors.ts";
+import { boxSchema, intersectionOverUnion } from "../../shared/geometry.ts";
 import { newId } from "../../shared/ids.ts";
 import type { Face, PersonPhoto } from "../../shared/model.ts";
 import { faceMatchPayloadSchema, reviewSubject } from "../../shared/review.ts";
@@ -10,9 +11,10 @@ import { inChunks } from "../db/util.ts";
 import { type DetectedFace, EMBEDDING_SIZE, type FaceEngine } from "../face/types.ts";
 import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
 import { recordChange } from "./changelog.ts";
+import { facesWithPicture, unmatchedFaces } from "./face-status.ts";
 import { selectFaces, toFace } from "./people-read.ts";
 import { closeReviewItems, openReviewItem } from "./review.ts";
-import { readSetting } from "./settings.ts";
+import { faceSettingsSchema, readSetting } from "./settings.ts";
 
 /**
  * Faces link cards to people: a face found in a photo is compared with the faces the owner has
@@ -124,7 +126,16 @@ async function loadFace(db: Queryable, faceId: string): Promise<FaceTable> {
 
 /** People a stored face may be, leaving out those the owner has ruled out for it. */
 export async function matchFace(db: Queryable, faceId: string): Promise<FaceCandidate[]> {
-	const face = await loadFace(db, faceId);
+	const face = await facesWithPicture(db)
+		.select(["face.model", "face.embedding"])
+		.select((eb) =>
+			eb.fn.coalesce("person_photo.faces_model", "card_image.faces_model").as("scanned"),
+		)
+		.where("face.id", "=", faceId)
+		.executeTakeFirst();
+	if (!face) throw new AppError("not_found", "Face not found");
+	// A missed confirmation must not serve as an old-model probe for its own card.
+	if (face.scanned !== face.model) return [];
 	const rejected = await db
 		.selectFrom("face_rejection")
 		.select("person_id")
@@ -180,19 +191,27 @@ async function cardOfFace(
 	return null;
 }
 
+const DEFAULT_STRONG_THRESHOLD = faceSettingsSchema.parse({}).strongThreshold;
+const RESCAN_RESOLUTION = { reason: "face_rescan" };
+
 /**
  * Asks the owner whose face this is, when it strongly resembles someone stored and nobody has
  * claimed it. The question names only those people. A milder resemblance is not worth a question
  * of its own; it is returned all the same, for whoever is looking at the face.
  *
  * A question the owner already answered is not asked again, unless `reopenFor` names a person
- * who has become a candidate since or a rejection leaves other strong matches to consider.
+ * who has become a candidate since, a rescan changes the evidence or a rejection leaves other matches.
  */
 export async function suggestForFace(
 	db: Queryable,
 	at: string,
 	faceId: string,
-	subject: { cardId?: string | null; reopenFor?: string; rejected?: string[] } = {},
+	subject: {
+		cardId?: string | null;
+		reopenFor?: string;
+		rejected?: string[];
+		rescan?: boolean;
+	} = {},
 ): Promise<FaceCandidate[]> {
 	const face = await loadFace(db, faceId);
 	if (face.person_id !== null) return [];
@@ -211,17 +230,25 @@ export async function suggestForFace(
 		return candidates;
 	}
 	let reopen = subject.rejected !== undefined;
-	if (strong.some((candidate) => candidate.personId === subject.reopenFor)) {
+	if (subject.rescan || strong.some((candidate) => candidate.personId === subject.reopenFor)) {
 		const earlier = await db
 			.selectFrom("review_item")
-			.select("payload_json")
+			.select(["payload_json", "resolution_json"])
 			.where("subject_key", "=", subjectKey)
 			.executeTakeFirst();
 		const offered =
 			earlier === undefined
 				? undefined
 				: faceMatchPayloadSchema.safeParse(JSON.parse(earlier.payload_json)).data;
-		reopen = offered?.candidates.every((entry) => entry.personId !== subject.reopenFor) ?? false;
+		// A rescan can withdraw a question until the matching confirmation is scanned later.
+		// Respect an owner's dismissal unless a new person is now worth asking about.
+		reopen =
+			earlier?.resolution_json === JSON.stringify(RESCAN_RESOLUTION) ||
+			strong.some(
+				({ personId }) =>
+					(subject.rescan || personId === subject.reopenFor) &&
+					offered?.candidates.every((entry) => entry.personId !== personId),
+			);
 	}
 	await openReviewItem(
 		db,
@@ -253,13 +280,14 @@ async function askAboutLookalikes(
 	at: string,
 	confirmed: FaceTable,
 	personId: string,
+	rescan?: { drafts: Set<string>; unclaimedIds: string[] },
 ): Promise<string[]> {
 	if (confirmed.embedding.byteLength !== EMBEDDING_SIZE * 4) return [];
 	const { strongThreshold } = await readSetting(db, "face");
 	const reference = bytesToEmbedding(confirmed.embedding);
 	const unclaimed = await db
 		.selectFrom("face")
-		.select(["id", "embedding"])
+		.select(["id", "embedding", "card_image_id", "person_photo_id"])
 		.where("person_id", "is", null)
 		.where("model", "=", confirmed.model)
 		// Asked in the order the faces were found, whatever order the database reads them in:
@@ -270,6 +298,14 @@ async function askAboutLookalikes(
 	for (const row of unclaimed) {
 		if (row.id === confirmed.id || row.embedding.byteLength !== EMBEDDING_SIZE * 4) continue;
 		if (cosineSimilarity(reference, bytesToEmbedding(row.embedding)) < strongThreshold) continue;
+		if (rescan) {
+			if (rescan.unclaimedIds.includes(row.id)) continue;
+			const cardId = await cardOfFace(db, row);
+			if (cardId !== null && (await isDraft(db, cardId))) {
+				rescan.drafts.add(cardId);
+				continue;
+			}
+		}
 		const candidates = await suggestForFace(db, at, row.id, { reopenFor: personId });
 		// Not asked when the owner has already said this face is not this person.
 		if (candidates.some((candidate) => candidate.personId === personId)) asked.push(row.id);
@@ -449,51 +485,273 @@ interface PreparedFace {
 	cropSha: string;
 }
 
-/** Detects, embeds and crops every face in an upright image, storing the crops as blobs. */
-async function prepareFaces(
-	ctx: Pick<AppContext, "blobs" | "now" | "db">,
+type PriorFace = Pick<
+	FaceTable,
+	"id" | "person_id" | "box_json" | "model" | "crop_sha" | "embedding"
+>;
+type RefreshDraft = (db: Queryable, at: string, cardId: string) => Promise<unknown>;
+type Picture =
+	| { kind: "person_photo"; id: string }
+	| { kind: "card_image"; id: string; croppedSha: string | null };
+
+/** Reserve the best overlaps first, including unclaimed faces. Ties follow id and detector order. */
+async function matchDetections(
+	tx: Queryable,
+	previous: PriorFace[],
+	faces: PreparedFace[],
+	model: string,
+) {
+	const used = new Set<string>();
+	const matches = new Map<PreparedFace, PriorFace>();
+	const pairs: { old: PriorFace; face: PreparedFace; score: number }[] = [];
+	function takeBest() {
+		for (const { old, face } of pairs.sort((a, b) => b.score - a.score)) {
+			if (used.has(old.id) || matches.has(face)) continue;
+			used.add(old.id);
+			matches.set(face, old);
+		}
+		pairs.length = 0;
+	}
+	for (const old of previous) {
+		const box = boxSchema.safeParse(JSON.parse(old.box_json));
+		if (!box.success) continue;
+		for (const face of faces) {
+			const score = intersectionOverUnion(box.data, face.detected.box);
+			// Half the union tolerates detector drift without accepting a glancing overlap.
+			if (score >= 0.5) pairs.push({ old, face, score });
+		}
+	}
+	takeBest();
+
+	// A changed crop can shift the detector's box. Only compare embeddings from the same model.
+	const claims = previous.filter(
+		(old) =>
+			old.person_id !== null &&
+			old.model === model &&
+			!used.has(old.id) &&
+			old.embedding.byteLength === EMBEDDING_SIZE * 4,
+	);
+	if (claims.length && matches.size < faces.length) {
+		const { strongThreshold } = await readSetting(tx, "face");
+		const threshold = Math.max(strongThreshold, DEFAULT_STRONG_THRESHOLD);
+		for (const old of claims) {
+			const reference = bytesToEmbedding(old.embedding);
+			for (const face of faces) {
+				if (matches.has(face)) continue;
+				const score = cosineSimilarity(reference, face.embedding);
+				if (score >= threshold) pairs.push({ old, face, score });
+			}
+		}
+		takeBest();
+	}
+	return { matches, used };
+}
+
+/** Claim the scan with a conditional write. A concurrent scan waits, then sees the new marker. */
+async function markScanned(db: Queryable, picture: Picture, model: string) {
+	if (picture.kind === "person_photo") {
+		return db
+			.updateTable("person_photo")
+			.set({ faces_model: model })
+			.where("id", "=", picture.id)
+			.where("faces_model", "!=", model)
+			.returning(["person_id", "card_id"])
+			.executeTakeFirst();
+	}
+	const image = await db
+		.updateTable("card_image")
+		.set({ faces_model: model })
+		.where("id", "=", picture.id)
+		.where("faces_model", "!=", model)
+		.where("cropped_sha", picture.croppedSha === null ? "is" : "=", picture.croppedSha)
+		.returning("card_id")
+		.executeTakeFirst();
+	return image && { ...image, person_id: null };
+}
+
+/** Replace the detector's findings while leaving ownership and rejection rows intact. */
+async function storeDetections(
+	tx: Queryable,
+	at: string,
+	picture: Picture,
+	model: string,
+	prepared: PreparedFace[],
+	change: Required<Change>,
+) {
+	const printed = picture.kind === "card_image";
+	const people = new Set<string>();
+	const column = printed ? "card_image_id" : "person_photo_id";
+	const previous = await tx
+		.selectFrom("face")
+		.select(["id", "person_id", "box_json", "model", "crop_sha", "embedding"])
+		.where(column, "=", picture.id)
+		.orderBy("id")
+		.execute();
+	const { matches, used } = await matchDetections(tx, previous, prepared, model);
+	for (const row of previous) {
+		if (row.person_id !== null) {
+			people.add(row.person_id);
+			continue;
+		}
+		await closeReviewItems(
+			tx,
+			at,
+			{ subjectKey: reviewSubject.faceMatch(row.id) },
+			"dismissed",
+			RESCAN_RESOLUTION,
+		);
+		if (!used.has(row.id)) {
+			await tx.deleteFrom("face").where("id", "=", row.id).where("person_id", "is", null).execute();
+		}
+	}
+
+	const faceIds: string[] = [];
+	const unclaimedIds: string[] = [];
+	const refreshed: FaceTable[] = [];
+	for (const face of prepared) {
+		const old = matches.get(face);
+		const values = {
+			box_json: JSON.stringify(face.detected.box),
+			landmarks_json: JSON.stringify(face.detected.landmarks),
+			score: face.detected.score,
+			embedding: embeddingToBytes(face.embedding),
+			model,
+			crop_sha: face.cropSha,
+		};
+		if (old) {
+			const updated = await tx
+				.updateTable("face")
+				.set(values)
+				.where("id", "=", old.id)
+				.returningAll()
+				.executeTakeFirstOrThrow();
+			faceIds.push(old.id);
+			if (updated.person_id === null) {
+				unclaimedIds.push(old.id);
+				continue;
+			}
+			refreshed.push(updated);
+			await recordChange(tx, at, {
+				...change,
+				entityType: "face",
+				entityId: old.id,
+				action: "reembed",
+				before: { model: old.model, cropSha: old.crop_sha },
+				after: { model, cropSha: values.crop_sha },
+			});
+		} else {
+			const id = newId();
+			await tx
+				.insertInto("face")
+				.values({
+					...values,
+					id,
+					person_photo_id: printed ? null : picture.id,
+					card_image_id: printed ? picture.id : null,
+					person_id: null,
+					assigned_at: null,
+					created_at: at,
+				})
+				.execute();
+			faceIds.push(id);
+			unclaimedIds.push(id);
+		}
+	}
+
+	return { faceIds, unclaimedIds, refreshed, people, hadFaces: previous.length > 0 };
+}
+
+async function scanPicture(
+	ctx: PhotoContext,
 	engine: FaceEngine,
+	picture: Picture,
 	image: Uint8Array,
-): Promise<PreparedFace[]> {
+	actor: string,
+	refreshDraft?: RefreshDraft,
+): Promise<PhotoScan> {
+	const model = engine.model;
+	const printed = picture.kind === "card_image";
 	const prepared: PreparedFace[] = [];
 	for (const detected of await engine.detect(image)) {
+		// A weak detection on a card is more likely a logo or pattern.
+		if (printed && detected.score < 0.9) continue;
 		const embedding = await engine.embed(image, detected);
 		const crop = await engine.crop(image, detected);
 		prepared.push({ detected, embedding, cropSha: await saveBlob(ctx, ctx.db, crop) });
 	}
-	return prepared;
+	const at = ctx.now().toISOString();
+	const scan = await ctx.db.transaction().execute(async (tx) => {
+		const source = await markScanned(tx, picture, model);
+		if (!source) return;
+		const cardId = source.card_id;
+		const change = { actor, groupId: newId() };
+		const { faceIds, unclaimedIds, refreshed, people, hadFaces } = await storeDetections(
+			tx,
+			at,
+			picture,
+			model,
+			prepared,
+			change,
+		);
+		const drafts = new Set<string>();
+
+		// A single remaining detection beside a missed confirmation is not a solo portrait.
+		const only = people.size === 0 && unclaimedIds.length === 1 ? unclaimedIds[0] : undefined;
+		if (
+			source.person_id !== null &&
+			only !== undefined &&
+			!(await tx
+				.selectFrom("face_rejection")
+				.select("face_id")
+				.where("face_id", "=", only)
+				.where("person_id", "=", source.person_id)
+				.executeTakeFirst())
+		) {
+			await assignFace(tx, at, only, source.person_id, change);
+			if (refreshDraft) people.add(source.person_id);
+		}
+		const draft = cardId !== null && (await isDraft(tx, cardId));
+		if (draft) drafts.add(cardId);
+		const suggestions: PhotoResult["suggestions"] = [];
+		for (const faceId of unclaimedIds) {
+			const candidates = draft
+				? await candidatesOfUnclaimed(tx, faceId)
+				: await suggestForFace(tx, at, faceId, { cardId, rescan: hadFaces });
+			if (candidates.length) suggestions.push({ faceId, candidates });
+		}
+		// Earlier pictures in a backfill may have had no current confirmations to compare with.
+		for (const updated of refreshed) {
+			if (updated.person_id !== null)
+				await askAboutLookalikes(tx, at, updated, updated.person_id, { drafts, unclaimedIds });
+		}
+		if (refreshDraft) {
+			for (const id of drafts) await refreshDraft(tx, at, id);
+		}
+		// Uploads and imports already publish their own first-scan notifications.
+		return {
+			faceIds,
+			suggestions,
+			cardId,
+			people,
+			notify: hadFaces || (faceIds.length > 0 && (printed || refreshDraft !== undefined)),
+		};
+	});
+	if (!scan) return { faceIds: [], suggestions: [] };
+	for (const personId of scan.people) ctx.events.publish({ type: "person", personId });
+	if (scan.notify) {
+		if (scan.cardId !== null) ctx.events.publish({ type: "card", cardId: scan.cardId });
+		ctx.events.publish({ type: "review" });
+	}
+	return { faceIds: scan.faceIds, suggestions: scan.suggestions };
 }
 
-async function insertFaces(
-	db: Queryable,
-	at: string,
-	engine: FaceEngine,
-	source: { personPhotoId: string | null; cardImageId: string | null },
-	faces: readonly PreparedFace[],
-): Promise<string[]> {
-	const ids: string[] = [];
-	for (const face of faces) {
-		const id = newId();
-		await db
-			.insertInto("face")
-			.values({
-				id,
-				person_photo_id: source.personPhotoId,
-				card_image_id: source.cardImageId,
-				box_json: JSON.stringify(face.detected.box),
-				landmarks_json: JSON.stringify(face.detected.landmarks),
-				score: face.detected.score,
-				embedding: embeddingToBytes(face.embedding),
-				model: engine.model,
-				crop_sha: face.cropSha,
-				person_id: null,
-				assigned_at: null,
-				created_at: at,
-			})
-			.execute();
-		ids.push(id);
-	}
-	return ids;
+async function isDraft(db: Queryable, cardId: string) {
+	const card = await db
+		.selectFrom("card")
+		.select("status")
+		.where("id", "=", cardId)
+		.executeTakeFirst();
+	return card?.status === "draft";
 }
 
 export interface NewPhotoInput {
@@ -510,7 +768,7 @@ export interface PhotoResult {
 	suggestions: Array<{ faceId: string; candidates: FaceCandidate[] }>;
 }
 
-type PhotoContext = Pick<AppContext, "db" | "blobs" | "now" | "faces">;
+type PhotoContext = Pick<AppContext, "db" | "blobs" | "now" | "faces" | "events">;
 
 /** Why there is no face engine, said so that the owner knows what to do about it. */
 const NO_ENGINE: Record<Exclude<FaceState, "ready">, string> = {
@@ -633,90 +891,25 @@ export async function scanPersonPhoto(
 	ctx: PhotoContext,
 	photoId: string,
 	actor: string,
+	refreshDraft?: RefreshDraft,
 ): Promise<PhotoScan> {
 	const engine = ctx.faces;
 	const photo = await ctx.db
 		.selectFrom("person_photo")
-		.select(["original_sha", "faces_model", "card_id"])
+		.select(["original_sha", "faces_model"])
 		.where("id", "=", photoId)
 		.executeTakeFirst();
 	if (photo === undefined) throw new AppError("not_found", "Photo not found");
 	if (engine === null || photo.faces_model === engine.model)
 		return { faceIds: [], suggestions: [] };
-
-	const prepared = await prepareFaces(ctx, engine, await ctx.blobs.get(photo.original_sha));
-	const at = ctx.now().toISOString();
-	const faceIds = await ctx.db.transaction().execute(async (tx) => {
-		// Read again under the transaction: another scan may have finished in the meantime.
-		const current = await tx
-			.selectFrom("person_photo")
-			.select(["faces_model", "person_id"])
-			.where("id", "=", photoId)
-			.executeTakeFirst();
-		if (current === undefined || current.faces_model === engine.model) return [];
-		// What an earlier model found and nobody claimed is replaced; a confirmed face stands,
-		// and no twin is added next to it.
-		const stale = await tx
-			.selectFrom("face")
-			.select("id")
-			.where("person_photo_id", "=", photoId)
-			.where("person_id", "is", null)
-			.execute();
-		for (const row of stale) {
-			await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(row.id) }, "dismissed", {
-				reason: "photo_scanned_again",
-			});
-		}
-		await tx
-			.deleteFrom("face")
-			.where("person_photo_id", "=", photoId)
-			.where("person_id", "is", null)
-			.execute();
-		const claimed = await tx
-			.selectFrom("face")
-			.select("id")
-			.where("person_photo_id", "=", photoId)
-			.limit(1)
-			.executeTakeFirst();
-		const ids =
-			claimed === undefined
-				? await insertFaces(tx, at, engine, { personPhotoId: photoId, cardImageId: null }, prepared)
-				: [];
-		await tx
-			.updateTable("person_photo")
-			.set({ faces_model: engine.model })
-			.where("id", "=", photoId)
-			.execute();
-		const only = ids.length === 1 ? ids[0] : undefined;
-		if (current.person_id !== null && only !== undefined) {
-			await assignFace(tx, at, only, current.person_id, { actor });
-		}
-		return ids;
-	});
-
-	// While a card is still a draft, "whose face is this?" is the card's own question: the people
-	// its faces resemble are offered as holders of the card. A second question about the face
-	// alone would ask the owner the same thing twice.
-	const draft =
-		photo.card_id === null
-			? undefined
-			: await ctx.db
-					.selectFrom("card")
-					.select("id")
-					.where("id", "=", photo.card_id)
-					.where("status", "=", "draft")
-					.executeTakeFirst();
-	const suggestions: PhotoResult["suggestions"] = [];
-	for (const faceId of faceIds) {
-		const candidates =
-			draft === undefined
-				? await ctx.db
-						.transaction()
-						.execute((tx) => suggestForFace(tx, at, faceId, { cardId: photo.card_id }))
-				: await candidatesOfUnclaimed(ctx.db, faceId);
-		if (candidates.length > 0) suggestions.push({ faceId, candidates });
-	}
-	return { faceIds, suggestions };
+	return scanPicture(
+		ctx,
+		engine,
+		{ kind: "person_photo", id: photoId },
+		await ctx.blobs.get(photo.original_sha),
+		actor,
+		refreshDraft,
+	);
 }
 
 /** People a face nobody has claimed may be. Looks only; asks the owner nothing. */
@@ -786,54 +979,23 @@ export async function getCardFaces(
 	};
 }
 
-/**
- * Looks for a portrait printed on a card image and stores what it finds. Replaces earlier
- * unclaimed results for the same image, so reading a card again does not pile up faces.
- */
+/** Looks for printed portraits once per card picture and model. */
 export async function detectCardImageFaces(
 	ctx: PhotoContext,
 	cardImageId: string,
 	image: Uint8Array,
+	refreshDraft?: RefreshDraft,
 ): Promise<string[]> {
 	const engine = ctx.faces;
 	if (engine === null) return [];
-	// A printed portrait is small; anything below this is more likely a logo or a pattern.
-	const prepared = (await prepareFaces(ctx, engine, image)).filter(
-		(face) => face.detected.score >= 0.9,
-	);
-	const at = ctx.now().toISOString();
-	return ctx.db.transaction().execute(async (tx) => {
-		const stale = await tx
-			.selectFrom("face")
-			.select("id")
-			.where("card_image_id", "=", cardImageId)
-			.where("person_id", "is", null)
-			.execute();
-		for (const row of stale) {
-			await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(row.id) }, "dismissed", {
-				reason: "card_read_again",
-			});
-		}
-		await tx
-			.deleteFrom("face")
-			.where("card_image_id", "=", cardImageId)
-			.where("person_id", "is", null)
-			.execute();
-		const claimed = await tx
-			.selectFrom("face")
-			.select("id")
-			.where("card_image_id", "=", cardImageId)
-			.limit(1)
-			.executeTakeFirst();
-		await tx
-			.updateTable("card_image")
-			.set({ faces_model: engine.model })
-			.where("id", "=", cardImageId)
-			.execute();
-		// A face the owner already confirmed on this image stands; do not add a twin next to it.
-		if (claimed !== undefined) return [];
-		return insertFaces(tx, at, engine, { personPhotoId: null, cardImageId }, prepared);
-	});
+	const current = await ctx.db
+		.selectFrom("card_image")
+		.select(["faces_model", "cropped_sha"])
+		.where("id", "=", cardImageId)
+		.executeTakeFirst();
+	if (!current || current.faces_model === engine.model) return [];
+	const picture = { kind: "card_image" as const, id: cardImageId, croppedSha: current.cropped_sha };
+	return (await scanPicture(ctx, engine, picture, image, "job", refreshDraft)).faceIds;
 }
 
 export interface FaceSearchResult {
@@ -991,5 +1153,53 @@ export async function applyFaceDecision(
 	}
 	if (cardId !== null) ctx.events.publish({ type: "card", cardId });
 	ctx.events.publish({ type: "review" });
+	return cardId;
+}
+
+/** Only the owner can discard an old confirmation. Recheck the list in the delete itself. */
+export async function removeUnmatchedFace(ctx: AppContext, faceId: string, actor: string) {
+	const model = ctx.faces?.model;
+	if (!model) throw new AppError("not_configured", "Face models are not loaded");
+	const at = ctx.now().toISOString();
+	const { personId, cardId } = await ctx.db.transaction().execute(async (tx) => {
+		const face = await tx
+			.deleteFrom("face")
+			.where("id", "=", faceId)
+			.where("id", "in", unmatchedFaces(tx, model).select("face.id"))
+			.returningAll()
+			.executeTakeFirst();
+		if (!face || face.person_id === null) {
+			throw new AppError("conflict", "This face is no longer unmatched");
+		}
+		const personId = face.person_id;
+		await tx
+			.updateTable("person")
+			.set({ avatar_face_id: null })
+			.where("avatar_face_id", "=", faceId)
+			.execute();
+		await tx.updateTable("person").set({ updated_at: at }).where("id", "=", personId).execute();
+		await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(face.id) }, "dismissed", {
+			reason: "face_deleted",
+		});
+		await recordChange(tx, at, {
+			groupId: newId(),
+			actor,
+			entityType: "face",
+			entityId: faceId,
+			action: "delete_unmatched",
+			before: {
+				personId,
+				model: face.model,
+				cropSha: face.crop_sha,
+				personPhotoId: face.person_photo_id,
+				cardImageId: face.card_image_id,
+			},
+		});
+		return { personId, cardId: await cardOfFace(tx, face) };
+	});
+	ctx.events.publish({ type: "person", personId });
+	if (cardId !== null) ctx.events.publish({ type: "card", cardId });
+	ctx.events.publish({ type: "review" });
+	ctx.events.publish({ type: "system" });
 	return cardId;
 }

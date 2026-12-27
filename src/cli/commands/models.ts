@@ -1,7 +1,15 @@
+import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Command } from "commander";
-import { checkModels, downloadModels, FACE_MODEL_FILES } from "../../server/face/models.ts";
+import { openDatabase } from "../../server/db/connect.ts";
+import { confirmedFaceCounts } from "../../server/domain/face-status.ts";
+import {
+	checkModels,
+	downloadModels,
+	FACE_MODEL_FILES,
+	FACE_MODEL_ID,
+} from "../../server/face/models.ts";
 import { AppError } from "../../shared/errors.ts";
 import { config, dataOption, type Installation, out } from "../common.ts";
 
@@ -38,15 +46,34 @@ async function status(dir: string) {
 			out(`${file.name} present, ${size} bytes, SHA-256 ${valid ? "matches" : "mismatch"}`);
 		}
 	}
+	return present.length === FACE_MODEL_FILES.length;
+}
+
+async function reportStatus(options: Installation) {
+	const installation = config(options);
+	const ready = await status(installation.modelDir);
+	const model = ready && installation.faceModels !== "off" ? FACE_MODEL_ID : null;
+	let counts = { current: 0, pending: 0, unmatched: 0 };
+	if (installation.backend !== "local" || existsSync(join(installation.dataDir, "my-network.db"))) {
+		const database = await openDatabase(installation, { migrate: false });
+		try {
+			counts = await confirmedFaceCounts(database.db, model);
+		} finally {
+			await database.close();
+		}
+	}
+	out(
+		`Confirmed faces: ${counts.current} current, ${counts.pending} pending, ${counts.unmatched} unmatched`,
+	);
 }
 
 export function modelCommands(program: Command) {
 	const models = program.command("models").description("manage the local face models");
 	models
 		.command("status")
-		.description("check model sizes and SHA-256 hashes")
+		.description("check model files and confirmed face counts")
 		.addOption(dataOption())
-		.action(async (options: Installation) => status(config(options).modelDir));
+		.action(reportStatus);
 	models
 		.command("fetch")
 		.description("download and verify missing or damaged models")

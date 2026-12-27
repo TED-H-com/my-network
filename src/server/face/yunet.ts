@@ -1,6 +1,6 @@
 import sharp from "sharp";
 import { AppError } from "../../shared/errors.ts";
-import type { Box } from "../../shared/geometry.ts";
+import { intersectionOverUnion } from "../../shared/geometry.ts";
 import type { RGBImage } from "./align.ts";
 import { type DetectedFace, type DetectOptions, MIN_FACE_SIDE } from "./types.ts";
 
@@ -41,14 +41,6 @@ export async function letterbox({ data, width, height }: RGBImage, halfSize = fa
 	}
 	// Rounding the shorter side changes its scale slightly.
 	return { input, mapping: { width, height, left, top, scaleX: w / width, scaleY: h / height } };
-}
-
-function overlaps(a: Box, b: Box) {
-	const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
-	const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
-	if (width <= 0 || height <= 0) return false;
-	const intersection = width * height;
-	return intersection / (a.width * a.height + b.width * b.height - intersection) > 0.3;
 }
 
 function clamp01(value: number) {
@@ -109,7 +101,7 @@ export function decodeFaces(
 	const kept: DetectedFace[] = [];
 	for (const face of candidates.sort((a, b) => b.score - a.score)) {
 		if (kept.length >= maxFaces) break;
-		if (!kept.some((other) => overlaps(face.box, other.box))) kept.push(face);
+		if (!kept.some((other) => intersectionOverUnion(face.box, other.box) > 0.3)) kept.push(face);
 	}
 	return kept;
 }

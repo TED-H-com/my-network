@@ -3,16 +3,19 @@ import { AppError } from "../../shared/errors.ts";
 import {
 	isConvexQuad,
 	type Quad,
-	quadOutputSize,
 	quadSchema,
 	quadSignedArea,
+	warpSize,
 } from "../../shared/geometry.ts";
 import type { EncodedImage } from "./normalize.ts";
 import type { WarpOptions } from "./types.ts";
 import { type ImagingWorker, standaloneWorker } from "./worker.ts";
 
-function outputSize(quad: Quad, maxSide: number) {
-	if (!quadSchema.safeParse(quad).success || !Number.isSafeInteger(maxSide) || maxSide < 1) {
+function outputSize(quad: Quad, maxSide?: number) {
+	if (
+		!quadSchema.safeParse(quad).success ||
+		(maxSide !== undefined && (!Number.isSafeInteger(maxSide) || maxSide < 1))
+	) {
 		throw new AppError("bad_request", "Invalid crop coordinates or size");
 	}
 	// Validate at the precision used by getPerspectiveTransform.
@@ -21,10 +24,7 @@ function outputSize(quad: Quad, maxSide: number) {
 	if (!Number.isFinite(area) || area < 1 || !isConvexQuad(points)) {
 		throw new AppError("bad_request", "The crop needs four distinct clockwise corners");
 	}
-	const size = quadOutputSize(quad);
-	const scale = Math.min(1, maxSide / Math.max(size.width, size.height));
-	const width = Math.max(1, Math.round(size.width * scale));
-	const height = Math.max(1, Math.round(size.height * scale));
+	const { width, height } = warpSize(quad, maxSide);
 	if (width * height > 80_000_000 || Math.max(width, height) >= 32767) {
 		throw new AppError("bad_request", "Crop exceeds the image size limit");
 	}
@@ -37,7 +37,7 @@ export async function warpWith(
 	quad: Quad,
 	options: WarpOptions = {},
 ): Promise<EncodedImage> {
-	const { rotation = 0, maxSide = 2400 } = options;
+	const { rotation = 0, maxSide } = options;
 	if (![0, 90, 180, 270].includes(rotation)) {
 		throw new AppError("bad_request", "Rotation must be a quarter turn");
 	}

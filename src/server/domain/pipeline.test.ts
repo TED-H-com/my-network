@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import QRCode from "qrcode";
 import sharp from "sharp";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cardContact, draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
 import {
 	embedding,
 	insertFace,
+	insertPhoto,
 	photoBytes,
 	ScriptedFaceEngine,
 	TEST_FACE_MODEL,
@@ -22,6 +23,13 @@ import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { draftFromExtraction, emptyDraft } from "../../shared/extraction.ts";
 import { parseFailure } from "../../shared/failure.ts";
+import {
+	boxSchema,
+	fullFrameQuad,
+	intersectionOverUnion,
+	type Quad,
+} from "../../shared/geometry.ts";
+import { sha256Hex } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
 import type { ModelFile } from "../face/models.ts";
 import { createFaceProvision } from "../face/provision.ts";
@@ -34,14 +42,17 @@ import {
 	getCard,
 	getCardDetail,
 	readWaitingCards,
+	refreshCardCandidates,
 	reprocessCard,
 	resetCardDraft,
 	saveCardDraft,
 	setCardSide,
 } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
+import { confirmedFaceCounts } from "./face-status.ts";
+import { assignFace, suggestForFace } from "./faces.ts";
 import { getPerson, savePerson } from "./people.ts";
-import { type CardWork, createCardWork, reconcileCards } from "./pipeline.ts";
+import { type CardWork, cardJobHandlers, createCardWork, reconcileCards } from "./pipeline.ts";
 import { listReviewItems, reviewQuerySchema } from "./review.ts";
 import { saveAiSettings, writeSetting } from "./settings.ts";
 
@@ -678,6 +689,206 @@ describe("the work on a captured card", () => {
 		expect(image.faces_model).toBe(TEST_FACE_MODEL);
 	});
 
+	it("finds a portrait visible only in the upright crop and retires the old detection", async () => {
+		const running = await open();
+		const vector = embedding({ 0: 1 });
+		await insertFace(ctx, vector, { personId: await add() });
+		const detect = engine.detect.bind(engine);
+		const scans: string[] = [];
+		if (!ctx.faces) throw new Error("Missing face engine");
+		vi.spyOn(ctx.faces, "detect").mockImplementation(async (image) => {
+			const { width, height } = await sharp(image).metadata();
+			scans.push(sha256Hex(image));
+			// The landscape version has a different finding, removed by the turn.
+			engine.next(width < height ? { vector: embedding({ 1: 1 }), x: 100 } : { vector, x: 10 });
+			return detect();
+		});
+		mock().control.enqueue({ value: reading() }, { value: reading({ uprightRotation: "90" }) });
+		const card = await createCard(ctx, { front: await photoWithCode(LIN_VCARD) });
+		await running.idle();
+		const before = await getCardDetail(ctx.db, card.id);
+		const old = before.printedFaces[0];
+		if (!old) throw new Error("Missing initial face");
+		await ctx.db.transaction().execute((tx) => suggestForFace(tx, ctx.now().toISOString(), old.id));
+		expect(await questions()).toContainEqual(expect.objectContaining({ kind: "face_match" }));
+		await reprocessCard(ctx, card.id, { replaceDraft: false });
+		await running.idle();
+		const after = await getCardDetail(ctx.db, card.id);
+		expect(after.images[0]?.rotation).toBe(90);
+		expect(scans).toEqual([before.images[0]?.croppedSha, after.images[0]?.croppedSha]);
+		expect(after.printedFaces).toMatchObject([{ personId: null, box: { x: 100 } }]);
+		expect(after.printedFaces[0]?.id).not.toBe(old.id);
+		expect(await questions("dismissed")).toContainEqual(
+			expect.objectContaining({
+				kind: "face_match",
+				payload: expect.objectContaining({ faceId: old.id }),
+			}),
+		);
+		expect(
+			await ctx.db
+				.selectFrom("qr_payload")
+				.select("text")
+				.where("card_image_id", "=", old.cardImageId)
+				.execute(),
+		).toMatchObject([{ text: expect.stringContaining("BEGIN:VCARD") }]);
+	});
+
+	// A plain image keeps the full 400 by 300 frame. Its printed box is (100,80) to (140,120).
+	async function claimedPortrait() {
+		const running = await open();
+		mock().control.enqueue({ value: reading() });
+		const front = await sharp({
+			create: { width: 400, height: 300, channels: 3, background: "white" },
+		})
+			.jpeg()
+			.toBuffer();
+		const personId = await add();
+		const vector = embedding({ 0: 1 });
+		engine.next({ vector, x: 100, y: 80 });
+		const card = await createCard(ctx, { front });
+		await running.idle();
+		const [face] = (await getCardDetail(ctx.db, card.id)).printedFaces;
+		if (!face) throw new Error("Missing printed portrait");
+		await ctx.db
+			.transaction()
+			.execute((tx) =>
+				assignFace(tx, ctx.now().toISOString(), face.id, personId, { actor: "owner" }),
+			);
+		return { running, card, face, personId, vector };
+	}
+
+	const inset: Quad = [
+		{ x: 60, y: 40 },
+		{ x: 360, y: 40 },
+		{ x: 360, y: 260 },
+		{ x: 60, y: 260 },
+	];
+
+	it.each([
+		{
+			change: "automatic quarter turn",
+			auto: true,
+			rotation: 90,
+			model: TEST_FACE_MODEL,
+			x: 180,
+			y: 100,
+		},
+		{ change: "manual quad", auto: false, rotation: 0, model: TEST_FACE_MODEL, x: 40, y: 40 },
+		{
+			change: "manual quad and turn on the current model",
+			auto: false,
+			rotation: 90,
+			model: TEST_FACE_MODEL,
+			x: 140,
+			y: 40,
+		},
+		{
+			change: "manual quad and turn across models",
+			auto: false,
+			rotation: 90,
+			model: "v2",
+			x: 140,
+			y: 40,
+		},
+	] as const)("keeps a claimed portrait after $change", async ({ auto, rotation, model, x, y }) => {
+		const { running, card, face, personId, vector } = await claimedPortrait();
+		engine.model = model;
+		// Force the same-model fallback in the combined case. Other cases require geometry alone.
+		const drift = !auto && rotation === 90 && model === TEST_FACE_MODEL;
+		const detected = { x: x + (drift ? 24 : 1), y, width: 40, height: 40 };
+		engine.next({ vector: drift ? vector : embedding({ 1: 1 }), x: detected.x, y });
+		mock().control.enqueue({ value: reading({ uprightRotation: auto ? "90" : "0" }) });
+		if (auto) {
+			await reprocessCard(ctx, card.id, { replaceDraft: false });
+		} else {
+			await adjustCardImage(ctx, card.id, "front", { quad: inset, rotation }, "owner");
+			const [mapped] = (await getCardDetail(ctx.db, card.id)).printedFaces;
+			if (!mapped) throw new Error("Lost claim during adjustment");
+			expect(mapped.box.x).toBeCloseTo(x);
+			expect(mapped.box.y).toBeCloseTo(y);
+			expect(mapped.landmarks[0]?.x).toBeCloseTo(rotation === 90 ? x + 24 : x + 12);
+			expect(mapped.landmarks[0]?.y).toBeCloseTo(rotation === 90 ? y + 12 : y + 16);
+		}
+		await running.idle();
+		const detail = await getCardDetail(ctx.db, card.id);
+		expect(detail.images[0]?.rotation).toBe(rotation);
+		expect(detail.printedFaces).toMatchObject([{ id: face.id, personId }]);
+		const [updated] = detail.printedFaces;
+		if (!updated) throw new Error("Missing refreshed portrait");
+		expect(intersectionOverUnion(updated.box, detected)).toBeCloseTo(1);
+		const changes = await ctx.db
+			.selectFrom("change_log")
+			.select(["action", "actor", "before_json", "after_json"])
+			.where("entity_id", "=", face.id)
+			.orderBy("id")
+			.execute();
+		expect(changes).toMatchObject([
+			{ action: "assign", actor: "owner" },
+			{
+				action: "reembed",
+				actor: "job",
+				before_json: JSON.stringify({ model: TEST_FACE_MODEL, cropSha: face.cropSha }),
+				after_json: JSON.stringify({ model, cropSha: updated.cropSha }),
+			},
+		]);
+	});
+
+	it("keeps a claimed portrait cut out of the new crop, and never pairs it with a face found at its old place", async () => {
+		const { running, card, face, personId } = await claimedPortrait();
+		const row = () =>
+			ctx.db.selectFrom("face").selectAll().where("id", "=", face.id).executeTakeFirstOrThrow();
+		const before = await row();
+		// The new crop leaves out the portrait, and something else now sits where it used to be.
+		engine.next({ vector: embedding({ 1: 1 }), x: 100, y: 80 });
+		mock().control.enqueue({ value: reading() });
+		const right: Quad = [
+			{ x: 200, y: 20 },
+			{ x: 380, y: 20 },
+			{ x: 380, y: 260 },
+			{ x: 200, y: 260 },
+		];
+		await adjustCardImage(ctx, card.id, "front", { quad: right, rotation: 90 }, "owner");
+		await running.idle();
+		const cut = await row();
+		expect(cut).toEqual({ ...before, box_json: cut.box_json, landmarks_json: cut.landmarks_json });
+		// The new crop is 240 by 180 after the turn; the claim now lies above it.
+		const box = boxSchema.parse(JSON.parse(cut.box_json));
+		expect(box.x).toBeCloseTo(140);
+		expect(box.y).toBeCloseTo(-100);
+		expect(box.y + box.height).toBeLessThanOrEqual(0);
+		const faces = (await getCardDetail(ctx.db, card.id)).printedFaces;
+		expect(faces).toHaveLength(2);
+		expect(faces).toContainEqual(expect.objectContaining({ id: face.id, personId }));
+		expect(faces).toContainEqual(
+			expect.objectContaining({ personId: null, box: { x: 100, y: 80, width: 40, height: 40 } }),
+		);
+
+		// Widening the crop again brings the claim back to its place, where geometry alone finds it.
+		engine.next({ vector: embedding({ 2: 1 }), x: 101, y: 80 });
+		mock().control.enqueue({ value: reading() });
+		await adjustCardImage(
+			ctx,
+			card.id,
+			"front",
+			{ quad: fullFrameQuad(400, 300), rotation: 0 },
+			"owner",
+		);
+		await running.idle();
+		const [back, ...others] = (await getCardDetail(ctx.db, card.id)).printedFaces;
+		expect(others).toEqual([]);
+		expect(back).toMatchObject({ id: face.id, personId });
+		expect(
+			intersectionOverUnion(back?.box ?? box, { x: 101, y: 80, width: 40, height: 40 }),
+		).toBeCloseTo(1);
+		const actions = await ctx.db
+			.selectFrom("change_log")
+			.select("action")
+			.where("entity_id", "=", face.id)
+			.orderBy("id")
+			.execute();
+		expect(actions.map(({ action }) => action)).toEqual(["assign", "reembed"]);
+	});
+
 	it("turns the front the way its text runs, unless the owner set the picture by hand", async () => {
 		const running = await open();
 		mock().control.enqueue({ value: reading({ uprightRotation: "90" }) });
@@ -917,6 +1128,96 @@ describe("the work on a captured card", () => {
 			processStatus: "ready",
 			processError: "",
 			extractionStatus: "skipped",
+		});
+	});
+
+	it("resumes an interrupted model backfill without repeating the first picture", async () => {
+		await open({});
+		const personId = await add();
+		const old = embedding({ 0: 1 });
+		const first = await insertFace(ctx, old, { personId });
+		const second = await insertFace(ctx, old, { personId });
+		engine.model = "v2";
+		const known = embedding({ 1: 1 });
+		engine.next({ vector: known });
+		const abort = new AbortController();
+		const stop = ctx.events.subscribe((event) => {
+			if (event.type === "person") abort.abort();
+		});
+		const handler = cardJobHandlers(ctx).pictures[CARD_JOBS.faces];
+		if (!handler || !runtime) throw new Error("Missing backfill handler");
+		await expect(
+			handler(
+				{},
+				{ id: "backfill", kind: CARD_JOBS.faces, attempt: 1, maxAttempts: 3, signal: abort.signal },
+			),
+		).rejects.toMatchObject({ name: "AbortError" });
+		stop();
+		expect(await confirmedFaceCounts(ctx.db, engine.model)).toEqual({
+			current: 1,
+			pending: 1,
+			unmatched: 0,
+		});
+		runtime = await runtime.reopen();
+		ctx = runtime.ctx;
+		engine.next({ vector: embedding({ 2: 1 }) });
+		work = createCardWork(ctx, { pollMs: 60_000 });
+		expect((await work.start()).faces).toBe(true);
+		await work.idle();
+		expect(await confirmedFaceCounts(ctx.db, engine.model)).toEqual({
+			current: 2,
+			pending: 0,
+			unmatched: 0,
+		});
+		expect(
+			await ctx.db
+				.selectFrom("change_log")
+				.select("entity_id")
+				.where("action", "=", "reembed")
+				.orderBy("id")
+				.execute(),
+		).toEqual([{ entity_id: first }, { entity_id: second }]);
+		expect((await reconcileCards(ctx)).faces).toBe(false);
+	});
+
+	it("refreshes earlier draft and standalone suggestions when a confirmation is rescanned later", async () => {
+		const running = await open({});
+		const personId = await add();
+		const card = await createCard(ctx, {
+			front: await renderTestCard(),
+			portrait: await photoBytes(),
+		});
+		await running.idle();
+		const standalone = await insertPhoto(ctx);
+		const original = (await getCardDetail(ctx.db, card.id)).photos[0];
+		if (!original) throw new Error("No portrait");
+		await insertFace(ctx, embedding({ 0: 1 }), { photoId: original.id });
+		await insertFace(ctx, embedding({ 0: 1 }), { personId });
+		await refreshCardCandidates(ctx, card.id);
+		const [question] = await questions();
+		expect(question).toMatchObject({ kind: "duplicate_person", cardId: card.id });
+		engine.model = "v2";
+		const vector = embedding({ 1: 1 });
+		engine.next({ vector });
+		engine.next({ vector });
+		engine.next({ vector });
+		engine.next();
+		expect((await reconcileCards(ctx)).faces).toBe(true);
+		await running.idle();
+		const face = await ctx.db
+			.selectFrom("face")
+			.select("id")
+			.where("person_photo_id", "=", standalone)
+			.executeTakeFirstOrThrow();
+		expect((await getCardDetail(ctx.db, card.id)).candidates).toMatchObject([
+			{ personId, reasons: ["face"] },
+		]);
+		const openItems = await questions();
+		expect(openItems.map((item) => item.kind).sort()).toEqual(["duplicate_person", "face_match"]);
+		expect(openItems.find((item) => item.kind === "duplicate_person")?.id).toBe(question?.id);
+		expect(openItems.find((item) => item.kind === "face_match")?.payload).toMatchObject({
+			faceId: face.id,
+			candidates: [{ personId }],
 		});
 	});
 

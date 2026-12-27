@@ -19,6 +19,8 @@ import {
 	emptyDraft,
 } from "../../shared/extraction.ts";
 import {
+	type Box,
+	cropMapping,
 	fullFrameQuad,
 	isConvexQuad,
 	orderQuad,
@@ -48,7 +50,7 @@ import {
 	type StoredPhoto,
 	storePhotoBlobs,
 } from "./faces.ts";
-import { loadPersonSummaries, refreshPersonSearch } from "./people-read.ts";
+import { loadPersonSummaries, refreshPersonSearch, selectFaces, toFace } from "./people-read.ts";
 import { askReviewItem, closeReviewItems } from "./review.ts";
 import { defaultRegion, readSetting } from "./settings.ts";
 
@@ -489,33 +491,58 @@ export async function refreshCardCandidates(
 	cardId: string,
 ): Promise<PersonCandidate[]> {
 	const at = ctx.now().toISOString();
+	const { candidates, changed } = await ctx.db
+		.transaction()
+		.execute((tx) => refreshDraftCandidates(tx, at, cardId));
+	if (changed) ctx.events.publish({ type: "review" });
+	return candidates;
+}
+
+/** Also used inside a face backfill transaction so the question and scan marker commit together. */
+export async function refreshDraftCandidates(
+	tx: Queryable,
+	at: string,
+	cardId: string,
+	source: "edit" | "backfill" = "edit",
+) {
 	const subjectKey = reviewSubject.duplicateCard(cardId);
-	const { candidates, changed } = await ctx.db.transaction().execute(async (tx) => {
-		const card = await tx
-			.selectFrom("card")
-			.select(["status", "draft_json"])
-			.where("id", "=", cardId)
-			.executeTakeFirst();
-		if (card === undefined || card.status !== "draft") return { candidates: [], changed: false };
-		const found = await findCardCandidates(tx, cardId, draftOf(card));
-		const { strongThreshold } = await readSetting(tx, "face");
-		const likely = found.filter((candidate) => worthAsking(candidate, strongThreshold));
-		if (likely.length === 0) {
-			const closed = await closeReviewItems(tx, at, { subjectKey }, "dismissed", {
-				reason: "no_candidates",
-			});
-			return { candidates: found, changed: closed > 0 };
-		}
-		await askReviewItem(tx, at, {
+	const card = await tx
+		.selectFrom("card")
+		.select(["status", "draft_json"])
+		.where("id", "=", cardId)
+		.executeTakeFirst();
+	if (card === undefined || card.status !== "draft") return { candidates: [], changed: false };
+	const found = await findCardCandidates(tx, cardId, draftOf(card));
+	const { strongThreshold } = await readSetting(tx, "face");
+	const likely = found.filter((candidate) => worthAsking(candidate, strongThreshold));
+	const withdrawn = { reason: source === "backfill" ? "face_rescan" : "no_candidates" };
+	if (likely.length === 0) {
+		const closed = await closeReviewItems(tx, at, { subjectKey }, "dismissed", withdrawn);
+		return { candidates: found, changed: closed > 0 };
+	}
+	// A draft may be scanned before the face that used to match it. Restore only a
+	// question withdrawn by the backfill itself, never one the owner dismissed.
+	const reopen =
+		source === "backfill" &&
+		(await tx
+			.selectFrom("review_item")
+			.select("id")
+			.where("subject_key", "=", subjectKey)
+			.where("status", "=", "dismissed")
+			.where("resolution_json", "=", JSON.stringify(withdrawn))
+			.executeTakeFirst()) !== undefined;
+	await askReviewItem(
+		tx,
+		at,
+		{
 			kind: "duplicate_person",
 			subjectKey,
 			cardId,
 			payload: { scope: "card", candidates: likely },
-		});
-		return { candidates: found, changed: true };
-	});
-	if (changed) ctx.events.publish({ type: "review" });
-	return candidates;
+		},
+		{ reopen },
+	);
+	return { candidates: found, changed: true };
 }
 
 function assertDraft(card: Pick<CardTable, "status">, what: string): void {
@@ -673,6 +700,10 @@ export async function saveCardRelationship(
  */
 async function forgetFindings(db: Queryable, at: string, imageId: string): Promise<void> {
 	await db.deleteFrom("qr_payload").where("card_image_id", "=", imageId).execute();
+	await forgetUnclaimedFaces(db, at, imageId);
+}
+
+async function forgetUnclaimedFaces(db: Queryable, at: string, imageId: string) {
 	const unclaimed = await db
 		.selectFrom("face")
 		.select("id")
@@ -689,6 +720,45 @@ async function forgetFindings(db: Queryable, at: string, imageId: string): Promi
 		.where("card_image_id", "=", imageId)
 		.where("person_id", "is", null)
 		.execute();
+}
+
+/** A new crop of the same original invalidates detections but preserves the owner's claims. */
+export async function reframePrintedFaces(
+	tx: Queryable,
+	at: string,
+	image: CardImageTable,
+	next: { quad: Quad; rotation: number },
+) {
+	await forgetUnclaimedFaces(tx, at, image.id);
+	const faces = await selectFaces(tx)
+		.where("card_image_id", "=", image.id)
+		.where("person_id", "is not", null)
+		.execute();
+	if (!faces.length) return;
+	const quad = storedQuad(image) ?? fullFrameQuad(image.original_width, image.original_height);
+	const mapping = cropMapping({ quad, rotation: image.rotation }, next);
+	for (const row of faces) {
+		const face = toFace(row);
+		// A portrait cut out of the new crop keeps its claim and thumbnail, but its geometry still
+		// moves into the new crop's coordinates, now outside the frame. Left at its old place, it
+		// could pair the claim with whichever face the next scan finds there.
+		const mapped = mapping.box(face.box) ?? mapping.bounds(face.box);
+		const box = mapped ?? outsideFrame(face.box);
+		const shift = { x: box.x - face.box.x, y: box.y - face.box.y };
+		const landmarks = face.landmarks.map((point) =>
+			mapped ? mapping.point(point) : { x: point.x + shift.x, y: point.y + shift.y },
+		);
+		await tx
+			.updateTable("face")
+			.set({ box_json: JSON.stringify(box), landmarks_json: JSON.stringify(landmarks) })
+			.where("id", "=", face.id)
+			.execute();
+	}
+}
+
+/** Above and left of any frame, where no detection can overlap it. */
+function outsideFrame(box: Box): Box {
+	return { x: -box.width - 1, y: -box.height - 1, width: box.width, height: box.height };
 }
 
 /** Marks the card's pictures as changed and queues the work on them again. */
@@ -860,7 +930,6 @@ export async function adjustCardImage(
 				throw new AppError("bad_request", "The outline needs four corners that span the card");
 			}
 		}
-		await forgetFindings(tx, at, image.id);
 		await tx
 			.updateTable("card_image")
 			.set({
@@ -872,6 +941,8 @@ export async function adjustCardImage(
 			})
 			.where("id", "=", image.id)
 			.execute();
+		await tx.deleteFrom("qr_payload").where("card_image_id", "=", image.id).execute();
+		await reframePrintedFaces(tx, at, image, { quad, rotation: adjust.rotation });
 		await recordChange(tx, at, {
 			groupId: newId(),
 			actor,

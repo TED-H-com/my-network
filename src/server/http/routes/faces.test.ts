@@ -14,7 +14,10 @@ import {
 	cardCandidateListSchema,
 	cardFacesSchema,
 	faceSearchResultSchema,
+	faceStatusSchema,
 	photoResultSchema,
+	settingsSchema,
+	unmatchedFaceSchema,
 } from "../../../shared/api.ts";
 import { personPhotoSchema } from "../../../shared/model.ts";
 import { createApiToken } from "../../auth/tokens.ts";
@@ -107,6 +110,67 @@ describe("face and photo HTTP API", () => {
 			photos: [],
 			faces: [],
 		});
+	});
+
+	it("reports confirmed face counts, lists missed crops and lets only the owner remove them", async () => {
+		const { ctx } = runtime;
+		const write = await token("write");
+		engine.next({ vector });
+		const upload = await client.request(`/api/people/${personId}/photos`, {
+			method: "POST",
+			body: await photoForm(),
+		});
+		const { photo } = photoResultSchema.parse(await upload.json());
+		const old = await ctx.db
+			.selectFrom("face")
+			.selectAll()
+			.where("person_photo_id", "=", photo.id)
+			.executeTakeFirstOrThrow();
+		const base = "/api/settings/face-models";
+		const list = `${base}/unmatched`;
+		const path = `/api/faces/${old.id}/unmatched`;
+		const counts = async () =>
+			faceStatusSchema.parse(await (await client.request(base)).json()).confirmed;
+		const remove = async () => client.request(path, { method: "DELETE" });
+		expect(await counts()).toEqual({ current: 1, pending: 0, unmatched: 0 });
+		expect((await remove()).status).toBe(409);
+		await client.request(`/api/people/${personId}/avatar`, json({ faceId: old.id }, "PUT"));
+		engine.model = "v2";
+		expect(await counts()).toEqual({ current: 0, pending: 1, unmatched: 0 });
+		expect((await remove()).status).toBe(409);
+		// A single new face elsewhere must not inherit the missed confirmation.
+		engine.next({ vector, x: 24 });
+		const { faceIds } = await scanPersonPhoto(ctx, photo.id, "job");
+		expect(faceIds).toHaveLength(1);
+		expect(
+			await ctx.db.selectFrom("face").selectAll().where("id", "=", old.id).executeTakeFirst(),
+		).toEqual(old);
+		expect(await counts()).toEqual({ current: 0, pending: 0, unmatched: 1 });
+		expect(
+			settingsSchema.parse(await (await client.request("/api/settings")).json()).faceModels
+				.confirmed,
+		).toEqual(await counts());
+		expect((await client.anonymous(list, { headers: write })).status).toBe(403);
+		expect((await client.anonymous(path, { method: "DELETE", headers: write })).status).toBe(403);
+		expect(
+			unmatchedFaceSchema.array().parse(await (await client.request(list)).json()),
+		).toMatchObject([
+			{ faceId: old.id, personId, name: { local: "王大明" }, cropSha: old.crop_sha },
+		]);
+		expect((await remove()).status).toBe(204);
+		expect(await counts()).toEqual({ current: 0, pending: 0, unmatched: 0 });
+		expect(await (await client.request(list)).json()).toEqual([]);
+		expect(await getPerson(ctx.db, personId)).toMatchObject({
+			avatarFaceId: null,
+			photos: [{ id: photo.id, faces: [{ id: faceIds[0], personId: null }] }],
+		});
+		expect(
+			await ctx.db
+				.selectFrom("change_log")
+				.select("actor")
+				.where("action", "=", "delete_unmatched")
+				.execute(),
+		).toEqual([{ actor: "owner" }]);
 	});
 
 	it("offers matches in a group photo and lets the owner confirm and release one face", async () => {
