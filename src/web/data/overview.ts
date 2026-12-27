@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	contactedSchema,
 	dashboardSchema,
@@ -29,9 +29,9 @@ import {
 	reviewAnswerSchema,
 	reviewListSchema,
 } from "../../shared/review-answer.ts";
-
 import { jsonBody, queryString, request, requestNoContent } from "./client.ts";
 import { type QueryKeyRoot, queryKeys } from "./keys.ts";
+import { useSubmission } from "./submission.ts";
 
 const organizations = "/api/organizations";
 const duplicateScan = "/api/people/duplicates/scan";
@@ -78,7 +78,6 @@ export const overviewApi = {
 			reviewAnswerResultSchema,
 			jsonBody("POST", reviewAnswerSchema.parse(answer)),
 		),
-	unmergePerson: (id: string) => request(`/api/people/${id}/unmerge`, mergeResultSchema, post),
 	findFaces(photo: File) {
 		const body = new FormData();
 		body.append("photo", photo);
@@ -101,8 +100,12 @@ export const overviewApi = {
 	deleteOrganization: (id: string) => requestNoContent(`${organizations}/${id}`, remove),
 	mergeOrganization: (id: string, mergedId: string) =>
 		request(`${organizations}/${id}/merge`, mergeResultSchema, jsonBody("POST", { mergedId })),
-	unmergeOrganization: (id: string) =>
-		request(`${organizations}/${encodeURIComponent(id)}/unmerge`, mergeResultSchema, post),
+	unmergeOrganization: ({ id, mergeId }: { id: string; mergeId: string }) =>
+		request(
+			`${organizations}/${encodeURIComponent(id)}/unmerge`,
+			mergeResultSchema,
+			jsonBody("POST", { mergeId }),
+		),
 	tags: () => request(tags, tagListSchema),
 	saveTag: (id: string | undefined, save: TagSave) =>
 		request(
@@ -162,7 +165,7 @@ export function useChange<Input, Output>(
 	onSuccess?: (result: Output, input: Input) => void,
 ) {
 	const client = useQueryClient();
-	return useMutation({
+	return useSubmission({
 		mutationFn,
 		...(onSuccess ? { onSuccess } : {}),
 		onSettled: (_data, error) => {

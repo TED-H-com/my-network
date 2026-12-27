@@ -216,10 +216,13 @@ describe("address book MCP tools", () => {
 			},
 		});
 		const client = await connect();
-		expect(await read(client, "get_dashboard")).toMatchObject({
+		const dashboard = await read(client, "get_dashboard");
+		expect(dashboard).toMatchObject({
 			review: { total: 2, byKind: { google_deleted: 1, google_conflict: 0, google_merged: 1 } },
 		});
-		expect(await read(client, "get_google_sync_status")).toMatchObject({ conflicts: 2 });
+		const status = await read(client, "get_google_sync_status");
+		expect(status).toMatchObject({ conflicts: 2 });
+		expect(JSON.stringify([dashboard, status])).not.toMatch(/people\/c[12]|In Google/);
 	});
 
 	it("returns the same monthly AI usage to a read client", async () => {
@@ -287,15 +290,29 @@ describe("address book MCP tools", () => {
 		});
 		const args = { personId, keptId, mergedId, baseUpdatedAt: wang.updatedAt };
 		const result = z
-			.object({ updatedAt: z.string(), organizationsDiffer: z.literal(true) })
+			.object({ mergeId: z.string(), updatedAt: z.string(), organizationsDiffer: z.literal(true) })
 			.parse(await read(client, "merge_roles", args));
 		expect(await call(client, "merge_roles", args, true)).toContain("conflict");
 		expect((await getPerson(ctx.db, personId)).identities).toHaveLength(1);
+		expect(
+			await call(
+				client,
+				"undo_merge_roles",
+				{
+					personId,
+					mergedId,
+					baseUpdatedAt: result.updatedAt,
+					mergeId: newId(),
+				},
+				true,
+			),
+		).toContain("conflict");
 		expect(
 			await read(client, "undo_merge_roles", {
 				personId,
 				mergedId,
 				baseUpdatedAt: result.updatedAt,
+				mergeId: result.mergeId,
 			}),
 		).toMatchObject({ keptId, mergedId });
 		expect((await getPerson(ctx.db, personId)).identities).toEqual(wang.identities);

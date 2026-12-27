@@ -7,12 +7,22 @@ import type { Database, Queryable, Tx } from "../db/schema.ts";
 import { chunk } from "../db/util.ts";
 import { refreshSearchKeys } from "../domain/search-keys.ts";
 import { checkCancelled, type RestoreOptions, type RestoreReport } from "./format.ts";
-import { type Archive, openVerifiedBackup, pictureMime, readBlob, tableRows } from "./read.ts";
+import {
+	type Archive,
+	checkExpandedSize,
+	openVerifiedBackup,
+	pictureMime,
+	readBlob,
+	tableRows,
+} from "./read.ts";
 import { type ArchiveTable, currentTables, historicalTables, needsUpgrade } from "./schema.ts";
 import { BACKUP_TABLES, type TableName } from "./tables.ts";
 import { tablePages } from "./write.ts";
 
-type RestoreTarget = Pick<AppContext, "db" | "blobs" | "dialect" | "withStaging" | "now">;
+type RestoreTarget = Pick<
+	AppContext,
+	"config" | "db" | "blobs" | "dialect" | "withStaging" | "now"
+>;
 type Rows = AsyncIterable<Record<string, unknown>>;
 
 const contacts: readonly TableName[] = ["person", "organization", "card", "person_photo", "face"];
@@ -182,9 +192,16 @@ export async function restoreBackup(
 ): Promise<RestoreReport> {
 	const archive =
 		typeof input === "string"
-			? await openVerifiedBackup(input, options.signal, target.dialect)
+			? await openVerifiedBackup(
+					input,
+					options.signal,
+					target.dialect,
+					target.config.maxRestoreBytes,
+				)
 			: { ...input, signal: options.signal };
 	try {
+		// A verified descriptor can come from an installation with a larger limit.
+		checkExpandedSize(archive.expandedBytes, target.config.maxRestoreBytes);
 		const { manifest } = archive;
 		const upgrade = needsUpgrade(manifest.schemaVersion, options.schemaVersion, target.dialect);
 		const report: RestoreReport = { manifest, rows: {}, blobsWritten: 0, blobsSkipped: 0 };

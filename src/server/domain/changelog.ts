@@ -36,3 +36,19 @@ export function changeRow(at: string, entry: ChangeEntry) {
 		created_at: at,
 	};
 }
+
+/** Redirected detail pages and undo must agree on which operation the absorbed id refers to. */
+export function latestMerge(
+	db: Queryable,
+	entityId: string,
+	action: "merge" | "merge_organization",
+) {
+	return db
+		.selectFrom("change_log")
+		.select("group_id")
+		.where("entity_type", "=", "merge")
+		.where("entity_id", "=", entityId)
+		.where("action", "=", action)
+		.orderBy("id", "desc")
+		.limit(1);
+}

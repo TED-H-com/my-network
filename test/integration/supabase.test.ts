@@ -89,6 +89,7 @@ async function rowsOf(
  */
 async function fill(ctx: AppContext): Promise<{ cardId: string }> {
 	const card = await createCard(ctx, {
+		clientKey: "capture-台北-🎪-0001",
 		front: await renderTestCard(),
 		back: await renderTestCard({ format: "png", lines: ["Office", "台北市信義區"] }),
 		portrait: await photoBytes(),

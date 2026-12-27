@@ -232,6 +232,19 @@ export async function resolvePrincipal(c: Context, ctx: AppContext): Promise<Pri
 const loginRequired = () =>
 	new AppError("unauthorized", "Sign in to continue", { details: { reason: "login_required" } });
 
+const crossSite = () =>
+	new AppError("forbidden", "This request did not come from the app itself", {
+		details: { reason: "cross_site" },
+	});
+
+/** Block browser-initiated downloads and expensive reads from other origins, including sibling sites.
+ * Direct navigations and clients without Fetch Metadata can still use these GETs. */
+export const rejectCrossSite: MiddlewareHandler<AppEnv> = async (c, next) => {
+	const site = c.req.header("sec-fetch-site");
+	if (site === "cross-site" || site === "same-site") throw crossSite();
+	return next();
+};
+
 /** Guards everything under `/api/`: sign-in, the same-origin rule for cookies, and token scope. */
 export function requireAuth(ctx: AppContext, trusted: BlockList): MiddlewareHandler<AppEnv> {
 	return async (c: Ctx, next) => {
@@ -250,9 +263,7 @@ export function requireAuth(ctx: AppContext, trusted: BlockList): MiddlewareHand
 		if (!SAFE_METHODS.has(method)) {
 			if (principal.kind === "session") {
 				if (!isSameOrigin(c, ctx, requestOrigin(c, trusted))) {
-					throw new AppError("forbidden", "This request did not come from the app itself", {
-						details: { reason: "cross_site" },
-					});
+					throw crossSite();
 				}
 			} else if (
 				principal.scope === "read" &&
@@ -274,15 +285,11 @@ export function requireAuth(ctx: AppContext, trusted: BlockList): MiddlewareHand
  * a leaked token cannot mint more tokens or redirect card images elsewhere.
  */
 export const ownerOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
-	if (c.get("principal").kind !== "session") {
-		throw new AppError("forbidden", "Sign in with the passphrase to do this", {
-			details: { reason: "session_required" },
-		});
-	}
+	sessionId(c);
 	return next();
 };
 
-/** The session behind a request that passed `ownerOnly`. */
+/** Require an owner session and return its id, including for owner-only request options. */
 export function sessionId(c: Ctx): string {
 	const principal = c.get("principal");
 	if (principal.kind !== "session") {

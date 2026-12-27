@@ -24,7 +24,8 @@ import type {
 	PersonTable,
 	Queryable,
 } from "../db/schema.ts";
-import { groupBy, inChunks } from "../db/util.ts";
+import { chunk, groupBy, inChunks } from "../db/util.ts";
+import { nextUpdatedAt } from "./edit-version.ts";
 
 type OrgName = Pick<OrganizationTable, "id" | "name_local" | "name_latin" | "kind">;
 
@@ -86,6 +87,25 @@ const FACE_COLUMNS = [
 /** Faces without their embeddings, which are large and only needed for matching. */
 export function selectFaces(db: Queryable) {
 	return db.selectFrom("face").select(FACE_COLUMNS);
+}
+
+/** Older installations may have a choice whose face has moved or disappeared. */
+function confirmedAvatar(
+	personId: string,
+	faceId: string | null,
+	faces: readonly Pick<FaceTable, "id" | "person_id">[],
+) {
+	return faces.find((face) => face.id === faceId && face.person_id === personId)?.id ?? null;
+}
+
+export async function loadConfirmedAvatar(db: Queryable, personId: string, faceId: string | null) {
+	if (faceId === null) return null;
+	const faces = await db
+		.selectFrom("face")
+		.select(["id", "person_id"])
+		.where("id", "=", faceId)
+		.execute();
+	return confirmedAvatar(personId, faceId, faces);
 }
 
 /** Portrait photos before printed portraits, then the most confident first. */
@@ -370,6 +390,7 @@ function personDetail(person: PersonTable, rows: DetailRows): PersonDetail {
 	} = rows;
 	const cards = personCards(person.id, rows);
 	const photos = personPhotos(person.id, rows);
+	const faces = facesByPerson.get(person.id) ?? [];
 	const personTags: PersonTag[] = (tagsByPerson.get(person.id) ?? []).map((tag) => ({
 		id: tag.id,
 		name: tag.name,
@@ -380,7 +401,7 @@ function personDetail(person: PersonTable, rows: DetailRows): PersonDetail {
 	return {
 		id: person.id,
 		...personFields(
-			person,
+			{ ...person, avatar_face_id: confirmedAvatar(person.id, person.avatar_face_id, faces) },
 			identitiesByPerson.get(person.id) ?? [],
 			orgs,
 			titlesByIdentity,
@@ -391,7 +412,7 @@ function personDetail(person: PersonTable, rows: DetailRows): PersonDetail {
 		),
 		cards,
 		photos,
-		faces: [...(facesByPerson.get(person.id) ?? [])].sort(byFaceQuality).map(toFace),
+		faces: [...faces].sort(byFaceQuality).map(toFace),
 		createdAt: person.created_at,
 		updatedAt: person.updated_at,
 	};
@@ -510,6 +531,7 @@ export async function snapshotPersonEdit(
 		.where("id", "=", personId)
 		.executeTakeFirst();
 	if (person === undefined) return null;
+	person.avatar_face_id = await loadConfirmedAvatar(db, personId, person.avatar_face_id);
 	const identities = await db
 		.selectFrom("identity")
 		.selectAll()
@@ -646,6 +668,7 @@ export async function personSearchRows(db: Queryable, ids: readonly string[]) {
 	return details.map((detail) => ({
 		id: detail.id,
 		name: detail.name,
+		updatedAt: detail.updatedAt,
 		search_text: personSearchText(detail, byPerson.get(detail.id) ?? []),
 	}));
 }
@@ -658,4 +681,17 @@ export async function refreshPersonSearch(db: Queryable, personId: string): Prom
 		.set({ search_text: row.search_text })
 		.where("id", "=", personId)
 		.execute();
+}
+
+/** A shared name, category or role changed in the edit documents of these people. */
+export async function refreshPeople(db: Queryable, at: string, ids: readonly string[]) {
+	for (const part of chunk([...new Set(ids)])) {
+		for (const row of await personSearchRows(db, part)) {
+			await db
+				.updateTable("person")
+				.set({ search_text: row.search_text, updated_at: nextUpdatedAt(at, row.updatedAt) })
+				.where("id", "=", row.id)
+				.execute();
+		}
+	}
 }

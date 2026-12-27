@@ -7,7 +7,7 @@ import { reviewSubject } from "../../../shared/review.ts";
 import { reviewAnswerResultSchema, reviewListSchema } from "../../../shared/review-answer.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { savePerson } from "../../domain/people.ts";
-import { openReviewItem } from "../../domain/review.ts";
+import { closeReviewItems, openReviewItem } from "../../domain/review.ts";
 
 describe("review over HTTP", () => {
 	let runtime: TestRuntime;
@@ -70,6 +70,78 @@ describe("review over HTTP", () => {
 		expect((await list("")).counts.tag_suggestion).toBe(1);
 		expect((await answer(second.itemId, { action: "dismiss" })).status).toBe(409);
 	});
+
+	it.each(["read", "write"] as const)(
+		"omits Google questions before paging for a %s token",
+		async (scope) => {
+			const { ctx } = runtime;
+			const at = ctx.now().toISOString();
+			const visible = await ask("Jane");
+			const { id: personId } = await savePerson(
+				ctx,
+				null,
+				{ edit: person({ latin: "David" }), baseUpdatedAt: null },
+				"owner",
+			);
+			const shared = {
+				resourceName: "people/c2",
+				etag: "v2",
+				hash: "question",
+				deferred: false,
+				google: { notes: "In Google" },
+			};
+			await openReviewItem(ctx.db, at, {
+				personId,
+				kind: "google_conflict",
+				subjectKey: reviewSubject.googleConflict(personId),
+				payload: { ...shared, mine: { notes: "Local" } },
+			});
+			await openReviewItem(ctx.db, at, {
+				personId,
+				kind: "google_merged",
+				subjectKey: reviewSubject.googleMerged("merged"),
+				payload: {
+					...shared,
+					mergedId: "merged",
+					mergedName: "Dave",
+					linkedResourceName: "people/c3",
+				},
+			});
+			await openReviewItem(ctx.db, at, {
+				personId,
+				kind: "google_deleted",
+				subjectKey: reviewSubject.googleDeleted(personId),
+				payload: { resourceName: "people/c4" },
+			});
+			expect((await list("kind=google")).items).toHaveLength(3);
+			const { token } = await createApiToken(ctx.db, at, { name: scope, scope });
+			const headers = { Authorization: `Bearer ${token}` };
+			const page = async (query: string) => {
+				const response = await client.request(`/api/review?${query}`, { headers });
+				expect(response.status).toBe(200);
+				return reviewListSchema.parse(await response.json());
+			};
+			const result = await page("limit=1");
+			expect(result.items.map((item) => item.id)).toEqual([visible.itemId]);
+			expect(result.nextCursor).toBeNull();
+			expect(Object.keys(result.people)).toEqual([visible.id]);
+			expect(result.counts).toMatchObject({
+				google_conflict: 1,
+				google_merged: 1,
+				google_deleted: 1,
+			});
+			for (const kind of ["google", "google_deleted", "google_conflict", "google_merged"]) {
+				expect(await page(`kind=${kind}`)).toMatchObject({
+					items: [],
+					people: {},
+					nextCursor: null,
+				});
+			}
+			await closeReviewItems(ctx.db, at, { personId }, "resolved", { decision: "stop" });
+			expect((await list("status=resolved")).items).toHaveLength(3);
+			expect((await page("status=resolved&kind=google")).items).toEqual([]);
+		},
+	);
 
 	it("validates filters and answers before looking up an item", async () => {
 		for (const response of [

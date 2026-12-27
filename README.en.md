@@ -116,7 +116,8 @@ read, and you type the details yourself.
 
 - **Capture.** Photograph or upload front and back. The card is found and cropped, rotated and
   perspective-corrected automatically, with four-corner manual adjustment; the original stays beside the crop.
-  An offline capture waits in the browser and uploads when the connection returns, from any screen.
+  Once the signed-in app has loaded online, you can open **Add card** for the first time offline.
+  Photos and meeting details stay in this browser until the server confirms the upload.
 - **Reading.** One AI call per card through Gemini, Claude, OpenAI or any OpenAI-compatible server. Traditional
   and Simplified Chinese, English and Japanese are copied as printed, never translated. QR codes (vCard, MECARD,
   URL, LINE, WeChat) are decoded on the server. When a vCard QR code has no formatted name, the draft puts
@@ -125,11 +126,15 @@ read, and you type the details yourself.
 - **People and roles.** Many roles per person (up to 100, each with up to 50 current and past titles);
   organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
   contact details per role or per person; tags in five categories plus your own.
+  If a shared tag or organization changes your contact while you edit, the editor keeps your draft and flags the conflict.
+  Fields lock during a save and keep your draft if it fails. If a new contact’s save reply is lost,
+  retry without changes in the same editor to open the saved contact. If you change the draft
+  before retrying, the editor keeps your changes and links to the saved contact. Neither retry creates a duplicate.
 - **Relationship.** Received date, occasion, introducer (free text or a linked person), personal notes, last
   contacted, next follow-up with a note; follow-ups due today and overdue on the dashboard, and a private calendar
   feed (ICS) your phone calendar can subscribe to.
 - **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
-  question you answer; merges are reversible.
+  question you answer. Undo applies only to the merge you were shown, even if the same records are merged again.
   In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
@@ -182,6 +187,15 @@ At startup and periodically, the server checks for missing jobs. It rechecks eac
 queuing work so a photo or reading that just finished is left alone. If a job ended but the card
 is still waiting, the server marks that step as failed so you can retry it.
 
+**Upload queue.** Select the unsent count to see the queue. Uploads resume from any screen when you reconnect.
+Each card respects the server’s retry time, even after a reload. Without a retry time, temporary failures
+retry at increasing intervals. If the monthly quota runs out, choose **Retry** when quota is available again.
+If the server refuses a photo, replace it in the queue to retry with the other photos and meeting details intact.
+
+If the server received a card but its reply was lost, retrying cannot recreate a card you deleted.
+The queue removes that entry and tells you. The server and backups retain only the capture key and time
+for this check.
+
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
 a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Uploads are limited to 25 MiB per request
 (`MYNETWORK_MAX_UPLOAD_MB`, 1–200). See [Performance](#performance) for current import timings and the
@@ -193,6 +207,11 @@ key. It does hold your API tokens (as hashes), so after restoring an older backu
 revoke the ones you no longer use. `mynetwork restore` inspects an archive and restores it into an empty
 installation, which is also how you move between SQLite and Supabase.
 The web app inspects one upload at a time and keeps only the last successful inspection for up to 30 minutes.
+
+`MYNETWORK_MAX_RESTORE_MB` caps web uploads (default 4096 MiB). Before extracting any files, the web app and CLI
+check the combined size of all ZIP entries. The uncompressed total must fit within four times the upload limit
+(16 GiB by default) and 100 times the combined compressed size. The first limit bounds the work for large archives
+while allowing room for compressed records. The second also limits how far a small ZIP can expand.
 
 The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
 temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.
@@ -333,6 +352,8 @@ to avoid duplicates.
 | Cost | One billed call per card, on your own account. A call that fails because of an outage or a rate limit is retried automatically; nothing is read until a provider is configured, and a reading that failed for good runs again only when you ask |
 | Never sent | Your other contacts, notes, faces or anything else in the database |
 
+Use the provider’s final API URL. AI requests reject redirects, including redirects on the same server.
+
 Search and tag suggestions call the provider only when you request them. The plain-language search question sends
 the question, today's date with the week, month and year around it, the names of your tags and the language for
 its one-line explanation, and nothing about any contact. AI tag suggestions send one person's organizations,
@@ -429,7 +450,9 @@ If either target is out of reach, there is no suggestion. Only **Use suggested v
 ## API and MCP
 
 Create a token in Settings → API tokens or with `mynetwork token create <name> [--scope read|write]`. Tokens are
-stored hashed; a read token cannot change anything.
+stored hashed. A read token cannot change anything. Write tokens can request another card reading.
+Only the owner’s session can discard draft edits or view and answer Google review questions.
+Review counts still include Google questions for both token scopes.
 
 The [HTTP API reference](docs/api.md) lists every route and who can call it.
 

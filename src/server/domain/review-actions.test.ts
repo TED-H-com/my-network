@@ -13,7 +13,7 @@ import type { AppContext } from "../context.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
 import { suggestForFace } from "./faces.ts";
-import { mergePeople } from "./merge.ts";
+import { mergePeople, undoMergePeople } from "./merge.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { getReviewRow, openReviewItem, reviewQuerySchema } from "./review.ts";
 import { answerReviewItem, listReviewWithContext } from "./review-actions.ts";
@@ -89,6 +89,14 @@ describe("answering the questions in the review list", () => {
 		await expect(
 			answerReviewItem(ctx, itemId, { action: "different" }, "owner"),
 		).rejects.toMatchObject({ code: "conflict" });
+		// The review page offers an undo bound to this merge.
+		const { mergeId } = result.item;
+		expect(mergeId).toEqual(expect.any(String));
+		await expect(undoMergePeople(ctx, first, "owner", "another-merge")).rejects.toMatchObject({
+			code: "conflict",
+		});
+		await undoMergePeople(ctx, first, "owner", mergeId);
+		expect((await getPerson(ctx.db, first)).id).toBe(first);
 	});
 
 	it("keeps the first suggested record after refusing an unrelated answer", async () => {

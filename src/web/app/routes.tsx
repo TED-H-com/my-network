@@ -16,8 +16,10 @@ import {
 	User,
 	Users,
 } from "lucide-react";
-import { type ComponentType, type LazyExoticComponent, lazy } from "react";
+import { type ComponentType, lazy } from "react";
+import Capture from "../features/cards/Capture.tsx";
 import type { TranslationKey } from "../i18n/index.tsx";
+import { ModuleLoadError } from "../ui/ErrorBoundary.tsx";
 
 export type NavPlacement = "primary" | "more" | "hidden";
 export type RouteChrome = "shell" | "none";
@@ -26,7 +28,17 @@ export interface RoutePageProps {
 	readonly params?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
-export type LazyPageComponent = LazyExoticComponent<ComponentType<RoutePageProps>>;
+type PageComponent = ComponentType<RoutePageProps>;
+
+function lazyPage(load: () => Promise<{ default: PageComponent }>): PageComponent {
+	return lazy(async () => {
+		try {
+			return await load();
+		} catch (cause) {
+			throw new ModuleLoadError(cause instanceof Error ? cause.message : String(cause), { cause });
+		}
+	});
+}
 
 export interface Destination {
 	readonly path: string;
@@ -36,28 +48,28 @@ export interface Destination {
 	readonly chrome?: RouteChrome | undefined;
 	readonly isCenterAction?: boolean | undefined;
 	readonly supportsBadge?: boolean | undefined;
-	readonly component?: LazyPageComponent | undefined;
+	readonly component?: PageComponent | undefined;
 }
 
 export interface ActiveDestination extends Destination {
-	readonly component: LazyPageComponent;
+	readonly component: PageComponent;
 }
 
-const PeoplePage: LazyPageComponent = lazy(() => import("../features/people/People.tsx"));
-const EditorPage: LazyPageComponent = lazy(() => import("../features/people/Editor.tsx"));
-const MyCardsPage: LazyPageComponent = lazy(() => import("../features/people/MyCards.tsx"));
-const CardWallPage: LazyPageComponent = lazy(() =>
+const PeoplePage: PageComponent = lazyPage(() => import("../features/people/People.tsx"));
+const EditorPage: PageComponent = lazyPage(() => import("../features/people/Editor.tsx"));
+const MyCardsPage: PageComponent = lazyPage(() => import("../features/people/MyCards.tsx"));
+const CardWallPage: PageComponent = lazyPage(() =>
 	import("../pages/CardWall.tsx").then((mod) => ({ default: mod.CardWall })),
 );
-const LoginPage: LazyPageComponent = lazy(() =>
+const LoginPage: PageComponent = lazyPage(() =>
 	import("../pages/Login.tsx").then((mod) => ({ default: mod.Login })),
 );
-const SetupPage: LazyPageComponent = lazy(() =>
+const SetupPage: PageComponent = lazyPage(() =>
 	import("../pages/Setup.tsx").then((mod) => ({ default: mod.Setup })),
 );
 
 /**
- * Complete product route registry. Add `component: lazy(() => import("../pages/..."))` to an
+ * Complete product route registry. Add `component: lazyPage(() => import("../pages/..."))` to an
  * entry to activate its route and navigation affordances across phone, tablet and desktop shells.
  */
 export const DESTINATIONS: readonly Destination[] = [
@@ -66,7 +78,7 @@ export const DESTINATIONS: readonly Destination[] = [
 		titleKey: "nav.dashboard",
 		icon: LayoutGrid,
 		nav: "primary",
-		component: lazy(() => import("../features/overview/Dashboard.tsx")),
+		component: lazyPage(() => import("../features/overview/Dashboard.tsx")),
 	},
 	{
 		path: "/people",
@@ -98,7 +110,8 @@ export const DESTINATIONS: readonly Destination[] = [
 	},
 	{
 		path: "/capture",
-		component: lazy(() => import("../features/cards/Capture.tsx")),
+		// The entire capture workflow must be available before the first offline visit.
+		component: Capture,
 		titleKey: "nav.capture",
 		icon: Camera,
 		nav: "primary",
@@ -113,7 +126,7 @@ export const DESTINATIONS: readonly Destination[] = [
 	},
 	{
 		path: "/cards/:id",
-		component: lazy(() => import("../features/cards/CardDetail.tsx")),
+		component: lazyPage(() => import("../features/cards/CardDetail.tsx")),
 		titleKey: "nav.cardDetail",
 		icon: CreditCard,
 		nav: "hidden",
@@ -123,21 +136,21 @@ export const DESTINATIONS: readonly Destination[] = [
 		titleKey: "nav.organizations",
 		icon: Building2,
 		nav: "more",
-		component: lazy(() => import("../features/overview/Organizations.tsx")),
+		component: lazyPage(() => import("../features/overview/Organizations.tsx")),
 	},
 	{
 		path: "/organizations/:id",
 		titleKey: "nav.organizationDetail",
 		icon: Building2,
 		nav: "hidden",
-		component: lazy(() => import("../features/overview/Organization.tsx")),
+		component: lazyPage(() => import("../features/overview/Organization.tsx")),
 	},
 	{
 		path: "/tags",
 		titleKey: "nav.tags",
 		icon: Tags,
 		nav: "more",
-		component: lazy(() => import("../features/overview/Tags.tsx")),
+		component: lazyPage(() => import("../features/overview/Tags.tsx")),
 	},
 	{
 		path: "/review",
@@ -145,14 +158,14 @@ export const DESTINATIONS: readonly Destination[] = [
 		icon: ClipboardCheck,
 		nav: "more",
 		supportsBadge: true,
-		component: lazy(() => import("../features/overview/Review.tsx")),
+		component: lazyPage(() => import("../features/overview/Review.tsx")),
 	},
 	{
 		path: "/search",
 		titleKey: "nav.search",
 		icon: Search,
 		nav: "more",
-		component: lazy(() => import("../features/overview/Search.tsx")),
+		component: lazyPage(() => import("../features/overview/Search.tsx")),
 	},
 	{
 		path: "/me",
@@ -163,21 +176,21 @@ export const DESTINATIONS: readonly Destination[] = [
 	},
 	{
 		path: "/print",
-		component: lazy(() => import("../features/admin/Print.tsx")),
+		component: lazyPage(() => import("../features/admin/Print.tsx")),
 		titleKey: "nav.print",
 		icon: Printer,
 		nav: "more",
 	},
 	{
 		path: "/export",
-		component: lazy(() => import("../features/admin/Export.tsx")),
+		component: lazyPage(() => import("../features/admin/Export.tsx")),
 		titleKey: "nav.export",
 		icon: Download,
 		nav: "more",
 	},
 	{
 		path: "/settings",
-		component: lazy(() => import("../features/admin/Settings.tsx")),
+		component: lazyPage(() => import("../features/admin/Settings.tsx")),
 		titleKey: "nav.settings",
 		icon: Settings,
 		nav: "more",

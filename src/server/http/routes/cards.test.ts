@@ -112,6 +112,37 @@ describe("card HTTP API", () => {
 		expect(await detail(url, init)).not.toEqual(saved);
 	});
 
+	it("requires the owner to replace a draft on reprocess but allows a writer to retry", async () => {
+		const { id } = await capture();
+		const path = `/api/cards/${id}`;
+		await detail(`${path}/draft`, json({ draft: first }, "PUT"));
+		const before = await snapshot();
+		const jobs = () => runtime.ctx.db.selectFrom("job").selectAll().orderBy("id").execute();
+		const queued = await jobs();
+		for (const scope of ["read", "write"] as const) {
+			const headers = await token(scope);
+			const reset = await client.request(`${path}/draft`, { method: "DELETE", headers });
+			const retry = await client.request(`${path}/reprocess`, {
+				...json({ replaceDraft: true }),
+				headers,
+			});
+			expect(retry.status).toBe(403);
+			expect(await retry.json()).toEqual(await reset.json());
+		}
+		expect(await snapshot()).toEqual(before);
+		expect(await jobs()).toEqual(queued);
+		const headers = await token("write");
+		for (const options of [{}, { replaceDraft: false }]) {
+			expect(await detail(`${path}/reprocess`, { ...json(options), headers })).toMatchObject({
+				draftSource: "owner",
+				draft: first,
+			});
+		}
+		expect(await detail(`${path}/reprocess`, json({ replaceDraft: true }))).toMatchObject({
+			draftSource: "none",
+		});
+	});
+
 	it("returns 409 for stale draft and relationship content without changing either", async () => {
 		const { id } = await capture();
 		const path = `/api/cards/${id}`;

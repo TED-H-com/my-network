@@ -4,6 +4,8 @@ import { useT } from "../i18n/index.tsx";
 import { Button } from "./Button.tsx";
 import { Card } from "./Card.tsx";
 
+export class ModuleLoadError extends Error {}
+
 export interface ErrorBoundaryFallbackProps {
 	readonly error: Error;
 	readonly reset: () => void;
@@ -11,11 +13,14 @@ export interface ErrorBoundaryFallbackProps {
 
 export interface ErrorBoundaryProps {
 	readonly fallback?: ReactNode | ((props: ErrorBoundaryFallbackProps) => ReactNode) | undefined;
+	/** A new value clears a shown error. Healthy children are not remounted. */
+	readonly resetKey?: string | undefined;
 	readonly children: ReactNode;
 }
 
 interface ErrorBoundaryState {
 	readonly error: Error | null;
+	readonly resetKey?: string | undefined;
 }
 
 function DefaultErrorBoundaryFallback({ error, reset }: ErrorBoundaryFallbackProps) {
@@ -58,12 +63,25 @@ function DefaultErrorBoundaryFallback({ error, reset }: ErrorBoundaryFallbackPro
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
 	override state: ErrorBoundaryState = { error: null };
 
-	static getDerivedStateFromError(thrown: unknown): ErrorBoundaryState {
+	static getDerivedStateFromProps(
+		props: ErrorBoundaryProps,
+		state: ErrorBoundaryState,
+	): Partial<ErrorBoundaryState> | null {
+		return props.resetKey === state.resetKey ? null : { error: null, resetKey: props.resetKey };
+	}
+
+	static getDerivedStateFromError(thrown: unknown): Partial<ErrorBoundaryState> {
 		const error = thrown instanceof Error ? thrown : new Error(String(thrown));
 		return { error };
 	}
 
 	readonly reset = (): void => {
+		// Both React.lazy and the browser module map can remember a failed import.
+		// Only that failure needs a fresh document at the current route.
+		if (this.state.error instanceof ModuleLoadError) {
+			window.location.reload();
+			return;
+		}
 		this.setState({ error: null });
 	};
 

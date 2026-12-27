@@ -7,8 +7,9 @@ import type { OrgKind } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { OrganizationTable, Queryable } from "../db/schema.ts";
 import { containsPattern, groupBy, inChunks, likeEscaped } from "../db/util.ts";
-import { recordChange } from "./changelog.ts";
-import { loadPersonSummaries, refreshPersonSearch, toTitle } from "./people-read.ts";
+import { latestMerge, recordChange } from "./changelog.ts";
+import { nextUpdatedAt } from "./edit-version.ts";
+import { loadPersonSummaries, refreshPeople, toTitle } from "./people-read.ts";
 
 export interface ChangeContext {
 	groupId: string;
@@ -105,7 +106,7 @@ export function fillOrganization(
 			name_key_latin: next.latin === "" ? "" : organizationKey(next.latin),
 			kind: setKind ? kind : existing.kind,
 			search_text: organizationSearchText(next, existing.website, existing.note),
-			updated_at: at,
+			updated_at: nextUpdatedAt(at, existing.updated_at),
 		};
 		return {
 			columns,
@@ -123,6 +124,23 @@ export function fillOrganization(
 		};
 	}
 	return null;
+}
+
+export async function refreshOrganizationMembers(
+	db: Queryable,
+	at: string,
+	ids: readonly string[],
+	moved: readonly string[] = [],
+) {
+	const members = await inChunks(ids, (part) =>
+		db
+			.selectFrom("identity")
+			.select("person_id")
+			.distinct()
+			.where("organization_id", "in", part)
+			.execute(),
+	);
+	await refreshPeople(db, at, [...moved, ...members.map((row) => row.person_id)]);
 }
 
 async function insertOrganization(
@@ -172,6 +190,7 @@ export async function resolveOrganization(
 	const fill = fillOrganization(at, existing, { name: { local, latin }, kind }, change);
 	if (fill) {
 		await db.updateTable("organization").set(fill.columns).where("id", "=", existing.id).execute();
+		await refreshOrganizationMembers(db, at, [existing.id]);
 		await recordChange(db, at, fill.entry);
 	}
 	return existing.id;
@@ -327,7 +346,11 @@ export async function getOrganization(db: Queryable, id: string): Promise<Organi
 			(order.get(a.person.id) ?? 0) - (order.get(b.person.id) ?? 0) ||
 			(a.identityId < b.identityId ? -1 : 1),
 	);
-	return { ...toSummary(row, people.length), members };
+	const merge =
+		id === currentId
+			? undefined
+			: await latestMerge(db, id, "merge_organization").executeTakeFirst();
+	return { ...toSummary(row, people.length), members, ...(merge && { mergeId: merge.group_id }) };
 }
 
 type Ctx = Pick<AppContext, "db" | "now">;
@@ -387,7 +410,7 @@ export async function saveOrganization(
 				website,
 				note,
 				search_text: organizationSearchText(name, website, note),
-				updated_at: at,
+				updated_at: nextUpdatedAt(at, stored.updated_at),
 			})
 			.where("id", "=", id)
 			.execute();
@@ -404,14 +427,12 @@ export async function saveOrganization(
 			},
 			after: { name, kind: save.kind, website, note },
 		});
-		// The organisation's name is part of what each member is found by.
-		const members = await tx
-			.selectFrom("identity")
-			.select("person_id")
-			.where("organization_id", "=", id)
-			.execute();
-		for (const personId of new Set(members.map((row) => row.person_id))) {
-			await refreshPersonSearch(tx, personId);
+		if (
+			name.local !== stored.name_local ||
+			name.latin !== stored.name_latin ||
+			save.kind !== stored.kind
+		) {
+			await refreshOrganizationMembers(tx, at, [id]);
 		}
 		return id;
 	});

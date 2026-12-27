@@ -751,8 +751,11 @@ export type DeletePerson = z.infer<typeof deletePersonSchema>;
 export const mergeRequestSchema = z.object({ mergedId: z.string().trim().min(1) });
 export type MergeRequest = z.infer<typeof mergeRequestSchema>;
 
+export const unmergeRequestSchema = z.object({ mergeId: z.string().trim().min(1).optional() });
+
 /** Both merge and unmerge identify the pair. The undo history stays on the server. */
 export const mergeResultSchema = mergeRequestSchema.extend({
+	...unmergeRequestSchema.shape,
 	keptId: z.string(),
 	inheritedStoppedGoogleLink: z.literal(true).optional(),
 	googleContactDeleted: z.literal(true).optional(),
@@ -760,6 +763,7 @@ export const mergeResultSchema = mergeRequestSchema.extend({
 export type MergeResult = z.infer<typeof mergeResultSchema>;
 
 export const roleBaseSchema = z.strictObject({ baseUpdatedAt: z.string().trim().min(1) });
+export const roleUndoSchema = roleBaseSchema.extend(unmergeRequestSchema.shape);
 export const roleMergeSchema = roleBaseSchema.extend(mergeRequestSchema.shape);
 export const roleMergeResultSchema = mergeResultSchema.extend({
 	updatedAt: z.string(),

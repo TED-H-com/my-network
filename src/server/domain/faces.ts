@@ -12,6 +12,7 @@ import { inChunks } from "../db/util.ts";
 import { type DetectedFace, EMBEDDING_SIZE, type FaceEngine } from "../face/types.ts";
 import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
 import { recordChange } from "./changelog.ts";
+import { advancePeople, nextUpdatedAt } from "./edit-version.ts";
 import { facesWithPicture, unmatchedFaces } from "./face-status.ts";
 import { selectFaces, toFace } from "./people-read.ts";
 import { closeReviewItems, openReviewItem } from "./review.ts";
@@ -323,13 +324,22 @@ interface Change {
 	groupId?: string;
 }
 
+async function clearOwnerAvatar(db: Queryable, personId: string, faceId: string) {
+	await db
+		.updateTable("person")
+		.set({ avatar_face_id: null })
+		.where("id", "=", personId)
+		.where("avatar_face_id", "=", faceId)
+		.execute();
+}
+
 /** "This face is this person." Also files the photo it came from under that person. */
 export async function assignFace(
 	db: Queryable,
 	at: string,
 	faceId: string,
 	personId: string,
-	change: Change,
+	change: Change & { personAlreadyUpdated?: boolean },
 ): Promise<void> {
 	const face = await loadFace(db, faceId);
 	const person = await db
@@ -361,7 +371,12 @@ export async function assignFace(
 				.where("person_id", "is", null)
 				.execute();
 		}
-		await db.updateTable("person").set({ updated_at: at }).where("id", "=", personId).execute();
+		const changed = change.personAlreadyUpdated ? [] : [personId];
+		if (face.person_id !== null) {
+			await clearOwnerAvatar(db, face.person_id, faceId);
+			changed.push(face.person_id);
+		}
+		await advancePeople(db, at, changed);
 		await recordChange(db, at, {
 			groupId: change.groupId ?? newId(),
 			actor: change.actor,
@@ -398,13 +413,8 @@ export async function unassignFace(
 		.where("person_id", "=", face.person_id)
 		.executeTakeFirst();
 	if (!result.numUpdatedRows) throw new AppError("conflict", "The face assignment changed");
-	await db
-		.updateTable("person")
-		.set({ avatar_face_id: null })
-		.where("id", "=", face.person_id)
-		.where("avatar_face_id", "=", faceId)
-		.execute();
-	await db.updateTable("person").set({ updated_at: at }).where("id", "=", face.person_id).execute();
+	await clearOwnerAvatar(db, face.person_id, faceId);
+	await advancePeople(db, at, [face.person_id]);
 	await recordChange(db, at, {
 		groupId: change.groupId ?? newId(),
 		actor: change.actor,
@@ -466,7 +476,7 @@ export async function setAvatar(
 	await ctx.db.transaction().execute(async (tx) => {
 		const person = await tx
 			.selectFrom("person")
-			.select(["status", "avatar_face_id"])
+			.select(["status", "avatar_face_id", "updated_at"])
 			.where("id", "=", personId)
 			.executeTakeFirst();
 		if (person === undefined) throw new AppError("not_found", "Person not found");
@@ -478,7 +488,7 @@ export async function setAvatar(
 		}
 		await tx
 			.updateTable("person")
-			.set({ avatar_face_id: faceId, updated_at: at })
+			.set({ avatar_face_id: faceId, updated_at: nextUpdatedAt(at, person.updated_at) })
 			.where("id", "=", personId)
 			.execute();
 		await recordChange(tx, at, {
@@ -621,6 +631,7 @@ async function storeDetections(
 		.orderBy("id")
 		.execute();
 	const { matches, used } = await matchDetections(tx, previous, prepared, model);
+	const discarded = [];
 	for (const row of previous) {
 		if (row.person_id !== null) {
 			people.add(row.person_id);
@@ -635,8 +646,10 @@ async function storeDetections(
 		);
 		if (!used.has(row.id)) {
 			await tx.deleteFrom("face").where("id", "=", row.id).where("person_id", "is", null).execute();
+			discarded.push(row);
 		}
 	}
+	await clearAvatarsForRemovedFaces(tx, at, discarded);
 
 	const faceIds: string[] = [];
 	const unclaimedIds: string[] = [];
@@ -1066,6 +1079,27 @@ export async function findByFace(
 	return { faces };
 }
 
+/** A face can belong to someone other than the picture owner. Older choices can name it too. */
+export async function clearAvatarsForRemovedFaces(
+	db: Queryable,
+	at: string,
+	faces: readonly Pick<FaceTable, "id" | "person_id">[],
+	alsoChanged: readonly string[] = [],
+) {
+	const cleared = await inChunks(
+		faces.map((face) => face.id),
+		(part) =>
+			db
+				.updateTable("person")
+				.set({ avatar_face_id: null })
+				.where("avatar_face_id", "in", part)
+				.returning("id")
+				.execute(),
+	);
+	const owners = faces.map((face) => face.person_id).filter((id) => id !== null);
+	await advancePeople(db, at, [...alsoChanged, ...owners, ...cleared.map((row) => row.id)]);
+}
+
 /** Removes a portrait photo and its faces. Image bytes are swept later with other unused blobs. */
 export async function deletePersonPhoto(
 	ctx: Pick<AppContext, "db" | "now">,
@@ -1085,30 +1119,19 @@ export async function deletePersonPhoto(
 			.select(["id", "person_id"])
 			.where("person_photo_id", "=", photoId)
 			.execute();
-		const faceIds = faces.map((face) => face.id);
-		await inChunks(faceIds, async (part) => {
-			await tx
-				.updateTable("person")
-				.set({ avatar_face_id: null })
-				.where("avatar_face_id", "in", part)
-				.execute();
-			await tx.deleteFrom("face_rejection").where("face_id", "in", part).execute();
-			return [];
-		});
-		for (const faceId of faceIds) {
+		await clearAvatarsForRemovedFaces(
+			tx,
+			at,
+			faces,
+			photo.person_id === null ? [] : [photo.person_id],
+		);
+		for (const { id: faceId } of faces) {
 			await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(faceId) }, "dismissed", {
 				reason: "photo_deleted",
 			});
 		}
-		await tx.deleteFrom("face").where("person_photo_id", "=", photoId).execute();
+		// Faces and their rejections cascade with the photo.
 		await tx.deleteFrom("person_photo").where("id", "=", photoId).execute();
-		if (photo.person_id !== null) {
-			await tx
-				.updateTable("person")
-				.set({ updated_at: at })
-				.where("id", "=", photo.person_id)
-				.execute();
-		}
 		await recordChange(tx, at, {
 			groupId: newId(),
 			actor,
@@ -1146,7 +1169,7 @@ export async function applyFaceDecision(
 		let candidates: FaceCandidate[] = [];
 		switch (decision.action) {
 			case "assign":
-				// Moving a face must also clear its former owner's explicit avatar choice.
+				// Keep both decisions in the change log for an explicit move.
 				if (previous !== null && previous !== decision.personId) {
 					await unassignFace(tx, at, faceId, change);
 				}
@@ -1204,12 +1227,7 @@ export async function removeUnmatchedFace(ctx: AppContext, faceId: string, actor
 			throw new AppError("conflict", "This face is no longer unmatched");
 		}
 		const personId = face.person_id;
-		await tx
-			.updateTable("person")
-			.set({ avatar_face_id: null })
-			.where("avatar_face_id", "=", faceId)
-			.execute();
-		await tx.updateTable("person").set({ updated_at: at }).where("id", "=", personId).execute();
+		await clearAvatarsForRemovedFaces(tx, at, [face]);
 		await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(face.id) }, "dismissed", {
 			reason: "face_deleted",
 		});

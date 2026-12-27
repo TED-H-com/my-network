@@ -1,8 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import type { SessionState } from "../../shared/api.ts";
 import { queryKeys } from "../data/keys.ts";
 import { sessionApi } from "../data/session.ts";
+import { useSubmission } from "../data/submission.ts";
 import { useT } from "../i18n/index.tsx";
 import { Button, TextField } from "../ui/index.ts";
 import { signInError } from "./Login.tsx";
@@ -29,7 +30,7 @@ export function Setup() {
 	const [again, setAgain] = useState("");
 	const [checked, setChecked] = useState(false);
 	const problem = passphraseProblem(passphrase, again, minLength);
-	const setup = useMutation({
+	const setup = useSubmission({
 		mutationFn: () => sessionApi.setup({ code: code.trim(), passphrase }),
 		onSuccess: (state: SessionState) => {
 			setPassphrase("");
@@ -58,6 +59,7 @@ export function Setup() {
 			<p className="text-sm text-ink-secondary">{t("auth.setupIntro")}</p>
 			<form className="flex flex-col gap-4" onSubmit={submit} noValidate>
 				<TextField
+					disabled={setup.isPending}
 					label={t("auth.setupCode")}
 					hint={t("auth.setupWhereIsCode")}
 					placeholder={t("auth.setupCodePlaceholder")}
@@ -71,6 +73,7 @@ export function Setup() {
 					error={setup.isError ? signInError(t, setup.error, false) : undefined}
 				/>
 				<TextField
+					disabled={setup.isPending}
 					label={t("auth.newPassphrase")}
 					hint={t("auth.newPassphraseHint", { min: minLength })}
 					type="password"
@@ -85,6 +88,7 @@ export function Setup() {
 					}
 				/>
 				<TextField
+					disabled={setup.isPending}
 					label={t("auth.confirmPassphrase")}
 					type="password"
 					autoComplete="new-password"
