@@ -36,6 +36,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { laterRoleMergeLink, personUndoMessage } from "../people/Undo.tsx";
 import { Corrections } from "./Corrections.tsx";
 import { googleValue } from "./google.ts";
 import { byCategory, scanMessage } from "./logic.ts";
@@ -651,7 +652,7 @@ function Question({
 			);
 	}, [position]);
 	const undo = useChange(peopleApi.unmerge, (result) =>
-		toast.success(t(result.googleContactDeleted ? "people.undoGoogleDeleted" : "overview.undone")),
+		toast.success(personUndoMessage(t, result), { durationMs: 12000 }),
 	);
 	const change = useChange(
 		(answer: ReviewAnswer) => overviewApi.answer(item.id, answer),
@@ -669,7 +670,9 @@ function Question({
 						onClick: () => {
 							void undo
 								.mutateAsync({ mergedId: merged, mergeId })
-								.catch((error: Error) => toast.error(error.message));
+								.catch((error: Error) =>
+									toast.error(laterRoleMergeLink(t, error, answer.keepPersonId) ?? error.message),
+								);
 						},
 					},
 				});

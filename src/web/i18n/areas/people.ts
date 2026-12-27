@@ -128,6 +128,9 @@ export const peopleZh = {
 	merge: "與其他聯絡人合併",
 	combine: "確認合併",
 	undo: "取消合併",
+	undoKeptAdditions: "合併後新增的身分資料與名片連結仍留在保留的聯絡人名下。",
+	undoSkippedCards: "部分名片的歸屬或連結已變更，這次未還原。",
+	undoLaterRoleMerge: "轉入的身分後來又合併了。請先復原該次身分合併。",
 	undoGoogleDeleted:
 		"已取消合併。原本的 Google 聯絡人已刪除，下次傳送時若包含這位聯絡人，就會在 Google 新增一筆。",
 	undoPrompt: "將兩筆聯絡人資料分開，移回合併時轉入的資料。",
@@ -373,6 +376,10 @@ export const peopleEn = {
 	merge: "Merge with another contact",
 	combine: "Confirm merge",
 	undo: "Undo merge",
+	undoKeptAdditions:
+		"Role details and card links added after the merge stayed with the contact you kept.",
+	undoSkippedCards: "Some cards changed owners or links. Those changes were left in place.",
+	undoLaterRoleMerge: "A transferred role was merged later. Undo that role merge first.",
 	undoGoogleDeleted:
 		"Merge undone. The original Google contact was deleted. The next send that includes this person will create a new Google contact.",
 	undoPrompt: "Separate the contacts and return the records moved during the merge.",
