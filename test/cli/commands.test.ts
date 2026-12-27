@@ -460,7 +460,7 @@ it("fails doctor when the data path is a regular file", async () => {
 
 describe("Google commands", () => {
 	const mock = useMockUpstream();
-	it("prints credential-free status and sends through the worker without a running server", async () => {
+	async function connectGoogle() {
 		const env = {
 			MYNETWORK_TEST_GOOGLE_ORIGIN: mock().url,
 			MYNETWORK_PUBLIC_URL: "http://localhost",
@@ -484,6 +484,33 @@ describe("Google commands", () => {
 		} finally {
 			await runtime.close();
 		}
+		return env;
+	}
+	it("explains the Google lease in send and status output", async () => {
+		const env = await connectGoogle();
+		const runtime = await createRuntime(loadConfig(env, { dataDir: dir, faceModels: "off" }));
+		try {
+			const { ctx } = runtime;
+			const { queueSend } = await import("../../src/server/google/jobs.ts");
+			const { id } = await queueSend(ctx);
+			await ctx.db.updateTable("job").set({ attempts: 3 }).where("id", "=", id).execute();
+			await ctx.db
+				.insertInto("auth_secret")
+				.values({ key: "google_busy", value_json: "review", updated_at: ctx.now().toISOString() })
+				.execute();
+		} finally {
+			await runtime.close();
+		}
+		const message = "A Google Contacts send is running. Try again when it finishes.";
+		expect((await cli(["google", "send"], { env }, 1)).stderr).toContain(message);
+		expect(JSON.parse((await cli(["google", "status"], { env })).stdout).last).toMatchObject({
+			error: "busy",
+			reason: "google_busy",
+			message,
+		});
+	});
+	it("prints credential-free status and sends through the worker without a running server", async () => {
+		const env = await connectGoogle();
 		const { stdout } = await cli(["google", "status"], { env });
 		expect(JSON.parse(stdout)).toMatchObject({
 			connected: true,

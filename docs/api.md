@@ -19,6 +19,9 @@ Application errors use JSON, for example
 - 413 `payload_too_large`, 415 `unsupported_media`, 429 `rate_limited` or `quota_exceeded`
 - 500 `internal`, 502 `upstream_failed`, 503 `busy`, 504 `upstream_timeout`
 
+A Google Contacts operation can return 503 `busy` with `details.reason` set to `google_busy`. Try again when the send finishes. If retries run out, Google status includes `last.reason` and `last.message`.
+Google conflict questions show only differing entries and subfields in `mine` and `google`. The `mine` side reflects the proposed write.
+
 See [request and response schemas](../src/shared/api.ts) and [error codes](../src/shared/errors.ts).
 `GET /api/events` streams server-sent events (SSE). Fetch changed records separately.
 For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.md#api-and-mcp).
@@ -197,7 +200,7 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 | GET | `/api/google/status` | read | Check the connected account, selection, send status and conflicts. |
 | POST | `/api/google/start` | owner | Start Google OAuth with new or saved client credentials. |
 | GET | `/api/google/authorize` | owner | Redirect the current session to Google for consent. |
-| GET | `/api/google/callback` | owner | Complete Google authorization and redirect to settings. |
+| GET | `/api/google/callback` | owner | Complete Google authorization and redirect to settings. A running send redirects the browser with `authorization=busy`. |
 | POST | `/api/google/start-over` | owner | Clear local links and pending creates to start over with the confirmed account. |
 | POST | `/api/google/disconnect` | owner | Disconnect the Google account and remove its local refresh token. |
 | PUT | `/api/google/options` | owner | Set the contact selection and daily sending preference. |

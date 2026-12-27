@@ -11,6 +11,7 @@ import {
 	organizationListSchema,
 	organizationSaveSchema,
 	organizationsQuerySchema,
+	type ReviewQuery,
 	readWaitingResultSchema,
 	reviewQuerySchema,
 	settingsSchema,
@@ -28,7 +29,7 @@ import {
 	reviewAnswerSchema,
 	reviewListSchema,
 } from "../../shared/review-answer.ts";
-import type { ReviewKind } from "../../shared/vocab.ts";
+
 import { jsonBody, queryString, request, requestNoContent } from "./client.ts";
 import { type QueryKeyRoot, queryKeys } from "./keys.ts";
 
@@ -66,7 +67,7 @@ export const overviewApi = {
 	startDuplicateScan: () => request(duplicateScan, duplicateScanSchema, post),
 	cancelDuplicateScan: (id: string) =>
 		request(`${duplicateScan}/${encodeURIComponent(id)}/cancel`, duplicateScanSchema, post),
-	review: (kind?: ReviewKind, cursor?: string) =>
+	review: (kind?: ReviewQuery["kind"], cursor?: string) =>
 		request(
 			`/api/review${queryString(reviewQuerySchema.parse({ kind, cursor, limit: 10 }))}`,
 			reviewListSchema,
@@ -133,7 +134,7 @@ export function useOrganizations(filters: OrgFilters) {
 		getNextPageParam: (page) => page.nextCursor,
 	});
 }
-export function useReview(kind: ReviewKind | undefined) {
+export function useReview(kind: ReviewQuery["kind"]) {
 	return useInfiniteQuery({
 		queryKey: [...queryKeys.review, "overview", kind],
 		initialPageParam: undefined as string | undefined,

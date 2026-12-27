@@ -40,7 +40,13 @@ function Connect({ state }: { state: GoogleStatus }) {
 			{state.reconnect && <p role="alert">{t("admin.googleReconnect")}</p>}
 			{authorization && (
 				<p role="alert">
-					{t(authorization === "email" ? "admin.googleEmailScope" : "admin.googleDenied")}
+					{t(
+						authorization === "busy"
+							? "admin.googleBusy"
+							: authorization === "email"
+								? "admin.googleEmailScope"
+								: "admin.googleDenied",
+					)}
 				</p>
 			)}
 			<p>{t(state.configured ? "admin.googleReuse" : "admin.googleSetup")}</p>
@@ -302,6 +308,7 @@ export function Google() {
 											created: last.created,
 											updated: last.updated,
 											unchanged: last.unchanged,
+											skipped: last.skipped,
 											conflicts: last.conflicts,
 											failed: last.failed,
 										})}
@@ -309,13 +316,15 @@ export function Google() {
 									{last.error && (
 										<p role="alert">
 											{t(
-												last.error === "rate_limited"
-													? "admin.googleQuota"
-													: last.error === "not_configured"
-														? "admin.googleReconnect"
-														: last.error === "not_found"
-															? "admin.googleMissing"
-															: "admin.googleError",
+												last.reason === "google_busy"
+													? "admin.googleBusy"
+													: last.error === "rate_limited"
+														? "admin.googleQuota"
+														: last.error === "not_configured"
+															? "admin.googleReconnect"
+															: last.error === "not_found"
+																? "admin.googleMissing"
+																: "admin.googleError",
 											)}{" "}
 											{last.httpStatus && `HTTP ${last.httpStatus}`}
 										</p>
@@ -325,7 +334,7 @@ export function Google() {
 								<p>{t("admin.googleNever")}</p>
 							)}
 							{state.conflicts > 0 && !state.accountMismatch && (
-								<Link href="/review?kind=google_conflict" className="text-brand-700 underline">
+								<Link href="/review?kind=google" className="text-brand-700 underline">
 									{t("admin.googleConflicts", { count: state.conflicts })}
 								</Link>
 							)}

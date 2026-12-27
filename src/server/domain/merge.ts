@@ -2,6 +2,7 @@ import { matchKey, organizationKey } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject } from "../../shared/review.ts";
+import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type {
 	ContactPointTable,
@@ -558,7 +559,7 @@ async function inheritGoogleLink(tx: Tx, { keptId, mergedId }: MergePair) {
 
 async function moveOpenReviews(tx: Tx, { keptId, mergedId }: MergePair, at: string) {
 	// A conflict must compare the merged values on the next send.
-	await closeReviewItems(tx, at, { personId: mergedId, kind: "google_conflict" }, "dismissed", {
+	await closeReviewItems(tx, at, { personId: mergedId, kind: GOOGLE_REVIEW_KINDS }, "dismissed", {
 		keptId,
 	});
 	const reviewItemIds = (
@@ -726,7 +727,7 @@ async function returnGoogleLink(tx: Tx, { keptId, mergedId }: MergePair, at: str
 		.set({ person_id: mergedId })
 		.where("person_id", "=", keptId)
 		.execute();
-	await closeReviewItems(tx, at, { personId: keptId, kind: "google_conflict" }, "dismissed", {
+	await closeReviewItems(tx, at, { personId: keptId, kind: GOOGLE_REVIEW_KINDS }, "dismissed", {
 		mergedId,
 	});
 }

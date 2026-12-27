@@ -34,6 +34,7 @@ import {
 	useToast,
 } from "../../ui/index.ts";
 import { Corrections } from "./Corrections.tsx";
+import { googleValue } from "./google.ts";
 import { byCategory, scanMessage } from "./logic.ts";
 import { linkStyle, More, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
 
@@ -416,10 +417,10 @@ function History({ payload, answer }: { payload: TitleHistoryPayload; answer: An
 
 function GoogleConflict({ item, answer }: { item: ReviewItem; answer: Answer }) {
 	const t = useT();
+	const { language } = useLanguage();
 	const payload = reviewPayloadSchemas.google_conflict.parse(item.payload);
-	const [deferred, setDeferred] = useState(false);
+
 	const choose = (decision: "send_mine" | "keep_google" | "later") => {
-		setDeferred(decision === "later");
 		answer({ action: "google_conflict", decision, etag: payload.etag, hash: payload.hash });
 	};
 	return (
@@ -433,6 +434,7 @@ function GoogleConflict({ item, answer }: { item: ReviewItem; answer: Answer }) 
 							{(
 								[
 									"name",
+									"nickname",
 									"organization",
 									"phones",
 									"emails",
@@ -443,16 +445,14 @@ function GoogleConflict({ item, answer }: { item: ReviewItem; answer: Answer }) 
 								] as const
 							).map((key) => {
 								const value = payload[side][key];
-								const changed =
-									JSON.stringify(payload.mine[key]) !== JSON.stringify(payload.google[key]);
-								if (!value.length && !changed) return null;
+								if (value === undefined) return null;
 								return (
 									<div key={key}>
-										<dt className={changed ? "font-semibold text-brand-700" : "text-ink-secondary"}>
+										<dt className="font-semibold text-brand-700">
 											{t(`overview.googleFields.${key}`)}
 										</dt>
 										<dd className="whitespace-pre-wrap break-words">
-											{(Array.isArray(value) ? value.join("\n") : value) || "—"}
+											{googleValue(value, language) || "—"}
 										</dd>
 									</div>
 								);
@@ -470,13 +470,33 @@ function GoogleConflict({ item, answer }: { item: ReviewItem; answer: Answer }) 
 					{t("overview.googleLater")}
 				</Button>
 			</div>
-			{deferred && <p role="status">{t("overview.googleDeferred")}</p>}
+			{payload.deferred && <p role="status">{t("overview.googleDeferred")}</p>}
+		</>
+	);
+}
+
+function GoogleDeleted({ item, answer }: { item: ReviewItem; answer: Answer }) {
+	const t = useT();
+	const { resourceName } = reviewPayloadSchemas.google_deleted.parse(item.payload);
+	const choose = (decision: "stop" | "recreate") =>
+		answer({ action: "google_deleted", resourceName, decision });
+	return (
+		<>
+			<p>{t("overview.googleDeleted")}</p>
+			<div className="flex flex-wrap gap-2">
+				<Button onClick={() => choose("stop")}>{t("overview.googleStop")}</Button>
+				<Button variant="secondary" onClick={() => choose("recreate")}>
+					{t("overview.googleRecreate")}
+				</Button>
+			</div>
 		</>
 	);
 }
 
 function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; answer: Answer }) {
 	switch (item.kind) {
+		case "google_deleted":
+			return <GoogleDeleted item={item} answer={answer} />;
 		case "google_conflict":
 			return <GoogleConflict item={item} answer={answer} />;
 		case "field_uncertain":
@@ -602,13 +622,15 @@ function Question({
 				error={change.error}
 				reload={reload}
 				description={
-					item.kind === "google_conflict"
+					item.kind === "google_conflict" || item.kind === "google_deleted"
 						? t(
-								change.error instanceof ApiError && change.error.code === "conflict"
-									? "overview.googleStale"
-									: change.error instanceof ApiError && change.error.code === "not_configured"
-										? "admin.googleReconnect"
-										: "admin.googleError",
+								change.error instanceof ApiError && change.error.reason === "google_busy"
+									? "admin.googleBusy"
+									: change.error instanceof ApiError && change.error.code === "conflict"
+										? "overview.googleStale"
+										: change.error instanceof ApiError && change.error.code === "not_configured"
+											? "admin.googleReconnect"
+											: "admin.googleError",
 							)
 						: undefined
 				}
@@ -625,7 +647,7 @@ function Question({
 				) : (
 					<p>{t("overview.missing")}</p>
 				)}
-				{item.kind !== "google_conflict" && (
+				{item.kind !== "google_conflict" && item.kind !== "google_deleted" && (
 					<Button
 						variant="ghost"
 						size="sm"
@@ -697,7 +719,7 @@ export default function Review() {
 	const search = new URLSearchParams(useSearch());
 	const filter = search.get("kind");
 	const focusId = search.get("id");
-	const kind = REVIEW_KINDS.find((value) => value === filter);
+	const kind = filter === "google" ? "google" : REVIEW_KINDS.find((value) => value === filter);
 	const query = useReview(kind);
 	const pages = query.data?.pages;
 	// A link to one question (from a person page) brings it into view once it has loaded.
@@ -719,10 +741,13 @@ export default function Review() {
 				label={t("overview.filter")}
 				placeholder={t("overview.all")}
 				onValueChange={(next) => navigate(next ? `/review?kind=${next}` : "/review")}
-				options={REVIEW_KINDS.map((value) => ({
-					value,
-					label: t(`overview.kind.${value}`) + (counts?.[value] ? ` · ${counts[value]}` : ""),
-				}))}
+				options={[
+					{ value: "google", label: t("admin.google") },
+					...REVIEW_KINDS.map((value) => ({
+						value,
+						label: t(`overview.kind.${value}`) + (counts?.[value] ? ` · ${counts[value]}` : ""),
+					})),
+				]}
 			/>
 			<Status query={query} />
 			{pages?.[0]?.items.length === 0 && (

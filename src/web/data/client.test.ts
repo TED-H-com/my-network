@@ -15,6 +15,20 @@ describe("queryString", () => {
 
 describe("errorFromResponse", () => {
 	it.each([
+		["zh-TW", "正在傳送至 Google 聯絡人，請等傳送完成後再試一次。"],
+		["en", "A Google Contacts send is running. Try again when it finishes."],
+	] as const)("explains the Google lease in %s", (language, message) => {
+		vi.stubGlobal("document", { documentElement: { lang: toHtmlLang(language) } });
+		try {
+			expect(
+				errorFromResponse(503, { error: { code: "busy", details: { reason: "google_busy" } } }),
+			).toMatchObject({ message, reason: "google_busy" });
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it.each([
 		["zh-TW", "另一個「我的人脈」程序正在寫入資料庫，請稍後再試。"],
 		["en", "Another My Network process is writing to the database. Try again in a moment."],
 	] as const)("explains a busy write in %s", (language, message) => {

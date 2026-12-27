@@ -19,6 +19,9 @@
 - 413 `payload_too_large`、415 `unsupported_media`、429 `rate_limited` 或 `quota_exceeded`
 - 500 `internal`、502 `upstream_failed`、503 `busy`、504 `upstream_timeout`
 
+Google 聯絡人操作可能回傳 503 `busy`，此時若 `details.reason` 為 `google_busy`，請等傳送完成後再試。若已用完重試次數，Google 狀態會包含 `last.reason` 和 `last.message`。
+Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄位。`mine` 顯示預計寫入的內容。
+
 請參閱[請求與回應格式](../src/shared/api.ts)和[錯誤代碼](../src/shared/errors.ts)。
 `GET /api/events` 透過伺服器傳送事件（SSE）提供通知，異動後的資料需另行查詢。
 `POST /api/mcp` 的設定方式與各工具所需的權限請見 [API 與 MCP](../README.md#api-與-mcp)。
@@ -197,7 +200,7 @@
 | GET | `/api/google/status` | read | 查詢連結的帳戶、傳送範圍、傳送狀態與衝突筆數。 |
 | POST | `/api/google/start` | owner | 使用新的或已儲存的用戶端憑證啟動 Google OAuth 授權。 |
 | GET | `/api/google/authorize` | owner | 將目前的瀏覽器工作階段重新導向 Google 授權頁面。 |
-| GET | `/api/google/callback` | owner | 完成 Google 授權並重新導向設定頁面。 |
+| GET | `/api/google/callback` | owner | 完成 Google 授權並重新導向設定頁面。若正在傳送，瀏覽器重新導向時會帶入 `authorization=busy`。 |
 | POST | `/api/google/start-over` | owner | 清除本機連結與待確認的新增紀錄，改用已確認的帳戶重新開始。 |
 | POST | `/api/google/disconnect` | owner | 中斷 Google 帳戶連結並移除本機的更新權杖。 |
 | PUT | `/api/google/options` | owner | 依標籤選取聯絡人或納入所有使用中的聯絡人，並設定是否每天傳送。 |

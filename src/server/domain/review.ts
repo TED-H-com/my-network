@@ -3,7 +3,12 @@ import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { ReviewItem } from "../../shared/model.ts";
 import { type ReviewPayloads, reviewPayloadSchemas } from "../../shared/review.ts";
-import { REVIEW_KINDS, type ReviewKind, type ReviewStatus } from "../../shared/vocab.ts";
+import {
+	GOOGLE_REVIEW_KINDS,
+	REVIEW_KINDS,
+	type ReviewKind,
+	type ReviewStatus,
+} from "../../shared/vocab.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
 
 /**
@@ -109,7 +114,7 @@ export async function askReviewItem<K extends ReviewKind>(
 
 export interface ReviewFilter {
 	ids?: readonly string[];
-	kind?: ReviewKind;
+	kind?: ReviewKind | readonly ReviewKind[];
 	cardId?: string;
 	personId?: string;
 	subjectKey?: string;
@@ -137,7 +142,12 @@ export async function closeReviewItems(
 		.set({ status, resolution_json: JSON.stringify(resolution ?? {}), resolved_at: at })
 		.where("status", "=", "open");
 	if (filter.ids !== undefined) query = query.where("id", "in", [...filter.ids]);
-	if (filter.kind !== undefined) query = query.where("kind", "=", filter.kind);
+	if (filter.kind !== undefined)
+		query = query.where(
+			"kind",
+			"in",
+			typeof filter.kind === "string" ? [filter.kind] : filter.kind,
+		);
 	if (filter.cardId !== undefined) query = query.where("card_id", "=", filter.cardId);
 	if (filter.personId !== undefined) query = query.where("person_id", "=", filter.personId);
 	if (filter.subjectKey !== undefined) query = query.where("subject_key", "=", filter.subjectKey);
@@ -185,7 +195,8 @@ export async function listReviewItems(
 		.where("status", "=", query.status)
 		.orderBy("id", "desc")
 		.limit(query.limit + 1);
-	if (query.kind !== undefined) select = select.where("kind", "=", query.kind);
+	if (query.kind === "google") select = select.where("kind", "in", GOOGLE_REVIEW_KINDS);
+	else if (query.kind !== undefined) select = select.where("kind", "=", query.kind);
 	if (query.cursor !== undefined) select = select.where("id", "<", query.cursor);
 	const rows = await select.execute();
 	const page = rows.slice(0, query.limit);

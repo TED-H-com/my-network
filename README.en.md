@@ -265,7 +265,7 @@ a warning you can accept for your own app. For your account alone,
 
 Settings, `google status` and `get_google_sync_status` show the connected account. If the links belong to a
 different account, you’ll see both addresses. Sending pauses until you reconnect the original account or confirm
-**Start over with this account** in Settings. Starting over forgets local links, closes open Google conflicts
+**Start over with this account** in Settings. Starting over forgets local links, closes open Google questions
 and clears pending creates. The original Google contacts stay in place. The next send creates all selected
 contacts in the new account.
 
@@ -273,16 +273,32 @@ Google receives all Google CSV fields for the people you select, including bilin
 organization, department, titles, current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
 vCard metadata are sent. The first send creates new contacts even if you imported a CSV earlier. Later sends
-update linked contacts only when those fields change.
+update only entries edited here and keep entries added in Google. Changing the export language updates
+only entries that still match what My Network sent. It leaves Google edits and versions you kept alone.
+
+My Network writes given, middle and family names, phonetic family name, prefix and suffix, the nickname value,
+and the primary organization’s name, department and title. It writes type and value for phones, email and URLs,
+type, formatted address and street for addresses, and the notes value as plain text. It keeps other Google
+details, including extra organizations and additional properties on matching contact values. When a name
+changes, Google rebuilds the full name from its parts.
+
+As long as the organization name matches, My Network sends only the parts you change here and keeps Google’s
+other edits. When you change jobs, it puts the new organization first and automatically removes the old one
+only if Google still has it as agreed, with no added details. If Google already lists an organization with
+the new name once, Review asks which version to keep instead of adding a second one.
 
 My Network stores a marker on each Google label it manages. If a label already has a tag’s name, My Network
 adopts it and adds the marker. On the next send, renaming a tag renames its label. Deleting or merging a tag
 removes the old label from linked contacts and a merge applies the remaining tag’s label. Empty labels stay
-in Google. Stars and labels without a marker are preserved.
+in Google. My Network maintains My Contacts membership and keeps stars and unmarked labels.
 
-Review shows both versions only if Google’s copy of the fields being sent also changed.
-**Send mine** replaces the displayed fields, **Keep Google’s** leaves both copies alone and **Decide later**
-keeps the question open. Archiving, deleting or deselecting a person stops sends. Nothing is deleted in Google.
+When edits conflict, Review shows what **Send mine** would change. **Keep Google’s** remembers your choice
+until you edit that entry here again. **Decide later** keeps
+the question open and skips the person on subsequent sends. Matching edits need no decision.
+
+If a linked contact disappears from Google, choose **Keep here and stop sending** or **Create again at the
+next send**. Both keep the person here. Archiving, deleting or deselecting a person here stops sends and
+leaves the Google contact in place.
 
 Disconnect removes the local refresh token even if Google cannot revoke access. In that case remove access
 in your Google Account. Backups include links and encrypted credentials. Restore clears unusable credentials
