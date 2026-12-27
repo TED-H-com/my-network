@@ -48,6 +48,9 @@ export class IndexedUploads implements Storage {
 			db.close();
 		}
 	}
+	count(): Promise<number> {
+		return this.transaction("readonly", (store) => store.count());
+	}
 	list(): Promise<Upload[]> {
 		return this.transaction("readonly", (store) => store.getAll());
 	}
@@ -253,4 +256,10 @@ export function uploadCard(item: Upload) {
 	});
 }
 
-export const uploads = new UploadQueue(new IndexedUploads(), uploadCard);
+const storage = new IndexedUploads();
+export const uploads = new UploadQueue(storage, uploadCard);
+
+/** Another tab may be uploading, or the first queue scan may still be waiting on its lock. */
+export function unsentCount(): Promise<number> {
+	return storage.count().catch(() => uploads.snapshot().items.length);
+}

@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { Copy, KeyRound, Monitor } from "lucide-react";
-import { useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import {
 	type ApiToken,
 	type ApiTokenCreate,
 	apiTokenCreateSchema,
 	type DeviceSession,
 } from "../../../shared/api.ts";
+import { SessionContext } from "../../app/AuthGate.tsx";
 import { admin } from "../../data/admin.ts";
 import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
@@ -24,7 +25,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
-import { Failure, Loaded, Save, useAction, useOnline } from "./common.tsx";
+import { Failure, Loaded, Save, signOutDescription, useAction, useOnline } from "./common.tsx";
 import { deviceLabel, mcpConfig, timestamp } from "./logic.ts";
 
 function CopyField({
@@ -258,14 +259,15 @@ function Device({ device }: { device: DeviceSession }) {
 				loading={end.isPending}
 				disabled={!online}
 				onClick={async () => {
+					const message = t("admin.endHint", {
+						device: device.current
+							? t("admin.thisDevice")
+							: deviceLabel(device.userAgent) || t("admin.unknown"),
+					});
 					if (
 						await confirm({
 							title: t("admin.end"),
-							description: t("admin.endHint", {
-								device: device.current
-									? t("admin.thisDevice")
-									: deviceLabel(device.userAgent) || t("admin.unknown"),
-							}),
+							description: device.current ? await signOutDescription(t, message) : message,
 							tone: "danger",
 						})
 					)
@@ -319,74 +321,70 @@ export function Devices() {
 }
 export function Passphrase() {
 	const t = useT();
-	const session = useQuery({ queryKey: queryKeys.session, queryFn: admin.session });
+	const session = useContext(SessionContext);
 	const [current, setCurrent] = useState("");
 	const [next, setNext] = useState("");
 	const [again, setAgain] = useState("");
 	const confirm = useConfirm();
 	const change = useAction(() => admin.change({ current, next }), "settings", true);
+	if (!session) return null;
+	const { loginMethod, passphraseMinLength: min } = session;
+	if (loginMethod === "supabase") return t("auth.setupNotNeeded");
+	const problem = passphraseProblem(next, again, min);
 	return (
-		<Loaded query={session}>
-			{({ loginMethod, passphraseMinLength: min }) => {
-				if (loginMethod === "supabase") return t("auth.setupNotNeeded");
-				const problem = passphraseProblem(next, again, min);
-				return (
-					<>
-						<fieldset className="grid min-w-0 grid-cols-1 gap-4" disabled={change.isPending}>
-							<TextField
-								label={t("admin.current")}
-								type="password"
-								maxLength={2000}
-								autoComplete="current-password"
-								value={current}
-								onValueChange={setCurrent}
-								error={
-									change.error &&
-									(change.error instanceof ApiError && change.error.reason === "wrong_passphrase"
-										? t("auth.wrongPassphrase")
-										: signInError(t, change.error, false))
-								}
-							/>
-							<TextField
-								label={t("admin.next")}
-								type="password"
-								maxLength={2000}
-								autoComplete="new-password"
-								value={next}
-								onValueChange={setNext}
-								hint={t("auth.newPassphraseHint", { min })}
-								error={next && problem === "too_short" && t("auth.passphraseTooShort", { min })}
-							/>
-							<TextField
-								label={t("auth.confirmPassphrase")}
-								type="password"
-								maxLength={2000}
-								autoComplete="new-password"
-								value={again}
-								onValueChange={setAgain}
-								error={again && problem === "mismatch" && t("auth.passphraseMismatch")}
-							/>
-						</fieldset>
-						{(!current || !!problem) && <p>{t("admin.passwords")}</p>}
-						<Save
-							pending={change.isPending}
-							disabled={!current || !!problem}
-							label={t("admin.change")}
-							onClick={async () => {
-								if (await confirm({ title: t("admin.change"), description: t("admin.changeHint") }))
-									change.mutate(undefined, {
-										onSuccess: () => {
-											setCurrent("");
-											setNext("");
-											setAgain("");
-										},
-									});
-							}}
-						/>
-					</>
-				);
-			}}
-		</Loaded>
+		<>
+			<fieldset className="grid min-w-0 grid-cols-1 gap-4" disabled={change.isPending}>
+				<TextField
+					label={t("admin.current")}
+					type="password"
+					maxLength={2000}
+					autoComplete="current-password"
+					value={current}
+					onValueChange={setCurrent}
+					error={
+						change.error &&
+						(change.error instanceof ApiError && change.error.reason === "wrong_passphrase"
+							? t("auth.wrongPassphrase")
+							: signInError(t, change.error, false))
+					}
+				/>
+				<TextField
+					label={t("admin.next")}
+					type="password"
+					maxLength={2000}
+					autoComplete="new-password"
+					value={next}
+					onValueChange={setNext}
+					hint={t("auth.newPassphraseHint", { min })}
+					error={next && problem === "too_short" && t("auth.passphraseTooShort", { min })}
+				/>
+				<TextField
+					label={t("auth.confirmPassphrase")}
+					type="password"
+					maxLength={2000}
+					autoComplete="new-password"
+					value={again}
+					onValueChange={setAgain}
+					error={again && problem === "mismatch" && t("auth.passphraseMismatch")}
+				/>
+			</fieldset>
+			{(!current || !!problem) && <p>{t("admin.passwords")}</p>}
+			<Save
+				pending={change.isPending}
+				disabled={!current || !!problem}
+				label={t("admin.change")}
+				onClick={async () => {
+					if (await confirm({ title: t("admin.change"), description: t("admin.changeHint") }))
+						change.mutate(undefined, {
+							onSuccess: () => {
+								setCurrent("");
+								setNext("");
+								setAgain("");
+							},
+						});
+				}}
+			/>
+		</>
 	);
 }
 

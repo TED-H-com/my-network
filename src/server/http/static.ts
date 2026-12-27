@@ -58,6 +58,13 @@ export function webClient(webDir: string): MiddlewareHandler {
 
 		const body = await readFile(file);
 		const hashed = file.startsWith(join(root, "assets") + sep);
+		// The worker fetches its own shell. Sandboxing it breaks navigations it handles in Chrome.
+		if (file === join(root, "sw.js")) {
+			c.header(
+				"Content-Security-Policy",
+				"default-src 'none'; connect-src 'self'; frame-ancestors 'none'",
+			);
+		}
 		const headers = {
 			"Content-Type": MIME[extname(file).toLowerCase()] ?? "application/octet-stream",
 			"Cache-Control": hashed ? "public, max-age=31536000, immutable" : "no-cache",

@@ -19,6 +19,8 @@ export default function globalSetup(): void {
 		[
 			join(REPO_ROOT, "node_modules/vite/bin/vite.js"),
 			"build",
+			"--mode",
+			"e2e",
 			"--outDir",
 			e2eWebDir(),
 			"--emptyOutDir",

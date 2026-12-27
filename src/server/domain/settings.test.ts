@@ -100,6 +100,26 @@ describe("settings", () => {
 		});
 	});
 
+	it.each([
+		["https://Host.test/Team", "HTTPS://HOST.TEST/Team///", null, "original"],
+		["https://host.test/Team", "https://host.test/team", null, ""],
+		["https://host.test", "http://host.test", null, ""],
+		["https://host.test", "https://other.test", null, ""],
+		["https://host.test", "https://other.test", "replacement", "replacement"],
+		[null, "https://host.test", null, ""],
+		["https://host.test", null, null, ""],
+	] as const)(
+		"binds the key to the server when changing %s to %s with key %s",
+		async (before, baseUrl, apiKey, expected) => {
+			const { ctx } = runtime;
+			const settings = { provider: "openai", model: "test" } as const;
+			await saveAiSettings(ctx, { ...settings, baseUrl: before, apiKey: "original" });
+			const view = await saveAiSettings(ctx, { ...settings, baseUrl, apiKey });
+			expect(view.hasApiKey).toBe(Boolean(expected));
+			expect((await resolveLlmSettings(ctx))?.apiKey).toBe(expected);
+		},
+	);
+
 	it("lets the environment override stored settings and refuses edits then", async () => {
 		const env = await createTestRuntime({
 			MYNETWORK_AI_PROVIDER: "anthropic",
