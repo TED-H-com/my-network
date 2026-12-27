@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { ZodError } from "zod";
+import { sqliteBusyError } from "../server/db/errors.ts";
 import { appVersion } from "../server/version.ts";
-import { AppError } from "../shared/errors.ts";
 import { aiCommands } from "./commands/ai.ts";
 import { authCommands } from "./commands/auth.ts";
 import { backupCommands } from "./commands/backup.ts";
@@ -39,11 +39,12 @@ evalCommand(program);
 modelCommands(program);
 doctorCommand(program);
 
-program.parseAsync(process.argv).catch((error: unknown) => {
+program.parseAsync(process.argv).catch((cause: unknown) => {
+	const error = sqliteBusyError(cause) ?? cause;
 	const message =
 		error instanceof ZodError
 			? error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join(", ")
-			: error instanceof AppError || error instanceof Error
+			: error instanceof Error
 				? error.message
 				: String(error);
 	process.stderr.write(`mynetwork: ${message}\n`);

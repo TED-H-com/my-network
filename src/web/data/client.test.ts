@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { toHtmlLang } from "../i18n/index.tsx";
 import { ApiError, errorFromResponse, queryString } from "./client.ts";
 
 describe("queryString", () => {
@@ -13,6 +14,26 @@ describe("queryString", () => {
 });
 
 describe("errorFromResponse", () => {
+	it.each([
+		["zh-TW", "另一個「我的人脈」程序正在寫入資料庫，請稍後再試。"],
+		["en", "Another My Network process is writing to the database. Try again in a moment."],
+	] as const)("explains a busy write in %s", (language, message) => {
+		vi.stubGlobal("document", { documentElement: { lang: toHtmlLang(language) } });
+		try {
+			const error = errorFromResponse(503, {
+				error: { code: "busy", message: "database is locked", details: { retryAfterSeconds: 3 } },
+			});
+			expect(error).toMatchObject({
+				code: "busy",
+				status: 503,
+				message,
+				details: { retryAfterSeconds: 3 },
+			});
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it("keeps the server's code, message and details", () => {
 		const error = errorFromResponse(403, {
 			error: { code: "forbidden", message: "Read only", details: { reason: "read_only_token" } },

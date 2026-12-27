@@ -71,6 +71,7 @@ export const en = {
 		searchPlaceholder: "Search contacts",
 		emptyTitle: "Nothing here yet",
 		errorTitle: "Unable to load data",
+		databaseBusy: "Another My Network process is writing to the database. Try again in a moment.",
 		errorDescription: "Check your connection and try again.",
 		boundaryTitle: "Something went wrong on this screen",
 		boundaryDescription: "You can try resetting the view or reloading the page.",

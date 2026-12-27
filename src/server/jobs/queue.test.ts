@@ -174,6 +174,7 @@ it("counts jobs by state and prunes only finished ones that are old", async () =
 
 it("tells failures worth retrying from those that are not", () => {
 	expect(isRetryable(new Error("socket hang up"))).toBe(true);
+	expect(isRetryable(new AppError("busy", "Database busy"))).toBe(true);
 	expect(isRetryable(new AppError("upstream_timeout", "slow"))).toBe(true);
 	expect(isRetryable(new AppError("rate_limited", "busy"))).toBe(true);
 	expect(isRetryable(new AppError("upstream_failed", "x", { details: { reason: "server" } }))).toBe(

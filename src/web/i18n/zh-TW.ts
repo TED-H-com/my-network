@@ -71,6 +71,7 @@ export const zhTW = {
 		searchPlaceholder: "搜尋姓名、組織、職稱或標籤…",
 		emptyTitle: "尚無資料",
 		errorTitle: "無法載入資料",
+		databaseBusy: "另一個「我的人脈」程序正在寫入資料庫，請稍後再試。",
 		errorDescription: "請檢查網路連線，或稍後再試一次。",
 		boundaryTitle: "畫面發生未預期的錯誤",
 		boundaryDescription: "您可以嘗試重設畫面，或重新整理瀏覽器。",
