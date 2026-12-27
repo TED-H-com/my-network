@@ -5,7 +5,6 @@ import { Link, useLocation, useSearch } from "wouter";
 import { blobUrl, type DuplicateScan } from "../../../shared/api.ts";
 import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { HISTORY_DECISIONS } from "../../../shared/extraction.ts";
-import type { GoogleValues } from "../../../shared/google.ts";
 import type { Contact, ReviewItem } from "../../../shared/model.ts";
 import {
 	type DuplicatePersonPayload,
@@ -20,7 +19,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson, useReview, useSettings } from "../../data/overview.ts";
-import { en, formatDate, type TranslateFn, useLanguage, useT } from "../../i18n/index.tsx";
+import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Avatar,
 	Badge,
@@ -35,6 +34,7 @@ import {
 	useToast,
 } from "../../ui/index.ts";
 import { Corrections } from "./Corrections.tsx";
+import { googleValue } from "./google.ts";
 import { byCategory, scanMessage } from "./logic.ts";
 import { linkStyle, More, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
 
@@ -415,27 +415,9 @@ function History({ payload, answer }: { payload: TitleHistoryPayload; answer: An
 	);
 }
 
-function googleValue(value: NonNullable<GoogleValues[keyof GoogleValues]>, t: TranslateFn) {
-	if (typeof value === "string") return value;
-	if (Array.isArray(value)) return value.join("\n");
-	if (value.orderOnly) return t("overview.googleOrder");
-	return value.entries
-		.map(
-			(row) =>
-				Object.entries(row)
-					.map(([key, text]) => {
-						const label = Object.hasOwn(en.overview.googleParts, key)
-							? t(`overview.googleParts.${key as keyof typeof en.overview.googleParts}`)
-							: key;
-						return `${label} · ${text}`;
-					})
-					.join("\n") || "—",
-		)
-		.join("\n\n");
-}
-
 function GoogleConflict({ item, answer }: { item: ReviewItem; answer: Answer }) {
 	const t = useT();
+	const { language } = useLanguage();
 	const payload = reviewPayloadSchemas.google_conflict.parse(item.payload);
 
 	const choose = (decision: "send_mine" | "keep_google" | "later") => {
@@ -470,7 +452,7 @@ function GoogleConflict({ item, answer }: { item: ReviewItem; answer: Answer }) 
 											{t(`overview.googleFields.${key}`)}
 										</dt>
 										<dd className="whitespace-pre-wrap break-words">
-											{googleValue(value, t) || "—"}
+											{googleValue(value, language) || "—"}
 										</dd>
 									</div>
 								);

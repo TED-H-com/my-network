@@ -282,13 +282,18 @@ type, formatted address and street for addresses, and the notes value as plain t
 details, including extra organizations and additional properties on matching contact values. When a name
 changes, Google rebuilds the full name from its parts.
 
+As long as the organization name matches, My Network sends only the parts you change here and keeps Google’s
+other edits. When you change jobs, it puts the new organization first and automatically removes the old one
+only if Google still has it as agreed, with no added details. If Google already lists an organization with
+the new name once, Review asks which version to keep instead of adding a second one.
+
 My Network stores a marker on each Google label it manages. If a label already has a tag’s name, My Network
 adopts it and adds the marker. On the next send, renaming a tag renames its label. Deleting or merging a tag
 removes the old label from linked contacts and a merge applies the remaining tag’s label. Empty labels stay
 in Google. My Network maintains My Contacts membership and keeps stars and unmarked labels.
 
-When edits conflict, Review shows what **Send mine** would change. **Keep Google’s** leaves both copies
-alone until you edit that entry here again. **Decide later** keeps
+When edits conflict, Review shows what **Send mine** would change. **Keep Google’s** remembers your choice
+until you edit that entry here again. **Decide later** keeps
 the question open and skips the person on subsequent sends. Matching edits need no decision.
 
 If a linked contact disappears from Google, choose **Keep here and stop sending** or **Create again at the

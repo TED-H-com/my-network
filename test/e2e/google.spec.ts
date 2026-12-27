@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { openSqlite } from "../../src/server/db/connect.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
-import { person } from "../helpers/people.ts";
+import { contact, identity, person } from "../helpers/people.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
@@ -130,6 +130,79 @@ test("reviews just the differing Google subfields and a deleted contact in both 
 	await expectNoHorizontalOverflow(page);
 	await button("Keep here and stop sending").click();
 	await expect(button("Keep here and stop sending")).toHaveCount(0);
+});
+
+test("reviews a job change, a removed phone and a paired phone edit in both languages", async ({
+	installation,
+	page,
+}) => {
+	const { api, mock } = installation;
+	const edit = person(
+		{ latin: "David" },
+		{
+			identities: [identity({ latin: "North" }, [{ latin: "Director" }])],
+			contacts: [contact("phone", "0912345678"), contact("phone", "0933333333")],
+		},
+	);
+	const first = personDetailSchema.parse(
+		await (await api.post("/api/people", { data: { edit, baseUpdatedAt: null } })).json(),
+	);
+	await page.goto("/settings?section=google");
+	const settings = page.getByRole("region", { name: "Google 聯絡人" });
+	await settings.getByLabel("OAuth 用戶端 ID").fill("browser-client");
+	await settings.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
+	await settings.getByRole("button", { name: "連結 Google", exact: true }).click();
+	const send = settings.getByRole("button", { name: "立即傳送" });
+	await send.click();
+	await expect(settings.getByText(/新增 1 · 更新 0/)).toBeVisible();
+	const google = mock.control.google;
+	const [resource] = google.contacts.keys();
+	if (!resource) throw new Error("Expected a Google contact");
+	google.edit(resource, {
+		organizations: [{ name: "North", title: "VP", metadata: { primary: true } }],
+		phoneNumbers: [
+			{ type: "Office", value: "+886912345678" },
+			{ type: "Work", value: "+886933333333" },
+		],
+	});
+	const updated = await api.put(`/api/people/${first.id}`, {
+		data: {
+			edit: {
+				...edit,
+				identities: [identity({ latin: "South" }, [{ latin: "Chair" }])],
+				contacts: [contact("phone", "0933333333", { label: "Office" })],
+			},
+			baseUpdatedAt: first.updatedAt,
+		},
+	});
+	expect(updated.status(), await updated.text()).toBe(200);
+	await send.click();
+	await settings.getByRole("link", { name: /查看 Google 待確認項目/ }).click();
+	const card = page.locator("fieldset:has(dt)");
+	await expect(card.locator("dd")).toHaveText([
+		"將新增 名稱 · South 職稱 · Chair",
+		"內容 · +886933333333 類型 · Office",
+		"將移除 名稱 · North 職稱 · VP",
+		"內容 · +886933333333 類型 · Work 將移除 類型 · Office 內容 · +886912345678",
+	]);
+	await expectNoHorizontalOverflow(page);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	await page.reload();
+	await expect(card.locator("dd")).toHaveText([
+		"Will add Name · South Title · Chair",
+		"Value · +886933333333 Type · Office",
+		"Will remove Name · North Title · VP",
+		"Value · +886933333333 Type · Work Will remove Type · Office Value · +886912345678",
+	]);
+	await expectNoHorizontalOverflow(page);
+	await page.getByRole("button", { name: "Send mine" }).click();
+	await expect(card).toHaveCount(0);
+	expect(google.contacts.get(resource)?.organizations).toEqual([
+		{ name: "South", title: "Chair", department: "" },
+	]);
+	expect(google.contacts.get(resource)?.phoneNumbers).toEqual([
+		{ type: "Office", value: "+886933333333" },
+	]);
 });
 
 test("explains missing email access and confirms starting over with another account", async ({

@@ -15,10 +15,10 @@ import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { ManagedGroups } from "./labels.ts";
 import {
+	type Attempt,
 	type BaselineChange,
 	baseline,
 	compare,
-	type Fields,
 	googlePerson,
 	type Mapped,
 	projection,
@@ -214,10 +214,10 @@ async function updateBatch(
 	// and an etag race go through exactly the same comparison as a fresh send.
 	let pending = items;
 	let writesLeft = 2;
-	const attempted = new Map<string, { etag: string; fields: Fields }>();
+	const attempted = new Map<string, Attempt & { etag: string }>();
 	while (pending.length) {
 		const remotes = await api.get(pending.map((i) => i.link.resource_name));
-		const ready: (Linked & { remote: Remote; fields: Fields; changed: BaselineChange[] })[] = [];
+		const ready: (Linked & Attempt & { remote: Remote })[] = [];
 		await ctx.db.transaction().execute(async (tx) => {
 			for (const item of pending) {
 				const { link, mapped, question } = item;
@@ -232,14 +232,7 @@ async function updateBatch(
 					result.skipped++;
 				} else {
 					const previous = attempted.get(mapped.id);
-					const plan = compare(
-						mapped,
-						remote,
-						groups,
-						link.baseline_json,
-						region,
-						previous?.fields,
-					);
+					const plan = compare(mapped, remote, groups, link.baseline_json, region, previous);
 					const { changed, conflicts, writes } = plan;
 					if (conflicts.length) {
 						await askGoogle(tx, at, item, reviewData(mapped, remote, groups, plan));
@@ -260,7 +253,7 @@ async function updateBatch(
 					} else {
 						const fields = updateFields(remote, writes);
 						ready.push({ ...item, remote, changed, fields });
-						attempted.set(mapped.id, { etag: remote.etag, fields });
+						attempted.set(mapped.id, { etag: remote.etag, fields, changed });
 						continue;
 					}
 				}
@@ -569,18 +562,10 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 		if (!remote) return missing();
 		const region = await defaultRegion(ctx.db);
 		let groups = await api.labels();
-		function check(copy: Remote, attempted?: Fields) {
-			// A new tag may still have no group. A stale answer can refresh
-			// the question but must not provision groups.
-			const known = mapped.tagIds.filter((id) => groups.byTag.has(id));
-			return compare(
-				{ ...mapped, tagIds: known },
-				copy,
-				groups,
-				item.link.baseline_json,
-				region,
-				attempted,
-			);
+		// A stale answer or Keep Google's must never provision a missing group.
+		const known = () => ({ ...mapped, tagIds: mapped.tagIds.filter((id) => groups.byTag.has(id)) });
+		function check(copy: Remote, attempted?: Attempt) {
+			return compare(known(), copy, groups, item.link.baseline_json, region, attempted);
 		}
 		async function refresh(copy: Remote, plan: ReturnType<typeof check>) {
 			await ctx.db.transaction().execute(async (tx) => {
@@ -604,20 +589,24 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 				.execute();
 			return;
 		}
-		groups = await api.labels(mapped.tagIds);
-		const plan = check(remote);
-		if (reviewData(mapped, remote, groups, plan).hash !== payload.hash)
-			return refresh(remote, plan);
-		const { conflicts } = plan;
+		let plan = initial;
 		let saved = remote;
 		if (answer.decision === "send_mine") {
+			groups = await api.labels(mapped.tagIds);
+			plan = check(remote);
+			if (reviewData(mapped, remote, groups, plan).hash !== payload.hash)
+				return refresh(remote, plan);
+			const { conflicts } = plan;
 			const fields = updateFields(remote, plan.writes, conflicts);
 			const [updated] = await writeUpdates(api, [{ remote, fields }]);
 			if (updated?.resourceName === link.resource_name) saved = updated;
 			else {
 				const latest = await read();
 				if (!latest) return missing();
-				const now = check(latest, fields);
+				const now = check(latest, {
+					fields,
+					changed: plan.changed.filter(({ key }) => conflicts.includes(key)),
+				});
 				if (conflicts.some((key) => now.writes.has(key))) return refresh(latest, now);
 				saved = latest;
 			}
@@ -626,10 +615,16 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 			updateLink(
 				tx,
 				at,
-				item,
+				{ ...item, mapped: known() },
 				saved,
 				groups,
-				plan.changed.filter(({ key }) => conflicts.includes(key)),
+				plan.changed
+					.filter(({ key }) => plan.conflicts.includes(key))
+					.map((change) =>
+						answer.decision === "keep_google" && change.kept
+							? { key: change.key, ...change.kept }
+							: change,
+					),
 				answer.decision,
 			),
 		);

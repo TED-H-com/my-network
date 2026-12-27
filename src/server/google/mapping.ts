@@ -2,12 +2,19 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual as equal } from "node:util";
 import type { CountryCode } from "libphonenumber-js/max";
 import { z } from "zod";
-import type { GoogleValues } from "../../shared/google.ts";
+import type { GooglePart, GoogleValues } from "../../shared/google.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import { asArray, asRecord } from "../ai/shape.ts";
 import { googleFields } from "../export/csv.ts";
 import { type ExportLanguage, exportLabels } from "../export/labels.ts";
-import { type Carried, entryChanges, matchesProjection, owned } from "./entries.ts";
+import {
+	type Carried,
+	entryChanges,
+	type Kept,
+	matchesProjection,
+	owned,
+	type Pair,
+} from "./entries.ts";
 import type { ManagedGroups } from "./labels.ts";
 import type { Remote } from "./people.ts";
 
@@ -89,6 +96,7 @@ const agreement = z.object({
 	google: entries,
 	updateTime: z.string().nullable(),
 	contactIds: z.array(z.string()).optional(),
+	keptPastJob: z.boolean().optional(),
 	carried: z.record(z.string(), z.record(z.string(), z.string())).optional(),
 	tagIds: z.array(z.string()).optional(),
 	language: z.enum(["en", "zh-TW"]).optional(),
@@ -113,6 +121,14 @@ function readAgreement(key: Field, value: unknown) {
 		)
 			return;
 	} else {
+		if (key === "organizations" || key === "nicknames") {
+			const agreed = parsed.data.carried?.[0];
+			if (
+				mine.length > 1 ||
+				(mine.length && (!agreed || owned[key].some((k) => typeof agreed[k] !== "string")))
+			)
+				return;
+		}
 		if (mine.some((row) => owned[key].some((k) => typeof row[k] !== "string"))) return;
 		if (google.some((row) => owned[key].some((k) => row[k] != null && typeof row[k] !== "string")))
 			return;
@@ -141,7 +157,14 @@ export function projection(mapped: Mapped, groups: ManagedGroups): Projection {
 	return { ...mapped.fields, memberships };
 }
 
-export type BaselineChange = { key: Field; localOnly?: boolean; carried?: Carried };
+export type BaselineChange = {
+	key: Field;
+	localOnly?: boolean;
+	carried?: Carried;
+	kept?: Kept;
+	keptPastJob?: true;
+};
+export type Attempt = { fields: Fields; changed: BaselineChange[] };
 
 // A field's timestamp belongs to the copy the owner agreed to. An unrelated write
 // must not move the receive baseline, even if Google returns the entire contact.
@@ -154,13 +177,18 @@ export function baseline(
 ) {
 	const saved = readBaseline(previous);
 	const mine = projection(mapped, groups);
-	for (const { key, localOnly, carried } of changes) {
+	for (const { key, localOnly, carried, keptPastJob } of changes) {
 		const prior = localOnly ? readAgreement(key, saved[key]) : undefined;
 		saved[key] = {
 			mine: mine[key],
 			language: mapped.language,
 			contactIds: mapped.contactIds[key],
-			carried,
+			keptPastJob: keptPastJob ?? prior?.keptPastJob,
+			carried:
+				carried ??
+				((key === "organizations" || key === "nicknames") && mine[key][0]
+					? { 0: mine[key][0] }
+					: undefined),
 			google: prior ? prior.google : snapshot(remote, key, groups),
 			updateTime: prior ? prior.updateTime : remote.updateTime,
 			...(key === "memberships" ? { tagIds: mapped.tagIds } : {}),
@@ -208,13 +236,14 @@ export function compare(
 	groups: ManagedGroups,
 	previous: string,
 	region: CountryCode,
-	attempted?: Fields,
+	attempted?: Attempt,
 ) {
 	const saved = readBaseline(previous);
 	const mine = projection(mapped, groups);
 	const changed: BaselineChange[] = [];
 	const conflicts: Field[] = [];
 	const writes = new Map<Field, Rows>();
+	const pairs = new Map<Field, Pair[]>();
 	let original: Mapped["fields"] | undefined;
 	for (const key of fieldNames) {
 		const before = readAgreement(key, saved[key]);
@@ -224,28 +253,40 @@ export function compare(
 			(key !== "memberships" || equal(before.tagIds, mapped.tagIds))
 		)
 			continue;
+		const current = rows(remote, key);
+		// Once the exact write is confirmed, its agreement is authoritative.
+		// The new rendering may no longer match the old Google identity.
+		const sent = attempted?.changed.find((change) => change.key === key);
+		if (sent && equal(current, attempted?.fields[key])) {
+			changed.push(sent);
+			continue;
+		}
 		const advance: BaselineChange = { key };
 		changed.push(advance);
-		const current = rows(remote, key);
 
 		const prior = before?.language;
 		const switched = prior !== undefined && prior !== mapped.language;
 		if (switched) original ??= mapped.render(prior);
-		const { write: change, carried } =
-			key === "memberships"
-				? {
-						write: membershipChanges(mine[key], current, groups, before?.google),
-						carried: undefined,
-					}
-				: entryChanges(
-						key,
-						mine[key],
-						current,
-						region,
-						before,
-						switched ? original?.[key] : undefined,
-						mapped.contactIds[key],
-					);
+		const {
+			write: change,
+			carried,
+			kept,
+		} = key === "memberships"
+			? {
+					write: membershipChanges(mine[key], current, groups, before?.google),
+					carried: undefined,
+					kept: undefined,
+				}
+			: entryChanges(
+					key,
+					mine[key],
+					current,
+					region,
+					before,
+					switched ? original?.[key] : undefined,
+					mapped.contactIds[key],
+				);
+		if (kept) advance.kept = kept;
 		if (carried && Object.keys(carried).length) advance.carried = carried;
 		if (!change) {
 			// A language switch cannot accept an unreviewed Google edit. Remember
@@ -259,11 +300,13 @@ export function compare(
 				advance.localOnly = true;
 			continue;
 		}
-		if (equal(current, attempted?.[key])) continue;
 		writes.set(key, change.outgoing);
-		if (change.conflict) conflicts.push(key);
+		if (change.conflict) {
+			conflicts.push(key);
+			if ("pairs" in change) pairs.set(key, change.pairs);
+		}
 	}
-	return { changed, writes, conflicts };
+	return { changed, writes, conflicts, pairs };
 }
 
 function display(value: unknown): string {
@@ -272,29 +315,82 @@ function display(value: unknown): string {
 	return nested ? Object.values(nested).map(display).join(" / ") : String(value ?? "");
 }
 
-function differences(outgoing: Rows, current: Rows) {
-	// A carried entry can move when a role is prepended or a number removed.
-	// Cancel identical entries before comparing the remaining subfields.
-	const right = [...current];
-	const left = outgoing.filter((row) => {
-		const i = right.findIndex((other) => equal(row, other));
-		if (i < 0) return true;
-		right.splice(i, 1);
-		return false;
-	});
-	const side = (rows: Rows, other: Rows) =>
-		rows.map((row, i) =>
-			Object.fromEntries(
-				Object.entries(row)
-					.filter(([k, v]) => k !== "metadata" && display(v) !== display(other[i]?.[k]))
-					.map(([k, v]) => [k, display(v)]),
-			),
-		);
-	const mine = side(left, right);
-	const google = side(right, left);
-	if (equal(mine, google))
+type ReviewRow = Record<string, GooglePart>;
+
+function visible(key: string, value: unknown): GooglePart {
+	if (typeof value === "boolean" || typeof value === "number") return value;
+	if (key === "startDate" || key === "endDate") {
+		const date = asRecord(value);
+		if (date)
+			return Object.fromEntries(
+				["year", "month", "day"].flatMap((part) =>
+					typeof date[part] === "number" ? [[part, date[part]]] : [],
+				),
+			);
+	}
+	return display(value);
+}
+
+function full(row: Fields): ReviewRow {
+	return Object.fromEntries(
+		Object.entries(row)
+			.filter(([key, value]) => key !== "metadata" && value != null && value !== "")
+			.map(([key, value]) => [key, visible(key, value)]),
+	);
+}
+
+// The part that tells the owner which entry a paired edit belongs to,
+// shown on both sides when that part itself is unchanged.
+const namingParts: Partial<Record<Field, readonly string[]>> = {
+	organizations: ["name"],
+	emailAddresses: ["value"],
+	phoneNumbers: ["value"],
+	urls: ["value"],
+	addresses: ["formattedValue", "streetAddress"],
+};
+
+function naming(key: Field, found: Fields, shown: ReviewRow): ReviewRow {
+	for (const part of namingParts[key] ?? []) {
+		if (part in shown) return {};
+		const value = visible(part, found[part]);
+		if (value !== "") return { [part]: value };
+	}
+	return {};
+}
+
+function differences(key: Field, pairs: Pair[]) {
+	const mine: ReviewRow[] = [],
+		google: ReviewRow[] = [];
+	const added: ReviewRow[] = [],
+		removed: ReviewRow[] = [];
+	for (const { next, found } of pairs) {
+		if (!found && next) added.push(full(next));
+		else if (!next && found) removed.push(full(found));
+		else if (next && found) {
+			const left: ReviewRow = {},
+				right: ReviewRow = {};
+			for (const part of new Set([...Object.keys(next), ...Object.keys(found)])) {
+				// Google builds the unstructured name from the parts we send.
+				if (part === "metadata" || (key === "names" && part === "unstructuredName")) continue;
+				const a = visible(part, next[part]),
+					b = visible(part, found[part]);
+				if (equal(a, b)) continue;
+				left[part] = a;
+				right[part] = b;
+			}
+			if (Object.keys(left).length) {
+				const name = naming(key, found, left);
+				mine.push({ ...name, ...left });
+				google.push({ ...name, ...right });
+			}
+		}
+	}
+	if (!mine.length && !added.length && !removed.length)
 		return { mine: { entries: [], orderOnly: true }, google: { entries: [], orderOnly: true } };
-	return { mine: { entries: mine }, google: { entries: google } };
+	return {
+		mine: { entries: mine, ...(added.length ? { added } : {}) },
+		google: { entries: google, ...(removed.length ? { removed } : {}) },
+	};
 }
 
 export function reviewData(
@@ -331,14 +427,15 @@ export function reviewData(
 			continue;
 		}
 		const name = reviewKeys[key];
-		const diff = differences(outgoing, current);
+		const diff = differences(key, plan.pairs.get(key) ?? []);
 		mine[name] = diff.mine;
 		google[name] = diff.google;
 	}
 	// Bind both the hidden carry-over and the actual proposal, including label names.
+	const labels = mapped.tagIds.map((id) => groups.byTag.get(id));
 	const hash = createHash("sha256")
 		.update(
-			JSON.stringify({ mapped, copies, proposed, mine, google }, (_, v: unknown) => {
+			JSON.stringify({ mapped, labels, copies, proposed, mine, google }, (_, v: unknown) => {
 				const record = asRecord(v);
 				return record
 					? Object.fromEntries(

@@ -54,24 +54,37 @@ export const googleStatusSchema = z.object({
 export type GoogleStatus = z.infer<typeof googleStatusSchema>;
 
 // Only mapped fields are kept in a review. Never include transport metadata or credentials.
+const part = z.union([
+	z.string(),
+	z.boolean(),
+	z.number(),
+	z.object({
+		year: z.number().optional(),
+		month: z.number().optional(),
+		day: z.number().optional(),
+	}),
+]);
+export type GooglePart = z.infer<typeof part>;
+const row = z.record(z.string(), part);
 const differences = z.object({
-	entries: z.array(z.record(z.string(), z.string())),
+	// The nth entry on each side describes the same edit. Unpaired rows
+	// never occupy a slot in those parallel lists.
+	entries: z.array(row),
+	added: z.array(row).optional(),
+	removed: z.array(row).optional(),
 	orderOnly: z.boolean().optional(),
 });
-// Keep existing questions readable until a fresh send or answer refreshes them.
-const single = z.union([z.string(), differences]);
-const multiple = z.union([z.array(z.string()), differences]);
 export const googleValuesSchema = z
 	.object({
-		name: single,
-		nickname: single,
-		organization: single,
-		phones: multiple,
-		emails: multiple,
-		addresses: multiple,
-		websites: multiple,
-		labels: multiple,
-		notes: single,
+		name: differences,
+		nickname: differences,
+		organization: differences,
+		phones: differences,
+		emails: differences,
+		addresses: differences,
+		websites: differences,
+		labels: z.array(z.string()),
+		notes: z.union([z.string(), differences]),
 	})
 	.partial();
 export type GoogleValues = z.infer<typeof googleValuesSchema>;
