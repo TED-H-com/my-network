@@ -407,6 +407,8 @@ in Google. My Network maintains My Contacts membership and keeps stars and unmar
 
 My Network compares contacts without holding the database write lock, then saves link changes and Review
 questions in batches. You can keep saving edits while it compares contacts.
+If Google accepts an update after the sync lock expires, Review won’t ask about labels added by that
+update or ask again about a job change you already declined.
 
 If Google rejects an entire update batch because a contact changed, My Network reads the contacts again,
 compares the changes and retries any remaining updates once.
