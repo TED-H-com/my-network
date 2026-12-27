@@ -41,44 +41,10 @@ export interface MenuProps {
 	readonly className?: string | undefined;
 }
 
-export function Menu({
-	items,
-	label,
-	triggerIcon,
-	triggerText,
-	renderTrigger,
-	align = "end",
-	className,
-}: MenuProps) {
-	const t = useT();
-	const baseId = useId();
-	const triggerId = `${baseId}-trigger`;
-	const menuId = `${baseId}-menu`;
-
+function useMenuVisibility() {
 	const [open, setOpen] = useState(false);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
-	const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-	const enabledIndices = items
-		.map((item, idx) => (item.disabled ? -1 : idx))
-		.filter((idx) => idx >= 0);
-
-	const focusItemAt = (targetIdx: number | undefined) => {
-		if (targetIdx === undefined) return;
-		requestAnimationFrame(() => {
-			itemRefs.current[targetIdx]?.focus();
-		});
-	};
-
-	const closeMenu = (restoreFocus: boolean) => {
-		setOpen(false);
-		if (restoreFocus) {
-			requestAnimationFrame(() => {
-				triggerRef.current?.focus();
-			});
-		}
-	};
 
 	useEffect(() => {
 		if (!open) return;
@@ -106,6 +72,34 @@ export function Menu({
 			document.removeEventListener("keydown", handleEscape);
 		};
 	}, [open]);
+	return { open, setOpen, containerRef, triggerRef };
+}
+
+function useMenu(items: MenuProps["items"]) {
+	const baseId = useId();
+	const triggerId = `${baseId}-trigger`;
+	const menuId = `${baseId}-menu`;
+
+	const { open, setOpen, containerRef, triggerRef } = useMenuVisibility();
+	const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+	const enabledIndices = items
+		.map((item, idx) => (item.disabled ? -1 : idx))
+		.filter((idx) => idx >= 0);
+
+	const focusItemAt = (targetIdx: number | undefined) => {
+		if (targetIdx === undefined) return;
+		requestAnimationFrame(() => {
+			itemRefs.current[targetIdx]?.focus();
+		});
+	};
+
+	function closeAfterSelection() {
+		setOpen(false);
+		requestAnimationFrame(() => {
+			triggerRef.current?.focus();
+		});
+	}
 
 	const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
 		if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
@@ -116,37 +110,6 @@ export function Menu({
 			event.preventDefault();
 			setOpen(true);
 			focusItemAt(enabledIndices.at(-1));
-		}
-	};
-
-	const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-		if (enabledIndices.length === 0) return;
-		const activeEl = document.activeElement;
-		const currentIdx =
-			activeEl instanceof HTMLButtonElement ? itemRefs.current.indexOf(activeEl) : -1;
-		const pos = enabledIndices.indexOf(currentIdx);
-
-		if (event.key === "ArrowDown") {
-			event.preventDefault();
-			const nextPos = pos < 0 ? 0 : (pos + 1) % enabledIndices.length;
-			itemRefs.current[enabledIndices[nextPos] ?? 0]?.focus();
-		} else if (event.key === "ArrowUp") {
-			event.preventDefault();
-			const prevPos =
-				pos < 0
-					? enabledIndices.length - 1
-					: (pos - 1 + enabledIndices.length) % enabledIndices.length;
-			itemRefs.current[enabledIndices[prevPos] ?? 0]?.focus();
-		} else if (event.key === "Home") {
-			event.preventDefault();
-			const first = enabledIndices[0];
-			if (first !== undefined) itemRefs.current[first]?.focus();
-		} else if (event.key === "End") {
-			event.preventDefault();
-			const last = enabledIndices.at(-1);
-			if (last !== undefined) itemRefs.current[last]?.focus();
-		} else if (event.key === "Tab") {
-			setOpen(false);
 		}
 	};
 
@@ -165,6 +128,114 @@ export function Menu({
 		onKeyDown: handleTriggerKeyDown,
 	};
 
+	return {
+		containerRef,
+		triggerProps,
+		menuId,
+		itemRefs,
+		enabledIndices,
+		setOpen,
+		closeAfterSelection,
+	};
+}
+
+type MenuState = ReturnType<typeof useMenu>;
+
+function handleMenuKeyDown(
+	{ enabledIndices, itemRefs, setOpen }: MenuState,
+	event: ReactKeyboardEvent<HTMLDivElement>,
+) {
+	if (enabledIndices.length === 0) return;
+	const activeEl = document.activeElement;
+	const currentIdx =
+		activeEl instanceof HTMLButtonElement ? itemRefs.current.indexOf(activeEl) : -1;
+	const pos = enabledIndices.indexOf(currentIdx);
+
+	if (event.key === "ArrowDown") {
+		event.preventDefault();
+		const nextPos = pos < 0 ? 0 : (pos + 1) % enabledIndices.length;
+		itemRefs.current[enabledIndices[nextPos] ?? 0]?.focus();
+	} else if (event.key === "ArrowUp") {
+		event.preventDefault();
+		const prevPos =
+			pos < 0
+				? enabledIndices.length - 1
+				: (pos - 1 + enabledIndices.length) % enabledIndices.length;
+		itemRefs.current[enabledIndices[prevPos] ?? 0]?.focus();
+	} else if (event.key === "Home") {
+		event.preventDefault();
+		const first = enabledIndices[0];
+		if (first !== undefined) itemRefs.current[first]?.focus();
+	} else if (event.key === "End") {
+		event.preventDefault();
+		const last = enabledIndices.at(-1);
+		if (last !== undefined) itemRefs.current[last]?.focus();
+	} else if (event.key === "Tab") {
+		setOpen(false);
+	}
+}
+
+function MenuItems({
+	menu,
+	items,
+	align,
+}: Pick<MenuProps, "items" | "align"> & { menu: MenuState }) {
+	const { menuId, triggerProps, itemRefs, closeAfterSelection } = menu;
+
+	return (
+		<div
+			id={menuId}
+			role="menu"
+			aria-labelledby={triggerProps.id}
+			onKeyDown={(event) => handleMenuKeyDown(menu, event)}
+			className={cx(
+				"absolute z-40 mt-1.5 min-w-48 rounded-[var(--radius-card)] border border-hairline bg-surface p-1.5",
+				"shadow-[var(--shadow-popover)]",
+				align === "end" ? "right-0" : "left-0",
+			)}
+		>
+			{items.map((item, index) => (
+				<button
+					key={item.id}
+					ref={(el) => {
+						itemRefs.current[index] = el;
+					}}
+					type="button"
+					role="menuitem"
+					disabled={item.disabled}
+					onClick={() => {
+						closeAfterSelection();
+						item.onSelect();
+					}}
+					className={cx(
+						"flex min-h-11 w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-sm font-medium",
+						"transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+						item.danger
+							? "text-danger-700 hover:bg-danger-50 focus:bg-danger-50"
+							: "text-ink-primary hover:bg-surface-subtle focus:bg-surface-subtle",
+					)}
+				>
+					{item.icon !== undefined && renderIcon(item.icon, "size-4 shrink-0")}
+					<span className="flex-1 truncate">{item.label}</span>
+				</button>
+			))}
+		</div>
+	);
+}
+
+export function Menu({
+	items,
+	label,
+	triggerIcon,
+	triggerText,
+	renderTrigger,
+	align = "end",
+	className,
+}: MenuProps) {
+	const t = useT();
+	const menu = useMenu(items);
+	const { containerRef, triggerProps } = menu;
+	const { ref: triggerRef, id: triggerId, open } = triggerProps;
 	const resolvedLabel = label ?? t("common.openMenu");
 
 	return (
@@ -180,9 +251,9 @@ export function Menu({
 					title={triggerText === undefined ? resolvedLabel : undefined}
 					aria-haspopup="menu"
 					aria-expanded={open}
-					aria-controls={open ? menuId : undefined}
+					aria-controls={triggerProps["aria-controls"]}
 					onClick={triggerProps.onClick}
-					onKeyDown={handleTriggerKeyDown}
+					onKeyDown={triggerProps.onKeyDown}
 					className={cx(
 						"inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-control)]",
 						"border border-hairline bg-surface text-sm font-medium text-ink-primary",
@@ -195,45 +266,7 @@ export function Menu({
 				</button>
 			)}
 
-			{open && (
-				<div
-					id={menuId}
-					role="menu"
-					aria-labelledby={triggerId}
-					onKeyDown={handleMenuKeyDown}
-					className={cx(
-						"absolute z-40 mt-1.5 min-w-48 rounded-[var(--radius-card)] border border-hairline bg-surface p-1.5",
-						"shadow-[var(--shadow-popover)]",
-						align === "end" ? "right-0" : "left-0",
-					)}
-				>
-					{items.map((item, index) => (
-						<button
-							key={item.id}
-							ref={(el) => {
-								itemRefs.current[index] = el;
-							}}
-							type="button"
-							role="menuitem"
-							disabled={item.disabled}
-							onClick={() => {
-								closeMenu(true);
-								item.onSelect();
-							}}
-							className={cx(
-								"flex min-h-11 w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-sm font-medium",
-								"transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
-								item.danger
-									? "text-danger-700 hover:bg-danger-50 focus:bg-danger-50"
-									: "text-ink-primary hover:bg-surface-subtle focus:bg-surface-subtle",
-							)}
-						>
-							{item.icon !== undefined && renderIcon(item.icon, "size-4 shrink-0")}
-							<span className="flex-1 truncate">{item.label}</span>
-						</button>
-					))}
-				</div>
-			)}
+			{open && <MenuItems menu={menu} items={items} align={align} />}
 		</div>
 	);
 }
