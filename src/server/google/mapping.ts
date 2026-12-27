@@ -3,7 +3,9 @@ import { isDeepStrictEqual as equal } from "node:util";
 import type { CountryCode } from "libphonenumber-js/max";
 import { z } from "zod";
 import type { GooglePart, GoogleValues } from "../../shared/google.ts";
+import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
+import type { ReviewPayloads } from "../../shared/review.ts";
 import { asArray, asRecord } from "../ai/shape.ts";
 import { googleFields } from "../export/csv.ts";
 import { type ExportLanguage, exportLabels } from "../export/labels.ts";
@@ -162,6 +164,8 @@ export function baseline(
 	changes: BaselineChange[] = fieldNames.map((key) => ({ key })),
 ) {
 	const saved = readBaseline(previous);
+	// A rename keeps this local identity. A recreated contact starts a new baseline.
+	if (previous === undefined) saved.linkId = newId();
 	const mine = projection(mapped, groups);
 	for (const { key, localOnly, carried, keptPastJob } of changes) {
 		const prior = localOnly ? readAgreement(key, saved[key]) : undefined;
@@ -419,9 +423,8 @@ export function reviewData(
 	}
 	// Bind both the hidden carry-over and the actual proposal, including label names.
 	const labels = mapped.tagIds.map((id) => groups.byTag.get(id));
-	const hash = reviewHash({
+	const proposalHash = reviewHash({
 		resourceName: remote.resourceName,
-		mapped,
 		labels,
 		copies,
 		proposed,
@@ -431,11 +434,27 @@ export function reviewData(
 	return {
 		resourceName: remote.resourceName,
 		etag: remote.etag,
-		hash,
+		proposalHash,
+		hash: conflictHash(mapped, proposalHash),
 		mine,
 		google,
 		deferred: false,
 	};
+}
+
+// Bind the proposal independently so undo can verify the original local
+// values, then bind the unchanged proposal to the restored edit version.
+export function conflictHash(mapped: Mapped, proposalHash: string) {
+	return reviewHash({ mapped, proposalHash });
+}
+
+export function linkIdentity(previous: string) {
+	const { linkId } = readBaseline(previous);
+	return typeof linkId === "string" ? linkId : undefined;
+}
+
+export function identifyLink(previous: string) {
+	return JSON.stringify({ ...readBaseline(previous), linkId: newId() });
 }
 
 function reviewHash(value: unknown) {
@@ -487,5 +506,27 @@ export function mergedReviewData(
 		etag: remote.etag,
 		google,
 	};
-	return { ...data, hash: reviewHash({ keptId, ...data }), deferred: false };
+	return { ...data, hash: mergedHash(keptId, data), deferred: false };
+}
+
+export function mergedHash(
+	keptId: string,
+	{
+		mergedId,
+		mergedName,
+		linkedResourceName,
+		resourceName,
+		etag,
+		google,
+	}: Omit<ReviewPayloads["google_merged"], "hash" | "deferred">,
+) {
+	return reviewHash({
+		keptId,
+		mergedId,
+		mergedName,
+		linkedResourceName,
+		resourceName,
+		etag,
+		google,
+	});
 }

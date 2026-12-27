@@ -712,15 +712,18 @@ function Question({
 				reload={reload}
 				description={
 					isGoogleReview(item.kind)
-						? t(
-								change.error instanceof ApiError && change.error.reason === "google_busy"
-									? "admin.googleBusy"
-									: change.error instanceof ApiError && change.error.code === "conflict"
-										? "overview.googleStale"
-										: change.error instanceof ApiError && change.error.code === "not_configured"
-											? "admin.googleReconnect"
-											: "admin.googleError",
-							)
+						? change.error instanceof ApiError &&
+							change.error.reason === "google_delete_in_progress"
+							? change.error.message
+							: t(
+									change.error instanceof ApiError && change.error.reason === "google_busy"
+										? "admin.googleBusy"
+										: change.error instanceof ApiError && change.error.code === "conflict"
+											? "overview.googleStale"
+											: change.error instanceof ApiError && change.error.code === "not_configured"
+												? "admin.googleReconnect"
+												: "admin.googleError",
+								)
 						: undefined
 				}
 			/>

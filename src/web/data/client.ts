@@ -72,7 +72,9 @@ export function errorFromResponse(status: number, body: unknown, headers?: Heade
 			details.reason === "google_busy" ? "admin.googleBusy" : "common.databaseBusy",
 		);
 	if (code === "conflict" && details.reason === "google_delete_in_progress")
-		message = translate(language, "people.undoGoogleDeleting");
+		message = translate(language, "people.googleDeleting");
+	if (code === "conflict" && details.reason === "google_delete_unconfirmed")
+		message = translate(language, "people.googleDeleteUnconfirmed");
 	return new ApiError(
 		code,
 		message,

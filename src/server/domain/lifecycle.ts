@@ -8,6 +8,7 @@ import type { Queryable } from "../db/schema.ts";
 import { recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
+import { checkGoogleDelete } from "./merge.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
 
@@ -158,6 +159,7 @@ export async function deletePerson(
 			.where("id", "=", personId)
 			.executeTakeFirst();
 		if (person === undefined) throw new AppError("not_found", "Person not found");
+		await checkGoogleDelete(tx, personId, ctx.now());
 		if (person.status === "merged") {
 			throw new AppError("conflict", "This person was merged into another one; delete that one");
 		}
@@ -172,6 +174,7 @@ export async function deletePerson(
 			frontier = rows.map((row) => row.id).filter((id) => !absorbed.includes(id));
 			absorbed.push(...frontier);
 		}
+		for (const id of absorbed) await checkGoogleDelete(tx, id, ctx.now());
 		const cards = await tx
 			.selectFrom("card")
 			.select("id")

@@ -46,6 +46,7 @@ const SCHEMAS = {
 	}),
 	googleOptions: googleOptionsSchema,
 	googleRun: z.object({
+		generation: z.int().nonnegative().default(0),
 		linkEmail: z.email().nullable().default(null),
 		pending: z.number().default(0),
 		last: googleResultSchema.nullable().default(null),

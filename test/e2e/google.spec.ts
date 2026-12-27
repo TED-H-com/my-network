@@ -28,7 +28,7 @@ async function withGoogleLease(dataDir: string, check: () => Promise<void>, key 
 	}
 }
 
-test("explains why undo waits for Google deletion in both languages", async ({
+test("explains why undo and permanent erasure wait for Google deletion in both languages", async ({
 	installation,
 	page,
 }) => {
@@ -49,18 +49,29 @@ test("explains why undo waits for Google deletion in both languages", async ({
 		dataDir,
 		async () => {
 			for (const [undo, confirm, message] of [
-				["取消合併", "確認", "Google 正在刪除這筆聯絡人，請等刪除完成後再取消合併。"],
+				["取消合併", "確認", "Google 正在刪除這筆聯絡人，請等刪除完成後再試一次。"],
 				[
 					"Undo merge",
 					"Confirm",
-					"Google is deleting this contact. Try undoing the merge again when deletion finishes.",
+					"Google is deleting this contact. Try again when deletion finishes.",
 				],
 			] as const) {
 				await page.getByRole("button", { name: undo, exact: true }).click();
 				await page.getByRole("dialog").getByRole("button", { name: confirm, exact: true }).click();
 				await expect(page.getByText(message)).toBeVisible();
 				await expectNoHorizontalOverflow(page);
-				if (undo === "取消合併") {
+				const zh = undo === "取消合併";
+				await page.goto(`/people/${kept.id}`);
+				await page.getByRole("button", { name: zh ? "更多操作" : "More actions" }).click();
+				const erase = zh ? "永久刪除聯絡人" : "Delete contact permanently";
+				await page.getByRole("menuitem", { name: erase }).click();
+				const dialog = page.getByRole("dialog");
+				await dialog.getByRole("button", { name: erase }).click();
+				await dialog.getByRole("button", { name: confirm, exact: true }).click();
+				await expect(page.getByText(message)).toBeVisible();
+				await expectNoHorizontalOverflow(page);
+				if (zh) {
+					await page.goto(`/people/${source.id}`);
 					await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
 					await page.reload();
 				}
@@ -420,6 +431,16 @@ test("reviews extra Google contacts in both languages, keeps one and confirms de
 	await expect(card).toContainText("內容 · 555-0199");
 	await expect(card.getByRole("button", { name: "在 Google 保留這筆聯絡人" })).toBeVisible();
 	await expect(card.getByRole("button", { name: "稍後決定" })).toBeVisible();
+	await withGoogleLease(
+		installation.dataDir,
+		async () => {
+			await card.getByRole("button", { name: "稍後決定" }).click();
+			await expect(
+				card.getByText("Google 正在刪除這筆聯絡人，請等刪除完成後再試一次。"),
+			).toBeVisible();
+		},
+		googleDeleteKey(first.id),
+	);
 	await expectNoHorizontalOverflow(page);
 	await card.getByRole("button", { name: "在 Google 刪除這筆聯絡人" }).click();
 	await expect(dialog).toContainText(
@@ -432,6 +453,16 @@ test("reviews extra Google contacts in both languages, keeps one and confirms de
 	await page.reload();
 	await expect(card).toContainText("You merged “Taylor” into “Alex”");
 	await expect(card).toContainText("Value · 555-0199");
+	await withGoogleLease(
+		installation.dataDir,
+		async () => {
+			await card.getByRole("button", { name: "Decide later" }).click();
+			await expect(
+				card.getByText("Google is deleting this contact. Try again when deletion finishes."),
+			).toBeVisible();
+		},
+		googleDeleteKey(first.id),
+	);
 	await card.getByRole("button", { name: "Decide later" }).click();
 	await expect(card.getByText("Kept in Review for later.")).toBeVisible();
 	await page

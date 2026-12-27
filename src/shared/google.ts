@@ -126,6 +126,7 @@ export const googleMergedSchema = z.object({
 	google: googleValuesSchema,
 });
 export const googleConflictSchema = z.object({
+	proposalHash: z.string().optional(),
 	resourceName: z.string(),
 	etag: z.string(),
 	hash: z.string(),

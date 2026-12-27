@@ -287,8 +287,9 @@ a warning you can accept for your own app. For your account alone,
 Settings, `google status` and `get_google_sync_status` show the connected account. If the links belong to a
 different account, you’ll see both addresses. Sending pauses until you reconnect the original account or confirm
 **Start over with this account** in Settings. Starting over forgets local links, closes open Google questions
-and clears pending creates. The original Google contacts stay in place. The next send creates all selected
-contacts in the new account.
+and clears pending creates. Undoing a merge cannot bring back forgotten links, even if you reconnect the
+original account. The original Google contacts stay in place. The next send creates all selected contacts
+in the new account.
 
 Google receives all Google CSV fields for the people you select, including bilingual names, readings, nicknames,
 organization, department, titles, current numbers with extensions, emails, verbatim addresses, websites, all
@@ -318,9 +319,10 @@ until you edit that entry here again. **Decide later** keeps
 the question open and skips the person on subsequent sends. Matching edits need no decision.
 
 After you merge two people linked to different Google contacts, the next send asks in Review whether to delete
-the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion. Wait for Google
-to finish deleting before undoing the merge. If you stopped sending a contact, merging and undoing keep
-that choice. You won’t be asked to delete a stopped contact.
+the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion. Wait for Google to
+finish before answering again, undoing the merge or permanently deleting the people involved. If the result
+is uncertain, send again or answer the question in Review to check whether the contact is gone.
+If you stopped sending a contact, merging and undoing keep that choice. You won’t be asked to delete it.
 
 Undo restores unanswered Google questions that still apply, including **Decide later**. If you recreated
 an inherited Google contact, the new contact stays with the person you kept. The next send asks what to
