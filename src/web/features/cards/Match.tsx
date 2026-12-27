@@ -272,29 +272,13 @@ interface Props {
 	beforeConfirm: () => Promise<void>;
 	setConfirming: (value: boolean) => void;
 }
-export function Match({
-	card,
-	draft,
-	relationship,
-	disabled,
-	done,
-	beforeConfirm,
-	setConfirming,
-}: Props) {
-	const t = useT();
-	const ask = useConfirm();
-	const online = useOnline();
-	const [searching, setSearching] = useState(false);
+
+function useMatchFaces(card: CardDetail) {
 	const [selected, setSelected] = useState<string[]>([]);
-	const [changed, setChanged] = useState(false);
 	const faces = useQuery({
 		queryKey: [...queryKeys.card(card.id), "faces"],
 		queryFn: () => cardsApi.faces(card.id),
 	});
-	const best = card.candidates.reduce<CardCandidate | undefined>(
-		(best, next) => (!best || next.score > best.score ? next : best),
-		undefined,
-	);
 	const photos = faces.data?.photos ?? card.photos;
 	// Keep the source for group shots and photos without a usable crop.
 	const originals = photos.filter((photo) => photo.faces.length !== 1 || !photo.faces[0]?.cropSha);
@@ -305,6 +289,14 @@ export function Match({
 	const faceIds = selected.filter((id) =>
 		all.some((face) => face.id === id && face.personId === null),
 	);
+
+	return { faces, originals, all, faceIds, selected, setSelected };
+}
+
+type MatchFaces = ReturnType<typeof useMatchFaces>;
+
+/** Keep each preview tied to the draft that requested it. */
+function useMatchPreview(card: CardDetail, draft: CardDraft) {
 	const preview = useMutation({
 		mutationFn: async ({ input, source }: { input: PreviewRequest; source: CardDraft }) => {
 			const personId =
@@ -320,6 +312,18 @@ export function Match({
 	});
 	const showPreview = (input: PreviewRequest) => preview.mutate({ input, source: draft });
 	const current = preview.data?.source === draft ? preview.data : undefined;
+
+	return { preview, showPreview, current };
+}
+
+function useCardMatch(props: Props, faceIds: string[]) {
+	const { card, draft, relationship, disabled, done, beforeConfirm, setConfirming } = props;
+	const t = useT();
+	const online = useOnline();
+	const [searching, setSearching] = useState(false);
+	const [changed, setChanged] = useState(false);
+
+	const { preview, showPreview, current } = useMatchPreview(card, draft);
 	const save = useMutation({
 		onMutate: () => setConfirming(true),
 		onSettled: () => setConfirming(false),
@@ -361,90 +365,131 @@ export function Match({
 		showPreview({ draft: forMatch(draft), personId: id, isSelf, autoLink: true });
 	};
 	const busy = preview.isPending || save.isPending;
+
+	return {
+		searching,
+		setSearching,
+		pick,
+		preview,
+		current,
+		showPreview,
+		save,
+		changed,
+		online,
+		blocked: disabled || busy || !online,
+	};
+}
+
+type MatchState = ReturnType<typeof useCardMatch>;
+
+function OriginalPhotos({ originals }: Pick<MatchFaces, "originals">) {
+	const t = useT();
+	if (!originals.length) return null;
 	return (
-		<Card className="space-y-3">
-			<SectionHeader title={t("cards.who")} />
-			<QueryError query={faces} />
-			{originals.length > 0 && (
-				<div className="flex flex-wrap gap-2">
-					{originals.map((photo) => (
-						<img
-							key={photo.id}
-							alt={t("capture.portrait")}
-							loading="lazy"
-							className="size-24 rounded-xl object-contain bg-surface-subtle"
-							src={blobUrl(photo.thumbSha)}
-						/>
-					))}
-				</div>
-			)}
-			<fieldset className="grid gap-3 min-w-0" disabled={disabled || busy || !online}>
-				{all.length > 0 && (
-					<div>
-						<p className="text-sm text-ink-secondary">{t("cards.faces")}</p>
-						<div className="flex flex-wrap gap-2">
-							{all.map((face, i) => (
-								<Checkbox
-									key={face.id}
-									disabled={
-										face.personId !== null || (faceIds.length >= 50 && !selected.includes(face.id))
-									}
-									checked={selected.includes(face.id)}
-									label={
-										<span className="block text-sm">
-											{face.cropSha && (
-												<img
-													alt={
-														face.source === "person_photo"
-															? t("capture.portrait")
-															: t("cards.face", { n: i + 1 })
-													}
-													loading="lazy"
-													className="size-16 rounded-full object-cover"
-													src={blobUrl(face.cropSha)}
-												/>
-											)}
-											{t(face.source === "card_image" ? "cards.printed" : "cards.photoFace", {
-												n: i + 1,
-											})}
-											{face.personId && t("cards.assigned")}
-										</span>
-									}
-									onCheckedChange={(checked) =>
-										setSelected(
-											checked ? [...selected, face.id] : selected.filter((id) => id !== face.id),
-										)
-									}
-								/>
-							))}
-						</div>
-					</div>
-				)}
-				{card.candidates.map((candidate) => (
-					<Choice
-						key={candidate.personId}
-						person={candidate.person}
-						candidate={candidate}
-						strongest={candidate === best}
-						pick={() => pick(candidate.personId, candidate.person.isSelf)}
+		<div className="flex flex-wrap gap-2">
+			{originals.map((photo) => (
+				<img
+					key={photo.id}
+					alt={t("capture.portrait")}
+					loading="lazy"
+					className="size-24 rounded-xl object-contain bg-surface-subtle"
+					src={blobUrl(photo.thumbSha)}
+				/>
+			))}
+		</div>
+	);
+}
+
+function FaceChoices({ selection }: { selection: MatchFaces }) {
+	const t = useT();
+	const { all, faceIds, selected, setSelected } = selection;
+	if (!all.length) return null;
+	return (
+		<div>
+			<p className="text-sm text-ink-secondary">{t("cards.faces")}</p>
+			<div className="flex flex-wrap gap-2">
+				{all.map((face, i) => (
+					<Checkbox
+						key={face.id}
+						disabled={
+							face.personId !== null || (faceIds.length >= 50 && !selected.includes(face.id))
+						}
+						checked={selected.includes(face.id)}
+						label={
+							<span className="block text-sm">
+								{face.cropSha && (
+									<img
+										alt={
+											face.source === "person_photo"
+												? t("capture.portrait")
+												: t("cards.face", { n: i + 1 })
+										}
+										loading="lazy"
+										className="size-16 rounded-full object-cover"
+										src={blobUrl(face.cropSha)}
+									/>
+								)}
+								{t(face.source === "card_image" ? "cards.printed" : "cards.photoFace", {
+									n: i + 1,
+								})}
+								{face.personId && t("cards.assigned")}
+							</span>
+						}
+						onCheckedChange={(checked) =>
+							setSelected(
+								checked ? [...selected, face.id] : selected.filter((id) => id !== face.id),
+							)
+						}
 					/>
 				))}
-				<Button
-					variant="secondary"
-					leadingIcon={Search}
-					aria-expanded={searching}
-					onClick={() => setSearching(!searching)}
-				>
-					{t("cards.search")}
-				</Button>
-				{searching && <SearchPeople pick={pick} />}
-				<Button variant="secondary" leadingIcon={UserPlus} onClick={() => pick(null)}>
-					{t("cards.new")}
-				</Button>
-				<Button variant="ghost" onClick={() => pick(null, true)}>
-					{t("cards.mine")}
-				</Button>
-			</fieldset>
+			</div>
+		</div>
+	);
+}
+
+function PersonChoices({ card, match }: { card: CardDetail; match: MatchState }) {
+	const t = useT();
+	const { searching, setSearching, pick } = match;
+	const best = card.candidates.reduce<CardCandidate | undefined>(
+		(best, next) => (!best || next.score > best.score ? next : best),
+		undefined,
+	);
+
+	return (
+		<>
+			{card.candidates.map((candidate) => (
+				<Choice
+					key={candidate.personId}
+					person={candidate.person}
+					candidate={candidate}
+					strongest={candidate === best}
+					pick={() => pick(candidate.personId, candidate.person.isSelf)}
+				/>
+			))}
+			<Button
+				variant="secondary"
+				leadingIcon={Search}
+				aria-expanded={searching}
+				onClick={() => setSearching(!searching)}
+			>
+				{t("cards.search")}
+			</Button>
+			{searching && <SearchPeople pick={pick} />}
+			<Button variant="secondary" leadingIcon={UserPlus} onClick={() => pick(null)}>
+				{t("cards.new")}
+			</Button>
+			<Button variant="ghost" onClick={() => pick(null, true)}>
+				{t("cards.mine")}
+			</Button>
+		</>
+	);
+}
+
+function MatchStatus({ match, draft }: { match: MatchState; draft: CardDraft }) {
+	const t = useT();
+	const { preview, changed, online, save } = match;
+	return (
+		<>
 			{preview.isPending && <Skeleton variant="card" />}
 			{changed && (
 				<p role="alert" className="text-warning-700">
@@ -467,43 +512,80 @@ export function Match({
 			{save.error && !changed && (
 				<ErrorState compact title={t("cards.saveFailed")} description={save.error.message} />
 			)}
-			{current && (
-				<fieldset
-					className="grid min-w-0 gap-4 rounded-xl bg-surface-subtle p-3"
-					disabled={busy || !online || disabled}
-				>
-					{current.isSelf && <Badge tone="brand">{t("cards.mine")}</Badge>}
-					<Preview
-						value={current.result}
-						update={(next) =>
-							showPreview({
-								personId: current.result.personId,
-								draft: next,
-								autoLink: false,
-								isSelf: current.isSelf,
-							})
-						}
-					/>
-					<Button
-						loading={save.isPending}
-						disabled={!relationshipSchema.safeParse(relationship).success}
-						onClick={async () => {
-							if (
-								await ask({
-									title: t("cards.confirm"),
-									description: t("cards.confirmHint", {
-										name: joinBilingual(current.result.edit.name) || t("cards.unnamed"),
-										count: faceIds.length,
-									}),
-								})
-							)
-								save.mutate(current);
-						}}
-					>
-						{t("cards.confirm")}
-					</Button>
-				</fieldset>
-			)}
+		</>
+	);
+}
+
+function ConfirmMatch({
+	match,
+	relationship,
+	faceCount,
+}: {
+	match: MatchState;
+	relationship: Relationship;
+	faceCount: number;
+}) {
+	const t = useT();
+	const ask = useConfirm();
+	const { current, save, showPreview, blocked } = match;
+	if (!current) return null;
+	return (
+		<fieldset className="grid min-w-0 gap-4 rounded-xl bg-surface-subtle p-3" disabled={blocked}>
+			{current.isSelf && <Badge tone="brand">{t("cards.mine")}</Badge>}
+			<Preview
+				value={current.result}
+				update={(next) =>
+					showPreview({
+						personId: current.result.personId,
+						draft: next,
+						autoLink: false,
+						isSelf: current.isSelf,
+					})
+				}
+			/>
+			<Button
+				loading={save.isPending}
+				disabled={!relationshipSchema.safeParse(relationship).success}
+				onClick={async () => {
+					if (
+						await ask({
+							title: t("cards.confirm"),
+							description: t("cards.confirmHint", {
+								name: joinBilingual(current.result.edit.name) || t("cards.unnamed"),
+								count: faceCount,
+							}),
+						})
+					)
+						save.mutate(current);
+				}}
+			>
+				{t("cards.confirm")}
+			</Button>
+		</fieldset>
+	);
+}
+
+export function Match(props: Props) {
+	const t = useT();
+	const { card, draft, relationship } = props;
+	const selection = useMatchFaces(card);
+	const match = useCardMatch(props, selection.faceIds);
+	return (
+		<Card className="space-y-3">
+			<SectionHeader title={t("cards.who")} />
+
+			<QueryError query={selection.faces} />
+			<OriginalPhotos originals={selection.originals} />
+			<fieldset className="grid gap-3 min-w-0" disabled={match.blocked}>
+				<FaceChoices selection={selection} />
+				<PersonChoices card={card} match={match} />
+			</fieldset>
+			<MatchStatus match={match} draft={draft} />
+			<ConfirmMatch
+				match={match}
+				relationship={relationship}
+				faceCount={selection.faceIds.length}
+			/>
 		</Card>
 	);
 }
