@@ -139,6 +139,8 @@ still store, crop and search cards, read QR codes and enter details yourself.
   feed (ICS) your phone calendar can subscribe to.
 - **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
   question you answer. Undo applies only to the merge you were shown, even if the same records are merged again.
+  If another window answers while you’re correcting a field, Review keeps your text on screen so you can copy it and open the contact. It doesn’t apply the correction automatically.
+  If your answer fails after the question disappears, Review shows the contact name and reason until you dismiss the notice.
   In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.

@@ -13,7 +13,13 @@ import {
 import { type ContactEdit, editFromDetail, type PersonSave } from "../../../shared/edit.ts";
 import { type CardDraft, parseFieldPath } from "../../../shared/extraction.ts";
 import type { Box } from "../../../shared/geometry.ts";
-import type { OrganizationDetail, PersonDetail } from "../../../shared/model.ts";
+import type {
+	OrganizationDetail,
+	PersonDetail,
+	PersonSummary,
+	ReviewItem,
+} from "../../../shared/model.ts";
+import { reviewPayloadSchemas } from "../../../shared/review.ts";
 import { TAG_CATEGORIES, type TagCategory, type UiLanguage } from "../../../shared/vocab.ts";
 import { type TranslateFn, timestamp, translate, zhTW } from "../../i18n/index.tsx";
 
@@ -37,6 +43,31 @@ export function scanMessage(scan: DuplicateScan, language: UiLanguage) {
 		case "done":
 			return result(opened ? t("overview.scanDone", { opened }) : t("overview.scanNone"));
 	}
+}
+
+export function answerSubject(
+	item: Pick<ReviewItem, "kind" | "personId" | "payload">,
+	people: Record<string, Pick<PersonSummary, "name" | "nickname">>,
+) {
+	let ids = item.personId ? [item.personId] : [];
+	if (item.kind === "duplicate_person") {
+		const pair = reviewPayloadSchemas.duplicate_person.safeParse(item.payload).data;
+		if (pair) ids = pair.scope === "pair" ? pair.personIds : pair.candidates.map((c) => c.personId);
+	} else if (item.kind === "face_match") {
+		const face = reviewPayloadSchemas.face_match.safeParse(item.payload).data;
+		if (face) ids = face.candidates.map((c) => c.personId);
+	}
+	return ids
+		.map((id) => {
+			const person = people[id];
+			return person && (joinBilingual(person.name) || person.nickname);
+		})
+		.filter(Boolean)
+		.join(" · ");
+}
+
+export function hasCorrection(value: string, original: string) {
+	return value.trim() !== "" && value !== original;
 }
 
 /** The person as a fresh, version-checked save document: the editor's own mapping, not a copy of it. */

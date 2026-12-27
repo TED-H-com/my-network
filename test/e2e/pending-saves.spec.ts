@@ -1,11 +1,11 @@
 import type { Locator, Page, Route } from "@playwright/test";
-import { emptyRelationship } from "../../src/shared/confirm.ts";
 import { personSaveSchema } from "../../src/shared/edit.ts";
-import { emptyDraft, emptyExtraction } from "../../src/shared/extraction.ts";
+import { emptyExtraction } from "../../src/shared/extraction.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { wangDaming } from "../helpers/people.ts";
 import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
+import { uncertainName } from "./support/review.ts";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
@@ -115,37 +115,10 @@ test("double submitting a contact tag sends one request and keeps the draft on f
 
 test("Review locks corrections, retries and displays the returned field", async ({
 	page,
-	installation: { api, mock },
+	installation,
 }) => {
-	const extraction = emptyExtraction();
-	extraction.person.name.local = "測式甲";
-	extraction.uncertain = [{ path: "person.name.local", reason: "字跡模糊" }];
-	mock.control.enqueue({ value: extraction });
-	const { id } = await (
-		await api.post("/api/cards", {
-			multipart: {
-				front: { name: "card.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
-			},
-		})
-	).json();
-	await expect
-		.poll(async () => (await (await api.get(`/api/cards/${id}`)).json()).extractionStatus)
-		.toBe("done");
-	const draft = emptyDraft();
-	draft.person.name = extraction.person.name;
-	draft.uncertain = extraction.uncertain;
-	const { personId } = await (
-		await api.post(`/api/cards/${id}/confirm`, {
-			data: {
-				draft,
-				relationship: emptyRelationship(),
-				isSelf: false,
-				personId: null,
-				baseUpdatedAt: null,
-				faceIds: [],
-			},
-		})
-	).json();
+	const { api } = installation;
+	const personId = await uncertainName(installation);
 	await page.goto("/review");
 	await page.getByRole("button", { name: "修改內容" }).click();
 	const field = page.getByRole("textbox", { name: /更正後的值/ });
