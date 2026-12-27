@@ -255,3 +255,80 @@ test("explains missing email access and confirms starting over with another acco
 	await expect(section.getByText(/新增 1 · 更新 0/)).toBeVisible();
 	expect(google.contacts.size).toBe(2);
 });
+
+test("shows stopped contacts, previews both outcomes and resumes from Settings and the person page", async ({
+	installation,
+	page,
+}) => {
+	const { api, mock } = installation;
+	const { google } = mock.control;
+	async function add(latin: string) {
+		const result = await api.post("/api/people", {
+			data: { edit: person({ latin }), baseUpdatedAt: null },
+		});
+		return personDetailSchema.parse(await result.json());
+	}
+	const first = await add("Alex");
+	const second = await add("Taylor");
+	const settings = "/settings?section=google";
+	await page.goto(settings);
+	const section = page.getByRole("region", { name: "Google 聯絡人" });
+	await section.getByLabel("OAuth 用戶端 ID").fill("browser-client");
+	await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
+	await section.getByRole("button", { name: "連結 Google", exact: true }).click();
+	const send = section.getByRole("button", { name: "立即傳送" });
+	await send.click();
+	await expect(section.getByText(/新增 2 · 更新 0/)).toBeVisible();
+	const saved = new Map(google.contacts);
+	for (const key of saved.keys()) google.deleteContact(key);
+	await send.click();
+	await section.getByRole("link", { name: /查看 Google 待確認項目/ }).click();
+	const stop = page.getByRole("button", { name: "保留在這裡並停止傳送" });
+	await expect(stop).toHaveCount(2);
+	await stop.first().click();
+	await expect(stop).toHaveCount(1);
+	await stop.click();
+	await expect(stop).toHaveCount(0);
+	await page.goto(settings);
+	await expect(section.getByText("已停止傳送 2 人")).toBeVisible();
+	await expect(section.getByText(/上次傳送於 .*Asia\/Taipei/)).toHaveCount(2);
+	const again = section.getByRole("button", { name: "恢復傳送「Alex」" });
+	await again.click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog.getByText(/下次傳送時會在 Google 新增/)).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+	await dialog.getByRole("button", { name: "取消", exact: true }).click();
+	await expect(again).toBeVisible();
+	await section.getByRole("link", { name: "Alex", exact: true }).click();
+	await expect(page).toHaveURL(`/people/${first.id}`);
+	await expect(page.getByText("已停止將這位聯絡人傳送到 Google。")).toBeVisible();
+	await expect(page.getByRole("button", { name: "恢復傳送「Alex」" })).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	await page.goto(settings);
+	await expect(page.getByText("Stopped 2", { exact: true })).toBeVisible();
+	await expect(page.getByText(/Last sent .*Asia\/Taipei/)).toHaveCount(2);
+	await page.getByRole("button", { name: "Send again for Alex" }).click();
+	await expect(dialog.getByText(/next send will create a new contact/)).toBeVisible();
+	await dialog.getByRole("button", { name: "Send again", exact: true }).click();
+	await expect(page.getByText("Stopped 1", { exact: true })).toBeVisible();
+	await expect(page.getByRole("button", { name: "Send again for Alex" })).toHaveCount(0);
+	expect(google.contacts.size).toBe(0);
+	await expectNoHorizontalOverflow(page);
+	const kept = await add("Kept");
+	const merged = await api.post(`/api/people/${kept.id}/merge`, { data: { mergedId: second.id } });
+	expect(merged.status()).toBe(200);
+	await page.goto(`/people/${second.id}`);
+	await expect(page.getByText(/Sending to Google stays stopped for the kept person/)).toBeVisible();
+	await page.getByRole("link", { name: "Kept", exact: true }).click();
+	const stopped = page.getByText("Sending to Google is stopped for this person.");
+	await expect(stopped).toBeVisible();
+	for (const [key, value] of saved) google.edit(key, value);
+	await page.getByRole("button", { name: "Send again for Kept" }).click();
+	await expect(dialog.getByText(/Google still has this contact.*compare changes/)).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+	await dialog.getByRole("button", { name: "Send again", exact: true }).click();
+	await expect(stopped).toHaveCount(0);
+	await page.goto(settings);
+	await expect(page.getByText("Stopped 0", { exact: true })).toBeVisible();
+});

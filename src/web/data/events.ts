@@ -64,6 +64,10 @@ export function parseServerEvent(data: string): ServerEvent | null {
 }
 
 export function refreshFor(client: QueryClient, event: ServerEvent): void {
+	if (event.type === "review" || event.type === "person") {
+		// A review answer can stop or resume sending. A rename or merge changes the list.
+		void client.invalidateQueries({ queryKey: queryKeys.googleStatus });
+	}
 	if (event.type === "duplicateScan") {
 		// Avoid a status request for every batch. The active query polls for the worker's
 		// final commit, and reconnecting reads the persisted counts.

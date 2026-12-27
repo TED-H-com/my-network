@@ -12,6 +12,7 @@ import {
 	Menu,
 	SectionHeader,
 } from "../../ui/index.ts";
+import { StoppedGoogleContact } from "../admin/SendAgain.tsx";
 import { Actions, RedirectedPerson } from "./Actions.tsx";
 import { DigitalCard } from "./DigitalCard.tsx";
 import { MergeRole, RoleMergeNotice } from "./MergeRole.tsx";
@@ -258,6 +259,7 @@ export function Detail({ id }: { id: string }) {
 				<Actions person={person} />
 			</div>
 			{moving && <MergeRole {...moving} close={() => setMoving(null)} />}
+			<StoppedGoogleContact person={person} />
 			<RoleMergeNotice person={person} />
 			{person.identities.length > 0 && (
 				<section>

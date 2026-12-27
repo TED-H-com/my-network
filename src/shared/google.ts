@@ -37,6 +37,18 @@ export const googleStartOverSchema = z.strictObject({
 	linkEmail: z.email().nullable(),
 	confirmed: z.literal(true),
 });
+const sendAgainOutcome = z.enum(["resume", "create"]);
+export const googleSendAgainSchema = z.strictObject({
+	personId: z.string().min(1),
+	resourceName: z.string().min(1),
+	preview: z.boolean().optional(),
+	expected: sendAgainOutcome.optional(),
+});
+export type GoogleSendAgain = z.infer<typeof googleSendAgainSchema>;
+export const googleSendAgainResultSchema = z.object({
+	personId: z.string(),
+	outcome: sendAgainOutcome,
+});
 export const googleStatusSchema = z.object({
 	redirectUri: z.string().nullable(),
 	configured: z.boolean(),
@@ -48,6 +60,17 @@ export const googleStatusSchema = z.object({
 	options: googleOptionsSchema,
 	pending: z.number(),
 	active: z.boolean(),
+	stopped: z.number(),
+	stoppedContacts: z
+		.array(
+			z.object({
+				personId: z.string(),
+				resourceName: z.string(),
+				name: z.string(),
+				lastSyncedAt: z.string(),
+			}),
+		)
+		.optional(),
 	conflicts: z.number(),
 	last: googleResultSchema.nullable(),
 });

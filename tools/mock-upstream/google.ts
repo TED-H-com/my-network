@@ -245,6 +245,7 @@ export class GoogleMock {
 		if (path === "/v1/people:batchGet" && method === "GET") {
 			const names = query.getAll("resourceNames");
 			if (!query.get("personFields") || !names.length || names.length > 200) return bad();
+			if (step.value !== undefined) return reply(step.value);
 			return reply({
 				responses: names.map((name) =>
 					this.contacts.has(name) ? { person: this.contacts.get(name) } : { status: { code: 5 } },

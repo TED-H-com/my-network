@@ -48,6 +48,21 @@ describe("server events", () => {
 		);
 	});
 
+	it("refreshes Google status and person details after Review decisions and person changes", () => {
+		const client = new QueryClient();
+		for (const event of [{ type: "review" }, { type: "person", personId: "p1" }] as const) {
+			const google = ["settings", "google"];
+			const person = ["person", "p1"];
+			client.setQueryData(google, 1);
+			client.setQueryData(person, 1);
+			client.setQueryData(["settings"], 1);
+			refreshFor(client, event);
+			expect(client.getQueryState(google)?.isInvalidated).toBe(true);
+			expect(client.getQueryState(person)?.isInvalidated).toBe(true);
+			expect(client.getQueryState(["settings"])?.isInvalidated).toBe(false);
+		}
+	});
+
 	it("updates scan progress without refetching the review list for each batch", () => {
 		const client = new QueryClient();
 		const scan = {

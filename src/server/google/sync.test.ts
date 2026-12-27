@@ -2387,6 +2387,252 @@ describe("Google Contacts", () => {
 		});
 		expect(payload.google.name).toEqual({ entries: [{ givenName: "Else", familyName: "" }] });
 	});
+	describe("Send again", () => {
+		const again = (personId: string, resourceName: string, options = {}) =>
+			client.request("/api/google/send-again", {
+				...post,
+				body: JSON.stringify({ personId, resourceName, ...options }),
+			});
+
+		async function stop() {
+			const resource = await linkedPerson();
+			const { google } = control();
+			const saved = google.contacts.get(resource);
+			google.deleteContact(resource);
+			expect(await send()).toMatchObject({ conflicts: 1 });
+			const { ctx } = runtime;
+			const item = await ctx.db
+				.selectFrom("review_item")
+				.select("id")
+				.where("kind", "=", "google_deleted")
+				.executeTakeFirstOrThrow();
+			await answerReviewItem(
+				ctx,
+				item.id,
+				{
+					action: "google_deleted",
+					decision: "stop",
+					resourceName: resource,
+				},
+				"owner",
+			);
+			const link = await firstLink();
+			expect(link.deleted_in_google).toBe(1);
+			return { resource, saved, link, personId: link.person_id };
+		}
+
+		it("lists stopped contacts for the owner and creates a missing contact just once on the next send", async () => {
+			const { resource, personId, link } = await stop();
+			expect(await (await client.request("/api/google/status")).json()).toMatchObject({
+				stopped: 1,
+				stoppedContacts: [
+					{
+						personId,
+						resourceName: resource,
+						name: "王大明 David Wang",
+						lastSyncedAt: link.last_synced_at,
+					},
+				],
+			});
+			const { ctx } = runtime;
+			const { token } = await createApiToken(ctx.db, ctx.now().toISOString(), {
+				name: "writer",
+				scope: "write",
+			});
+			const headers = { authorization: `Bearer ${token}` };
+			const limited = await (await client.anonymous("/api/google/status", { headers })).json();
+			expect(limited).toMatchObject({ stopped: 1 });
+			expect(limited).not.toHaveProperty("stoppedContacts");
+			expect(
+				(
+					await client.anonymous("/api/google/send-again", {
+						...post,
+						headers,
+						body: JSON.stringify({ personId, resourceName: resource }),
+					})
+				).status,
+			).toBe(403);
+			const events: string[] = [];
+			ctx.events.subscribe((e) => {
+				events.push(e.type);
+			});
+			expect(await (await again(personId, resource, { preview: true })).json()).toEqual({
+				personId,
+				outcome: "create",
+			});
+			expect(await firstLink()).toEqual(link);
+			expect(events).toEqual([]);
+			expect(await (await again(personId, resource, { expected: "create" })).json()).toEqual({
+				personId,
+				outcome: "create",
+			});
+			expect(events).toContain("review");
+			expect((await status()).stopped).toBe(0);
+			expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
+			expect(
+				await ctx.db
+					.selectFrom("change_log")
+					.select(["entity_id", "after_json"])
+					.where("action", "=", "google_send_again")
+					.execute(),
+			).toEqual([{ entity_id: personId, after_json: JSON.stringify({ outcome: "create" }) }]);
+			expect(calls("batchCreateContacts")).toHaveLength(1);
+			expect(await send()).toMatchObject({ created: 1, failed: 0 });
+			const created = await firstLink();
+			expect(created.person_id).toBe(personId);
+			expect(created.resource_name).not.toBe(resource);
+			expect([...control().google.contacts.keys()]).toEqual([created.resource_name]);
+			expect(await send()).toMatchObject({ unchanged: 1 });
+			expect(calls("batchCreateContacts")).toHaveLength(2);
+		});
+
+		it("preserves the restored baseline, reviews competing edits and leaves Google-only edits intact", async () => {
+			const { resource, personId, saved, link } = await stop();
+			const { google } = control();
+			google.edit(resource, { ...saved, phoneNumbers: phone, organizations: [chair] });
+			await changePhone();
+			expect((await again(personId, resource, { expected: "create" })).status).toBe(409);
+			expect(await firstLink()).toEqual(link);
+			expect(await (await again(personId, resource)).json()).toEqual({
+				personId,
+				outcome: "resume",
+			});
+			expect(await firstLink()).toEqual({ ...link, deleted_in_google: 0 });
+			expect(await send()).toMatchObject({ created: 0, conflicts: 1, updated: 0 });
+			const payload = await answerConflict("send_mine");
+			expect(Object.keys(payload.mine)).toEqual(["phones"]);
+			expect(google.contacts.get(resource)).toMatchObject({
+				phoneNumbers: expect.arrayContaining([thirdPhone]),
+				organizations: [chair],
+			});
+			expect(calls("batchCreateContacts")).toHaveLength(1);
+			expect(google.contacts.size).toBe(1);
+		});
+
+		it("rejects a stale resource, an active link and a different account without a lookup", async () => {
+			const { resource, personId, link } = await stop();
+			const reads = calls("batchGet").length;
+			expect((await again(personId, "people/another")).status).toBe(409);
+			await client.request("/api/google/disconnect", post);
+			control().google.email = "another@example.com";
+			await connect();
+			expect((await again(personId, resource)).status).toBe(409);
+			expect(await firstLink()).toEqual(link);
+			await client.request("/api/google/disconnect", post);
+			control().google.email = "me@example.com";
+			await connect();
+			await runtime.ctx.db.updateTable("google_link").set({ deleted_in_google: 0 }).execute();
+			expect((await again(personId, resource)).status).toBe(409);
+			expect(await firstLink()).toEqual({ ...link, deleted_in_google: 0 });
+			expect(calls("batchGet")).toHaveLength(reads);
+		});
+
+		it("forgets the stopped link only when Google answers that the contact is not found", async () => {
+			const { resource, personId, link, saved } = await stop();
+			const missing = { requestedResourceName: resource, status: { code: 5 } };
+			const denied = { requestedResourceName: resource, status: { code: 7 } };
+			for (const responses of [[], [denied], [missing, missing]]) {
+				control().enqueue({}, { value: { responses } });
+				const response = await again(personId, resource);
+				expect(await response.json()).toMatchObject({ error: { code: "upstream_failed" } });
+				expect(await firstLink()).toEqual(link);
+			}
+			// Google can return the same contact under another resource name.
+			const renamed = { ...saved, resourceName: "people/another" };
+			control().enqueue(
+				{},
+				{ value: { responses: [{ requestedResourceName: resource, person: renamed }] } },
+			);
+			expect(await (await again(personId, resource, { preview: true })).json()).toEqual({
+				personId,
+				outcome: "resume",
+			});
+			expect(await firstLink()).toEqual(link);
+		});
+
+		it("excludes a running send and holds the lease throughout the lookup", async () => {
+			const { resource, personId } = await stop();
+			const { ctx } = runtime;
+			await seed();
+			control().enqueue({}, {}, { delayMs: 400 });
+			const sending = send();
+			await waitFor(() => calls("batchCreateContacts").length === 2);
+			expect((await again(personId, resource)).status).toBe(503);
+			expect(await sending).toMatchObject({ skipped: 1, created: 1 });
+			const reads = calls("batchGet").length;
+			control().enqueue({}, { delayMs: 400 });
+			const resuming = again(personId, resource);
+			await waitFor(() => calls("batchGet").length > reads);
+			const { id } = await queueSend(ctx);
+			await googleWorker(ctx).idle();
+			expect((await getJob(ctx.db, id)).status).toBe("queued");
+			expect((await resuming).status).toBe(200);
+		});
+
+		it("reports an inherited stop, resumes on the kept person and returns the link on undo", async () => {
+			const { resource, personId, saved, link } = await stop();
+			const { ctx } = runtime;
+			const kept = await savePerson(
+				ctx,
+				null,
+				{ edit: person({ latin: "Kept" }), baseUpdatedAt: null },
+				"owner",
+			);
+			const merge = await client.request(`/api/people/${kept.id}/merge`, {
+				...post,
+				body: JSON.stringify({ mergedId: personId }),
+			});
+			expect(await merge.json()).toMatchObject({ inheritedStoppedGoogleLink: true });
+			const detail = async () => (await client.request(`/api/people/${kept.id}`)).json();
+			expect(await detail()).toMatchObject({ googleStoppedResourceName: resource });
+			expect(await firstLink()).toEqual({ ...link, person_id: kept.id });
+			control().google.edit(resource, { ...saved });
+			expect((await again(kept.id, resource)).status).toBe(200);
+			expect(await detail()).not.toHaveProperty("googleStoppedResourceName");
+			await undoMergePeople(ctx, personId, "owner");
+			expect(await firstLink()).toEqual({ ...link, deleted_in_google: 0 });
+		});
+
+		it("keeps the existing link and hides a merged-away stop until undo", async () => {
+			const { resource, personId, link } = await stop();
+			const { ctx } = runtime;
+			await seed();
+			expect(await send()).toMatchObject({ created: 1, skipped: 1 });
+			const kept = await ctx.db
+				.selectFrom("google_link")
+				.selectAll()
+				.where("person_id", "!=", personId)
+				.executeTakeFirstOrThrow();
+			const record = await mergePeople(ctx, kept.person_id, personId, "owner");
+			expect(record.inheritedGoogleLink).toBeUndefined();
+			expect(record.inheritedStoppedGoogleLink).toBeUndefined();
+			expect((await status()).stopped).toBe(0);
+			expect((await again(personId, resource)).status).toBe(409);
+			await undoMergePeople(ctx, personId, "owner");
+			expect((await status()).stopped).toBe(1);
+			expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual(
+				expect.arrayContaining([link, kept]),
+			);
+		});
+
+		it("refuses to change a link moved by a merge during the Google lookup", async () => {
+			const { resource, personId, link } = await stop();
+			const { ctx } = runtime;
+			const kept = await savePerson(
+				ctx,
+				null,
+				{ edit: person({ latin: "Kept" }), baseUpdatedAt: null },
+				"owner",
+			);
+			const reads = calls("batchGet").length;
+			control().enqueue({}, { delayMs: 400 });
+			const pending = again(personId, resource);
+			await waitFor(() => calls("batchGet").length > reads);
+			await mergePeople(ctx, kept.id, personId, "owner");
+			expect((await pending).status).toBe(409);
+			expect(await firstLink()).toEqual({ ...link, person_id: kept.id });
+		});
+	});
 	it.each(["stop", "recreate"] as const)(
 		"asks about a missing unchanged contact and honors %s",
 		async (decision) => {
@@ -2418,6 +2664,33 @@ describe("Google Contacts", () => {
 			expect((await firstLink()).resource_name === resourceName).toBe(decision === "stop");
 		},
 	);
+	it("keeps the link when a contact asked about as deleted comes back under another resource name", async () => {
+		const resourceName = await linkedPerson();
+		const { ctx } = runtime;
+		const { google } = control();
+		const renamed = { ...google.contacts.get(resourceName), resourceName: "people/another" };
+		google.deleteContact(resourceName);
+		expect(await send()).toMatchObject({ conflicts: 1 });
+		const item = await ctx.db
+			.selectFrom("review_item")
+			.select("id")
+			.where("kind", "=", "google_deleted")
+			.executeTakeFirstOrThrow();
+		control().enqueue(
+			{},
+			{ value: { responses: [{ requestedResourceName: resourceName, person: renamed }] } },
+		);
+		await expect(
+			answerReviewItem(
+				ctx,
+				item.id,
+				{ action: "google_deleted", decision: "recreate", resourceName },
+				"owner",
+			),
+		).rejects.toMatchObject({ code: "conflict" });
+		expect((await firstLink()).resource_name).toBe(resourceName);
+		expect(calls("batchCreateContacts")).toHaveLength(1);
+	});
 	it.each(["send", "answer"])("supersedes an open conflict on deletion during %s", async (when) => {
 		const { resource, row, answer } = await phoneConflict();
 		const { ctx } = runtime;
