@@ -8,11 +8,11 @@ const diagnostic = "English server diagnostic";
 const zh = translate.bind(null, "zh-TW");
 const en = translate.bind(null, "en");
 
-it.each([...ERROR_CODES, "network"] as const)(
+it.each([...ERROR_CODES, "network", "unexpected_reply"] as const)(
 	"explains %s in both languages without server text",
 	(code) => {
 		const error =
-			code === "network"
+			code === "network" || code === "unexpected_reply"
 				? new ApiError(code, diagnostic, 0)
 				: errorFromResponse(HTTP_STATUS[code], { error: { code, message: diagnostic } });
 		expect(errorText(zh, error)).toMatch(/\p{Script=Han}/u);
@@ -106,11 +106,12 @@ it("gives every code its own text, never another code's or the generic one", () 
 		upstream_timeout: "errors.upstreamTimeout",
 		internal: "errors.internal",
 		network: "errors.network",
-	} as const satisfies Record<(typeof ERROR_CODES)[number] | "network", TranslationKey>;
+		unexpected_reply: "errors.unexpectedReply",
+	} as const satisfies Record<ApiError["code"], TranslationKey>;
 	for (const t of [zh, en]) {
 		const texts = new Set<string>();
 		for (const code of Object.keys(keys) as (keyof typeof keys)[]) {
-			const status = code === "network" ? 0 : HTTP_STATUS[code];
+			const status = code === "network" ? 0 : code === "unexpected_reply" ? 200 : HTTP_STATUS[code];
 			const text = errorText(t, new ApiError(code, diagnostic, status));
 			expect(text, code).toBe(t(keys[code]));
 			texts.add(text);

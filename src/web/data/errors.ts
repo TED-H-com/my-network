@@ -26,6 +26,7 @@ const messages: Messages = {
 	upstream_timeout: "errors.upstreamTimeout",
 	internal: "errors.internal",
 	network: "errors.network",
+	unexpected_reply: "errors.unexpectedReply",
 };
 
 export const googleMessages = {

@@ -585,7 +585,10 @@ length, startup stops with an error.
 - Signing out returns all tabs to sign-in and clears unsaved edits, cached personal data and recent searches.
   Unsent captures stay on the device for upload after the next sign-in.
 - If your session expires, sign in again in the same tab to continue editing, then press Save again.
-  Reloading or closing the tab loses those edits. The sign-in address omits search text and AI questions.
+  A late failure from the previous session won’t sign you out again. Face search keeps its results
+  without uploading the photo again. Pending confirmations close, and temporary notifications
+  resume for their remaining time. Reloading or closing the tab loses unsaved edits.
+  The sign-in address omits search text and AI questions.
 - API requests authenticated by session cookie require `Sec-Fetch-Site` to be `same-origin` or `none`,
   except for GET, HEAD and OPTIONS. This includes read-only POSTs and logout with a session cookie.
   If the header is absent, `Origin` must name a recognized host. This check skips bearer-token requests,

@@ -1,7 +1,26 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { translate } from "../i18n/index.tsx";
-import { ApiError, errorFromResponse, queryString } from "./client.ts";
+import {
+	ApiError,
+	acceptSessionEnd,
+	advanceSession,
+	errorFromResponse,
+	queryString,
+	request,
+	requestNoContent,
+	SESSION_ENDED,
+	SESSION_EXPIRED,
+	sessionGeneration,
+} from "./client.ts";
 import { errorText } from "./errors.ts";
+import { cardWarnings } from "./people.ts";
+import { sessionApi } from "./session.ts";
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
+});
 
 describe("queryString", () => {
 	it("leaves out empty values and joins lists", () => {
@@ -55,5 +74,128 @@ describe("errorFromResponse", () => {
 		expect([lost.code, lost.message, lost.reason]).toEqual(["unauthorized", "HTTP 401", null]);
 		const odd = errorFromResponse(502, { error: { code: "nonsense", details: [1] } });
 		expect([odd.code, odd.message, odd.details]).toEqual(["internal", "HTTP 502", {}]);
+	});
+});
+
+describe("session generations", () => {
+	it("a successful login retires pending requests but a current 401 still signals expiry", async () => {
+		const events = new EventTarget();
+		const expire = vi.fn();
+		events.addEventListener(SESSION_EXPIRED, expire);
+		vi.stubGlobal("window", events);
+		let release!: (response: Response) => void;
+		const pending = new Promise<Response>((resolve) => {
+			release = resolve;
+		});
+		const fetch = vi
+			.spyOn(globalThis, "fetch")
+			.mockReturnValueOnce(pending)
+			.mockResolvedValueOnce(
+				Response.json({
+					authenticated: true,
+					setupRequired: false,
+					loginMethod: "passphrase",
+					passphraseMinLength: 12,
+					via: "session",
+					scope: "write",
+				}),
+			)
+			.mockResolvedValueOnce(new Response(null, { status: 401 }));
+		const before = sessionGeneration();
+		const old = requestNoContent("/api/logout", { method: "POST" });
+		await sessionApi.login({ passphrase: "owner passphrase" });
+		expect(sessionGeneration()).toBeGreaterThan(before);
+		release(new Response(null, { status: 401 }));
+		await expect(old).rejects.toMatchObject({ status: 401, code: "unauthorized" });
+		expect(expire).not.toHaveBeenCalled();
+		await expect(sessionApi.get()).rejects.toMatchObject({ status: 401 });
+		expect(expire).toHaveBeenCalledOnce();
+		expect(fetch).toHaveBeenCalledTimes(3);
+	});
+
+	it("a generation written by another tab retires a pending preview before its broadcast arrives", async () => {
+		const events = new EventTarget();
+		const expire = vi.fn();
+		events.addEventListener(SESSION_EXPIRED, expire);
+		let shared = sessionGeneration();
+		vi.stubGlobal(
+			"window",
+			Object.assign(events, { localStorage: { getItem: () => String(shared) } }),
+		);
+		vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+		const pending = cardWarnings("/card.svg", new AbortController().signal);
+		shared++;
+		await expect(pending).rejects.toMatchObject({ code: "unauthorized" });
+		expect(expire).not.toHaveBeenCalled();
+		expect(acceptSessionEnd({ type: SESSION_ENDED, generation: shared })).toBe(SESSION_ENDED);
+	});
+
+	it("ignores old, duplicate and malformed broadcasts and adopts newer generations", () => {
+		const expired = advanceSession();
+		const signedIn = advanceSession();
+		expect(acceptSessionEnd({ type: SESSION_EXPIRED, generation: expired })).toBeNull();
+		expect(acceptSessionEnd({ type: SESSION_ENDED, generation: expired })).toBeNull();
+		expect(acceptSessionEnd(SESSION_EXPIRED)).toBeNull();
+		expect(acceptSessionEnd({ type: SESSION_ENDED, generation: NaN })).toBeNull();
+		const message = { type: SESSION_ENDED, generation: signedIn + 1 };
+		expect(acceptSessionEnd(message)).toBe(SESSION_ENDED);
+		expect(acceptSessionEnd(message)).toBeNull();
+		expect(sessionGeneration()).toBe(message.generation);
+		expect(acceptSessionEnd({ type: SESSION_EXPIRED, generation: signedIn + 2 })).toBe(
+			SESSION_EXPIRED,
+		);
+	});
+});
+
+it("localizes a malformed success reply in both languages and logs the schema failure", async () => {
+	vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ count: "wrong" }));
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const error = await request("/api/people", z.object({ count: z.number() })).catch(
+		(error: unknown) => error,
+	);
+	expect.assert(error instanceof ApiError);
+	expect(error).toMatchObject({ code: "unexpected_reply", status: 200 });
+	expect(log).toHaveBeenCalledWith(expect.any(String), expect.any(z.ZodError));
+	for (const language of ["en", "zh-TW"] as const) {
+		const t = translate.bind(null, language);
+		expect(errorText(t, error)).toBe(t("errors.unexpectedReply"));
+		expect(errorText(t, error)).not.toContain("invalid_type");
+	}
+});
+
+it("maps malformed card preview metadata to the same localized failure", async () => {
+	vi.spyOn(globalThis, "fetch").mockResolvedValue(
+		new Response(null, { headers: { "X-Card-Overflow": "%XX" } }),
+	);
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	await expect(cardWarnings("/card.svg", new AbortController().signal)).rejects.toMatchObject({
+		code: "unexpected_reply",
+		status: 200,
+	});
+	expect(log).toHaveBeenCalledWith(expect.any(String), expect.any(URIError));
+});
+
+describe("cancelled and timed-out requests", () => {
+	const rejectWithReason = (_: unknown, init?: RequestInit) =>
+		Promise.reject(init?.signal?.reason ?? new TypeError("Failed to fetch"));
+
+	it("reports a timeout as a network failure the upload queue can retry", async () => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(rejectWithReason);
+		const timeout = new AbortController();
+		timeout.abort(new DOMException("signal timed out", "TimeoutError"));
+		await expect(
+			request("/api/cards", z.unknown(), { method: "POST", signal: timeout.signal }),
+		).rejects.toMatchObject({ code: "network", status: 0 });
+	});
+
+	it("passes a cancellation through untouched", async () => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(rejectWithReason);
+		const cancel = new AbortController();
+		cancel.abort();
+		const error = await request("/api/cards", z.unknown(), { signal: cancel.signal }).catch(
+			(error: unknown) => error,
+		);
+		expect(error).not.toBeInstanceOf(ApiError);
+		expect(error).toMatchObject({ name: "AbortError" });
 	});
 });

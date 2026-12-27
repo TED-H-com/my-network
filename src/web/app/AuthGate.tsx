@@ -17,7 +17,13 @@ import {
 import { Router } from "wouter";
 import { navigate, useHistoryState, usePathname, useSearch } from "wouter/use-browser-location";
 import type { SessionState } from "../../shared/api.ts";
-import { SESSION_ENDED, SESSION_EXPIRED } from "../data/client.ts";
+import {
+	acceptSessionEnd,
+	advanceSession,
+	SESSION_ENDED,
+	SESSION_EXPIRED,
+	sessionGeneration,
+} from "../data/client.ts";
 import { errorText } from "../data/errors.ts";
 import { useServerEvents } from "../data/events.ts";
 import { queryKeys } from "../data/keys.ts";
@@ -118,7 +124,15 @@ export function AuthGate({ createOwner, children }: GateProps) {
 	const search = useSearch();
 	const session = useQuery({
 		queryKey: queryKeys.session,
-		queryFn: () => sessionApi.get(),
+		queryFn: async () => {
+			const generation = sessionGeneration();
+			const checked = await sessionApi.get();
+			const current = auth.getQueryData<SessionState>(queryKeys.session);
+			// A stream reconnect or focus check can overlap a successful sign-in.
+			if (current && generation !== sessionGeneration()) return current;
+			if (current && checked.authenticated !== current.authenticated) advanceSession();
+			return checked;
+		},
 		staleTime: 60_000,
 	});
 	const state = session.data;
@@ -150,18 +164,23 @@ export function AuthGate({ createOwner, children }: GateProps) {
 				navigate("/login", { replace: true });
 			}
 		};
-		const signOut = () => {
-			channel?.postMessage(SESSION_ENDED);
-			end(true);
+		const announce = (type: typeof SESSION_ENDED | typeof SESSION_EXPIRED) => {
+			const generation = advanceSession();
+			channel?.postMessage({ type, generation });
+			end(type === SESSION_ENDED);
 		};
+		const signOut = () => announce(SESSION_ENDED);
 		const expire = () => {
 			// A refused login is also a 401. Only announce expiry from an authenticated tab.
 			if (!auth.getQueryData<SessionState>(queryKeys.session)?.authenticated) return;
-			channel?.postMessage(SESSION_EXPIRED);
-			end(false);
+			announce(SESSION_EXPIRED);
 		};
 		// Keep listening during recovery. A sign-out in another tab must discard hidden drafts too.
-		if (channel) channel.onmessage = (event) => end(event.data === SESSION_ENDED);
+		if (channel)
+			channel.onmessage = (event) => {
+				const type = acceptSessionEnd(event.data);
+				if (type) end(type === SESSION_ENDED);
+			};
 		window.addEventListener(SESSION_ENDED, signOut);
 		window.addEventListener(SESSION_EXPIRED, expire);
 		return () => {

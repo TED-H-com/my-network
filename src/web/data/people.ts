@@ -1,8 +1,14 @@
-import { z } from "zod";
 import * as api from "../../shared/api.ts";
 import { type PersonSave, personSaveSchema } from "../../shared/edit.ts";
 import { organizationDetailSchema, personDetailSchema } from "../../shared/model.ts";
-import { errorFromResponse, jsonBody, queryString, request, requestNoContent } from "./client.ts";
+import {
+	cardOverflow,
+	jsonBody,
+	queryString,
+	request,
+	requestNoContent,
+	requestResponse,
+} from "./client.ts";
 
 const personPath = (id: string) => `/api/people/${encodeURIComponent(id)}`;
 const rolePath = (id: string, role: string) =>
@@ -127,20 +133,9 @@ export const peopleApi = {
 
 export const exportFiles = ["contacts.vcf", "contacts.csv", "contacts.json", "google.csv"] as const;
 
-async function fileResponse(path: string, init: RequestInit) {
-	const response = await fetch(path, { credentials: "same-origin", ...init });
-	if (!response.ok)
-		throw errorFromResponse(
-			response.status,
-			await response.json().catch(() => null),
-			response.headers,
-		);
-	return response;
-}
-
 export async function exportSelected(file: (typeof exportFiles)[number], ids: string[]) {
 	const body = api.exportQuerySchema.pick({ ids: true }).required().parse({ ids });
-	const response = await fileResponse(`/api/export/${file}`, jsonBody("POST", body));
+	const response = await requestResponse(`/api/export/${file}`, jsonBody("POST", body));
 	const url = URL.createObjectURL(await response.blob());
 	const link = document.createElement("a");
 	link.href = url;
@@ -171,11 +166,10 @@ export function digitalUrls(
 }
 
 export async function cardWarnings(url: string, signal: AbortSignal) {
-	const response = await fileResponse(url, { method: "HEAD", signal });
+	const response = await requestResponse(url, { method: "HEAD", signal });
 	const qr = response.headers.get("X-Card-Qr");
-	const overflow = response.headers.get("X-Card-Overflow");
 	return {
-		shortened: overflow ? z.array(z.string()).parse(JSON.parse(decodeURIComponent(overflow))) : [],
+		shortened: cardOverflow(response),
 		omitted: qr?.startsWith("reduced:") ? qr.slice(8).split(",") : [],
 		noQr: qr === "none",
 	};
