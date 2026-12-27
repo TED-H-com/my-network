@@ -174,8 +174,8 @@ Sharp decodes and encodes images asynchronously.
 
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
 a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Uploads are limited to 25 MiB per request
-(`MYNETWORK_MAX_UPLOAD_MB`, 1–200). Timings with 5 000 people are in [Performance](#performance); the full
-report, with 1 000 people as well, is [`site/src/data/bench.json`](site/src/data/bench.json).
+(`MYNETWORK_MAX_UPLOAD_MB`, 1–200). See [Performance](#performance) for current import timings and the
+[original benchmark report](site/src/data/bench.json) for the full suite.
 
 **Backups.** The Export & backup screen, or `mynetwork backup [--no-photos]`. A backup holds every record and, unless you
 leave them out, every picture; it never holds the passphrase, sessions, the private calendar link or the master
@@ -365,10 +365,10 @@ Keys belong in `.env`, which is git-ignored. An AI key entered in the settings s
 
 ## Performance
 
-Measured on the development host with the repository's own benchmark (`npm run bench`): 2 warm-up runs, then 10
-timed runs (3 for imports and backups); each cell is median / p95. Intel Xeon Gold 6132 (56 logical CPUs), 499 GiB
-RAM, Linux x64, Node 24.22.1, commit `c7f6ccb`; Postgres 17 in a local container. The benchmark generates its own
-synthetic data.
+The [original benchmark](site/src/data/bench.json) ran at `c7f6ccb`. We reran the import suite after adding batch
+writes. Both runs used synthetic data on an Intel Xeon Gold 6132 (56 logical CPUs), 499 GiB RAM, Linux x64,
+Node 24.22.1 and local Postgres 17. Each cell shows median / p95 after 2 warm-ups and 10 timed runs
+(3 timed runs for imports and backups).
 
 Everyday screens, 5000 people (API time in-process, without network):
 
@@ -398,11 +398,20 @@ Moving data, 5000 people:
 | Export Google CSV | 645 / 652 ms | 2.6 / 2.6 s |
 | Backup ZIP with 50 cards | 1.9 / 1.9 s | 2.6 / 2.6 s |
 | Restore that ZIP | 1.8 / 1.8 s | 8.8 / 9.0 s |
-| Import preview, vCard 3.0 | 1.3 / 1.4 s | 10.7 / 11.1 s |
-| Import apply, vCard 3.0 | 12.8 / 12.8 s | 120.1 / 122.4 s |
 
-A real AI provider adds its own reading time to a new card, and a remote Supabase database adds its network round
-trips to every Postgres number. All 97 measurements: [`site/src/data/bench.json`](site/src/data/bench.json).
+We measured vCard 3.0 imports with `npm run bench -- --suite import --people 1000,5000` and
+`MYNETWORK_BENCH_PG_URL` set to the local test server. Each preview used an empty address book.
+Each apply started from a fresh installation and created every contact as new, without photos.
+
+| vCard 3.0 import | SQLite | Postgres |
+|---|---:|---:|
+| 1,000 contacts, preview | 0.125 / 0.126 s | 0.128 / 0.129 s |
+| 1,000 contacts, apply | 0.300 / 0.334 s | 0.866 / 0.946 s |
+| 5,000 contacts, preview | 0.414 / 0.439 s | 0.521 / 0.524 s |
+| 5,000 contacts, apply | 1.323 / 1.418 s | 3.826 / 3.833 s |
+
+A real AI provider adds its own reading time to a new card. A remote Supabase database adds network
+round trips to every Postgres measurement.
 
 ### Event-loop delay during card processing
 
@@ -449,10 +458,9 @@ npm run test:supabase:down
 
 - No live sync with Google Contacts; use the vCard or Google CSV export. The Google People API is planned for v0.2.
 - A change of face model re-scans unassigned faces only.
-- Import saves each contact in its own transaction with a few dozen database queries, so a large import is bound by
-  database round trips: 5 000 contacts took 12.8 s on SQLite and 120 s on Postgres in a local container. A remote
-  Supabase database adds a network round trip to every query, so import a large address book into a local
-  installation and move it with Backup and Restore.
+- Import accepts up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
+  photos are processed individually. If the connection drops, the current batch finishes and earlier saves
+  remain. Preview the file again to identify contacts already saved before retrying.
 - Reading accuracy with real providers and face accuracy on modern phone photos have not been measured (see above).
 
 ## License

@@ -19,5 +19,14 @@ export default defineConfig({
 		testTimeout: 30_000,
 		hookTimeout: onPostgres ? 60_000 : 10_000,
 		...(onPostgres ? { maxWorkers: 16 } : {}),
+		// `npm run test:coverage`: what the unit and integration suites execute. The web screens are
+		// exercised by Playwright instead, so they are left out here.
+		coverage: {
+			provider: "v8",
+			include: ["src/server/**/*.ts", "src/shared/**/*.ts", "src/cli/**/*.ts"],
+			exclude: ["**/*.test.ts", "**/*.bench.ts"],
+			reporter: ["text-summary", "json-summary", "json"],
+			reportsDirectory: onPostgres ? "coverage/postgres" : "coverage/sqlite",
+		},
 	},
 });
