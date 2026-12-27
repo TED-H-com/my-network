@@ -128,6 +128,10 @@ it("upgrades the released v0.1.0 ZIP, serves its contacts and round-trips every 
 	}
 	expect(personListSchema.parse(await get("/api/people")).total).toBe(10);
 	expect(await get("/api/people?q=Mira")).toMatchObject({ items: [{ name: { local: "沐知嶼" } }] });
+	// The upgrade rebuilt the v0.1.0 search keys, so the Simplified spelling finds the person too.
+	expect(await get(`/api/people?q=${encodeURIComponent("沐知屿")}`)).toMatchObject({
+		items: [{ name: { local: "沐知嶼" } }],
+	});
 	const card = "01a2b536-ec96-7190-9eef-9794a4aba0fe";
 	expect(await get(`/api/cards/${card}`)).toMatchObject({ id: card, draft: expect.any(Object) });
 	expect(await get("/api/review?status=open")).toMatchObject({

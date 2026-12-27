@@ -108,8 +108,6 @@ export function normalizeContact(
 		case "website":
 			return normalizeUrl(value);
 		case "address":
-			// Addresses are never parsed. The key only folds width, case, spaces and punctuation.
-			return { normalized: matchKey(value), extension: "", plausible: value.trim() !== "" };
 		case "other":
 			return { normalized: matchKey(value), extension: "", plausible: value.trim() !== "" };
 		default:

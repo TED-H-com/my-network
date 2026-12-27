@@ -18,13 +18,19 @@ import {
 	parseImportFile,
 } from "../import/index.ts";
 import { linkDraftToPerson, type MergeOutcome, mergeDraftIntoPerson } from "./confirm.ts";
-import { findPersonCandidates, type PersonProbe, probeFromDraft } from "./dedupe.ts";
+import {
+	findPersonCandidates,
+	latinNameWords,
+	type PersonProbe,
+	probeFromDraft,
+} from "./dedupe.ts";
 import { insertPersonPhoto, scanPersonPhoto, storePhotoBlobs } from "./faces.ts";
 import { currentPersonId } from "./merge.ts";
 import { normalizeContact } from "./normalize.ts";
 import { loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
 import { readSetting } from "./settings.ts";
+import { tagNameKey } from "./tags.ts";
 
 type ImportOptions = { encoding?: ImportEncoding | undefined };
 type ApplyOptions = ImportOptions & { fileSha256: string; decisions: readonly ImportDecision[] };
@@ -46,11 +52,7 @@ function fileKeys(probe: PersonProbe, region: CountryCode) {
 	if (local) keys.add(`local:${local}`);
 	if (latin) {
 		keys.add(`latin:${latin}`);
-		const words = probe.name.latin
-			.normalize("NFKC")
-			.toLowerCase()
-			.split(/[\s\p{P}\p{S}]+/u)
-			.filter(Boolean);
+		const words = latinNameWords(probe.name.latin);
 		if (words.length <= 3) keys.add(`words:${words.sort().join(" ")}`);
 	}
 	for (const { kind, value } of probe.contacts) {
@@ -165,8 +167,8 @@ async function addTags(db: Queryable, edit: PersonEdit, names: string[]) {
 	const existing = await inChunks(names.map(matchKey), (part) =>
 		db
 			.selectFrom("tag")
-			.select(["name", "name_key", "category"])
-			.where("name_key", "in", part)
+			.select(["name", tagNameKey.as("name_key"), "category"])
+			.where(tagNameKey, "in", part)
 			.orderBy("id")
 			.execute(),
 	);

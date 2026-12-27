@@ -332,14 +332,14 @@ test("keyword and billed search handoff, organization matches and removable hist
 }) => {
 	await organization(api, "測試工廠");
 	await page.goto("/search");
-	await page.getByRole("searchbox", { name: "關鍵字" }).fill("測試");
+	await page.getByRole("searchbox", { name: "關鍵字" }).fill("测试");
 	await expect(page.getByRole("link", { name: /測試工廠/ })).toBeVisible();
 	await layout(page);
 	await button(page, "搜尋聯絡人").click();
 	await expect(page).toHaveURL(/\/people\?q=/);
-	expect(new URL(page.url()).searchParams.get("q")).toBe("測試");
+	expect(new URL(page.url()).searchParams.get("q")).toBe("测试");
 	await page.goto("/search");
-	await button(page, "移除 測試").click();
+	await button(page, "移除 测试").click();
 	await expect(page.getByText("最近搜尋")).toHaveCount(0);
 	await page.getByRole("textbox", { name: "用一句話找人" }).fill("測試工廠有誰");
 	await button(page, "詢問 AI").click();

@@ -74,6 +74,7 @@
     "libphonenumber-js": "^1.13.19",
     "onnxruntime-node": "^1.31.1",
     "openai": "^7.82.1",
+    "opencc-js": "^1.4.2",
     "pdf-lib": "^1.17.1",
     "pg": "^8.23.1",
     "qrcode": "^1.5.4",

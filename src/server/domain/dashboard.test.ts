@@ -145,7 +145,7 @@ describe("the dashboard", () => {
 	it("does not count an organisation that was merged into another", async () => {
 		await open();
 		await add(named("甲", { identities: [identity({ local: "範例科技" }, [])] }));
-		await add(named("乙", { identities: [identity({ local: "范例科技" }, [])] }));
+		await add(named("乙", { identities: [identity({ local: "範例科技集團" }, [])] }));
 		const organizations = await ctx.db
 			.selectFrom("organization")
 			.select("id")

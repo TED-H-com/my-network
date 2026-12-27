@@ -419,6 +419,21 @@ it("refuses a nonempty installation before writing any blobs", async () => {
 	expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
 });
 
+it("rebuilds pre-fold search keys when restoring a 0002 backup", async () => {
+	const { db } = source.ctx;
+	await applyPersonEdit(db, at, null, person({ local: "張偉" }), edit);
+	await db.updateTable("person").set({ name_key_local: "張偉", search_text: "張偉" }).execute();
+	// 0003 changed no table, so a 0002 archive has the same columns and takes the upgrade path.
+	await writeBackup(source.ctx, createWriteStream(path), {
+		...options,
+		schemaVersion: "0002_ai_usage",
+	});
+	await restoreBackup(target.ctx, path, options);
+	expect(await target.ctx.db.selectFrom("person").selectAll().execute()).toMatchObject([
+		{ name_local: "張偉", name_key_local: "张伟", search_text: "张伟" },
+	]);
+});
+
 it("names both schema versions in a conflict", async () => {
 	await save();
 	await expect(
