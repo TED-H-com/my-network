@@ -27,7 +27,7 @@ export function organizationSearchText(name: Bilingual, website: string, note: s
  * `organizationKey`, so the legal form, spacing and letter case do not create a second record for
  * the same organisation. When several match, the oldest wins so the answer is stable.
  */
-export async function findOrganizationByName(
+async function findOrganizationByName(
 	db: Queryable,
 	name: Bilingual,
 ): Promise<OrganizationTable | undefined> {
@@ -125,7 +125,7 @@ export function fillOrganization(
 	return null;
 }
 
-export async function insertOrganization(
+async function insertOrganization(
 	db: Queryable,
 	at: string,
 	input: OrganizationInput,
@@ -264,7 +264,7 @@ export async function listOrganizations(
 }
 
 /** Follows `merged_into`, so the id of a merged organisation still leads somewhere. */
-export async function currentOrganizationId(db: Queryable, id: string): Promise<string> {
+async function currentOrganizationId(db: Queryable, id: string): Promise<string> {
 	let current = id;
 	for (let hop = 0; hop < 50; hop++) {
 		const row = await db

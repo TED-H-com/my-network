@@ -28,7 +28,7 @@ import { groupBy, inChunks } from "../db/util.ts";
 
 type OrgName = Pick<OrganizationTable, "id" | "name_local" | "name_latin" | "kind">;
 
-export function toContact(row: ContactPointTable): Contact {
+function toContact(row: ContactPointTable): Contact {
 	return {
 		id: row.id,
 		identityId: row.identity_id,

@@ -81,7 +81,7 @@ export function normalizeUrl(value: string): NormalizedContact {
 }
 
 /** A social handle or id: lower-cased, without a leading `@` or surrounding spaces. */
-export function normalizeHandle(value: string): NormalizedContact {
+function normalizeHandle(value: string): NormalizedContact {
 	const trimmed = value.normalize("NFKC").trim();
 	if (trimmed === "") return { normalized: "", extension: "", plausible: false };
 	if (/^https?:\/\//i.test(trimmed)) return normalizeUrl(trimmed);

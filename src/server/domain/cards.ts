@@ -320,7 +320,7 @@ export async function listCards(db: Queryable, query: CardsQuery): Promise<CardL
 const SIDE_ORDER: Record<CardSide, number> = { front: 0, back: 1 };
 const NO_NAME: Bilingual = { local: "", latin: "" };
 
-export function toCardSummary(card: CardTable, images: CardImageTable[]): CardSummary {
+function toCardSummary(card: CardTable, images: CardImageTable[]): CardSummary {
 	const draft = draftOf(card);
 	const main = draft.identities.find((identity) => identity.isPrimary) ?? draft.identities[0];
 	return {
@@ -349,7 +349,7 @@ export function storedQuad(row: Pick<CardImageTable, "crop_quad_json">): Quad | 
 	}
 }
 
-export function toCardImage(row: CardImageTable): CardImage {
+function toCardImage(row: CardImageTable): CardImage {
 	return {
 		id: row.id,
 		side: row.side,
@@ -381,7 +381,7 @@ export async function cardQrFacts(db: Queryable, cardId: string): Promise<QrFact
  * same name, or a face that resembles one found in the card's photos. For the owner to choose
  * from; nothing is linked on the strength of this.
  */
-export async function findCardCandidates(
+async function findCardCandidates(
 	db: Queryable,
 	cardId: string,
 	draft: CardDraft,
