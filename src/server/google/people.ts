@@ -114,7 +114,15 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 			});
 			const created = asArray(result.createdPeople);
 			if (created.length !== people.length) malformed();
-			return created.map(readPerson);
+			return created.map((entry) => {
+				const row = asRecord(entry);
+				const code = asRecord(row?.status)?.code;
+				// An unreadable person could still have been created. Only a definite
+				// error in place of a person makes it safe to send this entry again.
+				if (row?.person == null && typeof code === "number" && Number.isInteger(code) && code > 0)
+					return "refused" as const;
+				return readPerson(entry);
+			});
 		},
 		async update(items: { remote: Remote; fields: Fields }[]) {
 			checkSize(items);

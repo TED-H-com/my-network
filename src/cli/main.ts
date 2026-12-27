@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { ZodError } from "zod";
-import { sqliteBusyError } from "../server/db/errors.ts";
+import { databaseBusyError } from "../server/db/errors.ts";
 import { appVersion } from "../server/version.ts";
 import { aiCommands } from "./commands/ai.ts";
 import { authCommands } from "./commands/auth.ts";
@@ -40,7 +40,7 @@ modelCommands(program);
 doctorCommand(program);
 
 program.parseAsync(process.argv).catch((cause: unknown) => {
-	const error = sqliteBusyError(cause) ?? cause;
+	const error = databaseBusyError(cause) ?? cause;
 	const message =
 		error instanceof ZodError
 			? error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join(", ")

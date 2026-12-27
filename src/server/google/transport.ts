@@ -9,6 +9,7 @@ import {
 } from "../ai/retry.ts";
 import { asArray, asRecord } from "../ai/shape.ts";
 import type { AppContext } from "../context.ts";
+import { currentGoogleLease } from "./lease.ts";
 
 export function endpoints(ctx: AppContext) {
 	const test = ctx.config.googleTestOrigin;
@@ -69,6 +70,12 @@ export async function googleRequest(
 	callerSignal?: AbortSignal,
 	create = false,
 ) {
+	const lease = currentGoogleLease();
+	const read = (init.method ?? "GET") === "GET";
+	// A request already sent must return its mutation result for local bookkeeping.
+	let cancel = callerSignal;
+	if (read && lease)
+		cancel = callerSignal ? AbortSignal.any([callerSignal, lease.signal]) : lease.signal;
 	return runWithRetries({
 		scope: { provider: "google", model: "", secrets },
 		policy: {
@@ -78,7 +85,7 @@ export async function googleRequest(
 			maxDelayMs: DEFAULT_RETRY_MAX_DELAY_MS,
 			random: Math.random,
 		},
-		callerSignal,
+		callerSignal: cancel,
 		classify: (e) =>
 			e instanceof GoogleFailure
 				? e.fault
@@ -86,6 +93,9 @@ export async function googleRequest(
 					? connectionFault()
 					: null,
 		async run({ signal }) {
+			// Retry attempts and requests after a token refresh each need their own check.
+			if (lease && !read) await lease.beforeMutation();
+			lease?.check();
 			const response = await fetch(url, { ...init, redirect: "error", signal });
 			if (init.method === "DELETE" && response.ok) {
 				if (emptyMessage(await response.text())) return {};
