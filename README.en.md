@@ -313,6 +313,9 @@ adopts it and adds the marker. On the next send, renaming a tag renames its labe
 removes the old label from linked contacts and a merge applies the remaining tag’s label. Empty labels stay
 in Google. My Network maintains My Contacts membership and keeps stars and unmarked labels.
 
+If Google rejects an entire update batch because a contact changed, My Network reads the contacts again,
+compares the changes and retries any remaining updates once.
+
 When edits conflict, Review shows what **Send mine** would change. **Keep Google’s** remembers your choice
 until you edit that entry here again. **Decide later** keeps
 the question open and skips the person on subsequent sends. Matching edits need no decision.

@@ -119,7 +119,7 @@ async function writeUpdates(api: Api, ready: Parameters<Api["update"]>[0]) {
 				error.details?.status === 409 ||
 				error.details?.status === 412)
 		)
-			return [];
+			return null;
 		throw error;
 	}
 }
@@ -217,10 +217,12 @@ async function updateBatch(
 		if (!ready.length) return;
 		const updated = await writeUpdates(api, ready);
 		writesLeft--;
+		// A refused batch used a request but attempted no individual writes.
+		if (updated === null) attempted.clear();
 		pending = [];
 		await writeTransaction(ctx.db, async (tx) => {
 			for (const [index, item] of ready.entries()) {
-				const saved = updated[index];
+				const saved = updated?.[index];
 				if (saved?.resourceName !== item.remote.resourceName) {
 					pending.push(item);
 					continue;
@@ -818,7 +820,7 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 				return refresh(remote, plan);
 			const { conflicts } = plan;
 			const fields = updateFields(remote, plan.writes, conflicts);
-			const [updated] = await writeUpdates(api, [{ remote, fields }]);
+			const updated = (await writeUpdates(api, [{ remote, fields }]))?.[0];
 			if (updated?.resourceName === link.resource_name) saved = updated;
 			else {
 				copies = await read();
