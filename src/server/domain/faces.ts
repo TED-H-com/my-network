@@ -1,3 +1,4 @@
+import type { FaceUnassign } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { boxSchema, intersectionOverUnion } from "../../shared/geometry.ts";
 import { newId } from "../../shared/ids.ts";
@@ -383,14 +384,20 @@ export async function unassignFace(
 	at: string,
 	faceId: string,
 	change: Change,
+	expectedPersonId?: string,
 ): Promise<void> {
 	const face = await loadFace(db, faceId);
+	if (expectedPersonId !== undefined && face.person_id !== expectedPersonId) {
+		throw new AppError("conflict", "This face is no longer confirmed as that person");
+	}
 	if (face.person_id === null) return;
-	await db
+	const result = await db
 		.updateTable("face")
 		.set({ person_id: null, assigned_at: null })
 		.where("id", "=", faceId)
-		.execute();
+		.where("person_id", "=", face.person_id)
+		.executeTakeFirst();
+	if (!result.numUpdatedRows) throw new AppError("conflict", "The face assignment changed");
 	await db
 		.updateTable("person")
 		.set({ avatar_face_id: null })
@@ -415,7 +422,8 @@ export async function rejectFace(
 	at: string,
 	faceId: string,
 	personIds: readonly string[],
-): Promise<void> {
+	change?: Change,
+): Promise<FaceCandidate[]> {
 	await loadFace(db, faceId);
 	const known = new Set(
 		(
@@ -434,7 +442,17 @@ export async function rejectFace(
 			.values({ face_id: faceId, person_id: personId, created_at: at })
 			.execute();
 	}
-	await suggestForFace(db, at, faceId, { rejected });
+	if (change) {
+		await recordChange(db, at, {
+			groupId: change.groupId ?? newId(),
+			actor: change.actor,
+			entityType: "face",
+			entityId: faceId,
+			action: "reject",
+			after: { personIds: rejected },
+		});
+	}
+	return suggestForFace(db, at, faceId, { rejected });
 }
 
 /** Chooses which confirmed face is shown as the person's avatar. Null goes back to automatic. */
@@ -1109,21 +1127,23 @@ export async function deletePersonPhoto(
 
 type FaceDecision =
 	| { action: "assign"; personId: string }
-	| { action: "unassign" }
+	| ({ action: "unassign" } & FaceUnassign)
 	| { action: "reject"; personIds: readonly string[] };
 
-/** Applies one explicit decision and returns the card whose suggestions may have changed. */
+/** Apply a decision and refresh any affected draft together. Return the remaining face matches. */
 export async function applyFaceDecision(
 	ctx: Pick<AppContext, "db" | "now" | "events">,
 	faceId: string,
 	decision: FaceDecision,
 	actor: string,
-): Promise<string | null> {
+	refreshDraft?: RefreshDraft,
+): Promise<FaceCandidate[]> {
 	const at = ctx.now().toISOString();
 	const change = { actor, groupId: newId() };
-	const { previous, cardId } = await ctx.db.transaction().execute(async (tx) => {
+	const { previous, cardId, candidates } = await ctx.db.transaction().execute(async (tx) => {
 		const face = await loadFace(tx, faceId);
 		const previous = face.person_id;
+		let candidates: FaceCandidate[] = [];
 		switch (decision.action) {
 			case "assign":
 				// Moving a face must also clear its former owner's explicit avatar choice.
@@ -1133,7 +1153,10 @@ export async function applyFaceDecision(
 				await assignFace(tx, at, faceId, decision.personId, change);
 				break;
 			case "unassign":
-				await unassignFace(tx, at, faceId, change);
+				await unassignFace(tx, at, faceId, change, decision.rejectPersonId);
+				if (decision.rejectPersonId !== undefined) {
+					candidates = await rejectFace(tx, at, faceId, [decision.rejectPersonId], change);
+				}
 				break;
 			case "reject": {
 				const personIds = [...new Set(decision.personIds)];
@@ -1148,18 +1171,13 @@ export async function applyFaceDecision(
 					tx.selectFrom("person").select("id").where("id", "in", ids).execute(),
 				);
 				if (people.length !== personIds.length) throw new AppError("not_found", "Person not found");
-				await rejectFace(tx, at, faceId, personIds);
-				await recordChange(tx, at, {
-					...change,
-					entityType: "face",
-					entityId: faceId,
-					action: "reject",
-					after: { personIds },
-				});
+				candidates = await rejectFace(tx, at, faceId, personIds, change);
 				break;
 			}
 		}
-		return { previous, cardId: await cardOfFace(tx, face) };
+		const cardId = await cardOfFace(tx, face);
+		if (cardId !== null && refreshDraft) await refreshDraft(tx, at, cardId);
+		return { previous, cardId, candidates };
 	});
 	if (previous !== null) ctx.events.publish({ type: "person", personId: previous });
 	if (decision.action === "assign" && decision.personId !== previous) {
@@ -1167,7 +1185,7 @@ export async function applyFaceDecision(
 	}
 	if (cardId !== null) ctx.events.publish({ type: "card", cardId });
 	ctx.events.publish({ type: "review" });
-	return cardId;
+	return candidates;
 }
 
 /** Only the owner can discard an old confirmation. Recheck the list in the delete itself. */

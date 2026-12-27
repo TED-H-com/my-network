@@ -1,11 +1,17 @@
 import { TransactionBuilder } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { embedding, photoBytes, ScriptedFaceEngine } from "../../../test/helpers/faces.ts";
+import {
+	embedding,
+	insertPhoto,
+	photoBytes,
+	ScriptedFaceEngine,
+} from "../../../test/helpers/faces.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { importPreviewSchema, type ServerEvent } from "../../shared/api.ts";
 import { bilingual, displayText } from "../../shared/bilingual.ts";
-import { toCsv, toGoogleCsv } from "../export/csv.ts";
+import { LEGACY_CSV_HEADERS, toCsv, toGoogleCsv } from "../export/csv.ts";
 import { toVCards } from "../export/vcard.ts";
 import { IMPORT_ENCODINGS, IMPORT_FORMATS } from "../import/types.ts";
 import { applyImport, IMPORT_CHUNK_SIZE, previewImport } from "./import.ts";
@@ -829,4 +835,172 @@ it("batches preview reads while keeping each row's evidence and in-file peers se
 		duplicatePosition: 1,
 		candidates: contacts[0]?.candidates,
 	});
+});
+
+it("labels unnamed matches by nickname, organisation or id and prefers English when selected", async () => {
+	const { ctx } = runtime;
+	await writeSetting(ctx.db, at, "preferences", { language: "en", defaultRegion: "GB" });
+	const expected = [];
+	const rows = ["Name,Email"];
+	for (const [index, edit] of [
+		person({ local: "林玉", latin: "Yu Lin" }),
+		person({}, { nickname: "Pip" }),
+		person({}, { identities: [identity({ local: "海灣", latin: "Bay" }, [])] }),
+		person({}),
+	].entries()) {
+		const email = `desk${index}@bay.example`;
+		edit.contacts.push(contact("email", email));
+		const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const displayName = ["Yu Lin", "Pip", "Bay"][index] ?? saved.id;
+		expected.push({ duplicatePosition: null, candidates: [{ personId: saved.id, displayName }] });
+		rows.push(
+			`${["Blue Lake Desk One", "One Desk Lake Blue", "Desk Three", "Desk Four"][index]},${email}`,
+		);
+	}
+	expect((await previewImport(ctx, Buffer.from(rows.join("\n")))).contacts).toMatchObject(expected);
+});
+
+it("rejects a broken replacement or duplicate decisions and publishes nothing for skips", async () => {
+	const { ctx } = runtime;
+	const bytes = Buffer.from("Name,Email\nYu Lin,yu@example.org");
+	const { fileSha256 } = await previewImport(ctx, bytes);
+	await expect(
+		applyImport(ctx, Buffer.alloc(0), { fileSha256, decisions: [] }, "owner"),
+	).rejects.toMatchObject({ code: "conflict" });
+	await expect(
+		applyImport(
+			ctx,
+			bytes,
+			{
+				fileSha256,
+				decisions: [
+					{ position: 1, action: "new" },
+					{ position: 1, action: "skip" },
+				],
+			},
+			"owner",
+		),
+	).rejects.toMatchObject({ code: "bad_request" });
+	expect(await applyImport(ctx, bytes, { fileSha256, decisions: [] }, "owner")).toEqual({
+		created: [],
+		merged: [],
+		skipped: [1],
+		failed: [],
+	});
+	expect(events).toEqual([]);
+	expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([]);
+});
+
+it("skips a legacy CSV role with only a current flag", async () => {
+	const { ctx } = runtime;
+	const columns = LEGACY_CSV_HEADERS;
+	const bytes = Buffer.from(
+		[
+			columns.join(","),
+			columns
+				.map((k) => (k === "name_latin" ? "Yu Lin" : k === "is_current" ? "true" : ""))
+				.join(","),
+		].join("\n"),
+	);
+	const { fileSha256 } = await previewImport(ctx, bytes);
+	const result = await applyImport(
+		ctx,
+		bytes,
+		{ fileSha256, decisions: [{ position: 1, action: "new" }] },
+		"owner",
+	);
+	const [created] = result.created;
+	if (!created) throw new Error("Missing import");
+	expect(await getPerson(ctx.db, created.personId)).toMatchObject({
+		name: { latin: "Yu Lin" },
+		identities: [],
+	});
+});
+
+it("does not attach an imported portrait after its owner was archived", async () => {
+	const { ctx } = runtime;
+	const bytes = Buffer.from(
+		`BEGIN:VCARD\nVERSION:3.0\nFN:Kai Yu\nPHOTO;ENCODING=b;TYPE=JPEG:${(await photoBytes()).toString("base64")}\nEND:VCARD`,
+	);
+	const { fileSha256 } = await previewImport(ctx, bytes);
+	const hold = new Hold(readsTable("person_photo"));
+	const saving = applyImport(
+		{ ...ctx, db: ctx.db.withPlugin(hold) },
+		bytes,
+		{ fileSha256, decisions: [{ position: 1, action: "new" }] },
+		"owner",
+	);
+	await hold.reached;
+	try {
+		const row = await ctx.db.selectFrom("person").select("id").executeTakeFirstOrThrow();
+		await archivePerson(ctx, row.id, "owner");
+	} finally {
+		hold.release();
+	}
+	const result = await saving;
+	expect(result.created).toHaveLength(1);
+	expect(result.failed).toEqual([
+		{ position: 1, message: "Contact saved, but the photo could not be processed" },
+	]);
+	expect(await ctx.db.selectFrom("person_photo").select("id").execute()).toEqual([]);
+});
+
+it("merges an exported stored JPEG without re-encoding it", async () => {
+	const { ctx } = runtime;
+	const original = await exportedPerson();
+	const photoId = await insertPhoto(ctx, { personId: original.id });
+	const { original_sha } = await ctx.db
+		.selectFrom("person_photo")
+		.select("original_sha")
+		.where("id", "=", photoId)
+		.executeTakeFirstOrThrow();
+	const bytes = Buffer.from(
+		toVCards([original], {
+			version: "4.0",
+			layout: "person",
+			productId: "-//My Network//1//EN",
+			prefer: "local",
+			photos: new Map([[original.id, await ctx.blobs.get(original_sha)]]),
+		}),
+	);
+	const { fileSha256, contacts } = await previewImport(ctx, bytes);
+	expect(contacts[0]?.counts.photo).toBe(true);
+	const result = await applyImport(
+		ctx,
+		bytes,
+		{ fileSha256, decisions: [{ position: 1, action: "merge", personId: original.id }] },
+		"owner",
+	);
+	expect(result.failed).toEqual([]);
+	expect((await getPerson(ctx.db, original.id)).photos).toMatchObject([
+		{ id: photoId, originalSha: original_sha },
+	]);
+});
+
+it("keeps a former title past when a preceding title column contains only spaces", async () => {
+	const { ctx } = runtime;
+	const fields: Record<string, string> = {
+		name_latin: "Yu Lin",
+		organization_latin: "Bay",
+		titles_latin: "   ",
+		past_titles_latin: "Editor",
+	};
+	const bytes = Buffer.from(
+		[LEGACY_CSV_HEADERS.join(","), LEGACY_CSV_HEADERS.map((k) => fields[k] ?? "").join(",")].join(
+			"\n",
+		),
+	);
+	const { fileSha256, contacts } = await previewImport(ctx, bytes);
+	expect(contacts[0]?.summary.roles[0]?.title).toEqual(bilingual());
+	const result = await applyImport(
+		ctx,
+		bytes,
+		{ fileSha256, decisions: [{ position: 1, action: "new" }] },
+		"owner",
+	);
+	const [created] = result.created;
+	if (!created) throw new Error("Missing import");
+	expect((await getPerson(ctx.db, created.personId)).identities[0]?.titles).toMatchObject([
+		{ title: { latin: "Editor" }, isCurrent: false },
+	]);
 });

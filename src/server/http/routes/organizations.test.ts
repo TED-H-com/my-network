@@ -171,6 +171,31 @@ describe("organizations over HTTP", () => {
 		}
 	});
 
+	it("reserves deletion for the signed-in owner and lets a write token merge", async () => {
+		const { ctx } = runtime;
+		const { token } = await createApiToken(ctx.db, ctx.now().toISOString(), {
+			name: "writer",
+			scope: "write",
+		});
+		const headers = { Authorization: `Bearer ${token}` };
+		const kept = await add("Kept Optics");
+		const unused = await add("Unused Optics");
+		const refused = await client.anonymous(`${root}/${unused.id}`, { method: "DELETE", headers });
+		expect(refused.status).toBe(403);
+		expect(await refused.json()).toMatchObject({
+			error: { details: { reason: "session_required" } },
+		});
+		expect((await get(unused.id)).name.latin).toBe("Unused Optics");
+		const merged = await client.anonymous(`${root}/${kept.id}/merge`, {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ mergedId: unused.id }),
+		});
+		expect(merged.status).toBe(200);
+		const other = await add("Other Optics");
+		expect((await send("DELETE", `/${other.id}`, undefined)).status).toBe(204);
+	});
+
 	it("allows a reader to browse and refuses every write", async () => {
 		const { ctx } = runtime;
 		const { token } = await createApiToken(ctx.db, ctx.now().toISOString(), {

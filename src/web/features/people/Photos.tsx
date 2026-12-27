@@ -8,6 +8,10 @@ import { useT } from "../../i18n/index.tsx";
 import { Avatar, Button, Card, IconButton, SectionHeader, useConfirm } from "../../ui/index.ts";
 import { Loading, Portrait, Problem, useChange, useOnline, usePerson } from "./shared.tsx";
 
+function displayName(person: PersonDetail, unnamed: string) {
+	return joinBilingual(person.name) || person.nickname || unnamed;
+}
+
 function Candidate({
 	id,
 	decide,
@@ -20,7 +24,7 @@ function Candidate({
 	const t = useT();
 	const person = usePerson(id);
 	if (!person.data) return <Loading query={person} />;
-	const name = joinBilingual(person.data.name) || person.data.nickname || t("people.unnamed");
+	const name = displayName(person.data, t("people.unnamed"));
 	return (
 		<div className="space-y-2">
 			<div className="flex flex-wrap items-center gap-2">
@@ -61,7 +65,7 @@ function FaceQuestion({
 	)
 		return null;
 	return (
-		<Card tinted padding="sm" className="space-y-2">
+		<Card tinted padding="sm" className="space-y-2 [overflow-wrap:anywhere]">
 			<Avatar size={96} src={face.cropSha ? blobUrl(face.cropSha) : null} alt={t("people.face")} />
 			<p>{t("nav.review")}</p>
 			{visible.map((id) => (
@@ -88,9 +92,7 @@ function FaceQuestion({
 					disabled={disabled || !face.cropSha}
 					onClick={() => mutation.mutate({ id: owner.id, answer: "assign" })}
 				>
-					{t("people.confirmFace", {
-						name: joinBilingual(owner.name) || owner.nickname || t("people.unnamed"),
-					})}
+					{t("people.confirmFace", { name: displayName(owner, t("people.unnamed")) })}
 				</Button>
 			)}
 			<Problem error={mutation.error} />
@@ -111,11 +113,18 @@ export function Photos({ person }: { person: PersonDetail }) {
 	);
 	const remove = useChange(peopleApi.deletePhoto);
 	const avatar = useChange((id: string | null) => peopleApi.avatar(person.id, id));
+	const unassign = useChange(
+		(id: string) => peopleApi.unassign(id, person.id),
+		(result) => set((old) => [...old.filter((item) => item.faceId !== result.faceId), result]),
+	);
+	const name = displayName(person, t("people.unnamed"));
+	const notPerson = t("people.notPerson", { name });
 	const [failed, markFailed] = useState(new Set<string>());
 	const current =
 		person.avatarFaceId ??
 		person.faces.find((face) => face.cropSha && face.cropSha === person.avatarSha)?.id;
-	const disabled = !online || upload.isPending || remove.isPending || avatar.isPending;
+	const disabled =
+		!online || upload.isPending || remove.isPending || avatar.isPending || unassign.isPending;
 	function picture(sha: string | null, alt: string, style: string) {
 		if (!sha || failed.has(sha))
 			return (
@@ -140,7 +149,10 @@ export function Photos({ person }: { person: PersonDetail }) {
 	function confirmed(face: Face) {
 		const photo = person.photos.find((item) => item.id === face.personPhotoId);
 		return (
-			<div key={face.id} className="grid justify-items-center gap-1 text-center text-sm">
+			<div
+				key={face.id}
+				className="grid justify-items-center gap-1 text-center text-sm [overflow-wrap:anywhere]"
+			>
 				{picture(
 					face.cropSha,
 					t("people.face"),
@@ -162,6 +174,22 @@ export function Photos({ person }: { person: PersonDetail }) {
 						</Button>
 					)
 				)}
+				<Button
+					variant="secondary"
+					size="sm"
+					disabled={disabled}
+					onClick={async () => {
+						if (
+							await confirm({
+								title: <span className="[overflow-wrap:anywhere]">{notPerson}</span>,
+								description: t("people.unassignPrompt"),
+							})
+						)
+							unassign.mutate(face.id);
+					}}
+				>
+					{notPerson}
+				</Button>
 			</div>
 		);
 	}
@@ -273,6 +301,7 @@ export function Photos({ person }: { person: PersonDetail }) {
 					</div>
 				)}
 				<Problem error={avatar.error} />
+				<Problem error={unassign.error} />
 				{person.faces.length > 0 && (
 					<div className="grid grid-cols-2 gap-4 sm:grid-cols-3 empty:hidden">
 						{person.faces

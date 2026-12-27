@@ -305,6 +305,8 @@ export interface JobTable {
 	result_json: string | null;
 	/** Optional key: only one queued or running job may hold a given key. */
 	dedupe_key: string | null;
+	/** A running attempt that must finish before this job can start. */
+	after_job_id: string | null;
 	created_at: string;
 	updated_at: string;
 	finished_at: string | null;
