@@ -43,7 +43,7 @@ import { confirmCard } from "./confirm.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { type CardWork, createCardWork, reconcileCards } from "./pipeline.ts";
 import { listReviewItems, reviewQuerySchema } from "./review.ts";
-import { saveAiSettings } from "./settings.ts";
+import { saveAiSettings, writeSetting } from "./settings.ts";
 
 /** A photo of a card lying on a desk at an angle, the way a phone takes it. */
 async function deskPhoto(seed = 3): Promise<Buffer> {
@@ -255,6 +255,38 @@ describe("the work on a captured card", () => {
 		expect(
 			await ctx.db.selectFrom("change_log").select(["entity_type", "action", "actor"]).execute(),
 		).toEqual([{ entity_type: "card", action: "create", actor: "owner" }]);
+	});
+
+	it("keeps the draft when quota is reached and reads again after a limit increase", async () => {
+		const running = await open();
+		const limit = (monthlyCalls: number) =>
+			writeSetting(ctx.db, ctx.now().toISOString(), "aiLimits", {
+				monthlyCalls,
+				monthlyTokens: null,
+				warningPercent: 80,
+			});
+		await limit(0);
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		const typed = draft({ local: "林雅婷" }, [draftIdentity({ local: "我記得的公司" }, [])]);
+		await saveCardDraft(ctx, card.id, typed);
+		await running.idle();
+		const skipped = await getCardDetail(ctx.db, card.id);
+		expect(skipped).toMatchObject({ status: "draft", extractionStatus: "skipped", draft: typed });
+		expect(parseFailure(skipped.extractionError)?.code).toBe("quota_exceeded");
+		expect(mock().control.requests).toHaveLength(0);
+		await limit(1);
+		mock().control.enqueue({ value: reading() });
+		await reprocessCard(ctx, card.id, { replaceDraft: false });
+		await running.idle();
+		expect(await getCardDetail(ctx.db, card.id)).toMatchObject({
+			draft: typed,
+			extractionStatus: "done",
+			extractionError: "",
+		});
+		expect(mock().control.requests).toHaveLength(1);
+		expect(await ctx.db.selectFrom("ai_usage").select(["purpose", "outcome"]).execute()).toEqual([
+			{ purpose: "card_read", outcome: "ok" },
+		]);
 	});
 
 	it("without a provider still prepares the card, and fills the draft from its own code", async () => {

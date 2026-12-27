@@ -424,6 +424,14 @@ export const tools = [
 		pair("查看統計、提醒與待確認問題", "Get counts, follow-ups and questions"),
 	],
 	[
+		"get_ai_usage",
+		"read",
+		pair(
+			"按用途與模型查看每月 AI 用量與額度",
+			"View monthly AI usage by purpose and model, and current limits",
+		),
+	],
+	[
 		"ask_contacts",
 		"write",
 		pair("一句話轉成篩選條件（AI 計費）", "Turn a question into filters (billed AI call)"),

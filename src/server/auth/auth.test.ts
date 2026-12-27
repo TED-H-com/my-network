@@ -5,6 +5,7 @@ import { TEST_COST } from "../../../test/helpers/http.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { AppError } from "../../shared/errors.ts";
 import type { SupabaseConfig } from "../config.ts";
+import { issueDeviceCookie, verifiedDeviceId } from "./device.ts";
 import {
 	assertAcceptablePassphrase,
 	DEFAULT_COST,
@@ -85,6 +86,36 @@ describe("passphrase", () => {
 });
 
 describe("sign-in limiter", () => {
+	it("keeps device failures and reservations independent of both unknown-client limits", () => {
+		const limiter = createLoginLimiter({ overall: 1, perClient: 1, perDevice: 2 });
+		const { devices } = limiter;
+		devices.check("a", 0);
+		devices.fail("a", 0);
+		devices.check("a", 1);
+		limiter.check("a", 1);
+		expect(() => devices.check("a", 1)).toThrow(/Too many/);
+		devices.release("a");
+		devices.check("a", 2);
+		expect(() => devices.check("a", 2)).toThrow(/Too many/);
+		devices.succeed("a");
+		devices.check("a", 3);
+		devices.check("a", 3);
+		expect(() => limiter.check("b", 3)).toThrow(/Too many/);
+	});
+
+	it("bounds device history without evicting pending attempts or active locks", () => {
+		const { devices } = createLoginLimiter({ perDevice: 1, windowMs: 1000 });
+		devices.check("pending", 0);
+		for (let i = 1; i < 10_000; i++) {
+			devices.check(String(i), 0);
+			devices.fail(String(i), 0);
+		}
+		expect(() => devices.check("new", 999)).toThrow(/Too many/);
+		expect(() => devices.check("1", 999)).toThrow(/Too many/);
+		devices.check("new", 1000);
+		expect(() => devices.check("pending", 1000)).toThrow(/Too many/);
+	});
+
 	it("reserves five of thirty attempts before any finish", () => {
 		const limiter = createLoginLimiter();
 		for (let i = 0; i < 5; i++) limiter.check("a", 0);
@@ -169,6 +200,30 @@ describe("stored login state", () => {
 	});
 	afterEach(async () => {
 		await runtime.dispose();
+	});
+
+	it("shares one signing key across concurrent first sign-ins and restarts", async () => {
+		const cookies = await Promise.all(
+			Array.from({ length: 5 }, () => issueDeviceCookie(runtime.ctx.db, new Date(clock))),
+		);
+		runtime = await runtime.reopen();
+		const ids = await Promise.all(
+			cookies.map((cookie) => verifiedDeviceId(runtime.ctx.db, cookie, clock)),
+		);
+		expect(ids).not.toContain(null);
+		expect(new Set(ids).size).toBe(cookies.length);
+	});
+
+	it("accepts a signed device only from issue time until its 365-day deadline", async () => {
+		const { db } = runtime.ctx;
+		const cookie = await issueDeviceCookie(db, new Date(clock));
+		const expires = clock + 365 * DAY;
+		expect(await verifiedDeviceId(db, cookie, clock - 1)).toBeNull();
+		expect(await verifiedDeviceId(db, cookie, expires - 1)).toBe(cookie.split(".")[0]);
+		expect(await verifiedDeviceId(db, cookie, expires)).toBeNull();
+		expect(
+			await verifiedDeviceId(db, cookie.replace(String(clock), String(clock + 1)), expires),
+		).toBeNull();
 	});
 
 	it("sets up once with the code, and only with the code", async () => {

@@ -450,3 +450,47 @@ test("CSV preview shows unmapped columns and can add to an existing person", asy
 	await expect(page.getByText(/新增 0 筆 · 更新 1 筆/)).toBeVisible();
 	await check(page);
 });
+
+test("AI usage shows tokens, warns on the dashboard and lets the owner raise or clear limits", async ({
+	page,
+	installation,
+}) => {
+	await settings(page, "AI 名片辨識");
+	const panel = page.getByRole("region", { name: "用量與額度", exact: true });
+	await expect(panel.getByLabel("提醒比例（%）")).toHaveValue("80");
+	await panel.getByLabel("每月次數上限").fill("2");
+	await panel.getByLabel("每月 Token 上限").fill("100000");
+	await panel.getByLabel("提醒比例（%）").fill("50");
+	await button(page, "套用額度").click();
+	await expect(panel.getByRole("progressbar")).toHaveCount(2);
+	await button(page, "測試連線").click();
+	await expect(panel.getByText("接近上限")).toBeVisible();
+	await expect(panel.getByRole("progressbar", { name: "計費次數" })).toHaveAttribute(
+		"aria-valuenow",
+		"50",
+	);
+	await expect(panel.getByText(/輸入 [1-9].*輸出 [1-9]/)).toBeVisible();
+	await panel.getByText("最近 12 個月").click();
+	await expect(panel.getByRole("table").last().getByRole("row")).toHaveCount(13);
+	await check(page);
+	await page.goto("/");
+	await expect(page.getByText(/本月 AI 用量已達額度的 50%/)).toBeVisible();
+	await page.getByRole("link", { name: "用量與額度" }).click();
+	await expect(panel.getByRole("heading", { name: "用量與額度" })).toBeInViewport();
+	await button(page, "測試連線").click();
+	await expect(panel.getByText("已達上限")).toBeVisible();
+	await button(page, "測試連線").click();
+	await expect(page.getByText(/本月 AI 額度已用完/)).toBeVisible();
+	await page.goto("/");
+	await expect(page.getByText(/本月 AI 額度已用完/)).toBeVisible();
+	await page.getByRole("link", { name: "用量與額度" }).click();
+	await button(page, "清空上限").click();
+	await button(page, "套用額度").click();
+	await expect(panel.getByRole("progressbar")).toHaveCount(0);
+	await check(page);
+	const result = await (await installation.api.get("/api/settings/ai/usage")).json();
+	expect(result).toMatchObject({
+		totals: { calls: 2 },
+		limits: { monthlyCalls: null, monthlyTokens: null, warningPercent: 50 },
+	});
+});

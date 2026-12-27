@@ -3,6 +3,12 @@ import { getConnInfo } from "@hono/node-server/conninfo";
 import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { AppError } from "../../shared/errors.ts";
+import {
+	DEVICE_COOKIE,
+	DEVICE_MAX_AGE_SECONDS,
+	issueDeviceCookie,
+	verifiedDeviceId,
+} from "../auth/device.ts";
 import { findSession, SESSION_COOKIE, SESSION_MAX_MS } from "../auth/sessions.ts";
 import { findApiToken, type TokenScope } from "../auth/tokens.ts";
 import type { AppContext } from "../context.ts";
@@ -116,15 +122,30 @@ export function isHttps(c: Context, ctx: AppContext): boolean {
 	return forwarded === "https";
 }
 
-export function setSessionCookie(c: Context, ctx: AppContext, token: string): void {
+export async function setSignInCookies(c: Context, ctx: AppContext, token: string): Promise<void> {
+	const device = bearerToken(c) === null ? await issueDeviceCookie(ctx.db, ctx.now()) : null;
+	const secure = isHttps(c, ctx);
 	setCookie(c, SESSION_COOKIE, token, {
 		path: "/",
 		httpOnly: true,
 		sameSite: "Lax",
-		secure: isHttps(c, ctx),
+		secure,
 		// The browser may keep it for the longest a session can live; the server decides when it ends.
 		maxAge: Math.floor(SESSION_MAX_MS / 1000),
 	});
+	if (device !== null) {
+		setCookie(c, DEVICE_COOKIE, device, {
+			path: "/api",
+			httpOnly: true,
+			sameSite: "Strict",
+			secure,
+			maxAge: DEVICE_MAX_AGE_SECONDS,
+		});
+	}
+}
+
+export function requestDeviceId(c: Context, ctx: AppContext): Promise<string | null> {
+	return verifiedDeviceId(ctx.db, getCookie(c, DEVICE_COOKIE), ctx.now().getTime());
 }
 
 export function clearSessionCookie(c: Context, ctx: AppContext): void {

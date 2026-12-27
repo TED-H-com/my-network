@@ -26,6 +26,7 @@ import type {
 	StructuredLLM,
 	StructuredRequest,
 	StructuredResponse,
+	UsageListener,
 } from "./types.ts";
 
 /**
@@ -96,11 +97,27 @@ export interface GeminiResponse {
 	modelVersion?: string;
 }
 
+function reportedUsage(scope: FailureScope, response: GeminiResponse) {
+	const usage = response.usageMetadata;
+	const reportedModel = response.modelVersion;
+	return {
+		model: reportedModel === undefined || reportedModel === "" ? scope.model : reportedModel,
+		usage: {
+			inputTokens: tokenCount(usage?.promptTokenCount),
+			// The API counts thinking apart from the candidates; both are output.
+			outputTokens: tokenCount(usage?.candidatesTokenCount) + tokenCount(usage?.thoughtsTokenCount),
+		},
+	};
+}
+
 /** Turns a generateContent response into the caller's answer. */
 export function interpretGeminiResponse(
 	scope: FailureScope,
 	response: GeminiResponse,
+	onUsage?: UsageListener,
 ): StructuredResponse {
+	const metadata = reportedUsage(scope, response);
+	onUsage?.(metadata);
 	// A blocked prompt comes back without candidates, so this is checked before their absence.
 	const blocked = response.promptFeedback?.blockReason;
 	if (blocked !== undefined) throw answerError(scope, "refused", blocked);
@@ -121,17 +138,7 @@ export function interpretGeminiResponse(
 	}
 	if (text.trim() === "") throw answerError(scope, "malformed", finish);
 
-	const usage = response.usageMetadata;
-	const reportedModel = response.modelVersion;
-	return {
-		value: parseAnswerText(scope, text, finish),
-		model: reportedModel === undefined || reportedModel === "" ? scope.model : reportedModel,
-		usage: {
-			inputTokens: tokenCount(usage?.promptTokenCount),
-			// The API counts thinking apart from the candidates; both are output.
-			outputTokens: tokenCount(usage?.candidatesTokenCount) + tokenCount(usage?.thoughtsTokenCount),
-		},
-	};
+	return { value: parseAnswerText(scope, text, finish), ...metadata };
 }
 
 interface GoogleErrorFacts {
@@ -284,7 +291,7 @@ export function createGeminiLLM(
 	return {
 		provider: "gemini",
 		model: config.model,
-		generate(request: StructuredRequest): Promise<StructuredResponse> {
+		generate(request: StructuredRequest, onUsage?: UsageListener): Promise<StructuredResponse> {
 			const input: ContentInput = {
 				system: request.system,
 				prompt: request.prompt,
@@ -293,10 +300,10 @@ export function createGeminiLLM(
 				maxOutputTokens: tokenBudget(request.maxOutputTokens).withThinking,
 			};
 			return call(request.signal, async (signal, fetchFn) =>
-				interpretGeminiResponse(scope, await send(input, signal, fetchFn)),
+				interpretGeminiResponse(scope, await send(input, signal, fetchFn), onUsage),
 			);
 		},
-		async probe(signal?: AbortSignal): Promise<void> {
+		async probe(signal?: AbortSignal, onUsage?: UsageListener): Promise<void> {
 			const input: ContentInput = {
 				system: "",
 				prompt: PROBE_PROMPT,
@@ -306,7 +313,10 @@ export function createGeminiLLM(
 			};
 			// Any HTTP 200 proves the key, the model and its schema mode; with a limit this small
 			// the answer itself may well be cut off.
-			await call(signal, (attemptSignal, fetchFn) => send(input, attemptSignal, fetchFn));
+			const result = await call(signal, (attemptSignal, fetchFn) =>
+				send(input, attemptSignal, fetchFn),
+			);
+			onUsage?.(reportedUsage(scope, result));
 		},
 		listModels(signal?: AbortSignal): Promise<string[]> {
 			return call(signal, async (attemptSignal, fetchFn) => {

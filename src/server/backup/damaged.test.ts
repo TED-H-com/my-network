@@ -20,7 +20,7 @@ import {
 const options = {
 	appVersion: "1",
 	createdAt: new Date("2026-12-26T00:00:00Z"),
-	schemaVersion: "0001_initial",
+	schemaVersion: "0002_ai_usage",
 };
 const contents = Buffer.from("bytes that must not reach the target");
 const key = sha256Hex(contents);
@@ -87,6 +87,25 @@ async function repack(files = new Map(original), duplicate?: string) {
 	zip.end();
 	await written;
 }
+
+it("restores an initial-release archive with an empty AI ledger", async () => {
+	const legacy = {
+		...manifest,
+		schemaVersion: "0001_initial",
+		tables: manifest.tables.filter((t) => t.name !== "ai_usage"),
+	};
+	const files = new Map(original);
+	files.delete("data/ai_usage.ndjson");
+	files.set("manifest.json", Buffer.from(JSON.stringify(legacy)));
+	await repack(files);
+	const target = await createTestRuntime();
+	try {
+		const result = await restoreBackup(target.ctx, path, options);
+		expect(result.rows).toMatchObject({ ai_usage: 0, setting: 1 });
+	} finally {
+		await target.dispose();
+	}
+});
 
 async function changeManifest(change: (copy: BackupManifest) => void) {
 	const copy = structuredClone(manifest);

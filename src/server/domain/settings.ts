@@ -1,6 +1,11 @@
 import type { CountryCode } from "libphonenumber-js/max";
 import { z } from "zod";
-import { type AiSettingsInput, faceSettingsSchema, preferencesSchema } from "../../shared/api.ts";
+import {
+	type AiSettingsInput,
+	aiLimitsSchema,
+	faceSettingsSchema,
+	preferencesSchema,
+} from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { AI_PROVIDERS } from "../../shared/vocab.ts";
 import type { LlmSettings } from "../ai/types.ts";
@@ -33,6 +38,7 @@ const storedAiSchema = z.object({
 const SCHEMAS = {
 	preferences: preferencesSchema,
 	ai: storedAiSchema,
+	aiLimits: aiLimitsSchema,
 	face: faceSettingsSchema,
 } as const;
 type SettingKey = keyof typeof SCHEMAS;

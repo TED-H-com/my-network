@@ -9,14 +9,14 @@ import { AppError } from "../../shared/errors.ts";
 import type { ExtractedTag } from "../../shared/extraction.ts";
 import type { Contact, PersonDetail } from "../../shared/model.ts";
 import { reviewSubject } from "../../shared/review.ts";
-import { createStructuredLLM } from "../ai/factory.ts";
-import type { StructuredLLM } from "../ai/types.ts";
+import type { LlmSettings, StructuredLLM } from "../ai/types.ts";
 import { suggestTags, type TagProfile } from "../assist/tags.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
 import { inChunks } from "../db/util.ts";
 import { enqueueJob, toJob } from "../jobs/queue.ts";
 import type { JobHandler, JobRun } from "../jobs/worker.ts";
+import { checkAiQuota, meteredLLM } from "./ai-usage.ts";
 import { draftOf } from "./cards.ts";
 import { getPerson } from "./people.ts";
 import { askReviewItem, closeReviewItems } from "./review.ts";
@@ -121,11 +121,11 @@ export async function suggestTagsForPerson(
 	if (person.status !== "active") {
 		throw new AppError("conflict", "This person is archived. Restore them to ask for tags.");
 	}
-	let llm = options.llm;
-	if (llm === undefined) {
+	let source: StructuredLLM | LlmSettings | undefined = options.llm;
+	if (source === undefined) {
 		const settings = await resolveLlmSettings(ctx);
 		if (settings === null) throw needsProvider();
-		llm = createStructuredLLM({ ...settings, timeoutMs: SUGGEST_TIMEOUT_MS, maxRetries: 1 });
+		source = { ...settings, timeoutMs: SUGGEST_TIMEOUT_MS, maxRetries: 1 };
 	}
 
 	const vocabulary = await listTags(ctx.db);
@@ -134,7 +134,7 @@ export async function suggestTagsForPerson(
 		tags: suggested,
 		model,
 		usage,
-	} = await suggestTags(llm, {
+	} = await suggestTags(meteredLLM(ctx, "tags", source), {
 		profile: await tagProfileOf(ctx.db, person),
 		// Most used first: when there are more tags than are sent, the common ones are.
 		vocabulary: [...vocabulary].sort((a, b) => b.personCount - a.personCount),
@@ -231,6 +231,7 @@ export async function queueTagSuggestions(
 	);
 
 	const at = ctx.now().toISOString();
+	if (active.size) await checkAiQuota(ctx);
 	const result: TagSuggestQueued = {
 		queued: 0,
 		alreadyQueued: 0,

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	CalendarDays,
 	HardDrive,
@@ -51,6 +51,7 @@ import {
 } from "./common.tsx";
 import { aiDraft, aiForm, bytes, changeProvider, modelSuggestions } from "./logic.ts";
 import { AvailableModels, ModelChoices } from "./ModelChoices.tsx";
+import { UsagePanel } from "./Usage.tsx";
 
 function useSettings() {
 	return useQuery({ queryKey: [...queryKeys.settings, "general"], queryFn: admin.settings });
@@ -145,6 +146,7 @@ function AI() {
 				<p>{t("admin.searchData")}</p>
 				<p>{t("admin.tagData")}</p>
 			</div>
+			<UsagePanel />
 		</>
 	);
 }
@@ -166,6 +168,11 @@ function Provider({
 	const online = useOnline();
 	const { input, missingKey, invalidUrl, valid, replace } = aiForm(view, value);
 	const save = useAction(() => admin.ai(input), "settings", true);
+	const client = useQueryClient();
+	const refreshUsage = {
+		onSettled: () =>
+			void client.invalidateQueries({ queryKey: [...queryKeys.dashboard, "ai-usage"] }),
+	};
 	const check = useAction(admin.check, "none");
 	const locked = view.fromEnvironment;
 	const listing = useAction(
@@ -291,7 +298,7 @@ function Provider({
 						className="sm:justify-self-start"
 						loading={listing.isPending}
 						disabled={!canList}
-						onClick={() => listing.mutate()}
+						onClick={() => listing.mutate(undefined, refreshUsage)}
 					>
 						{t("admin.listModels")}
 					</Button>
@@ -301,7 +308,7 @@ function Provider({
 							compact
 							title={t("admin.listFailed")}
 							description={listing.error.message}
-							onRetry={canList ? () => listing.mutate() : undefined}
+							onRetry={canList ? () => listing.mutate(undefined, refreshUsage) : undefined}
 						/>
 					)}
 					{listing.data?.provider === value.provider && (
@@ -359,7 +366,7 @@ function Provider({
 				variant="secondary"
 				loading={check.isPending}
 				disabled={!online || !!draft || !view.provider || save.isPending}
-				onClick={() => check.mutate()}
+				onClick={() => check.mutate(undefined, refreshUsage)}
 			>
 				{t("admin.test")}
 			</Button>
@@ -535,7 +542,9 @@ const sections = [
 export default function Settings() {
 	const t = useT();
 	const search = useSearch();
-	const current = new URLSearchParams(search).get("section");
+	const params = new URLSearchParams(search);
+	const current = params.get("section");
+	const usage = current === "ai" && params.get("panel") === "usage";
 	const [desktop, setDesktop] = useState(() => window.matchMedia("(min-width: 768px)").matches);
 	useEffect(() => {
 		const media = window.matchMedia("(min-width: 768px)");
@@ -547,9 +556,10 @@ export default function Settings() {
 	const detail = !desktop && !!active;
 	usePageHeader({ title: t("nav.settings"), back: detail ? "/settings" : false });
 	useEffect(() => {
-		if (desktop && current) document.getElementById(current)?.scrollIntoView();
+		if (usage) document.getElementById("usage")?.scrollIntoView();
+		else if (desktop && current) document.getElementById(current)?.scrollIntoView();
 		else window.scrollTo(0, 0);
-	}, [current, desktop]);
+	}, [current, desktop, usage]);
 	const logout = useAction(admin.logout, "session");
 	const confirm = useConfirm();
 	const online = useOnline();

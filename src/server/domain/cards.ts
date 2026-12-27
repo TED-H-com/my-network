@@ -935,7 +935,7 @@ export async function reprocessCard(
 	ctx.events.publish({ type: "job" });
 }
 
-/** Draft cards that no provider has read: skipped for want of one, or failed. */
+/** Draft cards that no provider has read: skipped for lack of a provider or quota, or failed. */
 export async function countUnreadCards(
 	db: Queryable,
 ): Promise<{ skipped: number; failed: number }> {
@@ -956,7 +956,7 @@ export async function countUnreadCards(
 }
 
 /**
- * Queues the reading of every draft card that was skipped while no provider was configured,
+ * Queues the reading of every draft card that was skipped for lack of a provider or quota,
  * and with `includeFailed` of those whose reading failed. The owner asks for this; it is never
  * done on its own, because every reading may be billed. Returns how many cards were queued.
  */

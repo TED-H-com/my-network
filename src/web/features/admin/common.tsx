@@ -86,7 +86,11 @@ export function Failure({
 		<ErrorState
 			compact
 			title={t("admin.failed")}
-			description={description ?? error.message}
+			description={
+				error instanceof ApiError && error.code === "quota_exceeded"
+					? t("admin.quotaReached")
+					: (description ?? error.message)
+			}
 			retryLabel={t("admin.reload")}
 			onRetry={
 				online && error instanceof ApiError && error.code === "conflict" ? reload : undefined

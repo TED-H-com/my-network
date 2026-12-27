@@ -17,6 +17,7 @@ import {
 import { personCandidateSchema } from "./review.ts";
 import {
 	AI_PROVIDERS,
+	AI_PURPOSES,
 	CARD_SIDES,
 	CARD_STATUSES,
 	DRAFT_SOURCES,
@@ -762,6 +763,41 @@ export const faceSettingsSchema = z.object({
 	strongThreshold: z.number().min(0).max(1).default(0.5),
 });
 export type FaceSettings = z.infer<typeof faceSettingsSchema>;
+
+export const aiMonthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Expected YYYY-MM");
+export const aiUsageQuerySchema = z.strictObject({ month: aiMonthSchema.optional() });
+
+export const aiLimitsInputSchema = z.strictObject({
+	monthlyCalls: z.int().nonnegative().nullable(),
+	monthlyTokens: z.int().nonnegative().nullable(),
+	warningPercent: z.int().min(1).max(100),
+});
+export const aiLimitsSchema = aiLimitsInputSchema.extend({
+	monthlyCalls: aiLimitsInputSchema.shape.monthlyCalls.default(null),
+	monthlyTokens: aiLimitsInputSchema.shape.monthlyTokens.default(null),
+	warningPercent: aiLimitsInputSchema.shape.warningPercent.default(80),
+});
+export type AiLimits = z.infer<typeof aiLimitsSchema>;
+
+const aiTotalsSchema = z.object({
+	requests: z.int().nonnegative(),
+	calls: z.int().nonnegative(),
+	inputTokens: z.int().nonnegative(),
+	outputTokens: z.int().nonnegative(),
+});
+export type AiTotals = z.infer<typeof aiTotalsSchema>;
+const quotaState = z.enum(["ok", "warning", "exceeded"]);
+export const aiUsageSchema = z.object({
+	month: aiMonthSchema,
+	resetsAt: z.iso.datetime(),
+	limits: aiLimitsSchema,
+	state: z.object({ calls: quotaState, tokens: quotaState }),
+	totals: aiTotalsSchema,
+	byPurpose: z.array(aiTotalsSchema.extend({ purpose: z.enum(AI_PURPOSES) })),
+	byModel: z.array(aiTotalsSchema.extend({ provider: z.enum(AI_PROVIDERS), model: z.string() })),
+	months: z.array(aiTotalsSchema.extend({ month: aiMonthSchema })).length(12),
+});
+export type AiUsage = z.infer<typeof aiUsageSchema>;
 
 export const aiSettingsInputSchema = z.object({
 	provider: z.enum(AI_PROVIDERS).nullable(),

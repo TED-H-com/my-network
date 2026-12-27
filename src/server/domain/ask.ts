@@ -7,10 +7,10 @@ import {
 import { matchKey } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import { localDate } from "../../shared/ids.ts";
-import { createStructuredLLM } from "../ai/factory.ts";
-import type { StructuredLLM } from "../ai/types.ts";
+import type { LlmSettings, StructuredLLM } from "../ai/types.ts";
 import { narrows, type QuestionReading, readQuestion } from "../assist/question.ts";
 import type { AppContext } from "../context.ts";
+import { meteredLLM } from "./ai-usage.ts";
 import { listPeople } from "./people.ts";
 import { readSetting, resolveLlmSettings } from "./settings.ts";
 import { listTags } from "./tags.ts";
@@ -79,8 +79,8 @@ export async function askPeople(
 	request: AskRequest,
 	options: AskOptions = {},
 ): Promise<AskResult> {
-	let llm = options.llm;
-	if (llm === undefined) {
+	let source: StructuredLLM | LlmSettings | undefined = options.llm;
+	if (source === undefined) {
 		const settings = await resolveLlmSettings(ctx);
 		if (settings === null) {
 			throw new AppError(
@@ -89,12 +89,12 @@ export async function askPeople(
 				{ details: { feature: "ask" } },
 			);
 		}
-		llm = createStructuredLLM({ ...settings, timeoutMs: ASK_TIMEOUT_MS, maxRetries: 1 });
+		source = { ...settings, timeoutMs: ASK_TIMEOUT_MS, maxRetries: 1 };
 	}
 
 	const tags = await listTags(ctx.db);
 	const { language } = await readSetting(ctx.db, "preferences");
-	const { reading, model, usage } = await readQuestion(llm, {
+	const { reading, model, usage } = await readQuestion(meteredLLM(ctx, "search", source), {
 		question: request.question,
 		today: localDate(ctx.config.timeZone, ctx.now()),
 		// Most used first: when there are more tags than are sent, the common ones are.

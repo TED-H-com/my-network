@@ -93,7 +93,7 @@ node dist/cli/main.js serve --data-dir ~/my-network-data    # 第一次啟動會
 
 伺服器只在 `127.0.0.1` 上提供服務。想用手機連線，請放在你能掌控的網路上並加上 HTTPS，例如在主機上執行
 `tailscale serve --bg 8787`，再把 `MYNETWORK_PUBLIC_URL` 設成那個網址，QR code 與行事曆連結才會指向它。使用 Docker 時，代理轉送的請求來自 Docker 網路的閘道位址；
-把它加進 `MYNETWORK_TRUSTED_PROXIES`，登入失敗次數才會按裝置分開計算，而不是所有裝置合併計算。閘道位址可用
+把它加進 `MYNETWORK_TRUSTED_PROXIES`，伺服器才能依原始 IP 位址計算未辨識瀏覽器的登入失敗次數。閘道位址可用
 `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' $(docker compose ps -q)` 查詢。
 
 **AI 名片辨識是選用功能，選定服務之前不會啟用**（設定 → AI 名片辨識，或 `MYNETWORK_AI_*` 環境變數）：Gemini、Claude、
@@ -186,10 +186,22 @@ GB18030、Shift_JIS 或 EUC-KR。預覽會列出可能重複的人，相符的�
 | 費用 | 每張名片一次計費呼叫，用你自己的帳號。服務中斷或流量限制造成的失敗會自動重試；設定服務之前不會辨識任何名片，最終失敗的辨識只在你要求時才重跑 |
 | 絕不送出 | 你的其他聯絡人、備註、人臉，以及資料庫裡的任何其他內容 |
 
-另外兩個功能也會呼叫 AI 服務，而且只在你使用時才呼叫。一句話搜尋送出問題本身、今天的日期與本週、本月、今年的日期
+搜尋與標籤建議只在你要求時才會呼叫 AI 服務。一句話搜尋送出問題本身、今天的日期與本週、本月、今年的日期
 範圍、你的標籤名稱，以及一句話解讀要用的語言，不送出任何聯絡人的資料。AI 標籤建議送出這個人的組織、部門、職稱、地址
 與名片上的其他文字、你已在用的產業、職能、地區、專長標籤，以及這個人已有的這幾類標籤；絕不送出姓名、電話、電子郵件
 或備註。
+
+**用量與額度。** 在「設定 → AI 名片辨識」中，擁有者可設定每月計費次數與 Token 總數（輸入加輸出）的上限。
+兩者預設都不限，留空可取消上限，填 0 可暫停計費呼叫。總覽預設在用量達 80% 時提醒。月份依 `MYNETWORK_TIME_ZONE` 計算。
+
+名片辨識、AI 搜尋、標籤建議、金鑰測試與辨識評測都會計次，包含進行中與失敗的呼叫。列出模型會另行記錄，不占額度。
+任一項達到上限後，新的計費呼叫會被擋下，回傳 `quota_exceeded`（HTTP 429）。名片會保留為可編輯的草稿，
+調高上限或下個月額度重設後，可按「重新辨識」。Token 依供應商回報的數量累計，進行中的呼叫可能使總數超過上限。
+
+用量紀錄只包含時間、供應商、模型、用途、次數、Token 數、結果與錯誤代碼，不儲存提示詞、圖片或回答。
+備份包含用量紀錄與額度設定。擁有者及持有唯讀或可寫入權杖的用戶端都能以 `GET /api/settings/ai/usage?month=YYYY-MM`
+查詢，省略月份即查本月。只有登入的擁有者能以 `PUT /api/settings/ai/limits` 更新 `monthlyCalls`、`monthlyTokens`
+（整數或 `null`）及 `warningPercent`（1–100）。
 
 使用 Claude 時，程式會對支援的模型開啟 Anthropic 的伺服器端拒答備援（beta `server-side-fallback-2026-07-01`）：模型
 拒絕的請求會改由 Anthropic 為該情況指定的模型重跑，這次重跑以備援模型的費率計費。
@@ -244,6 +256,7 @@ HTTP 版 MCP 位於 `/api/mcp`（設定畫面與 `token create` 會印出這段�
 | `list_organizations`、`get_organization` | read | 依關鍵字或類型列出組織及其成員 |
 | `list_tags` | read | 標籤、分類與人數 |
 | `get_dashboard` | read | 統計、到期與即將到期的提醒、待確認的問題 |
+| `get_ai_usage` | read | 依用途與模型統計每月 AI 用量、額度及最近 12 個月的總數 |
 | `ask_contacts` | write | 把一句話轉成篩選條件（計費的 AI 呼叫） |
 | `log_contact` | write | 記錄你和對方聯絡過 |
 | `set_followup` | write | 設定或清除下次聯絡日期與備註 |
@@ -258,6 +271,9 @@ mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
 mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
 mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
 mynetwork backup [--no-photos] | restore <file>
+mynetwork ai usage [--month YYYY-MM] [--json]
+mynetwork ai limits [--calls <n|clear>] [--tokens <n|clear>] [--warning <percent>] [--json]
+mynetwork ai limits --clear
 mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 ```
 
@@ -272,7 +288,7 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 | `MYNETWORK_DATA_PATH` | `./data`（安裝程式：`~/my-network-data`） | 掛載到 `/data` 的主機資料夾 |
 | `MYNETWORK_BIND`、`MYNETWORK_HOST_PORT` | `127.0.0.1`、`8787` | Compose 對外提供服務的位址與連接埠 |
 | `MYNETWORK_PUBLIC_URL` | 未設定 | QR code 與行事曆連結使用的公開網址 |
-| `MYNETWORK_TIME_ZONE` | 主機的時區（安裝程式） | 收到日期與提醒的日界線 |
+| `MYNETWORK_TIME_ZONE` | 主機的時區（安裝程式） | 收到日期與提醒的日界線、AI 額度的月份 |
 | `MYNETWORK_AI_PROVIDER`、`_MODEL`、`_API_KEY`、`_BASE_URL` | 未設定 | 由環境變數固定 AI 設定（設定畫面會改為唯讀） |
 | `MYNETWORK_BACKEND` | `local` | 設為 `supabase` 並搭配 `MYNETWORK_SUPABASE_URL`、`_SERVICE_KEY`、`_DB_URL`（可加 `_OWNER_EMAIL` 改用 Supabase Auth 登入） |
 | `MYNETWORK_FACE_MODELS` | Docker 內 `manual`，其他 `auto` | 人臉模型下載方式 |
@@ -283,7 +299,10 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 ## 安全性
 
 - 只有一位擁有者。第一次啟動會印出一次性設定碼；通行密語以 scrypt（N = 2^17）雜湊。登入工作階段是 HttpOnly
-  cookie，閒置 30 天或最長 90 天後失效。登入嘗試有次數限制。
+  cookie，閒置 30 天或最長 90 天後失效。
+- 每 15 分鐘內，沒有有效裝置 cookie 的瀏覽器合計最多可登入失敗 100 次，每個 IP 位址最多 5 次。已辨識的瀏覽器各有
+  10 次的額度，不受上述限制影響。完成初次設定或登入成功時，伺服器會簽發有效期 365 天的裝置 cookie。登出或變更
+  通行密語後仍會保留，單靠它無法登入。執行 `mynetwork passphrase reset` 會讓所有舊的裝置 cookie 失效。
 - 拒絕跨站請求（Fetch Metadata 與 Origin 檢查）；回應帶有嚴格的 Content Security Policy，且禁止被嵌入框架。
 - 容器以非特權使用者執行，預設只在 `127.0.0.1` 提供服務，收到 SIGTERM 會正常關閉。
 - 發現安全性問題請透過本專案 GitHub 的 security advisories 私下回報。

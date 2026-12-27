@@ -2,10 +2,12 @@ import type { Hono } from "hono";
 import {
 	type AiModelsInput,
 	aiCheckResultSchema,
+	aiLimitsInputSchema,
 	aiModelsInputSchema,
 	aiModelsResultSchema,
 	aiSettingsInputSchema,
 	aiSettingsViewSchema,
+	aiUsageQuerySchema,
 	faceSettingsInputSchema,
 	faceSettingsSchema,
 	faceStatusSchema,
@@ -16,9 +18,9 @@ import {
 } from "../../../shared/api.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { AI_PROVIDERS } from "../../../shared/vocab.ts";
-import { createStructuredLLM } from "../../ai/factory.ts";
 import { DEFAULT_MODELS, SUGGESTED_MODELS } from "../../ai/models.ts";
 import type { AppContext } from "../../context.ts";
+import { getAiUsage, meteredLLM } from "../../domain/ai-usage.ts";
 import {
 	getAiSettingsView,
 	readSetting,
@@ -80,6 +82,17 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 		return c.json(preferencesSchema.parse(input));
 	});
 
+	app.get("/api/settings/ai/usage", async (c) => {
+		const { month } = aiUsageQuerySchema.parse(c.req.query());
+		return c.json(await getAiUsage(ctx, month));
+	});
+	app.put("/api/settings/ai/limits", ownerOnly, async (c) => {
+		const limits = aiLimitsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		await writeSetting(ctx.db, ctx.now().toISOString(), "aiLimits", limits);
+		ctx.events.publish({ type: "system" });
+		return c.json(limits);
+	});
+
 	app.put("/api/settings/ai", ownerOnly, async (c) => {
 		const input = aiSettingsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
 		const view = await saveAiSettings(ctx, input);
@@ -112,7 +125,7 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 	app.post("/api/settings/ai/models", ownerOnly, async (c) => {
 		const input = aiModelsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
 		const settings = await listingSettings(ctx, input);
-		const llm = createStructuredLLM({
+		const llm = meteredLLM(ctx, "models", {
 			...settings,
 			// The factory requires a model for diagnostics. Listing never sends it upstream.
 			model: DEFAULT_MODELS[settings.provider] ?? "listModels",
@@ -132,7 +145,7 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 	app.post("/api/settings/ai/check", ownerOnly, async (c) => {
 		const settings = await resolveLlmSettings(ctx);
 		if (settings === null) throw new AppError("not_configured", "Choose an AI provider first");
-		const llm = createStructuredLLM({ ...settings, timeoutMs: 30_000, maxRetries: 0 });
+		const llm = meteredLLM(ctx, "probe", { ...settings, timeoutMs: 30_000, maxRetries: 0 });
 		const started = ctx.now().getTime();
 		const { signal } = c.req.raw;
 		try {
