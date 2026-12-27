@@ -53,9 +53,11 @@ export function More({
 	);
 }
 export function Problem({
+	description,
 	error,
 	reload,
 }: {
+	description?: string | undefined;
 	error: Error | null;
 	reload?: (() => unknown) | undefined;
 }) {
@@ -68,7 +70,7 @@ export function Problem({
 		<ErrorState
 			compact
 			title={t("overview.changeError")}
-			description={error.message}
+			description={description ?? error.message}
 			retryLabel={t("overview.reload")}
 			onRetry={
 				canReload

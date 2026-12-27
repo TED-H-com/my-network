@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	CalendarDays,
+	ContactRound,
 	HardDrive,
 	KeyRound,
 	Languages,
@@ -54,6 +55,7 @@ import {
 	useOnline,
 	useStorage,
 } from "./common.tsx";
+import { Google } from "./Google.tsx";
 import { aiDraft, aiForm, bytes, changeProvider, modelSuggestions } from "./logic.ts";
 import { AvailableModels, ModelChoices } from "./ModelChoices.tsx";
 import { UsagePanel } from "./Usage.tsx";
@@ -622,6 +624,7 @@ function Storage() {
 const sections = [
 	["regionTitle", Languages, Region],
 	["ai", Sparkles, AI],
+	["google", ContactRound, Google],
 	["face", ScanFace, Face],
 	["tokens", KeyRound, Tokens],
 	["devices", Monitor, Devices],

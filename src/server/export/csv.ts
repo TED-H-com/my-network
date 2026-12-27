@@ -250,7 +250,7 @@ function googleNotes(person: PersonDetail, labels: ExportLabels) {
 type GoogleGroup = (typeof GOOGLE_HEADERS.groups)[number]["key"];
 type Entry = { label: string; value: string };
 
-function googleRow(person: PersonDetail, prefer: keyof Bilingual, labels: ExportLabels) {
+export function googleFields(person: PersonDetail, prefer: keyof Bilingual, labels: ExportLabels) {
 	// Google shows one name, one organisation and one title: each holds both scripts side by side.
 	const [family, given, middle, prefix, suffix] = addressBookName(person.name, prefer);
 	const primary =
@@ -300,26 +300,48 @@ function googleRow(person: PersonDetail, prefer: keyof Bilingual, labels: Export
 		}
 	}
 	const notes = [googleNotes(person, labels), accounts.join("\n")].filter(Boolean).join("\n\n");
-	const fixed = [
+	return {
 		given,
 		middle,
 		family,
-		"",
-		"",
-		person.reading,
+		reading: person.reading,
 		prefix,
 		suffix,
-		person.nickname,
-		sideBySide(person.name, prefer),
-		primary?.organization ? sideBySide(primary.organization.name, prefer) : "",
-		primary ? heldTitles(primary, prefer) : "",
-		primary ? sideBySide(primary.department, prefer) : "",
-		"",
+		nickname: person.nickname,
+		fileAs: sideBySide(person.name, prefer),
+		organization: primary?.organization ? sideBySide(primary.organization.name, prefer) : "",
+		title: primary ? heldTitles(primary, prefer) : "",
+		department: primary ? sideBySide(primary.department, prefer) : "",
 		notes,
-		"",
-		person.tags.map((t) => t.name).join(" ::: "),
-	];
-	return { fixed, groups };
+		tags: person.tags.map((t) => t.name),
+		groups,
+	};
+}
+
+function googleRow(person: PersonDetail, prefer: keyof Bilingual, labels: ExportLabels) {
+	const f = googleFields(person, prefer, labels);
+	return {
+		fixed: [
+			f.given,
+			f.middle,
+			f.family,
+			"",
+			"",
+			f.reading,
+			f.prefix,
+			f.suffix,
+			f.nickname,
+			f.fileAs,
+			f.organization,
+			f.title,
+			f.department,
+			"",
+			f.notes,
+			"",
+			f.tags.join(" ::: "),
+		],
+		groups: f.groups,
+	};
 }
 
 export function toGoogleCsv(

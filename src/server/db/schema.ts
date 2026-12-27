@@ -360,7 +360,17 @@ export interface AiUsageTable {
 	error_code: string;
 }
 
+export interface GoogleLinkTable {
+	person_id: string;
+	resource_name: string;
+	etag: string;
+	fields_hash: string;
+	last_synced_at: string;
+	last_error: string;
+}
+
 export interface Database {
+	google_link: GoogleLinkTable;
 	ai_usage: AiUsageTable;
 	blob: BlobTable;
 	person: PersonTable;

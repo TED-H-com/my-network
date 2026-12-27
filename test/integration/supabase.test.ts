@@ -205,6 +205,17 @@ async function fill(ctx: AppContext): Promise<{ cardId: string }> {
 		warningPercent: 85,
 	});
 	await ctx.db
+		.insertInto("google_link")
+		.values({
+			person_id: personId,
+			resource_name: "people/c1",
+			etag: "rev1",
+			fields_hash: "digest",
+			last_synced_at: at,
+			last_error: "",
+		})
+		.execute();
+	await ctx.db
 		.insertInto("ai_usage")
 		.values({
 			id: newId(),

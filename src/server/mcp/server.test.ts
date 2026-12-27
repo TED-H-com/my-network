@@ -114,6 +114,14 @@ describe("address book MCP tools", () => {
 		await runtime.dispose();
 	});
 
+	it("exposes only read-only Google sync status", async () => {
+		const client = await connect();
+		expect(await read(client, "get_google_sync_status")).toMatchObject({
+			connected: false,
+			active: false,
+			options: { daily: false },
+		});
+	});
 	it("returns the same monthly AI usage to a read client", async () => {
 		const client = await connect();
 		expect(await read(client, "get_ai_usage")).toEqual(await getAiUsage(ctx));
@@ -135,6 +143,7 @@ describe("address book MCP tools", () => {
 					"get_organization",
 					"list_tags",
 					"get_dashboard",
+					"get_google_sync_status",
 					"get_ai_usage",
 					...Object.keys(writes(wang.id)),
 				].sort(),

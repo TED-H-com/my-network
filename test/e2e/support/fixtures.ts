@@ -10,6 +10,7 @@ export interface Installation extends E2EServer {
 }
 
 interface Fixtures {
+	google: boolean;
 	/** A fresh server of its own for this test, not yet set up. The page's base URL points at it. */
 	server: E2EServer;
 	/** The same server after the first-run setup, with the page signed in as the owner. */
@@ -17,6 +18,7 @@ interface Fixtures {
 }
 
 export const test = base.extend<Fixtures>({
+	google: [false, { option: true }],
 	// Every test fails on a script error the page did not catch, or on anything the Content Security
 	// Policy refused: either means a screen is broken for the owner even if the test's steps passed.
 	page: async ({ page }, use) => {
@@ -31,8 +33,8 @@ export const test = base.extend<Fixtures>({
 		await use(page);
 		expect(problems, "errors in the page").toEqual([]);
 	},
-	server: async ({ browserName: _browser }, use, testInfo) => {
-		const server = await startE2EServer();
+	server: async ({ browserName: _browser, google }, use, testInfo) => {
+		const server = await startE2EServer({ google });
 		try {
 			await use(server);
 		} finally {

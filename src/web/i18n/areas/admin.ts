@@ -1,5 +1,40 @@
 import type { WidenStrings } from "../types.ts";
 export const adminZh = {
+	google: "Google 聯絡人",
+	googlePrivacy:
+		"只會傳送所選聯絡人的 Google CSV 欄位，包含備註、後續聯絡資訊和所有標籤。Google 端有變更時會先詢問。封存或刪除後停止傳送，不會刪除 Google 聯絡人。",
+	googlePublic: "請設定 MYNETWORK_PUBLIC_URL，讓 Google 授權後能回到這個網站。",
+	googleRedirect: "授權重新導向 URI",
+	googleSetup: "請在 Google Cloud 啟用 People API，建立網頁應用程式 OAuth 用戶端，並登錄此 URI。",
+	googleReuse: "請使用原本的 Google 帳戶。兩欄留空可沿用已儲存的用戶端。",
+	googleId: "OAuth 用戶端 ID",
+	googleSecret: "OAuth 用戶端密鑰",
+	googleConnect: "連結 Google",
+	googleConnected: "已連結",
+	googleDisconnect: "中斷連結",
+	googleDenied: "授權未完成。請檢查用戶端設定，再試一次。",
+	googleReconnect: "請重新連結 Google 聯絡人。",
+	googleRevokeFailed:
+		"已移除本機權杖，但 Google 撤銷授權失敗。請到 Google 帳戶移除應用程式存取權。",
+	googleSelect: "傳送對象",
+	googleEveryone: "所有使用中的聯絡人",
+	googleTagHelp: "只傳送符合任一所選標籤的聯絡人。",
+	googleDaily: "每天自動傳送",
+	googleSend: "立即傳送",
+	googleCancel: "完成這一批後取消",
+	googleRunning: "正在傳送",
+	googleCancelled: "已取消傳送",
+	googleLast: "上次傳送",
+	googleNever: "尚未傳送",
+	googlePending:
+		"上次新增的 {count} 筆聯絡人無法確認結果。請先檢查 Google 聯絡人，重試可能會產生重複資料。",
+	googleCounts:
+		"新增 {created} · 更新 {updated} · 未變更 {unchanged} · 衝突 {conflicts} · 失敗 {failed}",
+	googleError: "操作失敗。請檢查連線和 Google 存取權，再試一次。",
+	googleQuota: "已達 Google 速率限制，請稍後再試。",
+	googleMissing: "在 Google 找不到已連結的聯絡人。",
+	googleConflicts: "查看衝突（{count}）",
+
 	noOthers: "目前只有這台裝置登入。",
 	enterName: "請先輸入權杖名稱。",
 	passwords: "請填寫目前的通行密語，並確認新的通行密語。",
@@ -344,6 +379,44 @@ export const adminZh = {
 	pick: "選擇名片持有人",
 } as const;
 export const adminEn = {
+	google: "Google Contacts",
+	googlePrivacy:
+		"Sends the Google CSV fields of selected contacts, including notes, follow-ups and all labels. Changes in Google require review. Archiving or deleting here stops future sends. Nothing is deleted in Google.",
+	googlePublic: "Set MYNETWORK_PUBLIC_URL so Google can return to this site after authorization.",
+	googleRedirect: "Authorized redirect URI",
+	googleSetup:
+		"Enable the People API in Google Cloud, create a Web application OAuth client and register this URI.",
+	googleReuse:
+		"Reconnect the same Google account. Leave both fields blank to reuse the saved client.",
+	googleId: "OAuth client ID",
+	googleSecret: "OAuth client secret",
+	googleConnect: "Connect Google",
+	googleConnected: "Connected",
+	googleDisconnect: "Disconnect",
+	googleDenied: "Authorization did not finish. Check your client settings and try again.",
+	googleReconnect: "Reconnect Google Contacts.",
+	googleRevokeFailed:
+		"The local token was removed. Revocation failed. Remove the app’s access in your Google Account.",
+	googleSelect: "Contacts to send",
+	googleEveryone: "Everyone active",
+	googleTagHelp: "Send people with any of these tags.",
+	googleDaily: "Send automatically each day",
+	googleSend: "Send now",
+	googleCancel: "Cancel after this batch",
+	googleRunning: "Sending",
+	googleCancelled: "Send cancelled",
+	googleLast: "Last send",
+	googleNever: "No sends yet",
+	googlePending:
+		"The last batch of {count} new contacts could not be confirmed. Check Google Contacts first. Retrying may create duplicates.",
+	googleCounts:
+		"Created {created} · Updated {updated} · Unchanged {unchanged} · Conflicts {conflicts} · Failed {failed}",
+	googleError:
+		"The operation failed. Check your connection and Google permissions, then try again.",
+	googleQuota: "Google rate limit reached. Try again later.",
+	googleMissing: "A linked contact could not be found in Google.",
+	googleConflicts: "Review conflicts ({count})",
+
 	noOthers: "Only this device is signed in.",
 	enterName: "Enter a token name first.",
 	passwords: "Enter the current passphrase and confirm the new one.",

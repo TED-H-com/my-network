@@ -404,6 +404,43 @@ it("fails doctor when the data path is a regular file", async () => {
 	expect(stdout).toContain(`fail  data directory  ${dataDir} is not a directory`);
 });
 
+describe("Google commands", () => {
+	const mock = useMockUpstream();
+	it("prints credential-free status and sends through the worker without a running server", async () => {
+		const env = {
+			MYNETWORK_TEST_GOOGLE_ORIGIN: mock().url,
+			MYNETWORK_PUBLIC_URL: "http://localhost",
+		};
+		await seed();
+		const runtime = await createRuntime(loadConfig(env, { dataDir: dir, faceModels: "off" }));
+		try {
+			const { startGoogle, authorizeGoogle, finishGoogle } = await import(
+				"../../src/server/google/oauth.ts"
+			);
+			const { url } = await startGoogle(runtime.ctx, "session", {
+				clientId: "test-client",
+				clientSecret: "secret-client",
+			});
+			const state = new URL(url, env.MYNETWORK_PUBLIC_URL).searchParams.get("state") ?? "";
+			const approved = await fetch(await authorizeGoogle(runtime.ctx, "session", state), {
+				redirect: "manual",
+			});
+			const code = new URL(approved.headers.get("location") ?? "").searchParams.get("code") ?? "";
+			await finishGoogle(runtime.ctx, "session", state, code);
+		} finally {
+			await runtime.close();
+		}
+		const { stdout } = await cli(["google", "status"], { env });
+		expect(JSON.parse(stdout)).toMatchObject({ connected: true });
+		expect(stdout).not.toContain("secret-client");
+		expect(JSON.parse((await cli(["google", "send"], { env })).stdout)).toMatchObject({
+			created: 1,
+			failed: 0,
+		});
+		expect(mock().control.google.contacts.size).toBe(1);
+	});
+});
+
 describe("AI commands", () => {
 	const mock = useMockUpstream();
 	function providerEnv() {

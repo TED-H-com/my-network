@@ -1,0 +1,57 @@
+import type { Hono } from "hono";
+import { jsonTextSchema } from "../../../shared/api.ts";
+import { AppError } from "../../../shared/errors.ts";
+import { googleClientSchema, googleOptionsInputSchema } from "../../../shared/google.ts";
+import type { AppContext } from "../../context.ts";
+import { writeSetting } from "../../domain/settings.ts";
+import { cancelSend, googleStatus, queueSend } from "../../google/jobs.ts";
+import {
+	authorizeGoogle,
+	disconnectGoogle,
+	finishGoogle,
+	startGoogle,
+} from "../../google/oauth.ts";
+import { exclusiveGoogle } from "../../google/sync.ts";
+import { type AppEnv, ownerOnly, sessionId } from "../auth.ts";
+
+export function registerGoogleRoutes(app: Hono<AppEnv>, ctx: AppContext) {
+	app.get("/api/google/status", async (c) => c.json(await googleStatus(ctx)));
+	app.post("/api/google/start", ownerOnly, async (c) => {
+		const input = googleClientSchema.nullable().parse(jsonTextSchema.parse(await c.req.text()));
+		return c.json(await exclusiveGoogle(ctx, () => startGoogle(ctx, sessionId(c), input)));
+	});
+	app.get("/api/google/authorize", ownerOnly, async (c) =>
+		c.redirect(await authorizeGoogle(ctx, sessionId(c), c.req.query("state") ?? "")),
+	);
+	app.get("/api/google/callback", ownerOnly, async (c) => {
+		const settings = "/settings?section=google";
+		try {
+			await exclusiveGoogle(ctx, () =>
+				finishGoogle(ctx, sessionId(c), c.req.query("state") ?? "", c.req.query("code") ?? ""),
+			);
+			return c.redirect(settings);
+		} catch (error) {
+			if (error instanceof AppError && c.req.header("sec-fetch-mode") === "navigate")
+				return c.redirect(`${settings}&authorization=failed`);
+			throw error;
+		}
+	});
+	app.post("/api/google/disconnect", ownerOnly, async (c) =>
+		c.json(await exclusiveGoogle(ctx, () => disconnectGoogle(ctx))),
+	);
+	app.put("/api/google/options", ownerOnly, async (c) => {
+		const options = googleOptionsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		if (options.tagIds?.length === 0) throw new AppError("bad_request", "Choose at least one tag.");
+		await exclusiveGoogle(ctx, () =>
+			writeSetting(ctx.db, ctx.now().toISOString(), "googleOptions", options),
+		);
+		return c.json(options);
+	});
+	app.post("/api/google/send", ownerOnly, async (c) =>
+		c.json(await queueSend(ctx, c.req.query("retry") === "confirmed"), 202),
+	);
+	app.post("/api/google/cancel", ownerOnly, async (c) => {
+		await cancelSend(ctx);
+		return c.body(null, 204);
+	});
+}

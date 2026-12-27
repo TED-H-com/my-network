@@ -1,5 +1,25 @@
 import type { WidenStrings } from "../types.ts";
 export const overviewZh = {
+	googleStale: "請重新載入，核對雙方的最新資料後再決定。",
+	googleMine: "我的人脈",
+	googleRemote: "Google 聯絡人",
+	sendMine: "傳送我的版本",
+	keepGoogle: "保留 Google 的版本",
+	googleLater: "稍後決定",
+	googleChoice:
+		"傳送會覆寫 Google 的這些欄位。保留 Google 版本時，兩邊都不會變更，直到你再次編輯。",
+	googleDeferred: "已保留在待確認清單中。",
+	googleFields: {
+		name: "姓名",
+		organization: "組織與職稱",
+		phones: "電話",
+		emails: "電子郵件",
+		addresses: "地址",
+		websites: "網站",
+		labels: "標籤",
+		notes: "備註",
+	},
+
 	keywordsHint: "請先輸入關鍵字。",
 	askHint: "請先輸入問題。",
 	selectTag: "請至少選擇一個標籤。",
@@ -50,6 +70,7 @@ export const overviewZh = {
 		duplicate_person: "可能是同一人",
 		face_match: "這是同一人的臉嗎？",
 		tag_suggestion: "AI 建議的標籤",
+		google_conflict: "Google 聯絡人資料衝突",
 		title_history: "確認職稱與部門變更",
 	},
 	filter: "問題類別",
@@ -176,6 +197,26 @@ export const overviewZh = {
 	tooMany: "一次最多選擇 50 個標籤。",
 } as const;
 export const overviewEn = {
+	googleStale: "Reload and compare both versions again before deciding.",
+	googleMine: "My Network",
+	googleRemote: "Google Contacts",
+	sendMine: "Send mine",
+	keepGoogle: "Keep Google’s",
+	googleLater: "Decide later",
+	googleChoice:
+		"Sending replaces these fields in Google. Keeping Google’s version leaves both copies as they are until you edit again.",
+	googleDeferred: "Kept in Review for later.",
+	googleFields: {
+		name: "Name",
+		organization: "Organization and title",
+		phones: "Phones",
+		emails: "Email",
+		addresses: "Addresses",
+		websites: "Websites",
+		labels: "Labels",
+		notes: "Notes",
+	},
+
 	keywordsHint: "Enter a keyword to search.",
 	askHint: "Enter a question to ask AI.",
 	selectTag: "Select at least one tag.",
@@ -226,6 +267,7 @@ export const overviewEn = {
 		duplicate_person: "Possible duplicate",
 		face_match: "Is this the same person's face?",
 		tag_suggestion: "AI tag suggestions",
+		google_conflict: "Google Contacts conflict",
 		title_history: "Review role changes",
 	},
 	filter: "Question type",

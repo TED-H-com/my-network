@@ -475,5 +475,23 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				await db.schema.dropTable("ai_usage").execute();
 			},
 		},
+		"0003_google_sync": {
+			async up(db) {
+				await db.schema
+					.createTable("google_link")
+					.addColumn("person_id", "text", (c) =>
+						c.primaryKey().references("person.id").onDelete("cascade"),
+					)
+					.addColumn("resource_name", "text", (c) => c.notNull().unique())
+					.addColumn("etag", "text", (c) => c.notNull())
+					.addColumn("fields_hash", "text", (c) => c.notNull())
+					.addColumn("last_synced_at", "text", (c) => c.notNull())
+					.addColumn("last_error", "text", (c) => c.notNull().defaultTo(""))
+					.execute();
+			},
+			async down(db) {
+				await db.schema.dropTable("google_link").execute();
+			},
+		},
 	};
 }

@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -30,6 +31,7 @@ export interface E2EServer {
 }
 
 export interface E2EServerOptions {
+	readonly google?: boolean;
 	/** Extra environment for the server, such as `MYNETWORK_FACE_MODELS: "off"`. */
 	readonly env?: Readonly<Record<string, string>>;
 }
@@ -49,9 +51,20 @@ export async function startE2EServer(options: E2EServerOptions = {}): Promise<E2
 	const dataDir = await mkdtemp(join(tmpdir(), "mn-e2e-"));
 	const mock = await startMockUpstream();
 	const modelDir = join(REPO_ROOT, "models");
+	let port = 0;
+	if (options.google) {
+		const probe = createServer();
+		await new Promise<void>((resolve, reject) =>
+			probe.once("error", reject).listen(0, "127.0.0.1", resolve),
+		);
+		const address = probe.address();
+		if (!address || typeof address === "string") throw new Error("No test port");
+		port = address.port;
+		await new Promise<void>((resolve) => probe.close(() => resolve()));
+	}
 	const child = spawn(
 		process.execPath,
-		[join(REPO_ROOT, "src/cli/main.ts"), "serve", "--port", "0", "--data-dir", dataDir],
+		[join(REPO_ROOT, "src/cli/main.ts"), "serve", "--port", String(port), "--data-dir", dataDir],
 		{
 			cwd: REPO_ROOT,
 			env: {
@@ -69,6 +82,12 @@ export async function startE2EServer(options: E2EServerOptions = {}): Promise<E2
 				MYNETWORK_AI_MODEL: "mock-gemini-large",
 				MYNETWORK_AI_API_KEY: MOCK_API_KEY,
 				MYNETWORK_AI_BASE_URL: mock.url,
+				...(options.google
+					? {
+							MYNETWORK_TEST_GOOGLE_ORIGIN: mock.url,
+							MYNETWORK_PUBLIC_URL: `http://127.0.0.1:${port}`,
+						}
+					: {}),
 				...options.env,
 			},
 			stdio: ["ignore", "pipe", "pipe"],

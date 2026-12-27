@@ -1,0 +1,170 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { MockReply } from "./dialects.ts";
+import type { MockStep } from "./server.ts";
+import { asArray, asRecord } from "./values.ts";
+
+type Fields = Record<string, unknown>;
+type Grant = { client: string; challenge: string; redirect: string };
+export class GoogleMock {
+	readonly contacts = new Map<string, Fields>();
+	readonly groups = new Map<string, string>();
+	readonly codes = new Map<string, Grant>();
+	readonly refresh = new Map<string, string>();
+	readonly access = new Map<string, string>();
+	reset() {
+		this.contacts.clear();
+		this.groups.clear();
+		this.codes.clear();
+		this.refresh.clear();
+		this.access.clear();
+	}
+	edit(resourceName: string, patch: Fields) {
+		const etag = randomUUID();
+		const value = {
+			...this.contacts.get(resourceName),
+			...patch,
+			resourceName,
+			etag,
+			metadata: { sources: [{ type: "CONTACT", id: resourceName.slice(7), etag }] },
+		};
+		this.contacts.set(resourceName, value);
+		return { person: value };
+	}
+	respond(
+		url: URL,
+		method: string,
+		bearer: string | undefined,
+		raw: string,
+		step: MockStep,
+	): MockReply {
+		const headers: Record<string, string> = {};
+		const reply = (body: unknown, status = 200) => ({ body, status, headers });
+		const path = url.pathname;
+		const query = url.searchParams;
+		const form = new URLSearchParams(raw);
+		const invalid = () => reply({ error: "invalid_grant" }, 400);
+		if (step.retryAfterSeconds !== undefined)
+			headers["retry-after"] = String(step.retryAfterSeconds);
+		if (step.status && step.status >= 400) {
+			if (path === "/token" && step.status === 400) return invalid();
+			return reply(step.value ?? { error: { code: step.status } }, step.status);
+		}
+		if (step.body === "malformed") return reply(null);
+		if (path === "/o/oauth2/v2/auth" && method === "GET") {
+			const client = query.get("client_id"),
+				challenge = query.get("code_challenge"),
+				redirect = query.get("redirect_uri");
+			if (
+				!client ||
+				!redirect ||
+				!challenge ||
+				query.get("code_challenge_method") !== "S256" ||
+				query.get("response_type") !== "code" ||
+				query.get("scope") !== "https://www.googleapis.com/auth/contacts"
+			)
+				return invalid();
+			const callback = new URL(redirect);
+			if (!["localhost", "127.0.0.1"].includes(callback.hostname)) return invalid();
+			const code = randomUUID();
+			this.codes.set(code, { client, challenge, redirect });
+			callback.searchParams.set("code", code);
+			callback.searchParams.set("state", query.get("state") ?? "");
+			headers.location = callback.href;
+			return reply({}, 302);
+		}
+		if (path === "/token" && method === "POST") {
+			const client = form.get("client_id");
+			if (!client || !form.get("client_secret")) return invalid();
+			const access_token = randomUUID();
+			if (form.get("grant_type") === "authorization_code") {
+				const code = form.get("code") ?? "";
+				const grant = this.codes.get(code);
+				this.codes.delete(code);
+				if (
+					!grant ||
+					grant.client !== client ||
+					grant.redirect !== form.get("redirect_uri") ||
+					grant.challenge !==
+						createHash("sha256")
+							.update(form.get("code_verifier") ?? "")
+							.digest("base64url")
+				)
+					return invalid();
+				const refresh_token = randomUUID();
+				this.refresh.set(refresh_token, client);
+				this.access.set(access_token, refresh_token);
+				return reply({ access_token, refresh_token, expires_in: 3600, ...asRecord(step.value) });
+			}
+			const refresh = form.get("refresh_token") ?? "";
+			if (form.get("grant_type") !== "refresh_token" || this.refresh.get(refresh) !== client)
+				return invalid();
+			this.access.set(access_token, refresh);
+			return reply({ access_token, expires_in: 3600 });
+		}
+		if (path === "/revoke" && method === "POST") {
+			if (!this.refresh.delete(form.get("token") ?? "")) return invalid();
+			return reply({});
+		}
+		const token = this.access.get(bearer?.replace(/^Bearer /, "") ?? "");
+		if (!token || !this.refresh.has(token)) return reply({ error: "unauthorized" }, 401);
+		const bad = () => reply({ error: { code: 400, status: "INVALID_ARGUMENT" } }, 400);
+		let body: Fields = {};
+		if (raw)
+			try {
+				body = asRecord(JSON.parse(raw)) ?? {};
+			} catch {
+				return bad();
+			}
+		if (path === "/v1/contactGroups") {
+			if (method === "GET")
+				return reply({
+					contactGroups: [...this.groups].map(([name, resourceName]) => ({
+						name,
+						resourceName,
+						groupType: "USER_CONTACT_GROUP",
+					})),
+				});
+			const name = asRecord(body.contactGroup)?.name;
+			if (typeof name !== "string" || this.groups.has(name)) return bad();
+			const resourceName = `contactGroups/${this.groups.size + 1}`;
+			this.groups.set(name, resourceName);
+			return reply({ resourceName, name });
+		}
+		if (path === "/v1/people:batchGet" && method === "GET") {
+			const names = query.getAll("resourceNames");
+			if (!query.get("personFields") || !names.length || names.length > 200) return bad();
+			return reply({
+				responses: names.map((name) =>
+					this.contacts.has(name) ? { person: this.contacts.get(name) } : { status: { code: 5 } },
+				),
+			});
+		}
+		if (method !== "POST" || !body.readMask) return bad();
+		if (path === "/v1/people:batchCreateContacts") {
+			const contacts = asArray(body.contacts).map((item) =>
+				asRecord(asRecord(item)?.contactPerson),
+			);
+			if (!contacts.length || contacts.length > 200 || contacts.some((c) => !c)) return bad();
+			return reply({
+				createdPeople: contacts.map((fields) => this.edit(`people/c${randomUUID()}`, fields ?? {})),
+			});
+		}
+		if (path === "/v1/people:batchUpdateContacts") {
+			const entries = Object.entries(asRecord(body.contacts) ?? {});
+			if (!entries.length || entries.length > 200 || !body.updateMask) return bad();
+			const updateResult: Fields = {};
+			for (const [name, value] of entries) {
+				const fields = asRecord(value);
+				const contact = this.contacts.get(name);
+				const source = asRecord(asArray(asRecord(fields?.metadata)?.sources)[0]);
+				updateResult[name] = !contact
+					? { status: { code: 5 } }
+					: !fields || source?.etag !== contact.etag
+						? { status: { code: 9, message: "failedPrecondition" } }
+						: this.edit(name, fields);
+			}
+			return reply({ updateResult });
+		}
+		return reply({}, 404);
+	}
+}
