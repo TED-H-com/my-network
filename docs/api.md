@@ -197,7 +197,7 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| GET | `/api/google/status` | read | Check the connected account, selection, send status and conflicts. |
+| GET | `/api/google/status` | read | Check the account, selection, send status, conflicts and `stopped` count. Owner sessions also receive `stoppedContacts`. |
 | POST | `/api/google/start` | owner | Start Google OAuth with new or saved client credentials. |
 | GET | `/api/google/authorize` | owner | Redirect the current session to Google for consent. |
 | GET | `/api/google/callback` | owner | Complete Google authorization and redirect to settings. A running send redirects the browser with `authorization=busy`. |
@@ -205,6 +205,7 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 | POST | `/api/google/disconnect` | owner | Disconnect the Google account and remove its local refresh token. |
 | PUT | `/api/google/options` | owner | Set the contact selection and daily sending preference. |
 | POST | `/api/google/send` | owner | Queue a send to Google Contacts. |
+| POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` for an existing Google contact or `create` for a new one next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
 | POST | `/api/google/cancel` | owner | Request cancellation of a send. |
 
 ## Settings

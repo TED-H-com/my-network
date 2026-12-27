@@ -15,7 +15,7 @@ import {
 	tagSuggestionOutcomeSchema,
 } from "../../../shared/api.ts";
 import { personSaveSchema } from "../../../shared/edit.ts";
-import { personDetailSchema } from "../../../shared/model.ts";
+import { type PersonDetail, personDetailSchema } from "../../../shared/model.ts";
 import type { AppContext } from "../../context.ts";
 import {
 	cancelDuplicateScan,
@@ -32,16 +32,33 @@ import {
 } from "../../domain/merge.ts";
 import { getPerson, getSelf, listPeople, markContacted, savePerson } from "../../domain/people.ts";
 import { suggestTagsForPerson } from "../../domain/tag-suggest.ts";
+import { stoppedLinks } from "../../google/sync.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 
 export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
+	async function detail(person: PersonDetail, owner: boolean) {
+		if (owner) {
+			const stopped = await stoppedLinks(ctx.db)
+				.select("resource_name")
+				.where("person_id", "=", person.id)
+				.executeTakeFirst();
+			if (stopped) person.googleStoppedResourceName = stopped.resource_name;
+		}
+		return personDetailSchema.parse(person);
+	}
+
 	app.get("/api/people", async (c) => {
 		const query = peopleQuerySchema.parse(c.req.query());
 		return c.json(personListSchema.parse(await listPeople(ctx, query)));
 	});
 
 	app.get("/api/people/:id", async (c) =>
-		c.json(personDetailSchema.parse(await getPerson(ctx.db, c.req.param("id")))),
+		c.json(
+			await detail(
+				await getPerson(ctx.db, c.req.param("id")),
+				c.get("principal").kind === "session",
+			),
+		),
 	);
 
 	app.get("/api/self", async (c) => c.json(selfSchema.parse({ person: await getSelf(ctx.db) })));
@@ -57,7 +74,7 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		const input = personSaveSchema.parse(jsonTextSchema.parse(await c.req.text()));
 		const person = await savePerson(ctx, c.req.param("id"), input, c.get("principal").actor);
 		ctx.events.publish({ type: "person", personId: person.id });
-		return c.json(personDetailSchema.parse(person));
+		return c.json(await detail(person, c.get("principal").kind === "session"));
 	});
 
 	app.post("/api/people/:id/contacted", async (c) => {
@@ -72,7 +89,7 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 			followup,
 		);
 		ctx.events.publish({ type: "person", personId: person.id });
-		return c.json(personDetailSchema.parse(person));
+		return c.json(await detail(person, c.get("principal").kind === "session"));
 	});
 
 	for (const [action, change] of [
@@ -83,7 +100,9 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 			const personId = c.req.param("id");
 			await change(ctx, personId, c.get("principal").actor);
 			ctx.events.publish({ type: "person", personId });
-			return c.json(personDetailSchema.parse(await getPerson(ctx.db, personId)));
+			return c.json(
+				await detail(await getPerson(ctx.db, personId), c.get("principal").kind === "session"),
+			);
 		});
 	}
 

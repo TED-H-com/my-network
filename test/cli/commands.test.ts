@@ -503,15 +503,55 @@ describe("Google commands", () => {
 		}
 		const message = "A Google Contacts send is running. Try again when it finishes.";
 		expect((await cli(["google", "send"], { env }, 1)).stderr).toContain(message);
-		expect(JSON.parse((await cli(["google", "status"], { env })).stdout).last).toMatchObject({
+		expect(
+			JSON.parse((await cli(["google", "status", "--json"], { env })).stdout).last,
+		).toMatchObject({
 			error: "busy",
 			reason: "google_busy",
 			message,
 		});
 	});
+	it("counts stopped contacts and reports both send-again outcomes in text and JSON", async () => {
+		const env = await connectGoogle();
+		await cli(["google", "send"], { env });
+		const { google } = mock().control;
+		const [resource] = google.contacts.keys();
+		if (!resource) throw new Error("Expected a Google contact");
+		const saved = google.contacts.get(resource);
+		async function stop() {
+			const runtime = await createRuntime(loadConfig(env, { dataDir: dir, faceModels: "off" }));
+			try {
+				const link = await runtime.ctx.db
+					.updateTable("google_link")
+					.set({ deleted_in_google: 1 })
+					.returning("person_id")
+					.executeTakeFirstOrThrow();
+				return link.person_id;
+			} finally {
+				await runtime.close();
+			}
+		}
+		const id = await stop();
+		google.deleteContact(resource);
+		expect((await cli(["google", "status"], { env })).stdout).toContain("Stopped: 1");
+		expect(JSON.parse((await cli(["google", "status", "--json"], { env })).stdout)).toMatchObject({
+			stopped: 1,
+		});
+		google.edit(resource, { ...saved });
+		const command = ["google", "send-again", id];
+		expect((await cli(command, { env })).stdout).toContain("Sending resumed");
+		expect((await cli(["google", "status"], { env })).stdout).toContain("Stopped: 0");
+		await stop();
+		google.deleteContact(resource);
+		expect(JSON.parse((await cli([...command, "--json"], { env })).stdout)).toEqual({
+			personId: id,
+			outcome: "create",
+		});
+		expect(google.contacts.size).toBe(0);
+	});
 	it("prints credential-free status and sends through the worker without a running server", async () => {
 		const env = await connectGoogle();
-		const { stdout } = await cli(["google", "status"], { env });
+		const { stdout } = await cli(["google", "status", "--json"], { env });
 		expect(JSON.parse(stdout)).toMatchObject({
 			connected: true,
 			email: mock().control.google.email,

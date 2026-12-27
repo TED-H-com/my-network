@@ -157,6 +157,24 @@ describe("address book MCP tools", () => {
 		});
 	});
 
+	it("counts stopped Google contacts without exposing their links in MCP status", async () => {
+		await ctx.db
+			.insertInto("google_link")
+			.values({
+				person_id: wang.id,
+				resource_name: "people/c1",
+				deleted_in_google: 1,
+				etag: "v1",
+				baseline_json: "{}",
+				last_synced_at: ctx.now().toISOString(),
+				last_error: "",
+			})
+			.execute();
+		const status = await read(await connect(), "get_google_sync_status");
+		expect(status).toMatchObject({ stopped: 1, conflicts: 0 });
+		expect(status).not.toHaveProperty("stoppedContacts");
+	});
+
 	it("explains the Google lease in MCP send status", async () => {
 		const at = ctx.now().toISOString();
 		await ctx.db

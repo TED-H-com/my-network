@@ -1,12 +1,14 @@
+import type { ExpressionBuilder } from "kysely";
 import { AppError } from "../../shared/errors.ts";
-import { type GoogleResult, googleBusyMessage } from "../../shared/google.ts";
+import { type GoogleResult, type GoogleSendAgain, googleBusyMessage } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
 import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
-import type { GoogleLinkTable, Queryable, ReviewItemTable } from "../db/schema.ts";
+import type { Database, GoogleLinkTable, Queryable, ReviewItemTable } from "../db/schema.ts";
 import { chunk } from "../db/util.ts";
+import { recordChange } from "../domain/changelog.ts";
 import { currentPersonId } from "../domain/merge.ts";
 import { loadPersonDetails } from "../domain/people-read.ts";
 import { closeReviewItems, getReviewRow, openReviewItem, reviewPayload } from "../domain/review.ts";
@@ -485,6 +487,76 @@ export async function runSend(ctx: AppContext, run: JobRun) {
 	return result;
 }
 
+// A merged-away person's own link is dormant until undo. Only expose the kept person's link.
+export function stoppedLinks(db: Queryable) {
+	return db
+		.selectFrom("google_link")
+		.innerJoin("person", "person.id", "google_link.person_id")
+		.where("person.status", "!=", "merged")
+		.where("deleted_in_google", "=", 1);
+}
+
+export function sendAgainGoogle(
+	ctx: AppContext,
+	input: Omit<GoogleSendAgain, "resourceName"> & { resourceName?: string },
+) {
+	return exclusiveGoogle(ctx, async () => {
+		const { personId } = input;
+		const stale = new AppError("conflict", "The Google contact changed. Review it again.");
+		const link = await stoppedLinks(ctx.db)
+			.select("resource_name")
+			.where("person_id", "=", personId)
+			.executeTakeFirst();
+		if (!link || (input.resourceName !== undefined && input.resourceName !== link.resource_name))
+			throw stale;
+		requireGoogleAccount(await googleAccount(ctx.db));
+		const resource = link.resource_name;
+		const exists = await peopleApi(ctx).exists(resource);
+		const outcome = exists ? ("resume" as const) : ("create" as const);
+		if (input.expected && input.expected !== outcome) throw stale;
+		const result = { personId, outcome };
+		if (input.preview) return result;
+
+		await ctx.db.transaction().execute(async (tx) => {
+			// A merge or undo can move the link during the lookup.
+			const matches = (eb: ExpressionBuilder<Database, "google_link">) =>
+				eb.and([
+					eb("person_id", "=", personId),
+					eb("resource_name", "=", resource),
+					eb("deleted_in_google", "=", 1),
+					eb(
+						"person_id",
+						"in",
+						tx.selectFrom("person").select("id").where("status", "!=", "merged"),
+					),
+				]);
+			const changed = exists
+				? await tx
+						.updateTable("google_link")
+						.set({ deleted_in_google: 0 })
+						.where(matches)
+						.returning("person_id")
+						.executeTakeFirst()
+				: await tx
+						.deleteFrom("google_link")
+						.where(matches)
+						.returning("person_id")
+						.executeTakeFirst();
+			if (!changed) throw stale;
+			await recordChange(tx, ctx.now().toISOString(), {
+				groupId: newId(),
+				actor: "owner",
+				entityType: "person",
+				entityId: personId,
+				action: "google_send_again",
+				after: { outcome },
+			});
+		});
+		ctx.events.publish({ type: "review" });
+		return result;
+	});
+}
+
 async function answerDeletion(
 	ctx: AppContext,
 	questionId: string,
@@ -494,7 +566,7 @@ async function answerDeletion(
 	const { person_id: personId, resource_name: resourceName } = link;
 	const at = ctx.now().toISOString();
 	const stale = new AppError("conflict", "The Google contact changed. Review it again.");
-	if (decision === "recreate" && (await peopleApi(ctx).get([resourceName])).has(resourceName)) {
+	if (decision === "recreate" && (await peopleApi(ctx).exists(resourceName))) {
 		await closeReviewItems(ctx.db, at, { ids: [questionId] }, "dismissed", { reason: "restored" });
 		ctx.events.publish({ type: "review" });
 		throw stale;
