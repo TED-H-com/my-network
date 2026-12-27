@@ -12,7 +12,7 @@ import {
 } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
-import { rejection, useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
+import { held, rejection, useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import type { ServerEvent } from "../../shared/api.ts";
 import type { ConfirmRequest } from "../../shared/confirm.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
@@ -916,15 +916,16 @@ describe("suggesting tags in the background", () => {
 	it("hands the request back when the server stops while the provider is thinking", async () => {
 		const running = await open();
 		const id = await add();
-		mock().control.enqueue({ delayMs: 5_000, value: suggested(["region", "台北"]) });
+		mock().control.enqueue({ hold: "suggest", value: suggested(["region", "台北"]) });
 		await queueTagSuggestions(ctx, [id]);
 		await running.start();
-		await waitFor(() => mock().control.requests.length === 1);
+		await held(mock().control, "suggest");
 		// Being worked on is still waiting, as far as the owner is concerned.
 		expect((await jobs()).map((job) => job.status)).toEqual(["running"]);
 		expect(await tagSuggestionStatus(ctx.db)).toEqual({ waiting: 1, failedCount: 0, failed: [] });
 
 		await running.stop();
+		mock().control.release("suggest");
 
 		// Not done, not failed, and the interrupted attempt is not counted.
 		expect((await jobs()).map((job) => [job.status, job.attempts, job.result])).toEqual([

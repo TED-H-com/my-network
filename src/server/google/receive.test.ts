@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { googleFixture } from "../../../test/helpers/google.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
-import { waitFor } from "../../../tools/mock-upstream/testkit.ts";
+import { held } from "../../../tools/mock-upstream/testkit.ts";
 import { editFromDetail, personEditSchema } from "../../shared/edit.ts";
 import { localDate } from "../../shared/ids.ts";
 import { archivePerson } from "../domain/lifecycle.ts";
@@ -625,14 +625,15 @@ it("rejects a different account and forgets the receive result and token on star
 });
 it("shares the send lease and cancels during the first page without advancing the token", async () => {
 	const { ctx, control } = await setup();
-	// The busy check and the cancel must land while the first page is in flight, even on a slow runner.
-	control.enqueue({}, { delayMs: 1_000 });
+	control.enqueue({}, { hold: "first-page" });
 	const task = receive();
-	await waitFor(() => control.requests.some((r) => r.path === path));
+	await held(control, "first-page");
+	expect(control.requests.at(-1)?.path).toBe(path);
 	await expect(exclusiveGoogle(ctx, async () => {})).rejects.toMatchObject({
 		details: { reason: "google_busy" },
 	});
 	await cancelSend(ctx);
+	control.release("first-page");
 	expect(await task).toMatchObject({ cancelled: true });
 	expect((await state()).syncToken).toBeUndefined();
 });
@@ -694,15 +695,17 @@ it("keeps a reset made during a receive free of the old token and result", async
 	const { ctx, control, google, patch } = await setup();
 	patch({ phoneNumbers: [phone] });
 	const { id } = await queueReceive(ctx);
-	control.enqueue({}, { delayMs: 350 });
+	control.enqueue({}, { hold: "connections" });
 	const work = googleWorker(ctx).idle();
-	await waitFor(() => control.requests.some((r) => r.path === path));
+	await held(control, "connections");
+	expect(control.requests.at(-1)?.path).toBe(path);
 	const email = "new@example.com";
 	await writeSetting(ctx.db, ctx.now().toISOString(), "googleAuth", {
 		...(await readSetting(ctx.db, "googleAuth")),
 		email,
 	});
 	await startOverGoogle(ctx, { email, linkEmail: google.email });
+	control.release("connections");
 	await work;
 	expect((await getJob(ctx.db, id)).result).toMatchObject({ cancelled: true });
 	expect(await state()).toEqual({ generation: 1, linkEmail: null, pending: 0, last: null });
@@ -713,11 +716,13 @@ it("refreshes on an etag race during Keep mine and dismisses a later reversion",
 	patch({ phoneNumbers: [phone] });
 	await receive();
 	const { choose } = await question();
-	control.enqueue({}, {}, {}, { delayMs: 250 });
+	control.enqueue({}, {}, {}, { hold: "update" });
 	const answering = expect(choose("keep_mine")).rejects.toMatchObject({ code: "conflict" });
-	await waitFor(() => control.requests.some((r) => r.path.endsWith("batchUpdateContacts")));
+	await held(control, "update");
+	expect(control.requests.at(-1)?.path).toBe("/v1/people:batchUpdateContacts");
 	const newer = { type: "Home", value: "+886933333333" };
 	patch({ phoneNumbers: [newer] });
+	control.release("update");
 	await answering;
 	expect(google.contacts.get(resource)?.phoneNumbers).toEqual([newer]);
 	expect((await question()).payload.google.phones?.added).toEqual([newer]);
@@ -1370,11 +1375,13 @@ it("does not restart a daily run cancelled during receive on the next tick", asy
 	const { ctx, advance, control } = await setup();
 	await enableDaily();
 	const before = await state();
-	control.enqueue({}, { delayMs: 350 });
+	control.enqueue({}, { hold: "connections" });
 	await dailySend(ctx);
 	const work = googleWorker(ctx).idle();
-	await waitFor(() => control.requests.some((r) => r.path === path));
+	await held(control, "connections");
+	expect(control.requests.at(-1)?.path).toBe(path);
 	await cancelSend(ctx);
+	control.release("connections");
 	await work;
 	advance(60000);
 	await dailySend(ctx);

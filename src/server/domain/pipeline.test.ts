@@ -28,7 +28,7 @@ import {
 import { withSqliteWriter } from "../../../test/helpers/sqlite.ts";
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
-import { useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
+import { held, useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { draftFromExtraction, emptyDraft } from "../../shared/extraction.ts";
 import { parseFailure } from "../../shared/failure.ts";
@@ -1378,11 +1378,11 @@ describe("the work on a captured card", () => {
 			};
 		}
 
-		async function heldReading(db = ctx.db, delayMs = 60_000) {
-			mock().control.enqueue({ value: reading(), delayMs });
+		async function heldReading(db = ctx.db) {
+			mock().control.enqueue({ value: reading(), hold: "reading" });
 			const checkCleanup = trackListeners();
 			const done = read(db);
-			await waitFor(() => mock().control.requests.length === 1);
+			await held(mock().control, "reading");
 			return { done, checkCleanup };
 		}
 
@@ -1672,7 +1672,7 @@ describe("the work on a captured card", () => {
 				mock().control.enqueue(
 					{
 						value: reading({ uprightRotation: "90", otherText: ["first"] }),
-						delayMs: during ? 1000 : 0,
+						...(during && { hold: "first" }),
 					},
 					{ value: reading({ otherText: ["second"] }) },
 				);
@@ -1689,7 +1689,7 @@ describe("the work on a captured card", () => {
 					}
 					before.release();
 					if (during) {
-						await waitFor(() => mock().control.requests.length === 1);
+						await held(mock().control, "first");
 						await chooseModel("mock-gpt-large");
 						await press(id);
 						if (phase.startsWith("three")) {
@@ -1699,6 +1699,7 @@ describe("the work on a captured card", () => {
 						expect(mock().control.requests).toMatchObject([
 							{ responseStatus: null, abandoned: false },
 						]);
+						mock().control.release("first");
 					}
 					await tail.reached;
 					if (phase === "during the upright turn") {
@@ -1805,13 +1806,14 @@ describe("the work on a captured card", () => {
 			it("keeps the request when the first provider refuses the call", async () => {
 				const id = await prepared();
 				mock().control.enqueue(
-					{ status: 401, delayMs: 1000 },
+					{ status: 401, hold: "refusal" },
 					{ value: reading({ otherText: ["retry"] }) },
 				);
 				expect.assert(work);
 				work.startWorkers();
-				await waitFor(() => mock().control.requests.length === 1);
+				await held(mock().control, "refusal");
 				await press(id);
+				mock().control.release("refusal");
 				await work.idle();
 				expect(await readJobs()).toMatchObject([{ status: "failed" }, { status: "done" }]);
 				expect(mock().control.requests).toHaveLength(2);
@@ -1825,12 +1827,12 @@ describe("the work on a captured card", () => {
 			it("resumes only the requested reading after shutdown interrupts the call", async () => {
 				const id = await prepared();
 				mock().control.enqueue(
-					{ value: reading(), delayMs: 60_000 },
+					{ value: reading(), hold: "interrupted" },
 					{ value: reading({ otherText: ["resumed"] }) },
 				);
 				expect.assert(work);
 				work.startWorkers();
-				await waitFor(() => mock().control.requests.length === 1);
+				await held(mock().control, "interrupted");
 				await press(id);
 				await work.stop();
 				await expectAbandoned();
@@ -1949,9 +1951,10 @@ describe("the work on a captured card", () => {
 		it("ignores other cards and saves the reading beside an owner edit", async () => {
 			const id = await prepared();
 			const typed = draft({ local: "林雅婷" }, [draftIdentity({ local: "我記得的公司" }, [])]);
-			const { done, checkCleanup } = await heldReading(ctx.db, 750);
+			const { done, checkCleanup } = await heldReading();
 			ctx.events.publish({ type: "card", cardId: "another-card" });
 			await saveCardDraft(ctx, id, typed);
+			mock().control.release("reading");
 			await done;
 			checkCleanup();
 			expect(mock().control.requests).toMatchObject([{ abandoned: false, responseStatus: 200 }]);
