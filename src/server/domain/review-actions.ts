@@ -172,16 +172,16 @@ export async function listReviewWithContext(
 				for (const id of payload.personIds) if (typeof id === "string") personIds.add(id);
 			}
 			if (Array.isArray(payload.candidates)) {
-				for (const candidate of payload.candidates as Array<{ personId?: unknown }>) {
-					if (typeof candidate.personId === "string") personIds.add(candidate.personId);
+				for (const candidate of payload.candidates as Array<{ personId?: unknown } | null>) {
+					if (typeof candidate?.personId === "string") personIds.add(candidate.personId);
 				}
 			}
 		}
 		if (item.kind === "face_match") {
 			if (typeof payload.faceId === "string") faceIds.add(payload.faceId);
 			if (Array.isArray(payload.candidates)) {
-				for (const candidate of payload.candidates as Array<{ personId?: unknown }>) {
-					if (typeof candidate.personId === "string") personIds.add(candidate.personId);
+				for (const candidate of payload.candidates as Array<{ personId?: unknown } | null>) {
+					if (typeof candidate?.personId === "string") personIds.add(candidate.personId);
 				}
 			}
 		}
