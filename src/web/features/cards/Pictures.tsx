@@ -129,17 +129,14 @@ function Outline({
 	);
 }
 
-export function Pictures({
-	card,
-	run,
-	disabled,
-	warning,
-}: {
+type PicturesProps = {
 	card: CardDetail;
 	run: (action: () => Promise<CardDetail>) => Promise<boolean>;
 	disabled: boolean;
 	warning: string;
-}) {
+};
+
+function usePictures({ card, run, disabled, warning }: PicturesProps) {
 	const t = useT();
 	const confirm = useConfirm();
 	const [side, setSide] = useState<CardSide>("front");
@@ -160,120 +157,174 @@ export function Pictures({
 		)
 			await run(() => cardsApi.replace(card.id, side, image));
 	}
+
+	async function adjust(input: CardImageAdjust) {
+		if (await run(() => cardsApi.adjust(card.id, side, input))) setDialog(null);
+	}
+
+	async function removeBack() {
+		if (
+			await confirm({
+				title: t("cards.removeBack"),
+				description: [t("cards.backHint"), warning].join(" "),
+				tone: "danger",
+			})
+		) {
+			if (await run(() => cardsApi.removeBack(card.id))) setSide("front");
+		}
+	}
+
+	return {
+		side,
+		setSide,
+		original,
+		setOriginal,
+		dialog,
+		setDialog,
+		file,
+		current,
+		sha,
+		replace,
+		upload,
+		adjust,
+		removeBack,
+		disabled,
+		warning,
+	};
+}
+
+type PictureState = ReturnType<typeof usePictures>;
+
+function PicturePreview({ pictures }: { pictures: PictureState }) {
+	const t = useT();
+	const {
+		current,
+		sha,
+		side,
+		original,
+		setOriginal,
+		dialog,
+		setDialog,
+		warning,
+		disabled,
+		adjust,
+	} = pictures;
+	if (!current || !sha) return null;
+	return (
+		<>
+			<button
+				type="button"
+				aria-label={t("cards.enlarge")}
+				className="relative block w-full rounded-xl bg-surface-subtle cursor-zoom-in"
+				onClick={() => setDialog("view")}
+			>
+				<img
+					loading="lazy"
+					className="w-full aspect-[5/3] object-contain"
+					src={blobUrl(sha)}
+					alt={t(`capture.${side}`)}
+				/>
+				<ZoomIn className="absolute bottom-1 right-1 rounded-lg bg-surface/90 p-1 size-8" />
+			</button>
+			<SegmentedControl
+				fullWidth
+				className="[&>label]:min-h-11"
+				ariaLabel={t("cards.display")}
+				value={original ? "original" : "cropped"}
+				onChange={(value) => setOriginal(value === "original")}
+				options={["cropped", "original"].map((value) => ({
+					value,
+					label: value === "original" ? t("cards.original") : t("cards.cropped"),
+				}))}
+			/>
+			<Dialog
+				open={dialog === "view"}
+				size="lg"
+				title={t(`capture.${side}`)}
+				onClose={() => setDialog(null)}
+			>
+				<img className="w-full object-contain" src={blobUrl(sha)} alt={t(`capture.${side}`)} />
+			</Dialog>
+			{dialog === "edit" && (
+				<Outline
+					key={current.originalSha}
+					image={current}
+					warning={warning}
+					busy={disabled}
+					onClose={() => setDialog(null)}
+					onSave={adjust}
+				/>
+			)}
+		</>
+	);
+}
+
+function PictureActions({ pictures }: { pictures: PictureState }) {
+	const t = useT();
+	const { current, disabled, setDialog, file, replace, upload, side, removeBack } = pictures;
+	return (
+		<div className="flex flex-wrap gap-1">
+			{current && (
+				<Button
+					variant="ghost"
+					size="sm"
+					leadingIcon={Crop}
+					disabled={disabled}
+					onClick={() => setDialog("edit")}
+				>
+					{t("cards.adjust")}
+				</Button>
+			)}
+			<input
+				type="file"
+				className="hidden"
+				ref={file}
+				aria-label={replace}
+				accept="image/*"
+				onChange={(event) => {
+					const selected = event.target.files?.[0];
+					event.target.value = "";
+					if (selected) void upload(selected);
+				}}
+			/>
+			<Button
+				variant="ghost"
+				size="sm"
+				disabled={disabled}
+				leadingIcon={ImagePlus}
+				onClick={() => file.current?.click()}
+			>
+				{replace}
+			</Button>
+			{side === "back" && current && (
+				<Button
+					variant="ghost"
+					size="sm"
+					className="text-danger-700"
+					disabled={disabled}
+					onClick={removeBack}
+				>
+					{t("cards.removeBack")}
+				</Button>
+			)}
+		</div>
+	);
+}
+
+export function Pictures(props: PicturesProps) {
+	const t = useT();
+	const { card } = props;
+	const pictures = usePictures(props);
 	return (
 		<Card padding="sm" className="space-y-3">
 			<Tabs
 				ariaLabel={t("cards.side")}
 				tabs={CARD_SIDES.map((value) => ({ value, label: t(`capture.${value}`) }))}
-				value={side}
-				onChange={setSide}
+				value={pictures.side}
+				onChange={pictures.setSide}
 			/>
-			{current && sha && (
-				<>
-					<button
-						type="button"
-						aria-label={t("cards.enlarge")}
-						className="relative block w-full rounded-xl bg-surface-subtle cursor-zoom-in"
-						onClick={() => setDialog("view")}
-					>
-						<img
-							loading="lazy"
-							className="w-full aspect-[5/3] object-contain"
-							src={blobUrl(sha)}
-							alt={t(`capture.${side}`)}
-						/>
-						<ZoomIn className="absolute bottom-1 right-1 rounded-lg bg-surface/90 p-1 size-8" />
-					</button>
-					<SegmentedControl
-						fullWidth
-						className="[&>label]:min-h-11"
-						ariaLabel={t("cards.display")}
-						value={original ? "original" : "cropped"}
-						onChange={(value) => setOriginal(value === "original")}
-						options={["cropped", "original"].map((value) => ({
-							value,
-							label: value === "original" ? t("cards.original") : t("cards.cropped"),
-						}))}
-					/>
-					<Dialog
-						open={dialog === "view"}
-						size="lg"
-						title={t(`capture.${side}`)}
-						onClose={() => setDialog(null)}
-					>
-						<img className="w-full object-contain" src={blobUrl(sha)} alt={t(`capture.${side}`)} />
-					</Dialog>
-					{dialog === "edit" && (
-						<Outline
-							key={current.originalSha}
-							image={current}
-							warning={warning}
-							busy={disabled}
-							onClose={() => setDialog(null)}
-							onSave={async (adjust) => {
-								if (await run(() => cardsApi.adjust(card.id, side, adjust))) setDialog(null);
-							}}
-						/>
-					)}
-				</>
-			)}
-			{card.status !== "archived" && (
-				<div className="flex flex-wrap gap-1">
-					{current && (
-						<Button
-							variant="ghost"
-							size="sm"
-							leadingIcon={Crop}
-							disabled={disabled}
-							onClick={() => setDialog("edit")}
-						>
-							{t("cards.adjust")}
-						</Button>
-					)}
-					<input
-						type="file"
-						className="hidden"
-						ref={file}
-						aria-label={replace}
-						accept="image/*"
-						onChange={(event) => {
-							const selected = event.target.files?.[0];
-							event.target.value = "";
-							if (selected) void upload(selected);
-						}}
-					/>
-					<Button
-						variant="ghost"
-						size="sm"
-						disabled={disabled}
-						leadingIcon={ImagePlus}
-						onClick={() => file.current?.click()}
-					>
-						{replace}
-					</Button>
-					{side === "back" && current && (
-						<Button
-							variant="ghost"
-							size="sm"
-							className="text-danger-700"
-							disabled={disabled}
-							onClick={async () => {
-								if (
-									await confirm({
-										title: t("cards.removeBack"),
-										description: [t("cards.backHint"), warning].join(" "),
-										tone: "danger",
-									})
-								) {
-									if (await run(() => cardsApi.removeBack(card.id))) setSide("front");
-								}
-							}}
-						>
-							{t("cards.removeBack")}
-						</Button>
-					)}
-				</div>
-			)}
+			<PicturePreview pictures={pictures} />
+			{card.status !== "archived" && <PictureActions pictures={pictures} />}
 			{card.codes.map((code) => (
 				<div key={code.id} className="text-sm border-t border-hairline pt-2">
 					<strong>
