@@ -35,6 +35,7 @@ import { reviewSubject, type TitleHistoryPayload } from "../../shared/review.ts"
 import type { AppContext } from "../context.ts";
 import type { CardTable, Queryable, Tx } from "../db/schema.ts";
 import { recordChange } from "./changelog.ts";
+import { loadCardAdditions, personAfterDetach } from "./detach.ts";
 import { assignFace } from "./faces.ts";
 import { purgePersonRows } from "./lifecycle.ts";
 import { normalizeContact } from "./normalize.ts";
@@ -1095,6 +1096,57 @@ export interface DetachOptions {
 	removeAdded: boolean;
 }
 
+async function loadDetachment(tx: Tx, cardId: string) {
+	const card = await loadCard(tx, cardId);
+	const personId = card.person_id;
+	if (card.status !== "confirmed" || personId === null) {
+		throw new AppError("conflict", "Only a confirmed card can be detached");
+	}
+	const person = await tx
+		.selectFrom("person")
+		.selectAll()
+		.where("id", "=", personId)
+		.executeTakeFirstOrThrow();
+	const snapshot = await snapshotPersonEdit(tx, personId);
+	if (snapshot === null) throw new AppError("not_found", "Person not found");
+	return { card, personId, person, snapshot };
+}
+
+/** Release the faces, photos and reviews along with the card. */
+async function releaseCard(
+	tx: Tx,
+	at: string,
+	cardId: string,
+	personId: string,
+	ownFaces: ReadonlySet<string>,
+) {
+	await tx
+		.updateTable("face")
+		.set({ person_id: null, assigned_at: null })
+		.where("person_id", "=", personId)
+		.where("id", "in", [...ownFaces, ""])
+		.execute();
+	await tx
+		.updateTable("person_photo")
+		.set({ person_id: null })
+		.where("card_id", "=", cardId)
+		.execute();
+	await tx
+		.updateTable("card")
+		.set({ person_id: null, status: "draft", confirmed_at: null, updated_at: at })
+		.where("id", "=", cardId)
+		.execute();
+	await closeReviewItems(tx, at, { cardId, kind: "title_history" }, "dismissed", {
+		reason: "card_detached",
+	});
+	await tx
+		.updateTable("review_item")
+		.set({ person_id: null })
+		.where("card_id", "=", cardId)
+		.where("person_id", "=", personId)
+		.execute();
+}
+
 /**
  * Undoes a confirmation: the card becomes an unassigned draft again and can be confirmed for
  * someone else. A person who existed only because of this card is removed with it.
@@ -1107,124 +1159,14 @@ export async function detachCard(
 ): Promise<{ personId: string; personRemoved: boolean }> {
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
-		const card = await loadCard(tx, cardId);
-		const personId = card.person_id;
-		if (card.status !== "confirmed" || personId === null) {
-			throw new AppError("conflict", "Only a confirmed card can be detached");
-		}
-		const person = await tx
-			.selectFrom("person")
-			.selectAll()
-			.where("id", "=", personId)
-			.executeTakeFirstOrThrow();
-		const snapshot = await snapshotPersonEdit(tx, personId);
-		if (snapshot === null) throw new AppError("not_found", "Person not found");
+		const loaded = await loadDetachment(tx, cardId);
+		const { personId } = loaded;
 		const groupId = newId();
-
-		const sourced = async (table: "identity" | "contact_point") =>
-			new Set(
-				(
-					await tx
-						.selectFrom(table)
-						.select("id")
-						.where("person_id", "=", personId)
-						.where("source_card_id", "=", cardId)
-						.execute()
-				).map((row) => row.id),
-			);
-		const addedIdentities = options.removeAdded ? await sourced("identity") : new Set<string>();
-		const addedContacts = options.removeAdded ? await sourced("contact_point") : new Set<string>();
-		const addedTitles = options.removeAdded
-			? new Set(
-					(
-						await tx
-							.selectFrom("identity_title")
-							.innerJoin("identity", "identity.id", "identity_title.identity_id")
-							.select("identity_title.id as id")
-							.where("identity.person_id", "=", personId)
-							.where("identity_title.source_card_id", "=", cardId)
-							.execute()
-					).map((row) => row.id),
-				)
-			: new Set<string>();
-		const keepContact = (contact: ContactEdit) =>
-			contact.id === null || !addedContacts.has(contact.id);
-
+		const added = await loadCardAdditions(tx, personId, cardId, options.removeAdded);
 		const ownFaces = await faceIdsOfCard(tx, cardId);
-		const edit: PersonEdit = {
-			...snapshot,
-			avatarFaceId:
-				snapshot.avatarFaceId !== null && ownFaces.has(snapshot.avatarFaceId)
-					? null
-					: snapshot.avatarFaceId,
-			contacts: snapshot.contacts.filter(keepContact),
-			identities: snapshot.identities
-				.map((identity) => ({
-					...identity,
-					cardIds: identity.cardIds.filter((id) => id !== cardId),
-					titles: identity.titles.filter(
-						(title) => title.id === null || !addedTitles.has(title.id),
-					),
-					contacts: identity.contacts.filter(keepContact),
-				}))
-				.filter(
-					(identity) =>
-						identity.id === null ||
-						!addedIdentities.has(identity.id) ||
-						identity.titles.length > 0 ||
-						identity.contacts.length > 0 ||
-						identity.cardIds.length > 0,
-				),
-		};
+		const { edit, onlyFromThisCard } = await personAfterDetach(tx, cardId, loaded, added, ownFaces);
 
-		const otherCards = await tx
-			.selectFrom("card")
-			.select("id")
-			.where("person_id", "=", personId)
-			.where("id", "!=", cardId)
-			.limit(1)
-			.executeTakeFirst();
-		const otherFaces = await tx
-			.selectFrom("face")
-			.select("id")
-			.where("person_id", "=", personId)
-			.execute();
-		// A person made by this very confirmation, with nothing left that came from anywhere else.
-		const onlyFromThisCard =
-			options.removeAdded &&
-			person.created_at === card.confirmed_at &&
-			person.updated_at === card.confirmed_at &&
-			otherCards === undefined &&
-			otherFaces.every((face) => ownFaces.has(face.id)) &&
-			edit.identities.length === 0 &&
-			edit.contacts.length === 0;
-
-		await tx
-			.updateTable("face")
-			.set({ person_id: null, assigned_at: null })
-			.where("person_id", "=", personId)
-			.where("id", "in", [...ownFaces, ""])
-			.execute();
-		await tx
-			.updateTable("person_photo")
-			.set({ person_id: null })
-			.where("card_id", "=", cardId)
-			.execute();
-		await tx
-			.updateTable("card")
-			.set({ person_id: null, status: "draft", confirmed_at: null, updated_at: at })
-			.where("id", "=", cardId)
-			.execute();
-		await closeReviewItems(tx, at, { cardId, kind: "title_history" }, "dismissed", {
-			reason: "card_detached",
-		});
-		await tx
-			.updateTable("review_item")
-			.set({ person_id: null })
-			.where("card_id", "=", cardId)
-			.where("person_id", "=", personId)
-			.execute();
-
+		await releaseCard(tx, at, cardId, personId, ownFaces);
 		if (onlyFromThisCard) {
 			await purgePersonRows(tx, personId);
 		} else {
