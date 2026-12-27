@@ -28,6 +28,34 @@ function store() {
 	};
 }
 const tick = () => vi.advanceTimersByTimeAsync(0);
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function connectTabs() {
+	const open = new Set<Channel>();
+	class Channel {
+		readonly name: string;
+		onmessage?: (event: MessageEvent) => void;
+		constructor(name: string) {
+			this.name = name;
+			open.add(this);
+		}
+		postMessage(data: unknown) {
+			for (const peer of open) {
+				if (peer === this || peer.name !== this.name) continue;
+				queueMicrotask(() => {
+					if (open.has(peer)) peer.onmessage?.(new MessageEvent("message", { data }));
+				});
+			}
+		}
+		close() {
+			open.delete(this);
+		}
+	}
+	vi.stubGlobal("window", new EventTarget());
+	vi.stubGlobal("BroadcastChannel", Channel);
+	return open;
+}
+
 beforeEach(() => {
 	vi.useFakeTimers();
 });
@@ -46,7 +74,7 @@ it("commits before sending, orders by age and never runs two sends", async () =>
 		peak = Math.max(peak, active);
 		order.push(item.clientKey);
 		expect(await storage.list()).toContainEqual(item);
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await wait(20);
 		active--;
 		return { id: item.clientKey };
 	});
@@ -62,6 +90,63 @@ it("commits before sending, orders by age and never runs two sends", async () =>
 	expect(peak).toBe(1);
 	expect(await storage.list()).toEqual([]);
 	stop();
+});
+
+it("delivers a capture committed during the initial scan", async () => {
+	const storage = store();
+	const send = vi.fn().mockResolvedValue({ id: "sent" });
+	const queue = new UploadQueue(
+		{
+			...storage,
+			list: async () => {
+				const rows = await storage.list();
+				await wait(20);
+				return rows;
+			},
+		},
+		send,
+	);
+	const stop = queue.start();
+	await tick();
+	const key = await queue.add(capture);
+	expect(send).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(20);
+	stop();
+	expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientKey: key }));
+	expect(await storage.list()).toEqual([]);
+});
+
+it("sends two captures added mid-send in order before retrying the first", async () => {
+	const storage = store();
+	const sent: string[] = [];
+	const queue = new UploadQueue(
+		{
+			...storage,
+			put: async (item) => {
+				// The retry deadline passes while the failed attempt is being persisted.
+				if (item.attempts) await wait(1500);
+				await storage.put(item);
+			},
+		},
+		async ({ clientKey }) => {
+			sent.push(clientKey);
+			if (sent.length === 1) {
+				await wait(20);
+				throw new ApiError("busy", "busy", 503, { retryAfterSeconds: 1 });
+			}
+			return { id: clientKey };
+		},
+	);
+	const first = await queue.add(capture);
+	const stop = queue.start();
+	await tick();
+	expect(sent).toEqual([first]);
+	const second = await queue.add(capture);
+	const third = await queue.add(capture);
+	await vi.advanceTimersByTimeAsync(1520);
+	stop();
+	expect(sent).toEqual([first, second, third, first]);
+	expect(storage.enumerated()).toBe(1 + sent.length);
 });
 
 it("retries network, server, rate limits and timeouts with one key at each deadline", async () => {
@@ -424,7 +509,7 @@ it("rotates a refusal behind ready cards even when a slow send outlasts its dela
 		sent.push(clientKey);
 		if (clientKey === first && !attempts)
 			throw new ApiError("busy", "busy", 503, { retryAfterSeconds: 1 });
-		if (clientKey === second) await new Promise((resolve) => setTimeout(resolve, 1500));
+		if (clientKey === second) await wait(1500);
 		return { id: clientKey };
 	});
 	const first = await queue.add(capture);
@@ -434,6 +519,53 @@ it("rotates a refusal behind ready cards even when a slow send outlasts its dela
 	await vi.advanceTimersByTimeAsync(1500);
 	stop();
 	expect(sent).toEqual([first, second, third, first]);
+});
+
+it("keeps waiting captures in order when a later retry becomes ready first", async () => {
+	const sent: string[] = [];
+	const queue = new UploadQueue(store(), async ({ clientKey, attempts }) => {
+		sent.push(clientKey);
+		if (!attempts)
+			throw new ApiError("busy", "busy", 503, { retryAfterSeconds: clientKey === third ? 1 : 2 });
+		return { id: clientKey };
+	});
+	const first = await queue.add(capture);
+	const second = await queue.add(capture);
+	const third = await queue.add(capture);
+	const stop = queue.start();
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(sent).toEqual([first, second, third, third]);
+	await vi.advanceTimersByTimeAsync(1000);
+	stop();
+	expect(sent.slice(4)).toEqual([first, second]);
+});
+
+it("keeps row and send order when another tab delivers a middle capture", async () => {
+	connectTabs();
+	const peer = new BroadcastChannel("my-network-uploads");
+	const storage = store();
+	const retries: string[] = [];
+	const queue = new UploadQueue(storage, async ({ clientKey, attempts }) => {
+		if (!attempts) throw new ApiError("busy", "busy", 503, { retryAfterSeconds: 1 });
+		retries.push(clientKey);
+		return { id: clientKey };
+	});
+	const first = await queue.add(capture);
+	const second = await queue.add(capture);
+	const third = await queue.add(capture);
+	const fourth = await queue.add(capture);
+	const stop = queue.start();
+	await tick();
+	// Deferred rows are newest first. Removing the second leaves two rows before it.
+	await storage.remove(second);
+	peer.postMessage({ key: second, id: "sent" });
+	await tick();
+	const remaining = queue.snapshot().items.map((row) => row.clientKey);
+	await vi.advanceTimersByTimeAsync(1000);
+	stop();
+	peer.close();
+	expect.soft(remaining).toEqual([fourth, third, first]);
+	expect(retries).toEqual([first, third, fourth]);
 });
 
 it("drains past a paused prefix with linear deadline reads and no per-send array copies", async () => {
@@ -485,38 +617,104 @@ it("drains past a paused prefix with linear deadline reads and no per-send array
 	expect(shared).toBe(size / 2);
 });
 
-it("keeps only the matching receipt when another tab delivers during a pause", async () => {
-	const close = vi.fn();
-	let channel!: BroadcastChannel;
-	vi.stubGlobal("window", new EventTarget());
-	vi.stubGlobal(
-		"BroadcastChannel",
-		class {
-			constructor() {
-				channel = this as unknown as BroadcastChannel;
-			}
-			close = close;
-			postMessage = vi.fn();
-		},
-	);
+it("accepts only matching delivery receipts after the worker has paused", async () => {
+	const open = connectTabs();
+	const storage = store();
+	vi.stubGlobal("navigator", { onLine: false });
 	const send = vi.fn();
-	const queue = new UploadQueue(store(), send);
+	const queue = new UploadQueue(storage, send);
+	const success = vi.fn();
+	const deleted = vi.fn();
+	queue.onSuccess(success);
+	queue.onDeleted(deleted);
+	const foreign = await queue.add(capture);
+	const gone = await queue.add(capture);
 	const item = prepareUpload(capture);
 	const receipt = { clientKey: item.clientKey, id: "" };
 	await queue.add(item, receipt);
 	const stop = queue.start();
-	stop();
-	const deliver = (key: string, id: string) =>
-		channel.onmessage?.(new MessageEvent("message", { data: { key, id } }));
-	expect(close).not.toHaveBeenCalled();
-	deliver("other", "unrelated");
-	expect(receipt.id).toBe("");
-	deliver(item.clientKey, "delivered");
 	await tick();
+	stop();
+	vi.stubGlobal("navigator", { onLine: true });
+	const other = new UploadQueue(storage, async ({ clientKey }) => {
+		if (clientKey === gone)
+			throw new ApiError("conflict", "deleted", 409, { reason: "capture_deleted" });
+		if (clientKey === item.clientKey) await wait(20);
+		return { id: clientKey === foreign ? "unrelated" : "delivered" };
+	});
+	const finish = other.start();
+	await tick();
+	expect(success).not.toHaveBeenCalled();
+	expect(deleted).not.toHaveBeenCalled();
+	expect(receipt.id).toBe("");
+	expect(queue.snapshot().items).toHaveLength(3);
+	await vi.advanceTimersByTimeAsync(20);
+	finish();
+	expect(success).toHaveBeenCalledExactlyOnceWith(item.clientKey, "delivered");
+	expect(deleted).not.toHaveBeenCalled();
+	expect(queue.snapshot().items.map((row) => row.clientKey)).toEqual([gone, foreign]);
 	expect(receipt).toEqual({ clientKey: item.clientKey, id: "delivered" });
-	expect(queue.snapshot().items).toHaveLength(0);
-	expect(close).toHaveBeenCalledOnce();
+	expect(open.size).toBe(0);
 	expect(send).not.toHaveBeenCalled();
+});
+
+it.each(["this tab", "another tab"] as const)(
+	"releases the receipt without completion when discarded in %s",
+	async (where) => {
+		const open = connectTabs();
+		const storage = store();
+		const refuse = async () => {
+			throw new ApiError("payload_too_large", "oversize", 413);
+		};
+		const queue = new UploadQueue(storage, refuse);
+		const success = vi.fn();
+		const deleted = vi.fn();
+		queue.onSuccess(success);
+		queue.onDeleted(deleted);
+		const item = prepareUpload(capture);
+		const receipt = { clientKey: item.clientKey, id: "" };
+		await queue.add(item, receipt);
+		const stop = queue.start();
+		await tick();
+		const discarder = where === "this tab" ? queue : new UploadQueue(storage, refuse);
+		let finish = stop;
+		if (discarder !== queue) {
+			stop();
+			finish = discarder.start();
+			await tick();
+		}
+		await discarder.resolve(item.clientKey, true);
+		await tick();
+		finish();
+		expect(queue.snapshot().items).toHaveLength(0);
+		expect(receipt.id).toBe("");
+		expect(success).not.toHaveBeenCalled();
+		expect(deleted).not.toHaveBeenCalled();
+		expect(open.size).toBe(0);
+	},
+);
+
+it("handles delivery and discard broadcasts without rereading storage outside a scan", async () => {
+	connectTabs();
+	const peer = new BroadcastChannel("my-network-uploads");
+	const storage = store();
+	const queue = new UploadQueue(storage, async () => {
+		throw new ApiError("payload_too_large", "oversize", 413);
+	});
+	const delivered = await queue.add(capture);
+	const discarded = await queue.add(capture);
+	const stop = queue.start();
+	await tick();
+	const reads = storage.enumerated();
+	await storage.remove(delivered);
+	peer.postMessage({ key: delivered, id: "sent" });
+	await storage.remove(discarded);
+	peer.postMessage({ key: discarded, discard: true });
+	await tick();
+	stop();
+	peer.close();
+	expect(queue.snapshot().items).toHaveLength(0);
+	expect(storage.enumerated()).toBe(reads);
 });
 
 it("lists captures in the order taken while their delivery order rotates", async () => {
