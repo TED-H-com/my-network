@@ -77,6 +77,14 @@ export function errorText(
 			return t("people.undoMissingMerge");
 		case "merge_mismatch":
 			return t("people.undoMismatch");
+		case "organization_merged_again":
+			return t("overview.undoLaterOrganization");
+		case "organization_role_changed":
+			return t("overview.undoChangedRole");
+		case "organization_name_required":
+			return t("overview.undoNameRequired");
+		case "organization_assignments_unknown":
+			return t("overview.undoAssignmentsUnknown");
 		case "google_email":
 			return t("admin.googleEmailScope");
 		case "backup_replaced":

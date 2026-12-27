@@ -172,12 +172,20 @@ export interface PersonMergeRecord {
 	tagIds: string[];
 }
 
+interface OrganizationAssignment {
+	id: string;
+	person_id: string;
+	created_at: string;
+	reassignments: number;
+}
+
 export interface OrganizationMergeRecord {
 	version: 1;
 	keptId: string;
 	mergedId: string;
 	fields: FieldChange<OrganizationFields>;
 	identityIds: string[];
+	assignments?: OrganizationAssignment[];
 }
 
 // The starting person counts as the first of the 50 records we may inspect.
@@ -2003,9 +2011,72 @@ async function writeOrganizationFields(
 		.execute();
 }
 
-// A filled or restored name also changes the roles that stayed at the kept organization.
-function affectedOrganizations(keptId: string, fields: Partial<OrganizationFields>) {
-	return fields.name_local !== undefined || fields.name_latin !== undefined ? [keptId] : [];
+// A name change affects every member's edit document. Otherwise only moved roles changed.
+function changedMembers(fields: Partial<OrganizationFields>, moved: string[]) {
+	return fields.name_local !== undefined || fields.name_latin !== undefined
+		? undefined
+		: new Set(moved);
+}
+
+// Role timestamps also change on ordinary edits and person merges. Count only explicit
+// reassignments. A nested organisation merge and its undo leave this count unchanged.
+async function assignmentVersions(db: Queryable, ids: string[]) {
+	const rows = await inChunks(ids, (part) =>
+		db
+			.selectFrom("change_log")
+			.select(["entity_id", (eb) => eb.fn.countAll().as("count")])
+			.where("entity_type", "=", "merge")
+			.where("entity_id", "in", part)
+			.where("action", "=", "reassign_organization")
+			.groupBy("entity_id")
+			.execute(),
+	);
+	return new Map(rows.map((row) => [row.entity_id, Number(row.count)]));
+}
+
+function changedAssignment() {
+	return new AppError(
+		"conflict",
+		"A role moved by this merge was removed or reassigned. The merge cannot be undone.",
+		{ details: { reason: "organization_role_changed" } },
+	);
+}
+
+async function checkAssignments(tx: Tx, record: OrganizationMergeRecord) {
+	const { identityIds, keptId, assignments } = record;
+	if (identityIds.length && !assignments) {
+		throw new AppError("conflict", "This older merge has no record of the role assignments.", {
+			details: { reason: "organization_assignments_unknown" },
+		});
+	}
+	const original = new Map(assignments?.map((row) => [row.id, row]));
+	const versions = await assignmentVersions(tx, identityIds);
+	const moved: string[] = [];
+	for (const part of chunk(identityIds)) {
+		const roles = await tx
+			.selectFrom("identity")
+			.select(["id", "person_id", "created_at"])
+			.where("id", "in", part)
+			.where("organization_id", "=", keptId)
+			.execute();
+		if (roles.length !== part.length) throw changedAssignment();
+		for (const role of roles) {
+			const saved = original.get(role.id);
+			if (
+				!saved ||
+				saved.created_at !== role.created_at ||
+				saved.reassignments !== (versions.get(role.id) ?? 0)
+			)
+				throw changedAssignment();
+			if (
+				saved.person_id !== role.person_id &&
+				(await currentPersonId(tx, saved.person_id)) !== role.person_id
+			)
+				throw changedAssignment();
+			moved.push(role.person_id);
+		}
+	}
+	return moved;
 }
 
 /**
@@ -2036,9 +2107,11 @@ export async function mergeOrganizations(
 			.updateTable("identity")
 			.set({ organization_id: keptId, updated_at: at })
 			.where("organization_id", "=", mergedId)
-			.returning(["id", "person_id"])
+			.returning(["id", "person_id", "created_at"])
 			.execute();
 		const identityIds = moved.map((row) => row.id);
+		const versions = await assignmentVersions(tx, identityIds);
+		const assignments = moved.map((row) => ({ ...row, reassignments: versions.get(row.id) ?? 0 }));
 		await writeOrganizationFields(tx, at, kept, fields.after);
 		await tx
 			.updateTable("organization")
@@ -2052,11 +2125,21 @@ export async function mergeOrganizations(
 		await refreshOrganizationMembers(
 			tx,
 			at,
-			affectedOrganizations(keptId, fields.after),
-			moved.map((row) => row.person_id),
+			[keptId, mergedId],
+			changedMembers(
+				fields.after,
+				moved.map((row) => row.person_id),
+			),
 		);
 
-		const record: OrganizationMergeRecord = { version: 1, keptId, mergedId, fields, identityIds };
+		const record: OrganizationMergeRecord = {
+			version: 1,
+			keptId,
+			mergedId,
+			fields,
+			identityIds,
+			assignments,
+		};
 		const groupId = newId();
 		await recordChange(tx, at, {
 			groupId,
@@ -2092,27 +2175,40 @@ export async function undoMergeOrganizations(
 		}
 		const keptId = merged.merged_into;
 		const kept = await loadOrganization(tx, keptId);
+		if (kept.status === "merged") {
+			throw new AppError(
+				"conflict",
+				"The kept organisation was itself merged later. Please undo that merge first.",
+				{ details: { reason: "organization_merged_again" } },
+			);
+		}
 		const record = await latestRecord<OrganizationMergeRecord>(
 			tx,
 			mergedId,
 			"merge_organization",
 			mergeId,
 		);
-		if (record.keptId !== keptId) {
+		if (record.version !== 1 || record.mergedId !== mergedId || record.keptId !== keptId) {
 			throw new AppError("conflict", "The record of this merge does not match its current state");
 		}
-		const moved: string[] = [];
+		// Validate the resulting name and every batch before moving even the first role.
+		const fields = restored<OrganizationFields>(kept, record.fields);
+		if (
+			!(fields.name_local ?? kept.name_local).trim() &&
+			!(fields.name_latin ?? kept.name_latin).trim()
+		) {
+			throw new AppError("conflict", "Undo would leave the kept organisation without a name.", {
+				details: { reason: "organization_name_required" },
+			});
+		}
+		const moved = await checkAssignments(tx, record);
 		for (const part of chunk(record.identityIds)) {
-			const rows = await tx
+			await tx
 				.updateTable("identity")
 				.set({ organization_id: mergedId, updated_at: at })
 				.where("id", "in", part)
-				.where("organization_id", "=", keptId)
-				.returning("person_id")
 				.execute();
-			moved.push(...rows.map((row) => row.person_id));
 		}
-		const fields = restored<OrganizationFields>(kept, record.fields);
 		await writeOrganizationFields(tx, at, kept, fields);
 		await tx
 			.updateTable("organization")
@@ -2123,7 +2219,7 @@ export async function undoMergeOrganizations(
 			})
 			.where("id", "=", mergedId)
 			.execute();
-		await refreshOrganizationMembers(tx, at, affectedOrganizations(keptId, fields), moved);
+		await refreshOrganizationMembers(tx, at, [keptId, mergedId], changedMembers(fields, moved));
 
 		const groupId = newId();
 		await recordChange(tx, at, {

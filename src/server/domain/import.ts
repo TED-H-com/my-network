@@ -27,7 +27,12 @@ import {
 import { linkDraftToPerson, type MergeOutcome, mergeDraftIntoPerson } from "./confirm.ts";
 import { findCandidateBatch, latinNameWords, type PersonProbe, probeFromDraft } from "./dedupe.ts";
 import { insertPersonPhoto, scanPersonPhoto, storePhotoBlobs } from "./faces.ts";
-import { importTags, insertImportPeople, resolveImportTags } from "./import-people.ts";
+import {
+	importOrganizations,
+	importTags,
+	insertImportPeople,
+	resolveImportTags,
+} from "./import-people.ts";
 import { currentPersonId } from "./merge.ts";
 import { normalizeContact } from "./normalize.ts";
 import { loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
@@ -78,7 +83,21 @@ export async function previewImport(
 	const { defaultRegion, language } = await readSetting(ctx.db, "preferences");
 	const first = new Map<string, number>();
 	const duplicates = new Map<number, number>();
-	const rows = contacts.map((contact) => ({ contact, probe: probeFromDraft(contact.draft) }));
+	const organizations = await importOrganizations(
+		ctx.db,
+		contacts.flatMap((c) => c.draft.identities),
+	);
+	const rows = contacts.map((contact) => {
+		const probe = probeFromDraft(contact.draft);
+		const matches = contact.draft.identities.map((role, index) => {
+			const row = organizations.match(role, !!contact.native)?.row;
+			if (!row) return undefined;
+			const name = { local: row.name_local, latin: row.name_latin };
+			probe.organizations[index] = name;
+			return { id: row.id, name };
+		});
+		return { contact, probe, organizationMatches: matches };
+	});
 	const matches: PersonCandidate[][] = [];
 	for (const part of chunk(rows))
 		matches.push(
@@ -90,7 +109,7 @@ export async function previewImport(
 		);
 	const ids = new Set<string>();
 	const summaries = [];
-	for (const [index, { contact, probe }] of rows.entries()) {
+	for (const [index, { contact, probe, organizationMatches }] of rows.entries()) {
 		const { position, draft, roles } = contact;
 		// Remember just one peer per position so a shared switchboard cannot create a quadratic response.
 		for (const key of fileKeys(probe, defaultRegion)) {
@@ -109,6 +128,7 @@ export async function previewImport(
 				name: probe.name,
 				roles: draft.identities.map((role, index) => ({
 					organization: role.organization,
+					organizationMatch: organizationMatches[index],
 					title:
 						role.titles.find(
 							(title, i) => !isEmptyBilingual(title) && !roles[index]?.pastTitles.includes(i),
@@ -254,6 +274,9 @@ function linkImportRoles(base: PersonEdit, contact: ImportedContact) {
 	const { draft } = contact;
 	const taken = new Set<string>();
 	const identities = draft.identities.map((role, index) => {
+		// Native matching already considered both scripts and kind. A missing id
+		// means create a separate organisation, even if a stored name looks similar.
+		if (contact.native && role.organizationId === null) return role;
 		const eligible = base.identities.filter((stored) => {
 			if (
 				!stored.id ||
@@ -336,7 +359,23 @@ async function saveContact(
 			const { personId, base } =
 				target === null ? { personId: null, base: null } : await mergeTarget(tx, target);
 			const tags = await importTags(tx, contact.tags);
-			const edit = contactEdit(contact, base, preferences, tags, now, ctx.config.timeZone);
+			// Resolve former names and selections before linking to a stored role.
+			const organizations = await importOrganizations(tx, contact.draft.identities);
+			const identities = contact.draft.identities.map((role) => {
+				const match = organizations.match(role, !!contact.native);
+				return match ? { ...role, organizationId: match.row.id } : role;
+			});
+			const resolved = { ...contact, draft: { ...contact.draft, identities } };
+			const edit = contactEdit(resolved, base, preferences, tags, now, ctx.config.timeZone);
+			// Let normal name resolution fill missing fields only on a direct match.
+			for (const role of edit.identities) {
+				if (
+					role.id === null &&
+					role.organizationId &&
+					organizations.match(role, !!contact.native)?.direct
+				)
+					role.organizationId = null;
+			}
 			const saved = await applyPersonEdit(tx, now.toISOString(), personId, edit, {
 				actor,
 				action: "import",
@@ -467,6 +506,9 @@ async function reportSave(
 		report.failed.push({
 			position,
 			message: error instanceof AppError ? error.message : "Could not save this contact",
+			...(error instanceof AppError && error.details?.reason === "organization_missing"
+				? { reason: error.details.reason }
+				: {}),
 		});
 		return;
 	}
@@ -518,8 +560,16 @@ export async function applyImport(
 		}
 		for (const contact of part) {
 			const decision = decisions.get(contact.position);
-			if (!decision || decision.action === "skip") report.skipped.push(contact.position);
-			else if (decision.action === "new" && !containsNul(contact)) pending.push(contact);
+			if (!decision || decision.action === "skip") {
+				report.skipped.push(contact.position);
+				continue;
+			}
+			if (decision.organizationIds) {
+				for (const [index, role] of contact.draft.identities.entries()) {
+					role.organizationId = decision.organizationIds[index] ?? null;
+				}
+			}
+			if (decision.action === "new" && !containsNul(contact)) pending.push(contact);
 			else {
 				// A merge must see preceding writes, and may change names used by later imports.
 				await flush();

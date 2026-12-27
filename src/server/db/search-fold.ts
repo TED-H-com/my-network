@@ -30,7 +30,7 @@ async function* batches(db: Queryable, table: "tag" | "contact_point" | "organiz
 	}
 }
 
-function byId<T extends { id: string }>(rows: T[], value: (row: T) => string) {
+export function byId<T extends { id: string }>(rows: T[], value: (row: T) => string) {
 	const cases = rows.map((row) => sql`when ${row.id} then ${value(row)}`);
 	return sql<string>`case id ${sql.join(cases, sql` `)} end`;
 }

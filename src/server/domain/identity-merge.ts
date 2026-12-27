@@ -9,6 +9,7 @@ import type {
 	Queryable,
 } from "../db/schema.ts";
 import { chunk } from "../db/util.ts";
+import { chosenOrganization, organizationTargets } from "./organizations.ts";
 
 interface Role {
 	identity: IdentityTable;
@@ -87,6 +88,9 @@ function duplicateContact(a: ContactPointTable, b: ContactPointTable) {
 export async function foldRole(db: Queryable, kept: Role, merged: Role, at: string) {
 	const target = kept.identity;
 	const source = merged.identity;
+	const org = target.organization_id ?? source.organization_id;
+	const organizationId =
+		org === null ? null : chosenOrganization(await organizationTargets(db, [org]), org).id;
 	const titles = kept.titles.map((row) => ({ ...row }));
 	const contacts = [...kept.contacts];
 	const cards = new Set([...kept.cardIds, ...merged.cardIds]);
@@ -173,7 +177,7 @@ export async function foldRole(db: Queryable, kept: Role, merged: Role, at: stri
 		.updateTable("identity")
 		.set({
 			// Empty fields of the kept role are filled; its own values and flags win.
-			organization_id: target.organization_id ?? source.organization_id,
+			organization_id: organizationId,
 			department_local: target.department_local || source.department_local,
 			department_latin: target.department_latin || source.department_latin,
 			note: target.note || source.note,
@@ -236,17 +240,20 @@ export async function restoreRoles(
 		.where("id", "=", mergedId)
 		.executeTakeFirst();
 	if (reused) throw changed();
-	const org = merged.identity.organization_id;
-	if (
-		org !== null &&
-		!(await db
-			.selectFrom("organization")
-			.select("id")
-			.where("id", "=", org)
-			.where("status", "=", "active")
-			.executeTakeFirst())
-	)
-		throw changed();
+	// A folded role was absent when the organisation's members were moved.
+	const roles = [kept.identity, merged.identity];
+	const targets = await organizationTargets(
+		db,
+		roles.flatMap((role) => role.organization_id ?? []),
+	);
+	function resolved(role: IdentityTable) {
+		if (role.organization_id === null) return role;
+		const organization = targets.get(role.organization_id);
+		if (!organization) throw changed();
+		return { ...role, organization_id: organization.id };
+	}
+	const restoredKept = resolved(kept.identity);
+	const restoredMerged = resolved(merged.identity);
 
 	// Refuse to reclaim a collapsed id that another edit has since reused.
 	for (const [table, rows, existing] of [
@@ -278,8 +285,8 @@ export async function restoreRoles(
 			throw changed();
 	}
 
-	await db.updateTable("identity").set(kept.identity).where("id", "=", kept.identity.id).execute();
-	await db.insertInto("identity").values(merged.identity).execute();
+	await db.updateTable("identity").set(restoredKept).where("id", "=", kept.identity.id).execute();
+	await db.insertInto("identity").values(restoredMerged).execute();
 	// These child rows have no dependants. Recreate both sets with their original
 	// ids, order, source cards and timestamps, including the collapsed duplicates.
 	await db.deleteFrom("identity_title").where("identity_id", "=", kept.identity.id).execute();

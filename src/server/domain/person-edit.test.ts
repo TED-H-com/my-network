@@ -151,7 +151,7 @@ describe("applyPersonEdit", () => {
 		expect(JSON.parse(log[1]?.after_json ?? "null").identities).toHaveLength(1);
 	});
 
-	it("puts an earlier version back exactly, ids included", async () => {
+	it("restores all fields and child ids with fresh ids for deleted roles", async () => {
 		const created = await save(ctx, null, wangDaming(), { ...OPTIONS, action: "create" });
 		const original = await snapshotPersonEdit(ctx.db, created.personId);
 		if (original === null) throw new Error("no snapshot");
@@ -159,8 +159,15 @@ describe("applyPersonEdit", () => {
 		await save(ctx, created.personId, person({ local: "王大明" }, { nickname: "小明" }));
 		expect((await detail(ctx, created.personId)).identities).toEqual([]);
 
-		await save(ctx, created.personId, original, { ...OPTIONS, action: "restore" });
-		expect(await snapshotPersonEdit(ctx.db, created.personId)).toEqual(original);
+		const restored = await save(ctx, created.personId, original, { ...OPTIONS, action: "restore" });
+		for (const id of restored.identityIds) expect(created.identityIds).not.toContain(id);
+		expect(await snapshotPersonEdit(ctx.db, created.personId)).toEqual({
+			...original,
+			identities: original.identities.map((role, index) => ({
+				...role,
+				id: restored.identityIds[index],
+			})),
+		});
 	});
 
 	it("refuses a save based on a stale copy", async () => {

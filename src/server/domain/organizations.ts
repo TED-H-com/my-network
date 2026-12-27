@@ -130,7 +130,7 @@ export async function refreshOrganizationMembers(
 	db: Queryable,
 	at: string,
 	ids: readonly string[],
-	moved: readonly string[] = [],
+	changed?: ReadonlySet<string>,
 ) {
 	const members = await inChunks(ids, (part) =>
 		db
@@ -140,7 +140,12 @@ export async function refreshOrganizationMembers(
 			.where("organization_id", "in", part)
 			.execute(),
 	);
-	await refreshPeople(db, at, [...moved, ...members.map((row) => row.person_id)]);
+	await refreshPeople(
+		db,
+		at,
+		members.map((row) => row.person_id),
+		changed,
+	);
 }
 
 async function insertOrganization(
@@ -282,30 +287,53 @@ export async function listOrganizations(
 	};
 }
 
-/** Follows `merged_into`, so the id of a merged organisation still leads somewhere. */
-async function currentOrganizationId(db: Queryable, id: string): Promise<string> {
-	let current = id;
-	for (let hop = 0; hop < 50; hop++) {
-		const row = await db
-			.selectFrom("organization")
-			.select(["status", "merged_into"])
-			.where("id", "=", current)
-			.executeTakeFirst();
-		if (row === undefined) throw new AppError("not_found", "Organisation not found");
-		if (row.status !== "merged" || row.merged_into === null) return current;
-		current = row.merged_into;
+/** Load each link once, including when many import rows share the same destination. */
+export async function organizationTargets(
+	db: Queryable,
+	ids: readonly string[],
+	known: readonly OrganizationTable[] = [],
+) {
+	const rows = new Map(known.map((row) => [row.id, row]));
+	let pending = [...ids, ...known.flatMap((row) => row.merged_into ?? [])];
+	while (pending.length) {
+		const next = await inChunks(
+			pending.filter((id) => !rows.has(id)),
+			(part) => db.selectFrom("organization").selectAll().where("id", "in", part).execute(),
+		);
+		for (const row of next) rows.set(row.id, row);
+		pending = next.flatMap((row) => row.merged_into ?? []);
 	}
-	throw new AppError("internal", "Organisation merge chain does not end");
+	const targets = new Map<string, OrganizationTable>();
+	for (const start of rows.values()) {
+		const path = new Set<string>();
+		let row = start;
+		while (row.status === "merged") {
+			const next = row.merged_into && (targets.get(row.merged_into) ?? rows.get(row.merged_into));
+			if (!next || path.has(row.id))
+				throw new AppError("internal", "Organisation merge chain does not end");
+			path.add(row.id);
+			row = next;
+		}
+		targets.set(row.id, row);
+		for (const id of path) targets.set(id, row);
+	}
+	return targets;
+}
+
+export function chosenOrganization(targets: ReadonlyMap<string, OrganizationTable>, id: string) {
+	const row = targets.get(id);
+	if (!row)
+		throw new AppError("bad_request", "The chosen organisation does not exist", {
+			details: { reason: "organization_missing" },
+		});
+	return row;
 }
 
 /** An organisation with everyone who has or had a role there: current roles first. */
 export async function getOrganization(db: Queryable, id: string): Promise<OrganizationDetail> {
-	const currentId = await currentOrganizationId(db, id);
-	const row = await db
-		.selectFrom("organization")
-		.selectAll()
-		.where("id", "=", currentId)
-		.executeTakeFirstOrThrow();
+	const row = (await organizationTargets(db, [id])).get(id);
+	if (!row) throw new AppError("not_found", "Organisation not found");
+	const currentId = row.id;
 	const roles = await db
 		.selectFrom("identity")
 		.innerJoin("person", "person.id", "identity.person_id")

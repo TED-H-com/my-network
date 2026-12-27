@@ -19,7 +19,7 @@ import { flag, inChunks } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { normalizeContact } from "./normalize.ts";
-import { resolveOrganization } from "./organizations.ts";
+import { chosenOrganization, organizationTargets, resolveOrganization } from "./organizations.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
 import { ensureTag } from "./tags.ts";
 
@@ -483,28 +483,18 @@ async function resolveIdentityOrganization(
 	{ at, change, options }: EditWrite,
 	identity: IdentityEdit,
 ) {
-	let organizationId = identity.organizationId;
+	const { organizationId } = identity;
 	if (organizationId !== null) {
-		const org = await db
-			.selectFrom("organization")
-			.select(["id", "status", "merged_into"])
-			.where("id", "=", organizationId)
-			.executeTakeFirst();
-		if (org === undefined)
-			throw new AppError("bad_request", "The chosen organisation does not exist");
-		// An organisation that was merged away stands for the one it was merged into.
-		if (org.status === "merged" && org.merged_into !== null) organizationId = org.merged_into;
-	} else {
-		organizationId = await resolveOrganization(
-			db,
-			at,
-			identity.organization,
-			identity.organizationKind,
-			change,
-			options.nativeImport,
-		);
+		return chosenOrganization(await organizationTargets(db, [organizationId]), organizationId).id;
 	}
-	return organizationId;
+	return resolveOrganization(
+		db,
+		at,
+		identity.organization,
+		identity.organizationKind,
+		change,
+		options.nativeImport,
+	);
 }
 
 async function writeIdentity(
@@ -528,9 +518,19 @@ async function writeIdentity(
 	}
 	const organizationId = await resolveIdentityOrganization(db, write, identity);
 	const columns = identityValues(identity, organizationId, index, at);
-	const identityId = stored?.id ?? identity.id ?? newId();
+	// A client may still have a deleted id. Never give a new role that history.
+	const identityId = stored?.id ?? newId();
 	if (stored !== undefined) {
 		await db.updateTable("identity").set(columns).where("id", "=", identityId).execute();
+		if (stored.organization_id !== organizationId) {
+			// Index just the reassignment by role. The person log holds the private details.
+			await recordChange(db, at, {
+				...write.change,
+				entityType: "merge",
+				entityId: identityId,
+				action: "reassign_organization",
+			});
+		}
 	} else {
 		await db
 			.insertInto("identity")

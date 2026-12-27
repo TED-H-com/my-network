@@ -351,6 +351,10 @@ export const adminZh = {
 	},
 	unmapped: "無法對應的欄位 · {values}",
 	reviewHint: "可能重複的項目預設略過。確認每筆選擇後再匯入，所有頁面的選擇都會生效。",
+	organizationMatch: "匯入至組織 · {name}",
+	newOrganization: "將新增組織 · {name}",
+	resetOrganization: "恢復原先選擇",
+	organizationMissing: "所選的組織已不存在，請重新預覽後再選擇。",
 	position: "第 {position} 筆 · {name}",
 	counts: "身分 {roles} · 聯絡方式 {contacts} · 標籤 {tags}",
 	photo: "照片",
@@ -799,6 +803,11 @@ export const adminEn = {
 	unmapped: "Unmapped columns · {values}",
 	reviewHint:
 		"Possible duplicates start as skipped. Check each decision before importing. Choices on every page apply.",
+	organizationMatch: "Import into organization · {name}",
+	newOrganization: "Create organization · {name}",
+	resetOrganization: "Reset selection",
+	organizationMissing:
+		"The selected organization no longer exists. Preview the file again to choose another.",
 	position: "#{position} · {name}",
 	counts: "Roles {roles} · Contact details {contacts} · Tags {tags}",
 	photo: "Photo",

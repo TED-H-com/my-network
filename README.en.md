@@ -144,6 +144,10 @@ still store, crop and search cards, read QR codes and enter details yourself.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
   When you undo a contact merge, later titles, contact details and card links stay with the contact you kept. This includes translations and phone extensions added to existing entries. The other contact gets the original values back. Undo leaves changed or recreated card links and later card assignments in place and tells you what stayed. If a later role merge used any of these records, undo the indicated role merge first.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
+  Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
+  even if it later returned to the same organization. It also stops if the organization you kept would
+  have no name in either script, or if an older merge lacks the history needed to verify moved roles.
+  Merging or undoing refreshes search for all members. Saved card drafts follow the chain to the active organization.
 - **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
   follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
   person from a photo of their face. Search and duplicate checks match Traditional and Simplified Chinese
@@ -262,6 +266,11 @@ skipped unless you choose otherwise. On the Import screen you can instead add it
 into the person it matches; a merge only adds (new roles, titles and contact details, empty fields filled, the
 imported note under a dated heading) and never overwrites what is stored. The command line skips matches or, with
 `--duplicates new`, keeps them as separate people; it never merges.
+The import preview shows which organization each role will use, including matches through former names.
+You can choose a different existing organization before importing. Unmatched names are marked for creation.
+My Network files distinguish organizations by kind and spelling. If one script is missing, a former
+name can still match when the supplied name and kind identify a single destination.
+If a manually selected organization is deleted before import, only that contact fails.
 
 Facts about phone import behavior that the exports rely on, with sources: Android's vCard parser
 ([AOSP `com.android.vcard`](https://android.googlesource.com/platform/frameworks/opt/vcard)) keeps only digits,

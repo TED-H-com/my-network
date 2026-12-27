@@ -217,6 +217,10 @@ export const overviewZh = {
 	addOrg: "新增組織",
 	mergeOrg: "合併組織",
 	orgHelp: "保留「{kept}」，將「{other}」的成員移入。合併後可以復原。",
+	undoLaterOrganization: "保留的組織後來又併入其他組織，請先復原後一次合併。",
+	undoNameRequired: "復原後保留的組織會沒有名稱。請先為該組織補上名稱。",
+	undoAssignmentsUnknown: "這次合併缺少當時的身分歸屬紀錄，無法安全復原。",
+	undoChangedRole: "合併時移轉的身分已刪除或改隸其他組織，無法復原這次合併。",
 	absorbed: "這個組織已合併至「{name}」。",
 	deleteOrg: "永久刪除沒有成員的「{name}」，無法復原。",
 	nameLimit: "請至少填寫一種名稱，每欄最多 500 字。",
@@ -490,6 +494,13 @@ export const overviewEn = {
 	addOrg: "New organization",
 	mergeOrg: "Merge organizations",
 	orgHelp: "Keep “{kept}” and move members of “{other}” into it. You can undo this merge.",
+	undoLaterOrganization: "The organization you kept was merged again. Undo that later merge first.",
+	undoNameRequired:
+		"Undo would leave the organization you kept without a name. Give it a name of its own first.",
+	undoAssignmentsUnknown:
+		"This older merge lacks the role assignment history needed to undo it safely.",
+	undoChangedRole:
+		"A role moved by this merge was deleted or reassigned. You can no longer undo this merge.",
 	absorbed: "This organization was merged into “{name}”.",
 	deleteOrg: "Permanently delete “{name}”, which has no members. This cannot be undone.",
 	nameLimit: "Enter at least one name, up to 500 characters per field.",

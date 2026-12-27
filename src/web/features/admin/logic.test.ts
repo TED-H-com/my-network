@@ -21,16 +21,15 @@ import {
 } from "../../data/admin.ts";
 import { ApiError } from "../../data/client.ts";
 import { timestamp, translate } from "../../i18n/index.tsx";
+import { decision, type Incoming } from "./import-decision.ts";
 import {
 	aiDraft,
 	aiForm,
 	bytes,
 	changeProvider,
-	decision,
 	deviceLabel,
 	editLimit,
 	filterModels,
-	type Incoming,
 	mcpConfig,
 	modelSuggestions,
 	occupied,

@@ -4,8 +4,6 @@ import {
 	aiSettingsInputSchema,
 	type Dashboard,
 	exportQuerySchema,
-	type ImportDecision,
-	type ImportPreview,
 	type Settings,
 	sameAiServer,
 } from "../../../shared/api.ts";
@@ -159,17 +157,6 @@ export function uploadError(error: Error, t: TranslateFn) {
 	});
 }
 
-export type Incoming = ImportPreview["contacts"][number];
-export function decision(row: Incoming, value?: string): ImportDecision {
-	const position = row.position;
-	if (value === undefined)
-		value = row.candidates.length || row.duplicatePosition !== null ? "skip" : "new";
-	if (value === "new") return { position, action: "new" };
-	const match = row.candidates.find((c) => value === c.personId);
-	return match
-		? { position, action: "merge", personId: match.personId }
-		: { position, action: "skip" };
-}
 export function roleName(role: Identity) {
 	return [
 		role.organization && joinBilingual(role.organization.name),
