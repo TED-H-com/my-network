@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import QRCode from "qrcode";
@@ -167,6 +168,20 @@ describe("the work on a captured card", () => {
 		(await listReviewItems(ctx.db, reviewQuerySchema.parse({ status }))).items;
 	const add = async (edit = person({ local: "王大明" })) =>
 		(await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner")).id;
+
+	it("processes a card without loading OpenCV on the main thread", async () => {
+		const running = await open({}, false);
+		const require = createRequire(import.meta.url);
+		const opencv = require.resolve(["@techstark", "opencv-js"].join("/"));
+		expect(require.cache[opencv]).toBeUndefined();
+		const card = await createCard(ctx, { front: await deskPhoto() });
+		await running.idle();
+		const detail = await getCardDetail(ctx.db, card.id);
+		expect(detail.processStatus).toBe("ready");
+		expect(detail.images[0]?.cropMethod).toBe("contour");
+		expect(detail.images[0]?.croppedSha).toBeTruthy();
+		expect(require.cache[opencv]).toBeUndefined();
+	});
 
 	it("flattens the pictures, reads the code and the card, and leaves a draft to review", async () => {
 		const running = await open();

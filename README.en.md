@@ -156,6 +156,10 @@ metadata removed (including the GPS position phones embed), at most 4096 px on t
 the *crop*, the card alone after perspective correction (the whole photo when no outline is found, until you set the corners yourself), JPEG quality 90; and a 480 px WebP *thumbnail*. Face
 photos are stored the same way. Identical pictures are stored once.
 
+The server warms up OpenCV in a single worker thread as soon as it starts listening. That worker finds
+card outlines and corrects perspective in order, leaving the HTTP event loop free to handle requests.
+Sharp decodes and encodes images asynchronously.
+
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
 a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Uploads are limited to 25 MiB per request
 (`MYNETWORK_MAX_UPLOAD_MB`, 1–200). Timings with 5 000 people are in [Performance](#performance); the full
@@ -355,6 +359,19 @@ Moving data, 5000 people:
 
 A real AI provider adds its own reading time to a new card, and a remote Supabase database adds its network round
 trips to every Postgres number. All 97 measurements: [`site/src/data/bench.json`](site/src/data/bench.json).
+
+### Event-loop delay during card processing
+
+Run `node tools/bench/imaging-delay.ts` to repeat this comparison. Each fresh process normalizes, detects
+and flattens a 3000×2250 JPEG once without warm-up, then ten more times in sequence. A 10 ms timer records
+the longest delay beyond its scheduled interval in each phase. Values are medians of five runs per version
+on two Intel Xeon Gold 6132 CPUs at 2.60 GHz (56 logical CPUs), Linux x64, Node 24.22.1.
+
+| Measurement | OpenCV on main thread | OpenCV in worker |
+|---|---:|---:|
+| First card, peak delay | 256.9 ms | 20.0 ms |
+| Next ten cards, peak delay | 142.7 ms | 40.2 ms |
+| Next ten cards, total time | 6.75 s | 6.22 s |
 
 ## Development
 
