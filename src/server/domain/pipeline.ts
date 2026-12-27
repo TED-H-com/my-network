@@ -10,12 +10,12 @@ import type { AppContext } from "../context.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
 import { isPostgres, startupTransaction, writeTransaction } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
-import { draftFromQr, type ReadCardInput, readCard } from "../extract/read.ts";
+import { draftFromQr, type ReadCardInput, type ReadCardResult, readCard } from "../extract/read.ts";
 import { detectWith } from "../imaging/detect.ts";
 import { makeThumbnail, toModelImage } from "../imaging/normalize.ts";
 import type { QuarterTurn } from "../imaging/types.ts";
 import { warpWith } from "../imaging/warp.ts";
-import { findActiveJob } from "../jobs/queue.ts";
+import { findActiveJob, unblockedJobs } from "../jobs/queue.ts";
 import {
 	createJobWorker,
 	isRetryable,
@@ -34,6 +34,7 @@ import {
 	enqueueFaceBackfill,
 	enqueuePrepare,
 	enqueueRead,
+	readJobPayloadSchema,
 } from "./card-queue.ts";
 import {
 	cardQrFacts,
@@ -472,13 +473,55 @@ async function readCurrentDraft(
 	}
 }
 
+/** Store this attempt's answer without consuming a request made after its claim. */
+async function finishReading(
+	ctx: AppContext,
+	{ cardId, rev }: CardJobPayload,
+	jobId: string,
+	result:
+		| { status: "done"; reading: ReadCardResult }
+		| { status: "skipped" | "failed" | "running"; error: string },
+) {
+	return writeTransaction(ctx.db, async (tx) => {
+		const current = await cardAtRevision(tx, cardId, rev);
+		if (current === null || current.status !== "draft") return "out_of_date";
+		const next = await tx
+			.selectFrom("job")
+			.select("id")
+			.where("dedupe_key", "=", cardJobKey("read", cardId, rev))
+			.where("status", "=", "queued")
+			.where("after_job_id", "=", jobId)
+			.executeTakeFirst();
+		const patch: Partial<CardTable> = {
+			extraction_status: next ? "pending" : result.status,
+			extraction_error: next || result.status === "done" ? "" : result.error,
+			updated_at: now(ctx),
+		};
+		// An owner edit released for replacement by the next reading stays until it arrives.
+		const released = current.draft_source === "none" && current.draft_json !== null;
+		const replace = current.draft_source !== "owner" && !(next && released);
+		if (result.status === "done") {
+			patch.extraction_model = result.reading.model;
+			patch.extraction_json = JSON.stringify(result.reading.extraction);
+			if (replace) {
+				patch.draft_json = JSON.stringify(draftFromExtraction(result.reading.extraction));
+				patch.draft_source = "ai";
+			}
+		}
+		await tx.updateTable("card").set(patch).where("id", "=", cardId).execute();
+		return patch.draft_source === "ai" ? "draft_replaced" : "draft_kept";
+	});
+}
+
 async function readCardJob(
 	ctx: AppContext,
 	payload: unknown,
 	run: JobRun,
 	evalOwner?: AppContext,
 ): Promise<unknown> {
-	const { cardId, rev } = cardJobPayloadSchema.parse(payload);
+	const request = readJobPayloadSchema.parse(payload);
+	if (request.superseded) return { skipped: "superseded" };
+	const { cardId, rev } = request;
 	const card = await cardAtRevision(ctx.db, cardId, rev);
 	if (card === null) return { skipped: "out_of_date" };
 	// Only a draft is read, and only once per request: a reading costs money.
@@ -489,11 +532,10 @@ async function readCardJob(
 
 	const settings = await resolveLlmSettings(ctx);
 	if (settings === null) {
-		const marked = await patchCard(ctx, cardId, rev, {
-			extraction_status: "skipped",
-			extraction_error: "",
-		});
-		return { skipped: marked ? "no_provider" : "out_of_date" };
+		const outcome = await finishReading(ctx, request, run.id, { status: "skipped", error: "" });
+		if (outcome === "out_of_date") return { skipped: outcome };
+		ctx.events.publish({ type: "card", cardId });
+		return { skipped: "no_provider" };
 	}
 	const marked = await patchCard(ctx, cardId, rev, {
 		extraction_status: "running",
@@ -521,31 +563,7 @@ async function readCardJob(
 		});
 		if (reading === null) return { skipped: "out_of_date" };
 
-		const at = now(ctx);
-		const outcome = await ctx.db.transaction().execute(async (tx) => {
-			const current = await cardAtRevision(tx, cardId, rev);
-			if (current === null || current.status !== "draft") return "out_of_date";
-			// What the owner typed in the meantime is theirs; the reading is kept beside it.
-			const replace = current.draft_source !== "owner";
-			await tx
-				.updateTable("card")
-				.set({
-					extraction_status: "done",
-					extraction_error: "",
-					extraction_model: reading.model,
-					extraction_json: JSON.stringify(reading.extraction),
-					...(replace
-						? {
-								draft_json: JSON.stringify(draftFromExtraction(reading.extraction)),
-								draft_source: "ai" as const,
-							}
-						: {}),
-					updated_at: at,
-				})
-				.where("id", "=", cardId)
-				.execute();
-			return replace ? "draft_replaced" : "draft_kept";
-		});
+		const outcome = await finishReading(ctx, request, run.id, { status: "done", reading });
 		if (outcome === "out_of_date") return { skipped: "out_of_date" };
 
 		try {
@@ -566,15 +584,16 @@ async function readCardJob(
 		if (run.signal.aborted) throw error;
 		// While another attempt is coming the card says so; after the last one it says why not.
 		const final = !isRetryable(error) || run.attempt >= run.maxAttempts;
-		await patchCard(ctx, cardId, rev, {
-			extraction_status:
+		const outcome = await finishReading(ctx, request, run.id, {
+			status:
 				error instanceof AppError && error.code === "quota_exceeded"
 					? "skipped"
 					: final
 						? "failed"
 						: "running",
-			extraction_error: formatFailure(describeFailure(error)),
+			error: formatFailure(describeFailure(error)),
 		});
+		if (outcome !== "out_of_date") ctx.events.publish({ type: "card", cardId });
 		throw error;
 	}
 }
@@ -838,12 +857,10 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 	};
 
 	const due = async (): Promise<boolean> => {
-		const row = await ctx.db
-			.selectFrom("job")
-			.select("id")
-			.where("status", "=", "queued")
-			.where("kind", "in", kinds)
-			.where("run_after", "<=", now(ctx))
+		const row = await unblockedJobs(ctx.db)
+			.where("next.status", "=", "queued")
+			.where("next.kind", "in", kinds)
+			.where("next.run_after", "<=", now(ctx))
 			.limit(1)
 			.executeTakeFirst();
 		return row !== undefined;

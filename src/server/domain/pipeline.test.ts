@@ -38,6 +38,7 @@ import type { ModelFile } from "../face/models.ts";
 import { createFaceProvision } from "../face/provision.ts";
 import { generateScene } from "../imaging/synthetic.ts";
 import * as warp from "../imaging/warp.ts";
+import { claimJob } from "../jobs/queue.ts";
 import { createJobWorker, type JobWorker } from "../jobs/worker.ts";
 import { getAiUsage } from "./ai-usage.ts";
 import { CARD_JOBS, cardJobKey, enqueuePrepare } from "./card-queue.ts";
@@ -1162,6 +1163,216 @@ describe("the work on a captured card", () => {
 			await waitFor(() => mock().control.requests[0]?.abandoned === true);
 			expect(mock().control.requests).toMatchObject([{ responseStatus: null }]);
 		}
+
+		describe("Read again", () => {
+			const press = (id: string, replaceDraft = false) => reprocessCard(ctx, id, { replaceDraft });
+			const readJobs = async () => (await jobs()).filter((job) => job.kind === CARD_JOBS.read);
+			const clean = { prepare: 0, read: 0, failed: 0, faces: false };
+
+			const holdUprightTurn = () =>
+				new Hold(
+					(query) =>
+						mock().control.requests[0]?.responseStatus === 200 && readsTable("card_image")(query),
+				);
+
+			async function restart() {
+				expect.assert(runtime);
+				runtime = await runtime.reopen();
+				ctx = runtime.ctx;
+				work = createCardWork(ctx);
+				expect(await work.start()).toEqual(clean);
+				await work.idle();
+			}
+
+			async function checkWaiting() {
+				for (const phase of ["periodic", "startup"] as const) {
+					expect(await reconcileCards(ctx, phase)).toEqual(clean);
+				}
+				expect(await readJobs()).toMatchObject([{ status: "running" }, { status: "queued" }]);
+				// Even another worker with a free slot must leave the follow-up alone.
+				expect(
+					await claimJob(ctx, ctx.now().toISOString(), {
+						workerId: "spare",
+						kinds: [CARD_JOBS.read],
+						leaseMs: 60_000,
+					}),
+				).toBeNull();
+			}
+
+			const chooseModel = (model: string) =>
+				saveAiSettings(ctx, {
+					provider: "openai-compatible",
+					model,
+					baseUrl: mock().url,
+					apiKey: MOCK_API_KEY,
+				});
+
+			it("joins an unclaimed reading", async () => {
+				const id = await prepared();
+				mock().control.enqueue({ value: reading() });
+				await press(id);
+				expect(await reconcileCards(ctx)).toEqual(clean);
+				await work?.idle();
+				expect(await readJobs()).toMatchObject([{ status: "done" }]);
+				expect(mock().control.requests).toHaveLength(1);
+				expect((await getCard(ctx.db, id)).extractionStatus).toBe("done");
+			});
+
+			it.each([
+				"before the call",
+				"during the call",
+				"three times during the call",
+				"during the upright turn",
+			])("runs one follow-up when pressed %s", async (phase) => {
+				const id = await prepared({});
+				await chooseModel("mock-gpt-small");
+				const typed = draft({ local: "林雅婷" }, [draftIdentity({ local: "我記得的公司" }, [])]);
+				if (phase === "before the call") await saveCardDraft(ctx, id, typed);
+				const before = new Hold(readsTable("card"));
+				const tail = holdUprightTurn();
+				const during = phase.includes("during the call");
+				mock().control.enqueue(
+					{
+						value: reading({ uprightRotation: "90", otherText: ["first"] }),
+						delayMs: during ? 1000 : 0,
+					},
+					{ value: reading({ otherText: ["second"] }) },
+				);
+				work = createCardWork(
+					{ ...ctx, db: ctx.db.withPlugin(before).withPlugin(tail) },
+					{ readConcurrency: 3, pollMs: 20 },
+				);
+				work.startWorkers();
+				try {
+					await before.reached;
+					if (phase === "before the call") {
+						expect(mock().control.requests).toHaveLength(0);
+						await press(id, true);
+					}
+					before.release();
+					if (during) {
+						await waitFor(() => mock().control.requests.length === 1);
+						await chooseModel("mock-gpt-large");
+						await press(id);
+						if (phase.startsWith("three")) {
+							await Promise.all([press(id), press(id)]);
+						}
+						await checkWaiting();
+						expect(mock().control.requests).toMatchObject([
+							{ responseStatus: null, abandoned: false },
+						]);
+					}
+					await tail.reached;
+					if (phase === "during the upright turn") {
+						expect((await getCard(ctx.db, id)).extractionStatus).toBe("done");
+						await press(id);
+					}
+					await checkWaiting();
+					expect(mock().control.requests).toMatchObject([
+						{ responseStatus: 200, abandoned: false },
+					]);
+					expect(await getCardDetail(ctx.db, id)).toMatchObject({
+						extractionStatus: "pending",
+						extraction: { otherText: ["first"] },
+						...(phase === "before the call" ? { draft: typed } : { draftSource: "ai" }),
+					});
+				} finally {
+					before.release();
+					tail.release();
+				}
+				await work.idle();
+				expect(mock().control.requests).toMatchObject([
+					{ responseStatus: 200, abandoned: false, model: "mock-gpt-small" },
+					{
+						responseStatus: 200,
+						abandoned: false,
+						model: during ? "mock-gpt-large" : "mock-gpt-small",
+					},
+				]);
+				expect(await readJobs()).toMatchObject([{ status: "done" }, { status: "done" }]);
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					extractionStatus: "done",
+					extractionError: "",
+					extraction: { otherText: ["second"] },
+					draftSource: "ai",
+				});
+			});
+
+			it.each([false, true])(
+				"honours replaceDraft=%s after a restart in the tail",
+				async (replaceDraft) => {
+					const id = await prepared();
+					const typed = draft({ local: "林雅婷" }, [draftIdentity({ local: "我記得的公司" }, [])]);
+					await saveCardDraft(ctx, id, typed);
+					mock().control.enqueue(
+						{ value: reading({ otherText: ["first"], uprightRotation: "90" }) },
+						{ value: reading({ otherText: ["second"] }) },
+					);
+					const tail = holdUprightTurn();
+					work = createCardWork({ ...ctx, db: ctx.db.withPlugin(tail) });
+					work.startWorkers();
+					await tail.reached;
+					try {
+						await press(id, replaceDraft);
+						await checkWaiting();
+					} finally {
+						const stopped = work.stop();
+						tail.release();
+						await stopped;
+					}
+					expect(await readJobs()).toMatchObject([{ status: "done" }, { status: "queued" }]);
+					expect(mock().control.requests).toHaveLength(1);
+					await restart();
+					expect(mock().control.requests).toHaveLength(2);
+					expect(await getCardDetail(ctx.db, id)).toMatchObject({
+						extractionStatus: "done",
+						extraction: { otherText: ["second"] },
+						draftSource: replaceDraft ? "ai" : "owner",
+						draft: replaceDraft ? { person: { name: { latin: "Ya-Ting Lin" } } } : typed,
+					});
+				},
+			);
+
+			it("keeps the request when the first provider refuses the call", async () => {
+				const id = await prepared();
+				mock().control.enqueue(
+					{ status: 401, delayMs: 1000 },
+					{ value: reading({ otherText: ["retry"] }) },
+				);
+				expect.assert(work);
+				work.startWorkers();
+				await waitFor(() => mock().control.requests.length === 1);
+				await press(id);
+				await work.idle();
+				expect(await readJobs()).toMatchObject([{ status: "failed" }, { status: "done" }]);
+				expect(mock().control.requests).toHaveLength(2);
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					extractionStatus: "done",
+					extractionError: "",
+					extraction: { otherText: ["retry"] },
+				});
+			});
+
+			it("resumes only the requested reading after shutdown interrupts the call", async () => {
+				const id = await prepared();
+				mock().control.enqueue(
+					{ value: reading(), delayMs: 60_000 },
+					{ value: reading({ otherText: ["resumed"] }) },
+				);
+				expect.assert(work);
+				work.startWorkers();
+				await waitFor(() => mock().control.requests.length === 1);
+				await press(id);
+				await work.stop();
+				await expectAbandoned();
+				await restart();
+				expect(mock().control.requests).toHaveLength(2);
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					extractionStatus: "done",
+					extraction: { otherText: ["resumed"] },
+				});
+			});
+		});
 
 		it("hangs up on a retake and stores only the replacement reading", async () => {
 			const id = await prepared();

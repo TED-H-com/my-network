@@ -316,6 +316,8 @@ new billed calls stop with `quota_exceeded` (HTTP 429). Cards stay editable draf
 after raising the limit or after the monthly reset. Tokens are counted when the provider reports them,
 so calls already in progress can take you over the token limit.
 
+Choosing **Read again** during a reading queues one more reading after the current one finishes.
+
 Replacing or adjusting a photo, deleting the card or confirming it during a reading stops that reading,
 but AI usage still counts a call already in progress and adds only the tokens the provider reports.
 

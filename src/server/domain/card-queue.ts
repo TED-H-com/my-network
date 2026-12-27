@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Queryable } from "../db/schema.ts";
+import { isPostgres } from "../db/util.ts";
 import { enqueueJob } from "../jobs/queue.ts";
 
 /**
@@ -20,6 +21,9 @@ export const CARD_JOBS = {
 
 export const cardJobPayloadSchema = z.object({ cardId: z.string(), rev: z.number().int() });
 export type CardJobPayload = z.infer<typeof cardJobPayloadSchema>;
+export const readJobPayloadSchema = cardJobPayloadSchema.extend({
+	superseded: z.boolean().optional(),
+});
 
 export const cardJobKey = (kind: "prepare" | "read", cardId: string, rev: number): string =>
 	`${CARD_JOBS[kind]}:${cardId}:${rev}`;
@@ -34,14 +38,44 @@ export function enqueuePrepare(db: Queryable, at: string, cardId: string, rev: n
 }
 
 /** Queues the reading of a card. */
-export function enqueueRead(db: Queryable, at: string, cardId: string, rev: number) {
+export function enqueueRead(
+	db: Queryable,
+	at: string,
+	cardId: string,
+	rev: number,
+	afterJobId?: string,
+) {
 	return enqueueJob(db, at, {
 		kind: CARD_JOBS.read,
 		payload: { cardId, rev } satisfies CardJobPayload,
 		dedupeKey: cardJobKey("read", cardId, rev),
+		...(afterJobId === undefined ? {} : { afterJobId }),
 		// The provider call has its own retries inside one attempt; these are for outages.
 		maxAttempts: 4,
 	});
+}
+
+/** In the card write transaction, take turns with both claim and completion. */
+export async function requestRead(tx: Queryable, at: string, cardId: string, rev: number) {
+	const key = cardJobKey("read", cardId, rev);
+	let query = tx
+		.selectFrom("job")
+		.select(["id", "status"])
+		.where("dedupe_key", "=", key)
+		.where("status", "in", ["queued", "running"]);
+	if (isPostgres(tx)) query = query.forUpdate();
+	const active = await query.executeTakeFirst();
+	if (active?.status === "queued") return;
+	if (active !== undefined) {
+		// The worker already holds its copy of the payload. Let that attempt finish, but
+		// after a shutdown or retry only the new job should spend another provider call.
+		await tx
+			.updateTable("job")
+			.set({ dedupe_key: null, payload_json: JSON.stringify({ cardId, rev, superseded: true }) })
+			.where("id", "=", active.id)
+			.execute();
+	}
+	await enqueueRead(tx, at, cardId, rev, active?.id);
 }
 
 export function enqueueFaceBackfill(db: Queryable, at: string) {

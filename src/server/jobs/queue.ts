@@ -17,6 +17,8 @@ export interface NewJob {
 	payload: unknown;
 	/** While a job with this key is waiting or running, enqueueing it again returns that job. */
 	dedupeKey?: string;
+	/** Wait until this attempt is no longer running, including after a restart. */
+	afterJobId?: string;
 	/** How many times the job may be started before it is given up. Default 3. */
 	maxAttempts?: number;
 	/** Earliest start time (ISO). Default: now. */
@@ -92,6 +94,7 @@ export async function enqueueJob(
 			last_error: "",
 			result_json: null,
 			dedupe_key: job.dedupeKey ?? null,
+			after_job_id: job.afterJobId ?? null,
 			created_at: at,
 			updated_at: at,
 			finished_at: null,
@@ -120,6 +123,24 @@ export interface ClaimOptions {
 }
 
 const plus = (iso: string, ms: number): string => new Date(Date.parse(iso) + ms).toISOString();
+
+/** A follow-up waits for the entire running attempt, even after its last card write. */
+export function unblockedJobs(db: Queryable) {
+	return db
+		.selectFrom("job as next")
+		.select("next.id")
+		.where((eb) =>
+			eb.not(
+				eb.exists(
+					eb
+						.selectFrom("job as prior")
+						.select("prior.id")
+						.whereRef("prior.id", "=", "next.after_job_id")
+						.where("prior.status", "=", "running"),
+				),
+			),
+		);
+}
 
 /**
  * Claims the next job that is due: one that is waiting, or one whose worker stopped renewing its
@@ -157,10 +178,8 @@ export async function claimJob(
 			attempts: eb("attempts", "+", 1),
 			updated_at: at,
 		}))
-		.where("id", "=", (eb) => {
-			let next = eb
-				.selectFrom("job as next")
-				.select("next.id")
+		.where("id", "=", () => {
+			let next = unblockedJobs(db)
 				.where((inner) =>
 					inner.or([
 						inner.and([inner("next.status", "=", "queued"), inner("next.run_after", "<=", at)]),
