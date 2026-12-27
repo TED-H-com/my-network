@@ -162,6 +162,9 @@ it.runIf(installed)(
 		const { channels } = await sharp(bytes).stats();
 		expect(channels[0]?.mean).not.toEqual(channels[2]?.mean);
 	},
+	// Embeds every fixture face. Alone this takes about 5 s, beside the imaging benchmarks on a
+	// shared CI runner up to 30 s.
+	120_000,
 );
 
 it("indexes every locale and viewport without filename collisions and keeps real detail routes", () => {
