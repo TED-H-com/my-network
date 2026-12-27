@@ -250,8 +250,33 @@ test("review merges a pair, the merged id resolves to the kept contact and undo 
 		await expect(page.getByRole("main").getByText(/合併/).first()).toBeVisible();
 		await layout(page);
 	}
+	const undo = page.waitForRequest(`**/people/${second.id}/unmerge`);
 	await button(page, "復原合併").first().click();
+	expect((await undo).postDataJSON()).toEqual({ mergeId: expect.any(String) });
 	await expect.poll(async () => (await load(api, second.id)).id).toBe(second.id);
+});
+
+test("an old review toast cannot undo a later merge of the same pair", async ({
+	page,
+	installation: { api },
+}) => {
+	const { first, second } = await duplicates(api);
+	await page.goto("/review");
+	await button(page, "合併").click();
+	await accept(page, "合併");
+	const undo = button(page, "復原合併");
+	await expect(undo).toBeVisible();
+	const { mergeId } = await load(api, second.id);
+	expect(mergeId).toBeTruthy();
+	const path = `/api/people/${second.id}/unmerge`;
+	expect((await api.post(path, { data: { mergeId } })).ok()).toBeTruthy();
+	expect(
+		(await api.post(`/api/people/${first.id}/merge`, { data: { mergedId: second.id } })).ok(),
+	).toBeTruthy();
+	const replay = page.waitForResponse(`**${path}`);
+	await undo.click();
+	expect((await replay).status()).toBe(409);
+	expect((await load(api, second.id)).id).toBe(first.id);
 });
 
 test("only checked suggestions are attached", async ({ page, installation: { api, mock } }) => {
@@ -353,7 +378,9 @@ test("create, merge, undo and delete an empty organization", async ({
 	await accept(page, "合併");
 	await expect(page.getByText(/這個組織已合併至/)).toBeVisible();
 	await layout(page);
+	const undo = page.waitForRequest("**/organizations/*/unmerge");
 	await button(page, "復原合併").click();
+	expect((await undo).postDataJSON()).toEqual({ mergeId: expect.any(String) });
 	await expect(page.getByText("第二組織")).toBeVisible();
 	await button(page, "刪除").click();
 	await accept(page, "刪除");

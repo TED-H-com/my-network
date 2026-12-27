@@ -158,6 +158,7 @@ export const personCardSchema = z.object({
 export type PersonCard = z.infer<typeof personCardSchema>;
 
 export const personDetailSchema = z.object({
+	mergeId: z.string().optional(),
 	googleStoppedResourceName: z.string().optional(),
 	id: z.string(),
 	name: bilingualSchema,
@@ -201,6 +202,7 @@ export const organizationSummarySchema = z.object({
 export type OrganizationSummary = z.infer<typeof organizationSummarySchema>;
 
 export const organizationDetailSchema = organizationSummarySchema.extend({
+	mergeId: z.string().optional(),
 	/** Everyone who has or had a role here, with that role's titles. */
 	members: z.array(
 		z.object({
@@ -215,6 +217,7 @@ export const organizationDetailSchema = organizationSummarySchema.extend({
 export type OrganizationDetail = z.infer<typeof organizationDetailSchema>;
 
 export const reviewItemSchema = z.object({
+	mergeId: z.string().optional(),
 	id: z.string(),
 	kind: z.enum(REVIEW_KINDS),
 	status: z.enum(REVIEW_STATUSES),

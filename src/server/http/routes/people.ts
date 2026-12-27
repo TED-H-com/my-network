@@ -8,15 +8,17 @@ import {
 	mergeResultSchema,
 	peopleQuerySchema,
 	personListSchema,
-	roleBaseSchema,
 	roleMergeResultSchema,
 	roleMergeSchema,
+	roleUndoSchema,
 	selfSchema,
 	tagSuggestionOutcomeSchema,
+	unmergeRequestSchema,
 } from "../../../shared/api.ts";
 import { personSaveSchema } from "../../../shared/edit.ts";
 import { type PersonDetail, personDetailSchema } from "../../../shared/model.ts";
 import type { AppContext } from "../../context.ts";
+import { readTransaction } from "../../db/util.ts";
 import {
 	cancelDuplicateScan,
 	getDuplicateScan,
@@ -57,7 +59,7 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		c.json(
 			await personDetail(
 				ctx,
-				await getPerson(ctx.db, c.req.param("id")),
+				await readTransaction(ctx.db, (tx) => getPerson(tx, c.req.param("id"))),
 				c.get("principal").kind === "session",
 			),
 		),
@@ -137,13 +139,16 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	});
 
 	app.post("/api/people/:id/identities/:roleId/unmerge", async (c) => {
-		const { baseUpdatedAt } = roleBaseSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		const { baseUpdatedAt, mergeId } = roleUndoSchema.parse(
+			jsonTextSchema.parse(await c.req.text()),
+		);
 		const result = await undoMergeIdentities(
 			ctx,
 			c.req.param("id"),
 			c.req.param("roleId"),
 			c.get("principal").actor,
 			baseUpdatedAt,
+			mergeId,
 		);
 		return c.json(roleMergeResultSchema.parse(result));
 	});
@@ -159,10 +164,14 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.post("/api/people/:id/unmerge", async (c) => {
 		const mergedId = c.req.param("id");
+		const { mergeId } = unmergeRequestSchema.parse(
+			jsonTextSchema.parse((await c.req.text()) || "{}"),
+		);
 		const { keptId, googleContactDeleted } = await undoMergePeople(
 			ctx,
 			mergedId,
 			c.get("principal").actor,
+			mergeId,
 		);
 		ctx.events.publish({ type: "person", personId: keptId });
 		ctx.events.publish({ type: "person", personId: mergedId });

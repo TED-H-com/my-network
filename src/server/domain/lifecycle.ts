@@ -7,6 +7,7 @@ import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
 import { inChunks } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
+import { advancePeople, nextUpdatedAt } from "./edit-version.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
 
@@ -31,7 +32,7 @@ async function setPersonStatus(
 	await ctx.db.transaction().execute(async (tx) => {
 		const person = await tx
 			.selectFrom("person")
-			.select(["status"])
+			.select(["status", "updated_at"])
 			.where("id", "=", personId)
 			.executeTakeFirst();
 		if (person === undefined) throw new AppError("not_found", "Person not found");
@@ -41,7 +42,7 @@ async function setPersonStatus(
 		}
 		await tx
 			.updateTable("person")
-			.set({ status: to, updated_at: at })
+			.set({ status: to, updated_at: nextUpdatedAt(at, person.updated_at) })
 			.where("id", "=", personId)
 			.execute();
 		if (to === "archived")
@@ -100,7 +101,19 @@ export async function purgePersonRows(db: Queryable, personId: string): Promise<
 }
 
 /** Removes a card with its images, codes, faces found on it and questions about it. */
-export async function purgeCardRows(db: Queryable, cardId: string): Promise<void> {
+export async function purgeCardRows(db: Queryable, cardId: string, at: string): Promise<void> {
+	// The cascade removes cardIds from editable roles, even on an archived card.
+	const linked = await db
+		.selectFrom("card_identity")
+		.innerJoin("identity", "identity.id", "card_identity.identity_id")
+		.select("identity.person_id")
+		.where("card_identity.card_id", "=", cardId)
+		.execute();
+	await advancePeople(
+		db,
+		at,
+		linked.map((row) => row.person_id),
+	);
 	// Portrait photos taken with the card outlive it when they belong to a person.
 	await db
 		.deleteFrom("person_photo")
@@ -172,7 +185,7 @@ export async function deletePerson(
 						.execute()
 						.then(() => []),
 			);
-			for (const card of cards) await purgeCardRows(tx, card.id);
+			for (const card of cards) await purgeCardRows(tx, card.id, at);
 		} else {
 			await tx
 				.updateTable("card")
@@ -253,7 +266,7 @@ export async function deleteCard(ctx: Ctx, cardId: string, actor: string): Promi
 			.where("id", "=", cardId)
 			.executeTakeFirst();
 		if (card === undefined) throw new AppError("not_found", "Card not found");
-		await purgeCardRows(tx, cardId);
+		await purgeCardRows(tx, cardId, at);
 		await recordChange(tx, at, {
 			groupId: newId(),
 			actor,

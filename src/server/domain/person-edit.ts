@@ -17,6 +17,7 @@ import type {
 } from "../db/schema.ts";
 import { flag, inChunks } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
+import { nextUpdatedAt } from "./edit-version.ts";
 import { normalizeContact } from "./normalize.ts";
 import { resolveOrganization } from "./organizations.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
@@ -342,7 +343,7 @@ async function loadEditBase(
 			{ details: { updatedAt: existing.updated_at } },
 		);
 	}
-	return snapshotPersonEdit(db, personId);
+	return { before: await snapshotPersonEdit(db, personId), updatedAt: existing.updated_at };
 }
 
 async function validateProfile(db: Queryable, id: string, edit: PersonEdit) {
@@ -378,10 +379,13 @@ async function writePerson(
 	at: string,
 	id: string,
 	edit: PersonEdit,
-	created: boolean,
+	previous: string | undefined,
 ) {
-	const personColumns = personValues(edit, at);
-	if (created) {
+	const personColumns = personValues(
+		edit,
+		previous === undefined ? at : nextUpdatedAt(at, previous),
+	);
+	if (previous === undefined) {
 		await db
 			.insertInto("person")
 			.values({
@@ -690,11 +694,11 @@ export async function applyPersonEdit(
 	const change = { groupId, actor: options.actor };
 	const sourceCardId = options.sourceCardId ?? null;
 	const created = personId === null;
-	const before = created ? null : await loadEditBase(db, personId, options.baseUpdatedAt);
+	const base = created ? null : await loadEditBase(db, personId, options.baseUpdatedAt);
 	const id = personId ?? newId();
 	const write = { id, at, sourceCardId, options, change };
 	await validateProfile(db, id, edit);
-	await writePerson(db, at, id, edit, created);
+	await writePerson(db, at, id, edit, base?.updatedAt);
 
 	const stored = await loadStoredRows(db, id);
 	const kept = await writeEditRows(db, write, stored, edit);
@@ -702,6 +706,6 @@ export async function applyPersonEdit(
 	await removeOmittedRows(db, stored, kept);
 	await syncPersonTags(db, at, id, edit.tags);
 	await refreshPersonSearch(db, id);
-	const changeId = await logPersonEdit(db, write, before);
+	const changeId = await logPersonEdit(db, write, base?.before ?? null);
 	return { personId: id, identityIds: kept.identityIds, groupId, changeId, created };
 }

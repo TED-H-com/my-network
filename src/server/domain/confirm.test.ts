@@ -423,6 +423,17 @@ describe("confirming a card", () => {
 		expect(again.created).toBe(true);
 	});
 
+	it("treats a face assigned during confirmation as part of the same creation on detach", async () => {
+		const cardId = await newCard();
+		const face = await insertFace(ctx, embedding({ 3: 1 }), {
+			photoId: await insertPhoto(ctx, { cardId }),
+		});
+		await confirmCard(ctx, cardId, request(wangFirstCard(), { faceIds: [face] }), "owner");
+		expect((await detachCard(ctx, cardId, { removeAdded: true }, "owner")).personRemoved).toBe(
+			true,
+		);
+	});
+
 	it("links the face photographed with a card, so the person's next card finds them by face", async () => {
 		// First meeting: a card and a photo of the person, confirmed together.
 		const firstCard = await newCard();

@@ -17,7 +17,12 @@ import type {
 import { chunk, groupBy, inChunks } from "../db/util.ts";
 import { changeRow } from "./changelog.ts";
 import { tagKey } from "./confirm.ts";
-import { type ChangeContext, fillOrganization, newOrganization } from "./organizations.ts";
+import {
+	type ChangeContext,
+	fillOrganization,
+	newOrganization,
+	refreshOrganizationMembers,
+} from "./organizations.ts";
 import { personFields, personSearchText, snapshotFromRows } from "./people-read.ts";
 import { contactValues, identityValues, personValues, titleValues } from "./person-edit.ts";
 import { tagNameKey, tagRow, validTagName } from "./tags.ts";
@@ -180,6 +185,11 @@ async function organizations(tx: Tx, people: NewPerson[], at: string, changes: C
 				)
 				.execute();
 		}
+		await refreshOrganizationMembers(
+			tx,
+			at,
+			rows.filter((row) => pending.has(row.id)).map((row) => row.id),
+		);
 	}
 	return { resolve, byId, flush };
 }
@@ -194,6 +204,7 @@ export async function insertImportPeople(
 	region: CountryCode,
 ) {
 	const persons: PersonTable[] = [];
+	const buildSearch: Array<() => void> = [];
 	const roles: IdentityTable[] = [];
 	const titles: IdentityTitleTable[] = [];
 	const contacts: ContactPointTable[] = [];
@@ -241,16 +252,20 @@ export async function insertImportPeople(
 		addContacts(edit.contacts, null);
 		for (const tag of tags)
 			links.push({ person_id: id, tag_id: tag.id, source: tag.source, created_at: at });
-		const fields = personFields(
-			person,
-			personRoles,
-			orgs.byId,
-			groupBy(personTitles, (row) => row.identity_id),
-			points,
-			tags,
-			new Map(),
-		);
-		person.search_text = personSearchText({ ...fields, cards: [] }, []);
+		// A later row can fill a shared name. Search uses its final spelling, while the log
+		// below records the organization as it was at this point in the import.
+		buildSearch.push(() => {
+			const fields = personFields(
+				person,
+				personRoles,
+				orgs.byId,
+				groupBy(personTitles, (row) => row.identity_id),
+				points,
+				tags,
+				new Map(),
+			);
+			person.search_text = personSearchText({ ...fields, cards: [] }, []);
+		});
 		const after = snapshotFromRows(person, personRoles, orgs.byId, personTitles, points, tags, []);
 		changes.push(
 			changeRow(at, { ...change, entityType: "person", entityId: id, action: "import", after }),
@@ -261,6 +276,7 @@ export async function insertImportPeople(
 		contacts.push(...points);
 	}
 	await orgs.flush();
+	for (const build of buildSearch) build();
 	// Bound each statement independently: a single person can supply many roles and contacts.
 	for (const part of chunk(persons)) await tx.insertInto("person").values(part).execute();
 	for (const part of chunk(roles)) await tx.insertInto("identity").values(part).execute();

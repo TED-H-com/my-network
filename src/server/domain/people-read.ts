@@ -24,7 +24,8 @@ import type {
 	PersonTable,
 	Queryable,
 } from "../db/schema.ts";
-import { groupBy, inChunks } from "../db/util.ts";
+import { chunk, groupBy, inChunks } from "../db/util.ts";
+import { nextUpdatedAt } from "./edit-version.ts";
 
 type OrgName = Pick<OrganizationTable, "id" | "name_local" | "name_latin" | "kind">;
 
@@ -646,6 +647,7 @@ export async function personSearchRows(db: Queryable, ids: readonly string[]) {
 	return details.map((detail) => ({
 		id: detail.id,
 		name: detail.name,
+		updatedAt: detail.updatedAt,
 		search_text: personSearchText(detail, byPerson.get(detail.id) ?? []),
 	}));
 }
@@ -658,4 +660,17 @@ export async function refreshPersonSearch(db: Queryable, personId: string): Prom
 		.set({ search_text: row.search_text })
 		.where("id", "=", personId)
 		.execute();
+}
+
+/** A shared name, category or role changed in the edit documents of these people. */
+export async function refreshPeople(db: Queryable, at: string, ids: readonly string[]) {
+	for (const part of chunk([...new Set(ids)])) {
+		for (const row of await personSearchRows(db, part)) {
+			await db
+				.updateTable("person")
+				.set({ search_text: row.search_text, updated_at: nextUpdatedAt(at, row.updatedAt) })
+				.where("id", "=", row.id)
+				.execute();
+		}
+	}
 }

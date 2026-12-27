@@ -45,6 +45,21 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 
 ## People
 
+For contact and organization edits, send the `updatedAt` you loaded as `baseUpdatedAt`. A change to a
+shared tag or organization can also change the contact’s version. On 409 `conflict`, keep the draft
+and compare it with a fresh GET before saving again.
+
+Contact, organization and role merges return `keptId`, `mergedId` and a unique `mergeId`. Use the
+absorbed record’s `mergedId` in the unmerge path and send the original `mergeId` in the JSON body.
+A different merge returns 409 `conflict`, even for the same pair. A GET by an absorbed contact or
+organization ID includes `mergeId` on the returned detail. A duplicate review that merges the pair
+returns it as `item.mergeId`.
+
+For example, after a contact merge, POST `{"mergeId":"<mergeId>"}` to `/api/people/<mergedId>/unmerge`.
+The same body works for organizations. Role merge and undo also require the person’s `baseUpdatedAt`.
+For role undo, send `{"baseUpdatedAt":"<updatedAt>","mergeId":"<mergeId>"}`. For compatibility,
+omitting `mergeId` skips the operation check. Contact and organization undo still accept an empty body.
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/people` | read | Search, filter, sort and page through contacts. |

@@ -12,6 +12,7 @@ import { inChunks } from "../db/util.ts";
 import { type DetectedFace, EMBEDDING_SIZE, type FaceEngine } from "../face/types.ts";
 import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
 import { recordChange } from "./changelog.ts";
+import { advancePeople, nextUpdatedAt } from "./edit-version.ts";
 import { facesWithPicture, unmatchedFaces } from "./face-status.ts";
 import { selectFaces, toFace } from "./people-read.ts";
 import { closeReviewItems, openReviewItem } from "./review.ts";
@@ -329,7 +330,7 @@ export async function assignFace(
 	at: string,
 	faceId: string,
 	personId: string,
-	change: Change,
+	change: Change & { personAlreadyUpdated?: boolean },
 ): Promise<void> {
 	const face = await loadFace(db, faceId);
 	const person = await db
@@ -361,7 +362,9 @@ export async function assignFace(
 				.where("person_id", "is", null)
 				.execute();
 		}
-		await db.updateTable("person").set({ updated_at: at }).where("id", "=", personId).execute();
+		const changed = change.personAlreadyUpdated ? [] : [personId];
+		if (face.person_id !== null) changed.push(face.person_id);
+		await advancePeople(db, at, changed);
 		await recordChange(db, at, {
 			groupId: change.groupId ?? newId(),
 			actor: change.actor,
@@ -404,7 +407,7 @@ export async function unassignFace(
 		.where("id", "=", face.person_id)
 		.where("avatar_face_id", "=", faceId)
 		.execute();
-	await db.updateTable("person").set({ updated_at: at }).where("id", "=", face.person_id).execute();
+	await advancePeople(db, at, [face.person_id]);
 	await recordChange(db, at, {
 		groupId: change.groupId ?? newId(),
 		actor: change.actor,
@@ -466,7 +469,7 @@ export async function setAvatar(
 	await ctx.db.transaction().execute(async (tx) => {
 		const person = await tx
 			.selectFrom("person")
-			.select(["status", "avatar_face_id"])
+			.select(["status", "avatar_face_id", "updated_at"])
 			.where("id", "=", personId)
 			.executeTakeFirst();
 		if (person === undefined) throw new AppError("not_found", "Person not found");
@@ -478,7 +481,7 @@ export async function setAvatar(
 		}
 		await tx
 			.updateTable("person")
-			.set({ avatar_face_id: faceId, updated_at: at })
+			.set({ avatar_face_id: faceId, updated_at: nextUpdatedAt(at, person.updated_at) })
 			.where("id", "=", personId)
 			.execute();
 		await recordChange(tx, at, {
@@ -1086,14 +1089,15 @@ export async function deletePersonPhoto(
 			.where("person_photo_id", "=", photoId)
 			.execute();
 		const faceIds = faces.map((face) => face.id);
-		await inChunks(faceIds, async (part) => {
-			await tx
+		const avatars = await inChunks(faceIds, async (part) => {
+			const cleared = await tx
 				.updateTable("person")
 				.set({ avatar_face_id: null })
 				.where("avatar_face_id", "in", part)
+				.returning("id")
 				.execute();
 			await tx.deleteFrom("face_rejection").where("face_id", "in", part).execute();
-			return [];
+			return cleared.map((row) => row.id);
 		});
 		for (const faceId of faceIds) {
 			await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(faceId) }, "dismissed", {
@@ -1102,13 +1106,12 @@ export async function deletePersonPhoto(
 		}
 		await tx.deleteFrom("face").where("person_photo_id", "=", photoId).execute();
 		await tx.deleteFrom("person_photo").where("id", "=", photoId).execute();
-		if (photo.person_id !== null) {
-			await tx
-				.updateTable("person")
-				.set({ updated_at: at })
-				.where("id", "=", photo.person_id)
-				.execute();
-		}
+		const owners = [photo.person_id, ...faces.map((face) => face.person_id), ...avatars];
+		await advancePeople(
+			tx,
+			at,
+			owners.filter((id) => id !== null),
+		);
 		await recordChange(tx, at, {
 			groupId: newId(),
 			actor,
@@ -1204,12 +1207,13 @@ export async function removeUnmatchedFace(ctx: AppContext, faceId: string, actor
 			throw new AppError("conflict", "This face is no longer unmatched");
 		}
 		const personId = face.person_id;
-		await tx
+		const cleared = await tx
 			.updateTable("person")
 			.set({ avatar_face_id: null })
 			.where("avatar_face_id", "=", faceId)
+			.returning("id")
 			.execute();
-		await tx.updateTable("person").set({ updated_at: at }).where("id", "=", personId).execute();
+		await advancePeople(tx, at, [personId, ...cleared.map((row) => row.id)]);
 		await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(face.id) }, "dismissed", {
 			reason: "face_deleted",
 		});

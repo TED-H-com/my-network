@@ -8,7 +8,8 @@ import type { OrgKind } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
 import { containsPattern, likeEscaped } from "../db/util.ts";
-import { recordChange } from "./changelog.ts";
+import { latestMerge, recordChange } from "./changelog.ts";
+import { nextUpdatedAt } from "./edit-version.ts";
 import { currentPersonId } from "./merge.ts";
 import { loadPersonDetails, loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
@@ -328,6 +329,10 @@ export function listPeople(ctx: ListContext, query: PeopleQuery): Promise<Person
 export async function getPerson(db: Queryable, id: string): Promise<PersonDetail> {
 	const [detail] = await loadPersonDetails(db, [await currentPersonId(db, id)]);
 	if (detail === undefined) throw new AppError("not_found", "Person not found");
+	if (id !== detail.id) {
+		const merge = await latestMerge(db, id, "merge").executeTakeFirst();
+		if (merge) detail.mergeId = merge.group_id;
+	}
 	return detail;
 }
 
@@ -382,7 +387,7 @@ export async function markContacted(
 	await ctx.db.transaction().execute(async (tx) => {
 		const person = await tx
 			.selectFrom("person")
-			.select(["status", "last_contacted_date"])
+			.select(["status", "last_contacted_date", "updated_at"])
 			.where("id", "=", personId)
 			.executeTakeFirst();
 		if (person === undefined) throw new AppError("not_found", "Person not found");
@@ -391,7 +396,7 @@ export async function markContacted(
 		}
 		await tx
 			.updateTable("person")
-			.set({ last_contacted_date: day, updated_at: at })
+			.set({ last_contacted_date: day, updated_at: nextUpdatedAt(at, person.updated_at) })
 			.where("id", "=", personId)
 			.execute();
 		const groupId = newId();

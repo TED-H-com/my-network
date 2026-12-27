@@ -78,7 +78,6 @@ export const overviewApi = {
 			reviewAnswerResultSchema,
 			jsonBody("POST", reviewAnswerSchema.parse(answer)),
 		),
-	unmergePerson: (id: string) => request(`/api/people/${id}/unmerge`, mergeResultSchema, post),
 	findFaces(photo: File) {
 		const body = new FormData();
 		body.append("photo", photo);
@@ -101,8 +100,12 @@ export const overviewApi = {
 	deleteOrganization: (id: string) => requestNoContent(`${organizations}/${id}`, remove),
 	mergeOrganization: (id: string, mergedId: string) =>
 		request(`${organizations}/${id}/merge`, mergeResultSchema, jsonBody("POST", { mergedId })),
-	unmergeOrganization: (id: string) =>
-		request(`${organizations}/${encodeURIComponent(id)}/unmerge`, mergeResultSchema, post),
+	unmergeOrganization: ({ id, mergeId }: { id: string; mergeId: string }) =>
+		request(
+			`${organizations}/${encodeURIComponent(id)}/unmerge`,
+			mergeResultSchema,
+			jsonBody("POST", { mergeId }),
+		),
 	tags: () => request(tags, tagListSchema),
 	saveTag: (id: string | undefined, save: TagSave) =>
 		request(

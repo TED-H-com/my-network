@@ -20,6 +20,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson, useReview, useSettings } from "../../data/overview.ts";
+import { peopleApi } from "../../data/people.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Avatar,
@@ -633,7 +634,7 @@ function Question({
 				{ duration: 200, easing: "ease-out" },
 			);
 	}, [position]);
-	const undo = useChange(overviewApi.unmergePerson, (result) =>
+	const undo = useChange(peopleApi.unmerge, (result) =>
 		toast.success(t(result.googleContactDeleted ? "people.undoGoogleDeleted" : "overview.undone")),
 	);
 	const change = useChange(
@@ -643,13 +644,16 @@ function Question({
 			const pair = reviewPayloadSchemas.duplicate_person.parse(item.payload);
 			if (pair.scope !== "pair") return;
 			const merged = pair.personIds.find((id) => id !== answer.keepPersonId);
-			if (merged && result.personId === answer.keepPersonId)
+			const { mergeId } = result.item;
+			if (merged && mergeId && result.personId === answer.keepPersonId)
 				toast.success(<Link href={`/people/${merged}`}>{t("overview.merged")}</Link>, {
 					durationMs: 12000,
 					action: {
 						label: t("overview.undo"),
 						onClick: () => {
-							void undo.mutateAsync(merged).catch((error: Error) => toast.error(error.message));
+							void undo
+								.mutateAsync({ mergedId: merged, mergeId })
+								.catch((error: Error) => toast.error(error.message));
 						},
 					},
 				});

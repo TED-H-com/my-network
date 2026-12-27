@@ -241,8 +241,8 @@ describe("people over HTTP", () => {
 			{ type: "person", personId: mergedId },
 			{ type: "review" },
 		]);
-		expect(merged).toEqual({ keptId, mergedId });
-		expect(mergeResultSchema.parse(merged)).toEqual({ keptId, mergedId });
+		expect(merged).toEqual({ keptId, mergedId, mergeId: expect.any(String) });
+		expect(mergeResultSchema.parse(merged)).toEqual(merged);
 		expect((await get(mergedId)).id).toBe(keptId);
 		expect((await list("")).total).toBe(1);
 		const undone = await post(`/${mergedId}/unmerge`);
@@ -332,7 +332,17 @@ describe("people over HTTP", () => {
 		expect((await get(p.id)).identities).toHaveLength(1);
 		expect((await post(undo, { baseUpdatedAt: p.updatedAt })).status).toBe(409);
 		expect((await post(undo, { baseUpdatedAt: result.updatedAt })).status).toBe(200);
-		expect((await get(p.id)).identities).toEqual(p.identities);
+		const restored = await get(p.id);
+		expect(restored.identities).toEqual(p.identities);
+		const again = roleMergeResultSchema.parse(
+			await (await post(merge, { mergedId, baseUpdatedAt: restored.updatedAt })).json(),
+		);
+		expect(again.mergeId).toEqual(expect.any(String));
+		expect(again.mergeId).not.toBe(result.mergeId);
+		// Reloading the first undo link supplies a fresh person version but the original merge id.
+		const retry = (mergeId?: string) => post(undo, { baseUpdatedAt: again.updatedAt, mergeId });
+		expect((await retry(result.mergeId)).status).toBe(409);
+		expect((await retry(again.mergeId)).status).toBe(200);
 	});
 
 	const actions = ["contacted", "archive", "restore", "merge", "unmerge", "tag-suggestions"];
