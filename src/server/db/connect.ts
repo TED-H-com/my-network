@@ -16,6 +16,7 @@ import {
 	StorableTextPlugin,
 } from "./postgres.ts";
 import type { Database, Db, SqlDialect } from "./schema.ts";
+import { startupTransaction } from "./util.ts";
 
 export interface DatabaseHandle {
 	db: Db;
@@ -160,9 +161,9 @@ export function migrateToLatest(handle: DatabaseHandle): Promise<string[]> {
 	return migrateTo(handle);
 }
 
-export async function migrateTo(handle: DatabaseHandle, version?: string): Promise<string[]> {
+function migratorFor(handle: DatabaseHandle) {
 	const migrations = buildMigrations(handle.dialect);
-	const migrator = new Migrator({
+	return new Migrator({
 		// Postgres is told to store text and numbers the way SQLite does; see `postgres.ts`.
 		db:
 			handle.dialect === "postgres"
@@ -171,6 +172,26 @@ export async function migrateTo(handle: DatabaseHandle, version?: string): Promi
 		provider: { getMigrations: async () => migrations },
 		...(handle.schema === null ? {} : { migrationTableSchema: handle.schema }),
 	});
+}
+
+export async function migrateTo(handle: DatabaseHandle, version?: string): Promise<string[]> {
+	const migrator = migratorFor(handle);
+	// Kysely's SQLite migration lock only covers one connection. If an upgrade
+	// is pending, have the migrator re-read its history under the file's writer
+	// lock. Still let it validate the history on a fully migrated database.
+	if (
+		handle.dialect === "sqlite" &&
+		(version !== undefined ||
+			(await migrator.getMigrations()).some((migration) => !migration.executedAt))
+	) {
+		return startupTransaction(handle.db, (db) =>
+			runMigrations(migratorFor({ ...handle, db }), version),
+		);
+	}
+	return runMigrations(migrator, version);
+}
+
+async function runMigrations(migrator: Migrator, version?: string): Promise<string[]> {
 	const { error, results } =
 		version === undefined ? await migrator.migrateToLatest() : await migrator.migrateTo(version);
 	if (error !== undefined) {

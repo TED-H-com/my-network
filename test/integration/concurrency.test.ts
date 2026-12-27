@@ -306,7 +306,9 @@ describe.skipIf(TEST_DIALECT !== "postgres")("processes that share a Postgres sc
 			}),
 		).rejects.toThrow(/division by zero/);
 
-		expect(await db.selectFrom("setting").select("key").execute()).toEqual([]);
+		expect(
+			await db.selectFrom("setting").select("key").where("key", "=", "half").execute(),
+		).toEqual([]);
 		await db
 			.transaction()
 			.execute((tx) =>
@@ -315,6 +317,8 @@ describe.skipIf(TEST_DIALECT !== "postgres")("processes that share a Postgres sc
 					.values({ key: "whole", value_json: "1", updated_at: at })
 					.execute(),
 			);
-		expect(await db.selectFrom("setting").select("key").execute()).toEqual([{ key: "whole" }]);
+		expect(
+			await db.selectFrom("setting").select("key").where("key", "in", ["half", "whole"]).execute(),
+		).toEqual([{ key: "whole" }]);
 	});
 });

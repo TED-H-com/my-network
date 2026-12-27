@@ -61,12 +61,12 @@ describe("asking for people in your own words", () => {
 
 	async function open(env: Record<string, string> = {}, at = "2026-12-26T09:00:00.000Z") {
 		clock = Date.parse(at);
-		logged.length = 0;
 		runtime = await createTestRuntime(
 			{ MYNETWORK_TIME_ZONE: "Asia/Taipei", ...env },
 			{ now: () => new Date(clock), log },
 		);
 		ctx = runtime.ctx;
+		logged.length = 0;
 	}
 
 	afterEach(async () => {

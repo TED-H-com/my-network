@@ -20,7 +20,7 @@ type Ctx = Pick<AppContext, "db" | "now">;
 
 const toTag = (row: TagTable): Tag => ({ id: row.id, name: row.name, category: row.category });
 
-// A legacy tag may have a uniqueness suffix when both spellings existed before 0003.
+// A legacy tag may have a uniqueness suffix when both spellings existed before folding.
 // Strip it even if the other tag has since been deleted or renamed.
 export const tagNameKey = sql<string>`replace(name_key, ${"\n"} || id, '')`;
 
@@ -167,7 +167,7 @@ export async function updateTag(ctx: Ctx, id: string, tag: TagSave, actor: strin
 		const stored = await loadTag(tx, id);
 		const name = tag.name.trim();
 		if (stored.name === name && stored.category === tag.category) return toTag(stored);
-		// Two legacy spellings of one name may coexist (see 0003_search_fold). Respelling either
+		// Two legacy spellings of one name may coexist (see search-fold.ts). Respelling either
 		// within that group adds no new clash; only the other tag's exact name does.
 		const respelling = stored.category === tag.category && matchKey(stored.name) === matchKey(name);
 		const clash = await findByName(tx, tag.category, name);

@@ -39,6 +39,8 @@ const original = new Map<string, Buffer>();
 
 beforeAll(async () => {
 	source = await createTestRuntime();
+	// Keep the damaged fixture a single setting row, as in the initial schema tests.
+	await source.ctx.db.deleteFrom("setting").execute();
 	path = join(source.dataDir, "damaged.zip");
 	await source.ctx.db
 		.insertInto("setting")
@@ -126,11 +128,14 @@ async function changeManifest(change: (copy: BackupManifest) => void) {
 async function refused(error: object) {
 	const target = await createTestRuntime();
 	try {
+		const settings = await target.ctx.db.selectFrom("setting").selectAll().execute();
 		using stage = vi.spyOn(target.ctx, "withStaging");
 		await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject(error);
 		expect(stage).not.toHaveBeenCalled();
 		for (const { name } of BACKUP_TABLES)
-			expect(await target.ctx.db.selectFrom(name).selectAll().execute()).toEqual([]);
+			expect(await target.ctx.db.selectFrom(name).selectAll().execute()).toEqual(
+				name === "setting" ? settings : [],
+			);
 		expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
 	} finally {
 		await target.dispose();
@@ -184,9 +189,10 @@ it("detects one changed table byte before touching the target, while inspection 
 	});
 	const target = await createTestRuntime();
 	try {
+		const settings = await target.ctx.db.selectFrom("setting").selectAll().execute();
 		await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject(invalid);
 		expect(await target.ctx.blobs.exists(key)).toBe(false);
-		expect(await target.ctx.db.selectFrom("setting").selectAll().execute()).toEqual([]);
+		expect(await target.ctx.db.selectFrom("setting").selectAll().execute()).toEqual(settings);
 	} finally {
 		await target.dispose();
 	}

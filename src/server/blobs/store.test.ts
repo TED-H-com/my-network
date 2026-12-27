@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { removeBuckets, supabaseAdmin, TEST_SUPABASE } from "../../../test/helpers/supabase.ts";
 import { AppError } from "../../shared/errors.ts";
-import { openSqlite } from "../db/connect.ts";
+import { migrateToLatest, openSqlite } from "../db/connect.ts";
 import { createLogger } from "../log.ts";
 import { type BlobStore, FsBlobStore, sha256Hex } from "./store.ts";
 import { SupabaseBlobStore } from "./supabase.ts";
@@ -279,7 +279,11 @@ describe("the store of a runtime", () => {
 		MYNETWORK_SUPABASE_BUCKET: "cards",
 	};
 	// Which records these runtimes have is beside the point: an empty database in memory.
-	const database = async () => openSqlite(":memory:");
+	const database = async () => {
+		const handle = openSqlite(":memory:");
+		await migrateToLatest(handle);
+		return handle;
+	};
 	let runtime: TestRuntime | null = null;
 
 	afterEach(async () => {

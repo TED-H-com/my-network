@@ -1,8 +1,18 @@
 import { sql } from "kysely";
-import { matchKey, organizationKey } from "../../shared/bilingual.ts";
-import { organizationSearchText } from "../domain/organizations.ts";
-import { personSearchRows } from "../domain/people-read.ts";
+import { type Bilingual, matchKey, organizationKey } from "../../shared/bilingual.ts";
 import type { Queryable } from "./schema.ts";
+
+// Bump whenever the fold, its dictionaries or the fields in search text change.
+export const SEARCH_KEY_VERSION = 1;
+export const SEARCH_KEY_OPENCC_VERSION = "1.4.2";
+
+interface SearchReaders {
+	organizationSearchText(name: Bilingual, website: string, note: string): string;
+	personSearchRows(
+		db: Queryable,
+		ids: readonly string[],
+	): Promise<{ id: string; name: Bilingual; search_text: string }[]>;
+}
 
 // Three CASE expressions and one IN list use at most seven parameters per row.
 const batchSize = 120;
@@ -26,7 +36,11 @@ function byId<T extends { id: string }>(rows: T[], value: (row: T) => string) {
 }
 
 /** Upgrade derived fields only, including archived and merged records. */
-export async function rebuildSearchKeys(db: Queryable): Promise<void> {
+export async function rebuildSearchKeys(
+	db: Queryable,
+	{ organizationSearchText, personSearchRows }: SearchReaders,
+): Promise<number> {
+	let count = 0;
 	for await (const ids of batches(db, "tag")) {
 		const tags = await db
 			.selectFrom("tag")
@@ -51,6 +65,7 @@ export async function rebuildSearchKeys(db: Queryable): Promise<void> {
 			owners.set(group, tag.id);
 			return key;
 		});
+		count += tags.length;
 		await db.updateTable("tag").set({ name_key }).where("id", "in", ids).execute();
 	}
 
@@ -62,6 +77,7 @@ export async function rebuildSearchKeys(db: Queryable): Promise<void> {
 			.where("kind", "in", ["address", "other"])
 			.execute();
 		if (!rows.length) continue;
+		count += rows.length;
 		await db
 			.updateTable("contact_point")
 			.set({ normalized: byId(rows, (row) => matchKey(row.value || row.value_latin)) })
@@ -75,6 +91,7 @@ export async function rebuildSearchKeys(db: Queryable): Promise<void> {
 
 	for await (const ids of batches(db, "organization")) {
 		const rows = await db.selectFrom("organization").selectAll().where("id", "in", ids).execute();
+		count += rows.length;
 		await db
 			.updateTable("organization")
 			.set({
@@ -94,6 +111,7 @@ export async function rebuildSearchKeys(db: Queryable): Promise<void> {
 
 	for await (const ids of batches(db, "person")) {
 		const rows = await personSearchRows(db, ids);
+		count += rows.length;
 		await db
 			.updateTable("person")
 			.set({
@@ -104,4 +122,5 @@ export async function rebuildSearchKeys(db: Queryable): Promise<void> {
 			.where("id", "in", ids)
 			.execute();
 	}
+	return count;
 }
