@@ -26,6 +26,7 @@ import type {
 import { chunk, groupBy, inChunks, writeTransaction } from "../db/util.ts";
 import { restoreSharedLink } from "../google/links.ts";
 import {
+	combinedReviewHash,
 	conflictHash,
 	googlePerson,
 	identifyLink,
@@ -740,12 +741,16 @@ async function googleReviewState(
 		return { fingerprint: hash.digest("hex"), payload };
 	}
 	hash.update(JSON.stringify(link));
-	const payload = reviewPayload(row, "google_conflict");
-	if (link.resource_name !== payload.resourceName || !payload.proposalHash) return null;
+	const payload = reviewPayload(row, row.kind);
+	if (link.resource_name !== payload.resourceName || !payload.proposalHash || !payload.previewHash)
+		return null;
 	const [person] = await loadPersonDetails(tx, [personId]);
 	if (!person) return null;
 	const mapped = googlePerson(person, (await readSetting(tx, "preferences")).language);
-	const answerHash = conflictHash(mapped, payload.proposalHash);
+	const answerHash = combinedReviewHash(
+		conflictHash(mapped, payload.proposalHash),
+		payload.previewHash,
+	);
 	if (!restoring && payload.hash !== answerHash) return null;
 	hash.update(JSON.stringify({ ...mapped, updatedAt: undefined }));
 	hash.update(JSON.stringify({ ...payload, deferred: undefined }));

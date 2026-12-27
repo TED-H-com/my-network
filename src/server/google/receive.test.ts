@@ -5,9 +5,14 @@ import { waitFor } from "../../../tools/mock-upstream/testkit.ts";
 import { editFromDetail, personEditSchema } from "../../shared/edit.ts";
 import { localDate } from "../../shared/ids.ts";
 import { archivePerson } from "../domain/lifecycle.ts";
-import { mergePeople } from "../domain/merge.ts";
+import {
+	googleDeleteKey,
+	mergePeople,
+	pendingDeleteKey,
+	undoMergePeople,
+} from "../domain/merge.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
-import { reviewPayload } from "../domain/review.ts";
+import { getReviewRow, reviewPayload } from "../domain/review.ts";
 import { answerReviewItem } from "../domain/review-actions.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { createTag } from "../domain/tags.ts";
@@ -22,6 +27,7 @@ import {
 	queueSend,
 } from "./jobs.ts";
 import * as linkActions from "./links.ts";
+import { linkIdentity } from "./mapping.ts";
 import { runReceive } from "./receive.ts";
 import { exclusiveGoogle, startOverGoogle } from "./sync.ts";
 
@@ -81,6 +87,236 @@ async function question() {
 	};
 	return { id, action, payload, choose };
 }
+async function addOther(latin = "Alex") {
+	return savePerson(fixture().ctx, null, { edit: person({ latin }), baseUpdatedAt: null }, "owner");
+}
+
+async function mergeAndUndo(personId: string) {
+	const { ctx, control } = fixture();
+	const original = await question();
+	const keeper = await addOther();
+	const requests = control.requests.length;
+	await mergePeople(ctx, keeper.id, personId, "owner");
+	expect((await getReviewRow(ctx.db, original.id)).status).toBe("dismissed");
+	await undoMergePeople(ctx, personId, "owner");
+	expect(control.requests).toHaveLength(requests);
+	expect(await getReviewRow(ctx.db, original.id)).toMatchObject({
+		status: "open",
+		person_id: personId,
+		kind: original.action,
+		resolution_json: null,
+		resolved_at: null,
+	});
+	const restored = await question();
+	expect(restored.id).toBe(original.id);
+	expect(restored.payload.hash).not.toBe(original.payload.hash);
+	expect(restored.payload).toEqual({ ...original.payload, hash: restored.payload.hash });
+	return restored;
+}
+
+async function phoneUpdate() {
+	const data = await setup();
+	data.patch({ phoneNumbers: [phone] });
+	await receive();
+	const update = await question();
+	expect(update.action).toBe("google_update");
+	return { ...data, update };
+}
+
+it.each(["keep_mine", "take_google"] as const)(
+	"accepts %s on the first attempt after undo restores an incoming update",
+	async (decision) => {
+		const { first, detail, google, resource, ctx } = await phoneUpdate();
+		const restored = await mergeAndUndo(first.id);
+		await restored.choose(decision);
+		expect((await getReviewRow(ctx.db, restored.id)).status).toBe("resolved");
+		const take = decision === "take_google";
+		expect((await detail()).contacts).toMatchObject(take ? [{ value: "+886912345678" }] : []);
+		expect(google.contacts.get(resource)?.phoneNumbers).toEqual(take ? [phone] : []);
+	},
+);
+
+it("keeps a deferred update open and skips sending the restored person", async () => {
+	const { first, update, google, resource } = await phoneUpdate();
+	await update.choose("later");
+	const restored = await mergeAndUndo(first.id);
+	expect(restored.payload.deferred).toBe(true);
+	expect(await send()).toMatchObject({ skipped: 1 });
+	expect((await question()).payload).toEqual(restored.payload);
+	expect(google.contacts.get(resource)?.phoneNumbers).toEqual([phone]);
+});
+
+it.each(["local", "Google"])("refuses a restored update after a %s edit", async (side) => {
+	const { first, ctx, detail, patch, google, resource } = await phoneUpdate();
+	const restored = await mergeAndUndo(first.id);
+	if (side === "local") {
+		const current = await detail();
+		await savePerson(
+			ctx,
+			first.id,
+			{
+				edit: { ...editFromDetail(current), nickname: "Edited" },
+				baseUpdatedAt: current.updatedAt,
+			},
+			"owner",
+		);
+	} else patch({ phoneNumbers: [{ ...phone, type: "Home" }] });
+	const local = await detail();
+	const remote = google.contacts.get(resource);
+	await expect(
+		restored.choose(side === "local" ? "take_google" : "keep_mine"),
+	).rejects.toMatchObject({ code: "conflict" });
+	expect(await detail()).toEqual(local);
+	expect(google.contacts.get(resource)).toEqual(remote);
+	expect((await question()).payload.hash).not.toBe(restored.payload.hash);
+});
+
+it.each(["send", "receive"])(
+	"takes the restored %s conflict on the first attempt",
+	async (source) => {
+		const { ctx, first, patch, detail } = await setup(
+			person({ latin: "Taylor" }, { nickname: "T" }),
+		);
+		await savePerson(
+			ctx,
+			first.id,
+			{
+				edit: { ...editFromDetail(first), nickname: "Mine" },
+				baseUpdatedAt: first.updatedAt,
+			},
+			"owner",
+		);
+		patch({ nicknames: [{ value: "Theirs" }], phoneNumbers: [phone] });
+		if (source === "send") await send();
+		else await receive();
+		const restored = await mergeAndUndo(first.id);
+		expect(restored.action).toBe("google_conflict");
+		const preview = source === "send" ? restored.payload.take : restored.payload.received;
+		expect(preview?.after.nickname).toEqual({ entries: [{ value: "Theirs" }] });
+		await restored.choose("take_google");
+		expect(await detail()).toMatchObject({
+			nickname: "Theirs",
+			contacts: source === "send" ? [] : [{ value: "+886912345678" }],
+		});
+	},
+);
+
+it("refreshes a keeper's incoming update on the first answer after a merge", async () => {
+	const { first, ctx, update, detail } = await phoneUpdate();
+	await mergePeople(ctx, first.id, (await addOther()).id, "owner");
+	expect((await question()).payload.hash).toBe(update.payload.hash);
+	await expect(update.choose("take_google")).rejects.toMatchObject({ code: "conflict" });
+	expect((await detail()).contacts).toEqual([]);
+	const refreshed = await question();
+	expect(refreshed.payload.hash).not.toBe(update.payload.hash);
+	await refreshed.choose("take_google");
+	expect((await detail()).contacts).toMatchObject([{ value: "+886912345678" }]);
+});
+
+it("leaves an update without a stored preview hash dismissed on undo", async () => {
+	const { first, ctx, update } = await phoneUpdate();
+	const legacy = { ...update.payload };
+	delete legacy.previewHash;
+	await ctx.db
+		.updateTable("review_item")
+		.set({ payload_json: JSON.stringify(legacy) })
+		.where("id", "=", update.id)
+		.execute();
+	await mergePeople(ctx, (await addOther()).id, first.id, "owner");
+	await undoMergePeople(ctx, first.id, "owner");
+	expect((await getReviewRow(ctx.db, update.id)).status).toBe("dismissed");
+});
+
+async function legacyLink() {
+	const data = await setup();
+	const baseline = JSON.parse(data.link.baseline_json);
+	delete baseline.linkId;
+	await data.ctx.db
+		.updateTable("google_link")
+		.set({ baseline_json: JSON.stringify(baseline) })
+		.where("person_id", "=", data.first.id)
+		.execute();
+	return data;
+}
+
+it("accepts a restored update when merge assigned the link its first identity", async () => {
+	const { first, patch, detail } = await legacyLink();
+	patch({ phoneNumbers: [phone] });
+	await receive();
+	await (await mergeAndUndo(first.id)).choose("take_google");
+	expect((await detail()).contacts).toMatchObject([{ value: "+886912345678" }]);
+});
+
+it.each(["keep_mine", "take_google"] as const)(
+	"preserves a link identity assigned by merge through receive and %s",
+	async (decision) => {
+		const { ctx, first, link, patch } = await legacyLink();
+		const keeper = await addOther("Taylor");
+		await mergePeople(ctx, keeper.id, first.id, "owner");
+		const identity = async () => linkIdentity((await links())[0]?.baseline_json ?? "");
+		const id = await identity();
+		expect(id).toBeTruthy();
+		patch({ phoneNumbers: [phone] });
+		await receive();
+		expect(await identity()).toBe(id);
+		await (await question()).choose(decision);
+		expect(await identity()).toBe(id);
+		await undoMergePeople(ctx, first.id, "owner");
+		expect(await links()).toMatchObject([
+			{ person_id: first.id, resource_name: link.resource_name },
+		]);
+	},
+);
+
+it("supersedes an incoming update when a send discovers two owners of a renamed contact", async () => {
+	const { google, resource, patch, ctx } = await setup();
+	const other = await addOther();
+	await send();
+	const peer = (await links()).find((row) => row.person_id === other.id);
+	if (!peer) throw new Error("Expected second link");
+	patch({ phoneNumbers: [phone] });
+	await receive();
+	const update = await question();
+	expect(update.action).toBe("google_update");
+	google.fold(peer.resource_name, google.rename(resource));
+	expect(await send()).toMatchObject({ skipped: 1, conflicts: 1 });
+	expect((await getReviewRow(ctx.db, update.id)).status).toBe("dismissed");
+	expect(await open()).toMatchObject([{ kind: "google_deleted" }, { kind: "google_deleted" }]);
+});
+
+it.each(["fresh", "pending"] as const)(
+	"ignores a merged contact with a %s delete reservation on full and incremental reads",
+	async (reservation) => {
+		const { ctx, first, google, resource } = await setup();
+		const keeper = await addOther();
+		await send();
+		await mergePeople(ctx, keeper.id, first.id, "owner");
+		await send();
+		const before = await open();
+		expect(before).toMatchObject([{ kind: "google_merged" }]);
+		const key = reservation === "fresh" ? googleDeleteKey(first.id) : pendingDeleteKey(first.id);
+		await ctx.db
+			.insertInto("auth_secret")
+			.values({
+				key,
+				value_json: before[0]?.payload_json ?? "",
+				updated_at: ctx.now().toISOString(),
+			})
+			.execute();
+		const renamed = google.rename(resource);
+		google.edit(renamed, { phoneNumbers: [phone] });
+		expect(await receive()).toMatchObject({ unlinked: 0, changed: 0, deleted: 0 });
+		google.deleteContact(renamed);
+		expect(await receive()).toMatchObject({ changed: 0, deleted: 0 });
+		expect(await open()).toEqual(before);
+		await expect(undoMergePeople(ctx, first.id, "owner")).rejects.toMatchObject({
+			details: {
+				reason: reservation === "fresh" ? "google_delete_in_progress" : "google_delete_unconfirmed",
+			},
+		});
+	},
+);
+
 it("reviews just the added work phone and restores the previous edit from one log entry", async () => {
 	const { first, patch, ctx, detail, google, resource } = await setup(
 		person(

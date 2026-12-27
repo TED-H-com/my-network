@@ -465,6 +465,12 @@ export function conflictHash(mapped: Mapped, proposalHash: string) {
 	return reviewHash({ mapped, proposalHash });
 }
 
+// Undo can rebind the person to a new edit version without reading Google.
+// Answering still rebuilds the preview from the current copies.
+export function combinedReviewHash(personHash: string, previewHash: string) {
+	return reviewHash({ personHash, previewHash });
+}
+
 export function linkIdentity(previous: string) {
 	const { linkId } = readBaseline(previous);
 	return typeof linkId === "string" ? linkId : undefined;

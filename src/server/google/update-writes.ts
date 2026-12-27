@@ -227,7 +227,10 @@ export class UpdateWrites {
 		}
 		for (const [ids, kind] of [
 			[this.conflicts, "google_deleted"],
-			[[...this.deleted, ...this.shared], "google_conflict"],
+			[this.deleted, "google_conflict"],
+			// A rename can reveal a second owner outside this send, kept out by an
+			// incoming update. Only the ownership question applies to it now.
+			[this.shared, ["google_conflict", "google_update"]],
 		] as const) {
 			for (const personId of chunk(ids))
 				await closeReviewItems(tx, at, { personId, kind }, "dismissed", { reason: "superseded" });
