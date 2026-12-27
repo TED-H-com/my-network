@@ -339,6 +339,8 @@ vCard 私人中繼資料。首次傳送會新增聯絡人，即使曾手動匯�
 在 設定 → API 權杖 建立權杖，或執行 `mynetwork token create <名稱> [--scope read|write]`。權杖以雜湊值保存；唯讀權杖
 不能修改任何資料。
 
+[HTTP API 參考手冊](docs/api.zh-TW.md)列出所有路徑及各自所需的權限。
+
 ```sh
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 ```

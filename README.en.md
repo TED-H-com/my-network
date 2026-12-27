@@ -388,6 +388,8 @@ If either target is out of reach, there is no suggestion. Only **Use suggested v
 Create a token in Settings → API tokens or with `mynetwork token create <name> [--scope read|write]`. Tokens are
 stored hashed; a read token cannot change anything.
 
+The [HTTP API reference](docs/api.md) lists every route and who can call it.
+
 ```sh
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 ```
