@@ -1450,3 +1450,24 @@ it.each(["preview", "apply"])(
 		expect(await stored()).toHaveLength(applying ? 0 : 1);
 	},
 );
+
+it("refuses permanent deletion while applying a Google import", async () => {
+	const { ctx, control } = fixture();
+	const saved = await savePerson(
+		ctx,
+		null,
+		{ edit: person({ latin: "Local" }), baseUpdatedAt: null },
+		"owner",
+	);
+	const { running } = await holdApply();
+	try {
+		await expect(
+			deletePerson(ctx, saved.id, { deleteCards: false }, "owner"),
+		).rejects.toMatchObject({ code: "busy", details: { reason: "google_busy" } });
+	} finally {
+		control.release("apply");
+		await running;
+	}
+	await deletePerson(ctx, saved.id, { deleteCards: false }, "owner");
+	expect(await links()).toHaveLength(1);
+});

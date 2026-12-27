@@ -418,6 +418,8 @@ finish before answering again, undoing the merge or permanently deleting the peo
 is uncertain, send again or answer the question in Review to check whether the contact is gone.
 If you stopped sending a contact, merging and undoing keep that choice. You won’t be asked to delete it.
 
+While Google Contacts sync is running, you can’t undo a contact or role merge or permanently delete a contact. Try again when sync finishes.
+
 Undo restores unanswered Google questions that still apply, including **Decide later**. It closes send and receive
 questions that show merged values. The next send or receive asks again if needed.
 If you then permanently delete the other contact, the next send replaces an unchanged merged note in Google

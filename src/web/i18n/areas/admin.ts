@@ -65,7 +65,7 @@ export const adminZh = {
 		"上次新增的 {count} 筆聯絡人無法確認結果。請先檢查 Google 聯絡人，重試可能會產生重複資料。",
 	googleCounts:
 		"新增 {created} · 更新 {updated} · 未變更 {unchanged} · 略過 {skipped} · 待確認 {conflicts} · 失敗 {failed}",
-	googleBusy: "正在傳送至 Google 聯絡人，請等傳送完成後再試一次。",
+	googleBusy: "正在同步 Google 聯絡人，請等同步完成後再試一次。",
 	googleError: "操作失敗。請檢查連線和 Google 存取權，再試一次。",
 	googleQuota: "已達 Google 速率限制，請稍後再試。",
 	googleMissing: "在 Google 找不到已連結的聯絡人。",
@@ -525,7 +525,7 @@ export const adminEn = {
 		"The last batch of {count} new contacts could not be confirmed. Check Google Contacts first. Retrying may create duplicates.",
 	googleCounts:
 		"Created {created} · Updated {updated} · Unchanged {unchanged} · Skipped {skipped} · Review {conflicts} · Failed {failed}",
-	googleBusy: "A Google Contacts send is running. Try again when it finishes.",
+	googleBusy: "Google Contacts sync is running. Try again when it finishes.",
 	googleError:
 		"The operation failed. Check your connection and Google permissions, then try again.",
 	googleQuota: "Google rate limit reached. Try again later.",

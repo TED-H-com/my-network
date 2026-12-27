@@ -1593,3 +1593,86 @@ it("hides a legacy per-receive count until a full read supplies its date", async
 	await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", run);
 	expect((await googleStatus(ctx)).lastReceive).not.toHaveProperty("unlinked");
 });
+
+it.each(["sequential", "running", "expired"])(
+	"asks again after undo clears the receive token (%s)",
+	async (when) => {
+		const { ctx, first, control, patch, advance, resource, google } = await setup(
+			person({ latin: "Keeper" }, { contacts: [contact("mobile", "0912-111-222")] }),
+		);
+		const source = await savePerson(
+			ctx,
+			null,
+			{
+				edit: person({ latin: "Source" }, { contacts: [contact("mobile", "0911-555-666")] }),
+				baseUpdatedAt: null,
+			},
+			"owner",
+		);
+		await mergePeople(ctx, first.id, source.id, "owner");
+		expect(await send()).toMatchObject({ updated: 1 });
+		const rows = google.contacts.get(resource)?.phoneNumbers as Array<Record<string, unknown>>;
+		patch({
+			phoneNumbers: rows.map((row) =>
+				row.value === "+886911555666" ? { ...row, value: "+886933777888" } : row,
+			),
+		});
+		expect(await receive()).toMatchObject({ changed: 1 });
+		expect((await open()).map((q) => q.kind)).toEqual(["google_update"]);
+		expect((await state()).syncToken).toBeTruthy();
+		const undo = () => undoMergePeople(ctx, source.id, "owner");
+		const paths = () => control.requests.slice(-3).map((r) => r.path);
+		const listing = ["/token", path, "/v1/contactGroups"];
+		if (when !== "sequential") {
+			control.enqueue({}, {}, { hold: "labels" });
+			const { id } = await queueReceive(ctx);
+			await ctx.db.updateTable("job").set({ max_attempts: 1 }).where("id", "=", id).execute();
+			const running = googleWorker(ctx).idle();
+			await held(control, "labels");
+			try {
+				expect(paths()).toEqual(listing);
+				if (when === "expired") {
+					advance(46_000);
+					await undo();
+				} else
+					await expect(undo()).rejects.toMatchObject({
+						code: "busy",
+						details: { reason: "google_busy" },
+					});
+			} finally {
+				control.release("labels");
+				await running;
+			}
+		}
+		if (when !== "expired") await undo();
+		expect(await open()).toEqual([]);
+		expect((await state()).syncToken).toBeUndefined();
+		expect(await receive()).toMatchObject({ changed: 1 });
+		expect(paths()).toEqual(listing);
+	},
+);
+
+it("rejects a receive if the stored token changed during listing even with a live lease", async () => {
+	const { ctx, control, patch } = await setup();
+	await receive();
+	patch({ phoneNumbers: [phone] });
+	control.enqueue({}, {}, { hold: "labels" });
+	const { id } = await queueReceive(ctx);
+	await ctx.db.updateTable("job").set({ max_attempts: 1 }).where("id", "=", id).execute();
+	const running = googleWorker(ctx).idle();
+	await held(control, "labels");
+	try {
+		await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
+			...(await state()),
+			syncToken: undefined,
+			syncParams: undefined,
+		});
+	} finally {
+		control.release("labels");
+		await running;
+	}
+	expect((await state()).syncToken).toBeUndefined();
+	expect((await state()).lastReceive?.reason).toBe("google_busy");
+	expect(await open()).toEqual([]);
+	expect(await receive()).toMatchObject({ changed: 1 });
+});

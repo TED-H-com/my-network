@@ -18,7 +18,7 @@ export const googleOptionsInputSchema = googleOptionValuesSchema.extend({
 	base: googleOptionValuesSchema.refine(({ tagIds }) => tagIds?.length !== 0).nullable(),
 });
 export type GoogleOptions = z.infer<typeof googleOptionsSchema>;
-export const googleBusyMessage = "A Google Contacts send is running. Try again when it finishes.";
+export const googleBusyMessage = "Google Contacts sync is running. Try again when it finishes.";
 export const googleResultSchema = z.object({
 	jobId: z.string(),
 	at: z.string(),
@@ -31,7 +31,10 @@ export const googleResultSchema = z.object({
 	cancelled: z.boolean(),
 	error: z.enum(ERROR_CODES).nullable(),
 	reason: z.literal("google_busy").optional(),
-	message: z.literal(googleBusyMessage).optional(),
+	// Older installations stored the send-specific wording in run history.
+	message: z
+		.literal([googleBusyMessage, "A Google Contacts send is running. Try again when it finishes."])
+		.optional(),
 	httpStatus: z.number().nullable(),
 });
 export type GoogleResult = z.infer<typeof googleResultSchema>;

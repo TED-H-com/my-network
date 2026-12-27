@@ -25,6 +25,7 @@ import type {
 	Tx,
 } from "../db/schema.ts";
 import { chunk, groupBy, inChunks, writeTransaction } from "../db/util.ts";
+import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { restoreSharedLink } from "../google/links.ts";
 import {
 	combinedReviewHash,
@@ -1385,7 +1386,12 @@ interface UndoNotices {
 	keptRejections?: string[];
 }
 
-interface UndoChanges extends UndoNotices {
+export interface UndoMedia {
+	skippedCardIds: string[];
+	stayedMedia?: Pick<PersonMergeRecord, "photoIds" | "faceIds" | "reviewItemIds">;
+}
+
+interface UndoChanges extends UndoNotices, UndoMedia {
 	returnedIdentityIds: string[];
 	restoredFields: Array<{ identityId: string; personId: string }>;
 	titleCopies: Array<{ originalId: string; copyId: string }>;
@@ -1393,7 +1399,6 @@ interface UndoChanges extends UndoNotices {
 	keptAdditions: Array<
 		RoleChildren & { fromIdentityId: string | null; toIdentityId: string | null; created: boolean }
 	>;
-	skippedCardIds: string[];
 	primaryRoles: Array<{ personId: string; identityId: string | null }>;
 }
 
@@ -2000,32 +2005,40 @@ async function removeMergeCopies(tx: Tx, record: UndoRecord): Promise<UndoNotice
 	};
 }
 
-/** Erasure must use the same ownership decision as undo, even when a
- * confirmation reused a question that originally moved with the card. */
-export async function returningMedia(
-	tx: Queryable,
-	record: PersonMergeRecord,
-	skippedCardIds: string[],
-) {
+function without(ids: string[], excluded: string[]) {
+	const skip = new Set(excluded);
+	return ids.filter((id) => !skip.has(id));
+}
+
+// Compute this partition once. Photos and questions may lose their card
+// link between undo and erasure. Only older undos need a fresh lookup.
+async function stayedMedia(tx: Queryable, record: PersonMergeRecord, skippedCardIds: string[]) {
 	const skipped = new Set(skippedCardIds);
 	const faces = new Set<string>();
 	for (const id of skipped) {
 		for (const faceId of await faceIdsOfCard(tx, id)) faces.add(faceId);
 	}
-	const unrelated = async (table: "person_photo" | "review_item", ids: string[]) => {
-		if (!skipped.size) return ids;
+	const attached = async (table: "person_photo" | "review_item", ids: string[]) => {
+		if (!skipped.size) return [];
 		const rows = await inChunks(ids, (part) =>
 			tx.selectFrom(table).select(["id", "card_id"]).where("id", "in", part).execute(),
 		);
-		return rows
-			.filter((row) => row.card_id === null || !skipped.has(row.card_id))
-			.map((row) => row.id);
+		return rows.filter((row) => row.card_id && skipped.has(row.card_id)).map((row) => row.id);
 	};
 	return {
-		cardIds: record.cardIds.filter((id) => !skipped.has(id)),
-		photoIds: await unrelated("person_photo", record.photoIds),
-		faceIds: record.faceIds.filter((id) => !faces.has(id)),
-		reviewItemIds: await unrelated("review_item", record.reviewItemIds),
+		photoIds: await attached("person_photo", record.photoIds),
+		faceIds: record.faceIds.filter((id) => faces.has(id)),
+		reviewItemIds: await attached("review_item", record.reviewItemIds),
+	};
+}
+
+export async function returningMedia(tx: Queryable, record: PersonMergeRecord, undo: UndoMedia) {
+	const stayed = undo.stayedMedia ?? (await stayedMedia(tx, record, undo.skippedCardIds));
+	return {
+		cardIds: without(record.cardIds, undo.skippedCardIds),
+		photoIds: without(record.photoIds, stayed.photoIds),
+		faceIds: without(record.faceIds, stayed.faceIds),
+		reviewItemIds: without(record.reviewItemIds, stayed.reviewItemIds),
 	};
 }
 
@@ -2033,9 +2046,10 @@ async function returnMediaAndReviews(
 	tx: Tx,
 	{ keptId, mergedId }: MergePair,
 	record: PersonMergeRecord,
-	skippedCardIds: string[],
+	undo: UndoMedia,
 ) {
-	const media = await returningMedia(tx, record, skippedCardIds);
+	undo.stayedMedia = await stayedMedia(tx, record, undo.skippedCardIds);
+	const media = await returningMedia(tx, record, undo);
 	const back = [
 		["card", media.cardIds],
 		["person_photo", media.photoIds],
@@ -2315,11 +2329,12 @@ export async function undoMergePeople(
 > {
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
+		await checkGoogleDelete(tx, mergedId, ctx.now());
+		await reserveGoogleUntilCommit(tx, ctx.now());
 		const { kept, merged, keptId, record } = await loadPersonMerge(tx, mergedId, mergeId);
 		const { owners, revoked } = await followPersonChanges(tx, record);
 		await checkLaterRoleMerges(tx, record);
 		const pair = { keptId, mergedId };
-		await checkGoogleDelete(tx, mergedId, ctx.now());
 		const returning = await cardsToReturn(tx, record, revoked);
 		await restoreCardLinks(tx, record, returning);
 		const changes: UndoChanges = {
@@ -2341,7 +2356,7 @@ export async function undoMergePeople(
 			await ensurePrimary(tx, keptId, at),
 		);
 		const associations = await removeMergeCopies(tx, record);
-		await returnMediaAndReviews(tx, pair, record, changes.skippedCardIds);
+		await returnMediaAndReviews(tx, pair, record, changes);
 		await restoreIntroductions(tx, record, returning);
 		await restoreReviews(
 			tx,
@@ -2652,6 +2667,7 @@ async function changeRoles(
 	mergeId?: string,
 ) {
 	const result = await writeTransaction(ctx.db, async (tx) => {
+		if (keptId === undefined) await reserveGoogleUntilCommit(tx, ctx.now());
 		const person = await loadPerson(tx, personId);
 		if (
 			person.status === "merged" ||

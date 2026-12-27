@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { expressionBuilder } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import { googleBusyMessage } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
+import type { Database, Queryable } from "../db/schema.ts";
 
 const key = "google_busy";
 const staleMs = 45_000;
@@ -13,6 +15,9 @@ export function googleBusy() {
 }
 
 interface GoogleLease {
+	held: ReturnType<typeof held>;
+	owns(tx: Queryable): Promise<boolean>;
+	verify(tx: Queryable): Promise<void>;
 	signal: AbortSignal;
 	check(): void;
 	beforeMutation(): Promise<void>;
@@ -24,15 +29,9 @@ export function currentGoogleLease() {
 	return leases.getStore();
 }
 
-// The queue deduplicates sends. This lease also excludes review writes and credential changes
-// from other processes. Do not hold a database transaction over a network round trip.
-export async function exclusiveGoogle<T>(ctx: AppContext, work: () => Promise<T>) {
-	const owner = newId();
-	const now = ctx.now();
-	// Other processes compare against the stored time, so count from before each write.
-	const started = performance.now();
+async function acquire(db: Queryable, owner: string, now: Date) {
 	const values = { value_json: owner, updated_at: now.toISOString() };
-	const acquired = await ctx.db
+	const acquired = await db
 		.insertInto("auth_secret")
 		.values({ key, ...values })
 		.onConflict((c) =>
@@ -43,6 +42,40 @@ export async function exclusiveGoogle<T>(ctx: AppContext, work: () => Promise<T>
 		)
 		.executeTakeFirst();
 	if (!acquired.numInsertedOrUpdatedRows) throw googleBusy();
+}
+
+function held(owner: string) {
+	const eb = expressionBuilder<Database>();
+	return eb.exists(
+		eb
+			.selectFrom("auth_secret")
+			.select("key")
+			.where("key", "=", key)
+			.where("value_json", "=", owner),
+	);
+}
+
+// Undo and erasure only do local work. Claim the same lease inside their writer
+// transaction. The insert/update and deletion become visible together at commit,
+// so a competing acquisition cannot slip in, even during a long erasure.
+export async function reserveGoogleUntilCommit(tx: Queryable, now: Date) {
+	const owner = newId();
+	await acquire(tx, owner, now);
+	await tx
+		.deleteFrom("auth_secret")
+		.where("key", "=", key)
+		.where("value_json", "=", owner)
+		.execute();
+}
+
+// The queue deduplicates sends. This lease also excludes review writes and credential changes
+// from other processes. Do not hold a database transaction over a network round trip.
+export async function exclusiveGoogle<T>(ctx: AppContext, work: () => Promise<T>) {
+	const owner = newId();
+	const now = ctx.now();
+	// Other processes compare against the stored time, so count from before each write.
+	const started = performance.now();
+	await acquire(ctx.db, owner, now);
 
 	const abort = new AbortController();
 	const { signal } = abort;
@@ -60,6 +93,18 @@ export async function exclusiveGoogle<T>(ctx: AppContext, work: () => Promise<T>
 	function check() {
 		if (performance.now() - renewedAt >= stopMs) lose();
 		signal.throwIfAborted();
+	}
+
+	// The database can already have handed the lease to another process
+	// before this one's heartbeat or deadline callback gets a turn.
+	async function owns(tx: Queryable) {
+		if ((await tx.selectNoFrom(held(owner).as("held")).executeTakeFirstOrThrow()).held) return true;
+		lose();
+		return false;
+	}
+	async function verify(tx: Queryable) {
+		await owns(tx);
+		check();
 	}
 
 	async function renew() {
@@ -96,7 +141,10 @@ export async function exclusiveGoogle<T>(ctx: AppContext, work: () => Promise<T>
 
 	// Work that finished has recorded what it did. Report its result even if the lease ran out.
 	try {
-		return await leases.run({ signal, check, beforeMutation }, work);
+		return await leases.run(
+			{ held: held(owner), owns, verify, signal, check, beforeMutation },
+			work,
+		);
 	} finally {
 		clearInterval(heartbeat);
 		clearTimeout(expiry);

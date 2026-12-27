@@ -5,10 +5,12 @@ import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { Db, GoogleLinkTable, ReviewItemTable } from "../db/schema.ts";
 import { chunk, inChunks } from "../db/util.ts";
 import { closeReviewItems, type NewReviewItem } from "../domain/review.ts";
+import { currentGoogleLease } from "./lease.ts";
 
 // An answer can change only the payload (Decide later), close the question,
 // or advance the link. Read all three with ownership in the same statement.
 export async function readUpdateState(db: Db, names: string[]) {
+	const lease = currentGoogleLease();
 	const rows = await inChunks(names, (part) =>
 		db
 			.selectFrom("google_link")
@@ -20,6 +22,7 @@ export async function readUpdateState(db: Db, names: string[]) {
 					.on("question.status", "=", "open"),
 			)
 			.select([
+				lease?.held.as("held") ?? sql<boolean>`true`.as("held"),
 				"google_link.person_id",
 				"resource_name",
 				"deleted_in_google",
@@ -34,7 +37,8 @@ export async function readUpdateState(db: Db, names: string[]) {
 			.where("resource_name", "in", part)
 			.execute(),
 	);
-	return new Map(rows.map((row) => [row.resource_name, row]));
+	if (lease && (!rows.length || rows.some((row) => !row.held))) await lease.verify(db);
+	return new Map(rows.map(({ held: _held, ...row }) => [row.resource_name, row]));
 }
 
 export type UpdateState = Awaited<ReturnType<typeof readUpdateState>>;
@@ -48,6 +52,7 @@ export type Confirmation = Pick<
 // accepted even on an inherited link, but only resolve the original person's reviews.
 // UPDATE (never INSERT) also leaves a deleted or renamed link alone.
 export async function confirmUpdates(tx: Db, at: string, updates: Confirmation[]) {
+	const lease = currentGoogleLease();
 	for (const part of chunk(updates, 300)) {
 		const owners = new Map(part.map((row) => [row.resource_name, row.person_id]));
 		const values = part.map(
@@ -72,8 +77,12 @@ export async function confirmUpdates(tx: Db, at: string, updates: Confirmation[]
 				last_error: "",
 			}))
 			.whereRef("resource_name", "=", "changes.resource")
+			.where(lease?.held ?? sql<boolean>`true`)
 			.returning(["person_id", "resource_name"])
 			.execute();
+		// Fold ownership into the batch UPDATE so the common case still costs
+		// just two statements. An expired holder must reconcile separately.
+		if (!saved.length && lease && !(await lease.owns(tx))) return false;
 		const ids = saved
 			.filter((row) => owners.get(row.resource_name) === row.person_id)
 			.map((row) => row.person_id);
@@ -85,6 +94,7 @@ export async function confirmUpdates(tx: Db, at: string, updates: Confirmation[]
 			{ decision: "sent" },
 		);
 	}
+	return true;
 }
 
 // Google questions always reopen. Preserve the id on refresh and the original

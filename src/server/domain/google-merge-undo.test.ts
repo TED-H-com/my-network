@@ -163,6 +163,7 @@ it("refuses DELETE if undo wins between the Google lookup and reservation", asyn
 	const plan = links.planGoogleLinks;
 	vi.spyOn(links, "planGoogleLinks").mockImplementationOnce(async (...args) => {
 		const initial = await plan(...args);
+		fixture().advance(46_000);
 		await undo();
 		return initial;
 	});
@@ -171,8 +172,10 @@ it("refuses DELETE if undo wins between the Google lookup and reservation", asyn
 		status: result.status,
 		sentDelete: control.requests.some((r) => r.method === "DELETE"),
 		present: control.google.contacts.has(original.resource_name),
-	}).toEqual({ status: 409, sentDelete: false, present: true });
-	expect(await result.json()).toMatchObject({ error: { code: "conflict" } });
+	}).toEqual({ status: 503, sentDelete: false, present: true });
+	expect(await result.json()).toMatchObject({
+		error: { code: "busy", details: { reason: "google_busy" } },
+	});
 	expect(await link(source)).toEqual(original);
 	expect(
 		await ctx.db
@@ -283,7 +286,7 @@ it("renews the reservation when DELETE needs a new access token", async () => {
 	expect(await undo()).toMatchObject({ googleContactDeleted: true });
 });
 
-it("settles a late DELETE by resource even after the reservation expires and the merge is undone", async () => {
+it("settles a late DELETE by resource without rewriting the question dismissed by undo", async () => {
 	const { answer, undo, ctx, row } = await deletion();
 	const real = globalThis.fetch;
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
@@ -294,7 +297,10 @@ it("settles a late DELETE by resource even after the reservation expires and the
 		return real(url, init);
 	});
 	expect((await answer()).status).toBe(200);
-	expect((await getReviewRow(ctx.db, row.id)).status).toBe("resolved");
+	expect(await getReviewRow(ctx.db, row.id)).toMatchObject({
+		status: "dismissed",
+		resolution_json: JSON.stringify({ reason: "unmerge" }),
+	});
 	expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toHaveLength(1);
 });
 
