@@ -48,6 +48,10 @@ import { defaultRegion } from "./settings.ts";
 // ---------------------------------------------------------------------------------------------
 
 export interface MergeOptions {
+	/** A native file already distinguishes separate lines, even for identical numbers. */
+	importedPoints?:
+		| ReadonlyMap<ExtractedContact, Pick<ContactEdit, "status" | "isPrimary">>
+		| undefined;
 	cardId: string | null;
 	isSelf: boolean;
 	defaultRegion: CountryCode;
@@ -161,11 +165,16 @@ function mergeContacts(
 ): ContactEdit[] {
 	const result = stored.map((contact) => ({ ...contact }));
 	for (const raw of fromCard) {
-		const card = toContactEdit(raw);
+		const card = { ...toContactEdit(raw), ...options.importedPoints?.get(raw) };
 		if (card.value === "" && card.valueLatin === "") continue;
-		const index = result.findIndex((contact) =>
-			contactMatches(contact, card, options.defaultRegion),
-		);
+		const index =
+			options.importedPoints && !stored.length
+				? -1
+				: result.findIndex(
+						(contact) =>
+							(!options.importedPoints || card.status === contact.status) &&
+							contactMatches(contact, card, options.defaultRegion),
+					);
 		const match = index < 0 ? undefined : result[index];
 		if (match === undefined) {
 			result.push(card);
@@ -276,7 +285,7 @@ export function mergeDraftIntoPerson(
 	const claimed = new Set<string>();
 
 	for (const [index, block] of draft.identities.entries()) {
-		if (isEmptyDraftIdentity(block)) {
+		if (!options.importedPoints && isEmptyDraftIdentity(block)) {
 			identityIndexes.push(-1);
 			continue;
 		}

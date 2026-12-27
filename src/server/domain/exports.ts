@@ -78,6 +78,7 @@ async function vCard(
 		...defaults,
 		version: query.version,
 		audience: query.audience,
+		includeMetadata: query.audience !== "public",
 		layout: "layout" in query ? query.layout : ("person" as const),
 		extension: "extension" in query ? query.extension : ("label" as const),
 		prefer: "prefer" in query ? (query.prefer ?? defaults.prefer) : defaults.prefer,

@@ -127,6 +127,7 @@ it("keeps relationship data and historical details out of public 4.0 downloads, 
 			PRIVATE.roleNote,
 			"客戶",
 			"retired@example.com",
+			"X-MYNETWORK-",
 			"Former",
 		])
 			expect(text).not.toContain(secret);

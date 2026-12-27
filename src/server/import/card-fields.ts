@@ -1,4 +1,6 @@
 import { type ParsedVCardText, parseVCards } from "../export/parse-vcard.ts";
+import { vCardMetadata } from "../export/transfer.ts";
+import { readJson } from "./transfer.ts";
 
 // These are format, provenance or device metadata with no facts about the person. A trailing dash denotes a prefix.
 export const IGNORED_VCARD_PROPERTIES = [
@@ -165,16 +167,27 @@ export function cardFields(lines: string[]) {
 	const notes: string[] = [];
 	const extras: { label: string; value: string }[] = [];
 	const groupLabels = new Map<string, string>();
-	let own = false;
+	const products = card.noteEntries.filter((entry) => entry.params[parameter] === "PRODID");
+	const own =
+		products.length === 1 &&
+		/^-\/\/My Network\/\/(?:[\w.+-]+\/\/)?EN$/i.test(products[0]?.value ?? "");
+	const metadata =
+		own && card.version === "4.0"
+			? readJson(
+					card.noteEntries.find((entry) => entry.params[parameter] === "X-MYNETWORK-METADATA")
+						?.value ?? "",
+					vCardMetadata,
+				)
+			: undefined;
 	for (const entry of card.noteEntries) {
 		const key = entry.params[parameter];
-		if (key === "PRODID" && /\bmy[ -]?network\b/i.test(entry.value)) own = true;
 		if (key === "X-ABLABEL" && entry.group)
 			groupLabels.set(entry.group.toLowerCase(), entry.value.replace(/^_\$!<(.+)>!\$_$/, "$1"));
 	}
 	for (const entry of card.noteEntries) {
 		const key = entry.params[parameter] ?? "NOTE";
-		if (key === "PRODID" || key === "X-ABLABEL") continue;
+		if (key === "PRODID" || key === "X-ABLABEL" || key === "X-MYNETWORK-METADATA") continue;
+		if (metadata && key === "NOTE" && entry.group === "summary") continue;
 		if (key === "X-IDENTITY" && own && card.version === "4.0") {
 			identities.push(entry);
 			continue;
@@ -206,7 +219,7 @@ export function cardFields(lines: string[]) {
 		}
 		if (value) extras.push({ label: groupLabels.get(entry.group.toLowerCase()) || label, value });
 	}
-	return { card, skipped, extras, names, identities, labels, notes, own, detailOrder };
+	return { card, skipped, extras, names, identities, labels, notes, own, metadata, detailOrder };
 }
 
 export type CardFields = NonNullable<ReturnType<typeof cardFields>>;

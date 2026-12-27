@@ -370,8 +370,8 @@ export const formats = [
 	[
 		pair("CSV", "CSV"),
 		pair(
-			"32 欄，含個人、身分、歷任職稱、任職期間與提醒。",
-			"32 columns covering people, roles, past titles, periods and follow-ups.",
+			"35 欄，含個人、身分與職稱沿革、聯絡方式、標籤分類及提醒。",
+			"35 columns covering people, role history, contact details, tag categories and follow-ups.",
 		),
 		pair("試算表與匯回我的人脈", "Spreadsheets and reimport into My Network"),
 	],

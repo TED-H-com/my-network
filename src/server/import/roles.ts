@@ -207,8 +207,14 @@ function readSummary(
 		} else if (!role || !info) {
 			return null;
 		} else if (inRemark) {
-			// The writer appends the remark verbatim. The lines it runs on to have no label.
-			info.note += `\n${line}`;
+			// Indentation keeps blank lines within a single paragraph. Older exports had none.
+			info.note += `\n${line.replace(/^ {4}/, "")}`;
+		} else if (
+			key === `  ${labels.department}` &&
+			isEmptyBilingual(role.organization) &&
+			isEmptyBilingual(role.department)
+		) {
+			role.department = summaryValue(value);
 		} else if (key === `  ${labels.note}`) {
 			inRemark = true;
 			info.note = value;

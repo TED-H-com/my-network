@@ -108,6 +108,16 @@ it("writes all columns per identity and places personal contacts on a separate r
 	});
 	expect(rows[1]).toEqual({
 		person_id: sample.id,
+		title_order: "PCC",
+		contact_metadata: JSON.stringify([
+			{ kind: "phone", label: "Direct", extension: "42", value: "02 12345678" },
+			{ kind: "fax" },
+			{ kind: "email" },
+			{ kind: "address", label: "Office" },
+			{ kind: "website" },
+			{ kind: "line" },
+		]),
+		tag_categories: "custom",
 		name_local: "王大明",
 		name_latin: "David Wang",
 		reading: "Wang Da Ming",
@@ -142,6 +152,8 @@ it("writes all columns per identity and places personal contacts on a separate r
 	});
 	expect(rows[2]).toEqual({
 		...rows[1],
+		title_order: "",
+		contact_metadata: JSON.stringify([{ kind: "mobile" }, { kind: "wechat" }]),
 		organization_local: "",
 		organization_latin: "",
 		organization_kind: "",
@@ -253,7 +265,7 @@ it("prefixes formula cells in both exports while leaving plain international num
 		});
 		expect(records(toCsv([p]))[0]).toMatchObject({
 			nickname: `'${attack}`,
-			office_phones: `'${attack}`,
+			office_phones: attack.includes("; ") ? JSON.stringify([attack]) : `'${attack}`,
 		});
 		expect(records(toGoogleCsv([p], { prefer: "local" }))[0]).toMatchObject({
 			Nickname: `'${attack}`,
@@ -282,7 +294,7 @@ it("writes just headers for empty inputs and keeps a person without a role", () 
 
 it("writes the native header in contract order and preserves missing sides within paired lists", () => {
 	expect(CSV_HEADERS.join(",")).toBe(
-		"person_id,name_local,name_latin,reading,nickname,organization_local,organization_latin,organization_kind,department_local,department_latin,titles_local,titles_latin,past_titles_local,past_titles_latin,is_primary,is_current,start_date,end_date,role_note,mobile_phones,office_phones,fax,emails,address_local,address_latin,websites,other_contacts,tags,last_contacted,next_followup,followup_note,note",
+		"person_id,name_local,name_latin,reading,nickname,organization_local,organization_latin,organization_kind,department_local,department_latin,titles_local,titles_latin,past_titles_local,past_titles_latin,is_primary,is_current,start_date,end_date,role_note,mobile_phones,office_phones,fax,emails,address_local,address_latin,websites,other_contacts,tags,last_contacted,next_followup,followup_note,note,title_order,contact_metadata,tag_categories",
 	);
 	const [row] = records(
 		toCsv([
@@ -312,7 +324,7 @@ it("writes the native header in contract order and preserves missing sides withi
 	expect(row?.address_latin).toBe("— ::: Main St");
 });
 
-it("excludes retired personal and work details in both exports and ended roles' details in Google", () => {
+it("keeps retired details in native metadata and excludes them and ended roles’ details in Google", () => {
 	const p = person({
 		identities: [
 			role({ contacts: [contact("email", "retired@work.test", { status: "retired" })] }),
@@ -327,7 +339,11 @@ it("excludes retired personal and work details in both exports and ended roles' 
 	});
 	const native = toCsv([p]);
 	const google = toGoogleCsv([p], { prefer: "latin", language: "en" });
-	expect(native.includes("retired")).toBe(false);
+	expect(records(native)).toMatchObject([
+		{ emails: "", contact_metadata: expect.stringContaining("retired@work.test") },
+		{ office_phones: "5512345" },
+		{ other_contacts: "", contact_metadata: expect.stringContaining("@retired") },
+	]);
 	expect(native.includes("5512345")).toBe(true);
 	expect(google.includes("retired")).toBe(false);
 	expect(google.includes("5512345")).toBe(false);

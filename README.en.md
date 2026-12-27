@@ -199,11 +199,20 @@ migration, all 93 images and cleanup.
 |---|---|---|
 | vCard 3.0 | One name/organization/title with both scripts side by side, further roles summarized in the note, the whole address as printed in the street field | Phones and address books, including Google Contacts |
 | vCard 4.0 | Every role, title and contact detail in full | Complete transfer to software that reads vCard 4.0 |
-| CSV | 32 columns: person, roles, past titles, role periods, follow-up | Spreadsheets; imports back into My Network |
+| CSV | 35 columns covering people, role history, contact details, tag categories and follow-up | Spreadsheets; imports back into My Network |
 | Google Contacts CSV | Google's own column headers; both scripts in name, organization and title; the address verbatim | Google Contacts import |
 | JSON | The complete records | Scripts and other tools |
 | ICS feed | Follow-up dates | Phone and desktop calendars |
 | ZIP backup | Everything, optionally without pictures | Restore and moving between backends |
+
+**What comes back when you import a file as new people**
+
+- **vCard 4.0** (owner, one card per person) restores both scripts, reading, nickname, every role and ordered title, contact ownership and history, categorized tags, notes and follow-up. Keep the My Network properties intact. An embedded PHOTO becomes one normalized portrait.
+- **My Network CSV** restores those same fields without photos. The header now ends in `title_order`, `contact_metadata` and `tag_categories`. The original 32-column files still import as before.
+- **vCard 3.0** restores visible fields and recognizable role summaries. Accounts remain links or notes. Shared numbers, script boundaries, labels and role ownership can be ambiguous.
+- **Google Contacts CSV** restores the main role, visible contact details and labels. Additional roles, accounts and follow-up remain in Notes. Address variants import separately.
+
+Both address-book formats omit retired details and numbers on former roles in a per-person export. They flatten tag categories and can normalize numbers. For record IDs, timestamps, source cards and the full photo collection, use a ZIP backup with pictures.
 
 Addresses are never split into city, region and postcode, and never romanized: the address goes out exactly as
 it was printed, in the script it was printed in, with the Latin version beside it when the card had one.

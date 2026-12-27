@@ -1,4 +1,5 @@
-import type { CardDraft } from "../../shared/extraction.ts";
+import type { ContactEdit } from "../../shared/edit.ts";
+import type { CardDraft, ExtractedContact } from "../../shared/extraction.ts";
 
 export const IMPORT_FORMATS = [
 	"vcard",
@@ -45,6 +46,8 @@ export interface ImportedRole {
 }
 
 export interface ImportedContact {
+	/** Present only on complete My Network transfers. The scan draft has no contact history. */
+	native?: Map<ExtractedContact, Pick<ContactEdit, "isPrimary" | "status">>;
 	/** Position in the file, counted from 1, for messages to the owner. */
 	position: number;
 	/** Names, roles (organisation + department + titles + their contact details) and personal contact details. */
