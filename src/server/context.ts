@@ -1,5 +1,6 @@
 import type { BlobStore } from "./blobs/store.ts";
 import type { AppConfig } from "./config.ts";
+import type { DatabaseHandle } from "./db/connect.ts";
 import type { Db, SqlDialect } from "./db/schema.ts";
 import type { EventBus } from "./events.ts";
 import type { FaceProvision } from "./face/provision.ts";
@@ -17,6 +18,7 @@ export interface AppContext {
 	dialect: SqlDialect;
 	/** Where the database is, for people to read: a file, or an address without its password. */
 	databaseLocation: string;
+	withStaging: DatabaseHandle["withStaging"];
 	blobs: BlobStore;
 	imaging: ImagingWorker;
 	/**

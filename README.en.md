@@ -171,6 +171,14 @@ key. It does hold your API tokens (as hashes), so after restoring an older backu
 revoke the ones you no longer use. `mynetwork restore` inspects an archive and restores it into an empty
 installation, which is also how you move between SQLite and Supabase.
 
+The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
+temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.
+
+Restoring `test/fixtures/backups/v0.1.0.zip` took **201 ms on SQLite** and **717 ms on local Postgres 17**.
+These are medians of three calls to `restoreInstallationBackup` after one warm-up per backend, each on a fresh
+installation with local image storage (Intel Xeon Gold 6132, Node 24.22.1). Timing includes ZIP verification,
+migration, all 93 images and cleanup.
+
 ## Exports and interoperability
 
 | Format | What it carries | Meant for |
