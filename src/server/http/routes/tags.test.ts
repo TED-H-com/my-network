@@ -16,7 +16,7 @@ import { tagSchema } from "../../../shared/model.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { savePerson } from "../../domain/people.ts";
 import { createCardWork } from "../../domain/pipeline.ts";
-import { saveAiSettings } from "../../domain/settings.ts";
+import { saveAiSettings, writeSetting } from "../../domain/settings.ts";
 
 describe("tags over HTTP", () => {
 	const mock = useMockUpstream();
@@ -130,6 +130,32 @@ describe("tags over HTTP", () => {
 		expect((await bulk("add")).changed).toEqual([]);
 		expect((await bulk("remove")).changed.sort()).toEqual([...personIds].sort());
 		expect(await list()).toContainEqual({ ...added.tag, personCount: 0 });
+	});
+
+	it("refuses an over-quota batch and reports exhausted quota for already queued tags", async () => {
+		const id = await addPerson("Jane");
+		const queue = () => send("/suggestions", { personIds: [id] });
+		await configure();
+		await queue();
+		const { ctx } = runtime;
+		await writeSetting(ctx.db, ctx.now().toISOString(), "aiLimits", {
+			monthlyCalls: 0,
+			monthlyTokens: null,
+			warningPercent: 80,
+		});
+		expect((await queue()).status).toBe(429);
+		const work = createCardWork(ctx);
+		try {
+			await work.start();
+			await work.idle();
+			const status = await (await client.request(`${root}/suggestions`)).json();
+			expect(status).toMatchObject({
+				failed: [{ personId: id, error: expect.stringMatching(/^quota_exceeded:/) }],
+			});
+			expect(mock().control.requests).toHaveLength(0);
+		} finally {
+			await work.stop();
+		}
 	});
 
 	it("queues only once, shows the worker's failure and clears it", async () => {

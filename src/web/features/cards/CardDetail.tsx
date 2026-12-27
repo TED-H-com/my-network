@@ -6,6 +6,7 @@ import { blobUrl, type CardDetail } from "../../../shared/api.ts";
 import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
+import { parseFailure } from "../../../shared/failure.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
 import { cardsApi } from "../../data/cards.ts";
@@ -193,6 +194,7 @@ function Review({ card }: { card: CardDetail }) {
 					: "";
 	const draftReason = reason || (!dirty && t("cards.unchanged"));
 	const relationshipReason = reason || (!relationship && t("cards.unchanged"));
+	const quota = parseFailure(card.extractionError)?.code === "quota_exceeded";
 	const saveButton = (
 		<Button
 			fullWidth
@@ -226,8 +228,8 @@ function Review({ card }: { card: CardDetail }) {
 				{card.extractionError && (
 					<ErrorState
 						compact
-						title={t("cards.extraction.failed")}
-						description={card.extractionError}
+						title={quota ? t("admin.quotaReached") : t("cards.extraction.failed")}
+						description={quota ? t("admin.quotaDraft") : card.extractionError}
 					/>
 				)}
 				{canEdit && (

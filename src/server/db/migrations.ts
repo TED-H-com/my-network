@@ -448,5 +448,32 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				}
 			},
 		},
+		"0002_ai_usage": {
+			async up(db) {
+				await db.schema
+					.createTable("ai_usage")
+					.addColumn("id", "text", (c) => c.primaryKey())
+					.addColumn("at", "text", (c) => c.notNull())
+					.addColumn("month", "text", (c) => c.notNull())
+					.addColumn("provider", "text", (c) => c.notNull())
+					.addColumn("model", "text", (c) => c.notNull())
+					.addColumn("purpose", "text", (c) => c.notNull())
+					.addColumn("input_tokens", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("output_tokens", "integer", (c) => c.notNull().defaultTo(0))
+					.addColumn("outcome", "text", (c) => c.notNull())
+					.addColumn("error_code", "text", (c) => c.notNull().defaultTo(""))
+					.execute();
+				await db.schema.createIndex("ai_usage_month_idx").on("ai_usage").column("month").execute();
+				await db.schema
+					.createIndex("ai_usage_pending_idx")
+					.on("ai_usage")
+					.column("at")
+					.where(sql<boolean>`outcome = 'pending'`)
+					.execute();
+			},
+			async down(db) {
+				await db.schema.dropTable("ai_usage").execute();
+			},
+		},
 	};
 }

@@ -5,6 +5,7 @@ import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { signedInApp, TEST_COST, TEST_PASSPHRASE } from "../../../test/helpers/http.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { issueDeviceCookie } from "../auth/device.ts";
 import * as passphrases from "../auth/passphrase.ts";
 import { createLoginLimiter } from "../auth/ratelimit.ts";
 import { issueSetupCode } from "../auth/setup.ts";
@@ -40,10 +41,18 @@ function holdScrypt() {
 
 const login = { method: "POST", body: JSON.stringify({ passphrase: TEST_PASSPHRASE }) };
 
-it.each(["login", "setup"])(
+it.each(["login", "setup", "device login"])(
 	"refuses %s immediately when the scrypt queue is full without spending a guess",
-	async (route) => {
-		const limiter = createLoginLimiter({ overall: 1 });
+	async (scenario) => {
+		const route = scenario === "setup" ? "setup" : "login";
+		const limiter = createLoginLimiter({ overall: 1, perDevice: 1 });
+		const headers = new Headers();
+		if (scenario === "device login") {
+			headers.set(
+				"Cookie",
+				`mn_device=${await issueDeviceCookie(runtime.ctx.db, runtime.ctx.now())}`,
+			);
+		}
 		const app =
 			route === "login"
 				? (await signedInApp(runtime, { limiter })).app
@@ -53,7 +62,7 @@ it.each(["login", "setup"])(
 			app.request(
 				`/api/${route}`,
 				route === "login"
-					? login
+					? { ...login, headers }
 					: {
 							method: "POST",
 							body: JSON.stringify({ code: setupCode, passphrase: TEST_PASSPHRASE }),

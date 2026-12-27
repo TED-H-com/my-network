@@ -8,12 +8,15 @@ import { openPromise } from "yauzl";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { newId } from "../../shared/ids.ts";
+import { issueDeviceCookie } from "../auth/device.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import { sha256Hex } from "../blobs/store.ts";
 import type { Db } from "../db/schema.ts";
 import { chunk } from "../db/util.ts";
 import { createCard } from "../domain/cards.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
+import { writeSetting } from "../domain/settings.ts";
 import {
 	BACKUP_COLUMNS,
 	BACKUP_TABLES,
@@ -25,7 +28,7 @@ import {
 } from "./index.ts";
 
 const at = "2026-12-26T12:00:00.000Z";
-const options = { appVersion: "1.2.3", createdAt: new Date(at), schemaVersion: "0001_initial" };
+const options = { appVersion: "1.2.3", createdAt: new Date(at), schemaVersion: "0002_ai_usage" };
 const edit = { actor: "test", action: "create", defaultRegion: "TW" } as const;
 const setting = (key: string, value: string) => ({
 	key,
@@ -141,6 +144,26 @@ async function seed() {
 		})
 		.execute();
 	await db.insertInto("setting").values(setting("theme", "light")).execute();
+	await writeSetting(db, at, "aiLimits", {
+		monthlyCalls: 20,
+		monthlyTokens: 5000,
+		warningPercent: 70,
+	});
+	await db
+		.insertInto("ai_usage")
+		.values({
+			id: newId(),
+			at,
+			month: "2026-12",
+			provider: "openai",
+			model: "mock-gpt-small",
+			purpose: "card_read",
+			input_tokens: 123,
+			output_tokens: 45,
+			outcome: "ok",
+			error_code: "",
+		})
+		.execute();
 	await db
 		.insertInto("api_token")
 		.values({
@@ -164,6 +187,7 @@ async function seed() {
 			user_agent: "test",
 		})
 		.execute();
+	await issueDeviceCookie(db, new Date(at));
 	await db
 		.insertInto("auth_secret")
 		.values({ key: "passphrase", value_json: '{"hash":"source"}', updated_at: at })
@@ -389,10 +413,10 @@ it("refuses a nonempty installation before writing any blobs", async () => {
 it("names both schema versions in a conflict", async () => {
 	await save();
 	await expect(
-		restoreBackup(target.ctx, path, { schemaVersion: "0002_new" }),
+		restoreBackup(target.ctx, path, { schemaVersion: "0003_new" }),
 	).rejects.toMatchObject({
 		code: "conflict",
-		message: expect.stringMatching(/0001_initial.*0002_new/),
+		message: expect.stringMatching(/0002_ai_usage.*0003_new/),
 	});
 });
 

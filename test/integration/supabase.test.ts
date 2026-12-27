@@ -22,6 +22,7 @@ import { confirmCard } from "../../src/server/domain/confirm.ts";
 import { sweepUnreferencedBlobs } from "../../src/server/domain/lifecycle.ts";
 import { listPeople, savePerson } from "../../src/server/domain/people.ts";
 import { createCardWork } from "../../src/server/domain/pipeline.ts";
+import { writeSetting } from "../../src/server/domain/settings.ts";
 import { type RunningServer, startServer } from "../../src/server/main.ts";
 import {
 	cardListSchema,
@@ -29,7 +30,7 @@ import {
 	peopleQuerySchema,
 	sessionStateSchema,
 } from "../../src/shared/api.ts";
-import { newId } from "../../src/shared/ids.ts";
+import { localDate, newId } from "../../src/shared/ids.ts";
 import { relationship, wangFirstCard } from "../helpers/drafts.ts";
 import { photoBytes } from "../helpers/faces.ts";
 import { cookieFrom } from "../helpers/http.ts";
@@ -197,6 +198,26 @@ async function fill(ctx: AppContext): Promise<{ cardId: string }> {
 				updated_at: at,
 			})),
 		)
+		.execute();
+	await writeSetting(ctx.db, at, "aiLimits", {
+		monthlyCalls: 200,
+		monthlyTokens: null,
+		warningPercent: 85,
+	});
+	await ctx.db
+		.insertInto("ai_usage")
+		.values({
+			id: newId(),
+			at,
+			month: localDate(ctx.config.timeZone, new Date(at)).slice(0, 7),
+			provider: "openai-compatible",
+			model: "本機模型",
+			purpose: "card_read",
+			input_tokens: 100,
+			output_tokens: 20,
+			outcome: "ok",
+			error_code: "",
+		})
 		.execute();
 	await createApiToken(ctx.db, at, { name: "reader", scope: "read" });
 	return { cardId: card.id };

@@ -57,7 +57,8 @@ export async function read(
 				},
 				"owner",
 			);
-			const handlers = cardJobHandlers(ctx);
+			// Keep pictures and jobs isolated, but charge the installation that requested the evaluation.
+			const handlers = cardJobHandlers(ctx, owner);
 			async function run(kind: "prepare" | "read") {
 				signal.throwIfAborted();
 				const job = await findActiveJob(ctx.db, cardJobKey(kind, card.id, 0));

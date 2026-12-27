@@ -38,8 +38,8 @@ async function probeBlobs(store: BlobStore) {
 async function ai(ctx: AppContext, probe: boolean) {
 	const settings = await resolveLlmSettings(ctx);
 	if (!settings) return warning("Choose an AI provider in Settings to enable card reading");
-	const { createStructuredLLM } = await import("../../server/ai/factory.ts");
-	const llm = createStructuredLLM({ ...settings, timeoutMs: 30_000, maxRetries: 0 });
+	const { meteredLLM } = await import("../../server/domain/ai-usage.ts");
+	const llm = meteredLLM(ctx, "probe", { ...settings, timeoutMs: 30_000, maxRetries: 0 });
 	const label = `${llm.provider} (${llm.model})`;
 	if (!probe) return ok(`${label} configured`);
 	warn(`The AI probe makes one billed call to ${label}.`);

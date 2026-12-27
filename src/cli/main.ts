@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { ZodError } from "zod";
 import { appVersion } from "../server/version.ts";
 import { AppError } from "../shared/errors.ts";
+import { aiCommands } from "./commands/ai.ts";
 import { authCommands } from "./commands/auth.ts";
 import { backupCommands } from "./commands/backup.ts";
 import { doctorCommand } from "./commands/doctor.ts";
@@ -24,6 +25,7 @@ const program = new Command()
 
 serveCommand(program);
 authCommands(program);
+aiCommands(program);
 tokenCommands(program);
 mcpCommand(program);
 exportCommand(program);

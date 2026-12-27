@@ -22,6 +22,7 @@ import type {
 	StructuredLLM,
 	StructuredRequest,
 	StructuredResponse,
+	UsageListener,
 } from "./types.ts";
 
 /**
@@ -94,11 +95,27 @@ function contentText(content: unknown): string {
 	return text;
 }
 
+function reportedUsage(scope: FailureScope, completion: unknown) {
+	const root = asRecord(completion);
+	const usage = asRecord(root?.usage);
+	const reportedModel = asString(root?.model) ?? "";
+	return {
+		model: reportedModel === "" ? scope.model : reportedModel,
+		usage: {
+			inputTokens: tokenCount(usage?.prompt_tokens),
+			outputTokens: tokenCount(usage?.completion_tokens),
+		},
+	};
+}
+
 /** Turns a chat completion, as whatever server sent it, into the caller's answer. */
 export function interpretChatCompletion(
 	scope: FailureScope,
 	completion: unknown,
+	onUsage?: UsageListener,
 ): StructuredResponse {
+	const metadata = reportedUsage(scope, completion);
+	onUsage?.(metadata);
 	const root = asRecord(completion);
 	const choice = asRecord(asArray(root?.choices)[0]);
 	if (choice === null) {
@@ -117,16 +134,7 @@ export function interpretChatCompletion(
 	const text = contentText(message?.content);
 	if (text.trim() === "") throw answerError(scope, "malformed", finish);
 
-	const usage = asRecord(root?.usage);
-	const reportedModel = asString(root?.model) ?? "";
-	return {
-		value: parseAnswerText(scope, text, finish),
-		model: reportedModel === "" ? scope.model : reportedModel,
-		usage: {
-			inputTokens: tokenCount(usage?.prompt_tokens),
-			outputTokens: tokenCount(usage?.completion_tokens),
-		},
-	};
+	return { value: parseAnswerText(scope, text, finish), ...metadata };
 }
 
 export function createOpenAiCompatibleLLM(
@@ -168,7 +176,7 @@ export function createOpenAiCompatibleLLM(
 	return {
 		provider: "openai-compatible",
 		model: config.model,
-		generate(request: StructuredRequest): Promise<StructuredResponse> {
+		generate(request: StructuredRequest, onUsage?: UsageListener): Promise<StructuredResponse> {
 			const input: ChatInput = {
 				system: request.system,
 				prompt: request.prompt,
@@ -180,10 +188,10 @@ export function createOpenAiCompatibleLLM(
 				maxOutputTokens: tokenBudget(request.maxOutputTokens).answer,
 			};
 			return callOpenAi(scope, policy, request.signal, async (signal) =>
-				interpretChatCompletion(scope, await send(input, signal)),
+				interpretChatCompletion(scope, await send(input, signal), onUsage),
 			);
 		},
-		async probe(signal?: AbortSignal): Promise<void> {
+		async probe(signal?: AbortSignal, onUsage?: UsageListener): Promise<void> {
 			const input: ChatInput = {
 				system: "",
 				prompt: PROBE_PROMPT,
@@ -194,7 +202,10 @@ export function createOpenAiCompatibleLLM(
 			};
 			// Any HTTP 200 proves the server, the key and the model; with a limit this small the
 			// answer itself may well be cut off.
-			await callOpenAi(scope, policy, signal, (attemptSignal) => send(input, attemptSignal));
+			const result = await callOpenAi(scope, policy, signal, (attemptSignal) =>
+				send(input, attemptSignal),
+			);
+			onUsage?.(reportedUsage(scope, result));
 		},
 		listModels(signal?: AbortSignal): Promise<string[]> {
 			return callOpenAi(scope, policy, signal, (attemptSignal) =>

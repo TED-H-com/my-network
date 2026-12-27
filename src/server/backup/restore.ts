@@ -64,7 +64,9 @@ export async function restoreBackup(
 			: { ...input, signal: options.signal };
 	try {
 		const { manifest } = archive;
-		if (manifest.schemaVersion !== options.schemaVersion) {
+		const beforeLedger =
+			manifest.schemaVersion === "0001_initial" && options.schemaVersion === "0002_ai_usage";
+		if (manifest.schemaVersion !== options.schemaVersion && !beforeLedger) {
 			throw new AppError(
 				"conflict",
 				`Backup schema ${manifest.schemaVersion} does not match installation schema ${options.schemaVersion}`,

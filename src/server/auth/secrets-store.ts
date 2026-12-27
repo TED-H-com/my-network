@@ -3,10 +3,10 @@ import { AppError } from "../../shared/errors.ts";
 import type { Queryable } from "../db/schema.ts";
 
 /**
- * Reads and writes rows of `auth_secret`: the passphrase hash and the one-time setup code. These
- * never leave the installation. They are not part of a backup, and no API returns them.
+ * Reads and writes rows of `auth_secret`: the passphrase hash, setup code and device signing key.
+ * They never leave the installation. They are not part of a backup, and no API returns them.
  */
-export type AuthSecretKey = "passphrase" | "setup_code";
+export type AuthSecretKey = "passphrase" | "setup_code" | "device_key";
 
 export async function readAuthSecret<T>(
 	db: Queryable,

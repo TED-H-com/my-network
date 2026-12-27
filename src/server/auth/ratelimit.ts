@@ -1,49 +1,53 @@
 import { AppError } from "../../shared/errors.ts";
 
 export interface LoginLimiterOptions {
-	/** Failed attempts one client may make inside the window. Default 5. */
+	/** Failures per address without a recognised device. Default 5. */
 	perClient?: number;
-	/** Failed attempts all clients together may make inside the window. Default 100. */
+	/** Failures across all unrecognised clients. Default 100. */
 	overall?: number;
+	/** Failures per signed device cookie, independent of address. Default 10. */
+	perDevice?: number;
 	/** Default 15 minutes. */
 	windowMs?: number;
 }
 
-/**
- * Each admitted attempt counts against both limits until it finishes. A failure keeps its
- * place for the window. Success clears the client's failures but leaves the overall history.
- *
- * Counts live in memory: a restart forgets them, which costs an attacker a restart they cannot
- * cause. Nothing here is a substitute for a long passphrase.
- */
-export interface LoginLimiter {
+interface AttemptLimits {
 	/** Reserves one attempt or throws `rate_limited`. Finish with fail, succeed or release. */
-	check(client: string, nowMs: number): void;
-	fail(client: string, nowMs: number): void;
-	/** A correct sign-in clears the client's own failures. */
-	succeed(client: string): void;
+	check(key: string, nowMs: number): void;
+	fail(key: string, nowMs: number): void;
+	/** A correct sign-in clears only this key's failures. */
+	succeed(key: string): void;
 	/** Cancel an attempt without changing failure history. */
-	release(client: string): void;
+	release(key: string): void;
+}
+
+/** Unknown clients use the address and overall limits. Recognised devices use only `devices`. */
+export interface LoginLimiter extends AttemptLimits {
+	devices: AttemptLimits;
 }
 
 export function createLoginLimiter(options: LoginLimiterOptions = {}): LoginLimiter {
-	const perClient = options.perClient ?? 5;
-	const overall = options.overall ?? 100;
 	const windowMs = options.windowMs ?? 15 * 60_000;
-	const byClient = new Map<string, number[]>();
-	let all: number[] = [];
-	const pending = new Map<string, number>();
-	let totalPending = 0;
+	return {
+		...attemptLimits(windowMs, options.perClient ?? 5, options.overall ?? 100),
+		devices: attemptLimits(windowMs, options.perDevice ?? 10),
+	};
+}
 
-	function release(client: string) {
-		const count = pending.get(client);
-		if (count === undefined) return;
-		if (count === 1) pending.delete(client);
-		else pending.set(client, count - 1);
-		totalPending--;
+const MAX_BUCKETS = 10_000;
+interface Bucket {
+	failures: number[];
+	pending: number;
+}
+
+/** In-memory sliding windows. A pending attempt occupies its slot until it finishes. */
+function attemptLimits(windowMs: number, limit: number, overall?: number): AttemptLimits {
+	const buckets = new Map<string, Bucket>();
+	const all: Bucket = { failures: [], pending: 0 };
+
+	function prune(bucket: Bucket, nowMs: number) {
+		bucket.failures = bucket.failures.filter((time) => nowMs - time < windowMs);
 	}
-
-	const fresh = (times: number[], nowMs: number) => times.filter((time) => nowMs - time < windowMs);
 
 	function refuse(oldest: number | undefined, nowMs: number): never {
 		const retryAfterSeconds =
@@ -53,36 +57,63 @@ export function createLoginLimiter(options: LoginLimiterOptions = {}): LoginLimi
 		});
 	}
 
-	return {
-		check(client, nowMs) {
-			const own = fresh(byClient.get(client) ?? [], nowMs);
-			if (own.length === 0) byClient.delete(client);
-			else byClient.set(client, own);
-			all = fresh(all, nowMs);
-			const count = pending.get(client) ?? 0;
-			if (own.length + count >= perClient) refuse(count ? undefined : own[0], nowMs);
-			if (all.length + totalPending >= overall) refuse(totalPending ? undefined : all[0], nowMs);
-			pending.set(client, count + 1);
-			totalPending++;
-		},
-		release,
-		fail(client, nowMs) {
-			release(client);
-			const own = fresh(byClient.get(client) ?? [], nowMs);
-			own.push(nowMs);
-			byClient.set(client, own);
-			all = fresh(all, nowMs);
-			all.push(nowMs);
-			// A flood of made-up client addresses must not grow the map without bound.
-			if (byClient.size > 10_000) {
-				for (const [key, times] of byClient) {
-					if (fresh(times, nowMs).length === 0) byClient.delete(key);
+	function checkLimit(bucket: Bucket, max: number, nowMs: number) {
+		prune(bucket, nowMs);
+		if (bucket.failures.length + bucket.pending >= max) {
+			refuse(bucket.pending ? undefined : bucket.failures[0], nowMs);
+		}
+	}
+
+	function bucketFor(key: string, nowMs: number): Bucket {
+		const found = buckets.get(key);
+		if (found) return found;
+		if (buckets.size >= MAX_BUCKETS) {
+			for (const [id, bucket] of buckets) {
+				if (bucket.pending === 0 && nowMs - (bucket.failures.at(-1) ?? 0) >= windowMs) {
+					buckets.delete(id);
 				}
 			}
+			// Never evict a live lock or an in-flight reservation to make room.
+			if (buckets.size >= MAX_BUCKETS) refuse(undefined, nowMs);
+		}
+		const bucket = { failures: [], pending: 0 };
+		buckets.set(key, bucket);
+		return bucket;
+	}
+
+	function release(key: string) {
+		const bucket = buckets.get(key);
+		if (!bucket?.pending) return;
+		bucket.pending--;
+		if (overall !== undefined) all.pending--;
+		if (!bucket.pending && !bucket.failures.length) buckets.delete(key);
+	}
+
+	return {
+		check(key, nowMs) {
+			if (overall !== undefined) checkLimit(all, overall, nowMs);
+			const bucket = bucketFor(key, nowMs);
+			checkLimit(bucket, limit, nowMs);
+			bucket.pending++;
+			if (overall !== undefined) all.pending++;
 		},
-		succeed(client) {
-			release(client);
-			byClient.delete(client);
+		release,
+		fail(key, nowMs) {
+			const bucket = bucketFor(key, nowMs);
+			prune(bucket, nowMs);
+			bucket.failures.push(nowMs);
+			if (overall !== undefined) {
+				prune(all, nowMs);
+				all.failures.push(nowMs);
+			}
+			release(key);
+		},
+		succeed(key) {
+			const bucket = buckets.get(key);
+			if (!bucket) return;
+			bucket.failures = [];
+			if (bucket.pending === 0) buckets.delete(key);
+			else release(key);
 		},
 	};
 }

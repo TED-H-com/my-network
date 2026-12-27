@@ -16,6 +16,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { UsageNotice } from "../admin/Usage.tsx";
 import { FaceNotice, linkStyle, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
 
 function ReadAll({ count }: { count: number }) {
@@ -207,6 +208,7 @@ export default function Dashboard() {
 					</div>
 				)}
 			</div>
+			<UsageNotice />
 			<Status query={query} />
 			{data && (
 				<div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
