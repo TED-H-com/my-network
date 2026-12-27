@@ -16,6 +16,7 @@ import type { ManagedGroups } from "./labels.ts";
 import {
 	type Agreement,
 	type BaselineChange,
+	combinedReviewHash,
 	compare,
 	differences,
 	type Mapped,
@@ -495,15 +496,19 @@ export function incomingPlan(
 	const update = !local;
 	const mineShown: GoogleValues = update ? received.before : preview.mine;
 	const google = update ? received.after : preview.google;
-	const hash = reviewHash({
-		proposal: preview.hash,
-		previous,
+	// A merge can assign a legacy link its first identity without changing
+	// any field agreement. Undo checks the identity on the link itself.
+	const agreements = readBaseline(previous);
+	delete agreements.linkId;
+	const previewHash = reviewHash({
+		previous: agreements,
 		edit,
 		received,
 		remote: fieldNames.map((k) => snapshot(remote, k, groups)),
 		update,
 	});
-	const payload = { ...preview, hash, mine: mineShown, google, received };
+	const hash = combinedReviewHash(preview.hash, previewHash);
+	const payload = { ...preview, previewHash, hash, mine: mineShown, google, received };
 	return { payload, update, edit, changes, plan };
 }
 
@@ -526,13 +531,13 @@ export function sendReviewData(
 	);
 	const take = incoming.received;
 	const { before, after, manual, destinations } = take;
-	const hash = reviewHash({
-		send: question.hash,
+	const previewHash = reviewHash({
 		edit: incoming.edit,
 		before,
 		after,
 		manual,
 		destinations,
 	});
-	return { ...question, hash, take };
+	const hash = combinedReviewHash(question.hash, previewHash);
+	return { ...question, previewHash, hash, take };
 }

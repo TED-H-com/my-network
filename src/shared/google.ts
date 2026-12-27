@@ -164,6 +164,7 @@ const incomingSchema = z.object({
 });
 export const googleConflictSchema = z.object({
 	proposalHash: z.string().optional(),
+	previewHash: z.string().optional(),
 	received: incomingSchema.optional(),
 	take: incomingSchema.optional(),
 	resourceName: z.string(),

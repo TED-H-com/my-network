@@ -88,7 +88,7 @@ async function checkMissing(
 		.selectFrom("google_link")
 		.innerJoin("person", "person.id", "person_id")
 		.select("resource_name")
-		.where("person.status", "=", "active")
+		.where("person.status", "in", ["active", "merged"])
 		.where("deleted_in_google", "=", 0)
 		.execute();
 	const missing = links.map((link) => link.resource_name).filter((name) => !listed.has(name));
