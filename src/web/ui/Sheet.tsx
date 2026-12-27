@@ -1,10 +1,10 @@
 import { X } from "lucide-react";
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { type ReactNode, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../i18n/index.tsx";
 import { cx } from "./helpers.tsx";
 import { IconButton } from "./IconButton.tsx";
-import { acquireScrollLock, getFocusableElements, trapFocusOnTab } from "./overlay.ts";
+import { useModalOverlay } from "./overlay.ts";
 
 export interface SheetProps {
 	readonly open: boolean;
@@ -35,43 +35,7 @@ export function Sheet({
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
 
-	useEffect(() => {
-		if (!open || typeof document === "undefined") return;
-		const previousFocused =
-			document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		const releaseScroll = acquireScrollLock();
-
-		const frame = requestAnimationFrame(() => {
-			const panel = panelRef.current;
-			if (panel === null) return;
-			const focusable = getFocusableElements(panel);
-			const initialTarget = focusable[0] ?? panel;
-			initialTarget.focus();
-		});
-
-		const handleKeyDown = (event: KeyboardEvent) => {
-			const panel = panelRef.current;
-			if (event.key === "Escape") {
-				if (dismissible) {
-					event.preventDefault();
-					event.stopPropagation();
-					onCloseRef.current();
-				}
-				return;
-			}
-			if (panel !== null) {
-				trapFocusOnTab(event, panel);
-			}
-		};
-
-		document.addEventListener("keydown", handleKeyDown);
-		return () => {
-			cancelAnimationFrame(frame);
-			document.removeEventListener("keydown", handleKeyDown);
-			releaseScroll();
-			previousFocused?.focus();
-		};
-	}, [open, dismissible]);
+	useModalOverlay(open, dismissible, panelRef, onCloseRef);
 
 	if (!open || typeof document === "undefined") return null;
 

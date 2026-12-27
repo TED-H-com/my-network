@@ -1,3 +1,5 @@
+import { type RefObject, useEffect } from "react";
+
 const FOCUSABLE_SELECTOR = [
 	"a[href]",
 	"button:not([disabled])",
@@ -59,4 +61,54 @@ export function trapFocusOnTab(event: KeyboardEvent, container: HTMLElement): vo
 		event.preventDefault();
 		first.focus();
 	}
+}
+
+/**
+ * The modal behaviour of Dialog and Sheet: scroll lock, first focus, Escape when dismissible,
+ * Tab kept inside the panel, and focus given back on close. The refs keep their identity, so
+ * a new close callback on each render does not restart it.
+ */
+export function useModalOverlay(
+	open: boolean,
+	dismissible: boolean,
+	panelRef: RefObject<HTMLDialogElement | null>,
+	onCloseRef: RefObject<() => void>,
+) {
+	useEffect(() => {
+		if (!open || typeof document === "undefined") return;
+		const previousFocused =
+			document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		const releaseScroll = acquireScrollLock();
+
+		const frame = requestAnimationFrame(() => {
+			const panel = panelRef.current;
+			if (panel === null) return;
+			const focusable = getFocusableElements(panel);
+			const initialTarget = focusable[0] ?? panel;
+			initialTarget.focus();
+		});
+
+		const handleKeyDown = (event: KeyboardEvent) => {
+			const panel = panelRef.current;
+			if (event.key === "Escape") {
+				if (dismissible) {
+					event.preventDefault();
+					event.stopPropagation();
+					onCloseRef.current();
+				}
+				return;
+			}
+			if (panel !== null) {
+				trapFocusOnTab(event, panel);
+			}
+		};
+
+		document.addEventListener("keydown", handleKeyDown);
+		return () => {
+			cancelAnimationFrame(frame);
+			document.removeEventListener("keydown", handleKeyDown);
+			releaseScroll();
+			previousFocused?.focus();
+		};
+	}, [open, dismissible, panelRef, onCloseRef]);
 }

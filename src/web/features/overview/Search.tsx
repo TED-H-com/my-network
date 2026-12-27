@@ -165,17 +165,13 @@ function PhotoPicker({ threshold }: { threshold: number }) {
 	);
 }
 
-export default function Search() {
+function useOverviewSearch() {
 	const t = useT();
-	usePageHeader({ title: t("nav.search") });
 	const [, navigate] = useLocation();
 	const confirm = useConfirm();
 	const settings = useSettings();
 	const provider = settings.data?.ai.provider;
 	const online = useOnline();
-	const [q, type] = useState("");
-	const [search, lookup] = useState("");
-	const [question, ask] = useState("");
 	const [recent, setRecent] = useState(historyFromBrowser);
 	function update(items: Recent[]) {
 		setRecent(items);
@@ -201,87 +197,125 @@ export default function Search() {
 		update(remember(recent, entry));
 		navigate(`/people${queryString({ [entry.mode]: entry.text })}`);
 	}
+	return { settings, provider, online, recent, update, run };
+}
+
+type OverviewSearch = ReturnType<typeof useOverviewSearch>;
+
+function KeywordSearch({ search }: { search: OverviewSearch }) {
+	const t = useT();
+	const { online, run } = search;
+	const [q, type] = useState("");
+	const [keyword, lookup] = useState("");
+	return (
+		<>
+			<form
+				className="flex flex-wrap gap-2"
+				onSubmit={(event) => {
+					event.preventDefault();
+					void run({ mode: "q", text: q.trim() });
+				}}
+			>
+				<SearchInput
+					className="min-w-36 flex-1"
+					value={q}
+					maxLength={200}
+					label={t("overview.keywords")}
+					placeholder={t("overview.keywords")}
+					onValueChange={type}
+					onSearch={(value) => lookup(value.trim())}
+				/>
+				<Button type="submit" disabled={!online || !q.trim()}>
+					{t("overview.find")}
+				</Button>
+				{!q.trim() && (
+					<p className="w-full text-sm text-ink-secondary">{t("overview.keywordsHint")}</p>
+				)}
+			</form>
+			{keyword && <OrgResults filters={{ q: keyword }} />}
+		</>
+	);
+}
+
+function QuestionSearch({ search }: { search: OverviewSearch }) {
+	const t = useT();
+	const { settings, provider, online, run } = search;
+	const [question, ask] = useState("");
+	return (
+		<Card className="space-y-3">
+			<TextArea
+				label={t("overview.ask")}
+				rows={2}
+				maxLength={MAX_QUESTION_LENGTH}
+				value={question}
+				onValueChange={ask}
+			/>
+			{provider && !question.trim() && (
+				<p className="text-sm text-ink-secondary">{t("overview.askHint")}</p>
+			)}
+			{provider ? (
+				<Button
+					disabled={!online || !question.trim()}
+					onClick={() => run({ mode: "ask", text: question.trim() })}
+				>
+					{t("overview.askButton")}
+				</Button>
+			) : (
+				settings.data && (
+					<Link className={linkStyle} href="/settings">
+						{t("overview.askSetup")}
+					</Link>
+				)
+			)}
+		</Card>
+	);
+}
+
+function RecentSearches({ search }: { search: OverviewSearch }) {
+	const t = useT();
+	const { recent, provider, online, run, update } = search;
+	if (!recent.length) return null;
+	return (
+		<section>
+			<SectionHeader title={t("overview.historyTitle")} />
+			<p className="text-sm text-ink-secondary">{t("overview.browser")}</p>
+			{recent.map((entry) => (
+				<div
+					key={entry.mode + entry.text}
+					className="flex items-center gap-2 border-b border-hairline"
+				>
+					<button
+						type="button"
+						className="min-h-11 min-w-0 flex-1 cursor-pointer text-left hover:text-brand-700 disabled:opacity-50"
+						disabled={!online || (entry.mode === "ask" && !provider)}
+						onClick={() => run(entry)}
+					>
+						{entry.mode === "ask" && <Badge>{t("overview.askButton")}</Badge>} {entry.text}
+					</button>
+					<IconButton
+						variant="ghost"
+						label={t("common.removeItem", { name: entry.text })}
+						icon={X}
+						onClick={() => update(recent.filter((item) => item !== entry))}
+					/>
+				</div>
+			))}
+		</section>
+	);
+}
+
+export default function Search() {
+	const t = useT();
+	usePageHeader({ title: t("nav.search") });
+	const search = useOverviewSearch();
+	const { settings } = search;
 	return (
 		<div className="grid items-start gap-5 wrap-anywhere lg:grid-cols-2">
 			<div className="space-y-5">
-				<form
-					className="flex flex-wrap gap-2"
-					onSubmit={(event) => {
-						event.preventDefault();
-						void run({ mode: "q", text: q.trim() });
-					}}
-				>
-					<SearchInput
-						className="min-w-36 flex-1"
-						value={q}
-						maxLength={200}
-						label={t("overview.keywords")}
-						placeholder={t("overview.keywords")}
-						onValueChange={type}
-						onSearch={(value) => lookup(value.trim())}
-					/>
-					<Button type="submit" disabled={!online || !q.trim()}>
-						{t("overview.find")}
-					</Button>
-					{!q.trim() && (
-						<p className="w-full text-sm text-ink-secondary">{t("overview.keywordsHint")}</p>
-					)}
-				</form>
-				{search && <OrgResults filters={{ q: search }} />}
+				<KeywordSearch search={search} />
 				<Status query={settings} />
-				<Card className="space-y-3">
-					<TextArea
-						label={t("overview.ask")}
-						rows={2}
-						maxLength={MAX_QUESTION_LENGTH}
-						value={question}
-						onValueChange={ask}
-					/>
-					{provider && !question.trim() && (
-						<p className="text-sm text-ink-secondary">{t("overview.askHint")}</p>
-					)}
-					{provider ? (
-						<Button
-							disabled={!online || !question.trim()}
-							onClick={() => run({ mode: "ask", text: question.trim() })}
-						>
-							{t("overview.askButton")}
-						</Button>
-					) : (
-						settings.data && (
-							<Link className={linkStyle} href="/settings">
-								{t("overview.askSetup")}
-							</Link>
-						)
-					)}
-				</Card>
-				{recent.length > 0 && (
-					<section>
-						<SectionHeader title={t("overview.historyTitle")} />
-						<p className="text-sm text-ink-secondary">{t("overview.browser")}</p>
-						{recent.map((entry) => (
-							<div
-								key={entry.mode + entry.text}
-								className="flex items-center gap-2 border-b border-hairline"
-							>
-								<button
-									type="button"
-									className="min-h-11 min-w-0 flex-1 cursor-pointer text-left hover:text-brand-700 disabled:opacity-50"
-									disabled={!online || (entry.mode === "ask" && !provider)}
-									onClick={() => run(entry)}
-								>
-									{entry.mode === "ask" && <Badge>{t("overview.askButton")}</Badge>} {entry.text}
-								</button>
-								<IconButton
-									variant="ghost"
-									label={t("common.removeItem", { name: entry.text })}
-									icon={X}
-									onClick={() => update(recent.filter((item) => item !== entry))}
-								/>
-							</div>
-						))}
-					</section>
-				)}
+				<QuestionSearch search={search} />
+				<RecentSearches search={search} />
 			</div>
 			<Card as="section" className="space-y-3">
 				<SectionHeader title={t("overview.faceSearch")} />
