@@ -279,7 +279,7 @@ GB18030、Shift_JIS 或 EUC-KR。預覽會列出可能重複的人，相符的�
    會在下一次變更前停止，並自動重試。
 
 外部應用程式在「測試中」取得聯絡人存取權後，Google 核發的[更新權杖會在 7 天後失效](https://developers.google.com/identity/protocols/oauth2)。
-屆時每天自動傳送會停止，「設定」會提示你重新連結。發布應用程式（In production）可避免這項期限。
+屆時每天自動同步會停止，「設定」會提示你重新連結。發布應用程式（In production）可避免這項期限。
 [未經驗證的應用程式](https://support.google.com/cloud/answer/7454865)最多可新增 100 位使用者，授權時可能出現警告，
 自己的應用程式可選擇繼續。若只有自己的帳戶使用，可選[個人模式](https://console.cloud.google.com/auth/overview/personal)，免驗證也不會出現警告。
 

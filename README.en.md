@@ -316,7 +316,7 @@ This optional connection was tested only with the local emulator. No real Google
    answering, it stops before the next change and retries automatically.
 
 For an external app in **Testing** with Contacts access, the refresh token
-[expires after 7 days](https://developers.google.com/identity/protocols/oauth2). Daily sends stop and Settings
+[expires after 7 days](https://developers.google.com/identity/protocols/oauth2). Daily sync stops and Settings
 asks you to reconnect. Publishing the app (**In production**) avoids that limit. An
 [unverified app](https://support.google.com/cloud/answer/7454865) can have up to 100 new users and may show
 a warning you can accept for your own app. For your account alone,
