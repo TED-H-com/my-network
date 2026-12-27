@@ -61,16 +61,23 @@ function vcardName(card: ParsedVCard): string[] {
 		.map((entry) => entry.value)
 		.filter((name) => name.trim() !== "");
 	if (names.length > 0) return names;
-	if (card.formattedName.trim() !== "") return [card.formattedName];
+	// Without FN the parser synthesizes formattedName in Western order from N.
+	if (card.formattedNames.length > 0 && card.formattedName.trim() !== "")
+		return [card.formattedName];
 	const parts = card.structuredName;
 	if (parts === null) return [];
 	// The card stores family and given name apart; write them in the order their script reads.
-	const cjk = hasNonLatinScript(parts.family + parts.given);
-	const name = cjk
-		? `${parts.family}${parts.given}`
-		: [parts.prefix, parts.given, parts.additional, parts.family, parts.suffix]
-				.filter((part) => part.trim() !== "")
-				.join(" ");
+	const cjk =
+		/[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}]/u.test(
+			parts.family + parts.given,
+		);
+	const name = (
+		cjk
+			? [parts.prefix, parts.family + parts.given, parts.additional, parts.suffix]
+			: [parts.prefix, parts.given, parts.additional, parts.family, parts.suffix]
+	)
+		.filter((part) => part.trim() !== "")
+		.join(" ");
 	return name.trim() === "" ? [] : [name];
 }
 
@@ -118,8 +125,13 @@ export function collectQrFacts(payloads: readonly QrPayload[]): QrFacts {
 	const facts = emptyQrFacts();
 	const addPhone = (value: string, extension: string, kind: "mobile" | "phone" | "fax") => {
 		const text = value.trim();
-		if (text === "" || facts.phones.some((phone) => phone.value === text)) return;
-		facts.phones.push({ value: text, extension: extension.trim(), kind });
+		const ext = extension.trim();
+		if (
+			text === "" ||
+			facts.phones.some((phone) => phone.value === text && phone.extension === ext)
+		)
+			return;
+		facts.phones.push({ value: text, extension: ext, kind });
 	};
 	const addRole = (organization: string, department: string, title: string) => {
 		const role = {

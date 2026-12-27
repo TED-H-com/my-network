@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { parseQrPayload } from "./payload.ts";
 
 it("reads a docomo card without breaking escaped punctuation or repeated fields", () => {
@@ -78,4 +78,53 @@ it("keeps unrecognised and non-HTTP inputs as plain text", () => {
 	]) {
 		expect(parseQrPayload(text)).toEqual({ kind: "text", text });
 	}
+});
+
+describe("partial QR contact information", () => {
+	it.each([
+		["https://page.line.me/cafe", "line", "cafe"],
+		["https://line.me/ti/p", "line", ""],
+		["https://line.me/R/ti/p", "line", ""],
+		["https://wechat.com/shop", "wechat", "shop"],
+		["https://weixin.qq.com/q/id", "wechat", "id"],
+		["https://linkedin.com/school/uni", "linkedin", "uni"],
+		["https://linkedin.com/feed", "linkedin", ""],
+		["https://facebook.com/profile.php", "facebook", ""],
+		["https://fb.me/people/David/123", "facebook", "123"],
+		["https://facebook.com/groups/123", "facebook", ""],
+		["https://instagr.am/_u/@david", "instagram", "david"],
+		["https://whatsapp.com/send", "whatsapp", ""],
+		["https://chat.whatsapp.com/team", "whatsapp", "team"],
+		["https://telegram.dog/share", "telegram", ""],
+		["https://twitter.com/intent/tweet", "x", ""],
+	])("identifies the service and any profile in %s", (url, service, handle) => {
+		expect(parseQrPayload(url)).toEqual({ kind: "url", url, service, handle });
+	});
+
+	it("keeps a field even when the MECARD has no usable name", () => {
+		for (const [field, expected] of [
+			["SOUND:リン", { reading: "リン" }],
+			["TEL:123", { phones: ["123"] }],
+			["EMAIL:a@example.test", { emails: ["a@example.test"] }],
+			["URL:https://example.test", { urls: ["https://example.test"] }],
+			["ADR:Taipei", { address: "Taipei" }],
+			["ORG:Example", { org: "Example" }],
+			["NOTE:Hello", { note: "Hello" }],
+		] as const) {
+			expect(parseQrPayload(`MECARD:N: , ;ORG: ;${field};;`)).toMatchObject({
+				kind: "mecard",
+				name: "",
+				...expected,
+			});
+		}
+	});
+
+	it("decodes a single mail recipient and leaves ambiguous recipients untouched", () => {
+		expect(parseQrPayload("mailto:a%40example.test")).toEqual({
+			kind: "email",
+			address: "a@example.test",
+		});
+		const text = "mailto:a%20b@example.test";
+		expect(parseQrPayload(text)).toEqual({ kind: "text", text });
+	});
 });
