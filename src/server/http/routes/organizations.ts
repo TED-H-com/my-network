@@ -17,7 +17,7 @@ import {
 	saveOrganization,
 } from "../../domain/organizations.ts";
 import { preferredScript } from "../../domain/people.ts";
-import type { AppEnv } from "../auth.ts";
+import { type AppEnv, ownerOnly } from "../auth.ts";
 
 export function registerOrganizationsRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get("/api/organizations", async (c) => {
@@ -44,7 +44,8 @@ export function registerOrganizationsRoutes(app: Hono<AppEnv>, ctx: AppContext):
 		return c.json(organizationDetailSchema.parse(result));
 	});
 
-	app.delete("/api/organizations/:id", async (c) => {
+	// Deleting cannot be undone (a merge can), so like tags and contacts it needs the owner.
+	app.delete("/api/organizations/:id", ownerOnly, async (c) => {
 		const organizationId = c.req.param("id");
 		await deleteOrganization(ctx, organizationId, c.get("principal").actor);
 		ctx.events.publish({ type: "organization", organizationId });

@@ -109,7 +109,7 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 | GET | `/api/organizations/:id` | read | Get an organization and its members. |
 | POST | `/api/organizations` | write | Create an organization. |
 | PUT | `/api/organizations/:id` | write | Update an organization’s name, kind, website and note. |
-| DELETE | `/api/organizations/:id` | write | Delete an unused organization with no merged records. |
+| DELETE | `/api/organizations/:id` | owner | Delete an unused organization with no merged records. |
 | POST | `/api/organizations/:id/merge` | write | Merge the organization named by `mergedId` into this one. |
 | POST | `/api/organizations/:id/unmerge` | write | Undo a merge using the absorbed organization’s ID. |
 

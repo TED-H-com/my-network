@@ -109,7 +109,7 @@
 | GET | `/api/organizations/:id` | read | 取得組織資料與成員。 |
 | POST | `/api/organizations` | write | 新增組織。 |
 | PUT | `/api/organizations/:id` | write | 更新組織名稱、類型、網站與備註。 |
-| DELETE | `/api/organizations/:id` | write | 刪除沒有成員也沒有合併紀錄的組織。 |
+| DELETE | `/api/organizations/:id` | owner | 刪除沒有成員也沒有合併紀錄的組織。 |
 | POST | `/api/organizations/:id/merge` | write | 將 `mergedId` 指定的組織併入此組織。 |
 | POST | `/api/organizations/:id/unmerge` | write | 用被合併的組織 ID 復原合併。 |
 
