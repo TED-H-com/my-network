@@ -1,9 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draft, draftIdentity, relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
-import { saveBlob } from "../blobs/blobs.ts";
+import {
+	createTestRuntime,
+	openSecondDatabase,
+	type TestRuntime,
+} from "../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../test/helpers/staging.ts";
+import { findBlob, readBlob, saveBlob } from "../blobs/blobs.ts";
+import { createRuntime } from "../bootstrap.ts";
 import type { AppContext } from "../context.ts";
+import { normalizePhoto } from "../imaging/normalize.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
 import {
@@ -121,6 +128,117 @@ describe("archiving and erasing", () => {
 		let stored = 0;
 		for await (const _ of ctx.blobs.list()) stored += 1;
 		expect(stored).toBe(blobsBefore - 2);
+	});
+
+	it("keeps a recaptured card readable when its duplicate put races a sweep", async () => {
+		const front = await renderTestCard();
+		const original = await normalizePhoto(front);
+		const key = await saveBlob(ctx, ctx.db, original);
+		clock += 2 * 60 * 60 * 1000;
+
+		// Stop the sweep just before unlink, and let the duplicate put see the old file.
+		// Use separate connections so the upsert must wait even across runtimes.
+		const observer = await openSecondDatabase(runtime.dataDir);
+		try {
+			const put = ctx.blobs.put.bind(ctx.blobs);
+			const remove = ctx.blobs.delete.bind(ctx.blobs);
+			let deleting!: () => void;
+			const started = new Promise<void>((resolve) => {
+				deleting = resolve;
+			});
+			let duplicate!: () => void;
+			const stored = new Promise<void>((resolve) => {
+				duplicate = resolve;
+			});
+			vi.spyOn(ctx.blobs, "delete").mockImplementationOnce(async (sha) => {
+				deleting();
+				await stored;
+				// Another connection must still see the old row until the bytes are gone.
+				expect.soft(await findBlob(observer.db, sha)).toBeDefined();
+				await remove(sha);
+			});
+			const sweep = sweepUnreferencedBlobs(ctx);
+			await started;
+			vi.spyOn(ctx.blobs, "put").mockImplementationOnce(async (...args) => {
+				await put(...args);
+				duplicate();
+			});
+			await Promise.all([sweep, createCard({ ...ctx, db: observer.db }, { front })]);
+		} finally {
+			await observer.close();
+		}
+		const image = await ctx.db
+			.selectFrom("card_image")
+			.select("original_sha")
+			.executeTakeFirstOrThrow();
+		expect(image.original_sha).toBe(key);
+		expect((await readBlob(ctx, image.original_sha)).bytes.equals(original.bytes)).toBe(true);
+	});
+
+	it("keeps a refreshed candidate until its card image is inserted", async () => {
+		const front = await renderTestCard();
+		const original = await normalizePhoto(front);
+		const key = await saveBlob(ctx, ctx.db, original);
+		clock += 2 * 60 * 60 * 1000;
+		const selection = new Hold(readsTable("blob"));
+		const sweep = sweepUnreferencedBlobs({ ...ctx, db: ctx.db.withPlugin(selection) });
+		await selection.reached;
+		// At the thumbnail put the original has been refreshed, but the card has
+		// not yet been inserted. Finish the stale sweep in that gap.
+		const put = ctx.blobs.put.bind(ctx.blobs);
+		vi.spyOn(ctx.blobs, "put").mockImplementation(async (...args) => {
+			if (args[0] !== key) {
+				selection.release();
+				await sweep;
+			}
+			await put(...args);
+		});
+		await createCard(ctx, { front });
+		expect(await sweep).toEqual({ blobs: 0, bytes: 0 });
+		expect((await readBlob(ctx, key)).bytes.equals(original.bytes)).toBe(true);
+	});
+
+	it("deletes shared candidates once across runtimes and spares newly referenced images", async () => {
+		const second = await createRuntime(runtime.config, { ...runtime.storage, now: ctx.now });
+		try {
+			await createCard(ctx, { front: await renderTestCard() });
+			const crop = await renderTestCard({ background: "#eef2ff" });
+			const key = await saveBlob(ctx, ctx.db, { bytes: crop, mime: "image/jpeg" });
+			const unused = await renderTestCard({ background: "#ff8888" });
+			const orphan = await saveBlob(ctx, ctx.db, { bytes: unused, mime: "image/jpeg" });
+			clock += 2 * 60 * 60 * 1000;
+			const firstDelete = vi.spyOn(ctx.blobs, "delete");
+			const secondDelete = vi.spyOn(second.ctx.blobs, "delete");
+			const first = new Hold(readsTable("blob"));
+			const other = new Hold(readsTable("blob"));
+			const scheduled = sweepUnreferencedBlobs({ ...ctx, db: ctx.db.withPlugin(first) });
+			const backup = sweepUnreferencedBlobs({ ...second.ctx, db: second.ctx.db.withPlugin(other) });
+			await Promise.all([first.reached, other.reached]);
+			try {
+				await ctx.db.updateTable("card_image").set({ cropped_sha: key }).execute();
+			} finally {
+				first.release();
+				other.release();
+			}
+			const results = await Promise.all([scheduled, backup]);
+			expect(results).toContainEqual({ blobs: 1, bytes: unused.length });
+			expect(results).toContainEqual({ blobs: 0, bytes: 0 });
+			expect([...firstDelete.mock.calls, ...secondDelete.mock.calls]).toEqual([[orphan]]);
+			expect((await readBlob(ctx, key)).bytes.equals(crop)).toBe(true);
+		} finally {
+			await second.close();
+		}
+	});
+
+	it("rolls back a sweep when deleting the bytes fails and retries on the next run", async () => {
+		const bytes = await renderTestCard();
+		const key = await saveBlob(ctx, ctx.db, { bytes, mime: "image/jpeg" });
+		clock += 2 * 60 * 60 * 1000;
+		const failure = new Error("Storage unavailable");
+		vi.spyOn(ctx.blobs, "delete").mockRejectedValueOnce(failure);
+		await expect(sweepUnreferencedBlobs(ctx)).rejects.toBe(failure);
+		expect((await readBlob(ctx, key)).bytes.equals(bytes)).toBe(true);
+		expect(await sweepUnreferencedBlobs(ctx)).toEqual({ blobs: 1, bytes: bytes.length });
 	});
 
 	it("serializes the scheduled and pre-backup sweeps on the same installation", async () => {

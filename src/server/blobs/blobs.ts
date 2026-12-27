@@ -1,8 +1,9 @@
 import { AppError } from "../../shared/errors.ts";
 import { nowIso } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
-import type { BlobTable, Queryable } from "../db/schema.ts";
-import { sha256Hex } from "./store.ts";
+import type { BlobTable, Queryable, Tx } from "../db/schema.ts";
+import { isPostgres } from "../db/util.ts";
+import { type BlobStore, sha256Hex } from "./store.ts";
 
 export interface NewBlob {
 	bytes: Uint8Array;
@@ -11,10 +12,40 @@ export interface NewBlob {
 	height?: number;
 }
 
+// better-sqlite3 waits synchronously. A second runtime on this event loop must
+// yield instead of blocking the first one's file deletion and commit. The DB
+// still arbitrates across processes, and Postgres already waits asynchronously.
+const sqliteWriters = new Map<string, Promise<unknown>>();
+
+async function withBlobWrite<T>(
+	db: Queryable,
+	store: BlobStore,
+	write: () => Promise<T>,
+): Promise<T> {
+	if (db.isTransaction || isPostgres(db)) return write();
+	const previous = sqliteWriters.get(store.location);
+	const pending = previous ? previous.then(write, write) : write();
+	sqliteWriters.set(store.location, pending);
+	try {
+		return await pending;
+	} finally {
+		if (sqliteWriters.get(store.location) === pending) sqliteWriters.delete(store.location);
+	}
+}
+
+export function blobTransaction<T>(
+	ctx: Pick<AppContext, "db" | "blobs">,
+	work: (tx: Tx) => Promise<T>,
+): Promise<T> {
+	return withBlobWrite(ctx.db, ctx.blobs, () => ctx.db.transaction().execute(work));
+}
+
 /**
- * Stores bytes and records them in the `blob` table. Bytes go to the store first: if the process
- * dies in between, the result is an unreferenced object that `doctor` can sweep, never a database
- * row that points at nothing.
+ * Put bytes first so a crash before the upsert leaves at most an unclaimed object.
+ * A duplicate put can reuse bytes that a sweep is about to delete. The upsert waits
+ * for any such delete to commit, then refreshes the grace period until the caller
+ * attaches the image. Check after that barrier and replace missing bytes before
+ * returning the key, so the caller never commits a reference to a swept image.
  */
 export async function saveBlob(
 	ctx: Pick<AppContext, "blobs" | "now">,
@@ -22,22 +53,25 @@ export async function saveBlob(
 	blob: NewBlob,
 ): Promise<string> {
 	const sha256 = sha256Hex(blob.bytes);
-	const at = nowIso(ctx.now());
 	await ctx.blobs.put(sha256, blob.bytes, blob.mime);
-	// Storing the same bytes again refreshes the timestamp. The sweep of unreferenced blobs skips
-	// recent ones, so a blob stored for a record that is about to be written is never collected.
-	await db
-		.insertInto("blob")
-		.values({
-			sha256,
-			size: blob.bytes.byteLength,
-			mime: blob.mime,
-			width: blob.width ?? null,
-			height: blob.height ?? null,
-			created_at: at,
-		})
-		.onConflict((conflict) => conflict.column("sha256").doUpdateSet({ created_at: at }))
-		.execute();
+	await withBlobWrite(db, ctx.blobs, async () => {
+		const at = nowIso(ctx.now());
+		await db
+			.insertInto("blob")
+			.values({
+				sha256,
+				size: blob.bytes.byteLength,
+				mime: blob.mime,
+				width: blob.width ?? null,
+				height: blob.height ?? null,
+				created_at: at,
+			})
+			.onConflict((conflict) => conflict.column("sha256").doUpdateSet({ created_at: at }))
+			.execute();
+	});
+	if (!(await ctx.blobs.exists(sha256))) {
+		await ctx.blobs.put(sha256, blob.bytes, blob.mime);
+	}
 	return sha256;
 }
 
