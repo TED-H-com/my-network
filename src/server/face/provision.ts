@@ -85,139 +85,179 @@ function createListeners<T>(log: Logger, what: string): Listeners<T> {
 	};
 }
 
+interface ProvisionState {
+	modelDir: string;
+	mode: FaceModelMode;
+	log: Logger;
+	files: readonly ModelFile[];
+	total: number;
+	createEngine: typeof createFaceEngine;
+	download: typeof downloadModels;
+	shutdown: AbortController;
+	changed: Listeners<void>;
+	ready: Listeners<FaceEngine>;
+	engine: FaceEngine | null;
+	state: FaceModelStatus["state"];
+	progress: FaceModelStatus["progress"];
+	error: string | null;
+	loading: Promise<FaceEngine | null> | null;
+	installing: Promise<FaceEngine> | null;
+	closed: boolean;
+}
+
+function setStatus(
+	provision: ProvisionState,
+	next: FaceModelStatus["state"],
+	failure: string | null = null,
+): void {
+	provision.state = next;
+	provision.error = failure;
+	if (next !== "downloading") provision.progress = null;
+	provision.changed.tell();
+}
+
+/** Release an engine that finished loading after close or lost a race with another load. */
+async function adopt(provision: ProvisionState, created: FaceEngine): Promise<FaceEngine> {
+	if (provision.closed) {
+		await created.close();
+		throw new AppError("internal", "The face engine was closed while it was loading");
+	}
+	if (provision.engine !== null) {
+		await created.close();
+		return provision.engine;
+	}
+	provision.engine = created;
+	setStatus(provision, "ready");
+	provision.ready.tell(created);
+	return created;
+}
+
+async function loadInstalled(provision: ProvisionState): Promise<FaceEngine | null> {
+	const { modelDir, files, createEngine, log } = provision;
+	try {
+		// Sizes only: the engine verifies the contents itself, once.
+		const found = await checkModels(modelDir, files, false);
+		if (found.missing.length + found.damaged.length > 0) {
+			if (provision.state !== "downloading") setStatus(provision, "missing");
+			return null;
+		}
+		return await adopt(provision, await createEngine({ modelDir }));
+	} catch (cause) {
+		if (provision.closed) return null;
+		setStatus(provision, "failed", formatFailure(describeFailure(cause)));
+		log.warn("the face models could not be loaded", { modelDir, error: cause });
+		return null;
+	} finally {
+		provision.loading = null;
+	}
+}
+
+function load(provision: ProvisionState): Promise<FaceEngine | null> {
+	if (provision.mode === "off" || provision.closed) return Promise.resolve(null);
+	if (provision.engine !== null) return Promise.resolve(provision.engine);
+	provision.loading ??= loadInstalled(provision);
+	return provision.loading;
+}
+
+/** Include verified files in the byte count and notify listeners once per percent. */
+function trackDownload(provision: ProvisionState, kept: number) {
+	const { total } = provision;
+	const received = new Map<string, number>();
+	let percent = -1;
+	provision.progress = { received: kept, total };
+	setStatus(provision, "downloading");
+	return (file: ModelFile, bytes: number) => {
+		received.set(file.name, bytes);
+		let sum = kept;
+		for (const value of received.values()) sum += value;
+		provision.progress = { received: sum, total };
+		const now = total === 0 ? 100 : Math.floor((sum / total) * 100);
+		if (now !== percent) {
+			percent = now;
+			provision.changed.tell();
+		}
+	};
+}
+
+async function fetchAndLoad(
+	provision: ProvisionState,
+	options: FaceProvisionOptions,
+): Promise<FaceEngine> {
+	// Whatever is being loaded finishes first: it may be all that was needed.
+	const loaded = await load(provision);
+	if (loaded !== null) return loaded;
+	if (provision.closed) throw new AppError("internal", "The face engine is closed");
+
+	const { modelDir, files, download, shutdown, createEngine } = provision;
+	const installed = await checkModels(modelDir, files);
+	const kept = installed.present.reduce((sum, file) => sum + file.bytes, 0);
+	const onProgress = trackDownload(provision, kept);
+	await download(modelDir, {
+		files,
+		signal: AbortSignal.any([
+			shutdown.signal,
+			AbortSignal.timeout(options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS),
+		]),
+		onProgress,
+	});
+	return adopt(provision, await createEngine({ modelDir }));
+}
+
+function install(provision: ProvisionState, options: FaceProvisionOptions): Promise<FaceEngine> {
+	const { mode, log, modelDir } = provision;
+	if (mode === "off") {
+		return Promise.reject(
+			new AppError("not_configured", "Face features are switched off (MYNETWORK_FACE_MODELS=off)"),
+		);
+	}
+	if (provision.closed)
+		return Promise.reject(new AppError("internal", "The face engine is closed"));
+	if (provision.engine !== null) return Promise.resolve(provision.engine);
+	provision.installing ??= fetchAndLoad(provision, options)
+		.then((created) => {
+			log.info("the face models are installed", { modelDir, model: created.model });
+			return created;
+		})
+		.catch((cause: unknown) => {
+			if (!provision.closed) setStatus(provision, "failed", formatFailure(describeFailure(cause)));
+			throw cause;
+		})
+		.finally(() => {
+			provision.installing = null;
+		});
+	return provision.installing;
+}
+
 export function createFaceProvision(options: FaceProvisionOptions): FaceProvision {
 	const { modelDir, mode, log } = options;
 	const files = options.files ?? FACE_MODEL_FILES;
 	const createEngine = options.createEngine ?? createFaceEngine;
 	const download = options.download ?? downloadModels;
 	const retryDelays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
-	const total = files.reduce((sum, file) => sum + file.bytes, 0);
-
-	let engine: FaceEngine | null = null;
-	let state: FaceModelStatus["state"] = mode === "off" ? "off" : "missing";
-	let progress: FaceModelStatus["progress"] = null;
-	let error: string | null = null;
-	let loading: Promise<FaceEngine | null> | null = null;
-	let installing: Promise<FaceEngine> | null = null;
+	const provision: ProvisionState = {
+		modelDir,
+		mode,
+		log,
+		files,
+		createEngine,
+		download,
+		total: files.reduce((sum, file) => sum + file.bytes, 0),
+		engine: null,
+		state: mode === "off" ? "off" : "missing",
+		progress: null,
+		error: null,
+		loading: null,
+		installing: null,
+		closed: false,
+		shutdown: new AbortController(),
+		changed: createListeners<void>(log, "the state of the face models"),
+		ready: createListeners<FaceEngine>(log, "the arrival of the face models"),
+	};
 	let retry: ReturnType<typeof setTimeout> | null = null;
-	let closed = false;
-	const shutdown = new AbortController();
-	const changed = createListeners<void>(log, "the state of the face models");
-	const ready = createListeners<FaceEngine>(log, "the arrival of the face models");
-
-	function set(next: FaceModelStatus["state"], failure: string | null = null): void {
-		state = next;
-		error = failure;
-		if (next !== "downloading") progress = null;
-		changed.tell();
-	}
-
-	/**
-	 * Takes a freshly built engine into use. One that finished loading after `close()` is
-	 * released, not handed out; so is a second one built while the first was being built.
-	 */
-	async function adopt(created: FaceEngine): Promise<FaceEngine> {
-		if (closed) {
-			await created.close();
-			throw new AppError("internal", "The face engine was closed while it was loading");
-		}
-		if (engine !== null) {
-			await created.close();
-			return engine;
-		}
-		engine = created;
-		set("ready");
-		ready.tell(created);
-		return created;
-	}
-
-	function load(): Promise<FaceEngine | null> {
-		if (mode === "off" || closed) return Promise.resolve(null);
-		if (engine !== null) return Promise.resolve(engine);
-		loading ??= (async () => {
-			try {
-				// Sizes only: the engine verifies the contents itself, once.
-				const found = await checkModels(modelDir, files, false);
-				if (found.missing.length + found.damaged.length > 0) {
-					if (state !== "downloading") set("missing");
-					return null;
-				}
-				return await adopt(await createEngine({ modelDir }));
-			} catch (cause) {
-				if (closed) return null;
-				set("failed", formatFailure(describeFailure(cause)));
-				log.warn("the face models could not be loaded", { modelDir, error: cause });
-				return null;
-			} finally {
-				loading = null;
-			}
-		})();
-		return loading;
-	}
-
-	async function fetchAndLoad(): Promise<FaceEngine> {
-		// Whatever is being loaded finishes first: it may be all that was needed.
-		const loaded = await load();
-		if (loaded !== null) return loaded;
-		if (closed) throw new AppError("internal", "The face engine is closed");
-
-		const installed = await checkModels(modelDir, files);
-		const kept = installed.present.reduce((sum, file) => sum + file.bytes, 0);
-		const received = new Map<string, number>();
-		let percent = -1;
-		progress = { received: kept, total };
-		set("downloading");
-		await download(modelDir, {
-			files,
-			signal: AbortSignal.any([
-				shutdown.signal,
-				AbortSignal.timeout(options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS),
-			]),
-			onProgress(file, bytes) {
-				received.set(file.name, bytes);
-				let sum = kept;
-				for (const value of received.values()) sum += value;
-				progress = { received: sum, total };
-				// Told once per percent, not once per chunk.
-				const now = total === 0 ? 100 : Math.floor((sum / total) * 100);
-				if (now !== percent) {
-					percent = now;
-					changed.tell();
-				}
-			},
-		});
-		return adopt(await createEngine({ modelDir }));
-	}
-
-	function install(): Promise<FaceEngine> {
-		if (mode === "off") {
-			return Promise.reject(
-				new AppError(
-					"not_configured",
-					"Face features are switched off (MYNETWORK_FACE_MODELS=off)",
-				),
-			);
-		}
-		if (closed) return Promise.reject(new AppError("internal", "The face engine is closed"));
-		if (engine !== null) return Promise.resolve(engine);
-		installing ??= fetchAndLoad()
-			.then((created) => {
-				log.info("the face models are installed", { modelDir, model: created.model });
-				return created;
-			})
-			.catch((cause: unknown) => {
-				if (!closed) set("failed", formatFailure(describeFailure(cause)));
-				throw cause;
-			})
-			.finally(() => {
-				installing = null;
-			});
-		return installing;
-	}
 
 	function attempt(number: number): void {
-		install().catch((cause: unknown) => {
-			if (closed) return;
+		install(provision, options).catch((cause: unknown) => {
+			if (provision.closed) return;
 			const delay = retryDelays[number];
 			log.warn("the face models could not be fetched", {
 				modelDir,
@@ -235,30 +275,37 @@ export function createFaceProvision(options: FaceProvisionOptions): FaceProvisio
 
 	return {
 		get engine() {
-			return engine;
+			return provision.engine;
 		},
 		status() {
+			const { state, engine, progress, error } = provision;
 			return { state, mode, model: engine?.model ?? null, modelDir, progress, error };
 		},
-		load,
-		install,
+		load: () => load(provision),
+		install: () => install(provision, options),
 		installInBackground() {
-			if (mode !== "auto" || closed || engine !== null || installing !== null || retry !== null) {
+			if (
+				mode !== "auto" ||
+				provision.closed ||
+				provision.engine !== null ||
+				provision.installing !== null ||
+				retry !== null
+			) {
 				return;
 			}
 			attempt(0);
 		},
-		onChange: (listener) => changed.add(listener),
-		onReady: (listener) => ready.add(listener),
+		onChange: (listener) => provision.changed.add(listener),
+		onReady: (listener) => provision.ready.add(listener),
 		async close() {
-			closed = true;
+			provision.closed = true;
 			if (retry !== null) clearTimeout(retry);
 			retry = null;
-			shutdown.abort(new AppError("internal", "The server is stopping"));
-			await loading;
-			await installing?.catch(() => undefined);
-			const current = engine;
-			engine = null;
+			provision.shutdown.abort(new AppError("internal", "The server is stopping"));
+			await provision.loading;
+			await provision.installing?.catch(() => undefined);
+			const current = provision.engine;
+			provision.engine = null;
 			await current?.close();
 		},
 	};
