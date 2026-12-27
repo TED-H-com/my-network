@@ -166,6 +166,28 @@ it("keeps an unresolved reservation and rechecks the folded name before applying
 	expect(await reservation(personId)).toBe(renamed);
 });
 
+it("counts and offers both contacts when the folded name belongs to a separate contact again", async () => {
+	const { control, personId, target, resourceName } = await detached();
+	control.google.edit(resourceName, { names: [{ givenName: "David" }] });
+	expire(target);
+	expect(await fullRead()).toMatchObject({ unlinked: 2 });
+	expect((await importJob()).count).toBe(2);
+	expect(await reservation(personId)).toBe(target);
+});
+
+it("imports the separate contact when the shared name expires after preview", async () => {
+	const { ctx, control, personId, resourceName, renamed } = await detached();
+	control.google.edit(resourceName, { names: [{ givenName: "David" }] });
+	expect((await importJob()).count).toBe(1);
+	expect(await reservation(personId)).toBe(renamed);
+	const { previewId } = await readGooglePreview(ctx.db);
+	control.google.rename(renamed);
+	expire(renamed);
+	const { report } = await importJob({ previewId, decisions: [{ position: 1, action: "new" }] });
+	expect(report).toMatchObject({ created: [{ position: 1 }], skipped: [], notices: [] });
+	expect(await reservation(personId)).toBe(renamed);
+});
+
 it("recovers only the alias whose own folded name still resolves", async () => {
 	const { ctx, control, owner, target, personId } = await folded();
 	const other = await add("Ember Moss");

@@ -26,7 +26,7 @@ import {
 	type TestRuntime,
 } from "../../../test/helpers/runtime.ts";
 import { withSqliteWriter } from "../../../test/helpers/sqlite.ts";
-import { Hold, readsTable } from "../../../test/helpers/staging.ts";
+import { Hold, readsTable, writesColumn } from "../../../test/helpers/staging.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { held, useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
 import { AppError } from "../../shared/errors.ts";
@@ -203,21 +203,26 @@ describe("the work on a captured card", () => {
 
 	async function duringMaintenance(
 		kind: typeof CALIBRATION_JOB | typeof CARD_JOBS.duplicates,
-		check: () => Promise<void>,
+		check: (pictureFinished: Promise<void>) => Promise<void>,
 	) {
 		runtime = await createTestRuntime({}, { faces: new ScriptedFaceEngine() });
 		ctx = runtime.ctx;
 		// Pause the handler after its first read of confirmed faces or active contacts.
 		const hold = new Hold(readsTable(kind === CALIBRATION_JOB ? "face" : "person"));
-		work = createCardWork({ ...ctx, db: ctx.db.withPlugin(hold) }, { pollMs: 60_000 });
+		// With maintenance held, only the picture job can finish in this installation.
+		// Wait for its committed update without waiting for the maintenance worker to idle.
+		const finished = new Hold(writesColumn("job", "finished_at"));
+		const db = ctx.db.withPlugin(hold).withPlugin(finished);
+		work = createCardWork({ ...ctx, db }, { pollMs: 60_000 });
 		work.startWorkers();
 		try {
 			if (kind === CALIBRATION_JOB) await queueCalibration(ctx);
 			else await startDuplicateScan(ctx);
 			await hold.reached;
-			await check();
+			await check(finished.reached);
 			expect(await jobs()).toContainEqual(expect.objectContaining({ kind, status: "running" }));
 		} finally {
+			finished.release();
 			hold.release();
 		}
 		await work.idle();
@@ -227,24 +232,26 @@ describe("the work on a captured card", () => {
 	it.each([CALIBRATION_JOB, CARD_JOBS.duplicates] as const)(
 		"prepares a newly captured card while %s is running",
 		async (kind) => {
-			await duringMaintenance(kind, async () => {
+			await duringMaintenance(kind, async (pictureFinished) => {
 				const card = await createCard(ctx, { front: await renderTestCard() });
-				await expect
-					.poll(jobs, { timeout: 10_000 })
-					.toContainEqual(expect.objectContaining({ kind: CARD_JOBS.prepare, status: "done" }));
+				await pictureFinished;
+				expect(await jobs()).toContainEqual(
+					expect.objectContaining({ kind: CARD_JOBS.prepare, status: "done" }),
+				);
 				expect((await getCardDetail(ctx.db, card.id)).processStatus).toBe("ready");
 			});
 		},
 	);
 
 	it("keeps calibration queued behind a duplicate scan while face backfill finishes", async () => {
-		await duringMaintenance(CARD_JOBS.duplicates, async () => {
+		await duringMaintenance(CARD_JOBS.duplicates, async (pictureFinished) => {
 			await queueCalibration(ctx);
 			await insertPhoto(ctx, { facesModel: "" });
 			expect((await reconcileCards(ctx)).faces).toBe(true);
-			await expect
-				.poll(jobs, { timeout: 10_000 })
-				.toContainEqual(expect.objectContaining({ kind: CARD_JOBS.faces, status: "done" }));
+			await pictureFinished;
+			expect(await jobs()).toContainEqual(
+				expect.objectContaining({ kind: CARD_JOBS.faces, status: "done" }),
+			);
 			expect(await jobs()).toContainEqual(
 				expect.objectContaining({ kind: CALIBRATION_JOB, status: "queued", attempts: 0 }),
 			);

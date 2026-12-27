@@ -41,6 +41,20 @@ import type { Remote } from "./people.ts";
 type ContactField = "phoneNumbers" | "emailAddresses" | "urls" | "addresses";
 type Incoming = NonNullable<ReviewPayloads["google_conflict"]["received"]>;
 type Match = Pair & { index?: number; primary?: boolean; ambiguous?: boolean; fallback?: string };
+type Removal = NonNullable<Agreement["removals"]>[string];
+type ReturnedContact = { key: Field; origin: Removal; pair: Match; changed: boolean };
+
+function returnedOrigin(prior: Agreement, { found, index }: Match): Removal | undefined {
+	if (!found || (!prior.returned && !prior.removals)) return;
+	// matchingGoogle can retire an earlier occurrence. Use the original
+	// Google slot, then carry its origin to the slot in the new snapshot.
+	const slot = prior.google.indexOf(found);
+	if (prior.removals?.[slot]) return prior.removals[slot];
+	const contactId = index === undefined ? undefined : prior.contactIds?.[index];
+	return contactId && prior.returned?.includes(slot)
+		? { contactId, written: prior.written }
+		: undefined;
+}
 
 // Date.parse alone would collapse every write in the same millisecond.
 export function instant(time: string) {
@@ -377,6 +391,7 @@ export function incomingChanges(
 		updateTime: remote.updateTime,
 	};
 	const changes: BaselineChange[] = [];
+	const returned: ReturnedContact[] = [];
 	let local = false;
 	const reverse: Fields = {};
 	for (const key of fieldNames) {
@@ -401,6 +416,7 @@ export function incomingChanges(
 			continue;
 		const current = snapshot(remote, key, groups);
 		const change: BaselineChange = { key };
+		const removals: Fields[] = [];
 		let resend: Fields[];
 		if (key === "memberships") {
 			if (!takeLabels(prior, current, groups, edit, received)) continue;
@@ -423,9 +439,29 @@ export function incomingChanges(
 			resend = [];
 			for (const pair of pairs) {
 				const { next, found } = pair;
-				const exact =
-					changed.includes(pair) && takeRow(key, pair, prior, mapped, edit, region, received);
-				if (changed.includes(pair) && !exact) received.manual.push(name);
+				const edited = changed.includes(pair);
+				const origin = returnedOrigin(prior, pair);
+				const hidden = found && verified?.concealed.get(found);
+				if (origin || hidden) {
+					// Undo already moved the local detail back. Keep mine removes
+					// Google's occurrence, even if Google changed its label.
+					if (origin) returned.push({ key, origin, pair, changed: edited });
+					if (edited) received.manual.push(name);
+					if (next) {
+						const index = current.indexOf(next);
+						if (hidden) {
+							change.redacted ??= {};
+							change.redacted[index] = hidden;
+						} else if (origin) {
+							change.removals ??= {};
+							change.removals[index] = origin;
+						}
+						removals.push(parts(key, next));
+					}
+					continue;
+				}
+				const exact = edited && takeRow(key, pair, prior, mapped, edit, region, received);
+				if (edited && !exact) received.manual.push(name);
 				if (!next) continue;
 				if (
 					key === "names" ||
@@ -435,8 +471,7 @@ export function incomingChanges(
 					(!found && (exact || key === "addresses"))
 				)
 					resend.push(
-						(!changed.includes(pair) && pair.index !== undefined && prior.mine[pair.index]) ||
-							parts(key, next),
+						(!edited && pair.index !== undefined && prior.mine[pair.index]) || parts(key, next),
 					);
 			}
 			if (key === "organizations" || key === "nicknames") {
@@ -463,9 +498,11 @@ export function incomingChanges(
 		// Google rows as the starting point for an explicit Keep mine.
 		reverse[key] = {
 			...prior,
+			removals: undefined,
+			returned: undefined,
 			google: current,
 			language: mapped.language,
-			resend,
+			resend: [...resend, ...removals],
 			...(key === "memberships" && { tagIds: mapped.tagIds }),
 		};
 		if (here || received.manual.includes(reviewKeys[key])) change.resend = resend;
@@ -475,6 +512,7 @@ export function incomingChanges(
 	return {
 		edit: personEditSchema.parse(edit),
 		changes,
+		returned,
 		received,
 		local,
 		reverse: { ...saved, ...reverse },
@@ -483,11 +521,25 @@ export function incomingChanges(
 
 // Keep the revisions used for this exact preview, even if a later answer
 // replaces the agreement or the same question ID is refreshed.
-function reviewOrigins(mapped: Mapped, saved: Fields, keys: Field[], comparison: Incoming) {
+function reviewOrigins(
+	mapped: Mapped,
+	saved: Fields,
+	plan: ReturnType<typeof compare>,
+	comparison: Incoming,
+	returned: ReturnedContact[],
+	update = false,
+) {
+	const keys = plan.conflicts;
 	const agreements: Record<string, GoogleOrigin> = {};
 	for (const key of keys) {
 		const origin = googleOriginSchema.safeParse(saved[key]).data;
 		if (origin) agreements[reviewKeys[key]] = origin;
+	}
+	// A comparison can span several merge windows. Bind each returned
+	// detail it shows to its own revision, including a proposed removal.
+	for (const { key, origin, pair, changed } of returned) {
+		if (changed || (!update && plan.pairs.get(key)?.some(({ found }) => found === pair.next)))
+			agreements[origin.contactId] = { written: origin.written };
 	}
 	return {
 		agreements,
@@ -505,7 +557,7 @@ export function incomingPlan(
 	previous: string,
 	region: CountryCode,
 ) {
-	const { edit, changes, received, local, reverse } = incomingChanges(
+	const { edit, changes, received, local, reverse, returned } = incomingChanges(
 		mapped,
 		remote,
 		groups,
@@ -519,7 +571,14 @@ export function incomingPlan(
 		conflicts: plan.conflicts.filter((key) => plan.writes.has(key)),
 	});
 	const update = !local;
-	const mineShown: GoogleValues = update ? received.before : preview.mine;
+	const mineShown: GoogleValues = update ? { ...received.before } : preview.mine;
+	// Previously in Google still shows the old row. Only the proposed
+	// local side reflects that it has already gone back to its owner.
+	for (const { key, changed } of returned) {
+		const name = reviewKeys[key];
+		if (update && changed && name !== "labels" && name !== "notes")
+			mineShown[name] = preview.mine[name] ?? { entries: [] };
+	}
 	const google = update ? received.after : preview.google;
 	// A merge can assign a legacy link its first identity without changing
 	// any field agreement. Undo checks the identity on the link itself.
@@ -535,7 +594,7 @@ export function incomingPlan(
 	const hash = combinedReviewHash(preview.hash, previewHash);
 	const payload = {
 		...preview,
-		...reviewOrigins(mapped, agreements, plan.conflicts, received),
+		...reviewOrigins(mapped, agreements, plan, received, returned, update),
 		previewHash,
 		hash,
 		mine: mineShown,
@@ -574,7 +633,7 @@ export function sendReviewData(
 	const hash = combinedReviewHash(question.hash, previewHash);
 	return {
 		...question,
-		...reviewOrigins(mapped, readBaseline(plan.previous), plan.conflicts, take),
+		...reviewOrigins(mapped, readBaseline(plan.previous), plan, take, incoming.returned),
 		previewHash,
 		hash,
 		take,
