@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import type { Identity, PersonDetail } from "../../../shared/model.ts";
+import { planRoleMoves } from "../../../shared/review.ts";
 import { ApiError } from "../../data/client.ts";
 import { errorText } from "../../data/errors.ts";
 import { peopleApi } from "../../data/people.ts";
@@ -14,13 +15,87 @@ function label(t: TranslateFn, role: Identity, index: number) {
 		t("people.role", { n: index + 1 }),
 		role.organization && joinBilingual(role.organization.name),
 		joinBilingual(role.department),
-		role.titles[0] && joinBilingual(role.titles[0].title),
+		...role.titles.map((row) => joinBilingual(row.title)),
 		t(role.isCurrent ? "people.current" : "people.past"),
 		role.startDate,
 		role.endDate,
 	]
 		.filter(Boolean)
 		.join(" · ");
+}
+
+export function PersonMergePreview({
+	kept,
+	incoming,
+}: {
+	kept: PersonDetail;
+	incoming: PersonDetail;
+}) {
+	const t = useT();
+	const cleared = incoming.cards.filter((card) => card.introducerPersonId === kept.id).length;
+	const moves = planRoleMoves(kept.identities, incoming.identities);
+	return (
+		<div className="space-y-2 text-sm wrap-anywhere">
+			{incoming.identities.map((role, i) => {
+				const move = moves.find((row) => row.id === role.id);
+				return (
+					<p key={role.id}>
+						<strong>{label(t, role, i)}</strong>
+						{" · "}
+						{move?.combineWith
+							? t("people.combineRole", {
+									n: kept.identities.findIndex((r) => r.id === move.combineWith) + 1,
+								})
+							: t(move?.askAbout.length ? "people.askRole" : "people.moveRole")}
+					</p>
+				);
+			})}
+			{cleared > 0 && <p className="font-medium">{t("people.removeIntroducer", { n: cleared })}</p>}
+		</div>
+	);
+}
+
+export function ReviewRoles({
+	person,
+	ids,
+	separate,
+}: {
+	person: PersonDetail;
+	ids: [string, string];
+	separate: () => void;
+}) {
+	const t = useT();
+	const [preview, setPreview] = useState<PersonDetail | null>(null);
+	const [first, second] = ids.map((id) => person.identities.find((row) => row.id === id));
+	if (!first || !second) return <p>{t("overview.missing")}</p>;
+	return (
+		<div className="space-y-3 wrap-anywhere">
+			{[first, second].map((role) => (
+				<div key={role.id} className="rounded-xl bg-surface-subtle p-3">
+					<p>{label(t, role, person.identities.indexOf(role))}</p>
+					{role.contacts.map((row) => (
+						<p className="text-sm" key={row.id}>
+							{[row.value, row.valueLatin, row.extension].filter(Boolean).join(" · ")}
+						</p>
+					))}
+				</div>
+			))}
+			<div className="flex flex-wrap gap-2">
+				<Button onClick={() => setPreview(person)}>{t("people.mergeRole")}</Button>
+				<Button variant="secondary" onClick={separate}>
+					{t("overview.keepSeparate")}
+				</Button>
+			</div>
+			{preview && (
+				<MergeRole
+					person={preview}
+					role={second}
+					initialChoice={first.id}
+					close={() => setPreview(null)}
+				/>
+			)}
+		</div>
+	);
 }
 
 function Preview({ person, role, kept }: { person: PersonDetail; role: Identity; kept: Identity }) {
@@ -83,19 +158,23 @@ function Preview({ person, role, kept }: { person: PersonDetail; role: Identity;
 
 export function MergeRole({
 	person,
-	role,
+	role: source,
+	initialChoice,
 	close,
 }: {
 	person: PersonDetail;
 	role: Identity;
+	initialChoice?: string;
 	close: () => void;
 }) {
 	const t = useT();
 	const online = useOnline();
 	const [, go] = useLocation();
 	const params = new URLSearchParams(useSearch());
-	const [choice, choose] = useState("");
+	const [choice, choose] = useState(initialChoice ?? "");
 	const kept = person.identities.find((row) => row.id === choice);
+	const movingId = initialChoice && choice === source.id ? initialChoice : source.id;
+	const role = person.identities.find((row) => row.id === movingId) ?? source;
 	const merge = useChange(
 		() => peopleApi.mergeRoles(person.id, choice, role.id, person.updatedAt),
 		(result, finish) => {
@@ -146,7 +225,13 @@ export function MergeRole({
 						merge.reset();
 					}}
 					options={person.identities.flatMap((row, i) =>
-						row.id === role.id ? [] : [{ value: row.id, label: label(t, row, i) }],
+						(
+							initialChoice
+								? row.id !== source.id && row.id !== initialChoice
+								: row.id === source.id
+						)
+							? []
+							: [{ value: row.id, label: label(t, row, i) }],
 					)}
 				/>
 				{kept && <Preview person={person} role={role} kept={kept} />}

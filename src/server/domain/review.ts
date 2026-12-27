@@ -2,7 +2,7 @@ import type { ReviewQuery as ReviewFilters } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { ReviewItem } from "../../shared/model.ts";
-import { type ReviewPayloads, reviewPayloadSchemas } from "../../shared/review.ts";
+import { type ReviewPayloads, reviewPayloadSchemas, reviewSubject } from "../../shared/review.ts";
 import {
 	GOOGLE_REVIEW_KINDS,
 	REVIEW_KINDS,
@@ -78,12 +78,12 @@ export async function askReviewItem<K extends ReviewKind>(
 	db: Queryable,
 	at: string,
 	item: NewReviewItem<K>,
-	options: { reopen?: boolean } = {},
+	options: { reopen?: boolean; activePair?: boolean } = {},
 ): Promise<{ id: string | null; asked: boolean }> {
-	const payload = JSON.stringify(reviewPayloadSchemas[item.kind].parse(item.payload));
+	let payload = JSON.stringify(reviewPayloadSchemas[item.kind].parse(item.payload));
 	const existing = await db
 		.selectFrom("review_item")
-		.select(["id", "status"])
+		.select(["id", "status", "resolution_json", "payload_json"])
 		.where("subject_key", "=", item.subjectKey)
 		.executeTakeFirst();
 	if (existing === undefined) {
@@ -105,7 +105,22 @@ export async function askReviewItem<K extends ReviewKind>(
 			.execute();
 		return { id, asked: true };
 	}
-	if (existing.status !== "open" && options.reopen !== true) return { id: null, asked: false };
+	// Scans only ask about two active people. An old "merged" resolution for
+	// such a pair is from a reversed merge, never a "different people" decision.
+	const pair =
+		item.kind === "duplicate_person" && "scope" in item.payload && item.payload.scope === "pair";
+	const resolution = reviewObject(existing.resolution_json ?? "{}");
+	const reversed =
+		options.activePair &&
+		pair &&
+		existing.status === "resolved" &&
+		resolution.answer !== "different" &&
+		(resolution.answer === "merged" || typeof resolution.keptId === "string");
+	if (existing.status !== "open" && !options.reopen && !reversed) return { id: null, asked: false };
+	if (pair) {
+		const { deferred } = reviewObject(existing.payload_json);
+		if (typeof deferred === "boolean") payload = JSON.stringify({ ...item.payload, deferred });
+	}
 	await db
 		.updateTable("review_item")
 		.set({
@@ -242,4 +257,243 @@ export async function countOpenReviewItems(db: Queryable): Promise<Record<Review
 	>;
 	for (const row of rows) counts[row.kind] = Number(row.count);
 	return counts;
+}
+
+export interface ReviewMapping {
+	people?: { keptId: string; mergedId: string };
+	roles: Map<string, string>;
+	titles: Map<string, string>;
+}
+
+function mapCandidates<T extends { personId: string }>(
+	candidates: T[],
+	target: (id: string) => string,
+) {
+	const seen = new Set<string>();
+	return candidates.flatMap((candidate) => {
+		const personId = target(candidate.personId);
+		if (seen.has(personId)) return [];
+		seen.add(personId);
+		return [{ ...candidate, personId }];
+	});
+}
+
+export function mapTitleHistory(payload: ReviewPayloads["title_history"], mapping: ReviewMapping) {
+	const titles = (refs: typeof payload.added) =>
+		refs.map((ref) => ({ ...ref, id: mapping.titles.get(ref.id) ?? ref.id }));
+	return {
+		...payload,
+		identityId: mapping.roles.get(payload.identityId) ?? payload.identityId,
+		added: titles(payload.added),
+		notOnCard: titles(payload.notOnCard),
+	};
+}
+
+function mappedReview(row: ReviewItemTable, mapping: ReviewMapping) {
+	const { people, roles } = mapping;
+	const person = (id: string) => (people && id === people.mergedId ? people.keptId : id);
+	const person_id = row.person_id && person(row.person_id);
+	let subject_key = row.subject_key;
+	let payload: unknown;
+	switch (row.kind) {
+		case "tag_suggestion":
+			// A fresh suggestion for the combined contact supersedes this one.
+			if (person_id && person_id !== row.person_id)
+				subject_key = `${reviewSubject.tagSuggestion(person_id)}:${row.id}`;
+			break;
+		case "duplicate_person": {
+			const prior = reviewPayload(row, row.kind);
+			if (prior.scope === "pair") {
+				const [a, b] = prior.personIds;
+				if (person(a) === person(b)) return null;
+				subject_key = reviewSubject.duplicatePair(person(a), person(b));
+				payload = { ...prior, personIds: [person(a), person(b)] };
+			} else payload = { ...prior, candidates: mapCandidates(prior.candidates, person) };
+			break;
+		}
+		case "face_match": {
+			const prior = reviewPayload(row, row.kind);
+			payload = { ...prior, candidates: mapCandidates(prior.candidates, person) };
+			break;
+		}
+		case "title_history": {
+			const next = mapTitleHistory(reviewPayload(row, row.kind), mapping);
+			if (row.card_id) subject_key = reviewSubject.titleHistory(row.card_id, next.identityId);
+			payload = next;
+			break;
+		}
+		case "duplicate_role": {
+			const [a, b] = reviewPayload(row, row.kind).identityIds;
+			const left = roles.get(a) ?? a,
+				right = roles.get(b) ?? b;
+			if (left === right) return null;
+			subject_key = reviewSubject.duplicateRole(left, right);
+			payload = { identityIds: [left, right] };
+			break;
+		}
+	}
+	return {
+		person_id,
+		subject_key,
+		payload_json: payload ? JSON.stringify(payload) : row.payload_json,
+	};
+}
+
+export interface ReviewChange {
+	before: ReviewItemTable;
+	after: ReturnType<typeof mappedReview>;
+}
+
+/** The subject may be in the payload alone, e.g. a candidate on somebody else's card. */
+export async function moveReviews(
+	db: Queryable,
+	at: string,
+	mergeId: string,
+	mapping: ReviewMapping,
+	personId: string,
+	answered?: ReviewItemTable,
+) {
+	const pair = mapping.people;
+	const rows = await db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("status", "=", "open")
+		.where("kind", "not in", GOOGLE_REVIEW_KINDS)
+		.where((eb) =>
+			pair
+				? eb.or([
+						eb("person_id", "=", pair.mergedId),
+						eb.and([
+							eb("kind", "in", ["face_match", "duplicate_person"]),
+							eb("payload_json", "like", `%"${pair.mergedId}"%`),
+						]),
+					])
+				: eb.and([
+						eb("person_id", "=", personId),
+						eb("kind", "in", ["duplicate_role", "title_history"]),
+					]),
+		)
+		.execute();
+	const changes: ReviewChange[] = [];
+	// Before reference remapping was introduced a pair could still name
+	// two earlier contacts and be missed by the query above.
+	if (answered && !rows.some((row) => row.id === answered.id)) rows.push(answered);
+	for (const before of rows) {
+		const after = before.id === answered?.id ? null : mappedReview(before, mapping);
+		if (!after) {
+			await closeReviewItems(db, at, { ids: [before.id] }, "resolved", {
+				answer: "merged",
+				keptId: personId,
+				mergeId,
+			});
+		} else {
+			if (after.subject_key !== before.subject_key) {
+				const existing = await db
+					.selectFrom("review_item")
+					.select("id")
+					.where("subject_key", "=", after.subject_key)
+					.executeTakeFirst();
+				if (existing) {
+					// Only one question per pair. Independent tag and title suggestions
+					// must both remain answerable, even when they now share a target.
+					if (before.kind === "duplicate_person" || before.kind === "duplicate_role") {
+						await closeReviewItems(db, at, { ids: [before.id] }, "dismissed", {
+							replacementId: existing.id,
+							mergeId,
+						});
+						changes.push({ before, after: null });
+						continue;
+					}
+					after.subject_key += `:${before.id}`;
+				}
+			}
+			if (
+				after.person_id === before.person_id &&
+				after.subject_key === before.subject_key &&
+				after.payload_json === before.payload_json
+			)
+				continue;
+			await db.updateTable("review_item").set(after).where("id", "=", before.id).execute();
+		}
+		changes.push({ before, after });
+	}
+	return changes;
+}
+
+/** A later merge can have changed the other endpoint. Reverse just this
+ * endpoint so undoing either merge first keeps the other one in effect. */
+function undoPairEndpoint(
+	row: ReviewItemTable,
+	before: ReviewItemTable,
+	after: NonNullable<ReviewChange["after"]>,
+) {
+	const original = reviewPayload(before, "duplicate_person");
+	const moved = reviewPayload({ ...after, kind: before.kind }, "duplicate_person");
+	const current = reviewPayload(row, "duplicate_person");
+	if (original.scope !== "pair" || moved.scope !== "pair" || current.scope !== "pair") return;
+	const source = original.personIds.find((id) => !moved.personIds.includes(id));
+	const keeper = moved.personIds.find((id) => !original.personIds.includes(id));
+	if (!source || !keeper || !current.personIds.includes(keeper)) return;
+	return mappedReview(row, {
+		people: { mergedId: keeper, keptId: source },
+		roles: new Map(),
+		titles: new Map(),
+	});
+}
+
+export async function restoreReviews(
+	db: Queryable,
+	changes: ReviewChange[],
+	mergeId: string,
+	skipped: string[] = [],
+) {
+	for (const { before, after } of changes) {
+		if (before.card_id && skipped.includes(before.card_id)) continue;
+		const row = await db
+			.selectFrom("review_item")
+			.selectAll()
+			.where("id", "=", before.id)
+			.executeTakeFirst();
+		if (!row) continue;
+		if (!after) {
+			// Only undo this operation's resolution. A subsequent owner answer wins.
+			const resolution = reviewObject(row.resolution_json ?? "{}");
+			if (resolution.mergeId !== mergeId || resolution.answer === "different") continue;
+			await db
+				.updateTable("review_item")
+				.set({
+					status: before.status,
+					resolved_at: before.resolved_at,
+					resolution_json: before.resolution_json,
+					payload_json: before.payload_json,
+				})
+				.where("id", "=", row.id)
+				.execute();
+		} else if (row.status === "open") {
+			if (row.subject_key !== after.subject_key) {
+				if (before.kind === "duplicate_person") {
+					const target = undoPairEndpoint(row, before, after);
+					if (target)
+						await db.updateTable("review_item").set(target).where("id", "=", row.id).execute();
+				}
+				continue;
+			}
+			// A rescan can change the order or reasons of a pair. Other refreshed
+			// suggestions (especially a new face shortlist) supersede the old one.
+			if (
+				row.payload_json !== after.payload_json &&
+				!before.subject_key.startsWith("duplicate_person:pair:")
+			)
+				continue;
+			await db
+				.updateTable("review_item")
+				.set({
+					person_id: before.person_id,
+					subject_key: before.subject_key,
+					payload_json: before.payload_json,
+				})
+				.where("id", "=", row.id)
+				.execute();
+		}
+	}
 }

@@ -314,7 +314,7 @@ it("refuses a merge chain that is still going at its fiftieth record", async () 
 	).rejects.toThrow("Merge chain does not end");
 });
 
-it("follows 49 merges to the kept person and refuses a fiftieth", async () => {
+it("follows 50 merges to the kept person while the Google batch read still stops at its bound", async () => {
 	const { ctx } = fixture();
 	const { extra, kept } = await mergeChain(50);
 	const { merged_into } = await ctx.db
@@ -323,5 +323,6 @@ it("follows 49 merges to the kept person and refuses a fiftieth", async () => {
 		.where("id", "=", extra)
 		.executeTakeFirstOrThrow();
 	expect(await currentPersonId(ctx.db, merged_into ?? "")).toBe(kept);
-	await expect(currentPersonId(ctx.db, extra)).rejects.toThrow("Merge chain does not end");
+	expect(await currentPersonId(ctx.db, extra)).toBe(kept);
+	expect(await send()).toMatchObject({ error: "internal", failed: 1, updated: 0 });
 });

@@ -145,6 +145,10 @@ export const peopleZh = {
 	merged: "已合併到",
 	keep: "保留",
 	move: "併入",
+	moveRole: "移入並保留為獨立身分。",
+	combineRole: "併入保留聯絡人的身分 {n}。",
+	askRole: "先保留兩個身分，再到「待確認」決定是否合併。",
+	removeIntroducer: "移入的名片中有 {n} 張會變成自己介紹自己，將清除這些名片的介紹人連結。",
 	mergeHelp: "右側的身分、名片與聯絡方式會併入左側，可取消合併。",
 	cards: "收到的名片",
 	card: "名片 {n}",
@@ -404,6 +408,11 @@ export const peopleEn = {
 	merged: "Merged into",
 	keep: "Keep",
 	move: "Move",
+	moveRole: "Move as a separate role.",
+	combineRole: "Combine with role {n} on the contact you keep.",
+	askRole: "Keep the roles separate and ask in Review whether to combine them.",
+	removeIntroducer:
+		"The holder would also be the introducer. This merge will clear the introducer link on the affected cards ({n}).",
 	mergeHelp:
 		"Roles, cards and details on the right will move to the left. You can undo this merge.",
 	cards: "Received cards",

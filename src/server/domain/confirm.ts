@@ -39,6 +39,7 @@ import { loadCardAdditions, personAfterDetach } from "./detach.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { assignFace } from "./faces.ts";
 import { purgePersonRows, settleCardReading } from "./lifecycle.ts";
+import { currentPersonId, currentTitleHistory } from "./merge.ts";
 import { normalizeContact } from "./normalize.ts";
 import {
 	chosenOrganization,
@@ -1066,8 +1067,11 @@ export async function resolveTitleHistory(
 	await ctx.db.transaction().execute(async (tx) => {
 		const row = await getReviewRow(tx, itemId);
 		if (row.status !== "open") throw new AppError("conflict", "This question is already answered");
-		const payload = reviewPayload(row, "title_history");
-		const personId = row.person_id;
+		const original = reviewPayload(row, "title_history");
+		const personId = row.person_id && (await currentPersonId(tx, row.person_id));
+		const payload = personId
+			? await currentTitleHistory(tx, personId, row.card_id, original)
+			: original;
 		const snapshot = personId === null ? null : await snapshotPersonEdit(tx, personId);
 		const position =
 			snapshot?.identities.findIndex((identity) => identity.id === payload.identityId) ?? -1;

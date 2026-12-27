@@ -74,6 +74,11 @@ export async function answerReviewItem(
 			return finish(ctx.db, itemId, row.person_id);
 		}
 
+		case "duplicate_role":
+			throw new AppError(
+				"bad_request",
+				"Use the role merge preview to combine these roles, or dismiss to keep both.",
+			);
 		case "duplicate_person": {
 			const payload: DuplicatePersonPayload = reviewPayload(row, "duplicate_person");
 			if (payload.scope === "card") {
@@ -101,31 +106,39 @@ export async function answerReviewItem(
 			}
 			if (first !== second) {
 				// `mergePeople` closes the pair's question itself, as part of the merge.
-				await mergePeople(ctx, keep, keep === first ? second : first, actor);
+				const { mergedId, keptId, mergeId } = await mergePeople(
+					ctx,
+					keep,
+					keep === first ? second : first,
+					actor,
+					row,
+				);
+				const result = await finish(ctx.db, itemId, keep);
+				return { ...result, keptId, mergedId, item: { ...result.item, mergeId } };
 			}
 			await closeReviewItems(ctx.db, at, { ids: [itemId] }, "resolved", { keptId: keep });
 			return finish(ctx.db, itemId, keep);
 		}
 
 		case "face_match": {
-			const payload: FaceMatchPayload = reviewPayload(row, "face_match");
-			if (answer.action === "assign_face") {
-				const personId = await currentPersonId(ctx.db, answer.personId);
-				await ctx.db
-					.transaction()
-					.execute((tx) => assignFace(tx, at, payload.faceId, personId, { actor }));
-				return finish(ctx.db, itemId, personId);
-			}
-			if (answer.action !== "reject_face") refuse(row, answer.action);
-			await ctx.db.transaction().execute((tx) =>
-				rejectFace(
-					tx,
-					at,
-					payload.faceId,
-					payload.candidates.map((candidate) => candidate.personId),
-				),
-			);
-			return finish(ctx.db, itemId, null);
+			if (answer.action !== "assign_face" && answer.action !== "reject_face")
+				refuse(row, answer.action);
+			return ctx.db.transaction().execute(async (tx) => {
+				const current = await getReviewRow(tx, itemId);
+				if (current.status !== "open")
+					throw new AppError("conflict", "This question is already answered");
+				const payload: FaceMatchPayload = reviewPayload(current, "face_match");
+				if (answer.action === "assign_face") {
+					const personId = await currentPersonId(tx, answer.personId);
+					await assignFace(tx, at, payload.faceId, personId, { actor });
+					return finish(tx, itemId, personId);
+				}
+				const offered = await Promise.all(
+					payload.candidates.map((candidate) => currentPersonId(tx, candidate.personId)),
+				);
+				await rejectFace(tx, at, payload.faceId, offered, { actor });
+				return finish(tx, itemId, null);
+			});
 		}
 
 		case "tag_suggestion": {

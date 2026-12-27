@@ -153,6 +153,9 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
+  Pending questions follow the contact and role you keep. Undo reopens the duplicate question, unless you’ve since marked the two people as different.
+  The merge preview shows which roles will move or combine and warns if a card would list its holder as introducer. Merging clears that link.
+  When roles at the same organization differ in department, dates or titles, both stay visible. In Review, preview a role merge or keep them separate.
   When you undo a contact merge, later titles, contact details and card links stay with the contact you kept. This includes translations and phone extensions added to existing entries. The other contact gets the original values back. Undo leaves changed or recreated card links and later card assignments in place and tells you what stayed. If a later role merge used any of these records, undo the indicated role merge first.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
   Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
