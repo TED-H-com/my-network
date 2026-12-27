@@ -148,8 +148,14 @@ export function contactLink(contact: Contact, value: string) {
 	const { kind, normalized, extension } = contact;
 	if (kind === "address")
 		return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(value)}`;
-	if (kind === "email")
-		return `mailto:${encodeURIComponent(normalized || value).replace("%40", "@")}`;
+	if (kind === "email") {
+		const email = normalized || value;
+		const separator = email.lastIndexOf("@");
+		if (separator === -1) return `mailto:${encodeURIComponent(email)}`;
+		const local = encodeURIComponent(email.slice(0, separator));
+		const domain = encodeURIComponent(email.slice(separator + 1));
+		return `mailto:${local}@${domain}`;
+	}
 	if (PHONE_KINDS.includes(kind))
 		return `tel:${(normalized || value).replace(/[^+\d*#]/g, "").replaceAll("#", "%23")}${extension ? `;ext=${encodeURIComponent(extension)}` : ""}`;
 	if (kind === "other") return null;
