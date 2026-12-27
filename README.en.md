@@ -452,8 +452,11 @@ If you permanently delete the person who owns the shared Google link, Review rem
 the other person’s open question or past Stop answer, even after you recreate their contact.
 Sending stays paused on an open question until you choose to stop or create a separate contact.
 While you decide and after you stop sending, the shared contact stays out of imports and the unlinked count
-as long as Google can find it by either old resource name. If both names expire, a renamed contact may appear as unlinked.
-Choosing **Create again at the next send** or using **Send again** after stopping releases it for import. The next send creates a separate contact.
+as long as Google can find it by either old resource name. If neither name leads to it, the renamed contact
+may appear as unlinked. If Google restores the other contact under its original name, it counts as unlinked
+and you can import it separately.
+Choosing **Create again at the next send** or using **Send again** after stopping releases the shared contact
+for import. The next send creates a separate contact.
 
 If a linked contact disappears from Google, choose **Keep here and stop sending** or **Create again at the
 next send**. Both keep the person here. Archiving, deleting or deselecting a person here stops sends and

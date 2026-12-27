@@ -142,8 +142,11 @@ export async function checkReservations(
 	const byTarget = groupBy(expired, (r) => r.target);
 	for (const batch of chunk([...byTarget.keys()], batchSize)) {
 		if (await cancelled()) return;
-		for (const [target, remote] of await api.get(batch))
+		for (const [target, remote] of await api.get(batch)) {
+			// The folded name can belong to a separate contact again.
+			if (remote.resourceName === target) continue;
 			for (const { alias } of byTarget.get(target) ?? []) redirects.set(alias, remote.resourceName);
+		}
 	}
 	if (redirects.size && !(await cancelled()))
 		await writeTransaction(ctx.db, async (tx) => {
