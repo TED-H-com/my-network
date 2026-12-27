@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { AppError } from "../../shared/errors.ts";
 import { draftFromExtraction } from "../../shared/extraction.ts";
 import { describeFailure, formatFailure } from "../../shared/failure.ts";
@@ -7,6 +8,7 @@ import type { CardSide } from "../../shared/vocab.ts";
 import type { LlmImage, StructuredLLM } from "../ai/types.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
+import { sqliteBusyError, transientWriteError } from "../db/errors.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
 import { isPostgres, startupTransaction, writeTransaction } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
@@ -31,9 +33,12 @@ import {
 	type CardJobPayload,
 	cardJobKey,
 	cardJobPayloadSchema,
+	enqueueCandidateRefresh,
 	enqueueFaceBackfill,
 	enqueuePrepare,
 	enqueueRead,
+	type PrepareJobPayload,
+	prepareJobPayloadSchema,
 	readJobPayloadSchema,
 } from "./card-queue.ts";
 import {
@@ -135,6 +140,59 @@ async function sidesOf(db: Queryable, cardId: string): Promise<CardImageTable[]>
 	return rows.sort((a, b) => SIDE_ORDER[a.side] - SIDE_ORDER[b.side]);
 }
 
+/** Keep the work in memory across short outages. Each attempt takes a fresh transaction. */
+async function retryCardWrite<T>(
+	ctx: AppContext,
+	run: JobRun,
+	write: () => Promise<T>,
+): Promise<T> {
+	for (let attempt = 0; ; attempt++) {
+		run.signal.throwIfAborted();
+		try {
+			return await write();
+		} catch (error) {
+			// Allow a few seconds even for immediate failures. SQLite may also wait 5 s per try.
+			if (attempt >= 4 || !transientWriteError(error, ctx.dialect)) throw error;
+			await delay(250 * 2 ** attempt, undefined, { signal: run.signal });
+		}
+	}
+}
+
+/** The pictures or reading stand even when the review question has to wait. */
+async function refreshAfterJob(ctx: AppContext, card: CardJobPayload, run: JobRun) {
+	const { cardId } = card;
+	try {
+		await refreshCardCandidates(ctx, cardId);
+		return {};
+	} catch (error) {
+		ctx.log.warn("a card's duplicate check failed", { cardId, error });
+		const code = sqliteBusyError(error)?.code ?? describeFailure(error).code;
+		try {
+			const job = await enqueueCandidateRefresh(ctx.db, now(ctx), card, run.id);
+			ctx.events.publish({ type: "job" });
+			return { candidateRefresh: { error: code, jobId: job.id } };
+		} catch (queueError) {
+			ctx.log.error("the duplicate check could not be queued", { cardId, error: queueError });
+		}
+		// A busy database may also refuse the queue insert. Retry just the check here.
+		try {
+			await retryCardWrite(ctx, run, () => refreshCardCandidates(ctx, cardId));
+			return { candidateRefresh: { error: code, jobId: null, refreshed: true } };
+		} catch (retryError) {
+			ctx.log.error("the duplicate check failed again", { cardId, error: retryError });
+			return { candidateRefresh: { error: code, jobId: null, refreshed: false } };
+		}
+	}
+}
+
+async function retryCandidates(ctx: AppContext, payload: unknown) {
+	const { cardId, rev } = cardJobPayloadSchema.parse(payload);
+	if ((await cardAtRevision(ctx.db, cardId, rev)) === null) return { skipped: "out_of_date" };
+	// Refresh from the current draft, including any edits made since the failed check.
+	await refreshCardCandidates(ctx, cardId);
+	return { cardId };
+}
+
 // ---------------------------------------------------------------------------------------------
 // card.prepare
 // ---------------------------------------------------------------------------------------------
@@ -187,10 +245,11 @@ async function findPrintedFaces(ctx: AppContext, cardId: string, crop: CardCrop)
 /** Flattens one side and stores what was found on it. False when the job is out of date. */
 async function prepareSide(
 	ctx: AppContext,
-	cardId: string,
-	rev: number,
+	request: PrepareJobPayload,
+	run: JobRun,
 	image: CardImageTable,
 ): Promise<boolean> {
+	const { cardId, rev, prepared } = request;
 	const original = await ctx.blobs.get(image.original_sha);
 	const whole = fullFrameQuad(image.original_width, image.original_height);
 	const rotation = quarterTurn(image.rotation);
@@ -265,6 +324,18 @@ async function prepareSide(
 				})
 				.execute();
 		}
+		// A later side can fail. Save progress with the crop and codes, scoped to this job:
+		// an explicit new preparation at the same revision must still reprocess the image.
+		await tx
+			.updateTable("job")
+			.set({
+				payload_json: JSON.stringify({ cardId, rev, prepared: [...prepared, image.id] }),
+				updated_at: at,
+			})
+			.where("id", "=", run.id)
+			.where("status", "=", "running")
+			.where("attempts", "=", run.attempt)
+			.execute();
 		return true;
 	});
 	if (!written) return false;
@@ -276,39 +347,44 @@ async function prepareSide(
  * Fills a draft nobody has written yet from the card's own code, and takes that back when the
  * code is gone. A draft that was read by the AI or edited by the owner is left alone.
  */
-async function draftFromCodes(ctx: AppContext, cardId: string, rev: number): Promise<void> {
-	const facts = await cardQrFacts(ctx.db, cardId);
-	const at = now(ctx);
-	await ctx.db.transaction().execute(async (tx) => {
+async function finishPreparation(ctx: AppContext, cardId: string, rev: number) {
+	return writeTransaction(ctx.db, async (tx) => {
 		const card = await cardAtRevision(tx, cardId, rev);
-		if (card === null || card.status !== "draft") return;
-		if (card.draft_source !== "none" && card.draft_source !== "qr") return;
-		const found = hasQrFacts(facts);
-		await tx
-			.updateTable("card")
-			.set({
-				draft_json: found ? JSON.stringify(draftFromQr(facts)) : null,
-				draft_source: found ? "qr" : "none",
-				updated_at: at,
-			})
-			.where("id", "=", cardId)
-			.execute();
+		if (card === null) return "out_of_date";
+		const at = now(ctx);
+		const patch: Partial<CardTable> = {
+			process_status: "ready",
+			process_error: "",
+			updated_at: at,
+		};
+		if (card.status === "draft" && (card.draft_source === "none" || card.draft_source === "qr")) {
+			const facts = await cardQrFacts(tx, cardId);
+			const found = hasQrFacts(facts);
+			patch.draft_json = found ? JSON.stringify(draftFromQr(facts)) : null;
+			patch.draft_source = found ? "qr" : "none";
+		}
+		await tx.updateTable("card").set(patch).where("id", "=", cardId).execute();
+		if (card.status !== "draft" || card.extraction_status !== "pending") return "nothing";
+		await enqueueRead(tx, at, cardId, rev);
+		return "read";
 	});
 }
 
 async function preparePictures(
 	ctx: AppContext,
-	cardId: string,
-	rev: number,
+	request: PrepareJobPayload,
 	run: JobRun,
 ): Promise<unknown> {
+	const { cardId, rev, prepared } = request;
 	if (!(await patchCard(ctx, cardId, rev, { process_status: "running", process_error: "" }))) {
 		return { skipped: "out_of_date" };
 	}
 	const sides = await sidesOf(ctx.db, cardId);
 	for (const image of sides) {
 		run.signal.throwIfAborted();
-		if (!(await prepareSide(ctx, cardId, rev, image))) return { skipped: "out_of_date" };
+		if (prepared.includes(image.id)) continue;
+		if (!(await prepareSide(ctx, request, run, image))) return { skipped: "out_of_date" };
+		prepared.push(image.id);
 	}
 
 	const photos = await ctx.db
@@ -331,33 +407,20 @@ async function preparePictures(
 		}
 	}
 
-	await draftFromCodes(ctx, cardId, rev);
-	await refreshCardCandidates(ctx, cardId);
-
-	const at = now(ctx);
-	const next = await ctx.db.transaction().execute(async (tx) => {
-		const card = await cardAtRevision(tx, cardId, rev);
-		if (card === null) return "out_of_date";
-		await tx
-			.updateTable("card")
-			.set({ process_status: "ready", process_error: "", updated_at: at })
-			.where("id", "=", cardId)
-			.execute();
-		if (card.status !== "draft" || card.extraction_status !== "pending") return "nothing";
-		await enqueueRead(tx, at, cardId, rev);
-		return "read";
-	});
+	const next = await retryCardWrite(ctx, run, () => finishPreparation(ctx, cardId, rev));
 	if (next === "out_of_date") return { skipped: "out_of_date" };
+	const refresh = await refreshAfterJob(ctx, { cardId, rev }, run);
 	ctx.events.publish({ type: "card", cardId });
 	if (next === "read") ctx.events.publish({ type: "job" });
-	return { sides: sides.length, portraits: photos.length, next };
+	return { sides: sides.length, portraits: photos.length, next, ...refresh };
 }
 
 async function prepareCard(ctx: AppContext, payload: unknown, run: JobRun): Promise<unknown> {
-	const { cardId, rev } = cardJobPayloadSchema.parse(payload);
+	const request = prepareJobPayloadSchema.parse(payload);
+	const { cardId, rev } = request;
 	if ((await cardAtRevision(ctx.db, cardId, rev)) === null) return { skipped: "out_of_date" };
 	try {
-		return await preparePictures(ctx, cardId, rev, run);
+		return await preparePictures(ctx, request, run);
 	} catch (error) {
 		// Shutdown or a lost claim is not a failure of the card: the job simply runs again.
 		if (run.signal.aborted) throw error;
@@ -473,18 +536,24 @@ async function readCurrentDraft(
 	}
 }
 
+type ReadingResult =
+	| { status: "done"; reading: ReadCardResult }
+	| { status: "skipped" | "failed" | "running"; error: string };
+
 /** Store this attempt's answer without consuming a request made after its claim. */
 async function finishReading(
 	ctx: AppContext,
 	{ cardId, rev }: CardJobPayload,
 	jobId: string,
-	result:
-		| { status: "done"; reading: ReadCardResult }
-		| { status: "skipped" | "failed" | "running"; error: string },
+	result: ReadingResult,
 ) {
 	return writeTransaction(ctx.db, async (tx) => {
 		const current = await cardAtRevision(tx, cardId, rev);
 		if (current === null || current.status !== "draft") return "out_of_date";
+		// COMMIT can succeed even if the connection drops before it is acknowledged.
+		if (current.extraction_status === "done") {
+			return current.draft_source === "ai" ? "draft_replaced" : "draft_kept";
+		}
 		const next = await tx
 			.selectFrom("job")
 			.select("id")
@@ -530,9 +599,11 @@ async function readCardJob(
 		return { skipped: "already_read" };
 	}
 
+	const store = (result: ReadingResult) =>
+		retryCardWrite(ctx, run, () => finishReading(ctx, request, run.id, result));
 	const settings = await resolveLlmSettings(ctx);
 	if (settings === null) {
-		const outcome = await finishReading(ctx, request, run.id, { status: "skipped", error: "" });
+		const outcome = await store({ status: "skipped", error: "" });
 		if (outcome === "out_of_date") return { skipped: outcome };
 		ctx.events.publish({ type: "card", cardId });
 		return { skipped: "no_provider" };
@@ -544,6 +615,8 @@ async function readCardJob(
 	});
 	if (!marked) return { skipped: "out_of_date" };
 
+	let reading: ReadCardResult | null;
+	let outcome: Awaited<ReturnType<typeof finishReading>>;
 	try {
 		const images: LlmImage[] = [];
 		for (const side of await sidesOf(ctx.db, cardId)) {
@@ -556,35 +629,20 @@ async function readCardJob(
 			...settings,
 			timeoutMs: READ_TIMEOUT_MS,
 		});
-		const reading = await readCurrentDraft(ctx, { cardId, rev }, run, llm, {
+		reading = await readCurrentDraft(ctx, { cardId, rev }, run, llm, {
 			images,
 			language,
 			...(hasQrFacts(qr) ? { qr } : {}),
 		});
 		if (reading === null) return { skipped: "out_of_date" };
 
-		const outcome = await finishReading(ctx, request, run.id, { status: "done", reading });
+		outcome = await store({ status: "done", reading });
 		if (outcome === "out_of_date") return { skipped: "out_of_date" };
-
-		try {
-			await turnFrontUpright(
-				ctx,
-				cardId,
-				rev,
-				quarterTurn(Number(reading.extraction.uprightRotation)),
-			);
-		} catch (error) {
-			// The reading is stored; a picture that stays sideways can be turned by hand.
-			ctx.log.warn("a card picture could not be turned upright", { cardId, error });
-		}
-		await refreshCardCandidates(ctx, cardId);
-		ctx.events.publish({ type: "card", cardId });
-		return { model: reading.model, usage: reading.usage, draft: outcome };
 	} catch (error) {
 		if (run.signal.aborted) throw error;
 		// While another attempt is coming the card says so; after the last one it says why not.
 		const final = !isRetryable(error) || run.attempt >= run.maxAttempts;
-		const outcome = await finishReading(ctx, request, run.id, {
+		const outcome = await store({
 			status:
 				error instanceof AppError && error.code === "quota_exceeded"
 					? "skipped"
@@ -596,6 +654,21 @@ async function readCardJob(
 		if (outcome !== "out_of_date") ctx.events.publish({ type: "card", cardId });
 		throw error;
 	}
+
+	// Nothing after the commit belongs in the reading's failure handler.
+	try {
+		await turnFrontUpright(
+			ctx,
+			cardId,
+			rev,
+			quarterTurn(Number(reading.extraction.uprightRotation)),
+		);
+	} catch (error) {
+		ctx.log.warn("a card picture could not be turned upright", { cardId, error });
+	}
+	const refresh = await refreshAfterJob(ctx, { cardId, rev }, run);
+	ctx.events.publish({ type: "card", cardId });
+	return { model: reading.model, usage: reading.usage, draft: outcome, ...refresh };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -677,6 +750,7 @@ export function cardJobHandlers(
 	return {
 		pictures: {
 			[CARD_JOBS.prepare]: (payload, run) => prepareCard(ctx, payload, run),
+			[CARD_JOBS.candidates]: (payload) => retryCandidates(ctx, payload),
 			[CARD_JOBS.faces]: (_payload, run) => backfillFaces(ctx, run),
 		},
 		maintenance: {
