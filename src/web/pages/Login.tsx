@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import type { SessionState } from "../../shared/api.ts";
 import { ApiError } from "../data/client.ts";
+import { errorText } from "../data/errors.ts";
 import { queryKeys } from "../data/keys.ts";
 import { sessionApi } from "../data/session.ts";
 import { useSubmission } from "../data/submission.ts";
@@ -18,11 +19,10 @@ export function signInError(t: TranslateFn, error: Error, supabase: boolean): st
 			? t("auth.tooManyAttempts", { minutes: Math.max(1, Math.ceil(seconds / 60)) })
 			: t("auth.tooManyAttemptsSoon");
 	}
-	if (error.reason === "invalid_setup_code") return t("auth.wrongSetupCode");
-	if (error.reason === "invalid_credentials" || error.status === 401) {
+	if (error.reason === "invalid_credentials" || (error.status === 401 && !error.reason)) {
 		return supabase ? t("auth.wrongEmailOrPassword") : t("auth.wrongPassphrase");
 	}
-	return t("auth.failed", { message: error.message });
+	return errorText(t, error);
 }
 
 export function Login() {

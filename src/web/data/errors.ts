@@ -1,0 +1,137 @@
+import { ROLE_LIMITS } from "../../shared/edit.ts";
+import { parseFailure } from "../../shared/failure.ts";
+import { FACE_STATES } from "../../shared/vocab.ts";
+import { bytes } from "../i18n/format.ts";
+import type { TranslateFn, TranslationKey } from "../i18n/index.tsx";
+import { ApiError, isErrorCode } from "./client.ts";
+
+export type ApiFailure = Pick<ApiError, "code" | "reason" | "details">;
+type Messages = Record<ApiFailure["code"], TranslationKey>;
+
+export type ErrorMessages = Partial<Messages>;
+
+const messages: Messages = {
+	bad_request: "errors.badRequest",
+	unauthorized: "errors.unauthorized",
+	forbidden: "errors.forbidden",
+	not_found: "errors.notFound",
+	conflict: "errors.conflict",
+	payload_too_large: "errors.tooLarge",
+	unsupported_media: "errors.unsupportedMedia",
+	rate_limited: "errors.rateLimited",
+	quota_exceeded: "admin.quotaReached",
+	not_configured: "errors.notConfigured",
+	upstream_failed: "errors.upstreamFailed",
+	busy: "common.databaseBusy",
+	upstream_timeout: "errors.upstreamTimeout",
+	internal: "errors.internal",
+	network: "errors.network",
+};
+
+export const googleMessages = {
+	conflict: "admin.googleChanged",
+	rate_limited: "admin.googleQuota",
+	not_configured: "admin.googleReconnect",
+	not_found: "admin.googleMissing",
+	upstream_failed: "admin.googleError",
+} as const satisfies ErrorMessages;
+
+export const googleConnectMessages = {
+	...googleMessages,
+	bad_request: "admin.googleDenied",
+	not_configured: "admin.googleDenied",
+	upstream_failed: "admin.googleDenied",
+} as const satisfies ErrorMessages;
+
+/** Render live errors and structured queue entries with the owner's current translator. */
+export function errorText(
+	t: TranslateFn,
+	error: Error | ApiFailure,
+	overrides: ErrorMessages = {},
+): string {
+	if (error instanceof Error && !(error instanceof ApiError)) return error.message;
+	const { code, reason, details } = error;
+	const limit = details.maxBytes;
+	switch (reason) {
+		case "client_key_reused":
+			return t("people.creationConflict");
+		case "capture_deleted":
+			return t("capture.deleted");
+		case "role_limit":
+			return t("people.roleLimit", ROLE_LIMITS);
+		case "google_busy":
+			return t("admin.googleBusy");
+		case "google_email":
+			return t("admin.googleEmailScope");
+		case "backup_replaced":
+			return t("admin.backupReplaced");
+		case "backup_inspection_busy":
+			return t("admin.backupInspectionBusy");
+		case "backup_newer":
+			return t("admin.backupNewer");
+		case "backup_unknown_schema":
+			return t("admin.backupUnknown");
+		case "backup_expanded_size":
+			if (typeof limit === "number") return t("admin.backupExpandedSize", { limit: bytes(limit) });
+			break;
+		case "backup_compression_ratio":
+			if (typeof details.maxRatio === "number")
+				return t("admin.backupCompressionRatio", { ratio: details.maxRatio });
+			break;
+		case "auth":
+			return t("errors.serviceAuth");
+		case "refused":
+			return t("errors.refused");
+		case "truncated":
+			return t("errors.truncated");
+		case "malformed":
+			return t("errors.malformed");
+		case "read_only_token":
+			return t("errors.readOnly");
+		case "session_required":
+		case "login_required":
+			return t("errors.unauthorized");
+		case "cross_site":
+			return t("errors.crossSite");
+		case "supabase_login":
+			return t("auth.setupNotNeeded");
+		case "setup_required":
+			return t("errors.setupRequired");
+		case "already_set_up":
+			return t("errors.alreadySetUp");
+		case "wrong_passphrase":
+			return t("auth.wrongPassphrase");
+		case "invalid_setup_code":
+			return t("auth.wrongSetupCode");
+		case "passphrase_too_long":
+			return t("errors.passphraseTooLong");
+		case "passphrase_too_short":
+			if (typeof details.minLength === "number")
+				return t("auth.passphraseTooShort", { min: details.minLength });
+			break;
+	}
+	if (code === "not_configured") {
+		if (details.feature === "ask") return t("people.unconfigured");
+		if (details.feature === "tag_suggestions") return t("errors.tagsManual");
+		const face = FACE_STATES.find((state) => state === details.faceModels);
+		if (face && face !== "ready") return t(`overview.face.${face}`);
+	}
+	if (code === "conflict" && details.cardChanged) return t("cards.conflict");
+	if (code === "payload_too_large" && typeof limit === "number")
+		return t("admin.tooLarge", { limit: bytes(limit) });
+	const seconds = details.retryAfterSeconds;
+	if (code === "rate_limited" && typeof seconds === "number" && seconds > 0)
+		return t("errors.retryAfter", { seconds: Math.ceil(seconds) });
+	return t(overrides[code] ?? messages[code]);
+}
+
+/** Background jobs store code/reason followed by diagnostic text. */
+export function storedErrorText(
+	t: TranslateFn,
+	line: string,
+	overrides: ErrorMessages = {},
+): string {
+	const failure = parseFailure(line);
+	if (!failure || !isErrorCode(failure.code)) return t(overrides.internal ?? "errors.internal");
+	return errorText(t, { code: failure.code, reason: failure.reason, details: {} }, overrides);
+}

@@ -2,6 +2,7 @@ import { adminZh } from "./areas/admin.ts";
 import { authZh } from "./areas/auth.ts";
 import { captureZh } from "./areas/capture.ts";
 import { cardsZh } from "./areas/cards.ts";
+import { errorsZh } from "./areas/errors.ts";
 import { overviewZh } from "./areas/overview.ts";
 import { peopleZh } from "./areas/people.ts";
 import type { WidenStrings } from "./types.ts";
@@ -53,6 +54,7 @@ export const zhTW = {
 		localPlaceholder: "例：王大明",
 		latinPlaceholder: "例：David Wang",
 	},
+	errors: errorsZh,
 	common: {
 		loading: "載入中…",
 		loadMore: "載入更多",

@@ -107,7 +107,11 @@ it.each([400, 413, 415])(
 		await tick();
 		expect(queue.snapshot().items).toHaveLength(2);
 		for (const item of queue.snapshot().items)
-			expect(item).toMatchObject({ lastError: "invalid photo", attempts: 1, nextAt: null });
+			expect(item).toMatchObject({
+				lastError: { code: "bad_request", reason: null, details: {} },
+				attempts: 1,
+				nextAt: null,
+			});
 		await queue.resolve(first, true);
 		fails = false;
 		await queue.resolve(second, false);

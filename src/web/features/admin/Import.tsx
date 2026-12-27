@@ -113,6 +113,8 @@ function Results({ report, preview }: { report: ImportReport; preview: ImportPre
 		]),
 	);
 	const links = [...report.created, ...report.merged];
+	// A failed photo can appear alongside a successfully saved contact.
+	const saved = new Set(links.map((row) => row.position));
 	return (
 		<>
 			<h3 className="font-semibold text-ink-primary">{t("admin.report")}</h3>
@@ -127,9 +129,12 @@ function Results({ report, preview }: { report: ImportReport; preview: ImportPre
 			{report.skipped.length > 0 && (
 				<p>{t("admin.ignored", { values: report.skipped.join(", ") })}</p>
 			)}
-			{report.failed.map(({ position, message }) => (
+			{report.failed.map(({ position }) => (
 				<p key={position} className="text-danger-700">
-					{t("admin.position", { position, name: message })}
+					{t("admin.position", {
+						position,
+						name: t(saved.has(position) ? "admin.importPhotoFailed" : "admin.importContactFailed"),
+					})}
 				</p>
 			))}
 			<div className="grid grid-cols-1 sm:grid-cols-2">

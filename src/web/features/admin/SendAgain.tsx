@@ -2,7 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import { type GoogleSendAgain, googleSendAgainResultSchema } from "../../../shared/google.ts";
 import type { PersonDetail } from "../../../shared/model.ts";
-import { ApiError, jsonBody, request } from "../../data/client.ts";
+import { jsonBody, request } from "../../data/client.ts";
+import { googleMessages } from "../../data/errors.ts";
 import { refreshFor } from "../../data/events.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button, useConfirm } from "../../ui/index.ts";
@@ -42,7 +43,6 @@ export function SendAgain({
 			refreshFor(client, { type: "review" });
 		}
 	}, "none");
-	const error = action.error;
 	return (
 		<>
 			<Button
@@ -54,16 +54,7 @@ export function SendAgain({
 			>
 				{t("admin.googleSendAgain")}
 			</Button>
-			<Failure
-				error={error}
-				description={t(
-					error instanceof ApiError && error.code === "conflict"
-						? "admin.googleChanged"
-						: error instanceof ApiError && error.code === "not_configured"
-							? "admin.googleReconnect"
-							: "admin.googleError",
-				)}
-			/>
+			<Failure error={action.error} messages={googleMessages} />
 		</>
 	);
 }

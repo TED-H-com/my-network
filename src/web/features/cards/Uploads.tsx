@@ -1,5 +1,6 @@
 import { CloudUpload } from "lucide-react";
 import { useRef, useState, useSyncExternalStore } from "react";
+import { errorText } from "../../data/errors.ts";
 import { type Replacement, type Upload, uploads } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button, Card, ErrorState, useConfirm } from "../../ui/index.ts";
@@ -10,7 +11,12 @@ export function UploadBridge() {
 	const { error } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
 	const t = useT();
 	return error ? (
-		<ErrorState compact title={t("capture.storage")} description={error} onRetry={uploads.resume} />
+		<ErrorState
+			compact
+			title={t("capture.storage")}
+			description={t("errors.storage")}
+			onRetry={uploads.resume}
+		/>
 	) : null;
 }
 
@@ -70,7 +76,11 @@ function UploadProblem({
 			</p>
 			{!quota && (
 				<p className="text-danger-700">
-					{item.failure === "oversize" ? t("capture.oversize") : item.lastError}
+					{item.failure === "oversize"
+						? t("capture.oversize")
+						: typeof item.lastError === "string"
+							? t("errors.uploadFailed")
+							: errorText(t, item.lastError)}
 				</p>
 			)}
 			{paused && (
@@ -102,7 +112,7 @@ export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void 
 	const { items } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
 	const t = useT();
 	const confirm = useConfirm();
-	const [problem, setProblem] = useState("");
+	const [problem, setProblem] = useState(false);
 	async function resolve(key: string, discard: boolean, replacement?: Replacement) {
 		if (
 			discard &&
@@ -116,9 +126,9 @@ export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void 
 		try {
 			await uploads.resolve(key, discard, replacement);
 			if (discard) onDiscard?.(key);
-			setProblem("");
-		} catch (e) {
-			setProblem(String(e));
+			setProblem(false);
+		} catch {
+			setProblem(true);
 		}
 	}
 	return (
@@ -127,9 +137,9 @@ export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void 
 				<ErrorState
 					compact
 					title={t("capture.storage")}
-					description={problem}
+					description={t("errors.storage")}
 					onRetry={() => {
-						setProblem("");
+						setProblem(false);
 						uploads.resume();
 					}}
 				/>

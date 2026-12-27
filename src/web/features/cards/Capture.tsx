@@ -180,7 +180,7 @@ function useCapture() {
 		relationship,
 		setRelationship,
 		saving: enqueue.isPending,
-		error: enqueue.error ? String(enqueue.error) : "",
+		error: enqueue.isError,
 		key,
 		id,
 		step,
@@ -341,7 +341,7 @@ function CaptureStep({ capture }: { capture: CaptureState }) {
 				<ErrorState
 					compact
 					title={t("capture.storage")}
-					description={error}
+					description={t("errors.storage")}
 					onRetry={() => void save()}
 				/>
 			)}

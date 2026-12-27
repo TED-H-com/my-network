@@ -6,6 +6,7 @@ import { blobUrl, CARD_FILTERS, type CardSummary, type CardsQuery } from "../../
 import { isEmptyBilingual } from "../../shared/bilingual.ts";
 import { usePageHeader } from "../app/PageHeader.tsx";
 import { cardsApi } from "../data/cards.ts";
+import { errorText } from "../data/errors.ts";
 import { queryKeys } from "../data/keys.ts";
 import { useSubmission } from "../data/submission.ts";
 import { cardStatus } from "../features/cards/model.ts";
@@ -93,7 +94,7 @@ function ReadWaiting() {
 			{read.error && (
 				<ErrorState
 					compact
-					description={read.error.message}
+					description={errorText(t, read.error)}
 					onRetry={online && count ? start : undefined}
 				/>
 			)}

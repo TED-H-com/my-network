@@ -353,7 +353,7 @@ it("displays server limits, expiry and conflict details", () => {
 	).toContain("1 KiB");
 	expect(uploadError(new ApiError("not_found", "gone", 404), t)).toContain("expired");
 	expect(uploadError(new ApiError("conflict", "schema mismatch", 409), t)).toContain(
-		"schema mismatch",
+		"matching schema",
 	);
 	expect(uploadError(new ApiError("network", "failed", 0), t)).toContain("interrupted");
 });

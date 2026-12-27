@@ -27,6 +27,7 @@ import { joinBilingual } from "../../../shared/bilingual.ts";
 import { AI_PROVIDERS, type AiProvider, type UiLanguage } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { admin } from "../../data/admin.ts";
+import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useLanguage, useT } from "../../i18n/index.tsx";
 import {
@@ -351,7 +352,7 @@ function ProviderModelList({ form }: { form: ProviderForm }) {
 				<ErrorState
 					compact
 					title={t("admin.listFailed")}
-					description={listing.error.message}
+					description={errorText(t, listing.error)}
 					onRetry={canList ? () => listing.mutate(undefined, refreshUsage) : undefined}
 				/>
 			)}
@@ -651,7 +652,7 @@ function Face() {
 						)}
 						{status.error && (
 							<p role="alert" className="text-danger-700">
-								{status.error}
+								{storedErrorText(t, status.error)}
 							</p>
 						)}
 						{status.state !== "ready" && (

@@ -78,3 +78,9 @@ export function formatRelativeDay(isoDate: string, today: string, language: UiLa
 		numeric: "auto",
 	}).format(diffDays, "day");
 }
+
+export function bytes(value: number | null) {
+	if (value === null) return "—";
+	const unit = value < 1024 ? 0 : Math.min(4, Math.floor(Math.log2(value) / 10));
+	return `${Number((value / 1024 ** unit).toFixed(2))} ${["B", "KiB", "MiB", "GiB", "TiB"][unit]}`;
+}
