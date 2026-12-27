@@ -4,6 +4,8 @@ services:
   my-network:
     build: .
     image: my-network:local
+    # The image trusts loopback and the container's default gateways for host reverse proxies.
+    # MYNETWORK_TRUSTED_PROXIES in .env replaces that list. An empty value trusts no proxies.
     env_file:
       - path: .env
         required: false

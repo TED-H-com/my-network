@@ -1,8 +1,37 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AppError } from "../shared/errors.ts";
 import { loadConfig } from "./config.ts";
+import * as routes from "./container-gateways.ts";
 
 describe("loadConfig", () => {
+	it("adds distinct gateways to loopback only in the marked image", () => {
+		using gateways = vi.spyOn(routes, "containerGateways");
+		gateways.mockReturnValue(["172.21.0.1", "172.21.0.1", "fe80::1"]);
+		const local = { trustedProxies: ["127.0.0.1", "::1"], trustedProxiesSource: "default" };
+		expect(loadConfig({})).toMatchObject(local);
+		expect(loadConfig({ MYNETWORK_CONTAINER: "0" })).toMatchObject(local);
+		expect(gateways).not.toHaveBeenCalled();
+		expect(loadConfig({ MYNETWORK_CONTAINER: "1" })).toMatchObject({
+			trustedProxies: ["127.0.0.1", "::1", "172.21.0.1", "fe80::1"],
+			trustedProxiesSource: "container gateway",
+		});
+		gateways.mockReturnValue([]);
+		expect(loadConfig({ MYNETWORK_CONTAINER: "1" })).toMatchObject(local);
+	});
+
+	it("uses only configured proxies, including an empty list, without reading routes", () => {
+		using gateways = vi.spyOn(routes, "containerGateways");
+		const config = (value: string) =>
+			loadConfig({ MYNETWORK_CONTAINER: "1", MYNETWORK_TRUSTED_PROXIES: value });
+		expect(config("192.0.2.0/24, 2001:db8::1")).toMatchObject({
+			trustedProxies: ["192.0.2.0/24", "2001:db8::1"],
+			trustedProxiesSource: "configured",
+		});
+		expect(config("")).toMatchObject({ trustedProxies: [], trustedProxiesSource: "configured" });
+		expect(() => config("192.0.2.0/33")).toThrow(/MYNETWORK_TRUSTED_PROXIES/);
+		expect(gateways).not.toHaveBeenCalled();
+	});
+
 	it("defaults to a private local setup", () => {
 		const config = loadConfig({});
 		expect(config.backend).toBe("local");

@@ -92,9 +92,14 @@ node dist/cli/main.js serve --data-dir ~/my-network-data    # 第一次啟動會
 `node dist/cli/main.js doctor` 會檢查。
 
 伺服器只在 `127.0.0.1` 上提供服務。想用手機連線，請放在你能掌控的網路上並加上 HTTPS，例如在主機上執行
-`tailscale serve --bg 8787`，再把 `MYNETWORK_PUBLIC_URL` 設成那個網址，QR code 與行事曆連結才會指向它。使用 Docker 時，代理轉送的請求來自 Docker 網路的閘道位址；
-把它加進 `MYNETWORK_TRUSTED_PROXIES`，伺服器才能依原始 IP 位址計算未辨識瀏覽器的登入失敗次數。閘道位址可用
-`docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' $(docker compose ps -q)` 查詢。
+`tailscale serve --bg 8787`，再把 `MYNETWORK_PUBLIC_URL` 設成那個網址，QR code 與行事曆連結才會指向它。
+
+官方 Docker 映像檔預設信任本機回送位址，以及啟動時偵測到的容器 IPv4 和 IPv6 預設閘道。
+主機上的反向代理透過 `X-Forwarded-For` 轉送用戶端 IP 位址後，伺服器就能依 IP 位址分別計算未辨識瀏覽器的登入失敗次數。
+未使用官方映像檔時，預設只信任本機回送位址。若舊版 `.env` 內有 `MYNETWORK_TRUSTED_PROXIES=127.0.0.1,::1`，
+請刪除該行並重新建立容器，即可啟用自動偵測。執行 `docker compose exec my-network mynetwork doctor` 可查看實際信任的位址清單與來源。
+若容器使用 `network_mode: host`，預設閘道會是你的路由器，請改設 `MYNETWORK_TRUSTED_PROXIES=127.0.0.1,::1`；
+同一台主機上的代理伺服器會經由本機回送位址連線。
 
 **AI 名片辨識是選用功能，選定服務之前不會啟用**（設定 → AI 名片辨識，或 `MYNETWORK_AI_*` 環境變數）：Gemini、Claude、
 OpenAI 需要 API 金鑰；相容 OpenAI 的伺服器填網址即可，不一定需要金鑰。沒有 AI 時，名片一樣會儲存、裁切、可搜尋，
@@ -292,7 +297,7 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 | `MYNETWORK_AI_PROVIDER`、`_MODEL`、`_API_KEY`、`_BASE_URL` | 未設定 | 由環境變數固定 AI 設定（設定畫面會改為唯讀） |
 | `MYNETWORK_BACKEND` | `local` | 設為 `supabase` 並搭配 `MYNETWORK_SUPABASE_URL`、`_SERVICE_KEY`、`_DB_URL`（可加 `_OWNER_EMAIL` 改用 Supabase Auth 登入） |
 | `MYNETWORK_FACE_MODELS` | Docker 內 `manual`，其他 `auto` | 人臉模型下載方式 |
-| `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` | 採信其轉送標頭的代理伺服器 |
+| `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1`，官方映像檔另含容器的預設閘道 | 以逗號分隔的 IP 位址或 CIDR 範圍，指定採信哪些代理伺服器的轉送標頭。設定後會取代預設清單，設為空值則不信任任何代理伺服器。 |
 
 金鑰請放在 `.env`，這個檔案不會進入 git。在設定畫面輸入的 AI 金鑰以 `master.key` 加密（AES-256-GCM）後保存。
 

@@ -152,6 +152,12 @@ it("locks a running local server, accepts a reset code over HTTP and releases on
 		child.kill("SIGTERM");
 		const result = await done;
 		expect(result.code, result.stderr).toBe(0);
+		const startup = result.stderr.split("\n").filter((line) => line.includes('"trustedProxies"'));
+		expect(startup).toHaveLength(1);
+		expect(JSON.parse(startup[0] ?? "")).toMatchObject({
+			trustedProxies: ["127.0.0.1", "::1"],
+			trustedProxiesSource: "default",
+		});
 	}
 	expect(existsSync(lock)).toBe(false);
 });
@@ -322,6 +328,19 @@ it("shows, sets and clears AI limits and validates usage months", async () => {
 		monthlyCalls: null,
 		monthlyTokens: null,
 		warningPercent: 80,
+	});
+});
+
+it("reports the trusted proxies and their source in doctor text and JSON", async () => {
+	const { stdout } = await cli(["doctor"]);
+	expect(stdout).toContain("ok  trusted proxies  127.0.0.1, ::1 (default)");
+	const configured = await cli(["doctor", "--json"], {
+		env: { MYNETWORK_CONTAINER: "1", MYNETWORK_TRUSTED_PROXIES: "" },
+	});
+	expect(JSON.parse(configured.stdout)).toContainEqual({
+		name: "trusted proxies",
+		status: "ok",
+		hint: "none (configured)",
 	});
 });
 

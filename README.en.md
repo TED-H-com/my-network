@@ -97,10 +97,15 @@ Chinese and Japanese text does not turn into boxes. `node dist/cli/main.js docto
 
 The server listens on `127.0.0.1` only. To use it from your phone, put it behind HTTPS on a network you control,
 for example `tailscale serve --bg 8787` on the host, and set `MYNETWORK_PUBLIC_URL` to that address so QR codes
-and calendar links point to it. With Docker, the proxy's requests reach the server from the Docker network's
-gateway. Add that address to `MYNETWORK_TRUSTED_PROXIES` so the server can count failed sign-ins from unknown
-browsers by their original IP address. `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' $(docker compose ps -q)`
-prints it.
+and calendar links point to it.
+
+The official Docker image trusts loopback and the container's IPv4 and IPv6 default gateways, detected at
+startup. This lets a reverse proxy on the host forward client IPs in `X-Forwarded-For` so failed sign-ins
+from unrecognised browsers count separately by IP. Outside the image, only loopback is trusted by default.
+If an older `.env` sets `MYNETWORK_TRUSTED_PROXIES=127.0.0.1,::1`, remove that line and recreate the container
+to enable detection. Run `docker compose exec my-network mynetwork doctor` to see the list and its source.
+With `network_mode: host` the default gateway is your router, so set `MYNETWORK_TRUSTED_PROXIES=127.0.0.1,::1`
+there; a proxy on the same host reaches the server over loopback.
 
 **AI card reading is optional and off until you choose a provider** (Settings → AI card reading, or the
 `MYNETWORK_AI_*` variables): an API key for Gemini, Claude or OpenAI, or the address of an OpenAI-compatible
@@ -324,7 +329,7 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 | `MYNETWORK_AI_PROVIDER`, `_MODEL`, `_API_KEY`, `_BASE_URL` | unset | Fix the AI settings from the environment (the settings screen then shows them read-only) |
 | `MYNETWORK_BACKEND` | `local` | `supabase` with `MYNETWORK_SUPABASE_URL`, `_SERVICE_KEY`, `_DB_URL` (and optionally `_OWNER_EMAIL` for Supabase Auth sign-in) |
 | `MYNETWORK_FACE_MODELS` | `manual` in Docker, `auto` otherwise | Face model download policy |
-| `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` | Proxies whose forwarded headers are believed |
+| `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` plus default gateways in the official image | Comma-separated IPs or CIDRs trusted for forwarded headers. Replaces the defaults. An empty value trusts no proxies. |
 
 Keys belong in `.env`, which is git-ignored. An AI key entered in the settings screen is stored encrypted
 (AES-256-GCM) with `master.key`.
