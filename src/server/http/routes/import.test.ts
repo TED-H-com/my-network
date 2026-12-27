@@ -89,7 +89,11 @@ it("previews a stored match and applies new, skip and merge as the owner", async
 	const existing = await savePerson(
 		ctx,
 		null,
-		{ edit: person({ latin: "Ada West" }, { note: "Met in London" }), baseUpdatedAt: null },
+		{
+			edit: person({ latin: "Ada West" }, { note: "Met in London" }),
+			baseUpdatedAt: null,
+			clientKey: "original-contact",
+		},
 		"owner",
 	);
 	const response = await client.request(preview, upload(csv));
@@ -110,6 +114,13 @@ it("previews a stored match and applies new, skip and merge as the owner", async
 		skipped: [3],
 		failed: [],
 	});
+	const keys = await ctx.db.selectFrom("person").select(["id", "client_key"]).execute();
+	expect(keys).toEqual(
+		expect.arrayContaining([
+			{ id: existing.id, client_key: "original-contact" },
+			expect.objectContaining({ client_key: null }),
+		]),
+	);
 	const saved = await getPerson(ctx.db, existing.id);
 	expect(saved.note).toMatch(/^Met in London\n— 匯入 \d{4}-\d{2}-\d{2} —\nIntroduced$/);
 	expect(saved.contacts).toContainEqual(

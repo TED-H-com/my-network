@@ -106,9 +106,11 @@ export function emptyPersonEdit(): PersonEdit {
 	};
 }
 
-/** Body of `PUT /api/people/:id`: the document plus the version it was edited from. */
+/** A person create or update, with the version the document was edited from. */
 export const personSaveSchema = z.object({
 	edit: personEditSchema,
+	/** Optional retry key for POST /api/people only. */
+	clientKey: z.string().trim().min(8).max(100).optional(),
 	/**
 	 * `updatedAt` of the person when the form was loaded. The save is refused with `conflict` if
 	 * the person has changed since, so a background job's additions are never silently undone.

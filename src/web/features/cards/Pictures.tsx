@@ -27,12 +27,14 @@ function Outline({
 	onSave,
 	onClose,
 	busy,
+	disabled,
 	warning,
 }: {
 	image: CardImage;
 	onSave: (input: CardImageAdjust) => void;
 	onClose: () => void;
 	busy: boolean;
+	disabled: boolean;
 	warning: string;
 }) {
 	const t = useT();
@@ -44,6 +46,7 @@ function Outline({
 			size="lg"
 			title={t("cards.adjust")}
 			description={t("cards.drag")}
+			dismissible={!busy}
 			onClose={onClose}
 		>
 			<div className="p-6">
@@ -69,6 +72,7 @@ function Outline({
 					{quad.map((point, i) => (
 						<button
 							type="button"
+							disabled={busy}
 							key={["tl", "tr", "br", "bl"][i]}
 							aria-label={t("cards.corner", { n: i + 1 })}
 							className="absolute size-11 grid place-items-center -translate-1/2 touch-none cursor-move rounded-full"
@@ -78,7 +82,7 @@ function Outline({
 							}}
 							onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
 							onPointerMove={(e) => {
-								if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+								if (busy || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
 								const rect = e.currentTarget.parentElement?.getBoundingClientRect();
 								if (!rect) return;
 								const x = ((e.clientX - rect.left) * image.width) / rect.width;
@@ -105,6 +109,7 @@ function Outline({
 			<div className="flex gap-3 items-center justify-center my-3">
 				<IconButton
 					variant="secondary"
+					disabled={busy}
 					icon={RotateCcw}
 					label={t("cards.left")}
 					onClick={() => setRotation((rotation + 270) % 360)}
@@ -112,6 +117,7 @@ function Outline({
 				<span>{t("cards.rotation", { rotation })}</span>
 				<IconButton
 					variant="secondary"
+					disabled={busy}
 					icon={RotateCw}
 					label={t("cards.right")}
 					onClick={() => setRotation((rotation + 90) % 360)}
@@ -121,6 +127,7 @@ function Outline({
 			<Button
 				fullWidth
 				loading={busy}
+				disabled={disabled}
 				onClick={() => onSave(cardImageAdjustSchema.parse({ quad, rotation }))}
 			>
 				{t("cards.apply")}
@@ -132,11 +139,12 @@ function Outline({
 type PicturesProps = {
 	card: CardDetail;
 	run: (action: () => Promise<CardDetail>) => Promise<boolean>;
+	busy: boolean;
 	disabled: boolean;
 	warning: string;
 };
 
-function usePictures({ card, run, disabled, warning }: PicturesProps) {
+function usePictures({ card, run, busy, disabled, warning }: PicturesProps) {
 	const t = useT();
 	const confirm = useConfirm();
 	const [side, setSide] = useState<CardSide>("front");
@@ -188,6 +196,7 @@ function usePictures({ card, run, disabled, warning }: PicturesProps) {
 		upload,
 		adjust,
 		removeBack,
+		busy,
 		disabled,
 		warning,
 	};
@@ -250,7 +259,8 @@ function PicturePreview({ pictures }: { pictures: PictureState }) {
 					key={current.originalSha}
 					image={current}
 					warning={warning}
-					busy={disabled}
+					busy={pictures.busy}
+					disabled={disabled}
 					onClose={() => setDialog(null)}
 					onSave={adjust}
 				/>

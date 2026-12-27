@@ -125,6 +125,8 @@ read, and you type the details yourself.
 - **People and roles.** Many roles per person (up to 100, each with up to 50 current and past titles);
   organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
   contact details per role or per person; tags in five categories plus your own.
+  Fields lock during a save and keep your draft if it fails. If a new contact’s save reply is lost,
+  retry in the same editor to open the saved contact without creating a duplicate.
 - **Relationship.** Received date, occasion, introducer (free text or a linked person), personal notes, last
   contacted, next follow-up with a note; follow-ups due today and overdue on the dashboard, and a private calendar
   feed (ICS) your phone calendar can subscribe to.

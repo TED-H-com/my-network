@@ -77,6 +77,49 @@ describe("people over HTTP", () => {
 		expect(await get(created.id)).toEqual(saved);
 	});
 
+	it("creates once for concurrent deliveries and returns the current contact on retry", async () => {
+		const input = { edit: wangDaming(), baseUpdatedAt: null, clientKey: "contact-retry-1" };
+		const send = async () => {
+			const response = await post("", input);
+			expect(response.status).toBe(201);
+			return personDetailSchema.parse(await response.json());
+		};
+		const [first, second] = await Promise.all([send(), send()]);
+		expect(second).toEqual(first);
+		expect((await list("")).total).toBe(1);
+		const updates = await runtime.ctx.db
+			.selectFrom("change_log")
+			.select("id")
+			.where("entity_type", "=", "person")
+			.where("action", "=", "create")
+			.execute();
+		expect(updates).toHaveLength(1);
+		await client.request(`${root}/${first.id}`, {
+			method: "PUT",
+			body: JSON.stringify({
+				edit: person({ latin: "Updated" }),
+				baseUpdatedAt: first.updatedAt,
+				clientKey: "different-key",
+			}),
+		});
+		expect(await send()).toMatchObject({ id: first.id, name: { latin: "Updated" } });
+		expect((await post("", { ...input, clientKey: "different-key" })).status).toBe(201);
+		expect((await list("")).total).toBe(2);
+		expect((await post("", { ...input, clientKey: "short" })).status).toBe(400);
+	});
+
+	it("releases the client key when the contact is deleted and leaves unkeyed creates independent", async () => {
+		const input = { edit: person({ latin: "Same" }), baseUpdatedAt: null };
+		const keyed = { ...input, clientKey: "retry-after-deletion" };
+		const original = personDetailSchema.parse(await (await post("", keyed)).json());
+		expect((await client.request(`${root}/${original.id}`, { method: "DELETE" })).status).toBe(204);
+		const replacement = personDetailSchema.parse(await (await post("", keyed)).json());
+		expect(replacement.id).not.toBe(original.id);
+		await create(input.edit);
+		await create(input.edit);
+		expect((await list("")).total).toBe(3);
+	});
+
 	const traditional = { name: "張偉", org: "臺灣積體電路", tag: "半導體", address: "信義區廣場" };
 	const simplified = { name: "张伟", org: "台湾积体电路", tag: "半导体", address: "信义区广场" };
 	it.each([

@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	contactedSchema,
 	dashboardSchema,
@@ -29,9 +29,9 @@ import {
 	reviewAnswerSchema,
 	reviewListSchema,
 } from "../../shared/review-answer.ts";
-
 import { jsonBody, queryString, request, requestNoContent } from "./client.ts";
 import { type QueryKeyRoot, queryKeys } from "./keys.ts";
+import { useSubmission } from "./submission.ts";
 
 const organizations = "/api/organizations";
 const duplicateScan = "/api/people/duplicates/scan";
@@ -162,7 +162,7 @@ export function useChange<Input, Output>(
 	onSuccess?: (result: Output, input: Input) => void,
 ) {
 	const client = useQueryClient();
-	return useMutation({
+	return useSubmission({
 		mutationFn,
 		...(onSuccess ? { onSuccess } : {}),
 		onSettled: (_data, error) => {

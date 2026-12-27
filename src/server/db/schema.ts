@@ -39,6 +39,8 @@ export interface BlobTable {
 }
 
 export interface PersonTable {
+	/** Set only on creation, retained until this row is deleted. */
+	client_key: string | null;
 	id: string;
 	name_local: string;
 	name_latin: string;

@@ -45,6 +45,12 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 
 ## People
 
+For `POST /api/people`, send `edit`, `baseUpdatedAt: null` and an optional top-level `clientKey`
+(string, 8–100 characters after trimming). Generate a fresh opaque key for each new contact.
+Retrying with the same key returns the current contact (201) without applying the edit again.
+The key stays with the record until deletion and survives backup and restore. Omitting it creates
+a separate contact on each request. See the [request schema](../src/shared/edit.ts).
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/people` | read | Search, filter, sort and page through contacts. |

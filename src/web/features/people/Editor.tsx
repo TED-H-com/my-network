@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import type { PersonEdit } from "../../../shared/edit.ts";
+import { newId } from "../../../shared/ids.ts";
 import type { PersonDetail } from "../../../shared/model.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
@@ -73,10 +74,12 @@ function usePersonEditor({ person, self, close }: Props) {
 		at: person?.updatedAt ?? null,
 	}));
 	const [edit, setEdit] = useState(base.edit);
+	const [clientKey] = useState(() => (person ? undefined : newId()));
 	const { latest, setLatest, failure, reading, readLatest } = useLatestPerson();
 	const change = (patch: Partial<PersonEdit>) => setEdit({ ...edit, ...patch });
 	const back = self ? "/me" : person ? `/people/${person.id}` : "/people";
 	async function cancel() {
+		if (save.isPending) return;
 		if (base.edit !== edit && !(await confirm({ title: t("people.discard"), tone: "danger" })))
 			return;
 		go(back);
@@ -86,6 +89,7 @@ function usePersonEditor({ person, self, close }: Props) {
 		async () => {
 			try {
 				return await peopleApi.save(person?.id ?? null, {
+					clientKey,
 					baseUpdatedAt: base.at,
 					edit: preserveTitles(base.edit, edit),
 				});
@@ -284,9 +288,10 @@ function PersonFields({ edit, change }: FieldProps) {
 }
 
 function Form(props: Props) {
+	const t = useT();
 	const editor = usePersonEditor(props);
 	const { edit, change, save, title, cancel, problem, online, latest, close } = editor;
-	return (
+	const form = (
 		<form
 			className="mx-auto max-w-3xl space-y-4 [overflow-wrap:anywhere]"
 			onSubmit={(event) => {
@@ -311,15 +316,17 @@ function Form(props: Props) {
 			</div>
 		</form>
 	);
+	return close ? (
+		<Dialog open title={t("people.setReminder")} onClose={close} dismissible={!save.isPending}>
+			{form}
+		</Dialog>
+	) : (
+		form
+	);
 }
 
 export function Followup({ person, close }: { person: PersonDetail; close: () => void }) {
-	const t = useT();
-	return (
-		<Dialog open title={t("people.setReminder")} onClose={close}>
-			<Form person={person} self={person.isSelf} close={close} />
-		</Dialog>
-	);
+	return <Form person={person} self={person.isSelf} close={close} />;
 }
 
 function LoadedEditor({ id, initial }: { id: string; initial: PersonDetail }) {

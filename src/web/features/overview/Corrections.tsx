@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { parseCheckReason } from "../../../shared/extraction.ts";
 import type { PersonDetail } from "../../../shared/model.ts";
@@ -35,68 +35,71 @@ function Editor({
 	const [path, choose] = useState(() => matchingPath(save, field.path, field.value));
 	const target = options.find((item) => item.path === path);
 	const [value, set] = useState(target?.value ?? "");
+	const client = useQueryClient();
 	const change = useChange(
-		() => {
-			target?.set(value);
-			return overviewApi.savePerson(snapshot.id, save);
-		},
-		() => {
+		(input: typeof save) => overviewApi.savePerson(snapshot.id, input),
+		(result) => {
+			client.setQueryData(queryKeys.person(result.id), result);
+			const corrected = targets(personDocument(result)).find((item) => item.path === path);
 			toast.success(t("overview.corrected"));
-			saved(value.trim());
+			if (corrected) saved(corrected.value);
 			close();
 		},
 	);
 	return (
 		<form
-			className="space-y-3"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (target && online && value.trim() && value !== target.value && !change.isPending)
-					change.mutate(undefined);
+				if (target && online && value.trim() && value !== target.value && !change.isPending) {
+					target.set(value);
+					change.mutate(save);
+				}
 			}}
 		>
-			<Select
-				label={t("overview.field")}
-				hint={t("overview.correctHelp")}
-				value={path}
-				placeholder={t("common.selectPlaceholder")}
-				onValueChange={(next) => {
-					choose(next);
-					set(options.find((item) => item.path === next)?.value ?? "");
-				}}
-				options={options.map((item) => ({
-					value: item.path,
-					label: [fieldLabel(item.path, t), item.context, item.value].filter(Boolean).join(" · "),
-				}))}
-			/>
-			{target && (
-				<>
-					<p className="text-sm">
-						{t("overview.currentValue")} · {target.value || t("overview.reviewEmptyValue")}
-					</p>
-					<TextField
-						label={t("overview.correction")}
-						required
-						maxLength={target.max}
-						value={value}
-						onValueChange={set}
-						hint={path.includes(".organization.") ? t("overview.relink") : undefined}
-					/>
-				</>
-			)}
-			<Problem error={change.error} reload={reload} />
-			<div className="flex flex-wrap gap-2">
-				<Button variant="ghost" disabled={change.isPending} onClick={close}>
-					{t("common.cancel")}
-				</Button>
-				<Button
-					type="submit"
-					loading={change.isPending}
-					disabled={!target || !value.trim() || value === target.value || !online}
-				>
-					{t("overview.save")}
-				</Button>
-			</div>
+			<fieldset disabled={change.isPending} className="min-w-0 space-y-3">
+				<Select
+					label={t("overview.field")}
+					hint={t("overview.correctHelp")}
+					value={path}
+					placeholder={t("common.selectPlaceholder")}
+					onValueChange={(next) => {
+						choose(next);
+						set(options.find((item) => item.path === next)?.value ?? "");
+					}}
+					options={options.map((item) => ({
+						value: item.path,
+						label: [fieldLabel(item.path, t), item.context, item.value].filter(Boolean).join(" · "),
+					}))}
+				/>
+				{target && (
+					<>
+						<p className="text-sm">
+							{t("overview.currentValue")} · {target.value || t("overview.reviewEmptyValue")}
+						</p>
+						<TextField
+							label={t("overview.correction")}
+							required
+							maxLength={target.max}
+							value={value}
+							onValueChange={set}
+							hint={path.includes(".organization.") ? t("overview.relink") : undefined}
+						/>
+					</>
+				)}
+				<Problem error={change.error} reload={reload} />
+				<div className="flex flex-wrap gap-2">
+					<Button variant="ghost" disabled={change.isPending} onClick={close}>
+						{t("common.cancel")}
+					</Button>
+					<Button
+						type="submit"
+						loading={change.isPending}
+						disabled={!target || !value.trim() || value === target.value || !online}
+					>
+						{t("overview.save")}
+					</Button>
+				</div>
+			</fieldset>
 		</form>
 	);
 }

@@ -38,6 +38,7 @@ export const BACKUP_COLUMNS = {
 		"search_text",
 		"created_at",
 		"updated_at",
+		"client_key",
 	],
 	organization: [
 		"id",

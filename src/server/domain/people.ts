@@ -7,7 +7,7 @@ import type { PersonDetail } from "../../shared/model.ts";
 import type { OrgKind } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
-import { containsPattern, likeEscaped } from "../db/util.ts";
+import { containsPattern, likeEscaped, writeTransaction } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
 import { currentPersonId } from "./merge.ts";
 import { loadPersonDetails, loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
@@ -339,15 +339,30 @@ export async function savePerson(
 	actor: string,
 ): Promise<PersonDetail> {
 	const at = ctx.now().toISOString();
-	const savedId = await ctx.db.transaction().execute(async (tx) => {
+	const clientKey = personId === null ? (save.clientKey ?? null) : null;
+	async function persist(tx: Queryable) {
+		if (clientKey !== null) {
+			const prior = await tx
+				.selectFrom("person")
+				.select("id")
+				.where("client_key", "=", clientKey)
+				.executeTakeFirst();
+			if (prior) return prior.id;
+		}
 		const result = await applyPersonEdit(tx, at, personId, save.edit, {
+			clientKey,
 			actor,
 			action: personId === null ? "create" : "update",
 			defaultRegion: await defaultRegion(tx),
 			baseUpdatedAt: save.baseUpdatedAt,
 		});
 		return result.personId;
-	});
+	}
+	// Serialize the lookup and insert across processes, including SQLite's first read.
+	const savedId =
+		clientKey === null
+			? await ctx.db.transaction().execute(persist)
+			: await writeTransaction(ctx.db, persist);
 	return getPerson(ctx.db, savedId);
 }
 

@@ -26,6 +26,7 @@ import { chunk } from "../db/util.ts";
 import { CARD_JOBS } from "../domain/card-queue.ts";
 import { createCard, reprocessCard } from "../domain/cards.ts";
 import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
+import { savePerson } from "../domain/people.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
 import { cardJobHandlers, reconcileCards } from "../domain/pipeline.ts";
 import { searchKeysCurrent } from "../domain/search-keys.ts";
@@ -247,6 +248,17 @@ async function seed() {
 		.execute();
 	return { embedding, image };
 }
+
+it("retains person creation keys across backup and restore", async () => {
+	const input = { edit: wangDaming(), baseUpdatedAt: null, clientKey: "backup-retry" };
+	const original = await savePerson(source.ctx, null, input, "owner");
+	await save();
+	await restoreBackup(target.ctx, path, options);
+	expect((await savePerson(target.ctx, null, input, "owner")).id).toBe(original.id);
+	expect(await target.ctx.db.selectFrom("person").select("id").execute()).toEqual([
+		{ id: original.id },
+	]);
+});
 
 it("covers the migrated tables, ordered columns and binary fields", async () => {
 	const actual = await source.ctx.db.introspection.getTables();

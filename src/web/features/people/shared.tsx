@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useSyncExternalStore } from "react";
 import { Link } from "wouter";
 import { blobUrl, type PeopleQuery } from "../../../shared/api.ts";
@@ -7,6 +7,7 @@ import type { PersonSummary } from "../../../shared/model.ts";
 import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi, peopleUrl } from "../../data/people.ts";
+import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Avatar, BilingualText, ErrorState, Select, Skeleton } from "../../ui/index.ts";
 
@@ -27,7 +28,7 @@ export function useChange<T, U>(
 	success?: (value: U) => void,
 ) {
 	const client = useQueryClient();
-	return useMutation({
+	return useSubmission({
 		mutationFn,
 		onSuccess: (value) => {
 			for (const root of [

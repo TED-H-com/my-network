@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { CreditCard, Plus, ScanText } from "lucide-react";
 import { useState } from "react";
 import { Link, useLocation } from "wouter";
@@ -7,6 +7,7 @@ import { isEmptyBilingual } from "../../shared/bilingual.ts";
 import { usePageHeader } from "../app/PageHeader.tsx";
 import { cardsApi } from "../data/cards.ts";
 import { queryKeys } from "../data/keys.ts";
+import { useSubmission } from "../data/submission.ts";
 import { cardStatus } from "../features/cards/model.ts";
 import {
 	ManualNote,
@@ -41,7 +42,7 @@ function ReadWaiting() {
 	const dashboard = useQuery({ queryKey: queryKeys.dashboard, queryFn: cardsApi.dashboard });
 	const [failed, setFailed] = useState(false);
 	const invalidate = useInvalidate();
-	const read = useMutation({
+	const read = useSubmission({
 		mutationFn: cardsApi.readWaiting,
 		onSuccess: ({ queued }) => {
 			invalidate();
@@ -73,7 +74,12 @@ function ReadWaiting() {
 			<div>
 				<p className="text-sm font-medium">{t("cards.unread", unread)}</p>
 				{unread.failed > 0 && (
-					<Checkbox label={t("cards.includeFailed")} checked={failed} onCheckedChange={setFailed} />
+					<Checkbox
+						label={t("cards.includeFailed")}
+						checked={failed}
+						disabled={read.isPending}
+						onCheckedChange={setFailed}
+					/>
 				)}
 			</div>
 			<Button
