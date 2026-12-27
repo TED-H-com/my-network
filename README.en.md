@@ -308,6 +308,9 @@ new billed calls stop with `quota_exceeded` (HTTP 429). Cards stay editable draf
 after raising the limit or after the monthly reset. Tokens are counted when the provider reports them,
 so calls already in progress can take you over the token limit.
 
+Replacing or adjusting a photo, deleting the card or confirming it during a reading stops that reading,
+but AI usage still counts a call already in progress and adds only the tokens the provider reports.
+
 The usage ledger stores timestamps, provider, model, purpose, counts, token totals, outcome and error
 code. It never stores prompts, images or answers. Backups include the ledger and limits.
 An owner session or either token scope can read `GET /api/settings/ai/usage?month=YYYY-MM` (omit the
