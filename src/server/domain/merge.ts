@@ -215,11 +215,10 @@ export interface OrganizationMergeRecord {
 	assignments?: OrganizationAssignment[];
 }
 
-// The Google batch query has its own bounded recursive read.
-export const mergeChainLimit = 50;
-
-export function checkMergeDepth(edges: number) {
-	if (edges >= mergeChainLimit) throw new AppError("internal", "Merge chain does not end");
+export function visitMergePerson(path: Set<string>, id: string) {
+	if (path.has(id))
+		throw new AppError("bad_request", `Person merge cycle: ${[...path, id].join(" → ")}`);
+	path.add(id);
 }
 
 /** The record a person id stands for today: follows merges to the one that was kept. */
@@ -233,9 +232,7 @@ async function personTarget(db: Queryable, personId: string) {
 	let previous: string | undefined;
 	const path = new Set<string>();
 	for (;;) {
-		if (path.has(id))
-			throw new AppError("bad_request", `Person merge cycle: ${[...path, id].join(" → ")}`);
-		path.add(id);
+		visitMergePerson(path, id);
 		const row = await db
 			.selectFrom("person")
 			.select(["status", "merged_into"])

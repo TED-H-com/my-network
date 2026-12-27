@@ -10,12 +10,11 @@ import { chunk, groupBy, inChunks, likeEscaped, writeTransaction } from "../db/u
 import { recordChange } from "../domain/changelog.ts";
 import {
 	checkGoogleDelete,
-	checkMergeDepth,
 	currentPersonId,
 	googleDeleteCutoff,
 	googleDeleteKey,
-	mergeChainLimit,
 	pendingDeleteKey,
+	visitMergePerson,
 } from "../domain/merge.ts";
 import { closeReviewItems, getReviewRow, reviewPayload } from "../domain/review.ts";
 import { readSetting } from "../domain/settings.ts";
@@ -90,58 +89,76 @@ async function stillMerged(db: Queryable, { keptId, mergedId, linkedResourceName
 		: null;
 }
 
-// Recheck all the chains in one read, including intermediate people with no link.
-// Start at each extra so the query never needs to walk unrelated merge trees.
+// UNION visits each reachable person once, even for shared paths or cycles.
+// Keep depth out of the recursive rows so a repeated person is always a duplicate.
 export async function readMergedState(db: Queryable, links: MergedLink[]) {
 	const ids = links.map((link) => link.mergedId);
-	const rows = await inChunks(ids, (part) =>
-		db
-			.withRecursive("chain(extra_id, next_id, depth)", (qb) =>
+	const rows = await inChunks(ids, async (part) => {
+		const people = await db
+			.withRecursive("chain(id, status, merged_into)", (qb) =>
 				qb
 					.selectFrom("person")
-					.select(["id as extra_id", "merged_into as next_id", sql<number>`1`.as("depth")])
+					.select(["id", "status", "merged_into"])
 					.where("id", "in", part)
 					.where("status", "=", "merged")
-					.unionAll(
+					.union(
 						qb
 							.selectFrom("chain")
-							.innerJoin("person", "person.id", "chain.next_id")
-							.select([
-								"chain.extra_id",
-								"person.merged_into as next_id",
-								sql<number>`chain.depth + 1`.as("depth"),
-							])
-							.where("person.status", "=", "merged")
-							.where("chain.depth", "<", mergeChainLimit),
+							.innerJoin("person", "person.id", "chain.merged_into")
+							.select(["person.id", "person.status", "person.merged_into"])
+							.where("chain.status", "=", "merged"),
 					),
 			)
 			.selectFrom("chain")
-			.innerJoin("person", "person.id", "chain.next_id")
-			.leftJoin("google_link as kept", "kept.person_id", "person.id")
-			.innerJoin("google_link as extra", "extra.person_id", "chain.extra_id")
+			.leftJoin("google_link", "google_link.person_id", "chain.id")
 			.leftJoin("review_item as question", (join) =>
 				join
 					.on(
 						"question.subject_key",
 						"=",
-						sql<string>`${reviewSubject.googleMerged("")} || extra.person_id`,
+						sql<string>`${reviewSubject.googleMerged("")} || google_link.person_id`,
 					)
 					.on("question.status", "=", "open"),
 			)
 			.select([
-				"extra.person_id",
-				"chain.depth",
-				"extra.resource_name",
-				"kept.person_id as keptId",
+				"chain.id",
+				"chain.status",
+				"chain.merged_into",
+				"google_link.person_id",
+				"google_link.resource_name",
+				"google_link.keep_after_merge",
 				"question.payload_json",
 			])
-			.where((eb) =>
-				eb.or([eb("person.status", "=", "active"), eb("chain.depth", "=", mergeChainLimit)]),
+			.execute();
+		const byId = new Map(people.map((row) => [row.id, row]));
+		return part.flatMap((person_id) => {
+			const extra = byId.get(person_id);
+			if (
+				extra?.status !== "merged" ||
+				extra.keep_after_merge !== 0 ||
+				extra.resource_name === null
 			)
-			.where("extra.keep_after_merge", "=", 0)
-			.execute(),
-	);
-	for (const row of rows) checkMergeDepth(row.depth);
+				return [];
+			const path = new Set<string>();
+			let target = extra;
+			while (target.status === "merged") {
+				visitMergePerson(path, target.id);
+				const next = target.merged_into && byId.get(target.merged_into);
+				if (!next) return [];
+				target = next;
+			}
+			if (target.status !== "active") return [];
+			return [
+				{
+					person_id,
+					depth: path.size,
+					resource_name: extra.resource_name,
+					keptId: target.person_id,
+					payload_json: extra.payload_json,
+				},
+			];
+		});
+	});
 	return new Map(rows.map((row) => [row.person_id, row]));
 }
 
