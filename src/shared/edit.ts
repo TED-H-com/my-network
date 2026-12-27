@@ -30,7 +30,7 @@ export const contactEditSchema = z.object({
 });
 export type ContactEdit = z.infer<typeof contactEditSchema>;
 
-export const titleEditSchema = z.object({
+const titleEditSchema = z.object({
 	id: z.string().nullable(),
 	title: bilingualText,
 	isCurrent: z.boolean(),

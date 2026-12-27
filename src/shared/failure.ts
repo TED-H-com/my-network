@@ -5,7 +5,7 @@ import { AppError } from "./errors.ts";
  * the client can put into the owner's language; the message is the original wording, for the
  * detail view and for a bug report.
  */
-export interface StoredFailure {
+interface StoredFailure {
 	/** An `ErrorCode`, e.g. `upstream_failed`. */
 	code: string;
 	/** Narrows the code where there is more to say, e.g. `auth` or `truncated`. */

@@ -68,7 +68,7 @@ export const previewRequestSchema = z.object({
 });
 export type PreviewRequest = z.infer<typeof previewRequestSchema>;
 
-export const CONFIRM_CHANGE_KINDS = [
+const CONFIRM_CHANGE_KINDS = [
 	"person_created",
 	"name_filled",
 	"name_differs",
@@ -91,7 +91,7 @@ export const CONFIRM_CHANGE_KINDS = [
 export type ConfirmChangeKind = (typeof CONFIRM_CHANGE_KINDS)[number];
 
 /** One thing confirming will do, or one difference it will leave for the owner to settle. */
-export const confirmChangeSchema = z.object({
+const confirmChangeSchema = z.object({
 	kind: z.enum(CONFIRM_CHANGE_KINDS),
 	/** Index of the draft role the change comes from; null for the person or shared contacts. */
 	identityIndex: z.number().int().nullable(),
@@ -103,7 +103,7 @@ export const confirmChangeSchema = z.object({
 export type ConfirmChange = z.infer<typeof confirmChangeSchema>;
 
 /** A disagreement between the card and a stored role that only the owner can settle. */
-export const historyQuestionSchema = z.object({
+const historyQuestionSchema = z.object({
 	identityIndex: z.number().int(),
 	identityId: z.string(),
 	organization: bilingualSchema,
@@ -111,7 +111,6 @@ export const historyQuestionSchema = z.object({
 	notOnCard: z.array(bilingualSchema),
 	added: z.array(bilingualSchema),
 });
-export type HistoryQuestion = z.infer<typeof historyQuestionSchema>;
 
 export const confirmPreviewSchema = z.object({
 	/** The draft, with role links filled in when `autoLink` was requested. */

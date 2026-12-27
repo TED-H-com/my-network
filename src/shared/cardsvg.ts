@@ -23,7 +23,7 @@ export interface DigitalCard {
 }
 
 export const CARD_TEMPLATES = ["classic", "modern", "minimal"] as const;
-export type CardTemplate = (typeof CARD_TEMPLATES)[number];
+type CardTemplate = (typeof CARD_TEMPLATES)[number];
 
 export interface CardSvgOptions {
 	template: CardTemplate;
@@ -35,7 +35,7 @@ export interface CardSvgOptions {
 	fontFamily?: string;
 }
 
-export interface CardSvgResult {
+interface CardSvgResult {
 	svg: string;
 	overflow: string[];
 }

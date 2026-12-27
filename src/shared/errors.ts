@@ -38,7 +38,7 @@ export const HTTP_STATUS: Readonly<Record<ErrorCode, number>> = {
 	internal: 500,
 };
 
-export interface AppErrorOptions {
+interface AppErrorOptions {
 	cause?: unknown;
 	/** Machine-readable context that is safe to show to the owner (never secrets). */
 	details?: Record<string, unknown>;
