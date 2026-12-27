@@ -51,6 +51,7 @@ import {
 import { duplicateScanHandlers } from "./duplicate-scan.ts";
 import { CALIBRATION_JOB, runCalibration } from "./face-calibration-job.ts";
 import { type CardCrop, detectCardImageFaces, scanPersonPhoto } from "./faces.ts";
+import { UNFINISHED_READINGS } from "./lifecycle.ts";
 import { readSetting, resolveLlmSettings } from "./settings.ts";
 import { tagJobHandlers } from "./tag-suggest.ts";
 
@@ -124,7 +125,9 @@ async function patchCard(
 		.set({ ...patch, updated_at: now(ctx) })
 		.where("id", "=", cardId)
 		.where("image_rev", "=", rev)
-		.$if(patch.extraction_status !== undefined, (query) => query.where("status", "=", "draft"))
+		.$if(patch.extraction_status !== undefined, (query) =>
+			query.where("status", "=", "draft").where("extraction_status", "in", UNFINISHED_READINGS),
+		)
 		.executeTakeFirst();
 	const changed = Number(result.numUpdatedRows) > 0;
 	if (changed) ctx.events.publish({ type: "card", cardId });
@@ -508,7 +511,9 @@ async function readCurrentDraft(
 			again = false;
 			try {
 				const current = await cardAtRevision(ctx.db, cardId, rev);
-				if (current?.status !== "draft") stale.abort();
+				// A quick detach or restore can return the card to drafts at the same image revision.
+				if (current?.status !== "draft" || !UNFINISHED_READINGS.includes(current.extraction_status))
+					stale.abort();
 			} catch (error) {
 				// Only start a call we know we can use. Once started, the final write also checks.
 				if (phase === "before") throw error;
@@ -554,6 +559,7 @@ async function finishReading(
 		if (current.extraction_status === "done") {
 			return current.draft_source === "ai" ? "draft_replaced" : "draft_kept";
 		}
+		if (!UNFINISHED_READINGS.includes(current.extraction_status)) return "out_of_date";
 		const next = await tx
 			.selectFrom("job")
 			.select("id")
@@ -595,7 +601,7 @@ async function readCardJob(
 	if (card === null) return { skipped: "out_of_date" };
 	// Only a draft is read, and only once per request: a reading costs money.
 	if (card.status !== "draft") return { skipped: "not_a_draft" };
-	if (card.extraction_status !== "pending" && card.extraction_status !== "running") {
+	if (!UNFINISHED_READINGS.includes(card.extraction_status)) {
 		return { skipped: "already_read" };
 	}
 
@@ -784,7 +790,7 @@ function waitingCards(db: Queryable, kind: CardStep) {
 	return cards
 		.where("status", "=", "draft")
 		.where("process_status", "=", "ready")
-		.where("extraction_status", "in", ["pending", "running"]);
+		.where("extraction_status", "in", UNFINISHED_READINGS);
 }
 
 async function settle(

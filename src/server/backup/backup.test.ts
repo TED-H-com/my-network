@@ -363,6 +363,47 @@ it("backfills consumed keys when upgrading a 0004 installation", async () => {
 	});
 });
 
+it("settles unfinished readings outside drafts on upgrade and restore from 0006", async () => {
+	const { ctx, database } = source;
+	const schemaVersion = "0006_person_client_key";
+	await migrateTo(database, schemaVersion);
+	const front = await renderTestCard();
+	const owner = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
+	const confirmed = await createCard(ctx, { front });
+	const archived = await createCard(ctx, { front });
+	const draft = await createCard(ctx, { front });
+	await ctx.db
+		.updateTable("card")
+		.set({ extraction_status: "running", extraction_error: "retrying" })
+		.execute();
+	await ctx.db
+		.updateTable("card")
+		.set({ status: "confirmed", person_id: owner.id, confirmed_at: at })
+		.where("id", "=", confirmed.id)
+		.execute();
+	await ctx.db
+		.updateTable("card")
+		.set({ status: "archived", extraction_status: "pending" })
+		.where("id", "=", archived.id)
+		.execute();
+	await writeBackup(ctx, createWriteStream(path), { ...options, schemaVersion });
+	await migrateToLatest(database);
+	await restoreBackup(target.ctx, path, options);
+	for (const db of [ctx.db, target.ctx.db]) {
+		const cards = await db
+			.selectFrom("card")
+			.select(["id", "extraction_status", "extraction_error"])
+			.execute();
+		expect(cards).toEqual(
+			expect.arrayContaining([
+				{ id: confirmed.id, extraction_status: "skipped", extraction_error: "" },
+				{ id: archived.id, extraction_status: "skipped", extraction_error: "" },
+				{ id: draft.id, extraction_status: "running", extraction_error: "retrying" },
+			]),
+		);
+	}
+});
+
 it("round trips every persistent table, real card images and all 512 embedding bytes", async () => {
 	const { image, embedding } = await seed();
 	const png = await saveBlob(source.ctx, source.ctx.db, {
