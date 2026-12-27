@@ -95,7 +95,7 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 | GET | `/api/cards/:id/faces` | read | Get photos linked to a card and faces printed on it. |
 | DELETE | `/api/faces/:id/unmatched` | owner | Remove an unmatched face while keeping the source image. |
 | POST | `/api/faces/:id/assign` | write | Link a face to a contact. |
-| POST | `/api/faces/:id/unassign` | write | Unlink a face from its contact. |
+| POST | `/api/faces/:id/unassign` | write | Unlink a face from its contact; with `rejectPersonId`, also rule that contact out and return new suggestions. |
 | POST | `/api/faces/:id/reject` | write | Rule out specified contacts as matches for a face. |
 | PUT | `/api/people/:id/avatar` | write | Set the contact’s avatar to a face or clear it with `null`. |
 | POST | `/api/people/find-by-face` | read | Find possible matches in a multipart `photo` without saving it. |

@@ -95,7 +95,7 @@
 | GET | `/api/cards/:id/faces` | read | 取得名片附帶的照片與名片上印的人臉。 |
 | DELETE | `/api/faces/:id/unmatched` | owner | 移除重新掃描後未找到的人臉，保留原始影像。 |
 | POST | `/api/faces/:id/assign` | write | 將人臉指定給聯絡人。 |
-| POST | `/api/faces/:id/unassign` | write | 解除人臉與聯絡人的連結。 |
+| POST | `/api/faces/:id/unassign` | write | 解除人臉與聯絡人的連結；附上 `rejectPersonId` 時，同時排除該聯絡人並回傳新的建議。 |
 | POST | `/api/faces/:id/reject` | write | 排除與這張臉不符的指定聯絡人。 |
 | PUT | `/api/people/:id/avatar` | write | 指定人臉作為聯絡人大頭照，或以 `null` 清除。 |
 | POST | `/api/people/find-by-face` | read | 以 multipart 表單上傳 `photo` 搜尋相似人臉，不儲存照片。 |
