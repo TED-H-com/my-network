@@ -568,7 +568,7 @@ test("a stale Google schedule cannot restore everyone and both review actions wo
 	await section.getByLabel("OAuth 用戶端 ID").fill("browser-client");
 	await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
 	await button("連結 Google").click();
-	const daily = section.getByLabel("每天自動傳送");
+	const daily = section.getByLabel("每天自動先接收再傳送");
 	const everyone = section.getByLabel("所有使用中的聯絡人");
 	await expect(everyone).toBeChecked();
 	const initial = { daily: false, tagIds: null };
@@ -592,10 +592,12 @@ test("a stale Google schedule cannot restore everyone and both review actions wo
 	await expect(section.getByText("目前儲存的值為「Team」。")).toBeVisible();
 	await expect(section.getByText("目前儲存的值為「已關閉」。")).toBeVisible();
 	await expect(button("立即傳送")).toBeDisabled();
+	await expect(button("立即接收")).toBeDisabled();
 	await expectNoHorizontalOverflow(page);
 	const applied = { ...limited, daily: true };
 	expect(await submit("套用我的變更", 200)).toEqual({ ...applied, base: limited });
 	await expect(button("立即傳送")).toBeEnabled();
+	await expect(button("立即接收")).toBeEnabled();
 	const read = async () => (await (await api.get("/api/google/status")).json()).options;
 	expect(await read()).toEqual(applied);
 	await everyone.check();
