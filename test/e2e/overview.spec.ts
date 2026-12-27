@@ -256,29 +256,40 @@ test("review merges a pair, the merged id resolves to the kept contact and undo 
 	await expect.poll(async () => (await load(api, second.id)).id).toBe(second.id);
 });
 
-test("an old review toast cannot undo a later merge of the same pair", async ({
-	page,
-	installation: { api },
-}) => {
-	const { first, second } = await duplicates(api);
-	await page.goto("/review");
-	await button(page, "合併").click();
-	await accept(page, "合併");
-	const undo = button(page, "復原合併");
-	await expect(undo).toBeVisible();
-	const { mergeId } = await load(api, second.id);
-	expect(mergeId).toBeTruthy();
-	const path = `/api/people/${second.id}/unmerge`;
-	expect((await api.post(path, { data: { mergeId } })).ok()).toBeTruthy();
-	expect(
-		(await api.post(`/api/people/${first.id}/merge`, { data: { mergedId: second.id } })).ok(),
-	).toBeTruthy();
-	const replay = page.waitForResponse(`**${path}`);
-	await undo.click();
-	expect((await replay).status()).toBe(409);
-	expect((await load(api, second.id)).id).toBe(first.id);
-});
-
+for (const language of ["zh-TW", "en"]) {
+	test(`an old review toast cannot undo a later merge of the same pair in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		const { first, second } = await duplicates(api);
+		const en = language === "en";
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await page.goto("/review");
+		await button(page, en ? "Merge" : "合併").click();
+		await accept(page, en ? "Merge" : "合併");
+		const undo = button(page, en ? "Undo merge" : "復原合併");
+		await expect(undo).toBeVisible();
+		const { mergeId } = await load(api, second.id);
+		expect(mergeId).toBeTruthy();
+		const path = `/api/people/${second.id}/unmerge`;
+		expect((await api.post(path, { data: { mergeId } })).ok()).toBeTruthy();
+		expect(
+			(await api.post(`/api/people/${first.id}/merge`, { data: { mergedId: second.id } })).ok(),
+		).toBeTruthy();
+		const replay = page.waitForResponse(`**${path}`);
+		await undo.click();
+		expect((await replay).status()).toBe(409);
+		await expect(
+			page.getByText(
+				en
+					? "This undo belongs to a different merge. Reload the contact."
+					: "這個復原按鈕對應的是另一次合併。請重新載入聯絡人。",
+			),
+		).toBeVisible();
+		await layout(page);
+		expect((await load(api, second.id)).id).toBe(first.id);
+	});
+}
 test("only checked suggestions are attached", async ({ page, installation: { api, mock } }) => {
 	const entry = await add(
 		api,

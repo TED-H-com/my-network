@@ -65,6 +65,18 @@ export function errorText(
 			return t("people.googleDeleting");
 		case "google_delete_unconfirmed":
 			return t("people.googleDeleteUnconfirmed");
+		case "stale_merge":
+			return t("people.undoStale");
+		case "later_person_merge":
+			return t("people.undoLaterPersonMerge");
+		case "later_role_merge":
+			return t("people.undoLaterRoleMerge");
+		case "not_merged":
+			return t("people.undoNotMerged");
+		case "missing_merge":
+			return t("people.undoMissingMerge");
+		case "merge_mismatch":
+			return t("people.undoMismatch");
 		case "google_email":
 			return t("admin.googleEmailScope");
 		case "backup_replaced":

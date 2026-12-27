@@ -167,7 +167,7 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		const { mergeId } = unmergeRequestSchema.parse(
 			jsonTextSchema.parse((await c.req.text()) || "{}"),
 		);
-		const { keptId, googleContactDeleted } = await undoMergePeople(
+		const { keptId, ...result } = await undoMergePeople(
 			ctx,
 			mergedId,
 			c.get("principal").actor,
@@ -176,7 +176,7 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		ctx.events.publish({ type: "person", personId: keptId });
 		ctx.events.publish({ type: "person", personId: mergedId });
 		ctx.events.publish({ type: "review" });
-		return c.json(mergeResultSchema.parse({ keptId, mergedId, googleContactDeleted }));
+		return c.json(mergeResultSchema.parse({ keptId, mergedId, ...result }));
 	});
 
 	const scanPath = "/api/people/duplicates/scan";

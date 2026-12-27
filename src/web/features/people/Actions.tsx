@@ -32,6 +32,7 @@ import {
 	usePeople,
 	usePerson,
 } from "./shared.tsx";
+import { laterRoleMergeLink, personUndoMessage } from "./Undo.tsx";
 
 function Compare({ person, label }: { person: PersonDetail; label: string }) {
 	const t = useT();
@@ -159,8 +160,8 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 	// A live refresh must not retarget an already displayed undo.
 	const [mergeId] = useState(person.mergeId);
 	const undo = useChange(peopleApi.unmerge, (result) => {
-		if (result.googleContactDeleted)
-			toast.success(t("people.undoGoogleDeleted"), { durationMs: 12000 });
+		if (result.googleContactDeleted || result.keptLaterAdditions || result.skippedCardLinks)
+			toast.success(personUndoMessage(t, result), { durationMs: 12000 });
 	});
 	return (
 		<Card tinted className="space-y-4">
@@ -184,7 +185,7 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 			>
 				{t("people.undo")}
 			</Button>
-			<Problem error={undo.error} />
+			{laterRoleMergeLink(t, undo.error, person.id) ?? <Problem error={undo.error} />}
 		</Card>
 	);
 }
