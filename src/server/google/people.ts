@@ -75,8 +75,7 @@ function checkSize(items: unknown[]) {
 }
 
 // One access token per run. Only the encrypted refresh token survives the run.
-export function peopleApi(ctx: AppContext, signal?: AbortSignal, includeBirthdays = false) {
-	const personFields = includeBirthdays ? `${readMask},birthdays` : readMask;
+function peopleRequests(ctx: AppContext, signal?: AbortSignal) {
 	let access: string | undefined;
 	async function authenticate() {
 		access ??= await refreshGoogle(ctx, signal);
@@ -115,49 +114,113 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal, includeBirthday
 			return send(access);
 		}
 	}
-	// Match by requested name even when Google returns a new resource name. Missing
-	// or duplicate responses must never be mistaken for a deleted contact.
-	async function get(names: string[]) {
-		checkSize(names);
-		const params = new URLSearchParams({ personFields, sources: sources[0] });
-		for (const name of names) params.append("resourceNames", name);
-		const result = await request(`people:batchGet?${params}`);
-		const responses = asArray(result.responses);
-		if (responses.length !== names.length) malformed();
-		const remaining = new Set(names);
-		const people = new Map<string, Remote>();
-		for (const response of responses) {
-			const person = readPerson(response);
-			const row = asRecord(response) ?? malformed();
-			const name =
-				"requestedResourceName" in row ? asString(row.requestedResourceName) : person?.resourceName;
-			if (!name || !remaining.delete(name)) malformed();
-			const status = row.status === undefined ? {} : (asRecord(row.status) ?? malformed());
-			if (person) {
-				if (status.code !== undefined && status.code !== 0) malformed();
-				people.set(name, person);
-			} else if (row.person != null || status.code !== 5) malformed();
-		}
-		return people;
+	return { authenticate, request };
+}
+
+type PeopleRequest = ReturnType<typeof peopleRequests>["request"];
+
+// Match by requested name even when Google returns a new resource name. Missing
+// or duplicate responses must never be mistaken for a deleted contact.
+async function getPeople(request: PeopleRequest, personFields: string, names: string[]) {
+	checkSize(names);
+	const params = new URLSearchParams({ personFields, sources: sources[0] });
+	for (const name of names) params.append("resourceNames", name);
+	const result = await request(`people:batchGet?${params}`);
+	const responses = asArray(result.responses);
+	if (responses.length !== names.length) malformed();
+	const remaining = new Set(names);
+	const people = new Map<string, Remote>();
+	for (const response of responses) {
+		const person = readPerson(response);
+		const row = asRecord(response) ?? malformed();
+		const name =
+			"requestedResourceName" in row ? asString(row.requestedResourceName) : person?.resourceName;
+		if (!name || !remaining.delete(name)) malformed();
+		const status = row.status === undefined ? {} : (asRecord(row.status) ?? malformed());
+		if (person) {
+			if (status.code !== undefined && status.code !== 0) malformed();
+			people.set(name, person);
+		} else if (row.person != null || status.code !== 5) malformed();
 	}
+	return people;
+}
+
+async function listConnections(
+	request: PeopleRequest,
+	personFields: string,
+	syncToken?: string,
+	pageToken?: string,
+) {
+	const params = new URLSearchParams(connectionParams);
+	params.set("personFields", personFields);
+	if (syncToken) params.set("syncToken", syncToken);
+	if (pageToken) params.set("pageToken", pageToken);
+	const page = await request(`people/me/connections?${params}`);
+	const next = asString(page.nextPageToken);
+	const token = asString(page.nextSyncToken);
+	if (!!next === !!token || (page.connections !== undefined && !Array.isArray(page.connections)))
+		malformed();
+	return { connections: asArray(page.connections).map(connection), next, token };
+}
+
+async function createContacts(request: PeopleRequest, people: Fields[], dispatch: CreateDispatch) {
+	checkSize(people);
+	const result = await request(
+		"people:batchCreateContacts",
+		{
+			contacts: people.map((contactPerson) => ({ contactPerson })),
+			readMask,
+			sources,
+		},
+		"POST",
+		dispatch,
+	);
+	const created = asArray(result.createdPeople);
+	if (created.length !== people.length) malformed();
+	return created.map((entry) => {
+		const row = asRecord(entry);
+		const code = asRecord(row?.status)?.code;
+		// An unreadable person could still have been created. Only a definite
+		// error in place of a person makes it safe to send this entry again.
+		if (row?.person == null && typeof code === "number" && Number.isInteger(code) && code > 0)
+			return "refused" as const;
+		return readPerson(entry);
+	});
+}
+
+async function updateContacts(request: PeopleRequest, items: { remote: Remote; fields: Fields }[]) {
+	checkSize(items);
+	const contacts = Object.fromEntries(
+		items.map(({ remote, fields }) => [
+			remote.resourceName,
+			{
+				...fields,
+				resourceName: remote.resourceName,
+				etag: remote.fields.etag,
+				metadata: { sources: [remote.source] },
+			},
+		]),
+	);
+	const result = await request("people:batchUpdateContacts", {
+		contacts,
+		updateMask: mask,
+		readMask,
+		sources,
+	});
+	const updated = asRecord(result.updateResult) ?? malformed();
+	return items.map(({ remote }) => readPerson(updated[remote.resourceName]));
+}
+
+export function peopleApi(ctx: AppContext, signal?: AbortSignal, includeBirthdays = false) {
+	const personFields = includeBirthdays ? `${readMask},birthdays` : readMask;
+	const { authenticate, request } = peopleRequests(ctx, signal);
+	const get = (names: string[]) => getPeople(request, personFields, names);
 	return {
 		labels: googleLabels(ctx, request),
 		authenticate,
 		get,
-		async connections(syncToken?: string, pageToken?: string) {
-			const params = new URLSearchParams(connectionParams);
-			params.set("personFields", personFields);
-			if (syncToken) params.set("syncToken", syncToken);
-			if (pageToken) params.set("pageToken", pageToken);
-			const page = await request(`people/me/connections?${params}`);
-			const next = asString(page.nextPageToken);
-			const token = asString(page.nextSyncToken);
-			if (
-				!!next === !!token ||
-				(page.connections !== undefined && !Array.isArray(page.connections))
-			)
-				malformed();
-			return { connections: asArray(page.connections).map(connection), next, token };
+		connections(syncToken?: string, pageToken?: string) {
+			return listConnections(request, personFields, syncToken, pageToken);
 		},
 		async lookup(name: string): Promise<Remote | null> {
 			return (await get([name])).get(name) ?? null;
@@ -166,51 +229,11 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal, includeBirthday
 			if (!/^people\/[^/?#]+$/.test(name)) malformed();
 			await request(`${name}:deleteContact`, undefined, "DELETE", undefined, reserve);
 		},
-		async create(people: Fields[], dispatch: CreateDispatch = { dispatched: false }) {
-			checkSize(people);
-			const result = await request(
-				"people:batchCreateContacts",
-				{
-					contacts: people.map((contactPerson) => ({ contactPerson })),
-					readMask,
-					sources,
-				},
-				"POST",
-				dispatch,
-			);
-			const created = asArray(result.createdPeople);
-			if (created.length !== people.length) malformed();
-			return created.map((entry) => {
-				const row = asRecord(entry);
-				const code = asRecord(row?.status)?.code;
-				// An unreadable person could still have been created. Only a definite
-				// error in place of a person makes it safe to send this entry again.
-				if (row?.person == null && typeof code === "number" && Number.isInteger(code) && code > 0)
-					return "refused" as const;
-				return readPerson(entry);
-			});
+		create(people: Fields[], dispatch: CreateDispatch = { dispatched: false }) {
+			return createContacts(request, people, dispatch);
 		},
-		async update(items: { remote: Remote; fields: Fields }[]) {
-			checkSize(items);
-			const contacts = Object.fromEntries(
-				items.map(({ remote, fields }) => [
-					remote.resourceName,
-					{
-						...fields,
-						resourceName: remote.resourceName,
-						etag: remote.fields.etag,
-						metadata: { sources: [remote.source] },
-					},
-				]),
-			);
-			const result = await request("people:batchUpdateContacts", {
-				contacts,
-				updateMask: mask,
-				readMask,
-				sources,
-			});
-			const updated = asRecord(result.updateResult) ?? malformed();
-			return items.map(({ remote }) => readPerson(updated[remote.resourceName]));
+		update(items: { remote: Remote; fields: Fields }[]) {
+			return updateContacts(request, items);
 		},
 	};
 }
