@@ -153,11 +153,15 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.post("/api/people/:id/unmerge", async (c) => {
 		const mergedId = c.req.param("id");
-		const { keptId } = await undoMergePeople(ctx, mergedId, c.get("principal").actor);
+		const { keptId, googleContactDeleted } = await undoMergePeople(
+			ctx,
+			mergedId,
+			c.get("principal").actor,
+		);
 		ctx.events.publish({ type: "person", personId: keptId });
 		ctx.events.publish({ type: "person", personId: mergedId });
 		ctx.events.publish({ type: "review" });
-		return c.json(mergeResultSchema.parse({ keptId, mergedId }));
+		return c.json(mergeResultSchema.parse({ keptId, mergedId, googleContactDeleted }));
 	});
 
 	const scanPath = "/api/people/duplicates/scan";

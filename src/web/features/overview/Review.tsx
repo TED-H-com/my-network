@@ -5,6 +5,7 @@ import { Link, useLocation, useSearch } from "wouter";
 import { blobUrl, type DuplicateScan } from "../../../shared/api.ts";
 import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { HISTORY_DECISIONS } from "../../../shared/extraction.ts";
+import type { GoogleValues } from "../../../shared/google.ts";
 import type { Contact, ReviewItem } from "../../../shared/model.ts";
 import {
 	type DuplicatePersonPayload,
@@ -14,7 +15,7 @@ import {
 	type TitleHistoryPayload,
 } from "../../../shared/review.ts";
 import type { ReviewAnswer, ReviewList } from "../../../shared/review-answer.ts";
-import { REVIEW_KINDS } from "../../../shared/vocab.ts";
+import { isGoogleReview, REVIEW_KINDS } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
@@ -415,9 +416,98 @@ function History({ payload, answer }: { payload: TitleHistoryPayload; answer: An
 	);
 }
 
-function GoogleConflict({ item, answer }: { item: ReviewItem; answer: Answer }) {
+function GoogleFields({ values }: { values: GoogleValues }) {
 	const t = useT();
 	const { language } = useLanguage();
+	return (
+		<dl className="space-y-2 text-sm">
+			{(
+				[
+					"name",
+					"nickname",
+					"organization",
+					"phones",
+					"emails",
+					"addresses",
+					"websites",
+					"labels",
+					"notes",
+				] as const
+			).map((key) => {
+				const value = values[key];
+				if (value === undefined) return null;
+				return (
+					<div key={key}>
+						<dt className="font-semibold text-brand-700">{t(`overview.googleFields.${key}`)}</dt>
+						<dd className="whitespace-pre-wrap break-words">
+							{googleValue(value, language) || "—"}
+						</dd>
+					</div>
+				);
+			})}
+		</dl>
+	);
+}
+
+function GoogleMerged({
+	item,
+	page,
+	answer,
+}: {
+	item: ReviewItem;
+	page: ReviewList;
+	answer: Answer;
+}) {
+	const t = useT();
+	const confirm = useConfirm();
+	const payload = reviewPayloadSchemas.google_merged.parse(item.payload);
+	const person = item.personId ? page.people[item.personId] : null;
+	const kept = person && (joinBilingual(person.name) || person.nickname);
+	const choose = (decision: "delete" | "keep" | "later") =>
+		answer({ action: "google_merged", decision, hash: payload.hash });
+	return (
+		<>
+			<p>
+				{t("overview.googleMerged", {
+					merged: payload.mergedName || t("people.unnamed"),
+					kept: kept || t("people.unnamed"),
+				})}
+			</p>
+			<div className="min-w-0 rounded-xl bg-surface-subtle p-3">
+				<strong>{t("overview.googleRemote")}</strong>
+				<GoogleFields values={payload.google} />
+			</div>
+			<div className="flex flex-wrap gap-2">
+				<Button
+					variant="danger"
+					onClick={async () => {
+						if (
+							await confirm({
+								title: t("overview.googleDeleteExtra"),
+								description: t("overview.googleConfirmExtra"),
+								confirmLabel: t("overview.googleDeleteExtra"),
+								tone: "danger",
+							})
+						)
+							choose("delete");
+					}}
+				>
+					{t("overview.googleDeleteExtra")}
+				</Button>
+				<Button variant="secondary" onClick={() => choose("keep")}>
+					{t("overview.googleKeepExtra")}
+				</Button>
+				<Button variant="ghost" onClick={() => choose("later")}>
+					{t("overview.googleLater")}
+				</Button>
+			</div>
+			{payload.deferred && <p role="status">{t("overview.googleDeferred")}</p>}
+		</>
+	);
+}
+
+function GoogleConflict({ item, answer }: { item: ReviewItem; answer: Answer }) {
+	const t = useT();
 	const payload = reviewPayloadSchemas.google_conflict.parse(item.payload);
 
 	const choose = (decision: "send_mine" | "keep_google" | "later") => {
@@ -430,34 +520,7 @@ function GoogleConflict({ item, answer }: { item: ReviewItem; answer: Answer }) 
 				{(["mine", "google"] as const).map((side) => (
 					<div className="min-w-0 rounded-xl bg-surface-subtle p-3" key={side}>
 						<strong>{t(side === "mine" ? "overview.googleMine" : "overview.googleRemote")}</strong>
-						<dl className="space-y-2 text-sm">
-							{(
-								[
-									"name",
-									"nickname",
-									"organization",
-									"phones",
-									"emails",
-									"addresses",
-									"websites",
-									"labels",
-									"notes",
-								] as const
-							).map((key) => {
-								const value = payload[side][key];
-								if (value === undefined) return null;
-								return (
-									<div key={key}>
-										<dt className="font-semibold text-brand-700">
-											{t(`overview.googleFields.${key}`)}
-										</dt>
-										<dd className="whitespace-pre-wrap break-words">
-											{googleValue(value, language) || "—"}
-										</dd>
-									</div>
-								);
-							})}
-						</dl>
+						<GoogleFields values={payload[side]} />
 					</div>
 				))}
 			</div>
@@ -495,6 +558,8 @@ function GoogleDeleted({ item, answer }: { item: ReviewItem; answer: Answer }) {
 
 function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; answer: Answer }) {
 	switch (item.kind) {
+		case "google_merged":
+			return <GoogleMerged item={item} page={page} answer={answer} />;
 		case "google_deleted":
 			return <GoogleDeleted item={item} answer={answer} />;
 		case "google_conflict":
@@ -568,7 +633,9 @@ function Question({
 				{ duration: 200, easing: "ease-out" },
 			);
 	}, [position]);
-	const undo = useChange(overviewApi.unmergePerson, () => toast.success(t("overview.undone")));
+	const undo = useChange(overviewApi.unmergePerson, (result) =>
+		toast.success(t(result.googleContactDeleted ? "people.undoGoogleDeleted" : "overview.undone")),
+	);
 	const change = useChange(
 		(answer: ReviewAnswer) => overviewApi.answer(item.id, answer),
 		(result, answer) => {
@@ -622,7 +689,7 @@ function Question({
 				error={change.error}
 				reload={reload}
 				description={
-					item.kind === "google_conflict" || item.kind === "google_deleted"
+					isGoogleReview(item.kind)
 						? t(
 								change.error instanceof ApiError && change.error.reason === "google_busy"
 									? "admin.googleBusy"
@@ -647,7 +714,7 @@ function Question({
 				) : (
 					<p>{t("overview.missing")}</p>
 				)}
-				{item.kind !== "google_conflict" && item.kind !== "google_deleted" && (
+				{!isGoogleReview(item.kind) && (
 					<Button
 						variant="ghost"
 						size="sm"

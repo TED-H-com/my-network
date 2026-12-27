@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { googleFixture } from "../../../test/helpers/google.ts";
 
 const google = googleFixture();
@@ -33,4 +33,43 @@ it("rejects a contact missing its etag instead of reporting it as deleted", asyn
 		details: { reason: "malformed" },
 	});
 	expect(control.requests.filter((r) => r.path === "/v1/people:batchGet")).toHaveLength(1);
+});
+
+it("deletes the returned contact with an empty DELETE and reports a second delete as missing", async () => {
+	const { connect, control } = google();
+	const api = await connect();
+	const name = "people/c42";
+	control.google.edit(name, { names: [{ givenName: "Sam" }] });
+	await api.deleteContact(name);
+	expect(await api.lookup(name)).toBeNull();
+	await expect(api.deleteContact(name)).rejects.toMatchObject({
+		details: { status: 404, upstreamCode: "NOT_FOUND" },
+	});
+	expect(control.requests.filter((r) => r.path === "/v1/people/c42:deleteContact")).toMatchObject([
+		{ method: "DELETE", responseStatus: 200 },
+		{ method: "DELETE", responseStatus: 404 },
+	]);
+});
+
+it("accepts the empty message of deleteContact in any layout and refuses any other body", async () => {
+	const { connect } = google();
+	const api = await connect();
+	await api.authenticate();
+	const fetch = vi.spyOn(globalThis, "fetch");
+	try {
+		for (const body of ["", "{}", "{\n}\n", " { } "]) {
+			fetch.mockResolvedValueOnce(new Response(body, { status: 200 }));
+			await expect(api.deleteContact("people/c1")).resolves.toBeUndefined();
+		}
+		for (const body of ['{"resourceName":"people/c1"}', "[]", "not json"]) {
+			fetch.mockResolvedValueOnce(new Response(body, { status: 200 }));
+			await expect(api.deleteContact("people/c1")).rejects.toMatchObject({
+				code: "upstream_failed",
+				details: { reason: "malformed" },
+			});
+		}
+		expect(fetch).toHaveBeenCalledTimes(7);
+	} finally {
+		fetch.mockRestore();
+	}
 });

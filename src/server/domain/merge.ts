@@ -2,7 +2,7 @@ import { matchKey, organizationKey } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject } from "../../shared/review.ts";
-import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
+import { GOOGLE_CONTACT_REVIEW_KINDS, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type {
 	ContactPointTable,
@@ -23,7 +23,7 @@ import {
 } from "./identity-merge.ts";
 import { organizationSearchText } from "./organizations.ts";
 import { refreshPersonSearch } from "./people-read.ts";
-import { closeReviewItems } from "./review.ts";
+import { closeReviewItems, reviewPayload } from "./review.ts";
 
 /**
  * Merging two records of the same person, and taking a merge back.
@@ -731,9 +731,43 @@ async function returnGoogleLink(tx: Tx, { keptId, mergedId }: MergePair, at: str
 		.set({ person_id: mergedId })
 		.where("person_id", "=", keptId)
 		.execute();
-	await closeReviewItems(tx, at, { personId: keptId, kind: GOOGLE_REVIEW_KINDS }, "dismissed", {
-		mergedId,
-	});
+	await closeReviewItems(
+		tx,
+		at,
+		{ personId: keptId, kind: GOOGLE_CONTACT_REVIEW_KINDS },
+		"dismissed",
+		{ mergedId },
+	);
+}
+
+async function undoMergedGoogleContact(tx: Tx, { keptId, mergedId }: MergePair, at: string) {
+	// An outer undo can also move earlier merges back under their original person.
+	const open = await tx
+		.selectFrom("review_item")
+		.selectAll()
+		.where("kind", "=", "google_merged")
+		.where("person_id", "=", keptId)
+		.where("status", "=", "open")
+		.execute();
+	for (const item of open) {
+		const source = reviewPayload(item, "google_merged").mergedId;
+		if ((await currentPersonId(tx, source)) !== keptId)
+			await closeReviewItems(tx, at, { ids: [item.id] }, "dismissed", { reason: "unmerge" });
+	}
+	const restored = await tx
+		.updateTable("google_link")
+		.set({ keep_after_merge: 0 })
+		.where("person_id", "=", mergedId)
+		.returning("person_id")
+		.executeTakeFirst();
+	if (restored) return false;
+	const question = await tx
+		.selectFrom("review_item")
+		.select("resolution_json")
+		.where("subject_key", "=", reviewSubject.googleMerged(mergedId))
+		.where("status", "=", "resolved")
+		.executeTakeFirst();
+	return !!question?.resolution_json && JSON.parse(question.resolution_json)?.decision === "delete";
 }
 
 async function restoreCardLinks(tx: Tx, links: PersonMergeRecord["cardLinks"]) {
@@ -945,7 +979,7 @@ export async function undoMergePeople(
 	ctx: Ctx,
 	mergedId: string,
 	actor: string,
-): Promise<{ keptId: string }> {
+): Promise<{ keptId: string; googleContactDeleted?: true }> {
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
 		const { kept, keptId, record } = await loadPersonMerge(tx, mergedId);
@@ -959,8 +993,9 @@ export async function undoMergePeople(
 		await removeMergeCopies(tx, keptId, record);
 		await returnMediaAndReviews(tx, pair, record);
 		await writeUnmergedPeople(tx, pair, kept, record, at);
+		const deleted = await undoMergedGoogleContact(tx, pair, at);
 		await logPersonUnmerge(tx, pair, actor, at);
-		return { keptId };
+		return deleted ? { keptId, googleContactDeleted: true } : { keptId };
 	});
 }
 

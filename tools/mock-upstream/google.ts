@@ -242,13 +242,21 @@ export class GoogleMock {
 			group.etag = randomUUID();
 			return reply(group);
 		}
+		if (method === "DELETE" && path.endsWith(":deleteContact")) {
+			if (raw) return bad();
+			return this.deleteContact(path.slice(4, -":deleteContact".length))
+				? reply(undefined)
+				: reply({ error: { code: 404, status: "NOT_FOUND" } }, 404);
+		}
 		if (path === "/v1/people:batchGet" && method === "GET") {
 			const names = query.getAll("resourceNames");
 			if (!query.get("personFields") || !names.length || names.length > 200) return bad();
 			if (step.value !== undefined) return reply(step.value);
 			return reply({
 				responses: names.map((name) =>
-					this.contacts.has(name) ? { person: this.contacts.get(name) } : { status: { code: 5 } },
+					this.contacts.has(name)
+						? { requestedResourceName: name, person: this.contacts.get(name) }
+						: { requestedResourceName: name, status: { code: 5 } },
 				),
 			});
 		}

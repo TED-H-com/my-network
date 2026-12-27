@@ -2,6 +2,10 @@ import type { WidenStrings } from "../types.ts";
 export const overviewZh = {
 	googleStale: "請重新載入，核對雙方的最新資料後再決定。",
 	googleMine: "將傳送的內容",
+	googleMerged: "「{merged}」已併入「{kept}」。要如何處理 Google 中多出來的這筆聯絡人？",
+	googleDeleteExtra: "在 Google 刪除這筆聯絡人",
+	googleKeepExtra: "在 Google 保留這筆聯絡人",
+	googleConfirmExtra: "這會刪除 Google 中多出來的那筆聯絡人。「我的人脈」會保留所有資料。",
 	googleDeleted: "在 Google 找不到這位聯絡人。無論選哪一項，「我的人脈」都會保留這筆資料。",
 	googleStop: "保留在這裡並停止傳送",
 	googleRecreate: "下次傳送時重新建立",
@@ -125,6 +129,7 @@ export const overviewZh = {
 		tag_suggestion: "AI 建議的標籤",
 		google_conflict: "Google 聯絡人資料衝突",
 		google_deleted: "Google 聯絡人已刪除",
+		google_merged: "合併後多出一筆 Google 聯絡人",
 		title_history: "確認職稱與部門變更",
 	},
 	filter: "問題類別",
@@ -261,6 +266,11 @@ export const overviewZh = {
 export const overviewEn = {
 	googleStale: "Reload and compare both versions again before deciding.",
 	googleMine: "What Send mine will write",
+	googleMerged:
+		"You merged “{merged}” into “{kept}”. What should happen to this extra Google contact?",
+	googleDeleteExtra: "Delete it in Google",
+	googleKeepExtra: "Keep it in Google",
+	googleConfirmExtra: "This deletes the extra contact in Google. My Network keeps all its data.",
 	googleDeleted: "Google no longer has this contact. Both choices keep the person in My Network.",
 	googleStop: "Keep here and stop sending",
 	googleRecreate: "Create again at the next send",
@@ -384,6 +394,7 @@ export const overviewEn = {
 		tag_suggestion: "AI tag suggestions",
 		google_conflict: "Google Contacts conflict",
 		google_deleted: "Contact deleted in Google",
+		google_merged: "Extra Google contact after a merge",
 		title_history: "Review role changes",
 	},
 	filter: "Question type",
