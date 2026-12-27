@@ -1,7 +1,7 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import type { CountryCode } from "libphonenumber-js/max";
 import { normalizeContact } from "../domain/normalize.ts";
-import type { Fields } from "./mapping.ts";
+import type { Fields } from "./fields.ts";
 
 export const owned = {
 	names: [
