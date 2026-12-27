@@ -125,9 +125,7 @@ function Photo({
 	);
 }
 
-export default function Capture() {
-	const t = useT();
-	const [, go] = useLocation();
+function useCapture() {
 	const provider = useProvider();
 	const [index, setIndex] = useState(0);
 	const [files, setFiles] = useState<Partial<Record<Picture, File>>>({});
@@ -150,7 +148,6 @@ export default function Capture() {
 			}),
 		[],
 	);
-	usePageHeader({ title: t("nav.capture"), back: "/cards" });
 	const step = steps[index] ?? "front";
 	async function save(details = relationship) {
 		if (!files.front || saving) return;
@@ -170,140 +167,199 @@ export default function Capture() {
 			setSaving(false);
 		}
 	}
+
+	function restart() {
+		setIndex(0);
+		activeKey.current = "";
+		setKey("");
+		setId("");
+	}
+
+	return {
+		provider,
+		index,
+		setIndex,
+		files,
+		setFiles,
+		relationship,
+		setRelationship,
+		saving,
+		error,
+		key,
+		id,
+		step,
+		save,
+		restart,
+	};
+}
+
+type CaptureState = ReturnType<typeof useCapture>;
+
+function SavedCard({
+	id,
+	restart,
+	view,
+}: Pick<CaptureState, "id" | "restart"> & { view: () => void }) {
+	const t = useT();
+	return (
+		<div className="grid gap-4 text-center py-4">
+			<CheckCircle2 size={44} className="mx-auto text-success-700" />
+			<h2 className="text-xl font-semibold">{t("capture.saved")}</h2>
+			<Button size="lg" disabled={!id} onClick={view}>
+				{t("capture.view")}
+			</Button>
+			<Button size="lg" variant="secondary" onClick={restart}>
+				{t("capture.continue")}
+			</Button>
+		</div>
+	);
+}
+
+function CaptureProgress({ index, step }: Pick<CaptureState, "index" | "step">) {
+	const t = useT();
+	return (
+		<>
+			<div className="flex gap-1.5">
+				{steps.map((item, i) => (
+					<div
+						key={item}
+						className={cx(
+							"h-1 flex-1 rounded-full",
+							i <= index ? "bg-brand-600" : "bg-hairline-strong",
+						)}
+					/>
+				))}
+			</div>
+			<div aria-live="polite">
+				<p className="text-sm text-brand-700">{t("capture.progress", { step: index + 1 })}</p>
+				<h2 className="text-xl font-semibold">
+					{t(`capture.${step}`)}
+					{index > 0 && (
+						<span className="text-sm font-normal text-ink-secondary">{t("capture.optional")}</span>
+					)}
+				</h2>
+			</div>
+		</>
+	);
+}
+
+function CaptureActions({ capture }: { capture: CaptureState }) {
+	const t = useT();
+	const { index, setIndex, files, setFiles, relationship, saving, step, save } = capture;
+	return (
+		<>
+			<div className="flex flex-wrap items-center gap-2">
+				{index > 0 && (
+					<Button disabled={saving} variant="ghost" onClick={() => setIndex(index - 1)}>
+						{t("capture.previous")}
+					</Button>
+				)}
+				{step === "relationship" ? (
+					<Button
+						loading={saving}
+						disabled={!relationshipSchema.safeParse(relationship).success}
+						className="flex-1"
+						onClick={() => void save()}
+					>
+						{t("capture.save")}
+					</Button>
+				) : (
+					<>
+						{index > 0 && (
+							<Button
+								className="flex-1"
+								variant={files[step] ? "secondary" : "primary"}
+								onClick={() => {
+									const next = { ...files };
+									delete next[step];
+									setFiles(next);
+									setIndex(index + 1);
+								}}
+							>
+								{t("capture.skip")}
+							</Button>
+						)}
+						{files[step] && (
+							<Button className="flex-1" onClick={() => setIndex(index + 1)}>
+								{t("capture.next")}
+							</Button>
+						)}
+					</>
+				)}
+			</div>
+			{step === "relationship" && (
+				<Button
+					variant="ghost"
+					fullWidth
+					disabled={saving}
+					onClick={() => void save(emptyRelationship())}
+				>
+					{t("capture.skipRelationship")}
+				</Button>
+			)}
+		</>
+	);
+}
+
+function CaptureStep({ capture }: { capture: CaptureState }) {
+	const t = useT();
+	const { provider, files, setFiles, relationship, setRelationship, saving, step, error, save } =
+		capture;
+	return (
+		<>
+			{step === "relationship" ? (
+				<fieldset disabled={saving} className="min-w-0 space-y-3">
+					<RelationshipFields value={relationship} onChange={setRelationship} />
+					{provider.data !== null && (
+						<p className="text-sm text-ink-secondary">
+							{provider.data
+								? t("cards.bill", { count: 1, provider: provider.data })
+								: t("capture.unknownProvider")}
+						</p>
+					)}
+				</fieldset>
+			) : (
+				<Photo
+					key={step}
+					kind={step}
+					file={files[step]}
+					onPick={(file) => setFiles({ ...files, [step]: file })}
+				/>
+			)}
+			{error && (
+				<ErrorState
+					compact
+					title={t("capture.storage")}
+					description={error}
+					onRetry={() => void save()}
+				/>
+			)}
+		</>
+	);
+}
+
+export default function Capture() {
+	const t = useT();
+	const [, go] = useLocation();
+	const capture = useCapture();
+	const { key, id, restart } = capture;
+	usePageHeader({ title: t("nav.capture"), back: "/cards" });
 	return (
 		<div className="mx-auto max-w-lg space-y-4">
 			<UploadBridge />
 			<UploadStatus
 				onDiscard={(discarded) => {
-					if (discarded === key) {
-						setIndex(0);
-						activeKey.current = "";
-						setKey("");
-						setId("");
-					}
+					if (discarded === key) restart();
 				}}
 			/>
 			<Card className="space-y-5">
 				{key ? (
-					<div className="grid gap-4 text-center py-4">
-						<CheckCircle2 size={44} className="mx-auto text-success-700" />
-						<h2 className="text-xl font-semibold">{t("capture.saved")}</h2>
-						<Button size="lg" disabled={!id} onClick={() => go(`/cards/${id}`)}>
-							{t("capture.view")}
-						</Button>
-						<Button
-							size="lg"
-							variant="secondary"
-							onClick={() => {
-								setIndex(0);
-								activeKey.current = "";
-								setKey("");
-								setId("");
-							}}
-						>
-							{t("capture.continue")}
-						</Button>
-					</div>
+					<SavedCard id={id} restart={restart} view={() => go(`/cards/${id}`)} />
 				) : (
 					<>
-						<div className="flex gap-1.5">
-							{steps.map((item, i) => (
-								<div
-									key={item}
-									className={cx(
-										"h-1 flex-1 rounded-full",
-										i <= index ? "bg-brand-600" : "bg-hairline-strong",
-									)}
-								/>
-							))}
-						</div>
-						<div aria-live="polite">
-							<p className="text-sm text-brand-700">{t("capture.progress", { step: index + 1 })}</p>
-							<h2 className="text-xl font-semibold">
-								{t(`capture.${step}`)}
-								{index > 0 && (
-									<span className="text-sm font-normal text-ink-secondary">
-										{t("capture.optional")}
-									</span>
-								)}
-							</h2>
-						</div>
-						{step === "relationship" ? (
-							<fieldset disabled={saving} className="min-w-0 space-y-3">
-								<RelationshipFields value={relationship} onChange={setRelationship} />
-								{provider.data !== null && (
-									<p className="text-sm text-ink-secondary">
-										{provider.data
-											? t("cards.bill", { count: 1, provider: provider.data })
-											: t("capture.unknownProvider")}
-									</p>
-								)}
-							</fieldset>
-						) : (
-							<Photo
-								key={step}
-								kind={step}
-								file={files[step]}
-								onPick={(file) => setFiles({ ...files, [step]: file })}
-							/>
-						)}
-						{error && (
-							<ErrorState
-								compact
-								title={t("capture.storage")}
-								description={error}
-								onRetry={() => void save()}
-							/>
-						)}
-						<div className="flex flex-wrap items-center gap-2">
-							{index > 0 && (
-								<Button disabled={saving} variant="ghost" onClick={() => setIndex(index - 1)}>
-									{t("capture.previous")}
-								</Button>
-							)}
-							{step === "relationship" ? (
-								<Button
-									loading={saving}
-									disabled={!relationshipSchema.safeParse(relationship).success}
-									className="flex-1"
-									onClick={() => void save()}
-								>
-									{t("capture.save")}
-								</Button>
-							) : (
-								<>
-									{index > 0 && (
-										<Button
-											className="flex-1"
-											variant={files[step] ? "secondary" : "primary"}
-											onClick={() => {
-												const next = { ...files };
-												delete next[step];
-												setFiles(next);
-												setIndex(index + 1);
-											}}
-										>
-											{t("capture.skip")}
-										</Button>
-									)}
-									{files[step] && (
-										<Button className="flex-1" onClick={() => setIndex(index + 1)}>
-											{t("capture.next")}
-										</Button>
-									)}
-								</>
-							)}
-						</div>
-						{step === "relationship" && (
-							<Button
-								variant="ghost"
-								fullWidth
-								disabled={saving}
-								onClick={() => void save(emptyRelationship())}
-							>
-								{t("capture.skipRelationship")}
-							</Button>
-						)}
+						<CaptureProgress index={capture.index} step={capture.step} />
+						<CaptureStep capture={capture} />
+						<CaptureActions capture={capture} />
 					</>
 				)}
 			</Card>
