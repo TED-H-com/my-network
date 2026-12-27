@@ -15,6 +15,7 @@ export const CARD_JOBS = {
 	read: "card.read",
 	/** Looks at photos and card pictures no face model has seen yet. */
 	faces: "faces.backfill",
+	duplicates: "people.duplicates",
 } as const;
 
 export const cardJobPayloadSchema = z.object({ cardId: z.string(), rev: z.number().int() });

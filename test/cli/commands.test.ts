@@ -21,7 +21,7 @@ import { useMockUpstream } from "../../tools/mock-upstream/testkit.ts";
 import { embedding, insertFace, insertPhoto } from "../helpers/faces.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { wangDaming } from "../helpers/people.ts";
-import { TEST_PG_URL, testSchema } from "../helpers/runtime.ts";
+import { createTestRuntime, TEST_PG_URL, testSchema } from "../helpers/runtime.ts";
 
 // Each test starts the CLI several times as a child process. On a busy four-core CI runner one start
 // can take seconds, so these tests get more time than the suite's default.
@@ -97,8 +97,8 @@ async function seed(photo = false) {
 	}
 }
 
-it("exits promptly with the master key error when listing tokens", async () => {
-	const env: Record<string, string> = { MYNETWORK_MASTER_KEY: "short" };
+function storageEnv() {
+	const env: Record<string, string> = {};
 	if (TEST_PG_URL !== null) {
 		env.MYNETWORK_BACKEND = "supabase";
 		env.MYNETWORK_SUPABASE_URL = "http://127.0.0.1";
@@ -106,6 +106,29 @@ it("exits promptly with the master key error when listing tokens", async () => {
 		env.MYNETWORK_SUPABASE_DB_URL = TEST_PG_URL;
 		env.MYNETWORK_SUPABASE_SCHEMA = testSchema(dir);
 	}
+	return env;
+}
+
+it("scans contacts from the CLI, prints progress and counts only new questions", async () => {
+	const runtime = await createTestRuntime({}, {}, dir);
+	try {
+		for (let i = 0; i < 2; i++)
+			await savePerson(runtime.ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
+		const env = storageEnv();
+		const first = await cli(["scan-duplicates"], { env });
+		expect(first.stdout).toContain("Scanned 0/2 contacts");
+		expect(first.stdout).toContain("Scanned 2/2 contacts · New questions: 1");
+		expect(first.stdout).toContain("Duplicate scan complete.");
+		expect((await cli(["scan-duplicates"], { env })).stdout).toContain(
+			"Scanned 2/2 contacts · New questions: 0",
+		);
+	} finally {
+		await runtime.dispose();
+	}
+});
+
+it("exits promptly with the master key error when listing tokens", async () => {
+	const env = { ...storageEnv(), MYNETWORK_MASTER_KEY: "short" };
 	// The helper kills the child before the Postgres pool's idle timeout. A leaked pool
 	// would therefore give us a signal instead of the expected exit code.
 	const result = await cli(["token", "list"], { env }, 1);

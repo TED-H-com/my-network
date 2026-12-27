@@ -48,6 +48,17 @@ describe("server events", () => {
 		);
 	});
 
+	it("updates scan progress without refetching the review list for each batch", () => {
+		const client = new QueryClient();
+		const scan = { id: "scan", state: "running", scanned: 100, total: 200, opened: 3 } as const;
+		client.setQueryData(["review"], 1);
+		refreshFor(client, { type: "duplicateScan", ...scan });
+		expect(client.getQueryData(["duplicateScan"])).toEqual(scan);
+		expect(client.getQueryState(["review"])?.isInvalidated).toBe(false);
+		refreshFor(client, { type: "review" });
+		expect(client.getQueryState(["review"])?.isInvalidated).toBe(true);
+	});
+
 	it("refreshes what an event touches, and only that", async () => {
 		const client = new QueryClient();
 		const stale = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated === true;

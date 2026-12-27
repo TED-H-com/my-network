@@ -116,6 +116,7 @@ QR code 一樣會讀取，內容由你自己輸入。
 - **人際紀錄。** 收到名片日期、認識場合、介紹人（文字或連到另一位聯絡人）、個人備註、最後聯絡日期、下次聯絡提醒與
   備註；總覽列出今天到期與逾期的提醒，也有私人行事曆訂閱網址（ICS），手機行事曆可以直接訂閱。
 - **待確認。** 不確定的欄位、可能重複的聯絡人、人臉比對、AI 標籤建議，每一項都是等你回答的問題；合併可以復原。
+  在「待確認」選擇「掃描所有聯絡人，找出可能重複的人」，或執行 `mynetwork scan-duplicates`，即可在背景比對使用中的聯絡人。掃描會略過已回答的配對，即使取消，已新增的問題仍會留在「待確認」。
   在聯絡人頁面可手動合併同一人的兩個身分，保留職稱、聯絡方式與名片連結。資料未變更前可以復原，組織需另行合併。
 - **搜尋。** 關鍵字同時搜尋中英文、電話、電子郵件與備註；可依標籤、組織類型、日期、提醒、人臉篩選；也可以用一句話
   發問，由 AI 轉成同樣的篩選條件；還能用一張人臉照片找人。繁簡中文可互相搜尋，原文保持不變。
@@ -308,6 +309,7 @@ HTTP 版 MCP 位於 `/api/mcp`（設定畫面與 `token create` 會印出這段�
 mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
 mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
 mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
+mynetwork scan-duplicates
 mynetwork backup [--no-photos] | restore <file>
 mynetwork ai usage [--month YYYY-MM] [--json]
 mynetwork ai limits [--calls <n|clear>] [--tokens <n|clear>] [--warning <percent>] [--json]

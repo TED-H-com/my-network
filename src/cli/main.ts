@@ -12,6 +12,7 @@ import { exportCommand } from "./commands/export.ts";
 import { importCommand } from "./commands/import.ts";
 import { mcpCommand } from "./commands/mcp.ts";
 import { modelCommands } from "./commands/models.ts";
+import { scanDuplicatesCommand } from "./commands/scan-duplicates.ts";
 import { serveCommand } from "./commands/serve.ts";
 import { tokenCommands } from "./commands/token.ts";
 
@@ -30,6 +31,7 @@ tokenCommands(program);
 mcpCommand(program);
 exportCommand(program);
 importCommand(program);
+scanDuplicatesCommand(program);
 backupCommands(program);
 evalCommand(program);
 modelCommands(program);

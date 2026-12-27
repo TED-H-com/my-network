@@ -118,9 +118,20 @@ export type ApiTokenCreate = z.infer<typeof apiTokenCreateSchema>;
 export const apiTokenCreatedSchema = apiTokenSchema.extend({ token: z.string() });
 export type ApiTokenCreated = z.infer<typeof apiTokenCreatedSchema>;
 
+export const duplicateScanProgressSchema = z.object({
+	scanned: z.int().nonnegative(),
+	total: z.int().nonnegative(),
+	opened: z.int().nonnegative(),
+});
+export const duplicateScanSchema = duplicateScanProgressSchema.extend({
+	id: z.string(),
+	state: z.enum(["queued", "running", "done", "failed", "cancelled"]),
+});
+export type DuplicateScan = z.infer<typeof duplicateScanSchema>;
+
 /**
  * What the server tells open browser tabs over `GET /api/events` (server-sent events). An event
- * says what changed, never the data itself: the client refetches what it is showing.
+ * says what changed and may include progress counts. Record data is fetched separately.
  */
 export const serverEventSchema = z.discriminatedUnion("type", [
 	/** A card moved along the background pipeline, or its content changed. */
@@ -133,6 +144,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("tags") }),
 	/** Questions were added to or removed from the review list. */
 	z.object({ type: z.literal("review") }),
+	duplicateScanSchema.extend({ type: z.literal("duplicateScan") }),
 	/** A background job is waiting. Used inside the server; clients may ignore it. */
 	z.object({ type: z.literal("job") }),
 	/** Something about the installation changed: the face models arrived, for one. */
@@ -740,12 +752,6 @@ export const roleMergeResultSchema = mergeResultSchema.extend({
 	organizationMerge: mergeResultSchema.nullable(),
 });
 export type RoleMergeResult = z.infer<typeof roleMergeResultSchema>;
-
-export const duplicateScanSchema = z.object({
-	scanned: z.int().nonnegative(),
-	opened: z.int().nonnegative(),
-});
-export type DuplicateScan = z.infer<typeof duplicateScanSchema>;
 
 export const bulkTagResultSchema = z.object({ tag: tagSchema, changed: z.array(z.string()) });
 export type BulkTagResult = z.infer<typeof bulkTagResultSchema>;

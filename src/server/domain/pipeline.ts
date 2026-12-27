@@ -41,6 +41,7 @@ import {
 	refreshDraftCandidates,
 	storedQuad,
 } from "./cards.ts";
+import { duplicateScanHandlers } from "./duplicate-scan.ts";
 import { detectCardImageFaces, scanPersonPhoto } from "./faces.ts";
 import { readSetting, resolveLlmSettings } from "./settings.ts";
 import { tagJobHandlers } from "./tag-suggest.ts";
@@ -596,6 +597,7 @@ export function cardJobHandlers(
 	return {
 		pictures: {
 			[CARD_JOBS.prepare]: (payload, run) => prepareCard(ctx, payload, run),
+			...duplicateScanHandlers(ctx),
 			[CARD_JOBS.faces]: (_payload, run) => backfillFaces(ctx, run),
 		},
 		reading: {
