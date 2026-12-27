@@ -19,6 +19,8 @@ export interface BlobStore {
 	delete(sha256: string): Promise<void>;
 	/** Every stored key. Used by backup and by the orphan check in `doctor`. */
 	list(): AsyncIterable<string>;
+	/** Release resources owned by the store when its runtime closes. */
+	close?(): void | Promise<void>;
 }
 
 export function isPictureMime(mime: unknown): mime is "image/jpeg" | "image/png" | "image/webp" {

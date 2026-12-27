@@ -307,7 +307,9 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 | `MYNETWORK_FACE_MODELS` | Docker 內 `manual`，其他 `auto` | 人臉模型下載方式 |
 | `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1`，官方映像檔另含容器的預設閘道 | 以逗號分隔的 IP 位址或 CIDR 範圍，指定採信哪些代理伺服器的轉送標頭。設定後會取代預設清單，設為空值則不信任任何代理伺服器。 |
 
-金鑰請放在 `.env`，這個檔案不會進入 git。在設定畫面輸入的 AI 金鑰以 `master.key` 加密（AES-256-GCM）後保存。
+金鑰請放在 `.env`，這個檔案不會進入 git。在設定畫面輸入的 AI 金鑰會用 `MYNETWORK_MASTER_KEY` 加密
+（AES-256-GCM）後保存，未設定時則使用 `master.key`。伺服器和命令列工具會先檢查主金鑰，再開啟或升級資料庫。
+如果無法讀取主金鑰或長度不符，就會顯示錯誤並停止啟動。
 
 ## 安全性
 

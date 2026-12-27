@@ -341,8 +341,10 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 | `MYNETWORK_FACE_MODELS` | `manual` in Docker, `auto` otherwise | Face model download policy |
 | `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` plus default gateways in the official image | Comma-separated IPs or CIDRs trusted for forwarded headers. Replaces the defaults. An empty value trusts no proxies. |
 
-Keys belong in `.env`, which is git-ignored. An AI key entered in the settings screen is stored encrypted
-(AES-256-GCM) with `master.key`.
+Keys belong in `.env`, which is git-ignored. An AI key entered in the settings screen is encrypted
+(AES-256-GCM) with `MYNETWORK_MASTER_KEY` if set, or with `master.key` otherwise. The server and CLI check
+the master key before opening or migrating the database. If the key cannot be read or has the wrong
+length, startup stops with an error.
 
 ## Security
 
