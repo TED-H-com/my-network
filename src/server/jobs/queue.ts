@@ -1,7 +1,8 @@
+import type { ExpressionBuilder } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
-import type { JobTable, Queryable } from "../db/schema.ts";
+import type { Database, JobTable, Queryable } from "../db/schema.ts";
 
 /**
  * A small persistent job queue in the application's own database.
@@ -125,27 +126,62 @@ export interface ClaimOptions {
 const plus = (iso: string, ms: number): string => new Date(Date.parse(iso) + ms).toISOString();
 
 /** A follow-up waits for the entire running attempt, even after its last card write. */
-export function unblockedJobs(db: Queryable) {
+export function unblockedJobs(db: Queryable, sweepAt?: string) {
 	return db
 		.selectFrom("job as next")
 		.select("next.id")
-		.where((eb) =>
-			eb.not(
-				eb.exists(
-					eb
-						.selectFrom("job as prior")
-						.select("prior.id")
-						.whereRef("prior.id", "=", "next.after_job_id")
-						.where("prior.status", "=", "running"),
-				),
-			),
-		);
+		.where((eb) => {
+			let prior = eb
+				.selectFrom("job as prior")
+				.select("prior.id")
+				.whereRef("prior.id", "=", "next.after_job_id")
+				.where("prior.status", "=", "running");
+			// Only the preliminary read looks ahead to jobs the sweep will unblock.
+			if (sweepAt !== undefined) {
+				prior = prior.where((p) =>
+					p.or([
+						p("prior.locked_until", "is", null),
+						p("prior.locked_until", ">=", sweepAt),
+						p("prior.attempts", "<", p.ref("prior.max_attempts")),
+					]),
+				);
+			}
+			return eb.not(eb.exists(prior));
+		});
+}
+
+function dueJobs(
+	db: Queryable,
+	at: string,
+	kinds: ClaimOptions["kinds"],
+	phase: "check" | "claim",
+) {
+	const due = unblockedJobs(db, phase === "check" ? at : undefined).where((eb) =>
+		eb.or([
+			eb.and([eb("next.status", "=", "queued"), eb("next.run_after", "<=", at)]),
+			eb.and([
+				eb("next.status", "=", "running"),
+				eb("next.locked_until", "<", at),
+				eb("next.attempts", "<", eb.ref("next.max_attempts")),
+			]),
+		]),
+	);
+	return kinds === undefined ? due : due.where("next.kind", "in", kinds);
+}
+
+function deadJob(at: string) {
+	return (eb: ExpressionBuilder<Database, "job">) =>
+		eb.and([
+			eb("status", "=", "running"),
+			eb("locked_until", "<", at),
+			eb("attempts", ">=", eb.ref("max_attempts")),
+		]);
 }
 
 /**
  * Claims the next job that is due: one that is waiting, or one whose worker stopped renewing its
- * claim. One statement, so two workers can never take the same job. Returns null when nothing is
- * due.
+ * claim. The read only decides which writes to attempt. The claim itself still selects and
+ * takes the job in one statement, so two workers can never take the same job.
  */
 export async function claimJob(
 	ctx: Pick<AppContext, "db" | "dialect">,
@@ -153,21 +189,29 @@ export async function claimJob(
 	options: ClaimOptions,
 ): Promise<Job | null> {
 	const { db } = ctx;
-	// A job whose worker died on every attempt is given up rather than started for ever.
-	await db
-		.updateTable("job")
-		.set({
-			status: "failed",
-			finished_at: at,
-			updated_at: at,
-			locked_by: null,
-			locked_until: null,
-			last_error: "The worker stopped before finishing this job, on every attempt",
-		})
-		.where("status", "=", "running")
-		.where("locked_until", "<", at)
-		.whereRef("attempts", ">=", "max_attempts")
-		.execute();
+	// Even an UPDATE matching no rows takes SQLite's writer lock. Check both kinds of work
+	// in one read, without sorting or locking any candidates.
+	const work = await db
+		.selectNoFrom((eb) => [
+			eb.exists(db.selectFrom("job").select("id").where(deadJob(at))).as("sweep"),
+			eb.exists(dueJobs(db, at, options.kinds, "check")).as("claim"),
+		])
+		.executeTakeFirstOrThrow();
+	if (work.sweep) {
+		await db
+			.updateTable("job")
+			.set({
+				status: "failed",
+				finished_at: at,
+				updated_at: at,
+				locked_by: null,
+				locked_until: null,
+				last_error: "The worker stopped before finishing this job, on every attempt",
+			})
+			.where(deadJob(at))
+			.execute();
+	}
+	if (!work.claim) return null;
 
 	const row = await db
 		.updateTable("job")
@@ -179,17 +223,10 @@ export async function claimJob(
 			updated_at: at,
 		}))
 		.where("id", "=", () => {
-			let next = unblockedJobs(db)
-				.where((inner) =>
-					inner.or([
-						inner.and([inner("next.status", "=", "queued"), inner("next.run_after", "<=", at)]),
-						inner.and([inner("next.status", "=", "running"), inner("next.locked_until", "<", at)]),
-					]),
-				)
+			let next = dueJobs(db, at, options.kinds, "claim")
 				.orderBy("next.run_after")
 				.orderBy("next.id")
 				.limit(1);
-			if (options.kinds !== undefined) next = next.where("next.kind", "in", [...options.kinds]);
 			// On Postgres a second worker skips the row the first is taking instead of waiting for it.
 			if (ctx.dialect === "postgres") next = next.forUpdate().skipLocked();
 			return next;
@@ -198,7 +235,11 @@ export async function claimJob(
 		.where((eb) =>
 			eb.or([
 				eb.and([eb("status", "=", "queued"), eb("run_after", "<=", at)]),
-				eb.and([eb("status", "=", "running"), eb("locked_until", "<", at)]),
+				eb.and([
+					eb("status", "=", "running"),
+					eb("locked_until", "<", at),
+					eb("attempts", "<", eb.ref("max_attempts")),
+				]),
 			]),
 		)
 		.returningAll()
