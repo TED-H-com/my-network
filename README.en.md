@@ -291,6 +291,10 @@ confirmed faces are current, pending or unmatched. Unmatched faces stay linked b
 from matching. In Settings you can review their old crops and keep or remove each face without
 deleting the photo or card.
 
+If you replace or adjust a card photo during a face scan, the server discards the old results.
+When preparing a card again, it rescans changed crops and skips identical crops already scanned
+with the current model.
+
 When you adjust a card or the server turns it upright, the server moves confirmed face boxes to
 the new crop and scans it again. With the same model, a strong resemblance can also identify a
 confirmed portrait whose box shifted. If the crop cuts out the portrait, its saved thumbnail
