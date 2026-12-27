@@ -8,6 +8,9 @@ import {
 	mergeResultSchema,
 	peopleQuerySchema,
 	personListSchema,
+	roleBaseSchema,
+	roleMergeResultSchema,
+	roleMergeSchema,
 	selfSchema,
 	tagSuggestionOutcomeSchema,
 } from "../../../shared/api.ts";
@@ -16,7 +19,12 @@ import { personDetailSchema } from "../../../shared/model.ts";
 import type { AppContext } from "../../context.ts";
 import { scanDuplicatePeople } from "../../domain/dedupe.ts";
 import { archivePerson, deletePerson, restorePerson } from "../../domain/lifecycle.ts";
-import { mergePeople, undoMergePeople } from "../../domain/merge.ts";
+import {
+	mergeIdentities,
+	mergePeople,
+	undoMergeIdentities,
+	undoMergePeople,
+} from "../../domain/merge.ts";
 import { getPerson, getSelf, listPeople, markContacted, savePerson } from "../../domain/people.ts";
 import { suggestTagsForPerson } from "../../domain/tag-suggest.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
@@ -81,6 +89,33 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		ctx.events.publish({ type: "person", personId });
 		ctx.events.publish({ type: "review" });
 		return c.body(null, 204);
+	});
+
+	app.post("/api/people/:id/identities/:roleId/merge", async (c) => {
+		const { mergedId, baseUpdatedAt } = roleMergeSchema.parse(
+			jsonTextSchema.parse(await c.req.text()),
+		);
+		const result = await mergeIdentities(
+			ctx,
+			c.req.param("id"),
+			c.req.param("roleId"),
+			mergedId,
+			c.get("principal").actor,
+			baseUpdatedAt,
+		);
+		return c.json(roleMergeResultSchema.parse(result));
+	});
+
+	app.post("/api/people/:id/identities/:roleId/unmerge", async (c) => {
+		const { baseUpdatedAt } = roleBaseSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		const result = await undoMergeIdentities(
+			ctx,
+			c.req.param("id"),
+			c.req.param("roleId"),
+			c.get("principal").actor,
+			baseUpdatedAt,
+		);
+		return c.json(roleMergeResultSchema.parse(result));
 	});
 
 	app.post("/api/people/:id/merge", async (c) => {

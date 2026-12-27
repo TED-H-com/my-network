@@ -1,0 +1,210 @@
+import { useState } from "react";
+import { Link, useLocation, useSearch } from "wouter";
+import { joinBilingual } from "../../../shared/bilingual.ts";
+import { ROLE_LIMITS } from "../../../shared/edit.ts";
+import type { Identity, PersonDetail } from "../../../shared/model.ts";
+import { ApiError } from "../../data/client.ts";
+import { peopleApi } from "../../data/people.ts";
+import { type TranslateFn, useT } from "../../i18n/index.tsx";
+import { Button, Card, Dialog, Select, useConfirm } from "../../ui/index.ts";
+import { Problem, useChange, useOnline } from "./shared.tsx";
+
+function label(t: TranslateFn, role: Identity, index: number) {
+	return [
+		t("people.role", { n: index + 1 }),
+		role.organization && joinBilingual(role.organization.name),
+		joinBilingual(role.department),
+		role.titles[0] && joinBilingual(role.titles[0].title),
+		t(role.isCurrent ? "people.current" : "people.past"),
+		role.startDate,
+		role.endDate,
+	]
+		.filter(Boolean)
+		.join(" · ");
+}
+
+function Preview({ person, role, kept }: { person: PersonDetail; role: Identity; kept: Identity }) {
+	const t = useT();
+	return (
+		<div className="space-y-3 text-sm">
+			{role.organization && kept.organization && role.organization.id !== kept.organization.id && (
+				<p className="rounded-lg bg-surface-tint p-3 font-medium">
+					{t("people.differentOrgs", { name: joinBilingual(kept.organization.name) })}
+				</p>
+			)}
+			{role.organization && !kept.organization && (
+				<p className="rounded-lg bg-surface-tint p-3 font-medium">
+					{t("people.takesOrg", { name: joinBilingual(role.organization.name) })}
+				</p>
+			)}
+			<dl className="space-y-2 rounded-lg border border-hairline p-3">
+				<div>
+					<dt className="font-semibold">
+						{t("people.title")} · {role.titles.length}
+					</dt>
+					{role.titles.map((row) => (
+						<dd key={row.id}>
+							{joinBilingual(row.title)} · {t(row.isCurrent ? "people.current" : "people.past")}
+						</dd>
+					))}
+				</div>
+				<div>
+					<dt className="font-semibold">
+						{t("people.roleContacts")} · {role.contacts.length}
+					</dt>
+					{role.contacts.map((row) => (
+						<dd key={row.id}>
+							{t(`people.contact.${row.kind}`)} ·{" "}
+							{[row.value, row.valueLatin].filter(Boolean).join(" / ")}{" "}
+							{row.extension && `${t("people.extension")} ${row.extension}`}
+						</dd>
+					))}
+				</div>
+				<div>
+					<dt className="font-semibold">
+						{t("people.cards")} · {role.cardIds.length}
+					</dt>
+					{role.cardIds.map((id, i) => {
+						const card = person.cards.find((row) => row.id === id);
+						return (
+							<dd key={id}>
+								{[t("people.card", { n: i + 1 }), card?.receivedDate, card?.occasion]
+									.filter(Boolean)
+									.join(" · ")}
+							</dd>
+						);
+					})}
+				</div>
+			</dl>
+			<p className="text-ink-secondary">{t("people.rolePreview")}</p>
+		</div>
+	);
+}
+
+export function MergeRole({
+	person,
+	role,
+	close,
+}: {
+	person: PersonDetail;
+	role: Identity;
+	close: () => void;
+}) {
+	const t = useT();
+	const online = useOnline();
+	const [, go] = useLocation();
+	const params = new URLSearchParams(useSearch());
+	const [choice, choose] = useState("");
+	const kept = person.identities.find((row) => row.id === choice);
+	const merge = useChange(
+		() => peopleApi.mergeRoles(person.id, choice, role.id, person.updatedAt),
+		(result) => {
+			close();
+			params.set("mergedRole", result.mergedId);
+			params.delete("mergeOrg");
+			if (result.organizationMerge) params.set("mergeOrg", result.organizationMerge.keptId);
+			go(`/people/${person.id}?${params}`);
+		},
+	);
+	return (
+		<Dialog
+			open
+			onClose={close}
+			title={t("people.mergeRole")}
+			dismissible={!merge.isPending}
+			footer={
+				<>
+					<Button variant="secondary" disabled={merge.isPending} onClick={close}>
+						{t("common.cancel")}
+					</Button>
+					<Button
+						disabled={!kept || !online}
+						loading={merge.isPending}
+						onClick={() => merge.mutate(undefined)}
+					>
+						{t("people.combine")}
+					</Button>
+				</>
+			}
+		>
+			<div className="space-y-4 [overflow-wrap:anywhere]">
+				<div>
+					<p className="text-sm font-medium text-ink-secondary">{t("people.movingRole")}</p>
+					<p>{label(t, role, person.identities.indexOf(role))}</p>
+				</div>
+				<Select
+					label={t("people.keepRole")}
+					placeholder={t("people.chooseRole")}
+					value={choice}
+					disabled={merge.isPending}
+					onValueChange={(id) => {
+						choose(id);
+						merge.reset();
+					}}
+					options={person.identities.flatMap((row, i) =>
+						row.id === role.id ? [] : [{ value: row.id, label: label(t, row, i) }],
+					)}
+				/>
+				{kept && <Preview person={person} role={role} kept={kept} />}
+				{merge.error instanceof ApiError &&
+				(merge.error.code === "conflict" || merge.error.reason === "role_limit") ? (
+					<p role="alert" className="text-danger-700">
+						{merge.error.code === "conflict"
+							? t("people.roleConflict")
+							: t("people.roleLimit", ROLE_LIMITS)}
+					</p>
+				) : (
+					<Problem error={merge.error} />
+				)}
+			</div>
+		</Dialog>
+	);
+}
+
+export function RoleMergeNotice({ person }: { person: PersonDetail }) {
+	const t = useT();
+	const online = useOnline();
+	const confirm = useConfirm();
+	const [, go] = useLocation();
+	const params = new URLSearchParams(useSearch());
+	const mergedId = params.get("mergedRole") ?? "";
+	const org = params.get("mergeOrg");
+	const undo = useChange(
+		() => peopleApi.undoMergeRoles(person.id, mergedId, person.updatedAt),
+		() => {
+			params.delete("mergedRole");
+			params.delete("mergeOrg");
+			go(`/people/${person.id}${params.size ? `?${params}` : ""}`, { replace: true });
+		},
+	);
+	if (!mergedId || person.identities.some((row) => row.id === mergedId)) return null;
+	return (
+		<Card tinted className="space-y-2">
+			<p role="status">{t("people.rolesMerged")}</p>
+			<div className="flex flex-wrap items-center gap-3">
+				<Button
+					loading={undo.isPending}
+					disabled={!online}
+					onClick={async () => {
+						if (await confirm({ title: t("people.undo"), description: t("people.undoRolePrompt") }))
+							undo.mutate(undefined);
+					}}
+				>
+					{t("people.undo")}
+				</Button>
+				{org && person.identities.some((row) => row.organization?.id === org) && (
+					<Link className="text-brand-700 underline" to={`/organizations/${org}`}>
+						{t("overview.mergeOrg")}
+					</Link>
+				)}
+			</div>
+			{undo.error instanceof ApiError && undo.error.code === "conflict" ? (
+				<p role="alert" className="text-danger-700">
+					{t("people.undoRoleConflict")}
+				</p>
+			) : (
+				<Problem error={undo.error} />
+			)}
+		</Card>
+	);
+}

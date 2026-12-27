@@ -39,6 +39,8 @@ function writes(personId: string) {
 	return {
 		ask_contacts: { question: "誰在協會？" },
 		log_contact: { personId },
+		merge_roles: { personId, keptId: newId(), mergedId: newId(), baseUpdatedAt: "then" },
+		undo_merge_roles: { personId, mergedId: newId(), baseUpdatedAt: "then" },
 		set_followup: { personId, date: "2027-01-01", note: "Call" },
 		append_note: { personId, text: "Lunch" },
 		add_tags: bulk,
@@ -163,6 +165,31 @@ describe("address book MCP tools", () => {
 				.where("actor", "=", "token:assistant")
 				.execute(),
 		).toHaveLength(0);
+	});
+
+	it("merges roles from get_contact and undoes them with write scope", async () => {
+		const client = await connect("write");
+		const personId = wang.id;
+		const keptId = wang.identities[0]?.id;
+		const mergedId = wang.identities[1]?.id;
+		expect(await read(client, "get_contact", { id: personId })).toMatchObject({
+			updatedAt: wang.updatedAt,
+			roles: [{ id: keptId }, { id: mergedId }],
+		});
+		const args = { personId, keptId, mergedId, baseUpdatedAt: wang.updatedAt };
+		const result = z
+			.object({ updatedAt: z.string(), organizationsDiffer: z.literal(true) })
+			.parse(await read(client, "merge_roles", args));
+		expect(await call(client, "merge_roles", args, true)).toContain("conflict");
+		expect((await getPerson(ctx.db, personId)).identities).toHaveLength(1);
+		expect(
+			await read(client, "undo_merge_roles", {
+				personId,
+				mergedId,
+				baseUpdatedAt: result.updatedAt,
+			}),
+		).toMatchObject({ keptId, mergedId });
+		expect((await getPerson(ctx.db, personId)).identities).toEqual(wang.identities);
 	});
 
 	it("searches by keyword, tag and organisation ids, sort and due date, and pages the results", async () => {
