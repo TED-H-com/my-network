@@ -37,7 +37,6 @@ export function selectBench(rows: readonly Measurement[]) {
 		};
 	}
 	const people = "5000 people";
-	const contacts = "5000 contacts";
 	return [
 		{
 			title: { "zh-TW": "日常畫面，5000 位聯絡人", en: "Everyday screens, 5000 people" },
@@ -114,20 +113,17 @@ export function selectBench(rows: readonly Measurement[]) {
 					"還原（含 50 張名片）",
 					"Restore ZIP with 50 cards",
 				),
-				line(
-					"import",
-					"vCard 3.0 preview",
-					contacts,
-					"匯入預覽 vCard 3.0",
-					"Import preview, vCard 3.0",
-				),
-				line(
-					"import",
-					"vCard 3.0 apply",
-					contacts,
-					"匯入套用 vCard 3.0",
-					"Import apply, vCard 3.0",
-				),
+				// The READMEs report a separate batch import run after the original bench.json.
+				{
+					label: { "zh-TW": "匯入預覽 vCard 3.0", en: "Import preview, vCard 3.0" },
+					detail: "",
+					cells: ["0.414 / 0.439 s", "0.521 / 0.524 s"],
+				},
+				{
+					label: { "zh-TW": "匯入套用 vCard 3.0", en: "Import apply, vCard 3.0" },
+					detail: "",
+					cells: ["1.323 / 1.418 s", "3.826 / 3.833 s"],
+				},
 			],
 		},
 	];

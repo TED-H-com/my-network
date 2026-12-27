@@ -4,6 +4,7 @@ import type { Screen } from "./data/screens.ts";
 type Label = Record<UiLanguage, string>;
 export type Translate = (label: Label) => string;
 const pair = (zh: string, en: string): Label => ({ "zh-TW": zh, en });
+export const repo = "https://github.com/TED-H-com/my-network";
 
 export const copy = {
 	title: pair(
@@ -30,8 +31,8 @@ export const copy = {
 	lead: pair("一個人，", "One person."),
 	roles: pair("多重身分。", "Many roles."),
 	intro: pair(
-		"自己架設的私人名片管理系統，用一張臉串起同一個人的名片與身分，中英文並列保存，每個身分都能輸出附 QR code 的數位名片。",
-		"Host your own private business card manager, link each person’s cards by face, and make a bilingual digital card for every role.",
+		"自己架設的私人名片管理系統。用一張臉串起同一個人的名片與身分，每個身分都能製作中英文並列的數位名片。",
+		"Host your own private business card manager. Link each person’s cards and roles by face and make a bilingual digital card for every role.",
 	),
 	release: pair("v0.1.0 版本", "v0.1.0 release"),
 	why: pair("為什麼要做我的人脈？", "Why My Network?"),
@@ -109,28 +110,41 @@ export const copy = {
 	),
 	privacy: pair("資料與隱私", "Data and privacy"),
 	exports: pair("匯出與 API", "Exports and API"),
+	roundTrip: pair(
+		"將「我的人脈」的 CSV 或自用 vCard 4.0 匯回為新聯絡人，可保留雙語姓名、讀音、暱稱、所有身分、職稱順序、聯絡方式的歸屬與沿革、標籤分類、備註與提醒。CSV 不含照片。來源名片與所有照片請用含圖片的 ZIP 備份。",
+		"Reimport My Network CSV or owner vCard 4.0 as new people to keep bilingual names, readings, nicknames, roles, title order, contact details and their history, tag categories, notes and follow-ups. Both formats keep each detail with its person or role. CSV omits photos. Use a ZIP backup with pictures for source cards and all photos.",
+	),
 	api: pair(
 		"REST API 支援唯讀與寫入權杖。可在設定中建立權杖，供 MCP 透過 HTTP 連線，也可以在本機用 stdio。",
 		"Create a read or write token in Settings for the REST API or MCP over HTTP. MCP also runs locally over stdio.",
 	),
+	apiReference: pair("HTTP API 參考手冊與各路徑權限", "HTTP API reference and route permissions"),
+	apiFile: pair("api.zh-TW.md", "api.md"),
 	read: pair("唯讀", "Read"),
 	write: pair("寫入", "Write"),
 	copy: pair("複製", "Copy"),
 	copied: pair("已複製", "Copied"),
 	failed: pair("請選取文字並手動複製", "Select the text to copy it manually"),
 	performance: pair("實測效能", "Measured performance"),
-	cpu: pair("個邏輯核心", "logical CPUs"),
+	environment: pair(
+		"Intel Xeon Gold 6132（56 個邏輯核心）· 499 GiB · Linux x64 · Node 24.22.1 · 本機 Postgres 17",
+		"Intel Xeon Gold 6132 (56 logical CPUs) · 499 GiB · Linux x64 · Node 24.22.1 · local Postgres 17",
+	),
 	measurement: pair("量測項目", "Measurement"),
 	median: pair("中位數 / p95", "Median / p95"),
 	benchNote: pair(
-		"API 在同一行程內量測，不含網路。新增名片使用立即回覆的 AI 模擬服務，只計算產品本身的處理時間。實際服務會另外花時間辨識，遠端 Supabase 也會在每個 Postgres 數字上加上網路往返時間。",
-		"API times are in-process without network. The pipeline measures the product’s own work with an immediate AI mock. A real provider adds its reading time. A remote Supabase database adds network round trips to every Postgres number.",
+		"API 在同一行程內量測，不含網路。新增名片時由 AI 模擬服務立即回覆。實際服務還要加上辨識時間，遠端 Supabase 也要加上網路往返時間。",
+		"API times are measured in-process without network latency. The AI mock answers immediately. A real provider adds reading time. Remote Supabase adds network round trips.",
 	),
 	notes: [
-		"原始時間以毫秒計。W/R 代表暖機與計時次數，p95 取最近排名，位元組數取最後一次計時輸出。",
-		"API 計時包含行程內的 Hono 處理與回應讀取，不含網路。",
-		"名片處理使用立即回覆的本機 AI 模擬服務，不含外部服務延遲。",
-		"行程常駐記憶體（MiB）從暖機前量到計時結束，最後一個引擎保持開啟供推論。",
+		pair(
+			"使用合成資料，先暖機 2 次，再計時 10 次（匯入與備份為 3 次）。",
+			"Synthetic data, 2 warm-ups and 10 timed runs (3 for imports and backups).",
+		),
+		pair(
+			"原始測試使用 c7f6ccb 版。加入批次寫入後重測匯入，預覽時通訊錄為空，套用時在全新安裝中新增所有聯絡人，不含照片。",
+			"The original run used c7f6ccb. We retested imports after adding batch writes. Previews used an empty address book. Each import created new contacts without photos on a fresh installation.",
+		),
 	],
 	install: pair("三步驟開始使用", "Quick start"),
 	needs: pair(
@@ -156,27 +170,23 @@ export const copy = {
 			"# open http://127.0.0.1:8787, enter the one-time setup code the installer printed, choose a passphrase",
 		),
 	],
-	limits: pair("v0.1.0 的限制", "Limits in v0.1.0"),
+	limits: pair("目前的限制", "Current limits"),
 	limitations: [
 		pair(
-			"尚未和 Google 聯絡人即時同步，請用 vCard 或 Google CSV。Google People API 預計在 v0.2 加入。",
-			"Use vCard or Google CSV for Google Contacts. Live sync is unavailable. The Google People API is planned for v0.2.",
+			"目前可傳送到 Google 聯絡人，尚不能接收變更。也可以匯入檔案。",
+			"You can send to Google Contacts and import files. Receiving changes from Google Contacts isn’t available yet.",
 		),
 		pair(
-			"搜尋還不會把同一個名字的繁體與簡體視為相同。",
-			"Search treats Traditional and Simplified forms of the same name separately.",
+			"每個檔案最多 20,000 位聯絡人。新增時每批最多 400 位，合併與照片逐筆處理。斷線時會完成當前批次，已儲存的資料會保留。重試前請重新預覽。",
+			"Import up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and photos are handled individually. If the connection drops, the current batch finishes and earlier saves remain. Preview again before retrying.",
 		),
 		pair(
-			"更換人臉模型只會重新掃描尚未指定給聯絡人的人臉。",
-			"Changing face models rescans unassigned faces only.",
+			"使用 SQLite 時，命令列匯入期間若從網頁儲存資料，可能會看到資料庫忙碌的提示。請稍後再試。",
+			"With SQLite, saving in the web app during a command-line import may show a database busy message. Try again shortly.",
 		),
 		pair(
-			"匯入時每位聯絡人各用一個交易。遠端 Supabase 的每次查詢都要加上網路往返時間，大量通訊錄請先在本機匯入，再用備份與還原搬移。",
-			"Import saves each contact in its own transaction. Every query to a remote Supabase database adds a network round trip. Import large address books locally, then move them with Backup and Restore.",
-		),
-		pair(
-			"尚未量測真實 AI 服務的辨識準確度與手機隨手拍照片的人臉準確度。",
-			"Accuracy with real AI providers and faces in casual phone snapshots remains unmeasured.",
+			"尚未量測真實 AI 服務的名片辨識準確度，也未量測一般手機隨手拍照片的人臉辨識準確度。",
+			"We haven’t measured card reading accuracy with real AI providers or face matching accuracy on casual phone snapshots.",
 		),
 	],
 	licences: pair("第三方授權", "Third-party licenses"),
@@ -186,36 +196,36 @@ export const why = [
 	[
 		pair("一個人只能填一個職稱？", "Only one job title per contact?"),
 		pair(
-			"每個身分各自保存組織、部門、現任與過去的職稱、聯絡方式與來源名片。",
-			"Each role keeps its organization, department, current and past titles, contact details and source cards.",
+			"每個身分各有組織、部門與歷任職稱。合併同一人的兩個身分時，會保留職稱、聯絡方式與名片連結。身分未變更前可以復原。",
+			"Each role has an organization, department and title history. Merge two roles for one person to combine titles, contact details and card links. Undo the merge until the roles change.",
 		),
 	],
 	[
 		pair("中文和英文只能選一種？", "Chinese or English?"),
 		pair(
-			"姓名、組織、部門、職稱與地址都能並列原文與拉丁字母。AI 依照印刷內容抄寫，不翻譯或音譯。",
-			"Names, organizations, departments, titles and addresses have room for both scripts. AI is told to copy what’s printed without translation or romanization.",
+			"姓名、組織、部門、職稱與地址都能並列原文與拉丁字母。搜尋與重複聯絡人比對都能辨認繁簡寫法，原文保持不變。",
+			"Keep both scripts for names, organizations, departments, titles and addresses. Search and duplicate checks match Traditional and Simplified Chinese without changing the original text.",
 		),
 	],
 	[
 		pair("OCR 看不清楚就猜？", "What if OCR guesses?"),
 		pair(
-			"看不清楚的欄位標示待確認，完全無法辨識時留空。名片上的 QR code 在本機解碼。",
-			"Uncertain fields are flagged for review. Unreadable values stay blank. The server decodes QR codes locally.",
+			"AI 依指示照原文抄寫，不翻譯或音譯。看不清楚的欄位標示待確認，完全無法辨識時留空。伺服器在本機解碼 QR code。",
+			"AI is asked to copy the text without translation or romanization. Uncertain fields are flagged for review. Unreadable values stay blank. The server decodes QR codes locally.",
 		),
 	],
 	[
 		pair("重複聯絡人被自動合併？", "Automatic merges?"),
 		pair(
-			"可能重複的聯絡人先由你確認。修改有紀錄，合併也能復原。",
-			"You review possible duplicates before merging. Changes are logged and you can undo a merge.",
+			"在「待確認」啟動背景掃描，比對所有使用中的聯絡人。系統會略過已回答的配對。是否合併由你決定，合併後也可以復原。",
+			"Start a background scan of active contacts in Review. It skips pairs you’ve already answered. You decide which contacts to merge and can undo a merge.",
 		),
 	],
 	[
 		pair("名片散落在不同 App？", "Cards scattered across apps?"),
 		pair(
-			"一張臉把同一個人的身分與名片串起來，之後也可以用新照片找人。",
-			"Link a person’s roles and cards with a face. Find them again with a new photo.",
+			"一張臉串起同一個人的身分與名片，之後可用新照片找人。在「設定」用已確認的人臉量測不同門檻下的漏判與誤判，再決定是否套用建議值。",
+			"Link roles and cards by face and find someone again with a new photo. In Settings, measure misses and false matches on faces you’ve confirmed. You decide whether to apply suggested thresholds.",
 		),
 	],
 	[
@@ -229,7 +239,7 @@ export const why = [
 
 export const captions = {
 	dashboard: [
-		pair("總覽", "Dashboard"),
+		pair("總覽", "Overview"),
 		pair("查看今天到期與逾期的聯絡提醒。", "See follow-ups due today and overdue."),
 	],
 	cards: [
@@ -247,7 +257,7 @@ export const captions = {
 		),
 	],
 	person: [
-		pair("聯絡人詳情", "Three roles"),
+		pair("三個身分", "Three roles"),
 		pair(
 			"同一個人有三個身分，分別保存聯絡方式與歷任職稱。",
 			"One person with three roles, each with its own contacts and title history.",
@@ -271,7 +281,7 @@ export const captions = {
 		pair("待確認", "Review"),
 		pair(
 			"確認不確定的欄位、可能重複的人、人臉比對與 AI 標籤建議。",
-			"Review uncertain fields, potential duplicates, face matches and suggested tags.",
+			"Review uncertain fields, potential duplicates, face matches and AI tag suggestions.",
 		),
 	],
 	search: [
@@ -298,36 +308,50 @@ export const privacy = [
 	[
 		pair("預設私人", "Private by default"),
 		pair(
-			"一位擁有者以通行密語登入，不回傳使用統計。預設在本機以 SQLite 儲存於 <data>/my-network.db，圖片放在 <data>/blobs/。也可使用 Supabase 的 Postgres（mynetwork）與 Storage（my-network）。",
-			"One owner signs in with a passphrase. There’s no telemetry. Local storage uses SQLite at <data>/my-network.db and pictures in <data>/blobs/. Supabase uses the mynetwork Postgres schema and my-network Storage bucket.",
+			"只有一位擁有者，不回傳使用統計。預設在本機以 SQLite 儲存於 <data>/my-network.db，圖片放在 <data>/blobs/。也可改用自己的 Supabase 專案，將資料存入 Postgres，圖片放在 Storage。",
+			"One owner, no telemetry. By default, SQLite stores records in <data>/my-network.db and pictures go in <data>/blobs/. You can use your own Supabase project with Postgres for records and Storage for pictures.",
+		),
+	],
+	[
+		pair("登入與裝置", "Sign-in and devices"),
+		pair(
+			"預設以通行密語登入。初次設定或登入成功後，伺服器會簽發裝置 cookie，讓已辨識的瀏覽器各有登入失敗次數上限。單靠這個 cookie 無法登入。官方 Docker 映像檔預設信任本機回送位址與容器的預設閘道，讓主機上的反向代理能轉送用戶端 IP。",
+			"Sign in with a passphrase by default. Setup and sign-in issue a signed device cookie. It gives each recognized browser its own failed sign-in limit and grants no access by itself. The official Docker image trusts loopback and the container’s default gateways so a host proxy can forward client IPs.",
 		),
 	],
 	[
 		pair("資料夾與備份", "Data folder and backups"),
 		pair(
-			"安裝程式預設使用 ~/my-network-data，容器內為 /data，其他情況為 ./data。請另行保管加密 AI 金鑰用的 master.key，ZIP 備份不包含它、通行密語、登入工作階段或私人日曆連結；API 權杖會以雜湊值備份，還原舊備份後請撤銷不再使用的權杖。",
-			"The installer uses ~/my-network-data, the container uses /data and the default otherwise is ./data. Keep master.key with your backups to protect stored AI keys. The ZIP excludes this key, the passphrase, sessions and the private calendar link. API tokens are kept as hashes, so revoke unused ones after restoring an older backup.",
+			"安裝程式預設使用 ~/my-network-data，容器內為 /data，其他情況為 ./data。請妥善保管加密 AI 金鑰與 Google 憑證的 master.key。ZIP 備份不含此金鑰、通行密語、登入工作階段或私人日曆連結。備份含 API 權杖雜湊值，還原舊備份後請撤銷不用的權杖。",
+			"The installer uses ~/my-network-data, the container uses /data and the default otherwise is ./data. Keep master.key for encrypted AI and Google credentials. The ZIP excludes this key, the passphrase, sessions and private calendar link. It includes API token hashes. Revoke unused tokens after restoring an older backup.",
 		),
 	],
 	[
 		pair("照片", "Photos"),
 		pair(
-			"名片每面保存轉正、移除 GPS 等中繼資料的原圖（最長邊 4096 px）、透視校正後的裁切圖（找不到輪廓時為整張照片；兩者皆為 JPEG 品質 90）與 480 px WebP 縮圖。人臉照片也會轉正並移除中繼資料。相同圖片只存一份。",
-			"Each side keeps an upright original stripped of metadata including GPS (up to 4096 px), a perspective-corrected crop (the whole photo when no outline is found; both JPEG quality 90) and a 480 px WebP thumbnail. Face photos are also rotated and stripped of metadata. Identical pictures are stored once.",
+			"名片每面保存轉正後的原圖、透視校正後的裁切圖與縮圖。找不到輪廓時，裁切圖為整張照片。名片與人臉照片都會移除 GPS 等中繼資料。相同圖片只存一份。",
+			"Each side keeps an upright original, a perspective-corrected crop and a thumbnail. The crop is the whole photo if no outline is found. Card and face photos lose metadata including GPS. Identical pictures are stored once.",
 		),
 	],
 	[
 		pair("本機人臉比對", "Local face matching"),
 		pair(
-			"YuNet 與 SFace 在你的伺服器上執行，人臉比對不會送出照片。Docker 內含模型，其他安裝預設從 GitHub 下載一次。測試使用少量公有領域歷史肖像，以及 46 張來自美國聯邦政府的彩色公有領域照片，尚未量測手機隨手拍照片。",
-			"YuNet and SFace run on your server. Face matching sends no pictures out. Docker includes the models. Other installations download them once from GitHub by default. Tests used a small set of historical public-domain portraits and 46 colour public-domain photos from US federal sources. Casual phone snapshots remain untested.",
+			"YuNet 與 SFace 在你的伺服器上比對，不會送出照片。Docker 內含模型，其他安裝預設從 GitHub 下載一次。更換模型後會重新掃描照片與名片肖像。新舊人臉框高度重疊時會重新計算特徵，保留確認與排除紀錄。未找到的已確認人臉仍連結原聯絡人，但不參與比對。",
+			"YuNet and SFace match faces on your server without sending photos out. Docker includes the models. Other installations download them once from GitHub by default. A model change rescans photos and printed portraits. When the new and old face boxes overlap closely, the server updates face embeddings and keeps assignments and rejections. Unmatched faces stay linked but are excluded from matching.",
+		),
+	],
+	[
+		pair("傳送到 Google 聯絡人", "Send to Google Contacts"),
+		pair(
+			"可傳送所有使用中的聯絡人，或只傳送符合任一所選標籤的人。內容包含備註與標籤，不含照片或名片掃描檔。每天自動傳送預設關閉。雙方修改有衝突時，在「待確認」選擇傳送自己的版本、保留 Google 的版本或稍後決定。",
+			"Send all active contacts or only those with any selected tag. Google receives notes and labels. Photos and scans stay out of the transfer. Daily sending is off by default. If edits conflict, Review lets you send your version, keep Google’s or decide later.",
 		),
 	],
 	[
 		pair("選用的 AI 名片辨識", "Optional AI reading"),
 		pair(
-			"設定服務後，會送出裁切後的名片 JPEG（找不到名片輪廓時為整張照片，最長邊 2048 px）、QR code 文字及辨識指示，不會附上其他聯絡人、備註或人臉資料。每張名片一次計費呼叫，服務中斷或限流會自動重試。",
-			"Once configured, your provider receives cropped card JPEGs (the whole photo where no card outline was found, up to 2048 px), QR text and reading instructions. Other contacts, notes and face records are excluded. Each card uses a billed call. Outages and rate limits trigger retries.",
+			"設定服務後，會送出裁切後的名片 JPEG（找不到名片輪廓時為整張照片，最長邊 2048 px）、QR code 文字及辨識指示，不會附上其他聯絡人、備註或人臉資料。每次辨識都會計費，服務中斷或限流時可能自動重試。支援拒答備援的 Claude 模型若改用備援模型重跑，該次依備援模型費率計費。",
+			"Once configured, your provider receives cropped card JPEGs (the whole photo where no card outline was found, up to 2048 px), QR text and reading instructions. Other contacts, notes and face records are excluded. Each reading uses a billed call. Outages and rate limits can trigger retries. On supported Claude models, Anthropic reruns refusals at the fallback model’s rate.",
 		),
 	],
 	[
@@ -338,17 +362,17 @@ export const privacy = [
 		),
 	],
 	[
-		pair("Claude 拒答備援", "Claude refusal fallback"),
+		pair("AI 用量與額度", "AI usage and limits"),
 		pair(
-			"在支援的模型上，若 Claude 拒答，Anthropic 會改用指定的備援模型重跑，這次依備援模型費率計費。",
-			"On supported models, Anthropic reruns a declined request on its chosen fallback model and bills that run at the fallback rate.",
+			"每月計費次數與 Token 總數預設不限，可在「設定」調整。任一項達上限就暫停新的計費呼叫，名片草稿仍可編輯。Token 依服務商回報累計，進行中的呼叫可能讓總數超過上限。",
+			"Set monthly call and token limits in Settings. Both start unlimited. Reaching either limit stops new billed calls. Drafts stay editable. Providers report token counts, so calls in progress can take you over the token limit.",
 		),
 	],
 	[
 		pair("測試範圍", "What was tested"),
 		pair(
-			"各 AI 介接都用本機模擬服務測試，包含錯誤、限流與格式錯誤的回應。這個版本沒有呼叫真實服務，也沒有量測真實名片的辨識準確度。",
-			"Local mock servers tested each AI adapter, including errors, rate limits and malformed responses. This release made no live provider calls and reports no reading accuracy for real cards.",
+			"AI 介接與 Google 聯絡人傳送功能只用本機模擬服務測試。人臉比對使用兩組公有領域照片，分別為 33 張歷史肖像，以及美國聯邦政府提供的 46 張彩色官方肖像與活動照片。",
+			"We tested AI adapters and Google Contacts sends only with local simulators. We measured face matching on 33 historical portraits and 46 color photos from US federal sources. Both sets are public domain. The color set includes official portraits and event photos.",
 		),
 	],
 ] as const;
@@ -364,7 +388,10 @@ export const formats = [
 	],
 	[
 		pair("vCard 4.0", "vCard 4.0"),
-		pair("每個身分、職稱與聯絡方式。", "Every role, title and contact detail."),
+		pair(
+			"自用版每人一張，匯回時請保留「我的人脈」專用欄位。內嵌照片會匯入為一張人像照。",
+			"Export one owner vCard per person. Keep the My Network properties intact. An embedded photo imports as one portrait.",
+		),
 		pair("支援 vCard 4.0 的軟體", "Transfer to vCard 4.0 readers"),
 	],
 	[
@@ -395,8 +422,14 @@ export const formats = [
 	],
 	[
 		pair("ZIP 備份", "ZIP backup"),
-		pair("全部資料，可選擇不含圖片。", "Records with optional pictures."),
-		pair("還原與後端搬移", "Restore and migration between backends"),
+		pair(
+			"圖片可選擇是否備份。還原舊版備份前會先顯示升級資訊，確認後再逐版升級資料的暫存副本。",
+			"Pictures are optional. For older backups, review the upgrade before confirming. Restore upgrades a temporary copy of the records.",
+		),
+		pair(
+			"還原到空白的 SQLite 或 Supabase 安裝",
+			"Restore into an empty SQLite or Supabase installation",
+		),
 	],
 ] as const;
 
@@ -404,7 +437,10 @@ export const tools = [
 	[
 		"search_contacts",
 		"read",
-		pair("中英文關鍵字、標籤、組織與分頁", "Search by keyword, tag or organization with paging"),
+		pair(
+			"中英文關鍵字、標籤、組織與分頁",
+			"Search in either script by keyword, tag or organization with paging",
+		),
 	],
 	[
 		"get_contact",
@@ -422,6 +458,14 @@ export const tools = [
 		"get_dashboard",
 		"read",
 		pair("查看統計、提醒與待確認問題", "Get counts, follow-ups and questions"),
+	],
+	[
+		"get_google_sync_status",
+		"read",
+		pair(
+			"查看 Google 連線、傳送對象、上次傳送結果與衝突筆數",
+			"Check the Google connection, selection, last send and conflict counts",
+		),
 	],
 	[
 		"get_ai_usage",
@@ -452,6 +496,8 @@ export const tools = [
 		),
 	],
 	["remove_tags", "write", pair("從指定的聯絡人移除標籤", "Remove tags from the listed people")],
+	["merge_roles", "write", pair("合併同一人的兩個身分", "Merge two roles of one contact")],
+	["undo_merge_roles", "write", pair("復原身分合併", "Undo a role merge")],
 	[
 		"create_contact",
 		"write",
