@@ -46,7 +46,12 @@ export function backupCommands(program: Command) {
 				// Refuse before reading a large archive or asking anything.
 				await withRuntime(options, async (ctx) => {
 					await requireEmpty(ctx.db);
-					const archive = await openVerifiedBackup(file, undefined, ctx.dialect);
+					const archive = await openVerifiedBackup(
+						file,
+						undefined,
+						ctx.dialect,
+						ctx.config.maxRestoreBytes,
+					);
 					try {
 						const { manifest } = archive;
 						const latest = schemaVersion(ctx.dialect);

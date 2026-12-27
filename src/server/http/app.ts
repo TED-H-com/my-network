@@ -10,7 +10,13 @@ import { assertSha256, isPictureMime } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
 import { registerMcpRoutes } from "../mcp/http.ts";
 import { appVersion } from "../version.ts";
-import { type AppEnv, buildProxyList, isPublicRoute, requireAuth } from "./auth.ts";
+import {
+	type AppEnv,
+	buildProxyList,
+	isPublicRoute,
+	rejectCrossSite,
+	requireAuth,
+} from "./auth.ts";
 import { errorResponse } from "./errors.ts";
 import { registerBackupRoutes } from "./routes/backup.ts";
 import { registerCardRoutes } from "./routes/cards.ts";
@@ -102,7 +108,7 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	registerCardRoutes(app, ctx);
 	registerFaceRoutes(app, ctx);
 
-	app.get("/api/blobs/:sha", async (c) => {
+	app.get("/api/blobs/:sha", rejectCrossSite, async (c) => {
 		const sha = c.req.param("sha");
 		assertSha256(sha);
 		const etag = `"${sha}"`;

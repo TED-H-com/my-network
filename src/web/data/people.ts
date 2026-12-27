@@ -76,11 +76,11 @@ export const peopleApi = {
 			api.roleMergeResultSchema,
 			jsonBody("POST", api.roleMergeSchema.parse({ mergedId, baseUpdatedAt })),
 		),
-	undoMergeRoles: (id: string, mergedId: string, baseUpdatedAt: string) =>
+	undoMergeRoles: (id: string, mergedId: string, baseUpdatedAt: string, mergeId: string) =>
 		request(
 			`${rolePath(id, mergedId)}/unmerge`,
 			api.roleMergeResultSchema,
-			jsonBody("POST", api.roleBaseSchema.parse({ baseUpdatedAt })),
+			jsonBody("POST", api.roleUndoSchema.parse({ baseUpdatedAt, mergeId })),
 		),
 	merge: (id: string, mergedId: string) =>
 		request(
@@ -88,8 +88,12 @@ export const peopleApi = {
 			api.mergeResultSchema,
 			jsonBody("POST", api.mergeRequestSchema.parse({ mergedId })),
 		),
-	unmerge: (mergedId: string) =>
-		request(`${personPath(mergedId)}/unmerge`, api.mergeResultSchema, { method: "POST" }),
+	unmerge: ({ mergedId, mergeId }: { mergedId: string; mergeId: string }) =>
+		request(
+			`${personPath(mergedId)}/unmerge`,
+			api.mergeResultSchema,
+			jsonBody("POST", { mergeId }),
+		),
 	photo: (id: string, photo: File) => {
 		const body = new FormData();
 		body.append("photo", api.photoUploadSchema.parse({ photo }).photo);

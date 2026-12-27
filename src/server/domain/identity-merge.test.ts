@@ -154,7 +154,7 @@ describe("merging roles on one person", () => {
 			}
 			case "deleted source card":
 				if (!original.identity.source_card_id) throw new Error("Missing card");
-				await purgeCardRows(db, original.identity.source_card_id);
+				await purgeCardRows(db, original.identity.source_card_id, ctx.now().toISOString());
 				break;
 		}
 		const both = () => Promise.all([getPerson(db, id), getPerson(db, other.id)]);

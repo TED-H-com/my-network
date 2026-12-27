@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { relationship, wangFirstCard } from "../../../../test/helpers/drafts.ts";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
@@ -17,6 +18,7 @@ import {
 	selfSchema,
 	tagSuggestionOutcomeSchema,
 } from "../../../shared/api.ts";
+import { type PersonSave, personSaveSchema } from "../../../shared/edit.ts";
 import { personDetailSchema } from "../../../shared/model.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { createCard } from "../../domain/cards.ts";
@@ -75,6 +77,132 @@ describe("people over HTTP", () => {
 			error: { code: "conflict", details: { updatedAt: saved.updatedAt } },
 		});
 		expect(await get(created.id)).toEqual(saved);
+	});
+
+	it("creates once for concurrent deliveries and returns the current contact on retry", async () => {
+		const input = { edit: wangDaming(), baseUpdatedAt: null, clientKey: "contact-retry-1" };
+		const send = async () => {
+			const response = await post("", input);
+			expect(response.status).toBe(201);
+			return personDetailSchema.parse(await response.json());
+		};
+		const [first, second] = await Promise.all([send(), send()]);
+		expect(second).toEqual(first);
+		expect((await list("")).total).toBe(1);
+		const updates = await runtime.ctx.db
+			.selectFrom("change_log")
+			.select("id")
+			.where("entity_type", "=", "person")
+			.where("action", "=", "create")
+			.execute();
+		expect(updates).toHaveLength(1);
+		await client.request(`${root}/${first.id}`, {
+			method: "PUT",
+			body: JSON.stringify({
+				edit: person({ latin: "Updated" }),
+				baseUpdatedAt: first.updatedAt,
+				clientKey: "different-key",
+			}),
+		});
+		expect(await send()).toMatchObject({ id: first.id, name: { latin: "Updated" } });
+		expect((await post("", { ...input, clientKey: "different-key" })).status).toBe(201);
+		expect((await list("")).total).toBe(2);
+		expect((await post("", { ...input, clientKey: "short" })).status).toBe(400);
+	});
+
+	it("replays a creation when only whitespace trimmed by the schema changes", async () => {
+		const input = { edit: wangDaming(), baseUpdatedAt: null, clientKey: "trimmed-tags" };
+		const saved = personDetailSchema.parse(await (await post("", input)).json());
+		for (const tag of input.edit.tags) tag.name = `  ${tag.name}  `;
+		const retry = await post("", input);
+		expect(retry.status).toBe(201);
+		expect(await retry.json()).toEqual(saved);
+		expect((await list("")).total).toBe(1);
+	});
+
+	it("fingerprints the parsed creation over sorted keys, so field order never counts", async () => {
+		const input = { edit: wangDaming(), baseUpdatedAt: null, clientKey: "sorted-keys" };
+		const saved = personDetailSchema.parse(await (await post("", input)).json());
+		const order = (value: unknown, keys: (keys: string[]) => string[]): unknown => {
+			if (Array.isArray(value)) return value.map((item) => order(item, keys));
+			if (value === null || typeof value !== "object") return value;
+			const fields = value as Record<string, unknown>;
+			return Object.fromEntries(
+				keys(Object.keys(fields)).map((key) => [key, order(fields[key], keys)]),
+			);
+		};
+		const canonical = JSON.stringify(
+			order(personSaveSchema.parse(input).edit, (keys) => keys.sort()),
+		);
+		const stored = await runtime.ctx.db
+			.selectFrom("person")
+			.select("client_key_hash")
+			.where("id", "=", saved.id)
+			.executeTakeFirstOrThrow();
+		expect(stored.client_key_hash).toBe(createHash("sha256").update(canonical).digest("hex"));
+		const reversed = await post(
+			"",
+			order(input, (keys) => keys.reverse()),
+		);
+		expect(reversed.status).toBe(201);
+		expect(await reversed.json()).toEqual(saved);
+		expect((await list("")).total).toBe(1);
+	});
+
+	async function expectKeyConflict(input: PersonSave, personId: string) {
+		const retry = await post("", input);
+		expect(retry.status).toBe(409);
+		expect(await retry.json()).toMatchObject({
+			error: { code: "conflict", details: { reason: "client_key_reused", personId } },
+		});
+	}
+
+	it("refuses a changed creation document without changing the contact or its history", async () => {
+		const input = { edit: wangDaming(), baseUpdatedAt: null, clientKey: "lost-reply" };
+		const saved = personDetailSchema.parse(await (await post("", input)).json());
+		const changes = () =>
+			runtime.ctx.db.selectFrom("change_log").select("id").orderBy("id").execute();
+		const before = await changes();
+
+		input.edit.contacts.push(contact("phone", "02 2345 6789"));
+		await expectKeyConflict(input, saved.id);
+		expect((await list("")).total).toBe(1);
+		expect(await get(saved.id)).toEqual(saved);
+		expect(await changes()).toEqual(before);
+	});
+
+	it("refuses a replay if the stored key has no creation fingerprint", async () => {
+		const input = { edit: wangDaming(), baseUpdatedAt: null, clientKey: "missing-hash" };
+		const saved = personDetailSchema.parse(await (await post("", input)).json());
+		await runtime.ctx.db
+			.updateTable("person")
+			.set({ client_key_hash: null })
+			.where("id", "=", saved.id)
+			.execute();
+		await expectKeyConflict(input, saved.id);
+		expect(await get(saved.id)).toEqual(saved);
+	});
+
+	it("links a conflict over reordered roles to the surviving contact after a merge", async () => {
+		const input = { edit: wangDaming(), baseUpdatedAt: null, clientKey: "merged-contact" };
+		const saved = personDetailSchema.parse(await (await post("", input)).json());
+		const kept = await create(person({ latin: "David Wang" }));
+		expect((await post(`/${kept.id}/merge`, { mergedId: saved.id })).status).toBe(200);
+		input.edit.identities.reverse();
+		await expectKeyConflict(input, saved.id);
+		expect((await get(saved.id)).id).toBe(kept.id);
+	});
+
+	it("releases the client key when the contact is deleted and leaves unkeyed creates independent", async () => {
+		const input = { edit: person({ latin: "Same" }), baseUpdatedAt: null };
+		const keyed = { ...input, clientKey: "retry-after-deletion" };
+		const original = personDetailSchema.parse(await (await post("", keyed)).json());
+		expect((await client.request(`${root}/${original.id}`, { method: "DELETE" })).status).toBe(204);
+		const replacement = personDetailSchema.parse(await (await post("", keyed)).json());
+		expect(replacement.id).not.toBe(original.id);
+		await create(input.edit);
+		await create(input.edit);
+		expect((await list("")).total).toBe(3);
 	});
 
 	const traditional = { name: "張偉", org: "臺灣積體電路", tag: "半導體", address: "信義區廣場" };
@@ -241,8 +369,8 @@ describe("people over HTTP", () => {
 			{ type: "person", personId: mergedId },
 			{ type: "review" },
 		]);
-		expect(merged).toEqual({ keptId, mergedId });
-		expect(mergeResultSchema.parse(merged)).toEqual({ keptId, mergedId });
+		expect(merged).toEqual({ keptId, mergedId, mergeId: expect.any(String) });
+		expect(mergeResultSchema.parse(merged)).toEqual(merged);
 		expect((await get(mergedId)).id).toBe(keptId);
 		expect((await list("")).total).toBe(1);
 		const undone = await post(`/${mergedId}/unmerge`);
@@ -332,7 +460,17 @@ describe("people over HTTP", () => {
 		expect((await get(p.id)).identities).toHaveLength(1);
 		expect((await post(undo, { baseUpdatedAt: p.updatedAt })).status).toBe(409);
 		expect((await post(undo, { baseUpdatedAt: result.updatedAt })).status).toBe(200);
-		expect((await get(p.id)).identities).toEqual(p.identities);
+		const restored = await get(p.id);
+		expect(restored.identities).toEqual(p.identities);
+		const again = roleMergeResultSchema.parse(
+			await (await post(merge, { mergedId, baseUpdatedAt: restored.updatedAt })).json(),
+		);
+		expect(again.mergeId).toEqual(expect.any(String));
+		expect(again.mergeId).not.toBe(result.mergeId);
+		// Reloading the first undo link supplies a fresh person version but the original merge id.
+		const retry = (mergeId?: string) => post(undo, { baseUpdatedAt: again.updatedAt, mergeId });
+		expect((await retry(result.mergeId)).status).toBe(409);
+		expect((await retry(again.mergeId)).status).toBe(200);
 	});
 
 	const actions = ["contacted", "archive", "restore", "merge", "unmerge", "tag-suggestions"];

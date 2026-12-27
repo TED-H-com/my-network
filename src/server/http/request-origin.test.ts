@@ -9,7 +9,30 @@ import { buildProxyList, requestOrigin } from "./auth.ts";
 describe("requestOrigin", () => {
 	const trusted = buildProxyList(["127.0.0.1", "::1"]);
 	const app = new Hono().get("/", (c) => c.json(requestOrigin(c, trusted)));
+	it("walks trusted IPv4 and IPv6 subnets only from a trusted peer", async () => {
+		const networks = buildProxyList(["10.0.0.0/24", "2001:db8:1::/48"]);
+		const proxy = new Hono().get("/", (c) => c.json(requestOrigin(c, networks)));
+		const headers = { "X-Forwarded-For": "192.0.2.1, 10.0.1.2:443, [2001:db8:1::2]:443, 10.0.0.5" };
+		for (const peer of ["10.0.0.255", "2001:db8:1::1"]) {
+			expect(await (await proxy.request("/", { headers }, from(peer))).json()).toEqual({
+				client: "10.0.1.2",
+				viaTrustedProxy: true,
+			});
+		}
+		const external = "2001:db8:2::1";
+		expect(await (await proxy.request("/", { headers }, from(external))).json()).toEqual({
+			client: external,
+			viaTrustedProxy: false,
+		});
+		expect(await (await proxy.request("/", {}, from("10.0.0.1"))).json()).toEqual({
+			client: "10.0.0.1",
+			viaTrustedProxy: true,
+		});
+	});
 	it.each([
+		["203.0.113.7, 300.0.0.1:443", "127.0.0.1"],
+		["203.0.113.7, [127.0.0.1]:80", "127.0.0.1"],
+		["203.0.113.7, [invalid]:443", "127.0.0.1"],
 		["203.0.113.7:51234", "203.0.113.7"],
 		["[2001:db8::1]:443, 127.0.0.1:80", "2001:db8::1"],
 		["2001:db8::1:443", "2001:db8::1:443"],

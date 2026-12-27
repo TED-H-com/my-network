@@ -388,7 +388,7 @@ test("the English waiting count opens the queue and disappears on confirmed disc
 	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
 	if (info.project.name === "phone") await page.setViewportSize({ width: 320, height: 780 });
 	await page.goto("/people");
-	const waiting = page.getByRole("link", { name: "Cards waiting to upload · 1" });
+	const waiting = page.getByRole("link", { name: "Unsent cards · 1" });
 	await expect(waiting).toBeVisible();
 	await layout(page);
 	await waiting.click();
@@ -644,4 +644,180 @@ test("a skipped card explains the quota in both languages and can be read again"
 	await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
 	await expect(page.locator('input[value="林測試"]').first()).toBeVisible();
 	await layout(page);
+});
+
+test("offline first visit to Add card accepts a photo from the signed-in dashboard", async ({
+	page,
+	context,
+	installation,
+}, info) => {
+	installation.mock.control.defaultValue = reading("離線測試");
+	await page.goto("/");
+	await page.locator("main").waitFor();
+	await page.evaluate(async () => {
+		await navigator.serviceWorker.ready;
+	});
+	await context.setOffline(true);
+	await (info.project.name === "phone"
+		? page.getByRole("link", { name: "新增名片", exact: true })
+		: page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true })
+	).click();
+	await captureFront(page);
+	await expect(page.getByRole("heading", { name: "名片已保存在這台裝置上" })).toBeVisible();
+	await expect(button(page, "查看這張名片")).toHaveCount(0);
+	await layout(page);
+	await context.setOffline(false);
+	await expect(page.getByRole("heading", { name: "已將名片上傳至伺服器" })).toBeVisible();
+	await expect(button(page, "查看這張名片")).toBeEnabled();
+	expect(await list(installation)).toHaveLength(1);
+});
+
+test("Reset view retries an uncached route after reconnecting", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await page.goto("/");
+	await page.locator("main").waitFor();
+	await page.evaluate(async () => {
+		await navigator.serviceWorker.ready;
+	});
+	await context.setOffline(true);
+	await page.getByRole("link", { name: "聯絡人", exact: true }).click();
+	await expect(page.getByText("畫面發生未預期的錯誤")).toBeVisible();
+	// Moving to a page that has loaded clears the error without a reload.
+	await page.getByRole("link", { name: "總覽", exact: true }).click();
+	await expect(page.getByText("畫面發生未預期的錯誤")).toHaveCount(0);
+	await expect(page).toHaveURL("/");
+	await page.getByRole("link", { name: "聯絡人", exact: true }).click();
+	await expect(page.getByText("畫面發生未預期的錯誤")).toBeVisible();
+	await context.setOffline(false);
+	await button(page, "重設畫面").click();
+	await expect(page.getByRole("region", { name: "聯絡人", exact: true })).toBeVisible();
+	await expect(page).toHaveURL("/people");
+	await layout(page);
+});
+
+test("deleted pending card stays deleted after a lost response", async ({ page, installation }) => {
+	installation.mock.control.defaultValue = reading("刪除測試");
+	const statuses: number[] = [];
+	await page.route("**/api/cards", async (route) => {
+		if (route.request().method() !== "POST") return route.continue();
+		const response = await route.fetch();
+		statuses.push(response.status());
+		if (statuses.length === 1) {
+			const { id } = await response.json();
+			expect((await installation.api.delete(`/api/cards/${id}`)).status()).toBe(204);
+			return route.abort("failed");
+		}
+		return route.fulfill({ response });
+	});
+	await start(page);
+	await expect(page.getByRole("heading", { name: "等待上傳名片" })).toBeVisible();
+	await expect(page.getByText(/稍後自動重試/)).toBeVisible();
+	await expect(page.getByText("這張名片先前已刪除，已從上傳佇列移除。")).toBeVisible();
+	expect(statuses).toEqual([201, 409]);
+	await expect(page.getByRole("link", { name: "1 張名片等待上傳" })).toHaveCount(0);
+	await expect(button(page, "查看這張名片")).toHaveCount(0);
+	expect(await list(installation)).toHaveLength(0);
+	await layout(page);
+});
+
+test("oversize photo can be replaced after reload without losing the back or meeting", async ({
+	page,
+	installation,
+}) => {
+	installation.mock.control.defaultValue = reading("更換照片測試");
+	await page.goto("/capture");
+	await page.locator("input[capture]").evaluate(
+		(input, base64) => {
+			const dt = new DataTransfer();
+			dt.items.add(
+				new File(
+					[Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), new Uint8Array(26 * 1024 * 1024)],
+					"large.jpg",
+					{ type: "image/jpeg" },
+				),
+			);
+			(input as HTMLInputElement).files = dt.files;
+			input.dispatchEvent(new Event("change", { bubbles: true }));
+		},
+		(await renderTestCard()).toString("base64"),
+	);
+	await button(page, "下一步").click();
+	await page.locator("input[capture]").setInputFiles({
+		name: "back.jpg",
+		mimeType: "image/jpeg",
+		buffer: await renderTestCard({ lines: ["Back"] }),
+	});
+	await button(page, "下一步").click();
+	await button(page, "略過").click();
+	await page.getByLabel("場合").fill("Meeting");
+	const rejected = page.waitForResponse(
+		(r) => r.url().endsWith("/api/cards") && r.request().method() === "POST",
+	);
+	await button(page, "儲存").click();
+	expect((await rejected).status()).toBe(413);
+	await expect(page.getByText(/伺服器拒絕上傳/)).toBeVisible();
+	await expect(page.getByText("已儲存", { exact: true })).toHaveCount(0);
+	await expect(button(page, "查看這張名片")).toHaveCount(0);
+	await expect(button(page, "更換背面照片")).toBeVisible();
+	await layout(page);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	await page.reload();
+	await expect(page.getByText(/Server refused the upload/)).toBeVisible();
+	await expect(page.getByText(/The upload is too large/)).toBeVisible();
+	await layout(page);
+	const chooser = page.waitForEvent("filechooser");
+	await button(page, "Replace front photo").click();
+	await (await chooser).setFiles({
+		name: "small.jpg",
+		mimeType: "image/jpeg",
+		buffer: await renderTestCard(),
+	});
+	await expect(page.getByText("Card uploaded", { exact: true })).toBeVisible();
+	await expect(button(page, "Replace front photo")).toHaveCount(0);
+	const cards = await list(installation);
+	expect(cards).toHaveLength(1);
+	const card = cardDetailSchema.parse(
+		await (await installation.api.get(`/api/cards/${cards[0]?.id}`)).json(),
+	);
+	expect(card.images.map((image) => image.side)).toEqual(["front", "back"]);
+	expect(card.relationship.occasion).toBe("Meeting");
+});
+
+test("a monthly quota stop survives reload and waits for Retry across tabs", async ({
+	page,
+	context,
+	installation,
+}) => {
+	installation.mock.control.defaultValue = reading("額度測試");
+	let attempts = 0;
+	await context.route("**/api/cards", async (route) => {
+		if (route.request().method() !== "POST") return route.continue();
+		if (++attempts > 1) return route.continue();
+		return route.fulfill({
+			status: 429,
+			headers: { "Retry-After": "1" },
+			json: { error: { code: "quota_exceeded", message: "Monthly quota reached" } },
+		});
+	});
+	await start(page);
+	await expect(page.getByText(/本月額度已用完/)).toBeVisible();
+	await expect(button(page, "更換正面照片")).toHaveCount(0);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	const other = await context.newPage();
+	await other.goto("/cards");
+	await expect(other.getByText(/Monthly quota reached/)).toBeVisible();
+	await page.reload();
+	await expect(page.getByText(/Monthly quota reached/)).toBeVisible();
+	await page.evaluate(() => window.dispatchEvent(new Event("online")));
+	await layout(page);
+	expect(attempts).toBe(1);
+	await button(other, "Retry").click();
+	await expect(page.getByText("Card uploaded", { exact: true })).toBeVisible();
+	await expect(other.getByText("Card uploaded", { exact: true })).toBeVisible();
+	expect(attempts).toBe(2);
+	expect(await list(installation)).toHaveLength(1);
+	await other.close();
 });

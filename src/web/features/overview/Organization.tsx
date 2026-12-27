@@ -119,9 +119,32 @@ function Merge({ org, close }: { org: OrganizationDetail; close: () => void }) {
 	);
 }
 
+function MergeNotice({ id, org }: { id: string; org: OrganizationDetail }) {
+	const t = useT();
+	const online = useOnline();
+	const toast = useToast();
+	const [mergeId] = useState(org.mergeId);
+	const name = joinBilingual(org.name);
+	const undo = useChange(overviewApi.unmergeOrganization, () =>
+		toast.success(t("overview.undone")),
+	);
+	return (
+		<Card tinted className="space-y-3">
+			<p>{t("overview.absorbed", { name })}</p>
+			<Problem error={undo.error} />
+			<Button
+				disabled={!online || !mergeId}
+				loading={undo.isPending}
+				onClick={() => mergeId && undo.mutate({ id, mergeId })}
+			>
+				{t("overview.undo")}
+			</Button>
+		</Card>
+	);
+}
+
 function Detail({ id }: { id: string }) {
 	const t = useT();
-	const toast = useToast();
 	const confirm = useConfirm();
 	const online = useOnline();
 	const [, navigate] = useLocation();
@@ -132,24 +155,13 @@ function Detail({ id }: { id: string }) {
 		queryFn: () => overviewApi.organization(id),
 	});
 	const org = query.data;
-	const undo = useChange(overviewApi.unmergeOrganization, () =>
-		toast.success(t("overview.undone")),
-	);
 	const remove = useChange(overviewApi.deleteOrganization, () => navigate("/organizations"));
 	if (!org) return <Status query={query} />;
 	const name = joinBilingual(org.name);
 	return (
 		<div className="space-y-4 wrap-anywhere">
 			<Status query={query} />
-			{id !== org.id && (
-				<Card tinted className="space-y-3">
-					<p>{t("overview.absorbed", { name })}</p>
-					<Problem error={undo.error} />
-					<Button disabled={!online} loading={undo.isPending} onClick={() => undo.mutate(id)}>
-						{t("overview.undo")}
-					</Button>
-				</Card>
-			)}
+			{id !== org.id && <MergeNotice id={id} org={org} />}
 			<div className="grid items-start gap-5 lg:grid-cols-2">
 				<Card className="space-y-4">
 					{mode === "edit" ? (

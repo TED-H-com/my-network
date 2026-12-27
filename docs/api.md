@@ -6,6 +6,10 @@ Append each path to your server’s base URL (default `http://127.0.0.1:8787`). 
 with their values. Send `Authorization: Bearer <token>` for token access. A bearer token takes precedence over a
 session cookie. Browser sessions require same-origin requests for changes, including sign-out, and for protected POSTs.
 
+GET and HEAD requests for backups, exports (including individual vCards and calendar feeds), print files, card
+images and other blobs, card details and candidates, dashboard, storage and events return 403 `cross_site` when
+`Sec-Fetch-Site` is `cross-site` or `same-site`. The guard allows `same-origin`, `none` and an absent header.
+
 - **public** requires no prior sign-in. Keep the calendar URL private. Its secret filename grants access to the feed.
 - **owner** requires the signed-in owner’s browser session. The server refuses both token scopes.
 - **read** accepts a read token, a write token or the owner’s session.
@@ -45,6 +49,31 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 
 ## People
 
+For contact and organization edits, send the `updatedAt` you loaded as `baseUpdatedAt`. A change to a
+shared tag or organization can also change the contact’s version. On 409 `conflict`, keep the draft
+and compare it with a fresh GET before saving again.
+
+Contact, organization and role merges return `keptId`, `mergedId` and a unique `mergeId`. Use the
+absorbed record’s `mergedId` in the unmerge path and send the original `mergeId` in the JSON body.
+A different merge returns 409 `conflict`, even for the same pair. A GET by an absorbed contact or
+organization ID includes `mergeId` on the returned detail. A duplicate review that merges the pair
+returns it as `item.mergeId`.
+
+For example, after a contact merge, POST `{"mergeId":"<mergeId>"}` to `/api/people/<mergedId>/unmerge`.
+The same body works for organizations. Role merge and undo also require the person’s `baseUpdatedAt`.
+For role undo, send `{"baseUpdatedAt":"<updatedAt>","mergeId":"<mergeId>"}`. For compatibility,
+omitting `mergeId` skips the operation check. Contact and organization undo still accept an empty body.
+
+For `POST /api/people`, send `edit`, `baseUpdatedAt: null` and an optional top-level `clientKey`
+(string, 8–100 characters after trimming). Generate a fresh opaque key for each new contact.
+Retrying with the same key and the same `edit` after schema parsing returns the current contact
+(201) without applying the edit again. Object field order is ignored. Array order matters.
+If the edit differs or the original fingerprint is missing, the server changes nothing and returns
+409 `conflict` with `details.reason` set to `client_key_reused`. Use `details.personId` with
+`GET /api/people/:id` to open the saved contact, even after a merge.
+The key and fingerprint stay with the record until deletion and survive backup and restore.
+Omitting the key creates a separate contact on each request. See the [request schema](../src/shared/edit.ts).
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/people` | read | Search, filter, sort and page through contacts. |
@@ -78,7 +107,7 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 | PUT | `/api/cards/:id/sides/:side` | owner | Add or replace a front or back image using the multipart `image` field. |
 | DELETE | `/api/cards/:id/sides/back` | owner | Remove the back image. |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | Adjust the crop and rotation of one side. |
-| POST | `/api/cards/:id/reprocess` | write | Queue another processing pass, optionally replacing an edited draft. |
+| POST | `/api/cards/:id/reprocess` | write | Queue another processing pass. Only the owner’s session may set `replaceDraft: true` to discard edits. Write tokens must omit it or set it to `false`. |
 | POST | `/api/cards/read-waiting` | write | Queue skipped readings and optionally retry failed ones. |
 | GET | `/api/cards/:id/candidates` | read | List possible cardholders and the evidence for each match. |
 | POST | `/api/cards/:id/preview` | read | Preview how confirmation would change a contact. |
@@ -132,10 +161,15 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 
 ## Review
 
+Only the owner’s session can list or answer `google_conflict`, `google_deleted` and `google_merged` questions.
+Both token scopes omit them before paging, including when filtering by Google kind or browsing resolved questions.
+Tokens receive no Google resource names or Google-side values. Review and dashboard counts, including MCP counts,
+still include Google questions.
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/review` | read | List review questions with context, filtered by status or kind. |
-| POST | `/api/review/:id/answer` | write | Answer a review question. Only the owner can resolve Google conflicts. |
+| POST | `/api/review/:id/answer` | write | Answer a review question. Only the owner can answer Google questions. |
 
 For `action: "google_deleted"`, send `decision` (`stop` or `recreate`) and the card’s `resourceName`.
 If the card contains `mergedWith`, include both its `personId` and `resourceName` in that object.
@@ -190,6 +224,9 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 | GET | `/api/self/cards` | read | List the owner’s roles and their SVG, PNG and vCard links. |
 
 ## Backup
+
+Inspection and restore return 400 `bad_request` when the [expansion limits](../README.en.md#where-your-data-lives)
+are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_compression_ratio` (with `maxRatio`).
 
 | Method | Path | Access | What it does |
 |---|---|---|---|

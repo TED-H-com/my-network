@@ -45,6 +45,7 @@ import { recordChange } from "./changelog.ts";
 import { faceIdsOfCard } from "./confirm.ts";
 import { findPersonCandidates, probeFromDraft, worthAsking } from "./dedupe.ts";
 import {
+	clearAvatarsForRemovedFaces,
 	faceMatchesForFaces,
 	getCardFaces,
 	insertPersonPhoto,
@@ -144,11 +145,18 @@ async function assertIntroducer(
 
 async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<string | null> {
 	const row = await db
-		.selectFrom("card")
-		.select("id")
-		.where("client_key", "=", clientKey)
+		.selectFrom("capture_key")
+		.leftJoin("card", "card.client_key", "capture_key.client_key")
+		.select("card.id")
+		.where("capture_key.client_key", "=", clientKey)
 		.executeTakeFirst();
-	return row?.id ?? null;
+	if (row === undefined) return null;
+	if (row.id === null) {
+		throw new AppError("conflict", "This capture was already uploaded and deleted", {
+			details: { reason: "capture_deleted" },
+		});
+	}
+	return row.id;
 }
 
 /**
@@ -185,6 +193,12 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 		stored = await ctx.db.transaction().execute(async (tx) => {
 			// The introducer may have been deleted while the photos were being stored.
 			await assertIntroducer(tx, relationship.introducerPersonId, null);
+			if (clientKey !== null) {
+				await tx
+					.insertInto("capture_key")
+					.values({ client_key: clientKey, created_at: at })
+					.execute();
+			}
 			await tx
 				.insertInto("card")
 				.values({
@@ -708,21 +722,17 @@ async function forgetFindings(db: Queryable, at: string, imageId: string): Promi
 
 async function forgetUnclaimedFaces(db: Queryable, at: string, imageId: string) {
 	const unclaimed = await db
-		.selectFrom("face")
-		.select("id")
+		.deleteFrom("face")
 		.where("card_image_id", "=", imageId)
 		.where("person_id", "is", null)
+		.returning(["id", "person_id"])
 		.execute();
+	await clearAvatarsForRemovedFaces(db, at, unclaimed);
 	for (const face of unclaimed) {
 		await closeReviewItems(db, at, { subjectKey: reviewSubject.faceMatch(face.id) }, "dismissed", {
 			reason: "picture_changed",
 		});
 	}
-	await db
-		.deleteFrom("face")
-		.where("card_image_id", "=", imageId)
-		.where("person_id", "is", null)
-		.execute();
 }
 
 /** A new crop of the same original invalidates detections but preserves the owner's claims. */

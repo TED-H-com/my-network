@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntime } from "../../src/server/bootstrap.ts";
 import { loadConfig } from "../../src/server/config.ts";
 import { SEARCH_KEY_VERSION } from "../../src/server/db/search-fold.ts";
-import { schemaVersion } from "../../src/server/domain/backup.ts";
+import { schemaVersion, writeInstallationBackup } from "../../src/server/domain/backup.ts";
 import { latestDuplicateScan } from "../../src/server/domain/duplicate-scan.ts";
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
 import { mergePeople } from "../../src/server/domain/merge.ts";
@@ -366,6 +366,32 @@ it("previews a candidate and imports only new people unless explicitly asked", a
 	);
 	await writeFile(file, "");
 	expect((await cli(["import", file], {}, 1)).stderr).toContain("No contacts");
+});
+
+it("checks the configured expansion limit before the CLI restore prompt", async () => {
+	const runtime = await createTestRuntime({}, {}, dir);
+	try {
+		const file = join(dir, "settings.zip");
+		await runtime.ctx.db
+			.insertInto("setting")
+			.values({
+				key: "long",
+				value_json: JSON.stringify("x".repeat(4 * 1024 ** 2)),
+				updated_at: runtime.ctx.now().toISOString(),
+			})
+			.execute();
+		await writeInstallationBackup(runtime.ctx, createWriteStream(file));
+		const result = await cli(
+			["restore", file],
+			{ env: { ...storageEnv(), MYNETWORK_MAX_RESTORE_MB: "1" } },
+			1,
+		);
+		expect(result.stderr).toContain("uncompressed backup size exceeds 4194304 bytes");
+		expect(result.stderr).toContain("解壓縮");
+		expect(result.stdout).not.toContain("Backup from");
+	} finally {
+		await runtime.dispose();
+	}
 });
 
 it("prints the v0.1.0 upgrade before asking for restore confirmation", async () => {

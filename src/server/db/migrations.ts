@@ -503,5 +503,52 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				await db.schema.alterTable("job").dropColumn("after_job_id").execute();
 			},
 		},
+		"0005_capture_keys": {
+			async up(db) {
+				// A consumed key outlives the card and must never keep its images alive.
+				await db.schema
+					.createTable("capture_key")
+					.addColumn("client_key", "text", (c) => c.primaryKey().notNull())
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.execute();
+				// Use the query builder so the Postgres schema also applies during staged restores.
+				const tables = db.withTables<{
+					card: { client_key: string | null; created_at: string };
+					capture_key: { client_key: string; created_at: string };
+				}>();
+				await tables
+					.insertInto("capture_key")
+					.columns(["client_key", "created_at"])
+					.expression(
+						tables
+							.selectFrom("card")
+							.select(["client_key", "created_at"])
+							.where("client_key", "is not", null)
+							.$narrowType<{ client_key: string }>(),
+					)
+					.execute();
+			},
+			async down(db) {
+				await db.schema.dropTable("capture_key").execute();
+			},
+		},
+		"0006_person_client_key": {
+			async up(db) {
+				await db.schema.alterTable("person").addColumn("client_key", "text").execute();
+				await db.schema.alterTable("person").addColumn("client_key_hash", "text").execute();
+				await db.schema
+					.createIndex("person_client_key_idx")
+					.on("person")
+					.column("client_key")
+					.unique()
+					.where("client_key", "is not", null)
+					.execute();
+			},
+			async down(db) {
+				await db.schema.dropIndex("person_client_key_idx").execute();
+				await db.schema.alterTable("person").dropColumn("client_key_hash").execute();
+				await db.schema.alterTable("person").dropColumn("client_key").execute();
+			},
+		},
 	};
 }

@@ -313,6 +313,8 @@ export const adminZh = {
 	inspect: "檢查備份",
 	upgradeBackup: "還原時會自動升級資料庫版本（{from} → {to}）。",
 	backupNewer: "這份備份由較新版的「我的人脈」建立，請先更新應用程式。",
+	backupExpandedSize: "備份解壓縮後的總大小超過伺服器上限 {limit}。",
+	backupCompressionRatio: "備份的壓縮比超過上限 {ratio} 倍，無法還原。",
 	backupUnknown: "無法辨識這份備份的資料庫版本，無法還原。",
 	restoreHint:
 		"備份中的設定與標籤會取代目前的設定與標籤。匯入的有效 API 權杖可存取資料。確定要還原嗎？",
@@ -755,6 +757,8 @@ export const adminEn = {
 	inspect: "Inspect backup",
 	upgradeBackup: "Restore will upgrade the database schema ({from} → {to}).",
 	backupNewer: "This backup was made by a newer version of My Network. Update My Network first.",
+	backupExpandedSize: "The total uncompressed backup size exceeds the server limit of {limit}.",
+	backupCompressionRatio: "The backup compression ratio exceeds the limit of {ratio} to 1.",
 	backupUnknown: "My Network cannot restore this backup because its schema version is unknown.",
 	restoreHint:
 		"Backup settings and tags will replace current ones. Imported active API tokens can access your data. Restore now?",

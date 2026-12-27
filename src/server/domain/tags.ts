@@ -9,7 +9,7 @@ import type { AppContext } from "../context.ts";
 import type { Queryable, TagTable } from "../db/schema.ts";
 import { inChunks } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
-import { refreshPersonSearch } from "./people-read.ts";
+import { refreshPeople } from "./people-read.ts";
 
 /**
  * Tags: the owner's own vocabulary for sorting people (industry, function, region, expertise,
@@ -141,10 +141,6 @@ async function peopleWithTag(db: Queryable, tagId: string): Promise<string[]> {
 	return rows.map((row) => row.person_id);
 }
 
-async function refreshPeople(db: Queryable, personIds: readonly string[]): Promise<void> {
-	for (const personId of new Set(personIds)) await refreshPersonSearch(db, personId);
-}
-
 export async function createTag(ctx: Ctx, tag: TagSave, actor: string): Promise<Tag> {
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
@@ -204,7 +200,7 @@ export async function updateTag(ctx: Ctx, id: string, tag: TagSave, actor: strin
 			before: toTag(stored),
 			after: { id, name, category: tag.category },
 		});
-		await refreshPeople(tx, await peopleWithTag(tx, id));
+		await refreshPeople(tx, at, await peopleWithTag(tx, id));
 		return { id, name, category: tag.category };
 	});
 }
@@ -250,6 +246,7 @@ export async function mergeTags(
 		});
 		await refreshPeople(
 			tx,
+			at,
 			carriers.map((link) => link.person_id),
 		);
 		return toTag(kept);
@@ -272,7 +269,7 @@ export async function deleteTag(ctx: Ctx, id: string, actor: string): Promise<vo
 			action: "delete",
 			before: { tag: toTag(stored), personIds },
 		});
-		await refreshPeople(tx, personIds);
+		await refreshPeople(tx, at, personIds);
 	});
 }
 
@@ -345,10 +342,6 @@ export async function tagPeople(
 			return [];
 		});
 	}
-	await inChunks(changed, async (part) => {
-		await db.updateTable("person").set({ updated_at: at }).where("id", "in", part).execute();
-		return [];
-	});
 	const groupId = change.groupId ?? newId();
 	for (const personId of changed) {
 		await recordChange(db, at, {
@@ -360,7 +353,7 @@ export async function tagPeople(
 			after: { tag: target, source: change.source ?? "user" },
 		});
 	}
-	await refreshPeople(db, changed);
+	await refreshPeople(db, at, changed);
 	return { tag: target, changed };
 }
 

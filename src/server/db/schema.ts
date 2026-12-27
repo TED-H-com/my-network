@@ -39,6 +39,10 @@ export interface BlobTable {
 }
 
 export interface PersonTable {
+	/** Set only on creation, retained until this row is deleted. */
+	client_key: string | null;
+	/** SHA-256 of the parsed creation edit for this key. */
+	client_key_hash: string | null;
 	id: string;
 	name_local: string;
 	name_latin: string;
@@ -382,6 +386,7 @@ export interface Database {
 	identity: IdentityTable;
 	identity_title: IdentityTitleTable;
 	contact_point: ContactPointTable;
+	capture_key: { client_key: string; created_at: string };
 	card: CardTable;
 	card_image: CardImageTable;
 	card_identity: CardIdentityTable;

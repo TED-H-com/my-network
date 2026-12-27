@@ -12,12 +12,16 @@ export interface Upload extends Capture {
 	createdAt: number;
 	attempts: number;
 	lastError: string;
-	// null marks a permanent failure. Only an explicit retry can release it.
+	// Older IndexedDB rows have only nextAt. Only local backoff can be cut short by reconnect.
+	serverDelay?: boolean;
+	failure?: "quota" | "oversize" | "other";
+	// A refusal or monthly quota stop needs the owner's intervention.
 	nextAt: number | null;
 }
 
 interface Storage {
 	list(): Promise<Upload[]>;
+	get(key: string): Promise<Upload | undefined>;
 	put(item: Upload): Promise<void>;
 	remove(key: string): Promise<void>;
 }
@@ -54,6 +58,9 @@ class IndexedUploads implements Storage {
 	list(): Promise<Upload[]> {
 		return this.transaction("readonly", (store) => store.getAll());
 	}
+	get(key: string): Promise<Upload | undefined> {
+		return this.transaction("readonly", (store) => store.get(key));
+	}
 	async put(item: Upload) {
 		await this.transaction("readwrite", (store) => store.put(item));
 	}
@@ -67,6 +74,32 @@ interface QueueState {
 	error: string;
 }
 const delays = [2000, 5000, 15000, 60000];
+function byAge(a: Upload, b: Upload) {
+	return a.createdAt - b.createdAt || a.clientKey.localeCompare(b.clientKey);
+}
+
+function failedUpload(item: Upload, error: unknown): Upload {
+	const api = error instanceof ApiError ? error : undefined;
+	const status = api?.status ?? 0;
+	const quota = api?.code === "quota_exceeded";
+	const paused = quota || (status >= 400 && status < 500 && status !== 408 && status !== 429);
+	const seconds = api?.details.retryAfterSeconds;
+	const delay =
+		typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0
+			? seconds * 1000
+			: undefined;
+	return {
+		...item,
+		attempts: item.attempts + 1,
+		lastError: error instanceof Error ? error.message : String(error),
+		failure: quota ? "quota" : status === 413 ? "oversize" : "other",
+		serverDelay: delay !== undefined,
+		nextAt: paused ? null : Date.now() + (delay ?? delays[item.attempts] ?? 300000),
+	};
+}
+
+export type Replacement = { side: "front" | "back" | "portrait"; file: File };
+
 export class UploadQueue {
 	private readonly storage: Storage;
 	private readonly send: Sender;
@@ -74,7 +107,9 @@ export class UploadQueue {
 	private running = false;
 	private session: { stop: () => void; unauthorized: (() => void) | undefined } | undefined;
 	private pending = false;
-	private force = false;
+	private refresh = false;
+	private changed = new Set<string>();
+	private deleted = new Set<(key: string) => void>();
 	private state: QueueState = { items: [], error: "" };
 	private listeners = new Set<() => void>();
 	private completed = new Set<(key: string, id: string) => void>();
@@ -94,12 +129,34 @@ export class UploadQueue {
 			this.completed.delete(listener);
 		};
 	};
+	onDeleted = (listener: (key: string) => void) => {
+		this.deleted.add(listener);
+		return () => {
+			this.deleted.delete(listener);
+		};
+	};
 	private emit(state: QueueState) {
 		this.state = state;
 		for (const listener of this.listeners) listener();
 	}
-	private success(key: string, id: string) {
-		for (const listener of this.completed) listener(key, id);
+	private update(key: string, item?: Upload) {
+		const items = this.state.items.slice();
+		const index = items.findIndex((row) => row.clientKey === key);
+		if (item && index >= 0) items[index] = item;
+		else if (item) {
+			const after = items.findLastIndex((other) => byAge(other, item) < 0);
+			items.splice(after + 1, 0, item);
+		} else if (index >= 0) items.splice(index, 1);
+		else return;
+		this.emit({ items, error: "" });
+	}
+	private finish(key: string, id: string | null) {
+		this.update(key);
+		if (id === null) {
+			for (const listener of this.deleted) listener(key);
+		} else {
+			for (const listener of this.completed) listener(key, id);
+		}
 	}
 	start(unauthorized?: () => void) {
 		if (this.session) return this.session.stop;
@@ -117,7 +174,10 @@ export class UploadQueue {
 			if (typeof BroadcastChannel !== "undefined") {
 				this.channel = new BroadcastChannel("my-network-uploads");
 				this.channel.onmessage = ({ data }) => {
-					if (data?.id) this.success(data.key, data.id);
+					if (data?.key) {
+						this.changed.add(data.key);
+						if (data.id || data.deleted) this.finish(data.key, data.id ?? null);
+					} else this.refresh = true;
 					this.wake();
 				};
 			}
@@ -136,11 +196,10 @@ export class UploadQueue {
 			nextAt: 0,
 		};
 		await this.storage.put(item);
-		this.channel?.postMessage(null);
-		this.emit({
-			...this.state,
-			items: [...this.state.items.filter((row) => row.clientKey !== clientKey), item],
-		});
+		this.channel?.postMessage({ key: clientKey });
+		this.update(clientKey, item);
+		// An initial scan already in flight may have missed this commit.
+		if (this.running) this.changed.add(clientKey);
 		this.wake();
 		return clientKey;
 	}
@@ -149,18 +208,26 @@ export class UploadQueue {
 			? navigator.locks.request("my-network-upload", work)
 			: work();
 	}
-	async resolve(key: string, discard: boolean) {
+	async resolve(key: string, discard: boolean, replacement?: Replacement) {
 		await this.exclusive(async () => {
-			const item = (await this.storage.list()).find((row) => row.clientKey === key);
+			const item = await this.storage.get(key);
 			if (item?.nextAt !== null) return;
-			if (discard) await this.storage.remove(key);
-			else await this.storage.put({ ...item, nextAt: 0, attempts: 0, lastError: "" });
+			if (discard) {
+				await this.storage.remove(key);
+				this.update(key);
+			} else {
+				const retry = { ...item, nextAt: 0, attempts: 0, lastError: "", serverDelay: false };
+				if (replacement) retry[replacement.side] = replacement.file;
+				delete retry.failure;
+				await this.storage.put(retry);
+				this.update(key, retry);
+			}
+			this.channel?.postMessage({ key });
 		});
-		this.channel?.postMessage(null);
 		this.wake();
 	}
 	resume = () => {
-		this.force = true;
+		this.refresh = true;
 		this.wake();
 	};
 	private wake = () => {
@@ -182,37 +249,56 @@ export class UploadQueue {
 		}
 	}
 	private async step() {
-		const items = (await this.storage.list()).sort(
-			(a, b) => a.createdAt - b.createdAt || a.clientKey.localeCompare(b.clientKey),
-		);
 		const session = this.session;
 		if (!session) return;
-		this.emit({ items, error: "" });
-		if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-		// On restart or reconnect, release every transient failure once, including later rows.
-		if (this.force) {
-			this.force = false;
-			for (const item of items) {
-				if (item.nextAt !== null && item.nextAt > Date.now()) {
-					item.nextAt = 0;
-					await this.storage.put(item);
+		if (this.refresh) {
+			this.refresh = false;
+			this.changed.clear();
+			const items = (await this.storage.list()).sort(byAge);
+			if (typeof navigator === "undefined" || navigator.onLine !== false) {
+				for (const item of items) {
+					if (!item.serverDelay && item.nextAt !== null && item.nextAt > Date.now()) {
+						item.nextAt = 0;
+						await this.storage.put(item);
+					}
 				}
 			}
+			this.emit({ items, error: "" });
 		}
-		if (session !== this.session) return;
-		const waiting = items.filter((item) => item.nextAt !== null);
-		const item = waiting.find((item) => Number(item.nextAt) <= Date.now());
-		if (!item) {
-			if (waiting.length)
-				this.timer = setTimeout(
-					this.wake,
-					Math.max(0, Math.min(...waiting.map((row) => Number(row.nextAt))) - Date.now()),
-				);
+		// Reconcile individual commits from other tabs without rescanning all the photos.
+		for (const key of this.changed) {
+			this.changed.delete(key);
+			this.update(key, await this.storage.get(key));
+		}
+		if (
+			session !== this.session ||
+			(typeof navigator !== "undefined" && navigator.onLine === false)
+		)
+			return;
+		const now = Date.now();
+		let earliest = Infinity;
+		const candidate = this.state.items.find(({ nextAt }) => {
+			if (nextAt === null) return false;
+			earliest = Math.min(earliest, nextAt);
+			return nextAt <= now;
+		});
+		if (!candidate) {
+			if (Number.isFinite(earliest))
+				this.timer = setTimeout(this.wake, Math.min(earliest - now, 2_147_483_647));
 			return;
 		}
-		let result: Pick<CardSummary, "id">;
+		// Another tab may have held the upload lock while its broadcast was still in flight.
+		const key = candidate.clientKey;
+		const item = await this.storage.get(key);
+		if (session !== this.session) return;
+		if (!item || item.nextAt === null || item.nextAt > Date.now()) {
+			this.update(key, item);
+			this.pending = true;
+			return;
+		}
+		let id: string | null;
 		try {
-			result = await this.send(item);
+			id = (await this.send(item)).id;
 		} catch (error) {
 			const status = error instanceof ApiError ? error.status : 0;
 			// A lost session affects every capture. Only a new sign-in may restart delivery.
@@ -223,20 +309,24 @@ export class UploadQueue {
 				}
 				return;
 			}
-			const permanent = status >= 400 && status < 500 && status !== 408 && status !== 429;
-			await this.storage.put({
-				...item,
-				attempts: item.attempts + 1,
-				lastError: error instanceof Error ? error.message : String(error),
-				nextAt: permanent ? null : Date.now() + (delays[item.attempts] ?? 300000),
-			});
-			this.channel?.postMessage(null);
-			this.pending = true;
-			return;
+			if (
+				error instanceof ApiError &&
+				error.code === "conflict" &&
+				error.reason === "capture_deleted"
+			) {
+				id = null;
+			} else {
+				const failed = failedUpload(item, error);
+				await this.storage.put(failed);
+				this.update(key, failed);
+				this.channel?.postMessage({ key });
+				this.pending = true;
+				return;
+			}
 		}
-		await this.storage.remove(item.clientKey);
-		this.success(item.clientKey, result.id);
-		this.channel?.postMessage({ key: item.clientKey, id: result.id });
+		await this.storage.remove(key);
+		this.finish(key, id);
+		this.channel?.postMessage({ key, id, deleted: id === null });
 		this.pending = true;
 	}
 }

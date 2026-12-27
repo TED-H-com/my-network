@@ -1,3 +1,4 @@
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
@@ -183,6 +184,23 @@ describe.each(SUBJECTS)("$provider adapter", (subject) => {
 	const statuses = () => mock().control.requests.map((record) => record.responseStatus);
 
 	const failures = (status: number, count = 6) => Array.from({ length: count }, () => ({ status }));
+
+	it("refuses redirects for model listings and generation before contacting the second origin", async () => {
+		const methods: string[] = [];
+		await using server = createHttpServer((req, res) => {
+			methods.push(req.method ?? "");
+			res.writeHead(307, { Location: mock().url + req.url });
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("Missing HTTP port");
+		const client = llm({ baseUrl: `http://127.0.0.1:${address.port}`, maxRetries: 0 });
+		await failed(client.listModels());
+		await failed(client.generate(request()));
+		expect(methods).toEqual(["GET", "POST"]);
+		expect(mock().control.requests).toHaveLength(0);
+	});
 
 	describe("answers", () => {
 		it("returns the scripted value for one JPEG, which the mock received whole", async () => {

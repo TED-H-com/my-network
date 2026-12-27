@@ -1,4 +1,4 @@
-import type { ReviewQuery } from "../../shared/api.ts";
+import type { ReviewQuery as ReviewFilters } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { ReviewItem } from "../../shared/model.ts";
@@ -25,17 +25,27 @@ export interface NewReviewItem<K extends ReviewKind> {
 	payload: ReviewPayloads[K];
 }
 
-export function toReviewItem(row: ReviewItemTable): ReviewItem {
-	let payload: Record<string, unknown> = {};
+function reviewObject(json: string): Record<string, unknown> {
 	try {
-		const parsed: unknown = JSON.parse(row.payload_json);
+		const parsed: unknown = JSON.parse(json);
 		if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-			payload = parsed as Record<string, unknown>;
+			return parsed as Record<string, unknown>;
 		}
 	} catch {
-		payload = {};
+		return {};
 	}
+	return {};
+}
+
+export function toReviewItem(row: ReviewItemTable): ReviewItem {
+	const payload = reviewObject(row.payload_json);
+	// Carry the operation that closed the question even if the pair is later merged again.
+	const mergeId =
+		row.kind === "duplicate_person" && row.resolution_json
+			? reviewObject(row.resolution_json).mergeId
+			: undefined;
 	return {
+		...(typeof mergeId === "string" && { mergeId }),
 		id: row.id,
 		kind: row.kind,
 		status: row.status,
@@ -182,7 +192,10 @@ export function reviewPayload<K extends ReviewKind>(
 	return parsed.data as ReviewPayloads[K];
 }
 
-export { type ReviewQuery, reviewQuerySchema } from "../../shared/api.ts";
+export { reviewQuerySchema } from "../../shared/api.ts";
+
+/** Visibility is set by the server, outside the public filter schema. */
+export type ReviewQuery = ReviewFilters & { excludeGoogle?: boolean };
 
 /** Newest first. Ids are time-ordered, so the id is the cursor. */
 export async function listReviewItems(
@@ -195,6 +208,7 @@ export async function listReviewItems(
 		.where("status", "=", query.status)
 		.orderBy("id", "desc")
 		.limit(query.limit + 1);
+	if (query.excludeGoogle) select = select.where("kind", "not in", GOOGLE_REVIEW_KINDS);
 	if (query.kind === "google") select = select.where("kind", "in", GOOGLE_REVIEW_KINDS);
 	else if (query.kind !== undefined) select = select.where("kind", "=", query.kind);
 	if (query.cursor !== undefined) select = select.where("id", "<", query.cursor);

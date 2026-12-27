@@ -6,7 +6,7 @@ import { confirmResultSchema } from "../../src/shared/confirm.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { cardContact, draft, draftIdentity, relationship } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
-import { identity, person } from "../helpers/people.ts";
+import { identity, person, wangDaming } from "../helpers/people.ts";
 import { withSqliteWriter } from "../helpers/sqlite.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -129,6 +129,30 @@ test("a busy save keeps the draft for a manual retry", async ({ installation, pa
 	expect(personDetailSchema.parse(await saved.json()).nickname).toBe("我的輸入");
 });
 
+test("a stale contact keeps its typed nickname without recreating a deleted tag", async ({
+	page,
+	installation: { api },
+}) => {
+	const owner = personDetailSchema.parse(
+		await (
+			await api.post("/api/people", { data: { baseUpdatedAt: null, edit: wangDaming() } })
+		).json(),
+	);
+	const tag = owner.tags.find((t) => t.name === "半導體");
+	if (!tag) throw new Error("Expected industry tag");
+	const path = `/people/${owner.id}`;
+	await page.goto(`${path}/edit`);
+	const nickname = page.getByLabel("暱稱");
+	await nickname.fill("Local");
+	expect((await api.delete(`/api/tags/${tag.id}`)).ok()).toBeTruthy();
+	await button(page, "儲存").click();
+	await expect(page.getByText(/這筆資料已在其他地方變更/)).toBeVisible();
+	await expect(nickname).toHaveValue("Local");
+	const saved = personDetailSchema.parse(await (await api.get(`/api${path}`)).json());
+	expect(saved.tags.some((t) => t.name === tag.name)).toBe(false);
+	expect(saved.nickname).toBe(owner.nickname);
+});
+
 test("a live edit never clobbers the local draft, tags and follow-up can be changed", async ({
 	installation,
 	page,
@@ -192,8 +216,10 @@ test("merging two records leaves a link and an undo action on the original URL",
 		"href",
 		`/people/${keep.id}`,
 	);
+	const undo = page.waitForRequest(`**/people/${other.id}/unmerge`);
 	await button(page, "取消合併").click();
 	await button(dialog, "確認").click();
+	expect((await undo).postDataJSON()).toEqual({ mergeId: expect.any(String) });
 	await expect(page.getByRole("heading", { name: "合併乙測試員" })).toBeVisible();
 });
 
@@ -630,8 +656,12 @@ test("a role menu previews a card and organization difference, merges and undoes
 	);
 	await layout(page);
 	await page.reload();
+	const mergeId = new URL(page.url()).searchParams.get("mergeId");
+	expect(mergeId).toBeTruthy();
+	const undo = page.waitForRequest("**/identities/*/unmerge");
 	await button(detail, "取消合併").click();
 	await button(dialog, "確認").click();
+	expect((await undo).postDataJSON()).toMatchObject({ mergeId });
 	await expect(roles).toHaveCount(2);
 	await expect(page).toHaveURL(path);
 	await layout(page);

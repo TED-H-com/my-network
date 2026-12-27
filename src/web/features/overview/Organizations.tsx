@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Building2, Plus } from "lucide-react";
 import { useState } from "react";
 import { useLocation } from "wouter";
@@ -5,6 +6,7 @@ import { type OrganizationsQuery, organizationsQuerySchema } from "../../../shar
 import type { OrganizationDetail, OrganizationSummary } from "../../../shared/model.ts";
 import { ORG_KINDS, type OrgKind } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
+import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, useOrganizations } from "../../data/overview.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
@@ -59,57 +61,60 @@ export function OrganizationForm({
 	const online = useOnline();
 	const [form, set] = useState(() => orgForm(org));
 	const [attempt, setAttempt] = useState(false);
+	const client = useQueryClient();
 	const save = useChange(
-		() => overviewApi.saveOrganization(org?.id, form),
+		(input: typeof form) => overviewApi.saveOrganization(org?.id, input),
 		(result) => {
+			client.setQueryData(queryKeys.organization(result.id), result);
 			close();
 			if (!org) navigate(`/organizations/${result.id}`);
 		},
 	);
 	return (
 		<form
-			className="space-y-4"
 			onSubmit={(event) => {
 				event.preventDefault();
 				setAttempt(true);
-				if (validName(form) && online && !save.isPending) save.mutate(undefined);
+				if (validName(form) && online && !save.isPending) save.mutate(form);
 			}}
 		>
-			<BilingualField
-				required
-				label={t("overview.orgName")}
-				localPlaceholder=""
-				latinPlaceholder=""
-				value={form.name}
-				onChange={(name) => set({ ...form, name })}
-				error={
-					(attempt || form.name.local || form.name.latin) && !validName(form)
-						? t("overview.nameLimit")
-						: undefined
-				}
-			/>
-			<Kind value={form.kind} onChange={(kind) => kind && set({ ...form, kind })} />
-			<TextField
-				label={t("overview.website")}
-				maxLength={500}
-				value={form.website}
-				onValueChange={(website) => set({ ...form, website })}
-			/>
-			<TextArea
-				label={t("overview.note")}
-				maxLength={4000}
-				value={form.note}
-				onValueChange={(note) => set({ ...form, note })}
-			/>
-			<Problem error={save.error} reload={reload} />
-			<div className="flex flex-wrap justify-end gap-2">
-				<Button disabled={save.isPending} variant="ghost" onClick={close}>
-					{t("common.cancel")}
-				</Button>
-				<Button type="submit" loading={save.isPending} disabled={!online}>
-					{t("overview.save")}
-				</Button>
-			</div>
+			<fieldset disabled={save.isPending} className="min-w-0 space-y-4">
+				<BilingualField
+					required
+					label={t("overview.orgName")}
+					localPlaceholder=""
+					latinPlaceholder=""
+					value={form.name}
+					onChange={(name) => set({ ...form, name })}
+					error={
+						(attempt || form.name.local || form.name.latin) && !validName(form)
+							? t("overview.nameLimit")
+							: undefined
+					}
+				/>
+				<Kind value={form.kind} onChange={(kind) => kind && set({ ...form, kind })} />
+				<TextField
+					label={t("overview.website")}
+					maxLength={500}
+					value={form.website}
+					onValueChange={(website) => set({ ...form, website })}
+				/>
+				<TextArea
+					label={t("overview.note")}
+					maxLength={4000}
+					value={form.note}
+					onValueChange={(note) => set({ ...form, note })}
+				/>
+				<Problem error={save.error} reload={reload} />
+				<div className="flex flex-wrap justify-end gap-2">
+					<Button disabled={save.isPending} variant="ghost" onClick={close}>
+						{t("common.cancel")}
+					</Button>
+					<Button type="submit" loading={save.isPending} disabled={!online}>
+						{t("overview.save")}
+					</Button>
+				</div>
+			</fieldset>
 		</form>
 	);
 }

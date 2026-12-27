@@ -193,6 +193,21 @@ describe("first-run setup and sign-in", () => {
 
 	it("marks the cookie Secure when the browser is on HTTPS", async () => {
 		const client = await signedInApp(runtime);
+		const https = await client.app.request(
+			"https://localhost/api/login",
+			json({ passphrase: TEST_PASSPHRASE }),
+		);
+		deviceCookie(https, true);
+		for (const [proto, secure] of [
+			["HTTPS, http", true],
+			["http, https", false],
+		] as const) {
+			const forwarded = await client.app.request(
+				"/api/login",
+				json({ passphrase: TEST_PASSPHRASE }, { "X-Forwarded-Proto": proto }),
+			);
+			deviceCookie(forwarded, secure);
+		}
 		const viaProxy = await client.app.request(
 			"/api/login",
 			json({ passphrase: TEST_PASSPHRASE }, { "X-Forwarded-Proto": "https" }),
@@ -544,6 +559,78 @@ describe("a signed-in browser", () => {
 		).toBe(201);
 	});
 
+	it.each(["cross-site", "same-site"])(
+		"rejects %s downloads and expensive GETs before doing work",
+		async (site) => {
+			const headers = {
+				Cookie: client.cookie,
+				"Sec-Fetch-Site": site,
+				"Sec-Fetch-Mode": "navigate",
+			};
+			for (const path of [
+				"/api/backup?photos=1",
+				"/api/export/contacts.csv",
+				"/api/export/google.csv",
+				"/api/export/contacts.vcf",
+				"/api/export/contacts.json",
+				"/api/people/p/contact.vcf",
+				"/api/people/p/identities/i/contact.vcf",
+				"/api/print/scan-sheet.pdf",
+				"/api/people/p/identities/i/card.svg",
+				"/api/people/p/identities/i/card.png",
+				"/api/people/p/identities/i/card-sheet.pdf",
+				"/api/blobs/image",
+				`/api/calendar/${"a".repeat(43)}.ics`,
+				"/api/cards/c",
+				"/api/cards/c/candidates",
+				"/api/settings/storage",
+				"/api/dashboard",
+				"/api/events",
+			]) {
+				const response = await client.app.request(path, { headers });
+				if (response.ok) await response.body?.cancel();
+				expect(response.status, path).toBe(403);
+				expect(await errorOf(response)).toMatchObject({
+					code: "forbidden",
+					details: { reason: "cross_site" },
+				});
+			}
+			expect(
+				(await client.app.request("/api/export/contacts.csv", { method: "HEAD", headers })).status,
+			).toBe(403);
+		},
+	);
+
+	it("allows downloads from the app, direct navigation and clients without Fetch Metadata", async () => {
+		for (const site of ["same-origin", "none", undefined]) {
+			const headers = new Headers({ Cookie: client.cookie });
+			if (site) headers.set("Sec-Fetch-Site", site);
+			for (const path of ["/api/backup", "/api/export/contacts.csv"]) {
+				const response = await client.app.request(path, { headers });
+				expect(response.status).toBe(200);
+				await response.arrayBuffer();
+			}
+		}
+	});
+
+	it("rejects hostless origins and ignores empty Host and forwarded host values", async () => {
+		for (const origin of ["file:///local", "https://elsewhere.example"]) {
+			const headers = {
+				Cookie: client.cookie,
+				Host: "",
+				Origin: origin,
+				"X-Forwarded-Host": ", elsewhere.example",
+			};
+			const response = await client.app.request(
+				"/api/tokens",
+				json({ name: "reader", scope: "read" }, headers),
+				from("127.0.0.1"),
+			);
+			expect(response.status).toBe(403);
+			expect(await errorOf(response)).toMatchObject({ details: { reason: "cross_site" } });
+		}
+	});
+
 	it("accepts the public address and a trusted proxy's forwarded host as its own", async () => {
 		const configured = createApp({
 			...runtime.ctx,
@@ -727,6 +814,22 @@ describe("an API token", () => {
 		expect(login.headers.getSetCookie().join(" ")).not.toContain("mn_device");
 		expect((await client.anonymous("/api/cards", { headers: bearer(read) })).status).toBe(200);
 		expect((await client.anonymous("/api/cards", { headers: bearer(write) })).status).toBe(200);
+	});
+
+	it("uses the token principal even with an owner cookie and checks download metadata", async () => {
+		const headers = bearer(write);
+		const response = await client.request("/api/backup", { headers });
+		expect(response.status).toBe(403);
+		expect(await errorOf(response)).toMatchObject({ details: { reason: "session_required" } });
+		const path = "/api/export/contacts.csv";
+		const allowed = await client.anonymous(path, { headers: bearer(read) });
+		expect(allowed.status).toBe(200);
+		await allowed.arrayBuffer();
+		const blocked = await client.anonymous(path, {
+			headers: { ...headers, "Sec-Fetch-Site": "same-site" },
+		});
+		expect(blocked.status).toBe(403);
+		expect(await errorOf(blocked)).toMatchObject({ details: { reason: "cross_site" } });
 	});
 
 	it("with read scope cannot change anything", async () => {

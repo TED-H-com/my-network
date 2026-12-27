@@ -156,13 +156,12 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 	const confirm = useConfirm();
 	const online = useOnline();
 	const toast = useToast();
-	const undo = useChange(
-		() => peopleApi.unmerge(id),
-		(result) => {
-			if (result.googleContactDeleted)
-				toast.success(t("people.undoGoogleDeleted"), { durationMs: 12000 });
-		},
-	);
+	// A live refresh must not retarget an already displayed undo.
+	const [mergeId] = useState(person.mergeId);
+	const undo = useChange(peopleApi.unmerge, (result) => {
+		if (result.googleContactDeleted)
+			toast.success(t("people.undoGoogleDeleted"), { durationMs: 12000 });
+	});
 	return (
 		<Card tinted className="space-y-4">
 			<p>
@@ -174,10 +173,13 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 			<StoppedGoogleContact person={person} merged />
 			<Button
 				loading={undo.isPending}
-				disabled={!online}
+				disabled={!online || !mergeId}
 				onClick={async () => {
-					if (await confirm({ title: t("people.undo"), description: t("people.undoPrompt") }))
-						undo.mutate(undefined);
+					if (
+						mergeId &&
+						(await confirm({ title: t("people.undo"), description: t("people.undoPrompt") }))
+					)
+						undo.mutate({ mergedId: id, mergeId });
 				}}
 			>
 				{t("people.undo")}

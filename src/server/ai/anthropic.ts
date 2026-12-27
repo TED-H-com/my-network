@@ -214,6 +214,7 @@ export function createAnthropicClient(config: AdapterConfig): Anthropic {
 		// The SDK appends `/v1/...` itself, so a version pasted into the base URL is dropped.
 		baseURL: withoutVersionPath(config.baseUrl, ["v1"]),
 		timeout: config.policy.timeoutMs,
+		fetchOptions: { redirect: "error" },
 		// Retrying is done in one place, `runWithRetries`.
 		maxRetries: 0,
 		// At debug level the SDK logs request bodies, and ANTHROPIC_LOG could ask for that.
