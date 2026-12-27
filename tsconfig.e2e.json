@@ -3,7 +3,7 @@
   "compilerOptions": {
     "module": "nodenext",
     "moduleResolution": "nodenext",
-    "lib": ["es2023", "esnext.disposable", "dom", "dom.iterable"],
+    "lib": ["es2023", "dom", "dom.iterable"],
     "types": ["node"],
     "allowImportingTsExtensions": true,
     "noEmit": true
