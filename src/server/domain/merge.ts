@@ -32,7 +32,7 @@ import {
 	linkIdentity,
 	mergedHash,
 } from "../google/mapping.ts";
-import { latestMerge, recordChange } from "./changelog.ts";
+import { currentMerge, currentRoleMerges, recordChange } from "./changelog.ts";
 import { faceIdsOfCard } from "./confirm.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import {
@@ -948,7 +948,7 @@ async function latestRecord<T>(
 	action: "merge" | "merge_organization",
 	mergeId?: string,
 ): Promise<T & { mergeId: string }> {
-	const row = await latestMerge(db, entityId, action).select("after_json").executeTakeFirst();
+	const row = await currentMerge(db, entityId, action);
 	if (row?.after_json == null) {
 		throw new AppError("conflict", "The record of this merge is gone, so it cannot be undone", {
 			details: { reason: "missing_merge" },
@@ -979,7 +979,7 @@ async function loadPersonMerge(tx: Tx, mergedId: string, mergeId?: string) {
 	const keptId = merged.merged_into;
 	const kept = await loadPerson(tx, keptId);
 	if (kept.status === "merged") {
-		const prerequisite = await latestMerge(tx, keptId, "merge").executeTakeFirst();
+		const prerequisite = await currentMerge(tx, keptId, "merge");
 		throw new AppError(
 			"conflict",
 			"The record this was merged into was itself merged later; undo that merge first",
@@ -1176,41 +1176,18 @@ async function checkLaterRoleMerges(tx: Tx, record: UndoRecord) {
 	const involved = new Set([...record.identities, ...record.identityFields].map((role) => role.id));
 	const { titleIds, contactIds } = transferredRows(record);
 	const cards = new Set(record.cardIds);
-	const changes = await tx
-		.selectFrom("change_log")
-		.select(["action", "group_id", "after_json"])
-		.where("entity_type", "=", "person")
-		.where("entity_id", "=", record.keptId)
-		.where("action", "in", ["merge_identity", "unmerge_identity"])
-		.where("id", ">", record.mergeId)
-		.orderBy("id")
-		.execute();
-	const active = new Map<string, { mergeId: string; record: IdentityMergeRecord }>();
-	for (const change of changes) {
-		if (!change.after_json) continue;
-		if (change.action === "unmerge_identity") {
-			active.delete((JSON.parse(change.after_json) as MergePair).mergedId);
-		} else {
-			const fold = JSON.parse(change.after_json) as IdentityMergeRecord;
-			active.set(fold.merged.identity.id, { mergeId: change.group_id, record: fold });
-		}
-	}
 	const depends = (role: Role) =>
 		involved.has(role.identity.id) ||
 		role.titles.some((row) => titleIds.has(row.id)) ||
 		role.contacts.some((row) => contactIds.has(row.id)) ||
 		role.cardIds.some((id) => cards.has(id));
 	let latest: (MergePair & { mergeId: string }) | undefined;
-	for (const [
-		mergedId,
-		{
-			mergeId,
-			record: { kept, merged, after },
-		},
-	] of active) {
+	for (const change of await currentRoleMerges(tx, record.keptId)) {
+		if (change.id <= record.mergeId || !change.after_json) continue;
+		const { kept, merged, after } = JSON.parse(change.after_json) as IdentityMergeRecord;
 		if (![kept, merged, after].some(depends)) continue;
 		involved.add(kept.identity.id);
-		latest = { mergeId, mergedId, keptId: kept.identity.id };
+		latest = { mergeId: change.group_id, mergedId: change.entity_id, keptId: kept.identity.id };
 	}
 	if (latest)
 		throw new AppError(
@@ -2229,6 +2206,7 @@ export async function undoMergeOrganizations(
 			entityId: mergedId,
 			action: "unmerge_organization",
 			before: { keptId },
+			after: { mergeId: record.mergeId },
 		});
 		await recordChange(tx, at, {
 			groupId,
@@ -2266,29 +2244,19 @@ async function changeRoles(
 		const at = nextUpdatedAt(ctx.now().toISOString(), person.updated_at);
 		const action = keptId === undefined ? "unmerge_identity" : "merge_identity";
 		let record: IdentityMergeRecord;
+		let revertedMergeId: string | undefined;
 		if (keptId !== undefined) {
 			const kept = await readRole(tx, personId, keptId);
 			const merged = await readRole(tx, personId, mergedId);
 			await foldRole(tx, kept, merged, at);
 			record = { version: 1, kept, merged, after: await readRole(tx, personId, keptId) };
 		} else {
-			// The merge marker indexes the role id. Keep the private snapshots on
-			// the person entry so permanent deletion erases them with the person.
-			const last = await tx
-				.selectFrom("change_log as marker")
-				.innerJoin("change_log as change", "change.group_id", "marker.group_id")
-				.select(["change.after_json", "change.action", "change.group_id"])
-				.where("marker.entity_type", "=", "merge")
-				.where("marker.entity_id", "=", mergedId)
-				.where("change.entity_type", "=", "person")
-				.where("change.entity_id", "=", personId)
-				.where("change.action", "in", ["merge_identity", "unmerge_identity"])
-				.orderBy("change.id", "desc")
-				.executeTakeFirst();
-			if (last?.action !== "merge_identity" || last.after_json === null) {
+			const last = await currentMerge(tx, mergedId, { personId });
+			if (last?.after_json == null) {
 				throw new AppError("conflict", "There is no role merge to undo for this person.");
 			}
 			checkMergeId(last.group_id, mergeId);
+			revertedMergeId = last.group_id;
 			record = JSON.parse(last.after_json) as IdentityMergeRecord;
 			await restoreRoles(tx, personId, mergedId, record);
 		}
@@ -2305,7 +2273,7 @@ async function changeRoles(
 			...change,
 			entityType: "person",
 			entityId: personId,
-			after: keptId === undefined ? pair : record,
+			after: keptId === undefined ? { ...pair, mergeId: revertedMergeId } : record,
 		});
 		// A kept role without an organisation takes the other one's, so only two set and
 		// different organisations differ.

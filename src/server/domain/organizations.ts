@@ -7,7 +7,7 @@ import type { OrgKind } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { OrganizationTable, Queryable } from "../db/schema.ts";
 import { containsPattern, groupBy, inChunks, likeEscaped } from "../db/util.ts";
-import { latestMerge, recordChange } from "./changelog.ts";
+import { currentMerge, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { loadPersonSummaries, refreshPeople, toTitle } from "./people-read.ts";
 
@@ -374,10 +374,7 @@ export async function getOrganization(db: Queryable, id: string): Promise<Organi
 			(order.get(a.person.id) ?? 0) - (order.get(b.person.id) ?? 0) ||
 			(a.identityId < b.identityId ? -1 : 1),
 	);
-	const merge =
-		id === currentId
-			? undefined
-			: await latestMerge(db, id, "merge_organization").executeTakeFirst();
+	const merge = id === currentId ? undefined : await currentMerge(db, id, "merge_organization");
 	return { ...toSummary(row, people.length), members, ...(merge && { mergeId: merge.group_id }) };
 }
 

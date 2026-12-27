@@ -550,6 +550,88 @@ it("leaves a title refiled on a third person during a later merge", async () => 
 	expect((await firstRole(a)).titles).toEqual([]);
 });
 
+async function sortLast(mergeId: string, entityType = "merge") {
+	await ctx.db
+		.updateTable("change_log")
+		.set({ id: newId() })
+		.where("entity_type", "=", entityType)
+		.where("group_id", "=", mergeId)
+		.execute();
+}
+
+it("offers and undoes only the current person merge when the first sorts last", async () => {
+	const a = await add("A");
+	const b = await add("B");
+	const first = await mergePeople(ctx, b, a, actor);
+	await undoMergePeople(ctx, a, actor);
+	const doc = await edit(a);
+	doc.identities.push(role("Atlas"));
+	await save(a, doc);
+	const original = await edit(a);
+	const second = await mergePeople(ctx, b, a, actor);
+	await sortLast(first.mergeId);
+	const client = await signedInApp(runtime);
+	const detail = await client.request(`/api/people/${a}`);
+	expect(await detail.json()).toMatchObject({ id: b, mergeId: second.mergeId });
+	const before = await snapshot();
+	await expect(undoMergePeople(ctx, a, actor, first.mergeId)).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "stale_merge" },
+	});
+	expect(await snapshot()).toEqual(before);
+	await undoMergePeople(ctx, a, actor, second.mergeId);
+	expect(await edit(a)).toEqual(original);
+	expect((await edit(b)).identities).toEqual([]);
+});
+
+it("names the keeper's current person merge when its undone merge sorts last", async () => {
+	const a = await add("A");
+	const b = await add("B");
+	const c = await add("C");
+	const source = await mergePeople(ctx, b, a, actor);
+	const first = await mergePeople(ctx, c, b, actor);
+	await undoMergePeople(ctx, b, actor);
+	const second = await mergePeople(ctx, c, b, actor);
+	await sortLast(first.mergeId);
+	await expect(undoMergePeople(ctx, a, actor, source.mergeId)).rejects.toMatchObject({
+		details: { reason: "later_person_merge", mergedId: b, mergeId: second.mergeId },
+	});
+});
+
+it("requires and undoes only the current role merge when the first sorts last", async () => {
+	const a = await add("A", role("Atlas"));
+	const b = await add("B", role("Beacon"));
+	const moved = (await firstRole(a)).id;
+	const kept = (await firstRole(b)).id;
+	const source = await mergePeople(ctx, b, a, actor);
+	const first = await mergeIdentities(ctx, b, kept, moved, actor);
+	expect.assert(first.mergeId);
+	await undoMergeIdentities(ctx, b, moved, actor);
+	const doc = await edit(b);
+	const roleToMerge = doc.identities.find((item) => item.id === moved);
+	expect.assert(roleToMerge);
+	roleToMerge.note = "Added between merges";
+	await save(b, doc);
+	const original = await edit(b);
+	const second = await mergeIdentities(ctx, b, kept, moved, actor);
+	expect.assert(second.mergeId);
+	await sortLast(first.mergeId, "person");
+	const before = await snapshot();
+	await expect(
+		undoMergeIdentities(ctx, b, moved, actor, undefined, first.mergeId),
+	).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "stale_merge" },
+	});
+	await expect(undoMergePeople(ctx, a, actor, source.mergeId)).rejects.toMatchObject({
+		details: { reason: "later_role_merge", mergedId: moved, mergeId: second.mergeId },
+	});
+	expect(await snapshot()).toEqual(before);
+	await undoMergeIdentities(ctx, b, moved, actor, undefined, second.mergeId);
+	expect(await edit(b)).toEqual(original);
+	await undoMergePeople(ctx, a, actor, source.mergeId);
+});
+
 it("does not send a title to a third person's role named by an older merge record", async () => {
 	const c = await add("C", identity({ latin: "Atlas" }, []));
 	const a = await add("A");
@@ -574,7 +656,10 @@ it("does not send a title to a third person's role named by an older merge recor
 		.where("group_id", "=", first.mergeId)
 		.execute();
 	const before = await firstRole(b);
-	await undoMergePeople(ctx, a, actor, first.mergeId);
+	await expect(undoMergePeople(ctx, a, actor, first.mergeId)).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "stale_merge" },
+	});
 	expect((await firstRole(c)).titles).toEqual([]);
 	expect((await firstRole(b)).titles).toEqual(before.titles);
 });
@@ -675,6 +760,26 @@ it("names the newest dependent fold when only the transferred organization conne
 	});
 });
 
+it("ignores a role merge the keeper made before the person merge", async () => {
+	const b = await add(
+		"B",
+		identity({ latin: "Atlas" }, [{ latin: "Lead" }]),
+		identity({ latin: "Beacon" }, [{ latin: "Lead" }]),
+	);
+	const [atlas, beacon] = (await edit(b)).identities;
+	expect.assert(atlas?.id && beacon?.id);
+	await mergeIdentities(ctx, b, atlas.id, beacon.id, actor);
+	const a = await add("A", role("Atlas", "VP"));
+	const { mergeId, identityFields } = await mergePeople(ctx, b, a, actor);
+	// The merge fills the department into the role the earlier fold kept.
+	expect(identityFields.map((field) => field.id)).toEqual([atlas.id]);
+	await undoMergePeople(ctx, a, actor, mergeId);
+	expect((await firstRole(a)).titles.map((t) => t.title.latin)).toEqual(["VP"]);
+	expect((await edit(b)).identities).toMatchObject([
+		{ id: atlas.id, department: { latin: "", local: "" } },
+	]);
+});
+
 it("unrelated note does not permanently block both undos", async () => {
 	const a = await add("A", role("Atlas", "VP"));
 	const b = await add("B", role("Beacon"));
@@ -693,6 +798,19 @@ it("unrelated note does not permanently block both undos", async () => {
 	await undoMergePeople(ctx, a, actor, mergeId);
 	expect((await edit(b)).note).toBe("Unrelated");
 });
+
+async function snapshot() {
+	return Promise.all(
+		([...BACKUP_TABLES.map((t) => t.name), "auth_secret", "job", "session"] as const).map(
+			async (name) => [
+				name,
+				(await ctx.db.selectFrom(name).selectAll().execute())
+					.map((row) => JSON.stringify(row))
+					.sort(),
+			],
+		),
+	);
+}
 
 it("atomic refusal, versions, keys, deleted cards", async () => {
 	const id = await card();
@@ -732,17 +850,6 @@ it("atomic refusal, versions, keys, deleted cards", async () => {
 	expect.assert(r?.id && s?.id);
 	const fold = await mergeIdentities(ctx, b, r.id, s.id, actor);
 	const client = await signedInApp(runtime);
-	const snapshot = async () =>
-		Promise.all(
-			([...BACKUP_TABLES.map((t) => t.name), "auth_secret", "job", "session"] as const).map(
-				async (name) => [
-					name,
-					(await ctx.db.selectFrom(name).selectAll().execute())
-						.map((row) => JSON.stringify(row))
-						.sort(),
-				],
-			),
-		);
 	const before = await snapshot();
 	const events: unknown[] = [];
 	const stop = ctx.events.subscribe((e) => events.push(e));
