@@ -9,7 +9,7 @@ export interface EncodedImage {
 }
 
 /** Longest side kept for a stored photo. Enough for small print on a card, small enough to upload. */
-export const MAX_STORED_SIDE = 4096;
+const MAX_STORED_SIDE = 4096;
 /** Decoding refuses anything larger, which bounds memory on a hostile upload. */
 const MAX_INPUT_PIXELS = 80_000_000;
 
@@ -65,7 +65,7 @@ export async function makeThumbnail(input: Uint8Array, maxSide = 480): Promise<E
 }
 
 /** Longest side of a picture sent to a language model. Small print stays legible at this size. */
-export const MAX_MODEL_SIDE = 2048;
+const MAX_MODEL_SIDE = 2048;
 
 /**
  * The picture as a language model is given it: JPEG, longest side at most `MAX_MODEL_SIDE`. A
@@ -87,15 +87,6 @@ export async function toModelImage(input: Uint8Array): Promise<EncodedImage> {
 			.jpeg({ quality: 88 })
 			.toBuffer({ resolveWithObject: true });
 		return { bytes: data, mime: "image/jpeg", width: info.width, height: info.height };
-	} catch (error) {
-		throw unsupported(error);
-	}
-}
-
-export async function imageSize(input: Uint8Array): Promise<{ width: number; height: number }> {
-	try {
-		const meta = await decode(input).metadata();
-		return { width: meta.width, height: meta.height };
 	} catch (error) {
 		throw unsupported(error);
 	}
