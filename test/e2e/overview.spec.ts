@@ -152,6 +152,11 @@ for (const language of ["zh-TW", "en"]) {
 		);
 		await page.goto("/review");
 		const en = language === "en";
+		const finishTime = en
+			? / · [A-Z][a-z]{2} \d{1,2}, \d{4} \d{2}:\d{2} Asia\/Taipei$/
+			: /（\d{4}年\d{1,2}月\d{1,2}日 \d{2}:\d{2} Asia\/Taipei）$/;
+		const result = (message: string) =>
+			page.getByText(new RegExp(`^${message}${finishTime.source}`));
 		await expect(page.getByText(en ? "Nothing to review" : "沒有待確認的項目")).toBeVisible();
 		const start = button(
 			page,
@@ -160,13 +165,13 @@ for (const language of ["zh-TW", "en"]) {
 		await layout(page);
 		await start.click();
 		await expect(
-			page.getByText(en ? "Scan complete · New questions: 1" : "掃描完成，新增 1 個問題"),
+			result(en ? "Scan complete · New questions: 1" : "掃描完成，新增 1 個問題"),
 		).toBeVisible();
 		await expect(page.getByText("pair@example.test")).toHaveCount(2);
 		await layout(page);
 		await start.click();
 		await expect(
-			page.getByText(
+			result(
 				en ? "Scan complete · No new duplicate questions" : "掃描完成，沒有新的重複聯絡人問題",
 			),
 		).toBeVisible();

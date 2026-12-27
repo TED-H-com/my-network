@@ -12,6 +12,7 @@ import { createRuntime } from "../../src/server/bootstrap.ts";
 import { loadConfig } from "../../src/server/config.ts";
 import { SEARCH_KEY_VERSION } from "../../src/server/db/search-fold.ts";
 import { schemaVersion } from "../../src/server/domain/backup.ts";
+import { latestDuplicateScan } from "../../src/server/domain/duplicate-scan.ts";
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
 import { savePerson } from "../../src/server/domain/people.ts";
 import { FACE_MODEL_FILES, FACE_MODEL_ID } from "../../src/server/face/models.ts";
@@ -141,7 +142,11 @@ it("scans contacts from the CLI, prints progress and counts only new questions",
 		const first = await cli(["scan-duplicates"], { env });
 		expect(first.stdout).toContain("Scanned 0/2 contacts");
 		expect(first.stdout).toContain("Scanned 2/2 contacts · New questions: 1");
-		expect(first.stdout).toContain("Duplicate scan complete.");
+		const scan = await latestDuplicateScan(runtime.ctx.db);
+		expect(scan?.finishedAt).toBeTypeOf("string");
+		expect(first.stdout.trimEnd().split("\n").at(-1)).toBe(
+			`Duplicate scan complete. Finished at ${scan?.finishedAt}`,
+		);
 		expect((await cli(["scan-duplicates"], { env })).stdout).toContain(
 			"Scanned 2/2 contacts · New questions: 0",
 		);

@@ -3,7 +3,7 @@ import { contact, identity, person } from "../../../../test/helpers/people.ts";
 import { bilingual } from "../../../shared/bilingual.ts";
 import { emptyDraft } from "../../../shared/extraction.ts";
 import { organizationDetailSchema, personDetailSchema } from "../../../shared/model.ts";
-import { translate } from "../../i18n/index.tsx";
+import { timestamp, translate } from "../../i18n/index.tsx";
 import { newRole } from "../cards/model.ts";
 import {
 	byCategory,
@@ -15,9 +15,47 @@ import {
 	personDocument,
 	type Recent,
 	remember,
+	scanMessage,
 	targets,
 	validName,
 } from "./logic.ts";
+
+describe("duplicate scan messages", () => {
+	const progress = { id: "scan", scanned: 2, total: 2, opened: 1 };
+
+	it("shows the saved finish time for every outcome in both languages", () => {
+		const finishedAt = "2026-01-01T23:30:00.000Z";
+		const scan = { ...progress, finishedAt };
+		const en = timestamp(finishedAt, "en");
+		const zh = timestamp(finishedAt, "zh-TW");
+		expect(scanMessage({ ...scan, state: "done" }, "en")).toBe(
+			`Scan complete · New questions: 1 · ${en}`,
+		);
+		expect(scanMessage({ ...scan, state: "done", opened: 0 }, "zh-TW")).toBe(
+			`掃描完成，沒有新的重複聯絡人問題（${zh}）`,
+		);
+		expect(scanMessage({ ...scan, state: "cancelled" }, "en")).toBe(
+			`Scan cancelled · New questions kept: 1 · ${en}`,
+		);
+		expect(scanMessage({ ...scan, state: "cancelled" }, "zh-TW")).toBe(
+			`已取消掃描，保留 1 個新增的問題（${zh}）`,
+		);
+		expect(scanMessage({ ...scan, state: "failed" }, "en")).toBe(
+			`Scan failed. Please try again. · ${en}`,
+		);
+		expect(scanMessage({ ...scan, state: "failed" }, "zh-TW")).toBe(
+			`掃描失敗，請再試一次。（${zh}）`,
+		);
+	});
+
+	it("leaves queued and running messages unchanged", () => {
+		const scan = { ...progress, finishedAt: null };
+		expect(scanMessage({ ...scan, state: "queued" }, "en")).toBe("Scan queued");
+		expect(scanMessage({ ...scan, state: "running" }, "zh-TW")).toBe(
+			"已掃描 2／2 位聯絡人，新增 1 個問題",
+		);
+	});
+});
 
 describe("review corrections", () => {
 	const org = { id: "o", kind: "company", name: bilingual("試驗社") };

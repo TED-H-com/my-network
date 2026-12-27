@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { type OrganizationSave, organizationSaveSchema } from "../../../shared/api.ts";
+import {
+	type DuplicateScan,
+	type OrganizationSave,
+	organizationSaveSchema,
+} from "../../../shared/api.ts";
 import {
 	displayText,
 	EMPTY_BILINGUAL,
@@ -10,8 +14,30 @@ import { type ContactEdit, editFromDetail, type PersonSave } from "../../../shar
 import { type CardDraft, parseFieldPath } from "../../../shared/extraction.ts";
 import type { Box } from "../../../shared/geometry.ts";
 import type { OrganizationDetail, PersonDetail } from "../../../shared/model.ts";
-import { TAG_CATEGORIES, type TagCategory } from "../../../shared/vocab.ts";
-import { type TranslateFn, zhTW } from "../../i18n/index.tsx";
+import { TAG_CATEGORIES, type TagCategory, type UiLanguage } from "../../../shared/vocab.ts";
+import { type TranslateFn, timestamp, translate, zhTW } from "../../i18n/index.tsx";
+
+export function scanMessage(scan: DuplicateScan, language: UiLanguage) {
+	const t = translate.bind(null, language);
+	const { scanned, total, opened, finishedAt } = scan;
+	function result(message: string) {
+		return finishedAt
+			? t("overview.scanResult", { message, when: timestamp(finishedAt, language) })
+			: message;
+	}
+	switch (scan.state) {
+		case "queued":
+			return t("overview.scanQueued");
+		case "running":
+			return t("overview.scanProgress", { scanned, total, opened });
+		case "cancelled":
+			return result(t("overview.scanCancelled", { opened }));
+		case "failed":
+			return result(t("overview.scanFailed"));
+		case "done":
+			return result(opened ? t("overview.scanDone", { opened }) : t("overview.scanNone"));
+	}
+}
 
 /** The person as a fresh, version-checked save document: the editor's own mapping, not a copy of it. */
 export function personDocument(person: PersonDetail): PersonSave {

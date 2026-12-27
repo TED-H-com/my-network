@@ -126,6 +126,7 @@ export const duplicateScanProgressSchema = z.object({
 export const duplicateScanSchema = duplicateScanProgressSchema.extend({
 	id: z.string(),
 	state: z.enum(["queued", "running", "done", "failed", "cancelled"]),
+	finishedAt: z.iso.datetime().nullable(),
 });
 export type DuplicateScan = z.infer<typeof duplicateScanSchema>;
 

@@ -131,6 +131,8 @@ read, and you type the details yourself.
 - **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
   question you answer; merges are reversible.
   In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.
+  The result shows when the scan finished.
+  The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
 - **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
   follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
@@ -271,8 +273,14 @@ Google receives all Google CSV fields for the people you select, including bilin
 organization, department, titles, current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
 vCard metadata are sent. The first send creates new contacts even if you imported a CSV earlier. Later sends
-update linked contacts only when those fields change. Stars and Google labels whose names do not match a My Network tag
-are preserved. Review shows both versions only if Google’s copy of the fields being sent also changed.
+update linked contacts only when those fields change.
+
+My Network stores a marker on each Google label it manages. If a label already has a tag’s name, My Network
+adopts it and adds the marker. On the next send, renaming a tag renames its label. Deleting or merging a tag
+removes the old label from linked contacts and a merge applies the remaining tag’s label. Empty labels stay
+in Google. Stars and labels without a marker are preserved.
+
+Review shows both versions only if Google’s copy of the fields being sent also changed.
 **Send mine** replaces the displayed fields, **Keep Google’s** leaves both copies alone and **Decide later**
 keeps the question open. Archiving, deleting or deselecting a person stops sends. Nothing is deleted in Google.
 
@@ -307,6 +315,9 @@ and failed calls. Model listings are recorded separately and use no quota. Once 
 new billed calls stop with `quota_exceeded` (HTTP 429). Cards stay editable drafts. Choose **Read again**
 after raising the limit or after the monthly reset. Tokens are counted when the provider reports them,
 so calls already in progress can take you over the token limit.
+
+Replacing or adjusting a photo, deleting the card or confirming it during a reading stops that reading,
+but AI usage still counts a call already in progress and adds only the tokens the provider reports.
 
 The usage ledger stores timestamps, provider, model, purpose, counts, token totals, outcome and error
 code. It never stores prompts, images or answers. Backups include the ledger and limits.

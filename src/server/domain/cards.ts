@@ -1000,9 +1000,9 @@ export async function reprocessCard(
 			})
 			.where("id", "=", cardId)
 			.execute();
-		// Pictures that were never flattened are done first; the reading follows by itself.
+		// An adjusted picture still shows the old crop until preparation queues the reading.
 		if (again) await enqueuePrepare(tx, at, cardId, card.image_rev);
-		else await enqueueRead(tx, at, cardId, card.image_rev);
+		else if (card.process_status === "ready") await enqueueRead(tx, at, cardId, card.image_rev);
 	});
 	ctx.events.publish({ type: "card", cardId });
 	ctx.events.publish({ type: "job" });

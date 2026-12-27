@@ -34,7 +34,7 @@ import {
 	useToast,
 } from "../../ui/index.ts";
 import { Corrections } from "./Corrections.tsx";
-import { byCategory } from "./logic.ts";
+import { byCategory, scanMessage } from "./logic.ts";
 import { linkStyle, More, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
 
 type Answer = (value: ReviewAnswer) => void;
@@ -653,6 +653,7 @@ function scanning(scan: DuplicateScan | null | undefined) {
 
 function ScanContacts() {
 	const t = useT();
+	const { language } = useLanguage();
 	const online = useOnline();
 	const client = useQueryClient();
 	const query = useQuery({
@@ -667,22 +668,6 @@ function ScanContacts() {
 	});
 	const scan = query.data;
 	const active = scanning(scan);
-	function message() {
-		if (!scan) return null;
-		const { scanned, total, opened } = scan;
-		switch (scan.state) {
-			case "queued":
-				return t("overview.scanQueued");
-			case "running":
-				return t("overview.scanProgress", { scanned, total, opened });
-			case "cancelled":
-				return t("overview.scanCancelled", { opened });
-			case "failed":
-				return t("overview.scanFailed");
-			case "done":
-				return opened ? t("overview.scanDone", { opened }) : t("overview.scanNone");
-		}
-	}
 	return (
 		<div className="space-y-2">
 			<div className="flex flex-wrap items-center gap-3">
@@ -697,7 +682,7 @@ function ScanContacts() {
 					{t(active ? "common.cancel" : "overview.scan")}
 				</Button>
 				<p role="status" className="text-sm text-ink-secondary">
-					{message()}
+					{scan && scanMessage(scan, language)}
 				</p>
 			</div>
 			<Problem error={change.error ?? query.error} />

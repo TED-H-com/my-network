@@ -36,7 +36,7 @@ export function scanDuplicatesCommand(program: Command) {
 						const scan = await getDuplicateScan(ctx.db, id);
 						report(scan);
 						if (scan.state === "done") {
-							out("Duplicate scan complete.");
+							out(`Duplicate scan complete. Finished at ${scan.finishedAt}`);
 							return;
 						}
 						if (scan.state === "failed") throw new AppError("internal", "Duplicate scan failed");

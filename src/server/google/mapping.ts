@@ -3,6 +3,7 @@ import type { PersonDetail } from "../../shared/model.ts";
 import { asArray, asRecord } from "../ai/shape.ts";
 import { googleFields } from "../export/csv.ts";
 import { type ExportLanguage, exportLabels } from "../export/labels.ts";
+import type { ManagedGroups } from "./labels.ts";
 
 export type Fields = Record<string, unknown>;
 export const mask =
@@ -43,18 +44,15 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage) {
 		biographies: f.notes ? [{ value: f.notes, contentType: "TEXT_PLAIN" }] : [],
 	};
 	const labels = [...new Set(f.tags)].sort();
-	const hash = projectionHash({ fields, labels });
-	return { id: person.id, fields, labels, hash };
+	const tagIds = person.tags.map((tag) => tag.id).sort();
+	return { id: person.id, fields, labels, tagIds };
 }
 export type Mapped = ReturnType<typeof googlePerson>;
 
-export class ManagedGroups {
-	readonly byName = new Map<string, string>();
-	readonly byResource = new Map<string, string>();
-	add(name: string, resource: string) {
-		this.byName.set(name, resource);
-		this.byResource.set(resource, name);
-	}
+export function fieldsHash({ fields, tagIds }: Mapped, groups: ManagedGroups) {
+	// A 409 moves the same tag to a different resource. Keep that move pending across
+	// retries until the contact update succeeds, even if the group writes already did.
+	return projectionHash({ fields, tagIds, resources: groups.resources(tagIds) });
 }
 
 function groupResource(membership: unknown) {
@@ -67,13 +65,17 @@ export function withLabels(mapped: Mapped, groups: ManagedGroups, latest?: Field
 		const id = groupResource(row);
 		return typeof id !== "string" || (id !== myContacts && !groups.byResource.has(id));
 	});
-	const managed = [myContacts, ...mapped.labels.map((name) => groups.byName.get(name))].map(
+	const managed = [myContacts, ...groups.resources(mapped.tagIds)].map(
 		(contactGroupResourceName) => ({ contactGroupMembership: { contactGroupResourceName } }),
 	);
 	return { ...mapped.fields, memberships: [...managed, ...keep] };
 }
 
-export function reviewValues(fields: Fields, groups: ManagedGroups) {
+export function reviewValues(
+	fields: Fields,
+	groups: ManagedGroups,
+	labelsBy: "name" | "resource" = "name",
+) {
 	const rows = (key: string) => asArray(fields[key]).map((value) => asRecord(value) ?? {});
 	const joined = (key: string, keys: string[]) =>
 		rows(key)
@@ -87,8 +89,9 @@ export function reviewValues(fields: Fields, groups: ManagedGroups) {
 	const labels = rows("memberships")
 		.flatMap((row) => {
 			const id = groupResource(row);
-			const name = typeof id === "string" ? groups.byResource.get(id) : undefined;
-			return name ? [name] : [];
+			if (typeof id !== "string") return [];
+			const name = groups.byResource.get(id);
+			return name ? [labelsBy === "resource" ? id : name] : [];
 		})
 		.sort();
 	return {
