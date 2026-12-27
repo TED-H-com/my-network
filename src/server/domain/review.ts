@@ -126,8 +126,8 @@ export interface ReviewFilter {
 	ids?: readonly string[];
 	kind?: ReviewKind | readonly ReviewKind[];
 	cardId?: string;
-	personId?: string;
-	subjectKey?: string;
+	personId?: string | readonly string[];
+	subjectKey?: string | readonly string[];
 }
 
 /** Closes every open question that matches all the given conditions. Returns how many. */
@@ -159,8 +159,17 @@ export async function closeReviewItems(
 			typeof filter.kind === "string" ? [filter.kind] : filter.kind,
 		);
 	if (filter.cardId !== undefined) query = query.where("card_id", "=", filter.cardId);
-	if (filter.personId !== undefined) query = query.where("person_id", "=", filter.personId);
-	if (filter.subjectKey !== undefined) query = query.where("subject_key", "=", filter.subjectKey);
+	if (filter.personId !== undefined) {
+		if (typeof filter.personId === "string") query = query.where("person_id", "=", filter.personId);
+		else if (filter.personId.length) query = query.where("person_id", "in", filter.personId);
+		else return 0;
+	}
+	if (filter.subjectKey !== undefined) {
+		if (typeof filter.subjectKey === "string")
+			query = query.where("subject_key", "=", filter.subjectKey);
+		else if (filter.subjectKey.length) query = query.where("subject_key", "in", filter.subjectKey);
+		else return 0;
+	}
 	const result = await query.executeTakeFirst();
 	return Number(result.numUpdatedRows);
 }
@@ -177,7 +186,7 @@ export async function getReviewRow(db: Queryable, id: string): Promise<ReviewIte
 
 /** The typed payload of a question. A payload that no longer validates is an internal error. */
 export function reviewPayload<K extends ReviewKind>(
-	row: ReviewItemTable,
+	row: Pick<ReviewItemTable, "kind" | "payload_json">,
 	kind: K,
 ): ReviewPayloads[K] {
 	if (row.kind !== kind) {

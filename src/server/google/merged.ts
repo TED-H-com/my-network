@@ -1,12 +1,13 @@
+import { sql } from "kysely";
 import { joinBilingual } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
-import { groupBy, writeTransaction } from "../db/util.ts";
+import { groupBy, inChunks, writeTransaction } from "../db/util.ts";
 import { currentPersonId } from "../domain/merge.ts";
-import { closeReviewItems, getReviewRow, openReviewItem, reviewPayload } from "../domain/review.ts";
+import { closeReviewItems, getReviewRow, reviewPayload } from "../domain/review.ts";
 import type { ManagedGroups } from "./labels.ts";
 import {
 	moveGoogleLink,
@@ -16,6 +17,7 @@ import {
 } from "./links.ts";
 import { mergedReviewData } from "./mapping.ts";
 import { peopleApi, type Remote } from "./people.ts";
+import type { UpdateWrites } from "./update-writes.ts";
 
 export interface MergedLink {
 	keptId: string;
@@ -75,55 +77,88 @@ async function stillMerged(db: Queryable, { keptId, mergedId, linkedResourceName
 		: null;
 }
 
-export async function reviewMergedLinks(
-	db: Queryable,
-	at: string,
+// Recheck all the chains in one read, including intermediate people with no link.
+// Start at each extra so the query never needs to walk unrelated merge trees.
+export async function readMergedState(db: Queryable, links: MergedLink[]) {
+	const ids = links.map((link) => link.mergedId);
+	const rows = await inChunks(ids, (part) =>
+		db
+			.withRecursive("chain(extra_id, next_id)", (qb) =>
+				qb
+					.selectFrom("person")
+					.select(["id as extra_id", "merged_into as next_id"])
+					.where("id", "in", part)
+					.where("status", "=", "merged")
+					.union(
+						qb
+							.selectFrom("chain")
+							.innerJoin("person", "person.id", "chain.next_id")
+							.select(["chain.extra_id", "person.merged_into as next_id"])
+							.where("person.status", "=", "merged"),
+					),
+			)
+			.selectFrom("chain")
+			.innerJoin("person", "person.id", "chain.next_id")
+			.innerJoin("google_link as kept", "kept.person_id", "person.id")
+			.innerJoin("google_link as extra", "extra.person_id", "chain.extra_id")
+			.leftJoin("review_item as question", (join) =>
+				join
+					.on(
+						"question.subject_key",
+						"=",
+						sql<string>`${reviewSubject.googleMerged("")} || extra.person_id`,
+					)
+					.on("question.status", "=", "open"),
+			)
+			.select([
+				"extra.person_id",
+				"extra.resource_name",
+				"kept.person_id as keptId",
+				"question.payload_json",
+			])
+			.where("person.status", "=", "active")
+			.where("extra.keep_after_merge", "=", 0)
+			.execute(),
+	);
+	return new Map(rows.map((row) => [row.person_id, row]));
+}
+
+export function reviewMergedLinks(
+	batch: UpdateWrites,
 	links: MergedLink[],
+	state: Awaited<ReturnType<typeof readMergedState>>,
 	copies: Map<string, Remote>,
 	extras: Set<string>,
 	groups: ManagedGroups,
 ) {
-	let changed = false;
 	for (const link of links) {
 		const { mergedId, keptId, linkedResourceName } = link;
-		const subjectKey = reviewSubject.googleMerged(mergedId);
-		const kept = await stillMerged(db, link);
-		if (!kept) continue;
+		const pair = state.get(mergedId);
+		if (pair?.keptId !== keptId || pair.resource_name !== linkedResourceName) continue;
 		const remote = copies.get(linkedResourceName);
 		if (!remote) {
-			await db.deleteFrom("google_link").where("person_id", "=", mergedId).execute();
-			if (await closeReviewItems(db, at, { subjectKey }, "resolved", { reason: "gone" }))
-				changed = true;
+			batch.gone.push(mergedId);
 			continue;
 		}
 		if (!extras.has(linkedResourceName)) continue;
+		const subjectKey = reviewSubject.googleMerged(mergedId);
+		const open = pair.payload_json;
 		if (remote.resourceName !== linkedResourceName)
-			await moveGoogleLink(db, at, linkedResourceName, remote.resourceName);
-		const open = await db
-			.selectFrom("review_item")
-			.selectAll()
-			.where("subject_key", "=", subjectKey)
-			.where("status", "=", "open")
-			.executeTakeFirst();
-		if (open && linkedResourceName === remote.resourceName) continue;
+			batch.renames.set(linkedResourceName, remote.resourceName);
+		else if (open) continue;
 		const moved = { ...link, linkedResourceName: remote.resourceName };
-		await openReviewItem(
-			db,
-			at,
-			{
-				kind: "google_merged",
-				personId: keptId,
-				subjectKey,
-				payload: {
-					...mergedReviewData(keptId, moved, remote, groups),
-					deferred: open ? reviewPayload(open, "google_merged").deferred : false,
-				},
+		batch.open({
+			kind: "google_merged",
+			personId: keptId,
+			subjectKey,
+			payload: {
+				...mergedReviewData(keptId, moved, remote, groups),
+				deferred: open
+					? reviewPayload({ kind: "google_merged", payload_json: open }, "google_merged").deferred
+					: false,
 			},
-			{ reopen: true },
-		);
-		changed = true;
+		});
 	}
-	return changed;
 }
 
 export async function answerMerged(

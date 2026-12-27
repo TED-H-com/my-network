@@ -313,6 +313,9 @@ adopts it and adds the marker. On the next send, renaming a tag renames its labe
 removes the old label from linked contacts and a merge applies the remaining tag’s label. Empty labels stay
 in Google. My Network maintains My Contacts membership and keeps stars and unmarked labels.
 
+My Network compares contacts without holding the database write lock, then saves link changes and Review
+questions in batches. You can keep saving edits while it compares contacts.
+
 If Google rejects an entire update batch because a contact changed, My Network reads the contacts again,
 compares the changes and retries any remaining updates once.
 

@@ -46,40 +46,63 @@ export async function readLinkedContacts(
 	return copies;
 }
 
-// Decide every destination against the same snapshot. In particular, opening
-// one shared question must not break a tie for the next link in this read.
+export function linkDestinations(copies: Map<string, Remote>) {
+	return groupBy([...copies], ([, remote]) => remote.resourceName);
+}
+
+export async function readLinkState(db: Queryable, names: string[], shared: boolean) {
+	const rows = await inChunks(names, (part) =>
+		db
+			.selectFrom("google_link")
+			.innerJoin("person", "person.id", "google_link.person_id")
+			.select(["resource_name", "google_link.person_id", "person.status", "deleted_in_google"])
+			.$if(shared, (query) =>
+				query
+					.leftJoin("review_item as deletion", (join) =>
+						join
+							.onRef("deletion.person_id", "=", "person.id")
+							.on("deletion.kind", "=", "google_deleted")
+							.on("deletion.status", "=", "open"),
+					)
+					.select("deletion.payload_json as deletion"),
+			)
+			.where("resource_name", "in", part)
+			.execute(),
+	);
+	return new Map(rows.map((row) => [row.resource_name, row]));
+}
+
+export type LinkState = Awaited<ReturnType<typeof readLinkState>>;
+
 export async function planGoogleLinks(
 	db: Queryable,
 	copies: Map<string, Remote>,
 	resuming?: string,
 ) {
-	const groups = groupBy([...copies], ([, remote]) => remote.resourceName);
-	const names = [...copies.keys(), ...groups.keys()];
-	const rows = await inChunks(names, (part) =>
-		db
-			.selectFrom("google_link")
-			.innerJoin("person", "person.id", "google_link.person_id")
-			.select(["resource_name", "person_id", "person.status", "deleted_in_google"])
-			.where("resource_name", "in", part)
-			.execute(),
+	const groups = linkDestinations(copies);
+	const state = await readLinkState(
+		db,
+		[...copies.keys(), ...groups.keys()],
+		groups.size < copies.size,
 	);
-	const byName = new Map(rows.map((row) => [row.resource_name, row]));
+	return linkOwnership(groups, state, resuming);
+}
+
+// Decide every destination against the same snapshot. In particular, opening
+// one shared question must not break a tie for the next link in this read.
+export function linkOwnership(
+	groups: ReturnType<typeof linkDestinations>,
+	byName: LinkState,
+	resuming?: string,
+) {
 	const questions = new Set<string>();
-	if (groups.size < copies.size) {
-		const open = await inChunks(
-			rows.map((row) => row.person_id),
-			(part) =>
-				db
-					.selectFrom("review_item")
-					.selectAll()
-					.where("person_id", "in", part)
-					.where("status", "=", "open")
-					.where("kind", "=", "google_deleted")
-					.execute(),
-		);
-		for (const row of open)
-			if (row.person_id && reviewPayload(row, "google_deleted").mergedWith)
-				questions.add(row.person_id);
+	for (const row of byName.values()) {
+		if (
+			row.deletion &&
+			reviewPayload({ kind: "google_deleted", payload_json: row.deletion }, "google_deleted")
+				.mergedWith
+		)
+			questions.add(row.person_id);
 	}
 	const active = new Map<string, Link>();
 	const shared = new Map<string, Other>();
