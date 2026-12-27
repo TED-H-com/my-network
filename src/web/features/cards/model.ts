@@ -29,14 +29,13 @@ export function newRole(isPrimary: boolean): DraftIdentity {
 }
 
 export function forMatch(draft: CardDraft): CardDraft {
-	// A detached card can still refer to the previous holder's roles.
+	// Clear the previous holder’s role links, keeping the saved organisation selection.
 	return {
 		...draft,
 		identities: draft.identities.map((role) => ({
 			...role,
 			identityId: null,
 			historyDecision: null,
-			organizationId: null,
 		})),
 	};
 }

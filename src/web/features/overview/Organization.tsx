@@ -130,12 +130,13 @@ function MergeNotice({ id, org }: { id: string; org: OrganizationDetail }) {
 		toast.success(t("overview.undone")),
 	);
 	const reason = undo.error instanceof ApiError ? undo.error.reason : null;
-	const description =
-		reason === "organization_merged_again"
-			? t("overview.undoLaterOrganization")
-			: reason === "organization_role_changed"
-				? t("overview.undoChangedRole")
-				: undefined;
+	const errors: Record<string, string> = {
+		organization_merged_again: t("overview.undoLaterOrganization"),
+		organization_role_changed: t("overview.undoChangedRole"),
+		organization_name_required: t("overview.undoNameRequired"),
+		organization_assignments_unknown: t("overview.undoAssignmentsUnknown"),
+	};
+	const description = reason ? errors[reason] : undefined;
 	return (
 		<Card tinted className="space-y-3">
 			<p>{t("overview.absorbed", { name })}</p>

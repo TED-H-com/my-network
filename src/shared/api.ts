@@ -1132,8 +1132,12 @@ const importEncoding = z.enum([
 	"utf-16be",
 ]);
 
+export const IMPORT_ORGANIZATION_LIMIT = 100;
 /** One optional selection per file role, in preview order. Null keeps name matching. */
-const organizationIds = z.array(z.string().trim().min(1).nullable()).max(100).optional();
+const organizationIds = z
+	.array(z.string().trim().min(1).nullable())
+	.max(IMPORT_ORGANIZATION_LIMIT)
+	.optional();
 
 export const importDecisionSchema = z.discriminatedUnion("action", [
 	z.object({ position: importPosition, action: z.literal("new"), organizationIds }),
@@ -1211,6 +1215,12 @@ export const importReportSchema = z.object({
 	created: z.array(importedPerson),
 	merged: z.array(importedPerson),
 	skipped: z.array(importPosition),
-	failed: z.array(z.object({ position: importPosition, message: z.string() })),
+	failed: z.array(
+		z.object({
+			position: importPosition,
+			message: z.string(),
+			reason: z.literal("organization_missing").optional(),
+		}),
+	),
 });
 export type ImportReport = z.infer<typeof importReportSchema>;

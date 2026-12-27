@@ -322,7 +322,10 @@ export async function organizationTargets(
 
 export function chosenOrganization(targets: ReadonlyMap<string, OrganizationTable>, id: string) {
 	const row = targets.get(id);
-	if (!row) throw new AppError("bad_request", "The chosen organisation does not exist");
+	if (!row)
+		throw new AppError("bad_request", "The chosen organisation does not exist", {
+			details: { reason: "organization_missing" },
+		});
 	return row;
 }
 

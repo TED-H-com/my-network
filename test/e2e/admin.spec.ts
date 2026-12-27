@@ -711,3 +711,93 @@ test("AI usage shows tokens, warns on the dashboard and lets the owner raise or 
 		limits: { monthlyCalls: null, monthlyTokens: null, warningPercent: 50 },
 	});
 });
+
+for (const language of ["zh-TW", "en"]) {
+	test(`import reports a deleted override in ${language} and saves automatic matches`, async ({
+		page,
+		installation: { api },
+	}) => {
+		await page.addInitScript(
+			(value) => localStorage.setItem("my-network.language", value),
+			language,
+		);
+		const en = language === "en";
+		async function create(latin: string) {
+			const result = await api.post("/api/organizations", {
+				data: {
+					name: { local: "", latin },
+					kind: "company",
+					note: "",
+					website: "",
+					baseUpdatedAt: null,
+				},
+			});
+			return organizationDetailSchema.parse(await result.json()).id;
+		}
+		const picked = await create("Delta");
+		const automatic = await create("Grove");
+		await page.goto("/export");
+		await page.getByLabel(en ? "Choose vCard or CSV" : "選擇 vCard 或 CSV").setInputFiles({
+			name: "members.csv",
+			mimeType: "text/csv",
+			buffer: Buffer.from("Name,Company\nAlex,Bay\nPat,Grove"),
+		});
+		await button(page, en ? "Preview import" : "預覽匯入").click();
+		await button(page, en ? "Find existing organization" : "搜尋現有組織")
+			.first()
+			.click();
+		await page.getByRole("dialog").getByRole("button", { name: /Delta/ }).click();
+		await expect(page.getByText(/· Delta/)).toBeVisible();
+		expect((await api.delete(`/api/organizations/${picked}`)).ok()).toBe(true);
+		await button(page, en ? "Apply import" : "確認匯入").click();
+		await page
+			.getByRole("dialog")
+			.getByRole("button", { name: en ? "Confirm" : "確認", exact: true })
+			.click();
+		await expect(
+			page.getByText(en ? /selected organization no longer exists/ : /所選的組織已不存在/),
+		).toBeVisible();
+		const link = page.getByRole("link", { name: /Pat/ });
+		await expect(link).toBeVisible();
+		const detail = await api.get(`/api${await link.getAttribute("href")}`);
+		expect(personDetailSchema.parse(await detail.json()).identities[0]?.organization?.id).toBe(
+			automatic,
+		);
+		await check(page);
+	});
+}
+
+test("an oversized matched contact leaves the other import decisions usable", async ({
+	page,
+	installation,
+}) => {
+	await seed(installation);
+	await page.goto("/export");
+	await page.getByLabel("選擇 vCard 或 CSV").setInputFiles({
+		name: "members.vcf",
+		mimeType: "text/vcard",
+		buffer: Buffer.from(
+			[
+				"BEGIN:VCARD",
+				"VERSION:3.0",
+				"FN:Many",
+				...Array(101).fill("ORG:測試工坊"),
+				"END:VCARD",
+				"BEGIN:VCARD",
+				"VERSION:3.0",
+				"FN:Valid",
+				"ORG:River",
+				"END:VCARD",
+				"",
+			].join("\r\n"),
+		),
+	});
+	await button(page, "預覽匯入").click();
+	await expect(page.getByText("匯入至組織 · 測試工坊")).toHaveCount(101);
+	await expect(button(page, "搜尋現有組織")).toHaveCount(1);
+	await button(page, "確認匯入").click();
+	await confirm(page);
+	await expect(page.getByRole("link", { name: /已新增.*Valid/ })).toBeVisible();
+	await expect(page.getByText(/新增 1 筆 · 更新 0 筆 · 略過 0 筆 · 錯誤 1 筆/)).toBeVisible();
+	await check(page);
+});

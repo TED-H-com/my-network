@@ -518,9 +518,19 @@ async function writeIdentity(
 	}
 	const organizationId = await resolveIdentityOrganization(db, write, identity);
 	const columns = identityValues(identity, organizationId, index, at);
-	const identityId = stored?.id ?? identity.id ?? newId();
+	// A client may still have a deleted id. Never give a new role that history.
+	const identityId = stored?.id ?? newId();
 	if (stored !== undefined) {
 		await db.updateTable("identity").set(columns).where("id", "=", identityId).execute();
+		if (stored.organization_id !== organizationId) {
+			// Index just the reassignment by role. The person log holds the private details.
+			await recordChange(db, at, {
+				...write.change,
+				entityType: "merge",
+				entityId: identityId,
+				action: "reassign_organization",
+			});
+		}
 	} else {
 		await db
 			.insertInto("identity")

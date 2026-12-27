@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "wouter";
 import {
+	IMPORT_ORGANIZATION_LIMIT,
 	type ImportPreview,
 	type ImportReport,
 	importPreviewRequestSchema,
@@ -11,10 +12,13 @@ import { useT } from "../../i18n/index.tsx";
 import { Badge, Button, Card, LoadMore, Select, useConfirm } from "../../ui/index.ts";
 import { OrganizationPicker } from "../people/Fields.tsx";
 import { Failure, FileField, Save, useAction } from "./common.tsx";
-import { decision, type Incoming } from "./logic.ts";
-
-type Match = Incoming["summary"]["roles"][number]["organizationMatch"];
-type Selections = Record<number, Match>;
+import {
+	decision,
+	type Incoming,
+	importDecision,
+	type Match,
+	type Selections,
+} from "./import-decision.ts";
 
 function ReviewRow({
 	row,
@@ -55,9 +59,11 @@ function ReviewRow({
 											? t("admin.organizationMatch", { name: joinBilingual(match.name) })
 											: t("admin.newOrganization", { name: source })}
 									</p>
-									<Button variant="secondary" size="sm" onClick={() => setPicker(index)}>
-										{t("people.pickOrg")}
-									</Button>
+									{summary.roles.length <= IMPORT_ORGANIZATION_LIMIT && (
+										<Button variant="secondary" size="sm" onClick={() => setPicker(index)}>
+											{t("people.pickOrg")}
+										</Button>
+									)}
 									{selections[index] && (
 										<Button size="sm" variant="ghost" onClick={() => select(index, undefined)}>
 											{t("admin.resetOrganization")}
@@ -161,9 +167,12 @@ function Results({ report, preview }: { report: ImportReport; preview: ImportPre
 			{report.skipped.length > 0 && (
 				<p>{t("admin.ignored", { values: report.skipped.join(", ") })}</p>
 			)}
-			{report.failed.map(({ position, message }) => (
+			{report.failed.map(({ position, message, reason }) => (
 				<p key={position} className="text-danger-700">
-					{t("admin.position", { position, name: message })}
+					{t("admin.position", {
+						position,
+						name: reason === "organization_missing" ? t("admin.organizationMissing") : message,
+					})}
 				</p>
 			))}
 			<div className="grid grid-cols-1 sm:grid-cols-2">
@@ -202,14 +211,9 @@ function Review({
 	const [limit, setLimit] = useState(30);
 	const t = useT();
 	const confirm = useConfirm();
-	const decisions = preview.contacts.map((row) => {
-		const action = decision(row, choices[row.position]);
-		if (action.action === "skip") return action;
-		const organizationIds = row.summary.roles.map(
-			(role, index) => selections[row.position]?.[index]?.id ?? role.organizationMatch?.id ?? null,
-		);
-		return organizationIds.some(Boolean) ? { ...action, organizationIds } : action;
-	});
+	const decisions = preview.contacts.map((row) =>
+		importDecision(row, choices[row.position], selections[row.position]),
+	);
 	const created = decisions.filter((d) => d.action === "new").length;
 	const merged = decisions.filter((d) => d.action === "merge").length;
 	const apply = useAction(() => applyImport(file, preview, decisions), "all");

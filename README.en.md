@@ -139,7 +139,9 @@ read, and you type the details yourself.
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
-  Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned.
+  Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
+  even if it later returned to the same organization. It also stops if the organization you kept would
+  have no name in either script, or if an older merge lacks the history needed to verify moved roles.
   Merging or undoing refreshes search for all members. Saved card drafts follow the chain to the active organization.
 - **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
   follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
@@ -255,6 +257,9 @@ imported note under a dated heading) and never overwrites what is stored. The co
 `--duplicates new`, keeps them as separate people; it never merges.
 The import preview shows which organization each role will use, including matches through former names.
 You can choose a different existing organization before importing. Unmatched names are marked for creation.
+My Network files distinguish organizations by kind and spelling. If one script is missing, a former
+name can still match when the supplied name and kind identify a single destination.
+If a manually selected organization is deleted before import, only that contact fails.
 
 Facts about phone import behavior that the exports rely on, with sources: Android's vCard parser
 ([AOSP `com.android.vcard`](https://android.googlesource.com/platform/frameworks/opt/vcard)) keeps only digits,

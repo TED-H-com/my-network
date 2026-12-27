@@ -274,6 +274,9 @@ function linkImportRoles(base: PersonEdit, contact: ImportedContact) {
 	const { draft } = contact;
 	const taken = new Set<string>();
 	const identities = draft.identities.map((role, index) => {
+		// Native matching already considered both scripts and kind. A missing id
+		// means create a separate organisation, even if a stored name looks similar.
+		if (contact.native && role.organizationId === null) return role;
 		const eligible = base.identities.filter((stored) => {
 			if (
 				!stored.id ||
@@ -503,6 +506,9 @@ async function reportSave(
 		report.failed.push({
 			position,
 			message: error instanceof AppError ? error.message : "Could not save this contact",
+			...(error instanceof AppError && error.details?.reason === "organization_missing"
+				? { reason: error.details.reason }
+				: {}),
 		});
 		return;
 	}

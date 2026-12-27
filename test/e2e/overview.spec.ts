@@ -757,3 +757,40 @@ test("a failed reading is retried only after the billing confirmation", async ({
 	await expect.poll(() => mock.control.requests.length).toBe(2);
 	await layout(page);
 });
+
+test("organization undo explains why the keeper needs a name", async ({
+	page,
+	installation: { api },
+}) => {
+	const source = await add(
+		api,
+		person({ latin: "Pat" }, { identities: [identity({ latin: "Alpha" }, [])] }),
+	);
+	const id = source.identities[0]?.organization?.id;
+	const kept = await organization(api, "乙方");
+	const path = `/api/organizations/${kept.id}`;
+	expect((await api.post(`${path}/merge`, { data: { mergedId: id } })).ok()).toBe(true);
+	const current = organizationDetailSchema.parse(await (await api.get(path)).json());
+	expect(
+		(
+			await api.put(path, {
+				data: {
+					name: { local: "", latin: "Alpha" },
+					kind: "company",
+					website: "",
+					note: "",
+					baseUpdatedAt: current.updatedAt,
+				},
+			})
+		).ok(),
+	).toBe(true);
+	await page.goto(`/organizations/${id}`);
+	await button(page, "復原合併").click();
+	await expect(page.getByText(/復原後保留的組織會沒有名稱/)).toBeVisible();
+	await layout(page);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	await page.reload();
+	await button(page, "Undo merge").click();
+	await expect(page.getByText(/without a name/)).toBeVisible();
+	await layout(page);
+});

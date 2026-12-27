@@ -103,12 +103,13 @@ type ImportRole = Pick<IdentityEdit, "organization" | "organizationKind" | "orga
 
 // Native transfers distinguish spelling and kind. Address books use the oldest match in
 // either script. Keep active names ahead of historical ones if a name has been reused.
+const signature = (local: string, latin: string, kind: string) =>
+	JSON.stringify([local, latin, kind]);
+
 function nameIndex() {
 	const local = new Map<string, string>();
 	const latin = new Map<string, string>();
 	const exact = new Map<string, string>();
-	const signature = (local: string, latin: string, kind: string) =>
-		JSON.stringify([local, latin, kind]);
 	function index(row: OrganizationTable) {
 		for (const [keys, key] of [
 			[exact, signature(row.name_local, row.name_latin, row.kind)],
@@ -148,9 +149,34 @@ export async function importOrganizations(db: Queryable, roles: ImportRole[]) {
 		roles.flatMap((role) => role.organizationId ?? []),
 		rows,
 	);
+	// A merge may have filled the missing script after the native file was exported.
+	// Only use a partial name for a former record, and only for one possible destination.
+	const partial = new Map<string, string | null>();
+	const formerKeys = new Set<string>();
+	for (const row of rows) {
+		if (!row.name_local || !row.name_latin) continue;
+		const target = chosenOrganization(byId, row.id).id;
+		for (const key of [
+			signature(row.name_local, "", row.kind),
+			signature("", row.name_latin, row.kind),
+		]) {
+			if (row.status === "merged") formerKeys.add(key);
+			const previous = partial.get(key);
+			partial.set(key, previous === undefined || previous === target ? target : null);
+		}
+	}
+	function historical(role: ImportRole) {
+		const { organization: name, organizationKind: kind } = role;
+		const key = signature(name.local.trim(), name.latin.trim(), kind);
+		return formerKeys.has(key) ? partial.get(key) : undefined;
+	}
 	function match(role: ImportRole, native: boolean) {
 		const direct = active.find(role, native);
-		const id = role.organizationId ?? direct ?? former.find(role, native);
+		const id =
+			role.organizationId ??
+			direct ??
+			former.find(role, native) ??
+			(native ? historical(role) : undefined);
 		if (!id) return undefined;
 		const row = chosenOrganization(byId, id);
 		// A historical name or a different selection must never fill the keeper's fields.
