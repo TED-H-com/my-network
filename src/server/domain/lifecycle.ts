@@ -5,9 +5,9 @@ import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
-import { inChunks } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
-import { advancePeople, nextUpdatedAt } from "./edit-version.ts";
+import { nextUpdatedAt } from "./edit-version.ts";
+import { clearAvatarsForRemovedFaces } from "./faces.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
 
@@ -109,17 +109,25 @@ export async function purgeCardRows(db: Queryable, cardId: string, at: string): 
 		.select("identity.person_id")
 		.where("card_identity.card_id", "=", cardId)
 		.execute();
-	await advancePeople(
+	// Portrait photos taken with the card outlive it when they belong to a person.
+	const photos = db
+		.selectFrom("person_photo")
+		.select("id")
+		.where("card_id", "=", cardId)
+		.where("person_id", "is", null);
+	const images = db.selectFrom("card_image").select("id").where("card_id", "=", cardId);
+	const faces = await db
+		.selectFrom("face")
+		.select(["id", "person_id"])
+		.where((eb) => eb.or([eb("card_image_id", "in", images), eb("person_photo_id", "in", photos)]))
+		.execute();
+	await clearAvatarsForRemovedFaces(
 		db,
 		at,
+		faces,
 		linked.map((row) => row.person_id),
 	);
-	// Portrait photos taken with the card outlive it when they belong to a person.
-	await db
-		.deleteFrom("person_photo")
-		.where("card_id", "=", cardId)
-		.where("person_id", "is", null)
-		.execute();
+	await db.deleteFrom("person_photo").where("id", "in", photos).execute();
 	await db
 		.deleteFrom("change_log")
 		.where("entity_type", "=", "card")
@@ -170,21 +178,14 @@ export async function deletePerson(
 			.where("person_id", "=", personId)
 			.execute();
 		if (options.deleteCards) {
-			const photos = await tx
-				.selectFrom("person_photo")
-				.select("id")
-				.where("person_id", "=", personId)
+			const photos = tx.selectFrom("person_photo").select("id").where("person_id", "=", personId);
+			const faces = await tx
+				.selectFrom("face")
+				.select(["id", "person_id"])
+				.where("person_photo_id", "in", photos)
 				.execute();
-			// Faces go with their photo (cascade).
-			await inChunks(
-				photos.map((photo) => photo.id),
-				(part) =>
-					tx
-						.deleteFrom("person_photo")
-						.where("id", "in", part)
-						.execute()
-						.then(() => []),
-			);
+			await clearAvatarsForRemovedFaces(tx, at, faces);
+			await tx.deleteFrom("person_photo").where("id", "in", photos).execute();
 			for (const card of cards) await purgeCardRows(tx, card.id, at);
 		} else {
 			await tx

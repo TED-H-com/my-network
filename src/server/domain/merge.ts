@@ -23,7 +23,7 @@ import {
 	sameTitle,
 } from "./identity-merge.ts";
 import { organizationSearchText, refreshOrganizationMembers } from "./organizations.ts";
-import { refreshPersonSearch } from "./people-read.ts";
+import { loadConfirmedAvatar, refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems, reviewPayload } from "./review.ts";
 
 /**
@@ -69,6 +69,8 @@ export interface PersonMergeRecord {
 	keptId: string;
 	mergedId: string;
 	mergedStatus: "active" | "archived";
+	/** The original choice is kept here while the face belongs to the kept person. */
+	mergedAvatarFaceId?: string;
 	fields: FieldChange<PersonFields>;
 	identityFields: Array<{ id: string } & FieldChange<IdentityFields>>;
 	/** Whole roles that changed owner. */
@@ -214,6 +216,8 @@ async function loadMergePeople(tx: Tx, { keptId, mergedId }: MergePair) {
 	if (kept.status === "merged" || merged.status === "merged") {
 		throw new AppError("conflict", "One of these records was already merged into another");
 	}
+	kept.avatar_face_id = await loadConfirmedAvatar(tx, keptId, kept.avatar_face_id);
+	merged.avatar_face_id = await loadConfirmedAvatar(tx, mergedId, merged.avatar_face_id);
 	return { kept, merged, mergedStatus: merged.status, fields: personFill(kept, merged) };
 }
 
@@ -590,6 +594,7 @@ async function writeMergedPeople(
 	await tx
 		.updateTable("person")
 		.set({
+			avatar_face_id: kept.avatar_face_id,
 			...fields.after,
 			...nameKeys(fields.after),
 			updated_at: nextUpdatedAt(at, kept.updated_at),
@@ -601,6 +606,7 @@ async function writeMergedPeople(
 		.set({
 			status: "merged",
 			merged_into: keptId,
+			avatar_face_id: null,
 			updated_at: nextUpdatedAt(at, merged.updated_at),
 		})
 		.where("id", "=", mergedId)
@@ -683,6 +689,7 @@ export async function mergePeople(
 			reviewItemIds,
 			tagIds,
 		};
+		if (merged.avatar_face_id !== null) record.mergedAvatarFaceId = merged.avatar_face_id;
 		if (inheritedGoogleLink) record.inheritedGoogleLink = true;
 		if (inheritedGoogleLink?.deleted_in_google) record.inheritedStoppedGoogleLink = true;
 		await writeMergedPeople(tx, record, kept, merged, at);
@@ -953,6 +960,12 @@ async function writeUnmergedPeople(
 	at: string,
 ) {
 	const fields = restored<PersonFields>(kept, record.fields);
+	// A choice made after the merge may return to the other person. Older merge
+	// records left the original choice on the hidden row. Check both after moving faces.
+	const keptChoice =
+		fields.avatar_face_id === undefined ? kept.avatar_face_id : fields.avatar_face_id;
+	fields.avatar_face_id = await loadConfirmedAvatar(tx, keptId, keptChoice);
+	const mergedChoice = record.mergedAvatarFaceId ?? merged.avatar_face_id;
 	await tx
 		.updateTable("person")
 		.set({ ...fields, ...nameKeys(fields), updated_at: nextUpdatedAt(at, kept.updated_at) })
@@ -963,6 +976,7 @@ async function writeUnmergedPeople(
 		.set({
 			status: record.mergedStatus,
 			merged_into: null,
+			avatar_face_id: await loadConfirmedAvatar(tx, mergedId, mergedChoice),
 			updated_at: nextUpdatedAt(at, merged.updated_at),
 		})
 		.where("id", "=", mergedId)

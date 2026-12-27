@@ -89,6 +89,25 @@ export function selectFaces(db: Queryable) {
 	return db.selectFrom("face").select(FACE_COLUMNS);
 }
 
+/** Older installations may have a choice whose face has moved or disappeared. */
+function confirmedAvatar(
+	personId: string,
+	faceId: string | null,
+	faces: readonly Pick<FaceTable, "id" | "person_id">[],
+) {
+	return faces.find((face) => face.id === faceId && face.person_id === personId)?.id ?? null;
+}
+
+export async function loadConfirmedAvatar(db: Queryable, personId: string, faceId: string | null) {
+	if (faceId === null) return null;
+	const faces = await db
+		.selectFrom("face")
+		.select(["id", "person_id"])
+		.where("id", "=", faceId)
+		.execute();
+	return confirmedAvatar(personId, faceId, faces);
+}
+
 /** Portrait photos before printed portraits, then the most confident first. */
 const byFaceQuality = (
 	a: Pick<FaceTable, "person_photo_id" | "score" | "id">,
@@ -371,6 +390,7 @@ function personDetail(person: PersonTable, rows: DetailRows): PersonDetail {
 	} = rows;
 	const cards = personCards(person.id, rows);
 	const photos = personPhotos(person.id, rows);
+	const faces = facesByPerson.get(person.id) ?? [];
 	const personTags: PersonTag[] = (tagsByPerson.get(person.id) ?? []).map((tag) => ({
 		id: tag.id,
 		name: tag.name,
@@ -381,7 +401,7 @@ function personDetail(person: PersonTable, rows: DetailRows): PersonDetail {
 	return {
 		id: person.id,
 		...personFields(
-			person,
+			{ ...person, avatar_face_id: confirmedAvatar(person.id, person.avatar_face_id, faces) },
 			identitiesByPerson.get(person.id) ?? [],
 			orgs,
 			titlesByIdentity,
@@ -392,7 +412,7 @@ function personDetail(person: PersonTable, rows: DetailRows): PersonDetail {
 		),
 		cards,
 		photos,
-		faces: [...(facesByPerson.get(person.id) ?? [])].sort(byFaceQuality).map(toFace),
+		faces: [...faces].sort(byFaceQuality).map(toFace),
 		createdAt: person.created_at,
 		updatedAt: person.updated_at,
 	};
@@ -511,6 +531,7 @@ export async function snapshotPersonEdit(
 		.where("id", "=", personId)
 		.executeTakeFirst();
 	if (person === undefined) return null;
+	person.avatar_face_id = await loadConfirmedAvatar(db, personId, person.avatar_face_id);
 	const identities = await db
 		.selectFrom("identity")
 		.selectAll()
