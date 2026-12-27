@@ -141,6 +141,14 @@ const contactFields = ({
 >) => ({ kind, label, value, value_latin, extension, is_primary, status });
 
 interface OriginalDetails {
+	/** Rendered employer names can change independently of the roles. */
+	roles?: Array<{
+		id: string;
+		name_local: string;
+		name_latin: string;
+		department_local?: string;
+		department_latin?: string;
+	}>;
 	titles: Array<{ id: string; fields: ReturnType<typeof titleFields> }>;
 	contacts: Array<{ id: string; fields: ReturnType<typeof contactFields>; normalized: string }>;
 }
@@ -412,9 +420,41 @@ type RoleMoves = Pick<
 	"identities" | "identityFields" | "titles" | "contacts" | "cardLinks"
 >;
 
-function originalDetails(moves: RoleMoves, rows: MergeRoles): OriginalDetails {
+async function originalDetails(
+	tx: Tx,
+	moves: RoleMoves,
+	rows: MergeRoles,
+): Promise<OriginalDetails> {
 	const { titleIds, contactIds } = transferredRows(moves);
+	const whole = new Set(moves.identities.map(({ id }) => id));
+	const involved = new Set([
+		...whole,
+		...moves.identityFields.map(({ id }) => id),
+		...moves.titles.map((t) => t.fromIdentityId),
+	]);
+	const roles = [...rows.keptIdentities, ...rows.mergedIdentities].filter((r) =>
+		involved.has(r.id),
+	);
+	const employers = await inChunks(
+		roles.flatMap((r) => r.organization_id ?? []),
+		(part) =>
+			tx
+				.selectFrom("organization")
+				.select(["id", "name_local", "name_latin"])
+				.where("id", "in", part)
+				.execute(),
+	);
+	const names = new Map(employers.map((o) => [o.id, o]));
 	return {
+		roles: roles.map(({ id, organization_id, department_local, department_latin }) => {
+			const name = names.get(organization_id ?? "");
+			return {
+				id,
+				name_local: name?.name_local ?? "",
+				name_latin: name?.name_latin ?? "",
+				...(whole.has(id) && { department_local, department_latin }),
+			};
+		}),
 		titles: rows.mergedTitles
 			.filter((row) => titleIds.has(row.id))
 			.map((row) => ({ id: row.id, fields: titleFields(row) })),
@@ -1098,7 +1138,7 @@ export async function mergePeople(
 			mergedStatus,
 			fields,
 			...moves,
-			originals: originalDetails(moves, rows),
+			originals: await originalDetails(tx, moves, rows),
 			...media,
 			rejectedFaceIds,
 			reviewItemIds,
@@ -1353,7 +1393,7 @@ async function undoMergedGoogleContact(tx: Tx, record: UndoRecord, at: string) {
 		.where("kind", "in", ["google_conflict", "google_update"])
 		.execute();
 	if (previews.length) {
-		const values = await projectedValues(tx, record.originals, transferred(record));
+		const values = projectedValues(record.originals, transferred(record), record.mergeId);
 		for (const item of previews) {
 			if (item.kind !== "google_update" && item.kind !== "google_conflict") continue;
 			const payload = reviewPayload(item, item.kind);

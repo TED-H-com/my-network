@@ -430,6 +430,9 @@ that show the other contact’s details, including where a new work number would
 asks again if needed.
 
 Permanently deleting the other contact after undo preserves the last agreed values for the contact you kept.
+Renaming the keeper or their organization does not prevent deletion from clearing copied details.
+Notes you send after undo keep their comparison history, even if they repeat the other contact’s words.
+If an older Google record lacks enough information to identify the source, Review may ask again.
 Sending respects changes you made in Google. Receiving shows the previous values alongside any replacements
 or removals. The next send removes or replaces unchanged details sent by the merge, including the combined
 note. If you edited or relabelled those details in Google, Review asks first.

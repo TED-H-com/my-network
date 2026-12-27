@@ -2317,3 +2317,16 @@ describe("ownership at erasure", () => {
 		},
 	);
 });
+
+it("keeps owner sentences containing a copied paragraph in merge-window edits", async () => {
+	const keeper = await add("Keeper", { note: "Hsinchu" });
+	const source = await add("Source", { note: "Taipei" });
+	await merge(source, keeper);
+	const note = "Moved to the Taipei office";
+	await save(keeper, { ...(await edit(keeper)), note });
+	await undo(source);
+	await erase(source);
+	const history = (await logs()).find((row) => row.entity_id === keeper && row.action === "update");
+	expect(JSON.parse(history?.before_json ?? "{}").note).toBe("Hsinchu");
+	expect(JSON.parse(history?.after_json ?? "{}").note).toBe(note);
+});
