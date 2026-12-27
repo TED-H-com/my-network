@@ -10,6 +10,7 @@ import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import { mergeLimits, previewMergeLimit } from "../../shared/merge-preview.ts";
+import { personDetailSchema } from "../../shared/model.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import { createApiToken } from "../auth/tokens.ts";
 import type { AppContext } from "../context.ts";
@@ -22,7 +23,7 @@ import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } fr
 import { getPerson, savePerson } from "./people.ts";
 import { snapshotPersonEdit } from "./people-read.ts";
 import { getReviewRow, openReviewItem } from "./review.ts";
-import { mergeTags } from "./tags.ts";
+import { mergeTags, tagPeople } from "./tags.ts";
 
 let runtime: TestRuntime;
 let ctx: AppContext;
@@ -919,6 +920,73 @@ it("redacts only the filled role and script during the merge, preserving edits o
 	expect(JSON.parse(after.after_json).name.latin).toBe("Xiaoming Wang");
 });
 
+const tagLinks = (personId: string) =>
+	ctx.db.selectFrom("person_tag").selectAll().where("person_id", "=", personId).execute();
+
+async function addClientTags(customer: string, client: string) {
+	const kept = await tagPeople(
+		ctx.db,
+		"2026-12-01T00:00:00.000Z",
+		[customer],
+		{ name: "customer", category: "custom" },
+		"add",
+		{ actor },
+	);
+	const folded = await tagPeople(
+		ctx.db,
+		"2026-12-02T00:00:00.000Z",
+		[client],
+		{ name: "client", category: "custom" },
+		"add",
+		{ actor, source: "ai" },
+	);
+	return { kept: kept.tag.id, folded: folded.tag.id };
+}
+
+const customerLink = (personId: string, tagId: string, mergeId: string | null) => ({
+	person_id: personId,
+	tag_id: tagId,
+	source: "user",
+	created_at: "2026-12-01T00:00:00.000Z",
+	copied_by_merge: mergeId,
+});
+
+it("preserves the kept link when both tags are the person's own", async () => {
+	const keeper = await add("Keeper");
+	const { kept, folded } = await addClientTags(keeper, keeper);
+	await mergeTags(ctx, kept, folded, actor);
+	expect(await tagLinks(keeper)).toEqual([customerLink(keeper, kept, null)]);
+});
+
+it.each([
+	{ foldedCopy: "earlier", undoFirst: "later" },
+	{ foldedCopy: "later", undoFirst: "later" },
+	{ foldedCopy: "earlier", undoFirst: "earlier" },
+	{ foldedCopy: "later", undoFirst: "earlier" },
+])(
+	"folds the $foldedCopy copy and undoes the $undoFirst merge first",
+	async ({ foldedCopy, undoFirst }) => {
+		const keeper = await add("Keeper");
+		const earlier = await add("Earlier");
+		const later = await add("Later");
+		const { kept, folded } =
+			foldedCopy === "earlier"
+				? await addClientTags(later, earlier)
+				: await addClientTags(earlier, later);
+		const { mergeId } = await merge(earlier, keeper);
+		await merge(later, keeper);
+		await mergeTags(ctx, kept, folded, actor);
+		const combined = customerLink(keeper, kept, mergeId);
+		expect(await tagLinks(keeper)).toEqual([combined]);
+
+		const laterFirst = undoFirst === "later";
+		await undo(laterFirst ? later : earlier);
+		expect(await tagLinks(keeper)).toEqual(laterFirst ? [combined] : []);
+		await undo(laterFirst ? earlier : later);
+		expect(await tagLinks(keeper)).toEqual([]);
+	},
+);
+
 it.each(["own", "copied"])(
 	"keeps the keeper's tag after folding its %s tag into the other",
 	async (folded) => {
@@ -1248,12 +1316,17 @@ it("keeps an unrelated introduction undoable after another card is erased", asyn
 it("previews archived introductions only for the owner and counts what the merge clears", async () => {
 	const source = await add("Source");
 	const keeper = await add("Keeper");
+	const other = await add("Other");
 	const id = await card();
+	const otherCard = await card();
+	const unintroduced = await card();
 	await confirm(id, source, draft({ latin: "Source" }, []));
+	await confirm(otherCard, other, draft({ latin: "Other" }, []));
+	await confirm(unintroduced, source, draft({ latin: "Source" }, []));
 	await ctx.db
 		.updateTable("card")
 		.set({ introducer_person_id: keeper })
-		.where("id", "=", id)
+		.where("id", "in", [id, otherCard])
 		.execute();
 	await archiveCard(ctx, id, actor);
 	const client = await signedInApp(runtime);
@@ -1265,15 +1338,14 @@ it("previews archived introductions only for the owner and counts what the merge
 	const reader = await client.anonymous(path, { headers: { Authorization: `Bearer ${token}` } });
 	expect(reader.status).toBe(200);
 	const detail = await reader.json();
-	expect(detail).toMatchObject({ cards: [] });
+	const cards = [{ id: unintroduced, introducerPersonId: null }];
+	expect(detail).toMatchObject({ cards });
 	expect(detail).not.toHaveProperty("introducerCounts");
-	const owner = await (await client.request(path)).json();
+	const owner = personDetailSchema.parse(await (await client.request(path)).json());
 	const { clearedIntroductions } = await merge(source, keeper);
 	expect(clearedIntroductions).toEqual([{ cardId: id, introducerId: keeper }]);
-	expect(owner).toMatchObject({
-		cards: [],
-		introducerCounts: { [keeper]: clearedIntroductions?.length },
-	});
+	expect(owner).toMatchObject({ cards });
+	expect(owner.introducerCounts).toEqual({ [keeper]: clearedIntroductions?.length });
 });
 
 it("moves disjoint titles as a whole role over HTTP without a limit warning", async () => {

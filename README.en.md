@@ -161,6 +161,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   The preview counts separate roles and details with a new extension, label, translation or status. If the result exceeds an edit limit, the preview warns you and the merge stops without losing data.
   When you undo a contact merge, later titles, contact details and card links stay with the contact you kept. This includes translations and phone extensions added to existing entries. The other contact gets the original values back. Undo leaves changed or recreated card links and later card assignments in place and tells you what stayed. If a later role merge used any of these records, undo the indicated role merge first.
   If you combine a tag the keeper already had with a tag copied during the merge, undo keeps the combined tag.
+  If you combine tags copied by two contact merges, undoing the earlier merge removes the combined tag from the keeper.
   Undo keeps tags you added back, renewed face rejections and your newer choice of profile. It removes only the note added by that merge. If you edited the combined note, undo leaves it intact and asks you to check it.
   For merges made before the upgrade, undo removes identifiable copies of tags and face rejections. It keeps and lists any whose origin is uncertain.
   Permanent deletion clears the contact’s private data from shared merge history and Review, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
