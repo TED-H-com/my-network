@@ -582,7 +582,10 @@ length, startup stops with an error.
   IP address. Each recognised browser has its own limit of 10, even when the shared limits are reached. Setup and
   sign-in issue a signed device cookie valid for 365 days. It survives sign-out and passphrase changes, grants no
   access on its own and is invalidated by `mynetwork passphrase reset`.
-- Sign-out clears cached personal data and recent searches. Unsent captures stay on the device for upload after the next sign-in.
+- Signing out returns all tabs to sign-in and clears unsaved edits, cached personal data and recent searches.
+  Unsent captures stay on the device for upload after the next sign-in.
+- If your session expires, sign in again in the same tab to continue editing, then press Save again.
+  Reloading or closing the tab loses those edits. The sign-in address omits search text and AI questions.
 - API requests authenticated by session cookie require `Sec-Fetch-Site` to be `same-origin` or `none`,
   except for GET, HEAD and OPTIONS. This includes read-only POSTs and logout with a session cookie.
   If the header is absent, `Origin` must name a recognized host. This check skips bearer-token requests,

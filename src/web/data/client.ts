@@ -38,12 +38,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 // This also covers uploads, previews and downloads outside TanStack Query.
+export const SESSION_EXPIRED = "my-network-session-expired";
 export const SESSION_ENDED = "my-network-session-ended";
 
 /** Turns a non-2xx answer into an `ApiError`, reading the server's `{ error }` body when present. */
 export function errorFromResponse(status: number, body: unknown, headers?: Headers): ApiError {
 	if (status === 401 && typeof window !== "undefined") {
-		window.dispatchEvent(new Event(SESSION_ENDED));
+		window.dispatchEvent(new Event(SESSION_EXPIRED));
 	}
 	const error = isRecord(body) && isRecord(body.error) ? body.error : undefined;
 	// The API sends delay-seconds in both places. HEAD responses have no JSON body.

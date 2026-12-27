@@ -28,7 +28,8 @@ export function signInError(t: TranslateFn, error: Error, supabase: boolean): st
 export function Login() {
 	const t = useT();
 	const client = useQueryClient();
-	const session = useQuery({ queryKey: queryKeys.session, queryFn: () => sessionApi.get() });
+	// AuthGate owns the session check. Mounting Login after a 401 must not start a second one.
+	const session = useQuery<SessionState>({ queryKey: queryKeys.session, enabled: false });
 	const supabase = session.data?.loginMethod === "supabase";
 	const [email, setEmail] = useState("");
 	const [passphrase, setPassphrase] = useState("");

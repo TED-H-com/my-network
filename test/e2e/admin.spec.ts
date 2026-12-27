@@ -244,7 +244,7 @@ test("change passphrase, sign out and sign in again", async ({ page, installatio
 	await expect(page).toHaveURL(/\/login/);
 	await page.getByLabel("通行密語").fill(next);
 	await button(page, "登入").click();
-	await expect(page).toHaveURL(/\/settings$/);
+	await expect(page).toHaveURL("/");
 	await check(page);
 });
 

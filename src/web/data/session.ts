@@ -1,9 +1,12 @@
 import {
 	type LoginRequest,
+	PEOPLE_SORTS,
+	reviewQuerySchema,
 	type SessionState,
 	type SetupRequest,
 	sessionStateSchema,
 } from "../../shared/api.ts";
+import { isId } from "../../shared/ids.ts";
 import { jsonBody, request, requestNoContent } from "./client.ts";
 
 /** Sign-in state, first-run setup and signing out. */
@@ -30,19 +33,59 @@ export function gateRedirect(
 ): string | null {
 	const onSetup = path === "/setup";
 	const onLogin = path === "/login";
-	if (state.authenticated) {
-		if (!onSetup && !onLogin) return null;
-		return safeNext(new URLSearchParams(search).get("next")) ?? "/";
-	}
+	const next = safeNext(new URLSearchParams(search).get("next"));
+	if (state.authenticated) return onSetup || onLogin ? (next ?? "/") : null;
 	if (state.setupRequired) return onSetup ? null : "/setup";
-	if (onLogin) return null;
-	const back = `${path}${search}`;
-	return back === "/" || onSetup ? "/login" : `/login?next=${encodeURIComponent(back)}`;
+	// Clean old bookmarks and history entries as well as redirects we generate ourselves.
+	const back = onLogin ? next : safeNext(path + search);
+	const login = !back || back === "/" ? "/login" : `/login?next=${encodeURIComponent(back)}`;
+	return path + search === login ? null : login;
 }
 
-/** A `next` address is followed only when it stays inside the app. */
+const sections = new Set([
+	"regionTitle",
+	"ai",
+	"google",
+	"face",
+	"tokens",
+	"devices",
+	"pass",
+	"calendar",
+	"storage",
+]);
+
+/** Allow navigation choices only. Even an allowed name can be supplied with arbitrary text. */
+function keepParameter(key: string, value: string): boolean {
+	switch (key) {
+		case "section":
+			return sections.has(value);
+		case "panel":
+			return value === "usage";
+		case "kind":
+			return reviewQuerySchema.shape.kind.safeParse(value).success;
+		case "sort":
+			return PEOPLE_SORTS.some((sort) => sort === value);
+		case "self":
+			return ["1", "exclude", "include", "only"].includes(value);
+		case "id":
+		case "mergedRole":
+		case "mergeId":
+		case "mergeOrg":
+			return isId(value);
+		default:
+			return false;
+	}
+}
+
+/** Filter both before writing a login URL and before following a supplied return address. */
 export function safeNext(next: string | null): string | null {
-	if (next === null || !next.startsWith("/") || next.startsWith("//")) return null;
-	if (next.startsWith("/login") || next.startsWith("/setup")) return null;
-	return next;
+	if (!next?.startsWith("/") || next.startsWith("//") || next.includes("\\")) return null;
+	const url = new URL(`https://app.invalid${next}`);
+	const path = url.pathname;
+	if (path.startsWith("//") || path.startsWith("/login") || path.startsWith("/setup")) return null;
+	const params = new URLSearchParams();
+	for (const [key, value] of url.searchParams) {
+		if (keepParameter(key, value)) params.set(key, value);
+	}
+	return params.size ? `${path}?${params}` : path;
 }
