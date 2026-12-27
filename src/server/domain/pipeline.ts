@@ -8,7 +8,7 @@ import type { LlmImage } from "../ai/types.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
-import { isPostgres } from "../db/util.ts";
+import { isPostgres, startupTransaction } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
 import { draftFromQr, readCard } from "../extract/read.ts";
 import { detectWith } from "../imaging/detect.ts";
@@ -611,79 +611,98 @@ export interface Reconciliation {
 	prepare: number;
 	/** Cards queued again for reading. */
 	read: number;
-	/** Cards marked as failed because their job had been given up. */
+	/** Cards still waiting after their job ended. */
 	failed: number;
 	/** Whether a search for faces in older photos was queued. */
 	faces: boolean;
 }
 
+type CardStep = "prepare" | "read";
+
+function waitingCards(db: Queryable, kind: CardStep) {
+	const cards = db.selectFrom("card").select(["id", "image_rev"]);
+	if (kind === "prepare") return cards.where("process_status", "in", ["queued", "running"]);
+	return cards
+		.where("status", "=", "draft")
+		.where("process_status", "=", "ready")
+		.where("extraction_status", "in", ["pending", "running"]);
+}
+
+async function settle(
+	tx: Queryable,
+	at: string,
+	kind: CardStep,
+	card: Pick<CardTable, "id" | "image_rev">,
+): Promise<CardStep | "failed" | null> {
+	// The handler commits the card before the worker calls completeJob or, on a throw,
+	// failJob (retry or give up). Under the SQLite writer or Postgres installation lock
+	// we therefore see the new card state or a still-active job. Lock the Postgres row
+	// too, since single-statement card updates can bypass the installation lock.
+	let current = waitingCards(tx, kind)
+		.where("id", "=", card.id)
+		.where("image_rev", "=", card.image_rev);
+	if (isPostgres(tx)) current = current.forUpdate();
+	if ((await current.executeTakeFirst()) === undefined) return null;
+
+	const key = cardJobKey(kind, card.id, card.image_rev);
+	if ((await findActiveJob(tx, key)) !== null) return null;
+	const last = await tx
+		.selectFrom("job")
+		.select(["status", "last_error"])
+		.where("dedupe_key", "=", key)
+		.orderBy("id", "desc")
+		.limit(1)
+		.executeTakeFirst();
+	if (last === undefined) {
+		const enqueue = kind === "prepare" ? enqueuePrepare : enqueueRead;
+		const job = await enqueue(tx, at, card.id, card.image_rev);
+		return job.created ? kind : null;
+	}
+
+	// A done job with the card still waiting is inconsistent. Make it retryable by
+	// the owner instead of silently repeating imaging or a potentially paid reading.
+	const why = formatFailure({
+		code: "internal",
+		reason: last.status === "done" ? null : "gave_up",
+		message:
+			last.status === "done"
+				? "The job finished but the card is still waiting"
+				: last.last_error || "The work was interrupted every time",
+	});
+	await tx
+		.updateTable("card")
+		.set(
+			kind === "prepare"
+				? { process_status: "failed", process_error: why, updated_at: at }
+				: { extraction_status: "failed", extraction_error: why, updated_at: at },
+		)
+		.where("id", "=", card.id)
+		.execute();
+	return "failed";
+}
+
 /**
  * Makes the queue agree with the cards. Normally it does: a card and its job are written in one
  * transaction. They part ways when a process dies on every attempt and the queue gives the job
- * up without its handler ever recording why. Then the card would wait for ever; here it is
- * queued again, or marked as failed if the queue has already given up on exactly this work.
+ * up without its handler ever recording why. Recover missing jobs and report terminal ones.
  */
 export async function reconcileCards(ctx: AppContext): Promise<Reconciliation> {
-	const at = now(ctx);
 	const result: Reconciliation = { prepare: 0, read: 0, failed: 0, faces: false };
 
-	const settle = async (
-		kind: "prepare" | "read",
-		card: { id: string; image_rev: number },
-	): Promise<void> => {
-		const key = cardJobKey(kind, card.id, card.image_rev);
-		if ((await findActiveJob(ctx.db, key)) !== null) return;
-		const last = await ctx.db
-			.selectFrom("job")
-			.select(["status", "last_error"])
-			.where("dedupe_key", "=", key)
-			.orderBy("id", "desc")
-			.limit(1)
-			.executeTakeFirst();
-		if (last?.status === "failed") {
-			const why = formatFailure({
-				code: "internal",
-				reason: "gave_up",
-				message: last.last_error === "" ? "The work was interrupted every time" : last.last_error,
-			});
-			await patchCard(
-				ctx,
-				card.id,
-				card.image_rev,
-				kind === "prepare"
-					? { process_status: "failed", process_error: why }
-					: { extraction_status: "failed", extraction_error: why },
-			);
-			result.failed += 1;
-			return;
+	for (const kind of ["prepare", "read"] as const) {
+		const cards = await waitingCards(ctx.db, kind).orderBy("id").execute();
+		for (const card of cards) {
+			const outcome = await startupTransaction(ctx.db, (tx) => settle(tx, now(ctx), kind, card));
+			if (outcome === null) continue;
+			result[outcome] += 1;
+			if (outcome === "failed") ctx.events.publish({ type: "card", cardId: card.id });
 		}
-		if (kind === "prepare") await enqueuePrepare(ctx.db, at, card.id, card.image_rev);
-		else await enqueueRead(ctx.db, at, card.id, card.image_rev);
-		result[kind] += 1;
-	};
-
-	const unprepared = await ctx.db
-		.selectFrom("card")
-		.select(["id", "image_rev"])
-		.where("process_status", "in", ["queued", "running"])
-		.orderBy("id")
-		.execute();
-	for (const card of unprepared) await settle("prepare", card);
-
-	const unread = await ctx.db
-		.selectFrom("card")
-		.select(["id", "image_rev"])
-		.where("status", "=", "draft")
-		.where("process_status", "=", "ready")
-		.where("extraction_status", "in", ["pending", "running"])
-		.orderBy("id")
-		.execute();
-	for (const card of unread) await settle("read", card);
+	}
 
 	if (ctx.faces !== null) {
 		const unseen = await unseenByFaceModels(ctx.db, ctx.faces.model);
 		if (unseen.photos.length > 0 || unseen.images.length > 0) {
-			await enqueueFaceBackfill(ctx.db, at);
+			await enqueueFaceBackfill(ctx.db, now(ctx));
 			result.faces = true;
 		}
 	}
