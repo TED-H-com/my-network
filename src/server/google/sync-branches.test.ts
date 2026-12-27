@@ -127,6 +127,23 @@ it("reuses the send's deletion question on a full receive", async () => {
 	expect(await link(personId)).toEqual(original);
 });
 
+it("drops the shared contact from the deletion question when Google deletes the survivor", async () => {
+	const { ctx, control, resourceName } = await setup();
+	const keeper = await add(person(ching));
+	expect(await send()).toMatchObject({ created: 1 });
+	const survivor = (await link(keeper)).resource_name;
+	control.google.fold(resourceName, survivor);
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const { row, payload } = await question("google_deleted");
+	expect(payload.mergedWith).toEqual({ personId: keeper, resourceName: survivor });
+
+	control.google.deleteContact(survivor);
+	expect(await receive()).toMatchObject({ deleted: 2 });
+	const refreshed = await getReviewRow(ctx.db, row.id);
+	expect(refreshed.status).toBe("open");
+	expect(reviewPayload(refreshed, "google_deleted")).toEqual({ resourceName });
+});
+
 it("selects nobody when the saved tag list is empty", async () => {
 	const { ctx, control } = fixture();
 	await add();
@@ -239,12 +256,19 @@ async function restoreSharedLink() {
 	const shared = await question("google_deleted");
 	expect(shared.payload.mergedWith).toEqual({ personId: keeper, resourceName });
 	// A shared reference is checked against the local owner after the Google read.
-	const afterLookup = (action: () => Promise<unknown>) =>
-		afterRead(
-			([row]) => row?.resource_name === resourceName && Object.keys(row).length === 1,
+	const afterLookup = (action: () => Promise<unknown>) => {
+		// A deletion answer also reads the other person's name before calling Google.
+		const before = calls("/v1/people:batchGet").length;
+		return afterRead(
+			([row]) =>
+				row?.resource_name === resourceName &&
+				Object.keys(row).length === 1 &&
+				calls("/v1/people:batchGet").length > before,
 			action,
 		);
-	return { ...fixture(), personId, keeper, resourceName, shared, afterLookup };
+	};
+	const stop = { action: "google_deleted", decision: "stop", ...shared.payload } as const;
+	return { ...fixture(), personId, keeper, resourceName, shared, stop, afterLookup };
 }
 
 it("skips a restored shared link if its owner is deleted during lookup", async () => {
@@ -254,6 +278,45 @@ it("skips a restored shared link if its owner is deleted during lookup", async (
 	expect(await send(worker)).toMatchObject({ skipped: 2, created: 0, updated: 0, conflicts: 0 });
 	expect(control.google.contacts.get(resourceName)).toEqual(before);
 	expect((await question("google_deleted")).row).toEqual(shared.row);
+});
+
+it("leaves the deletion question open when the shared contact loses its owner during Stop", async () => {
+	const { ctx, keeper, personId, afterLookup, shared, stop } = await restoreSharedLink();
+	const original = await link(personId);
+	const answering = afterLookup(() => deletePerson(ctx, keeper, { deleteCards: false }, "owner"));
+	await expect(answerGoogle(answering, shared.row, stop)).rejects.toMatchObject({
+		code: "conflict",
+	});
+	expect(await getReviewRow(ctx.db, shared.row.id)).toEqual(shared.row);
+	expect(await link(personId)).toEqual(original);
+});
+
+it("retargets a stale deletion question when the replacement contact disappears", async () => {
+	const { ctx, keeper, personId, resourceName, afterLookup, control, advance, shared, stop } =
+		await restoreSharedLink();
+	await archivePerson(ctx, keeper, "owner");
+	control.google.deleteContact(resourceName);
+	const answering = afterLookup(async () => {
+		// While the old answer is waiting to report the missing shared contact,
+		// a new lease holder detects the deletion and the owner stops sending.
+		advance(46_000);
+		expect(await send()).toMatchObject({ conflicts: 1 });
+		const { row, payload } = await question("google_deleted");
+		await answerGoogle(ctx, row, { action: "google_deleted", decision: "stop", ...payload });
+	});
+	await expect(answerGoogle(answering, shared.row, stop)).rejects.toMatchObject({
+		code: "conflict",
+	});
+	// The late answer reopened the old question even though the link was stopped.
+	await sendAgainGoogle(ctx, { personId, resourceName: stop.resourceName });
+	expect(await send()).toMatchObject({ created: 1 });
+	const replacement = (await link(personId)).resource_name;
+	expect(replacement).not.toBe(stop.resourceName);
+	expect((await question("google_deleted")).payload).toEqual({ resourceName: stop.resourceName });
+
+	control.google.deleteContact(replacement);
+	expect(await receive()).toMatchObject({ deleted: 1 });
+	expect((await question("google_deleted")).payload).toEqual({ resourceName: replacement });
 });
 
 it("rolls back a stale Stop when a replacement reuses the deletion question", async () => {
@@ -305,6 +368,33 @@ it("rejects Send again when a merge transfers the stopped link", async () => {
 	).toEqual([]);
 });
 
+it("rejects an old Send again after the renamed contact has been stopped again", async () => {
+	const { ctx, control, personId, resourceName, row, answer, advance } = await missing();
+	await answerGoogle(ctx, row, answer);
+	control.google.edit(resourceName, {});
+	const renamed = control.google.rename(resourceName);
+	const before = calls("/v1/people:batchGet").length;
+	const resuming = afterRead(
+		() => calls("/v1/people:batchGet").length > before,
+		async () => {
+			// A new lease holder follows the rename, then the owner stops the new name.
+			advance(46_000);
+			await sendAgainGoogle(ctx, { personId, resourceName });
+			control.google.deleteContact(renamed);
+			expect(await send()).toMatchObject({ conflicts: 1 });
+			const current = await question("google_deleted");
+			await answerGoogle(ctx, current.row, { ...answer, resourceName: renamed });
+			control.google.edit(renamed, {});
+		},
+	);
+	await expect(sendAgainGoogle(resuming, { personId, resourceName })).rejects.toMatchObject({
+		code: "conflict",
+	});
+	expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toMatchObject([
+		{ person_id: personId, resource_name: renamed, deleted_in_google: 1 },
+	]);
+});
+
 it.each(["restored", "missing"])(
 	"preserves the archive dismissal when answering a deletion for a %s contact",
 	async (state) => {
@@ -352,18 +442,25 @@ it("rejects a deletion answer if a merge takes the link after the question is re
 	expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
 });
 
-it("refuses Send mine if the person is archived after reading the link", async () => {
-	const { ctx, row, answer, resourceName, personId } = await conflict();
-	const previous = await link(personId);
-	const answering = afterRead(
-		([result]) => result?.resource_name === resourceName,
-		() => archivePerson(ctx, personId, "owner"),
-	);
-	await expect(answerGoogle(answering, row, answer)).rejects.toMatchObject({ code: "conflict" });
-	expect(updates()).toHaveLength(0);
-	expect(await link(personId)).toEqual(previous);
-	expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
-});
+it.each(["present", "missing"])(
+	"refuses Send mine before label lookup or update for an archived person with a %s Google contact",
+	async (state) => {
+		const { ctx, control, row, answer, resourceName, personId } = await conflict();
+		if (state === "missing") control.google.deleteContact(resourceName);
+		const previous = await link(personId);
+		const labels = () => calls("/v1/contactGroups").filter((r) => r.method === "GET");
+		const before = labels().length;
+		const answering = afterRead(
+			([result]) => result?.resource_name === resourceName,
+			() => archivePerson(ctx, personId, "owner"),
+		);
+		await expect(answerGoogle(answering, row, answer)).rejects.toMatchObject({ code: "conflict" });
+		expect(updates().filter((r) => r.method === "POST")).toHaveLength(0);
+		expect(labels()).toHaveLength(before);
+		expect(await link(personId)).toEqual(previous);
+		expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
+	},
+);
 
 it("resolves a superseded conflict without writing when Google now agrees", async () => {
 	const { ctx, row, answer, control, resourceName } = await conflict();
