@@ -58,7 +58,6 @@ export const DESCRIPTIVE_TAG_CATEGORIES = [
 	"region",
 	"expertise",
 ] as const satisfies readonly TagCategory[];
-export type DescriptiveTagCategory = (typeof DESCRIPTIVE_TAG_CATEGORIES)[number];
 
 /** Relationship tags created on first start so the owner has the usual choices ready. */
 export const DEFAULT_RELATIONSHIP_TAGS: readonly string[] = ["客戶", "供應商", "合作夥伴", "朋友"];

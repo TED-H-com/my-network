@@ -12,7 +12,7 @@ import type { Identity } from "./model.ts";
  */
 
 /** Why two records look like the same person. */
-export const MATCH_REASONS = [
+const MATCH_REASONS = [
 	"email",
 	"mobile",
 	"phone",
@@ -33,7 +33,7 @@ export const personCandidateSchema = z.object({
 export type PersonCandidate = z.infer<typeof personCandidateSchema>;
 
 /** Values the AI marked as not confidently readable on a card. */
-export const fieldUncertainPayloadSchema = z.object({
+const fieldUncertainPayloadSchema = z.object({
 	fields: z.array(
 		z.object({
 			path: z.string(),
@@ -46,7 +46,7 @@ export const fieldUncertainPayloadSchema = z.object({
 export type FieldUncertainPayload = z.infer<typeof fieldUncertainPayloadSchema>;
 
 /** A card that may belong to someone already stored, or two stored people who may be one. */
-export const duplicatePersonPayloadSchema = z.discriminatedUnion("scope", [
+const duplicatePersonPayloadSchema = z.discriminatedUnion("scope", [
 	z.object({
 		scope: z.literal("card"),
 		candidates: z.array(personCandidateSchema),
@@ -68,13 +68,13 @@ export const faceMatchPayloadSchema = z.object({
 });
 export type FaceMatchPayload = z.infer<typeof faceMatchPayloadSchema>;
 
-export const tagSuggestionPayloadSchema = z.object({
+const tagSuggestionPayloadSchema = z.object({
 	tags: z.array(extractedTagSchema),
 });
 export type TagSuggestionPayload = z.infer<typeof tagSuggestionPayloadSchema>;
 
 /** A card that disagrees with a role already stored for the person. */
-export const titleHistoryPayloadSchema = z.object({
+const titleHistoryPayloadSchema = z.object({
 	/** Ordered with change-log IDs, even when a refreshed question retains its ID. */
 	revision: z.string().optional(),
 	identityId: z.string(),

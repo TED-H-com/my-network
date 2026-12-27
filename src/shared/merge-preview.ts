@@ -27,7 +27,7 @@ const sameText = (a: string, b: string) => matchKey(a) !== "" && matchKey(a) ===
 const isVoiceLine = (kind: Detail["kind"]) => kind === "mobile" || kind === "phone";
 
 /** The same detail filed twice. The same number with another extension is another desk. */
-export function sameContact(a: Detail, b: Detail): boolean {
+function sameContact(a: Detail, b: Detail): boolean {
 	if (a.kind !== b.kind && !(isVoiceLine(a.kind) && isVoiceLine(b.kind))) return false;
 	if (a.kind === "address") return sameText(a.value, b.value) || sameText(latin(a), latin(b));
 	if (a.normalized !== "" && b.normalized !== "") {
