@@ -14,6 +14,7 @@ import { Select } from "../../src/web/ui/Select.tsx";
 import { TextField } from "../../src/web/ui/TextField.tsx";
 import { copy as c, type Translate } from "./copy.ts";
 import { people } from "./data/people.ts";
+import type { Locale } from "./Screens.tsx";
 
 function download(text: string, filename: string, type: string) {
 	const link = document.createElement("a");
@@ -54,18 +55,104 @@ function fields(person: PersonDetail, role: Identity) {
 		[c.address, c.latin, address, "valueLatin"],
 	] as const;
 }
+
 const colours = ["#1e3a8a", "#11645f", "#334155", "#8d391f", "#592a8e"];
 
-export function Designer({ t, language }: { t: Translate; language: UiLanguage }) {
-	const [records, setRecords] = useState(people);
-	const [personIndex, setPerson] = useState(0);
-	const [roleIndex, setRole] = useState(0);
+function Palette({
+	t,
+	accent,
+	setAccent,
+}: {
+	t: Translate;
+	accent: string;
+	setAccent: (colour: string) => void;
+}) {
+	return (
+		<fieldset className="palette">
+			<legend>{t(c.accent)}</legend>
+			{colours.map((colour) => (
+				<button
+					type="button"
+					aria-label={`${t(c.accent)} ${colour}`}
+					aria-pressed={accent === colour}
+					key={colour}
+					onClick={() => setAccent(colour)}
+				>
+					<span style={{ backgroundColor: colour }}>
+						{accent === colour && <Check size={18} />}
+					</span>
+				</button>
+			))}
+			<input
+				type="color"
+				aria-label={t(c.custom)}
+				value={accent}
+				onChange={(e) => setAccent(e.target.value)}
+			/>
+		</fieldset>
+	);
+}
+
+function CardPreview({
+	t,
+	language,
+	card,
+	payload,
+}: Locale & { card: ReturnType<typeof renderDigitalCard>; payload: string }) {
+	const { svg, overflow, qr } = card;
+	const omitted = Object.entries(c.omissions)
+		.filter(([key]) => qr.slice(8).split(",").includes(key))
+		.map(([, name]) => t(name));
+	return (
+		<>
+			<div
+				className="preview"
+				role="img"
+				aria-label={t(c.preview)}
+				// biome-ignore lint/security/noDangerouslySetInnerHtml: renderCardSvg escapes XML text and validates attributes.
+				dangerouslySetInnerHTML={{ __html: svg }}
+			/>
+			<div aria-live="polite" className="text-sm">
+				{overflow.length > 0 && (
+					<p className="my-2 text-warning-700">
+						{t(c.overflow)} — {overflow.join(" · ")}
+					</p>
+				)}
+				<p className="my-3" data-qr={qr}>
+					{qr === "none"
+						? t(c.none)
+						: qr === "full"
+							? t(c.full)
+							: `${t(c.reduced)} — ${omitted.join(language === "en" ? ", " : "、")}`}
+				</p>
+			</div>
+			<div className="flex flex-wrap gap-2">
+				<Button leadingIcon={Download} onClick={() => download(svg, "card.svg", "image/svg+xml")}>
+					{t(c.download)} SVG
+				</Button>
+				<Button
+					leadingIcon={Download}
+					variant="secondary"
+					onClick={() => download(payload, "contact.vcf", "text/vcard")}
+				>
+					{t(c.download)} .vcf
+				</Button>
+			</div>
+		</>
+	);
+}
+
+function CardOutput({
+	t,
+	language,
+	person,
+	role,
+}: Locale & { person: PersonDetail; role: Identity }) {
 	const [template, setTemplate] = useState<CardSvgQuery["template"]>("classic");
 	const [script, setScript] = useState<CardSvgQuery["script"]>("both");
 	const [size, setSize] = useState<CardSvgQuery["size"]>("90x54");
 	const [lang, setLang] = useState<UiLanguage>();
 	const [accent, setAccent] = useState("#1e3a8a");
-	const { person, role } = selected(records, personIndex, roleIndex);
 	const options = {
 		template,
 		script,
@@ -74,11 +161,67 @@ export function Designer({ t, language }: { t: Translate; language: UiLanguage }
 		language: lang ?? language,
 		productId: "-//My Network//0.1.0//EN",
 	};
-	const { svg, overflow, qr, qrText } = renderDigitalCard(person, role.id, options);
-	const payload = qrText || digitalCardOf(person, role.id, options).qrText;
-	const omitted = Object.entries(c.omissions)
-		.filter(([key]) => qr.slice(8).split(",").includes(key))
-		.map(([, name]) => t(name));
+	const card = renderDigitalCard(person, role.id, options);
+	const payload = card.qrText || digitalCardOf(person, role.id, options).qrText;
+	return (
+		<div className="output">
+			<div className="customize">
+				<div className="controls">
+					<SegmentedControl
+						ariaLabel={t(c.template)}
+						options={CARD_TEMPLATES.map((value) => ({ value, label: t(c[value]) }))}
+						value={template}
+						onChange={setTemplate}
+					/>
+					<SegmentedControl
+						ariaLabel={t(c.script)}
+						options={
+							[
+								{ value: "both", label: t(c.both) },
+								{ value: "local", label: t(c.local) },
+								{ value: "latin", label: t(c.latin) },
+							] as const
+						}
+						value={script}
+						onChange={setScript}
+					/>
+					<Select
+						label={t(c.language)}
+						value={lang ?? language}
+						onValueChange={(value) => setLang(UI_LANGUAGES.find((l) => l === value))}
+						options={[
+							{ value: "zh-TW", label: "繁體中文" },
+							{ value: "en", label: "English" },
+						]}
+					/>
+					<Select
+						label={t(c.size)}
+						value={size}
+						onValueChange={(value) => setSize(value as CardSvgQuery["size"])}
+					>
+						{Object.entries(CARD_SIZES_MM).map(([key, { width, height }]) => (
+							<option key={key} value={key}>
+								{width} × {height} mm
+							</option>
+						))}
+					</Select>
+				</div>
+				<Palette t={t} accent={accent} setAccent={setAccent} />
+				<CardPreview t={t} language={language} card={card} payload={payload} />
+			</div>
+			<div className="payload">
+				<h3 className="mt-5">{t(card.qrText ? c.payload : c.fallback)}</h3>
+				<pre className="mt-2 rounded-control bg-surface p-4 text-xs">{payload}</pre>
+			</div>
+		</div>
+	);
+}
+
+export function Designer({ t, language }: Locale) {
+	const [records, setRecords] = useState(people);
+	const [personIndex, setPerson] = useState(0);
+	const [roleIndex, setRole] = useState(0);
+	const { person, role } = selected(records, personIndex, roleIndex);
 	function edit(index: number, value: string) {
 		const next = structuredClone(records);
 		const choice = selected(next, personIndex, roleIndex);
@@ -142,113 +285,7 @@ export function Designer({ t, language }: { t: Translate; language: UiLanguage }
 							})}
 						</div>
 					</div>
-					<div className="output">
-						<div className="customize">
-							<div className="controls">
-								<SegmentedControl
-									ariaLabel={t(c.template)}
-									options={CARD_TEMPLATES.map((value) => ({ value, label: t(c[value]) }))}
-									value={template}
-									onChange={setTemplate}
-								/>
-								<SegmentedControl
-									ariaLabel={t(c.script)}
-									options={
-										[
-											{ value: "both", label: t(c.both) },
-											{ value: "local", label: t(c.local) },
-											{ value: "latin", label: t(c.latin) },
-										] as const
-									}
-									value={script}
-									onChange={setScript}
-								/>
-								<Select
-									label={t(c.language)}
-									value={lang ?? language}
-									onValueChange={(value) => setLang(UI_LANGUAGES.find((l) => l === value))}
-									options={[
-										{ value: "zh-TW", label: "繁體中文" },
-										{ value: "en", label: "English" },
-									]}
-								/>
-								<Select
-									label={t(c.size)}
-									value={size}
-									onValueChange={(value) => setSize(value as CardSvgQuery["size"])}
-								>
-									{Object.entries(CARD_SIZES_MM).map(([key, { width, height }]) => (
-										<option key={key} value={key}>
-											{width} × {height} mm
-										</option>
-									))}
-								</Select>
-							</div>
-							<fieldset className="palette">
-								<legend>{t(c.accent)}</legend>
-								{colours.map((colour) => (
-									<button
-										type="button"
-										aria-label={`${t(c.accent)} ${colour}`}
-										aria-pressed={accent === colour}
-										key={colour}
-										onClick={() => setAccent(colour)}
-									>
-										<span style={{ backgroundColor: colour }}>
-											{accent === colour && <Check size={18} />}
-										</span>
-									</button>
-								))}
-								<input
-									type="color"
-									aria-label={t(c.custom)}
-									value={accent}
-									onChange={(e) => setAccent(e.target.value)}
-								/>
-							</fieldset>
-
-							<div
-								className="preview"
-								role="img"
-								aria-label={t(c.preview)}
-								// biome-ignore lint/security/noDangerouslySetInnerHtml: renderCardSvg escapes XML text and validates attributes.
-								dangerouslySetInnerHTML={{ __html: svg }}
-							/>
-							<div aria-live="polite" className="text-sm">
-								{overflow.length > 0 && (
-									<p className="my-2 text-warning-700">
-										{t(c.overflow)} — {overflow.join(" · ")}
-									</p>
-								)}
-								<p className="my-3" data-qr={qr}>
-									{qr === "none"
-										? t(c.none)
-										: qr === "full"
-											? t(c.full)
-											: `${t(c.reduced)} — ${omitted.join(language === "en" ? ", " : "、")}`}
-								</p>
-							</div>
-							<div className="flex flex-wrap gap-2">
-								<Button
-									leadingIcon={Download}
-									onClick={() => download(svg, "card.svg", "image/svg+xml")}
-								>
-									{t(c.download)} SVG
-								</Button>
-								<Button
-									leadingIcon={Download}
-									variant="secondary"
-									onClick={() => download(payload, "contact.vcf", "text/vcard")}
-								>
-									{t(c.download)} .vcf
-								</Button>
-							</div>
-						</div>
-						<div className="payload">
-							<h3 className="mt-5">{t(qrText ? c.payload : c.fallback)}</h3>
-							<pre className="mt-2 rounded-control bg-surface p-4 text-xs">{payload}</pre>
-						</div>
-					</div>
+					<CardOutput t={t} language={language} person={person} role={role} />
 				</div>
 				<p className="mt-6 flex items-start gap-2 text-sm text-ink-secondary">
 					<ShieldCheck className="shrink-0 text-brand-700" size={20} />
