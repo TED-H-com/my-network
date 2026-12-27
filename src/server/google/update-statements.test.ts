@@ -99,8 +99,16 @@ it("batches renames and 200 questions, preserving open dates and reopening resol
 	expect(await send()).toMatchObject({ conflicts: 200, failed: 0 });
 	const reopened = await questions();
 	expect(reopened).toEqual(
-		original.map((row) =>
-			row.kind === "google_conflict" ? { ...row, created_at: ctx.now().toISOString() } : row,
-		),
+		original.map((row, index) => {
+			if (row.kind !== "google_conflict") return row;
+			const payload = JSON.parse(row.payload_json);
+			const revision = JSON.parse(reopened[index]?.payload_json ?? "{}").revision;
+			expect(revision > payload.revision).toBe(true);
+			return {
+				...row,
+				created_at: ctx.now().toISOString(),
+				payload_json: JSON.stringify({ ...payload, revision }),
+			};
+		}),
 	);
 });

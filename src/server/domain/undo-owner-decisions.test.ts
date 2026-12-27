@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
-import { embedding, insertFace } from "../../../test/helpers/faces.ts";
+import { embedding, insertFace, insertPhoto } from "../../../test/helpers/faces.ts";
 import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { fillRoleCards } from "../../../test/helpers/merge-cards.ts";
@@ -16,8 +16,8 @@ import { mergeLimits, previewMergeLimit } from "../../shared/merge-preview.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
 import { createCard } from "./cards.ts";
-import { confirmCard } from "./confirm.ts";
-import { applyFaceDecision, setAvatar } from "./faces.ts";
+import { confirmCard, detachCard, resolveTitleHistory } from "./confirm.ts";
+import { applyFaceDecision, setAvatar, suggestForFace } from "./faces.ts";
 import { applyImport, previewImport } from "./import.ts";
 import { archivePerson, deletePerson, restorePerson } from "./lifecycle.ts";
 import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
@@ -1355,3 +1355,197 @@ it.runIf(TEST_DIALECT === "sqlite")(
 	},
 	120_000,
 );
+
+it("erases a face shortlist saved by a candidate merge when only the photographed card is deleted", async () => {
+	const source = await add("Source"),
+		keeper = await add("Keeper"),
+		owner = await add("Owner");
+	await insertFace(ctx, vec, { personId: source });
+	const cardId = await card();
+	const photoId = await insertPhoto(ctx, { cardId });
+	const faceId = await insertFace(ctx, vec, { photoId });
+	await suggestForFace(ctx.db, ctx.now().toISOString(), faceId);
+	const record = await merge(source, keeper);
+	expect(record.cardIds).toEqual([]);
+	expect(record.reviewChanges).toMatchObject([
+		{
+			before: { card_id: cardId, subject_key: reviewSubject.faceMatch(faceId) },
+			after: { payload_json: expect.stringContaining(keeper) },
+		},
+	]);
+	await confirm(cardId, owner, draft({ latin: "Owner" }, []));
+	await erase(owner);
+	const check = async () => {
+		const rows = (await logs()).filter(
+			(row) => row.group_id === record.mergeId && row.entity_type === "merge",
+		);
+		expect(rows).toHaveLength(1);
+		expect(JSON.parse(rows[0]?.after_json ?? "{}").reviewChanges).toEqual([]);
+		expect(
+			await ctx.db.selectFrom("review_item").selectAll().where("card_id", "=", cardId).execute(),
+		).toEqual([]);
+	};
+	await check();
+	await undo(source);
+	await check();
+});
+
+const introducer = async (cardId: string) =>
+	(
+		await ctx.db
+			.selectFrom("card")
+			.select("introducer_person_id")
+			.where("id", "=", cardId)
+			.executeTakeFirstOrThrow()
+	).introducer_person_id;
+
+it("erasing an undone source keeps the introducer of a card that stayed with the keeper", async () => {
+	const source = await add("Source"),
+		keeper = await add("Keeper"),
+		friend = await add("Friend");
+	const id = await card();
+	await confirm(id, source, draft({ latin: "Source" }, []));
+	await merge(source, keeper);
+	// The owner reassigns the card. It now belongs to the keeper, introduced by the friend.
+	await detachCard(ctx, id, { removeAdded: false }, actor);
+	await confirmCard(
+		ctx,
+		id,
+		{
+			draft: draft({ latin: "Keeper" }, []),
+			personId: keeper,
+			isSelf: false,
+			baseUpdatedAt: null,
+			faceIds: [],
+			relationship: relationship({ introducerPersonId: friend }),
+		},
+		actor,
+	);
+	expect(await undo(source)).toMatchObject({ skippedCardLinks: true });
+	// Merging the friend into the keeper clears the self-introduction. Undo restores it.
+	const later = await merge(friend, keeper);
+	expect(later.clearedIntroductions).toEqual([{ cardId: id, introducerId: friend }]);
+	expect(await introducer(id)).toBeNull();
+
+	await erase(source);
+	await undo(friend);
+	expect(await introducer(id)).toBe(friend);
+});
+
+it("erasing an undone source keeps the keeper's open question about a card that stayed with the keeper", async () => {
+	const source = await add("Source"),
+		keeper = await add("Keeper");
+	const id = await card();
+	await confirm(id, source, draft({ latin: "Source" }, []));
+	await merge(source, keeper);
+	await detachCard(ctx, id, { removeAdded: false }, actor);
+	await confirm(
+		id,
+		keeper,
+		draft({ latin: "Keeper" }, [], {
+			uncertain: [{ path: "person.name.latin", reason: "blurred" }],
+		}),
+	);
+	expect(await undo(source)).toMatchObject({ skippedCardLinks: true });
+	const question = () =>
+		ctx.db
+			.selectFrom("review_item")
+			.select(["kind", "status", "person_id", "card_id"])
+			.where("kind", "=", "field_uncertain")
+			.execute();
+	expect(await question()).toEqual([
+		{ kind: "field_uncertain", status: "open", person_id: keeper, card_id: id },
+	]);
+
+	await erase(source);
+	expect(await question()).toEqual([
+		{ kind: "field_uncertain", status: "open", person_id: keeper, card_id: id },
+	]);
+});
+
+it.each(["open", "answered"])(
+	"clears the merged department from the keeper's %s title question",
+	async (state) => {
+		const acme = (department = "") =>
+			identity({ latin: "Acme" }, [{ latin: "Lead" }], {
+				department: { local: "", latin: department },
+			});
+		const keeper = await add("Keeper", { identities: [acme()] });
+		const source = await add("Source", { identities: [acme("S Secret Dept")] });
+		await merge(source, keeper);
+		const role = (await get(keeper)).identities[0];
+		expect(role?.department.latin).toBe("S Secret Dept");
+		// A new card of the keeper prints another department for the combined role.
+		expect.assert(role);
+		await confirm(
+			await card(),
+			keeper,
+			draft({ latin: "Keeper" }, [
+				draftIdentity({ latin: "Acme" }, [{ latin: "Lead" }], {
+					identityId: role.id,
+					department: { local: "", latin: "Card Dept" },
+				}),
+			]),
+		);
+		const questions = () =>
+			ctx.db.selectFrom("review_item").selectAll().where("kind", "=", "title_history").execute();
+		const [item] = await questions();
+		expect.assert(item);
+		expect(item.payload_json).toContain("S Secret Dept");
+		if (state === "answered") await resolveTitleHistory(ctx, item.id, "keep_all", actor);
+		else {
+			const onward = await merge(keeper, await add("Destination"));
+			expect(JSON.stringify(onward.reviewChanges)).toContain("S Secret Dept");
+			await undo(keeper);
+		}
+		await undo(source);
+		if (state === "open") {
+			const fresh = await getReviewRow(ctx.db, item.id);
+			expect(fresh.status).toBe("open");
+			expect(JSON.parse(fresh.payload_json).department).toEqual({
+				stored: { local: "", latin: "" },
+				card: { local: "", latin: "Card Dept" },
+			});
+		}
+		await erase(source);
+		expect(JSON.stringify(await questions())).not.toContain("S Secret Dept");
+		expect(await historyText()).not.toContain("S Secret Dept");
+	},
+);
+
+it("keeps a refreshed card question and a face match for a portrait that stayed on undo", async () => {
+	const source = await add("Source"),
+		keeper = await add("Keeper"),
+		candidate = await add("Candidate");
+	const cardId = await card();
+	const photoId = await insertPhoto(ctx, { cardId });
+	const faceId = await insertFace(ctx, vec, { photoId });
+	const uncertain = (latin: string) =>
+		draft({ latin }, [], { uncertain: [{ path: "person.name.latin", reason: "blurred" }] });
+	await confirm(cardId, source, uncertain("Source"), [faceId]);
+	const record = await merge(source, keeper);
+	expect(record.faceIds).toContain(faceId);
+	expect(record.photoIds).toContain(photoId);
+	expect(record.reviewItemIds).toHaveLength(1);
+	await detachCard(ctx, cardId, { removeAdded: false }, actor);
+	await confirm(cardId, keeper, uncertain("Keeper"));
+	await insertFace(ctx, vec, { personId: candidate });
+	await suggestForFace(ctx.db, ctx.now().toISOString(), faceId);
+	expect(await undo(source)).toMatchObject({ skippedCardLinks: true });
+	await erase(source);
+	const rows = await ctx.db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("card_id", "=", cardId)
+		.where("status", "=", "open")
+		.orderBy("kind")
+		.execute();
+	expect(rows).toMatchObject([
+		{ kind: "face_match", subject_key: reviewSubject.faceMatch(faceId) },
+		{
+			kind: "field_uncertain",
+			id: record.reviewItemIds[0],
+			payload_json: expect.stringContaining("Keeper"),
+		},
+	]);
+});

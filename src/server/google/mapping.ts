@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { isDeepStrictEqual as equal } from "node:util";
 import type { CountryCode } from "libphonenumber-js/max";
 import { z } from "zod";
@@ -17,6 +17,8 @@ import {
 	matchesProjection,
 	owned,
 	type Pair,
+	parts,
+	same,
 } from "./entries.ts";
 import { type Field, type Fields, fieldNames, reviewKeys } from "./fields.ts";
 import type { ManagedGroups } from "./labels.ts";
@@ -64,7 +66,7 @@ function renderFields(person: PersonDetail, language: ExportLanguage) {
 	};
 	return { fields, labels, contactIds };
 }
-export function googlePerson(person: PersonDetail, language: ExportLanguage) {
+export function googlePerson(person: PersonDetail, language: ExportLanguage, masterKey?: Buffer) {
 	const tagIds = person.tags.map((tag) => tag.id).sort();
 	return {
 		id: person.id,
@@ -73,6 +75,9 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage) {
 		tagIds,
 		language,
 		edit: () => editFromDetail(person),
+		// Like render and edit, this stays out of serialized projections and review hashes.
+		agreedRows: (key: Field, value: unknown, current: Rows) =>
+			masterKey && agreedRows(masterKey, key, value, current),
 		render: (other: ExportLanguage) => renderFields(person, other).fields,
 	};
 }
@@ -127,6 +132,64 @@ export function readAgreement(key: Field, value: unknown) {
 			return;
 	}
 	return parsed.data;
+}
+
+// The master key stays outside the database. A separate key per redaction also
+// prevents linking equal values across contacts. Ignore Google-only metadata.
+function agreementDigest(masterKey: Buffer, salt: string, key: Exclude<Field, "memberships">) {
+	const secret = createHmac("sha256", masterKey)
+		.update(`mynetwork/google-agreement/v1/${salt}/${key}`)
+		.digest();
+	return (row: Fields) =>
+		createHmac("sha256", secret)
+			.update(JSON.stringify(parts(key, row)))
+			.digest("base64url");
+}
+
+const redactedAgreement = z.object({
+	salt: z.string(),
+	redacted: z.array(z.object({ digest: z.string(), managed: z.boolean() })),
+});
+
+export function redactAgreement(masterKey: Buffer, key: Field, value: unknown) {
+	const prior = readAgreement(key, value);
+	if (!prior || key === "memberships") return redactedAgreement.safeParse(value).data;
+	const salt = randomBytes(16).toString("base64url");
+	const digest = agreementDigest(masterKey, salt, key);
+	const pending = new Set(prior.mine.map((row, i) => prior.carried?.[i] ?? row));
+	const redacted = prior.google.map((row, i) => {
+		const match = [...pending].find((old) => same(key, old, row));
+		if (match) pending.delete(match);
+		const managed =
+			key === "names" || key === "biographies" ? i === 0 : !!match && !prior.keptPastJob;
+		return { digest: digest(row), managed };
+	});
+	return { salt, redacted };
+}
+
+// Only use values we can verify against the live copy. In particular an
+// unrelated Google-only row must never become a local deletion on undo.
+function agreedRows(masterKey: Buffer, key: Field, value: unknown, current: Rows) {
+	if (key === "memberships" || !asRecord(value)?.redacted) return;
+	const parsed = redactedAgreement.safeParse(value);
+	if (!parsed.success) return;
+	const { salt, redacted } = parsed.data;
+	const digest = agreementDigest(masterKey, salt, key);
+	const remaining = current.map(digest);
+	const mine: Rows = [],
+		google: Rows = [];
+	for (const [i, entry] of redacted.entries()) {
+		const index = remaining.indexOf(entry.digest);
+		const row = current[index];
+		if (!row || ((key === "names" || key === "biographies") && i !== index)) continue;
+		remaining[index] = "";
+		google.push(row);
+		if (entry.managed) mine.push(parts(key, row));
+	}
+	const carried =
+		(key === "organizations" || key === "nicknames") && mine[0] ? { 0: mine[0] } : undefined;
+	const prior = readAgreement(key, { mine, google, updateTime: null, carried });
+	return prior && { prior, missing: google.length !== redacted.length };
 }
 
 export function resource(row: Fields) {
@@ -262,7 +325,12 @@ export function compare(
 	const pairs = new Map<Field, Pair[]>();
 	let original: Mapped["fields"] | undefined;
 	for (const key of fieldNames) {
-		const stored = readAgreement(key, saved[key]);
+		const current = rows(remote, key);
+		const verified = mapped.agreedRows(key, saved[key], current);
+		const stored =
+			verified?.missing && (key === "names" || key === "biographies")
+				? undefined
+				: (verified?.prior ?? readAgreement(key, saved[key]));
 		const before = stored?.resend
 			? {
 					...stored,
@@ -273,11 +341,11 @@ export function compare(
 			: stored;
 		if (
 			before &&
+			!verified &&
 			equal(before.mine, mine[key]) &&
 			(key !== "memberships" || equal(before.tagIds, mapped.tagIds))
 		)
 			continue;
-		const current = rows(remote, key);
 		// Once the exact write is confirmed, its agreement is authoritative.
 		// The new rendering may no longer match the old Google identity.
 		const sent = attempted?.changed.find((change) => change.key === key);

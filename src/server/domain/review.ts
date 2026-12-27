@@ -80,7 +80,8 @@ export async function askReviewItem<K extends ReviewKind>(
 	item: NewReviewItem<K>,
 	options: { reopen?: boolean; activePair?: boolean } = {},
 ): Promise<{ id: string | null; asked: boolean }> {
-	let payload = JSON.stringify(reviewPayloadSchemas[item.kind].parse(item.payload));
+	const parsed = reviewPayloadSchemas[item.kind].parse(item.payload);
+	let payload = JSON.stringify(parsed);
 	const existing = await db
 		.selectFrom("review_item")
 		.select(["id", "status", "resolution_json", "payload_json"])
@@ -119,6 +120,12 @@ export async function askReviewItem<K extends ReviewKind>(
 	const retiredRole = item.kind === "duplicate_role" && resolution.reason === "person_unmerge";
 	if (existing.status !== "open" && !options.reopen && !reversed && !retiredRole)
 		return { id: null, asked: false };
+	if (
+		item.kind === "google_conflict" ||
+		item.kind === "google_update" ||
+		item.kind === "title_history"
+	)
+		payload = JSON.stringify({ ...parsed, revision: newId() });
 	if (pair) {
 		const { deferred } = reviewObject(existing.payload_json);
 		if (typeof deferred === "boolean") payload = JSON.stringify({ ...item.payload, deferred });

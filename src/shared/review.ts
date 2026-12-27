@@ -75,6 +75,8 @@ export type TagSuggestionPayload = z.infer<typeof tagSuggestionPayloadSchema>;
 
 /** A card that disagrees with a role already stored for the person. */
 export const titleHistoryPayloadSchema = z.object({
+	/** Ordered with change-log IDs, even when a refreshed question retains its ID. */
+	revision: z.string().optional(),
 	identityId: z.string(),
 	organization: bilingualSchema,
 	/** Set when the card prints a different department from the stored one. */
