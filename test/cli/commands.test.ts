@@ -23,7 +23,8 @@ import { seedCalibration } from "../helpers/calibration.ts";
 import { embedding, insertFace, insertPhoto } from "../helpers/faces.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { wangDaming } from "../helpers/people.ts";
-import { createTestRuntime, TEST_PG_URL, testSchema } from "../helpers/runtime.ts";
+import { createTestRuntime, TEST_DIALECT, TEST_PG_URL, testSchema } from "../helpers/runtime.ts";
+import { withSqliteWriter } from "../helpers/sqlite.ts";
 
 // Each test starts the CLI several times as a child process. On a busy four-core CI runner one start
 // can take seconds, so these tests get more time than the suite's default.
@@ -110,6 +111,16 @@ function storageEnv() {
 	}
 	return env;
 }
+
+it.skipIf(TEST_DIALECT !== "sqlite")("asks the owner to retry a busy CLI write", async () => {
+	await seed();
+	await withSqliteWriter(join(dir, "my-network.db"), async () => {
+		const result = await cli(["token", "create", "desk"], {}, 1);
+		expect(result.stderr.trim()).toBe(
+			"mynetwork: Another My Network process is writing to the database. Try again in a moment.",
+		);
+	});
+});
 
 it("scans contacts from the CLI, prints progress and counts only new questions", async () => {
 	const runtime = await createTestRuntime({}, {}, dir);

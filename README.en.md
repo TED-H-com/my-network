@@ -378,6 +378,7 @@ mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--che
 ```
 
 `mynetwork <command> --help` describes every option. In Docker, prefix with `docker compose exec my-network`.
+With SQLite, saving in the web app while `mynetwork import <file> --apply` is running may show a message that the database is busy and ask you to try again shortly.
 
 ## Configuration
 
