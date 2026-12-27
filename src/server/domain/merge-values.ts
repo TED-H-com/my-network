@@ -258,10 +258,11 @@ export function projectedValues(
 		if (summaryIds?.some((ids) => ids.some((id) => data.ids.has(id)))) return true;
 		const note = value.slice(0, noteLength);
 		if (data.note && contributionIndex(note, data.note) >= 0) return true;
-		const lines = value.slice(noteLength ?? 0).split("\n");
+		const summary = value.slice(noteLength ?? 0);
 		return (
-			roles.inSummary(lines, summaryIds) ||
-			lines.some((line) => {
+			// rolesSummary indents continuation lines of a role note by four spaces.
+			roles.inSummary(summary.split(/\n(?! {4})/), summaryIds) ||
+			summary.split("\n").some((line) => {
 				const start = line.indexOf(": ");
 				return start >= 0 && (unknownContacts || noteParts.has(line.slice(start + 2)));
 			})
