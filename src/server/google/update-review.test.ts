@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { googleFixture } from "../../../test/helpers/google.ts";
 import { person } from "../../../test/helpers/people.ts";
+import { held } from "../../../tools/mock-upstream/testkit.ts";
 import { newId } from "../../shared/ids.ts";
 import * as transactions from "../db/util.ts";
 import { archivePerson } from "../domain/lifecycle.ts";
@@ -247,6 +248,48 @@ async function mergeLinkedPair() {
 	await mergePeople(ctx, kept, extra, "owner");
 	return { extra, kept };
 }
+
+it.each(["present", "missing"])(
+	"keeps the question dismissed and the link intact when the keeper is archived during the Google read (extra %s)",
+	async (remote) => {
+		const { ctx, control, advance } = fixture();
+		const { extra, kept } = await mergeLinkedPair();
+		expect(await send()).toMatchObject({ error: null, failed: 0 });
+		const questions = ctx.db
+			.selectFrom("review_item")
+			.select(["person_id", "status", "resolution_json"])
+			.where("kind", "=", "google_merged");
+		expect(await questions.execute()).toMatchObject([{ person_id: kept, status: "open" }]);
+		const before = await link(extra);
+		if (remote === "missing") control.google.deleteContact(before.resource_name);
+
+		advance(1000);
+		const start = control.requests.length;
+		control.enqueue({}, {}, { hold: "contacts" });
+		const sending = send();
+		try {
+			await held(control, "contacts");
+			expect(control.requests.at(-1)?.path).toBe("/v1/people:batchGet");
+			await archivePerson(ctx, kept, "owner");
+		} finally {
+			control.release("contacts");
+		}
+		expect(await sending).toMatchObject({ error: null, failed: 0, skipped: 1, updated: 0 });
+		expect(control.requests.slice(start)).toMatchObject([
+			{ method: "POST", path: "/token", responseStatus: 200 },
+			{ method: "GET", path: "/v1/contactGroups", responseStatus: 200 },
+			{ method: "GET", path: "/v1/people:batchGet", responseStatus: 200 },
+		]);
+		expect(await questions.execute()).toEqual([
+			{
+				person_id: kept,
+				status: "dismissed",
+				resolution_json: JSON.stringify({ reason: "archived" }),
+			},
+		]);
+		await expect(link(extra)).resolves.toEqual(before);
+	},
+);
 
 async function mergeChain(depth: number) {
 	const { ctx } = fixture();
