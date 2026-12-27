@@ -6,6 +6,7 @@ import { personDetailSchema } from "../../src/shared/model.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { wangDaming } from "../helpers/people.ts";
 import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
+import { holdReply } from "./support/holdReply.ts";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
@@ -148,29 +149,23 @@ async function openCorrection(page: Page, { api, mock }: Installation) {
 	return { personId, field: page.getByRole("textbox", { name: /更正後的值/ }) };
 }
 
-test("a correction completed after leaving Review links to the updated contact", async ({
+test("a late Review correction opens the saved contact from cache without a refetch", async ({
 	page,
 	installation,
 }) => {
 	const { personId, field } = await openCorrection(page, installation);
 	await field.fill("Corrected");
-	const gate = pause();
-	const stored = pause();
-	await page.route(`**/api/people/${personId}`, async (route) => {
-		if (route.request().method() !== "PUT") return route.continue();
-		const response = await route.fetch();
-		expect(response.ok()).toBeTruthy();
-		stored.resolve();
-		await gate.promise;
-		await route.fulfill({ response });
-	});
-	await button(page, "儲存").click();
-	await stored.promise;
+	// Neither live updates nor following the link may supply the correction via a fresh GET.
+	const path = `/people/${personId}`;
+	await page.route(`**/api${path}`, (route) =>
+		route.request().method() === "GET" ? route.abort() : route.continue(),
+	);
+	const save = await holdReply(page, path, button(page, "儲存"), "PUT");
 	await page.locator('a[href="/people"]:visible').first().click();
 	await expect(page).toHaveURL("/people");
-	gate.resolve();
+	save.release();
 	const link = page.getByRole("status").getByRole("link", { name: "查看儲存結果" });
-	await expect(link).toHaveAttribute("href", `/people/${personId}`);
+	await expect(link).toHaveAttribute("href", path);
 	await expect(page).toHaveURL("/people");
 	await link.click();
 	await expect(page.getByRole("heading", { name: "Corrected" })).toBeVisible();
