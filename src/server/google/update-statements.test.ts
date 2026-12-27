@@ -59,7 +59,8 @@ it("uses at most two statements per transaction to send 200 changed contacts", a
 	const batches = traceWrites();
 	expect(await send()).toMatchObject({ updated: 200, failed: 0 });
 	const writes = batches();
-	expect(writes).toHaveLength(2);
+	// Expired delete keys and stopped extras, then one read and one apply for the batch.
+	expect(writes).toHaveLength(3);
 	for (const queries of writes) expect(queries.length).toBeLessThanOrEqual(2);
 });
 
@@ -76,9 +77,12 @@ it("batches renames and 200 questions, preserving open dates and reopening resol
 	const questions = () => ctx.db.selectFrom("review_item").selectAll().orderBy("id").execute();
 	const batches = traceWrites();
 	expect(await send()).toMatchObject({ conflicts: 200, failed: 0 });
-	// Ownership, rename and dismiss, two error stamps, two supersessions, three inserts.
-	expect(batches()).toHaveLength(1);
-	expect(batches()[0]?.length).toBeLessThanOrEqual(10);
+	// Expired delete keys and stopped extras first. Then ownership, rename and dismiss,
+	// two error stamps, two supersessions and three inserts.
+	const [cleanup, batch, ...rest] = batches();
+	expect(rest).toHaveLength(0);
+	expect(cleanup?.length).toBeLessThanOrEqual(2);
+	expect(batch?.length).toBeLessThanOrEqual(10);
 	const original = await questions();
 	expect(original).toHaveLength(200);
 	expect(original.filter((row) => row.kind === "google_deleted")).toHaveLength(100);

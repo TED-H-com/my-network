@@ -385,7 +385,7 @@ it("rejects a different account and forgets the receive result and token on star
 	await connect();
 	await expect(queueReceive(ctx)).rejects.toMatchObject({ code: "conflict" });
 	await startOverGoogle(ctx, { linkEmail, email: google.email });
-	expect(await state()).toEqual({ last: null, pending: 0, linkEmail: null });
+	expect(await state()).toEqual({ generation: 1, last: null, pending: 0, linkEmail: null });
 });
 it("shares the send lease and cancels during the first page without advancing the token", async () => {
 	const { ctx, control } = await setup();
@@ -468,7 +468,7 @@ it("keeps a reset made during a receive free of the old token and result", async
 	await startOverGoogle(ctx, { email, linkEmail: google.email });
 	await work;
 	expect((await getJob(ctx.db, id)).result).toMatchObject({ cancelled: true });
-	expect(await state()).toEqual({ linkEmail: null, pending: 0, last: null });
+	expect(await state()).toEqual({ generation: 1, linkEmail: null, pending: 0, last: null });
 	expect(await open()).toHaveLength(0);
 });
 it("refreshes on an etag race during Keep mine and dismisses a later reversion", async () => {
