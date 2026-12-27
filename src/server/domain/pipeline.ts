@@ -8,7 +8,7 @@ import type { LlmImage } from "../ai/types.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
-import { isPostgres, startupTransaction } from "../db/util.ts";
+import { isPostgres, startupTransaction, writeTransaction } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
 import { draftFromQr, readCard } from "../extract/read.ts";
 import { detectWith } from "../imaging/detect.ts";
@@ -686,13 +686,17 @@ async function settle(
  * transaction. They part ways when a process dies on every attempt and the queue gives the job
  * up without its handler ever recording why. Recover missing jobs and report terminal ones.
  */
-export async function reconcileCards(ctx: AppContext): Promise<Reconciliation> {
+export async function reconcileCards(
+	ctx: AppContext,
+	phase: "startup" | "periodic" = "periodic",
+): Promise<Reconciliation> {
+	const transaction = phase === "startup" ? startupTransaction : writeTransaction;
 	const result: Reconciliation = { prepare: 0, read: 0, failed: 0, faces: false };
 
 	for (const kind of ["prepare", "read"] as const) {
 		const cards = await waitingCards(ctx.db, kind).orderBy("id").execute();
 		for (const card of cards) {
-			const outcome = await startupTransaction(ctx.db, (tx) => settle(tx, now(ctx), kind, card));
+			const outcome = await transaction(ctx.db, (tx) => settle(tx, now(ctx), kind, card));
 			if (outcome === null) continue;
 			result[outcome] += 1;
 			if (outcome === "failed") ctx.events.publish({ type: "card", cardId: card.id });
@@ -721,6 +725,8 @@ export interface CardWorkOptions
 export interface CardWork {
 	/** Picks up what an earlier run left unfinished, then starts working. */
 	start(): Promise<Reconciliation>;
+	/** Starts workers when the server already reconciled the queue before listening. */
+	startWorkers(): void;
 	/** Interrupts what is running and hands it back to the queue. */
 	stop(): Promise<void>;
 	/** Resolves once every card job that is due has run. */
@@ -754,7 +760,7 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 	const check = (): void => {
 		checking = checking.then(async () => {
 			try {
-				await reconcileCards(ctx);
+				await reconcileCards(ctx, "periodic");
 			} catch (error) {
 				ctx.log.error("cards could not be checked against the queue", { error });
 			}
@@ -773,18 +779,23 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 		return row !== undefined;
 	};
 
+	function startWorkers() {
+		pictures.start();
+		reading.start();
+		timer = setInterval(check, options.reconcileMs ?? 600_000);
+		timer.unref();
+		// Face models that arrive while running: the photos stored without them are looked at
+		// now, not at the next round.
+		stopListening = ctx.faceModels.onReady(check);
+	}
+
 	return {
 		async start() {
-			const found = await reconcileCards(ctx);
-			pictures.start();
-			reading.start();
-			timer = setInterval(check, options.reconcileMs ?? 600_000);
-			timer.unref();
-			// Face models that arrive while running: the photos stored without them are looked at
-			// now, not at the next round.
-			stopListening = ctx.faceModels.onReady(check);
+			const found = await reconcileCards(ctx, "startup");
+			startWorkers();
 			return found;
 		},
+		startWorkers,
 		async stop() {
 			if (timer !== undefined) clearInterval(timer);
 			timer = undefined;

@@ -1,12 +1,23 @@
+import SqliteDatabase from "better-sqlite3";
 import { sql } from "kysely";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkPassphrase, completeSetup, issueSetupCode } from "../../src/server/auth/setup.ts";
 import type { DatabaseHandle } from "../../src/server/db/connect.ts";
-import { adjustCardImage, createCard, setCardSide } from "../../src/server/domain/cards.ts";
+import { startupTransaction } from "../../src/server/db/util.ts";
+import {
+	adjustCardImage,
+	createCard,
+	getCard,
+	setCardSide,
+} from "../../src/server/domain/cards.ts";
+import { getPerson, savePerson } from "../../src/server/domain/people.ts";
+import { createCardWork } from "../../src/server/domain/pipeline.ts";
 import { askReviewItem } from "../../src/server/domain/review.ts";
+import { createEventBus } from "../../src/server/events.ts";
 import { claimJob, enqueueJob, type Job } from "../../src/server/jobs/queue.ts";
-import { TEST_COST } from "../helpers/http.ts";
+import { signedInApp, TEST_COST } from "../helpers/http.ts";
 import { renderTestCard } from "../helpers/images.ts";
+import { wangDaming } from "../helpers/people.ts";
 import {
 	createTestRuntime,
 	openSecondDatabase,
@@ -258,8 +269,106 @@ describe("workers that claim at the same moment", () => {
 	});
 });
 
-// One process owns a SQLite installation, through one connection, so there is nothing to hold
-// apart there; a second connection that reads and then writes is refused, not made to wait.
+describe.skipIf(TEST_DIALECT !== "sqlite")("waiting for the SQLite writer", () => {
+	const busyMs = 200;
+
+	// The other process holds the lock for holdMs, which also ends a regression that retries
+	// forever. A bounded wait gives up long before that; only startup should still be waiting.
+	async function withWriter(run: () => Promise<void>, holdMs = 10 * busyMs) {
+		const { db, databaseLocation } = runtime.ctx;
+		await sql`pragma busy_timeout = ${sql.lit(busyMs)}`.execute(db);
+		const other = new SqliteDatabase(databaseLocation);
+		other.exec("begin immediate");
+		const release = setTimeout(() => other.exec("rollback"), holdMs);
+		const start = performance.now();
+		try {
+			await run();
+			return performance.now() - start;
+		} finally {
+			clearTimeout(release);
+			other.close();
+		}
+	}
+
+	it("rejects a role merge after one busy timeout without changing the person", async () => {
+		const { ctx } = runtime;
+		const client = await signedInApp(runtime);
+		const saved = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
+		const [kept, merged] = saved.identities;
+		if (!kept || !merged) throw new Error("Expected two roles");
+		const elapsed = await withWriter(async () => {
+			const response = await client.request(`/api/people/${saved.id}/identities/${kept.id}/merge`, {
+				method: "POST",
+				body: JSON.stringify({ mergedId: merged.id, baseUpdatedAt: saved.updatedAt }),
+			});
+			expect(response.status).toBe(500);
+			expect(await response.json()).toMatchObject({
+				error: { code: "internal", message: "Something went wrong on the server" },
+			});
+		});
+		expect(elapsed).toBeGreaterThanOrEqual(busyMs - 10);
+		expect(elapsed).toBeLessThan(10 * busyMs);
+		expect(await getPerson(ctx.db, saved.id)).toEqual(saved);
+		expect(
+			await ctx.db
+				.selectFrom("change_log")
+				.select("id")
+				.where("action", "=", "merge_identity")
+				.execute(),
+		).toEqual([]);
+	});
+
+	it("logs a busy periodic check after one timeout and settles the card next round", async () => {
+		const { ctx } = runtime;
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const work = createCardWork(ctx, { reconcileMs: 1000, pollMs: 60_000 });
+		try {
+			await work.start();
+			await work.idle();
+			// Another process left a waiting card whose job has already ended.
+			const card = await createCard(
+				{ ...ctx, events: createEventBus() },
+				{ front: await renderTestCard() },
+			);
+			await ctx.db.updateTable("job").set({ status: "failed" }).execute();
+			using log = vi.spyOn(ctx.log, "error");
+			const elapsed = await withWriter(async () => {
+				await vi.advanceTimersByTimeAsync(1000);
+				expect(log).toHaveBeenCalledWith("cards could not be checked against the queue", {
+					error: expect.objectContaining({ code: "SQLITE_BUSY" }),
+				});
+			});
+			expect(elapsed).toBeGreaterThanOrEqual(busyMs - 10);
+			expect(elapsed).toBeLessThan(10 * busyMs);
+			expect((await getCard(ctx.db, card.id)).processStatus).toBe("queued");
+			await vi.advanceTimersByTimeAsync(1000);
+			await work.idle();
+			expect((await getCard(ctx.db, card.id)).processStatus).toBe("failed");
+			expect(log).toHaveBeenCalledOnce();
+		} finally {
+			await work.stop();
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps waiting at startup and commits after the writer releases the lock", async () => {
+		const { db } = runtime.ctx;
+		const elapsed = await withWriter(async () => {
+			await startupTransaction(db, (tx) =>
+				tx
+					.insertInto("setting")
+					.values({ key: "counter", value_json: "1", updated_at: at })
+					.execute(),
+			);
+		}, 2 * busyMs);
+		expect(elapsed).toBeGreaterThanOrEqual(2 * busyMs);
+		expect(
+			await db.selectFrom("setting").select("value_json").where("key", "=", "counter").execute(),
+		).toEqual([{ value_json: "1" }]);
+	});
+});
+
+// SQLite's deferred transactions cannot both upgrade their snapshots to writers.
 describe.skipIf(TEST_DIALECT !== "postgres")("processes that share a Postgres schema", () => {
 	it("run their transactions one at a time", async () => {
 		const [first, second] = await connect(2);

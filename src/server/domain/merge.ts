@@ -10,7 +10,7 @@ import type {
 	PersonTable,
 	Queryable,
 } from "../db/schema.ts";
-import { chunk, startupTransaction } from "../db/util.ts";
+import { chunk, writeTransaction } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
 import {
 	foldRole,
@@ -902,7 +902,7 @@ async function changeRoles(
 	baseUpdatedAt: string | undefined,
 	keptId?: string,
 ) {
-	const result = await startupTransaction(ctx.db, async (tx) => {
+	const result = await writeTransaction(ctx.db, async (tx) => {
 		const person = await loadPerson(tx, personId);
 		if (
 			person.status === "merged" ||
