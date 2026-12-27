@@ -126,6 +126,11 @@ const agreement = z.object({
 	updateTime: z.string().nullable(),
 	...googleOriginSchema.shape,
 	returned: z.array(z.number().int().nonnegative()).optional(),
+	// After taking a sibling edit, these Google slots no longer have a
+	// counterpart in mine. They still await removal by the next send.
+	removals: z
+		.record(z.string(), z.object({ contactId: z.string(), written: z.string().optional() }))
+		.optional(),
 	contactIds: z.array(z.string()).optional(),
 	keptPastJob: z.boolean().optional(),
 	carried: z.record(z.string(), z.record(z.string(), z.string())).optional(),
@@ -176,7 +181,7 @@ export function returnedContacts(previous: string, ids: Set<string>) {
 		const prior = readAgreement(key, saved[key]);
 		if (!prior?.contactIds?.some((id) => ids.has(id))) continue;
 		const returned = new Set(prior.returned);
-		const used = new Set<number>();
+		const used = new Set(Object.keys(prior.removals ?? {}).map(Number));
 		for (const [i, row] of prior.mine.entries()) {
 			const index = prior.google.findIndex(
 				(g, j) => !used.has(j) && same(key, g, prior.carried?.[i] ?? row),
@@ -239,7 +244,15 @@ export function redactAgreement(
 			? undefined
 			: value;
 	}
-	if (!source.inWindow(prior.written)) return value;
+	const inWindow = source.inWindow(prior.written);
+	const removals = { ...prior.removals };
+	const returned = new Set<number>();
+	for (const [index, origin] of Object.entries(removals)) {
+		if (!source.owns(origin.contactId) || !source.inWindow(origin.written)) continue;
+		returned.add(Number(index));
+		delete removals[index];
+	}
+	if (!inWindow && !returned.size) return value;
 	const hidden = markers.safeParse(asRecord(value)?.redacted).data ?? {};
 	const salt = randomBytes(16).toString("base64url");
 	const digest = agreementDigest(masterKey, salt, key);
@@ -253,10 +266,10 @@ export function redactAgreement(
 	const erased = (row: Fields) => source.columns(key, row, prior);
 	for (const [i, row] of prior.mine.entries()) {
 		const id = prior.contactIds?.[i];
-		const remove = id ? source.owns(id) : erased(row).length > 0;
+		const remove = inWindow && (id ? source.owns(id) : erased(row).length > 0);
 		const agreed = prior.carried?.[i] ?? row;
 		const index = prior.google.findIndex(
-			(g, j) => !hidden[j] && !paired.has(j) && same(key, agreed, g),
+			(g, j) => !hidden[j] && !prior.removals?.[j] && !paired.has(j) && same(key, agreed, g),
 		);
 		if (index >= 0) paired.set(index, remove && !prior.keptPastJob);
 		if (remove) {
@@ -283,7 +296,8 @@ export function redactAgreement(
 			changed = true;
 			return Object.fromEntries(Object.entries(row).filter(([column]) => !remove.includes(column)));
 		}
-		const managed = paired.get(i);
+		if (!returned.has(i) && (!inWindow || removals[i])) return row;
+		const managed = returned.has(i) || paired.get(i);
 		const columns =
 			prior.keptPastJob && source.wholeEmployer(row)
 				? owned.organizations
@@ -311,7 +325,9 @@ export function redactAgreement(
 		}
 		return {};
 	});
-	const resend = prior.resend?.filter((row) => !source.columns(key, row).length);
+	const resend = inWindow
+		? prior.resend?.filter((row) => !source.columns(key, row).length)
+		: prior.resend;
 	if (!changed && resend?.length === prior.resend?.length) return value;
 	return {
 		...prior,
@@ -325,6 +341,7 @@ export function redactAgreement(
 		titleIds: prior.titleIds?.filter((id) => !source.owns(id)),
 		carried: Object.keys(carried).length ? carried : undefined,
 		redacted: hidden,
+		removals: Object.keys(removals).length ? removals : undefined,
 		returned: prior.returned?.filter((i) => !hidden[i]),
 		// A declined job move still has to ask before adding the new role.
 		...(primary &&
@@ -384,7 +401,8 @@ function agreedRows(
 	incoming = false,
 ) {
 	const raw = asRecord(value);
-	if (key === "memberships" || (!raw?.redacted && (incoming || !raw?.returned))) return;
+	if (key === "memberships" || (!raw?.redacted && (incoming || (!raw?.returned && !raw?.removals))))
+		return;
 	const entries = hiddenRows(value);
 	const prior: Agreement | undefined =
 		readAgreement(key, value) ??
@@ -412,6 +430,16 @@ function agreedRows(
 		}
 	}
 	const google: Rows = [];
+	const removals: NonNullable<Agreement["removals"]> = {};
+	const concealed = new Map<Fields, Marker>();
+	// The send compares from resend when present. Reconstruct managed
+	// removals there too, but never persist them as the keeper's rows.
+	const includeForRemoval = (row: Fields) => {
+		const local = parts(key, row);
+		prior.mine.push(local);
+		if (!single && !primary) prior.resend?.push(local);
+		return local;
+	};
 	const unmatched = prior.google.length - matched.size;
 	// A changed value has no stable Google ID. Offer a removal only for
 	// an unambiguous substitution, and only behind an explicit decision.
@@ -420,12 +448,17 @@ function agreedRows(
 	for (const [i, row] of prior.google.entries()) {
 		const entry = entries[i];
 		if (!entry) {
+			const removal = prior.removals?.[i];
+			if (removal) {
+				removals[google.length] = removal;
+				if (!incoming) includeForRemoval(row);
+			}
 			google.push(row);
-			if (!incoming && prior.returned?.includes(i) && !matched.has(i)) {
+			if (!incoming && (removal || prior.returned?.includes(i)) && !matched.has(i)) {
 				missing = true;
 				if (replacement) {
 					google.push(replacement);
-					prior.mine.push(parts(key, replacement));
+					includeForRemoval(replacement);
 				}
 			}
 			continue;
@@ -448,12 +481,12 @@ function agreedRows(
 		}
 		google.push(found);
 		if (entry.managed) {
-			const local = parts(key, found);
-			prior.mine.push(local);
+			if (!single && !primary) concealed.set(found, entry);
+			const local = includeForRemoval(found);
 			if (primary) prior.carried = { 0: z.record(z.string(), z.string()).parse(local) };
 		}
 	}
-	return { prior: { ...prior, google }, missing };
+	return { prior: { ...prior, google, removals }, missing, concealed };
 }
 
 export function resource(row: Fields) {
@@ -480,6 +513,8 @@ export function projection(mapped: Mapped, groups: ManagedGroups): Projection {
 export type Agreement = z.infer<typeof agreement>;
 export type BaselineChange = {
 	resend?: Rows;
+	removals?: NonNullable<Agreement["removals"]>;
+	redacted?: Record<string, Marker>;
 	key: Field;
 	pending?: Pick<Agreement, "google" | "updateTime">;
 	acceptGoogle?: boolean;
@@ -502,10 +537,21 @@ export function baseline(
 	// A rename keeps this local identity. A recreated contact starts a new baseline.
 	if (previous === undefined) saved.linkId = newId();
 	const mine = projection(mapped, groups);
-	for (const { key, pending, carried, keptPastJob, resend, acceptGoogle } of changes) {
+	for (const {
+		key,
+		pending,
+		carried,
+		keptPastJob,
+		resend,
+		acceptGoogle,
+		removals,
+		redacted,
+	} of changes) {
 		const google = pending?.google ?? snapshot(remote, key, groups);
 		saved[key] = {
 			resend,
+			removals,
+			redacted,
 			mine: mine[key],
 			...mapped.origin(key),
 			language: mapped.language,
@@ -517,7 +563,11 @@ export function baseline(
 				((key === "organizations" || key === "nicknames") && mine[key][0]
 					? { 0: mine[key][0] }
 					: undefined),
-			google: acceptGoogle ? google : mapped.sentRows(key, saved[key], google, mine[key]),
+			google: redacted
+				? google.map((row, i) => (redacted[i] ? {} : row))
+				: acceptGoogle
+					? google
+					: mapped.sentRows(key, saved[key], google, mine[key]),
 			updateTime: pending ? pending.updateTime : remote.updateTime,
 			...(key === "memberships" ? { tagIds: mapped.tagIds } : {}),
 		};

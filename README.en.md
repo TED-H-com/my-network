@@ -440,6 +440,8 @@ If an older Google record lacks enough information to identify the source, Revie
 Sending respects changes you made in Google. Receiving shows the previous values alongside any replacements
 or removals. The next send removes or replaces unchanged details sent by the merge, including the combined
 note. If you edited or relabelled those details in Google, Review asks first.
+Taking a change to one number after undo leaves the other contact’s number pending removal from
+the keeper’s Google contact. If Google relabels that number, **Keep mine** removes it immediately.
 
 If you recreated an inherited Google contact, the new contact stays with the person you kept. The next send asks what to
 do about the restored person’s missing contact before creating anything for them.
