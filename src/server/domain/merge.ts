@@ -1404,7 +1404,7 @@ interface UndoNotices {
 	keptRejections?: string[];
 }
 
-export interface UndoMedia {
+interface UndoMedia {
 	skippedCardIds: string[];
 	stayedMedia?: Pick<PersonMergeRecord, "photoIds" | "faceIds" | "reviewItemIds">;
 }
@@ -2028,8 +2028,7 @@ function without(ids: string[], excluded: string[]) {
 	return ids.filter((id) => !skip.has(id));
 }
 
-// Compute this partition once. Photos and questions may lose their card
-// link between undo and erasure. Only older undos need a fresh lookup.
+// Record the partition at undo, while photos and questions still have their card links.
 async function stayedMedia(tx: Queryable, record: PersonMergeRecord, skippedCardIds: string[]) {
 	const skipped = new Set(skippedCardIds);
 	const faces = new Set<string>();
@@ -2050,29 +2049,22 @@ async function stayedMedia(tx: Queryable, record: PersonMergeRecord, skippedCard
 	};
 }
 
-export async function returningMedia(tx: Queryable, record: PersonMergeRecord, undo: UndoMedia) {
-	const stayed = undo.stayedMedia ?? (await stayedMedia(tx, record, undo.skippedCardIds));
-	return {
-		cardIds: without(record.cardIds, undo.skippedCardIds),
-		photoIds: without(record.photoIds, stayed.photoIds),
-		faceIds: without(record.faceIds, stayed.faceIds),
-		reviewItemIds: without(record.reviewItemIds, stayed.reviewItemIds),
-	};
-}
-
 async function returnMediaAndReviews(
 	tx: Tx,
 	{ keptId, mergedId }: MergePair,
 	record: PersonMergeRecord,
 	undo: UndoMedia,
 ) {
-	undo.stayedMedia = await stayedMedia(tx, record, undo.skippedCardIds);
-	const media = await returningMedia(tx, record, undo);
+	const stayed = await stayedMedia(tx, record, undo.skippedCardIds);
+	undo.stayedMedia = stayed;
 	const back = [
-		["card", media.cardIds],
-		["person_photo", media.photoIds],
-		["face", media.faceIds],
-		["review_item", record.reviewChanges ? [] : media.reviewItemIds],
+		["card", without(record.cardIds, undo.skippedCardIds)],
+		["person_photo", without(record.photoIds, stayed.photoIds)],
+		["face", without(record.faceIds, stayed.faceIds)],
+		[
+			"review_item",
+			record.reviewChanges ? [] : without(record.reviewItemIds, stayed.reviewItemIds),
+		],
 	] as const;
 	for (const [table, ids] of back) {
 		for (const part of chunk(ids)) {

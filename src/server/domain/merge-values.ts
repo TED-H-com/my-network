@@ -1,5 +1,5 @@
 import { joinBilingual } from "../../shared/bilingual.ts";
-import type { ReviewPayloads, TitleHistoryPayload } from "../../shared/review.ts";
+import type { ReviewPayloads } from "../../shared/review.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
 import { inChunks } from "../db/util.ts";
 import { dialString } from "../export/content-line.ts";
@@ -32,10 +32,15 @@ export function transferred(record: PersonMergeRecord) {
 	const roleFields = new Map(
 		record.identityFields.map((change) => [change.id, { ...change.after }]),
 	);
+	// Undo leaves later answers on the keeper. Remember the version that
+	// actually crossed over so a refreshed question can keep the same ID.
+	const copiedQuestions = new Map<string, string>();
+	for (const { before, after } of record.reviewChanges ?? [])
+		if (after && before.person_id === record.mergedId)
+			copiedQuestions.set(before.id, after.payload_json);
+	const detailIds = [...titleIds, ...contactIds, ...record.identities.map((role) => role.id)];
 	const ids = new Set([
-		...titleIds,
-		...contactIds,
-		...record.identities.map((role) => role.id),
+		...detailIds,
 		...record.cardIds,
 		...record.photoIds,
 		...record.faceIds,
@@ -45,6 +50,8 @@ export function transferred(record: PersonMergeRecord) {
 		keeper: record.keptId,
 		roles: record.identities,
 		titles: record.titles,
+		detailIds,
+		copiedQuestions,
 		ids,
 		fields,
 		roleFields,
@@ -269,16 +276,6 @@ export async function projectedValues(
 		matches,
 		columns,
 		inReview(row: ReviewItemTable, payload: Record<string, unknown>, afterUndo = false) {
-			if (row.kind === "title_history" && !afterUndo) {
-				const question = payload as Partial<TitleHistoryPayload>;
-				const stored = question.department?.stored;
-				const role = question.identityId && data.roleFields.get(question.identityId);
-				return !!(
-					role &&
-					stored &&
-					(role.department_local === stored.local || role.department_latin === stored.latin)
-				);
-			}
 			if (row.kind !== "google_conflict" && row.kind !== "google_update") return false;
 			const { mine, google, take, received } = payload as Partial<
 				ReviewPayloads["google_conflict"]
