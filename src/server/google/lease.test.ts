@@ -1,14 +1,16 @@
 import { sql, UpdateQueryBuilder, type UpdateResult } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import { googleFixture } from "../../../test/helpers/google.ts";
-import { person } from "../../../test/helpers/people.ts";
+import { identity, person } from "../../../test/helpers/people.ts";
 import { TEST_DIALECT } from "../../../test/helpers/runtime.ts";
 import { held, rejection, waitFor } from "../../../tools/mock-upstream/testkit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { googleBusyMessage } from "../../shared/google.ts";
 import { transientWriteError } from "../db/errors.ts";
 import type { Database } from "../db/schema.ts";
+import { mergeIdentities } from "../domain/merge.ts";
 import { savePerson } from "../domain/people.ts";
+import { readSetting, writeSetting } from "../domain/settings.ts";
 import { createTag } from "../domain/tags.ts";
 import { toAppError } from "../http/errors.ts";
 import { getJob } from "../jobs/queue.ts";
@@ -313,3 +315,48 @@ it.skipIf(TEST_DIALECT !== "postgres")(
 		});
 	},
 );
+
+it("reports busy on HTTP role undo until the lease is released", async () => {
+	const { ctx, client } = google();
+	const edit = person(
+		{ latin: "Taylor" },
+		{ identities: [identity({ latin: "North" }, []), identity({ latin: "South" }, [])] },
+	);
+	const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	const [kept, other] = saved.identities;
+	expect.assert(kept && other);
+	const merged = await mergeIdentities(ctx, saved.id, kept.id, other.id, "owner");
+	const undo = () =>
+		client.request(`/api/people/${saved.id}/identities/${other.id}/unmerge`, {
+			method: "POST",
+			body: JSON.stringify({ baseUpdatedAt: merged.updatedAt, mergeId: merged.mergeId }),
+		});
+	await exclusiveGoogle(ctx, async () => {
+		const response = await undo();
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({ error: busy });
+	});
+	expect((await undo()).status).toBe(200);
+});
+
+it("keeps the sync token when reading an older busy message", async () => {
+	const { ctx } = google();
+	const { id } = await prepareSend();
+	await googleWorker(ctx).idle();
+	const run = await readSetting(ctx.db, "googleRun");
+	expect.assert(run.last);
+	await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
+		...run,
+		syncToken: "position",
+		last: {
+			...run.last,
+			error: "busy",
+			reason: "google_busy",
+			message: "A Google Contacts send is running. Try again when it finishes.",
+		},
+	});
+	expect(await readSetting(ctx.db, "googleRun")).toMatchObject({
+		syncToken: "position",
+		last: { jobId: id, reason: "google_busy" },
+	});
+});

@@ -19,6 +19,7 @@ import {
 import { closeReviewItems, getReviewRow, reviewPayload } from "../domain/review.ts";
 import { readSetting } from "../domain/settings.ts";
 import type { ManagedGroups } from "./labels.ts";
+import { currentGoogleLease } from "./lease.ts";
 import {
 	moveGoogleLink,
 	planGoogleLinks,
@@ -245,6 +246,7 @@ function deleteReservation(
 		value_json,
 		reserve: () =>
 			writeTransaction(ctx.db, async (tx) => {
+				await currentGoogleLease()?.verify(tx);
 				await checkGoogleDelete(tx, operation.mergedId, ctx.now(), value_json);
 				await validate(tx);
 				const values = { value_json, updated_at: ctx.now().toISOString() };
@@ -301,6 +303,7 @@ async function verifyPending(
 		// peopleApi accepts absence only for an explicit per-contact NOT_FOUND.
 		const remote = await api.lookup(operation.name);
 		const settled = await writeTransaction(ctx.db, async (tx) => {
+			await currentGoogleLease()?.verify(tx);
 			const removed = await tx
 				.deleteFrom("auth_secret")
 				.where("key", "=", row.key)
@@ -400,12 +403,18 @@ async function recordDeletion(db: Queryable, at: string, operation: Deletion) {
 		.execute();
 	if (people.length !== 2) return false;
 	const current = await currentAccount(db, operation);
+	// Even a late DELETE removed the resource. Its old lookup must not
+	// resolve an undone question or reconcile other contacts after takeover.
+	const lease = currentGoogleLease();
+	const reconcile = current && (!lease || (await lease.owns(db)));
 	if (current) {
 		await db
 			.deleteFrom("google_link")
 			.where("resource_name", "in", [linkedResourceName, name])
 			.where("deleted_in_google", "=", 0)
 			.execute();
+	}
+	if (reconcile) {
 		await db
 			.updateTable("review_item")
 			.set({
@@ -429,7 +438,7 @@ async function recordDeletion(db: Queryable, at: string, operation: Deletion) {
 		},
 		after: { googleContactDeleted: true },
 	});
-	return current;
+	return reconcile;
 }
 
 interface MergeTarget {
@@ -540,6 +549,7 @@ async function saveMergedAnswer(review: MergeReview, state: MergedContactState) 
 				)
 			: payload;
 	const same = await writeTransaction(ctx.db, async (tx) => {
+		await currentGoogleLease()?.verify(tx);
 		await checkGoogleDelete(tx, payload.mergedId, ctx.now());
 		if ((await checkMergeTarget(tx, review)) !== kept) throw stale;
 		const plan = await reconcileGoogleLinks(tx, at, copies);

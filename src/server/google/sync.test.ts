@@ -2209,7 +2209,7 @@ describe("Google Contacts", () => {
 			expect(await response.json()).toEqual({
 				error: {
 					code: "busy",
-					message: "A Google Contacts send is running. Try again when it finishes.",
+					message: "Google Contacts sync is running. Try again when it finishes.",
 					details: { reason: "google_busy" },
 				},
 			});
@@ -2782,29 +2782,35 @@ describe("Google Contacts", () => {
 			expect(await links()).toEqual([kept]);
 		});
 
-		it("refuses deletion if the merge is undone during the Google lookup", async () => {
+		it("refuses undo during the Google deletion lookup", async () => {
 			const { ctx, merged } = await merge();
 			await send();
 			const { choose } = await extra();
 			control().enqueue({}, { hold: "delete-lookup" });
 			const pending = choose("delete");
 			await heldCall("delete-lookup", "batchGet");
-			await undoMergePeople(ctx, merged.person_id, "owner");
+			await expect(undoMergePeople(ctx, merged.person_id, "owner")).rejects.toMatchObject({
+				details: { reason: "google_busy" },
+			});
 			control().release("delete-lookup");
-			expect((await pending).status).toBe(409);
-			expect(calls("deleteContact")).toHaveLength(0);
-			expect(await links()).toHaveLength(2);
+			expect((await pending).status).toBe(200);
+			expect(calls("deleteContact")).toHaveLength(1);
+			expect(await links()).toHaveLength(1);
 		});
 
-		it("opens nothing when the merge is undone while Google answers the send's read", async () => {
+		it("dismisses the extra question when undo is retried after the send", async () => {
 			const { ctx, merged } = await merge();
 			control().enqueue({}, {}, { hold: "preflight" });
 			const sending = send();
 			await heldCall("preflight", "batchGet");
-			await undoMergePeople(ctx, merged.person_id, "owner");
+			await expect(undoMergePeople(ctx, merged.person_id, "owner")).rejects.toMatchObject({
+				details: { reason: "google_busy" },
+			});
 			control().release("preflight");
 			await sending;
-			expect(await questions()).toEqual([]);
+			expect((await extra()).row.status).toBe("open");
+			await undoMergePeople(ctx, merged.person_id, "owner");
+			expect((await extra()).row.status).toBe("dismissed");
 			expect(await links()).toHaveLength(2);
 		});
 

@@ -20,6 +20,7 @@ import { closeReviewItems, getReviewRow, reviewPayload } from "../domain/review.
 import { defaultRegion, readSetting, writeSetting } from "../domain/settings.ts";
 import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
+import { type Field, fieldNames } from "./fields.ts";
 import {
 	incomingChanges,
 	incomingPlan,
@@ -41,8 +42,11 @@ import {
 	baseline,
 	compare,
 	googlePerson,
+	linkIdentity,
 	type Mapped,
 	projection,
+	readBaseline,
+	redactAgreement,
 	updateFields,
 } from "./mapping.ts";
 import {
@@ -73,6 +77,7 @@ export async function startOverGoogle(
 ) {
 	const at = ctx.now().toISOString();
 	await writeTransaction(ctx.db, async (tx) => {
+		await currentGoogleLease()?.verify(tx);
 		const state = await googleAccount(tx);
 		if (
 			!state.accountMismatch ||
@@ -189,6 +194,62 @@ function confirmation(
 		etag: remote.etag,
 		baseline_json: baseline(mapped, remote, groups, link.baseline_json, changed),
 	};
+}
+
+// If a request outlives its lease, undo can change the person and erasure
+// can redact the link without changing the Google etag. Start from the live
+// agreement and retain only verifiable digests for the fields actually sent.
+function lateBaseline(masterKey: Buffer, accepted: string, fields: Field[], current?: string) {
+	const saved = readBaseline(current);
+	const sent = readBaseline(accepted);
+	if (!current) saved.linkId = sent.linkId;
+	for (const key of fields) {
+		if (key !== "memberships") saved[key] = redactAgreement(masterKey, key, sent[key]);
+	}
+	return JSON.stringify(saved);
+}
+
+async function recordLateUpdate(
+	tx: Db,
+	masterKey: Buffer,
+	at: string,
+	item: Linked,
+	saved: Confirmation,
+	changed: BaselineChange[],
+) {
+	const live = await tx
+		.selectFrom("google_link")
+		.innerJoin("person", "person.id", "person_id")
+		.select(["person_id", "person.updated_at", "baseline_json", "etag", "deleted_in_google"])
+		.where("resource_name", "=", saved.resource_name)
+		.executeTakeFirst();
+	if (
+		!live ||
+		live.deleted_in_google ||
+		live.etag !== item.link.etag ||
+		linkIdentity(live.baseline_json) !== linkIdentity(item.link.baseline_json)
+	)
+		return;
+	const unchanged =
+		live.person_id === item.mapped.id &&
+		live.updated_at === item.mapped.updatedAt &&
+		live.baseline_json === item.link.baseline_json;
+	await tx
+		.updateTable("google_link")
+		.set({
+			etag: saved.etag,
+			last_synced_at: at,
+			baseline_json: unchanged
+				? saved.baseline_json
+				: lateBaseline(
+						masterKey,
+						saved.baseline_json,
+						changed.map((c) => c.key),
+						live.baseline_json,
+					),
+		})
+		.where("resource_name", "=", saved.resource_name)
+		.execute();
 }
 
 interface UpdateRound {
@@ -431,7 +492,7 @@ async function updateBatch(
 		// A refused batch used a request but attempted no individual writes.
 		if (updated === null) attempted.clear();
 		pending = [];
-		const confirmed: Confirmation[] = [];
+		const confirmed: { item: Ready; saved: Confirmation }[] = [];
 		for (const [index, item] of ready.entries()) {
 			const saved = updated?.[index];
 			if (saved?.resourceName !== item.remote.resourceName) {
@@ -443,14 +504,25 @@ async function updateBatch(
 						changed: item.changed,
 					});
 			} else {
-				confirmed.push(confirmation(item, saved, groups, item.changed));
+				confirmed.push({ item, saved: confirmation(item, saved, groups, item.changed) });
 			}
 		}
 		// Google already accepted these mutations. Record them even if we lost the lease.
 		if (confirmed.length) {
-			await writeTransaction(ctx.db, (tx) => confirmUpdates(tx, at, confirmed));
+			await writeTransaction(ctx.db, async (tx) => {
+				if (
+					await confirmUpdates(
+						tx,
+						at,
+						confirmed.map((c) => c.saved),
+					)
+				)
+					return;
+				for (const { item, saved } of confirmed)
+					await recordLateUpdate(tx, ctx.masterKey, at, item, saved, item.changed);
+			});
 			result.updated += confirmed.length;
-			for (const row of confirmed) sending.delete(row.person_id);
+			for (const { saved } of confirmed) sending.delete(saved.person_id);
 		}
 		if (pending.length)
 			remotes = await readLinkedContacts(
@@ -608,6 +680,11 @@ async function createBatch(
 	try {
 		const saved = await saveCreates(ctx, signal, () =>
 			writeRun(ctx, linkEmail, async (tx) => {
+				const lease = currentGoogleLease();
+				if (links.length && lease && !(await lease.owns(tx))) {
+					for (const link of links)
+						link.baseline_json = lateBaseline(ctx.masterKey, link.baseline_json, fieldNames);
+				}
 				const linked = await insertCreatedLinks(tx, links);
 				const failed = items.length - linked;
 				const last: GoogleResult = failure ?? {
@@ -905,7 +982,8 @@ export function sendAgainGoogle(
 		if (input.preview) return result;
 
 		await writeTransaction(ctx.db, async (tx) => {
-			// A merge or undo can move the link during the lookup.
+			await currentGoogleLease()?.verify(tx);
+			// A merge can move the link during the lookup.
 			const matches = (eb: ExpressionBuilder<Database, "google_link">) =>
 				eb.and([
 					eb("person_id", "=", personId),
@@ -973,6 +1051,7 @@ async function answerDeletion(
 		other ? [resourceName, other.resource_name] : [resourceName],
 	);
 	const resolved = await writeTransaction(ctx.db, async (tx) => {
+		await currentGoogleLease()?.verify(tx);
 		if (copies.has(resourceName)) {
 			const plan = await reconcileGoogleLinks(tx, at, copies);
 			if (plan.active.get(resourceName)?.person_id !== personId) return false;
@@ -1036,8 +1115,8 @@ interface ContactReview extends ReviewTarget {
 }
 
 async function reviewMissingContact({ ctx, at, link, payload, answer, stale }: ReviewTarget) {
-	await writeTransaction(ctx.db, (tx) => {
-		currentGoogleLease()?.check();
+	await writeTransaction(ctx.db, async (tx) => {
+		await currentGoogleLease()?.verify(tx);
 		return askGoogle(tx, at, link);
 	});
 	if (payload.received || answer.decision === "take_google") throw stale;
@@ -1066,7 +1145,7 @@ async function refreshReview(
 ): Promise<never> {
 	const { ctx, at, copies, link, mapped, payload, current, stale } = review;
 	await writeTransaction(ctx.db, async (tx) => {
-		currentGoogleLease()?.check();
+		await currentGoogleLease()?.verify(tx);
 		const ownership = await reconcileGoogleLinks(tx, at, copies);
 		if (
 			ownership.active.get(link.resource_name)?.person_id !== mapped.id ||
@@ -1087,7 +1166,7 @@ async function refreshReview(
 }
 
 async function verifyReview(tx: Db, { current, person, stale }: ContactReview) {
-	currentGoogleLease()?.check();
+	await currentGoogleLease()?.verify(tx);
 	const question = await getReviewRow(tx, current.id);
 	const [latest] = await loadPersonDetails(tx, [person.id]);
 	if (
@@ -1207,14 +1286,25 @@ async function resolveReview(review: ContactReview, remote: Remote, initial: Rev
 	const { ctx, at, answer, link, mapped } = review;
 	const { plan } = initial;
 	const send = answer.decision === "send_mine" || answer.decision === "keep_mine";
-	const outcome =
-		send && plan.conflicts.some((key) => plan.writes.has(key))
-			? await sendReviewChanges(review, remote)
-			: { saved: remote, plan };
+	const sending = send && plan.conflicts.some((key) => plan.writes.has(key));
+	const outcome = sending ? await sendReviewChanges(review, remote) : { saved: remote, plan };
 	if (!outcome) return;
 	const changes = reviewAgreements(review, remote, initial, outcome.plan, send);
 	const { groups } = review;
-	await writeTransaction(ctx.db, async (tx) => {
+	const recorded = await writeTransaction(ctx.db, async (tx) => {
+		const lease = currentGoogleLease();
+		if (sending && lease && !(await lease.owns(tx))) {
+			const item = { link, mapped: knownTags(mapped, groups) };
+			await recordLateUpdate(
+				tx,
+				ctx.masterKey,
+				at,
+				item,
+				confirmation(item, outcome.saved, groups, changes),
+				changes,
+			);
+			return false;
+		}
 		await verifyReview(tx, review);
 		await updateLink(
 			tx,
@@ -1225,7 +1315,9 @@ async function resolveReview(review: ContactReview, remote: Remote, initial: Rev
 			changes,
 			answer.decision,
 		);
+		return true;
 	});
+	if (!recorded) throw review.stale;
 }
 
 async function answerContact(

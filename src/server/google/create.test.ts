@@ -18,7 +18,7 @@ import { savePerson } from "../domain/people.ts";
 import * as settings from "../domain/settings.ts";
 import { getJob } from "../jobs/queue.ts";
 import { googleStatus, googleWorker, queueSend } from "./jobs.ts";
-import { currentGoogleLease } from "./lease.ts";
+import { currentGoogleLease, exclusiveGoogle } from "./lease.ts";
 import { startOverGoogle } from "./sync.ts";
 
 const google = googleFixture({ restoreMocks: true });
@@ -290,7 +290,7 @@ it("cancels instead of retrying when the new lease holder has started over", asy
 	const warning = vi.spyOn(ctx.log, "warn");
 	onReply("/v1/people:batchGet", async (response) => {
 		await ctx.db.deleteFrom("auth_secret").where("key", "=", "google_busy").execute();
-		await startOverGoogle(ctx, await changeAccount());
+		await exclusiveGoogle(ctx, async () => startOverGoogle(ctx, await changeAccount()));
 		await currentGoogleLease()?.beforeMutation();
 		return response;
 	});

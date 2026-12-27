@@ -172,6 +172,7 @@ async function preview(ctx: AppContext, run: JobRun, email: string) {
 		if (await cancelled(tx, run)) return { cancelled: true };
 		const account = await googleAccount(tx);
 		if (requireGoogleAccount(account) !== email) throw staleGoogleImport();
+		await currentGoogleLease()?.verify(tx);
 		await tx.deleteFrom("google_import").execute();
 		for (const batch of chunk(rows, 90)) {
 			check(run);
@@ -240,6 +241,7 @@ async function saveRow(
 	const { job_id: previewId, email } = row;
 	chooseOrganizations(contact, decision);
 	return writeTransaction(ctx.db, async (tx) => {
+		await currentGoogleLease()?.verify(tx);
 		check(run);
 		// A suspended worker can resume before its next heartbeat. Only the
 		// current job attempt can commit a row, just as for the final report.
@@ -385,6 +387,7 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: GoogleI
 	}
 	const result = { report, cancelled: stopped };
 	await writeTransaction(ctx.db, async (tx) => {
+		await currentGoogleLease()?.verify(tx);
 		check(run);
 		await tx.deleteFrom("google_import").where("job_id", "=", previewId).execute();
 		await checkpoint(tx, run, result);

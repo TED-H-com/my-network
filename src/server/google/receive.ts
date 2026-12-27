@@ -11,7 +11,7 @@ import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { incomingPlan, instant } from "./incoming.ts";
 import type { ManagedGroups } from "./labels.ts";
-import { currentGoogleLease } from "./lease.ts";
+import { currentGoogleLease, googleBusy } from "./lease.ts";
 import { askGoogle, linkedResourceNames, readLinkedCopies, reconcileGoogleLinks } from "./links.ts";
 import { googlePerson } from "./mapping.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
@@ -227,11 +227,15 @@ export async function runReceive(ctx: AppContext, run: JobRun, attempt: ReceiveA
 		return (await getJob(ctx.db, run.id)).payload === "cancel";
 	};
 	const token = account.run.syncParams === connectionParams ? account.run.syncToken : undefined;
-	const discardToken = () =>
-		writeRun(ctx, attempt.linkEmail, (_, state) => {
-			currentGoogleLease()?.check();
+	let expected = account.run.syncToken;
+	const discardToken = async () => {
+		await writeRun(ctx, attempt.linkEmail, async (tx, state) => {
+			await currentGoogleLease()?.verify(tx);
+			if (state.syncToken !== expected) throw googleBusy();
 			return { ...state, syncToken: undefined, syncParams: undefined };
 		});
+		expected = undefined;
+	};
 	if (account.run.syncToken && !token) await discardToken();
 	const result = receiveResult(ctx, run);
 	if (token && !(await cancelled())) await api.authenticate();
@@ -253,7 +257,8 @@ export async function runReceive(ctx: AppContext, run: JobRun, attempt: ReceiveA
 	result.cancelled = !groups || (await cancelled());
 	if (result.cancelled && run.kind === "google_send") result.dailyStopped = true;
 	const saved = await writeRun(ctx, attempt.linkEmail, async (tx, state) => {
-		currentGoogleLease()?.check();
+		await currentGoogleLease()?.verify(tx);
+		if (state.syncToken !== expected) throw googleBusy();
 		if (!page || !groups || result.cancelled)
 			return { ...state, lastReceive: retainFullRead(result, state.lastReceive) };
 		if (page.full) result.unlinked = 0;

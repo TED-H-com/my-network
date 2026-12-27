@@ -15,6 +15,7 @@ import {
 import { withSqliteWriter } from "../../../test/helpers/sqlite.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
+import { googleBusyMessage } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import { reviewSubject } from "../../shared/review.ts";
@@ -27,6 +28,7 @@ import * as reads from "../domain/people-read.ts";
 import { openReviewItem } from "../domain/review.ts";
 import { writeSetting } from "../domain/settings.ts";
 import { googleWorker } from "../google/jobs.ts";
+import { exclusiveGoogle } from "../google/lease.ts";
 import { enqueueJob } from "../jobs/queue.ts";
 import { encryptSecret } from "../secrets.ts";
 import { createMcpServer } from "./server.ts";
@@ -221,7 +223,7 @@ describe("address book MCP tools", () => {
 			last: {
 				error: "busy",
 				reason: "google_busy",
-				message: "A Google Contacts send is running. Try again when it finishes.",
+				message: "Google Contacts sync is running. Try again when it finishes.",
 			},
 		});
 	});
@@ -340,6 +342,17 @@ describe("address book MCP tools", () => {
 				true,
 			),
 		).toContain("conflict");
+		await exclusiveGoogle(ctx, async () => {
+			const text = await call(
+				client,
+				"undo_merge_roles",
+				{ personId, mergedId, baseUpdatedAt: result.updatedAt, mergeId: result.mergeId },
+				true,
+			);
+			expect(JSON.parse(text)).toEqual({
+				error: { code: "busy", message: googleBusyMessage, details: { reason: "google_busy" } },
+			});
+		});
 		expect(
 			await read(client, "undo_merge_roles", {
 				personId,

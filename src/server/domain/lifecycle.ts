@@ -8,13 +8,19 @@ import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Database, Queryable, ReviewItemTable } from "../db/schema.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
+import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { detachSharedLink } from "../google/links.ts";
 import { readBaseline, redactAgreement } from "../google/mapping.ts";
 import { mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
 import { type IdentityMergeRecord, sameTitle } from "./identity-merge.ts";
-import { checkGoogleDelete, type PersonMergeRecord, returningMedia } from "./merge.ts";
+import {
+	checkGoogleDelete,
+	type PersonMergeRecord,
+	returningMedia,
+	type UndoMedia,
+} from "./merge.ts";
 import { contributedNote, projectedValues, type Transfer, transferred } from "./merge-values.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
@@ -395,6 +401,20 @@ type MergeWindow = {
 	cleanBaseline: ReturnType<typeof baselineCleaner>;
 };
 
+// v0.1.0 returned every card still held by the keeper. A transferred card
+// held by someone else could have been reassigned before that undo.
+async function legacySkippedCards(db: Queryable, record: PersonMergeRecord) {
+	const rows = await inChunks(record.cardIds, (part) =>
+		db
+			.selectFrom("card")
+			.select("id")
+			.where("id", "in", part)
+			.where("person_id", "not in", [record.mergedId, record.keptId])
+			.execute(),
+	);
+	return rows.map((row) => row.id);
+}
+
 /** Both halves of a merge share one group. Visit them in change-log order so a
  * transfer is visible only between its own merge and the matching undo. */
 async function eraseSharedSnapshots(
@@ -435,7 +455,7 @@ async function eraseSharedSnapshots(
 			db.selectFrom("change_log").select(["id", "after_json"]).where("id", "in", part).execute(),
 	);
 	const json = new Map(snapshots.map((row) => [row.id, row.after_json]));
-	const ends = new Map<string, { id: string; skippedCardIds: string[] }>();
+	const ends = new Map<string, { id: string; media: Partial<UndoMedia> }>();
 	for (const history of groupBy(related, (row) => row.entity_id).values()) {
 		const { reverted } = mergeHistory(
 			history.map((row) => ({ ...row, after_json: json.get(row.id) ?? null })),
@@ -443,7 +463,7 @@ async function eraseSharedSnapshots(
 		for (const [group, undo] of reverted)
 			ends.set(group, {
 				id: undo.id,
-				skippedCardIds: JSON.parse(undo.after_json ?? "{}").skippedCardIds ?? [],
+				media: JSON.parse(undo.after_json ?? "{}") ?? {},
 			});
 	}
 	const update = async (id: string, after: unknown) => {
@@ -479,7 +499,10 @@ async function eraseSharedSnapshots(
 			windows.set(keeper, list);
 		};
 		if (erased.has(source)) {
-			const media = await returningMedia(db, record, undo?.skippedCardIds ?? []);
+			const skippedCardIds = undo
+				? (undo.media.skippedCardIds ?? (await legacySkippedCards(db, record)))
+				: [];
+			const media = await returningMedia(db, record, { ...undo?.media, skippedCardIds });
 			const data = transferred({ ...record, ...media });
 			for (const id of data.ids) references.add(id);
 			if (!erased.has(keeper)) track(data, record.originals);
@@ -692,6 +715,7 @@ export async function deletePerson(
 			absorbed.push(...frontier);
 		}
 		for (const id of absorbed) await checkGoogleDelete(tx, id, ctx.now());
+		await reserveGoogleUntilCommit(tx, ctx.now());
 		const cards = await tx
 			.selectFrom("card")
 			.select("id")

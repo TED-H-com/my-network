@@ -29,57 +29,99 @@ async function withGoogleLease(dataDir: string, check: () => Promise<void>, key 
 	}
 }
 
-test("explains why undo and permanent erasure wait for Google deletion in both languages", async ({
-	installation,
+for (const reason of ["sync", "deletion"] as const)
+	test(`explains why undo and permanent erasure wait for Google ${reason} in both languages`, async ({
+		installation,
+		page,
+	}) => {
+		const { api, dataDir } = installation;
+		async function add(latin: string) {
+			const result = await api.post("/api/people", {
+				data: { edit: person({ latin }), baseUpdatedAt: null },
+			});
+			return personDetailSchema.parse(await result.json());
+		}
+		const kept = await add("Alex");
+		const source = await add("Taylor");
+		expect(
+			(await api.post(`/api/people/${kept.id}/merge`, { data: { mergedId: source.id } })).ok(),
+		).toBe(true);
+		await page.goto(`/people/${source.id}`);
+		await withGoogleLease(
+			dataDir,
+			async () => {
+				for (const [undo, confirm, deleting] of [
+					["取消合併", "確認", "Google 正在刪除這筆聯絡人，請等刪除完成後再試一次。"],
+					[
+						"Undo merge",
+						"Confirm",
+						"Google is deleting this contact. Try again when deletion finishes.",
+					],
+				] as const) {
+					const zh = undo === "取消合併";
+					const message =
+						reason === "deletion"
+							? deleting
+							: zh
+								? "正在同步 Google 聯絡人，請等同步完成後再試一次。"
+								: "Google Contacts sync is running. Try again when it finishes.";
+					await page.getByRole("button", { name: undo, exact: true }).click();
+					await page
+						.getByRole("dialog")
+						.getByRole("button", { name: confirm, exact: true })
+						.click();
+					await expect(page.getByText(message)).toBeVisible();
+					await expectNoHorizontalOverflow(page);
+					await page.goto(`/people/${kept.id}`);
+					await page.getByRole("button", { name: zh ? "更多操作" : "More actions" }).click();
+					const erase = zh ? "永久刪除聯絡人" : "Delete contact permanently";
+					await page.getByRole("menuitem", { name: erase }).click();
+					const dialog = page.getByRole("dialog");
+					await dialog.getByRole("button", { name: erase }).click();
+					await dialog.getByRole("button", { name: confirm, exact: true }).click();
+					await expect(page.getByText(message)).toBeVisible();
+					await expectNoHorizontalOverflow(page);
+					if (zh) {
+						await page.goto(`/people/${source.id}`);
+						await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+						await page.reload();
+					}
+				}
+			},
+			reason === "deletion" ? googleDeleteKey(source.id) : "google_busy",
+		);
+	});
+
+test("role undo explains Google sync and succeeds on retry", async ({
+	installation: { api, dataDir },
 	page,
 }) => {
-	const { api, dataDir } = installation;
-	async function add(latin: string) {
-		const result = await api.post("/api/people", {
-			data: { edit: person({ latin }), baseUpdatedAt: null },
-		});
-		return personDetailSchema.parse(await result.json());
-	}
-	const kept = await add("Alex");
-	const source = await add("Taylor");
-	expect(
-		(await api.post(`/api/people/${kept.id}/merge`, { data: { mergedId: source.id } })).ok(),
-	).toBe(true);
-	await page.goto(`/people/${source.id}`);
-	await withGoogleLease(
-		dataDir,
-		async () => {
-			for (const [undo, confirm, message] of [
-				["取消合併", "確認", "Google 正在刪除這筆聯絡人，請等刪除完成後再試一次。"],
-				[
-					"Undo merge",
-					"Confirm",
-					"Google is deleting this contact. Try again when deletion finishes.",
-				],
-			] as const) {
-				await page.getByRole("button", { name: undo, exact: true }).click();
-				await page.getByRole("dialog").getByRole("button", { name: confirm, exact: true }).click();
-				await expect(page.getByText(message)).toBeVisible();
-				await expectNoHorizontalOverflow(page);
-				const zh = undo === "取消合併";
-				await page.goto(`/people/${kept.id}`);
-				await page.getByRole("button", { name: zh ? "更多操作" : "More actions" }).click();
-				const erase = zh ? "永久刪除聯絡人" : "Delete contact permanently";
-				await page.getByRole("menuitem", { name: erase }).click();
-				const dialog = page.getByRole("dialog");
-				await dialog.getByRole("button", { name: erase }).click();
-				await dialog.getByRole("button", { name: confirm, exact: true }).click();
-				await expect(page.getByText(message)).toBeVisible();
-				await expectNoHorizontalOverflow(page);
-				if (zh) {
-					await page.goto(`/people/${source.id}`);
-					await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
-					await page.reload();
-				}
-			}
-		},
-		googleDeleteKey(source.id),
+	const edit = person(
+		{ latin: "Taylor" },
+		{ identities: [identity({ latin: "North" }, []), identity({ latin: "South" }, [])] },
 	);
+	const saved = personDetailSchema.parse(
+		await (await api.post("/api/people", { data: { edit, baseUpdatedAt: null } })).json(),
+	);
+	const [kept, merged] = saved.identities;
+	if (!kept || !merged) throw new Error("Expected two roles");
+	const result = await api.post(`/api/people/${saved.id}/identities/${kept.id}/merge`, {
+		data: { mergedId: merged.id, baseUpdatedAt: saved.updatedAt },
+	});
+	expect(result.ok()).toBeTruthy();
+	const { mergeId } = await result.json();
+	await page.goto(`/people/${saved.id}?mergedRole=${merged.id}&mergeId=${mergeId}`);
+	const undo = async () => {
+		await page.getByRole("button", { name: "取消合併", exact: true }).click();
+		await page.getByRole("dialog").getByRole("button", { name: "確認", exact: true }).click();
+	};
+	await withGoogleLease(dataDir, async () => {
+		await undo();
+		await expect(page.getByText("正在同步 Google 聯絡人，請等同步完成後再試一次。")).toBeVisible();
+		await expectNoHorizontalOverflow(page);
+	});
+	await undo();
+	await expect(page).toHaveURL(`/people/${saved.id}`);
 });
 
 test("reviews just the differing Google subfields and a deleted contact in both languages", async ({
@@ -147,7 +189,7 @@ test("reviews just the differing Google subfields and a deleted contact in both 
 	await withGoogleLease(installation.dataDir, async () => {
 		await button("Send mine").click();
 		await expect(
-			page.getByText("A Google Contacts send is running. Try again when it finishes."),
+			page.getByText("Google Contacts sync is running. Try again when it finishes."),
 		).toBeVisible();
 	});
 	await expectNoHorizontalOverflow(page);
@@ -280,7 +322,7 @@ test("explains missing email access and confirms starting over with another acco
 	await withGoogleLease(installation.dataDir, async () => {
 		await connect();
 		await expect(
-			section.getByText("正在傳送至 Google 聯絡人，請等傳送完成後再試一次。"),
+			section.getByText("正在同步 Google 聯絡人，請等同步完成後再試一次。"),
 		).toBeVisible();
 	});
 	await connect();

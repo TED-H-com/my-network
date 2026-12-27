@@ -1739,39 +1739,85 @@ it.each(["open", "answered"])(
 	},
 );
 
-it("keeps a refreshed card question and a face match for a portrait that stayed on undo", async () => {
-	const source = await add("Source"),
-		keeper = await add("Keeper"),
-		candidate = await add("Candidate");
-	const cardId = await card();
-	const photoId = await insertPhoto(ctx, { cardId });
-	const faceId = await insertFace(ctx, vec, { photoId });
-	const uncertain = (latin: string) =>
-		draft({ latin }, [], { uncertain: [{ path: "person.name.latin", reason: "blurred" }] });
-	await confirm(cardId, source, uncertain("Source"), [faceId]);
-	const record = await merge(source, keeper);
-	expect(record.faceIds).toContain(faceId);
-	expect(record.photoIds).toContain(photoId);
-	expect(record.reviewItemIds).toHaveLength(1);
-	await detachCard(ctx, cardId, { removeAdded: false }, actor);
-	await confirm(cardId, keeper, uncertain("Keeper"));
-	await insertFace(ctx, vec, { personId: candidate });
-	await suggestForFace(ctx.db, ctx.now().toISOString(), faceId);
-	expect(await undo(source)).toMatchObject({ skippedCardLinks: true });
-	await erase(source);
-	const rows = await ctx.db
-		.selectFrom("review_item")
-		.selectAll()
-		.where("card_id", "=", cardId)
-		.where("status", "=", "open")
-		.orderBy("kind")
-		.execute();
-	expect(rows).toMatchObject([
-		{ kind: "face_match", subject_key: reviewSubject.faceMatch(faceId) },
-		{
-			kind: "field_uncertain",
-			id: record.reviewItemIds[0],
-			payload_json: expect.stringContaining("Keeper"),
-		},
-	]);
-});
+it.each(["current", "legacy", "skipped cards only", "detached portrait"])(
+	"keeps a reassigned card's questions and portrait after erasure (%s)",
+	async (history) => {
+		const source = await add("Source"),
+			keeper = await add("Keeper"),
+			candidate = await add("Candidate");
+		const cardId = await card();
+		const photoId = await insertPhoto(ctx, { cardId });
+		const faceId = await insertFace(ctx, vec, { photoId });
+		const uncertain = (latin: string) =>
+			draft({ latin }, [], { uncertain: [{ path: "person.name.latin", reason: "blurred" }] });
+		await confirm(cardId, source, uncertain("Source"), [faceId]);
+		const record = await merge(source, keeper);
+		expect(record.faceIds).toContain(faceId);
+		expect(record.photoIds).toContain(photoId);
+		expect(record.reviewItemIds).toHaveLength(1);
+		await detachCard(ctx, cardId, { removeAdded: false }, actor);
+		const owner = history === "legacy" ? await add("Third") : keeper;
+		await confirm(cardId, owner, uncertain("New owner"));
+		await insertFace(ctx, vec, { personId: candidate });
+		await suggestForFace(ctx.db, ctx.now().toISOString(), faceId);
+		expect(await undo(source)).toMatchObject({ skippedCardLinks: true });
+		if (history === "legacy" || history === "skipped cards only") {
+			for (const row of (await logs()).filter((row) => row.action === "unmerge")) {
+				const data = JSON.parse(row.after_json ?? "{}");
+				delete data.stayedMedia;
+				if (history === "legacy") delete data.skippedCardIds;
+				await ctx.db
+					.updateTable("change_log")
+					.set({ after_json: JSON.stringify(data) })
+					.where("id", "=", row.id)
+					.execute();
+			}
+		}
+		if (history === "detached portrait") {
+			const unmerge = (await logs()).find(
+				(row) => row.action === "unmerge" && row.entity_type === "merge",
+			);
+			expect(JSON.parse(unmerge?.after_json ?? "{}").stayedMedia).toEqual({
+				photoIds: [photoId],
+				faceIds: [faceId],
+				reviewItemIds: record.reviewItemIds,
+			});
+			await ctx.db
+				.updateTable("person_photo")
+				.set({ card_id: null })
+				.where("id", "=", photoId)
+				.execute();
+		}
+		const portrait = async () => ({
+			photo: await ctx.db
+				.selectFrom("person_photo")
+				.selectAll()
+				.where("id", "=", photoId)
+				.executeTakeFirstOrThrow(),
+			face: await ctx.db
+				.selectFrom("face")
+				.selectAll()
+				.where("id", "=", faceId)
+				.executeTakeFirstOrThrow(),
+		});
+		const before = await portrait();
+		await erase(source);
+		expect(await portrait()).toEqual(before);
+		const rows = await ctx.db
+			.selectFrom("review_item")
+			.selectAll()
+			.where("card_id", "=", cardId)
+			.where("status", "=", "open")
+			.orderBy("kind")
+			.execute();
+		expect(rows).toMatchObject([
+			{ kind: "face_match", subject_key: reviewSubject.faceMatch(faceId) },
+			{
+				kind: "field_uncertain",
+				id: record.reviewItemIds[0],
+				person_id: owner,
+				payload_json: expect.stringContaining("New owner"),
+			},
+		]);
+	},
+);
