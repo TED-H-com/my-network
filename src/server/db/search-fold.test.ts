@@ -181,9 +181,14 @@ describe("rebuilding search keys", () => {
 		const before = await keys();
 		for (const tag of [...legacy, ...legacy.toReversed()]) {
 			await expect(
-				updateTag(ctx, tag.id, { name: "台湾", category: tag.category }, "owner"),
+				updateTag(ctx, tag.id, { base: tag, name: "台湾", category: tag.category }, "owner"),
 			).resolves.toEqual({ id: tag.id, name: "台湾", category: tag.category });
-			await updateTag(ctx, tag.id, { name: tag.name, category: tag.category }, "owner");
+			await updateTag(
+				ctx,
+				tag.id,
+				{ ...tag, base: { name: "台湾", category: tag.category } },
+				"owner",
+			);
 		}
 		const [first, second] = legacy;
 		if (!first || !second) throw new Error("Missing tag");
@@ -192,7 +197,7 @@ describe("rebuilding search keys", () => {
 			[second, first],
 		] as const) {
 			await expect(
-				updateTag(ctx, tag.id, { name: other.name, category: tag.category }, "owner"),
+				updateTag(ctx, tag.id, { base: tag, name: other.name, category: tag.category }, "owner"),
 			).rejects.toMatchObject({ code: "conflict", details: { tagId: other.id } });
 		}
 		expect(await keys()).toEqual(before);

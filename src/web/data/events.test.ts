@@ -20,32 +20,36 @@ describe("server events", () => {
 		expect([...LISTENED_EVENT_TYPES, "job"].sort()).toEqual([...all].sort());
 	});
 
-	it("refreshes related queries for organization, tag and person changes", () => {
-		const organization = { type: "organization", organizationId: "o1" } as const;
-		const tags = { type: "tags" } as const;
-		for (const event of [organization, tags]) {
-			expect(parseServerEvent(JSON.stringify(event))).toEqual(event);
-			expect(LISTENED_EVENT_TYPES).toContain(event.type);
-		}
-		expect(keysToRefresh(organization)).toEqual([
-			"organizations",
-			"organization",
-			"people",
-			"person",
-			"self",
-			"dashboard",
-		]);
-		expect(keysToRefresh(tags)).toEqual([
-			"tags",
+	it("refreshes every view embedding organization names and tags, including nested members", () => {
+		const views = [
 			"people",
 			"person",
 			"self",
 			"dashboard",
 			"review",
-		]);
-		expect(keysToRefresh({ type: "person", personId: "p1" })).toEqual(
-			expect.arrayContaining(["cards", "card"]),
-		);
+			"cards",
+			"card",
+			"organization",
+		];
+		const organization = { type: "organization", organizationId: "o1" } as const;
+		const tags = { type: "tags" } as const;
+		for (const event of [organization, tags]) {
+			expect(parseServerEvent(JSON.stringify(event))).toEqual(event);
+			expect(LISTENED_EVENT_TYPES).toContain(event.type);
+			expect(keysToRefresh(event)).toEqual(expect.arrayContaining(views));
+		}
+		expect(keysToRefresh(organization)).toContain("organizations");
+		expect(keysToRefresh(tags)).toContain("tags");
+		for (const event of [
+			{ type: "person", personId: "p1" },
+			{ type: "card", cardId: "c1" },
+			{ type: "review" },
+			{ type: "system" },
+		] as const) {
+			expect(keysToRefresh(event)).toEqual(
+				expect.arrayContaining([...views, "tags", "organizations"]),
+			);
+		}
 	});
 
 	it("refreshes Google status and person details after Review decisions and person changes", () => {
@@ -97,12 +101,12 @@ describe("server events", () => {
 		for (const key of keys) client.setQueryData(key, 1);
 
 		refreshFor(client, { type: "card", cardId: "c1" });
-		expect(keys.map(stale)).toEqual([true, true, false, false, true]);
+		expect(keys.map(stale)).toEqual([true, true, false, true, true]);
 
 		for (const key of keys) client.setQueryData(key, 1);
 		refreshFor(client, { type: "system" });
 		expect(stale(["settings"])).toBe(true);
-		expect(stale(["tags"])).toBe(false);
+		expect(stale(["tags"])).toBe(true);
 		expect(keysToRefresh({ type: "job" })).toEqual([]);
 	});
 });

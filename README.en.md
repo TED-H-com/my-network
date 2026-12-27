@@ -127,6 +127,8 @@ read, and you type the details yourself.
   organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
   contact details per role or per person; tags in five categories plus your own.
   If a shared tag or organization changes your contact while you edit, the editor keeps your draft and flags the conflict.
+  On the Tags screen, a rename or category change elsewhere leaves your draft beside the saved version.
+  Load that version or overwrite it with your draft. If the tag disappears, you can save the draft as a new tag.
   Fields lock during a save and keep your draft if it fails. If a new contact’s save reply is lost,
   retry without changes in the same editor to open the saved contact. If you change the draft
   before retrying, the editor keeps your changes and links to the saved contact. Neither retry creates a duplicate.
@@ -360,6 +362,8 @@ already use and those the person already carries; never their name, phone number
 **Usage and limits.** Under Settings → AI card reading, the owner can limit monthly calls and total
 input plus output tokens. Both limits start unlimited. Leave a field blank to clear it or set it to zero
 to pause billed calls. The dashboard warns at 80% by default. Months follow `MYNETWORK_TIME_ZONE`.
+Changes from another device update untouched fields. For a limit you’re editing, the form keeps your input
+and shows any conflicting saved value. **Apply limits** saves the values in the fields.
 
 Card readings, AI searches, tag suggestions, key checks and evaluation cases count, including pending
 and failed calls. Model listings are recorded separately and use no quota. Once either limit is reached,

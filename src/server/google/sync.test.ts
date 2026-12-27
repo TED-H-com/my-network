@@ -376,7 +376,7 @@ describe("Google Contacts", () => {
 		const { resource_name, person_id } = await firstLink();
 		const label = membership(group.resourceName);
 		google.edit(resource_name, { memberships: [star, label, myContacts] });
-		await updateTag(runtime.ctx, tag.id, { ...tag, name: "South" }, "owner");
+		await updateTag(runtime.ctx, tag.id, { ...tag, base: tag, name: "South" }, "owner");
 		expect(await send()).toMatchObject({ unchanged: 2, updated: 0, conflicts: 0 });
 		expect(groupWrites()).toHaveLength(1);
 		expect(calls("batchUpdateContacts")).toHaveLength(0);
@@ -405,7 +405,7 @@ describe("Google Contacts", () => {
 		const { resourceName } = group;
 		// Another category's tag takes the new name before any send gives it a label.
 		const region = await tagEveryone("After", "region");
-		await updateTag(runtime.ctx, tag.id, { ...tag, name: "After" }, "owner");
+		await updateTag(runtime.ctx, tag.id, { ...tag, base: tag, name: "After" }, "owner");
 		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
 		expect(groupWrites()).toHaveLength(2);
 		expect(userGroups()).toMatchObject([
@@ -477,7 +477,7 @@ describe("Google Contacts", () => {
 		if (!old) throw new Error("Missing Google label");
 		old.clientData.push(other);
 		const target = google.addGroup("Taken", [other]);
-		await updateTag(runtime.ctx, tag.id, { ...tag, name: target.name }, "owner");
+		await updateTag(runtime.ctx, tag.id, { ...tag, base: tag, name: target.name }, "owner");
 		control().enqueue({}, {}, {}, {}, {}, {}, { status: 400 });
 		expect(await send()).toMatchObject({ failed: 1, httpStatus: 400 });
 		expect(groupWrites().map((r) => r.responseStatus)).toEqual([409, 200, 200]);
@@ -497,7 +497,7 @@ describe("Google Contacts", () => {
 		await seed();
 		const tag = await tagEveryone("First");
 		await send();
-		await updateTag(runtime.ctx, tag.id, { ...tag, name: "Second" }, "owner");
+		await updateTag(runtime.ctx, tag.id, { ...tag, base: tag, name: "Second" }, "owner");
 		control().enqueue({}, {}, { delayMs: 300 });
 		const running = send();
 		await waitFor(() => groupWrites().length === 1);
@@ -587,7 +587,7 @@ describe("Google Contacts", () => {
 		await send();
 		expect(userGroups()).toHaveLength(1);
 		expect(userGroups()[0]?.clientData).toEqual([marker(a.id), marker(b.id)]);
-		await updateTag(runtime.ctx, b.id, { ...b, name: "West" }, "owner");
+		await updateTag(runtime.ctx, b.id, { ...b, base: b, name: "West" }, "owner");
 		expect(await send()).toMatchObject({ updated: 1 });
 		expect(userGroups()).toMatchObject([
 			{ name: "Shared", clientData: [marker(a.id)] },

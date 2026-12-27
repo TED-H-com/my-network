@@ -1,5 +1,5 @@
 import { sql } from "kysely";
-import type { TagSave } from "../../shared/api.ts";
+import type { TagSave, TagUpdate } from "../../shared/api.ts";
 import { matchKey } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
@@ -167,10 +167,17 @@ export async function createTag(ctx: Ctx, tag: TagSave, actor: string): Promise<
  * Renames a tag or moves it to another category. When that name is already taken the save is
  * refused with the id of the tag that has it, so the owner can choose to merge the two.
  */
-export async function updateTag(ctx: Ctx, id: string, tag: TagSave, actor: string): Promise<Tag> {
+export async function updateTag(ctx: Ctx, id: string, tag: TagUpdate, actor: string): Promise<Tag> {
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
 		const stored = await loadTag(tx, id);
+		// Writers take turns on both backends. Compare inside the transaction, even for a no-op.
+		const { base } = tag;
+		if (base !== null && (base.name !== stored.name || base.category !== stored.category)) {
+			throw new AppError("conflict", "This tag changed while you were editing.", {
+				details: { reason: "tag_changed", stored: toTag(stored) },
+			});
+		}
 		const name = tag.name.trim();
 		if (stored.name === name && stored.category === tag.category) return toTag(stored);
 		// Two legacy spellings of one name may coexist (see search-fold.ts). Respelling either

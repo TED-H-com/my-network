@@ -89,6 +89,7 @@ export const adminZh = {
 		"上限留空表示不限，填 0 可暫停計費呼叫。進行中與失敗的呼叫都計次。Token 依服務回報的輸入與輸出合計，進行中的呼叫可能使總數超過上限。",
 	badLimit: "上限請填非負整數或留空，提醒比例請填 1 到 100 的整數。",
 	applyLimits: "套用額度",
+	limitChanged: "已在別處變更，目前儲存的值為「{value}」。",
 	clearLimits: "清空上限",
 	purpose: "用途",
 	month: "月份",
@@ -522,6 +523,7 @@ export const adminEn = {
 	badLimit:
 		"Enter whole numbers of zero or more, or leave limits blank. The warning must be a whole percentage from 1 to 100.",
 	applyLimits: "Apply limits",
+	limitChanged: "Changed elsewhere. The saved value is now {value}.",
 	clearLimits: "Clear limits",
 	purpose: "Purpose",
 	month: "Month",

@@ -102,15 +102,72 @@ describe("tags", () => {
 		const [tag] = await listTags(ctx.db);
 		if (tag === undefined) throw new Error("tag missing");
 		expect(await found("半導體")).toEqual(["王大明"]);
-		await updateTag(ctx, tag.id, { name: "IC 設計", category: "industry" }, "owner");
+		const renamed = await updateTag(
+			ctx,
+			tag.id,
+			{ base: tag, name: "IC 設計", category: "industry" },
+			"owner",
+		);
 		expect(await tagNames(wang)).toEqual(["IC 設計"]);
 		expect(await found("半導體")).toEqual([]);
 		expect(await found("ic設計")).toEqual(["王大明"]);
 
 		const other = await createTag(ctx, { name: "封測", category: "industry" }, "owner");
 		await expect(
-			updateTag(ctx, tag.id, { name: "封測", category: "industry" }, "owner"),
+			updateTag(ctx, tag.id, { base: renamed, name: "封測", category: "industry" }, "owner"),
 		).rejects.toMatchObject({ code: "conflict", details: { tagId: other.id } });
+	});
+
+	it("rejects stale names and categories without changing the tag, its carriers or the log", async () => {
+		const id = await add("Pat", [["Alpha", "industry"]]);
+		const [base] = await listTags(ctx.db);
+		if (!base) throw new Error("Missing tag");
+		const renamed = await updateTag(ctx, base.id, { ...base, base, name: "ALPHA" }, "owner");
+		const snapshot = async () => ({
+			tags: await listTags(ctx.db),
+			person: await getPerson(ctx.db, id),
+			log: await ctx.db.selectFrom("change_log").selectAll().orderBy("id").execute(),
+		});
+		const before = await snapshot();
+		for (const edit of [
+			{ name: "Local" },
+			{ category: "custom" },
+			{ name: renamed.name },
+		] as const) {
+			await expect(
+				updateTag(ctx, base.id, { ...base, base, ...edit }, "owner"),
+			).rejects.toMatchObject({
+				code: "conflict",
+				details: { reason: "tag_changed", stored: renamed },
+			});
+		}
+		expect(await snapshot()).toEqual(before);
+		const moved = await updateTag(
+			ctx,
+			base.id,
+			{ ...renamed, base: renamed, category: "custom" },
+			"owner",
+		);
+		await expect(
+			updateTag(ctx, base.id, { ...renamed, base: renamed, name: "Local" }, "owner"),
+		).rejects.toMatchObject({
+			code: "conflict",
+			details: { stored: moved },
+		});
+		expect(await listTags(ctx.db)).toEqual([{ ...moved, personCount: 1 }]);
+	});
+
+	it("accepts only one of two simultaneous renames from the same base", async () => {
+		const base = await createTag(ctx, { name: "Alpha", category: "custom" }, "owner");
+		const results = await Promise.allSettled(
+			["First", "Second"].map((name) => updateTag(ctx, base.id, { ...base, name, base }, "owner")),
+		);
+		const saved = results.find((r) => r.status === "fulfilled");
+		expect(saved).toBeDefined();
+		expect(results.find((r) => r.status === "rejected")?.reason).toMatchObject({
+			code: "conflict",
+			details: { reason: "tag_changed", stored: saved?.value },
+		});
 	});
 
 	it("merges two tags without tagging anyone twice, and logs who carried the merged one", async () => {

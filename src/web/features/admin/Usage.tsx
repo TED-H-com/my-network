@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "wouter";
 import { type AiLimits, type AiUsage, aiLimitsInputSchema } from "../../../shared/api.ts";
@@ -7,12 +7,14 @@ import { queryKeys } from "../../data/keys.ts";
 import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, TextField } from "../../ui/index.ts";
 import { Failure, Loaded, Save, useAction } from "./common.tsx";
+import { editLimit, type LimitDraft, limitFields, reconcileLimits } from "./logic.ts";
 
 const usageLink = "/settings?section=ai&panel=usage";
+const usageKey = [...queryKeys.dashboard, "ai-usage"] as const;
 
 function useUsage() {
 	return useQuery({
-		queryKey: [...queryKeys.dashboard, "ai-usage"],
+		queryKey: usageKey,
 		queryFn: admin.usage,
 		staleTime: 0,
 		refetchInterval: 60_000,
@@ -89,11 +91,11 @@ function Meter({
 
 function Limits({ limits }: { limits: AiLimits }) {
 	const t = useT();
-	const [form, set] = useState({
-		monthlyCalls: String(limits.monthlyCalls ?? ""),
-		monthlyTokens: String(limits.monthlyTokens ?? ""),
-		warningPercent: String(limits.warningPercent),
-	});
+	const client = useQueryClient();
+	const [draft, setDraft] = useState<LimitDraft>({});
+	const { form, changed } = reconcileLimits(limits, draft);
+	const change = (key: keyof AiLimits, value: string) =>
+		setDraft((current) => editLimit(current, limits, key, value));
 	const parse = (s: string) => (/^\d+$/.test(s) ? Number(s) : Number.NaN);
 	const input = {
 		monthlyCalls: form.monthlyCalls === "" ? null : parse(form.monthlyCalls),
@@ -102,19 +104,32 @@ function Limits({ limits }: { limits: AiLimits }) {
 	};
 	const valid = aiLimitsInputSchema.safeParse(input).success;
 	const save = useAction(() => admin.limits(input), "settings", true);
-	const fields = ["monthlyCalls", "monthlyTokens", "warningPercent"] as const;
+	function saved(next: AiLimits) {
+		// Don't fall back to the old fields during a slow refresh, or replace newer live data.
+		client.setQueryData<AiUsage>(usageKey, (data) =>
+			data?.limits === limits ? { ...data, limits: next } : undefined,
+		);
+		setDraft({});
+	}
 	return (
 		<fieldset disabled={save.isPending} className="grid min-w-0 grid-cols-1 gap-3">
 			<legend className="mb-2 font-semibold text-ink-primary">{t("admin.editLimits")}</legend>
 			<p>{t("admin.quotaHelp")}</p>
 			<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-				{fields.map((key) => (
+				{limitFields.map((key) => (
 					<TextField
 						key={key}
 						label={t(`admin.${key}`)}
 						inputMode="numeric"
 						value={form[key]}
-						onValueChange={(value) => set({ ...form, [key]: value })}
+						onValueChange={(value) => change(key, value)}
+						hint={
+							changed[key] !== undefined && (
+								<span role="status" className="text-warning-700">
+									{t("admin.limitChanged", { value: changed[key] || t("admin.unlimited") })}
+								</span>
+							)
+						}
 					/>
 				))}
 			</div>
@@ -127,13 +142,16 @@ function Limits({ limits }: { limits: AiLimits }) {
 			<div className="flex flex-wrap gap-2">
 				<Save
 					pending={save.isPending}
-					disabled={!valid || fields.every((k) => input[k] === limits[k])}
+					disabled={!valid || limitFields.every((k) => input[k] === limits[k])}
 					label={t("admin.applyLimits")}
-					onClick={() => save.mutate()}
+					onClick={() => save.mutate(undefined, { onSuccess: saved })}
 				/>
 				<Button
 					variant="secondary"
-					onClick={() => set({ ...form, monthlyCalls: "", monthlyTokens: "" })}
+					onClick={() => {
+						change("monthlyCalls", "");
+						change("monthlyTokens", "");
+					}}
 				>
 					{t("admin.clearLimits")}
 				</Button>
@@ -214,7 +232,7 @@ export function UsagePanel() {
 								output: data.totals.outputTokens.toLocaleString(language),
 							})}
 						</p>
-						<Limits key={JSON.stringify(data.limits)} limits={data.limits} />
+						<Limits limits={data.limits} />
 						<Breakdown data={data} />
 						<details className="border-t border-hairline">
 							<summary className="cursor-pointer py-3 font-medium text-brand-700">

@@ -506,6 +506,12 @@ export const tagSaveSchema = z.object({
 });
 export type TagSave = z.infer<typeof tagSaveSchema>;
 
+/** As with organization edits, only an explicit null opts out of the stale edit check. */
+export const tagUpdateSchema = tagSaveSchema.extend({
+	base: tagSchema.pick({ name: true, category: true }).nullable(),
+});
+export type TagUpdate = z.infer<typeof tagUpdateSchema>;
+
 /** Adds or removes one tag on many people at once (multi-select in the contact list). */
 export const bulkTagSchema = z.object({
 	personIds: z.array(z.string()).min(1).max(500),
