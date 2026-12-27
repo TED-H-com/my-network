@@ -5,8 +5,13 @@ import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { fillRoleCards } from "../../../test/helpers/merge-cards.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import {
+	createTestRuntime,
+	TEST_DIALECT,
+	type TestRuntime,
+} from "../../../test/helpers/runtime.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
+import { AppError } from "../../shared/errors.ts";
 import { mergeLimits, previewMergeLimit } from "../../shared/merge-preview.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
@@ -18,7 +23,7 @@ import { archivePerson, deletePerson, restorePerson } from "./lifecycle.ts";
 import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { snapshotPersonEdit } from "./people-read.ts";
-import { openReviewItem } from "./review.ts";
+import { getReviewRow, openReviewItem } from "./review.ts";
 import { mergeTags } from "./tags.ts";
 
 let runtime: TestRuntime;
@@ -334,18 +339,21 @@ const list = <T>(length: number, build: (index: number) => T) =>
 const details = (n: number) => list(n, (i) => contact("email", `person${i}@example.org`));
 const cases: Array<[keyof typeof mergeLimits, (n: number) => Partial<PersonEdit>, number]> = [
 	["note", (n) => ({ note: String(n % 10).repeat(n) }), 10000],
-	["identities", (n) => ({ identities: list(n, (i) => role(`Role${n}-${i}`)) }), 51],
+	["identities", (n) => ({ identities: list(n, (i) => role(`Role${i}`, `Title${n}`)) }), 51],
 	[
 		"titles",
-		(n) => ({
-			identities: [
-				identity(
-					{ latin: "Shared" },
-					list(n, (i) => ({ latin: `Title${n}-${i}` })),
-				),
-			],
-		}),
-		26,
+		(n) => {
+			// The planner compares sets. Repeated titles still occupy rows on the keeper.
+			const shared = identity(
+				{ latin: "Shared" },
+				list(mergeLimits.titles, (i) => ({ latin: `Title ${i % (mergeLimits.titles - 1)}` })),
+			);
+			const last = shared.titles.at(-1);
+			expect.assert(last);
+			last.isCurrent = n === 0;
+			return { identities: [shared] };
+		},
+		1,
 	],
 	["cardIds", () => ({ identities: [role("Shared")] }), 1],
 	["contacts", (n) => ({ contacts: details(n) }), 51],
@@ -776,8 +784,9 @@ it("the merge preview pairs roles the way the server does", async () => {
 		await getPerson(ctx.db, keeper),
 		await getPerson(ctx.db, source),
 	);
-	// The server pairs the source role with the first Acme role by sort order and accepts.
+	// Neither Acme role contains the incoming title, so all three stay separate.
 	await merge(source, keeper);
+	expect((await get(keeper)).identities).toHaveLength(3);
 	expect(preview).toBeNull();
 });
 
@@ -989,3 +998,360 @@ it("drops only agreements for rendered details that crossed into a Google link",
 		.executeTakeFirstOrThrow();
 	expect(JSON.parse(link.baseline_json)).toEqual(own);
 });
+
+it("keeps the owner's nickname edits between two merges of the same source", async () => {
+	const keeper = await add("Keeper");
+	const source = await add("Source", { nickname: "Sunny" });
+	await merge(source, keeper);
+	await undo(source);
+	for (const nickname of ["Sunny", ""]) await save(keeper, { ...(await edit(keeper)), nickname });
+	await merge(source, keeper);
+	await undo(source);
+	await erase(source);
+	const edits = (await logs()).filter((row) => row.entity_id === keeper && row.action === "update");
+	expect(
+		edits.map((row) => [
+			JSON.parse(row.before_json ?? "{}").nickname,
+			JSON.parse(row.after_json ?? "{}").nickname,
+		]),
+	).toEqual([
+		["", "Sunny"],
+		["Sunny", ""],
+	]);
+});
+
+it("keeps the owner's exact paragraphs after erasing a leading contribution", async () => {
+	const keeper = await add("Keeper", { note: "My notes" });
+	const source = await add("Source", { note: "Private" });
+	await merge(source, keeper);
+	for (const note of ["Private\n\nMy notes", "Private\n\nMy notes\n\nNext visit"])
+		await save(keeper, { ...(await edit(keeper)), note });
+	await undo(source);
+	await erase(source);
+	const edits = (await logs()).filter((row) => row.entity_id === keeper && row.action === "update");
+	expect(
+		edits.map((row) => [
+			JSON.parse(row.before_json ?? "{}").note,
+			JSON.parse(row.after_json ?? "{}").note,
+		]),
+	).toEqual([
+		["My notes", "My notes"],
+		["My notes", "My notes\n\nNext visit"],
+	]);
+});
+
+it("keeps an independently dated legacy tag on the keeper", async () => {
+	const tags = [{ name: "Partner", source: "user" as const, category: "custom" as const }];
+	const source = await add("Source", { tags });
+	const keeper = await add("Keeper", { tags });
+	const { mergeId } = await merge(source, keeper);
+	const tagId = (await get(keeper)).tags[0]?.id;
+	expect.assert(tagId);
+	// A legacy undo lists a possible copy without a copied_by_merge marker.
+	const row = (await logs()).find((r) => r.group_id === mergeId && r.entity_type === "merge");
+	expect.assert(row?.after_json);
+	await ctx.db
+		.updateTable("change_log")
+		.set({ after_json: JSON.stringify({ ...JSON.parse(row.after_json), tagIds: [tagId] }) })
+		.where("id", "=", row.id)
+		.execute();
+	for (const [id, day] of [
+		[source, "01"],
+		[keeper, "02"],
+	] as const)
+		await ctx.db
+			.updateTable("person_tag")
+			.set({ created_at: `2026-12-${day}T00:00:00.000Z`, copied_by_merge: null })
+			.where("person_id", "=", id)
+			.execute();
+	await undo(source);
+	expect((await get(keeper)).tags.map((t) => t.name)).toEqual(["Partner"]);
+});
+
+it("reopens a closed pair without restoring an erased candidate", async () => {
+	const erased = await add("Candidate"),
+		source = await add("Source"),
+		keeper = await add("Keeper");
+	const payload = {
+		scope: "pair" as const,
+		personIds: [source, keeper] as [string, string],
+		reasons: ["name" as const],
+		faceSimilarity: null,
+	};
+	const id = await openReviewItem(ctx.db, ctx.now().toISOString(), {
+		kind: "duplicate_person",
+		subjectKey: reviewSubject.duplicatePair(source, keeper),
+		payload,
+	});
+	expect.assert(id);
+	// Today's pair writer strips extra fields. A stored pair can also carry a shortlist.
+	const candidates = [erased, keeper].map((personId) => ({
+		personId,
+		reasons: ["name"],
+		score: 1,
+		faceSimilarity: null,
+	}));
+	await ctx.db
+		.updateTable("review_item")
+		.set({ payload_json: JSON.stringify({ ...payload, candidates }) })
+		.where("id", "=", id)
+		.execute();
+	const { reviewChanges } = await merge(source, keeper);
+	expect(reviewChanges).toMatchObject([{ before: { id }, after: null }]);
+	await erase(erased);
+	const read = async () => {
+		const row = await getReviewRow(ctx.db, id);
+		return { status: row.status, candidates: JSON.parse(row.payload_json).candidates };
+	};
+	expect(await read()).toEqual({ status: "resolved", candidates: candidates.slice(1) });
+	await undo(source);
+	expect(await read()).toEqual({ status: "open", candidates: candidates.slice(1) });
+});
+
+it("redacts both shortlists in a moved face question and restores the surviving candidates", async () => {
+	const erased = await add("Candidate"),
+		source = await add("Source"),
+		keeper = await add("Keeper");
+	const faceId = await insertFace(ctx, vec);
+	const id = await openReviewItem(ctx.db, ctx.now().toISOString(), {
+		kind: "face_match",
+		subjectKey: reviewSubject.faceMatch(faceId),
+		payload: {
+			faceId,
+			candidates: [
+				{ personId: erased, similarity: 0.92 },
+				{ personId: source, similarity: 0.88 },
+			],
+		},
+	});
+	expect.assert(id);
+	const { mergeId } = await merge(source, keeper);
+	await erase(erased);
+	const record = (await logs()).find(
+		(row) => row.group_id === mergeId && row.entity_type === "merge",
+	);
+	expect(record?.after_json).not.toContain(erased);
+	await undo(source);
+	expect(JSON.parse((await getReviewRow(ctx.db, id)).payload_json).candidates).toEqual([
+		{ personId: source, similarity: 0.88 },
+	]);
+});
+
+it("erases moved questions from an undone chain of person merges", async () => {
+	const s = await add("Source"),
+		k = await add("Keeper"),
+		d = await add("Destination");
+	const id = await openReviewItem(ctx.db, ctx.now().toISOString(), {
+		kind: "tag_suggestion",
+		personId: s,
+		subjectKey: reviewSubject.tagSuggestion(s),
+		payload: { tags: [{ name: "Source only", category: "custom" }] },
+	});
+	expect.assert(id);
+	await merge(s, k);
+	const later = await merge(k, d);
+	expect(later.reviewChanges).toMatchObject([
+		{ before: { id, person_id: k }, after: { person_id: d } },
+	]);
+	await undo(k);
+	await undo(s);
+	await erase(s);
+	expect(await historyText()).not.toContain(id);
+	expect(await historyText()).not.toContain("Source only");
+});
+
+it("removes erased role questions from both the fold and the remaining person undo", async () => {
+	const s = await add("Source", { identities: [role("Atlas", "Lead")] });
+	const k = await add("Keeper");
+	const t = await add("Other", { identities: [role("Atlas", "Director")] });
+	const [left] = (await get(s)).identities,
+		[right] = (await get(t)).identities;
+	expect.assert(left && right);
+	await merge(s, k);
+	const later = await merge(t, k);
+	const id = later.roleReviewIds?.[0];
+	expect.assert(id);
+	const fold = await mergeIdentities(ctx, k, right.id, left.id, actor);
+	await undoMergeIdentities(ctx, k, left.id, actor, fold.updatedAt, fold.mergeId);
+	await undo(s);
+	await erase(s);
+	expect(
+		await ctx.db.selectFrom("review_item").select("id").where("id", "=", id).execute(),
+	).toEqual([]);
+	const history = await logs();
+	expect
+		.soft(
+			history.find((r) => r.group_id === fold.mergeId && r.entity_type === "person")?.after_json,
+		)
+		.not.toContain(id);
+	expect
+		.soft(
+			history.find((r) => r.group_id === later.mergeId && r.entity_type === "merge")?.after_json,
+		)
+		.not.toContain(id);
+	await undo(t);
+	expect((await get(t)).identities[0]?.id).toBe(right.id);
+});
+
+it("forgets cleared introductions on cards removed from an onward merge", async () => {
+	const s = await add("Source"),
+		k = await add("Keeper"),
+		d = await add("Destination");
+	const id = await card();
+	await confirm(id, s, draft({ latin: "Source" }, []));
+	await ctx.db.updateTable("card").set({ introducer_person_id: d }).where("id", "=", id).execute();
+	await merge(s, k);
+	const later = await merge(k, d);
+	expect(later.clearedIntroductions).toEqual([{ cardId: id, introducerId: d }]);
+	await undo(k);
+	await undo(s);
+	await erase(s);
+	const rows = (await logs()).filter((r) => r.group_id === later.mergeId);
+	expect(rows).toHaveLength(2);
+	for (const row of rows)
+		expect(JSON.parse(row.after_json ?? "{}").clearedIntroductions).toEqual([]);
+});
+
+it("keeps an unrelated introduction undoable after another card is erased", async () => {
+	const source = await add("Source"),
+		keeper = await add("Keeper"),
+		other = await add("Other");
+	const first = await card(),
+		second = await card();
+	await confirm(first, source, draft({ latin: "Source" }, []));
+	await confirm(second, keeper, draft({ latin: "Keeper" }, []));
+	await ctx.db
+		.updateTable("card")
+		.set({ introducer_person_id: other })
+		.where("id", "in", [first, second])
+		.execute();
+	await merge(source, keeper);
+	const later = await merge(other, keeper);
+	expect(later.clearedIntroductions).toHaveLength(2);
+	await undo(source);
+	await erase(source);
+	await undo(other);
+	const remaining = await ctx.db
+		.selectFrom("card")
+		.select("introducer_person_id")
+		.where("id", "=", second)
+		.executeTakeFirstOrThrow();
+	expect(remaining.introducer_person_id).toBe(other);
+	for (const row of (await logs()).filter((row) => row.group_id === later.mergeId))
+		expect(JSON.parse(row.after_json ?? "{}").clearedIntroductions).toEqual([
+			{ cardId: second, introducerId: other },
+		]);
+});
+
+it("moves disjoint titles as a whole role over HTTP without a limit warning", async () => {
+	const fields = (n: number) => ({
+		identities: [
+			identity(
+				{ latin: "Shared" },
+				list(n, (i) => ({ latin: `Title${n}-${i}` })),
+			),
+		],
+	});
+	const source = await add("Source", fields(26)),
+		keeper = await add("Keeper", fields(25));
+	const incoming = await get(source);
+	expect(previewMergeLimit(await get(keeper), incoming)).toBeNull();
+	const client = await signedInApp(runtime);
+	const response = await client.request(`/api/people/${keeper}/merge`, {
+		method: "POST",
+		body: JSON.stringify({ mergedId: source }),
+	});
+	expect(response.status).toBe(200);
+	const roles = (await get(keeper)).identities;
+	expect(roles).toHaveLength(2);
+	expect(roles.find((r) => r.id === incoming.identities[0]?.id)?.titles).toEqual(
+		incoming.identities[0]?.titles,
+	);
+});
+
+it.each(["contacts", "roleContacts"] as const)(
+	"counts a new extension at the %s limit",
+	async (field) => {
+		const phone = contact("phone", "02-2345-6789");
+		const rows = [...details(99), phone];
+		const keeper = await add(
+			"Keeper",
+			field === "contacts"
+				? { contacts: rows }
+				: { identities: [{ ...role("Shared"), contacts: rows }] },
+		);
+		const extra = [{ ...phone, extension: "123" }];
+		const source = await add(
+			"Source",
+			field === "contacts"
+				? { contacts: extra }
+				: { identities: [{ ...role("Shared"), contacts: extra }] },
+		);
+		await expect(merge(source, keeper)).rejects.toMatchObject({
+			details: { reason: "person_merge_limit", field },
+		});
+		expect(previewMergeLimit(await get(keeper), await get(source))).toBe(field);
+	},
+);
+
+it.runIf(TEST_DIALECT === "sqlite")(
+	"matches the server for 160 seeded pairs near edit limits",
+	async () => {
+		let seed = 1009;
+		const random = (n: number) => {
+			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+			return Math.floor((seed / 2 ** 32) * n);
+		};
+		const sample = <T>(...values: T[]) => values[random(values.length)] as T;
+		const variants = () => [
+			contact(sample("phone", "mobile"), "02-2345-6789", {
+				extension: sample("", "123", "456"),
+				label: sample("", "Desk"),
+				status: sample("active", "retired"),
+			}),
+			contact("address", sample("台北市", "台北市", ""), { valueLatin: "Taipei" }),
+			contact("address", "高雄市", { valueLatin: sample("", "Kaohsiung") }),
+		];
+		const outcomes = new Set<string | null>();
+		for (let i = 0; i < 160; i++) {
+			const roles = i % 8 === 0,
+				personal = i % 2 === 1;
+			const titles = list(48 + random(3), (j) => ({ latin: `Title ${j}` }));
+			const extra = { latin: "Director" };
+			const incoming = sample(titles.slice(0, 3), titles, [...titles.slice(1), extra], [extra]);
+			const shared = (source: boolean) =>
+				identity({ latin: "Shared" }, source ? incoming : titles, {
+					department: { local: "", latin: sample("", "Sales", source ? "Support" : "Sales") },
+					startDate: sample(null, "2020-01-01", source ? "2021-01-01" : null),
+					endDate: sample(null, "2024-01-01"),
+					contacts:
+						personal || roles ? [] : [...(source ? [] : details(95 + random(3))), ...variants()],
+				});
+			const keeper = await add(`Keeper ${i}`, {
+				identities: [shared(false), ...(roles ? list(99, (j) => role(`Office ${j}`)) : [])],
+				contacts: personal ? [...details(95 + random(3)), ...variants()] : [],
+			});
+			const source = await add(`Source ${i}`, {
+				identities: [shared(true)],
+				contacts: personal ? variants() : [],
+			});
+			const preview = previewMergeLimit(await get(keeper), await get(source));
+			let field: string | null = null;
+			try {
+				await merge(source, keeper);
+			} catch (error) {
+				if (
+					!(error instanceof AppError) ||
+					error.details?.reason !== "person_merge_limit" ||
+					typeof error.details.field !== "string"
+				)
+					throw error;
+				field = error.details.field;
+			}
+			outcomes.add(field);
+			expect(preview, `case ${i}`).toBe(field);
+		}
+		expect(outcomes).toEqual(new Set([null, "contacts", "roleContacts", "identities"]));
+	},
+	120_000,
+);

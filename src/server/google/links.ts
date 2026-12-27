@@ -14,6 +14,24 @@ type Other = NonNullable<ReviewPayloads["google_deleted"]["mergedWith"]>;
 // reference for the restored person so sends and Stop use the normal shared
 // question. Only the actual owner's name may go to Google.
 const sharedPrefix = "shared:";
+const sharedName = (name: string) => `${sharedPrefix}${newId()}:${name}`;
+
+/** Once the other owner is gone, a Google redirect must not turn a pending
+ * Stop/recreate decision into permission to send. Restored links already use
+ * a local reference. Give a folded link the same protection. */
+export async function detachSharedLink(db: Queryable, personId: string, name: string) {
+	if (name.startsWith(sharedPrefix)) return name;
+	const alias = sharedName(name);
+	const saved = await db
+		.updateTable("google_link")
+		.set({ resource_name: alias })
+		.where("person_id", "=", personId)
+		.where("resource_name", "=", name)
+		.returning("resource_name")
+		.executeTakeFirst();
+	return saved?.resource_name;
+}
+
 export async function restoreSharedLink(
 	db: Queryable,
 	at: string,
@@ -22,7 +40,7 @@ export async function restoreSharedLink(
 ) {
 	const link = {
 		...original,
-		resource_name: `${sharedPrefix}${newId()}:${original.resource_name}`,
+		resource_name: sharedName(original.resource_name),
 	};
 	await db.insertInto("google_link").values(link).execute();
 	if (!link.deleted_in_google)
@@ -31,15 +49,13 @@ export async function restoreSharedLink(
 		});
 }
 
-// A new name can also be the destination of a link outside this batch. Only
-// look beyond the requested links for renames and potentially destructive reviews.
-export async function readLinkedContacts(
+/** Resolve local references before sending resource names to Google. A
+ * shared reference only resolves while its exact destination is occupied. */
+export async function readLinkedCopies(
 	db: Queryable,
 	api: ReturnType<typeof peopleApi>,
-	names: string[],
-	protectMerged = false,
+	requested: ReadonlySet<string>,
 ) {
-	const requested = new Set(names);
 	const copies = new Map<string, Remote>();
 	const aliases = new Map<string, string>();
 	for (const name of requested)
@@ -64,6 +80,19 @@ export async function readLinkedContacts(
 		}
 		for (const name of aliases.values()) if (!requested.has(name)) copies.delete(name);
 	}
+	return copies;
+}
+
+// A new name can also be the destination of a link outside this batch. Only
+// look beyond the requested links for renames and potentially destructive reviews.
+export async function readLinkedContacts(
+	db: Queryable,
+	api: ReturnType<typeof peopleApi>,
+	names: string[],
+	protectMerged = false,
+) {
+	const requested = new Set(names);
+	const copies = await readLinkedCopies(db, api, requested);
 	const targets = new Set<string>();
 	for (const remote of copies.values()) {
 		if (protectMerged || !requested.has(remote.resourceName)) targets.add(remote.resourceName);

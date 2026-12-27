@@ -4,7 +4,7 @@ import { matchKey, organizationKey } from "../../shared/bilingual.ts";
 import { type PersonEdit, personEditSchema, ROLE_LIMITS } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
-import { mergeNote, sameContact } from "../../shared/merge-preview.ts";
+import { hasContactDetail, hasTitleDetail, mergeNote } from "../../shared/merge-preview.ts";
 import { planRoleMoves, reviewSubject, type TitleHistoryPayload } from "../../shared/review.ts";
 import {
 	GOOGLE_CONTACT_REVIEW_KINDS,
@@ -255,28 +255,6 @@ async function loadPerson(db: Queryable, id: string): Promise<PersonTable> {
 	return row;
 }
 
-/** Kept already holds this part of the incoming detail: the incoming part is empty or the same. */
-const covers = (kept: string, incoming: string) => incoming === "" || kept === incoming;
-
-/**
- * A match can suggest a duplicate, but an incoming detail stays hidden only when the kept one already
- * holds all of it: an extension, label, translation or local-script address only the incoming detail
- * has keeps it as its own row.
- */
-function hasContactDetail(existing: ContactPointTable, contact: ContactPointTable) {
-	return (
-		existing.kind === contact.kind &&
-		existing.status === contact.status &&
-		covers(existing.extension, contact.extension) &&
-		covers(existing.label, contact.label) &&
-		covers(existing.value_latin, contact.value_latin) &&
-		(contact.kind !== "address" ||
-			contact.value === "" ||
-			matchKey(existing.value) === matchKey(contact.value)) &&
-		sameContact(existing, contact)
-	);
-}
-
 function fill<T extends object, K extends keyof T>(
 	change: FieldChange<T>,
 	kept: T,
@@ -402,6 +380,7 @@ async function loadMergeRoles(tx: Tx, { keptId, mergedId }: MergePair) {
 		.selectAll()
 		.where("person_id", "=", mergedId)
 		.orderBy("sort_order")
+		.orderBy("id")
 		.execute();
 	const titlesOf = async (identityIds: string[]) =>
 		identityIds.length === 0
@@ -411,6 +390,7 @@ async function loadMergeRoles(tx: Tx, { keptId, mergedId }: MergePair) {
 					.selectAll()
 					.where("identity_id", "in", identityIds)
 					.orderBy("sort_order")
+					.orderBy("id")
 					.execute();
 	const keptTitles = await titlesOf(keptIdentities.map((identity) => identity.id));
 	const mergedTitles = await titlesOf(mergedIdentities.map((identity) => identity.id));
@@ -495,13 +475,8 @@ async function moveRoleTitles(
 	const twinTitles = keptTitles.filter((title) => title.identity_id === twin.id);
 	let titleSort = twinTitles.reduce((max, title) => Math.max(max, title.sort_order), -1);
 	for (const title of mergedTitles.filter((row) => row.identity_id === identity.id)) {
-		const existing = twinTitles.find(
-			(row) =>
-				row.is_current === title.is_current &&
-				sameTitle(row, title) &&
-				(!title.title_local || row.title_local) &&
-				(!title.title_latin || row.title_latin),
-		);
+		const incoming = toTitle(title);
+		const existing = twinTitles.find((row) => hasTitleDetail(toTitle(row), incoming));
 		if (existing) {
 			mapping.titles.set(title.id, existing.id);
 			continue;

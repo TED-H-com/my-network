@@ -94,7 +94,7 @@ for (const language of ["en", "zh-TW"] as const) {
 			identities: [
 				identity(
 					{ latin: "Shared" },
-					many(26, (i) => ({ latin: id + i })),
+					many(50, (i) => ({ latin: `Title ${i % 49}` })),
 					{ contacts: many(51, (i) => contact("email", `${id}${i}@example.org`)) },
 				),
 				...many(51, (i) => identity({ latin: id + i }, [])),
@@ -111,7 +111,10 @@ for (const language of ["en", "zh-TW"] as const) {
 		const shared = other.identities[0];
 		if (!shared) throw new Error("Missing shared role");
 		await add(api, "Roles", { identities: other.identities.slice(1) });
-		await add(api, "Titles", { identities: [{ ...shared, contacts: [] }] });
+		// All the keeper's titles are present, including a repeated one. The past
+		// version of the first title needs a separate row on the combined role.
+		const titles = shared.titles.map((title, i) => ({ ...title, isCurrent: i !== 49 }));
+		await add(api, "Titles", { identities: [{ ...shared, titles, contacts: [] }] });
 		await add(api, "Details", { contacts: other.contacts });
 		await add(api, "Office", { identities: [{ ...shared, titles: [] }] });
 		await add(api, "Tags", { tags: other.tags });

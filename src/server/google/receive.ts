@@ -12,7 +12,7 @@ import type { JobRun } from "../jobs/worker.ts";
 import { incomingPlan, instant } from "./incoming.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease } from "./lease.ts";
-import { askGoogle, reconcileGoogleLinks } from "./links.ts";
+import { askGoogle, readLinkedCopies, reconcileGoogleLinks } from "./links.ts";
 import { googlePerson } from "./mapping.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, type Connection, connectionParams, peopleApi, type Remote } from "./people.ts";
@@ -94,7 +94,7 @@ async function checkMissing(
 	const missing = links.map((link) => link.resource_name).filter((name) => !listed.has(name));
 	for (const batch of chunk(missing, batchSize)) {
 		if (await cancelled()) return;
-		const copies = await api.get(batch);
+		const copies = await readLinkedCopies(ctx.db, api, new Set(batch));
 		for (const name of batch) {
 			const remote = copies.get(name);
 			const entry = remote && listed.get(remote.resourceName);

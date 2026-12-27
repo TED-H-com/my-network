@@ -158,7 +158,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   The preview shows which roles will move or combine and counts cards on both contacts that would list the holder as introducer. Merging clears those links. Undo restores them unless you’ve changed them since.
   Distinct extensions and address translations stay visible on the contact you keep.
   When roles at the same organization differ in department, dates or titles, both stay visible. In Review, preview a role merge or keep them separate.
-  The merge preview flags any edit limit the combined contact would exceed. The merge stops without cutting any text or dropping details.
+  The preview counts separate roles and details with a new extension, label, translation or status. If the result exceeds an edit limit, the preview warns you and the merge stops without losing data.
   When you undo a contact merge, later titles, contact details and card links stay with the contact you kept. This includes translations and phone extensions added to existing entries. The other contact gets the original values back. Undo leaves changed or recreated card links and later card assignments in place and tells you what stayed. If a later role merge used any of these records, undo the indicated role merge first.
   Undo keeps tags you added back, renewed face rejections and your newer choice of profile. It removes only the note added by that merge. If you edited the combined note, undo leaves it intact and asks you to check it.
   For merges made before the upgrade, undo removes identifiable copies of tags and face rejections. It keeps and lists any whose origin is uncertain.
@@ -404,6 +404,8 @@ A contact stays linked when its Google resource name changes. If several people 
 Review asks whether to stop sending or create a separate contact. When ownership is unclear, My Network
 pauses sends for everyone involved. Answer for each person who should give up the shared contact.
 The next send keeps the remaining person linked. Review won’t offer to delete a contact used by an active person.
+If you permanently delete the person who owns the shared Google link, the other person’s pending question
+stays open without the deleted person’s details. Sending stays paused until you choose to stop or create a separate contact.
 
 If a linked contact disappears from Google, choose **Keep here and stop sending** or **Create again at the
 next send**. Both keep the person here. Archiving, deleting or deselecting a person here stops sends and
