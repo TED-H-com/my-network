@@ -34,7 +34,7 @@ import { listTags } from "./tags.ts";
 
 export const TAG_JOBS = { suggest: "tags.suggest" } as const;
 
-export const tagJobPayloadSchema = z.object({ personId: z.string() });
+const tagJobPayloadSchema = z.object({ personId: z.string() });
 export type TagJobPayload = z.infer<typeof tagJobPayloadSchema>;
 
 export const tagJobKey = (personId: string): string => `${TAG_JOBS.suggest}:${personId}`;

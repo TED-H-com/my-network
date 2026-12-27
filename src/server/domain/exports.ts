@@ -36,7 +36,7 @@ export async function portraitJpeg(ctx: AppContext, sha: string, size: number) {
 
 // The public address-book card treats every personal detail as private. Only
 // contacts on the selected role can appear, and retired ones never do.
-export function publicRole(role: Identity): Identity {
+function publicRole(role: Identity): Identity {
 	return {
 		...role,
 		contacts: role.contacts.filter(isActiveContact),

@@ -15,7 +15,7 @@ export { en } from "./en.ts";
 export { formatDate, formatRelativeDay, timestamp } from "./format.ts";
 export { type TranslationCatalog, type TranslationKey, zhTW } from "./zh-TW.ts";
 
-export const LANGUAGE_STORAGE_KEY = "my-network.language";
+const LANGUAGE_STORAGE_KEY = "my-network.language";
 
 export type TranslationParams = Readonly<Record<string, string | number>>;
 export type TranslateFn = (key: TranslationKey, params?: TranslationParams | undefined) => string;
@@ -25,7 +25,7 @@ const CATALOGS: Readonly<Record<UiLanguage, TranslationCatalog>> = {
 	en,
 };
 
-export function isUiLanguage(value: unknown): value is UiLanguage {
+function isUiLanguage(value: unknown): value is UiLanguage {
 	return typeof value === "string" && (UI_LANGUAGES as readonly string[]).includes(value);
 }
 
