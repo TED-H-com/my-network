@@ -38,7 +38,17 @@ afterEach(async () => {
 	await rm(dir, { recursive: true, force: true });
 });
 
-type Options = { env?: Record<string, string>; input?: string; dataDir?: string; preload?: string };
+type Options = {
+	env?: Record<string, string>;
+	input?: string;
+	dataDir?: string;
+	preload?: string;
+	/** Kill the child after this long. A one-shot command gets 25 s. */
+	lifetime?: number;
+};
+// A server outlives the other commands its test runs, which on a busy CI runner took longer than
+// 25 s together. Stop it just before the test's own timeout instead.
+const SERVER_LIFETIME = 110_000;
 
 function start(args: string[], options: Options = {}) {
 	const env = Object.fromEntries(
@@ -56,7 +66,7 @@ function start(args: string[], options: Options = {}) {
 		{
 			cwd: dir,
 			env: { ...env, MYNETWORK_FACE_MODELS: "off", ...options.env },
-			timeout: 25000,
+			timeout: options.lifetime ?? 25000,
 		},
 	);
 	const stdout: string[] = [];
@@ -178,7 +188,7 @@ it("explains account sign-in before opening Supabase storage", async () => {
 
 it("locks a running local server, accepts a reset code over HTTP and releases on shutdown", async () => {
 	const lock = join(dir, "mynetwork.lock");
-	const { child, done } = start(["serve", "--port", "0"]);
+	const { child, done } = start(["serve", "--port", "0"], { lifetime: SERVER_LIFETIME });
 	const lines = createInterface({ input: child.stdout });
 	try {
 		const first = await lines[Symbol.asyncIterator]().next();
@@ -241,7 +251,10 @@ it("shows a token once in MCP settings, lists metadata and revokes by name and I
 });
 
 it("keeps MCP stdout exclusively for JSON-RPC through initialize and tools/list", async () => {
-	const { child, done } = start(["mcp"], { env: { MYNETWORK_LOG_LEVEL: "debug" } });
+	const { child, done } = start(["mcp"], {
+		env: { MYNETWORK_LOG_LEVEL: "debug" },
+		lifetime: SERVER_LIFETIME,
+	});
 	const lines = createInterface({ input: child.stdout });
 	const replies = lines[Symbol.asyncIterator]();
 	function send(method: string, params: unknown, id?: number) {
