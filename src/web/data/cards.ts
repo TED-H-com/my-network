@@ -22,7 +22,6 @@ import type { CardDraft } from "../../shared/extraction.ts";
 import { personDetailSchema } from "../../shared/model.ts";
 import type { CardSide } from "../../shared/vocab.ts";
 import { jsonBody, queryString, request, requestNoContent } from "./client.ts";
-import { uploadCard } from "./uploads.ts";
 
 const path = (id: string) => `/api/cards/${encodeURIComponent(id)}`;
 const detail = (id: string, suffix = "", init?: RequestInit) =>
@@ -39,7 +38,6 @@ export const cardsApi = {
 			readWaitingResultSchema,
 			jsonBody("POST", { includeFailed }),
 		),
-	upload: uploadCard,
 	get: (id: string) => detail(id),
 	save: (id: string, draft: CardDraft, base: CardDraft) =>
 		detail(id, "/draft", jsonBody("PUT", { draft, base })),

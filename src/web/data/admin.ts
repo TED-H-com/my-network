@@ -13,6 +13,7 @@ import { sessionApi } from "./session.ts";
 
 const post = { method: "POST" };
 const remove = { method: "DELETE" };
+const calibration = "/api/settings/face-models/calibration";
 const feed = "/api/settings/calendar-feed";
 
 export const admin = {
@@ -50,6 +51,11 @@ export const admin = {
 			jsonBody("PUT", api.faceSettingsInputSchema.parse(input)),
 		),
 	models: () => request("/api/settings/face-models", api.faceStatusSchema),
+	measureFaces: () => request(calibration, api.calibrationJobSchema, post),
+	calibration: (id: string) =>
+		request(`${calibration}/${encodeURIComponent(id)}`, api.calibrationJobSchema),
+	cancelCalibration: (id: string) =>
+		request(`${calibration}/${encodeURIComponent(id)}`, api.calibrationJobSchema, remove),
 	unmatchedFaces: () =>
 		request("/api/settings/face-models/unmatched", api.unmatchedFaceSchema.array()),
 	removeUnmatchedFace: (faceId: string) =>

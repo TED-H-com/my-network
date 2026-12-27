@@ -15,6 +15,7 @@ export const queryKeys = {
 	organization: (id: string) => ["organization", id] as const,
 	tags: ["tags"] as const,
 	review: ["review"] as const,
+	duplicateScan: ["duplicateScan"] as const,
 	/** Settings, face models, storage, tokens, sessions, the calendar feed. */
 	settings: ["settings"] as const,
 } as const;
@@ -31,4 +32,5 @@ export type QueryKeyRoot =
 	| "organization"
 	| "tags"
 	| "review"
+	| "duplicateScan"
 	| "settings";
