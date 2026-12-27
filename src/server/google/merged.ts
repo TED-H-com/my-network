@@ -6,7 +6,7 @@ import type { ReviewAnswer } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
 import { groupBy, inChunks, writeTransaction } from "../db/util.ts";
-import { currentPersonId } from "../domain/merge.ts";
+import { checkMergeDepth, currentPersonId, mergeChainLimit } from "../domain/merge.ts";
 import { closeReviewItems, getReviewRow, reviewPayload } from "../domain/review.ts";
 import type { ManagedGroups } from "./labels.ts";
 import {
@@ -83,23 +83,28 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 	const ids = links.map((link) => link.mergedId);
 	const rows = await inChunks(ids, (part) =>
 		db
-			.withRecursive("chain(extra_id, next_id)", (qb) =>
+			.withRecursive("chain(extra_id, next_id, depth)", (qb) =>
 				qb
 					.selectFrom("person")
-					.select(["id as extra_id", "merged_into as next_id"])
+					.select(["id as extra_id", "merged_into as next_id", sql<number>`1`.as("depth")])
 					.where("id", "in", part)
 					.where("status", "=", "merged")
-					.union(
+					.unionAll(
 						qb
 							.selectFrom("chain")
 							.innerJoin("person", "person.id", "chain.next_id")
-							.select(["chain.extra_id", "person.merged_into as next_id"])
-							.where("person.status", "=", "merged"),
+							.select([
+								"chain.extra_id",
+								"person.merged_into as next_id",
+								sql<number>`chain.depth + 1`.as("depth"),
+							])
+							.where("person.status", "=", "merged")
+							.where("chain.depth", "<", mergeChainLimit),
 					),
 			)
 			.selectFrom("chain")
 			.innerJoin("person", "person.id", "chain.next_id")
-			.innerJoin("google_link as kept", "kept.person_id", "person.id")
+			.leftJoin("google_link as kept", "kept.person_id", "person.id")
 			.innerJoin("google_link as extra", "extra.person_id", "chain.extra_id")
 			.leftJoin("review_item as question", (join) =>
 				join
@@ -112,14 +117,18 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 			)
 			.select([
 				"extra.person_id",
+				"chain.depth",
 				"extra.resource_name",
 				"kept.person_id as keptId",
 				"question.payload_json",
 			])
-			.where("person.status", "=", "active")
+			.where((eb) =>
+				eb.or([eb("person.status", "=", "active"), eb("chain.depth", "=", mergeChainLimit)]),
+			)
 			.where("extra.keep_after_merge", "=", 0)
 			.execute(),
 	);
+	for (const row of rows) checkMergeDepth(row.depth);
 	return new Map(rows.map((row) => [row.person_id, row]));
 }
 

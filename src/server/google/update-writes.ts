@@ -3,8 +3,41 @@ import { newId } from "../../shared/ids.ts";
 import { type ReviewPayloads, reviewPayloadSchemas, reviewSubject } from "../../shared/review.ts";
 import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { Db, GoogleLinkTable, ReviewItemTable } from "../db/schema.ts";
-import { chunk } from "../db/util.ts";
+import { chunk, inChunks } from "../db/util.ts";
 import { closeReviewItems, type NewReviewItem } from "../domain/review.ts";
+
+// An answer can change only the payload (Decide later), close the question,
+// or advance the link. Read all three with ownership in the same statement.
+export async function readUpdateState(db: Db, names: string[]) {
+	const rows = await inChunks(names, (part) =>
+		db
+			.selectFrom("google_link")
+			.innerJoin("person", "person.id", "google_link.person_id")
+			.leftJoin("review_item as question", (join) =>
+				join
+					.onRef("question.person_id", "=", "person.id")
+					.on("question.kind", "in", GOOGLE_CONTACT_REVIEW_KINDS)
+					.on("question.status", "=", "open"),
+			)
+			.select([
+				"google_link.person_id",
+				"resource_name",
+				"deleted_in_google",
+				"person.status",
+				"etag",
+				"baseline_json",
+				"question.id as questionId",
+				"question.kind as kind",
+				"question.payload_json",
+				"question.resolution_json",
+			])
+			.where("resource_name", "in", part)
+			.execute(),
+	);
+	return new Map(rows.map((row) => [row.resource_name, row]));
+}
+
+export type UpdateState = Awaited<ReturnType<typeof readUpdateState>>;
 
 export type Confirmation = Pick<
 	GoogleLinkTable,

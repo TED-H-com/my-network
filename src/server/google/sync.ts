@@ -21,11 +21,9 @@ import { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease, exclusiveGoogle } from "./lease.ts";
 import {
 	askGoogle,
-	type LinkState,
 	linkDestinations,
 	linkOwnership,
 	readLinkedContacts,
-	readLinkState,
 	reconcileGoogleLinks,
 } from "./links.ts";
 import {
@@ -48,7 +46,13 @@ import {
 } from "./merged.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, peopleApi, type Remote } from "./people.ts";
-import { type Confirmation, confirmUpdates, UpdateWrites } from "./update-writes.ts";
+import {
+	type Confirmation,
+	confirmUpdates,
+	readUpdateState,
+	type UpdateState,
+	UpdateWrites,
+} from "./update-writes.ts";
 
 export { exclusiveGoogle };
 
@@ -209,10 +213,58 @@ function planContact(
 	return {
 		...item,
 		link: { ...link, resource_name: remote.resourceName },
+		// A rename dismisses the old question before a refused write is retried.
+		question: link.resource_name === remote.resourceName ? question : undefined,
 		remote,
 		changed,
 		fields: updateFields(remote, writes),
 	};
+}
+
+function knownUpdates(pending: Linked[]) {
+	const known: UpdateState = new Map();
+	for (const {
+		link: { person_id, resource_name, deleted_in_google, etag, baseline_json },
+		question,
+	} of pending)
+		known.set(resource_name, {
+			person_id,
+			resource_name,
+			deleted_in_google,
+			status: "active",
+			etag,
+			baseline_json,
+			questionId: question?.id ?? null,
+			kind: question?.kind ?? null,
+			payload_json: question?.payload_json ?? null,
+			resolution_json: question?.resolution_json ?? null,
+		});
+	return known;
+}
+
+function sharedQuestions(links: UpdateState, hasSharedDestinations: boolean) {
+	const shared = new Set<string>();
+	if (hasSharedDestinations) {
+		for (const row of links.values()) {
+			if (
+				row.kind === "google_deleted" &&
+				row.payload_json &&
+				reviewPayload({ kind: row.kind, payload_json: row.payload_json }, "google_deleted")
+					.mergedWith
+			)
+				shared.add(row.person_id);
+		}
+	}
+	return shared;
+}
+
+function skipChanged<T extends { person_id: string }>(
+	stale: Set<string>,
+	before: Map<string, T>,
+	after: Map<string, T>,
+) {
+	for (const [key, row] of before)
+		if (!isDeepStrictEqual(row, after.get(key))) stale.add(row.person_id);
 }
 
 async function prepareUpdates(
@@ -229,28 +281,26 @@ async function prepareUpdates(
 		...destinations.keys(),
 	];
 	const read = async (db: Db) => ({
-		links: await readLinkState(db, names, destinations.size < remotes.size),
+		links: await readUpdateState(db, names),
 		merges: merged.length ? await readMergedState(db, merged) : null,
 	});
 	// In the usual case runSend already read all the owners. A rename can
 	// involve people outside this batch, and a merge may span several links.
-	const known: LinkState = new Map();
-	for (const {
-		link: { person_id, resource_name, deleted_in_google },
-	} of pending)
-		known.set(resource_name, {
-			person_id,
-			resource_name,
-			deleted_in_google,
-			status: "active",
-		});
+	const known = knownUpdates(pending);
 	let state =
 		merged.length || [...remotes].some(([name, copy]) => name !== copy.resourceName)
 			? await read(ctx.db)
 			: { links: known, merges: null };
 
+	// Replan ownership after a merge or undo, but never reuse an old comparison
+	// for a contact whose link or Review answer changed. Other contacts can finish.
+	// Ownership, shared questions, renames and merged reviews come from the current
+	// state on every pass, so only the comparisons need the stale set.
+	const stale = new Set<string>();
+	if (known !== state.links) skipChanged(stale, known, state.links);
 	for (;;) {
-		const ownership = linkOwnership(destinations, state.links);
+		const shared = sharedQuestions(state.links, destinations.size < remotes.size);
+		const ownership = linkOwnership(destinations, state.links, shared);
 		const batch = new UpdateWrites(at);
 		for (const id of ownership.protectedMerges)
 			batch.protectedMerges.push(reviewSubject.googleMerged(id));
@@ -267,6 +317,10 @@ async function prepareUpdates(
 		const done = new Map<string, Outcome>();
 		for (const item of pending) {
 			const { link, mapped, question } = item;
+			if (stale.has(mapped.id)) {
+				done.set(mapped.id, "skipped");
+				continue;
+			}
 			const name = link.resource_name;
 			const remote = remotes.get(name);
 			if (!remote) {
@@ -295,10 +349,12 @@ async function prepareUpdates(
 		// outside the lock, with no counters or attempted writes to roll back.
 		const saved = await writeTransaction(ctx.db, async (tx) => {
 			const current = await read(tx);
+			currentGoogleLease()?.check();
 			if (!isDeepStrictEqual(state, current)) return current;
 			return batch.apply(tx);
 		});
 		if (typeof saved !== "boolean") {
+			skipChanged(stale, state.links, saved.links);
 			state = saved;
 			continue;
 		}
@@ -358,6 +414,7 @@ async function updateBatch(
 				confirmed.push(confirmation(item, saved, groups, item.changed));
 			}
 		}
+		// Google already accepted these mutations. Record them even if we lost the lease.
 		if (confirmed.length) {
 			await writeTransaction(ctx.db, (tx) => confirmUpdates(tx, at, confirmed));
 			result.updated += confirmed.length;

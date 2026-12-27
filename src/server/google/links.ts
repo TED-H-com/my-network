@@ -1,7 +1,7 @@
 import type { ExpressionBuilder } from "kysely";
 import { type ReviewPayloads, reviewSubject } from "../../shared/review.ts";
 import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
-import type { Database, GoogleLinkTable, Queryable } from "../db/schema.ts";
+import type { Database, GoogleLinkTable, PersonTable, Queryable } from "../db/schema.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
 import { closeReviewItems, openReviewItem, reviewPayload } from "../domain/review.ts";
 import { batchSize, type peopleApi, type Remote } from "./people.ts";
@@ -50,60 +50,52 @@ export function linkDestinations(copies: Map<string, Remote>) {
 	return groupBy([...copies], ([, remote]) => remote.resourceName);
 }
 
-export async function readLinkState(db: Queryable, names: string[], shared: boolean) {
-	const rows = await inChunks(names, (part) =>
-		db
-			.selectFrom("google_link")
-			.innerJoin("person", "person.id", "google_link.person_id")
-			.select(["resource_name", "google_link.person_id", "person.status", "deleted_in_google"])
-			.$if(shared, (query) =>
-				query
-					.leftJoin("review_item as deletion", (join) =>
-						join
-							.onRef("deletion.person_id", "=", "person.id")
-							.on("deletion.kind", "=", "google_deleted")
-							.on("deletion.status", "=", "open"),
-					)
-					.select("deletion.payload_json as deletion"),
-			)
-			.where("resource_name", "in", part)
-			.execute(),
-	);
-	return new Map(rows.map((row) => [row.resource_name, row]));
-}
-
-export type LinkState = Awaited<ReturnType<typeof readLinkState>>;
-
 export async function planGoogleLinks(
 	db: Queryable,
 	copies: Map<string, Remote>,
 	resuming?: string,
 ) {
 	const groups = linkDestinations(copies);
-	const state = await readLinkState(
-		db,
-		[...copies.keys(), ...groups.keys()],
-		groups.size < copies.size,
+	const names = [...copies.keys(), ...groups.keys()];
+	const rows = await inChunks(names, (part) =>
+		db
+			.selectFrom("google_link")
+			.innerJoin("person", "person.id", "google_link.person_id")
+			.select(["resource_name", "person_id", "person.status", "deleted_in_google"])
+			.where("resource_name", "in", part)
+			.execute(),
 	);
-	return linkOwnership(groups, state, resuming);
+	const byName = new Map(rows.map((row) => [row.resource_name, row]));
+	const questions = new Set<string>();
+	if (groups.size < copies.size) {
+		const open = await inChunks(
+			rows.map((row) => row.person_id),
+			(part) =>
+				db
+					.selectFrom("review_item")
+					.selectAll()
+					.where("person_id", "in", part)
+					.where("status", "=", "open")
+					.where("kind", "=", "google_deleted")
+					.execute(),
+		);
+		for (const row of open)
+			if (row.person_id && reviewPayload(row, "google_deleted").mergedWith)
+				questions.add(row.person_id);
+	}
+	return linkOwnership(groups, byName, questions, resuming);
 }
+
+type Owner = Link & Pick<GoogleLinkTable, "deleted_in_google"> & Pick<PersonTable, "status">;
 
 // Decide every destination against the same snapshot. In particular, opening
 // one shared question must not break a tie for the next link in this read.
 export function linkOwnership(
 	groups: ReturnType<typeof linkDestinations>,
-	byName: LinkState,
+	byName: ReadonlyMap<string, Owner>,
+	questions: Set<string>,
 	resuming?: string,
 ) {
-	const questions = new Set<string>();
-	for (const row of byName.values()) {
-		if (
-			row.deletion &&
-			reviewPayload({ kind: "google_deleted", payload_json: row.deletion }, "google_deleted")
-				.mergedWith
-		)
-			questions.add(row.person_id);
-	}
 	const active = new Map<string, Link>();
 	const shared = new Map<string, Other>();
 	const extras = new Set<string>();
