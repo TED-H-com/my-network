@@ -748,6 +748,38 @@ it.each([
 	expect((await detail()).contacts).toEqual(first.contacts);
 });
 
+async function relabelDuplicate(...added: (typeof mobile)[]) {
+	const { ctx, detail, patch, ours } = await withDuplicate();
+	const current = await detail();
+	const edit = editFromDetail(current);
+	edit.contacts.push(...added);
+	const before = await savePerson(
+		ctx,
+		current.id,
+		{ edit, baseUpdatedAt: current.updatedAt },
+		"owner",
+	);
+	patch({ phoneNumbers: [...ours, { ...duplicate, type: "home" }] });
+	await receive();
+	return { before, detail, ...(await question()) };
+}
+
+it("leaves a relabel for manual editing when two unreserved phones match", async () => {
+	const { before, detail, payload, choose } = await relabelDuplicate(mobile, mobile);
+	expect(payload.received?.manual).toEqual(["phones"]);
+	await choose("take_google");
+	expect((await detail()).contacts).toEqual(before.contacts);
+});
+
+it("relabels only the unique unreserved phone when the Google row has no local ID", async () => {
+	const { before, detail, choose } = await relabelDuplicate(mobile);
+	await choose("take_google");
+	expect((await detail()).contacts).toEqual([
+		before.contacts[0],
+		{ ...before.contacts[1], label: "住家" },
+	]);
+});
+
 it("keeps our number through the send and receive after taking a duplicate removal", async () => {
 	const { patch, first, detail, google, resource, ours } = await withDuplicate();
 	patch({ phoneNumbers: ours });
@@ -897,13 +929,21 @@ it("translates a mobile relabel and keeps it when the type becomes unknown", asy
 	}
 });
 
-it.each(["stopped", "archived"])("ignores a deletion when the link is %s", async (status) => {
-	const { ctx, first, google, resource } = await setup();
-	await receive();
+it.each([
+	["stopped", "incremental"],
+	["archived", "incremental"],
+	["stopped", "full"],
+	["archived", "full"],
+])("skips lookup and review for %s links during %s reads after deletion", async (status, read) => {
+	const { ctx, first, google, resource, control } = await setup();
+	if (read === "incremental") await receive();
 	if (status === "archived") await archivePerson(ctx, first.id, "owner");
 	else await ctx.db.updateTable("google_link").set({ deleted_in_google: 1 }).execute();
 	google.deleteContact(resource);
-	expect(await receive()).toMatchObject({ deleted: 0, changed: 0 });
+	const start = control.requests.length;
+	expect(await receive()).toMatchObject({ deleted: 0, changed: 0, unlinked: 0 });
+	const lookups = control.requests.slice(start).filter((r) => r.path.endsWith("batchGet"));
+	expect(lookups).toHaveLength(0);
 	expect(await open()).toHaveLength(0);
 });
 
@@ -1201,6 +1241,39 @@ it("fails a 400 on the first full read without reporting an unlinked count", asy
 	expect(control.requests.filter((r) => r.path === path)).toHaveLength(1);
 });
 
+it("discards an incompatible sync token even if the full read fails", async () => {
+	const { ctx, control } = await setup();
+	await receive();
+	const before = await state();
+	expect(before.syncToken).toBeTruthy();
+	await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
+		...before,
+		syncParams: "pageSize=5",
+	});
+	control.enqueue({}, { status: 403 });
+	expect(await failReceive()).toMatchObject({ httpStatus: 403 });
+	expect((await state()).syncToken).toBeUndefined();
+	expect((await state()).syncParams).toBeUndefined();
+});
+
+it("preserves the sync token when OAuth refresh returns a 400", async () => {
+	const { control } = await setup();
+	await receive();
+	const { syncToken } = await state();
+	expect(syncToken).toBeTruthy();
+	// The emulator's default OAuth 400 is invalid_grant, which forces a reconnect.
+	const request = globalThis.fetch;
+	vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) =>
+		String(url).endsWith("/token")
+			? Response.json({ error: "invalid_client" }, { status: 400 })
+			: request(url, init),
+	);
+	const start = control.requests.length;
+	expect(await failReceive()).toMatchObject({ httpStatus: 400 });
+	expect((await state()).syncToken).toBe(syncToken);
+	expect(control.requests.slice(start).filter((r) => r.path === path)).toHaveLength(0);
+});
+
 it("retains the unlinked total and date through quiet, changed and failed reads", async () => {
 	const { google, control, advance } = await setup();
 	for (let i = 0; i < 3; i++) google.edit(`people/u${i}`, {});
@@ -1231,6 +1304,19 @@ it("confirms a deletion omitted from the full listing after expiry", async () =>
 	await send();
 	expect(await open()).toEqual(questions);
 	expect(await detail()).toEqual(first);
+});
+
+it("reviews a renamed contact found only by lookup after a full listing", async () => {
+	const { google, resource, control, first } = await setup();
+	const moved = google.rename(resource);
+	google.edit(moved, { phoneNumbers: [phone] });
+	control.enqueue({}, { value: { connections: [], nextSyncToken: "next" } });
+	expect(await receive()).toMatchObject({ changed: 1, deleted: 0, unlinked: 0 });
+	expect(await links()).toMatchObject([{ person_id: first.id, resource_name: moved }]);
+	expect(await question()).toMatchObject({
+		action: "google_update",
+		payload: { resourceName: moved, google: { phones: { added: [phone] } } },
+	});
 });
 
 it("resolves an omitted former name on full read without counting the new name as unlinked", async () => {
