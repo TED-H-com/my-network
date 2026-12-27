@@ -10,6 +10,7 @@ import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntime } from "../../src/server/bootstrap.ts";
 import { loadConfig } from "../../src/server/config.ts";
+import { SEARCH_KEY_VERSION } from "../../src/server/db/search-fold.ts";
 import { schemaVersion } from "../../src/server/domain/backup.ts";
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
 import { savePerson } from "../../src/server/domain/people.ts";
@@ -362,6 +363,18 @@ it("creates a missing data directory before doctor checks free space", async () 
 	const info = await stat(dataDir);
 	expect(info.isDirectory()).toBe(true);
 	expect(info.mode & 0o777).toBe(0o700);
+});
+
+it("reports pending search keys until a normal startup makes them current", async () => {
+	for (let i = 0; i < 2; i++) {
+		expect((await cli(["doctor"])).stdout).toContain(
+			"warn  search keys  will be rebuilt at next start",
+		);
+	}
+	await seed();
+	expect((await cli(["doctor"])).stdout).toContain(
+		`ok  search keys  current (version ${SEARCH_KEY_VERSION})`,
+	);
 });
 
 it("fails doctor when the data path is a regular file", async () => {

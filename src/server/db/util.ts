@@ -1,5 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { PostgresAdapter, type RawBuilder, sql } from "kysely";
-import type { Queryable } from "./schema.ts";
+import type { Db, Queryable } from "./schema.ts";
 
 /** Splits a list so that an `IN (...)` never exceeds what either database accepts as parameters. */
 export function chunk<T>(items: readonly T[], size = 400): T[][] {
@@ -51,4 +52,33 @@ export const flag = (value: boolean): 0 | 1 => (value ? 1 : 0);
  */
 export function isPostgres(db: Queryable): boolean {
 	return db.getExecutor().adapter instanceof PostgresAdapter;
+}
+
+/**
+ * Serialize startup work before it reads the state it may change. Postgres takes
+ * the installation's advisory lock at BEGIN. SQLite's default BEGIN is deferred,
+ * and two processes cannot both upgrade their read snapshots to writers.
+ */
+export async function startupTransaction<T>(db: Db, work: (tx: Db) => Promise<T>): Promise<T> {
+	if (isPostgres(db)) return db.transaction().execute(work);
+	return db.connection().execute(async (connection) => {
+		for (;;) {
+			try {
+				await sql`begin immediate`.execute(connection);
+				break;
+			} catch (error) {
+				// A large rebuild in another process may outlast SQLite's busy timeout.
+				if ((error as NodeJS.ErrnoException).code !== "SQLITE_BUSY") throw error;
+				await delay(50);
+			}
+		}
+		try {
+			const result = await work(connection);
+			await sql`commit`.execute(connection);
+			return result;
+		} catch (error) {
+			await sql`rollback`.execute(connection);
+			throw error;
+		}
+	});
 }

@@ -4,6 +4,7 @@ import { findBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import { type DatabaseHandle, migrateToLatest } from "../db/connect.ts";
 import type { Database, Queryable, Tx } from "../db/schema.ts";
+import { refreshSearchKeys } from "../domain/search-keys.ts";
 import {
 	type BackupSource,
 	checkCancelled,
@@ -15,7 +16,7 @@ import { type ArchiveTable, currentTables, historicalTables, needsUpgrade } from
 import { BACKUP_TABLES, type TableName } from "./tables.ts";
 import { tablePages } from "./write.ts";
 
-type RestoreTarget = BackupSource & Pick<AppContext, "dialect" | "withStaging">;
+type RestoreTarget = BackupSource & Pick<AppContext, "dialect" | "withStaging" | "now">;
 type Rows = AsyncIterable<Record<string, unknown>>;
 
 const contacts: readonly TableName[] = ["person", "organization", "card", "person_photo", "face"];
@@ -66,7 +67,7 @@ async function* stagedRows(tx: Tx, table: ArchiveTable, signal?: AbortSignal) {
 }
 
 async function applyRows(
-	target: BackupSource,
+	target: RestoreTarget,
 	options: RestoreOptions,
 	report: RestoreReport,
 	rows: (table: ArchiveTable) => Rows,
@@ -87,19 +88,21 @@ async function applyRows(
 		}
 		await reconcileSettings?.();
 		checkCancelled(options.signal);
+		await refreshSearchKeys(tx, target.now);
+		checkCancelled(options.signal);
 	});
 }
 
 async function replay(
-	target: BackupSource,
+	target: RestoreTarget,
 	archive: Archive,
 	options: RestoreOptions,
 	report: RestoreReport,
 	stage?: DatabaseHandle,
 ) {
-	// Only an upgrade needs to undo new uploads on cancellation. Never remove
-	// pre-existing files or content another request has since claimed.
-	const written: string[] | undefined = stage ? [] : undefined;
+	// Either restore path can fail during the final rebuild. Undo only new
+	// uploads that no other request has since claimed.
+	const written: string[] = [];
 	try {
 		for (const [key, entry] of archive.blobs) {
 			checkCancelled(options.signal);
@@ -112,7 +115,7 @@ async function replay(
 			await readBlob(archive, key, entry, bytes);
 			checkCancelled(options.signal);
 			await target.blobs.put(key, bytes, pictureMime(archive.mime.get(key)));
-			written?.push(key);
+			written.push(key);
 			report.blobsWritten++;
 		}
 		if (stage) {
@@ -127,10 +130,8 @@ async function replay(
 		}
 		return report;
 	} catch (error) {
-		if (written) {
-			for (const key of written) {
-				if (!(await findBlob(target.db, key))) await target.blobs.delete(key);
-			}
+		for (const key of written) {
+			if (!(await findBlob(target.db, key))) await target.blobs.delete(key);
 		}
 		throw error;
 	}

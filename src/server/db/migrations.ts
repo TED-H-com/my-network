@@ -1,7 +1,6 @@
 import { type Kysely, sql } from "kysely";
 import type { Migration } from "kysely/migration";
 import type { SqlDialect } from "./schema.ts";
-import { rebuildSearchKeys } from "./search-fold.ts";
 
 /**
  * Schema migrations, kept in code so the same list runs from source, from the compiled build and
@@ -474,11 +473,6 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 			},
 			async down(db) {
 				await db.schema.dropTable("ai_usage").execute();
-			},
-		},
-		"0003_search_fold": {
-			async up(db) {
-				await rebuildSearchKeys(db);
 			},
 		},
 	};
