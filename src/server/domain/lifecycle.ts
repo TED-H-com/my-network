@@ -761,7 +761,10 @@ async function eraseSharedReviews(
 					original.mergedWith.resourceName,
 					row.status === "resolved",
 				);
-				payload_json = resourceName ? JSON.stringify({ resourceName }) : null;
+				// A later Send again can replace or resume the stopped link.
+				// Its answer still belongs to this person, with mergedWith removed.
+				if (resourceName) payload_json = JSON.stringify({ resourceName });
+				else if (row.status === "open") payload_json = null;
 			}
 		}
 		if (payload_json === null) {
