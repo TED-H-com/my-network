@@ -228,7 +228,7 @@ it("recovers an expired claim after restart and counts each pair only once", asy
 	const job = await claimJob(ctx, now().toISOString(), { workerId: "lost", leaseMs: 1000 });
 	if (!job) throw new Error("Missing scan");
 	expect(await startDuplicateScan(ctx)).toMatchObject({ id, state: "running" });
-	const handler = cardJobHandlers(ctx).pictures[job.kind];
+	const handler = cardJobHandlers(ctx).maintenance[job.kind];
 	if (!handler) throw new Error("Missing handler");
 	const abort = new AbortController();
 	const unsubscribe = ctx.events.subscribe((event) => {

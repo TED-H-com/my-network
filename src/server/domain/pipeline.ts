@@ -599,14 +599,17 @@ export function cardJobHandlers(
 	evalOwner?: AppContext,
 ): {
 	pictures: Record<string, JobHandler>;
+	maintenance: Record<string, JobHandler>;
 	reading: Record<string, JobHandler>;
 } {
 	return {
 		pictures: {
-			[CALIBRATION_JOB]: (payload, run) => runCalibration(ctx, payload, run),
 			[CARD_JOBS.prepare]: (payload, run) => prepareCard(ctx, payload, run),
-			...duplicateScanHandlers(ctx),
 			[CARD_JOBS.faces]: (_payload, run) => backfillFaces(ctx, run),
+		},
+		maintenance: {
+			[CALIBRATION_JOB]: (payload, run) => runCalibration(ctx, payload, run),
+			...duplicateScanHandlers(ctx),
 		},
 		reading: {
 			[CARD_JOBS.read]: (payload, run) => readCardJob(ctx, payload, run, evalOwner),
@@ -746,6 +749,7 @@ export interface CardWork {
 /**
  * The background work of this process. One card at a time keeps the imaging worker busy
  * without queuing more full-resolution decoded pictures in memory.
+ * Calibration and duplicate scans take turns on a separate worker so pictures needn't wait.
  * Readings wait on a provider instead, so several run side by side, and a slow answer never
  * keeps the next captured card from being flattened.
  */
@@ -756,12 +760,15 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 		...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
 		...(options.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
 	};
-	const pictures = createJobWorker(ctx, handlers.pictures, { ...shared, concurrency: 1 });
-	const reading = createJobWorker(ctx, handlers.reading, {
-		...shared,
-		concurrency: Math.max(1, options.readConcurrency ?? 3),
-	});
-	const kinds = [...Object.keys(handlers.pictures), ...Object.keys(handlers.reading)];
+	const workers = [
+		createJobWorker(ctx, handlers.pictures, { ...shared, concurrency: 1 }),
+		createJobWorker(ctx, handlers.reading, {
+			...shared,
+			concurrency: Math.max(1, options.readConcurrency ?? 3),
+		}),
+		createJobWorker(ctx, handlers.maintenance, { ...shared, concurrency: 1 }),
+	];
+	const kinds = Object.values(handlers).flatMap(Object.keys);
 	let timer: NodeJS.Timeout | undefined;
 	let stopListening: (() => void) | undefined;
 	/** The checks asked for while running, one after the other. `idle` and `stop` wait for them. */
@@ -790,8 +797,7 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 	};
 
 	function startWorkers() {
-		pictures.start();
-		reading.start();
+		for (const worker of workers) worker.start();
 		timer = setInterval(check, options.reconcileMs ?? 600_000);
 		timer.unref();
 		// Face models that arrive while running: the photos stored without them are looked at
@@ -812,13 +818,13 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 			stopListening?.();
 			stopListening = undefined;
 			await checking;
-			await Promise.all([pictures.stop(), reading.stop()]);
+			await Promise.all(workers.map((worker) => worker.stop()));
 		},
 		async idle() {
 			do {
 				await checking;
-				await pictures.idle();
-				await reading.idle();
+				// Wait for pictures first. A reading they start may already be running when we check due().
+				for (const worker of workers) await worker.idle();
 				// A reading may have been queued by the pictures, and the other way round.
 			} while (await due());
 		},

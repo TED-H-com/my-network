@@ -54,6 +54,8 @@ import {
 	setCardSide,
 } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
+import { startDuplicateScan } from "./duplicate-scan.ts";
+import { CALIBRATION_JOB, queueCalibration } from "./face-calibration-job.ts";
 import { confirmedFaceCounts } from "./face-status.ts";
 import { assignFace, suggestForFace } from "./faces.ts";
 import { archiveCard } from "./lifecycle.ts";
@@ -185,6 +187,59 @@ describe("the work on a captured card", () => {
 		(await listReviewItems(ctx.db, reviewQuerySchema.parse({ status }))).items;
 	const add = async (edit = person({ local: "王大明" })) =>
 		(await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner")).id;
+
+	async function duringMaintenance(
+		kind: typeof CALIBRATION_JOB | typeof CARD_JOBS.duplicates,
+		check: () => Promise<void>,
+	) {
+		runtime = await createTestRuntime({}, { faces: new ScriptedFaceEngine() });
+		ctx = runtime.ctx;
+		// Pause the handler after its first read of confirmed faces or active contacts.
+		const hold = new Hold(readsTable(kind === CALIBRATION_JOB ? "face" : "person"));
+		work = createCardWork({ ...ctx, db: ctx.db.withPlugin(hold) }, { pollMs: 60_000 });
+		work.startWorkers();
+		try {
+			if (kind === CALIBRATION_JOB) await queueCalibration(ctx);
+			else await startDuplicateScan(ctx);
+			await hold.reached;
+			await check();
+			expect(await jobs()).toContainEqual(expect.objectContaining({ kind, status: "running" }));
+		} finally {
+			hold.release();
+		}
+		await work.idle();
+		expect(await jobs()).toContainEqual(expect.objectContaining({ kind, status: "done" }));
+	}
+
+	it.each([CALIBRATION_JOB, CARD_JOBS.duplicates] as const)(
+		"prepares a newly captured card while %s is running",
+		async (kind) => {
+			await duringMaintenance(kind, async () => {
+				const card = await createCard(ctx, { front: await renderTestCard() });
+				await expect
+					.poll(jobs, { timeout: 10_000 })
+					.toContainEqual(expect.objectContaining({ kind: CARD_JOBS.prepare, status: "done" }));
+				expect((await getCardDetail(ctx.db, card.id)).processStatus).toBe("ready");
+			});
+		},
+	);
+
+	it("keeps calibration queued behind a duplicate scan while face backfill finishes", async () => {
+		await duringMaintenance(CARD_JOBS.duplicates, async () => {
+			await queueCalibration(ctx);
+			await insertPhoto(ctx, { facesModel: "" });
+			expect((await reconcileCards(ctx)).faces).toBe(true);
+			await expect
+				.poll(jobs, { timeout: 10_000 })
+				.toContainEqual(expect.objectContaining({ kind: CARD_JOBS.faces, status: "done" }));
+			expect(await jobs()).toContainEqual(
+				expect.objectContaining({ kind: CALIBRATION_JOB, status: "queued", attempts: 0 }),
+			);
+		});
+		expect(await jobs()).toContainEqual(
+			expect.objectContaining({ kind: CALIBRATION_JOB, status: "done" }),
+		);
+	});
 
 	it("processes a card without loading OpenCV on the main thread", async () => {
 		const running = await open({}, false);
