@@ -1,13 +1,14 @@
-import { type QueryId, UpdateQueryNode } from "kysely";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { InsertQueryNode, type QueryId, SelectQueryNode, UpdateQueryNode } from "kysely";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	createTestRuntime,
 	TEST_DIALECT,
 	type TestRuntime,
 } from "../../../test/helpers/runtime.ts";
 import { withSqliteWriter } from "../../../test/helpers/sqlite.ts";
-import { Hold } from "../../../test/helpers/staging.ts";
+import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { AppError } from "../../shared/errors.ts";
+import * as queue from "./queue.ts";
 import {
 	claimJob,
 	completeJob,
@@ -173,6 +174,45 @@ it("keeps one waiting or running job per key and allows a new one once it has fi
 	expect(next.created).toBe(true);
 	expect(next.id).not.toBe(first.id);
 	expect((await getJob(db, first.id)).result).toEqual({ ok: true });
+});
+
+it("returns the winning job even if it finishes before the duplicate insert returns", async () => {
+	const { db } = runtime.ctx;
+	const job = { kind: "scan", dedupeKey: "scan", payload: null };
+	const { id } = await enqueueJob(db, at(), job);
+	await claim();
+	const inserted = new Hold(InsertQueryNode.is);
+	const duplicate = enqueueJob(db.withPlugin(inserted), at(), job);
+	await inserted.reached;
+	try {
+		await completeJob(db, at(), id, "w1", { scanned: 3 });
+	} finally {
+		inserted.release();
+	}
+	expect(await duplicate).toEqual({ id, created: false });
+	expect(await getJob(db, id)).toMatchObject({ status: "done", result: { scanned: 3 } });
+	expect(await countJobs(db)).toEqual({ queued: 0, running: 0, done: 1, failed: 0 });
+});
+
+it("discards a late failure when another worker took over after the lease check", async () => {
+	const { db } = runtime.ctx;
+	const { id } = await enqueueJob(db, at(), { kind: "read", payload: null });
+	await claim("w1", 1000);
+	const checked = new Hold(readsTable("job"));
+	const failing = failJob(db.withPlugin(checked), at(), id, "w1", {
+		message: "late",
+		retry: false,
+	});
+	await checked.reached;
+	try {
+		clock += 1001;
+		expect((await claim("w2"))?.id).toBe(id);
+	} finally {
+		checked.release();
+	}
+	expect(await failing).toBe("lost");
+	expect(await getJob(db, id)).toMatchObject({ status: "running", attempts: 2, lastError: "" });
+	expect(await completeJob(db, at(), id, "w2", "read")).toBe(true);
 });
 
 it("retries a failed attempt after a growing delay and gives up when attempts run out", async () => {
@@ -373,6 +413,146 @@ it("runs queued jobs, follow-up jobs included, and retries a passing failure", a
 	await worker.stop();
 });
 
+it("fails a claimed job once if its handler is withdrawn during the claim", async () => {
+	const { ctx } = runtime;
+	const { id } = await enqueueJob(ctx.db, at(), { kind: "read", payload: null });
+	const handlers: Record<string, JobHandler> = { read: async () => "saved" };
+	const claimed = new Hold((node) => UpdateQueryNode.is(node) && node.returning !== undefined);
+	const worker = createJobWorker({ ...ctx, db: ctx.db.withPlugin(claimed) }, handlers);
+	const done = worker.idle();
+	await claimed.reached;
+	delete handlers.read;
+	claimed.release();
+	await done;
+	expect(await getJob(ctx.db, id)).toMatchObject({
+		status: "failed",
+		attempts: 1,
+		lastError: 'No handler for job kind "read"',
+	});
+	await worker.stop();
+});
+
+it("records a text rejection and a safe fallback for an unknown failure", async () => {
+	const { ctx } = runtime;
+	const worker = createJobWorker(ctx, { read: (payload) => Promise.reject(payload) });
+	for (const [payload, lastError] of [
+		["photo unavailable", "photo unavailable"],
+		[{ status: 503 }, "Unknown error"],
+	] as const) {
+		const { id } = await enqueueJob(ctx.db, at(), { kind: "read", payload, maxAttempts: 1 });
+		await worker.idle();
+		expect(await getJob(ctx.db, id)).toMatchObject({ status: "failed", attempts: 1, lastError });
+	}
+	await worker.stop();
+});
+
+it("renews after an outage and aborts the old attempt once another worker holds the lease", async () => {
+	const { ctx } = runtime;
+	const { id } = await enqueueJob(ctx.db, at(), { kind: "read", payload: null });
+	const renewed = new Hold((node) => UpdateQueryNode.is(node) && !node.returning);
+	let entered: () => void;
+	const running = new Promise<void>((resolve) => {
+		entered = resolve;
+	});
+	const worker = createJobWorker(
+		{ ...ctx, db: ctx.db.withPlugin(renewed) },
+		{
+			read: (_payload, run) =>
+				new Promise((_resolve, reject) => {
+					entered();
+					run.signal.addEventListener("abort", () => reject(run.signal.reason));
+				}),
+		},
+		{ leaseMs: 3000, concurrency: 1 },
+	);
+	using heartbeat = vi.spyOn(queue, "extendLease");
+	heartbeat.mockRejectedValueOnce(new AppError("busy", "Writer unavailable"));
+	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+	try {
+		const done = worker.idle();
+		await running;
+		clock += 1000;
+		await vi.advanceTimersByTimeAsync(1000);
+		clock += 1000;
+		await vi.advanceTimersByTimeAsync(1000);
+		await renewed.reached;
+		renewed.release();
+		clock += 1001;
+		expect(await claim("spare")).toBeNull();
+		// The worker stalls past even its renewed lease. Let the spare take over.
+		clock += 2000;
+		expect(await claim("spare")).toMatchObject({ id, attempts: 2 });
+		await vi.advanceTimersByTimeAsync(1000);
+		await done;
+		expect(await completeJob(ctx.db, at(), id, "spare", "saved")).toBe(true);
+		expect(await getJob(ctx.db, id)).toMatchObject({
+			status: "done",
+			lastError: "",
+			result: "saved",
+		});
+	} finally {
+		renewed.release();
+		await worker.stop();
+		vi.useRealTimers();
+	}
+});
+
+it("recovers after the database refused to record an attempt failure", async () => {
+	const { ctx } = runtime;
+	const { id } = await enqueueJob(ctx.db, at(), { kind: "read", payload: null });
+	const worker = createJobWorker(
+		ctx,
+		{
+			read: async (_payload, run) => {
+				if (run.attempt === 1) throw new AppError("busy", "Picture unavailable");
+				return "saved";
+			},
+		},
+		{ leaseMs: 3000 },
+	);
+	using fail = vi.spyOn(queue, "failJob");
+	fail.mockRejectedValueOnce(new AppError("busy", "Writer unavailable"));
+	await worker.idle();
+	expect(await getJob(ctx.db, id)).toMatchObject({ status: "running", attempts: 1 });
+	clock += 3001;
+	await worker.idle();
+	expect(await getJob(ctx.db, id)).toMatchObject({ status: "done", attempts: 2, result: "saved" });
+	await worker.stop();
+});
+
+it("waits for work that arrived after the first empty check", async () => {
+	const { ctx } = runtime;
+	const empty = new Hold((node) => SelectQueryNode.is(node) && !node.from);
+	const reading = new Hold(readsTable("job"));
+	const worker = createJobWorker(
+		{ ...ctx, db: ctx.db.withPlugin(empty) },
+		{
+			read: async (_payload, run) => {
+				await getJob(ctx.db.withPlugin(reading), run.id);
+				return "saved";
+			},
+		},
+		{ concurrency: 1 },
+	);
+	let idle = false;
+	const done = worker.idle().then(() => {
+		idle = true;
+	});
+	await empty.reached;
+	const { id } = await enqueueJob(ctx.db, at(), { kind: "read", payload: null });
+	empty.release();
+	await reading.reached;
+	try {
+		expect((await getJob(ctx.db, id)).status).toBe("running");
+		expect(idle).toBe(false);
+	} finally {
+		reading.release();
+	}
+	await done;
+	expect(await getJob(ctx.db, id)).toMatchObject({ status: "done", result: "saved" });
+	await worker.stop();
+});
+
 it("starts work when told a job is waiting, and hands running work back on stop", async () => {
 	const { ctx } = runtime;
 	let entered: (() => void) | undefined;
@@ -390,6 +570,7 @@ it("starts work when told a job is waiting, and hands running work back on stop"
 		},
 		{ pollMs: 60_000 },
 	);
+	worker.start();
 	worker.start();
 	const { id } = await enqueueJob(ctx.db, at(), { kind: "slow", payload: null });
 	ctx.events.publish({ type: "job" });
