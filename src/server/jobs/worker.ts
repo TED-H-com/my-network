@@ -101,6 +101,117 @@ function describe(error: unknown): string {
 	return typeof error === "string" ? error : "Unknown error";
 }
 
+interface WorkerState {
+	ctx: Ctx;
+	handlers: Readonly<Record<string, JobHandler>>;
+	workerId: string;
+	kinds: string[];
+	concurrency: number;
+	leaseMs: number;
+	delayFor: (attempt: number) => number;
+	now: () => string;
+	running: Map<string, { done: Promise<void>; abort: AbortController }>;
+	stopping: boolean;
+	lastPrune: number;
+}
+
+/** Renew the claim while the handler works and stop the handler if the claim is lost. */
+function startHeartbeat(
+	{ ctx, now, workerId, leaseMs }: WorkerState,
+	job: Job,
+	abort: AbortController,
+) {
+	const heartbeat = setInterval(
+		() => {
+			extendLease(ctx.db, now(), job.id, workerId, leaseMs).then(
+				(held) => {
+					if (!held) abort.abort(new AppError("conflict", "The claim on this job was lost"));
+				},
+				(error: unknown) => ctx.log.warn("job lease renewal failed", { jobId: job.id, error }),
+			);
+		},
+		Math.max(50, Math.floor(leaseMs / 3)),
+	);
+	heartbeat.unref();
+	return heartbeat;
+}
+
+async function runJob(worker: WorkerState, job: Job, abort: AbortController): Promise<void> {
+	const { ctx, workerId, now, delayFor } = worker;
+	const handler = worker.handlers[job.kind];
+	const heartbeat = startHeartbeat(worker, job, abort);
+	try {
+		if (handler === undefined) {
+			throw new AppError("bad_request", `No handler for job kind "${job.kind}"`);
+		}
+		const result = await handler(job.payload, {
+			id: job.id,
+			kind: job.kind,
+			attempt: job.attempts,
+			maxAttempts: job.maxAttempts,
+			signal: abort.signal,
+		});
+		await completeJob(ctx.db, now(), job.id, workerId, result);
+		ctx.log.debug("job done", { jobId: job.id, kind: job.kind, attempt: job.attempts });
+	} catch (error) {
+		if (worker.stopping) {
+			// Interrupted by shutdown, not failed: the next start picks it up as if untouched.
+			await releaseJob(ctx.db, now(), job.id, workerId);
+			return;
+		}
+		const outcome = await failJob(ctx.db, now(), job.id, workerId, {
+			message: describe(error),
+			retry: isRetryable(error),
+			// Never sooner than the other side asked for.
+			delayMs: Math.max(delayFor(job.attempts), requestedDelayMs(error) ?? 0),
+		});
+		ctx.log[outcome === "failed" ? "error" : "warn"]("job attempt failed", {
+			jobId: job.id,
+			kind: job.kind,
+			attempt: job.attempts,
+			outcome,
+			error,
+		});
+	} finally {
+		clearInterval(heartbeat);
+	}
+}
+
+/** Register the attempt before its handler can run, then refill the slot when it settles. */
+function startJob(worker: WorkerState, job: Job, pump: () => Promise<void>) {
+	const { ctx, running } = worker;
+	const abort = new AbortController();
+	const entry = { abort, done: Promise.resolve() };
+	running.set(job.id, entry);
+	entry.done = runJob(worker, job, abort)
+		.catch((error: unknown) => ctx.log.error("job bookkeeping failed", { jobId: job.id, error }))
+		.finally(() => {
+			running.delete(job.id);
+			pump();
+		});
+}
+
+async function pumpOnce(worker: WorkerState, pump: () => Promise<void>): Promise<void> {
+	const { ctx, now, workerId, leaseMs, kinds, running, concurrency } = worker;
+	while (!worker.stopping && running.size < concurrency) {
+		const job = await claimJob(ctx, now(), { workerId, leaseMs, kinds });
+		if (job === null) break;
+		if (worker.stopping) {
+			// The worker was stopped while the claim was on its way to the database and back.
+			// Nobody would interrupt this job any more, so it goes back unstarted.
+			await releaseJob(ctx.db, now(), job.id, workerId);
+			break;
+		}
+		startJob(worker, job, pump);
+	}
+	const due = Date.now() - worker.lastPrune > 3_600_000;
+	if (due && !worker.stopping) {
+		worker.lastPrune = Date.now();
+		// Finished jobs are kept for a week, for the settings screen and for diagnosis.
+		await pruneJobs(ctx.db, new Date(ctx.now().getTime() - 7 * 86_400_000).toISOString());
+	}
+}
+
 export function createJobWorker(
 	ctx: Ctx,
 	handlers: Readonly<Record<string, JobHandler>>,
@@ -114,99 +225,25 @@ export function createJobWorker(
 		options.workerId ?? `${hostname()}:${process.pid}:${randomBytes(4).toString("hex")}`;
 	const kinds = Object.keys(handlers);
 
-	const running = new Map<string, { done: Promise<void>; abort: AbortController }>();
+	const worker: WorkerState = {
+		ctx,
+		handlers,
+		workerId,
+		kinds,
+		concurrency,
+		leaseMs,
+		delayFor,
+		now: () => ctx.now().toISOString(),
+		running: new Map(),
+		stopping: false,
+		lastPrune: 0,
+	};
+	const { running } = worker;
 	let started = false;
-	let stopping = false;
 	let timer: NodeJS.Timeout | undefined;
 	let unsubscribe: (() => void) | undefined;
 	let pumping: Promise<void> | undefined;
 	let pumpAgain = false;
-	let lastPrune = 0;
-
-	const now = () => ctx.now().toISOString();
-
-	async function run(job: Job): Promise<void> {
-		const abort = running.get(job.id)?.abort ?? new AbortController();
-		const handler = handlers[job.kind];
-		// Renew the claim while the handler works; stop the handler if the claim is lost.
-		const heartbeat = setInterval(
-			() => {
-				extendLease(ctx.db, now(), job.id, workerId, leaseMs).then(
-					(held) => {
-						if (!held) abort.abort(new AppError("conflict", "The claim on this job was lost"));
-					},
-					(error: unknown) => ctx.log.warn("job lease renewal failed", { jobId: job.id, error }),
-				);
-			},
-			Math.max(50, Math.floor(leaseMs / 3)),
-		);
-		heartbeat.unref();
-		try {
-			if (handler === undefined) {
-				throw new AppError("bad_request", `No handler for job kind "${job.kind}"`);
-			}
-			const result = await handler(job.payload, {
-				id: job.id,
-				kind: job.kind,
-				attempt: job.attempts,
-				maxAttempts: job.maxAttempts,
-				signal: abort.signal,
-			});
-			await completeJob(ctx.db, now(), job.id, workerId, result);
-			ctx.log.debug("job done", { jobId: job.id, kind: job.kind, attempt: job.attempts });
-		} catch (error) {
-			if (stopping) {
-				// Interrupted by shutdown, not failed: the next start picks it up as if untouched.
-				await releaseJob(ctx.db, now(), job.id, workerId);
-				return;
-			}
-			const outcome = await failJob(ctx.db, now(), job.id, workerId, {
-				message: describe(error),
-				retry: isRetryable(error),
-				// Never sooner than the other side asked for.
-				delayMs: Math.max(delayFor(job.attempts), requestedDelayMs(error) ?? 0),
-			});
-			ctx.log[outcome === "failed" ? "error" : "warn"]("job attempt failed", {
-				jobId: job.id,
-				kind: job.kind,
-				attempt: job.attempts,
-				outcome,
-				error,
-			});
-		} finally {
-			clearInterval(heartbeat);
-		}
-	}
-
-	async function pumpOnce(): Promise<void> {
-		while (!stopping && running.size < concurrency) {
-			const job = await claimJob(ctx, now(), { workerId, leaseMs, kinds });
-			if (job === null) break;
-			if (stopping) {
-				// The worker was stopped while the claim was on its way to the database and back.
-				// Nobody would interrupt this job any more, so it goes back unstarted.
-				await releaseJob(ctx.db, now(), job.id, workerId);
-				break;
-			}
-			const abort = new AbortController();
-			const entry = { abort, done: Promise.resolve() };
-			running.set(job.id, entry);
-			entry.done = run(job)
-				.catch((error: unknown) =>
-					ctx.log.error("job bookkeeping failed", { jobId: job.id, error }),
-				)
-				.finally(() => {
-					running.delete(job.id);
-					pump();
-				});
-		}
-		const due = Date.now() - lastPrune > 3_600_000;
-		if (due && !stopping) {
-			lastPrune = Date.now();
-			// Finished jobs are kept for a week, for the settings screen and for diagnosis.
-			await pruneJobs(ctx.db, new Date(ctx.now().getTime() - 7 * 86_400_000).toISOString());
-		}
-	}
 
 	/** Runs `pumpOnce`, never twice at once; a request during a run triggers one more run. */
 	function pump(): Promise<void> {
@@ -218,11 +255,11 @@ export function createJobWorker(
 			do {
 				pumpAgain = false;
 				try {
-					await pumpOnce();
+					await pumpOnce(worker, pump);
 				} catch (error) {
 					ctx.log.error("job queue check failed", { error });
 				}
-			} while (pumpAgain && !stopping);
+			} while (pumpAgain && !worker.stopping);
 		})().finally(() => {
 			pumping = undefined;
 		});
@@ -234,7 +271,7 @@ export function createJobWorker(
 		start() {
 			if (started) return;
 			started = true;
-			stopping = false;
+			worker.stopping = false;
 			unsubscribe = ctx.events.subscribe((event) => {
 				if (event.type === "job") void pump();
 			});
@@ -243,7 +280,7 @@ export function createJobWorker(
 			void pump();
 		},
 		async stop() {
-			stopping = true;
+			worker.stopping = true;
 			started = false;
 			if (timer !== undefined) clearInterval(timer);
 			timer = undefined;
