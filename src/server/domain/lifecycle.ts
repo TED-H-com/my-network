@@ -6,10 +6,11 @@ import { type ExtractionStatus, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.t
 import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
-import type { Database, Queryable } from "../db/schema.ts";
+import type { Database, Queryable, ReviewItemTable } from "../db/schema.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
 import { dialString } from "../export/content-line.ts";
 import type { Field } from "../google/fields.ts";
+import { detachSharedLink } from "../google/links.ts";
 import { readBaseline } from "../google/mapping.ts";
 import { mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
@@ -488,9 +489,9 @@ type MergeWindow = {
 
 /** Both halves of a merge share one group. Visit them in change-log order so a
  * transfer is visible only between its own merge and the matching undo. */
-async function eraseSharedSnapshots(db: Queryable, ids: string[]) {
+async function eraseSharedSnapshots(db: Queryable, ids: string[], deletedCards: string[]) {
 	const erased = new Set(ids);
-	const references = new Set(ids);
+	const references = new Set([...ids, ...deletedCards]);
 	const windows = new Map<string, MergeWindow[]>();
 	const active = (id: string, at: string) =>
 		(windows.get(id) ?? []).filter((w) => w.start < at && (!w.end || at < w.end));
@@ -630,8 +631,7 @@ async function eraseSharedSnapshots(db: Queryable, ids: string[]) {
 
 /** Only explicit references identify an affected question. In particular, a
  * keeper's tag suggestion or a Google preview can share text with a duplicate. */
-async function eraseSharedReviews(db: Queryable, erased: Set<string>, references: Set<string>) {
-	const remove: string[] = [];
+function reviewCleaner(erased: Set<string>, references: Set<string>) {
 	function named(value: unknown, key = ""): boolean {
 		if (typeof value === "string") return /ids?$/i.test(key) && references.has(value);
 		if (Array.isArray(value)) return value.some((item) => named(item, key));
@@ -641,35 +641,94 @@ async function eraseSharedReviews(db: Queryable, erased: Set<string>, references
 			Object.entries(value).some(([key, item]) => named(item, key))
 		);
 	}
-	for (const row of await db.selectFrom("review_item").selectAll().execute()) {
-		if (row.person_id && erased.has(row.person_id)) continue;
+	return (row: ReviewItemTable) => {
 		if (
 			references.has(row.id) ||
+			(row.person_id && erased.has(row.person_id)) ||
+			(row.card_id && references.has(row.card_id)) ||
 			row.subject_key.split(":").some((id) => references.has(id)) ||
 			(row.resolution_json && named(JSON.parse(row.resolution_json)))
-		) {
-			remove.push(row.id);
-			continue;
-		}
+		)
+			return null;
 		const payload = JSON.parse(row.payload_json);
-		if (!named(payload)) continue;
+		if (!named(payload)) return row.payload_json;
 		if (Array.isArray(payload.candidates)) {
 			payload.candidates = payload.candidates.filter(
 				(candidate: { personId: string }) => !erased.has(candidate.personId),
 			);
-			if (payload.candidates.length && !named(payload)) {
-				await db
-					.updateTable("review_item")
-					.set({ payload_json: JSON.stringify(payload) })
-					.where("id", "=", row.id)
-					.execute();
-				continue;
-			}
+			if (payload.candidates.length && !named(payload)) return JSON.stringify(payload);
 		}
-		remove.push(row.id);
+		if (row.kind === "google_deleted" && erased.has(payload.mergedWith?.personId))
+			return JSON.stringify({ resourceName: payload.resourceName });
+		return null;
+	};
+}
+
+async function eraseSharedReviews(db: Queryable, erased: Set<string>, references: Set<string>) {
+	const clean = reviewCleaner(erased, references);
+	const removed = new Set<string>();
+	for (const row of await db.selectFrom("review_item").selectAll().execute()) {
+		let payload_json = clean(row);
+		if (payload_json === row.payload_json) continue;
+		if (payload_json && row.kind === "google_deleted" && row.status === "open" && row.person_id) {
+			const resourceName = await detachSharedLink(
+				db,
+				row.person_id,
+				JSON.parse(payload_json).resourceName,
+			);
+			payload_json = resourceName ? JSON.stringify({ resourceName }) : null;
+		}
+		if (payload_json === null) removed.add(row.id);
+		else
+			await db.updateTable("review_item").set({ payload_json }).where("id", "=", row.id).execute();
 	}
-	for (const part of chunk(remove))
+	for (const part of chunk([...removed]))
 		await db.deleteFrom("review_item").where("id", "in", part).execute();
+
+	// A shortlist can name a third person even when neither endpoint of the
+	// merge is affected. Re-read after provenance cleanup, including summaries
+	// and role folds. Never restore half of a removed question on undo.
+	const keep = (id: string) => !removed.has(id) && !references.has(id);
+	const merges = await db
+		.selectFrom("change_log")
+		.select("id")
+		.where("entity_type", "in", ["merge", "person"])
+		.where("action", "in", ["merge", "merge_identity"])
+		.where("after_json", "is not", null)
+		.execute();
+	for (const ids of chunk(merges.map((row) => row.id))) {
+		const rows = await db
+			.selectFrom("change_log")
+			.select(["id", "after_json"])
+			.where("id", "in", ids)
+			.execute();
+		for (const row of rows) {
+			if (!row.after_json) continue;
+			const record = JSON.parse(row.after_json) as Partial<PersonMergeRecord>;
+			if (record.reviewChanges)
+				record.reviewChanges = record.reviewChanges.filter(({ before, after }) => {
+					if (!keep(before.id)) return false;
+					const original = clean(before);
+					if (original === null) return false;
+					if (after) {
+						const moved = clean({ ...before, ...after });
+						if (moved === null) return false;
+						after.payload_json = moved;
+					}
+					before.payload_json = original;
+					return true;
+				});
+			if (record.reviewItemIds) record.reviewItemIds = record.reviewItemIds.filter(keep);
+			if (record.roleReviewIds) record.roleReviewIds = record.roleReviewIds.filter(keep);
+			if (record.clearedIntroductions)
+				record.clearedIntroductions = record.clearedIntroductions.filter(
+					({ cardId, introducerId }) => keep(cardId) && !erased.has(introducerId),
+				);
+			const after_json = JSON.stringify(record);
+			if (after_json !== row.after_json)
+				await db.updateTable("change_log").set({ after_json }).where("id", "=", row.id).execute();
+		}
+	}
 }
 
 /** Erases a person for good. People merged into them are erased too. */
@@ -702,12 +761,16 @@ export async function deletePerson(
 			absorbed.push(...frontier);
 		}
 		for (const id of absorbed) await checkGoogleDelete(tx, id, ctx.now());
-		await eraseSharedSnapshots(tx, [personId, ...absorbed]);
 		const cards = await tx
 			.selectFrom("card")
 			.select("id")
 			.where("person_id", "=", personId)
 			.execute();
+		await eraseSharedSnapshots(
+			tx,
+			[personId, ...absorbed],
+			options.deleteCards ? cards.map((card) => card.id) : [],
+		);
 		if (options.deleteCards) {
 			const photos = tx.selectFrom("person_photo").select("id").where("person_id", "=", personId);
 			const faces = await tx
