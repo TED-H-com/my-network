@@ -325,8 +325,8 @@ export interface SessionTable {
 }
 
 /**
- * Login secrets: the passphrase hash and the one-time setup code. Kept apart from `setting` so
- * that a backup, which carries settings, never carries anything a password can be guessed from.
+ * Installation secrets include the passphrase hash, setup code and device signing key.
+ * Kept apart from `setting` so backups never carry them.
  */
 export interface AuthSecretTable {
 	key: string;

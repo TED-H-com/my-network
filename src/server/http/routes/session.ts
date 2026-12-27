@@ -48,11 +48,12 @@ import {
 	isSameOrigin,
 	ownerOnly,
 	type Principal,
+	requestDeviceId,
 	requestOrigin,
 	resolvePrincipal,
 	sessionId,
 	sessionToken,
-	setSessionCookie,
+	setSignInCookies,
 } from "../auth.ts";
 
 export interface SessionRouteDeps {
@@ -74,22 +75,48 @@ export function registerSessionRoutes(
 	const method = loginMethod(ctx.config);
 	const at = () => ctx.now().toISOString();
 
+	// Reserve each attempt immediately, but let one device submit only one passphrase check
+	// at a time. Its ten reservations must not fill the process-wide scrypt queue by themselves.
+	const deviceChecks = new Map<string, Promise<unknown>>();
+
+	async function checkDevice(device: string, verify: () => Promise<boolean>) {
+		const previous = deviceChecks.get(device);
+		const result = Promise.resolve(previous).then(verify);
+		const done = result.catch(() => undefined);
+		deviceChecks.set(device, done);
+		try {
+			return await result;
+		} finally {
+			if (deviceChecks.get(device) === done) deviceChecks.delete(device);
+		}
+	}
+
 	async function attempt(c: Context<AppEnv>, verify: (signal: AbortSignal) => Promise<boolean>) {
 		const { client } = requestOrigin(c, deps.trustedProxies);
 		const { signal } = c.req.raw;
-		deps.limiter.check(client, ctx.now().getTime());
+		const device = await requestDeviceId(c, ctx);
+		const limiter = device === null ? deps.limiter : deps.limiter.devices;
+		const key = device ?? client;
+		limiter.check(key, ctx.now().getTime());
 		let accepted: boolean;
 		try {
 			if (signal.aborted) throw badRequest("Cancelled");
 			if (method === "passphrase") assertScryptAvailable();
-			accepted = await verify(signal);
+			if (device !== null && method === "passphrase") {
+				accepted = await checkDevice(device, () => {
+					if (signal.aborted) throw badRequest("Cancelled");
+					return verify(signal);
+				});
+			} else {
+				accepted = await verify(signal);
+			}
 			if (signal.aborted) throw badRequest("Cancelled");
 		} catch (error) {
-			deps.limiter.release(client);
+			limiter.release(key);
 			throw error;
 		}
-		if (accepted) deps.limiter.succeed(client);
-		else deps.limiter.fail(client, ctx.now().getTime());
+		if (accepted) limiter.succeed(key);
+		else limiter.fail(key, ctx.now().getTime());
 		return { client, accepted };
 	}
 
@@ -109,7 +136,7 @@ export function registerSessionRoutes(
 		const now = at();
 		await pruneSessions(ctx.db, now);
 		const { token, session } = await createSession(ctx.db, now, c.req.header("user-agent") ?? "");
-		setSessionCookie(c, ctx, token);
+		await setSignInCookies(c, ctx, token);
 		ctx.log.info("signed in", { sessionId: session.id.slice(0, 12) });
 		return c.json(
 			await state({ kind: "session", sessionId: session.id, scope: "write", actor: "owner" }),

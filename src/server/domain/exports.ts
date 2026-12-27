@@ -221,7 +221,7 @@ export async function* exportContacts(ctx: AppContext, request: ContactExport) {
 	if (first) yield csvHeader(prefix);
 }
 
-// The login secret helpers accept only passphrase and setup_code. Keep the
+// The calendar feed is separate from the login secrets. Keep the
 // same JSON representation and single-row upsert for the feed's separate key.
 const FEED_KEY = "calendar_feed";
 

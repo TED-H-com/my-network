@@ -98,8 +98,8 @@ Chinese and Japanese text does not turn into boxes. `node dist/cli/main.js docto
 The server listens on `127.0.0.1` only. To use it from your phone, put it behind HTTPS on a network you control,
 for example `tailscale serve --bg 8787` on the host, and set `MYNETWORK_PUBLIC_URL` to that address so QR codes
 and calendar links point to it. With Docker, the proxy's requests reach the server from the Docker network's
-gateway; add that address to `MYNETWORK_TRUSTED_PROXIES` so failed sign-ins are counted per device instead of for all
-devices together. `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' $(docker compose ps -q)`
+gateway. Add that address to `MYNETWORK_TRUSTED_PROXIES` so the server can count failed sign-ins from unknown
+browsers by their original IP address. `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' $(docker compose ps -q)`
 prints it.
 
 **AI card reading is optional and off until you choose a provider** (Settings → AI card reading, or the
@@ -308,8 +308,11 @@ Keys belong in `.env`, which is git-ignored. An AI key entered in the settings s
 ## Security
 
 - One owner. The first start prints a one-time setup code; the passphrase is hashed with scrypt (N = 2^17).
-  Sessions are HttpOnly cookies that expire after 30 days idle or 90 days at most. Sign-in attempts are rate
-  limited.
+  Sessions are HttpOnly cookies that expire after 30 days idle or 90 days at most.
+- In 15 minutes, browsers without a valid device cookie share a limit of 100 failed sign-ins, with up to 5 per
+  IP address. Each recognised browser has its own limit of 10, even when the shared limits are reached. Setup and
+  sign-in issue a signed device cookie valid for 365 days. It survives sign-out and passphrase changes, grants no
+  access on its own and is invalidated by `mynetwork passphrase reset`.
 - Cross-site requests are refused (Fetch Metadata and Origin checks); responses carry a strict Content Security
   Policy and refuse framing.
 - The container runs as an unprivileged user, publishes on `127.0.0.1` by default, and stops cleanly on SIGTERM.

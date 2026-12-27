@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AppError } from "../../shared/errors.ts";
 import type { AppConfig } from "../config.ts";
 import type { Db, Queryable } from "../db/schema.ts";
+import { rotateDeviceKey } from "./device.ts";
 import {
 	assertAcceptablePassphrase,
 	DEFAULT_COST,
@@ -166,6 +167,7 @@ export async function changePassphrase(
 export async function resetPassphrase(db: Db, at: string): Promise<string> {
 	return db.transaction().execute(async (tx) => {
 		await deleteAuthSecret(tx, "passphrase");
+		await rotateDeviceKey(tx, at);
 		await deleteSessions(tx);
 		return issueSetupCode(tx, at);
 	});
