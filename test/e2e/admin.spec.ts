@@ -2,16 +2,20 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import SqliteDatabase from "better-sqlite3";
+import { createRuntime } from "../../src/server/bootstrap.ts";
+import { loadConfig } from "../../src/server/config.ts";
 import { schemaVersion } from "../../src/server/db/connect.ts";
 import {
 	blobUrl,
 	cardDetailSchema,
 	cardSummarySchema,
 	faceStatusSchema,
+	settingsSchema,
 	storageInfoSchema,
 } from "../../src/shared/api.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { MOCK_API_KEY } from "../../tools/mock-upstream/server.ts";
+import { seedCalibration } from "../helpers/calibration.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { contact, identity, person } from "../helpers/people.ts";
 import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
@@ -91,6 +95,42 @@ test("AI uses the configured mock and displays latency, device, face models and 
 	await page.reload();
 	await expect(page.getByLabel("預設電話地區")).toHaveValue("US");
 });
+test("measure confirmed contacts and explicitly apply face thresholds", async ({
+	page,
+	installation,
+}) => {
+	const { dataDir, api } = installation;
+	const read = async () => settingsSchema.parse(await (await api.get("/api/settings")).json());
+	const { faceModels, face } = await read();
+	test.skip(faceModels.state === "off", "The local face models are not installed");
+	if (!faceModels.model) throw new Error("Expected the installed face model");
+	await settings(page, "人臉辨識");
+	await button(page, "用我的聯絡人量測").click();
+	await expect(page.getByText(/資料不足。至少需要 5 人/)).toBeVisible();
+	await expect(button(page, "套用建議值")).toHaveCount(0);
+	const runtime = await createRuntime(loadConfig({}, { dataDir, faceModels: "off" }));
+	try {
+		await seedCalibration(runtime.ctx, faceModels.model);
+	} finally {
+		await runtime.close();
+	}
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	await page.reload();
+	await button(page, "Measure on my contacts").click();
+	await expect(page.getByText("Suggested candidate 0.5 · Prompt 0.56")).toBeVisible();
+	await expect(page.getByRole("region", { name: "Face recognition" }).getByRole("row")).toHaveCount(
+		32,
+	);
+	await check(page);
+	expect((await read()).face).toEqual(face);
+	await button(page, "Use suggested values").click();
+	await expect(page.getByLabel("Prompt threshold")).toHaveValue("0.56");
+	await page.reload();
+	await expect(page.getByLabel("Candidate threshold")).toHaveValue("0.5");
+	expect((await read()).face).toEqual({ suggestThreshold: 0.5, strongThreshold: 0.56 });
+	await check(page);
+});
+
 test("review and remove an unmatched face after a model change", async ({ page, installation }) => {
 	const { api, dataDir } = installation;
 	const status = async () =>
