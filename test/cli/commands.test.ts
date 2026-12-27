@@ -21,6 +21,7 @@ import { useMockUpstream } from "../../tools/mock-upstream/testkit.ts";
 import { embedding, insertFace, insertPhoto } from "../helpers/faces.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { wangDaming } from "../helpers/people.ts";
+import { TEST_PG_URL, testSchema } from "../helpers/runtime.ts";
 
 // Each test starts the CLI several times as a child process. On a busy four-core CI runner one start
 // can take seconds, so these tests get more time than the suite's default.
@@ -95,6 +96,24 @@ async function seed(photo = false) {
 		await runtime.close();
 	}
 }
+
+it("exits promptly with the master key error when listing tokens", async () => {
+	const env: Record<string, string> = { MYNETWORK_MASTER_KEY: "short" };
+	if (TEST_PG_URL !== null) {
+		env.MYNETWORK_BACKEND = "supabase";
+		env.MYNETWORK_SUPABASE_URL = "http://127.0.0.1";
+		env.MYNETWORK_SUPABASE_SERVICE_KEY = "test";
+		env.MYNETWORK_SUPABASE_DB_URL = TEST_PG_URL;
+		env.MYNETWORK_SUPABASE_SCHEMA = testSchema(dir);
+	}
+	// The helper kills the child before the Postgres pool's idle timeout. A leaked pool
+	// would therefore give us a signal instead of the expected exit code.
+	const result = await cli(["token", "list"], { env }, 1);
+	expect(result.stderr.trim()).toBe(
+		"mynetwork: MYNETWORK_MASTER_KEY must be 32 bytes encoded as base64",
+	);
+	expect(existsSync(join(dir, "my-network.db"))).toBe(false);
+});
 
 it("sets a passphrase from stdin once and refuses short or replacement passphrases", async () => {
 	const args = ["setup", "--passphrase-stdin"];
