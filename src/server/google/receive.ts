@@ -3,7 +3,7 @@ import type { GoogleReceive } from "../../shared/google.ts";
 import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Db } from "../db/schema.ts";
-import { chunk, inChunks, writeTransaction } from "../db/util.ts";
+import { chunk, groupBy, inChunks, writeTransaction } from "../db/util.ts";
 import { loadPersonDetails } from "../domain/people-read.ts";
 import { closeReviewItems, reviewPayload } from "../domain/review.ts";
 import { defaultRegion, readSetting } from "../domain/settings.ts";
@@ -116,15 +116,20 @@ export async function checkReservations(
 	const missing = new Set(page?.missing);
 	const targets = await sharedReservations(ctx.db);
 	const names = new Set(missing);
-	for (const target of targets) if (!page?.listed.has(target)) names.add(target);
+	for (const target of targets.keys()) if (!page?.listed.has(target)) names.add(target);
 	const redirects = new Map<string, string>();
+	const expired = [];
 	for (const batch of chunk([...names], batchSize)) {
 		if (await cancelled()) return;
 		const copies = await readLinkedCopies(ctx.db, api, new Set(batch));
 		for (const name of batch) {
 			const remote = copies.get(name);
-			if (remote && targets.has(name) && name !== remote.resourceName)
-				redirects.set(name, remote.resourceName);
+			const reservations = targets.get(name);
+			if (reservations) {
+				// For a real resource name, get() omits only explicit NOT_FOUNDs.
+				if (!remote) expired.push(...reservations.filter((r) => r.target !== name));
+				else if (name !== remote.resourceName) redirects.set(name, remote.resourceName);
+			}
 			// A reservation alone must never reach receive's ownership plan.
 			if (!page || !missing.has(name)) continue;
 			const entry = remote && page.listed.get(remote.resourceName);
@@ -132,7 +137,15 @@ export async function checkReservations(
 			else page.entries.push({ names: [name], remote: remote ?? null });
 		}
 	}
-	if (redirects.size)
+	// The folded contact may still redirect after the survivor's old name
+	// expires. Never attach this lookup to the receive page.
+	const byTarget = groupBy(expired, (r) => r.target);
+	for (const batch of chunk([...byTarget.keys()], batchSize)) {
+		if (await cancelled()) return;
+		for (const [target, remote] of await api.get(batch))
+			for (const { alias } of byTarget.get(target) ?? []) redirects.set(alias, remote.resourceName);
+	}
+	if (redirects.size && !(await cancelled()))
 		await writeTransaction(ctx.db, async (tx) => {
 			await currentGoogleLease()?.verify(tx);
 			await moveReservations(tx, redirects);

@@ -34,7 +34,8 @@ function reservation(link: Pick<GoogleLinkTable, "resource_name" | "baseline_jso
 	if (!target) return;
 	const { sharedReservation } = readBaseline(link.baseline_json);
 	// Earlier backups contain only the alias. Its target can still redirect.
-	return typeof sharedReservation === "string" ? sharedReservation : target;
+	const name = typeof sharedReservation === "string" ? sharedReservation : target;
+	return { name, target, alias: link.resource_name };
 }
 
 export function hasSharedLinks() {
@@ -54,20 +55,23 @@ function aliasRows(db: Queryable) {
 }
 
 export async function sharedReservations(db: Queryable) {
-	const names = new Set<string>();
+	const reservations = [];
 	for (const link of await aliasRows(db)) {
-		const name = reservation(link);
-		if (name) names.add(name);
+		const saved = reservation(link);
+		if (saved) reservations.push(saved);
 	}
-	return names;
+	return groupBy(reservations, (saved) => saved.name);
 }
 
 export async function moveReservations(tx: Queryable, redirects: ReadonlyMap<string, string>) {
 	if (!redirects.size) return;
 	for (const link of await aliasRows(tx)) {
-		const name = reservation(link);
-		const current = name && redirects.get(name);
-		if (!current || current === name) continue;
+		const saved = reservation(link);
+		if (!saved) continue;
+		// A redirect of the shared name covers every alias. Evidence from
+		// one folded contact's old name covers only that alias.
+		const current = redirects.get(saved.name) ?? redirects.get(saved.alias);
+		if (!current || current === saved.name) continue;
 		await tx
 			.updateTable("google_link")
 			.set({ baseline_json: reserve(link.baseline_json, current) })
@@ -78,7 +82,7 @@ export async function moveReservations(tx: Queryable, redirects: ReadonlyMap<str
 
 /** Import and full reads count reservations, including stopped aliases. */
 export async function linkedResourceNames(db: Queryable, only?: string) {
-	const names = await sharedReservations(db);
+	const names = new Set((await sharedReservations(db)).keys());
 	let query = db.selectFrom("google_link").select("resource_name");
 	if (only !== undefined) query = query.where("resource_name", "=", only);
 	for (const link of await query.execute()) names.add(link.resource_name);

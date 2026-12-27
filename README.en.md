@@ -444,9 +444,11 @@ A contact stays linked when its Google resource name changes. If several people 
 Review asks whether to stop sending or create a separate contact. When ownership is unclear, My Network
 pauses sends for everyone involved. Answer for each person who should give up the shared contact.
 The next send keeps the remaining person linked. Review won’t offer to delete a contact used by an active person.
-If you permanently delete the person who owns the shared Google link, the other person’s pending question
-stays open without the deleted person’s details. Sending stays paused until you choose to stop or create a separate contact.
-The shared contact stays out of imports and the unlinked count while you decide and after you stop sending, even if Google merges contacts or changes the resource name.
+If you permanently delete the person who owns the shared Google link, Review removes their details but keeps
+the other person’s open question or past Stop answer, even after you recreate their contact.
+Sending stays paused on an open question until you choose to stop or create a separate contact.
+While you decide and after you stop sending, the shared contact stays out of imports and the unlinked count
+as long as Google can find it by either old resource name. If both names expire, a renamed contact may appear as unlinked.
 Choosing **Create again at the next send** or using **Send again** after stopping releases it for import. The next send creates a separate contact.
 
 If a linked contact disappears from Google, choose **Keep here and stop sending** or **Create again at the
