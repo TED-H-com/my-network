@@ -1,10 +1,18 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { googleFixture } from "../../../test/helpers/google.ts";
 import { person } from "../../../test/helpers/people.ts";
+import { localDate } from "../../shared/ids.ts";
 import { savePerson } from "../domain/people.ts";
 import * as settings from "../domain/settings.ts";
-import { getJob } from "../jobs/queue.ts";
-import { googleStatus, googleWorker, queueSend, startGoogleWorker } from "./jobs.ts";
+import { findActiveJob, getJob } from "../jobs/queue.ts";
+import {
+	dailySend,
+	googleStatus,
+	googleWorker,
+	queueReceive,
+	queueSend,
+	startGoogleWorker,
+} from "./jobs.ts";
 
 const google = googleFixture();
 afterEach(() => {
@@ -51,6 +59,53 @@ it("keeps confirmed creates when a settings read fails through the final attempt
 	expect(control.requests.filter((r) => r.path === "/v1/people:batchCreateContacts")).toHaveLength(
 		1,
 	);
+});
+
+async function enableDaily() {
+	const { ctx, connect } = google();
+	await connect();
+	await settings.writeSetting(ctx.db, ctx.now().toISOString(), "googleOptions", {
+		daily: true,
+		tagIds: null,
+	});
+	return ctx;
+}
+
+it.each(["receive", "send"])(
+	"leaves today available for the next daily check while a manual %s is queued",
+	async (kind) => {
+		const ctx = await enableDaily();
+		const day = () => localDate(ctx.config.timeZone, ctx.now());
+		const yesterday = day();
+		await dailySend(ctx);
+		const worker = googleWorker(ctx);
+		await worker.idle();
+		google().advance(86400000);
+
+		const manual = await (kind === "receive" ? queueReceive(ctx) : queueSend(ctx));
+		await dailySend(ctx);
+		const send = await findActiveJob(ctx.db, "google_send");
+		expect(send?.id).toBe(kind === "send" ? manual.id : undefined);
+		expect((await settings.readSetting(ctx.db, "googleRun")).dailyDay).toBe(yesterday);
+
+		await worker.idle();
+		google().advance(60000);
+		await dailySend(ctx);
+		expect(await findActiveJob(ctx.db, "google_send")).toMatchObject({ payload: "daily" });
+		expect((await settings.readSetting(ctx.db, "googleRun")).dailyDay).toBe(day());
+	},
+);
+
+it("wakes the worker only when the daily check queues a new job", async () => {
+	const ctx = await enableDaily();
+	const wake = vi.fn();
+	ctx.events.subscribe((event) => {
+		if (event.type === "job") wake();
+	});
+	await dailySend(ctx);
+	expect(wake).toHaveBeenCalledOnce();
+	await dailySend(ctx);
+	expect(wake).toHaveBeenCalledOnce();
 });
 
 it("reports a failed daily scheduling check and still shuts down cleanly", async () => {
