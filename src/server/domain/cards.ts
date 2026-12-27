@@ -144,11 +144,18 @@ async function assertIntroducer(
 
 async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<string | null> {
 	const row = await db
-		.selectFrom("card")
-		.select("id")
-		.where("client_key", "=", clientKey)
+		.selectFrom("capture_key")
+		.leftJoin("card", "card.client_key", "capture_key.client_key")
+		.select("card.id")
+		.where("capture_key.client_key", "=", clientKey)
 		.executeTakeFirst();
-	return row?.id ?? null;
+	if (row === undefined) return null;
+	if (row.id === null) {
+		throw new AppError("conflict", "This capture was already uploaded and deleted", {
+			details: { reason: "capture_deleted" },
+		});
+	}
+	return row.id;
 }
 
 /**
@@ -185,6 +192,12 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 		stored = await ctx.db.transaction().execute(async (tx) => {
 			// The introducer may have been deleted while the photos were being stored.
 			await assertIntroducer(tx, relationship.introducerPersonId, null);
+			if (clientKey !== null) {
+				await tx
+					.insertInto("capture_key")
+					.values({ client_key: clientKey, created_at: at })
+					.execute();
+			}
 			await tx
 				.insertInto("card")
 				.values({

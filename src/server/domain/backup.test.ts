@@ -9,6 +9,7 @@ import { saveBlob } from "../blobs/blobs.ts";
 import { appVersion } from "../version.ts";
 import { restoreInstallationBackup, schemaVersion, writeInstallationBackup } from "./backup.ts";
 import { createCard } from "./cards.ts";
+import { deleteCard, sweepUnreferencedBlobs } from "./lifecycle.ts";
 import { readSetting, resolveLlmSettings, saveAiSettings } from "./settings.ts";
 import { createTag, deleteTag, listTags, seedDefaultTags } from "./tags.ts";
 
@@ -55,6 +56,31 @@ it("sweeps only old unclaimed pictures and reports missing referenced bytes", as
 		missingBlobs: 1,
 		aiKeyCleared: false,
 	});
+});
+
+it("preserves consumed capture keys across deletion, blob cleanup and installation restore", async () => {
+	const front = await renderTestCard();
+	for (const [ctx, clientKey] of [
+		[source.ctx, "source-key"],
+		[target.ctx, "local-key"],
+	] as const) {
+		const { id } = await createCard(ctx, { front, clientKey });
+		await deleteCard(ctx, id, "owner");
+		const later = new Date(ctx.now().getTime() + 2 * 60 * 60 * 1000);
+		const swept = await sweepUnreferencedBlobs({ ...ctx, now: () => later });
+		expect(swept.blobs).toBeGreaterThan(0);
+		expect(await ctx.db.selectFrom("blob").selectAll().execute()).toEqual([]);
+	}
+	await writeInstallationBackup(source.ctx, createWriteStream(path));
+	const report = await restoreInstallationBackup(target.ctx, path);
+	expect(report.rows.capture_key).toBe(1);
+	for (const clientKey of ["source-key", "local-key"]) {
+		await expect(createCard(target.ctx, { front, clientKey })).rejects.toMatchObject({
+			code: "conflict",
+			details: { reason: "capture_deleted" },
+		});
+	}
+	expect(await target.ctx.db.selectFrom("blob").selectAll().execute()).toEqual([]);
 });
 
 it("replaces fresh defaults with the owner's tag set, keeps local tokens and adds source tokens", async () => {

@@ -48,7 +48,13 @@ export function errorFromResponse(status: number, body: unknown, headers?: Heade
 	const error = isRecord(body) && isRecord(body.error) ? body.error : undefined;
 	// The API sends delay-seconds in both places. HEAD responses have no JSON body.
 	const header = headers?.get("Retry-After");
-	const seconds = header && /^\d+$/.test(header) ? Number(header) : NaN;
+	const seconds = !header
+		? NaN
+		: /^\d+$/.test(header)
+			? Number(header)
+			: header.endsWith(" GMT")
+				? Math.max(0, (Date.parse(header) - Date.now()) / 1000)
+				: NaN;
 	const details = isRecord(error?.details) ? error.details : {};
 	const code = isErrorCode(error?.code)
 		? error.code

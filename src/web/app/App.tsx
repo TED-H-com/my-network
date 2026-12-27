@@ -134,7 +134,7 @@ function RoutedViewport() {
 	const withoutChrome = currentDestination?.chrome === "none";
 
 	const routesSwitch = (
-		<ErrorBoundary>
+		<ErrorBoundary resetKey={location}>
 			<Suspense fallback={<PageLoadingFallback />}>
 				<Switch>
 					{DevGalleryPage !== null && (
