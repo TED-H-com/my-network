@@ -114,6 +114,12 @@ The key is optional if the server allows it. For environment setup, set `MYNETWO
 AI connection settings from the environment. They appear read-only in Settings. Without AI, you can
 still store, crop and search cards, read QR codes and enter details yourself.
 
+**Editing settings on two devices.** The export and calendar language, default phone region, AI connection,
+face thresholds (including suggestions) and Google Contacts selection and schedule follow changes on other
+devices in fields you haven’t edited. If a save finds a change you haven’t seen, the form keeps your edits
+and shows the saved values. Review them, then choose **Apply mine over these** or **Use the saved values**.
+[API clients](docs/api.md#settings) must include the original values in `base` or send `base: null` to overwrite them.
+
 ## Features
 
 - **Capture.** Photograph or upload front and back. The card is found and cropped, rotated and

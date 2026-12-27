@@ -123,8 +123,29 @@ test("measure confirmed contacts and explicitly apply face thresholds", async ({
 	);
 	await check(page);
 	expect((await read()).face).toEqual(face);
+	// Another session changes a threshold between the owner's choice and the write.
+	const changed = { ...face, strongThreshold: 0.65 };
+	await page.route(
+		"**/api/settings/face",
+		async (route) => {
+			expect(route.request().postDataJSON().base).toEqual(face);
+			expect(
+				(await api.put("/api/settings/face", { data: { ...changed, base: face } })).ok(),
+			).toBeTruthy();
+			await route.continue();
+		},
+		{ times: 1 },
+	);
 	await button(page, "Use suggested values").click();
+	await expect(page.getByText(/Settings changed elsewhere/)).toBeVisible();
 	await expect(page.getByLabel("Prompt threshold")).toHaveValue("0.56");
+	await expect(page.getByLabel("Prompt threshold")).toHaveAccessibleDescription(/0.65/);
+	expect((await read()).face).toEqual(changed);
+	await check(page);
+	const retry = page.waitForResponse((r) => r.url().endsWith("/api/settings/face"));
+	await button(page, "Apply mine over these").click();
+	expect((await retry).request().postDataJSON().base).toEqual(changed);
+	await expect(page.getByText(/Settings changed elsewhere/)).toHaveCount(0);
 	await page.reload();
 	await expect(page.getByLabel("Candidate threshold")).toHaveValue("0.5");
 	expect((await read()).face).toEqual({ suggestThreshold: 0.5, strongThreshold: 0.56 });
@@ -500,6 +521,70 @@ test("editable AI settings store a write-only key and test a compatible provider
 		await confirm(page);
 		await expect(warning).toHaveCount(0);
 		await expect(section.getByText("未設定", { exact: true })).toBeVisible();
+		await model.fill("model-edit");
+		const base = {
+			provider: "openai-compatible",
+			model: "mock-openai",
+			baseUrl: `${installation.mock.url}/other`,
+		};
+		const changed = { ...base, baseUrl: installation.mock.url };
+		await page.route(
+			"**/api/settings/ai",
+			async (route) => {
+				expect(route.request().postDataJSON().base).toEqual(base);
+				const response = await context.request.put(`${fresh.url}/api/settings/ai`, {
+					headers: { Origin: fresh.url },
+					data: { ...changed, apiKey: null, base },
+				});
+				expect(response.status()).toBe(200);
+				await route.continue();
+			},
+			{ times: 1 },
+		);
+		await section.getByRole("button", { name: "儲存", exact: true }).click();
+		await expect(section.getByText(/設定已在別處變更/)).toBeVisible();
+		await expect(model).toHaveValue("model-edit");
+		await expect(model).toHaveAccessibleDescription(/mock-openai/);
+		await expect(address).toHaveValue(changed.baseUrl);
+		await expect(address).toHaveAccessibleDescription(/目前儲存的值/);
+		await check(page);
+		const retry = page.waitForResponse((r) => r.url().endsWith("/api/settings/ai"));
+		await section.getByRole("button", { name: "套用我的變更" }).click();
+		const response = await retry;
+		expect(response.status()).toBe(200);
+		expect(response.request().postDataJSON()).toEqual({
+			...changed,
+			model: "model-edit",
+			apiKey: null,
+			base: changed,
+		});
+		// Turning the provider off elsewhere must not hide or silently discard the model.
+		await model.fill("unsaved-id");
+		await page.route(
+			"**/api/settings/ai",
+			async (route) => {
+				const off = await context.request.put(`${fresh.url}/api/settings/ai`, {
+					headers: { Origin: fresh.url },
+					data: {
+						provider: null,
+						model: "",
+						baseUrl: null,
+						apiKey: null,
+						base: { ...changed, model: "model-edit" },
+					},
+				});
+				expect(off.ok()).toBeTruthy();
+				await route.continue();
+			},
+			{ times: 1 },
+		);
+		await section.getByRole("button", { name: "儲存", exact: true }).click();
+		await expect(section.getByText(/設定已在別處變更/)).toBeVisible();
+		await expect(provider).toHaveValue("");
+		await expect(model).toHaveValue("unsaved-id");
+		await expect(section.getByRole("button", { name: "套用我的變更" })).toBeDisabled();
+		await section.getByRole("button", { name: "使用已儲存的值" }).click();
+		await expect(model).toHaveCount(0);
 		await check(page);
 	} finally {
 		await fresh.stop();

@@ -479,3 +479,60 @@ test("identifies the other person sharing a Google contact in both languages", a
 	await expect(card).toHaveCount(0);
 	expect(google.contacts.size).toBe(1);
 });
+
+test("a stale Google schedule cannot restore everyone and both review actions work", async ({
+	page,
+	installation: { api },
+}) => {
+	const path = "/api/google/options";
+	const tag = await (
+		await api.post("/api/tags", { data: { name: "Team", category: "custom" } })
+	).json();
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/settings?section=google");
+	const section = page.getByRole("region", { name: "Google 聯絡人" });
+	const button = (name: string) => section.getByRole("button", { name, exact: true });
+	await section.getByLabel("OAuth 用戶端 ID").fill("browser-client");
+	await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
+	await button("連結 Google").click();
+	const daily = section.getByLabel("每天自動傳送");
+	const everyone = section.getByLabel("所有使用中的聯絡人");
+	await expect(everyone).toBeChecked();
+	const initial = { daily: false, tagIds: null };
+	const limited = { daily: false, tagIds: [tag.id] };
+	expect((await api.put(path, { data: { ...limited, base: initial } })).ok()).toBeTruthy();
+	await daily.check();
+	const submit = async (label: string, status: number) => {
+		const reply = page.waitForResponse(
+			(r) => r.url().endsWith(path) && r.request().method() === "PUT",
+		);
+		await button(label).click();
+		const response = await reply;
+		expect(response.status()).toBe(status);
+		return response.request().postDataJSON();
+	};
+	expect(await submit("儲存", 409)).toEqual({ ...initial, daily: true, base: initial });
+	await expect(section.getByRole("alert")).toContainText("設定已在別處變更");
+	await expect(everyone).not.toBeChecked();
+	await expect(section.getByLabel("Team", { exact: true })).toBeChecked();
+	await expect(daily).toBeChecked();
+	await expect(section.getByText("目前儲存的值為「Team」。")).toBeVisible();
+	await expect(section.getByText("目前儲存的值為「已關閉」。")).toBeVisible();
+	await expect(button("立即傳送")).toBeDisabled();
+	await expectNoHorizontalOverflow(page);
+	const applied = { ...limited, daily: true };
+	expect(await submit("套用我的變更", 200)).toEqual({ ...applied, base: limited });
+	await expect(button("立即傳送")).toBeEnabled();
+	const read = async () => (await (await api.get("/api/google/status")).json()).options;
+	expect(await read()).toEqual(applied);
+	await everyone.check();
+	expect((await api.put(path, { data: { ...limited, base: applied } })).ok()).toBeTruthy();
+	await submit("儲存", 409);
+	await expect(everyone).toBeChecked();
+	await expect(daily).not.toBeChecked();
+	await button("使用已儲存的值").click();
+	await expect(everyone).not.toBeChecked();
+	await expect(section.getByLabel("Team", { exact: true })).toBeChecked();
+	await expect(button("立即傳送")).toBeEnabled();
+	expect(await read()).toEqual(limited);
+});

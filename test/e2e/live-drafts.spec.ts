@@ -322,3 +322,102 @@ test("Review refreshes the headline after an organization rename", async ({
 	).toBeTruthy();
 	await expect(page.locator("main")).toContainText("新組織");
 });
+
+test("Region reviews a newer language before applying or discarding a phone edit", async ({
+	page,
+	installation: { api },
+}) => {
+	const path = "/api/settings/preferences";
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/settings?section=regionTitle");
+	const section = page.getByRole("region", { name: "語言與地區" });
+	const region = section.getByLabel("預設電話地區");
+	const language = section.getByLabel("匯出與日曆語言");
+	const click = async (label: string, status: number) => {
+		const reply = page.waitForResponse(
+			(r) => r.url().endsWith(path) && r.request().method() === "PUT",
+		);
+		await section.getByRole("button", { name: label, exact: true }).click();
+		const response = await reply;
+		expect(response.status()).toBe(status);
+		return response.request().postDataJSON();
+	};
+	await expect(region).toHaveValue("TW");
+	const initial = { defaultRegion: "TW", language: "zh-TW" };
+	const first = { ...initial, language: "en" };
+	expect((await api.put(path, { data: { ...first, base: initial } })).ok()).toBeTruthy();
+	await region.fill("US");
+	expect(await click("儲存", 409)).toEqual({ ...initial, defaultRegion: "US", base: initial });
+	await expect(section.getByRole("alert")).toContainText("設定已在別處變更");
+	await expect(region).toHaveValue("US");
+	await expect(region).toHaveAccessibleDescription(/目前儲存的值為「TW」/);
+	await expect(language).toHaveValue("en");
+	await expect(language).toHaveAccessibleDescription(/目前儲存的值為「English」/);
+	await expectNoHorizontalOverflow(page);
+	const applied = { ...first, defaultRegion: "US" };
+	expect(await click("套用我的變更", 200)).toEqual({ ...applied, base: first });
+	await expect(section.getByRole("button", { name: "儲存", exact: true })).toBeDisabled();
+	const second = { ...applied, language: "zh-TW" };
+	expect((await api.put(path, { data: { ...second, base: applied } })).ok()).toBeTruthy();
+	await region.fill("JP");
+	await click("儲存", 409);
+	await section.getByRole("button", { name: "使用已儲存的值" }).click();
+	await expect(region).toHaveValue("US");
+	await expect(language).toHaveValue("zh-TW");
+	await expect(section.getByRole("alert")).toHaveCount(0);
+	expect((await (await api.get("/api/settings")).json()).preferences).toEqual(second);
+});
+
+test("a live Region refresh follows the language while keeping a partial phone edit", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.goto("/settings?section=regionTitle");
+	const region = page.getByLabel("預設電話地區");
+	await region.fill("U");
+	expect(
+		(
+			await api.put("/api/settings/preferences", {
+				data: { language: "en", defaultRegion: "JP", base: null },
+			})
+		).ok(),
+	).toBeTruthy();
+	await expect(page.getByLabel("匯出與日曆語言")).toHaveValue("en");
+	await expect(region).toHaveValue("U");
+	await region.fill("US");
+	await expect(region).toHaveAccessibleDescription(/目前儲存的值為「JP」/);
+});
+
+test("a manual face edit reviews a newer prompt threshold even if the refresh fails", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/settings?section=face");
+	const section = page.getByRole("region", { name: "人臉辨識" });
+	const candidate = section.getByLabel("列為候選的相似度");
+	const prompt = section.getByLabel("主動詢問的相似度");
+	await candidate.fill("0.40");
+	await page.route("**/api/settings", (route) => route.abort());
+	const base = { suggestThreshold: 0.363, strongThreshold: 0.5 };
+	const stored = { ...base, strongThreshold: 0.65 };
+	const path = "/api/settings/face";
+	expect((await api.put(path, { data: { ...stored, base } })).ok()).toBeTruthy();
+	await section.getByRole("button", { name: "儲存", exact: true }).click();
+	await expect(section.getByText(/設定已在別處變更/)).toBeVisible();
+	await expect(candidate).toHaveValue("0.40");
+	await expect(candidate).toHaveAccessibleDescription(/0.363/);
+	await expect(prompt).toHaveValue("0.65");
+	await expect(prompt).toHaveAccessibleDescription(/0.65/);
+	const retry = page.waitForResponse((r) => r.url().endsWith(path));
+	await section.getByRole("button", { name: "套用我的變更" }).click();
+	const response = await retry;
+	expect(response.status()).toBe(200);
+	expect(response.request().postDataJSON()).toEqual({
+		...stored,
+		suggestThreshold: 0.4,
+		base: stored,
+	});
+	await expect(section.getByText(/設定已在別處變更/)).toHaveCount(0);
+	await expect(prompt).toHaveValue("0.65");
+});

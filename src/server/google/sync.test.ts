@@ -879,7 +879,7 @@ describe("Google Contacts", () => {
 			(
 				await client.request("/api/google/options", {
 					method: "PUT",
-					body: JSON.stringify({ tagIds: [], daily: true }),
+					body: JSON.stringify({ tagIds: [], daily: true, base: null }),
 				})
 			).status,
 		).toBe(400);
@@ -887,7 +887,7 @@ describe("Google Contacts", () => {
 			(
 				await client.request("/api/google/options", {
 					method: "PUT",
-					body: JSON.stringify({ tagIds, daily: false }),
+					body: JSON.stringify({ tagIds, daily: false, base: null }),
 				})
 			).status,
 		).toBe(200);
@@ -2180,7 +2180,7 @@ describe("Google Contacts", () => {
 			await client.request("/api/google/disconnect", post),
 			await client.request("/api/google/options", {
 				method: "PUT",
-				body: JSON.stringify({ daily: false, tagIds: null }),
+				body: JSON.stringify({ daily: false, tagIds: null, base: null }),
 			}),
 			await client.request("/api/google/start-over", {
 				...post,

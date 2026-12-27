@@ -10,9 +10,12 @@ export const googleOptionsSchema = z.object({
 	tagIds: z.array(z.string().min(1)).max(500).nullable().default(null),
 	daily: z.boolean().default(false),
 });
-export const googleOptionsInputSchema = z.strictObject({
+export const googleOptionValuesSchema = z.strictObject({
 	tagIds: googleOptionsSchema.shape.tagIds.removeDefault(),
 	daily: googleOptionsSchema.shape.daily.removeDefault(),
+});
+export const googleOptionsInputSchema = googleOptionValuesSchema.extend({
+	base: googleOptionValuesSchema.refine(({ tagIds }) => tagIds?.length !== 0).nullable(),
 });
 export type GoogleOptions = z.infer<typeof googleOptionsSchema>;
 export const googleBusyMessage = "A Google Contacts send is running. Try again when it finishes.";

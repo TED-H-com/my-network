@@ -25,17 +25,17 @@ export const admin = {
 			jsonBody("PUT", api.aiLimitsInputSchema.parse(input)),
 		),
 	settings: () => request("/api/settings", api.settingsSchema),
-	preferences: (input: api.Preferences) =>
+	preferences: (input: z.infer<typeof api.preferencesPutSchema>) =>
 		request(
 			"/api/settings/preferences",
 			api.preferencesSchema,
-			jsonBody("PUT", api.preferencesInputSchema.parse(input)),
+			jsonBody("PUT", api.preferencesPutSchema.parse(input)),
 		),
-	ai: (input: api.AiSettingsInput) =>
+	ai: (input: z.infer<typeof api.aiSettingsPutSchema>) =>
 		request(
 			"/api/settings/ai",
 			api.aiSettingsViewSchema,
-			jsonBody("PUT", api.aiSettingsInputSchema.parse(input)),
+			jsonBody("PUT", api.aiSettingsPutSchema.parse(input)),
 		),
 	check: () => request("/api/settings/ai/check", api.aiCheckResultSchema, post),
 	listAiModels: (input: Pick<api.AiSettingsInput, "provider" | "baseUrl" | "apiKey">) =>
@@ -44,11 +44,11 @@ export const admin = {
 			api.aiModelsResultSchema,
 			jsonBody("POST", api.aiModelsInputSchema.parse(input)),
 		),
-	face: (input: api.FaceSettings) =>
+	face: (input: z.infer<typeof api.faceSettingsPutSchema>) =>
 		request(
 			"/api/settings/face",
 			api.faceSettingsSchema,
-			jsonBody("PUT", api.faceSettingsInputSchema.parse(input)),
+			jsonBody("PUT", api.faceSettingsPutSchema.parse(input)),
 		),
 	models: () => request("/api/settings/face-models", api.faceStatusSchema),
 	measureFaces: () => request(calibration, api.calibrationJobSchema, post),

@@ -90,6 +90,7 @@ export const adminZh = {
 	badLimit: "上限請填非負整數或留空，提醒比例請填 1 到 100 的整數。",
 	applyLimits: "套用額度",
 	limitChanged: "目前儲存的值為「{value}」。",
+	settingsChanged: "設定已在別處變更，這次未儲存。已保留你的輸入，請核對目前儲存的值。",
 	limitsChanged: "額度已在別處變更，這次未儲存。已保留你的輸入，請核對目前儲存的值。",
 	applyMyLimits: "套用我的變更",
 	useSavedLimits: "使用已儲存的值",
@@ -529,6 +530,8 @@ export const adminEn = {
 		"Enter whole numbers of zero or more, or leave limits blank. The warning must be a whole percentage from 1 to 100.",
 	applyLimits: "Apply limits",
 	limitChanged: "The saved value is now {value}.",
+	settingsChanged:
+		"Settings changed elsewhere. Your edits are still here and haven’t been saved. Review the saved values below.",
 	limitsChanged:
 		"Limits changed elsewhere. Your edits are still here and haven’t been saved. Review the saved values below.",
 	applyMyLimits: "Apply mine over these",

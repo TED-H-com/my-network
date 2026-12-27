@@ -1,0 +1,127 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import type { z } from "zod";
+import { queryKeys } from "../../data/keys.ts";
+import { useT } from "../../i18n/index.tsx";
+import { Button } from "../../ui/index.ts";
+import { Save, useAction } from "./common.tsx";
+import { editSettings, reconcileSettings, type SettingsDraft, settingConflict } from "./logic.ts";
+
+export const generalSettingsKey = [...queryKeys.settings, "general"] as const;
+
+export function useSettingEditor<
+	Fields extends object,
+	Base extends object,
+	Input,
+	Result extends Base,
+>({
+	section,
+	snapshot,
+	fields,
+	reason,
+	schema,
+	send,
+	refresh,
+}: {
+	section: "ai" | "face" | "preferences" | "options";
+	snapshot: Result;
+	fields: Fields;
+	reason: string;
+	schema: z.ZodType<Base>;
+	send: (input: Input) => Promise<Result>;
+	refresh: "all" | "settings";
+}) {
+	const client = useQueryClient();
+	const t = useT();
+	const [draft, setDraft] = useState<SettingsDraft<Fields>>({});
+	const [refused, setRefused] = useState<Fields>();
+	const { value, changed } = reconcileSettings(fields, draft, refused);
+	const save = useAction(send, refresh, true);
+	const queryKey = section === "options" ? queryKeys.googleStatus : generalSettingsKey;
+	const conflict = (error: Error | null) => settingConflict(error, reason, schema);
+	function change(patch: Partial<Fields>, pin?: (keyof Fields)[]) {
+		setDraft((current) => editSettings(current, fields, patch, pin));
+	}
+	function reset() {
+		setDraft({});
+		setRefused(undefined);
+		save.reset();
+	}
+	// Use the reply even if the refresh fails, but never overwrite a newer live section.
+	function update(next: Base) {
+		client.setQueryData<Record<string, unknown>>(queryKey, (data) =>
+			data?.[section] === snapshot ? { ...data, [section]: { ...snapshot, ...next } } : undefined,
+		);
+	}
+	function submit(input: Input, onConflict?: () => void) {
+		save.mutate(input, {
+			onSuccess: (next) => {
+				update(next);
+				reset();
+			},
+			onError: (error) => {
+				const stored = conflict(error);
+				if (!stored) return;
+				setRefused(fields);
+				update(stored);
+				onConflict?.();
+				void client.invalidateQueries({ queryKey });
+			},
+		});
+	}
+	function hint(key: keyof Fields, label = String(fields[key])) {
+		return (
+			changed.has(key) && (
+				<span role="status" className="text-warning-700">
+					{t("admin.limitChanged", { value: label || t("admin.unset") })}
+				</span>
+			)
+		);
+	}
+	const notice = refused && (
+		<p role="alert" className="rounded-xl bg-warning-50 p-3 text-warning-700">
+			{t("admin.settingsChanged")}
+		</p>
+	);
+	return {
+		value,
+		change,
+		reset,
+		submit,
+		hint,
+		notice,
+		dirty: Object.keys(draft).length > 0,
+		refused: !!refused,
+		isPending: save.isPending,
+		error: conflict(save.error) ? null : save.error,
+	};
+}
+
+export function SettingButtons({
+	editor,
+	disabled,
+	onSave,
+	onDiscard,
+}: {
+	editor: { isPending: boolean; refused: boolean; dirty: boolean; reset: () => void };
+	disabled?: boolean;
+	onSave: () => void;
+	onDiscard?: () => void;
+}) {
+	const t = useT();
+	return (
+		<div className="flex flex-wrap gap-2">
+			<Save
+				pending={editor.isPending}
+				disabled={!editor.dirty || !!disabled}
+				label={t(editor.refused ? "admin.applyMyLimits" : "admin.save")}
+				onClick={onSave}
+			/>
+			{editor.refused && (
+				<Button variant="secondary" disabled={editor.isPending} onClick={onDiscard ?? editor.reset}>
+					{t("admin.useSavedLimits")}
+				</Button>
+			)}
+		</div>
+	);
+}

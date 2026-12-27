@@ -8,7 +8,7 @@ import {
 	googleStartOverSchema,
 } from "../../../shared/google.ts";
 import type { AppContext } from "../../context.ts";
-import { writeSetting } from "../../domain/settings.ts";
+import { saveSettingForm } from "../../domain/settings.ts";
 import { cancelSend, googleStatus, queueSend } from "../../google/jobs.ts";
 import {
 	authorizeGoogle,
@@ -56,11 +56,12 @@ export function registerGoogleRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		c.json(await exclusiveGoogle(ctx, () => disconnectGoogle(ctx))),
 	);
 	app.put("/api/google/options", ownerOnly, async (c) => {
-		const options = googleOptionsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
-		if (options.tagIds?.length === 0) throw new AppError("bad_request", "Choose at least one tag.");
-		await exclusiveGoogle(ctx, () =>
-			writeSetting(ctx.db, ctx.now().toISOString(), "googleOptions", options),
+		const { base, ...options } = googleOptionsInputSchema.parse(
+			jsonTextSchema.parse(await c.req.text()),
 		);
+		if (options.tagIds?.length === 0) throw new AppError("bad_request", "Choose at least one tag.");
+		await saveSettingForm(ctx, "googleOptions", options, base);
+		ctx.events.publish({ type: "system" });
 		return c.json(options);
 	});
 	app.post("/api/google/send-again", ownerOnly, async (c) => {
