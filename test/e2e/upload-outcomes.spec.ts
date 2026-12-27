@@ -7,12 +7,11 @@ import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const login = (page: Page) => page.getByRole("heading", { level: 1, name: "登入" });
 
-async function capture(page: Page) {
-	await page.goto("/capture");
+async function fillCapture(page: Page, name = "front.jpg", photo?: Buffer) {
 	await page.locator("input[capture]").setInputFiles({
-		name: "front.jpg",
+		name,
 		mimeType: "image/jpeg",
-		buffer: await renderTestCard(),
+		buffer: photo ?? (await renderTestCard()),
 	});
 	await button(page, "下一步").click();
 	await button(page, "略過").click();
@@ -20,11 +19,29 @@ async function capture(page: Page) {
 	await page.getByLabel("場合").fill("Earlier meeting");
 }
 
+test("upload problems stay in capture order after both photos are refused", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.goto("/capture");
+	const jpeg = await renderTestCard();
+	const truncated = jpeg.subarray(0, jpeg.length / 2);
+	await fillCapture(page, "first.jpg", truncated);
+	await button(page, "儲存").click();
+	const problems = page.getByText(/伺服器拒絕上傳/);
+	await expect(problems).toHaveText(["first.jpg · 伺服器拒絕上傳"]);
+	await button(page, "繼續新增下一張").click();
+	await fillCapture(page, "second.jpg", truncated);
+	await button(page, "儲存").click();
+	await expect(problems).toHaveText(["first.jpg · 伺服器拒絕上傳", "second.jpg · 伺服器拒絕上傳"]);
+});
+
 test("storage retry keeps the skipped relationship and original capture key", async ({
 	page,
 	installation: { api },
 }) => {
-	await capture(page);
+	await page.goto("/capture");
+	await fillCapture(page);
 	await page.evaluate(() => {
 		const put = IDBObjectStore.prototype.put;
 		const keys: string[] = [];
@@ -60,7 +77,8 @@ test("an upload completed during session recovery restores its confirmation and 
 	context,
 	installation: { api },
 }) => {
-	await capture(page);
+	await page.goto("/capture");
+	await fillCapture(page);
 	let release!: () => void;
 	const held = new Promise<void>((resolve) => {
 		release = resolve;
