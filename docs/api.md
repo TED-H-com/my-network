@@ -137,6 +137,10 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 | GET | `/api/review` | read | List review questions with context, filtered by status or kind. |
 | POST | `/api/review/:id/answer` | write | Answer a review question. Only the owner can resolve Google conflicts. |
 
+For `action: "google_deleted"`, send `decision` (`stop` or `recreate`) and the card’s `resourceName`.
+If the card contains `mergedWith`, include both its `personId` and `resourceName` in that object.
+Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
+
 ## Search
 
 | Method | Path | Access | What it does |

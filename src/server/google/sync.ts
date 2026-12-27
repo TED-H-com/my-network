@@ -3,7 +3,6 @@ import type { ExpressionBuilder } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import { type GoogleResult, type GoogleSendAgain, googleBusyMessage } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
-import { reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
 import { GOOGLE_CONTACT_REVIEW_KINDS, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
@@ -12,12 +11,13 @@ import type { Database, Db, GoogleLinkTable, Queryable, ReviewItemTable } from "
 import { chunk, writeTransaction } from "../db/util.ts";
 import { recordChange } from "../domain/changelog.ts";
 import { loadPersonDetails } from "../domain/people-read.ts";
-import { closeReviewItems, getReviewRow, openReviewItem, reviewPayload } from "../domain/review.ts";
+import { closeReviewItems, getReviewRow, reviewPayload } from "../domain/review.ts";
 import { defaultRegion, readSetting, writeSetting } from "../domain/settings.ts";
 import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease, exclusiveGoogle } from "./lease.ts";
+import { askGoogle, readLinkedContacts, reconcileGoogleLinks } from "./links.ts";
 import {
 	type Attempt,
 	type BaselineChange,
@@ -29,7 +29,7 @@ import {
 	reviewData,
 	updateFields,
 } from "./mapping.ts";
-import { answerMerged, mergedLinks, readLinkedContacts } from "./merged.ts";
+import { answerMerged, type MergedLink, mergedLinks, reviewMergedLinks } from "./merged.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, peopleApi, type Remote } from "./people.ts";
 
@@ -109,55 +109,6 @@ async function updateLink(
 		);
 }
 
-async function askGoogle(
-	db: Queryable,
-	at: string,
-	{ mapped, link }: Linked,
-	conflict?: ReturnType<typeof reviewData>,
-) {
-	const personId = mapped.id;
-	const saved = await db
-		.updateTable("google_link")
-		.set({ last_error: conflict ? "conflict" : "" })
-		.where("resource_name", "=", link.resource_name)
-		.where("person_id", "=", personId)
-		.where("person_id", "in", db.selectFrom("person").select("id").where("status", "=", "active"))
-		.executeTakeFirst();
-	if (!saved.numUpdatedRows) return;
-	await closeReviewItems(
-		db,
-		at,
-		{ personId, kind: conflict ? "google_deleted" : "google_conflict" },
-		"dismissed",
-		{ reason: "superseded" },
-	);
-	if (!conflict) {
-		await openReviewItem(
-			db,
-			at,
-			{
-				kind: "google_deleted",
-				subjectKey: reviewSubject.googleDeleted(personId),
-				personId,
-				payload: { resourceName: link.resource_name },
-			},
-			{ reopen: true },
-		);
-	} else {
-		await openReviewItem(
-			db,
-			at,
-			{
-				kind: "google_conflict",
-				subjectKey: reviewSubject.googleConflict(personId),
-				personId,
-				payload: conflict,
-			},
-			{ reopen: true },
-		);
-	}
-}
-
 async function writeUpdates(api: Api, ready: Parameters<Api["update"]>[0]) {
 	try {
 		return await api.update(ready);
@@ -178,6 +129,7 @@ async function updateBatch(
 	api: Api,
 	items: Linked[],
 	remotes: Map<string, Remote>,
+	merged: MergedLink[],
 	groups: ManagedGroups,
 	result: GoogleResult,
 	sending: Set<string>,
@@ -191,24 +143,50 @@ async function updateBatch(
 	const attempted = new Map<string, Attempt & { etag: string }>();
 	while (pending.length) {
 		const ready: (Linked & Attempt & { remote: Remote })[] = [];
-		await ctx.db.transaction().execute(async (tx) => {
+		const reviewed = await writeTransaction(ctx.db, async (tx) => {
+			const ownership = await reconcileGoogleLinks(tx, at, remotes);
+			const changedReviews = await reviewMergedLinks(
+				tx,
+				at,
+				merged,
+				remotes,
+				ownership.extras,
+				groups,
+			);
 			for (const item of pending) {
 				const { link, mapped, question } = item;
-				const remote = remotes.get(link.resource_name);
+				const name = link.resource_name;
+				const remote = remotes.get(name);
 				if (!remote) {
-					if (question?.kind !== "google_deleted") await askGoogle(tx, at, item);
+					const deletion =
+						question?.kind === "google_deleted" && reviewPayload(question, "google_deleted");
+					if (!deletion || deletion.resourceName !== name || deletion.mergedWith)
+						await askGoogle(tx, at, link);
+					result.conflicts++;
+				} else if (ownership.active.get(name)?.person_id !== mapped.id) {
+					result.skipped++;
+				} else if (ownership.shared.has(name)) {
 					result.conflicts++;
 				} else if (
 					question?.kind === "google_conflict" &&
 					reviewPayload(question, "google_conflict").deferred
 				) {
+					if (name !== remote.resourceName) {
+						link.resource_name = remote.resourceName;
+						const plan = compare(mapped, remote, groups, link.baseline_json, region);
+						if (plan.conflicts.length)
+							await askGoogle(tx, at, link, {
+								conflict: { ...reviewData(mapped, remote, groups, plan), deferred: true },
+							});
+					}
 					result.skipped++;
 				} else {
+					link.resource_name = remote.resourceName;
 					const previous = attempted.get(mapped.id);
 					const plan = compare(mapped, remote, groups, link.baseline_json, region, previous);
 					const { changed, conflicts, writes } = plan;
 					if (conflicts.length) {
-						await askGoogle(tx, at, item, reviewData(mapped, remote, groups, plan));
+						await askGoogle(tx, at, link, { conflict: reviewData(mapped, remote, groups, plan) });
 						result.conflicts++;
 					} else if (!writes.size) {
 						if (changed.length || question || link.last_error)
@@ -232,12 +210,15 @@ async function updateBatch(
 				}
 				sending.delete(mapped.id);
 			}
+			return changedReviews || ownership.dismissed > 0;
 		});
+		if (reviewed) ctx.events.publish({ type: "review" });
+		merged = [];
 		if (!ready.length) return;
 		const updated = await writeUpdates(api, ready);
 		writesLeft--;
 		pending = [];
-		await ctx.db.transaction().execute(async (tx) => {
+		await writeTransaction(ctx.db, async (tx) => {
 			for (const [index, item] of ready.entries()) {
 				const saved = updated[index];
 				if (saved?.resourceName !== item.remote.resourceName) {
@@ -249,7 +230,12 @@ async function updateBatch(
 				sending.delete(item.mapped.id);
 			}
 		});
-		if (pending.length) remotes = await api.get(pending.map((i) => i.link.resource_name));
+		if (pending.length)
+			remotes = await readLinkedContacts(
+				ctx.db,
+				api,
+				pending.map((i) => i.link.resource_name),
+			);
 	}
 }
 
@@ -487,6 +473,7 @@ export async function runSend(ctx: AppContext, run: JobRun, attempt: SendAttempt
 	}
 	let sending = new Set<string>();
 	let failure: GoogleResult | undefined;
+	let stamp = true;
 	try {
 		const batches = chunk(ids, batchSize);
 		for (const part of batches) {
@@ -557,13 +544,15 @@ export async function runSend(ctx: AppContext, run: JobRun, attempt: SendAttempt
 				sending = new Set(update.map((p) => p.mapped.id));
 				const merged = update.flatMap(({ mapped }) => extras.get(mapped.id) ?? []);
 				const copies = await readLinkedContacts(
-					ctx,
+					ctx.db,
 					api,
-					update.map(({ link }) => link.resource_name),
-					merged,
-					groups,
+					[
+						...update.map(({ link }) => link.resource_name),
+						...merged.map((link) => link.linkedResourceName),
+					],
+					merged.length > 0,
 				);
-				await updateBatch(ctx, api, update, copies, groups, result, sending);
+				await updateBatch(ctx, api, update, copies, merged, groups, result, sending);
 			}
 			sending.clear();
 			// The final write below also records the last batch.
@@ -581,10 +570,12 @@ export async function runSend(ctx: AppContext, run: JobRun, attempt: SendAttempt
 			return { ...result, cancelled: true };
 		lease?.check();
 		failure = attempt.fallback?.last ?? sendFailure(result, sending.size, error);
+		// A malformed answer says nothing about the contacts in this batch.
+		if (error instanceof AppError && error.details?.reason === "malformed") stamp = false;
 	}
 	const last = failure ?? result;
 	const saved = await writeRun(ctx, linkEmail, async (tx, state) => {
-		if (sending.size && last.error)
+		if (sending.size && last.error && stamp)
 			await tx
 				.updateTable("google_link")
 				.set({ last_error: last.error })
@@ -616,25 +607,26 @@ export function sendAgainGoogle(
 		const { personId } = input;
 		const stale = new AppError("conflict", "The Google contact changed. Review it again.");
 		const link = await stoppedLinks(ctx.db)
-			.select("resource_name")
+			.select(["person_id", "resource_name"])
 			.where("person_id", "=", personId)
 			.executeTakeFirst();
 		if (!link || (input.resourceName !== undefined && input.resourceName !== link.resource_name))
 			throw stale;
 		requireGoogleAccount(await googleAccount(ctx.db));
 		const resource = link.resource_name;
-		const exists = (await peopleApi(ctx).lookup(resource)) !== null;
-		const outcome = exists ? ("resume" as const) : ("create" as const);
+		const copies = await readLinkedContacts(ctx.db, peopleApi(ctx), [resource]);
+		const remote = copies.get(resource);
+		const outcome = remote ? ("resume" as const) : ("create" as const);
 		if (input.expected && input.expected !== outcome) throw stale;
 		const result = { personId, outcome };
 		if (input.preview) return result;
 
-		await ctx.db.transaction().execute(async (tx) => {
+		await writeTransaction(ctx.db, async (tx) => {
 			// A merge or undo can move the link during the lookup.
 			const matches = (eb: ExpressionBuilder<Database, "google_link">) =>
 				eb.and([
 					eb("person_id", "=", personId),
-					eb("resource_name", "=", resource),
+					eb("resource_name", "=", link.resource_name),
 					eb("deleted_in_google", "=", 1),
 					eb(
 						"person_id",
@@ -642,7 +634,13 @@ export function sendAgainGoogle(
 						tx.selectFrom("person").select("id").where("status", "!=", "merged"),
 					),
 				]);
-			const changed = exists
+			const at = ctx.now().toISOString();
+			if (remote) {
+				const plan = await reconcileGoogleLinks(tx, at, copies, resource);
+				if (plan.active.get(resource)?.person_id !== personId) throw stale;
+				if (!plan.shared.has(resource)) link.resource_name = remote.resourceName;
+			}
+			const changed = remote
 				? await tx
 						.updateTable("google_link")
 						.set({ deleted_in_google: 0 })
@@ -655,7 +653,7 @@ export function sendAgainGoogle(
 						.returning("person_id")
 						.executeTakeFirst();
 			if (!changed) throw stale;
-			await recordChange(tx, ctx.now().toISOString(), {
+			await recordChange(tx, at, {
 				groupId: newId(),
 				actor: "owner",
 				entityType: "person",
@@ -671,20 +669,42 @@ export function sendAgainGoogle(
 
 async function answerDeletion(
 	ctx: AppContext,
-	questionId: string,
+	row: ReviewItemTable,
 	link: GoogleLinkTable,
 	decision: "stop" | "recreate",
 ) {
 	const { person_id: personId, resource_name: resourceName } = link;
 	const at = ctx.now().toISOString();
 	const stale = new AppError("conflict", "The Google contact changed. Review it again.");
-	if (decision === "recreate" && (await peopleApi(ctx).lookup(resourceName))) {
-		await closeReviewItems(ctx.db, at, { ids: [questionId] }, "dismissed", { reason: "restored" });
-		ctx.events.publish({ type: "review" });
-		throw stale;
-	}
-	await ctx.db.transaction().execute(async (tx) => {
-		const closed = await closeReviewItems(tx, at, { ids: [questionId] }, "resolved", { decision });
+	const { mergedWith } = reviewPayload(row, "google_deleted");
+	const other =
+		mergedWith &&
+		(await ctx.db
+			.selectFrom("google_link")
+			.select("resource_name")
+			.where("person_id", "=", mergedWith.personId)
+			.executeTakeFirst());
+	const copies = await readLinkedContacts(
+		ctx.db,
+		peopleApi(ctx),
+		other ? [resourceName, other.resource_name] : [resourceName],
+	);
+	const resolved = await writeTransaction(ctx.db, async (tx) => {
+		if (copies.has(resourceName)) {
+			const plan = await reconcileGoogleLinks(tx, at, copies);
+			if (plan.active.get(resourceName)?.person_id !== personId) return false;
+			const owner = plan.shared.get(resourceName);
+			if (!owner) {
+				await closeReviewItems(tx, at, { ids: [row.id] }, "dismissed", { reason: "restored" });
+				return false;
+			}
+			if (owner.personId !== mergedWith?.personId || owner.resourceName !== mergedWith.resourceName)
+				return false;
+		} else if (mergedWith) {
+			await askGoogle(tx, at, link);
+			return false;
+		}
+		const closed = await closeReviewItems(tx, at, { ids: [row.id] }, "resolved", { decision });
 		if (!closed) throw stale;
 		const changed =
 			decision === "stop"
@@ -702,7 +722,12 @@ async function answerDeletion(
 						.returning("person_id")
 						.executeTakeFirst();
 		if (!changed) throw stale;
+		return true;
 	});
+	if (!resolved) {
+		ctx.events.publish({ type: "review" });
+		throw stale;
+	}
 }
 
 type GoogleAnswer = Extract<ReviewAnswer, { action: (typeof GOOGLE_REVIEW_KINDS)[number] }>;
@@ -722,28 +747,27 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 		if (!link) throw stale;
 		const at = ctx.now().toISOString();
 		if (answer.action === "google_deleted") {
+			const shown = reviewPayload(current, "google_deleted");
 			if (
-				reviewPayload(current, "google_deleted").resourceName !== link.resource_name ||
+				shown.mergedWith?.personId !== answer.mergedWith?.personId ||
+				shown.mergedWith?.resourceName !== answer.mergedWith?.resourceName ||
+				shown.resourceName !== link.resource_name ||
 				answer.resourceName !== link.resource_name
 			)
 				throw stale;
-			return answerDeletion(ctx, row.id, link, answer.decision);
+			return answerDeletion(ctx, current, link, answer.decision);
 		}
 		const payload = reviewPayload(current, "google_conflict");
-		if (
-			payload.resourceName !== link.resource_name ||
-			answer.hash !== payload.hash ||
-			answer.etag !== payload.etag
-		)
-			throw stale;
+		if (answer.hash !== payload.hash || answer.etag !== payload.etag) throw stale;
 		const api = peopleApi(ctx);
-		const read = async () => (await api.get([link.resource_name])).get(link.resource_name);
-		const remote = await read();
+		const read = () => readLinkedContacts(ctx.db, api, [link.resource_name]);
+		let copies = await read();
+		const remote = copies.get(link.resource_name);
 		const [person] = await loadPersonDetails(ctx.db, [personId]);
 		if (person?.status !== "active") throw stale;
 		const mapped = googlePerson(person, (await readSetting(ctx.db, "preferences")).language);
 		const item = { link, mapped };
-		const missing = () => ctx.db.transaction().execute((tx) => askGoogle(tx, at, item));
+		const missing = () => writeTransaction(ctx.db, (tx) => askGoogle(tx, at, link));
 		if (!remote) return missing();
 		const region = await defaultRegion(ctx.db);
 		let groups = await api.labels();
@@ -753,9 +777,16 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 			return compare(known(), copy, groups, item.link.baseline_json, region, attempted);
 		}
 		async function refresh(copy: Remote, plan: ReturnType<typeof check>) {
-			await ctx.db.transaction().execute(async (tx) => {
+			await writeTransaction(ctx.db, async (tx) => {
+				const ownership = await reconcileGoogleLinks(tx, at, copies);
+				if (
+					ownership.active.get(item.link.resource_name)?.person_id !== personId ||
+					ownership.shared.has(item.link.resource_name)
+				)
+					return;
+				item.link.resource_name = copy.resourceName;
 				if (plan.conflicts.length)
-					await askGoogle(tx, at, item, reviewData(mapped, copy, groups, plan));
+					await askGoogle(tx, at, item.link, { conflict: reviewData(mapped, copy, groups, plan) });
 				else
 					await closeReviewItems(tx, at, { ids: [row.id] }, "resolved", { reason: "superseded" });
 			});
@@ -763,7 +794,11 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 			throw stale;
 		}
 		const initial = check(remote);
-		if (reviewData(mapped, remote, groups, initial).hash !== payload.hash)
+		if (
+			remote.resourceName !== link.resource_name ||
+			payload.resourceName !== link.resource_name ||
+			reviewData(mapped, remote, groups, initial).hash !== payload.hash
+		)
 			return refresh(remote, initial);
 		if (answer.decision === "later") {
 			await ctx.db
@@ -786,17 +821,22 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 			const [updated] = await writeUpdates(api, [{ remote, fields }]);
 			if (updated?.resourceName === link.resource_name) saved = updated;
 			else {
-				const latest = await read();
+				copies = await read();
+				const latest = copies.get(link.resource_name);
 				if (!latest) return missing();
 				const now = check(latest, {
 					fields,
 					changed: plan.changed.filter(({ key }) => conflicts.includes(key)),
 				});
-				if (conflicts.some((key) => now.writes.has(key))) return refresh(latest, now);
+				if (
+					latest.resourceName !== link.resource_name ||
+					conflicts.some((key) => now.writes.has(key))
+				)
+					return refresh(latest, now);
 				saved = latest;
 			}
 		}
-		await ctx.db.transaction().execute((tx) =>
+		await writeTransaction(ctx.db, (tx) =>
 			updateLink(
 				tx,
 				at,

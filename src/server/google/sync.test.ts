@@ -2515,12 +2515,16 @@ describe("Google Contacts", () => {
 			expect((await extra()).row.status).toBe("resolved");
 		});
 
-		it("keeps the link without Google requests and restores normal sending on undo", async () => {
+		it("rechecks the names before keeping the link and restores normal sending on undo", async () => {
 			const { ctx, merged, google, kept } = await merge();
 			await send();
 			const before = control().requests.length;
 			expect((await (await extra()).choose("keep")).status).toBe(200);
-			expect(control().requests).toHaveLength(before);
+			expect(
+				control()
+					.requests.slice(before)
+					.map((r) => r.path),
+			).toEqual(["/token", "/v1/people:batchGet"]);
 			expect(await links()).toEqual([kept, { ...merged, keep_after_merge: 1 }]);
 			const requests = vi.spyOn(globalThis, "fetch");
 			await send();
@@ -2654,7 +2658,10 @@ describe("Google Contacts", () => {
 				requestedResourceName: kept.resource_name,
 				person: google.contacts.get(kept.resource_name),
 			};
-			control().enqueue({}, { value: { responses: [response, keptResponse] } });
+			control().enqueue(
+				{},
+				{ value: { responses: [{ ...response, requestedResourceName: canonical }, keptResponse] } },
+			);
 			expect((await choose("delete")).status).toBe(200);
 			expect(calls("deleteContact")).toMatchObject([{ path: "/v1/people/renamed:deleteContact" }]);
 			expect(await links()).toEqual([kept]);
@@ -3095,7 +3102,7 @@ describe("Google Contacts", () => {
 				"owner",
 			),
 		).rejects.toMatchObject({ code: "conflict" });
-		expect((await firstLink()).resource_name).toBe(resourceName);
+		expect((await firstLink()).resource_name).toBe(renamed.resourceName);
 		expect(calls("batchCreateContacts")).toHaveLength(1);
 	});
 	it.each(["send", "answer"])("supersedes an open conflict on deletion during %s", async (when) => {

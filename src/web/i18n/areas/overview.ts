@@ -7,6 +7,9 @@ export const overviewZh = {
 	googleKeepExtra: "在 Google 保留這筆聯絡人",
 	googleConfirmExtra: "這會刪除 Google 中多出來的那筆聯絡人。「我的人脈」會保留所有資料。",
 	googleDeleted: "在 Google 找不到這位聯絡人。無論選哪一項，「我的人脈」都會保留這筆資料。",
+	googleSharedTitle: "兩人連結到同一筆 Google 聯絡人",
+	googleShared:
+		"Google 現在將這位聯絡人列在「{name}」的聯絡人資料中。無論選哪一項，「我的人脈」都會保留這兩筆資料。",
 	googleStop: "保留在這裡並停止傳送",
 	googleRecreate: "下次傳送時重新建立",
 	googleRemote: "Google 聯絡人",
@@ -272,6 +275,9 @@ export const overviewEn = {
 	googleKeepExtra: "Keep it in Google",
 	googleConfirmExtra: "This deletes the extra contact in Google. My Network keeps all its data.",
 	googleDeleted: "Google no longer has this contact. Both choices keep the person in My Network.",
+	googleSharedTitle: "Two people share one Google contact",
+	googleShared:
+		"Google now lists this person under the contact linked to “{name}”. Both choices keep both people in My Network.",
 	googleStop: "Keep here and stop sending",
 	googleRecreate: "Create again at the next send",
 	googleRemote: "Google Contacts",
