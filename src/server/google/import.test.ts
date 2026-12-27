@@ -14,10 +14,13 @@ import { editFromDetail } from "../../shared/edit.ts";
 import { createApiToken } from "../auth/tokens.ts";
 import { restoreBackup, writeBackup } from "../backup/index.ts";
 import { schemaVersion } from "../db/connect.ts";
+import * as imports from "../domain/import.ts";
 import { archivePerson, deletePerson } from "../domain/lifecycle.ts";
+import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { saveOrganization } from "../domain/organizations.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
 import { reviewPayload } from "../domain/review.ts";
+import { answerReviewItem } from "../domain/review-actions.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { createTag } from "../domain/tags.ts";
 import * as queue from "../jobs/queue.ts";
@@ -516,6 +519,61 @@ it("keeps the report and writes no Google update for an exact import after a los
 	expect(control.requests.some((r) => r.path.endsWith(":batchUpdateContacts"))).toBe(false);
 });
 
+it("distinguishes a new local email from an imported email deleted on both sides", async () => {
+	const {
+		ctx,
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const name = "people/fern";
+	google.edit(name, {
+		names: [{ familyName: "Fern" }],
+		emailAddresses: [{ type: "home", value: "old@example.test" }],
+		memberships,
+	});
+	await apply((await preview()).previewId, [create(1)]);
+	google.edit(name, { emailAddresses: [] });
+	await editImported((edit) => {
+		edit.contacts = [contact("email", "new@example.test", { label: "Desk" })];
+	});
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(updates()).toHaveLength(1);
+	expect(google.contacts.get(name)?.emailAddresses).toEqual([
+		{ type: "Desk", value: "new@example.test" },
+	]);
+	expect((await googleStatus(ctx)).conflicts).toBe(0);
+});
+
+it("leaves a bilingual organization in Google's original order on the first send", async () => {
+	const {
+		ctx,
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const organizations = [
+		{
+			name: "Grove 林苑",
+			department: "Design 設計部",
+			title: "Director 主任",
+			startDate: { year: 2020 },
+		},
+		{ name: "Kite", title: "Mentor" },
+	];
+	const name = "people/grove";
+	google.edit(name, { names: [{ familyName: "Fern" }], organizations, memberships });
+	await apply((await preview()).previewId, [create(1)]);
+	expect(readBaseline((await links())[0]?.baseline_json).organizations).toMatchObject({
+		mine: [{ name: "林苑 Grove", department: "設計部 Design", title: "主任 Director" }],
+	});
+	const first = await send();
+	expect(updates()).toHaveLength(0);
+	expect(first).toMatchObject({ unchanged: 1, conflicts: 0 });
+	expect(google.contacts.get(name)?.organizations).toEqual(organizations);
+	expect((await googleStatus(ctx)).conflicts).toBe(0);
+});
+
 it("the first send after importing a structured Google address leaves that address untouched", async () => {
 	const {
 		connect,
@@ -853,6 +911,55 @@ it("sends a kept local name, extra phone and merged note without rewriting the i
 	expect(await send()).toMatchObject({ updated: 0, unchanged: 1 });
 });
 
+it("carries a structured home address past a local work address on the first send", async () => {
+	const {
+		ctx,
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const work = "10 Kite Lane";
+	const role = identity({ latin: "Kite" }, [], {
+		isPrimary: true,
+		contacts: [contact("address", "", { valueLatin: work })],
+	});
+	const local = await savePerson(
+		ctx,
+		null,
+		{
+			edit: person({ latin: "Pine Reed" }, { identities: [role] }),
+			baseUpdatedAt: null,
+		},
+		"owner",
+	);
+	const name = "people/reed";
+	const home = { type: "home", streetAddress: "4 Fern Lane", city: "Springfield" };
+	google.edit(name, {
+		names: [{ givenName: "Pine", familyName: "Reed" }],
+		organizations: [{ name: "Kite" }],
+		addresses: [home],
+		memberships,
+	});
+	await apply((await preview()).previewId, [{ position: 1, action: "merge", personId: local.id }]);
+	const addresses = async () => readBaseline((await links())[0]?.baseline_json).addresses;
+	const carried = { 1: { type: home.type, streetAddress: home.streetAddress, formattedValue: "" } };
+	// Work exports first. Only the home address has a Google row, and its
+	// local rendering includes the city, so a street-only lookup cannot recover it.
+	expect(await addresses()).toMatchObject({
+		mine: [{ formattedValue: work }, { formattedValue: "4 Fern Lane, Springfield" }],
+		resend: [{ formattedValue: "4 Fern Lane, Springfield" }],
+		carried,
+	});
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(updates()).toHaveLength(1);
+	expect(google.contacts.get(name)?.addresses).toEqual([
+		home,
+		{ type: "Work", formattedValue: work, streetAddress: work },
+	]);
+	expect(await addresses()).toMatchObject({ carried });
+	expect((await googleStatus(ctx)).conflicts).toBe(0);
+});
+
 it("sends a merge target's additional managed membership and keeps the imported membership", async () => {
 	const {
 		ctx,
@@ -924,6 +1031,91 @@ async function onePreview() {
 	control.google.edit("people/old", { names: [{ familyName: "Grove" }] });
 	return preview();
 }
+
+it("keeps the new credential and preview after a late invalid_grant for the old account", async () => {
+	const { ctx, client, connect, control, advance } = fixture();
+	await connect();
+	const old = await readSetting(ctx.db, "googleAuth");
+	control.enqueue({ hold: "old-refresh", status: 400 });
+	const refreshing = exclusiveGoogle(ctx, () => refreshGoogle(ctx));
+	await held(control, "old-refresh");
+	let pending: Awaited<ReturnType<typeof preview>>;
+	let current: typeof old;
+	try {
+		expect(control.requests.at(-1)?.path).toBe("/token");
+		// Another process can disconnect and reconnect after the old lease expires.
+		advance(45001);
+		expect((await client.request("/api/google/disconnect", { method: "POST" })).status).toBe(200);
+		control.google.email = "second@example.test";
+		await connect();
+		control.google.edit("people/new", { names: [{ familyName: "Maple" }] });
+		pending = await preview();
+		current = await readSetting(ctx.db, "googleAuth");
+	} finally {
+		control.release("old-refresh");
+		await expect(refreshing).rejects.toMatchObject({ code: "not_configured" });
+	}
+	expect(current.refreshEncrypted).not.toBe(old.refreshEncrypted);
+	expect.soft(await readSetting(ctx.db, "googleAuth")).toEqual(current);
+	expect.soft(await googleStatus(ctx)).toMatchObject({
+		connected: true,
+		email: control.google.email,
+		reconnect: false,
+		importPreview: { count: 1 },
+	});
+	expect(await (await client.request(`${root}/preview`)).json()).toEqual(pending);
+});
+
+it("hides the new account's preview when undo restores the old account's only link", async () => {
+	const {
+		ctx,
+		client,
+		connect,
+		control: { google },
+	} = fixture();
+	const { previewId } = await onePreview();
+	const linkEmail = google.email;
+	const imported = await apply(previewId, [create(1)]);
+	const mergedId = imported.created[0]?.personId ?? "";
+	const kept = await savePerson(
+		ctx,
+		null,
+		{ edit: person({ latin: "Maple" }), baseUpdatedAt: null },
+		"owner",
+	);
+	await mergePeople(ctx, kept.id, mergedId, "owner");
+	const resourceName = "people/old";
+	google.deleteContact(resourceName);
+	await send();
+	const item = await ctx.db
+		.selectFrom("review_item")
+		.select("id")
+		.where("kind", "=", "google_deleted")
+		.where("status", "=", "open")
+		.executeTakeFirstOrThrow();
+	await answerReviewItem(
+		ctx,
+		item.id,
+		{ action: "google_deleted", decision: "recreate", resourceName },
+		"owner",
+	);
+	expect(await links()).toEqual([]);
+
+	// Recreate releases the last link. Previewing alone doesn't rebind the link owner.
+	await client.request("/api/google/disconnect", { method: "POST" });
+	google.email = "second@example.test";
+	await connect();
+	google.edit("people/new", { names: [{ familyName: "Cedar" }] });
+	const pending = await preview();
+	expect((await googleStatus(ctx)).importPreview?.count).toBe(1);
+	await undoMergePeople(ctx, mergedId, "owner");
+	expect(await links()).toMatchObject([{ person_id: mergedId, resource_name: resourceName }]);
+	expect(await stored()).toMatchObject([{ job_id: pending.previewId, email: google.email }]);
+	const status = await googleStatus(ctx);
+	expect(status).toMatchObject({ email: google.email, linkEmail, accountMismatch: true });
+	expect(status.importPreview).toBeUndefined();
+	expect((await client.request(`${root}/preview`)).status).toBe(409);
+});
 
 it("checks the connected email for preview status, opening, queueing and running an apply", async () => {
 	const { ctx, client } = fixture();
@@ -1035,39 +1227,63 @@ it("refuses an active merge target absent from the preview before importing any 
 	expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([{ id: local.id }]);
 });
 
-it("shows the candidate's current name and drops an archived merge target", async () => {
-	const {
-		ctx,
-		connect,
-		client,
-		control: { google },
-	} = fixture();
-	await connect();
-	const local = await savePerson(
-		ctx,
-		null,
-		{ edit: person({ latin: "Lavender" }), baseUpdatedAt: null },
-		"owner",
-	);
-	google.edit("people/twin", { names: [{ familyName: "Lavender" }] });
-	const { previewId } = await preview();
-	await savePerson(
-		ctx,
-		local.id,
-		{ edit: person({ latin: "Iris" }), baseUpdatedAt: local.updatedAt },
-		"owner",
-	);
-	const read = async () =>
-		googleImportPreviewSchema.parse(await (await client.request(`${root}/preview`)).json())
-			.contacts[0]?.candidates;
-	expect(await read()).toMatchObject([{ personId: local.id, displayName: "Iris" }]);
-	await archivePerson(ctx, local.id, "owner");
-	expect(await read()).toEqual([]);
-	expect(
-		await apply(previewId, [{ position: 1, action: "merge", personId: local.id }]),
-	).toMatchObject({ failed: [{ position: 1 }], merged: [] });
-	expect(await links()).toEqual([]);
-});
+it.each(["archived", "merged"])(
+	"shows the current name and refuses a previewed candidate later %s",
+	async (state) => {
+		const {
+			ctx,
+			connect,
+			client,
+			control: { google },
+		} = fixture();
+		await connect();
+		const local = await savePerson(
+			ctx,
+			null,
+			{ edit: person({ latin: "Lavender" }), baseUpdatedAt: null },
+			"owner",
+		);
+		google.edit("people/twin", {
+			names: [{ familyName: "Lavender" }],
+			biographies: [{ value: "Incoming" }],
+		});
+		const { previewId, contacts } = await preview();
+		expect(contacts[0]?.candidates).toMatchObject([{ personId: local.id }]);
+		await savePerson(
+			ctx,
+			local.id,
+			{ edit: person({ latin: "Iris" }), baseUpdatedAt: local.updatedAt },
+			"owner",
+		);
+		const read = async () =>
+			googleImportPreviewSchema.parse(await (await client.request(`${root}/preview`)).json())
+				.contacts[0]?.candidates;
+		expect(await read()).toMatchObject([{ personId: local.id, displayName: "Iris" }]);
+		if (state === "archived") await archivePerson(ctx, local.id, "owner");
+		else {
+			const keeper = await savePerson(
+				ctx,
+				null,
+				{ edit: person({ latin: "Maple" }), baseUpdatedAt: null },
+				"owner",
+			);
+			await mergePeople(ctx, keeper.id, local.id, "owner");
+		}
+		expect(await read()).toEqual([]);
+		const people = () => ctx.db.selectFrom("person").selectAll().orderBy("id").execute();
+		const before = await people();
+		expect(
+			await apply(previewId, [{ position: 1, action: "merge", personId: local.id }]),
+		).toMatchObject({
+			failed: [{ position: 1, message: "Choose an active previewed candidate" }],
+			merged: [],
+			created: [],
+			skipped: [],
+		});
+		expect(await links()).toEqual([]);
+		expect(await people()).toEqual(before);
+	},
+);
 
 // Apply batches preview positions, including omitted rows. Leave a gap so
 // the second chosen contact requires a fresh Google read.
@@ -1115,6 +1331,26 @@ it("resumes after a retryable second batch failure and counts each saved contact
 	expect(await links()).toHaveLength(3);
 	expect(await ctx.db.selectFrom("person").select("id").execute()).toHaveLength(3);
 	expect(await stored()).toEqual([]);
+});
+
+it("cancelling after the first apply commit prevents the next batch read", async () => {
+	const { ctx, control } = fixture();
+	const { id } = await twoBatches();
+	// Cancel after the last chosen row's check, before the worker starts the next batch.
+	const reportSave = imports.reportSave;
+	using saved = vi.spyOn(imports, "reportSave").mockImplementationOnce(async (...args) => {
+		const personId = await reportSave(...args);
+		await cancelSend(ctx);
+		return personId;
+	});
+	await work(id);
+	expect(saved).toHaveBeenCalledOnce();
+	expect(control.requests.filter((r) => r.path === "/v1/people:batchGet")).toHaveLength(1);
+	const { cancelled, report } = await result(id);
+	expect(cancelled).toBe(true);
+	expect(report?.created).toMatchObject([{ position: 1 }]);
+	expect(report?.skipped.slice(-2)).toEqual([batchSize + 1, batchSize + 2]);
+	expect(await links()).toHaveLength(1);
 });
 
 it("cancel during the second apply read preserves saved rows and skips the remaining contacts", async () => {
