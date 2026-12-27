@@ -21,6 +21,7 @@ import type {
 	StructuredLLM,
 	StructuredRequest,
 	StructuredResponse,
+	UsageListener,
 } from "./types.ts";
 
 /**
@@ -95,11 +96,26 @@ export interface OpenAiResponse {
 	usage?: { input_tokens?: number; output_tokens?: number } | null;
 }
 
+function reportedUsage(scope: FailureScope, response: OpenAiResponse) {
+	const reportedModel = response.model;
+	return {
+		model: reportedModel === undefined || reportedModel === "" ? scope.model : reportedModel,
+		usage: {
+			inputTokens: tokenCount(response.usage?.input_tokens),
+			// Reasoning tokens are already part of `output_tokens`.
+			outputTokens: tokenCount(response.usage?.output_tokens),
+		},
+	};
+}
+
 /** Turns a Responses API response into the caller's answer. */
 export function interpretOpenAiResponse(
 	scope: FailureScope,
 	response: OpenAiResponse,
+	onUsage?: UsageListener,
 ): StructuredResponse {
+	const metadata = reportedUsage(scope, response);
+	onUsage?.(metadata);
 	const failure = response.error ?? null;
 	if (failure !== null || response.status === "failed") {
 		const code = asString(failure?.code);
@@ -132,16 +148,7 @@ export function interpretOpenAiResponse(
 	if (status !== undefined && status !== "completed") throw answerError(scope, "malformed", status);
 	if (text.trim() === "") throw answerError(scope, "malformed", status);
 
-	const reportedModel = response.model;
-	return {
-		value: parseAnswerText(scope, text, status),
-		model: reportedModel === undefined || reportedModel === "" ? scope.model : reportedModel,
-		usage: {
-			inputTokens: tokenCount(response.usage?.input_tokens),
-			// Reasoning tokens are already part of `output_tokens`.
-			outputTokens: tokenCount(response.usage?.output_tokens),
-		},
-	};
+	return { value: parseAnswerText(scope, text, status), ...metadata };
 }
 
 export function createOpenAiLLM(
@@ -158,7 +165,7 @@ export function createOpenAiLLM(
 	return {
 		provider: "openai",
 		model: config.model,
-		generate(request: StructuredRequest): Promise<StructuredResponse> {
+		generate(request: StructuredRequest, onUsage?: UsageListener): Promise<StructuredResponse> {
 			const params = responseParams(config.model, {
 				system: request.system,
 				prompt: request.prompt,
@@ -168,10 +175,10 @@ export function createOpenAiLLM(
 				maxOutputTokens: tokenBudget(request.maxOutputTokens).withThinking,
 			});
 			return callOpenAi(scope, policy, request.signal, async (signal) =>
-				interpretOpenAiResponse(scope, await client.responses.create(params, { signal })),
+				interpretOpenAiResponse(scope, await client.responses.create(params, { signal }), onUsage),
 			);
 		},
-		async probe(signal?: AbortSignal): Promise<void> {
+		async probe(signal?: AbortSignal, onUsage?: UsageListener): Promise<void> {
 			const params = responseParams(config.model, {
 				system: "",
 				prompt: PROBE_PROMPT,
@@ -182,9 +189,10 @@ export function createOpenAiLLM(
 			});
 			// Any HTTP 200 proves the key, the model and its schema mode; with a limit this small
 			// the answer itself may well be incomplete.
-			await callOpenAi(scope, policy, signal, (attemptSignal) =>
+			const result = await callOpenAi(scope, policy, signal, (attemptSignal) =>
 				client.responses.create(params, { signal: attemptSignal }),
 			);
+			onUsage?.(reportedUsage(scope, result));
 		},
 		listModels(signal?: AbortSignal): Promise<string[]> {
 			return callOpenAi(scope, policy, signal, (attemptSignal) =>

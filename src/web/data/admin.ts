@@ -16,6 +16,13 @@ const remove = { method: "DELETE" };
 const feed = "/api/settings/calendar-feed";
 
 export const admin = {
+	usage: () => request("/api/settings/ai/usage", api.aiUsageSchema),
+	limits: (input: api.AiLimits) =>
+		request(
+			"/api/settings/ai/limits",
+			api.aiLimitsSchema,
+			jsonBody("PUT", api.aiLimitsInputSchema.parse(input)),
+		),
 	settings: () => request("/api/settings", api.settingsSchema),
 	preferences: (input: api.Preferences) =>
 		request(

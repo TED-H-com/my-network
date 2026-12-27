@@ -95,6 +95,7 @@ export function Problem({
 	const t = useT();
 	const online = useOnline();
 	if (!error) return null;
+	const quota = error instanceof ApiError && error.code === "quota_exceeded";
 	const missing = error instanceof ApiError && error.code === "not_configured";
 	return (
 		<ErrorState
@@ -103,7 +104,7 @@ export function Problem({
 			title={missing ? t("people.unconfigured") : t("common.errorTitle")}
 			description={
 				<>
-					{error.message}{" "}
+					{quota ? t("admin.quotaReached") : error.message}{" "}
 					{missing && (
 						<Link className="underline" to="/settings">
 							{t("nav.settings")}
@@ -111,7 +112,7 @@ export function Problem({
 					)}
 				</>
 			}
-			onRetry={online ? retry : undefined}
+			onRetry={online && !quota ? retry : undefined}
 		/>
 	);
 }

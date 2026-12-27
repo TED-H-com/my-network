@@ -34,6 +34,7 @@ import type {
 	StructuredLLM,
 	StructuredRequest,
 	StructuredResponse,
+	UsageListener,
 } from "./types.ts";
 
 /**
@@ -129,6 +130,21 @@ export interface AnthropicMessage {
 	};
 }
 
+function reportedUsage(scope: FailureScope, message: AnthropicMessage) {
+	const usage = message.usage ?? {};
+	return {
+		model: message.model === "" ? scope.model : message.model,
+		usage: {
+			// Cached input is reported apart from the rest; the caller wants the whole prompt.
+			inputTokens:
+				tokenCount(usage.input_tokens) +
+				tokenCount(usage.cache_creation_input_tokens) +
+				tokenCount(usage.cache_read_input_tokens),
+			outputTokens: tokenCount(usage.output_tokens),
+		},
+	};
+}
+
 /**
  * Turns a Messages response into the caller's answer.
  *
@@ -138,7 +154,10 @@ export interface AnthropicMessage {
 export function interpretAnthropicMessage(
 	scope: FailureScope,
 	message: AnthropicMessage,
+	onUsage?: UsageListener,
 ): StructuredResponse {
+	const metadata = reportedUsage(scope, message);
+	onUsage?.(metadata);
 	const stop = message.stop_reason;
 	if (stop === "refusal") throw answerError(scope, "refused", stop);
 	if (stop === "max_tokens" || stop === "model_context_window_exceeded") {
@@ -154,19 +173,7 @@ export function interpretAnthropicMessage(
 	}
 	if (text === null) throw answerError(scope, "malformed", stop);
 
-	const { usage } = message;
-	return {
-		value: parseAnswerText(scope, text, stop),
-		model: message.model === "" ? scope.model : message.model,
-		usage: {
-			// Cached input is reported apart from the rest; the caller wants the whole prompt.
-			inputTokens:
-				tokenCount(usage.input_tokens) +
-				tokenCount(usage.cache_creation_input_tokens) +
-				tokenCount(usage.cache_read_input_tokens),
-			outputTokens: tokenCount(usage.output_tokens),
-		},
-	};
+	return { value: parseAnswerText(scope, text, stop), ...metadata };
 }
 
 export function classifyAnthropicError(error: unknown): UpstreamFault | null {
@@ -263,7 +270,7 @@ export function createAnthropicLLM(
 	return {
 		provider: "anthropic",
 		model: config.model,
-		generate(request: StructuredRequest): Promise<StructuredResponse> {
+		generate(request: StructuredRequest, onUsage?: UsageListener): Promise<StructuredResponse> {
 			const body = messageBody(config.model, {
 				system: request.system,
 				prompt: request.prompt,
@@ -272,10 +279,10 @@ export function createAnthropicLLM(
 				maxTokens: tokenBudget(request.maxOutputTokens).withThinking,
 			});
 			return call(request.signal, async (signal) =>
-				interpretAnthropicMessage(scope, await send(body, signal)),
+				interpretAnthropicMessage(scope, await send(body, signal), onUsage),
 			);
 		},
-		async probe(signal?: AbortSignal): Promise<void> {
+		async probe(signal?: AbortSignal, onUsage?: UsageListener): Promise<void> {
 			const body = messageBody(config.model, {
 				system: "",
 				prompt: PROBE_PROMPT,
@@ -285,7 +292,8 @@ export function createAnthropicLLM(
 			});
 			// Any HTTP 200 proves the key, the model and its schema mode; with a limit this small
 			// the answer itself may well be cut off.
-			await call(signal, (attemptSignal) => send(body, attemptSignal));
+			const result = await call(signal, (attemptSignal) => send(body, attemptSignal));
+			onUsage?.(reportedUsage(scope, result));
 		},
 		listModels(signal?: AbortSignal): Promise<string[]> {
 			return call(signal, async (attemptSignal) => {

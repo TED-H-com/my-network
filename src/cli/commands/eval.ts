@@ -22,8 +22,8 @@ export function evalCommand(program: Command) {
 						"not_configured",
 						"No AI provider configured. Choose a provider and model in Settings.",
 					);
-				const { createStructuredLLM } = await import("../../server/ai/factory.ts");
-				const llm = createStructuredLLM(settings);
+				const { meteredLLM } = await import("../../server/domain/ai-usage.ts");
+				const llm = meteredLLM(ctx, "eval", settings);
 				const { cases, problems } = await loadEvalSet(folder);
 				for (const problem of problems) warn(problem);
 				warn(

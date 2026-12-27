@@ -277,6 +277,37 @@ describe("settings over HTTP", () => {
 		expect(control.requests).toHaveLength(1);
 	});
 
+	it("validates owner limits and months and reports quota refusals as 429", async () => {
+		const url = `${root}/ai/usage`;
+		expect((await client.anonymous(url)).status).toBe(401);
+		expect((await client.request(`${url}?month=2026-13`)).status).toBe(400);
+		expect(await (await client.request(`${url}?month=2026-02`)).json()).toMatchObject({
+			month: "2026-02",
+			limits: { warningPercent: 80 },
+		});
+		const limits = { monthlyCalls: 1, monthlyTokens: null, warningPercent: 70 };
+		expect((await put("ai/limits", { ...limits, warningPercent: 101 })).status).toBe(400);
+		expect((await put("ai/limits", { ...limits, monthlyTokens: -1 })).status).toBe(400);
+		expect(await (await put("ai/limits", limits)).json()).toEqual(limits);
+		await put("ai", ai());
+		expect((await check()).status).toBe(200);
+		const blocked = await check();
+		expect(blocked.status).toBe(429);
+		expect(await blocked.json()).toMatchObject({
+			error: {
+				code: "quota_exceeded",
+				details: { which: "calls", limit: 1, usage: 1, resetsAt: expect.any(String) },
+			},
+		});
+		expect((await list(ai())).status).toBe(200);
+		expect(await (await client.request(url)).json()).toMatchObject({
+			limits,
+			totals: { calls: 1, requests: 2 },
+			state: { calls: "exceeded" },
+		});
+		expect(mock().control.requests).toHaveLength(2);
+	});
+
 	it("lets tokens read settings while reserving every write, install and check for the owner", async () => {
 		const { ctx } = runtime;
 		for (const scope of ["read", "write"] as const) {
@@ -285,11 +316,12 @@ describe("settings over HTTP", () => {
 				scope,
 			});
 			const headers = { Authorization: `Bearer ${token}` };
-			for (const path of [root, `${root}/face-models`])
+			for (const path of [root, `${root}/face-models`, `${root}/ai/usage`])
 				expect((await client.anonymous(path, { headers })).status).toBe(200);
 			for (const [method, path] of [
 				["PUT", "preferences"],
 				["PUT", "ai"],
+				["PUT", "ai/limits"],
 				["PUT", "face"],
 				["POST", "face-models/install"],
 				["POST", "ai/check"],

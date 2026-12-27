@@ -12,6 +12,7 @@ import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { AppContext } from "../context.ts";
+import { getAiUsage } from "../domain/ai-usage.ts";
 import { createCard } from "../domain/cards.ts";
 import { confirmCard } from "../domain/confirm.ts";
 import { getPerson, markContacted, savePerson } from "../domain/people.ts";
@@ -111,6 +112,14 @@ describe("address book MCP tools", () => {
 		await runtime.dispose();
 	});
 
+	it("returns the same monthly AI usage to a read client", async () => {
+		const client = await connect();
+		expect(await read(client, "get_ai_usage")).toEqual(await getAiUsage(ctx));
+		expect(await read(client, "get_ai_usage", { month: "2026-03" })).toEqual(
+			await getAiUsage(ctx, "2026-03"),
+		);
+	});
+
 	it.each(["read", "write"] as const)(
 		"lists the same restricted set of tools for %s",
 		async (scope) => {
@@ -124,6 +133,7 @@ describe("address book MCP tools", () => {
 					"get_organization",
 					"list_tags",
 					"get_dashboard",
+					"get_ai_usage",
 					...Object.keys(writes(wang.id)),
 				].sort(),
 			);

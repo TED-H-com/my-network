@@ -1,6 +1,7 @@
 import type { Kysely, Transaction } from "kysely";
 import type {
 	AiProvider,
+	AiPurpose,
 	CardSide,
 	CardStatus,
 	ContactKind,
@@ -346,7 +347,21 @@ export interface ApiTokenTable {
 	revoked_at: string | null;
 }
 
+export interface AiUsageTable {
+	id: string;
+	at: string;
+	month: string;
+	provider: AiProvider;
+	model: string;
+	purpose: AiPurpose;
+	input_tokens: number;
+	output_tokens: number;
+	outcome: "pending" | "ok" | "error";
+	error_code: string;
+}
+
 export interface Database {
+	ai_usage: AiUsageTable;
 	blob: BlobTable;
 	person: PersonTable;
 	organization: OrganizationTable;

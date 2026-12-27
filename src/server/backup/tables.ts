@@ -181,6 +181,18 @@ export const BACKUP_COLUMNS = {
 		"actor",
 		"created_at",
 	],
+	ai_usage: [
+		"id",
+		"at",
+		"month",
+		"provider",
+		"model",
+		"purpose",
+		"input_tokens",
+		"output_tokens",
+		"outcome",
+		"error_code",
+	],
 	setting: ["key", "value_json", "updated_at"],
 	api_token: [
 		"id",
@@ -220,6 +232,7 @@ export const BACKUP_TABLES: readonly Table[] = [
 	{ name: "person_tag", primaryKey: ["person_id", "tag_id"], binary: [] },
 	{ name: "review_item", primaryKey: ["id"], binary: [] },
 	{ name: "change_log", primaryKey: ["id"], binary: [] },
+	{ name: "ai_usage", primaryKey: ["id"], binary: [] },
 	{ name: "setting", primaryKey: ["key"], binary: [] },
 	{ name: "api_token", primaryKey: ["id"], binary: [] },
 ];

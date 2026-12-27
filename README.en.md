@@ -205,11 +205,27 @@ inside a phone number was not verified, so the extension format is a setting des
 | Cost | One billed call per card, on your own account. A call that fails because of an outage or a rate limit is retried automatically; nothing is read until a provider is configured, and a reading that failed for good runs again only when you ask |
 | Never sent | Your other contacts, notes, faces or anything else in the database |
 
-Two other features also call the provider, and only when you use them. The plain-language search question sends
+Search and tag suggestions call the provider only when you request them. The plain-language search question sends
 the question, today's date with the week, month and year around it, the names of your tags and the language for
 its one-line explanation, and nothing about any contact. AI tag suggestions send one person's organizations,
 departments, titles, addresses and other printed card text, the industry, function, region and expertise tags you
 already use and those the person already carries; never their name, phone numbers, e-mail addresses or notes.
+
+**Usage and limits.** Under Settings → AI card reading, the owner can limit monthly calls and total
+input plus output tokens. Both limits start unlimited. Leave a field blank to clear it or set it to zero
+to pause billed calls. The dashboard warns at 80% by default. Months follow `MYNETWORK_TIME_ZONE`.
+
+Card readings, AI searches, tag suggestions, key checks and evaluation cases count, including pending
+and failed calls. Model listings are recorded separately and use no quota. Once either limit is reached,
+new billed calls stop with `quota_exceeded` (HTTP 429). Cards stay editable drafts. Choose **Read again**
+after raising the limit or after the monthly reset. Tokens are counted when the provider reports them,
+so calls already in progress can take you over the token limit.
+
+The usage ledger stores timestamps, provider, model, purpose, counts, token totals, outcome and error
+code. It never stores prompts, images or answers. Backups include the ledger and limits.
+An owner session or either token scope can read `GET /api/settings/ai/usage?month=YYYY-MM` (omit the
+month for the current one). Only an owner session can `PUT /api/settings/ai/limits` with
+`monthlyCalls`, `monthlyTokens` (integer or `null`) and `warningPercent` (1–100).
 
 With Claude, the adapter turns on Anthropic's server-side refusal fallback (beta `server-side-fallback-2026-07-01`)
 for the models that accept it: a request the model declines is re-run on the model Anthropic chooses for that case,
@@ -268,6 +284,7 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 | `list_organizations`, `get_organization` | read | Organizations by keyword or kind, and their members |
 | `list_tags` | read | Tags with categories and counts |
 | `get_dashboard` | read | Counts, due and upcoming follow-ups, open questions |
+| `get_ai_usage` | read | Monthly AI usage by purpose and model, limits and 12 months of totals |
 | `ask_contacts` | write | A plain-language question turned into filters (billed AI call) |
 | `log_contact` | write | Record that you were in touch |
 | `set_followup` | write | Set or clear the follow-up date and note |
@@ -282,6 +299,9 @@ mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
 mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
 mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
 mynetwork backup [--no-photos] | restore <file>
+mynetwork ai usage [--month YYYY-MM] [--json]
+mynetwork ai limits [--calls <n|clear>] [--tokens <n|clear>] [--warning <percent>] [--json]
+mynetwork ai limits --clear
 mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 ```
 
@@ -296,7 +316,7 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 | `MYNETWORK_DATA_PATH` | `./data` (installer: `~/my-network-data`) | Host folder mounted at `/data` |
 | `MYNETWORK_BIND`, `MYNETWORK_HOST_PORT` | `127.0.0.1`, `8787` | Where Compose publishes the port |
 | `MYNETWORK_PUBLIC_URL` | unset | Public origin used in QR codes and calendar links |
-| `MYNETWORK_TIME_ZONE` | the host's (installer) | Day boundaries for received dates and reminders |
+| `MYNETWORK_TIME_ZONE` | the host's (installer) | Day boundaries for received dates and reminders, monthly AI quotas |
 | `MYNETWORK_AI_PROVIDER`, `_MODEL`, `_API_KEY`, `_BASE_URL` | unset | Fix the AI settings from the environment (the settings screen then shows them read-only) |
 | `MYNETWORK_BACKEND` | `local` | `supabase` with `MYNETWORK_SUPABASE_URL`, `_SERVICE_KEY`, `_DB_URL` (and optionally `_OWNER_EMAIL` for Supabase Auth sign-in) |
 | `MYNETWORK_FACE_MODELS` | `manual` in Docker, `auto` otherwise | Face model download policy |
