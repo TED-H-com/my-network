@@ -49,12 +49,9 @@ export async function findOrganizationByName(
 		.executeTakeFirst();
 }
 
-export async function insertOrganization(
-	db: Queryable,
-	at: string,
-	input: { name: Bilingual; kind: OrgKind; website?: string; note?: string },
-	change: ChangeContext,
-): Promise<string> {
+type OrganizationInput = { name: Bilingual; kind: OrgKind; website?: string; note?: string };
+
+export function newOrganization(at: string, input: OrganizationInput, change: ChangeContext) {
 	const name = { local: input.name.local.trim(), latin: input.name.latin.trim() };
 	if (name.local === "" && name.latin === "") {
 		throw new AppError("bad_request", "An organisation needs a name");
@@ -75,15 +72,69 @@ export async function insertOrganization(
 		created_at: at,
 		updated_at: at,
 	};
+	return {
+		row,
+		entry: {
+			...change,
+			entityType: "organization",
+			entityId: id,
+			action: "create",
+			after: { name, kind: input.kind },
+		} as const,
+	};
+}
+
+export function fillOrganization(
+	at: string,
+	existing: OrganizationTable,
+	{ name: { local, latin }, kind }: OrganizationInput,
+	change: ChangeContext,
+) {
+	const fillLocal = existing.name_local === "" && local !== "";
+	const fillLatin = existing.name_latin === "" && latin !== "";
+	const setKind = existing.kind === "other" && kind !== "other";
+	if (fillLocal || fillLatin || setKind) {
+		const next = {
+			local: fillLocal ? local : existing.name_local,
+			latin: fillLatin ? latin : existing.name_latin,
+		};
+		const columns = {
+			name_local: next.local,
+			name_latin: next.latin,
+			name_key_local: next.local === "" ? "" : organizationKey(next.local),
+			name_key_latin: next.latin === "" ? "" : organizationKey(next.latin),
+			kind: setKind ? kind : existing.kind,
+			search_text: organizationSearchText(next, existing.website, existing.note),
+			updated_at: at,
+		};
+		return {
+			columns,
+			entry: {
+				...change,
+				entityType: "organization",
+				entityId: existing.id,
+				action: "fill",
+				before: {
+					name: { local: existing.name_local, latin: existing.name_latin },
+					kind: existing.kind,
+				},
+				after: { name: next, kind: setKind ? kind : existing.kind },
+			} as const,
+		};
+	}
+	return null;
+}
+
+export async function insertOrganization(
+	db: Queryable,
+	at: string,
+	input: OrganizationInput,
+	change: ChangeContext,
+): Promise<string> {
+	const { row, entry } = newOrganization(at, input, change);
 	await db.insertInto("organization").values(row).execute();
-	await recordChange(db, at, {
-		...change,
-		entityType: "organization",
-		entityId: id,
-		action: "create",
-		after: { name, kind: input.kind },
-	});
-	return id;
+	await recordChange(db, at, entry);
+	return row.id;
 }
 
 /**
@@ -107,38 +158,10 @@ export async function resolveOrganization(
 	if (existing === undefined)
 		return insertOrganization(db, at, { name: { local, latin }, kind }, change);
 
-	const fillLocal = existing.name_local === "" && local !== "";
-	const fillLatin = existing.name_latin === "" && latin !== "";
-	const setKind = existing.kind === "other" && kind !== "other";
-	if (fillLocal || fillLatin || setKind) {
-		const next = {
-			local: fillLocal ? local : existing.name_local,
-			latin: fillLatin ? latin : existing.name_latin,
-		};
-		await db
-			.updateTable("organization")
-			.set({
-				name_local: next.local,
-				name_latin: next.latin,
-				name_key_local: next.local === "" ? "" : organizationKey(next.local),
-				name_key_latin: next.latin === "" ? "" : organizationKey(next.latin),
-				kind: setKind ? kind : existing.kind,
-				search_text: organizationSearchText(next, existing.website, existing.note),
-				updated_at: at,
-			})
-			.where("id", "=", existing.id)
-			.execute();
-		await recordChange(db, at, {
-			...change,
-			entityType: "organization",
-			entityId: existing.id,
-			action: "fill",
-			before: {
-				name: { local: existing.name_local, latin: existing.name_latin },
-				kind: existing.kind,
-			},
-			after: { name: next, kind: setKind ? kind : existing.kind },
-		});
+	const fill = fillOrganization(at, existing, { name: { local, latin }, kind }, change);
+	if (fill) {
+		await db.updateTable("organization").set(fill.columns).where("id", "=", existing.id).execute();
+		await recordChange(db, at, fill.entry);
 	}
 	return existing.id;
 }

@@ -61,12 +61,12 @@ describe("asking for people in your own words", () => {
 
 	async function open(env: Record<string, string> = {}, at = "2026-12-26T09:00:00.000Z") {
 		clock = Date.parse(at);
-		logged.length = 0;
 		runtime = await createTestRuntime(
 			{ MYNETWORK_TIME_ZONE: "Asia/Taipei", ...env },
 			{ now: () => new Date(clock), log },
 		);
 		ctx = runtime.ctx;
+		logged.length = 0;
 	}
 
 	afterEach(async () => {
@@ -129,7 +129,7 @@ describe("asking for people in your own words", () => {
 			answer({
 				understood: "在台北的客戶",
 				keywords: groups(["台北", "臺北", "Taipei"]),
-				tags: ["客戶"],
+				tags: ["客户"],
 			}),
 		);
 
@@ -141,7 +141,7 @@ describe("asking for people in your own words", () => {
 		expect(result.fallback).toBe(false);
 		expect(result.query).toMatchObject({
 			q: "",
-			any: [["台北", "臺北", "Taipei"]],
+			any: [["台北", "Taipei"]],
 			tagIds: [await tagId("客戶", "relationship")],
 			orgKinds: [],
 			sort: "name",

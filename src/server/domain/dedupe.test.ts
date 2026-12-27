@@ -101,6 +101,30 @@ describe("finding people who may be the same person", () => {
 		]);
 	});
 
+	it.each([
+		["張偉", "张伟"],
+		["张伟", "張偉"],
+	])("asks about %s and %s without merging either record", async (first, second) => {
+		const saveAt = (local: string, company: string) =>
+			save(person({ local }, { identities: [identity({ local: company }, [])] }));
+		const a = await saveAt(first, "臺灣積體電路股份有限公司");
+		const b = await saveAt(second, "台湾积体电路");
+		expect(await scanDuplicatePeople(ctx)).toEqual({ scanned: 2, opened: 1 });
+		expect(await openPairs()).toMatchObject([
+			{
+				payload: {
+					scope: "pair",
+					personIds: [a, b].sort(),
+					reasons: ["name", "name_and_organization"],
+				},
+			},
+		]);
+		expect(await loadPersonDetails(ctx.db, [a, b])).toMatchObject([
+			{ status: "active", name: { local: first } },
+			{ status: "active", name: { local: second } },
+		]);
+	});
+
 	it("matches a Latin name printed in the other order", async () => {
 		const stored = await save(person({ latin: "David Wang" }));
 		for (const printed of ["WANG David", "Wang, David", "david  wang"]) {

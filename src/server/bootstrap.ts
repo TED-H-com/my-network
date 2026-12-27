@@ -1,10 +1,12 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { AppError } from "../shared/errors.ts";
 import { type BlobStore, FsBlobStore } from "./blobs/store.ts";
 import { SupabaseBlobStore } from "./blobs/supabase.ts";
 import type { AppConfig } from "./config.ts";
 import type { AppContext } from "./context.ts";
 import { type DatabaseHandle, openDatabase } from "./db/connect.ts";
+import { ensureSearchKeys } from "./domain/search-keys.ts";
 import { createEventBus } from "./events.ts";
 import { createFaceProvision, type FaceProvision, fixedFaceProvision } from "./face/provision.ts";
 import type { FaceEngine } from "./face/types.ts";
@@ -20,6 +22,8 @@ export interface AppRuntime {
 
 export interface RuntimeOverrides {
 	log?: Logger;
+	/** Doctor reports pending work without performing the rebuild itself. */
+	inspectSearchKeys?: boolean;
 	now?: () => Date;
 	blobs?: BlobStore;
 	/**
@@ -47,12 +51,19 @@ export async function createRuntime(
 ): Promise<AppRuntime> {
 	await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
 	const database = await (overrides.database?.() ?? openDatabase(config));
+	const log = overrides.log ?? createLogger(config.logLevel);
+	const now = overrides.now ?? (() => new Date());
+	try {
+		if (!overrides.inspectSearchKeys) await ensureSearchKeys(database.db, now, log);
+	} catch (error) {
+		await database.close();
+		throw new AppError("internal", "Could not refresh search keys", { cause: error });
+	}
 	const blobs =
 		overrides.blobs ??
 		(config.backend === "supabase" && config.supabase !== null
 			? new SupabaseBlobStore(config.supabase)
 			: new FsBlobStore(join(config.dataDir, "blobs")));
-	const log = overrides.log ?? createLogger(config.logLevel);
 	const events = createEventBus();
 	const faceModels =
 		overrides.faceModels ??
@@ -68,6 +79,7 @@ export async function createRuntime(
 		db: database.db,
 		dialect: database.dialect,
 		databaseLocation: database.location,
+		withStaging: database.withStaging,
 		blobs,
 		imaging,
 		get faces() {
@@ -77,7 +89,7 @@ export async function createRuntime(
 		events,
 		masterKey: loadOrCreateMasterKey(config),
 		log,
-		now: overrides.now ?? (() => new Date()),
+		now,
 		onClose(task) {
 			closeTasks.push(task);
 		},

@@ -92,9 +92,14 @@ node dist/cli/main.js serve --data-dir ~/my-network-data    # 第一次啟動會
 `node dist/cli/main.js doctor` 會檢查。
 
 伺服器只在 `127.0.0.1` 上提供服務。想用手機連線，請放在你能掌控的網路上並加上 HTTPS，例如在主機上執行
-`tailscale serve --bg 8787`，再把 `MYNETWORK_PUBLIC_URL` 設成那個網址，QR code 與行事曆連結才會指向它。使用 Docker 時，代理轉送的請求來自 Docker 網路的閘道位址；
-把它加進 `MYNETWORK_TRUSTED_PROXIES`，伺服器才能依原始 IP 位址計算未辨識瀏覽器的登入失敗次數。閘道位址可用
-`docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' $(docker compose ps -q)` 查詢。
+`tailscale serve --bg 8787`，再把 `MYNETWORK_PUBLIC_URL` 設成那個網址，QR code 與行事曆連結才會指向它。
+
+官方 Docker 映像檔預設信任本機回送位址，以及啟動時偵測到的容器 IPv4 和 IPv6 預設閘道。
+主機上的反向代理透過 `X-Forwarded-For` 轉送用戶端 IP 位址後，伺服器就能依 IP 位址分別計算未辨識瀏覽器的登入失敗次數。
+未使用官方映像檔時，預設只信任本機回送位址。若舊版 `.env` 內有 `MYNETWORK_TRUSTED_PROXIES=127.0.0.1,::1`，
+請刪除該行並重新建立容器，即可啟用自動偵測。執行 `docker compose exec my-network mynetwork doctor` 可查看實際信任的位址清單與來源。
+若容器使用 `network_mode: host`，預設閘道會是你的路由器，請改設 `MYNETWORK_TRUSTED_PROXIES=127.0.0.1,::1`；
+同一台主機上的代理伺服器會經由本機回送位址連線。
 
 **AI 名片辨識是選用功能，選定服務之前不會啟用**（設定 → AI 名片辨識，或 `MYNETWORK_AI_*` 環境變數）：Gemini、Claude、
 OpenAI 需要 API 金鑰；相容 OpenAI 的伺服器填網址即可，不一定需要金鑰。沒有 AI 時，名片一樣會儲存、裁切、可搜尋，
@@ -112,7 +117,8 @@ QR code 一樣會讀取，內容由你自己輸入。
   備註；總覽列出今天到期與逾期的提醒，也有私人行事曆訂閱網址（ICS），手機行事曆可以直接訂閱。
 - **待確認。** 不確定的欄位、可能重複的聯絡人、人臉比對、AI 標籤建議，每一項都是等你回答的問題；合併可以復原。
 - **搜尋。** 關鍵字同時搜尋中英文、電話、電子郵件與備註；可依標籤、組織類型、日期、提醒、人臉篩選；也可以用一句話
-  發問，由 AI 轉成同樣的篩選條件；還能用一張人臉照片找人。
+  發問，由 AI 轉成同樣的篩選條件；還能用一張人臉照片找人。繁簡中文可互相搜尋，原文保持不變。
+  升級後若搜尋鍵的產生方式有變，或每次還原備份後，系統都會自動重建搜尋鍵。
 - **輸出。** 每個身分的數位名片有三種版型（經典、現代、極簡），可選中文、英文或中英並列，輸出 SVG、PNG（300 或
   600 dpi）或附裁切線的列印頁，並附 vCard QR code；身分資料多到一個 QR code 放不下時，依序拿掉社群帳號與傳真、網站與
   地址，最後只留姓名、現任職稱、一支電話和一個電子郵件，再放不下就不附 QR code（印出來的名片內容一律完整）。「我的
@@ -142,13 +148,20 @@ QR code 一樣會讀取，內容由你自己輸入。
 讓主執行緒的事件迴圈能繼續處理 HTTP 請求。圖片的解碼與編碼則由 Sharp 非同步處理。
 
 **容量。** 聯絡人與名片的數量沒有內建上限。一個人最多 100 個身分，一個身分最多 50 個職稱、500 張名片，一次名片
-辨識最多保留 20 個身分。每次上傳限制 25 MiB（`MYNETWORK_MAX_UPLOAD_MB`，1–200）。5 000 位聯絡人的實測時間見
-[效能](#效能)，含 1 000 位聯絡人的完整報告在 [`site/src/data/bench.json`](site/src/data/bench.json)。
+辨識最多保留 20 個身分。每次上傳限制 25 MiB（`MYNETWORK_MAX_UPLOAD_MB`，1–200）。最新的匯入時間見
+[效能](#效能)，完整測試結果見[原始基準測試報告](site/src/data/bench.json)。
 
 **備份。** 在「匯出與備份」畫面，或執行 `mynetwork backup [--no-photos]`。備份包含所有資料，除非你選擇不含圖片，也
 包含所有圖片；不包含通行密語、登入工作階段、私人日曆連結和 master key。備份會包含 API 權杖（雜湊值），所以還原較舊的
 備份後，請到 設定 → API 權杖 撤銷不再使用的權杖。`mynetwork restore` 會先檢查備份檔，再還原到空白的安裝，
 SQLite 與 Supabase 之間搬移也是用這個方法。
+
+還原舊版備份時，「匯出與備份」畫面和命令列都會在確認前顯示資料庫版本的變化。還原時會先在暫存資料庫中逐版升級，
+再寫入正式資料庫。若備份來自較新的版本，請先更新「我的人脈」。無法辨識資料庫版本的備份也會拒絕還原。
+
+還原 `test/fixtures/backups/v0.1.0.zip` 時，SQLite 耗時 **201 毫秒**，本機 Postgres 17 耗時 **717 毫秒**。
+兩種後端各暖機 1 次，再呼叫 `restoreInstallationBackup` 3 次取中位數。每次都使用空白安裝，圖片存放在本機，
+計時包含 ZIP 驗證、資料庫升級、寫入全部 93 張圖片和清除暫存資料（Intel Xeon Gold 6132、Node 24.22.1）。
 
 ## 匯出與互通
 
@@ -301,7 +314,7 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 | `MYNETWORK_AI_PROVIDER`、`_MODEL`、`_API_KEY`、`_BASE_URL` | 未設定 | 由環境變數固定 AI 設定（設定畫面會改為唯讀） |
 | `MYNETWORK_BACKEND` | `local` | 設為 `supabase` 並搭配 `MYNETWORK_SUPABASE_URL`、`_SERVICE_KEY`、`_DB_URL`（可加 `_OWNER_EMAIL` 改用 Supabase Auth 登入） |
 | `MYNETWORK_FACE_MODELS` | Docker 內 `manual`，其他 `auto` | 人臉模型下載方式 |
-| `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` | 採信其轉送標頭的代理伺服器 |
+| `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1`，官方映像檔另含容器的預設閘道 | 以逗號分隔的 IP 位址或 CIDR 範圍，指定採信哪些代理伺服器的轉送標頭。設定後會取代預設清單，設為空值則不信任任何代理伺服器。 |
 
 金鑰請放在 `.env`，這個檔案不會進入 git。在設定畫面輸入的 AI 金鑰以 `master.key` 加密（AES-256-GCM）後保存。
 
@@ -320,9 +333,9 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 
 ## 效能
 
-在開發主機上以專案自己的基準測試（`npm run bench`）量測：先暖機 2 次，再計時 10 次（匯入與備份為 3 次），每格為
-中位數 / p95。Intel Xeon Gold 6132（56 個邏輯核心）、499 GiB 記憶體、Linux x64、Node 24.22.1、commit `c7f6ccb`；
-Postgres 17 在本機容器中執行。資料由基準測試自行產生，全部是合成資料。
+[原始基準測試](site/src/data/bench.json)使用 `c7f6ccb` 版。加入批次寫入後，重新量測了匯入效能。
+兩次都使用合成資料，測試環境為 Intel Xeon Gold 6132（56 個邏輯核心）、499 GiB 記憶體、Linux x64、
+Node 24.22.1 與本機 Postgres 17。先暖機 2 次，再計時 10 次（匯入與備份為 3 次），每格為中位數 / p95。
 
 日常畫面，5000 位聯絡人（API 時間在同一個行程內量測，不含網路）：
 
@@ -352,11 +365,19 @@ Postgres 17 在本機容器中執行。資料由基準測試自行產生，全�
 | 匯出 Google CSV | 645 / 652 ms | 2.6 / 2.6 s |
 | 備份 ZIP（含 50 張名片） | 1.9 / 1.9 s | 2.6 / 2.6 s |
 | 還原這個 ZIP | 1.8 / 1.8 s | 8.8 / 9.0 s |
-| 匯入預覽，vCard 3.0 | 1.3 / 1.4 s | 10.7 / 11.1 s |
-| 匯入套用，vCard 3.0 | 12.8 / 12.8 s | 120.1 / 122.4 s |
 
-真實的 AI 供應商會在新增名片時再加上它自己的辨識時間；遠端的 Supabase 資料庫則會在每個 Postgres 數字上加上網路往返時間。
-全部 97 項量測：[`site/src/data/bench.json`](site/src/data/bench.json)。
+匯入 vCard 3.0 的測試使用 `npm run bench -- --suite import --people 1000,5000`，
+並將 `MYNETWORK_BENCH_PG_URL` 指向本機測試伺服器。每次預覽都使用空白通訊錄。
+每次套用都從全新安裝開始，所有聯絡人都選擇新增，且不含照片。
+
+| 匯入 vCard 3.0 | SQLite | Postgres |
+|---|---:|---:|
+| 1,000 位，預覽 | 0.125 / 0.126 s | 0.128 / 0.129 s |
+| 1,000 位，套用 | 0.300 / 0.334 s | 0.866 / 0.946 s |
+| 5,000 位，預覽 | 0.414 / 0.439 s | 0.521 / 0.524 s |
+| 5,000 位，套用 | 1.323 / 1.418 s | 3.826 / 3.833 s |
+
+使用真實 AI 供應商時，新增名片還要加上辨識時間。使用遠端 Supabase 資料庫時，各項 Postgres 測試還要加上網路往返時間。
 
 ### 處理名片時的事件迴圈延遲
 
@@ -400,10 +421,8 @@ npm run test:supabase:down
 ## v0.1.0 的限制
 
 - 不會和 Google 聯絡人即時同步；請用 vCard 或 Google CSV 匯出。Google People API 預計在 v0.2 加入。
-- 搜尋比對的是儲存的文字：同一個名字的繁體與簡體寫法還不會視為相同。
-- 匯入時每位聯絡人各用一個交易、數十次資料庫查詢，大量匯入的速度取決於資料庫往返次數：5000 位聯絡人在 SQLite 需
-  12.8 秒，在本機容器的 Postgres 需 120 秒。遠端 Supabase 資料庫的每次查詢都要加上網路往返時間，大量通訊錄請先匯入
-  本機安裝，再用備份與還原搬過去。
+- 每個檔案最多可匯入 20,000 位聯絡人。新增聯絡人時每批最多儲存 400 位，合併與照片則逐筆處理。
+  連線中斷時會完成當前批次，已儲存的資料會保留。重試前請重新預覽檔案，確認哪些聯絡人已經匯入。
 - 真實 AI 服務的辨識準確度與現代手機照片的人臉準確度尚未量測（見上文）。
 
 ## 授權

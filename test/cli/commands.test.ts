@@ -10,6 +10,8 @@ import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntime } from "../../src/server/bootstrap.ts";
 import { loadConfig } from "../../src/server/config.ts";
+import { SEARCH_KEY_VERSION } from "../../src/server/db/search-fold.ts";
+import { schemaVersion } from "../../src/server/domain/backup.ts";
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
 import { savePerson } from "../../src/server/domain/people.ts";
 import { FACE_MODEL_FILES, FACE_MODEL_ID } from "../../src/server/face/models.ts";
@@ -153,6 +155,12 @@ it("locks a running local server, accepts a reset code over HTTP and releases on
 		child.kill("SIGTERM");
 		const result = await done;
 		expect(result.code, result.stderr).toBe(0);
+		const startup = result.stderr.split("\n").filter((line) => line.includes('"trustedProxies"'));
+		expect(startup).toHaveLength(1);
+		expect(JSON.parse(startup[0] ?? "")).toMatchObject({
+			trustedProxies: ["127.0.0.1", "::1"],
+			trustedProxiesSource: "default",
+		});
 	}
 	expect(existsSync(lock)).toBe(false);
 });
@@ -232,11 +240,11 @@ it.each(["vcf", "csv", "google-csv", "json"])(
 			"--out",
 			"-",
 			"--tag",
-			"半導體",
+			"半导体",
 			"--tag",
 			"客戶",
 			"--query",
-			"王大明",
+			"王大明 范例科技",
 			...(format === "vcf" ? ["--vcard", "4.0", "--photos"] : []),
 		]);
 		expect(result.stderr).toBe("");
@@ -286,6 +294,15 @@ it("previews a candidate and imports only new people unless explicitly asked", a
 	expect((await cli(["import", file], {}, 1)).stderr).toContain("No contacts");
 });
 
+it("prints the v0.1.0 upgrade before asking for restore confirmation", async () => {
+	const file = resolve("test/fixtures/backups/v0.1.0.zip");
+	const preview = await cli(["restore", file], { input: "no\n" }, 1);
+	expect(preview.stdout).toContain(`0001_initial → ${schemaVersion("sqlite")}`);
+	expect(preview.stderr).toContain("Cancelled");
+	const result = await cli(["restore", file, "--yes"]);
+	expect(result.stdout).toContain("Restored 13 people");
+});
+
 it("backs up privately, restores to a fresh installation and refuses to replace contacts", async () => {
 	await seed(true);
 	const file = join(dir, "archive.zip");
@@ -326,6 +343,19 @@ it("shows, sets and clears AI limits and validates usage months", async () => {
 	});
 });
 
+it("reports the trusted proxies and their source in doctor text and JSON", async () => {
+	const { stdout } = await cli(["doctor"]);
+	expect(stdout).toContain("ok  trusted proxies  127.0.0.1, ::1 (default)");
+	const configured = await cli(["doctor", "--json"], {
+		env: { MYNETWORK_CONTAINER: "1", MYNETWORK_TRUSTED_PROXIES: "" },
+	});
+	expect(JSON.parse(configured.stdout)).toContainEqual({
+		name: "trusted proxies",
+		status: "ok",
+		hint: "none (configured)",
+	});
+});
+
 it("creates a missing data directory before doctor checks free space", async () => {
 	const dataDir = join(dir, "new", "data");
 	const { stdout } = await cli(["doctor"], { dataDir });
@@ -334,6 +364,18 @@ it("creates a missing data directory before doctor checks free space", async () 
 	const info = await stat(dataDir);
 	expect(info.isDirectory()).toBe(true);
 	expect(info.mode & 0o777).toBe(0o700);
+});
+
+it("reports pending search keys until a normal startup makes them current", async () => {
+	for (let i = 0; i < 2; i++) {
+		expect((await cli(["doctor"])).stdout).toContain(
+			"warn  search keys  will be rebuilt at next start",
+		);
+	}
+	await seed();
+	expect((await cli(["doctor"])).stdout).toContain(
+		`ok  search keys  current (version ${SEARCH_KEY_VERSION})`,
+	);
 });
 
 it("fails doctor when the data path is a regular file", async () => {

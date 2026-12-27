@@ -1,6 +1,10 @@
 import type { Command } from "commander";
-import { requireEmpty, verifyBackup } from "../../server/backup/index.ts";
-import { restoreInstallationBackup, writeInstallationBackup } from "../../server/domain/backup.ts";
+import { openVerifiedBackup, requireEmpty } from "../../server/backup/index.ts";
+import {
+	restoreInstallationBackup,
+	schemaVersion,
+	writeInstallationBackup,
+} from "../../server/domain/backup.ts";
 import {
 	config,
 	confirm,
@@ -40,33 +44,44 @@ export function backupCommands(program: Command) {
 		.action(async (file: string, options: Installation & { yes?: boolean }) => {
 			await withLock(config(options), async () => {
 				// Refuse before reading a large archive or asking anything.
-				await withRuntime(options, (ctx) => requireEmpty(ctx.db));
-				const manifest = await verifyBackup(file);
-				out(
-					`Backup from ${manifest.createdAt}, app ${manifest.appVersion}, schema ${manifest.schemaVersion}`,
-				);
-				out(manifest.tables.map((t) => `${t.name} ${t.rows}`).join(", "));
-				out(
-					`Image files: ${manifest.blobs.count} (${manifest.blobs.bytes} bytes), missing: ${manifest.missingBlobs.length}`,
-				);
-				if (
-					!manifest.blobs.count &&
-					!manifest.missingBlobs.length &&
-					manifest.tables.some((t) => t.name === "blob" && t.rows > 0)
-				) {
-					out(
-						"This archive contains image references only. The images were excluded from the backup.",
-					);
-				}
-				if (!options.yes) await confirm("Restore this backup? Existing settings may be replaced.");
 				await withRuntime(options, async (ctx) => {
-					const report = await restoreInstallationBackup(ctx, file);
-					out(
-						`Restored ${report.rows.person ?? 0} people. Image files written: ${report.blobsWritten}, skipped: ${report.blobsSkipped}, missing: ${report.missingBlobs}.`,
-					);
-					if (!report.picturesIncluded) out("The backup held no pictures; cards show no images.");
-					if (report.aiKeyCleared)
-						warn("The saved AI key could not be read. Enter it again in Settings.");
+					await requireEmpty(ctx.db);
+					const archive = await openVerifiedBackup(file, undefined, ctx.dialect);
+					try {
+						const { manifest } = archive;
+						const latest = schemaVersion(ctx.dialect);
+						out(
+							`Backup from ${manifest.createdAt}, app ${manifest.appVersion}, schema ${manifest.schemaVersion}`,
+						);
+						if (manifest.schemaVersion !== latest)
+							out(
+								`Restore will upgrade the database schema (${manifest.schemaVersion} → ${latest}).`,
+							);
+						out(manifest.tables.map((t) => `${t.name} ${t.rows}`).join(", "));
+						out(
+							`Image files: ${manifest.blobs.count} (${manifest.blobs.bytes} bytes), missing: ${manifest.missingBlobs.length}`,
+						);
+						if (
+							!manifest.blobs.count &&
+							!manifest.missingBlobs.length &&
+							manifest.tables.some((t) => t.name === "blob" && t.rows > 0)
+						) {
+							out(
+								"This archive contains image references only. The images were excluded from the backup.",
+							);
+						}
+						if (!options.yes)
+							await confirm("Restore this backup? Existing settings may be replaced.");
+						const report = await restoreInstallationBackup(ctx, archive);
+						out(
+							`Restored ${report.rows.person ?? 0} people. Image files written: ${report.blobsWritten}, skipped: ${report.blobsSkipped}, missing: ${report.missingBlobs}.`,
+						);
+						if (!report.picturesIncluded) out("The backup held no pictures; cards show no images.");
+						if (report.aiKeyCleared)
+							warn("The saved AI key could not be read. Enter it again in Settings.");
+					} finally {
+						archive.zip.close();
+					}
 				});
 			});
 		});

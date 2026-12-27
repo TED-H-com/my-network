@@ -17,7 +17,11 @@ import { AppError, badRequest } from "../../../shared/errors.ts";
 import { localDate } from "../../../shared/ids.ts";
 import { openVerifiedBackup, requireEmpty } from "../../backup/index.ts";
 import type { AppContext } from "../../context.ts";
-import { restoreInstallationBackup, writeInstallationBackup } from "../../domain/backup.ts";
+import {
+	restoreInstallationBackup,
+	schemaVersion,
+	writeInstallationBackup,
+} from "../../domain/backup.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 import { allowSilentWork } from "../socket.ts";
 
@@ -146,7 +150,7 @@ async function upload(ctx: AppContext, request: Request) {
 			createWriteStream(path, { flags: "wx", mode: 0o600 }),
 			{ signal: request.signal },
 		);
-		const archive = await openVerifiedBackup(path, request.signal);
+		const archive = await openVerifiedBackup(path, request.signal, ctx.dialect);
 		return {
 			archive,
 			async dispose() {
@@ -191,8 +195,10 @@ function inspectedUploads(ctx: AppContext) {
 				if (closed || request.signal.aborted) throw badRequest("Backup upload cancelled");
 				const uploadId = randomBytes(16).toString("base64url");
 				const expires = ctx.now().getTime() + lifetime;
+				const latest = schemaVersion(ctx.dialect);
 				const result = backupInspectionSchema.parse({
 					...file.archive.manifest,
+					...(file.archive.manifest.schemaVersion === latest ? {} : { upgradeTo: latest }),
 					uploadId,
 					expiresAt: new Date(expires).toISOString(),
 				});

@@ -49,7 +49,7 @@ export function registerImportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		const report = await applyImport(
 			ctx,
 			new Uint8Array(await file.arrayBuffer()),
-			options,
+			{ ...options, signal: c.req.raw.signal },
 			c.get("principal").actor,
 		);
 		return c.json(importReportSchema.parse(report));

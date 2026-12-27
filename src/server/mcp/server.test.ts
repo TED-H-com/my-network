@@ -173,7 +173,7 @@ describe("address book MCP tools", () => {
 		expect(organization).toBeTruthy();
 		expect(tag).toBeTruthy();
 		const search = await read(client, "search_contacts", {
-			query: "台北 Chairman",
+			query: "台北 Chairman 半导体",
 			organization: organization?.id,
 			tags: [tag?.id],
 			followup: "due",
@@ -306,7 +306,7 @@ describe("address book MCP tools", () => {
 		const client = await connect();
 		const org = wang.identities[0]?.organization;
 		expect(
-			await read(client, "list_organizations", { query: "科技", kind: "company" }),
+			await read(client, "list_organizations", { query: "范例科技", kind: "company" }),
 		).toMatchObject({ total: 1, items: [{ id: org?.id, name: org?.name, personCount: 1 }] });
 		expect(await read(client, "list_organizations", { limit: 1 })).toMatchObject({
 			total: 2,

@@ -97,10 +97,15 @@ Chinese and Japanese text does not turn into boxes. `node dist/cli/main.js docto
 
 The server listens on `127.0.0.1` only. To use it from your phone, put it behind HTTPS on a network you control,
 for example `tailscale serve --bg 8787` on the host, and set `MYNETWORK_PUBLIC_URL` to that address so QR codes
-and calendar links point to it. With Docker, the proxy's requests reach the server from the Docker network's
-gateway. Add that address to `MYNETWORK_TRUSTED_PROXIES` so the server can count failed sign-ins from unknown
-browsers by their original IP address. `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' $(docker compose ps -q)`
-prints it.
+and calendar links point to it.
+
+The official Docker image trusts loopback and the container's IPv4 and IPv6 default gateways, detected at
+startup. This lets a reverse proxy on the host forward client IPs in `X-Forwarded-For` so failed sign-ins
+from unrecognised browsers count separately by IP. Outside the image, only loopback is trusted by default.
+If an older `.env` sets `MYNETWORK_TRUSTED_PROXIES=127.0.0.1,::1`, remove that line and recreate the container
+to enable detection. Run `docker compose exec my-network mynetwork doctor` to see the list and its source.
+With `network_mode: host` the default gateway is your router, so set `MYNETWORK_TRUSTED_PROXIES=127.0.0.1,::1`
+there; a proxy on the same host reaches the server over loopback.
 
 **AI card reading is optional and off until you choose a provider** (Settings → AI card reading, or the
 `MYNETWORK_AI_*` variables): an API key for Gemini, Claude or OpenAI, or the address of an OpenAI-compatible
@@ -125,7 +130,9 @@ read, and you type the details yourself.
   question you answer; merges are reversible.
 - **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
   follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
-  person from a photo of their face.
+  person from a photo of their face. Traditional and Simplified Chinese match in either direction without
+  changing the original text. Search keys are rebuilt automatically after an upgrade that changes how they
+  are generated and after every restore.
 - **Output.** Digital card per role in three templates (classic, modern, minimal), Chinese, English or both,
   as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks, with a vCard QR code; when a role's details do
   not fit in one QR code, the code drops social links and fax first, then website and address, and finally keeps
@@ -162,14 +169,22 @@ Sharp decodes and encodes images asynchronously.
 
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
 a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Uploads are limited to 25 MiB per request
-(`MYNETWORK_MAX_UPLOAD_MB`, 1–200). Timings with 5 000 people are in [Performance](#performance); the full
-report, with 1 000 people as well, is [`site/src/data/bench.json`](site/src/data/bench.json).
+(`MYNETWORK_MAX_UPLOAD_MB`, 1–200). See [Performance](#performance) for current import timings and the
+[original benchmark report](site/src/data/bench.json) for the full suite.
 
 **Backups.** The Export & backup screen, or `mynetwork backup [--no-photos]`. A backup holds every record and, unless you
 leave them out, every picture; it never holds the passphrase, sessions, the private calendar link or the master
 key. It does hold your API tokens (as hashes), so after restoring an older backup, check Settings → API tokens and
 revoke the ones you no longer use. `mynetwork restore` inspects an archive and restores it into an empty
 installation, which is also how you move between SQLite and Supabase.
+
+The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
+temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.
+
+Restoring `test/fixtures/backups/v0.1.0.zip` took **201 ms on SQLite** and **717 ms on local Postgres 17**.
+These are medians of three calls to `restoreInstallationBackup` after one warm-up per backend, each on a fresh
+installation with local image storage (Intel Xeon Gold 6132, Node 24.22.1). Timing includes ZIP verification,
+migration, all 93 images and cleanup.
 
 ## Exports and interoperability
 
@@ -336,7 +351,7 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 | `MYNETWORK_AI_PROVIDER`, `_MODEL`, `_API_KEY`, `_BASE_URL` | unset | Fix the AI settings from the environment (the settings screen then shows them read-only) |
 | `MYNETWORK_BACKEND` | `local` | `supabase` with `MYNETWORK_SUPABASE_URL`, `_SERVICE_KEY`, `_DB_URL` (and optionally `_OWNER_EMAIL` for Supabase Auth sign-in) |
 | `MYNETWORK_FACE_MODELS` | `manual` in Docker, `auto` otherwise | Face model download policy |
-| `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` | Proxies whose forwarded headers are believed |
+| `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` plus default gateways in the official image | Comma-separated IPs or CIDRs trusted for forwarded headers. Replaces the defaults. An empty value trusts no proxies. |
 
 Keys belong in `.env`, which is git-ignored. An AI key entered in the settings screen is stored encrypted
 (AES-256-GCM) with `master.key`.
@@ -357,10 +372,10 @@ Keys belong in `.env`, which is git-ignored. An AI key entered in the settings s
 
 ## Performance
 
-Measured on the development host with the repository's own benchmark (`npm run bench`): 2 warm-up runs, then 10
-timed runs (3 for imports and backups); each cell is median / p95. Intel Xeon Gold 6132 (56 logical CPUs), 499 GiB
-RAM, Linux x64, Node 24.22.1, commit `c7f6ccb`; Postgres 17 in a local container. The benchmark generates its own
-synthetic data.
+The [original benchmark](site/src/data/bench.json) ran at `c7f6ccb`. We reran the import suite after adding batch
+writes. Both runs used synthetic data on an Intel Xeon Gold 6132 (56 logical CPUs), 499 GiB RAM, Linux x64,
+Node 24.22.1 and local Postgres 17. Each cell shows median / p95 after 2 warm-ups and 10 timed runs
+(3 timed runs for imports and backups).
 
 Everyday screens, 5000 people (API time in-process, without network):
 
@@ -390,11 +405,20 @@ Moving data, 5000 people:
 | Export Google CSV | 645 / 652 ms | 2.6 / 2.6 s |
 | Backup ZIP with 50 cards | 1.9 / 1.9 s | 2.6 / 2.6 s |
 | Restore that ZIP | 1.8 / 1.8 s | 8.8 / 9.0 s |
-| Import preview, vCard 3.0 | 1.3 / 1.4 s | 10.7 / 11.1 s |
-| Import apply, vCard 3.0 | 12.8 / 12.8 s | 120.1 / 122.4 s |
 
-A real AI provider adds its own reading time to a new card, and a remote Supabase database adds its network round
-trips to every Postgres number. All 97 measurements: [`site/src/data/bench.json`](site/src/data/bench.json).
+We measured vCard 3.0 imports with `npm run bench -- --suite import --people 1000,5000` and
+`MYNETWORK_BENCH_PG_URL` set to the local test server. Each preview used an empty address book.
+Each apply started from a fresh installation and created every contact as new, without photos.
+
+| vCard 3.0 import | SQLite | Postgres |
+|---|---:|---:|
+| 1,000 contacts, preview | 0.125 / 0.126 s | 0.128 / 0.129 s |
+| 1,000 contacts, apply | 0.300 / 0.334 s | 0.866 / 0.946 s |
+| 5,000 contacts, preview | 0.414 / 0.439 s | 0.521 / 0.524 s |
+| 5,000 contacts, apply | 1.323 / 1.418 s | 3.826 / 3.833 s |
+
+A real AI provider adds its own reading time to a new card. A remote Supabase database adds network
+round trips to every Postgres measurement.
 
 ### Event-loop delay during card processing
 
@@ -440,11 +464,9 @@ npm run test:supabase:down
 ## Limits in v0.1.0
 
 - No live sync with Google Contacts; use the vCard or Google CSV export. The Google People API is planned for v0.2.
-- Search compares text as stored: Traditional and Simplified forms of the same name are not yet treated as equal.
-- Import saves each contact in its own transaction with a few dozen database queries, so a large import is bound by
-  database round trips: 5 000 contacts took 12.8 s on SQLite and 120 s on Postgres in a local container. A remote
-  Supabase database adds a network round trip to every query, so import a large address book into a local
-  installation and move it with Backup and Restore.
+- Import accepts up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
+  photos are processed individually. If the connection drops, the current batch finishes and earlier saves
+  remain. Preview the file again to identify contacts already saved before retrying.
 - Reading accuracy with real providers and face accuracy on modern phone photos have not been measured (see above).
 
 ## License

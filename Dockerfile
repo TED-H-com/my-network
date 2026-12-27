@@ -49,6 +49,7 @@ COPY package.json LICENSE ./
 COPY third_party ./third_party
 RUN chmod 0755 dist/cli/main.js && ln -s /app/dist/cli/main.js /usr/local/bin/mynetwork
 ENV NODE_ENV=production \
+    MYNETWORK_CONTAINER=1 \
     MYNETWORK_DATA_DIR=/data \
     MYNETWORK_HOST=0.0.0.0 \
     MYNETWORK_PORT=8787 \

@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import type { TagSave } from "../../shared/api.ts";
 import { matchKey } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
@@ -19,34 +20,50 @@ type Ctx = Pick<AppContext, "db" | "now">;
 
 const toTag = (row: TagTable): Tag => ({ id: row.id, name: row.name, category: row.category });
 
+// A legacy tag may have a uniqueness suffix when both spellings existed before folding.
+// Strip it even if the other tag has since been deleted or renamed.
+export const tagNameKey = sql<string>`replace(name_key, ${"\n"} || id, '')`;
+
 async function findByName(
 	db: Queryable,
 	category: TagCategory,
 	name: string,
 ): Promise<TagTable | undefined> {
-	return db
+	const matches = await db
 		.selectFrom("tag")
 		.selectAll()
 		.where("category", "=", category)
-		.where("name_key", "=", matchKey(name))
-		.executeTakeFirst();
+		.where(tagNameKey, "=", matchKey(name))
+		.orderBy("id")
+		.execute();
+	return matches.find((tag) => tag.name === name.trim()) ?? matches[0];
 }
 
 /** The tag with this name in this category, created when it does not exist yet. */
 export async function ensureTag(db: Queryable, at: string, tag: TagSave): Promise<Tag> {
-	const name = tag.name.trim();
-	if (name === "" || matchKey(name) === "") throw new AppError("bad_request", "A tag needs a name");
+	const name = validTagName(tag.name);
 	const existing = await findByName(db, tag.category, name);
 	if (existing !== undefined) return toTag(existing);
-	const row: TagTable = {
+	const row = tagRow(at, tag);
+	await db.insertInto("tag").values(row).execute();
+	return toTag(row);
+}
+
+export function validTagName(raw: string) {
+	const name = raw.trim();
+	if (name === "" || matchKey(name) === "") throw new AppError("bad_request", "A tag needs a name");
+	return name;
+}
+
+export function tagRow(at: string, tag: TagSave): TagTable {
+	const name = tag.name.trim();
+	return {
 		id: newId(),
 		name,
 		name_key: matchKey(name),
 		category: tag.category,
 		created_at: at,
 	};
-	await db.insertInto("tag").values(row).execute();
-	return toTag(row);
 }
 
 /**
@@ -159,16 +176,23 @@ export async function updateTag(ctx: Ctx, id: string, tag: TagSave, actor: strin
 	return ctx.db.transaction().execute(async (tx) => {
 		const stored = await loadTag(tx, id);
 		const name = tag.name.trim();
+		if (stored.name === name && stored.category === tag.category) return toTag(stored);
+		// Two legacy spellings of one name may coexist (see search-fold.ts). Respelling either
+		// within that group adds no new clash; only the other tag's exact name does.
+		const respelling = stored.category === tag.category && matchKey(stored.name) === matchKey(name);
 		const clash = await findByName(tx, tag.category, name);
-		if (clash !== undefined && clash.id !== id) {
+		if (clash !== undefined && clash.id !== id && (!respelling || clash.name === name)) {
 			throw new AppError("conflict", "A tag with this name already exists in this category", {
 				details: { tagId: clash.id },
 			});
 		}
-		if (stored.name === name && stored.category === tag.category) return toTag(stored);
 		await tx
 			.updateTable("tag")
-			.set({ name, name_key: matchKey(name), category: tag.category })
+			.set({
+				name,
+				name_key: respelling ? stored.name_key : matchKey(name),
+				category: tag.category,
+			})
 			.where("id", "=", id)
 			.execute();
 		await recordChange(tx, at, {

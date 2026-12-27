@@ -7,15 +7,22 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openPromise } from "yauzl";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { person, wangDaming } from "../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import {
+	createTestRuntime,
+	TEST_DIALECT,
+	type TestRuntime,
+} from "../../../test/helpers/runtime.ts";
 import { newId } from "../../shared/ids.ts";
 import { issueDeviceCookie } from "../auth/device.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import { sha256Hex } from "../blobs/store.ts";
+import { schemaVersion } from "../db/connect.ts";
 import type { Db } from "../db/schema.ts";
+import * as fold from "../db/search-fold.ts";
 import { chunk } from "../db/util.ts";
 import { createCard } from "../domain/cards.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
+import { searchKeysCurrent } from "../domain/search-keys.ts";
 import { writeSetting } from "../domain/settings.ts";
 import {
 	BACKUP_COLUMNS,
@@ -28,7 +35,11 @@ import {
 } from "./index.ts";
 
 const at = "2026-12-26T12:00:00.000Z";
-const options = { appVersion: "1.2.3", createdAt: new Date(at), schemaVersion: "0002_ai_usage" };
+const options = {
+	appVersion: "1.2.3",
+	createdAt: new Date(at),
+	schemaVersion: schemaVersion(TEST_DIALECT),
+};
 const edit = { actor: "test", action: "create", defaultRegion: "TW" } as const;
 const setting = (key: string, value: string) => ({
 	key,
@@ -393,6 +404,10 @@ it("keeps local settings, adds absent keys and counts only inserted rows after f
 		setting("a", "local"),
 		setting("b", "new"),
 		setting("d", "target"),
+		expect.objectContaining({
+			key: "searchKeyVersion",
+			value_json: String(fold.SEARCH_KEY_VERSION),
+		}),
 	]);
 });
 
@@ -410,26 +425,80 @@ it("refuses a nonempty installation before writing any blobs", async () => {
 	expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
 });
 
+it.each([0, fold.SEARCH_KEY_VERSION])(
+	"rebuilds stale keys on direct restore with marker %i",
+	async (version) => {
+		const { db } = source.ctx;
+		await applyPersonEdit(db, at, null, person({ local: "張偉" }), edit);
+		await db.updateTable("person").set({ name_key_local: "張偉", search_text: "張偉" }).execute();
+		await db
+			.updateTable("setting")
+			.set({ value_json: String(version) })
+			.where("key", "=", "searchKeyVersion")
+			.execute();
+		await save();
+		using stage = vi.spyOn(target.ctx, "withStaging");
+		await restoreBackup(target.ctx, path, options);
+		expect(stage).not.toHaveBeenCalled();
+		expect(await target.ctx.db.selectFrom("person").selectAll().execute()).toMatchObject([
+			{ name_local: "張偉", name_key_local: "张伟", search_text: "张伟" },
+		]);
+		expect(await searchKeysCurrent(target.ctx.db)).toBe(true);
+	},
+);
+
+it("rolls back the whole direct restore if rebuilding search keys fails", async () => {
+	const { image } = await seed();
+	const manifest = await save();
+	expect(manifest.blobs.count).toBeGreaterThan(1);
+	const { db, blobs } = target.ctx;
+	await blobs.put(image.original_sha, await source.ctx.blobs.get(image.original_sha), "image/jpeg");
+	await db.insertInto("setting").values(setting("a", "keep")).execute();
+	const settings = () => db.selectFrom("setting").selectAll().orderBy("key").execute();
+	const before = await settings();
+	const original = fold.rebuildSearchKeys;
+	const failure = new Error("rebuild failed");
+	using rebuild = vi
+		.spyOn(fold, "rebuildSearchKeys")
+		.mockImplementationOnce(async (tx, readers) => {
+			await original(tx, readers);
+			throw failure;
+		});
+	await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject({
+		code: "internal",
+		cause: failure,
+	});
+	expect(rebuild).toHaveBeenCalledOnce();
+	const files = [];
+	for await (const key of blobs.list()) files.push(key);
+	expect(files).toEqual([image.original_sha]);
+	expect(await settings()).toEqual(before);
+	for (const { name } of BACKUP_TABLES) {
+		if (name !== "setting")
+			expect(await db.selectFrom(name).selectAll().execute(), name).toEqual([]);
+	}
+});
+
 it("names both schema versions in a conflict", async () => {
 	await save();
 	await expect(
 		restoreBackup(target.ctx, path, { schemaVersion: "0003_new" }),
 	).rejects.toMatchObject({
 		code: "conflict",
-		message: expect.stringMatching(/0002_ai_usage.*0003_new/),
+		details: { backupSchema: options.schemaVersion, installationSchema: "0003_new" },
 	});
 });
 
 it("rolls back deletes and earlier inserts when a foreign key fails", async () => {
 	await applyPersonEdit(source.ctx.db, at, null, wangDaming(), edit);
 	await target.ctx.db.insertInto("setting").values(setting("a", "keep")).execute();
+	const settings = () => target.ctx.db.selectFrom("setting").selectAll().orderBy("key").execute();
+	const before = await settings();
 	await save();
 	await expect(
 		restoreBackup(target.ctx, path, { ...options, skipRow: (table) => table === "tag" }),
 	).rejects.toMatchObject({ name: "AppError" });
-	expect(await target.ctx.db.selectFrom("setting").selectAll().execute()).toEqual([
-		setting("a", "keep"),
-	]);
+	expect(await settings()).toEqual(before);
 	expect(await target.ctx.db.selectFrom("person").selectAll().execute()).toEqual([]);
 });
 
@@ -579,7 +648,11 @@ it("waits for a slow destination to finish and preserves a large row across stre
 	expect(sink.writableFinished).toBe(true);
 	await writeFile(path, Buffer.concat(chunks));
 	await restoreBackup(target.ctx, path, options);
-	expect(await target.ctx.db.selectFrom("setting").selectAll().executeTakeFirstOrThrow()).toEqual(
-		original,
-	);
+	expect(
+		await target.ctx.db
+			.selectFrom("setting")
+			.selectAll()
+			.where("key", "=", "long")
+			.executeTakeFirstOrThrow(),
+	).toEqual(original);
 });

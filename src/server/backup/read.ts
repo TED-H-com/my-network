@@ -4,6 +4,7 @@ import { crc32 } from "node:zlib";
 import { type Entry, openPromise, type ZipFile } from "yauzl";
 import { AppError, badRequest } from "../../shared/errors.ts";
 import { assertSha256, isPictureMime } from "../blobs/store.ts";
+import type { SqlDialect } from "../db/schema.ts";
 import {
 	type BackupManifest,
 	checkCancelled,
@@ -13,7 +14,7 @@ import {
 	MAX_MANIFEST,
 	parseManifest,
 } from "./format.ts";
-import { BACKUP_COLUMNS, BACKUP_TABLES, type Table } from "./tables.ts";
+import { type ArchiveTable, inspectionTables } from "./schema.ts";
 
 interface Member {
 	offset: number;
@@ -32,7 +33,6 @@ export interface Archive {
 	signal: AbortSignal | undefined;
 }
 
-const tablePaths = new Map(BACKUP_TABLES.map(({ name }) => [`data/${name}.ndjson`, name]));
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 async function locate(zip: ZipFile, entry: Entry): Promise<Member> {
@@ -73,7 +73,12 @@ async function* chunks(zip: ZipFile, member: Member, signal?: AbortSignal): Asyn
 	if (bytes !== size || crc !== member.crc) throw badRequest("ZIP checksum or size mismatch");
 }
 
-async function inspect(zip: ZipFile, full: boolean, signal?: AbortSignal): Promise<Archive> {
+async function inspect(
+	zip: ZipFile,
+	full: boolean,
+	dialect: SqlDialect,
+	signal?: AbortSignal,
+): Promise<Archive> {
 	if (!Number.isSafeInteger(zip.entryCount) || zip.entryCount > MAX_ENTRIES)
 		throw badRequest("Too many ZIP entries");
 	const tables = new Map<string, Member>();
@@ -94,7 +99,9 @@ async function inspect(zip: ZipFile, full: boolean, signal?: AbortSignal): Promi
 			throw badRequest("Duplicate or unsupported ZIP entry");
 		}
 		names.add(name);
-		const table = tablePaths.get(name);
+		// Allow a later release to name new tables until we can read its schema
+		// version. Only the exact set for a supported version passes inspection.
+		const table = /^data\/([a-z][a-z0-9_]*)\.ndjson$/.exec(name)?.[1];
 		if (name === "manifest.json") metadata = await locate(zip, entry);
 		else if (table) {
 			if (full) tables.set(table, await locate(zip, entry));
@@ -112,6 +119,7 @@ async function inspect(zip: ZipFile, full: boolean, signal?: AbortSignal): Promi
 		buffers.push(chunk);
 	}
 	const manifest = parseManifest(JSON.parse(decoder.decode(Buffer.concat(buffers, length))));
+	const layout = await inspectionTables(manifest, dialect);
 	if (
 		names.size !== manifest.tables.length + blobCount + 1 ||
 		manifest.tables.some(({ name }) => !names.has(`data/${name}.ndjson`)) ||
@@ -120,16 +128,18 @@ async function inspect(zip: ZipFile, full: boolean, signal?: AbortSignal): Promi
 	) {
 		throw badRequest("ZIP entries do not match the backup manifest");
 	}
-	return { zip, manifest, tables, blobs, mime: new Map(), signal };
+	const archive = { zip, manifest, tables, blobs, mime: new Map<string, string>(), signal };
+	if (full) await verify(archive, layout);
+	return archive;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function decodeRow(table: Table, line: Buffer): Record<string, unknown> {
+function decodeRow(table: ArchiveTable, line: Buffer): Record<string, unknown> {
 	const row: unknown = JSON.parse(decoder.decode(line));
-	const columns = BACKUP_COLUMNS[table.name];
+	const { columns } = table;
 	if (
 		!isRecord(row) ||
 		Object.keys(row).length !== columns.length ||
@@ -155,10 +165,9 @@ function decodeRow(table: Table, line: Buffer): Record<string, unknown> {
 	return row;
 }
 
-export async function* tableRows(archive: Archive, table: Table) {
+export async function* tableRows(archive: Archive, table: ArchiveTable) {
 	const entry = archive.tables.get(table.name);
 	const expected = archive.manifest.tables.find((info) => info.name === table.name);
-	if (table.name === "ai_usage" && archive.manifest.schemaVersion === "0001_initial") return;
 	if (!entry || !expected) throw badRequest(`Missing table ${table.name}`);
 	const hash = createHash("sha256");
 	let rows = 0;
@@ -210,9 +219,9 @@ export function pictureMime(value: unknown): string {
 	return value;
 }
 
-async function verify(archive: Archive) {
+async function verify(archive: Archive, layout: readonly ArchiveTable[]) {
 	const { manifest, blobs, mime } = archive;
-	for (const table of BACKUP_TABLES) {
+	for (const table of layout) {
 		for await (const row of tableRows(archive, table)) {
 			if (table.name !== "blob") continue;
 			const key = String(row.sha256);
@@ -244,13 +253,13 @@ async function openArchive(
 	path: string,
 	full: boolean,
 	signal: AbortSignal | undefined,
+	dialect: SqlDialect = "sqlite",
 ): Promise<Archive> {
 	checkCancelled(signal);
 	let zip: ZipFile | undefined;
 	try {
 		zip = await openPromise(path, { autoClose: false, strictFileNames: true });
-		const archive = await inspect(zip, full, signal);
-		if (full) await verify(archive);
+		const archive = await inspect(zip, full, dialect, signal);
 		checkCancelled(signal);
 		return archive;
 	} catch (error) {
@@ -262,8 +271,12 @@ async function openArchive(
 }
 
 /** The caller owns the verified descriptor until restore, expiry or shutdown. */
-export function openVerifiedBackup(path: string, signal?: AbortSignal): Promise<Archive> {
-	return openArchive(path, true, signal);
+export function openVerifiedBackup(
+	path: string,
+	signal?: AbortSignal,
+	dialect?: SqlDialect,
+): Promise<Archive> {
+	return openArchive(path, true, signal, dialect);
 }
 
 export async function readBackupManifest(zipPath: string): Promise<BackupManifest> {

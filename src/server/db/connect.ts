@@ -1,5 +1,7 @@
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import SqliteDatabase from "better-sqlite3";
 import { Kysely, SqliteDialect, sql, WithSchemaPlugin } from "kysely";
 import { Migrator } from "kysely/migration";
@@ -14,6 +16,7 @@ import {
 	StorableTextPlugin,
 } from "./postgres.ts";
 import type { Database, Db, SqlDialect } from "./schema.ts";
+import { startupTransaction } from "./util.ts";
 
 export interface DatabaseHandle {
 	db: Db;
@@ -22,6 +25,8 @@ export interface DatabaseHandle {
 	schema: string | null;
 	/** Human-readable location for `doctor` and the settings screen. Never contains a password. */
 	location: string;
+	/** A separate, initially unmigrated database on this same backend, scoped to the callback. */
+	withStaging<T>(work: (stage: DatabaseHandle) => Promise<T>): Promise<T>;
 	close(): Promise<void>;
 }
 
@@ -68,6 +73,23 @@ export function openSqlite(file: string): DatabaseHandle {
 		dialect: "sqlite",
 		schema: null,
 		location: file,
+		async withStaging(work) {
+			// Table data can dwarf the compressed ZIP. Keep it and any WAL files together
+			// in a private directory beside the live file, with the same disk budget.
+			const dir = await mkdtemp(join(dirname(file), "mn-restore-"));
+			try {
+				const path = join(dir, "stage.db");
+				await writeFile(path, "", { flag: "wx", mode: 0o600 });
+				const stage = openSqlite(path);
+				try {
+					return await work(stage);
+				} finally {
+					await stage.close();
+				}
+			} finally {
+				await rm(dir, { recursive: true, force: true });
+			}
+		},
 		close: () => db.destroy(),
 	};
 }
@@ -100,6 +122,22 @@ export async function openPostgres(
 		dialect: "postgres",
 		schema,
 		location: `${safeUrl(connectionString)} (schema ${schema})`,
+		async withStaging(work) {
+			const name = `mn_restore_${randomBytes(16).toString("hex")}`;
+			// Only drop a schema we created exclusively. Use the live connection for
+			// cleanup even if opening the staging pool fails.
+			await sql`create schema ${sql.id(name)}`.execute(db);
+			try {
+				const stage = await openPostgres(connectionString, name);
+				try {
+					return await work(stage);
+				} finally {
+					await stage.close();
+				}
+			} finally {
+				await sql`drop schema ${sql.id(name)} cascade`.execute(db);
+			}
+		},
 		close: () => db.destroy(),
 	};
 }
@@ -113,9 +151,19 @@ function safeUrl(connectionString: string): string {
 	}
 }
 
-export async function migrateToLatest(handle: DatabaseHandle): Promise<string[]> {
+export function schemaVersion(dialect: SqlDialect): string {
+	const latest = Object.keys(buildMigrations(dialect)).sort().at(-1);
+	if (!latest) throw new AppError("internal", "No database migrations found");
+	return latest;
+}
+
+export function migrateToLatest(handle: DatabaseHandle): Promise<string[]> {
+	return migrateTo(handle);
+}
+
+function migratorFor(handle: DatabaseHandle) {
 	const migrations = buildMigrations(handle.dialect);
-	const migrator = new Migrator({
+	return new Migrator({
 		// Postgres is told to store text and numbers the way SQLite does; see `postgres.ts`.
 		db:
 			handle.dialect === "postgres"
@@ -124,7 +172,28 @@ export async function migrateToLatest(handle: DatabaseHandle): Promise<string[]>
 		provider: { getMigrations: async () => migrations },
 		...(handle.schema === null ? {} : { migrationTableSchema: handle.schema }),
 	});
-	const { error, results } = await migrator.migrateToLatest();
+}
+
+export async function migrateTo(handle: DatabaseHandle, version?: string): Promise<string[]> {
+	const migrator = migratorFor(handle);
+	// Kysely's SQLite migration lock only covers one connection. If an upgrade
+	// is pending, have the migrator re-read its history under the file's writer
+	// lock. Still let it validate the history on a fully migrated database.
+	if (
+		handle.dialect === "sqlite" &&
+		(version !== undefined ||
+			(await migrator.getMigrations()).some((migration) => !migration.executedAt))
+	) {
+		return startupTransaction(handle.db, (db) =>
+			runMigrations(migratorFor({ ...handle, db }), version),
+		);
+	}
+	return runMigrations(migrator, version);
+}
+
+async function runMigrations(migrator: Migrator, version?: string): Promise<string[]> {
+	const { error, results } =
+		version === undefined ? await migrator.migrateToLatest() : await migrator.migrateTo(version);
 	if (error !== undefined) {
 		const failed = results?.find((result) => result.status === "Error")?.migrationName;
 		throw new AppError(

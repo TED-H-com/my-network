@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	cookieFrom,
+	from,
 	signedInApp,
 	TEST_COST,
 	TEST_ORIGIN,
@@ -26,10 +27,6 @@ import { createApiToken, revokeApiToken } from "../auth/tokens.ts";
 import { startServer } from "../main.ts";
 import { createApp } from "./app.ts";
 
-/** Hands the app a request as if it arrived on a socket from this address. */
-const from = (address: string) => ({
-	incoming: { socket: { remoteAddress: address, remotePort: 50000, remoteFamily: "IPv4" } },
-});
 const json = (body: unknown, headers: Record<string, string> = {}): RequestInit => ({
 	method: "POST",
 	headers: { "Content-Type": "application/json", ...headers },

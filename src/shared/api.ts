@@ -1025,6 +1025,8 @@ export const backupManifestSchema = z.object({
 export type BackupManifest = z.infer<typeof backupManifestSchema>;
 
 export const backupInspectionSchema = backupManifestSchema.extend({
+	/** When present, restore migrates from schemaVersion to this version. */
+	upgradeTo: z.string().min(1).optional(),
 	uploadId: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
 	expiresAt: z.iso.datetime(),
 });

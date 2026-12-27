@@ -1,16 +1,18 @@
 import { createHash } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
 import type { CountryCode } from "libphonenumber-js/max";
-import type { ImportDecision, ImportPreview, ImportReport } from "../../shared/api.ts";
+import type { ImportDecision, ImportPreview, ImportReport, Preferences } from "../../shared/api.ts";
 import { displayText, EMPTY_BILINGUAL, matchKey } from "../../shared/bilingual.ts";
 import { type PersonEdit, personEditSchema } from "../../shared/edit.ts";
 import { AppError, badRequest } from "../../shared/errors.ts";
-import { localDate } from "../../shared/ids.ts";
+import { localDate, newId } from "../../shared/ids.ts";
+import type { Tag } from "../../shared/model.ts";
 import type { PersonCandidate } from "../../shared/review.ts";
 import type { UiLanguage } from "../../shared/vocab.ts";
 import { sha256Hex } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
-import type { Queryable } from "../db/schema.ts";
-import { inChunks } from "../db/util.ts";
+import type { Queryable, TagTable } from "../db/schema.ts";
+import { chunk } from "../db/util.ts";
 import {
 	type IMPORT_EXTRA_LABELS,
 	type ImportEncoding,
@@ -18,16 +20,21 @@ import {
 	parseImportFile,
 } from "../import/index.ts";
 import { linkDraftToPerson, type MergeOutcome, mergeDraftIntoPerson } from "./confirm.ts";
-import { findPersonCandidates, type PersonProbe, probeFromDraft } from "./dedupe.ts";
+import { findCandidateBatch, latinNameWords, type PersonProbe, probeFromDraft } from "./dedupe.ts";
 import { insertPersonPhoto, scanPersonPhoto, storePhotoBlobs } from "./faces.ts";
+import { importTags, insertImportPeople, resolveImportTags } from "./import-people.ts";
 import { currentPersonId } from "./merge.ts";
 import { normalizeContact } from "./normalize.ts";
 import { loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
-import { applyPersonEdit } from "./person-edit.ts";
+import { applyPersonEdit, preparePersonEdit } from "./person-edit.ts";
 import { readSetting } from "./settings.ts";
 
 type ImportOptions = { encoding?: ImportEncoding | undefined };
-type ApplyOptions = ImportOptions & { fileSha256: string; decisions: readonly ImportDecision[] };
+type ApplyOptions = ImportOptions & {
+	signal?: AbortSignal;
+	fileSha256: string;
+	decisions: readonly ImportDecision[];
+};
 
 function fingerprint(bytes: Uint8Array, encoding: ImportEncoding) {
 	return createHash("sha256").update(encoding).update("\0").update(bytes).digest("hex");
@@ -46,11 +53,7 @@ function fileKeys(probe: PersonProbe, region: CountryCode) {
 	if (local) keys.add(`local:${local}`);
 	if (latin) {
 		keys.add(`latin:${latin}`);
-		const words = probe.name.latin
-			.normalize("NFKC")
-			.toLowerCase()
-			.split(/[\s\p{P}\p{S}]+/u)
-			.filter(Boolean);
+		const words = latinNameWords(probe.name.latin);
 		if (words.length <= 3) keys.add(`words:${words.sort().join(" ")}`);
 	}
 	for (const { kind, value } of probe.contacts) {
@@ -70,12 +73,20 @@ export async function previewImport(
 	const { defaultRegion, language } = await readSetting(ctx.db, "preferences");
 	const first = new Map<string, number>();
 	const duplicates = new Map<number, number>();
-	const matches = new Map<number, PersonCandidate[]>();
+	const rows = contacts.map((contact) => ({ contact, probe: probeFromDraft(contact.draft) }));
+	const matches: PersonCandidate[][] = [];
+	for (const part of chunk(rows))
+		matches.push(
+			...(await findCandidateBatch(
+				ctx.db,
+				part.map((r) => r.probe),
+				{ defaultRegion },
+			)),
+		);
 	const ids = new Set<string>();
 	const summaries = [];
-	for (const contact of contacts) {
+	for (const [index, { contact, probe }] of rows.entries()) {
 		const { position, draft, roles } = contact;
-		const probe = probeFromDraft(draft);
 		// Remember just one peer per position so a shared switchboard cannot create a quadratic response.
 		for (const key of fileKeys(probe, defaultRegion)) {
 			const other = first.get(key);
@@ -85,8 +96,7 @@ export async function previewImport(
 				if (!duplicates.has(other)) duplicates.set(other, position);
 			}
 		}
-		const candidates = await findPersonCandidates(ctx.db, probe, { defaultRegion });
-		matches.set(position, candidates);
+		const candidates = matches[index] ?? [];
 		for (const candidate of candidates) ids.add(candidate.personId);
 		summaries.push({
 			position,
@@ -119,10 +129,10 @@ export async function previewImport(
 		format,
 		encoding,
 		unmappedColumns,
-		contacts: summaries.map((row) => ({
+		contacts: summaries.map((row, index) => ({
 			...row,
 			duplicatePosition: duplicates.get(row.position) ?? null,
-			candidates: (matches.get(row.position) ?? []).flatMap(({ personId, reasons }) => {
+			candidates: (matches[index] ?? []).flatMap(({ personId, reasons }) => {
 				const person = byId.get(personId);
 				if (person?.status !== "active") return [];
 				const prefer = language === "en" ? "latin" : "local";
@@ -160,18 +170,8 @@ function importNote(contact: ImportedContact, language: UiLanguage) {
 	return [contact.note, ...extras].filter(Boolean).join("\n");
 }
 
-async function addTags(db: Queryable, edit: PersonEdit, names: string[]) {
+function addTags(edit: PersonEdit, names: string[], byName: ReadonlyMap<string, Tag>) {
 	const known = new Set(edit.tags.map((t) => matchKey(t.name)));
-	const existing = await inChunks(names.map(matchKey), (part) =>
-		db
-			.selectFrom("tag")
-			.select(["name", "name_key", "category"])
-			.where("name_key", "in", part)
-			.orderBy("id")
-			.execute(),
-	);
-	// Prefer the oldest spelling when the same name exists in several categories.
-	const byName = new Map(existing.reverse().map((t) => [t.name_key, t]));
 	for (const name of names) {
 		const key = matchKey(name);
 		if (known.has(key)) continue;
@@ -269,50 +269,118 @@ function linkImportRoles(base: PersonEdit, contact: ImportedContact) {
 	return { ...draft, identities };
 }
 
+function contactEdit(
+	contact: ImportedContact,
+	base: PersonEdit | null,
+	{ language, defaultRegion }: Preferences,
+	tags: ReadonlyMap<string, Tag>,
+	now: Date,
+	timeZone: string,
+) {
+	const draft = base ? linkImportRoles(base, contact) : contact.draft;
+	const outcome = mergeDraftIntoPerson(base, draft, {
+		cardId: null,
+		isSelf: false,
+		defaultRegion,
+		aiTagKeys: new Set(),
+	});
+	applyRoles(contact, base, outcome);
+	const { edit } = outcome;
+	const note = importNote(contact, language);
+	if (!base) edit.note = note;
+	else if (note) {
+		const day = localDate(timeZone, now);
+		const heading = `— ${language === "zh-TW" ? "匯入" : "Imported"} ${day} —`;
+		edit.note = [edit.note, heading, note].filter(Boolean).join("\n");
+	}
+	edit.lastContactedDate ??= contact.lastContactedDate;
+	if (edit.nextFollowupDate === null && !edit.nextFollowupNote) {
+		edit.nextFollowupDate = contact.nextFollowupDate;
+		edit.nextFollowupNote = contact.nextFollowupNote;
+	}
+	addTags(edit, contact.tags, tags);
+	const validated = personEditSchema.safeParse(edit);
+	if (!validated.success) {
+		const issue = validated.error.issues[0];
+		throw badRequest(`Invalid contact field ${issue?.path.join(".")}: ${issue?.message}`);
+	}
+	return validated.data;
+}
+
+type SaveResult = { contact: ImportedContact } & (
+	| { personId: string; created: boolean }
+	| { error: unknown }
+);
+
 async function saveContact(
 	ctx: AppContext,
 	contact: ImportedContact,
 	target: string | null,
 	actor: string,
-) {
+	preferences: Preferences,
+): Promise<SaveResult> {
 	const now = ctx.now();
-	return ctx.db.transaction().execute(async (tx) => {
-		const { defaultRegion, language } = await readSetting(tx, "preferences");
-		const { personId, base } =
-			target === null ? { personId: null, base: null } : await mergeTarget(tx, target);
-		const draft = base ? linkImportRoles(base, contact) : contact.draft;
-		const outcome = mergeDraftIntoPerson(base, draft, {
-			cardId: null,
-			isSelf: false,
-			defaultRegion,
-			aiTagKeys: new Set(),
+	try {
+		return await ctx.db.transaction().execute(async (tx) => {
+			const { personId, base } =
+				target === null ? { personId: null, base: null } : await mergeTarget(tx, target);
+			const tags = await importTags(tx, contact.tags);
+			const edit = contactEdit(contact, base, preferences, tags, now, ctx.config.timeZone);
+			const saved = await applyPersonEdit(tx, now.toISOString(), personId, edit, {
+				actor,
+				action: "import",
+				defaultRegion: preferences.defaultRegion,
+			});
+			return { contact, ...saved };
 		});
-		applyRoles(contact, base, outcome);
-		const { edit } = outcome;
-		const note = importNote(contact, language);
-		if (!base) edit.note = note;
-		else if (note) {
-			const day = localDate(ctx.config.timeZone, now);
-			const heading = `— ${language === "zh-TW" ? "匯入" : "Imported"} ${day} —`;
-			edit.note = [edit.note, heading, note].filter(Boolean).join("\n");
-		}
-		edit.lastContactedDate ??= contact.lastContactedDate;
-		if (edit.nextFollowupDate === null && !edit.nextFollowupNote) {
-			edit.nextFollowupDate = contact.nextFollowupDate;
-			edit.nextFollowupNote = contact.nextFollowupNote;
-		}
-		await addTags(tx, edit, contact.tags);
-		const validated = personEditSchema.safeParse(edit);
-		if (!validated.success) {
-			const issue = validated.error.issues[0];
-			throw badRequest(`Invalid contact field ${issue?.path.join(".")}: ${issue?.message}`);
-		}
-		return applyPersonEdit(tx, now.toISOString(), personId, validated.data, {
-			actor,
-			action: "import",
-			defaultRegion,
+	} catch (error) {
+		return { contact, error };
+	}
+}
+
+export const IMPORT_CHUNK_SIZE = 400;
+
+async function saveNewContacts(
+	ctx: AppContext,
+	contacts: ImportedContact[],
+	actor: string,
+	preferences: Preferences,
+): Promise<SaveResult[]> {
+	const now = ctx.now();
+	const at = now.toISOString();
+	try {
+		return await ctx.db.transaction().execute(async (tx) => {
+			const known = await importTags(
+				tx,
+				contacts.flatMap((c) => c.tags),
+			);
+			const pending: TagTable[] = [];
+			const people = [];
+			const results: SaveResult[] = [];
+			for (const contact of contacts) {
+				try {
+					const edit = preparePersonEdit(
+						contactEdit(contact, null, preferences, known, now, ctx.config.timeZone),
+					);
+					const tags = resolveImportTags(edit, known, pending, at);
+					const personId = newId();
+					people.push({ edit, tags, personId });
+					results.push({ contact, personId, created: true });
+				} catch (error) {
+					results.push({ contact, error });
+				}
+			}
+			await insertImportPeople(tx, people, pending, at, actor, preferences.defaultRegion);
+			return results;
 		});
-	});
+	} catch (error) {
+		// The transaction rolled back, including its tags and history. Replay in file order.
+		ctx.log.warn("Retrying imported contacts individually", { error, count: contacts.length });
+		const results = [];
+		for (const contact of contacts)
+			results.push(await saveContact(ctx, contact, null, actor, preferences));
+		return results;
+	}
 }
 
 function hasPhoto(db: Queryable, personId: string, sha: string) {
@@ -364,6 +432,49 @@ function readPreviewedFile(bytes: Uint8Array, options: ApplyOptions) {
 	return parsed;
 }
 
+// The database removes NUL from text columns, while JSON would escape it in
+// history. Use the single-save readback for such rows, including encoded vCards.
+function containsNul(value: unknown): boolean {
+	if (typeof value === "string") return value.includes("\u0000");
+	if (!value || typeof value !== "object" || value instanceof Uint8Array) return false;
+	return Object.values(value).some(containsNul);
+}
+
+async function reportSave(
+	ctx: AppContext,
+	report: ImportReport,
+	result: SaveResult,
+	actor: string,
+): Promise<string | undefined> {
+	const { position, photo } = result.contact;
+	if ("error" in result) {
+		const { error } = result;
+		if (!(error instanceof AppError))
+			ctx.log.error("Could not save imported contact", { position, error });
+		report.failed.push({
+			position,
+			message: error instanceof AppError ? error.message : "Could not save this contact",
+		});
+		return;
+	}
+	const { personId, created } = result;
+	(created ? report.created : report.merged).push({ position, personId });
+
+	if (photo) {
+		try {
+			await importPhoto(ctx, personId, photo.bytes, actor);
+		} catch {
+			// The person is already committed. Preserve its id so a retry need not create a duplicate.
+			report.failed.push({
+				position,
+				message: "Contact saved, but the photo could not be processed",
+			});
+		}
+	}
+
+	return personId;
+}
+
 export async function applyImport(
 	ctx: AppContext,
 	bytes: Uint8Array,
@@ -375,40 +486,37 @@ export async function applyImport(
 	if (decisions.size !== options.decisions.length)
 		throw badRequest("Choose only one action per contact");
 	const report: ImportReport = { created: [], merged: [], skipped: [], failed: [] };
-	for (const contact of contacts) {
-		const { position, photo } = contact;
-		const decision = decisions.get(position);
-		if (!decision || decision.action === "skip") {
-			report.skipped.push(position);
-			continue;
+	const preferences = await readSetting(ctx.db, "preferences");
+	for (const part of chunk(contacts, IMPORT_CHUNK_SIZE)) {
+		// SQLite can finish a whole transaction in microtasks. Give disconnects a turn.
+		if (options.signal) await setImmediate();
+		if (options.signal?.aborted) break;
+		const pending: ImportedContact[] = [];
+		let changed: string | undefined;
+		async function record(result: SaveResult) {
+			const id = await reportSave(ctx, report, result, actor);
+			changed ??= id;
 		}
-		let personId: string;
-		try {
-			const target = decision.action === "merge" ? decision.personId : null;
-			const saved = await saveContact(ctx, contact, target, actor);
-			personId = saved.personId;
-			(saved.created ? report.created : report.merged).push({ position, personId });
-		} catch (error) {
-			if (!(error instanceof AppError))
-				ctx.log.error("Could not save imported contact", { position, error });
-			report.failed.push({
-				position,
-				message: error instanceof AppError ? error.message : "Could not save this contact",
-			});
-			continue;
+		async function flush() {
+			if (!pending.length) return;
+			const results = await saveNewContacts(ctx, pending, actor, preferences);
+			for (const result of results) await record(result);
+			pending.length = 0;
 		}
-		if (photo) {
-			try {
-				await importPhoto(ctx, personId, photo.bytes, actor);
-			} catch {
-				// The person is already committed. Preserve its id so a retry need not create a duplicate.
-				report.failed.push({
-					position,
-					message: "Contact saved, but the photo could not be processed",
-				});
+		for (const contact of part) {
+			const decision = decisions.get(contact.position);
+			if (!decision || decision.action === "skip") report.skipped.push(contact.position);
+			else if (decision.action === "new" && !containsNul(contact)) pending.push(contact);
+			else {
+				// A merge must see preceding writes, and may change names used by later imports.
+				await flush();
+				const target = decision.action === "merge" ? decision.personId : null;
+				await record(await saveContact(ctx, contact, target, actor, preferences));
 			}
 		}
-		ctx.events.publish({ type: "person", personId });
+		await flush();
+		// A person event invalidates the entire people, organizations and tags query families.
+		if (changed) ctx.events.publish({ type: "person", personId: changed });
 	}
 	return report;
 }
