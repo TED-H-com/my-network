@@ -64,10 +64,13 @@ export function OrganizationForm({
 	const client = useQueryClient();
 	const save = useChange(
 		(input: typeof form) => overviewApi.saveOrganization(org?.id, input),
-		(result) => {
+		(result, _, finish) => {
 			client.setQueryData(queryKeys.organization(result.id), result);
-			close();
-			if (!org) navigate(`/organizations/${result.id}`);
+			const href = `/organizations/${result.id}`;
+			finish(href, () => {
+				close();
+				if (!org) navigate(href);
+			});
 		},
 	);
 	return (

@@ -34,10 +34,11 @@ function TagDialog({ ids, remove, close }: { ids: string[]; remove: boolean; clo
 	const title = t(remove ? "people.removeTag" : "people.addTag");
 	const save = useChange(
 		(tag: TagSave) => peopleApi.tag(ids, tag, remove ? "remove" : "add"),
-		() => {
-			toast.success(t("people.saved"));
-			close();
-		},
+		({ tag }, finish) =>
+			finish(ids.length === 1 ? `/people/${ids[0]}` : `/tags?id=${tag.id}`, () => {
+				toast.success(t("people.saved"));
+				close();
+			}),
 	);
 	return (
 		<Dialog open={!confirming} title={title} onClose={close} dismissible={!save.isPending}>

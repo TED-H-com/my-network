@@ -8,6 +8,7 @@ import { ApiError } from "../../data/client.ts";
 import { errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi, peopleUrl } from "../../data/people.ts";
+import { type FinishSave, useSaveCompletion } from "../../data/saveCompletion.tsx";
 import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Avatar, BilingualText, ErrorState, Select, Skeleton } from "../../ui/index.ts";
@@ -26,9 +27,10 @@ export function useOnline() {
 
 export function useChange<T, U>(
 	mutationFn: (input: T) => Promise<U>,
-	success?: (value: U) => void,
+	success?: (value: U, finish: FinishSave) => void,
 ) {
 	const client = useQueryClient();
+	const finish = useSaveCompletion();
 	return useSubmission({
 		mutationFn,
 		onSuccess: (value) => {
@@ -47,7 +49,7 @@ export function useChange<T, U>(
 			]) {
 				void client.invalidateQueries({ queryKey: [root] });
 			}
-			success?.(value);
+			success?.(value, finish);
 		},
 	});
 }

@@ -5,6 +5,8 @@ import {
 	editFromDetail,
 	emptyPersonEdit,
 	type IdentityEdit,
+	identityEditSchema,
+	PERSON_LIMITS,
 	type PersonEdit,
 	personEditSchema,
 	type TitleEdit,
@@ -40,6 +42,10 @@ export const newContact = (): ContactEdit => ({
 	status: "active",
 });
 
+export function implicitPerson(items: readonly { id: string }[], shown: string | undefined) {
+	return shown && items.some((item) => item.id === shown) ? shown : items[0]?.id;
+}
+
 export function snapshot(person: PersonDetail | null, isSelf = false): PersonEdit {
 	if (!person) return { ...emptyPersonEdit(), isSelf, identities: [newRole(true)] };
 	return editFromDetail(person);
@@ -52,73 +58,118 @@ export function replaceAt<T>(values: T[], index: number, value: T | null) {
 }
 
 export function updateRole(roles: IdentityEdit[], index: number, value: IdentityEdit | null) {
-	return replaceAt(
-		roles.map((role, i) =>
-			i !== index && value?.isPrimary ? { ...role, isPrimary: false } : role,
-		),
-		index,
-		value,
-	);
+	if (value === null) return roles.filter((_, i) => i !== index);
+	return roles.map((role, i) => {
+		if (i === index) return value;
+		return value.isPrimary && role.isPrimary ? { ...role, isPrimary: false } : role;
+	});
 }
 
-// Keep the original id (and its source card) on the old title when a current title is replaced.
-export function preserveTitles(base: PersonEdit, edit: PersonEdit): PersonEdit {
-	const originals = new Map(
-		base.identities.flatMap((role) => role.titles.map((title) => [title.id, title] as const)),
-	);
-	return {
-		...edit,
-		identities: edit.identities.map((role) => ({
-			...role,
-			titles: role.titles.flatMap((row) => {
-				const original = row.id ? originals.get(row.id) : undefined;
-				if (
-					!original?.isCurrent ||
-					!row.isCurrent ||
-					(original.title.local === row.title.local.trim() &&
-						original.title.latin === row.title.latin.trim())
-				)
-					return [row];
-				return [
-					{ ...row, id: null },
-					{ ...original, isCurrent: false },
-				];
-			}),
-		})),
+// Edits replace changed objects and arrays. Weak keys let superseded drafts be collected.
+function byReference<T extends object, R>(compute: (value: T) => R) {
+	const cache = new WeakMap<T, R>();
+	return (value: T) => {
+		const cached = cache.get(value);
+		if (cached !== undefined) return cached;
+		const result = compute(value);
+		cache.set(value, result);
+		return result;
 	};
 }
 
-export function validation(base: PersonEdit, edit: PersonEdit) {
-	const contacts = edit.contacts.concat(edit.identities.flatMap((role) => role.contacts));
-	if (
-		contacts.some((c) => !c.value.trim() && !c.valueLatin.trim()) ||
-		edit.identities.some((r) => r.titles.some((row) => isEmptyBilingual(row.title)))
-	)
-		return "people.blank" as const;
-	if (
-		isEmptyBilingual(edit.name) &&
-		!edit.nickname.trim() &&
-		!contacts.length &&
-		!edit.identities.some((r) => r.organizationId || !isEmptyBilingual(r.organization))
-	)
-		return "people.substance" as const;
-	if (
-		edit.identities.some(
-			(r) =>
-				!r.id &&
-				!r.organizationId &&
-				isEmptyBilingual(r.organization) &&
-				isEmptyBilingual(r.department) &&
-				!r.contacts.length &&
-				!r.titles.length &&
-				(r.note.trim() || r.startDate || r.endDate),
-		)
-	)
-		return "people.emptyRole" as const;
-	if (!personEditSchema.safeParse(preserveTitles(base, edit)).success)
-		return "people.limits" as const;
-	return null;
+export const MAX_ROLES = PERSON_LIMITS.identities;
+const personFields = personEditSchema.omit({ identities: true, contacts: true, tags: true });
+const blankContact = (c: ContactEdit) => !c.value.trim() && !c.valueLatin.trim();
+
+// Keep the original id (and its source card) on the old title when a current title is replaced.
+function titleHistory(base: PersonEdit) {
+	const originals = new Map(
+		base.identities.flatMap((role) => role.titles.map((title) => [title.id, title] as const)),
+	);
+	return byReference((titles: TitleEdit[]) =>
+		titles.flatMap((row) => {
+			const original = row.id ? originals.get(row.id) : undefined;
+			if (
+				!original?.isCurrent ||
+				!row.isCurrent ||
+				(original.title.local === row.title.local.trim() &&
+					original.title.latin === row.title.latin.trim())
+			)
+				return [row];
+			return [
+				{ ...row, id: null },
+				{ ...original, isCurrent: false },
+			];
+		}),
+	);
 }
+
+/** Scope title history and validation to the pinned version, including after a conflict reload. */
+export function editorChecks(base: PersonEdit) {
+	const history = titleHistory(base);
+	const checkRole = byReference((role: IdentityEdit) => {
+		const saved = { ...role, titles: history(role.titles) };
+		const substance =
+			!!role.contacts.length || !!role.organizationId || !isEmptyBilingual(role.organization);
+		return {
+			saved,
+			substance,
+			blank:
+				role.contacts.some(blankContact) || role.titles.some((row) => isEmptyBilingual(row.title)),
+			empty:
+				!role.id &&
+				!substance &&
+				isEmptyBilingual(role.department) &&
+				!role.titles.length &&
+				!!(role.note.trim() || role.startDate || role.endDate),
+			valid: identityEditSchema.safeParse(saved).success,
+		};
+	});
+	const checkRoles = byReference((roles: IdentityEdit[]) => {
+		const checks = roles.map(checkRole);
+		return {
+			blank: checks.some((r) => r.blank),
+			substance: checks.some((r) => r.substance),
+			empty: checks.some((r) => r.empty),
+			valid: roles.length <= MAX_ROLES && checks.every((r) => r.valid),
+		};
+	});
+	const checkContacts = byReference((contacts: ContactEdit[]) => ({
+		blank: contacts.some(blankContact),
+		valid: personEditSchema.shape.contacts.safeParse(contacts).success,
+	}));
+	const validTags = byReference(
+		(tags: PersonEdit["tags"]) => personEditSchema.shape.tags.safeParse(tags).success,
+	);
+
+	function validation(edit: PersonEdit) {
+		const roles = checkRoles(edit.identities);
+		const contacts = checkContacts(edit.contacts);
+		if (contacts.blank || roles.blank) return "people.blank" as const;
+		if (
+			isEmptyBilingual(edit.name) &&
+			!edit.nickname.trim() &&
+			!edit.contacts.length &&
+			!roles.substance
+		)
+			return "people.substance" as const;
+		if (roles.empty) return "people.emptyRole" as const;
+		if (
+			!roles.valid ||
+			!contacts.valid ||
+			!validTags(edit.tags) ||
+			!personFields.safeParse(edit).success
+		)
+			return "people.limits" as const;
+		return null;
+	}
+
+	function preserveTitles(edit: PersonEdit): PersonEdit {
+		return { ...edit, identities: edit.identities.map((role) => checkRole(role).saved) };
+	}
+	return { validation, preserveTitles };
+}
+
 export function changedFields(base: PersonEdit, latest: PersonEdit) {
 	return (Object.keys(base) as (keyof PersonEdit)[]).filter(
 		(key) => JSON.stringify(base[key]) !== JSON.stringify(latest[key]),

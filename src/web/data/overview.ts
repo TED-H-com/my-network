@@ -39,6 +39,7 @@ import {
 import { ApiError, jsonBody, queryString, request, requestNoContent } from "./client.ts";
 import { overviewRoots } from "./events.ts";
 import { queryKeys } from "./keys.ts";
+import { type FinishSave, useSaveCompletion } from "./saveCompletion.tsx";
 import { useSubmission } from "./submission.ts";
 
 const organizations = "/api/organizations";
@@ -158,7 +159,10 @@ export function useReview(kind: ReviewQuery["kind"]) {
 
 export function useTagSave(form: TagSave, close: () => void) {
 	const client = useQueryClient();
-	const save = useChange((base: Tag | undefined) => overviewApi.saveTag(base, form), close);
+	const save = useChange(
+		(base: Tag | undefined) => overviewApi.saveTag(base, form),
+		(tag, _base, finish) => finish(`/tags?id=${tag.id}`, close),
+	);
 	// The refusal can arrive before the event, or while the stream is disconnected.
 	function reconcile(error: Error, base: Tag | undefined) {
 		if (!base || !(error instanceof ApiError)) return;
@@ -188,12 +192,25 @@ export function useTagSave(form: TagSave, close: () => void) {
 
 export function useChange<Input, Output>(
 	mutationFn: (input: Input) => Promise<Output>,
-	onSuccess?: (result: Output, input: Input) => void,
+	onSuccess?: (result: Output, input: Input, finish: FinishSave) => void,
 ) {
 	const client = useQueryClient();
+	const finish = useSaveCompletion();
 	return useSubmission({
 		mutationFn,
-		...(onSuccess ? { onSuccess } : {}),
+		onSuccess: (result, input) => {
+			if (!onSuccess) return;
+			// Review corrections return a contact and close their inline editor.
+			const person =
+				result && typeof result === "object" && "isSelf" in result
+					? personDetailSchema.safeParse(result).data
+					: undefined;
+			const done = () => onSuccess(result, input, finish);
+			if (!person) return done();
+			finish(person.isSelf ? "/me" : `/people/${person.id}`, done, () =>
+				client.setQueryData(queryKeys.person(person.id), person),
+			);
+		},
 		onSettled: (_data, error) => {
 			// A multi-step write may already have committed its first step.
 			for (const root of overviewRoots)

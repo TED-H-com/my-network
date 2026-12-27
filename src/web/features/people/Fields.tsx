@@ -1,6 +1,6 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { type Bilingual, isEmptyBilingual } from "../../../shared/bilingual.ts";
 import type { ContactEdit, IdentityEdit, PersonEdit } from "../../../shared/edit.ts";
 import { CONTACT_KINDS, ORG_KINDS, PHONE_KINDS } from "../../../shared/vocab.ts";
@@ -401,26 +401,25 @@ function RoleDatesAndNote({ role, patch }: RoleSectionProps) {
 	);
 }
 
-export function RoleFields({
+export const RoleFields = memo(function RoleFields({
 	role,
-	n,
-	patch,
-	remove,
+	index,
+	update,
 }: {
 	role: IdentityEdit;
-	n: number;
-	patch: PatchRole;
-	remove: () => void;
+	index: number;
+	update: (index: number, value: IdentityEdit | null) => void;
 }) {
 	const t = useT();
-	const label = t("people.role", { n });
+	const label = t("people.role", { n: index + 1 });
+	const patch: PatchRole = (fields) => update(index, { ...role, ...fields });
 	return (
 		<Card as="section" aria-label={label} className="grid gap-4">
 			<div>
 				<SectionHeader
 					className="pb-0!"
 					title={label}
-					action={<Remove what={label} onRemove={remove} />}
+					action={<Remove what={label} onRemove={() => update(index, null)} />}
 				/>
 				<div className="flex flex-wrap gap-x-6">
 					<Checkbox
@@ -445,4 +444,4 @@ export function RoleFields({
 			/>
 		</Card>
 	);
-}
+});

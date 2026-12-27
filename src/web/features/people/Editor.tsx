@@ -1,8 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
-import type { PersonEdit } from "../../../shared/edit.ts";
+import type { IdentityEdit, PersonEdit } from "../../../shared/edit.ts";
 import { newId } from "../../../shared/ids.ts";
 import type { PersonDetail } from "../../../shared/model.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
@@ -23,14 +23,7 @@ import {
 	useToast,
 } from "../../ui/index.ts";
 import { Contacts, FollowFields, Pair, RoleFields } from "./Fields.tsx";
-import {
-	changedFields,
-	newRole,
-	preserveTitles,
-	snapshot,
-	updateRole,
-	validation,
-} from "./model.ts";
+import { changedFields, editorChecks, MAX_ROLES, newRole, snapshot, updateRole } from "./model.ts";
 import { Loading, Problem, useChange, useOnline, usePerson } from "./shared.tsx";
 
 type Props = { person: PersonDetail | null; self: boolean; close?: () => void };
@@ -77,14 +70,17 @@ function usePersonEditor({ person, self, close }: Props) {
 	const [edit, setEdit] = useState(base.edit);
 	const [clientKey] = useState(() => (person ? undefined : newId()));
 	const { latest, setLatest, failure, reading, readLatest } = useLatestPerson();
-	const change = (patch: Partial<PersonEdit>) => setEdit({ ...edit, ...patch });
+	const change = useCallback((patch: Partial<PersonEdit>) => {
+		setEdit((current) => ({ ...current, ...patch }));
+	}, []);
+	const changeRole = useCallback((index: number, value: IdentityEdit | null) => {
+		setEdit((current) => ({
+			...current,
+			identities: updateRole(current.identities, index, value),
+		}));
+	}, []);
+	const { validation, preserveTitles } = useMemo(() => editorChecks(base.edit), [base.edit]);
 	const back = self ? "/me" : person ? `/people/${person.id}` : "/people";
-	async function cancel() {
-		if (save.isPending) return;
-		if (base.edit !== edit && !(await confirm({ title: t("people.discard"), tone: "danger" })))
-			return;
-		go(back);
-	}
 	const title = t(self && !person ? "people.createMe" : person ? "people.edit" : "people.create");
 	const save = useChange(
 		async () => {
@@ -92,7 +88,7 @@ function usePersonEditor({ person, self, close }: Props) {
 				return await peopleApi.save(person?.id ?? null, {
 					clientKey,
 					baseUpdatedAt: base.at,
-					edit: preserveTitles(base.edit, edit),
+					edit: preserveTitles(edit),
 				});
 			} catch (error) {
 				if (error instanceof ApiError && error.code === "conflict" && person)
@@ -100,15 +96,28 @@ function usePersonEditor({ person, self, close }: Props) {
 				throw error;
 			}
 		},
-		(saved) => {
+		(saved, finish) => {
 			client.setQueryData(queryKeys.person(saved.id), saved);
-			toast.success(t("people.saved"));
-			if (close) close();
-			else go(saved.isSelf ? "/me" : `/people/${saved.id}`, { replace: true });
+			const href = saved.isSelf ? "/me" : `/people/${saved.id}`;
+			finish(href, () => {
+				toast.success(t("people.saved"));
+				if (close) close();
+				else go(href, { replace: true });
+			});
 		},
 	);
-	const problem = validation(base.edit, edit);
-	const changed = latest ? changedFields(base.edit, snapshot(latest)) : [];
+	// The page header only needs a new back action when the discard decision changes.
+	const dirty = base.edit !== edit;
+	const cancel = useCallback(async () => {
+		if (save.isPending) return;
+		if (dirty && !(await confirm({ title: t("people.discard"), tone: "danger" }))) return;
+		go(back);
+	}, [back, confirm, dirty, go, save.isPending, t]);
+	const problem = validation(edit);
+	const changed = useMemo(
+		() => (latest ? changedFields(base.edit, snapshot(latest)) : []),
+		[base.edit, latest],
+	);
 
 	function reload(latest: PersonDetail) {
 		const next = snapshot(latest);
@@ -123,6 +132,7 @@ function usePersonEditor({ person, self, close }: Props) {
 		title,
 		edit,
 		change,
+		changeRole,
 		back,
 		cancel,
 		online,
@@ -236,50 +246,57 @@ function NameFields({ edit, change }: FieldProps) {
 	);
 }
 
-function EditorRoles({ edit, change }: FieldProps) {
+const EditorRoles = memo(function EditorRoles({
+	roles,
+	change,
+	changeRole,
+}: Pick<PersonEditor, "change" | "changeRole"> & { roles: IdentityEdit[] }) {
 	const t = useT();
 	return (
 		<>
-			{edit.identities.map((role, i) => {
-				const update = (value: typeof role | null) =>
-					change({ identities: updateRole(edit.identities, i, value) });
-				return (
-					<RoleFields
-						key={role.id ?? `role-${i}`}
-						n={i + 1}
-						role={role}
-						patch={(patch) => update({ ...role, ...patch })}
-						remove={() => update(null)}
-					/>
-				);
-			})}
+			{roles.map((role, index) => (
+				<RoleFields
+					key={role.id ?? `role-${index}`}
+					index={index}
+					role={role}
+					update={changeRole}
+				/>
+			))}
 			<Button
 				variant="secondary"
 				leadingIcon={Plus}
-				disabled={edit.identities.length >= 100}
-				onClick={() =>
-					change({ identities: [...edit.identities, newRole(!edit.identities.length)] })
-				}
+				disabled={roles.length >= MAX_ROLES}
+				onClick={() => change({ identities: [...roles, newRole(!roles.length)] })}
 			>
 				{t("people.newRole")}
 			</Button>
 		</>
 	);
-}
+});
 
-function PersonFields({ edit, change }: FieldProps) {
+const PersonalContacts = memo(function PersonalContacts({
+	rows,
+	change,
+}: Pick<PersonEditor, "change"> & { rows: PersonEdit["contacts"] }) {
+	const t = useT();
+	return (
+		<Card>
+			<Contacts
+				label={t("people.contacts")}
+				rows={rows}
+				change={(contacts) => change({ contacts })}
+			/>
+		</Card>
+	);
+});
+
+function PersonFields({ edit, change, changeRole }: FieldProps & Pick<PersonEditor, "changeRole">) {
 	const t = useT();
 	return (
 		<>
 			<NameFields edit={edit} change={change} />
-			<EditorRoles edit={edit} change={change} />
-			<Card>
-				<Contacts
-					label={t("people.contacts")}
-					rows={edit.contacts}
-					change={(contacts) => change({ contacts })}
-				/>
-			</Card>
+			<EditorRoles roles={edit.identities} change={change} changeRole={changeRole} />
+			<PersonalContacts rows={edit.contacts} change={change} />
 			<Card className="grid gap-3">
 				<TextArea
 					label={t("people.note")}
@@ -316,7 +333,7 @@ function Form(props: Props) {
 				{close ? (
 					<FollowFields edit={edit} change={change} />
 				) : (
-					<PersonFields edit={edit} change={change} />
+					<PersonFields edit={edit} change={change} changeRole={editor.changeRole} />
 				)}
 			</fieldset>
 			<div

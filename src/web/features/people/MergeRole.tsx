@@ -98,13 +98,16 @@ export function MergeRole({
 	const kept = person.identities.find((row) => row.id === choice);
 	const merge = useChange(
 		() => peopleApi.mergeRoles(person.id, choice, role.id, person.updatedAt),
-		(result) => {
-			close();
+		(result, finish) => {
 			params.set("mergedRole", result.mergedId);
 			if (result.mergeId) params.set("mergeId", result.mergeId);
 			params.delete("mergeOrg");
 			if (result.organizationMerge) params.set("mergeOrg", result.organizationMerge.keptId);
-			go(`/people/${person.id}?${params}`);
+			const href = `/people/${person.id}?${params}`;
+			finish(href, () => {
+				close();
+				go(href);
+			});
 		},
 	);
 	return (
@@ -172,11 +175,12 @@ export function RoleMergeNotice({ person }: { person: PersonDetail }) {
 	const undo = useChange(
 		(baseUpdatedAt: string) =>
 			peopleApi.undoMergeRoles(person.id, mergedId, baseUpdatedAt, mergeId),
-		() => {
+		(_, finish) => {
 			params.delete("mergedRole");
 			params.delete("mergeId");
 			params.delete("mergeOrg");
-			go(`/people/${person.id}${params.size ? `?${params}` : ""}`, { replace: true });
+			const href = `/people/${person.id}${params.size ? `?${params}` : ""}`;
+			finish(href, () => go(href, { replace: true }));
 		},
 	);
 	if (!mergedId || !mergeId || person.identities.some((row) => row.id === mergedId)) return null;

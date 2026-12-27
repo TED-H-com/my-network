@@ -128,6 +128,9 @@ still store, crop and search cards, read QR codes and enter details yourself.
 - **People and roles.** Many roles per person (up to 100, each with up to 50 current and past titles);
   organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
   contact details per role or per person; tags in five categories plus your own.
+  On desktop, the contact shown beside the list stays in place when rows reorder. Changing the search or
+  filters, or losing that contact from the results, selects the first match again.
+  If a save finishes after you leave the editor, a notification links to the saved record and keeps your current screen open.
   If a shared tag or organization changes your contact while you edit, the editor keeps your draft and flags the conflict.
   On the Tags screen, a rename or category change elsewhere leaves your draft beside the saved version.
   Load that version or overwrite it with your draft. If the tag disappears, you can save the draft as a new tag.

@@ -13,6 +13,7 @@ import { jsonBody, request, requestNoContent } from "../../data/client.ts";
 import { errorText, googleConnectMessages, googleMessages } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
+import { useCurrentScreen } from "../../data/saveCompletion.tsx";
 import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, Checkbox, TextField, useConfirm } from "../../ui/index.ts";
 import { CopyField } from "./Access.tsx";
@@ -27,12 +28,14 @@ function Connect({ state }: { state: GoogleStatus }) {
 	const [clientId, setId] = useState("");
 	const [clientSecret, setSecret] = useState("");
 	const input = state.configured && !clientId && !clientSecret ? null : { clientId, clientSecret };
+	const current = useCurrentScreen();
 	const connect = useAction(async () => {
 		const { url } = await request(
 			"/api/google/start",
 			z.object({ url: z.string() }),
 			jsonBody("POST", input),
 		);
+		if (!current()) return;
 		setId("");
 		setSecret("");
 		window.location.assign(url);

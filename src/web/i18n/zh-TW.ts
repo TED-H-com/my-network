@@ -70,6 +70,7 @@ export const zhTW = {
 		selectPlaceholder: "請選擇…",
 		openMenu: "開啟選單",
 		notifications: "系統通知",
+		viewSaved: "查看儲存結果",
 		searchPlaceholder: "搜尋姓名、組織、職稱或標籤…",
 		emptyTitle: "尚無資料",
 		errorTitle: "無法載入資料",

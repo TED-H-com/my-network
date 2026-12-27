@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Pencil, Plus } from "lucide-react";
 import { useState } from "react";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
 import { type TagSave, tagSaveSchema } from "../../../shared/api.ts";
 import { hasMatchableText } from "../../../shared/bilingual.ts";
 import type { Tag, TagWithCount } from "../../../shared/model.ts";
@@ -115,8 +115,11 @@ function useTagForm({ initial, item, tags, close, reload }: TagFormProps) {
 		set(tagSaveSchema.parse(changed));
 		save.reset();
 	}
-	const remove = useChange(overviewApi.deleteTag, close);
-	const merge = useChange((id: string) => overviewApi.mergeTag(target, id), close);
+	const remove = useChange(overviewApi.deleteTag, (_, _id, finish) => finish("/tags", close));
+	const merge = useChange(
+		(id: string) => overviewApi.mergeTag(target, id),
+		(tag, _id, finish) => finish(`/tags?id=${tag.id}`, close),
+	);
 	const busy = save.isPending || remove.isPending || merge.isPending;
 	const invalid = !tagSaveSchema.safeParse(form).success || !hasMatchableText(form.name);
 	return {
@@ -334,7 +337,12 @@ function TagForm(props: TagFormProps) {
 	);
 }
 
+function showTag(row: HTMLDivElement | null) {
+	row?.scrollIntoView({ block: "center" });
+}
+
 export default function Tags() {
+	const focusId = new URLSearchParams(useSearch()).get("id");
 	const t = useT();
 	usePageHeader({ title: t("nav.tags") });
 	const query = useQuery({ queryKey: queryKeys.tags, queryFn: overviewApi.tags });
@@ -377,7 +385,12 @@ export default function Tags() {
 						/>
 						<div className="divide-y divide-hairline">
 							{group.items.map((item) => (
-								<div key={item.id}>
+								<div
+									key={item.id}
+									ref={item.id === focusId ? showTag : undefined}
+									aria-current={item.id === focusId ? "true" : undefined}
+									className="aria-[current=true]:bg-surface-tint"
+								>
 									<div className="flex items-center gap-2">
 										<Link
 											className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-3 py-2 hover:text-brand-700"
