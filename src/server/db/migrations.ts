@@ -577,5 +577,24 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					await db.schema.alterTable(table).dropColumn("copied_by_merge").execute();
 			},
 		},
+		"0009_google_import": {
+			async up(db) {
+				await db.schema
+					.createTable("google_import")
+					.addColumn("job_id", "text", (c) => c.notNull())
+					.addColumn("position", "integer", (c) => c.primaryKey().notNull())
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("email", "text", (c) => c.notNull())
+					.addColumn("resource_name", "text", (c) => c.notNull().unique())
+					.addColumn("etag", "text", (c) => c.notNull())
+					.addColumn("contact_json", "text", (c) => c.notNull())
+					.addColumn("summary_json", "text", (c) => c.notNull())
+					.addColumn("saved_json", "text")
+					.execute();
+			},
+			async down(db) {
+				await db.schema.dropTable("google_import").execute();
+			},
+		},
 	};
 }

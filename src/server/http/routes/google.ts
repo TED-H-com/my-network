@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { jsonTextSchema } from "../../../shared/api.ts";
+import { googleImportApplySchema, jsonTextSchema } from "../../../shared/api.ts";
 import { AppError } from "../../../shared/errors.ts";
 import {
 	googleClientSchema,
@@ -9,7 +9,14 @@ import {
 } from "../../../shared/google.ts";
 import type { AppContext } from "../../context.ts";
 import { saveSettingForm } from "../../domain/settings.ts";
-import { cancelSend, googleStatus, queueReceive, queueSend } from "../../google/jobs.ts";
+import { googleImportJob, readGooglePreview } from "../../google/import.ts";
+import {
+	cancelSend,
+	googleStatus,
+	queueGoogleImport,
+	queueReceive,
+	queueSend,
+} from "../../google/jobs.ts";
 import {
 	authorizeGoogle,
 	disconnectGoogle,
@@ -68,6 +75,19 @@ export function registerGoogleRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		const input = googleSendAgainSchema.parse(jsonTextSchema.parse(await c.req.text()));
 		return c.json(await sendAgainGoogle(ctx, input));
 	});
+	app.post("/api/google/import/preview", ownerOnly, async (c) =>
+		c.json(await queueGoogleImport(ctx, null), 202),
+	);
+	app.get("/api/google/import/preview", ownerOnly, async (c) =>
+		c.json(await readGooglePreview(ctx.db)),
+	);
+	app.post("/api/google/import/apply", ownerOnly, async (c) => {
+		const input = googleImportApplySchema.parse(jsonTextSchema.parse(await c.req.text()));
+		return c.json(await queueGoogleImport(ctx, input), 202);
+	});
+	app.get("/api/google/import/jobs/:id", ownerOnly, async (c) =>
+		c.json(await googleImportJob(ctx.db, c.req.param("id"))),
+	);
 	app.post("/api/google/receive", ownerOnly, async (c) => c.json(await queueReceive(ctx), 202));
 	app.post("/api/google/send", ownerOnly, async (c) =>
 		c.json(await queueSend(ctx, c.req.query("retry") === "confirmed"), 202),

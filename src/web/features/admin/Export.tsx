@@ -37,7 +37,7 @@ import {
 	useOnline,
 	useStorage,
 } from "./common.tsx";
-import { Importer } from "./Import.tsx";
+import { GoogleImporter, Importer } from "./Import.tsx";
 import { bytes, occupied, pictureStatus, readFilter, uploadError } from "./logic.ts";
 
 function Contacts() {
@@ -344,6 +344,12 @@ export default function Export() {
 	const t = useT();
 	const search = useSearch();
 	usePageHeader({ title: t("nav.export") });
+	if (new URLSearchParams(search).get("import") === "google")
+		return (
+			<Panel title={t("admin.import")} icon={FileUp}>
+				<GoogleImporter />
+			</Panel>
+		);
 	return (
 		<div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[1.25fr_1fr]">
 			<Panel title={t("admin.export")} icon={Contact}>

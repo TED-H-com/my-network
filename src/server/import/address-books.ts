@@ -20,7 +20,7 @@ function entered(value: string): string {
 	return /^0+[/.-]0+[/.-]0+$/.test(value.trim()) ? "" : value;
 }
 
-function addRole(
+export function addRole(
 	contact: ImportedContact,
 	company: string,
 	department: string,

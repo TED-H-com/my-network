@@ -228,6 +228,24 @@ function membershipChanges(mine: Rows, current: Rows, groups: ManagedGroups, pre
 	};
 }
 
+// A merge can add local-only rows among converted entries. The resend
+// comparison starts with just the imported subset, whose indices may differ.
+function resendCarried(key: Field, stored: Agreement, resend: Rows) {
+	if (key === "organizations" || key === "nicknames")
+		return resend[0] ? { 0: resend[0] } : undefined;
+	if (!stored.carried) return;
+	const carried: Carried = {};
+	const remaining = new Set(stored.mine.keys());
+	for (const [i, row] of resend.entries()) {
+		const index = [...remaining].find((j) => equal(stored.mine[j], row));
+		if (index === undefined) continue;
+		remaining.delete(index);
+		const source = stored.carried[index];
+		if (source) carried[i] = source;
+	}
+	return carried;
+}
+
 export function compare(
 	mapped: Mapped,
 	remote: Remote,
@@ -250,10 +268,7 @@ export function compare(
 					...stored,
 					mine: stored.resend,
 					contactIds: undefined,
-					carried:
-						(key === "organizations" || key === "nicknames") && stored.resend[0]
-							? { 0: stored.resend[0] }
-							: undefined,
+					carried: resendCarried(key, stored, stored.resend),
 				}
 			: stored;
 		if (

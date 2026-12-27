@@ -10,6 +10,7 @@ import {
 	googleOptionValuesSchema,
 	googleStatusSchema,
 } from "../../../shared/google.ts";
+import { runGoogleImport } from "../../data/admin.ts";
 import { jsonBody, request, requestNoContent } from "../../data/client.ts";
 import { errorText, googleConnectMessages, googleMessages } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
@@ -319,6 +320,7 @@ export function Google() {
 		queryFn: () => request("/api/google/status", googleStatusSchema),
 		refetchInterval: (q) => (q.state.data?.active ? 1000 : false),
 	});
+	const preview = useAction(() => runGoogleImport(undefined, () => void query.refetch()));
 	const disconnect = useAction(() =>
 		request("/api/google/disconnect", z.object({ revoked: z.boolean() }), post),
 	);
@@ -326,6 +328,7 @@ export function Google() {
 		<Loaded query={query}>
 			{(state) => {
 				const { last, lastReceive } = state;
+				const read = lastReceive?.fullReadAt ? lastReceive : state.unlinkedRead;
 				return (
 					<>
 						<p>{t("admin.googlePrivacy")}</p>
@@ -416,14 +419,6 @@ export function Google() {
 										})}
 									</p>
 									{lastReceive.dailyStopped && <p>{t("admin.googleDailyStopped")}</p>}
-									{lastReceive.fullReadAt && lastReceive.unlinked !== undefined && (
-										<p>
-											{t("admin.googleUnlinked", {
-												count: lastReceive.unlinked,
-												date: timestamp(lastReceive.fullReadAt, language),
-											})}
-										</p>
-									)}
 									{lastReceive.cancelled && <p>{t("admin.googleReceiveCancelled")}</p>}
 									{lastReceive.error && (
 										<p role="alert">
@@ -442,6 +437,35 @@ export function Google() {
 								</>
 							) : (
 								<p>{t("admin.googleNoReceive")}</p>
+							)}
+							{read?.fullReadAt && read.unlinked !== undefined && (
+								<p>
+									{t("admin.googleUnlinked", {
+										count: read.unlinked,
+										date: timestamp(read.fullReadAt, language),
+									})}
+								</p>
+							)}
+							{state.connected && !state.accountMismatch && (
+								<>
+									<Button
+										variant="secondary"
+										loading={preview.isPending}
+										disabled={!online || state.active}
+										onClick={() => preview.mutate()}
+									>
+										{t("admin.preview")}
+									</Button>
+									<Failure error={preview.error} messages={googleMessages} />
+									{state.importPreview && (
+										<Link className="py-2 text-brand-700 underline" href="/export?import=google">
+											{t("admin.googleImportReady", {
+												count: state.importPreview.count,
+												at: timestamp(state.importPreview.at, language),
+											})}
+										</Link>
+									)}
+								</>
 							)}
 							<p>{t("admin.googleStopped", { count: state.stopped })}</p>
 							{state.conflicts > 0 && !state.accountMismatch && (

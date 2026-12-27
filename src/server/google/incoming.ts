@@ -188,7 +188,7 @@ const typeLabels: Record<ContactField, Record<string, string[]>> = {
 	},
 };
 
-function contactValue(key: ContactField, row: Fields, language: Mapped["language"]) {
+export function contactValue(key: ContactField, row: Fields, language: Mapped["language"]) {
 	const raw = typeof row.type === "string" ? row.type : "";
 	const labels = typeLabels[key];
 	const label = Object.hasOwn(labels, raw)

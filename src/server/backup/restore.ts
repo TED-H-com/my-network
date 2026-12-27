@@ -85,6 +85,7 @@ async function applyRows(
 		// Blob uploads can take time. Recheck inside the transaction and never
 		// issue a blanket delete against a contact table, even when empty.
 		await requireEmpty(tx, options.signal);
+		await tx.deleteFrom("google_import").execute();
 		const reconcileSettings = await options.prepareSettings?.(tx);
 		for (const { name } of BACKUP_TABLES.toReversed()) {
 			checkCancelled(options.signal);

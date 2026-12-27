@@ -59,6 +59,10 @@ const SCHEMAS = {
 		pending: z.number().default(0),
 		last: googleResultSchema.nullable().default(null),
 		lastReceive: googleReceiveSchema.optional(),
+		unlinkedRead: googleReceiveSchema
+			.pick({ unlinked: true, fullReadAt: true })
+			.required()
+			.optional(),
 		syncToken: z.string().optional(),
 		syncParams: z.string().optional(),
 		dailyDay: z.string().optional(),

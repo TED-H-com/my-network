@@ -75,7 +75,8 @@ function checkSize(items: unknown[]) {
 }
 
 // One access token per run. Only the encrypted refresh token survives the run.
-export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
+export function peopleApi(ctx: AppContext, signal?: AbortSignal, includeBirthdays = false) {
+	const personFields = includeBirthdays ? `${readMask},birthdays` : readMask;
 	let access: string | undefined;
 	async function authenticate() {
 		access ??= await refreshGoogle(ctx, signal);
@@ -118,7 +119,7 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 	// or duplicate responses must never be mistaken for a deleted contact.
 	async function get(names: string[]) {
 		checkSize(names);
-		const params = new URLSearchParams({ personFields: readMask, sources: sources[0] });
+		const params = new URLSearchParams({ personFields, sources: sources[0] });
 		for (const name of names) params.append("resourceNames", name);
 		const result = await request(`people:batchGet?${params}`);
 		const responses = asArray(result.responses);
@@ -145,6 +146,7 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 		get,
 		async connections(syncToken?: string, pageToken?: string) {
 			const params = new URLSearchParams(connectionParams);
+			params.set("personFields", personFields);
 			if (syncToken) params.set("syncToken", syncToken);
 			if (pageToken) params.set("pageToken", pageToken);
 			const page = await request(`people/me/connections?${params}`);

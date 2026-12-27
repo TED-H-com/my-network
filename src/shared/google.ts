@@ -92,6 +92,8 @@ export const googleStatusSchema = z.object({
 	options: googleOptionsSchema,
 	pending: z.number(),
 	active: z.boolean(),
+	importPreview: z.object({ count: z.number(), at: z.string() }).optional(),
+	unlinkedRead: z.object({ unlinked: z.number(), fullReadAt: z.string() }).optional(),
 	stopped: z.number(),
 	stoppedContacts: z
 		.array(

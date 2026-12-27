@@ -31,11 +31,11 @@ it.each([
 		expect(edit.write?.conflict).toBe(conflict);
 	},
 );
-it("rewrites the language of an agreed address without losing its city", () => {
+it("rewrites the language of an agreed address without retaining stale parts", () => {
 	const google = [{ ...old, city: "Taipei" }];
 	const before = { mine: [old], google, contactIds };
 	const switched = entryChanges("addresses", [next], google, "TW", before, [old], contactIds);
-	expect(switched.write?.outgoing).toEqual([{ ...next, city: "Taipei" }]);
+	expect(switched.write?.outgoing).toEqual([next]);
 	expect(switched.write?.conflict).toBe(false);
 });
 
@@ -53,8 +53,8 @@ it("matches a street-only address without disturbing a city-only row", () => {
 	const city = { city: "Taichung" };
 	const street = { streetAddress: old.streetAddress, city: "Taipei" };
 	const result = entryChanges("addresses", [work], [city, street], "TW");
-	expect(result.write?.outgoing).toEqual([city, { ...work, city: "Taipei" }]);
-	expect(result.write?.pairs).toEqual([{ found: street, next: { ...work, city: "Taipei" } }]);
+	expect(result.write?.outgoing).toEqual([city, work]);
+	expect(result.write?.pairs).toEqual([{ found: street, next: work }]);
 });
 
 it("matches short phone codes verbatim and leaves a missing value alone", () => {
@@ -132,7 +132,7 @@ it("accepts matching type edits and matching additions without a write", () => {
 
 it("asks before relabeling a Google-only address added here with a different type", () => {
 	const found = { ...old, city: "Taipei" };
-	const proposed = { ...work, city: "Taipei" };
+	const proposed = work;
 	const result = entryChanges("addresses", [work], [found], "TW", { mine: [], google: [] });
 	expect(result.write).toEqual({
 		outgoing: [proposed],

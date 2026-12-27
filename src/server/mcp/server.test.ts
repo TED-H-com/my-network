@@ -25,8 +25,10 @@ import { confirmCard } from "../domain/confirm.ts";
 import { getPerson, markContacted, savePerson } from "../domain/people.ts";
 import * as reads from "../domain/people-read.ts";
 import { openReviewItem } from "../domain/review.ts";
+import { writeSetting } from "../domain/settings.ts";
 import { googleWorker } from "../google/jobs.ts";
 import { enqueueJob } from "../jobs/queue.ts";
+import { encryptSecret } from "../secrets.ts";
 import { createMcpServer } from "./server.ts";
 
 const tag = { name: "Friends", category: "custom" };
@@ -157,6 +159,37 @@ describe("address book MCP tools", () => {
 		});
 	});
 
+	it("shows only count and time for a pending Google import in MCP", async () => {
+		const at = ctx.now().toISOString();
+		await ctx.db
+			.insertInto("google_import")
+			.values({
+				job_id: "preview",
+				position: 1,
+				created_at: at,
+				email: "owner@example.test",
+				resource_name: "people/private",
+				etag: "original",
+				contact_json: '{"note":"PrivatePreview"}',
+				summary_json: "{}",
+				saved_json: null,
+			})
+			.execute();
+		const client = await connect();
+		const statusForAccount = () => read(client, "get_google_sync_status");
+		expect(await statusForAccount()).not.toHaveProperty("importPreview");
+		const auth = {
+			clientEncrypted: encryptSecret(ctx.masterKey, "test-client"),
+			refreshEncrypted: encryptSecret(ctx.masterKey, "test-refresh"),
+			reconnect: false,
+		};
+		await writeSetting(ctx.db, at, "googleAuth", { ...auth, email: "other@example.test" });
+		expect(await statusForAccount()).not.toHaveProperty("importPreview");
+		await writeSetting(ctx.db, at, "googleAuth", { ...auth, email: "owner@example.test" });
+		const status = await statusForAccount();
+		expect(status).toMatchObject({ importPreview: { count: 1, at } });
+		expect(JSON.stringify(status)).not.toMatch(/PrivatePreview|people\/private/);
+	});
 	it("counts stopped Google contacts without exposing their links in MCP status", async () => {
 		await ctx.db
 			.insertInto("google_link")
