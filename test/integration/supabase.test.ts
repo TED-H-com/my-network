@@ -212,6 +212,7 @@ async function fill(ctx: AppContext): Promise<{ cardId: string }> {
 			etag: "rev1",
 			baseline_json: JSON.stringify({ names: { mine: [], google: [], updateTime: at } }),
 			deleted_in_google: 1,
+			keep_after_merge: 0,
 			last_synced_at: at,
 			last_error: "",
 		})

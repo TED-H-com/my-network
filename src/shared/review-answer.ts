@@ -18,6 +18,11 @@ export const reviewAnswerSchema = z.discriminatedUnion("action", [
 		decision: z.enum(["stop", "recreate"]),
 		resourceName: z.string(),
 	}),
+	z.object({
+		action: z.literal("google_merged"),
+		decision: z.enum(["delete", "keep", "later"]),
+		hash: z.string(),
+	}),
 	z.object({ action: z.literal("dismiss") }),
 	/** `field_uncertain`: the owner checked the values (and corrected the person if needed). */
 	z.object({ action: z.literal("checked") }),

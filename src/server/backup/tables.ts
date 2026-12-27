@@ -14,6 +14,7 @@ export const BACKUP_COLUMNS = {
 		"etag",
 		"baseline_json",
 		"deleted_in_google",
+		"keep_after_merge",
 		"last_synced_at",
 		"last_error",
 	],

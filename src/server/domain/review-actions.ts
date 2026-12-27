@@ -5,6 +5,7 @@ import type {
 	TagSuggestionPayload,
 } from "../../shared/review.ts";
 import type { ReviewAnswer, ReviewAnswerResult, ReviewList } from "../../shared/review-answer.ts";
+import { isGoogleReview } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
 import { inChunks } from "../db/util.ts";
@@ -47,7 +48,7 @@ export async function answerReviewItem(
 	const row = await getReviewRow(ctx.db, itemId);
 	if (row.status !== "open") throw new AppError("conflict", "This question is already answered");
 
-	if (row.kind === "google_conflict" || row.kind === "google_deleted") {
+	if (isGoogleReview(row.kind)) {
 		if (actor !== "owner")
 			throw new AppError("forbidden", "Only the owner can answer Google questions.");
 		if (answer.action !== row.kind) refuse(row, answer.action);

@@ -296,6 +296,9 @@ When edits conflict, Review shows what **Send mine** would change. **Keep Google
 until you edit that entry here again. **Decide later** keeps
 the question open and skips the person on subsequent sends. Matching edits need no decision.
 
+After you merge two people linked to different Google contacts, the next send asks in Review whether to delete
+the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion.
+
 If a linked contact disappears from Google, choose **Keep here and stop sending** or **Create again at the
 next send**. Both keep the person here. Archiving, deleting or deselecting a person here stops sends and
 leaves the Google contact in place.

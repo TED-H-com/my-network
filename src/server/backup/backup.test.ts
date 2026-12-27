@@ -176,6 +176,7 @@ async function seed() {
 			etag: "rev1",
 			baseline_json: JSON.stringify({ names: { mine: [], google: [], updateTime: at } }),
 			deleted_in_google: 1,
+			keep_after_merge: 1,
 			last_synced_at: at,
 			last_error: "",
 		})

@@ -332,3 +332,89 @@ test("shows stopped contacts, previews both outcomes and resumes from Settings a
 	await page.goto(settings);
 	await expect(page.getByText("Stopped 0", { exact: true })).toBeVisible();
 });
+
+test("reviews extra Google contacts in both languages, keeps one and confirms deleting the other", async ({
+	installation,
+	page,
+}) => {
+	const { api, mock } = installation;
+	const { google } = mock.control;
+	async function add(latin: string) {
+		const result = await api.post("/api/people", {
+			data: { edit: person({ latin }), baseUpdatedAt: null },
+		});
+		return personDetailSchema.parse(await result.json());
+	}
+	const kept = await add("Alex");
+	const first = await add("Taylor");
+	const second = await add("Sam");
+	await page.goto("/settings?section=google");
+	const section = page.getByRole("region", { name: "Google 聯絡人" });
+	await section.getByLabel("OAuth 用戶端 ID").fill("browser-client");
+	await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
+	await section.getByRole("button", { name: "連結 Google", exact: true }).click();
+	const send = section.getByRole("button", { name: "立即傳送" });
+	await send.click();
+	await expect(section.getByText(/新增 3 · 更新 0/)).toBeVisible();
+	for (const person of [first, second]) {
+		const result = await api.post(`/api/people/${kept.id}/merge`, {
+			data: { mergedId: person.id },
+		});
+		expect(result.status()).toBe(200);
+	}
+	const entry = [...google.contacts].find(([, fields]) =>
+		JSON.stringify(fields.names).includes("Taylor"),
+	);
+	if (!entry) throw new Error("Missing Taylor");
+	google.edit(entry[0], {
+		phoneNumbers: [{ value: "555-0199" }],
+		biographies: [{ value: "Google-only details" }],
+	});
+	await send.click();
+	await section.getByRole("link", { name: "查看 Google 待確認項目（2）" }).click();
+	const card = page.getByRole("article").filter({ hasText: "Google-only details" });
+	const dialog = page.getByRole("dialog");
+	await expect(card).toContainText("「Taylor」已併入「Alex」");
+	await expect(card).toContainText("內容 · 555-0199");
+	await expect(card.getByRole("button", { name: "在 Google 保留這筆聯絡人" })).toBeVisible();
+	await expect(card.getByRole("button", { name: "稍後決定" })).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+	await card.getByRole("button", { name: "在 Google 刪除這筆聯絡人" }).click();
+	await expect(dialog).toContainText(
+		"這會刪除 Google 中多出來的那筆聯絡人。「我的人脈」會保留所有資料。",
+	);
+	await expectNoHorizontalOverflow(page);
+	await dialog.getByRole("button", { name: "取消", exact: true }).click();
+	expect(google.contacts.size).toBe(3);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	await page.reload();
+	await expect(card).toContainText("You merged “Taylor” into “Alex”");
+	await expect(card).toContainText("Value · 555-0199");
+	await card.getByRole("button", { name: "Decide later" }).click();
+	await expect(card.getByText("Kept in Review for later.")).toBeVisible();
+	await page
+		.getByRole("article")
+		.filter({ hasText: "“Sam”" })
+		.getByRole("button", { name: "Keep it in Google" })
+		.click();
+	await expect(page.getByRole("article")).toHaveCount(1);
+	expect(google.contacts.size).toBe(3);
+	await expectNoHorizontalOverflow(page);
+	const remove = "Delete it in Google";
+	await card.getByRole("button", { name: remove }).click();
+	await expect(dialog).toContainText(
+		"This deletes the extra contact in Google. My Network keeps all its data.",
+	);
+	await expectNoHorizontalOverflow(page);
+	await dialog.getByRole("button", { name: remove }).click();
+	await expect(card).toHaveCount(0);
+	expect(google.contacts.has(entry[0])).toBe(false);
+	expect(google.contacts.size).toBe(2);
+	await page.goto(`/people/${first.id}`);
+	await page.getByRole("button", { name: "Undo merge" }).click();
+	await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+	await expect(
+		page.getByText(/The next send that includes this person will create a new Google contact/),
+	).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+});

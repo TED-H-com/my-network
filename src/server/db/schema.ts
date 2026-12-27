@@ -368,6 +368,7 @@ export interface GoogleLinkTable {
 	etag: string;
 	baseline_json: string;
 	deleted_in_google: Flag;
+	keep_after_merge: Flag;
 	last_synced_at: string;
 	last_error: string;
 }
