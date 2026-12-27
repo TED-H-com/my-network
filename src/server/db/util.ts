@@ -54,12 +54,23 @@ export function isPostgres(db: Queryable): boolean {
 	return db.getExecutor().adapter instanceof PostgresAdapter;
 }
 
-/**
- * Serialize startup work before it reads the state it may change. Postgres takes
- * the installation's advisory lock at BEGIN. SQLite's default BEGIN is deferred,
- * and two processes cannot both upgrade their read snapshots to writers.
- */
-export async function startupTransaction<T>(db: Db, work: (tx: Db) => Promise<T>): Promise<T> {
+/** For requests and background jobs. Wait at most one SQLite busy timeout before reading. */
+export function writeTransaction<T>(db: Db, work: (tx: Db) => Promise<T>): Promise<T> {
+	return lockBeforeReading(db, work, "bounded");
+}
+
+/** Only before serving requests. Wait out even a large rebuild in another process. */
+export function startupTransaction<T>(db: Db, work: (tx: Db) => Promise<T>): Promise<T> {
+	return lockBeforeReading(db, work, "unlimited");
+}
+
+// Postgres takes the installation's advisory lock at BEGIN. SQLite's default BEGIN is
+// deferred, and two processes cannot both upgrade their read snapshots to writers.
+async function lockBeforeReading<T>(
+	db: Db,
+	work: (tx: Db) => Promise<T>,
+	wait: "bounded" | "unlimited",
+): Promise<T> {
 	if (isPostgres(db)) return db.transaction().execute(work);
 	return db.connection().execute(async (connection) => {
 		for (;;) {
@@ -67,8 +78,8 @@ export async function startupTransaction<T>(db: Db, work: (tx: Db) => Promise<T>
 				await sql`begin immediate`.execute(connection);
 				break;
 			} catch (error) {
-				// A large rebuild in another process may outlast SQLite's busy timeout.
-				if ((error as NodeJS.ErrnoException).code !== "SQLITE_BUSY") throw error;
+				if (wait === "bounded" || (error as NodeJS.ErrnoException).code !== "SQLITE_BUSY")
+					throw error;
 				await delay(50);
 			}
 		}
