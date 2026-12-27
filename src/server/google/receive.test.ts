@@ -625,7 +625,8 @@ it("rejects a different account and forgets the receive result and token on star
 });
 it("shares the send lease and cancels during the first page without advancing the token", async () => {
 	const { ctx, control } = await setup();
-	control.enqueue({}, { delayMs: 180 });
+	// The busy check and the cancel must land while the first page is in flight, even on a slow runner.
+	control.enqueue({}, { delayMs: 1_000 });
 	const task = receive();
 	await waitFor(() => control.requests.some((r) => r.path === path));
 	await expect(exclusiveGoogle(ctx, async () => {})).rejects.toMatchObject({
