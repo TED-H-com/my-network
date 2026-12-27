@@ -20,7 +20,7 @@ import {
 	scanUrl,
 } from "../../data/admin.ts";
 import { ApiError } from "../../data/client.ts";
-import { translate } from "../../i18n/index.tsx";
+import { timestamp, translate } from "../../i18n/index.tsx";
 import {
 	aiDraft,
 	aiForm,
@@ -36,7 +36,6 @@ import {
 	pictureStatus,
 	readFilter,
 	roleName,
-	timestamp,
 	uploadError,
 } from "./logic.ts";
 
