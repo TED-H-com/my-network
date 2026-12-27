@@ -78,6 +78,50 @@ describe("errorFromResponse", () => {
 });
 
 describe("session generations", () => {
+	async function newTab() {
+		vi.resetModules();
+		return import("./client.ts");
+	}
+
+	it("accepts a later sign-out from a less active tab when storage is blocked", async () => {
+		vi.stubGlobal("window", {
+			get localStorage() {
+				throw new DOMException("Storage blocked", "SecurityError");
+			},
+		});
+		const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+		const quiet = await newTab();
+		const active = await newTab();
+		for (let i = 0; i < 3; i++) active.advanceSession();
+		clock.mockReturnValue(2000);
+		const message = { type: SESSION_ENDED, generation: quiet.advanceSession() };
+		expect(active.acceptSessionEnd(message)).toBe(SESSION_ENDED);
+	});
+
+	it("a newly opened tab inherits the sign-in that retired an earlier request", async () => {
+		const storage = new Map<string, string>();
+		const events = new EventTarget();
+		const expire = vi.fn();
+		events.addEventListener(SESSION_EXPIRED, expire);
+		vi.stubGlobal(
+			"window",
+			Object.assign(events, {
+				localStorage: {
+					getItem: (key: string) => storage.get(key) ?? null,
+					setItem: (key: string, value: string) => storage.set(key, value),
+				},
+			}),
+		);
+		const original = await newTab();
+		vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+		const pending = original.requestNoContent("/api/logout", { method: "POST" });
+		const signedIn = original.advanceSession();
+		await expect(pending).rejects.toMatchObject({ status: 401 });
+		expect(expire).not.toHaveBeenCalled();
+		const opened = await newTab();
+		expect(opened.sessionGeneration()).toBe(signedIn);
+	});
+
 	it("a successful login retires pending requests but a current 401 still signals expiry", async () => {
 		const events = new EventTarget();
 		const expire = vi.fn();

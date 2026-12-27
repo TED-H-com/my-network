@@ -33,6 +33,90 @@ async function resume(page: Page) {
 	await expect(login(page)).toBeHidden();
 }
 
+async function focusAfterMinute(page: Page) {
+	await page.clock.fastForward(61_000);
+	await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+}
+
+// Let the server answer under the old session, then deliver that answer after sign-in.
+async function holdReply(page: Page, path: string, start: () => Promise<void>) {
+	let hold!: (route: Route) => void;
+	const pending = new Promise<Route>((resolve) => {
+		hold = resolve;
+	});
+	await page.route(path, (route) => hold(route), { times: 1 });
+	await start();
+	const route = await pending;
+	const response = await route.fetch();
+	const deliver = async () => {
+		const delivered = page.waitForResponse(path);
+		await route.fulfill({ response });
+		await (await delivered).finished();
+	};
+	return { response, deliver };
+}
+
+async function saveDraft(page: Page, name: string) {
+	await expect(nameField(page)).toHaveValue(name);
+	await button(page, "儲存").click();
+	await expect(page.getByText("已儲存", { exact: true })).toBeVisible();
+}
+
+test("a late signed-out check cannot undo a successful sign-in", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await context.clearCookies();
+	await page.clock.install();
+	await page.goto("/people/new");
+	await expect(login(page)).toBeVisible();
+	const check = await holdReply(page, "**/api/session", () => focusAfterMinute(page));
+	expect(await check.response.json()).toMatchObject({ authenticated: false });
+	await resume(page);
+	await nameField(page).fill("After sign-in");
+	await check.deliver();
+	await saveDraft(page, "After sign-in");
+});
+
+test("a focus check that finds a sign-in retires an earlier login 401", async ({
+	page,
+	context,
+	installation: { api },
+}) => {
+	await context.clearCookies();
+	await page.clock.install();
+	await page.goto("/people/new");
+	await page.getByLabel(/^通行密語/).fill("incorrect passphrase");
+	const refused = await holdReply(page, "**/api/login", () => button(page, "登入").click());
+	expect(refused.response.status()).toBe(401);
+	// Another tab signed in. This tab learns about it only through GET /api/session.
+	await context.addCookies((await api.storageState()).cookies);
+	await focusAfterMinute(page);
+	await nameField(page).fill("After focus");
+	await refused.deliver();
+	await saveDraft(page, "After focus");
+});
+
+test("an unrelated broadcast leaves the signed-in draft editable", async ({
+	page,
+	installation: _installation,
+}) => {
+	await draft(page, "Still editing");
+	await page.evaluate(async () => {
+		const sender = new BroadcastChannel("my-network-session-ended");
+		const observer = new BroadcastChannel(sender.name);
+		const delivered = new Promise<void>((resolve) => {
+			observer.onmessage = () => resolve();
+		});
+		sender.postMessage({ type: "refresh", generation: Date.now() });
+		await delivered;
+		observer.close();
+		sender.close();
+	});
+	await saveDraft(page, "Still editing");
+});
+
 test("an old 401 fails the original save without expiring either recovered tab", async ({
 	page,
 	context,
@@ -112,6 +196,58 @@ test("expiry cancels the discard prompt and a new confirmation discards the draf
 	await button(page, "取消").click();
 	await dialog.getByRole("button", { name: "確認", exact: true }).click();
 	await expect(page).toHaveURL("/people");
+});
+
+async function announceUpdate(page: Page) {
+	await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+	await page.evaluate(async () => {
+		const registration = await navigator.serviceWorker.ready;
+		const worker = new EventTarget();
+		Object.defineProperty(registration, "installing", { value: worker, configurable: true });
+		registration.dispatchEvent(new Event("updatefound"));
+		Object.assign(worker, { state: "installed" });
+		worker.dispatchEvent(new Event("statechange"));
+	});
+}
+
+test("a replacement update notice does not inherit the previous reload button's focus", async ({
+	page,
+	installation: _installation,
+}) => {
+	await draft(page, "Before update");
+	await announceUpdate(page);
+	const reload = button(page, "重新整理");
+	await reload.focus();
+	await expect(reload).toBeFocused();
+	// Both notices use the same ID. Enter must not activate a different update.
+	await announceUpdate(page);
+	await expect(reload).not.toBeFocused();
+	await expect(reload).toBeVisible();
+});
+
+test("a sticky update notice survives expiry and resume until dismissed", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await page.clock.install();
+	await draft(page, "Before update");
+	await announceUpdate(page);
+	const notice = page.getByText("有新版本，重新整理以更新", { exact: true });
+	await page.clock.fastForward(10_000);
+	await expect(notice).toBeVisible();
+	await expire(await context.newPage());
+	await expect(login(page)).toBeVisible();
+	await page.clock.fastForward(10_000);
+	await resume(page);
+	await expect(nameField(page)).toHaveValue("Before update");
+	await page.clock.fastForward(10_000);
+	await expect(notice).toBeVisible();
+	await page
+		.getByRole("region", { name: "系統通知" })
+		.getByRole("button", { name: "關閉" })
+		.click();
+	await expect(notice).toBeHidden();
 });
 
 test("a success toast uses only its remaining visible time after sign-in", async ({

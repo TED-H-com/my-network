@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { inspection } from "../../../../test/helpers/backup.ts";
 import {
 	type AiSettingsView,
 	aiBaseSchema,
@@ -14,10 +15,7 @@ import {
 	cardPreview,
 	digitalUrl,
 	exportUrl,
-	type Inspection,
-	inspectBackup,
 	previewImport,
-	restoreBackup,
 	scanUrl,
 } from "../../data/admin.ts";
 import { ApiError } from "../../data/client.ts";
@@ -450,21 +448,7 @@ it("sends the original import file, encoding, digest and explicit decisions", as
 	expect((await applyImport(file, preview, [decision(row)])).created[0]?.personId).toBe("a");
 	expect(() => applyImport(file, preview, [decision(row), decision(row)])).toThrow();
 });
-const inspection: Inspection = {
-	manifest: {
-		format: "my-network-backup",
-		version: 1,
-		createdAt: "2026-01-01T00:00:00Z",
-		appVersion: "1",
-		schemaVersion: "1",
-		tables: [],
-		blobs: { count: 0, bytes: 0 },
-		missingBlobs: [],
-		picturesIncluded: false,
-	},
-	uploadId: "a".repeat(22),
-	expiresAt: "2026-01-01T01:00:00Z",
-};
+
 it("checks dashboard counts and preserves explicitly excluded pictures", () => {
 	const counts = { people: 0, cards: 0, organizations: 0, tags: 4, peopleWithFace: 0 };
 	expect(occupied({ counts, self: null })).toBe(false);
@@ -534,67 +518,6 @@ it("explains newer and unknown backup schemas in both languages", () => {
 		expect(message("backup_newer")).toContain(language === "en" ? "newer" : "較新版");
 		expect(message("backup_unknown_schema")).toContain(language === "en" ? "unknown" : "無法辨識");
 	}
-});
-it("stages the file with progress and commits via JSON without uploading a second time", async () => {
-	const input = {
-		signal: new AbortController().signal,
-		file: new File(["abc"], "test.zip"),
-		progress: vi.fn(),
-	};
-	class UploadRequest {
-		status = 200;
-		response = {
-			...inspection.manifest,
-			uploadId: inspection.uploadId,
-			expiresAt: inspection.expiresAt,
-			upgradeTo: "2",
-		};
-		upload: { onprogress?: (event: Partial<ProgressEvent>) => void } = {};
-		onload?: () => void;
-		onloadend?: () => void;
-		open(method: string, path: string) {
-			expect([method, path]).toEqual(["POST", "/api/backup/inspect"]);
-		}
-		send(body: FormData) {
-			expect(body.get("backup")).toBe(input.file);
-			this.upload.onprogress?.({ lengthComputable: true, loaded: 5, total: 10 });
-			this.onload?.();
-			this.onloadend?.();
-		}
-	}
-	vi.stubGlobal("XMLHttpRequest", UploadRequest);
-	const staged = await inspectBackup(input);
-	expect(staged).toMatchObject({
-		uploadId: inspection.uploadId,
-		expiresAt: inspection.expiresAt,
-		upgradeTo: "2",
-		manifest: { schemaVersion: "1" },
-	});
-	expect(input.progress).toHaveBeenCalledWith(50);
-	const report = {
-		createdAt: inspection.manifest.createdAt,
-		appVersion: "1",
-		rows: { person: 1 },
-		blobsWritten: 0,
-		blobsSkipped: 0,
-		missingBlobs: 0,
-		picturesIncluded: false,
-		aiKeyCleared: true,
-		googleCredentialsCleared: false,
-	};
-	const send = vi.fn(async () => Response.json(report));
-	vi.stubGlobal("fetch", send);
-	expect(await restoreBackup(input, staged)).toEqual(report);
-	expect(send).toHaveBeenCalledWith(
-		"/api/backup/restore",
-		expect.objectContaining({
-			body: JSON.stringify({ uploadId: inspection.uploadId }),
-			method: "POST",
-		}),
-	);
-	await expect(inspectBackup({ ...input, signal: AbortSignal.abort() })).rejects.toMatchObject({
-		name: "AbortError",
-	});
 });
 it("decodes preview overflow and surfaces HTTP errors", async () => {
 	vi.stubGlobal(

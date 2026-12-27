@@ -506,6 +506,27 @@ test("keyword and billed search handoff, organization matches and removable hist
 	expect(new URL(page.url()).searchParams.get("ask")).toBe("測試工廠有誰");
 });
 
+test("a failed preview clears when the owner chooses another face photo", async ({
+	page,
+	installation: { api },
+}) => {
+	const state = (await dashboard(api)).faceState;
+	test.skip(state === "off" || state === "missing", "The local face models are not installed");
+	await page.goto("/search");
+	const picker = page.locator("input[capture]");
+	const preview = page.getByRole("img", { name: "比對照片" });
+	await picker.setInputFiles("test/fixtures/faces/sun-yat-sen-1.jpg");
+	// Only the browser preview failed. The server can still recognize the photo.
+	await preview.dispatchEvent("error");
+	const error = page.getByText("瀏覽器無法顯示照片，請選擇其他檔案。");
+	await expect(error).toBeVisible();
+	await picker.setInputFiles("test/fixtures/faces/sun-yat-sen-2.jpg");
+	await expect(error).toBeHidden();
+	await expect(preview).toBeVisible();
+	await preview.evaluate((image: HTMLImageElement) => image.decode());
+	await expect(page.getByRole("heading", { name: "人臉 1" })).toBeVisible();
+});
+
 test("find an assigned face with a different portrait", async ({ page, installation: { api } }) => {
 	const state = (await dashboard(api)).faceState;
 	test.skip(state === "off" || state === "missing", "The local face models are not installed");
