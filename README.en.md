@@ -345,8 +345,9 @@ Keys belong in `.env`, which is git-ignored. An AI key entered in the settings s
   IP address. Each recognised browser has its own limit of 10, even when the shared limits are reached. Setup and
   sign-in issue a signed device cookie valid for 365 days. It survives sign-out and passphrase changes, grants no
   access on its own and is invalidated by `mynetwork passphrase reset`.
-- Cross-site requests are refused (Fetch Metadata and Origin checks); responses carry a strict Content Security
-  Policy and refuse framing.
+- Sign-out clears cached personal data and recent searches. Unsent captures stay on the device for upload after the next sign-in.
+- Cross-site requests are refused (Fetch Metadata and Origin checks). Every response has a Content Security Policy that blocks framing. PDFs use only this restriction so the browser viewer works.
+- Changing the AI provider or server address removes its saved key unless you supply a replacement in the same save.
 - The container runs as an unprivileged user, publishes on `127.0.0.1` by default, and stops cleanly on SIGTERM.
 - Report a vulnerability privately through GitHub's security advisories for this repository.
 

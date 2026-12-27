@@ -14,6 +14,7 @@ import {
 	jsonTextSchema,
 	preferencesInputSchema,
 	preferencesSchema,
+	sameAiServer,
 	settingsSchema,
 } from "../../../shared/api.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
@@ -37,24 +38,26 @@ const aiModels = Object.fromEntries(
 	]),
 );
 
-/** Environment-controlled installations ignore the submitted provider, URL and key altogether. */
-async function listingSettings(ctx: AppContext, input: AiModelsInput) {
-	const env = ctx.config.ai;
-	if (env.provider !== null) {
-		return { provider: env.provider, baseUrl: env.baseUrl, apiKey: env.apiKey ?? "" };
+const checkInput = aiModelsInputSchema.extend({
+	model: aiSettingsInputSchema.shape.model.optional(),
+});
+
+/** Empty checks use the saved configuration. Environment settings always win. */
+async function connectionSettings(
+	ctx: AppContext,
+	input?: AiModelsInput & { model?: string | undefined },
+) {
+	if (!input || ctx.config.ai.provider !== null) {
+		const settings = await resolveLlmSettings(ctx);
+		if (!settings) throw new AppError("not_configured", "Choose an AI provider first");
+		return settings;
 	}
-	if (input.apiKey !== null) return { ...input, apiKey: input.apiKey };
+	if (input.apiKey !== null) return { ...input, model: input.model ?? "", apiKey: input.apiKey };
 	const stored = await resolveLlmSettings(ctx);
-	if (stored?.provider !== input.provider) {
-		throw badRequest(
-			"Enter an API key for this provider. The saved key belongs to a different provider.",
-		);
+	if (!stored || !sameAiServer(stored, input)) {
+		throw badRequest("Enter an API key for the new provider or server address.");
 	}
-	// The same provider can point at different servers. Keep a saved key at its own endpoint.
-	if (input.baseUrl !== null && input.baseUrl.replace(/\/+$/, "") !== stored.baseUrl) {
-		throw badRequest("Enter an API key for the new server address.");
-	}
-	return stored;
+	return { ...stored, model: input.model ?? stored.model };
 }
 
 export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
@@ -124,7 +127,7 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 
 	app.post("/api/settings/ai/models", ownerOnly, async (c) => {
 		const input = aiModelsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
-		const settings = await listingSettings(ctx, input);
+		const settings = await connectionSettings(ctx, input);
 		const llm = meteredLLM(ctx, "models", {
 			...settings,
 			// The factory requires a model for diagnostics. Listing never sends it upstream.
@@ -143,8 +146,9 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 	});
 
 	app.post("/api/settings/ai/check", ownerOnly, async (c) => {
-		const settings = await resolveLlmSettings(ctx);
-		if (settings === null) throw new AppError("not_configured", "Choose an AI provider first");
+		const body = await c.req.text();
+		const input = body === "" ? undefined : checkInput.parse(jsonTextSchema.parse(body));
+		const settings = await connectionSettings(ctx, input);
 		const llm = meteredLLM(ctx, "probe", { ...settings, timeoutMs: 30_000, maxRetries: 0 });
 		const started = ctx.now().getTime();
 		const { signal } = c.req.raw;

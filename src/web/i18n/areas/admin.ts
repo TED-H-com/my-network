@@ -69,6 +69,7 @@ export const adminZh = {
 	noModelMatches: "找不到符合的模型",
 	modelTooLong: "模型 ID 不可超過 200 個字元。",
 	base: "服務網址",
+	addressWarning: "儲存新網址會移除原有的 API 金鑰。若新伺服器需要金鑰，請在儲存前輸入。",
 	invalidUrl: "請輸入完整的 HTTP 或 HTTPS 網址。",
 	key: "API 金鑰",
 	configured: "已設定",
@@ -167,6 +168,7 @@ export const adminZh = {
 	fileSize: "檔案大小",
 	free: "剩餘空間",
 	max: "單張照片上限",
+	unsent: "尚有 {count} 張名片未上傳，會保留在這部裝置上，直到下次登入並完成上傳。",
 	signout: "在這部裝置上結束登入，下次使用需重新登入。",
 	tooLarge: "檔案太大。伺服器上限為 {limit}。",
 	large: "檔案超過伺服器上限。",
@@ -401,6 +403,8 @@ export const adminEn = {
 	noModelMatches: "No matching models",
 	modelTooLong: "Model IDs must be 200 characters or fewer.",
 	base: "Base URL",
+	addressWarning:
+		"Saving a new server address removes the saved API key. If the new server needs a key, enter it before saving.",
 	invalidUrl: "Enter an HTTP or HTTPS URL.",
 	key: "API key",
 	configured: "Configured",
@@ -505,6 +509,8 @@ export const adminEn = {
 	fileSize: "File size",
 	free: "Free space",
 	max: "Photo size limit",
+	unsent:
+		"Unsent cards ({count}) will stay on this device until you sign in again and they finish uploading.",
 	signout: "You’ll need to sign in again on this device.",
 	tooLarge: "This upload exceeds the server limit of {limit}.",
 	large: "The file exceeds the server limit.",

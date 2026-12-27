@@ -362,6 +362,17 @@ test("editable AI settings store a write-only key and test a compatible provider
 		await expect(button(page, "mock-gpt-large")).toBeVisible();
 		await button(page, "測試連線").click();
 		await expect(page.getByText(/mock-openai · 延遲 \d+ ms/)).toBeVisible();
+		const address = section.getByLabel("服務網址");
+		const warning = section.getByText(/儲存新網址會移除原有的 API 金鑰/);
+		await address.fill(`${installation.mock.url}/`);
+		await expect(warning).toHaveCount(0);
+		await address.fill(`${installation.mock.url}/other`);
+		await expect(warning).toBeVisible();
+		await check(page);
+		await section.getByRole("button", { name: "儲存" }).click();
+		await confirm(page);
+		await expect(warning).toHaveCount(0);
+		await expect(section.getByText("未設定", { exact: true })).toBeVisible();
 		await check(page);
 	} finally {
 		await fresh.stop();

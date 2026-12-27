@@ -148,7 +148,13 @@ export function requestDeviceId(c: Context, ctx: AppContext): Promise<string | n
 	return verifiedDeviceId(ctx.db, getCookie(c, DEVICE_COOKIE), ctx.now().getTime());
 }
 
+export function clearBrowserCache(c: Context): void {
+	// Keep the device cookie and IndexedDB's unsent captures across sign-out.
+	c.header("Clear-Site-Data", '"cache"');
+}
+
 export function clearSessionCookie(c: Context, ctx: AppContext): void {
+	clearBrowserCache(c);
 	deleteCookie(c, SESSION_COOKIE, { path: "/", secure: isHttps(c, ctx) });
 }
 
@@ -226,7 +232,12 @@ export function requireAuth(ctx: AppContext, trusted: BlockList): MiddlewareHand
 		if (isPublicRoute(method, path)) return next();
 
 		const principal = await resolvePrincipal(c, ctx);
-		if (principal === null) throw loginRequired();
+		if (principal === null) {
+			if (sessionToken(c) !== undefined || c.req.header("sec-fetch-site") === "same-origin") {
+				clearBrowserCache(c);
+			}
+			throw loginRequired();
+		}
 
 		if (!SAFE_METHODS.has(method)) {
 			if (principal.kind === "session") {

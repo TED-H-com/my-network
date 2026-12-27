@@ -35,11 +35,17 @@ export function securityHeaders(): MiddlewareHandler {
 		headers.set("X-Frame-Options", "DENY");
 		headers.set("Cross-Origin-Opener-Policy", "same-origin");
 		headers.set("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()");
-		const type = headers.get("Content-Type") ?? "";
-		// Only documents need a policy. A PDF opened in a tab must not get `object-src 'none'`,
-		// or the browser's own viewer is refused.
-		if (type.startsWith("text/html") && !headers.has("Content-Security-Policy"))
-			headers.set("Content-Security-Policy", CONTENT_SECURITY_POLICY);
+		if (!headers.has("Content-Security-Policy")) {
+			const type = headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+			// Chrome's built-in PDF viewer breaks under sandbox or object-src 'none'.
+			const policy =
+				type === "text/html"
+					? CONTENT_SECURITY_POLICY
+					: type === "application/pdf"
+						? "frame-ancestors 'none'"
+						: "default-src 'none'; frame-ancestors 'none'; sandbox";
+			headers.set("Content-Security-Policy", policy);
+		}
 		if (c.req.path.startsWith("/api/") && !headers.has("Cache-Control")) {
 			headers.set("Cache-Control", "no-store");
 		}

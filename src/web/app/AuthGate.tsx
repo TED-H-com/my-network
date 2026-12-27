@@ -1,8 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect } from "react";
+import {
+	type QueryClient,
+	QueryClientProvider,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
+import { createContext, type ReactNode, useEffect, useState } from "react";
 import { useLocation, useSearch } from "wouter";
+import type { SessionState } from "../../shared/api.ts";
+import { SESSION_ENDED } from "../data/client.ts";
 import { useServerEvents } from "../data/events.ts";
 import { queryKeys } from "../data/keys.ts";
+import { clearBrowserData } from "../data/privacy.ts";
 import { gateRedirect, sessionApi } from "../data/session.ts";
 import { useT } from "../i18n/index.tsx";
 import { ErrorState, Spinner } from "../ui/index.ts";
@@ -17,13 +25,33 @@ function Checking() {
 	);
 }
 
-/**
- * Lets the app through only to a signed-in owner: sends a new installation to the setup screen, a
- * signed-out browser to the sign-in screen (remembering where it was going), and a signed-in one
- * away from both. Any `401` from the API refreshes the state (see `App.tsx`), so an expired
- * session lands here too.
- */
-export function AuthGate({ children }: { readonly children: ReactNode }) {
+export const SessionContext = createContext<SessionState | null>(null);
+
+interface GateProps {
+	readonly createOwner: () => QueryClient;
+	readonly children: ReactNode;
+}
+
+/** A late response from this session must never populate the next session's cache. */
+function Owner({ createOwner, children }: GateProps) {
+	const [client] = useState(createOwner);
+	useServerEvents(client);
+	useEffect(() => {
+		if (import.meta.env.MODE === "e2e") {
+			Object.assign(window, {
+				ownerCacheSizes: () => [
+					client.getQueryCache().getAll().length,
+					client.getMutationCache().getAll().length,
+				],
+			});
+		}
+		return () => client.clear();
+	}, [client]);
+	return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
+export function AuthGate({ createOwner, children }: GateProps) {
+	const auth = useQueryClient();
 	const t = useT();
 	const [location, navigate] = useLocation();
 	const search = useSearch();
@@ -33,7 +61,34 @@ export function AuthGate({ children }: { readonly children: ReactNode }) {
 		staleTime: 60_000,
 	});
 	const state = session.data;
-	useServerEvents(state?.authenticated === true);
+	const signedIn = state?.authenticated;
+
+	useEffect(() => {
+		if (signedIn === false) {
+			auth.getMutationCache().clear();
+			void clearBrowserData();
+		}
+		if (!signedIn) return;
+		const channel =
+			typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(SESSION_ENDED);
+		const end = () => {
+			void auth.cancelQueries({ queryKey: queryKeys.session });
+			auth.setQueryData<SessionState>(
+				queryKeys.session,
+				(current) => current && { ...current, authenticated: false, scope: null, via: null },
+			);
+		};
+		const announce = () => {
+			channel?.postMessage(null);
+			end();
+		};
+		if (channel) channel.onmessage = end;
+		window.addEventListener(SESSION_ENDED, announce);
+		return () => {
+			window.removeEventListener(SESSION_ENDED, announce);
+			channel?.close();
+		};
+	}, [signedIn, auth]);
 	const target =
 		state === undefined ? null : gateRedirect(state, location, search === "" ? "" : `?${search}`);
 
@@ -55,5 +110,10 @@ export function AuthGate({ children }: { readonly children: ReactNode }) {
 		);
 	}
 	if (state === undefined || target !== null) return <Checking />;
-	return <>{children}</>;
+	if (!signedIn) return <>{children}</>;
+	return (
+		<SessionContext.Provider value={state}>
+			<Owner createOwner={createOwner}>{children}</Owner>
+		</SessionContext.Provider>
+	);
 }

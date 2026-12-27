@@ -66,7 +66,6 @@ export const admin = {
 	revoke: (id: string) =>
 		request(`/api/tokens/${encodeURIComponent(id)}/revoke`, api.apiTokenSchema, post),
 	deleteToken: (id: string) => requestNoContent(`/api/tokens/${encodeURIComponent(id)}`, remove),
-	session: sessionApi.get,
 	logout: sessionApi.logout,
 	sessions: () => request("/api/sessions", api.deviceSessionListSchema),
 	end: (id: string) => requestNoContent(`/api/sessions/${encodeURIComponent(id)}`, remove),

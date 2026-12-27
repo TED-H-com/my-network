@@ -6,6 +6,7 @@ import {
 	type ImportDecision,
 	type ImportPreview,
 	type Settings,
+	sameAiServer,
 } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import { localDate } from "../../../shared/ids.ts";
@@ -103,8 +104,7 @@ export function aiForm(view: AiSettingsView, draft: ReturnType<typeof aiDraft>) 
 		: provider && provider === view.provider
 			? view.baseUrl
 			: null;
-	const changed =
-		provider !== view.provider || baseUrl !== (view.baseUrl?.replace(/\/+$/, "") ?? null);
+	const changed = !sameAiServer(view, { provider, baseUrl });
 	// A stored credential must never follow a provider or endpoint change.
 	const apiKey = !provider || clear ? "" : key.trim() || (changed ? "" : null);
 	const input = { provider, model: provider ? model.trim() : "", baseUrl, apiKey };
@@ -122,6 +122,7 @@ export function aiForm(view: AiSettingsView, draft: ReturnType<typeof aiDraft>) 
 			(!provider || !!model.trim()) &&
 			aiSettingsInputSchema.safeParse(input).success,
 		replace: view.hasApiKey && apiKey !== null,
+		addressChanged: view.hasApiKey && provider === view.provider && changed,
 	};
 }
 export function readFilter(search: string) {

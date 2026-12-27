@@ -588,6 +588,8 @@ describe("a signed-in browser", () => {
 
 		const out = await client.request("/api/logout", { method: "POST" });
 		expect(out.status).toBe(204);
+		expect(out.headers.get("Clear-Site-Data")).toBe('"cache"');
+		expect(out.headers.getSetCookie().join("\n")).not.toContain("mn_device=");
 		expect(out.headers.getSetCookie().join("\n")).toMatch(/^mn_session=;.*Max-Age=0/);
 		expect((await client.request("/api/cards")).status).toBe(401);
 		expect(await runtime.ctx.db.selectFrom("session").selectAll().execute()).toEqual([]);
@@ -656,9 +658,11 @@ describe("a signed-in browser", () => {
 		expect((await client.request(`/api/sessions/${phoneId}`, { method: "DELETE" })).status).toBe(
 			404,
 		);
-		expect((await client.app.request("/api/cards", { headers: { Cookie: phone } })).status).toBe(
-			401,
-		);
+		for (const path of ["/api/cards", "/api/session"]) {
+			const expired = await client.app.request(path, { headers: { Cookie: phone } });
+			expect(expired.status).toBe(path === "/api/session" ? 200 : 401);
+			expect(expired.headers.get("Clear-Site-Data")).toBe('"cache"');
+		}
 
 		const others = await client.request("/api/sessions/revoke-others", { method: "POST" });
 		expect(await others.json()).toEqual({ ended: 1 });
