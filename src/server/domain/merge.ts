@@ -700,6 +700,241 @@ function restored<T extends object>(current: T, change: FieldChange<T>): Partial
 	return back;
 }
 
+async function loadPersonMerge(tx: Tx, mergedId: string) {
+	const merged = await loadPerson(tx, mergedId);
+	if (merged.status !== "merged" || merged.merged_into === null) {
+		throw new AppError("conflict", "This record is not merged into another one");
+	}
+	const keptId = merged.merged_into;
+	const kept = await loadPerson(tx, keptId);
+	if (kept.status === "merged") {
+		throw new AppError(
+			"conflict",
+			"The record this was merged into was itself merged later; undo that merge first",
+		);
+	}
+	const record = await latestRecord<PersonMergeRecord>(tx, mergedId, "merge");
+	if (record.keptId !== keptId) {
+		throw new AppError("conflict", "The record of this merge does not match its current state");
+	}
+	return { kept, keptId, record };
+}
+
+async function returnGoogleLink(tx: Tx, { keptId, mergedId }: MergePair, at: string) {
+	await tx
+		.updateTable("google_link")
+		.set({ person_id: mergedId })
+		.where("person_id", "=", keptId)
+		.execute();
+	await closeReviewItems(tx, at, { personId: keptId, kind: "google_conflict" }, "dismissed", {
+		mergedId,
+	});
+}
+
+async function restoreCardLinks(tx: Tx, links: PersonMergeRecord["cardLinks"]) {
+	for (const link of links) {
+		if (link.added) {
+			await tx
+				.deleteFrom("card_identity")
+				.where("card_id", "=", link.cardId)
+				.where("identity_id", "=", link.toIdentityId)
+				.execute();
+		}
+		const card = await tx
+			.selectFrom("card")
+			.select("id")
+			.where("id", "=", link.cardId)
+			.executeTakeFirst();
+		const identity = await tx
+			.selectFrom("identity")
+			.select("id")
+			.where("id", "=", link.fromIdentityId)
+			.executeTakeFirst();
+		if (card !== undefined && identity !== undefined) {
+			await tx
+				.insertInto("card_identity")
+				.values({ card_id: link.cardId, identity_id: link.fromIdentityId })
+				.onConflict((conflict) => conflict.doNothing())
+				.execute();
+		}
+	}
+}
+
+async function returnWholeRoles(
+	tx: Tx,
+	{ keptId, mergedId }: MergePair,
+	identities: PersonMergeRecord["identities"],
+	at: string,
+) {
+	for (const identity of identities) {
+		await tx
+			.updateTable("identity")
+			.set({
+				person_id: mergedId,
+				is_primary: identity.wasPrimary ? 1 : 0,
+				sort_order: identity.sortOrder,
+				updated_at: at,
+			})
+			.where("id", "=", identity.id)
+			.where("person_id", "=", keptId)
+			.execute();
+		await tx
+			.updateTable("contact_point")
+			.set({ person_id: mergedId })
+			.where("identity_id", "=", identity.id)
+			.where("person_id", "=", keptId)
+			.execute();
+	}
+}
+
+async function returnTitles(tx: Tx, titles: PersonMergeRecord["titles"], at: string) {
+	for (const title of titles) {
+		const home = await tx
+			.selectFrom("identity")
+			.select("id")
+			.where("id", "=", title.fromIdentityId)
+			.executeTakeFirst();
+		if (home === undefined) continue;
+		await tx
+			.updateTable("identity_title")
+			.set({ identity_id: title.fromIdentityId, sort_order: title.sortOrder, updated_at: at })
+			.where("id", "=", title.id)
+			.execute();
+	}
+}
+
+async function returnContacts(
+	tx: Tx,
+	{ keptId, mergedId }: MergePair,
+	contacts: PersonMergeRecord["contacts"],
+	at: string,
+) {
+	for (const contact of contacts) {
+		await tx
+			.updateTable("contact_point")
+			.set({
+				person_id: mergedId,
+				identity_id: contact.fromIdentityId,
+				sort_order: contact.sortOrder,
+				updated_at: at,
+			})
+			.where("id", "=", contact.id)
+			.where("person_id", "=", keptId)
+			.execute();
+	}
+}
+
+async function restoreIdentityFields(
+	tx: Tx,
+	changes: PersonMergeRecord["identityFields"],
+	at: string,
+) {
+	for (const change of changes) {
+		const current = await tx
+			.selectFrom("identity")
+			.selectAll()
+			.where("id", "=", change.id)
+			.executeTakeFirst();
+		if (current === undefined) continue;
+		const back = restored<IdentityFields>(current, change);
+		if (!isEmpty(back)) {
+			await tx
+				.updateTable("identity")
+				.set({ ...back, updated_at: at })
+				.where("id", "=", change.id)
+				.execute();
+		}
+	}
+}
+
+/** Remove only the tags and rejections copied to the kept person by this merge. */
+async function removeMergeCopies(tx: Tx, keptId: string, record: PersonMergeRecord) {
+	for (const part of chunk(record.tagIds)) {
+		await tx
+			.deleteFrom("person_tag")
+			.where("person_id", "=", keptId)
+			.where("tag_id", "in", part)
+			.execute();
+	}
+	for (const part of chunk(record.rejectedFaceIds)) {
+		await tx
+			.deleteFrom("face_rejection")
+			.where("person_id", "=", keptId)
+			.where("face_id", "in", part)
+			.execute();
+	}
+}
+
+async function returnMediaAndReviews(
+	tx: Tx,
+	{ keptId, mergedId }: MergePair,
+	record: PersonMergeRecord,
+) {
+	const back = [
+		["card", record.cardIds],
+		["person_photo", record.photoIds],
+		["face", record.faceIds],
+		["review_item", record.reviewItemIds],
+	] as const;
+	for (const [table, ids] of back) {
+		for (const part of chunk(ids)) {
+			await tx
+				.updateTable(table)
+				.set({ person_id: mergedId })
+				.where("id", "in", part)
+				.where("person_id", "=", keptId)
+				.execute();
+		}
+	}
+}
+
+async function writeUnmergedPeople(
+	tx: Tx,
+	{ keptId, mergedId }: MergePair,
+	kept: PersonTable,
+	record: PersonMergeRecord,
+	at: string,
+) {
+	const fields = restored<PersonFields>(kept, record.fields);
+	await tx
+		.updateTable("person")
+		.set({ ...fields, ...nameKeys(fields), updated_at: at })
+		.where("id", "=", keptId)
+		.execute();
+	await tx
+		.updateTable("person")
+		.set({ status: record.mergedStatus, merged_into: null, updated_at: at })
+		.where("id", "=", mergedId)
+		.execute();
+	await refreshPersonSearch(tx, keptId);
+	await refreshPersonSearch(tx, mergedId);
+}
+
+async function logPersonUnmerge(
+	tx: Tx,
+	{ keptId, mergedId }: MergePair,
+	actor: string,
+	at: string,
+) {
+	const groupId = newId();
+	await recordChange(tx, at, {
+		groupId,
+		actor,
+		entityType: "merge",
+		entityId: mergedId,
+		action: "unmerge",
+		before: { keptId },
+	});
+	await recordChange(tx, at, {
+		groupId,
+		actor,
+		entityType: "person",
+		entityId: keptId,
+		action: "unmerge",
+		after: { mergedId },
+	});
+}
+
 /** Takes a merge back: the merged record becomes its own person again with everything it had. */
 export async function undoMergePeople(
 	ctx: Ctx,
@@ -708,182 +943,18 @@ export async function undoMergePeople(
 ): Promise<{ keptId: string }> {
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
-		const merged = await loadPerson(tx, mergedId);
-		if (merged.status !== "merged" || merged.merged_into === null) {
-			throw new AppError("conflict", "This record is not merged into another one");
-		}
-		const keptId = merged.merged_into;
-		const kept = await loadPerson(tx, keptId);
-		if (kept.status === "merged") {
-			throw new AppError(
-				"conflict",
-				"The record this was merged into was itself merged later; undo that merge first",
-			);
-		}
-		const record = await latestRecord<PersonMergeRecord>(tx, mergedId, "merge");
-		if (record.keptId !== keptId) {
-			throw new AppError("conflict", "The record of this merge does not match its current state");
-		}
-
-		if (record.inheritedGoogleLink) {
-			await tx
-				.updateTable("google_link")
-				.set({ person_id: mergedId })
-				.where("person_id", "=", keptId)
-				.execute();
-			await closeReviewItems(tx, at, { personId: keptId, kind: "google_conflict" }, "dismissed", {
-				mergedId,
-			});
-		}
-		for (const link of record.cardLinks) {
-			if (link.added) {
-				await tx
-					.deleteFrom("card_identity")
-					.where("card_id", "=", link.cardId)
-					.where("identity_id", "=", link.toIdentityId)
-					.execute();
-			}
-			const card = await tx
-				.selectFrom("card")
-				.select("id")
-				.where("id", "=", link.cardId)
-				.executeTakeFirst();
-			const identity = await tx
-				.selectFrom("identity")
-				.select("id")
-				.where("id", "=", link.fromIdentityId)
-				.executeTakeFirst();
-			if (card !== undefined && identity !== undefined) {
-				await tx
-					.insertInto("card_identity")
-					.values({ card_id: link.cardId, identity_id: link.fromIdentityId })
-					.onConflict((conflict) => conflict.doNothing())
-					.execute();
-			}
-		}
-		for (const identity of record.identities) {
-			await tx
-				.updateTable("identity")
-				.set({
-					person_id: mergedId,
-					is_primary: identity.wasPrimary ? 1 : 0,
-					sort_order: identity.sortOrder,
-					updated_at: at,
-				})
-				.where("id", "=", identity.id)
-				.where("person_id", "=", keptId)
-				.execute();
-			await tx
-				.updateTable("contact_point")
-				.set({ person_id: mergedId })
-				.where("identity_id", "=", identity.id)
-				.where("person_id", "=", keptId)
-				.execute();
-		}
-		for (const title of record.titles) {
-			const home = await tx
-				.selectFrom("identity")
-				.select("id")
-				.where("id", "=", title.fromIdentityId)
-				.executeTakeFirst();
-			if (home === undefined) continue;
-			await tx
-				.updateTable("identity_title")
-				.set({ identity_id: title.fromIdentityId, sort_order: title.sortOrder, updated_at: at })
-				.where("id", "=", title.id)
-				.execute();
-		}
-		for (const contact of record.contacts) {
-			await tx
-				.updateTable("contact_point")
-				.set({
-					person_id: mergedId,
-					identity_id: contact.fromIdentityId,
-					sort_order: contact.sortOrder,
-					updated_at: at,
-				})
-				.where("id", "=", contact.id)
-				.where("person_id", "=", keptId)
-				.execute();
-		}
-		for (const change of record.identityFields) {
-			const current = await tx
-				.selectFrom("identity")
-				.selectAll()
-				.where("id", "=", change.id)
-				.executeTakeFirst();
-			if (current === undefined) continue;
-			const back = restored<IdentityFields>(current, change);
-			if (!isEmpty(back)) {
-				await tx
-					.updateTable("identity")
-					.set({ ...back, updated_at: at })
-					.where("id", "=", change.id)
-					.execute();
-			}
-		}
-		for (const part of chunk(record.tagIds)) {
-			await tx
-				.deleteFrom("person_tag")
-				.where("person_id", "=", keptId)
-				.where("tag_id", "in", part)
-				.execute();
-		}
-		for (const part of chunk(record.rejectedFaceIds)) {
-			await tx
-				.deleteFrom("face_rejection")
-				.where("person_id", "=", keptId)
-				.where("face_id", "in", part)
-				.execute();
-		}
-		const back = [
-			["card", record.cardIds],
-			["person_photo", record.photoIds],
-			["face", record.faceIds],
-			["review_item", record.reviewItemIds],
-		] as const;
-		for (const [table, ids] of back) {
-			for (const part of chunk(ids)) {
-				await tx
-					.updateTable(table)
-					.set({ person_id: mergedId })
-					.where("id", "in", part)
-					.where("person_id", "=", keptId)
-					.execute();
-			}
-		}
-
-		const fields = restored<PersonFields>(kept, record.fields);
-		await tx
-			.updateTable("person")
-			.set({ ...fields, ...nameKeys(fields), updated_at: at })
-			.where("id", "=", keptId)
-			.execute();
-		await tx
-			.updateTable("person")
-			.set({ status: record.mergedStatus, merged_into: null, updated_at: at })
-			.where("id", "=", mergedId)
-			.execute();
-		await refreshPersonSearch(tx, keptId);
-		await refreshPersonSearch(tx, mergedId);
-
-		const groupId = newId();
-		await recordChange(tx, at, {
-			groupId,
-			actor,
-			entityType: "merge",
-			entityId: mergedId,
-			action: "unmerge",
-			before: { keptId },
-		});
-		await recordChange(tx, at, {
-			groupId,
-			actor,
-			entityType: "person",
-			entityId: keptId,
-			action: "unmerge",
-			after: { mergedId },
-		});
+		const { kept, keptId, record } = await loadPersonMerge(tx, mergedId);
+		const pair = { keptId, mergedId };
+		if (record.inheritedGoogleLink) await returnGoogleLink(tx, pair, at);
+		await restoreCardLinks(tx, record.cardLinks);
+		await returnWholeRoles(tx, pair, record.identities, at);
+		await returnTitles(tx, record.titles, at);
+		await returnContacts(tx, pair, record.contacts, at);
+		await restoreIdentityFields(tx, record.identityFields, at);
+		await removeMergeCopies(tx, keptId, record);
+		await returnMediaAndReviews(tx, pair, record);
+		await writeUnmergedPeople(tx, pair, kept, record, at);
+		await logPersonUnmerge(tx, pair, actor, at);
 		return { keptId };
 	});
 }
