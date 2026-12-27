@@ -28,6 +28,7 @@ import {
 	changeProvider,
 	decision,
 	deviceLabel,
+	editLimit,
 	filterModels,
 	type Incoming,
 	mcpConfig,
@@ -35,11 +36,40 @@ import {
 	occupied,
 	pictureStatus,
 	readFilter,
+	reconcileLimits,
 	roleName,
 	uploadError,
 } from "./logic.ts";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("refreshes untouched limits and compares each draft with the value at its first edit", () => {
+	const initial = { monthlyCalls: null, monthlyTokens: null, warningPercent: 80 };
+	const calls = editLimit({}, initial, "monthlyCalls", "123");
+	const tokens = { ...initial, monthlyTokens: 456 };
+	expect(reconcileLimits(tokens, calls)).toEqual({
+		form: { monthlyCalls: "123", monthlyTokens: "456", warningPercent: "80" },
+		changed: {},
+	});
+	const draft = editLimit(calls, tokens, "monthlyTokens", "");
+	const remote = { monthlyCalls: 0, monthlyTokens: 999, warningPercent: 90 };
+	const continued = editLimit(draft, remote, "monthlyCalls", "1234");
+	expect(reconcileLimits(remote, continued)).toEqual({
+		form: { monthlyCalls: "1234", monthlyTokens: "", warningPercent: "90" },
+		changed: { monthlyCalls: "0", monthlyTokens: "999" },
+	});
+	expect(reconcileLimits(initial, continued).changed).toEqual({});
+});
+
+it("shows a limit cleared elsewhere and follows live changes again after reverting", () => {
+	const initial = { monthlyCalls: 10, monthlyTokens: null, warningPercent: 80 };
+	const draft = editLimit({}, initial, "monthlyCalls", "0");
+	const remote = { ...initial, monthlyCalls: null };
+	expect(reconcileLimits(remote, draft).changed).toEqual({ monthlyCalls: "" });
+	const reverted = editLimit(draft, remote, "monthlyCalls", "");
+	expect(reconcileLimits(initial, reverted).form.monthlyCalls).toBe("10");
+});
+
 const ai: AiSettingsView = {
 	provider: "openai-compatible",
 	model: "model",
@@ -353,7 +383,7 @@ it("displays server limits, expiry and conflict details", () => {
 	).toContain("1 KiB");
 	expect(uploadError(new ApiError("not_found", "gone", 404), t)).toContain("expired");
 	expect(uploadError(new ApiError("conflict", "schema mismatch", 409), t)).toContain(
-		"schema mismatch",
+		"matching schema",
 	);
 	expect(uploadError(new ApiError("network", "failed", 0), t)).toContain("interrupted");
 });

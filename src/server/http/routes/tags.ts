@@ -10,6 +10,7 @@ import {
 	tagSuggestionStatusSchema,
 	tagSuggestQueuedSchema,
 	tagSuggestRequestSchema,
+	tagUpdateSchema,
 } from "../../../shared/api.ts";
 import { tagSchema } from "../../../shared/model.ts";
 import type { AppContext } from "../../context.ts";
@@ -39,7 +40,7 @@ export function registerTagsRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	});
 
 	app.put("/api/tags/:id", async (c) => {
-		const tag = tagSaveSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		const tag = tagUpdateSchema.parse(jsonTextSchema.parse(await c.req.text()));
 		const result = await updateTag(ctx, c.req.param("id"), tag, c.get("principal").actor);
 		ctx.events.publish({ type: "tags" });
 		return c.json(tagSchema.parse(result));

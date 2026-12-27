@@ -4,6 +4,7 @@ import { Link, useLocation } from "wouter";
 import { type FaceCandidate, MAX_QUESTION_LENGTH } from "../../../shared/api.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { queryString } from "../../data/client.ts";
+import { errorText } from "../../data/errors.ts";
 import { overviewApi, usePerson, useSettings } from "../../data/overview.ts";
 import { RECENT_SEARCHES } from "../../data/privacy.ts";
 import { useSubmission } from "../../data/submission.ts";
@@ -101,7 +102,7 @@ function Photo({ file, threshold }: { file: File; threshold: number }) {
 			{error && (
 				<ErrorState
 					compact
-					description={error.message}
+					description={errorText(t, error)}
 					onRetry={online ? () => mutate(file) : undefined}
 				/>
 			)}

@@ -17,7 +17,7 @@ import {
 import type { ReviewAnswer, ReviewList } from "../../../shared/review-answer.ts";
 import { isGoogleReview, REVIEW_KINDS } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
-import { ApiError } from "../../data/client.ts";
+import { errorText, googleMessages } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson, useReview, useSettings } from "../../data/overview.ts";
 import { peopleApi } from "../../data/people.ts";
@@ -669,7 +669,7 @@ function Question({
 						onClick: () => {
 							void undo
 								.mutateAsync({ mergedId: merged, mergeId })
-								.catch((error: Error) => toast.error(error.message));
+								.catch((error: Error) => toast.error(errorText(t, error)));
 						},
 					},
 				});
@@ -710,17 +710,9 @@ function Question({
 			<Problem
 				error={change.error}
 				reload={reload}
-				description={
+				messages={
 					isGoogleReview(item.kind)
-						? t(
-								change.error instanceof ApiError && change.error.reason === "google_busy"
-									? "admin.googleBusy"
-									: change.error instanceof ApiError && change.error.code === "conflict"
-										? "overview.googleStale"
-										: change.error instanceof ApiError && change.error.code === "not_configured"
-											? "admin.googleReconnect"
-											: "admin.googleError",
-							)
+						? { ...googleMessages, conflict: "overview.googleStale" }
 						: undefined
 				}
 			/>

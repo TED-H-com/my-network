@@ -1,8 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Clock, UserPlus, Users } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useLocation } from "wouter";
-import { useSearch } from "wouter/use-browser-location";
+import { useLocation, useRouter } from "wouter";
 import { type PeopleQuery, peopleQuerySchema } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import type { PersonSummary } from "../../../shared/model.ts";
@@ -304,7 +303,9 @@ function Directory(props: DirectoryProps) {
 }
 
 export default function People({ params }: RoutePageProps) {
-	const search = useSearch();
+	// Parse the owner router’s raw query once, even while the browser shows sign-in.
+	const router = useRouter();
+	const search = router.searchHook(router);
 	const values = new URLSearchParams(search);
 	const query = peopleQuerySchema.safeParse(Object.fromEntries(values));
 	const t = useT();

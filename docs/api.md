@@ -147,6 +147,14 @@ Omitting the key creates a separate contact on each request. See the [request sc
 
 ## Tags
 
+For `PUT /api/tags/:id`, send the new `name` and `category` with the original pair from `GET /api/tags`,
+for example `{"name":"Optics","category":"industry","base":{"name":"Lens","category":"custom"}}`.
+Both original values must match exactly. A mismatch returns 409 `conflict` without writing anything.
+`error.details.reason` is `tag_changed` and `error.details.stored` contains the current `id`, `name` and
+`category`. Compare them with the draft before retrying with the returned name and category as `base`.
+Omitting `base` returns 400 `bad_request`. Explicit `base: null` skips the check, like an organization
+update with `baseUpdatedAt: null`. Creating a tag still takes just `name` and `category`.
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/tags` | read | List tags, categories and contact counts. |

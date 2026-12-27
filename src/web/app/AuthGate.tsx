@@ -1,17 +1,28 @@
 import {
+	QueriesObserver,
 	type QueryClient,
 	QueryClientProvider,
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { createContext, type ReactNode, useEffect, useState } from "react";
-import { useLocation, useSearch } from "wouter";
+import {
+	Activity,
+	createContext,
+	type ReactNode,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
+import { Router } from "wouter";
+import { navigate, useHistoryState, usePathname, useSearch } from "wouter/use-browser-location";
 import type { SessionState } from "../../shared/api.ts";
-import { SESSION_ENDED } from "../data/client.ts";
+import { SESSION_ENDED, SESSION_EXPIRED } from "../data/client.ts";
+import { errorText } from "../data/errors.ts";
 import { useServerEvents } from "../data/events.ts";
 import { queryKeys } from "../data/keys.ts";
 import { clearBrowserData } from "../data/privacy.ts";
-import { gateRedirect, sessionApi } from "../data/session.ts";
+import { gateRedirect, safeNext, sessionApi } from "../data/session.ts";
 import { useT } from "../i18n/index.tsx";
 import { ErrorState, Spinner } from "../ui/index.ts";
 
@@ -32,10 +43,36 @@ interface GateProps {
 	readonly children: ReactNode;
 }
 
-/** A late response from this session must never populate the next session's cache. */
-function Owner({ createOwner, children }: GateProps) {
-	const [client] = useState(createOwner);
+interface Screen {
+	readonly path: string;
+	readonly search: string;
+	readonly resumedEntry?: unknown;
+}
+
+function ServerEvents({ client }: { client: QueryClient }) {
 	useServerEvents(client);
+	return null;
+}
+
+/** A late response from this session must never populate the next session's cache. */
+function Owner({
+	createOwner,
+	children,
+	screen,
+	visible,
+}: GateProps & { screen: Screen; visible: boolean }) {
+	const [client] = useState(createOwner);
+	// A request that finishes after sign-out must not navigate away from the clean login URL.
+	const active = useRef(false);
+	useLayoutEffect(() => {
+		active.current = visible;
+		return () => {
+			active.current = false;
+		};
+	}, [visible]);
+	const go: typeof navigate = (to, options) => {
+		if (active.current) navigate(to, options);
+	};
 	useEffect(() => {
 		if (import.meta.env.MODE === "e2e") {
 			Object.assign(window, {
@@ -47,13 +84,37 @@ function Owner({ createOwner, children }: GateProps) {
 		}
 		return () => client.clear();
 	}, [client]);
-	return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+	// Activity disconnects query observers. Without a passive subscription, a long sign-in
+	// can evict the data under a form and remount it with an empty draft on return.
+	useLayoutEffect(() => {
+		if (visible) return;
+		const queries = client
+			.getQueryCache()
+			.getAll()
+			.filter((query) => query.getObserversCount() > 0)
+			.map(({ queryKey }) => ({ queryKey, enabled: false }));
+		return new QueriesObserver(client, queries).subscribe(() => {});
+	}, [client, visible]);
+	// Activity hides portals too and disconnects effects (focus traps, uploads, subscriptions).
+	// The client lives outside it so hiding the screen never runs the cache cleanup.
+	return (
+		<Activity mode={visible ? "visible" : "hidden"}>
+			<ServerEvents client={client} />
+			<QueryClientProvider client={client}>
+				<Router hook={() => [screen.path, go]} searchHook={() => screen.search}>
+					{children}
+				</Router>
+			</QueryClientProvider>
+		</Activity>
+	);
 }
 
 export function AuthGate({ createOwner, children }: GateProps) {
 	const auth = useQueryClient();
 	const t = useT();
-	const [location, navigate] = useLocation();
+	const path = usePathname();
+	const entry = useHistoryState<unknown>();
+	const [screen, setScreen] = useState<Screen | null>(null);
 	const search = useSearch();
 	const session = useQuery({
 		queryKey: queryKeys.session,
@@ -68,40 +129,73 @@ export function AuthGate({ createOwner, children }: GateProps) {
 			auth.getMutationCache().clear();
 			void clearBrowserData();
 		}
-		if (!signedIn) return;
-		const channel =
-			typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(SESSION_ENDED);
-		const end = () => {
-			void auth.cancelQueries({ queryKey: queryKeys.session });
-			auth.setQueryData<SessionState>(
-				queryKeys.session,
-				(current) => current && { ...current, authenticated: false, scope: null, via: null },
-			);
-		};
-		const announce = () => {
-			channel?.postMessage(null);
-			end();
-		};
-		if (channel) channel.onmessage = end;
-		window.addEventListener(SESSION_ENDED, announce);
-		return () => {
-			window.removeEventListener(SESSION_ENDED, announce);
-			channel?.close();
-		};
 	}, [signedIn, auth]);
-	const target =
-		state === undefined ? null : gateRedirect(state, location, search === "" ? "" : `?${search}`);
 
 	useEffect(() => {
-		if (target !== null) navigate(target, { replace: true });
-	}, [navigate, target]);
+		const channel =
+			typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(SESSION_ENDED);
+		const end = (explicit: boolean) => {
+			const current = auth.getQueryData<SessionState>(queryKeys.session);
+			if (current) {
+				void auth.cancelQueries({ queryKey: queryKeys.session });
+				auth.setQueryData<SessionState>(queryKeys.session, {
+					...current,
+					authenticated: false,
+					scope: null,
+					via: null,
+				});
+			}
+			if (explicit) {
+				setScreen(null);
+				navigate("/login", { replace: true });
+			}
+		};
+		const signOut = () => {
+			channel?.postMessage(SESSION_ENDED);
+			end(true);
+		};
+		const expire = () => {
+			// A refused login is also a 401. Only announce expiry from an authenticated tab.
+			if (!auth.getQueryData<SessionState>(queryKeys.session)?.authenticated) return;
+			channel?.postMessage(SESSION_EXPIRED);
+			end(false);
+		};
+		// Keep listening during recovery. A sign-out in another tab must discard hidden drafts too.
+		if (channel) channel.onmessage = (event) => end(event.data === SESSION_ENDED);
+		window.addEventListener(SESSION_ENDED, signOut);
+		window.addEventListener(SESSION_EXPIRED, expire);
+		return () => {
+			window.removeEventListener(SESSION_ENDED, signOut);
+			window.removeEventListener(SESSION_EXPIRED, expire);
+			channel?.close();
+		};
+	}, [auth]);
+
+	const target = state === undefined ? null : gateRedirect(state, path, search);
+	const visible = signedIn === true && target === null;
+	useLayoutEffect(() => {
+		if (!signedIn) document.title = t("app.name");
+		if (target !== null) {
+			// Route keys can include private filters. Keep those keys in memory for this
+			// history entry only. Even navigating to the same path again ends recovery.
+			if (signedIn && screen && target === safeNext(screen.path + screen.search)) {
+				navigate(target, { replace: true, state: {} });
+				setScreen({ ...screen, resumedEntry: window.history.state });
+			} else {
+				navigate(target, { replace: true });
+			}
+		} else if (visible && (!entry || entry !== screen?.resumedEntry)) {
+			if (screen?.path !== path || screen.search !== search || screen.resumedEntry)
+				setScreen({ path, search });
+		}
+	}, [target, visible, signedIn, path, search, entry, screen, t]);
 
 	if (session.isError && state === undefined) {
 		return (
 			<div className="mx-auto flex min-h-dvh max-w-md items-center px-5">
 				<ErrorState
 					title={t("auth.serverUnreachableTitle")}
-					description={t("auth.serverUnreachable", { message: session.error.message })}
+					description={t("auth.serverUnreachable", { message: errorText(t, session.error) })}
 					onRetry={() => {
 						void session.refetch();
 					}}
@@ -109,11 +203,17 @@ export function AuthGate({ createOwner, children }: GateProps) {
 			</div>
 		);
 	}
-	if (state === undefined || target !== null) return <Checking />;
-	if (!signedIn) return <>{children}</>;
+	if (state === undefined) return <Checking />;
 	return (
-		<SessionContext.Provider value={state}>
-			<Owner createOwner={createOwner}>{children}</Owner>
-		</SessionContext.Provider>
+		<>
+			{screen && (
+				<SessionContext.Provider value={state}>
+					<Owner screen={screen} visible={visible} createOwner={createOwner}>
+						{children}
+					</Owner>
+				</SessionContext.Provider>
+			)}
+			{target !== null ? <Checking /> : !signedIn && children}
+		</>
 	);
 }

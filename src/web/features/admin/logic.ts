@@ -1,4 +1,5 @@
 import {
+	type AiLimits,
 	type AiSettingsView,
 	aiSettingsInputSchema,
 	type Dashboard,
@@ -12,14 +13,34 @@ import { joinBilingual } from "../../../shared/bilingual.ts";
 import type { Identity } from "../../../shared/model.ts";
 import type { AiProvider, UiLanguage } from "../../../shared/vocab.ts";
 import type { Inspection, Report } from "../../data/admin.ts";
-import { ApiError } from "../../data/client.ts";
+import { errorText } from "../../data/errors.ts";
 import type { TranslateFn } from "../../i18n/index.tsx";
 
-export function bytes(value: number | null) {
-	if (value === null) return "—";
-	const unit = value < 1024 ? 0 : Math.min(4, Math.floor(Math.log2(value) / 10));
-	return `${Number((value / 1024 ** unit).toFixed(2))} ${["B", "KiB", "MiB", "GiB", "TiB"][unit]}`;
+export const limitFields = ["monthlyCalls", "monthlyTokens", "warningPercent"] as const;
+export type LimitDraft = Partial<Record<keyof AiLimits, { base: string; value: string }>>;
+
+// Remember what was stored when each edit began, even when that value was blank.
+export function editLimit(draft: LimitDraft, limits: AiLimits, key: keyof AiLimits, value: string) {
+	const next = { ...draft };
+	const stored = String(limits[key] ?? "");
+	if (value === stored) delete next[key];
+	else next[key] = { base: draft[key]?.base ?? stored, value };
+	return next;
 }
+
+export function reconcileLimits(limits: AiLimits, draft: LimitDraft) {
+	const form = { monthlyCalls: "", monthlyTokens: "", warningPercent: "" };
+	const changed: Partial<typeof form> = {};
+	for (const key of limitFields) {
+		const stored = String(limits[key] ?? "");
+		const edit = draft[key];
+		form[key] = edit?.value ?? stored;
+		if (edit && stored !== edit.base && stored !== edit.value) changed[key] = stored;
+	}
+	return { form, changed };
+}
+
+export { bytes } from "../../i18n/format.ts";
 export function mcpConfig(origin: string, token: string) {
 	return JSON.stringify(
 		{
@@ -129,25 +150,13 @@ export function pictureStatus(inspection: Inspection, report?: Report) {
 				: null)
 	);
 }
-export function uploadError(error: Error | null, t: TranslateFn) {
-	if (!(error instanceof ApiError)) return undefined;
-	if (error.reason === "backup_replaced") return t("admin.backupReplaced");
-	if (error.reason === "backup_inspection_busy") return t("admin.backupInspectionBusy");
-	if (error.reason === "backup_newer") return t("admin.backupNewer");
-	if (error.reason === "backup_unknown_schema") return t("admin.backupUnknown");
-	const limit = error.details.maxBytes;
-	if (error.reason === "backup_expanded_size" && typeof limit === "number")
-		return t("admin.backupExpandedSize", { limit: bytes(limit) });
-	if (error.reason === "backup_compression_ratio" && typeof error.details.maxRatio === "number")
-		return t("admin.backupCompressionRatio", { ratio: error.details.maxRatio });
-	if (error.status === 413)
-		return typeof limit === "number"
-			? t("admin.tooLarge", { limit: bytes(limit) })
-			: t("admin.large");
-	if (error.status === 404) return t("admin.expired");
-	if (error.status === 409) return t("admin.conflict", { message: error.message });
-	if (error.status === 0) return t("admin.network");
-	return undefined;
+export function uploadError(error: Error, t: TranslateFn) {
+	return errorText(t, error, {
+		payload_too_large: "admin.large",
+		not_found: "admin.expired",
+		conflict: "admin.conflict",
+		network: "admin.network",
+	});
 }
 
 export type Incoming = ImportPreview["contacts"][number];

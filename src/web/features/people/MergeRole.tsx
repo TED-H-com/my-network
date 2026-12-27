@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { joinBilingual } from "../../../shared/bilingual.ts";
-import { ROLE_LIMITS } from "../../../shared/edit.ts";
 import type { Identity, PersonDetail } from "../../../shared/model.ts";
 import { ApiError } from "../../data/client.ts";
+import { errorText } from "../../data/errors.ts";
 import { peopleApi } from "../../data/people.ts";
 import { type TranslateFn, useT } from "../../i18n/index.tsx";
 import { Button, Card, Dialog, Select, useConfirm } from "../../ui/index.ts";
@@ -150,9 +150,7 @@ export function MergeRole({
 				{merge.error instanceof ApiError &&
 				(merge.error.code === "conflict" || merge.error.reason === "role_limit") ? (
 					<p role="alert" className="text-danger-700">
-						{merge.error.code === "conflict"
-							? t("people.roleConflict")
-							: t("people.roleLimit", ROLE_LIMITS)}
+						{errorText(t, merge.error, { conflict: "people.roleConflict" })}
 					</p>
 				) : (
 					<Problem error={merge.error} />
@@ -204,7 +202,7 @@ export function RoleMergeNotice({ person }: { person: PersonDetail }) {
 			</div>
 			{undo.error instanceof ApiError && undo.error.code === "conflict" ? (
 				<p role="alert" className="text-danger-700">
-					{t("people.undoRoleConflict")}
+					{errorText(t, undo.error, { conflict: "people.undoRoleConflict" })}
 				</p>
 			) : (
 				<Problem error={undo.error} />

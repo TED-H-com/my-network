@@ -298,7 +298,7 @@ function Restore() {
 						{error && (
 							<Failure
 								error={error}
-								description={uploadError(error, t) ?? error.message}
+								description={uploadError(error, t)}
 								reload={() => {
 									restore.reset();
 									inspect.reset();

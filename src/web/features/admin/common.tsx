@@ -3,6 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import { type ReactNode, useId, useSyncExternalStore } from "react";
 import { admin } from "../../data/admin.ts";
 import { ApiError, SESSION_ENDED } from "../../data/client.ts";
+import { type ErrorMessages, errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useSubmission } from "../../data/submission.ts";
 import { unsentCount } from "../../data/uploads.ts";
@@ -60,13 +61,14 @@ export function Loaded<T>({
 	query: UseQueryResult<T>;
 	children: (data: T) => ReactNode;
 }) {
+	const t = useT();
 	const online = useOnline();
 	return (
 		<>
 			{query.error && (
 				<ErrorState
 					compact
-					description={query.error.message}
+					description={errorText(t, query.error)}
 					onRetry={online ? () => void query.refetch() : undefined}
 				/>
 			)}
@@ -80,10 +82,12 @@ export function Failure({
 	error,
 	reload,
 	description,
+	messages,
 }: {
 	error: Error | null;
 	reload?: () => void;
 	description?: string;
+	messages?: ErrorMessages;
 }) {
 	const t = useT();
 	const online = useOnline();
@@ -92,13 +96,7 @@ export function Failure({
 		<ErrorState
 			compact
 			title={t("admin.failed")}
-			description={
-				error instanceof ApiError && error.reason === "google_busy"
-					? t("admin.googleBusy")
-					: error instanceof ApiError && error.code === "quota_exceeded"
-						? t("admin.quotaReached")
-						: (description ?? error.message)
-			}
+			description={description ?? errorText(t, error, messages)}
 			retryLabel={t("admin.reload")}
 			onRetry={
 				online && error instanceof ApiError && error.code === "conflict" ? reload : undefined

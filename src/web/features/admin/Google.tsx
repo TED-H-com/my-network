@@ -10,6 +10,7 @@ import {
 	googleStatusSchema,
 } from "../../../shared/google.ts";
 import { jsonBody, request, requestNoContent } from "../../data/client.ts";
+import { errorText, googleConnectMessages, googleMessages } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
 import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
@@ -66,7 +67,7 @@ function Connect({ state }: { state: GoogleStatus }) {
 				value={clientSecret}
 				onValueChange={setSecret}
 			/>
-			<Failure error={connect.error} description={t("admin.googleDenied")} />
+			<Failure error={connect.error} messages={googleConnectMessages} />
 			<Button
 				disabled={
 					!online || !state.redirectUri || !googleClientSchema.nullable().safeParse(input).success
@@ -98,7 +99,7 @@ function StartOver({ state }: { state: GoogleStatus }) {
 	return (
 		<>
 			<p role="alert">{t("admin.googleMismatch")}</p>
-			<Failure error={reset.error} description={t("admin.googleError")} />
+			<Failure error={reset.error} messages={googleMessages} />
 			<Button
 				variant="danger"
 				disabled={!online || state.active}
@@ -196,10 +197,7 @@ function Selection({ state }: { state: GoogleStatus }) {
 					/>
 				)}
 			</fieldset>
-			<Failure
-				error={save.error ?? send.error ?? cancel.error}
-				description={t("admin.googleError")}
-			/>
+			<Failure error={save.error ?? send.error ?? cancel.error} messages={googleMessages} />
 			{state.active ? (
 				<Button
 					variant="secondary"
@@ -324,7 +322,7 @@ export function Google() {
 								<Connect state={state} />
 							</>
 						)}
-						<Failure error={disconnect.error} description={t("admin.googleError")} />
+						<Failure error={disconnect.error} messages={googleMessages} />
 						{state.linkEmail && state.linkEmail !== state.email && (
 							<p className="break-words">
 								{t("admin.googleLinkOwner", { email: state.linkEmail })}
@@ -360,16 +358,10 @@ export function Google() {
 									</p>
 									{last.error && (
 										<p role="alert">
-											{t(
-												last.reason === "google_busy"
-													? "admin.googleBusy"
-													: last.error === "rate_limited"
-														? "admin.googleQuota"
-														: last.error === "not_configured"
-															? "admin.googleReconnect"
-															: last.error === "not_found"
-																? "admin.googleMissing"
-																: "admin.googleError",
+											{errorText(
+												t,
+												{ code: last.error, reason: last.reason ?? null, details: {} },
+												googleMessages,
 											)}{" "}
 											{last.httpStatus && `HTTP ${last.httpStatus}`}
 										</p>

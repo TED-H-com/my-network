@@ -106,7 +106,9 @@ it.each(["rename", "recategorize", "merge", "delete"])(
 			await updateTag(
 				ctx,
 				tag.id,
-				op === "rename" ? { ...tag, name: "Chips" } : { ...tag, category: "expertise" },
+				op === "rename"
+					? { ...tag, base: tag, name: "Chips" }
+					: { ...tag, base: tag, category: "expertise" },
 				actor,
 			);
 		for (const p of [a, b]) {

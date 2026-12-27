@@ -32,7 +32,7 @@ export function SegmentedControl<T extends string>({
 			aria-label={ariaLabel}
 			className={cx(
 				"m-0 min-w-0 inline-flex min-h-11 items-center gap-1 rounded-[var(--radius-control)]",
-				"border border-hairline bg-surface-muted p-1",
+				"border border-hairline bg-surface-muted px-1",
 				fullWidth && "flex w-full",
 				className,
 			)}
@@ -43,7 +43,7 @@ export function SegmentedControl<T extends string>({
 					<label
 						key={option.value}
 						className={cx(
-							"relative inline-flex min-h-9 items-center justify-center gap-1.5 rounded-[10px] px-3 py-1.5",
+							"relative inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[10px] px-3 py-1.5",
 							"text-sm font-medium transition-colors select-none",
 							"has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-brand-500 has-[:focus-visible]:outline-offset-1",
 							option.disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",

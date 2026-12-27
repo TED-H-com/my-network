@@ -36,19 +36,22 @@ export function Switch({
 			aria-labelledby={ariaLabel === undefined && label !== undefined ? labelId : undefined}
 			disabled={disabled}
 			onClick={() => onCheckedChange(!checked)}
-			className={cx(
-				"relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5",
-				"transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-55",
-				checked ? "border-brand-700 bg-brand-700" : "border-hairline-strong bg-surface-muted",
-			)}
+			className="inline-flex h-11 w-12 shrink-0 items-center rounded-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-55"
 		>
 			<span
-				aria-hidden="true"
 				className={cx(
-					"size-5 rounded-full bg-white transition-transform",
-					checked ? "translate-x-5" : "translate-x-0",
+					"inline-flex h-7 w-full items-center rounded-full border p-0.5 transition-colors",
+					checked ? "border-brand-700 bg-brand-700" : "border-hairline-strong bg-surface-muted",
 				)}
-			/>
+			>
+				<span
+					aria-hidden="true"
+					className={cx(
+						"size-5 rounded-full bg-white transition-transform",
+						checked ? "translate-x-5" : "translate-x-0",
+					)}
+				/>
+			</span>
 		</button>
 	);
 
@@ -59,7 +62,7 @@ export function Switch({
 	return (
 		<div
 			className={cx(
-				"flex min-h-11 items-center justify-between gap-4 py-1.5",
+				"flex min-h-11 items-center justify-between gap-4",
 				disabled && "opacity-55",
 				className,
 			)}

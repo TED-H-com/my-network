@@ -244,7 +244,7 @@ test("change passphrase, sign out and sign in again", async ({ page, installatio
 	await expect(page).toHaveURL(/\/login/);
 	await page.getByLabel("通行密語").fill(next);
 	await button(page, "登入").click();
-	await expect(page).toHaveURL(/\/settings$/);
+	await expect(page).toHaveURL("/");
 	await check(page);
 });
 
@@ -470,7 +470,7 @@ test("editable AI settings store a write-only key and test a compatible provider
 		await field.fill("invalid-test-key");
 		await list.click();
 		await expect(
-			section.getByRole("alert").filter({ hasText: /rejected the API key/ }),
+			section.getByRole("alert").filter({ hasText: /請檢查 API 金鑰和存取權限/ }),
 		).toBeVisible();
 		await expect(field).toHaveValue("invalid-test-key");
 		await field.fill(MOCK_API_KEY);

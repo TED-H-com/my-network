@@ -4,12 +4,12 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { type TagSave, tagSaveSchema } from "../../../shared/api.ts";
 import { hasMatchableText } from "../../../shared/bilingual.ts";
-import { parseFailure } from "../../../shared/failure.ts";
-import type { TagWithCount } from "../../../shared/model.ts";
+import type { Tag, TagWithCount } from "../../../shared/model.ts";
 import { TAG_CATEGORIES } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
+import { storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
-import { overviewApi, useChange, useDashboard } from "../../data/overview.ts";
+import { overviewApi, useChange, useDashboard, useTagSave } from "../../data/overview.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Badge,
@@ -59,9 +59,7 @@ function Suggestions() {
 							href={`/people/${item.personId}`}
 						>
 							{formatDate(item.at, language)} ·{" "}
-							{parseFailure(item.error)?.code === "quota_exceeded"
-								? t("admin.quotaReached")
-								: item.error}
+							{storedErrorText(t, item.error, { internal: "errors.tagSuggestions" })}
 						</Link>
 					))}
 					<Problem error={clear.error} />
@@ -92,31 +90,47 @@ function Suggestions() {
 }
 
 type TagFormProps = {
+	initial: Tag | null;
 	item: TagWithCount | undefined;
 	tags: TagWithCount[];
 	close: () => void;
 	reload: () => unknown;
 };
 
-function useTagForm({ item, tags, close, reload }: TagFormProps) {
+function useTagForm({ initial, item, tags, close, reload }: TagFormProps) {
 	const online = useOnline();
+	const [base, setBase] = useState(initial);
 	const [form, set] = useState<TagSave>(() =>
-		item ? tagSaveSchema.parse(item) : { name: "", category: "custom" },
+		initial ? tagSaveSchema.parse(initial) : { name: "", category: "custom" },
 	);
 	const [target, pick] = useState("");
 	const kept = tags.find((tag) => tag.id === target);
-	const save = useChange(() => overviewApi.saveTag(item?.id, form), close);
+	const save = useTagSave(form, close);
+	const missing = !!base && !item;
+	const changed =
+		item && base && (item.name !== base.name || item.category !== base.category) ? item : undefined;
+	function loadStored() {
+		if (!changed) return;
+		setBase(changed);
+		set(tagSaveSchema.parse(changed));
+		save.reset();
+	}
 	const remove = useChange(overviewApi.deleteTag, close);
 	const merge = useChange((id: string) => overviewApi.mergeTag(target, id), close);
 	const busy = save.isPending || remove.isPending || merge.isPending;
 	const invalid = !tagSaveSchema.safeParse(form).success || !hasMatchableText(form.name);
 	return {
+		changed,
+		missing,
+		loadStored,
+		submit: () => save.mutate(missing ? undefined : (changed ?? base ?? undefined)),
 		form,
 		set,
 		invalid,
 		online,
 		busy,
 		save,
+		error: (changed || missing) && save.handled ? null : save.error,
 		close,
 		reload,
 		tags,
@@ -130,18 +144,56 @@ function useTagForm({ item, tags, close, reload }: TagFormProps) {
 
 type TagEditor = ReturnType<typeof useTagForm>;
 
+// The editor is above the list even when the owner picked a tag far down the page.
+function focusName(input: HTMLInputElement | null) {
+	input?.focus();
+}
+
 function TagFields({ editor }: { editor: TagEditor }) {
 	const t = useT();
-	const { form, set, invalid, online, busy, save, close, reload } = editor;
+	const {
+		form,
+		set,
+		invalid,
+		online,
+		busy,
+		save,
+		close,
+		reload,
+		changed,
+		missing,
+		loadStored,
+		submit,
+	} = editor;
 	return (
 		<form
 			className="space-y-3"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (online && !invalid && !busy) save.mutate(undefined);
+				// Enter must never confirm an overwrite or recreate a deleted tag.
+				if (online && !invalid && !busy && !changed && !missing) submit();
 			}}
 		>
+			{missing && (
+				<p role="alert" className="text-warning-700">
+					{t("overview.tagMissing")}
+				</p>
+			)}
+			{changed && (
+				<div className="rounded-xl bg-warning-50 p-3 text-warning-700">
+					<p role="alert">
+						{t("overview.tagChanged", {
+							name: changed.name,
+							category: t(`tagCategories.${changed.category}`),
+						})}
+					</p>
+					<Button variant="secondary" onClick={loadStored}>
+						{t("overview.loadTag")}
+					</Button>
+				</div>
+			)}
 			<TextField
+				ref={focusName}
 				required
 				label={t("overview.tagName")}
 				maxLength={60}
@@ -157,14 +209,20 @@ function TagFields({ editor }: { editor: TagEditor }) {
 					set({ ...form, category: tagSaveSchema.shape.category.parse(next) })
 				}
 			/>
-			<Problem error={save.error} reload={reload} />
+			<Problem error={editor.error} reload={reload} />
 			<div className="flex flex-wrap justify-end gap-2">
 				<Button variant="ghost" onClick={close}>
 					{t("common.cancel")}
 				</Button>
-				<Button type="submit" disabled={invalid || !online} loading={save.isPending}>
-					{t("overview.save")}
-				</Button>
+				{changed || missing ? (
+					<Button disabled={invalid || !online} loading={save.isPending} onClick={submit}>
+						{t(missing ? "overview.createFromDraft" : "overview.overwriteTag")}
+					</Button>
+				) : (
+					<Button type="submit" disabled={invalid || !online} loading={save.isPending}>
+						{t("overview.save")}
+					</Button>
+				)}
 			</div>
 		</form>
 	);
@@ -271,7 +329,7 @@ function TagForm(props: TagFormProps) {
 	return (
 		<fieldset disabled={editor.busy} className="min-w-0 space-y-3 py-3">
 			<TagFields editor={editor} />
-			{props.item && <TagActions item={props.item} editor={editor} />}
+			{props.item && !editor.changed && <TagActions item={props.item} editor={editor} />}
 		</fieldset>
 	);
 }
@@ -281,28 +339,34 @@ export default function Tags() {
 	usePageHeader({ title: t("nav.tags") });
 	const query = useQuery({ queryKey: queryKeys.tags, queryFn: overviewApi.tags });
 	const tags = query.data?.items ?? [];
-	const [editing, edit] = useState<string>();
-	const close = () => edit(undefined);
-	const form = (item?: TagWithCount) => (
-		<TagForm
-			item={item}
-			tags={tags}
-			close={close}
-			reload={async () => {
-				if ((await query.refetch()).isSuccess) close();
-			}}
-		/>
-	);
+	// Keep disappeared tags mounted for recovery. Only a new or still-existing tag
+	// occupies the editor, so opening another one never discards a stranded draft.
+	const [drafts, setDrafts] = useState<(Tag | null)[]>([]);
+	const editing = drafts.some((draft) => !draft || tags.some((tag) => tag.id === draft.id));
+	const open = (tag: Tag | null) => setDrafts((current) => [tag, ...current]);
+	const close = (tag: Tag | null) =>
+		setDrafts((current) => current.filter((entry) => entry !== tag));
 	return (
 		<div className="grid items-start gap-5 wrap-anywhere lg:grid-cols-[minmax(0,1fr)_19rem]">
 			<div className="space-y-4">
-				{editing === "" ? (
-					<Card>{form()}</Card>
-				) : (
-					<Button leadingIcon={Plus} disabled={editing !== undefined} onClick={() => edit("")}>
+				{!drafts.includes(null) && (
+					<Button leadingIcon={Plus} disabled={editing} onClick={() => open(null)}>
 						{t("overview.addTag")}
 					</Button>
 				)}
+				{drafts.map((draft) => (
+					<Card key={draft?.id ?? "new"}>
+						<TagForm
+							initial={draft}
+							item={tags.find((item) => item.id === draft?.id)}
+							tags={tags}
+							close={() => close(draft)}
+							reload={async () => {
+								if ((await query.refetch()).isSuccess) close(draft);
+							}}
+						/>
+					</Card>
+				))}
 				<Status query={query} />
 				{query.data && tags.length === 0 && <EmptyState title={t("overview.noTags")} />}
 				{byCategory(tags).map((group) => (
@@ -330,11 +394,10 @@ export default function Tags() {
 											variant="ghost"
 											icon={Pencil}
 											label={t("overview.editTag", { name: item.name })}
-											disabled={editing !== undefined}
-											onClick={() => edit(item.id)}
+											disabled={editing}
+											onClick={() => open(item)}
 										/>
 									</div>
-									{editing === item.id && form(item)}
 								</div>
 							))}
 						</div>

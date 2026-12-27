@@ -1,9 +1,7 @@
-import { X } from "lucide-react";
 import { type ReactNode, useId, useRef } from "react";
 import { createPortal } from "react-dom";
-import { useT } from "../i18n/index.tsx";
+import { ModalBody } from "./Dialog.tsx";
 import { cx } from "./helpers.tsx";
-import { IconButton } from "./IconButton.tsx";
 import { useModalOverlay } from "./overlay.ts";
 
 export interface SheetProps {
@@ -27,7 +25,6 @@ export function Sheet({
 	dismissible = true,
 	className,
 }: SheetProps) {
-	const t = useT();
 	const baseId = useId();
 	const titleId = `${baseId}-title`;
 	const descId = `${baseId}-desc`;
@@ -69,37 +66,19 @@ export function Sheet({
 					className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-hairline-strong md:hidden"
 				/>
 
-				<div className="flex items-start justify-between gap-3 border-b border-hairline px-sheet py-4">
-					<div className="min-w-0 flex-1 pt-0.5">
-						<h2 id={titleId} className="m-0 text-lg font-semibold leading-snug text-ink-primary">
-							{title}
-						</h2>
-						{description !== undefined && (
-							<p id={descId} className="m-0 mt-1 text-sm leading-relaxed text-ink-secondary">
-								{description}
-							</p>
-						)}
-					</div>
-					{dismissible && (
-						<IconButton
-							icon={X}
-							label={t("common.close")}
-							variant="ghost"
-							size="sm"
-							onClick={onClose}
-							className="-mr-1.5 -mt-1"
-						/>
-					)}
-				</div>
-
-				{children !== undefined && (
-					<div className="flex-1 overflow-y-auto px-sheet pt-4 last:pb-[max(1rem,var(--safe-bottom))] pb-4">
-						{children}
-					</div>
-				)}
+				<ModalBody
+					titleId={titleId}
+					descId={descId}
+					title={title}
+					description={description}
+					onClose={dismissible ? onClose : undefined}
+					sheet
+				>
+					{children}
+				</ModalBody>
 
 				{footer !== undefined && (
-					<div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-hairline bg-surface-subtle px-sheet pt-3.5 pb-[max(0.875rem,var(--safe-bottom))]">
+					<div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-hairline bg-surface-subtle px-sheet pt-3.5 pb-[max(0.875rem,var(--safe-bottom))]">
 						{footer}
 					</div>
 				)}

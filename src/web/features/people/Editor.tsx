@@ -8,6 +8,7 @@ import type { PersonDetail } from "../../../shared/model.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
 import { ApiError } from "../../data/client.ts";
+import { errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
 import { useT } from "../../i18n/index.tsx";
@@ -149,7 +150,7 @@ function SaveConflict({ editor }: { editor: PersonEditor }) {
 			return <Problem error={save.error} />;
 		return (
 			<div role="alert" className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700">
-				<p>{t("people.creationConflict")}</p>
+				<p>{errorText(t, save.error)}</p>
 				<Link className="underline" href={`/people/${personId}`}>
 					{t("people.openSaved")}
 				</Link>
@@ -158,9 +159,7 @@ function SaveConflict({ editor }: { editor: PersonEditor }) {
 	}
 	return (
 		<div role="alert" className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700">
-			<p>
-				{t("people.conflict")} {save.error.message}
-			</p>
+			<p>{errorText(t, save.error, { conflict: "people.conflict" })}</p>
 			{changed.length > 0 && (
 				<p>
 					{t("people.changes", {

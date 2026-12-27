@@ -318,7 +318,7 @@ test("a capture rejected by an expired session resumes after signing back in", a
 	await captureFront(page);
 	await expired;
 	await expect(page).toHaveURL(/\/login\?/);
-	expect(await cacheSizes(page)).toEqual([0, 0]);
+	expect((await cacheSizes(page))[0]).toBeGreaterThan(0);
 	await expect.poll(() => cachedPersonalData(page)).toEqual({ entries: [], searches: null });
 	expect(await list(installation)).toHaveLength(0);
 	await page.getByLabel(/^通行密語/).fill(PASSPHRASE);
@@ -383,7 +383,7 @@ test("the English waiting count opens the queue and disappears on confirmed disc
 		}),
 	);
 	await start(page);
-	await expect(page.getByText("Image rejected")).toBeVisible();
+	await expect(page.getByText(/不支援這個檔案格式/)).toBeVisible();
 	await page.unroute("**/api/cards");
 	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
 	if (info.project.name === "phone") await page.setViewportSize({ width: 320, height: 780 });
@@ -393,7 +393,7 @@ test("the English waiting count opens the queue and disappears on confirmed disc
 	await layout(page);
 	await waiting.click();
 	await expect(page).toHaveURL("/cards");
-	await expect(page.getByText("Image rejected")).toBeVisible();
+	await expect(page.getByText(/This file format is unsupported/)).toBeVisible();
 	await layout(page);
 	await button(page, "Discard").click();
 	await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
@@ -488,7 +488,7 @@ test("permanent rejection stays queued until retry, with batch fields carried fo
 		}),
 	);
 	await start(page);
-	await expect(page.getByText("Image rejected")).toBeVisible();
+	await expect(page.getByText(/不支援這個檔案格式/)).toBeVisible();
 	await button(page, "繼續新增下一張").click();
 	await page.locator("input[capture]").setInputFiles({
 		name: "batch.jpg",

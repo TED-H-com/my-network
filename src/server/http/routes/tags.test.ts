@@ -70,11 +70,11 @@ describe("tags over HTTP", () => {
 		const kept = await add("Optics");
 		const other = await add("Lenses");
 		expect(events.splice(0)).toEqual([changed, changed]);
-		const clash = await send(`/${other.id}`, tag, "PUT");
+		const clash = await send(`/${other.id}`, { ...tag, base: other }, "PUT");
 		expect(clash.status).toBe(409);
 		expect(events).toEqual([]);
 		expect(await clash.json()).toMatchObject({ error: { details: { tagId: kept.id } } });
-		const updated = await send(`/${other.id}`, { ...tag, name: "  Lens  " }, "PUT");
+		const updated = await send(`/${other.id}`, { ...tag, base: other, name: "  Lens  " }, "PUT");
 		expect(tagSchema.parse(await updated.json())).toMatchObject({ name: "Lens" });
 		expect(events.splice(0)).toEqual([changed]);
 		const id = await addPerson("Lee");
@@ -90,6 +90,28 @@ describe("tags over HTTP", () => {
 		unsubscribe();
 		expect(events).toEqual([changed]);
 		expect((await list()).map((t) => t.id)).not.toContain(kept.id);
+	});
+
+	it("requires a tag base, reports stale edits without events and accepts explicit null", async () => {
+		const base = await add("Alpha");
+		const put = (body: unknown) => send(`/${base.id}`, body, "PUT");
+		const events: ServerEvent[] = [];
+		const unsubscribe = runtime.ctx.events.subscribe((event) => events.push(event));
+		expect((await put(tag)).status).toBe(400);
+		expect((await put({ ...tag, base: { name: base.name } })).status).toBe(400);
+		const stored = tagSchema.parse(await (await put({ ...tag, base })).json());
+		expect(stored).toEqual({ ...tag, id: base.id });
+		for (const edit of [{ name: "Local" }, { category: "custom" }]) {
+			const response = await put({ ...base, base, ...edit });
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({
+				error: { code: "conflict", details: { reason: "tag_changed", stored } },
+			});
+		}
+		expect(events).toEqual([{ type: "tags" }]);
+		expect(await list()).toContainEqual({ ...stored, personCount: 0 });
+		expect(await (await put({ ...base, base: null })).json()).toEqual(base);
+		unsubscribe();
 	});
 
 	it("reserves tag merge and deletion for the signed-in owner", async () => {
@@ -205,7 +227,7 @@ describe("tags over HTTP", () => {
 		}
 		await configure();
 		for (const response of [
-			await send("/x", tag, "PUT"),
+			await send("/x", { ...tag, base: null }, "PUT"),
 			await send("/x/merge", { mergedId: "y" }),
 			await client.request(`${root}/x`, { method: "DELETE" }),
 			await send("/bulk", { tag, personIds: ["x"], action: "remove" }),

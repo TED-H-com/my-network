@@ -400,7 +400,7 @@ function Sidebar({
 				<Link
 					href="/"
 					aria-label={t("app.fullName")}
-					className="flex items-center gap-3 rounded-[var(--radius-control)] no-underline"
+					className="flex min-h-11 min-w-11 items-center gap-3 rounded-[var(--radius-control)] no-underline"
 				>
 					<BrandMark className="size-9" />
 					<div className="hidden min-w-0 flex-col leading-tight lg:flex">
@@ -450,7 +450,7 @@ function MobileTab({ route, location }: NavLinkProps) {
 				<Link
 					href={route.path}
 					aria-current={active ? "page" : undefined}
-					className="flex min-w-16 flex-col items-center gap-1 no-underline"
+					className="flex min-h-11 min-w-16 flex-col items-center gap-1 no-underline"
 				>
 					<span
 						className={cx(

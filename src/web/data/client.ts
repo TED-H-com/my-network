@@ -1,6 +1,5 @@
 import type { z } from "zod";
 import { ERROR_CODES, type ErrorCode } from "../../shared/errors.ts";
-import { resolveInitialLanguage, translate } from "../i18n/index.tsx";
 
 /** A failed API call, carrying the server's error code so screens can react to the cause. */
 export class ApiError extends Error {
@@ -29,7 +28,7 @@ export class ApiError extends Error {
 	}
 }
 
-function isErrorCode(value: unknown): value is ErrorCode {
+export function isErrorCode(value: unknown): value is ErrorCode {
 	return typeof value === "string" && (ERROR_CODES as readonly string[]).includes(value);
 }
 
@@ -38,12 +37,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 // This also covers uploads, previews and downloads outside TanStack Query.
+export const SESSION_EXPIRED = "my-network-session-expired";
 export const SESSION_ENDED = "my-network-session-ended";
 
 /** Turns a non-2xx answer into an `ApiError`, reading the server's `{ error }` body when present. */
 export function errorFromResponse(status: number, body: unknown, headers?: Headers): ApiError {
 	if (status === 401 && typeof window !== "undefined") {
-		window.dispatchEvent(new Event(SESSION_ENDED));
+		window.dispatchEvent(new Event(SESSION_EXPIRED));
 	}
 	const error = isRecord(body) && isRecord(body.error) ? body.error : undefined;
 	// The API sends delay-seconds in both places. HEAD responses have no JSON body.
@@ -63,18 +63,8 @@ export function errorFromResponse(status: number, body: unknown, headers?: Heade
 			: status === 429 && Number.isFinite(seconds)
 				? "rate_limited"
 				: "internal";
-	// LanguageProvider reflects the active language on <html>, even when storage is disabled.
-	const message =
-		code === "busy"
-			? translate(
-					resolveInitialLanguage(null, globalThis.document?.documentElement.lang),
-					isRecord(error?.details) && error.details.reason === "google_busy"
-						? "admin.googleBusy"
-						: "common.databaseBusy",
-				)
-			: typeof error?.message === "string"
-				? error.message
-				: `HTTP ${status}`;
+	// Keep diagnostics separate from the explanation rendered in the current language.
+	const message = typeof error?.message === "string" ? error.message : `HTTP ${status}`;
 	return new ApiError(
 		code,
 		message,

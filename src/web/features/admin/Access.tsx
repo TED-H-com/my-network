@@ -9,7 +9,6 @@ import {
 } from "../../../shared/api.ts";
 import { SessionContext } from "../../app/AuthGate.tsx";
 import { admin } from "../../data/admin.ts";
-import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { signInError } from "../../pages/Login.tsx";
@@ -341,12 +340,7 @@ export function Passphrase() {
 					autoComplete="current-password"
 					value={current}
 					onValueChange={setCurrent}
-					error={
-						change.error &&
-						(change.error instanceof ApiError && change.error.reason === "wrong_passphrase"
-							? t("auth.wrongPassphrase")
-							: signInError(t, change.error, false))
-					}
+					error={change.error && signInError(t, change.error, false)}
 				/>
 				<TextField
 					label={t("admin.next")}
