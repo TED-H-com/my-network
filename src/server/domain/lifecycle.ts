@@ -1,5 +1,6 @@
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
+import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
@@ -298,14 +299,24 @@ async function removeUnreferencedBlobs(ctx: SweepContext, graceMs: number): Prom
 	let blobs = 0;
 	let bytes = 0;
 	for (const candidate of candidates) {
-		// The row goes first: if a new record claimed the blob meanwhile, the foreign key refuses
-		// the delete and the bytes stay.
-		try {
-			await ctx.db.deleteFrom("blob").where("sha256", "=", candidate.sha256).execute();
-		} catch {
-			continue;
-		}
-		await ctx.blobs.delete(candidate.sha256);
+		// The scan is only a hint. Recheck both conditions in the DELETE so a refresh,
+		// a new reference or another sweep wins even across processes.
+		const removed = await blobTransaction(ctx, async (tx) => {
+			const result = await tx
+				.deleteFrom("blob")
+				.where("sha256", "=", candidate.sha256)
+				.where("created_at", "<", before)
+				.where((eb) => eb.not(blobIsReferenced(eb)))
+				.executeTakeFirst();
+			if (result.numDeletedRows !== 1n) return false;
+
+			// Keep the SQLite writer or Postgres row lock through the store delete. A
+			// same-key upsert must wait until saveBlob can see that the bytes are gone.
+			// Commit per object to release the installation's transaction lock promptly.
+			await ctx.blobs.delete(candidate.sha256);
+			return true;
+		});
+		if (!removed) continue;
 		blobs += 1;
 		bytes += Number(candidate.size);
 	}

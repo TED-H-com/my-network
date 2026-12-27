@@ -17,13 +17,14 @@ import {
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { newId } from "../../shared/ids.ts";
 import { issueDeviceCookie } from "../auth/device.ts";
-import { saveBlob } from "../blobs/blobs.ts";
+import { findBlob, saveBlob } from "../blobs/blobs.ts";
 import { sha256Hex } from "../blobs/store.ts";
 import { migrateToLatest, openSqlite, schemaVersion } from "../db/connect.ts";
 import type { Db, Tx } from "../db/schema.ts";
 import * as fold from "../db/search-fold.ts";
 import { chunk } from "../db/util.ts";
 import { createCard } from "../domain/cards.ts";
+import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
 import { searchKeysCurrent } from "../domain/search-keys.ts";
 import { writeSetting } from "../domain/settings.ts";
@@ -449,6 +450,51 @@ it.each([0, fold.SEARCH_KEY_VERSION])(
 		expect(await searchKeysCurrent(target.ctx.db)).toBe(true);
 	},
 );
+
+it("repairs a swept restore image and keeps an unrelated pending upload", async () => {
+	const { image } = await seed();
+	const manifest = await save();
+	const { ctx } = target;
+	const bytes = await source.ctx.blobs.get(image.original_sha);
+	await saveBlob({ ...ctx, now: () => new Date(0) }, ctx.db, { bytes, mime: "image/jpeg" });
+	const pending = await saveBlob(ctx, ctx.db, {
+		bytes: await renderTestCard({ lines: ["Pending"] }),
+		mime: "image/jpeg",
+	});
+	// The restore found the original in storage. Sweep it while uploading another picture.
+	const put = ctx.blobs.put.bind(ctx.blobs);
+	using upload = vi.spyOn(ctx.blobs, "put").mockImplementationOnce(async (...args) => {
+		expect(await sweepUnreferencedBlobs(ctx)).toEqual({ blobs: 1, bytes: bytes.length });
+		await put(...args);
+	});
+	const report = await restoreBackup(ctx, path, options);
+	expect(report.blobsWritten).toBe(manifest.blobs.count);
+	expect(upload).toHaveBeenCalledTimes(manifest.blobs.count);
+	expect((await ctx.blobs.get(image.original_sha)).equals(bytes)).toBe(true);
+	expect(await findBlob(ctx.db, pending)).toBeDefined();
+});
+
+it("leaves a concurrent save intact when cleaning up a failed restore", async () => {
+	const { image } = await seed();
+	await save();
+	const { ctx } = target;
+	const bytes = await source.ctx.blobs.get(image.original_sha);
+	const put = ctx.blobs.put.bind(ctx.blobs);
+	using upload = vi.spyOn(ctx.blobs, "put").mockImplementation(async (...args) => {
+		await put(...args);
+		if (args[0] === image.original_sha) {
+			upload.mockRestore();
+			await saveBlob(ctx, ctx.db, { bytes, mime: "image/jpeg" });
+		}
+	});
+	await expect(
+		restoreBackup(ctx, path, { ...options, skipRow: (table) => table === "tag" }),
+	).rejects.toMatchObject({ code: "internal" });
+	expect(await findBlob(ctx.db, image.original_sha)).toBeDefined();
+	const files = [];
+	for await (const key of ctx.blobs.list()) files.push(key);
+	expect(files).toEqual([image.original_sha]);
+});
 
 it("rolls back the whole direct restore if rebuilding search keys fails", async () => {
 	const { image } = await seed();

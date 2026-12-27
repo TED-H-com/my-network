@@ -163,6 +163,11 @@ metadata removed (including the GPS position phones embed), at most 4096 px on t
 the *crop*, the card alone after perspective correction (the whole photo when no outline is found, until you set the corners yourself), JPEG quality 90; and a 480 px WebP *thumbnail*. Face
 photos are stored the same way. Identical pictures are stored once.
 
+Scheduled cleanup and backups remove unused pictures after a grace period. Uploading the same picture
+renews that period. Cleanup rechecks each picture before deleting it, and other writes may wait for
+the storage service to finish deleting that picture. Restore rechecks the archived pictures before
+committing the records.
+
 The server warms up OpenCV in a single worker thread as soon as it starts listening. That worker finds
 card outlines and corrects perspective in order, leaving the HTTP event loop free to handle requests.
 Sharp decodes and encodes images asynchronously.
