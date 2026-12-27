@@ -3,12 +3,14 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { cardSummarySchema, dashboardSchema, photoResultSchema } from "../../src/shared/api.ts";
 import { confirmResultSchema } from "../../src/shared/confirm.ts";
+import { editFromDetail } from "../../src/shared/edit.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { cardContact, draft, draftIdentity, relationship } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { identity, person, wangDaming } from "../helpers/people.ts";
 import { withSqliteWriter } from "../helpers/sqlite.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
+import { holdReply } from "./support/holdReply.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
 
 const address = "臺北市測試區星光路三段１２３號８樓";
@@ -40,6 +42,100 @@ async function seed(installation: Installation, local: string) {
 	expect(response.ok(), await response.text()).toBeTruthy();
 	return personDetailSchema.parse(await response.json());
 }
+
+test("typing leaves unrelated role fields untouched and keeps the caret", async ({
+	page,
+	installation: { api },
+}) => {
+	const created = await api.post("/api/people", {
+		data: { baseUpdatedAt: null, edit: wangDaming() },
+	});
+	expect(created.status()).toBe(201);
+	await page.goto(`/people/${(await created.json()).id}/edit`);
+
+	// React reads a controlled text input's value when reconciling the field. Count those
+	// reads on untouched fields without adding instrumentation to the editor.
+	function watchReads(field: Locator) {
+		return field.evaluateHandle((input) => {
+			const value = Object.getOwnPropertyDescriptor(input, "value");
+			if (!value?.get) throw new Error("Expected a controlled input");
+			const read = value.get;
+			// Limit counting to input dispatch, since Playwright also reads values for traces.
+			let typing = false;
+			document.addEventListener(
+				"input",
+				() => {
+					typing = true;
+				},
+				true,
+			);
+			document.addEventListener("input", () => {
+				typing = false;
+			});
+			let reads = 0;
+			Object.defineProperty(input, "value", {
+				...value,
+				get() {
+					if (typing) reads++;
+					return read.call(this);
+				},
+			});
+			return () => reads;
+		});
+	}
+	const department = (n: number) => pair(role(page, n), "部門").getByLabel("中文／原文");
+	const first = await watchReads(department(1));
+	const second = await watchReads(department(2));
+	const personal = page
+		.locator("section")
+		.filter({ has: page.getByRole("heading", { name: "個人聯絡方式" }) });
+	const mobile = await watchReads(personal.getByLabel("內容", { exact: true }));
+	const nickname = page.getByLabel("暱稱");
+	await nickname.pressSequentially("Ada");
+	await expect(nickname).toBeFocused();
+	await expect(nickname).toHaveValue("Ada");
+	expect(await first.evaluate((reads) => reads())).toBe(0);
+	expect(await second.evaluate((reads) => reads())).toBe(0);
+	expect(await mobile.evaluate((reads) => reads())).toBe(0);
+
+	const title = pair(role(page, 1), "職稱").first().getByLabel("中文／原文");
+	await title.press("Home");
+	await title.pressSequentially("AB");
+	await expect(title).toBeFocused();
+	await expect(title).toHaveValue("AB董事長");
+	await expect(title).toHaveJSProperty("selectionStart", 2);
+	expect(await second.evaluate((reads) => reads())).toBe(0);
+});
+
+test("Save follows blank titles and the title history limit while typing in English", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+	const titles = Array.from({ length: 50 }, (_, i) => ({ local: `Title ${i}` }));
+	const edit = person({ local: "Ada" }, { identities: [identity({ local: "Shop" }, titles)] });
+	const created = await api.post("/api/people", { data: { baseUpdatedAt: null, edit } });
+	expect(created.status()).toBe(201);
+	await page.goto(`/people/${(await created.json()).id}/edit`);
+	const title = pair(page, "Title").first().getByLabel("Local script");
+	const save = button(page, "Save");
+	await expect(save).toBeEnabled();
+	const original = await title.inputValue();
+	await title.fill("");
+	await expect(
+		page.getByText("Fill in each title and contact detail or remove blank entries."),
+	).toBeVisible();
+	await expect(save).toBeDisabled();
+	await title.press("A");
+	const limit = page.getByText(/up to 50 titles including past titles/);
+	await expect(limit).toBeVisible();
+	await expect(save).toBeDisabled();
+	await page.getByLabel("Nickname").fill("A");
+	await expect(save).toBeDisabled();
+	await title.fill(` ${original} `);
+	await expect(limit).toHaveCount(0);
+	await expect(save).toBeEnabled();
+});
 
 test("two bilingual roles, title history, digital cards and verbatim vCard address", async ({
 	installation,
@@ -107,6 +203,80 @@ test("two bilingual roles, title history, digital cards and verbatim vCard addre
 	await dialog.getByRole("link", { name: "下載 PNG" }).click();
 	expect((await readFile(await (await png).path())).subarray(1, 4).toString()).toEqual("PNG");
 	expect((await installation.api.get("/api/people")).ok()).toBeTruthy();
+});
+
+test("Cancel asks before discarding edits and leaves an untouched contact immediately", async ({
+	installation,
+	page,
+}) => {
+	const p = await seed(installation, "編輯測試員");
+	const path = `/people/${p.id}`;
+	await page.goto(`${path}/edit`);
+	const nickname = page.getByLabel("暱稱");
+	const cancel = button(page, "取消");
+	const discard = page.getByRole("dialog", { name: "放棄尚未儲存的變更？", exact: true });
+	await nickname.fill("我的輸入");
+	await cancel.click();
+	await expect(discard).toBeVisible();
+	await button(discard, "取消").click();
+	await expect(discard).toBeHidden();
+	await expect(page).toHaveURL(`${path}/edit`);
+	await expect(nickname).toHaveValue("我的輸入");
+
+	await cancel.click();
+	await button(discard, "確認").click();
+	await expect(page).toHaveURL(path);
+	await button(page, "編輯聯絡人").click();
+	await expect(nickname).toHaveValue("");
+	await cancel.click();
+	await expect(discard).toBeHidden();
+	await expect(page).toHaveURL(path);
+});
+
+test("title history follows the saved version reloaded after a conflict", async ({
+	page,
+	installation: { api },
+}) => {
+	const edit = person(
+		{ latin: "Ada" },
+		{ identities: [identity({ latin: "Shop" }, [{ latin: "Manager" }])] },
+	);
+	const created = await api.post("/api/people", { data: { baseUpdatedAt: null, edit } });
+	expect(created.status()).toBe(201);
+	const original = personDetailSchema.parse(await created.json());
+	const path = `/people/${original.id}`;
+	await page.goto(`${path}/edit`);
+	const title = pair(role(page, 1), "職稱").first().getByLabel("英文／拉丁字母");
+	await expect(title).toHaveValue("Manager");
+
+	// Another device promotes Manager to Director, retaining the old title as past.
+	const remote = editFromDetail(original);
+	const job = remote.identities[0];
+	const manager = job?.titles[0];
+	if (!job || !manager) throw new Error("Expected a role with a current title");
+	job.titles = [
+		{ id: null, title: { local: "", latin: "Director" }, isCurrent: true },
+		{ ...manager, isCurrent: false },
+	];
+	const updated = await api.put(`/api${path}`, {
+		data: { baseUpdatedAt: original.updatedAt, edit: remote },
+	});
+	expect(updated.status(), await updated.text()).toBe(200);
+
+	await page.getByLabel("暱稱").fill("Local");
+	await button(page, "儲存").click();
+	await expect(page.getByRole("alert")).toContainText("這筆資料已在其他地方變更");
+	await button(page, "重新載入最新版本").click();
+	await expect(title).toHaveValue("Director");
+	await title.fill("VP");
+	await button(page, "儲存").click();
+	await expect(page).toHaveURL(path);
+	const saved = personDetailSchema.parse(await (await api.get(`/api${path}`)).json());
+	expect(saved.identities[0]?.titles).toMatchObject([
+		{ title: { latin: "VP" }, isCurrent: true },
+		{ title: { latin: "Director" }, isCurrent: false },
+		{ title: { latin: "Manager" }, isCurrent: false },
+	]);
 });
 
 test("a busy save keeps the draft for a manual retry", async ({ installation, page }) => {
@@ -242,12 +412,27 @@ test("owner creates a profile, previews and opens the digital card", async ({
 	expect((await installation.api.get("/api/self/cards")).ok()).toBeTruthy();
 });
 
-test("AI link asks once, shows filters, pages and navigates without rebilling", async ({
-	installation,
+test("the phone list remembers no implicit contact when the first row changes", async ({
 	page,
-}) => {
-	await seed(installation, "雲朵測試甲");
-	await seed(installation, "雲朵測試乙");
+	installation,
+}, info) => {
+	test.skip(info.project.name !== "phone");
+	await seed(installation, "Beta");
+	await page.goto("/people");
+	const list = page.getByRole("region", { name: "聯絡人", exact: true });
+	const first = list.getByRole("listitem").first();
+	await expect(first).toContainText("Beta");
+	await seed(installation, "Alpha");
+	await expect(first).toContainText("Alpha");
+	await expect(list.locator('[aria-current="page"]')).toHaveCount(0);
+	await expect(page.getByRole("region", { name: "聯絡人詳情" })).toHaveCount(0);
+
+	// Only widening the same list reveals whether the phone silently pinned Beta.
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expect(list.locator('[aria-current="page"]')).toContainText("Alpha");
+});
+
+function answerAssociationQuestion(installation: Installation) {
 	installation.mock.control.enqueue({
 		value: {
 			isSearch: true,
@@ -265,6 +450,59 @@ test("AI link asks once, shows filters, pages and navigates without rebilling", 
 			sort: "name",
 		},
 	});
+}
+
+async function askFromList(page: Page) {
+	const list = page.getByRole("region", { name: "聯絡人", exact: true });
+	await list.getByRole("switch", { name: "用一句話找人" }).click();
+	const question = list.getByRole("searchbox", { name: "用一句話找人" });
+	await question.fill("誰在協會");
+	await button(list, "搜尋").click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toContainText("一次付費請求");
+	return button(dialog, "確認");
+}
+
+test("confirming after Back leaves People sends no AI request", async ({ page, installation }) => {
+	const asks: string[] = [];
+	page.on("request", (request) => {
+		if (request.url().endsWith("/api/search/ask")) asks.push(request.url());
+	});
+	await page.goto("/cards");
+	await page.locator('a[href="/people"]:visible').first().click();
+	const confirm = await askFromList(page);
+	await page.goBack();
+	await expect(page).toHaveURL("/cards");
+	await confirm.click();
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(page.getByRole("heading", { name: "名片", exact: true })).toBeVisible();
+	expect(asks).toHaveLength(0);
+	expect(installation.mock.control.requests).toHaveLength(0);
+});
+
+test("a late AI answer cannot navigate a reused People search", async ({ page, installation }) => {
+	answerAssociationQuestion(installation);
+	// Both paths match the same route. Unmounting SearchBar would drop its mutation callback.
+	await page.goto("/people/");
+	const confirm = await askFromList(page);
+	const answer = await holdReply(page, "/search/ask", confirm);
+	await page.locator('a[href="/people"]:visible').first().click();
+	await expect(page).toHaveURL("/people");
+	const question = page.getByRole("searchbox", { name: "用一句話找人" });
+	await expect(question).toBeDisabled();
+	answer.release();
+	await expect(question).toBeEnabled();
+	await expect(page).toHaveURL("/people");
+	expect(installation.mock.control.requests).toHaveLength(1);
+});
+
+test("AI link asks once, shows filters, pages and navigates without rebilling", async ({
+	installation,
+	page,
+}) => {
+	await seed(installation, "雲朵測試甲");
+	await seed(installation, "雲朵測試乙");
+	answerAssociationQuestion(installation);
 	await page.goto("/people?limit=1&ask=誰在協會");
 	await expect(page.getByText(/一次付費請求/)).toBeVisible();
 	expect(installation.mock.control.requests).toHaveLength(0);
@@ -732,7 +970,7 @@ test("confirmed card links, address and relationship survive editing", async ({
 test("AI search and tag suggestions explain the monthly quota", async ({ page, installation }) => {
 	const p = await seed(installation, "星光字詞");
 	const response = await installation.api.put("/api/settings/ai/limits", {
-		data: { monthlyCalls: 0, monthlyTokens: null, warningPercent: 80 },
+		data: { monthlyCalls: 0, monthlyTokens: null, warningPercent: 80, base: null },
 	});
 	expect(response.status()).toBe(200);
 	await page.goto("/people");

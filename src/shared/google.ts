@@ -10,9 +10,12 @@ export const googleOptionsSchema = z.object({
 	tagIds: z.array(z.string().min(1)).max(500).nullable().default(null),
 	daily: z.boolean().default(false),
 });
-export const googleOptionsInputSchema = z.strictObject({
+export const googleOptionValuesSchema = z.strictObject({
 	tagIds: googleOptionsSchema.shape.tagIds.removeDefault(),
 	daily: googleOptionsSchema.shape.daily.removeDefault(),
+});
+export const googleOptionsInputSchema = googleOptionValuesSchema.extend({
+	base: googleOptionValuesSchema.refine(({ tagIds }) => tagIds?.length !== 0).nullable(),
 });
 export type GoogleOptions = z.infer<typeof googleOptionsSchema>;
 export const googleBusyMessage = "A Google Contacts send is running. Try again when it finishes.";
@@ -32,6 +35,35 @@ export const googleResultSchema = z.object({
 	httpStatus: z.number().nullable(),
 });
 export type GoogleResult = z.infer<typeof googleResultSchema>;
+export const googleReceiveSchema = googleResultSchema
+	.pick({
+		jobId: true,
+		at: true,
+		failed: true,
+		cancelled: true,
+		error: true,
+		reason: true,
+		message: true,
+		httpStatus: true,
+	})
+	.extend({
+		changed: z.number(),
+		deleted: z.number(),
+		unlinked: z.number().optional(),
+		fullReadAt: z.string().optional(),
+		dailyStopped: z.boolean().optional(),
+	});
+export type GoogleReceive = z.infer<typeof googleReceiveSchema>;
+export const receiveMessages = {
+	en: {
+		googleDailyStopped: "Daily sync stopped while receiving changes. Nothing was sent.",
+		googleUnlinked: "Unlinked Google contacts at the last full read on {date} · {count}",
+	},
+	"zh-TW": {
+		googleDailyStopped: "每日同步在接收變更時停止，未傳送任何資料。",
+		googleUnlinked: "上次完整讀取（{date}）時，Google 中有 {count} 筆聯絡人尚未連結。",
+	},
+} as const;
 export const googleStartOverSchema = z.strictObject({
 	email: z.email(),
 	linkEmail: z.email().nullable(),
@@ -73,6 +105,7 @@ export const googleStatusSchema = z.object({
 		.optional(),
 	conflicts: z.number(),
 	last: googleResultSchema.nullable(),
+	lastReceive: googleReceiveSchema.nullable(),
 });
 export type GoogleStatus = z.infer<typeof googleStatusSchema>;
 
@@ -125,7 +158,18 @@ export const googleMergedSchema = z.object({
 	deferred: z.boolean().default(false),
 	google: googleValuesSchema,
 });
+const incomingSchema = z.object({
+	before: googleValuesSchema,
+	after: googleValuesSchema,
+	manual: z.array(googleValuesSchema.keyof()),
+	destinations: z.array(z.object({ value: z.string(), role: z.string().nullable() })),
+	updateTime: z.string().nullable(),
+});
 export const googleConflictSchema = z.object({
+	proposalHash: z.string().optional(),
+	previewHash: z.string().optional(),
+	received: incomingSchema.optional(),
+	take: incomingSchema.optional(),
 	resourceName: z.string(),
 	etag: z.string(),
 	hash: z.string(),

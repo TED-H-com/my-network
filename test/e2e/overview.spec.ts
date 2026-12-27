@@ -19,6 +19,7 @@ import { cardContact, draftIdentity, draft as makeDraft } from "../helpers/draft
 import { renderTestCard } from "../helpers/images.ts";
 import { contact, identity, person } from "../helpers/people.ts";
 import { expect, test } from "./support/fixtures.ts";
+import { holdReply } from "./support/holdReply.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
 import { REPO_ROOT, startE2EServer } from "./support/server.ts";
 
@@ -256,29 +257,40 @@ test("review merges a pair, the merged id resolves to the kept contact and undo 
 	await expect.poll(async () => (await load(api, second.id)).id).toBe(second.id);
 });
 
-test("an old review toast cannot undo a later merge of the same pair", async ({
-	page,
-	installation: { api },
-}) => {
-	const { first, second } = await duplicates(api);
-	await page.goto("/review");
-	await button(page, "合併").click();
-	await accept(page, "合併");
-	const undo = button(page, "復原合併");
-	await expect(undo).toBeVisible();
-	const { mergeId } = await load(api, second.id);
-	expect(mergeId).toBeTruthy();
-	const path = `/api/people/${second.id}/unmerge`;
-	expect((await api.post(path, { data: { mergeId } })).ok()).toBeTruthy();
-	expect(
-		(await api.post(`/api/people/${first.id}/merge`, { data: { mergedId: second.id } })).ok(),
-	).toBeTruthy();
-	const replay = page.waitForResponse(`**${path}`);
-	await undo.click();
-	expect((await replay).status()).toBe(409);
-	expect((await load(api, second.id)).id).toBe(first.id);
-});
-
+for (const language of ["zh-TW", "en"]) {
+	test(`an old review toast cannot undo a later merge of the same pair in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		const { first, second } = await duplicates(api);
+		const en = language === "en";
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await page.goto("/review");
+		await button(page, en ? "Merge" : "合併").click();
+		await accept(page, en ? "Merge" : "合併");
+		const undo = button(page, en ? "Undo merge" : "復原合併");
+		await expect(undo).toBeVisible();
+		const { mergeId } = await load(api, second.id);
+		expect(mergeId).toBeTruthy();
+		const path = `/api/people/${second.id}/unmerge`;
+		expect((await api.post(path, { data: { mergeId } })).ok()).toBeTruthy();
+		expect(
+			(await api.post(`/api/people/${first.id}/merge`, { data: { mergedId: second.id } })).ok(),
+		).toBeTruthy();
+		const replay = page.waitForResponse(`**${path}`);
+		await undo.click();
+		expect((await replay).status()).toBe(409);
+		await expect(
+			page.getByText(
+				en
+					? "This undo belongs to a different merge. Reload the contact."
+					: "這個復原按鈕對應的是另一次合併。請重新載入聯絡人。",
+			),
+		).toBeVisible();
+		await layout(page);
+		expect((await load(api, second.id)).id).toBe(first.id);
+	});
+}
 test("only checked suggestions are attached", async ({ page, installation: { api, mock } }) => {
 	const entry = await add(
 		api,
@@ -362,6 +374,68 @@ test("organization filter, roles, stale edit recovery and rename", async ({
 	await field.fill("新測試學會");
 	await button(page, "儲存").click();
 	await expect(page.getByText("新測試學會")).toBeVisible();
+});
+
+test("organization undo explains a later merge and a missing role", async ({
+	page,
+	installation: { api },
+}) => {
+	const first = await organization(api, "第一組織");
+	const middle = await organization(api, "第二組織");
+	const last = await organization(api, "第三組織");
+	const member = await add(
+		api,
+		person({ latin: "Pat" }, { identities: [identity(first.name, [])] }),
+	);
+	for (const [kept, source] of [
+		[middle, first],
+		[last, middle],
+	] as const) {
+		expect(
+			(
+				await api.post(`/api/organizations/${kept.id}/merge`, { data: { mergedId: source.id } })
+			).ok(),
+		).toBe(true);
+	}
+	await page.goto(`/organizations/${first.id}`);
+	await button(page, "復原合併").click();
+	await expect(page.getByText(/請先復原後一次合併/)).toBeVisible();
+	await layout(page);
+	const current = await load(api, member.id);
+	expect(
+		(
+			await api.put(`/api/people/${member.id}`, {
+				data: { edit: person(current.name), baseUpdatedAt: current.updatedAt },
+			})
+		).ok(),
+	).toBe(true);
+	await page.goto(`/organizations/${middle.id}`);
+	await button(page, "復原合併").click();
+	await expect(page.getByText(/身分已刪除或改隸其他組織/)).toBeVisible();
+	await layout(page);
+});
+
+test("a late organization merge stays on People and links to the kept organization", async ({
+	page,
+	installation: { api },
+}) => {
+	const kept = await organization(api, "第一組織");
+	await organization(api, "第二組織");
+	const path = `/organizations/${kept.id}`;
+	await page.goto(path);
+	await button(page, "合併組織").click();
+	await page.getByRole("button", { name: /第二組織/ }).click();
+	const merge = await holdReply(
+		page,
+		`${path}/merge`,
+		page.getByRole("dialog").getByRole("button", { name: "合併", exact: true }),
+	);
+	await page.locator('a[href="/people"]:visible').first().click();
+	await expect(page.getByRole("searchbox")).toBeVisible();
+	merge.release();
+	const link = page.getByRole("status").getByRole("link", { name: "查看儲存結果" });
+	await expect(link).toHaveAttribute("href", path);
+	await expect(page).toHaveURL("/people");
 });
 
 test("create, merge, undo and delete an empty organization", async ({
@@ -454,6 +528,27 @@ test("keyword and billed search handoff, organization matches and removable hist
 	await accept(page, "詢問 AI");
 	await expect(page).toHaveURL(/\/people\?ask=/);
 	expect(new URL(page.url()).searchParams.get("ask")).toBe("測試工廠有誰");
+});
+
+test("a failed preview clears when the owner chooses another face photo", async ({
+	page,
+	installation: { api },
+}) => {
+	const state = (await dashboard(api)).faceState;
+	test.skip(state === "off" || state === "missing", "The local face models are not installed");
+	await page.goto("/search");
+	const picker = page.locator("input[capture]");
+	const preview = page.getByRole("img", { name: "比對照片" });
+	await picker.setInputFiles("test/fixtures/faces/sun-yat-sen-1.jpg");
+	// Only the browser preview failed. The server can still recognize the photo.
+	await preview.dispatchEvent("error");
+	const error = page.getByText("瀏覽器無法顯示照片，請選擇其他檔案。");
+	await expect(error).toBeVisible();
+	await picker.setInputFiles("test/fixtures/faces/sun-yat-sen-2.jpg");
+	await expect(error).toBeHidden();
+	await expect(preview).toBeVisible();
+	await preview.evaluate((image: HTMLImageElement) => image.decode());
+	await expect(page.getByRole("heading", { name: "人臉 1" })).toBeVisible();
 });
 
 test("find an assigned face with a different portrait", async ({ page, installation: { api } }) => {
@@ -716,5 +811,42 @@ test("a failed reading is retried only after the billing confirmation", async ({
 	await accept(page, "讀取所有未讀及失敗的名片");
 	await expect(read).toHaveCount(0);
 	await expect.poll(() => mock.control.requests.length).toBe(2);
+	await layout(page);
+});
+
+test("organization undo explains why the keeper needs a name", async ({
+	page,
+	installation: { api },
+}) => {
+	const source = await add(
+		api,
+		person({ latin: "Pat" }, { identities: [identity({ latin: "Alpha" }, [])] }),
+	);
+	const id = source.identities[0]?.organization?.id;
+	const kept = await organization(api, "乙方");
+	const path = `/api/organizations/${kept.id}`;
+	expect((await api.post(`${path}/merge`, { data: { mergedId: id } })).ok()).toBe(true);
+	const current = organizationDetailSchema.parse(await (await api.get(path)).json());
+	expect(
+		(
+			await api.put(path, {
+				data: {
+					name: { local: "", latin: "Alpha" },
+					kind: "company",
+					website: "",
+					note: "",
+					baseUpdatedAt: current.updatedAt,
+				},
+			})
+		).ok(),
+	).toBe(true);
+	await page.goto(`/organizations/${id}`);
+	await button(page, "復原合併").click();
+	await expect(page.getByText(/復原後保留的組織會沒有名稱/)).toBeVisible();
+	await layout(page);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	await page.reload();
+	await button(page, "Undo merge").click();
+	await expect(page.getByText(/without a name/)).toBeVisible();
 	await layout(page);
 });

@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { openSqlite } from "../../src/server/db/connect.ts";
+import { googleDeleteKey } from "../../src/server/domain/merge.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { contact, identity, person } from "../helpers/people.ts";
 import { expect, test } from "./support/fixtures.ts";
@@ -7,10 +8,9 @@ import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
 test.use({ google: true });
 
-// Hold the installation's lease so both screens receive the server's real 503.
-async function withGoogleLease(dataDir: string, check: () => Promise<void>) {
+// Hold the same lease or reservation as a running Google request.
+async function withGoogleLease(dataDir: string, check: () => Promise<void>, key = "google_busy") {
 	const store = openSqlite(join(dataDir, "my-network.db"));
-	const key = "google_busy";
 	const owner = "browser-test";
 	try {
 		await store.db
@@ -27,6 +27,59 @@ async function withGoogleLease(dataDir: string, check: () => Promise<void>) {
 		await store.close();
 	}
 }
+
+test("explains why undo and permanent erasure wait for Google deletion in both languages", async ({
+	installation,
+	page,
+}) => {
+	const { api, dataDir } = installation;
+	async function add(latin: string) {
+		const result = await api.post("/api/people", {
+			data: { edit: person({ latin }), baseUpdatedAt: null },
+		});
+		return personDetailSchema.parse(await result.json());
+	}
+	const kept = await add("Alex");
+	const source = await add("Taylor");
+	expect(
+		(await api.post(`/api/people/${kept.id}/merge`, { data: { mergedId: source.id } })).ok(),
+	).toBe(true);
+	await page.goto(`/people/${source.id}`);
+	await withGoogleLease(
+		dataDir,
+		async () => {
+			for (const [undo, confirm, message] of [
+				["取消合併", "確認", "Google 正在刪除這筆聯絡人，請等刪除完成後再試一次。"],
+				[
+					"Undo merge",
+					"Confirm",
+					"Google is deleting this contact. Try again when deletion finishes.",
+				],
+			] as const) {
+				await page.getByRole("button", { name: undo, exact: true }).click();
+				await page.getByRole("dialog").getByRole("button", { name: confirm, exact: true }).click();
+				await expect(page.getByText(message)).toBeVisible();
+				await expectNoHorizontalOverflow(page);
+				const zh = undo === "取消合併";
+				await page.goto(`/people/${kept.id}`);
+				await page.getByRole("button", { name: zh ? "更多操作" : "More actions" }).click();
+				const erase = zh ? "永久刪除聯絡人" : "Delete contact permanently";
+				await page.getByRole("menuitem", { name: erase }).click();
+				const dialog = page.getByRole("dialog");
+				await dialog.getByRole("button", { name: erase }).click();
+				await dialog.getByRole("button", { name: confirm, exact: true }).click();
+				await expect(page.getByText(message)).toBeVisible();
+				await expectNoHorizontalOverflow(page);
+				if (zh) {
+					await page.goto(`/people/${source.id}`);
+					await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+					await page.reload();
+				}
+			}
+		},
+		googleDeleteKey(source.id),
+	);
+});
 
 test("reviews just the differing Google subfields and a deleted contact in both languages", async ({
 	installation,
@@ -378,6 +431,16 @@ test("reviews extra Google contacts in both languages, keeps one and confirms de
 	await expect(card).toContainText("內容 · 555-0199");
 	await expect(card.getByRole("button", { name: "在 Google 保留這筆聯絡人" })).toBeVisible();
 	await expect(card.getByRole("button", { name: "稍後決定" })).toBeVisible();
+	await withGoogleLease(
+		installation.dataDir,
+		async () => {
+			await card.getByRole("button", { name: "稍後決定" }).click();
+			await expect(
+				card.getByText("Google 正在刪除這筆聯絡人，請等刪除完成後再試一次。"),
+			).toBeVisible();
+		},
+		googleDeleteKey(first.id),
+	);
 	await expectNoHorizontalOverflow(page);
 	await card.getByRole("button", { name: "在 Google 刪除這筆聯絡人" }).click();
 	await expect(dialog).toContainText(
@@ -390,6 +453,16 @@ test("reviews extra Google contacts in both languages, keeps one and confirms de
 	await page.reload();
 	await expect(card).toContainText("You merged “Taylor” into “Alex”");
 	await expect(card).toContainText("Value · 555-0199");
+	await withGoogleLease(
+		installation.dataDir,
+		async () => {
+			await card.getByRole("button", { name: "Decide later" }).click();
+			await expect(
+				card.getByText("Google is deleting this contact. Try again when deletion finishes."),
+			).toBeVisible();
+		},
+		googleDeleteKey(first.id),
+	);
 	await card.getByRole("button", { name: "Decide later" }).click();
 	await expect(card.getByText("Kept in Review for later.")).toBeVisible();
 	await page
@@ -478,4 +551,63 @@ test("identifies the other person sharing a Google contact in both languages", a
 	});
 	await expect(card).toHaveCount(0);
 	expect(google.contacts.size).toBe(1);
+});
+
+test("a stale Google schedule cannot restore everyone and both review actions work", async ({
+	page,
+	installation: { api },
+}) => {
+	const path = "/api/google/options";
+	const tag = await (
+		await api.post("/api/tags", { data: { name: "Team", category: "custom" } })
+	).json();
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/settings?section=google");
+	const section = page.getByRole("region", { name: "Google 聯絡人" });
+	const button = (name: string) => section.getByRole("button", { name, exact: true });
+	await section.getByLabel("OAuth 用戶端 ID").fill("browser-client");
+	await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
+	await button("連結 Google").click();
+	const daily = section.getByLabel("每天自動先接收再傳送");
+	const everyone = section.getByLabel("所有使用中的聯絡人");
+	await expect(everyone).toBeChecked();
+	const initial = { daily: false, tagIds: null };
+	const limited = { daily: false, tagIds: [tag.id] };
+	expect((await api.put(path, { data: { ...limited, base: initial } })).ok()).toBeTruthy();
+	await daily.check();
+	const submit = async (label: string, status: number) => {
+		const reply = page.waitForResponse(
+			(r) => r.url().endsWith(path) && r.request().method() === "PUT",
+		);
+		await button(label).click();
+		const response = await reply;
+		expect(response.status()).toBe(status);
+		return response.request().postDataJSON();
+	};
+	expect(await submit("儲存", 409)).toEqual({ ...initial, daily: true, base: initial });
+	await expect(section.getByRole("alert")).toContainText("設定已在別處變更");
+	await expect(everyone).not.toBeChecked();
+	await expect(section.getByLabel("Team", { exact: true })).toBeChecked();
+	await expect(daily).toBeChecked();
+	await expect(section.getByText("目前儲存的值為「Team」。")).toBeVisible();
+	await expect(section.getByText("目前儲存的值為「已關閉」。")).toBeVisible();
+	await expect(button("立即傳送")).toBeDisabled();
+	await expect(button("立即接收")).toBeDisabled();
+	await expectNoHorizontalOverflow(page);
+	const applied = { ...limited, daily: true };
+	expect(await submit("套用我的變更", 200)).toEqual({ ...applied, base: limited });
+	await expect(button("立即傳送")).toBeEnabled();
+	await expect(button("立即接收")).toBeEnabled();
+	const read = async () => (await (await api.get("/api/google/status")).json()).options;
+	expect(await read()).toEqual(applied);
+	await everyone.check();
+	expect((await api.put(path, { data: { ...limited, base: applied } })).ok()).toBeTruthy();
+	await submit("儲存", 409);
+	await expect(everyone).toBeChecked();
+	await expect(daily).not.toBeChecked();
+	await button("使用已儲存的值").click();
+	await expect(everyone).not.toBeChecked();
+	await expect(section.getByLabel("Team", { exact: true })).toBeChecked();
+	await expect(button("立即傳送")).toBeEnabled();
+	expect(await read()).toEqual(limited);
 });

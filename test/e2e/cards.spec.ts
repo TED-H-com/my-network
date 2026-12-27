@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { cardDetailSchema, cardListSchema } from "../../src/shared/api.ts";
 import { bilingual } from "../../src/shared/bilingual.ts";
 import { type CardExtraction, emptyExtraction } from "../../src/shared/extraction.ts";
-import { personDetailSchema } from "../../src/shared/model.ts";
+import { organizationDetailSchema, personDetailSchema } from "../../src/shared/model.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -624,7 +624,7 @@ test("a skipped card explains the quota in both languages and can be read again"
 }) => {
 	const limit = async (monthlyCalls: number) => {
 		const response = await installation.api.put("/api/settings/ai/limits", {
-			data: { monthlyCalls, monthlyTokens: null, warningPercent: 80 },
+			data: { monthlyCalls, monthlyTokens: null, warningPercent: 80, base: null },
 		});
 		expect(response.status()).toBe(200);
 	};
@@ -820,4 +820,50 @@ test("a monthly quota stop survives reload and waits for Retry across tabs", asy
 	expect(attempts).toBe(2);
 	expect(await list(installation)).toHaveLength(1);
 	await other.close();
+});
+
+test("reopening a draft keeps its organization through two merges and card matching", async ({
+	page,
+	installation,
+}) => {
+	const { api } = installation;
+	const ids: string[] = [];
+	for (const local of ["甲方", "乙方", "丙方"]) {
+		const saved = await api.post("/api/organizations", {
+			data: { name: bilingual(local), kind: "company", website: "", note: "", baseUpdatedAt: null },
+		});
+		expect(saved.status()).toBe(201);
+		ids.push(organizationDetailSchema.parse(await saved.json()).id);
+	}
+	const [first, middle, last] = ids;
+	installation.mock.control.defaultValue = reading("甲方");
+	await start(page);
+	await expect
+		.poll(async () => (await list(installation))[0]?.extractionStatus, { timeout: 20000 })
+		.toBe("done");
+	const path = `/cards/${(await list(installation))[0]?.id}`;
+	const { draft } = cardDetailSchema.parse(await (await api.get(`/api${path}`)).json());
+	const role = draft.identities[0];
+	if (!role || !first) throw new Error("Missing draft organization");
+	role.organizationId = first;
+	expect((await api.put(`/api${path}/draft`, { data: { draft } })).ok()).toBe(true);
+	for (const [id, mergedId] of [
+		[middle, first],
+		[last, middle],
+	]) {
+		expect((await api.post(`/api/organizations/${id}/merge`, { data: { mergedId } })).ok()).toBe(
+			true,
+		);
+	}
+	await page.goto(path);
+	await expect(nameField(page)).toHaveValue("林測試");
+	await button(page, "新聯絡人").click();
+	await expect(page.getByRole("heading", { name: "確認前預覽" })).toBeVisible();
+	await layout(page);
+	await confirmCard(page);
+	await expect(page).toHaveURL(/\/people\/[^/]+$/);
+	const saved = personDetailSchema.parse(
+		await (await api.get(`/api${new URL(page.url()).pathname}`)).json(),
+	);
+	expect(saved.identities[0]?.organization?.id).toBe(last);
 });

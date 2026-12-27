@@ -1,11 +1,12 @@
 import type { Locator, Page, Route } from "@playwright/test";
-import { emptyRelationship } from "../../src/shared/confirm.ts";
 import { personSaveSchema } from "../../src/shared/edit.ts";
-import { emptyDraft, emptyExtraction } from "../../src/shared/extraction.ts";
+import { emptyExtraction } from "../../src/shared/extraction.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { wangDaming } from "../helpers/people.ts";
-import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
+import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
+import { holdReply } from "./support/holdReply.ts";
+import { uncertainName } from "./support/review.ts";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
@@ -113,42 +114,41 @@ test("double submitting a contact tag sends one request and keeps the draft on f
 	expect(latest.tags.map((tag) => tag.name)).toContain("FIRST");
 });
 
-test("Review locks corrections, retries and displays the returned field", async ({
-	page,
-	installation: { api, mock },
-}) => {
-	const extraction = emptyExtraction();
-	extraction.person.name.local = "測式甲";
-	extraction.uncertain = [{ path: "person.name.local", reason: "字跡模糊" }];
-	mock.control.enqueue({ value: extraction });
-	const { id } = await (
-		await api.post("/api/cards", {
-			multipart: {
-				front: { name: "card.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
-			},
-		})
-	).json();
-	await expect
-		.poll(async () => (await (await api.get(`/api/cards/${id}`)).json()).extractionStatus)
-		.toBe("done");
-	const draft = emptyDraft();
-	draft.person.name = extraction.person.name;
-	draft.uncertain = extraction.uncertain;
-	const { personId } = await (
-		await api.post(`/api/cards/${id}/confirm`, {
-			data: {
-				draft,
-				relationship: emptyRelationship(),
-				isSelf: false,
-				personId: null,
-				baseUpdatedAt: null,
-				faceIds: [],
-			},
-		})
-	).json();
+async function openCorrection(page: Page, installation: Installation) {
+	const personId = await uncertainName(installation);
 	await page.goto("/review");
 	await page.getByRole("button", { name: "修改內容" }).click();
-	const field = page.getByRole("textbox", { name: /更正後的值/ });
+	return { personId, field: page.getByRole("textbox", { name: /更正後的值/ }) };
+}
+
+test("a late Review correction opens the saved contact from cache without a refetch", async ({
+	page,
+	installation,
+}) => {
+	const { personId, field } = await openCorrection(page, installation);
+	await field.fill("Corrected");
+	// Neither live updates nor following the link may supply the correction via a fresh GET.
+	const path = `/people/${personId}`;
+	await page.route(`**/api${path}`, (route) =>
+		route.request().method() === "GET" ? route.abort() : route.continue(),
+	);
+	const save = await holdReply(page, path, button(page, "儲存"), "PUT");
+	await page.locator('a[href="/people"]:visible').first().click();
+	await expect(page).toHaveURL("/people");
+	save.release();
+	const link = page.getByRole("status").getByRole("link", { name: "查看儲存結果" });
+	await expect(link).toHaveAttribute("href", path);
+	await expect(page).toHaveURL("/people");
+	await link.click();
+	await expect(page.getByRole("heading", { name: "Corrected" })).toBeVisible();
+});
+
+test("Review locks corrections, retries and displays the returned field", async ({
+	page,
+	installation,
+}) => {
+	const { api } = installation;
+	const { personId, field } = await openCorrection(page, installation);
 	await field.fill("First");
 	const gate = await hold(page, `**/api/people/${personId}`, "PUT", async (route) => {
 		// Make the stored and returned spelling distinct from the submission.

@@ -13,7 +13,7 @@ import {
 	settingsSchema,
 	storageInfoSchema,
 } from "../../src/shared/api.ts";
-import { personDetailSchema } from "../../src/shared/model.ts";
+import { organizationDetailSchema, personDetailSchema } from "../../src/shared/model.ts";
 import { MOCK_API_KEY } from "../../tools/mock-upstream/server.ts";
 import { seedCalibration } from "../helpers/calibration.ts";
 import { renderTestCard } from "../helpers/images.ts";
@@ -123,8 +123,29 @@ test("measure confirmed contacts and explicitly apply face thresholds", async ({
 	);
 	await check(page);
 	expect((await read()).face).toEqual(face);
+	// Another session changes a threshold between the owner's choice and the write.
+	const changed = { ...face, strongThreshold: 0.65 };
+	await page.route(
+		"**/api/settings/face",
+		async (route) => {
+			expect(route.request().postDataJSON().base).toEqual(face);
+			expect(
+				(await api.put("/api/settings/face", { data: { ...changed, base: face } })).ok(),
+			).toBeTruthy();
+			await route.continue();
+		},
+		{ times: 1 },
+	);
 	await button(page, "Use suggested values").click();
+	await expect(page.getByText(/Settings changed elsewhere/)).toBeVisible();
 	await expect(page.getByLabel("Prompt threshold")).toHaveValue("0.56");
+	await expect(page.getByLabel("Prompt threshold")).toHaveAccessibleDescription(/0.65/);
+	expect((await read()).face).toEqual(changed);
+	await check(page);
+	const retry = page.waitForResponse((r) => r.url().endsWith("/api/settings/face"));
+	await button(page, "Apply mine over these").click();
+	expect((await retry).request().postDataJSON().base).toEqual(changed);
+	await expect(page.getByText(/Settings changed elsewhere/)).toHaveCount(0);
 	await page.reload();
 	await expect(page.getByLabel("Candidate threshold")).toHaveValue("0.5");
 	expect((await read()).face).toEqual({ suggestThreshold: 0.5, strongThreshold: 0.56 });
@@ -396,6 +417,63 @@ test("import shows the match, skips by default and creates only when chosen", as
 	await check(page);
 });
 
+test("import shows the final organization and lets the owner change it", async ({
+	page,
+	installation: { api },
+}) => {
+	async function organization(latin: string) {
+		const result = await api.post("/api/organizations", {
+			data: {
+				name: { local: "", latin },
+				kind: "company",
+				website: "",
+				note: "",
+				baseUpdatedAt: null,
+			},
+		});
+		expect(result.status()).toBe(201);
+		return organizationDetailSchema.parse(await result.json()).id;
+	}
+	const first = await organization("Alpha");
+	const middle = await organization("Bravo");
+	const last = await organization("Charlie");
+	const chosen = await organization("Delta");
+	for (const [id, mergedId] of [
+		[middle, first],
+		[last, middle],
+	]) {
+		const response = await api.post(`/api/organizations/${id}/merge`, { data: { mergedId } });
+		expect(response.ok()).toBe(true);
+	}
+	await page.goto("/export");
+	await page.getByLabel("選擇 vCard 或 CSV").setInputFiles({
+		name: "members.csv",
+		mimeType: "text/csv",
+		buffer: Buffer.from("Name,Company\nAlex,Alpha\nPat,Bay"),
+	});
+	await button(page, "預覽匯入").click();
+	await expect(page.getByText("匯入至組織 · Charlie")).toBeVisible();
+	await expect(page.getByText("將新增組織 · Bay")).toBeVisible();
+	await check(page);
+	async function choose() {
+		await button(page, "搜尋現有組織").first().click();
+		await page.getByRole("dialog").getByRole("button", { name: /Delta/ }).click();
+		await expect(page.getByText("匯入至組織 · Delta")).toBeVisible();
+	}
+	await choose();
+	await button(page, "恢復原先選擇").click();
+	await expect(page.getByText("匯入至組織 · Charlie")).toBeVisible();
+	await choose();
+	await check(page);
+	await button(page, "確認匯入").click();
+	await confirm(page);
+	const href = await page.getByRole("link", { name: /已新增.*Alex/ }).getAttribute("href");
+	const detail = await api.get(`/api${href}`);
+	expect(personDetailSchema.parse(await detail.json()).identities[0]?.organization?.id).toBe(
+		chosen,
+	);
+});
+
 test("print a card scan and preview a digital role", async ({ page, installation, context }) => {
 	await seed(installation);
 	const card = await installation.api.post("/api/cards", {
@@ -500,6 +578,70 @@ test("editable AI settings store a write-only key and test a compatible provider
 		await confirm(page);
 		await expect(warning).toHaveCount(0);
 		await expect(section.getByText("未設定", { exact: true })).toBeVisible();
+		await model.fill("model-edit");
+		const base = {
+			provider: "openai-compatible",
+			model: "mock-openai",
+			baseUrl: `${installation.mock.url}/other`,
+		};
+		const changed = { ...base, baseUrl: installation.mock.url };
+		await page.route(
+			"**/api/settings/ai",
+			async (route) => {
+				expect(route.request().postDataJSON().base).toEqual(base);
+				const response = await context.request.put(`${fresh.url}/api/settings/ai`, {
+					headers: { Origin: fresh.url },
+					data: { ...changed, apiKey: null, base },
+				});
+				expect(response.status()).toBe(200);
+				await route.continue();
+			},
+			{ times: 1 },
+		);
+		await section.getByRole("button", { name: "儲存", exact: true }).click();
+		await expect(section.getByText(/設定已在別處變更/)).toBeVisible();
+		await expect(model).toHaveValue("model-edit");
+		await expect(model).toHaveAccessibleDescription(/mock-openai/);
+		await expect(address).toHaveValue(changed.baseUrl);
+		await expect(address).toHaveAccessibleDescription(/目前儲存的值/);
+		await check(page);
+		const retry = page.waitForResponse((r) => r.url().endsWith("/api/settings/ai"));
+		await section.getByRole("button", { name: "套用我的變更" }).click();
+		const response = await retry;
+		expect(response.status()).toBe(200);
+		expect(response.request().postDataJSON()).toEqual({
+			...changed,
+			model: "model-edit",
+			apiKey: null,
+			base: changed,
+		});
+		// Turning the provider off elsewhere must not hide or silently discard the model.
+		await model.fill("unsaved-id");
+		await page.route(
+			"**/api/settings/ai",
+			async (route) => {
+				const off = await context.request.put(`${fresh.url}/api/settings/ai`, {
+					headers: { Origin: fresh.url },
+					data: {
+						provider: null,
+						model: "",
+						baseUrl: null,
+						apiKey: null,
+						base: { ...changed, model: "model-edit" },
+					},
+				});
+				expect(off.ok()).toBeTruthy();
+				await route.continue();
+			},
+			{ times: 1 },
+		);
+		await section.getByRole("button", { name: "儲存", exact: true }).click();
+		await expect(section.getByText(/設定已在別處變更/)).toBeVisible();
+		await expect(provider).toHaveValue("");
+		await expect(model).toHaveValue("unsaved-id");
+		await expect(section.getByRole("button", { name: "套用我的變更" })).toBeDisabled();
+		await section.getByRole("button", { name: "使用已儲存的值" }).click();
+		await expect(model).toHaveCount(0);
 		await check(page);
 	} finally {
 		await fresh.stop();
@@ -653,4 +795,94 @@ test("AI usage shows tokens, warns on the dashboard and lets the owner raise or 
 		totals: { calls: 2 },
 		limits: { monthlyCalls: null, monthlyTokens: null, warningPercent: 50 },
 	});
+});
+
+for (const language of ["zh-TW", "en"]) {
+	test(`import reports a deleted override in ${language} and saves automatic matches`, async ({
+		page,
+		installation: { api },
+	}) => {
+		await page.addInitScript(
+			(value) => localStorage.setItem("my-network.language", value),
+			language,
+		);
+		const en = language === "en";
+		async function create(latin: string) {
+			const result = await api.post("/api/organizations", {
+				data: {
+					name: { local: "", latin },
+					kind: "company",
+					note: "",
+					website: "",
+					baseUpdatedAt: null,
+				},
+			});
+			return organizationDetailSchema.parse(await result.json()).id;
+		}
+		const picked = await create("Delta");
+		const automatic = await create("Grove");
+		await page.goto("/export");
+		await page.getByLabel(en ? "Choose vCard or CSV" : "選擇 vCard 或 CSV").setInputFiles({
+			name: "members.csv",
+			mimeType: "text/csv",
+			buffer: Buffer.from("Name,Company\nAlex,Bay\nPat,Grove"),
+		});
+		await button(page, en ? "Preview import" : "預覽匯入").click();
+		await button(page, en ? "Find existing organization" : "搜尋現有組織")
+			.first()
+			.click();
+		await page.getByRole("dialog").getByRole("button", { name: /Delta/ }).click();
+		await expect(page.getByText(/· Delta/)).toBeVisible();
+		expect((await api.delete(`/api/organizations/${picked}`)).ok()).toBe(true);
+		await button(page, en ? "Apply import" : "確認匯入").click();
+		await page
+			.getByRole("dialog")
+			.getByRole("button", { name: en ? "Confirm" : "確認", exact: true })
+			.click();
+		await expect(
+			page.getByText(en ? /selected organization no longer exists/ : /所選的組織已不存在/),
+		).toBeVisible();
+		const link = page.getByRole("link", { name: /Pat/ });
+		await expect(link).toBeVisible();
+		const detail = await api.get(`/api${await link.getAttribute("href")}`);
+		expect(personDetailSchema.parse(await detail.json()).identities[0]?.organization?.id).toBe(
+			automatic,
+		);
+		await check(page);
+	});
+}
+
+test("an oversized matched contact leaves the other import decisions usable", async ({
+	page,
+	installation,
+}) => {
+	await seed(installation);
+	await page.goto("/export");
+	await page.getByLabel("選擇 vCard 或 CSV").setInputFiles({
+		name: "members.vcf",
+		mimeType: "text/vcard",
+		buffer: Buffer.from(
+			[
+				"BEGIN:VCARD",
+				"VERSION:3.0",
+				"FN:Many",
+				...Array(101).fill("ORG:測試工坊"),
+				"END:VCARD",
+				"BEGIN:VCARD",
+				"VERSION:3.0",
+				"FN:Valid",
+				"ORG:River",
+				"END:VCARD",
+				"",
+			].join("\r\n"),
+		),
+	});
+	await button(page, "預覽匯入").click();
+	await expect(page.getByText("匯入至組織 · 測試工坊")).toHaveCount(101);
+	await expect(button(page, "搜尋現有組織")).toHaveCount(1);
+	await button(page, "確認匯入").click();
+	await confirm(page);
+	await expect(page.getByRole("link", { name: /已新增.*Valid/ })).toBeVisible();
+	await expect(page.getByText(/新增 1 筆 · 更新 0 筆 · 略過 0 筆 · 錯誤 1 筆/)).toBeVisible();
+	await check(page);
 });

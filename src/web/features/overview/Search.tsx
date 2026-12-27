@@ -1,13 +1,17 @@
+import { type UseMutationResult, useMutation } from "@tanstack/react-query";
 import { Camera, ImagePlus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
-import { type FaceCandidate, MAX_QUESTION_LENGTH } from "../../../shared/api.ts";
+import {
+	type FaceCandidate,
+	type FaceSearchResult,
+	MAX_QUESTION_LENGTH,
+} from "../../../shared/api.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { queryString } from "../../data/client.ts";
 import { errorText } from "../../data/errors.ts";
 import { overviewApi, usePerson, useSettings } from "../../data/overview.ts";
 import { RECENT_SEARCHES } from "../../data/privacy.ts";
-import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
 	Badge,
@@ -49,16 +53,21 @@ function Candidate({ candidate, threshold }: { candidate: FaceCandidate; thresho
 	);
 }
 
-function Photo({ file, threshold }: { file: File; threshold: number }) {
+function Photo({
+	file,
+	threshold,
+	lookup,
+}: {
+	file: File;
+	threshold: number;
+	lookup: UseMutationResult<FaceSearchResult, Error, File>;
+}) {
 	const t = useT();
 	const online = useOnline();
 	const [url, setUrl] = useState("");
 	const [size, setSize] = useState<{ width: number; height: number }>();
 	const [failed, fail] = useState(false);
-	const { mutate, data, isPending, error } = useSubmission({
-		mutationFn: overviewApi.findFaces,
-		gcTime: 0,
-	});
+	const { mutate, data, isPending, error } = lookup;
 	useEffect(() => {
 		const next = URL.createObjectURL(file);
 		setUrl(next);
@@ -79,7 +88,6 @@ function Photo({ file, threshold }: { file: File; threshold: number }) {
 							onLoad={(event) => {
 								const img = event.currentTarget;
 								setSize({ width: img.naturalWidth, height: img.naturalHeight });
-								mutate(file);
 							}}
 						/>
 						{size &&
@@ -127,7 +135,9 @@ function PhotoPicker({ threshold }: { threshold: number }) {
 	const camera = useRef<HTMLInputElement>(null);
 	const upload = useRef<HTMLInputElement>(null);
 	const online = useOnline();
-	const [photo, set] = useState<{ file: File; key: number }>();
+	// Each selection starts a lookup. Only the latest selection owns the result,
+	// even if an earlier upload is still in flight or Activity recreates the preview.
+	const lookup = useMutation({ mutationFn: overviewApi.findFaces, gcTime: 0 });
 	return (
 		<>
 			<div className="flex flex-wrap gap-2">
@@ -145,7 +155,7 @@ function PhotoPicker({ threshold }: { threshold: number }) {
 								capture={take ? "environment" : undefined}
 								onChange={(event) => {
 									const file = event.target.files?.[0];
-									if (file) set({ file, key: (photo?.key ?? 0) + 1 });
+									if (file) lookup.mutate(file);
 									event.target.value = "";
 								}}
 							/>
@@ -161,7 +171,14 @@ function PhotoPicker({ threshold }: { threshold: number }) {
 					);
 				})}
 			</div>
-			{photo && <Photo file={photo.file} threshold={threshold} key={photo.key} />}
+			{lookup.variables && (
+				<Photo
+					file={lookup.variables}
+					threshold={threshold}
+					lookup={lookup}
+					key={lookup.submittedAt}
+				/>
+			)}
 		</>
 	);
 }

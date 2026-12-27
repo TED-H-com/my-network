@@ -6,9 +6,11 @@ import { organizationDetailSchema, personDetailSchema } from "../../../shared/mo
 import { timestamp, translate } from "../../i18n/index.tsx";
 import { newRole } from "../cards/model.ts";
 import {
+	answerSubject,
 	byCategory,
 	faceBounds,
 	fieldLabel,
+	hasCorrection,
 	matchingPath,
 	orgForm,
 	parseRecent,
@@ -53,6 +55,72 @@ describe("duplicate scan messages", () => {
 		expect(scanMessage({ ...scan, state: "queued" }, "en")).toBe("Scan queued");
 		expect(scanMessage({ ...scan, state: "running" }, "zh-TW")).toBe(
 			"已掃描 2／2 位聯絡人，新增 1 個問題",
+		);
+	});
+});
+
+describe("Review notices", () => {
+	it("keeps only nonblank corrections that differ from the selected value", () => {
+		expect(hasCorrection("   ", "original")).toBe(false);
+		expect(hasCorrection("", "original")).toBe(false);
+		expect(hasCorrection("original", "original")).toBe(false);
+		expect(hasCorrection("new", "")).toBe(true);
+	});
+
+	it("names the subject or the people being compared, including nicknames", () => {
+		const people = {
+			a: { name: bilingual("甲", "Alpha"), nickname: "A" },
+			b: { name: bilingual(), nickname: "Beta" },
+		};
+		expect(answerSubject({ kind: "field_uncertain", personId: "a", payload: {} }, people)).toBe(
+			"甲 Alpha",
+		);
+		expect(
+			answerSubject(
+				{
+					kind: "duplicate_person",
+					personId: null,
+					payload: {
+						scope: "pair",
+						personIds: ["a", "b"],
+						reasons: ["email"],
+						faceSimilarity: null,
+					},
+				},
+				people,
+			),
+		).toBe("甲 Alpha · Beta");
+		expect(
+			answerSubject(
+				{
+					kind: "duplicate_person",
+					personId: null,
+					payload: {
+						scope: "card",
+						candidates: [{ personId: "b", reasons: ["name"], faceSimilarity: null, score: 1 }],
+					},
+				},
+				people,
+			),
+		).toBe("Beta");
+		expect(
+			answerSubject(
+				{
+					kind: "face_match",
+					personId: null,
+					payload: {
+						faceId: "face",
+						candidates: [
+							{ personId: "a", similarity: 0.8 },
+							{ personId: "missing", similarity: 0.7 },
+						],
+					},
+				},
+				people,
+			),
+		).toBe("甲 Alpha");
+		expect(answerSubject({ kind: "duplicate_person", personId: null, payload: {} }, people)).toBe(
+			"",
 		);
 	});
 });

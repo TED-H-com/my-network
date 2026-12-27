@@ -36,9 +36,12 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { laterRoleMergeLink, personUndoMessage } from "../people/Undo.tsx";
 import { Corrections } from "./Corrections.tsx";
+import { GoogleUpdate } from "./GoogleUpdate.tsx";
 import { googleValue } from "./google.ts";
-import { byCategory, scanMessage } from "./logic.ts";
+import { answerSubject, byCategory, scanMessage } from "./logic.ts";
+import { ReviewNotices, useReviewNotice } from "./ReviewNotices.tsx";
 import { linkStyle, More, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
 
 type Answer = (value: ReviewAnswer) => void;
@@ -579,8 +582,15 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 			return <GoogleMerged item={item} page={page} answer={answer} />;
 		case "google_deleted":
 			return <GoogleDeleted item={item} page={page} answer={answer} />;
+		case "google_update":
+			return <GoogleUpdate item={item} answer={answer} />;
 		case "google_conflict":
-			return <GoogleConflict item={item} answer={answer} />;
+			return (
+				<>
+					<GoogleConflict item={item} answer={answer} />
+					<GoogleUpdate item={item} answer={answer} />
+				</>
+			);
 		case "field_uncertain":
 			return (
 				<Corrections
@@ -651,7 +661,7 @@ function Question({
 			);
 	}, [position]);
 	const undo = useChange(peopleApi.unmerge, (result) =>
-		toast.success(t(result.googleContactDeleted ? "people.undoGoogleDeleted" : "overview.undone")),
+		toast.success(personUndoMessage(t, result), { durationMs: 12000 }),
 	);
 	const change = useChange(
 		(answer: ReviewAnswer) => overviewApi.answer(item.id, answer),
@@ -669,12 +679,26 @@ function Question({
 						onClick: () => {
 							void undo
 								.mutateAsync({ mergedId: merged, mergeId })
-								.catch((error: Error) => toast.error(errorText(t, error)));
+								.catch((error: Error) =>
+									toast.error(
+										laterRoleMergeLink(t, error, answer.keepPersonId) ?? errorText(t, error),
+									),
+								);
 						},
 					},
 				});
 		},
 	);
+	const remember = useReviewNotice();
+	const messages = isGoogleReview(item.kind)
+		? ({ ...googleMessages, conflict: "overview.googleStale" } as const)
+		: undefined;
+	function answer(value: ReviewAnswer) {
+		remember(null);
+		void change.mutateAsync(value).catch((error: Error) => {
+			remember({ name: answerSubject(item, page.people), error, messages });
+		});
+	}
 	const person = item.personId ? page.people[item.personId] : null;
 	const thumb = item.cardId ? page.cardThumbs[item.cardId] : null;
 	return (
@@ -707,15 +731,7 @@ function Question({
 					)}
 				</Link>
 			)}
-			<Problem
-				error={change.error}
-				reload={reload}
-				messages={
-					isGoogleReview(item.kind)
-						? { ...googleMessages, conflict: "overview.googleStale" }
-						: undefined
-				}
-			/>
+			<Problem error={change.error} reload={reload} messages={messages} />
 			<fieldset
 				className="min-w-0 space-y-3"
 				ref={fieldset}
@@ -724,7 +740,7 @@ function Question({
 				}
 			>
 				{reviewPayloadSchemas[item.kind].safeParse(item.payload).success ? (
-					<Content item={item} page={page} answer={(value) => change.mutate(value)} />
+					<Content item={item} page={page} answer={answer} />
 				) : (
 					<p>{t("overview.missing")}</p>
 				)}
@@ -739,7 +755,7 @@ function Question({
 									description: t("overview.dismissHelp"),
 								})
 							)
-								change.mutate({ action: "dismiss" });
+								answer({ action: "dismiss" });
 						}}
 					>
 						{t("overview.dismiss")}
@@ -831,6 +847,22 @@ export default function Review() {
 				]}
 			/>
 			<Status query={query} />
+			<ReviewNotices
+				allFieldsLoaded={!!pages && !query.hasNextPage && (!kind || kind === "field_uncertain")}
+			>
+				{pages?.flatMap((page) =>
+					page.items.map((item, position) => (
+						<Question
+							key={item.id}
+							item={item}
+							page={page}
+							position={position}
+							reload={() => query.refetch()}
+							highlighted={item.id === focusId}
+						/>
+					)),
+				)}
+			</ReviewNotices>
 			{pages?.[0]?.items.length === 0 && (
 				<EmptyState
 					icon={ClipboardCheck}
@@ -841,18 +873,6 @@ export default function Review() {
 						</Link>
 					}
 				/>
-			)}
-			{pages?.flatMap((page) =>
-				page.items.map((item, position) => (
-					<Question
-						key={item.id}
-						item={item}
-						page={page}
-						position={position}
-						reload={() => query.refetch()}
-						highlighted={item.id === focusId}
-					/>
-				)),
 			)}
 			<More query={query} />
 		</div>

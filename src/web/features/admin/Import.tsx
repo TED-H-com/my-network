@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "wouter";
 import {
+	IMPORT_ORGANIZATION_LIMIT,
 	type ImportPreview,
 	type ImportReport,
 	importPreviewRequestSchema,
@@ -8,20 +9,32 @@ import {
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import { applyImport, previewImport } from "../../data/admin.ts";
 import { useT } from "../../i18n/index.tsx";
-import { Badge, Card, LoadMore, Select, useConfirm } from "../../ui/index.ts";
+import { Badge, Button, Card, LoadMore, Select, useConfirm } from "../../ui/index.ts";
+import { OrganizationPicker } from "../people/Fields.tsx";
 import { Failure, FileField, Save, useAction } from "./common.tsx";
-import { decision, type Incoming } from "./logic.ts";
+import {
+	decision,
+	type Incoming,
+	importDecision,
+	type Match,
+	type Selections,
+} from "./import-decision.ts";
 
 function ReviewRow({
 	row,
 	choice,
 	choose,
+	selections,
+	select,
 }: {
 	row: Incoming;
 	choice: string;
 	choose: (value: string) => void;
+	selections: Selections;
+	select: (index: number, match: Match) => void;
 }) {
 	const t = useT();
+	const [picker, setPicker] = useState<number>();
 	const { summary, position, counts, candidates } = row;
 	const name = joinBilingual(summary.name) || t("admin.unnamed");
 	const incoming = t("admin.position", { position, name });
@@ -29,19 +42,46 @@ function ReviewRow({
 		<Card as="article" padding="sm" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
 			<div className="grid min-w-0 content-start gap-1.5">
 				<h3 className="text-base font-semibold text-ink-primary">{incoming}</h3>
-				<p className="whitespace-pre-line">
-					{summary.roles
-						.map((role) =>
-							[
-								joinBilingual(role.organization),
-								joinBilingual(role.title),
-								role.isCurrent ? "" : t("admin.past"),
-							]
-								.filter(Boolean)
-								.join(" "),
-						)
-						.join("\n")}
-				</p>
+				{summary.roles.map((role, index) => {
+					const source = joinBilingual(role.organization);
+					const match = selections[index] ?? role.organizationMatch;
+					const title = joinBilingual(role.title);
+					return (
+						// biome-ignore lint/suspicious/noArrayIndexKey: File roles have a fixed order and can be identical.
+						<div key={index} className="[overflow-wrap:anywhere]">
+							<p>
+								{[source, title, role.isCurrent ? "" : t("admin.past")].filter(Boolean).join(" ")}
+							</p>
+							{source && (
+								<>
+									<p className="text-sm text-ink-secondary">
+										{match
+											? t("admin.organizationMatch", { name: joinBilingual(match.name) })
+											: t("admin.newOrganization", { name: source })}
+									</p>
+									{summary.roles.length <= IMPORT_ORGANIZATION_LIMIT && (
+										<Button variant="secondary" size="sm" onClick={() => setPicker(index)}>
+											{t("people.pickOrg")}
+										</Button>
+									)}
+									{selections[index] && (
+										<Button size="sm" variant="ghost" onClick={() => select(index, undefined)}>
+											{t("admin.resetOrganization")}
+										</Button>
+									)}
+								</>
+							)}
+						</div>
+					);
+				})}
+				{picker !== undefined && (
+					<OrganizationPicker
+						close={() => setPicker(undefined)}
+						patch={({ organizationId, organization }) =>
+							select(picker, { id: organizationId, name: organization })
+						}
+					/>
+				)}
 				<p>
 					{summary.phone} {summary.email}
 				</p>
@@ -129,11 +169,14 @@ function Results({ report, preview }: { report: ImportReport; preview: ImportPre
 			{report.skipped.length > 0 && (
 				<p>{t("admin.ignored", { values: report.skipped.join(", ") })}</p>
 			)}
-			{report.failed.map(({ position }) => (
+			{report.failed.map(({ position, reason }) => (
 				<p key={position} className="text-danger-700">
 					{t("admin.position", {
 						position,
-						name: t(saved.has(position) ? "admin.importPhotoFailed" : "admin.importContactFailed"),
+						name:
+							reason === "organization_missing"
+								? t("admin.organizationMissing")
+								: t(saved.has(position) ? "admin.importPhotoFailed" : "admin.importContactFailed"),
 					})}
 				</p>
 			))}
@@ -169,10 +212,13 @@ function Review({
 	setApplying: (busy: boolean) => void;
 }) {
 	const [choices, setChoices] = useState<Record<number, string>>({});
+	const [selections, setSelections] = useState<Record<number, Selections>>({});
 	const [limit, setLimit] = useState(30);
 	const t = useT();
 	const confirm = useConfirm();
-	const decisions = preview.contacts.map((row) => decision(row, choices[row.position]));
+	const decisions = preview.contacts.map((row) =>
+		importDecision(row, choices[row.position], selections[row.position]),
+	);
 	const created = decisions.filter((d) => d.action === "new").length;
 	const merged = decisions.filter((d) => d.action === "merge").length;
 	const apply = useAction(() => applyImport(file, preview, decisions), "all");
@@ -204,6 +250,13 @@ function Review({
 						<ReviewRow
 							key={row.position}
 							row={row}
+							selections={selections[row.position] ?? {}}
+							select={(index, match) =>
+								setSelections({
+									...selections,
+									[row.position]: { ...selections[row.position], [index]: match },
+								})
+							}
 							choice={chosen.action === "merge" ? chosen.personId : chosen.action}
 							choose={(value) => setChoices({ ...choices, [row.position]: value })}
 						/>

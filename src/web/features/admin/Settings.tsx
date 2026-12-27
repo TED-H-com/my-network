@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import { Link, useSearch } from "wouter";
 import {
 	type AiSettingsView,
+	aiBaseSchema,
 	blobUrl,
 	type FaceSettings,
 	faceSettingsInputSchema,
@@ -58,27 +59,36 @@ import {
 } from "./common.tsx";
 import { FaceCalibrationPanel } from "./FaceCalibration.tsx";
 import { Google } from "./Google.tsx";
-import { aiDraft, aiForm, bytes, changeProvider, modelSuggestions } from "./logic.ts";
+import {
+	aiBase,
+	aiDraft,
+	aiEdit,
+	aiForm,
+	bytes,
+	changeProvider,
+	modelSuggestions,
+} from "./logic.ts";
 import { AvailableModels, ModelChoices } from "./ModelChoices.tsx";
+import { generalSettingsKey, SettingButtons, useSettingEditor } from "./SettingEditor.tsx";
 import { UsagePanel } from "./Usage.tsx";
 
 function useSettings() {
-	return useQuery({ queryKey: [...queryKeys.settings, "general"], queryFn: admin.settings });
+	return useQuery({ queryKey: generalSettingsKey, queryFn: admin.settings });
 }
 
-function Region() {
-	const { language, setLanguage } = useLanguage();
+function useLanguageOptions() {
 	const t = useT();
-	const settings = useSettings();
-	const [draft, setDraft] = useState<{
-		language: Preferences["language"];
-		defaultRegion: string;
-	}>();
-	const options = [
+	return [
 		{ value: "zh-TW", label: t("nav.langZhTw") },
 		{ value: "en", label: t("nav.langEn") },
 	] as const;
-	const save = useAction(() => admin.preferences(preferencesInputSchema.parse(draft)), "all", true);
+}
+
+function Region() {
+	const options = useLanguageOptions();
+	const { language, setLanguage } = useLanguage();
+	const t = useT();
+	const settings = useSettings();
 	return (
 		<>
 			<p>{t("nav.language")}</p>
@@ -90,51 +100,69 @@ function Region() {
 				onChange={setLanguage}
 			/>
 			<Loaded query={settings}>
-				{({ preferences }) => {
-					const value = draft ?? preferences;
-					return (
-						<>
-							<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-								<Select
-									disabled={save.isPending}
-									label={t("admin.language")}
-									value={value.language}
-									options={options}
-									onValueChange={(language) =>
-										setDraft({ ...value, language: language as UiLanguage })
-									}
-								/>
-								<TextField
-									disabled={save.isPending}
-									label={t("admin.region")}
-									hint={t("admin.iso")}
-									error={
-										!preferencesInputSchema.safeParse(value).success && t("admin.invalidRegion")
-									}
-									value={value.defaultRegion}
-									maxLength={2}
-									onValueChange={(code) =>
-										setDraft({ ...value, defaultRegion: code.toUpperCase() })
-									}
-								/>
-							</div>
-							<Failure
-								error={save.error}
-								reload={() => {
-									setDraft(undefined);
-									void settings.refetch();
-								}}
-							/>
-							{!draft && <p>{t("cards.unchanged")}</p>}
-							<Save
-								pending={save.isPending}
-								disabled={!draft || !preferencesInputSchema.safeParse(draft).success}
-								onClick={() => save.mutate(undefined, { onSuccess: () => setDraft(undefined) })}
-							/>
-						</>
-					);
-				}}
+				{({ preferences }) => (
+					<PreferencesForm preferences={preferences} reload={() => void settings.refetch()} />
+				)}
 			</Loaded>
+		</>
+	);
+}
+
+function PreferencesForm({
+	preferences,
+	reload,
+}: {
+	preferences: Preferences;
+	reload: () => void;
+}) {
+	const t = useT();
+	const options = useLanguageOptions();
+	const editor = useSettingEditor({
+		section: "preferences",
+		snapshot: preferences,
+		fields: { language: preferences.language, defaultRegion: String(preferences.defaultRegion) },
+		reason: "preferences_changed",
+		schema: preferencesInputSchema,
+		send: admin.preferences,
+		refresh: "all",
+	});
+	const { value, change, hint, isPending } = editor;
+	const valid = preferencesInputSchema.safeParse(value).success;
+	return (
+		<>
+			{editor.notice}
+			<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+				<Select
+					disabled={isPending}
+					label={t("admin.language")}
+					value={value.language}
+					options={options}
+					hint={hint("language", t(preferences.language === "en" ? "nav.langEn" : "nav.langZhTw"))}
+					onValueChange={(language) => change({ language: language as UiLanguage })}
+				/>
+				<TextField
+					disabled={isPending}
+					label={t("admin.region")}
+					hint={hint("defaultRegion") || t("admin.iso")}
+					error={!valid && t("admin.invalidRegion")}
+					value={value.defaultRegion}
+					maxLength={2}
+					onValueChange={(code) => change({ defaultRegion: code.toUpperCase() })}
+				/>
+			</div>
+			<Failure
+				error={editor.error}
+				reload={() => {
+					editor.reset();
+					reload();
+				}}
+			/>
+			{!editor.dirty && <p>{t("cards.unchanged")}</p>}
+			<SettingButtons
+				editor={editor}
+				disabled={!valid}
+				onSave={() => editor.submit({ ...preferencesInputSchema.parse(value), base: preferences })}
+			/>
 		</>
 	);
 }
@@ -168,11 +196,21 @@ interface ProviderProps {
 
 /** A model change keeps the list, while a connection change invalidates it. */
 function useProviderForm(view: AiSettingsView) {
-	const [draft, setDraft] = useState<ReturnType<typeof aiDraft>>();
-	const value = draft ?? aiDraft(view);
+	const save = useSettingEditor({
+		section: "ai",
+		snapshot: view,
+		fields: aiDraft(view),
+		reason: "ai_changed",
+		schema: aiBaseSchema,
+		send: admin.ai,
+		refresh: "settings",
+	});
+	const { value, dirty: draft } = save;
+	// If another device switched AI off, saving would silently discard the edited model.
+	const needsProvider = !view.provider && !value.provider && draft && !!value.model;
 	const online = useOnline();
 	const { input, missingKey, invalidUrl, valid, replace, addressChanged } = aiForm(view, value);
-	const save = useAction(() => admin.ai(input), "settings", true);
+
 	const client = useQueryClient();
 	const refreshUsage = {
 		onSettled: () =>
@@ -192,14 +230,16 @@ function useProviderForm(view: AiSettingsView) {
 		(locked ||
 			(!invalidUrl && !missingKey && (!value.clear || value.provider === "openai-compatible")));
 	const change = (patch: Partial<typeof value>) => {
-		setDraft({ ...value, ...patch });
+		const edit = aiEdit(view, value, patch);
+		save.change(edit.patch, edit.pin);
 		check.reset();
 		if ("provider" in patch || "key" in patch || "baseUrl" in patch || "clear" in patch)
 			listing.reset();
 	};
 	const resetDraft = () => {
-		setDraft(undefined);
+		save.reset();
 		listing.reset();
+		check.reset();
 	};
 	const selectModel =
 		locked || save.isPending || check.isPending
@@ -208,6 +248,10 @@ function useProviderForm(view: AiSettingsView) {
 
 	return {
 		view,
+		submit: () => {
+			listing.reset();
+			save.submit({ ...input, base: aiBase(view) });
+		},
 		draft,
 		value,
 		change,
@@ -222,7 +266,8 @@ function useProviderForm(view: AiSettingsView) {
 		selectModel,
 		missingKey,
 		invalidUrl,
-		valid,
+		needsProvider,
+		valid: valid && !needsProvider,
 		replace,
 		addressChanged,
 	};
@@ -240,6 +285,11 @@ function ProviderModels({ form, models }: { form: ProviderForm; models: Provider
 			<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
 				<Select
 					label={t("admin.provider")}
+					error={form.needsProvider && t("common.required")}
+					hint={form.save.hint(
+						"provider",
+						view.provider ? t(`admin.providers.${view.provider}`) : t("admin.off"),
+					)}
 					value={value.provider ?? ""}
 					onValueChange={(provider) =>
 						change(changeProvider(value, provider ? (provider as AiProvider) : null, models, view))
@@ -249,8 +299,9 @@ function ProviderModels({ form, models }: { form: ProviderForm; models: Provider
 						...AI_PROVIDERS.map((value) => ({ value, label: t(`admin.providers.${value}`) })),
 					]}
 				/>
-				{value.provider && (
+				{(value.provider || form.needsProvider || (form.save.refused && value.model)) && (
 					<TextField
+						hint={form.save.hint("model")}
 						label={t("admin.model")}
 						value={value.model}
 						maxLength={200}
@@ -291,11 +342,17 @@ function ProviderConnection({ form }: { form: ProviderForm }) {
 			{value.provider === "openai-compatible" && (
 				<TextField
 					label={t("admin.base")}
+					hint={form.save.hint("baseUrl")}
 					type="url"
 					value={value.baseUrl}
 					error={!locked && invalidUrl && t("admin.invalidUrl")}
 					onValueChange={(baseUrl) => change({ baseUrl })}
 				/>
+			)}
+			{value.provider !== "openai-compatible" && form.save.hint("baseUrl") && (
+				<p>
+					{t("admin.base")} · {value.baseUrl || t("admin.unset")} · {form.save.hint("baseUrl")}
+				</p>
 			)}
 			{addressChanged && !locked && (
 				<p role="status" className="text-danger-700">
@@ -383,10 +440,11 @@ function ProviderActions({ form, reload }: { form: ProviderForm; reload: () => v
 						}}
 					/>
 					{!draft && <p>{t("cards.unchanged")}</p>}
-					<Save
-						pending={save.isPending}
-						disabled={!draft || !valid || check.isPending}
-						onClick={async () => {
+					<SettingButtons
+						editor={save}
+						disabled={!valid || check.isPending}
+						onDiscard={resetDraft}
+						onSave={async () => {
 							if (
 								replace &&
 								!(await confirm({
@@ -396,20 +454,13 @@ function ProviderActions({ form, reload }: { form: ProviderForm; reload: () => v
 								}))
 							)
 								return;
-							save.mutate(undefined, { onSuccess: resetDraft });
+							form.submit();
 						}}
 					/>
 				</>
 			)}
-			{draft && !save.isPending && (
-				<Button
-					variant="secondary"
-					className="sm:justify-self-start"
-					onClick={() => {
-						resetDraft();
-						save.reset();
-					}}
-				>
+			{draft && !save.isPending && !save.refused && (
+				<Button variant="secondary" className="sm:justify-self-start" onClick={resetDraft}>
 					{t("common.cancel")}
 				</Button>
 			)}
@@ -456,6 +507,7 @@ function Provider({ view, models, reload }: ProviderProps) {
 			{locked && (
 				<p className="rounded-xl bg-surface-tint p-3 text-brand-700">{t("admin.environment")}</p>
 			)}
+			{save.notice}
 			<fieldset
 				disabled={locked || save.isPending || check.isPending}
 				className="grid min-w-0 grid-cols-1 gap-4"
@@ -480,11 +532,20 @@ function Thresholds({
 	reload: () => void;
 }) {
 	const t = useT();
-	const [draft, setDraft] = useState<{ suggestThreshold: string; strongThreshold: string }>();
-	const value = draft ?? {
-		suggestThreshold: String(face.suggestThreshold),
-		strongThreshold: String(face.strongThreshold),
-	};
+	const fields = (values: FaceSettings) => ({
+		suggestThreshold: String(values.suggestThreshold),
+		strongThreshold: String(values.strongThreshold),
+	});
+	const editor = useSettingEditor({
+		section: "face",
+		snapshot: face,
+		fields: fields(face),
+		reason: "face_changed",
+		schema: faceSettingsInputSchema,
+		send: admin.face,
+		refresh: "all",
+	});
+	const { value } = editor;
 	const input = {
 		suggestThreshold: Number(value.suggestThreshold),
 		strongThreshold: Number(value.strongThreshold),
@@ -493,38 +554,45 @@ function Thresholds({
 		!!value.suggestThreshold &&
 		!!value.strongThreshold &&
 		faceSettingsInputSchema.safeParse(input).success;
-	const save = useAction(admin.face, "all", true);
-	const apply = (values: FaceSettings) =>
-		save.mutate(values, { onSuccess: () => setDraft(undefined) });
+	const apply = (suggestion: FaceSettings) =>
+		editor.submit({ ...suggestion, base: face }, () =>
+			editor.change(fields(suggestion), ["suggestThreshold", "strongThreshold"]),
+		);
 	return (
 		<>
+			{editor.notice}
 			<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 				{(["suggestThreshold", "strongThreshold"] as const).map((key) => (
 					<TextField
 						key={key}
-						disabled={save.isPending}
+						disabled={editor.isPending}
 						type="number"
 						min={0}
 						max={1}
 						step="any"
 						label={t(`admin.${key}`)}
 						value={value[key]}
-						onValueChange={(v) => setDraft({ ...value, [key]: v })}
+						hint={editor.hint(key)}
+						onValueChange={(v) => editor.change({ [key]: v })}
 					/>
 				))}
 			</div>
 			<p className={valid ? "" : "text-danger-700"}>{t("admin.thresholdHint")}</p>
 			<Failure
-				error={save.error}
+				error={editor.error}
 				reload={() => {
-					setDraft(undefined);
+					editor.reset();
 					reload();
 				}}
 			/>
-			{!draft && <p>{t("cards.unchanged")}</p>}
-			<Save disabled={!draft || !valid} pending={save.isPending} onClick={() => apply(input)} />
+			{!editor.dirty && <p>{t("cards.unchanged")}</p>}
+			<SettingButtons
+				editor={editor}
+				disabled={!valid}
+				onSave={() => editor.submit({ ...input, base: face })}
+			/>
 			{model && (
-				<FaceCalibrationPanel key={model} current={face} saving={save.isPending} apply={apply} />
+				<FaceCalibrationPanel key={model} current={face} saving={editor.isPending} apply={apply} />
 			)}
 		</>
 	);

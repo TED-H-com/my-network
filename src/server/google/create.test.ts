@@ -129,7 +129,7 @@ async function changeAccount() {
 	return { email, linkEmail: control.google.email };
 }
 
-const resetState = { linkEmail: null, last: null, pending: 0 };
+const resetState = { generation: 1, linkEmail: null, last: null, pending: 0 };
 
 it.each(["success", "lost reply"])(
 	"leaves Start over intact after a create (%s)",
@@ -740,6 +740,7 @@ describe.runIf(TEST_DIALECT === "sqlite")("concurrent SQLite writer", () => {
 		const { ctx, control } = google();
 		const linkEmail = "previous@example.com";
 		await settings.writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
+			generation: 0,
 			linkEmail,
 			last: null,
 			pending: 3,
@@ -751,7 +752,7 @@ describe.runIf(TEST_DIALECT === "sqlite")("concurrent SQLite writer", () => {
 		const confirmed = await mismatch();
 		await lockFor(400);
 		await startOverGoogle(google().ctx, confirmed);
-		expect(await run()).toEqual({ linkEmail: null, last: null, pending: 0 });
+		expect(await run()).toEqual({ generation: 1, linkEmail: null, last: null, pending: 0 });
 	});
 
 	it("waits for a writer after releasing the lease to record a failed job", async () => {

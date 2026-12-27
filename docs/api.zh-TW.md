@@ -173,6 +173,8 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | GET | `/api/review` | read | 依狀態或類型列出待確認的問題與相關資料。 |
 | POST | `/api/review/:id/answer` | write | 回答待確認的問題。只有擁有者可回答 Google 問題。 |
 
+回答 `google_update` 時，請傳送問題的 `etag`、`hash` 和 `decision`（`take_google`、`keep_mine` 或 `later`）。`google_conflict` 也支援 `take_google`。
+
 回答 `action: "google_deleted"` 時，請傳送 `decision`（`stop` 或 `recreate`）與問題卡片上的 `resourceName`。
 若卡片含有 `mergedWith`，請在該物件中一併傳送其 `personId` 與 `resourceName`；否則不要傳送 `mergedWith`。
 內容不一致時會回傳 409，須重新查看待確認問題。
@@ -240,24 +242,60 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
-| GET | `/api/google/status` | read | 查詢連結的帳戶、傳送範圍、狀態、衝突筆數與停止傳送人數（`stopped`）。擁有者另可查看 `stoppedContacts` 清單。 |
+| GET | `/api/google/status` | read | 查詢連結的帳戶、傳送範圍、上次傳送與接收（`lastReceive`）的結果、衝突筆數與停止傳送人數（`stopped`）。擁有者另可查看 `stoppedContacts` 清單。 |
 | POST | `/api/google/start` | owner | 使用新的或已儲存的用戶端憑證啟動 Google OAuth 授權。 |
 | GET | `/api/google/authorize` | owner | 將目前的瀏覽器工作階段重新導向 Google 授權頁面。 |
 | GET | `/api/google/callback` | owner | 完成 Google 授權並重新導向設定頁面。若正在傳送，瀏覽器重新導向時會帶入 `authorization=busy`。 |
 | POST | `/api/google/start-over` | owner | 清除本機連結與待確認的新增紀錄，改用已確認的帳戶重新開始。 |
 | POST | `/api/google/disconnect` | owner | 中斷 Google 帳戶連結並移除本機的更新權杖。 |
-| PUT | `/api/google/options` | owner | 依標籤選取聯絡人或納入所有使用中的聯絡人，並設定是否每天傳送。 |
+| PUT | `/api/google/options` | owner | 依標籤選取聯絡人或納入所有使用中的聯絡人，並設定是否每天傳送。`base` 須包含[原本的選項](#設定)。 |
+| POST | `/api/google/receive` | owner | 接收已連結聯絡人的變更，交由擁有者確認。 |
 | POST | `/api/google/send` | owner | 將傳送至 Google 聯絡人的作業排入佇列。 |
 | POST | `/api/google/send-again` | owner | 以 `personId` 和 `resourceName` 恢復傳送。若 Google 仍有聯絡人則保留連結（`resume`），否則下次傳送時新增（`create`）。可先傳 `preview: true` 查看 `outcome`，確認時傳 `expected`，若結果改變則回傳 409。 |
-| POST | `/api/google/cancel` | owner | 要求取消傳送作業。 |
+| POST | `/api/google/cancel` | owner | 要求取消傳送或接收作業。 |
 
 ## 設定
+
+請將所有欄位的新值和 `base` 放在請求最外層。`base` 須包含擁有者當時看到的原值。請從 `GET /api/settings` 取出下列欄位，
+Google 聯絡人則從 `GET /api/google/status` 取得。
+
+- `PUT /api/settings/preferences` 的 `base` 為 `preferences` 中的 `language`、`defaultRegion`。衝突原因為 `preferences_changed`。
+- `PUT /api/settings/ai` 的 `base` 僅含 `ai` 中的 `provider`、`model`、`baseUrl`。衝突原因為 `ai_changed`。
+- `PUT /api/settings/face` 的 `base` 為 `face` 中的 `suggestThreshold`、`strongThreshold`，套用建議值時也須提供。衝突原因為 `face_changed`。
+- `PUT /api/google/options` 的 `base` 為 `options` 中的 `tagIds`（傳送給全部聯絡人時為 `null`，指定標籤時陣列不可為空）及 `daily`。衝突原因為 `google_options_changed`。
+
+省略 `base`、欄位不完整或格式錯誤會回傳 400 `bad_request`。明確傳入 `"base": null` 可略過檢查。
+若任一原值已變更，伺服器不會儲存，並回傳 409 `conflict`。
+`error.details.reason` 會指出衝突原因，`error.details.stored` 包含目前儲存的值，格式與 `base` 相同。
+請先核對差異，再以 `stored` 作為新的 `base` 重試，未編輯的欄位也請沿用 `stored` 中的值。
+
+AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，空字串會移除金鑰，填 `null` 時只有供應商與伺服器皆相同才保留原金鑰。
+`base` 和 `stored` 均不含憑證。由環境變數管理的 AI 連線仍為唯讀。
+
+`PUT /api/settings/ai/limits` 須傳入三個新值，並將 `GET /api/settings/ai/usage` 回應中的 `limits`
+物件放入 `base`。以下範例只調整提醒比例，計費呼叫仍維持暫停。
+
+```json
+{
+  "monthlyCalls": 0,
+  "monthlyTokens": null,
+  "warningPercent": 90,
+  "base": { "monthlyCalls": 0, "monthlyTokens": null, "warningPercent": 80 }
+}
+```
+
+每月次數與 Token 上限可填非負整數或 `null`（不限），填 0 可暫停計費呼叫。`warningPercent` 須為 1 到 100 的整數。
+若省略 `base` 或未提供完整的三個原值，會回傳 400 `bad_request`。指令碼可明確傳入 `"base": null` 略過檢查，直接覆寫三個值。
+
+成功時會回傳儲存後的三個值。若任一原值已變更，伺服器不會寫入任何資料，並回傳 409 `conflict`。
+`error.details.reason` 為 `limits_changed`，`error.details.stored` 包含目前儲存的三個值。
+請先核對差異，再以 `stored` 作為新的 `base` 重試，未編輯的欄位也請沿用 `stored` 中的值。
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/settings` | read | 取得偏好設定、AI 設定、可選模型與人臉辨識設定及狀態。 |
 | GET | `/api/settings/storage` | read | 查詢資料庫與檔案位置、使用量、可用空間及上傳限制。 |
-| PUT | `/api/settings/preferences` | owner | 設定介面語言與電話號碼的預設地區。 |
+| PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言與電話號碼的預設地區。 |
 | GET | `/api/settings/ai/usage` | read | 查詢每月各用途與模型的 AI 用量、額度及近期總數。 |
 | PUT | `/api/settings/ai/limits` | owner | 設定每月 AI 呼叫次數與 token 用量上限及警示門檻。 |
 | PUT | `/api/settings/ai` | owner | 儲存 AI 供應商、模型、伺服器網址與金鑰設定。 |

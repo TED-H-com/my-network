@@ -56,6 +56,8 @@ function errorCode(error: unknown) {
 	if (error === "invalid_grant") return error;
 	const detail = asRecord(error);
 	if (detail?.status === "NOT_FOUND") return "NOT_FOUND";
+	if (asArray(detail?.details).some((info) => asRecord(info)?.reason === "EXPIRED_SYNC_TOKEN"))
+		return "EXPIRED_SYNC_TOKEN";
 	const reasons = asArray(detail?.errors);
 	return detail?.status === "FAILED_PRECONDITION" ||
 		reasons.some((e) => asRecord(e)?.reason === "failedPrecondition")

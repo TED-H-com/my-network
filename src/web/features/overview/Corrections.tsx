@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { joinBilingual } from "../../../shared/bilingual.ts";
 import { parseCheckReason } from "../../../shared/extraction.ts";
 import type { PersonDetail } from "../../../shared/model.ts";
 import type { FieldUncertainPayload } from "../../../shared/review.ts";
@@ -8,7 +9,8 @@ import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson } from "../../data/overview.ts";
 import { useLanguage, useT } from "../../i18n/index.tsx";
 import { Button, Select, TextField, useToast } from "../../ui/index.ts";
-import { fieldLabel, matchingPath, personDocument, targets } from "./logic.ts";
+import { fieldLabel, hasCorrection, matchingPath, personDocument, targets } from "./logic.ts";
+import { useReviewNotice } from "./ReviewNotices.tsx";
 import { Problem, Status, useOnline } from "./Shared.tsx";
 
 type Field = FieldUncertainPayload["fields"][number];
@@ -24,7 +26,7 @@ function Editor({
 	field: Field;
 	close: () => void;
 	saved: (text: string) => void;
-	reload: () => void;
+	reload: () => Promise<boolean>;
 }) {
 	const t = useT();
 	const toast = useToast();
@@ -35,6 +37,11 @@ function Editor({
 	const [path, choose] = useState(() => matchingPath(save, field.path, field.value));
 	const target = options.find((item) => item.path === path);
 	const [value, set] = useState(target?.value ?? "");
+	const remember = useReviewNotice();
+	function finish() {
+		remember(null);
+		close();
+	}
 	const client = useQueryClient();
 	const change = useChange(
 		(input: typeof save) => overviewApi.savePerson(snapshot.id, input),
@@ -43,14 +50,14 @@ function Editor({
 			const corrected = targets(personDocument(result)).find((item) => item.path === path);
 			toast.success(t("overview.corrected"));
 			if (corrected) saved(corrected.value);
-			close();
+			finish();
 		},
 	);
 	return (
 		<form
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (target && online && value.trim() && value !== target.value && !change.isPending) {
+				if (target && online && hasCorrection(value, target.value) && !change.isPending) {
 					target.set(value);
 					change.mutate(save);
 				}
@@ -63,6 +70,7 @@ function Editor({
 					value={path}
 					placeholder={t("common.selectPlaceholder")}
 					onValueChange={(next) => {
+						remember(null);
 						choose(next);
 						set(options.find((item) => item.path === next)?.value ?? "");
 					}}
@@ -81,20 +89,37 @@ function Editor({
 							required
 							maxLength={target.max}
 							value={value}
-							onValueChange={set}
+							onValueChange={(next) => {
+								set(next);
+								remember(
+									hasCorrection(next, target.value)
+										? {
+												personId: snapshot.id,
+												name: joinBilingual(snapshot.name) || snapshot.nickname,
+												path,
+												value: next,
+											}
+										: null,
+								);
+							}}
 							hint={path.includes(".organization.") ? t("overview.relink") : undefined}
 						/>
 					</>
 				)}
-				<Problem error={change.error} reload={reload} />
+				<Problem
+					error={change.error}
+					reload={async () => {
+						if (await reload()) finish();
+					}}
+				/>
 				<div className="flex flex-wrap gap-2">
-					<Button variant="ghost" disabled={change.isPending} onClick={close}>
+					<Button variant="ghost" disabled={change.isPending} onClick={finish}>
 						{t("common.cancel")}
 					</Button>
 					<Button
 						type="submit"
 						loading={change.isPending}
-						disabled={!target || !value.trim() || value === target.value || !online}
+						disabled={!target || !hasCorrection(value, target.value) || !online}
 					>
 						{t("overview.save")}
 					</Button>
@@ -125,9 +150,7 @@ function LoadEditor({
 					saved={saved}
 					field={field}
 					close={close}
-					reload={async () => {
-						if ((await query.refetch()).isSuccess) close();
-					}}
+					reload={async () => (await query.refetch()).isSuccess}
 				/>
 			)}
 		</>

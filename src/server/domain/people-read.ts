@@ -24,6 +24,7 @@ import type {
 	PersonTable,
 	Queryable,
 } from "../db/schema.ts";
+import { byId } from "../db/search-fold.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 
@@ -418,15 +419,18 @@ function personDetail(person: PersonTable, rows: DetailRows): PersonDetail {
 	};
 }
 
+function readPeople(db: Queryable, ids: readonly string[]) {
+	return inChunks(ids, (part) =>
+		db.selectFrom("person").selectAll().where("id", "in", part).execute(),
+	);
+}
+
 /** Complete read models for the given people, in the order of `ids`. Unknown ids are skipped. */
 export async function loadPersonDetails(
 	db: Queryable,
 	ids: readonly string[],
 ): Promise<PersonDetail[]> {
-	if (ids.length === 0) return [];
-	const people = await inChunks(ids, (part) =>
-		db.selectFrom("person").selectAll().where("id", "in", part).execute(),
-	);
+	const people = await readPeople(db, ids);
 	if (people.length === 0) return [];
 	const rows = await loadDetailRows(db, people);
 	const details = new Map<string, PersonDetail>();
@@ -654,7 +658,9 @@ export function personSearchText(
 
 /** Read the same fields in batches during an upgrade and after a single edit. */
 export async function personSearchRows(db: Queryable, ids: readonly string[]) {
-	const details = await loadPersonDetails(db, ids);
+	const people = await readPeople(db, ids);
+	if (!people.length) return [];
+	const rows = await loadDetailRows(db, people);
 	const cards = await inChunks(ids, (part) =>
 		db
 			.selectFrom("card")
@@ -665,12 +671,16 @@ export async function personSearchRows(db: Queryable, ids: readonly string[]) {
 			.execute(),
 	);
 	const byPerson = groupBy(cards, (card) => card.person_id);
-	return details.map((detail) => ({
-		id: detail.id,
-		name: detail.name,
-		updatedAt: detail.updatedAt,
-		search_text: personSearchText(detail, byPerson.get(detail.id) ?? []),
-	}));
+	return people.map((person) => {
+		const detail = personDetail(person, rows);
+		return {
+			id: detail.id,
+			name: detail.name,
+			updatedAt: detail.updatedAt,
+			previous: person.search_text,
+			search_text: personSearchText(detail, byPerson.get(detail.id) ?? []),
+		};
+	});
 }
 
 export async function refreshPersonSearch(db: Queryable, personId: string): Promise<void> {
@@ -683,14 +693,33 @@ export async function refreshPersonSearch(db: Queryable, personId: string): Prom
 		.execute();
 }
 
-/** A shared name, category or role changed in the edit documents of these people. */
-export async function refreshPeople(db: Queryable, at: string, ids: readonly string[]) {
+/** Refresh search for everyone listed. Only advance versions for changed edit documents. */
+export async function refreshPeople(
+	db: Queryable,
+	at: string,
+	ids: readonly string[],
+	changed?: ReadonlySet<string>,
+) {
 	for (const part of chunk([...new Set(ids)])) {
-		for (const row of await personSearchRows(db, part)) {
+		const rows = await personSearchRows(db, part);
+		const updates = rows.filter(
+			(row) => !changed || changed.has(row.id) || row.previous !== row.search_text,
+		);
+		// Two CASE expressions and the IN list bind five parameters per member.
+		for (const batch of chunk(updates, 180)) {
 			await db
 				.updateTable("person")
-				.set({ search_text: row.search_text, updated_at: nextUpdatedAt(at, row.updatedAt) })
-				.where("id", "=", row.id)
+				.set({
+					search_text: byId(batch, (row) => row.search_text),
+					updated_at: byId(batch, (row) =>
+						changed && !changed.has(row.id) ? row.updatedAt : nextUpdatedAt(at, row.updatedAt),
+					),
+				})
+				.where(
+					"id",
+					"in",
+					batch.map((row) => row.id),
+				)
 				.execute();
 		}
 	}

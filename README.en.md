@@ -114,6 +114,12 @@ The key is optional if the server allows it. For environment setup, set `MYNETWO
 AI connection settings from the environment. They appear read-only in Settings. Without AI, you can
 still store, crop and search cards, read QR codes and enter details yourself.
 
+**Editing settings on two devices.** The export and calendar language, default phone region, AI connection,
+face thresholds (including suggestions) and Google Contacts selection and schedule follow changes on other
+devices in fields you haven’t edited. If a save finds a change you haven’t seen, the form keeps your edits
+and shows the saved values. Review them, then choose **Apply mine over these** or **Use the saved values**.
+[API clients](docs/api.md#settings) must include the original values in `base` or send `base: null` to overwrite them.
+
 ## Features
 
 - **Capture.** Photograph or upload front and back. The card is found and cropped, rotated and
@@ -128,6 +134,9 @@ still store, crop and search cards, read QR codes and enter details yourself.
 - **People and roles.** Many roles per person (up to 100, each with up to 50 current and past titles);
   organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
   contact details per role or per person; tags in five categories plus your own.
+  On desktop, the contact shown beside the list stays in place when rows reorder. Changing the search or
+  filters, or losing that contact from the results, selects the first match again.
+  If a save finishes after you leave the editor, a notification links to the saved record and keeps your current screen open.
   If a shared tag or organization changes your contact while you edit, the editor keeps your draft and flags the conflict.
   On the Tags screen, a rename or category change elsewhere leaves your draft beside the saved version.
   Load that version or overwrite it with your draft. If the tag disappears, you can save the draft as a new tag.
@@ -139,10 +148,17 @@ still store, crop and search cards, read QR codes and enter details yourself.
   feed (ICS) your phone calendar can subscribe to.
 - **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
   question you answer. Undo applies only to the merge you were shown, even if the same records are merged again.
+  If another window answers while you’re correcting a field, Review keeps your text on screen so you can copy it and open the contact. It doesn’t apply the correction automatically.
+  If your answer fails after the question disappears, Review shows the contact name and reason until you dismiss the notice.
   In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
+  When you undo a contact merge, later titles, contact details and card links stay with the contact you kept. This includes translations and phone extensions added to existing entries. The other contact gets the original values back. Undo leaves changed or recreated card links and later card assignments in place and tells you what stayed. If a later role merge used any of these records, undo the indicated role merge first.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
+  Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
+  even if it later returned to the same organization. It also stops if the organization you kept would
+  have no name in either script, or if an older merge lacks the history needed to verify moved roles.
+  Merging or undoing refreshes search for all members. Saved card drafts follow the chain to the active organization.
 - **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
   follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
   person from a photo of their face. Search and duplicate checks match Traditional and Simplified Chinese
@@ -197,7 +213,12 @@ queuing work so a photo or reading that just finished is left alone. If a job en
 is still waiting, the server marks that step as failed so you can retry it.
 
 **Upload queue.** Select the unsent count to see the queue. Uploads resume from any screen when you reconnect.
-Each card respects the server’s retry time, even after a reload. Without a retry time, temporary failures
+If saving on this device fails, **Retry** uses the original photos and your choice to include or skip meeting details.
+If an upload finishes while you sign back in after a session expires, **Add card** shows the confirmation and
+card link when you return. Reloading or signing out clears this confirmation.
+
+Other ready cards get a turn before a failed upload retries. When the server specifies a delay, the queue
+waits at least one second and honors longer delays even after a reload. Without a retry time, temporary failures
 retry at increasing intervals. If the monthly quota runs out, choose **Retry** when quota is available again.
 If the server refuses a photo, replace it in the queue to retry with the other photos and meeting details intact.
 
@@ -261,6 +282,11 @@ skipped unless you choose otherwise. On the Import screen you can instead add it
 into the person it matches; a merge only adds (new roles, titles and contact details, empty fields filled, the
 imported note under a dated heading) and never overwrites what is stored. The command line skips matches or, with
 `--duplicates new`, keeps them as separate people; it never merges.
+The import preview shows which organization each role will use, including matches through former names.
+You can choose a different existing organization before importing. Unmatched names are marked for creation.
+My Network files distinguish organizations by kind and spelling. If one script is missing, a former
+name can still match when the supplied name and kind identify a single destination.
+If a manually selected organization is deleted before import, only that contact fails.
 
 Facts about phone import behavior that the exports rely on, with sources: Android's vCard parser
 ([AOSP `com.android.vcard`](https://android.googlesource.com/platform/frameworks/opt/vcard)) keeps only digits,
@@ -268,9 +294,9 @@ Facts about phone import behavior that the exports rely on, with sources: Androi
 names follow [Google's template](https://support.google.com/contacts/answer/15147365). How iPhones treat a pause
 inside a phone number was not verified, so the extension format is a setting described by what it writes.
 
-## Send to Google Contacts
+## Sync with Google Contacts
 
-This optional, one-way connection was tested only with the local emulator. No real Google account was used.
+This optional connection was tested only with the local emulator. No real Google account was used.
 
 1. Set `MYNETWORK_PUBLIC_URL` to the HTTPS origin where you sign in, restart My Network and open that address.
    In **Settings → Google Contacts**, copy the redirect URI `<MYNETWORK_PUBLIC_URL>/api/google/callback`.
@@ -282,22 +308,40 @@ This optional, one-way connection was tested only with the local emulator. No re
 3. Under Clients, [create an OAuth client](https://developers.google.com/workspace/guides/create-credentials)
    of type Web application. Add the exact URI under Authorized redirect URIs. Enter the client ID and secret
    in Settings, select **Connect Google** and approve access. Reconnect with the same account if prompted.
-4. Choose everyone active or people with any selected tag. Save changes and choose **Send now**. Automatic
-   daily sending is off by default. Cancel stops after the current batch.
+4. Choose everyone active or people with any selected tag. Save changes and choose **Send now**. Daily sync is
+   off by default. When enabled, it runs once per local day and receives before sending. If the receive fails
+   or you cancel it, the send is skipped and the next scheduled run is tomorrow. During a send, cancellation
+   takes effect after the current batch.
    If a send cannot confirm its hold on Google for 30 seconds, for example because the database stops
    answering, it stops before the next change and retries automatically.
 
 For an external app in **Testing** with Contacts access, the refresh token
-[expires after 7 days](https://developers.google.com/identity/protocols/oauth2). Daily sends stop and Settings
+[expires after 7 days](https://developers.google.com/identity/protocols/oauth2). Daily sync stops and Settings
 asks you to reconnect. Publishing the app (**In production**) avoids that limit. An
 [unverified app](https://support.google.com/cloud/answer/7454865) can have up to 100 new users and may show
 a warning you can accept for your own app. For your account alone,
 [Personal mode](https://console.cloud.google.com/auth/overview/personal) skips verification and the warning.
 
-Settings, `google status` and `get_google_sync_status` show the connected account. If the links belong to a
-different account, you’ll see both addresses. Sending pauses until you reconnect the original account or confirm
+Choose **Receive now** or run `mynetwork google receive [--json]`. Every incoming change to a linked
+person waits in **Review**. The unlinked count and date come from the last successful full read.
+Unlinked Google contacts are never imported automatically.
+Google may take several minutes to show recent changes. After the first full read, only changes are requested.
+The sync token expires seven days after a full read. My Network then reads all contacts again and reuses
+open questions.
+
+**Take Google’s changes** applies unambiguous phone, email, website, nickname, reading and managed label
+changes in one logged edit. Standard Google labels use the export language. Custom labels keep their
+original wording. Review shows where new details will go. Work labels use the current primary
+role when available. Other additions go to personal details. Edit names, organizations, titles, departments,
+addresses, notes and ambiguous entries by hand. The next send replaces the parts My Network manages
+unless you edit them first. **Keep mine** sends the affected fields back immediately. **Decide later** keeps
+the person out of sends. Deleting a Google contact always leaves the person here.
+
+Settings, `google status` and `get_google_sync_status` show the account and last send and receive. If the links belong to a
+different account, you’ll see both addresses. Sync pauses until you reconnect the original account or confirm
 **Start over with this account** in Settings. Starting over forgets local links, closes open Google questions
-and clears pending creates. The original Google contacts stay in place. The next send creates all selected
+and clears pending creates and the sync token. Undoing a merge cannot bring back forgotten links, even if you
+reconnect the original account. The original Google contacts stay in place. The next send creates all selected
 contacts in the new account.
 
 For selected contacts, My Network sends Google the same data as in Google CSV except `File As`.
@@ -324,6 +368,9 @@ adopts it and adds the marker. On the next send, renaming a tag renames its labe
 removes the old label from linked contacts and a merge applies the remaining tag’s label. Empty labels stay
 in Google. My Network maintains My Contacts membership and keeps stars and unmarked labels.
 
+My Network compares contacts without holding the database write lock, then saves link changes and Review
+questions in batches. You can keep saving edits while it compares contacts.
+
 If Google rejects an entire update batch because a contact changed, My Network reads the contacts again,
 compares the changes and retries any remaining updates once.
 
@@ -332,7 +379,14 @@ until you edit that entry here again. **Decide later** keeps
 the question open and skips the person on subsequent sends. Matching edits need no decision.
 
 After you merge two people linked to different Google contacts, the next send asks in Review whether to delete
-the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion.
+the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion. Wait for Google to
+finish before answering again, undoing the merge or permanently deleting the people involved. If the result
+is uncertain, send again or answer the question in Review to check whether the contact is gone.
+If you stopped sending a contact, merging and undoing keep that choice. You won’t be asked to delete it.
+
+Undo restores unanswered Google questions that still apply, including **Decide later**. If you recreated
+an inherited Google contact, the new contact stays with the person you kept. The next send asks what to
+do about the restored person’s missing contact before creating anything for them.
 
 A contact stays linked when its Google resource name changes. If several people share one Google contact,
 Review asks whether to stop sending or create a separate contact. When ownership is unclear, My Network
@@ -374,8 +428,9 @@ already use and those the person already carries; never their name, phone number
 **Usage and limits.** Under Settings → AI card reading, the owner can limit monthly calls and total
 input plus output tokens. Both limits start unlimited. Leave a field blank to clear it or set it to zero
 to pause billed calls. The dashboard warns at 80% by default. Months follow `MYNETWORK_TIME_ZONE`.
-Changes from another device update untouched fields. For a limit you’re editing, the form keeps your input
-and shows any conflicting saved value. **Apply limits** saves the values in the fields.
+Changes from another device update untouched fields. If **Apply limits** finds a change you haven’t
+seen, nothing is saved. The form keeps your edits and shows the saved values beside the affected
+fields. Choose **Apply mine over these** to save your edits or **Use the saved values** to discard them.
 
 Card readings, AI searches, tag suggestions, key checks and evaluation cases count, including pending
 and failed calls. Model listings are recorded separately and use no quota. Once either limit is reached,
@@ -387,14 +442,18 @@ If the database is temporarily busy, the server retries saving the AI answer bef
 Once the answer is saved, a failed duplicate check is retried separately without another AI call.
 Choosing **Read again** during a reading queues one more reading after the current one finishes.
 
-Replacing or adjusting a photo, deleting the card or confirming it during a reading stops that reading,
-but AI usage still counts a call already in progress and adds only the tokens the provider reports.
+If a reading is queued or in progress when you confirm or archive a draft, it stops and the card shows **Unread**.
+If it becomes a draft again, choose **Read again** to start a new reading.
+Replacing or adjusting a photo or deleting the card also stops the current reading.
+AI usage still counts a call already in progress and adds only the tokens the provider reports.
 
 The usage ledger stores timestamps, provider, model, purpose, counts, token totals, outcome and error
 code. It never stores prompts, images or answers. Backups include the ledger and limits.
 An owner session or either token scope can read `GET /api/settings/ai/usage?month=YYYY-MM` (omit the
 month for the current one). Only an owner session can `PUT /api/settings/ai/limits` with
-`monthlyCalls`, `monthlyTokens` (integer or `null`) and `warningPercent` (1–100).
+`monthlyCalls`, `monthlyTokens` (nonnegative integers or `null`), `warningPercent` (1–100) and
+`base` (the three values read from `usage.limits`). A stale base returns 409. Scripts can explicitly
+send `base: null` to skip the check.
 
 With Claude, the adapter turns on Anthropic's server-side refusal fallback (beta `server-side-fallback-2026-07-01`)
 for the models that accept it: a request the model declines is re-run on the model Anthropic chooses for that case,
@@ -500,7 +559,7 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 | `list_organizations`, `get_organization` | read | Organizations by keyword or kind, and their members |
 | `list_tags` | read | Tags with categories and counts |
 | `get_dashboard` | read | Counts, due and upcoming follow-ups, open questions |
-| `get_google_sync_status` | read | Google connection, selection, last send and conflict counts |
+| `get_google_sync_status` | read | Google connection, selection, last send and receive, and conflict counts |
 | `get_ai_usage` | read | Monthly AI usage by purpose and model, limits and 12 months of totals |
 | `ask_contacts` | write | A plain-language question turned into filters (billed AI call) |
 | `log_contact` | write | Record that you were in touch |
@@ -516,6 +575,7 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
 mynetwork google status [--json]
 mynetwork google send
+mynetwork google receive [--json]
 mynetwork google send-again <person> [--json]
 mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
 mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
@@ -585,7 +645,10 @@ length, startup stops with an error.
 - Signing out returns all tabs to sign-in and clears unsaved edits, cached personal data and recent searches.
   Unsent captures stay on the device for upload after the next sign-in.
 - If your session expires, sign in again in the same tab to continue editing, then press Save again.
-  Reloading or closing the tab loses those edits. The sign-in address omits search text and AI questions.
+  A late failure from the previous session won’t sign you out again. Face search keeps its results
+  without uploading the photo again. Pending confirmations close, and temporary notifications
+  resume for their remaining time. Reloading or closing the tab loses unsaved edits.
+  The sign-in address omits search text and AI questions.
 - API requests authenticated by session cookie require `Sec-Fetch-Site` to be `same-origin` or `none`,
   except for GET, HEAD and OPTIONS. This includes read-only POSTs and logout with a session cookie.
   If the header is absent, `Origin` must name a recognized host. This check skips bearer-token requests,
@@ -691,7 +754,8 @@ npm run test:supabase:down
 
 ## Current limits
 
-- Sending to Google Contacts is one-way. To bring Google changes into My Network, import a file.
+- Receiving from Google Contacts covers linked people only. Unlinked Google contacts are not imported; import a
+  file to add them. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.
 - Import accepts up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
   photos are processed individually. If the connection drops, the current batch finishes and earlier saves
   remain. Preview the file again to identify contacts already saved before retrying.

@@ -1,13 +1,15 @@
+import type { ExpressionBuilder } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
-import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
+import { type ExtractionStatus, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
-import type { Queryable } from "../db/schema.ts";
+import type { Database, Queryable } from "../db/schema.ts";
 import { recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
+import { checkGoogleDelete } from "./merge.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
 
@@ -172,6 +174,7 @@ export async function deletePerson(
 			frontier = rows.map((row) => row.id).filter((id) => !absorbed.includes(id));
 			absorbed.push(...frontier);
 		}
+		for (const id of absorbed) await checkGoogleDelete(tx, id, ctx.now());
 		const cards = await tx
 			.selectFrom("card")
 			.select("id")
@@ -218,6 +221,22 @@ export async function deletePerson(
 	});
 }
 
+export const UNFINISHED_READINGS: readonly ExtractionStatus[] = ["pending", "running"];
+
+/** Use the reading state at the instant the card leaves drafts, including any last worker update. */
+export function settleCardReading(eb: ExpressionBuilder<Database, "card">) {
+	const unfinished = eb("extraction_status", "in", UNFINISHED_READINGS);
+	return {
+		extraction_status: eb
+			.case()
+			.when(unfinished)
+			.then("skipped" as const)
+			.else(eb.ref("extraction_status"))
+			.end(),
+		extraction_error: eb.case().when(unfinished).then("").else(eb.ref("extraction_error")).end(),
+	};
+}
+
 async function setCardArchived(
 	ctx: Ctx,
 	cardId: string,
@@ -237,6 +256,7 @@ async function setCardArchived(
 		await tx
 			.updateTable("card")
 			.set({ status: next, updated_at: at })
+			.$if(archived, (query) => query.set(settleCardReading))
 			.where("id", "=", cardId)
 			.execute();
 		await recordChange(tx, at, {

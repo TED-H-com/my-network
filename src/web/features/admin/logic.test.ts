@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { inspection } from "../../../../test/helpers/backup.ts";
 import {
 	type AiSettingsView,
+	aiBaseSchema,
 	cardSvgQuerySchema,
 	type Settings,
 	scanSheetQuerySchema,
@@ -13,31 +15,33 @@ import {
 	cardPreview,
 	digitalUrl,
 	exportUrl,
-	type Inspection,
-	inspectBackup,
 	previewImport,
-	restoreBackup,
 	scanUrl,
 } from "../../data/admin.ts";
 import { ApiError } from "../../data/client.ts";
 import { timestamp, translate } from "../../i18n/index.tsx";
+import { decision, type Incoming } from "./import-decision.ts";
 import {
+	aiBase,
 	aiDraft,
+	aiEdit,
 	aiForm,
 	bytes,
 	changeProvider,
-	decision,
 	deviceLabel,
 	editLimit,
+	editSettings,
 	filterModels,
-	type Incoming,
+	limitConflict,
 	mcpConfig,
 	modelSuggestions,
 	occupied,
 	pictureStatus,
 	readFilter,
 	reconcileLimits,
+	reconcileSettings,
 	roleName,
+	settingConflict,
 	uploadError,
 } from "./logic.ts";
 
@@ -49,6 +53,7 @@ it("refreshes untouched limits and compares each draft with the value at its fir
 	const tokens = { ...initial, monthlyTokens: 456 };
 	expect(reconcileLimits(tokens, calls)).toEqual({
 		form: { monthlyCalls: "123", monthlyTokens: "456", warningPercent: "80" },
+		input: { ...tokens, monthlyCalls: 123, base: tokens },
 		changed: {},
 	});
 	const draft = editLimit(calls, tokens, "monthlyTokens", "");
@@ -56,9 +61,38 @@ it("refreshes untouched limits and compares each draft with the value at its fir
 	const continued = editLimit(draft, remote, "monthlyCalls", "1234");
 	expect(reconcileLimits(remote, continued)).toEqual({
 		form: { monthlyCalls: "1234", monthlyTokens: "", warningPercent: "90" },
+		input: { ...remote, monthlyCalls: 1234, monthlyTokens: null, base: remote },
 		changed: { monthlyCalls: "0", monthlyTokens: "999" },
 	});
 	expect(reconcileLimits(initial, continued).changed).toEqual({});
+});
+
+it("rebases only edited limits after a refusal and shows the newly saved pause", () => {
+	const original = { monthlyCalls: null, monthlyTokens: 100, warningPercent: 80 };
+	const warning = editLimit({}, original, "warningPercent", "090");
+	const draft = editLimit(warning, original, "monthlyTokens", "");
+	const stored = { ...original, monthlyCalls: 0, monthlyTokens: 200 };
+	const retry = reconcileLimits(stored, draft, original);
+	expect(retry.form).toEqual({ monthlyCalls: "0", monthlyTokens: "", warningPercent: "090" });
+	expect(retry.changed).toEqual({ monthlyCalls: "0", monthlyTokens: "200", warningPercent: "80" });
+	expect(retry.input).toEqual({
+		monthlyCalls: 0,
+		monthlyTokens: null,
+		warningPercent: 90,
+		base: stored,
+	});
+	expect(reconcileLimits(stored, {}).input).toEqual({ ...stored, base: stored });
+});
+
+it("accepts only a complete limits_changed conflict as a new base", () => {
+	const stored = { monthlyCalls: 0, monthlyTokens: null, warningPercent: 80 };
+	const details = { reason: "limits_changed", stored };
+	expect(limitConflict(new ApiError("conflict", "", 409, details))).toEqual(stored);
+	expect(
+		limitConflict(new ApiError("conflict", "", 409, { ...details, stored: {} })),
+	).toBeUndefined();
+	expect(limitConflict(new ApiError("conflict", "", 409, { stored }))).toBeUndefined();
+	expect(limitConflict(new ApiError("network", "", 0, details))).toBeUndefined();
 });
 
 it("shows a limit cleared elsewhere and follows live changes again after reverting", () => {
@@ -77,6 +111,85 @@ const ai: AiSettingsView = {
 	hasApiKey: true,
 	fromEnvironment: false,
 };
+
+it("refreshes untouched preferences and shows both saved values on refusal", () => {
+	const original = { language: "zh-TW", defaultRegion: "TW" };
+	const draft = editSettings({}, original, { defaultRegion: "U" });
+	const live = { ...original, language: "en" };
+	expect(reconcileSettings(live, draft)).toEqual({
+		value: { ...live, defaultRegion: "U" },
+		changed: new Set(),
+	});
+	const saved = { ...live, defaultRegion: "JP" };
+	expect(reconcileSettings(saved, draft).changed).toEqual(new Set(["defaultRegion"]));
+	expect(reconcileSettings(saved, draft, original).changed).toEqual(
+		new Set(["language", "defaultRegion"]),
+	);
+	expect(editSettings(draft, saved, { defaultRegion: "JP" })).toEqual({});
+});
+
+it("keeps daily edits apart from everyone and compares tag IDs by value", () => {
+	const initial: { tagIds: string[] | null; daily: boolean } = { tagIds: null, daily: false };
+	const draft = editSettings({}, initial, { daily: true });
+	const stored = { tagIds: ["a", "b"], daily: false };
+	expect(reconcileSettings(stored, draft, initial).value).toEqual({ ...stored, daily: true });
+	const everyone = editSettings(draft, stored, { tagIds: null });
+	expect(reconcileSettings({ ...stored, tagIds: ["a", "b"] }, everyone).changed.size).toBe(0);
+	expect(reconcileSettings({ ...stored, tagIds: ["b"] }, everyone).value.tagIds).toBeNull();
+	expect(editSettings(everyone, stored, { tagIds: ["a", "b"] })).toEqual(draft);
+});
+
+it("preserves typed threshold text and both values of a refused suggestion", () => {
+	const fields = { suggestThreshold: "0.35", strongThreshold: "0.5" };
+	const saved = { ...fields, strongThreshold: "0.6" };
+	const manual = editSettings({}, fields, { suggestThreshold: "0.40" });
+	expect(reconcileSettings(saved, manual, fields).value).toEqual({
+		...saved,
+		suggestThreshold: "0.40",
+	});
+	const pair = { suggestThreshold: "0.4", strongThreshold: "0.5" };
+	const suggestion = editSettings({}, fields, pair, ["suggestThreshold", "strongThreshold"]);
+	expect(reconcileSettings(saved, suggestion, fields).value).toEqual(pair);
+});
+
+it("rebases a model edit on the saved endpoint and excludes key fields from AI snapshots", () => {
+	const base = aiBase(ai);
+	expect(base).toEqual({ provider: ai.provider, model: ai.model, baseUrl: ai.baseUrl });
+	const next = { ...base, baseUrl: "https://example.org" };
+	const conflict = (stored: unknown) =>
+		settingConflict(
+			new ApiError("conflict", "", 409, { reason: "ai_changed", stored }),
+			"ai_changed",
+			aiBaseSchema,
+		);
+	expect(conflict(next)).toEqual(next);
+	expect(conflict({ ...next, apiKey: "secret" })).toBeUndefined();
+	const initial = aiDraft(ai);
+	const draft = editSettings({}, initial, { model: "mine" });
+	const updated = { ...ai, ...next };
+	const { value } = reconcileSettings(aiDraft(updated), draft, initial);
+	expect(aiForm(updated, value).input).toEqual({ ...next, model: "mine", apiKey: null });
+});
+
+it("keeps a typed key at the original server when a new address arrives", () => {
+	const hosted = { ...ai, provider: "openai" as const };
+	const fields = aiDraft(hosted);
+	const edit = aiEdit(hosted, fields, { key: "typed" });
+	const draft = editSettings({}, fields, edit.patch, edit.pin);
+	const next = {
+		...ai,
+		baseUrl: "https://example.org",
+		model: "updated",
+		provider: "gemini" as const,
+	};
+	const { value, changed } = reconcileSettings(aiDraft(next), draft, fields);
+	expect(changed.has("baseUrl")).toBe(true);
+	expect(aiForm(next, value).input).toEqual({
+		...aiBase(hosted),
+		model: "updated",
+		apiKey: "typed",
+	});
+});
 
 const models: Settings["aiModels"] = {
 	gemini: {
@@ -335,21 +448,7 @@ it("sends the original import file, encoding, digest and explicit decisions", as
 	expect((await applyImport(file, preview, [decision(row)])).created[0]?.personId).toBe("a");
 	expect(() => applyImport(file, preview, [decision(row), decision(row)])).toThrow();
 });
-const inspection: Inspection = {
-	manifest: {
-		format: "my-network-backup",
-		version: 1,
-		createdAt: "2026-01-01T00:00:00Z",
-		appVersion: "1",
-		schemaVersion: "1",
-		tables: [],
-		blobs: { count: 0, bytes: 0 },
-		missingBlobs: [],
-		picturesIncluded: false,
-	},
-	uploadId: "a".repeat(22),
-	expiresAt: "2026-01-01T01:00:00Z",
-};
+
 it("checks dashboard counts and preserves explicitly excluded pictures", () => {
 	const counts = { people: 0, cards: 0, organizations: 0, tags: 4, peopleWithFace: 0 };
 	expect(occupied({ counts, self: null })).toBe(false);
@@ -420,67 +519,6 @@ it("explains newer and unknown backup schemas in both languages", () => {
 		expect(message("backup_unknown_schema")).toContain(language === "en" ? "unknown" : "無法辨識");
 	}
 });
-it("stages the file with progress and commits via JSON without uploading a second time", async () => {
-	const input = {
-		signal: new AbortController().signal,
-		file: new File(["abc"], "test.zip"),
-		progress: vi.fn(),
-	};
-	class UploadRequest {
-		status = 200;
-		response = {
-			...inspection.manifest,
-			uploadId: inspection.uploadId,
-			expiresAt: inspection.expiresAt,
-			upgradeTo: "2",
-		};
-		upload: { onprogress?: (event: Partial<ProgressEvent>) => void } = {};
-		onload?: () => void;
-		onloadend?: () => void;
-		open(method: string, path: string) {
-			expect([method, path]).toEqual(["POST", "/api/backup/inspect"]);
-		}
-		send(body: FormData) {
-			expect(body.get("backup")).toBe(input.file);
-			this.upload.onprogress?.({ lengthComputable: true, loaded: 5, total: 10 });
-			this.onload?.();
-			this.onloadend?.();
-		}
-	}
-	vi.stubGlobal("XMLHttpRequest", UploadRequest);
-	const staged = await inspectBackup(input);
-	expect(staged).toMatchObject({
-		uploadId: inspection.uploadId,
-		expiresAt: inspection.expiresAt,
-		upgradeTo: "2",
-		manifest: { schemaVersion: "1" },
-	});
-	expect(input.progress).toHaveBeenCalledWith(50);
-	const report = {
-		createdAt: inspection.manifest.createdAt,
-		appVersion: "1",
-		rows: { person: 1 },
-		blobsWritten: 0,
-		blobsSkipped: 0,
-		missingBlobs: 0,
-		picturesIncluded: false,
-		aiKeyCleared: true,
-		googleCredentialsCleared: false,
-	};
-	const send = vi.fn(async () => Response.json(report));
-	vi.stubGlobal("fetch", send);
-	expect(await restoreBackup(input, staged)).toEqual(report);
-	expect(send).toHaveBeenCalledWith(
-		"/api/backup/restore",
-		expect.objectContaining({
-			body: JSON.stringify({ uploadId: inspection.uploadId }),
-			method: "POST",
-		}),
-	);
-	await expect(inspectBackup({ ...input, signal: AbortSignal.abort() })).rejects.toMatchObject({
-		name: "AbortError",
-	});
-});
 it("decodes preview overflow and surfaces HTTP errors", async () => {
 	vi.stubGlobal(
 		"fetch",
@@ -504,8 +542,8 @@ it("decodes preview overflow and surfaces HTTP errors", async () => {
 it("validates thresholds before sending and parses AI key status without a secret", async () => {
 	const send = vi.fn(async () => Response.json({ ...ai, apiKey: "excluded" }));
 	vi.stubGlobal("fetch", send);
-	expect(() => admin.face({ suggestThreshold: 0.8, strongThreshold: 0.4 })).toThrow();
-	const input = aiForm(ai, aiDraft(ai)).input;
+	expect(() => admin.face({ suggestThreshold: 0.8, strongThreshold: 0.4, base: null })).toThrow();
+	const input = { ...aiForm(ai, aiDraft(ai)).input, base: null };
 	expect(await admin.ai(input)).toEqual(ai);
 	expect(send).toHaveBeenCalledWith(
 		"/api/settings/ai",

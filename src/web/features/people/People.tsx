@@ -23,7 +23,7 @@ import {
 	TagChip,
 } from "../../ui/index.ts";
 import { Detail } from "./Detail.tsx";
-import { toggle } from "./model.ts";
+import { implicitPerson, toggle } from "./model.ts";
 import { SearchBar } from "./Search.tsx";
 import { Loading, Name, Portrait, useOnline, usePeople } from "./shared.tsx";
 import { Selection } from "./Tags.tsx";
@@ -206,7 +206,11 @@ function useDirectory(props: DirectoryProps) {
 		refetchInterval: 60000,
 	});
 	const items = list.data?.pages.flatMap((page) => page.items) ?? [];
-	const current = id ?? items[0]?.id;
+	// Directory is keyed by search, so a new filter starts with a fresh selection.
+	const [shown, setShown] = useState<string>();
+	const implicit = desktop && !id ? implicitPerson(items, shown) : undefined;
+	if (implicit !== shown) setShown(implicit);
+	const current = id ?? implicit;
 	const today = dashboard.data?.today;
 	const create = () => go("/people/new");
 	useDirectoryHeader(props, desktop, create);

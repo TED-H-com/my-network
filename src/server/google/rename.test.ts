@@ -405,6 +405,46 @@ it("refreshes a missing-contact question when the name starts returning another 
 	expect(await other()).toEqual(kept);
 });
 
+it.each(["send", "answer"] as const)(
+	"a plain missing-contact question breaks no tie when both contacts return as one (%s)",
+	async (stage) => {
+		const { ctx, google, personId, resourceName, other } = await setup(true);
+		const alex = await other();
+		const saved = google.contacts.get(resourceName);
+		google.deleteContact(resourceName);
+		expect(await send()).toMatchObject({ conflicts: 1 });
+		const { id, payload } = await question("google_deleted", personId);
+		expect(payload.mergedWith).toBeUndefined();
+		// Google brings the contact back merged with the other person's contact under a
+		// new name, so neither link names the destination and nobody may claim it.
+		google.edit(resourceName, { ...saved });
+		google.fold(resourceName, alex.resource_name);
+		const name = google.rename(alex.resource_name);
+		if (stage === "send") {
+			expect(await send()).toMatchObject({ updated: 0, conflicts: 2 });
+		} else {
+			await expect(
+				answerReviewItem(
+					ctx,
+					id,
+					{ action: "google_deleted", decision: "recreate", resourceName },
+					"owner",
+				),
+			).rejects.toMatchObject({ code: "conflict" });
+		}
+		expect((await question("google_deleted", personId)).payload.mergedWith).toEqual({
+			personId: alex.person_id,
+			resourceName: name,
+		});
+		expect((await question("google_deleted", alex.person_id)).payload.mergedWith).toEqual({
+			personId,
+			resourceName: name,
+		});
+		expect((await other()).resource_name).toBe(alex.resource_name);
+		expect((await link(personId)).resource_name).toBe(resourceName);
+	},
+);
+
 it("shared survivor renamed before the next send", async () => {
 	const { google, personId, resourceName, other, editHere } = await setup(true);
 	const kept = await other();

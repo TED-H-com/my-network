@@ -32,6 +32,7 @@ import {
 	usePeople,
 	usePerson,
 } from "./shared.tsx";
+import { laterRoleMergeLink, personUndoMessage } from "./Undo.tsx";
 
 function Compare({ person, label }: { person: PersonDetail; label: string }) {
 	const t = useT();
@@ -69,10 +70,12 @@ function Merge({ person, close }: { person: PersonDetail; close: () => void }) {
 	const client = useQueryClient();
 	const merge = useChange(
 		() => peopleApi.merge(person.id, target),
-		(result) => {
+		(result, finish) => {
 			client.removeQueries({ queryKey: queryKeys.person(result.mergedId) });
-			close();
-			go(`/people/${result.mergedId}`);
+			finish(`/people/${result.keptId}`, () => {
+				close();
+				go(`/people/${result.mergedId}`);
+			});
 		},
 	);
 	const rows =
@@ -159,8 +162,8 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 	// A live refresh must not retarget an already displayed undo.
 	const [mergeId] = useState(person.mergeId);
 	const undo = useChange(peopleApi.unmerge, (result) => {
-		if (result.googleContactDeleted)
-			toast.success(t("people.undoGoogleDeleted"), { durationMs: 12000 });
+		if (result.googleContactDeleted || result.keptLaterAdditions || result.skippedCardLinks)
+			toast.success(personUndoMessage(t, result), { durationMs: 12000 });
 	});
 	return (
 		<Card tinted className="space-y-4">
@@ -184,7 +187,7 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 			>
 				{t("people.undo")}
 			</Button>
-			<Problem error={undo.error} />
+			{laterRoleMergeLink(t, undo.error, person.id) ?? <Problem error={undo.error} />}
 		</Card>
 	);
 }
@@ -204,7 +207,7 @@ export function Actions({ person }: { person: PersonDetail }) {
 	);
 	const remove = useChange(
 		() => peopleApi.remove(person.id, cards),
-		() => go("/people", { replace: true }),
+		(_, finish) => finish("/people", () => go("/people", { replace: true })),
 	);
 	const disabled = !online || action.isPending || remove.isPending;
 	const archived = person.status === "archived";

@@ -141,6 +141,107 @@ test("a deletion discovered on save leaves the tag draft available to cancel", a
 	await expect(name).toHaveCount(0);
 });
 
+const limitsPath = "/api/settings/ai/limits";
+const usagePath = "/api/settings/ai/usage";
+const initialLimits = { monthlyCalls: null, monthlyTokens: null, warningPercent: 80 };
+
+async function submitLimits(page: Page, label: string, status: number) {
+	const result = page.waitForResponse(
+		(r) => r.url().endsWith(limitsPath) && r.request().method() === "PUT",
+	);
+	await button(page, label).click();
+	const response = await result;
+	expect(response.status()).toBe(status);
+	return response.request().postDataJSON();
+}
+
+test("a stale first usage read cannot undo a pause when only the warning changes", async ({
+	page,
+	installation: { api },
+}) => {
+	const paused = { ...initialLimits, monthlyCalls: 0 };
+	// A second client pauses after the GET but before the form sees it. No event can help.
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.route(
+		`**${usagePath}`,
+		async (route) => {
+			const response = await route.fetch();
+			expect(
+				(await api.put(limitsPath, { data: { ...paused, base: initialLimits } })).ok(),
+			).toBeTruthy();
+			await route.fulfill({ response });
+		},
+		{ times: 1 },
+	);
+	await page.goto("/settings?section=ai&panel=usage");
+	const calls = page.getByLabel("每月次數上限");
+	const warning = page.getByLabel("提醒比例（%）");
+	await expect(calls).toHaveValue("");
+	await warning.fill("90");
+	expect(await submitLimits(page, "套用額度", 409)).toEqual({
+		...initialLimits,
+		warningPercent: 90,
+		base: initialLimits,
+	});
+	await expect(page.getByRole("alert")).toContainText("額度已在別處變更");
+	await expect(calls).toHaveValue("0");
+	await expect(calls).toHaveAccessibleDescription(/目前儲存的值為「0」/);
+	await expect(warning).toHaveValue("90");
+	await expect(warning).toHaveAccessibleDescription(/目前儲存的值為「80」/);
+	await expectNoHorizontalOverflow(page);
+	const read = async () => aiUsageSchema.parse(await (await api.get(usagePath)).json()).limits;
+	expect(await read()).toEqual(paused);
+	expect(await submitLimits(page, "套用我的變更", 200)).toEqual({
+		...paused,
+		warningPercent: 90,
+		base: paused,
+	});
+	await expect(button(page, "套用額度")).toBeDisabled();
+	await expect(calls).toHaveValue("0");
+	expect(await read()).toEqual({ ...paused, warningPercent: 90 });
+});
+
+test("a second limits conflict keeps the draft until the owner chooses the saved values", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/settings?section=ai&panel=usage");
+	const calls = page.getByLabel("每月次數上限");
+	const tokens = page.getByLabel("每月 Token 上限");
+	const warning = page.getByLabel("提醒比例（%）");
+	await calls.fill("12");
+	await warning.fill("95");
+	// The refusal must be enough to recover even if the usage refresh fails.
+	await page.route(`**${usagePath}`, (route) => route.abort());
+	const first = { monthlyCalls: 0, monthlyTokens: 200, warningPercent: 75 };
+	expect(
+		(await api.put(limitsPath, { data: { ...first, base: initialLimits } })).ok(),
+	).toBeTruthy();
+	await submitLimits(page, "套用額度", 409);
+	await expect(calls).toHaveAccessibleDescription(/目前儲存的值為「0」/);
+	await expect(tokens).toHaveValue("200");
+	const second = { ...first, monthlyTokens: null, warningPercent: 70 };
+	expect((await api.put(limitsPath, { data: { ...second, base: first } })).ok()).toBeTruthy();
+	expect(await submitLimits(page, "套用我的變更", 409)).toEqual({
+		monthlyCalls: 12,
+		monthlyTokens: 200,
+		warningPercent: 95,
+		base: first,
+	});
+	await expect(tokens).toHaveValue("");
+	await expect(tokens).toHaveAccessibleDescription(/無上限/);
+	await expect(calls).toHaveValue("12");
+	await expect(warning).toHaveValue("95");
+	await expect(warning).toHaveAccessibleDescription(/目前儲存的值為「70」/);
+	await button(page, "使用已儲存的值").click();
+	await expect(calls).toHaveValue("0");
+	await expect(warning).toHaveValue("70");
+	await expect(button(page, "套用額度")).toBeDisabled();
+	await expect(page.getByText(/額度已在別處變更/)).toHaveCount(0);
+	expect(aiUsageSchema.parse(await (await api.get(usagePath)).json()).limits).toEqual(second);
+});
+
 test("AI limits refresh untouched fields, show conflicting values and save the displayed limits", async ({
 	page,
 	installation: { api },
@@ -149,10 +250,13 @@ test("AI limits refresh untouched fields, show conflicting values and save the d
 	const calls = page.getByLabel("每月次數上限");
 	const tokens = page.getByLabel("每月 Token 上限");
 	const warning = page.getByLabel("提醒比例（%）");
-	const path = "/api/settings/ai/limits";
 	const update = async (monthlyCalls: number | null, warningPercent: number) => {
 		expect(
-			(await api.put(path, { data: { monthlyCalls, monthlyTokens: 456, warningPercent } })).ok(),
+			(
+				await api.put(limitsPath, {
+					data: { monthlyCalls, monthlyTokens: 456, warningPercent, base: null },
+				})
+			).ok(),
 		).toBeTruthy();
 	};
 	await calls.fill("123");
@@ -174,11 +278,7 @@ test("AI limits refresh untouched fields, show conflicting values and save the d
 		await gate;
 		await route.continue();
 	});
-	const result = page.waitForResponse(
-		(r) => r.url().endsWith(path) && r.request().method() === "PUT",
-	);
-	await button(page, "套用額度").click();
-	expect((await result).ok()).toBeTruthy();
+	await submitLimits(page, "套用額度", 200);
 	const usage = aiUsageSchema.parse(await (await api.get("/api/settings/ai/usage")).json());
 	expect(usage.limits).toEqual({ monthlyCalls: 123, monthlyTokens: 456, warningPercent: 90 });
 	try {
@@ -221,4 +321,103 @@ test("Review refreshes the headline after an organization rename", async ({
 		).ok(),
 	).toBeTruthy();
 	await expect(page.locator("main")).toContainText("新組織");
+});
+
+test("Region reviews a newer language before applying or discarding a phone edit", async ({
+	page,
+	installation: { api },
+}) => {
+	const path = "/api/settings/preferences";
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/settings?section=regionTitle");
+	const section = page.getByRole("region", { name: "語言與地區" });
+	const region = section.getByLabel("預設電話地區");
+	const language = section.getByLabel("匯出與日曆語言");
+	const click = async (label: string, status: number) => {
+		const reply = page.waitForResponse(
+			(r) => r.url().endsWith(path) && r.request().method() === "PUT",
+		);
+		await section.getByRole("button", { name: label, exact: true }).click();
+		const response = await reply;
+		expect(response.status()).toBe(status);
+		return response.request().postDataJSON();
+	};
+	await expect(region).toHaveValue("TW");
+	const initial = { defaultRegion: "TW", language: "zh-TW" };
+	const first = { ...initial, language: "en" };
+	expect((await api.put(path, { data: { ...first, base: initial } })).ok()).toBeTruthy();
+	await region.fill("US");
+	expect(await click("儲存", 409)).toEqual({ ...initial, defaultRegion: "US", base: initial });
+	await expect(section.getByRole("alert")).toContainText("設定已在別處變更");
+	await expect(region).toHaveValue("US");
+	await expect(region).toHaveAccessibleDescription(/目前儲存的值為「TW」/);
+	await expect(language).toHaveValue("en");
+	await expect(language).toHaveAccessibleDescription(/目前儲存的值為「English」/);
+	await expectNoHorizontalOverflow(page);
+	const applied = { ...first, defaultRegion: "US" };
+	expect(await click("套用我的變更", 200)).toEqual({ ...applied, base: first });
+	await expect(section.getByRole("button", { name: "儲存", exact: true })).toBeDisabled();
+	const second = { ...applied, language: "zh-TW" };
+	expect((await api.put(path, { data: { ...second, base: applied } })).ok()).toBeTruthy();
+	await region.fill("JP");
+	await click("儲存", 409);
+	await section.getByRole("button", { name: "使用已儲存的值" }).click();
+	await expect(region).toHaveValue("US");
+	await expect(language).toHaveValue("zh-TW");
+	await expect(section.getByRole("alert")).toHaveCount(0);
+	expect((await (await api.get("/api/settings")).json()).preferences).toEqual(second);
+});
+
+test("a live Region refresh follows the language while keeping a partial phone edit", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.goto("/settings?section=regionTitle");
+	const region = page.getByLabel("預設電話地區");
+	await region.fill("U");
+	expect(
+		(
+			await api.put("/api/settings/preferences", {
+				data: { language: "en", defaultRegion: "JP", base: null },
+			})
+		).ok(),
+	).toBeTruthy();
+	await expect(page.getByLabel("匯出與日曆語言")).toHaveValue("en");
+	await expect(region).toHaveValue("U");
+	await region.fill("US");
+	await expect(region).toHaveAccessibleDescription(/目前儲存的值為「JP」/);
+});
+
+test("a manual face edit reviews a newer prompt threshold even if the refresh fails", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/settings?section=face");
+	const section = page.getByRole("region", { name: "人臉辨識" });
+	const candidate = section.getByLabel("列為候選的相似度");
+	const prompt = section.getByLabel("主動詢問的相似度");
+	await candidate.fill("0.40");
+	await page.route("**/api/settings", (route) => route.abort());
+	const base = { suggestThreshold: 0.363, strongThreshold: 0.5 };
+	const stored = { ...base, strongThreshold: 0.65 };
+	const path = "/api/settings/face";
+	expect((await api.put(path, { data: { ...stored, base } })).ok()).toBeTruthy();
+	await section.getByRole("button", { name: "儲存", exact: true }).click();
+	await expect(section.getByText(/設定已在別處變更/)).toBeVisible();
+	await expect(candidate).toHaveValue("0.40");
+	await expect(candidate).toHaveAccessibleDescription(/0.363/);
+	await expect(prompt).toHaveValue("0.65");
+	await expect(prompt).toHaveAccessibleDescription(/0.65/);
+	const retry = page.waitForResponse((r) => r.url().endsWith(path));
+	await section.getByRole("button", { name: "套用我的變更" }).click();
+	const response = await retry;
+	expect(response.status()).toBe(200);
+	expect(response.request().postDataJSON()).toEqual({
+		...stored,
+		suggestThreshold: 0.4,
+		base: stored,
+	});
+	await expect(section.getByText(/設定已在別處變更/)).toHaveCount(0);
+	await expect(prompt).toHaveValue("0.65");
 });

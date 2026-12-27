@@ -91,11 +91,35 @@ export function Toast({ id, message, variant = "info", action, onDismiss }: Toas
 }
 
 interface StoredToast {
+	readonly key: number;
 	readonly id: string;
 	readonly message: ReactNode;
 	readonly variant: ToastVariant;
 	readonly durationMs: number;
 	readonly action?: ToastAction | undefined;
+}
+
+function TimedToast({ item, dismiss }: { item: StoredToast; dismiss: ToastProps["onDismiss"] }) {
+	const remaining = useRef(item.durationMs);
+	useEffect(() => {
+		if (item.durationMs <= 0) return;
+		const start = performance.now();
+		const timer = setTimeout(() => dismiss(item.id), remaining.current);
+		return () => {
+			clearTimeout(timer);
+			remaining.current = Math.max(0, remaining.current - (performance.now() - start));
+		};
+	}, [item, dismiss]);
+
+	return (
+		<Toast
+			id={item.id}
+			message={item.message}
+			variant={item.variant}
+			action={item.action}
+			onDismiss={dismiss}
+		/>
+	);
 }
 
 export interface ToastController {
@@ -119,14 +143,8 @@ export function ToastProvider({ children }: ToastProviderProps) {
 	const t = useT();
 	const [toasts, setToasts] = useState<readonly StoredToast[]>([]);
 	const counterRef = useRef(0);
-	const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
 	const dismissToast = useCallback((id: string) => {
-		const timer = timersRef.current.get(id);
-		if (timer !== undefined) {
-			clearTimeout(timer);
-			timersRef.current.delete(id);
-		}
 		setToasts((prev) => prev.filter((item) => item.id !== id));
 	}, []);
 
@@ -136,13 +154,8 @@ export function ToastProvider({ children }: ToastProviderProps) {
 		const variant = input.variant ?? "info";
 		const durationMs = input.durationMs ?? 4500;
 
-		const existingTimer = timersRef.current.get(id);
-		if (existingTimer !== undefined) {
-			clearTimeout(existingTimer);
-			timersRef.current.delete(id);
-		}
-
 		const nextToast: StoredToast = {
+			key: counterRef.current,
 			id,
 			message: input.message,
 			variant,
@@ -155,25 +168,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
 			return [...filtered.slice(-4), nextToast];
 		});
 
-		if (durationMs > 0) {
-			const timer = setTimeout(() => {
-				timersRef.current.delete(id);
-				setToasts((prev) => prev.filter((item) => item.id !== id));
-			}, durationMs);
-			timersRef.current.set(id, timer);
-		}
-
 		return id;
-	}, []);
-
-	useEffect(() => {
-		const timers = timersRef.current;
-		return () => {
-			for (const timer of timers.values()) {
-				clearTimeout(timer);
-			}
-			timers.clear();
-		};
 	}, []);
 
 	const controller = useMemo<ToastController>(
@@ -201,14 +196,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
 				)}
 			>
 				{toasts.map((item) => (
-					<Toast
-						key={item.id}
-						id={item.id}
-						message={item.message}
-						variant={item.variant}
-						action={item.action}
-						onDismiss={dismissToast}
-					/>
+					<TimedToast key={item.key} item={item} dismiss={dismissToast} />
 				))}
 			</section>
 		</ToastContext.Provider>

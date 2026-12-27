@@ -173,8 +173,8 @@ export const copy = {
 	limits: pair("目前的限制", "Current limits"),
 	limitations: [
 		pair(
-			"目前可傳送到 Google 聯絡人，尚不能接收變更。也可以匯入檔案。",
-			"You can send to Google Contacts and import files. Receiving changes from Google Contacts isn’t available yet.",
+			"從 Google 聯絡人接收只涵蓋已連結的聯絡人。尚未連結的 Google 聯絡人不會匯入，如需加入請匯入檔案。姓名、組織、職稱、部門、地址和備註的變更請手動編輯。",
+			"Receiving from Google Contacts covers linked people only. Unlinked Google contacts are not imported; import a file to add them. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.",
 		),
 		pair(
 			"每個檔案最多 20,000 位聯絡人。新增時每批最多 400 位，合併與照片逐筆處理。斷線時會完成當前批次，已儲存的資料會保留。重試前請重新預覽。",
@@ -341,10 +341,10 @@ export const privacy = [
 		),
 	],
 	[
-		pair("傳送到 Google 聯絡人", "Send to Google Contacts"),
+		pair("與 Google 聯絡人同步", "Sync with Google Contacts"),
 		pair(
-			"可傳送所有使用中的聯絡人，或只傳送符合任一所選標籤的人。內容包含備註與標籤，不含照片或名片掃描檔。每天自動傳送預設關閉。雙方修改有衝突時，在「待確認」選擇傳送自己的版本、保留 Google 的版本或稍後決定。",
-			"Send all active contacts or only those with any selected tag. Google receives notes and labels. Photos and scans stay out of the transfer. Daily sending is off by default. If edits conflict, Review lets you send your version, keep Google’s or decide later.",
+			"可傳送所有使用中的聯絡人，或只傳送符合任一所選標籤的人。內容包含備註與標籤，不含照片或名片掃描檔。已連結的聯絡人在 Google 中的變更會先列入「待確認」。每天自動同步預設關閉，開啟後會先接收再傳送。雙方修改有衝突時，在「待確認」選擇傳送自己的版本、保留 Google 的版本或稍後決定。",
+			"Send all active contacts or only those with any selected tag. Google receives notes and labels. Photos and scans stay out of the transfer. Changes made in Google to linked contacts wait in Review. Daily sync is off by default; when on, it receives before it sends. If edits conflict, Review lets you send your version, keep Google’s or decide later.",
 		),
 	],
 	[
@@ -371,8 +371,8 @@ export const privacy = [
 	[
 		pair("測試範圍", "What was tested"),
 		pair(
-			"AI 介接與 Google 聯絡人傳送功能只用本機模擬服務測試。人臉比對使用兩組公有領域照片，分別為 33 張歷史肖像，以及美國聯邦政府提供的 46 張彩色官方肖像與活動照片。",
-			"We tested AI adapters and Google Contacts sends only with local simulators. We measured face matching on 33 historical portraits and 46 color photos from US federal sources. Both sets are public domain. The color set includes official portraits and event photos.",
+			"AI 介接與 Google 聯絡人同步功能只用本機模擬服務測試。人臉比對使用兩組公有領域照片，分別為 33 張歷史肖像，以及美國聯邦政府提供的 46 張彩色官方肖像與活動照片。",
+			"We tested AI adapters and Google Contacts sync only with local simulators. We measured face matching on 33 historical portraits and 46 color photos from US federal sources. Both sets are public domain. The color set includes official portraits and event photos.",
 		),
 	],
 ] as const;

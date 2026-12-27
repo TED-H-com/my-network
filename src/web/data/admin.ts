@@ -3,11 +3,15 @@ import * as api from "../../shared/api.ts";
 import { personDetailSchema } from "../../shared/model.ts";
 import {
 	ApiError,
+	cardOverflow,
 	errorFromResponse,
 	jsonBody,
+	parseReply,
 	queryString,
 	request,
 	requestNoContent,
+	requestResponse,
+	sessionGeneration,
 } from "./client.ts";
 import { sessionApi } from "./session.ts";
 
@@ -18,24 +22,24 @@ const feed = "/api/settings/calendar-feed";
 
 export const admin = {
 	usage: () => request("/api/settings/ai/usage", api.aiUsageSchema),
-	limits: (input: api.AiLimits) =>
+	limits: (input: api.AiLimitsInput) =>
 		request(
 			"/api/settings/ai/limits",
 			api.aiLimitsSchema,
 			jsonBody("PUT", api.aiLimitsInputSchema.parse(input)),
 		),
 	settings: () => request("/api/settings", api.settingsSchema),
-	preferences: (input: api.Preferences) =>
+	preferences: (input: z.infer<typeof api.preferencesPutSchema>) =>
 		request(
 			"/api/settings/preferences",
 			api.preferencesSchema,
-			jsonBody("PUT", api.preferencesInputSchema.parse(input)),
+			jsonBody("PUT", api.preferencesPutSchema.parse(input)),
 		),
-	ai: (input: api.AiSettingsInput) =>
+	ai: (input: z.infer<typeof api.aiSettingsPutSchema>) =>
 		request(
 			"/api/settings/ai",
 			api.aiSettingsViewSchema,
-			jsonBody("PUT", api.aiSettingsInputSchema.parse(input)),
+			jsonBody("PUT", api.aiSettingsPutSchema.parse(input)),
 		),
 	check: () => request("/api/settings/ai/check", api.aiCheckResultSchema, post),
 	listAiModels: (input: Pick<api.AiSettingsInput, "provider" | "baseUrl" | "apiKey">) =>
@@ -44,11 +48,11 @@ export const admin = {
 			api.aiModelsResultSchema,
 			jsonBody("POST", api.aiModelsInputSchema.parse(input)),
 		),
-	face: (input: api.FaceSettings) =>
+	face: (input: z.infer<typeof api.faceSettingsPutSchema>) =>
 		request(
 			"/api/settings/face",
 			api.faceSettingsSchema,
-			jsonBody("PUT", api.faceSettingsInputSchema.parse(input)),
+			jsonBody("PUT", api.faceSettingsPutSchema.parse(input)),
 		),
 	models: () => request("/api/settings/face-models", api.faceStatusSchema),
 	measureFaces: () => request(calibration, api.calibrationJobSchema, post),
@@ -141,16 +145,8 @@ export function digitalUrl(
 }
 
 export async function cardPreview(url: string, signal: AbortSignal) {
-	const response = await fetch(url, { signal, credentials: "same-origin" });
-	if (!response.ok)
-		throw errorFromResponse(
-			response.status,
-			await response.json().catch(() => null),
-			response.headers,
-		);
-	const overflow = z
-		.array(z.string())
-		.parse(JSON.parse(decodeURIComponent(response.headers.get("X-Card-Overflow") ?? "[]")));
+	const response = await requestResponse(url, { signal });
+	const overflow = cardOverflow(response);
 	return { image: await response.blob(), overflow };
 }
 
@@ -202,9 +198,14 @@ export interface Upload {
 	signal: AbortSignal;
 	progress: (percent: number) => void;
 }
-function upload({ file, signal, progress }: Upload, path: string, field: string): Promise<unknown> {
+function upload(
+	{ file, signal, progress }: Upload,
+	path: string,
+	field: string,
+): Promise<{ status: number; body: unknown }> {
 	return new Promise((resolve, reject) => {
 		signal.throwIfAborted();
+		const generation = sessionGeneration();
 		const xhr = new XMLHttpRequest();
 		xhr.open("POST", path);
 		xhr.responseType = "json";
@@ -212,8 +213,9 @@ function upload({ file, signal, progress }: Upload, path: string, field: string)
 			if (e.lengthComputable && e.total) progress(Math.floor((e.loaded * 100) / e.total));
 		};
 		xhr.onload = () => {
-			if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.response);
-			else reject(errorFromResponse(xhr.status, xhr.response));
+			if (xhr.status >= 200 && xhr.status < 300)
+				resolve({ status: xhr.status, body: xhr.response });
+			else reject(errorFromResponse(xhr.status, xhr.response, undefined, generation));
 		};
 		xhr.onerror = () => reject(new ApiError("network", "Network error", 0));
 		xhr.onabort = () => reject(signal.reason);
@@ -227,16 +229,23 @@ function upload({ file, signal, progress }: Upload, path: string, field: string)
 }
 
 export async function inspectBackup(input: Upload): Promise<Inspection> {
-	const result = await upload(input, "/api/backup/inspect", "backup");
-	const inspection = api.backupInspectionSchema.safeParse(result);
+	const { status, body } = await upload(input, "/api/backup/inspect", "backup");
+	const inspection = api.backupInspectionSchema.safeParse(body);
 	if (!inspection.success)
-		return { manifest: manifest.parse(result), uploadId: null, expiresAt: null };
+		return {
+			manifest: parseReply(status, () => manifest.parse(body)),
+			uploadId: null,
+			expiresAt: null,
+		};
 	const { uploadId, expiresAt, upgradeTo, ...details } = inspection.data;
 	return { manifest: details, uploadId, expiresAt, upgradeTo };
 }
 export async function restoreBackup(input: Upload, inspection: Inspection): Promise<Report> {
 	const path = "/api/backup/restore";
-	if (inspection.uploadId === null) return report.parse(await upload(input, path, "backup"));
+	if (inspection.uploadId === null) {
+		const { status, body } = await upload(input, path, "backup");
+		return parseReply(status, () => report.parse(body));
+	}
 	return request(path, report, {
 		...jsonBody("POST", { uploadId: inspection.uploadId }),
 		signal: input.signal,

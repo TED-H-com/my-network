@@ -29,11 +29,16 @@ it("starts detached matches with no stale links, preserving edits", () => {
 	const original = emptyDraft();
 	const role = newRole(true);
 	role.identityId = "old";
+	role.organizationId = "saved";
 	role.historyDecision = "keep_all";
 	role.organization.local = "測試";
 	original.identities.push(role);
 	const next = forMatch(original);
-	expect(next.identities[0]).toEqual({ ...newRole(true), organization: role.organization });
+	expect(next.identities[0]).toEqual({
+		...newRole(true),
+		organization: role.organization,
+		organizationId: "saved",
+	});
 	expect(role.identityId).toBe("old");
 });
 

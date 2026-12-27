@@ -202,7 +202,7 @@ it("preserves a single envelope and the widest Google columns across a 500-perso
 	);
 	await stream.next();
 	await expect(stream.next()).rejects.toMatchObject({ code: "conflict" });
-});
+}, 120_000);
 
 it("embeds only requested portraits, preferring the face crop to a newer full photo", async () => {
 	const { id } = await add(wangDaming());

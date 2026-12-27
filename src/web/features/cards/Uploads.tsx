@@ -1,7 +1,7 @@
 import { CloudUpload } from "lucide-react";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { errorText } from "../../data/errors.ts";
-import { type Replacement, type Upload, uploads } from "../../data/uploads.ts";
+import { inCaptureOrder, type Replacement, type Upload, uploads } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button, Card, ErrorState, useConfirm } from "../../ui/index.ts";
 import { useOnline } from "./shared.tsx";
@@ -152,7 +152,7 @@ export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void 
 							count: items.length,
 						})}
 					</output>
-					{items.map(
+					{inCaptureOrder(items).map(
 						(item) =>
 							(item.lastError || item.nextAt === null) && (
 								<UploadProblem key={item.clientKey} item={item} resolve={resolve} />

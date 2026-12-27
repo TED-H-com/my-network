@@ -72,10 +72,11 @@ function Merge({ org, close }: { org: OrganizationDetail; close: () => void }) {
 	const online = useOnline();
 	const merge = useChange(
 		(other: OrganizationSummary) => overviewApi.mergeOrganization(org.id, other.id),
-		(result) => {
-			close();
-			navigate(`/organizations/${result.mergedId}`);
-		},
+		(result, _, finish) =>
+			finish(`/organizations/${result.keptId}`, () => {
+				close();
+				navigate(`/organizations/${result.mergedId}`);
+			}),
 	);
 	return (
 		<fieldset disabled={merge.isPending || !online} className="min-w-0 space-y-3">
@@ -155,7 +156,9 @@ function Detail({ id }: { id: string }) {
 		queryFn: () => overviewApi.organization(id),
 	});
 	const org = query.data;
-	const remove = useChange(overviewApi.deleteOrganization, () => navigate("/organizations"));
+	const remove = useChange(overviewApi.deleteOrganization, (_, _id, finish) =>
+		finish("/organizations", () => navigate("/organizations")),
+	);
 	if (!org) return <Status query={query} />;
 	const name = joinBilingual(org.name);
 	return (

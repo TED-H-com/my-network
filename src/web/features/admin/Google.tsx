@@ -3,21 +3,24 @@ import { useState } from "react";
 import { Link, useSearch } from "wouter";
 import { z } from "zod";
 import {
-	type GoogleOptions,
 	type GoogleStatus,
 	googleClientSchema,
+	googleOptionsInputSchema,
 	googleOptionsSchema,
+	googleOptionValuesSchema,
 	googleStatusSchema,
 } from "../../../shared/google.ts";
 import { jsonBody, request, requestNoContent } from "../../data/client.ts";
 import { errorText, googleConnectMessages, googleMessages } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
+import { useCurrentScreen } from "../../data/saveCompletion.tsx";
 import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, Checkbox, TextField, useConfirm } from "../../ui/index.ts";
 import { CopyField } from "./Access.tsx";
-import { Failure, Loaded, Save, useAction, useOnline } from "./common.tsx";
+import { Failure, Loaded, useAction, useOnline } from "./common.tsx";
 import { SendAgain } from "./SendAgain.tsx";
+import { SettingButtons, useSettingEditor } from "./SettingEditor.tsx";
 
 const post = { method: "POST" };
 function Connect({ state }: { state: GoogleStatus }) {
@@ -27,12 +30,14 @@ function Connect({ state }: { state: GoogleStatus }) {
 	const [clientId, setId] = useState("");
 	const [clientSecret, setSecret] = useState("");
 	const input = state.configured && !clientId && !clientSecret ? null : { clientId, clientSecret };
+	const current = useCurrentScreen();
 	const connect = useAction(async () => {
 		const { url } = await request(
 			"/api/google/start",
 			z.object({ url: z.string() }),
 			jsonBody("POST", input),
 		);
+		if (!current()) return;
 		setId("");
 		setSecret("");
 		window.location.assign(url);
@@ -127,22 +132,35 @@ function StartOver({ state }: { state: GoogleStatus }) {
 }
 
 function Selection({ state }: { state: GoogleStatus }) {
+	const { language } = useLanguage();
 	const t = useT();
 	const online = useOnline();
 	const confirm = useConfirm();
-	const [draft, setDraft] = useState<GoogleOptions>();
-	const options = draft ?? state.options;
+	const save = useSettingEditor({
+		section: "options",
+		snapshot: state.options,
+		fields: state.options,
+		reason: "google_options_changed",
+		schema: googleOptionValuesSchema,
+		refresh: "settings",
+		send: (input: z.infer<typeof googleOptionsInputSchema>) =>
+			request(
+				"/api/google/options",
+				googleOptionsSchema,
+				jsonBody("PUT", googleOptionsInputSchema.parse(input)),
+			),
+	});
+	const options = save.value;
 	const ids = options.tagIds;
 	const tags = useQuery({
 		queryKey: queryKeys.tags,
 		queryFn: peopleApi.tags,
-		enabled: ids !== null,
+		enabled: ids !== null || state.options.tagIds !== null,
 	});
-	const save = useAction(
-		() => request("/api/google/options", googleOptionsSchema, jsonBody("PUT", options)),
-		"settings",
-		true,
-	);
+	const selection =
+		state.options.tagIds
+			?.map((id) => tags.data?.items.find((tag) => tag.id === id)?.name ?? id)
+			.join(language === "en" ? ", " : "、") ?? t("admin.googleEveryone");
 	const send = useAction(() =>
 		request(
 			`/api/google/send${state.pending ? "?retry=confirmed" : ""}`,
@@ -150,15 +168,20 @@ function Selection({ state }: { state: GoogleStatus }) {
 			post,
 		),
 	);
+	const receive = useAction(() =>
+		request("/api/google/receive", z.object({ id: z.string() }), post),
+	);
 	const cancel = useAction(() => requestNoContent("/api/google/cancel", post));
 	return (
 		<>
 			<fieldset disabled={state.active || save.isPending} className="grid min-w-0 gap-3">
 				<legend className="mb-2 font-semibold">{t("admin.googleSelect")}</legend>
+				{save.notice}
 				<Checkbox
 					label={t("admin.googleEveryone")}
+					description={save.hint("tagIds", selection)}
 					checked={ids === null}
-					onCheckedChange={(all) => setDraft({ ...options, tagIds: all ? null : [] })}
+					onCheckedChange={(all) => save.change({ tagIds: all ? null : [] })}
 				/>
 				{ids && (
 					<>
@@ -172,8 +195,7 @@ function Selection({ state }: { state: GoogleStatus }) {
 											label={tag.name}
 											checked={ids.includes(tag.id)}
 											onCheckedChange={(checked) =>
-												setDraft({
-													...options,
+												save.change({
 													tagIds: checked ? [...ids, tag.id] : ids.filter((id) => id !== tag.id),
 												})
 											}
@@ -186,18 +208,22 @@ function Selection({ state }: { state: GoogleStatus }) {
 				)}
 				<Checkbox
 					label={t("admin.googleDaily")}
+					description={save.hint("daily", t(state.options.daily ? "admin.on" : "admin.off"))}
 					checked={options.daily}
-					onCheckedChange={(daily) => setDraft({ ...options, daily })}
+					onCheckedChange={(daily) => save.change({ daily })}
 				/>
-				{draft && (
-					<Save
+				{(save.dirty || save.refused) && (
+					<SettingButtons
+						editor={save}
 						disabled={ids?.length === 0}
-						pending={save.isPending}
-						onClick={() => save.mutate(undefined, { onSuccess: () => setDraft(undefined) })}
+						onSave={() => save.submit({ ...options, base: state.options })}
 					/>
 				)}
 			</fieldset>
-			<Failure error={save.error ?? send.error ?? cancel.error} messages={googleMessages} />
+			<Failure
+				error={save.error ?? send.error ?? receive.error ?? cancel.error}
+				messages={googleMessages}
+			/>
 			{state.active ? (
 				<Button
 					variant="secondary"
@@ -209,11 +235,19 @@ function Selection({ state }: { state: GoogleStatus }) {
 				</Button>
 			) : (
 				<>
+					<Button
+						variant="secondary"
+						disabled={!online || save.dirty || save.refused || save.isPending || send.isPending}
+						loading={receive.isPending}
+						onClick={() => receive.mutate()}
+					>
+						{t("admin.googleReceive")}
+					</Button>
 					{state.pending > 0 && (
 						<p role="alert">{t("admin.googlePending", { count: state.pending })}</p>
 					)}
 					<Button
-						disabled={!online || !!draft || save.isPending}
+						disabled={!online || save.dirty || save.refused || save.isPending || receive.isPending}
 						loading={send.isPending}
 						onClick={async () => {
 							if (
@@ -291,7 +325,7 @@ export function Google() {
 	return (
 		<Loaded query={query}>
 			{(state) => {
-				const { last } = state;
+				const { last, lastReceive } = state;
 				return (
 					<>
 						<p>{t("admin.googlePrivacy")}</p>
@@ -369,6 +403,45 @@ export function Google() {
 								</>
 							) : (
 								<p>{t("admin.googleNever")}</p>
+							)}
+							<strong className="mt-2">{t("admin.googleLastReceive")}</strong>
+							{lastReceive ? (
+								<>
+									<p>{timestamp(lastReceive.at, language)}</p>
+									<p>
+										{t("admin.googleReceiveCounts", {
+											changed: lastReceive.changed,
+											deleted: lastReceive.deleted,
+											failed: lastReceive.failed,
+										})}
+									</p>
+									{lastReceive.dailyStopped && <p>{t("admin.googleDailyStopped")}</p>}
+									{lastReceive.fullReadAt && lastReceive.unlinked !== undefined && (
+										<p>
+											{t("admin.googleUnlinked", {
+												count: lastReceive.unlinked,
+												date: timestamp(lastReceive.fullReadAt, language),
+											})}
+										</p>
+									)}
+									{lastReceive.cancelled && <p>{t("admin.googleReceiveCancelled")}</p>}
+									{lastReceive.error && (
+										<p role="alert">
+											{t(
+												lastReceive.reason === "google_busy"
+													? "admin.googleBusy"
+													: lastReceive.error === "rate_limited"
+														? "admin.googleQuota"
+														: lastReceive.error === "not_configured"
+															? "admin.googleReconnect"
+															: "admin.googleError",
+											)}{" "}
+											{lastReceive.httpStatus && `HTTP ${lastReceive.httpStatus}`}
+										</p>
+									)}
+								</>
+							) : (
+								<p>{t("admin.googleNoReceive")}</p>
 							)}
 							<p>{t("admin.googleStopped", { count: state.stopped })}</p>
 							{state.conflicts > 0 && !state.accountMismatch && (

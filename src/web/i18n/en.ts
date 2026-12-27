@@ -70,6 +70,7 @@ export const en = {
 		selectPlaceholder: "Select…",
 		openMenu: "Open menu",
 		notifications: "Notifications",
+		viewSaved: "View saved changes",
 		searchPlaceholder: "Search contacts",
 		emptyTitle: "Nothing here yet",
 		errorTitle: "Unable to load data",

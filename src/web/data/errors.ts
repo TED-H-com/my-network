@@ -26,6 +26,7 @@ const messages: Messages = {
 	upstream_timeout: "errors.upstreamTimeout",
 	internal: "errors.internal",
 	network: "errors.network",
+	unexpected_reply: "errors.unexpectedReply",
 };
 
 export const googleMessages = {
@@ -61,6 +62,30 @@ export function errorText(
 			return t("people.roleLimit", ROLE_LIMITS);
 		case "google_busy":
 			return t("admin.googleBusy");
+		case "google_delete_in_progress":
+			return t("people.googleDeleting");
+		case "google_delete_unconfirmed":
+			return t("people.googleDeleteUnconfirmed");
+		case "stale_merge":
+			return t("people.undoStale");
+		case "later_person_merge":
+			return t("people.undoLaterPersonMerge");
+		case "later_role_merge":
+			return t("people.undoLaterRoleMerge");
+		case "not_merged":
+			return t("people.undoNotMerged");
+		case "missing_merge":
+			return t("people.undoMissingMerge");
+		case "merge_mismatch":
+			return t("people.undoMismatch");
+		case "organization_merged_again":
+			return t("overview.undoLaterOrganization");
+		case "organization_role_changed":
+			return t("overview.undoChangedRole");
+		case "organization_name_required":
+			return t("overview.undoNameRequired");
+		case "organization_assignments_unknown":
+			return t("overview.undoAssignmentsUnknown");
 		case "google_email":
 			return t("admin.googleEmailScope");
 		case "backup_replaced":

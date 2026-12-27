@@ -6,13 +6,14 @@ import {
 	aiModelsInputSchema,
 	aiModelsResultSchema,
 	aiSettingsInputSchema,
+	aiSettingsPutSchema,
 	aiSettingsViewSchema,
 	aiUsageQuerySchema,
-	faceSettingsInputSchema,
+	faceSettingsPutSchema,
 	faceSettingsSchema,
 	faceStatusSchema,
 	jsonTextSchema,
-	preferencesInputSchema,
+	preferencesPutSchema,
 	preferencesSchema,
 	sameAiServer,
 	settingsSchema,
@@ -34,7 +35,7 @@ import {
 	readSetting,
 	resolveLlmSettings,
 	saveAiSettings,
-	writeSetting,
+	saveSettingForm,
 } from "../../domain/settings.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 
@@ -94,8 +95,8 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 	});
 
 	app.put("/api/settings/preferences", ownerOnly, async (c) => {
-		const input = preferencesInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
-		await writeSetting(ctx.db, ctx.now().toISOString(), "preferences", input);
+		const { base, ...input } = preferencesPutSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		await saveSettingForm(ctx, "preferences", input, base);
 		ctx.events.publish({ type: "system" });
 		return c.json(preferencesSchema.parse(input));
 	});
@@ -105,22 +106,24 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 		return c.json(await getAiUsage(ctx, month));
 	});
 	app.put("/api/settings/ai/limits", ownerOnly, async (c) => {
-		const limits = aiLimitsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
-		await writeSetting(ctx.db, ctx.now().toISOString(), "aiLimits", limits);
+		const { base, ...input } = aiLimitsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		const limits = await saveSettingForm(ctx, "aiLimits", input, base);
 		ctx.events.publish({ type: "system" });
 		return c.json(limits);
 	});
 
 	app.put("/api/settings/ai", ownerOnly, async (c) => {
-		const input = aiSettingsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
-		const view = await saveAiSettings(ctx, input);
+		const { base, ...input } = aiSettingsPutSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		const view = await saveAiSettings(ctx, input, base);
 		ctx.events.publish({ type: "system" });
 		return c.json(aiSettingsViewSchema.parse(view));
 	});
 
 	app.put("/api/settings/face", ownerOnly, async (c) => {
-		const input = faceSettingsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
-		await writeSetting(ctx.db, ctx.now().toISOString(), "face", input);
+		const { base, ...input } = faceSettingsPutSchema.parse(
+			jsonTextSchema.parse(await c.req.text()),
+		);
+		await saveSettingForm(ctx, "face", input, base);
 		ctx.events.publish({ type: "system" });
 		return c.json(faceSettingsSchema.parse(input));
 	});

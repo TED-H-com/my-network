@@ -179,6 +179,8 @@ still include Google questions.
 | GET | `/api/review` | read | List review questions with context, filtered by status or kind. |
 | POST | `/api/review/:id/answer` | write | Answer a review question. Only the owner can answer Google questions. |
 
+For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`. A `google_conflict` also accepts `take_google`.
+
 For `action: "google_deleted"`, send `decision` (`stop` or `recreate`) and the card’s `resourceName`.
 If the card contains `mergedWith`, include both its `personId` and `resourceName` in that object.
 Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
@@ -246,24 +248,63 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| GET | `/api/google/status` | read | Check the account, selection, send status, conflicts and `stopped` count. Owner sessions also receive `stoppedContacts`. |
+| GET | `/api/google/status` | read | Check the account, selection, last send and receive (`lastReceive`), conflicts and `stopped` count. Owner sessions also receive `stoppedContacts`. |
 | POST | `/api/google/start` | owner | Start Google OAuth with new or saved client credentials. |
 | GET | `/api/google/authorize` | owner | Redirect the current session to Google for consent. |
 | GET | `/api/google/callback` | owner | Complete Google authorization and redirect to settings. A running send redirects the browser with `authorization=busy`. |
 | POST | `/api/google/start-over` | owner | Clear local links and pending creates to start over with the confirmed account. |
 | POST | `/api/google/disconnect` | owner | Disconnect the Google account and remove its local refresh token. |
-| PUT | `/api/google/options` | owner | Set the contact selection and daily sending preference. |
+| PUT | `/api/google/options` | owner | Set contact selection and daily sending. Include the [original options](#settings) in `base`. |
+| POST | `/api/google/receive` | owner | Queue a receive for linked contacts. Changes wait in Review. |
 | POST | `/api/google/send` | owner | Queue a send to Google Contacts. |
 | POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` for an existing Google contact or `create` for a new one next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
-| POST | `/api/google/cancel` | owner | Request cancellation of a send. |
+| POST | `/api/google/cancel` | owner | Request cancellation of a send or receive. |
 
 ## Settings
+
+Send all new field values at the top level alongside `base`, which holds the original values shown to the owner.
+Copy the fields below from `GET /api/settings`, or `GET /api/google/status` for Google options.
+
+- For `PUT /api/settings/preferences`, copy `preferences` (`language` and `defaultRegion`) into `base`. A conflict reports `preferences_changed`.
+- For `PUT /api/settings/ai`, copy only `provider`, `model` and `baseUrl` from `ai` into `base`. A conflict reports `ai_changed`.
+- For `PUT /api/settings/face`, copy `face` (`suggestThreshold` and `strongThreshold`) into `base`, including when applying a suggestion. A conflict reports `face_changed`.
+- For `PUT /api/google/options`, copy `options` into `base`. Include `tagIds` (`null` for everyone or a nonempty list) and `daily`. A conflict reports `google_options_changed`.
+
+A missing, incomplete or invalid `base` returns 400 `bad_request`. Explicit `"base": null` skips the comparison.
+If any original value has changed, the server saves nothing and returns 409 `conflict`. Check `error.details.reason` and review
+`error.details.stored`, which contains the current fields in the same shape as `base`. For a retry, use
+`stored` as the new `base` and copy its values for untouched fields.
+
+For AI, send `apiKey` only at the top level. A string replaces the key, an empty string removes it and
+`null` keeps it only for the same provider and server. Neither `base` nor `stored` includes credentials.
+Environment-managed AI connections remain read-only.
+
+For `PUT /api/settings/ai/limits`, send all three new values and copy the `limits` object from
+`GET /api/settings/ai/usage` into `base`. This request changes only the warning and keeps calls paused.
+
+```json
+{
+  "monthlyCalls": 0,
+  "monthlyTokens": null,
+  "warningPercent": 90,
+  "base": { "monthlyCalls": 0, "monthlyTokens": null, "warningPercent": 80 }
+}
+```
+
+Each monthly limit accepts a nonnegative integer or `null` for unlimited use. Zero pauses billed
+calls. `warningPercent` is an integer from 1 to 100. A missing or incomplete `base` returns 400
+`bad_request`. Scripts can send `"base": null` to replace all three values unconditionally.
+
+Success returns the three saved values. If any original value differs, the server writes nothing
+and returns 409 `conflict` with `error.details.reason` set to `limits_changed` and all three current
+values in `error.details.stored`. Review the changes before retrying. Use `stored` as the new `base`
+and copy its values for any fields you did not edit.
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/settings` | read | Get preferences, AI configuration, model choices and face recognition settings and status. |
 | GET | `/api/settings/storage` | read | Check database and file locations, usage, free space and the upload limit. |
-| PUT | `/api/settings/preferences` | owner | Set the interface language and default phone region. |
+| PUT | `/api/settings/preferences` | owner | Set the export and calendar language and default phone region. |
 | GET | `/api/settings/ai/usage` | read | Get monthly usage by purpose and model, limits and recent totals. |
 | PUT | `/api/settings/ai/limits` | owner | Set monthly call and token limits and the warning threshold. |
 | PUT | `/api/settings/ai` | owner | Save the AI provider, model, server URL and key settings. |
