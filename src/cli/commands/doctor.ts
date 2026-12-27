@@ -88,6 +88,11 @@ async function diagnose(options: Options) {
 		return checks;
 	}
 	const { dataDir, modelDir, faceModels, publicUrl, backend } = installation;
+	const { trustedProxies, trustedProxiesSource } = installation;
+	checks.push({
+		name: "trusted proxies",
+		...ok(`${trustedProxies.join(", ") || "none"} (${trustedProxiesSource})`),
+	});
 	await check("data directory", async () => {
 		let info: Stats;
 		let created = false;

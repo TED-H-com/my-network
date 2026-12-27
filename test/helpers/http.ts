@@ -10,6 +10,11 @@ export const TEST_COST = { N: 2 ** 10, r: 8, p: 1 };
 export const TEST_PASSPHRASE = "correct horse battery staple";
 export const TEST_ORIGIN = "http://localhost";
 
+/** Hands the app a request as if it arrived on a socket from this address. */
+export const from = (address: string) => ({
+	incoming: { socket: { remoteAddress: address, remotePort: 50000, remoteFamily: "IPv4" } },
+});
+
 export interface TestClient {
 	app: Hono<AppEnv>;
 	/** `Cookie` header value of the signed-in session. */
