@@ -110,6 +110,7 @@ export function isGoogleReview(kind: ReviewKind): kind is (typeof GOOGLE_REVIEW_
 export const REVIEW_KINDS = [
 	"field_uncertain",
 	"duplicate_person",
+	"duplicate_role",
 	"face_match",
 	"tag_suggestion",
 	...GOOGLE_REVIEW_KINDS,

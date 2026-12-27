@@ -101,17 +101,22 @@ async function askPairs(
 	for (const { personId, candidate } of pairs) {
 		signal.throwIfAborted();
 		if (!active.has(personId) || !active.has(candidate.personId)) continue;
-		const { asked } = await askReviewItem(tx, at, {
-			kind: "duplicate_person",
-			subjectKey: reviewSubject.duplicatePair(personId, candidate.personId),
-			personId,
-			payload: {
-				scope: "pair",
-				personIds: [personId, candidate.personId],
-				reasons: candidate.reasons,
-				faceSimilarity: candidate.faceSimilarity,
+		const { asked } = await askReviewItem(
+			tx,
+			at,
+			{
+				kind: "duplicate_person",
+				subjectKey: reviewSubject.duplicatePair(personId, candidate.personId),
+				personId,
+				payload: {
+					scope: "pair",
+					personIds: [personId, candidate.personId],
+					reasons: candidate.reasons,
+					faceSimilarity: candidate.faceSimilarity,
+				},
 			},
-		});
+			{ activePair: true },
+		);
 		if (asked) opened++;
 	}
 	return opened;

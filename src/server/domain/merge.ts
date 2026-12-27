@@ -4,7 +4,7 @@ import { matchKey, organizationKey } from "../../shared/bilingual.ts";
 import { type PersonEdit, ROLE_LIMITS } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
-import { reviewSubject } from "../../shared/review.ts";
+import { planRoleMoves, reviewSubject, type TitleHistoryPayload } from "../../shared/review.ts";
 import {
 	GOOGLE_CONTACT_REVIEW_KINDS,
 	GOOGLE_REVIEW_KINDS,
@@ -49,9 +49,19 @@ import {
 	loadPersonDetails,
 	refreshPeople,
 	refreshPersonSearch,
+	toTitle,
 } from "./people-read.ts";
 import { contactValues, titleValues } from "./person-edit.ts";
-import { closeReviewItems, reviewPayload } from "./review.ts";
+import {
+	closeReviewItems,
+	mapTitleHistory,
+	moveReviews,
+	openReviewItem,
+	type ReviewChange,
+	type ReviewMapping,
+	restoreReviews,
+	reviewPayload,
+} from "./review.ts";
 import { defaultRegion, readSetting } from "./settings.ts";
 
 /**
@@ -131,6 +141,9 @@ interface OriginalDetails {
 }
 
 export interface PersonMergeRecord {
+	reviewChanges?: ReviewChange[];
+	roleReviewIds?: string[];
+	clearedIntroductions?: Array<{ cardId: string; introducerId: string }>;
 	/** The editor and card confirmation can fill existing rows without changing their ids. */
 	originals?: OriginalDetails;
 	googleLinkBeforeMerge?: GoogleLinkTable;
@@ -189,7 +202,7 @@ export interface OrganizationMergeRecord {
 	assignments?: OrganizationAssignment[];
 }
 
-// The starting person counts as the first of the 50 records we may inspect.
+// The Google batch query has its own bounded recursive read.
 export const mergeChainLimit = 50;
 
 export function checkMergeDepth(edges: number) {
@@ -198,16 +211,26 @@ export function checkMergeDepth(edges: number) {
 
 /** The record a person id stands for today: follows merges to the one that was kept. */
 export async function currentPersonId(db: Queryable, personId: string): Promise<string> {
+	return (await personTarget(db, personId)).id;
+}
+
+// The last link identifies the merge that can change this endpoint next.
+async function personTarget(db: Queryable, personId: string) {
 	let id = personId;
-	for (let hops = 0; ; hops++) {
-		checkMergeDepth(hops);
+	let previous: string | undefined;
+	const path = new Set<string>();
+	for (;;) {
+		if (path.has(id))
+			throw new AppError("bad_request", `Person merge cycle: ${[...path, id].join(" → ")}`);
+		path.add(id);
 		const row = await db
 			.selectFrom("person")
 			.select(["status", "merged_into"])
 			.where("id", "=", id)
 			.executeTakeFirst();
 		if (row === undefined) throw new AppError("not_found", "Person not found");
-		if (row.status !== "merged" || row.merged_into === null) return id;
+		if (row.status !== "merged" || row.merged_into === null) return { id, previous };
+		previous = id;
 		id = row.merged_into;
 	}
 }
@@ -235,6 +258,28 @@ function sameContact(a: ContactPointTable, b: ContactPointTable): boolean {
 		);
 	}
 	return sameText(a.value, b.value);
+}
+
+/** Kept already holds this part of the incoming detail: the incoming part is empty or the same. */
+const covers = (kept: string, incoming: string) => incoming === "" || kept === incoming;
+
+/**
+ * A match can suggest a duplicate, but an incoming detail stays hidden only when the kept one already
+ * holds all of it: an extension, label, translation or local-script address only the incoming detail
+ * has keeps it as its own row.
+ */
+function hasContactDetail(existing: ContactPointTable, contact: ContactPointTable) {
+	return (
+		existing.kind === contact.kind &&
+		existing.status === contact.status &&
+		covers(existing.extension, contact.extension) &&
+		covers(existing.label, contact.label) &&
+		covers(existing.value_latin, contact.value_latin) &&
+		(contact.kind !== "address" ||
+			contact.value === "" ||
+			matchKey(existing.value) === matchKey(contact.value)) &&
+		sameContact(existing, contact)
+	);
 }
 
 function fill<T extends object, K extends keyof T>(
@@ -423,12 +468,24 @@ async function moveRoleTitles(
 	twin: IdentityTable,
 	identity: IdentityTable,
 	at: string,
+	mapping: ReviewMapping,
 ) {
 	const titles: RoleMoves["titles"] = [];
+	mapping.roles.set(identity.id, twin.id);
 	const twinTitles = keptTitles.filter((title) => title.identity_id === twin.id);
 	let titleSort = twinTitles.reduce((max, title) => Math.max(max, title.sort_order), -1);
 	for (const title of mergedTitles.filter((row) => row.identity_id === identity.id)) {
-		if (twinTitles.some((existing) => sameTitle(existing, title))) continue;
+		const existing = twinTitles.find(
+			(row) =>
+				row.is_current === title.is_current &&
+				sameTitle(row, title) &&
+				(!title.title_local || row.title_local) &&
+				(!title.title_latin || row.title_latin),
+		);
+		if (existing) {
+			mapping.titles.set(title.id, existing.id);
+			continue;
+		}
 		titleSort += 1;
 		await tx
 			.updateTable("identity_title")
@@ -457,7 +514,7 @@ async function moveRoleContacts(
 	const contacts: RoleMoves["contacts"] = [];
 	const twinContacts = keptContacts.filter((contact) => contact.identity_id === twin.id);
 	for (const contact of mergedContacts.filter((row) => row.identity_id === identity.id)) {
-		if (twinContacts.some((existing) => sameContact(existing, contact))) continue;
+		if (twinContacts.some((existing) => hasContactDetail(existing, contact))) continue;
 		await tx
 			.updateTable("contact_point")
 			.set({ person_id: keptId, identity_id: twin.id, updated_at: at })
@@ -510,11 +567,91 @@ async function moveRoleCardLinks(tx: Tx, fromIdentityId: string, toIdentityId: s
 	return cardLinks;
 }
 
+function rolePlan(rows: MergeRoles) {
+	const roles = (items: IdentityTable[], titles: IdentityTitleTable[]) =>
+		items.map((row) => ({
+			id: row.id,
+			organization: row.organization_id ? { id: row.organization_id } : null,
+			department: { local: row.department_local, latin: row.department_latin },
+			startDate: row.start_date,
+			endDate: row.end_date,
+			isCurrent: row.is_current === 1,
+			note: row.note,
+			titles: titles.filter((t) => t.identity_id === row.id).map(toTitle),
+		}));
+	return planRoleMoves(
+		roles(rows.keptIdentities, rows.keptTitles),
+		roles(rows.mergedIdentities, rows.mergedTitles),
+	);
+}
+
+function mapFold(
+	mapping: ReviewMapping,
+	from: string,
+	to: string,
+	source: IdentityTitleTable[],
+	target: IdentityTitleTable[],
+) {
+	mapping.roles.set(from, to);
+	for (const title of source) {
+		const twin = target.find((t) => sameTitle(t, title));
+		if (twin) mapping.titles.set(title.id, twin.id);
+	}
+}
+
+/** Pre-upgrade questions can still name the absorbed role. Only follow a
+ * recorded fold or a transferred card link, never an organisation/name guess. */
+export async function currentTitleHistory(
+	db: Queryable,
+	personId: string,
+	cardId: string | null,
+	payload: TitleHistoryPayload,
+) {
+	const seen = new Set<string>();
+	while (!seen.has(payload.identityId)) {
+		seen.add(payload.identityId);
+		const role = await db
+			.selectFrom("identity")
+			.select("person_id")
+			.where("id", "=", payload.identityId)
+			.executeTakeFirst();
+		if (role?.person_id === personId) return payload;
+		const mapping: ReviewMapping = { roles: new Map(), titles: new Map() };
+		if (role) {
+			const merge = await currentMerge(db, role.person_id, "merge");
+			if (!merge?.after_json) break;
+			const record = JSON.parse(merge.after_json) as PersonMergeRecord;
+			const link = record.cardLinks.find(
+				(row) => row.fromIdentityId === payload.identityId && row.cardId === cardId,
+			);
+			if (!link) break;
+			const readTitles = (id: string) =>
+				db.selectFrom("identity_title").selectAll().where("identity_id", "=", id).execute();
+			mapFold(
+				mapping,
+				payload.identityId,
+				link.toIdentityId,
+				await readTitles(payload.identityId),
+				await readTitles(link.toIdentityId),
+			);
+		} else {
+			const fold = await currentMerge(db, payload.identityId, { personId });
+			if (!fold?.after_json) break;
+			const { merged, after } = JSON.parse(fold.after_json) as IdentityMergeRecord;
+			mapFold(mapping, payload.identityId, after.identity.id, merged.titles, after.titles);
+		}
+		payload = mapTitleHistory(payload, mapping);
+	}
+	return payload;
+}
+
 async function mergePersonRoles(
 	tx: Tx,
 	keptId: string,
 	rows: MergeRoles,
 	at: string,
+	plan: ReturnType<typeof rolePlan>,
+	mapping: ReviewMapping,
 ): Promise<RoleMoves> {
 	const { keptIdentities, mergedIdentities, keptContacts, mergedContacts } = rows;
 	const moves: RoleMoves = {
@@ -526,18 +663,9 @@ async function mergePersonRoles(
 	};
 	let nextSort = keptIdentities.reduce((max, identity) => Math.max(max, identity.sort_order), -1);
 	let hasPrimary = keptIdentities.some((identity) => identity.is_primary === 1);
-	const taken = new Set<string>();
 	for (const identity of mergedIdentities) {
-		// The same role is the same organisation in the same state (held now, or ended).
-		const twin =
-			identity.organization_id === null
-				? undefined
-				: keptIdentities.find(
-						(candidate) =>
-							!taken.has(candidate.id) &&
-							candidate.organization_id === identity.organization_id &&
-							candidate.is_current === identity.is_current,
-					);
+		const target = plan.find((p) => p.id === identity.id)?.combineWith;
+		const twin = keptIdentities.find((candidate) => candidate.id === target);
 		if (twin === undefined) {
 			const primary = identity.is_primary === 1 && !hasPrimary;
 			hasPrimary ||= primary;
@@ -562,7 +690,7 @@ async function mergePersonRoles(
 			keptContacts.push(...mergedContacts.filter((contact) => contact.identity_id === identity.id));
 			continue;
 		}
-		taken.add(twin.id);
+
 		const filled = identityFill(twin, identity);
 		if (!isEmpty(filled.after)) {
 			await tx
@@ -572,7 +700,7 @@ async function mergePersonRoles(
 				.execute();
 			moves.identityFields.push({ id: twin.id, ...filled });
 		}
-		moves.titles.push(...(await moveRoleTitles(tx, rows, twin, identity, at)));
+		moves.titles.push(...(await moveRoleTitles(tx, rows, twin, identity, at, mapping)));
 		moves.contacts.push(...(await moveRoleContacts(tx, rows, keptId, twin, identity, at)));
 		moves.cardLinks.push(...(await moveRoleCardLinks(tx, identity.id, twin.id)));
 	}
@@ -588,7 +716,7 @@ async function movePersonalContacts(
 	const contacts: RoleMoves["contacts"] = [];
 	// Personal details the kept record does not have anywhere yet.
 	for (const contact of mergedContacts.filter((row) => row.identity_id === null)) {
-		if (keptContacts.some((existing) => sameContact(existing, contact))) continue;
+		if (keptContacts.some((existing) => hasContactDetail(existing, contact))) continue;
 		await tx
 			.updateTable("contact_point")
 			.set({ person_id: keptId, updated_at: at })
@@ -633,6 +761,22 @@ async function moveCardsAndPhotos(tx: Tx, { keptId, mergedId }: MergePair) {
 			(row) => row.id,
 		);
 	const cardIds = await idsOf("card");
+	const clearedIntroductions = (
+		await tx
+			.updateTable("card")
+			.set({ introducer_person_id: null })
+			.where((eb) =>
+				eb.or([
+					eb.and({ person_id: mergedId, introducer_person_id: keptId }),
+					eb.and({ person_id: keptId, introducer_person_id: mergedId }),
+				]),
+			)
+			.returning(["id", "person_id"])
+			.execute()
+	).map((card) => ({
+		cardId: card.id,
+		introducerId: card.person_id === keptId ? mergedId : keptId,
+	}));
 	const photoIds = await idsOf("person_photo");
 	const faceIds = await idsOf("face");
 	await tx
@@ -650,7 +794,7 @@ async function moveCardsAndPhotos(tx: Tx, { keptId, mergedId }: MergePair) {
 		.set({ person_id: keptId })
 		.where("person_id", "=", mergedId)
 		.execute();
-	return { cardIds, photoIds, faceIds };
+	return { cardIds, photoIds, faceIds, clearedIntroductions };
 }
 
 async function copyFaceRejections(tx: Tx, { keptId, mergedId }: MergePair) {
@@ -783,23 +927,25 @@ async function dismissGoogleReviews(tx: Tx, { keptId, mergedId }: MergePair, at:
 	return dismissed;
 }
 
-async function moveOpenReviews(tx: Tx, { keptId, mergedId }: MergePair) {
-	const reviewItemIds = (
-		await tx
-			.selectFrom("review_item")
-			.select("id")
-			.where("person_id", "=", mergedId)
-			.where("status", "=", "open")
-			.execute()
-	).map((row) => row.id);
-	for (const part of chunk(reviewItemIds)) {
-		await tx
-			.updateTable("review_item")
-			.set({ person_id: keptId })
-			.where("id", "in", part)
-			.execute();
+async function askAboutRoles(
+	tx: Tx,
+	at: string,
+	keptId: string,
+	plan: ReturnType<typeof rolePlan>,
+) {
+	const ids: string[] = [];
+	for (const move of plan) {
+		for (const peer of move.askAbout) {
+			const id = await openReviewItem(tx, at, {
+				kind: "duplicate_role",
+				personId: keptId,
+				subjectKey: reviewSubject.duplicateRole(peer, move.id),
+				payload: { identityIds: [peer, move.id] },
+			});
+			if (id) ids.push(id);
+		}
 	}
-	return reviewItemIds;
+	return ids;
 }
 
 async function writeMergedPeople(
@@ -859,6 +1005,7 @@ async function logPersonMerge(
 			mergedId,
 			name: { local: merged.name_local, latin: merged.name_latin },
 			inheritedStoppedGoogleLink: record.inheritedStoppedGoogleLink,
+			clearedIntroductions: record.clearedIntroductions,
 		},
 	});
 }
@@ -872,6 +1019,7 @@ export async function mergePeople(
 	keptId: string,
 	mergedId: string,
 	actor: string,
+	question?: ReviewItemTable,
 ): Promise<PersonMergeRecord & { mergeId: string }> {
 	if (keptId === mergedId)
 		throw new AppError("bad_request", "A person cannot be merged into itself");
@@ -879,6 +1027,21 @@ export async function mergePeople(
 	return ctx.db.transaction().execute(async (tx) => {
 		const pair = { keptId, mergedId };
 		const { kept, merged, mergedStatus, fields } = await loadMergePeople(tx, pair);
+		if (question) {
+			const current = await tx
+				.selectFrom("review_item")
+				.selectAll()
+				.where("id", "=", question.id)
+				.executeTakeFirst();
+			if (current?.status !== "open" || current.payload_json !== question.payload_json)
+				throw new AppError("conflict", "These contacts changed. Reload before merging.");
+			const payload = reviewPayload(current, "duplicate_person");
+			if (payload.scope !== "pair")
+				throw new AppError("bad_request", "Only a duplicate pair can be merged.");
+			const ids = await Promise.all(payload.personIds.map((id) => currentPersonId(tx, id)));
+			if (!ids.includes(keptId) || !ids.includes(mergedId))
+				throw new AppError("conflict", "These contacts changed. Reload before merging.");
+		}
 		// Pre-upgrade links predate the stable identity carried through Google renames.
 		const prior = await tx
 			.selectFrom("google_link")
@@ -893,22 +1056,21 @@ export async function mergePeople(
 				.execute();
 		const dismissed = await dismissGoogleReviews(tx, pair, at);
 		const rows = await loadMergeRoles(tx, pair);
-		const moves = await mergePersonRoles(tx, keptId, rows, at);
+		const plan = rolePlan(rows);
+		const mapping: ReviewMapping = { people: pair, roles: new Map(), titles: new Map() };
+		const moves = await mergePersonRoles(tx, keptId, rows, at, plan, mapping);
 		moves.contacts.push(...(await movePersonalContacts(tx, keptId, rows, at)));
 		const tagIds = await copyMissingTags(tx, pair);
 		const media = await moveCardsAndPhotos(tx, pair);
 		const rejectedFaceIds = await copyFaceRejections(tx, pair);
 		const mergeId = newId();
 
-		await closeReviewItems(
-			tx,
-			at,
-			{ subjectKey: reviewSubject.duplicatePair(keptId, mergedId) },
-			"resolved",
-			{ answer: "merged", keptId, mergeId },
-		);
 		const inheritedGoogleLink = await inheritGoogleLink(tx, pair);
-		const reviewItemIds = await moveOpenReviews(tx, pair);
+		const reviewChanges = await moveReviews(tx, at, mergeId, mapping, keptId, question);
+		const reviewItemIds = reviewChanges
+			.filter((c) => c.after && c.before.person_id === mergedId)
+			.map((c) => c.before.id);
+		const roleReviewIds = await askAboutRoles(tx, at, keptId, plan);
 		const record: PersonMergeRecord = {
 			version: 1,
 			...pair,
@@ -919,6 +1081,8 @@ export async function mergePeople(
 			...media,
 			rejectedFaceIds,
 			reviewItemIds,
+			reviewChanges,
+			roleReviewIds,
 			tagIds,
 		};
 		if (merged.avatar_face_id !== null) record.mergedAvatarFaceId = merged.avatar_face_id;
@@ -1735,7 +1899,10 @@ async function returnMediaAndReviews(
 		["card", record.cardIds.filter((id) => !skipped.has(id))],
 		["person_photo", await unrelated("person_photo", record.photoIds)],
 		["face", record.faceIds.filter((id) => !faces.has(id))],
-		["review_item", await unrelated("review_item", record.reviewItemIds)],
+		[
+			"review_item",
+			record.reviewChanges ? [] : await unrelated("review_item", record.reviewItemIds),
+		],
 	] as const;
 	for (const [table, ids] of back) {
 		for (const part of chunk(ids)) {
@@ -1747,6 +1914,62 @@ async function returnMediaAndReviews(
 				.execute();
 		}
 	}
+}
+
+async function restoreIntroductions(tx: Tx, record: UndoRecord, returning: Set<string>) {
+	for (const { cardId, introducerId } of record.clearedIntroductions ?? []) {
+		const stayed = introducerId === record.mergedId;
+		if (!stayed && !returning.has(cardId)) continue;
+		// The owner may have chosen another introducer and then removed the link.
+		const later = await tx
+			.selectFrom("change_log")
+			.select(["before_json", "after_json"])
+			.where("entity_type", "=", "card")
+			.where("entity_id", "=", cardId)
+			.where("action", "=", "relationship")
+			.where("id", ">", record.mergeId)
+			.execute();
+		if (
+			later.some(
+				(row) =>
+					JSON.parse(row.before_json ?? "{}")?.introducerPersonId !==
+					JSON.parse(row.after_json ?? "{}")?.introducerPersonId,
+			)
+		)
+			continue;
+		await tx
+			.updateTable("card")
+			.set({ introducer_person_id: introducerId })
+			.where("person_id", "=", stayed ? record.keptId : record.mergedId)
+			.where("id", "=", cardId)
+			.where("introducer_person_id", "is", null)
+			.execute();
+	}
+}
+
+/** Two transfers into the same person can be undone in either order.
+ * Close later role comparisons as soon as one of their roles goes home. */
+async function retireRoleQuestions(tx: Tx, at: string, record: UndoRecord) {
+	const ids = new Set(record.roleReviewIds);
+	if (record.identities.length) {
+		const transferred = new Set(record.identities.map((row) => row.id));
+		const pending = await tx
+			.selectFrom("review_item")
+			.selectAll()
+			.where("kind", "=", "duplicate_role")
+			.where("status", "=", "open")
+			.where("person_id", "=", record.keptId)
+			.execute();
+		for (const row of pending) {
+			if (reviewPayload(row, "duplicate_role").identityIds.some((id) => transferred.has(id)))
+				ids.add(row.id);
+		}
+	}
+	for (const part of chunk([...ids]))
+		await closeReviewItems(tx, at, { ids: part }, "dismissed", {
+			reason: "person_unmerge",
+			mergeId: record.mergeId,
+		});
 }
 
 /** Keep each open question with its card and only offer decisions about titles
@@ -1946,6 +2169,23 @@ export async function undoMergePeople(
 		);
 		await removeMergeCopies(tx, keptId, record);
 		await returnMediaAndReviews(tx, pair, record, changes.skippedCardIds);
+		await restoreIntroductions(tx, record, returning);
+		await restoreReviews(
+			tx,
+			at,
+			record.reviewChanges ?? [],
+			record.mergeId,
+			changes.skippedCardIds,
+			{
+				...pair,
+				async endpoint(source) {
+					const { id, previous } = await personTarget(tx, source);
+					const last = previous && (await currentMerge(tx, previous, "merge"));
+					return { id, mergeId: last ? last.group_id : undefined };
+				},
+			},
+		);
+		await retireRoleQuestions(tx, at, record);
 		await reconcileTitleHistory(tx, record, changes, at);
 		await writeUnmergedPeople(tx, pair, kept, merged, record, at);
 		const deleted = await undoMergedGoogleContact(tx, record, at);
@@ -2248,13 +2488,24 @@ async function changeRoles(
 		}
 		const at = nextUpdatedAt(ctx.now().toISOString(), person.updated_at);
 		const action = keptId === undefined ? "unmerge_identity" : "merge_identity";
-		let record: IdentityMergeRecord;
+		const groupId = newId();
+		let record: IdentityMergeRecord & { reviewChanges?: ReviewChange[] };
 		let revertedMergeId: string | undefined;
 		if (keptId !== undefined) {
 			const kept = await readRole(tx, personId, keptId);
 			const merged = await readRole(tx, personId, mergedId);
 			await foldRole(tx, kept, merged, at);
-			record = { version: 1, kept, merged, after: await readRole(tx, personId, keptId) };
+			const after = await readRole(tx, personId, keptId);
+			const mapping: ReviewMapping = { roles: new Map(), titles: new Map() };
+			mapFold(
+				mapping,
+				mergedId,
+				keptId,
+				merged.titles.filter((t) => !after.titles.some((other) => other.id === t.id)),
+				after.titles,
+			);
+			const reviewChanges = await moveReviews(tx, at, groupId, mapping, personId);
+			record = { version: 1, kept, merged, after, reviewChanges };
 		} else {
 			const last = await currentMerge(tx, mergedId, { personId });
 			if (last?.after_json == null) {
@@ -2264,6 +2515,7 @@ async function changeRoles(
 			revertedMergeId = last.group_id;
 			record = JSON.parse(last.after_json) as IdentityMergeRecord;
 			await restoreRoles(tx, personId, mergedId, record);
+			await restoreReviews(tx, at, record.reviewChanges ?? [], last.group_id);
 		}
 		await tx
 			.updateTable("person")
@@ -2271,7 +2523,7 @@ async function changeRoles(
 			.where("id", "=", personId)
 			.execute();
 		await refreshPersonSearch(tx, personId);
-		const change = { actor, groupId: newId(), action };
+		const change = { actor, groupId, action };
 		await recordChange(tx, at, { ...change, entityType: "merge", entityId: mergedId });
 		const pair = { keptId: record.kept.identity.id, mergedId };
 		await recordChange(tx, at, {

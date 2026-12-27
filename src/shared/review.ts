@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { bilingualSchema } from "./bilingual.ts";
+import { bilingualSchema, isEmptyBilingual, matchKey } from "./bilingual.ts";
 import { extractedTagSchema } from "./extraction.ts";
 import { googleConflictSchema, googleDeletedSchema, googleMergedSchema } from "./google.ts";
+import type { Identity } from "./model.ts";
 
 /**
  * The questions the system puts to the owner instead of deciding by itself.
@@ -52,6 +53,7 @@ export const duplicatePersonPayloadSchema = z.discriminatedUnion("scope", [
 	}),
 	z.object({
 		scope: z.literal("pair"),
+		deferred: z.boolean().optional(),
 		personIds: z.tuple([z.string(), z.string()]),
 		reasons: z.array(z.enum(MATCH_REASONS)),
 		faceSimilarity: z.number().nullable(),
@@ -87,6 +89,8 @@ export const titleHistoryPayloadSchema = z.object({
 });
 export type TitleHistoryPayload = z.infer<typeof titleHistoryPayloadSchema>;
 
+const duplicateRoleSchema = z.object({ identityIds: z.tuple([z.string(), z.string()]) });
+
 export const reviewPayloadSchemas = {
 	google_update: googleConflictSchema,
 	google_conflict: googleConflictSchema,
@@ -94,6 +98,7 @@ export const reviewPayloadSchemas = {
 	google_merged: googleMergedSchema,
 	field_uncertain: fieldUncertainPayloadSchema,
 	duplicate_person: duplicatePersonPayloadSchema,
+	duplicate_role: duplicateRoleSchema,
 	face_match: faceMatchPayloadSchema,
 	tag_suggestion: tagSuggestionPayloadSchema,
 	title_history: titleHistoryPayloadSchema,
@@ -106,6 +111,7 @@ export interface ReviewPayloads {
 	google_merged: z.infer<typeof googleMergedSchema>;
 	field_uncertain: FieldUncertainPayload;
 	duplicate_person: DuplicatePersonPayload;
+	duplicate_role: z.infer<typeof duplicateRoleSchema>;
 	face_match: FaceMatchPayload;
 	tag_suggestion: TagSuggestionPayload;
 	title_history: TitleHistoryPayload;
@@ -118,6 +124,7 @@ export const reviewSubject = {
 	googleUpdate: (personId: string) => `google_update:${personId}`,
 	googleConflict: (personId: string) => `google_conflict:${personId}`,
 	fieldUncertain: (cardId: string) => `field_uncertain:${cardId}`,
+	duplicateRole: (a: string, b: string) => `duplicate_role:${[a, b].sort().join(":")}`,
 	duplicateCard: (cardId: string) => `duplicate_person:card:${cardId}`,
 	duplicatePair: (a: string, b: string) =>
 		a < b ? `duplicate_person:pair:${a}:${b}` : `duplicate_person:pair:${b}:${a}`,
@@ -125,3 +132,61 @@ export const reviewSubject = {
 	tagSuggestion: (personId: string) => `tag_suggestion:${personId}`,
 	titleHistory: (cardId: string, identityId: string) => `title_history:${cardId}:${identityId}`,
 } as const;
+
+// Both previews and the transaction use the same evidence, independent of display order.
+type MergeRole = Pick<
+	Identity,
+	"id" | "department" | "startDate" | "endDate" | "isCurrent" | "titles" | "note"
+> & {
+	organization: { id: string } | null;
+};
+
+function compatibleRoles(a: MergeRole, b: MergeRole) {
+	if (a.isCurrent !== b.isCurrent) return false;
+	for (const field of ["startDate", "endDate", "note"] as const)
+		if (a[field] && b[field] && a[field] !== b[field]) return false;
+	if (!isEmptyBilingual(a.department) && !isEmptyBilingual(b.department)) {
+		let matched = false;
+		for (const script of ["local", "latin"] as const) {
+			const left = matchKey(a.department[script]);
+			const right = matchKey(b.department[script]);
+			if (!left || !right) continue;
+			if (left !== right) return false;
+			matched = true;
+		}
+		if (!matched) return false;
+	}
+	// An extra title can move intact. Never collapse two versions of a title
+	// that differ in translation or in whether the title is still current.
+	const contains = (x: MergeRole, y: MergeRole) =>
+		y.titles.every((t) =>
+			x.titles.some(
+				(u) =>
+					t.isCurrent === u.isCurrent &&
+					matchKey(t.title.local) === matchKey(u.title.local) &&
+					matchKey(t.title.latin) === matchKey(u.title.latin),
+			),
+		);
+	return contains(a, b) || contains(b, a);
+}
+
+export function planRoleMoves(kept: MergeRole[], incoming: MergeRole[]) {
+	return incoming.map((role) => {
+		const org = role.organization?.id;
+		const peers = org ? kept.filter((other) => other.organization?.id === org) : [];
+		const matches = peers.filter((other) => compatibleRoles(role, other));
+		const [peer] = matches;
+		const combine =
+			peer &&
+			matches.length === 1 &&
+			!incoming.some(
+				(other) =>
+					other.id !== role.id && other.organization?.id === org && compatibleRoles(other, peer),
+			);
+		return {
+			id: role.id,
+			combineWith: combine ? peer.id : null,
+			askAbout: combine ? [] : peers.map((other) => other.id),
+		};
+	});
+}

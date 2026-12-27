@@ -50,6 +50,9 @@ export type ReviewAnswer = z.infer<typeof reviewAnswerSchema>;
 
 export const reviewAnswerResultSchema = z.object({
 	item: reviewItemSchema,
+	/** Actual endpoints, even when the question or the answer named an earlier contact. */
+	keptId: z.string().optional(),
+	mergedId: z.string().optional(),
 	/** The person the answer changed or produced, when there is one. */
 	personId: z.string().nullable(),
 });

@@ -119,15 +119,11 @@ describe("answering the questions in the review list", () => {
 		const { first, second, itemId } = await duplicatePair();
 		const keptId = await add(person({ latin: "Liu Zhao" }));
 		await mergePeople(ctx, keptId, first, "owner");
-		await mergePeople(ctx, keptId, second, "owner");
-		const result = await answerReviewItem(
-			ctx,
-			itemId,
-			{ action: "merge", keepPersonId: first },
-			"owner",
-		);
-		expect(result.personId).toBe(keptId);
-		expect(await status(itemId)).toEqual(["resolved", { keptId }]);
+		const { mergeId } = await mergePeople(ctx, keptId, second, "owner");
+		expect(await status(itemId)).toEqual(["resolved", { answer: "merged", keptId, mergeId }]);
+		await expect(
+			answerReviewItem(ctx, itemId, { action: "merge", keepPersonId: first }, "owner"),
+		).rejects.toMatchObject({ code: "conflict" });
 		expect(
 			await ctx.db
 				.selectFrom("change_log")

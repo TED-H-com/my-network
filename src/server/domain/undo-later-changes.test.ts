@@ -635,7 +635,7 @@ it("requires and undoes only the current role merge when the first sorts last", 
 it("does not send a title to a third person's role named by an older merge record", async () => {
 	const c = await add("C", identity({ latin: "Atlas" }, []));
 	const a = await add("A");
-	const b = await add("B", role("Atlas"));
+	const b = await add("B", identity({ latin: "Atlas" }, []));
 	const transfer = await mergePeople(ctx, a, c, actor);
 	const doc = await edit(a);
 	expect.assert(doc.identities[0]);
@@ -713,7 +713,7 @@ it("undo of second person restores its card", async () => {
 });
 
 it("blocks the dependent merge on a shared role", async () => {
-	const a = await add("A", role("Atlas", "VP"));
+	const a = await add("A", identity({ latin: "Atlas" }, [{ latin: "VP" }, { latin: "Lead" }]));
 	const b = await add("B", role("Atlas"), role("Beacon", "VP"));
 	const { mergeId } = await mergePeople(ctx, b, a, actor);
 	const [r, s] = (await edit(b)).identities;
@@ -724,7 +724,7 @@ it("blocks the dependent merge on a shared role", async () => {
 	});
 	await undoMergeIdentities(ctx, b, fold.mergedId, actor, undefined, fold.mergeId);
 	await undoMergePeople(ctx, a, actor, mergeId);
-	expect((await firstRole(a)).titles.map((t) => t.title.latin)).toEqual(["VP"]);
+	expect((await firstRole(a)).titles.map((t) => t.title.latin)).toEqual(["VP", "Lead"]);
 	expect((await firstRole(b)).titles.map((t) => t.title.latin)).toEqual(["Lead"]);
 });
 
@@ -769,12 +769,12 @@ it("ignores a role merge the keeper made before the person merge", async () => {
 	const [atlas, beacon] = (await edit(b)).identities;
 	expect.assert(atlas?.id && beacon?.id);
 	await mergeIdentities(ctx, b, atlas.id, beacon.id, actor);
-	const a = await add("A", role("Atlas", "VP"));
+	const a = await add("A", role("Atlas"));
 	const { mergeId, identityFields } = await mergePeople(ctx, b, a, actor);
 	// The merge fills the department into the role the earlier fold kept.
 	expect(identityFields.map((field) => field.id)).toEqual([atlas.id]);
 	await undoMergePeople(ctx, a, actor, mergeId);
-	expect((await firstRole(a)).titles.map((t) => t.title.latin)).toEqual(["VP"]);
+	expect((await firstRole(a)).titles.map((t) => t.title.latin)).toEqual(["Lead"]);
 	expect((await edit(b)).identities).toMatchObject([
 		{ id: atlas.id, department: { latin: "", local: "" } },
 	]);
@@ -883,7 +883,7 @@ it("atomic refusal, versions, keys, deleted cards", async () => {
 it("second undo cannot silently edit A", async () => {
 	const a = await add("A", identity({ latin: "Atlas" }, [{ latin: "Lead" }]));
 	const b = await add("B");
-	const c = await add("C", role("Atlas", "Director"));
+	const c = await add("C", role("Atlas"));
 	const first = await mergePeople(ctx, b, a, actor);
 	const second = await mergePeople(ctx, b, c, actor);
 	await undoMergePeople(ctx, a, actor, first.mergeId);
@@ -969,6 +969,7 @@ it.each([true, false])(
 	async (legacy) => {
 		const a = await add("A", {
 			...role("Atlas", "Director"),
+			titles: [...role("Atlas").titles, ...role("Atlas", "Director").titles],
 			contacts: [contact("phone", "2125550100")],
 		});
 		const original = await edit(a);
@@ -1120,7 +1121,7 @@ it("restores both links when a prior split put one card into a single replacemen
 			]),
 		)
 	).personId;
-	const a = await add("A", role("Atlas"), role("Atlas", "Director"));
+	const a = await add("A", role("Atlas", "VP"), role("Atlas", "CEO"));
 	const b = await add("B");
 	const first = await mergePeople(ctx, b, a, actor);
 	const second = await mergePeople(ctx, b, c, actor);

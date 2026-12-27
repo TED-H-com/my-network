@@ -142,6 +142,7 @@ export const overviewZh = {
 	noReview: "沒有待確認的項目",
 	kind: {
 		field_uncertain: "待確認的欄位",
+		duplicate_role: "要合併這兩個身分嗎？",
 		duplicate_person: "可能是同一人",
 		face_match: "這是同一人的臉嗎？",
 		tag_suggestion: "AI 建議的標籤",
@@ -290,6 +291,7 @@ export const overviewZh = {
 	confirmDifferent: "確認後不會再詢問這兩人是否相同。",
 	confirmReject: "這張臉之後不會再建議配對給這些人。",
 	correctHelp: "請選擇聯絡人資料中要更正的欄位。",
+	keepSeparate: "保留兩個身分",
 	reviewMoved: "此人已合併。請開啟聯絡人查看最新資料。",
 	reviewEmptyValue: "空白",
 	titleInfo: "只列出兩者不同的部門和職稱。",
@@ -442,6 +444,7 @@ export const overviewEn = {
 	noReview: "Nothing to review",
 	kind: {
 		field_uncertain: "Check these fields",
+		duplicate_role: "Combine these roles?",
 		duplicate_person: "Possible duplicate",
 		face_match: "Is this the same person's face?",
 		tag_suggestion: "AI tag suggestions",
@@ -595,6 +598,7 @@ export const overviewEn = {
 	confirmDifferent: "You won’t be asked about this pair again.",
 	confirmReject: "These people will no longer be suggested for this face.",
 	correctHelp: "Choose the field to correct in the contact record.",
+	keepSeparate: "Keep roles separate",
 	reviewMoved: "This person was merged. Open the contact to see the latest record.",
 	reviewEmptyValue: "Blank",
 	titleInfo: "Only different departments and titles are shown.",

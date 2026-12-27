@@ -21,6 +21,7 @@ import {
 } from "../../ui/index.ts";
 import { StoppedGoogleContact } from "../admin/SendAgain.tsx";
 import { Followup } from "./Editor.tsx";
+import { PersonMergePreview } from "./MergeRole.tsx";
 import {
 	FileLink,
 	Loading,
@@ -41,9 +42,11 @@ function Compare({ person, label }: { person: PersonDetail; label: string }) {
 			<h3 className="font-semibold text-brand-700">{label}</h3>
 			<Portrait person={person} size={56} />
 			<Name person={person} />
-			{person.identities.map((role) => (
+			{person.identities.map((role, i) => (
 				<div key={role.id}>
+					{t("people.role", { n: i + 1 })} ·{" "}
 					{role.organization && joinBilingual(role.organization.name)}
+					<p>{joinBilingual(role.department)}</p>
 					{role.titles.map((title) => (
 						<p key={title.id}>{joinBilingual(title.title)}</p>
 					))}
@@ -90,6 +93,7 @@ function Merge({ person, close }: { person: PersonDetail; close: () => void }) {
 								<Compare person={person} label={t("people.keep")} />
 								<Compare person={other.data} label={t("people.move")} />
 							</div>
+							<PersonMergePreview kept={person} incoming={other.data} />
 							<p className="text-sm text-ink-secondary">{t("people.mergeHelp")}</p>
 							<Problem error={merge.error} />
 							<div className="flex flex-wrap gap-2">

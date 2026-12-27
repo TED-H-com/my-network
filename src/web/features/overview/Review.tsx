@@ -36,6 +36,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { PersonMergePreview, ReviewRoles } from "../people/MergeRole.tsx";
 import { laterRoleMergeLink, personUndoMessage } from "../people/Undo.tsx";
 import { Corrections } from "./Corrections.tsx";
 import { GoogleUpdate } from "./GoogleUpdate.tsx";
@@ -71,8 +72,9 @@ function Comparison({ id, person }: { id: string; person: ReturnType<typeof useP
 					{!data.identities.length && !data.contacts.length && (
 						<p className="text-sm text-ink-secondary">{t("overview.emptyRecord")}</p>
 					)}
-					{data.identities.map((role) => (
+					{data.identities.map((role, i) => (
 						<div key={role.id} className="mt-2 border-t border-hairline pt-2">
+							{t("people.role", { n: i + 1 })}{" "}
 							{!role.isCurrent && <Badge>{t("overview.past")}</Badge>}
 							{role.organization && <BilingualText size="sm" value={role.organization.name} />}
 							<BilingualText size="sm" value={role.department} />
@@ -148,7 +150,7 @@ function Duplicate({
 				)}
 			</>
 		);
-	return <Pair payload={payload} page={page} answer={answer} />;
+	return <Pair key={payload.personIds.join("-")} payload={payload} page={page} answer={answer} />;
 }
 function Pair({
 	payload,
@@ -163,6 +165,8 @@ function Pair({
 	const confirm = useConfirm();
 	const [keep, choose] = useState(payload.personIds[0]);
 	const people = [usePerson(payload.personIds[0]), usePerson(payload.personIds[1])] as const;
+	const kept = people[keep === payload.personIds[0] ? 0 : 1].data;
+	const incoming = people[keep === payload.personIds[0] ? 1 : 0].data;
 	const name = (id: string) => {
 		const person = page.people[id];
 		return (person && (joinBilingual(person.name) || person.nickname)) || t("overview.unnamed");
@@ -196,6 +200,7 @@ function Pair({
 					);
 				})}
 			</div>
+			{kept && incoming && <PersonMergePreview kept={kept} incoming={incoming} />}
 			<div className="grid grid-cols-2 gap-2">
 				<Button
 					disabled={payload.personIds.some(
@@ -576,7 +581,17 @@ function GoogleDeleted({
 	);
 }
 
+function RoleQuestion({ id, ids, answer }: { id: string; ids: [string, string]; answer: Answer }) {
+	const person = usePerson(id);
+	return person.data ? (
+		<ReviewRoles person={person.data} ids={ids} separate={() => answer({ action: "dismiss" })} />
+	) : (
+		<Status query={person} />
+	);
+}
+
 function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; answer: Answer }) {
+	const t = useT();
 	switch (item.kind) {
 		case "google_merged":
 			return <GoogleMerged item={item} page={page} answer={answer} />;
@@ -599,6 +614,16 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 					id={item.personId}
 					checked={() => answer({ action: "checked" })}
 				/>
+			);
+		case "duplicate_role":
+			return item.personId ? (
+				<RoleQuestion
+					id={item.personId}
+					ids={reviewPayloadSchemas.duplicate_role.parse(item.payload).identityIds}
+					answer={answer}
+				/>
+			) : (
+				<p>{t("overview.missing")}</p>
 			);
 		case "duplicate_person":
 			return (
@@ -667,11 +692,12 @@ function Question({
 		(answer: ReviewAnswer) => overviewApi.answer(item.id, answer),
 		(result, answer) => {
 			if (answer.action !== "merge") return;
-			const pair = reviewPayloadSchemas.duplicate_person.parse(item.payload);
-			if (pair.scope !== "pair") return;
-			const merged = pair.personIds.find((id) => id !== answer.keepPersonId);
-			const { mergeId } = result.item;
-			if (merged && mergeId && result.personId === answer.keepPersonId)
+			const {
+				mergedId: merged,
+				keptId,
+				item: { mergeId },
+			} = result;
+			if (merged && mergeId && keptId)
 				toast.success(<Link href={`/people/${merged}`}>{t("overview.merged")}</Link>, {
 					durationMs: 12000,
 					action: {
@@ -680,9 +706,7 @@ function Question({
 							void undo
 								.mutateAsync({ mergedId: merged, mergeId })
 								.catch((error: Error) =>
-									toast.error(
-										laterRoleMergeLink(t, error, answer.keepPersonId) ?? errorText(t, error),
-									),
+									toast.error(laterRoleMergeLink(t, error, keptId) ?? errorText(t, error)),
 								);
 						},
 					},
