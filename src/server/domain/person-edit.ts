@@ -13,7 +13,6 @@ import type {
 	ContactPointTable,
 	IdentityTable,
 	IdentityTitleTable,
-	PersonTable,
 	Queryable,
 } from "../db/schema.ts";
 import { flag, inChunks } from "../db/util.ts";
@@ -318,55 +317,35 @@ async function syncCardLinks(
 	}
 }
 
-/**
- * Makes the stored state of a person equal to an edit document, inside the caller's transaction.
- *
- * Rows with an id are updated; rows without one are created; stored identities, titles and contact
- * details that the document no longer lists are removed. The state before and after goes to the
- * change log as two complete documents, so any version can be put back with the same function.
- */
-export async function applyPersonEdit(
+async function loadEditBase(
 	db: Queryable,
-	at: string,
-	personId: string | null,
-	input: PersonEdit,
-	options: ApplyOptions,
-): Promise<ApplyResult> {
-	const edit = preparePersonEdit(input, options.nativeImport);
-	const groupId = options.groupId ?? newId();
-	const change = { groupId, actor: options.actor };
-	const sourceCardId = options.sourceCardId ?? null;
-
-	let existing: PersonTable | undefined;
-	let before: PersonEdit | null = null;
-	if (personId !== null) {
-		existing = await db
-			.selectFrom("person")
-			.selectAll()
-			.where("id", "=", personId)
-			.executeTakeFirst();
-		if (existing === undefined) throw new AppError("not_found", "Person not found");
-		if (existing.status === "merged") {
-			throw new AppError(
-				"conflict",
-				"This person was merged into another one and cannot be edited",
-			);
-		}
-		if (
-			options.baseUpdatedAt !== undefined &&
-			options.baseUpdatedAt !== null &&
-			options.baseUpdatedAt !== existing.updated_at
-		) {
-			throw new AppError(
-				"conflict",
-				"This person changed while you were editing. Reload to see the latest version.",
-				{ details: { updatedAt: existing.updated_at } },
-			);
-		}
-		before = await snapshotPersonEdit(db, personId);
+	personId: string,
+	baseUpdatedAt: ApplyOptions["baseUpdatedAt"],
+) {
+	const existing = await db
+		.selectFrom("person")
+		.selectAll()
+		.where("id", "=", personId)
+		.executeTakeFirst();
+	if (existing === undefined) throw new AppError("not_found", "Person not found");
+	if (existing.status === "merged") {
+		throw new AppError("conflict", "This person was merged into another one and cannot be edited");
 	}
-	const id = personId ?? newId();
+	if (
+		baseUpdatedAt !== undefined &&
+		baseUpdatedAt !== null &&
+		baseUpdatedAt !== existing.updated_at
+	) {
+		throw new AppError(
+			"conflict",
+			"This person changed while you were editing. Reload to see the latest version.",
+			{ details: { updatedAt: existing.updated_at } },
+		);
+	}
+	return snapshotPersonEdit(db, personId);
+}
 
+async function validateProfile(db: Queryable, id: string, edit: PersonEdit) {
 	if (edit.isSelf) {
 		const other = await db
 			.selectFrom("person")
@@ -392,9 +371,17 @@ export async function applyPersonEdit(
 			throw new AppError("bad_request", "The chosen avatar is not a confirmed face of this person");
 		}
 	}
+}
 
+async function writePerson(
+	db: Queryable,
+	at: string,
+	id: string,
+	edit: PersonEdit,
+	created: boolean,
+) {
 	const personColumns = personValues(edit, at);
-	if (existing === undefined) {
+	if (created) {
 		await db
 			.insertInto("person")
 			.values({
@@ -409,164 +396,218 @@ export async function applyPersonEdit(
 	} else {
 		await db.updateTable("person").set(personColumns).where("id", "=", id).execute();
 	}
+}
 
-	// --- identities -------------------------------------------------------------------------
+async function loadStoredRows(db: Queryable, id: string) {
 	const storedIdentities = await db
 		.selectFrom("identity")
 		.selectAll()
 		.where("person_id", "=", id)
 		.execute();
-	const storedIdentityById = new Map(storedIdentities.map((row) => [row.id, row]));
-	const storedIdentityIds = storedIdentities.map((row) => row.id);
-	const storedTitles = await inChunks(storedIdentityIds, (part) =>
+	const identityById = new Map(storedIdentities.map((row) => [row.id, row]));
+	const identityIds = storedIdentities.map((row) => row.id);
+	const titles = await inChunks(identityIds, (part) =>
 		db.selectFrom("identity_title").selectAll().where("identity_id", "in", part).execute(),
 	);
-	const storedTitleById = new Map(storedTitles.map((row) => [row.id, row]));
-	const storedContacts = await db
+	const titleById = new Map(titles.map((row) => [row.id, row]));
+	const contacts = await db
 		.selectFrom("contact_point")
 		.selectAll()
 		.where("person_id", "=", id)
 		.execute();
-	const storedContactById = new Map(storedContacts.map((row) => [row.id, row]));
+	const contactById = new Map(contacts.map((row) => [row.id, row]));
+	return { identityById, identityIds, titles, titleById, contacts, contactById };
+}
 
-	const keptTitleIds = new Set<string>();
-	const keptContactIds = new Set<string>();
-	const identityIds: string[] = [];
-	const cardLinks: CardLink[] = [];
+type StoredRows = Awaited<ReturnType<typeof loadStoredRows>>;
 
-	const writeContact = async (contact: ContactEdit, identityId: string | null, order: number) => {
-		const stored = contact.id === null ? undefined : storedContactById.get(contact.id);
-		if (contact.id !== null && stored === undefined) {
-			const elsewhere = await db
-				.selectFrom("contact_point")
-				.select("person_id")
-				.where("id", "=", contact.id)
-				.executeTakeFirst();
-			if (elsewhere !== undefined) {
-				throw new AppError(
-					"bad_request",
-					"A contact detail in the document belongs to another person",
-				);
-			}
+interface EditWrite {
+	id: string;
+	at: string;
+	sourceCardId: string | null;
+	options: ApplyOptions;
+	change: { groupId: string; actor: string };
+}
+
+async function writeContact(
+	db: Queryable,
+	{ id, at, sourceCardId, options }: EditWrite,
+	{ contactById }: StoredRows,
+	contact: ContactEdit,
+	identityId: string | null,
+	order: number,
+) {
+	const stored = contact.id === null ? undefined : contactById.get(contact.id);
+	if (contact.id !== null && stored === undefined) {
+		const elsewhere = await db
+			.selectFrom("contact_point")
+			.select("person_id")
+			.where("id", "=", contact.id)
+			.executeTakeFirst();
+		if (elsewhere !== undefined) {
+			throw new AppError(
+				"bad_request",
+				"A contact detail in the document belongs to another person",
+			);
 		}
-		const columns = contactValues(contact, identityId, order, at, options.defaultRegion);
-		if (stored !== undefined) {
-			await db.updateTable("contact_point").set(columns).where("id", "=", stored.id).execute();
-			keptContactIds.add(stored.id);
-			return;
+	}
+	const columns = contactValues(contact, identityId, order, at, options.defaultRegion);
+	if (stored !== undefined) {
+		await db.updateTable("contact_point").set(columns).where("id", "=", stored.id).execute();
+		return stored.id;
+	}
+	const contactId = contact.id ?? newId();
+	await db
+		.insertInto("contact_point")
+		.values({
+			id: contactId,
+			person_id: id,
+			...columns,
+			source_card_id: sourceCardId,
+			created_at: at,
+		})
+		.execute();
+	return contactId;
+}
+
+async function resolveIdentityOrganization(
+	db: Queryable,
+	{ at, change, options }: EditWrite,
+	identity: IdentityEdit,
+) {
+	let organizationId = identity.organizationId;
+	if (organizationId !== null) {
+		const org = await db
+			.selectFrom("organization")
+			.select(["id", "status", "merged_into"])
+			.where("id", "=", organizationId)
+			.executeTakeFirst();
+		if (org === undefined)
+			throw new AppError("bad_request", "The chosen organisation does not exist");
+		// An organisation that was merged away stands for the one it was merged into.
+		if (org.status === "merged" && org.merged_into !== null) organizationId = org.merged_into;
+	} else {
+		organizationId = await resolveOrganization(
+			db,
+			at,
+			identity.organization,
+			identity.organizationKind,
+			change,
+			options.nativeImport,
+		);
+	}
+	return organizationId;
+}
+
+async function writeIdentity(
+	db: Queryable,
+	write: EditWrite,
+	{ identityById }: StoredRows,
+	identity: IdentityEdit,
+	index: number,
+) {
+	const { at, id, sourceCardId } = write;
+	const stored = identity.id === null ? undefined : identityById.get(identity.id);
+	if (identity.id !== null && stored === undefined) {
+		const elsewhere = await db
+			.selectFrom("identity")
+			.select("person_id")
+			.where("id", "=", identity.id)
+			.executeTakeFirst();
+		if (elsewhere !== undefined) {
+			throw new AppError("bad_request", "An identity in the document belongs to another person");
 		}
-		const contactId = contact.id ?? newId();
+	}
+	const organizationId = await resolveIdentityOrganization(db, write, identity);
+	const columns = identityValues(identity, organizationId, index, at);
+	const identityId = stored?.id ?? identity.id ?? newId();
+	if (stored !== undefined) {
+		await db.updateTable("identity").set(columns).where("id", "=", identityId).execute();
+	} else {
 		await db
-			.insertInto("contact_point")
+			.insertInto("identity")
 			.values({
-				id: contactId,
+				id: identityId,
 				person_id: id,
 				...columns,
 				source_card_id: sourceCardId,
 				created_at: at,
 			})
 			.execute();
-		keptContactIds.add(contactId);
-	};
+	}
+	return identityId;
+}
 
+async function writeTitle(
+	db: Queryable,
+	{ at, sourceCardId }: EditWrite,
+	{ titleById }: StoredRows,
+	title: TitleEdit,
+	identityId: string,
+	order: number,
+) {
+	const storedTitle = title.id === null ? undefined : titleById.get(title.id);
+	const titleColumns = titleValues(title, identityId, order, at);
+	if (storedTitle !== undefined) {
+		await db
+			.updateTable("identity_title")
+			.set(titleColumns)
+			.where("id", "=", storedTitle.id)
+			.execute();
+		return storedTitle.id;
+	}
+	if (title.id !== null) {
+		const elsewhere = await db
+			.selectFrom("identity_title")
+			.select("id")
+			.where("id", "=", title.id)
+			.executeTakeFirst();
+		if (elsewhere !== undefined) {
+			throw new AppError("bad_request", "A title in the document belongs to another person");
+		}
+	}
+	const titleId = title.id ?? newId();
+	await db
+		.insertInto("identity_title")
+		.values({ id: titleId, ...titleColumns, source_card_id: sourceCardId, created_at: at })
+		.execute();
+	return titleId;
+}
+
+async function writeEditRows(
+	db: Queryable,
+	write: EditWrite,
+	stored: StoredRows,
+	edit: PersonEdit,
+) {
+	const keptTitleIds = new Set<string>();
+	const keptContactIds = new Set<string>();
+	const identityIds: string[] = [];
+	const cardLinks: CardLink[] = [];
 	for (const [index, identity] of edit.identities.entries()) {
-		const stored = identity.id === null ? undefined : storedIdentityById.get(identity.id);
-		if (identity.id !== null && stored === undefined) {
-			const elsewhere = await db
-				.selectFrom("identity")
-				.select("person_id")
-				.where("id", "=", identity.id)
-				.executeTakeFirst();
-			if (elsewhere !== undefined) {
-				throw new AppError("bad_request", "An identity in the document belongs to another person");
-			}
-		}
-
-		let organizationId = identity.organizationId;
-		if (organizationId !== null) {
-			const org = await db
-				.selectFrom("organization")
-				.select(["id", "status", "merged_into"])
-				.where("id", "=", organizationId)
-				.executeTakeFirst();
-			if (org === undefined)
-				throw new AppError("bad_request", "The chosen organisation does not exist");
-			// An organisation that was merged away stands for the one it was merged into.
-			if (org.status === "merged" && org.merged_into !== null) organizationId = org.merged_into;
-		} else {
-			organizationId = await resolveOrganization(
-				db,
-				at,
-				identity.organization,
-				identity.organizationKind,
-				change,
-				options.nativeImport,
-			);
-		}
-
-		const columns = identityValues(identity, organizationId, index, at);
-		const identityId = stored?.id ?? identity.id ?? newId();
-		if (stored !== undefined) {
-			await db.updateTable("identity").set(columns).where("id", "=", identityId).execute();
-		} else {
-			await db
-				.insertInto("identity")
-				.values({
-					id: identityId,
-					person_id: id,
-					...columns,
-					source_card_id: sourceCardId,
-					created_at: at,
-				})
-				.execute();
-		}
+		const identityId = await writeIdentity(db, write, stored, identity, index);
 		identityIds.push(identityId);
-
 		for (const [order, title] of identity.titles.entries()) {
-			const storedTitle = title.id === null ? undefined : storedTitleById.get(title.id);
-			const titleColumns = titleValues(title, identityId, order, at);
-			if (storedTitle !== undefined) {
-				await db
-					.updateTable("identity_title")
-					.set(titleColumns)
-					.where("id", "=", storedTitle.id)
-					.execute();
-				keptTitleIds.add(storedTitle.id);
-			} else {
-				if (title.id !== null) {
-					const elsewhere = await db
-						.selectFrom("identity_title")
-						.select("id")
-						.where("id", "=", title.id)
-						.executeTakeFirst();
-					if (elsewhere !== undefined) {
-						throw new AppError("bad_request", "A title in the document belongs to another person");
-					}
-				}
-				const titleId = title.id ?? newId();
-				await db
-					.insertInto("identity_title")
-					.values({ id: titleId, ...titleColumns, source_card_id: sourceCardId, created_at: at })
-					.execute();
-				keptTitleIds.add(titleId);
-			}
+			keptTitleIds.add(await writeTitle(db, write, stored, title, identityId, order));
 		}
-
 		for (const [order, contact] of identity.contacts.entries()) {
-			await writeContact(contact, identityId, order);
+			keptContactIds.add(await writeContact(db, write, stored, contact, identityId, order));
 		}
 		cardLinks.push(...identity.cardIds.map((cardId) => ({ cardId, identityId })));
 	}
 	for (const [order, contact] of edit.contacts.entries()) {
-		await writeContact(contact, null, order);
+		keptContactIds.add(await writeContact(db, write, stored, contact, null, order));
 	}
-	await syncCardLinks(db, id, sourceCardId, identityIds, cardLinks);
+	return { identityIds, cardLinks, keptTitleIds, keptContactIds };
+}
 
-	// --- removals: whatever is stored but no longer in the document ---------------------------
-	const removedTitles = storedTitles
-		.filter((row) => !keptTitleIds.has(row.id))
-		.map((row) => row.id);
-	const removedContacts = storedContacts
+async function removeOmittedRows(
+	db: Queryable,
+	{ titles, contacts, identityIds: storedIdentityIds }: StoredRows,
+	{ keptTitleIds, keptContactIds, identityIds }: Awaited<ReturnType<typeof writeEditRows>>,
+) {
+	const removedTitles = titles.filter((row) => !keptTitleIds.has(row.id)).map((row) => row.id);
+	const removedContacts = contacts
 		.filter((row) => !keptContactIds.has(row.id))
 		.map((row) => row.id);
 	const keptIdentityIds = new Set(identityIds);
@@ -580,9 +621,10 @@ export async function applyPersonEdit(
 	if (removedIdentities.length > 0) {
 		await db.deleteFrom("identity").where("id", "in", removedIdentities).execute();
 	}
+}
 
-	// --- tags ---------------------------------------------------------------------------------
-	const tagIds = await resolveTagIds(db, at, edit.tags);
+async function syncPersonTags(db: Queryable, at: string, id: string, tags: TagEdit[]) {
+	const tagIds = await resolveTagIds(db, at, tags);
 	const storedTags = await db
 		.selectFrom("person_tag")
 		.select("tag_id")
@@ -606,15 +648,20 @@ export async function applyPersonEdit(
 			.values({
 				person_id: id,
 				tag_id: tagId,
-				source: edit.tags[index]?.source ?? "user",
+				source: tags[index]?.source ?? "user",
 				created_at: at,
 			})
 			.execute();
 	}
+}
 
-	await refreshPersonSearch(db, id);
+async function logPersonEdit(
+	db: Queryable,
+	{ at, id, change, options }: EditWrite,
+	before: PersonEdit | null,
+) {
 	const after = await snapshotPersonEdit(db, id);
-	const changeId = await recordChange(db, at, {
+	return recordChange(db, at, {
 		...change,
 		entityType: "person",
 		entityId: id,
@@ -622,6 +669,39 @@ export async function applyPersonEdit(
 		...(before === null ? {} : { before }),
 		after,
 	});
+}
 
-	return { personId: id, identityIds, groupId, changeId, created: existing === undefined };
+/**
+ * Makes the stored state of a person equal to an edit document, inside the caller's transaction.
+ *
+ * Rows with an id are updated; rows without one are created; stored identities, titles and contact
+ * details that the document no longer lists are removed. The state before and after goes to the
+ * change log as two complete documents, so any version can be put back with the same function.
+ */
+export async function applyPersonEdit(
+	db: Queryable,
+	at: string,
+	personId: string | null,
+	input: PersonEdit,
+	options: ApplyOptions,
+): Promise<ApplyResult> {
+	const edit = preparePersonEdit(input, options.nativeImport);
+	const groupId = options.groupId ?? newId();
+	const change = { groupId, actor: options.actor };
+	const sourceCardId = options.sourceCardId ?? null;
+	const created = personId === null;
+	const before = created ? null : await loadEditBase(db, personId, options.baseUpdatedAt);
+	const id = personId ?? newId();
+	const write = { id, at, sourceCardId, options, change };
+	await validateProfile(db, id, edit);
+	await writePerson(db, at, id, edit, created);
+
+	const stored = await loadStoredRows(db, id);
+	const kept = await writeEditRows(db, write, stored, edit);
+	await syncCardLinks(db, id, sourceCardId, kept.identityIds, kept.cardLinks);
+	await removeOmittedRows(db, stored, kept);
+	await syncPersonTags(db, at, id, edit.tags);
+	await refreshPersonSearch(db, id);
+	const changeId = await logPersonEdit(db, write, before);
+	return { personId: id, identityIds: kept.identityIds, groupId, changeId, created };
 }
