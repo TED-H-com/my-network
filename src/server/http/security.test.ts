@@ -11,6 +11,7 @@ import { createCard } from "../domain/cards.ts";
 import { savePerson } from "../domain/people.ts";
 import { CARD_SVG_POLICY } from "./routes/print.ts";
 import { CONTENT_SECURITY_POLICY, securityHeaders } from "./security.ts";
+import { webClient } from "./static.ts";
 
 let runtime: TestRuntime;
 let client: TestClient;
@@ -35,6 +36,24 @@ function expectCommonHeaders(response: Response) {
 	expect(response.headers.get("Cross-Origin-Opener-Policy")).toBe("same-origin");
 	expect(response.headers.get("Permissions-Policy")).toContain("microphone=()");
 }
+
+it("passes non-GET methods, API paths and NUL bytes through without serving the web client", async () => {
+	const web = runtime.config.webDir;
+	if (!web) throw new Error("Missing web folder");
+	const app = new Hono().use("*", webClient(web)).all("*", (c) => c.text("passed through", 404));
+	expect((await app.request("/contacts")).status).toBe(200);
+	for (const [method, path] of [
+		["POST", "/"],
+		["PUT", "/index.html"],
+		["GET", "/api"],
+		["GET", "/api/contacts"],
+		["GET", "/contacts%00"],
+	] as const) {
+		const response = await app.request(path, { method });
+		expect(response.status, path).toBe(404);
+		expect(await response.text()).toBe("passed through");
+	}
+});
 
 describe("security headers", () => {
 	const policy = "default-src 'none'; frame-ancestors 'none'; sandbox";

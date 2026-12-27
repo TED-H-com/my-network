@@ -20,6 +20,7 @@ export function createOpenAiClient(config: AdapterConfig, baseUrl: string): Open
 		apiKey: config.apiKey === "" ? PLACEHOLDER_KEY : config.apiKey,
 		baseURL: baseUrl,
 		timeout: config.policy.timeoutMs,
+		fetchOptions: { redirect: "error" },
 		// Retrying is done in one place, `runWithRetries`.
 		maxRetries: 0,
 		logLevel: "off",

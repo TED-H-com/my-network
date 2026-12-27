@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -305,6 +306,9 @@ it.each([
 	const zip = new ZipFile();
 	const writing = pipeline(zip.outputStream, createWriteStream(path));
 	const block = Buffer.alloc(1024 ** 2, 32);
+	// Keep the ZIP below the aggregate ratio limit so the individual stream
+	// limits still run. Hex contains no newline that could split the row.
+	block.write(randomBytes(16 * 1024).toString("hex"));
 	for (const [name, data] of original) {
 		if (name === pathName) {
 			const blocks = Array<Buffer>(limit).fill(block);

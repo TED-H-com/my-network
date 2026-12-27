@@ -6,6 +6,10 @@
 使用 API 權杖時，請帶上 `Authorization: Bearer <token>` 標頭。若同時帶有登入 cookie，伺服器會以權杖為準。
 透過瀏覽器工作階段變更資料、登出或送出需要登入的 POST 請求時，請求必須來自同一來源。
 
+下載備份、匯出資料（含單筆 vCard 與行事曆訂閱）、列印檔案、名片影像與其他儲存檔案，以及查詢名片詳情、
+可能相符的聯絡人、總覽、儲存空間與事件時，若 GET 或 HEAD 請求的 `Sec-Fetch-Site` 為 `cross-site` 或
+`same-site`，伺服器會回傳 403 `cross_site`。標頭為 `same-origin`、`none` 或未附此標頭時可通過這項檢查。
+
 - **public** 不必事先登入。持有行事曆訂閱網址中的私密檔名即可讀取提醒，請妥善保管網址。
 - **owner** 僅限擁有者已登入的瀏覽器工作階段，兩種 API 權杖都無法使用。
 - **read** 可使用唯讀權杖、可寫入權杖或擁有者的工作階段。
@@ -78,7 +82,7 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | PUT | `/api/cards/:id/sides/:side` | owner | 透過 multipart 表單的 `image` 欄位新增或更換正面或背面影像。 |
 | DELETE | `/api/cards/:id/sides/back` | owner | 移除名片背面影像。 |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | 調整名片單面的裁切範圍與旋轉角度。 |
-| POST | `/api/cards/:id/reprocess` | write | 排入佇列重新處理名片，可選擇取代已編輯的草稿。 |
+| POST | `/api/cards/:id/reprocess` | write | 排入佇列重新處理名片。只有擁有者的工作階段可設定 `replaceDraft: true` 捨棄草稿編輯內容。可寫入權杖須省略此欄位或設為 `false`。 |
 | POST | `/api/cards/read-waiting` | write | 將略過辨識的名片排入佇列，也可重試辨識失敗的名片。 |
 | GET | `/api/cards/:id/candidates` | read | 列出可能的名片持有人與各項比對依據。 |
 | POST | `/api/cards/:id/preview` | read | 預覽確認名片後聯絡人資料的變化。 |
@@ -132,10 +136,14 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 
 ## 待確認
 
+只有擁有者的工作階段可列出或回答 `google_conflict`、`google_deleted`、`google_merged` 問題。
+使用任一種權杖時，伺服器會在分頁前排除這些問題，即使指定 Google 類型或查詢已處理的問題也一樣。
+權杖無法取得 Google 資源名稱或 Google 端的欄位值。待確認清單、總覽與 MCP 的統計仍包含 Google 問題。
+
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/review` | read | 依狀態或類型列出待確認的問題與相關資料。 |
-| POST | `/api/review/:id/answer` | write | 回答待確認的問題。只有擁有者可處理 Google 資料衝突。 |
+| POST | `/api/review/:id/answer` | write | 回答待確認的問題。只有擁有者可回答 Google 問題。 |
 
 ## 搜尋
 
@@ -186,6 +194,9 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | GET | `/api/self/cards` | read | 列出擁有者的身分及各身分的 SVG、PNG 與 vCard 連結。 |
 
 ## 備份與還原
+
+檢查或還原備份時，若超過[解壓縮限制](../README.md#資料放在哪裡)，會回傳 400 `bad_request`。
+原因為 `backup_expanded_size`（附 `maxBytes`）或 `backup_compression_ratio`（附 `maxRatio`）。
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|

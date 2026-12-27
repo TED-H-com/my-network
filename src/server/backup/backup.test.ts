@@ -284,6 +284,27 @@ it.each(["image/svg+xml", "text/html"])(
 	},
 );
 
+it("applies the target expansion limit to both paths and previously inspected backups", async () => {
+	await createCard(source.ctx, { front: await renderTestCard() });
+	await save();
+	const archive = await openVerifiedBackup(path);
+	try {
+		using put = vi.spyOn(target.ctx.blobs, "put");
+		target.config.maxRestoreBytes = Math.floor((archive.expandedBytes - 1) / 4);
+		for (const input of [path, archive]) {
+			await expect(restoreBackup(target.ctx, input, options)).rejects.toMatchObject({
+				code: "bad_request",
+				details: { reason: "backup_expanded_size" },
+			});
+		}
+		expect(put).not.toHaveBeenCalled();
+		target.config.maxRestoreBytes++;
+		expect((await restoreBackup(target.ctx, archive, options)).blobsWritten).toBeGreaterThan(0);
+	} finally {
+		archive.zip.close();
+	}
+});
+
 it("checks archive picture types again before uploading any bytes", async () => {
 	await createCard(source.ctx, { front: await renderTestCard() });
 	await save();
@@ -788,7 +809,7 @@ it("backs up private in-memory SQLite through its original connection", async ()
 });
 
 it("waits for a slow destination to finish and preserves a large row across stream chunks", async () => {
-	const original = setting("long", "照片🌐".repeat(30000));
+	const original = setting("long", Array.from({ length: 30000 }, (_, i) => `照片🌐${i}`).join(""));
 	await source.ctx.db.insertInto("setting").values(original).execute();
 	const chunks: Buffer[] = [];
 	const sink = new Writable({

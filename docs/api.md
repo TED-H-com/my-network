@@ -6,6 +6,10 @@ Append each path to your server’s base URL (default `http://127.0.0.1:8787`). 
 with their values. Send `Authorization: Bearer <token>` for token access. A bearer token takes precedence over a
 session cookie. Browser sessions require same-origin requests for changes, including sign-out, and for protected POSTs.
 
+GET and HEAD requests for backups, exports (including individual vCards and calendar feeds), print files, card
+images and other blobs, card details and candidates, dashboard, storage and events return 403 `cross_site` when
+`Sec-Fetch-Site` is `cross-site` or `same-site`. The guard allows `same-origin`, `none` and an absent header.
+
 - **public** requires no prior sign-in. Keep the calendar URL private. Its secret filename grants access to the feed.
 - **owner** requires the signed-in owner’s browser session. The server refuses both token scopes.
 - **read** accepts a read token, a write token or the owner’s session.
@@ -78,7 +82,7 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 | PUT | `/api/cards/:id/sides/:side` | owner | Add or replace a front or back image using the multipart `image` field. |
 | DELETE | `/api/cards/:id/sides/back` | owner | Remove the back image. |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | Adjust the crop and rotation of one side. |
-| POST | `/api/cards/:id/reprocess` | write | Queue another processing pass, optionally replacing an edited draft. |
+| POST | `/api/cards/:id/reprocess` | write | Queue another processing pass. Only the owner’s session may set `replaceDraft: true` to discard edits. Write tokens must omit it or set it to `false`. |
 | POST | `/api/cards/read-waiting` | write | Queue skipped readings and optionally retry failed ones. |
 | GET | `/api/cards/:id/candidates` | read | List possible cardholders and the evidence for each match. |
 | POST | `/api/cards/:id/preview` | read | Preview how confirmation would change a contact. |
@@ -132,10 +136,15 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 
 ## Review
 
+Only the owner’s session can list or answer `google_conflict`, `google_deleted` and `google_merged` questions.
+Both token scopes omit them before paging, including when filtering by Google kind or browsing resolved questions.
+Tokens receive no Google resource names or Google-side values. Review and dashboard counts, including MCP counts,
+still include Google questions.
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/review` | read | List review questions with context, filtered by status or kind. |
-| POST | `/api/review/:id/answer` | write | Answer a review question. Only the owner can resolve Google conflicts. |
+| POST | `/api/review/:id/answer` | write | Answer a review question. Only the owner can answer Google questions. |
 
 ## Search
 
@@ -186,6 +195,9 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 | GET | `/api/self/cards` | read | List the owner’s roles and their SVG, PNG and vCard links. |
 
 ## Backup
+
+Inspection and restore return 400 `bad_request` when the [expansion limits](../README.en.md#where-your-data-lives)
+are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_compression_ratio` (with `maxRatio`).
 
 | Method | Path | Access | What it does |
 |---|---|---|---|

@@ -4,6 +4,7 @@ import { crc32 } from "node:zlib";
 import { type Entry, openPromise, type ZipFile } from "yauzl";
 import { AppError, badRequest } from "../../shared/errors.ts";
 import { assertSha256, isPictureMime } from "../blobs/store.ts";
+import { DEFAULT_MAX_RESTORE_MB } from "../config.ts";
 import type { SqlDialect } from "../db/schema.ts";
 import {
 	type BackupManifest,
@@ -26,6 +27,7 @@ interface Member {
 
 export interface Archive {
 	zip: ZipFile;
+	expandedBytes: number;
 	manifest: BackupManifest;
 	tables: Map<string, Member>;
 	blobs: Map<string, Member>;
@@ -73,10 +75,26 @@ async function* chunks(zip: ZipFile, member: Member, signal?: AbortSignal): Asyn
 	if (bytes !== size || crc !== member.crc) throw badRequest("ZIP checksum or size mismatch");
 }
 
+const MAX_COMPRESSION_RATIO = 100;
+
+export function checkExpandedSize(expandedBytes: number, maxRestoreBytes: number) {
+	const maxBytes = Math.min(Number.MAX_SAFE_INTEGER, 4 * maxRestoreBytes);
+	if (!Number.isSafeInteger(expandedBytes) || expandedBytes > maxBytes) {
+		throw badRequest(
+			`Total uncompressed backup size exceeds ${maxBytes} bytes. 備份解壓縮後的總大小超過上限 ${maxBytes} 位元組。`,
+			{
+				reason: "backup_expanded_size",
+				maxBytes,
+			},
+		);
+	}
+}
+
 async function inspect(
 	zip: ZipFile,
 	full: boolean,
 	dialect: SqlDialect,
+	maxRestoreBytes: number,
 	signal?: AbortSignal,
 ): Promise<Archive> {
 	if (!Number.isSafeInteger(zip.entryCount) || zip.entryCount > MAX_ENTRIES)
@@ -86,6 +104,10 @@ async function inspect(
 	const names = new Set<string>();
 	let metadata: Member | undefined;
 	let blobCount = 0;
+	// Count every member before inflating even the manifest. yauzl enforces each
+	// declared size again as it streams, including when we replay the archive.
+	let expandedBytes = 0;
+	let compressedBytes = 0;
 	for await (const entry of zip.eachEntry()) {
 		checkCancelled(signal);
 		const name = entry.fileName;
@@ -99,6 +121,11 @@ async function inspect(
 			throw badRequest("Duplicate or unsupported ZIP entry");
 		}
 		names.add(name);
+		expandedBytes += entry.uncompressedSize;
+		checkExpandedSize(expandedBytes, maxRestoreBytes);
+		compressedBytes += entry.compressedSize;
+		if (!Number.isSafeInteger(compressedBytes) || compressedBytes > zip.fileSize)
+			throw badRequest("Invalid compressed backup size");
 		// Allow a later release to name new tables until we can read its schema
 		// version. Only the exact set for a supported version passes inspection.
 		const table = /^data\/([a-z][a-z0-9_]*)\.ndjson$/.exec(name)?.[1];
@@ -109,6 +136,15 @@ async function inspect(
 			blobCount++;
 			if (full) blobs.set(name.slice(6), await locate(zip, entry));
 		} else throw badRequest("Invalid backup entry name");
+	}
+	if (expandedBytes > MAX_COMPRESSION_RATIO * compressedBytes) {
+		throw badRequest(
+			`Backup compression ratio exceeds ${MAX_COMPRESSION_RATIO}:1. 備份的壓縮比超過上限 ${MAX_COMPRESSION_RATIO} 倍。`,
+			{
+				reason: "backup_compression_ratio",
+				maxRatio: MAX_COMPRESSION_RATIO,
+			},
+		);
 	}
 	if (!metadata) throw badRequest("Missing manifest.json");
 	const buffers: Buffer[] = [];
@@ -128,7 +164,15 @@ async function inspect(
 	) {
 		throw badRequest("ZIP entries do not match the backup manifest");
 	}
-	const archive = { zip, manifest, tables, blobs, mime: new Map<string, string>(), signal };
+	const archive = {
+		zip,
+		expandedBytes,
+		manifest,
+		tables,
+		blobs,
+		mime: new Map<string, string>(),
+		signal,
+	};
 	if (full) await verify(archive, layout);
 	return archive;
 }
@@ -254,12 +298,13 @@ async function openArchive(
 	full: boolean,
 	signal: AbortSignal | undefined,
 	dialect: SqlDialect = "sqlite",
+	maxRestoreBytes = DEFAULT_MAX_RESTORE_MB * 1024 ** 2,
 ): Promise<Archive> {
 	checkCancelled(signal);
 	let zip: ZipFile | undefined;
 	try {
 		zip = await openPromise(path, { autoClose: false, strictFileNames: true });
-		const archive = await inspect(zip, full, dialect, signal);
+		const archive = await inspect(zip, full, dialect, maxRestoreBytes, signal);
 		checkCancelled(signal);
 		return archive;
 	} catch (error) {
@@ -275,8 +320,9 @@ export function openVerifiedBackup(
 	path: string,
 	signal?: AbortSignal,
 	dialect?: SqlDialect,
+	maxRestoreBytes?: number,
 ): Promise<Archive> {
-	return openArchive(path, true, signal, dialect);
+	return openArchive(path, true, signal, dialect, maxRestoreBytes);
 }
 
 export async function readBackupManifest(zipPath: string): Promise<BackupManifest> {

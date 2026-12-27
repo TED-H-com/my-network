@@ -42,7 +42,7 @@ import {
 } from "../../domain/cards.ts";
 import { confirmCard, detachCard, previewConfirm } from "../../domain/confirm.ts";
 import { archiveCard, deleteCard, restoreCard } from "../../domain/lifecycle.ts";
-import { type AppEnv, ownerOnly } from "../auth.ts";
+import { type AppEnv, ownerOnly, rejectCrossSite, sessionId } from "../auth.ts";
 
 export async function multipartBody(c: Context<AppEnv>): Promise<unknown> {
 	const mediaType = c.req.header("content-type")?.split(";")[0]?.trim().toLowerCase();
@@ -92,7 +92,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		return c.json(cardListSchema.parse(await listCards(ctx.db, query)));
 	});
 
-	app.get("/api/cards/:id", async (c) => c.json(await detail(c.req.param("id"))));
+	app.get("/api/cards/:id", rejectCrossSite, async (c) => c.json(await detail(c.req.param("id"))));
 
 	app.put("/api/cards/:id/draft", async (c) => {
 		const id = c.req.param("id");
@@ -138,7 +138,9 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.post("/api/cards/:id/reprocess", async (c) => {
 		const id = c.req.param("id");
-		await reprocessCard(ctx, id, cardReprocessSchema.parse(await jsonBody(c)));
+		const options = cardReprocessSchema.parse(await jsonBody(c));
+		if (options.replaceDraft) sessionId(c);
+		await reprocessCard(ctx, id, options);
 		return c.json(await detail(id));
 	});
 
@@ -147,7 +149,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		return c.json(readWaitingResultSchema.parse({ queued: await readWaitingCards(ctx, options) }));
 	});
 
-	app.get("/api/cards/:id/candidates", async (c) => {
+	app.get("/api/cards/:id/candidates", rejectCrossSite, async (c) => {
 		const id = c.req.param("id");
 		const items = await getCardCandidates(ctx.db, id);
 		return c.json(cardCandidateListSchema.parse({ items }));

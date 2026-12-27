@@ -1,4 +1,4 @@
-import type { ReviewQuery } from "../../shared/api.ts";
+import type { ReviewQuery as ReviewFilters } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { ReviewItem } from "../../shared/model.ts";
@@ -182,7 +182,10 @@ export function reviewPayload<K extends ReviewKind>(
 	return parsed.data as ReviewPayloads[K];
 }
 
-export { type ReviewQuery, reviewQuerySchema } from "../../shared/api.ts";
+export { reviewQuerySchema } from "../../shared/api.ts";
+
+/** Visibility is set by the server, outside the public filter schema. */
+export type ReviewQuery = ReviewFilters & { excludeGoogle?: boolean };
 
 /** Newest first. Ids are time-ordered, so the id is the cursor. */
 export async function listReviewItems(
@@ -195,6 +198,7 @@ export async function listReviewItems(
 		.where("status", "=", query.status)
 		.orderBy("id", "desc")
 		.limit(query.limit + 1);
+	if (query.excludeGoogle) select = select.where("kind", "not in", GOOGLE_REVIEW_KINDS);
 	if (query.kind === "google") select = select.where("kind", "in", GOOGLE_REVIEW_KINDS);
 	else if (query.kind !== undefined) select = select.where("kind", "=", query.kind);
 	if (query.cursor !== undefined) select = select.where("id", "<", query.cursor);

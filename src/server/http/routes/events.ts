@@ -2,14 +2,14 @@ import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { type ServerEvent, serverEventSchema } from "../../../shared/api.ts";
 import type { AppContext } from "../../context.ts";
-import { type AppEnv, resolvePrincipal } from "../auth.ts";
+import { type AppEnv, rejectCrossSite, resolvePrincipal } from "../auth.ts";
 
 export function registerEventsRoutes(
 	app: Hono<AppEnv>,
 	ctx: AppContext,
 	heartbeatMs = 25_000,
 ): void {
-	app.get("/api/events", (c) => {
+	app.get("/api/events", rejectCrossSite, (c) => {
 		// Hono also dispatches HEAD to this handler, with no reader to cancel the response.
 		if (c.req.method === "HEAD") return c.body(null, 200, { "Content-Type": "text/event-stream" });
 		c.header("X-Accel-Buffering", "no");

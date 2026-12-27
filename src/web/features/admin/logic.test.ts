@@ -366,6 +366,21 @@ it("explains replaced and concurrent backup inspections in both languages", () =
 		expect(uploadError(busy, t)).toContain(language === "en" ? "in progress" : "檢查中");
 	}
 });
+it("explains restore expansion limits in both languages", () => {
+	for (const language of ["en", "zh-TW"] as const) {
+		const message = (reason: string) =>
+			uploadError(
+				new ApiError("bad_request", "refused", 400, { reason, maxBytes: 4194304, maxRatio: 100 }),
+				translate.bind(null, language),
+			);
+		expect(message("backup_expanded_size")).toContain(
+			language === "en" ? "uncompressed" : "解壓縮",
+		);
+		expect(message("backup_compression_ratio")).toContain(
+			language === "en" ? "compression ratio" : "壓縮比",
+		);
+	}
+});
 it("explains newer and unknown backup schemas in both languages", () => {
 	for (const language of ["en", "zh-TW"] as const) {
 		const t = translate.bind(null, language);
