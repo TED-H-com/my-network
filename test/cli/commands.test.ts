@@ -10,6 +10,7 @@ import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntime } from "../../src/server/bootstrap.ts";
 import { loadConfig } from "../../src/server/config.ts";
+import { schemaVersion } from "../../src/server/domain/backup.ts";
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
 import { savePerson } from "../../src/server/domain/people.ts";
 import { FACE_MODEL_FILES } from "../../src/server/face/models.ts";
@@ -237,11 +238,11 @@ it.each(["vcf", "csv", "google-csv", "json"])(
 			"--out",
 			"-",
 			"--tag",
-			"半導體",
+			"半导体",
 			"--tag",
 			"客戶",
 			"--query",
-			"王大明",
+			"王大明 范例科技",
 			...(format === "vcf" ? ["--vcard", "4.0", "--photos"] : []),
 		]);
 		expect(result.stderr).toBe("");
@@ -289,6 +290,15 @@ it("previews a candidate and imports only new people unless explicitly asked", a
 	);
 	await writeFile(file, "");
 	expect((await cli(["import", file], {}, 1)).stderr).toContain("No contacts");
+});
+
+it("prints the v0.1.0 upgrade before asking for restore confirmation", async () => {
+	const file = resolve("test/fixtures/backups/v0.1.0.zip");
+	const preview = await cli(["restore", file], { input: "no\n" }, 1);
+	expect(preview.stdout).toContain(`0001_initial → ${schemaVersion("sqlite")}`);
+	expect(preview.stderr).toContain("Cancelled");
+	const result = await cli(["restore", file, "--yes"]);
+	expect(result.stdout).toContain("Restored 13 people");
 });
 
 it("backs up privately, restores to a fresh installation and refuses to replace contacts", async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	displayText,
+	hasMatchableText,
 	isEmptyBilingual,
 	joinBilingual,
 	matchKey,
@@ -50,6 +51,33 @@ describe("bilingual text", () => {
 });
 
 describe("matchKey", () => {
+	it("folds Chinese character by character, including mixed scripts and variant chains", () => {
+		for (const [input, expected] of [
+			["張偉", "张伟"],
+			["张伟", "张伟"],
+			["鄭丽文", "郑丽文"],
+			["臺灣积體電路１２３", "台湾积体电路123"],
+			["裡裏里", "里里里"],
+			["薴", "苎"],
+			["山田太郎", "山田太郎"],
+			["佐藤健", "佐藤健"],
+			["Élodie Li", "élodieli"],
+			["A-\u0301", "á"],
+		] as const) {
+			expect(matchKey(input)).toBe(expected);
+			expect(matchKey(matchKey(input))).toBe(expected);
+			expect(organizationKey(input)).toBe(expected);
+			expect(organizationKey(organizationKey(input))).toBe(expected);
+		}
+		expect(matchKey("乾隆")).toBe(matchKey("乾") + matchKey("隆"));
+	});
+
+	it("checks tag emptiness without a dictionary", () => {
+		for (const text of ["", "　％！", "🌈", "张", "張", "Ａ", "１２", "㈱"]) {
+			expect(hasMatchableText(text)).toBe(matchKey(text) !== "");
+		}
+	});
+
 	it("folds width, case, spaces and punctuation", () => {
 		expect(matchKey("Ｄavid  WANG")).toBe("davidwang");
 		expect(matchKey("王 大明")).toBe("王大明");
@@ -60,7 +88,11 @@ describe("matchKey", () => {
 describe("organizationKey", () => {
 	it("ignores the legal form in Chinese and Japanese names", () => {
 		const key = organizationKey("範例科技股份有限公司");
-		expect(key).toBe("範例科技");
+		expect(key).toBe("范例科技");
+		expect(organizationKey("范例科技有限責任公司")).toBe(key);
+		expect(organizationKey("範例科技有限责任公司")).toBe(key);
+		expect(organizationKey(key)).toBe(key);
+		expect(organizationKey("範例科技有限 公司")).toBe(key);
 		expect(organizationKey("範例科技（股）公司")).toBe(key);
 		expect(organizationKey("範例科技有限公司")).toBe(key);
 		expect(organizationKey("範例科技")).toBe(key);

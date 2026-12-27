@@ -68,6 +68,7 @@ export async function createRuntime(
 		db: database.db,
 		dialect: database.dialect,
 		databaseLocation: database.location,
+		withStaging: database.withStaging,
 		blobs,
 		imaging,
 		get faces() {

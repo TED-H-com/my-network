@@ -311,11 +311,13 @@ it("flags both sides of normalized in-file matches without treating colleagues a
 			"Another,Other,,david.wang@EXAMPLE.COM,3",
 			"Wang David,Other,,,4",
 			"Alice,Example Technology,,,5",
+			"張偉,臺灣積體電路,,,6",
+			"张伟,台湾积体电路,,,7",
 		].join("\n"),
 	);
 	const preview = await previewImport(ctx, bytes);
 	expect(preview.unmappedColumns).toEqual(["Other"]);
-	expect(preview.contacts.map((row) => row.duplicatePosition)).toEqual([2, 1, 1, 1, null]);
+	expect(preview.contacts.map((row) => row.duplicatePosition)).toEqual([2, 1, 1, 1, null, 7, 6]);
 	expect(preview.contacts[0]?.candidates).toMatchObject([
 		{
 			personId: stored.id,

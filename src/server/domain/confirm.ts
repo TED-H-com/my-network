@@ -37,6 +37,7 @@ import { recordChange } from "./changelog.ts";
 import { assignFace } from "./faces.ts";
 import { purgePersonRows } from "./lifecycle.ts";
 import { normalizeContact } from "./normalize.ts";
+import { organizationSearchText } from "./organizations.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
 import { closeReviewItems, getReviewRow, openReviewItem, reviewPayload } from "./review.ts";
@@ -594,10 +595,7 @@ async function fillOrganizationName(
 			name_latin: next.value.latin,
 			name_key_local: next.value.local === "" ? "" : organizationKey(next.value.local),
 			name_key_latin: next.value.latin === "" ? "" : organizationKey(next.value.latin),
-			search_text: [next.value.local, next.value.latin, org.website, org.note]
-				.map(matchKey)
-				.filter((part) => part !== "")
-				.join("\n"),
+			search_text: organizationSearchText(next.value, org.website, org.note),
 			updated_at: at,
 		})
 		.where("id", "=", organizationId)

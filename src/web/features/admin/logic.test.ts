@@ -318,7 +318,7 @@ const inspection: Inspection = {
 		missingBlobs: [],
 		picturesIncluded: false,
 	},
-	uploadId: "stage",
+	uploadId: "a".repeat(22),
 	expiresAt: "2026-01-01T01:00:00Z",
 };
 it("checks dashboard counts and preserves explicitly excluded pictures", () => {
@@ -358,6 +358,15 @@ it("displays server limits, expiry and conflict details", () => {
 	);
 	expect(uploadError(new ApiError("network", "failed", 0), t)).toContain("interrupted");
 });
+it("explains newer and unknown backup schemas in both languages", () => {
+	for (const language of ["en", "zh-TW"] as const) {
+		const t = translate.bind(null, language);
+		const message = (reason: string) =>
+			uploadError(new ApiError("conflict", "refused", 409, { reason }), t);
+		expect(message("backup_newer")).toContain(language === "en" ? "newer" : "較新版");
+		expect(message("backup_unknown_schema")).toContain(language === "en" ? "unknown" : "無法辨識");
+	}
+});
 it("stages the file with progress and commits via JSON without uploading a second time", async () => {
 	const input = {
 		signal: new AbortController().signal,
@@ -366,7 +375,12 @@ it("stages the file with progress and commits via JSON without uploading a secon
 	};
 	class UploadRequest {
 		status = 200;
-		response = inspection;
+		response = {
+			...inspection.manifest,
+			uploadId: inspection.uploadId,
+			expiresAt: inspection.expiresAt,
+			upgradeTo: "2",
+		};
 		upload: { onprogress?: (event: Partial<ProgressEvent>) => void } = {};
 		onload?: () => void;
 		onloadend?: () => void;
@@ -374,7 +388,7 @@ it("stages the file with progress and commits via JSON without uploading a secon
 			expect([method, path]).toEqual(["POST", "/api/backup/inspect"]);
 		}
 		send(body: FormData) {
-			expect(body.get("file")).toBe(input.file);
+			expect(body.get("backup")).toBe(input.file);
 			this.upload.onprogress?.({ lengthComputable: true, loaded: 5, total: 10 });
 			this.onload?.();
 			this.onloadend?.();
@@ -382,7 +396,12 @@ it("stages the file with progress and commits via JSON without uploading a secon
 	}
 	vi.stubGlobal("XMLHttpRequest", UploadRequest);
 	const staged = await inspectBackup(input);
-	expect(staged).toEqual(inspection);
+	expect(staged).toMatchObject({
+		uploadId: inspection.uploadId,
+		expiresAt: inspection.expiresAt,
+		upgradeTo: "2",
+		manifest: { schemaVersion: "1" },
+	});
 	expect(input.progress).toHaveBeenCalledWith(50);
 	const report = {
 		createdAt: inspection.manifest.createdAt,
@@ -399,7 +418,10 @@ it("stages the file with progress and commits via JSON without uploading a secon
 	expect(await restoreBackup(input, staged)).toEqual(report);
 	expect(send).toHaveBeenCalledWith(
 		"/api/backup/restore",
-		expect.objectContaining({ body: JSON.stringify({ uploadId: "stage" }), method: "POST" }),
+		expect.objectContaining({
+			body: JSON.stringify({ uploadId: inspection.uploadId }),
+			method: "POST",
+		}),
 	);
 	await expect(inspectBackup({ ...input, signal: AbortSignal.abort() })).rejects.toMatchObject({
 		name: "AbortError",

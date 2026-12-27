@@ -167,7 +167,7 @@ function Backup() {
 function Manifest({ inspection, report }: { inspection: Inspection; report?: Report | undefined }) {
 	const t = useT();
 	const { language } = useLanguage();
-	const { manifest, expiresAt } = inspection;
+	const { manifest, expiresAt, upgradeTo } = inspection;
 	const counts =
 		report?.rows ?? Object.fromEntries(manifest.tables.map((table) => [table.name, table.rows]));
 	const pictures = pictureStatus(inspection, report);
@@ -176,6 +176,11 @@ function Manifest({ inspection, report }: { inspection: Inspection; report?: Rep
 			<h3 className="font-semibold text-ink-primary">
 				{t(report ? "admin.restored" : "admin.manifest")}
 			</h3>
+			{!report && upgradeTo && (
+				<p className="font-medium text-ink-primary [overflow-wrap:anywhere]">
+					{t("admin.upgradeBackup", { from: manifest.schemaVersion, to: upgradeTo })}
+				</p>
+			)}
 			<Facts
 				rows={[
 					[t("admin.created"), timestamp(manifest.createdAt, language)],

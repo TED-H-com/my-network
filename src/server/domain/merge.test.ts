@@ -305,7 +305,7 @@ describe("merging two records of one person", () => {
 		const found = await ctx.db
 			.selectFrom("person")
 			.select("id")
-			.where("search_text", "like", "%範例國際%")
+			.where("search_text", "like", "%范例国际%")
 			.execute();
 		expect(found.map((row) => row.id).sort()).toEqual([a, b].sort());
 

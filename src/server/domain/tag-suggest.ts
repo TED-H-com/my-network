@@ -161,10 +161,10 @@ export async function suggestTagsForPerson(
 				await tx
 					.selectFrom("person_tag")
 					.innerJoin("tag", "tag.id", "person_tag.tag_id")
-					.select("tag.name_key as key")
+					.select("tag.name as name")
 					.where("person_tag.person_id", "=", person.id)
 					.execute()
-			).map((row) => row.key),
+			).map((row) => matchKey(row.name)),
 		);
 		const tags = suggested.filter((tag) => !carried.has(matchKey(tag.name)));
 

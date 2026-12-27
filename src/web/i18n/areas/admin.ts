@@ -221,6 +221,9 @@ export const adminZh = {
 	emptyFile: "檔案是空的。",
 	upload: "上傳中",
 	inspect: "檢查備份",
+	upgradeBackup: "還原時會自動升級資料庫版本（{from} → {to}）。",
+	backupNewer: "這份備份由較新版的「我的人脈」建立，請先更新應用程式。",
+	backupUnknown: "無法辨識這份備份的資料庫版本，無法還原。",
 	restoreHint:
 		"備份中的設定與標籤會取代目前的設定與標籤。匯入的有效 API 權杖可存取資料。確定要還原嗎？",
 	manifest: "備份內容",
@@ -561,6 +564,9 @@ export const adminEn = {
 	emptyFile: "This file is empty.",
 	upload: "Uploading",
 	inspect: "Inspect backup",
+	upgradeBackup: "Restore will upgrade the database schema ({from} → {to}).",
+	backupNewer: "This backup was made by a newer version of My Network. Update My Network first.",
+	backupUnknown: "My Network cannot restore this backup because its schema version is unknown.",
 	restoreHint:
 		"Backup settings and tags will replace current ones. Imported active API tokens can access your data. Restore now?",
 	manifest: "Backup details",

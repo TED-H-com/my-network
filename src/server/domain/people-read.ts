@@ -511,22 +511,11 @@ export async function snapshotPersonEdit(
 	};
 }
 
-/**
- * Rebuilds the text that keyword search runs on. One `matchKey`-folded piece per line, so a query
- * term can never match across two unrelated fields.
- */
-export async function refreshPersonSearch(db: Queryable, personId: string): Promise<void> {
-	const [detail] = await loadPersonDetails(db, [personId]);
-	if (detail === undefined) return;
-	const cards = await db
-		.selectFrom("card")
-		.select(["draft_json"])
-		.where("person_id", "=", personId)
-		.where("status", "!=", "archived")
-		// The text is stored: the same cards have to give the same text, on either database.
-		.orderBy("id")
-		.execute();
-
+/** One folded piece per line, so a query cannot match across unrelated fields. */
+function personSearchText(
+	detail: PersonDetail,
+	cards: readonly { draft_json: string | null }[],
+): string {
 	const pieces: string[] = [
 		detail.name.local,
 		detail.name.latin,
@@ -558,6 +547,35 @@ export async function refreshPersonSearch(db: Queryable, personId: string): Prom
 		if (draft.success) pieces.push(...draft.data.otherText);
 	}
 
-	const text = [...new Set(pieces.map(matchKey).filter((piece) => piece !== ""))].join("\n");
-	await db.updateTable("person").set({ search_text: text }).where("id", "=", personId).execute();
+	return [...new Set(pieces.map(matchKey).filter((piece) => piece !== ""))].join("\n");
+}
+
+/** Read the same fields in batches during an upgrade and after a single edit. */
+export async function personSearchRows(db: Queryable, ids: readonly string[]) {
+	const details = await loadPersonDetails(db, ids);
+	const cards = await inChunks(ids, (part) =>
+		db
+			.selectFrom("card")
+			.select(["person_id", "draft_json"])
+			.where("person_id", "in", part)
+			.where("status", "!=", "archived")
+			.orderBy("id")
+			.execute(),
+	);
+	const byPerson = groupBy(cards, (card) => card.person_id);
+	return details.map((detail) => ({
+		id: detail.id,
+		name: detail.name,
+		search_text: personSearchText(detail, byPerson.get(detail.id) ?? []),
+	}));
+}
+
+export async function refreshPersonSearch(db: Queryable, personId: string): Promise<void> {
+	const [row] = await personSearchRows(db, [personId]);
+	if (!row) return;
+	await db
+		.updateTable("person")
+		.set({ search_text: row.search_text })
+		.where("id", "=", personId)
+		.execute();
 }

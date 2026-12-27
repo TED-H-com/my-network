@@ -199,8 +199,8 @@ describe("what is kept of the model's answer", () => {
 			...NOTHING,
 			understood: "在台北、 做半導體的人",
 			keywords: [
-				["台北", "臺北", "Taipei"],
-				["半導體", "半导体", "semi conductor"],
+				["台北", "Taipei"],
+				["半導體", "semi conductor"],
 			],
 		});
 	});
@@ -461,7 +461,7 @@ describe.each(PROVIDERS)("a question through the $provider adapter", (subject) =
 		expect(result.reading).toEqual({
 			...NOTHING,
 			understood: "去年收到名片、在台北的客戶",
-			keywords: [["台北", "臺北", "Taipei"]],
+			keywords: [["台北", "Taipei"]],
 			tags: ["客戶"],
 			receivedFrom: "2025-01-01",
 			receivedTo: "2025-12-31",
