@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { MockReply } from "./dialects.ts";
-import type { MockStep } from "./server.ts";
+import type { MockStep } from "./steps.ts";
 import { asArray, asRecord } from "./values.ts";
 
 type Fields = Record<string, unknown>;

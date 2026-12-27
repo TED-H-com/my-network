@@ -1,4 +1,4 @@
-import type { ExpressionBuilder } from "kysely";
+import { type ExpressionBuilder, sql } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
@@ -100,19 +100,17 @@ export async function enqueueJob(
 			updated_at: at,
 			finished_at: null,
 		})
-		.onConflict((conflict) => conflict.doNothing())
-		.executeTakeFirst();
-	if (Number(inserted.numInsertedOrUpdatedRows ?? 0) > 0) return { id, created: true };
-	const existing = await db
-		.selectFrom("job")
-		.select("id")
-		.where("dedupe_key", "=", job.dedupeKey ?? "")
-		.where("status", "in", ["queued", "running"])
-		.executeTakeFirst();
-	if (existing === undefined) {
-		throw new AppError("internal", "A job could not be queued");
-	}
-	return { id: existing.id, created: false };
+		// Match job_dedupe_active_idx. Return the winner in the same statement:
+		// by a second SELECT it could already have finished and released the key.
+		.onConflict((conflict) =>
+			conflict
+				.column("dedupe_key")
+				.where(sql<boolean>`status in ('queued', 'running')`)
+				.doUpdateSet((eb) => ({ dedupe_key: eb.ref("excluded.dedupe_key") })),
+		)
+		.returning("id")
+		.executeTakeFirstOrThrow();
+	return { id: inserted.id, created: inserted.id === id };
 }
 
 export interface ClaimOptions {

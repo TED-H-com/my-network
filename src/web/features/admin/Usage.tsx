@@ -8,7 +8,7 @@ import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, TextField } from "../../ui/index.ts";
 import { Failure, Loaded, Save, useAction } from "./common.tsx";
 
-export const usageLink = "/settings?section=ai&panel=usage";
+const usageLink = "/settings?section=ai&panel=usage";
 
 function useUsage() {
 	return useQuery({

@@ -100,12 +100,10 @@ function FaceQuestion({
 	);
 }
 
-export function Photos({ person }: { person: PersonDetail }) {
+function usePhotos(person: PersonDetail) {
 	const t = useT();
 	const online = useOnline();
 	const confirm = useConfirm();
-	const file = useRef<HTMLInputElement>(null);
-	const camera = useRef<HTMLInputElement>(null);
 	const [suggestions, set] = useState<PhotoResult["suggestions"]>([]);
 	const upload = useChange(
 		(photo: File) => peopleApi.photo(person.id, photo),
@@ -125,200 +123,267 @@ export function Photos({ person }: { person: PersonDetail }) {
 		person.faces.find((face) => face.cropSha && face.cropSha === person.avatarSha)?.id;
 	const disabled =
 		!online || upload.isPending || remove.isPending || avatar.isPending || unassign.isPending;
-	function picture(sha: string | null, alt: string, style: string) {
-		if (!sha || failed.has(sha))
-			return (
-				<span
-					className={`grid place-items-center text-ink-secondary ${style}`}
-					role="img"
-					aria-label={alt}
-				>
-					<ImageOff aria-hidden="true" />
-				</span>
-			);
+	return {
+		person,
+		online,
+		confirm,
+		suggestions,
+		upload,
+		remove,
+		avatar,
+		unassign,
+		notPerson,
+		failed,
+		markFailed,
+		current,
+		disabled,
+	};
+}
+
+type PhotoState = ReturnType<typeof usePhotos>;
+
+function Picture({
+	photos,
+	sha,
+	alt,
+	style,
+}: {
+	photos: PhotoState;
+	sha: string | null;
+	alt: string;
+	style: string;
+}) {
+	const { failed, markFailed } = photos;
+	if (!sha || failed.has(sha))
 		return (
-			<img
-				src={blobUrl(sha)}
-				loading="lazy"
-				alt={alt}
-				className={style}
-				onError={() => markFailed((old) => new Set(old).add(sha))}
-			/>
-		);
-	}
-	function confirmed(face: Face) {
-		const photo = person.photos.find((item) => item.id === face.personPhotoId);
-		return (
-			<div
-				key={face.id}
-				className="grid justify-items-center gap-1 text-center text-sm [overflow-wrap:anywhere]"
+			<span
+				className={`grid place-items-center text-ink-secondary ${style}`}
+				role="img"
+				aria-label={alt}
 			>
-				{picture(
-					face.cropSha,
-					t("people.face"),
-					"size-20 rounded-full bg-surface-muted object-cover",
-				)}
-				{current === face.id ? (
-					<span className="py-2 font-medium">{t("people.currentAvatar")}</span>
-				) : (
-					face.cropSha &&
-					!failed.has(face.cropSha) &&
-					!(photo && failed.has(photo.thumbSha)) && (
-						<Button
-							variant="ghost"
-							size="sm"
-							disabled={disabled}
-							onClick={() => avatar.mutate(face.id)}
-						>
-							{t("people.choose")}
-						</Button>
-					)
-				)}
-				<Button
-					variant="secondary"
-					size="sm"
-					disabled={disabled}
-					onClick={async () => {
-						if (
-							await confirm({
-								title: <span className="[overflow-wrap:anywhere]">{notPerson}</span>,
-								description: t("people.unassignPrompt"),
-							})
-						)
-							unassign.mutate(face.id);
-					}}
-				>
-					{notPerson}
-				</Button>
-			</div>
+				<ImageOff aria-hidden="true" />
+			</span>
 		);
-	}
+	return (
+		<img
+			src={blobUrl(sha)}
+			loading="lazy"
+			alt={alt}
+			className={style}
+			onError={() => markFailed((old) => new Set(old).add(sha))}
+		/>
+	);
+}
+
+function ConfirmedFace({ photos, face }: { photos: PhotoState; face: Face }) {
+	const t = useT();
+	const { person, confirm, avatar, unassign, notPerson, failed, current, disabled } = photos;
+	const photo = person.photos.find((item) => item.id === face.personPhotoId);
+	return (
+		<div className="grid justify-items-center gap-1 text-center text-sm [overflow-wrap:anywhere]">
+			<Picture
+				photos={photos}
+				sha={face.cropSha}
+				alt={t("people.face")}
+				style="size-20 rounded-full bg-surface-muted object-cover"
+			/>
+			{current === face.id ? (
+				<span className="py-2 font-medium">{t("people.currentAvatar")}</span>
+			) : (
+				face.cropSha &&
+				!failed.has(face.cropSha) &&
+				!(photo && failed.has(photo.thumbSha)) && (
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={disabled}
+						onClick={() => avatar.mutate(face.id)}
+					>
+						{t("people.choose")}
+					</Button>
+				)
+			)}
+			<Button
+				variant="secondary"
+				size="sm"
+				disabled={disabled}
+				onClick={async () => {
+					if (
+						await confirm({
+							title: <span className="[overflow-wrap:anywhere]">{notPerson}</span>,
+							description: t("people.unassignPrompt"),
+						})
+					)
+						unassign.mutate(face.id);
+				}}
+			>
+				{notPerson}
+			</Button>
+		</div>
+	);
+}
+
+function PhotoUpload({ photos }: { photos: PhotoState }) {
+	const t = useT();
+	const { disabled, upload } = photos;
+	const file = useRef<HTMLInputElement>(null);
+	const camera = useRef<HTMLInputElement>(null);
 	function send(input: HTMLInputElement) {
 		const photo = input.files?.[0];
 		if (photo) upload.mutate(photo);
 		input.value = "";
 	}
 	return (
+		<>
+			<div className="flex flex-wrap gap-2">
+				<input
+					type="file"
+					hidden
+					aria-label={t("people.camera")}
+					accept="image/*"
+					capture="environment"
+					ref={camera}
+					onChange={(e) => send(e.currentTarget)}
+				/>
+				<input
+					type="file"
+					hidden
+					aria-label={t("people.addPhoto")}
+					accept="image/*"
+					ref={file}
+					onChange={(e) => send(e.currentTarget)}
+				/>
+				<Button
+					size="sm"
+					variant="secondary"
+					leadingIcon={Camera}
+					disabled={disabled}
+					onClick={() => camera.current?.click()}
+				>
+					{t("people.camera")}
+				</Button>
+				<Button
+					size="sm"
+					variant="secondary"
+					leadingIcon={ImagePlus}
+					disabled={disabled}
+					loading={upload.isPending}
+					onClick={() => file.current?.click()}
+				>
+					{t("people.addPhoto")}
+				</Button>
+			</div>
+			<Problem
+				error={upload.error}
+				retry={() => {
+					if (upload.variables) upload.mutate(upload.variables);
+				}}
+			/>
+		</>
+	);
+}
+
+function PersonPhoto({
+	photos,
+	photo,
+	index,
+}: {
+	photos: PhotoState;
+	photo: PersonDetail["photos"][number];
+	index: number;
+}) {
+	const t = useT();
+	const { person, confirm, disabled, online, remove, suggestions } = photos;
+	return (
+		<div className="space-y-2">
+			<div className="relative">
+				<a href={online ? blobUrl(photo.originalSha) : undefined} target="_blank" rel="noreferrer">
+					<Picture
+						photos={photos}
+						sha={photo.thumbSha}
+						alt={t("people.photo", { n: index + 1 })}
+						style="aspect-square w-full rounded-xl bg-surface-muted object-contain"
+					/>
+				</a>
+				<IconButton
+					icon={Trash2}
+					className="absolute right-1 bottom-1"
+					variant="secondary"
+					label={t("people.deletePhoto")}
+					disabled={disabled}
+					onClick={async () => {
+						if (
+							await confirm({
+								title: t("people.deletePhoto"),
+								description: t("people.deletePhotoPrompt"),
+								tone: "danger",
+							})
+						)
+							remove.mutate(photo.id);
+					}}
+				/>
+			</div>
+			{person.faces
+				.filter((face) => face.personPhotoId === photo.id)
+				.map((face) => (
+					<ConfirmedFace key={face.id} photos={photos} face={face} />
+				))}
+			{photo.faces
+				.filter((face) => !face.personId)
+				.map((face) => (
+					<FaceQuestion
+						key={face.id}
+						face={face}
+						owner={person}
+						candidates={
+							suggestions.find((s) => s.faceId === face.id)?.candidates.map((c) => c.personId) ?? []
+						}
+					/>
+				))}
+		</div>
+	);
+}
+
+function OtherFaces({ photos }: { photos: PhotoState }) {
+	const t = useT();
+	const { person, avatar, disabled } = photos;
+	if (!person.faces.length) return null;
+	return (
+		<div className="grid grid-cols-2 gap-4 sm:grid-cols-3 empty:hidden">
+			{person.faces
+				.filter((face) => !person.photos.some((photo) => photo.id === face.personPhotoId))
+				.map((face) => (
+					<ConfirmedFace key={face.id} photos={photos} face={face} />
+				))}
+			{person.avatarFaceId && (
+				<Button size="sm" variant="ghost" disabled={disabled} onClick={() => avatar.mutate(null)}>
+					{t("people.automatic")}
+				</Button>
+			)}
+		</div>
+	);
+}
+
+export function Photos({ person }: { person: PersonDetail }) {
+	const t = useT();
+	const photos = usePhotos(person);
+	const { remove, avatar, unassign } = photos;
+	return (
 		<section id="person-photos" className="scroll-mt-20">
 			<SectionHeader title={t("people.photos")} count={person.photos.length} />
 			<Card padding="sm" className="space-y-3">
-				<div className="flex flex-wrap gap-2">
-					<input
-						type="file"
-						hidden
-						aria-label={t("people.camera")}
-						accept="image/*"
-						capture="environment"
-						ref={camera}
-						onChange={(e) => send(e.currentTarget)}
-					/>
-					<input
-						type="file"
-						hidden
-						aria-label={t("people.addPhoto")}
-						accept="image/*"
-						ref={file}
-						onChange={(e) => send(e.currentTarget)}
-					/>
-					<Button
-						size="sm"
-						variant="secondary"
-						leadingIcon={Camera}
-						disabled={disabled}
-						onClick={() => camera.current?.click()}
-					>
-						{t("people.camera")}
-					</Button>
-					<Button
-						size="sm"
-						variant="secondary"
-						leadingIcon={ImagePlus}
-						disabled={disabled}
-						loading={upload.isPending}
-						onClick={() => file.current?.click()}
-					>
-						{t("people.addPhoto")}
-					</Button>
-				</div>
-				<Problem
-					error={upload.error}
-					retry={() => {
-						if (upload.variables) upload.mutate(upload.variables);
-					}}
-				/>
+				<PhotoUpload photos={photos} />
 				<Problem error={remove.error} />
 				{person.photos.length > 0 && (
 					<div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
 						{person.photos.map((photo, i) => (
-							<div className="space-y-2" key={photo.id}>
-								<div className="relative">
-									<a
-										href={online ? blobUrl(photo.originalSha) : undefined}
-										target="_blank"
-										rel="noreferrer"
-									>
-										{picture(
-											photo.thumbSha,
-											t("people.photo", { n: i + 1 }),
-											"aspect-square w-full rounded-xl bg-surface-muted object-contain",
-										)}
-									</a>
-									<IconButton
-										icon={Trash2}
-										className="absolute right-1 bottom-1"
-										variant="secondary"
-										label={t("people.deletePhoto")}
-										disabled={disabled}
-										onClick={async () => {
-											if (
-												await confirm({
-													title: t("people.deletePhoto"),
-													description: t("people.deletePhotoPrompt"),
-													tone: "danger",
-												})
-											)
-												remove.mutate(photo.id);
-										}}
-									/>
-								</div>
-								{person.faces.filter((face) => face.personPhotoId === photo.id).map(confirmed)}
-								{photo.faces
-									.filter((face) => !face.personId)
-									.map((face) => (
-										<FaceQuestion
-											key={face.id}
-											face={face}
-											owner={person}
-											candidates={
-												suggestions
-													.find((s) => s.faceId === face.id)
-													?.candidates.map((c) => c.personId) ?? []
-											}
-										/>
-									))}
-							</div>
+							<PersonPhoto key={photo.id} photos={photos} photo={photo} index={i} />
 						))}
 					</div>
 				)}
 				<Problem error={avatar.error} />
 				<Problem error={unassign.error} />
-				{person.faces.length > 0 && (
-					<div className="grid grid-cols-2 gap-4 sm:grid-cols-3 empty:hidden">
-						{person.faces
-							.filter((face) => !person.photos.some((photo) => photo.id === face.personPhotoId))
-							.map(confirmed)}
-						{person.avatarFaceId && (
-							<Button
-								size="sm"
-								variant="ghost"
-								disabled={disabled}
-								onClick={() => avatar.mutate(null)}
-							>
-								{t("people.automatic")}
-							</Button>
-						)}
-					</div>
-				)}
+				<OtherFaces photos={photos} />
 			</Card>
 		</section>
 	);

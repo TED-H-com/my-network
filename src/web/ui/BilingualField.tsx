@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useState } from "react";
+import { type ChangeEvent, type ReactNode, useId, useState } from "react";
 import { type Bilingual, normalizeBilingualPlacement } from "../../shared/bilingual.ts";
 import { useT } from "../i18n/index.tsx";
 import { cx } from "./helpers.tsx";
@@ -21,30 +21,22 @@ export interface BilingualFieldProps {
 	readonly className?: string | undefined;
 }
 
-export function BilingualField({
+function useBilingualField({
 	id,
 	collapseLatin = false,
 	value,
 	onChange,
-	label,
 	hint,
 	error,
-	required = false,
 	disabled = false,
 	multiline = false,
 	rows = 2,
 	normalizeOnBlur = false,
-	localPlaceholder,
-	latinPlaceholder,
-	className,
 }: BilingualFieldProps) {
-	const t = useT();
 	const [expanded, setExpanded] = useState(!!value.latin);
 	const showLatin = !collapseLatin || expanded || !!value.latin;
 	const generatedId = useId();
 	const baseId = id ?? generatedId;
-	const localId = `${baseId}-local`;
-	const latinId = `${baseId}-latin`;
 	const hintId = `${baseId}-hint`;
 	const errorId = `${baseId}-error`;
 
@@ -68,9 +60,79 @@ export function BilingualField({
 		}
 	};
 
+	return {
+		baseId,
+		showLatin,
+		setExpanded,
+		hintId,
+		errorId,
+		hasError,
+		hasHint,
+		describedBy,
+		disabled,
+		multiline,
+		rows,
+		inputClasses,
+		handleBlur,
+		value,
+		onChange,
+	};
+}
+
+type FieldState = ReturnType<typeof useBilingualField>;
+
+function ScriptInput({
+	field,
+	script,
+	placeholder,
+}: {
+	field: FieldState;
+	script: keyof Bilingual;
+	placeholder: string | undefined;
+}) {
+	const t = useT();
+	const { baseId, value, onChange, disabled, hasError, handleBlur, multiline, rows, inputClasses } =
+		field;
+	const id = `${baseId}-${script}`;
+	const latin = script === "latin";
+	const control = {
+		id,
+		value: value[script],
+		disabled,
+		"aria-invalid": hasError || undefined,
+		placeholder: placeholder ?? t(`bilingual.${script}Placeholder`),
+		onChange(event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) {
+			const text = event.target.value;
+			onChange(latin ? { local: value.local, latin: text } : { local: text, latin: value.latin });
+		},
+		onBlur: handleBlur,
+	};
+	return (
+		<div className={latin ? "flex min-w-0 flex-col gap-1" : "flex flex-col gap-1"}>
+			<label htmlFor={id} className="text-[13px] font-medium text-ink-secondary">
+				{t(`bilingual.${script}Label`)}
+			</label>
+			{multiline ? (
+				<textarea
+					{...control}
+					rows={rows}
+					className={cx(inputClasses, "min-h-[76px] leading-relaxed resize-y")}
+				/>
+			) : (
+				<input {...control} type="text" className={inputClasses} />
+			)}
+		</div>
+	);
+}
+
+export function BilingualField(props: BilingualFieldProps) {
+	const t = useT();
+	const { label, hint, error, required = false, className } = props;
+	const field = useBilingualField(props);
+	const { showLatin, setExpanded, hintId, errorId, hasError, hasHint, describedBy } = field;
 	return (
 		<fieldset
-			disabled={disabled}
+			disabled={field.disabled}
 			aria-describedby={describedBy}
 			className={cx("m-0 min-w-0 border-0 p-0 flex flex-col gap-1.5", className)}
 		>
@@ -87,68 +149,9 @@ export function BilingualField({
 			)}
 
 			<div className={cx("grid grid-cols-1 gap-3", showLatin && "sm:grid-cols-2")}>
-				<div className="flex flex-col gap-1">
-					<label htmlFor={localId} className="text-[13px] font-medium text-ink-secondary">
-						{t("bilingual.localLabel")}
-					</label>
-					{multiline ? (
-						<textarea
-							id={localId}
-							rows={rows}
-							value={value.local}
-							disabled={disabled}
-							aria-invalid={hasError || undefined}
-							placeholder={localPlaceholder ?? t("bilingual.localPlaceholder")}
-							onChange={(event) => onChange({ local: event.target.value, latin: value.latin })}
-							onBlur={handleBlur}
-							className={cx(inputClasses, "min-h-[76px] leading-relaxed resize-y")}
-						/>
-					) : (
-						<input
-							id={localId}
-							type="text"
-							value={value.local}
-							disabled={disabled}
-							aria-invalid={hasError || undefined}
-							placeholder={localPlaceholder ?? t("bilingual.localPlaceholder")}
-							onChange={(event) => onChange({ local: event.target.value, latin: value.latin })}
-							onBlur={handleBlur}
-							className={inputClasses}
-						/>
-					)}
-				</div>
-
+				<ScriptInput field={field} script="local" placeholder={props.localPlaceholder} />
 				{showLatin ? (
-					<div className="flex min-w-0 flex-col gap-1">
-						<label htmlFor={latinId} className="text-[13px] font-medium text-ink-secondary">
-							{t("bilingual.latinLabel")}
-						</label>
-						{multiline ? (
-							<textarea
-								id={latinId}
-								rows={rows}
-								value={value.latin}
-								disabled={disabled}
-								aria-invalid={hasError || undefined}
-								placeholder={latinPlaceholder ?? t("bilingual.latinPlaceholder")}
-								onChange={(event) => onChange({ local: value.local, latin: event.target.value })}
-								onBlur={handleBlur}
-								className={cx(inputClasses, "min-h-[76px] leading-relaxed resize-y")}
-							/>
-						) : (
-							<input
-								id={latinId}
-								type="text"
-								value={value.latin}
-								disabled={disabled}
-								aria-invalid={hasError || undefined}
-								placeholder={latinPlaceholder ?? t("bilingual.latinPlaceholder")}
-								onChange={(event) => onChange({ local: value.local, latin: event.target.value })}
-								onBlur={handleBlur}
-								className={inputClasses}
-							/>
-						)}
-					</div>
+					<ScriptInput field={field} script="latin" placeholder={props.latinPlaceholder} />
 				) : (
 					<button
 						type="button"

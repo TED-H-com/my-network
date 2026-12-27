@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { embedding, insertFace, insertPhoto } from "../../../test/helpers/faces.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, ouyang, PRIVATE, person, wangDaming } from "../../../test/helpers/people.ts";
@@ -10,6 +10,7 @@ import {
 	vCardExportQuerySchema,
 } from "../../shared/api.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
+import { AppError } from "../../shared/errors.ts";
 import { addDays } from "../../shared/ids.ts";
 import { hashToken } from "../auth/sessions.ts";
 import type { AppContext } from "../context.ts";
@@ -77,6 +78,36 @@ it("exports the filtered list across pages, or the selected ids once in order, e
 		await selected({ ids: [b.id, merged.id, a.id, a.id, archived.id, me.id].join(",") }),
 	).toEqual([b.id, a.id]);
 	expect(await selected({ ids: me.id, self: "include" })).toEqual([me.id]);
+});
+
+it("writes a valid empty selection and header-only downloads", async () => {
+	const archived = await add(wangDaming());
+	await archivePerson(ctx, archived.id, "owner");
+	const selection = exportQuerySchema.parse({ ids: [archived.id] });
+	expect(await output({ format: "json", query: selection })).toBe(toJsonExport([], meta));
+	const query = exportQuerySchema.parse({});
+	expect(await output({ format: "csv", query })).toBe(toCsv([]));
+	expect(await output({ format: "google", query })).toBe(toGoogleCsv([], { prefer: "local" }));
+});
+
+it("honours a vCard script choice and defaults to the language for an unset preference", async () => {
+	await add(ouyang());
+	await writeSetting(ctx.db, at, "preferences", { language: "en", defaultRegion: "TW" });
+	const name = async (prefer?: string) => {
+		const query = vCardExportQuerySchema.parse({ prefer });
+		return parseVCards(await output({ format: "vcf", query }))[0]?.formattedName;
+	};
+	expect(await name("local")).toBe(`${PRIVATE.nameLocal} ${PRIVATE.nameLatin}`);
+	expect(await name()).toBe(`${PRIVATE.nameLatin} ${PRIVATE.nameLocal}`);
+});
+
+it("reports a portrait storage outage instead of silently omitting the photo", async () => {
+	const { id } = await add(wangDaming());
+	await insertPhoto(ctx, { personId: id });
+	using get = vi.spyOn(ctx.blobs, "get");
+	get.mockRejectedValueOnce(new AppError("busy", "Storage unavailable"));
+	const query = vCardExportQuerySchema.parse({ photos: "1" });
+	await expect(output({ format: "vcf", query })).rejects.toMatchObject({ code: "busy" });
 });
 
 it("round trips bilingual text through the native formats and leaves Google addresses verbatim", async () => {
@@ -151,6 +182,26 @@ it("preserves a single envelope and the widest Google columns across a 500-perso
 	expect(
 		(await output({ format: "google", query })) === toGoogleCsv(people, { prefer: "local" }),
 	).toBe(true);
+
+	// The header has gone out. A concurrent edit now needs a third email column.
+	const stream = exportContacts(ctx, { format: "google", query });
+	expect((await stream.next()).value).toContain("E-mail 2 - Label");
+	await savePerson(
+		ctx,
+		last.id,
+		{
+			baseUpdatedAt: last.updatedAt,
+			edit: person(
+				{ latin: "Last" },
+				{
+					contacts: ["a", "b", "c"].map((name) => contact("email", `${name}@test.example`)),
+				},
+			),
+		},
+		"owner",
+	);
+	await stream.next();
+	await expect(stream.next()).rejects.toMatchObject({ code: "conflict" });
 });
 
 it("embeds only requested portraits, preferring the face crop to a newer full photo", async () => {
@@ -221,4 +272,13 @@ it("includes both local-date boundaries, only for active contacts, without inven
 	expect(ics).toContain("DESCRIPTION:Call Start");
 	expect(ics).toContain("DTSTART;VALUE=DATE:20270101");
 	expect(ics).not.toContain("URL:");
+});
+
+it("uses the English calendar name, reminder and name order", async () => {
+	await writeSetting(ctx.db, at, "preferences", { language: "en", defaultRegion: "TW" });
+	await add(person({ local: "王大明", latin: "David Wang" }, { nextFollowupDate: "2027-01-01" }));
+	const url = await createCalendarFeed(ctx, "https://calendar.example");
+	const ics = await calendarFeed(ctx, url.slice(-47, -4));
+	expect(ics).toContain("X-WR-CALNAME:My Network");
+	expect(ics).toContain("SUMMARY:Follow up: David Wang 王大明");
 });

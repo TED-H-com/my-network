@@ -13,7 +13,7 @@ import sharp from "sharp";
 import { AppError, badRequest } from "../../shared/errors.ts";
 import type { CardSide } from "../../shared/vocab.ts";
 
-export const PAPER_SIZES_MM = {
+const PAPER_SIZES_MM = {
 	A4: { width: 210, height: 297 },
 	Letter: { width: 215.9, height: 279.4 },
 } as const;

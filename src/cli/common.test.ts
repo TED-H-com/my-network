@@ -1,7 +1,11 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../server/config.ts";
 import { importPreviewSchema } from "../shared/api.ts";
 import { formatPreview } from "./commands/import.ts";
@@ -43,48 +47,171 @@ it("shows skipped items, file duplicates and both scripts in a preview", () => {
 	);
 });
 
-it("reclaims a dead PID, releases after failure and leaves Supabase unlocked", async () => {
-	const dataDir = await mkdtemp(join(tmpdir(), "mn-lock-"));
-	const config = loadConfig({}, { dataDir });
-	try {
-		await writeFile(
-			join(dataDir, "mynetwork.lock"),
-			JSON.stringify({ pid: 2147483647, startedAt: "2000-01-01T00:00:00Z" }),
-		);
+describe("local data directory lock", () => {
+	let dataDir: string;
+	let path: string;
+	const locked = (work: () => Promise<void>) => withLock(loadConfig({}, { dataDir }), work);
+	const refused = async () => {
+		throw new Error("Entered a locked directory");
+	};
+	const live = JSON.stringify({ pid: process.pid });
+	beforeEach(async () => {
+		dataDir = await mkdtemp(join(tmpdir(), "mn-lock-"));
+		path = join(dataDir, "mynetwork.lock");
+	});
+	afterEach(async () => {
+		// Restore named fs imports after the one-shot interleavings below.
+		syncBuiltinESMExports();
+		await rm(dataDir, { recursive: true, force: true });
+	});
+
+	async function staleLock() {
+		const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+		const [code] = await once(child, "close");
+		expect(code).toBe(0);
+		expect.assert(child.pid);
+		await writeFile(path, JSON.stringify({ pid: child.pid }));
+		return child.pid;
+	}
+
+	it("reclaims a dead PID, releases after failure and leaves Supabase unlocked", async () => {
+		const pid = await staleLock();
+		expect(lockState(dataDir)).toMatchObject({ pid, live: false });
 		await expect(
-			withLock(config, async () => {
+			locked(async () => {
 				expect(lockState(dataDir)).toMatchObject({ pid: process.pid, live: true });
 				throw new Error("startup failure");
 			}),
 		).rejects.toThrow("startup failure");
 		expect(lockState(dataDir)).toBeNull();
-		await withLock({ ...config, backend: "supabase" }, async () => {
+		expect(await readdir(dataDir)).toEqual([]);
+		await withLock({ ...loadConfig({}, { dataDir }), backend: "supabase" }, async () => {
 			expect(lockState(dataDir)).toBeNull();
 		});
-	} finally {
-		await rm(dataDir, { recursive: true, force: true });
-	}
-});
+	});
 
-it("reclaims a lock whose PID now belongs to a newer process, and refuses a live one", async () => {
-	const dataDir = await mkdtemp(join(tmpdir(), "mn-lock-"));
-	const config = loadConfig({}, { dataDir });
-	const path = join(dataDir, "mynetwork.lock");
-	try {
+	it("reclaims a lock whose PID now belongs to a newer process, and refuses a live one", async () => {
 		// What a container restarted after an unclean stop sees: its own PID in an old lock.
 		await writeFile(path, JSON.stringify({ pid: process.pid, processStart: "1", startedAt: "x" }));
 		expect(lockState(dataDir)).toMatchObject({ pid: process.pid, live: false });
-		await withLock(config, async () => {
+		await locked(async () => {
 			const held = JSON.parse(await readFile(path, "utf8"));
 			expect(held.pid).toBe(process.pid);
 			expect(typeof held.processStart).toBe("string");
 			expect(lockState(dataDir)).toMatchObject({ pid: process.pid, live: true });
-			await expect(withLock(config, async () => {})).rejects.toThrow(/locked by PID/);
+			await expect(locked(refused)).rejects.toThrow(/locked by PID/);
 		});
 		expect(lockState(dataDir)).toBeNull();
-	} finally {
-		await rm(dataDir, { recursive: true, force: true });
-	}
+	});
+
+	it("preserves malformed locks for the owner to inspect", async () => {
+		for (const raw of ["{", "{}", JSON.stringify({ pid: 0 }), JSON.stringify({ pid: "1" })]) {
+			await writeFile(path, raw);
+			await expect(locked(refused)).rejects.toMatchObject({
+				code: "conflict",
+				message: expect.stringContaining("Invalid lock"),
+			});
+			expect(await readFile(path, "utf8")).toBe(raw);
+		}
+	});
+
+	it("does not treat an unreadable lock as an empty directory", async () => {
+		await mkdir(path);
+		await expect(locked(refused)).rejects.toMatchObject({ code: "EISDIR" });
+		expect(await readdir(dataDir)).toEqual(["mynetwork.lock"]);
+	});
+
+	it.skipIf(process.getuid?.() === 0)(
+		"refuses to work without permission to create the lock",
+		async () => {
+			await chmod(dataDir, 0o500);
+			try {
+				await expect(locked(refused)).rejects.toMatchObject({ code: "EACCES" });
+				expect(await readdir(dataDir)).toEqual([]);
+			} finally {
+				await chmod(dataDir, 0o700);
+			}
+		},
+	);
+
+	it.each([
+		["EPERM", "conflict"],
+		["EACCES", "EACCES"],
+	])("preserves the live lock when a process probe reports %s", async (code, expected) => {
+		await writeFile(path, live);
+		// Inject only the OS error. EPERM means the PID exists, other errors propagate.
+		using probe = vi.spyOn(process, "kill");
+		probe.mockImplementationOnce(() => {
+			throw Object.assign(new Error("Process probe denied"), { code });
+		});
+		await expect(locked(refused)).rejects.toMatchObject({ code: expected });
+		expect(await readFile(path, "utf8")).toBe(live);
+	});
+
+	it("leaves another contender's stale claim alone", async () => {
+		const pid = await staleLock();
+		const claim = `${path}.stale-${pid}`;
+		await link(path, claim);
+		await expect(locked(refused)).rejects.toMatchObject({ code: "EEXIST" });
+		expect(await readFile(claim, "utf8")).toBe(JSON.stringify({ pid }));
+		expect(lockState(dataDir)).toMatchObject({ pid, live: false });
+	});
+
+	it("retries when the holder releases just after exclusive creation failed", async () => {
+		await writeFile(path, live);
+		const write = fs.writeFileSync;
+		using create = vi.spyOn(fs, "writeFileSync");
+		create.mockImplementationOnce((...args) => {
+			try {
+				write(...args);
+			} finally {
+				fs.unlinkSync(path);
+			}
+		});
+		syncBuiltinESMExports();
+		await locked(async () => {
+			expect(lockState(dataDir)).toMatchObject({ pid: process.pid, live: true });
+		});
+		expect(await readdir(dataDir)).toEqual([]);
+	});
+
+	it("retries when another process retires the stale lock before the claim", async () => {
+		await staleLock();
+		const link = fs.linkSync;
+		using claim = vi.spyOn(fs, "linkSync");
+		claim.mockImplementationOnce((from, to) => {
+			fs.unlinkSync(from);
+			link(from, to);
+		});
+		syncBuiltinESMExports();
+		await locked(async () => {
+			expect(lockState(dataDir)).toMatchObject({ pid: process.pid, live: true });
+		});
+		expect(await readdir(dataDir)).toEqual([]);
+	});
+
+	it("protects a replacement that appears before the stale claim is checked", async () => {
+		await staleLock();
+		const link = fs.linkSync;
+		using claim = vi.spyOn(fs, "linkSync");
+		claim.mockImplementationOnce((from, to) => {
+			link(from, to);
+			fs.unlinkSync(from);
+			fs.writeFileSync(from, live);
+		});
+		syncBuiltinESMExports();
+		await expect(locked(refused)).rejects.toMatchObject({ code: "conflict" });
+		expect(await readFile(path, "utf8")).toBe(live);
+		expect(await readdir(dataDir)).toEqual(["mynetwork.lock"]);
+	});
+
+	it("leaves a replacement lock in place on release", async () => {
+		await locked(async () => {
+			await rm(path);
+			await writeFile(path, live);
+		});
+		expect(lockState(dataDir)).toEqual({ pid: process.pid, raw: live, live: true });
+	});
 });
 
 it("preserves the original file and removes a partial forced export on error", async () => {

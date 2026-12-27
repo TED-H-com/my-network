@@ -121,11 +121,9 @@ const reading = z.object({
 	provider: z.string(),
 });
 
-export function SearchBar({ query, question }: { query: PeopleQuery; question: string }) {
+function useFilterChips(query: PeopleQuery) {
 	const t = useT();
 	const { language } = useLanguage();
-	const [, go] = useLocation();
-	const state = reading.safeParse(useHistoryState()).data;
 	const tags = useTags();
 	const org = query.organizationId ?? "";
 	const organization = useQuery({
@@ -133,30 +131,33 @@ export function SearchBar({ query, question }: { query: PeopleQuery; question: s
 		queryFn: () => peopleApi.organization(org),
 		enabled: !!org,
 	});
-	const chips = filters(
+	return filters(
 		query,
 		tags.data?.items ?? [],
 		organization.data ? joinBilingual(organization.data.name) : "",
 		t,
 		language,
 	);
-	const [open, show] = useState(false);
-	const [ai, switchMode] = useState(Boolean(question || state));
-	const [text, set] = useState(question || state?.question || query.q);
+}
+
+/** Ask once for an incoming question and ignore replies after navigating away. */
+function useQuestionSearch(
+	query: PeopleQuery,
+	question: string,
+	disclosedProvider: string | undefined,
+	go: ReturnType<typeof useLocation>[1],
+) {
+	const t = useT();
 	const { provider, pending } = useProvider();
 	const confirm = useConfirm();
 	const client = useQueryClient();
 	const online = useOnline();
-	const [disclosed, acknowledge] = useState(state?.provider);
+	const [disclosed, acknowledge] = useState(disclosedProvider);
 	const seen = useRef(false);
 	const ask = useMutation({
 		mutationFn: (value: string) => peopleApi.ask(value, query.limit),
 		retry: false,
 	});
-	function apply(next: PeopleQuery) {
-		show(false);
-		go(peopleUrl({ ...next, cursor: undefined }));
-	}
 	async function run(value: string) {
 		const start = location.href;
 		if (!value.trim() || value.length > MAX_QUESTION_LENGTH || !online || pending || ask.isPending)
@@ -205,8 +206,55 @@ export function SearchBar({ query, question }: { query: PeopleQuery; question: s
 			void runIncoming(question);
 		}
 	}, [question, online, pending]);
+	return { ask, run, online, pending };
+}
+
+function useSearchBar(query: PeopleQuery, question: string) {
+	const [, go] = useLocation();
+	const state = reading.safeParse(useHistoryState()).data;
+	const chips = useFilterChips(query);
+	const [open, show] = useState(false);
+	const [ai, switchMode] = useState(Boolean(question || state));
+	const [text, set] = useState(question || state?.question || query.q);
+	const { ask, run, online, pending } = useQuestionSearch(query, question, state?.provider, go);
+
+	function apply(next: PeopleQuery) {
+		show(false);
+		go(peopleUrl({ ...next, cursor: undefined }));
+	}
+
+	function changeMode(value: boolean) {
+		switchMode(value);
+		set(value ? "" : query.q);
+		ask.reset();
+		if (question && !value) go(peopleUrl(query), { replace: true });
+	}
+
+	return {
+		query,
+		state,
+		chips,
+		open,
+		show,
+		ai,
+		changeMode,
+		text,
+		set,
+		ask,
+		run,
+		online,
+		pending,
+		apply,
+	};
+}
+
+type SearchState = ReturnType<typeof useSearchBar>;
+
+function SearchForm({ search }: { search: SearchState }) {
+	const t = useT();
+	const { query, ai, text, set, apply, run, online, pending, ask, changeMode, show } = search;
 	return (
-		<div className="space-y-2">
+		<>
 			<form
 				onSubmit={(event) => {
 					event.preventDefault();
@@ -244,12 +292,7 @@ export function SearchBar({ query, question }: { query: PeopleQuery; question: s
 					label={t("people.ask")}
 					checked={ai}
 					disabled={ask.isPending}
-					onCheckedChange={(value) => {
-						switchMode(value);
-						set(value ? "" : query.q);
-						ask.reset();
-						if (question && !value) go(peopleUrl(query), { replace: true });
-					}}
+					onCheckedChange={changeMode}
 				/>
 				<Button
 					size="sm"
@@ -260,6 +303,17 @@ export function SearchBar({ query, question }: { query: PeopleQuery; question: s
 					{t("people.filter")}
 				</Button>
 			</div>
+		</>
+	);
+}
+
+export function SearchBar({ query, question }: { query: PeopleQuery; question: string }) {
+	const t = useT();
+	const search = useSearchBar(query, question);
+	const { ai, text, state, ask, run, chips, apply, open, show } = search;
+	return (
+		<div className="space-y-2">
+			<SearchForm search={search} />
 			{ai && text.length > MAX_QUESTION_LENGTH && (
 				<p role="alert">{t("people.tooLong", { n: MAX_QUESTION_LENGTH })}</p>
 			)}

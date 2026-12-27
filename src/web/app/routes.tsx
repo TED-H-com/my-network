@@ -200,7 +200,7 @@ export const DESTINATIONS: readonly Destination[] = [
 	},
 ];
 
-export function isActiveDestination(entry: Destination): entry is ActiveDestination {
+function isActiveDestination(entry: Destination): entry is ActiveDestination {
 	return entry.component !== undefined;
 }
 

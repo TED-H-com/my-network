@@ -23,7 +23,7 @@ interface Storage {
 }
 type Sender = (item: Upload) => Promise<Pick<CardSummary, "id">>;
 
-export class IndexedUploads implements Storage {
+class IndexedUploads implements Storage {
 	private async transaction<T>(
 		mode: IDBTransactionMode,
 		action: (store: IDBObjectStore) => IDBRequest<T>,

@@ -4,7 +4,7 @@ import type { Quad } from "../../shared/geometry.ts";
 export type Mat = cv.Mat;
 export type Cv = typeof cv;
 
-export const CROP_METHODS = ["contour", "flood", "min-area-rect", "full-frame", "manual"] as const;
+const CROP_METHODS = ["contour", "flood", "min-area-rect", "full-frame", "manual"] as const;
 export type CropMethod = (typeof CROP_METHODS)[number];
 
 /** Where the card is in a photo, and how sure the detector is. */

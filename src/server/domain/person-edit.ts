@@ -75,7 +75,7 @@ function cleanTitle(title: TitleEdit): TitleEdit | null {
 const present = <T>(value: T | null): value is T => value !== null;
 
 /** Trims text and drops rows that carry nothing, without touching what the owner typed. */
-export function cleanPersonEdit(edit: PersonEdit, keepEmptyRoles = false): PersonEdit {
+function cleanPersonEdit(edit: PersonEdit, keepEmptyRoles = false): PersonEdit {
 	const identities = edit.identities
 		.map(
 			(identity): IdentityEdit => ({
