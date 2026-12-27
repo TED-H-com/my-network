@@ -57,6 +57,25 @@ jobs:
         run: node scripts/fetch-models.ts
       - run: npx vitest run
 
+  node22:
+    # package.json accepts Node 22.18, the first Node 22 that runs TypeScript files directly.
+    runs-on: ubuntu-24.04
+    env: *test-env
+    steps:
+      - *checkout
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.18
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node dist/cli/main.js --version
+      - *fonts
+      - *digests
+      - *models
+      - *download
+      - run: npx vitest run
+
   postgres:
     runs-on: ubuntu-24.04
     env: *test-env
