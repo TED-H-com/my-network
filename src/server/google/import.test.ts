@@ -1,22 +1,40 @@
+import { createWriteStream } from "node:fs";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { googleFixture } from "../../../test/helpers/google.ts";
-import { contact, person } from "../../../test/helpers/people.ts";
+import { contact, identity, person } from "../../../test/helpers/people.ts";
+import { held } from "../../../tools/mock-upstream/testkit.ts";
 import {
 	googleImportJobSchema,
 	googleImportPreviewSchema,
 	type ImportDecision,
 } from "../../shared/api.ts";
+import { editFromDetail } from "../../shared/edit.ts";
 import { createApiToken } from "../auth/tokens.ts";
+import { restoreBackup, writeBackup } from "../backup/index.ts";
+import { schemaVersion } from "../db/connect.ts";
+import { archivePerson, deletePerson } from "../domain/lifecycle.ts";
 import { saveOrganization } from "../domain/organizations.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
+import { reviewPayload } from "../domain/review.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { createTag } from "../domain/tags.ts";
 import * as queue from "../jobs/queue.ts";
 import { getJob } from "../jobs/queue.ts";
-import { googleStatus, googleWorker, queueGoogleImport, queueReceive, queueSend } from "./jobs.ts";
+import {
+	cancelSend,
+	dailySend,
+	googleStatus,
+	googleWorker,
+	queueGoogleImport,
+	queueReceive,
+	queueSend,
+} from "./jobs.ts";
 import { exclusiveGoogle } from "./lease.ts";
 import { linkIdentity, readBaseline } from "./mapping.ts";
+import { refreshGoogle } from "./oauth.ts";
+import { batchSize } from "./people.ts";
 
 const fixture = googleFixture();
 const root = "/api/google/import";
@@ -41,7 +59,7 @@ async function job(path: string, body?: unknown) {
 	expect(queued.status).toBe(202);
 	const { id } = z.object({ id: z.string() }).parse(await queued.json());
 	await work(id);
-	return googleImportJobSchema.parse(await (await client.request(`${root}/jobs/${id}`)).json());
+	return result(id);
 }
 async function preview() {
 	await job("/preview");
@@ -64,6 +82,51 @@ async function receive() {
 	const { ctx } = fixture();
 	await work((await queueReceive(ctx)).id);
 	return (await googleStatus(ctx)).lastReceive;
+}
+
+const updates = () =>
+	fixture().control.requests.filter((r) => r.path.endsWith(":batchUpdateContacts"));
+async function compareUnchanged() {
+	// An equal updateTime would bypass the field comparisons in receive.
+	const { google } = fixture().control;
+	for (const name of google.contacts.keys()) google.edit(name, {});
+	expect(await receive()).toMatchObject({ changed: 0 });
+}
+async function enableDaily() {
+	const { ctx } = fixture();
+	await writeSetting(ctx.db, ctx.now().toISOString(), "googleOptions", {
+		tagIds: null,
+		daily: true,
+	});
+}
+async function unchangedSends(count = 1) {
+	const { ctx, advance } = fixture();
+	await compareUnchanged();
+	const manual = await send();
+	expect(updates()).toHaveLength(0);
+	expect(manual).toMatchObject({ updated: 0, unchanged: count, conflicts: 0, created: 0 });
+	await enableDaily();
+	advance(86400000);
+	await dailySend(ctx);
+	await googleWorker(ctx).idle();
+	const { last, lastReceive } = await googleStatus(ctx);
+	expect(last?.jobId).not.toBe(manual?.jobId);
+	expect(lastReceive).toMatchObject({ jobId: last?.jobId, changed: 0 });
+	expect(last).toMatchObject({ updated: 0, unchanged: count, conflicts: 0, created: 0 });
+	expect(updates()).toHaveLength(0);
+}
+async function editImported(change: (edit: ReturnType<typeof editFromDetail>) => void) {
+	const { ctx } = fixture();
+	const saved = await getPerson(ctx.db, (await links())[0]?.person_id ?? "");
+	const edit = editFromDetail(saved);
+	change(edit);
+	await savePerson(ctx, saved.id, { edit, baseUpdatedAt: saved.updatedAt }, "owner");
+}
+const create = (position: number) => ({ position, action: "new" as const });
+async function result(id: string) {
+	return googleImportJobSchema.parse(
+		await (await fixture().client.request(`${root}/jobs/${id}`)).json(),
+	);
 }
 
 it("previews every page, excludes stopped and renamed links, and finds stored and peer duplicates", async () => {
@@ -108,6 +171,8 @@ it("imports bilingual fields, verbatim addresses, birthdays and only managed lab
 	const tag = await createTag(ctx, { name: "West", category: "region" }, "owner");
 	const managed = google.addGroup("West", [{ key: "myNetworkTag", value: tag.id }]);
 	const other = google.addGroup("Private");
+	const absent = await createTag(ctx, { name: "East", category: "region" }, "owner");
+	google.addGroup("East", [{ key: "myNetworkTag", value: absent.id }]);
 	const { person: source } = google.edit("people/fern", {
 		names: [{ familyName: "林 Lin", givenName: "安 Faye", phoneticFamilyName: "リン" }],
 		nicknames: [{ value: "F" }],
@@ -152,7 +217,17 @@ it("imports bilingual fields, verbatim addresses, birthdays and only managed lab
 			expect.objectContaining({ kind: "address", valueLatin: "4 Fern Lane\nSuite B" }),
 		]),
 	);
-	expect(await receive()).toMatchObject({ changed: 0 });
+	await unchangedSends();
+	const before = google.contacts.get(source.resourceName);
+	await editImported((edit) => {
+		const title = edit.identities[1]?.titles[0];
+		if (title) title.title.latin = "Illustrator";
+	});
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	const after = google.contacts.get(source.resourceName);
+	expect(after?.biographies).toMatchObject([{ value: expect.stringContaining("Illustrator") }]);
+	expect(after?.organizations).toEqual(before?.organizations);
+	expect(after?.birthdays).toEqual(before?.birthdays);
 });
 
 it("creates, merges and skips with import history, baseline identities and only differing writes", async () => {
@@ -215,9 +290,10 @@ it("creates, merges and skips with import history, baseline identities and only 
 		expect(linkIdentity(link?.baseline_json ?? "")).toBeTruthy();
 		expect(readBaseline(link?.baseline_json).names).toMatchObject({ google: expect.any(Array) });
 	}
-	expect(await receive()).toMatchObject({ changed: 0 });
+	await compareUnchanged();
+	const untouched = google.contacts.get(exact.resourceName);
 	expect(await send()).toMatchObject({ created: 0, updated: 1, unchanged: 1, conflicts: 0 });
-	expect(google.contacts.get(exact.resourceName)).toEqual(exact);
+	expect(google.contacts.get(exact.resourceName)).toEqual(untouched);
 	expect(google.contacts.get(merge.resourceName)).toMatchObject({
 		names: [{ givenName: "Pine", familyName: "Reed" }],
 		emailAddresses: [{ type: "Home", value: "reed@example.test" }],
@@ -225,30 +301,29 @@ it("creates, merges and skips with import history, baseline identities and only 
 	});
 	expect(control.requests.filter((r) => r.path.endsWith(":batchUpdateContacts"))).toHaveLength(1);
 	expect(await send()).toMatchObject({ updated: 0 });
-	expect(await receive()).toMatchObject({ changed: 0 });
+	await compareUnchanged();
 });
 
-it("skips changed, missing and meanwhile linked resources without saving people", async () => {
-	const {
-		ctx,
-		connect,
-		control: { google },
-	} = fixture();
+it("skips changed, missing and meanwhile linked resources and imports the remaining row", async () => {
+	const { ctx, connect, control } = fixture();
+	const { google } = control;
 	await connect();
-	for (const name of ["Changed", "Missing", "Claimed"])
+	for (const name of ["Changed", "Missing", "Claimed", "Available"])
 		google.edit(`people/${name}`, { names: [{ familyName: name }] });
 	const { previewId } = await preview();
 	google.edit("people/Changed", { nicknames: [{ value: "New" }] });
 	google.deleteContact("people/Missing");
 	await savePerson(ctx, null, { edit: person({ latin: "Other" }), baseUpdatedAt: null }, "owner");
 	await send();
+	control.enqueue({}, {}, { hold: "claim" });
+	const applying = apply(previewId, [1, 2, 3, 4].map(create));
+	await held(control, "claim");
+	expect(control.requests.at(-1)?.path).toBe("/v1/people:batchGet");
 	await ctx.db.updateTable("google_link").set({ resource_name: "people/Claimed" }).execute();
-	const report = await apply(
-		previewId,
-		[1, 2, 3].map((position) => ({ position, action: "new" })),
-	);
+	control.release("claim");
+	const report = await applying;
 	expect(report).toMatchObject({
-		created: [],
+		created: [{ position: 4 }],
 		merged: [],
 		skipped: [1, 2, 3],
 		notices: [
@@ -257,39 +332,44 @@ it("skips changed, missing and meanwhile linked resources without saving people"
 			{ reason: "resource_linked" },
 		],
 	});
-	expect(await ctx.db.selectFrom("person").select("id").execute()).toHaveLength(1);
+	expect(await ctx.db.selectFrom("person").select("id").execute()).toHaveLength(2);
 });
 
-it("merges only when chosen and preserves an existing person link", async () => {
-	const {
-		ctx,
-		connect,
-		control: { google },
-	} = fixture();
-	await connect();
-	const original = await savePerson(
-		ctx,
-		null,
-		{ edit: person({ latin: "Cedar Lake" }), baseUpdatedAt: null },
-		"owner",
-	);
-	await send();
-	const before = await links();
-	google.edit("people/extra", {
-		names: [{ familyName: "Lake", givenName: "Cedar" }],
-		biographies: [{ value: "Extra note" }],
-	});
-	const { previewId } = await preview();
-	expect(
-		await apply(previewId, [{ position: 1, action: "merge", personId: original.id }]),
-	).toMatchObject({
-		merged: [{ personId: original.id }],
-		notices: [{ position: 1, reason: "person_linked" }],
-	});
-	expect(await links()).toEqual(before);
-	expect((await getPerson(ctx.db, original.id)).note).toContain("Extra note");
-	expect((await googleStatus(ctx)).unlinkedRead?.unlinked).toBe(1);
-});
+it.each(["active", "stopped"])(
+	"merges only when chosen and preserves the %s person link",
+	async (state) => {
+		const {
+			ctx,
+			connect,
+			control: { google },
+		} = fixture();
+		await connect();
+		const original = await savePerson(
+			ctx,
+			null,
+			{ edit: person({ latin: "Cedar Lake" }), baseUpdatedAt: null },
+			"owner",
+		);
+		await send();
+		if (state === "stopped")
+			await ctx.db.updateTable("google_link").set({ deleted_in_google: 1 }).execute();
+		const before = await links();
+		google.edit("people/extra", {
+			names: [{ familyName: "Lake", givenName: "Cedar" }],
+			biographies: [{ value: "Extra note" }],
+		});
+		const { previewId } = await preview();
+		expect(
+			await apply(previewId, [{ position: 1, action: "merge", personId: original.id }]),
+		).toMatchObject({
+			merged: [{ personId: original.id }],
+			notices: [{ position: 1, reason: state === "stopped" ? "person_stopped" : "person_linked" }],
+		});
+		expect(await links()).toEqual(before);
+		expect((await getPerson(ctx.db, original.id)).note).toContain("Extra note");
+		expect((await googleStatus(ctx)).unlinkedRead?.unlinked).toBe(1);
+	},
+);
 
 it("rejects concurrent jobs, stale decisions and token access, then clears previews on disconnect", async () => {
 	const {
@@ -431,7 +511,706 @@ it("keeps the report and writes no Google update for an exact import after a los
 	expect(complete).toHaveBeenCalledTimes(2);
 	const result = await (await client.request(`${root}/jobs/${id}`)).json();
 	expect(result).toMatchObject({ report: { created: [{ position: 1 }], skipped: [] } });
-	expect(await receive()).toMatchObject({ changed: 0 });
+	await compareUnchanged();
 	expect(await send()).toMatchObject({ unchanged: 1, updated: 0, created: 0 });
 	expect(control.requests.some((r) => r.path.endsWith(":batchUpdateContacts"))).toBe(false);
 });
+
+it("the first send after importing a structured Google address leaves that address untouched", async () => {
+	const {
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const address = {
+		type: "home",
+		formattedValue: "4 Fern Lane\nSpringfield, IL 62701",
+		streetAddress: "4 Fern Lane",
+		city: "Springfield",
+		region: "IL",
+		postalCode: "62701",
+		country: "United States",
+		countryCode: "US",
+		poBox: "42",
+		extendedAddress: "Suite A",
+	};
+	const { person: source } = google.edit("people/fern", {
+		names: [{ givenName: "Aster", familyName: "Frost" }],
+		addresses: [address, { type: "Studio", formattedValue: "8 West Walk" }],
+		memberships,
+	});
+	const { previewId } = await preview();
+	const report = await apply(previewId, [{ position: 1, action: "new" }]);
+	expect(report.created).toHaveLength(1);
+	// Nothing was edited locally, so the next send has nothing to write.
+	await unchangedSends();
+	expect(google.contacts.get(source.resourceName)?.addresses).toEqual([
+		address,
+		{ type: "Studio", formattedValue: "8 West Walk" },
+	]);
+	await editImported((edit) => {
+		const first = edit.contacts[0];
+		if (first) first.label = "Office";
+	});
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(google.contacts.get(source.resourceName)?.addresses).toEqual([
+		{
+			type: "Office",
+			formattedValue: address.formattedValue,
+			streetAddress: address.formattedValue,
+		},
+		{ type: "Studio", formattedValue: "8 West Walk" },
+	]);
+});
+
+it("the first send after importing standard Google types and a national phone writes nothing", async () => {
+	const {
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const emails = [
+		{ type: "home", value: "brook@example.test" },
+		{ type: "Desk", value: "desk@example.test" },
+	];
+	const phones = [
+		{ type: "mobile", value: "0912 345 678" },
+		{ type: "Dispatch", value: "02 2345 6789 ext. 123" },
+	];
+	const urls = [
+		{ type: "work", value: "https://example.test" },
+		{ type: "Portfolio", value: "https://example.test/work" },
+	];
+	const { person: source } = google.edit("people/brook", {
+		names: [{ givenName: "Brook", familyName: "Vale" }],
+		emailAddresses: emails,
+		phoneNumbers: phones,
+		urls,
+	});
+	const { previewId } = await preview();
+	const report = await apply(previewId, [{ position: 1, action: "new" }]);
+	expect(report.created).toHaveLength(1);
+	await unchangedSends();
+	const after = google.contacts.get(source.resourceName);
+	expect({ emails: after?.emailAddresses, phones: after?.phoneNumbers, urls: after?.urls }).toEqual(
+		{
+			emails,
+			phones,
+			urls,
+		},
+	);
+});
+
+it("the first send after importing structured Google names writes nothing", async () => {
+	const {
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const names = [
+		[{ familyName: "林", givenName: "安" }],
+		[
+			{
+				familyName: "Frost",
+				givenName: "Iris",
+				middleName: "Q",
+				honorificPrefix: "Dr.",
+				honorificSuffix: "Jr.",
+			},
+		],
+		[
+			{
+				familyName: "林 Lin",
+				givenName: "安 Faye",
+				phoneticFamilyName: "リン",
+				phoneticGivenName: "アン",
+			},
+		],
+	];
+	const sources = names.map(
+		(rows, i) => google.edit(`people/name${i}`, { names: rows, memberships }).person,
+	);
+	const { previewId } = await preview();
+	const report = await apply(previewId, [1, 2, 3].map(create));
+	expect(report.created).toHaveLength(3);
+	await unchangedSends(3);
+	expect(sources.map((source) => google.contacts.get(source.resourceName)?.names)).toEqual(names);
+});
+
+it("the first send after importing a birthday and a second organization leaves the Google note alone", async () => {
+	const {
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const biographies = [{ value: "Met at the spring fair" }];
+	const { person: source } = google.edit("people/iris", {
+		names: [{ givenName: "Iris", familyName: "Frost" }],
+		organizations: [
+			{ name: "Fable", title: "Artist" },
+			{ name: "Kite", title: "Mentor" },
+		],
+		biographies,
+		birthdays: [{ date: { year: 1990, month: 3, day: 2 } }],
+		memberships,
+	});
+	const { previewId } = await preview();
+	const report = await apply(previewId, [{ position: 1, action: "new" }]);
+	expect(report.created).toHaveLength(1);
+	await unchangedSends();
+	const original = google.contacts.get(source.resourceName);
+	expect(original?.biographies).toEqual(biographies);
+	const saved = await getPerson(fixture().ctx.db, report.created[0]?.personId ?? "");
+	expect(saved.note).toBe("Met at the spring fair\n生日: 1990-03-02");
+	await editImported((edit) => {
+		edit.note += "\nEdited here";
+	});
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	const edited = google.contacts.get(source.resourceName);
+	expect(edited?.biographies).toMatchObject([
+		expect.objectContaining({ value: expect.stringContaining("Edited here") }),
+	]);
+	expect(edited?.birthdays).toEqual(original?.birthdays);
+	expect(edited?.organizations).toEqual(original?.organizations);
+});
+
+it("after Google forgets the account and another account connects, status does not offer the old account's preview", async () => {
+	const { ctx, client, connect, control } = fixture();
+	await connect();
+	control.google.edit("people/old", { names: [{ givenName: "Cedar", familyName: "Moss" }] });
+	const { previewId } = await preview();
+	expect((await googleStatus(ctx)).importPreview?.count).toBe(1);
+	// Google rejects the stored refresh token during the next Google job.
+	control.enqueue({ status: 400 });
+	const { id } = await queueGoogleImport(ctx, null);
+	await googleWorker(ctx).idle();
+	expect((await getJob(ctx.db, id)).status).toBe("failed");
+	expect(await googleStatus(ctx)).toMatchObject({ connected: false, reconnect: true });
+	expect((await googleStatus(ctx)).importPreview).toBeUndefined();
+	expect(await stored()).toEqual([]);
+	control.google.email = "second-owner@example.test";
+	await connect();
+	const status = await googleStatus(ctx);
+	expect(status).toMatchObject({ email: "second-owner@example.test", accountMismatch: false });
+	await expect(queueGoogleImport(ctx, { previewId, decisions: [create(1)] })).rejects.toMatchObject(
+		{ details: { reason: "google_import_stale" } },
+	);
+	expect((await client.request(`${root}/preview`)).status).toBe(409);
+	expect(status.importPreview).toBeUndefined();
+});
+
+it("permanently deleting a person removes them from a stored Google import preview", async () => {
+	const {
+		ctx,
+		client,
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const erased = await savePerson(
+		ctx,
+		null,
+		{
+			edit: person(
+				{ latin: "Juniper Ash" },
+				{
+					contacts: [contact("email", "juniper@example.test")],
+					identities: [
+						identity({ latin: "Hidden Orchard" }, [{ latin: "Keeper" }], { isPrimary: true }),
+					],
+				},
+			),
+			baseUpdatedAt: null,
+		},
+		"owner",
+	);
+	google.edit("people/twin", {
+		names: [{ givenName: "J.", familyName: "Ash" }],
+		emailAddresses: [{ type: "Home", value: "juniper@example.test" }],
+		memberships,
+	});
+	const { contacts } = await preview();
+	expect(contacts[0]?.candidates).toMatchObject([{ personId: erased.id }]);
+	expect(JSON.parse((await stored())[0]?.summary_json ?? "{}").candidates).toEqual([
+		{ personId: erased.id, reasons: ["email"] },
+	]);
+	await deletePerson(ctx, erased.id, { deleteCards: true }, "owner");
+	const after = await (await client.request(`${root}/preview`)).text();
+	expect(after).not.toContain(erased.id);
+	expect(after).not.toContain("Hidden Orchard");
+	expect(JSON.stringify(await stored())).not.toContain("Hidden Orchard");
+});
+
+it("joins nonempty Google biographies without blank lines", async () => {
+	const { ctx, connect, control } = fixture();
+	await connect();
+	control.google.edit("people/lines", {
+		names: [{ familyName: "Grove" }],
+		biographies: [{ value: "First" }, { value: "" }, { value: "Last" }],
+	});
+	const { previewId } = await preview();
+	const report = await apply(previewId, [create(1)]);
+	expect((await getPerson(ctx.db, report.created[0]?.personId ?? "")).note).toBe("First\nLast");
+	await unchangedSends();
+});
+
+it("sends only an edited imported phone and receives only a later Google email change into Review", async () => {
+	const {
+		ctx,
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const name = "people/pine";
+	const original = {
+		names: [{ familyName: "林", givenName: "安" }],
+		emailAddresses: [{ type: "home", value: "pine@example.test" }],
+		addresses: [
+			{ type: "work", streetAddress: "4 Fern Lane", city: "Springfield", postalCode: "62701" },
+		],
+		organizations: [
+			{ name: "Fable", title: "Artist" },
+			{ name: "Kite", title: "Mentor" },
+		],
+		birthdays: [{ date: { month: 10, day: 7 } }],
+		biographies: [{ value: "Introduced at lunch" }],
+		memberships,
+	};
+	const work = { type: "work", value: "02 2345 6789 ext. 123" };
+	google.edit(name, {
+		...original,
+		phoneNumbers: [{ type: "mobile", value: "0912 345 678" }, work],
+	});
+	await apply((await preview()).previewId, [create(1)]);
+	expect(readBaseline((await links())[0]?.baseline_json).phoneNumbers).toMatchObject({
+		carried: { 0: work, 1: { type: "mobile", value: "0912 345 678" } },
+	});
+	await editImported((edit) => {
+		const point = edit.contacts.find((c) => c.kind === "mobile");
+		if (point) point.value = "0912 345 679";
+	});
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(updates()).toHaveLength(1);
+	expect(google.contacts.get(name)).toMatchObject({
+		...original,
+		phoneNumbers: [work, { type: "手機", value: "+886912345679" }],
+	});
+	google.edit(name, { emailAddresses: [{ type: "home", value: "pine2@example.test" }] });
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const row = await ctx.db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("status", "=", "open")
+		.executeTakeFirstOrThrow();
+	expect(row.kind).toBe("google_update");
+	const payload = reviewPayload(row, "google_update");
+	expect(Object.keys(payload.google)).toEqual(["emails"]);
+	expect(payload.google.emails?.added).toEqual([{ type: "home", value: "pine2@example.test" }]);
+});
+
+it("sends a kept local name, extra phone and merged note without rewriting the imported sibling", async () => {
+	const {
+		ctx,
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const original = await savePerson(
+		ctx,
+		null,
+		{
+			edit: person(
+				{ latin: "Local Reed" },
+				{
+					contacts: [contact("phone", "02 2345 6789"), contact("email", "match@example.test")],
+					note: "Local note",
+				},
+			),
+			baseUpdatedAt: null,
+		},
+		"owner",
+	);
+	const mobile = { type: "mobile", value: "0912 345 678" };
+	const email = { type: "home", value: "match@example.test" };
+	google.edit("people/merge", {
+		names: [{ givenName: "Remote", familyName: "Reed" }],
+		phoneNumbers: [mobile],
+		emailAddresses: [email],
+		biographies: [{ value: "Remote note" }],
+		memberships,
+	});
+	const { previewId } = await preview();
+	await apply(previewId, [{ position: 1, action: "merge", personId: original.id }]);
+	await compareUnchanged();
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(google.contacts.get("people/merge")).toMatchObject({
+		names: [{ givenName: "Local", familyName: "Reed" }],
+		phoneNumbers: [mobile, { value: "+886223456789" }],
+		emailAddresses: [email],
+		biographies: [{ value: expect.stringContaining("Local note") }],
+		memberships,
+	});
+	expect(await send()).toMatchObject({ updated: 0, unchanged: 1 });
+});
+
+it("sends a merge target's additional managed membership and keeps the imported membership", async () => {
+	const {
+		ctx,
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const original = await savePerson(
+		ctx,
+		null,
+		{
+			edit: person(
+				{ latin: "River West" },
+				{ tags: [{ name: "Local", category: "region", source: "user" }] },
+			),
+			baseUpdatedAt: null,
+		},
+		"owner",
+	);
+	const imported = await createTag(ctx, { name: "Remote", category: "region" }, "owner");
+	const local = google.addGroup("Local", [{ key: "myNetworkTag", value: original.tags[0]?.id }]);
+	const remote = google.addGroup("Remote", [{ key: "myNetworkTag", value: imported.id }]);
+	google.edit("people/river", {
+		names: [{ givenName: "River", familyName: "West" }],
+		memberships: [...memberships, membership(remote.resourceName)],
+	});
+	await apply((await preview()).previewId, [
+		{ position: 1, action: "merge", personId: original.id },
+	]);
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(google.contacts.get("people/river")?.memberships).toEqual(
+		expect.arrayContaining([
+			...memberships,
+			membership(remote.resourceName),
+			membership(local.resourceName),
+		]),
+	);
+});
+
+it.each(["send", "receive"])(
+	"hides %s jobs from the import route and refuses imports while they run",
+	async (kind) => {
+		const { ctx, connect, control, client } = fixture();
+		await connect();
+		await savePerson(ctx, null, { edit: person({ latin: "Lake" }), baseUpdatedAt: null }, "owner");
+		const { id } = await (kind === "send" ? queueSend(ctx) : queueReceive(ctx));
+		expect((await client.request(`${root}/jobs/${id}`)).status).toBe(404);
+		control.enqueue({}, { hold: "busy" });
+		const running = work(id);
+		await held(control, "busy");
+		try {
+			await expect(queueGoogleImport(ctx, null)).rejects.toMatchObject({
+				code: "busy",
+				details: { reason: "google_busy" },
+			});
+			expect(
+				await ctx.db.selectFrom("job").select("id").where("kind", "=", "google_import").execute(),
+			).toEqual([]);
+		} finally {
+			control.release("busy");
+			await running;
+		}
+	},
+);
+
+async function onePreview() {
+	const { connect, control } = fixture();
+	await connect();
+	control.google.edit("people/old", { names: [{ familyName: "Grove" }] });
+	return preview();
+}
+
+it("checks the connected email for preview status, opening, queueing and running an apply", async () => {
+	const { ctx, client } = fixture();
+	const { previewId } = await onePreview();
+	const input = { previewId, decisions: [create(1)] };
+	const { id } = await queueGoogleImport(ctx, input);
+	// Simulate a legacy preview left behind by a credential change, including
+	// the case where the job has already passed its queue-time check.
+	const auth = await readSetting(ctx.db, "googleAuth");
+	await writeSetting(ctx.db, ctx.now().toISOString(), "googleAuth", {
+		...auth,
+		email: "new@example.test",
+	});
+	expect((await googleStatus(ctx)).importPreview).toBeUndefined();
+	expect((await client.request(`${root}/preview`)).status).toBe(409);
+	await googleWorker(ctx).idle();
+	expect(await result(id)).toMatchObject({ status: "failed", reason: "google_import_stale" });
+	await expect(queueGoogleImport(ctx, input)).rejects.toMatchObject({
+		details: { reason: "google_import_stale" },
+	});
+	expect(await links()).toEqual([]);
+});
+
+it("clears a previous account's stored preview when OAuth connects a different account", async () => {
+	const { ctx, control, connect } = fixture();
+	await onePreview();
+	const auth = await readSetting(ctx.db, "googleAuth");
+	await writeSetting(ctx.db, ctx.now().toISOString(), "googleAuth", {
+		...auth,
+		email: null,
+		refreshEncrypted: null,
+	});
+	control.google.email = "second@example.test";
+	await connect();
+	expect(await stored()).toEqual([]);
+});
+
+it("discards a preview if another account connects during the listing", async () => {
+	const { ctx, control, connect, advance } = fixture();
+	await connect();
+	control.google.edit("people/old", { names: [{ familyName: "Pine" }] });
+	const { id } = await queueGoogleImport(ctx, null);
+	control.enqueue({}, { hold: "listing" });
+	const pending = googleWorker(ctx).idle();
+	await held(control, "listing");
+	expect(control.requests.at(-1)?.path).toBe("/v1/people/me/connections");
+	// Another process acquires the expired Google lease. Leave the first
+	// access token usable so the listing itself still succeeds.
+	advance(45001);
+	control.enqueue({ status: 400 });
+	await expect(exclusiveGoogle(ctx, () => refreshGoogle(ctx))).rejects.toMatchObject({
+		code: "not_configured",
+	});
+	control.google.email = "new@example.test";
+	await connect();
+	control.release("listing");
+	await pending;
+	expect(await result(id)).toMatchObject({ status: "failed", reason: "google_import_stale" });
+	expect(await stored()).toEqual([]);
+	expect((await googleStatus(ctx)).importPreview).toBeUndefined();
+});
+
+it("restore removes the stored preview even for the same connected account", async () => {
+	const { ctx, runtime, client } = fixture();
+	const { previewId } = await onePreview();
+	const path = join(runtime.dataDir, "connected.zip");
+	const options = {
+		schemaVersion: schemaVersion(ctx.dialect),
+		appVersion: "0.1.0",
+		createdAt: ctx.now(),
+	};
+	await writeBackup(ctx, createWriteStream(path), options);
+	expect(await stored()).toHaveLength(1);
+	await restoreBackup(ctx, path, options);
+	expect(await stored()).toEqual([]);
+	const status = await googleStatus(ctx);
+	expect(status.connected).toBe(true);
+	expect(status.importPreview).toBeUndefined();
+	expect((await client.request(`${root}/preview`)).status).toBe(409);
+	await expect(queueGoogleImport(ctx, { previewId, decisions: [create(1)] })).rejects.toMatchObject(
+		{ details: { reason: "google_import_stale" } },
+	);
+});
+
+it("refuses an active merge target absent from the preview before importing any row", async () => {
+	const {
+		ctx,
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const local = await savePerson(
+		ctx,
+		null,
+		{ edit: person({ latin: "Lavender" }), baseUpdatedAt: null },
+		"owner",
+	);
+	for (const familyName of ["Cedar", "Pine"])
+		google.edit(`people/${familyName}`, { names: [{ familyName }] });
+	const { previewId, contacts } = await preview();
+	expect(contacts[1]?.candidates).toEqual([]);
+	const { id } = await queueGoogleImport(ctx, {
+		previewId,
+		decisions: [create(1), { position: 2, action: "merge", personId: local.id }],
+	});
+	await googleWorker(ctx).idle();
+	expect(await result(id)).toMatchObject({ status: "failed", error: "bad_request" });
+	expect(await links()).toEqual([]);
+	expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([{ id: local.id }]);
+});
+
+it("shows the candidate's current name and drops an archived merge target", async () => {
+	const {
+		ctx,
+		connect,
+		client,
+		control: { google },
+	} = fixture();
+	await connect();
+	const local = await savePerson(
+		ctx,
+		null,
+		{ edit: person({ latin: "Lavender" }), baseUpdatedAt: null },
+		"owner",
+	);
+	google.edit("people/twin", { names: [{ familyName: "Lavender" }] });
+	const { previewId } = await preview();
+	await savePerson(
+		ctx,
+		local.id,
+		{ edit: person({ latin: "Iris" }), baseUpdatedAt: local.updatedAt },
+		"owner",
+	);
+	const read = async () =>
+		googleImportPreviewSchema.parse(await (await client.request(`${root}/preview`)).json())
+			.contacts[0]?.candidates;
+	expect(await read()).toMatchObject([{ personId: local.id, displayName: "Iris" }]);
+	await archivePerson(ctx, local.id, "owner");
+	expect(await read()).toEqual([]);
+	expect(
+		await apply(previewId, [{ position: 1, action: "merge", personId: local.id }]),
+	).toMatchObject({ failed: [{ position: 1 }], merged: [] });
+	expect(await links()).toEqual([]);
+});
+
+// Apply batches preview positions, including omitted rows. Leave a gap so
+// the second chosen contact requires a fresh Google read.
+async function twoBatches() {
+	const {
+		ctx,
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	for (let i = 1; i <= batchSize + 2; i++)
+		google.edit(`people/leaf${i}`, { names: [{ familyName: `Leaf${i}` }] });
+	const { previewId } = await preview();
+	return queueGoogleImport(ctx, {
+		previewId,
+		decisions: [1, batchSize + 1, batchSize + 2].map(create),
+	});
+}
+
+it("resumes after a retryable second batch failure and counts each saved contact once", async () => {
+	const { ctx, control, advance } = fixture();
+	const { id } = await twoBatches();
+	control.enqueue(
+		{},
+		{},
+		{},
+		{ status: 503, retryAfterSeconds: 0 },
+		{ status: 503, retryAfterSeconds: 0 },
+		{ status: 503, retryAfterSeconds: 0 },
+	);
+	await googleWorker(ctx).idle();
+	expect(await getJob(ctx.db, id)).toMatchObject({ status: "queued", attempts: 1 });
+	const [first] = await links();
+	expect(first?.resource_name).toBe("people/leaf1");
+	expect((await stored()).filter((row) => row.saved_json)).toHaveLength(1);
+	advance(5001);
+	await work(id);
+	const { report } = await result(id);
+	expect(report?.created).toEqual([
+		{ personId: first?.person_id, position: 1 },
+		{ personId: expect.any(String), position: batchSize + 1 },
+		{ personId: expect.any(String), position: batchSize + 2 },
+	]);
+	expect(report?.skipped).toHaveLength(batchSize - 1);
+	expect(await links()).toHaveLength(3);
+	expect(await ctx.db.selectFrom("person").select("id").execute()).toHaveLength(3);
+	expect(await stored()).toEqual([]);
+});
+
+it("cancel during the second apply read preserves saved rows and skips the remaining contacts", async () => {
+	const { ctx, control } = fixture();
+	const { id } = await twoBatches();
+	control.enqueue({}, {}, {}, { hold: "second" });
+	const running = work(id);
+	await held(control, "second");
+	expect(control.requests.at(-1)?.path).toBe("/v1/people:batchGet");
+	expect(await links()).toHaveLength(1);
+	await cancelSend(ctx);
+	control.release("second");
+	await running;
+	const { cancelled, report } = await result(id);
+	expect(cancelled).toBe(true);
+	expect(report?.created).toMatchObject([{ position: 1 }]);
+	expect(report?.skipped.slice(-2)).toEqual([batchSize + 1, batchSize + 2]);
+	expect(await links()).toHaveLength(1);
+	expect(await ctx.db.selectFrom("person").select("id").execute()).toHaveLength(1);
+});
+
+async function holdApply() {
+	const { ctx, control } = fixture();
+	const { previewId } = await onePreview();
+	const { id } = await queueGoogleImport(ctx, { previewId, decisions: [create(1)] });
+	control.enqueue({}, {}, { hold: "apply" });
+	const running = googleWorker(ctx).idle();
+	await held(control, "apply");
+	expect(control.requests.at(-1)?.path).toBe("/v1/people:batchGet");
+	return { id, running };
+}
+
+it("skips a due daily send while an import apply is running", async () => {
+	const { ctx, control } = fixture();
+	const { running } = await holdApply();
+	await enableDaily();
+	const sends = () =>
+		ctx.db.selectFrom("job").select("id").where("kind", "=", "google_send").execute();
+	try {
+		await dailySend(ctx);
+		expect(await sends()).toEqual([]);
+	} finally {
+		control.release("apply");
+		await running;
+	}
+	await dailySend(ctx);
+	expect(await sends()).toHaveLength(1);
+});
+
+it("fails the job as stale if its preview disappears during apply", async () => {
+	const { ctx, control } = fixture();
+	const { id, running } = await holdApply();
+	await ctx.db.deleteFrom("google_import").execute();
+	control.release("apply");
+	await running;
+	expect(await result(id)).toMatchObject({ status: "failed", reason: "google_import_stale" });
+	expect(await links()).toEqual([]);
+});
+
+it.each(["preview", "apply"])(
+	"an expired %s attempt cannot checkpoint over a running successor",
+	async (kind) => {
+		const { ctx, control, advance, connect } = fixture();
+		const applying = kind === "apply";
+		let id: string;
+		let running: Promise<void>;
+		if (applying) {
+			({ id, running } = await holdApply());
+		} else {
+			await connect();
+			control.google.edit("people/old", { names: [{ familyName: "Grove" }] });
+			({ id } = await queueGoogleImport(ctx, null));
+			control.enqueue({}, { hold: "preview" });
+			running = googleWorker(ctx).idle();
+			await held(control, "preview");
+		}
+		advance(60001);
+		control.enqueue({}, { hold: "successor" });
+		const successor = googleWorker(ctx).idle();
+		await held(control, "successor");
+		control.release(kind);
+		await running;
+		try {
+			expect(await getJob(ctx.db, id)).toMatchObject({
+				status: "running",
+				attempts: 2,
+				result: null,
+			});
+			expect(await links()).toEqual([]);
+			expect((await stored()).map((r) => r.saved_json)).toEqual(applying ? [null] : []);
+		} finally {
+			control.release("successor");
+			await successor;
+		}
+		expect(await result(id)).toMatchObject({ status: "done" });
+		expect(await links()).toHaveLength(applying ? 1 : 0);
+		expect(await stored()).toHaveLength(applying ? 0 : 1);
+	},
+);

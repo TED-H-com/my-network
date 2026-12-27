@@ -1712,7 +1712,7 @@ describe("Google Contacts", () => {
 				{
 					addresses: {
 						entries: [
-							{ formattedValue: "大街", type: "Office" },
+							{ formattedValue: "大街", type: "Office", city: "" },
 							{ formattedValue: "Main St", type: "Office" },
 						],
 					},
@@ -1720,14 +1720,14 @@ describe("Google Contacts", () => {
 				{
 					addresses: {
 						entries: [
-							{ formattedValue: "大街", type: "Work" },
+							{ formattedValue: "大街", type: "Work", city: "Taipei" },
 							{ formattedValue: "Main St", type: "Home" },
 						],
 					},
 				},
 			);
 			expect(remote(resource)?.addresses).toEqual([
-				{ ...edited, type: "Office" },
+				{ ...local, type: "Office" },
 				{ ...latin, type: "Office" },
 			]);
 		});
@@ -1811,7 +1811,7 @@ describe("Google Contacts", () => {
 			expect(remote(resource)?.organizations).toEqual([{ ...chair, metadata }, extra]);
 			await checkSend(0);
 		});
-		it("retains a Google city on an address type change", async () => {
+		it("clears a Google city when rewriting the whole address on a type change", async () => {
 			const resource = await linkedPerson();
 			const row = {
 				type: "Home",
@@ -1826,7 +1826,9 @@ describe("Google Contacts", () => {
 				.where("kind", "=", "address")
 				.execute();
 			await checkSend(1);
-			expect(remote(resource)?.addresses).toEqual([{ ...row, type: "Office" }]);
+			expect(remote(resource)?.addresses).toEqual([
+				{ type: "Office", streetAddress: "Main St", formattedValue: "Main St" },
+			]);
 		});
 		it("pairs a rewritten extension for review without adding a number", async () => {
 			const resource = await link(
@@ -3195,7 +3197,7 @@ describe("Google Contacts", () => {
 			phoneNumbers: [{ type: "Office", canonicalForm: "+886912345678" }],
 			emailAddresses: [{ type: "Office", value: "david@example.com", displayName: "Dave" }],
 			urls: [{ type: "Office", value: "https://www.example.com/", formattedType: "Personal" }],
-			addresses: [{ type: "Office", streetAddress: "Main  St", city: "Boston" }],
+			addresses: [{ type: "Office", streetAddress: "Main  St" }],
 		});
 	});
 	it("defers the person and sends only the answered field before the next send", async () => {

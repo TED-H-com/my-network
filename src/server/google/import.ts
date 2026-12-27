@@ -17,26 +17,32 @@ import type { Database, Db, Queryable } from "../db/schema.ts";
 import { chunk, writeTransaction } from "../db/util.ts";
 import {
 	chooseOrganizations,
+	describeCandidates,
 	previewContacts,
 	reportSave,
 	saveImportContact,
 } from "../domain/import.ts";
 import { getPerson } from "../domain/people.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
-import type { ImportedContact } from "../import/index.ts";
-
 import type { JobRun } from "../jobs/worker.ts";
-import { googleContact, importBaseline } from "./import-contact.ts";
+import { type GoogleContact, googleContact, importBaseline } from "./import-contact.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease, exclusiveGoogle } from "./lease.ts";
-import { googlePerson } from "./mapping.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, peopleApi, type Remote } from "./people.ts";
 import { checkMissing, listing } from "./receive.ts";
 
 export const importKind = "google_import";
 type Row = Database["google_import"];
-type Saved = { personId: string; created: boolean; linked: boolean };
+type Saved = {
+	personId: string;
+	created: boolean;
+	notice: "person_linked" | "person_stopped" | null;
+};
+const previewRow = googleImportPreviewSchema.shape.contacts.element;
+const storedSummary = previewRow.extend({
+	candidates: previewRow.shape.candidates.element.pick({ personId: true, reasons: true }).array(),
+});
 
 function staleGoogleImport() {
 	return new AppError("conflict", "Preview Google contacts again.", {
@@ -53,10 +59,11 @@ export async function requireImportPreview(db: Queryable, previewId: string, ema
 	if (!row) throw staleGoogleImport();
 }
 
-export async function pendingImport(db: Queryable) {
+export async function pendingImport(db: Queryable, email: string) {
 	const row = await db
 		.selectFrom("google_import")
 		.select(["created_at", (eb) => eb.fn.countAll().as("count")])
+		.where("email", "=", email)
 		.groupBy("created_at")
 		.executeTakeFirst();
 	return row && { count: Number(row.count), at: row.created_at };
@@ -73,7 +80,10 @@ export async function readGooglePreview(db: Queryable): Promise<GoogleImportPrev
 	if (!rows[0]) throw staleGoogleImport();
 	return googleImportPreviewSchema.parse({
 		previewId: rows[0].job_id,
-		contacts: rows.map((row) => JSON.parse(row.summary_json)),
+		contacts: await describeCandidates(
+			db,
+			rows.map((row) => storedSummary.parse(JSON.parse(row.summary_json))),
+		),
 	});
 }
 
@@ -187,17 +197,18 @@ async function linkPerson(
 	personId: string,
 	remote: Remote,
 	groups: ManagedGroups,
-	{ language, defaultRegion }: Preferences,
+	preferences: Preferences,
+	contact: GoogleContact,
 ) {
 	const existing = await tx
 		.selectFrom("google_link")
-		.select("person_id")
+		.select("deleted_in_google")
 		.where("person_id", "=", personId)
 		.executeTakeFirst();
 	// A stopped link is also a deliberate choice. Never replace it implicitly.
-	if (existing) return false;
+	if (existing) return existing.deleted_in_google ? "person_stopped" : "person_linked";
 
-	const mapped = googlePerson(await getPerson(tx, personId), language);
+	const person = await getPerson(tx, personId);
 	await tx
 		.insertInto("google_link")
 		.values({
@@ -208,10 +219,10 @@ async function linkPerson(
 			keep_after_merge: 0,
 			last_synced_at: at,
 			last_error: "",
-			baseline_json: importBaseline(mapped, remote, groups, defaultRegion),
+			baseline_json: importBaseline(person, contact, remote, groups, preferences),
 		})
 		.execute();
-	return true;
+	return null;
 }
 
 interface ImportContext {
@@ -224,7 +235,7 @@ interface ImportContext {
 async function saveRow(
 	{ ctx, run, preferences, groups }: ImportContext,
 	row: Row,
-	contact: ImportedContact,
+	contact: GoogleContact,
 	decision: Exclude<ImportDecision, { action: "skip" }>,
 	remote: Remote,
 ) {
@@ -233,14 +244,18 @@ async function saveRow(
 	chooseOrganizations(contact, decision);
 	return writeTransaction(ctx.db, async (tx) => {
 		check(run);
+		// A suspended worker can resume before its next heartbeat. Only the
+		// current job attempt can commit a row, just as for the final report.
 		const current = await tx
 			.selectFrom("google_import")
-			.select("saved_json")
+			.innerJoin("job", (join) => join.on("job.id", "=", run.id))
+			.select("position")
+			.where("job.status", "=", "running")
+			.where("job.attempts", "=", run.attempt)
 			.where("job_id", "=", previewId)
 			.where("position", "=", row.position)
 			.executeTakeFirst();
 		if (!current) throw staleGoogleImport();
-		if (current.saved_json) return JSON.parse(current.saved_json) as Saved;
 		const claimed = await tx
 			.selectFrom("google_link")
 			.select("person_id")
@@ -249,6 +264,18 @@ async function saveRow(
 		if (claimed) return null;
 		const now = ctx.now();
 		const target = decision.action === "merge" ? decision.personId : null;
+		// File import can follow a merge. Google may only merge into the
+		// exact active person offered in this preview.
+		if (
+			target &&
+			!(await tx
+				.selectFrom("person")
+				.select("id")
+				.where("id", "=", target)
+				.where("status", "=", "active")
+				.executeTakeFirst())
+		)
+			throw badRequest("Choose an active previewed candidate");
 		const { personId, created } = await saveImportContact(
 			tx,
 			contact,
@@ -258,8 +285,16 @@ async function saveRow(
 			now,
 			ctx.config.timeZone,
 		);
-		const linked = await linkPerson(tx, now.toISOString(), personId, remote, groups, preferences);
-		if (linked) {
+		const notice = await linkPerson(
+			tx,
+			now.toISOString(),
+			personId,
+			remote,
+			groups,
+			preferences,
+			contact,
+		);
+		if (!notice) {
 			const state = await readSetting(tx, "googleRun");
 			state.linkEmail = email;
 			const count = state.lastReceive?.fullReadAt ? state.lastReceive : state.unlinkedRead;
@@ -268,7 +303,7 @@ async function saveRow(
 		}
 		// Checkpoint even a merge into an already linked person. A retry must
 		// not append the imported note a second time.
-		const saved = { personId, created, linked };
+		const saved: Saved = { personId, created, notice };
 		await tx
 			.updateTable("google_import")
 			.set({ saved_json: JSON.stringify(saved) })
@@ -294,9 +329,7 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: GoogleI
 		const row = rows[decision.position - 1];
 		if (!row || row.position !== decision.position) throw badRequest("Unknown contact position");
 		if (decision.action === "merge") {
-			const summary = googleImportPreviewSchema.shape.contacts.element.parse(
-				JSON.parse(row.summary_json),
-			);
+			const summary = storedSummary.parse(JSON.parse(row.summary_json));
 			if (!summary.candidates.some((c) => c.personId === decision.personId))
 				throw badRequest("Choose a previewed candidate");
 		}
@@ -313,15 +346,16 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: GoogleI
 			.filter((row) => !row.saved_json && chosen.has(row.position))
 			.map((row) => row.resource_name);
 		const copies = !stopped && names.length ? await api.get(names) : new Map<string, Remote>();
-		stopped ||= await cancelled(ctx.db, run);
 		let changed: string | undefined;
 		for (const row of batch) {
 			check(run);
 			const { position } = row;
 			const decision = chosen.get(position);
-			const contact = JSON.parse(row.contact_json) as ImportedContact;
+			const contact = JSON.parse(row.contact_json) as GoogleContact;
 			let saved: Saved | null = row.saved_json ? JSON.parse(row.saved_json) : null;
 			if (!saved) {
+				// Cancellation can arrive during batchGet or between two row commits.
+				if (decision) stopped ||= await cancelled(ctx.db, run);
 				if (stopped || !decision) {
 					report.skipped.push(position);
 					continue;
@@ -350,7 +384,7 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: GoogleI
 					continue;
 				}
 			}
-			if (!saved.linked) report.notices?.push({ position, reason: "person_linked" });
+			if (saved.notice) report.notices?.push({ position, reason: saved.notice });
 			await reportSave(ctx, report, { contact, ...saved }, "owner");
 			changed ??= saved.personId;
 		}

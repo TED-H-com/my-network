@@ -69,11 +69,10 @@ export async function googleStatus(
 	ctx: AppContext,
 	includeContacts = false,
 ): Promise<GoogleStatus> {
-	const [account, options, active, importPreview, conflicts, stopped] = await Promise.all([
+	const [account, options, active, conflicts, stopped] = await Promise.all([
 		googleAccount(ctx.db),
 		readSetting(ctx.db, "googleOptions"),
 		activeGoogleJob(ctx.db, [kind, receiveKind, importKind]),
-		pendingImport(ctx.db),
 		ctx.db
 			.selectFrom("review_item")
 			.select((eb) => eb.fn.countAll().as("count"))
@@ -95,7 +94,7 @@ export async function googleStatus(
 		accountMismatch,
 		options,
 		active: !!active,
-		importPreview,
+		importPreview: email && !accountMismatch ? await pendingImport(ctx.db, email) : undefined,
 		unlinkedRead: run.unlinkedRead,
 		lastReceive: run.lastReceive ?? null,
 		conflicts: Number(conflicts.count),

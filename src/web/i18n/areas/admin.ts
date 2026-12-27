@@ -35,6 +35,7 @@ export const adminZh = {
 	importNotices: {
 		google_changed: "Google 中的資料已變更，請重新預覽。",
 		resource_linked: "這筆 Google 聯絡人已連結，已略過。",
+		person_stopped: "已合併資料，仍維持停止傳送，未建立新連結。",
 		person_linked: "已合併資料，但此人已連結到另一筆 Google 聯絡人。",
 	},
 	googleReceive: "立即接收",
@@ -489,6 +490,7 @@ export const adminEn = {
 	importNotices: {
 		google_changed: "Changed in Google, preview again.",
 		resource_linked: "Skipped because this Google contact is already linked.",
+		person_stopped: "Merged. Sending stays stopped and no new link was created.",
 		person_linked: "Merged, but already linked to another Google contact.",
 	},
 	googleReceive: "Receive now",

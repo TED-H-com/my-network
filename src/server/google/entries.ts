@@ -60,6 +60,20 @@ export function matchesProjection(key: Key, mine: Rows, current: Rows) {
 function overlay(key: Key, current: Fields | undefined, mine: Fields) {
 	const row = { ...current, ...mine };
 	if (key === "names") delete row.unstructuredName;
+	// Both street and formattedValue contain the entire verbatim address.
+	// Only untouched Google rows can keep their structured components.
+	if (key === "addresses") {
+		for (const part of [
+			"poBox",
+			"extendedAddress",
+			"city",
+			"region",
+			"postalCode",
+			"country",
+			"countryCode",
+		])
+			delete row[part];
+	}
 	return row;
 }
 

@@ -566,7 +566,7 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				// The schema is unchanged. A downgrade cannot reconstruct abandoned readings.
 			},
 		},
-		"0010_google_import": {
+		"0009_google_import": {
 			async up(db) {
 				await db.schema
 					.createTable("google_import")

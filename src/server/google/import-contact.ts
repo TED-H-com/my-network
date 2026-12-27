@@ -1,6 +1,11 @@
+import { isDeepStrictEqual as equal } from "node:util";
 import type { Preferences } from "../../shared/api.ts";
 import { isEmptyBilingual } from "../../shared/bilingual.ts";
+import type { Contact, Identity, PersonDetail } from "../../shared/model.ts";
 import { asArray, asRecord, asString } from "../ai/shape.ts";
+import { importNote } from "../domain/import.ts";
+import { exportLabels } from "../export/labels.ts";
+import { needsRolesSummary, rolesSummary } from "../export/vcard-writer.ts";
 import { addRole } from "../import/address-books.ts";
 import {
 	addressText,
@@ -10,14 +15,15 @@ import {
 	roleHistory,
 	structuredName,
 } from "../import/draft.ts";
-import { parts, pool, same } from "./entries.ts";
+import type { ImportedContact } from "../import/index.ts";
+import { type Carried, parts, pool, same } from "./entries.ts";
 import { type Fields, fieldNames } from "./fields.ts";
 import { contactValue, knownTags } from "./incoming.ts";
 import type { ManagedGroups } from "./labels.ts";
 import {
 	type BaselineChange,
 	baseline,
-	type Mapped,
+	googlePerson,
 	projection,
 	resource,
 	snapshot,
@@ -40,13 +46,21 @@ function birthday(row: Fields) {
 	return [year || "-", month, day].filter(Boolean).join("-");
 }
 
+const contactFields = ["emailAddresses", "phoneNumbers", "addresses", "urls"] as const;
+type ContactField = (typeof contactFields)[number];
+type Source = { row: number; work: boolean; index: number };
+export type GoogleContact = ImportedContact & { sources: Record<ContactField, Source[]> };
+
 export function googleContact(
 	remote: Remote,
 	position: number,
 	groups: ManagedGroups,
 	language: Preferences["language"],
 ) {
-	const contact = newContact(position);
+	const contact: GoogleContact = {
+		...newContact(position),
+		sources: { emailAddresses: [], phoneNumbers: [], addresses: [], urls: [] },
+	};
 	const { draft } = contact;
 	const rows = (key: string) => asArray(remote.fields[key]).map((row) => asRecord(row) ?? {});
 	const name = rows("names")[0] ?? {};
@@ -65,8 +79,8 @@ export function googleContact(
 		addRole(contact, value(org, "name"), value(org, "department"), value(org, "title"));
 	}
 	contact.roles = draft.identities.map(() => roleHistory());
-	for (const key of ["emailAddresses", "phoneNumbers", "addresses", "urls"] as const) {
-		for (const row of rows(key)) {
+	for (const key of contactFields) {
+		for (const [index, row] of rows(key).entries()) {
 			const { work, detail: item } = contactValue(key, row, language);
 			const point =
 				key === "addresses"
@@ -90,7 +104,9 @@ export function googleContact(
 					: detail(item.kind, item.value, item.label, item.extension);
 			if (!point.value.trim() && !point.valueLatin.trim()) continue;
 			const role = work && draft.identities[0];
-			(role ? role.contacts : draft.sharedContacts).push(point);
+			const list = role ? role.contacts : draft.sharedContacts;
+			contact.sources[key].push({ row: index, work: !!role, index: list.length });
+			list.push(point);
 		}
 	}
 	contact.note = rows("biographies")
@@ -112,43 +128,141 @@ export function googleContact(
 	return contact;
 }
 
-// Receive starts from the exact Google snapshot. For fields that still need a
-// send, use the same resend mechanism as a manual edit accepted in Review.
-// Only claim the primary role/nickname and matching contact values.
+function importedRole(
+	role: Identity | undefined,
+	source: GoogleContact["draft"]["identities"][number] | undefined,
+) {
+	if (!role || !source) return !role && !source;
+	return (
+		equal(role.organization?.name ?? { local: "", latin: "" }, source.organization) &&
+		equal(role.department, source.department) &&
+		equal(
+			role.titles.filter((t) => t.isCurrent).map((t) => t.title),
+			source.titles,
+		)
+	);
+}
+
+// The file importer can regroup work details, normalize phones and collapse
+// duplicates. Pair the saved details with the original rows via the preview's
+// converted points, before comparing anything in Google's representation.
+function contactAgreement(
+	key: ContactField,
+	contact: GoogleContact,
+	mine: Fields[],
+	current: Fields[],
+	ids: string[],
+	details: Map<string, Contact>,
+	region: Preferences["defaultRegion"],
+): BaselineChange {
+	const { draft } = contact;
+	const remote = pool(key, current, region);
+	// Reserve converted points before looking for normalized matches. A
+	// retained local number can share a value with an imported work number.
+	const paired = mine.map((row, i) => {
+		const saved = details.get(ids[i] ?? "");
+		if (!saved) return undefined;
+		for (const { row: index, work, index: position } of contact.sources[key]) {
+			const original = current[index];
+			if (!original || !remote.available.has(original) || work !== !!saved.identityId) continue;
+			const point = (work ? draft.identities[0]?.contacts : draft.sharedContacts)?.[position];
+			if (
+				!point ||
+				point.kind !== saved.kind ||
+				(point.label && point.label.trim() !== saved.label)
+			)
+				continue;
+			const text = key === "addresses" ? row.formattedValue : saved.value;
+			if (
+				(point.value.trim() || point.valueLatin.trim()) !== text ||
+				(point.extension && point.extension !== saved.extension)
+			)
+				continue;
+			remote.available.delete(original);
+			return original;
+		}
+		return undefined;
+	});
+	const carried: Carried = {};
+	const agreed: Fields[] = [];
+	for (const [i, row] of mine.entries()) {
+		const found = paired[i] ?? remote.take(row);
+		if (!found) continue;
+		carried[i] = parts(key, found);
+		agreed.push(paired[i] || same(key, found, row) ? row : carried[i]);
+	}
+	return equal(agreed, mine) ? { key, carried } : { key, carried, resend: agreed };
+}
+
 export function importBaseline(
-	person: Mapped,
+	person: PersonDetail,
+	contact: GoogleContact,
 	remote: Remote,
 	groups: ManagedGroups,
-	region: Preferences["defaultRegion"],
+	{ language, defaultRegion }: Preferences,
 ) {
-	const mapped = knownTags(person, groups);
+	const mapped = knownTags(googlePerson(person, language), groups);
 	const mine = projection(mapped, groups);
+	const { draft } = contact;
+	const primary =
+		person.identities.find((r) => r.isPrimary && r.isCurrent) ??
+		person.identities.find((r) => r.isCurrent);
+	const roles = person.identities;
+	const importedRoles =
+		roles.length === draft.identities.length &&
+		roles.every(
+			(r, i) =>
+				importedRole(r, draft.identities[i]) &&
+				r.isCurrent &&
+				!r.note &&
+				!r.startDate &&
+				!r.endDate &&
+				r.titles.every((t) => t.isCurrent),
+		);
+	const notes = [
+		importNote(contact, language).trim(),
+		importedRoles && needsRolesSummary(roles) ? rolesSummary(roles, exportLabels(language)) : "",
+	]
+		.filter(Boolean)
+		.join("\n\n");
+	const converted = {
+		names: equal(person.name, draft.person.name) && person.reading === draft.person.reading.trim(),
+		nicknames: person.nickname === draft.person.nickname.trim(),
+		organizations: importedRole(primary, draft.identities[0]),
+		biographies: (mine.biographies[0]?.value ?? "") === notes,
+	};
+	const details = new Map(
+		[...person.contacts, ...roles.flatMap((r) => r.contacts)].map((c) => [c.id, c]),
+	);
 	const changes: BaselineChange[] = fieldNames.map((key) => {
 		const current = snapshot(remote, key, groups);
 		if (key === "memberships") {
 			const ids = new Set(current.map(resource));
-			return mine[key].length === current.length && mine[key].every((row) => ids.has(resource(row)))
+			return groups.resources(mapped.tagIds).every((id) => ids.has(id))
 				? { key }
 				: { key, resend: current };
 		}
-		let before: Fields[];
 		if (
 			key === "organizations" ||
 			key === "nicknames" ||
 			key === "names" ||
 			key === "biographies"
 		) {
-			before = current.slice(0, 1);
-		} else {
-			const available = pool(key, current, region);
-			before = mine[key].map((row) => available.take(row)).filter((row) => row !== undefined);
-		}
-		if (
-			before.length === mine[key].length &&
-			before.every((row, i) => same(key, row, mine[key][i] ?? {}))
-		)
+			const before = current.slice(0, 1).map((row) => parts(key, row));
+			if (!converted[key]) return { key, resend: before };
+			if ((key === "organizations" || key === "nicknames") && before[0])
+				return { key, carried: { 0: before[0] } };
 			return { key };
-		return { key, resend: before.map((row) => parts(key, row)) };
+		}
+		return contactAgreement(
+			key,
+			contact,
+			mine[key],
+			current,
+			mapped.contactIds[key] ?? [],
+			details,
+			defaultRegion,
+		);
 	});
 	return baseline(mapped, remote, groups, undefined, changes);
 }

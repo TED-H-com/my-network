@@ -557,6 +557,18 @@ describe("Google commands", () => {
 		expect((await cli(["google", "status"], { env })).stdout).toContain(
 			`Pending Google import preview: 1 · ${importPreview.at}`,
 		);
+		mock().control.enqueue({ status: 400 });
+		const receive = start(["google", "receive", "--json"], { env });
+		receive.child.stdin.end();
+		const failed = await receive.done;
+		expect(failed.code).toBe(1);
+		expect(JSON.parse(failed.stdout)).toMatchObject({ error: "not_configured" });
+		expect((await cli(["google", "status"], { env })).stdout).not.toContain(
+			"Pending Google import preview",
+		);
+		expect(
+			JSON.parse((await cli(["google", "status", "--json"], { env })).stdout),
+		).not.toHaveProperty("importPreview");
 	});
 	it("counts open merged contacts in Google status text and JSON", async () => {
 		const env = await connectGoogle();

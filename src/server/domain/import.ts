@@ -85,15 +85,12 @@ export async function previewImport(
 		format,
 		encoding,
 		unmappedColumns,
-		contacts: await previewContacts(ctx, contacts),
+		contacts: await describeCandidates(ctx.db, await previewContacts(ctx, contacts)),
 	};
 }
 
-export async function previewContacts(
-	ctx: AppContext,
-	contacts: ImportedContact[],
-): Promise<ImportPreview["contacts"]> {
-	const { defaultRegion, language } = await readSetting(ctx.db, "preferences");
+export async function previewContacts(ctx: AppContext, contacts: ImportedContact[]) {
+	const { defaultRegion } = await readSetting(ctx.db, "preferences");
 	const first = new Map<string, number>();
 	const duplicates = new Map<number, number>();
 	const organizations = await importOrganizations(
@@ -120,7 +117,6 @@ export async function previewContacts(
 				{ defaultRegion },
 			)),
 		);
-	const ids = new Set<string>();
 	const summaries = [];
 	for (const [index, { contact, probe, organizationMatches }] of rows.entries()) {
 		const { position, draft, roles } = contact;
@@ -133,9 +129,8 @@ export async function previewContacts(
 				if (!duplicates.has(other)) duplicates.set(other, position);
 			}
 		}
-		const candidates = matches[index] ?? [];
-		for (const candidate of candidates) ids.add(candidate.personId);
 		summaries.push({
+			candidates: (matches[index] ?? []).map(({ personId, reasons }) => ({ personId, reasons })),
 			position,
 			summary: {
 				name: probe.name,
@@ -162,12 +157,28 @@ export async function previewContacts(
 			skipped: contact.skipped,
 		});
 	}
-	const people = await loadPersonSummaries(ctx.db, [...ids]);
-	const byId = new Map(people.map((p) => [p.id, p]));
-	return summaries.map((row, index) => ({
+	return summaries.map((row) => ({
 		...row,
 		duplicatePosition: duplicates.get(row.position) ?? null,
-		candidates: (matches[index] ?? []).flatMap(({ personId, reasons }) => {
+	}));
+}
+
+// Stored Google previews keep only the match and its reasons. Both import
+// screens show the current names and headlines of active candidates.
+type PreviewRow = ImportPreview["contacts"][number];
+export async function describeCandidates(
+	db: Queryable,
+	rows: (Omit<PreviewRow, "candidates"> & {
+		candidates: Pick<PersonCandidate, "personId" | "reasons">[];
+	})[],
+): Promise<ImportPreview["contacts"]> {
+	const { language } = await readSetting(db, "preferences");
+	const ids = new Set(rows.flatMap((row) => row.candidates.map((c) => c.personId)));
+	const people = await loadPersonSummaries(db, [...ids]);
+	const byId = new Map(people.map((p) => [p.id, p]));
+	return rows.map((row) => ({
+		...row,
+		candidates: row.candidates.flatMap(({ personId, reasons }) => {
 			const person = byId.get(personId);
 			if (person?.status !== "active") return [];
 			const prefer = language === "en" ? "latin" : "local";
@@ -196,7 +207,7 @@ const labels: Record<(typeof IMPORT_EXTRA_LABELS)[number], string> = {
 };
 const translatedLabels = new Map(Object.entries(labels));
 
-function importNote(contact: ImportedContact, language: UiLanguage) {
+export function importNote(contact: ImportedContact, language: UiLanguage) {
 	const extras = contact.extras.map(({ label, value }) => {
 		const name = language === "zh-TW" ? (translatedLabels.get(label) ?? label) : label;
 		return `${name}: ${value}`;

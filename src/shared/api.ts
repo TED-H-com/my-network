@@ -1263,7 +1263,7 @@ export const importReportSchema = z.object({
 		.array(
 			z.object({
 				position: importPosition,
-				reason: z.enum(["google_changed", "resource_linked", "person_linked"]),
+				reason: z.enum(["google_changed", "resource_linked", "person_linked", "person_stopped"]),
 			}),
 		)
 		.optional(),

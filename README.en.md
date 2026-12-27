@@ -336,9 +336,14 @@ Each saved person links to the original Google contact so later sends update it.
 already linked keeps their existing link. The report flags those merges and skips contacts linked or
 changed in Google since the preview. Preview again to see the latest values. Only labels managed by
 My Network become tags. Birthdays go into notes.
+The first manual or daily send leaves imported values unchanged in Google, even when names, phone
+numbers or notes look different here. It sends local differences such as a number kept in a merge.
 
 Only the owner can preview and apply in the web app. Google status in the CLI and MCP shows the pending
-count and preview time. Applying, replacing the preview, disconnecting or starting over clears it.
+count and preview time for the connected account. Applying, replacing the preview, losing access,
+switching accounts, disconnecting, starting over or restoring a backup clears it. The preview looks
+up active matches when opened. Permanently deleted people disappear from the choices, and the
+preview stores no copy of their names or job details.
 A Google CSV import does not establish links.
 
 **Take Google’s changes** applies unambiguous phone, email, website, nickname, reading and managed label
@@ -366,8 +371,10 @@ only entries that still match what My Network sent. It leaves Google edits and v
 
 My Network writes given, middle and family names, phonetic family name, prefix and suffix, the nickname value,
 and the primary organization’s name, department and title. It writes type and value for phones, email and URLs,
-type, formatted address and street for addresses, and the notes value as plain text. It keeps other Google
-details, including extra organizations and additional properties on matching contact values. When a name
+and the notes value as plain text. When writing an address, it sends the type and the whole text in
+both the formatted address and street fields, clearing old components such as city, postcode and country.
+Untouched addresses keep their structure. My Network keeps other Google details, including extra
+organizations and additional properties on matching contact values. When a name
 changes, Google rebuilds the full name from its parts.
 
 As long as the organization name matches, My Network sends only the parts you change here and keeps Google’s
