@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import {
+	aiUsageQuerySchema,
 	askRequestSchema,
 	organizationsQuerySchema,
 	peopleQuerySchema,
@@ -12,6 +13,7 @@ import { AppError, toErrorBody } from "../../shared/errors.ts";
 import { isId, isIsoDate, localDate, newId } from "../../shared/ids.ts";
 import type { TokenScope } from "../auth/tokens.ts";
 import type { AppContext } from "../context.ts";
+import { getAiUsage } from "../domain/ai-usage.ts";
 import { askPeople } from "../domain/ask.ts";
 import { getDashboard } from "../domain/dashboard.ts";
 import { getOrganization, listOrganizations } from "../domain/organizations.ts";
@@ -176,6 +178,14 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 		"List tags with their ids, categories and contact counts.",
 		z.strictObject(page),
 		async (input) => pageOf(await listTags(ctx.db), input),
+	);
+
+	tool(
+		"get_ai_usage",
+		"read",
+		"Show AI calls, tokens, limits and usage by purpose and model for a month (YYYY-MM, default current).",
+		aiUsageQuerySchema,
+		async (input) => getAiUsage(ctx, input.month),
 	);
 
 	tool(

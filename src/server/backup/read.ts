@@ -113,6 +113,7 @@ async function inspect(zip: ZipFile, full: boolean, signal?: AbortSignal): Promi
 	}
 	const manifest = parseManifest(JSON.parse(decoder.decode(Buffer.concat(buffers, length))));
 	if (
+		names.size !== manifest.tables.length + blobCount + 1 ||
 		manifest.tables.some(({ name }) => !names.has(`data/${name}.ndjson`)) ||
 		manifest.blobs.count !== blobCount ||
 		manifest.missingBlobs.some((key) => names.has(`blobs/${key}`))
@@ -157,6 +158,7 @@ function decodeRow(table: Table, line: Buffer): Record<string, unknown> {
 export async function* tableRows(archive: Archive, table: Table) {
 	const entry = archive.tables.get(table.name);
 	const expected = archive.manifest.tables.find((info) => info.name === table.name);
+	if (table.name === "ai_usage" && archive.manifest.schemaVersion === "0001_initial") return;
 	if (!entry || !expected) throw badRequest(`Missing table ${table.name}`);
 	const hash = createHash("sha256");
 	let rows = 0;

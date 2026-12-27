@@ -23,6 +23,9 @@ export interface StructuredRequest {
 	signal?: AbortSignal;
 }
 
+/** Report billable metadata even when a probe discards the answer or parsing fails. */
+export type UsageListener = (result: Pick<StructuredResponse, "model" | "usage">) => void;
+
 export interface StructuredResponse {
 	/** The parsed JSON answer. Callers validate it against their own schema. */
 	value: unknown;
@@ -44,9 +47,9 @@ export interface StructuredResponse {
 export interface StructuredLLM {
 	readonly provider: AiProvider;
 	readonly model: string;
-	generate(request: StructuredRequest): Promise<StructuredResponse>;
+	generate(request: StructuredRequest, onUsage?: UsageListener): Promise<StructuredResponse>;
 	/** The cheapest call that proves the key and the model both work. Throws like `generate`. */
-	probe(signal?: AbortSignal): Promise<void>;
+	probe(signal?: AbortSignal, onUsage?: UsageListener): Promise<void>;
 	/** Model ids this key can use, for the settings screen. */
 	listModels(signal?: AbortSignal): Promise<string[]>;
 }

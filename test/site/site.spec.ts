@@ -67,6 +67,7 @@ for (const language of ["zh-TW", "en"]) {
 			await expect(page).toHaveURL(/#screens$/);
 			await expect(page.getByRole("navigation")).toBeHidden();
 		}
+		await expect(page.getByText("get_ai_usage", { exact: true })).toBeVisible();
 		await expect(page.locator("#performance tbody tr")).toHaveCount(19);
 		const height = await page.evaluate<number>("document.documentElement.scrollHeight");
 		for (let y = 0; y < height; y += (page.viewportSize()?.height ?? 844) * 0.75) {

@@ -305,6 +305,26 @@ it("backs up privately, restores to a fresh installation and refuses to replace 
 	);
 });
 
+it("shows, sets and clears AI limits and validates usage months", async () => {
+	const limits = ["ai", "limits"];
+	expect((await cli(limits)).stdout).toContain("unlimited");
+	await cli([...limits, "--calls", "7", "--tokens", "1200", "--warning", "70"]);
+	await cli([...limits, "--calls", "clear"]);
+	const result = JSON.parse((await cli(["ai", "usage", "--month", "2026-01", "--json"])).stdout);
+	expect(result).toMatchObject({
+		month: "2026-01",
+		limits: { monthlyCalls: null, monthlyTokens: 1200, warningPercent: 70 },
+	});
+	expect((await cli(["ai", "usage"])).stdout).toContain("0 calls");
+	expect((await cli(["ai", "usage", "--month", "2026-14"], {}, 1)).stderr).toContain("YYYY-MM");
+	await cli([...limits, "--warning", "0"], {}, 1);
+	expect(JSON.parse((await cli([...limits, "--clear", "--json"])).stdout)).toEqual({
+		monthlyCalls: null,
+		monthlyTokens: null,
+		warningPercent: 80,
+	});
+});
+
 it("creates a missing data directory before doctor checks free space", async () => {
 	const dataDir = join(dir, "new", "data");
 	const { stdout } = await cli(["doctor"], { dataDir });
@@ -349,6 +369,9 @@ describe("AI commands", () => {
 		expect(result.stderr).toMatch(/billed call.*openai-compatible.*mock-gpt-small/);
 		expect(JSON.parse(result.stdout).totals).toMatchObject({ cases: 3, read: 3, failed: 0 });
 		expect(mock().control.requests).toHaveLength(3);
+		expect(JSON.parse((await cli(["ai", "usage", "--json"])).stdout).byPurpose).toContainEqual(
+			expect.objectContaining({ purpose: "eval", calls: 3 }),
+		);
 	});
 
 	it("checks a fresh installation and probes AI only when requested", async () => {
@@ -363,6 +386,9 @@ describe("AI commands", () => {
 		);
 		expect(probe.stderr).toContain("billed");
 		expect(mock().control.requests).toHaveLength(1);
+		expect(JSON.parse((await cli(["ai", "usage", "--json"])).stdout).byPurpose).toContainEqual(
+			expect.objectContaining({ purpose: "probe", calls: 1 }),
+		);
 		const failed = await cli(args, { env: { MYNETWORK_PORT: "invalid" } }, 1);
 		expect(JSON.parse(failed.stdout)).toContainEqual(
 			expect.objectContaining({ name: "configuration", status: "fail" }),

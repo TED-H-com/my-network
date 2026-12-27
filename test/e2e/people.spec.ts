@@ -482,3 +482,24 @@ test("confirmed card links, address and relationship survive editing", async ({
 	await expect(links).toHaveCount(2);
 	await layout(page);
 });
+
+test("AI search and tag suggestions explain the monthly quota", async ({ page, installation }) => {
+	const p = await seed(installation, "星光字詞");
+	const response = await installation.api.put("/api/settings/ai/limits", {
+		data: { monthlyCalls: 0, monthlyTokens: null, warningPercent: 80 },
+	});
+	expect(response.status()).toBe(200);
+	await page.goto("/people");
+	const list = page.getByRole("region", { name: "聯絡人", exact: true });
+	await list.getByRole("switch", { name: "用一句話找人" }).click();
+	await list.getByRole("searchbox").fill("星光字詞");
+	await button(list, "搜尋").click();
+	await button(page.getByRole("dialog"), "確認").click();
+	await expect(list.getByText(/本月 AI 額度已用完/)).toBeVisible();
+	await page.goto(`/people/${p.id}`);
+	await button(page, "AI 建議標籤").click();
+	await button(page.getByRole("dialog"), "確認").click();
+	await expect(page.getByText(/本月 AI 額度已用完/)).toBeVisible();
+	expect(installation.mock.control.requests).toHaveLength(0);
+	await layout(page);
+});

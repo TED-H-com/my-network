@@ -47,7 +47,7 @@ const manifestSchema = z.object({
 	appVersion: z.string().min(1),
 	createdAt: z.iso.datetime(),
 	schemaVersion: z.string().min(1),
-	tables: z.array(z.object({ name: z.string(), rows: count, sha256 })).length(BACKUP_TABLES.length),
+	tables: z.array(z.object({ name: z.string(), rows: count, sha256 })),
 	blobs: z.object({ count, bytes: count }),
 	missingBlobs: z.array(sha256),
 });
@@ -59,7 +59,12 @@ export function parseManifest(value: unknown): BackupManifest {
 	if (!parsed.success) throw badRequest("Invalid backup manifest");
 	const manifest = parsed.data;
 	const names = new Set(manifest.tables.map(({ name }) => name));
-	if (BACKUP_TABLES.some(({ name }) => !names.has(name))) {
+	// The initial release predates the ledger. Its other tables have identical columns.
+	const expected =
+		manifest.schemaVersion === "0001_initial"
+			? BACKUP_TABLES.filter((table) => table.name !== "ai_usage")
+			: BACKUP_TABLES;
+	if (manifest.tables.length !== expected.length || expected.some(({ name }) => !names.has(name))) {
 		throw badRequest("Unknown, duplicate or missing backup table");
 	}
 	if (new Set(manifest.missingBlobs).size !== manifest.missingBlobs.length) {

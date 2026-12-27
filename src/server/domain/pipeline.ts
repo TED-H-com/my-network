@@ -1,9 +1,9 @@
+import { AppError } from "../../shared/errors.ts";
 import { draftFromExtraction } from "../../shared/extraction.ts";
 import { describeFailure, formatFailure } from "../../shared/failure.ts";
 import { fullFrameQuad, type Quad } from "../../shared/geometry.ts";
 import { newId } from "../../shared/ids.ts";
 import type { CardSide } from "../../shared/vocab.ts";
-import { createStructuredLLM } from "../ai/factory.ts";
 import type { LlmImage } from "../ai/types.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
@@ -25,6 +25,7 @@ import {
 } from "../jobs/worker.ts";
 import { type DecodedCode, decodeCodes } from "../qr/decode.ts";
 import { parseQrPayload } from "../qr/payload.ts";
+import { meteredLLM } from "./ai-usage.ts";
 import {
 	CARD_JOBS,
 	cardJobKey,
@@ -416,7 +417,12 @@ async function turnFrontUpright(
 	await findPrintedFaces(ctx, cardId, front.id, cropped.bytes);
 }
 
-async function readCardJob(ctx: AppContext, payload: unknown, run: JobRun): Promise<unknown> {
+async function readCardJob(
+	ctx: AppContext,
+	payload: unknown,
+	run: JobRun,
+	evalOwner?: AppContext,
+): Promise<unknown> {
 	const { cardId, rev } = cardJobPayloadSchema.parse(payload);
 	const card = await cardAtRevision(ctx.db, cardId, rev);
 	if (card === null) return { skipped: "out_of_date" };
@@ -445,7 +451,10 @@ async function readCardJob(ctx: AppContext, payload: unknown, run: JobRun): Prom
 		}
 		const qr = await cardQrFacts(ctx.db, cardId);
 		const { language } = await readSetting(ctx.db, "preferences");
-		const llm = createStructuredLLM({ ...settings, timeoutMs: READ_TIMEOUT_MS });
+		const llm = meteredLLM(evalOwner ?? ctx, evalOwner ? "eval" : "card_read", {
+			...settings,
+			timeoutMs: READ_TIMEOUT_MS,
+		});
 		const reading = await readCard(llm, {
 			images,
 			language,
@@ -499,7 +508,12 @@ async function readCardJob(ctx: AppContext, payload: unknown, run: JobRun): Prom
 		// While another attempt is coming the card says so; after the last one it says why not.
 		const final = !isRetryable(error) || run.attempt >= run.maxAttempts;
 		await patchCard(ctx, cardId, rev, {
-			extraction_status: final ? "failed" : "running",
+			extraction_status:
+				error instanceof AppError && error.code === "quota_exceeded"
+					? "skipped"
+					: final
+						? "failed"
+						: "running",
 			extraction_error: formatFailure(describeFailure(error)),
 		});
 		throw error;
@@ -572,7 +586,10 @@ async function backfillFaces(ctx: AppContext, run: JobRun): Promise<unknown> {
 // Start, stop, and picking up after a restart
 // ---------------------------------------------------------------------------------------------
 
-export function cardJobHandlers(ctx: AppContext): {
+export function cardJobHandlers(
+	ctx: AppContext,
+	evalOwner?: AppContext,
+): {
 	pictures: Record<string, JobHandler>;
 	reading: Record<string, JobHandler>;
 } {
@@ -582,7 +599,7 @@ export function cardJobHandlers(ctx: AppContext): {
 			[CARD_JOBS.faces]: (_payload, run) => backfillFaces(ctx, run),
 		},
 		reading: {
-			[CARD_JOBS.read]: (payload, run) => readCardJob(ctx, payload, run),
+			[CARD_JOBS.read]: (payload, run) => readCardJob(ctx, payload, run, evalOwner),
 			// Tags asked of the provider wait on it as a reading does, and share its limit.
 			...tagJobHandlers(ctx),
 		},

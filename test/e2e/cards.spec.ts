@@ -511,3 +511,31 @@ test("capture accepts a dropped front image and offers the appropriate primary a
 	await button(page, "下一步").click();
 	await expect(page.getByRole("heading", { name: /名片背面/ })).toBeVisible();
 });
+
+test("a skipped card explains the quota in both languages and can be read again", async ({
+	page,
+	installation,
+}) => {
+	const limit = async (monthlyCalls: number) => {
+		const response = await installation.api.put("/api/settings/ai/limits", {
+			data: { monthlyCalls, monthlyTokens: null, warningPercent: 80 },
+		});
+		expect(response.status()).toBe(200);
+	};
+	await limit(0);
+	await start(page);
+	await button(page, "查看這張名片").click();
+	await expect(page.getByText(/已保留名片草稿/)).toBeVisible();
+	await expect(button(page, "重新辨識")).toBeEnabled();
+	await layout(page);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	await page.reload();
+	await expect(page.getByText(/Your draft is saved/)).toBeVisible();
+	expect(installation.mock.control.requests).toHaveLength(0);
+	await limit(1);
+	installation.mock.control.enqueue({ value: reading("示範") });
+	await button(page, "Read again").click();
+	await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
+	await expect(page.locator('input[value="林測試"]').first()).toBeVisible();
+	await layout(page);
+});
