@@ -88,7 +88,7 @@ export function contactDetail(person: PersonDetail, page: Page & { roleId?: stri
 	if (page.roleId !== undefined) {
 		const role = person.identities.find((item) => item.id === page.roleId);
 		if (!role) throw notFound("Role");
-		return { id, name, role: roleDetail(role, page) };
+		return { id, name, updatedAt: person.updatedAt, role: roleDetail(role, page) };
 	}
 	// One cursor advances the parallel lists. A long role has its own cursor for titles and details.
 	const roles = pageOf(person.identities, page);
@@ -98,6 +98,7 @@ export function contactDetail(person: PersonDetail, page: Page & { roleId?: stri
 	return {
 		id,
 		name,
+		updatedAt: person.updatedAt,
 		reading,
 		nickname,
 		status,

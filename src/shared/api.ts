@@ -716,6 +716,15 @@ export type MergeRequest = z.infer<typeof mergeRequestSchema>;
 export const mergeResultSchema = mergeRequestSchema.extend({ keptId: z.string() });
 export type MergeResult = z.infer<typeof mergeResultSchema>;
 
+export const roleBaseSchema = z.strictObject({ baseUpdatedAt: z.string().trim().min(1) });
+export const roleMergeSchema = roleBaseSchema.extend(mergeRequestSchema.shape);
+export const roleMergeResultSchema = mergeResultSchema.extend({
+	updatedAt: z.string(),
+	organizationsDiffer: z.boolean(),
+	organizationMerge: mergeResultSchema.nullable(),
+});
+export type RoleMergeResult = z.infer<typeof roleMergeResultSchema>;
+
 export const duplicateScanSchema = z.object({
 	scanned: z.int().nonnegative(),
 	opened: z.int().nonnegative(),

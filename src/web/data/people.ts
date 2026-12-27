@@ -70,6 +70,18 @@ export const peopleApi = {
 			personPath(id),
 			jsonBody("DELETE", api.deletePersonSchema.parse({ deleteCards })),
 		),
+	mergeRoles: (id: string, keptId: string, mergedId: string, baseUpdatedAt: string) =>
+		request(
+			`${rolePath(id, keptId)}/merge`,
+			api.roleMergeResultSchema,
+			jsonBody("POST", api.roleMergeSchema.parse({ mergedId, baseUpdatedAt })),
+		),
+	undoMergeRoles: (id: string, mergedId: string, baseUpdatedAt: string) =>
+		request(
+			`${rolePath(id, mergedId)}/unmerge`,
+			api.roleMergeResultSchema,
+			jsonBody("POST", api.roleBaseSchema.parse({ baseUpdatedAt })),
+		),
 	merge: (id: string, mergedId: string) =>
 		request(
 			`${personPath(id)}/merge`,

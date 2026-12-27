@@ -128,6 +128,7 @@ read, and you type the details yourself.
   feed (ICS) your phone calendar can subscribe to.
 - **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
   question you answer; merges are reversible.
+  On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
 - **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
   follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
   person from a photo of their face. Traditional and Simplified Chinese match in either direction without
@@ -309,6 +310,7 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 | `set_followup` | write | Set or clear the follow-up date and note |
 | `append_note` | write | Add a dated paragraph to a person's note |
 | `add_tags`, `remove_tags` | write | Add tags to (creating missing ones) or remove tags from the listed people |
+| `merge_roles`, `undo_merge_roles` | write | Merge two roles of one contact or undo the merge |
 | `create_contact` | write | Create a separate contact; never merges; duplicates become questions on the Review screen |
 
 ## Command line

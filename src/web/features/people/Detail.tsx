@@ -1,13 +1,23 @@
+import { useState } from "react";
 import { Link, useLocation } from "wouter";
 import { blobUrl } from "../../../shared/api.ts";
 import type { Contact, Identity, PersonCard, PersonDetail } from "../../../shared/model.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
-import { Badge, BilingualText, Button, Card, EmptyState, SectionHeader } from "../../ui/index.ts";
+import {
+	Badge,
+	BilingualText,
+	Button,
+	Card,
+	EmptyState,
+	Menu,
+	SectionHeader,
+} from "../../ui/index.ts";
 import { Actions, RedirectedPerson } from "./Actions.tsx";
 import { DigitalCard } from "./DigitalCard.tsx";
+import { MergeRole, RoleMergeNotice } from "./MergeRole.tsx";
 import { contactLink, earliest } from "./model.ts";
 import { Photos } from "./Photos.tsx";
-import { Loading, Name, Portrait, Problem, usePerson } from "./shared.tsx";
+import { Loading, Name, Portrait, Problem, useOnline, usePerson } from "./shared.tsx";
 import { Tags } from "./Tags.tsx";
 
 function CardWall({ cards }: { cards: PersonCard[] }) {
@@ -93,12 +103,21 @@ function Details({ contacts }: { contacts: Contact[] }) {
 	);
 }
 
-function Role({ person, role }: { person: PersonDetail; role: Identity }) {
+function Role({
+	person,
+	role,
+	merge,
+}: {
+	person: PersonDetail;
+	role: Identity;
+	merge: () => void;
+}) {
+	const online = useOnline();
 	const { language } = useLanguage();
 	const t = useT();
 	const cards = person.cards.filter((card) => role.cardIds.includes(card.id));
 	return (
-		<Card as="article" className="space-y-3" padding="sm">
+		<Card as="article" className="space-y-3 overflow-visible!" padding="sm">
 			<div className="flex flex-wrap items-center gap-2">
 				{role.organization && (
 					<>
@@ -115,6 +134,20 @@ function Role({ person, role }: { person: PersonDetail; role: Identity }) {
 				<Badge tone={role.isCurrent ? "success" : "warning"}>
 					{t(role.isCurrent ? "people.current" : "people.past")}
 				</Badge>
+				{person.identities.length > 1 && (
+					<Menu
+						className="ml-auto [&>[role=menu]]:w-64"
+						label={t("people.roleMenu")}
+						items={[
+							{
+								id: "merge-role",
+								label: t("people.mergeRole"),
+								disabled: !online,
+								onSelect: merge,
+							},
+						]}
+					/>
+				)}
 			</div>
 			{(role.startDate || role.endDate) && (
 				<p className="text-sm text-ink-secondary">
@@ -188,6 +221,7 @@ function Relationship({ person }: { person: PersonDetail }) {
 
 export function Detail({ id }: { id: string }) {
 	const result = usePerson(id);
+	const [moving, setMoving] = useState<{ person: PersonDetail; role: Identity } | null>(null);
 	const t = useT();
 	const [, go] = useLocation();
 	const person = result.data;
@@ -223,12 +257,19 @@ export function Detail({ id }: { id: string }) {
 				<Problem error={result.error} retry={result.refetch} />
 				<Actions person={person} />
 			</div>
+			{moving && <MergeRole {...moving} close={() => setMoving(null)} />}
+			<RoleMergeNotice person={person} />
 			{person.identities.length > 0 && (
 				<section>
 					<SectionHeader title={t("people.identities")} count={person.identities.length} />
 					<div className="space-y-3">
 						{person.identities.map((role) => (
-							<Role key={role.id} person={person} role={role} />
+							<Role
+								key={role.id}
+								person={person}
+								role={role}
+								merge={() => setMoving({ person, role })}
+							/>
 						))}
 					</div>
 				</section>

@@ -6,6 +6,7 @@ import {
 	askRequestSchema,
 	organizationsQuerySchema,
 	peopleQuerySchema,
+	roleBaseSchema,
 	tagSaveSchema,
 } from "../../shared/api.ts";
 import { followupEditSchema, personEditSchema } from "../../shared/edit.ts";
@@ -16,6 +17,7 @@ import type { AppContext } from "../context.ts";
 import { getAiUsage } from "../domain/ai-usage.ts";
 import { askPeople } from "../domain/ask.ts";
 import { getDashboard } from "../domain/dashboard.ts";
+import { mergeIdentities, undoMergeIdentities } from "../domain/merge.ts";
 import { getOrganization, listOrganizations } from "../domain/organizations.ts";
 import { getPerson, listPeople, markContacted, preferredScript } from "../domain/people.ts";
 import { listTags, tagPeople } from "../domain/tags.ts";
@@ -210,6 +212,24 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 				people: peoplePage(answer.people),
 			};
 		},
+	);
+
+	tool(
+		"merge_roles",
+		"write",
+		"Merge two roles of one contact after owner confirmation. Use role ids and updatedAt as baseUpdatedAt from get_contact. The kept role retains its organization. Any organizationMerge returned is a separate option.",
+		roleBaseSchema.extend({ personId: id, keptId: id, mergedId: id }),
+		async ({ personId, keptId, mergedId, baseUpdatedAt }) =>
+			mergeIdentities(ctx, personId, keptId, mergedId, actor, baseUpdatedAt),
+	);
+
+	tool(
+		"undo_merge_roles",
+		"write",
+		"Undo a role merge using the mergedId and updatedAt (as baseUpdatedAt) from merge_roles. Refuses if the roles changed.",
+		roleBaseSchema.extend({ personId: id, mergedId: id }),
+		async ({ personId, mergedId, baseUpdatedAt }) =>
+			undoMergeIdentities(ctx, personId, mergedId, actor, baseUpdatedAt),
 	);
 
 	tool(

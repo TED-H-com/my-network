@@ -12,6 +12,7 @@ import {
 	mergeResultSchema,
 	organizationListSchema,
 	personListSchema,
+	roleMergeResultSchema,
 	type ServerEvent,
 	selfSchema,
 	tagSuggestionOutcomeSchema,
@@ -291,6 +292,34 @@ describe("people over HTTP", () => {
 		}
 	});
 
+	it("merges roles with a write token and checks the base before merge and owner undo", async () => {
+		const p = await create();
+		const keptId = p.identities[0]?.id;
+		const mergedId = p.identities[1]?.id;
+		const roles = `/${p.id}/identities`;
+		const merge = `${roles}/${keptId}/merge`;
+		const undo = `${roles}/${mergedId}/unmerge`;
+		const { ctx } = runtime;
+		const { token } = await createApiToken(ctx.db, ctx.now().toISOString(), {
+			scope: "write",
+			name: "role editor",
+		});
+		expect((await post(merge, { mergedId })).status).toBe(400);
+		expect((await post(merge, { mergedId, baseUpdatedAt: "old" })).status).toBe(409);
+		const response = await client.anonymous(root + merge, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+			body: JSON.stringify({ mergedId, baseUpdatedAt: p.updatedAt }),
+		});
+		expect(response.status).toBe(200);
+		const result = roleMergeResultSchema.parse(await response.json());
+		expect(result).toMatchObject({ keptId, mergedId, organizationsDiffer: true });
+		expect((await get(p.id)).identities).toHaveLength(1);
+		expect((await post(undo, { baseUpdatedAt: p.updatedAt })).status).toBe(409);
+		expect((await post(undo, { baseUpdatedAt: result.updatedAt })).status).toBe(200);
+		expect((await get(p.id)).identities).toEqual(p.identities);
+	});
+
 	const actions = ["contacted", "archive", "restore", "merge", "unmerge", "tag-suggestions"];
 	const save = { edit: person({ latin: "Missing" }), baseUpdatedAt: null };
 	it("returns 404 on unknown records", async () => {
@@ -331,6 +360,8 @@ describe("people over HTTP", () => {
 			["PUT", path],
 			["DELETE", path],
 			["POST", `${root}/duplicates/scan`],
+			["POST", `${path}/identities/x/merge`],
+			["POST", `${path}/identities/x/unmerge`],
 			...actions.map((action) => ["POST", `${path}/${action}`] as const),
 		] as const) {
 			const response = await client.anonymous(url, { method, headers });

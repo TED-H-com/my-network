@@ -37,6 +37,8 @@ export const titleEditSchema = z.object({
 });
 export type TitleEdit = z.infer<typeof titleEditSchema>;
 
+export const ROLE_LIMITS = { titles: 50, contacts: 100, cards: 500 } as const;
+
 export const identityEditSchema = z.object({
 	id: z.string().nullable(),
 	/** Existing organisation to attach to. When null, `organization` is matched by name or created. */
@@ -49,10 +51,10 @@ export const identityEditSchema = z.object({
 	startDate: dateOrNull,
 	endDate: dateOrNull,
 	note: text(4000),
-	titles: z.array(titleEditSchema).max(50),
-	contacts: z.array(contactEditSchema).max(100),
+	titles: z.array(titleEditSchema).max(ROLE_LIMITS.titles),
+	contacts: z.array(contactEditSchema).max(ROLE_LIMITS.contacts),
 	/** Cards of this person that show this role. A card may show several roles. */
-	cardIds: z.array(z.string()).max(500),
+	cardIds: z.array(z.string()).max(ROLE_LIMITS.cards),
 });
 export type IdentityEdit = z.infer<typeof identityEditSchema>;
 
