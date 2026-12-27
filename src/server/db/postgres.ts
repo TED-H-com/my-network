@@ -244,30 +244,32 @@ class SchemaIntrospector implements DatabaseIntrospector {
 
 /**
  * Advisory locks are numbered per database. One schema is one installation, and its migrations
- * take a session lock before their transaction takes the ordinary writer lock.
+ * take their own lock before the ordinary writer lock.
  */
 function lockKey(purpose: "writer" | "migration", schema: string): bigint {
 	return createHash("sha256").update(`my-network ${purpose} ${schema}`).digest().readBigInt64BE(0);
 }
 
-/** Keep Kysely's one-hour wait and session lock, scoped to the schema it migrates. */
+/**
+ * Kysely reserves one client connection, calls acquire, then starts one transaction for the
+ * history read and all migrations (Postgres supports transactional DDL). A transaction pooler
+ * can switch backends before BEGIN and again before release. Mark the client for the driver
+ * instead of asking either of those backends to own a lock.
+ */
+const migrationConnections = new WeakSet<DatabaseConnection>();
+
 class SchemaPostgresAdapter extends PostgresAdapter {
-	readonly #key: bigint;
-
-	constructor(schema: string) {
-		super();
-		this.#key = lockKey("migration", schema);
-	}
-
 	override async acquireMigrationLock(db: Kysely<unknown>): Promise<void> {
-		await sql`
-			with set_timeout as (select set_config('lock_timeout', '1h', true))
-			select pg_advisory_lock(${this.#key}) from set_timeout
-		`.execute(db);
+		await db.getExecutor().provideConnection(async (connection) => {
+			migrationConnections.add(connection);
+		});
 	}
 
 	override async releaseMigrationLock(db: Kysely<unknown>): Promise<void> {
-		await sql`select pg_advisory_unlock(${this.#key})`.execute(db);
+		// COMMIT or ROLLBACK already released both locks. Drop the mark in case no transaction took it.
+		await db.getExecutor().provideConnection(async (connection) => {
+			migrationConnections.delete(connection);
+		});
 	}
 }
 
@@ -294,26 +296,33 @@ class SchemaPostgresAdapter extends PostgresAdapter {
  */
 class SerialTransactionsDriver extends PostgresDriver {
 	readonly #lock: CompiledQuery;
+	readonly #migrationLock: CompiledQuery;
 
 	constructor(config: PostgresDialectConfig, schema: string) {
 		super(config);
 		this.#lock = CompiledQuery.raw(
 			`select pg_advisory_xact_lock('${lockKey("writer", schema)}'::bigint), set_config('extra_float_digits', '${EXACT_FLOATS}', true)`,
 		);
+		this.#migrationLock = CompiledQuery.raw(`
+			with set_timeout as (select set_config('lock_timeout', '1h', true))
+			select pg_advisory_xact_lock('${lockKey("migration", schema)}'::bigint) from set_timeout
+		`);
 	}
 
 	override async beginTransaction(
 		connection: DatabaseConnection,
 		settings: TransactionSettings,
 	): Promise<void> {
+		const migrating = migrationConnections.delete(connection);
 		const readOnly = settings.accessMode === "read only";
-		await super.beginTransaction(
-			connection,
-			readOnly && !settings.isolationLevel
-				? { ...settings, isolationLevel: "repeatable read" }
-				: settings,
-		);
+		// Read history on a fresh snapshot after waiting for the previous migration to commit.
+		if (migrating) settings = { ...settings, isolationLevel: "read committed" };
+		else if (readOnly && !settings.isolationLevel) {
+			settings = { ...settings, isolationLevel: "repeatable read" };
+		}
+		await super.beginTransaction(connection, settings);
 		try {
+			if (migrating) await connection.executeQuery(this.#migrationLock);
 			await connection.executeQuery(readOnly ? exactLocalFloats : this.#lock);
 		} catch (error) {
 			// The caller only rolls back what it knows has begun, and this has.
@@ -345,7 +354,7 @@ export class SchemaPostgresDialect extends PostgresDialect {
 	}
 
 	override createAdapter(): PostgresAdapter {
-		return new SchemaPostgresAdapter(this.#schema);
+		return new SchemaPostgresAdapter();
 	}
 
 	override createDriver(): Driver {
