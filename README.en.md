@@ -174,6 +174,10 @@ The server warms up OpenCV in a single worker thread as soon as it starts listen
 card outlines and corrects perspective in order, leaving the HTTP event loop free to handle requests.
 Sharp decodes and encodes images asynchronously.
 
+At startup and periodically, the server checks for missing jobs. It rechecks each card before
+queuing work so a photo or reading that just finished is left alone. If a job ended but the card
+is still waiting, the server marks that step as failed so you can retry it.
+
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
 a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Uploads are limited to 25 MiB per request
 (`MYNETWORK_MAX_UPLOAD_MB`, 1–200). See [Performance](#performance) for current import timings and the

@@ -34,7 +34,8 @@ import type { AppContext } from "../context.ts";
 import type { ModelFile } from "../face/models.ts";
 import { createFaceProvision } from "../face/provision.ts";
 import { generateScene } from "../imaging/synthetic.ts";
-import { CARD_JOBS } from "./card-queue.ts";
+import { createJobWorker } from "../jobs/worker.ts";
+import { CARD_JOBS, cardJobKey } from "./card-queue.ts";
 import {
 	adjustCardImage,
 	countUnreadCards,
@@ -1087,6 +1088,95 @@ describe("the work on a captured card", () => {
 			extractionStatus: "skipped",
 			draftSource: "qr",
 		});
+	});
+
+	/** Pause after listing candidates. For a read, the prepare list is empty and comes first. */
+	async function reconcileAcross(kind: "prepare" | "read", finish: () => Promise<void>) {
+		let lists = 0;
+		const listed = new Hold((query) => {
+			if (!readsTable("card")(query)) return false;
+			lists += 1;
+			return lists === (kind === "prepare" ? 1 : 2);
+		});
+		const checking = reconcileCards({ ...ctx, db: ctx.db.withPlugin(listed) });
+		await listed.reached;
+		try {
+			await finish();
+		} finally {
+			listed.release();
+		}
+		expect(await checking).toEqual({ prepare: 0, read: 0, failed: 0, faces: false });
+	}
+
+	it.each([1, 4])(
+		"keeps one job per key when the worker finishes a batch of %i during reconciliation",
+		async (count) => {
+			const running = await open({}, false);
+			const front = await deskPhoto();
+			const ids: string[] = [];
+			for (let i = 0; i < count; i++) ids.push((await createCard(ctx, { front })).id);
+
+			await reconcileAcross("prepare", () => running.idle());
+
+			const rows = await ctx.db.selectFrom("job").select("dedupe_key").execute();
+			const keys = ids.flatMap((id) => [cardJobKey("prepare", id, 0), cardJobKey("read", id, 0)]);
+			expect(rows.map((row) => row.dedupe_key).sort()).toEqual(keys.sort());
+			for (const id of ids) {
+				expect(await getCard(ctx.db, id)).toMatchObject({ processStatus: "ready" });
+			}
+		},
+	);
+
+	it("does not queue a second read when the reading finishes during reconciliation", async () => {
+		const running = await open(aiEnv(), false);
+		mock().control.enqueue({ value: reading() });
+		const card = await createCard(ctx, { front: await deskPhoto() });
+		await createJobWorker(ctx, cardJobHandlers(ctx).pictures).idle();
+
+		await reconcileAcross("read", () => running.idle());
+
+		expect(await getCard(ctx.db, card.id)).toMatchObject({ extractionStatus: "done" });
+		expect((await jobs()).filter((job) => job.kind === CARD_JOBS.read)).toHaveLength(1);
+		expect(mock().control.requests).toHaveLength(1);
+	});
+
+	it("ignores a lost job for pictures replaced during reconciliation", async () => {
+		await open({}, false);
+		const card = await createCard(ctx, { front: await deskPhoto() });
+		await ctx.db.deleteFrom("job").execute();
+		const retake = await deskPhoto(4);
+		await reconcileAcross("prepare", () => setCardSide(ctx, card.id, "front", retake, "owner"));
+		expect(await ctx.db.selectFrom("job").select("dedupe_key").execute()).toEqual([
+			{ dedupe_key: cardJobKey("prepare", card.id, 1) },
+		]);
+	});
+
+	it.each(["prepare", "read"] as const)(
+		"reports unfinished %s work whose exact job is already done without repeating it",
+		async (kind) => {
+			const running = await open({}, false);
+			const card = await createCard(ctx, { front: await deskPhoto() });
+			await running.idle();
+			const status = kind === "prepare" ? "process_status" : "extraction_status";
+			await ctx.db.updateTable("card").set(status, "running").execute();
+
+			expect(await reconcileCards(ctx)).toEqual({ prepare: 0, read: 0, failed: 1, faces: false });
+			const detail = await getCardDetail(ctx.db, card.id);
+			expect(kind === "prepare" ? detail.processStatus : detail.extractionStatus).toBe("failed");
+			expect(await jobs()).toHaveLength(2);
+		},
+	);
+
+	it("recovers a missing read after preparation has finished", async () => {
+		const running = await open({}, false);
+		const card = await createCard(ctx, { front: await deskPhoto() });
+		await createJobWorker(ctx, cardJobHandlers(ctx).pictures).idle();
+		await ctx.db.deleteFrom("job").where("kind", "=", CARD_JOBS.read).execute();
+
+		expect(await reconcileCards(ctx)).toEqual({ prepare: 0, read: 1, failed: 0, faces: false });
+		await running.idle();
+		expect(await getCard(ctx.db, card.id)).toMatchObject({ extractionStatus: "skipped" });
+		expect(await jobs()).toHaveLength(2);
 	});
 
 	it("repairs a card whose job was lost, and reports one whose job was given up", async () => {
