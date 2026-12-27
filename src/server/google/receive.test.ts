@@ -1749,3 +1749,162 @@ it("receives a Google title and additional employer after sending a local depart
 	expect(JSON.stringify(payload.received?.after)).toContain("East");
 	expect(JSON.stringify(payload.received)).not.toContain("Sales");
 });
+
+it("remembers matching edits through token expiry and a later Google change", async () => {
+	const { ctx, first, patch, google, control } = await setup(
+		person(
+			{ latin: "Taylor" },
+			{
+				contacts: [contact("mobile", "0912-111-222")],
+				identities: [identity({ latin: "Studio" }, [{ latin: "Lead" }])],
+				note: "Met at Expo",
+			},
+		),
+	);
+	const edit = editFromDetail(first);
+	const mobile = edit.contacts[0];
+	const title = edit.identities[0]?.titles[0];
+	expect.assert(mobile && title);
+	mobile.value = "0933-777-888";
+	title.title.latin = "Director";
+	edit.name.latin = "Taylor Wu";
+	edit.nickname = "Tay";
+	edit.note = "Met at Expo 2026";
+	await savePerson(ctx, first.id, { edit, baseUpdatedAt: first.updatedAt }, "owner");
+	const fields = {
+		names: [{ givenName: "Taylor", familyName: "Wu", displayName: "Taylor Wu" }],
+		phoneNumbers: [
+			{
+				type: "Mobile",
+				value: "+886933777888",
+				formattedType: "Mobile",
+				canonicalForm: "+886933777888",
+				metadata: { primary: true },
+			},
+		],
+		organizations: [{ name: "Studio", title: "Director" }],
+		nicknames: [{ value: "Tay" }],
+		biographies: [{ value: "Met at Expo 2026" }],
+	};
+	const { person: copy } = patch(fields);
+	expect(await receive()).toMatchObject({ changed: 0 });
+	expect(await send()).toMatchObject({ conflicts: 0, updated: 1 });
+	expect(control.requests.some((r) => r.path.endsWith("batchUpdateContacts"))).toBe(false);
+	const saved = JSON.parse((await links())[0]?.baseline_json ?? "{}");
+	for (const [key, google] of Object.entries(fields))
+		expect(saved[key]).toMatchObject({ google, updateTime: copy.metadata.sources[0]?.updateTime });
+	google.ageToken((await state()).syncToken ?? "");
+	expect(await receive()).toMatchObject({ changed: 0 });
+	expect(await open()).toEqual([]);
+	expect(await send()).toMatchObject({ unchanged: 1, skipped: 0 });
+	patch({ emailAddresses: [{ type: "Work", value: "tay@example.com" }] });
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const { action, payload } = await question();
+	expect(action).toBe("google_update");
+	expect(Object.keys(payload.received?.before ?? {})).toEqual(["emails"]);
+	expect(Object.keys(payload.received?.after ?? {})).toEqual(["emails"]);
+	expect(payload.received?.manual).toEqual([]);
+});
+
+it("closes a note matched by hand as reverted and keeps it closed after send and full read", async () => {
+	const { ctx, first, patch, google } = await setup();
+	patch({ biographies: [{ value: "Met at Expo" }] });
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const { id, payload } = await question();
+	expect(payload.received?.manual).toEqual(["notes"]);
+	await savePerson(
+		ctx,
+		first.id,
+		{
+			edit: { ...editFromDetail(first), note: "Met at Expo" },
+			baseUpdatedAt: first.updatedAt,
+		},
+		"owner",
+	);
+	google.ageToken((await state()).syncToken ?? "");
+	expect(await receive()).toMatchObject({ changed: 0 });
+	expect(await getReviewRow(ctx.db, id)).toMatchObject({
+		status: "dismissed",
+		resolution_json: JSON.stringify({ reason: "reverted" }),
+	});
+	expect(await send()).toMatchObject({ updated: 1, skipped: 0 });
+	google.ageToken((await state()).syncToken ?? "");
+	expect(await receive()).toMatchObject({ changed: 0 });
+	expect(await open()).toEqual([]);
+	expect(await send()).toMatchObject({ unchanged: 1, skipped: 0 });
+});
+
+it("replays a phone relabel in place and a removal while only the Google addition stays pending", async () => {
+	const { ctx, first, patch, link } = await setup(
+		person(
+			{ latin: "Taylor" },
+			{
+				contacts: ["0912-111-222", "0911-555-666", "0922-333-444"].map((v) => contact("mobile", v)),
+			},
+		),
+	);
+	const edit = editFromDetail(first);
+	const [relabel, matching] = edit.contacts;
+	expect.assert(relabel && matching);
+	relabel.label = "Desk";
+	matching.value = "0933-777-888";
+	edit.contacts.pop();
+	await savePerson(ctx, first.id, { edit, baseUpdatedAt: first.updatedAt }, "owner");
+	const prior = JSON.parse(link.baseline_json).phoneNumbers;
+	const [old, , removed] = prior.google;
+	const agreed = { type: "Mobile", value: "+886933777888" };
+	const extra = { type: "Work", value: "+886955999111" };
+	patch({ phoneNumbers: [old, agreed, removed, extra] });
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	const saved = JSON.parse((await links())[0]?.baseline_json ?? "{}").phoneNumbers;
+	expect(saved.google).toEqual([{ ...old, type: "Desk" }, agreed]);
+	expect(saved.updateTime).toBe(prior.updateTime);
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const { payload } = await question();
+	expect(payload.received?.before).toEqual({ phones: { entries: [] } });
+	expect(payload.received?.after).toEqual({ phones: { entries: [], added: [extra] } });
+	expect(payload.received?.manual).toEqual([]);
+});
+
+it("receives only the extra occurrence beside a matching phone edit", async () => {
+	const { ctx, first, patch } = await setup(
+		person({ latin: "Taylor" }, { contacts: [contact("mobile", "0912-111-222")] }),
+	);
+	const edit = editFromDetail(first);
+	const mobile = edit.contacts[0];
+	expect.assert(mobile);
+	mobile.value = "0933-777-888";
+	await savePerson(ctx, first.id, { edit, baseUpdatedAt: first.updatedAt }, "owner");
+	const row = { type: "Mobile", value: "+886933777888" };
+	patch({ phoneNumbers: [row, row] });
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const { payload } = await question();
+	expect(payload.received?.before).toEqual({ phones: { entries: [] } });
+	expect(payload.received?.after).toEqual({ phones: { entries: [], added: [row] } });
+	expect(payload.received?.manual).toEqual([]);
+});
+
+it("leaves only the Google title pending when a matching department needs no write", async () => {
+	const { ctx, first, patch, control } = await setup(
+		person(
+			{ latin: "Taylor" },
+			{ identities: [identity({ latin: "Studio" }, [{ latin: "Lead" }])] },
+		),
+	);
+	const edit = editFromDetail(first);
+	const role = edit.identities[0];
+	expect.assert(role);
+	role.department.latin = "Sales";
+	await savePerson(ctx, first.id, { edit, baseUpdatedAt: first.updatedAt }, "owner");
+	patch({ organizations: [{ name: "Studio", title: "Director", department: "Sales" }] });
+	expect(await send()).toMatchObject({ conflicts: 0 });
+	expect(control.requests.some((r) => r.path.endsWith("batchUpdateContacts"))).toBe(false);
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const { payload } = await question();
+	expect(payload.received?.before.organization).toEqual({
+		entries: [{ name: "Studio", title: "Lead" }],
+	});
+	expect(payload.received?.after.organization).toEqual({
+		entries: [{ name: "Studio", title: "Director" }],
+	});
+});

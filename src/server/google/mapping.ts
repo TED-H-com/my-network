@@ -13,9 +13,11 @@ import { googleFields } from "../export/csv.ts";
 import { type ExportLanguage, exportLabels } from "../export/labels.ts";
 import {
 	type Carried,
+	type Copies,
 	entryChanges,
 	findPrimary,
 	type Kept,
+	matchingGoogle,
 	owned,
 	type Pair,
 	parts,
@@ -537,18 +539,26 @@ function resendCarried(key: Field, stored: Agreement, resend: Rows) {
 	return carried;
 }
 
-// Replay just our writes on the last agreed Google copy. A batch echoes
-// unrelated rows and even untouched columns of a job. Neither a successful
-// echo nor a send with no write is consent to those Google changes.
+// Replay our writes on the agreement including edits already made on
+// both sides. An echoed sibling or untouched job column is still pending.
 function pendingGoogle(
 	key: Exclude<Field, "memberships">,
-	before: Pick<Agreement, "google" | "updateTime"> & { carried?: Carried | undefined },
+	before: Copies & Pick<Agreement, "updateTime">,
+	mapped: Mapped,
 	current: Rows,
 	pairs: Pair[],
 	carried?: Carried,
 ) {
 	if (equal(before.google, current)) return;
-	const google = [...before.google];
+	const agreed = matchingGoogle(key, before, mapped.fields[key], current, mapped.contactIds[key]);
+	if (equal(agreed, current)) return;
+	const google = [...agreed];
+	// primaryParts can agree a matching department even when nothing
+	// needs writing and the title still needs review.
+	if (key === "organizations" && carried?.[0] && before.carried?.[0]) {
+		const job = findPrimary(key, before.carried[0], google);
+		if (job) google[google.indexOf(job)] = { ...job, ...carried[0] };
+	}
 	for (const { next, found } of pairs) {
 		if (!found) {
 			if (next) google.push(next);
@@ -558,11 +568,8 @@ function pendingGoogle(
 			key === "names" || key === "biographies"
 				? 0
 				: google.findIndex((row) => same(key, row, found));
-		if (key === "organizations" && next && carried?.[0]) {
-			const old = before.carried?.[0];
-			const job = old && findPrimary(key, old, google);
-			if (job) google[google.indexOf(job)] = { ...job, ...carried[0] };
-		} else if (index >= 0) {
+		if (key === "organizations" && next && carried?.[0]) continue;
+		if (index >= 0) {
 			if (next) google[index] = next;
 			else google.splice(index, 1);
 		}
@@ -650,6 +657,7 @@ export function compare(
 			const pending = pendingGoogle(
 				key,
 				before,
+				mapped,
 				current,
 				change && "pairs" in change ? change.pairs : [],
 				carried,

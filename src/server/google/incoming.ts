@@ -10,7 +10,15 @@ import {
 import type { GoogleValues } from "../../shared/google.ts";
 import { splitExtension } from "../../shared/phone.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
-import { contactKey, findPrimary, type Pair, parts, pool, same } from "./entries.ts";
+import {
+	contactKey,
+	findPrimary,
+	matchingGoogle,
+	type Pair,
+	parts,
+	pool,
+	same,
+} from "./entries.ts";
 import { type Field, type Fields, fieldNames, reviewKeys } from "./fields.ts";
 import type { ManagedGroups } from "./labels.ts";
 import {
@@ -398,16 +406,14 @@ export function incomingChanges(
 			if (!takeLabels(prior, current, groups, edit, received)) continue;
 			resend = current;
 		} else {
-			const pairs = pairsFor(key, prior, current, mapped, region);
-			// A matching edit (including a completed language rewrite) is
-			// already in the desired form. Leave its bookkeeping to compare.
-			if (
-				!verified?.missing &&
-				(here || prior.language !== mapped.language) &&
-				current.length === mine[key].length &&
-				current.every((row, i) => same(key, row, mine[key][i] ?? {}))
-			)
-				continue;
+			// Leave matching edits to compare, but still show unrelated
+			// Google changes in the same field.
+			const google =
+				!verified?.missing && (here || prior.language !== mapped.language)
+					? matchingGoogle(key, prior, mine[key], current, mapped.contactIds[key])
+					: prior.google;
+			if (equal(google, current)) continue;
+			const pairs = pairsFor(key, { ...prior, google }, current, mapped, region);
 			const changed = pairs.filter((pair) => !differences(key, [pair]).mine.orderOnly);
 			if (!changed.length) continue;
 			const name = reviewKeys[key];
