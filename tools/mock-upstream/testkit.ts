@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import { afterAll, beforeAll, beforeEach } from "vitest";
 import { renderTestCard } from "../../test/helpers/images.ts";
-import { type MockUpstream, startMockUpstream } from "./server.ts";
+import { type MockControl, type MockUpstream, startMockUpstream } from "./server.ts";
 
 /** Fixtures and small helpers for tests that talk to the mock upstream. Not used at run time. */
 
@@ -114,4 +114,9 @@ export async function waitFor(condition: () => boolean, timeoutMs = 5000): Promi
 		if (Date.now() > deadline) throw new Error("The awaited condition did not come true in time.");
 		await new Promise((resolve) => setTimeout(resolve, 2));
 	}
+}
+
+/** Wait until the named request is on record and blocked on control.release(name). */
+export async function held(control: MockControl, name: string): Promise<void> {
+	await waitFor(() => control.requests.some((request) => request.hold === name));
 }
