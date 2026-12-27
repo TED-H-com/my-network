@@ -149,6 +149,7 @@ const EXACT_FLOATS = "3";
  * its sixteenth digit.
  */
 const exactFloats = CompiledQuery.raw(`set extra_float_digits = ${EXACT_FLOATS}`);
+const exactLocalFloats = CompiledQuery.raw(`set local extra_float_digits = ${EXACT_FLOATS}`);
 
 interface ColumnRow {
 	table: string;
@@ -249,26 +250,25 @@ function writerLockKey(schema: string): bigint {
 }
 
 /**
- * Makes the transactions of one installation take turns, as SQLite does.
+ * Makes the writers of one installation take turns, as SQLite does.
  *
- * SQLite runs one transaction at a time, and everything above this layer was written, and is
+ * SQLite runs one writer at a time, and everything above this layer was written, and is
  * tested, on that: a transaction reads, decides and writes, and nothing changes in between.
  * Postgres lets transactions run side by side, and at its default isolation each statement sees
  * what others have committed since the last one. Two requests that both read "no passphrase
  * yet" would then both set one; two that both read revision 3 of a card would both make it 4.
  *
- * So every transaction first takes one lock per installation, held until it commits or rolls
- * back and shared by every process that uses the schema. Single statements outside a transaction
- * do not take it: they are atomic by themselves, and the job queue lives on that.
+ * Every transaction that can write takes one lock per installation until commit or rollback.
+ * Explicit read-only snapshots can run alongside writers. Single statements outside a transaction
+ * are atomic by themselves, and the job queue lives on that.
  *
  * It is a transaction-level advisory lock, which also works through a pooler in transaction
  * mode. A transaction that asked for a snapshot (repeatable read, serializable) gets its snapshot
  * when it starts to wait; should the transaction it waited for have changed a row it then writes,
  * Postgres fails it with a serialization error instead of letting it overwrite.
  *
- * The same statement asks for exact fractions for as long as the transaction lasts, whatever the
- * session it runs in was told: a backup is read in a transaction, and has to be exact wherever
- * it is taken.
+ * Both paths ask for exact fractions for as long as the transaction lasts, whatever the
+ * session it runs in was told. A backup has to be exact wherever it is taken.
  */
 class SerialTransactionsDriver extends PostgresDriver {
 	readonly #lock: CompiledQuery;
@@ -284,9 +284,15 @@ class SerialTransactionsDriver extends PostgresDriver {
 		connection: DatabaseConnection,
 		settings: TransactionSettings,
 	): Promise<void> {
-		await super.beginTransaction(connection, settings);
+		const readOnly = settings.accessMode === "read only";
+		await super.beginTransaction(
+			connection,
+			readOnly && !settings.isolationLevel
+				? { ...settings, isolationLevel: "repeatable read" }
+				: settings,
+		);
 		try {
-			await connection.executeQuery(this.#lock);
+			await connection.executeQuery(readOnly ? exactLocalFloats : this.#lock);
 		} catch (error) {
 			// The caller only rolls back what it knows has begun, and this has.
 			await connection.executeQuery(CompiledQuery.raw("rollback"));
@@ -296,7 +302,7 @@ class SerialTransactionsDriver extends PostgresDriver {
 }
 
 /**
- * Kysely's Postgres dialect for one installation in one schema: its transactions take turns, its
+ * Kysely's Postgres dialect for one installation in one schema: its writers take turns, its
  * connections hand fractions over exactly, and it describes that schema only.
  */
 export class SchemaPostgresDialect extends PostgresDialect {

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { badRequest } from "../../shared/errors.ts";
 import type { BlobStore } from "../blobs/store.ts";
-import type { Db, Tx } from "../db/schema.ts";
+import type { DatabaseHandle } from "../db/connect.ts";
+import type { Tx } from "../db/schema.ts";
 
 export const MAX_LINE = 64 * 1024 ** 2;
 export const MAX_BLOB = 256 * 1024 ** 2;
@@ -10,7 +11,7 @@ export const MAX_ENTRIES = 2_000_000;
 export const MAX_MANIFEST = 144 * 1024 ** 2;
 
 export interface BackupSource {
-	db: Db;
+	withSnapshot: DatabaseHandle["withSnapshot"];
 	blobs: BlobStore;
 }
 

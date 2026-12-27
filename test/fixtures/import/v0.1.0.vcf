@@ -1,0 +1,28 @@
+BEGIN:VCARD
+VERSION:4.0
+PRODID:-//My Network//0.1.0//EN
+UID:urn:uuid:01912345-6789-7abc-8123-456789abcdef
+REV:20260501T010203Z
+FN;ALTID=1;LANGUAGE=en:David Wang
+FN;ALTID=1;LANGUAGE=zh:王大明
+N;ALTID=2;LANGUAGE=en;SORT-AS="Wang":Wang;David;;;
+N;ALTID=2;LANGUAGE=zh;SORT-AS="Wang":王大明;;;;
+X-PHONETIC-LAST-NAME:Wang
+NICKNAME:@Dave
+item1.ORG;ALTID=3;LANGUAGE=en;PREF=1:Example Co.;R&D
+item1.ORG;ALTID=3;LANGUAGE=zh;PREF=1:範例科技;研發
+item1.TITLE;ALTID=5;LANGUAGE=en;PREF=1:Manager
+item1.TITLE;ALTID=5;LANGUAGE=zh;PREF=1:經理
+item1.TEL;VALUE=uri;TYPE=WORK,VOICE;X-PRINTED="02 12345678":tel:+8862123456
+ 78
+item1.X-ABLabel:ext. 42
+item1.TEL;VALUE=uri;TYPE=WORK,FAX;X-STATUS=RETIRED:tel:55567
+item1.TITLE;ALTID=4;LANGUAGE=en;X-CURRENT=FALSE:Assistant
+item1.TITLE;ALTID=4;LANGUAGE=zh;X-CURRENT=FALSE:助理
+personal1.IMPP;X-SERVICE-TYPE=wechat;X-HANDLE="@test":weixin://dl/chat?test
+personal1.X-ABLabel:Home
+CATEGORIES:朋友
+NOTE:=1\, "two"\n三\n\n+886212345678 ext. 42\n\nLast contacted: 2025-02-02
+ \nNext follow-up: 2026-01-15\nFollow-up note: Call\nRole period (Example C
+ o.): 2023-01-01 to present\nRole note (Example Co.): Board
+END:VCARD

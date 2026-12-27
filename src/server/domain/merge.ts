@@ -6,13 +6,19 @@ import type { AppContext } from "../context.ts";
 import type {
 	ContactPointTable,
 	IdentityTable,
-	IdentityTitleTable,
 	OrganizationTable,
 	PersonTable,
 	Queryable,
 } from "../db/schema.ts";
-import { chunk } from "../db/util.ts";
+import { chunk, startupTransaction } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
+import {
+	foldRole,
+	type IdentityMergeRecord,
+	readRole,
+	restoreRoles,
+	sameTitle,
+} from "./identity-merge.ts";
 import { organizationSearchText } from "./organizations.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
@@ -111,18 +117,6 @@ async function loadPerson(db: Queryable, id: string): Promise<PersonTable> {
 }
 
 const sameText = (a: string, b: string) => matchKey(a) !== "" && matchKey(a) === matchKey(b);
-const differs = (a: string, b: string) =>
-	matchKey(a) !== "" && matchKey(b) !== "" && matchKey(a) !== matchKey(b);
-
-/** Same text in one script and no contradiction in the other. */
-function sameTitle(a: IdentityTitleTable, b: IdentityTitleTable): boolean {
-	return (
-		(sameText(a.title_local, b.title_local) || sameText(a.title_latin, b.title_latin)) &&
-		!differs(a.title_local, b.title_local) &&
-		!differs(a.title_latin, b.title_latin)
-	);
-}
-
 const isVoiceLine = (kind: ContactPointTable["kind"]) => kind === "mobile" || kind === "phone";
 
 /** The same detail filed twice. The same number with another extension is another desk. */
@@ -896,4 +890,110 @@ export async function undoMergeOrganizations(
 		});
 		return { keptId };
 	});
+}
+
+type RoleContext = Pick<AppContext, "db" | "now" | "events">;
+
+async function changeRoles(
+	ctx: RoleContext,
+	personId: string,
+	mergedId: string,
+	actor: string,
+	baseUpdatedAt: string | undefined,
+	keptId?: string,
+) {
+	const result = await startupTransaction(ctx.db, async (tx) => {
+		const person = await loadPerson(tx, personId);
+		if (
+			person.status === "merged" ||
+			(baseUpdatedAt !== undefined && person.updated_at !== baseUpdatedAt)
+		) {
+			throw new AppError("conflict", "This person changed. Reload before merging or undoing.", {
+				details: { updatedAt: person.updated_at },
+			});
+		}
+		const at = new Date(
+			Math.max(ctx.now().getTime(), Date.parse(person.updated_at) + 1),
+		).toISOString();
+		const action = keptId === undefined ? "unmerge_identity" : "merge_identity";
+		let record: IdentityMergeRecord;
+		if (keptId !== undefined) {
+			const kept = await readRole(tx, personId, keptId);
+			const merged = await readRole(tx, personId, mergedId);
+			await foldRole(tx, kept, merged, at);
+			record = { version: 1, kept, merged, after: await readRole(tx, personId, keptId) };
+		} else {
+			// The merge marker indexes the role id. Keep the private snapshots on
+			// the person entry so permanent deletion erases them with the person.
+			const last = await tx
+				.selectFrom("change_log as marker")
+				.innerJoin("change_log as change", "change.group_id", "marker.group_id")
+				.select(["change.after_json", "change.action"])
+				.where("marker.entity_type", "=", "merge")
+				.where("marker.entity_id", "=", mergedId)
+				.where("change.entity_type", "=", "person")
+				.where("change.entity_id", "=", personId)
+				.where("change.action", "in", ["merge_identity", "unmerge_identity"])
+				.orderBy("change.id", "desc")
+				.executeTakeFirst();
+			if (last?.action !== "merge_identity" || last.after_json === null) {
+				throw new AppError("conflict", "There is no role merge to undo for this person.");
+			}
+			record = JSON.parse(last.after_json) as IdentityMergeRecord;
+			await restoreRoles(tx, personId, mergedId, record);
+		}
+		await tx
+			.updateTable("person")
+			.set({ ...nameKeys(person), updated_at: at })
+			.where("id", "=", personId)
+			.execute();
+		await refreshPersonSearch(tx, personId);
+		const change = { actor, groupId: newId(), action };
+		await recordChange(tx, at, { ...change, entityType: "merge", entityId: mergedId });
+		const pair = { keptId: record.kept.identity.id, mergedId };
+		await recordChange(tx, at, {
+			...change,
+			entityType: "person",
+			entityId: personId,
+			after: keptId === undefined ? pair : record,
+		});
+		// A kept role without an organisation takes the other one's, so only two set and
+		// different organisations differ.
+		const keptOrg = record.kept.identity.organization_id;
+		const otherOrg = record.merged.identity.organization_id;
+		const organizations =
+			keptOrg !== null && otherOrg !== null && keptOrg !== otherOrg
+				? { keptId: keptOrg, mergedId: otherOrg }
+				: null;
+		return {
+			...pair,
+			updatedAt: at,
+			organizationsDiffer: organizations !== null,
+			organizationMerge: keptId !== undefined ? organizations : null,
+		};
+	});
+	ctx.events.publish({ type: "person", personId });
+	return result;
+}
+
+export async function mergeIdentities(
+	ctx: RoleContext,
+	personId: string,
+	keptId: string,
+	mergedId: string,
+	actor: string,
+	baseUpdatedAt?: string,
+) {
+	if (keptId === mergedId) throw new AppError("bad_request", "A role cannot be merged into itself");
+	return changeRoles(ctx, personId, mergedId, actor, baseUpdatedAt, keptId);
+}
+
+export async function undoMergeIdentities(
+	ctx: RoleContext,
+	personId: string,
+	mergedId: string,
+	actor: string,
+	baseUpdatedAt?: string,
+) {
+	return changeRoles(ctx, personId, mergedId, actor, baseUpdatedAt);
 }

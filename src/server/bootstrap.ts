@@ -50,65 +50,72 @@ export async function createRuntime(
 	overrides: RuntimeOverrides = {},
 ): Promise<AppRuntime> {
 	await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
-	const database = await (overrides.database?.() ?? openDatabase(config));
+	const masterKey = loadOrCreateMasterKey(config);
 	const log = overrides.log ?? createLogger(config.logLevel);
 	const now = overrides.now ?? (() => new Date());
-	try {
-		if (!overrides.inspectSearchKeys) await ensureSearchKeys(database.db, now, log);
-	} catch (error) {
-		await database.close();
-		throw new AppError("internal", "Could not refresh search keys", { cause: error });
-	}
-	const blobs =
-		overrides.blobs ??
-		(config.backend === "supabase" && config.supabase !== null
-			? new SupabaseBlobStore(config.supabase)
-			: new FsBlobStore(join(config.dataDir, "blobs")));
-	const events = createEventBus();
-	const faceModels =
-		overrides.faceModels ??
-		(overrides.faces === undefined
-			? createFaceProvision({ modelDir: config.modelDir, mode: config.faceModels, log })
-			: fixedFaceProvision(overrides.faces, config.modelDir));
-	// The settings page shows the state of the models, download progress included.
-	faceModels.onChange(() => events.publish({ type: "system" }));
-	const imaging = createImagingWorker();
-	const closeTasks: (() => Promise<void>)[] = [imaging.close];
-	const ctx: AppContext = {
-		config,
-		db: database.db,
-		dialect: database.dialect,
-		databaseLocation: database.location,
-		withStaging: database.withStaging,
-		blobs,
-		imaging,
-		get faces() {
-			return faceModels.engine;
-		},
-		faceModels,
-		events,
-		masterKey: loadOrCreateMasterKey(config),
-		log,
-		now,
-		onClose(task) {
-			closeTasks.push(task);
-		},
-	};
-	return {
-		ctx,
-		database,
-		async close() {
+	// Register each resource as soon as we own it. A failed start unwinds the same
+	// stack as a normal shutdown, even if one of the close methods fails.
+	const closeTasks = new AsyncDisposableStack();
+	const close = () => closeTasks.disposeAsync();
+	function onClose(task: () => Promise<void>) {
+		closeTasks.defer(async () => {
 			try {
-				const results = await Promise.allSettled(closeTasks.splice(0).map((task) => task()));
-				for (const result of results) {
-					if (result.status === "rejected") {
-						log.warn("clean-up before closing failed", { error: result.reason });
-					}
-				}
-				await faceModels.close();
-			} finally {
-				await database.close();
+				await task();
+			} catch (error) {
+				log.warn("clean-up before closing failed", { error });
 			}
-		},
-	};
+		});
+	}
+
+	const database = await (overrides.database?.() ?? openDatabase(config));
+	closeTasks.defer(() => database.close());
+	try {
+		if (!overrides.inspectSearchKeys) {
+			await ensureSearchKeys(database.db, now, log).catch((cause: unknown) => {
+				throw new AppError("internal", "Could not refresh search keys", { cause });
+			});
+		}
+		const blobs: BlobStore =
+			overrides.blobs ??
+			(config.backend === "supabase" && config.supabase !== null
+				? new SupabaseBlobStore(config.supabase)
+				: new FsBlobStore(join(config.dataDir, "blobs")));
+		if (blobs.close) closeTasks.defer(blobs.close.bind(blobs));
+		const events = createEventBus();
+		const faceModels =
+			overrides.faceModels ??
+			(overrides.faces === undefined
+				? createFaceProvision({ modelDir: config.modelDir, mode: config.faceModels, log })
+				: fixedFaceProvision(overrides.faces, config.modelDir));
+		closeTasks.defer(() => faceModels.close());
+		// The settings page shows the state of the models, download progress included.
+		faceModels.onChange(() => events.publish({ type: "system" }));
+		const imaging = createImagingWorker();
+		onClose(imaging.close);
+		const ctx: AppContext = {
+			config,
+			db: database.db,
+			dialect: database.dialect,
+			databaseLocation: database.location,
+			withSnapshot: database.withSnapshot,
+			withStaging: database.withStaging,
+			blobs,
+			imaging,
+			get faces() {
+				return faceModels.engine;
+			},
+			faceModels,
+			events,
+			masterKey,
+			log,
+			now,
+			onClose,
+		};
+		return { ctx, database, close };
+	} catch (error) {
+		await close().catch((cause: unknown) => {
+			log.warn("could not close a resource after startup failed", { error: cause });
+		});
+		throw error;
+	}
 }

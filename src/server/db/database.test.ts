@@ -320,6 +320,9 @@ describe.skipIf(TEST_PG_URL === null)("a Postgres server set to print fifteen di
 			await sql`set extra_float_digits = 0`.execute(connection);
 			expect(await scoreIn(connection)).toBe(0.829999983310699);
 			expect(await connection.transaction().execute(scoreIn)).toBe(score);
+			expect(await connection.transaction().setAccessMode("read only").execute(scoreIn)).toBe(
+				score,
+			);
 		});
 	});
 });

@@ -1,13 +1,10 @@
 import { createRequire } from "node:module";
 import { isMainThread, parentPort } from "node:worker_threads";
-import type * as cv from "@techstark/opencv-js";
 import { AppError, toErrorBody } from "../../shared/errors.ts";
-
 import { runOperation } from "./cv-operations.ts";
 import type { Reply, Request } from "./protocol.ts";
+import type { Cv } from "./types.ts";
 
-export type Mat = cv.Mat;
-export type Cv = typeof cv;
 if (isMainThread) throw new AppError("internal", "OpenCV requires a worker thread");
 type Module = Cv & {
 	then?: (ready: (runtime: Cv) => void, reject: (cause: unknown) => void) => void;

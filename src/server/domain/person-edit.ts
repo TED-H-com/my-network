@@ -24,6 +24,7 @@ import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
 import { ensureTag } from "./tags.ts";
 
 export interface ApplyOptions {
+	nativeImport?: boolean;
 	actor: string;
 	/** What the owner did, for the change log: create, update, confirm_card, restore, import, merge. */
 	action: string;
@@ -75,7 +76,7 @@ function cleanTitle(title: TitleEdit): TitleEdit | null {
 const present = <T>(value: T | null): value is T => value !== null;
 
 /** Trims text and drops rows that carry nothing, without touching what the owner typed. */
-export function cleanPersonEdit(edit: PersonEdit): PersonEdit {
+export function cleanPersonEdit(edit: PersonEdit, keepEmptyRoles = false): PersonEdit {
 	const identities = edit.identities
 		.map(
 			(identity): IdentityEdit => ({
@@ -90,6 +91,7 @@ export function cleanPersonEdit(edit: PersonEdit): PersonEdit {
 		)
 		.filter(
 			(identity) =>
+				keepEmptyRoles ||
 				identity.id !== null ||
 				identity.organizationId !== null ||
 				identity.organization.local !== "" ||
@@ -245,8 +247,8 @@ export function titleValues(title: TitleEdit, identityId: string, order: number,
 	} satisfies Partial<IdentityTitleTable>;
 }
 
-export function preparePersonEdit(input: PersonEdit) {
-	const edit = cleanPersonEdit(input);
+export function preparePersonEdit(input: PersonEdit, keepEmptyRoles = false) {
+	const edit = cleanPersonEdit(input, keepEmptyRoles);
 	assertHasSubstance(edit);
 	assertUniqueIds(edit);
 
@@ -330,7 +332,7 @@ export async function applyPersonEdit(
 	input: PersonEdit,
 	options: ApplyOptions,
 ): Promise<ApplyResult> {
-	const edit = preparePersonEdit(input);
+	const edit = preparePersonEdit(input, options.nativeImport);
 	const groupId = options.groupId ?? newId();
 	const change = { groupId, actor: options.actor };
 	const sourceCardId = options.sourceCardId ?? null;
@@ -498,6 +500,7 @@ export async function applyPersonEdit(
 				identity.organization,
 				identity.organizationKind,
 				change,
+				options.nativeImport,
 			);
 		}
 

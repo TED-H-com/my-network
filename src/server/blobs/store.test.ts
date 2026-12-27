@@ -4,12 +4,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { removeBuckets, supabaseAdmin, TEST_SUPABASE } from "../../../test/helpers/supabase.ts";
 import { AppError } from "../../shared/errors.ts";
 import { migrateToLatest, openSqlite } from "../db/connect.ts";
+import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
 import { createLogger } from "../log.ts";
+import { saveBlob } from "./blobs.ts";
 import { type BlobStore, FsBlobStore, sha256Hex } from "./store.ts";
 import { SupabaseBlobStore } from "./supabase.ts";
 
@@ -103,6 +105,25 @@ describe.each(places)("$name", ({ open }) => {
 		await store.delete(key);
 		expect(await store.exists(key)).toBe(false);
 		await expect(store.get(key)).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("replaces an object swept after a duplicate upload", async () => {
+		const runtime = await createTestRuntime({}, { blobs: store });
+		try {
+			const { ctx } = runtime;
+			const picture = { bytes: randomBytes(1024), mime: "image/jpeg" };
+			const key = await saveBlob({ ...ctx, now: () => new Date(0) }, ctx.db, picture);
+			const put = store.put.bind(store);
+			using uploads = vi.spyOn(store, "put").mockImplementationOnce(async (...args) => {
+				await put(...args);
+				await sweepUnreferencedBlobs(ctx);
+			});
+			expect(await saveBlob(ctx, ctx.db, picture)).toBe(key);
+			expect(uploads).toHaveBeenCalledTimes(2);
+			expect((await store.get(key)).equals(picture.bytes)).toBe(true);
+		} finally {
+			await runtime.dispose();
+		}
 	});
 
 	it("refuses keys that are not SHA-256 hex, so a key can never escape the root", async () => {

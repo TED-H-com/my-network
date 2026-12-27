@@ -283,6 +283,7 @@ function contactEdit(
 		isSelf: false,
 		defaultRegion,
 		aiTagKeys: new Set(),
+		importedPoints: contact.native,
 	});
 	applyRoles(contact, base, outcome);
 	const { edit } = outcome;
@@ -298,7 +299,7 @@ function contactEdit(
 		edit.nextFollowupDate = contact.nextFollowupDate;
 		edit.nextFollowupNote = contact.nextFollowupNote;
 	}
-	addTags(edit, contact.tags, tags);
+	if (!draft.tags.length) addTags(edit, contact.tags, tags);
 	const validated = personEditSchema.safeParse(edit);
 	if (!validated.success) {
 		const issue = validated.error.issues[0];
@@ -329,6 +330,7 @@ async function saveContact(
 			const saved = await applyPersonEdit(tx, now.toISOString(), personId, edit, {
 				actor,
 				action: "import",
+				nativeImport: !!contact.native,
 				defaultRegion: preferences.defaultRegion,
 			});
 			return { contact, ...saved };
@@ -361,10 +363,11 @@ async function saveNewContacts(
 				try {
 					const edit = preparePersonEdit(
 						contactEdit(contact, null, preferences, known, now, ctx.config.timeZone),
+						!!contact.native,
 					);
 					const tags = resolveImportTags(edit, known, pending, at);
 					const personId = newId();
-					people.push({ edit, tags, personId });
+					people.push({ edit, tags, personId, native: !!contact.native });
 					results.push({ contact, personId, created: true });
 				} catch (error) {
 					results.push({ contact, error });

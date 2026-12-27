@@ -447,10 +447,10 @@ test("a manual AI fallback searches literally and tag suggestions stay in review
 	expect(installation.mock.control.requests).toHaveLength(2);
 });
 
-test("confirmed card links, address and relationship survive editing", async ({
-	installation,
-	page,
-}) => {
+async function confirmedPerson(
+	installation: Installation,
+	extra: ReturnType<typeof draftIdentity>[] = [],
+) {
 	const name = "試驗人員";
 	const organization = "名片試驗所";
 	const upload = await installation.api.post("/api/cards", {
@@ -470,6 +470,7 @@ test("confirmed card links, address and relationship survive editing", async ({
 				draftIdentity({ local: organization }, [{ local: "工程師" }], {
 					contacts: [cardContact("address", address)],
 				}),
+				...extra,
 			]),
 			personId: null,
 			baseUpdatedAt: null,
@@ -484,6 +485,102 @@ test("confirmed card links, address and relationship survive editing", async ({
 	});
 	expect(confirmed.ok(), await confirmed.text()).toBeTruthy();
 	const result = confirmResultSchema.parse(await confirmed.json());
+	return { result, card };
+}
+
+test("a role menu previews a card and organization difference, merges and undoes after reload", async ({
+	installation,
+	page,
+}) => {
+	const { result, card } = await confirmedPerson(installation, [
+		draftIdentity({ latin: "Card Lab" }, [{ latin: "Engineer" }]),
+	]);
+	const path = `/people/${result.personId}`;
+	const original = personDetailSchema.parse(
+		await (await installation.api.get(`/api${path}`)).json(),
+	);
+	const kept = original.identities.find((r) => r.organization?.name.latin === "Card Lab");
+	if (!kept) throw new Error("Expected the second role");
+	await page.goto(path);
+	const detail = page.getByRole("region", { name: "聯絡人詳情" });
+	const roles = detail.getByRole("article");
+	await expect(roles).toHaveCount(2);
+	await button(roles.filter({ hasText: "名片試驗所" }), "身分操作").click();
+	await page.getByRole("menuitem", { name: "併入另一個身分…" }).click();
+	const dialog = page.getByRole("dialog");
+	await expect(button(dialog, "確認合併")).toBeDisabled();
+	await dialog.getByLabel("要保留的身分").selectOption(kept.id);
+	await expect(dialog.getByText(/組織不同.*Card Lab/)).toBeVisible();
+	await expect(dialog.getByText("工程師 · 現任", { exact: true })).toBeVisible();
+	await expect(dialog.getByText(new RegExp(address))).toBeVisible();
+	await expect(dialog.getByText(/名片 1.*測試交流會/)).toBeVisible();
+	await layout(page);
+	await button(dialog, "確認合併").click();
+	await expect(roles).toHaveCount(1);
+	await expect(roles).toContainText("工程師");
+	await expect(roles.getByRole("link", { name: /名片 1/ })).toHaveAttribute(
+		"href",
+		`/cards/${card.id}`,
+	);
+	await expect(detail.getByRole("link", { name: "合併組織" })).toHaveAttribute(
+		"href",
+		`/organizations/${kept.organization?.id}`,
+	);
+	await layout(page);
+	await page.reload();
+	await button(detail, "取消合併").click();
+	await button(dialog, "確認").click();
+	await expect(roles).toHaveCount(2);
+	await expect(page).toHaveURL(path);
+	await layout(page);
+	expect(
+		personDetailSchema.parse(await (await installation.api.get(`/api${path}`)).json()).identities,
+	).toEqual(original.identities);
+});
+
+test("an English role preview refuses a stale confirmation", async ({ installation, page }) => {
+	await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+	const save = await installation.api.post("/api/people", {
+		data: {
+			edit: person(
+				{ latin: "Jo Chen" },
+				{
+					identities: [
+						identity({ latin: "Acorn" }, [{ latin: "Editor" }]),
+						identity({ latin: "Acorn" }, [{ latin: "Publisher" }]),
+					],
+				},
+			),
+			baseUpdatedAt: null,
+		},
+	});
+	const saved = personDetailSchema.parse(await save.json());
+	const kept = saved.identities[1];
+	if (!kept) throw new Error("Expected a second role");
+	await page.goto(`/people/${saved.id}`);
+	await button(page.getByRole("article").filter({ hasText: "Editor" }), "Role actions").click();
+	await layout(page);
+	await page.getByRole("menuitem", { name: "Merge into another role…" }).click();
+	const dialog = page.getByRole("dialog");
+	await dialog.getByLabel("Role to keep").selectOption(kept.id);
+	await expect(dialog.getByText("Editor · Current", { exact: true })).toBeVisible();
+	await expect(dialog.getByText(/organizations differ/)).toHaveCount(0);
+	await layout(page);
+	const changed = await installation.api.post(`/api/people/${saved.id}/contacted`, {
+		data: { date: "2024-01-01" },
+	});
+	expect(changed.ok()).toBeTruthy();
+	await button(dialog, "Confirm merge").click();
+	await expect(dialog.getByRole("alert")).toContainText("The record changed");
+	await expect(page.getByRole("article")).toHaveCount(2);
+	await layout(page);
+});
+
+test("confirmed card links, address and relationship survive editing", async ({
+	installation,
+	page,
+}) => {
+	const { result, card } = await confirmedPerson(installation);
 	await page.goto(`/people/${result.personId}`);
 	const links = page.getByRole("link", { name: /名片 1/ });
 	await expect(links).toHaveCount(2);

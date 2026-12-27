@@ -1,7 +1,7 @@
 import { bilingual } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import type { ContactKind } from "../../shared/vocab.ts";
-import { CSV_HEADERS } from "../export/csv.ts";
+import { CSV_HEADERS, LEGACY_CSV_HEADERS } from "../export/csv.ts";
 import { googleRow, outlookRow } from "./address-books.ts";
 import {
 	addDetail,
@@ -137,7 +137,11 @@ const googleGroup =
 	/^(?:e-?mail|phone|address|website|organization|event|relation|custom field) \d+ - /;
 
 function identify(keys: string[], headers: string[]): ImportFormat {
-	if (keys.length === CSV_HEADERS.length && CSV_HEADERS.every((k, i) => k === keys[i]))
+	if (
+		[CSV_HEADERS, LEGACY_CSV_HEADERS].some(
+			(columns) => keys.length === columns.length && columns.every((k, i) => k === keys[i]),
+		)
+	)
 		return "my-network-csv";
 	if (
 		keys.some(
@@ -275,7 +279,7 @@ export function readCsv(text: string, accept: (contact: ImportedContact) => void
 	const keys = headers.map((h) => h.trim().toLowerCase());
 	const format = identify(keys, headers);
 	if (format === "my-network-csv") {
-		readNetworkRows(rows, accept);
+		readNetworkRows(rows, keys.length === CSV_HEADERS.length, accept);
 		return { format, unmappedColumns: [] };
 	}
 	const fields = genericFields(keys);
@@ -307,7 +311,7 @@ export function readCsv(text: string, accept: (contact: ImportedContact) => void
 				const value = row[index] ?? "";
 				return googleTemplate ? undoPrefix(value) : value;
 			};
-			if (format === "google-csv") googleRow(contact, get, groups);
+			if (format === "google-csv") googleRow(contact, get, groups, googleTemplate);
 			else outlookRow(contact, get);
 		}
 		contact.roles = contact.draft.identities.map(roleHistory);

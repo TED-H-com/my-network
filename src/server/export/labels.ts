@@ -14,6 +14,7 @@ export interface ExportLabels {
 	cardNote: string;
 	rolePeriod: string;
 	roleNote: string;
+	department: string;
 	primaryRole: string;
 	otherRole: string;
 	pastRole: string;
@@ -39,6 +40,7 @@ export const EXPORT_LABELS: Record<ExportLanguage, ExportLabels> = {
 		cardNote: "名片備註",
 		rolePeriod: "任職期間",
 		roleNote: "身份備註",
+		department: "部門",
 		primaryRole: "主要身份",
 		otherRole: "其他身份",
 		pastRole: "過去身份",
@@ -62,6 +64,7 @@ export const EXPORT_LABELS: Record<ExportLanguage, ExportLabels> = {
 		cardNote: "Card note",
 		rolePeriod: "Role period",
 		roleNote: "Role note",
+		department: "Department",
 		primaryRole: "Primary identity",
 		otherRole: "Other identity",
 		pastRole: "Past identity",

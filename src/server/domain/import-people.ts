@@ -16,6 +16,7 @@ import type {
 } from "../db/schema.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
 import { changeRow } from "./changelog.ts";
+import { tagKey } from "./confirm.ts";
 import { type ChangeContext, fillOrganization, newOrganization } from "./organizations.ts";
 import { personFields, personSearchText, snapshotFromRows } from "./people-read.ts";
 import { contactValues, identityValues, personValues, titleValues } from "./person-edit.ts";
@@ -31,10 +32,16 @@ export async function importTags(db: Tx, names: string[]) {
 			.execute(),
 	);
 	// Prefer the oldest spelling when the same name exists in several categories.
-	return new Map<string, Tag>(existing.reverse().map((t) => [t.name_key, t]));
+	const tags = new Map<string, Tag>();
+	for (const tag of existing.reverse()) {
+		tags.set(tag.name_key, tag);
+		tags.set(tagKey(tag.category, tag.name), tag);
+	}
+	return tags;
 }
 
-// File tags have no category. Remember a new spelling only once the entire contact is valid.
+// Native tags have a category. Address books choose the oldest spelling by name alone.
+// Remember a new spelling only once the entire contact is valid.
 export function resolveImportTags(
 	edit: PersonEdit,
 	known: Map<string, Tag>,
@@ -43,12 +50,13 @@ export function resolveImportTags(
 ): PersonTag[] {
 	for (const tag of edit.tags) validTagName(tag.name);
 	return edit.tags.map((tag) => {
-		const key = matchKey(tag.name);
+		const key = tagKey(tag.category, tag.name);
 		let stored = known.get(key);
 		if (!stored) {
 			const row = tagRow(at, tag);
 			pending.push(row);
 			known.set(key, row);
+			if (!known.has(row.name_key)) known.set(row.name_key, row);
 			stored = row;
 		}
 		return { id: stored.id, name: stored.name, category: stored.category, source: tag.source };
@@ -56,6 +64,7 @@ export function resolveImportTags(
 }
 
 interface NewPerson {
+	native: boolean;
 	edit: PersonEdit;
 	tags: PersonTag[];
 	personId: string;
@@ -88,9 +97,16 @@ async function organizations(tx: Tx, people: NewPerson[], at: string, changes: C
 	const local = new Map<string, string>();
 	const latin = new Map<string, string>();
 	const byId = new Map<string, OrganizationTable>();
+	// Two distinct organisations can share a spelling or a folded search key.
+	const exact = new Map<string, string>();
+	const signature = (local: string, latin: string, kind: string) =>
+		JSON.stringify([local, latin, kind]);
 	const pending = new Map<string, OrganizationTable>();
 	function index(row: OrganizationTable) {
 		byId.set(row.id, row);
+		const key = signature(row.name_local, row.name_latin, row.kind);
+		const prior = exact.get(key);
+		if (!prior || row.id < prior) exact.set(key, row.id);
 		for (const [keys, key] of [
 			[local, row.name_key_local],
 			[latin, row.name_key_latin],
@@ -119,11 +135,16 @@ async function organizations(tx: Tx, people: NewPerson[], at: string, changes: C
 	function resolve(
 		{ organization: name, organizationKind: kind }: IdentityEdit,
 		change: ChangeContext,
+		native: boolean,
 	) {
 		if (isEmptyBilingual(name)) return null;
 		const left = local.get(organizationKey(name.local));
 		const right = latin.get(organizationKey(name.latin));
-		const id = left && (!right || left < right) ? left : right;
+		const id = native
+			? exact.get(signature(name.local, name.latin, kind))
+			: left && (!right || left < right)
+				? left
+				: right;
 		const existing = id && byId.get(id);
 		if (!existing) {
 			const { row, entry } = newOrganization(at, { name, kind }, change);
@@ -181,7 +202,7 @@ export async function insertImportPeople(
 	for (const part of chunk(newTags)) await tx.insertInto("tag").values(part).execute();
 	await orderTags(tx, people);
 	const orgs = await organizations(tx, people, at, changes);
-	for (const { edit, personId: id, tags } of people) {
+	for (const { edit, personId: id, tags, native } of people) {
 		const change = { groupId: newId(), actor };
 		const person: PersonTable = {
 			id,
@@ -205,7 +226,7 @@ export async function insertImportPeople(
 				});
 		}
 		for (const [index, role] of edit.identities.entries()) {
-			const organizationId = orgs.resolve(role, change);
+			const organizationId = orgs.resolve(role, change, native);
 			const identityId = newId();
 			personRoles.push({
 				id: identityId,

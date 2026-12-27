@@ -7,8 +7,10 @@ import {
 import { bytesToBase64, textToBase64Url } from "../../shared/encoding.ts";
 import { notFound } from "../../shared/errors.ts";
 import type { Contact, Identity, PersonDetail } from "../../shared/model.ts";
-import { escapeText, foldLine } from "./content-line.ts";
+import { PHONE_KINDS } from "../../shared/vocab.ts";
+import { escapeText, foldLine, splitDialString } from "./content-line.ts";
 import { type ExportLabels, type ExportLanguage, exportLabels } from "./labels.ts";
+import { type PointCorrections, transferMetadata } from "./transfer.ts";
 
 // The vCard writer. It runs in the browser as well as on the server (the project site renders
 // digital cards with it), so it must not import Node modules. The parser, which needs Node
@@ -52,7 +54,10 @@ interface SharedOptions {
  * "4.0" is the complete structure: every role, title, script and past entry as its own property.
  */
 export type CardOptions = SharedOptions &
-	({ version: "3.0"; audience?: "owner" | "public" } | { version: "4.0" });
+	(
+		| { version: "3.0"; audience?: "owner" | "public" }
+		| { version: "4.0"; includeMetadata?: boolean }
+	);
 
 export type VCardOptions = CardOptions & {
 	/** "person": one vCard per person. "identity": one vCard per role. */
@@ -271,7 +276,9 @@ export function rolesSummary(identities: readonly Identity[], labels: ExportLabe
 		const role =
 			id === primary ? labels.primaryRole : id.isCurrent ? labels.otherRole : labels.pastRole;
 		const org = id.organization ? bothScripts(id.organization.name) : "";
-		const lines = [`${role}: ${[org, bothScripts(id.department)].filter(Boolean).join(" — ")}`];
+		const department = bothScripts(id.department);
+		const lines = [`${role}: ${org && department ? `${org} — ${department}` : org}`];
+		if (!org && department) lines.push(`  ${labels.department}: ${department}`);
 		for (const t of id.titles) {
 			if (!t.title.local && !t.title.latin) continue;
 			lines.push(
@@ -283,7 +290,7 @@ export function rolesSummary(identities: readonly Identity[], labels: ExportLabe
 				`  ${labels.period}: ${id.startDate ?? "?"} ${labels.to} ${id.endDate ?? (id.isCurrent ? labels.present : "?")}`,
 			);
 		}
-		if (id.note) lines.push(`  ${labels.note}: ${id.note}`);
+		if (id.note) lines.push(`  ${labels.note}: ${id.note.replace(/\r\n?|\n/g, "\n    ")}`);
 		blocks.push(lines.join("\n"));
 	}
 	return blocks.join("\n");
@@ -369,18 +376,30 @@ function addressBookCard(
 	}
 
 	let groups = 0;
+	let addressIndex = 0;
+	const groupAddresses =
+		owner &&
+		[...roles.flatMap((r) => r.contacts), ...person.contacts].filter(
+			(c) => c.kind === "address" && isActiveContact(c),
+		).length > 1;
 	const written = new Set<string>();
 	const asides = new Set<string>();
-	function add(key: string, property: string, value: string, label: string): boolean {
+	function add(
+		key: string,
+		property: string,
+		value: string,
+		label: string,
+		addressGroup = "",
+	): boolean {
 		if (written.has(key)) return false;
 		written.add(key);
 		if (label === "") {
-			lines.push(`${property}:${value}`);
+			lines.push(`${addressGroup ? `${addressGroup}.` : ""}${property}:${value}`);
 			return true;
 		}
 		// X-ABLabel labels everything in its group, so each labelled property gets its own group.
 		// Android's importer ignores the label: nothing may be told by the label alone.
-		const group = `item${++groups}`;
+		const group = addressGroup || `item${++groups}`;
 		lines.push(`${group}.${property}:${value}`, `${group}.X-ABLabel:${escapeText(label)}`);
 		return true;
 	}
@@ -421,16 +440,25 @@ function addressBookCard(
 				add(`URL:${uri}`, `URL;TYPE=${scope}`, uri, label);
 				break;
 			}
-			case "address":
+			case "address": {
+				// A vCard property group can tie the two streets of one address together.
+				const group = groupAddresses ? `adr${++addressIndex}` : "";
 				// The whole address, exactly as printed, in the street component. Nothing is split,
 				// reordered or translated, so an importer has nothing to rearrange.
 				for (const script of scriptOrder(options.prefer)) {
 					const street = script === "local" ? c.value : c.valueLatin;
 					if (street) {
-						add(`ADR:${street}`, `ADR;TYPE=${scope}${pref}`, `;;${escapeText(street)};;;;`, label);
+						add(
+							`ADR:${street}`,
+							`ADR;TYPE=${scope}${pref}`,
+							`;;${escapeText(street)};;;;`,
+							label,
+							group,
+						);
 					}
 				}
 				break;
+			}
 			case "wechat":
 			case "other":
 				// No web address opens these, so they are kept as readable text.
@@ -481,7 +509,8 @@ function completeCard(person: PersonDetail, options: CardOptions, only?: Identit
 		return scripts.map((script) => {
 			const raw = value[script];
 			const unit = dept?.[script] ?? "";
-			const language = script === "latin" ? "en" : detectLocalLanguage(raw + unit);
+			const detected = detectLocalLanguage(raw + unit);
+			const language = script === "latin" ? "en" : detected === "en" ? "und" : detected;
 			return { script, raw, unit, params: `${alt};LANGUAGE=${language}` };
 		});
 	}
@@ -498,10 +527,23 @@ function completeCard(person: PersonDetail, options: CardOptions, only?: Identit
 	if (person.nickname) lines.push(`NICKNAME:${escapeText(person.nickname)}`);
 
 	const asides: string[] = [];
+	const points: PointCorrections = {};
+	let pointIndex = 0;
 	function contact(c: Contact, group: string, personal = false) {
 		const role = personal ? "HOME" : "WORK";
 		const status = c.status === "retired" ? ";X-STATUS=RETIRED" : "";
 		const preferred = c.isPrimary && !status;
+		const index = pointIndex++;
+		const extra: PointCorrections[string] = {};
+		if (c.isPrimary && status) extra.primary = true;
+		if (c.label.includes("\r")) extra.label = c.label;
+		if (c.kind !== "address") {
+			if (c.valueLatin) extra.valueLatin = c.valueLatin;
+			if (!c.value || c.value.includes("\r") || (c.kind === "email" && /^mailto:/i.test(c.value)))
+				extra.value = c.value;
+		}
+		if (c.extension && !PHONE_KINDS.includes(c.kind)) extra.extension = c.extension;
+		if (Object.keys(extra).length) points[index] = extra;
 		const type = (name: string) => `;TYPE=${name}${preferred ? ";PREF=1" : ""}${status}`;
 		let labelText = c.label;
 		const label = () => {
@@ -515,6 +557,15 @@ function completeCard(person: PersonDetail, options: CardOptions, only?: Identit
 				const kind = { mobile: "CELL", phone: `${role},VOICE`, fax: `${role},FAX` }[c.kind];
 				const base = c.normalized.trim() ? c.normalized : raw;
 				const ext = extensionParts(c.extension, style, labels);
+				// Text numbers and labels may themselves end in what looks like an extension.
+				const ambiguous =
+					splitDialString(base).extension || /^tel:/i.test(base) || (ext.dial && !/\d$/.test(base));
+				if (ext.label || ambiguous || /(?:分機|ext\.?)\s*\d+$/i.test(c.label)) {
+					extra.extension = c.extension;
+					extra.label = c.label;
+					if (ambiguous) extra.value = c.value;
+					points[index] = extra;
+				}
 				const printed = raw !== base ? `;X-PRINTED=${quoted(raw)}` : "";
 				const params = type(kind) + printed;
 				if (/^[+\d().*-]+$/.test(base) && (ext.dial === "" || style === "pause")) {
@@ -549,14 +600,18 @@ function completeCard(person: PersonDetail, options: CardOptions, only?: Identit
 				}
 				return;
 			case "other":
-				lines.push(`${group}.X-OTHER-CONTACT${status}:${escapeText(raw)}`);
+				lines.push(
+					`${group}.X-OTHER-CONTACT${preferred ? ";PREF=1" : ""}${status}:${escapeText(raw)}`,
+				);
 				break;
 			default: {
 				const im = ["line", "wechat", "whatsapp", "telegram"].includes(c.kind);
 				const key = im
 					? `IMPP;X-SERVICE-TYPE=${c.kind};X-HANDLE`
 					: `X-SOCIALPROFILE;TYPE=${c.kind};X-USER`;
-				lines.push(`${group}.${key}=${quoted(raw)}${status}:${accountUri(c.kind, raw)}`);
+				lines.push(
+					`${group}.${key}=${quoted(raw)}${preferred ? ";PREF=1" : ""}${status}:${accountUri(c.kind, raw)}`,
+				);
 			}
 		}
 		label();
@@ -614,8 +669,13 @@ function completeCard(person: PersonDetail, options: CardOptions, only?: Identit
 		}
 		if (identity.note) facts.push(`${labels.roleNote} (${org}): ${identity.note}`);
 	}
-	const note = [person.note, asides.join("\n"), facts.join("\n")].filter(Boolean).join("\n\n");
-	if (note) lines.push(`NOTE:${escapeText(note)}`);
+	if (person.note) lines.push(`NOTE:${escapeText(person.note)}`);
+	const summary = [asides.join("\n"), facts.join("\n")].filter(Boolean).join("\n\n");
+	if (summary) lines.push(`summary.NOTE:${escapeText(summary)}`);
+	if (options.version === "4.0" && options.includeMetadata !== false) {
+		const metadata = transferMetadata(person, identities, points);
+		lines.push(`X-MYNETWORK-METADATA:${escapeText(JSON.stringify(metadata))}`);
+	}
 	return finish(lines);
 }
 

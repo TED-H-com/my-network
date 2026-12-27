@@ -3,6 +3,8 @@ import { stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
+import { sql } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openPromise } from "yauzl";
 import { renderTestCard } from "../../../test/helpers/images.ts";
@@ -12,15 +14,17 @@ import {
 	TEST_DIALECT,
 	type TestRuntime,
 } from "../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { newId } from "../../shared/ids.ts";
 import { issueDeviceCookie } from "../auth/device.ts";
-import { saveBlob } from "../blobs/blobs.ts";
+import { findBlob, saveBlob } from "../blobs/blobs.ts";
 import { sha256Hex } from "../blobs/store.ts";
-import { schemaVersion } from "../db/connect.ts";
-import type { Db } from "../db/schema.ts";
+import { migrateToLatest, openSqlite, schemaVersion } from "../db/connect.ts";
+import type { Db, Tx } from "../db/schema.ts";
 import * as fold from "../db/search-fold.ts";
 import { chunk } from "../db/util.ts";
 import { createCard } from "../domain/cards.ts";
+import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
 import { searchKeysCurrent } from "../domain/search-keys.ts";
 import { writeSetting } from "../domain/settings.ts";
@@ -447,6 +451,51 @@ it.each([0, fold.SEARCH_KEY_VERSION])(
 	},
 );
 
+it("repairs a swept restore image and keeps an unrelated pending upload", async () => {
+	const { image } = await seed();
+	const manifest = await save();
+	const { ctx } = target;
+	const bytes = await source.ctx.blobs.get(image.original_sha);
+	await saveBlob({ ...ctx, now: () => new Date(0) }, ctx.db, { bytes, mime: "image/jpeg" });
+	const pending = await saveBlob(ctx, ctx.db, {
+		bytes: await renderTestCard({ lines: ["Pending"] }),
+		mime: "image/jpeg",
+	});
+	// The restore found the original in storage. Sweep it while uploading another picture.
+	const put = ctx.blobs.put.bind(ctx.blobs);
+	using upload = vi.spyOn(ctx.blobs, "put").mockImplementationOnce(async (...args) => {
+		expect(await sweepUnreferencedBlobs(ctx)).toEqual({ blobs: 1, bytes: bytes.length });
+		await put(...args);
+	});
+	const report = await restoreBackup(ctx, path, options);
+	expect(report.blobsWritten).toBe(manifest.blobs.count);
+	expect(upload).toHaveBeenCalledTimes(manifest.blobs.count);
+	expect((await ctx.blobs.get(image.original_sha)).equals(bytes)).toBe(true);
+	expect(await findBlob(ctx.db, pending)).toBeDefined();
+});
+
+it("leaves a concurrent save intact when cleaning up a failed restore", async () => {
+	const { image } = await seed();
+	await save();
+	const { ctx } = target;
+	const bytes = await source.ctx.blobs.get(image.original_sha);
+	const put = ctx.blobs.put.bind(ctx.blobs);
+	using upload = vi.spyOn(ctx.blobs, "put").mockImplementation(async (...args) => {
+		await put(...args);
+		if (args[0] === image.original_sha) {
+			upload.mockRestore();
+			await saveBlob(ctx, ctx.db, { bytes, mime: "image/jpeg" });
+		}
+	});
+	await expect(
+		restoreBackup(ctx, path, { ...options, skipRow: (table) => table === "tag" }),
+	).rejects.toMatchObject({ code: "internal" });
+	expect(await findBlob(ctx.db, image.original_sha)).toBeDefined();
+	const files = [];
+	for await (const key of ctx.blobs.list()) files.push(key);
+	expect(files).toEqual([image.original_sha]);
+});
+
 it("rolls back the whole direct restore if rebuilding search keys fails", async () => {
 	const { image } = await seed();
 	const manifest = await save();
@@ -627,6 +676,76 @@ it("backs up and restores 5,000 people", async () => {
 		);
 	} finally {
 		clearInterval(timer);
+	}
+});
+
+it("lets a writer commit between table reads and restores the pre-write snapshot", async () => {
+	const { db } = source.ctx;
+	const before = setting("concurrent", "before");
+	const after = setting("concurrent", "after");
+	await db.insertInto("setting").values(before).execute();
+	// Pause after a real SELECT has pinned the snapshot, before the setting
+	// table. ZIP output only starts after all tables are read.
+	const hold = new Hold(readsTable("person"));
+	let tx!: Tx;
+	source.ctx.withSnapshot = (work) =>
+		source.database.withSnapshot((snapshot) => {
+			tx = snapshot;
+			return work(snapshot.withPlugin(hold));
+		});
+	const dump = save();
+	try {
+		await expect(Promise.race([hold.reached, dump])).resolves.toBeUndefined();
+		if (TEST_DIALECT === "postgres") {
+			const state = await sql`
+				select current_setting('transaction_isolation') as isolation,
+					current_setting('transaction_read_only') as readonly,
+					current_setting('extra_float_digits') as digits,
+					exists(select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory') as locked
+			`.execute(tx);
+			expect(state.rows).toEqual([
+				{ isolation: "repeatable read", readonly: "on", digits: "3", locked: false },
+			]);
+		}
+		const write = db
+			.transaction()
+			.execute((writer) =>
+				writer
+					.updateTable("setting")
+					.set({ value_json: after.value_json })
+					.where("key", "=", before.key)
+					.executeTakeFirstOrThrow(),
+			);
+		await expect(Promise.race([write, delay(3000, null, { ref: false })])).resolves.toMatchObject({
+			numUpdatedRows: 1n,
+		});
+	} finally {
+		hold.release();
+		await dump;
+	}
+	await restoreBackup(target.ctx, path, options);
+	const read = (db: Db) =>
+		db.selectFrom("setting").selectAll().where("key", "=", before.key).executeTakeFirstOrThrow();
+	expect(await read(db)).toEqual(after);
+	expect(await read(target.ctx.db)).toEqual(before);
+});
+
+it("backs up private in-memory SQLite through its original connection", async () => {
+	const memory = openSqlite(":memory:");
+	try {
+		await migrateToLatest(memory);
+		await memory.db.insertInto("setting").values(setting("memory", "kept")).execute();
+		const manifest = await writeBackup(
+			{ ...memory, blobs: source.ctx.blobs },
+			createWriteStream(path),
+			{
+				...options,
+				schemaVersion: schemaVersion("sqlite"),
+			},
+		);
+		expect(manifest.tables.find((table) => table.name === "setting")?.rows).toBe(1);
+	} finally {
+		await memory.close();
 	}
 });
 

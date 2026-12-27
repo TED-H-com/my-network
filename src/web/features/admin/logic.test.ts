@@ -358,6 +358,15 @@ it("displays server limits, expiry and conflict details", () => {
 	);
 	expect(uploadError(new ApiError("network", "failed", 0), t)).toContain("interrupted");
 });
+it("explains replaced and concurrent backup inspections in both languages", () => {
+	for (const language of ["en", "zh-TW"] as const) {
+		const t = translate.bind(null, language);
+		const replaced = new ApiError("not_found", "gone", 404, { reason: "backup_replaced" });
+		const busy = new ApiError("conflict", "busy", 409, { reason: "backup_inspection_busy" });
+		expect(uploadError(replaced, t)).toContain(language === "en" ? "newer inspection" : "取代");
+		expect(uploadError(busy, t)).toContain(language === "en" ? "in progress" : "檢查中");
+	}
+});
 it("explains newer and unknown backup schemas in both languages", () => {
 	for (const language of ["en", "zh-TW"] as const) {
 		const t = translate.bind(null, language);

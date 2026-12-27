@@ -128,6 +128,7 @@ read, and you type the details yourself.
   feed (ICS) your phone calendar can subscribe to.
 - **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
   question you answer; merges are reversible.
+  On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
 - **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
   follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
   person from a photo of their face. Traditional and Simplified Chinese match in either direction without
@@ -163,6 +164,11 @@ metadata removed (including the GPS position phones embed), at most 4096 px on t
 the *crop*, the card alone after perspective correction (the whole photo when no outline is found, until you set the corners yourself), JPEG quality 90; and a 480 px WebP *thumbnail*. Face
 photos are stored the same way. Identical pictures are stored once.
 
+Scheduled cleanup and backups remove unused pictures after a grace period. Uploading the same picture
+renews that period. Cleanup rechecks each picture before deleting it, and other writes may wait for
+the storage service to finish deleting that picture. Restore rechecks the archived pictures before
+committing the records.
+
 The server warms up OpenCV in a single worker thread as soon as it starts listening. That worker finds
 card outlines and corrects perspective in order, leaving the HTTP event loop free to handle requests.
 Sharp decodes and encodes images asynchronously.
@@ -177,6 +183,7 @@ leave them out, every picture; it never holds the passphrase, sessions, the priv
 key. It does hold your API tokens (as hashes), so after restoring an older backup, check Settings → API tokens and
 revoke the ones you no longer use. `mynetwork restore` inspects an archive and restores it into an empty
 installation, which is also how you move between SQLite and Supabase.
+The web app inspects one upload at a time and keeps only the last successful inspection for up to 30 minutes.
 
 The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
 temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.
@@ -192,11 +199,20 @@ migration, all 93 images and cleanup.
 |---|---|---|
 | vCard 3.0 | One name/organization/title with both scripts side by side, further roles summarized in the note, the whole address as printed in the street field | Phones and address books, including Google Contacts |
 | vCard 4.0 | Every role, title and contact detail in full | Complete transfer to software that reads vCard 4.0 |
-| CSV | 32 columns: person, roles, past titles, role periods, follow-up | Spreadsheets; imports back into My Network |
+| CSV | 35 columns covering people, role history, contact details, tag categories and follow-up | Spreadsheets; imports back into My Network |
 | Google Contacts CSV | Google's own column headers; both scripts in name, organization and title; the address verbatim | Google Contacts import |
 | JSON | The complete records | Scripts and other tools |
 | ICS feed | Follow-up dates | Phone and desktop calendars |
 | ZIP backup | Everything, optionally without pictures | Restore and moving between backends |
+
+**What comes back when you import a file as new people**
+
+- **vCard 4.0** (owner, one card per person) restores both scripts, reading, nickname, every role and ordered title, contact ownership and history, categorized tags, notes and follow-up. Keep the My Network properties intact. An embedded PHOTO becomes one normalized portrait.
+- **My Network CSV** restores those same fields without photos. The header now ends in `title_order`, `contact_metadata` and `tag_categories`. The original 32-column files still import as before.
+- **vCard 3.0** restores visible fields and recognizable role summaries. Accounts remain links or notes. Shared numbers, script boundaries, labels and role ownership can be ambiguous.
+- **Google Contacts CSV** restores the main role, visible contact details and labels. Additional roles, accounts and follow-up remain in Notes. Address variants import separately.
+
+Both address-book formats omit retired details and numbers on former roles in a per-person export. They flatten tag categories and can normalize numbers. For record IDs, timestamps, source cards and the full photo collection, use a ZIP backup with pictures.
 
 Addresses are never split into city, region and postcode, and never romanized: the address goes out exactly as
 it was printed, in the script it was printed in, with the Latin version beside it when the card had one.
@@ -321,6 +337,7 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 | `set_followup` | write | Set or clear the follow-up date and note |
 | `append_note` | write | Add a dated paragraph to a person's note |
 | `add_tags`, `remove_tags` | write | Add tags to (creating missing ones) or remove tags from the listed people |
+| `merge_roles`, `undo_merge_roles` | write | Merge two roles of one contact or undo the merge |
 | `create_contact` | write | Create a separate contact; never merges; duplicates become questions on the Review screen |
 
 ## Command line
@@ -353,8 +370,10 @@ mynetwork eval <folder> | models status|fetch | doctor [--check-ai]
 | `MYNETWORK_FACE_MODELS` | `manual` in Docker, `auto` otherwise | Face model download policy |
 | `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` plus default gateways in the official image | Comma-separated IPs or CIDRs trusted for forwarded headers. Replaces the defaults. An empty value trusts no proxies. |
 
-Keys belong in `.env`, which is git-ignored. An AI key entered in the settings screen is stored encrypted
-(AES-256-GCM) with `master.key`.
+Keys belong in `.env`, which is git-ignored. An AI key entered in the settings screen is encrypted
+(AES-256-GCM) with `MYNETWORK_MASTER_KEY` if set, or with `master.key` otherwise. The server and CLI check
+the master key before opening or migrating the database. If the key cannot be read or has the wrong
+length, startup stops with an error.
 
 ## Security
 
