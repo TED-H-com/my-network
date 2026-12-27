@@ -1,12 +1,15 @@
 import { once } from "node:events";
 import { IncomingMessage, request, Server } from "node:http";
 import { connect } from "node:net";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { photoBytes } from "../../test/helpers/faces.ts";
 import { createTestRuntime, type TestRuntime } from "../../test/helpers/runtime.ts";
 import { createApiToken } from "./auth/tokens.ts";
 import { saveBlob } from "./blobs/blobs.ts";
+import { createCard } from "./domain/cards.ts";
 import * as lifecycle from "./domain/lifecycle.ts";
+import * as imaging from "./imaging/worker.ts";
 import { type RunningServer, startServer } from "./main.ts";
 
 describe("server lifetime", () => {
@@ -22,6 +25,61 @@ describe("server lifetime", () => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
 		await runtime.dispose();
+	});
+
+	it("warns on failed background warm-up and starts a fresh worker", async () => {
+		await runtime.close();
+		let starts = 0;
+		const client = imaging.createImagingWorker({
+			spawn: (entry) =>
+				++starts === 1
+					? new Worker("throw new Error('startup failed')", { eval: true })
+					: new Worker(entry),
+		});
+		vi.spyOn(imaging, "createImagingWorker").mockReturnValueOnce(client);
+		const log = runtime.ctx.log;
+		const warn = vi.spyOn(log, "warn");
+		server = await startServer(runtime.config, { ...runtime.storage, log });
+		await vi.waitFor(
+			() =>
+				expect(warn).toHaveBeenCalledWith("could not warm up OpenCV", {
+					error: expect.objectContaining({ code: "internal" }),
+				}),
+			{ timeout: 5000 },
+		);
+		await expect(server.runtime.ctx.imaging.warmUp()).resolves.toBeGreaterThan(0);
+		expect(starts).toBe(2);
+	});
+
+	it("stops the server while a card waits on a stalled imaging worker", async () => {
+		const front = await photoBytes();
+		await runtime.close();
+		const thread = new Worker("setInterval(() => {}, 1000)", { eval: true });
+		const client = imaging.createImagingWorker({ spawn: () => thread });
+		vi.spyOn(imaging, "createImagingWorker").mockReturnValueOnce(client);
+		const run = vi.spyOn(client, "run");
+		try {
+			server = await startServer(runtime.config, runtime.storage);
+			await createCard(server.runtime.ctx, { front });
+			await vi.waitFor(
+				() => expect(run).toHaveBeenCalledWith(expect.objectContaining({ kind: "detect" })),
+				{ timeout: 5000 },
+			);
+			await server.close();
+			expect(thread.threadId).toBe(-1);
+		} finally {
+			await thread.terminate();
+		}
+	});
+
+	it("cancels pending imaging work when a standalone runtime closes", async () => {
+		const pending = expect(runtime.ctx.imaging.warmUp()).rejects.toMatchObject({
+			code: "internal",
+			message: "Imaging worker closed",
+		});
+		await runtime.close();
+		await pending;
+		expect(runtime.ctx.imaging.closed).toBe(true);
 	});
 
 	it("logs a failed sweep, repeats without overlap and stops on close", async () => {

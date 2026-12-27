@@ -88,6 +88,39 @@ jobs:
           MYNETWORK_TEST_ANY_ORDER: "1"
         run: npx vitest run
 
+  supabase:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *test-env
+    steps:
+      - *checkout
+      - *node
+      - run: npm ci
+      - *fonts
+      - *digests
+      - *models
+      - *download
+      - run: scripts/supabase-test.sh up
+      - run: scripts/supabase-test.sh env --github-env
+      - name: Run the Supabase integration tests
+        env: &require-supabase
+          MYNETWORK_REQUIRE_SUPABASE: "1"
+        run: npx vitest run test/integration/supabase.test.ts
+      - name: Run the suite on Supabase Postgres
+        env: *require-supabase
+        run: MYNETWORK_TEST_PG_URL="$MYNETWORK_TEST_SUPABASE_DB_URL" npx vitest run
+      - name: Show Supabase logs on failure
+        if: failure()
+        run: |
+          for service in db kong auth storage; do
+            container="supabase_${service}_my-network-test"
+            echo "::group::$container"
+            docker logs --tail 200 "$container" || true
+            echo "::endgroup::"
+          done
+      - if: always()
+        run: scripts/supabase-test.sh down
+
   e2e:
     runs-on: ubuntu-24.04
     env: *test-env
