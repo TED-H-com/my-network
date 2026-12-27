@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { cardSummarySchema } from "../../src/shared/api.ts";
 import { confirmResultSchema } from "../../src/shared/confirm.ts";
@@ -6,6 +7,7 @@ import { personDetailSchema } from "../../src/shared/model.ts";
 import { cardContact, draft, draftIdentity, relationship } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { identity, person } from "../helpers/people.ts";
+import { withSqliteWriter } from "../helpers/sqlite.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
 
@@ -105,6 +107,26 @@ test("two bilingual roles, title history, digital cards and verbatim vCard addre
 	await dialog.getByRole("link", { name: "下載 PNG" }).click();
 	expect((await readFile(await (await png).path())).subarray(1, 4).toString()).toEqual("PNG");
 	expect((await installation.api.get("/api/people")).ok()).toBeTruthy();
+});
+
+test("a busy save keeps the draft for a manual retry", async ({ installation, page }) => {
+	const p = await seed(installation, "儲存測試員");
+	await page.goto(`/people/${p.id}/edit`);
+	const nickname = page.getByLabel("暱稱");
+	await nickname.fill("我的輸入");
+	await withSqliteWriter(join(installation.dataDir, "my-network.db"), async () => {
+		await button(page, "儲存").click();
+		await expect(page.getByRole("alert")).toHaveText(
+			"另一個「我的人脈」程序正在寫入資料庫，請稍後再試。",
+		);
+		await expect(nickname).toHaveValue("我的輸入");
+		await expect(button(page, "重新載入最新版本")).toHaveCount(0);
+		await layout(page);
+	});
+	await button(page, "儲存").click();
+	await expect(page).toHaveURL(`/people/${p.id}`);
+	const saved = await installation.api.get(`/api/people/${p.id}`);
+	expect(personDetailSchema.parse(await saved.json()).nickname).toBe("我的輸入");
 });
 
 test("a live edit never clobbers the local draft, tags and follow-up can be changed", async ({

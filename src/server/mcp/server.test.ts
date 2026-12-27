@@ -1,12 +1,18 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { sql } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, ouyang, person, wangDaming } from "../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import {
+	createTestRuntime,
+	TEST_DIALECT,
+	type TestRuntime,
+} from "../../../test/helpers/runtime.ts";
+import { withSqliteWriter } from "../../../test/helpers/sqlite.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { newId } from "../../shared/ids.ts";
@@ -114,6 +120,27 @@ describe("address book MCP tools", () => {
 		await runtime.dispose();
 	});
 
+	it.skipIf(TEST_DIALECT !== "sqlite")(
+		"reports busy when another writer blocks log_contact",
+		async () => {
+			const client = await connect("write");
+			await sql`pragma busy_timeout = 50`.execute(ctx.db);
+			using log = vi.spyOn(ctx.log, "error");
+			await withSqliteWriter(ctx.databaseLocation, async () => {
+				const text = await call(client, "log_contact", { personId: wang.id }, true);
+				expect(JSON.parse(text)).toEqual({
+					error: {
+						code: "busy",
+						message:
+							"Another My Network process is writing to the database. Try again in a moment.",
+						details: { retryAfterSeconds: 3 },
+					},
+				});
+				expect(log).not.toHaveBeenCalled();
+			});
+		},
+	);
+
 	it("exposes only read-only Google sync status", async () => {
 		const client = await connect();
 		expect(await read(client, "get_google_sync_status")).toMatchObject({
@@ -125,6 +152,7 @@ describe("address book MCP tools", () => {
 			options: { daily: false },
 		});
 	});
+
 	it("returns the same monthly AI usage to a read client", async () => {
 		const client = await connect();
 		expect(await read(client, "get_ai_usage")).toEqual(await getAiUsage(ctx));

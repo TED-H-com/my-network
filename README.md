@@ -379,6 +379,7 @@ mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--che
 ```
 
 `mynetwork <指令> --help` 會說明每個選項。在 Docker 內請在前面加上 `docker compose exec my-network`。
+使用 SQLite 時，若在 `mynetwork import <file> --apply` 匯入期間從網頁儲存資料，系統可能會提示資料庫忙碌中，請稍後再試。
 
 ## 設定
 

@@ -95,6 +95,8 @@ export function Problem({
 	const t = useT();
 	const online = useOnline();
 	if (!error) return null;
+	if (error instanceof ApiError && error.code === "busy")
+		return <ErrorState compact title={error.message} onRetry={online ? retry : undefined} />;
 	const quota = error instanceof ApiError && error.code === "quota_exceeded";
 	const missing = error instanceof ApiError && error.code === "not_configured";
 	return (
