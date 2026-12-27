@@ -238,7 +238,7 @@ export async function mergeTags(
 				.values({ ...link, tag_id: keptId })
 				.onConflict((conflict) => {
 					const existing = conflict.columns(["person_id", "tag_id"]);
-					// Undo may remove a copy only if neither link was the person's own.
+					// Own links win. Between copies, only the earlier merge's UUIDv7 marker wins.
 					return link.copied_by_merge === null
 						? existing
 								.doUpdateSet({
@@ -247,7 +247,9 @@ export async function mergeTags(
 									created_at: link.created_at,
 								})
 								.where("person_tag.copied_by_merge", "is not", null)
-						: existing.doNothing();
+						: existing
+								.doUpdateSet({ copied_by_merge: link.copied_by_merge })
+								.where("person_tag.copied_by_merge", ">", link.copied_by_merge);
 				})
 				.execute();
 		}
