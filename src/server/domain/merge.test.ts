@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { embedding, insertFace } from "../../../test/helpers/faces.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
@@ -7,7 +8,8 @@ import type { PersonDetail } from "../../shared/model.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
 import { createCard } from "./cards.ts";
-import { deletePerson } from "./lifecycle.ts";
+import { matchFace, rejectFace, setAvatar } from "./faces.ts";
+import { deleteCard, deletePerson } from "./lifecycle.ts";
 import {
 	currentPersonId,
 	mergeOrganizations,
@@ -15,7 +17,7 @@ import {
 	undoMergeOrganizations,
 	undoMergePeople,
 } from "./merge.ts";
-import { loadPersonDetails, loadPersonSummaries } from "./people-read.ts";
+import { loadPersonDetails, loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
 import { listReviewItems, openReviewItem } from "./review.ts";
 
@@ -314,6 +316,173 @@ describe("merging two records of one person", () => {
 		expect(await orgOf(b)).toMatchObject({
 			id: latin.id,
 			name: { local: "", latin: "Example International Inc." },
+		});
+	});
+
+	describe("what survives a merge and its undo", () => {
+		it.each(["", "Call after lunch"])(
+			"carries over the follow-up date while respecting a kept note of '%s'",
+			async (note) => {
+				const details = [
+					contact("address", "", { valueLatin: "Office 3" }),
+					contact("phone", "123"),
+				];
+				const kept = await save(
+					person(
+						{ latin: "Wang" },
+						{ contacts: details, lastContactedDate: "2026-12-01", nextFollowupNote: note },
+					),
+				);
+				const merged = await save(
+					person(
+						{ local: "王" },
+						{
+							contacts: details,
+							lastContactedDate: "2026-10-01",
+							nextFollowupDate: "2027-01-05",
+							nextFollowupNote: "Call back",
+							isSelf: true,
+							identities: [identity({}, [{ local: "顧問" }])],
+						},
+					),
+				);
+				await mergePeople(ctx, kept, merged, "owner");
+				expect(await detail(kept)).toMatchObject({
+					isSelf: true,
+					lastContactedDate: "2026-12-01",
+					nextFollowupDate: "2027-01-05",
+					nextFollowupNote: note || "Call back",
+					contacts: [{ valueLatin: "Office 3" }, { value: "123" }],
+					identities: [{ isPrimary: true, organization: null }],
+				});
+				await undoMergePeople(ctx, merged, "owner");
+				expect(await detail(kept)).toMatchObject({
+					isSelf: false,
+					nextFollowupDate: null,
+					nextFollowupNote: note,
+					identities: [],
+				});
+				expect(await detail(merged)).toMatchObject({
+					isSelf: true,
+					identities: [{ isPrimary: true }],
+				});
+			},
+		);
+
+		it("moves the chosen portrait and keeps each person's rejected matches on undo", async () => {
+			const kept = await save(person({ latin: "David" }));
+			const merged = await save(person({ local: "王" }));
+			const vector = embedding({ 2: 1 });
+			await insertFace(ctx, vector, { personId: kept });
+			const face = await insertFace(ctx, vector, { personId: merged });
+			await setAvatar(ctx, merged, face, "owner");
+			const both = await insertFace(ctx, vector);
+			const one = await insertFace(ctx, vector);
+			await rejectFace(ctx.db, ctx.now().toISOString(), both, [kept, merged]);
+			await rejectFace(ctx.db, ctx.now().toISOString(), one, [merged]);
+			await mergePeople(ctx, kept, merged, "owner");
+			expect((await detail(kept)).avatarFaceId).toBe(face);
+			expect(await matchFace(ctx.db, one)).toEqual([]);
+			expect(await matchFace(ctx.db, both)).toEqual([]);
+			await undoMergePeople(ctx, merged, "owner");
+			expect((await detail(kept)).avatarFaceId).toBeNull();
+			expect((await detail(merged)).avatarFaceId).toBe(face);
+			expect((await matchFace(ctx.db, one)).map((c) => c.personId)).toEqual([kept]);
+			expect(await matchFace(ctx.db, both)).toEqual([]);
+		});
+
+		it("preserves a corrected start date instead of rolling it back", async () => {
+			const org = { latin: "Lin Studios" };
+			const kept = await save(person({ latin: "Lin" }, { identities: [identity(org, [])] }));
+			const merged = await save(
+				person({ latin: "Lin" }, { identities: [identity(org, [], { startDate: "2025-02-01" })] }),
+			);
+			await mergePeople(ctx, kept, merged, "owner");
+			const edit = await snapshotPersonEdit(ctx.db, kept);
+			expect.assert(edit?.identities[0]);
+			expect(edit.identities[0].startDate).toBe("2025-02-01");
+			edit.identities[0].startDate = "2025-03-01";
+			await save(edit, kept);
+			await undoMergePeople(ctx, merged, "owner");
+			expect((await detail(kept)).identities[0]?.startDate).toBe("2025-03-01");
+			expect((await detail(merged)).identities[0]?.startDate).toBe("2025-02-01");
+		});
+
+		it("undoes a merge without reviving a deleted card or a removed role", async () => {
+			const { kept, merged, cardId } = await twoRecords();
+			await mergePeople(ctx, kept, merged, "owner");
+			await deleteCard(ctx, cardId, "owner");
+			await save(person({ local: "王大明" }), kept);
+			await undoMergePeople(ctx, merged, "owner");
+			expect((await detail(kept)).identities).toEqual([]);
+			expect((await detail(merged)).cards).toEqual([]);
+			expect((await detail(merged)).status).toBe("active");
+		});
+
+		it.each(["missing", "mismatched"])(
+			"leaves people merged when the undo record is %s",
+			async (state) => {
+				const { kept, merged } = await twoRecords();
+				const record = await mergePeople(ctx, kept, merged, "owner");
+				const before = await picture(kept);
+				// Reproduce an incomplete change log in the stored data.
+				await ctx.db
+					.updateTable("change_log")
+					.set({
+						after_json: state === "missing" ? null : JSON.stringify({ ...record, keptId: merged }),
+					})
+					.where("entity_type", "=", "merge")
+					.where("entity_id", "=", merged)
+					.execute();
+				await expect(undoMergePeople(ctx, merged, "owner")).rejects.toMatchObject({
+					code: "conflict",
+					message: expect.stringContaining(state === "missing" ? "gone" : "does not match"),
+				});
+				expect(await currentPersonId(ctx.db, merged)).toBe(kept);
+				expect(await picture(kept)).toEqual(before);
+			},
+		);
+
+		it("refuses an organisation undo that points at the wrong record", async () => {
+			const { merged } = await twoRecords();
+			const [company, guild] = (await detail(merged)).identities.map((r) => r.organization?.id);
+			expect.assert(company && guild);
+			const record = await mergeOrganizations(ctx, company, guild, "owner");
+			await ctx.db
+				.updateTable("change_log")
+				.set({ after_json: JSON.stringify({ ...record, keptId: guild }) })
+				.where("entity_type", "=", "merge")
+				.where("entity_id", "=", guild)
+				.execute();
+			await expect(undoMergeOrganizations(ctx, guild, "owner")).rejects.toMatchObject({
+				code: "conflict",
+				message: expect.stringContaining("does not match"),
+			});
+			expect((await detail(merged)).identities.map((r) => r.organization?.id)).toEqual([
+				company,
+				company,
+			]);
+		});
+
+		it("refuses a self merge, a second organisation merge and a repeated undo", async () => {
+			const { merged } = await twoRecords();
+			const [company, guild] = (await detail(merged)).identities.map((r) => r.organization?.id);
+			expect.assert(company && guild);
+			await expect(mergeOrganizations(ctx, company, company, "owner")).rejects.toMatchObject({
+				code: "bad_request",
+			});
+			await mergeOrganizations(ctx, company, guild, "owner");
+			await expect(mergeOrganizations(ctx, guild, company, "owner")).rejects.toMatchObject({
+				code: "conflict",
+			});
+			await undoMergeOrganizations(ctx, guild, "owner");
+			await expect(undoMergeOrganizations(ctx, guild, "owner")).rejects.toMatchObject({
+				code: "conflict",
+			});
+			expect((await detail(merged)).identities.map((r) => r.organization?.id)).toEqual([
+				company,
+				guild,
+			]);
 		});
 	});
 });

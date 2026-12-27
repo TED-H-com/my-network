@@ -119,7 +119,9 @@ read, and you type the details yourself.
   An offline capture waits in the browser and uploads when the connection returns, from any screen.
 - **Reading.** One AI call per card through Gemini, Claude, OpenAI or any OpenAI-compatible server. Traditional
   and Simplified Chinese, English and Japanese are copied as printed, never translated. QR codes (vCard, MECARD,
-  URL, LINE, WeChat) are decoded on the server. Unclear values are marked 待確認.
+  URL, LINE, WeChat) are decoded on the server. When a vCard QR code has no formatted name, the draft puts
+  Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
+  Unclear values are marked 待確認.
 - **People and roles.** Many roles per person (up to 100, each with up to 50 current and past titles);
   organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
   contact details per role or per person; tags in five categories plus your own.

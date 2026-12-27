@@ -11,13 +11,18 @@ import { renderTestCard } from "../../../test/helpers/images.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import type { ConfirmRequest } from "../../shared/confirm.ts";
 import type { CardDraft } from "../../shared/extraction.ts";
+import { emptyExtraction } from "../../shared/extraction.ts";
 import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
+import { reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
-import { createCard } from "./cards.ts";
+import { createCard, getCardDetail } from "./cards.ts";
 import { confirmCard, detachCard, previewConfirm, resolveTitleHistory } from "./confirm.ts";
-import { faceMatchesForFaces } from "./faces.ts";
-import { loadPersonDetails } from "./people-read.ts";
+import { faceMatchesForFaces, setAvatar } from "./faces.ts";
+import { archiveCard } from "./lifecycle.ts";
+import { mergePeople } from "./merge.ts";
+import { savePerson } from "./people.ts";
+import { loadPersonDetails, snapshotPersonEdit } from "./people-read.ts";
 import { listReviewItems, openReviewItem } from "./review.ts";
 
 function request(cardDraft: CardDraft, extra: Partial<ConfirmRequest> = {}): ConfirmRequest {
@@ -504,5 +509,292 @@ describe("confirming a card", () => {
 		]);
 		const { personId } = await confirmCard(ctx, cardId, request(mine, { isSelf: true }), "owner");
 		expect((await detail(personId)).isSelf).toBe(true);
+	});
+
+	describe("reviewing a second card", () => {
+		it("fills a bilingual address and keeps distinct extensions without duplicating short numbers", async () => {
+			const line = "02-2345-6789";
+			const { personId } = await confirmCard(
+				ctx,
+				await newCard(),
+				request(
+					draft({ latin: "Lin" }, [], {
+						sharedContacts: [
+							cardContact("address", "", { valueLatin: "1 Park Rd" }),
+							cardContact("phone", line, { extension: "21" }),
+							cardContact("phone", "123"),
+							cardContact("email", "", { valueLatin: "lin@example.test" }),
+						],
+					}),
+				),
+				"owner",
+			);
+			const next = draft({}, [], {
+				sharedContacts: [
+					cardContact("address", "公園路1號", { valueLatin: "1 Park Rd" }),
+					cardContact("address", "公園路1號"),
+					cardContact("phone", line, { extension: "21", label: "Reception" }),
+					cardContact("phone", line, { extension: "22" }),
+					cardContact("phone", "123"),
+					cardContact("email", "lin@example.test"),
+					cardContact("email", " "),
+				],
+			});
+			next.person.reading = "リン";
+			next.person.nickname = "Lin";
+			const id = await newCard();
+			const preview = await previewConfirm(ctx, id, {
+				draft: next,
+				personId,
+				isSelf: false,
+				autoLink: false,
+			});
+			expect(preview.changes.filter((c) => c.kind === "contact_filled")).toHaveLength(3);
+			expect(preview.changes.filter((c) => c.kind === "contact_added").map((c) => c.value)).toEqual(
+				[`${line} #22`],
+			);
+			await confirmCard(ctx, id, request(next, { personId }), "owner");
+			expect(await detail(personId)).toMatchObject({
+				reading: "リン",
+				nickname: "Lin",
+				contacts: [
+					{ value: "公園路1號", valueLatin: "1 Park Rd" },
+					{ extension: "21", label: "Reception" },
+					{ value: "123" },
+					{ value: "lin@example.test" },
+					{ extension: "22" },
+				],
+			});
+		});
+
+		it("links each role once, skips empty blocks and fills missing organisation and department scripts", async () => {
+			const { personId, identityIds } = await confirmFirst();
+			const [company, association] = (await detail(personId)).identities;
+			expect.assert(company?.organization && association?.organization);
+			const next = draft({}, [
+				draftIdentity({}, [{}], { contacts: [cardContact("email", " ")] }),
+				draftIdentity(company.organization.name, [], {
+					identityId: company.id,
+					department: { local: "", latin: "Chair's Office" },
+				}),
+				draftIdentity({ latin: "Industry Association" }, [], {
+					organizationId: association.organization.id,
+				}),
+				draftIdentity(company.organization.name, []),
+			]);
+			const id = await newCard();
+			const preview = await previewConfirm(ctx, id, {
+				draft: next,
+				personId,
+				autoLink: true,
+				isSelf: false,
+			});
+			expect(preview.draft.identities.map((i) => i.identityId)).toEqual([
+				null,
+				...identityIds,
+				null,
+			]);
+			expect(preview.changes.map((c) => c.kind)).toEqual([
+				"identity_matched",
+				"department_filled",
+				"identity_matched",
+				"organization_name_filled",
+				"identity_added",
+			]);
+			expect(preview.questions).toEqual([]);
+			await confirmCard(ctx, id, request(preview.draft, { personId }), "owner");
+			const roles = (await detail(personId)).identities;
+			expect(roles).toHaveLength(3);
+			expect(roles[0]?.department).toEqual({ local: "董事長室", latin: "Chair's Office" });
+			expect(roles[1]?.organization?.name).toEqual({
+				local: "台灣範例產業協會",
+				latin: "Industry Association",
+			});
+		});
+
+		it("keeps tag attribution and an unanswered field after the draft row is removed", async () => {
+			const { personId } = await confirmFirst();
+			const id = await newCard();
+			const tag = { category: "industry" as const, name: "光學" };
+			await ctx.db
+				.updateTable("card")
+				.set({ extraction_json: JSON.stringify({ ...emptyExtraction(), suggestedTags: [tag] }) })
+				.where("id", "=", id)
+				.execute();
+			const next = draft({}, [], {
+				tags: [tag, tag, ...wangFirstCard().tags],
+				uncertain: [{ path: "identities[0].titles[0].latin", reason: "blurred" }],
+			});
+			await confirmCard(ctx, id, request(next, { personId }), "owner");
+			const edit = await snapshotPersonEdit(ctx.db, personId);
+			expect(edit?.tags.filter((t) => t.name === tag.name)).toEqual([{ ...tag, source: "ai" }]);
+			expect(edit?.tags).toHaveLength(3);
+			expect(await openItems()).toMatchObject([
+				{ kind: "field_uncertain", payload: { fields: [{ value: "", reason: "blurred" }] } },
+			]);
+		});
+
+		it.each(["card_is_newer", "keep_all"] as const)(
+			"applies %s to a changed department and title at confirmation",
+			async (historyDecision) => {
+				const { personId, identityIds } = await confirmFirst();
+				const next = draft({}, [
+					draftIdentity({}, [{ local: "顧問" }], {
+						identityId: identityIds[0] ?? null,
+						department: { local: "顧問室", latin: "" },
+						historyDecision,
+					}),
+				]);
+				const result = await confirmCard(
+					ctx,
+					await newCard(),
+					request(next, { personId }),
+					"owner",
+				);
+				expect(result.reviewItemIds).toEqual([]);
+				const company = (await detail(personId)).identities[0];
+				expect(company?.department.local).toBe(
+					historyDecision === "keep_all" ? "董事長室" : "顧問室",
+				);
+				expect(company?.titles.map((t) => t.isCurrent)).toEqual(
+					historyDecision === "keep_all" ? [true, true, true] : [false, false, true],
+				);
+			},
+		);
+
+		it.each(["card_is_older", "keep_all", "removed"] as const)(
+			"settles a deferred title question when the choice is %s",
+			async (choice) => {
+				const { personId, identityIds } = await confirmFirst();
+				const next = draft({}, [
+					draftIdentity({}, [{ local: "顧問" }], { identityId: identityIds[0] ?? null }),
+				]);
+				const { reviewItemIds } = await confirmCard(
+					ctx,
+					await newCard(),
+					request(next, { personId }),
+					"owner",
+				);
+				if (choice === "removed") {
+					const edit = await snapshotPersonEdit(ctx.db, personId);
+					expect.assert(edit);
+					edit.identities.shift();
+					await savePerson(ctx, personId, { edit, baseUpdatedAt: null }, "owner");
+				}
+				await resolveTitleHistory(
+					ctx,
+					reviewItemIds[0] ?? "",
+					choice === "removed" ? "card_is_newer" : choice,
+					"owner",
+				);
+				expect(await openItems()).toEqual([]);
+				const roles = (await detail(personId)).identities;
+				if (choice === "removed") expect(roles.map((r) => r.id)).toEqual([identityIds[1]]);
+				else
+					expect(roles[0]?.titles.map((t) => t.isCurrent)).toEqual([
+						true,
+						true,
+						choice === "keep_all",
+					]);
+			},
+		);
+
+		it("dismisses a title question with no remaining person link", async () => {
+			const cardId = await newCard();
+			const identityId = newId();
+			const itemId = await openReviewItem(ctx.db, ctx.now().toISOString(), {
+				kind: "title_history",
+				subjectKey: reviewSubject.titleHistory(cardId, identityId),
+				cardId,
+				payload: {
+					identityId,
+					organization: { local: "範例科技", latin: "" },
+					department: null,
+					notOnCard: [],
+					added: [{ id: newId(), title: { local: "顧問", latin: "" } }],
+					cardReceivedDate: null,
+					otherCardsLatestDate: null,
+				},
+			});
+			expect.assert(itemId);
+			await resolveTitleHistory(ctx, itemId, "card_is_older", "owner");
+			const dismissed = await listReviewItems(ctx.db, { status: "dismissed", limit: 10 });
+			expect(dismissed.items).toMatchObject([{ id: itemId, cardId }]);
+			expect((await getCardDetail(ctx.db, cardId)).person).toBeNull();
+		});
+
+		it("rejects duplicate role choices and self-introductions, then records a different introducer", async () => {
+			const { personId, identityIds } = await confirmFirst();
+			const id = await newCard();
+			const role = draftIdentity({}, [], { identityId: identityIds[0] ?? null });
+			await expect(
+				confirmCard(ctx, id, request(draft({}, [role, role]), { personId }), "owner"),
+			).rejects.toMatchObject({
+				code: "bad_request",
+				message: expect.stringContaining("same stored role"),
+			});
+			const introduced = request(draft({ latin: "Lin" }, []), {
+				personId,
+				relationship: relationship({ introducerPersonId: personId }),
+			});
+			await expect(confirmCard(ctx, id, introduced, "owner")).rejects.toMatchObject({
+				code: "bad_request",
+				message: expect.stringContaining("own introducer"),
+			});
+			const result = await confirmCard(ctx, id, { ...introduced, personId: null }, "owner");
+			expect(result.created).toBe(true);
+			expect((await detail(personId)).cards).toHaveLength(1);
+			expect((await getCardDetail(ctx.db, id)).introducer?.id).toBe(personId);
+		});
+
+		it("reports missing cards and people, merged targets and archived cards before saving", async () => {
+			const { personId } = await confirmFirst();
+			const other = await confirmFirst();
+			await mergePeople(ctx, personId, other.personId, "owner");
+			const id = await newCard();
+			const preview = { draft: wangFirstCard(), personId, isSelf: false, autoLink: true };
+			await expect(previewConfirm(ctx, newId(), preview)).rejects.toMatchObject({
+				code: "not_found",
+				message: "Card not found",
+			});
+			await expect(
+				previewConfirm(ctx, id, { ...preview, personId: newId() }),
+			).rejects.toMatchObject({ code: "not_found", message: "Person not found" });
+			await expect(
+				previewConfirm(ctx, id, { ...preview, personId: other.personId }),
+			).rejects.toMatchObject({ code: "conflict" });
+			await archiveCard(ctx, id, "owner");
+			await expect(confirmCard(ctx, id, request(wangFirstCard()), "owner")).rejects.toMatchObject({
+				code: "conflict",
+				message: expect.stringContaining("archived"),
+			});
+		});
+
+		it("keeps added details on detach but releases the selected portrait and avatar", async () => {
+			const cardId = await newCard();
+			const photoId = await insertPhoto(ctx, { cardId, shade: 82 });
+			const faceId = await insertFace(ctx, embedding({ 3: 1 }), { photoId });
+			const { personId } = await confirmCard(
+				ctx,
+				cardId,
+				request(wangFirstCard(), { faceIds: [faceId] }),
+				"owner",
+			);
+			await setAvatar(ctx, personId, faceId, "owner");
+			const before = await detail(personId);
+			expect(before.avatarFaceId).toBe(faceId);
+			await detachCard(ctx, cardId, { removeAdded: false }, "owner");
+			const after = await detail(personId);
+			expect(after).toMatchObject({
+				avatarFaceId: null,
+				faces: [],
+				cards: [],
+				contacts: before.contacts,
+			});
+			expect(after.identities.map((i) => i.titles)).toEqual(before.identities.map((i) => i.titles));
+			await expect(detachCard(ctx, cardId, { removeAdded: false }, "owner")).rejects.toMatchObject({
+				code: "conflict",
+			});
+		});
 	});
 });
