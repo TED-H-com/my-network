@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useSyncExternalStore } from "react";
 import { Link } from "wouter";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
 import { cardsApi } from "../../data/cards.ts";
+import { errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useT } from "../../i18n/index.tsx";
 import { DateField, ErrorState, TextArea, TextField } from "../../ui/index.ts";
@@ -51,11 +52,12 @@ export function QueryError({
 }: {
 	query: { error: Error | null; refetch: () => Promise<unknown> };
 }) {
+	const t = useT();
 	const online = useOnline();
 	return query.error ? (
 		<ErrorState
 			compact
-			description={query.error.message}
+			description={errorText(t, query.error)}
 			onRetry={online ? () => void query.refetch() : undefined}
 		/>
 	) : null;

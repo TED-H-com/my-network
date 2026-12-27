@@ -2,6 +2,7 @@ import { adminEn } from "./areas/admin.ts";
 import { authEn } from "./areas/auth.ts";
 import { captureEn } from "./areas/capture.ts";
 import { cardsEn } from "./areas/cards.ts";
+import { errorsEn } from "./areas/errors.ts";
 import { overviewEn } from "./areas/overview.ts";
 import { peopleEn } from "./areas/people.ts";
 import type { TranslationCatalog } from "./zh-TW.ts";
@@ -53,6 +54,7 @@ export const en = {
 		localPlaceholder: "e.g. 王大明",
 		latinPlaceholder: "e.g. David Wang",
 	},
+	errors: errorsEn,
 	common: {
 		loading: "Loading…",
 		loadMore: "Load more",

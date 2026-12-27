@@ -1,5 +1,6 @@
 import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
 import { Component, type ReactNode } from "react";
+import { errorText } from "../data/errors.ts";
 import { useT } from "../i18n/index.tsx";
 import { Button } from "./Button.tsx";
 import { Card } from "./Card.tsx";
@@ -38,7 +39,7 @@ function DefaultErrorBoundaryFallback({ error, reset }: ErrorBoundaryFallbackPro
 				</p>
 				{error.message !== "" && (
 					<p className="m-0 mt-3 rounded-lg bg-surface-subtle px-3 py-2 font-mono text-xs text-ink-secondary break-words">
-						{error.message}
+						{errorText(t, error)}
 					</p>
 				)}
 				<div className="mt-6 flex flex-wrap items-center justify-center gap-3">

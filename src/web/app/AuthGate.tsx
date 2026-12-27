@@ -18,6 +18,7 @@ import { Router } from "wouter";
 import { navigate, useHistoryState, usePathname, useSearch } from "wouter/use-browser-location";
 import type { SessionState } from "../../shared/api.ts";
 import { SESSION_ENDED, SESSION_EXPIRED } from "../data/client.ts";
+import { errorText } from "../data/errors.ts";
 import { useServerEvents } from "../data/events.ts";
 import { queryKeys } from "../data/keys.ts";
 import { clearBrowserData } from "../data/privacy.ts";
@@ -194,7 +195,7 @@ export function AuthGate({ createOwner, children }: GateProps) {
 			<div className="mx-auto flex min-h-dvh max-w-md items-center px-5">
 				<ErrorState
 					title={t("auth.serverUnreachableTitle")}
-					description={t("auth.serverUnreachable", { message: session.error.message })}
+					description={t("auth.serverUnreachable", { message: errorText(t, session.error) })}
 					onRetry={() => {
 						void session.refetch();
 					}}

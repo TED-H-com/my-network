@@ -3,6 +3,7 @@ import type { Relationship } from "../../shared/confirm.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import { ApiError, request } from "./client.ts";
+import type { ApiFailure } from "./errors.ts";
 
 export type Capture = Pick<CardCapture, "front" | "back" | "portrait"> & {
 	relationship: Relationship;
@@ -11,7 +12,8 @@ export interface Upload extends Capture {
 	clientKey: string;
 	createdAt: number;
 	attempts: number;
-	lastError: string;
+	// Older rows stored the server message. Never display it as an explanation.
+	lastError: ApiFailure | string;
 	// Older IndexedDB rows have only nextAt. Only local backoff can be cut short by reconnect.
 	serverDelay?: boolean;
 	failure?: "quota" | "oversize" | "other";
@@ -71,7 +73,7 @@ class IndexedUploads implements Storage {
 
 interface QueueState {
 	items: Upload[];
-	error: string;
+	error: boolean;
 }
 const delays = [2000, 5000, 15000, 60000];
 function byAge(a: Upload, b: Upload) {
@@ -91,7 +93,11 @@ function failedUpload(item: Upload, error: unknown): Upload {
 	return {
 		...item,
 		attempts: item.attempts + 1,
-		lastError: error instanceof Error ? error.message : String(error),
+		lastError: {
+			code: api?.code ?? "internal",
+			reason: api?.reason ?? null,
+			details: api?.details ?? {},
+		},
 		failure: quota ? "quota" : status === 413 ? "oversize" : "other",
 		serverDelay: delay !== undefined,
 		nextAt: paused ? null : Date.now() + (delay ?? delays[item.attempts] ?? 300000),
@@ -110,7 +116,7 @@ export class UploadQueue {
 	private refresh = false;
 	private changed = new Set<string>();
 	private deleted = new Set<(key: string) => void>();
-	private state: QueueState = { items: [], error: "" };
+	private state: QueueState = { items: [], error: false };
 	private listeners = new Set<() => void>();
 	private completed = new Set<(key: string, id: string) => void>();
 	private channel: BroadcastChannel | undefined;
@@ -148,7 +154,7 @@ export class UploadQueue {
 			items.splice(after + 1, 0, item);
 		} else if (index >= 0) items.splice(index, 1);
 		else return;
-		this.emit({ items, error: "" });
+		this.emit({ items, error: false });
 	}
 	private finish(key: string, id: string | null) {
 		this.update(key);
@@ -242,8 +248,8 @@ export class UploadQueue {
 				this.pending = false;
 				await this.exclusive(() => this.step());
 			}
-		} catch (error) {
-			this.emit({ ...this.state, error: String(error) });
+		} catch {
+			this.emit({ ...this.state, error: true });
 		} finally {
 			this.running = false;
 		}
@@ -263,7 +269,7 @@ export class UploadQueue {
 					}
 				}
 			}
-			this.emit({ items, error: "" });
+			this.emit({ items, error: false });
 		}
 		// Reconcile individual commits from other tabs without rescanning all the photos.
 		for (const key of this.changed) {

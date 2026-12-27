@@ -4,10 +4,10 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { type TagSave, tagSaveSchema } from "../../../shared/api.ts";
 import { hasMatchableText } from "../../../shared/bilingual.ts";
-import { parseFailure } from "../../../shared/failure.ts";
 import type { Tag, TagWithCount } from "../../../shared/model.ts";
 import { TAG_CATEGORIES } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
+import { storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, useDashboard, useTagSave } from "../../data/overview.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
@@ -59,9 +59,7 @@ function Suggestions() {
 							href={`/people/${item.personId}`}
 						>
 							{formatDate(item.at, language)} ·{" "}
-							{parseFailure(item.error)?.code === "quota_exceeded"
-								? t("admin.quotaReached")
-								: item.error}
+							{storedErrorText(t, item.error, { internal: "errors.tagSuggestions" })}
 						</Link>
 					))}
 					<Problem error={clear.error} />

@@ -7,6 +7,7 @@ import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import type { PersonDetail, PersonSummary } from "../../../shared/model.ts";
 import type { FaceState } from "../../../shared/vocab.ts";
 import { ApiError } from "../../data/client.ts";
+import { type ErrorMessages, errorText } from "../../data/errors.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
 	Avatar,
@@ -26,12 +27,13 @@ export function Status({
 }: {
 	query: { isPending: boolean; error: Error | null; refetch: () => unknown };
 }) {
+	const t = useT();
 	const online = useOnline();
 	if (query.error)
 		return (
 			<ErrorState
 				compact
-				description={query.error.message}
+				description={errorText(t, query.error)}
 				onRetry={online ? () => query.refetch() : undefined}
 			/>
 		);
@@ -53,11 +55,11 @@ export function More({
 	);
 }
 export function Problem({
-	description,
+	messages,
 	error,
 	reload,
 }: {
-	description?: string | undefined;
+	messages?: ErrorMessages | undefined;
 	error: Error | null;
 	reload?: (() => unknown) | undefined;
 }) {
@@ -65,12 +67,12 @@ export function Problem({
 	const confirm = useConfirm();
 	const online = useOnline();
 	if (!error) return null;
-	const canReload = online && reload && error instanceof ApiError && error.status === 409;
+	const canReload = online && reload && error instanceof ApiError && error.code === "conflict";
 	return (
 		<ErrorState
 			compact
 			title={t("overview.changeError")}
-			description={description ?? error.message}
+			description={errorText(t, error, messages)}
 			retryLabel={t("overview.reload")}
 			onRetry={
 				canReload
@@ -90,7 +92,7 @@ export function Problem({
 }
 
 export const linkStyle =
-	"inline-flex min-h-11 items-center text-sm font-medium text-brand-700 hover:underline";
+	"inline-flex min-h-11 min-w-11 items-center justify-end text-sm font-medium text-brand-700 hover:underline";
 export function FaceNotice({ state }: { state: FaceState }) {
 	const t = useT();
 	return state === "ready" ? null : (

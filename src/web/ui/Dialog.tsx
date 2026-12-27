@@ -37,7 +37,6 @@ export function Dialog({
 	dismissible = true,
 	className,
 }: DialogProps) {
-	const t = useT();
 	const baseId = useId();
 	const titleId = `${baseId}-title`;
 	const descId = `${baseId}-desc`;
@@ -74,40 +73,88 @@ export function Dialog({
 					className,
 				)}
 			>
-				<div className="flex items-start justify-between gap-3 border-b border-hairline px-5 py-4">
-					<div className="min-w-0 flex-1 pt-1">
-						<h2 id={titleId} className="m-0 text-lg font-semibold leading-snug text-ink-primary">
-							{title}
-						</h2>
-						{description !== undefined && (
-							<p id={descId} className="m-0 mt-1 text-sm leading-relaxed text-ink-secondary">
-								{description}
-							</p>
-						)}
-					</div>
-					{dismissible && (
-						<IconButton
-							icon={X}
-							label={t("common.close")}
-							variant="ghost"
-							size="sm"
-							onClick={onClose}
-							className="-mr-1.5 -mt-1"
-						/>
-					)}
-				</div>
-
-				{children !== undefined && (
-					<div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
-				)}
+				<ModalBody
+					titleId={titleId}
+					descId={descId}
+					title={title}
+					description={description}
+					onClose={dismissible ? onClose : undefined}
+				>
+					{children}
+				</ModalBody>
 
 				{footer !== undefined && (
-					<div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-hairline bg-surface-subtle px-5 py-3.5">
+					<div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-hairline bg-surface-subtle px-5 py-3.5">
 						{footer}
 					</div>
 				)}
 			</dialog>
 		</div>,
 		document.body,
+	);
+}
+
+// Keep the close control and footer reachable even when a name fills several screens.
+export function ModalBody({
+	titleId,
+	descId,
+	title,
+	description,
+	children,
+	onClose,
+	sheet = false,
+}: Pick<DialogProps, "title" | "description" | "children"> & {
+	titleId: string;
+	descId: string;
+	onClose: (() => void) | undefined;
+	sheet?: boolean;
+}) {
+	const t = useT();
+	const padding = sheet ? "px-sheet" : "px-5";
+	return (
+		<>
+			<div
+				className={cx(
+					"flex shrink-0 items-start justify-between gap-3 border-b border-hairline py-4",
+					padding,
+				)}
+			>
+				<h2
+					id={titleId}
+					className="m-0 max-h-[20dvh] min-w-0 flex-1 overflow-auto pt-1 text-lg font-semibold leading-snug wrap-anywhere text-ink-primary"
+				>
+					{title}
+				</h2>
+				{onClose && (
+					<IconButton
+						icon={X}
+						label={t("common.close")}
+						variant="ghost"
+						size="sm"
+						onClick={onClose}
+						className="-mr-1.5 -mt-1"
+					/>
+				)}
+			</div>
+			{(description !== undefined || children !== undefined) && (
+				<div
+					className={cx(
+						"min-h-0 flex-1 overflow-y-auto py-4",
+						padding,
+						sheet && "last:pb-[max(1rem,var(--safe-bottom))]",
+					)}
+				>
+					{description !== undefined && (
+						<p
+							id={descId}
+							className="m-0 mb-4 text-sm leading-relaxed wrap-anywhere text-ink-secondary last:mb-0"
+						>
+							{description}
+						</p>
+					)}
+					{children}
+				</div>
+			)}
+		</>
 	);
 }

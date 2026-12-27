@@ -5,6 +5,7 @@ import { blobUrl, type PeopleQuery } from "../../../shared/api.ts";
 import { isEmptyBilingual } from "../../../shared/bilingual.ts";
 import type { PersonSummary } from "../../../shared/model.ts";
 import { ApiError } from "../../data/client.ts";
+import { errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi, peopleUrl } from "../../data/people.ts";
 import { useSubmission } from "../../data/submission.ts";
@@ -97,19 +98,19 @@ export function Problem({
 	const online = useOnline();
 	if (!error) return null;
 	if (error instanceof ApiError && error.code === "busy")
-		return <ErrorState compact title={error.message} onRetry={online ? retry : undefined} />;
+		return <ErrorState compact title={errorText(t, error)} onRetry={online ? retry : undefined} />;
 	const quota = error instanceof ApiError && error.code === "quota_exceeded";
 	const missing = error instanceof ApiError && error.code === "not_configured";
 	return (
 		<ErrorState
 			compact
 			className="[overflow-wrap:anywhere]"
-			title={missing ? t("people.unconfigured") : t("common.errorTitle")}
+			title={t("admin.failed")}
 			description={
 				<>
-					{quota ? t("admin.quotaReached") : error.message}{" "}
+					{errorText(t, error)}{" "}
 					{missing && (
-						<Link className="underline" to="/settings">
+						<Link className="inline-flex min-h-11 min-w-11 items-center underline" to="/settings">
 							{t("nav.settings")}
 						</Link>
 					)}

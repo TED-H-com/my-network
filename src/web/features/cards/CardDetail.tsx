@@ -11,6 +11,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
 import { cardsApi } from "../../data/cards.ts";
 import { ApiError } from "../../data/client.ts";
+import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
@@ -183,17 +184,12 @@ function useCardReview(card: CardDetail) {
 	const operation = useSubmission({
 		mutationFn: (work: () => Promise<void>) => work(),
 		onSuccess: invalidate,
-		onError: (error) =>
-			toast.error(
-				error instanceof ApiError && error.code === "conflict"
-					? t("cards.conflict")
-					: error.message,
-			),
+		onError: (error) => toast.error(errorText(t, error, { conflict: "cards.conflict" })),
 	});
 	const busy = operation.isPending || confirming;
 	const blocked = busy || !online;
 	const conflict =
-		edits.changed || (operation.error instanceof ApiError && operation.error.status === 409);
+		edits.changed || (operation.error instanceof ApiError && operation.error.code === "conflict");
 	const navigation = useReviewNavigation(dirty, busy);
 	async function run(action: () => Promise<CardDetail>) {
 		try {
@@ -257,13 +253,17 @@ function ProcessingStatus({ card }: { card: CardDetail }) {
 				</Badge>
 			</div>
 			{card.processError && (
-				<ErrorState compact title={t("cards.process.failed")} description={card.processError} />
+				<ErrorState
+					compact
+					title={t("cards.process.failed")}
+					description={storedErrorText(t, card.processError)}
+				/>
 			)}
 			{card.extractionError && (
 				<ErrorState
 					compact
 					title={quota ? t("admin.quotaReached") : t("cards.extraction.failed")}
-					description={quota ? t("admin.quotaDraft") : card.extractionError}
+					description={quota ? t("admin.quotaDraft") : storedErrorText(t, card.extractionError)}
 				/>
 			)}
 		</>
@@ -388,9 +388,14 @@ function ReviewErrors({ review }: { review: ReviewState }) {
 	const { operation, blocked, conflict, edits } = review;
 	return (
 		<>
-			{operation.error && (
-				<ErrorState compact title={t("cards.saveFailed")} description={operation.error.message} />
-			)}
+			{operation.error &&
+				!(operation.error instanceof ApiError && operation.error.code === "conflict") && (
+					<ErrorState
+						compact
+						title={t("cards.saveFailed")}
+						description={errorText(t, operation.error)}
+					/>
+				)}
 			{conflict && (
 				<Card className="space-y-3">
 					<p role="alert">{t("cards.conflict")}</p>

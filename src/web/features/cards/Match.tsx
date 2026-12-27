@@ -17,6 +17,7 @@ import {
 import type { PersonSummary } from "../../../shared/model.ts";
 import { cardsApi } from "../../data/cards.ts";
 import { ApiError } from "../../data/client.ts";
+import { errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
@@ -345,7 +346,7 @@ function useCardMatch(props: Props, faceIds: string[]) {
 		onError: (error, value) => {
 			if (
 				error instanceof ApiError &&
-				error.status === 409 &&
+				error.code === "conflict" &&
 				!error.details.cardChanged &&
 				value.source === draft
 			) {
@@ -500,7 +501,7 @@ function MatchStatus({ match, draft }: { match: MatchState; draft: CardDraft }) 
 			{preview.error && preview.variables.source === draft && (
 				<ErrorState
 					compact
-					description={preview.error.message}
+					description={errorText(t, preview.error)}
 					onRetry={
 						online
 							? () => {
@@ -511,7 +512,7 @@ function MatchStatus({ match, draft }: { match: MatchState; draft: CardDraft }) 
 				/>
 			)}
 			{save.error && !changed && (
-				<ErrorState compact title={t("cards.saveFailed")} description={save.error.message} />
+				<ErrorState compact title={t("cards.saveFailed")} description={errorText(t, save.error)} />
 			)}
 		</>
 	);

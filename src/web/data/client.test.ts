@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
-import { toHtmlLang } from "../i18n/index.tsx";
+import { describe, expect, it } from "vitest";
+import { translate } from "../i18n/index.tsx";
 import { ApiError, errorFromResponse, queryString } from "./client.ts";
+import { errorText } from "./errors.ts";
 
 describe("queryString", () => {
 	it("leaves out empty values and joins lists", () => {
@@ -18,34 +19,22 @@ describe("errorFromResponse", () => {
 		["zh-TW", "正在傳送至 Google 聯絡人，請等傳送完成後再試一次。"],
 		["en", "A Google Contacts send is running. Try again when it finishes."],
 	] as const)("explains the Google lease in %s", (language, message) => {
-		vi.stubGlobal("document", { documentElement: { lang: toHtmlLang(language) } });
-		try {
-			expect(
-				errorFromResponse(503, { error: { code: "busy", details: { reason: "google_busy" } } }),
-			).toMatchObject({ message, reason: "google_busy" });
-		} finally {
-			vi.unstubAllGlobals();
-		}
+		const error = errorFromResponse(503, {
+			error: { code: "busy", details: { reason: "google_busy" } },
+		});
+		expect(error.reason).toBe("google_busy");
+		expect(errorText(translate.bind(null, language), error)).toBe(message);
 	});
 
 	it.each([
 		["zh-TW", "另一個「我的人脈」程序正在寫入資料庫，請稍後再試。"],
 		["en", "Another My Network process is writing to the database. Try again in a moment."],
 	] as const)("explains a busy write in %s", (language, message) => {
-		vi.stubGlobal("document", { documentElement: { lang: toHtmlLang(language) } });
-		try {
-			const error = errorFromResponse(503, {
-				error: { code: "busy", message: "database is locked", details: { retryAfterSeconds: 3 } },
-			});
-			expect(error).toMatchObject({
-				code: "busy",
-				status: 503,
-				message,
-				details: { retryAfterSeconds: 3 },
-			});
-		} finally {
-			vi.unstubAllGlobals();
-		}
+		const error = errorFromResponse(503, {
+			error: { code: "busy", message: "database is locked", details: { retryAfterSeconds: 3 } },
+		});
+		expect(error).toMatchObject({ code: "busy", status: 503, details: { retryAfterSeconds: 3 } });
+		expect(errorText(translate.bind(null, language), error)).toBe(message);
 	});
 
 	it("keeps the server's code, message and details", () => {
