@@ -763,7 +763,7 @@ export type TagSuggestCleared = z.infer<typeof tagSuggestClearedSchema>;
 
 export const reviewQuerySchema = pageQuerySchema.extend({
 	status: z.enum(REVIEW_STATUSES).default("open"),
-	kind: z.enum(REVIEW_KINDS).optional(),
+	kind: z.enum([...REVIEW_KINDS, "google"]).optional(),
 });
 export type ReviewQuery = z.infer<typeof reviewQuerySchema>;
 

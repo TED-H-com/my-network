@@ -1,12 +1,13 @@
 import { AppError } from "../../shared/errors.ts";
 import type { GoogleStatus } from "../../shared/google.ts";
 import { localDate } from "../../shared/ids.ts";
+import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { enqueueJob, findActiveJob } from "../jobs/queue.ts";
-import { createJobWorker } from "../jobs/worker.ts";
+import { createJobWorker, isRetryable, type JobRun } from "../jobs/worker.ts";
 import { googleAccount, redirectUri, requireGoogleAccount } from "./oauth.ts";
-import { exclusiveGoogle, runSend } from "./sync.ts";
+import { emptyResult, exclusiveGoogle, runSend } from "./sync.ts";
 
 const kind = "google_send";
 export async function googleStatus(ctx: AppContext): Promise<GoogleStatus> {
@@ -17,7 +18,7 @@ export async function googleStatus(ctx: AppContext): Promise<GoogleStatus> {
 		ctx.db
 			.selectFrom("review_item")
 			.select((eb) => eb.fn.countAll().as("count"))
-			.where("kind", "=", "google_conflict")
+			.where("kind", "in", GOOGLE_REVIEW_KINDS)
 			.where("status", "=", "open")
 			.executeTakeFirstOrThrow(),
 	]);
@@ -55,6 +56,8 @@ export async function queueSend(ctx: AppContext, retry = false) {
 	const job = await enqueueJob(ctx.db, ctx.now().toISOString(), {
 		kind,
 		dedupeKey: kind,
+		// The worker retries after 5, 20 and 80 seconds, beyond a stale 45s Google lease.
+		maxAttempts: 4,
 		payload: null,
 	});
 	ctx.events.publish({ type: "job" });
@@ -69,12 +72,21 @@ export async function cancelSend(ctx: AppContext) {
 		.execute();
 	ctx.events.publish({ type: "job" });
 }
+async function sendJob(ctx: AppContext, run: JobRun) {
+	try {
+		return await exclusiveGoogle(ctx, () => runSend(ctx, run));
+	} catch (error) {
+		if (!run.signal.aborted && (!isRetryable(error) || run.attempt >= run.maxAttempts)) {
+			const state = await readSetting(ctx.db, "googleRun");
+			const last = state.last?.jobId === run.id ? state.last : emptyResult(ctx, run);
+			last.error = error instanceof AppError ? error.code : "internal";
+			await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", { ...state, last });
+		}
+		throw error;
+	}
+}
 export function googleWorker(ctx: AppContext) {
-	return createJobWorker(
-		ctx,
-		{ [kind]: async (_, run) => exclusiveGoogle(ctx, () => runSend(ctx, run)) },
-		{ concurrency: 1 },
-	);
+	return createJobWorker(ctx, { [kind]: (_, run) => sendJob(ctx, run) }, { concurrency: 1 });
 }
 
 export async function dailySend(ctx: AppContext) {

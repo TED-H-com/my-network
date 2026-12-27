@@ -17,12 +17,14 @@ import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
+import { reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
 import { getAiUsage } from "../domain/ai-usage.ts";
 import { createCard } from "../domain/cards.ts";
 import { confirmCard } from "../domain/confirm.ts";
 import { getPerson, markContacted, savePerson } from "../domain/people.ts";
 import * as reads from "../domain/people-read.ts";
+import { openReviewItem } from "../domain/review.ts";
 import { createMcpServer } from "./server.ts";
 
 const tag = { name: "Friends", category: "custom" };
@@ -151,6 +153,20 @@ describe("address book MCP tools", () => {
 			active: false,
 			options: { daily: false },
 		});
+	});
+
+	it("lists a deleted Google contact in dashboard and Google question counts", async () => {
+		await openReviewItem(ctx.db, ctx.now().toISOString(), {
+			personId: wang.id,
+			kind: "google_deleted",
+			subjectKey: reviewSubject.googleDeleted(wang.id),
+			payload: { resourceName: "people/c1" },
+		});
+		const client = await connect();
+		expect(await read(client, "get_dashboard")).toMatchObject({
+			review: { total: 1, byKind: { google_deleted: 1, google_conflict: 0 } },
+		});
+		expect(await read(client, "get_google_sync_status")).toMatchObject({ conflicts: 1 });
 	});
 
 	it("returns the same monthly AI usage to a read client", async () => {
@@ -410,7 +426,7 @@ describe("address book MCP tools", () => {
 		expect(dashboard).toMatchObject({
 			today: "2026-12-27",
 			counts: { people: 2, organizations: 2 },
-			review: { total: 0, byKind: expect.any(Object) },
+			review: { total: 0, byKind: { google_conflict: 0, google_deleted: 0 } },
 			followups: {
 				due: [{ person: { id: wang.id }, note: wang.nextFollowupNote }],
 				upcoming: [{ person: { name: { latin: "May" } }, note: "Email" }],

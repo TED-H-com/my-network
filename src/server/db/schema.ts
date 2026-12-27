@@ -364,8 +364,8 @@ export interface GoogleLinkTable {
 	person_id: string;
 	resource_name: string;
 	etag: string;
-	fields_hash: string;
-	remote_hash: string;
+	baseline_json: string;
+	deleted_in_google: Flag;
 	last_synced_at: string;
 	last_error: string;
 }

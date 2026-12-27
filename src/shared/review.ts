@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { bilingualSchema } from "./bilingual.ts";
 import { extractedTagSchema } from "./extraction.ts";
-import { googleConflictSchema } from "./google.ts";
+import { googleConflictSchema, googleDeletedSchema } from "./google.ts";
 
 /**
  * The questions the system puts to the owner instead of deciding by itself.
@@ -89,6 +89,7 @@ export type TitleHistoryPayload = z.infer<typeof titleHistoryPayloadSchema>;
 
 export const reviewPayloadSchemas = {
 	google_conflict: googleConflictSchema,
+	google_deleted: googleDeletedSchema,
 	field_uncertain: fieldUncertainPayloadSchema,
 	duplicate_person: duplicatePersonPayloadSchema,
 	face_match: faceMatchPayloadSchema,
@@ -98,6 +99,7 @@ export const reviewPayloadSchemas = {
 
 export interface ReviewPayloads {
 	google_conflict: z.infer<typeof googleConflictSchema>;
+	google_deleted: z.infer<typeof googleDeletedSchema>;
 	field_uncertain: FieldUncertainPayload;
 	duplicate_person: DuplicatePersonPayload;
 	face_match: FaceMatchPayload;
@@ -107,6 +109,7 @@ export interface ReviewPayloads {
 
 /** Subject keys: one open question per subject. */
 export const reviewSubject = {
+	googleDeleted: (personId: string) => `google_deleted:${personId}`,
 	googleConflict: (personId: string) => `google_conflict:${personId}`,
 	fieldUncertain: (cardId: string) => `field_uncertain:${cardId}`,
 	duplicateCard: (cardId: string) => `duplicate_person:card:${cardId}`,

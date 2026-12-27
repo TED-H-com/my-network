@@ -21,6 +21,7 @@ export const googleResultSchema = z.object({
 	created: z.number(),
 	updated: z.number(),
 	unchanged: z.number(),
+	skipped: z.number().default(0),
 	conflicts: z.number(),
 	failed: z.number(),
 	cancelled: z.boolean(),
@@ -50,20 +51,26 @@ export const googleStatusSchema = z.object({
 export type GoogleStatus = z.infer<typeof googleStatusSchema>;
 
 // Only mapped fields are kept in a review. Never include transport metadata or credentials.
-export const googleValuesSchema = z.object({
-	name: z.string(),
-	organization: z.string(),
-	phones: z.array(z.string()),
-	emails: z.array(z.string()),
-	addresses: z.array(z.string()),
-	websites: z.array(z.string()),
-	labels: z.array(z.string()),
-	notes: z.string(),
-});
+export const googleValuesSchema = z
+	.object({
+		name: z.string(),
+		nickname: z.string(),
+		organization: z.string(),
+		phones: z.array(z.string()),
+		emails: z.array(z.string()),
+		addresses: z.array(z.string()),
+		websites: z.array(z.string()),
+		labels: z.array(z.string()),
+		notes: z.string(),
+	})
+	.partial();
+export type GoogleValues = z.infer<typeof googleValuesSchema>;
+export const googleDeletedSchema = z.object({ resourceName: z.string() });
 export const googleConflictSchema = z.object({
 	resourceName: z.string(),
 	etag: z.string(),
 	hash: z.string(),
+	deferred: z.boolean().default(false),
 	mine: googleValuesSchema,
 	google: googleValuesSchema,
 });

@@ -4,7 +4,7 @@ import { expect, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
 test.use({ google: true });
-test("connects Google, sends a contact and reviews a conflicting edit", async ({
+test("reviews just the conflicting Google field and a deleted contact in both languages", async ({
 	installation,
 	page,
 }) => {
@@ -28,23 +28,51 @@ test("connects Google, sends a contact and reviews a conflicting edit", async ({
 	await expect(section.getByText(/新增 1 · 更新 0/)).toBeVisible();
 	const resource = [...mock.control.google.contacts.keys()][0];
 	if (!resource) throw new Error("Expected a Google contact");
-	mock.control.google.edit(resource, { biographies: [{ value: "Google edit" }] });
+	mock.control.google.edit(resource, {
+		biographies: [{ value: "Google edit" }],
+		phoneNumbers: [{ value: "555-0111" }],
+	});
 	const response = await api.put(`/api/people/${first.id}`, {
 		data: { edit: { ...edit, note: "My edit" }, baseUpdatedAt: first.updatedAt },
 	});
 	expect(response.status(), await response.text()).toBe(200);
 	await button("立即傳送").click();
-	await section.getByRole("link", { name: /查看衝突/ }).click();
+	await section.getByRole("link", { name: /查看 Google 待確認項目/ }).click();
 	await expect(page.getByText("My edit", { exact: true })).toBeVisible();
 	await expect(page.getByText("Google edit", { exact: true })).toBeVisible();
+	await expect(page.locator("fieldset dt")).toHaveText(["備註", "備註"]);
+	await expect(page.getByText("555-0111")).toHaveCount(0);
 	await expectNoHorizontalOverflow(page);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	await page.reload();
+	await expect(page.locator("fieldset dt")).toHaveText(["Notes", "Notes"]);
+	await expectNoHorizontalOverflow(page);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "zh-TW"));
+	await page.reload();
 	await button("稍後決定").click();
 	await expect(page.getByText("已保留在待確認清單中。")).toBeVisible();
 	await button("傳送我的版本").click();
 	await expect(button("傳送我的版本")).toHaveCount(0);
 	expect(mock.control.google.contacts.get(resource)).toMatchObject({
 		biographies: [{ value: "My edit" }],
+		phoneNumbers: [{ value: "555-0111" }],
 	});
+	mock.control.google.deleteContact(resource);
+	await page.goto("/settings?section=google");
+	await button("立即傳送").click();
+	await section.getByRole("link", { name: /查看 Google 待確認項目/ }).click();
+	await expect(page.getByRole("heading", { name: "Google 聯絡人已刪除" })).toBeVisible();
+	await expect(button("保留在這裡並停止傳送")).toBeVisible();
+	await expect(button("下次傳送時重新建立")).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+	await page.reload();
+	await expect(page.getByRole("heading", { name: "Contact deleted in Google" })).toBeVisible();
+	await expect(button("Keep here and stop sending")).toBeVisible();
+	await expect(button("Create again at the next send")).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+	await button("Keep here and stop sending").click();
+	await expect(button("Keep here and stop sending")).toHaveCount(0);
 });
 
 test("explains missing email access and confirms starting over with another account", async ({

@@ -302,6 +302,7 @@ export function Google() {
 											created: last.created,
 											updated: last.updated,
 											unchanged: last.unchanged,
+											skipped: last.skipped,
 											conflicts: last.conflicts,
 											failed: last.failed,
 										})}
@@ -325,7 +326,7 @@ export function Google() {
 								<p>{t("admin.googleNever")}</p>
 							)}
 							{state.conflicts > 0 && !state.accountMismatch && (
-								<Link href="/review?kind=google_conflict" className="text-brand-700 underline">
+								<Link href="/review?kind=google" className="text-brand-700 underline">
 									{t("admin.googleConflicts", { count: state.conflicts })}
 								</Link>
 							)}

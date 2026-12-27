@@ -2,7 +2,7 @@ import type { WidenStrings } from "../types.ts";
 export const adminZh = {
 	google: "Google 聯絡人",
 	googlePrivacy:
-		"只會傳送所選聯絡人的 Google CSV 欄位，包含備註、後續聯絡資訊和所有標籤。若 Google 端的傳送欄位也有變更，會先詢問。封存或刪除後停止傳送，不會刪除 Google 聯絡人。",
+		"只會傳送所選聯絡人的 Google CSV 欄位，包含備註、後續聯絡資訊和所有標籤。若雙方修改同一欄位且內容不同，或在 Google 找不到聯絡人，會先詢問。封存或刪除後停止傳送，不會刪除 Google 聯絡人。",
 	googlePublic: "請設定 MYNETWORK_PUBLIC_URL，讓 Google 授權後能回到這個網站。",
 	googleRedirect: "授權重新導向 URI",
 	googleSetup: "請在 Google Cloud 啟用 People API，建立網頁應用程式 OAuth 用戶端，並登錄此 URI。",
@@ -20,7 +20,7 @@ export const adminZh = {
 	googleMismatch: "帳戶不同，已暫停傳送。請中斷連結後重新連結原帳戶，或改用目前的帳戶重新開始。",
 	googleStartOver: "使用新帳戶重新開始",
 	googleForget:
-		"將清除本機的舊連結和未確認的新增紀錄，並關閉待確認的 Google 衝突。原帳戶的 Google 聯絡人會保留。下次傳送時，會在 {email} 重新新增所有選取的聯絡人。",
+		"將清除本機的舊連結和未確認的新增紀錄，並關閉Google 待確認項目。原帳戶的 Google 聯絡人會保留。下次傳送時，會在 {email} 重新新增所有選取的聯絡人。",
 	googleRevokeFailed:
 		"已移除本機權杖，但 Google 撤銷授權失敗。請到 Google 帳戶移除應用程式存取權。",
 	googleSelect: "傳送對象",
@@ -36,11 +36,11 @@ export const adminZh = {
 	googlePending:
 		"上次新增的 {count} 筆聯絡人無法確認結果。請先檢查 Google 聯絡人，重試可能會產生重複資料。",
 	googleCounts:
-		"新增 {created} · 更新 {updated} · 未變更 {unchanged} · 衝突 {conflicts} · 失敗 {failed}",
+		"新增 {created} · 更新 {updated} · 未變更 {unchanged} · 略過 {skipped} · 待確認 {conflicts} · 失敗 {failed}",
 	googleError: "操作失敗。請檢查連線和 Google 存取權，再試一次。",
 	googleQuota: "已達 Google 速率限制，請稍後再試。",
 	googleMissing: "在 Google 找不到已連結的聯絡人。",
-	googleConflicts: "查看衝突（{count}）",
+	googleConflicts: "查看 Google 待確認項目（{count}）",
 
 	noOthers: "目前只有這台裝置登入。",
 	enterName: "請先輸入權杖名稱。",
@@ -414,7 +414,7 @@ export const adminZh = {
 export const adminEn = {
 	google: "Google Contacts",
 	googlePrivacy:
-		"Sends the Google CSV fields of selected contacts, including notes, follow-ups and all labels. Review shows changes to those fields in Google. Archiving or deleting here stops future sends. Nothing is deleted in Google.",
+		"Sends the Google CSV fields of selected contacts, including notes, follow-ups and all labels. Review asks about conflicting edits and missing Google contacts. Archiving or deleting here stops future sends. Nothing is deleted in Google.",
 	googlePublic: "Set MYNETWORK_PUBLIC_URL so Google can return to this site after authorization.",
 	googleRedirect: "Authorized redirect URI",
 	googleSetup:
@@ -435,7 +435,7 @@ export const adminEn = {
 		"Sending is paused because the accounts differ. Disconnect and reconnect the original account, or start over with the connected account.",
 	googleStartOver: "Start over with this account",
 	googleForget:
-		"This clears local links and pending creates and closes open Google conflicts. Contacts stay in the original Google account. The next send creates all selected contacts in {email}.",
+		"This clears local links and pending creates and closes open Google questions. Contacts stay in the original Google account. The next send creates all selected contacts in {email}.",
 	googleRevokeFailed:
 		"The local token was removed. Revocation failed. Remove the app’s access in your Google Account.",
 	googleSelect: "Contacts to send",
@@ -451,12 +451,12 @@ export const adminEn = {
 	googlePending:
 		"The last batch of {count} new contacts could not be confirmed. Check Google Contacts first. Retrying may create duplicates.",
 	googleCounts:
-		"Created {created} · Updated {updated} · Unchanged {unchanged} · Conflicts {conflicts} · Failed {failed}",
+		"Created {created} · Updated {updated} · Unchanged {unchanged} · Skipped {skipped} · Review {conflicts} · Failed {failed}",
 	googleError:
 		"The operation failed. Check your connection and Google permissions, then try again.",
 	googleQuota: "Google rate limit reached. Try again later.",
 	googleMissing: "A linked contact could not be found in Google.",
-	googleConflicts: "Review conflicts ({count})",
+	googleConflicts: "Review Google questions ({count})",
 
 	noOthers: "Only this device is signed in.",
 	enterName: "Enter a token name first.",

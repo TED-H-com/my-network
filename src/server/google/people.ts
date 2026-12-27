@@ -13,6 +13,7 @@ export interface Remote {
 	resourceName: string;
 	etag: string;
 	source: Fields;
+	updateTime: string | null;
 	fields: Fields;
 }
 function readPerson(response: unknown): Remote | null {
@@ -23,7 +24,13 @@ function readPerson(response: unknown): Remote | null {
 		.find((s) => s?.type === "CONTACT");
 	const etag = asString(source?.etag) ?? asString(fields?.etag);
 	if (!fields || !resourceName || !etag) return null;
-	return { resourceName, etag, source: { type: "CONTACT", id: source?.id, etag }, fields };
+	return {
+		resourceName,
+		etag,
+		updateTime: asString(source?.updateTime),
+		source: { type: "CONTACT", id: source?.id, etag },
+		fields,
+	};
 }
 function checkSize(items: unknown[]) {
 	if (!items.length || items.length > batchSize)
@@ -70,9 +77,11 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 			for (const name of names) params.append("resourceNames", name);
 			const result = await request(`people:batchGet?${params}`);
 			const people = new Map<string, Remote>();
+			if (!Array.isArray(result.responses)) malformed();
 			for (const response of asArray(result.responses)) {
 				const person = readPerson(response);
 				if (person) people.set(person.resourceName, person);
+				else if (asRecord(asRecord(response)?.status)?.code !== 5) malformed();
 			}
 			return people;
 		},
