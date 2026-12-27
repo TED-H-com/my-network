@@ -62,3 +62,28 @@ Each download goes to a temporary file. Only verified bytes appear at the final 
 The folder must support hard links so a concurrent writer's file is safe. Matching files are
 skipped. A hash mismatch leaves any existing file untouched and removes the temporary download.
 Check the reported failures before retrying. Any failed entry makes the command exit unsuccessfully.
+
+## The modern set
+
+[`modern.json`](modern.json) lists 46 colour photos of 19 people, pinned by download URL and SHA-256. The
+README quotes its results. Every photo is a public-domain work of the US federal government on Wikimedia
+Commons, taken from 1971 to 2021 where a date is known, of a person who has died. Each person's photos come
+from different sessions. Per-photo source pages, licence tags, authors and years are in the manifest.
+
+```sh
+npm run face-eval:download -- tools/face-eval/modern.json "$HOME/face-eval-modern"
+npm run --silent face-eval -- tools/face-eval/modern.json "$HOME/face-eval-modern"
+```
+
+Wikimedia limits downloads. If some entries fail with HTTP 429, wait about ten minutes and run the same
+download again; verified files are skipped.
+
+How the set was chosen:
+
+- Colour photos from 1970 or later, at least about 150 px across the face, turned no more than about 45°.
+  No paintings, scans of printed pages, enhanced copies, funerals, memorials or disaster sites.
+- Only photos whose public-domain basis names a federal author or office. Seven candidates with an unnamed
+  author, a third-party source or a photographer whose federal employment is unconfirmed were left out.
+  Two people have a single photo left; they take part in different-person pairs only.
+- Five photos in which another person's face is larger than the labelled person's were removed, because the
+  evaluator measures the largest face. Check the largest face whenever you add a photo with other people in it.

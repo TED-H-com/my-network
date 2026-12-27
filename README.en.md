@@ -367,7 +367,13 @@ Measured on 33 public-domain portraits of 13 people (all 528 pairs): at the cosi
 same person was missed (0 of 27) and 4 of 501 pairs of different people matched. Because of that false-match rate a
 face alone opens a "same person?" question only from 0.5; between 0.363 and 0.5 it supports a match other details
 already suggest and is offered wherever you are looking. Faces narrower than 40 px are not used. These portraits are
-few, historical and mostly black-and-white studio photos; no modern phone photos were measured.
+few, historical and mostly black-and-white studio photos.
+
+A second set has 46 colour public-domain photos of 19 people from US federal sources (official portraits and
+event photos, dated 1971 to 2021 where known; all 1,035 pairs). At 0.363 no same-person pair was missed (0 of 39)
+and 1 of 996 different-person pairs matched. At 0.5, 7 of the 39 same-person pairs fell short and no
+different-person pair matched. [`tools/face-eval/modern.json`](tools/face-eval/modern.json) pins each photo by
+URL and SHA-256; the photos are not in the repository. Casual phone snapshots have not been measured.
 
 Use [`npm run face-eval`](tools/face-eval/README.md) to measure any labelled photo set locally in the same way.
 
@@ -579,7 +585,7 @@ npm run test:supabase:down
 - Import accepts up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
   photos are processed individually. If the connection drops, the current batch finishes and earlier saves
   remain. Preview the file again to identify contacts already saved before retrying.
-- Reading accuracy with real providers and face accuracy on modern phone photos have not been measured (see above).
+- Reading accuracy with real providers and face accuracy on casual phone snapshots have not been measured (see above).
 
 ## License
 

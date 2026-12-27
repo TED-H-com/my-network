@@ -164,3 +164,16 @@ it("validates all names before writing or requesting anything", async () => {
 	expect(existsSync(folder)).toBe(false);
 	expect(requests).toEqual([]);
 });
+
+it("pins every photo of the modern set to an allowed URL and a SHA-256", async () => {
+	// The README quotes results on exactly this set: re-measure before changing it.
+	const modern = await readManifest(resolve(import.meta.dirname, "modern.json"));
+	expect(modern).toHaveLength(46);
+	expect(new Set(modern.map((item) => item.person)).size).toBe(19);
+	for (const item of modern) {
+		expect(item.expectedFaces).toBe(1);
+		expect(new URL(item.downloadUrl ?? "").origin).toBe("https://upload.wikimedia.org");
+		expect(item.sha256).toMatch(/^[0-9a-f]{64}$/);
+		expect(item.license).toMatch(/^Public domain \(PD-/);
+	}
+});
