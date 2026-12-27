@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, SlidersHorizontal } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useLocation } from "wouter";
@@ -9,6 +9,7 @@ import { joinBilingual } from "../../../shared/bilingual.ts";
 import { ORG_KINDS } from "../../../shared/vocab.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi, peopleUrl } from "../../data/people.ts";
+import { useSubmission } from "../../data/submission.ts";
 import { useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Button,
@@ -154,7 +155,7 @@ function useQuestionSearch(
 	const online = useOnline();
 	const [disclosed, acknowledge] = useState(disclosedProvider);
 	const seen = useRef(false);
-	const ask = useMutation({
+	const ask = useSubmission({
 		mutationFn: (value: string) => peopleApi.ask(value, query.limit),
 		retry: false,
 	});
@@ -266,6 +267,7 @@ function SearchForm({ search }: { search: SearchState }) {
 				<SearchInput
 					className="min-w-0 flex-1"
 					value={text}
+					disabled={ask.isPending}
 					maxLength={ai ? MAX_QUESTION_LENGTH : 200}
 					label={t(ai ? "people.ask" : "nav.search")}
 					placeholder={t(ai ? "people.example" : "common.searchPlaceholder")}

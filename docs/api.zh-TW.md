@@ -6,6 +6,10 @@
 使用 API 權杖時，請帶上 `Authorization: Bearer <token>` 標頭。若同時帶有登入 cookie，伺服器會以權杖為準。
 透過瀏覽器工作階段變更資料、登出或送出需要登入的 POST 請求時，請求必須來自同一來源。
 
+下載備份、匯出資料（含單筆 vCard 與行事曆訂閱）、列印檔案、名片影像與其他儲存檔案，以及查詢名片詳情、
+可能相符的聯絡人、總覽、儲存空間與事件時，若 GET 或 HEAD 請求的 `Sec-Fetch-Site` 為 `cross-site` 或
+`same-site`，伺服器會回傳 403 `cross_site`。標頭為 `same-origin`、`none` 或未附此標頭時可通過這項檢查。
+
 - **public** 不必事先登入。持有行事曆訂閱網址中的私密檔名即可讀取提醒，請妥善保管網址。
 - **owner** 僅限擁有者已登入的瀏覽器工作階段，兩種 API 權杖都無法使用。
 - **read** 可使用唯讀權杖、可寫入權杖或擁有者的工作階段。
@@ -45,6 +49,27 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 
 ## 聯絡人
 
+編輯聯絡人或組織時，請將載入時的 `updatedAt` 當作 `baseUpdatedAt` 送出。共用標籤或組織的變更也可能更新聯絡人的版本。
+若收到 409 `conflict`，請保留草稿，重新用 GET 取得最新資料並比對後再儲存。
+
+合併聯絡人、組織或身分時，回應會包含 `keptId`、`mergedId` 和這次合併專屬的 `mergeId`。復原時，
+請將被合併的 `mergedId` 放在 unmerge 路徑中，並在 JSON 本文送出當時取得的 `mergeId`。
+若對應到另一次合併，即使是同一對紀錄，伺服器也會回傳 409 `conflict`。
+用被合併的聯絡人或組織 ID 查詢詳情時，回應會包含 `mergeId`。在待確認項目中合併重複聯絡人時，請讀取 `item.mergeId`。
+
+例如，復原聯絡人合併時，請向 `/api/people/<mergedId>/unmerge` POST `{"mergeId":"<mergeId>"}`。組織也使用相同的本文。
+合併與復原身分還需要聯絡人的 `baseUpdatedAt`，復原時請送出 `{"baseUpdatedAt":"<updatedAt>","mergeId":"<mergeId>"}`。
+為了相容舊版，省略 `mergeId` 時會略過合併識別碼檢查。復原聯絡人或組織合併時仍可省略本文。
+
+呼叫 `POST /api/people` 時，請傳送 `edit`、`baseUpdatedAt: null`，也可在同一層加上 `clientKey`
+（去除頭尾空白後為 8–100 個字元的字串）。每位新聯絡人請使用不同的隨機識別碼。
+以相同識別碼重送時，若 `edit` 經格式驗證後與首次送出的內容相同，伺服器會回傳該聯絡人的最新資料（201），不會再次套用編輯內容。
+比對時會忽略物件的欄位順序，但會保留陣列的元素順序。
+若內容不同或缺少原始內容的雜湊值，伺服器不會變更資料，並回傳 409 `conflict`，其中 `details.reason` 為 `client_key_reused`。
+請用 `details.personId` 呼叫 `GET /api/people/:id` 取得已儲存的聯絡人。若聯絡人已合併，會回傳合併後保留的聯絡人。
+識別碼和雜湊值隨紀錄保留至刪除為止，備份還原後仍有效。省略識別碼時，每次請求都會新增一位聯絡人。
+詳見[請求格式](../src/shared/edit.ts)。
+
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/people` | read | 搜尋、篩選、排序及分頁列出聯絡人。 |
@@ -78,7 +103,7 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | PUT | `/api/cards/:id/sides/:side` | owner | 透過 multipart 表單的 `image` 欄位新增或更換正面或背面影像。 |
 | DELETE | `/api/cards/:id/sides/back` | owner | 移除名片背面影像。 |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | 調整名片單面的裁切範圍與旋轉角度。 |
-| POST | `/api/cards/:id/reprocess` | write | 排入佇列重新處理名片，可選擇取代已編輯的草稿。 |
+| POST | `/api/cards/:id/reprocess` | write | 排入佇列重新處理名片。只有擁有者的工作階段可設定 `replaceDraft: true` 捨棄草稿編輯內容。可寫入權杖須省略此欄位或設為 `false`。 |
 | POST | `/api/cards/read-waiting` | write | 將略過辨識的名片排入佇列，也可重試辨識失敗的名片。 |
 | GET | `/api/cards/:id/candidates` | read | 列出可能的名片持有人與各項比對依據。 |
 | POST | `/api/cards/:id/preview` | read | 預覽確認名片後聯絡人資料的變化。 |
@@ -132,10 +157,14 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 
 ## 待確認
 
+只有擁有者的工作階段可列出或回答 `google_conflict`、`google_deleted`、`google_merged` 問題。
+使用任一種權杖時，伺服器會在分頁前排除這些問題，即使指定 Google 類型或查詢已處理的問題也一樣。
+權杖無法取得 Google 資源名稱或 Google 端的欄位值。待確認清單、總覽與 MCP 的統計仍包含 Google 問題。
+
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/review` | read | 依狀態或類型列出待確認的問題與相關資料。 |
-| POST | `/api/review/:id/answer` | write | 回答待確認的問題。只有擁有者可處理 Google 資料衝突。 |
+| POST | `/api/review/:id/answer` | write | 回答待確認的問題。只有擁有者可回答 Google 問題。 |
 
 回答 `google_update` 時，請傳送問題的 `etag`、`hash` 和 `decision`（`take_google`、`keep_mine` 或 `later`）。`google_conflict` 也支援 `take_google`。
 
@@ -192,6 +221,9 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | GET | `/api/self/cards` | read | 列出擁有者的身分及各身分的 SVG、PNG 與 vCard 連結。 |
 
 ## 備份與還原
+
+檢查或還原備份時，若超過[解壓縮限制](../README.md#資料放在哪裡)，會回傳 400 `bad_request`。
+原因為 `backup_expanded_size`（附 `maxBytes`）或 `backup_compression_ratio`（附 `maxRatio`）。
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|

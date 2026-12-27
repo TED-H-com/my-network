@@ -254,7 +254,7 @@ export function createGeminiLLM(
 		let lastHeaders: Headers | null = null;
 		const remembering: Fetch = async (input, init) => {
 			lastHeaders = null;
-			const response = await fetch(input, init);
+			const response = await fetch(input, { ...init, redirect: "error" });
 			lastHeaders = response.headers;
 			return response;
 		};

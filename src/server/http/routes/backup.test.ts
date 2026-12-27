@@ -184,6 +184,39 @@ it("rejects damaged archives before changing settings, contacts or files", async
 	expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
 });
 
+it.each(["backup_expanded_size", "backup_compression_ratio"])(
+	"rejects %s before inflating or writing any backup member",
+	async (reason) => {
+		// Two tables, each under the expanded size limit. Only the combined size exceeds it.
+		const size = reason === "backup_expanded_size";
+		const note = size
+			? randomBytes(128 * 1024).toString("hex") + "a".repeat(2 * 1024 ** 2)
+			: "a".repeat(512 * 1024);
+		await savePerson(source.ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
+		await source.ctx.db.updateTable("person").set({ note }).execute();
+		await source.ctx.db
+			.updateTable("change_log")
+			.set({ after_json: JSON.stringify({ note }) })
+			.execute();
+		const bytes = await (await client.request("/api/backup")).arrayBuffer();
+		target.config.maxRestoreBytes = 1024 ** 2;
+		expect(bytes.byteLength).toBeLessThan(target.config.maxRestoreBytes);
+		using reads = vi.spyOn(ZipFile.prototype, "openReadStreamLowLevel");
+		using writes = vi.spyOn(target.ctx.blobs, "put");
+		for (const path of [inspect, restore]) {
+			const res = await destination.request(path, { method: "POST", headers: zip, body: bytes });
+			expect(res.status).toBe(400);
+			expect(await res.json()).toMatchObject({
+				error: { code: "bad_request", details: { reason } },
+			});
+			expect(await tempDirs()).toEqual([]);
+		}
+		expect(reads).not.toHaveBeenCalled();
+		expect(writes).not.toHaveBeenCalled();
+		expect(await target.ctx.db.selectFrom("person").selectAll().execute()).toEqual([]);
+	},
+);
+
 it("exempts only inspect and restore from the normal limit and counts the stream even without a length", async () => {
 	const bytes = await (await client.request("/api/backup")).arrayBuffer();
 	target.config.maxUploadBytes = 20;

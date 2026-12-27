@@ -22,7 +22,7 @@ import {
 	schemaVersion,
 	writeInstallationBackup,
 } from "../../domain/backup.ts";
-import { type AppEnv, ownerOnly } from "../auth.ts";
+import { type AppEnv, ownerOnly, rejectCrossSite } from "../auth.ts";
 import { allowSilentWork } from "../socket.ts";
 
 function filename(ctx: AppContext) {
@@ -150,7 +150,7 @@ async function upload(ctx: AppContext, request: Request, signal = request.signal
 			createWriteStream(path, { flags: "wx", mode: 0o600 }),
 			{ signal },
 		);
-		const archive = await openVerifiedBackup(path, signal, ctx.dialect);
+		const archive = await openVerifiedBackup(path, signal, ctx.dialect, maxBytes);
 		return {
 			archive,
 			async dispose() {
@@ -296,7 +296,7 @@ const inspections = new WeakMap<AppContext, ReturnType<typeof inspectedUploads>>
 export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	const uploads = inspections.get(ctx) ?? inspectedUploads(ctx);
 	inspections.set(ctx, uploads);
-	app.get("/api/backup", ownerOnly, (c) => {
+	app.get("/api/backup", rejectCrossSite, ownerOnly, (c) => {
 		const { photos } = backupQuerySchema.parse(c.req.query());
 		const headers = {
 			"Content-Type": "application/zip",

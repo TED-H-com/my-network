@@ -106,7 +106,7 @@ describe("organizations over HTTP", () => {
 		const refused = await client.request(`${root}/${oak.id}`, { method: "DELETE" });
 		expect(refused.status).toBe(409);
 		expect(await refused.json()).toMatchObject({ error: { code: "conflict" } });
-		expect(await get(oak.id)).toEqual(merged);
+		expect(await get(oak.id)).toEqual({ ...merged, mergeId: expect.any(String) });
 		expect(await get(acorn.id)).toEqual(merged);
 		expect((await send("POST", `/${oak.id}/unmerge`, {})).status).toBe(200);
 		expect(await get(oak.id)).toMatchObject({ id: oak.id, name: oak.name, members: [] });
@@ -131,7 +131,11 @@ describe("organizations over HTTP", () => {
 		}));
 		const merged = await send("POST", `/${keptId}/merge`, { mergedId });
 		expect(events.splice(0)).toEqual(changes);
-		expect(mergeResultSchema.parse(await merged.json())).toEqual({ keptId, mergedId });
+		expect(mergeResultSchema.parse(await merged.json())).toEqual({
+			keptId,
+			mergedId,
+			mergeId: expect.any(String),
+		});
 		expect(await get(mergedId)).toMatchObject({
 			id: keptId,
 			members: [{ person: { name: { latin: "Jane" } } }],

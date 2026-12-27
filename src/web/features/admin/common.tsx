@@ -1,9 +1,10 @@
-import { type UseQueryResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { LucideIcon } from "lucide-react";
 import { type ReactNode, useId, useSyncExternalStore } from "react";
 import { admin } from "../../data/admin.ts";
 import { ApiError, SESSION_ENDED } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
+import { useSubmission } from "../../data/submission.ts";
 import { unsentCount } from "../../data/uploads.ts";
 import { type TranslateFn, useT } from "../../i18n/index.tsx";
 import { Button, Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
@@ -35,7 +36,7 @@ export function useAction<T, Input = void>(
 	const client = useQueryClient();
 	const t = useT();
 	const { showToast } = useToast();
-	return useMutation({
+	return useSubmission({
 		mutationFn: fn,
 		gcTime: 0,
 		onSuccess: () => {

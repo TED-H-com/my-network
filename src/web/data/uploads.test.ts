@@ -1,13 +1,24 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { emptyRelationship } from "../../shared/confirm.ts";
-import { ApiError } from "./client.ts";
+import { HTTP_STATUS } from "../../shared/errors.ts";
+import { ApiError, errorFromResponse } from "./client.ts";
 import { type Upload, UploadQueue } from "./uploads.ts";
 
 const capture = { front: new File(["original"], "front.png"), relationship: emptyRelationship() };
 function store() {
 	const data = new Map<string, Upload>();
+	let enumerated = 0;
 	return {
-		list: async () => [...data.values()].reverse().map((item) => ({ ...item })),
+		enumerated: () => enumerated,
+		list: async () => {
+			enumerated += data.size;
+			return [...data.values()].reverse().map((item) => ({ ...item }));
+		},
+		get: async (key: string) => {
+			enumerated++;
+			const item = data.get(key);
+			return item && { ...item };
+		},
 		put: async (item: Upload) => {
 			data.set(item.clientKey, item);
 		},
@@ -211,4 +222,145 @@ it("pauses the whole queue on 401 without spending retries and resumes on sign-i
 	expect(success).toHaveBeenCalledTimes(2);
 	expect(await storage.list()).toEqual([]);
 	finish();
+});
+
+it("batch listing stays linear while draining 200 captures in order", async () => {
+	const storage = store();
+	const keys: string[] = [];
+	const queue = new UploadQueue(storage, async ({ clientKey }) => {
+		keys.push(clientKey);
+		return { id: clientKey };
+	});
+	const expected = [];
+	for (let i = 0; i < 200; i++) expected.push(await queue.add(capture));
+	const stop = queue.start();
+	await tick();
+	stop();
+	expect(keys).toEqual(expected);
+	expect(storage.enumerated()).toBeLessThanOrEqual(400);
+	expect(queue.snapshot().items).toEqual([]);
+});
+
+it.each(["rate_limited", "busy", "quota_exceeded"] as const)(
+	"queue delay %s survives restart and reconnect",
+	async (code) => {
+		const storage = store();
+		const now = Date.now();
+		const times: number[] = [];
+		const send = async () => {
+			times.push(Date.now() - now);
+			if (times.length === 1)
+				throw errorFromResponse(
+					HTTP_STATUS[code],
+					{ error: { code, message: code } },
+					new Headers({ "Retry-After": "30" }),
+				);
+			return { id: "sent" };
+		};
+		const first = new UploadQueue(storage, send);
+		const key = await first.add(capture);
+		const stop = first.start();
+		await vi.advanceTimersByTimeAsync(6000);
+		stop();
+		const queue = new UploadQueue(storage, send);
+		const finish = queue.start();
+		await tick();
+		queue.resume();
+		await vi.advanceTimersByTimeAsync(23999);
+		expect(times).toEqual([0]);
+		if (code === "quota_exceeded") {
+			await vi.advanceTimersByTimeAsync(600000);
+			expect(times).toEqual([0]);
+			expect(queue.snapshot().items[0]).toMatchObject({ nextAt: null, failure: "quota" });
+			await queue.resolve(key, false);
+			await tick();
+			expect(times).toEqual([0, 629999]);
+		} else {
+			await vi.advanceTimersByTimeAsync(1);
+			expect(times).toEqual([0, 30000]);
+		}
+		expect(await storage.list()).toEqual([]);
+		finish();
+	},
+);
+
+it("uses per-item JSON and HTTP-date deadlines while later captures pass", async () => {
+	vi.setSystemTime(new Date("2026-12-27T12:00:00Z"));
+	const now = Date.now();
+	const sent: [string, number][] = [];
+	const queue = new UploadQueue(store(), async ({ clientKey, attempts }) => {
+		sent.push([clientKey, Date.now() - now]);
+		if (!attempts && clientKey === one)
+			throw new ApiError("busy", "busy", 503, { retryAfterSeconds: 120 });
+		if (!attempts && clientKey === two)
+			throw errorFromResponse(
+				429,
+				null,
+				new Headers({
+					"Retry-After": new Date(now + 15000).toUTCString(),
+				}),
+			);
+		return { id: clientKey };
+	});
+	const one = await queue.add(capture);
+	const two = await queue.add(capture);
+	const three = await queue.add(capture);
+	const stop = queue.start();
+	await vi.advanceTimersByTimeAsync(120000);
+	stop();
+	expect(sent).toEqual([
+		[one, 0],
+		[two, 0],
+		[three, 0],
+		[two, 15000],
+		[one, 120000],
+	]);
+});
+
+it("retires a deleted capture without reporting success or discarding other conflicts", async () => {
+	const storage = store();
+	const queue = new UploadQueue(storage, async ({ clientKey }) => {
+		throw new ApiError("conflict", "conflict", 409, {
+			reason: clientKey === gone ? "capture_deleted" : "other",
+		});
+	});
+	const success = vi.fn();
+	const deleted = vi.fn();
+	queue.onSuccess(success);
+	queue.onDeleted(deleted);
+	const gone = await queue.add(capture);
+	const kept = await queue.add(capture);
+	const stop = queue.start();
+	await vi.advanceTimersByTimeAsync(600000);
+	stop();
+	expect(success).not.toHaveBeenCalled();
+	expect(deleted).toHaveBeenCalledExactlyOnceWith(gone);
+	expect(await storage.list()).toMatchObject([{ clientKey: kept, nextAt: null }]);
+});
+
+it("replaces only the refused photo and retries with the original key", async () => {
+	const storage = store();
+	const sent: Upload[] = [];
+	const queue = new UploadQueue(storage, async (item) => {
+		sent.push(item);
+		if (sent.length === 1) throw new ApiError("payload_too_large", "oversize", 413);
+		return { id: "sent" };
+	});
+	const original = {
+		...capture,
+		relationship: { ...capture.relationship, occasion: "Coffee" },
+		back: new File(["back"], "back.jpg"),
+		portrait: new File(["face"], "face.jpg"),
+	};
+	const key = await queue.add(original);
+	const stop = queue.start();
+	await tick();
+	const file = new File(["small"], "small.jpg");
+	await queue.resolve(key, false, { side: "back", file });
+	await tick();
+	stop();
+	expect(sent).toHaveLength(2);
+	expect(sent[1]).toMatchObject({ ...original, back: file, clientKey: key, attempts: 0 });
+	expect(sent[1]?.back).toBe(file);
+	expect(await storage.list()).toEqual([]);
 });

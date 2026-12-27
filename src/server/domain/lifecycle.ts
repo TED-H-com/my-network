@@ -5,8 +5,9 @@ import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
-import { inChunks } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
+import { nextUpdatedAt } from "./edit-version.ts";
+import { clearAvatarsForRemovedFaces } from "./faces.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
 
@@ -31,7 +32,7 @@ async function setPersonStatus(
 	await ctx.db.transaction().execute(async (tx) => {
 		const person = await tx
 			.selectFrom("person")
-			.select(["status"])
+			.select(["status", "updated_at"])
 			.where("id", "=", personId)
 			.executeTakeFirst();
 		if (person === undefined) throw new AppError("not_found", "Person not found");
@@ -41,7 +42,7 @@ async function setPersonStatus(
 		}
 		await tx
 			.updateTable("person")
-			.set({ status: to, updated_at: at })
+			.set({ status: to, updated_at: nextUpdatedAt(at, person.updated_at) })
 			.where("id", "=", personId)
 			.execute();
 		if (to === "archived")
@@ -100,13 +101,33 @@ export async function purgePersonRows(db: Queryable, personId: string): Promise<
 }
 
 /** Removes a card with its images, codes, faces found on it and questions about it. */
-export async function purgeCardRows(db: Queryable, cardId: string): Promise<void> {
-	// Portrait photos taken with the card outlive it when they belong to a person.
-	await db
-		.deleteFrom("person_photo")
-		.where("card_id", "=", cardId)
-		.where("person_id", "is", null)
+export async function purgeCardRows(db: Queryable, cardId: string, at: string): Promise<void> {
+	// The cascade removes cardIds from editable roles, even on an archived card.
+	const linked = await db
+		.selectFrom("card_identity")
+		.innerJoin("identity", "identity.id", "card_identity.identity_id")
+		.select("identity.person_id")
+		.where("card_identity.card_id", "=", cardId)
 		.execute();
+	// Portrait photos taken with the card outlive it when they belong to a person.
+	const photos = db
+		.selectFrom("person_photo")
+		.select("id")
+		.where("card_id", "=", cardId)
+		.where("person_id", "is", null);
+	const images = db.selectFrom("card_image").select("id").where("card_id", "=", cardId);
+	const faces = await db
+		.selectFrom("face")
+		.select(["id", "person_id"])
+		.where((eb) => eb.or([eb("card_image_id", "in", images), eb("person_photo_id", "in", photos)]))
+		.execute();
+	await clearAvatarsForRemovedFaces(
+		db,
+		at,
+		faces,
+		linked.map((row) => row.person_id),
+	);
+	await db.deleteFrom("person_photo").where("id", "in", photos).execute();
 	await db
 		.deleteFrom("change_log")
 		.where("entity_type", "=", "card")
@@ -157,22 +178,15 @@ export async function deletePerson(
 			.where("person_id", "=", personId)
 			.execute();
 		if (options.deleteCards) {
-			const photos = await tx
-				.selectFrom("person_photo")
-				.select("id")
-				.where("person_id", "=", personId)
+			const photos = tx.selectFrom("person_photo").select("id").where("person_id", "=", personId);
+			const faces = await tx
+				.selectFrom("face")
+				.select(["id", "person_id"])
+				.where("person_photo_id", "in", photos)
 				.execute();
-			// Faces go with their photo (cascade).
-			await inChunks(
-				photos.map((photo) => photo.id),
-				(part) =>
-					tx
-						.deleteFrom("person_photo")
-						.where("id", "in", part)
-						.execute()
-						.then(() => []),
-			);
-			for (const card of cards) await purgeCardRows(tx, card.id);
+			await clearAvatarsForRemovedFaces(tx, at, faces);
+			await tx.deleteFrom("person_photo").where("id", "in", photos).execute();
+			for (const card of cards) await purgeCardRows(tx, card.id, at);
 		} else {
 			await tx
 				.updateTable("card")
@@ -253,7 +267,7 @@ export async function deleteCard(ctx: Ctx, cardId: string, actor: string): Promi
 			.where("id", "=", cardId)
 			.executeTakeFirst();
 		if (card === undefined) throw new AppError("not_found", "Card not found");
-		await purgeCardRows(tx, cardId);
+		await purgeCardRows(tx, cardId, at);
 		await recordChange(tx, at, {
 			groupId: newId(),
 			actor,

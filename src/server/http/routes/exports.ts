@@ -22,7 +22,14 @@ import {
 	hasCalendarFeed,
 	revokeCalendarFeed,
 } from "../../domain/exports.ts";
-import { type AppEnv, buildProxyList, isHttps, ownerOnly, requestOrigin } from "../auth.ts";
+import {
+	type AppEnv,
+	buildProxyList,
+	isHttps,
+	ownerOnly,
+	rejectCrossSite,
+	requestOrigin,
+} from "../auth.ts";
 import { jsonBody } from "./cards.ts";
 
 const types = {
@@ -66,16 +73,16 @@ async function download(ctx: AppContext, request: Parameters<typeof exportContac
 }
 
 export function registerExportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
-	app.get("/api/export/contacts.vcf", (c) =>
+	app.get("/api/export/contacts.vcf", rejectCrossSite, (c) =>
 		download(ctx, { format: "vcf", query: vCardExportQuerySchema.parse(c.req.query()) }),
 	);
-	app.get("/api/export/contacts.csv", (c) =>
+	app.get("/api/export/contacts.csv", rejectCrossSite, (c) =>
 		download(ctx, { format: "csv", query: exportQuerySchema.parse(c.req.query()) }),
 	);
-	app.get("/api/export/google.csv", (c) =>
+	app.get("/api/export/google.csv", rejectCrossSite, (c) =>
 		download(ctx, { format: "google", query: googleCsvQuerySchema.parse(c.req.query()) }),
 	);
-	app.get("/api/export/contacts.json", (c) =>
+	app.get("/api/export/contacts.json", rejectCrossSite, (c) =>
 		download(ctx, { format: "json", query: exportQuerySchema.parse(c.req.query()) }),
 	);
 
@@ -92,7 +99,7 @@ export function registerExportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		download(ctx, { format: "json", query: exportBodySchema.parse(await jsonBody(c)) }),
 	);
 
-	app.get("/api/people/:id/contact.vcf", async (c) => {
+	app.get("/api/people/:id/contact.vcf", rejectCrossSite, async (c) => {
 		const query = personVCardQuerySchema.parse(c.req.query());
 		return c.body(
 			await exportPersonVCard(ctx, c.req.param("id"), query),
@@ -100,7 +107,7 @@ export function registerExportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 			attachment(ctx, "vcf"),
 		);
 	});
-	app.get("/api/people/:id/identities/:identityId/contact.vcf", async (c) => {
+	app.get("/api/people/:id/identities/:identityId/contact.vcf", rejectCrossSite, async (c) => {
 		const query = identityVCardQuerySchema.parse(c.req.query());
 		const { id, identityId } = c.req.param();
 		return c.body(await exportPersonVCard(ctx, id, query, identityId), 200, attachment(ctx, "vcf"));
@@ -125,7 +132,7 @@ export function registerExportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		return c.body(null, 204);
 	});
 
-	app.get("/api/calendar/:file", async (c) => {
+	app.get("/api/calendar/:file", rejectCrossSite, async (c) => {
 		c.header("Cache-Control", "no-store");
 		const token = /^([a-zA-Z0-9_-]{43})\.ics$/.exec(c.req.param("file"))?.[1];
 		if (!token) throw new AppError("not_found", "No such API route");

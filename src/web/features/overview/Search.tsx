@@ -1,4 +1,3 @@
-import { useMutation } from "@tanstack/react-query";
 import { Camera, ImagePlus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
@@ -7,6 +6,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import { queryString } from "../../data/client.ts";
 import { overviewApi, usePerson, useSettings } from "../../data/overview.ts";
 import { RECENT_SEARCHES } from "../../data/privacy.ts";
+import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
 	Badge,
@@ -54,7 +54,7 @@ function Photo({ file, threshold }: { file: File; threshold: number }) {
 	const [url, setUrl] = useState("");
 	const [size, setSize] = useState<{ width: number; height: number }>();
 	const [failed, fail] = useState(false);
-	const { mutate, data, isPending, error } = useMutation({
+	const { mutate, data, isPending, error } = useSubmission({
 		mutationFn: overviewApi.findFaces,
 		gcTime: 0,
 	});

@@ -38,6 +38,8 @@ export const BACKUP_COLUMNS = {
 		"search_text",
 		"created_at",
 		"updated_at",
+		"client_key",
+		"client_key_hash",
 	],
 	organization: [
 		"id",
@@ -54,6 +56,7 @@ export const BACKUP_COLUMNS = {
 		"created_at",
 		"updated_at",
 	],
+	capture_key: ["client_key", "created_at"],
 	card: [
 		"id",
 		"person_id",
@@ -228,6 +231,7 @@ export const BACKUP_TABLES: readonly Table[] = [
 	{ name: "blob", primaryKey: ["sha256"], binary: [] },
 	{ name: "person", primaryKey: ["id"], binary: [] },
 	{ name: "organization", primaryKey: ["id"], binary: [] },
+	{ name: "capture_key", primaryKey: ["client_key"], binary: [] },
 	{ name: "card", primaryKey: ["id"], binary: [] },
 	{ name: "identity", primaryKey: ["id"], binary: [] },
 	{ name: "identity_title", primaryKey: ["id"], binary: [] },

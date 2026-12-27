@@ -195,9 +195,13 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 
 function WaitingUploads({ className }: { className?: string }) {
 	const t = useT();
-	const count = useSyncExternalStore(uploads.subscribe, () => uploads.snapshot().items.length);
+	const { items } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
+	const count = items.length;
 	if (count === 0) return null;
-	const label = t("capture.queued", { count });
+	const label = t(
+		items.some((item) => item.nextAt === null) ? "capture.unsent" : "capture.queued",
+		{ count },
+	);
 	return (
 		<Link
 			href="/cards"
@@ -227,6 +231,14 @@ function useShellUploads() {
 		[client, t, toast],
 	);
 
+	useEffect(
+		() =>
+			uploads.onDeleted(() => {
+				void client.invalidateQueries();
+				toast.info(t("capture.deleted"), { durationMs: 0 });
+			}),
+		[client, t, toast],
+	);
 	useEffect(() => uploads.start(), []);
 }
 

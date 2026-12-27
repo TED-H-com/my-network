@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
@@ -12,6 +12,7 @@ import type { RoutePageProps } from "../../app/routes.tsx";
 import { cardsApi } from "../../data/cards.ts";
 import { ApiError } from "../../data/client.ts";
 import { queryKeys } from "../../data/keys.ts";
+import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
 	Avatar,
@@ -179,7 +180,7 @@ function useCardReview(card: CardDetail) {
 	const edits = useCardEdits(card);
 	const { dirty, valid, draft, relationship, data, checkLatest, update } = edits;
 	const [confirming, setConfirming] = useState(false);
-	const operation = useMutation({
+	const operation = useSubmission({
 		mutationFn: (work: () => Promise<void>) => work(),
 		onSuccess: invalidate,
 		onError: (error) =>
@@ -296,6 +297,7 @@ function DraftActions({
 					<Checkbox
 						label={t("cards.replaceDraft")}
 						checked={replace}
+						disabled={blocked}
 						onCheckedChange={setReplace}
 					/>
 					<Button
@@ -357,6 +359,7 @@ function ReviewPictures({ review }: { review: ReviewState }) {
 			<Pictures
 				card={card}
 				run={run}
+				busy={review.busy}
 				disabled={blocked || provider.isPending || provider.isError}
 				warning={pictureHint}
 			/>
@@ -529,7 +532,12 @@ function CardActions({ review }: { review: ReviewState }) {
 		<Card className="grid gap-2">
 			{status === "confirmed" && (
 				<div className="grid gap-1 border-b border-hairline pb-4 mb-2">
-					<Checkbox label={t("cards.removeAdded")} checked={remove} onCheckedChange={setRemove} />
+					<Checkbox
+						label={t("cards.removeAdded")}
+						checked={remove}
+						disabled={blocked}
+						onCheckedChange={setRemove}
+					/>
 					<Button
 						variant="secondary"
 						disabled={blocked || dirty}

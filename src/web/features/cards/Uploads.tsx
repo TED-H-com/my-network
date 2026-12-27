@@ -1,6 +1,6 @@
 import { CloudUpload } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
-import { uploads } from "../../data/uploads.ts";
+import { useRef, useState, useSyncExternalStore } from "react";
+import { type Replacement, type Upload, uploads } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button, Card, ErrorState, useConfirm } from "../../ui/index.ts";
 import { useOnline } from "./shared.tsx";
@@ -14,13 +14,96 @@ export function UploadBridge() {
 	) : null;
 }
 
+const replaceLabels = {
+	front: "capture.replaceFront",
+	back: "capture.replaceBack",
+	portrait: "capture.replacePortrait",
+} as const;
+
+function ReplacePhoto({
+	side,
+	replace,
+}: {
+	side: Replacement["side"];
+	replace: (replacement: Replacement) => void;
+}) {
+	const t = useT();
+	const input = useRef<HTMLInputElement>(null);
+	const label = t(replaceLabels[side]);
+	return (
+		<>
+			<input
+				ref={input}
+				type="file"
+				accept="image/*"
+				aria-label={label}
+				className="hidden"
+				onChange={(event) => {
+					const file = event.target.files?.[0];
+					if (file) replace({ side, file });
+					event.target.value = "";
+				}}
+			/>
+			<Button size="sm" variant="secondary" onClick={() => input.current?.click()}>
+				{label}
+			</Button>
+		</>
+	);
+}
+
+function UploadProblem({
+	item,
+	resolve,
+}: {
+	item: Upload;
+	resolve: (key: string, discard: boolean, replacement?: Replacement) => Promise<void>;
+}) {
+	const t = useT();
+	const online = useOnline();
+	const quota = item.failure === "quota";
+	const paused = item.nextAt === null;
+	return (
+		<div className="border-t border-brand-200 pt-2">
+			<p>
+				{item.front.name} ·{" "}
+				{quota ? t("capture.quota") : t(paused ? "capture.failed" : "capture.retrying")}
+			</p>
+			{!quota && (
+				<p className="text-danger-700">
+					{item.failure === "oversize" ? t("capture.oversize") : item.lastError}
+				</p>
+			)}
+			{paused && (
+				<div className="mt-2 flex flex-wrap gap-2">
+					{!quota &&
+						(["front", "back", "portrait"] as const).map(
+							(side) =>
+								item[side] && (
+									<ReplacePhoto
+										key={side}
+										side={side}
+										replace={(photo) => void resolve(item.clientKey, false, photo)}
+									/>
+								),
+						)}
+					<Button size="sm" disabled={!online} onClick={() => void resolve(item.clientKey, false)}>
+						{t("common.retry")}
+					</Button>
+					<Button size="sm" variant="secondary" onClick={() => void resolve(item.clientKey, true)}>
+						{t("capture.discard")}
+					</Button>
+				</div>
+			)}
+		</div>
+	);
+}
+
 export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void }) {
 	const { items } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
 	const t = useT();
 	const confirm = useConfirm();
-	const online = useOnline();
 	const [problem, setProblem] = useState("");
-	async function resolve(key: string, discard: boolean) {
+	async function resolve(key: string, discard: boolean, replacement?: Replacement) {
 		if (
 			discard &&
 			!(await confirm({
@@ -31,7 +114,7 @@ export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void 
 		)
 			return;
 		try {
-			await uploads.resolve(key, discard);
+			await uploads.resolve(key, discard, replacement);
 			if (discard) onDiscard?.(key);
 			setProblem("");
 		} catch (e) {
@@ -55,36 +138,14 @@ export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void 
 				<Card tinted padding="sm" className="space-y-2 text-sm wrap-anywhere">
 					<output className="flex items-center gap-2 font-semibold text-brand-700">
 						<CloudUpload size={20} />
-						{t("capture.queued", { count: items.length })}
+						{t(items.some((item) => item.nextAt === null) ? "capture.unsent" : "capture.queued", {
+							count: items.length,
+						})}
 					</output>
 					{items.map(
 						(item) =>
-							item.lastError && (
-								<div className="border-t border-brand-200 pt-2" key={item.clientKey}>
-									<p>
-										{item.front.name} ·{" "}
-										{item.nextAt === null ? t("capture.failed") : t("capture.retrying")}
-									</p>
-									<p className="text-danger-700">{item.lastError}</p>
-									{item.nextAt === null && (
-										<div className="mt-2 flex gap-2">
-											<Button
-												size="sm"
-												disabled={!online}
-												onClick={() => void resolve(item.clientKey, false)}
-											>
-												{t("common.retry")}
-											</Button>
-											<Button
-												size="sm"
-												variant="secondary"
-												onClick={() => void resolve(item.clientKey, true)}
-											>
-												{t("capture.discard")}
-											</Button>
-										</div>
-									)}
-								</div>
+							(item.lastError || item.nextAt === null) && (
+								<UploadProblem key={item.clientKey} item={item} resolve={resolve} />
 							),
 					)}
 				</Card>

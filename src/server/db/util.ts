@@ -54,6 +54,16 @@ export function isPostgres(db: Queryable): boolean {
 	return db.getExecutor().adapter instanceof PostgresAdapter;
 }
 
+/**
+ * A short read that has to see one state, such as a page and the operation it offers to undo.
+ * Postgres reads one snapshot without the writer lock. SQLite reads inside a deferred
+ * transaction on the shared connection; `withSnapshot` opens a second connection, which suits
+ * a long backup but costs a request more than the read itself.
+ */
+export function readTransaction<T>(db: Db, work: (tx: Db) => Promise<T>): Promise<T> {
+	return db.transaction().setAccessMode("read only").execute(work);
+}
+
 /** For requests and background jobs. Wait at most one SQLite busy timeout before reading. */
 export function writeTransaction<T>(db: Db, work: (tx: Db) => Promise<T>): Promise<T> {
 	return lockBeforeReading(db, work, "bounded");
