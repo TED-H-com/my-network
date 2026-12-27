@@ -958,13 +958,33 @@ it("restores provenance for copied tags and face rejections so undo removes only
 	expect(await copies()).toEqual([[], []]);
 });
 
-it("rejects a backup with two self profiles before committing any rows", async () => {
-	await seed();
-	await source.ctx.db.updateTable("person").set({ is_self: 1 }).execute();
+it("restores all contacts and reports the names of every conflicting profile without choosing one", async () => {
+	const ids: string[] = [];
+	for (const latin of ["Self Example", "Other Example", "Third Example"]) {
+		const saved = await savePerson(
+			source.ctx,
+			null,
+			{ edit: person({ latin }, { note: `${latin} note` }), baseUpdatedAt: null },
+			"owner",
+		);
+		ids.push(saved.id);
+	}
+	// On the released version, undoing a merge of the self profile after another
+	// contact became self leaves two active self profiles. Such installations exist today.
+	await source.ctx.db
+		.updateTable("person")
+		.set({ is_self: 1 })
+		.where("id", "in", ids.slice(0, 2))
+		.execute();
 	await save();
-	await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject({
-		code: "bad_request",
-		message: expect.stringContaining("profile"),
-	});
-	expect(await target.ctx.db.selectFrom("person").select("id").execute()).toEqual([]);
+	// The backup is the only copy after a disk loss, and the only way to move to Supabase.
+	const report = await restoreBackup(target.ctx, path, options);
+	expect(report.clearedProfiles).toEqual(["Self Example", "Other Example"]);
+	const restored = await target.ctx.db
+		.selectFrom("person")
+		.select(["id", "is_self"])
+		.orderBy("id")
+		.execute();
+	expect(restored.map((row) => row.id)).toEqual([...ids].sort());
+	expect(restored.filter((row) => row.is_self === 1).length).toBe(0);
 });

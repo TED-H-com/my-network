@@ -14,11 +14,12 @@ import { createCard } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
 import { applyFaceDecision, setAvatar } from "./faces.ts";
 import { applyImport, previewImport } from "./import.ts";
-import { archivePerson, deletePerson } from "./lifecycle.ts";
+import { archivePerson, deletePerson, restorePerson } from "./lifecycle.ts";
 import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { snapshotPersonEdit } from "./people-read.ts";
 import { openReviewItem } from "./review.ts";
+import { mergeTags } from "./tags.ts";
 
 let runtime: TestRuntime;
 let ctx: AppContext;
@@ -35,8 +36,10 @@ const role = (latin: string, title = "Lead") =>
 	identity({ latin }, [{ latin: title }], { department: { latin: "Sales", local: "業務部" } });
 const save = (id: string | null, edit: PersonEdit) =>
 	savePerson(ctx, id, { edit, baseUpdatedAt: null }, actor);
-const add = async (latin: string, extra: Partial<PersonEdit> = {}) =>
-	(await save(null, person({ latin }, extra))).id;
+const add = async (
+	name: string | { local?: string; latin?: string },
+	extra: Partial<PersonEdit> = {},
+) => (await save(null, person(typeof name === "string" ? { latin: name } : name, extra))).id;
 async function edit(id: string) {
 	const doc = await snapshotPersonEdit(ctx.db, id);
 	expect.assert(doc);
@@ -91,10 +94,13 @@ it("keeps the renewed tag", async () => {
 });
 
 const merge = (a: string, b: string) => mergePeople(ctx, b, a, actor);
-const undo = (a: string) => undoMergePeople(ctx, a, actor);
+const undo = (a: string, mergeId?: string) => undoMergePeople(ctx, a, actor, mergeId);
+const erase = (id: string) => deletePerson(ctx, id, { deleteCards: true }, actor);
 const get = (id: string) => getPerson(ctx.db, id);
 const vec = embedding({ 1: 1 });
 const logs = () => ctx.db.selectFrom("change_log").selectAll().orderBy("id").execute();
+const historyText = async () =>
+	(await logs()).flatMap((row) => [row.before_json, row.after_json]).join("\n");
 
 it("keeps a manually renewed tag and later work while restoring the original details", async () => {
 	const a = await add("A", {
@@ -305,18 +311,22 @@ it("erases source data in later snapshots, closed and Google questions while pre
 	expect((await edit(b)).note).toBe("base");
 });
 
-it("cannot undo an erased merge over HTTP", async () => {
-	const a = await add("Source"),
-		b = await add("Keeper");
-	const { mergeId } = await merge(a, b);
-	await deletePerson(ctx, b, { deleteCards: true }, actor);
+it("explains over HTTP when erasure removed the earlier value of a later merge field", async () => {
+	const keeper = await add("Keeper");
+	const first = await add("First", { lastContactedDate: "2024-01-01" });
+	const second = await add("Second", { lastContactedDate: "2025-01-01", nickname: "later" });
+	await merge(first, keeper);
+	const { mergeId } = await merge(second, keeper);
+	await undo(first);
+	await erase(first);
+	expect(JSON.stringify(await logs())).not.toContain("2024-01-01");
 	const client = await signedInApp(runtime);
-	const response = await client.request(`/api/people/${a}/unmerge`, {
+	const response = await client.request(`/api/people/${second}/unmerge`, {
 		method: "POST",
 		body: JSON.stringify({ mergeId }),
 	});
-	expect(response.status).toBe(404);
-	expect(await response.json()).toMatchObject({ error: { details: { reason: "person_missing" } } });
+	expect(await response.json()).toMatchObject({ fieldsErased: true });
+	expect(await edit(keeper)).toMatchObject({ lastContactedDate: "2025-01-01", nickname: "" });
 });
 
 const list = <T>(length: number, build: (index: number) => T) =>
@@ -527,4 +537,455 @@ it("can erase a second contribution after its combined snapshot was redacted", a
 	await deletePerson(ctx, second, { deleteCards: true }, actor);
 	expect(JSON.stringify(await logs())).not.toContain("private second");
 	expect((await edit(keeper)).note).toBe("base");
+});
+
+it("erasing one duplicate leaves a later, unrelated merge of another duplicate undoable", async () => {
+	// Two duplicates of the same invented person share their Latin name, which the keeper lacks.
+	const keeper = await add({ local: "王小明" });
+	const first = await add({ latin: "Xiaoming Wang" }, { note: "first private" });
+	const second = await add({ latin: "Xiaoming Wang" }, { note: "second own" });
+	await merge(first, keeper);
+	await undo(first);
+	// The second merge happens after the first was undone: it holds none of the first's data.
+	const { mergeId } = await merge(second, keeper);
+	await erase(first);
+	const record = await ctx.db
+		.selectFrom("change_log")
+		.select("after_json")
+		.where("group_id", "=", mergeId)
+		.where("entity_type", "=", "merge")
+		.executeTakeFirstOrThrow();
+	expect(record.after_json).not.toBeNull();
+	await undo(second, mergeId);
+	expect((await getPerson(ctx.db, keeper)).name.latin).toBe("");
+	expect((await getPerson(ctx.db, second)).status).toBe("active");
+});
+
+it("erasing a merged source keeps the keeper's own history from before the merge", async () => {
+	const keeper = await add(
+		{ latin: "Keeper Example" },
+		{
+			identities: [
+				identity({ latin: "Acme" }, [{ latin: "Lead" }]),
+				identity({ latin: "Beta" }, [{ latin: "Advisor" }], {
+					department: { local: "", latin: "Sales" },
+				}),
+			],
+		},
+	);
+	const source = await add(
+		{ latin: "Source Example" },
+		{
+			note: "source private",
+			identities: [
+				identity({ latin: "Acme" }, [{ latin: "Lead" }], {
+					department: { local: "", latin: "Sales" },
+				}),
+			],
+		},
+	);
+	const created = async () =>
+		(await logs()).find((row) => row.entity_id === keeper && row.action === "create");
+	expect((await created())?.after_json).toContain("Beta");
+	await merge(source, keeper);
+	await undo(source);
+	await erase(source);
+	// The keeper's creation predates the source's merge and holds only the keeper's data.
+	expect((await created())?.after_json ?? null).not.toBeNull();
+	expect((await created())?.after_json).toContain("Keeper Example");
+});
+
+it("reports legacy tag and face associations created at the same time as the merge", async () => {
+	const source = await add(
+		{ latin: "Legacy Source" },
+		{ tags: [{ name: "Partner", category: "custom", source: "user" }] },
+	);
+	const keeper = await add({ latin: "Legacy Keeper" });
+	const face = await insertFace(ctx, embedding({ 1: 1 }));
+	await applyFaceDecision(ctx, face, { action: "reject", personIds: [source] }, actor);
+	await merge(source, keeper);
+	// 0008_owner_decisions adds the provenance columns without a backfill: every
+	// association copied by a merge made on 0007 or earlier is unmarked after the upgrade.
+	await ctx.db.updateTable("person_tag").set({ copied_by_merge: null }).execute();
+	await ctx.db.updateTable("face_rejection").set({ copied_by_merge: null }).execute();
+	// Nothing touched the keeper's tags or rejections after the merge.
+	const result = await undo(source);
+	const tags = (await getPerson(ctx.db, keeper)).tags.map((tag) => tag.name);
+	const rejections = await ctx.db
+		.selectFrom("face_rejection")
+		.select("face_id")
+		.where("person_id", "=", keeper)
+		.execute();
+	expect(tags).toEqual(["Partner"]);
+	expect(rejections).toEqual([{ face_id: face }]);
+	expect(result).toMatchObject({ keptTags: ["Partner"], keptRejections: [face] });
+});
+
+it("erasing a second contributor removes its note even when it contains the first erased contributor's note", async () => {
+	const first = await add({ latin: "First Example" }, { note: "Taipei" });
+	const second = await add({ latin: "Second Example" }, { note: "Lunch in Taipei" });
+	const keeper = await add({ latin: "Keeper Example" }, { note: "base" });
+	await merge(first, keeper);
+	await merge(second, keeper);
+	await undo(first);
+	await erase(first);
+	expect(await historyText()).not.toContain("base\\n\\nTaipei");
+	expect(await historyText()).toContain("Lunch in Taipei");
+	// A later edit while the second is still merged: its snapshot holds the second's note.
+	await save(keeper, { ...(await edit(keeper)), nickname: "later" });
+	await undo(second);
+	expect((await edit(keeper)).note).toBe("base");
+	await erase(second);
+	expect(JSON.stringify(await logs())).not.toContain("Lunch in Taipei");
+});
+
+const sales = { department: { local: "", latin: "Sales" } };
+
+it("erasing a merged source keeps the keeper's own open question", async () => {
+	const keeper = await add(
+		{ latin: "Keeper Example" },
+		{ identities: [identity({ latin: "Acme" }, [{ latin: "Lead" }])] },
+	);
+	const source = await add(
+		{ latin: "Source Example" },
+		{ identities: [identity({ latin: "Acme" }, [{ latin: "Lead" }], sales)] },
+	);
+	// The keeper's own question, about the keeper only.
+	await openReviewItem(ctx.db, ctx.now().toISOString(), {
+		kind: "tag_suggestion",
+		personId: keeper,
+		subjectKey: reviewSubject.tagSuggestion(keeper),
+		payload: { tags: [{ name: "Sales", category: "function" }] },
+	});
+	await merge(source, keeper);
+	await undo(source);
+	await erase(source);
+	const open = await ctx.db
+		.selectFrom("review_item")
+		.select("kind")
+		.where("person_id", "=", keeper)
+		.where("status", "=", "open")
+		.execute();
+	expect(open).toEqual([{ kind: "tag_suggestion" }]);
+});
+
+it("erasing a merged source leaves the keeper's own role merge undoable", async () => {
+	const keeper = await add(
+		{ latin: "Keeper Example" },
+		{
+			identities: [
+				identity({ latin: "Acme" }, [{ latin: "Lead" }]),
+				identity({ latin: "Beta" }, [{ latin: "Advisor" }], sales),
+				identity({ latin: "Beta" }, [{ latin: "Mentor" }], {
+					department: { local: "", latin: "Support" },
+				}),
+			],
+		},
+	);
+	const [, kept, folded] = (await edit(keeper)).identities.map((role) => role.id);
+	expect.assert(kept && folded);
+	// The keeper's own decision, unrelated to the source.
+	const fold = await mergeIdentities(ctx, keeper, kept, folded, actor);
+	const source = await add(
+		{ latin: "Source Example" },
+		{ identities: [identity({ latin: "Acme" }, [{ latin: "Lead" }], sales)] },
+	);
+	await merge(source, keeper);
+	await undo(source);
+	await erase(source);
+	await undoMergeIdentities(ctx, keeper, folded, actor, undefined, fold.mergeId);
+	expect((await edit(keeper)).identities).toHaveLength(3);
+});
+
+it("erases a second duplicate's phone and note after an earlier deletion and a name correction", async () => {
+	const keeper = await add({ local: "王小明" });
+	const first = await add({ latin: "Xiaoming Wang" }, { note: "first private" });
+	const second = await add(
+		{ latin: "Xiaoming Wang" },
+		{ note: "second private", contacts: [contact("mobile", "0911-222-333")] },
+	);
+	await merge(first, keeper);
+	await undo(first);
+	await merge(second, keeper);
+	// The owner corrects the name order, then edits again while the second is merged.
+	const doc = await edit(keeper);
+	doc.name.latin = "Wang Xiaoming";
+	await save(keeper, doc);
+	await save(keeper, { ...(await edit(keeper)), nickname: "later" });
+	await undo(second);
+	await erase(first);
+	await erase(second);
+	const text = JSON.stringify(await logs());
+	expect(text).not.toContain("second private");
+	expect(text).not.toContain("0911-222-333");
+});
+
+it("erasing a merged source keeps a minimal record of the merge in the keeper's history", async () => {
+	const source = await add({ latin: "Source Example" }, { note: "source private" });
+	const keeper = await add({ latin: "Keeper Example" });
+	const { mergeId } = await merge(source, keeper);
+	await undo(source);
+	await erase(source);
+	const rows = (await logs()).filter((row) => row.group_id === mergeId);
+	expect(JSON.stringify(rows)).not.toMatch(/source private|Source Example/);
+	// Ids, action and time of the keeper's merge stay; only personal data goes.
+	expect(rows).toMatchObject([
+		{
+			entity_id: keeper,
+			action: "merge",
+			before_json: null,
+			after_json: JSON.stringify({ mergedId: source }),
+		},
+	]);
+});
+
+it("a later tag merge does not turn the merge's copied tag into a permanent tag on the keeper", async () => {
+	const tag = (name: string) => ({ name, category: "custom" as const, source: "user" as const });
+	const source = await add({ latin: "Source Example" }, { tags: [tag("client")] });
+	const keeper = await add({ latin: "Keeper Example" });
+	await add({ latin: "Other Example" }, { tags: [tag("customer")] });
+	await merge(source, keeper);
+	const tags = await ctx.db.selectFrom("tag").select(["id", "name"]).execute();
+	const id = (name: string) => tags.find((row) => row.name === name)?.id ?? "";
+	// The owner tidies the vocabulary: "client" and "customer" mean the same.
+	await mergeTags(ctx, id("customer"), id("client"), actor);
+	await undo(source);
+	expect((await getPerson(ctx.db, keeper)).tags).toEqual([]);
+	expect((await getPerson(ctx.db, source)).tags.map((row) => row.name)).toEqual(["customer"]);
+});
+
+it("the merge preview pairs roles the way the server does", async () => {
+	const titles = Array.from({ length: 50 }, (_, i) => ({ latin: `Title ${i}` }));
+	const keeper = await add(
+		{ latin: "Keeper Example" },
+		{
+			identities: [
+				identity({ latin: "Acme" }, [{ latin: "Lead" }], sales),
+				identity({ latin: "Acme" }, titles, {
+					isPrimary: true,
+					department: { local: "", latin: "Board" },
+				}),
+			],
+		},
+	);
+	const source = await add(
+		{ latin: "Source Example" },
+		{ identities: [identity({ latin: "Acme" }, [{ latin: "Engineer" }])] },
+	);
+	const preview = previewMergeLimit(
+		await getPerson(ctx.db, keeper),
+		await getPerson(ctx.db, source),
+	);
+	// The server pairs the source role with the first Acme role by sort order and accepts.
+	await merge(source, keeper);
+	expect(preview).toBeNull();
+});
+
+it("lets the owner edit either legacy profile, unmark one and restore it from the archive", async () => {
+	const a = await add("First", { isSelf: true });
+	const b = await add("Second");
+	await ctx.db.updateTable("person").set({ is_self: 1 }).where("id", "=", b).execute();
+	for (const id of [a, b]) await save(id, { ...(await edit(id)), nickname: "checked" });
+	await expect(add("Third", { isSelf: true })).rejects.toMatchObject({ code: "conflict" });
+	await archivePerson(ctx, b, actor);
+	await save(b, { ...(await edit(b)), isSelf: false });
+	await restorePerson(ctx, b, actor);
+	expect((await get(a)).isSelf).toBe(true);
+	expect(await get(b)).toMatchObject({ isSelf: false, status: "active", nickname: "checked" });
+});
+
+it("removes only matching legacy copies from before the merge", async () => {
+	const tags = ["Partner", "Changed"].map((name) => ({
+		name,
+		source: "user" as const,
+		category: "custom" as const,
+	}));
+	const source = await add("Source", { tags });
+	const keeper = await add("Keeper");
+	const face = await insertFace(ctx, vec);
+	await applyFaceDecision(ctx, face, { action: "reject", personIds: [source] }, actor);
+	await merge(source, keeper);
+	const old = { copied_by_merge: null, created_at: "2026-12-01T00:00:00.000Z" };
+	await ctx.db.updateTable("person_tag").set(old).execute();
+	await ctx.db.updateTable("face_rejection").set(old).execute();
+	await ctx.db
+		.updateTable("person_tag")
+		.set({ source: "ai" })
+		.where("person_id", "=", keeper)
+		.where("tag_id", "in", ctx.db.selectFrom("tag").select("id").where("name", "=", "Changed"))
+		.execute();
+	expect(await undo(source)).toEqual({ keptId: keeper, keptTags: ["Changed"] });
+	expect((await get(keeper)).tags.map((t) => t.name)).toEqual(["Changed"]);
+	expect(await ctx.db.selectFrom("face_rejection").select("person_id").execute()).toEqual([
+		{ person_id: source },
+	]);
+});
+
+it("keeps an owner edit identical to the old combined note after a new sequence starts", async () => {
+	const a = await add("Keeper", { note: "a" });
+	const b = await add("First", { note: "b" });
+	const c = await add("Second", { note: "c" });
+	await merge(b, a);
+	await save(a, { ...(await edit(a)), note: "x" });
+	await merge(c, a);
+	await save(a, { ...(await edit(a)), note: "a\n\nb" });
+	const result = await undo(b);
+	expect((await edit(a)).note).toBe("a\n\nb");
+	expect(result.noteNeedsReview).toBe(true);
+});
+
+it("undoes notes in merge order when the sources were created in reverse order", async () => {
+	const a = await add("Keeper", { note: "a" });
+	const b = await add("Second", { note: "b" });
+	const c = await add("First", { note: "c" });
+	await merge(c, a);
+	await merge(b, a);
+	expect((await edit(a)).note).toBe("a\n\nc\n\nb");
+	const result = await undo(c);
+	expect((await edit(a)).note).toBe("a\n\nb");
+	expect(result.noteNeedsReview).toBeUndefined();
+	await undo(b);
+	expect((await edit(a)).note).toBe("a");
+});
+
+it("erases a contribution moved to the beginning of edited notes", async () => {
+	const a = await add("Keeper", { note: "a" });
+	const c = await add("Source", { note: "c-unique-text" });
+	await merge(c, a);
+	for (const note of ["c-unique-text", "c-unique-text, met in Taipei"])
+		await save(a, { ...(await edit(a)), note });
+	expect((await undo(c)).noteNeedsReview).toBe(true);
+	await erase(c);
+	expect(await historyText()).not.toContain("c-unique-text");
+});
+
+it("erases contact and title originals and ids from an indirect merge", async () => {
+	const a = await add("Keeper");
+	const b = await add("Source", {
+		contacts: [contact("mobile", "0911-222-333"), contact("email", "private@example.org")],
+		identities: [role("First", "Private job")],
+	});
+	const dest = await add("Destination");
+	const { originals } = await merge(b, a);
+	expect.assert(originals);
+	const { mergeId } = await merge(a, dest);
+	await save(dest, { ...(await edit(dest)), nickname: "later" });
+	await undo(a);
+	await undo(b);
+	await erase(b);
+	const history = await historyText();
+	for (const text of [
+		"0911-222-333",
+		"private@example.org",
+		"Private job",
+		...originals.contacts.map((c) => c.id),
+		...originals.titles.map((t) => t.id),
+	])
+		expect(history).not.toContain(text);
+	expect(
+		(await logs()).find((row) => row.group_id === mergeId && row.entity_type === "merge")
+			?.after_json,
+	).toContain(dest);
+});
+
+it("redacts only the filled role and script during the merge, preserving edits on both sides of undo", async () => {
+	const a = await add(
+		{ local: "王小明" },
+		{ identities: [identity({ latin: "Acme" }, []), identity({ latin: "Beta" }, [], sales)] },
+	);
+	const b = await add("Xiaoming Wang", { identities: [identity({ latin: "Acme" }, [], sales)] });
+	await merge(b, a);
+	await save(a, { ...(await edit(a)), nickname: "Sales" });
+	await undo(b);
+	await save(a, { ...(await edit(a)), name: { local: "王小明", latin: "Xiaoming Wang" } });
+	await erase(b);
+	const updates = (await logs()).filter((row) => row.entity_id === a && row.action === "update");
+	const [during, after] = updates;
+	expect.assert(during?.before_json && during.after_json && after?.after_json);
+	for (const raw of [during.before_json, during.after_json]) {
+		const snapshot = JSON.parse(raw);
+		expect(snapshot.name).toEqual({ local: "王小明" });
+		expect(snapshot.identities[0].department).toEqual({ local: "" });
+		expect(snapshot.identities[1].department.latin).toBe("Sales");
+	}
+	expect(JSON.parse(during.after_json).nickname).toBe("Sales");
+	expect(JSON.parse(after.after_json).name.latin).toBe("Xiaoming Wang");
+});
+
+it("keeps a pre-existing tag on the keeper when the copied tag is combined with it", async () => {
+	const tag = (name: string) => ({ name, category: "custom" as const, source: "user" as const });
+	const source = await add("Source", { tags: [tag("client")] });
+	const keeper = await add("Keeper", { tags: [tag("customer")] });
+	const from = (await get(source)).tags[0],
+		to = (await get(keeper)).tags[0];
+	expect.assert(from && to);
+	await merge(source, keeper);
+	await mergeTags(ctx, to.id, from.id, actor);
+	await undo(source);
+	for (const id of [source, keeper])
+		expect((await get(id)).tags.map((row) => row.id)).toEqual([to.id]);
+});
+
+it("removes a transferred translation from a folded title without deleting the keeper's title", async () => {
+	const keeper = await add("Keeper", {
+		identities: [
+			identity({ latin: "Original" }, [{ latin: "Director" }]),
+			identity({ latin: "Acme" }, []),
+		],
+	});
+	const source = await add("Source", {
+		identities: [identity({ latin: "Acme" }, [{ latin: "Director", local: "私人職稱" }])],
+	});
+	const [first, second] = (await edit(keeper)).identities;
+	expect.assert(first?.id && second?.id);
+	await merge(source, keeper);
+	const { mergeId } = await mergeIdentities(ctx, keeper, first.id, second.id, actor);
+	expect((await edit(keeper)).identities[0]?.titles[0]?.title.local).toBe("私人職稱");
+	await undoMergeIdentities(ctx, keeper, second.id, actor, undefined, mergeId);
+	await undo(source);
+	await erase(source);
+	expect(await historyText()).not.toContain("私人職稱");
+	const fold = (await logs()).find(
+		(row) => row.group_id === mergeId && row.entity_type === "person",
+	);
+	expect(fold?.after_json).toContain("Director");
+});
+
+it("drops only agreements for rendered details that crossed into a Google link", async () => {
+	const keeper = await add("Keeper");
+	const source = await add("Source", {
+		contacts: [contact("email", "private@example.org")],
+		identities: [role("Org", "Analyst")],
+	});
+	await merge(source, keeper);
+	const own = {
+		linkId: "link",
+		nicknames: { mine: [{ value: "Analyst" }] },
+		biographies: { mine: [{ value: "Keeper note" }] },
+	};
+	await ctx.db
+		.insertInto("google_link")
+		.values({
+			person_id: keeper,
+			resource_name: "people/k",
+			etag: "tag",
+			deleted_in_google: 0,
+			keep_after_merge: 0,
+			last_synced_at: ctx.now().toISOString(),
+			last_error: "",
+			baseline_json: JSON.stringify({
+				...own,
+				organizations: { mine: [{ title: "Lead / Analyst" }] },
+				emailAddresses: { mine: [{ value: "private@example.org" }] },
+			}),
+		})
+		.execute();
+	await undo(source);
+	await erase(source);
+	const link = await ctx.db
+		.selectFrom("google_link")
+		.select("baseline_json")
+		.where("person_id", "=", keeper)
+		.executeTakeFirstOrThrow();
+	expect(JSON.parse(link.baseline_json)).toEqual(own);
 });

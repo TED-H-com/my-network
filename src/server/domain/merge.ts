@@ -4,7 +4,7 @@ import { matchKey, organizationKey } from "../../shared/bilingual.ts";
 import { type PersonEdit, personEditSchema, ROLE_LIMITS } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
-import { mergeNote, sameContact } from "../../shared/merge-preview.ts";
+import { mergeNote, pairRoles, sameContact } from "../../shared/merge-preview.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import {
 	GOOGLE_CONTACT_REVIEW_KINDS,
@@ -143,6 +143,7 @@ export interface PersonMergeRecord {
 	noteSequence?: NoteSequence;
 	/** Retained if erasure has removed the surrounding combined note. */
 	noteContribution?: string;
+	fieldsErased?: true;
 	/** The editor and card confirmation can fill existing rows without changing their ids. */
 	originals?: OriginalDetails;
 	googleLinkBeforeMerge?: GoogleLinkTable;
@@ -158,7 +159,7 @@ export interface PersonMergeRecord {
 	/** The original choice is kept here while the face belongs to the kept person. */
 	mergedAvatarFaceId?: string;
 	fields: FieldChange<PersonFields>;
-	identityFields: Array<{ id: string } & FieldChange<IdentityFields>>;
+	identityFields: Array<{ id: string; sourceId?: string } & FieldChange<IdentityFields>>;
 	/** Whole roles that changed owner. */
 	identities: Array<{
 		id: string;
@@ -384,7 +385,7 @@ type RoleMoves = Pick<
 	"identities" | "identityFields" | "titles" | "contacts" | "cardLinks"
 >;
 
-function transferredRows(record: Pick<RoleMoves, "identities" | "titles" | "contacts">) {
+export function transferredRows(record: Pick<RoleMoves, "identities" | "titles" | "contacts">) {
 	const titleIds = new Set(record.titles.map((row) => row.id));
 	const contactIds = new Set(record.contacts.map((row) => row.id));
 	for (const role of record.identities) {
@@ -545,18 +546,7 @@ async function mergePersonRoles(
 	};
 	let nextSort = keptIdentities.reduce((max, identity) => Math.max(max, identity.sort_order), -1);
 	let hasPrimary = keptIdentities.some((identity) => identity.is_primary === 1);
-	const taken = new Set<string>();
-	for (const identity of mergedIdentities) {
-		// The same role is the same organisation in the same state (held now, or ended).
-		const twin =
-			identity.organization_id === null
-				? undefined
-				: keptIdentities.find(
-						(candidate) =>
-							!taken.has(candidate.id) &&
-							candidate.organization_id === identity.organization_id &&
-							candidate.is_current === identity.is_current,
-					);
+	for (const { identity, twin } of pairRoles(keptIdentities, mergedIdentities)) {
 		if (twin === undefined) {
 			const primary = identity.is_primary === 1 && !hasPrimary;
 			hasPrimary ||= primary;
@@ -581,7 +571,6 @@ async function mergePersonRoles(
 			keptContacts.push(...mergedContacts.filter((contact) => contact.identity_id === identity.id));
 			continue;
 		}
-		taken.add(twin.id);
 		const filled = identityFill(twin, identity);
 		if (!isEmpty(filled.after)) {
 			await tx
@@ -589,7 +578,7 @@ async function mergePersonRoles(
 				.set({ ...filled.after, updated_at: at })
 				.where("id", "=", twin.id)
 				.execute();
-			moves.identityFields.push({ id: twin.id, ...filled });
+			moves.identityFields.push({ id: twin.id, sourceId: identity.id, ...filled });
 		}
 		moves.titles.push(...(await moveRoleTitles(tx, rows, twin, identity, at)));
 		moves.contacts.push(...(await moveRoleContacts(tx, rows, keptId, twin, identity, at)));
@@ -1014,7 +1003,7 @@ async function latestRecord<T>(
 	entityId: string,
 	action: "merge" | "merge_organization",
 	mergeId?: string,
-): Promise<T & { mergeId: string }> {
+): Promise<T & { mergeId: string; mergedAt: string }> {
 	const row = await currentMerge(db, entityId, action);
 	if (row?.after_json == null) {
 		throw new AppError("conflict", "The record of this merge is gone, so it cannot be undone", {
@@ -1022,7 +1011,7 @@ async function latestRecord<T>(
 		});
 	}
 	checkMergeId(row.group_id, mergeId);
-	return { ...(JSON.parse(row.after_json) as T), mergeId: row.group_id };
+	return { ...(JSON.parse(row.after_json) as T), mergeId: row.group_id, mergedAt: row.created_at };
 }
 
 /** Puts back each field the merge filled in, unless it was changed again since. */
@@ -1223,11 +1212,14 @@ async function undoMergedGoogleContact(tx: Tx, record: PersonMergeRecord, at: st
 	return !!question?.resolution_json && JSON.parse(question.resolution_json)?.decision === "delete";
 }
 
-type UndoRecord = PersonMergeRecord & { mergeId: string };
+type UndoRecord = PersonMergeRecord & { mergeId: string; mergedAt: string };
 
 interface UndoNotices {
 	selfNotRestored?: true;
 	noteNeedsReview?: true;
+	fieldsErased?: true;
+	keptTags?: string[];
+	keptRejections?: string[];
 }
 
 interface UndoChanges extends UndoNotices {
@@ -1760,25 +1752,89 @@ async function restoreIdentityFields(
 	await refreshPeople(tx, at, [...affected]);
 }
 
-/** Remove only the tags and rejections copied to the kept person by this merge. */
-async function removeMergeCopies(tx: Tx, keptId: string, record: UndoRecord) {
-	// A legacy association with no marker cannot be distinguished from a later owner decision.
-	for (const part of chunk(record.tagIds)) {
+/** A vocabulary merge may have replaced the tag id. The marker follows the link.
+ * For pre-upgrade links compare both surviving rows at undo, including restores
+ * of old backups. A same-tick recreation is indistinguishable, so keep and report it. */
+async function removeMergeCopies(tx: Tx, record: UndoRecord): Promise<UndoNotices> {
+	const { keptId, mergedId, mergeId, mergedAt } = record;
+	for (const table of ["person_tag", "face_rejection"] as const)
+		await tx
+			.deleteFrom(table)
+			.where("person_id", "=", keptId)
+			.where("copied_by_merge", "=", mergeId)
+			.execute();
+
+	const people = [keptId, mergedId];
+	const tags = await inChunks(record.tagIds, (ids) =>
+		tx
+			.selectFrom("person_tag")
+			.innerJoin("tag", "tag.id", "person_tag.tag_id")
+			.select([
+				"person_id",
+				"tag_id as id",
+				"tag.name",
+				"source",
+				"person_tag.created_at",
+				"copied_by_merge",
+			])
+			.where("person_id", "in", people)
+			.where("tag_id", "in", ids)
+			.execute(),
+	);
+	const faces = await inChunks(record.rejectedFaceIds, (ids) =>
+		tx
+			.selectFrom("face_rejection")
+			.select(["person_id", "face_id as id", "face_id as name", "created_at", "copied_by_merge"])
+			.where("person_id", "in", people)
+			.where("face_id", "in", ids)
+			.execute(),
+	);
+
+	function classify(
+		rows: Array<{
+			id: string;
+			name: string;
+			person_id: string;
+			created_at: string;
+			copied_by_merge: string | null;
+			source?: string;
+		}>,
+	) {
+		const remove: string[] = [],
+			keep: string[] = [];
+		for (const [id, pair] of groupBy(rows, (row) => row.id)) {
+			const kept = pair.find((row) => row.person_id === keptId);
+			if (!kept || kept.copied_by_merge !== null) continue;
+			const source = pair.find((row) => row.person_id === mergedId);
+			if (
+				source &&
+				kept.created_at < mergedAt &&
+				source.created_at === kept.created_at &&
+				source.source === kept.source
+			)
+				remove.push(id);
+			else keep.push(kept.name);
+		}
+		return { remove, keep };
+	}
+	const tagLinks = classify(tags),
+		rejections = classify(faces);
+	for (const ids of chunk(tagLinks.remove))
 		await tx
 			.deleteFrom("person_tag")
-			.where("copied_by_merge", "=", record.mergeId)
 			.where("person_id", "=", keptId)
-			.where("tag_id", "in", part)
+			.where("tag_id", "in", ids)
 			.execute();
-	}
-	for (const part of chunk(record.rejectedFaceIds)) {
+	for (const ids of chunk(rejections.remove))
 		await tx
 			.deleteFrom("face_rejection")
-			.where("copied_by_merge", "=", record.mergeId)
 			.where("person_id", "=", keptId)
-			.where("face_id", "in", part)
+			.where("face_id", "in", ids)
 			.execute();
-	}
+	return {
+		...(tagLinks.keep.length && { keptTags: tagLinks.keep }),
+		...(rejections.keep.length && { keptRejections: rejections.keep }),
+	};
 }
 
 async function returnMediaAndReviews(
@@ -1924,6 +1980,7 @@ async function writeUnmergedPeople(
 ) {
 	const fields = restored<PersonFields>(kept, record.fields);
 	const notices: UndoNotices = {};
+	if (record.fieldsErased) notices.fieldsErased = true;
 	if (record.noteSequence) {
 		const sequence = await combinedNote(tx, kept);
 		if (sequence?.groupId === record.noteSequence.groupId)
@@ -2038,7 +2095,7 @@ export async function undoMergePeople(
 			await ensurePrimary(tx, mergedId, at, preferred),
 			await ensurePrimary(tx, keptId, at),
 		);
-		await removeMergeCopies(tx, keptId, record);
+		const associations = await removeMergeCopies(tx, record);
 		await returnMediaAndReviews(tx, pair, record, changes.skippedCardIds);
 		await reconcileTitleHistory(tx, record, changes, at);
 		const notices = await writeUnmergedPeople(tx, pair, kept, merged, record, at);
@@ -2046,6 +2103,7 @@ export async function undoMergePeople(
 		await logPersonUnmerge(tx, pair, actor, at, { ...changes, ...notices });
 		return {
 			...notices,
+			...associations,
 			keptId,
 			...(deleted && { googleContactDeleted: true as const }),
 			...(changes.keptAdditions.length > 0 && { keptLaterAdditions: true as const }),

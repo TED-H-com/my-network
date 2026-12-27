@@ -127,6 +127,9 @@ export const peopleZh = {
 	roleLimit: "合併後每個身分最多可有 {titles} 個職稱、{contacts} 筆聯絡方式與 {cards} 張名片。",
 	merge: "與其他聯絡人合併",
 	restoreSelfConflict: "無法還原。還原後會有多位聯絡人設為本人。",
+	undoErased: "永久刪除已清除部分欄位的紀錄。這些欄位維持現況，請確認。",
+	undoKeptTags: "無法確認下列標籤是否由合併加上，已保留「{tags}」。",
+	undoKeptRejections: "無法確認下列人臉排除紀錄是否由合併加上，已保留（{faces}）。",
 	undoSelf: "已有其他聯絡人設為本人，這次還原的聯絡人未設為本人。",
 	undoNote: "合併後備註曾經修改，已保留目前的內容。請檢查保留的聯絡人備註。",
 	mergeLimit: "無法合併。合併後的{field}會超過上限（{limit}）。",
@@ -397,6 +400,11 @@ export const peopleEn = {
 	merge: "Merge with another contact",
 	restoreSelfConflict:
 		"Cannot restore because more than one contact would be marked as your profile.",
+	undoErased:
+		"Permanent deletion cleared some field history. Those fields were left unchanged. Please check them.",
+	undoKeptTags: "Undo kept these tags because their origin is uncertain ({tags}).",
+	undoKeptRejections:
+		"Undo kept these face rejections because their origin is uncertain ({faces}).",
 	undoSelf: "Another contact is now your profile. The restored contact was left unmarked.",
 	undoNote:
 		"The note changed after the merge. Please check the note on the contact you kept. It was left unchanged.",

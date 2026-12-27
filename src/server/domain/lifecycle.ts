@@ -1,18 +1,21 @@
 import type { ExpressionBuilder } from "kysely";
+import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
-import { type ExtractionStatus, GOOGLE_REVIEW_KINDS, isGoogleReview } from "../../shared/vocab.ts";
+import { type ExtractionStatus, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Database, Queryable } from "../db/schema.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
-import { fieldNames } from "../google/fields.ts";
+import { dialString } from "../export/content-line.ts";
+import type { Field } from "../google/fields.ts";
 import { readBaseline } from "../google/mapping.ts";
-import { recordChange } from "./changelog.ts";
+import { mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
-import { checkGoogleDelete, type PersonMergeRecord } from "./merge.ts";
+import { type IdentityMergeRecord, sameTitle } from "./identity-merge.ts";
+import { checkGoogleDelete, type PersonMergeRecord, transferredRows } from "./merge.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
 
@@ -168,224 +171,504 @@ function contributedNote(record: PersonMergeRecord) {
 	return before.note?.trim() ? after.note.slice(before.note.length + 2) : after.note;
 }
 
-/** A person's edit history is indexed by their id. The other copies are indexed
- * by the keeper, a role, or a review subject. Track what actually crossed over. */
-function transferredPersonData(ids: string[]) {
-	const references = new Set(ids);
-	const notes = new Set<string>();
-	const values = new Set<string>();
-	const rendered = new Set<string>();
-	const reviewIds = new Set<string>();
+type PersonValues = PersonMergeRecord["fields"]["after"];
+type RoleValues = PersonMergeRecord["identityFields"][number]["after"];
 
-	function include(record: PersonMergeRecord) {
-		for (const item of [...record.identities, ...record.contacts, ...record.titles])
-			references.add(item.id);
-		for (const role of record.identities) {
-			for (const id of role.children?.contactIds ?? []) references.add(id);
-			for (const id of role.children?.titleIds ?? []) references.add(id);
+const personPaths = {
+	name_local: "name.local",
+	name_latin: "name.latin",
+	name_reading: "reading",
+	nickname: "nickname",
+	last_contacted_date: "lastContactedDate",
+	next_followup_date: "nextFollowupDate",
+	next_followup_note: "nextFollowupNote",
+	avatar_face_id: "avatarFaceId",
+	is_self: "isSelf",
+	note: "note",
+} satisfies Record<keyof PersonValues, string>;
+const rolePaths = {
+	department_local: "department.local",
+	department_latin: "department.latin",
+	note: "note",
+	start_date: "startDate",
+	end_date: "endDate",
+} satisfies Record<keyof RoleValues, string>;
+
+/** Only compare a filled column with the corresponding field on the same row.
+ * An edit of that field belongs to the keeper. */
+function redactFields(snapshot: object, values: object, paths: Record<string, string> = {}) {
+	let removed = false;
+	for (const [column, value] of Object.entries(values)) {
+		const path = paths[column] ?? column;
+		const dot = path.indexOf(".");
+		const row = snapshot as Record<string, unknown>;
+		const parent = dot < 0 ? row : (row[path.slice(0, dot)] as Record<string, unknown> | undefined);
+		const key = path.slice(dot + 1);
+		if (parent && parent[key] === (path === "isSelf" ? !!value : value)) {
+			delete parent[key];
+			removed = true;
 		}
-		for (const id of [...record.cardIds, ...record.faceIds]) references.add(id);
-		for (const id of record.reviewItemIds) reviewIds.add(id);
-		// Google previews contain rendered text without the local contact or title ids.
-		for (const { fields, normalized } of record.originals?.contacts ?? [])
-			for (const value of [fields.value, fields.value_latin, normalized])
-				if (value) rendered.add(value);
-		for (const { fields } of record.originals?.titles ?? [])
-			for (const value of [fields.title_local, fields.title_latin]) if (value) rendered.add(value);
-		for (const change of [record.fields, ...record.identityFields]) {
-			for (const value of Object.values(change.after))
-				if (typeof value === "string" && value) values.add(value);
-		}
-		const contribution = contributedNote(record);
-		if (contribution) notes.add(contribution);
 	}
+	return removed;
+}
 
-	// Only note fields contain concatenated text. Never substring-match short notes
-	// against ids, dates, names, or the structure of another person's merge.
-	function contains(value: unknown, note = false, google = false): boolean {
+function transferred(record: PersonMergeRecord) {
+	const { titleIds, contactIds } = transferredRows(record);
+	const fields = { ...record.fields.after };
+	delete fields.note;
+	const roleFields = new Map(
+		record.identityFields.map((change) => [change.id, { ...change.after }]),
+	);
+	const ids = new Set([
+		...titleIds,
+		...contactIds,
+		...record.identities.map((role) => role.id),
+		...record.cardIds,
+		...record.photoIds,
+		...record.faceIds,
+		...record.reviewItemIds,
+	]);
+	return {
+		ids,
+		fields,
+		roleFields,
+		note: contributedNote(record),
+		sequence: record.noteSequence?.groupId,
+	};
+}
+type Transfer = ReturnType<typeof transferred>;
+
+function hasNote(note: string | undefined, data: Transfer) {
+	return !!(data.note && note?.includes(data.note));
+}
+
+/** Prefer the exact appended part over a substring of another contribution.
+ * A manual edit can also have moved the text to the beginning of the note. */
+function withoutContribution(note: string, part: string) {
+	if (note === part) return "";
+	if (note.startsWith(`${part}\n\n`)) return note.slice(part.length + 2);
+	if (note.includes(`\n\n${part}`)) return note.replace(`\n\n${part}`, "");
+	return note.replace(part, "");
+}
+
+function cleanEdit(edit: PersonEdit, data: Transfer) {
+	const keep = (row: { id: string | null }) => !row.id || !data.ids.has(row.id);
+	redactFields(edit, data.fields, personPaths);
+	if (edit.note && data.note) edit.note = withoutContribution(edit.note, data.note);
+	if (edit.avatarFaceId && data.ids.has(edit.avatarFaceId)) edit.avatarFaceId = null;
+	if (edit.contacts) edit.contacts = edit.contacts.filter(keep);
+	if (!edit.identities) return;
+	edit.identities = edit.identities.filter(keep);
+	for (const role of edit.identities) {
+		const fields = role.id && data.roleFields.get(role.id);
+		if (fields) redactFields(role, fields, rolePaths);
+		role.titles = role.titles.filter(keep);
+		role.contacts = role.contacts.filter(keep);
+		role.cardIds = role.cardIds.filter((id) => !data.ids.has(id));
+	}
+}
+
+/** A dependent fold must already have been undone before the source could be
+ * separated. Preserve the keeper's own roles even in these historical folds. */
+function cleanRoleMerge(record: IdentityMergeRecord, data: Transfer) {
+	const { kept, merged, after } = record;
+	// Folding can fill a translation on a different id. Only remove a script
+	// supplied by a moved title, leaving unrelated translations intact.
+	const movedTitles = merged.titles.filter((row) => data.ids.has(row.id));
+	for (const title of after.titles) {
+		const original = kept.titles.find((row) => row.id === title.id);
+		if (!original) continue;
+		for (const key of ["title_local", "title_latin"] as const) {
+			if (
+				!original[key] &&
+				title[key] &&
+				movedTitles.some((row) => sameTitle(row, original) && row[key] === title[key])
+			)
+				title[key] = "";
+		}
+	}
+	for (const role of [kept, merged, after]) {
+		const id = role.identity.id;
+		const fields = data.roleFields.get(id);
+		if (fields) redactFields(role.identity, fields);
+		role.titles = role.titles.filter((row) => !data.ids.has(row.id));
+		role.contacts = role.contacts.filter((row) => !data.ids.has(row.id));
+		role.cardIds = role.cardIds.filter((cardId) => !data.ids.has(cardId));
+	}
+	if (data.ids.has(merged.identity.id) || data.roleFields.has(merged.identity.id)) {
+		// Folding may also have filled the kept role or a translation of a kept title.
+		for (const key of Object.keys(rolePaths) as (keyof RoleValues)[]) {
+			if (
+				after.identity[key] !== kept.identity[key] &&
+				(data.ids.has(merged.identity.id) ||
+					data.roleFields.get(merged.identity.id)?.[key] !== undefined)
+			)
+				Reflect.deleteProperty(after.identity, key);
+		}
+	}
+	for (const key of ["kept", "merged", "after"] as const)
+		if (data.ids.has(record[key].identity.id)) {
+			const identity = record[key].identity;
+			for (const column of Object.keys(identity))
+				if (column !== "id") Reflect.deleteProperty(identity, column);
+		}
+}
+
+/** A later source added to the same keeper owns its after-values. Keep these
+ * keys, moved ids and its own contribution as the index for a future erasure. */
+function cleanKeeper(record: PersonMergeRecord, data: Transfer) {
+	const before = record.fields.before;
+	if (redactFields(before, data.fields)) record.fieldsErased = true;
+	for (const change of record.identityFields) {
+		const fields = data.roleFields.get(change.id);
+		if (fields && redactFields(change.before, fields)) record.fieldsErased = true;
+	}
+	// A shared sequence starts before the erased contribution. Its base is safe
+	// and can still be used to remove the surviving source's note exactly.
+	const erasedBase =
+		record.noteSequence &&
+		record.noteSequence.groupId !== data.sequence &&
+		hasNote(record.noteSequence.base, data);
+	if (!hasNote(before.note, data) && !erasedBase) return;
+	const contribution = contributedNote(record);
+	if (contribution) record.noteContribution = contribution;
+	delete before.note;
+	delete record.fields.after.note;
+	if (erasedBase) delete record.noteSequence;
+	if (!record.noteSequence) record.fieldsErased = true;
+}
+
+/** The keeper itself moved on. Trace only the subset carried into the next
+ * keeper, and remove that subset from the historical instructions for undo. */
+function cleanOnward(record: PersonMergeRecord, data: Transfer) {
+	const onward = transferred(record);
+	const keep = (id: string) => !data.ids.has(id);
+	const keepRow = (row: { id: string }) => keep(row.id);
+	for (const id of onward.ids) if (keep(id)) onward.ids.delete(id);
+	for (const key of Object.keys(onward.fields) as (keyof PersonValues)[]) {
+		if (onward.fields[key] !== data.fields[key]) delete onward.fields[key];
+		else {
+			delete record.fields.after[key];
+			delete record.fields.before[key];
+			record.fieldsErased = true;
+		}
+	}
+	if (data.note && onward.note?.includes(data.note)) {
+		const own = withoutContribution(onward.note, data.note);
+		if (own) record.noteContribution = own;
+		else delete record.noteContribution;
+		onward.note = data.note;
+		delete record.fields.after.note;
+		delete record.fields.before.note;
+		delete record.noteSequence;
+		record.fieldsErased = true;
+	} else onward.note = undefined;
+
+	for (const change of record.identityFields) {
+		const moved = onward.roleFields.get(change.id);
+		if (!moved) continue;
+		const from = change.sourceId;
+		for (const key of Object.keys(moved) as (keyof RoleValues)[]) {
+			if (from && (data.ids.has(from) || data.roleFields.get(from)?.[key] === moved[key])) {
+				delete change.before[key];
+				delete change.after[key];
+				record.fieldsErased = true;
+			} else delete moved[key];
+		}
+		if (!Object.keys(moved).length) onward.roleFields.delete(change.id);
+	}
+	for (const role of record.identities) {
+		const fields = data.roleFields.get(role.id);
+		if (fields) onward.roleFields.set(role.id, fields);
+		if (!role.children) continue;
+		role.children.titleIds = role.children.titleIds.filter(keep);
+		role.children.contactIds = role.children.contactIds.filter(keep);
+		role.children.cardIds = role.children.cardIds.filter(keep);
+	}
+	record.identityFields = record.identityFields.filter(
+		(row) => !row.sourceId || keep(row.sourceId),
+	);
+	record.identities = record.identities.filter(keepRow);
+	record.contacts = record.contacts.filter(keepRow);
+	record.titles = record.titles.filter(keepRow);
+	if (record.originals) {
+		record.originals.contacts = record.originals.contacts.filter(keepRow);
+		record.originals.titles = record.originals.titles.filter(keepRow);
+	}
+	record.cardLinks = record.cardLinks.filter(
+		(link) => keep(link.cardId) && keep(link.fromIdentityId),
+	);
+	record.cardIds = record.cardIds.filter(keep);
+	record.faceIds = record.faceIds.filter(keep);
+	record.photoIds = record.photoIds.filter(keep);
+	record.reviewItemIds = record.reviewItemIds.filter(keep);
+	if (record.mergedAvatarFaceId && !keep(record.mergedAvatarFaceId))
+		delete record.mergedAvatarFaceId;
+	return onward;
+}
+
+/** Google agreements can contain rendered text without row ids. Limit matching
+ * to the values projected from the transfer, never the whole combined note.
+ * Dropping a field only makes the next send compare that field again. */
+function baselineCleaner(originals: PersonMergeRecord["originals"], data: Transfer) {
+	const values = new Map<Field, Set<string>>();
+	const add = (field: Field, ...parts: (string | null | undefined)[]) => {
+		const set = values.get(field) ?? new Set<string>();
+		for (const part of parts) if (part) set.add(part);
+		if (set.size) values.set(field, set);
+	};
+	for (const id of data.ids)
+		for (const field of ["phoneNumbers", "emailAddresses", "urls", "addresses"] as const)
+			add(field, id);
+
+	for (const { id, fields, normalized } of originals?.contacts ?? []) {
+		if (!data.ids.has(id)) continue;
+		const { kind, value, value_latin, extension } = fields;
+		if (kind === "mobile" || kind === "phone" || kind === "fax")
+			add("phoneNumbers", value, normalized, dialString(normalized || value, extension));
+		else if (kind === "email") add("emailAddresses", value || normalized);
+		else if (kind === "website") add("urls", value || normalized);
+		else if (kind === "address") add("addresses", value, value_latin);
+		else add("biographies", value || normalized);
+	}
+	for (const { id, fields } of originals?.titles ?? [])
+		if (data.ids.has(id)) {
+			add("organizations", fields.title_local, fields.title_latin);
+			add("biographies", fields.title_local, fields.title_latin);
+		}
+	const fields = data.fields;
+	add("names", fields.name_local, fields.name_latin, fields.name_reading);
+	add("nicknames", fields.nickname);
+	add(
+		"biographies",
+		data.note,
+		fields.next_followup_note,
+		fields.next_followup_date,
+		fields.last_contacted_date,
+	);
+	for (const role of data.roleFields.values()) {
+		add("organizations", role.department_local, role.department_latin);
+		add("biographies", ...Object.values(role));
+	}
+	function matches(value: unknown, field: Field, parts: Set<string>): boolean {
 		if (typeof value === "string")
 			return (
-				references.has(value) ||
-				values.has(value) ||
-				(google && rendered.has(value)) ||
-				(note && [...notes].some((part) => value.includes(part)))
+				parts.has(value) ||
+				((field === "organizations" || field === "names" || field === "biographies") &&
+					[...parts].some((part) => value.includes(part)))
 			);
 		return (
 			!!value &&
 			typeof value === "object" &&
-			Object.entries(value).some(([key, item]) =>
-				contains(
-					item,
-					note || ["note", "noteContribution", "base", "notes", "biographies"].includes(key),
-					google,
-				),
+			Object.entries(value).some(
+				([key, item]) =>
+					!["type", "contentType", "language", "updateTime", "metadata"].includes(key) &&
+					matches(item, field, parts),
 			)
 		);
 	}
-	// Forget only the affected field agreements. Retain link identity and stopped status.
-	function redactBaseline(json: string) {
+	return (json: string) => {
 		const baseline = readBaseline(json);
 		let changed = false;
-		for (const field of fieldNames) {
-			if (!contains(baseline[field], field === "biographies", true)) continue;
-			delete baseline[field];
-			changed = true;
-		}
+		for (const [field, parts] of values)
+			if (matches(baseline[field], field, parts)) {
+				delete baseline[field];
+				changed = true;
+			}
 		return changed ? JSON.stringify(baseline) : json;
-	}
-	return { references, reviewIds, include, contains, redactBaseline };
+	};
 }
 
-/** A merge writes two entries in the same group, one under each participant.
- * Fetch ids first, so unrelated notes and Google baselines never enter memory. */
+type MergeWindow = {
+	start: string;
+	end: string | undefined;
+	data: Transfer;
+	cleanBaseline: ReturnType<typeof baselineCleaner>;
+};
+
+/** Both halves of a merge share one group. Visit them in change-log order so a
+ * transfer is visible only between its own merge and the matching undo. */
 async function eraseSharedSnapshots(db: Queryable, ids: string[]) {
 	const erased = new Set(ids);
-	const shared = transferredPersonData(ids);
+	const references = new Set(ids);
+	const windows = new Map<string, MergeWindow[]>();
+	const active = (id: string, at: string) =>
+		(windows.get(id) ?? []).filter((w) => w.start < at && (!w.end || at < w.end));
 	const links = await db
 		.selectFrom("change_log as source")
 		.innerJoin("change_log as keeper", "keeper.group_id", "source.group_id")
-		.select(["source.group_id", "source.entity_id as sourceId", "keeper.entity_id as keptId"])
+		.select([
+			"source.id",
+			"source.group_id",
+			"source.entity_id",
+			"source.action",
+			"keeper.entity_id as keeper",
+			"keeper.id as summary",
+		])
 		.where("source.entity_type", "=", "merge")
-		.where("source.action", "=", "merge")
+		.where("source.action", "in", ["merge", "unmerge"])
 		.where("keeper.entity_type", "=", "person")
-		.where("keeper.action", "=", "merge")
+		.whereRef("keeper.action", "=", "source.action")
+		.orderBy("source.id")
 		.execute();
-	const outgoing = groupBy(links, (row) => row.sourceId);
 	const affected = new Set(ids);
-	// A combined contact may itself have moved on before both merges were undone.
-	for (const id of affected) for (const link of outgoing.get(id) ?? []) affected.add(link.keptId);
-
-	const groups = links.filter((row) => affected.has(row.keptId)).map((row) => row.group_id);
-	const related = await inChunks(groups, (part) =>
-		db
-			.selectFrom("change_log")
-			.select(["id", "after_json"])
-			.where("entity_type", "=", "merge")
-			.where("group_id", "in", part)
-			.execute(),
+	for (const link of links)
+		if (link.action === "merge" && affected.has(link.entity_id)) affected.add(link.keeper);
+	const related = links.filter((row) => affected.has(row.keeper));
+	const snapshots = await inChunks(
+		related.flatMap((row) => [row.id, row.summary]),
+		(part) =>
+			db.selectFrom("change_log").select(["id", "after_json"]).where("id", "in", part).execute(),
 	);
-	const indirect = [];
+	const json = new Map(snapshots.map((row) => [row.id, row.after_json]));
+	const ends = new Map<string, string>();
+	for (const history of groupBy(related, (row) => row.entity_id).values()) {
+		const { reverted } = mergeHistory(
+			history.map((row) => ({ ...row, after_json: json.get(row.id) ?? null })),
+		);
+		for (const [group, undo] of reverted) ends.set(group, undo.id);
+	}
+	const update = async (id: string, after: unknown) => {
+		const after_json = JSON.stringify(after);
+		if (after_json !== json.get(id))
+			await db.updateTable("change_log").set({ after_json }).where("id", "=", id).execute();
+	};
 	for (const row of related) {
-		if (!row.after_json) continue;
-		const record = JSON.parse(row.after_json) as PersonMergeRecord;
-		if (erased.has(record.mergedId)) shared.include(record);
-		else if (!erased.has(record.keptId)) indirect.push({ id: row.id, record });
-	}
-	// Erase both halves, including the keeper's copy of the source name.
-	const direct = links.filter((row) => erased.has(row.sourceId) || erased.has(row.keptId));
-	for (const part of chunk(direct.map((row) => row.group_id)))
-		await db.deleteFrom("change_log").where("group_id", "in", part).execute();
-
-	for (const { id, record } of indirect) {
-		// Another source may have appended its note while the erased note was
-		// there. The independent sequence base still permits that source's undo.
-		const contribution = contributedNote(record);
-		let changed = false;
-		for (const fields of [record.fields.before, record.fields.after]) {
-			if (!shared.contains(fields.note, true)) continue;
-			delete fields.note;
-			changed = true;
+		if (row.action !== "merge") continue;
+		const source = row.entity_id;
+		const keeper = row.keeper;
+		const raw = json.get(row.id);
+		const direct = erased.has(source) || erased.has(keeper);
+		if (direct) {
+			references.add(row.group_id);
+			if (!erased.has(keeper)) await update(row.summary, { mergedId: source });
+			if (!erased.has(source)) await update(row.id, { keptId: keeper, mergedId: source });
 		}
-		// Keep the other source's contribution identifiable for a later erasure.
-		if (changed && contribution && !shared.contains(contribution, true))
-			record.noteContribution = contribution;
-		// Never replay a partially erased snapshot of transferred details.
-		const link = record.googleLinkBeforeMerge;
-		if (link) {
-			const clean = shared.redactBaseline(link.baseline_json);
-			changed ||= clean !== link.baseline_json;
-			link.baseline_json = clean;
+		if (!raw) continue;
+		if (erased.has(keeper)) {
+			if (erased.has(source)) {
+				const record = JSON.parse(raw) as PersonMergeRecord;
+				for (const id of transferred(record).ids) references.add(id);
+			}
+			continue;
 		}
-		const invalid = shared.contains(record);
-		if (!changed && !invalid) continue;
-		await db
-			.updateTable("change_log")
-			.set({ after_json: invalid ? null : JSON.stringify(record) })
-			.where("id", "=", id)
-			.execute();
+		const record = JSON.parse(raw) as PersonMergeRecord;
+		const track = (data: Transfer, cleanBaseline: MergeWindow["cleanBaseline"]) => {
+			const list = windows.get(keeper) ?? [];
+			list.push({ start: row.summary, end: ends.get(row.group_id), data, cleanBaseline });
+			windows.set(keeper, list);
+		};
+		if (erased.has(source)) {
+			const data = transferred(record);
+			for (const id of data.ids) references.add(id);
+			track(data, baselineCleaner(record.originals, data));
+			continue;
+		}
+		const incoming = active(source, row.id);
+		const current = active(keeper, row.id);
+		if (!incoming.length && !current.length) continue;
+		for (const { data } of current) cleanKeeper(record, data);
+		const summary = JSON.parse(json.get(row.summary) ?? "{}") as Pick<PersonEdit, "name">;
+		for (const { data, cleanBaseline } of incoming) {
+			const link = record.googleLinkBeforeMerge;
+			if (link) link.baseline_json = cleanBaseline(link.baseline_json);
+			if (summary.name) redactFields(summary, data.fields, personPaths);
+			const originals = record.originals && { ...record.originals };
+			const onward = cleanOnward(record, data);
+			track(onward, baselineCleaner(originals, onward));
+		}
+		await update(row.id, record);
+		await update(row.summary, summary);
 	}
-	for (const part of chunk([...affected].filter((id) => !erased.has(id)))) {
-		const baselines = await db
+	for (const [id, history] of windows) {
+		const link = await db
 			.selectFrom("google_link")
-			.select(["person_id", "baseline_json"])
-			.where("person_id", "in", part)
-			.execute();
-		for (const link of baselines) {
-			const clean = shared.redactBaseline(link.baseline_json);
-			if (clean !== link.baseline_json)
+			.select("baseline_json")
+			.where("person_id", "=", id)
+			.executeTakeFirst();
+		if (link) {
+			const baseline_json = history.reduce((json, w) => w.cleanBaseline(json), link.baseline_json);
+			if (baseline_json !== link.baseline_json)
 				await db
 					.updateTable("google_link")
-					.set({ baseline_json: clean })
-					.where("person_id", "=", link.person_id)
+					.set({ baseline_json })
+					.where("person_id", "=", id)
 					.execute();
 		}
 		const edits = await db
 			.selectFrom("change_log")
-			.select(["id", "before_json", "after_json"])
+			.select(["id", "action", "before_json", "after_json"])
 			.where("entity_type", "=", "person")
-			.where("entity_id", "in", part)
-			.where("action", "not in", ["unmerge", "unmerge_identity"])
+			.where("entity_id", "=", id)
+			.where("action", "not in", ["merge", "unmerge", "unmerge_identity"])
+			.where("id", ">", history[0]?.start ?? "")
 			.execute();
-		const redact = edits.filter((row) =>
-			[row.before_json, row.after_json].some((json) => json && shared.contains(JSON.parse(json))),
-		);
-		for (const batch of chunk(redact.map((row) => row.id)))
-			await db
-				.updateTable("change_log")
-				.set({ before_json: null, after_json: null })
-				.where("id", "in", batch)
-				.execute();
+		for (const row of edits) {
+			const transfers = active(id, row.id);
+			if (!transfers.length) continue;
+			function clean(json: string | null) {
+				if (!json) return json;
+				const snapshot = JSON.parse(json);
+				for (const { data } of transfers) {
+					if (row.action === "merge_identity") cleanRoleMerge(snapshot, data);
+					else cleanEdit(snapshot, data);
+				}
+				return JSON.stringify(snapshot);
+			}
+			const before_json = clean(row.before_json),
+				after_json = clean(row.after_json);
+			if (before_json !== row.before_json || after_json !== row.after_json)
+				await db
+					.updateTable("change_log")
+					.set({ before_json, after_json })
+					.where("id", "=", row.id)
+					.execute();
+		}
 	}
-	await eraseSharedReviews(db, erased, affected, shared);
+	await eraseSharedReviews(db, erased, references);
 }
 
-/** A closed question may still hold a preview under a card, face or Google link.
- * Keep unrelated candidates when the question can still be answered. */
-async function eraseSharedReviews(
-	db: Queryable,
-	erased: Set<string>,
-	affected: Set<string>,
-	shared: ReturnType<typeof transferredPersonData>,
-) {
-	const { references, reviewIds } = shared;
-	const personKeys = [...erased].map((id) => JSON.stringify(id));
-	const reviews = await db.selectFrom("review_item").selectAll().execute();
-	for (const row of reviews) {
-		if (row.person_id && erased.has(row.person_id)) continue; // purgePersonRows
-		const subject = row.subject_key.split(":").some((id) => references.has(id));
-		const related = row.person_id && affected.has(row.person_id);
+/** Only explicit references identify an affected question. In particular, a
+ * keeper's tag suggestion or a Google preview can share text with a duplicate. */
+async function eraseSharedReviews(db: Queryable, erased: Set<string>, references: Set<string>) {
+	const remove: string[] = [];
+	function named(value: unknown, key = ""): boolean {
+		if (typeof value === "string") return /ids?$/i.test(key) && references.has(value);
+		if (Array.isArray(value)) return value.some((item) => named(item, key));
+		return (
+			!!value &&
+			typeof value === "object" &&
+			Object.entries(value).some(([key, item]) => named(item, key))
+		);
+	}
+	for (const row of await db.selectFrom("review_item").selectAll().execute()) {
+		if (row.person_id && erased.has(row.person_id)) continue;
 		if (
-			!subject &&
-			!related &&
-			![row.payload_json, row.resolution_json].some(
-				(json) => json && personKeys.some((key) => json.includes(key)),
-			)
-		)
+			references.has(row.id) ||
+			row.subject_key.split(":").some((id) => references.has(id)) ||
+			(row.resolution_json && named(JSON.parse(row.resolution_json)))
+		) {
+			remove.push(row.id);
 			continue;
+		}
 		const payload = JSON.parse(row.payload_json);
-		const resolution = row.resolution_json && JSON.parse(row.resolution_json);
-		if (!subject && !shared.contains(resolution) && Array.isArray(payload?.candidates)) {
-			const candidates = payload.candidates.filter(
+		if (!named(payload)) continue;
+		if (Array.isArray(payload.candidates)) {
+			payload.candidates = payload.candidates.filter(
 				(candidate: { personId: string }) => !erased.has(candidate.personId),
 			);
-			if (candidates.length) {
-				if (candidates.length !== payload.candidates.length)
-					await db
-						.updateTable("review_item")
-						.set({ payload_json: JSON.stringify({ ...payload, candidates }) })
-						.where("id", "=", row.id)
-						.execute();
+			if (payload.candidates.length && !named(payload)) {
+				await db
+					.updateTable("review_item")
+					.set({ payload_json: JSON.stringify(payload) })
+					.where("id", "=", row.id)
+					.execute();
 				continue;
 			}
 		}
-		if (
-			subject ||
-			shared.contains(payload, false, isGoogleReview(row.kind)) ||
-			shared.contains(resolution)
-		)
-			reviewIds.add(row.id);
+		remove.push(row.id);
 	}
-	for (const part of chunk([...reviewIds]))
+	for (const part of chunk(remove))
 		await db.deleteFrom("review_item").where("id", "in", part).execute();
 }
 

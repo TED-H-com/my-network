@@ -1,5 +1,7 @@
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { openSqlite } from "../../src/server/db/connect.ts";
+import { photoResultSchema } from "../../src/shared/api.ts";
 import { editFromDetail, type PersonEdit } from "../../src/shared/edit.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { renderTestCard } from "../helpers/images.ts";
@@ -150,6 +152,74 @@ for (const language of ["en", "zh-TW"] as const) {
 		}
 	});
 
+	test(`undo reports erased fields and uncertain older associations in ${language}`, async ({
+		installation: { api, dataDir },
+		page,
+	}) => {
+		const keeper = await add(api, "Keeper", {});
+		const first = await add(api, "First", { lastContactedDate: "2024-01-01" });
+		const second = await add(api, "Second", {
+			lastContactedDate: "2025-01-01",
+			tags: [{ name: "Partner", source: "user", category: "custom" }],
+		});
+		const path = `/api/people/${keeper.id}`;
+		const upload = await api.post(`${path}/photos`, {
+			multipart: {
+				photo: {
+					name: "portrait.jpg",
+					mimeType: "image/jpeg",
+					buffer: await readFile("test/fixtures/faces/amelia-earhart-1.jpg"),
+				},
+			},
+		});
+		const [face] = photoResultSchema.parse(await upload.json()).photo.faces;
+		if (!face) throw new Error("Expected a portrait face");
+		const store = openSqlite(join(dataDir, "my-network.db"));
+		try {
+			await store.db
+				.insertInto("face_rejection")
+				.values({
+					face_id: face.id,
+					person_id: second.id,
+					created_at: new Date().toISOString(),
+					copied_by_merge: null,
+				})
+				.execute();
+			for (const source of [first, second])
+				expect(
+					(await api.post(`${path}/merge`, { data: { mergedId: source.id } })).ok(),
+				).toBeTruthy();
+			// Reproduce a legacy backup whose associations have ambiguous timestamps.
+			for (const table of ["person_tag", "face_rejection"] as const)
+				await store.db
+					.updateTable(table)
+					.set({ copied_by_merge: null, created_at: new Date().toISOString() })
+					.where("person_id", "=", keeper.id)
+					.execute();
+		} finally {
+			await store.close();
+		}
+		expect((await api.post(`/api/people/${first.id}/unmerge`, { data: {} })).ok()).toBeTruthy();
+		expect(
+			(await api.delete(`/api/people/${first.id}`, { data: { deleteCards: true } })).ok(),
+		).toBeTruthy();
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await page.goto(`/people/${second.id}`);
+		await page.getByRole("button", { name: en ? "Undo merge" : "取消合併", exact: true }).click();
+		await page
+			.getByRole("dialog")
+			.getByRole("button", { name: en ? "Confirm" : "確認", exact: true })
+			.click();
+		const notice = page.getByText(en ? "Those fields were left unchanged" : "這些欄位維持現況");
+		await expect(notice).toContainText(en ? "Undo kept these tags" : "無法確認下列標籤");
+		await expect(notice).toContainText("Partner");
+		await expect(notice).toContainText(
+			en ? "Undo kept these face rejections" : "無法確認下列人臉排除",
+		);
+		await expect(notice).toContainText(face.id);
+		await expectNoHorizontalOverflow(page);
+	});
+
 	test(`archive and backup restore explain conflicting profiles in ${language}`, async ({
 		installation: { api, dataDir },
 		page,
@@ -194,8 +264,18 @@ for (const language of ["en", "zh-TW"] as const) {
 			.getByRole("dialog")
 			.getByRole("button", { name: en ? "Confirm" : "確認", exact: true })
 			.click();
-		expect((await result).status()).toBe(400);
-		await expect(page.getByText(text)).toBeVisible();
+		expect((await result).status()).toBe(200);
+		const warning = page.getByText(en ? "All profile marks were cleared" : "已全部取消標記");
+		await expect(warning).toContainText("Former profile");
+		await expect(warning).toContainText("Current profile");
+		await expectNoHorizontalOverflow(page);
+		await page.goto(`/people/${b.id}/edit`);
+		const mark = page.getByRole("checkbox", { name: en ? "My profile" : "我的資料", exact: true });
+		await expect(mark).not.toBeChecked();
+		await mark.check();
+		await page.getByRole("button", { name: en ? "Save" : "儲存", exact: true }).click();
+		await expect(page).toHaveURL(/\/me$/);
+		expect((await (await api.get(`/api/people/${b.id}`)).json()).isSelf).toBe(true);
 		await expectNoHorizontalOverflow(page);
 	});
 }

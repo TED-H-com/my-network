@@ -769,6 +769,9 @@ export const mergeResultSchema = mergeRequestSchema.extend({
 	skippedCardLinks: z.literal(true).optional(),
 	selfNotRestored: z.literal(true).optional(),
 	noteNeedsReview: z.literal(true).optional(),
+	fieldsErased: z.literal(true).optional(),
+	keptTags: z.array(z.string()).optional(),
+	keptRejections: z.array(z.string()).optional(),
 });
 export type MergeResult = z.infer<typeof mergeResultSchema>;
 
@@ -1147,6 +1150,7 @@ export type BackupInspection = z.infer<typeof backupInspectionSchema>;
 export const restoreRequestSchema = z.object({ uploadId: z.string().min(1) });
 
 export const restoreReportSchema = z.object({
+	clearedProfiles: z.array(z.string()).optional(),
 	createdAt: z.iso.datetime(),
 	appVersion: z.string(),
 	rows: z.record(z.string(), nonnegativeCount),

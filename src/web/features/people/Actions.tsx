@@ -172,6 +172,9 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 	const [mergeId] = useState(person.mergeId);
 	const undo = useChange(peopleApi.unmerge, (result) => {
 		if (
+			result.fieldsErased ||
+			result.keptTags ||
+			result.keptRejections ||
 			result.selfNotRestored ||
 			result.noteNeedsReview ||
 			result.googleContactDeleted ||

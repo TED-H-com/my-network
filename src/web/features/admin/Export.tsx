@@ -202,6 +202,13 @@ function Manifest({ inspection, report }: { inspection: Inspection; report?: Rep
 						{t("admin.written", { written: report.blobsWritten, skipped: report.blobsSkipped })}
 					</p>
 					<p>{t(report.aiKeyCleared ? "admin.cleared" : "admin.kept")}</p>
+					{report.clearedProfiles && (
+						<p role="alert" className="wrap-anywhere">
+							{t("admin.clearedProfiles", {
+								names: report.clearedProfiles.join(language === "en" ? ", " : "、"),
+							})}
+						</p>
+					)}
 					{report.googleCredentialsCleared && <p>{t("admin.googleReconnect")}</p>}
 				</>
 			) : (

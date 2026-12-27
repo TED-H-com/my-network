@@ -15,6 +15,7 @@ import { useT } from "../../i18n/index.tsx";
 import {
 	Button,
 	Card,
+	Checkbox,
 	DateField,
 	Dialog,
 	TextArea,
@@ -227,6 +228,11 @@ function NameFields({ edit, change }: FieldProps) {
 	const t = useT();
 	return (
 		<Card className="grid gap-4">
+			<Checkbox
+				label={t("people.isSelf")}
+				checked={edit.isSelf}
+				onCheckedChange={(isSelf) => change({ isSelf })}
+			/>
 			<Pair label={t("people.name")} value={edit.name} change={(name) => change({ name })} />
 			<div className="grid gap-3 md:grid-cols-2">
 				<TextField

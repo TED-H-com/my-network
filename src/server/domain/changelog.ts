@@ -16,7 +16,7 @@ export interface ChangeEntry {
 
 /**
  * Appends to the change log. The log is what makes "never silently overwrite or delete" checkable:
- * every write to a person records the state before and after, and nothing ever edits the log.
+ * every write to a person records the state before and after, except that permanent deletion removes private data.
  */
 export async function recordChange(db: Queryable, at: string, entry: ChangeEntry): Promise<string> {
 	const row = changeRow(at, entry);
@@ -42,21 +42,27 @@ type MergeRow = Pick<ChangeLogTable, "id" | "group_id" | "entity_id" | "action" 
 
 /** A named undo can sort on either side of its merge. Exclude those pairs
  * first, then pair each legacy undo with the closest earlier unmatched merge. */
-function outstandingMerge(history: MergeRow[]) {
-	const reverted = new Set<string>();
+export function mergeHistory<T extends MergeRow>(history: T[]) {
+	const reverted = new Map<string, T>();
 	const legacy = new Set<string>();
 	for (const row of history) {
 		if (!row.action.startsWith("unmerge")) continue;
 		const undo = row.after_json ? (JSON.parse(row.after_json) as { mergeId?: string }) : null;
-		if (undo?.mergeId) reverted.add(undo.mergeId);
+		if (undo?.mergeId) reverted.set(undo.mergeId, row);
 		else legacy.add(row.id);
 	}
-	const pending: MergeRow[] = [];
+	const pending: T[] = [];
 	for (const row of history) {
-		if (legacy.has(row.id)) pending.pop();
-		else if (row.action.startsWith("merge") && !reverted.has(row.group_id)) pending.push(row);
+		if (legacy.has(row.id)) {
+			const merge = pending.pop();
+			if (merge) reverted.set(merge.group_id, row);
+		} else if (row.action.startsWith("merge") && !reverted.has(row.group_id)) pending.push(row);
 	}
-	return pending.at(-1);
+	return { current: pending.at(-1), reverted };
+}
+
+function outstandingMerge<T extends MergeRow>(history: T[]) {
+	return mergeHistory(history).current;
 }
 
 /** Role markers index the absorbed role. The snapshots and undo links live
@@ -68,6 +74,7 @@ export async function currentRoleMerges(db: Queryable, personId: string, mergedI
 		.select([
 			"marker.entity_id",
 			"change.id",
+			"change.created_at",
 			"change.group_id",
 			"change.action",
 			"change.after_json",
@@ -95,7 +102,7 @@ export async function currentMerge(
 		return (await currentRoleMerges(db, action.personId, entityId))[0];
 	const rows = await db
 		.selectFrom("change_log")
-		.select(["id", "group_id", "entity_id", "action", "after_json"])
+		.select(["id", "group_id", "entity_id", "action", "after_json", "created_at"])
 		.where("entity_type", "=", "merge")
 		.where("entity_id", "=", entityId)
 		.where("action", "in", [action, `un${action}`])

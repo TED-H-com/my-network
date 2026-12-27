@@ -56,28 +56,45 @@ function combined<T>(kept: T[], source: T[], same: (a: T, b: T) => boolean) {
 	return result;
 }
 
+type MergeRole = { id: string } & (
+	| { organization_id: string | null; is_current: number; sort_order: number }
+	| { organization: { id: string } | null; isCurrent: boolean; sortOrder?: number | undefined }
+);
+
+/** Display order puts primary roles first. Both sides pair once, in stored order. */
+export function pairRoles<T extends MergeRole>(kept: T[], source: T[]) {
+	const order = (role: T) => ("sort_order" in role ? role.sort_order : (role.sortOrder ?? 0));
+	const org = (role: T) => ("organization" in role ? role.organization?.id : role.organization_id);
+	const current = (role: T) => ("isCurrent" in role ? role.isCurrent : !!role.is_current);
+	const sorted = (rows: T[]) =>
+		rows.toSorted((a, b) => order(a) - order(b) || a.id.localeCompare(b.id));
+	const available = new Set(sorted(kept));
+	return sorted(source).map((identity) => {
+		const twin = org(identity)
+			? [...available].find(
+					(candidate) =>
+						org(candidate) === org(identity) && current(candidate) === current(identity),
+				)
+			: undefined;
+		if (twin) available.delete(twin);
+		return { identity, twin };
+	});
+}
+
 /** Count the rows that move, including personal details already present on a role. */
 export function previewMergeLimit(kept: PersonDetail, source: PersonDetail): MergeLimit | null {
 	if (!personEditSchema.shape.note.safeParse(mergeNote(kept.note, source.note)).success)
 		return "note";
 	if (new Set([...kept.tags, ...source.tags].map((tag) => tag.id)).size > mergeLimits.tags)
 		return "tags";
-	const available = new Set(kept.identities);
 	const contacts = [...kept.contacts, ...kept.identities.flatMap((role) => role.contacts)];
 	let roles = kept.identities.length;
-	for (const role of source.identities) {
-		const twin =
-			role.organization &&
-			[...available].find(
-				(other) =>
-					other.organization?.id === role.organization?.id && other.isCurrent === role.isCurrent,
-			);
+	for (const { identity: role, twin } of pairRoles(kept.identities, source.identities)) {
 		if (!twin) {
 			if (++roles > mergeLimits.identities) return "identities";
 			contacts.push(...role.contacts);
 			continue;
 		}
-		available.delete(twin);
 		if (combined(twin.titles, role.titles, sameTitle).length > mergeLimits.titles) return "titles";
 		if (new Set([...twin.cardIds, ...role.cardIds]).size > mergeLimits.cardIds) return "cardIds";
 		const details = combined(twin.contacts, role.contacts, sameContact);

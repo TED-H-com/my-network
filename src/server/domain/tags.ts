@@ -237,7 +237,7 @@ export async function mergeTags(
 			if (already.has(link.person_id)) continue;
 			await tx
 				.insertInto("person_tag")
-				.values({ ...link, tag_id: keptId, copied_by_merge: null })
+				.values({ ...link, tag_id: keptId })
 				.execute();
 		}
 		await tx.deleteFrom("person_tag").where("tag_id", "=", mergedId).execute();

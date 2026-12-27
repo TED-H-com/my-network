@@ -33,6 +33,7 @@ export interface RestoreOptions {
 }
 
 export interface RestoreReport {
+	clearedProfiles?: string[];
 	manifest: BackupManifest;
 	rows: Record<string, number>;
 	blobsWritten: number;
