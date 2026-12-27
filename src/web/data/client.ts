@@ -1,15 +1,17 @@
-import type { z } from "zod";
+import { z } from "zod";
 import { ERROR_CODES, type ErrorCode } from "../../shared/errors.ts";
+
+type ApiErrorCode = ErrorCode | "network" | "unexpected_reply";
 
 /** A failed API call, carrying the server's error code so screens can react to the cause. */
 export class ApiError extends Error {
-	readonly code: ErrorCode | "network";
+	readonly code: ApiErrorCode;
 	readonly status: number;
 	/** The server's machine-readable context (`reason`, `retryAfterSeconds`, …), when it sent one. */
 	readonly details: Readonly<Record<string, unknown>>;
 
 	constructor(
-		code: ErrorCode | "network",
+		code: ApiErrorCode,
 		message: string,
 		status: number,
 		details: Readonly<Record<string, unknown>> = {},
@@ -40,9 +42,62 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export const SESSION_EXPIRED = "my-network-session-expired";
 export const SESSION_ENDED = "my-network-session-ended";
 
+// The cookie is shared. A tab opened after a sign-in must start on the same generation,
+// even if it missed every broadcast. No owner or cookie data goes into storage.
+const generationKey = "my-network.session-generation";
+
+function storedGeneration(): number {
+	if (typeof window === "undefined") return 0;
+	try {
+		const value = Number(window.localStorage.getItem(generationKey));
+		return Number.isSafeInteger(value) && value > 0 ? value : 0;
+	} catch {
+		return 0;
+	}
+}
+
+let appliedGeneration = storedGeneration();
+
+export function sessionGeneration(): number {
+	return Math.max(appliedGeneration, storedGeneration());
+}
+
+export function advanceSession(): number {
+	appliedGeneration = Math.max(Date.now(), sessionGeneration() + 1);
+	try {
+		window.localStorage.setItem(generationKey, String(appliedGeneration));
+	} catch {
+		// With storage disabled, keep ordering local transitions and incoming broadcasts.
+	}
+	return appliedGeneration;
+}
+
+// Compare against transitions already applied in this tab. The sender has already
+// written the new generation to storage by the time its message arrives.
+export function acceptSessionEnd(
+	message: unknown,
+): typeof SESSION_ENDED | typeof SESSION_EXPIRED | null {
+	if (!isRecord(message)) return null;
+	const { type, generation } = message;
+	if (type !== SESSION_ENDED && type !== SESSION_EXPIRED) return null;
+	if (
+		typeof generation !== "number" ||
+		!Number.isSafeInteger(generation) ||
+		generation <= appliedGeneration
+	)
+		return null;
+	appliedGeneration = generation;
+	return type;
+}
+
 /** Turns a non-2xx answer into an `ApiError`, reading the server's `{ error }` body when present. */
-export function errorFromResponse(status: number, body: unknown, headers?: Headers): ApiError {
-	if (status === 401 && typeof window !== "undefined") {
+export function errorFromResponse(
+	status: number,
+	body: unknown,
+	headers?: Headers,
+	generation?: number,
+): ApiError {
+	if (status === 401 && generation === sessionGeneration() && typeof window !== "undefined") {
 		window.dispatchEvent(new Event(SESSION_EXPIRED));
 	}
 	const error = isRecord(body) && isRecord(body.error) ? body.error : undefined;
@@ -73,21 +128,46 @@ export function errorFromResponse(status: number, body: unknown, headers?: Heade
 	);
 }
 
-async function send(path: string, init: RequestInit | undefined): Promise<Response> {
+function isTimeout(reason: unknown) {
+	return reason instanceof DOMException && reason.name === "TimeoutError";
+}
+
+/** Check the generation after reading the error body, which can itself arrive late. */
+export async function requestResponse(path: string, init?: RequestInit): Promise<Response> {
+	const generation = sessionGeneration();
+	let response: Response;
 	try {
-		return await fetch(path, { credentials: "same-origin", ...init });
+		response = await fetch(path, { credentials: "same-origin", ...init });
 	} catch (error) {
+		// A cancelled request stays a cancellation. A timeout (AbortSignal.timeout, used by the
+		// upload queue) is a network failure the caller retries.
+		if (init?.signal?.aborted && !isTimeout(init.signal.reason)) throw error;
 		throw new ApiError("network", error instanceof Error ? error.message : "Network error", 0);
+	}
+	if (!response.ok) {
+		const body = await response.json().catch(() => null);
+		throw errorFromResponse(response.status, body, response.headers, generation);
+	}
+	return response;
+}
+
+/** Keep reply diagnostics out of the error passed to the screen. */
+export function parseReply<T>(status: number, parse: () => T): T {
+	try {
+		return parse();
+	} catch (error) {
+		// biome-ignore lint/suspicious/noConsole: developers need the schema diagnostics, owners see a localized explanation.
+		console.error("Unexpected API reply", error);
+		throw new ApiError("unexpected_reply", "Unexpected API reply", status);
 	}
 }
 
-function parseBody(text: string): unknown {
-	if (text === "") return null;
-	try {
-		return JSON.parse(text);
-	} catch {
-		return null;
-	}
+export function cardOverflow(response: Response): string[] {
+	const header = response.headers.get("X-Card-Overflow");
+	if (!header) return [];
+	return parseReply(response.status, () =>
+		z.array(z.string()).parse(JSON.parse(decodeURIComponent(header))),
+	);
 }
 
 /**
@@ -99,17 +179,15 @@ export async function request<T>(
 	schema: z.ZodType<T>,
 	init?: RequestInit,
 ): Promise<T> {
-	const response = await send(path, init);
-	const body = parseBody(await response.text());
-	if (!response.ok) throw errorFromResponse(response.status, body, response.headers);
-	return schema.parse(body);
+	const response = await requestResponse(path, init);
+	const text = await response.text();
+	return parseReply(response.status, () => schema.parse(JSON.parse(text)));
 }
 
 /** For calls that answer `204 No Content` (or a body nobody needs). */
 export async function requestNoContent(path: string, init?: RequestInit): Promise<void> {
-	const response = await send(path, init);
-	const text = await response.text();
-	if (!response.ok) throw errorFromResponse(response.status, parseBody(text), response.headers);
+	const response = await requestResponse(path, init);
+	await response.text();
 }
 
 /** Request options for a JSON body. */

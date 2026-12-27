@@ -104,8 +104,12 @@ export function ConfirmProvider({ children }: ConfirmProviderProps) {
 
 	useEffect(() => {
 		return () => {
+			// Activity keeps state on hide. Cancel the prompt along with its promise
+			// so a destructive action always needs a fresh decision after sign-in.
 			if (activeRef.current !== null) {
 				activeRef.current.resolve(false);
+				activeRef.current = null;
+				setActive(null);
 			}
 			for (const queued of queueRef.current) {
 				queued.resolve(false);

@@ -7,7 +7,13 @@ import {
 	sessionStateSchema,
 } from "../../shared/api.ts";
 import { isId } from "../../shared/ids.ts";
-import { jsonBody, request, requestNoContent } from "./client.ts";
+import { advanceSession, jsonBody, request, requestNoContent } from "./client.ts";
+
+async function signIn(path: string, input: SetupRequest | LoginRequest): Promise<SessionState> {
+	const state = await request(path, sessionStateSchema, jsonBody("POST", input));
+	if (state.authenticated) advanceSession();
+	return state;
+}
 
 /** Sign-in state, first-run setup and signing out. */
 export const sessionApi = {
@@ -15,10 +21,10 @@ export const sessionApi = {
 		return request("/api/session", sessionStateSchema);
 	},
 	setup(input: SetupRequest): Promise<SessionState> {
-		return request("/api/setup", sessionStateSchema, jsonBody("POST", input));
+		return signIn("/api/setup", input);
 	},
 	login(input: LoginRequest): Promise<SessionState> {
-		return request("/api/login", sessionStateSchema, jsonBody("POST", input));
+		return signIn("/api/login", input);
 	},
 	logout(): Promise<void> {
 		return requestNoContent("/api/logout", { method: "POST" });

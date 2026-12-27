@@ -15,6 +15,7 @@ export const errorsZh = {
 	upstreamTimeout: "外部服務回應逾時，請稍後再試。",
 	internal: "伺服器無法完成操作，請稍後再試。若持續發生，請查看伺服器記錄。",
 	network: "無法連上伺服器，請檢查網路連線後再試。",
+	unexpectedReply: "伺服器回傳的資料格式有誤，請再試一次。若問題持續發生，請重新載入應用程式。",
 	serviceAuth: "外部服務拒絕存取，請檢查 API 金鑰和存取權限。",
 	malformed: "外部服務傳回的資料格式有誤，請稍後再試。",
 	refused: "AI 服務拒絕這次請求，請調整內容或改用其他模型。",
@@ -47,6 +48,8 @@ export const errorsEn = {
 	internal:
 		"The server couldn’t finish the operation. Try again later. If this continues, check the server logs.",
 	network: "Cannot reach the server. Check your connection and try again.",
+	unexpectedReply:
+		"The server sent an unexpected reply. Try again. If this keeps happening, reload the app.",
 	serviceAuth: "The external service denied access. Check the API key and permissions.",
 	malformed: "The external service returned an unreadable response. Try again later.",
 	refused: "The AI service declined the request. Change the input or choose another model.",
