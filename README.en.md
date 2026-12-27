@@ -352,6 +352,8 @@ face alone opens a "same person?" question only from 0.5; between 0.363 and 0.5 
 already suggest and is offered wherever you are looking. Faces narrower than 40 px are not used. These portraits are
 few, historical and mostly black-and-white studio photos; no modern phone photos were measured.
 
+Use [`npm run face-eval`](tools/face-eval/README.md) to measure any labelled photo set locally in the same way.
+
 In Settings → Face recognition, choose **Measure on my contacts**, or run `mynetwork models calibrate`
 (add `--json` for JSON). The server compares only confirmed faces on the current model, locally. Archived
 people count and merged contacts count as the person kept. No images or face data go to an AI provider.
