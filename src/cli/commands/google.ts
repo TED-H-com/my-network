@@ -44,6 +44,10 @@ export function googleCommands(program: Command) {
 				out(
 					`Sync: ${state.active ? "running" : "idle"}  Pending: ${state.pending}  Conflicts: ${state.conflicts}  Stopped: ${state.stopped}`,
 				);
+				if (state.importPreview)
+					out(
+						`Pending Google import preview: ${state.importPreview.count} · ${state.importPreview.at}`,
+					);
 				const { last, lastReceive } = state;
 				out(`Last receive: ${lastReceive?.at ?? "never"}`);
 				if (lastReceive) receiveSummary(lastReceive, ctx.config.timeZone);

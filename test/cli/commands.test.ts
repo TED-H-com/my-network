@@ -538,6 +538,26 @@ describe("Google commands", () => {
 			message,
 		});
 	});
+	it("shows only count and time for a pending Google import in status", async () => {
+		const env = await connectGoogle();
+		const runtime = await createRuntime(loadConfig(env, { dataDir: dir, faceModels: "off" }));
+		try {
+			const { ctx } = runtime;
+			mock().control.google.edit("people/private", { names: [{ familyName: "PrivatePreview" }] });
+			const { queueGoogleImport, googleWorker } = await import("../../src/server/google/jobs.ts");
+			await queueGoogleImport(ctx, null);
+			await googleWorker(ctx).idle();
+		} finally {
+			await runtime.close();
+		}
+		const { stdout } = await cli(["google", "status", "--json"], { env });
+		const { importPreview } = JSON.parse(stdout);
+		expect(importPreview).toEqual({ count: 1, at: expect.any(String) });
+		expect(stdout).not.toContain("PrivatePreview");
+		expect((await cli(["google", "status"], { env })).stdout).toContain(
+			`Pending Google import preview: 1 · ${importPreview.at}`,
+		);
+	});
 	it("counts open merged contacts in Google status text and JSON", async () => {
 		const env = await connectGoogle();
 		await seed();

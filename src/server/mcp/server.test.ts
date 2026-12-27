@@ -157,6 +157,26 @@ describe("address book MCP tools", () => {
 		});
 	});
 
+	it("shows only count and time for a pending Google import in MCP", async () => {
+		const at = ctx.now().toISOString();
+		await ctx.db
+			.insertInto("google_import")
+			.values({
+				job_id: "preview",
+				position: 1,
+				created_at: at,
+				email: "owner@example.test",
+				resource_name: "people/private",
+				etag: "original",
+				contact_json: '{"note":"PrivatePreview"}',
+				summary_json: "{}",
+				saved_json: null,
+			})
+			.execute();
+		const status = await read(await connect(), "get_google_sync_status");
+		expect(status).toMatchObject({ importPreview: { count: 1, at } });
+		expect(JSON.stringify(status)).not.toMatch(/PrivatePreview|people\/private/);
+	});
 	it("counts stopped Google contacts without exposing their links in MCP status", async () => {
 		await ctx.db
 			.insertInto("google_link")

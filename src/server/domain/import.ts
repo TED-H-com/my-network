@@ -80,6 +80,19 @@ export async function previewImport(
 	options: ImportOptions = {},
 ): Promise<ImportPreview> {
 	const { format, encoding, unmappedColumns, contacts } = readFile(bytes, options);
+	return {
+		fileSha256: fingerprint(bytes, encoding),
+		format,
+		encoding,
+		unmappedColumns,
+		contacts: await previewContacts(ctx, contacts),
+	};
+}
+
+export async function previewContacts(
+	ctx: AppContext,
+	contacts: ImportedContact[],
+): Promise<ImportPreview["contacts"]> {
 	const { defaultRegion, language } = await readSetting(ctx.db, "preferences");
 	const first = new Map<string, number>();
 	const duplicates = new Map<number, number>();
@@ -151,27 +164,21 @@ export async function previewImport(
 	}
 	const people = await loadPersonSummaries(ctx.db, [...ids]);
 	const byId = new Map(people.map((p) => [p.id, p]));
-	return {
-		fileSha256: fingerprint(bytes, encoding),
-		format,
-		encoding,
-		unmappedColumns,
-		contacts: summaries.map((row, index) => ({
-			...row,
-			duplicatePosition: duplicates.get(row.position) ?? null,
-			candidates: (matches[index] ?? []).flatMap(({ personId, reasons }) => {
-				const person = byId.get(personId);
-				if (person?.status !== "active") return [];
-				const prefer = language === "en" ? "latin" : "local";
-				const displayName =
-					displayText(person.name, prefer) ||
-					person.nickname ||
-					displayText(person.headline?.organization ?? EMPTY_BILINGUAL, prefer) ||
-					personId;
-				return [{ personId, displayName, headline: person.headline, reasons }];
-			}),
-		})),
-	};
+	return summaries.map((row, index) => ({
+		...row,
+		duplicatePosition: duplicates.get(row.position) ?? null,
+		candidates: (matches[index] ?? []).flatMap(({ personId, reasons }) => {
+			const person = byId.get(personId);
+			if (person?.status !== "active") return [];
+			const prefer = language === "en" ? "latin" : "local";
+			const displayName =
+				displayText(person.name, prefer) ||
+				person.nickname ||
+				displayText(person.headline?.organization ?? EMPTY_BILINGUAL, prefer) ||
+				personId;
+			return [{ personId, displayName, headline: person.headline, reasons }];
+		}),
+	}));
 }
 
 const labels: Record<(typeof IMPORT_EXTRA_LABELS)[number], string> = {
@@ -346,6 +353,52 @@ type SaveResult = { contact: ImportedContact } & (
 	| { error: unknown }
 );
 
+export function chooseOrganizations(contact: ImportedContact, decision: ImportDecision) {
+	if (decision.action !== "skip" && decision.organizationIds) {
+		for (const [index, role] of contact.draft.identities.entries()) {
+			role.organizationId = decision.organizationIds[index] ?? null;
+		}
+	}
+}
+
+export async function saveImportContact(
+	tx: Queryable,
+	contact: ImportedContact,
+	target: string | null,
+	actor: string,
+	preferences: Preferences,
+	now: Date,
+	timeZone: string,
+) {
+	const { personId, base } =
+		target === null ? { personId: null, base: null } : await mergeTarget(tx, target);
+	const tags = await importTags(tx, contact.tags);
+	// Resolve former names and selections before linking to a stored role.
+	const organizations = await importOrganizations(tx, contact.draft.identities);
+	const identities = contact.draft.identities.map((role) => {
+		const match = organizations.match(role, !!contact.native);
+		return match ? { ...role, organizationId: match.row.id } : role;
+	});
+	const resolved = { ...contact, draft: { ...contact.draft, identities } };
+	const edit = contactEdit(resolved, base, preferences, tags, now, timeZone);
+	// Let normal name resolution fill missing fields only on a direct match.
+	for (const role of edit.identities) {
+		if (
+			role.id === null &&
+			role.organizationId &&
+			organizations.match(role, !!contact.native)?.direct
+		)
+			role.organizationId = null;
+	}
+	const saved = await applyPersonEdit(tx, now.toISOString(), personId, edit, {
+		actor,
+		action: "import",
+		nativeImport: !!contact.native,
+		defaultRegion: preferences.defaultRegion,
+	});
+	return { contact, ...saved };
+}
+
 async function saveContact(
 	ctx: AppContext,
 	contact: ImportedContact,
@@ -355,35 +408,11 @@ async function saveContact(
 ): Promise<SaveResult> {
 	const now = ctx.now();
 	try {
-		return await ctx.db.transaction().execute(async (tx) => {
-			const { personId, base } =
-				target === null ? { personId: null, base: null } : await mergeTarget(tx, target);
-			const tags = await importTags(tx, contact.tags);
-			// Resolve former names and selections before linking to a stored role.
-			const organizations = await importOrganizations(tx, contact.draft.identities);
-			const identities = contact.draft.identities.map((role) => {
-				const match = organizations.match(role, !!contact.native);
-				return match ? { ...role, organizationId: match.row.id } : role;
-			});
-			const resolved = { ...contact, draft: { ...contact.draft, identities } };
-			const edit = contactEdit(resolved, base, preferences, tags, now, ctx.config.timeZone);
-			// Let normal name resolution fill missing fields only on a direct match.
-			for (const role of edit.identities) {
-				if (
-					role.id === null &&
-					role.organizationId &&
-					organizations.match(role, !!contact.native)?.direct
-				)
-					role.organizationId = null;
-			}
-			const saved = await applyPersonEdit(tx, now.toISOString(), personId, edit, {
-				actor,
-				action: "import",
-				nativeImport: !!contact.native,
-				defaultRegion: preferences.defaultRegion,
-			});
-			return { contact, ...saved };
-		});
+		return await ctx.db
+			.transaction()
+			.execute((tx) =>
+				saveImportContact(tx, contact, target, actor, preferences, now, ctx.config.timeZone),
+			);
 	} catch (error) {
 		return { contact, error };
 	}
@@ -492,7 +521,7 @@ function containsNul(value: unknown): boolean {
 	return Object.values(value).some(containsNul);
 }
 
-async function reportSave(
+export async function reportSave(
 	ctx: AppContext,
 	report: ImportReport,
 	result: SaveResult,
@@ -564,11 +593,7 @@ export async function applyImport(
 				report.skipped.push(contact.position);
 				continue;
 			}
-			if (decision.organizationIds) {
-				for (const [index, role] of contact.draft.identities.entries()) {
-					role.organizationId = decision.organizationIds[index] ?? null;
-				}
-			}
+			chooseOrganizations(contact, decision);
 			if (decision.action === "new" && !containsNul(contact)) pending.push(contact);
 			else {
 				// A merge must see preceding writes, and may change names used by later imports.

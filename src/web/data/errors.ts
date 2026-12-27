@@ -60,6 +60,8 @@ export function errorText(
 			return t("capture.deleted");
 		case "role_limit":
 			return t("people.roleLimit", ROLE_LIMITS);
+		case "google_import_stale":
+			return t("admin.googleImportStale");
 		case "google_busy":
 			return t("admin.googleBusy");
 		case "google_delete_in_progress":

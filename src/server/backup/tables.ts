@@ -3,9 +3,12 @@ import type { Database } from "../db/schema.ts";
 
 /**
  * Everything travels except what belongs to one running installation: its sessions, its job
- * queue, and its login secrets. A backup never holds anything a passphrase can be guessed from.
+ * queue, Google import preview and login secrets. A backup never holds anything a passphrase can be guessed from.
  */
-export type TableName = Exclude<keyof Database, "session" | "job" | "auth_secret">;
+export type TableName = Exclude<
+	keyof Database,
+	"session" | "job" | "auth_secret" | "google_import"
+>;
 
 export const BACKUP_COLUMNS = {
 	google_link: [

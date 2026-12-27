@@ -8,7 +8,7 @@ const key = "google_busy";
 const staleMs = 45_000;
 const stopMs = 30_000;
 
-function busy() {
+export function googleBusy() {
 	return new AppError("busy", googleBusyMessage, { details: { reason: key } });
 }
 
@@ -42,11 +42,11 @@ export async function exclusiveGoogle<T>(ctx: AppContext, work: () => Promise<T>
 				.where("auth_secret.updated_at", "<", new Date(now.getTime() - staleMs).toISOString()),
 		)
 		.executeTakeFirst();
-	if (!acquired.numInsertedOrUpdatedRows) throw busy();
+	if (!acquired.numInsertedOrUpdatedRows) throw googleBusy();
 
 	const abort = new AbortController();
 	const { signal } = abort;
-	const lose = () => abort.abort(busy());
+	const lose = () => abort.abort(googleBusy());
 	let renewedAt = started;
 	let expiry: ReturnType<typeof setTimeout> | undefined;
 	// Expire even if the database never answers. Also check elapsed time synchronously:

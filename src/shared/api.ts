@@ -2,6 +2,7 @@ import { isSupportedCountry } from "libphonenumber-js/min";
 import { z } from "zod";
 import { bilingualSchema } from "./bilingual.ts";
 import { relationshipSchema } from "./confirm.ts";
+import { ERROR_CODES } from "./errors.ts";
 import { cardDraftSchema, cardExtractionSchema, extractedTagSchema } from "./extraction.ts";
 import { quadSchema } from "./geometry.ts";
 import { isIsoDate } from "./ids.ts";
@@ -1191,16 +1192,16 @@ export const importPreviewRequestSchema = z.object({
 	file: z.file().min(1),
 	encoding: importEncoding.optional(),
 });
+const importDecisions = z
+	.array(importDecisionSchema)
+	.refine(
+		(items) => new Set(items.map((item) => item.position)).size === items.length,
+		"Choose only one action per contact",
+	);
 export const importApplyRequestSchema = importPreviewRequestSchema.extend({
 	/** Echo the preview fingerprint. It covers both the file bytes and effective encoding. */
 	fileSha256: fileHash,
-	decisions: z
-		.array(importDecisionSchema)
-		.max(20_000)
-		.refine(
-			(items) => new Set(items.map((item) => item.position)).size === items.length,
-			"Choose only one action per contact",
-		),
+	decisions: importDecisions.max(20_000),
 });
 
 export const importPreviewSchema = z.object({
@@ -1247,7 +1248,25 @@ export const importPreviewSchema = z.object({
 export type ImportPreview = z.infer<typeof importPreviewSchema>;
 
 const importedPerson = z.object({ position: importPosition, personId: z.string() });
+export const googleImportPreviewSchema = importPreviewSchema
+	.pick({ contacts: true })
+	.extend({ previewId: z.string() });
+export type GoogleImportPreview = z.infer<typeof googleImportPreviewSchema>;
+export const googleImportApplySchema = z.strictObject({
+	previewId: z.string().min(1),
+	decisions: importDecisions,
+});
+export type GoogleImportApply = z.infer<typeof googleImportApplySchema>;
+
 export const importReportSchema = z.object({
+	notices: z
+		.array(
+			z.object({
+				position: importPosition,
+				reason: z.enum(["google_changed", "resource_linked", "person_linked"]),
+			}),
+		)
+		.optional(),
 	created: z.array(importedPerson),
 	merged: z.array(importedPerson),
 	skipped: z.array(importPosition),
@@ -1260,3 +1279,12 @@ export const importReportSchema = z.object({
 	),
 });
 export type ImportReport = z.infer<typeof importReportSchema>;
+
+export const googleImportJobSchema = z.object({
+	error: z.enum(ERROR_CODES).optional(),
+	reason: z.string().nullable().optional(),
+	count: z.int().nonnegative().optional(),
+	status: z.enum(["queued", "running", "failed", "done"]),
+	report: importReportSchema.optional(),
+	cancelled: z.boolean().optional(),
+});

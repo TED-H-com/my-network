@@ -223,6 +223,20 @@ async function seed() {
 		.execute();
 	await issueDeviceCookie(db, new Date(at));
 	await db
+		.insertInto("google_import")
+		.values({
+			job_id: "preview",
+			position: 1,
+			created_at: at,
+			email: "owner@example.com",
+			resource_name: "people/private",
+			etag: "original",
+			contact_json: '{"note":"private Google preview"}',
+			summary_json: "{}",
+			saved_json: null,
+		})
+		.execute();
+	await db
 		.insertInto("auth_secret")
 		.values({ key: "passphrase", value_json: '{"hash":"source"}', updated_at: at })
 		.execute();
@@ -272,7 +286,7 @@ it("retains person creation keys and fingerprints across backup and restore", as
 it("covers the migrated tables, ordered columns and binary fields", async () => {
 	const actual = await source.ctx.db.introspection.getTables();
 	expect(actual.map((t) => t.name).sort()).toEqual(
-		[...BACKUP_TABLES.map((t) => t.name), "session", "job", "auth_secret"].sort(),
+		[...BACKUP_TABLES.map((t) => t.name), "session", "job", "auth_secret", "google_import"].sort(),
 	);
 	// What each database calls a column of bytes.
 	const bytes = source.database.dialect === "postgres" ? "bytea" : "blob";
@@ -455,6 +469,7 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	const check = await openPromise(path);
 	for await (const entry of check.eachEntry()) {
 		last = entry.fileName;
+		expect(entry.fileName).not.toBe("data/google_import.ndjson");
 		if (entry.fileName.startsWith("blobs/")) expect(entry.compressionMethod).toBe(0);
 		if (entry.fileName === "data/face.ndjson") {
 			const bytes = await buffer(await check.openReadStreamPromise(entry));
@@ -511,7 +526,7 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	expect(
 		await target.ctx.db.selectFrom("blob").select("sha256").where("sha256", "in", left).execute(),
 	).toEqual([]);
-	for (const table of ["session", "job", "auth_secret"] as const) {
+	for (const table of ["session", "job", "auth_secret", "google_import"] as const) {
 		expect(await target.ctx.db.selectFrom(table).selectAll().execute()).toEqual([]);
 	}
 });

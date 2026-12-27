@@ -1,3 +1,4 @@
+import type { GoogleImportApply } from "../../shared/api.ts";
 import { joinBilingual } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import { type GoogleReceive, type GoogleStatus, receiveMessages } from "../../shared/google.ts";
@@ -5,9 +6,12 @@ import { localDate } from "../../shared/ids.ts";
 import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
+import { writeTransaction } from "../db/util.ts";
 import { readSetting } from "../domain/settings.ts";
-import { enqueueJob, findActiveJob } from "../jobs/queue.ts";
+import { enqueueJob } from "../jobs/queue.ts";
 import { createJobWorker, isRetryable, type JobRun } from "../jobs/worker.ts";
+import { importKind, pendingImport, requireImportPreview, runGoogleImport } from "./import.ts";
+import { googleBusy } from "./lease.ts";
 import { googleAccount, redirectUri, requireGoogleAccount } from "./oauth.ts";
 import { type ReceiveAttempt, receiveResult, retainFullRead, runReceive } from "./receive.ts";
 import {
@@ -23,6 +27,15 @@ import {
 
 const kind = "google_send";
 const receiveKind = "google_receive";
+// Status and scheduling don't need to load a potentially large list of decisions.
+function activeGoogleJob(db: Queryable, kinds: string[]) {
+	return db
+		.selectFrom("job")
+		.select("id")
+		.where("dedupe_key", "in", kinds)
+		.where("status", "in", ["queued", "running"])
+		.executeTakeFirst();
+}
 async function stoppedStatus(ctx: AppContext, includeContacts: boolean) {
 	const query = stoppedLinks(ctx.db);
 	if (!includeContacts) {
@@ -56,11 +69,11 @@ export async function googleStatus(
 	ctx: AppContext,
 	includeContacts = false,
 ): Promise<GoogleStatus> {
-	const [account, options, active, receiving, conflicts, stopped] = await Promise.all([
+	const [account, options, active, importPreview, conflicts, stopped] = await Promise.all([
 		googleAccount(ctx.db),
 		readSetting(ctx.db, "googleOptions"),
-		findActiveJob(ctx.db, kind),
-		findActiveJob(ctx.db, receiveKind),
+		activeGoogleJob(ctx.db, [kind, receiveKind, importKind]),
+		pendingImport(ctx.db),
 		ctx.db
 			.selectFrom("review_item")
 			.select((eb) => eb.fn.countAll().as("count"))
@@ -81,7 +94,9 @@ export async function googleStatus(
 		linkEmail,
 		accountMismatch,
 		options,
-		active: !!active || !!receiving,
+		active: !!active,
+		importPreview,
+		unlinkedRead: run.unlinkedRead,
 		lastReceive: run.lastReceive ?? null,
 		conflicts: Number(conflicts.count),
 		...stopped,
@@ -121,7 +136,7 @@ export async function queueReceive(ctx: AppContext) {
 	requireGoogleAccount(await googleAccount(ctx.db));
 	return queueGoogle(ctx, receiveKind);
 }
-function enqueueGoogle(db: Queryable, at: string, kind: string, payload: string | null) {
+function enqueueGoogle(db: Queryable, at: string, kind: string, payload: unknown) {
 	return enqueueJob(db, at, {
 		kind,
 		dedupeKey: kind,
@@ -130,8 +145,28 @@ function enqueueGoogle(db: Queryable, at: string, kind: string, payload: string 
 		payload,
 	});
 }
-async function queueGoogle(ctx: AppContext, kind: string) {
-	const job = await enqueueGoogle(ctx.db, ctx.now().toISOString(), kind, null);
+export function queueGoogleImport(ctx: AppContext, input: GoogleImportApply | null) {
+	return queueGoogle(ctx, importKind, input);
+}
+async function queueGoogle(
+	ctx: AppContext,
+	requested: string,
+	input: GoogleImportApply | null = null,
+) {
+	const job = await writeTransaction(ctx.db, async (tx) => {
+		if (
+			await activeGoogleJob(
+				tx,
+				requested === importKind ? [kind, receiveKind, importKind] : [importKind],
+			)
+		)
+			throw googleBusy();
+		if (requested === importKind) {
+			const email = requireGoogleAccount(await googleAccount(tx));
+			if (input) await requireImportPreview(tx, input.previewId, email);
+		}
+		return enqueueGoogle(tx, ctx.now().toISOString(), requested, input);
+	});
 	ctx.events.publish({ type: "job" });
 	return job;
 }
@@ -139,7 +174,7 @@ export async function cancelSend(ctx: AppContext) {
 	await ctx.db
 		.updateTable("job")
 		.set({ payload_json: JSON.stringify("cancel") })
-		.where("kind", "in", [kind, receiveKind])
+		.where("kind", "in", [kind, receiveKind, importKind])
 		.where("status", "in", ["queued", "running"])
 		.execute();
 	ctx.events.publish({ type: "job" });
@@ -198,6 +233,7 @@ export function googleWorker(ctx: AppContext) {
 		{
 			[kind]: (payload, run) => sendJob(ctx, run, payload === "daily"),
 			[receiveKind]: (_, run) => receiveJob(ctx, run),
+			[importKind]: (payload, run) => runGoogleImport(ctx, run, payload),
 		},
 		{ concurrency: 1 },
 	);
@@ -217,7 +253,8 @@ export async function dailySend(ctx: AppContext) {
 	// Recheck under the writer lock. A failed or cancelled job still used today's slot.
 	let queued = false;
 	await writeRun(ctx, run.linkEmail, async (tx, state) => {
-		if (!due(state) || state.pending || (await findActiveJob(tx, receiveKind))) return state;
+		if (!due(state) || state.pending || (await activeGoogleJob(tx, [receiveKind, importKind])))
+			return state;
 		const job = await enqueueGoogle(tx, now.toISOString(), kind, "daily");
 		queued = job.created;
 		return queued ? { ...state, dailyDay: today } : state;

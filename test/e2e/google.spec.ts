@@ -568,7 +568,7 @@ test("a stale Google schedule cannot restore everyone and both review actions wo
 	await section.getByLabel("OAuth 用戶端 ID").fill("browser-client");
 	await section.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
 	await button("連結 Google").click();
-	const daily = section.getByLabel("每天自動傳送");
+	const daily = section.getByLabel("每天自動先接收再傳送");
 	const everyone = section.getByLabel("所有使用中的聯絡人");
 	await expect(everyone).toBeChecked();
 	const initial = { daily: false, tagIds: null };
@@ -608,4 +608,51 @@ test("a stale Google schedule cannot restore everyone and both review actions wo
 	await expect(section.getByLabel("Team", { exact: true })).toBeChecked();
 	await expect(button("立即傳送")).toBeEnabled();
 	expect(await read()).toEqual(limited);
+});
+
+test("previews unlinked Google contacts, merges a match and reports the remaining count", async ({
+	installation,
+	page,
+}) => {
+	const { api, mock } = installation;
+	const edit = person(
+		{ latin: "Juniper Kite" },
+		{ contacts: [contact("email", "juniper@example.test")] },
+	);
+	const original = personDetailSchema.parse(
+		await (await api.post("/api/people", { data: { edit, baseUpdatedAt: null } })).json(),
+	);
+	const { google } = mock.control;
+	google.edit("people/kite", {
+		names: [{ givenName: "Juniper", familyName: "Kite" }],
+		emailAddresses: [{ value: "juniper@example.test" }],
+	});
+	google.edit("people/fern", { names: [{ givenName: "Orbit", familyName: "Fern" }] });
+	google.edit("people/wisp", { names: [{ givenName: "Amber", familyName: "Wisp" }] });
+	await page.goto("/settings?section=google");
+	const panel = page.getByRole("region", { name: "Google 聯絡人" });
+	const button = (name: string) => page.getByRole("button", { name, exact: true });
+	await panel.getByLabel("OAuth 用戶端 ID").fill("browser-client");
+	await panel.getByLabel("OAuth 用戶端密鑰").fill("browser-secret");
+	await button("連結 Google").click();
+	await button("立即接收").click();
+	await expect(panel.getByText(/有 3 筆聯絡人尚未連結/)).toBeVisible();
+	await button("預覽匯入").click();
+	await panel.getByRole("link", { name: /預覽已就緒 · 檢視 3 筆/ }).click();
+	const match = page.getByRole("combobox", { name: /Juniper Kite/ });
+	await expect(match).toHaveValue("skip");
+	await match.selectOption(original.id);
+	await page.getByRole("combobox", { name: /Amber Wisp/ }).selectOption("skip");
+	await expectNoHorizontalOverflow(page);
+	await button("確認匯入").click();
+	await page.getByRole("dialog").getByRole("button", { name: "確認", exact: true }).click();
+	await expect(page.getByText("新增 1 筆 · 更新 1 筆 · 略過 1 筆 · 錯誤 0 筆")).toBeVisible();
+	await expect(page.getByRole("link", { name: /已更新.*Juniper/ })).toHaveAttribute(
+		"href",
+		`/people/${original.id}`,
+	);
+	await expectNoHorizontalOverflow(page);
+	await page.getByRole("link", { name: "Google 聯絡人", exact: true }).click();
+	await expect(panel.getByText(/有 1 筆聯絡人尚未連結/)).toBeVisible();
+	await expect(panel.getByRole("link", { name: /預覽已就緒/ })).toHaveCount(0);
 });

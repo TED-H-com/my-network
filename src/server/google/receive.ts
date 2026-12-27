@@ -54,7 +54,7 @@ export function retainFullRead(result: GoogleReceive, previous?: GoogleReceive) 
 	return result;
 }
 
-async function listing(
+export async function listing(
 	api: ReturnType<typeof peopleApi>,
 	cancelled: () => Promise<boolean>,
 	syncToken?: string,
@@ -75,22 +75,25 @@ async function listing(
 
 // A full listing omits tombstones and former names. Only get() can confirm
 // NOT_FOUND. Attach aliases to the listed copy so it is counted just once.
-async function checkMissing(
+export async function checkMissing(
 	ctx: AppContext,
 	api: ReturnType<typeof peopleApi>,
 	entries: Connection[],
 	cancelled: () => Promise<boolean>,
+	allLinks = false,
 ) {
 	const listed = new Map(
 		entries.flatMap((entry) => entry.names.map((name) => [name, entry] as const)),
 	);
-	const links = await ctx.db
-		.selectFrom("google_link")
-		.innerJoin("person", "person.id", "person_id")
-		.select("resource_name")
-		.where("person.status", "in", ["active", "merged"])
-		.where("deleted_in_google", "=", 0)
-		.execute();
+	const links = await (allLinks
+		? ctx.db.selectFrom("google_link").select("resource_name")
+		: ctx.db
+				.selectFrom("google_link")
+				.innerJoin("person", "person.id", "person_id")
+				.select("resource_name")
+				.where("person.status", "in", ["active", "merged"])
+				.where("deleted_in_google", "=", 0)
+	).execute();
 	const missing = links.map((link) => link.resource_name).filter((name) => !listed.has(name));
 	for (const batch of chunk(missing, batchSize)) {
 		if (await cancelled()) return;
@@ -258,6 +261,7 @@ export async function runReceive(ctx: AppContext, run: JobRun, attempt: ReceiveA
 			...state,
 			linkEmail,
 			lastReceive: result,
+			unlinkedRead: undefined,
 			syncToken: page.token,
 			syncParams: connectionParams,
 		};

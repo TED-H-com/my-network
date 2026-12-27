@@ -234,7 +234,7 @@ import timings and the [original benchmark report](site/src/data/bench.json) for
 
 **Backups.** Use Export & backup or `mynetwork backup [--no-photos]`. The ZIP includes contacts, cards,
 settings and other records, with the pictures they reference unless you omit them. It excludes sessions,
-sign-in secrets (including the passphrase hash), pending Google authorization state, the job queue,
+sign-in secrets (including the passphrase hash), pending Google authorization and import previews, the job queue,
 the private calendar link and the master key. It includes API token hashes. After restoring an older backup,
 check Settings → API tokens and revoke any you no longer use. `mynetwork restore` inspects an archive
 and restores it into an empty installation, which is also how you move between SQLite and Supabase.
@@ -324,10 +324,22 @@ a warning you can accept for your own app. For your account alone,
 
 Choose **Receive now** or run `mynetwork google receive [--json]`. Every incoming change to a linked
 person waits in **Review**. The unlinked count and date come from the last successful full read.
-Unlinked Google contacts are never imported automatically.
+Importing contacts reduces that count by the number of new links.
 Google may take several minutes to show recent changes. After the first full read, only changes are requested.
 The sync token expires seven days after a full read. My Network then reads all contacts again and reuses
 open questions.
+
+To bring in existing Google contacts, choose **Preview import** in **Settings → Google Contacts**.
+Open the ready preview and check the organization and action for each contact. Possible matches
+and duplicates start as **Skip**. Confirm the import to create people or merge into selected matches.
+Each saved person links to the original Google contact so later sends update it. A merge into someone
+already linked keeps their existing link. The report flags those merges and skips contacts linked or
+changed in Google since the preview. Preview again to see the latest values. Only labels managed by
+My Network become tags. Birthdays go into notes.
+
+Only the owner can preview and apply in the web app. Google status in the CLI and MCP shows the pending
+count and preview time. Applying, replacing the preview, disconnecting or starting over clears it.
+A Google CSV import does not establish links.
 
 **Take Google’s changes** applies unambiguous phone, email, website, nickname, reading and managed label
 changes in one logged edit. Standard Google labels use the export language. Custom labels keep their
@@ -348,7 +360,7 @@ For selected contacts, My Network sends Google the same data as in Google CSV ex
 This includes bilingual names, readings, nicknames, organization, department, titles,
 current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
-vCard metadata are sent. The first send creates new contacts even if you imported a CSV earlier. Later sends
+vCard metadata are sent. The first send creates contacts for selected people without links, including CSV imports. Later sends
 update only entries edited here and keep entries added in Google. Changing the export language updates
 only entries that still match what My Network sent. It leaves Google edits and versions you kept alone.
 
@@ -559,7 +571,7 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 | `list_organizations`, `get_organization` | read | Organizations by keyword or kind, and their members |
 | `list_tags` | read | Tags with categories and counts |
 | `get_dashboard` | read | Counts, due and upcoming follow-ups, open questions |
-| `get_google_sync_status` | read | Google connection, selection, last send and receive, and conflict counts |
+| `get_google_sync_status` | read | Google connection, selection, last send and receive, pending import count and time, and conflict counts |
 | `get_ai_usage` | read | Monthly AI usage by purpose and model, limits and 12 months of totals |
 | `ask_contacts` | write | A plain-language question turned into filters (billed AI call) |
 | `log_contact` | write | Record that you were in touch |
@@ -754,8 +766,8 @@ npm run test:supabase:down
 
 ## Current limits
 
-- Receiving from Google Contacts covers linked people only. Unlinked Google contacts are not imported; import a
-  file to add them. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.
+- Receiving covers linked people only. Use **Preview import** for unlinked Google contacts.
+  Changes to names, organizations, titles, departments, addresses and notes are edited by hand.
 - Import accepts up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
   photos are processed individually. If the connection drops, the current batch finishes and earlier saves
   remain. Preview the file again to identify contacts already saved before retrying.

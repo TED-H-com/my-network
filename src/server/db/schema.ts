@@ -379,6 +379,17 @@ export interface GoogleLinkTable {
 
 export interface Database {
 	google_link: GoogleLinkTable;
+	google_import: {
+		job_id: string;
+		position: number;
+		created_at: string;
+		email: string;
+		resource_name: string;
+		etag: string;
+		contact_json: string;
+		summary_json: string;
+		saved_json: string | null;
+	};
 	ai_usage: AiUsageTable;
 	blob: BlobTable;
 	person: PersonTable;

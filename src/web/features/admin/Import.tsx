@@ -1,13 +1,21 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "wouter";
 import {
+	type GoogleImportPreview,
 	IMPORT_ORGANIZATION_LIMIT,
 	type ImportPreview,
 	type ImportReport,
 	importPreviewRequestSchema,
 } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
-import { applyImport, previewImport } from "../../data/admin.ts";
+import {
+	applyImport,
+	previewImport,
+	readGooglePreview,
+	runGoogleImport,
+} from "../../data/admin.ts";
+import { googleMessages } from "../../data/errors.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Badge, Button, Card, LoadMore, Select, useConfirm } from "../../ui/index.ts";
 import { OrganizationPicker } from "../people/Fields.tsx";
@@ -143,7 +151,8 @@ function ReviewRow({
 	);
 }
 
-function Results({ report, preview }: { report: ImportReport; preview: ImportPreview }) {
+type Preview = ImportPreview | GoogleImportPreview;
+function Results({ report, preview }: { report: ImportReport; preview: Preview }) {
 	const t = useT();
 	const [limit, setLimit] = useState(50);
 	const names = new Map(
@@ -169,6 +178,11 @@ function Results({ report, preview }: { report: ImportReport; preview: ImportPre
 			{report.skipped.length > 0 && (
 				<p>{t("admin.ignored", { values: report.skipped.join(", ") })}</p>
 			)}
+			{report.notices?.map(({ position, reason }) => (
+				<p key={position} className="text-warning-700">
+					{t("admin.position", { position, name: t(`admin.importNotices.${reason}`) })}
+				</p>
+			))}
 			{report.failed.map(({ position, reason }) => (
 				<p key={position} className="text-danger-700">
 					{t("admin.position", {
@@ -206,10 +220,10 @@ function Review({
 	reload,
 	setApplying,
 }: {
-	file: File;
-	preview: ImportPreview;
+	file?: File;
+	preview: Preview;
 	reload: () => void;
-	setApplying: (busy: boolean) => void;
+	setApplying?: (busy: boolean) => void;
 }) {
 	const [choices, setChoices] = useState<Record<number, string>>({});
 	const [selections, setSelections] = useState<Record<number, Selections>>({});
@@ -221,7 +235,12 @@ function Review({
 	);
 	const created = decisions.filter((d) => d.action === "new").length;
 	const merged = decisions.filter((d) => d.action === "merge").length;
-	const apply = useAction(() => applyImport(file, preview, decisions), "all");
+	const apply = useAction(async () => {
+		if ("previewId" in preview)
+			return (await runGoogleImport({ previewId: preview.previewId, decisions })).report;
+		if (!file) throw new Error(t("admin.chooseContacts"));
+		return applyImport(file, preview, decisions);
+	}, "all");
 	if (apply.data) return <Results report={apply.data} preview={preview} />;
 	const pending = t("admin.pending", {
 		created,
@@ -230,17 +249,23 @@ function Review({
 	});
 	return (
 		<>
-			<p>
-				{t("admin.previewInfo", {
-					format: t(`admin.types.${preview.format}`),
-					encoding: preview.encoding,
-					count: preview.contacts.length,
-				})}
-			</p>
-			{preview.unmappedColumns.length > 0 && (
-				<p className="text-warning-700">
-					{t("admin.unmapped", { values: preview.unmappedColumns.join(", ") })}
-				</p>
+			{"previewId" in preview ? (
+				<p>{t("admin.googleImportHint", { count: preview.contacts.length })}</p>
+			) : (
+				<>
+					<p>
+						{t("admin.previewInfo", {
+							format: t(`admin.types.${preview.format}`),
+							encoding: preview.encoding,
+							count: preview.contacts.length,
+						})}
+					</p>
+					{preview.unmappedColumns.length > 0 && (
+						<p className="text-warning-700">
+							{t("admin.unmapped", { values: preview.unmappedColumns.join(", ") })}
+						</p>
+					)}
+				</>
 			)}
 			<p>{t("admin.reviewHint")}</p>
 			<fieldset disabled={apply.isPending} className="grid min-w-0 grid-cols-1 gap-3">
@@ -269,14 +294,18 @@ function Review({
 				/>
 			</fieldset>
 			<p>{pending}</p>
-			<Failure error={apply.error} reload={reload} />
+			<Failure
+				error={apply.error}
+				reload={reload}
+				messages={"previewId" in preview ? googleMessages : {}}
+			/>
 			<Save
 				label={t("admin.apply")}
 				pending={apply.isPending}
 				onClick={async () => {
 					if (await confirm({ title: t("admin.apply"), description: pending })) {
-						setApplying(true);
-						apply.mutate(undefined, { onSettled: () => setApplying(false) });
+						setApplying?.(true);
+						apply.mutate(undefined, { onSettled: () => setApplying?.(false) });
 					}
 				}}
 			/>
@@ -340,6 +369,35 @@ export function Importer() {
 					file={file}
 					preview={preview.data}
 					reload={() => preview.mutate()}
+				/>
+			)}
+		</>
+	);
+}
+
+export function GoogleImporter() {
+	const t = useT();
+	const preview = useQuery({
+		queryKey: ["google-import"],
+		queryFn: readGooglePreview,
+		gcTime: 0,
+		staleTime: "static",
+		retry: false,
+		refetchOnMount: false,
+	});
+
+	return (
+		<>
+			<Link className="text-brand-700 underline" href="/settings?section=google">
+				{t("admin.google")}
+			</Link>
+			<Failure error={preview.error} messages={googleMessages} />
+			{preview.isPending && <p>{t("admin.googleRunning")}</p>}
+			{preview.data && (
+				<Review
+					key={preview.data.previewId}
+					preview={preview.data}
+					reload={() => void preview.refetch()}
 				/>
 			)}
 		</>

@@ -259,7 +259,9 @@ function deleteReservation(
 	};
 }
 
-export function clearPendingDeletes(db: Queryable) {
+// Start over clears all pending work belonging to the old account in one transaction.
+export async function clearPendingDeletes(db: Queryable) {
+	await db.deleteFrom("google_import").execute();
 	return db
 		.deleteFrom("auth_secret")
 		.where("key", "like", `${pendingDeleteKey("")}%`)

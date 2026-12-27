@@ -222,6 +222,7 @@ export async function disconnectGoogle(ctx: AppContext) {
 	const auth = await readSetting(ctx.db, "googleAuth");
 	await ctx.db.transaction().execute(async (tx) => {
 		await deleteAuthSecret(tx, "google_state");
+		await tx.deleteFrom("google_import").execute();
 		await writeSetting(tx, ctx.now().toISOString(), "googleAuth", {
 			...auth,
 			refreshEncrypted: null,
