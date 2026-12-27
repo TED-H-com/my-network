@@ -152,6 +152,25 @@ describe("editable people", () => {
 		expect(link("other", "https://example.test")).toBeNull();
 		expect(link("linkedin", "https://linkedin.com/example")).toBe("https://linkedin.com/example");
 	});
+	it.each([
+		["test@example.test", "mailto:test@example.test"],
+		['"a@b"@example.test', "mailto:%22a%40b%22@example.test"],
+		["a+tag@example.test", "mailto:a%2Btag@example.test"],
+		["王@example.test", "mailto:%E7%8E%8B@example.test"],
+		["a@例子.test", "mailto:a@%E4%BE%8B%E5%AD%90.test"],
+		["no address", "mailto:no%20address"],
+	])("builds a mailto link for %s", (value, expected) => {
+		expect(contactLink({ ...source, kind: "email", value }, value)).toBe(expected);
+	});
+	it("uses the displayed email when the normalized address is empty", () => {
+		const email = {
+			...source,
+			kind: "email" as const,
+			value: "王@example.test",
+			valueLatin: "Wang@example.test",
+		};
+		expect(contactLink(email, email.valueLatin)).toBe("mailto:Wang@example.test");
+	});
 });
 
 describe("filters and card options", () => {
