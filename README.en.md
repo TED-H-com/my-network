@@ -73,7 +73,7 @@ test/         fixtures, integration helpers, Playwright end-to-end tests
 
 ## Quickstart
 
-Needs Docker with Compose v2.24 or newer.
+Needs Docker with Compose v2.24 or newer. These steps use the default passphrase sign-in.
 
 ```sh
 git clone https://github.com/TED-H-com/my-network.git && cd my-network
@@ -82,22 +82,22 @@ scripts/install.sh            # builds the image, keeps data in ~/my-network-dat
 ```
 
 `scripts/install.sh --help` lists the options (`--data`, `--bind`, `--port`, `--time-zone`, `--yes`). Without the
-script: `cp .env.example .env`, create the data folder writable by UID 1000, `docker compose up -d --build`, and
-read the setup code with `docker compose logs my-network`.
+script, run `cp .env.example .env`, create the data folder writable by UID 1000 and run `docker compose up -d --build`.
+For passphrase sign-in, read the setup code with `docker compose logs my-network`.
 
 Without Docker (Node 22.18 or newer):
 
 ```sh
 npm ci && npm run build
-node dist/cli/main.js serve --data-dir ~/my-network-data    # prints the setup code on first start
+node dist/cli/main.js serve --data-dir ~/my-network-data    # prints a code if passphrase setup is required
 ```
 
 PNG and PDF cards are set in the system's fonts: install Noto Sans CJK (`fonts-noto-cjk` on Debian or Ubuntu) so
 Chinese and Japanese text does not turn into boxes. `node dist/cli/main.js doctor` checks for it.
 
 The server listens on `127.0.0.1` only. To use it from your phone, put it behind HTTPS on a network you control,
-for example `tailscale serve --bg 8787` on the host, and set `MYNETWORK_PUBLIC_URL` to that address so QR codes
-and calendar links point to it.
+for example `tailscale serve --bg 8787` on the host. Set `MYNETWORK_PUBLIC_URL` to that HTTPS origin for
+calendar links and the Google OAuth callback. Digital-card QR codes contain the role’s vCard data directly.
 
 The official Docker image trusts loopback and the container's IPv4 and IPv6 default gateways, detected at
 startup. This lets a reverse proxy on the host forward client IPs in `X-Forwarded-For` so failed sign-ins
@@ -107,10 +107,12 @@ to enable detection. Run `docker compose exec my-network mynetwork doctor` to se
 With `network_mode: host` the default gateway is your router, so set `MYNETWORK_TRUSTED_PROXIES=127.0.0.1,::1`
 there; a proxy on the same host reaches the server over loopback.
 
-**AI card reading is optional and off until you choose a provider** (Settings → AI card reading, or the
-`MYNETWORK_AI_*` variables): an API key for Gemini, Claude or OpenAI, or the address of an OpenAI-compatible
-server, which may not need a key. Without it, cards are still stored, cropped and searchable, QR codes are still
-read, and you type the details yourself.
+**AI card reading is optional.** In Settings → AI card reading, choose a provider and model. Gemini, Claude
+and OpenAI require an API key. For an OpenAI-compatible server, enter its base URL and model ID.
+The key is optional if the server allows it. For environment setup, set `MYNETWORK_AI_PROVIDER`,
+`MYNETWORK_AI_MODEL` and the required key or URL. Setting the provider makes the app use only the
+AI connection settings from the environment. They appear read-only in Settings. Without AI, you can
+still store, crop and search cards, read QR codes and enter details yourself.
 
 ## Features
 
@@ -141,20 +143,23 @@ read, and you type the details yourself.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
 - **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
   follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
-  person from a photo of their face. Traditional and Simplified Chinese match in either direction without
-  changing the original text. Search keys are rebuilt automatically after an upgrade that changes how they
-  are generated and after every restore.
+  person from a photo of their face. Search and duplicate checks match Traditional and Simplified Chinese
+  in either direction and preserve the original text. Search keys are rebuilt automatically after an
+  upgrade that changes how they are generated and after every restore.
 - **Output.** Digital card per role in three templates (classic, modern, minimal), Chinese, English or both,
-  as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks, with a vCard QR code; when a role's details do
-  not fit in one QR code, the code drops social links and fax first, then website and address, and finally keeps
-  only name, current titles, one phone and one e-mail, or is left off (the printed card always shows everything).
-  The same for your own profile under My card. A4 or Letter scan sheet of the cropped card photos (the original
-  where there is no crop) at true size (90×54, 91×55, 88.9×50.8, 85×55 or 85.6×54 mm).
+  as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks. If the vCard is too large for the QR code,
+  it drops social accounts, “Other” entries and fax, then websites and addresses, then the department and
+  the second script of the name, organization and titles. The smallest version keeps the name, organization
+  if present, current titles, first phone or mobile number and first email address. If that still won’t fit,
+  the card omits the QR code. The print layout uses the full details but can truncate text or omit lines
+  that don’t fit. This also applies to your own profile under My card.
+  You can also print an A4 or Letter scan sheet at true size (90×54, 91×55, 88.9×50.8, 85×55 or 85.6×54 mm).
+  It uses the cropped card photos, or the originals when there is no crop.
 - **Exports and backup.** See [Exports](#exports-and-interoperability). Backups are ZIP files that restore into an
   empty installation on either backend.
 - **API and MCP.** A REST API with read or write tokens, and an MCP server (HTTP and stdio) so AI assistants can
   share the same address book.
-- **Private by default.** One owner, passphrase sign-in, no accounts, no telemetry. Nothing leaves the machine
+- **Private by default.** One owner, passphrase sign-in by default, no telemetry. Nothing leaves the machine
   except configured AI calls, optional Google Contacts sends, a one-time face model download outside Docker and, if you
   choose the Supabase backend, your records and pictures, which then live in your own Supabase project.
 
@@ -169,10 +174,12 @@ read, and you type the details yourself.
 `master.key` (encrypts stored AI and Google credentials, so keep it with your backups) and, outside Docker, `models/` with the two
 face model files.
 
-**Photos.** Each card side keeps three pictures: the *original*, upright with the EXIF orientation applied, all
-metadata removed (including the GPS position phones embed), at most 4096 px on the longest side, JPEG quality 90;
-the *crop*, the card alone after perspective correction (the whole photo when no outline is found, until you set the corners yourself), JPEG quality 90; and a 480 px WebP *thumbnail*. Face
-photos are stored the same way. Identical pictures are stored once.
+**Photos.** Each card side keeps three pictures. The *original* is rotated according to EXIF, stripped of
+metadata (including GPS) and limited to 4096 px on the longest side. The *crop* shows the card after
+perspective correction, or the whole photo until you set the corners if no outline is found. Both use JPEG
+quality 90. The WebP *thumbnail* measures up to 480 px on the longest side.
+A portrait keeps the normalized original and a thumbnail. Face detection saves a separate crop for each
+face it finds. Identical pictures are stored once.
 
 Scheduled cleanup and backups remove unused pictures after a grace period. Uploading the same picture
 renews that period. Cleanup rechecks each picture before deleting it, and other writes may wait for
@@ -197,21 +204,22 @@ The queue removes that entry and tells you. The server and backups retain only t
 for this check.
 
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
-a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Uploads are limited to 25 MiB per request
-(`MYNETWORK_MAX_UPLOAD_MB`, 1–200). See [Performance](#performance) for current import timings and the
-[original benchmark report](site/src/data/bench.json) for the full suite.
+a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Ordinary uploads default to
+25 MiB per request (`MYNETWORK_MAX_UPLOAD_MB`, 1–200). Web backup inspection and restore have a separate
+upload limit (`MYNETWORK_MAX_RESTORE_MB`, default 4096 MiB). See [Performance](#performance) for current
+import timings and the [original benchmark report](site/src/data/bench.json) for the full suite.
 
-**Backups.** The Export & backup screen, or `mynetwork backup [--no-photos]`. A backup holds every record and, unless you
-leave them out, every picture; it never holds the passphrase, sessions, the private calendar link or the master
-key. It does hold your API tokens (as hashes), so after restoring an older backup, check Settings → API tokens and
-revoke the ones you no longer use. `mynetwork restore` inspects an archive and restores it into an empty
-installation, which is also how you move between SQLite and Supabase.
+**Backups.** Use Export & backup or `mynetwork backup [--no-photos]`. The ZIP includes contacts, cards,
+settings and other records, with the pictures they reference unless you omit them. It excludes sessions,
+sign-in secrets (including the passphrase hash), pending Google authorization state, the job queue,
+the private calendar link and the master key. It includes API token hashes. After restoring an older backup,
+check Settings → API tokens and revoke any you no longer use. `mynetwork restore` inspects an archive
+and restores it into an empty installation, which is also how you move between SQLite and Supabase.
 The web app inspects one upload at a time and keeps only the last successful inspection for up to 30 minutes.
 
-`MYNETWORK_MAX_RESTORE_MB` caps web uploads (default 4096 MiB). Before extracting any files, the web app and CLI
-check the combined size of all ZIP entries. The uncompressed total must fit within four times the upload limit
-(16 GiB by default) and 100 times the combined compressed size. The first limit bounds the work for large archives
-while allowing room for compressed records. The second also limits how far a small ZIP can expand.
+Before extracting any files, the web app and CLI check the combined size of all ZIP entries.
+The uncompressed total must stay within both limits, four times the restore upload limit
+(16 GiB by default) and 100 times the combined compressed size.
 
 The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
 temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.
@@ -231,7 +239,7 @@ migration, all 93 images and cleanup.
 | Google Contacts CSV | Google's own column headers; both scripts in name, organization and title; the address verbatim | Google Contacts import |
 | JSON | The complete records | Scripts and other tools |
 | ICS feed | Follow-up dates | Phone and desktop calendars |
-| ZIP backup | Everything, optionally without pictures | Restore and moving between backends |
+| ZIP backup | Records and optional pictures. See [backup exclusions](#where-your-data-lives). | Restore and moving between backends |
 
 **What comes back when you import a file as new people**
 
@@ -290,8 +298,9 @@ different account, you’ll see both addresses. Sending pauses until you reconne
 and clears pending creates. The original Google contacts stay in place. The next send creates all selected
 contacts in the new account.
 
-Google receives all Google CSV fields for the people you select, including bilingual names, readings, nicknames,
-organization, department, titles, current numbers with extensions, emails, verbatim addresses, websites, all
+For selected contacts, My Network sends Google the same data as in Google CSV except `File As`.
+This includes bilingual names, readings, nicknames, organization, department, titles,
+current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
 vCard metadata are sent. The first send creates new contacts even if you imported a CSV earlier. Later sends
 update only entries edited here and keep entries added in Google. Changing the export language updates
@@ -420,10 +429,12 @@ When preparing a card again, it rescans changed crops and skips identical crops 
 with the current model.
 
 Measured on 33 public-domain portraits of 13 people (all 528 pairs): at the cosine threshold 0.363 no pair of the
-same person was missed (0 of 27) and 4 of 501 pairs of different people matched. Because of that false-match rate a
-face alone opens a "same person?" question only from 0.5; between 0.363 and 0.5 it supports a match other details
-already suggest and is offered wherever you are looking. Faces narrower than 40 px are not used. These portraits are
+same person was missed (0 of 27) and 4 of 501 pairs of different people matched. These portraits are
 few, historical and mostly black-and-white studio photos.
+
+You can change both thresholds in Settings → Face recognition. By default, a similarity of 0.363 or higher
+lists a candidate and can support other matching details. At 0.5 or higher, the face alone can trigger a
+“same person?” question. Face detection requires both width and height to be at least 40 px.
 
 A second set has 46 colour public-domain photos of 19 people from US federal sources (official portraits and
 event photos, dated 1971 to 2021 where known; all 1,035 pairs). At 0.363 no same-person pair was missed (0 of 39)
@@ -445,7 +456,8 @@ This sample favors lookalikes. You can cancel the measurement in Settings.
 Suggestions require at least five people with two or more confirmed faces each and 100 different-person
 pairs. From 0.30 to 0.60, the prompt uses the lowest threshold with no measured false matches. The
 candidate uses the highest threshold missing at most 5% of same-person pairs, capped at the prompt.
-If either target is out of reach, there is no suggestion. Only **Use suggested values** applies the result.
+If either target is out of reach, there is no suggestion. The server saves the report when the job finishes.
+Choose **Use suggested values** to change the thresholds.
 
 ## API and MCP
 
@@ -516,18 +528,40 @@ With SQLite, saving in the web app while `mynetwork import <file> --apply` is ru
 
 ## Configuration
 
-`.env.example` documents every variable with its default. The ones you are most likely to set:
+`.env.example` lists these variables and their defaults.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MYNETWORK_DATA_PATH` | `./data` (installer: `~/my-network-data`) | Host folder mounted at `/data` |
-| `MYNETWORK_BIND`, `MYNETWORK_HOST_PORT` | `127.0.0.1`, `8787` | Where Compose publishes the port |
-| `MYNETWORK_PUBLIC_URL` | unset | Public origin for QR codes, calendar links and the Google OAuth callback |
-| `MYNETWORK_TIME_ZONE` | the host's (installer) | Day boundaries for received dates and reminders, monthly AI quotas |
-| `MYNETWORK_AI_PROVIDER`, `_MODEL`, `_API_KEY`, `_BASE_URL` | unset | Fix the AI settings from the environment (the settings screen then shows them read-only) |
-| `MYNETWORK_BACKEND` | `local` | `supabase` with `MYNETWORK_SUPABASE_URL`, `_SERVICE_KEY`, `_DB_URL` (and optionally `_OWNER_EMAIL` for Supabase Auth sign-in) |
-| `MYNETWORK_FACE_MODELS` | `manual` in Docker, `auto` otherwise | Face model download policy |
+| `MYNETWORK_BIND` | `127.0.0.1` | Compose host address |
+| `MYNETWORK_HOST_PORT` | `8787` | Compose host port |
+| `MYNETWORK_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Server listen address |
+| `MYNETWORK_PORT` | `8787` | Server port |
+| `MYNETWORK_WEB_DIR` | `dist/web` if built, otherwise API only (`/app/dist/web` in Docker) | Built web client |
+| `MYNETWORK_PUBLIC_URL` | unset | HTTPS origin for calendar links and the Google OAuth callback |
+| `MYNETWORK_TIME_ZONE` | system time zone | IANA zone for dates, reminders and monthly AI quotas. The installer uses the host zone. |
+| `MYNETWORK_MAX_UPLOAD_MB` | 25 | Ordinary upload limit per request in MiB (1–200) |
+| `MYNETWORK_MAX_RESTORE_MB` | 4096 | Web backup upload limit in MiB for inspection and restore |
+| `MYNETWORK_LOG_LEVEL` | `info` | Server log level |
+| `MYNETWORK_DATA_PATH` | `./data` (installer uses `~/my-network-data`) | Host folder mounted at `/data` |
+| `MYNETWORK_CONTAINER_USER` | `node` (UID 1000) | Compose user for data folder access |
+| `MYNETWORK_DATA_DIR` | `./data` (`/data` in Docker) | SQLite, images and generated keys |
+| `MYNETWORK_BACKEND` | `local` | Choose `local` or `supabase` |
+| `MYNETWORK_MODEL_DIR` | `<data>/models` (`/opt/my-network/models` in Docker) | Face model directory |
+| `MYNETWORK_FACE_MODELS` | `auto` (`manual` in Docker) | Face model download policy |
+| `MYNETWORK_AI_PROVIDER` | unset | Set to `gemini`, `anthropic`, `openai` or `openai-compatible` to use only the AI connection settings below |
+| `MYNETWORK_AI_MODEL` | unset | Model ID required for every provider |
+| `MYNETWORK_AI_API_KEY` | unset | API key required for Gemini, Claude and OpenAI |
+| `MYNETWORK_AI_BASE_URL` | unset | API base URL required for `openai-compatible` |
+| `MYNETWORK_SUPABASE_URL` | unset | Project URL required for Supabase |
+| `MYNETWORK_SUPABASE_SERVICE_KEY` | unset | Server-only service role key required for Supabase |
+| `MYNETWORK_SUPABASE_DB_URL` | unset | Direct Postgres connection URL required for Supabase |
+| `MYNETWORK_SUPABASE_SCHEMA` | `mynetwork` | Postgres schema |
+| `MYNETWORK_SUPABASE_BUCKET` | `my-network` | Storage bucket for images |
+| `MYNETWORK_SUPABASE_OWNER_EMAIL` | unset | On Supabase, enable Supabase Auth for this address only |
+| `MYNETWORK_CONTAINER` | unset (`1` in Docker) | The official image sets this to `1` for proxy gateway detection |
 | `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` plus default gateways in the official image | Comma-separated IPs or CIDRs trusted for forwarded headers. Replaces the defaults. An empty value trusts no proxies. |
+| `MYNETWORK_MASTER_KEY` | unset | 32-byte key in base64. When unset, the server uses `master.key`. |
+| `MYNETWORK_TEST_GOOGLE_ORIGIN` | unset | Tests only. Loopback URL for the Google emulator. |
 
 Keys belong in `.env`, which is git-ignored. Stored AI and Google credentials are encrypted
 (AES-256-GCM) with `MYNETWORK_MASTER_KEY` if set, or with `master.key` otherwise. The server and CLI check
@@ -536,14 +570,23 @@ length, startup stops with an error.
 
 ## Security
 
-- One owner. The first start prints a one-time setup code; the passphrase is hashed with scrypt (N = 2^17).
+- One owner. With passphrase sign-in, the server prints a one-time setup code until a passphrase is set.
+  It stores a scrypt hash (N = 2^17). With the Supabase backend and `MYNETWORK_SUPABASE_OWNER_EMAIL` set,
+  sign in through Supabase Auth instead. There is no local passphrase setup.
   Sessions are HttpOnly cookies that expire after 30 days idle or 90 days at most.
 - In 15 minutes, browsers without a valid device cookie share a limit of 100 failed sign-ins, with up to 5 per
   IP address. Each recognised browser has its own limit of 10, even when the shared limits are reached. Setup and
   sign-in issue a signed device cookie valid for 365 days. It survives sign-out and passphrase changes, grants no
   access on its own and is invalidated by `mynetwork passphrase reset`.
 - Sign-out clears cached personal data and recent searches. Unsent captures stay on the device for upload after the next sign-in.
-- Cross-site requests are refused (Fetch Metadata and Origin checks). Every response has a Content Security Policy that blocks framing. PDFs use only this restriction so the browser viewer works.
+- API requests authenticated by session cookie require `Sec-Fetch-Site` to be `same-origin` or `none`,
+  except for GET, HEAD and OPTIONS. This includes read-only POSTs and logout with a session cookie.
+  If the header is absent, `Origin` must name a recognized host. This check skips bearer-token requests,
+  setup and login.
+- Downloads, printouts, stored images, calendar feeds, card details and candidates, the dashboard, storage
+  statistics and the event stream reject GET and HEAD requests marked `cross-site` or `same-site`. This check allows direct
+  navigation and requests without `Sec-Fetch-Site`.
+- Every response has a Content Security Policy that blocks framing. PDFs use only this restriction so the browser viewer works.
 - Changing the AI provider or server address removes its saved key unless you supply a replacement in the same save.
 - The container runs as an unprivileged user, publishes on `127.0.0.1` by default, and stops cleanly on SIGTERM.
 - Report a vulnerability privately through GitHub's security advisories for this repository.
@@ -639,13 +682,14 @@ npm run test:supabase
 npm run test:supabase:down
 ```
 
-## Limits in v0.1.0
+## Current limits
 
-- Receiving changes from Google Contacts with review is planned. File import is available now.
+- Sending to Google Contacts is one-way. To bring Google changes into My Network, import a file.
 - Import accepts up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
   photos are processed individually. If the connection drops, the current batch finishes and earlier saves
   remain. Preview the file again to identify contacts already saved before retrying.
-- Reading accuracy with real providers and face accuracy on casual phone snapshots have not been measured (see above).
+- Published tests use mock AI providers and public-domain portraits. They do not measure reading accuracy
+  with real providers or face accuracy on casual phone snapshots.
 
 ## License
 
