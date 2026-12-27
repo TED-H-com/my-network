@@ -272,8 +272,14 @@ Google receives all Google CSV fields for the people you select, including bilin
 organization, department, titles, current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
 vCard metadata are sent. The first send creates new contacts even if you imported a CSV earlier. Later sends
-update linked contacts only when those fields change. Stars and Google labels whose names do not match a My Network tag
-are preserved. Review shows both versions only if Google’s copy of the fields being sent also changed.
+update linked contacts only when those fields change.
+
+My Network stores a marker on each Google label it manages. If a label already has a tag’s name, My Network
+adopts it and adds the marker. On the next send, renaming a tag renames its label. Deleting or merging a tag
+removes the old label from linked contacts and a merge applies the remaining tag’s label. Empty labels stay
+in Google. Stars and labels without a marker are preserved.
+
+Review shows both versions only if Google’s copy of the fields being sent also changed.
 **Send mine** replaces the displayed fields, **Keep Google’s** leaves both copies alone and **Decide later**
 keeps the question open. Archiving, deleting or deselecting a person stops sends. Nothing is deleted in Google.
 

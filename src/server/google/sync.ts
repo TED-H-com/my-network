@@ -12,9 +12,10 @@ import { closeReviewItems, getReviewRow, openReviewItem, reviewPayload } from ".
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
+import type { ManagedGroups } from "./labels.ts";
 import {
+	fieldsHash,
 	googlePerson,
-	ManagedGroups,
 	type Mapped,
 	projectionHash,
 	reviewValues,
@@ -90,13 +91,22 @@ export async function startOverGoogle(
 }
 
 function remoteHash(remote: Remote, groups: ManagedGroups) {
-	return projectionHash(reviewValues(remote.fields, groups));
+	return projectionHash(reviewValues(remote.fields, groups, "resource"));
+}
+
+// Consent covers both versions, independent of display names and unrelated Google edits.
+function reviewHash(mapped: Mapped, remote: Remote, groups: ManagedGroups) {
+	return projectionHash({
+		fields: mapped.fields,
+		tagIds: mapped.tagIds,
+		google: remoteHash(remote, groups),
+	});
 }
 
 function linkFields(at: string, mapped: Mapped, remote: Remote, groups: ManagedGroups) {
 	return {
 		etag: remote.etag,
-		fields_hash: mapped.hash,
+		fields_hash: fieldsHash(mapped, groups),
 		remote_hash: remoteHash(remote, groups),
 		last_synced_at: at,
 		last_error: "",
@@ -147,7 +157,7 @@ async function conflict(
 			payload: {
 				resourceName: remote.resourceName,
 				etag: remote.etag,
-				hash: mapped.hash,
+				hash: reviewHash(mapped, remote, groups),
 				mine: { ...reviewValues(mapped.fields, groups), labels: mapped.labels },
 				google: reviewValues(remote.fields, groups),
 			},
@@ -162,6 +172,7 @@ async function updateBatch(
 	ctx: AppContext,
 	api: Api,
 	items: Linked[],
+	groups: ManagedGroups,
 	result: GoogleResult,
 	sending: Set<string>,
 	recheck = true,
@@ -169,7 +180,6 @@ async function updateBatch(
 	const at = ctx.now().toISOString();
 	const remotes = await api.get(items.map((i) => i.link.resource_name));
 	const ready: (Linked & { remote: Remote; fields: ReturnType<typeof withLabels> })[] = [];
-	const groups = await api.labels([]);
 	for (const { mapped, link } of items) {
 		const remote = remotes.get(link.resource_name);
 		if (!remote) {
@@ -185,7 +195,7 @@ async function updateBatch(
 			await ctx.db.transaction().execute((tx) => conflict(tx, at, mapped, remote, groups));
 			result.conflicts++;
 			sending.delete(mapped.id);
-		} else if (link.fields_hash === mapped.hash) {
+		} else if (link.fields_hash === fieldsHash(mapped, groups)) {
 			await ctx.db.transaction().execute((tx) => updateLink(tx, at, mapped, remote, groups));
 			result.unchanged++;
 			sending.delete(mapped.id);
@@ -194,7 +204,7 @@ async function updateBatch(
 				mapped,
 				link,
 				remote,
-				fields: withLabels(mapped, await api.labels(mapped.labels), remote.fields),
+				fields: withLabels(mapped, groups, remote.fields),
 			});
 		}
 	}
@@ -244,18 +254,17 @@ async function updateBatch(
 			sending.delete(mapped.id);
 		}
 	});
-	if (retry.length) await updateBatch(ctx, api, retry, result, sending, false);
+	if (retry.length) await updateBatch(ctx, api, retry, groups, result, sending, false);
 }
 
 async function createBatch(
 	ctx: AppContext,
 	api: Api,
 	items: Mapped[],
+	groups: ManagedGroups,
 	result: GoogleResult,
 	linkEmail: string,
 ) {
-	const names = items.flatMap((i) => i.labels);
-	const groups = names.length ? await api.labels(names) : new ManagedGroups();
 	const at = ctx.now().toISOString();
 	await api.authenticate();
 	// Google has no idempotency key for creates. If the process dies after Google commits,
@@ -367,12 +376,17 @@ export async function runSend(ctx: AppContext, run: JobRun) {
 			);
 			const create: Mapped[] = [];
 			const update: Linked[] = [];
-			for (const person of await loadPersonDetails(ctx.db, part)) {
-				if (person.status !== "active") continue;
-				const mapped = googlePerson(person, language);
-				const link = links.get(person.id);
+			const people = (await loadPersonDetails(ctx.db, part))
+				.filter((person) => person.status === "active")
+				.map((person) => googlePerson(person, language));
+			// A rename needs a group write even when every contact is unchanged.
+			sending = new Set(people.map((person) => person.id));
+			const groups = await api.labels(people.flatMap((person) => person.tagIds));
+			sending.clear();
+			for (const mapped of people) {
+				const link = links.get(mapped.id);
 				if (!link) create.push(mapped);
-				else if (link.fields_hash !== mapped.hash || link.last_error === "conflict")
+				else if (link.fields_hash !== fieldsHash(mapped, groups) || link.last_error === "conflict")
 					update.push({ mapped, link });
 				else result.unchanged++;
 			}
@@ -381,13 +395,13 @@ export async function runSend(ctx: AppContext, run: JobRun) {
 				if (await cancelled()) break;
 				sending = new Set(create.map((p) => p.id));
 				const failedBefore = result.failed;
-				await createBatch(ctx, api, create, result, linkEmail);
+				await createBatch(ctx, api, create, groups, result, linkEmail);
 				if (result.failed > failedBefore) break;
 			}
 			if (update.length) {
 				if (await cancelled()) break;
 				sending = new Set(update.map((p) => p.mapped.id));
-				await updateBatch(ctx, api, update, result, sending);
+				await updateBatch(ctx, api, update, groups, result, sending);
 			}
 			sending.clear();
 			await writeSetting(ctx.db, ctx.now().toISOString(), "googleRun", {
@@ -450,12 +464,8 @@ export async function answerGoogle(
 		const api = peopleApi(ctx);
 		let remote = (await api.get([link.resource_name])).get(link.resource_name);
 		if (!remote) throw new AppError("not_found", "Google did not return the requested contact.");
-		const groups = await api.labels([]);
-		if (
-			(remote.etag !== payload.etag &&
-				remoteHash(remote, groups) !== projectionHash(payload.google)) ||
-			mapped.hash !== payload.hash
-		) {
+		let groups = await api.labels();
+		if (reviewHash(mapped, remote, groups) !== payload.hash) {
 			const changed = remote;
 			await ctx.db
 				.transaction()
@@ -463,8 +473,10 @@ export async function answerGoogle(
 			ctx.events.publish({ type: "review" });
 			throw stale;
 		}
+		// Both answers store the outbound hash, which needs a Google label for each of the person's tags.
+		groups = await api.labels(mapped.tagIds);
 		if (answer.decision === "send_mine") {
-			const fields = withLabels(mapped, await api.labels(mapped.labels), remote.fields);
+			const fields = withLabels(mapped, groups, remote.fields);
 			remote = (await api.update([{ remote, fields }]))[0] ?? undefined;
 			if (!remote || remote.resourceName !== link.resource_name) throw stale;
 		}

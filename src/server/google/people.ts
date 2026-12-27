@@ -1,7 +1,8 @@
 import { AppError } from "../../shared/errors.ts";
 import { asArray, asRecord, asString } from "../ai/shape.ts";
 import type { AppContext } from "../context.ts";
-import { type Fields, ManagedGroups, mask } from "./mapping.ts";
+import { googleLabels } from "./labels.ts";
+import { type Fields, mask } from "./mapping.ts";
 import { refreshGoogle } from "./oauth.ts";
 import { endpoints, googleRequest, malformed } from "./transport.ts";
 
@@ -36,7 +37,7 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 		access ??= await refreshGoogle(ctx, signal);
 		return access;
 	}
-	async function request(path: string, body?: Fields) {
+	async function request(path: string, body?: Fields, method = "POST") {
 		const bearer = await authenticate();
 		const create = path === "people:batchCreateContacts";
 		signal?.throwIfAborted();
@@ -45,7 +46,7 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 				endpoints(ctx).people + path,
 				{
 					headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-					...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+					...(body ? { method, body: JSON.stringify(body) } : {}),
 				},
 				[token],
 				// Finish a mutation before releasing the worker lease. Reads can stop immediately.
@@ -60,40 +61,8 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 			return send(access);
 		}
 	}
-	const groups = new ManagedGroups();
-	let loaded = false;
-	async function labels(names: string[]) {
-		if (!loaded) {
-			const tags = new Set(
-				(await ctx.db.selectFrom("tag").select("name").execute()).map((t) => t.name),
-			);
-			let pageToken = "";
-			do {
-				const params = new URLSearchParams({ pageSize: "1000", groupFields: "name,groupType" });
-				if (pageToken) params.set("pageToken", pageToken);
-				const result = await request(`contactGroups?${params}`);
-				for (const group of asArray(result.contactGroups).map(asRecord)) {
-					if (
-						group?.groupType === "USER_CONTACT_GROUP" &&
-						typeof group.name === "string" &&
-						tags.has(group.name) &&
-						typeof group.resourceName === "string"
-					)
-						groups.add(group.name, group.resourceName);
-				}
-				pageToken = asString(result.nextPageToken) ?? "";
-			} while (pageToken);
-			loaded = true;
-		}
-		for (const name of names) {
-			if (groups.byName.has(name)) continue;
-			const result = await request("contactGroups", { contactGroup: { name } });
-			groups.add(name, asString(result.resourceName) ?? malformed());
-		}
-		return groups;
-	}
 	return {
-		labels,
+		labels: googleLabels(ctx, request),
 		authenticate,
 		async get(names: string[]) {
 			checkSize(names);

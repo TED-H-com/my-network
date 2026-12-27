@@ -4,12 +4,19 @@ import type { MockStep } from "./server.ts";
 import { asArray, asRecord } from "./values.ts";
 
 type Fields = Record<string, unknown>;
+type Group = {
+	resourceName: string;
+	etag: string;
+	name: string;
+	groupType: "USER_CONTACT_GROUP" | "SYSTEM_CONTACT_GROUP";
+	clientData: unknown[];
+};
 type Grant = {
 	client: string;
 	challenge: string;
 	redirect: string;
 	scopes: string[];
-	email: string;
+	email?: string;
 	verified: boolean;
 };
 const account = "me@example.com";
@@ -25,15 +32,42 @@ export class GoogleMock {
 	email = account;
 	emailVerified = true;
 	readonly contacts = new Map<string, Fields>();
-	readonly groups = new Map<string, string>();
+	readonly groups = new Map<string, Group>();
+	readonly revoked: string[] = [];
 	readonly codes = new Map<string, Grant>();
 	readonly refresh = new Map<string, string>();
 	readonly access = new Map<string, string>();
+	constructor() {
+		this.reset();
+	}
+	addGroup(name: string, clientData: unknown[] = []) {
+		const resourceName = `contactGroups/${randomUUID()}`;
+		const group: Group = {
+			resourceName,
+			etag: randomUUID(),
+			name,
+			groupType: "USER_CONTACT_GROUP",
+			clientData,
+		};
+		this.groups.set(resourceName, group);
+		return group;
+	}
 	reset() {
 		this.email = account;
 		this.emailVerified = true;
 		this.contacts.clear();
 		this.groups.clear();
+		for (const name of ["myContacts", "starred"]) {
+			const resourceName = `contactGroups/${name}`;
+			this.groups.set(resourceName, {
+				resourceName,
+				etag: randomUUID(),
+				name,
+				groupType: "SYSTEM_CONTACT_GROUP",
+				clientData: [],
+			});
+		}
+		this.revoked.length = 0;
 		this.codes.clear();
 		this.refresh.clear();
 		this.access.clear();
@@ -131,7 +165,9 @@ export class GoogleMock {
 			return reply({ access_token, expires_in: 3600 });
 		}
 		if (path === "/revoke" && method === "POST") {
-			if (!this.refresh.delete(form.get("token") ?? "")) return invalid();
+			const refresh = form.get("token") ?? "";
+			if (!this.refresh.delete(refresh)) return invalid();
+			this.revoked.push(refresh);
 			return reply({});
 		}
 		const token = this.access.get(bearer?.replace(/^Bearer /, "") ?? "");
@@ -144,20 +180,59 @@ export class GoogleMock {
 			} catch {
 				return bad();
 			}
-		if (path === "/v1/contactGroups") {
-			if (method === "GET")
+		if (path === "/v1/contactGroups" || path.startsWith("/v1/contactGroups/")) {
+			const groups = [...this.groups.values()];
+			const duplicate = () => reply({ error: { code: 409, status: "ALREADY_EXISTS" } }, 409);
+			if (method === "GET" && path === "/v1/contactGroups") {
+				const fields = (query.get("groupFields") || "name,groupType,metadata,memberCount").split(
+					",",
+				);
 				return reply({
-					contactGroups: [...this.groups].map(([name, resourceName]) => ({
-						name,
-						resourceName,
-						groupType: "USER_CONTACT_GROUP",
-					})),
+					contactGroups: groups.map((group) => {
+						const row: Fields = { resourceName: group.resourceName, etag: group.etag };
+						for (const key of fields) {
+							if (key === "name" || key === "groupType" || key === "clientData")
+								row[key] = group[key];
+							if (key === "metadata") row.metadata = { deleted: false };
+							if (key === "memberCount")
+								row.memberCount = [...this.contacts.values()].filter((person) =>
+									asArray(person.memberships).some(
+										(m) =>
+											asRecord(asRecord(m)?.contactGroupMembership)?.contactGroupResourceName ===
+											group.resourceName,
+									),
+								).length;
+						}
+						return row;
+					}),
 				});
-			const name = asRecord(body.contactGroup)?.name;
-			if (typeof name !== "string" || this.groups.has(name)) return bad();
-			const resourceName = `contactGroups/${this.groups.size + 1}`;
-			this.groups.set(name, resourceName);
-			return reply({ resourceName, name });
+			}
+			const input = asRecord(body.contactGroup);
+			if (!input) return bad();
+			const { name, clientData } = input;
+			if (method === "POST" && path === "/v1/contactGroups") {
+				if (typeof name !== "string" || !name) return bad();
+				if (groups.some((g) => g.name === name)) return duplicate();
+				return reply(this.addGroup(name, asArray(clientData)));
+			}
+			if (method !== "PUT") return bad();
+			const group = this.groups.get(path.slice(4));
+			if (!group) return reply({}, 404);
+			if (input.resourceName !== group.resourceName) return bad();
+			// Strictest reading of an unspecified rule: an update names the version it read.
+			if (input.etag !== group.etag)
+				return reply({ error: { code: 400, status: "FAILED_PRECONDITION" } }, 400);
+			const fields = String(body.updateGroupFields || "name").split(",");
+			if (fields.some((key) => key !== "name" && key !== "clientData")) return bad();
+			if (fields.includes("name")) {
+				if (group.groupType === "SYSTEM_CONTACT_GROUP" || typeof name !== "string" || !name)
+					return bad();
+				if (groups.some((g) => g !== group && g.name === name)) return duplicate();
+				group.name = name;
+			}
+			if (fields.includes("clientData")) group.clientData = asArray(clientData);
+			group.etag = randomUUID();
+			return reply(group);
 		}
 		if (path === "/v1/people:batchGet" && method === "GET") {
 			const names = query.getAll("resourceNames");

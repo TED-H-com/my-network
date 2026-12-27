@@ -405,7 +405,8 @@ export async function startMockUpstream(
 				"/v1/people:batchGet",
 				"/v1/people:batchCreateContacts",
 				"/v1/people:batchUpdateContacts",
-			].includes(url.pathname)
+			].includes(url.pathname) ||
+			url.pathname.startsWith("/v1/contactGroups/")
 		) {
 			record.provider = "google";
 			record.operation = "google";
