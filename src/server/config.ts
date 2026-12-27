@@ -10,6 +10,7 @@ import {
 	FACE_MODEL_MODES,
 	type FaceModelMode,
 } from "../shared/vocab.ts";
+import { containerGateways } from "./container-gateways.ts";
 
 /**
  * Runtime configuration, read once at start from environment variables.
@@ -41,11 +42,9 @@ export interface AppConfig {
 	logLevel: "debug" | "info" | "warn" | "error" | "silent";
 	/** IANA time zone used for "today" in reminders and received dates. */
 	timeZone: string;
-	/**
-	 * Addresses or CIDR ranges of reverse proxies whose `X-Forwarded-*` headers are believed.
-	 * Default: this machine only.
-	 */
+	/** Addresses or CIDR ranges of reverse proxies whose forwarded headers are believed. */
 	trustedProxies: string[];
+	trustedProxiesSource: "default" | "container gateway" | "configured";
 }
 
 export interface SupabaseConfig {
@@ -117,7 +116,9 @@ const envSchema = z.object({
 		z.enum(["debug", "info", "warn", "error", "silent"]).optional(),
 	),
 	MYNETWORK_TIME_ZONE: optionalText,
-	MYNETWORK_TRUSTED_PROXIES: optionalText,
+	MYNETWORK_CONTAINER: z.string().optional(),
+	// An explicit empty list disables trust, including loopback.
+	MYNETWORK_TRUSTED_PROXIES: z.string().optional(),
 });
 
 export type ConfigOverrides = Partial<
@@ -205,10 +206,16 @@ export function loadConfig(
 		throw new AppError("bad_request", `MYNETWORK_TIME_ZONE is not a known time zone: ${timeZone}`);
 	}
 
-	const trustedProxies = (e.MYNETWORK_TRUSTED_PROXIES ?? "127.0.0.1,::1")
-		.split(",")
-		.map((entry) => entry.trim())
-		.filter((entry) => entry !== "");
+	const configured = e.MYNETWORK_TRUSTED_PROXIES;
+	const gateways =
+		configured === undefined && e.MYNETWORK_CONTAINER === "1" ? containerGateways() : [];
+	const trustedProxies =
+		configured === undefined
+			? [...new Set(["127.0.0.1", "::1", ...gateways])]
+			: configured
+					.split(",")
+					.map((entry) => entry.trim())
+					.filter((entry) => entry !== "");
 	const badProxy = trustedProxies.find((entry) => !isAddressOrRange(entry));
 	if (badProxy !== undefined) {
 		throw new AppError(
@@ -249,5 +256,7 @@ export function loadConfig(
 		logLevel: overrides.logLevel ?? e.MYNETWORK_LOG_LEVEL ?? "info",
 		timeZone,
 		trustedProxies,
+		trustedProxiesSource:
+			configured !== undefined ? "configured" : gateways.length ? "container gateway" : "default",
 	};
 }

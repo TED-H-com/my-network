@@ -37,6 +37,7 @@ describe("the database, whichever one it is", () => {
 
 	async function keep(keys: readonly string[]): Promise<void> {
 		const at = ctx.now().toISOString();
+		await ctx.db.deleteFrom("setting").execute();
 		await ctx.db
 			.insertInto("setting")
 			.values(keys.map((key) => ({ key, value_json: "null", updated_at: at })))

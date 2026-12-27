@@ -14,6 +14,7 @@ import {
 	schemaVersion,
 	writeInstallationBackup,
 } from "../domain/backup.ts";
+import { searchKeysCurrent } from "../domain/search-keys.ts";
 import { BACKUP_TABLES, restoreBackup } from "./index.ts";
 
 const fixture = resolve("test/fixtures/backups/v0.1.0.zip");
@@ -101,9 +102,11 @@ it("upgrades the released v0.1.0 ZIP, serves its contacts and round-trips every 
 			.selectFrom(name)
 			.select(db.fn.countAll<number>().as("count"))
 			.executeTakeFirstOrThrow();
-		expect(count, name).toBe(expected);
+		// The released backup predates the local search key marker.
+		expect(count, name).toBe(expected + (name === "setting" ? 1 : 0));
 		expect(report.rows[name]).toBe(expected);
 	}
+	expect(await searchKeysCurrent(db)).toBe(true);
 	expect(report.blobsWritten).toBe(93);
 	expect(await checkContents()).toEqual(report.manifest.blobs);
 	const people = await db
@@ -127,11 +130,11 @@ it("upgrades the released v0.1.0 ZIP, serves its contacts and round-trips every 
 		return result.json();
 	}
 	expect(personListSchema.parse(await get("/api/people")).total).toBe(10);
-	expect(await get("/api/people?q=Mira")).toMatchObject({ items: [{ name: { local: "沐知嶼" } }] });
-	// The upgrade rebuilt the v0.1.0 search keys, so the Simplified spelling finds the person too.
-	expect(await get(`/api/people?q=${encodeURIComponent("沐知屿")}`)).toMatchObject({
-		items: [{ name: { local: "沐知嶼" } }],
-	});
+	for (const query of ["Mira", "沐知嶼", "沐知屿"]) {
+		expect(await get(`/api/people?q=${encodeURIComponent(query)}`)).toMatchObject({
+			items: [{ name: { local: "沐知嶼" } }],
+		});
+	}
 	const card = "01a2b536-ec96-7190-9eef-9794a4aba0fe";
 	expect(await get(`/api/cards/${card}`)).toMatchObject({ id: card, draft: expect.any(Object) });
 	expect(await get("/api/review?status=open")).toMatchObject({
@@ -191,6 +194,7 @@ it("announces the upgrade on inspection without retaining a database until confi
 it("cancels during live replay and removes the stage, partial rows and newly uploaded images", async () => {
 	const controller = new AbortController();
 	const { ctx } = target;
+	const settings = await ctx.db.selectFrom("setting").selectAll().execute();
 	await expect(
 		restoreBackup(ctx, fixture, {
 			schemaVersion: schemaVersion(ctx.dialect),
@@ -203,7 +207,9 @@ it("cancels during live replay and removes the stage, partial rows and newly upl
 	).rejects.toMatchObject({ code: "bad_request", message: "Cancelled" });
 	expect(stage?.dialect).toBe(ctx.dialect);
 	for (const { name } of BACKUP_TABLES)
-		expect(await ctx.db.selectFrom(name).selectAll().execute()).toEqual([]);
+		expect(await ctx.db.selectFrom(name).selectAll().execute()).toEqual(
+			name === "setting" ? settings : [],
+		);
 	expect((await ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
 });
 

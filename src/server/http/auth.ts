@@ -67,6 +67,17 @@ function plainAddress(address: string): string {
 		: text;
 }
 
+function forwardedAddress(value: string): string | null {
+	const hop = value.trim();
+	if (isIP(hop)) return plainAddress(hop);
+	// Only bracketed IPv6 has an unambiguous port separator.
+	const match = /^(?:([\d.]+)|\[([^\]]+)\]):(\d{1,5})$/.exec(hop);
+	if (!match || Number(match[3]) > 65535) return null;
+	const address = match[1] ?? match[2] ?? "";
+	if (isIP(address) !== (match[1] ? 4 : 6)) return null;
+	return plainAddress(address);
+}
+
 function listed(list: BlockList, address: string): boolean {
 	const family = isIP(address);
 	return family !== 0 && list.check(address, family === 6 ? "ipv6" : "ipv4");
@@ -99,14 +110,11 @@ export function requestOrigin(c: Context, trusted: BlockList): RequestOrigin {
 	const peer = peerAddress(c);
 	if (peer === null) return { client: "direct", viaTrustedProxy: false };
 	if (!listed(trusted, peer)) return { client: peer, viaTrustedProxy: false };
-	const hops = (c.req.header("x-forwarded-for") ?? "")
-		.split(",")
-		.map(plainAddress)
-		.filter((hop) => hop !== "");
+	const hops = (c.req.header("x-forwarded-for") ?? "").split(",");
 	let client = peer;
 	for (let index = hops.length - 1; index >= 0; index--) {
-		const hop = hops[index];
-		if (hop === undefined || isIP(hop) === 0) break;
+		const hop = forwardedAddress(hops[index] ?? "");
+		if (hop === null) break;
 		client = hop;
 		if (!listed(trusted, hop)) break;
 	}

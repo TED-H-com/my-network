@@ -7,7 +7,9 @@ import type { Command } from "commander";
 import { type BlobStore, sha256Hex } from "../../server/blobs/store.ts";
 import { createRuntime } from "../../server/bootstrap.ts";
 import type { AppContext } from "../../server/context.ts";
+import { SEARCH_KEY_VERSION } from "../../server/db/search-fold.ts";
 import { schemaVersion } from "../../server/domain/backup.ts";
+import { searchKeysCurrent } from "../../server/domain/search-keys.ts";
 import { resolveLlmSettings } from "../../server/domain/settings.ts";
 import { checkModels } from "../../server/face/models.ts";
 import { AppError } from "../../shared/errors.ts";
@@ -86,6 +88,11 @@ async function diagnose(options: Options) {
 		return checks;
 	}
 	const { dataDir, modelDir, faceModels, publicUrl, backend } = installation;
+	const { trustedProxies, trustedProxiesSource } = installation;
+	checks.push({
+		name: "trusted proxies",
+		...ok(`${trustedProxies.join(", ") || "none"} (${trustedProxiesSource})`),
+	});
 	await check("data directory", async () => {
 		let info: Stats;
 		let created = false;
@@ -108,7 +115,7 @@ async function diagnose(options: Options) {
 			: ok(`${gib.toFixed(2)} GiB free`);
 	});
 	try {
-		const runtime = await createRuntime(installation);
+		const runtime = await createRuntime(installation, { inspectSearchKeys: true });
 		try {
 			// createRuntime runs all pending migrations and refuses a failed migration.
 			const { ctx } = runtime;
@@ -116,6 +123,11 @@ async function diagnose(options: Options) {
 				name: "database",
 				...ok(`${ctx.databaseLocation}, migrations current through ${schemaVersion(ctx.dialect)}`),
 			});
+			await check("search keys", async () =>
+				(await searchKeysCurrent(ctx.db))
+					? ok(`current (version ${SEARCH_KEY_VERSION})`)
+					: warning("will be rebuilt at next start"),
+			);
 			await check("blob store", () => probeBlobs(ctx.blobs));
 			await check("AI", () => ai(ctx, !!options.checkAi));
 		} finally {

@@ -1,14 +1,24 @@
+import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { newId } from "../../shared/ids.ts";
+import { organizationSearchText } from "../domain/organizations.ts";
 import { savePerson } from "../domain/people.ts";
-import { snapshotPersonEdit } from "../domain/people-read.ts";
+import { personSearchRows, snapshotPersonEdit } from "../domain/people-read.ts";
 import { deleteTag, ensureTag, listTags, updateTag } from "../domain/tags.ts";
-import { buildMigrations } from "./migrations.ts";
+import { rebuildSearchKeys, SEARCH_KEY_OPENCC_VERSION } from "./search-fold.ts";
 import { chunk } from "./util.ts";
 
-describe("0003_search_fold", () => {
+it("pins the installed opencc-js tables to the recorded search key version", async () => {
+	const installed = JSON.parse(await readFile("node_modules/opencc-js/package.json", "utf8"));
+	expect(
+		installed.version,
+		"opencc-js changed: bump SEARCH_KEY_VERSION and the recorded version",
+	).toBe(SEARCH_KEY_OPENCC_VERSION);
+});
+
+describe("rebuilding search keys", () => {
 	let runtime: TestRuntime;
 	beforeEach(async () => {
 		runtime = await createTestRuntime();
@@ -17,10 +27,10 @@ describe("0003_search_fold", () => {
 		await runtime.dispose();
 	});
 
-	async function migrate() {
-		const migration = buildMigrations(runtime.ctx.dialect)["0003_search_fold"];
-		if (!migration) throw new Error("Missing search migration");
-		await runtime.ctx.db.transaction().execute((tx) => migration.up(tx));
+	function rebuild() {
+		return runtime.ctx.db
+			.transaction()
+			.execute((tx) => rebuildSearchKeys(tx, { organizationSearchText, personSearchRows }));
 	}
 
 	it("rebuilds the old keys twice without changing a byte of the originals", async () => {
@@ -100,9 +110,9 @@ describe("0003_search_fold", () => {
 			.where("kind", "=", "other")
 			.execute();
 		await db.updateTable("tag").set({ name_key: "半導體" }).execute();
-		await migrate();
+		await rebuild();
 		expect(await snapshot()).toEqual(expected);
-		await migrate();
+		await rebuild();
 		expect(await snapshot()).toEqual(expected);
 	});
 
@@ -137,8 +147,8 @@ describe("0003_search_fold", () => {
 		const links = () => db.selectFrom("person_tag").selectAll().orderBy("tag_id").execute();
 		const before = await links();
 		const tags = await listTags(db);
-		await migrate();
-		await migrate();
+		await rebuild();
+		await rebuild();
 		expect(await listTags(db)).toEqual(tags);
 		expect(await links()).toEqual(before);
 		const updated = await snapshotPersonEdit(db, saved.id);
@@ -166,7 +176,7 @@ describe("0003_search_fold", () => {
 			created_at: at,
 		}));
 		await db.insertInto("tag").values(legacy).execute();
-		await migrate();
+		await rebuild();
 		const keys = () => db.selectFrom("tag").select(["id", "name_key"]).orderBy("id").execute();
 		const before = await keys();
 		for (const tag of [...legacy, ...legacy.toReversed()]) {
