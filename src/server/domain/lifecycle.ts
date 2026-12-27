@@ -8,15 +8,14 @@ import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Database, Queryable, ReviewItemTable } from "../db/schema.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
-import { dialString } from "../export/content-line.ts";
-import type { Field } from "../google/fields.ts";
 import { detachSharedLink } from "../google/links.ts";
-import { readBaseline } from "../google/mapping.ts";
+import { readBaseline, redactAgreement } from "../google/mapping.ts";
 import { mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
 import { type IdentityMergeRecord, sameTitle } from "./identity-merge.ts";
-import { checkGoogleDelete, type PersonMergeRecord, transferredRows } from "./merge.ts";
+import { checkGoogleDelete, type PersonMergeRecord, returningMedia } from "./merge.ts";
+import { contributedNote, projectedValues, type Transfer, transferred } from "./merge-values.ts";
 import { refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems } from "./review.ts";
 
@@ -165,13 +164,6 @@ export interface DeletePersonOptions {
 	deleteCards: boolean;
 }
 
-function contributedNote(record: PersonMergeRecord) {
-	if (record.noteContribution !== undefined) return record.noteContribution;
-	const { before, after } = record.fields;
-	if (!after.note) return undefined;
-	return before.note?.trim() ? after.note.slice(before.note.length + 2) : after.note;
-}
-
 type PersonValues = PersonMergeRecord["fields"]["after"];
 type RoleValues = PersonMergeRecord["identityFields"][number]["after"];
 
@@ -212,32 +204,6 @@ function redactFields(snapshot: object, values: object, paths: Record<string, st
 	}
 	return removed;
 }
-
-function transferred(record: PersonMergeRecord) {
-	const { titleIds, contactIds } = transferredRows(record);
-	const fields = { ...record.fields.after };
-	delete fields.note;
-	const roleFields = new Map(
-		record.identityFields.map((change) => [change.id, { ...change.after }]),
-	);
-	const ids = new Set([
-		...titleIds,
-		...contactIds,
-		...record.identities.map((role) => role.id),
-		...record.cardIds,
-		...record.photoIds,
-		...record.faceIds,
-		...record.reviewItemIds,
-	]);
-	return {
-		ids,
-		fields,
-		roleFields,
-		note: contributedNote(record),
-		sequence: record.noteSequence?.groupId,
-	};
-}
-type Transfer = ReturnType<typeof transferred>;
 
 function hasNote(note: string | undefined, data: Transfer) {
 	return !!(data.note && note?.includes(data.note));
@@ -408,72 +374,13 @@ function cleanOnward(record: PersonMergeRecord, data: Transfer) {
 	return onward;
 }
 
-/** Google agreements can contain rendered text without row ids. Limit matching
- * to the values projected from the transfer, never the whole combined note.
- * Dropping a field only makes the next send compare that field again. */
-function baselineCleaner(originals: PersonMergeRecord["originals"], data: Transfer) {
-	const values = new Map<Field, Set<string>>();
-	const add = (field: Field, ...parts: (string | null | undefined)[]) => {
-		const set = values.get(field) ?? new Set<string>();
-		for (const part of parts) if (part) set.add(part);
-		if (set.size) values.set(field, set);
-	};
-	for (const id of data.ids)
-		for (const field of ["phoneNumbers", "emailAddresses", "urls", "addresses"] as const)
-			add(field, id);
-
-	for (const { id, fields, normalized } of originals?.contacts ?? []) {
-		if (!data.ids.has(id)) continue;
-		const { kind, value, value_latin, extension } = fields;
-		if (kind === "mobile" || kind === "phone" || kind === "fax")
-			add("phoneNumbers", value, normalized, dialString(normalized || value, extension));
-		else if (kind === "email") add("emailAddresses", value || normalized);
-		else if (kind === "website") add("urls", value || normalized);
-		else if (kind === "address") add("addresses", value, value_latin);
-		else add("biographies", value || normalized);
-	}
-	for (const { id, fields } of originals?.titles ?? [])
-		if (data.ids.has(id)) {
-			add("organizations", fields.title_local, fields.title_latin);
-			add("biographies", fields.title_local, fields.title_latin);
-		}
-	const fields = data.fields;
-	add("names", fields.name_local, fields.name_latin, fields.name_reading);
-	add("nicknames", fields.nickname);
-	add(
-		"biographies",
-		data.note,
-		fields.next_followup_note,
-		fields.next_followup_date,
-		fields.last_contacted_date,
-	);
-	for (const role of data.roleFields.values()) {
-		add("organizations", role.department_local, role.department_latin);
-		add("biographies", ...Object.values(role));
-	}
-	function matches(value: unknown, field: Field, parts: Set<string>): boolean {
-		if (typeof value === "string")
-			return (
-				parts.has(value) ||
-				((field === "organizations" || field === "names" || field === "biographies") &&
-					[...parts].some((part) => value.includes(part)))
-			);
-		return (
-			!!value &&
-			typeof value === "object" &&
-			Object.entries(value).some(
-				([key, item]) =>
-					!["type", "contentType", "language", "updateTime", "metadata"].includes(key) &&
-					matches(item, field, parts),
-			)
-		);
-	}
+function baselineCleaner(values: ReturnType<typeof projectedValues>, masterKey: Buffer) {
 	return (json: string) => {
 		const baseline = readBaseline(json);
 		let changed = false;
-		for (const [field, parts] of values)
-			if (matches(baseline[field], field, parts)) {
-				delete baseline[field];
+		for (const field of values.fields)
+			if (values.matches(field, baseline[field])) {
+				baseline[field] = redactAgreement(masterKey, field, baseline[field]);
 				changed = true;
 			}
 		return changed ? JSON.stringify(baseline) : json;
@@ -481,6 +388,7 @@ function baselineCleaner(originals: PersonMergeRecord["originals"], data: Transf
 }
 
 type MergeWindow = {
+	values: ReturnType<typeof projectedValues>;
 	start: string;
 	end: string | undefined;
 	data: Transfer;
@@ -489,7 +397,12 @@ type MergeWindow = {
 
 /** Both halves of a merge share one group. Visit them in change-log order so a
  * transfer is visible only between its own merge and the matching undo. */
-async function eraseSharedSnapshots(db: Queryable, ids: string[], deletedCards: string[]) {
+async function eraseSharedSnapshots(
+	db: Queryable,
+	ids: string[],
+	deletedCards: string[],
+	masterKey: Buffer,
+) {
 	const erased = new Set(ids);
 	const references = new Set([...ids, ...deletedCards]);
 	const windows = new Map<string, MergeWindow[]>();
@@ -522,12 +435,16 @@ async function eraseSharedSnapshots(db: Queryable, ids: string[], deletedCards: 
 			db.selectFrom("change_log").select(["id", "after_json"]).where("id", "in", part).execute(),
 	);
 	const json = new Map(snapshots.map((row) => [row.id, row.after_json]));
-	const ends = new Map<string, string>();
+	const ends = new Map<string, { id: string; skippedCardIds: string[] }>();
 	for (const history of groupBy(related, (row) => row.entity_id).values()) {
 		const { reverted } = mergeHistory(
 			history.map((row) => ({ ...row, after_json: json.get(row.id) ?? null })),
 		);
-		for (const [group, undo] of reverted) ends.set(group, undo.id);
+		for (const [group, undo] of reverted)
+			ends.set(group, {
+				id: undo.id,
+				skippedCardIds: JSON.parse(undo.after_json ?? "{}").skippedCardIds ?? [],
+			});
 	}
 	const update = async (id: string, after: unknown) => {
 		const after_json = JSON.stringify(after);
@@ -546,23 +463,26 @@ async function eraseSharedSnapshots(db: Queryable, ids: string[], deletedCards: 
 			if (!erased.has(source)) await update(row.id, { keptId: keeper, mergedId: source });
 		}
 		if (!raw) continue;
-		if (erased.has(keeper)) {
-			if (erased.has(source)) {
-				const record = JSON.parse(raw) as PersonMergeRecord;
-				for (const id of transferred(record).ids) references.add(id);
-			}
-			continue;
-		}
+		if (erased.has(keeper) && !erased.has(source)) continue;
 		const record = JSON.parse(raw) as PersonMergeRecord;
-		const track = (data: Transfer, cleanBaseline: MergeWindow["cleanBaseline"]) => {
+		const undo = ends.get(row.group_id);
+		const track = (data: Transfer, originals: PersonMergeRecord["originals"]) => {
 			const list = windows.get(keeper) ?? [];
-			list.push({ start: row.summary, end: ends.get(row.group_id), data, cleanBaseline });
+			const values = projectedValues(originals, data);
+			list.push({
+				start: row.summary,
+				end: undo?.id,
+				data,
+				values,
+				cleanBaseline: baselineCleaner(values, masterKey),
+			});
 			windows.set(keeper, list);
 		};
 		if (erased.has(source)) {
-			const data = transferred(record);
+			const media = await returningMedia(db, record, undo?.skippedCardIds ?? []);
+			const data = transferred({ ...record, ...media });
 			for (const id of data.ids) references.add(id);
-			track(data, baselineCleaner(record.originals, data));
+			if (!erased.has(keeper)) track(data, record.originals);
 			continue;
 		}
 		const incoming = active(source, row.id);
@@ -576,7 +496,7 @@ async function eraseSharedSnapshots(db: Queryable, ids: string[], deletedCards: 
 			if (summary.name) redactFields(summary, data.fields, personPaths);
 			const originals = record.originals && { ...record.originals };
 			const onward = cleanOnward(record, data);
-			track(onward, baselineCleaner(originals, onward));
+			track(onward, originals);
 		}
 		await update(row.id, record);
 		await update(row.summary, summary);
@@ -626,12 +546,11 @@ async function eraseSharedSnapshots(db: Queryable, ids: string[], deletedCards: 
 					.execute();
 		}
 	}
-	await eraseSharedReviews(db, erased, references);
+	await eraseSharedReviews(db, erased, references, active);
 }
 
-/** Only explicit references identify an affected question. In particular, a
- * keeper's tag suggestion or a Google preview can share text with a duplicate. */
-function reviewCleaner(erased: Set<string>, references: Set<string>) {
+type ActiveWindows = (personId: string, at: string) => MergeWindow[];
+function reviewCleaner(erased: Set<string>, references: Set<string>, active: ActiveWindows) {
 	function named(value: unknown, key = ""): boolean {
 		if (typeof value === "string") return /ids?$/i.test(key) && references.has(value);
 		if (Array.isArray(value)) return value.some((item) => named(item, key));
@@ -651,6 +570,13 @@ function reviewCleaner(erased: Set<string>, references: Set<string>) {
 		)
 			return null;
 		const payload = JSON.parse(row.payload_json);
+		// A preview binds both sides of an answer. Removing individual parts would
+		// leave an inaccurate question or an invalid answer hash.
+		if (
+			row.person_id &&
+			active(row.person_id, payload.revision ?? row.id).some((w) => w.values.inReview(row, payload))
+		)
+			return null;
 		if (!named(payload)) return row.payload_json;
 		if (Array.isArray(payload.candidates)) {
 			payload.candidates = payload.candidates.filter(
@@ -664,8 +590,13 @@ function reviewCleaner(erased: Set<string>, references: Set<string>) {
 	};
 }
 
-async function eraseSharedReviews(db: Queryable, erased: Set<string>, references: Set<string>) {
-	const clean = reviewCleaner(erased, references);
+async function eraseSharedReviews(
+	db: Queryable,
+	erased: Set<string>,
+	references: Set<string>,
+	active: ActiveWindows,
+) {
+	const clean = reviewCleaner(erased, references, active);
 	const removed = new Set<string>();
 	for (const row of await db.selectFrom("review_item").selectAll().execute()) {
 		let payload_json = clean(row);
@@ -733,7 +664,7 @@ async function eraseSharedReviews(db: Queryable, erased: Set<string>, references
 
 /** Erases a person for good. People merged into them are erased too. */
 export async function deletePerson(
-	ctx: Ctx,
+	ctx: Ctx & Pick<AppContext, "masterKey">,
 	personId: string,
 	options: DeletePersonOptions,
 	actor: string,
@@ -770,6 +701,7 @@ export async function deletePerson(
 			tx,
 			[personId, ...absorbed],
 			options.deleteCards ? cards.map((card) => card.id) : [],
+			ctx.masterKey,
 		);
 		if (options.deleteCards) {
 			const photos = tx.selectFrom("person_photo").select("id").where("person_id", "=", personId);

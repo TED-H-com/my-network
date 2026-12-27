@@ -168,6 +168,8 @@ const incomingSchema = z.object({
 	updateTime: z.string().nullable(),
 });
 export const googleConflictSchema = z.object({
+	/** Ordered with change-log IDs, even when a refreshed question retains its ID. */
+	revision: z.string().optional(),
 	proposalHash: z.string().optional(),
 	previewHash: z.string().optional(),
 	received: incomingSchema.optional(),

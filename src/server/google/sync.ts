@@ -210,8 +210,9 @@ function planContact(
 ): Ready | Outcome {
 	const previous = attempted.get(item.mapped.id);
 	const { link, mapped, question } = item;
-	const deferred =
-		question?.kind === "google_conflict" && reviewPayload(question, "google_conflict").deferred;
+	const shown =
+		question?.kind === "google_conflict" ? reviewPayload(question, "google_conflict") : undefined;
+	const deferred = shown?.deferred;
 	if (deferred && link.resource_name === remote.resourceName) return "skipped";
 	const plan = compare(
 		mapped,
@@ -223,8 +224,11 @@ function planContact(
 	);
 	const { changed, conflicts, writes } = plan;
 	if (conflicts.length) {
+		const preview = reviewData(mapped, remote, groups, plan);
+		const revision =
+			shown?.hash === preview.hash && shown.etag === preview.etag ? shown.revision : newId();
 		batch.ask(mapped.id, remote.resourceName, {
-			conflict: { ...reviewData(mapped, remote, groups, plan), deferred: !!deferred },
+			conflict: { ...preview, revision, deferred: !!deferred },
 		});
 		return deferred ? "skipped" : "conflicts";
 	}
@@ -730,7 +734,7 @@ async function prepareSendBatch(state: SendState, part: string[]) {
 			result.skipped++;
 			return false;
 		})
-		.map((person) => googlePerson(person, language));
+		.map((person) => googlePerson(person, language, ctx.masterKey));
 	// A rename needs a group write even when every contact is unchanged.
 	state.sending = new Set(people.map((person) => person.id));
 	const groups = people.length
@@ -1240,7 +1244,11 @@ async function answerContact(
 	const remote = copies.get(link.resource_name);
 	const [person] = await loadPersonDetails(ctx.db, [personId]);
 	if (person?.status !== "active") throw stale;
-	const mapped = googlePerson(person, (await readSetting(ctx.db, "preferences")).language);
+	const mapped = googlePerson(
+		person,
+		(await readSetting(ctx.db, "preferences")).language,
+		ctx.masterKey,
+	);
 	const target = { ctx, at, link, answer, payload, stale };
 	if (!remote) return reviewMissingContact(target);
 	const region = await defaultRegion(ctx.db);

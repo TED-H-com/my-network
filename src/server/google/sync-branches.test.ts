@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { googleFixture } from "../../../test/helpers/google.ts";
-import { identity, person } from "../../../test/helpers/people.ts";
+import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { archivePerson, deletePerson } from "../domain/lifecycle.ts";
 import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { savePerson } from "../domain/people.ts";
@@ -644,4 +644,177 @@ it("keeps a folded Google contact read-only after its local owner is erased", as
 		...surviving.payload,
 	});
 	expect((await link(personId)).deleted_in_google).toBe(1);
+});
+
+async function reviewText() {
+	const rows = await fixture()
+		.ctx.db.selectFrom("review_item")
+		.select(["kind", "status", "person_id", "payload_json", "resolution_json"])
+		.execute();
+	return JSON.stringify(rows);
+}
+
+it("erasing an undone source removes its note from the keeper's Google send question", async () => {
+	const { ctx, control, personId: keeper, resourceName } = await setup();
+	const source = await add(person(ching, { note: "S secret note" }));
+	await mergePeople(ctx, keeper, source, "owner");
+	// Google changes the note too, so the next send asks in Review.
+	control.google.edit(resourceName, { biographies: [{ value: "台中" }] });
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	expect(await reviewText()).toContain("S secret note");
+
+	await undoMergePeople(ctx, source, "owner");
+	expect(
+		await ctx.db.selectFrom("review_item").select("id").where("status", "=", "open").execute(),
+	).toEqual([]);
+	await deletePerson(ctx, source, { deleteCards: true }, "owner");
+	expect(await reviewText()).not.toContain("S secret note");
+});
+
+it("erasing an undone source removes its phone number from the keeper's incoming Google question", async () => {
+	const { ctx, control, personId: keeper, resourceName } = await setup();
+	const source = await add(person(ching, { contacts: [contact("mobile", "0911-555-666")] }));
+	await mergePeople(ctx, keeper, source, "owner");
+	expect(await send()).toMatchObject({ updated: 1 });
+	// Google replaces the number that the merge sent.
+	control.google.edit(resourceName, { phoneNumbers: [{ value: "+886 922 000 111" }] });
+	expect(await receive()).toMatchObject({ changed: 1 });
+	expect(await reviewText()).toMatch(/911.?555.?666/);
+
+	await undoMergePeople(ctx, source, "owner");
+	expect(
+		await ctx.db.selectFrom("review_item").select("id").where("status", "=", "open").execute(),
+	).toEqual([]);
+	await deletePerson(ctx, source, { deleteCards: true }, "owner");
+	expect(await reviewText()).not.toMatch(/911.?555.?666/);
+	expect(await receive()).toMatchObject({ changed: 1 });
+	expect(await reviewText()).toContain("922 000 111");
+	expect(await reviewText()).not.toMatch(/911.?555.?666/);
+});
+
+async function undoSentNote() {
+	const data = await setup(person(david, { note: "Keeper note" }));
+	const { ctx, personId: keeper } = data;
+	const source = await add(person(ching, { note: "S secret note" }));
+	await mergePeople(ctx, keeper, source, "owner");
+	expect(await send()).toMatchObject({ updated: 1 });
+	expect((await link(keeper)).baseline_json).toContain("S secret note");
+	await undoMergePeople(ctx, source, "owner");
+	return { ...data, source };
+}
+
+it.each([true, false])(
+	"sends the keeper's own note after undo with permanent deletion %s",
+	async (erase) => {
+		const { ctx, control, personId, resourceName, source } = await undoSentNote();
+		if (erase) {
+			await deletePerson(ctx, source, { deleteCards: true }, "owner");
+			expect((await link(personId)).baseline_json).not.toContain("S secret note");
+		} else await archivePerson(ctx, source, "owner");
+		expect(await reviewText()).not.toContain("S secret note");
+		const start = control.requests.length;
+		const result = await send();
+		const requests = control.requests.slice(start).map((r) => `${r.method} ${r.path}`);
+
+		expect(result).toMatchObject({ updated: 1, conflicts: 0 });
+		expect(requests).toEqual([
+			"POST /token",
+			"GET /v1/contactGroups",
+			"GET /v1/people:batchGet",
+			"POST /v1/people:batchUpdateContacts",
+		]);
+		expect(control.google.contacts.get(resourceName)?.biographies).toMatchObject([
+			{ value: "Keeper note" },
+		]);
+		expect(await reviewText()).not.toContain("S secret note");
+	},
+);
+
+it("asks before overwriting a Google edit after erasure and only offers the keeper's note", async () => {
+	const { ctx, source, control, resourceName } = await undoSentNote();
+	await deletePerson(ctx, source, { deleteCards: true }, "owner");
+	control.google.edit(resourceName, { biographies: [{ value: "Edited in Google" }] });
+	const start = updates().length;
+	expect(await send()).toMatchObject({ conflicts: 1, updated: 0 });
+	expect(updates()).toHaveLength(start);
+	const { row, payload } = await question("google_conflict");
+	expect(payload.mine.notes).toBe("Keeper note");
+	expect(payload.google.notes).toBe("Edited in Google");
+	expect(await reviewText()).not.toContain("S secret note");
+	await answerGoogle(ctx, row, {
+		action: "google_conflict",
+		decision: "send_mine",
+		hash: payload.hash,
+		etag: payload.etag,
+	});
+	expect(control.google.contacts.get(resourceName)?.biographies).toMatchObject([
+		{ value: "Keeper note" },
+	]);
+});
+
+it("erasing an undone source removes its note from an answered Google question", async () => {
+	const { ctx, control, personId: keeper, resourceName } = await setup();
+	const source = await add(person(ching, { note: "S secret note" }));
+	await mergePeople(ctx, keeper, source, "owner");
+	control.google.edit(resourceName, { biographies: [{ value: "台中" }] });
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	const {
+		row,
+		payload: { etag, hash },
+	} = await question("google_conflict");
+	await answerGoogle(ctx, row, { action: "google_conflict", decision: "keep_google", etag, hash });
+	expect(
+		await ctx.db
+			.selectFrom("review_item")
+			.select("status")
+			.where("id", "=", row.id)
+			.executeTakeFirst(),
+	).toEqual({ status: "resolved" });
+
+	await undoMergePeople(ctx, source, "owner");
+	await deletePerson(ctx, source, { deleteCards: true }, "owner");
+	expect(await reviewText()).not.toContain("S secret note");
+});
+
+it("dismisses a refreshed conflict but preserves the keeper's matching text after undo", async () => {
+	const { ctx, personId: keeper, row, resourceName, control } = await conflict();
+	const source = await add(person(ching, { note: "Private paragraph" }));
+	await mergePeople(ctx, keeper, source, "owner");
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	expect((await question("google_conflict")).row.id).toBe(row.id);
+	expect((await getReviewRow(ctx.db, row.id)).payload_json).toContain("Private paragraph");
+	await undoMergePeople(ctx, source, "owner");
+	expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
+	await savePerson(
+		ctx,
+		keeper,
+		{ edit: person(david, { note: "Private paragraph" }), baseUpdatedAt: null },
+		"owner",
+	);
+	control.google.edit(resourceName, { biographies: [{ value: "Changed again" }] });
+	await archivePerson(ctx, source, "owner");
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	const current = await question("google_conflict");
+	expect(current.payload.mine.notes).toBe("Private paragraph");
+	expect(current.row.id).toBe(row.id);
+	await deletePerson(ctx, source, { deleteCards: true }, "owner");
+	expect(await getReviewRow(ctx.db, row.id)).toEqual(current.row);
+});
+
+it("removes a verified merged phone on send and leaves a Google-only number alone", async () => {
+	const { ctx, control, personId, resourceName } = await setup();
+	control.google.edit(resourceName, { phoneNumbers: [{ value: "+886 922 000 111" }] });
+	const source = await add(person(ching, { contacts: [contact("mobile", "0911-555-666")] }));
+	await mergePeople(ctx, personId, source, "owner");
+	expect(await send()).toMatchObject({ updated: 1 });
+	expect(control.google.contacts.get(resourceName)?.phoneNumbers).toHaveLength(2);
+	await undoMergePeople(ctx, source, "owner");
+	await deletePerson(ctx, source, { deleteCards: true }, "owner");
+	expect((await link(personId)).baseline_json).not.toMatch(/911.?555.?666/);
+	expect(await receive()).toMatchObject({ changed: 0 });
+	expect(await send()).toMatchObject({ conflicts: 0, updated: 1 });
+	expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual([
+		{ value: "+886 922 000 111" },
+	]);
+	expect(await reviewText()).not.toMatch(/911.?555.?666/);
 });

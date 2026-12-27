@@ -44,6 +44,7 @@ import {
 	restoreRoles,
 	sameTitle,
 } from "./identity-merge.ts";
+import { projectedValues, transferred, transferredRows } from "./merge-values.ts";
 import { organizationSearchText, refreshOrganizationMembers } from "./organizations.ts";
 import {
 	loadConfirmedAvatar,
@@ -64,7 +65,7 @@ import {
 	restoreReviews,
 	reviewPayload,
 } from "./review.ts";
-import { defaultRegion, readSetting } from "./settings.ts";
+import { defaultRegion, readSetting, writeSetting } from "./settings.ts";
 
 /**
  * Merging two records of the same person, and taking a merge back.
@@ -409,16 +410,6 @@ type RoleMoves = Pick<
 	PersonMergeRecord,
 	"identities" | "identityFields" | "titles" | "contacts" | "cardLinks"
 >;
-
-export function transferredRows(record: Pick<RoleMoves, "identities" | "titles" | "contacts">) {
-	const titleIds = new Set(record.titles.map((row) => row.id));
-	const contactIds = new Set(record.contacts.map((row) => row.id));
-	for (const role of record.identities) {
-		for (const id of role.children?.titleIds ?? []) titleIds.add(id);
-		for (const id of role.children?.contactIds ?? []) contactIds.add(id);
-	}
-	return { titleIds, contactIds };
-}
 
 function originalDetails(moves: RoleMoves, rows: MergeRoles): OriginalDetails {
 	const { titleIds, contactIds } = transferredRows(moves);
@@ -1324,7 +1315,7 @@ async function restoreGoogleReviews(tx: Tx, record: PersonMergeRecord) {
 	}
 }
 
-async function undoMergedGoogleContact(tx: Tx, record: PersonMergeRecord, at: string) {
+async function undoMergedGoogleContact(tx: Tx, record: UndoRecord, at: string) {
 	const { keptId, mergedId } = record;
 	const run = await readSetting(tx, "googleRun");
 	const sameAccount =
@@ -1333,6 +1324,31 @@ async function undoMergedGoogleContact(tx: Tx, record: PersonMergeRecord, at: st
 	const unchanged =
 		sameAccount && (!record.inheritedGoogleLink || (await returnGoogleLink(tx, record, at)));
 	if (unchanged) await restoreGoogleReviews(tx, record);
+	// These previews bind the merged values. A new comparison needs the
+	// current Google copy. Re-read even unchanged contacts on the next receive.
+	const previews = await tx
+		.selectFrom("review_item")
+		.selectAll()
+		.where("person_id", "=", keptId)
+		.where("status", "=", "open")
+		.where("kind", "in", ["google_conflict", "google_update"])
+		.execute();
+	if (previews.length) {
+		const values = projectedValues(record.originals, transferred(record));
+		for (const item of previews) {
+			if (item.kind !== "google_update" && item.kind !== "google_conflict") continue;
+			const payload = reviewPayload(item, item.kind);
+			if ((payload.revision ?? item.id) <= record.mergeId || !values.inReview(item, payload))
+				continue;
+			await closeReviewItems(tx, at, { ids: [item.id] }, "dismissed", { reason: "unmerge" });
+			if (payload.received && run.syncToken)
+				await writeSetting(tx, at, "googleRun", {
+					...run,
+					syncToken: undefined,
+					syncParams: undefined,
+				});
+		}
+	}
 	// An outer undo can also move earlier merges back under their original person.
 	const open = await tx
 		.selectFrom("review_item")
@@ -1987,9 +2003,10 @@ async function removeMergeCopies(tx: Tx, record: UndoRecord): Promise<UndoNotice
 	};
 }
 
-async function returnMediaAndReviews(
-	tx: Tx,
-	{ keptId, mergedId }: MergePair,
+/** Erasure must use the same ownership decision as undo, even when a
+ * confirmation reused a question that originally moved with the card. */
+export async function returningMedia(
+	tx: Queryable,
 	record: PersonMergeRecord,
 	skippedCardIds: string[],
 ) {
@@ -2007,14 +2024,26 @@ async function returnMediaAndReviews(
 			.filter((row) => row.card_id === null || !skipped.has(row.card_id))
 			.map((row) => row.id);
 	};
+	return {
+		cardIds: record.cardIds.filter((id) => !skipped.has(id)),
+		photoIds: await unrelated("person_photo", record.photoIds),
+		faceIds: record.faceIds.filter((id) => !faces.has(id)),
+		reviewItemIds: await unrelated("review_item", record.reviewItemIds),
+	};
+}
+
+async function returnMediaAndReviews(
+	tx: Tx,
+	{ keptId, mergedId }: MergePair,
+	record: PersonMergeRecord,
+	skippedCardIds: string[],
+) {
+	const media = await returningMedia(tx, record, skippedCardIds);
 	const back = [
-		["card", record.cardIds.filter((id) => !skipped.has(id))],
-		["person_photo", await unrelated("person_photo", record.photoIds)],
-		["face", record.faceIds.filter((id) => !faces.has(id))],
-		[
-			"review_item",
-			record.reviewChanges ? [] : await unrelated("review_item", record.reviewItemIds),
-		],
+		["card", media.cardIds],
+		["person_photo", media.photoIds],
+		["face", media.faceIds],
+		["review_item", record.reviewChanges ? [] : media.reviewItemIds],
 	] as const;
 	for (const [table, ids] of back) {
 		for (const part of chunk(ids)) {
@@ -2095,6 +2124,13 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 		.where("person_id", "in", [record.keptId, record.mergedId])
 		.execute();
 	const transferred = new Set(record.identities.map((role) => role.id));
+	const departments = new Set(
+		record.identityFields
+			.filter(
+				({ after }) => after.department_latin !== undefined || after.department_local !== undefined,
+			)
+			.map(({ id }) => id),
+	);
 	const { titleIds } = transferredRows(record);
 	const copies = new Map(changes.titleCopies.map((copy) => [copy.originalId, copy.copyId]));
 	for (const item of questions) {
@@ -2103,6 +2139,7 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 		const payload = reviewPayload(item, "title_history");
 		if (
 			!transferred.has(payload.identityId) &&
+			!(payload.department && departments.has(payload.identityId)) &&
 			![...payload.added, ...payload.notOnCard].some((row) => titleIds.has(row.id))
 		)
 			continue;
@@ -2112,7 +2149,7 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 		const identityId = move?.toIdentityId ?? payload.identityId;
 		const role = await tx
 			.selectFrom("identity")
-			.select("id")
+			.select(["id", "department_local", "department_latin"])
 			.where("id", "=", identityId)
 			.where("person_id", "=", personId)
 			.executeTakeFirst();
@@ -2159,6 +2196,8 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 			}
 			payload.department ??= other.department;
 		}
+		if (payload.department)
+			payload.department.stored = { local: role.department_local, latin: role.department_latin };
 		if (existing)
 			await closeReviewItems(tx, at, { ids: [item.id] }, "dismissed", {
 				reason: "replaced",

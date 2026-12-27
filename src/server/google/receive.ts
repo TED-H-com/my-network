@@ -113,6 +113,7 @@ async function processCopies(
 	entries: Connection[],
 	groups: ManagedGroups,
 	result: GoogleReceive,
+	masterKey: Buffer,
 ) {
 	const links = await inChunks(
 		entries.flatMap((entry) => entry.names),
@@ -178,7 +179,7 @@ async function processCopies(
 		const remote = copies.get(name);
 		if (!link || !remote || !person) continue;
 		const incoming = incomingPlan(
-			googlePerson(person, language),
+			googlePerson(person, language, masterKey),
 			remote,
 			groups,
 			link.baseline_json,
@@ -253,7 +254,7 @@ export async function runReceive(ctx: AppContext, run: JobRun, attempt: ReceiveA
 		if (!page || !groups || result.cancelled)
 			return { ...state, lastReceive: retainFullRead(result, state.lastReceive) };
 		if (page.full) result.unlinked = 0;
-		await processCopies(tx, page.entries, groups, result);
+		await processCopies(tx, page.entries, groups, result, ctx.masterKey);
 		run.signal.throwIfAborted();
 		if (page.full) result.fullReadAt = ctx.now().toISOString();
 		else retainFullRead(result, state.lastReceive);

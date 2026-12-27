@@ -372,7 +372,9 @@ export function incomingChanges(
 	let local = false;
 	const reverse: Fields = {};
 	for (const key of fieldNames) {
-		const prior = readAgreement(key, saved[key]);
+		const prior =
+			readAgreement(key, saved[key]) ??
+			mapped.agreedRows(key, saved[key], snapshot(remote, key, groups))?.prior;
 		if (!prior) continue;
 		const original =
 			key !== "memberships" && prior.language && prior.language !== mapped.language

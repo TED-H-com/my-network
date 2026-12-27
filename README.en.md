@@ -162,7 +162,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   When you undo a contact merge, later titles, contact details and card links stay with the contact you kept. This includes translations and phone extensions added to existing entries. The other contact gets the original values back. Undo leaves changed or recreated card links and later card assignments in place and tells you what stayed. If a later role merge used any of these records, undo the indicated role merge first.
   Undo keeps tags you added back, renewed face rejections and your newer choice of profile. It removes only the note added by that merge. If you edited the combined note, undo leaves it intact and asks you to check it.
   For merges made before the upgrade, undo removes identifiable copies of tags and face rejections. It keeps and lists any whose origin is uncertain.
-  Permanent deletion clears the contact’s private data from shared merge history and Review, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
+  Undo updates the stored department in open title questions. Questions about cards that stayed with the contact you kept stay with those cards.
+  Permanent deletion clears the contact’s private data from shared merge history and Review, including answered questions, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
   You can still undo other merges. If deletion removed a field’s previous value, undo leaves that field unchanged and asks you to check it.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
   Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
@@ -415,8 +416,12 @@ finish before answering again, undoing the merge or permanently deleting the peo
 is uncertain, send again or answer the question in Review to check whether the contact is gone.
 If you stopped sending a contact, merging and undoing keep that choice. You won’t be asked to delete it.
 
-Undo restores unanswered Google questions that still apply, including **Decide later**. If you recreated
-an inherited Google contact, the new contact stays with the person you kept. The next send asks what to
+Undo restores unanswered Google questions that still apply, including **Decide later**. It closes send and receive
+questions that show merged values. The next send or receive asks again if needed.
+If you then permanently delete the other contact, the next send replaces an unchanged merged note in Google
+with the remaining contact’s note. If you edited the note in Google, Review asks before replacing it.
+
+If you recreated an inherited Google contact, the new contact stays with the person you kept. The next send asks what to
 do about the restored person’s missing contact before creating anything for them.
 
 A contact stays linked when its Google resource name changes. If several people share one Google contact,
