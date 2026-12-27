@@ -101,10 +101,18 @@ export interface OrganizationMergeRecord {
 	identityIds: string[];
 }
 
+// The starting person counts as the first of the 50 records we may inspect.
+export const mergeChainLimit = 50;
+
+export function checkMergeDepth(edges: number) {
+	if (edges >= mergeChainLimit) throw new AppError("internal", "Merge chain does not end");
+}
+
 /** The record a person id stands for today: follows merges to the one that was kept. */
 export async function currentPersonId(db: Queryable, personId: string): Promise<string> {
 	let id = personId;
-	for (let hops = 0; hops < 50; hops++) {
+	for (let hops = 0; ; hops++) {
+		checkMergeDepth(hops);
 		const row = await db
 			.selectFrom("person")
 			.select(["status", "merged_into"])
@@ -114,7 +122,6 @@ export async function currentPersonId(db: Queryable, personId: string): Promise<
 		if (row.status !== "merged" || row.merged_into === null) return id;
 		id = row.merged_into;
 	}
-	throw new AppError("internal", "Merge chain does not end");
 }
 
 async function loadPerson(db: Queryable, id: string): Promise<PersonTable> {

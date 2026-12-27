@@ -1,7 +1,7 @@
 import type { ExpressionBuilder } from "kysely";
 import { type ReviewPayloads, reviewSubject } from "../../shared/review.ts";
 import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
-import type { Database, GoogleLinkTable, Queryable } from "../db/schema.ts";
+import type { Database, GoogleLinkTable, PersonTable, Queryable } from "../db/schema.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
 import { closeReviewItems, openReviewItem, reviewPayload } from "../domain/review.ts";
 import { batchSize, type peopleApi, type Remote } from "./people.ts";
@@ -46,14 +46,16 @@ export async function readLinkedContacts(
 	return copies;
 }
 
-// Decide every destination against the same snapshot. In particular, opening
-// one shared question must not break a tie for the next link in this read.
+export function linkDestinations(copies: Map<string, Remote>) {
+	return groupBy([...copies], ([, remote]) => remote.resourceName);
+}
+
 export async function planGoogleLinks(
 	db: Queryable,
 	copies: Map<string, Remote>,
 	resuming?: string,
 ) {
-	const groups = groupBy([...copies], ([, remote]) => remote.resourceName);
+	const groups = linkDestinations(copies);
 	const names = [...copies.keys(), ...groups.keys()];
 	const rows = await inChunks(names, (part) =>
 		db
@@ -81,6 +83,19 @@ export async function planGoogleLinks(
 			if (row.person_id && reviewPayload(row, "google_deleted").mergedWith)
 				questions.add(row.person_id);
 	}
+	return linkOwnership(groups, byName, questions, resuming);
+}
+
+type Owner = Link & Pick<GoogleLinkTable, "deleted_in_google"> & Pick<PersonTable, "status">;
+
+// Decide every destination against the same snapshot. In particular, opening
+// one shared question must not break a tie for the next link in this read.
+export function linkOwnership(
+	groups: ReturnType<typeof linkDestinations>,
+	byName: ReadonlyMap<string, Owner>,
+	questions: Set<string>,
+	resuming?: string,
+) {
 	const active = new Map<string, Link>();
 	const shared = new Map<string, Other>();
 	const extras = new Set<string>();

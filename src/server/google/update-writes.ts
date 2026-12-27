@@ -1,0 +1,239 @@
+import { sql } from "kysely";
+import { newId } from "../../shared/ids.ts";
+import { type ReviewPayloads, reviewPayloadSchemas, reviewSubject } from "../../shared/review.ts";
+import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
+import type { Db, GoogleLinkTable, ReviewItemTable } from "../db/schema.ts";
+import { chunk, inChunks } from "../db/util.ts";
+import { closeReviewItems, type NewReviewItem } from "../domain/review.ts";
+
+// An answer can change only the payload (Decide later), close the question,
+// or advance the link. Read all three with ownership in the same statement.
+export async function readUpdateState(db: Db, names: string[]) {
+	const rows = await inChunks(names, (part) =>
+		db
+			.selectFrom("google_link")
+			.innerJoin("person", "person.id", "google_link.person_id")
+			.leftJoin("review_item as question", (join) =>
+				join
+					.onRef("question.person_id", "=", "person.id")
+					.on("question.kind", "in", GOOGLE_CONTACT_REVIEW_KINDS)
+					.on("question.status", "=", "open"),
+			)
+			.select([
+				"google_link.person_id",
+				"resource_name",
+				"deleted_in_google",
+				"person.status",
+				"etag",
+				"baseline_json",
+				"question.id as questionId",
+				"question.kind as kind",
+				"question.payload_json",
+				"question.resolution_json",
+			])
+			.where("resource_name", "in", part)
+			.execute(),
+	);
+	return new Map(rows.map((row) => [row.resource_name, row]));
+}
+
+export type UpdateState = Awaited<ReturnType<typeof readUpdateState>>;
+
+export type Confirmation = Pick<
+	GoogleLinkTable,
+	"person_id" | "resource_name" | "etag" | "baseline_json"
+>;
+
+// The resource name follows a merge during the Google write. Record what Google
+// accepted even on an inherited link, but only resolve the original person's reviews.
+// UPDATE (never INSERT) also leaves a deleted or renamed link alone.
+export async function confirmUpdates(tx: Db, at: string, updates: Confirmation[]) {
+	for (const part of chunk(updates, 300)) {
+		const owners = new Map(part.map((row) => [row.resource_name, row.person_id]));
+		const values = part.map(
+			(row) => sql`(${row.resource_name}, ${row.etag}, ${row.baseline_json})`,
+		);
+		const saved = await tx
+			.with(
+				"changes(resource, version, baseline)",
+				() =>
+					sql<{
+						resource: string;
+						version: string;
+						baseline: string;
+					}>`(values ${sql.join(values)})`,
+			)
+			.updateTable("google_link")
+			.from("changes")
+			.set((eb) => ({
+				etag: eb.ref("changes.version"),
+				baseline_json: eb.ref("changes.baseline"),
+				last_synced_at: at,
+				last_error: "",
+			}))
+			.whereRef("resource_name", "=", "changes.resource")
+			.returning(["person_id", "resource_name"])
+			.execute();
+		const ids = saved
+			.filter((row) => owners.get(row.resource_name) === row.person_id)
+			.map((row) => row.person_id);
+		await closeReviewItems(
+			tx,
+			at,
+			{ personId: ids, kind: GOOGLE_CONTACT_REVIEW_KINDS },
+			"resolved",
+			{ decision: "sent" },
+		);
+	}
+}
+
+// Google questions always reopen. Preserve the id on refresh and the original
+// creation time only while the same question stays open (as in askReviewItem).
+async function reopen(tx: Db, questions: ReviewItemTable[]) {
+	for (const part of chunk(questions, 90)) {
+		await tx
+			.insertInto("review_item")
+			.values(part)
+			.onConflict((c) =>
+				c.column("subject_key").doUpdateSet((eb) => ({
+					status: "open",
+					card_id: null,
+					person_id: eb.ref("excluded.person_id"),
+					payload_json: eb.ref("excluded.payload_json"),
+					resolution_json: null,
+					resolved_at: null,
+					created_at: eb
+						.case()
+						.when("review_item.status", "=", "open")
+						.then(eb.ref("review_item.created_at"))
+						.else(eb.ref("excluded.created_at"))
+						.end(),
+				})),
+			)
+			.execute();
+	}
+}
+
+type ContactQuestion = {
+	conflict?: ReviewPayloads["google_conflict"];
+	mergedWith?: ReviewPayloads["google_deleted"]["mergedWith"];
+};
+
+// Prepared before taking the writer lock. Apply only after rechecking every
+// affected link against the ownership snapshot used to build this batch.
+export class UpdateWrites {
+	readonly at: string;
+	readonly renames = new Map<string, string>();
+	readonly protectedMerges: string[] = [];
+	readonly gone: string[] = [];
+	readonly confirmed: Confirmation[] = [];
+	readonly failed: string[] = [];
+	readonly conflicts: string[] = [];
+	readonly deleted: string[] = [];
+	readonly shared: string[] = [];
+	readonly questions: ReviewItemTable[] = [];
+
+	constructor(at: string) {
+		this.at = at;
+	}
+
+	open(item: NewReviewItem<"google_conflict" | "google_deleted" | "google_merged">) {
+		this.questions.push({
+			id: newId(),
+			kind: item.kind,
+			status: "open",
+			card_id: null,
+			person_id: item.personId ?? null,
+			subject_key: item.subjectKey,
+			payload_json: JSON.stringify(reviewPayloadSchemas[item.kind].parse(item.payload)),
+			resolution_json: null,
+			created_at: this.at,
+			resolved_at: null,
+		});
+	}
+
+	ask(personId: string, resourceName: string, { conflict, mergedWith }: ContactQuestion = {}) {
+		if (conflict) {
+			this.conflicts.push(personId);
+			this.open({
+				kind: "google_conflict",
+				subjectKey: reviewSubject.googleConflict(personId),
+				personId,
+				payload: conflict,
+			});
+		} else {
+			(mergedWith ? this.shared : this.deleted).push(personId);
+			this.open({
+				kind: "google_deleted",
+				subjectKey: reviewSubject.googleDeleted(personId),
+				personId,
+				payload: { resourceName, mergedWith },
+			});
+		}
+	}
+
+	async apply(tx: Db) {
+		const at = this.at;
+		let reviewed = this.questions.some((row) => row.kind === "google_merged");
+		for (const subjectKey of chunk(this.protectedMerges)) {
+			if (await closeReviewItems(tx, at, { subjectKey }, "dismissed", { reason: "same_contact" }))
+				reviewed = true;
+		}
+		for (const part of chunk([...this.renames])) {
+			const values = part.map(([from, to]) => sql`(${from}, ${to})`);
+			const moved = await tx
+				.with(
+					"moves(old_name, new_name)",
+					() => sql<{ old_name: string; new_name: string }>`(values ${sql.join(values)})`,
+				)
+				.updateTable("google_link")
+				.from("moves")
+				.set((eb) => ({ resource_name: eb.ref("moves.new_name") }))
+				.whereRef("resource_name", "=", "moves.old_name")
+				.returning("person_id")
+				.execute();
+			await closeReviewItems(
+				tx,
+				at,
+				{ personId: moved.map((row) => row.person_id), kind: GOOGLE_CONTACT_REVIEW_KINDS },
+				"dismissed",
+				{ reason: "renamed" },
+			);
+		}
+		for (const ids of chunk(this.gone)) {
+			await tx.deleteFrom("google_link").where("person_id", "in", ids).execute();
+			if (
+				await closeReviewItems(
+					tx,
+					at,
+					{ subjectKey: ids.map(reviewSubject.googleMerged) },
+					"resolved",
+					{ reason: "gone" },
+				)
+			)
+				reviewed = true;
+		}
+		for (const [ids, last_error] of [
+			[this.conflicts, "conflict"],
+			[this.deleted, ""],
+			[this.failed, "upstream_failed"],
+		] as const) {
+			for (const part of chunk(ids))
+				await tx
+					.updateTable("google_link")
+					.set({ last_error })
+					.where("person_id", "in", part)
+					.execute();
+		}
+		for (const [ids, kind] of [
+			[this.conflicts, "google_deleted"],
+			[[...this.deleted, ...this.shared], "google_conflict"],
+		] as const) {
+			for (const personId of chunk(ids))
+				await closeReviewItems(tx, at, { personId, kind }, "dismissed", { reason: "superseded" });
+		}
+		await reopen(tx, this.questions);
+		await confirmUpdates(tx, at, this.confirmed);
+		return reviewed;
+	}
+}

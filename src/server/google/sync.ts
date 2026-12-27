@@ -1,8 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import type { ExpressionBuilder } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import { type GoogleResult, type GoogleSendAgain, googleBusyMessage } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
+import { reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
 import { GOOGLE_CONTACT_REVIEW_KINDS, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
@@ -17,7 +19,13 @@ import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease, exclusiveGoogle } from "./lease.ts";
-import { askGoogle, readLinkedContacts, reconcileGoogleLinks } from "./links.ts";
+import {
+	askGoogle,
+	linkDestinations,
+	linkOwnership,
+	readLinkedContacts,
+	reconcileGoogleLinks,
+} from "./links.ts";
 import {
 	type Attempt,
 	type BaselineChange,
@@ -29,9 +37,22 @@ import {
 	reviewData,
 	updateFields,
 } from "./mapping.ts";
-import { answerMerged, type MergedLink, mergedLinks, reviewMergedLinks } from "./merged.ts";
+import {
+	answerMerged,
+	type MergedLink,
+	mergedLinks,
+	readMergedState,
+	reviewMergedLinks,
+} from "./merged.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, peopleApi, type Remote } from "./people.ts";
+import {
+	type Confirmation,
+	confirmUpdates,
+	readUpdateState,
+	type UpdateState,
+	UpdateWrites,
+} from "./update-writes.ts";
 
 export { exclusiveGoogle };
 
@@ -124,6 +145,229 @@ async function writeUpdates(api: Api, ready: Parameters<Api["update"]>[0]) {
 	}
 }
 
+type Ready = Linked & Attempt & { remote: Remote };
+type Tried = Attempt & { etag: string };
+type Outcome = "conflicts" | "updated" | "unchanged" | "skipped" | "failed";
+
+function confirmation(
+	{ mapped, link }: Linked,
+	remote: Remote,
+	groups: ManagedGroups,
+	changed: BaselineChange[],
+): Confirmation {
+	return {
+		person_id: mapped.id,
+		resource_name: remote.resourceName,
+		etag: remote.etag,
+		baseline_json: baseline(mapped, remote, groups, link.baseline_json, changed),
+	};
+}
+
+interface UpdateRound {
+	at: string;
+	pending: Linked[];
+	remotes: Map<string, Remote>;
+	merged: MergedLink[];
+	groups: ManagedGroups;
+	region: Awaited<ReturnType<typeof defaultRegion>>;
+	attempted: Map<string, Tried>;
+	writesLeft: number;
+}
+
+function planContact(
+	item: Linked,
+	remote: Remote,
+	{ groups, region, attempted, writesLeft }: UpdateRound,
+	batch: UpdateWrites,
+): Ready | Outcome {
+	const previous = attempted.get(item.mapped.id);
+	const { link, mapped, question } = item;
+	const deferred =
+		question?.kind === "google_conflict" && reviewPayload(question, "google_conflict").deferred;
+	if (deferred && link.resource_name === remote.resourceName) return "skipped";
+	const plan = compare(
+		mapped,
+		remote,
+		groups,
+		link.baseline_json,
+		region,
+		deferred ? undefined : previous,
+	);
+	const { changed, conflicts, writes } = plan;
+	if (conflicts.length) {
+		batch.ask(mapped.id, remote.resourceName, {
+			conflict: { ...reviewData(mapped, remote, groups, plan), deferred: !!deferred },
+		});
+		return deferred ? "skipped" : "conflicts";
+	}
+	if (deferred) return "skipped";
+	if (!writes.size) {
+		if (changed.length || question || link.last_error)
+			batch.confirmed.push(confirmation(item, remote, groups, changed));
+		return changed.length ? "updated" : "unchanged";
+	}
+	if (previous?.etag === remote.etag || writesLeft === 0) {
+		batch.failed.push(mapped.id);
+		return "failed";
+	}
+	return {
+		...item,
+		link: { ...link, resource_name: remote.resourceName },
+		// A rename dismisses the old question before a refused write is retried.
+		question: link.resource_name === remote.resourceName ? question : undefined,
+		remote,
+		changed,
+		fields: updateFields(remote, writes),
+	};
+}
+
+function knownUpdates(pending: Linked[]) {
+	const known: UpdateState = new Map();
+	for (const {
+		link: { person_id, resource_name, deleted_in_google, etag, baseline_json },
+		question,
+	} of pending)
+		known.set(resource_name, {
+			person_id,
+			resource_name,
+			deleted_in_google,
+			status: "active",
+			etag,
+			baseline_json,
+			questionId: question?.id ?? null,
+			kind: question?.kind ?? null,
+			payload_json: question?.payload_json ?? null,
+			resolution_json: question?.resolution_json ?? null,
+		});
+	return known;
+}
+
+function sharedQuestions(links: UpdateState, hasSharedDestinations: boolean) {
+	const shared = new Set<string>();
+	if (hasSharedDestinations) {
+		for (const row of links.values()) {
+			if (
+				row.kind === "google_deleted" &&
+				row.payload_json &&
+				reviewPayload({ kind: row.kind, payload_json: row.payload_json }, "google_deleted")
+					.mergedWith
+			)
+				shared.add(row.person_id);
+		}
+	}
+	return shared;
+}
+
+function skipChanged<T extends { person_id: string }>(
+	stale: Set<string>,
+	before: Map<string, T>,
+	after: Map<string, T>,
+) {
+	for (const [key, row] of before)
+		if (!isDeepStrictEqual(row, after.get(key))) stale.add(row.person_id);
+}
+
+async function prepareUpdates(
+	ctx: AppContext,
+	round: UpdateRound,
+	result: GoogleResult,
+	sending: Set<string>,
+) {
+	const { at, pending, remotes, merged, groups } = round;
+	const destinations = linkDestinations(remotes);
+	const names = [
+		...pending.map(({ link }) => link.resource_name),
+		...remotes.keys(),
+		...destinations.keys(),
+	];
+	const read = async (db: Db) => ({
+		links: await readUpdateState(db, names),
+		merges: merged.length ? await readMergedState(db, merged) : null,
+	});
+	// In the usual case runSend already read all the owners. A rename can
+	// involve people outside this batch, and a merge may span several links.
+	const known = knownUpdates(pending);
+	let state =
+		merged.length || [...remotes].some(([name, copy]) => name !== copy.resourceName)
+			? await read(ctx.db)
+			: { links: known, merges: null };
+
+	// Replan ownership after a merge or undo, but never reuse an old comparison
+	// for a contact whose link or Review answer changed. Other contacts can finish.
+	// Ownership, shared questions, renames and merged reviews come from the current
+	// state on every pass, so only the comparisons need the stale set.
+	const stale = new Set<string>();
+	if (known !== state.links) skipChanged(stale, known, state.links);
+	for (;;) {
+		const shared = sharedQuestions(state.links, destinations.size < remotes.size);
+		const ownership = linkOwnership(destinations, state.links, shared);
+		const batch = new UpdateWrites(at);
+		for (const id of ownership.protectedMerges)
+			batch.protectedMerges.push(reviewSubject.googleMerged(id));
+		for (const [name, link] of ownership.active) {
+			const mergedWith = ownership.shared.get(name);
+			const remote = remotes.get(name);
+			if (mergedWith) batch.ask(link.person_id, name, { mergedWith });
+			else if (remote && name !== remote.resourceName) batch.renames.set(name, remote.resourceName);
+		}
+		if (state.merges)
+			reviewMergedLinks(batch, merged, state.merges, remotes, ownership.extras, groups);
+
+		const ready: Ready[] = [];
+		const done = new Map<string, Outcome>();
+		for (const item of pending) {
+			const { link, mapped, question } = item;
+			if (stale.has(mapped.id)) {
+				done.set(mapped.id, "skipped");
+				continue;
+			}
+			const name = link.resource_name;
+			const remote = remotes.get(name);
+			if (!remote) {
+				const deletion =
+					question?.kind === "google_deleted" && reviewPayload(question, "google_deleted");
+				const owner = state.links.get(name);
+				if (
+					owner?.person_id === mapped.id &&
+					owner.status === "active" &&
+					(!deletion || deletion.resourceName !== name || deletion.mergedWith)
+				)
+					batch.ask(mapped.id, name);
+				done.set(mapped.id, "conflicts");
+			} else if (ownership.active.get(name)?.person_id !== mapped.id) {
+				done.set(mapped.id, "skipped");
+			} else if (ownership.shared.has(name)) {
+				done.set(mapped.id, "conflicts");
+			} else {
+				const outcome = planContact(item, remote, round, batch);
+				if (typeof outcome === "string") done.set(mapped.id, outcome);
+				else ready.push(outcome);
+			}
+		}
+
+		// A merge, undo or archive may have raced the Google lookup. Replan
+		// outside the lock, with no counters or attempted writes to roll back.
+		const saved = await writeTransaction(ctx.db, async (tx) => {
+			const current = await read(tx);
+			currentGoogleLease()?.check();
+			if (!isDeepStrictEqual(state, current)) return current;
+			return batch.apply(tx);
+		});
+		if (typeof saved !== "boolean") {
+			skipChanged(stale, state.links, saved.links);
+			state = saved;
+			continue;
+		}
+		for (const [id, outcome] of done) {
+			result[outcome]++;
+			if (outcome === "failed") result.error = "upstream_failed";
+			sending.delete(id);
+		}
+		if (saved) ctx.events.publish({ type: "review" });
+		return ready;
+	}
+}
+
 async function updateBatch(
 	ctx: AppContext,
 	api: Api,
@@ -140,79 +384,14 @@ async function updateBatch(
 	// and an etag race go through exactly the same comparison as a fresh send.
 	let pending = items;
 	let writesLeft = 2;
-	const attempted = new Map<string, Attempt & { etag: string }>();
+	const attempted: Map<string, Tried> = new Map();
 	while (pending.length) {
-		const ready: (Linked & Attempt & { remote: Remote })[] = [];
-		const reviewed = await writeTransaction(ctx.db, async (tx) => {
-			const ownership = await reconcileGoogleLinks(tx, at, remotes);
-			const changedReviews = await reviewMergedLinks(
-				tx,
-				at,
-				merged,
-				remotes,
-				ownership.extras,
-				groups,
-			);
-			for (const item of pending) {
-				const { link, mapped, question } = item;
-				const name = link.resource_name;
-				const remote = remotes.get(name);
-				if (!remote) {
-					const deletion =
-						question?.kind === "google_deleted" && reviewPayload(question, "google_deleted");
-					if (!deletion || deletion.resourceName !== name || deletion.mergedWith)
-						await askGoogle(tx, at, link);
-					result.conflicts++;
-				} else if (ownership.active.get(name)?.person_id !== mapped.id) {
-					result.skipped++;
-				} else if (ownership.shared.has(name)) {
-					result.conflicts++;
-				} else if (
-					question?.kind === "google_conflict" &&
-					reviewPayload(question, "google_conflict").deferred
-				) {
-					if (name !== remote.resourceName) {
-						link.resource_name = remote.resourceName;
-						const plan = compare(mapped, remote, groups, link.baseline_json, region);
-						if (plan.conflicts.length)
-							await askGoogle(tx, at, link, {
-								conflict: { ...reviewData(mapped, remote, groups, plan), deferred: true },
-							});
-					}
-					result.skipped++;
-				} else {
-					link.resource_name = remote.resourceName;
-					const previous = attempted.get(mapped.id);
-					const plan = compare(mapped, remote, groups, link.baseline_json, region, previous);
-					const { changed, conflicts, writes } = plan;
-					if (conflicts.length) {
-						await askGoogle(tx, at, link, { conflict: reviewData(mapped, remote, groups, plan) });
-						result.conflicts++;
-					} else if (!writes.size) {
-						if (changed.length || question || link.last_error)
-							await updateLink(tx, at, item, remote, groups, changed);
-						if (changed.length) result.updated++;
-						else result.unchanged++;
-					} else if (previous?.etag === remote.etag || writesLeft === 0) {
-						await tx
-							.updateTable("google_link")
-							.set({ last_error: "upstream_failed" })
-							.where("resource_name", "=", link.resource_name)
-							.execute();
-						result.failed++;
-						result.error = "upstream_failed";
-					} else {
-						const fields = updateFields(remote, writes);
-						ready.push({ ...item, remote, changed, fields });
-						attempted.set(mapped.id, { etag: remote.etag, fields, changed });
-						continue;
-					}
-				}
-				sending.delete(mapped.id);
-			}
-			return changedReviews || ownership.dismissed > 0;
-		});
-		if (reviewed) ctx.events.publish({ type: "review" });
+		const ready = await prepareUpdates(
+			ctx,
+			{ at, pending, remotes, merged, groups, region, attempted, writesLeft },
+			result,
+			sending,
+		);
 		merged = [];
 		if (!ready.length) return;
 		const updated = await writeUpdates(api, ready);
@@ -220,18 +399,27 @@ async function updateBatch(
 		// A refused batch used a request but attempted no individual writes.
 		if (updated === null) attempted.clear();
 		pending = [];
-		await writeTransaction(ctx.db, async (tx) => {
-			for (const [index, item] of ready.entries()) {
-				const saved = updated?.[index];
-				if (saved?.resourceName !== item.remote.resourceName) {
-					pending.push(item);
-					continue;
-				}
-				await updateLink(tx, at, item, saved, groups, item.changed);
-				result.updated++;
-				sending.delete(item.mapped.id);
+		const confirmed: Confirmation[] = [];
+		for (const [index, item] of ready.entries()) {
+			const saved = updated?.[index];
+			if (saved?.resourceName !== item.remote.resourceName) {
+				pending.push(item);
+				if (updated)
+					attempted.set(item.mapped.id, {
+						etag: item.remote.etag,
+						fields: item.fields,
+						changed: item.changed,
+					});
+			} else {
+				confirmed.push(confirmation(item, saved, groups, item.changed));
 			}
-		});
+		}
+		// Google already accepted these mutations. Record them even if we lost the lease.
+		if (confirmed.length) {
+			await writeTransaction(ctx.db, (tx) => confirmUpdates(tx, at, confirmed));
+			result.updated += confirmed.length;
+			for (const row of confirmed) sending.delete(row.person_id);
+		}
 		if (pending.length)
 			remotes = await readLinkedContacts(
 				ctx.db,
