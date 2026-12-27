@@ -275,42 +275,14 @@ function OrganizationPicker({ patch, close }: { patch: PatchRole; close: () => v
 	);
 }
 
-export function RoleFields({
-	role,
-	n,
-	patch,
-	remove,
-}: {
-	role: IdentityEdit;
-	n: number;
-	patch: PatchRole;
-	remove: () => void;
-}) {
+type RoleSectionProps = { role: IdentityEdit; patch: PatchRole };
+
+function OrganizationFields({ role, patch }: RoleSectionProps) {
 	const t = useT();
 	const online = useOnline();
 	const [picker, show] = useState(false);
-	const label = t("people.role", { n });
 	return (
-		<Card as="section" aria-label={label} className="grid gap-4">
-			<div>
-				<SectionHeader
-					className="pb-0!"
-					title={label}
-					action={<Remove what={label} onRemove={remove} />}
-				/>
-				<div className="flex flex-wrap gap-x-6">
-					<Checkbox
-						label={t("people.primary")}
-						checked={role.isPrimary}
-						onCheckedChange={(isPrimary) => patch({ isPrimary })}
-					/>
-					<Checkbox
-						label={t("people.current")}
-						checked={role.isCurrent}
-						onCheckedChange={(isCurrent) => patch({ isCurrent })}
-					/>
-				</div>
-			</div>
+		<>
 			<div className="space-y-2">
 				<Button size="sm" variant="secondary" disabled={!online} onClick={() => show(true)}>
 					{t("people.pickOrg")}
@@ -343,69 +315,119 @@ export function RoleFields({
 				value={role.department}
 				change={(department) => patch({ department })}
 			/>
-			<div className="space-y-3">
-				{role.titles.map((row, i) => {
-					const change = (fields: Partial<typeof row>) =>
-						patch({ titles: replaceAt(role.titles, i, { ...row, ...fields }) });
-					return (
-						<div
-							key={row.id ?? `title-${i}`}
-							className="space-y-1 rounded-xl bg-surface-subtle p-3"
-						>
-							<Pair
-								label={t("people.title")}
-								value={row.title}
-								change={(title) => change({ title })}
-								required
+		</>
+	);
+}
+
+function RoleTitles({ role, patch }: RoleSectionProps) {
+	const t = useT();
+	return (
+		<div className="space-y-3">
+			{role.titles.map((row, i) => {
+				const change = (fields: Partial<typeof row>) =>
+					patch({ titles: replaceAt(role.titles, i, { ...row, ...fields }) });
+				return (
+					<div key={row.id ?? `title-${i}`} className="space-y-1 rounded-xl bg-surface-subtle p-3">
+						<Pair
+							label={t("people.title")}
+							value={row.title}
+							change={(title) => change({ title })}
+							required
+						/>
+						<div className="flex items-center justify-between">
+							<Checkbox
+								label={t("people.current")}
+								checked={row.isCurrent}
+								onCheckedChange={(isCurrent) => change({ isCurrent })}
 							/>
-							<div className="flex items-center justify-between">
-								<Checkbox
-									label={t("people.current")}
-									checked={row.isCurrent}
-									onCheckedChange={(isCurrent) => change({ isCurrent })}
-								/>
-								<Remove
-									what={t("people.title")}
-									onRemove={() => patch({ titles: replaceAt(role.titles, i, null) })}
-								/>
-							</div>
-							{row.id && row.isCurrent && (
-								<p className="text-sm text-ink-secondary">{t("people.history")}</p>
-							)}
+							<Remove
+								what={t("people.title")}
+								onRemove={() => patch({ titles: replaceAt(role.titles, i, null) })}
+							/>
 						</div>
-					);
-				})}
-				<Button
-					size="sm"
-					variant="secondary"
-					leadingIcon={Plus}
-					disabled={role.titles.length >= 50}
-					onClick={() => patch({ titles: [...role.titles, newTitle()] })}
-				>
-					{t("people.newTitle")}
-				</Button>
+						{row.id && row.isCurrent && (
+							<p className="text-sm text-ink-secondary">{t("people.history")}</p>
+						)}
+					</div>
+				);
+			})}
+			<Button
+				size="sm"
+				variant="secondary"
+				leadingIcon={Plus}
+				disabled={role.titles.length >= 50}
+				onClick={() => patch({ titles: [...role.titles, newTitle()] })}
+			>
+				{t("people.newTitle")}
+			</Button>
+		</div>
+	);
+}
+
+function RoleDatesAndNote({ role, patch }: RoleSectionProps) {
+	const t = useT();
+	return (
+		<MoreFields filled={!!(role.startDate || role.endDate || role.note)}>
+			<div className="grid gap-3 sm:grid-cols-2">
+				<DateField
+					label={t("people.start")}
+					value={role.startDate ?? ""}
+					onValueChange={(date) => patch({ startDate: date || null })}
+				/>
+				<DateField
+					label={t("people.end")}
+					value={role.endDate ?? ""}
+					onValueChange={(date) => patch({ endDate: date || null })}
+				/>
 			</div>
-			<MoreFields filled={!!(role.startDate || role.endDate || role.note)}>
-				<div className="grid gap-3 sm:grid-cols-2">
-					<DateField
-						label={t("people.start")}
-						value={role.startDate ?? ""}
-						onValueChange={(date) => patch({ startDate: date || null })}
+			<TextArea
+				rows={2}
+				label={t("people.roleNote")}
+				value={role.note}
+				maxLength={4000}
+				onValueChange={(note) => patch({ note })}
+			/>
+		</MoreFields>
+	);
+}
+
+export function RoleFields({
+	role,
+	n,
+	patch,
+	remove,
+}: {
+	role: IdentityEdit;
+	n: number;
+	patch: PatchRole;
+	remove: () => void;
+}) {
+	const t = useT();
+	const label = t("people.role", { n });
+	return (
+		<Card as="section" aria-label={label} className="grid gap-4">
+			<div>
+				<SectionHeader
+					className="pb-0!"
+					title={label}
+					action={<Remove what={label} onRemove={remove} />}
+				/>
+				<div className="flex flex-wrap gap-x-6">
+					<Checkbox
+						label={t("people.primary")}
+						checked={role.isPrimary}
+						onCheckedChange={(isPrimary) => patch({ isPrimary })}
 					/>
-					<DateField
-						label={t("people.end")}
-						value={role.endDate ?? ""}
-						onValueChange={(date) => patch({ endDate: date || null })}
+					<Checkbox
+						label={t("people.current")}
+						checked={role.isCurrent}
+						onCheckedChange={(isCurrent) => patch({ isCurrent })}
 					/>
 				</div>
-				<TextArea
-					rows={2}
-					label={t("people.roleNote")}
-					value={role.note}
-					maxLength={4000}
-					onValueChange={(note) => patch({ note })}
-				/>
-			</MoreFields>
+			</div>
+			<OrganizationFields role={role} patch={patch} />
+			<RoleTitles role={role} patch={patch} />
+			<RoleDatesAndNote role={role} patch={patch} />
 			<Contacts
 				label={t("people.roleContacts")}
 				rows={role.contacts}
