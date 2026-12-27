@@ -133,7 +133,7 @@ describe.skipIf(absent.length > 0)("YuNet and SFace on CPU", () => {
 			`30 detect + embed cycles RSS ${(before / 2 ** 20).toFixed(1)} -> ${(after / 2 ** 20).toFixed(1)} MiB (limit +128 MiB)\n`,
 		);
 		expect(after - before).toBeLessThan(128 * 2 ** 20);
-	});
+	}, 120_000); // 31 cycles take about 3 s alone and over 30 s beside three other full suites.
 
 	it.each(manifest)("finds $expectedFaces face(s) in $file", async ({ file, expectedFaces }) => {
 		const input = await photo(file);
