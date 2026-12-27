@@ -14,6 +14,7 @@ import { SEARCH_KEY_VERSION } from "../../src/server/db/search-fold.ts";
 import { schemaVersion } from "../../src/server/domain/backup.ts";
 import { latestDuplicateScan } from "../../src/server/domain/duplicate-scan.ts";
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
+import { mergePeople } from "../../src/server/domain/merge.ts";
 import { savePerson } from "../../src/server/domain/people.ts";
 import { FACE_MODEL_FILES, FACE_MODEL_ID } from "../../src/server/face/models.ts";
 import { faceCalibrationSchema } from "../../src/shared/api.ts";
@@ -509,6 +510,27 @@ describe("Google commands", () => {
 			error: "busy",
 			reason: "google_busy",
 			message,
+		});
+	});
+	it("counts open merged contacts in Google status text and JSON", async () => {
+		const env = await connectGoogle();
+		await seed();
+		await cli(["google", "send"], { env });
+		const runtime = await createRuntime(loadConfig(env, { dataDir: dir, faceModels: "off" }));
+		try {
+			const [kept, merged] = await runtime.ctx.db
+				.selectFrom("google_link")
+				.select("person_id")
+				.execute();
+			if (!kept || !merged) throw new Error("Expected two linked people");
+			await mergePeople(runtime.ctx, kept.person_id, merged.person_id, "owner");
+		} finally {
+			await runtime.close();
+		}
+		await cli(["google", "send"], { env });
+		expect((await cli(["google", "status"], { env })).stdout).toContain("Pending: 0  Conflicts: 1");
+		expect(JSON.parse((await cli(["google", "status", "--json"], { env })).stdout)).toMatchObject({
+			conflicts: 1,
 		});
 	});
 	it("counts stopped contacts and reports both send-again outcomes in text and JSON", async () => {

@@ -6,7 +6,7 @@ import { signedInApp, type TestClient } from "../../../test/helpers/http.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
-import { googleConflictSchema } from "../../shared/google.ts";
+import { googleConflictSchema, googleMergedSchema } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import { createApiToken } from "../auth/tokens.ts";
 import { restoreInstallationBackup, writeInstallationBackup } from "../domain/backup.ts";
@@ -2386,6 +2386,432 @@ describe("Google Contacts", () => {
 			entries: [{ givenName: "", familyName: "王小明 Al Wang" }],
 		});
 		expect(payload.google.name).toEqual({ entries: [{ givenName: "Else", familyName: "" }] });
+	});
+	describe("Extra Google contacts after a merge", () => {
+		const links = () =>
+			runtime.ctx.db.selectFrom("google_link").selectAll().orderBy("person_id").execute();
+		const questions = () =>
+			runtime.ctx.db
+				.selectFrom("review_item")
+				.selectAll()
+				.where("kind", "=", "google_merged")
+				.execute();
+		async function extra() {
+			const rows = await questions();
+			expect(rows).toHaveLength(1);
+			const row = rows[0];
+			if (!row) throw new Error("Missing merge question");
+			const payload = googleMergedSchema.parse(JSON.parse(row.payload_json));
+			const answer = (decision: "delete" | "keep" | "later") => ({
+				...post,
+				body: JSON.stringify({ action: "google_merged", decision, hash: payload.hash }),
+			});
+			const path = `/api/review/${row.id}/answer`;
+			return {
+				row,
+				payload,
+				answer,
+				path,
+				choose: (decision: "delete" | "keep" | "later") => client.request(path, answer(decision)),
+			};
+		}
+		async function merge() {
+			await connect();
+			await seed(2);
+			expect(await send()).toMatchObject({ created: 2 });
+			const [kept, merged] = await links();
+			if (!kept || !merged) throw new Error("Expected two links");
+			const { ctx } = runtime;
+			await mergePeople(ctx, kept.person_id, merged.person_id, "owner");
+			return { ctx, kept, merged, google: control().google };
+		}
+
+		it("batches the extra contact with the kept contact and keeps sending after Decide later", async () => {
+			const { ctx, kept, merged, google } = await merge();
+			const group = google.addGroup("Cycling");
+			const { person } = google.edit(merged.resource_name, {
+				phoneNumbers: [{ value: "555-0100", type: "Home", metadata: { primary: true } }],
+				organizations: [{ name: "North", startDate: { year: 2020, month: 8 } }],
+				biographies: [{ value: "Only in Google" }],
+				memberships: [{ contactGroupMembership: { contactGroupResourceName: group.resourceName } }],
+			});
+			await ctx.db
+				.updateTable("person")
+				.set({ note: "Here" })
+				.where("id", "=", kept.person_id)
+				.execute();
+			expect(await send()).toMatchObject({ updated: 1, skipped: 0 });
+			expect(calls("batchGet")).toHaveLength(1);
+			expect(google.contacts.get(kept.resource_name)?.biographies).toMatchObject([
+				{ value: "Here" },
+			]);
+			const { row, payload, choose } = await extra();
+			expect(row).toMatchObject({ person_id: kept.person_id, status: "open" });
+			expect(payload).toMatchObject({
+				mergedId: merged.person_id,
+				mergedName: "Contact 0",
+				resourceName: merged.resource_name,
+				etag: person.etag,
+				google: { notes: "Only in Google", labels: ["Cycling"] },
+			});
+			expect(payload.google.phones).toEqual({ entries: [{ value: "555-0100", type: "Home" }] });
+			expect(payload.google.organization).toEqual({
+				entries: [{ name: "North", startDate: { year: 2020, month: 8 } }],
+			});
+			expect((await status()).conflicts).toBe(1);
+			expect(await (await client.request("/api/review?kind=google")).json()).toMatchObject({
+				items: [{ id: row.id, kind: "google_merged" }],
+				counts: { google_merged: 1 },
+			});
+			expect((await choose("later")).status).toBe(200);
+			await ctx.db
+				.updateTable("person")
+				.set({ note: "Again" })
+				.where("id", "=", kept.person_id)
+				.execute();
+			expect(await send()).toMatchObject({ updated: 1, skipped: 0 });
+			expect(await extra()).toMatchObject({
+				row: { id: row.id, status: "open" },
+				payload: { deferred: true },
+			});
+			await undoMergePeople(ctx, merged.person_id, "owner");
+			expect((await extra()).row.status).toBe("dismissed");
+			expect((await choose("delete")).status).toBe(409);
+			expect(calls("deleteContact")).toHaveLength(0);
+		});
+
+		it("deletes only the extra contact, then undo creates exactly one new contact on the next send", async () => {
+			const { kept, merged, google } = await merge();
+			await send();
+			const { choose } = await extra();
+			expect((await choose("delete")).status).toBe(200);
+			expect(calls(":deleteContact")).toMatchObject([
+				{ method: "DELETE", path: `/v1/${merged.resource_name}:deleteContact` },
+			]);
+			expect([...google.contacts.keys()]).toEqual([kept.resource_name]);
+			expect(await links()).toEqual([kept]);
+			expect((await extra()).row).toMatchObject({
+				status: "resolved",
+				resolution_json: JSON.stringify({ decision: "delete" }),
+			});
+			expect(await send()).toMatchObject({ created: 0, unchanged: 1 });
+			expect((await status()).conflicts).toBe(0);
+			const undo = await client.request(`/api/people/${merged.person_id}/unmerge`, post);
+			expect(await undo.json()).toMatchObject({ googleContactDeleted: true });
+			expect(await send()).toMatchObject({ created: 1 });
+			expect(await send()).toMatchObject({ created: 0 });
+			expect(google.contacts.size).toBe(2);
+			expect((await links())[1]).toMatchObject({
+				person_id: merged.person_id,
+				resource_name: expect.not.stringMatching(merged.resource_name),
+			});
+		});
+
+		it("refreshes changed Google content and refuses the stale hash without deleting", async () => {
+			const { merged, google } = await merge();
+			await send();
+			const original = await extra();
+			const { person } = google.edit(merged.resource_name, {
+				biographies: [{ value: "New note" }],
+			});
+			expect((await original.choose("delete")).status).toBe(409);
+			const refreshed = await extra();
+			expect(refreshed.row).toMatchObject({ id: original.row.id, status: "open" });
+			expect(refreshed.payload).toMatchObject({ etag: person.etag, google: { notes: "New note" } });
+			expect(refreshed.payload.hash).not.toBe(original.payload.hash);
+			expect((await original.choose("delete")).status).toBe(409);
+			expect(calls("deleteContact")).toHaveLength(0);
+			expect(google.contacts.size).toBe(2);
+		});
+
+		it("resolves Delete without issuing DELETE when the extra contact is gone", async () => {
+			const { merged, google, kept } = await merge();
+			await send();
+			google.deleteContact(merged.resource_name);
+			expect((await (await extra()).choose("delete")).status).toBe(200);
+			expect(calls("deleteContact")).toHaveLength(0);
+			expect(await links()).toEqual([kept]);
+			expect((await extra()).row.status).toBe("resolved");
+		});
+
+		it("keeps the link without Google requests and restores normal sending on undo", async () => {
+			const { ctx, merged, google, kept } = await merge();
+			await send();
+			const before = control().requests.length;
+			expect((await (await extra()).choose("keep")).status).toBe(200);
+			expect(control().requests).toHaveLength(before);
+			expect(await links()).toEqual([kept, { ...merged, keep_after_merge: 1 }]);
+			const requests = vi.spyOn(globalThis, "fetch");
+			await send();
+			await send();
+			const reads = requests.mock.calls
+				.map(([input]) => String(input instanceof Request ? input.url : input))
+				.filter((url) => url.includes("people:batchGet"));
+			expect(reads).toHaveLength(2);
+			for (const url of reads)
+				expect(new URL(url).searchParams.getAll("resourceNames")).toEqual([kept.resource_name]);
+			requests.mockRestore();
+			expect((await status()).conflicts).toBe(0);
+			expect((await extra()).row.status).toBe("resolved");
+			await undoMergePeople(ctx, merged.person_id, "owner");
+			expect(await links()).toEqual([kept, merged]);
+			await ctx.db
+				.updateTable("person")
+				.set({ note: "Back" })
+				.where("id", "=", merged.person_id)
+				.execute();
+			expect(await send()).toMatchObject({ created: 0, updated: 1 });
+			expect(google.contacts.get(merged.resource_name)?.biographies).toMatchObject([
+				{ value: "Back" },
+			]);
+		});
+
+		it("moves a sole link without asking about an extra contact", async () => {
+			await connect();
+			await seed();
+			await send();
+			const only = await firstLink();
+			const { ctx } = runtime;
+			const kept = await savePerson(
+				ctx,
+				null,
+				{ edit: person({ latin: "Kept" }), baseUpdatedAt: null },
+				"owner",
+			);
+			await mergePeople(ctx, kept.id, only.person_id, "owner");
+			expect(await send()).toMatchObject({ created: 0, updated: 1 });
+			expect(await questions()).toEqual([]);
+			expect(await links()).toMatchObject([
+				{ person_id: kept.id, resource_name: only.resource_name },
+			]);
+		});
+
+		it("follows a merge chain only when the active destination is selected and dismisses detached questions on undo", async () => {
+			const { ctx, kept, merged } = await merge();
+			await seed();
+			await send();
+			const third = (await links()).find(
+				(row) => row.person_id !== merged.person_id && row.person_id !== kept.person_id,
+			);
+			if (!third) throw new Error("Expected third contact");
+			await mergePeople(ctx, third.person_id, kept.person_id, "owner");
+			const select = (tagIds: string[] | null) =>
+				writeSetting(ctx.db, ctx.now().toISOString(), "googleOptions", { tagIds, daily: false });
+			await select([newId()]);
+			await send();
+			expect((await status()).conflicts).toBe(0);
+			await select(null);
+			await send();
+			expect((await questions()).map((item) => [item.person_id, item.status])).toEqual([
+				[third.person_id, "open"],
+				[third.person_id, "open"],
+			]);
+			await undoMergePeople(ctx, kept.person_id, "owner");
+			expect((await status()).conflicts).toBe(0);
+			await send();
+			expect((await questions()).filter((item) => item.status === "open")).toMatchObject([
+				{ person_id: kept.person_id },
+			]);
+		});
+
+		it("checks stopped merged links and forgets only an explicit NOT_FOUND", async () => {
+			const { ctx, merged, kept, google } = await merge();
+			await ctx.db
+				.updateTable("google_link")
+				.set({ deleted_in_google: 1 })
+				.where("person_id", "=", merged.person_id)
+				.execute();
+			control().enqueue(
+				{},
+				{},
+				{ value: { responses: [{ person: google.contacts.get(kept.resource_name) }] } },
+			);
+			expect(await send()).toMatchObject({ error: "upstream_failed" });
+			expect(await links()).toHaveLength(2);
+			expect(await questions()).toEqual([]);
+			await send();
+			expect((await extra()).row.status).toBe("open");
+			google.deleteContact(merged.resource_name);
+			await send();
+			expect(await links()).toHaveLength(1);
+			expect((await status()).conflicts).toBe(0);
+		});
+
+		it("forgets an already missing extra contact without asking", async () => {
+			const { merged, kept, google } = await merge();
+			google.deleteContact(merged.resource_name);
+			await send();
+			expect(await questions()).toEqual([]);
+			expect(await links()).toEqual([kept]);
+		});
+
+		it("recognizes a renamed extra contact and deletes by the name Google returns", async () => {
+			const { merged, kept, google } = await merge();
+			const canonical = "people/renamed";
+			const renamed = google.edit(canonical, { ...google.contacts.get(merged.resource_name) });
+			google.deleteContact(merged.resource_name);
+			const response = { requestedResourceName: merged.resource_name, ...renamed };
+			control().enqueue(
+				{},
+				{},
+				{
+					value: {
+						responses: [
+							response,
+							{
+								requestedResourceName: kept.resource_name,
+								person: google.contacts.get(kept.resource_name),
+							},
+						],
+					},
+				},
+			);
+			await send();
+			const { payload, choose } = await extra();
+			expect(payload.resourceName).toBe(canonical);
+			const keptResponse = {
+				requestedResourceName: kept.resource_name,
+				person: google.contacts.get(kept.resource_name),
+			};
+			control().enqueue({}, { value: { responses: [response, keptResponse] } });
+			expect((await choose("delete")).status).toBe(200);
+			expect(calls("deleteContact")).toMatchObject([{ path: "/v1/people/renamed:deleteContact" }]);
+			expect(await links()).toEqual([kept]);
+		});
+
+		it("keeps a deferred merge question open when a separate conflict is resolved", async () => {
+			const { ctx, kept, google } = await merge();
+			await send();
+			const { choose } = await extra();
+			expect((await choose("later")).status).toBe(200);
+			google.edit(kept.resource_name, { biographies: [{ value: "Edited there" }] });
+			await ctx.db
+				.updateTable("person")
+				.set({ note: "Edited here" })
+				.where("id", "=", kept.person_id)
+				.execute();
+			expect(await send()).toMatchObject({ conflicts: 1 });
+			expect((await status()).conflicts).toBe(2);
+			const conflict = await question();
+			const { hash, etag } = googleConflictSchema.parse(JSON.parse(conflict.payload_json));
+			await answerReviewItem(
+				ctx,
+				conflict.id,
+				{ action: "google_conflict", decision: "send_mine", hash, etag },
+				"owner",
+			);
+			expect((await status()).conflicts).toBe(1);
+			expect(await extra()).toMatchObject({ payload: { deferred: true }, row: { status: "open" } });
+		});
+
+		it("dismisses an extra contact question if Google now returns the kept contact for both links", async () => {
+			const { merged, kept, google } = await merge();
+			await send();
+			const { choose } = await extra();
+			const responses = [kept, merged].map((link) => ({
+				requestedResourceName: link.resource_name,
+				person: google.contacts.get(kept.resource_name),
+			}));
+			control().enqueue({}, {}, { value: { responses } });
+			await send();
+			expect((await extra()).row.status).toBe("dismissed");
+			expect((await choose("delete")).status).toBe(409);
+			expect(calls("deleteContact")).toHaveLength(0);
+		});
+
+		it("never deletes the kept contact when Google now lists the extra contact as the kept one", async () => {
+			const { merged, kept, google } = await merge();
+			await send();
+			const { row, payload, choose } = await extra();
+			const person = { ...google.contacts.get(kept.resource_name), etag: payload.etag };
+			const responses = [merged, kept].map((link) => ({
+				requestedResourceName: link.resource_name,
+				person,
+			}));
+			control().enqueue({}, { value: { responses } });
+			expect((await choose("delete")).status).toBe(409);
+			expect(calls("deleteContact")).toHaveLength(0);
+			expect(google.contacts.has(kept.resource_name)).toBe(true);
+			expect((await extra()).row).toMatchObject({
+				id: row.id,
+				status: "dismissed",
+				resolution_json: JSON.stringify({ reason: "same_contact" }),
+			});
+			expect(await links()).toEqual([kept, merged]);
+		});
+
+		it("preserves the link on a failed delete and accepts an explicit NOT_FOUND during deletion", async () => {
+			const { merged, kept, google } = await merge();
+			await send();
+			const { choose } = await extra();
+			control().enqueue({}, {}, { status: 403 });
+			expect((await choose("delete")).ok).toBe(false);
+			expect(await links()).toEqual([kept, merged]);
+			expect((await extra()).row.status).toBe("open");
+			const responses = [merged, kept].map((link) => ({
+				requestedResourceName: link.resource_name,
+				person: google.contacts.get(link.resource_name),
+			}));
+			control().enqueue({}, { value: { responses } });
+			google.deleteContact(merged.resource_name);
+			expect((await choose("delete")).status).toBe(200);
+			expect(calls("deleteContact").map((r) => r.responseStatus)).toEqual([403, 404]);
+			expect(await links()).toEqual([kept]);
+		});
+
+		it("refuses deletion if the merge is undone during the Google lookup", async () => {
+			const { ctx, merged } = await merge();
+			await send();
+			const { choose } = await extra();
+			control().enqueue({}, { delayMs: 400 });
+			const pending = choose("delete");
+			await waitFor(() => calls("batchGet").length === 2);
+			await undoMergePeople(ctx, merged.person_id, "owner");
+			expect((await pending).status).toBe(409);
+			expect(calls("deleteContact")).toHaveLength(0);
+			expect(await links()).toHaveLength(2);
+		});
+
+		it("opens nothing when the merge is undone while Google answers the send's read", async () => {
+			const { ctx, merged } = await merge();
+			control().enqueue({}, {}, { delayMs: 400 });
+			const sending = send();
+			await waitFor(() => calls("batchGet").length === 1);
+			await undoMergePeople(ctx, merged.person_id, "owner");
+			await sending;
+			expect(await questions()).toEqual([]);
+			expect(await links()).toHaveLength(2);
+		});
+
+		it("rejects a write token and excludes sends throughout an owner answer", async () => {
+			const { ctx } = await merge();
+			await send();
+			const { choose, path, answer } = await extra();
+			const { token } = await createApiToken(ctx.db, ctx.now().toISOString(), {
+				name: "writer",
+				scope: "write",
+			});
+			expect(
+				(
+					await client.anonymous(path, {
+						...answer("delete"),
+						headers: { authorization: `Bearer ${token}` },
+					})
+				).status,
+			).toBe(403);
+			control().enqueue({}, {}, { delayMs: 400 });
+			const sending = send();
+			await waitFor(() => calls("batchGet").length === 2);
+			expect((await choose("keep")).status).toBe(503);
+			await sending;
+			control().enqueue({}, {}, { delayMs: 400 });
+			const deleting = choose("delete");
+			await waitFor(() => calls("deleteContact").length === 1);
+			const { id } = await queueSend(ctx);
+			await googleWorker(ctx).idle();
+			expect((await getJob(ctx.db, id)).status).toBe("queued");
+			expect((await deleting).status).toBe(200);
+		});
 	});
 	describe("Send again", () => {
 		const again = (personId: string, resourceName: string, options = {}) =>

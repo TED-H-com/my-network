@@ -44,7 +44,7 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 		access ??= await refreshGoogle(ctx, signal);
 		return access;
 	}
-	async function request(path: string, body?: Fields, method = "POST") {
+	async function request(path: string, body?: Fields, method = body ? "POST" : "GET") {
 		const bearer = await authenticate();
 		const create = path === "people:batchCreateContacts";
 		signal?.throwIfAborted();
@@ -53,11 +53,12 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 				endpoints(ctx).people + path,
 				{
 					headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-					...(body ? { method, body: JSON.stringify(body) } : {}),
+					method,
+					...(body ? { body: JSON.stringify(body) } : {}),
 				},
 				[token],
 				// Finish a mutation before releasing the worker lease. Reads can stop immediately.
-				body ? undefined : signal,
+				method === "GET" ? signal : undefined,
 				create,
 			);
 		try {
@@ -68,36 +69,39 @@ export function peopleApi(ctx: AppContext, signal?: AbortSignal) {
 			return send(access);
 		}
 	}
-	/** One entry per response: the contact, or null where Google answered NOT_FOUND. */
-	async function batchGet(names: string[]) {
+	// Match by requested name even when Google returns a new resource name. Missing
+	// or duplicate responses must never be mistaken for a deleted contact.
+	async function get(names: string[]) {
 		checkSize(names);
 		const params = new URLSearchParams({ personFields: readMask, sources: sources[0] });
 		for (const name of names) params.append("resourceNames", name);
 		const result = await request(`people:batchGet?${params}`);
-		if (!Array.isArray(result.responses)) malformed();
-		return asArray(result.responses).map((response) => {
+		const responses = asArray(result.responses);
+		if (responses.length !== names.length) malformed();
+		const remaining = new Set(names);
+		const people = new Map<string, Remote>();
+		for (const [index, response] of responses.entries()) {
 			const person = readPerson(response);
-			if (!person && asRecord(asRecord(response)?.status)?.code !== 5) malformed();
-			return person;
-		});
+			const row = asRecord(response);
+			const name =
+				asString(row?.requestedResourceName) ??
+				(person && remaining.has(person.resourceName) ? person.resourceName : names[index]);
+			if (!name || !remaining.delete(name)) malformed();
+			if (person) people.set(name, person);
+			else if (asRecord(row?.status)?.code !== 5) malformed();
+		}
+		return people;
 	}
 	return {
 		labels: googleLabels(ctx, request),
 		authenticate,
-		async get(names: string[]) {
-			const people = new Map<string, Remote>();
-			for (const person of await batchGet(names))
-				if (person) people.set(person.resourceName, person);
-			return people;
+		get,
+		async lookup(name: string): Promise<Remote | null> {
+			return (await get([name])).get(name) ?? null;
 		},
-		/**
-		 * Whether Google still has one contact. Only Google's explicit NOT_FOUND counts as gone: a
-		 * contact can come back under another resource name (`requestedResourceName` in the reference).
-		 */
-		async exists(name: string) {
-			const [person, ...rest] = await batchGet([name]);
-			if (person === undefined || rest.length) malformed();
-			return person !== null;
+		async deleteContact(name: string) {
+			if (!/^people\/[^/?#]+$/.test(name)) malformed();
+			await request(`${name}:deleteContact`, undefined, "DELETE");
 		},
 		async create(people: Fields[]) {
 			checkSize(people);

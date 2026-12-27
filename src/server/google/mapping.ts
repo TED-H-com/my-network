@@ -419,9 +419,21 @@ export function reviewData(
 	}
 	// Bind both the hidden carry-over and the actual proposal, including label names.
 	const labels = mapped.tagIds.map((id) => groups.byTag.get(id));
-	const hash = createHash("sha256")
+	const hash = reviewHash({ mapped, labels, copies, proposed, mine, google });
+	return {
+		resourceName: remote.resourceName,
+		etag: remote.etag,
+		hash,
+		mine,
+		google,
+		deferred: false,
+	};
+}
+
+function reviewHash(value: unknown) {
+	return createHash("sha256")
 		.update(
-			JSON.stringify({ mapped, labels, copies, proposed, mine, google }, (_, v: unknown) => {
+			JSON.stringify(value, (_, v: unknown) => {
 				const record = asRecord(v);
 				return record
 					? Object.fromEntries(
@@ -433,12 +445,39 @@ export function reviewData(
 			}),
 		)
 		.digest("hex");
-	return {
+}
+
+export function mergedReviewData(
+	keptId: string,
+	merged: { mergedId: string; mergedName: string; linkedResourceName: string },
+	remote: Remote,
+	groups: ManagedGroups,
+) {
+	const google: GoogleValues = {};
+	for (const key of fieldNames) {
+		const current = rows(remote, key);
+		if (!current.length) continue;
+		if (key === "memberships") {
+			const labels = current.flatMap((row) => groups.names.get(String(resource(row))) ?? []);
+			if (labels.length) google.labels = labels.sort();
+		} else if (
+			key === "biographies" &&
+			current.length === 1 &&
+			(!current[0]?.contentType || current[0].contentType === "TEXT_PLAIN")
+		) {
+			google.notes = String(current[0]?.value ?? "");
+		} else {
+			google[reviewKeys[key]] = { entries: current.map(full) };
+		}
+	}
+	const { mergedId, mergedName, linkedResourceName } = merged;
+	const data = {
+		mergedId,
+		mergedName,
+		linkedResourceName,
 		resourceName: remote.resourceName,
 		etag: remote.etag,
-		hash,
-		mine,
 		google,
-		deferred: false,
 	};
+	return { ...data, hash: reviewHash({ keptId, ...data }), deferred: false };
 }

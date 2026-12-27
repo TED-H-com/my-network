@@ -13,6 +13,7 @@ type Group = Label & { resourceName: string };
 type ListedGroup = Group & { etag: string; clientData: readonly unknown[] };
 
 export class ManagedGroups {
+	readonly names = new Map<string, string>();
 	readonly byTag = new Map<string, string>();
 	// Includes deleted and retired tags. Their memberships still belong to us.
 	readonly byResource = new Map<string, string>();
@@ -20,6 +21,7 @@ export class ManagedGroups {
 		for (const group of groups) this.add(group);
 	}
 	add({ name, resourceName, ids }: Group) {
+		this.names.set(resourceName, name);
 		if (ids.length) this.byResource.set(resourceName, name);
 		for (const id of ids) this.byTag.set(id, resourceName);
 	}

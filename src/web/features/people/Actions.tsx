@@ -155,7 +155,14 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 	const t = useT();
 	const confirm = useConfirm();
 	const online = useOnline();
-	const undo = useChange(() => peopleApi.unmerge(id));
+	const toast = useToast();
+	const undo = useChange(
+		() => peopleApi.unmerge(id),
+		(result) => {
+			if (result.googleContactDeleted)
+				toast.success(t("people.undoGoogleDeleted"), { durationMs: 12000 });
+		},
+	);
 	return (
 		<Card tinted className="space-y-4">
 			<p>

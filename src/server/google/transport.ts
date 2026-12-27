@@ -40,9 +40,21 @@ export function malformed(): never {
 	});
 }
 
+/** deleteContact answers with an empty message: no body, or an empty JSON object in any layout. */
+function emptyMessage(text: string) {
+	if (!text.trim()) return true;
+	try {
+		const value = asRecord(JSON.parse(text));
+		return value !== null && Object.keys(value).length === 0;
+	} catch {
+		return false;
+	}
+}
+
 function errorCode(error: unknown) {
 	if (error === "invalid_grant") return error;
 	const detail = asRecord(error);
+	if (detail?.status === "NOT_FOUND") return "NOT_FOUND";
 	const reasons = asArray(detail?.errors);
 	return detail?.status === "FAILED_PRECONDITION" ||
 		reasons.some((e) => asRecord(e)?.reason === "failedPrecondition")
@@ -75,6 +87,10 @@ export async function googleRequest(
 					: null,
 		async run({ signal }) {
 			const response = await fetch(url, { ...init, redirect: "error", signal });
+			if (init.method === "DELETE" && response.ok) {
+				if (emptyMessage(await response.text())) return {};
+				malformed();
+			}
 			const body = asRecord(await response.json().catch(() => null));
 			if (!response.ok) {
 				// Neither the service's message nor an arbitrary error code is safe to echo.

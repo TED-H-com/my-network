@@ -202,7 +202,7 @@ function parseJson(raw: Buffer): { ok: true; value: unknown } | { ok: false } {
 /** Puts a reply on the wire. False when the caller is no longer there to receive it. */
 function send(response: ServerResponse, reply: MockReply): boolean {
 	if (response.destroyed || response.writableEnded) return false;
-	const payload = Buffer.from(JSON.stringify(reply.body));
+	const payload = Buffer.from(JSON.stringify(reply.body) ?? "");
 	response.writeHead(reply.status, {
 		"content-type": "application/json",
 		"content-length": payload.byteLength,
@@ -385,7 +385,8 @@ export async function startMockUpstream(
 				"/v1/people:batchCreateContacts",
 				"/v1/people:batchUpdateContacts",
 			].includes(url.pathname) ||
-			url.pathname.startsWith("/v1/contactGroups/")
+			url.pathname.startsWith("/v1/contactGroups/") ||
+			/^\/v1\/people\/[^/]+:deleteContact$/.test(url.pathname)
 		) {
 			record.provider = "google";
 			record.operation = "google";

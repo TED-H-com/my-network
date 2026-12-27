@@ -755,6 +755,7 @@ export type MergeRequest = z.infer<typeof mergeRequestSchema>;
 export const mergeResultSchema = mergeRequestSchema.extend({
 	keptId: z.string(),
 	inheritedStoppedGoogleLink: z.literal(true).optional(),
+	googleContactDeleted: z.literal(true).optional(),
 });
 export type MergeResult = z.infer<typeof mergeResultSchema>;
 

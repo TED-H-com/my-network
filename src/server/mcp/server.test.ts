@@ -164,6 +164,7 @@ describe("address book MCP tools", () => {
 				person_id: wang.id,
 				resource_name: "people/c1",
 				deleted_in_google: 1,
+				keep_after_merge: 0,
 				etag: "v1",
 				baseline_json: "{}",
 				last_synced_at: ctx.now().toISOString(),
@@ -192,18 +193,33 @@ describe("address book MCP tools", () => {
 		});
 	});
 
-	it("lists a deleted Google contact in dashboard and Google question counts", async () => {
+	it("lists deleted and merged Google contacts in dashboard and Google question counts", async () => {
 		await openReviewItem(ctx.db, ctx.now().toISOString(), {
 			personId: wang.id,
 			kind: "google_deleted",
 			subjectKey: reviewSubject.googleDeleted(wang.id),
 			payload: { resourceName: "people/c1" },
 		});
+		await openReviewItem(ctx.db, ctx.now().toISOString(), {
+			personId: wang.id,
+			kind: "google_merged",
+			subjectKey: reviewSubject.googleMerged("merged"),
+			payload: {
+				mergedId: "merged",
+				mergedName: "David",
+				resourceName: "people/c2",
+				linkedResourceName: "people/c2",
+				etag: "v2",
+				hash: "question",
+				deferred: false,
+				google: { notes: "In Google" },
+			},
+		});
 		const client = await connect();
 		expect(await read(client, "get_dashboard")).toMatchObject({
-			review: { total: 1, byKind: { google_deleted: 1, google_conflict: 0 } },
+			review: { total: 2, byKind: { google_deleted: 1, google_conflict: 0, google_merged: 1 } },
 		});
-		expect(await read(client, "get_google_sync_status")).toMatchObject({ conflicts: 1 });
+		expect(await read(client, "get_google_sync_status")).toMatchObject({ conflicts: 2 });
 	});
 
 	it("returns the same monthly AI usage to a read client", async () => {
