@@ -79,6 +79,7 @@ import {
 	restoreReviews,
 	reviewPayload,
 } from "./review.ts";
+import { reconcilePairs } from "./review-pairs.ts";
 import { defaultRegion, readSetting, writeSetting } from "./settings.ts";
 
 /**
@@ -124,13 +125,7 @@ export function visitMergePerson(path: Set<string>, id: string) {
 
 /** The record a person id stands for today: follows merges to the one that was kept. */
 export async function currentPersonId(db: Queryable, personId: string): Promise<string> {
-	return (await personTarget(db, personId)).id;
-}
-
-// The last link identifies the merge that can change this endpoint next.
-async function personTarget(db: Queryable, personId: string) {
 	let id = personId;
-	let previous: string | undefined;
 	const path = new Set<string>();
 	for (;;) {
 		visitMergePerson(path, id);
@@ -140,8 +135,7 @@ async function personTarget(db: Queryable, personId: string) {
 			.where("id", "=", id)
 			.executeTakeFirst();
 		if (row === undefined) throw new AppError("not_found", "Person not found");
-		if (row.status !== "merged" || row.merged_into === null) return { id, previous };
-		previous = id;
+		if (row.status !== "merged" || row.merged_into === null) return id;
 		id = row.merged_into;
 	}
 }
@@ -1015,10 +1009,7 @@ export async function mergePeople(
 		const rejectedFaceIds = await copyFaceRejections(tx, pair, mergeId);
 
 		const inheritedGoogleLink = await inheritGoogleLink(tx, pair);
-		const reviewChanges = await moveReviews(tx, at, mergeId, mapping, keptId, question);
-		const reviewItemIds = reviewChanges
-			.filter((c) => c.after && c.before.person_id === mergedId)
-			.map((c) => c.before.id);
+		const reviewChanges = await moveReviews(tx, at, mergeId, mapping, keptId);
 		const roleReviewIds = await askAboutRoles(tx, at, keptId, plan);
 		const record: PersonMergeRecord = {
 			version: 1,
@@ -1030,7 +1021,7 @@ export async function mergePeople(
 			originals: await originalDetails(tx, moves, rows),
 			...media,
 			rejectedFaceIds,
-			reviewItemIds,
+			reviewItemIds: [],
 			reviewChanges,
 			roleReviewIds,
 			tagIds,
@@ -1057,6 +1048,15 @@ export async function mergePeople(
 		if (inheritedGoogleLink?.deleted_in_google) record.inheritedStoppedGoogleLink = true;
 		await writeMergedPeople(tx, record, kept, merged, at);
 		await checkMergeLimits(tx, keptId);
+		for (const change of await reconcilePairs(tx, at, {
+			...pair,
+			mergeId,
+			questionId: question?.id,
+		}))
+			reviewChanges.push(change);
+		record.reviewItemIds = reviewChanges
+			.filter((c) => c.after && c.before.person_id === mergedId)
+			.map((c) => c.before.id);
 		await logPersonMerge(tx, record, merged, actor, at, mergeId);
 		return { ...record, mergeId };
 	});
@@ -1996,10 +1996,6 @@ async function returnMediaAndReviews(
 		["card", without(record.cardIds, undo.skippedCardIds)],
 		["person_photo", without(record.photoIds, stayed.photoIds)],
 		["face", without(record.faceIds, stayed.faceIds)],
-		[
-			"review_item",
-			record.reviewChanges ? [] : without(record.reviewItemIds, stayed.reviewItemIds),
-		],
 	] as const;
 	for (const [table, ids] of back) {
 		for (const part of chunk(ids)) {
@@ -2010,6 +2006,23 @@ async function returnMediaAndReviews(
 				.where("person_id", "=", keptId)
 				.execute();
 		}
+	}
+	// v0.1.0 moved only person_id. Pair questions that can still move are
+	// reconciled after this. An answer stays with the contacts it names.
+	if (record.reviewChanges) return;
+	for (const part of chunk(without(record.reviewItemIds, stayed.reviewItemIds))) {
+		await tx
+			.updateTable("review_item")
+			.set({ person_id: mergedId })
+			.where("id", "in", part)
+			.where("person_id", "=", keptId)
+			.where((eb) =>
+				eb.or([
+					eb("subject_key", "not like", "duplicate_person:pair:%"),
+					eb("payload_json", "like", `%"${mergedId}"%`),
+				]),
+			)
+			.execute();
 	}
 }
 
@@ -2309,18 +2322,11 @@ export async function undoMergePeople(
 			record.reviewChanges ?? [],
 			record.mergeId,
 			changes.skippedCardIds,
-			{
-				...pair,
-				async endpoint(source) {
-					const { id, previous } = await personTarget(tx, source);
-					const last = previous && (await currentMerge(tx, previous, "merge"));
-					return { id, mergeId: last ? last.group_id : undefined };
-				},
-			},
 		);
 		await retireRoleQuestions(tx, at, record);
 		await reconcileTitleHistory(tx, record, changes, at);
 		const notices = await writeUnmergedPeople(tx, pair, kept, merged, record, at);
+		await reconcilePairs(tx, at, { ...pair, mergeId: record.mergeId, undo: true });
 		const deleted = await undoMergedGoogleContact(tx, record, at);
 		await logPersonUnmerge(tx, pair, actor, at, { ...changes, ...notices });
 		return {

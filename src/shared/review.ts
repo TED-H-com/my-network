@@ -57,6 +57,8 @@ const duplicatePersonPayloadSchema = z.discriminatedUnion("scope", [
 		personIds: z.tuple([z.string(), z.string()]),
 		reasons: z.array(z.enum(MATCH_REASONS)),
 		faceSimilarity: z.number().nullable(),
+		/** Ordered endpoints at creation. Older backups predate this field. */
+		originalPersonIds: z.tuple([z.string(), z.string()]).optional(),
 	}),
 ]);
 export type DuplicatePersonPayload = z.infer<typeof duplicatePersonPayloadSchema>;

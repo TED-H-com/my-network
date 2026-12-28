@@ -650,7 +650,7 @@ describe("undoing contact transfers", () => {
 		expect(reviewPayload(survivor, "title_history")).toEqual(payload);
 	});
 
-	it("respects a newer pair dismissal when the old opposite endpoint is already independent", async () => {
+	it("a pair displaced by a kept-separate answer reopens on its next pair when the other contact's merge is undone", async () => {
 		const a = await add("David Wang"),
 			b = await add("Ming Wang"),
 			d = await add("Da Ming"),
@@ -685,7 +685,12 @@ describe("undoing contact transfers", () => {
 			resolution_json: JSON.stringify({ replacementId: existing, mergeId: newer.mergeId }),
 		});
 		await undo(d);
-		expect(await question(id)).toEqual(closed);
+		expect(await question(id)).toMatchObject({
+			status: "open",
+			subject_key: reviewSubject.duplicatePair(f, d),
+			person_id: f,
+			resolution_json: null,
+		});
 		expect((await question(existing)).status).toBe("dismissed");
 	});
 });

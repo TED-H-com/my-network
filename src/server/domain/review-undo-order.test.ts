@@ -78,8 +78,8 @@ async function people() {
 	};
 }
 
-// Ann/Cal open, Ben/Dee answered different; merge Ann->Ben, Cal->Dee (closes
-// Ann/Cal by collision), Dee->Eve, then undo Ann (records the split only).
+// Ann/Cal open, Ben/Dee answered different; merge Ann->Ben, Cal->Dee (the
+// answer displaces Ann/Cal), Dee->Eve (it reopens on Ben/Eve), then undo Ann.
 async function split() {
 	const p = await people();
 	const id = await pair(p.a, p.c);
@@ -90,7 +90,7 @@ async function split() {
 	await merge(p.c, p.d);
 	await merge(p.d, p.e);
 	await undo(p.a);
-	expect((await state(id)).status).toBe("dismissed");
+	expect(await state(id)).toEqual(open(p.a, p.e));
 	return { ...p, id, other, decision };
 }
 
