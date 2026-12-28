@@ -216,7 +216,7 @@ test("review badge, dashboard filter and rejecting a duplicate", async ({
 	page,
 	installation: { api },
 }, info) => {
-	await duplicates(api);
+	const { first, second } = await duplicates(api);
 	await page.goto("/");
 	await expect(page.getByRole("link", { name: /可能是同一人/ })).toBeVisible();
 	if (info.project.name === "phone") await button(page, "更多").click();
@@ -227,10 +227,28 @@ test("review badge, dashboard filter and rejecting a duplicate", async ({
 	await expect(page.getByRole("combobox", { name: "問題類別" })).toHaveValue("duplicate_person");
 	await expect(page.getByText("pair@example.test")).toHaveCount(2);
 	await layout(page);
+	const answer = page.waitForRequest("**/api/review/*/answer");
 	await button(page, "不是同一人").click();
 	await accept(page);
+	expect((await answer).postDataJSON()).toEqual({
+		action: "different",
+		personIds: [first.id, second.id],
+	});
 	await clear(page);
 	expect((await dashboard(api)).review.total).toBe(0);
+});
+
+test("Review dismisses only the pair shown", async ({ page, installation: { api } }) => {
+	const { first, second } = await duplicates(api);
+	await page.goto("/review");
+	const answer = page.waitForRequest("**/api/review/*/answer");
+	await button(page, "略過並關閉").click();
+	await accept(page);
+	expect((await answer).postDataJSON()).toEqual({
+		action: "dismiss",
+		personIds: [first.id, second.id],
+	});
+	await clear(page);
 });
 
 test("review merges a pair, the merged id resolves to the kept contact and undo restores it", async ({
@@ -239,8 +257,14 @@ test("review merges a pair, the merged id resolves to the kept contact and undo 
 }) => {
 	const { first, second } = await duplicates(api);
 	await page.goto("/review");
+	const answer = page.waitForRequest("**/api/review/*/answer");
 	await button(page, "合併").click();
 	await accept(page, "合併");
+	expect((await answer).postDataJSON()).toEqual({
+		action: "merge",
+		keepPersonId: first.id,
+		personIds: [first.id, second.id],
+	});
 	await clear(page);
 	expect((await load(api, second.id)).id).toBe(first.id);
 	const merged = page.getByRole("link", { name: "已合併" });
@@ -851,7 +875,7 @@ test("organization undo explains why the keeper needs a name", async ({
 	await layout(page);
 });
 
-test("Review undo uses the actual absorbed contact after a duplicate is remapped", async ({
+test("Review refreshes a changed pair before retrying the merge and undoing it", async ({
 	page,
 	installation: { api },
 }) => {
@@ -860,12 +884,24 @@ test("Review undo uses the actual absorbed contact after a duplicate is remapped
 	// Keep the tab on its original question while another client merges the second contact.
 	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
 	await page.goto("/review");
-	const secondChoice = page.getByRole("radio", { name: /測試乙/ });
+	const secondChoice = page.getByRole("radio", { name: /Test Beta/ });
 	await expect(secondChoice).toBeVisible();
 	expect(
 		(await api.post(`/api/people/${keeper.id}/merge`, { data: { mergedId: second.id } })).ok(),
 	).toBeTruthy();
 	await expect(secondChoice).toBeVisible();
+	const refused = page.waitForResponse("**/api/review/*/answer");
+	await button(page, "合併").click();
+	await accept(page, "合併");
+	expect((await refused).status()).toBe(409);
+	await expect(page.getByText("資料已有變更，請先核對最新版本再試。")).toBeVisible();
+	await expect(page.getByRole("radio", { name: /New keeper/ })).toBeVisible();
+	await expect(secondChoice).toHaveCount(0);
+	await expect(page.getByRole("link", { name: /New keeper/ })).toHaveAttribute(
+		"href",
+		`/people/${keeper.id}`,
+	);
+	expect((await load(api, second.id)).id).toBe(keeper.id);
 	await button(page, "合併").click();
 	await accept(page, "合併");
 	await expect(page.getByRole("link", { name: "已合併" })).toHaveAttribute(

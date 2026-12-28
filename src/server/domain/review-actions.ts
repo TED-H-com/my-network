@@ -1,5 +1,6 @@
 import { AppError } from "../../shared/errors.ts";
 import { googleDeletedSchema } from "../../shared/google.ts";
+import { isId } from "../../shared/ids.ts";
 import type {
 	DuplicatePersonPayload,
 	FaceMatchPayload,
@@ -8,7 +9,7 @@ import type {
 import type { ReviewAnswer, ReviewAnswerResult, ReviewList } from "../../shared/review-answer.ts";
 import { isGoogleReview } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
-import type { Queryable, ReviewItemTable } from "../db/schema.ts";
+import type { Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
 import { inChunks } from "../db/util.ts";
 import { answerGoogle } from "../google/sync.ts";
 import { resolveTitleHistory, tagKey } from "./confirm.ts";
@@ -21,6 +22,7 @@ import {
 	getReviewRow,
 	listReviewItems,
 	type ReviewQuery,
+	reviewObject,
 	reviewPayload,
 	toReviewItem,
 } from "./review.ts";
@@ -45,10 +47,17 @@ export async function answerReviewItem(
 	answer: ReviewAnswer,
 	actor: string,
 ): Promise<ReviewAnswerResult> {
-	const at = ctx.now().toISOString();
 	const row = await getReviewRow(ctx.db, itemId);
+	// Preserve the read-to-write guard for callers without a pair. Recheck
+	// the question under the writer lock before making any decision.
+	if (row.kind === "duplicate_person")
+		return ctx.db
+			.transaction()
+			.execute((tx) => answerDuplicatePerson(tx, row, answer, actor, ctx.now().toISOString()));
 	if (row.status !== "open") throw new AppError("conflict", "This question is already answered");
 
+	const at = ctx.now().toISOString();
+	if (answer.personIds !== undefined) refusePersonIds();
 	if (isGoogleReview(row.kind)) {
 		if (actor !== "owner")
 			throw new AppError("forbidden", "Only the owner can answer Google questions.");
@@ -57,9 +66,7 @@ export async function answerReviewItem(
 		return finish(ctx.db, itemId, row.person_id);
 	}
 	if (answer.action === "dismiss") {
-		if (row.kind === "duplicate_person" && reviewPayload(row, row.kind).scope === "pair")
-			await keepSeparate(ctx.db, at, row, { by: actor });
-		else await closeReviewItems(ctx.db, at, { ids: [itemId] }, "dismissed", { by: actor });
+		await closeReviewItems(ctx.db, at, { ids: [itemId] }, "dismissed", { by: actor });
 		return finish(ctx.db, itemId, row.person_id);
 	}
 
@@ -81,8 +88,6 @@ export async function answerReviewItem(
 				"bad_request",
 				"Use the role merge preview to combine these roles, or dismiss to keep both.",
 			);
-		case "duplicate_person":
-			return answerDuplicatePerson(ctx, itemId, row, answer, actor, at);
 
 		case "face_match": {
 			if (answer.action !== "assign_face" && answer.action !== "reject_face")
@@ -133,10 +138,14 @@ export async function answerReviewItem(
 	}
 }
 
+function contactsChanged(): never {
+	throw new AppError("conflict", "These contacts changed. Reload before answering.");
+}
+
 // An answer belongs to the contacts shown. Once they are kept separate,
 // erasing a former source must not remove this decision about its keeper.
 async function keepSeparate(
-	db: Queryable,
+	db: Tx,
 	at: string,
 	row: ReviewItemTable,
 	resolution: { by: string } | { answer: "different" },
@@ -155,19 +164,69 @@ async function keepSeparate(
 		.where("status", "=", "open")
 		.where("payload_json", "=", row.payload_json)
 		.executeTakeFirst();
-	if (!result.numUpdatedRows)
-		throw new AppError("conflict", "These contacts changed. Reload before answering.");
+	if (!result.numUpdatedRows) contactsChanged();
+}
+
+function refusePersonIds(): never {
+	throw new AppError("bad_request", "personIds is only valid for a duplicate contact pair.");
+}
+
+// Older clients can start answering while a merge of these same contacts
+// is in flight. Report its winner without writing or offering another undo.
+async function closedDuplicate(
+	tx: Tx,
+	initial: ReviewItemTable,
+	row: ReviewItemTable,
+	answer: ReviewAnswer,
+): Promise<ReviewAnswerResult> {
+	if (
+		initial.status === "open" &&
+		!answer.personIds &&
+		reviewPayload(initial, "duplicate_person").scope === "pair"
+	) {
+		if (answer.action === "different" || answer.action === "dismiss") contactsChanged();
+		const resolution = reviewObject(row.resolution_json ?? "{}");
+		if (
+			answer.action === "merge" &&
+			row.status === "resolved" &&
+			resolution.answer === "merged" &&
+			row.payload_json === initial.payload_json &&
+			resolution.keptId === (await currentPersonId(tx, answer.keepPersonId))
+		)
+			return { item: toReviewItem(row), personId: resolution.keptId };
+	}
+	throw new AppError("conflict", "This question is already answered");
 }
 
 async function answerDuplicatePerson(
-	ctx: AppContext,
-	itemId: string,
-	row: ReviewItemTable,
+	tx: Tx,
+	initial: ReviewItemTable,
 	answer: ReviewAnswer,
 	actor: string,
 	at: string,
 ): Promise<ReviewAnswerResult> {
+	const itemId = initial.id;
+	const row = await getReviewRow(tx, itemId);
+	if (row.status !== "open") return closedDuplicate(tx, initial, row, answer);
 	const payload: DuplicatePersonPayload = reviewPayload(row, "duplicate_person");
+	if (answer.personIds !== undefined) {
+		if (payload.scope !== "pair") refusePersonIds();
+		const [a, b] = answer.personIds;
+		const [first, second] = payload.personIds;
+		if (!isId(a) || !isId(b) || !((a === first && b === second) || (a === second && b === first)))
+			contactsChanged();
+	}
+	if (
+		payload.scope === "pair" &&
+		initial.status === "open" &&
+		row.payload_json !== initial.payload_json
+	)
+		contactsChanged();
+	if (answer.action === "dismiss") {
+		if (payload.scope === "pair") await keepSeparate(tx, at, row, { by: actor });
+		else await closeReviewItems(tx, at, { ids: [itemId] }, "dismissed", { by: actor });
+		return finish(tx, itemId, row.person_id);
+	}
 	if (payload.scope === "card") {
 		// Whose card it is gets decided on the card itself, by confirming it.
 		throw new AppError(
@@ -177,32 +236,30 @@ async function answerDuplicatePerson(
 		);
 	}
 	if (answer.action === "different") {
-		await keepSeparate(ctx.db, at, row, { answer: "different" });
-		return finish(ctx.db, itemId, null);
+		await keepSeparate(tx, at, row, { answer: "different" });
+		return finish(tx, itemId, null);
 	}
 	if (answer.action !== "merge") refuse(row, answer.action);
 	// Either record may itself have been merged since the question was asked.
-	const [first, second] = await Promise.all(
-		payload.personIds.map((id) => currentPersonId(ctx.db, id)),
-	);
-	const keep = await currentPersonId(ctx.db, answer.keepPersonId);
+	const [first, second] = await Promise.all(payload.personIds.map((id) => currentPersonId(tx, id)));
+	const keep = await currentPersonId(tx, answer.keepPersonId);
 	if (first === undefined || second === undefined || (keep !== first && keep !== second)) {
 		throw new AppError("bad_request", "The record to keep must be one of the two in question");
 	}
 	if (first !== second) {
 		// `mergePeople` closes the pair's question itself, as part of the merge.
 		const { mergedId, keptId, mergeId } = await mergePeople(
-			ctx,
+			{ tx, at },
 			keep,
 			keep === first ? second : first,
 			actor,
 			row,
 		);
-		const result = await finish(ctx.db, itemId, keep);
+		const result = await finish(tx, itemId, keep);
 		return { ...result, keptId, mergedId, item: { ...result.item, mergeId } };
 	}
-	await closeReviewItems(ctx.db, at, { ids: [itemId] }, "resolved", { keptId: keep });
-	return finish(ctx.db, itemId, keep);
+	await closeReviewItems(tx, at, { ids: [itemId] }, "resolved", { keptId: keep });
+	return finish(tx, itemId, keep);
 }
 
 /** The people, faces and cards a page of questions mentions. */

@@ -235,6 +235,26 @@ async function targetsFor(db: Queryable, questions: Question[]) {
 	});
 }
 
+async function updatePair(
+	db: Queryable,
+	row: ReviewItemTable,
+	expectedKey: string,
+	update: Update | Pick<Update, "subject_key">,
+) {
+	const result = await db
+		.updateTable("review_item")
+		.set(update)
+		.where("id", "=", row.id)
+		.where("status", "=", row.status)
+		.where("subject_key", "=", expectedKey)
+		.where("person_id", row.person_id === null ? "is" : "=", row.person_id)
+		.where("payload_json", "=", row.payload_json)
+		.where("resolution_json", row.resolution_json === null ? "is" : "=", row.resolution_json)
+		.executeTakeFirst();
+	if (!result.numUpdatedRows)
+		throw new AppError("conflict", "A duplicate question changed. Reload before trying again.");
+}
+
 /** Called after the person redirect changes, inside the same transaction.
  * Only open moves go in the audit record. Undo computes the projection afresh. */
 export async function reconcilePairs(db: Queryable, at: string, operation: Operation) {
@@ -267,20 +287,20 @@ export async function reconcilePairs(db: Queryable, at: string, operation: Opera
 			updates.set(row, next);
 	}
 	// subject_key is unique even for closed rows. Vacate changing keys first.
+	const vacated = new Map<string, string>();
 	for (const [row, next] of updates) {
 		if (
 			row.subject_key !== next.subject_key &&
 			row.subject_key.startsWith("duplicate_person:pair:")
-		)
-			await db
-				.updateTable("review_item")
-				.set({ subject_key: `moving:${row.id}` })
-				.where("id", "=", row.id)
-				.execute();
+		) {
+			const moving = `moving:${row.id}`;
+			await updatePair(db, row, row.subject_key, { subject_key: moving });
+			vacated.set(row.id, moving);
+		}
 	}
 	const changes: ReviewChange[] = [];
 	for (const [before, next] of updates) {
-		await db.updateTable("review_item").set(next).where("id", "=", before.id).execute();
+		await updatePair(db, before, vacated.get(before.id) ?? before.subject_key, next);
 		if (before.status === "open" && !operation.undo) {
 			const { person_id, subject_key, payload_json } = next;
 			changes.push({

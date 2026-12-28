@@ -177,6 +177,10 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | GET | `/api/review` | read | 依狀態或類型列出待確認的問題與相關資料。 |
 | POST | `/api/review/:id/answer` | write | 回答待確認的問題。只有擁有者可回答 Google 問題。 |
 
+回答 `scope: "pair"` 的 `duplicate_person` 問題時，請在 `merge`、`different` 或 `dismiss` 的 `personIds` 欄位傳送 `payload.personIds` 中的兩個聯絡人 ID，順序不限。
+若配對的聯絡人已變更，伺服器會回傳 409 `conflict`，不會變更任何資料。
+若省略 `personIds`，回答會套用到該問題目前的兩位聯絡人。
+
 回答 `google_update` 時，請傳送問題的 `etag`、`hash` 和 `decision`（`take_google`、`keep_mine` 或 `later`）。`google_conflict` 也支援 `take_google`。
 
 回答 `action: "google_deleted"` 時，請傳送 `decision`（`stop` 或 `recreate`）與問題卡片上的 `resourceName`。
