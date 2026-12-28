@@ -45,7 +45,7 @@ export function evalCommand(program: Command) {
 				if (report.totals.failed)
 					throw new AppError(
 						"upstream_failed",
-						`${report.totals.failed} card readings failed. ${report.cases.find((c) => c.failure)?.failure ?? ""}`,
+						`${report.totals.failed} card ${report.totals.failed === 1 ? "reading" : "readings"} failed. ${report.cases.find((c) => c.failure)?.failure ?? ""}`,
 					);
 			});
 		});
