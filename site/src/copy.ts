@@ -378,8 +378,8 @@ export const privacy = [
 	[
 		pair("測試範圍", "What was tested"),
 		pair(
-			"AI 介接與 Google 聯絡人同步功能只用本機模擬服務測試。人臉比對使用兩組公有領域照片，分別為 33 張歷史肖像，以及美國聯邦政府提供的 46 張彩色官方肖像與活動照片。",
-			"We tested AI adapters and Google Contacts sync only with local simulators. We measured face matching on 33 historical portraits and 46 color photos from US federal sources. Both sets are public domain. The color set includes official portraits and event photos.",
+			"AI 介接與 Google 聯絡人同步功能只用本機模擬服務測試。人臉比對使用兩組公有領域照片，分別為 33 張歷史肖像，以及美國聯邦政府提供的 46 張彩色官方肖像與活動照片。無障礙以 WCAG 2.2 AA 為目標，用 Playwright 在 Chromium 的手機與桌機畫面、中英文介面檢查，尚未用實際的螢幕閱讀器、Firefox 或 Safari 測試。",
+			"We tested AI adapters and Google Contacts sync only with local simulators. We measured face matching on 33 historical portraits and 46 color photos from US federal sources. Both sets are public domain. The color set includes official portraits and event photos. Accessibility checks aim at WCAG 2.2 AA and run in Playwright on a Chromium phone and desktop in both languages. Real screen readers, Firefox and Safari have not been tested.",
 		),
 	],
 ] as const;
