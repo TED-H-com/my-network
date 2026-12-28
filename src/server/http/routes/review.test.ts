@@ -46,6 +46,57 @@ describe("review over HTTP", () => {
 			body: JSON.stringify(body),
 		});
 
+	it("checks the two listed IDs before accepting a duplicate answer", async () => {
+		const { ctx } = runtime;
+		const add = async (latin: string) => {
+			const edit = person({ latin });
+			return (await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner")).id;
+		};
+		const a = await add("Ann");
+		const b = await add("Dee");
+		const id = await openReviewItem(ctx.db, ctx.now().toISOString(), {
+			kind: "duplicate_person",
+			subjectKey: reviewSubject.duplicatePair(a, b),
+			personId: a,
+			payload: { scope: "pair", personIds: [a, b], reasons: ["email"], faceSimilarity: null },
+		});
+		expect.assert(id);
+		const different = (personIds: string[]) => answer(id, { action: "different", personIds });
+		for (const ids of [[a], [a, b, a]]) expect((await different(ids)).status).toBe(400);
+		for (const ids of [
+			[a, `${b}\0extra`],
+			[`${a} `, b],
+			[a, a],
+			["invalid", b],
+		]) {
+			const response = await different(ids);
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({
+				error: { code: "conflict", message: "These contacts changed. Reload before answering." },
+			});
+		}
+		const response = await different([a, b]);
+		expect(response.status).toBe(200);
+		expect(reviewAnswerResultSchema.parse(await response.json()).item).toMatchObject({
+			id,
+			status: "dismissed",
+			payload: { personIds: [a, b] },
+		});
+	});
+
+	it("refuses personIds on an unrelated question", async () => {
+		const { id, itemId } = await ask("Ann");
+		const { id: other } = await ask("Dee");
+		const response = await answer(itemId, { action: "dismiss", personIds: [id, other] });
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			error: { code: "bad_request", message: expect.stringContaining("personIds") },
+		});
+		const accept = await answer(itemId, { action: "accept_tags", tags, personIds: [id, other] });
+		expect(accept.status).toBe(400);
+		expect((await list("")).items).toHaveLength(2);
+	});
+
 	it("pages through questions with context, applies an answer once and updates counts", async () => {
 		const first = await ask("Bob");
 		const second = await ask("Jane");
