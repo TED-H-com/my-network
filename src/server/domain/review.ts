@@ -10,6 +10,8 @@ import {
 	type ReviewStatus,
 } from "../../shared/vocab.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
+import { currentMerge } from "./changelog.ts";
+import type { PersonMergeRecord } from "./merge-record.ts";
 
 /**
  * Storage of the questions the system asks the owner. What answering a question does lives with
@@ -475,9 +477,8 @@ async function undoPairEndpoint(
 		if (!other) return;
 		const later = await undo.endpoint(other);
 		if (later.mergeId !== resolution.mergeId) {
-			// A further merge moved the replacement, not this closed question.
-			// Remember the split on its pre-collapse pair without reopening it
-			// under a merge that has no undo snapshot for this question.
+			// A further merge moved the replacement. Save the split until
+			// restoreSplitPairs sees the original keeper return.
 			if (later.mergeId && resolution.replacementId) {
 				const split = replaceEndpoint(row, undo.keptId, undo.mergedId);
 				if (split)
@@ -489,6 +490,7 @@ async function undoPairEndpoint(
 			}
 			return;
 		}
+		if (resolution.replacementId) await rememberPairMoves(db, before, other, later.id);
 		return replaceEndpoint(before, other, later.id);
 	}
 	if (row.subject_key === (after ?? before).subject_key) return before;
@@ -542,6 +544,90 @@ async function restoreQuestion(
 		.execute();
 }
 
+/** While a pair was dismissed, later merges had no open question to move.
+ * Give each outstanding step its own reversible move. Keep the other side
+ * at its split ID so erasing a former keeper cannot erase this instruction. */
+async function rememberPairMoves(
+	db: Queryable,
+	original: ReviewItemTable,
+	source: string,
+	target: string,
+) {
+	let before = original;
+	const seen = new Set<string>();
+	while (source !== target && !seen.has(source)) {
+		seen.add(source);
+		const merge = await currentMerge(db, source, "merge");
+		if (!merge?.after_json) return;
+		const record = JSON.parse(merge.after_json) as PersonMergeRecord;
+		if (!record.reviewChanges) return;
+		const after = replaceEndpoint(before, source, record.keptId);
+		if (!after) return;
+		const changes = record.reviewChanges.filter((change) => change.before.id !== original.id);
+		changes.push({ before, after });
+		await db
+			.updateTable("change_log")
+			.set({ after_json: JSON.stringify({ ...record, reviewChanges: changes }) })
+			.where("id", "=", merge.id)
+			.execute();
+		source = record.keptId;
+		before = { ...before, ...after };
+	}
+}
+
+/** A split recorded during a collision still names the absorbed person.
+ * Revisit it when their keeper returns, or when undoing the closing merge
+ * itself on older data. The closing merge ID survives replacement erasure. */
+async function restoreSplitPairs(db: Queryable, at: string, undo: PersonUndo) {
+	const restored = new Set<string>();
+	const rows = await db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("kind", "=", "duplicate_person")
+		.where("status", "=", "dismissed")
+		.where("subject_key", "like", "replaced:%")
+		.orderBy("id")
+		.execute();
+	if (!rows.length) return restored;
+	const children = await db
+		.selectFrom("person")
+		.select("id")
+		.where("merged_into", "=", undo.mergedId)
+		.execute();
+	const returning = new Set(children.map(({ id }) => id));
+	for (const row of rows) {
+		const resolution = reviewObject(row.resolution_json ?? "{}");
+		if (typeof resolution.mergeId !== "string" || resolution.answer !== undefined) continue;
+		const { data: payload } = reviewPayloadSchemas.duplicate_person.safeParse(
+			reviewObject(row.payload_json),
+		);
+		if (payload?.scope !== "pair") continue;
+		const source = payload.personIds.find((id) => returning.has(id) || id === undo.mergedId);
+		if (!source) continue;
+		const closing = await currentMerge(db, source, "merge");
+		if (closing?.group_id !== resolution.mergeId) continue;
+		const [a, b] = payload.personIds;
+		const other = source === a ? b : a;
+		const endpoint = await undo.endpoint(other);
+		const before = {
+			...row,
+			status: "open" as const,
+			subject_key: reviewSubject.duplicatePair(a, b),
+			resolution_json: null,
+			resolved_at: null,
+		};
+		const moved = replaceEndpoint(before, source, undo.mergedId);
+		if (!moved) continue;
+		const target = replaceEndpoint({ ...before, ...moved }, other, endpoint.id);
+		if (!target) continue;
+		await rememberPairMoves(db, before, source, undo.mergedId);
+		await rememberPairMoves(db, before, other, endpoint.id);
+		await restoreQuestion(db, at, row, before, target, endpoint.mergeId ?? resolution.mergeId);
+		restored.add(row.id);
+	}
+	return restored;
+}
+
 export async function restoreReviews(
 	db: Queryable,
 	at: string,
@@ -550,7 +636,9 @@ export async function restoreReviews(
 	skipped: string[] = [],
 	undo?: PersonUndo,
 ) {
+	const restored = undo && (await restoreSplitPairs(db, at, undo));
 	for (const change of changes) {
+		if (restored?.has(change.before.id)) continue;
 		const { before, after } = change;
 		if (before.card_id && skipped.includes(before.card_id)) continue;
 		const row = await db
