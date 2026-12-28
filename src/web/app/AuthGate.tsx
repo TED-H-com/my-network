@@ -30,6 +30,7 @@ import { queryKeys } from "../data/keys.ts";
 import { clearBrowserData } from "../data/privacy.ts";
 import { gateRedirect, safeNext, sessionApi } from "../data/session.ts";
 import { useT } from "../i18n/index.tsx";
+import { pageHeading, useFocusOnChange } from "../ui/focus.ts";
 import { ErrorState, Spinner } from "../ui/index.ts";
 
 function Checking() {
@@ -192,8 +193,10 @@ export function AuthGate({ createOwner, children }: GateProps) {
 
 	const target = state === undefined ? null : gateRedirect(state, path, search);
 	const visible = signedIn === true && target === null;
+	const returningFromSignIn = useRef(false);
 	useLayoutEffect(() => {
 		if (!signedIn) {
+			if (signedIn === false && target === null) returningFromSignIn.current = true;
 			const title =
 				path === "/setup"
 					? t("auth.setupTitle")
@@ -216,6 +219,14 @@ export function AuthGate({ createOwner, children }: GateProps) {
 				setScreen({ path, search });
 		}
 	}, [target, visible, signedIn, path, search, entry, screen, t]);
+
+	// The shell can't observe a path change across sign-in, when it is hidden or unmounted.
+	const showingOwner = visible && screen !== null;
+	useFocusOnChange(showingOwner, () => {
+		if (!showingOwner || !returningFromSignIn.current) return null;
+		returningFromSignIn.current = false;
+		return document.activeElement === document.body ? pageHeading() : null;
+	});
 
 	if (session.isError && state === undefined) {
 		return (

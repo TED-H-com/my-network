@@ -238,10 +238,15 @@ function CaptureResult({ receipt, restart }: Pick<CaptureState, "receipt" | "res
 	);
 }
 
-function CaptureProgress({ index, step }: Pick<CaptureState, "index" | "step">) {
+function CaptureProgress({
+	index,
+	step,
+	receipt,
+}: Pick<CaptureState, "index" | "step" | "receipt">) {
 	const t = useT();
 	const heading = useRef<HTMLHeadingElement>(null);
-	useFocusOnChange(step, () => heading.current);
+	useFocusOnChange(receipt ? null : step, () => heading.current);
+	if (receipt) return null;
 	return (
 		<>
 			<div className="flex gap-1.5">
@@ -377,9 +382,9 @@ export default function Capture() {
 			/>
 			<Card className="space-y-5">
 				<CaptureResult receipt={receipt} restart={restart} />
+				<CaptureProgress index={capture.index} step={capture.step} receipt={receipt} />
 				{!receipt && (
 					<>
-						<CaptureProgress index={capture.index} step={capture.step} />
 						<CaptureStep capture={capture} />
 						<CaptureActions capture={capture} />
 					</>

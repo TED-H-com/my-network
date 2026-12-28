@@ -5,6 +5,7 @@ import { Link, useLocation } from "wouter";
 import type { UiLanguage } from "../../shared/vocab.ts";
 import { uploads } from "../data/uploads.ts";
 import { languageOptions, toHtmlLang, useLanguage, useT } from "../i18n/index.tsx";
+import { pageHeading, useFocusOnChange } from "../ui/focus.ts";
 import {
 	Badge,
 	Button,
@@ -87,10 +88,10 @@ interface ShellHeaderBarsProps {
 function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 	const t = useT();
 	const [location, setLocation] = useLocation();
-	const headerConfig = usePageHeaderSnapshot();
+	const headerConfig = usePageHeaderSnapshot(location);
 
 	const matchedRoute = findActiveDestination(location, destinations);
-	const fallbackTitle = matchedRoute !== undefined ? t(matchedRoute.titleKey) : t("app.name");
+	const fallbackTitle = matchedRoute !== undefined ? t(matchedRoute.titleKey) : t("notFound.title");
 	const resolvedTitle = headerConfig.title ?? fallbackTitle;
 
 	const searchRoute = activeRoutes.find((route) => route.path === "/search");
@@ -598,6 +599,13 @@ export function AppShell({
 	const t = useT();
 	const [location] = useLocation();
 	const activeCapture = useShellUploads();
+	// A persistent control can still have focus from the previous path. Only defer to
+	// focus placed by the destination itself, including autoFocus and step headings.
+	const focusedPath = useRef<string | null>(null);
+	useFocusOnChange(location, () => {
+		if (focusedPath.current === location && document.activeElement?.closest("main")) return null;
+		return pageHeading();
+	});
 	const activeRoutes = getActiveRoutes(destinations);
 	const primaryRoutes = getActivePrimaryRoutes(destinations);
 	const moreRoutes = getActiveMoreRoutes(destinations);
@@ -639,6 +647,9 @@ export function AppShell({
 					<main
 						id="main-content"
 						data-app-main
+						onFocusCapture={() => {
+							focusedPath.current = location;
+						}}
 						className={cx(
 							"mx-auto w-full max-w-5xl flex-1 px-page pt-5 md:pt-7 md:pb-12",
 							showMobileTabBar ? "pb-28" : "pb-10",
