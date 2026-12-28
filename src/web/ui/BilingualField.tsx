@@ -1,7 +1,7 @@
 import { type ChangeEvent, type ReactNode, useId, useState } from "react";
 import { type Bilingual, normalizeBilingualPlacement } from "../../shared/bilingual.ts";
 import { useT } from "../i18n/index.tsx";
-import { cx } from "./helpers.tsx";
+import { cx, fieldBorder } from "./helpers.tsx";
 
 export interface BilingualFieldProps {
 	readonly collapseLatin?: boolean;
@@ -49,7 +49,7 @@ function useBilingualField({
 		"text-base text-ink-primary placeholder:text-ink-tertiary",
 		"transition-colors focus:border-brand-500",
 		"disabled:bg-surface-subtle disabled:text-ink-tertiary disabled:cursor-not-allowed",
-		hasError ? "border-danger-600" : "border-hairline hover:border-hairline-strong",
+		hasError ? "border-danger-600" : fieldBorder,
 	);
 
 	const handleBlur = () => {

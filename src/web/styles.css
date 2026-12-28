@@ -20,6 +20,7 @@
 
 	--color-hairline: #e2e8f0;
 	--color-hairline-strong: #cbd5e1;
+	--color-control-border: #768396;
 
 	--color-success-50: #f0fdf4;
 	--color-success-200: #bbf7d0;
@@ -144,18 +145,18 @@ body {
 	margin-bottom: var(--safe-bottom);
 }
 
-@layer utilities {
-	@media (prefers-reduced-motion: reduce) {
-		html *,
-		html *::before,
-		html *::after {
-			animation-duration: 0.01ms;
-			animation-iteration-count: 1;
-			transition-duration: 0.01ms;
-			scroll-behavior: auto;
-		}
+/* Keep this unlayered so it takes precedence over Tailwind's animation utilities. */
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation: none;
+		transition-duration: 0.01ms;
+		scroll-behavior: auto;
 	}
+}
 
+@layer utilities {
 	@media print {
 		html,
 		html body {

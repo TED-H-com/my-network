@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, MoreHorizontal, Search } from "lucide-react";
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "wouter";
 import type { UiLanguage } from "../../shared/vocab.ts";
 import { uploads } from "../data/uploads.ts";
@@ -17,6 +17,7 @@ import {
 	Sheet,
 	useToast,
 } from "../ui/index.ts";
+import { ActiveCapture } from "./ActiveCapture.ts";
 import { BrandMark } from "./BrandMark.tsx";
 import { type PageBackTarget, PageHeaderProvider, usePageHeaderSnapshot } from "./PageHeader.tsx";
 
@@ -123,7 +124,7 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 						) : (
 							<BrandMark className="size-7" />
 						)}
-						<h1 className="m-0 truncate text-[21px] font-semibold leading-tight text-ink-primary">
+						<h1 className="m-0 wrap-anywhere text-[21px] font-semibold leading-tight text-ink-primary">
 							{resolvedTitle}
 						</h1>
 					</div>
@@ -149,7 +150,7 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 								onClick={() => setLanguage(nextLang)}
 								className={cx(
 									"inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--radius-control)]",
-									"border border-hairline bg-surface text-xs font-semibold text-ink-secondary",
+									"border border-control-border bg-surface text-xs font-semibold text-ink-secondary",
 									"hover:bg-surface-subtle hover:text-ink-primary transition-colors cursor-pointer",
 								)}
 							>
@@ -218,15 +219,19 @@ function WaitingUploads({ className }: { className?: string }) {
 }
 
 function useShellUploads() {
+	const activeCapture = useRef<string | undefined>(undefined);
 	const t = useT();
 	const client = useQueryClient();
 	const toast = useToast();
 
 	useEffect(
 		() =>
-			uploads.onSuccess(() => {
+			uploads.onSuccess((key) => {
 				void client.invalidateQueries();
-				toast.success(t("capture.uploaded"));
+				// The visible capture result already announces its own successful upload.
+				toast.success(
+					<span aria-hidden={activeCapture.current === key}>{t("capture.uploaded")}</span>,
+				);
 			}),
 		[client, t, toast],
 	);
@@ -240,6 +245,7 @@ function useShellUploads() {
 		[client, t, toast],
 	);
 	useEffect(() => uploads.start(), []);
+	return activeCapture;
 }
 
 function LanguageSelector() {
@@ -278,7 +284,7 @@ function SidebarLanguage() {
 					onClick={() => setLanguage(nextLang)}
 					className={cx(
 						"inline-flex size-11 items-center justify-center rounded-[var(--radius-control)]",
-						"border border-hairline bg-surface text-xs font-semibold text-ink-secondary",
+						"border border-control-border bg-surface text-xs font-semibold text-ink-secondary",
 						"hover:bg-surface-subtle hover:text-ink-primary transition-colors cursor-pointer",
 					)}
 				>
@@ -597,7 +603,7 @@ export function AppShell({
 }: AppShellProps) {
 	const t = useT();
 	const [location] = useLocation();
-	useShellUploads();
+	const activeCapture = useShellUploads();
 	const activeRoutes = getActiveRoutes(destinations);
 	const primaryRoutes = getActivePrimaryRoutes(destinations);
 	const moreRoutes = getActiveMoreRoutes(destinations);
@@ -644,7 +650,7 @@ export function AppShell({
 							showMobileTabBar ? "pb-28" : "pb-10",
 						)}
 					>
-						{children}
+						<ActiveCapture value={activeCapture}>{children}</ActiveCapture>
 					</main>
 				</div>
 

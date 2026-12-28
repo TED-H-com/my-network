@@ -256,7 +256,7 @@ export function Menu({
 					onKeyDown={triggerProps.onKeyDown}
 					className={cx(
 						"inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-control)]",
-						"border border-hairline bg-surface text-sm font-medium text-ink-primary",
+						"border border-control-border bg-surface text-sm font-medium text-ink-primary",
 						"transition-colors hover:bg-surface-subtle active:bg-surface-muted cursor-pointer",
 						triggerText !== undefined ? "px-3.5 py-2" : "w-11",
 					)}

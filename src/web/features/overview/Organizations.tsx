@@ -155,10 +155,7 @@ export function OrgResults({
 									href={pick ? undefined : `/organizations/${item.id}`}
 									onClick={pick ? () => pick(item) : undefined}
 									title={
-										<BilingualText
-											value={item.name}
-											className="whitespace-normal wrap-anywhere [&>span]:line-clamp-2"
-										/>
+										<BilingualText value={item.name} className="whitespace-normal wrap-anywhere" />
 									}
 									subtitle={<Badge>{t(`overview.org.${item.kind}`)}</Badge>}
 									trailing={t(item.personCount === 1 ? "overview.onePerson" : "overview.count", {

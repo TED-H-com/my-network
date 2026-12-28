@@ -55,7 +55,7 @@ export function Checkbox({
 						onCheckedChange?.(event.target.checked);
 					}}
 					className={cx(
-						"peer size-5 appearance-none rounded-md border border-hairline-strong bg-surface",
+						"peer size-5 appearance-none rounded-md border border-control-border bg-surface",
 						"transition-colors checked:border-brand-700 checked:bg-brand-700",
 						"indeterminate:border-brand-700 indeterminate:bg-brand-700",
 						"cursor-pointer disabled:cursor-not-allowed",

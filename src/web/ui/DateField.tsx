@@ -1,6 +1,6 @@
 import { type InputHTMLAttributes, type ReactNode, type Ref, useId } from "react";
 import { FormField } from "./FormField.tsx";
-import { cx } from "./helpers.tsx";
+import { cx, fieldBorder } from "./helpers.tsx";
 
 export interface DateFieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "type"> {
 	readonly ref?: Ref<HTMLInputElement> | undefined;
@@ -49,7 +49,7 @@ export function DateField({
 				"min-h-11 w-full rounded-[var(--radius-control)] border bg-surface px-3.5 py-2.5",
 				"text-base text-ink-primary transition-colors focus:border-brand-500",
 				"disabled:bg-surface-subtle disabled:text-ink-tertiary disabled:cursor-not-allowed",
-				hasError ? "border-danger-600" : "border-hairline hover:border-hairline-strong",
+				hasError ? "border-danger-600" : fieldBorder,
 				className,
 			)}
 			{...rest}

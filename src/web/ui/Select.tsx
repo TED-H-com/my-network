@@ -1,7 +1,7 @@
 import { ChevronDown } from "lucide-react";
 import { type ReactNode, type Ref, type SelectHTMLAttributes, useId } from "react";
 import { FormField } from "./FormField.tsx";
-import { cx } from "./helpers.tsx";
+import { cx, fieldBorder } from "./helpers.tsx";
 
 export interface SelectOption {
 	readonly value: string;
@@ -62,7 +62,7 @@ export function Select({
 					"py-2.5 pl-3.5 pr-10 text-base text-ink-primary",
 					"transition-colors focus:border-brand-500 cursor-pointer",
 					"disabled:bg-surface-subtle disabled:text-ink-tertiary disabled:cursor-not-allowed",
-					hasError ? "border-danger-600" : "border-hairline hover:border-hairline-strong",
+					hasError ? "border-danger-600" : fieldBorder,
 					className,
 				)}
 				{...rest}

@@ -9,7 +9,7 @@ import {
 	useState,
 } from "react";
 import { useT } from "../i18n/index.tsx";
-import { cx } from "./helpers.tsx";
+import { cx, fieldBorder } from "./helpers.tsx";
 
 export interface SearchInputProps
 	extends Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "defaultValue"> {
@@ -116,9 +116,10 @@ export function SearchInput({
 				onChange={(event) => updateValue(event.target.value)}
 				onKeyDown={handleKeyDown}
 				className={cx(
-					"min-h-11 w-full rounded-[var(--radius-control)] border border-hairline bg-surface",
+					"min-h-11 w-full rounded-[var(--radius-control)] border bg-surface",
 					"py-2.5 pl-10 pr-11 text-base text-ink-primary placeholder:text-ink-tertiary",
-					"transition-colors hover:border-hairline-strong focus:border-brand-500",
+					"transition-colors focus:border-brand-500",
+					fieldBorder,
 					"disabled:bg-surface-subtle disabled:text-ink-tertiary disabled:cursor-not-allowed",
 					"[&::-webkit-search-cancel-button]:hidden",
 				)}

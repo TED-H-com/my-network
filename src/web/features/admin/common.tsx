@@ -202,7 +202,7 @@ export function FileField({
 				/>
 				<label
 					htmlFor={id}
-					className="inline-flex min-h-11 items-center rounded-xl border border-hairline px-4 font-medium text-ink-primary cursor-pointer hover:bg-surface-subtle peer-disabled:opacity-55 peer-focus-visible:outline-2 peer-focus-visible:outline-brand-500"
+					className="inline-flex min-h-11 items-center rounded-xl border border-control-border px-4 font-medium text-ink-primary cursor-pointer hover:bg-surface-subtle peer-disabled:opacity-55 peer-focus-visible:outline-2 peer-focus-visible:outline-brand-500"
 				>
 					{t("admin.chooseFile")}
 				</label>
