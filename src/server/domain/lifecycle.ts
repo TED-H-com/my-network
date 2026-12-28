@@ -13,7 +13,7 @@ import { chunk, groupBy, inChunks } from "../db/util.ts";
 import { fieldNames } from "../google/fields.ts";
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { detachSharedLink } from "../google/links.ts";
-import { linkIdentity, readBaseline, redactAgreement } from "../google/mapping.ts";
+import { linkIdentity, readBaseline, reclaimReturned, redactAgreement } from "../google/mapping.ts";
 import { currentRoleMerges, mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
@@ -28,9 +28,9 @@ import {
 	type Transfer,
 	transferred,
 } from "./merge-values.ts";
-import { refreshPersonSearch } from "./people-read.ts";
+import { loadPersonDetails, refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems, reviewPayload } from "./review.ts";
-import { readSetting, writeSetting } from "./settings.ts";
+import { defaultRegion, readSetting, writeSetting } from "./settings.ts";
 
 /**
  * Hiding, restoring and permanently deleting people and cards.
@@ -632,7 +632,11 @@ async function eraseKeeperSnapshots(
 			.where("person_id", "=", id)
 			.executeTakeFirst();
 		if (link) {
-			const baseline_json = history.reduce((json, w) => w.cleanBaseline(json), link.baseline_json);
+			const [keeper] = await loadPersonDetails(db, [id]);
+			const live = keeper
+				? reclaimReturned(link.baseline_json, keeper, await defaultRegion(db))
+				: link.baseline_json;
+			const baseline_json = history.reduce((json, w) => w.cleanBaseline(json), live);
 			if (baseline_json !== link.baseline_json)
 				await db
 					.updateTable("google_link")

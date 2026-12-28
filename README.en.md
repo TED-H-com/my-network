@@ -433,7 +433,8 @@ Undo restores unanswered Google questions that still apply, including **Decide l
 that show the other contact’s details, including where a new work number would go. The next send or receive
 asks again if needed.
 
-Permanently deleting the other contact after undo preserves the last agreed values for the contact you kept.
+Permanently deleting the other contact after undo preserves the keeper’s last agreed values.
+If a note you took from Google may still contain the other contact’s words, only a comparison marker is kept for that note.
 Renaming the keeper or their organization does not prevent deletion from clearing copied details.
 Notes you send after undo keep their comparison history, even if they repeat the other contact’s words.
 If an older Google record lacks enough information to identify the source, Review may ask again.
