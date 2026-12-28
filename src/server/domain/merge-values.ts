@@ -1,8 +1,10 @@
 import { joinBilingual } from "../../shared/bilingual.ts";
 import type { GoogleOrigin, GoogleValues } from "../../shared/google.ts";
+import type { PersonDetail } from "../../shared/model.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
 import type { ReviewItemTable } from "../db/schema.ts";
 import { dialString } from "../export/content-line.ts";
+import { googleAccountPrefix, googleFields } from "../export/csv.ts";
 import { EXPORT_LABELS } from "../export/labels.ts";
 import { splitStructuredName } from "../export/vcard-writer.ts";
 import { type Field, type Fields, reviewKeys } from "../google/fields.ts";
@@ -50,6 +52,7 @@ export function transferred(record: PersonMergeRecord) {
 	]);
 	return {
 		roles: record.identities,
+		cardIds: record.cardIds,
 		titles: record.titles,
 		contactIds,
 		detailIds,
@@ -206,7 +209,12 @@ function projectedRoles(originals: PersonMergeRecord["originals"], data: Transfe
 		}
 		return false;
 	}
-	return { organizations, columns, inSummary };
+	const summaryParts = roles.flatMap(({ summary, fill }) => [
+		...summary,
+		fill?.start_date,
+		fill?.end_date,
+	]);
+	return { organizations, columns, inSummary, summaryParts, unknownTitle };
 }
 
 const roleLabels = new Set(
@@ -222,6 +230,7 @@ function projectedContacts(originals: PersonMergeRecord["originals"], data: Tran
 		data.roles.some((role) => data.ids.has(role.id) && !role.children);
 	const contacts = new Map<Field, Set<string>>();
 	const noteParts = new Set<string>();
+	const accountPrefixes = new Set<string>();
 	const fields = data.fields;
 	for (const part of [
 		fields.next_followup_note,
@@ -242,13 +251,19 @@ function projectedContacts(originals: PersonMergeRecord["originals"], data: Tran
 		else if (kind === "email") add("emailAddresses", value || normalized);
 		else if (kind === "website") add("urls", value || normalized);
 		else if (kind === "address") add("addresses", value, value_latin);
-		else noteParts.add(value || normalized);
+		else {
+			noteParts.add(value || normalized);
+			accountPrefixes.add(googleAccountPrefix(fields));
+		}
 	}
-	return { fields, unknownContacts, contacts, noteParts };
+	return { fields, unknownContacts, contacts, noteParts, accountPrefixes };
 }
 
 function googleMatchers(originals: PersonMergeRecord["originals"], data: Transfer) {
-	const { fields, unknownContacts, contacts, noteParts } = projectedContacts(originals, data);
+	const { fields, unknownContacts, contacts, noteParts, accountPrefixes } = projectedContacts(
+		originals,
+		data,
+	);
 	const roles = projectedRoles(originals, data);
 	const names = [fields.name_local, fields.name_latin].flatMap((name) =>
 		name ? [splitStructuredName(name)] : [],
@@ -309,16 +324,81 @@ function googleMatchers(originals: PersonMergeRecord["originals"], data: Transfe
 			)
 		);
 	}
-	return { roles, matches, columns };
+	return { roles, matches, columns, noteParts, accountPrefixes, unknownContacts };
 }
 
 // Withhold the whole Google note if any word of the contribution
 // survives. A completely disjoint replacement can keep its history.
 const words = new Intl.Segmenter("zh-TW", { granularity: "word" });
-function noteWords(note: string) {
-	return Array.from(words.segment(note.normalize("NFKC").toLowerCase()))
+function foldNote(note: string) {
+	return note.normalize("NFKC").toLowerCase();
+}
+function noteWords(folded: string) {
+	return Array.from(words.segment(folded))
 		.filter((part) => part.isWordLike)
 		.map((part) => part.segment);
+}
+
+function noteMatcher(
+	data: Transfer,
+	{ roles, noteParts, accountPrefixes, unknownContacts }: ReturnType<typeof googleMatchers>,
+	keeper?: PersonDetail,
+) {
+	// Whole roles and cards moved by ID. Their remarks and dates aren't
+	// snapshotted, so even a fragment without its heading may be theirs.
+	if (
+		unknownContacts ||
+		roles.unknownTitle ||
+		data.roles.some(({ id }) => data.ids.has(id)) ||
+		data.cardIds.some((id) => data.ids.has(id))
+	)
+		return () => true;
+
+	const parts = [data.note, ...noteParts, ...accountPrefixes, ...roles.summaryParts];
+	const prefixes = [...accountPrefixes];
+	for (const labels of Object.values(EXPORT_LABELS)) {
+		if (data.fields.next_followup_note) prefixes.push(`${labels.followupNote}:`);
+		if (data.fields.next_followup_date) prefixes.push(`${labels.nextFollowup}:`);
+		if (data.fields.last_contacted_date) prefixes.push(`${labels.lastContacted}:`);
+		if (roles.summaryParts.length)
+			for (const label of [
+				labels.primaryRole,
+				labels.otherRole,
+				labels.pastRole,
+				labels.department,
+				labels.title,
+				labels.pastTitle,
+				labels.note,
+				labels.period,
+			])
+				prefixes.push(`${label}:`);
+	}
+	const headings = prefixes.map(foldNote);
+	const original = new Set<string>();
+	for (const part of parts) {
+		if (!part) continue;
+		const tokens = noteWords(foldNote(part));
+		if (!tokens.length) return () => true;
+		for (const word of tokens) original.add(word);
+	}
+	if (!original.size && !prefixes.length) return () => false;
+
+	// Only an exact line still exported by the keeper establishes ownership.
+	// A new handle under a shared prefix could belong to either person.
+	const own = new Set(
+		keeper && accountPrefixes.size
+			? googleFields(keeper, "local", EXPORT_LABELS["zh-TW"]).accounts
+			: [],
+	);
+	return (value: string) =>
+		value.split(/\r\n?|\n/).some((line) => {
+			if (own.has(line)) return false;
+			const text = foldNote(line.trimStart());
+			return (
+				headings.some((prefix) => text.startsWith(prefix)) ||
+				noteWords(text).some((word) => original.has(word))
+			);
+		});
 }
 
 export function projectedValues(
@@ -326,23 +406,21 @@ export function projectedValues(
 	data: Transfer,
 	start: string,
 	end?: string,
+	keeper?: PersonDetail,
 ) {
 	const inWindow = (written?: string) => !written || (start < written && (!end || written < end));
-	const { roles, matches, columns } = googleMatchers(originals, data);
-	let contribution: Set<string> | undefined;
+	const matchers = googleMatchers(originals, data);
+	const { roles, matches, columns } = matchers;
+	let overlaps: ReturnType<typeof noteMatcher> | undefined;
 	function overlapsNote(note: GoogleValues["notes"]) {
-		if (!data.note || !note) return false;
-		contribution ??= new Set(noteWords(data.note));
-		const original = contribution;
+		if (!note) return false;
+		overlaps ??= noteMatcher(data, matchers, keeper);
+		const check = overlaps;
 		const rows =
 			typeof note === "string"
 				? [{ value: note }]
 				: [...(note.entries ?? []), ...(note.added ?? []), ...(note.removed ?? [])];
-		return rows.some(
-			({ value }) =>
-				typeof value === "string" &&
-				(!original.size || noteWords(value).some((word) => original.has(word))),
-		);
+		return rows.some(({ value }) => typeof value === "string" && check(value));
 	}
 	return {
 		inWindow,
@@ -382,12 +460,11 @@ export function projectedValues(
 					return true;
 				const prior = agreements?.[key];
 				if (!inWindow(prior?.written)) return false;
-				// A Take records only the earlier Google write revision. Both
-				// sides of a later comparison can now contain edited text.
+				// Google can edit the first comparison's remote side. After a
+				// Take, both sides can carry edits to that same Google revision.
 				if (
 					key === "notes" &&
 					prior?.written &&
-					prior.noteLength === undefined &&
 					[...before, ...remote].some((side) => overlapsNote(side?.notes))
 				)
 					return true;

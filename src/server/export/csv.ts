@@ -250,6 +250,10 @@ function googleNotes(person: PersonDetail, labels: ExportLabels) {
 type GoogleGroup = (typeof GOOGLE_HEADERS.groups)[number]["key"];
 type Entry = { contactId: string; label: string; value: string };
 
+export function googleAccountPrefix({ kind, label }: Pick<Contact, "kind" | "label">) {
+	return `${kind}${label ? ` (${label})` : ""}:`;
+}
+
 export function googleFields(person: PersonDetail, prefer: keyof Bilingual, labels: ExportLabels) {
 	// Google shows one name, one organisation and one title: each holds both scripts side by side.
 	const [family, given, middle, prefix, suffix] = addressBookName(person.name, prefer);
@@ -298,7 +302,7 @@ export function googleFields(person: PersonDetail, prefer: keyof Bilingual, labe
 				groups.Website.push({ contactId: c.id, label, value });
 				break;
 			default:
-				accounts.push(`${c.kind}${c.label ? ` (${c.label})` : ""}: ${value}`);
+				accounts.push(`${googleAccountPrefix(c)} ${value}`);
 		}
 	}
 	const notes = [googleNotes(person, labels), accounts.join("\n")].filter(Boolean).join("\n\n");
@@ -315,6 +319,7 @@ export function googleFields(person: PersonDetail, prefer: keyof Bilingual, labe
 		title: primary ? heldTitles(primary, prefer) : "",
 		department: primary ? sideBySide(primary.department, prefer) : "",
 		notes,
+		accounts,
 		tags: person.tags.map((t) => t.name),
 		groups,
 	};
