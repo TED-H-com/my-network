@@ -3,6 +3,7 @@ import { Argument, type Command, Option } from "commander";
 import type { AppContext } from "../../server/context.ts";
 import { exportContacts } from "../../server/domain/exports.ts";
 import { listTags } from "../../server/domain/tags.ts";
+import { exportSelection } from "../../server/entity-ids.ts";
 import {
 	exportQuerySchema,
 	googleCsvQuerySchema,
@@ -136,6 +137,7 @@ export function exportCommand(program: Command) {
 		.action(async (format: Format, options: Options) => {
 			await withRuntime(options, async (ctx) => {
 				const request = await selection(ctx, format, options);
+				request.query = exportSelection(request.query);
 				const ext = format === "google-csv" ? "csv" : format;
 				await writeOutput(options, `contacts.${ext}`, (stream) =>
 					pipeline(exportContacts(ctx, request), stream),

@@ -44,12 +44,13 @@ it("requests only open questions and submits the selected answer", async () => {
 			}),
 		)
 		.mockResolvedValueOnce(Response.json({ item, personId: "p" }));
-	await api.review("duplicate_person", "last");
+	const lastReviewId = "019b0000-0000-7000-8000-000000000006";
+	await api.review("duplicate_person", lastReviewId);
 	const query = new URL(String(fetch.mock.calls[0]?.[0]), "http://127.0.0.1");
 	expect(Object.fromEntries(query.searchParams)).toEqual({
 		kind: "duplicate_person",
 		status: "open",
-		cursor: "last",
+		cursor: lastReviewId,
 		limit: "10",
 	});
 	const answer = { action: "merge", keepPersonId: "p" } as const;

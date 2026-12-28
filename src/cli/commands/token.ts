@@ -6,6 +6,7 @@ import {
 	type TokenScope,
 } from "../../server/auth/tokens.ts";
 import { badRequest, notFound } from "../../shared/errors.ts";
+import { isId } from "../../shared/ids.ts";
 import { appUrl, dataOption, type Installation, out, scopeOption, withRuntime } from "../common.ts";
 
 export function tokenCommands(program: Command) {
@@ -80,7 +81,7 @@ export function tokenCommands(program: Command) {
 		.action(async (key: string, options: Installation) => {
 			await withRuntime(options, async (ctx) => {
 				const tokens = await listApiTokens(ctx.db);
-				const byId = tokens.find((t) => t.id === key);
+				const byId = isId(key) ? tokens.find((t) => t.id === key) : undefined;
 				const named = tokens.filter((t) => t.name === key);
 				if (!byId && named.length > 1)
 					throw badRequest("Multiple tokens have this name. Use the ID from mynetwork token list.");

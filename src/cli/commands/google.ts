@@ -1,5 +1,6 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { Command } from "commander";
+import { checkStoppedPerson } from "../../server/entity-ids.ts";
 import {
 	googleStatus,
 	googleWorker,
@@ -68,6 +69,7 @@ export function googleCommands(program: Command) {
 		.option("--json", "print the outcome as JSON")
 		.action((personId: string, options: Options) =>
 			withRuntime(options, async (ctx) => {
+				checkStoppedPerson(personId);
 				const result = await sendAgainGoogle(ctx, { personId });
 				if (options.json) return out(JSON.stringify(result));
 				out(

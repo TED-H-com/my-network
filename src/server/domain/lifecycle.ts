@@ -949,7 +949,9 @@ export async function deletePerson(
 			.select(["id", "status"])
 			.where("id", "=", personId)
 			.executeTakeFirst();
-		if (person === undefined) throw new AppError("not_found", "Person not found");
+		// SQL strips NULs. Erasure must use the exact same key in history and in the database.
+		if (person === undefined || person.id !== personId)
+			throw new AppError("not_found", "Person not found");
 		if (person.status === "merged") {
 			throw new AppError("conflict", "This person was merged into another one; delete that one");
 		}

@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 
+const firstTagId = "019b0000-0000-7000-8000-000000000001";
+const secondTagId = "019b0000-0000-7000-8000-000000000002";
+
 const forms = [
 	{
 		path: "/api/settings/preferences",
@@ -36,7 +39,7 @@ const forms = [
 		reason: "google_options_changed",
 		bad: { tagIds: [] },
 		base: { tagIds: null, daily: false },
-		changes: [{ tagIds: ["one", "two"] }, { daily: true }],
+		changes: [{ tagIds: [firstTagId, secondTagId] }, { daily: true }],
 	},
 ];
 
@@ -74,9 +77,9 @@ describe.each(forms)("PUT $path", ({ path, reason, base, changes, bad }) => {
 
 	if (path === "/api/google/options") {
 		it("accepts a base with the saved tags in another order", async () => {
-			const stored = { tagIds: ["one", "two"], daily: false };
+			const stored = { tagIds: [firstTagId, secondTagId], daily: false };
 			expect((await put(first, stored, base)).status).toBe(200);
-			const reordered = { ...stored, tagIds: ["two", "one"] };
+			const reordered = { ...stored, tagIds: [secondTagId, firstTagId] };
 			const updated = { ...reordered, daily: true };
 			const response = await put(second, updated, reordered);
 			expect(response.status).toBe(200);

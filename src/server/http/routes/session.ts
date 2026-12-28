@@ -42,6 +42,7 @@ import {
 	revokeApiToken,
 } from "../../auth/tokens.ts";
 import type { AppContext } from "../../context.ts";
+import { requireId } from "../../entity-ids.ts";
 import {
 	type AppEnv,
 	clearBrowserCache,
@@ -68,14 +69,8 @@ export interface SessionRouteDeps {
 const wrongCredentials = (reason: string, message: string) =>
 	new AppError("unauthorized", message, { details: { reason } });
 
-export function registerSessionRoutes(
-	app: Hono<AppEnv>,
-	ctx: AppContext,
-	deps: SessionRouteDeps,
-): void {
+function loginAttempt(ctx: AppContext, deps: SessionRouteDeps) {
 	const method = loginMethod(ctx.config);
-	const at = () => ctx.now().toISOString();
-
 	// Reserve each attempt immediately, but let one device submit only one passphrase check
 	// at a time. Its ten reservations must not fill the process-wide scrypt queue by themselves.
 	const deviceChecks = new Map<string, Promise<unknown>>();
@@ -121,6 +116,18 @@ export function registerSessionRoutes(
 		return { client, accepted };
 	}
 
+	return attempt;
+}
+
+export function registerSessionRoutes(
+	app: Hono<AppEnv>,
+	ctx: AppContext,
+	deps: SessionRouteDeps,
+): void {
+	const method = loginMethod(ctx.config);
+	const at = () => ctx.now().toISOString();
+
+	const attempt = loginAttempt(ctx, deps);
 	async function state(principal: Principal | null): Promise<SessionState> {
 		return sessionStateSchema.parse({
 			authenticated: principal !== null,
@@ -198,21 +205,6 @@ export function registerSessionRoutes(
 		return signIn(c);
 	});
 
-	app.post("/api/logout", async (c) => {
-		const token = sessionToken(c);
-		if (token !== undefined) {
-			// Another site must not be able to sign the owner out either.
-			if (!isSameOrigin(c, ctx, requestOrigin(c, deps.trustedProxies))) {
-				throw new AppError("forbidden", "This request did not come from the app itself", {
-					details: { reason: "cross_site" },
-				});
-			}
-			await deleteSession(ctx.db, hashToken(token));
-		}
-		clearSessionCookie(c, ctx);
-		return c.body(null, 204);
-	});
-
 	app.use("/api/passphrase", ownerOnly);
 	app.post("/api/passphrase", async (c) => {
 		if (method !== "passphrase") {
@@ -240,6 +232,26 @@ export function registerSessionRoutes(
 		return c.body(null, 204);
 	});
 
+	registerDeviceRoutes(app, ctx, deps);
+}
+
+function registerDeviceRoutes(app: Hono<AppEnv>, ctx: AppContext, deps: SessionRouteDeps) {
+	const at = () => ctx.now().toISOString();
+	app.post("/api/logout", async (c) => {
+		const token = sessionToken(c);
+		if (token !== undefined) {
+			// Another site must not be able to sign the owner out either.
+			if (!isSameOrigin(c, ctx, requestOrigin(c, deps.trustedProxies))) {
+				throw new AppError("forbidden", "This request did not come from the app itself", {
+					details: { reason: "cross_site" },
+				});
+			}
+			await deleteSession(ctx.db, hashToken(token));
+		}
+		clearSessionCookie(c, ctx);
+		return c.body(null, 204);
+	});
+
 	app.use("/api/sessions/*", ownerOnly);
 	app.get("/api/sessions", async (c) => {
 		const current = sessionId(c);
@@ -255,7 +267,8 @@ export function registerSessionRoutes(
 	});
 	app.delete("/api/sessions/:id", async (c) => {
 		const id = c.req.param("id");
-		if (!(await deleteSession(ctx.db, id))) throw new AppError("not_found", "Session not found");
+		if (!/^[0-9a-f]{64}$/.test(id) || !(await deleteSession(ctx.db, id)))
+			throw new AppError("not_found", "Session not found");
 		if (id === sessionId(c)) clearSessionCookie(c, ctx);
 		return c.body(null, 204);
 	});
@@ -271,10 +284,14 @@ export function registerSessionRoutes(
 		return c.json(apiTokenCreatedSchema.parse({ ...view, token }), 201);
 	});
 	app.post("/api/tokens/:id/revoke", async (c) =>
-		c.json(apiTokenSchema.parse(await revokeApiToken(ctx.db, at(), c.req.param("id")))),
+		c.json(
+			apiTokenSchema.parse(
+				await revokeApiToken(ctx.db, at(), requireId(c.req.param("id"), "API token")),
+			),
+		),
 	);
 	app.delete("/api/tokens/:id", async (c) => {
-		await deleteApiToken(ctx.db, c.req.param("id"));
+		await deleteApiToken(ctx.db, requireId(c.req.param("id"), "API token"));
 		return c.body(null, 204);
 	});
 }
