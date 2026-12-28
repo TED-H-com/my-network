@@ -125,15 +125,24 @@ it("warns below one GiB and rounds available space to two decimals", async () =>
 	expect((await doctor(dir)).stdout).toContain(
 		"warn  free space  0.50 GiB free. Free up disk space.",
 	);
+	space.mockResolvedValueOnce({ ...info, bavail: 393216, bsize: 4096 });
+	expect((await doctor(dir)).stdout).toContain("ok  free space  1.50 GiB free");
 });
 
 it("reports the minimum Node version independently of configuration errors", async () => {
 	const dir = await cliDir();
 	const node = process.versions.node;
 	try {
-		Object.defineProperty(process.versions, "node", { value: "21.7.3" });
-		const { stdout } = await doctor(dir, { MYNETWORK_PORT: "bad" }, "node, configuration");
-		expect(stdout[0]).toBe("fail  node  Use Node 22 or newer");
+		for (const version of ["21.7.3", "22.17.1"]) {
+			Object.defineProperty(process.versions, "node", { value: version });
+			const { stdout } = await doctor(dir, { MYNETWORK_PORT: "bad" }, "node, configuration");
+			expect(stdout[0]).toBe("fail  node  Use Node 22.18 or newer");
+		}
+		for (const version of ["22.18.0", "23.0.0"]) {
+			Object.defineProperty(process.versions, "node", { value: version });
+			const { stdout } = await doctor(dir, { MYNETWORK_PORT: "bad" }, "configuration");
+			expect(stdout[0]).toBe(`ok  node  ${process.version}`);
+		}
 	} finally {
 		Object.defineProperty(process.versions, "node", { value: node });
 	}

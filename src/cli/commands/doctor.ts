@@ -73,11 +73,13 @@ async function diagnose(options: Options) {
 			checks.push({ name, ...failure(error) });
 		}
 	}
+	// package.json engines: >=22.18, the first 22.x that runs TypeScript without a flag.
+	const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
 	checks.push({
 		name: "node",
-		...(Number(process.versions.node.split(".")[0]) >= 22
+		...(major > 22 || (major === 22 && minor >= 18)
 			? ok(process.version)
-			: failure("Use Node 22 or newer")),
+			: failure("Use Node 22.18 or newer")),
 	});
 	let installation: ReturnType<typeof config>;
 	try {

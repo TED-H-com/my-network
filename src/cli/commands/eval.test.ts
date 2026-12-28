@@ -20,7 +20,7 @@ it("prints the default-concurrency text report before rejecting with the first f
 		dir,
 		["eval", folder, "--per-case"],
 		cliProvider(mock().url),
-		{ code: "upstream_failed", message: `1 card readings failed. ${failure}` },
+		{ code: "upstream_failed", message: `1 card reading failed. ${failure}` },
 	);
 	expect(stdout).toContain("Cases  1 total, 0 read, 1 failed, 0 perfect");
 	expect(stdout.at(-1)?.replace(/\d+ ms/, "…")).toBe(`demo  …  ${failure}`);
