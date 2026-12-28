@@ -1007,7 +1007,9 @@ export const aiCheckResultSchema = z.object({
 
 // ── exports, calendar feed, print and digital card routes ──
 
-const outputIdList = (max: number) => z.array(lookupId).min(1).max(max);
+// Entries are trimmed, as in v0.1.0, so `a, b` lists both; a blank entry is still refused.
+// Single ID fields are never trimmed (see lookupId).
+const outputIdList = (max: number) => z.array(z.string().trim().pipe(lookupId)).min(1).max(max);
 const outputIds = (max: number) =>
 	z.preprocess(
 		(value) => (typeof value === "string" ? value.split(",") : value),
