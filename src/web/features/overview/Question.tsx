@@ -246,11 +246,11 @@ function useReviewAnswer(item: ReviewItem, people: ReviewList["people"], onAnswe
 					action: {
 						label: t("overview.undo"),
 						onClick: () => {
-							void undo
-								.mutateAsync({ mergedId: merged, mergeId })
-								.catch((error: Error) =>
-									toast.error(laterRoleMergeLink(t, error, keptId) ?? errorText(t, error)),
-								);
+							void undo.mutateAsync({ mergedId: merged, mergeId }).catch((error: Error) => {
+								const recovery = laterRoleMergeLink(t, error, keptId);
+								if (recovery) toast.error(recovery, { durationMs: 0 });
+								else toast.error(errorText(t, error));
+							});
 						},
 					},
 				});

@@ -35,12 +35,13 @@ function CardWall({ cards }: { cards: PersonCard[] }) {
 						className="space-y-1 pb-3 text-sm text-brand-700"
 					>
 						<div className="grid grid-cols-2 gap-3">
+							{card.images.length > 1 && <span className="sr-only">{label}</span>}
 							{card.images.length
 								? card.images.map((image) => (
 										<img
 											key={image.id}
 											loading="lazy"
-											alt={label}
+											alt={card.images.length > 1 ? t(`people.cardSide.${image.side}`) : label}
 											src={blobUrl(image.thumbSha ?? image.displaySha)}
 											className="aspect-[5/3] w-full rounded-lg border border-hairline bg-surface-subtle object-contain"
 										/>

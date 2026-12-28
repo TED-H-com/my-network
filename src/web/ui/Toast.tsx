@@ -10,6 +10,7 @@ import {
 	useState,
 } from "react";
 import { useT } from "../i18n/index.tsx";
+import { pageHeading } from "./focus.ts";
 import { cx } from "./helpers.tsx";
 
 export type ToastVariant = "info" | "success" | "error";
@@ -71,12 +72,7 @@ export function Toast({
 	useLayoutEffect(() => {
 		const toast = root.current;
 		return () => {
-			if (toast?.contains(document.activeElement)) {
-				const heading = Array.from(document.querySelectorAll("h1")).find(
-					(h) => h.getClientRects().length,
-				);
-				heading?.focus();
-			}
+			if (toast?.contains(document.activeElement)) pageHeading()?.focus();
 		};
 	}, []);
 	const style = VARIANT_STYLES[variant];
@@ -140,6 +136,21 @@ interface StoredToast {
 	readonly action?: ToastAction | undefined;
 }
 
+/** An error that offers an action stays until it is closed. Other notices keep their timing. */
+export function toastDuration({ variant, durationMs, action }: ToastInput) {
+	return variant === "error" && action ? 0 : (durationMs ?? 4500);
+}
+
+/** Keep the four latest notices, and never evict one that stays until it is closed. */
+export function queueToast<T extends Pick<StoredToast, "id" | "durationMs">>(
+	previous: readonly T[],
+	next: T,
+): T[] {
+	const others = previous.filter((item) => item.id !== next.id);
+	const kept = others.filter((item, index) => index >= others.length - 4 || !item.durationMs);
+	return [...kept, next];
+}
+
 export interface ToastController {
 	readonly showToast: (input: ToastInput) => string;
 	readonly info: (message: ReactNode, options?: Omit<ToastInput, "message" | "variant">) => string;
@@ -170,7 +181,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
 		counterRef.current += 1;
 		const id = input.id ?? `toast-${counterRef.current}`;
 		const variant = input.variant ?? "info";
-		const durationMs = input.durationMs ?? 4500;
+		const durationMs = toastDuration({ ...input, variant });
 
 		const nextToast: StoredToast = {
 			key: counterRef.current,
@@ -181,10 +192,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
 			action: input.action,
 		};
 
-		setToasts((prev) => {
-			const filtered = prev.filter((item) => item.id !== id);
-			return [...filtered.slice(-4), nextToast];
-		});
+		setToasts((prev) => queueToast(prev, nextToast));
 
 		return id;
 	}, []);
@@ -211,6 +219,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
 				className={cx(
 					"pointer-events-none fixed inset-x-4 bottom-20 z-50 flex flex-col gap-2.5 mb-safe",
 					"md:inset-x-auto md:bottom-6 md:right-6 md:w-96",
+					toasts.length > 1 && "max-h-[calc(100dvh-7rem)] overflow-y-auto",
 				)}
 			>
 				{toasts.map((item) => (
