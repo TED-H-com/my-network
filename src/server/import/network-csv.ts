@@ -46,7 +46,7 @@ function restoreContacts(contact: ImportedContact, entries: ExtractedContact[], 
 		pointState(contact, point, !!info.primary, !!info.retired);
 		result.push(point);
 	}
-	for (const other of groups.values()) result.push(...other);
+	for (const other of groups.values()) for (const entry of other) result.push(entry);
 	return result;
 }
 
@@ -131,7 +131,7 @@ export function readNetworkRows(
 				note: get("role_note"),
 				pastTitles: past.map((_, i) => i + role.titles.length),
 			});
-			role.titles.push(...past);
+			for (const title of past) role.titles.push(title);
 			const history = contact.roles.at(-1);
 			if (native && history) restoreTitles(role, history, get("title_order"));
 		}
