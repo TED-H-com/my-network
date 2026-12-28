@@ -4,7 +4,7 @@ import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
-import type { TitleHistoryPayload } from "../../shared/review.ts";
+import { reviewPayloadSchemas, type TitleHistoryPayload } from "../../shared/review.ts";
 import { type ExtractionStatus, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
@@ -811,8 +811,24 @@ async function eraseSharedReviews(
 	let reread = false;
 	const removed = new Set<string>();
 	for (const row of rows) {
+		// After undo a collision can still name the former keeper's merge.
+		// When both original and current endpoints are recorded, check those
+		// and the remaining resolution fields independently of that pointer.
+		const originalResolution = row.resolution_json;
+		if (row.kind === "duplicate_person" && row.resolution_json) {
+			const resolution = JSON.parse(row.resolution_json);
+			if (references.has(resolution?.mergeId)) {
+				const { data } = reviewPayloadSchemas.duplicate_person.safeParse(
+					JSON.parse(row.payload_json),
+				);
+				if (data?.scope === "pair" && data.originalPersonIds) {
+					delete resolution.mergeId;
+					row.resolution_json = JSON.stringify(resolution);
+				}
+			}
+		}
 		let payload_json = clean(row);
-		if (payload_json === row.payload_json) continue;
+		if (payload_json === row.payload_json && row.resolution_json === originalResolution) continue;
 		if (
 			payload_json &&
 			row.kind === "google_deleted" &&
@@ -850,6 +866,9 @@ async function eraseSharedReviews(
 				.updateTable("review_item")
 				.set({
 					payload_json,
+					...(row.resolution_json !== originalResolution && {
+						resolution_json: row.resolution_json,
+					}),
 					...(lostRole && { subject_key: `replaced:${row.id}` }),
 				})
 				.where("id", "=", row.id)
