@@ -148,7 +148,8 @@ async function personTarget(db: Queryable, personId: string) {
 
 async function loadPerson(db: Queryable, id: string): Promise<PersonTable> {
 	const row = await db.selectFrom("person").selectAll().where("id", "=", id).executeTakeFirst();
-	if (row === undefined)
+	// The database adapter strips NULs from text parameters. Merge history and Review must use the same id.
+	if (row === undefined || row.id !== id)
 		throw new AppError("not_found", "Person not found", { details: { reason: "person_missing" } });
 	return row;
 }
