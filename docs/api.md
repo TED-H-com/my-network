@@ -6,6 +6,10 @@ Append each path to your server’s base URL (default `http://127.0.0.1:8787`). 
 with their values. Send `Authorization: Bearer <token>` for token access. A bearer token takes precedence over a
 session cookie. Browser sessions require same-origin requests for changes, including sign-out, and for protected POSTs.
 
+Use the lowercase UUIDv7 values returned by the API for record IDs. Lookups treat any other value as a
+missing record. Fields that can supply new IDs, saved selections, import decisions and ID cursors reject
+malformed IDs with 400. Browser session IDs use 64 lowercase hexadecimal characters.
+
 GET and HEAD requests for backups, exports (including individual vCards and calendar feeds), print files, card
 images and other blobs, card details and candidates, dashboard, storage and events return 403 `cross_site` when
 `Sec-Fetch-Site` is `cross-site` or `same-site`. The guard allows `same-origin`, `none` and an absent header.

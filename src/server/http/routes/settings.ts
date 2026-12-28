@@ -37,6 +37,7 @@ import {
 	saveAiSettings,
 	saveSettingForm,
 } from "../../domain/settings.ts";
+import { requireId } from "../../entity-ids.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 
 const aiModels = Object.fromEntries(
@@ -136,10 +137,10 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 	const calibration = "/api/settings/face-models/calibration";
 	app.post(calibration, ownerOnly, async (c) => c.json(await queueCalibration(ctx), 202));
 	app.get(`${calibration}/:id`, async (c) =>
-		c.json(await calibrationStatus(ctx, c.req.param("id"))),
+		c.json(await calibrationStatus(ctx, requireId(c.req.param("id"), "Job"))),
 	);
 	app.delete(`${calibration}/:id`, ownerOnly, async (c) =>
-		c.json(await cancelCalibration(ctx, c.req.param("id"))),
+		c.json(await cancelCalibration(ctx, requireId(c.req.param("id"), "Job"))),
 	);
 
 	app.post("/api/settings/face-models/install", ownerOnly, async (c) => {

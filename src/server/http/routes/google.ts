@@ -9,6 +9,7 @@ import {
 } from "../../../shared/google.ts";
 import type { AppContext } from "../../context.ts";
 import { saveSettingForm } from "../../domain/settings.ts";
+import { checkStoppedPerson, requireId } from "../../entity-ids.ts";
 import { googleImportJob, readGooglePreview } from "../../google/import.ts";
 import {
 	cancelSend,
@@ -73,6 +74,7 @@ export function registerGoogleRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	});
 	app.post("/api/google/send-again", ownerOnly, async (c) => {
 		const input = googleSendAgainSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		checkStoppedPerson(input.personId);
 		return c.json(await sendAgainGoogle(ctx, input));
 	});
 	app.post("/api/google/import/preview", ownerOnly, async (c) =>
@@ -86,7 +88,7 @@ export function registerGoogleRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		return c.json(await queueGoogleImport(ctx, input), 202);
 	});
 	app.get("/api/google/import/jobs/:id", ownerOnly, async (c) =>
-		c.json(await googleImportJob(ctx.db, c.req.param("id"))),
+		c.json(await googleImportJob(ctx.db, requireId(c.req.param("id"), "Import job"))),
 	);
 	app.post("/api/google/receive", ownerOnly, async (c) => c.json(await queueReceive(ctx), 202));
 	app.post("/api/google/send", ownerOnly, async (c) =>

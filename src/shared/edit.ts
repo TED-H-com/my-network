@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { bilingual, bilingualSchema } from "./bilingual.ts";
+import { entityId } from "./entity-id.ts";
 import { isIsoDate } from "./ids.ts";
 import type { PersonDetail } from "./model.ts";
 import { CONTACT_KINDS, ORG_KINDS, TAG_CATEGORIES } from "./vocab.ts";
@@ -107,9 +108,19 @@ export function emptyPersonEdit(): PersonEdit {
 	};
 }
 
+const savedContact = contactEditSchema.extend({ id: entityId.nullable() });
+const savedIdentity = identityEditSchema.extend({
+	id: entityId.nullable(),
+	contacts: z.array(savedContact).max(ROLE_LIMITS.contacts),
+	titles: z.array(titleEditSchema.extend({ id: entityId.nullable() })).max(ROLE_LIMITS.titles),
+});
+
 /** A person create or update, with the version the document was edited from. */
 export const personSaveSchema = z.object({
-	edit: personEditSchema,
+	edit: personEditSchema.extend({
+		contacts: z.array(savedContact).max(PERSON_LIMITS.contacts),
+		identities: z.array(savedIdentity).max(PERSON_LIMITS.identities),
+	}),
 	/** Optional retry key for POST /api/people only. */
 	clientKey: z.string().trim().min(8).max(100).optional(),
 	/**

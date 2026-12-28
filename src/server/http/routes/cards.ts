@@ -21,9 +21,12 @@ import {
 	confirmPreviewSchema,
 	confirmRequestSchema,
 	confirmResultSchema,
+	type PreviewRequest,
 	previewRequestSchema,
+	type Relationship,
 } from "../../../shared/confirm.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
+import { isId } from "../../../shared/ids.ts";
 import type { AppContext } from "../../context.ts";
 import {
 	adjustCardImage,
@@ -42,6 +45,7 @@ import {
 } from "../../domain/cards.ts";
 import { confirmCard, detachCard, previewConfirm } from "../../domain/confirm.ts";
 import { archiveCard, deleteCard, restoreCard } from "../../domain/lifecycle.ts";
+import { checkOrganizationId, requireId } from "../../entity-ids.ts";
 import { type AppEnv, ownerOnly, rejectCrossSite, sessionId } from "../auth.ts";
 
 export async function multipartBody(c: Context<AppEnv>): Promise<unknown> {
@@ -66,6 +70,20 @@ export async function jsonBody(c: Context<AppEnv>): Promise<unknown> {
 	}
 }
 
+function checkIntroducer(relationship: Relationship | undefined) {
+	if (relationship?.introducerPersonId != null && !isId(relationship.introducerPersonId))
+		throw badRequest("The introducer does not exist");
+}
+
+function checkDraft(input: Pick<PreviewRequest, "personId" | "draft">) {
+	if (input.personId !== null) requireId(input.personId, "Person");
+	for (const role of input.draft.identities) {
+		checkOrganizationId(role.organizationId);
+		if (role.identityId !== null && !isId(role.identityId))
+			throw badRequest("A role in the draft is linked to a role this person does not have");
+	}
+}
+
 export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	const detail = async (id: string) => cardDetailSchema.parse(await getCardDetail(ctx.db, id));
 
@@ -73,6 +91,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		const { front, back, portrait, relationship, clientKey } = cardCaptureSchema.parse(
 			await multipartBody(c),
 		);
+		checkIntroducer(relationship);
 		const card = await createCard(
 			ctx,
 			{
@@ -89,33 +108,40 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.get("/api/cards", async (c) => {
 		const query = cardsQuerySchema.parse(c.req.query());
+		if (query.personId !== undefined && !isId(query.personId))
+			return c.json({ items: [], nextCursor: null });
 		return c.json(cardListSchema.parse(await listCards(ctx.db, query)));
 	});
 
-	app.get("/api/cards/:id", rejectCrossSite, async (c) => c.json(await detail(c.req.param("id"))));
+	app.get("/api/cards/:id", rejectCrossSite, async (c) =>
+		c.json(await detail(requireId(c.req.param("id"), "Card"))),
+	);
 
 	app.put("/api/cards/:id/draft", async (c) => {
-		const id = c.req.param("id");
+		const id = requireId(c.req.param("id"), "Card");
 		const { draft, base } = cardDraftSaveSchema.parse(await jsonBody(c));
 		await saveCardDraft(ctx, id, draft, base);
 		return c.json(await detail(id));
 	});
 
 	app.delete("/api/cards/:id/draft", ownerOnly, async (c) => {
-		const id = c.req.param("id");
+		const id = requireId(c.req.param("id"), "Card");
 		await resetCardDraft(ctx, id);
 		return c.json(await detail(id));
 	});
 
 	app.put("/api/cards/:id/relationship", async (c) => {
-		const id = c.req.param("id");
+		const id = requireId(c.req.param("id"), "Card");
 		const { base, ...relationship } = cardRelationshipSaveSchema.parse(await jsonBody(c));
+		checkIntroducer(relationship);
+		if (base?.introducerPersonId != null && !isId(base.introducerPersonId))
+			throw new AppError("conflict", "The relationship changed since you opened it.");
 		await saveCardRelationship(ctx, id, relationship, c.get("principal").actor, base);
 		return c.json(await detail(id));
 	});
 
 	app.put("/api/cards/:id/sides/:side", ownerOnly, async (c) => {
-		const id = c.req.param("id");
+		const id = requireId(c.req.param("id"), "Card");
 		const side = cardImageSchema.shape.side.parse(c.req.param("side"));
 		const { image } = cardSideUploadSchema.parse(await multipartBody(c));
 		await setCardSide(ctx, id, side, await image.bytes(), c.get("principal").actor);
@@ -123,13 +149,13 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	});
 
 	app.delete("/api/cards/:id/sides/back", ownerOnly, async (c) => {
-		const id = c.req.param("id");
+		const id = requireId(c.req.param("id"), "Card");
 		await removeCardBack(ctx, id, c.get("principal").actor);
 		return c.json(await detail(id));
 	});
 
 	app.post("/api/cards/:id/sides/:side/adjust", async (c) => {
-		const id = c.req.param("id");
+		const id = requireId(c.req.param("id"), "Card");
 		const side = cardImageSchema.shape.side.parse(c.req.param("side"));
 		const adjust = cardImageAdjustSchema.parse(await jsonBody(c));
 		await adjustCardImage(ctx, id, side, adjust, c.get("principal").actor);
@@ -137,7 +163,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	});
 
 	app.post("/api/cards/:id/reprocess", async (c) => {
-		const id = c.req.param("id");
+		const id = requireId(c.req.param("id"), "Card");
 		const options = cardReprocessSchema.parse(await jsonBody(c));
 		if (options.replaceDraft) sessionId(c);
 		await reprocessCard(ctx, id, options);
@@ -150,19 +176,41 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	});
 
 	app.get("/api/cards/:id/candidates", rejectCrossSite, async (c) => {
-		const id = c.req.param("id");
+		const id = requireId(c.req.param("id"), "Card");
 		const items = await getCardCandidates(ctx.db, id);
 		return c.json(cardCandidateListSchema.parse({ items }));
 	});
 
+	registerConfirmationRoutes(app, ctx, detail);
+}
+
+function registerConfirmationRoutes(
+	app: Hono<AppEnv>,
+	ctx: AppContext,
+	detail: (id: string) => ReturnType<typeof getCardDetail>,
+) {
 	app.post("/api/cards/:id/preview", async (c) => {
 		const input = previewRequestSchema.parse(await jsonBody(c));
-		return c.json(confirmPreviewSchema.parse(await previewConfirm(ctx, c.req.param("id"), input)));
+		checkDraft(input);
+		return c.json(
+			confirmPreviewSchema.parse(
+				await previewConfirm(ctx, requireId(c.req.param("id"), "Card"), input),
+			),
+		);
 	});
 
 	app.post("/api/cards/:id/confirm", async (c) => {
 		const input = confirmRequestSchema.parse(await jsonBody(c));
-		const result = await confirmCard(ctx, c.req.param("id"), input, c.get("principal").actor);
+		checkDraft(input);
+		checkIntroducer(input.relationship);
+		if (!input.faceIds.every(isId))
+			throw badRequest("A chosen face does not come from this card's photos");
+		const result = await confirmCard(
+			ctx,
+			requireId(c.req.param("id"), "Card"),
+			input,
+			c.get("principal").actor,
+		);
 		ctx.events.publish({ type: "card", cardId: result.cardId });
 		ctx.events.publish({ type: "person", personId: result.personId });
 		ctx.events.publish({ type: "review" });
@@ -170,7 +218,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	});
 
 	app.post("/api/cards/:id/detach", async (c) => {
-		const cardId = c.req.param("id");
+		const cardId = requireId(c.req.param("id"), "Card");
 		const options = cardDetachSchema.parse(await jsonBody(c));
 		const result = await detachCard(ctx, cardId, options, c.get("principal").actor);
 		ctx.events.publish({ type: "card", cardId });
@@ -180,7 +228,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	});
 
 	app.post("/api/cards/:id/archive", async (c) => {
-		const cardId = c.req.param("id");
+		const cardId = requireId(c.req.param("id"), "Card");
 		await archiveCard(ctx, cardId, c.get("principal").actor);
 		ctx.events.publish({ type: "card", cardId });
 		const archived = await detail(cardId);
@@ -190,14 +238,14 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	});
 
 	app.post("/api/cards/:id/restore", async (c) => {
-		const cardId = c.req.param("id");
+		const cardId = requireId(c.req.param("id"), "Card");
 		await restoreCard(ctx, cardId, c.get("principal").actor);
 		ctx.events.publish({ type: "card", cardId });
 		return c.json(await detail(cardId));
 	});
 
 	app.delete("/api/cards/:id", ownerOnly, async (c) => {
-		const cardId = c.req.param("id");
+		const cardId = requireId(c.req.param("id"), "Card");
 		const { person_id: personId } = await loadCardRow(ctx.db, cardId);
 		await deleteCard(ctx, cardId, c.get("principal").actor);
 		if (personId !== null) ctx.events.publish({ type: "person", personId });

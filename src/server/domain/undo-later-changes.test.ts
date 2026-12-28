@@ -1092,10 +1092,12 @@ it("reports structured person undo refusals over HTTP", async () => {
 		expect(response.status).toBe(reason === "person_missing" ? 404 : 409);
 		expect(await response.json()).toMatchObject({ error: { details: { reason } } });
 	}
-	await refusal("absent", "old", "person_missing");
-	await refusal(a, "old", "not_merged");
+	const missingPersonId = "019b0000-0000-7000-8000-000000000004";
+	const oldMergeId = "019b0000-0000-7000-8000-000000000005";
+	await refusal(missingPersonId, oldMergeId, "person_missing");
+	await refusal(a, oldMergeId, "not_merged");
 	const first = await mergePeople(ctx, b, a, actor);
-	await refusal(a, "old", "stale_merge");
+	await refusal(a, oldMergeId, "stale_merge");
 	const second = await mergePeople(ctx, c, b, actor);
 	await refusal(a, first.mergeId, "later_person_merge");
 	await undoMergePeople(ctx, b, actor, second.mergeId);

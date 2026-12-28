@@ -19,6 +19,7 @@ import {
 	saveOrganization,
 } from "../../domain/organizations.ts";
 import { preferredScript } from "../../domain/people.ts";
+import { checkMergeId, requireId } from "../../entity-ids.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 
 export function registerOrganizationsRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
@@ -28,13 +29,11 @@ export function registerOrganizationsRoutes(app: Hono<AppEnv>, ctx: AppContext):
 		return c.json(organizationListSchema.parse(result));
 	});
 
-	app.get("/api/organizations/:id", async (c) =>
-		c.json(
-			organizationDetailSchema.parse(
-				await readTransaction(ctx.db, (tx) => getOrganization(tx, c.req.param("id"))),
-			),
-		),
-	);
+	app.get("/api/organizations/:id", async (c) => {
+		const id = requireId(c.req.param("id"), "Organisation");
+		const result = await readTransaction(ctx.db, (tx) => getOrganization(tx, id));
+		return c.json(organizationDetailSchema.parse(result));
+	});
 
 	app.post("/api/organizations", async (c) => {
 		const input = organizationSaveSchema.parse(jsonTextSchema.parse(await c.req.text()));
@@ -45,14 +44,19 @@ export function registerOrganizationsRoutes(app: Hono<AppEnv>, ctx: AppContext):
 
 	app.put("/api/organizations/:id", async (c) => {
 		const input = organizationSaveSchema.parse(jsonTextSchema.parse(await c.req.text()));
-		const result = await saveOrganization(ctx, c.req.param("id"), input, c.get("principal").actor);
+		const result = await saveOrganization(
+			ctx,
+			requireId(c.req.param("id"), "Organisation"),
+			input,
+			c.get("principal").actor,
+		);
 		ctx.events.publish({ type: "organization", organizationId: result.id });
 		return c.json(organizationDetailSchema.parse(result));
 	});
 
 	// Deleting cannot be undone (a merge can), so like tags and contacts it needs the owner.
 	app.delete("/api/organizations/:id", ownerOnly, async (c) => {
-		const organizationId = c.req.param("id");
+		const organizationId = requireId(c.req.param("id"), "Organisation");
 		await deleteOrganization(ctx, organizationId, c.get("principal").actor);
 		ctx.events.publish({ type: "organization", organizationId });
 		return c.body(null, 204);
@@ -62,8 +66,8 @@ export function registerOrganizationsRoutes(app: Hono<AppEnv>, ctx: AppContext):
 		const { mergedId } = mergeRequestSchema.parse(jsonTextSchema.parse(await c.req.text()));
 		const result = await mergeOrganizations(
 			ctx,
-			c.req.param("id"),
-			mergedId,
+			requireId(c.req.param("id"), "Organisation"),
+			requireId(mergedId, "Organisation"),
 			c.get("principal").actor,
 		);
 		ctx.events.publish({ type: "organization", organizationId: result.keptId });
@@ -72,10 +76,11 @@ export function registerOrganizationsRoutes(app: Hono<AppEnv>, ctx: AppContext):
 	});
 
 	app.post("/api/organizations/:id/unmerge", async (c) => {
-		const mergedId = c.req.param("id");
+		const mergedId = requireId(c.req.param("id"), "Organisation");
 		const { mergeId } = unmergeRequestSchema.parse(
 			jsonTextSchema.parse((await c.req.text()) || "{}"),
 		);
+		checkMergeId(mergeId);
 		const { keptId } = await undoMergeOrganizations(
 			ctx,
 			mergedId,
