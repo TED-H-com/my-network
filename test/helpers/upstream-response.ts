@@ -16,9 +16,15 @@ export async function editUpstreamResponse(origin: string, edit: ResponseEdit | 
 			return;
 		}
 		const method = input.method ?? "GET";
+		// The host and port come from the emulator's origin. Only the path is from the request.
 		const forward = request(
-			url,
-			{ method, headers: { ...input.headers, host: target.host } },
+			{
+				host: target.hostname,
+				port: target.port,
+				path: `${url.pathname}${url.search}`,
+				method,
+				headers: { ...input.headers, host: target.host },
+			},
 			async (response) => {
 				try {
 					const body = JSON.parse(await text(response));
