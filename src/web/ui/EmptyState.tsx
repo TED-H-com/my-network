@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { cx, type IconProp, renderIcon } from "./helpers.tsx";
 
 export interface EmptyStateProps {
+	readonly titleAs?: "h2" | "h3" | "p" | undefined;
 	readonly icon?: IconProp | undefined;
 	readonly title: ReactNode;
 	readonly description?: ReactNode | undefined;
@@ -9,7 +10,14 @@ export interface EmptyStateProps {
 	readonly className?: string | undefined;
 }
 
-export function EmptyState({ icon, title, description, action, className }: EmptyStateProps) {
+export function EmptyState({
+	titleAs: Title = "h2",
+	icon,
+	title,
+	description,
+	action,
+	className,
+}: EmptyStateProps) {
 	return (
 		<div
 			className={cx(
@@ -23,7 +31,7 @@ export function EmptyState({ icon, title, description, action, className }: Empt
 					{renderIcon(icon, "size-6")}
 				</div>
 			)}
-			<h3 className="m-0 text-base font-semibold text-ink-primary">{title}</h3>
+			<Title className="m-0 text-base font-semibold text-ink-primary">{title}</Title>
 			{description !== undefined && (
 				<p className="m-0 mt-1.5 max-w-md text-sm leading-relaxed text-ink-secondary">
 					{description}

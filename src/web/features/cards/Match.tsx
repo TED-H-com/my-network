@@ -131,6 +131,7 @@ function SearchPeople({ pick }: { pick: (id: string | null) => void }) {
 			{results.isPending && <Skeleton variant="card" />}
 			{results.data?.pages[0]?.items.length === 0 && (
 				<EmptyState
+					titleAs="h3"
 					title={t("cards.noMatch")}
 					action={
 						<Button variant="secondary" onClick={() => pick(null)}>

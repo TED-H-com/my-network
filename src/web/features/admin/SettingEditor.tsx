@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import type { z } from "zod";
 import { queryKeys } from "../../data/keys.ts";
 import { useT } from "../../i18n/index.tsx";
@@ -69,11 +69,14 @@ export function useSettingEditor<
 			},
 		});
 	}
-	function hint(key: keyof Fields, label = String(fields[key])) {
+	function hint(key: keyof Fields, label: ReactNode = String(fields[key])) {
+		const [before, after] = t("admin.limitChanged").split("{value}");
 		return (
 			changed.has(key) && (
 				<span role="status" className="text-warning-700">
-					{t("admin.limitChanged", { value: label || t("admin.unset") })}
+					{before}
+					{label || t("admin.unset")}
+					{after}
 				</span>
 			)
 		);

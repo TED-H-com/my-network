@@ -295,6 +295,7 @@ export function Detail({ id }: { id: string }) {
 					<CardWall cards={person.cards} />
 				) : (
 					<EmptyState
+						titleAs="h3"
 						title={t("people.noCards")}
 						action={
 							<Button variant="secondary" onClick={() => go("/capture")}>

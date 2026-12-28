@@ -57,7 +57,7 @@ function People({ choose }: { choose: (person: PersonSummary) => void }) {
 					{({ pages }) => (
 						<div className="max-h-72 divide-y divide-hairline overflow-y-auto">
 							{pages[0]?.total === 0 && (
-								<EmptyState title={t("admin.nobody")} description={t("admin.again")} />
+								<EmptyState titleAs="h3" title={t("admin.nobody")} description={t("admin.again")} />
 							)}
 							{pages
 								.flatMap((page) => page.items)
@@ -274,7 +274,11 @@ function Scans() {
 						return (
 							<>
 								{list.length === 0 ? (
-									<EmptyState title={t("admin.noCards")} description={t("admin.moreCards")} />
+									<EmptyState
+										titleAs="h3"
+										title={t("admin.noCards")}
+										description={t("admin.moreCards")}
+									/>
 								) : (
 									<div className="grid grid-cols-1 items-stretch gap-3 min-[375px]:grid-cols-2 sm:grid-cols-3">
 										{list.map((card) => {
@@ -365,7 +369,8 @@ function Design({ person }: { person: PersonDetail }) {
 		queryFn: ({ signal }) => cardPreview(url, signal),
 		enabled: !!id,
 	});
-	if (!identity) return <EmptyState title={t("admin.noRole")} description={t("admin.addRole")} />;
+	if (!identity)
+		return <EmptyState titleAs="h3" title={t("admin.noRole")} description={t("admin.addRole")} />;
 	return (
 		<div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
 			<div className="grid min-w-0 grid-cols-1 gap-4">
@@ -471,7 +476,7 @@ function Digital() {
 			) : id ? (
 				<Loaded query={person}>{(detail) => <Design key={detail.id} person={detail} />}</Loaded>
 			) : (
-				<EmptyState title={t("admin.pick")} description={t("admin.find")} />
+				<EmptyState titleAs="h3" title={t("admin.pick")} description={t("admin.find")} />
 			)}
 		</>
 	);

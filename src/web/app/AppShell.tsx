@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react
 import { Link, useLocation } from "wouter";
 import type { UiLanguage } from "../../shared/vocab.ts";
 import { uploads } from "../data/uploads.ts";
-import { useLanguage, useT } from "../i18n/index.tsx";
+import { languageOptions, toHtmlLang, useLanguage, useT } from "../i18n/index.tsx";
 import {
 	Badge,
 	Button,
@@ -85,7 +85,6 @@ interface ShellHeaderBarsProps {
 
 function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 	const t = useT();
-	const { language, setLanguage } = useLanguage();
 	const [location, setLocation] = useLocation();
 	const headerConfig = usePageHeaderSnapshot();
 
@@ -105,9 +104,6 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 	}, [resolvedTitle, fallbackTitle, t]);
 
 	const hasBack = headerConfig.back !== undefined && headerConfig.back !== false;
-	const nextLang: UiLanguage = language === "zh-TW" ? "en" : "zh-TW";
-	const langToggleLabel =
-		language === "zh-TW" ? t("nav.switchLanguageToEn") : t("nav.switchLanguageToZh");
 
 	return (
 		<>
@@ -141,21 +137,7 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 						{headerConfig.actions !== undefined && (
 							<div className="flex items-center gap-1.5">{headerConfig.actions}</div>
 						)}
-						{!settingsActive && (
-							<button
-								type="button"
-								aria-label={langToggleLabel}
-								title={langToggleLabel}
-								onClick={() => setLanguage(nextLang)}
-								className={cx(
-									"inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--radius-control)]",
-									"border border-hairline bg-surface text-xs font-semibold text-ink-secondary",
-									"hover:bg-surface-subtle hover:text-ink-primary transition-colors cursor-pointer",
-								)}
-							>
-								{language === "zh-TW" ? t("nav.langShortEn") : t("nav.langShortZh")}
-							</button>
-						)}
+						{!settingsActive && <LanguageToggle />}
 					</div>
 				</div>
 			</header>
@@ -251,39 +233,42 @@ function LanguageSelector() {
 			ariaLabel={t("nav.language")}
 			value={language}
 			onChange={setLanguage}
-			options={[
-				{ value: "zh-TW", label: t("nav.langZhTw") },
-				{ value: "en", label: t("nav.langEn") },
-			]}
+			options={languageOptions(t)}
 		/>
 	);
 }
 
-function SidebarLanguage() {
+function LanguageToggle() {
 	const t = useT();
 	const { language, setLanguage } = useLanguage();
-	const nextLang: UiLanguage = language === "zh-TW" ? "en" : "zh-TW";
-	const langToggleLabel =
-		language === "zh-TW" ? t("nav.switchLanguageToEn") : t("nav.switchLanguageToZh");
+	const next = language === "zh-TW" ? "en" : "zh-TW";
+	const glyph = t(next === "en" ? "nav.langShortEn" : "nav.langShortZh");
+	const action = t(next === "en" ? "nav.switchLanguageToEn" : "nav.switchLanguageToZh");
+	return (
+		<button
+			type="button"
+			aria-label={t("nav.languageToggle", { glyph, action })}
+			title={action}
+			onClick={() => setLanguage(next)}
+			className={cx(
+				"inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--radius-control)]",
+				"border border-hairline bg-surface text-xs font-semibold text-ink-secondary",
+				"hover:bg-surface-subtle hover:text-ink-primary transition-colors cursor-pointer",
+			)}
+		>
+			<span lang={toHtmlLang(next)}>{glyph}</span>
+		</button>
+	);
+}
+
+function SidebarLanguage() {
 	return (
 		<div className="shrink-0 border-t border-hairline p-2.5 pb-[max(0.625rem,var(--safe-bottom))] lg:p-4 lg:pb-[max(1rem,var(--safe-bottom))]">
 			<div className="hidden lg:block">
 				<LanguageSelector />
 			</div>
 			<div className="flex justify-center lg:hidden">
-				<button
-					type="button"
-					aria-label={langToggleLabel}
-					title={langToggleLabel}
-					onClick={() => setLanguage(nextLang)}
-					className={cx(
-						"inline-flex size-11 items-center justify-center rounded-[var(--radius-control)]",
-						"border border-hairline bg-surface text-xs font-semibold text-ink-secondary",
-						"hover:bg-surface-subtle hover:text-ink-primary transition-colors cursor-pointer",
-					)}
-				>
-					{language === "zh-TW" ? t("nav.langShortEn") : t("nav.langShortZh")}
-				</button>
+				<LanguageToggle />
 			</div>
 		</div>
 	);
@@ -332,7 +317,11 @@ function SidebarLink({ route, location, reviewCount }: NavLinkProps & { reviewCo
 	return (
 		<Link
 			href={route.path}
-			aria-label={label}
+			aria-label={
+				badgeValue === undefined
+					? label
+					: t(badgeValue === 1 ? "nav.reviewOne" : "nav.reviewCount", { label, count: badgeValue })
+			}
 			title={label}
 			aria-current={active ? "page" : undefined}
 			className={cx(
@@ -521,10 +510,9 @@ function MoreButton({
 			<MoreHorizontal aria-hidden="true" className="size-5" />
 			<span className="text-[11px] font-medium leading-none">{t("nav.more")}</span>
 			{reviewCount > 0 && moreRoutes.some((route) => route.supportsBadge === true) && (
-				<span
-					aria-hidden="true"
-					className="absolute right-3 top-1.5 size-2 rounded-full bg-brand-500"
-				/>
+				<span className="absolute right-3 top-1.5 size-2 rounded-full bg-brand-500">
+					<span className="sr-only">{t("nav.reviewPending")}</span>
+				</span>
 			)}
 		</button>
 	);

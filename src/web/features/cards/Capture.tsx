@@ -49,6 +49,11 @@ function Photo({
 		return () => URL.revokeObjectURL(url);
 	}, [file]);
 	const Icon = kind === "portrait" ? UserRound : ScanLine;
+	const side = t(`capture.${kind}`);
+	const hint = desktop
+		? t(kind === "portrait" ? "capture.dropPortrait" : "capture.drop")
+		: kind === "front" && t("capture.frontHint");
+	const preview = source && !invalid;
 	return (
 		<>
 			{kind === "portrait" && (
@@ -56,7 +61,7 @@ function Photo({
 			)}
 			<button
 				type="button"
-				aria-label={t(`capture.${kind}`)}
+				aria-label={!preview && hint ? t("capture.zoneName", { hint, side }) : side}
 				onClick={() => library.current?.click()}
 				onDragOver={(event) => event.preventDefault()}
 				onDrop={(event) => {
@@ -66,9 +71,9 @@ function Photo({
 				}}
 				className="aspect-[5/3] w-full rounded-xl bg-surface-subtle border border-dashed border-hairline-strong grid place-items-center overflow-hidden"
 			>
-				{source && !invalid ? (
+				{preview ? (
 					<img
-						alt={t(`capture.${kind}`)}
+						alt={side}
 						src={source}
 						onError={() => setInvalid(true)}
 						className="w-full h-full min-h-0 min-w-0 object-contain"
@@ -76,9 +81,7 @@ function Photo({
 				) : (
 					<span className="grid justify-items-center text-center gap-3 px-3 text-sm text-ink-secondary">
 						<Icon size={52} className="text-brand-500" strokeWidth={1.3} />
-						{desktop
-							? t(kind === "portrait" ? "capture.dropPortrait" : "capture.drop")
-							: kind === "front" && t("capture.frontHint")}
+						{hint}
 					</span>
 				)}
 			</button>

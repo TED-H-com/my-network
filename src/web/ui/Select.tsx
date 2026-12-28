@@ -6,6 +6,7 @@ import { cx } from "./helpers.tsx";
 export interface SelectOption {
 	readonly value: string;
 	readonly label: string;
+	readonly lang?: string | undefined;
 	readonly disabled?: boolean | undefined;
 }
 
@@ -74,7 +75,7 @@ export function Select({
 				)}
 				{options !== undefined
 					? options.map((opt) => (
-							<option key={opt.value} value={opt.value} disabled={opt.disabled}>
+							<option key={opt.value} value={opt.value} lang={opt.lang} disabled={opt.disabled}>
 								{opt.label}
 							</option>
 						))

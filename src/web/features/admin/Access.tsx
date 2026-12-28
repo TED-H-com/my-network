@@ -226,6 +226,7 @@ export function Tokens() {
 						</div>
 					) : (
 						<EmptyState
+							titleAs="h3"
 							icon={KeyRound}
 							title={t("admin.noToken")}
 							description={t("admin.firstToken")}

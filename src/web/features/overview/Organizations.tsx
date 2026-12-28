@@ -146,7 +146,7 @@ export function OrgResults({
 						count={exclude ? undefined : query.data?.pages[0]?.total}
 					/>
 					{items.length === 0 ? (
-						<EmptyState icon={Building2} title={t("overview.noOrg")} />
+						<EmptyState titleAs="h3" icon={Building2} title={t("overview.noOrg")} />
 					) : (
 						<Card padding="none" className="divide-y divide-hairline">
 							{items.map((item) => (

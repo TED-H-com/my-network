@@ -193,7 +193,15 @@ export function AuthGate({ createOwner, children }: GateProps) {
 	const target = state === undefined ? null : gateRedirect(state, path, search);
 	const visible = signedIn === true && target === null;
 	useLayoutEffect(() => {
-		if (!signedIn) document.title = t("app.name");
+		if (!signedIn) {
+			const title =
+				path === "/setup"
+					? t("auth.setupTitle")
+					: screen
+						? t("auth.signInAgain")
+						: t("auth.loginTitle");
+			document.title = signedIn === false ? `${title} — ${t("app.name")}` : t("app.name");
+		}
 		if (target !== null) {
 			// Route keys can include private filters. Keep those keys in memory for this
 			// history entry only. Even navigating to the same path again ends recovery.
