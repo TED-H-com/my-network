@@ -262,6 +262,8 @@ test("a success toast uses only its remaining visible time after sign-in", async
 	await button(page, "儲存").click();
 	const toast = page.getByText("已儲存", { exact: true });
 	await expect(toast).toBeVisible();
+	// The notice opens under the pointer that clicked 儲存, and a hovered notice waits.
+	await page.mouse.move(0, 0);
 	await page.clock.fastForward(2000);
 	await refuseSave(other);
 	await expect(login(page)).toBeVisible();

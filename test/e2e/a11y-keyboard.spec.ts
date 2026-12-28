@@ -12,6 +12,16 @@ async function press(page: Page, key: string, times = 1) {
 	for (let i = 0; i < times; i++) await page.keyboard.press(key);
 }
 
+/** A dialog focuses its first control a frame after opening; a loaded machine can be slower. */
+async function openedDialog(page: Page) {
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toBeVisible();
+	await expect
+		.poll(() => dialog.evaluate((node) => node.contains(document.activeElement)))
+		.toBe(true);
+	return dialog;
+}
+
 test("a dialog opened from a button keeps Tab inside and gives focus back on Escape", async ({
 	page,
 	installation: { api },
@@ -130,8 +140,7 @@ test("focus is kept somewhere useful after a Review question is answered", async
 	await page.goto("/review");
 	await button(page, "不是同一人").focus();
 	await press(page, "Enter");
-	const dialog = page.getByRole("dialog");
-	await expect(dialog).toBeVisible();
+	const dialog = await openedDialog(page);
 	await dialog.getByRole("button", { name: "確認", exact: true }).focus();
 	await press(page, "Enter");
 	await expect(page.getByText("沒有待確認的項目")).toBeVisible();
@@ -149,8 +158,7 @@ test("focus is not dropped when a contact row is removed in the editor", async (
 	await settle(page);
 	await button(page, "移除電子郵件").focus();
 	await press(page, "Enter");
-	const dialog = page.getByRole("dialog");
-	await expect(dialog).toBeVisible();
+	const dialog = await openedDialog(page);
 	await dialog.getByRole("button", { name: "移除", exact: true }).focus();
 	await button(page, "移除電子郵件").evaluate((trigger) => {
 		trigger.addEventListener("focus", () => (document.body.dataset.refocused = "true"), {
@@ -305,7 +313,8 @@ test("focus is not dropped when the undo toast times out while focused", async (
 	await page.goto("/review");
 	await button(page, "合併").focus();
 	await press(page, "Enter");
-	await page.getByRole("dialog").getByRole("button", { name: "合併", exact: true }).focus();
+	const dialog = await openedDialog(page);
+	await dialog.getByRole("button", { name: "合併", exact: true }).focus();
 	await press(page, "Enter");
 	const undo = page
 		.getByRole("region", { name: "系統通知" })
@@ -428,10 +437,8 @@ test("removing the last contact detail focuses the previous row, then the add bu
 	await expect(remove).toHaveCount(2);
 	for (const count of [1, 0]) {
 		await remove.last().press("Enter");
-		await page
-			.getByRole("dialog")
-			.getByRole("button", { name: "Remove", exact: true })
-			.press("Enter");
+		const dialog = await openedDialog(page);
+		await dialog.getByRole("button", { name: "Remove", exact: true }).press("Enter");
 		await expect(remove).toHaveCount(count);
 		if (count) await expect(page.getByRole("combobox", { name: "Contact type" })).toBeFocused();
 		else await expect(button(page, "Add contact detail")).toBeFocused();
