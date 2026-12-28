@@ -1,5 +1,5 @@
 import { joinBilingual } from "../../shared/bilingual.ts";
-import type { GoogleOrigin } from "../../shared/google.ts";
+import type { GoogleOrigin, GoogleValues } from "../../shared/google.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
 import type { ReviewItemTable } from "../db/schema.ts";
 import { dialString } from "../export/content-line.ts";
@@ -312,6 +312,15 @@ function googleMatchers(originals: PersonMergeRecord["originals"], data: Transfe
 	return { roles, matches, columns };
 }
 
+// Withhold the whole Google note if any word of the contribution
+// survives. A completely disjoint replacement can keep its history.
+const words = new Intl.Segmenter("zh-TW", { granularity: "word" });
+function noteWords(note: string) {
+	return Array.from(words.segment(note.normalize("NFKC").toLowerCase()))
+		.filter((part) => part.isWordLike)
+		.map((part) => part.segment);
+}
+
 export function projectedValues(
 	originals: PersonMergeRecord["originals"],
 	data: Transfer,
@@ -320,8 +329,24 @@ export function projectedValues(
 ) {
 	const inWindow = (written?: string) => !written || (start < written && (!end || written < end));
 	const { roles, matches, columns } = googleMatchers(originals, data);
+	let contribution: Set<string> | undefined;
+	function overlapsNote(note: GoogleValues["notes"]) {
+		if (!data.note || !note) return false;
+		contribution ??= new Set(noteWords(data.note));
+		const original = contribution;
+		const rows =
+			typeof note === "string"
+				? [{ value: note }]
+				: [...(note.entries ?? []), ...(note.added ?? []), ...(note.removed ?? [])];
+		return rows.some(
+			({ value }) =>
+				typeof value === "string" &&
+				(!original.size || noteWords(value).some((word) => original.has(word))),
+		);
+	}
 	return {
 		inWindow,
+		overlapsNote,
 		owns: (id: string) => data.ids.has(id),
 		wholeEmployer: (row: Fields) => roles.organizations.has(String(row.name)),
 		matches,
@@ -357,6 +382,15 @@ export function projectedValues(
 					return true;
 				const prior = agreements?.[key];
 				if (!inWindow(prior?.written)) return false;
+				// A Take records only the earlier Google write revision. Both
+				// sides of a later comparison can now contain edited text.
+				if (
+					key === "notes" &&
+					prior?.written &&
+					prior.noteLength === undefined &&
+					[...before, ...remote].some((side) => overlapsNote(side?.notes))
+				)
+					return true;
 				if (before.some((side) => matches(field, side?.[key], prior))) return true;
 				// A remote edit may have changed the text length or script order.
 				return remote.some((side) =>

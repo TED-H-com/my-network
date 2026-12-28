@@ -23,6 +23,7 @@ import {
 	owned,
 	type Pair,
 	parts,
+	pool,
 	same,
 } from "./entries.ts";
 import { type Field, type Fields, fieldNames, reviewKeys } from "./fields.ts";
@@ -198,7 +199,7 @@ function contactSlots(key: Exclude<Field, "memberships">, prior: Agreement) {
 export function returnedContacts(previous: string, ids: Set<string>) {
 	const saved = readBaseline(previous);
 	let changed = false;
-	for (const key of ["phoneNumbers", "emailAddresses", "urls", "addresses"] as const) {
+	for (const key of contactFields) {
 		const prior = readAgreement(key, saved[key]);
 		if (!prior?.contactIds?.some((id) => ids.has(id))) continue;
 		const returned = new Set(prior.returned);
@@ -250,13 +251,13 @@ function returnedSlots(key: Field, prior: Agreement, source: ProjectedValues) {
 		returned.add(Number(index));
 		delete removals[index];
 	}
-	// Google's edit can move paragraphs beyond either local note length.
-	// Match the complete contribution in the managed biography only.
+	// A Take can change the paragraph itself as well as its position.
 	if (
 		key === "biographies" &&
 		prior.googleNoteWritten &&
 		source.inWindow(prior.googleNoteWritten) &&
-		source.matches(key, prior.google[0])
+		(source.matches(key, prior.google[0]) ||
+			source.overlapsNote(String(prior.google[0]?.value ?? "")))
 	)
 		returned.add(0);
 	return { removals, returned };
@@ -355,9 +356,11 @@ export function redactAgreement(
 		return {};
 	});
 	const resend =
-		inWindow || (key === "biographies" && returned.has(0))
-			? prior.resend?.filter((row) => !source.columns(key, row).length)
-			: prior.resend;
+		key === "biographies" && returned.has(0)
+			? undefined
+			: inWindow
+				? prior.resend?.filter((row) => !source.columns(key, row).length)
+				: prior.resend;
 	if (!changed && resend?.length === prior.resend?.length) return value;
 	return {
 		...prior,
@@ -390,6 +393,7 @@ const everyRow: ProjectedValues = {
 	owns: () => true,
 	wholeEmployer: () => true,
 	matches: () => true,
+	overlapsNote: () => true,
 	columns: (key) => (key === "memberships" ? [] : [...owned[key]]),
 	inReview: () => true,
 };
@@ -424,17 +428,20 @@ function sentRows(masterKey: Buffer, key: Field, value: unknown, rows: Rows, min
 	);
 }
 
+const contactFields = ["phoneNumbers", "emailAddresses", "urls", "addresses"] as const;
+
 // A second merge can restore the same detail ID. A hand-entered copy
 // has a new ID. Reserve the keeper's other occurrences before matching
 // either kind by normalized identity, including the phone extension.
 function reclaimContacts(
-	key: "phoneNumbers" | "emailAddresses" | "urls" | "addresses",
+	key: (typeof contactFields)[number],
 	prior: Agreement,
 	rendered: ReturnType<typeof renderFields>,
 	region: CountryCode,
 ) {
 	if (!prior.contactIds || (!prior.returned?.length && !prior.removals)) return;
 	const slots = contactSlots(key, prior);
+	let changed = false;
 	const reserved = new Set(prior.contactIds);
 	const ids = rendered.contactIds[key];
 	const local = rendered.fields[key].map((row, i) => ({
@@ -453,6 +460,7 @@ function reclaimContacts(
 			matching.find((item) => item.id === old)?.id ??
 			(available.length === 1 ? available[0]?.id : undefined);
 		if (!id) continue;
+		changed = true;
 		reserved.add(id);
 		if (removal) {
 			delete prior.removals?.[slot];
@@ -464,6 +472,52 @@ function reclaimContacts(
 			prior.returned = prior.returned?.filter((i) => i !== slot);
 		}
 	}
+	return changed;
+}
+
+// Rebind live details before deletion loses the old IDs and values.
+// A historical merge snapshot must never borrow the current keeper's IDs.
+export function reclaimReturned(previous: string, keeper: PersonDetail, region: CountryCode) {
+	const saved = readBaseline(previous);
+	let changed = false;
+	for (const key of contactFields) {
+		const raw = asRecord(saved[key]);
+		if (!raw?.returned && !raw?.removals) continue;
+		const prior = readAgreement(key, raw);
+		if (!prior) continue;
+		const rendered = renderFields(keeper, prior.language ?? "en");
+		if (!reclaimContacts(key, prior, rendered, region)) continue;
+		saved[key] = { ...raw, ...prior };
+		changed = true;
+	}
+	return changed ? JSON.stringify(saved) : previous;
+}
+
+function exactMatches(
+	masterKey: Buffer,
+	key: Exclude<Field, "memberships">,
+	entries: Record<string, Marker>,
+	prior: Agreement,
+	current: Rows,
+) {
+	const remaining = new Set(current);
+	const single = key === "names" || key === "biographies";
+	// Reserve exact occurrences before looking for a changed label.
+	const matched = new Map<number, Fields>();
+	for (const [i, row] of prior.google.entries()) {
+		const entry = entries[i];
+		const digest = entry && agreementDigest(masterKey, entry.salt, key);
+		const found = [...remaining].find(
+			(candidate) =>
+				(!single || current[i] === candidate) &&
+				(entry ? digest?.(candidate) === entry.digest : same(key, row, candidate)),
+		);
+		if (found) {
+			remaining.delete(found);
+			matched.set(i, found);
+		}
+	}
+	return { remaining, matched };
 }
 
 function agreedRows(
@@ -484,29 +538,25 @@ function agreedRows(
 			? { mine: [], google: Object.keys(entries).map(() => ({})), updateTime: null }
 			: undefined);
 	if (!prior) return;
-	const remaining = new Set(current);
 	const single = key === "names" || key === "biographies";
 	const primary = key === "organizations" || key === "nicknames";
 	if (!single && !primary) reclaimContacts(key, prior, rendered, region);
 	let missing = false;
-	// Reserve exact occurrences before looking for a changed label.
-	const matched = new Map<number, Fields>();
-	for (const [i, row] of prior.google.entries()) {
-		const entry = entries[i];
-		const digest = entry && agreementDigest(masterKey, entry.salt, key);
-		const found = [...remaining].find(
-			(candidate) =>
-				(!single || current[i] === candidate) &&
-				(entry ? digest?.(candidate) === entry.digest : same(key, row, candidate)),
-		);
-		if (found) {
-			remaining.delete(found);
-			matched.set(i, found);
+	const { matched, remaining } = exactMatches(masterKey, key, entries, prior, current);
+	// Reserve one changed occurrence per unmatched visible row before
+	// a hidden row can claim it by identity alone.
+	if (incoming && !single && !primary && raw?.redacted && remaining.size) {
+		const candidates = pool(key, [...remaining], region);
+		for (const [i, row] of prior.google.entries()) {
+			if (entries[i] || matched.has(i)) continue;
+			const found = candidates.take(row);
+			if (found) remaining.delete(found);
 		}
 	}
 	const google: Rows = [];
 	const returned: number[] = [];
 	const removals: NonNullable<Agreement["removals"]> = {};
+	let hiddenNote: Marker | undefined;
 	const concealed = new Map<Fields, Marker>();
 	const relabelled = new Set<Fields>();
 	// The send compares from resend when present. Reconstruct managed
@@ -544,6 +594,12 @@ function agreedRows(
 		let found = matched.get(i);
 		if (!found && entry.managed) {
 			missing = true;
+			// A Take can renew a deleted note's marker, but cannot safely
+			// separate the edited paragraphs to save any of their text.
+			if (incoming && key === "biographies" && i === 0 && current[0]) {
+				const digest = agreementDigest(masterKey, entry.salt, key);
+				hiddenNote = { salt: entry.salt, managed: true, digest: digest(current[0]) };
+			}
 			if (!single && (!incoming || !primary) && entry.identity) {
 				const digest = agreementDigest(masterKey, entry.salt, key);
 				found = [...remaining].find(
@@ -569,7 +625,13 @@ function agreedRows(
 			if (primary) prior.carried = { 0: z.record(z.string(), z.string()).parse(local) };
 		}
 	}
-	return { prior: { ...prior, google, returned, removals }, missing, concealed, relabelled };
+	return {
+		prior: { ...prior, google, returned, removals },
+		missing,
+		concealed,
+		relabelled,
+		hiddenNote,
+	};
 }
 
 export function resource(row: Fields) {

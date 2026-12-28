@@ -525,7 +525,8 @@ export function incomingChanges(
 			resend: [...resend, ...removals],
 			...(key === "memberships" && { tagIds: mapped.tagIds }),
 		};
-		if (here || received.manual.includes(reviewKeys[key])) change.resend = resend;
+		if (verified?.hiddenNote) change.redacted = { 0: verified.hiddenNote };
+		else if (here || received.manual.includes(reviewKeys[key])) change.resend = resend;
 		changes.push(change);
 	}
 	received.manual = [...new Set(received.manual)];
