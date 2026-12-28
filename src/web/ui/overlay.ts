@@ -108,7 +108,8 @@ export function useModalOverlay(
 			cancelAnimationFrame(frame);
 			document.removeEventListener("keydown", handleKeyDown);
 			releaseScroll();
-			previousFocused?.focus();
+			if (previousFocused?.isConnected && document.activeElement === document.body)
+				previousFocused.focus();
 		};
 	}, [open, dismissible, panelRef, onCloseRef]);
 }

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 import type { SessionState } from "../../shared/api.ts";
 import { ApiError } from "../data/client.ts";
 import { errorText } from "../data/errors.ts";
@@ -7,6 +7,7 @@ import { queryKeys } from "../data/keys.ts";
 import { sessionApi } from "../data/session.ts";
 import { useSubmission } from "../data/submission.ts";
 import { type TranslateFn, useT } from "../i18n/index.tsx";
+import { useFocusOnChange } from "../ui/focus.ts";
 import { Button, TextField } from "../ui/index.ts";
 import { SignInLayout } from "./SignInLayout.tsx";
 
@@ -42,6 +43,10 @@ export function Login() {
 		},
 	});
 
+	const password = useRef<HTMLInputElement>(null);
+	const failed = login.isError && !login.isPending;
+	useFocusOnChange(failed, () => (failed ? password.current : null));
+
 	const submit = (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
 		if (passphrase === "" || (supabase && email.trim() === "")) return;
@@ -66,6 +71,7 @@ export function Login() {
 					/>
 				)}
 				<TextField
+					ref={password}
 					disabled={login.isPending}
 					label={supabase ? t("auth.password") : t("auth.passphrase")}
 					type="password"

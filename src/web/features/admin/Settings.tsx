@@ -824,7 +824,10 @@ export default function Settings() {
 								title={<span className="whitespace-normal">{t(`admin.${key}`)}</span>}
 								href={`/settings?section=${key}`}
 								onClick={() => {
-									if (desktop) document.getElementById(key)?.scrollIntoView();
+									if (!desktop) return;
+									const panel = document.getElementById(key);
+									panel?.scrollIntoView();
+									panel?.querySelector("h2")?.focus({ preventScroll: true });
 								}}
 								leading={<Icon aria-hidden="true" className="size-5 text-brand-700" />}
 								className={key === current ? "bg-surface-tint" : ""}

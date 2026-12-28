@@ -11,6 +11,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import { useSubmission } from "../../data/submission.ts";
 import { prepareUpload, type Upload, type UploadReceipt, uploads } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
+import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Card, cx, ErrorState } from "../../ui/index.ts";
 import { RelationshipFields, useOnline, useProvider } from "./shared.tsx";
 import { UploadBridge, UploadStatus } from "./Uploads.tsx";
@@ -216,6 +217,8 @@ function CaptureResult({ receipt, restart }: { receipt: UploadReceipt; restart: 
 
 function CaptureProgress({ index, step }: Pick<CaptureState, "index" | "step">) {
 	const t = useT();
+	const heading = useRef<HTMLHeadingElement>(null);
+	useFocusOnChange(step, () => heading.current);
 	return (
 		<>
 			<div className="flex gap-1.5">
@@ -231,7 +234,7 @@ function CaptureProgress({ index, step }: Pick<CaptureState, "index" | "step">) 
 			</div>
 			<div aria-live="polite">
 				<p className="text-sm text-brand-700">{t("capture.progress", { step: index + 1 })}</p>
-				<h2 className="text-xl font-semibold">
+				<h2 ref={heading} tabIndex={-1} className="text-xl font-semibold">
 					{t(`capture.${step}`)}
 					{index > 0 && (
 						<span className="text-sm font-normal text-ink-secondary">{t("capture.optional")}</span>

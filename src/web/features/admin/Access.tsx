@@ -13,6 +13,7 @@ import { queryKeys } from "../../data/keys.ts";
 import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { signInError } from "../../pages/Login.tsx";
 import { passphraseProblem } from "../../pages/Setup.tsx";
+import { useFocusOnChange } from "../../ui/focus.ts";
 import {
 	Badge,
 	Button,
@@ -147,6 +148,9 @@ export function Tokens() {
 	const create = useAction(() => admin.createToken({ name, scope }));
 	const confirm = useConfirm();
 	const secret = create.data;
+	const heading = useRef<HTMLHeadingElement>(null);
+	const nameInput = useRef<HTMLInputElement>(null);
+	useFocusOnChange(!!secret, () => (secret ? heading.current : nameInput.current));
 	return (
 		<>
 			<p>{t("admin.mcp")}</p>
@@ -156,7 +160,9 @@ export function Tokens() {
 			</div>
 			{secret ? (
 				<Card tinted padding="sm" className="grid grid-cols-1 gap-3">
-					<strong>{t("admin.once")}</strong>
+					<h3 ref={heading} tabIndex={-1} className="font-bold">
+						{t("admin.once")}
+					</h3>
 					<CopyField label={t("admin.token")} value={secret.token} />
 					<CopyField
 						label={t("admin.config")}
@@ -172,6 +178,7 @@ export function Tokens() {
 						className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2"
 					>
 						<TextField
+							ref={nameInput}
 							label={t("admin.tokenName")}
 							maxLength={80}
 							value={name}
