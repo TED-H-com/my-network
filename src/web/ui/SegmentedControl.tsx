@@ -49,7 +49,7 @@ export function SegmentedControl<T extends string>({
 							option.disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
 							fullWidth && "flex-1",
 							selected
-								? "border border-hairline bg-surface text-ink-primary"
+								? "border border-control-border bg-surface text-ink-primary"
 								: "border border-transparent text-ink-secondary hover:text-ink-primary",
 						)}
 					>

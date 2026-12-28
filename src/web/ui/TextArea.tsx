@@ -1,6 +1,6 @@
 import { type ReactNode, type Ref, type TextareaHTMLAttributes, useId } from "react";
 import { FormField } from "./FormField.tsx";
-import { cx } from "./helpers.tsx";
+import { cx, fieldBorder } from "./helpers.tsx";
 
 export interface TextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
 	readonly ref?: Ref<HTMLTextAreaElement> | undefined;
@@ -51,7 +51,7 @@ export function TextArea({
 				"text-base leading-relaxed text-ink-primary placeholder:text-ink-tertiary",
 				"transition-colors focus:border-brand-500 resize-y",
 				"disabled:bg-surface-subtle disabled:text-ink-tertiary disabled:cursor-not-allowed",
-				hasError ? "border-danger-600" : "border-hairline hover:border-hairline-strong",
+				hasError ? "border-danger-600" : fieldBorder,
 				className,
 			)}
 			{...rest}

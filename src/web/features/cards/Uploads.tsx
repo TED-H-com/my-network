@@ -3,7 +3,7 @@ import { useRef, useState, useSyncExternalStore } from "react";
 import { errorText } from "../../data/errors.ts";
 import { inCaptureOrder, type Replacement, type Upload, uploads } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
-import { Button, Card, ErrorState, useConfirm } from "../../ui/index.ts";
+import { Button, Card, ErrorState, useConfirm, useLiveRegionReady } from "../../ui/index.ts";
 import { useOnline } from "./shared.tsx";
 
 /** Surface storage failures on card screens even when the queue could not be read. */
@@ -110,6 +110,7 @@ function UploadProblem({
 
 export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void }) {
 	const { items } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
+	const showQueue = useLiveRegionReady() && items.length > 0;
 	const t = useT();
 	const confirm = useConfirm();
 	const [problem, setProblem] = useState(false);
@@ -144,22 +145,29 @@ export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void 
 					}}
 				/>
 			)}
-			{items.length > 0 && (
-				<Card tinted padding="sm" className="space-y-2 text-sm wrap-anywhere">
-					<output className="flex items-center gap-2 font-semibold text-brand-700">
-						<CloudUpload size={20} />
-						{t(items.some((item) => item.nextAt === null) ? "capture.unsent" : "capture.queued", {
-							count: items.length,
-						})}
-					</output>
-					{inCaptureOrder(items).map(
+			<Card
+				tinted
+				padding={showQueue ? "sm" : "none"}
+				className={showQueue ? "space-y-2 text-sm wrap-anywhere" : "sr-only"}
+			>
+				<output className="block font-semibold text-brand-700">
+					{showQueue && (
+						<span className="flex items-center gap-2">
+							<CloudUpload size={20} aria-hidden="true" />
+							{t(items.some((item) => item.nextAt === null) ? "capture.unsent" : "capture.queued", {
+								count: items.length,
+							})}
+						</span>
+					)}
+				</output>
+				{showQueue &&
+					inCaptureOrder(items).map(
 						(item) =>
 							(item.lastError || item.nextAt === null) && (
 								<UploadProblem key={item.clientKey} item={item} resolve={resolve} />
 							),
 					)}
-				</Card>
-			)}
+			</Card>
 		</>
 	);
 }

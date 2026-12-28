@@ -1,7 +1,7 @@
 import { WifiOff } from "lucide-react";
 import { useSyncExternalStore } from "react";
 import { useT } from "../i18n/index.tsx";
-import { cx } from "./helpers.tsx";
+import { cx, useLiveRegionReady } from "./helpers.tsx";
 
 function subscribeOnlineStatus(callback: () => void): () => void {
 	if (typeof window === "undefined") return () => {};
@@ -33,20 +33,20 @@ export function OfflineBanner({ className }: OfflineBannerProps) {
 		getServerSnapshot,
 	);
 
-	if (isOnline) return null;
+	const offline = useLiveRegionReady() && !isOnline;
 
 	return (
 		<output
 			data-print-hide
 			aria-live="polite"
-			className={cx(
-				"flex w-full items-center justify-center gap-2 border-b border-warning-200 bg-warning-50",
-				"px-4 py-2 text-[13px] font-medium text-warning-700",
-				className,
-			)}
+			className={offline ? cx("block w-full", className) : "absolute size-0"}
 		>
-			<WifiOff aria-hidden="true" className="size-4 shrink-0" />
-			<span>{t("app.offlineBanner")}</span>
+			{offline && (
+				<span className="flex items-center justify-center gap-2 border-b border-warning-200 bg-warning-50 px-4 py-2 text-[13px] font-medium text-warning-700">
+					<WifiOff aria-hidden="true" className="size-4 shrink-0" />
+					<span>{t("app.offlineBanner")}</span>
+				</span>
+			)}
 		</output>
 	);
 }

@@ -41,7 +41,7 @@ export function Switch({
 			<span
 				className={cx(
 					"inline-flex h-7 w-full items-center rounded-full border p-0.5 transition-colors",
-					checked ? "border-brand-700 bg-brand-700" : "border-hairline-strong bg-surface-muted",
+					checked ? "border-brand-700 bg-brand-700" : "border-control-border bg-control-border",
 				)}
 			>
 				<span
