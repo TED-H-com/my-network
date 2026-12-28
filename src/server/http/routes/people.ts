@@ -15,7 +15,9 @@ import {
 	tagSuggestionOutcomeSchema,
 	unmergeRequestSchema,
 } from "../../../shared/api.ts";
-import { personSaveSchema } from "../../../shared/edit.ts";
+import { type PersonEdit, personSaveSchema } from "../../../shared/edit.ts";
+import { badRequest } from "../../../shared/errors.ts";
+import { isId } from "../../../shared/ids.ts";
 import { type PersonDetail, personDetailSchema } from "../../../shared/model.ts";
 import type { AppContext } from "../../context.ts";
 import { readTransaction } from "../../db/util.ts";
@@ -34,6 +36,14 @@ import {
 } from "../../domain/merge.ts";
 import { getPerson, getSelf, listPeople, markContacted, savePerson } from "../../domain/people.ts";
 import { suggestTagsForPerson } from "../../domain/tag-suggest.ts";
+import {
+	checkMergeId,
+	checkOrganizationId,
+	mergePersonId,
+	mergeRoleId,
+	requireId,
+	validPeopleFilters,
+} from "../../entity-ids.ts";
 import { stoppedLinks } from "../../google/sync.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 
@@ -60,26 +70,33 @@ async function personDetail(ctx: AppContext, person: PersonDetail, owner: boolea
 	return personDetailSchema.parse(person);
 }
 
+function checkEdit(edit: PersonEdit) {
+	if (edit.avatarFaceId !== null && !isId(edit.avatarFaceId))
+		throw badRequest("The chosen avatar is not a confirmed face of this person");
+	for (const role of edit.identities) {
+		checkOrganizationId(role.organizationId);
+		if (!role.cardIds.every(isId)) throw badRequest("A linked card does not exist");
+	}
+}
+
 export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get("/api/people", async (c) => {
 		const query = peopleQuerySchema.parse(c.req.query());
+		if (!validPeopleFilters(query)) return c.json({ items: [], nextCursor: null, total: 0 });
 		return c.json(personListSchema.parse(await listPeople(ctx, query)));
 	});
 
-	app.get("/api/people/:id", async (c) =>
-		c.json(
-			await personDetail(
-				ctx,
-				await readTransaction(ctx.db, (tx) => getPerson(tx, c.req.param("id"))),
-				c.get("principal").kind === "session",
-			),
-		),
-	);
+	app.get("/api/people/:id", async (c) => {
+		const id = requireId(c.req.param("id"), "Person");
+		const result = await readTransaction(ctx.db, (tx) => getPerson(tx, id));
+		return c.json(await personDetail(ctx, result, c.get("principal").kind === "session"));
+	});
 
 	app.get("/api/self", async (c) => c.json(selfSchema.parse({ person: await getSelf(ctx.db) })));
 
 	app.post("/api/people", async (c) => {
 		const input = personSaveSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		checkEdit(input.edit);
 		const person = await savePerson(ctx, null, input, c.get("principal").actor);
 		ctx.events.publish({ type: "person", personId: person.id });
 		return c.json(personDetailSchema.parse(person), 201);
@@ -87,7 +104,13 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.put("/api/people/:id", async (c) => {
 		const input = personSaveSchema.parse(jsonTextSchema.parse(await c.req.text()));
-		const person = await savePerson(ctx, c.req.param("id"), input, c.get("principal").actor);
+		checkEdit(input.edit);
+		const person = await savePerson(
+			ctx,
+			requireId(c.req.param("id"), "Person"),
+			input,
+			c.get("principal").actor,
+		);
 		ctx.events.publish({ type: "person", personId: person.id });
 		return c.json(await personDetail(ctx, person, c.get("principal").kind === "session"));
 	});
@@ -98,7 +121,7 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		);
 		const person = await markContacted(
 			ctx,
-			c.req.param("id"),
+			requireId(c.req.param("id"), "Person"),
 			date ?? null,
 			c.get("principal").actor,
 			followup,
@@ -112,7 +135,7 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		["restore", restorePerson],
 	] as const) {
 		app.post(`/api/people/:id/${action}`, async (c) => {
-			const personId = c.req.param("id");
+			const personId = requireId(c.req.param("id"), "Person");
 			await change(ctx, personId, c.get("principal").actor);
 			ctx.events.publish({ type: "person", personId });
 			return c.json(
@@ -126,23 +149,28 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	}
 
 	app.delete("/api/people/:id", ownerOnly, async (c) => {
-		const personId = c.req.param("id");
 		const input = deletePersonSchema.parse(jsonTextSchema.parse((await c.req.text()) || "{}"));
+		const personId = requireId(c.req.param("id"), "Person");
 		await deletePerson(ctx, personId, input, c.get("principal").actor);
 		ctx.events.publish({ type: "person", personId });
 		ctx.events.publish({ type: "review" });
 		return c.body(null, 204);
 	});
 
+	registerMergeRoutes(app, ctx);
+	registerScanRoutes(app, ctx);
+}
+
+function registerMergeRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	app.post("/api/people/:id/identities/:roleId/merge", async (c) => {
 		const { mergedId, baseUpdatedAt } = roleMergeSchema.parse(
 			jsonTextSchema.parse(await c.req.text()),
 		);
 		const result = await mergeIdentities(
 			ctx,
-			c.req.param("id"),
-			c.req.param("roleId"),
-			mergedId,
+			mergePersonId(c.req.param("id")),
+			mergeRoleId(c.req.param("roleId"), "merge"),
+			mergeRoleId(mergedId, "merge"),
 			c.get("principal").actor,
 			baseUpdatedAt,
 		);
@@ -153,10 +181,11 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		const { baseUpdatedAt, mergeId } = roleUndoSchema.parse(
 			jsonTextSchema.parse(await c.req.text()),
 		);
+		checkMergeId(mergeId);
 		const result = await undoMergeIdentities(
 			ctx,
-			c.req.param("id"),
-			c.req.param("roleId"),
+			mergePersonId(c.req.param("id")),
+			mergeRoleId(c.req.param("roleId"), "unmerge"),
 			c.get("principal").actor,
 			baseUpdatedAt,
 			mergeId,
@@ -166,7 +195,12 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.post("/api/people/:id/merge", async (c) => {
 		const { mergedId } = mergeRequestSchema.parse(jsonTextSchema.parse(await c.req.text()));
-		const result = await mergePeople(ctx, c.req.param("id"), mergedId, c.get("principal").actor);
+		const result = await mergePeople(
+			ctx,
+			mergePersonId(c.req.param("id")),
+			mergePersonId(mergedId),
+			c.get("principal").actor,
+		);
 		ctx.events.publish({ type: "person", personId: result.keptId });
 		ctx.events.publish({ type: "person", personId: mergedId });
 		ctx.events.publish({ type: "review" });
@@ -174,10 +208,11 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	});
 
 	app.post("/api/people/:id/unmerge", async (c) => {
-		const mergedId = c.req.param("id");
+		const mergedId = mergePersonId(c.req.param("id"));
 		const { mergeId } = unmergeRequestSchema.parse(
 			jsonTextSchema.parse((await c.req.text()) || "{}"),
 		);
+		checkMergeId(mergeId);
 		const { keptId, ...result } = await undoMergePeople(
 			ctx,
 			mergedId,
@@ -189,7 +224,9 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		ctx.events.publish({ type: "review" });
 		return c.json(mergeResultSchema.parse({ keptId, mergedId, ...result }));
 	});
+}
 
+function registerScanRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	const scanPath = "/api/people/duplicates/scan";
 	app.post(scanPath, async (c) =>
 		c.json(duplicateScanSchema.parse(await startDuplicateScan(ctx)), 202),
@@ -197,17 +234,25 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get(scanPath, async (c) => {
 		const id = c.req.query("id");
 		const scan =
-			id === undefined ? await latestDuplicateScan(ctx.db) : await getDuplicateScan(ctx.db, id);
+			id === undefined
+				? await latestDuplicateScan(ctx.db)
+				: await getDuplicateScan(ctx.db, requireId(id, "Job"));
 		return c.json(duplicateScanSchema.nullable().parse(scan));
 	});
 	app.post(`${scanPath}/:id/cancel`, async (c) =>
-		c.json(duplicateScanSchema.parse(await cancelDuplicateScan(ctx, c.req.param("id")))),
+		c.json(
+			duplicateScanSchema.parse(
+				await cancelDuplicateScan(ctx, requireId(c.req.param("id"), "Job")),
+			),
+		),
 	);
 
 	app.post("/api/people/:id/tag-suggestions", async (c) => {
 		const { signal } = c.req.raw;
 		try {
-			const result = await suggestTagsForPerson(ctx, c.req.param("id"), { signal });
+			const result = await suggestTagsForPerson(ctx, requireId(c.req.param("id"), "Person"), {
+				signal,
+			});
 			return c.json(tagSuggestionOutcomeSchema.parse(result));
 		} catch (error) {
 			if (signal.aborted) return new Response(null, { status: 499 });

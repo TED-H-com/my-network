@@ -197,7 +197,7 @@ describe.skipIf(absent.length > 0)("YuNet and SFace on CPU", () => {
 		expect(different[0]?.cosine).toBeLessThan(0.43);
 		expect(different.filter((p) => p.cosine >= 0.5)).toEqual([]);
 		expect(same.filter((p) => p.cosine < 0.5).length).toBeLessThanOrEqual(8);
-	});
+	}, 120_000); // About 4 s alone and over 30 s beside three other full suites.
 
 	it("recovers a frame-filling portrait only on the half-size pass", async () => {
 		const input = await sharp(await photo("abraham-lincoln-3.jpg"))

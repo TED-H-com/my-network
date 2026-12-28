@@ -2,6 +2,7 @@ import { isSupportedCountry } from "libphonenumber-js/min";
 import { z } from "zod";
 import { bilingualSchema } from "./bilingual.ts";
 import { relationshipSchema } from "./confirm.ts";
+import { entityId, lookupId } from "./entity-id.ts";
 import { ERROR_CODES } from "./errors.ts";
 import { cardDraftSchema, cardExtractionSchema, extractedTagSchema } from "./extraction.ts";
 import { quadSchema } from "./geometry.ts";
@@ -223,7 +224,7 @@ export type CardList = z.infer<typeof cardListSchema>;
 
 const pageQuerySchema = z.object({
 	limit: z.coerce.number().int().min(1).max(200).default(50),
-	cursor: z.string().min(1).optional(),
+	cursor: entityId.optional(),
 });
 
 /** `active`: everything that is not archived. `draft`: cards still waiting to be confirmed. */
@@ -287,10 +288,19 @@ export const cardDetailSchema = cardSummarySchema.extend({
 });
 export type CardDetail = z.infer<typeof cardDetailSchema>;
 
+const savedDraftSchema = cardDraftSchema.extend({
+	identities: z.array(
+		cardDraftSchema.shape.identities.element.extend({
+			identityId: entityId.nullable(),
+			organizationId: entityId.nullable(),
+		}),
+	),
+});
+
 /** Omit base for last-write-wins clients such as API tokens and MCP. */
 export const cardDraftSaveSchema = z.object({
-	draft: cardDraftSchema,
-	base: cardDraftSchema.optional(),
+	draft: savedDraftSchema,
+	base: savedDraftSchema.optional(),
 });
 
 /** Omit base for last-write-wins clients such as API tokens and MCP. */
@@ -673,16 +683,16 @@ export const cardFacesSchema = z.object({
 	printed: z.array(faceSchema),
 });
 
-export const faceAssignSchema = z.object({ personId: z.string().trim().min(1) });
+export const faceAssignSchema = z.object({ personId: lookupId });
 /** Omit the person for plain unassign. Otherwise only undo that person's confirmation. */
 export const faceUnassignSchema = z.strictObject({
 	rejectPersonId: faceAssignSchema.shape.personId.optional(),
 });
 export type FaceUnassign = z.infer<typeof faceUnassignSchema>;
 export const faceRejectSchema = z.object({
-	personIds: z.array(z.string().trim().min(1)).min(1).max(50),
+	personIds: z.array(lookupId).min(1).max(50),
 });
-export const avatarSetSchema = z.object({ faceId: z.string().trim().min(1).nullable() });
+export const avatarSetSchema = z.object({ faceId: lookupId.nullable() });
 
 const faceCandidateSchema = z.object({
 	personId: z.string(),
@@ -736,9 +746,9 @@ export type Contacted = z.infer<typeof contactedSchema>;
 /** Keep cards as unassigned drafts unless the owner explicitly asks to erase them too. */
 export const deletePersonSchema = z.strictObject({ deleteCards: z.boolean().default(false) });
 
-export const mergeRequestSchema = z.object({ mergedId: z.string().trim().min(1) });
+export const mergeRequestSchema = z.object({ mergedId: lookupId });
 
-export const unmergeRequestSchema = z.object({ mergeId: z.string().trim().min(1).optional() });
+export const unmergeRequestSchema = z.object({ mergeId: lookupId.optional() });
 
 /** Both merge and unmerge identify the pair. The undo history stays on the server. */
 export const mergeResultSchema = mergeRequestSchema.extend({
@@ -997,7 +1007,9 @@ export const aiCheckResultSchema = z.object({
 
 // ── exports, calendar feed, print and digital card routes ──
 
-const outputIdList = (max: number) => z.array(z.string().trim().min(1)).min(1).max(max);
+// Entries are trimmed, as in v0.1.0, so `a, b` lists both; a blank entry is still refused.
+// Single ID fields are never trimmed (see lookupId).
+const outputIdList = (max: number) => z.array(z.string().trim().pipe(lookupId)).min(1).max(max);
 const outputIds = (max: number) =>
 	z.preprocess(
 		(value) => (typeof value === "string" ? value.split(",") : value),
@@ -1153,10 +1165,7 @@ const importEncoding = z.enum([
 
 export const IMPORT_ORGANIZATION_LIMIT = 100;
 /** One optional selection per file role, in preview order. Null keeps name matching. */
-const organizationIds = z
-	.array(z.string().trim().min(1).nullable())
-	.max(IMPORT_ORGANIZATION_LIMIT)
-	.optional();
+const organizationIds = z.array(entityId.nullable()).max(IMPORT_ORGANIZATION_LIMIT).optional();
 
 const importDecisionSchema = z.discriminatedUnion("action", [
 	z.object({ position: importPosition, action: z.literal("new"), organizationIds }),
@@ -1165,7 +1174,7 @@ const importDecisionSchema = z.discriminatedUnion("action", [
 		position: importPosition,
 		action: z.literal("merge"),
 		organizationIds,
-		personId: z.string().trim().min(1),
+		personId: entityId,
 	}),
 ]);
 export type ImportDecision = z.infer<typeof importDecisionSchema>;

@@ -79,32 +79,57 @@ function isTimeout(error: unknown): boolean {
 
 const REDACTED = "[service key]";
 
-function mentions(error: unknown, secret: string, depth = 0): boolean {
+function needsRedaction(error: unknown, secret: string, depth: number): boolean {
 	if (typeof error === "string") return error.includes(secret);
-	if (!(error instanceof Error) || depth > 5) return false;
+	if (!(error instanceof Error)) return false;
+	// An uninspected tail cannot be handed to the logger, which follows every cause.
+	if (depth > 5) return true;
 	return (
+		error.name.includes(secret) ||
 		error.message.includes(secret) ||
 		(error.stack?.includes(secret) ?? false) ||
-		mentions(error.cause, secret, depth + 1)
+		needsRedaction(error.cause, secret, depth + 1)
 	);
 }
 
 /**
  * A failure as it may be kept and logged. Nothing here puts the key into an error, but the text of
  * one comes from elsewhere (a proxy that repeats the request it refused, a library that prints its
- * headers), so wherever the key appears it is cut out. An error that does not mention it is kept
- * as it is.
+ * headers), so wherever the key appears it is cut out. Keep the original when the whole chain
+ * is known to be safe.
  */
 function withoutSecret(error: unknown, secret: string, depth = 0): unknown {
-	if (secret === "" || !mentions(error, secret)) return error;
+	if (secret === "" || !needsRedaction(error, secret, depth)) return error;
 	if (typeof error === "string") return error.replaceAll(secret, REDACTED);
 	if (!(error instanceof Error) || depth > 5)
-		return new Error("Failure withheld: it named the key");
+		return new Error("Failure withheld: cause chain too deep");
 	const copy = new Error(error.message.replaceAll(secret, REDACTED));
-	copy.name = error.name;
+	copy.name = error.name.replaceAll(secret, REDACTED);
 	if (error.stack !== undefined) copy.stack = error.stack.replaceAll(secret, REDACTED);
 	if (error.cause !== undefined) copy.cause = withoutSecret(error.cause, secret, depth + 1);
 	return copy;
+}
+
+/** Server-side Storage client with a time limit on every request, including its body. */
+export function createStorageClient(
+	supabase: Pick<SupabaseConfig, "url" | "serviceKey">,
+	options: SupabaseBlobStoreOptions,
+): SupabaseClient["storage"] {
+	const timeoutMs = options.timeoutMs ?? 60_000;
+	const send = options.fetch ?? fetch;
+	return createClient(supabase.url, supabase.serviceKey, {
+		// No user ever signs in through this client: it is the server, with the service key.
+		auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+		global: {
+			// The client sets no limit of its own, and a request that never ends would hold a
+			// job, or a person in front of a spinner, for ever.
+			fetch: (input, init) => {
+				const limit = AbortSignal.timeout(timeoutMs);
+				const signal = init?.signal == null ? limit : AbortSignal.any([init.signal, limit]);
+				return send(input, { ...init, signal });
+			},
+		},
+	}).storage;
 }
 
 /**
@@ -118,7 +143,7 @@ function withoutSecret(error: unknown, secret: string, depth = 0): unknown {
 export class SupabaseBlobStore implements BlobStore {
 	readonly kind = "supabase-storage";
 	readonly location: string;
-	readonly #client: SupabaseClient;
+	readonly #storage: SupabaseClient["storage"];
 	readonly #bucket: string;
 	readonly #secret: string;
 	readonly #pageSize: number;
@@ -128,34 +153,25 @@ export class SupabaseBlobStore implements BlobStore {
 		supabase: Pick<SupabaseConfig, "url" | "serviceKey" | "bucket">,
 		options: SupabaseBlobStoreOptions = {},
 	) {
-		const timeoutMs = options.timeoutMs ?? 60_000;
-		const send = options.fetch ?? fetch;
 		this.#bucket = supabase.bucket;
 		this.#secret = supabase.serviceKey;
 		this.#pageSize = options.pageSize ?? 1000;
 		this.location = `${supabase.url.replace(/\/+$/, "")}/storage/v1 (bucket ${supabase.bucket})`;
-		this.#client = createClient(supabase.url, supabase.serviceKey, {
-			// No user ever signs in through this client: it is the server, with the service key.
-			auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-			global: {
-				// The client sets no limit of its own, and a request that never ends would hold a
-				// job, or a person in front of a spinner, for ever.
-				fetch: (input, init) => {
-					const limit = AbortSignal.timeout(timeoutMs);
-					const signal = init?.signal == null ? limit : AbortSignal.any([init.signal, limit]);
-					return send(input, { ...init, signal });
-				},
-			},
-		});
+		this.#storage = createStorageClient(supabase, options);
 	}
 
 	get #objects() {
-		return this.#client.storage.from(this.#bucket);
+		return this.#storage.from(this.#bucket);
 	}
 
 	/** What a failed request becomes for the callers, who know `AppError` only. */
 	#failure(doing: string, error: unknown): AppError {
-		if (error instanceof AppError) return error;
+		if (error instanceof AppError) {
+			if (!needsRedaction(error, this.#secret, 0)) return error;
+			return new AppError(error.code, error.message.replaceAll(this.#secret, REDACTED), {
+				cause: withoutSecret(error.cause, this.#secret, 1),
+			});
+		}
 		// Removed under a running server: the next request makes it again.
 		if (isMissingBucket(error)) this.#prepared = null;
 		const { status, message } = facts(error);
@@ -212,7 +228,7 @@ export class SupabaseBlobStore implements BlobStore {
 	}
 
 	async #prepare(): Promise<void> {
-		const buckets = this.#client.storage;
+		const buckets = this.#storage;
 		let found = await this.#ask("looking for the bucket", () => buckets.getBucket(this.#bucket));
 		if (found.error !== null && isMissingBucket(found.error)) {
 			const created = await this.#ask("creating the bucket", () =>

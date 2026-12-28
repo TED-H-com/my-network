@@ -372,6 +372,29 @@ export function knownTags(mapped: Mapped, groups: ManagedGroups) {
 	return { ...mapped, tagIds: mapped.tagIds.filter((id) => groups.byTag.has(id)) };
 }
 
+function incomingDifferences(
+	key: Exclude<Field, "memberships">,
+	pairs: Match[],
+	received: Incoming,
+	relabelled?: Set<Fields>,
+) {
+	// A hidden identity match proves which row changed, but its former
+	// label is gone. Show only the current Google values for that pair.
+	const changed = new Set<Match>();
+	const shown: Pair[] = [];
+	for (const pair of pairs) {
+		const visible = pair.found && relabelled?.has(pair.found) ? { ...pair, found: {} } : pair;
+		if (differences(key, [visible]).mine.orderOnly) continue;
+		changed.add(pair);
+		shown.push(visible);
+	}
+	if (!changed.size) return;
+	const display = differences(key, shown);
+	received.before[reviewKeys[key]] = display.google;
+	received.after[reviewKeys[key]] = display.mine;
+	return changed;
+}
+
 export function incomingChanges(
 	mapped: Mapped,
 	remote: Remote,
@@ -395,7 +418,8 @@ export function incomingChanges(
 	let local = false;
 	const reverse: Fields = {};
 	for (const key of fieldNames) {
-		const verified = mapped.agreedRows(key, saved[key], snapshot(remote, key, groups), true);
+		const current = snapshot(remote, key, groups);
+		const verified = mapped.agreedRows(key, saved[key], current, region, true);
 		const prior = verified?.prior ?? readAgreement(key, saved[key]);
 		if (!prior) continue;
 		const original =
@@ -414,7 +438,6 @@ export function incomingChanges(
 			instant(remote.updateTime) <= instant(prior.updateTime)
 		)
 			continue;
-		const current = snapshot(remote, key, groups);
 		const change: BaselineChange = { key };
 		const removals: Fields[] = [];
 		let resend: Fields[];
@@ -428,18 +451,15 @@ export function incomingChanges(
 				!verified?.missing && (here || prior.language !== mapped.language)
 					? matchingGoogle(key, prior, mine[key], current, mapped.contactIds[key])
 					: prior.google;
-			if (equal(google, current)) continue;
+			if (!verified?.relabelled.size && equal(google, current)) continue;
 			const pairs = pairsFor(key, { ...prior, google }, current, mapped, region);
-			const changed = pairs.filter((pair) => !differences(key, [pair]).mine.orderOnly);
-			if (!changed.length) continue;
+			const changed = incomingDifferences(key, pairs, received, verified?.relabelled);
+			if (!changed) continue;
 			const name = reviewKeys[key];
-			const display = differences(key, changed);
-			received.before[name] = display.google;
-			received.after[name] = display.mine;
 			resend = [];
 			for (const pair of pairs) {
 				const { next, found } = pair;
-				const edited = changed.includes(pair);
+				const edited = changed.has(pair);
 				const origin = returnedOrigin(prior, pair);
 				const hidden = found && verified?.concealed.get(found);
 				if (origin || hidden) {
@@ -480,7 +500,7 @@ export function incomingChanges(
 				if (prior.keptPastJob) change.keptPastJob = true;
 				// A separate nickname or past job does not authorize replacing a
 				// value the owner previously chose to keep in Google.
-				if (!changed.some((pair) => pair.primary)) {
+				if (![...changed].some((pair) => pair.primary)) {
 					reverse[key] = {
 						...prior,
 						mine: mine[key],
@@ -505,7 +525,8 @@ export function incomingChanges(
 			resend: [...resend, ...removals],
 			...(key === "memberships" && { tagIds: mapped.tagIds }),
 		};
-		if (here || received.manual.includes(reviewKeys[key])) change.resend = resend;
+		if (verified?.hiddenNote) change.redacted = { 0: verified.hiddenNote };
+		else if (here || received.manual.includes(reviewKeys[key])) change.resend = resend;
 		changes.push(change);
 	}
 	received.manual = [...new Set(received.manual)];
@@ -532,6 +553,11 @@ function reviewOrigins(
 	const keys = plan.conflicts;
 	const agreements: Record<string, GoogleOrigin> = {};
 	for (const key of keys) {
+		const written = key === "biographies" && readAgreement(key, saved[key])?.googleNoteWritten;
+		if (written) {
+			agreements.notes = { written };
+			continue;
+		}
 		const origin = googleOriginSchema.safeParse(saved[key]).data;
 		if (origin) agreements[reviewKeys[key]] = origin;
 	}

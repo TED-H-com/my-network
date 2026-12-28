@@ -6,6 +6,10 @@ Append each path to your server’s base URL (default `http://127.0.0.1:8787`). 
 with their values. Send `Authorization: Bearer <token>` for token access. A bearer token takes precedence over a
 session cookie. Browser sessions require same-origin requests for changes, including sign-out, and for protected POSTs.
 
+Use the lowercase UUIDv7 values returned by the API for record IDs. Lookups treat any other value as a
+missing record. Fields that can supply new IDs, saved selections, import decisions and ID cursors reject
+malformed IDs with 400. Browser session IDs use 64 lowercase hexadecimal characters.
+
 GET and HEAD requests for backups, exports (including individual vCards and calendar feeds), print files, card
 images and other blobs, card details and candidates, dashboard, storage and events return 403 `cross_site` when
 `Sec-Fetch-Site` is `cross-site` or `same-site`. The guard allows `same-origin`, `none` and an absent header.
@@ -178,6 +182,10 @@ still include Google questions.
 |---|---|---|---|
 | GET | `/api/review` | read | List review questions with context, filtered by status or kind. |
 | POST | `/api/review/:id/answer` | write | Answer a review question. Only the owner can answer Google questions. |
+
+For a `duplicate_person` question with `scope: "pair"`, send both IDs from `payload.personIds` in `personIds` (either order) with `merge`, `different` or `dismiss`.
+If the pair has changed, the server returns 409 `conflict` and changes nothing.
+Omitting `personIds` applies the answer to the question’s current pair.
 
 For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`. A `google_conflict` also accepts `take_google`.
 

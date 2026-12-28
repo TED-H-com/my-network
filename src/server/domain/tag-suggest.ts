@@ -211,6 +211,10 @@ export async function suggestTagsForPerson(
 	return { personId: person.id, reviewItemId: outcome.reviewItemId, tags: outcome.tags };
 }
 
+export async function requireTagProvider(ctx: AppContext) {
+	if ((await resolveLlmSettings(ctx)) === null) throw needsProvider();
+}
+
 /**
  * Queues the same question for many people, to be worked through in the background. Refused
  * without a provider, so that nobody waits for suggestions that cannot come. Someone already
@@ -220,7 +224,7 @@ export async function queueTagSuggestions(
 	ctx: AppContext,
 	personIds: readonly string[],
 ): Promise<TagSuggestQueued> {
-	if ((await resolveLlmSettings(ctx)) === null) throw needsProvider();
+	await requireTagProvider(ctx);
 	const ids = [...new Set(personIds)];
 	const people = await inChunks(ids, (part) =>
 		ctx.db.selectFrom("person").select(["id", "status"]).where("id", "in", part).execute(),

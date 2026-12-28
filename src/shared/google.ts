@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { entityId } from "./entity-id.ts";
 import { ERROR_CODES } from "./errors.ts";
 
 export const googleClientSchema = z.object({
@@ -14,8 +15,11 @@ export const googleOptionValuesSchema = z.strictObject({
 	tagIds: googleOptionsSchema.shape.tagIds.removeDefault(),
 	daily: googleOptionsSchema.shape.daily.removeDefault(),
 });
-export const googleOptionsInputSchema = googleOptionValuesSchema.extend({
-	base: googleOptionValuesSchema.refine(({ tagIds }) => tagIds?.length !== 0).nullable(),
+const requestedOptions = googleOptionValuesSchema.extend({
+	tagIds: z.array(entityId).max(500).nullable(),
+});
+export const googleOptionsInputSchema = requestedOptions.extend({
+	base: requestedOptions.refine(({ tagIds }) => tagIds?.length !== 0).nullable(),
 });
 export type GoogleOptions = z.infer<typeof googleOptionsSchema>;
 export const googleBusyMessage = "Google Contacts sync is running. Try again when it finishes.";

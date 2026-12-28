@@ -22,6 +22,7 @@ import {
 	hasCalendarFeed,
 	revokeCalendarFeed,
 } from "../../domain/exports.ts";
+import { exportSelection, identityParams, requireId } from "../../entity-ids.ts";
 import {
 	type AppEnv,
 	buildProxyList,
@@ -49,6 +50,7 @@ export function attachment(ctx: AppContext, ext: keyof typeof types) {
 }
 
 async function download(ctx: AppContext, request: Parameters<typeof exportContacts>[1]) {
+	request.query = exportSelection(request.query);
 	const chunks = exportContacts(ctx, request);
 	// Resolve selection errors before sending headers, then follow backpressure.
 	const first = await chunks.next();
@@ -102,14 +104,14 @@ export function registerExportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	app.get("/api/people/:id/contact.vcf", rejectCrossSite, async (c) => {
 		const query = personVCardQuerySchema.parse(c.req.query());
 		return c.body(
-			await exportPersonVCard(ctx, c.req.param("id"), query),
+			await exportPersonVCard(ctx, requireId(c.req.param("id"), "Person"), query),
 			200,
 			attachment(ctx, "vcf"),
 		);
 	});
 	app.get("/api/people/:id/identities/:identityId/contact.vcf", rejectCrossSite, async (c) => {
 		const query = identityVCardQuerySchema.parse(c.req.query());
-		const { id, identityId } = c.req.param();
+		const { id, identityId } = identityParams(c.req.param());
 		return c.body(await exportPersonVCard(ctx, id, query, identityId), 200, attachment(ctx, "vcf"));
 	});
 

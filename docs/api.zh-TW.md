@@ -6,6 +6,10 @@
 使用 API 權杖時，請帶上 `Authorization: Bearer <token>` 標頭。若同時帶有登入 cookie，伺服器會以權杖為準。
 透過瀏覽器工作階段變更資料、登出或送出需要登入的 POST 請求時，請求必須來自同一來源。
 
+資料記錄的 ID 請使用 API 回傳的小寫 UUIDv7。查詢時，其他格式一律視為找不到該筆資料。
+可指定新 ID 的欄位、儲存的選項、匯入決定和以 ID 分頁的游標若格式錯誤，會回傳 400。
+瀏覽器工作階段 ID 則由 64 個小寫十六進位字元組成。
+
 下載備份、匯出資料（含單筆 vCard 與行事曆訂閱）、列印檔案、名片影像與其他儲存檔案，以及查詢名片詳情、
 可能相符的聯絡人、總覽、儲存空間與事件時，若 GET 或 HEAD 請求的 `Sec-Fetch-Site` 為 `cross-site` 或
 `same-site`，伺服器會回傳 403 `cross_site`。標頭為 `same-origin`、`none` 或未附此標頭時可通過這項檢查。
@@ -172,6 +176,10 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 |---|---|---|---|
 | GET | `/api/review` | read | 依狀態或類型列出待確認的問題與相關資料。 |
 | POST | `/api/review/:id/answer` | write | 回答待確認的問題。只有擁有者可回答 Google 問題。 |
+
+回答 `scope: "pair"` 的 `duplicate_person` 問題時，請在 `merge`、`different` 或 `dismiss` 的 `personIds` 欄位傳送 `payload.personIds` 中的兩個聯絡人 ID，順序不限。
+若配對的聯絡人已變更，伺服器會回傳 409 `conflict`，不會變更任何資料。
+若省略 `personIds`，回答會套用到該問題目前的兩位聯絡人。
 
 回答 `google_update` 時，請傳送問題的 `etag`、`hash` 和 `decision`（`take_google`、`keep_mine` 或 `later`）。`google_conflict` 也支援 `take_google`。
 

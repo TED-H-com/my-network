@@ -154,7 +154,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
-  Pending questions follow the contact and role you keep. Undo independent contact merges in either order. Duplicate questions reopen for the correct pair. Decisions to keep people or roles separate still stand.
+  Pending questions follow the contact and role you keep. Undo independent contact merges in either order. When a duplicate question reopens, it follows each person through any remaining merges. Once you undo them all, the question returns to the original pair. Decisions to keep people or roles separate still stand.
+  If a merge or undo changes the pair you saw, Review leaves your answer unsaved and shows the current pair so you can decide again.
   The preview shows which roles will move or combine and counts cards on both contacts, including archived cards, that would list the holder as introducer. Merging clears those links. Undo restores them unless you’ve changed them since.
   Distinct extensions and address translations stay visible on the contact you keep.
   When roles at the same organization differ in department, dates or titles, both stay visible. In Review, preview a role merge or keep them separate.
@@ -433,7 +434,8 @@ Undo restores unanswered Google questions that still apply, including **Decide l
 that show the other contact’s details, including where a new work number would go. The next send or receive
 asks again if needed.
 
-Permanently deleting the other contact after undo preserves the last agreed values for the contact you kept.
+Permanently deleting the other contact after undo preserves the keeper’s last agreed values.
+If a note you took from Google may still contain the other contact’s text, including account or role details, only a comparison marker is kept for that note.
 Renaming the keeper or their organization does not prevent deletion from clearing copied details.
 Notes you send after undo keep their comparison history, even if they repeat the other contact’s words.
 If an older Google record lacks enough information to identify the source, Review may ask again.
@@ -442,6 +444,8 @@ or removals. The next send removes or replaces unchanged details sent by the mer
 note. If you edited or relabelled those details in Google, Review asks first.
 Taking a change to one number after undo leaves the other contact’s number pending removal from
 the keeper’s Google contact. If Google relabels that number, **Keep mine** removes it immediately.
+If you merge the contacts again or add the number back by hand, it belongs to the keeper again.
+**Take Google’s changes** then applies a new label to that number.
 
 If you recreated an inherited Google contact, the new contact stays with the person you kept. The next send asks what to
 do about the restored person’s missing contact before creating anything for them.

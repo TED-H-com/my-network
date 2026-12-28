@@ -951,10 +951,15 @@ describe("Review across merge and undo", () => {
 			mergeId: result.item.mergeId,
 		});
 		await undoMergePeople(c, e, actor, result.item.mergeId);
-		expect(await getReviewRow(c.db, id)).toEqual(before);
+		expect(await getReviewRow(c.db, id)).toEqual({
+			...before,
+			person_id: b,
+			subject_key: key.duplicatePair(b, e),
+			payload_json: JSON.stringify({ ...JSON.parse(before.payload_json), personIds: [b, e] }),
+		});
 	});
 
-	it("undo leaves a pair resolved by a different merge closed", async () => {
+	it("a pair closed again by a later merge reopens on the remaining contacts when the other merge is undone", async () => {
 		const a = await add("Ann"),
 			b = await add("Ben"),
 			d = await add("Dee");
@@ -966,7 +971,12 @@ describe("Review across merge and undo", () => {
 		const closed = await getReviewRow(c.db, id);
 		expect(closed.status).toBe("resolved");
 		await undo(d);
-		expect(await getReviewRow(c.db, id)).toEqual(closed);
+		expect(await getReviewRow(c.db, id)).toMatchObject({
+			status: "open",
+			subject_key: key.duplicatePair(b, d),
+			person_id: b,
+			resolution_json: null,
+		});
 	});
 
 	it("undo preserves a refreshed face shortlist", async () => {

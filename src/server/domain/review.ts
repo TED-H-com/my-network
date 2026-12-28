@@ -25,7 +25,7 @@ export interface NewReviewItem<K extends ReviewKind> {
 	payload: ReviewPayloads[K];
 }
 
-function reviewObject(json: string): Record<string, unknown> {
+export function reviewObject(json: string): Record<string, unknown> {
 	try {
 		const parsed: unknown = JSON.parse(json);
 		if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -39,6 +39,7 @@ function reviewObject(json: string): Record<string, unknown> {
 
 export function toReviewItem(row: ReviewItemTable): ReviewItem {
 	const payload = reviewObject(row.payload_json);
+	if (row.kind === "duplicate_person") delete payload.originalPersonIds;
 	// Carry the operation that closed the question even if the pair is later merged again.
 	const mergeId =
 		row.kind === "duplicate_person" && row.resolution_json
@@ -81,7 +82,8 @@ export async function askReviewItem<K extends ReviewKind>(
 	options: { reopen?: boolean; activePair?: boolean } = {},
 ): Promise<{ id: string | null; asked: boolean }> {
 	const parsed = reviewPayloadSchemas[item.kind].parse(item.payload);
-	let payload = JSON.stringify(parsed);
+	const pair = "scope" in parsed && parsed.scope === "pair" ? parsed : undefined;
+	let payload = JSON.stringify(pair ? { ...pair, originalPersonIds: pair.personIds } : parsed);
 	const existing = await db
 		.selectFrom("review_item")
 		.select(["id", "status", "resolution_json", "payload_json"])
@@ -108,8 +110,6 @@ export async function askReviewItem<K extends ReviewKind>(
 	}
 	// Scans only ask about two active people. An old "merged" resolution for
 	// such a pair is from a reversed merge, never a "different people" decision.
-	const pair =
-		item.kind === "duplicate_person" && "scope" in item.payload && item.payload.scope === "pair";
 	const resolution = reviewObject(existing.resolution_json ?? "{}");
 	const reversed =
 		options.activePair &&
@@ -127,8 +127,13 @@ export async function askReviewItem<K extends ReviewKind>(
 	)
 		payload = JSON.stringify({ ...parsed, revision: newId() });
 	if (pair) {
-		const { deferred } = reviewObject(existing.payload_json);
-		if (typeof deferred === "boolean") payload = JSON.stringify({ ...item.payload, deferred });
+		const { deferred, originalPersonIds } = reviewObject(existing.payload_json);
+		// Scanning the keeper can refresh evidence but cannot change whose question it is.
+		payload = JSON.stringify({
+			...pair,
+			...(typeof deferred === "boolean" && { deferred }),
+			originalPersonIds,
+		});
 	}
 	await db
 		.updateTable("review_item")
@@ -312,12 +317,8 @@ function mappedReview(row: ReviewItemTable, mapping: ReviewMapping) {
 			break;
 		case "duplicate_person": {
 			const prior = reviewPayload(row, row.kind);
-			if (prior.scope === "pair") {
-				const [a, b] = prior.personIds;
-				if (person(a) === person(b)) return null;
-				subject_key = reviewSubject.duplicatePair(person(a), person(b));
-				payload = { ...prior, personIds: [person(a), person(b)] };
-			} else payload = { ...prior, candidates: mapCandidates(prior.candidates, person) };
+			if (prior.scope === "pair") return;
+			payload = { ...prior, candidates: mapCandidates(prior.candidates, person) };
 			break;
 		}
 		case "face_match": {
@@ -350,7 +351,7 @@ function mappedReview(row: ReviewItemTable, mapping: ReviewMapping) {
 
 export interface ReviewChange {
 	before: ReviewItemTable;
-	after: ReturnType<typeof mappedReview>;
+	after: Exclude<ReturnType<typeof mappedReview>, undefined>;
 }
 
 async function otherQuestion(db: Queryable, row: ReviewItemTable, subject: string) {
@@ -369,7 +370,6 @@ export async function moveReviews(
 	mergeId: string,
 	mapping: ReviewMapping,
 	personId: string,
-	answered?: ReviewItemTable,
 ) {
 	const pair = mapping.people;
 	const rows = await db
@@ -393,11 +393,9 @@ export async function moveReviews(
 		)
 		.execute();
 	const changes: ReviewChange[] = [];
-	// Before reference remapping was introduced a pair could still name
-	// two earlier contacts and be missed by the query above.
-	if (answered && !rows.some((row) => row.id === answered.id)) rows.push(answered);
 	for (const before of rows) {
-		const after = before.id === answered?.id ? null : mappedReview(before, mapping);
+		const after = mappedReview(before, mapping);
+		if (after === undefined) continue;
 		if (!after) {
 			await closeReviewItems(db, at, { ids: [before.id] }, "resolved", {
 				answer: "merged",
@@ -410,7 +408,7 @@ export async function moveReviews(
 				if (existing) {
 					// Only one question per pair. Independent tag and title suggestions
 					// must both remain answerable, even when they now share a target.
-					if (before.kind === "duplicate_person" || before.kind === "duplicate_role") {
+					if (before.kind === "duplicate_role") {
 						await closeReviewItems(db, at, { ids: [before.id] }, "dismissed", {
 							replacementId: existing.id,
 							mergeId,
@@ -434,108 +432,24 @@ export async function moveReviews(
 	return changes;
 }
 
-type PersonUndo = {
-	keptId: string;
-	mergedId: string;
-	endpoint: (id: string) => Promise<{ id: string; mergeId: string | undefined }>;
-};
-
-function otherEndpoint(before: ReviewItemTable, undo: PersonUndo) {
-	const original = reviewPayload(before, "duplicate_person");
-	if (original.scope !== "pair") return;
-	return original.personIds.find((id) => id !== undo.mergedId);
-}
-
-function replaceEndpoint(row: ReviewItemTable, from: string, to: string) {
-	return mappedReview(row, {
-		people: { mergedId: from, keptId: to },
-		roles: new Map(),
-		titles: new Map(),
-	});
-}
-
-/** Closed pairs retain their pre-collapse endpoints. If the other merge
- * closed this question, apply it to the original pair instead. Once reopened,
- * the live endpoints reflect any splits since the later snapshot was taken. */
-async function undoPairEndpoint(
-	db: Queryable,
-	row: ReviewItemTable,
-	{ before, after }: ReviewChange,
-	undo: PersonUndo,
-	mergeId: string,
-) {
-	const resolution = reviewObject(row.resolution_json ?? "{}");
-	if (after && row.status !== "open" && resolution.mergeId !== mergeId) {
-		if (
-			typeof resolution.mergeId !== "string" ||
-			(resolution.answer !== "merged" && !resolution.replacementId)
-		)
-			return;
-		const other = otherEndpoint(before, undo);
-		if (!other) return;
-		const later = await undo.endpoint(other);
-		if (later.mergeId !== resolution.mergeId) {
-			// A further merge moved the replacement, not this closed question.
-			// Remember the split on its pre-collapse pair without reopening it
-			// under a merge that has no undo snapshot for this question.
-			if (later.mergeId && resolution.replacementId) {
-				const split = replaceEndpoint(row, undo.keptId, undo.mergedId);
-				if (split)
-					await db
-						.updateTable("review_item")
-						.set({ ...split, subject_key: `replaced:${row.id}` })
-						.where("id", "=", row.id)
-						.execute();
-			}
-			return;
-		}
-		return replaceEndpoint(before, other, later.id);
-	}
-	if (row.subject_key === (after ?? before).subject_key) return before;
-	const current = reviewPayload(row, "duplicate_person");
-	if (current.scope !== "pair" || !current.personIds.includes(undo.keptId)) {
-		// A split recorded while this pair stayed closed already names the person
-		// being restored. Resolve the other end in case it has since moved.
-		if (
-			current.scope === "pair" &&
-			resolution.replacementId &&
-			current.personIds.includes(undo.mergedId)
-		) {
-			const other = otherEndpoint(row, undo);
-			if (other) return replaceEndpoint(row, other, (await undo.endpoint(other)).id);
-		}
-		return;
-	}
-	return replaceEndpoint(row, undo.keptId, undo.mergedId);
-}
-
 async function restoreQuestion(
 	db: Queryable,
 	at: string,
 	row: ReviewItemTable,
 	before: ReviewItemTable,
-	target: NonNullable<ReviewChange["after"]>,
 	mergeId: string,
-	undo?: PersonUndo,
 ) {
-	const existing = await otherQuestion(db, row, target.subject_key);
-	let replacedByMerge = mergeId;
-	if (existing && undo && row.kind === "duplicate_person") {
-		const other = otherEndpoint(before, undo);
-		if (other) replacedByMerge = (await undo.endpoint(other)).mergeId ?? mergeId;
-	}
-	// Keep the corrected endpoints even when another question owns their
-	// subject. The remaining merge can then reverse its endpoint as usual.
+	const existing = await otherQuestion(db, row, before.subject_key);
 	await db
 		.updateTable("review_item")
 		.set({
-			person_id: target.person_id,
-			payload_json: target.payload_json,
-			subject_key: existing ? `replaced:${row.id}` : target.subject_key,
+			person_id: before.person_id,
+			payload_json: before.payload_json,
+			subject_key: existing ? `replaced:${row.id}` : before.subject_key,
 			status: existing ? "dismissed" : before.status,
 			resolved_at: existing ? at : before.resolved_at,
 			resolution_json: existing
-				? JSON.stringify({ replacementId: existing.id, mergeId: replacedByMerge })
+				? JSON.stringify({ replacementId: existing.id, mergeId })
 				: before.resolution_json,
 		})
 		.where("id", "=", row.id)
@@ -548,10 +462,10 @@ export async function restoreReviews(
 	changes: ReviewChange[],
 	mergeId: string,
 	skipped: string[] = [],
-	undo?: PersonUndo,
 ) {
-	for (const change of changes) {
-		const { before, after } = change;
+	for (const { before, after } of changes) {
+		// Older merge snapshots also contain pair moves. Only their origins are needed now.
+		if (before.subject_key.startsWith("duplicate_person:pair:")) continue;
 		if (before.card_id && skipped.includes(before.card_id)) continue;
 		const row = await db
 			.selectFrom("review_item")
@@ -559,16 +473,10 @@ export async function restoreReviews(
 			.where("id", "=", before.id)
 			.executeTakeFirst();
 		if (!row) continue;
-		const pair = before.subject_key.startsWith("duplicate_person:pair:");
 		if (!after && row.status !== "open") {
 			// Only undo this operation's resolution. A subsequent owner answer wins.
 			const resolution = reviewObject(row.resolution_json ?? "{}");
 			if (resolution.mergeId !== mergeId || resolution.answer === "different") continue;
-		}
-		if (pair && undo) {
-			const target = await undoPairEndpoint(db, row, change, undo, mergeId);
-			if (target) await restoreQuestion(db, at, row, before, target, mergeId, undo);
-			continue;
 		}
 		if (after) {
 			// A new face shortlist or other refreshed suggestion supersedes the old one.
@@ -579,6 +487,6 @@ export async function restoreReviews(
 			)
 				continue;
 		} else if (row.status === "open") continue;
-		await restoreQuestion(db, at, row, before, before, mergeId);
+		await restoreQuestion(db, at, row, before, mergeId);
 	}
 }

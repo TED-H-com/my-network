@@ -3,6 +3,7 @@ import { EMPTY_BILINGUAL } from "../../shared/bilingual.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
+import type { PersonDetail } from "../../shared/model.ts";
 import type { TitleHistoryPayload } from "../../shared/review.ts";
 import { type ExtractionStatus, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import { blobTransaction } from "../blobs/blobs.ts";
@@ -13,7 +14,7 @@ import { chunk, groupBy, inChunks } from "../db/util.ts";
 import { fieldNames } from "../google/fields.ts";
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { detachSharedLink } from "../google/links.ts";
-import { linkIdentity, readBaseline, redactAgreement } from "../google/mapping.ts";
+import { linkIdentity, readBaseline, reclaimReturned, redactAgreement } from "../google/mapping.ts";
 import { currentRoleMerges, mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
@@ -28,9 +29,9 @@ import {
 	type Transfer,
 	transferred,
 } from "./merge-values.ts";
-import { refreshPersonSearch } from "./people-read.ts";
+import { loadPersonDetails, refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems, reviewPayload } from "./review.ts";
-import { readSetting, writeSetting } from "./settings.ts";
+import { defaultRegion, readSetting, writeSetting } from "./settings.ts";
 
 /**
  * Hiding, restoring and permanently deleting people and cards.
@@ -540,6 +541,8 @@ async function eraseSharedSnapshots(
 	const { references, cardIds } = await erasureReferences(db, ids, deleteCards);
 	const windows = new Map<string, MergeWindow[]>();
 	const { related, json, ends } = await loadRelatedMerges(db, ids);
+	const keeperIds = new Set(related.map((row) => row.keeper).filter((id) => !erased.has(id)));
+	const keepers = new Map((await loadPersonDetails(db, [...keeperIds])).map((p) => [p.id, p]));
 	const update = async (id: string, after: unknown) => {
 		const after_json = JSON.stringify(after);
 		if (after_json !== json.get(id))
@@ -561,7 +564,13 @@ async function eraseSharedSnapshots(
 		const record = JSON.parse(raw) as PersonMergeRecord;
 		const track = (data: Transfer, originals: PersonMergeRecord["originals"]) => {
 			const list = windows.get(keeper) ?? [];
-			const values = projectedValues(originals, data, row.summary, ends.get(row.group_id));
+			const values = projectedValues(
+				originals,
+				data,
+				row.summary,
+				ends.get(row.group_id),
+				keepers.get(keeper),
+			);
 			list.push({
 				start: row.summary,
 				end: ends.get(row.group_id),
@@ -615,7 +624,7 @@ async function eraseSharedSnapshots(
 		await update(row.id, record);
 		await update(row.summary, summary);
 	}
-	await eraseKeeperSnapshots(db, windows, cardIds);
+	await eraseKeeperSnapshots(db, windows, cardIds, keepers);
 	await eraseSharedReviews(db, erased, references, cardIds, at, windows);
 	return cardIds;
 }
@@ -624,6 +633,7 @@ async function eraseKeeperSnapshots(
 	db: Queryable,
 	windows: Map<string, MergeWindow[]>,
 	cardIds: Set<string>,
+	keepers: Map<string, PersonDetail>,
 ) {
 	for (const [id, history] of windows) {
 		const link = await db
@@ -632,7 +642,11 @@ async function eraseKeeperSnapshots(
 			.where("person_id", "=", id)
 			.executeTakeFirst();
 		if (link) {
-			const baseline_json = history.reduce((json, w) => w.cleanBaseline(json), link.baseline_json);
+			const keeper = keepers.get(id);
+			const live = keeper
+				? reclaimReturned(link.baseline_json, keeper, await defaultRegion(db))
+				: link.baseline_json;
+			const baseline_json = history.reduce((json, w) => w.cleanBaseline(json), live);
 			if (baseline_json !== link.baseline_json)
 				await db
 					.updateTable("google_link")
@@ -949,7 +963,9 @@ export async function deletePerson(
 			.select(["id", "status"])
 			.where("id", "=", personId)
 			.executeTakeFirst();
-		if (person === undefined) throw new AppError("not_found", "Person not found");
+		// SQL strips NULs. Erasure must use the exact same key in history and in the database.
+		if (person === undefined || person.id !== personId)
+			throw new AppError("not_found", "Person not found");
 		if (person.status === "merged") {
 			throw new AppError("conflict", "This person was merged into another one; delete that one");
 		}

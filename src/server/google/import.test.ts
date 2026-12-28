@@ -476,6 +476,8 @@ it("forgets the preview when starting over with another account", async () => {
 	expect(await stored()).toEqual([]);
 });
 
+const missingOrganizationId = "019b0000-0000-7000-8000-000000000003";
+
 it("uses the chosen organization, rolls back a missing choice and skips omitted rows", async () => {
 	const {
 		ctx,
@@ -503,7 +505,7 @@ it("uses the chosen organization, rolls back a missing choice and skips omitted 
 	const { previewId } = await preview();
 	const report = await apply(previewId, [
 		{ position: 1, action: "new", organizationIds: [picked.id] },
-		{ position: 2, action: "new", organizationIds: ["missing"] },
+		{ position: 2, action: "new", organizationIds: [missingOrganizationId] },
 	]);
 	expect(report).toMatchObject({
 		created: [{ position: 1 }],
