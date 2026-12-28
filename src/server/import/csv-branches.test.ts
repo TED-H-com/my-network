@@ -88,7 +88,7 @@ it("leaves tags uncategorized when a valid category list is too short", () => {
 	expect(entry?.draft.tags).toEqual([]);
 });
 
-it.each(["PCP", "XC", "PP"])(
+it.each(["PCP", "XC", "PP", "CC"])(
 	"preserves current and past columns despite inconsistent title order %s",
 	(order) => {
 		const entry = native({
