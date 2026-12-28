@@ -4,6 +4,7 @@ import { cx, type IconProp, renderIcon } from "./helpers.tsx";
 export interface SegmentedOption<T extends string = string> {
 	readonly value: T;
 	readonly label: ReactNode;
+	readonly lang?: string | undefined;
 	readonly icon?: IconProp | undefined;
 	readonly disabled?: boolean | undefined;
 }
@@ -42,6 +43,7 @@ export function SegmentedControl<T extends string>({
 				return (
 					<label
 						key={option.value}
+						lang={option.lang}
 						className={cx(
 							"relative inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[10px] px-3 py-1.5",
 							"text-sm font-medium transition-colors select-none",

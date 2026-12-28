@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { UiLanguage } from "../../shared/vocab.ts";
 import { BrandMark } from "../app/BrandMark.tsx";
-import { useLanguage, useT } from "../i18n/index.tsx";
+import { languageOptions, useLanguage, useT } from "../i18n/index.tsx";
 import { Card, SegmentedControl } from "../ui/index.ts";
 
 /** The frame of the sign-in and setup screens: the mark, the name, a language switch, one card. */
@@ -31,10 +31,7 @@ export function SignInLayout({
 						ariaLabel={t("nav.language")}
 						value={language}
 						onChange={setLanguage}
-						options={[
-							{ value: "zh-TW", label: t("nav.langShortZh") },
-							{ value: "en", label: t("nav.langShortEn") },
-						]}
+						options={languageOptions(t, true)}
 					/>
 				</div>
 				<Card padding="lg" className="flex flex-col gap-5">

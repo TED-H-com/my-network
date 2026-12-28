@@ -30,7 +30,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import { admin } from "../../data/admin.ts";
 import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
-import { useLanguage, useT } from "../../i18n/index.tsx";
+import { languageOptions, toHtmlLang, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Avatar,
 	Badge,
@@ -76,16 +76,7 @@ function useSettings() {
 	return useQuery({ queryKey: generalSettingsKey, queryFn: admin.settings });
 }
 
-function useLanguageOptions() {
-	const t = useT();
-	return [
-		{ value: "zh-TW", label: t("nav.langZhTw") },
-		{ value: "en", label: t("nav.langEn") },
-	] as const;
-}
-
 function Region() {
-	const options = useLanguageOptions();
 	const { language, setLanguage } = useLanguage();
 	const t = useT();
 	const settings = useSettings();
@@ -94,7 +85,7 @@ function Region() {
 			<p>{t("nav.language")}</p>
 			<SegmentedControl
 				fullWidth
-				options={options}
+				options={languageOptions(t)}
 				ariaLabel={t("nav.language")}
 				value={language}
 				onChange={setLanguage}
@@ -116,7 +107,6 @@ function PreferencesForm({
 	reload: () => void;
 }) {
 	const t = useT();
-	const options = useLanguageOptions();
 	const editor = useSettingEditor({
 		section: "preferences",
 		snapshot: preferences,
@@ -136,8 +126,13 @@ function PreferencesForm({
 					disabled={isPending}
 					label={t("admin.language")}
 					value={value.language}
-					options={options}
-					hint={hint("language", t(preferences.language === "en" ? "nav.langEn" : "nav.langZhTw"))}
+					options={languageOptions(t)}
+					hint={hint(
+						"language",
+						<span lang={toHtmlLang(preferences.language)}>
+							{t(preferences.language === "en" ? "nav.langEn" : "nav.langZhTw")}
+						</span>,
+					)}
 					onValueChange={(language) => change({ language: language as UiLanguage })}
 				/>
 				<TextField

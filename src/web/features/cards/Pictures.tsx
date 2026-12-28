@@ -1,5 +1,5 @@
 import { Crop, ImagePlus, RotateCcw, RotateCw, ZoomIn } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
 	blobUrl,
 	type CardDetail,
@@ -40,17 +40,51 @@ function Outline({
 	const t = useT();
 	const [quad, setQuad] = useState(image.quad ?? fullFrameQuad(image.width, image.height));
 	const [rotation, setRotation] = useState(image.rotation);
+	const [selected, setSelected] = useState<number | null>(null);
+	const frame = useRef<HTMLDivElement>(null);
+	const press = useRef<{ x: number; y: number } | null>(null);
+
+	useEffect(() => {
+		if (selected === null) return;
+		// Cancel placement before the dialog handles Escape, even after focus moves.
+		const cancel = (event: KeyboardEvent) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			event.stopPropagation();
+			setSelected(null);
+		};
+		document.addEventListener("keydown", cancel, true);
+		return () => document.removeEventListener("keydown", cancel, true);
+	}, [selected]);
+
+	function placeCorner(index: number, clientX: number, clientY: number) {
+		const rect = frame.current?.getBoundingClientRect();
+		if (!rect || busy) return;
+		const x = ((clientX - rect.left) * image.width) / rect.width;
+		const y = ((clientY - rect.top) * image.height) / rect.height;
+		setQuad((current) => moveCorner(current, index, { x, y }, image));
+		setSelected(null);
+	}
+
 	return (
 		<Dialog
 			open
 			size="lg"
 			title={t("cards.adjust")}
-			description={t("cards.drag")}
+			description={
+				<span aria-live="polite">
+					{selected === null ? t("cards.drag") : t("cards.placeCorner", { n: selected + 1 })}
+				</span>
+			}
 			dismissible={!busy}
 			onClose={onClose}
 		>
 			<div className="p-6">
-				<div className="relative" style={{ aspectRatio: `${image.width}/${image.height}` }}>
+				<div
+					ref={frame}
+					className="relative"
+					style={{ aspectRatio: `${image.width}/${image.height}` }}
+				>
 					<img
 						src={blobUrl(image.originalSha)}
 						alt={t(`capture.${image.side}`)}
@@ -59,6 +93,9 @@ function Outline({
 					/>
 					<svg
 						aria-hidden="true"
+						onClick={(e) => {
+							if (selected !== null) placeCorner(selected, e.clientX, e.clientY);
+						}}
 						className="absolute inset-0 size-full"
 						viewBox={`0 0 ${image.width} ${image.height}`}
 					>
@@ -75,19 +112,29 @@ function Outline({
 							disabled={busy}
 							key={["tl", "tr", "br", "bl"][i]}
 							aria-label={t("cards.corner", { n: i + 1 })}
+							aria-pressed={selected === i}
 							className="absolute size-11 grid place-items-center -translate-1/2 touch-none cursor-move rounded-full"
 							style={{
 								left: `${(point.x * 100) / image.width}%`,
 								top: `${(point.y * 100) / image.height}%`,
 							}}
-							onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+							onPointerDown={(e) => {
+								if (e.button !== 0) return;
+								press.current = { x: e.clientX, y: e.clientY };
+								e.currentTarget.setPointerCapture(e.pointerId);
+							}}
 							onPointerMove={(e) => {
 								if (busy || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-								const rect = e.currentTarget.parentElement?.getBoundingClientRect();
-								if (!rect) return;
-								const x = ((e.clientX - rect.left) * image.width) / rect.width;
-								const y = ((e.clientY - rect.top) * image.height) / rect.height;
-								setQuad((current) => moveCorner(current, i, { x, y }, image));
+								const start = press.current;
+								if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 3) return;
+								press.current = null;
+								placeCorner(i, e.clientX, e.clientY);
+							}}
+							onClick={(e) => {
+								// A drag can end in a click. Keyboard activation has no pointer press.
+								if (e.detail === 0 || press.current) {
+									setSelected(selected === i ? null : i);
+								}
 							}}
 							onKeyDown={(e) => {
 								const dx = Number(e.key === "ArrowRight") - Number(e.key === "ArrowLeft");

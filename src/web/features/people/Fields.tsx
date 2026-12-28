@@ -266,6 +266,7 @@ export function OrganizationPicker({
 				<>
 					{result.data.pages[0]?.total === 0 && (
 						<EmptyState
+							titleAs="h3"
 							title={t("common.emptyTitle")}
 							action={<Button onClick={close}>{t("nav.back")}</Button>}
 						/>

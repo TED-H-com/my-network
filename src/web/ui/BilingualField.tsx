@@ -42,7 +42,7 @@ function useBilingualField({
 
 	const hasError = error !== undefined && error !== null && error !== false && error !== "";
 	const hasHint = hint !== undefined && hint !== null && hint !== false && hint !== "";
-	const describedBy = hasError ? errorId : hasHint ? hintId : undefined;
+	const describedBy = cx(hasError && errorId, hasHint && hintId) || undefined;
 
 	const inputClasses = cx(
 		"min-h-11 w-full rounded-[var(--radius-control)] border bg-surface px-3.5 py-2.5",
@@ -100,6 +100,7 @@ function ScriptInput({
 		value: value[script],
 		disabled,
 		"aria-invalid": hasError || undefined,
+		"aria-describedby": field.describedBy,
 		placeholder: placeholder ?? t(`bilingual.${script}Placeholder`),
 		onChange(event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) {
 			const text = event.target.value;
@@ -162,16 +163,19 @@ export function BilingualField(props: BilingualFieldProps) {
 					</button>
 				)}
 			</div>
-			{hasError ? (
+			{hasError && (
 				<p id={errorId} role="alert" className="m-0 text-[13px] leading-snug text-danger-700">
 					{error}
 				</p>
-			) : (
-				hasHint && (
-					<p id={hintId} className="m-0 text-[13px] leading-snug text-ink-secondary">
-						{hint}
-					</p>
-				)
+			)}
+			{hasHint && (
+				<p
+					id={hintId}
+					hidden={hasError}
+					className="m-0 text-[13px] leading-snug text-ink-secondary"
+				>
+					{hint}
+				</p>
 			)}
 		</fieldset>
 	);

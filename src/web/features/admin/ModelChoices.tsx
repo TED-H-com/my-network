@@ -43,7 +43,7 @@ export function AvailableModels({ models, ...selection }: Selection & { models: 
 	const t = useT();
 	const [search, setSearch] = useState("");
 	const matches = filterModels(models, search);
-	if (!models.length) return <EmptyState title={t("admin.noModels")} />;
+	if (!models.length) return <EmptyState titleAs="h3" title={t("admin.noModels")} />;
 	return (
 		<div className="grid min-w-0 grid-cols-1 gap-2">
 			{models.length > 1 && (
@@ -60,7 +60,7 @@ export function AvailableModels({ models, ...selection }: Selection & { models: 
 					{...selection}
 				/>
 			) : (
-				<EmptyState title={t("admin.noModelMatches")} description={t("admin.again")} />
+				<EmptyState titleAs="h3" title={t("admin.noModelMatches")} description={t("admin.again")} />
 			)}
 		</div>
 	);

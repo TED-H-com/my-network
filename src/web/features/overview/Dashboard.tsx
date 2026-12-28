@@ -240,6 +240,7 @@ export default function Dashboard() {
 							/>
 							{data.recentPeople.length === 0 ? (
 								<EmptyState
+									titleAs="h3"
 									title={t("overview.noPeople")}
 									icon={Users}
 									action={
