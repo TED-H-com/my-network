@@ -1,6 +1,6 @@
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { LucideIcon } from "lucide-react";
-import { type ReactNode, useId, useSyncExternalStore } from "react";
+import { type ReactNode, useId, useRef, useSyncExternalStore } from "react";
 import { admin } from "../../data/admin.ts";
 import { ApiError, SESSION_ENDED } from "../../data/client.ts";
 import { type ErrorMessages, errorText } from "../../data/errors.ts";
@@ -8,6 +8,7 @@ import { queryKeys } from "../../data/keys.ts";
 import { useSubmission } from "../../data/submission.ts";
 import { unsentCount } from "../../data/uploads.ts";
 import { type TranslateFn, useT } from "../../i18n/index.tsx";
+import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
 
 function subscribe(listener: () => void) {
@@ -24,6 +25,16 @@ export function useOnline() {
 export function useStorage() {
 	return useQuery({ queryKey: [...queryKeys.settings, "storage"], queryFn: admin.storage });
 }
+
+/** Replace focus lost with the action button, but leave a user's new focus alone. */
+export function useResultHeading(result: unknown) {
+	const heading = useRef<HTMLHeadingElement>(null);
+	useFocusOnChange(result, () =>
+		document.activeElement === document.body ? heading.current : null,
+	);
+	return heading;
+}
+
 export async function signOutDescription(t: TranslateFn, message: string) {
 	const count = await unsentCount();
 	return count ? `${message} ${t("admin.unsent", { count })}` : message;

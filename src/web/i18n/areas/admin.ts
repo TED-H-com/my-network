@@ -106,7 +106,8 @@ export const adminZh = {
 	warningPercent: "提醒比例（%）",
 	quotaHelp:
 		"上限留空表示不限，填 0 可暫停計費呼叫。進行中與失敗的呼叫都計次。Token 依服務回報的輸入與輸出合計，進行中的呼叫可能使總數超過上限。",
-	badLimit: "上限請填非負整數或留空，提醒比例請填 1 到 100 的整數。",
+	badLimit: "「{field}」請填 0 或正整數，也可以留空。",
+	badWarning: "「{field}」請填 1 到 100 的整數。",
 	applyLimits: "套用額度",
 	limitChanged: "目前儲存的值為「{value}」。",
 	settingsChanged: "設定已在別處變更，這次未儲存。已保留你的輸入，請核對目前儲存的值。",
@@ -568,8 +569,8 @@ export const adminEn = {
 	warningPercent: "Warning (%)",
 	quotaHelp:
 		"Leave a limit blank for unlimited use. Set it to 0 to pause billed calls. Pending and failed calls count. Input and output tokens are added when reported, so calls in progress can exceed the limit.",
-	badLimit:
-		"Enter whole numbers of zero or more, or leave limits blank. The warning must be a whole percentage from 1 to 100.",
+	badLimit: "Enter a whole number of zero or more for {field}, or leave it blank.",
+	badWarning: "Enter a whole number from 1 to 100 for {field}.",
 	applyLimits: "Apply limits",
 	limitChanged: "The saved value is now {value}.",
 	settingsChanged:

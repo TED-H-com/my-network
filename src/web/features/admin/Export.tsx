@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArchiveRestore, Contact, Download, FileDown, FileUp, HardDrive } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useRef, useState } from "react";
 import { useSearch } from "wouter";
 import { peopleQueryParams } from "../../../shared/api.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
@@ -35,6 +35,7 @@ import {
 	Save,
 	useAction,
 	useOnline,
+	useResultHeading,
 	useStorage,
 } from "./common.tsx";
 import { GoogleImporter, Importer } from "./Import.tsx";
@@ -164,7 +165,15 @@ function Backup() {
 	);
 }
 
-function Manifest({ inspection, report }: { inspection: Inspection; report?: Report | undefined }) {
+function Manifest({
+	ref,
+	inspection,
+	report,
+}: {
+	ref: Ref<HTMLHeadingElement>;
+	inspection: Inspection;
+	report?: Report | undefined;
+}) {
 	const t = useT();
 	const { language } = useLanguage();
 	const { manifest, expiresAt, upgradeTo } = inspection;
@@ -173,7 +182,7 @@ function Manifest({ inspection, report }: { inspection: Inspection; report?: Rep
 	const pictures = pictureStatus(inspection, report);
 	return (
 		<>
-			<h3 className="font-semibold text-ink-primary">
+			<h3 ref={ref} tabIndex={-1} className="scroll-mt-20 font-semibold text-ink-primary">
 				{t(report ? "admin.restored" : "admin.manifest")}
 			</h3>
 			{!report && upgradeTo && (
@@ -244,8 +253,9 @@ function Restore() {
 	const error = inspect.error ?? restore.error;
 	const expired = restore.error instanceof ApiError && restore.error.status === 404;
 	const uploading = inspect.isPending || (restore.isPending && inspect.data?.uploadId === null);
+	const heading = useResultHeading(restore.data ?? inspect.data);
 	if (restore.data && inspect.data)
-		return <Manifest inspection={inspect.data} report={restore.data} />;
+		return <Manifest ref={heading} inspection={inspect.data} report={restore.data} />;
 	return (
 		<Loaded query={dashboard}>
 			{(data) =>
@@ -315,7 +325,7 @@ function Restore() {
 						)}
 						{inspect.data && !expired && (
 							<>
-								<Manifest inspection={inspect.data} />
+								<Manifest ref={heading} inspection={inspect.data} />
 								<Save
 									label={t("admin.restore")}
 									pending={restore.isPending}

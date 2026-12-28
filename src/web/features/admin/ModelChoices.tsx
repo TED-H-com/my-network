@@ -24,7 +24,11 @@ export function ModelChoices({
 			className="max-h-80 divide-y divide-hairline overflow-y-auto rounded-xl border border-hairline"
 		>
 			{items.map(({ id, note }) => (
-				<li key={id} className={current === id ? "bg-surface-tint" : ""}>
+				<li
+					key={id}
+					aria-current={current === id ? "true" : undefined}
+					className={current === id ? "bg-surface-tint" : ""}
+				>
 					<ListRow
 						title={<span className="whitespace-normal text-sm">{id}</span>}
 						subtitle={note && <span className="whitespace-normal">{note}</span>}
