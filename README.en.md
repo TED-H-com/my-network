@@ -732,6 +732,34 @@ length, startup stops with an error.
 - The container runs as an unprivileged user, publishes on `127.0.0.1` by default, and stops cleanly on SIGTERM.
 - Report a vulnerability privately through GitHub's security advisories for this repository.
 
+## Accessibility
+
+The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and every pull request, in Chromium on a
+390 × 844 phone and a 1440 × 900 desktop, in Traditional Chinese and English (`test/e2e/a11y-*.spec.ts` and
+`test/e2e/a11y2-*.spec.ts`):
+
+- A skip link is the first Tab stop. Dialogs keep Tab inside, close on Escape and return focus to what opened them.
+  Menus work with the arrow keys.
+- Focus moves to the result or stays nearby instead of falling back to the top of the page. This covers Review answers
+  and edits, removed contact rows, the capture steps and **Add another card**, import, backup and restore results, new
+  API tokens, a wrong passphrase, Settings section links and moving to another page.
+- On the phone, the field you are editing stays visible above the save bar and the bottom navigation.
+- Measured contrast: text meets the WCAG minimum (4.5:1, or 3:1 for large text), placeholders reach 4.5:1, and the
+  edges of fields, checkboxes, switches and selected segments reach 3:1. Screens reflow at 320 CSS px without sideways
+  scrolling. WCAG text spacing cuts off no text on the checked screens, including phone headings and long
+  organization names.
+- Status messages go into live regions that are on the page before the message arrives: notices, the upload queue and
+  refused uploads, capture results, the offline banner and AI connection tests. Notices pause while hovered or focused.
+  An error notice with a recovery link or an action stays until you close it.
+- Names match what you see, including the Review count in the navigation and both sides of a two-sided card. The page
+  language and each language name carry the right `lang`, and every page has its own title. Form errors are tied to
+  their fields, and the chosen AI model is announced in its list.
+- Outline corners can be moved by tapping or with the arrow keys, not only by dragging. Reduced motion stops loading
+  animations.
+
+Not tested: real screen readers (VoiceOver, TalkBack, NVDA, JAWS), Firefox and Safari, forced colours, text-only zoom,
+and the Supabase e-mail sign-in page.
+
 ## Performance
 
 The [original benchmark](site/src/data/bench.json) ran at `c7f6ccb`. We reran the import suite after adding batch
