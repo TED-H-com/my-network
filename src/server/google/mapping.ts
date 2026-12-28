@@ -15,6 +15,7 @@ import { needsRolesSummary } from "../export/vcard-writer.ts";
 import {
 	type Carried,
 	type Copies,
+	contactKey,
 	entryChanges,
 	findPrimary,
 	type Kept,
@@ -78,10 +79,11 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage, mas
 	const separator = ({ local, latin }: PersonDetail["name"]) =>
 		local && latin ? (language === "en" ? latin : local).length : 0;
 	const tagIds = person.tags.map((tag) => tag.id).sort();
+	const rendered = renderFields(person, language);
 	return {
 		id: person.id,
 		updatedAt: person.updatedAt,
-		...renderFields(person, language),
+		...rendered,
 		tagIds,
 		language,
 		edit: () => editFromDetail(person),
@@ -105,8 +107,13 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage, mas
 			roleId: primary?.id,
 			titleIds: primary?.titles.filter((t) => t.isCurrent).map((t) => t.id),
 		}),
-		agreedRows: (key: Field, value: unknown, current: Rows, incoming = false) =>
-			masterKey && agreedRows(masterKey, key, value, current, incoming),
+		agreedRows: (
+			key: Field,
+			value: unknown,
+			current: Rows,
+			region: CountryCode,
+			incoming = false,
+		) => masterKey && agreedRows(masterKey, key, value, current, rendered, region, incoming),
 		sentRows: (key: Field, value: unknown, rows: Rows, mine: Rows) =>
 			masterKey ? sentRows(masterKey, key, value, rows, mine) : rows,
 		render: (other: ExportLanguage) => renderFields(person, other).fields,
@@ -125,6 +132,9 @@ const agreement = z.object({
 	google: entries,
 	updateTime: z.string().nullable(),
 	...googleOriginSchema.shape,
+	// Taking a manual note advances the local snapshot, but Google may
+	// still hold paragraphs from the last send.
+	googleNoteWritten: z.string().optional(),
 	returned: z.array(z.number().int().nonnegative()).optional(),
 	// After taking a sibling edit, these Google slots no longer have a
 	// counterpart in mine. They still await removal by the next send.
@@ -172,6 +182,17 @@ export function readAgreement(key: Field, value: unknown) {
 	return parsed.data;
 }
 
+function contactSlots(key: Exclude<Field, "memberships">, prior: Agreement) {
+	const slots = new Map<number, number>();
+	for (const [i, row] of prior.mine.entries()) {
+		const index = prior.google.findIndex(
+			(g, j) => !prior.removals?.[j] && !slots.has(j) && same(key, g, prior.carried?.[i] ?? row),
+		);
+		if (index >= 0) slots.set(index, i);
+	}
+	return slots;
+}
+
 // Undo returns these contacts to their original owner. Keep the old copy
 // for receive, but require a decision if a written row has since changed.
 export function returnedContacts(previous: string, ids: Set<string>) {
@@ -181,13 +202,7 @@ export function returnedContacts(previous: string, ids: Set<string>) {
 		const prior = readAgreement(key, saved[key]);
 		if (!prior?.contactIds?.some((id) => ids.has(id))) continue;
 		const returned = new Set(prior.returned);
-		const used = new Set(Object.keys(prior.removals ?? {}).map(Number));
-		for (const [i, row] of prior.mine.entries()) {
-			const index = prior.google.findIndex(
-				(g, j) => !used.has(j) && same(key, g, prior.carried?.[i] ?? row),
-			);
-			if (index < 0) continue;
-			used.add(index);
+		for (const [index, i] of contactSlots(key, prior)) {
 			if (ids.has(prior.contactIds[i] ?? "")) returned.add(index);
 		}
 		if (!returned.size) continue;
@@ -227,6 +242,26 @@ function identityParts(key: Exclude<Field, "memberships">, row: Fields) {
 	return identity;
 }
 
+function returnedSlots(key: Field, prior: Agreement, source: ProjectedValues) {
+	const removals = { ...prior.removals };
+	const returned = new Set<number>();
+	for (const [index, origin] of Object.entries(removals)) {
+		if (!source.owns(origin.contactId) || !source.inWindow(origin.written)) continue;
+		returned.add(Number(index));
+		delete removals[index];
+	}
+	// Google's edit can move paragraphs beyond either local note length.
+	// Match the complete contribution in the managed biography only.
+	if (
+		key === "biographies" &&
+		prior.googleNoteWritten &&
+		source.inWindow(prior.googleNoteWritten) &&
+		source.matches(key, prior.google[0])
+	)
+		returned.add(0);
+	return { removals, returned };
+}
+
 export function redactAgreement(
 	masterKey: Buffer,
 	key: Field,
@@ -245,13 +280,7 @@ export function redactAgreement(
 			: value;
 	}
 	const inWindow = source.inWindow(prior.written);
-	const removals = { ...prior.removals };
-	const returned = new Set<number>();
-	for (const [index, origin] of Object.entries(removals)) {
-		if (!source.owns(origin.contactId) || !source.inWindow(origin.written)) continue;
-		returned.add(Number(index));
-		delete removals[index];
-	}
+	const { removals, returned } = returnedSlots(key, prior, source);
 	if (!inWindow && !returned.size) return value;
 	const hidden = markers.safeParse(asRecord(value)?.redacted).data ?? {};
 	const salt = randomBytes(16).toString("base64url");
@@ -325,9 +354,10 @@ export function redactAgreement(
 		}
 		return {};
 	});
-	const resend = inWindow
-		? prior.resend?.filter((row) => !source.columns(key, row).length)
-		: prior.resend;
+	const resend =
+		inWindow || (key === "biographies" && returned.has(0))
+			? prior.resend?.filter((row) => !source.columns(key, row).length)
+			: prior.resend;
 	if (!changed && resend?.length === prior.resend?.length) return value;
 	return {
 		...prior,
@@ -338,6 +368,7 @@ export function redactAgreement(
 		roleId: prior.roleId && !source.owns(prior.roleId) ? prior.roleId : undefined,
 		summaryIds: mine.length ? prior.summaryIds : undefined,
 		noteLength: mine.length ? prior.noteLength : undefined,
+		googleNoteWritten: hidden[0] ? undefined : prior.googleNoteWritten,
 		titleIds: prior.titleIds?.filter((id) => !source.owns(id)),
 		carried: Object.keys(carried).length ? carried : undefined,
 		redacted: hidden,
@@ -393,16 +424,59 @@ function sentRows(masterKey: Buffer, key: Field, value: unknown, rows: Rows, min
 	);
 }
 
+// A second merge can restore the same detail ID. A hand-entered copy
+// has a new ID. Reserve the keeper's other occurrences before matching
+// either kind by normalized identity, including the phone extension.
+function reclaimContacts(
+	key: "phoneNumbers" | "emailAddresses" | "urls" | "addresses",
+	prior: Agreement,
+	rendered: ReturnType<typeof renderFields>,
+	region: CountryCode,
+) {
+	if (!prior.contactIds || (!prior.returned?.length && !prior.removals)) return;
+	const slots = contactSlots(key, prior);
+	const reserved = new Set(prior.contactIds);
+	const ids = rendered.contactIds[key];
+	const local = rendered.fields[key].map((row, i) => ({
+		id: ids?.[i],
+		value: contactKey(key, row, region),
+	}));
+	for (const [slot, row] of prior.google.entries()) {
+		const removal = prior.removals?.[slot];
+		if (!removal && !prior.returned?.includes(slot)) continue;
+		const index = slots.get(slot);
+		const old = index === undefined ? removal?.contactId : prior.contactIds[index];
+		const value = contactKey(key, row, region);
+		const matching = local.filter((item) => item.value === value);
+		const available = matching.filter((item) => item.id && !reserved.has(item.id));
+		const id =
+			matching.find((item) => item.id === old)?.id ??
+			(available.length === 1 ? available[0]?.id : undefined);
+		if (!id) continue;
+		reserved.add(id);
+		if (removal) {
+			delete prior.removals?.[slot];
+			prior.mine.push(parts(key, row));
+			prior.contactIds.push(id);
+			prior.resend?.push(parts(key, row));
+		} else if (index !== undefined) {
+			prior.contactIds[index] = id;
+			prior.returned = prior.returned?.filter((i) => i !== slot);
+		}
+	}
+}
+
 function agreedRows(
 	masterKey: Buffer,
 	key: Field,
 	value: unknown,
 	current: Rows,
+	rendered: ReturnType<typeof renderFields>,
+	region: CountryCode,
 	incoming = false,
 ) {
 	const raw = asRecord(value);
-	if (key === "memberships" || (!raw?.redacted && (incoming || (!raw?.returned && !raw?.removals))))
-		return;
+	if (key === "memberships" || (!raw?.redacted && !raw?.returned && !raw?.removals)) return;
 	const entries = hiddenRows(value);
 	const prior: Agreement | undefined =
 		readAgreement(key, value) ??
@@ -413,6 +487,7 @@ function agreedRows(
 	const remaining = new Set(current);
 	const single = key === "names" || key === "biographies";
 	const primary = key === "organizations" || key === "nicknames";
+	if (!single && !primary) reclaimContacts(key, prior, rendered, region);
 	let missing = false;
 	// Reserve exact occurrences before looking for a changed label.
 	const matched = new Map<number, Fields>();
@@ -430,8 +505,10 @@ function agreedRows(
 		}
 	}
 	const google: Rows = [];
+	const returned: number[] = [];
 	const removals: NonNullable<Agreement["removals"]> = {};
 	const concealed = new Map<Fields, Marker>();
+	const relabelled = new Set<Fields>();
 	// The send compares from resend when present. Reconstruct managed
 	// removals there too, but never persist them as the keeper's rows.
 	const includeForRemoval = (row: Fields) => {
@@ -448,6 +525,7 @@ function agreedRows(
 	for (const [i, row] of prior.google.entries()) {
 		const entry = entries[i];
 		if (!entry) {
+			if (prior.returned?.includes(i)) returned.push(google.length);
 			const removal = prior.removals?.[i];
 			if (removal) {
 				removals[google.length] = removal;
@@ -466,11 +544,16 @@ function agreedRows(
 		let found = matched.get(i);
 		if (!found && entry.managed) {
 			missing = true;
-			if (!incoming && !single && entry.identity) {
+			if (!single && (!incoming || !primary) && entry.identity) {
 				const digest = agreementDigest(masterKey, entry.salt, key);
 				found = [...remaining].find(
 					(candidate) => digest(identityParts(key, candidate)) === entry.identity,
 				);
+				if (incoming && found) {
+					relabelled.add(found);
+					// Take agrees to remove the new label on the next send.
+					entry.digest = digest(found);
+				}
 				found ??= replacement;
 				if (found) remaining.delete(found);
 			}
@@ -486,7 +569,7 @@ function agreedRows(
 			if (primary) prior.carried = { 0: z.record(z.string(), z.string()).parse(local) };
 		}
 	}
-	return { prior: { ...prior, google, removals }, missing, concealed };
+	return { prior: { ...prior, google, returned, removals }, missing, concealed, relabelled };
 }
 
 export function resource(row: Fields) {
@@ -524,6 +607,12 @@ export type BaselineChange = {
 };
 export type Attempt = { fields: Fields; changed: BaselineChange[] };
 
+function previousNoteWrite(value: unknown) {
+	const prior = readAgreement("biographies", value);
+	if (!prior?.google[0]?.value) return;
+	return prior.googleNoteWritten ?? prior.written;
+}
+
 // A field's timestamp belongs to the copy the owner agreed to. An unrelated write
 // must not move the receive baseline, even if Google returns the entire contact.
 export function baseline(
@@ -554,6 +643,10 @@ export function baseline(
 			redacted,
 			mine: mine[key],
 			...mapped.origin(key),
+			googleNoteWritten:
+				key === "biographies" && google[0]?.value && (resend || acceptGoogle)
+					? previousNoteWrite(saved[key])
+					: undefined,
 			language: mapped.language,
 			contactIds: mapped.contactIds[key],
 			...(key === "organizations" ? mapped.role() : {}),
@@ -681,7 +774,7 @@ export function compare(
 	let original: Mapped["fields"] | undefined;
 	for (const key of fieldNames) {
 		const current = rows(remote, key);
-		const verified = mapped.agreedRows(key, saved[key], current);
+		const verified = mapped.agreedRows(key, saved[key], current, region);
 		const stored =
 			verified?.missing && (key === "names" || key === "biographies")
 				? undefined
