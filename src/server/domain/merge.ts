@@ -958,7 +958,7 @@ async function checkMergeLimits(tx: Tx, keptId: string) {
  * Returns the record of what moved, which is also what the undo reads.
  */
 export async function mergePeople(
-	ctx: Ctx,
+	ctx: Ctx | { tx: Tx; at: string },
 	keptId: string,
 	mergedId: string,
 	actor: string,
@@ -966,8 +966,8 @@ export async function mergePeople(
 ): Promise<PersonMergeRecord & { mergeId: string }> {
 	if (keptId === mergedId)
 		throw new AppError("bad_request", "A person cannot be merged into itself");
-	const at = ctx.now().toISOString();
-	return ctx.db.transaction().execute(async (tx) => {
+	const at = "tx" in ctx ? ctx.at : ctx.now().toISOString();
+	const merge = async (tx: Tx) => {
 		const pair = { keptId, mergedId };
 		const { kept, merged, mergedStatus, fields } = await loadMergePeople(tx, pair);
 		if (question) {
@@ -1059,7 +1059,9 @@ export async function mergePeople(
 			.map((c) => c.before.id);
 		await logPersonMerge(tx, record, merged, actor, at, mergeId);
 		return { ...record, mergeId };
-	});
+	};
+	// A Review answer already holds the writer lock from reading the question.
+	return "tx" in ctx ? merge(ctx.tx) : ctx.db.transaction().execute(merge);
 }
 
 function checkMergeId(actual: string, expected?: string) {

@@ -3,6 +3,7 @@ import { EMPTY_BILINGUAL } from "../../shared/bilingual.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
+import type { PersonDetail } from "../../shared/model.ts";
 import type { TitleHistoryPayload } from "../../shared/review.ts";
 import { type ExtractionStatus, GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import { blobTransaction } from "../blobs/blobs.ts";
@@ -540,6 +541,8 @@ async function eraseSharedSnapshots(
 	const { references, cardIds } = await erasureReferences(db, ids, deleteCards);
 	const windows = new Map<string, MergeWindow[]>();
 	const { related, json, ends } = await loadRelatedMerges(db, ids);
+	const keeperIds = new Set(related.map((row) => row.keeper).filter((id) => !erased.has(id)));
+	const keepers = new Map((await loadPersonDetails(db, [...keeperIds])).map((p) => [p.id, p]));
 	const update = async (id: string, after: unknown) => {
 		const after_json = JSON.stringify(after);
 		if (after_json !== json.get(id))
@@ -561,7 +564,13 @@ async function eraseSharedSnapshots(
 		const record = JSON.parse(raw) as PersonMergeRecord;
 		const track = (data: Transfer, originals: PersonMergeRecord["originals"]) => {
 			const list = windows.get(keeper) ?? [];
-			const values = projectedValues(originals, data, row.summary, ends.get(row.group_id));
+			const values = projectedValues(
+				originals,
+				data,
+				row.summary,
+				ends.get(row.group_id),
+				keepers.get(keeper),
+			);
 			list.push({
 				start: row.summary,
 				end: ends.get(row.group_id),
@@ -615,7 +624,7 @@ async function eraseSharedSnapshots(
 		await update(row.id, record);
 		await update(row.summary, summary);
 	}
-	await eraseKeeperSnapshots(db, windows, cardIds);
+	await eraseKeeperSnapshots(db, windows, cardIds, keepers);
 	await eraseSharedReviews(db, erased, references, cardIds, at, windows);
 	return cardIds;
 }
@@ -624,6 +633,7 @@ async function eraseKeeperSnapshots(
 	db: Queryable,
 	windows: Map<string, MergeWindow[]>,
 	cardIds: Set<string>,
+	keepers: Map<string, PersonDetail>,
 ) {
 	for (const [id, history] of windows) {
 		const link = await db
@@ -632,7 +642,7 @@ async function eraseKeeperSnapshots(
 			.where("person_id", "=", id)
 			.executeTakeFirst();
 		if (link) {
-			const [keeper] = await loadPersonDetails(db, [id]);
+			const keeper = keepers.get(id);
 			const live = keeper
 				? reclaimReturned(link.baseline_json, keeper, await defaultRegion(db))
 				: link.baseline_json;

@@ -155,6 +155,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
   Pending questions follow the contact and role you keep. Undo independent contact merges in either order. When a duplicate question reopens, it follows each person through any remaining merges. Once you undo them all, the question returns to the original pair. Decisions to keep people or roles separate still stand.
+  If a merge or undo changes the pair you saw, Review leaves your answer unsaved and shows the current pair so you can decide again.
   The preview shows which roles will move or combine and counts cards on both contacts, including archived cards, that would list the holder as introducer. Merging clears those links. Undo restores them unless you’ve changed them since.
   Distinct extensions and address translations stay visible on the contact you keep.
   When roles at the same organization differ in department, dates or titles, both stay visible. In Review, preview a role merge or keep them separate.
@@ -434,7 +435,7 @@ that show the other contact’s details, including where a new work number would
 asks again if needed.
 
 Permanently deleting the other contact after undo preserves the keeper’s last agreed values.
-If a note you took from Google may still contain the other contact’s words, only a comparison marker is kept for that note.
+If a note you took from Google may still contain the other contact’s text, including account or role details, only a comparison marker is kept for that note.
 Renaming the keeper or their organization does not prevent deletion from clearing copied details.
 Notes you send after undo keep their comparison history, even if they repeat the other contact’s words.
 If an older Google record lacks enough information to identify the source, Review may ask again.

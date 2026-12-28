@@ -3,10 +3,11 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { cliStorage, localCliRuntime, runCli } from "../../../test/helpers/cli.ts";
 import { insertPhoto } from "../../../test/helpers/faces.ts";
-import { wangDaming } from "../../../test/helpers/people.ts";
+import { person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime } from "../../../test/helpers/runtime.ts";
 import { savePerson } from "../../server/domain/people.ts";
 import { ensureTag } from "../../server/domain/tags.ts";
+import { parseJsonExport } from "../../server/export/json.ts";
 import { exportCommand } from "./export.ts";
 
 it("lists both category IDs for a folded tag collision and rejects format-specific options separately", async ({
@@ -55,4 +56,25 @@ it("omits an available portrait by default and embeds it only with --photos", as
 	expect(without).toContain("BEGIN:VCARD");
 	expect(without).not.toContain("PHOTO");
 	expect(await read("--photos", "--force")).toContain("PHOTO");
+});
+
+it('exports every contact of --ids "A, B", as v0.1.0 did', async ({ onTestFinished }) => {
+	const runtime = await createTestRuntime();
+	onTestFinished(() => runtime.dispose());
+	const { ctx, dataDir } = runtime;
+	const save = async (latin: string) =>
+		(await savePerson(ctx, null, { edit: person({ latin }), baseUpdatedAt: null }, "owner")).id;
+	const first = await save("Ida Export");
+	const second = await save("Jon Export");
+	const file = join(dataDir, "export.json");
+	for (const ids of [`${first},${second}`, `${first}, ${second}`]) {
+		await runCli(
+			exportCommand,
+			dataDir,
+			["export", "json", "--out", file, "--force", "--ids", ids],
+			cliStorage(dataDir),
+		);
+		const people = parseJsonExport(await readFile(file, "utf8")).people;
+		expect(people.map((p) => p.id)).toEqual([first, second]);
+	}
 });

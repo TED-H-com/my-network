@@ -128,6 +128,30 @@ it("checks person and identity downloads and each scan sheet card", async () => 
 		);
 });
 
+it("reads ID lists with spaces around the commas, as v0.1.0 did", async () => {
+	const { client, keeper, source, card } = await entityFixture();
+	const get = (path: string) => client.request(`/api${path}`);
+	for (const ids of [
+		`${keeper.id},${source.id}`,
+		`${keeper.id},%20${source.id}`,
+		`${keeper.id}%20,${source.id}`,
+	]) {
+		const response = await get(`/export/contacts.json?ids=${ids}`);
+		expect(response.status, ids).toBe(200);
+		expect(parseJsonExport(await response.text()).people.map((p) => p.id)).toEqual([
+			keeper.id,
+			source.id,
+		]);
+	}
+	for (const cards of [`${card.id},${card.id}`, `${card.id},%20${card.id}`]) {
+		const response = await get(`/print/scan-sheet.pdf?cards=${cards}`);
+		expect(response.status, cards).toBe(200);
+		await response.arrayBuffer();
+	}
+	// A blank entry is still refused rather than skipped.
+	expect((await get(`/export/contacts.json?ids=${keeper.id},%20,${source.id}`)).status).toBe(400);
+});
+
 it("skips unknown export IDs and never broadens an empty selection", async () => {
 	const { client, db, keeper, source, tag, org } = await entityFixture();
 	const before = await snapshot(db);
@@ -143,10 +167,13 @@ it("skips unknown export IDs and never broadens an empty selection", async () =>
 			expect(parseJsonExport(await response.text()).people.map((p) => p.id)).toEqual(expected);
 		}
 	}
-	for (const id of [...malformed(keeper.id), `${keeper.id} `]) {
+	for (const id of malformed(keeper.id)) {
 		await check({ ids: [id] }, []);
 		await check({ ids: [source.id, id] }, [source.id]);
 	}
+	// List entries are trimmed, as in v0.1.0.
+	await check({ ids: [`${keeper.id} `] }, [keeper.id]);
+	await check({ ids: [source.id, ` ${keeper.id}`] }, [source.id, keeper.id]);
 	for (const id of malformed(org.id)) await check({ organizationId: id }, []);
 	for (const id of malformed(tag.id)) {
 		await check({ tagIds: [id] }, []);

@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { blobUrl } from "../../../shared/api.ts";
@@ -10,7 +11,9 @@ import {
 } from "../../../shared/review.ts";
 import type { ReviewAnswer, ReviewList } from "../../../shared/review-answer.ts";
 import { isGoogleReview } from "../../../shared/vocab.ts";
+import { ApiError } from "../../data/client.ts";
 import { errorText, googleMessages } from "../../data/errors.ts";
+import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson } from "../../data/overview.ts";
 import { peopleApi } from "../../data/people.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
@@ -253,13 +256,25 @@ function useReviewAnswer(item: ReviewItem, people: ReviewList["people"], onAnswe
 				});
 		},
 	);
+	const client = useQueryClient();
 	const remember = useReviewNotice();
 	const messages = isGoogleReview(item.kind)
 		? ({ ...googleMessages, conflict: "overview.googleStale" } as const)
 		: undefined;
 	function answer(value: ReviewAnswer) {
 		remember(null);
+		const payload =
+			item.kind === "duplicate_person"
+				? reviewPayloadSchemas.duplicate_person.safeParse(item.payload).data
+				: undefined;
+		if (
+			payload?.scope === "pair" &&
+			(value.action === "merge" || value.action === "different" || value.action === "dismiss")
+		)
+			value = { ...value, personIds: payload.personIds };
 		void change.mutateAsync(value).catch((error: Error) => {
+			if (payload?.scope === "pair" && error instanceof ApiError && error.code === "conflict")
+				void client.invalidateQueries({ queryKey: queryKeys.review });
 			remember({ name: answerSubject(item, people), error, messages });
 		});
 	}

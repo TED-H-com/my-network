@@ -183,6 +183,10 @@ still include Google questions.
 | GET | `/api/review` | read | List review questions with context, filtered by status or kind. |
 | POST | `/api/review/:id/answer` | write | Answer a review question. Only the owner can answer Google questions. |
 
+For a `duplicate_person` question with `scope: "pair"`, send both IDs from `payload.personIds` in `personIds` (either order) with `merge`, `different` or `dismiss`.
+If the pair has changed, the server returns 409 `conflict` and changes nothing.
+Omitting `personIds` applies the answer to the question’s current pair.
+
 For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`. A `google_conflict` also accepts `take_google`.
 
 For `action: "google_deleted"`, send `decision` (`stop` or `recreate`) and the card’s `resourceName`.
