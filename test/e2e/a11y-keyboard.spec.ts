@@ -1,0 +1,495 @@
+import type { Page } from "@playwright/test";
+import { contact, person } from "../helpers/people.ts";
+import { focused, focusIndicator, measure } from "./support/a11y.ts";
+import { addPerson, dashboard, settle } from "./support/a11y-seed.ts";
+import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
+import { uncertainName } from "./support/review.ts";
+
+const button = (page: Page, name: string | RegExp) =>
+	page.getByRole("button", { name, exact: typeof name === "string" });
+
+async function press(page: Page, key: string, times = 1) {
+	for (let i = 0; i < times; i++) await page.keyboard.press(key);
+}
+
+test("a dialog opened from a button keeps Tab inside and gives focus back on Escape", async ({
+	page,
+	installation: { api },
+}) => {
+	const entry = await addPerson(api, person({ local: "測試鍵盤甲" }));
+	await page.goto(`/people/${entry.id}`);
+	const opener = button(page, "設定提醒");
+	await opener.focus();
+	await press(page, "Enter");
+	const dialog = page.getByRole("dialog", { name: "設定提醒" });
+	await expect(dialog).toBeVisible();
+	for (let i = 0; i < 8; i++) {
+		await press(page, "Tab");
+		expect((await focused(page)).inDialog, `Tab ${i + 1} stays in the dialog`).toBe(true);
+	}
+	await press(page, "Escape");
+	await expect(dialog).toHaveCount(0);
+	await expect(opener).toBeFocused();
+});
+
+test("the More actions menu works with arrow keys and Escape", async ({
+	page,
+	installation: { api },
+}) => {
+	const entry = await addPerson(api, person({ local: "測試鍵盤乙" }));
+	await page.goto(`/people/${entry.id}`);
+	const trigger = button(page, "更多操作");
+	await trigger.focus();
+	await press(page, "Enter");
+	const items = page.getByRole("menuitem");
+	await expect(items.first()).toBeFocused();
+	await press(page, "ArrowDown");
+	await expect(items.nth(1)).toBeFocused();
+	await press(page, "End");
+	await expect(items.last()).toBeFocused();
+	await press(page, "Escape");
+	await expect(page.getByRole("menu")).toHaveCount(0);
+	await expect(trigger).toBeFocused();
+});
+
+test("focus returns to More actions after the merge dialog opened from it is closed", async ({
+	page,
+	installation: { api },
+}) => {
+	const entry = await addPerson(api, person({ local: "測試焦點甲" }));
+	await page.goto(`/people/${entry.id}`);
+	const trigger = button(page, "更多操作");
+	await trigger.focus();
+	await press(page, "Enter");
+	await expect(page.getByRole("menuitem", { name: "與其他聯絡人合併" })).toBeFocused();
+	await press(page, "Enter");
+	const dialog = page.getByRole("dialog", { name: "與其他聯絡人合併" });
+	await expect(dialog).toBeVisible();
+	await press(page, "Escape");
+	await expect(dialog).toHaveCount(0);
+	expect(await focused(page)).toMatchObject({ isBody: false, text: "更多操作" });
+	await expect(trigger).toBeFocused();
+});
+
+test("a dialog opened from a menu item has keyboard focus inside it", async ({
+	page,
+	installation: { api },
+}) => {
+	const entry = await addPerson(api, person({ local: "測試焦點丙" }));
+	await page.goto(`/people/${entry.id}`);
+	const trigger = button(page, "更多操作");
+	await trigger.focus();
+	await press(page, "Enter");
+	await expect(page.getByRole("menuitem", { name: "與其他聯絡人合併" })).toBeFocused();
+	await press(page, "Enter");
+	const dialog = page.getByRole("dialog", { name: "與其他聯絡人合併" });
+	await expect(dialog).toBeVisible();
+	// Check that the dialog still has focus after the opening frame.
+	await page.waitForTimeout(300);
+	const opened = await focused(page);
+	await press(page, "Tab");
+	const afterTab = await focused(page);
+	expect({ opened: opened.inDialog, afterTab: afterTab.inDialog }, JSON.stringify(opened)).toEqual({
+		opened: true,
+		afterTab: true,
+	});
+});
+
+test("focus returns to More actions after cancelling the archive confirmation", async ({
+	page,
+	installation: { api },
+}) => {
+	const entry = await addPerson(api, person({ local: "測試焦點乙" }));
+	await page.goto(`/people/${entry.id}`);
+	const trigger = button(page, "更多操作");
+	await trigger.focus();
+	await press(page, "Enter");
+	// The menu focuses its first item a frame after opening; a loaded machine can be slower.
+	await expect(page.getByRole("menuitem").first()).toBeFocused();
+	await press(page, "ArrowDown");
+	await expect(page.getByRole("menuitem", { name: "封存" })).toBeFocused();
+	await press(page, "Enter");
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toBeVisible();
+	await press(page, "Escape");
+	await expect(dialog).toHaveCount(0);
+	expect(await focused(page)).toMatchObject({ isBody: false, text: "更多操作" });
+	await expect(trigger).toBeFocused();
+});
+
+test("focus is kept somewhere useful after a Review question is answered", async ({
+	page,
+	installation: { api },
+}) => {
+	const contacts = [contact("email", "pair-keyboard@example.test")];
+	await addPerson(api, person({ local: "測試鍵盤丙", latin: "Test Key C" }, { contacts }));
+	await addPerson(api, person({ local: "測試鍵盤丁", latin: "Test Key D" }, { contacts }));
+	await addPerson(api, person({ local: "測試鍵盤戊" }));
+	expect((await api.post("/api/people/duplicates/scan")).status()).toBe(202);
+	await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);
+	await page.goto("/review");
+	await button(page, "不是同一人").focus();
+	await press(page, "Enter");
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toBeVisible();
+	await dialog.getByRole("button", { name: "確認", exact: true }).focus();
+	await press(page, "Enter");
+	await expect(page.getByText("沒有待確認的項目")).toBeVisible();
+	await expect(page.getByRole("heading", { name: "沒有待確認的項目" })).toBeFocused();
+	expect((await focused(page)).isBody, "focus fell back to <body>").toBe(false);
+});
+
+test("focus is not dropped when a contact row is removed in the editor", async ({
+	page,
+	installation: { api },
+}) => {
+	const contacts = [contact("email", "remove-row@example.test"), contact("phone", "0223456780")];
+	const entry = await addPerson(api, person({ local: "測試移除甲" }, { contacts }));
+	await page.goto(`/people/${entry.id}/edit`);
+	await settle(page);
+	await button(page, "移除電子郵件").focus();
+	await press(page, "Enter");
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toBeVisible();
+	await dialog.getByRole("button", { name: "移除", exact: true }).focus();
+	await button(page, "移除電子郵件").evaluate((trigger) => {
+		trigger.addEventListener("focus", () => (document.body.dataset.refocused = "true"), {
+			once: true,
+		});
+	});
+	await press(page, "Enter");
+	await expect(dialog).toHaveCount(0);
+	await expect(button(page, "移除電子郵件")).toHaveCount(0);
+	expect(await page.locator("body").getAttribute("data-refocused")).toBeNull();
+	await expect(page.getByRole("combobox", { name: "聯絡類型" })).toBeFocused();
+	expect((await focused(page)).isBody, "focus fell back to <body>").toBe(false);
+});
+
+test("the passphrase field keeps focus after a wrong passphrase", async ({ page, server }) => {
+	const setup = await page.request.post("/api/setup", {
+		headers: { Origin: server.url },
+		data: { code: server.setupCode, passphrase: PASSPHRASE },
+	});
+	expect(setup.status()).toBe(200);
+	await page.context().clearCookies();
+	await page.goto("/login");
+	const field = page.getByRole("main").getByLabel(/^通行密語/);
+	await field.focus();
+	await page.keyboard.type("not the passphrase");
+	await press(page, "Enter");
+	await expect(page.getByText("通行密語不正確。")).toBeVisible();
+	await expect(field).toBeFocused();
+	await expect(field).toHaveAttribute("aria-invalid", "true");
+	await expect(field).toHaveAccessibleDescription("通行密語不正確。");
+});
+
+test("focus stays on a control after Next in card capture", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.goto("/capture");
+	await page
+		.locator("input[type=file]:not([capture])")
+		.setInputFiles("test/fixtures/faces/group-1.jpg");
+	const next = button(page, "下一步");
+	await next.focus();
+	await press(page, "Enter");
+	await expect(page.getByRole("heading", { name: "名片背面" })).toBeVisible();
+	expect((await focused(page)).isBody, "focus fell back to <body>").toBe(false);
+	await expect(page.getByRole("heading", { name: "名片背面" })).toBeFocused();
+	await button(page, "上一步").press("Enter");
+	await expect(page.getByRole("heading", { name: "名片正面" })).toBeFocused();
+});
+
+test("a Settings section link moves keyboard focus to that section", async ({
+	page,
+	installation: _installation,
+}, info) => {
+	test.skip(info.project.name === "phone", "On the phone each section opens as its own screen");
+	await page.goto("/settings");
+	await settle(page);
+	const link = page.getByRole("link", { name: "API 權杖" });
+	await link.focus();
+	await press(page, "Enter");
+	await expect(page).toHaveURL(/section=tokens/);
+	await expect(page.getByRole("heading", { name: "API 權杖" })).toBeFocused();
+	await press(page, "Tab");
+	const inside = await page.evaluate(
+		() => !!document.activeElement?.closest("#tokens") || document.activeElement?.id === "tokens",
+	);
+	expect(inside, `Tab after the link went to ${JSON.stringify(await focused(page))}`).toBe(true);
+});
+
+test("focus is not dropped when an API token is created and hidden again", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.goto("/settings?section=tokens");
+	await settle(page);
+	await page.getByRole("textbox", { name: /權杖名稱/ }).fill("測試權杖");
+	await button(page, "建立權杖").focus();
+	await press(page, "Enter");
+	await expect(page.getByText("新權杖").first()).toBeVisible();
+	const afterCreate = await focused(page);
+	await expect(page.getByRole("heading", { name: /^只顯示這一次/ })).toBeFocused();
+	await button(page, "已保存，隱藏內容").focus();
+	await press(page, "Enter");
+	await expect(button(page, "建立權杖")).toBeVisible();
+	const afterHide = await focused(page);
+	await expect(page.getByRole("textbox", { name: /權杖名稱/ })).toBeFocused();
+	expect({ afterCreate: afterCreate.isBody, afterHide: afterHide.isBody }).toEqual({
+		afterCreate: false,
+		afterHide: false,
+	});
+});
+
+test("Review correction moves focus into the editor and back on cancel", async ({
+	page,
+	installation,
+}) => {
+	await uncertainName(installation, { local: "測式鍵盤" });
+	await page.goto("/review?kind=field_uncertain");
+	const edit = button(page, "修改內容");
+	await edit.focus();
+	await press(page, "Enter");
+	const field = page.getByRole("textbox", { name: /更正後的值/ });
+	await expect(field).toBeVisible();
+	const intoEditor = await field.evaluate((element) => element === document.activeElement);
+	await page.getByRole("main").getByRole("button", { name: "取消", exact: true }).focus();
+	await press(page, "Enter");
+	await expect(edit).toBeVisible();
+	const backToButton = await edit.evaluate((element) => element === document.activeElement);
+	expect({ intoEditor, backToButton }).toEqual({ intoEditor: true, backToButton: true });
+});
+
+test("no focused field in the phone editor is hidden behind the sticky bar and bottom nav", async ({
+	page,
+	installation: _installation,
+}, info) => {
+	test.skip(info.project.name !== "phone", "The sticky save bar and bottom nav are phone layout");
+	await page.goto("/people/new");
+	await settle(page);
+	await page.getByRole("heading", { level: 1 }).click();
+	const hidden: string[] = [];
+	for (let i = 0; i < 45; i++) {
+		await press(page, "Tab");
+		const where = await measure(page, "obscured");
+		const what = await focused(page);
+		if (where.points > 0 && where.visible === 0) {
+			const label = await page.evaluate(() => {
+				const active = document.activeElement as HTMLInputElement | null;
+				const group = active?.closest("fieldset")?.querySelector("legend")?.textContent ?? "";
+				const own = active?.labels?.[0]?.textContent ?? "";
+				return [group, own].filter(Boolean).join(" / ");
+			});
+			hidden.push(
+				`${what.tag} "${what.name || what.text || label}" at ${where.rect} under ${where.cover}`,
+			);
+			if (hidden.length === 1)
+				await page.screenshot({ path: "test-results/a11y/obscured-focus-phone.png" });
+		}
+	}
+	expect(hidden).toEqual([]);
+});
+
+test("focus is not dropped when the undo toast times out while focused", async ({
+	page,
+	installation: { api },
+}) => {
+	test.setTimeout(90_000);
+	const contacts = [contact("email", "toast-pair@example.test")];
+	await addPerson(api, person({ local: "測試吐司甲" }, { contacts }));
+	await addPerson(api, person({ local: "測試吐司乙" }, { contacts }));
+	expect((await api.post("/api/people/duplicates/scan")).status()).toBe(202);
+	await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);
+	await page.goto("/review");
+	await button(page, "合併").focus();
+	await press(page, "Enter");
+	await page.getByRole("dialog").getByRole("button", { name: "合併", exact: true }).focus();
+	await press(page, "Enter");
+	const undo = page
+		.getByRole("region", { name: "系統通知" })
+		.getByRole("button", { name: "復原合併" });
+	await expect(undo).toBeVisible();
+	await undo.focus();
+	await page.waitForTimeout(13_000);
+	expect((await focused(page)).isBody, "focus fell back to <body>").toBe(false);
+	await expect(undo).toBeFocused();
+	await press(page, "Tab");
+	await expect(button(page, "關閉")).toBeFocused();
+	await press(page, "Enter");
+	await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+});
+
+test("Settings list rows show a visible focus indicator", async ({
+	page,
+	installation: _installation,
+}, info) => {
+	await page.goto("/settings");
+	await settle(page);
+	const rows = page.getByRole("link", { name: /語言與地區|API 權杖|儲存空間/ });
+	await expect(rows).toHaveCount(3);
+	const result: Record<string, number> = {};
+	for (const name of ["語言與地區", "API 權杖", "儲存空間"]) {
+		const row = page.getByRole("link", { name, exact: true });
+		const box = await row.boundingBox();
+		const indicator = await focusIndicator(page, row);
+		expect(indicator.focusVisible).toBe(true);
+		// A 1 CSS px line all the way round is the least a visible indicator can be.
+		result[name] =
+			Math.round((indicator.changed / (2 * ((box?.width ?? 0) + (box?.height ?? 0)))) * 100) / 100;
+	}
+	await info.attach("coverage", { body: JSON.stringify(result), contentType: "application/json" });
+	// WCAG 2.4.7 (AA) asks only that some indicator is visible; a clipped outline still counts.
+	for (const [name, coverage] of Object.entries(result))
+		expect(coverage, `${name}: changed pixels per perimeter pixel`).toBeGreaterThan(0);
+});
+
+test("the skip link is the first Tab stop and moves the Tab order into main", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.goto("/people");
+	await settle(page);
+	await press(page, "Tab");
+	const skip = page.getByRole("link", { name: /跳至主要內容/ });
+	await expect(skip).toBeFocused();
+	expect((await focused(page)).focusVisible).toBe(true);
+	await press(page, "Enter");
+	await press(page, "Tab");
+	expect(await page.evaluate(() => !!document.activeElement?.closest("main"))).toBe(true);
+});
+
+test("Tab moves through the People screen without getting stuck", async ({
+	page,
+	installation: { api },
+}) => {
+	for (const name of ["測試順序甲", "測試順序乙", "測試順序丙"])
+		await addPerson(api, person({ local: name }));
+	await page.goto("/people");
+	await settle(page);
+	const seen: string[] = [];
+	for (let i = 0; i < 40; i++) {
+		await press(page, "Tab");
+		const what = await focused(page);
+		seen.push(`${what.tag}:${what.name || what.text}`);
+	}
+	let repeats = 0;
+	for (let i = 1; i < seen.length; i++) if (seen[i] === seen[i - 1]) repeats += 1;
+	expect(repeats).toBe(0);
+	expect(new Set(seen).size).toBeGreaterThan(10);
+});
+
+test("Review keeps focus on a corrected question, advances after an answer, and leaves the filter focused on an external answer", async ({
+	page,
+	installation,
+}) => {
+	await uncertainName(installation, { local: "測式甲" });
+	await uncertainName(installation, { local: "測式乙" });
+	await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+	await page.goto("/review?kind=field_uncertain");
+	const questions = page.getByRole("article");
+	await expect(questions).toHaveCount(2);
+	const first = questions.first();
+	await first.getByRole("button", { name: "Edit", exact: true }).press("Enter");
+	const field = first.getByRole("textbox", { name: /Corrected value/ });
+	await expect(field).toBeFocused();
+	await field.fill("Corrected name");
+	await button(page, "Save").press("Enter");
+	// The question stays open after a correction, so focus goes back to the row's button.
+	await expect(first.getByText("Corrected value · Corrected name")).toBeVisible();
+	await expect(first.getByRole("button", { name: "Edit", exact: true })).toBeFocused();
+	await expect(questions).toHaveCount(2);
+	await press(page, "Tab");
+	await expect(first.getByRole("button", { name: "Looks right" })).toBeFocused();
+	await press(page, "Enter");
+	await expect(questions).toHaveCount(1);
+	await expect(first.getByRole("heading", { level: 2 })).toBeFocused();
+	const filter = page.getByRole("combobox", { name: "Question type" });
+	await filter.focus();
+	const id = (await first.getAttribute("id"))?.replace(/^review-/, "");
+	const response = await installation.api.post(`/api/review/${id}/answer`, {
+		data: { action: "checked" },
+	});
+	expect(response.ok(), await response.text()).toBe(true);
+	await expect(page.getByRole("heading", { name: "Nothing to review" })).toBeVisible();
+	await expect(filter).toBeFocused();
+});
+
+test("removing the last contact detail focuses the previous row, then the add button", async ({
+	page,
+	installation: { api },
+}) => {
+	await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+	const contacts = [contact("email", "previous@example.test"), contact("phone", "0223456780")];
+	const entry = await addPerson(api, person({ latin: "Row removal" }, { contacts }));
+	await page.goto(`/people/${entry.id}/edit`);
+	const remove = page.getByRole("button", { name: /^Remove (Email|Phone)$/ });
+	await expect(remove).toHaveCount(2);
+	for (const count of [1, 0]) {
+		await remove.last().press("Enter");
+		await page
+			.getByRole("dialog")
+			.getByRole("button", { name: "Remove", exact: true })
+			.press("Enter");
+		await expect(remove).toHaveCount(count);
+		if (count) await expect(page.getByRole("combobox", { name: "Contact type" })).toBeFocused();
+		else await expect(button(page, "Add contact detail")).toBeFocused();
+	}
+});
+
+test("hover and focus independently pause a notification until both leave", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	await page.clock.install();
+	await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+	await page.goto("/settings?section=tokens");
+	await page.getByRole("textbox", { name: /Token name/ }).fill("Keyboard");
+	await button(page, "Create token").press("Enter");
+	const copy = button(page, "Copy New token");
+	await copy.press("Enter");
+	const toast = page.getByRole("status").filter({ hasText: "Copied" });
+	await toast.hover();
+	await page.clock.fastForward(6000);
+	await expect(toast).toBeVisible();
+	await toast.getByRole("button").focus();
+	await page.mouse.move(0, 0);
+	await page.clock.fastForward(6000);
+	await expect(toast.getByRole("button")).toBeFocused();
+	await copy.focus();
+	await page.clock.fastForward(6000);
+	await expect(toast).toHaveCount(0);
+	await expect(copy).toBeFocused();
+});
+
+test("English editor fields stay visible with a safe area and after a layout change", async ({
+	page,
+	installation: _installation,
+}, info) => {
+	await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+	await page.goto("/people/new");
+	await settle(page);
+	await page.evaluate(() => document.documentElement.style.setProperty("--safe-bottom", "34px"));
+	const widths = info.project.name === "phone" ? [390] : [1440, 800];
+	for (const width of widths) {
+		await page.setViewportSize({ width, height: info.project.name === "phone" ? 844 : 900 });
+		const nickname = page.getByRole("textbox", { name: "Nickname" });
+		await nickname.fill("Keyboard");
+		await nickname.clear();
+		await expect(page.getByRole("main").getByRole("alert")).toBeVisible();
+		for (let i = 0; i < 45; i++) {
+			await press(page, "Tab");
+			if (!(await page.evaluate(() => !!document.activeElement?.closest("main form fieldset"))))
+				break;
+			const where = await measure(page, "obscured");
+			expect(
+				where.visible,
+				`${width}px, Tab ${i + 1}: ${where.rect} under ${where.cover}`,
+			).toBeGreaterThan(0);
+		}
+		await expect(button(page, "Cancel")).toBeFocused();
+	}
+});

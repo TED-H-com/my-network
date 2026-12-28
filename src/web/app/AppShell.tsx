@@ -124,7 +124,10 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 						) : (
 							<BrandMark className="size-7" />
 						)}
-						<h1 className="m-0 wrap-anywhere text-[21px] font-semibold leading-tight text-ink-primary">
+						<h1
+							tabIndex={-1}
+							className="m-0 wrap-anywhere text-[21px] font-semibold leading-tight text-ink-primary"
+						>
 							{resolvedTitle}
 						</h1>
 					</div>
@@ -169,7 +172,10 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 				<div className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-4 px-page py-2">
 					<div className="flex min-w-0 flex-1 items-center gap-2.5">
 						{hasBack && headerConfig.back !== undefined && <BackControl back={headerConfig.back} />}
-						<h1 className="m-0 truncate text-[22px] font-semibold leading-tight text-ink-primary lg:text-2xl">
+						<h1
+							tabIndex={-1}
+							className="m-0 truncate text-[22px] font-semibold leading-tight text-ink-primary lg:text-2xl"
+						>
 							{resolvedTitle}
 						</h1>
 					</div>

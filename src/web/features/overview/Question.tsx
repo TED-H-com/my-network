@@ -221,7 +221,7 @@ function useQuestionAnimation(position: number) {
 	return fieldset;
 }
 
-function useReviewAnswer(item: ReviewItem, people: ReviewList["people"]) {
+function useReviewAnswer(item: ReviewItem, people: ReviewList["people"], onAnswered: () => void) {
 	const t = useT();
 	const toast = useToast();
 	const undo = useChange(peopleApi.unmerge, (result) =>
@@ -230,6 +230,7 @@ function useReviewAnswer(item: ReviewItem, people: ReviewList["people"]) {
 	const change = useChange(
 		(answer: ReviewAnswer) => overviewApi.answer(item.id, answer),
 		(result, answer) => {
+			if (result.item.status !== "open") onAnswered();
 			if (answer.action !== "merge") return;
 			const {
 				mergedId: merged,
@@ -271,7 +272,7 @@ function QuestionHeader({ item, page }: { item: ReviewItem; page: ReviewList }) 
 	const thumb = item.cardId ? page.cardThumbs[item.cardId] : null;
 	return (
 		<>
-			<h2 className="text-lg font-semibold">
+			<h2 tabIndex={-1} className="text-lg font-semibold">
 				{item.kind === "duplicate_person"
 					? t(item.payload.scope === "card" ? "overview.cardOwner" : "overview.duplicates")
 					: item.kind === "google_deleted" && item.payload.mergedWith
@@ -323,12 +324,15 @@ export function Question({
 	item,
 	page,
 	position,
+	onAnswered,
 	reload,
 	highlighted,
 }: {
 	item: ReviewItem;
 	page: ReviewList;
 	position: number;
+	/** Called when the server closed the question after this window's answer. */
+	onAnswered: () => void;
 	reload: () => void;
 	/** The question a link pointed at (`/review?id=…`). */
 	highlighted: boolean;
@@ -336,7 +340,7 @@ export function Question({
 	const t = useT();
 	const online = useOnline();
 	const fieldset = useQuestionAnimation(position);
-	const { change, messages, answer } = useReviewAnswer(item, page.people);
+	const { change, messages, answer } = useReviewAnswer(item, page.people, onAnswered);
 	return (
 		<Card
 			as="article"

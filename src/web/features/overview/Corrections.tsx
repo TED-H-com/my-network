@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import { parseCheckReason } from "../../../shared/extraction.ts";
 import type { PersonDetail } from "../../../shared/model.ts";
@@ -8,6 +8,7 @@ import { cardsApi } from "../../data/cards.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson } from "../../data/overview.ts";
 import { useLanguage, useT } from "../../i18n/index.tsx";
+import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Select, TextField, useToast } from "../../ui/index.ts";
 import { fieldLabel, hasCorrection, matchingPath, personDocument, targets } from "./logic.ts";
 import { useReviewNotice } from "./ReviewNotices.tsx";
@@ -65,6 +66,7 @@ function Editor({
 		>
 			<fieldset disabled={change.isPending} className="min-w-0 space-y-3">
 				<Select
+					autoFocus={!target}
 					label={t("overview.field")}
 					hint={t("overview.correctHelp")}
 					value={path}
@@ -85,6 +87,7 @@ function Editor({
 							{t("overview.currentValue")} · {target.value || t("overview.reviewEmptyValue")}
 						</p>
 						<TextField
+							autoFocus
 							label={t("overview.correction")}
 							required
 							maxLength={target.max}
@@ -177,6 +180,10 @@ export function Corrections({
 		enabled: !!cardId,
 	});
 	const [editing, edit] = useState<Field>();
+	// Cancel and save both give focus back to the row's button. A saved correction leaves the
+	// question open until the owner confirms the rest.
+	const triggerRow = useRef<HTMLElement | null>(null);
+	useFocusOnChange(editing, () => (!editing ? triggerRow.current?.querySelector("button") : null));
 	const [changes, setChanges] = useState(new Map<string, string>());
 	return (
 		<>
@@ -210,7 +217,14 @@ export function Corrections({
 									saved={(text) => setChanges(new Map(changes).set(field.path, text))}
 								/>
 							) : (
-								<Button variant="secondary" disabled={!!editing} onClick={() => edit(field)}>
+								<Button
+									variant="secondary"
+									disabled={!!editing}
+									onClick={(event) => {
+										triggerRow.current = event.currentTarget.parentElement;
+										edit(field);
+									}}
+								>
 									{t("overview.correct")}
 								</Button>
 							))}

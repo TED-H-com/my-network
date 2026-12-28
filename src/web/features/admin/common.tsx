@@ -123,7 +123,10 @@ export function Panel({
 			padding="none"
 			className="min-w-0 scroll-mt-20 [overflow-wrap:anywhere]"
 		>
-			<h2 className="flex items-center gap-3 border-b border-hairline px-4 py-4 text-lg font-semibold md:px-6">
+			<h2
+				tabIndex={-1}
+				className="flex items-center gap-3 border-b border-hairline px-4 py-4 text-lg font-semibold md:px-6 focus-visible:-outline-offset-4"
+			>
 				<Icon aria-hidden="true" className="size-5 shrink-0 text-brand-700" />
 				{title}
 			</h2>

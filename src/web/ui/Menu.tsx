@@ -95,10 +95,9 @@ function useMenu(items: MenuProps["items"]) {
 	};
 
 	function closeAfterSelection() {
+		// A dialog opened by the selection needs a return target that survives the menu.
+		triggerRef.current?.focus();
 		setOpen(false);
-		requestAnimationFrame(() => {
-			triggerRef.current?.focus();
-		});
 	}
 
 	const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
@@ -247,7 +246,6 @@ export function Menu({
 					ref={triggerRef}
 					id={triggerId}
 					type="button"
-					aria-label={triggerText === undefined ? resolvedLabel : undefined}
 					title={triggerText === undefined ? resolvedLabel : undefined}
 					aria-haspopup="menu"
 					aria-expanded={open}
@@ -262,7 +260,11 @@ export function Menu({
 					)}
 				>
 					{renderIcon(triggerIcon ?? MoreHorizontal, "size-[18px] shrink-0")}
-					{triggerText !== undefined && <span>{triggerText}</span>}
+					{triggerText === undefined ? (
+						<span className="sr-only">{resolvedLabel}</span>
+					) : (
+						<span>{triggerText}</span>
+					)}
 				</button>
 			)}
 

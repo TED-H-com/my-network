@@ -38,7 +38,9 @@ export function SignInLayout({
 					/>
 				</div>
 				<Card padding="lg" className="flex flex-col gap-5">
-					<h1 className="text-xl font-semibold text-ink-primary">{title}</h1>
+					<h1 tabIndex={-1} className="text-xl font-semibold text-ink-primary">
+						{title}
+					</h1>
 					{children}
 				</Card>
 				<p className="text-center text-xs text-ink-tertiary">{t("auth.tagline")}</p>
