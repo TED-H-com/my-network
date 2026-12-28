@@ -798,6 +798,18 @@ function reviewCleaner(
 	};
 }
 
+// Undo can leave a merge link on a returned or retired question. For an old
+// duplicate pair we need both the original and current endpoints to check ownership.
+function canUnlinkMerge(row: ReviewItemTable) {
+	if (row.kind === "duplicate_person") {
+		const { data } = reviewPayloadSchemas.duplicate_person.safeParse(JSON.parse(row.payload_json));
+		return data?.scope === "pair" && !!data.originalPersonIds;
+	}
+	return (
+		row.kind === "tag_suggestion" || row.kind === "duplicate_role" || row.kind === "title_history"
+	);
+}
+
 async function eraseSharedReviews(
 	db: Queryable,
 	erased: Set<string>,
@@ -811,24 +823,21 @@ async function eraseSharedReviews(
 	let reread = false;
 	const removed = new Set<string>();
 	for (const row of rows) {
-		// After undo a collision can still name the former keeper's merge.
-		// When both original and current endpoints are recorded, check those
-		// and the remaining resolution fields independently of that pointer.
 		const originalResolution = row.resolution_json;
-		if (row.kind === "duplicate_person" && row.resolution_json) {
+		if (row.resolution_json?.includes('"mergeId"')) {
 			const resolution = JSON.parse(row.resolution_json);
-			if (references.has(resolution?.mergeId)) {
-				const { data } = reviewPayloadSchemas.duplicate_person.safeParse(
-					JSON.parse(row.payload_json),
-				);
-				if (data?.scope === "pair" && data.originalPersonIds) {
-					delete resolution.mergeId;
-					row.resolution_json = JSON.stringify(resolution);
-				}
+			if (references.has(resolution?.mergeId) && canUnlinkMerge(row)) {
+				delete resolution.mergeId;
+				row.resolution_json = JSON.stringify(resolution);
 			}
 		}
+		const unlinked = row.resolution_json !== originalResolution;
 		let payload_json = clean(row);
-		if (payload_json === row.payload_json && row.resolution_json === originalResolution) continue;
+		// A title comparison that needs redaction still contains the erased
+		// contact's data. Keep it only when the merge link was the sole reference.
+		if (payload_json === row.payload_json) {
+			if (!unlinked) continue;
+		} else if (unlinked) payload_json = null;
 		if (
 			payload_json &&
 			row.kind === "google_deleted" &&
@@ -866,9 +875,7 @@ async function eraseSharedReviews(
 				.updateTable("review_item")
 				.set({
 					payload_json,
-					...(row.resolution_json !== originalResolution && {
-						resolution_json: row.resolution_json,
-					}),
+					...(unlinked && { resolution_json: row.resolution_json }),
 					...(lostRole && { subject_key: `replaced:${row.id}` }),
 				})
 				.where("id", "=", row.id)
@@ -897,7 +904,7 @@ async function cleanReviewResolutions(
 	erased: Set<string>,
 ) {
 	// A collision can point to a question that has since gone back to
-	// another owner. Only the pointer is obsolete, not the surviving pair.
+	// another owner. Drop the pointer and keep the surviving question.
 	for (const row of rows) {
 		if (!row.resolution_json || removed.has(row.id)) continue;
 		const resolution = JSON.parse(row.resolution_json);
