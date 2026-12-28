@@ -466,7 +466,7 @@ function ProviderActions({ form, reload }: { form: ProviderForm; reload: () => v
 function ProviderCheck({ form }: { form: ProviderForm }) {
 	const t = useT();
 	const { check, view, online, draft, save, refreshUsage } = form;
-	const result = check.data;
+	const result = check.isPending ? undefined : check.data;
 	return (
 		<>
 			<Button
@@ -480,15 +480,14 @@ function ProviderCheck({ form }: { form: ProviderForm }) {
 			</Button>
 			<p>{t("admin.billed")}</p>
 			<Failure error={check.error} />
-			{result && (
-				<output className="text-success-700">
-					{t("admin.latency", {
+			<output aria-live="polite" className="text-success-700 empty:sr-only">
+				{result &&
+					t("admin.latency", {
 						provider: t(`admin.providers.${result.provider}`),
 						model: result.model,
 						ms: result.latencyMs,
 					})}
-				</output>
-			)}
+			</output>
 		</>
 	);
 }

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { type Ref, useState } from "react";
 import { Link } from "wouter";
 import {
 	type GoogleImportPreview,
@@ -19,7 +19,7 @@ import { googleMessages } from "../../data/errors.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Badge, Button, Card, LoadMore, Select, useConfirm } from "../../ui/index.ts";
 import { OrganizationPicker } from "../people/Fields.tsx";
-import { Failure, FileField, Save, useAction } from "./common.tsx";
+import { Failure, FileField, Save, useAction, useResultHeading } from "./common.tsx";
 import {
 	decision,
 	type Incoming,
@@ -166,7 +166,6 @@ function Results({ report, preview }: { report: ImportReport; preview: Preview }
 	const saved = new Set(links.map((row) => row.position));
 	return (
 		<>
-			<h3 className="font-semibold text-ink-primary">{t("admin.report")}</h3>
 			<p>
 				{t("admin.totals", {
 					created: report.created.length,
@@ -217,11 +216,13 @@ function Results({ report, preview }: { report: ImportReport; preview: Preview }
 function Review({
 	file,
 	preview,
+	previewHeading,
 	reload,
 	setApplying,
 }: {
 	file?: File;
 	preview: Preview;
+	previewHeading?: Ref<HTMLHeadingElement>;
 	reload: () => void;
 	setApplying?: (busy: boolean) => void;
 }) {
@@ -241,7 +242,20 @@ function Review({
 		if (!file) throw new Error(t("admin.chooseContacts"));
 		return applyImport(file, preview, decisions);
 	}, "all");
-	if (apply.data) return <Results report={apply.data} preview={preview} />;
+	const reportHeading = useResultHeading(apply.data);
+	if (apply.data)
+		return (
+			<>
+				<h3
+					ref={reportHeading}
+					tabIndex={-1}
+					className="scroll-mt-20 font-semibold text-ink-primary"
+				>
+					{t("admin.report")}
+				</h3>
+				<Results report={apply.data} preview={preview} />
+			</>
+		);
 	const pending = t("admin.pending", {
 		created,
 		merged,
@@ -253,13 +267,13 @@ function Review({
 				<p>{t("admin.googleImportHint", { count: preview.contacts.length })}</p>
 			) : (
 				<>
-					<p>
+					<h3 ref={previewHeading} tabIndex={-1} className="scroll-mt-20">
 						{t("admin.previewInfo", {
 							format: t(`admin.types.${preview.format}`),
 							encoding: preview.encoding,
 							count: preview.contacts.length,
 						})}
-					</p>
+					</h3>
 					{preview.unmappedColumns.length > 0 && (
 						<p className="text-warning-700">
 							{t("admin.unmapped", { values: preview.unmappedColumns.join(", ") })}
@@ -322,6 +336,7 @@ export function Importer() {
 		if (!file) throw new Error(t("admin.chooseContacts"));
 		return previewImport(file, encoding);
 	}, "none");
+	const previewHeading = useResultHeading(preview.data);
 	return (
 		<>
 			<p>{t("admin.limits")}</p>
@@ -368,6 +383,7 @@ export function Importer() {
 					setApplying={setApplying}
 					file={file}
 					preview={preview.data}
+					previewHeading={previewHeading}
 					reload={() => preview.mutate()}
 				/>
 			)}
