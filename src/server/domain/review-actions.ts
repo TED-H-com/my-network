@@ -57,7 +57,9 @@ export async function answerReviewItem(
 		return finish(ctx.db, itemId, row.person_id);
 	}
 	if (answer.action === "dismiss") {
-		await closeReviewItems(ctx.db, at, { ids: [itemId] }, "dismissed", { by: actor });
+		if (row.kind === "duplicate_person" && reviewPayload(row, row.kind).scope === "pair")
+			await keepSeparate(ctx.db, at, row, { by: actor });
+		else await closeReviewItems(ctx.db, at, { ids: [itemId] }, "dismissed", { by: actor });
 		return finish(ctx.db, itemId, row.person_id);
 	}
 
@@ -131,6 +133,32 @@ export async function answerReviewItem(
 	}
 }
 
+// An answer belongs to the contacts shown. Once they are kept separate,
+// erasing a former source must not remove this decision about its keeper.
+async function keepSeparate(
+	db: Queryable,
+	at: string,
+	row: ReviewItemTable,
+	resolution: { by: string } | { answer: "different" },
+) {
+	const payload = JSON.parse(row.payload_json);
+	delete payload.originalPersonIds;
+	const result = await db
+		.updateTable("review_item")
+		.set({
+			status: "dismissed",
+			resolved_at: at,
+			resolution_json: JSON.stringify(resolution),
+			payload_json: JSON.stringify(payload),
+		})
+		.where("id", "=", row.id)
+		.where("status", "=", "open")
+		.where("payload_json", "=", row.payload_json)
+		.executeTakeFirst();
+	if (!result.numUpdatedRows)
+		throw new AppError("conflict", "These contacts changed. Reload before answering.");
+}
+
 async function answerDuplicatePerson(
 	ctx: AppContext,
 	itemId: string,
@@ -149,9 +177,7 @@ async function answerDuplicatePerson(
 		);
 	}
 	if (answer.action === "different") {
-		await closeReviewItems(ctx.db, at, { ids: [itemId] }, "dismissed", {
-			answer: "different",
-		});
+		await keepSeparate(ctx.db, at, row, { answer: "different" });
 		return finish(ctx.db, itemId, null);
 	}
 	if (answer.action !== "merge") refuse(row, answer.action);

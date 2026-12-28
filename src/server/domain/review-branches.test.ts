@@ -233,7 +233,7 @@ it("undo leaves a closed pair alone when restored data has no resolution identif
 });
 
 it.each(["original", "merged again"])(
-	"undo remembers the split of a replaced pair and follows the restored contact (%s)",
+	"a pair displaced by a kept-separate answer reopens once merges move it off that pair, then follows each undo (%s)",
 	async (state) => {
 		const a = await add("Ann"),
 			b = await add("Ben"),
@@ -255,10 +255,12 @@ it.each(["original", "merged again"])(
 		await merge(d, e);
 		await undo(a);
 		expect(await row(id)).toEqual({
-			...closed,
-			person_id: a,
-			payload_json: original.payload_json,
-			subject_key: `replaced:${id}`,
+			...original,
+			payload_json: JSON.stringify({
+				...reviewPayload(original, "duplicate_person"),
+				personIds: [a, e],
+			}),
+			subject_key: key.duplicatePair(a, e),
 		});
 		const target = state === "original" ? a : await add("Fran");
 		if (target !== a) await merge(a, target);

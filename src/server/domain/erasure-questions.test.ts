@@ -459,7 +459,7 @@ describe("question versions in merge history", () => {
 		expect((await record(onward.mergeId)).reviewChanges).toEqual(onward.reviewChanges);
 	});
 
-	it("forgets a removed replacement without deleting the unrelated duplicate pair", async () => {
+	it("erasing the contact whose question once displaced a pair leaves the reopened pair unchanged", async () => {
 		const source = await add("Source"),
 			keeper = await add("Keeper"),
 			third = await add("Third"),
@@ -481,17 +481,19 @@ describe("question versions in merge history", () => {
 		expect.assert(id && replacement);
 		await merge(source, keeper);
 		const later = await merge(third, keeper);
-		await undo(source);
-		const before = await question(id);
-		expect(JSON.parse(before.resolution_json ?? "{}")).toEqual({
+		expect(JSON.parse((await question(id)).resolution_json ?? "{}")).toEqual({
 			replacementId: replacement,
 			mergeId: later.mergeId,
 		});
-		await erase(source);
-		expect(await question(id)).toEqual({
-			...before,
-			resolution_json: JSON.stringify({ mergeId: later.mergeId }),
+		await undo(source);
+		const before = await question(id);
+		expect(before).toMatchObject({
+			status: "open",
+			subject_key: reviewSubject.duplicatePair(keeper, other),
+			resolution_json: null,
 		});
+		await erase(source);
+		expect(await question(id)).toEqual(before);
 		await undo(third);
 		expect((await question(id)).status).toBe("open");
 	});
