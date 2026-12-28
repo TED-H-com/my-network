@@ -240,18 +240,14 @@ function genericRow(
 				fill(role.department, byScript(value));
 				break;
 			case "title":
-				role.titles.push(...splitTitles(value));
+				for (const title of splitTitles(value)) role.titles.push(title);
 				break;
 			case "note":
 				notes.push(value);
 				break;
 			case "tags":
-				contact.tags.push(
-					...value
-						.split(/[,;、]/)
-						.map((t) => t.trim())
-						.filter(Boolean),
-				);
+				// One cell can hold more names than a call accepts as arguments.
+				for (const name of value.split(/[,;、]/)) if (name.trim()) contact.tags.push(name.trim());
 				break;
 			default:
 				for (const part of listed(key, value)) entries.push(detail(key, part));

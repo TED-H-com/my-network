@@ -15,7 +15,8 @@ export async function inChunks<Id, Row>(
 	run: (part: Id[]) => Promise<Row[]>,
 ): Promise<Row[]> {
 	const rows: Row[] = [];
-	for (const part of chunk([...new Set(ids)])) rows.push(...(await run(part)));
+	// A loop, because a chunk can return more rows than a call accepts as arguments.
+	for (const part of chunk([...new Set(ids)])) for (const row of await run(part)) rows.push(row);
 	return rows;
 }
 
