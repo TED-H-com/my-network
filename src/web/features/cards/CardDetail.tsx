@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { blobUrl, type CardDetail } from "../../../shared/api.ts";
 import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
 import { parseFailure } from "../../../shared/failure.ts";
+import { NavigationGuard } from "../../app/NavigationGuard.tsx";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
 import { cardsApi } from "../../data/cards.ts";
@@ -23,6 +24,7 @@ import {
 	Button,
 	Card,
 	Checkbox,
+	ConfirmProvider,
 	Dialog,
 	ErrorState,
 	SectionHeader,
@@ -55,7 +57,12 @@ export default function CardDetailPage({ params }: RoutePageProps) {
 			<UploadStatus />
 			<QueryError query={query} />
 			{query.isPending && <Skeleton variant="card" />}
-			{query.data && <Review key={id} card={query.data} />}
+			{/* A pending confirmation belongs to this card and must close when we leave it. */}
+			{query.data && (
+				<ConfirmProvider key={id}>
+					<Review card={query.data} />
+				</ConfirmProvider>
+			)}
 		</>
 	);
 }
@@ -65,26 +72,49 @@ interface Edit<T> {
 	value: T;
 }
 
+interface LeaveTarget {
+	path: string;
+	delta: number;
+}
+
 function useReviewNavigation(dirty: boolean, busy: boolean) {
 	const [, go] = useLocation();
-	const [leave, setLeave] = useState("");
+	const guard = useContext(NavigationGuard);
+	const [leave, setLeave] = useState<LeaveTarget | null>(null);
 	const bypass = useRef(false);
-	function navigate(path: string) {
+	function navigate(path: string, delta = 0) {
 		bypass.current = true;
-		go(path);
+		if (delta) history.go(delta);
+		else go(path);
 	}
-	useEffect(() => {
-		if (!dirty && !busy) return;
-		// Wouter announces history changes synchronously. Keep the editor mounted until the
-		// owner saves or explicitly discards the working copy, including on browser Back.
+	useLayoutEffect(() => {
+		if (!guard || (!dirty && !busy)) return;
 		const current = location.pathname + location.search;
-		const guard = (event: Event) => {
+		let entry = window.navigation?.currentEntry;
+		let returning: LeaveTarget | null = null;
+		guard.current = (event) => {
 			const target = location.pathname + location.search;
-			if (bypass.current || current === target || target === "/login" || target === "/setup")
+			if (bypass.current || target === "/login" || target === "/setup") return;
+			if (current === target) {
+				entry = window.navigation?.currentEntry;
+				if (returning && !busy) setLeave(returning);
+				returning = null;
 				return;
+			}
 			event.stopImmediatePropagation();
+			// Undo a traversal before showing the prompt. Replacing the destination
+			// with this card would consume Back and leave Forward pointing at itself.
+			const next = window.navigation?.currentEntry;
+			if (event.type === "popstate" && entry && next && entry.index !== next.index) {
+				const delta = next.index - entry.index;
+				returning = { path: target, delta };
+				history.go(-delta);
+				return;
+			}
+			// In-app pushes and browsers without history indices.
 			history.replaceState(null, "", current);
-			if (!busy) setLeave(target);
+			entry = window.navigation?.currentEntry;
+			if (!busy) setLeave({ path: target, delta: 0 });
 		};
 		const unload = (event: BeforeUnloadEvent) => {
 			if (!bypass.current) {
@@ -93,14 +123,11 @@ function useReviewNavigation(dirty: boolean, busy: boolean) {
 			}
 		};
 		window.addEventListener("beforeunload", unload);
-		window.addEventListener("popstate", guard, true);
-		window.addEventListener("pushState", guard, true);
 		return () => {
 			window.removeEventListener("beforeunload", unload);
-			window.removeEventListener("popstate", guard, true);
-			window.removeEventListener("pushState", guard, true);
+			guard.current = null;
 		};
-	}, [dirty, busy]);
+	}, [guard, dirty, busy]);
 	return { navigate, leave, setLeave };
 }
 
@@ -609,19 +636,20 @@ function LeaveDialog({ review }: { review: ReviewState }) {
 	const { operation, busy, blocked, conflict, navigation, edits } = review;
 	const { navigate, leave, setLeave } = navigation;
 	const { valid, save } = edits;
+	if (!leave) return null;
 	return (
-		<Dialog open={!!leave} title={t("cards.leave")} onClose={() => setLeave("")}>
+		<Dialog open title={t("cards.leave")} onClose={() => setLeave(null)}>
 			<div className="grid gap-2">
 				<Button
 					disabled={blocked || !valid || conflict}
 					onClick={() => {
-						setLeave("");
-						operation.mutate(() => save(() => navigate(leave)));
+						setLeave(null);
+						operation.mutate(() => save(() => navigate(leave.path, leave.delta)));
 					}}
 				>
 					{t("cards.saveLeave")}
 				</Button>
-				<Button variant="danger" disabled={busy} onClick={() => navigate(leave)}>
+				<Button variant="danger" disabled={busy} onClick={() => navigate(leave.path, leave.delta)}>
 					{t("cards.dropLeave")}
 				</Button>
 			</div>
