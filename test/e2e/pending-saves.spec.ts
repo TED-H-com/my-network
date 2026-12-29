@@ -316,10 +316,14 @@ test("outline adjustment locks corner and rotation controls while saving", async
 	const gate = await hold(page, `**/api/cards/${id}/sides/front/adjust`);
 	const submit = button(page, "套用調整");
 	await submit.click();
+	await expect(submit).toBeDisabled();
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("dialog")).toBeFocused();
 	await gate.check(submit, corner, rotate);
 	await expect(page.getByText("順時針 90°")).toBeVisible();
 	await submit.click();
 	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(button(page, "調整外框")).toBeFocused();
 	expect(gate.bodies[1]).toEqual(gate.bodies[0]);
 });
 

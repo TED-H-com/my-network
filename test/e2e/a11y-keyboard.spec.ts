@@ -1,8 +1,10 @@
 import type { Page } from "@playwright/test";
+import { cardDetailSchema } from "../../src/shared/api.ts";
 import { contact, person } from "../helpers/people.ts";
-import { focused, focusIndicator, measure } from "./support/a11y.ts";
-import { addPerson, dashboard, settle } from "./support/a11y-seed.ts";
+import { focused, focusIndicator, measure, setUiLanguage } from "./support/a11y.ts";
+import { addPerson, dashboard, draftCard, settle } from "./support/a11y-seed.ts";
 import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
+import { holdReply } from "./support/holdReply.ts";
 import { uncertainName } from "./support/review.ts";
 
 const button = (page: Page, name: string | RegExp) =>
@@ -40,6 +42,55 @@ test("a dialog opened from a button keeps Tab inside and gives focus back on Esc
 	await press(page, "Escape");
 	await expect(dialog).toHaveCount(0);
 	await expect(opener).toBeFocused();
+});
+
+test("applying an outline saves the rotation and returns focus to Adjust outline", async ({
+	page,
+	installation,
+}) => {
+	const id = await draftCard(installation);
+	await setUiLanguage(page, "en");
+	await page.goto(`/cards/${id}`);
+	const opener = button(page, "Adjust outline");
+	await expect(opener).toBeEnabled();
+	await opener.press("Enter");
+	const dialog = await openedDialog(page);
+	await button(page, "Rotate left 90°").press("Enter");
+	await expect(dialog.getByText("270° clockwise")).toBeVisible();
+	await button(page, "Rotate right 90°").press("Enter");
+	await press(page, "Enter");
+	const saved = page.waitForResponse((response) => response.url().endsWith("/sides/front/adjust"));
+	await button(page, "Apply changes").press("Enter");
+	const card = cardDetailSchema.parse(await (await saved).json());
+	expect(card.images[0]?.rotation).toBe(90);
+	await expect(dialog).toHaveCount(0);
+	await expect(opener).toBeEnabled();
+	await expect(opener).toBeFocused();
+});
+
+test("a disabled outline opener regains focus when enabled unless focus has moved", async ({
+	page,
+	context,
+	installation,
+}) => {
+	const id = await draftCard(installation);
+	await setUiLanguage(page, "en");
+	await page.goto(`/cards/${id}`);
+	const opener = button(page, "Adjust outline");
+	const preview = button(page, "Enlarge image");
+	await expect(opener).toBeEnabled();
+	for (const moveFocus of [false, true]) {
+		await opener.press("Enter");
+		const dialog = await openedDialog(page);
+		await context.setOffline(true);
+		await expect(opener).toBeDisabled();
+		await press(page, "Escape");
+		await expect(dialog).toHaveCount(0);
+		if (moveFocus) await preview.focus();
+		await context.setOffline(false);
+		await expect(opener).toBeEnabled();
+		await expect(moveFocus ? preview : opener).toBeFocused();
+	}
 });
 
 test("the More actions menu works with arrow keys and Escape", async ({
@@ -251,6 +302,30 @@ test("focus is not dropped when an API token is created and hidden again", async
 	});
 });
 
+test("a token that arrives while a dialog is open leaves focus in the dialog", async ({
+	page,
+	installation: _installation,
+}, testInfo) => {
+	await page.goto("/settings?section=tokens");
+	await settle(page);
+	await page.getByRole("textbox", { name: /權杖名稱/ }).fill("測試權杖");
+	const held = await holdReply(page, "/tokens", button(page, "建立權杖"));
+	// Any open dialog counts: the phone opens More, the desktop asks before signing out.
+	const opener =
+		testInfo.project.name === "phone"
+			? page.getByRole("navigation").getByRole("button", { name: /^更多/ })
+			: button(page, "登出");
+	await opener.click();
+	const dialog = await openedDialog(page);
+	held.release();
+	// The heading renders in the same commit that decides focus.
+	await expect(page.getByRole("heading", { name: /^只顯示這一次/ })).toBeAttached();
+	expect(await dialog.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+	await press(page, "Escape");
+	await expect(dialog).toHaveCount(0);
+	await expect(opener).toBeFocused();
+});
+
 test("Review correction moves focus into the editor and back on cancel", async ({
 	page,
 	installation,
@@ -269,6 +344,40 @@ test("Review correction moves focus into the editor and back on cancel", async (
 	const backToButton = await edit.evaluate((element) => element === document.activeElement);
 	expect({ intoEditor, backToButton }).toEqual({ intoEditor: true, backToButton: true });
 });
+
+for (const destination of ["Dismiss dialog", "question filter"]) {
+	test(`a late Review correction leaves focus in the ${destination}`, async ({
+		page,
+		installation,
+	}) => {
+		const id = await uncertainName(installation);
+		await setUiLanguage(page, "en");
+		await page.goto("/review?kind=field_uncertain");
+		await button(page, "Edit").press("Enter");
+		await page.getByRole("textbox", { name: /Corrected value/ }).fill("Corrected");
+		const held = await holdReply(page, `/people/${id}`, button(page, "Save"), "PUT");
+		const dismiss = page.getByRole("article").getByRole("button", { name: /Dismiss/ });
+		const filter = page.getByRole("combobox", { name: "Question type" });
+		try {
+			if (destination === "Dismiss dialog") {
+				await dismiss.press("Enter");
+				await openedDialog(page);
+			} else {
+				await filter.focus();
+			}
+		} finally {
+			held.release();
+		}
+		await expect(page.getByText("Corrected value · Corrected")).toBeVisible();
+		if (destination === "Dismiss dialog") {
+			await expect(page.getByRole("dialog").locator(":focus")).toHaveCount(1);
+			await press(page, "Escape");
+			await expect(dismiss).toBeFocused();
+		} else {
+			await expect(filter).toBeFocused();
+		}
+	});
+}
 
 test("no focused field in the phone editor is hidden behind the sticky bar and bottom nav", async ({
 	page,

@@ -1,4 +1,5 @@
-import { type RefObject, useEffect } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { hasOpenDialog } from "./focus.ts";
 
 const FOCUSABLE_SELECTOR = [
 	"a[href]",
@@ -63,17 +64,37 @@ function trapFocusOnTab(event: KeyboardEvent, container: HTMLElement): void {
 	}
 }
 
-/**
- * The modal behaviour of Dialog and Sheet: scroll lock, first focus, Escape when dismissible,
- * Tab kept inside the panel, and focus given back on close. The refs keep their identity, so
- * a new close callback on each render does not restart it.
- */
+function restoreFocus(opener: HTMLElement) {
+	if (!opener.isConnected || document.activeElement !== document.body) return;
+	if (!opener.hasAttribute("disabled")) {
+		opener.focus();
+		return;
+	}
+	// A save can finish closing the dialog before React enables the opener.
+	const observer = new MutationObserver(() => {
+		observer.disconnect();
+		if (opener.isConnected && document.activeElement === document.body && !hasOpenDialog())
+			opener.focus();
+	});
+	observer.observe(opener, { attributeFilter: ["disabled"] });
+}
+
+/** Keep the same opener and scroll lock for the whole time a Dialog or Sheet is open. */
 export function useModalOverlay(
 	open: boolean,
 	dismissible: boolean,
 	panelRef: RefObject<HTMLDialogElement | null>,
 	onCloseRef: RefObject<() => void>,
 ) {
+	const dismissibleRef = useRef(dismissible);
+	useLayoutEffect(() => {
+		dismissibleRef.current = dismissible;
+		// Saving can disable every control, including the one that had focus.
+		if (!open || dismissible) return;
+		const active = document.activeElement;
+		if (active === document.body || active?.matches(":disabled")) panelRef.current?.focus();
+	}, [open, dismissible, panelRef]);
+
 	useEffect(() => {
 		if (!open || typeof document === "undefined") return;
 		const previousFocused =
@@ -91,7 +112,7 @@ export function useModalOverlay(
 		const handleKeyDown = (event: KeyboardEvent) => {
 			const panel = panelRef.current;
 			if (event.key === "Escape") {
-				if (dismissible) {
+				if (dismissibleRef.current) {
 					event.preventDefault();
 					event.stopPropagation();
 					onCloseRef.current();
@@ -108,8 +129,7 @@ export function useModalOverlay(
 			cancelAnimationFrame(frame);
 			document.removeEventListener("keydown", handleKeyDown);
 			releaseScroll();
-			if (previousFocused?.isConnected && document.activeElement === document.body)
-				previousFocused.focus();
+			if (previousFocused) restoreFocus(previousFocused);
 		};
-	}, [open, dismissible, panelRef, onCloseRef]);
+	}, [open, panelRef, onCloseRef]);
 }
