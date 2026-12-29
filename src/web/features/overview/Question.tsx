@@ -231,7 +231,7 @@ function useReviewAnswer(item: ReviewItem, people: ReviewList["people"], onAnswe
 	const t = useT();
 	const toast = useToast();
 	const undo = useChange(peopleApi.unmerge, (result) =>
-		toast.success(personUndoMessage(t, result), { durationMs: 12000 }),
+		toast.success((translate) => personUndoMessage(translate, result), { durationMs: 12000 }),
 	);
 	const change = useChange(
 		(answer: ReviewAnswer) => overviewApi.answer(item.id, answer),
@@ -244,19 +244,24 @@ function useReviewAnswer(item: ReviewItem, people: ReviewList["people"], onAnswe
 				item: { mergeId },
 			} = result;
 			if (merged && mergeId && keptId)
-				toast.success(<Link href={`/people/${merged}`}>{t("overview.merged")}</Link>, {
-					durationMs: 12000,
-					action: {
-						label: t("overview.undo"),
-						onClick: () => {
-							void undo.mutateAsync({ mergedId: merged, mergeId }).catch((error: Error) => {
-								const recovery = laterRoleMergeLink(t, error, keptId);
-								if (recovery) toast.error(recovery, { durationMs: 0 });
-								else toast.error(errorText(t, error));
-							});
+				toast.success(
+					(translate) => <Link href={`/people/${merged}`}>{translate("overview.merged")}</Link>,
+					{
+						durationMs: 12000,
+						action: {
+							label: (translate) => translate("overview.undo"),
+							onClick: () => {
+								void undo.mutateAsync({ mergedId: merged, mergeId }).catch((error: Error) => {
+									if (laterRoleMergeLink(t, error, keptId))
+										toast.error((translate) => laterRoleMergeLink(translate, error, keptId), {
+											durationMs: 0,
+										});
+									else toast.error((translate) => errorText(translate, error));
+								});
+							},
 						},
 					},
-				});
+				);
 		},
 	);
 	const client = useQueryClient();

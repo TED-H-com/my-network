@@ -229,9 +229,15 @@ function useShellUploads() {
 		() =>
 			uploads.onDeleted(() => {
 				void client.invalidateQueries();
-				toast.info(t("capture.deleted"), { durationMs: 0 });
+				toast.info(
+					(translate, count) => {
+						const message = translate("capture.deleted");
+						return count === 1 ? message : `${message} × ${count}`;
+					},
+					{ id: "upload-deleted", durationMs: 0, countRepeats: true },
+				);
 			}),
-		[client, t, toast],
+		[client, toast],
 	);
 	useEffect(() => uploads.start(), []);
 	return activeCapture;

@@ -36,6 +36,23 @@ describe("notice timing and queue", () => {
 		]);
 	});
 
+	it("counts repeated deletions in place without combining different recovery destinations", () => {
+		const deletion = { ...notice("deleted", "info", 0), key: 1, count: 1 };
+		const recovery = (id: string, key: number) => ({
+			...notice(id, "error", 0),
+			key,
+			message: "Undo that role merge first",
+			href: `/people/${id}`,
+		});
+		const first = recovery("a", 2);
+		const second = recovery("b", 3);
+		const queue = [deletion, first, second];
+		const updated = queueToast(queue, { ...deletion, key: 4 });
+		expect(updated).toEqual([{ ...deletion, count: 2 }, first, second]);
+		expect(deletion.count).toBe(1);
+		expect(queueToast(updated, { ...deletion, key: 5 })[0]).toEqual({ ...deletion, count: 3 });
+	});
+
 	it("evicts a timed error like any other notice and moves a repeated notice to the end", () => {
 		expect(show([notice("failed", "error")], "a", "b", "c", "d", "e")).toEqual([
 			"a",

@@ -60,11 +60,11 @@ export function CopyField({
 				onClick={async () => {
 					try {
 						await navigator.clipboard.writeText(value);
-						showToast({ message: t("admin.copied"), variant: "success" });
+						showToast({ message: (translate) => translate("admin.copied"), variant: "success" });
 					} catch {
 						ref.current?.focus();
 						ref.current?.select();
-						showToast({ message: t("admin.manualCopy") });
+						showToast({ message: (translate) => translate("admin.manualCopy") });
 					}
 				}}
 			>
