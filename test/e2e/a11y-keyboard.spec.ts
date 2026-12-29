@@ -280,6 +280,8 @@ test("focus is kept somewhere useful after a Review question is answered", async
 	expect((await api.post("/api/people/duplicates/scan")).status()).toBe(202);
 	await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);
 	await page.goto("/review");
+	// The pair is disabled until both contacts load, and a disabled button cannot take focus.
+	await expect(button(page, "不是同一人")).toBeEnabled();
 	await button(page, "不是同一人").focus();
 	await press(page, "Enter");
 	const dialog = await openedDialog(page);
