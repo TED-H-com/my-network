@@ -7,8 +7,8 @@ import { localDate, newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { OrgKind } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
-import type { Queryable } from "../db/schema.ts";
-import { containsPattern, likeEscaped, writeTransaction } from "../db/util.ts";
+import type { Db, Queryable } from "../db/schema.ts";
+import { containsPattern, likeEscaped, readTransaction, writeTransaction } from "../db/util.ts";
 import { currentMerge, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { currentPersonId } from "./merge.ts";
@@ -316,11 +316,9 @@ export async function listPeopleByFilter(
 }
 
 export function listPeople(ctx: ListContext, query: PeopleQuery): Promise<PersonList> {
-	return listPeopleByFilter(ctx, filterFromQuery(query), {
-		sort: query.sort,
-		limit: query.limit,
-		cursor: query.cursor,
-	});
+	return readTransaction(ctx.db, (db) =>
+		listPeopleByFilter({ ...ctx, db }, filterFromQuery(query), query),
+	);
 }
 
 /**
@@ -335,6 +333,11 @@ export async function getPerson(db: Queryable, id: string): Promise<PersonDetail
 		if (merge) detail.mergeId = merge.group_id;
 	}
 	return detail;
+}
+
+/** Include merge resolution in the snapshot. Call getPerson directly inside an existing transaction. */
+export function readPersonSnapshot(db: Db, id: string) {
+	return readTransaction(db, (tx) => getPerson(tx, id));
 }
 
 /** Compare the parsed creation edit, before storage assigns row ids or cleans up fields. */
@@ -358,6 +361,17 @@ export async function savePerson(
 	save: PersonSave,
 	actor: string,
 ): Promise<PersonDetail> {
+	const savedId = await persistPerson(ctx, personId, save, actor);
+	return readPersonSnapshot(ctx.db, savedId);
+}
+
+/** Commit the edit and return its ID for callers with their own post-commit read. */
+export async function persistPerson(
+	ctx: Pick<AppContext, "db" | "now">,
+	personId: string | null,
+	save: PersonSave,
+	actor: string,
+): Promise<string> {
 	const at = ctx.now().toISOString();
 	const creation =
 		personId === null && save.clientKey !== undefined
@@ -387,11 +401,9 @@ export async function savePerson(
 		return result.personId;
 	}
 	// Serialize the lookup and insert across processes, including SQLite's first read.
-	const savedId =
-		creation === null
-			? await ctx.db.transaction().execute(persist)
-			: await writeTransaction(ctx.db, persist);
-	return getPerson(ctx.db, savedId);
+	return creation === null
+		? await ctx.db.transaction().execute(persist)
+		: await writeTransaction(ctx.db, persist);
 }
 
 /** Which record is the owner's own profile. Null until it is created, and while it is archived. */
@@ -407,9 +419,11 @@ export async function findSelfId(db: Queryable): Promise<string | null> {
 }
 
 /** The owner's own profile, whose roles are "my cards". */
-export async function getSelf(db: Queryable): Promise<PersonDetail | null> {
-	const id = await findSelfId(db);
-	return id === null ? null : getPerson(db, id);
+export function getSelf(db: Db): Promise<PersonDetail | null> {
+	return readTransaction(db, async (tx) => {
+		const id = await findSelfId(tx);
+		return id === null ? null : getPerson(tx, id);
+	});
 }
 
 /** Records that the owner was in touch today (or on the given day). */
@@ -420,6 +434,18 @@ export async function markContacted(
 	actor: string,
 	followup?: Contacted["followup"],
 ): Promise<PersonDetail> {
+	await recordContact(ctx, personId, date, actor, followup);
+	return readPersonSnapshot(ctx.db, personId);
+}
+
+/** Commit the contact date and any reminder change before reading the response. */
+export async function recordContact(
+	ctx: Pick<AppContext, "db" | "now" | "config">,
+	personId: string,
+	date: string | null,
+	actor: string,
+	followup?: Contacted["followup"],
+): Promise<void> {
 	const day = date ?? localDate(ctx.config.timeZone, ctx.now());
 	const at = ctx.now().toISOString();
 	await ctx.db.transaction().execute(async (tx) => {
@@ -465,5 +491,4 @@ export async function markContacted(
 			{ actor, groupId, action: "update", defaultRegion: await defaultRegion(tx) },
 		);
 	});
-	return getPerson(ctx.db, personId);
 }

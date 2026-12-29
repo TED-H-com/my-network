@@ -10,7 +10,13 @@ import {
 import { embedding, photoBytes, ScriptedFaceEngine } from "../../../../test/helpers/faces.ts";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../../test/helpers/images.ts";
-import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
+import { wangDaming } from "../../../../test/helpers/people.ts";
+import {
+	createTestRuntime,
+	duringRead,
+	type TestRuntime,
+} from "../../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../../test/helpers/staging.ts";
 import {
 	cardCandidateListSchema,
 	cardDetachResultSchema,
@@ -23,7 +29,8 @@ import { confirmPreviewSchema, confirmResultSchema } from "../../../shared/confi
 import { emptyDraft } from "../../../shared/extraction.ts";
 import { fullFrameQuad } from "../../../shared/geometry.ts";
 import { createApiToken } from "../../auth/tokens.ts";
-import { getPerson } from "../../domain/people.ts";
+import { deletePerson } from "../../domain/lifecycle.ts";
+import { getPerson, savePerson } from "../../domain/people.ts";
 import { createCardWork } from "../../domain/pipeline.ts";
 
 function upload(field: string, bytes: Uint8Array): FormData {
@@ -166,6 +173,34 @@ describe("card HTTP API", () => {
 		}
 		expect(await detail(path)).toEqual(updated);
 	});
+
+	it.each(["", "/candidates"])(
+		"keeps the candidate summary intact during deletion on GET /cards/:id%s",
+		async (suffix) => {
+			const { ctx } = runtime;
+			const saved = await savePerson(
+				ctx,
+				null,
+				{ edit: wangDaming(), baseUpdatedAt: null },
+				"owner",
+			);
+			const path = `/api/cards/${(await capture()).id}`;
+			const draft = await detail(`${path}/draft`, json({ draft: first }, "PUT"));
+			expect(draft.candidates[0]?.person.id).toBe(saved.id);
+			const result = await duringRead(
+				runtime,
+				new Hold(readsTable("identity")),
+				async (reader) => {
+					const app = await signedInApp(reader);
+					return (await app.request(path + suffix)).json();
+				},
+				() => deletePerson(ctx, saved.id, { deleteCards: false }, "owner"),
+			);
+			expect(result).toMatchObject(
+				suffix ? { items: draft.candidates } : { candidates: draft.candidates },
+			);
+		},
+	);
 
 	it("publishes the confirmed person after both archive and permanent deletion", async () => {
 		const card = await capture();

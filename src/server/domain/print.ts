@@ -18,7 +18,7 @@ import {
 	sheetCapacity,
 } from "../print/sheet.ts";
 import { exportLabelsFor, portraitJpeg } from "./exports.ts";
-import { getPerson, getSelf } from "./people.ts";
+import { getSelf, readPersonSnapshot } from "./people.ts";
 import { readSetting } from "./settings.ts";
 
 export async function scanSheet(ctx: AppContext, query: ScanSheetQuery) {
@@ -75,7 +75,7 @@ export async function renderIdentityCard(
 	identityId: string,
 	query: CardSvgQuery,
 ) {
-	const person = await getPerson(ctx.db, id);
+	const person = await readPersonSnapshot(ctx.db, id);
 	roleOf(person, identityId);
 	const { language } = await readSetting(ctx.db, "preferences");
 	const portrait =

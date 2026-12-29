@@ -15,12 +15,18 @@ import { AppError, toErrorBody } from "../../shared/errors.ts";
 import { isId, isIsoDate, localDate, newId } from "../../shared/ids.ts";
 import type { TokenScope } from "../auth/tokens.ts";
 import type { AppContext } from "../context.ts";
+import { readTransaction } from "../db/util.ts";
 import { getAiUsage } from "../domain/ai-usage.ts";
 import { askPeople } from "../domain/ask.ts";
 import { getDashboard } from "../domain/dashboard.ts";
 import { mergeIdentities, undoMergeIdentities } from "../domain/merge.ts";
 import { getOrganization, listOrganizations } from "../domain/organizations.ts";
-import { getPerson, listPeople, markContacted, preferredScript } from "../domain/people.ts";
+import {
+	listPeople,
+	markContacted,
+	preferredScript,
+	readPersonSnapshot,
+} from "../domain/people.ts";
 import { listTags, tagPeople } from "../domain/tags.ts";
 import { googleStatus, receiveNotes } from "../google/jobs.ts";
 import { toAppError } from "../http/errors.ts";
@@ -134,7 +140,7 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 		"read",
 		"Read a person, current and past roles and titles, contact details, tags, notes, card introductions and follow-up. For a role's next page, pass roleId and that role's nextCursor as cursor.",
 		z.strictObject({ id, roleId: id.optional(), ...page }),
-		async (input) => contactDetail(await getPerson(ctx.db, input.id), input),
+		async (input) => contactDetail(await readPersonSnapshot(ctx.db, input.id), input),
 	);
 
 	tool(
@@ -173,7 +179,10 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 		"read",
 		"Read an organisation and its members with their current and past roles.",
 		z.strictObject({ id, ...page }),
-		async (input) => organizationDetail(await getOrganization(ctx.db, input.id), input),
+		async (input) => {
+			const org = await readTransaction(ctx.db, (tx) => getOrganization(tx, input.id));
+			return organizationDetail(org, input);
+		},
 	);
 
 	tool(

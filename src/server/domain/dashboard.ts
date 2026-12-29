@@ -9,7 +9,7 @@ import {
 } from "../../shared/api.ts";
 import { addDays, localDate } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
-import { inChunks } from "../db/util.ts";
+import { inChunks, readTransaction } from "../db/util.ts";
 import { countUnreadCards, listCards } from "./cards.ts";
 import { emptyFilter, findPeopleIds, findSelfId, listPeopleByFilter } from "./people.ts";
 import { loadPersonSummaries } from "./people-read.ts";
@@ -27,7 +27,11 @@ export const DASHBOARD_LIST_LENGTH = 6;
 
 type DashboardContext = Pick<AppContext, "db" | "now" | "config" | "faceModels">;
 
-export async function getDashboard(ctx: DashboardContext): Promise<Dashboard> {
+export function getDashboard(ctx: DashboardContext): Promise<Dashboard> {
+	return readTransaction(ctx.db, (db) => readDashboard({ ...ctx, db }));
+}
+
+async function readDashboard(ctx: DashboardContext): Promise<Dashboard> {
 	const { db } = ctx;
 	const today = localDate(ctx.config.timeZone, ctx.now());
 	const short = { limit: DASHBOARD_LIST_LENGTH };

@@ -17,7 +17,7 @@ import type { UiLanguage } from "../../shared/vocab.ts";
 import { sha256Hex } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable, TagTable } from "../db/schema.ts";
-import { chunk } from "../db/util.ts";
+import { chunk, readTransaction } from "../db/util.ts";
 import {
 	type IMPORT_EXTRA_LABELS,
 	type ImportEncoding,
@@ -85,77 +85,102 @@ export async function previewImport(
 		format,
 		encoding,
 		unmappedColumns,
-		contacts: await describeCandidates(ctx.db, await previewContacts(ctx, contacts)),
+		contacts: await previewRows(ctx, contacts, describeMatches),
 	};
 }
 
-export async function previewContacts(ctx: AppContext, contacts: ImportedContact[]) {
-	const { defaultRegion } = await readSetting(ctx.db, "preferences");
+type PreviewRow = ImportPreview["contacts"][number];
+type StoredCandidate = Pick<PersonCandidate, "personId" | "reasons">;
+
+// A saved Google preview keeps only historical evidence. Resolve names when it is opened.
+export function previewContacts(ctx: AppContext, contacts: ImportedContact[]) {
+	return previewRows(ctx, contacts, async (_db, matches) =>
+		matches.map((group) => group.map(({ personId, reasons }) => ({ personId, reasons }))),
+	);
+}
+
+async function previewRows<T>(
+	ctx: AppContext,
+	contacts: ImportedContact[],
+	candidatesFor: (
+		db: Queryable,
+		matches: PersonCandidate[][],
+		language: UiLanguage,
+	) => Promise<T[][]>,
+) {
 	const first = new Map<string, number>();
 	const duplicates = new Map<number, number>();
-	const organizations = await importOrganizations(
-		ctx.db,
-		contacts.flatMap((c) => c.draft.identities),
-	);
-	const rows = contacts.map((contact) => {
-		const probe = probeFromDraft(contact.draft);
-		const matches = contact.draft.identities.map((role, index) => {
-			const row = organizations.match(role, !!contact.native)?.row;
-			if (!row) return undefined;
-			const name = { local: row.name_local, latin: row.name_latin };
-			probe.organizations[index] = name;
-			return { id: row.id, name };
-		});
-		return { contact, probe, organizationMatches: matches };
-	});
-	const matches: PersonCandidate[][] = [];
-	for (const part of chunk(rows))
-		matches.push(
-			...(await findCandidateBatch(
-				ctx.db,
-				part.map((r) => r.probe),
-				{ defaultRegion },
-			)),
-		);
 	const summaries = [];
-	for (const [index, { contact, probe, organizationMatches }] of rows.entries()) {
-		const { position, draft, roles } = contact;
-		// Remember just one peer per position so a shared switchboard cannot create a quadratic response.
-		for (const key of fileKeys(probe, defaultRegion)) {
-			const other = first.get(key);
-			if (other === undefined) first.set(key, position);
-			else {
-				if (!duplicates.has(position)) duplicates.set(position, other);
-				if (!duplicates.has(other)) duplicates.set(other, position);
+	for (const part of chunk(contacts)) {
+		const rows = part.map((contact) => ({ contact, probe: probeFromDraft(contact.draft) }));
+		const identities = part.flatMap((contact) => contact.draft.identities);
+		// Resolve former organization names, compare people and read any live labels
+		// together. File-wide peer matching and formatting run after the batch closes.
+		const { defaultRegion, organizations, candidates } = await readTransaction(
+			ctx.db,
+			async (db) => {
+				const { defaultRegion, language } = await readSetting(db, "preferences");
+				const lookup = await importOrganizations(db, identities);
+				const organizations = rows.map(({ contact, probe }) =>
+					contact.draft.identities.map((role, index) => {
+						const row = lookup.match(role, !!contact.native)?.row;
+						if (!row) return undefined;
+						const name = { local: row.name_local, latin: row.name_latin };
+						probe.organizations[index] = name;
+						return { id: row.id, name };
+					}),
+				);
+				const matches = await findCandidateBatch(
+					db,
+					rows.map((row) => row.probe),
+					{ defaultRegion },
+				);
+				return {
+					defaultRegion,
+					organizations,
+					candidates: await candidatesFor(db, matches, language),
+				};
+			},
+		);
+		for (const [rowIndex, { contact, probe }] of rows.entries()) {
+			const { position, draft, roles } = contact;
+			// Remember just one peer per position so a shared switchboard cannot create a quadratic response.
+			for (const key of fileKeys(probe, defaultRegion)) {
+				const other = first.get(key);
+				if (other === undefined) first.set(key, position);
+				else {
+					if (!duplicates.has(position)) duplicates.set(position, other);
+					if (!duplicates.has(other)) duplicates.set(other, position);
+				}
 			}
+			summaries.push({
+				candidates: candidates[rowIndex] ?? [],
+				position,
+				summary: {
+					name: probe.name,
+					roles: draft.identities.map((role, index) => ({
+						organization: role.organization,
+						organizationMatch: organizations[rowIndex]?.[index],
+						title:
+							role.titles.find(
+								(title, i) => !isEmptyBilingual(title) && !roles[index]?.pastTitles.includes(i),
+							) ?? EMPTY_BILINGUAL,
+						isCurrent: roles[index]?.isCurrent ?? true,
+					})),
+					phone: probe.contacts.find((c) => c.kind === "phone" || c.kind === "mobile")?.value ?? "",
+					email: probe.contacts.find((c) => c.kind === "email")?.value ?? "",
+				},
+				counts: {
+					roles: draft.identities.length,
+					contacts: probe.contacts.length,
+					tags: contact.tags.length,
+					photo: contact.photo !== null,
+					note: contact.note !== "",
+				},
+				extras: contact.extras,
+				skipped: contact.skipped,
+			});
 		}
-		summaries.push({
-			candidates: (matches[index] ?? []).map(({ personId, reasons }) => ({ personId, reasons })),
-			position,
-			summary: {
-				name: probe.name,
-				roles: draft.identities.map((role, index) => ({
-					organization: role.organization,
-					organizationMatch: organizationMatches[index],
-					title:
-						role.titles.find(
-							(title, i) => !isEmptyBilingual(title) && !roles[index]?.pastTitles.includes(i),
-						) ?? EMPTY_BILINGUAL,
-					isCurrent: roles[index]?.isCurrent ?? true,
-				})),
-				phone: probe.contacts.find((c) => c.kind === "phone" || c.kind === "mobile")?.value ?? "",
-				email: probe.contacts.find((c) => c.kind === "email")?.value ?? "",
-			},
-			counts: {
-				roles: draft.identities.length,
-				contacts: probe.contacts.length,
-				tags: contact.tags.length,
-				photo: contact.photo !== null,
-				note: contact.note !== "",
-			},
-			extras: contact.extras,
-			skipped: contact.skipped,
-		});
 	}
 	return summaries.map((row) => ({
 		...row,
@@ -163,22 +188,24 @@ export async function previewContacts(ctx: AppContext, contacts: ImportedContact
 	}));
 }
 
-// Stored Google previews keep only the match and its reasons. Both import
-// screens show the current names and headlines of active candidates.
-type PreviewRow = ImportPreview["contacts"][number];
 export async function describeCandidates(
 	db: Queryable,
-	rows: (Omit<PreviewRow, "candidates"> & {
-		candidates: Pick<PersonCandidate, "personId" | "reasons">[];
-	})[],
+	rows: (Omit<PreviewRow, "candidates"> & { candidates: StoredCandidate[] })[],
 ): Promise<ImportPreview["contacts"]> {
-	const { language } = await readSetting(db, "preferences");
-	const ids = new Set(rows.flatMap((row) => row.candidates.map((c) => c.personId)));
+	const matches = rows.map((row) => row.candidates);
+	const candidates = await readTransaction(db, async (tx) => {
+		const { language } = await readSetting(tx, "preferences");
+		return describeMatches(tx, matches, language);
+	});
+	return rows.map((row, i) => ({ ...row, candidates: candidates[i] ?? [] }));
+}
+
+async function describeMatches(db: Queryable, matches: StoredCandidate[][], language: UiLanguage) {
+	const ids = new Set(matches.flatMap((group) => group.map((c) => c.personId)));
 	const people = await loadPersonSummaries(db, [...ids]);
 	const byId = new Map(people.map((p) => [p.id, p]));
-	return rows.map((row) => ({
-		...row,
-		candidates: row.candidates.flatMap(({ personId, reasons }) => {
+	return matches.map((group) =>
+		group.flatMap(({ personId, reasons }) => {
 			const person = byId.get(personId);
 			if (person?.status !== "active") return [];
 			const prefer = language === "en" ? "latin" : "local";
@@ -189,7 +216,7 @@ export async function describeCandidates(
 				personId;
 			return [{ personId, displayName, headline: person.headline, reasons }];
 		}),
-	}));
+	);
 }
 
 const labels: Record<(typeof IMPORT_EXTRA_LABELS)[number], string> = {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { identity, person, wangDaming } from "../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { createTestRuntime, duringRead, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { AnyOrder, Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { organizationsQuerySchema, peopleQuerySchema } from "../../shared/api.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
@@ -108,6 +108,35 @@ describe("organisations", () => {
 				["Designer"],
 			]);
 		}
+	});
+
+	it("returns the saved organisation with its member and titles from one read", async () => {
+		const id = await add(
+			person({ latin: "Yu Lin" }, { identities: [identity(company, [{ latin: "Editor" }])] }),
+		);
+		const [org] = await list();
+		if (!org) throw new Error("Missing organisation");
+		const result = await duringRead(
+			runtime,
+			new Hold(readsTable("identity")),
+			(reader) =>
+				saveOrganization(
+					reader.ctx,
+					org.id,
+					{
+						name: org.name,
+						kind: org.kind,
+						note: "Updated",
+						website: "",
+						baseUpdatedAt: org.updatedAt,
+					},
+					"owner",
+				),
+			() => deletePerson(ctx, id, { deleteCards: false }, "owner"),
+		);
+		expect(result.members).toMatchObject([
+			{ person: { id }, titles: [{ title: { latin: "Editor" } }] },
+		]);
 	});
 
 	it("omits a member deleted while the organisation is loading", async () => {

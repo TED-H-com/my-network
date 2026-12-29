@@ -1,16 +1,33 @@
 import { once } from "node:events";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { embedding, insertFace, insertPhoto } from "../../../../test/helpers/faces.ts";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
-import { contact, ouyang, PRIVATE, person, wangDaming } from "../../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
+import {
+	contact,
+	identity,
+	ouyang,
+	PRIVATE,
+	person,
+	personWithTags,
+	wangDaming,
+} from "../../../../test/helpers/people.ts";
+import {
+	createTestRuntime,
+	duringRead,
+	type TestRuntime,
+} from "../../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../../test/helpers/staging.ts";
 import { calendarFeedCreatedSchema } from "../../../shared/api.ts";
+import { newId } from "../../../shared/ids.ts";
 import { createApiToken } from "../../auth/tokens.ts";
+import { chunk } from "../../db/util.ts";
 import { archivePerson, deletePerson } from "../../domain/lifecycle.ts";
 import { mergePeople } from "../../domain/merge.ts";
-import { getPerson, savePerson } from "../../domain/people.ts";
+import { getPerson, markContacted, savePerson } from "../../domain/people.ts";
 import { applyPersonEdit } from "../../domain/person-edit.ts";
+import { toCsv } from "../../export/csv.ts";
 import { parseJsonExport } from "../../export/json.ts";
 import { parseVCards } from "../../export/vcard.ts";
 import { parseImportFile } from "../../import/index.ts";
@@ -163,6 +180,42 @@ it("counts excluded contacts even for an empty vCard download", async () => {
 	expect(only.headers.get("X-Export-Left-Out")).toBe("1");
 	expect(await only.text()).toContain("My Profile");
 });
+
+it.each(["contacts.json", "contacts.csv", "contact.vcf"])(
+	"keeps the complete contact in %s when deleted after the base row is read",
+	async (file) => {
+		const { ctx } = runtime;
+		const edit = personWithTags("Ana", 1);
+		edit.contacts = [contact("email", "ana@example.org")];
+		const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const single = file === "contact.vcf";
+		const path = single ? `/api/people/${saved.id}/contact.vcf` : `/api/export/${file}`;
+		// The first person query counts selection matches or resolves a single id.
+		let reads = 0;
+		const hold = new Hold((node) => readsTable("person")(node) && ++reads === 2);
+		const { response, body } = await duringRead(
+			runtime,
+			hold,
+			async (reader) => {
+				const app = await signedInApp(reader);
+				const response =
+					file === "contacts.csv"
+						? await app.request(path, { method: "POST", body: JSON.stringify({ ids: [saved.id] }) })
+						: await app.request(single ? path : `${path}?ids=${saved.id}`);
+				return { response, body: Buffer.from(await response.arrayBuffer()).toString() };
+			},
+			() => deletePerson(ctx, saved.id, { deleteCards: false }, "owner"),
+		);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("X-Export-Left-Out")).toBe(single ? null : "0");
+		if (file === "contacts.json") expect(parseJsonExport(body).people).toEqual([saved]);
+		else if (file === "contacts.csv") expect(body).toBe(toCsv([saved]));
+		else {
+			expect(body).toContain("ana@example.org");
+			expect(body).toContain("Group 1");
+		}
+	},
+);
 
 it("rejects a stream whose selection shrinks after the headers are sent", async () => {
 	const saved = await addContact("Changing Test");
@@ -414,3 +467,223 @@ it("redacts the feed secret from internal failure logs", async () => {
 	expect(messages.join("")).toContain("/api/calendar/[redacted]");
 	expect(messages.join("")).not.toContain(new URL(url).pathname.slice("/api/calendar/".length, -4));
 });
+
+for (const method of ["GET", "POST"]) {
+	it.each(["contacts.json", "contacts.csv", "google.csv", "contacts.vcf"])(
+		`${method} %s keeps its body and distinct omissions after deletion`,
+		async (file) => {
+			const { ctx } = runtime;
+			const edit = personWithTags("Ana", 1);
+			edit.contacts = [contact("email", "ana@example.org")];
+			const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+			const ids = [newId(), saved.id, saved.id, "invalid", "invalid"];
+			const path = `/api/export/${file}`;
+			const read = async (r: TestRuntime) => {
+				const app = await signedInApp(r);
+				const response =
+					method === "GET"
+						? await app.request(`${path}?ids=${ids.join(",")}`)
+						: await app.request(path, { method, body: JSON.stringify({ ids }) });
+				expect(response.status).toBe(200);
+				expect(response.headers.get("X-Export-Left-Out")).toBe("2");
+				return Buffer.from(await response.arrayBuffer()).toString();
+			};
+			const expected = await read(runtime);
+			expect(expected).toContain("ana@example.org");
+			expect(expected).toContain("Group 1");
+			let selects = 0;
+			const actual = await duringRead(
+				runtime,
+				new Hold((node) => readsTable("person")(node) && ++selects === 2),
+				read,
+				() => deletePerson(ctx, saved.id, { deleteCards: false }, "owner"),
+			);
+			expect(actual).toBe(expected);
+		},
+	);
+}
+
+it("holds a single batch snapshot across the internal 400-ID boundary", async () => {
+	const { ctx } = runtime;
+	const first = await savePerson(
+		ctx,
+		null,
+		{ edit: personWithTags("First", 1), baseUpdatedAt: null },
+		"owner",
+	);
+	const last = await savePerson(
+		ctx,
+		null,
+		{ edit: personWithTags("Last", 1), baseUpdatedAt: null },
+		"owner",
+	);
+	const ids = [first.id, ...Array.from({ length: 399 }, () => newId()), last.id];
+	let queries = 0;
+	const result = await duringRead(
+		runtime,
+		new Hold((node) => readsTable("person")(node) && ++queries === 3),
+		async (reader) => {
+			const client = await signedInApp(reader);
+			const response = await client.request("/api/export/contacts.json", {
+				method: "POST",
+				body: JSON.stringify({ ids }),
+			});
+			expect(response.headers.get("X-Export-Left-Out")).toBe("399");
+			return response.json();
+		},
+		() => deletePerson(ctx, last.id, { deleteCards: false }, "owner"),
+	);
+	expect(result).toMatchObject({ people: [first, last] });
+});
+
+it.each(["contacts.json", "contacts.csv", "contacts.vcf", "google.csv"])(
+	"POST %s aborts the socket after a later archive",
+	async (file) => {
+		const first = await addContact("First");
+		const last = await addContact("Last");
+		const headers = { ...(await bearer("read")), "Content-Type": "application/json" };
+		// Skip two header-count queries and (on Google only) the width pass's three queries.
+		let reads = 0;
+		const hold = new Hold(
+			(node) => readsTable("person")(node) && ++reads === (file === "google.csv" ? 7 : 4),
+		);
+		await duringRead(
+			runtime,
+			hold,
+			async (reader) => {
+				const app = await signedInApp(reader);
+				const server = serve({ hostname: "127.0.0.1", port: 0, fetch: app.app.fetch });
+				try {
+					await once(server, "listening");
+					const address = server.address();
+					if (!address || typeof address === "string") throw Error("Missing listener");
+					const ids = [first.id, ...Array.from({ length: 499 }, () => newId()), last.id];
+					const response = await fetch(`http://127.0.0.1:${address.port}/api/export/${file}`, {
+						method: "POST",
+						headers,
+						body: JSON.stringify({ ids }),
+					});
+					expect(response.status).toBe(200);
+					expect(response.headers.get("X-Export-Left-Out")).toBe("499");
+					await expect(response.blob()).rejects.toThrow();
+				} finally {
+					await new Promise<void>((resolve) => server.close(() => resolve()));
+				}
+			},
+			() => archivePerson(runtime.ctx, last.id, "owner"),
+		);
+	},
+);
+
+async function seedDirectory(count: number) {
+	const { ctx } = runtime;
+	const edit = personWithTags("Record 0", 1);
+	edit.contacts = [contact("email", "r0@example.org")];
+	edit.identities = [identity({ latin: "Studio" }, [{ latin: "Editor" }])];
+	edit.note = "x".repeat(1024);
+	const first = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	await ctx.db.transaction().execute(async (db) => {
+		const p = await db.selectFrom("person").selectAll().executeTakeFirstOrThrow();
+		const c = await db.selectFrom("contact_point").selectAll().executeTakeFirstOrThrow();
+		const role = await db.selectFrom("identity").selectAll().executeTakeFirstOrThrow();
+		const title = await db.selectFrom("identity_title").selectAll().executeTakeFirstOrThrow();
+		const t = await db.selectFrom("person_tag").selectAll().executeTakeFirstOrThrow();
+		for (const part of chunk(
+			Array.from({ length: count - 1 }, (_, i) => i + 1),
+			250,
+		)) {
+			const records = part.map((i) => ({
+				id: newId(),
+				roleId: newId(),
+				name: `Record ${i}`,
+				email: `r${i}@example.org`,
+			}));
+			await db
+				.insertInto("person")
+				.values(
+					records.map(({ id, name }) => ({
+						...p,
+						id,
+						name_latin: name,
+						name_key_latin: name.toLowerCase(),
+					})),
+				)
+				.execute();
+			await db
+				.insertInto("identity")
+				.values(records.map(({ id, roleId }) => ({ ...role, person_id: id, id: roleId })))
+				.execute();
+			await db
+				.insertInto("identity_title")
+				.values(records.map(({ roleId }) => ({ ...title, identity_id: roleId, id: newId() })))
+				.execute();
+			await db
+				.insertInto("contact_point")
+				.values(
+					records.map(({ id, email }) => ({
+						...c,
+						id: newId(),
+						person_id: id,
+						value: email,
+						normalized: email,
+					})),
+				)
+				.execute();
+			await db
+				.insertInto("person_tag")
+				.values(records.map(({ id }) => ({ ...t, person_id: id })))
+				.execute();
+		}
+	});
+	return first.id;
+}
+
+it("lets a scheduled writer start before Google headers and completes writes throughout large exports", async () => {
+	const count = 10000;
+	const id = await seedDirectory(count);
+	const { ctx } = runtime;
+	for (const file of ["contacts.json", "contacts.csv", "contacts.vcf", "google.csv"]) {
+		const writes: Promise<unknown>[] = [];
+		let reads = 0;
+		let started = false;
+		const write = () => markContacted(ctx, id, "2026-12-20", "owner");
+		const db = ctx.db.withPlugin({
+			transformQuery({ node }) {
+				// Two identity queries per full batch of 500. Start work on the shared handle
+				// and schedule one more writer as an incoming request on the next turn.
+				if (readsTable("identity")(node) && ++reads % 2 === 1) {
+					writes.push(write());
+					if (reads === 1)
+						writes.push(
+							nextTurn().then(() => {
+								started = true;
+								return write();
+							}),
+						);
+				}
+				return node;
+			},
+			async transformResult({ result }) {
+				return result;
+			},
+		});
+		const app = await signedInApp({ ...runtime, ctx: { ...ctx, db } });
+		const response = await app.request(`/api/export/${file}`);
+		const beforeHeaders = started;
+		expect(response.status).toBe(200);
+		expect(response.headers.get("X-Export-Left-Out")).toBeNull();
+		const body = response.body?.getReader();
+		if (!body) throw Error("No body");
+		let addresses = 0;
+		for (;;) {
+			const part = await body.read();
+			if (part.done) break;
+			addresses += Buffer.from(part.value).toString().split("@example.org").length - 1;
+			await nextTurn();
+		}
+		await Promise.all(writes);
+		expect(writes).toHaveLength(file === "google.csv" ? 41 : 21);
+		expect(addresses).toBe(count * (file === "contacts.json" ? 2 : 1));
+		if (file === "google.csv") expect(beforeHeaders).toBe(true);
+	}
+}, 180000);

@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { sql } from "kysely";
+import { SelectQueryNode, sql } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
@@ -16,10 +16,12 @@ import {
 } from "../../../test/helpers/people.ts";
 import {
 	createTestRuntime,
+	duringRead,
 	TEST_DIALECT,
 	type TestRuntime,
 } from "../../../test/helpers/runtime.ts";
 import { withSqliteWriter } from "../../../test/helpers/sqlite.ts";
+import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { googleBusyMessage } from "../../shared/google.ts";
@@ -27,9 +29,12 @@ import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
+import * as transactions from "../db/util.ts";
 import { getAiUsage } from "../domain/ai-usage.ts";
 import { createCard } from "../domain/cards.ts";
 import { confirmCard } from "../domain/confirm.ts";
+import { deletePerson } from "../domain/lifecycle.ts";
+import { mergePeople } from "../domain/merge.ts";
 import { getPerson, markContacted, savePerson } from "../domain/people.ts";
 import * as reads from "../domain/people-read.ts";
 import { openReviewItem } from "../domain/review.ts";
@@ -100,9 +105,9 @@ describe("address book MCP tools", () => {
 	let clock: number;
 	const clients: Client[] = [];
 
-	async function connect(scope: "read" | "write" = "read") {
+	async function connect(scope: "read" | "write" = "read", context = ctx) {
 		const [local, remote] = InMemoryTransport.createLinkedPair();
-		const server = createMcpServer(ctx, { scope, actor: "token:assistant" });
+		const server = createMcpServer(context, { scope, actor: "token:assistant" });
 		const client = new Client({ name: "test", version: "1" });
 		clients.push(client);
 		await server.connect(remote);
@@ -155,6 +160,116 @@ describe("address book MCP tools", () => {
 			});
 		},
 	);
+
+	it.each(["search_contacts", "get_contact", "get_organization", "get_dashboard"])(
+		"%s keeps related rows when a contact is deleted during the read",
+		async (tool) => {
+			const args =
+				tool === "get_organization"
+					? { id: wang.identities[0]?.organization?.id }
+					: tool === "get_contact"
+						? { id: wang.id }
+						: {};
+			const expected = await read(await connect(), tool, args);
+			// Hold the roles before the titles and tags are read.
+			const result = await duringRead(
+				runtime,
+				new Hold(readsTable("identity")),
+				async (reader) => read(await connect("read", reader.ctx), tool, args),
+				() => deletePerson(ctx, wang.id, { deleteCards: false }, "owner"),
+			);
+			expect(result).toEqual(expected);
+		},
+	);
+
+	it("create_contact never matches two contacts that never shared an email", async () => {
+		const { ctx } = runtime;
+		const before = "ana@example.org";
+		let photos = 0;
+		const result = await duringRead(
+			runtime,
+			new Hold((node) => readsTable("person_photo")(node) && ++photos === 2),
+			async (reader) =>
+				read(await connect("write", reader.ctx), "create_contact", {
+					name: { latin: "Ana" },
+					contacts: [{ kind: "email", value: before }],
+				}),
+			async () => {
+				const row = await ctx.db
+					.selectFrom("person")
+					.selectAll()
+					.where("id", "!=", wang.id)
+					.executeTakeFirstOrThrow();
+				const after = person({ latin: "Ana" }, { contacts: [contact("email", "new@example.org")] });
+				const updated = await savePerson(
+					ctx,
+					row.id,
+					{ edit: after, baseUpdatedAt: row.updated_at },
+					"owner",
+				);
+				expect(updated.contacts.map((c) => c.value)).toEqual(["new@example.org"]);
+				const other = person({ latin: "Ben" }, { contacts: [contact("email", before)] });
+				await savePerson(ctx, null, { edit: other, baseUpdatedAt: null }, "owner");
+			},
+		);
+		expect(result).toMatchObject({ name: { latin: "Ana" }, possibleDuplicates: [] });
+	});
+
+	it.each(["deleted", "merged", "edited"])(
+		"reports a committed creation when the contact is %s before the first read",
+		async (change) => {
+			const client = await connect("write");
+			const snapshot = transactions.readTransaction;
+			let id = "";
+			// Run the competing write after commit, immediately before the real read starts.
+			using staged = vi.spyOn(transactions, "readTransaction");
+			staged.mockImplementationOnce(async (db, work) => {
+				const row = await ctx.db
+					.selectFrom("person")
+					.select(["id", "updated_at"])
+					.where("id", "!=", wang.id)
+					.executeTakeFirstOrThrow();
+				id = row.id;
+				if (change === "deleted") await deletePerson(ctx, id, { deleteCards: false }, "owner");
+				else if (change === "merged") await mergePeople(ctx, wang.id, id, "owner");
+				else
+					await savePerson(
+						ctx,
+						id,
+						{ edit: person({ latin: "Ana" }), baseUpdatedAt: row.updated_at },
+						"owner",
+					);
+				return snapshot(db, work);
+			});
+			const result = await read(client, "create_contact", create);
+			if (change === "edited")
+				expect(result).toEqual({ id, name: { local: "", latin: "Ana" }, possibleDuplicates: [] });
+			else
+				expect(result).toEqual({
+					id,
+					created: true,
+					present: false,
+					message: "The contact was created and is no longer present. Do not create it again.",
+					possibleDuplicates: [],
+				});
+		},
+	);
+
+	it("keeps duplicate names with the matching evidence when a match is deleted during creation", async () => {
+		const result = await duringRead(
+			runtime,
+			new Hold(
+				(node) => readsTable("contact_point")(node) && SelectQueryNode.is(node) && !!node.joins,
+			),
+			async (reader) => read(await connect("write", reader.ctx), "create_contact", create),
+			() => deletePerson(ctx, wang.id, { deleteCards: false }, "owner"),
+		);
+		expect(result).toMatchObject({
+			possibleDuplicates: [
+				{ personId: wang.id, name: wang.name, reasons: expect.arrayContaining(["email"]) },
+			],
+		});
+	});
 
 	it("exposes only read-only Google sync status", async () => {
 		const client = await connect();
