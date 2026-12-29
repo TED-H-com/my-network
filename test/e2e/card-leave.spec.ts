@@ -5,8 +5,10 @@ import { draftCard, pausedUpload, settle } from "./support/a11y-seed.ts";
 import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
 import { holdReply } from "./support/holdReply.ts";
 
+const cardPath = (url: string) => new URL(url, "http://localhost").pathname;
+
 async function openDraft(page: Page, installation: Installation) {
-	const path = `/cards/${await draftCard(installation)}`;
+	const path = `/cards/${await draftCard(installation)}?status=active`;
 	await setUiLanguage(page, "en");
 	await page.goto("/cards");
 	await page.locator(`a[href="${path}"]`).press("Enter");
@@ -33,27 +35,30 @@ async function historySnapshot(page: Page) {
 // Chromium can abort an in-flight network request during a second Back.
 // Hold only the handoff of an already-read, real successful reply.
 async function overlapSave(page: Page, path: string, submit: Locator, action = "draft") {
-	await page.evaluate((path) => {
-		const read = Response.prototype.text;
-		Response.prototype.text = async function (this: Response) {
-			const body = await read.call(this);
-			if (this.ok && this.url === new URL(path, location.href).href) {
-				Response.prototype.text = read;
-				await new Promise<void>((resolve) => {
-					window.addEventListener("popstate", function atWall() {
-						if (location.pathname === "/cards" && !location.hash) {
-							window.removeEventListener("popstate", atWall);
-							Reflect.set(window, "releasedDraft", true);
-							resolve();
-						}
+	await page.evaluate(
+		(path) => {
+			const read = Response.prototype.text;
+			Response.prototype.text = async function (this: Response) {
+				const body = await read.call(this);
+				if (this.ok && this.url === new URL(path, location.href).href) {
+					Response.prototype.text = read;
+					await new Promise<void>((resolve) => {
+						window.addEventListener("popstate", function atWall() {
+							if (location.pathname === "/cards" && !location.hash) {
+								window.removeEventListener("popstate", atWall);
+								Reflect.set(window, "releasedDraft", true);
+								resolve();
+							}
+						});
+						history.back();
+						history.back();
 					});
-					history.back();
-					history.back();
-				});
-			}
-			return body;
-		};
-	}, `/api${path}/${action}`);
+				}
+				return body;
+			};
+		},
+		`/api${cardPath(path)}/${action}`,
+	);
 	await submit.click();
 	await page.waitForFunction(() => Reflect.get(window, "releasedDraft") === true);
 }
@@ -66,7 +71,7 @@ async function editDraft(page: Page, installation: Installation) {
 }
 
 async function openFromFragment(page: Page, installation: Installation) {
-	const path = `/cards/${await draftCard(installation)}`;
+	const path = `/cards/${await draftCard(installation)}?status=active`;
 	await page.goto("/cards");
 	await skip(page);
 	await expect(page).toHaveURL("/cards#main-content");
@@ -159,7 +164,7 @@ test("Save and leave follows browser Back once after the draft save finishes", a
 	await expect(leave).toBeVisible();
 	const save = await holdReply(
 		page,
-		`${path}/draft`,
+		`${cardPath(path)}/draft`,
 		leave.getByRole("button", { name: "Save and leave" }),
 		"PUT",
 	);
@@ -408,7 +413,7 @@ test("Back to a wall fragment protects the draft and Discard returns to that fra
 	page,
 	installation,
 }) => {
-	const path = `/cards/${await draftCard(installation)}`;
+	const path = `/cards/${await draftCard(installation)}?status=active`;
 	await setUiLanguage(page, "en");
 	await page.goto("/cards#main");
 	await page.locator(`a[href="${path}"]`).press("Enter");
@@ -433,9 +438,10 @@ for (const code of [409, 500, 404])
 		await page.goBack();
 		await field(page).fill("Unsaved");
 		const before = await historySnapshot(page);
-		if (code === 404) expect((await installation.api.delete(`/api${path}`)).ok()).toBe(true);
+		if (code === 404)
+			expect((await installation.api.delete(`/api${cardPath(path)}`)).ok()).toBe(true);
 		else
-			await page.route(`**/api${path}/draft`, (r) =>
+			await page.route(`**/api${cardPath(path)}/draft`, (r) =>
 				r.fulfill({
 					status: code,
 					json: { error: { code: code === 409 ? "conflict" : "internal", message: "Failed" } },
@@ -489,7 +495,7 @@ test("a second card has independent edits and sign-out clears its question", asy
 	page,
 	installation,
 }) => {
-	const second = `/cards/${await draftCard(installation, "Second")}`;
+	const second = `/cards/${await draftCard(installation, "Second")}?status=active`;
 	const path = await editDraft(page, installation);
 	await page.goBack();
 	await button(page, "Discard changes and leave").click();
@@ -518,7 +524,7 @@ for (const phase of [
 	}) => {
 		await setUiLanguage(page, "en");
 		await page.addInitScript(() => Reflect.deleteProperty(window, "navigation"));
-		const path = `/cards/${await draftCard(installation)}`;
+		const path = `/cards/${await draftCard(installation)}?status=active`;
 		await page.goto("/people");
 		await expect(page.getByRole("searchbox")).toBeVisible();
 		await page.goto("/cards");
@@ -587,9 +593,9 @@ for (const lang of LANGUAGES) {
 	const confirm = en ? "Confirm" : "確認";
 	const value = en ? "Keep this" : "保留草稿";
 	async function open(page: Page, installation: Installation, query = "") {
-		const path = `/cards/${await draftCard(installation)}`;
+		const path = `/cards/${await draftCard(installation)}?status=active`;
 		if (query) {
-			await page.goto(path + query);
+			await page.goto(cardPath(path) + query);
 			await expect(nickname(page)).toBeVisible();
 			await page.locator('a[href="/cards"]:visible').first().press("Enter");
 		} else await page.goto("/cards");
@@ -609,7 +615,12 @@ for (const lang of LANGUAGES) {
 		}) => {
 			const path = await open(page, installation);
 			await page.goBack();
-			const held = await holdReply(page, `${path}/draft`, button(question(page), saveLeave), "PUT");
+			const held = await holdReply(
+				page,
+				`${cardPath(path)}/draft`,
+				button(question(page), saveLeave),
+				"PUT",
+			);
 			try {
 				await skip(page);
 				await expect(page).toHaveURL(`${path}#main-content`);
@@ -631,13 +642,13 @@ for (const lang of LANGUAGES) {
 			const query = "?from=bookmark";
 			const path = await open(page, installation, query);
 			await page.evaluate(() => history.go(-2));
-			await expect(page).toHaveURL(path + query);
+			await expect(page).toHaveURL(cardPath(path) + query);
 			await settle(page);
 			await expect(question(page)).toHaveCount(0);
 			await expect(nickname(page)).toHaveValue(value);
 			await page.goForward();
 			await expect(question(page)).toBeVisible();
-			await expect(page).toHaveURL(path + query);
+			await expect(page).toHaveURL(cardPath(path) + query);
 			await page.evaluate(() => history.go(2));
 			await expect(page).toHaveURL(path);
 			await expect(question(page)).toHaveCount(1);
@@ -651,10 +662,15 @@ for (const lang of LANGUAGES) {
 			const query = "?from=bookmark";
 			const path = await open(page, installation, query);
 			await page.goBack();
-			const held = await holdReply(page, `${path}/draft`, button(question(page), saveLeave), "PUT");
+			const held = await holdReply(
+				page,
+				`${cardPath(path)}/draft`,
+				button(question(page), saveLeave),
+				"PUT",
+			);
 			try {
 				await page.evaluate(() => history.go(-2));
-				await expect(page).toHaveURL(path + query);
+				await expect(page).toHaveURL(cardPath(path) + query);
 				await expect(question(page)).toHaveCount(0);
 			} finally {
 				held.release();
@@ -733,7 +749,12 @@ for (const lang of LANGUAGES) {
 		}) => {
 			const path = await open(page, installation);
 			await page.locator('a[href="/people"]:visible').first().press("Enter");
-			const held = await holdReply(page, `${path}/draft`, button(question(page), saveLeave), "PUT");
+			const held = await holdReply(
+				page,
+				`${cardPath(path)}/draft`,
+				button(question(page), saveLeave),
+				"PUT",
+			);
 			try {
 				await context.clearCookies();
 				await page.evaluate(() => window.dispatchEvent(new Event("my-network-session-expired")));
@@ -751,7 +772,7 @@ for (const lang of LANGUAGES) {
 			}
 			await expect(page.locator("main fieldset[disabled]")).toHaveCount(0);
 			await settle(page);
-			expect(new URL(page.url()).pathname).toBe(path);
+			expect(new URL(page.url()).pathname).toBe(cardPath(path));
 			await expect(nickname(page)).toHaveValue(value);
 			await nickname(page).fill("After");
 			await page.goBack();
@@ -836,8 +857,8 @@ for (const lang of LANGUAGES) {
 			await expect(nickname(page)).toBeEnabled();
 			await expect(button(page, saveDraft)).toBeDisabled();
 			expect(
-				cardDetailSchema.parse(await (await installation.api.get(`/api${path}`)).json()).draft
-					.person.nickname,
+				cardDetailSchema.parse(await (await installation.api.get(`/api${cardPath(path)}`)).json())
+					.draft.person.nickname,
 			).toBe(value);
 			await page.goBack();
 			await expect(page).toHaveURL("/cards");
@@ -882,7 +903,7 @@ for (const lang of LANGUAGES) {
 			await settle(page);
 			await page.goBack();
 			await settle(page);
-			expect(new URL(page.url()).pathname).toBe(path);
+			expect(new URL(page.url()).pathname).toBe(cardPath(path));
 			await expect(field(page)).toHaveValue(value);
 			await page.goBack();
 			await expect(page).toHaveURL("/cards#main-content");
@@ -913,7 +934,7 @@ for (const lang of LANGUAGES) {
 			await overlapSave(page, path, confirm, "confirm");
 			await expect(page).toHaveURL(/\/people\/[^/?#]+$/);
 			const { personId } = cardDetailSchema.parse(
-				await (await installation.api.get(`/api${path}`)).json(),
+				await (await installation.api.get(`/api${cardPath(path)}`)).json(),
 			);
 			expect(new URL(page.url()).pathname).toBe(`/people/${personId}`);
 			await settle(page);
@@ -955,7 +976,7 @@ test("the saved card link changes the query without asking and becomes the edito
 	await page.goto(`${path}?from=bookmark`);
 	await expect(field(page)).toBeVisible();
 	await page.locator('a[href="/cards"]:visible').first().press("Enter");
-	await page.locator(`a[href="${path}"]`).first().press("Enter");
+	await page.locator(`a[href="${path}?status=active"]`).first().press("Enter");
 	await field(page).fill("Saved");
 	const held = await holdReply(page, `${path}/draft`, button(page, "Save draft"), "PUT");
 	try {
@@ -986,12 +1007,12 @@ test("Back during a failed Save draft does not open a stale question", async ({
 	const held = new Promise<void>((resolve) => {
 		release = resolve;
 	});
-	await page.route(`**/api${path}/draft`, async (route) => {
+	await page.route(`**/api${cardPath(path)}/draft`, async (route) => {
 		await held;
 		await route.fulfill({ status: 500, json: { error: { code: "internal", message: "Failed" } } });
 	});
 	const requested = page.waitForRequest(
-		(r) => r.method() === "PUT" && r.url().endsWith(`${path}/draft`),
+		(r) => r.method() === "PUT" && r.url().endsWith(`${cardPath(path)}/draft`),
 	);
 	await button(page, "Save draft").click();
 	await requested;

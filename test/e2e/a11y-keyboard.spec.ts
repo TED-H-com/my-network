@@ -1146,7 +1146,7 @@ for (const lang of LANGUAGES) {
 	}) => {
 		if (!en) await page.addInitScript(() => Reflect.deleteProperty(window, "navigation"));
 		await setUiLanguage(page, lang);
-		const path = `/cards/${await draftCard(installation)}`;
+		const path = `/cards/${await draftCard(installation)}?status=active`;
 		await page.goto("/cards");
 		await page.locator(`a[href="${path}"]`).press("Enter");
 		await field(page).fill(value);
@@ -1184,7 +1184,7 @@ for (const lang of LANGUAGES) {
 		if (en) await page.addInitScript(() => Reflect.deleteProperty(window, "navigation"));
 		await setUiLanguage(page, lang);
 		const retry = await pausedUpload(page, en);
-		const path = `/cards/${await draftCard(installation)}`;
+		const path = `/cards/${await draftCard(installation)}?status=active`;
 		await page.goto("/cards");
 		await page.locator(`a[href="${path}"]`).press("Enter");
 		await field(page).fill(value);

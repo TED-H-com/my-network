@@ -91,6 +91,7 @@ it("uses the expected route, verb and body and propagates server conflicts", asy
 		[cardsApi.self, "GET", "self"],
 		[() => cardsApi.person("a/b"), "GET", "people/a%2Fb"],
 		[() => cardsApi.people("a b", null), "GET", "people?q=a+b"],
+		[() => cardsApi.neighbours("a/b", "archived"), "GET", "cards/a%2Fb/neighbours?status=archived"],
 		[() => cardsApi.faces("id"), "GET", "cards/id/faces"],
 		[() => cardsApi.readWaiting(true), "POST", "cards/read-waiting", { includeFailed: true }],
 		[

@@ -1,7 +1,7 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight } from "lucide-react";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useState } from "react";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
 import {
 	blobUrl,
 	type CardDetail,
@@ -40,18 +40,58 @@ import {
 } from "../../ui/index.ts";
 import { DraftEditor } from "./DraftEditor.tsx";
 import { Match } from "./Match.tsx";
-import { canPreview, editChanged } from "./model.ts";
+import { canPreview, editChanged, wallCardUrl, wallStatus, wallUrl } from "./model.ts";
 import { Pictures } from "./Pictures.tsx";
 import { ManualNote, QueryError, RelationshipFields, useInvalidate, useOnline } from "./shared.tsx";
 import { UploadBridge, UploadStatus } from "./Uploads.tsx";
 
+function CardStep({ href, previous = false }: { href: string | undefined; previous?: boolean }) {
+	const t = useT();
+	const style =
+		"inline-flex min-h-11 items-center justify-center gap-1 rounded-xl px-2 text-sm font-medium";
+	const label = (
+		<>
+			{previous && <ChevronLeft aria-hidden="true" className="size-4" />}
+			{t(previous ? "cards.previous" : "cards.next")}
+			{!previous && <ChevronRight aria-hidden="true" className="size-4" />}
+		</>
+	);
+	return href ? (
+		<Link href={href} className={`${style} text-brand-700 hover:bg-surface-tint`}>
+			{label}
+		</Link>
+	) : (
+		<span aria-disabled="true" className={`${style} text-ink-secondary opacity-50`}>
+			{label}
+		</span>
+	);
+}
+
 export default function CardDetailPage({ params }: RoutePageProps) {
 	const id = params?.id ?? "";
 	const t = useT();
-	usePageHeader({ title: t("nav.cardDetail"), back: "/cards" });
+	const status = wallStatus(useSearch());
+	const back = wallUrl(status);
+	usePageHeader({ title: t("nav.cardDetail"), back });
+	const neighbours = useQuery({
+		queryKey: [...queryKeys.cards, "neighbours", id, status],
+		queryFn: status ? () => cardsApi.neighbours(id, status) : skipToken,
+		staleTime: 0,
+		refetchOnWindowFocus: false,
+	});
+	const { previous, next } = neighbours.data ?? {};
 	const query = useQuery({ queryKey: queryKeys.card(id), queryFn: () => cardsApi.get(id) });
 	return (
 		<>
+			{status && (
+				<>
+					<div className="flex flex-wrap justify-between gap-1">
+						<CardStep previous href={previous ? wallCardUrl(previous, status) : undefined} />
+						<CardStep href={next ? wallCardUrl(next, status) : undefined} />
+					</div>
+					<QueryError query={neighbours} />
+				</>
+			)}
 			<UploadBridge />
 			<UploadStatus />
 			<QueryError query={query} />
@@ -59,7 +99,7 @@ export default function CardDetailPage({ params }: RoutePageProps) {
 			{/* A pending confirmation belongs to this card and must close when we leave it. */}
 			{query.data && (
 				<ConfirmProvider key={id}>
-					<Review card={query.data} />
+					<Review card={query.data} back={back} continueReview={!!(previous || next)} />
 				</ConfirmProvider>
 			)}
 		</>
@@ -146,8 +186,14 @@ function useCardEdits(card: CardDetail) {
 	};
 }
 
+interface ReviewProps {
+	card: CardDetail;
+	back: string;
+	continueReview: boolean;
+}
+
 /** All review actions share a single pending state and conflict notification. */
-function useCardReview(card: CardDetail) {
+function useCardReview({ card, back, continueReview }: ReviewProps) {
 	const t = useT();
 	const online = useOnline();
 	const invalidate = useInvalidate();
@@ -189,10 +235,15 @@ function useCardReview(card: CardDetail) {
 	const relationshipReason = reason || (!relationship && t("cards.unchanged"));
 	function confirmed(personId: string) {
 		toast.success(t("cards.confirmed"));
-		navigation.navigate(`/people/${personId}`);
+		if (continueReview) {
+			// Another card of the list is waiting: stay in the walk. Confirmation saved both working copies.
+			edits.setDraft(undefined);
+			edits.setRelationship(undefined);
+		} else navigation.navigate(`/people/${personId}`);
 	}
 	return {
 		card,
+		back,
 		edits,
 		operation,
 		navigation,
@@ -644,6 +695,7 @@ function CardActions({ review }: { review: ReviewState }) {
 		operation,
 		run,
 		blocked,
+		back,
 		navigation: { navigate },
 		edits: { dirty, update, finish },
 	} = review;
@@ -705,7 +757,7 @@ function CardActions({ review }: { review: ReviewState }) {
 					)
 						operation.mutate(async () => {
 							await cardsApi.delete(id);
-							finish("/cards", () => navigate("/cards"));
+							finish(back, () => navigate(back));
 						});
 				}}
 			>
@@ -740,10 +792,10 @@ function LeaveDialog({ review }: { review: ReviewState }) {
 	);
 }
 
-function Review({ card }: { card: CardDetail }) {
+function Review(props: ReviewProps) {
 	const t = useT();
-	const review = useCardReview(card);
-	const { showDraft, canEdit, previewValid } = review;
+	const review = useCardReview(props);
+	const { card, showDraft, canEdit, previewValid } = review;
 	return (
 		<div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] wrap-anywhere">
 			<ReviewPictures review={review} />

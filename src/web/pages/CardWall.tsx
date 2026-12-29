@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { CreditCard, Plus, ScanText } from "lucide-react";
 import { useState } from "react";
-import { Link, useLocation } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { blobUrl, CARD_FILTERS, type CardSummary, type CardsQuery } from "../../shared/api.ts";
 import { isEmptyBilingual } from "../../shared/bilingual.ts";
 import { usePageHeader } from "../app/PageHeader.tsx";
@@ -9,7 +9,7 @@ import { cardsApi } from "../data/cards.ts";
 import { errorText } from "../data/errors.ts";
 import { queryKeys } from "../data/keys.ts";
 import { useSubmission } from "../data/submission.ts";
-import { cardStatus } from "../features/cards/model.ts";
+import { cardStatus, wallCardUrl, wallStatus, wallUrl } from "../features/cards/model.ts";
 import {
 	ManualNote,
 	QueryError,
@@ -102,7 +102,7 @@ function ReadWaiting() {
 	);
 }
 
-function Tile({ card }: { card: CardSummary }) {
+function Tile({ card, filter }: { card: CardSummary; filter: CardsQuery["status"] }) {
 	const t = useT();
 	const { language } = useLanguage();
 	const front = card.images.find((image) => image.side === "front");
@@ -120,7 +120,7 @@ function Tile({ card }: { card: CardSummary }) {
 		<li className="min-w-0">
 			<Link
 				className="flex flex-col h-full rounded-2xl border border-hairline overflow-hidden hover:border-brand-500 wrap-anywhere"
-				href={`/cards/${card.id}`}
+				href={wallCardUrl(card.id, filter)}
 			>
 				{sha ? (
 					<img
@@ -160,7 +160,7 @@ export function CardWall() {
 	const online = useOnline();
 	const { language } = useLanguage();
 	const [, go] = useLocation();
-	const [status, setStatus] = useState<CardsQuery["status"]>("active");
+	const status = wallStatus(useSearch()) ?? "active";
 	usePageHeader({ title: t("nav.cards") });
 	const cards = useInfiniteQuery({
 		queryKey: [...queryKeys.cards, { status }],
@@ -178,7 +178,7 @@ export function CardWall() {
 				className={`max-w-lg [&>label]:min-h-11 [&>label]:px-1 ${language === "en" ? "max-[420px]:grid! max-[420px]:grid-cols-2" : "max-[360px]:grid! max-[360px]:grid-cols-2"}`}
 				ariaLabel={t("cards.filter")}
 				value={status}
-				onChange={setStatus}
+				onChange={(value) => go(wallUrl(value), { replace: true })}
 				options={CARD_FILTERS.map((value) => ({ value, label: t(`cards.status.${value}`) }))}
 			/>
 			<ReadWaiting />
@@ -202,7 +202,7 @@ export function CardWall() {
 			)}
 			<ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
 				{items?.map((card) => (
-					<Tile key={card.id} card={card} />
+					<Tile key={card.id} card={card} filter={status} />
 				))}
 			</ul>
 			<LoadMore

@@ -239,9 +239,14 @@ const pageQuerySchema = z.object({
 /** `active`: everything that is not archived. `draft`: cards still waiting to be confirmed. */
 export const CARD_FILTERS = ["active", "draft", "confirmed", "archived"] as const;
 
-export const cardsQuerySchema = pageQuerySchema.extend({
+export const cardFiltersSchema = z.object({
 	status: z.enum(CARD_FILTERS).default("active"),
 	personId: z.string().min(1).optional(),
+});
+export const cardsQuerySchema = pageQuerySchema.extend(cardFiltersSchema.shape);
+export const cardNeighboursSchema = z.object({
+	previous: entityId.nullable(),
+	next: entityId.nullable(),
 });
 export type CardsQuery = z.infer<typeof cardsQuerySchema>;
 

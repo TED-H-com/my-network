@@ -43,6 +43,8 @@ describe("safeNext", () => {
 	it("allows only known navigation values and well-formed ids", () => {
 		const id = "01942f42-1b50-7000-8000-000000000000";
 		for (const path of [
+			"/cards?status=draft",
+			`/cards/${id}?status=active`,
 			"/settings?section=ai&panel=usage",
 			"/people/new?self=1",
 			"/people?sort=recent&self=only",
@@ -56,6 +58,8 @@ describe("safeNext", () => {
 		expect(safeNext("/people?sort=name&sort=secret&self=private&id=secret&kind=secret")).toBe(
 			"/people?sort=name",
 		);
+		expect(safeNext("/people?status=draft")).toBe("/people");
+		expect(safeNext("/cards?status=private")).toBe("/cards");
 		expect(safeNext("/export?ids=private&organizationId=private&tagIds=private")).toBe("/export");
 	});
 

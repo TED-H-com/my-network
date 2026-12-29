@@ -1,4 +1,5 @@
 import {
+	CARD_FILTERS,
 	type LoginRequest,
 	PEOPLE_SORTS,
 	reviewQuerySchema,
@@ -61,7 +62,7 @@ const sections = new Set([
 ]);
 
 /** Allow navigation choices only. Even an allowed name can be supplied with arbitrary text. */
-function keepParameter(key: string, value: string): boolean {
+function keepParameter(path: string, key: string, value: string): boolean {
 	switch (key) {
 		case "section":
 			return sections.has(value);
@@ -69,6 +70,11 @@ function keepParameter(key: string, value: string): boolean {
 			return value === "usage";
 		case "kind":
 			return reviewQuerySchema.shape.kind.safeParse(value).success;
+		case "status":
+			return (
+				(path === "/cards" || path.startsWith("/cards/")) &&
+				CARD_FILTERS.some((status) => status === value)
+			);
 		case "sort":
 			return PEOPLE_SORTS.some((sort) => sort === value);
 		case "self":
@@ -91,7 +97,7 @@ export function safeNext(next: string | null): string | null {
 	if (path.startsWith("//") || path.startsWith("/login") || path.startsWith("/setup")) return null;
 	const params = new URLSearchParams();
 	for (const [key, value] of url.searchParams) {
-		if (keepParameter(key, value)) params.set(key, value);
+		if (keepParameter(path, key, value)) params.set(key, value);
 	}
 	return params.size ? `${path}?${params}` : path;
 }

@@ -153,6 +153,9 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
   Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
   In **Cards**, filter by status or queue waiting readings, including earlier failures if needed.
+  Open a card from the list and use **Previous card** or **Next card** to follow the filtered list in order.
+  While that list has another card, a card you confirm stays open so that you can continue with the next one;
+  confirming the last card of the list opens the contact’s page.
   Unlink confirmed faces on the back before deleting that side. When matching roles, choose **Card is newer**,
   **Card is older** or **Keep all**. Detaching a card returns it to drafts and can remove a contact created solely from it.
 - **People and roles.** In **Contacts**, change the sort order, filter archived contacts or your own profile

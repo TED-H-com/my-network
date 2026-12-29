@@ -1,9 +1,11 @@
 import type { Page } from "@playwright/test";
-import { cardDetailSchema, cardListSchema } from "../../src/shared/api.ts";
+import { cardDetailSchema, cardListSchema, cardSummarySchema } from "../../src/shared/api.ts";
 import { bilingual } from "../../src/shared/bilingual.ts";
 import { type CardExtraction, emptyExtraction } from "../../src/shared/extraction.ts";
 import { organizationDetailSchema, personDetailSchema } from "../../src/shared/model.ts";
+import { draft } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
+import { setUiLanguage } from "./support/a11y.ts";
 import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
 
@@ -75,6 +77,257 @@ async function confirmCard(page: Page) {
 async function list(installation: Installation) {
 	return cardListSchema.parse(await (await installation.api.get("/api/cards")).json()).items;
 }
+async function reviewQueue(page: Page, installation: Installation, names: string[]) {
+	await setUiLanguage(page, "en");
+	const ids: string[] = [];
+	// Oldest first, so the list shows the names in the order given.
+	for (const name of names.toReversed()) {
+		const response = await installation.api.post("/api/cards", {
+			multipart: {
+				front: {
+					name: "card.jpg",
+					mimeType: "image/jpeg",
+					buffer: await renderTestCard({ lines: [name] }),
+				},
+				draft: JSON.stringify(draft({ local: name }, [])),
+			},
+		});
+		expect(response.status()).toBe(201);
+		ids.unshift(cardSummarySchema.parse(await response.json()).id);
+	}
+	await expect
+		.poll(async () => (await list(installation)).map((card) => card.processStatus))
+		.toEqual(names.map(() => "ready"));
+	return ids;
+}
+async function threeDrafts(page: Page, installation: Installation) {
+	const [first = "", middle = "", last = ""] = await reviewQueue(page, installation, [
+		"Test Ash",
+		"Test Birch",
+		"Test Cedar",
+	]);
+	return { first, middle, last };
+}
+
+const draftUrl = (id: string) => `/cards/${id}?status=draft`;
+const step = (page: Page, direction: "Next" | "Previous") =>
+	page.getByRole("link", { name: `${direction} card`, exact: true });
+
+test("card neighbours follow the filtered wall by keyboard through reload and Back", async ({
+	page,
+	installation,
+}) => {
+	const { first, middle, last } = await threeDrafts(page, installation);
+	const filter = page.getByRole("radio", { name: "Needs review" });
+	const requests: string[] = [];
+	page.on("request", (request) => {
+		const url = new URL(request.url());
+		if (url.pathname.endsWith("/neighbours")) requests.push(url.pathname + url.search);
+	});
+	await page.goto("/cards");
+	await filter.press("Space");
+	await expect(filter).toBeChecked();
+	await page.getByRole("link", { name: /Test Ash/ }).press("Enter");
+	await expect(page).toHaveURL(draftUrl(first));
+	const next = step(page, "Next");
+	const previous = step(page, "Previous");
+	await expect(next).toHaveAttribute("href", draftUrl(middle));
+	await expect(previous).toHaveCount(0);
+	await expectNoHorizontalOverflow(page);
+	expect(requests).toEqual([`/api/cards/${first}/neighbours?status=draft`]);
+	// From the page heading, tab past the shell actions and the unavailable previous card.
+	for (let i = 0; i < 10 && !(await next.evaluate((el) => el === document.activeElement)); i++) {
+		await page.keyboard.press("Tab");
+	}
+	await expect(next).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(page).toHaveURL(draftUrl(middle));
+	await expect(previous).toHaveAttribute("href", draftUrl(first));
+	await page.reload();
+	await expect(previous).toHaveAttribute("href", draftUrl(first));
+	await expect(next).toHaveAttribute("href", draftUrl(last));
+	await next.press("Enter");
+	await expect(page).toHaveURL(draftUrl(last));
+	await expect(previous).toHaveAttribute("href", draftUrl(middle));
+	await expect(next).toHaveCount(0);
+	await page.goBack();
+	await expect(page).toHaveURL(draftUrl(middle));
+	await page.goBack();
+	await expect(page).toHaveURL(draftUrl(first));
+	await page.goForward();
+	await expect(page).toHaveURL(draftUrl(middle));
+	await previous.press("Enter");
+	await expect(page).toHaveURL(draftUrl(first));
+	await button(page, "Back").press("Enter");
+	await expect(page).toHaveURL("/cards?status=draft");
+	await expect(filter).toBeChecked();
+});
+
+test("deep links without a wall filter show no card neighbours and make no lookup", async ({
+	page,
+	installation,
+}) => {
+	const { middle } = await threeDrafts(page, installation);
+	const requests: string[] = [];
+	page.on("request", (request) => {
+		if (request.url().includes("/neighbours")) requests.push(request.url());
+	});
+	for (const query of ["", "?from=bookmark", "?status=invalid"]) {
+		await page.goto(`/cards/${middle}${query}`);
+		await expect(button(page, "Save draft")).toBeVisible();
+		await expect(page.getByText(/^(Previous|Next) card$/)).toHaveCount(0);
+		expect(requests).toEqual([]);
+	}
+});
+
+test("card neighbours ask before leaving and honour Stay, Discard and Save", async ({
+	page,
+	installation,
+}) => {
+	const { first, middle } = await threeDrafts(page, installation);
+	await page.goto(draftUrl(first));
+	const field = page.getByLabel("Nickname", { exact: true });
+	const next = step(page, "Next");
+	const question = page.getByRole("dialog", { name: "Save changes before leaving?" });
+	await field.fill("Discard this");
+	await next.press("Enter");
+	await expect(question).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(next).toBeFocused();
+	await expect(field).toHaveValue("Discard this");
+	await next.press("Enter");
+	await button(page, "Discard changes and leave").press("Enter");
+	await expect(page).toHaveURL(draftUrl(middle));
+	await expect(field).toHaveValue("");
+	await field.fill("Keep this");
+	await step(page, "Previous").press("Enter");
+	await button(page, "Save and leave").press("Enter");
+	await expect(page).toHaveURL(draftUrl(first));
+	await expect(field).toHaveValue("");
+	await page.goBack();
+	await expect(page).toHaveURL(draftUrl(middle));
+	await expect(field).toHaveValue("Keep this");
+	const saved = cardDetailSchema.parse(
+		await (await installation.api.get(`/api/cards/${middle}`)).json(),
+	);
+	expect(saved.draft.person.nickname).toBe("Keep this");
+});
+
+test("card neighbours refresh on confirmation and continue among remaining drafts", async ({
+	page,
+	installation,
+}) => {
+	const { first, middle, last } = await threeDrafts(page, installation);
+	await page.goto(draftUrl(middle));
+	const next = step(page, "Next");
+	await expect(next).toHaveAttribute("href", draftUrl(last));
+	await page.getByLabel("Nickname", { exact: true }).fill("Confirmed");
+	await page.getByLabel("Occasion", { exact: true }).fill("Test event");
+	await button(page, "New contact").click();
+	await button(page, "Confirm card").click();
+	const refreshed = page.waitForResponse((r) =>
+		r.url().endsWith(`/${middle}/neighbours?status=draft`),
+	);
+	await button(page, "Confirm").click();
+	expect(await (await refreshed).json()).toEqual({ previous: first, next: last });
+	await expect(button(page, "Save draft")).toHaveCount(0);
+	await expect(page).toHaveURL(draftUrl(middle));
+	await next.press("Enter");
+	await expect(page).toHaveURL(draftUrl(last));
+	await expect(step(page, "Previous")).toHaveAttribute("href", draftUrl(first));
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	expect(installation.mock.control.requests).toHaveLength(0);
+});
+
+test("card neighbours refresh on archive and restore and deletion returns to the filtered wall", async ({
+	page,
+	installation,
+}) => {
+	const { middle, last } = await threeDrafts(page, installation);
+	await page.goto(draftUrl(middle));
+	const next = step(page, "Next");
+	await expect(next).toHaveAttribute("href", draftUrl(last));
+	for (const action of ["Archive card", "Restore card"]) {
+		const refreshed = page.waitForResponse((r) =>
+			r.url().endsWith(`/${middle}/neighbours?status=draft`),
+		);
+		await button(page, action).click();
+		if (action === "Archive card") await button(page, "Confirm").click();
+		expect(await (await refreshed).json()).toMatchObject({ next: last });
+		await expect(next).toHaveAttribute("href", draftUrl(last));
+	}
+	await button(page, "Delete card permanently").click();
+	await button(page, "Confirm").click();
+	await expect(page).toHaveURL("/cards?status=draft");
+	await expect(page.getByRole("radio", { name: "Needs review" })).toBeChecked();
+	await expect(page.getByRole("link", { name: /Test Cedar/ })).toBeVisible();
+	await expect(page.getByRole("link", { name: /Test Birch/ })).toHaveCount(0);
+});
+
+test("confirmation keeps a card open while its list has another card, at either end, and then opens the contact", async ({
+	page,
+	installation,
+}) => {
+	const { first, middle, last } = await threeDrafts(page, installation);
+	const next = step(page, "Next");
+	const previous = step(page, "Previous");
+	async function confirm() {
+		await page.getByLabel("Occasion", { exact: true }).fill("Test event");
+		await button(page, "New contact").click();
+		await button(page, "Confirm card").click();
+		await button(page, "Confirm").click();
+		await expect(button(page, "Save draft")).toHaveCount(0);
+	}
+	// Only a next card.
+	await page.goto(draftUrl(first));
+	await expect(next).toHaveAttribute("href", draftUrl(middle));
+	await expect(previous).toHaveCount(0);
+	await confirm();
+	await expect(page).toHaveURL(draftUrl(first));
+	await expect(next).toHaveAttribute("href", draftUrl(middle));
+	// Only a previous card.
+	await page.goto(draftUrl(last));
+	await expect(previous).toHaveAttribute("href", draftUrl(middle));
+	await expect(next).toHaveCount(0);
+	await confirm();
+	await expect(page).toHaveURL(draftUrl(last));
+	// The last card waiting in this list: nothing is left to continue with.
+	await previous.click();
+	await expect(page).toHaveURL(draftUrl(middle));
+	for (const label of ["Previous card", "Next card"])
+		await expect(page.getByText(label, { exact: true })).toHaveAttribute("aria-disabled", "true");
+	await page.getByLabel("Occasion", { exact: true }).fill("Test event");
+	await button(page, "New contact").click();
+	await button(page, "Confirm card").click();
+	await button(page, "Confirm").click();
+	await expect(page).toHaveURL(/\/people\/[0-9a-f-]{36}$/);
+	await expect(page.getByRole("heading", { name: "Test Birch" })).toBeVisible();
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("the dashboard list of cards awaiting confirmation opens the wall with that filter", async ({
+	page,
+	installation,
+}) => {
+	const { middle } = await threeDrafts(page, installation);
+	expect((await installation.api.post(`/api/cards/${middle}/archive`)).ok()).toBe(true);
+	await page.goto("/");
+	await page.locator('main a[href="/cards?status=draft"]').first().click();
+	await expect(page).toHaveURL("/cards?status=draft");
+	await expect(page.getByRole("radio", { name: "Needs review" })).toBeChecked();
+	await expect(page.getByRole("link", { name: /Test Ash/ })).toBeVisible();
+	await expect(page.getByRole("link", { name: /Test Birch/ })).toHaveCount(0);
+	// All shows the same cards here, so the chosen filter is what the address carries.
+	await page.getByRole("radio", { name: "Archived" }).press("Space");
+	await expect(page).toHaveURL("/cards?status=archived");
+	await expect(page.getByRole("link", { name: /Test Birch/ })).toBeVisible();
+	await page.getByRole("radio", { name: "All" }).press("Space");
+	await expect(page).toHaveURL("/cards");
+	// Choosing a filter replaces the entry, so Back leaves the wall in one step.
+	await page.goBack();
+	await expect(page).toHaveURL("/");
+});
+
 test("capture both sides and a face, review, then add a second role by mobile", async ({
 	page,
 	installation,

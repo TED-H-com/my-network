@@ -6,9 +6,11 @@ import {
 	cardDetachSchema,
 	cardDetailSchema,
 	cardDraftSaveSchema,
+	cardFiltersSchema,
 	cardImageAdjustSchema,
 	cardImageSchema,
 	cardListSchema,
+	cardNeighboursSchema,
 	cardRelationshipSaveSchema,
 	cardReprocessSchema,
 	cardSideUploadSchema,
@@ -30,6 +32,7 @@ import { isId } from "../../../shared/ids.ts";
 import type { AppContext } from "../../context.ts";
 import {
 	adjustCardImage,
+	cardNeighbours,
 	createCard,
 	createCardWithDraft,
 	getCardCandidates,
@@ -136,9 +139,13 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.get("/api/cards", async (c) => {
 		const query = cardsQuerySchema.parse(c.req.query());
-		if (query.personId !== undefined && !isId(query.personId))
-			return c.json({ items: [], nextCursor: null });
 		return c.json(cardListSchema.parse(await listCards(ctx.db, query)));
+	});
+
+	app.get("/api/cards/:id/neighbours", async (c) => {
+		const id = requireId(c.req.param("id"), "Card");
+		const filters = cardFiltersSchema.parse(c.req.query());
+		return c.json(cardNeighboursSchema.parse(await cardNeighbours(ctx.db, id, filters)));
 	});
 
 	app.get("/api/cards/:id", rejectCrossSite, async (c) =>

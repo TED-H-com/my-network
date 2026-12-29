@@ -37,7 +37,7 @@ import {
 	quadSignedArea,
 	scaleQuad,
 } from "../../shared/geometry.ts";
-import { newId, nowIso } from "../../shared/ids.ts";
+import { isId, newId, nowIso } from "../../shared/ids.ts";
 import type { PersonCandidate } from "../../shared/review.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { CardSide, DraftSource } from "../../shared/vocab.ts";
@@ -367,14 +367,38 @@ export async function getCard(db: Queryable, id: string): Promise<CardSummary> {
 	return toCardSummary(card, images);
 }
 
+type CardFilters = Pick<CardsQuery, "status" | "personId">;
+
+function filteredCards(db: Queryable, { status, personId }: CardFilters) {
+	let select = db.selectFrom("card");
+	select =
+		status === "active"
+			? select.where("status", "!=", "archived")
+			: select.where("status", "=", status);
+	if (personId === undefined) return select;
+	return isId(personId)
+		? select.where("person_id", "=", personId)
+		: select.where((eb) => eb.or([]));
+}
+
+/** Only the two seeks are filtered. The anchor may just have left the list. */
+export async function cardNeighbours(db: Queryable, id: string, filters: CardFilters) {
+	const matches = filteredCards(db, filters).select("id").limit(1);
+	const result = await db
+		.selectFrom("card")
+		.where("id", "=", id)
+		.select([
+			matches.where("id", ">", id).orderBy("id", "asc").as("previous"),
+			matches.where("id", "<", id).orderBy("id", "desc").as("next"),
+		])
+		.executeTakeFirst();
+	if (!result) throw new AppError("not_found", "Card not found");
+	return result;
+}
+
 /** Cards, newest first. Ids are time-ordered, so the id is both the sort key and the cursor. */
 export async function listCards(db: Queryable, query: CardsQuery): Promise<CardList> {
-	let select = db.selectFrom("card").selectAll();
-	select =
-		query.status === "active"
-			? select.where("status", "!=", "archived")
-			: select.where("status", "=", query.status);
-	if (query.personId !== undefined) select = select.where("person_id", "=", query.personId);
+	let select = filteredCards(db, query).selectAll();
 	if (query.cursor !== undefined) select = select.where("id", "<", query.cursor);
 	const rows = await select
 		.orderBy("id", "desc")

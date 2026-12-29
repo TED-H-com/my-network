@@ -5,6 +5,7 @@ import {
 	cardDetailSchema,
 	cardFacesSchema,
 	cardListSchema,
+	cardNeighboursSchema,
 	dashboardSchema,
 	personListSchema,
 	type ReadDestination,
@@ -40,6 +41,8 @@ export const cardsApi = {
 			jsonBody("POST", { includeFailed }),
 		),
 	get: (id: string) => detail(id),
+	neighbours: (id: string, status: CardsQuery["status"]) =>
+		request(`${path(id)}/neighbours${queryString({ status })}`, cardNeighboursSchema),
 	save: (id: string, draft: CardDraft, base: CardDraft) =>
 		detail(id, "/draft", jsonBody("PUT", { draft, base })),
 	reset: (id: string, to?: "reading") =>
