@@ -71,9 +71,8 @@ async function readDashboard(ctx: DashboardContext): Promise<Dashboard> {
 				.selectFrom("tag")
 				.select((eb) => eb.fn.countAll<number>().as("count"))
 				.executeTakeFirstOrThrow(),
-			readTransaction(db, async (tx) =>
-				countOpenReviewItems(tx, await pairUpdatesForCounts(tx, ctx.now)),
-			),
+			// The pairs and the counts come from the dashboard's own snapshot.
+			pairUpdatesForCounts(db, ctx.now).then((updates) => countOpenReviewItems(db, updates)),
 			listCards(db, cardsQuerySchema.parse({ status: "draft", ...short })),
 			countUnreadCards(db),
 			findSelfId(db),
