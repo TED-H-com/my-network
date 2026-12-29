@@ -37,10 +37,24 @@ export interface E2EServerOptions {
 }
 
 const START_TIMEOUT_MS = 30_000;
+/** How many probed ports a Google server tries before the start fails (see `startE2EServer`). */
+const PORT_ATTEMPTS = 5;
 
 function waitForExit(child: ChildProcess): Promise<void> {
 	if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
 	return new Promise((resolveExit) => child.once("exit", () => resolveExit()));
+}
+
+/** A port that was free a moment ago. Another process can take it before the server binds it. */
+async function probedPort(): Promise<number> {
+	const probe = createServer();
+	await new Promise<void>((resolve, reject) =>
+		probe.once("error", reject).listen(0, "127.0.0.1", resolve),
+	);
+	const address = probe.address();
+	if (!address || typeof address === "string") throw new Error("No test port");
+	await new Promise<void>((resolve) => probe.close(() => resolve()));
+	return address.port;
 }
 
 /**
@@ -48,20 +62,32 @@ function waitForExit(child: ChildProcess): Promise<void> {
  * the built web client, the face models when they are present, and the mock AI provider.
  */
 export async function startE2EServer(options: E2EServerOptions = {}): Promise<E2EServer> {
-	const dataDir = await mkdtemp(join(tmpdir(), "mn-e2e-"));
 	const mock = await startMockUpstream();
-	const modelDir = join(REPO_ROOT, "models");
-	let port = 0;
-	if (options.google) {
-		const probe = createServer();
-		await new Promise<void>((resolve, reject) =>
-			probe.once("error", reject).listen(0, "127.0.0.1", resolve),
-		);
-		const address = probe.address();
-		if (!address || typeof address === "string") throw new Error("No test port");
-		port = address.port;
-		await new Promise<void>((resolve) => probe.close(() => resolve()));
+	try {
+		for (let attempt = 1; ; attempt++) {
+			// Google's OAuth callback needs the server's origin before the server starts, so a Google
+			// server gets a probed port; any other server listens on port 0 and the system chooses.
+			const port = options.google ? await probedPort() : 0;
+			const launched = await launch(options, mock, port);
+			if (typeof launched !== "string") return launched;
+			// Only a probed port can be taken between the probe and the server's listen.
+			if (port === 0 || attempt === PORT_ATTEMPTS || !/\bEADDRINUSE\b/.test(launched))
+				throw new Error(`The server did not start:\n${launched}`);
+		}
+	} catch (error) {
+		await mock.close();
+		throw error;
 	}
+}
+
+/** Returns the running server, or everything a server that did not start wrote. */
+async function launch(
+	options: E2EServerOptions,
+	mock: MockUpstream,
+	port: number,
+): Promise<E2EServer | string> {
+	const dataDir = await mkdtemp(join(tmpdir(), "mn-e2e-"));
+	const modelDir = join(REPO_ROOT, "models");
 	const child = spawn(
 		process.execPath,
 		[join(REPO_ROOT, "src/cli/main.ts"), "serve", "--port", String(port), "--data-dir", dataDir],
@@ -101,13 +127,16 @@ export async function startE2EServer(options: E2EServerOptions = {}): Promise<E2
 		output += chunk;
 	});
 
-	const stop = async () => {
+	const end = async () => {
 		if (child.exitCode === null && child.signalCode === null) {
 			child.kill("SIGTERM");
 			const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
 			await waitForExit(child);
 			clearTimeout(timer);
 		}
+	};
+	const stop = async () => {
+		await end();
 		await mock.close();
 		await rm(dataDir, { recursive: true, force: true });
 	};
@@ -120,8 +149,9 @@ export async function startE2EServer(options: E2EServerOptions = {}): Promise<E2
 			return { url, setupCode: code, dataDir, mock, output: () => output, stop };
 		}
 		if (child.exitCode !== null || Date.now() - started > START_TIMEOUT_MS) {
-			await stop();
-			throw new Error(`The server did not start:\n${output}`);
+			await end();
+			await rm(dataDir, { recursive: true, force: true });
+			return output;
 		}
 		await new Promise((wait) => setTimeout(wait, 50));
 	}
