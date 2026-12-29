@@ -1,13 +1,20 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+	CallToolResultSchema,
+	JSONRPCResultResponseSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { signedInApp, TEST_ORIGIN, type TestClient } from "../../../test/helpers/http.ts";
 import { wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
+import { localDate, newId } from "../../shared/ids.ts";
+import { reviewSubject } from "../../shared/review.ts";
 import { createApiToken } from "../auth/tokens.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
+import { openReviewItem } from "../domain/review.ts";
 import { createLogger } from "../log.ts";
 
 const path = "/api/mcp";
@@ -46,6 +53,84 @@ describe("stateless MCP through the authenticated app", () => {
 	afterEach(async () => {
 		await runtime.dispose();
 	});
+
+	async function readTool(token: string, name: string) {
+		const response = await http.anonymous(path, {
+			...request(name, {}),
+			headers: { ...headers, Authorization: `Bearer ${token}` },
+		});
+		expect(response.status).toBe(200);
+		const reply = JSONRPCResultResponseSchema.parse(await response.json());
+		const result = CallToolResultSchema.parse(reply.result);
+		expect(result.isError).toBeFalsy();
+		const [item] = result.content;
+		expect.assert(item?.type === "text");
+		return JSON.parse(item.text) as unknown;
+	}
+
+	it("a read token sees the corrected MCP dashboard without changing questions or history", async () => {
+		const { db, now } = runtime.ctx;
+		const at = now().toISOString();
+		const missing = newId();
+		await openReviewItem(db, at, {
+			kind: "duplicate_person",
+			personId,
+			subjectKey: reviewSubject.duplicatePair(personId, missing),
+			payload: {
+				scope: "pair",
+				personIds: [personId, missing],
+				reasons: ["email"],
+				faceSimilarity: null,
+			},
+		});
+		const { token } = await createApiToken(db, at, { name: "reader", scope: "read" });
+		const rows = () => db.selectFrom("review_item").selectAll().orderBy("id").execute();
+		const log = () => db.selectFrom("change_log").selectAll().orderBy("id").execute();
+		const before = await rows();
+		const history = await log();
+		expect(await readTool(token, "get_dashboard")).toMatchObject({
+			review: { total: 0, byKind: { duplicate_person: 0 } },
+		});
+		expect(await rows()).toEqual(before);
+		expect(await log()).toEqual(history);
+	});
+
+	it.each(["HTTP", "MCP"])(
+		"a read token counts stale AI reservations over %s without closing them",
+		async (transport) => {
+			const { db, now } = runtime.ctx;
+			const at = now().toISOString();
+			const { token } = await createApiToken(db, at, { name: "reader", scope: "read" });
+			await db
+				.insertInto("ai_usage")
+				.values({
+					id: newId(),
+					at: new Date(Date.parse(at) - 16 * 60_000).toISOString(),
+					month: localDate(runtime.ctx.config.timeZone, now()).slice(0, 7),
+					provider: "openai-compatible",
+					model: "mock-gpt-small",
+					purpose: "tags",
+					input_tokens: 0,
+					output_tokens: 0,
+					outcome: "pending",
+					error_code: "",
+				})
+				.execute();
+			const rows = () => db.selectFrom("ai_usage").selectAll().execute();
+			const before = await rows();
+			const url = "/api/settings/ai/usage";
+			const usage =
+				transport === "MCP"
+					? await readTool(token, "get_ai_usage")
+					: await (
+							await http.anonymous(url, { headers: { Authorization: `Bearer ${token}` } })
+						).json();
+			expect(usage).toMatchObject({ totals: { calls: 1 } });
+			expect(await rows()).toEqual(before);
+			expect(await (await http.request(url)).json()).toEqual(usage);
+			expect(await rows()).toMatchObject([{ outcome: "error", error_code: "abandoned" }]);
+		},
+	);
 
 	it.each(["read", "write"] as const)(
 		"initializes, lists and calls tools with a %s token",

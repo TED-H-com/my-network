@@ -3,13 +3,10 @@ import { sql } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import { googleDeletedSchema } from "../../shared/google.ts";
 import { isId } from "../../shared/ids.ts";
-import {
-	type FaceMatchPayload,
-	reviewPayloadSchemas,
-	type TagSuggestionPayload,
-} from "../../shared/review.ts";
+import type { FaceMatchPayload, TagSuggestionPayload } from "../../shared/review.ts";
 import type { ReviewAnswer, ReviewAnswerResult, ReviewList } from "../../shared/review-answer.ts";
 import { isGoogleReview } from "../../shared/vocab.ts";
+import type { TokenScope } from "../auth/tokens.ts";
 import type { AppContext } from "../context.ts";
 import type { Db, Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
 import { inChunks, isPostgres, readTransaction, writeTransaction } from "../db/util.ts";
@@ -32,7 +29,13 @@ import {
 	toReviewItem,
 	updateReviewRow,
 } from "./review.ts";
-import { reconcilePairs } from "./review-pairs.ts";
+import {
+	needsPairRepair,
+	type PairUpdates,
+	pairUpdatesForCounts,
+	planPairUpdates,
+	reconcilePairs,
+} from "./review-pairs.ts";
 import { tagPeople } from "./tags.ts";
 
 /**
@@ -286,23 +289,18 @@ export async function listReviewWithContext(
 	db: Db,
 	query: ReviewQuery,
 	now = () => new Date(),
+	scope: TokenScope = "write",
 ): Promise<ReviewList> {
 	const result = await readTransaction(db, async (tx) => {
-		const page = await listReviewItems(tx, query);
-		if (page.hasLegacyPair) return;
-		const context = await reviewContext(tx, page);
-		// Reuse the summaries already loaded for this page. A restored pair
-		// can have origins but still name a missing or redirected contact.
-		for (const { kind, status, payload } of page.items) {
-			if (status !== "open" || kind !== "duplicate_person") continue;
-			const { data } = reviewPayloadSchemas.duplicate_person.safeParse(payload);
-			if (data?.scope !== "pair") continue;
-			for (const id of data.personIds) {
-				const person = context.people[id];
-				if (!person || person.status === "merged") return;
-			}
+		let updates: PairUpdates | undefined;
+		// Any other kind only counts the pairs, so a fault in them must not hide its own questions.
+		if (query.kind !== undefined && query.kind !== "duplicate_person")
+			updates = await pairUpdatesForCounts(tx, now);
+		else if (await needsPairRepair(tx)) {
+			if (scope === "write") return;
+			updates = await planPairUpdates(tx, now().toISOString());
 		}
-		return context;
+		return reviewContext(tx, await listReviewItems(tx, query, updates), updates);
 	});
 	if (result) return result;
 
@@ -315,6 +313,7 @@ export async function listReviewWithContext(
 async function reviewContext(
 	db: Db,
 	page: Awaited<ReturnType<typeof listReviewItems>>,
+	updates?: PairUpdates,
 ): Promise<ReviewList> {
 	const personIds = new Set<string>();
 	const faceIds = new Set<string>();
@@ -359,7 +358,7 @@ async function reviewContext(
 				.where("card_id", "in", part)
 				.execute(),
 		),
-		countOpenReviewItems(db),
+		countOpenReviewItems(db, updates),
 	]);
 
 	const cardThumbs: Record<string, string> = {};

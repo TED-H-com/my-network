@@ -6,6 +6,7 @@ import { SupabaseBlobStore } from "./blobs/supabase.ts";
 import type { AppConfig } from "./config.ts";
 import type { AppContext } from "./context.ts";
 import { type DatabaseHandle, openDatabase } from "./db/connect.ts";
+import { repairStoredPairs } from "./domain/review-pairs.ts";
 import { ensureSearchKeys } from "./domain/search-keys.ts";
 import { createEventBus } from "./events.ts";
 import { createFaceProvision, type FaceProvision, fixedFaceProvision } from "./face/provision.ts";
@@ -74,6 +75,7 @@ export async function createRuntime(
 			await ensureSearchKeys(database.db, now, log).catch((cause: unknown) => {
 				throw new AppError("internal", "Could not refresh search keys", { cause });
 			});
+			await repairStoredPairs(database.db, now, log);
 		}
 		const blobs: BlobStore =
 			overrides.blobs ??

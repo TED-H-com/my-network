@@ -9,11 +9,12 @@ import {
 } from "../../shared/api.ts";
 import { addDays, localDate } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
-import { inChunks } from "../db/util.ts";
+import { inChunks, readTransaction } from "../db/util.ts";
 import { countUnreadCards, listCards } from "./cards.ts";
 import { emptyFilter, findPeopleIds, findSelfId, listPeopleByFilter } from "./people.ts";
 import { loadPersonSummaries } from "./people-read.ts";
 import { countOpenReviewItems } from "./review.ts";
+import { pairUpdatesForCounts } from "./review-pairs.ts";
 import { getAiSettingsView } from "./settings.ts";
 
 /**
@@ -66,7 +67,9 @@ export async function getDashboard(ctx: DashboardContext): Promise<Dashboard> {
 				.selectFrom("tag")
 				.select((eb) => eb.fn.countAll<number>().as("count"))
 				.executeTakeFirstOrThrow(),
-			countOpenReviewItems(db),
+			readTransaction(db, async (tx) =>
+				countOpenReviewItems(tx, await pairUpdatesForCounts(tx, ctx.now)),
+			),
 			listCards(db, cardsQuerySchema.parse({ status: "draft", ...short })),
 			countUnreadCards(db),
 			findSelfId(db),
