@@ -5,6 +5,7 @@ import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { Database, GoogleLinkTable, PersonTable, Queryable } from "../db/schema.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
 import { closeReviewItems, openReviewItem, reviewPayload } from "../domain/review.ts";
+import { questionGroup } from "./contributors.ts";
 import { readBaseline } from "./mapping.ts";
 import { batchSize, type peopleApi, type Remote } from "./people.ts";
 
@@ -364,10 +365,12 @@ export async function askGoogle(
 	{
 		conflict,
 		update = false,
+		members,
 		mergedWith,
 	}: {
 		conflict?: ReviewPayloads["google_conflict"];
 		update?: boolean;
+		members?: Map<string, string[]>;
 		mergedWith?: ReviewPayloads["google_deleted"]["mergedWith"];
 	} = {},
 ) {
@@ -415,16 +418,20 @@ export async function askGoogle(
 			{ reopen: true },
 		);
 	} else {
+		const subjectKey = update
+			? reviewSubject.googleUpdate(personId)
+			: reviewSubject.googleConflict(personId);
+		const contributors = members
+			? members.get(subjectKey)
+			: await questionGroup(db, { personId, subjectKey });
 		await openReviewItem(
 			db,
 			at,
 			{
 				kind: update ? "google_update" : "google_conflict",
-				subjectKey: update
-					? reviewSubject.googleUpdate(personId)
-					: reviewSubject.googleConflict(personId),
+				subjectKey,
 				personId,
-				payload: conflict,
+				payload: { ...conflict, contributors },
 			},
 			{ reopen: true },
 		);

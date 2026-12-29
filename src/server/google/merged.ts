@@ -18,6 +18,7 @@ import {
 } from "../domain/merge.ts";
 import { closeReviewRow, currentReview, reviewPayload, updateReviewRow } from "../domain/review.ts";
 import { readSetting } from "../domain/settings.ts";
+import { questionGroup } from "./contributors.ts";
 import { linkErasure } from "./erasure.ts";
 import { fieldNames } from "./fields.ts";
 import type { ManagedGroups } from "./labels.ts";
@@ -596,7 +597,17 @@ async function saveMergedAnswer(review: MergeReview, state: MergedContactState) 
 			await updateReviewRow(
 				tx,
 				row,
-				{ payload_json: JSON.stringify({ ...replacement, deferred: decision === "later" }) },
+				{
+					payload_json: JSON.stringify({
+						...replacement,
+						deferred: decision === "later",
+						contributors: await questionGroup(tx, {
+							personId: keptId,
+							subjectKey: row.subject_key,
+							sourceId: link.mergedId,
+						}),
+					}),
+				},
 				stale,
 			);
 			return false;

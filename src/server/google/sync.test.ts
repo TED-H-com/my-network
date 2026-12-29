@@ -2430,7 +2430,15 @@ describe("Google Contacts", () => {
 			if (!kept || !merged) throw new Error("Expected two links");
 			const { ctx } = runtime;
 			await mergePeople(ctx, kept.person_id, merged.person_id, "owner");
-			return { ctx, kept, merged, google: control().google };
+			// Each send below includes the new member even when the fields already match.
+			const afterSend = {
+				...kept,
+				baseline_json: JSON.stringify({
+					...JSON.parse(kept.baseline_json),
+					contributors: [kept.person_id, merged.person_id].sort(),
+				}),
+			};
+			return { ctx, kept: afterSend, merged, google: control().google };
 		}
 
 		it("batches the extra contact with the kept contact and keeps sending after Decide later", async () => {

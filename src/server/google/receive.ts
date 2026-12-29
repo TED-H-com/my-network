@@ -1,5 +1,6 @@
 import { AppError } from "../../shared/errors.ts";
 import type { GoogleReceive } from "../../shared/google.ts";
+import { reviewSubject } from "../../shared/review.ts";
 import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Db } from "../db/schema.ts";
@@ -9,6 +10,7 @@ import { closeReviewRow, reviewPayload } from "../domain/review.ts";
 import { defaultRegion, readSetting } from "../domain/settings.ts";
 import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
+import { questionGroups } from "./contributors.ts";
 import { incomingPlan, instant } from "./incoming.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease, googleBusy } from "./lease.ts";
@@ -225,6 +227,7 @@ async function processCopies(
 		[...ownership.active.values()].map((link) => link.person_id),
 	);
 	const byId = new Map(people.map((person) => [person.id, person]));
+	const pending = [];
 	for (const [name, owner] of ownership.active) {
 		currentGoogleLease()?.check();
 		if (ownership.shared.has(name)) {
@@ -255,11 +258,25 @@ async function processCopies(
 			if (shown.hash === incoming.payload.hash && shown.etag === remote.etag) continue;
 		}
 		if (!incoming.changes.length) continue;
+		const personId = owner.person_id;
+		const subjectKey = incoming.update
+			? reviewSubject.googleUpdate(personId)
+			: reviewSubject.googleConflict(personId);
+		pending.push({
+			personId,
+			subjectKey,
+			resourceName: remote.resourceName,
+			conflict: incoming.payload,
+			update: incoming.update,
+		});
+	}
+	const members = await questionGroups(tx, pending);
+	for (const { personId, resourceName, conflict, update } of pending) {
 		await askGoogle(
 			tx,
 			at,
-			{ ...owner, resource_name: remote.resourceName },
-			{ conflict: incoming.payload, update: incoming.update },
+			{ person_id: personId, resource_name: resourceName },
+			{ conflict, members, update },
 		);
 		result.changed++;
 	}

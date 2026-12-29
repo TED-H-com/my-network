@@ -688,6 +688,7 @@ export function incomingPlan(
 	// any field agreement. Undo checks the identity on the link itself.
 	const agreements = readBaseline(previous);
 	delete agreements.linkId;
+	delete agreements.contributors;
 	const previewHash = reviewHash({
 		previous: agreements,
 		edit,

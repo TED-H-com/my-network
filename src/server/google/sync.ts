@@ -18,10 +18,17 @@ import type { PersonMergeRecord } from "../domain/merge-record.ts";
 import { googleOwnership, type MergedSource, transferred } from "../domain/merge-values.ts";
 import { loadPersonDetails } from "../domain/people-read.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
-import { closeReviewRow, currentReview, reviewPayload, updateReviewRow } from "../domain/review.ts";
+import {
+	closeReviewRow,
+	currentReview,
+	reviewPayload,
+	updateReviewRow,
+	withoutContributors,
+} from "../domain/review.ts";
 import { defaultRegion, readSetting, writeSetting } from "../domain/settings.ts";
 import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
+import { linkedGroups, mergedGroups, questionGroup, stamp, union } from "./contributors.ts";
 import { reclaimWrites, selectWrites } from "./erasure.ts";
 import { type Field, fieldNames } from "./fields.ts";
 import {
@@ -157,9 +164,12 @@ async function updateLink(
 	decision: string,
 ) {
 	// Follow a merge while the request was in flight. Never reinsert a deleted link.
+	const owners = await linkedGroups(db, [link.resource_name]);
+	const fields = linkFields(at, mapped, remote, groups, link.baseline_json, keys);
+	fields.baseline_json = stamp(fields.baseline_json, owners.get(link.resource_name));
 	const saved = await db
 		.updateTable("google_link")
-		.set(linkFields(at, mapped, remote, groups, link.baseline_json, keys))
+		.set(fields)
 		.where("resource_name", "=", link.resource_name)
 		.returning("person_id")
 		.executeTakeFirst();
@@ -169,28 +179,14 @@ async function updateLink(
 
 type Update = Linked & Parameters<Api["update"]>[0][number] & { keys: Field[] };
 
-function mergedSources(db: Db, ids: string[]) {
-	return db
-		.selectFrom("person")
-		.select(["id", "merged_into"])
-		.where("merged_into", "in", ids)
-		.execute();
-}
-
 // A second merge can carry an already combined contact onward. Keep
 // the individual sources in merge order, including those below a keeper.
 async function activeSources(db: Db, ids: string[]) {
-	const roots = new Map(ids.map((id) => [id, id]));
 	const groups = new Map<string, MergedSource[]>();
-	for (let frontier = ids; frontier.length; ) {
-		const rows = await mergedSources(db, frontier);
-		frontier = [];
-		for (const row of rows) {
-			const root = row.merged_into && roots.get(row.merged_into);
-			if (!root || roots.has(row.id)) continue;
-			roots.set(row.id, root);
-			frontier.push(row.id);
-			const entry = await currentMerge(db, row.id, "merge");
+	for (const [root, members] of await mergedGroups(db, ids)) {
+		for (const id of members) {
+			if (id === root) continue;
+			const entry = await currentMerge(db, id, "merge");
 			if (!entry?.after_json) continue;
 			const record = JSON.parse(entry.after_json) as PersonMergeRecord;
 			const group = groups.get(root) ?? [];
@@ -230,22 +226,35 @@ async function stageMergedUpdates(
 				),
 			);
 	}
-	if (staged.size)
-		await writeTransaction(db, async (tx) => {
-			await currentGoogleLease()?.verify(tx);
-			for (const [{ link }, baseline_json] of staged) {
-				const result = await tx
-					.updateTable("google_link")
-					.set({ baseline_json })
-					.where("resource_name", "=", link.resource_name)
-					.where("person_id", "=", link.person_id)
-					.where("etag", "=", link.etag)
-					.where("baseline_json", "=", link.baseline_json)
-					.executeTakeFirst();
-				if (!result.numUpdatedRows) throw googleBusy();
-			}
-		});
-	return staged;
+	const evidence = new Set(staged.keys());
+	// Evidence is prepared outside the lock. Read membership again under
+	// the lock, even for a labels-only request that needs no evidence.
+	await writeTransaction(db, async (tx) => {
+		await currentGoogleLease()?.verify(tx);
+		const members = await linkedGroups(
+			tx,
+			ready.map(({ link }) => link.resource_name),
+		);
+		for (const item of ready) {
+			const { link } = item;
+			const baseline_json = stamp(
+				staged.get(item) ?? link.baseline_json,
+				members.get(link.resource_name),
+			);
+			if (baseline_json === link.baseline_json) continue;
+			staged.set(item, baseline_json);
+			const result = await tx
+				.updateTable("google_link")
+				.set({ baseline_json })
+				.where("resource_name", "=", link.resource_name)
+				.where("person_id", "=", link.person_id)
+				.where("etag", "=", link.etag)
+				.where("baseline_json", "=", link.baseline_json)
+				.executeTakeFirst();
+			if (!result.numUpdatedRows) throw googleBusy();
+		}
+	});
+	return { staged, evidence };
 }
 
 async function writeUpdates(
@@ -254,7 +263,7 @@ async function writeUpdates(
 	ready: Update[],
 	region: Awaited<ReturnType<typeof defaultRegion>>,
 ) {
-	const staged = await stageMergedUpdates(ctx, ready, region);
+	const { staged, evidence } = await stageMergedUpdates(ctx, ready, region);
 	// The transport starts a fresh retry counter after a 401. Count
 	// mutation checks on this run's async-local lease across the entire
 	// update, including retries and token refresh. Always delegate to the
@@ -298,7 +307,9 @@ async function writeUpdates(
 	}
 	for (const [i, item] of ready.entries()) {
 		const pending = staged.get(item);
-		if (!pending) {
+		// Stamping alone must not confirm an older mergedSend or bypass reclaimWrites.
+		if (pending && !evidence.has(item)) item.link.baseline_json = pending;
+		if (!pending || !evidence.has(item)) {
 			if (
 				updated?.[i]?.resourceName === item.remote.resourceName &&
 				item.keys.some((k) => k !== "memberships")
@@ -361,6 +372,7 @@ async function recordLateUpdate(
 	item: Linked,
 	saved: Confirmation,
 	changed: BaselineChange[],
+	members?: Awaited<ReturnType<typeof linkedGroups>>,
 ) {
 	const live = await tx
 		.selectFrom("google_link")
@@ -379,21 +391,23 @@ async function recordLateUpdate(
 		live.person_id === item.mapped.id &&
 		live.updated_at === item.mapped.updatedAt &&
 		live.baseline_json === (item.staged ?? item.link.baseline_json);
+	const accepted = unchanged
+		? saved.baseline_json
+		: lateBaseline(
+				masterKey,
+				saved.baseline_json,
+				// A language change can re-render a declined move without
+				// writing the job. Keep the live decision, including any erasure.
+				changed.filter((c) => !c.keptPastJob).map((c) => c.key),
+				live.baseline_json,
+			);
+	const owners = members ?? (await linkedGroups(tx, [saved.resource_name]));
 	await tx
 		.updateTable("google_link")
 		.set({
 			etag: saved.etag,
 			last_synced_at: at,
-			baseline_json: unchanged
-				? saved.baseline_json
-				: lateBaseline(
-						masterKey,
-						saved.baseline_json,
-						// A language change can re-render a declined move without
-						// writing the job. Keep the live decision, including any erasure.
-						changed.filter((c) => !c.keptPastJob).map((c) => c.key),
-						live.baseline_json,
-					),
+			baseline_json: stamp(accepted, owners.get(saved.resource_name)),
 		})
 		.where("resource_name", "=", saved.resource_name)
 		.execute();
@@ -444,6 +458,7 @@ function planContact(
 	if (!writes.size) {
 		if (changed.length || question || link.last_error)
 			batch.confirmed.push(confirmation(item, remote, groups, changed));
+		else batch.unchanged.push(link);
 		return changed.length ? "updated" : "unchanged";
 	}
 	if (previous?.etag === remote.etag || writesLeft === 0) {
@@ -477,7 +492,7 @@ function knownUpdates(pending: Linked[]) {
 			baseline_json,
 			questionId: question?.id ?? null,
 			kind: question?.kind ?? null,
-			payload_json: question?.payload_json ?? null,
+			payload_json: question ? withoutContributors(question.payload_json) : null,
 			resolution_json: question?.resolution_json ?? null,
 		});
 	return known;
@@ -674,8 +689,12 @@ async function updateBatch(
 					)
 				)
 					return;
+				const members = await linkedGroups(
+					tx,
+					confirmed.map(({ saved }) => saved.resource_name),
+				);
 				for (const { item, saved } of confirmed)
-					await recordLateUpdate(tx, ctx.masterKey, at, item, saved, item.changed);
+					await recordLateUpdate(tx, ctx.masterKey, at, item, saved, item.changed, members);
 			});
 			result.updated += confirmed.length;
 			for (const { saved } of confirmed) sending.delete(saved.person_id);
@@ -761,7 +780,11 @@ export function sendFailure(result: GoogleResult, count: number, error: unknown)
 
 // A merged person's own link stays dormant until undo. A survivor may have
 // inherited another link during the request. Never replace that link.
-async function insertCreatedLinks(tx: Db, links: GoogleLinkTable[]) {
+async function insertCreatedLinks(
+	tx: Db,
+	links: GoogleLinkTable[],
+	dispatched: Map<string, string[]>,
+) {
 	if (!links.length) return 0;
 	const people = await tx
 		.selectFrom("person")
@@ -775,6 +798,15 @@ async function insertCreatedLinks(tx: Db, links: GoogleLinkTable[]) {
 		.execute();
 	const existing = new Map(people.map((row) => [row.id, row.resource_name]));
 	const insert = links.filter((link) => existing.get(link.person_id) === null);
+	const members = await mergedGroups(
+		tx,
+		insert.map((link) => link.person_id),
+	);
+	for (const link of insert)
+		link.baseline_json = stamp(
+			link.baseline_json,
+			union(dispatched.get(link.person_id), members.get(link.person_id)),
+		);
 	for (const rows of chunk(insert, 120)) await tx.insertInto("google_link").values(rows).execute();
 	// A previous attempt may have committed despite losing its reply.
 	return (
@@ -841,11 +873,15 @@ async function createBatch(
 	});
 	// Google has no idempotency key for creates. If the process dies after Google commits,
 	// a resumed or daily job must not automatically repeat a batch whose outcome is unknown.
-	const staged = await writeRun(ctx, linkEmail, () => ({
-		linkEmail,
-		last: result,
-		pending: items.length,
-	}));
+	let dispatched = new Map<string, string[]>();
+	const staged = await writeRun(ctx, linkEmail, async (tx) => {
+		await currentGoogleLease()?.verify(tx);
+		dispatched = await mergedGroups(
+			tx,
+			items.map((item) => item.id),
+		);
+		return { linkEmail, last: result, pending: items.length };
+	});
 	if (!staged) return null;
 	const dispatch = { dispatched: false };
 	let created: Awaited<ReturnType<Api["create"]>>;
@@ -882,7 +918,7 @@ async function createBatch(
 					links.length && lease && !(await lease.owns(tx))
 						? await lateCreates(tx, ctx.masterKey, links, transfers)
 						: links;
-				const linked = await insertCreatedLinks(tx, accepted);
+				const linked = await insertCreatedLinks(tx, accepted, dispatched);
 				const failed = items.length - linked;
 				const last: GoogleResult = failure ?? {
 					...result,
@@ -1389,7 +1425,16 @@ async function deferReview(review: ContactReview) {
 		await updateReviewRow(
 			tx,
 			current,
-			{ payload_json: JSON.stringify({ ...payload, deferred: true }) },
+			{
+				payload_json: JSON.stringify({
+					...payload,
+					deferred: true,
+					contributors: await questionGroup(tx, {
+						personId: review.mapped.id,
+						subjectKey: current.subject_key,
+					}),
+				}),
+			},
 			review.stale,
 		);
 	});

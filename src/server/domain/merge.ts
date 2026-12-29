@@ -88,6 +88,7 @@ import {
 	restoreReviews,
 	reviewPayload,
 	updateReviewRow,
+	withoutContributors,
 } from "./review.ts";
 import { reconcilePairs } from "./review-pairs.ts";
 import { defaultRegion, readSetting, writeSetting } from "./settings.ts";
@@ -782,6 +783,7 @@ async function googleReviewState(
 	const link = await linkFor(personId);
 	if (!link) return null;
 	const hash = createHash("sha256");
+	link.baseline_json = withoutContributors(link.baseline_json);
 	if (row.kind === "google_merged") {
 		const payload = reviewPayload(row, "google_merged");
 		const extra = await linkFor(payload.mergedId);

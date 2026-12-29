@@ -195,6 +195,7 @@ it("shows an empty local side when Google already removed the pending number and
 	const { hash, etag } = payload;
 	const updateTime = remote.metadata.sources[0]?.updateTime;
 	expect(payload).toEqual({
+		contributors: [keeper, source].sort(),
 		resourceName: name,
 		etag: remote.etag,
 		hash: expect.any(String),
@@ -480,6 +481,7 @@ it.each(["TEXT_PLAIN", "TEXT_HTML", "empty"])(
 		expect.assert(open[0]);
 		const payload = reviewPayload(open[0], "google_merged");
 		expect(payload).toEqual({
+			contributors: [keeper, source].sort(),
 			mergedId: source,
 			mergedName: meiching.latin,
 			linkedResourceName: name,
@@ -859,8 +861,16 @@ it("keeps a declined move with an empty restored employer map and asks before ad
 
 async function checkHistory(keeper: string, source: string, ...values: string[]) {
 	const { baseline_json } = await link(keeper);
-	const reviews = JSON.stringify(await questions());
-	for (const value of [source, meiching.latin, ...values]) {
+	const rows = await questions();
+	// Only the private contributor lists can still name the source.
+	const withoutList = (json: string) =>
+		JSON.stringify({ ...JSON.parse(json), contributors: undefined });
+	expect(withoutList(baseline_json)).not.toContain(source);
+	expect(
+		JSON.stringify(rows.map((row) => ({ ...row, payload_json: withoutList(row.payload_json) }))),
+	).not.toContain(source);
+	const reviews = JSON.stringify(rows);
+	for (const value of [meiching.latin, ...values]) {
 		expect(baseline_json).not.toContain(value);
 		expect(reviews).not.toContain(value);
 	}

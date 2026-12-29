@@ -4,7 +4,8 @@ import { type ReviewPayloads, reviewPayloadSchemas, reviewSubject } from "../../
 import { GOOGLE_CONTACT_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { Db, GoogleLinkTable, ReviewItemTable } from "../db/schema.ts";
 import { chunk, inChunks } from "../db/util.ts";
-import { closeReviewItems, type NewReviewItem } from "../domain/review.ts";
+import { closeReviewItems, type NewReviewItem, withoutContributors } from "../domain/review.ts";
+import { linkedGroups, mergedGroups, questionGroups, stamp } from "./contributors.ts";
 import { currentGoogleLease } from "./lease.ts";
 import { hasSharedLinks, moveReservations } from "./links.ts";
 
@@ -39,7 +40,12 @@ export async function readUpdateState(db: Db, names: string[]) {
 			.execute(),
 	);
 	if (lease && (!rows.length || rows.some((row) => !row.held))) await lease.verify(db);
-	return new Map(rows.map(({ held: _held, ...row }) => [row.resource_name, row]));
+	return new Map(
+		rows.map(({ held: _held, ...row }) => [
+			row.resource_name,
+			{ ...row, payload_json: row.payload_json && withoutContributors(row.payload_json) },
+		]),
+	);
 }
 
 export type UpdateState = Awaited<ReturnType<typeof readUpdateState>>;
@@ -56,8 +62,13 @@ export async function confirmUpdates(tx: Db, at: string, updates: Confirmation[]
 	const lease = currentGoogleLease();
 	for (const part of chunk(updates, 300)) {
 		const owners = new Map(part.map((row) => [row.resource_name, row.person_id]));
+		const members = await linkedGroups(
+			tx,
+			part.map((row) => row.resource_name),
+		);
 		const values = part.map(
-			(row) => sql`(${row.resource_name}, ${row.etag}, ${row.baseline_json})`,
+			(row) =>
+				sql`(${row.resource_name}, ${row.etag}, ${stamp(row.baseline_json, members.get(row.resource_name))})`,
 		);
 		const saved = await tx
 			.with(
@@ -81,8 +92,7 @@ export async function confirmUpdates(tx: Db, at: string, updates: Confirmation[]
 			.where(lease?.held ?? sql<boolean>`true`)
 			.returning(["person_id", "resource_name"])
 			.execute();
-		// Fold ownership into the batch UPDATE so the common case still costs
-		// just two statements. An expired holder must reconcile separately.
+		// Check ownership in the batch UPDATE. An expired holder must reconcile separately.
 		if (!saved.length && lease && !(await lease.owns(tx))) return false;
 		const ids = saved
 			.filter((row) => owners.get(row.resource_name) === row.person_id)
@@ -98,9 +108,48 @@ export async function confirmUpdates(tx: Db, at: string, updates: Confirmation[]
 	return true;
 }
 
+// A merge can add someone without changing any field. In that case
+// leave the agreements, etag and sync time alone.
+async function stampUnchanged(tx: Db, links: GoogleLinkTable[]) {
+	const members = await mergedGroups(
+		tx,
+		links.map((link) => link.person_id),
+	);
+	const changes = links.flatMap(({ person_id, baseline_json }) => {
+		const group = members.get(person_id);
+		if (!group || group.length < 2) return [];
+		const next = stamp(baseline_json, group);
+		return next === baseline_json ? [] : [sql`(${person_id}, ${next})`];
+	});
+	for (const part of chunk(changes))
+		await tx
+			.with(
+				"changes(owner, baseline)",
+				() => sql<{ owner: string; baseline: string }>`(values ${sql.join(part)})`,
+			)
+			.updateTable("google_link")
+			.from("changes")
+			.set((eb) => ({ baseline_json: eb.ref("changes.baseline") }))
+			.whereRef("person_id", "=", "changes.owner")
+			.execute();
+}
+
 // Google questions always reopen. Preserve the id on refresh and the original
 // creation time only while the same question stays open (as in askReviewItem).
 async function reopen(tx: Db, questions: ReviewItemTable[]) {
+	const members = await questionGroups(
+		tx,
+		questions.flatMap((row) => {
+			if (!row.person_id || row.kind === "google_deleted") return [];
+			const sourceId =
+				row.kind === "google_merged" ? JSON.parse(row.payload_json).mergedId : row.person_id;
+			return [{ personId: row.person_id, subjectKey: row.subject_key, sourceId }];
+		}),
+	);
+	for (const row of questions) {
+		const group = members.get(row.subject_key);
+		if (group) row.payload_json = stamp(row.payload_json, group);
+	}
 	for (const part of chunk(questions, 90)) {
 		await tx
 			.insertInto("review_item")
@@ -138,6 +187,7 @@ export class UpdateWrites {
 	readonly protectedMerges: string[] = [];
 	readonly gone: string[] = [];
 	readonly confirmed: Confirmation[] = [];
+	readonly unchanged: GoogleLinkTable[] = [];
 	readonly failed: string[] = [];
 	readonly conflicts: string[] = [];
 	readonly deleted: string[] = [];
@@ -248,6 +298,7 @@ export class UpdateWrites {
 			for (const personId of chunk(ids))
 				await closeReviewItems(tx, at, { personId, kind }, "dismissed", { reason: "superseded" });
 		}
+		await stampUnchanged(tx, this.unchanged);
 		await reopen(tx, this.questions);
 		await confirmUpdates(tx, at, this.confirmed);
 		return reviewed;

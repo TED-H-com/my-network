@@ -158,6 +158,7 @@ export const googleDeletedSchema = z.object({
 	mergedWith: z.object({ personId: z.string(), resourceName: z.string() }).optional(),
 });
 export const googleMergedSchema = z.object({
+	contributors: z.array(z.string()).optional(),
 	mergedId: z.string(),
 	mergedName: z.string(),
 	linkedResourceName: z.string(),
@@ -186,6 +187,7 @@ export const googleOriginSchema = z.object({
 });
 export type GoogleOrigin = z.infer<typeof googleOriginSchema>;
 export const googleConflictSchema = z.object({
+	contributors: z.array(z.string()).optional(),
 	/** Ordered with change-log IDs, even when a refreshed question retains its ID. */
 	revision: z.string().optional(),
 	/** Field revisions on which this comparison was based, including after an answer. */
