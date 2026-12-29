@@ -1403,7 +1403,7 @@ test("multiple fronts create three drafts in selection order with only the share
 	const links = page.locator('main a[href^="/cards/"]');
 	await expect(links).toHaveCount(3);
 	expect(await links.evaluateAll((rows) => rows.map((row) => row.getAttribute("href")))).toEqual(
-		cards.map(({ id }) => `/cards/${id}`),
+		cards.map(({ id }) => `/cards/${id}?status=active`),
 	);
 	// The card wall presents newest first.
 	for (const [index, { id, status }] of cards.entries()) {
