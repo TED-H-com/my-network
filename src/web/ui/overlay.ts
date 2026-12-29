@@ -34,6 +34,7 @@ subscribeDialogs(() => {
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
 	const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+	// A responsive layout can hide the first or last Tab stop without disabling it.
 	return nodes.filter(
 		(node) => node.tabIndex >= 0 && !node.matches(":disabled") && isVisible(node),
 	);
@@ -150,6 +151,7 @@ export function useModalOverlay(
 
 		return () => {
 			cancelAnimationFrame(frame);
+			// A covered dialog must not reclaim focus if both panels unmount before the microtask.
 			const wasTop = topDialog()?.panel === panel;
 			unregister();
 			// Wait for React to remove the old panel and focus any new destination.
