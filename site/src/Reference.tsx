@@ -144,6 +144,10 @@ export function Reference(props: Locale) {
 								>
 									{t(c.apiReference)}
 								</a>
+								{" · "}
+								<a className="text-brand-700 underline" href={`${repo}/blob/main/${t(c.mcpPath)}`}>
+									{t(c.mcpReference)}
+								</a>
 							</p>
 							<Snippet title="MCP · HTTP" text={mcp} t={t} />
 						</div>
