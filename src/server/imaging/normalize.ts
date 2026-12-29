@@ -11,7 +11,7 @@ export interface EncodedImage {
 /** Longest side kept for a stored photo. Enough for small print on a card, small enough to upload. */
 const MAX_STORED_SIDE = 4096;
 /** Decoding refuses anything larger, which bounds memory on a hostile upload. */
-const MAX_INPUT_PIXELS = 80_000_000;
+export const MAX_INPUT_PIXELS = 80_000_000;
 
 function decode(input: Uint8Array): Sharp {
 	return sharp(input, { failOn: "error", limitInputPixels: MAX_INPUT_PIXELS });
@@ -87,6 +87,19 @@ export async function toModelImage(input: Uint8Array): Promise<EncodedImage> {
 			.jpeg({ quality: 88 })
 			.toBuffer({ resolveWithObject: true });
 		return { bytes: data, mime: "image/jpeg", width: info.width, height: info.height };
+	} catch (error) {
+		throw unsupported(error);
+	}
+}
+
+/** Inspect the source orientation before applying it. A metadata probe alone
+ * would accept a readable header followed by a broken pixel stream. */
+export async function inspectPhoto(input: Uint8Array) {
+	try {
+		const { format, orientation } = await decode(input).metadata();
+		if (format !== "jpeg" && format !== "png" && format !== "webp") throw unsupported(format);
+		await makeThumbnail(input);
+		return orientation ?? 1;
 	} catch (error) {
 		throw unsupported(error);
 	}

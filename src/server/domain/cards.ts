@@ -90,6 +90,7 @@ export type NewCard = CardSummary & {
 };
 
 export interface CardWithDraftInput extends NewCardInput {
+	creationFacts?: { walletContentDigest: string };
 	draft: CardDraft;
 	/** Fractions of each upright, normalized original. */
 	corners?: Partial<Record<CardSide, Quad | undefined>>;
@@ -177,7 +178,7 @@ async function assertIntroducer(
 	}
 }
 
-async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<string | null> {
+export async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<string | null> {
 	const row = await db
 		.selectFrom("capture_key")
 		.leftJoin("card", "card.client_key", "capture_key.client_key")
@@ -225,6 +226,7 @@ export async function createCardWithDraft(
 	}
 	return insertCard(ctx, input, actor, {
 		json: JSON.stringify(draft),
+		creationFacts: input.creationFacts,
 		corners: corners.data,
 		cropped: input.cropped ?? {},
 	});
@@ -236,6 +238,7 @@ async function insertCard(
 	actor: string,
 	supplied: {
 		json: string;
+		creationFacts: CardWithDraftInput["creationFacts"];
 		corners: NonNullable<CardWithDraftInput["corners"]>;
 		cropped: Partial<Record<CardSide, Uint8Array>>;
 	} | null,
@@ -311,7 +314,11 @@ async function insertCard(
 				entityType: "card",
 				entityId: cardId,
 				action: "create",
-				after: { sides: sides.map((side) => side.side), portrait: portrait !== null },
+				after: {
+					...supplied?.creationFacts,
+					sides: sides.map((side) => side.side),
+					portrait: portrait !== null,
+				},
 			});
 			await enqueuePrepare(tx, at, cardId, 0);
 			// Read here, not after the job is announced: the answer is the card as it was captured,

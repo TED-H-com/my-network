@@ -34,6 +34,7 @@ import { registerSearchRoutes } from "./routes/search.ts";
 import { registerSessionRoutes } from "./routes/session.ts";
 import { registerSettingsRoutes } from "./routes/settings.ts";
 import { registerTagsRoutes } from "./routes/tags.ts";
+import { registerWalletRoutes } from "./routes/wallet.ts";
 import { securityHeaders } from "./security.ts";
 import { webClient } from "./static.ts";
 
@@ -66,7 +67,12 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	app.use("/api/*", (c, next) => {
 		const { method, path } = c.req;
 		if (method === "POST") {
-			if (path === "/api/backup/restore" || path === "/api/backup/inspect") return next();
+			if (
+				path === "/api/backup/restore" ||
+				path === "/api/backup/inspect" ||
+				path === "/api/import/wallet/preview"
+			)
+				return next();
 			if (isPublicRoute(method, path)) {
 				if (Number(c.req.header("content-length")) > publicMax) return tooLarge(publicMax);
 				// Select the smaller limit before Hono buffers a chunked body.
@@ -103,6 +109,7 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	registerPrintRoutes(app, ctx);
 	registerBackupRoutes(app, ctx);
 	registerImportRoutes(app, ctx);
+	registerWalletRoutes(app, ctx);
 	registerGoogleRoutes(app, ctx);
 
 	registerCardRoutes(app, ctx);

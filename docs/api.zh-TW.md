@@ -44,7 +44,7 @@
 - 500 `internal`、502 `upstream_failed`、503 `busy`、504 `upstream_timeout`
 - 400 格式驗證錯誤的 `details.issues` 會列出 `path` 和 `message`。收到 409 時，重試前請先查看錯誤代碼及可能附上的原因。
 - 已通過授權的 MCP GET 或 DELETE 會收到 405，附有 `Allow: POST`。
-- 413 可能附上 `details.maxBytes`。公開的 POST 上限為 16 KiB。一般請求（含 MCP）的本文上限由 `MYNETWORK_MAX_UPLOAD_MB` 設定（預設 25 MiB）。MCP 另有傳輸層限制。備份上傳有獨立的上限。
+- 413 可能附上 `details.maxBytes`。公開的 POST 上限為 16 KiB。一般請求（含 MCP）的本文上限由 `MYNETWORK_MAX_UPLOAD_MB` 設定（預設 25 MiB）。MCP 另有傳輸層限制。備份上傳和名片快手預覽各有獨立的上限。
 - 415 表示不支援該媒體類型。名片影像、照片及匯入檔案請用 `multipart/form-data` 上傳。
 - 429 `rate_limited` 和 503 `busy` 的 `details.retryAfterSeconds` 為數字時會附上 `Retry-After`。收到 `quota_exceeded` 時請勿依賴此標頭。
 - 中止 AI 搜尋、單一聯絡人的標籤建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
@@ -369,6 +369,52 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 套用時請原樣傳回 `fileSha256`，並使用相同的檔案和編碼。若與預覽不符，即使聯絡人超過 20,000 位，也會回傳 409。上傳大小仍有限制。請將最多 20,000 筆決定的陣列轉成 JSON 字串填入 `decisions`。
 - 每筆決定須有不重複的正整數 `position` 和 `action`（`skip`、`new` 或 `merge`）。未指定的項次會略過。合併須加上 `personId`。
 - `new` 和 `merge` 可另傳 `organizationIds?`，按預覽中的身分順序排列（最多 100 個 ID，填 `null` 表示依名稱比對）。報告含 `created`、`merged`、`skipped`、`failed` 和選填的 `notices`。
+
+### 預覽名片快手備份
+
+| 方法 | 路徑 | 權限 | 用途 |
+|---|---|---|---|
+| POST | `/api/import/wallet/preview` | write | 以 multipart 表單的 `file` 欄位上傳一個副檔名為 .zip 或 .json 的檔案，暫存後回傳第一頁。 |
+| GET | `/api/import/wallet/:token/rows` | write | 傳入 `digest` 和選填的 `cursor`，每頁最多讀取 100 筆。 |
+| GET | `/api/import/wallet/:token/rows/:position/picture` | write | 傳入 `digest` 取得已移除中繼資料、最長邊不超過 480 像素的 WebP 縮圖。 |
+| POST | `/api/import/wallet/:token/apply` | write | 傳入 `digest` 及 JSON 格式的決定，開始匯入（202，回傳狀態）。 |
+| GET | `/api/import/wallet/:token/apply` | write | 傳入 `digest` 讀取進度與結果（200）。 |
+| DELETE | `/api/import/wallet/:token/apply` | write | 傳入 `digest`，在處理完目前這筆後停止並回傳狀態（200，可重複呼叫）。 |
+| DELETE | `/api/import/wallet/:token` | write | 傳入 `digest` 取消預覽並移除暫存檔（204）。 |
+
+- 預覽在本機執行，不使用 AI、不對外查詢，也不變更名片或聯絡人。每一卷可單獨預覽。ZIP 以 `data.json` 為準，忽略 vCard 和縮圖。
+- 回應包含隨機產生的 `token`、檔案的 SHA-256 摘要 `digest`、`summary`、各分類的名片數 `categories`、未知欄位的出現次數 `notImported`、略過的檔案數 `ignoredCount`、最多 100 個略過的檔名 `ignored`、`rows` 和 `nextCursor`（最後一頁為 null）。後續每次請求都要在查詢參數傳入摘要。用回傳的游標讀下一頁，圖片項次從 1 開始。含預覽資料的回應都設定 `Cache-Control: no-store`。
+- 每筆包含草稿、備註、分類名稱、建立日期、圖片有無與角點比例、候選聯絡人、檔案內可能重複的項次、超限欄位的長度、`identity` 和 `content` 摘要，以及 `status`（`new`、`alreadyHere`、`deleted`）。兩個摘要都是不加金鑰的 SHA-256，在每個安裝上相同，因此還原備份後仍認得匯入過的項目。`identity` 取自建立時間與正面圖片（缺少其中之一時以欄位代替圖片），`content` 涵蓋欄位與兩張圖片。已存在的名片以 `contentMatch` 表示內容相同（`same`）、不同（`different`）或未儲存來源摘要而無法判斷（`unknown`）。`contactOnly` 只能匯入為聯絡人或略過。摘要列出未匯入的郵件草稿數及曾增強的圖片數，不套用原應用程式的增強濾鏡。
+- POST 預設不填收到日期、不加標籤。查詢參數設 `useCreationDate=1` 可用安裝環境時區換算的建立日期。可重複傳入 `category` 選取分類名稱，或設 `allCategories=1` 將所有分類列為自訂標籤建議。若 `requiresNoteChoice` 為真，請指定 `longNotes=omitBackground` 省略背景資料，或以 `longNotes=skip` 略過，再次預覽。僅影響備註超限的項目，沒有預設選項，也不會截斷內容。
+- POST 和每次讀取資料列的 GET 都會回傳最新的全檔 `summary`。伺服器在同一份唯讀快照中，為當頁比對使用中的聯絡人，查詢目前的姓名、主要身分與比對原因，並為全檔查詢拍攝識別碼、名片 ID 和建立紀錄。檔案內可能重複的資料可在其他頁。永久刪除後，聯絡人不再出現在後續比對結果中，保留拍攝識別碼的名片標示為 `deleted`，`cardId` 和 `contentMatch` 都是 null。暫存不保留資料庫比對結果。縮圖一律取自上傳檔案。
+- 新檔案和第一頁回應準備好前，原本的權杖、摘要和檔案仍可使用。切換前失敗或取消，只會移除新檔案。已開始讀取的圖片可在切換後讀完。DELETE、閒置 60 分鐘或重新啟動會清除預覽。所有路由都需要擁有者工作階段或可寫入的權杖（唯讀權杖回傳 403）。
+- multipart 請求不可超過 700 MiB 和 `MYNETWORK_MAX_RESTORE_MB` 中較小的上限（413）。ZIP 最多 20,010 個項目，檔名合計最多 8 MiB，解壓縮後含解碼的內嵌圖片合計最多 1 GiB，整體壓縮比最多 100 倍。UTF-8 JSON 最多 64 MiB、5,000 張名片和 1,000,000 個結構符號（字串外的左中括號、左大括號和逗號）。各卡片的分類字串分割後、去除空白前，非空片段合計最多 1,000,000 個。每張 JPEG、PNG 或 WebP 均不可超過 `MYNETWORK_MAX_UPLOAD_MB` 和 8,000 萬像素。
+- 無法匯入的資料列會有 `canImport: false` 和 `reason`，並計入 `summary.blocked` 一次。原因為 `wallet_empty_contact`（沒有圖片，整理後也沒有姓名、組織或聯絡方式）、`wallet_corners`（裁切角點無效）或 `wallet_field_limit`（`problems` 列出欄位、原因、實際長度或項目數與上限）。其他資料列仍可使用。
+- `warnings` 每一項都有 `reason`。`wallet_date` 表示換算後的當地日期未通過驗證，保留原始時間，兩個日期欄位都為 null，仍可匯入。`wallet_orientation` 表示使用整張原圖，`wallet_cropped_only` 表示只有裁切圖，`wallet_long_note` 列出套用選項前的完整備註長度與上限。組合出的姓名在 `draft.uncertain` 標示 `@wallet_name_order`，無法確定位置的部分會加上標示，保留在來源備註。
+
+預覽失敗時，`error.details.reason` 會說明原因。上限使用 `limit`（上傳位元組數用 `maxBytes`），有實際總量時以 `size` 或 `count` 表示。
+
+- 400 包含 `wallet_options`、`wallet_cursor`、`wallet_position` 或 `wallet_cancelled`。表單錯誤為 `wallet_form_boundary`、`wallet_form_missing`（無本文）、`wallet_form_disposition`、`wallet_form_headers`、`wallet_form_multiple`、`wallet_form_body` 或 `wallet_form_incomplete`（檔案欄位缺漏或不完整）。
+- 400 包含其他應用程式（`wallet_app`）、版本高於 4（`wallet_version`）、UTF-8 或格式有誤（`wallet_shape`），或同一個 JSON 物件有重複欄位名稱，即使值相同也會拒絕（`wallet_duplicate_member`）。找不到指定圖片為 `wallet_reference`，圖片摘要變更為 `wallet_picture_changed`。
+- 400 包含內容超限（`wallet_cards`、`wallet_json_size`、`wallet_structure`、`wallet_categories`、`wallet_picture_size`、`wallet_expanded`）或 ZIP 超限（`wallet_zip_entries`、`wallet_zip_names`、`wallet_zip_expanded`、`wallet_zip_ratio`）。
+- 400 包含 ZIP 無法讀取（`wallet_zip_damaged`）、找不到資料檔或有多份（`wallet_zip_manifest`）、資料夾不一致（`wallet_zip_folder`）、不安全的路徑或連結（`wallet_zip_path`）、重複或不支援的項目（`wallet_zip_entry`）、標頭不一致（`wallet_zip_header`）、校驗碼或大小不符（`wallet_zip_checksum`）或壓縮大小合計有誤（`wallet_zip_compressed`）。
+- 404 表示找不到預覽、已過期、權杖或摘要不符（`wallet_missing`），或沒有圖片（`wallet_no_picture`）。另一份檔案上傳中或清理中回傳 409（`wallet_busy`）。上傳超限回傳 413（`wallet_upload_size`）。未用多部分表單（`wallet_multipart`）、副檔名不符（`wallet_extension`）、圖片無法讀取、格式不支援或像素超限（`wallet_image`）回傳 415。同時讀取超過四張圖片回傳 429（`wallet_readers`）。
+
+#### 匯入預覽的資料
+
+三種請求都要帶 `?digest=…`，並使用擁有者工作階段或寫入權杖。唯讀權杖會收到 403。
+以下範例將第 2 筆留在「名片」、略過第 3 筆，其他資料依當下的建議處理。
+
+```json
+{"rest":"suggested","decisions":[{"position":2,"action":"draft"},{"position":3,"action":"skip"}]}
+```
+
+- 兩個欄位都必填。用 `rest: "skip"` 略過所有未列出的資料。每項決定都要有從 1 開始、不重複的 `position` 及 `action`。兩種資料都可選 `skip` 或明確指定 `new`（即使可能相符也另建聯絡人）。有圖片時，`new` 會儲存並確認名片，將不確定的欄位列入待確認事項。`draft` 則保留名片與欄位，等你確認。匯入不會將名片連到現有聯絡人、不會更新現有名片（即使 `contentMatch` 為 `different`），也不會請 AI 辨識。
+- 沒有圖片時，`new` 只新增聯絡人。只有這類資料可以用 `merge`，且必須指定 `personId`。這兩種操作都可依身分順序傳入 `organizationIds`（最多 100 個 UUIDv7 識別碼，null 表示依名稱比對）。和一般聯絡人匯入一樣，合併只加入聯絡人還沒有的備註行，重複合併不會再加一次。合併後的資料必須符合編輯上限。沒有圖片的紀錄沒有拍攝識別碼，日後只能靠一般聯絡人比對辨認。
+- 預覽每筆的 `suggested` 是當下的建議。若 `duplicatePosition` 指向前面的資料，也算可能相符。匯入採用 `rest: "suggested"` 時，依檔案順序逐筆重新比對當時有效的聯絡人，包含前面剛儲存的資料。沒有相符時用 `new`。可能相符時，有圖片就用 `draft`，沒有圖片就列為 `undecided`，不寫入資料。可另送請求明確指定決定，並設 `rest: "skip"`。整理後缺少姓名、組織和聯絡方式的名片只能存為草稿。無法匯入、長備註選擇略過、已存在或已刪除的資料，建議值為 null，無論指定什麼都會略過。名片備註上限 4,000 字，聯絡人備註上限 20,000 字。
+- 寫入前會先檢查整份請求。400 回傳 `error.details.reason`，個別決定有誤時另附 `position`（無法取得時為 null）。原因有 `wallet_request`（JSON、rest 或決定陣列有誤）、`wallet_decisions`（超過 5,000 筆）、`wallet_decision`（格式、操作、正整數列號、UUIDv7 識別碼或組織清單有誤，或未指定合併對象）、`wallet_decision_position`（超出檔案範圍或重複）、`wallet_contact_draft`、`wallet_card_merge`、`wallet_card_organizations`、`wallet_empty_card`（缺少可辨識資料卻指定新增）。找不到預覽或權杖、摘要不符時回傳 404 `wallet_missing`。409 包含尚未選擇長備註處理方式（`wallet_note_choice`）、正在更換預覽或關閉伺服器（`wallet_busy`）、匯入中又要求開始匯入、上傳替代檔案或刪除預覽（`wallet_applying`）。
+- 狀態包含 `state`（`idle`、`running`、`cancelling`、`done` 或 `cancelled`）、`total`、`processed` 及 `counts`。計數包含 `cardsWithContact`、`cardsWaiting`、`contactsCreated`、`contactsMerged`、`undecided`、`failed`，以及按原因分類的 `skipped`（`decision`、`already_here`、`deleted`、`blocked`、`long_note`）。最外層的三份清單各列前 200 筆，計數仍包含全部。各筆都有 `position`。`waiting` 另附 `cardId`，`undecided` 只有列號，`failed` 另附 `reason`、`message`，若確認失敗還會附已存草稿的 `cardId`。圖片內容變更時會列為 `wallet_picture_changed`。單筆失敗仍會繼續匯入後面的資料。
+- 關閉瀏覽器不會停止匯入。匯入時仍可讀取資料列和圖片，預覽也不會過期。要求停止或關閉伺服器時會先完成目前這筆。報告會保留到下次匯入或預覽結束。重新啟動後可再上傳同一份檔案繼續，已儲存的名片會顯示為 `alreadyHere`。
 
 ## 匯出
 

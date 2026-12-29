@@ -128,6 +128,13 @@ describe("the contact list and keyword search", () => {
 			expect(await names({ q })).toEqual(["Kite Tester"]);
 	});
 
+	it("refuses a person whose name and contact detail are blank after cleaning", async () => {
+		await expect(
+			add(person({ latin: "  " }, { contacts: [contact("email", "  ")] })),
+		).rejects.toThrow(/A person needs/);
+		expect(await names()).toEqual([]);
+	});
+
 	it("sorts dates in opposite directions, breaking ties by name and leaving missing dates last", async () => {
 		const rows = [
 			["Zen", null],

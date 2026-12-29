@@ -260,7 +260,10 @@ export function requireAuth(ctx: AppContext, trusted: BlockList): MiddlewareHand
 			throw loginRequired();
 		}
 
-		if (!SAFE_METHODS.has(method)) {
+		if (
+			!SAFE_METHODS.has(method) ||
+			(principal.kind === "token" && path.startsWith("/api/import/wallet/"))
+		) {
 			if (principal.kind === "session") {
 				if (!isSameOrigin(c, ctx, requestOrigin(c, trusted))) {
 					throw crossSite();
