@@ -18,7 +18,7 @@ import { organizationDetailSchema, personDetailSchema } from "../../src/shared/m
 import { cardContact, draftIdentity, draft as makeDraft } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { contact, identity, person } from "../helpers/people.ts";
-import { liveRecords, recordLiveRegions } from "./support/a11y.ts";
+import { liveRecords, recordLiveRegions, setUiLanguage } from "./support/a11y.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { holdReply } from "./support/holdReply.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -922,20 +922,52 @@ test("organization undo explains why the keeper needs a name", async ({
 	await layout(page);
 });
 
-for (const language of ["en", "zh-TW"]) {
+test("a retry started without focus on Reload latest leaves focus where the owner put it", async ({
+	page,
+	installation: { api },
+}) => {
+	const { first } = await duplicates(api);
+	await page.clock.install();
+	await page.route(`**/api/people/${first.id}`, () => {});
+	await page.goto("/review?kind=duplicate_person");
+	const article = page.getByRole("article");
+	await expect(article.getByRole("status")).toHaveText("聯絡人詳情 · 載入中…");
+	await page.clock.fastForward(120_000);
+	const retry = article.getByRole("button", { name: "重新載入最新資料", exact: true });
+	await expect(retry).toBeVisible();
+	const filter = page.getByRole("combobox");
+	await filter.focus();
+	// Assistive technology can activate a control without focusing it.
+	await retry.evaluate((node: HTMLButtonElement) => node.click());
+	await expect(retry).toHaveCount(0);
+	await expect(filter).toBeFocused();
+});
+
+for (const language of ["en", "zh-TW"] as const) {
 	const en = language === "en";
 	const merge = en ? "Merge" : "合併";
 	const different = en ? "Different people" : "不是同一人";
 	const dismiss = en ? "Dismiss" : "略過並關閉";
+	const reload = en ? "Reload latest" : "重新載入最新資料";
+	const loading = en ? "Contact details · Loading…" : "聯絡人詳情 · 載入中…";
 
 	test(`Review announces a pending pair once and lets the owner retry a stalled contact in ${language}`, async ({
 		page,
 		installation: { api },
 	}) => {
 		const { first, second } = await duplicates(api);
-		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await setUiLanguage(page, language);
 		await recordLiveRegions(page);
 		await page.clock.install();
+		// Let Review mount, then freeze time before it receives the pair.
+		await page.route(
+			"**/api/review?*",
+			async (route) => {
+				await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+				await route.continue();
+			},
+			{ times: 1 },
+		);
 		await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
 		const path = `/api/people/${second.id}`;
 		const reads: Route[] = [];
@@ -947,18 +979,24 @@ for (const language of ["en", "zh-TW"]) {
 		const actions = [merge, different, dismiss].map((name) =>
 			article.getByRole("button", { name, exact: true }),
 		);
-		const retry = article.getByRole("button", {
-			name: en ? "Reload latest" : "重新載入最新資料",
-			exact: true,
-		});
+		const retry = article.getByRole("button", { name: reload, exact: true });
 		const status = article.getByRole("status");
-		const loading = en ? "Contact details · Loading…" : "聯絡人詳情 · 載入中…";
-		await expect(article.locator(`a[href="/people/${first.id}"]`)).toBeVisible();
+		const heading = article.getByRole("heading", { level: 2 });
+		// Flush query notifications without advancing the pair's clock.
+		await expect
+			.poll(async () => {
+				await page.clock.runFor(0);
+				return article.locator(`a[href="/people/${first.id}"]`).isVisible();
+			})
+			.toBe(true);
 		await expect.poll(() => reads.length).toBe(1);
 		await expect(status).toHaveText(loading);
 		await expect(retry).toHaveCount(0);
 		for (const action of actions) await expect(action).toBeDisabled();
-		await page.clock.fastForward(120_000);
+		await page.clock.fastForward(119_999);
+		await expect(status).toHaveText(loading);
+		await expect(retry).toHaveCount(0);
+		await page.clock.runFor(1);
 		await expect(status).toHaveText(
 			en
 				? "Contact details are taking longer than usual. You can wait or reload."
@@ -968,6 +1006,7 @@ for (const language of ["en", "zh-TW"]) {
 			{ kind: "changed", role: "status" },
 		]);
 		await expect(retry).toBeVisible();
+		await page.clock.resume();
 		await expect(article.locator(".animate-pulse[aria-hidden=true]")).toHaveCount(1);
 		for (const action of actions) await expect(action).toBeDisabled();
 		await layout(page);
@@ -981,6 +1020,7 @@ for (const language of ["en", "zh-TW"]) {
 		expect(saved.ok(), await saved.text()).toBeTruthy();
 		await retry.click();
 		await expect.poll(() => reads.length).toBe(2);
+		await expect(heading).not.toBeFocused();
 		await expect(status).toHaveText(loading);
 		await expect(retry).toHaveCount(0);
 		for (const action of actions) await expect(action).toBeDisabled();
@@ -996,6 +1036,46 @@ for (const language of ["en", "zh-TW"]) {
 		await expect(status).toHaveCount(0);
 		await expect(retry).toHaveCount(0);
 		for (const action of actions) await expect(action).toBeEnabled();
+		await expect(heading).not.toBeFocused();
+	});
+
+	test(`Review keeps keyboard focus in the question while retrying a stalled pair in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		const { first, second } = await duplicates(api);
+		await setUiLanguage(page, language);
+		await recordLiveRegions(page);
+		await page.clock.install();
+		const reads: Route[] = [];
+		for (const person of [first, second])
+			await page.route(`**/api/people/${person.id}`, (route) => {
+				reads.push(route);
+			});
+		await page.goto("/review?kind=duplicate_person");
+		const article = page.getByRole("article");
+		const status = article.getByRole("status");
+		const heading = article.getByRole("heading", { level: 2 });
+		await expect.poll(() => reads.length).toBe(2);
+		await expect(status).toHaveText(loading);
+		await page.clock.fastForward(60_000);
+		await reads[0]?.continue();
+		await expect(article.locator('a[href^="/people/"]')).toBeVisible();
+		await page.clock.fastForward(60_000);
+		const retry = button(page, reload);
+		await expect(retry).toBeVisible();
+		expect((await liveRecords(page)).filter((record) => record.text === loading)).toHaveLength(1);
+
+		await retry.press("Enter");
+		await expect.poll(() => reads.length).toBe(4);
+		await expect(status).toHaveText(loading);
+		expect((await liveRecords(page)).filter((record) => record.text === loading)).toHaveLength(2);
+		await expect(heading).toBeFocused();
+		await reads[2]?.continue();
+		await reads[3]?.continue();
+		await expect(button(page, different)).toBeEnabled();
+		await expect(status).toHaveCount(0);
+		await expect(heading).toBeFocused();
 	});
 
 	test(`Review disables Merge, Different and Dismiss until both details match after a redirect and undo in ${language}`, async ({

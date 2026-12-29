@@ -263,7 +263,11 @@ function PairStatus({
 				<Button
 					variant="ghost"
 					size="sm"
-					onClick={() => {
+					onClick={(event) => {
+						// A keyboard press loses its place when the button disappears, so hand focus to the
+						// question now. Nothing is scheduled: a later response must never move focus.
+						if (event.detail === 0 && document.activeElement === event.currentTarget)
+							event.currentTarget.closest("article")?.querySelector("h2")?.focus();
 						setSlow(false);
 						reload();
 					}}
