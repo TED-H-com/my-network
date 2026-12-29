@@ -1,7 +1,9 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { googleLeaseFixture } from "../../../test/helpers/google-lease.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { editFromDetail } from "../../shared/edit.ts";
+import { newId } from "../../shared/ids.ts";
+import * as changelog from "../domain/changelog.ts";
 import { deletePerson } from "../domain/lifecycle.ts";
 import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
@@ -210,7 +212,7 @@ async function firstMergedUpdate(returned = false) {
 		expect(await receive()).toMatchObject({ changed: 1 });
 		return reviewPayload((await conflict()).row, "google_conflict");
 	}
-	return { survivor, name, eraseDuringSend, editedNote };
+	return { survivor, name, source, other, keeper, eraseDuringSend, editedNote };
 }
 
 it.each([false, true])(
@@ -301,4 +303,193 @@ it("masks a copied phrase when the first link is created after undo and deletion
 	expect(payload.mine.notes).toBe(ownNote);
 	expect(payload.google.notes).toBe("…");
 	expect(JSON.stringify(await questions())).not.toContain("orchid");
+});
+
+it.each([503, 412, 403, 200, 401])(
+	"retains a merged write when a lost reply is followed by HTTP %i",
+	async (status) => {
+		const { ctx, control } = fixture();
+		const { survivor, name, source, other } = await firstMergedUpdate(true);
+		control.google.loseNextUpdate = "500";
+		// A retry with the original etag can also return an unreadable item.
+		// Fail the subsequent lookup so it cannot confirm the earlier send.
+		control.enqueue(
+			{},
+			{},
+			{},
+			{ retryAfterSeconds: 0 },
+			{ status, retryAfterSeconds: 0 },
+			...(status === 401 ? [{}] : []),
+			...(status === 403 ? [] : [{ status: status === 503 ? 503 : 403 }]),
+		);
+		await send();
+		expect(
+			control.requests.filter((r) => r.path === updatePath).map((r) => r.responseStatus),
+		).toEqual([500, status, ...(status === 503 ? [503] : status === 401 ? [403] : [])]);
+		expect(JSON.stringify(control.google.contacts.get(name))).toContain(copiedNote);
+		await undoMergePeople(ctx, source, "owner");
+		await deletePerson(ctx, other, { deleteCards: true }, "owner");
+		expect(JSON.parse((await link(survivor)).baseline_json)).not.toHaveProperty("mergedSend");
+		control.google.edit(name, biography("Confirm orchid delivery tomorrow"));
+		await receive();
+		const rows = JSON.stringify(await questions());
+		expect(rows).toContain("…");
+		expect(rows).not.toContain("orchid");
+	},
+);
+
+it("keeps the agreement for a late merged update when the local record is unchanged", async () => {
+	const { keeper } = await firstMergedUpdate();
+	await lateSend(keeper, false);
+	const saved = JSON.parse((await link(keeper)).baseline_json);
+	expect(saved.biographies.mine[0].value).toContain(copiedNote);
+	expect(saved.biographies.google).toEqual(saved.biographies.mine);
+	expect(saved).not.toHaveProperty("mergedSend");
+});
+
+it("confirms a late Review write with the identity assigned to a legacy link", async () => {
+	const { ctx, control } = fixture();
+	const { keeper, name } = await firstMergedUpdate();
+	const saved = JSON.parse((await link(keeper)).baseline_json);
+	delete saved.linkId;
+	await ctx.db
+		.updateTable("google_link")
+		.set({ baseline_json: JSON.stringify(saved) })
+		.where("person_id", "=", keeper)
+		.execute();
+	control.google.edit(name, biography("Remote note"));
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	const { row, answer } = await conflict();
+	control.enqueue({}, {}, {}, { hold: "request" });
+	const done = expect(
+		answerGoogle(ctx, row, { ...answer, decision: "send_mine" }),
+	).rejects.toMatchObject({ code: "conflict" });
+	const staged = await duringHold(updatePath, async () => {
+		const staged = await link(keeper);
+		await takeOver();
+		return staged;
+	});
+	await done;
+	const confirmed = await link(keeper);
+	expect(confirmed.etag).not.toEqual(staged.etag);
+	expect(linkIdentity(confirmed.baseline_json)).toEqual(linkIdentity(staged.baseline_json));
+	expect(JSON.parse(confirmed.baseline_json).biographies.mine[0].value).toContain(copiedNote);
+});
+
+it.each([false, true])(
+	"ignores an outstanding send older than the merge (returned %s)",
+	async (returned) => {
+		const { ctx } = fixture();
+		const owner = await add();
+		await send();
+		const saved = JSON.parse((await link(owner)).baseline_json);
+		saved.mergedSend = { written: saved.names.written, fields: ["biographies"], language: "en" };
+		await ctx.db
+			.updateTable("google_link")
+			.set({ baseline_json: JSON.stringify(saved) })
+			.where("person_id", "=", owner)
+			.execute();
+		const other = await add(person({ latin: "Mei Chen" }, { note: copiedNote }));
+		const source = returned ? owner : other;
+		await mergePeople(ctx, returned ? other : owner, source, "owner");
+		await undoMergePeople(ctx, source, "owner");
+		const undo = await ctx.db
+			.selectFrom("change_log")
+			.select("after_json")
+			.where("entity_type", "=", "merge")
+			.where("entity_id", "=", source)
+			.where("action", "=", "unmerge")
+			.executeTakeFirstOrThrow();
+		expect(JSON.parse(undo.after_json ?? "{}")).not.toHaveProperty(
+			returned ? "returnedGoogleLink" : "googleLinkId",
+		);
+		await deletePerson(ctx, other, { deleteCards: true }, "owner");
+		expect(JSON.parse((await link(owner)).baseline_json)).toEqual(saved);
+	},
+);
+
+it("does not stage contact details for a merged membership-only update", async () => {
+	const { ctx } = fixture();
+	const { keeper } = await firstMergedUpdate();
+	await send();
+	const before = JSON.parse((await link(keeper)).baseline_json);
+	await bulkTag(ctx, [keeper], { name: "客戶", category: "relationship" }, "add", "owner");
+	expect(await send()).toMatchObject({ updated: 1 });
+	const after = JSON.parse((await link(keeper)).baseline_json);
+	expect(after.memberships).not.toEqual(before.memberships);
+	expect(after.erased).toEqual(before.erased);
+});
+
+it("retains the merged send if a retry needs a refresh and the refresh is refused", async () => {
+	const { ctx, control } = fixture();
+	const { source, other, name } = await firstMergedUpdate(true);
+	control.google.loseNextUpdate = "500";
+	control.enqueue({}, {}, {}, { retryAfterSeconds: 0 }, { status: 401 }, { status: 403 });
+	expect(await send()).toMatchObject({ httpStatus: 403 });
+	expect(JSON.stringify(control.google.contacts.get(name))).toContain(copiedNote);
+	await undoMergePeople(ctx, source, "owner");
+	await deletePerson(ctx, other, { deleteCards: true }, "owner");
+	control.google.edit(name, biography("Confirm orchid delivery tomorrow"));
+	await receive();
+	const rows = JSON.stringify(await questions());
+	expect(rows).toContain("…");
+	expect(rows).not.toContain("orchid");
+});
+
+it.each(["lease", "owner", "baseline"] as const)(
+	"abandons the staged update if the %s changes after reading its merge",
+	async (change) => {
+		const { ctx, control } = fixture();
+		const { keeper, source } = await firstMergedUpdate();
+		const before = await link(keeper);
+		let expected = before.baseline_json;
+		let holder = keeper;
+		const read = changelog.currentMerge;
+		let interrupted = false;
+		const spy = vi.spyOn(changelog, "currentMerge").mockImplementation(async (db, id, action) => {
+			const result = await read(db, id, action);
+			if (id === source && !interrupted) {
+				interrupted = true;
+				if (change === "lease") await takeOver();
+				else if (change === "owner") {
+					holder = await add(person({ latin: "Taylor Clark" }));
+					await mergePeople(ctx, holder, keeper, "owner");
+				} else {
+					// Reproduce a competing baseline-only commit, keeping etag and owner.
+					expected = JSON.stringify({ ...JSON.parse(expected), linkId: newId() });
+					await ctx.db
+						.updateTable("google_link")
+						.set({ baseline_json: expected })
+						.where("person_id", "=", keeper)
+						.execute();
+				}
+			}
+			return result;
+		});
+		try {
+			const job = await queueSend(ctx);
+			await ctx.db.updateTable("job").set({ max_attempts: 1 }).where("id", "=", job.id).execute();
+			await googleWorker(ctx).idle();
+		} finally {
+			spy.mockRestore();
+		}
+		expect(interrupted).toBe(true);
+		expect(control.requests.some((r) => r.path === updatePath)).toBe(false);
+		expect((await link(holder)).baseline_json).toBe(expected);
+	},
+);
+
+it("confirms a merged update on reread after an applied write loses its reply", async () => {
+	const { control } = fixture();
+	const { keeper, name } = await firstMergedUpdate();
+	control.google.loseNextUpdate = "500";
+	control.enqueue({}, {}, {}, { retryAfterSeconds: 0 });
+	expect(await send()).toMatchObject({ updated: 1, skipped: 0, failed: 0 });
+	expect(
+		control.requests.filter((r) => r.path === updatePath).map((r) => r.responseStatus),
+	).toEqual([500, 200]);
+	const saved = JSON.parse((await link(keeper)).baseline_json);
+	expect(saved.biographies.mine[0].value).toContain(copiedNote);
+	expect(saved.biographies.google).toEqual(control.google.contacts.get(name)?.biographies);
+	expect(saved).not.toHaveProperty("mergedSend");
 });

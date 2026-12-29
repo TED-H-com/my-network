@@ -596,7 +596,8 @@ it("drops an unreadable returned agreement only when its remaining IDs identify 
 	await send();
 	await undoMergePeople(ctx, source, "owner");
 	const old = await saved();
-	// An incomplete restore can lose the rows while retaining the local IDs.
+	// An incomplete pre-index restore can lose the rows while retaining the local IDs.
+	delete old.erased;
 	delete old.phoneNumbers.mine;
 	delete old.phoneNumbers.google;
 	delete old.emailAddresses.updateTime;
@@ -821,6 +822,8 @@ it("treats a missing restored note value as empty even when a legacy merge canno
 	expect(payload.received?.manual).toEqual(["notes"]);
 	const old = await saved();
 	expect(old.biographies.googleNoteWritten).toBe(written);
+	// This older baseline predates per-write comparison markers.
+	delete old.erased;
 	delete old.biographies.google[0].value;
 	await restore(old);
 	await erase(source);

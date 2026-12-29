@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { draft, relationship } from "../../../test/helpers/drafts.ts";
+import { draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
 import { googleCredentials } from "../../../test/helpers/google.ts";
 import { googleLeaseFixture } from "../../../test/helpers/google-lease.ts";
 import { signedInApp } from "../../../test/helpers/http.ts";
@@ -10,16 +10,17 @@ import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime } from "../../../test/helpers/runtime.ts";
 import { editFromDetail, type PersonEdit } from "../../shared/edit.ts";
+import { newId } from "../../shared/ids.ts";
 import { restoreInstallationBackup, writeInstallationBackup } from "../domain/backup.ts";
 import { createCard } from "../domain/cards.ts";
-import { confirmCard } from "../domain/confirm.ts";
-import { archivePerson, deletePerson } from "../domain/lifecycle.ts";
+import { confirmCard, detachCard, resolveTitleHistory } from "../domain/confirm.ts";
+import { archivePerson, deletePerson, restorePerson } from "../domain/lifecycle.ts";
 import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
 import { reviewPayload } from "../domain/review.ts";
 import { answerReviewItem } from "../domain/review-actions.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
-import { linkErasure } from "./erasure.ts";
+import { erasureIndex, linkErasure, selectWrites } from "./erasure.ts";
 import { googleStatus, googleWorker, queueReceive, queueSend } from "./jobs.ts";
 import { disconnectGoogle } from "./oauth.ts";
 
@@ -1253,4 +1254,912 @@ it("masks a copied phrase and reformatted phone on a returned link while keeping
 	expect(received?.after.notes).toMatchObject({ entries: [{ value: "…" }] });
 	expect(received?.after.phones).toMatchObject({ added: [{ value: "…" }] });
 	expect(received?.manual).toContain("phones");
+});
+
+const actor = "owner";
+const merge = (source: string, keeper: string) => mergePeople(fixture().ctx, keeper, source, actor);
+const undo = (source: string) => undoMergePeople(fixture().ctx, source, actor);
+const erase = (id: string) => deletePerson(fixture().ctx, id, { deleteCards: true }, actor);
+const archive = (id: string) => archivePerson(fixture().ctx, id, actor);
+const nickname = "MagentaSparrow";
+const mobile = "+886911555666";
+
+async function edit(id: string, change: (edit: PersonEdit) => void) {
+	const { ctx } = fixture();
+	const current = await getPerson(ctx.db, id);
+	const doc = editFromDetail(current);
+	change(doc);
+	await savePerson(ctx, id, { edit: doc, baseUpdatedAt: current.updatedAt }, actor);
+}
+async function inheritLink(
+	other: Partial<PersonEdit>,
+	mine: Partial<PersonEdit> = { note: "Office hours" },
+) {
+	const { ctx, control } = fixture();
+	const a = await add(person({ latin: "Mei Chen" }, mine));
+	await send();
+	const name = (await link(a)).resource_name;
+	const k = await add(person({ latin: "David Wang" }, other));
+	await merge(a, k);
+	const saved = async () => JSON.parse((await link(a)).baseline_json);
+	const index = async () => linkErasure(ctx.masterKey, await saved());
+	async function write() {
+		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+		return (await link(k)).baseline_json;
+	}
+	async function correct() {
+		await undo(a);
+		await archive(k);
+		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	}
+	async function incoming(fields: Record<string, unknown>) {
+		control.google.edit(name, fields);
+		expect(await receive()).toMatchObject({ changed: 1 });
+		const row = (await questions()).find((r) => r.person_id === a && r.status === "open");
+		expect.assert(row);
+		return row.payload_json;
+	}
+	return { a, k, name, write, correct, incoming, saved, index };
+}
+
+it("a previous merged send remains protected after two replacements", async () => {
+	const p = await inheritLink({ nickname });
+	expect(await p.write()).toContain(nickname);
+	for (const value of ["CopperRaven", "IvoryStork"]) {
+		await edit(p.k, (e) => {
+			e.nickname = value;
+		});
+		expect(await p.write()).toContain(value);
+	}
+	await p.correct();
+	expect(await p.incoming({ nicknames: [{ value: nickname }] })).toContain(nickname);
+	await erase(p.k);
+	expect.soft(JSON.stringify(await questions())).not.toContain(nickname);
+	const index = await p.index();
+	for (const value of [nickname, "CopperRaven", "IvoryStork"])
+		expect.soft(index?.hidden(value), value).toBe(true);
+});
+
+it("a changed contact split by undo survives correction under a different ID", async () => {
+	const p = await inheritLink({}, { contacts: [contact("mobile", "+886912111222")] });
+	await edit(p.k, (e) => {
+		const c = e.contacts[0];
+		expect.assert(c);
+		c.value = mobile;
+	});
+	const sent = JSON.parse(await p.write()).phoneNumbers;
+	expect(sent.mine[0].value).toBe(mobile);
+	await p.correct();
+	const copy = (await getPerson(fixture().ctx.db, p.k)).contacts[0];
+	expect(copy?.value).toBe(mobile);
+	expect(copy?.id).not.toBe(sent.contactIds[0]);
+	await erase(p.k);
+	const returned = "0911 555 666";
+	const payload = await p.incoming({ phoneNumbers: [{ value: returned, type: "Mobile" }] });
+	expect(payload).not.toContain(returned);
+	expect(JSON.parse(payload).received.manual).toContain("phones");
+	expect(JSON.parse(payload).received.destinations).toEqual([]);
+});
+
+it.each(["account", "label", "department", "title", "employer", "followup"] as const)(
+	"protects a returned %s without its surrounding text",
+	async (kind) => {
+		const secret = "VermilionOcean";
+		const role = identity(
+			{ latin: kind === "employer" ? secret : "Acme", local: "公司" },
+			[{ latin: kind === "title" ? secret : "Lead", local: "主管" }],
+			{
+				isPrimary: true,
+				department: { local: "部門", latin: kind === "department" ? secret : "Music" },
+			},
+		);
+		const p = await inheritLink(
+			kind === "account"
+				? { contacts: [contact("wechat", secret)] }
+				: kind === "label"
+					? { contacts: [contact("mobile", mobile, { label: secret })] }
+					: kind === "followup"
+						? { nextFollowupDate: "2027-01-06", nextFollowupNote: secret }
+						: { identities: [role] },
+		);
+		expect(await p.write()).toContain(secret);
+		await p.correct();
+		expect(await p.incoming(bio(`Call ${secret} today`))).toContain(secret);
+		await erase(p.k);
+		expect.soft(JSON.stringify(await questions())).not.toContain(secret);
+		expect((await p.index())?.hidden(`Call ${secret} today`, true)).toBe(true);
+	},
+);
+
+it("a returned bilingual job is protected in the other script order", async () => {
+	const { ctx } = fixture();
+	await writeSetting(ctx.db, ctx.now().toISOString(), "preferences", {
+		...(await readSetting(ctx.db, "preferences")),
+		language: "zh-TW",
+	});
+	const p = await inheritLink({
+		identities: [
+			identity({ latin: "VermilionOcean", local: "海洋公司" }, [{ latin: "Lead" }], {
+				isPrimary: true,
+			}),
+		],
+	});
+	expect(await p.write()).toContain("海洋公司 VermilionOcean");
+	await p.correct();
+	await erase(p.k);
+	expect(await p.incoming(bio("Call VermilionOcean 海洋公司 today"))).not.toContain(
+		"VermilionOcean",
+	);
+});
+
+it("a later merge that never sent cannot stand in for a removed merged role", async () => {
+	const p = await inheritLink({
+		identities: [
+			identity({ latin: "PrivateCompany" }, [{ latin: "PrivateTitle" }], { isPrimary: true }),
+		],
+	});
+	expect(await p.write()).toContain("PrivateCompany");
+	await p.correct();
+	expect(JSON.stringify(await p.saved())).not.toContain("PrivateCompany");
+	const third = await add(
+		person({ latin: "Taylor Clark" }, { note: "Collect violet tickets today" }),
+	);
+	await merge(third, p.k);
+	await erase(p.k);
+	const index = await p.index();
+	expect(index?.hidden("PrivateCompany")).toBe(true);
+	expect(index?.hidden("Collect violet tickets", true)).toBe(false);
+});
+
+it("an unsent later merge cannot introduce a new erased note", async () => {
+	const p = await inheritLink({ note: copiedNote });
+	expect(await p.write()).toContain(copiedNote);
+	await undo(p.a);
+	const third = await add(
+		person({ latin: "Taylor Clark" }, { note: "Collect violet tickets today" }),
+	);
+	await merge(third, p.k);
+	await archive(p.k);
+	expect(await send()).toMatchObject({ created: 0, updated: 1, conflicts: 0 });
+	expect(fixture().control.google.contacts.get(p.name)?.biographies).toEqual(
+		bio("Office hours").biographies,
+	);
+	const unrelated = "Please collect violet tickets tomorrow";
+	expect(await p.incoming(bio(unrelated))).toContain(unrelated);
+	await erase(p.k);
+	expect.soft(JSON.stringify(await questions())).toContain(unrelated);
+	expect((await p.index())?.hidden(unrelated, true)).toBe(false);
+});
+
+async function nestedReturn() {
+	const p = await inheritLink({ nickname, note: copiedNote });
+	expect(await p.write()).toContain(copiedNote);
+	const third = await add(
+		person({ latin: "Taylor Clark" }, { note: "Collect violet tickets today" }),
+	);
+	await merge(p.k, third);
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	await undo(p.k);
+	await undo(p.a);
+	expect(JSON.stringify(await p.saved())).toContain("Collect violet tickets today");
+	await erase(p.k);
+	return { p, third };
+}
+
+it("a nested inherited link returns through two undos", async () => {
+	const { p } = await nestedReturn();
+	const saved = JSON.stringify(await p.saved());
+	expect.soft(saved).not.toContain(copiedNote);
+	expect.soft(saved).not.toContain(nickname);
+	expect((await p.index())?.hidden("orchid delivery tomorrow", true)).toBe(true);
+});
+
+it("deleting the middle keeper leaves the last keeper's words visible in Review", async () => {
+	const { p, third } = await nestedReturn();
+	expect((await getPerson(fixture().ctx.db, third)).note).toBe("Collect violet tickets today");
+	await send();
+	const message = "Please collect violet tickets tomorrow";
+	expect.soft((await p.index())?.hidden(message, true)).toBe(false);
+	expect(await p.incoming(bio(message))).toContain(message);
+});
+
+it("a survivor's own earlier merge is still undoable", async () => {
+	const { ctx } = fixture();
+	const a = await add(person({ latin: "Mei Chen" }));
+	await send();
+	const third = await add(
+		person({ latin: "Taylor Clark" }, { note: "Collect violet tickets today" }),
+	);
+	const rec = await merge(third, a);
+	await send();
+	const k = await add(person({ latin: "David Wang" }, { note: copiedNote }));
+	await merge(a, k);
+	await send();
+	await undo(a);
+	const log = () =>
+		ctx.db
+			.selectFrom("change_log")
+			.selectAll()
+			.where("group_id", "=", rec.mergeId)
+			.orderBy("id")
+			.execute();
+	const before = await log();
+	expect(before).toHaveLength(2);
+	await erase(k);
+	expect(await log()).toEqual(before);
+	await undo(third);
+	expect((await getPerson(ctx.db, third)).note).toBe("Collect violet tickets today");
+});
+
+it("a survivor's active account still owns a shared nickname on a returned link", async () => {
+	const p = await inheritLink({ nickname }, { contacts: [contact("wechat", nickname)] });
+	expect(JSON.parse(await p.write()).nicknames.mine).toEqual([{ value: nickname }]);
+	await p.correct();
+	expect((await getPerson(fixture().ctx.db, p.a)).contacts).toContainEqual(
+		expect.objectContaining({ kind: "wechat", status: "active", value: nickname }),
+	);
+	const message = `Call ${nickname} today`;
+	expect(await p.incoming(bio(message))).toContain(message);
+	await erase(p.k);
+	expect.soft(JSON.stringify(await questions())).toContain(message);
+	expect((await p.index())?.hidden(message, true)).toBe(false);
+});
+
+it("a recreated Google link keeps an independent preview", async () => {
+	const { ctx, control } = fixture();
+	const p = await inheritLink({ nickname });
+	await p.write();
+	await undo(p.a);
+	await archive(p.k);
+	control.google.deleteContact(p.name);
+	await send();
+	const row = (await questions()).find((r) => r.kind === "google_deleted" && r.status === "open");
+	expect.assert(row);
+	await answerReviewItem(
+		ctx,
+		row.id,
+		{ action: "google_deleted", decision: "recreate", resourceName: p.name },
+		actor,
+	);
+	await send();
+	const replacement = await link(p.a);
+	expect(replacement.resource_name).not.toBe(p.name);
+	control.google.edit(replacement.resource_name, { nicknames: [{ value: nickname }] });
+	await receive();
+	const preview = (await questions()).find(
+		(r) => r.kind === "google_update" && r.status === "open",
+	);
+	expect(preview?.payload_json).toContain(nickname);
+	await erase(p.k);
+	expect(await questions()).toContainEqual(preview);
+	expect((await link(p.a)).baseline_json).toEqual(replacement.baseline_json);
+});
+
+// Restore a pre-evidence baseline while retaining the original agreements.
+async function legacyAgreement(
+	id: string,
+	pending?: { fields: string[]; language: string; written: string },
+) {
+	const saved = JSON.parse((await link(id)).baseline_json);
+	delete saved.erased;
+	if (pending) saved.mergedSend = pending;
+	await fixture()
+		.ctx.db.updateTable("google_link")
+		.set({ baseline_json: JSON.stringify(saved) })
+		.where("person_id", "=", id)
+		.execute();
+}
+
+it("a legacy return uses the agreed nickname and the pending job's script order", async () => {
+	const p = await inheritLink({ nickname });
+	await p.write();
+	await edit(p.k, (e) => {
+		e.nickname = "Never sent";
+		e.identities.push(
+			identity({ local: "海洋公司", latin: "Vermilion Ocean" }, [{ latin: "Lead" }], {
+				isPrimary: true,
+			}),
+		);
+	});
+	await legacyAgreement(p.k, {
+		fields: ["nicknames", "organizations"],
+		language: "zh-TW",
+		written: newId(),
+	});
+	await undo(p.a);
+	await erase(p.k);
+	const index = await p.index();
+	expect(index?.hidden(nickname)).toBe(true);
+	expect(index?.hidden("Never sent")).toBe(false);
+	expect(index?.hidden("海洋公司 Vermilion Ocean")).toBe(true);
+});
+
+it("reconstructs each legacy field from its first later edit", async () => {
+	const p = await inheritLink({ nickname });
+	await p.write();
+	await edit(p.k, (e) => {
+		e.note = copiedNote;
+	});
+	await p.write();
+	await legacyAgreement(p.k);
+	await p.correct();
+	await edit(p.k, (e) => {
+		e.note = "Appointment cancelled";
+	});
+	await erase(p.k);
+	const index = await p.index();
+	expect(index?.hidden(phrase, true)).toBe(true);
+	expect(index?.hidden("Appointment cancelled", true)).toBe(false);
+});
+
+it("a legacy correction excludes a later unsent contact and a shared name", async () => {
+	const p = await inheritLink({ contacts: [contact("mobile", mobile)] });
+	await edit(p.k, (e) => {
+		e.name.latin = "David Chen";
+	});
+	await p.write();
+	await legacyAgreement(p.k);
+	await p.correct();
+	const other = "+886977001111";
+	const third = await add(
+		person({ latin: "Taylor Clark" }, { contacts: [contact("mobile", other)] }),
+	);
+	await merge(third, p.k);
+	await erase(p.k);
+	const index = await p.index();
+	expect(index?.hidden(mobile)).toBe(true);
+	expect(index?.hidden(other)).toBe(false);
+	expect(index?.hidden("Chen")).toBe(false);
+});
+
+it("a legacy combined note protects the private paragraph as a full field", async () => {
+	const p = await inheritLink({ note: copiedNote });
+	await p.write();
+	await legacyAgreement(p.k);
+	await undo(p.a);
+	await erase(p.k);
+	expect((await p.index())?.hidden(copiedNote)).toBe(true);
+});
+
+it("a legacy transfer exempts a personal note also owned as an independent field", async () => {
+	const p = await setup({ nickname }, { note: nickname });
+	await legacyAgreement(p.keeper);
+	await p.undo();
+	await p.erase();
+	expect(linkErasure(fixture().ctx.masterKey, await p.saved())?.hidden(nickname) ?? false).toBe(
+		false,
+	);
+});
+
+it("leaves a pre-merge email containing a later private nickname unchanged", async () => {
+	const p = await inheritLink(
+		{ nickname },
+		{ contacts: [contact("email", `${nickname}@example.test`)] },
+	);
+	const prior = JSON.parse((await link(p.k)).baseline_json).emailAddresses;
+	await p.write();
+	await undo(p.a);
+	await erase(p.k);
+	expect((await p.saved()).emailAddresses).toEqual(prior);
+});
+
+it("keeps a corrected phone under the original ID after undo splits the edit", async () => {
+	const original = "+886912111222";
+	const p = await inheritLink({}, { contacts: [contact("mobile", original)] });
+	await edit(p.k, (e) => {
+		const c = e.contacts[0];
+		expect.assert(c);
+		c.value = mobile;
+	});
+	await p.write();
+	await p.correct();
+	const prior = (await p.saved()).phoneNumbers;
+	expect(prior.mine[0].value).toBe(original);
+	await erase(p.k);
+	expect((await p.saved()).phoneNumbers).toEqual(prior);
+});
+
+it("a multiword job keeps a shared script alone and hides both combined orders", async () => {
+	const local = "紅海公司",
+		latin = "Vermilion Ocean";
+	const p = await inheritLink(
+		{ identities: [identity({ local, latin }, [{ latin: "Lead" }], { isPrimary: true })] },
+		{ contacts: [contact("wechat", local), contact("line", latin)] },
+	);
+	await p.write();
+	await p.correct();
+	await erase(p.k);
+	const index = await p.index();
+	for (const value of [local, latin, "Ocean", "Mobile"])
+		expect(index?.hidden(value, true), value).toBe(false);
+	for (const value of [`${local} ${latin}`, `${latin} ${local}`])
+		expect(index?.hidden(value, true), value).toBe(true);
+});
+
+it("leaves generated mobile labels and unsent nickname edits visible", async () => {
+	const p = await inheritLink({ nickname, contacts: [contact("mobile", mobile)] });
+	await p.write();
+	await edit(p.k, (e) => {
+		e.nickname = "Never sent";
+	});
+	await edit(p.k, (e) => {
+		e.nickname = "CopperRaven";
+	});
+	await p.write();
+	await p.correct();
+	await erase(p.k);
+	const index = await p.index();
+	expect(index?.hidden("Mobile")).toBe(false);
+	expect(index?.hidden("Never sent")).toBe(false);
+	expect(index?.hidden(nickname)).toBe(true);
+});
+
+it("does not compare a pre-merge name spanning two columns to a later nickname", async () => {
+	const p = await inheritLink({ nickname: "ei Che" });
+	const before = JSON.parse((await link(p.k)).baseline_json).names;
+	await edit(p.k, (e) => {
+		e.name.latin = "Mei Chen";
+	});
+	await p.write();
+	await undo(p.a);
+	expect((await p.saved()).names).toEqual(before);
+	await erase(p.k);
+	expect((await p.saved()).names).toEqual(before);
+});
+
+it("uses the original comparison key for a deletion after a returned link changes keys", async () => {
+	const original = fixture().ctx.masterKey;
+	const p = await inheritLink({ note: copiedNote });
+	await p.write();
+	await p.correct();
+	const before = await p.saved();
+	expect(JSON.stringify(before)).not.toContain("orchid");
+	await changeKey();
+	await erase(p.k);
+	const after = await p.saved();
+	expect(after.erased.check).toBe(before.erased.check);
+	expect((await p.index())?.hidden("Unrelated", true)).toBe(true);
+	const restored = linkErasure(original, after);
+	expect(restored?.hidden(phrase, true)).toBe(true);
+	expect(restored?.hidden("Unrelated", true)).toBe(false);
+});
+
+it("retains ownership of a nickname independently sent and changed again after undo", async () => {
+	const p = await inheritLink({ nickname });
+	await p.write();
+	await p.correct();
+	for (const value of [nickname, "Later nickname"]) {
+		await edit(p.a, (e) => {
+			e.nickname = value;
+		});
+		expect(await send()).toMatchObject({ updated: 1 });
+	}
+	expect(await p.incoming(bio("Call MagentaSparrow today"))).toContain(nickname);
+	await erase(p.k);
+	expect(JSON.stringify(await questions())).toContain(nickname);
+	expect((await p.index())?.hidden(nickname)).toBe(false);
+});
+
+it("deleting the outer keeper follows the stable link back through both undos", async () => {
+	const p = await inheritLink({ note: copiedNote });
+	await p.write();
+	const outer = await add(
+		person({ latin: "Taylor Clark" }, { note: "Collect violet tickets today" }),
+	);
+	await merge(p.k, outer);
+	expect(await send()).toMatchObject({ updated: 1 });
+	await undo(p.k);
+	await undo(p.a);
+	await erase(outer);
+	const index = await p.index();
+	expect(index?.hidden("collect violet tickets", true)).toBe(true);
+	expect(index?.hidden(phrase, true)).toBe(false);
+});
+
+it("consumes a legacy pending removal even without a nonempty agreed field", async () => {
+	const p = await inheritLink({});
+	await legacyAgreement(p.k, { fields: ["nicknames"], language: "zh-TW", written: newId() });
+	await undo(p.a);
+	await erase(p.k);
+	expect(await p.saved()).not.toHaveProperty("mergedSend");
+});
+
+it("charges merged writes and earlier deletions to the same value and phrase budgets", () => {
+	const firstKey = randomBytes(32);
+	const earlier = erasureIndex(firstKey, undefined);
+	for (let i = 0; i < 4095; i++) earlier.add(String(i));
+	earlier.addNote(Array.from({ length: 8193 }, (_, i) => `word${i}`).join(" "), "");
+	const key = randomBytes(32);
+	const owner = newId(),
+		merge = newId();
+	const write = erasureIndex(key, earlier.saved, undefined, undefined, {
+		owner,
+		merge,
+		written: newId(),
+	});
+	write.add(nickname);
+	write.addNote(copiedNote.split(" ").slice(0, 3).join(" "), "");
+	const full = write.saved.secondary?.writes?.[0];
+	expect(Object.keys(full?.values ?? {})).toHaveLength(2);
+	expect(full?.notes).toHaveLength(1);
+	const more = erasureIndex(key, write.saved, undefined, undefined, {
+		owner,
+		merge,
+		written: newId(),
+	});
+	more.add("Another nickname");
+	more.addNote("Another phrase here", "");
+	const saved = JSON.parse(JSON.stringify(more.saved));
+	expect(saved.secondary.writes).toMatchObject([{ values: null, notes: null }]);
+	expect(saved.values).toEqual(earlier.saved.values);
+	const selected = selectWrites(key, saved, new Set([owner]), new Set(["Mine"]), new Set());
+	expect(selected?.filter.hidden("Unrelated")).toBe(true);
+	expect(selected?.filter.hidden("Mine")).toBe(false);
+	expect(selected?.saved.secondary).toMatchObject({ notes: null, values: null });
+});
+
+it("keeps the outer contribution erasable after deletion removes the middle merge log", async () => {
+	const { p, third } = await nestedReturn();
+	await erase(third);
+	const index = await p.index();
+	expect(index?.hidden("collect violet tickets", true)).toBe(true);
+	expect(index?.hidden(phrase, true)).toBe(true);
+});
+
+it("withholds unrelated changes when an additional merge exceeds the stored bucket limit", async () => {
+	const p = await inheritLink({ nickname });
+	await p.write();
+	const saved = JSON.parse((await link(p.k)).baseline_json);
+	// Seed a full slot instead of performing 8,192 merges. Empty writes cost no value or phrase budget.
+	const [first] = saved.erased.writes;
+	saved.erased.writes = Array.from({ length: 8192 }, () => ({
+		...first,
+		merge: newId(),
+		values: {},
+		notes: [],
+	}));
+	await fixture()
+		.ctx.db.updateTable("google_link")
+		.set({ baseline_json: JSON.stringify(saved) })
+		.where("person_id", "=", p.k)
+		.execute();
+	await edit(p.k, (e) => {
+		e.nickname = "CopperRaven";
+	});
+	const full = JSON.parse(await p.write()).erased;
+	expect(full.writes).toHaveLength(8192);
+	expect(full).toMatchObject({ values: null, notes: null });
+	fixture().control.google.edit(p.name, bio("Outside appointment"));
+	await receive();
+	const row = await openUpdate();
+	expect(row.payload_json).toContain("…");
+	expect(row.payload_json).not.toContain("Outside appointment");
+});
+
+it("shows unrelated incoming notes under a different key while all writes are dormant", async () => {
+	const p = await inheritLink({ nickname });
+	await p.write();
+	await p.correct();
+	await changeKey();
+	const value = "Outside appointment";
+	expect(await p.incoming(bio(value))).toContain(value);
+});
+
+it("keeps the survivor's dial string in prose and a reformatted number in Review", async () => {
+	const p = await inheritLink({ contacts: [contact("mobile", mobile)] });
+	expect(await p.write()).toContain(mobile);
+	await p.correct();
+	await edit(p.a, (e) => {
+		e.contacts.push(contact("mobile", mobile));
+	});
+	await erase(p.k);
+	const message = `Call ${mobile} today`;
+	const number = "0911 555 666";
+	const row = await p.incoming({
+		...bio(message),
+		phoneNumbers: [{ value: number, type: "Work" }],
+	});
+	expect(row).toContain(message);
+	expect(row).toContain(number);
+});
+
+it("recognizes a complete sent paragraph inside a Google nickname", async () => {
+	const p = await inheritLink({ note: copiedNote });
+	expect(await p.write()).toContain(copiedNote);
+	await p.correct();
+	await erase(p.k);
+	const row = await p.incoming({ nicknames: [{ value: `Reminder ${copiedNote}` }] });
+	expect(row).toContain("…");
+	expect(row).not.toContain(copiedNote);
+});
+
+it("protects a note sent by Send mine after a later send replaces it", async () => {
+	const { ctx, control } = fixture();
+	const p = await inheritLink({ note: copiedNote });
+	control.google.edit(p.name, bio("New Google note"));
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	const { row, answer } = await conflict();
+	await answerReviewItem(ctx, row.id, { ...answer, decision: "send_mine" }, actor);
+	expect(JSON.stringify(control.google.contacts.get(p.name)?.biographies)).toContain(copiedNote);
+	await edit(p.k, (e) => {
+		e.note = "New office address";
+	});
+	expect(await p.write()).not.toContain(copiedNote);
+	await p.correct();
+	await erase(p.k);
+	const preview = await p.incoming(bio(`Confirm ${phrase}`));
+	expect(preview).toContain("…");
+	expect(preview).not.toContain(phrase);
+});
+
+it.each(["card", "role"])(
+	"records the source of a %s note sent in a generated biography",
+	async (kind) => {
+		const p =
+			kind === "card"
+				? await setup({}, {}, copiedNote)
+				: await setup({ identities: [job()] }, { identities: [{ ...job(), note: copiedNote }] });
+		expect(JSON.stringify(p.remote()?.biographies)).toContain(copiedNote);
+		const saved = await p.saved();
+		expect(saved.erased.writes).toContainEqual(
+			expect.objectContaining({ owner: p.source, last: saved.biographies.written }),
+		);
+		await p.undo();
+		await p.erase();
+		await p.change(bio(`Reminder ${copiedNote}`));
+		expect(JSON.stringify(await questions())).not.toContain(copiedNote);
+	},
+);
+
+it("attributes nested writes to the first contributor and the keeper to the inherited link's merge", async () => {
+	const middle = await add(person({ latin: "Mei Chen" }, { note: "Original words" }));
+	await send();
+	const keeper = await add(person({ latin: "Taylor Clark" }, { note: "Office hours" }));
+	const early = await add(person({ latin: "Evan Wang" }, { note: copiedNote }));
+	const inner = await add(person({ latin: "David Wang" }, { note: copiedNote, nickname }));
+	const first = await merge(early, keeper);
+	const nested = await merge(inner, middle);
+	const inherited = await merge(middle, keeper);
+	expect(await send()).toMatchObject({ updated: 1 });
+	const saved = JSON.parse((await link(keeper)).baseline_json);
+	expect(saved.biographies.mine[0].value).toContain(copiedNote);
+	expect(saved.nicknames.mine).toEqual([{ value: nickname }]);
+	expect(saved.erased.writes).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ owner: keeper, merge: inherited.mergeId }),
+			expect.objectContaining({
+				owner: early,
+				merge: first.mergeId,
+				notes: expect.arrayContaining([expect.any(String)]),
+			}),
+			expect.objectContaining({ owner: inner, merge: nested.mergeId, notes: [] }),
+		]),
+	);
+});
+
+it("protects a withdrawn merged nickname even after a second handback with agreed fields", async () => {
+	const a = await add(person({ latin: "Mei Chen" }));
+	await send();
+	const k = await add(person({ latin: "Mei Chen" }, { nickname }));
+	await merge(a, k);
+	expect(await send()).toMatchObject({ updated: 1 });
+	expect(JSON.parse((await link(k)).baseline_json).nicknames.mine).toEqual([{ value: nickname }]);
+	await edit(k, (e) => {
+		e.nickname = "";
+	});
+	expect(await send()).toMatchObject({ updated: 1 });
+	await undo(a);
+	const { baseline_json, resource_name } = await link(a);
+	expect(JSON.parse(baseline_json).nicknames.mine).toEqual([]);
+	await edit(k, (e) => {
+		e.note = copiedNote;
+	});
+	await merge(a, k);
+	expect(await send()).toMatchObject({ updated: 1 });
+	await undo(a);
+	await erase(k);
+	fixture().control.google.edit(resource_name, bio(`Call ${nickname}`));
+	await receive();
+	const row = (await conflict()).row;
+	expect(row.payload_json).toContain("…");
+	expect(row.payload_json).not.toContain(nickname);
+});
+
+it("an unsent repeat merge cannot hide a new nickname on the keeper's link", async () => {
+	const p = await setup({}, { nickname });
+	await p.undo();
+	const later = "CopperRaven";
+	await edit(p.source, (e) => {
+		e.nickname = later;
+	});
+	await merge(p.source, p.keeper);
+	await p.undo();
+	await p.erase();
+	await p.change(bio(`Call ${nickname}`, `Call ${later}`));
+	const row = (await conflict()).row;
+	expect(row.payload_json).not.toContain(nickname);
+	expect(row.payload_json).toContain(later);
+});
+
+it("an unsent direct handback still protects the outer keeper's earlier nested send", async () => {
+	const p = await inheritLink({});
+	const outer = await add(person({ latin: "Taylor Clark" }, { nickname }));
+	await merge(p.k, outer);
+	expect(await send()).toMatchObject({ updated: 1 });
+	await undo(p.k);
+	await undo(p.a);
+	await merge(p.a, outer);
+	await undo(p.a);
+	await erase(outer);
+	const row = await p.incoming(bio(`Call ${nickname} today`));
+	expect(row).toContain("…");
+	expect(row).not.toContain(nickname);
+});
+
+it.each(["first", "second"])(
+	"respects a shared nickname owned before only the %s handback",
+	async (shared) => {
+		const p = await inheritLink(
+			{ nickname: "CopperRaven" },
+			{ nickname: shared === "first" ? nickname : "" },
+		);
+		for (const round of ["first", "second"]) {
+			if (round === "second") {
+				await restorePerson(fixture().ctx, p.k, actor);
+				await merge(p.a, p.k);
+			}
+			await edit(p.k, (e) => {
+				e.nickname = "CopperRaven";
+			});
+			await p.write();
+			if (round === shared) {
+				await edit(p.k, (e) => {
+					e.nickname = nickname;
+				});
+				expect(await p.write()).toContain(nickname);
+			}
+			await undo(p.a);
+			await archive(p.k);
+			await edit(p.a, (e) => {
+				e.nickname = round === "first" && shared === "second" ? nickname : "";
+			});
+			expect(await send()).toMatchObject({ updated: 1 });
+		}
+		const message = `Call ${nickname} today`;
+		expect(await p.incoming(bio(message))).toContain(message);
+		await erase(p.k);
+		expect(JSON.stringify(await questions())).toContain(message);
+		const index = await p.index();
+		expect(index?.hidden(nickname)).toBe(false);
+		expect(index?.hidden("CopperRaven")).toBe(true);
+	},
+);
+
+it("clears an earlier nickname from the middle keeper's question after a second handback", async () => {
+	const p = await inheritLink({});
+	const outer = await add(person({ latin: "Taylor Clark" }, { nickname }));
+	await merge(p.k, outer);
+	expect(await send()).toMatchObject({ updated: 1 });
+	await edit(outer, (e) => {
+		e.nickname = "CopperRaven";
+	});
+	expect(await send()).toMatchObject({ updated: 1 });
+	await undo(p.k);
+	fixture().control.google.edit(p.name, bio(`Call ${nickname} today`));
+	await receive();
+	const row = (await questions()).find((q) => q.status === "open" && q.person_id === p.k);
+	expect.assert(row);
+	expect(row.person_id).toBe(p.k);
+	expect(row.payload_json).toContain(nickname);
+	await undo(p.a);
+	expect(JSON.stringify(await questions())).toContain(nickname);
+	await erase(outer);
+	expect(JSON.stringify(await questions())).not.toContain(nickname);
+});
+
+it("clears an old answered question when the replacement link has its own write history", async () => {
+	const { ctx, control } = fixture();
+	const p = await inheritLink({ nickname });
+	await p.write();
+	await p.correct();
+	expect(await p.incoming(bio(`Call ${nickname} today`))).toContain(nickname);
+	const old = await openUpdate();
+	const { hash, etag } = reviewPayload(old, "google_update");
+	await answerReviewItem(
+		ctx,
+		old.id,
+		{ action: "google_update", decision: "keep_mine", hash, etag },
+		actor,
+	);
+	control.google.deleteContact(p.name);
+	await send();
+	const row = (await questions()).find((q) => q.kind === "google_deleted" && q.status === "open");
+	expect.assert(row);
+	await answerReviewItem(
+		ctx,
+		row.id,
+		{ action: "google_deleted", decision: "recreate", resourceName: p.name },
+		actor,
+	);
+	const other = await add(person({ latin: "Taylor Clark" }, { note: "New appointment" }));
+	await merge(other, p.a);
+	await send();
+	const replacement = await link(p.a);
+	expect(replacement.resource_name).not.toBe(p.name);
+	expect(JSON.parse(replacement.baseline_json).erased.writes.length).toBeGreaterThan(0);
+	expect(JSON.stringify(await questions())).toContain(nickname);
+	await erase(p.k);
+	expect(JSON.stringify(await questions())).not.toContain(nickname);
+	expect(await link(p.a)).toEqual(replacement);
+});
+
+it("clears a released title comparison when its link holder is also deleted", async () => {
+	const { ctx } = fixture();
+	const p = await setup({ identities: [job(dept)] }, { nickname });
+	const role = (await getPerson(ctx.db, p.keeper)).identities[0];
+	expect.assert(role);
+	const card = await createCard(ctx, { front: await renderTestCard() });
+	await confirmCard(
+		ctx,
+		card.id,
+		{
+			draft: draft({}, [
+				draftIdentity({ latin: "North" }, [{ latin: "Chair" }], {
+					identityId: role.id,
+					department: { local: "", latin: "Printed" },
+				}),
+			]),
+			personId: p.keeper,
+			isSelf: false,
+			baseUpdatedAt: null,
+			relationship: relationship({}),
+			faceIds: [],
+		},
+		actor,
+	);
+	const row = (await questions()).find((q) => q.kind === "title_history");
+	expect.assert(row);
+	await resolveTitleHistory(ctx, row.id, "keep_all", actor);
+	await detachCard(ctx, card.id, { removeAdded: false }, actor);
+	const comparison = async () => (await questions()).find((q) => q.id === row.id);
+	expect((await comparison())?.payload_json).toContain(dept);
+	await erase(p.keeper);
+	expect(JSON.parse((await comparison())?.payload_json ?? "{}")).toMatchObject({
+		identityId: "",
+		department: { stored: { latin: "" }, card: { latin: "Printed" } },
+		notOnCard: [],
+	});
+});
+
+it("does not treat a person ID typed in a note as evidence on another holder's link", async () => {
+	const p = await inheritLink({ note: "Office appointment" });
+	const outer = await add(person({ latin: "Mei Chen" }, { nickname }));
+	await merge(p.k, outer);
+	expect(await send()).toMatchObject({ updated: 1 });
+	await undo(p.k);
+	const original = fixture().control.google.contacts.get(p.name)?.biographies;
+	fixture().control.google.edit(p.name, bio(`Call ${nickname} today`));
+	await receive();
+	const row = (await questions()).find((q) => q.person_id === p.k && q.status === "open");
+	expect.assert(row);
+	expect(row.payload_json).toContain(nickname);
+	fixture().control.google.edit(p.name, { biographies: original });
+	await undo(p.a);
+	await archive(p.k);
+	await archive(outer);
+	// The original owner reclaims the outer keeper's values. The middle
+	// keeper never did and their earlier question still needs cleanup.
+	await edit(p.a, (e) => {
+		e.nickname = nickname;
+		e.note = `See contact ${outer}`;
+	});
+	expect(await send()).toMatchObject({ updated: 1 });
+	const saved = await p.saved();
+	expect(saved.biographies.mine[0].value).toContain(outer);
+	expect(saved.erased.writes).toContainEqual(expect.objectContaining({ owner: p.k }));
+	expect(saved.erased.writes).not.toContainEqual(expect.objectContaining({ owner: outer }));
+	expect(JSON.stringify(await questions())).toContain(nickname);
+	await erase(outer);
+	expect(JSON.stringify(await questions())).not.toContain(nickname);
+	expect(await p.saved()).toEqual(saved);
 });
