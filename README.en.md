@@ -746,8 +746,9 @@ The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and 
 - On the phone, the field you are editing stays visible above the save bar and the bottom navigation.
 - Measured contrast: text meets the WCAG minimum (4.5:1, or 3:1 for large text), placeholders reach 4.5:1, and the
   edges of fields, checkboxes, switches and selected segments reach 3:1. Screens reflow at 320 CSS px without sideways
-  scrolling. WCAG text spacing cuts off no text on the checked screens, including phone headings and long
-  organization names.
+  scrolling. WCAG text spacing cuts off no text on the checked screens, including phone headings, long organization
+  names, the navigation labels and the sign-in and first-run pages, with a narrow and a wide fallback font (Noto Sans
+  and DejaVu Sans).
 - Status messages go into live regions that are on the page before the message arrives: notices, the upload queue and
   refused uploads, capture results, the offline banner and AI connection tests. Notices pause while hovered or focused.
   An error notice with a recovery link or an action stays until you close it.

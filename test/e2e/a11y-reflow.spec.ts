@@ -1,7 +1,7 @@
 import { person } from "../helpers/people.ts";
 import { type Language, measure, setUiLanguage } from "./support/a11y.ts";
 import { addOrganization, addPerson, settle } from "./support/a11y-seed.ts";
-import { expect, test } from "./support/fixtures.ts";
+import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
 
 /**
  * WCAG 1.4.12 text spacing (line height 1.5, letter spacing 0.12em, word spacing 0.16em,
@@ -83,4 +83,37 @@ test("phone headings and organization names keep their text at 320 px with WCAG 
 		expect(result.lost, path).toEqual([]);
 		expect(result.widthAfter, path).toBeLessThanOrEqual(result.viewport);
 	}
+});
+
+test("the first-run and sign-in pages keep their text at 320 px with WCAG spacing", async ({
+	page,
+	server,
+}, info) => {
+	test.skip(info.project.name !== "phone", "Reflow is measured at 320 CSS px");
+	await page.setViewportSize({ width: 320, height: 640 });
+	const cut: string[] = [];
+	const check = async (heading: string) => {
+		await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
+		await settle(page);
+		const result = await measure(page, "textSpacing");
+		for (const lost of result.lost) cut.push(`${heading}: ${lost}`);
+		expect(result.widthAfter, `${heading} scrolls sideways with text spacing`).toBeLessThanOrEqual(
+			result.viewport,
+		);
+	};
+	await page.goto("/setup");
+	await check("第一次使用");
+	await page.getByText("EN", { exact: true }).click();
+	await check("First run");
+	const response = await page.request.post("/api/setup", {
+		headers: { Origin: server.url },
+		data: { code: server.setupCode, passphrase: PASSPHRASE },
+	});
+	expect(response.status()).toBe(200);
+	await page.context().clearCookies();
+	await page.goto("/login");
+	await check("Sign in");
+	await page.getByText("中", { exact: true }).click();
+	await check("登入");
+	expect(cut).toEqual([]);
 });

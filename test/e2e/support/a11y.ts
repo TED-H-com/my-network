@@ -502,6 +502,22 @@ function runtime(): void {
 			scrollers: scrollers.slice(0, 8),
 		};
 	};
+	// An ellipsis hides characters as soon as one line of text is wider than its box, even by a
+	// fraction of a pixel, while scrollWidth is rounded. Compare that line's own width instead.
+	const cutLine = (element: HTMLElement, style: CSSStyleDeclaration) => {
+		if (style.textOverflow !== "ellipsis" || style.whiteSpace !== "nowrap") return false;
+		const range = document.createRange();
+		range.selectNodeContents(element);
+		const sides = [
+			style.paddingLeft,
+			style.paddingRight,
+			style.borderLeftWidth,
+			style.borderRightWidth,
+		].reduce((sum, value) => sum + Number.parseFloat(value), 0);
+		return (
+			range.getBoundingClientRect().width > element.getBoundingClientRect().width - sides + 0.05
+		);
+	};
 	const clipped = () => {
 		const state = new Map<Element, boolean>();
 		for (const element of document.body.querySelectorAll<HTMLElement>("*")) {
@@ -514,7 +530,8 @@ function runtime(): void {
 			if (!clips || !(element.textContent ?? "").trim() || hidden(element)) continue;
 			state.set(
 				element,
-				element.scrollWidth > element.clientWidth + 1 ||
+				cutLine(element, style) ||
+					element.scrollWidth > element.clientWidth + 1 ||
 					element.scrollHeight > element.clientHeight + 1,
 			);
 		}
