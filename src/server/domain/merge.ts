@@ -2341,6 +2341,7 @@ export async function undoMergePeople(
 			record.reviewChanges ?? [],
 			record.mergeId,
 			changes.skippedCardIds,
+			pair,
 		);
 		await retireRoleQuestions(tx, at, record);
 		await reconcileTitleHistory(tx, record, changes, at);

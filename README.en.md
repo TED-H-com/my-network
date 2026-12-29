@@ -171,6 +171,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
   Pending questions follow the contact and role you keep. Undo independent contact merges in either order. When a duplicate question reopens, it follows each person through any remaining merges. Once you undo them all, the question returns to the original pair. Decisions to keep people or roles separate still stand.
+  When you undo a merge, open face and card questions return each unchanged match to the original contact. Review keeps newer match evidence and your answers.
   Review enables **Merge**, **Different people** and **Dismiss** only when both contacts match the question.
   If a merge or undo changes the pair you saw, Review leaves your answer unsaved and shows the current pair so you can decide again.
   The preview shows which roles will move or combine and counts cards on both contacts, including archived cards, that would list the holder as introducer. Merging clears those links. Undo restores them unless you’ve changed them since.

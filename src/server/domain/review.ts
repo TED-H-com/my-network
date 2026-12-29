@@ -1,9 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
 import type { ReviewQuery as ReviewFilters } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { ReviewItem } from "../../shared/model.ts";
-import { type ReviewPayloads, reviewPayloadSchemas, reviewSubject } from "../../shared/review.ts";
+import {
+	personCandidateSchema,
+	type ReviewPayloads,
+	reviewPayloadSchemas,
+	reviewSubject,
+} from "../../shared/review.ts";
 import {
 	GOOGLE_REVIEW_KINDS,
 	REVIEW_KINDS,
@@ -107,6 +113,7 @@ export function reviewObject(json: string): Record<string, unknown> {
 export function toReviewItem(row: ReviewItemTable): ReviewItem {
 	const payload = reviewObject(row.payload_json);
 	if (row.kind === "duplicate_person") delete payload.originalPersonIds;
+	if (row.kind === "face_match" || row.kind === "duplicate_person") delete payload.candidateSources;
 	// Carry the operation that closed the question even if the pair is later merged again.
 	const mergeId =
 		row.kind === "duplicate_person" && row.resolution_json
@@ -193,6 +200,9 @@ export async function askReviewItem<K extends ReviewKind>(
 		item.kind === "title_history"
 	)
 		payload = JSON.stringify({ ...parsed, revision: newId() });
+	if ("candidates" in parsed && existing.status === "open") {
+		payload = JSON.stringify(shortlist(parsed, sourcesFor(existing, parsed)));
+	}
 	if (pair) {
 		const { deferred, originalPersonIds } = reviewObject(existing.payload_json);
 		// Scanning the keeper can refresh evidence but cannot change whose question it is.
@@ -349,17 +359,50 @@ export interface ReviewMapping {
 	titles: Map<string, string>;
 }
 
-function mapCandidates<T extends { personId: string }>(
-	candidates: T[],
-	target: (id: string) => string,
-) {
+type Shortlist = Extract<
+	ReviewPayloads["face_match" | "duplicate_person"],
+	{ candidates: unknown }
+>;
+const path = { moves: z.array(z.string()) };
+const faceSources = reviewPayloadSchemas.face_match.shape.candidates.element.extend(path).array();
+const cardSources = personCandidateSchema.extend(path).array();
+type Source = z.infer<typeof faceSources | typeof cardSources>[number];
+
+// Keep every ranked contribution, even when several people now share a single
+// visible match. The last merge in each path is the only one that can move it back.
+function shortlist(payload: Shortlist, sources: Source[]) {
 	const seen = new Set<string>();
-	return candidates.flatMap((candidate) => {
-		const personId = target(candidate.personId);
-		if (seen.has(personId)) return [];
-		seen.add(personId);
-		return [{ ...candidate, personId }];
+	const candidates = sources.flatMap(({ moves, ...candidate }) => {
+		if (seen.has(candidate.personId)) return [];
+		seen.add(candidate.personId);
+		return [candidate];
 	});
+	return {
+		...payload,
+		candidates,
+		...(sources.some((s) => s.moves.length) && { candidateSources: sources }),
+	};
+}
+
+// A refresh may change one score, remove a match or add a new one. Carry
+// provenance only for entries still offered with the very same evidence.
+function sourcesFor(row: ReviewItemTable, payload: Shortlist): Source[] {
+	const raw = reviewObject(row.payload_json);
+	const schema = "faceId" in payload ? faceSources : cardSources;
+	const sources = Array.isArray(raw.candidateSources)
+		? schema.safeParse(raw.candidateSources).data
+		: undefined;
+	if (sources && (!("faceId" in payload) || raw.faceId === payload.faceId)) {
+		if (isDeepStrictEqual(shortlist(payload, sources).candidates, payload.candidates))
+			return sources;
+		return payload.candidates.flatMap((candidate): Source[] => {
+			const matches = sources.filter((s) => s.personId === candidate.personId);
+			const first = matches[0];
+			if (first && isDeepStrictEqual(first, { ...candidate, moves: first.moves })) return matches;
+			return [{ ...candidate, moves: [] }];
+		});
+	}
+	return payload.candidates.map((candidate) => ({ ...candidate, moves: [] }));
 }
 
 export function mapTitleHistory(payload: ReviewPayloads["title_history"], mapping: ReviewMapping) {
@@ -373,7 +416,7 @@ export function mapTitleHistory(payload: ReviewPayloads["title_history"], mappin
 	};
 }
 
-function mappedReview(row: ReviewItemTable, mapping: ReviewMapping) {
+function mappedReview(row: ReviewItemTable, mapping: ReviewMapping, candidateMove?: string) {
 	const { people, roles } = mapping;
 	const person = (id: string) => (people && id === people.mergedId ? people.keptId : id);
 	const person_id = row.person_id && person(row.person_id);
@@ -385,15 +428,16 @@ function mappedReview(row: ReviewItemTable, mapping: ReviewMapping) {
 			if (person_id && person_id !== row.person_id)
 				subject_key = `${reviewSubject.tagSuggestion(person_id)}:${row.id}`;
 			break;
-		case "duplicate_person": {
-			const prior = reviewPayload(row, row.kind);
-			if (prior.scope === "pair") return;
-			payload = { ...prior, candidates: mapCandidates(prior.candidates, person) };
-			break;
-		}
+		case "duplicate_person":
 		case "face_match": {
 			const prior = reviewPayload(row, row.kind);
-			payload = { ...prior, candidates: mapCandidates(prior.candidates, person) };
+			if (!("candidates" in prior)) return;
+			const sources = sourcesFor(row, prior).map((source) =>
+				candidateMove && source.personId === people?.mergedId
+					? { ...source, personId: people.keptId, moves: [...source.moves, candidateMove] }
+					: source,
+			);
+			payload = shortlist(prior, sources);
 			break;
 		}
 		case "title_history": {
@@ -420,6 +464,8 @@ function mappedReview(row: ReviewItemTable, mapping: ReviewMapping) {
 }
 
 export interface ReviewChange {
+	/** Private to this question. A later snapshot must not link to an erased merge. */
+	candidateMove?: string;
 	before: ReviewItemTable;
 	after: Exclude<ReturnType<typeof mappedReview>, undefined>;
 }
@@ -464,7 +510,9 @@ export async function moveReviews(
 		.execute();
 	const changes: ReviewChange[] = [];
 	for (const before of rows) {
-		const after = mappedReview(before, mapping);
+		const candidateMove =
+			before.kind === "face_match" || before.kind === "duplicate_person" ? newId() : undefined;
+		const after = mappedReview(before, mapping, candidateMove);
 		if (after === undefined) continue;
 		if (!after) {
 			await closeReviewRow(db, at, before, "resolved", {
@@ -497,7 +545,7 @@ export async function moveReviews(
 				continue;
 			await updateReviewRow(db, before, after);
 		}
-		changes.push({ before, after });
+		changes.push({ before, after, ...(candidateMove && { candidateMove }) });
 	}
 	return changes;
 }
@@ -522,14 +570,60 @@ async function restoreQuestion(
 	});
 }
 
+// Older snapshots have no paths. Only infer a move when the source was
+// the sole contributor to this keeper and its evidence still matches.
+function legacySource(before: ReviewItemTable, people: NonNullable<ReviewMapping["people"]>) {
+	const original = reviewPayload(before, before.kind);
+	if (!("candidates" in original) || original.candidates.some((p) => p.personId === people.keptId))
+		return;
+	const prior = original.candidates.find((p) => p.personId === people.mergedId);
+	return prior && { ...prior, personId: people.keptId, moves: [] };
+}
+
+async function restoreShortlist(
+	db: Queryable,
+	row: ReviewItemTable,
+	before: ReviewItemTable,
+	after: NonNullable<ReviewChange["after"]>,
+	people: NonNullable<ReviewMapping["people"]>,
+	candidateMove?: string,
+) {
+	if (row.kind !== before.kind || row.card_id !== before.card_id) return;
+	const payload = reviewPayload(row, row.kind);
+	if (!("candidates" in payload)) return;
+	const legacy = !candidateMove;
+	if (legacy && row.payload_json === after.payload_json && row.person_id === after.person_id) {
+		// A legacy snapshot is the only record of two candidates folded into one.
+		await updateReviewRow(db, row, {
+			person_id: before.person_id,
+			payload_json: before.payload_json,
+		});
+		return;
+	}
+	const unmarked = legacy ? legacySource(before, people) : undefined;
+	const sources = sourcesFor(row, payload).map((source) => {
+		if (source.personId !== people.keptId) return source;
+		if (
+			candidateMove ? source.moves.at(-1) !== candidateMove : !isDeepStrictEqual(source, unmarked)
+		)
+			return source;
+		return { ...source, personId: people.mergedId, moves: source.moves.slice(0, -1) };
+	});
+	const person_id = row.person_id === after.person_id ? before.person_id : row.person_id;
+	const payload_json = JSON.stringify(shortlist(payload, sources));
+	if (person_id !== row.person_id || payload_json !== row.payload_json)
+		await updateReviewRow(db, row, { person_id, payload_json });
+}
+
 export async function restoreReviews(
 	db: Queryable,
 	at: string,
 	changes: ReviewChange[],
 	mergeId: string,
 	skipped: string[] = [],
+	people?: ReviewMapping["people"],
 ) {
-	for (const { before, after } of changes) {
+	for (const { before, after, candidateMove } of changes) {
 		// Older merge snapshots also contain pair moves. Only their origins are needed now.
 		if (before.subject_key.startsWith("duplicate_person:pair:")) continue;
 		if (before.card_id && skipped.includes(before.card_id)) continue;
@@ -545,14 +639,12 @@ export async function restoreReviews(
 			if (resolution.mergeId !== mergeId || resolution.answer === "different") continue;
 		}
 		if (after) {
-			// A new face shortlist or other refreshed suggestion supersedes the old one.
-			if (
-				row.status !== "open" ||
-				row.person_id !== after.person_id ||
-				row.subject_key !== after.subject_key ||
-				row.payload_json !== after.payload_json
-			)
+			if (row.status !== "open" || row.subject_key !== after.subject_key) continue;
+			if (people && (row.kind === "face_match" || row.kind === "duplicate_person")) {
+				await restoreShortlist(db, row, before, after, people, candidateMove);
 				continue;
+			}
+			if (row.person_id !== after.person_id || row.payload_json !== after.payload_json) continue;
 		} else if (row.status === "open") continue;
 		await restoreQuestion(db, at, row, before, mergeId);
 	}

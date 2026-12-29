@@ -832,6 +832,10 @@ function reviewCleaner(
 			payload.candidates = payload.candidates.filter(
 				(candidate: { personId: string }) => !erased.has(candidate.personId),
 			);
+			if (Array.isArray(payload.candidateSources))
+				payload.candidateSources = payload.candidateSources.filter(
+					(source: unknown) => !named(source),
+				);
 			if (payload.candidates.length && !named(payload)) return JSON.stringify(payload);
 		}
 		if (row.kind === "google_deleted" && erased.has(payload.mergedWith?.personId))
