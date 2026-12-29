@@ -964,6 +964,15 @@ async function eraseSharedSnapshots(
 	}
 	await eraseKeeperSnapshots(db, windows, cardIds, keepers);
 	for (const id of roles.historical) references.add(id);
+	// An onward transfer can list originals that later undos returned to a
+	// survivor. Use current ownership for those IDs and redact only the
+	// erased keeper's versions of their text.
+	for (const id of keeperIds) {
+		for (const role of keepers.get(id)?.identities ?? []) {
+			references.delete(role.id);
+			for (const title of role.titles) references.delete(title.id);
+		}
+	}
 	await eraseSharedReviews(db, erased, references, cardIds, at, windows, roles.redact);
 	return cardIds;
 }
