@@ -58,7 +58,8 @@ export const overviewApi = {
 			readWaitingResultSchema,
 			jsonBody("POST", { includeFailed: true }),
 		),
-	person: (id: string) => request(`/api/people/${id}`, personDetailSchema),
+	person: (id: string, signal: AbortSignal) =>
+		request(`/api/people/${id}`, personDetailSchema, { signal }),
 	savePerson: (id: string, save: PersonSave) =>
 		request(`/api/people/${id}`, personDetailSchema, jsonBody("PUT", personSaveSchema.parse(save))),
 	contacted({ person, note }: Followup) {
@@ -138,7 +139,10 @@ export function useSettings() {
 	return useQuery({ queryKey: [...queryKeys.settings, "overview"], queryFn: overviewApi.settings });
 }
 export function usePerson(id: string) {
-	return useQuery({ queryKey: queryKeys.person(id), queryFn: () => overviewApi.person(id) });
+	return useQuery({
+		queryKey: queryKeys.person(id),
+		queryFn: ({ signal }) => overviewApi.person(id, signal),
+	});
 }
 export function useOrganizations(filters: OrgFilters) {
 	return useInfiniteQuery({

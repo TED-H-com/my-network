@@ -8,9 +8,17 @@ import type { Contact, PersonSummary } from "../../../shared/model.ts";
 import type { DuplicatePersonPayload, FaceMatchPayload } from "../../../shared/review.ts";
 import type { ReviewList } from "../../../shared/review-answer.ts";
 import { mergeLimitMessage } from "../../data/errors.ts";
+import { queryKeys } from "../../data/keys.ts";
 import { usePerson, useSettings } from "../../data/overview.ts";
-import { useT } from "../../i18n/index.tsx";
-import { Avatar, Badge, BilingualText, Button, useConfirm } from "../../ui/index.ts";
+import { joinSentences, useT } from "../../i18n/index.tsx";
+import {
+	Avatar,
+	Badge,
+	BilingualText,
+	Button,
+	useConfirm,
+	useLiveRegionReady,
+} from "../../ui/index.ts";
 import { PersonMergePreview } from "../people/MergeRole.tsx";
 import { type Answer, refreshPair } from "./answer.ts";
 import { DismissQuestion, PersonLink, Status } from "./Shared.tsx";
@@ -150,6 +158,17 @@ function Pair({
 			refreshPair(client, first, second);
 		}
 	}, [client, first, second, moved, unavailable, ready]);
+	async function reload() {
+		// Invalidation alone reuses an in-flight query when it has no data yet.
+		await Promise.all(
+			payload.personIds.map(
+				(id, i) =>
+					people[i]?.isPending &&
+					client.cancelQueries({ queryKey: queryKeys.person(id), exact: true }),
+			),
+		);
+		refreshPair(client, first, second);
+	}
 	const actions = useRef<HTMLFieldSetElement>(null);
 	// A confirmation can outlive the comparison that opened it.
 	const answerPair: Answer = (value) => {
@@ -191,13 +210,12 @@ function Pair({
 					);
 				})}
 			</div>
-			{(moved || unavailable) && (
-				<div role="status" className="text-sm">
-					<p>{t(moved ? "overview.reviewMoved" : "overview.missing")}</p>
-					<Button variant="ghost" size="sm" onClick={() => refreshPair(client, first, second)}>
-						{t("overview.reload")}
-					</Button>
-				</div>
+			{!ready && (
+				<PairStatus
+					pending={people.some((person) => person.isPending)}
+					problem={moved ? t("overview.reviewMoved") : unavailable ? t("overview.missing") : null}
+					reload={reload}
+				/>
 			)}
 			{ready && kept && incoming && <PersonMergePreview kept={kept} incoming={incoming} />}
 			{limit && (
@@ -210,6 +228,50 @@ function Pair({
 				<DismissQuestion answer={answerPair} />
 			</fieldset>
 		</>
+	);
+}
+
+function PairStatus({
+	pending,
+	problem,
+	reload,
+}: {
+	pending: boolean;
+	problem: string | null;
+	reload: () => void;
+}) {
+	const t = useT();
+	const live = useLiveRegionReady();
+	const [slow, setSlow] = useState(false);
+	useEffect(() => {
+		if (!pending) {
+			setSlow(false);
+			return;
+		}
+		if (slow) return;
+		// Match the upload queue's two-minute request limit, but let a late read finish.
+		const timer = window.setTimeout(() => setSlow(true), 120_000);
+		return () => window.clearTimeout(timer);
+	}, [pending, slow]);
+	const loading = slow
+		? t("overview.reviewSlow")
+		: `${t("nav.personDetail")} · ${t("common.loading")}`;
+	return (
+		<div className="text-sm">
+			<p role="status">{live && joinSentences(problem, pending && loading)}</p>
+			{(problem || slow) && (
+				<Button
+					variant="ghost"
+					size="sm"
+					onClick={() => {
+						setSlow(false);
+						reload();
+					}}
+				>
+					{t("overview.reload")}
+				</Button>
+			)}
+		</div>
 	);
 }
 
