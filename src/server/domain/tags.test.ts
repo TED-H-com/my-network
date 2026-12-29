@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { person } from "../../../test/helpers/people.ts";
+import { person, personWithTags } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { peopleQuerySchema } from "../../shared/api.ts";
 import type { AppContext } from "../context.ts";
@@ -220,6 +220,59 @@ describe("tags", () => {
 		await expect(bulkTag(ctx, [a, "missing"], tag, "add", "owner")).rejects.toMatchObject({
 			code: "not_found",
 		});
+	});
+
+	const fullContact = (name: string) =>
+		savePerson(ctx, null, { edit: personWithTags(name, 200), baseUpdatedAt: null }, "owner");
+	const tagState = async () => ({
+		tags: await listTags(ctx.db),
+		links: await ctx.db
+			.selectFrom("person_tag")
+			.selectAll()
+			.orderBy("person_id")
+			.orderBy("tag_id")
+			.execute(),
+		log: await ctx.db.selectFrom("change_log").selectAll().orderBy("id").execute(),
+	});
+
+	it("refuses a new tag at 200 without creating a tag, link or change record", async () => {
+		const saved = await fullContact("Ana");
+		const before = await tagState();
+		const tag = { name: "Optics", category: "industry" } as const;
+		await expect(bulkTag(ctx, [saved.id], tag, "add", "owner")).rejects.toMatchObject({
+			code: "conflict",
+			details: { reason: "tag_limit", limit: 200, atLimit: 1 },
+		});
+		expect(await tagState()).toEqual(before);
+		expect(await getPerson(ctx.db, saved.id)).toEqual(saved);
+	});
+
+	it("leaves an existing holder at 200 unchanged and still allows removal", async () => {
+		const { id } = await fullContact("Ana");
+		const tag = { name: "group1", category: "custom" } as const;
+		const before = await tagState();
+		expect((await bulkTag(ctx, [id], tag, "add", "owner")).changed).toEqual([]);
+		expect(await tagState()).toEqual(before);
+		const other = await add("Bo");
+		expect((await bulkTag(ctx, [id, other], tag, "add", "owner")).changed).toEqual([other]);
+		expect((await bulkTag(ctx, [id], tag, "remove", "owner")).changed).toEqual([id]);
+		expect(await tagNames(id)).toHaveLength(199);
+	});
+
+	it("refuses a mixed selection as a whole and counts each full recipient once", async () => {
+		const under = await add("Bo");
+		const a = await fullContact("Ana");
+		const b = await fullContact("Cal");
+		const tag = await createTag(ctx, { name: "Optics", category: "industry" }, "owner");
+		const before = await tagState();
+		await expect(
+			bulkTag(ctx, [under, a.id, b.id, a.id], tag, "add", "owner"),
+		).rejects.toMatchObject({
+			code: "conflict",
+			details: { reason: "tag_limit", limit: 200, atLimit: 2 },
+		});
+		expect(await tagState()).toEqual(before);
+		expect(await tagNames(under)).toEqual([]);
 	});
 
 	it("deletes a tag from everyone", async () => {

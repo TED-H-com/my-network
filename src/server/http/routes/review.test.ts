@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
-import { person } from "../../../../test/helpers/people.ts";
+import { person, personWithTags } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import { personDetailSchema } from "../../../shared/model.ts";
 import { reviewSubject } from "../../../shared/review.ts";
 import { reviewAnswerResultSchema, reviewListSchema } from "../../../shared/review-answer.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { mergePeople, undoMergePeople } from "../../domain/merge.ts";
-import { savePerson } from "../../domain/people.ts";
+import { getPerson, savePerson } from "../../domain/people.ts";
 import { closeReviewItems, openReviewItem } from "../../domain/review.ts";
 
 describe("review over HTTP", () => {
@@ -77,6 +77,41 @@ describe("review over HTTP", () => {
 		// Older clients still answer the current question.
 		const legacy = await answer(itemId, { action: "accept_tags", tags });
 		expect(await legacy.json()).toMatchObject({ personId: id, item: { status: "resolved" } });
+	});
+
+	it("keeps the question open when accepting three suggestions at 199 tags", async () => {
+		const { ctx } = runtime;
+		const edit = personWithTags("Ana", 199);
+		const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const offered = ["Optics", "Energy", "Transport"].map((name) => ({
+			name,
+			category: "industry" as const,
+		}));
+		const itemId = await openReviewItem(ctx.db, ctx.now().toISOString(), {
+			kind: "tag_suggestion",
+			personId: saved.id,
+			subjectKey: reviewSubject.tagSuggestion(saved.id),
+			payload: { tags: offered },
+		});
+		const [shown] = (await list("")).items;
+		expect.assert(shown && shown.id === itemId);
+		const body = { action: "accept_tags", tags: offered, revision: shown.revision };
+		const history = () => ctx.db.selectFrom("change_log").select("id").orderBy("id").execute();
+		const before = await history();
+		const response = await answer(shown.id, body);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			error: { code: "conflict", details: { reason: "tag_limit", limit: 200, atLimit: 1 } },
+		});
+		expect(await getPerson(ctx.db, saved.id)).toEqual(saved);
+		expect(
+			await ctx.db.selectFrom("tag").select("id").where("category", "=", "industry").execute(),
+		).toEqual([]);
+		expect(await history()).toEqual(before);
+		expect((await list("")).items).toEqual([shown]);
+		const retry = await answer(shown.id, { ...body, tags: offered.slice(0, 1) });
+		expect(await retry.json()).toMatchObject({ item: { status: "resolved" } });
+		expect((await getPerson(ctx.db, saved.id)).tags).toHaveLength(200);
 	});
 
 	it("keeps a revision across identical suggestions and replaces it on answer", async () => {

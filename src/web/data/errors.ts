@@ -1,4 +1,4 @@
-import { ROLE_LIMITS } from "../../shared/edit.ts";
+import { PERSON_LIMITS, ROLE_LIMITS } from "../../shared/edit.ts";
 import { parseFailure } from "../../shared/failure.ts";
 import { type MergeLimit, mergeLimits } from "../../shared/merge-preview.ts";
 import { FACE_STATES } from "../../shared/vocab.ts";
@@ -74,6 +74,12 @@ export function errorText(
 			break;
 		case "role_limit":
 			return t("people.roleLimit", ROLE_LIMITS);
+		case "tag_limit": {
+			const limit = typeof details.limit === "number" ? details.limit : PERSON_LIMITS.tags;
+			return typeof details.atLimit === "number" && details.atLimit > 1
+				? t("people.tagLimitMany", { limit, n: details.atLimit })
+				: t("people.tagLimit", { limit });
+		}
 		case "google_import_stale":
 			return t("admin.googleImportStale");
 		case "google_busy":

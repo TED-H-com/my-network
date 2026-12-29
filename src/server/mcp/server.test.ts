@@ -6,7 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
-import { contact, identity, ouyang, person, wangDaming } from "../../../test/helpers/people.ts";
+import {
+	contact,
+	identity,
+	ouyang,
+	person,
+	personWithTags,
+	wangDaming,
+} from "../../../test/helpers/people.ts";
 import {
 	createTestRuntime,
 	TEST_DIALECT,
@@ -756,6 +763,42 @@ describe("address book MCP tools", () => {
 			.execute();
 		expect(log.filter((r) => r.action === "tag_added")).toHaveLength(4);
 		expect(log.filter((r) => r.action === "tag_removed")).toHaveLength(4);
+	});
+
+	it("returns tag_limit and rolls back the entire add_tags batch", async () => {
+		const client = await connect("write");
+		const edit = personWithTags("Ana", 199);
+		const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const publish = vi.spyOn(ctx.events, "publish");
+		const args = {
+			personIds: [wang.id, saved.id],
+			tags: [tag, { name: "Taipei", category: "region" }],
+		};
+		const failure = await call(client, "add_tags", args, true);
+		expect(JSON.parse(failure)).toMatchObject({
+			error: { code: "conflict", details: { reason: "tag_limit", limit: 200, atLimit: 1 } },
+		});
+		expect(publish).not.toHaveBeenCalled();
+		expect(await getPerson(ctx.db, saved.id)).toEqual(saved);
+		expect(await getPerson(ctx.db, wang.id)).toEqual(wang);
+		expect(
+			await ctx.db
+				.selectFrom("tag")
+				.select("name")
+				.where(
+					"name",
+					"in",
+					args.tags.map((t) => t.name),
+				)
+				.execute(),
+		).toEqual([]);
+		expect(
+			await ctx.db
+				.selectFrom("change_log")
+				.select("id")
+				.where("actor", "=", "token:assistant")
+				.execute(),
+		).toEqual([]);
 	});
 
 	it("rolls back earlier tags when a later name fails domain validation", async () => {

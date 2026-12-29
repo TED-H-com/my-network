@@ -150,6 +150,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
   contact details per role or per person. Name your own tags and choose a category for each one
   (industry, function, region, expertise, relationship or custom).
+  Each person can have up to 200 tags. Bulk adds, MCP `add_tags` requests, accepted AI suggestions and card
+  confirmations fail in full if anyone would exceed that limit.
   On desktop, the contact shown beside the list stays in place when rows reorder. Changing the search or
   filters, or losing that contact from the results, selects the first match again.
   If a save finishes after you leave the editor, a notification links to the saved record and keeps your current screen open.
