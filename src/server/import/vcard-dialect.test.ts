@@ -342,3 +342,43 @@ for (const version of ["3.0", "4.0"] as const) {
 		},
 	);
 }
+
+it("uses a digits-only X-TAX-ID only on one role, even at a wrong length or checksum", () => {
+	for (const value of ["０４５９ ５２-５７", "04595253", "045"]) {
+		const line = `X-TAX-ID:${value}`;
+		expect(read("ORG:Paper Kite", line)).toMatchObject({
+			extras: [],
+			draft: {
+				identities: [
+					{
+						contacts: [
+							{
+								kind: "other",
+								label: "統一編號",
+								value: value.startsWith("０") ? "04595257" : value,
+							},
+						],
+					},
+				],
+			},
+		});
+		for (const orgs of [[], ["ORG:Paper Kite", "ORG:Moon Boats"]])
+			expect(read(...orgs, line)?.extras).toEqual([{ label: "Tax id", value }]);
+	}
+	// The number is the organisation's, whatever its line says about home.
+	for (const line of ["X-TAX-ID;TYPE=HOME:04595257", "personal1.X-TAX-ID:04595257"])
+		expect(read("ORG:Paper Kite", line)?.draft).toMatchObject({
+			identities: [{ contacts: [{ kind: "other", label: "統一編號", value: "04595257" }] }],
+			sharedContacts: [],
+		});
+	for (const value of ["TW04595257", "+88604595257", "04595257/10458575"])
+		expect(
+			read("ORG:Paper Kite", "item1.X-ABLabel:VAT", `item1.X-TAX-ID:${value}`)?.extras,
+		).toEqual([{ label: "VAT", value }]);
+	// A value marked as no longer used is left out and listed, like any other such detail.
+	expect(read("ORG:Paper Kite", "X-TAX-ID;X-STATUS=RETIRED:04595257")).toMatchObject({
+		extras: [],
+		skipped: ["Retired other 04595257"],
+		draft: { identities: [{ contacts: [] }] },
+	});
+});

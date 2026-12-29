@@ -307,8 +307,55 @@ it("translates standard extras, preserves custom labels, and appends in the owne
 		"owner",
 	);
 	expect((await getPerson(ctx.db, personId)).note).toBe(
-		`${note}\n— Imported 2026-12-27 —\nHello\nBirthday: 1980-02-01\nAnniversary: 2000-03-04\nClub ID: 007`,
+		`${note}\n— Imported 2026-12-27 —\nBirthday: 1980-02-01\nAnniversary: 2000-03-04`,
 	);
+});
+
+it("refuses a note one character over the merge limit without writing a partial line", async () => {
+	const { ctx } = runtime;
+	const heading = "\n— 匯入 2026-12-27 —\n";
+	const original = await savePerson(
+		ctx,
+		null,
+		{
+			baseUpdatedAt: null,
+			edit: person({ latin: "Kite Tester" }, { note: "a".repeat(20000 - heading.length - 1) }),
+		},
+		"owner",
+	);
+	for (const text of ["ab", "a"]) {
+		const bytes = Buffer.from(`Name,Note\nKite Tester,${text}`);
+		const { fileSha256 } = await previewImport(ctx, bytes);
+		const result = await applyImport(
+			ctx,
+			bytes,
+			{ fileSha256, decisions: [{ position: 1, action: "merge", personId: original.id }] },
+			"owner",
+		);
+		expect(result.failed).toHaveLength(text.length - 1);
+		expect((await getPerson(ctx.db, original.id)).note).toBe(
+			text === "a" ? original.note + heading + text : original.note,
+		);
+	}
+});
+
+it("keeps a tax ID separate from a desk code with identical digits", async () => {
+	const { ctx } = runtime;
+	const bytes = Buffer.from(
+		"BEGIN:VCARD\nVERSION:3.0\nFN:Kite Tester\nORG:Paper Kite\nitem1.X-OTHER-CONTACT:04595257\nitem1.X-ABLabel:Desk\nX-TAX-ID:04595257\nEND:VCARD",
+	);
+	const { fileSha256 } = await previewImport(ctx, bytes);
+	const result = await applyImport(
+		ctx,
+		bytes,
+		{ fileSha256, decisions: [{ position: 1, action: "new" }] },
+		"owner",
+	);
+	const stored = await getPerson(ctx.db, result.created[0]?.personId ?? "");
+	expect(stored.identities[0]?.contacts.map((row) => row.label).sort()).toEqual([
+		"Desk",
+		"統一編號",
+	]);
 });
 
 it("flags both sides of normalized in-file matches without treating colleagues as duplicates", async () => {

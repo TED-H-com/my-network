@@ -54,6 +54,7 @@ const known = new Set<string>([
 	"IMPP",
 	"X-SOCIALPROFILE",
 	"X-OTHER-CONTACT",
+	"X-TAX-ID",
 	"X-ABLABEL",
 	"CATEGORIES",
 	"PHOTO",
@@ -145,7 +146,18 @@ export function cardFields(lines: string[]) {
 		}
 		if (key === "X-NAME-LOCAL" || key === "X-NAME-LATIN")
 			names.push(key === "X-NAME-LOCAL" ? "local" : "latin");
-		if (["TEL", "EMAIL", "URL", "ADR", "IMPP", "X-SOCIALPROFILE", "X-OTHER-CONTACT"].includes(key))
+		if (
+			[
+				"TEL",
+				"EMAIL",
+				"URL",
+				"ADR",
+				"IMPP",
+				"X-SOCIALPROFILE",
+				"X-OTHER-CONTACT",
+				"X-TAX-ID",
+			].includes(key)
+		)
 			detailOrder.push(key);
 		if (
 			key !== "PRODID" &&

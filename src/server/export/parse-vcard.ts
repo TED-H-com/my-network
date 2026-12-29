@@ -80,6 +80,7 @@ export interface ParsedVCard {
 	emails: ParsedVCardContact[];
 	urls: ParsedVCardContact[];
 	addresses: ParsedVCardAddress[];
+	taxIds: ParsedVCardContact[];
 	socials: ParsedVCardSocial[];
 	categories: string[];
 	note: string;
@@ -287,6 +288,7 @@ function startBlock() {
 		emails: [],
 		urls: [],
 		addresses: [],
+		taxIds: [],
 		socials: [],
 		categories: [],
 		note: "",
@@ -415,6 +417,12 @@ function readContactProperty(state: BlockState, field: CardField, meta: Represen
 	const contact = { group, params, types, label: pending.get(key) ?? "" };
 	let target: { label: string } | undefined;
 	switch (name) {
+		case "X-TAX-ID": {
+			const entry = { ...contact, value: text() };
+			card.taxIds.push(entry);
+			target = entry;
+			break;
+		}
 		case "TEL": {
 			const phone = { ...contact, ...parsePhone(text()) };
 			card.phones.push(phone);

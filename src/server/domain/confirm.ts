@@ -32,6 +32,7 @@ import {
 } from "../../shared/extraction.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject, type TitleHistoryPayload } from "../../shared/review.ts";
+import { isTaxId } from "../../shared/tax-id.ts";
 import type { AppContext } from "../context.ts";
 import type { CardTable, Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
 import { recordChange } from "./changelog.ts";
@@ -148,7 +149,7 @@ const isVoiceLine = (kind: ContactEdit["kind"]) => kind === "mobile" || kind ===
 function contactMatches(stored: ContactEdit, card: ContactEdit, region: CountryCode): boolean {
 	const sameKind =
 		stored.kind === card.kind || (isVoiceLine(stored.kind) && isVoiceLine(card.kind));
-	if (!sameKind) return false;
+	if (!sameKind || isTaxId(stored) !== isTaxId(card)) return false;
 	if (card.kind === "address") {
 		return agrees(stored.value, card.value) || agrees(stored.valueLatin, card.valueLatin);
 	}

@@ -153,6 +153,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   as printed. The server normalizes the text and checks it against locally decoded QR codes (vCard, MECARD,
   URL, LINE, WeChat). It can fill gaps or replace a reading and flag the discrepancy. When a vCard QR code has no formatted name, the draft puts
   Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
+  Each role has a labelled tax ID (統一編號) field, and numbers that fail the tax authority’s published check are kept and marked for confirmation.
+  Phone labels have quick choices, and you can add other printed text to the card’s note.
   Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
   In **Cards**, filter by status or queue waiting readings, including earlier failures if needed.
   Unlink confirmed faces on the back before deleting that side. When matching roles, choose **Card is newer**,
@@ -395,6 +397,7 @@ one card per person or per role, and extension format.
 - **Google Contacts CSV** restores the main role, visible contact details and labels. Additional roles, accounts and follow-up remain in Notes. Address variants import separately.
 
 vCard 3.0 and Google Contacts CSV omit retired details and numbers on former roles in a per-person export. They flatten tag categories and can normalize numbers. For record IDs, timestamps, source cards and the full photo collection, use a ZIP backup with pictures.
+vCard 3.0 writes a tax ID into the note, where a phone’s address book shows it. When the exported vCard has one role and the number holds only digits, vCard 3.0 and 4.0 also write it as `X-TAX-ID`.
 
 The export keeps each stored address together, including the Latin version when available. It does not
 romanize the address or split it into city, region and postcode.
@@ -403,10 +406,11 @@ Import reads vCard (2.1, 3.0, 4.0) and CSV files from Google Contacts, Outlook a
 UTF-8, UTF-16, Big5, GB18030, Shift_JIS or EUC-KR. Check the encoding, unmapped columns and possible duplicates
 in the preview. Each match is skipped unless you choose otherwise. In **Export & backup → Import contacts**,
 you can add the match as a separate person or merge it into the existing contact. A merge adds new roles,
-titles and contact details, fills empty fields and appends the imported note under a dated heading.
+titles and contact details, fills empty fields and appends new note lines under a dated heading. Importing the same file again does not repeat note lines.
 It never overwrites stored values. The command line skips matches or, with
 `--duplicates new`, keeps them as separate people; it never merges.
 When importing a vCard, My Network splits `…;ext=123` into the number and extension and uses `X-COMPANY-ENGLISH-NAME`, `X-DEPARTMENT-ENGLISH` and `X-TITLE-ENGLISH` to fill the English company, department and title fields when the role is clear and the values do not conflict.
+When a vCard has exactly one role and its `X-TAX-ID` holds only digits, the number fills that role’s tax ID field; otherwise it stays in the note.
 The import preview shows which organization each role will use, including matches through former names.
 You can choose a different existing organization before importing. Unmatched names are marked for creation.
 My Network files distinguish organizations by kind and spelling. If one script is missing, a former

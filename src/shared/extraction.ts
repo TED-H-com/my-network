@@ -80,6 +80,8 @@ export type UncertainField = z.infer<typeof uncertainFieldSchema>;
 export const CHECK_REASONS = {
 	invalidEmail: "@invalid_email",
 	invalidPhone: "@invalid_phone",
+	invalidTaxId: "@invalid_tax_id",
+	conflictingTaxIds: "@conflicting_tax_ids",
 	invalidUrl: "@invalid_url",
 	/**
 	 * The field holds what was read from the print. The card's QR code gives a value that is close

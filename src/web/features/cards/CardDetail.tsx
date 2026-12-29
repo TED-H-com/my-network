@@ -7,6 +7,7 @@ import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
 import { parseFailure } from "../../../shared/failure.ts";
+import { appendNoteLines } from "../../../shared/note.ts";
 import { NavigationGuard } from "../../app/NavigationGuard.tsx";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
@@ -165,6 +166,13 @@ function useCardEdits(card: CardDetail) {
 	function update(next: CardDetail) {
 		client.setQueryData(queryKeys.card(id), next);
 	}
+	function addToNote(line: string) {
+		const result = appendNoteLines(values.note, line, 4000);
+		if (result.overLimit) return void toast.error(t("cards.limit", { count: 4000 }));
+		if (!result.changed) return void toast.info(t("cards.inNote"));
+		setRelationship({ base: relationship?.base ?? card, value: { ...values, note: result.note } });
+		toast.success(t("cards.addedToNote"));
+	}
 	async function saveRelationship() {
 		if (!relationship) return;
 		update(await cardsApi.relationship(id, relationship.value, relationship.base.relationship));
@@ -191,6 +199,7 @@ function useCardEdits(card: CardDetail) {
 		relationship,
 		setDraft,
 		setRelationship,
+		addToNote,
 		dirty,
 		values,
 		data,
@@ -487,6 +496,7 @@ function DraftPanel({ review }: { review: ReviewState }) {
 		<fieldset className="min-w-0 grid gap-3" disabled={busy}>
 			<SectionHeader title={t("cards.editor")} count={data.uncertain.length} />
 			<DraftEditor
+				addToNote={review.edits.addToNote}
 				draft={data}
 				onChange={(value) => setDraft({ base: draft?.base ?? card, value })}
 			/>
@@ -512,6 +522,21 @@ function RelationshipPanel({ review }: { review: ReviewState }) {
 		<Card className="space-y-3">
 			<SectionHeader title={t("capture.relationship")} />
 			<fieldset className="min-w-0" disabled={busy}>
+				{!review.showDraft &&
+					card.draft.otherText
+						.filter((line) => line.trim())
+						.map((line, index) => (
+							<div
+								className="flex flex-wrap items-center gap-2 [overflow-wrap:anywhere]"
+								// biome-ignore lint/suspicious/noArrayIndexKey: Read-only lines may repeat and have no IDs.
+								key={`${index}-${line}`}
+							>
+								<span className="whitespace-pre-wrap">{line}</span>
+								<Button size="sm" variant="secondary" onClick={() => review.edits.addToNote(line)}>
+									{t("cards.addToNote")}
+								</Button>
+							</div>
+						))}
 				<RelationshipFields
 					introducerLink={
 						card.introducer && (

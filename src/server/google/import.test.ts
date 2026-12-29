@@ -908,6 +908,41 @@ it("sends only an edited imported phone and receives only a later Google email c
 	expect(payload.google.emails?.added).toEqual([{ type: "home", value: "pine2@example.test" }]);
 });
 
+it("omits already stored Google biography lines and sends the merged note once", async () => {
+	const {
+		ctx,
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const original = await savePerson(
+		ctx,
+		null,
+		{
+			baseUpdatedAt: null,
+			edit: person(
+				{ latin: "Kite Tester" },
+				{ contacts: [contact("email", "kite@example.test")], note: "Keep\nShared" },
+			),
+		},
+		"owner",
+	);
+	google.edit("people/kite", {
+		names: [{ givenName: "Kite", familyName: "Tester" }],
+		emailAddresses: [{ type: "home", value: "kite@example.test" }],
+		biographies: [{ value: " Shared \nClouds" }],
+		memberships,
+	});
+	await apply((await preview()).previewId, [
+		{ position: 1, action: "merge", personId: original.id },
+	]);
+	const note = (await getPerson(ctx.db, original.id)).note;
+	expect(note).toMatch(/^Keep\nShared\n— .+ —\nClouds$/);
+	await send();
+	expect(google.contacts.get("people/kite")?.biographies).toMatchObject([{ value: note }]);
+	expect(await send()).toMatchObject({ updated: 0, unchanged: 1 });
+});
+
 it("sends a kept local name, extra phone and merged note without rewriting the imported sibling", async () => {
 	const {
 		ctx,

@@ -230,6 +230,11 @@ describe("editable people", () => {
 	const active = { ...source, status: "active" as const };
 	const actions = (kind: Contact["kind"], value: string, normalized = "", extension = "") =>
 		contactActions({ ...active, kind, value, normalized, extension }, value);
+	it("gives a role tax ID no dial, message, mail or web action", () => {
+		const tax = { ...active, kind: "other" as const, label: "統一編號", value: "04595257" };
+		expect(contactActions(tax, tax.value)).toBeNull();
+		expect(contactActions(tax, "https://example.test")).toBeNull();
+	});
 	it("never links a fax or a retired detail of any kind", () => {
 		expect(actions("fax", "02 2345 6789", "+886223456789", "42")).toBeNull();
 		for (const kind of CONTACT_KINDS) {

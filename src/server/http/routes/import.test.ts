@@ -397,3 +397,43 @@ it("previews, saves and then proposes skipping three vCard 3.0 contacts with Eng
 		[1, 2, 3].map((position) => ({ position, action: "skip" })),
 	);
 });
+
+it("merging the same vCard twice appends only new note lines under one date", async () => {
+	const { ctx } = runtime;
+	const original = await savePerson(
+		ctx,
+		null,
+		{
+			baseUpdatedAt: null,
+			edit: person({ latin: "Kite Tester" }, { note: "Keep\n  Service: sky" }),
+		},
+		"owner",
+	);
+	const bytes = Buffer.from(
+		"BEGIN:VCARD\nVERSION:3.0\nFN:Kite Tester\nORG:Paper Kite\nX-TAX-ID:０４５９-５２５７\nNOTE:Service: sky\\nService: sea\nX-DESK:West\nEND:VCARD",
+	);
+	const decisions = JSON.stringify([{ position: 1, action: "merge", personId: original.id }]);
+	let after = "";
+	for (const pass of [1, 2]) {
+		const { fileSha256, contacts } = importPreviewSchema.parse(
+			await (await client.request(preview, upload(bytes))).json(),
+		);
+		expect(contacts[0]).toMatchObject({
+			counts: { contacts: 1 },
+			extras: [{ label: "Desk", value: "West" }],
+		});
+		const result = await client.request(apply, upload(bytes, { fileSha256, decisions }));
+		expect(importReportSchema.parse(await result.json())).toMatchObject({
+			merged: [{ personId: original.id }],
+			failed: [],
+		});
+		const stored = await getPerson(ctx.db, original.id);
+		expect(stored.identities[0]?.contacts).toMatchObject([
+			{ kind: "other", label: "統一編號", value: "04595257" },
+		]);
+		if (pass === 1) {
+			after = stored.note;
+			expect(after).toMatch(/^Keep\n {2}Service: sky\n— .+ —\nService: sea\nDesk: West$/);
+		} else expect(stored.note).toBe(after);
+	}
+});

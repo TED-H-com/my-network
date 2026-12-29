@@ -120,6 +120,24 @@ describe("finding people who may be the same person", () => {
 		]);
 	});
 
+	it.each([
+		["臺", "台"],
+		["台", "臺"],
+	])("proposes the same name at %s灣 and %s灣 in either direction", async (stored, printed) => {
+		const personId = await save(
+			person(
+				{ local: "雲測星" },
+				{ identities: [identity({ local: `${stored}灣紙鳶測試社` }, [])] },
+			),
+		);
+		const probe = probeFromDraft(
+			draft({ local: "雲測星" }, [draftIdentity({ local: `${printed}灣紙鳶測試社` }, [])]),
+		);
+		expect(await findPersonCandidates(ctx.db, probe, REGION)).toMatchObject([
+			{ personId, reasons: ["name", "name_and_organization"] },
+		]);
+	});
+
 	it("matches a Latin name printed in the other order", async () => {
 		const stored = await save(person({ latin: "David Wang" }));
 		for (const printed of ["WANG David", "Wang, David", "david  wang"]) {

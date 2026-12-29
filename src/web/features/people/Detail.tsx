@@ -2,6 +2,7 @@ import { useId, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { blobUrl } from "../../../shared/api.ts";
 import type { Contact, Identity, PersonCard, PersonDetail } from "../../../shared/model.ts";
+import { isTaxId } from "../../../shared/tax-id.ts";
 import { PHONE_KINDS } from "../../../shared/vocab.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
 import {
@@ -142,7 +143,7 @@ function ContactRow({
 
 /** Numbers, and anything no longer used, get a row of actions instead of one link. */
 function hasActions(contact: Contact) {
-	return PHONE_KINDS.includes(contact.kind) || contact.status === "retired";
+	return isTaxId(contact) || PHONE_KINDS.includes(contact.kind) || contact.status === "retired";
 }
 
 function Details({ contacts }: { contacts: Contact[] }) {

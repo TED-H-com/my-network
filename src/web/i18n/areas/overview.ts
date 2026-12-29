@@ -180,6 +180,8 @@ export const overviewZh = {
 	badValue: "請檢查必填欄位和字數限制。",
 	check: {
 		"@invalid_email": "請檢查電子郵件格式",
+		"@invalid_tax_id": "請核對統一編號",
+		"@conflicting_tax_ids": "名片上有不同的統一編號，請核對所屬身分",
 		"@invalid_phone": "請檢查電話格式",
 		"@invalid_url": "請檢查網址格式",
 		"@qr_mismatch": "QR 碼中的值為「{detail}」",
@@ -484,6 +486,8 @@ export const overviewEn = {
 	badValue: "Check required fields and text length.",
 	check: {
 		"@invalid_email": "Check the email format",
+		"@invalid_tax_id": "Check the tax ID",
+		"@conflicting_tax_ids": "Different tax IDs on the card. Check which role each belongs to.",
 		"@invalid_phone": "Check the phone format",
 		"@invalid_url": "Check the URL format",
 		"@qr_mismatch": "The QR code reads “{detail}”",
