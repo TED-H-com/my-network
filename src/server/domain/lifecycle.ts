@@ -27,6 +27,7 @@ import {
 	projectedValues,
 	type Transfer,
 	transferred,
+	transferredRows,
 } from "./merge-values.ts";
 import { loadPersonDetails, refreshPersonSearch } from "./people-read.ts";
 import { closeReviewItems, reviewPayload, updateReviewRow } from "./review.ts";
@@ -415,6 +416,38 @@ type MergeWindow = {
 	cleanBaseline: (json: string) => string;
 };
 
+/** Detachment drops the owner of a comparison, but the editor retains the
+ * role and title IDs even after removal. A role can also have disappeared
+ * while it was on another contact, leaving only the original creation edit. */
+async function historicalRoleIds(db: Queryable, ids: string[]) {
+	const historical = new Set<string>();
+	const firstTitles = new Map<string, string[]>();
+	for (const part of chunk(ids)) {
+		const edits = await db
+			.selectFrom("change_log")
+			.select(["before_json", "after_json"])
+			.where("entity_type", "=", "person")
+			.where("entity_id", "in", part)
+			.where("action", "not in", ["merge", "unmerge", "merge_identity", "unmerge_identity"])
+			.orderBy("id")
+			.execute();
+		for (const row of edits) {
+			for (const json of [row.before_json, row.after_json]) {
+				if (!json) continue;
+				const edit = JSON.parse(json) as Partial<PersonEdit>;
+				for (const role of edit.identities ?? []) {
+					if (!role.id) continue;
+					historical.add(role.id);
+					const titles = role.titles.flatMap(({ id }) => id ?? []);
+					for (const id of titles) historical.add(id);
+					if (!firstTitles.has(role.id)) firstTitles.set(role.id, titles);
+				}
+			}
+		}
+	}
+	return { historical, firstTitles };
+}
+
 /** Take ownership before the cards become drafts or disappear. A photo can
  * have a different owner from its card, and a face from its photo. Include
  * unassigned children only when their backing image will also be deleted. */
@@ -522,6 +555,7 @@ async function eraseSharedSnapshots(
 ) {
 	const erased = new Set(ids);
 	const { references, cardIds } = await erasureReferences(db, ids, deleteCards);
+	const { historical, firstTitles } = await historicalRoleIds(db, ids);
 	const windows = new Map<string, MergeWindow[]>();
 	const { related, json, ends } = await loadRelatedMerges(db, ids);
 	const keeperIds = new Set(related.map((row) => row.keeper).filter((id) => !erased.has(id)));
@@ -545,8 +579,19 @@ async function eraseSharedSnapshots(
 			if (!erased.has(source)) await update(row.id, { keptId: keeper, mergedId: source });
 		}
 		if (!raw) continue;
-		if (erased.has(keeper) && !erased.has(source)) continue;
 		const record = JSON.parse(raw) as PersonMergeRecord;
+		if (erased.has(keeper) && !erased.has(source)) {
+			// These originals belonged to the surviving source. Only exclude the
+			// titles that arrived with it, not additions made by the keeper.
+			for (const role of record.identities) {
+				historical.delete(role.id);
+				// As in undo, the first edit shows the original children of a
+				// whole role transferred before merge snapshots listed them.
+				if (!role.children) for (const id of firstTitles.get(role.id) ?? []) historical.delete(id);
+			}
+			for (const id of transferredRows(record).titleIds) historical.delete(id);
+			continue;
+		}
 		const track = (data: Transfer, originals: PersonMergeRecord["originals"]) => {
 			const list = windows.get(keeper) ?? [];
 			const end = ends.get(row.group_id);
@@ -616,6 +661,7 @@ async function eraseSharedSnapshots(
 		await update(row.summary, summary);
 	}
 	await eraseKeeperSnapshots(db, windows, cardIds, keepers);
+	for (const id of historical) references.add(id);
 	await eraseSharedReviews(db, erased, references, cardIds, at, windows);
 	return cardIds;
 }
