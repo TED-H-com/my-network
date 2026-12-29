@@ -171,15 +171,26 @@ async function googleColumns(
 	return [...new Set([...widest.values()].map(({ person }) => person))];
 }
 
-export async function* exportContacts(ctx: AppContext, request: ContactExport) {
+/** `tally.people` counts the people written, for callers that report a partial selection. */
+export async function* exportContacts(
+	ctx: AppContext,
+	request: ContactExport,
+	tally?: { people: number },
+) {
 	const { query } = request;
 	const ids =
 		query.ids === undefined
 			? await findPeopleIds(ctx, filterFromQuery(query), query.sort)
 			: [...new Set(query.ids)];
 	const { language } = await readSetting(ctx.db, "preferences");
-	if (request.format === "vcf") {
+	async function* written() {
 		for await (const people of batches(ctx, query, ids)) {
+			if (tally) tally.people += people.length;
+			yield people;
+		}
+	}
+	if (request.format === "vcf") {
+		for await (const people of written()) {
 			// Release the JPEG and folded PHOTO before decoding the next portrait.
 			for (const person of people) yield await vCard(ctx, person, language, request.query);
 		}
@@ -191,7 +202,7 @@ export async function* exportContacts(ctx: AppContext, request: ContactExport) {
 		const start = envelope.indexOf("[") + 1;
 		let first = true;
 		yield envelope.slice(0, start);
-		for await (const people of batches(ctx, query, ids)) {
+		for await (const people of written()) {
 			if (!people.length) continue;
 			const json = toJsonExport(people, meta);
 			yield (first ? "" : ",") + json.slice(start, json.lastIndexOf("]")).trimEnd();
@@ -209,7 +220,7 @@ export async function* exportContacts(ctx: AppContext, request: ContactExport) {
 	const samples = request.format === "google" ? await googleColumns(ctx, query, ids, encode) : [];
 	const prefix = encode(samples);
 	let first = true;
-	for await (const people of batches(ctx, query, ids)) {
+	for await (const people of written()) {
 		const csv = encode([...samples, ...people]);
 		const header = csvHeader(csv);
 		if (ids.length > BATCH && header !== csvHeader(prefix)) {

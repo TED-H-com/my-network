@@ -13,7 +13,7 @@ import {
 import { matchKey } from "../../shared/bilingual.ts";
 import { badRequest, notFound } from "../../shared/errors.ts";
 import { ORG_KINDS } from "../../shared/vocab.ts";
-import { dataOption, type Installation, withRuntime } from "../common.ts";
+import { dataOption, type Installation, warn, withRuntime } from "../common.ts";
 import { type OutputOptions, outputOptions, writeOutput } from "../output.ts";
 
 type Format = "vcf" | "csv" | "google-csv" | "json";
@@ -90,6 +90,12 @@ async function selection(
 	return { format, query: exportQuerySchema.parse(values) };
 }
 
+// An ID list is a filter, as on the HTTP routes: say what it left out instead of failing.
+function leftOut(missing: number, listed: number) {
+	const ids = `${missing} of ${listed} listed ${listed === 1 ? "ID" : "IDs"}`;
+	return `${ids} matched no contact to export and ${missing === 1 ? "was" : "were"} left out (unknown, merged, deleted, or excluded by --status or --self).`;
+}
+
 export function exportCommand(program: Command) {
 	const command = program
 		.command("export")
@@ -124,7 +130,7 @@ export function exportCommand(program: Command) {
 		.addOption(new Option("--sort <order>", "sort matches").choices(PEOPLE_SORTS))
 		.option(
 			"--ids <ids>",
-			"comma-separated person IDs in order (only status and self still filter)",
+			"comma-separated person IDs in order (only status and self still filter; IDs that match no contact are left out)",
 		)
 		.option("--limit <n>", "API page size (1-200), exports still include all pages")
 		.option("--cursor <offset>", "API page offset, exports still include all pages")
@@ -137,11 +143,14 @@ export function exportCommand(program: Command) {
 		.action(async (format: Format, options: Options) => {
 			await withRuntime(options, async (ctx) => {
 				const request = await selection(ctx, format, options);
+				const listed = request.query.ids && new Set(request.query.ids).size;
 				request.query = exportSelection(request.query);
 				const ext = format === "google-csv" ? "csv" : format;
+				const tally = { people: 0 };
 				await writeOutput(options, `contacts.${ext}`, (stream) =>
-					pipeline(exportContacts(ctx, request), stream),
+					pipeline(exportContacts(ctx, request, tally), stream),
 				);
+				if (listed && tally.people < listed) warn(leftOut(listed - tally.people, listed));
 			});
 		});
 }
