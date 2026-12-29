@@ -108,7 +108,11 @@ async function addEntry(
 ) {
 	signal.throwIfAborted();
 	const input = new PassThrough();
-	zip.addReadStream(input, name, { compress: !name.startsWith("blobs/") });
+	// Two large, repetitive drafts can push even our own ZIP past the reader's
+	// aggregate compression-ratio limit. Keep the card rows stored like the photos.
+	zip.addReadStream(input, name, {
+		compress: !name.startsWith("blobs/") && name !== "data/card.ndjson",
+	});
 	// A small entry can finish writing before yazl starts reading it.
 	await Promise.all([
 		finished(input, { signal, cleanup: true }),

@@ -651,7 +651,7 @@ export function personSearchText(
 	for (const card of cards) {
 		if (card.draft_json === null) continue;
 		const draft = cardDraftSchema.safeParse(JSON.parse(card.draft_json));
-		if (draft.success) pieces.push(...draft.data.otherText);
+		if (draft.success) for (const line of draft.data.otherText) pieces.push(line);
 	}
 
 	return [...new Set(pieces.map(matchKey).filter((piece) => piece !== ""))].join("\n");

@@ -2,6 +2,13 @@ import { isSupportedCountry } from "libphonenumber-js/min";
 import { z } from "zod";
 import { bilingualSchema } from "./bilingual.ts";
 import { relationshipSchema } from "./confirm.ts";
+import {
+	contactEditSchema,
+	PERSON_LIMITS,
+	personEditSchema,
+	ROLE_LIMITS,
+	tagEditSchema,
+} from "./edit.ts";
 import { entityId, lookupId } from "./entity-id.ts";
 import { ERROR_CODES } from "./errors.ts";
 import { cardDraftSchema, cardExtractionSchema, extractedTagSchema } from "./extraction.ts";
@@ -204,6 +211,8 @@ export const cardSummarySchema = z.object({
 	/** Where the background work (crop, codes, faces, reading) stands. */
 	processStatus: z.enum(PROCESS_STATUSES),
 	extractionStatus: z.enum(EXTRACTION_STATUSES),
+	/** Only present when Reset returns to the fields supplied with the pictures. */
+	hasImportDraft: z.literal(true).optional(),
 	personId: z.string().nullable(),
 	receivedDate: z.string().nullable(),
 	/** The holder's name and main organisation as the card's draft has them, for captions. */
@@ -230,9 +239,14 @@ const pageQuerySchema = z.object({
 /** `active`: everything that is not archived. `draft`: cards still waiting to be confirmed. */
 export const CARD_FILTERS = ["active", "draft", "confirmed", "archived"] as const;
 
-export const cardsQuerySchema = pageQuerySchema.extend({
+export const cardFiltersSchema = z.object({
 	status: z.enum(CARD_FILTERS).default("active"),
 	personId: z.string().min(1).optional(),
+});
+export const cardsQuerySchema = pageQuerySchema.extend(cardFiltersSchema.shape);
+export const cardNeighboursSchema = z.object({
+	previous: entityId.nullable(),
+	next: entityId.nullable(),
 });
 export type CardsQuery = z.infer<typeof cardsQuerySchema>;
 
@@ -298,12 +312,6 @@ const savedDraftSchema = cardDraftSchema.extend({
 });
 
 /** Omit base for last-write-wins clients such as API tokens and MCP. */
-export const cardDraftSaveSchema = z.object({
-	draft: savedDraftSchema,
-	base: savedDraftSchema.optional(),
-});
-
-/** Omit base for last-write-wins clients such as API tokens and MCP. */
 export const cardRelationshipSaveSchema = relationshipSchema.extend({
 	base: relationshipSchema.optional(),
 });
@@ -320,9 +328,24 @@ export const cardImageAdjustSchema = z.object({
 });
 export type CardImageAdjust = z.infer<typeof cardImageAdjustSchema>;
 
+export const readDestinationSchema = z.strictObject({
+	provider: z.enum(AI_PROVIDERS),
+	baseUrl: z
+		.url({ protocol: /^https?$/ })
+		.max(2048)
+		.refine((value) => {
+			const url = URL.parse(value);
+			return url !== null && !url.username && !url.password && !url.search && !url.hash;
+		}, "Use a provider endpoint without credentials, query or fragment")
+		.nullable(),
+});
+export type ReadDestination = z.infer<typeof readDestinationSchema>;
+
 export const cardReprocessSchema = z.object({
 	/** True lets the new reading replace a draft the owner has already edited. */
 	replaceDraft: z.boolean().default(false),
+	base: savedDraftSchema.optional(),
+	destination: readDestinationSchema.optional(),
 });
 
 export function blobUrl(sha256: string): string {
@@ -643,25 +666,130 @@ export type StorageInfo = z.infer<typeof storageInfoSchema>;
 // ── cards, faces and photos routes ──
 
 const uploadFileSchema = z.file().min(1);
-const captureRelationshipSchema = z
-	.string()
-	.transform((text, ctx): unknown => {
-		try {
-			return JSON.parse(text);
-		} catch {
-			ctx.addIssue({ code: "custom", message: "Expected the relationship as JSON" });
+const jsonPart = z.string().transform((text, ctx): unknown => {
+	try {
+		return JSON.parse(text);
+	} catch {
+		ctx.addIssue({ code: "custom", message: "Expected JSON" });
+		return z.NEVER;
+	}
+});
+
+// Reject unrepresentable fields at intake. Existing drafts, including older readings
+// that need correction in the editor, must still be readable and editable.
+const printedText = personEditSchema.shape.name.strict();
+const printedContact = contactEditSchema
+	.pick({
+		kind: true,
+		label: true,
+		value: true,
+		valueLatin: true,
+		extension: true,
+	})
+	.strict();
+const printedRole = savedDraftSchema.shape.identities.element
+	.extend({
+		organization: printedText,
+		department: printedText,
+		titles: z.array(printedText).max(ROLE_LIMITS.titles),
+		contacts: z.array(printedContact).max(ROLE_LIMITS.contacts),
+	})
+	.strict();
+
+export const DRAFT_LIMITS = {
+	otherTexts: 100,
+	otherText: 4000,
+	uncertain: 100,
+	path: 200,
+	reason: 4000,
+	bytes: 4 * 1024 ** 2,
+} as const;
+
+export const importDraftSchema = savedDraftSchema
+	.extend({
+		person: personEditSchema
+			.pick({ name: true, reading: true, nickname: true })
+			.extend({ name: printedText })
+			.strict(),
+		identities: z.array(printedRole).max(PERSON_LIMITS.identities),
+		sharedContacts: z.array(printedContact).max(PERSON_LIMITS.contacts),
+		// Validate without applying the edit schema's trim transform to printed text.
+		tags: z
+			.array(
+				extractedTagSchema
+					.extend({
+						name: z
+							.string()
+							.max(tagEditSchema.shape.name.maxLength ?? Infinity)
+							.refine((name) => name.trim() !== ""),
+					})
+					.strict(),
+			)
+			.max(PERSON_LIMITS.tags),
+		otherText: z.array(z.string().max(DRAFT_LIMITS.otherText)).max(DRAFT_LIMITS.otherTexts),
+		uncertain: z
+			.array(
+				z.strictObject({
+					path: z.string().max(DRAFT_LIMITS.path),
+					reason: z.string().max(DRAFT_LIMITS.reason),
+				}),
+			)
+			.max(DRAFT_LIMITS.uncertain),
+	})
+	.strict()
+	.refine(
+		(draft) => new TextEncoder().encode(JSON.stringify(draft)).byteLength <= DRAFT_LIMITS.bytes,
+		"Draft exceeds 4 MiB of UTF-8 JSON",
+	);
+
+/** A legacy base may exceed today's write limits. */
+export const cardDraftSaveSchema = z.object({
+	draft: importDraftSchema,
+	base: savedDraftSchema.optional(),
+});
+
+const fraction = z.number().min(0).max(1);
+const corner = z.strictObject({ x: fraction, y: fraction });
+const outline = z.tuple([corner, corner, corner, corner]);
+export const importCornersSchema = z.strictObject({
+	front: outline.optional(),
+	back: outline.optional(),
+});
+
+export const cardCaptureSchema = z
+	.strictObject({
+		front: uploadFileSchema,
+		back: uploadFileSchema.optional(),
+		portrait: uploadFileSchema.optional(),
+		relationship: jsonPart.optional(),
+		clientKey: z.string().trim().min(8).max(100).optional(),
+		draft: jsonPart.pipe(importDraftSchema).optional(),
+		corners: jsonPart.pipe(importCornersSchema).optional(),
+		frontCropped: uploadFileSchema.optional(),
+		backCropped: uploadFileSchema.optional(),
+	})
+	.transform(({ relationship, ...parts }, ctx) => {
+		if (relationship === undefined) return { ...parts, relationship: undefined };
+		const schema = parts.draft === undefined ? relationshipSchema : relationshipSchema.strict();
+		const parsed = schema.safeParse(relationship);
+		if (!parsed.success) {
+			for (const issue of parsed.error.issues)
+				ctx.addIssue({
+					code: "custom",
+					path: ["relationship", ...issue.path],
+					message: issue.message,
+				});
 			return z.NEVER;
 		}
+		return { ...parts, relationship: parsed.data };
 	})
-	.pipe(relationshipSchema);
-
-export const cardCaptureSchema = z.object({
-	front: uploadFileSchema,
-	back: uploadFileSchema.optional(),
-	portrait: uploadFileSchema.optional(),
-	relationship: captureRelationshipSchema.optional(),
-	clientKey: z.string().trim().min(8).max(100).optional(),
-});
+	.superRefine((parts, ctx) => {
+		if (parts.draft !== undefined) return;
+		for (const part of ["corners", "frontCropped", "backCropped"] as const) {
+			if (parts[part] !== undefined)
+				ctx.addIssue({ code: "custom", path: [part], message: "Requires draft" });
+		}
+	});
 export type CardCapture = z.input<typeof cardCaptureSchema>;
 
 export const cardSideUploadSchema = z.object({ image: uploadFileSchema });

@@ -164,16 +164,17 @@ Omitting the key creates a separate contact on each request. See the [request sc
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| POST | `/api/cards` | write | Upload `front` and optional `back`, `portrait` and `relationship` as multipart form data. |
+| POST | `/api/cards` | write | Upload `front` as multipart form data. You can include a complete `draft` and prepared pictures. |
 | GET | `/api/cards` | read | Page through cards by status or contact. |
+| GET | `/api/cards/:id/neighbours` | read | Get the previous and next card IDs in the filtered list. |
 | GET | `/api/cards/:id` | read | Get images, draft, extraction, codes, photos and possible matches. |
 | PUT | `/api/cards/:id/draft` | write | Save the working draft. |
-| DELETE | `/api/cards/:id/draft` | owner | Reset edits to the AI reading, QR data or a blank draft. |
+| DELETE | `/api/cards/:id/draft` | owner | Restore imported fields, the AI reading, QR data or a blank draft, in that order. `?to=reading` uses only the stored AI reading (409 `no_reading` if absent). Neither sends data to a provider. |
 | PUT | `/api/cards/:id/relationship` | write | Save when and how you received the card. |
 | PUT | `/api/cards/:id/sides/:side` | owner | Add or replace a front or back image using the multipart `image` field. |
 | DELETE | `/api/cards/:id/sides/back` | owner | Remove the back image. |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | Adjust the crop and rotation of one side. |
-| POST | `/api/cards/:id/reprocess` | write | Queue another processing pass. Only the owner’s session may set `replaceDraft: true` to discard edits. Write tokens must omit it or set it to `false`. |
+| POST | `/api/cards/:id/reprocess` | write | Request a reading. The first read of a card with supplied fields and any request with `replaceDraft: true` require an owner session. |
 | POST | `/api/cards/read-waiting` | write | Queue skipped readings and optionally retry failed ones. |
 | GET | `/api/cards/:id/candidates` | read | List possible cardholders and the evidence for each match. |
 | POST | `/api/cards/:id/preview` | read | Preview how confirmation would change a contact. |
@@ -186,8 +187,17 @@ Omitting the key creates a separate contact on each request. See the [request sc
 **Requests**
 
 - Capture uses multipart `front`, `back?`, `portrait?` (nonempty files), `relationship?` (JSON string) and `clientKey?` (trimmed, 8–100 characters). A new card returns its summary with 201.
+- To supply fields, add a `draft` JSON string containing the complete draft described below. Without it the usual automatic reading applies. The server checks [editor limits](../README.en.md#where-your-data-lives) and rejects oversized values without shortening them.
+- With `draft`, you can add a `corners` JSON string with `front`, `back` or both. Each side takes four `{x,y}` points in any order. Use fractions from 0 to 1 of the upright original after EXIF orientation, measured from the top left. The outline must be convex and cover at least 400 square pixels after normalization.
+- Optional `frontCropped` and `backCropped` files require `draft` and the corresponding original. The server normalizes these files, strips metadata and uses them for thumbnails, QR codes and face detection. The outline editor starts at the supplied corners or the full frame. Editing the outline, turning or replacing that side generates a fresh crop from the original.
+- Malformed JSON, unknown or duplicate parts, invalid draft fields or corners, and missing prerequisites give 400 `bad_request` naming the part. A back outline requires `back`.
+- A supplied draft creates an unassigned card with `status: "draft"`, `hasImportDraft: true`, `draftSource: "import"` and `extractionStatus: "not_requested"`. The app prepares the pictures locally and keeps the supplied fields. Processing continues to `ready`. Codes stay visible alongside the draft. Edits change the source to `owner`. Reset without `to` restores the supplied fields.
+- Nothing from that card goes to an AI provider until the signed-in owner calls this card’s `reprocess` route (tokens get 403 on the first request). Until then, picture changes and `read-waiting` skip AI reading. The first reading keeps the draft even with `replaceDraft: true`. Later picture changes can trigger another reading.
+- Use `DELETE /api/cards/:id/draft?to=reading` to replace the draft with the latest finished AI reading (`draftSource: "ai"`), or use PUT for individual edits. This works even while another reading waits or runs. Without a stored reading, even a card with QR data returns 409 `conflict` with `error.details.reason` set to `no_reading` and nothing changes. An empty, repeated or unknown `to` gives 400 `bad_request`.
+- Without `to`, DELETE restores the supplied fields if present, otherwise the reading, QR data or a blank draft. Both forms require an owner session and a draft card, cancel pending permission to replace the draft and return card details. Neither sends anything to a provider or incurs a charge.
 - Retrying with the same key returns the existing summary (200) without comparing images. A deleted capture returns 409 with reason `capture_deleted`.
 - List by `personId?` and `status?` (default `active` for all unarchived cards, or `draft`, `confirmed`, `archived`). Candidates come in `items`.
+- `neighbours` uses the same `status` and `personId` filters without pagination. In descending ID order (newest first), `{previous, next}` gives the closest matching ID on each side, or `null` on a side with no match. The current card can fall outside the filter. An unknown or permanently deleted card gives 404 `not_found`.
 - PUT `draft` takes `{draft, base?}`. A [draft](../src/shared/extraction.ts) contains `person:{name,reading,nickname}`, `identities`, `sharedContacts`, `tags`, `uncertain` and `otherText`.
 - Draft roles need `organization`, `organizationKind`, `department`, `titles`, `contacts`, `isPrimary`, and nullable `identityId`, `organizationId` and `historyDecision`.
 - PUT `relationship` takes these fields at the top level plus `base?`. Send `receivedDate` (YYYY-MM-DD or null), `occasion` (up to 500 characters), `introducerText` (200), `introducerPersonId` (ID or null) and `note` (4,000).
@@ -195,7 +205,11 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - Use `front` or `back` for `:side`. PUT a nonempty multipart `image`. Restore archived cards before side changes. Before deleting the back, unlink confirmed faces on that side to avoid 409.
 - `adjust` takes clockwise `rotation` (0, 90, 180 or 270 degrees) and `quad` (null keeps the outline).
 - For a new `quad`, send four `{x,y}` points in stored image pixels. The server sorts clockwise from top left and requires a convex outline of at least 400 square pixels.
-- Only cards in draft status allow draft edits, resets, reprocessing or confirmation (otherwise 409). `reprocess` takes `{}` or `{replaceDraft?}` (default `false`, owner only for `true`) and returns card details.
+- Only cards in draft status allow draft edits, resets, reprocessing or confirmation (otherwise 409). For ordinary captures, `reprocess` takes `{}` or `{replaceDraft?}` (default `false`, owner only for `true`) and returns card details.
+- A confirmed read goes only to the destination named in the dialog. For cards created with fields, every `POST /api/cards/:id/reprocess` needs `destination: {provider, baseUrl}` from the displayed AI settings. Use `null` for the default URL. A custom HTTP(S) URL can have up to 2,048 characters and must exclude credentials, query and fragment. Omit the key and model. A missing or changed destination gives 409 `conflict` with `error.details.reason` set to `destination_changed`. Check the refreshed settings and confirm again. A change detected before dispatch returns the card to `not_requested`, including for automatic rereads.
+- With `replaceDraft: true`, also send the complete draft you saw as `base`. A missing or stale base gives 409 `draft_changed`. Reload the card before deciding again. The first read keeps the fields. A later read can replace an owner edit only while that version is still current. A save or reset while the read is pending protects the newer draft. Reset returns 409 if the card has already been archived.
+- Creating, saving or confirming a draft allows 4 MiB (4,194,304 bytes) of compact UTF-8 JSON. Text limits count UTF-16 code units. Each script of a name, organization, department or title allows 500, reading and nickname 200 each, contact label 100, each contact value 2,000 and extension 20. Allow up to 100 roles, 50 titles and 100 contacts per role, 100 shared contacts, 200 nonblank tags of 60 each, 100 other printed lines (`otherText`) of 4,000 each and 100 uncertainties (`uncertain`) with a 200-unit path and 4,000-unit reason. Linked role and organization IDs are UUIDv7 or null. Oversize drafts return 400 `bad_request` naming the field. Older drafts still open and can serve as `base` when you shorten them.
+- With a supplied draft, an unknown key inside `relationship` gives 400 naming the part and the key. On leaving a supplied crop, a confirmed face stays on its saved thumbnail unless a strong same-model embedding match identifies it in the new picture.
 - `read-waiting` takes `{includeFailed}` (boolean) and returns `queued` (200).
 - [Preview](../src/shared/confirm.ts) takes `{draft, personId, isSelf, autoLink}`. Set `autoLink` to `true` to match roles by organization. Review the proposed `edit`, `changes` and `questions`.
 - `confirm` takes the preview’s `draft`, `personId` and `baseUpdatedAt`, plus `isSelf`, `relationship` and `faceIds` (up to 50 from this card).

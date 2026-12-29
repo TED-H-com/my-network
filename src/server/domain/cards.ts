@@ -7,9 +7,16 @@ import type {
 	CardSummary,
 	CardsQuery,
 } from "../../shared/api.ts";
+import {
+	importCornersSchema,
+	importDraftSchema,
+	type ReadDestination,
+	readDestinationSchema,
+	sameAiServer,
+} from "../../shared/api.ts";
 import type { Bilingual } from "../../shared/bilingual.ts";
 import { emptyRelationship, type Relationship, relationshipSchema } from "../../shared/confirm.ts";
-import { AppError } from "../../shared/errors.ts";
+import { AppError, badRequest } from "../../shared/errors.ts";
 import {
 	type CardDraft,
 	type CardExtraction,
@@ -24,18 +31,21 @@ import {
 	fullFrameQuad,
 	isConvexQuad,
 	orderQuad,
+	type Point,
 	type Quad,
 	quadSchema,
 	quadSignedArea,
+	scaleQuad,
 } from "../../shared/geometry.ts";
-import { newId, nowIso } from "../../shared/ids.ts";
+import { isId, newId, nowIso } from "../../shared/ids.ts";
 import type { PersonCandidate } from "../../shared/review.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { CardSide, DraftSource } from "../../shared/vocab.ts";
 import { saveBlob } from "../blobs/blobs.ts";
+import { sha256Hex } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
-import { writeTransaction } from "../db/util.ts";
+import { isPostgres, writeTransaction } from "../db/util.ts";
 import { collectQrFacts, hasQrFacts, type QrFacts } from "../extract/qr.ts";
 import { draftFromQr } from "../extract/read.ts";
 import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
@@ -55,7 +65,7 @@ import {
 } from "./faces.ts";
 import { loadPersonSummaries, refreshPersonSearch, selectFaces, toFace } from "./people-read.ts";
 import { askReviewItem, closeReviewItems } from "./review.ts";
-import { defaultRegion, readSetting } from "./settings.ts";
+import { defaultRegion, getAiSettingsView, readSetting } from "./settings.ts";
 
 type Ctx = Pick<AppContext, "db" | "blobs" | "now" | "events">;
 
@@ -79,7 +89,17 @@ export type NewCard = CardSummary & {
 	created: boolean;
 };
 
+export interface CardWithDraftInput extends NewCardInput {
+	draft: CardDraft;
+	/** Fractions of each upright, normalized original. */
+	corners?: Partial<Record<CardSide, Quad | undefined>>;
+	/** Finished pictures that cannot be reconstructed from the outline alone. */
+	cropped?: Partial<Record<CardSide, Uint8Array>>;
+}
+
 interface StoredSide {
+	quad: Quad | null;
+	croppedSha: string | null;
 	side: CardSide;
 	originalSha: string;
 	thumbSha: string;
@@ -88,12 +108,25 @@ interface StoredSide {
 }
 
 /** Decodes and stores one photographed side. Fails for a file that is not an image. */
-async function storeSide(ctx: Ctx, side: CardSide, bytes: Uint8Array): Promise<StoredSide> {
+async function storeSide(
+	ctx: Ctx,
+	side: CardSide,
+	bytes: Uint8Array,
+	corners?: Quad,
+	cropped?: Uint8Array,
+): Promise<StoredSide> {
 	const original = await normalizePhoto(bytes);
-	const thumb = await makeThumbnail(original.bytes);
+	const quad =
+		corners === undefined
+			? null
+			: checkedOutline(scaleQuad(corners, original.width, original.height), side);
+	const display = cropped === undefined ? null : await normalizePhoto(cropped);
+	const thumb = await makeThumbnail((display ?? original).bytes);
 	return {
 		side,
+		quad,
 		originalSha: await saveBlob(ctx, ctx.db, original),
+		croppedSha: display ? await saveBlob(ctx, ctx.db, display) : null,
 		thumbSha: await saveBlob(ctx, ctx.db, thumb),
 		width: original.width,
 		height: original.height,
@@ -113,10 +146,10 @@ async function insertSide(
 			card_id: cardId,
 			side: stored.side,
 			original_sha: stored.originalSha,
-			cropped_sha: null,
+			cropped_sha: stored.croppedSha,
 			thumb_sha: stored.thumbSha,
-			crop_quad_json: null,
-			crop_method: "",
+			crop_quad_json: stored.quad ? JSON.stringify(stored.quad) : null,
+			crop_method: stored.croppedSha ? "supplied" : stored.quad ? "manual" : "",
 			rotation: 0,
 			original_width: stored.width,
 			original_height: stored.height,
@@ -165,10 +198,48 @@ async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<stri
  * the meeting. Everything else (flattening, codes, faces, the reading) is queued and happens in
  * the background, so the capture is safe as soon as this returns.
  *
- * Every photo is decoded before anything is written, so a file that is not an image fails the
- * whole request and leaves no card behind.
+ * Every photo is decoded before the card is inserted.
  */
 export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner"): Promise<NewCard> {
+	return insertCard(ctx, input, actor, null);
+}
+
+/** Supply known fields atomically with the pictures, before any job can see them. */
+export async function createCardWithDraft(
+	ctx: Ctx,
+	input: CardWithDraftInput,
+	actor = "owner",
+): Promise<NewCard> {
+	const draft = checkedDraft(input.draft);
+	if (input.relationship !== undefined) {
+		const parsed = relationshipSchema.strict().safeParse(input.relationship);
+		if (!parsed.success)
+			throw badRequest(`Invalid relationship: ${parsed.error.issues[0]?.message}`);
+	}
+	const corners = importCornersSchema.safeParse(input.corners ?? {});
+	if (!corners.success)
+		throw badRequest(`Invalid corners.${corners.error.issues[0]?.path.join(".")}`);
+	if (input.back === undefined) {
+		if (corners.data.back) throw badRequest("corners.back requires a back picture");
+		if (input.cropped?.back !== undefined) throw badRequest("backCropped requires a back picture");
+	}
+	return insertCard(ctx, input, actor, {
+		json: JSON.stringify(draft),
+		corners: corners.data,
+		cropped: input.cropped ?? {},
+	});
+}
+
+async function insertCard(
+	ctx: Ctx,
+	input: NewCardInput,
+	actor: string,
+	supplied: {
+		json: string;
+		corners: NonNullable<CardWithDraftInput["corners"]>;
+		cropped: Partial<Record<CardSide, Uint8Array>>;
+	} | null,
+): Promise<NewCard> {
 	const clientKey = input.clientKey === undefined ? null : input.clientKey.trim();
 	if (clientKey !== null) {
 		if (clientKey.length < 8 || clientKey.length > 100) {
@@ -182,8 +253,10 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 
 	// Bytes are stored before the transaction opens, so the database is never held locked during
 	// file or network I/O. A failure after this point leaves only unreferenced blobs behind.
-	const sides: StoredSide[] = [await storeSide(ctx, "front", input.front)];
-	if (input.back !== undefined) sides.push(await storeSide(ctx, "back", input.back));
+	const store = (side: CardSide, bytes: Uint8Array) =>
+		storeSide(ctx, side, bytes, supplied?.corners[side], supplied?.cropped[side]);
+	const sides = [await store("front", input.front)];
+	if (input.back !== undefined) sides.push(await store("back", input.back));
 	const portrait: StoredPhoto | null =
 		input.portrait === undefined ? null : await storePhotoBlobs(ctx, input.portrait);
 
@@ -191,7 +264,7 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 	const at = nowIso(ctx.now());
 	let stored: CardSummary;
 	try {
-		stored = await ctx.db.transaction().execute(async (tx) => {
+		stored = await writeTransaction(ctx.db, async (tx) => {
 			// The introducer may have been deleted while the photos were being stored.
 			await assertIntroducer(tx, relationship.introducerPersonId, null);
 			if (clientKey !== null) {
@@ -213,13 +286,14 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 					note: relationship.note.trim(),
 					process_status: "queued",
 					process_error: "",
-					extraction_status: "pending",
+					extraction_status: supplied ? "not_requested" : "pending",
 					extraction_provider: "",
 					extraction_model: "",
 					extraction_error: "",
 					extraction_json: null,
-					draft_json: null,
-					draft_source: "none",
+					draft_json: supplied?.json ?? null,
+					...(supplied && { import_draft_json: supplied.json }),
+					draft_source: supplied ? "import" : "none",
 					image_rev: 0,
 					client_key: clientKey,
 					created_at: at,
@@ -259,8 +333,10 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 // Reading
 // ---------------------------------------------------------------------------------------------
 
-export async function loadCardRow(db: Queryable, id: string): Promise<CardTable> {
-	const card = await db.selectFrom("card").selectAll().where("id", "=", id).executeTakeFirst();
+export async function loadCardRow(db: Queryable, id: string, lock = false): Promise<CardTable> {
+	let query = db.selectFrom("card").selectAll().where("id", "=", id);
+	if (lock && isPostgres(db)) query = query.forUpdate();
+	const card = await query.executeTakeFirst();
 	if (card === undefined) throw new AppError("not_found", "Card not found");
 	return card;
 }
@@ -283,14 +359,38 @@ export async function getCard(db: Queryable, id: string): Promise<CardSummary> {
 	return toCardSummary(card, images);
 }
 
+type CardFilters = Pick<CardsQuery, "status" | "personId">;
+
+function filteredCards(db: Queryable, { status, personId }: CardFilters) {
+	let select = db.selectFrom("card");
+	select =
+		status === "active"
+			? select.where("status", "!=", "archived")
+			: select.where("status", "=", status);
+	if (personId === undefined) return select;
+	return isId(personId)
+		? select.where("person_id", "=", personId)
+		: select.where((eb) => eb.or([]));
+}
+
+/** Only the two seeks are filtered. The anchor may just have left the list. */
+export async function cardNeighbours(db: Queryable, id: string, filters: CardFilters) {
+	const matches = filteredCards(db, filters).select("id").limit(1);
+	const result = await db
+		.selectFrom("card")
+		.where("id", "=", id)
+		.select([
+			matches.where("id", ">", id).orderBy("id", "asc").as("previous"),
+			matches.where("id", "<", id).orderBy("id", "desc").as("next"),
+		])
+		.executeTakeFirst();
+	if (!result) throw new AppError("not_found", "Card not found");
+	return result;
+}
+
 /** Cards, newest first. Ids are time-ordered, so the id is both the sort key and the cursor. */
 export async function listCards(db: Queryable, query: CardsQuery): Promise<CardList> {
-	let select = db.selectFrom("card").selectAll();
-	select =
-		query.status === "active"
-			? select.where("status", "!=", "archived")
-			: select.where("status", "=", query.status);
-	if (query.personId !== undefined) select = select.where("person_id", "=", query.personId);
+	let select = filteredCards(db, query).selectAll();
 	if (query.cursor !== undefined) select = select.where("id", "<", query.cursor);
 	const rows = await select
 		.orderBy("id", "desc")
@@ -334,6 +434,7 @@ function toCardSummary(card: CardTable, images: CardImageTable[]): CardSummary {
 		status: card.status,
 		processStatus: card.process_status,
 		extractionStatus: card.extraction_status,
+		...(card.import_draft_json != null && { hasImportDraft: true as const }),
 		personId: card.person_id,
 		receivedDate: card.received_date,
 		name: { ...draft.person.name },
@@ -563,6 +664,16 @@ function assertDraft(card: Pick<CardTable, "status">, what: string): void {
 	}
 }
 
+export function checkedDraft(draft: CardDraft): CardDraft {
+	const result = importDraftSchema.safeParse(draft);
+	if (!result.success) {
+		const issue = result.error.issues[0];
+		const field = ["draft", ...(issue?.path ?? [])].join(".");
+		throw badRequest(`Invalid ${field}: ${issue?.message}`, { field });
+	}
+	return result.data;
+}
+
 /**
  * A changed draft becomes the owner's. A reading that finishes later is kept beside it.
  * Replaying identical content leaves the draft source and timestamp alone.
@@ -576,13 +687,18 @@ export async function saveCardDraft(
 	const at = ctx.now().toISOString();
 	const card = await loadCardRow(ctx.db, cardId);
 	assertDraft(card, "edit the person instead.");
-	const next = JSON.stringify(cardDraftSchema.parse(draft));
+	const next = JSON.stringify(checkedDraft(draft));
 	const stored = JSON.stringify(draftOf(card));
 	if (stored === next) return;
 	const conflict = () => new AppError("conflict", "The draft changed since you opened it.");
 	let update = ctx.db
 		.updateTable("card")
-		.set({ draft_json: next, draft_source: "owner", updated_at: at })
+		.set({
+			draft_json: next,
+			draft_source: "owner",
+			updated_at: at,
+			...(card.import_draft_json != null && { replace_draft_hash: null }),
+		})
 		.where("id", "=", cardId)
 		.where("status", "=", "draft");
 	if (base !== undefined) {
@@ -600,31 +716,46 @@ export async function saveCardDraft(
 	ctx.events.publish({ type: "card", cardId });
 }
 
-/**
- * Puts the draft back to what was read: the AI reading when there is one, otherwise what the
- * card's own code says. The owner's edits to the draft are given up; that is what was asked for.
- */
-export async function resetCardDraft(ctx: Ctx, cardId: string): Promise<DraftSource> {
-	const at = ctx.now().toISOString();
-	const card = await loadCardRow(ctx.db, cardId);
-	assertDraft(card, "its draft can no longer be reset.");
+/** Imported fields are the reset point even after an explicit AI reading. */
+async function resetDraftValue(
+	db: Queryable,
+	card: CardTable,
+	to?: "reading",
+): Promise<{ source: DraftSource; json: string }> {
+	if (to === undefined && card.import_draft_json !== null)
+		return { source: "import", json: card.import_draft_json };
 	const extraction = extractionOf(card);
-	const qr = await cardQrFacts(ctx.db, cardId);
-	let draft = emptyDraft();
-	let source: DraftSource = "none";
-	if (extraction !== null) {
-		draft = draftFromExtraction(extraction);
-		source = "ai";
-	} else if (hasQrFacts(qr)) {
-		draft = draftFromQr(qr);
-		source = "qr";
+	if (extraction !== null)
+		return { source: "ai", json: JSON.stringify(draftFromExtraction(extraction)) };
+	if (to === "reading") {
+		throw new AppError("conflict", "This card has no stored AI reading.", {
+			details: { reason: "no_reading" },
+		});
 	}
-	await ctx.db
-		.updateTable("card")
-		.set({ draft_json: JSON.stringify(draft), draft_source: source, updated_at: at })
-		.where("id", "=", cardId)
-		.where("status", "=", "draft")
-		.execute();
+	const qr = await cardQrFacts(db, card.id);
+	return hasQrFacts(qr)
+		? { source: "qr", json: JSON.stringify(draftFromQr(qr)) }
+		: { source: "none", json: JSON.stringify(emptyDraft()) };
+}
+
+export async function resetCardDraft(
+	ctx: Ctx,
+	cardId: string,
+	to?: "reading",
+): Promise<DraftSource> {
+	const at = ctx.now().toISOString();
+	const source = await writeTransaction(ctx.db, async (tx) => {
+		const card = await loadCardRow(tx, cardId, true);
+		const { source, json } = await resetDraftValue(tx, card, to);
+		const update = await tx
+			.updateTable("card")
+			.set({ draft_json: json, draft_source: source, replace_draft_hash: null, updated_at: at })
+			.where("id", "=", cardId)
+			.where("status", "=", "draft")
+			.executeTakeFirst();
+		if (update.numUpdatedRows === 0n) throw new AppError("conflict", "Only a draft can be reset.");
+		return source;
+	});
 	await refreshCardCandidates(ctx, cardId);
 	ctx.events.publish({ type: "card", cardId });
 	return source;
@@ -732,7 +863,7 @@ export async function reframePrintedFaces(
 	tx: Queryable,
 	at: string,
 	image: CardImageTable,
-	next: { quad: Quad; rotation: number },
+	next: { quad: Quad; rotation: number } | null,
 ) {
 	await forgetUnclaimedFaces(tx, at, image.id);
 	const faces = await selectFaces(tx)
@@ -741,17 +872,24 @@ export async function reframePrintedFaces(
 		.execute();
 	if (!faces.length) return;
 	const quad = storedQuad(image) ?? fullFrameQuad(image.original_width, image.original_height);
-	const mapping = cropMapping({ quad, rotation: image.rotation }, next);
+	// An independent display (even with corners) or a retake has no known transform.
+	const mapping =
+		next && image.crop_method !== "supplied"
+			? cropMapping({ quad, rotation: image.rotation }, next)
+			: null;
 	for (const row of faces) {
 		const face = toFace(row);
 		// A portrait cut out of the new crop keeps its claim and thumbnail, but its geometry still
 		// moves into the new crop's coordinates, now outside the frame. Left at its old place, it
 		// could pair the claim with whichever face the next scan finds there.
-		const mapped = mapping.box(face.box) ?? mapping.bounds(face.box);
-		const box = mapped ?? outsideFrame(face.box);
+		const outside = outsideFrame(face.box);
+		// Once a claim loses its coordinates, further outline changes cannot recover them.
+		if (face.box.x === outside.x && face.box.y === outside.y) continue;
+		const mapped = mapping?.box(face.box) ?? mapping?.bounds(face.box);
+		const box = mapped ?? outside;
 		const shift = { x: box.x - face.box.x, y: box.y - face.box.y };
 		const landmarks = face.landmarks.map((point) =>
-			mapped ? mapping.point(point) : { x: point.x + shift.x, y: point.y + shift.y },
+			mapped && mapping ? mapping.point(point) : { x: point.x + shift.x, y: point.y + shift.y },
 		);
 		await tx
 			.updateTable("face")
@@ -773,10 +911,11 @@ async function bumpPictures(db: Queryable, at: string, card: CardTable): Promise
 		.updateTable("card")
 		.set({
 			image_rev: rev,
+			replace_draft_hash: null,
 			process_status: "queued",
 			process_error: "",
-			// A draft is read again from the new pictures; a confirmed card keeps what it has.
-			...(card.status === "draft"
+			// An image edit never opts a card into AI, even after its draft source changes.
+			...(card.status === "draft" && card.extraction_status !== "not_requested"
 				? { extraction_status: "pending" as const, extraction_error: "" }
 				: {}),
 			updated_at: at,
@@ -812,14 +951,15 @@ export async function setCardSide(
 		assertNotArchived(card);
 		const existing = await tx
 			.selectFrom("card_image")
-			.select(["id", "original_sha"])
+			.selectAll()
 			.where("card_id", "=", cardId)
 			.where("side", "=", side)
 			.executeTakeFirst();
 		if (existing === undefined) {
 			await insertSide(tx, at, cardId, stored);
 		} else {
-			await forgetFindings(tx, at, existing.id);
+			await tx.deleteFrom("qr_payload").where("card_image_id", "=", existing.id).execute();
+			await reframePrintedFaces(tx, at, existing, null);
 			await tx
 				.updateTable("card_image")
 				.set({
@@ -897,6 +1037,14 @@ export async function removeCardBack(ctx: Ctx, cardId: string, actor: string): P
 /** Smallest outline accepted, in square pixels of the stored photo. */
 const MIN_QUAD_AREA = 400;
 
+function checkedOutline(points: readonly Point[], side: CardSide): Quad {
+	const quad = orderQuad(points);
+	if (!isConvexQuad(quad) || quadSignedArea(quad) < MIN_QUAD_AREA) {
+		throw badRequest(`Invalid corners.${side}: the outline needs four corners that span the card`);
+	}
+	return quad;
+}
+
 /**
  * Sets the outline and orientation of a card picture by hand. From then on the picture's
  * geometry is the owner's: neither the outline detection nor a reading changes it again.
@@ -925,15 +1073,13 @@ export async function adjustCardImage(
 		let quad = storedQuad(image) ?? fullFrameQuad(width, height);
 		if (adjust.quad !== null) {
 			// Corners may be given in any order; they are put clockwise from the top left.
-			quad = orderQuad(
+			quad = checkedOutline(
 				adjust.quad.map((point) => ({
 					x: Math.min(width, Math.max(0, point.x)),
 					y: Math.min(height, Math.max(0, point.y)),
 				})),
+				side,
 			);
-			if (!isConvexQuad(quad) || quadSignedArea(quad) < MIN_QUAD_AREA) {
-				throw new AppError("bad_request", "The outline needs four corners that span the card");
-			}
 		}
 		await tx
 			.updateTable("card_image")
@@ -974,14 +1120,44 @@ export async function adjustCardImage(
  * the owner has edited; without it such a draft is left as it is.
  */
 export async function reprocessCard(
-	ctx: Ctx,
+	ctx: Ctx & Pick<AppContext, "config">,
 	cardId: string,
-	options: { replaceDraft: boolean },
+	options: {
+		replaceDraft: boolean;
+		base?: CardDraft | undefined;
+		destination?: ReadDestination | undefined;
+	},
+	requireSession?: () => void,
 ): Promise<void> {
 	const at = ctx.now().toISOString();
 	await writeTransaction(ctx.db, async (tx) => {
-		const card = await loadCardRow(tx, cardId);
+		const card = await loadCardRow(tx, cardId, true);
+		// A destination change can withdraw the prior approval while a request is waiting.
+		if (options.replaceDraft || card.extraction_status === "not_requested") requireSession?.();
 		assertDraft(card, "it is no longer read again.");
+		const permission: Partial<CardTable> = {};
+		if (card.import_draft_json !== null) {
+			const current = await getAiSettingsView({ config: ctx.config, db: tx });
+			const destination = readDestinationSchema.safeParse(options.destination);
+			if (!destination.success || !sameAiServer(current, destination.data)) {
+				throw new AppError("conflict", "The AI destination changed.", {
+					details: { reason: "destination_changed" },
+				});
+			}
+			permission.import_destination_json = JSON.stringify(destination.data);
+			permission.replace_draft_hash = null;
+			if (options.replaceDraft) {
+				const base = JSON.stringify(options.base && cardDraftSchema.parse(options.base));
+				if (base !== JSON.stringify(draftOf(card)))
+					throw new AppError("conflict", "The draft changed.", {
+						details: { reason: "draft_changed" },
+					});
+				if (card.extraction_status !== "not_requested" && card.draft_source === "owner")
+					permission.replace_draft_hash = sha256Hex(Buffer.from(base));
+			}
+		} else if (options.replaceDraft && card.draft_source === "owner") {
+			permission.draft_source = "none";
+		}
 		const unprepared = await tx
 			.selectFrom("card_image")
 			.select("id")
@@ -996,9 +1172,7 @@ export async function reprocessCard(
 				extraction_status: "pending",
 				extraction_error: "",
 				...(again ? { process_status: "queued" as const, process_error: "" } : {}),
-				...(options.replaceDraft && card.draft_source === "owner"
-					? { draft_source: "none" as const }
-					: {}),
+				...permission,
 				updated_at: at,
 			})
 			.where("id", "=", cardId)

@@ -73,14 +73,20 @@ export const PROCESS_STATUSES = ["queued", "running", "ready", "failed"] as cons
 export type ProcessStatus = (typeof PROCESS_STATUSES)[number];
 
 /** Where the automatic reading of a card stands. `skipped` means no provider or no remaining quota. */
-export const EXTRACTION_STATUSES = ["pending", "running", "done", "failed", "skipped"] as const;
+export const EXTRACTION_STATUSES = [
+	"pending",
+	"running",
+	"done",
+	"failed",
+	"skipped",
+	"not_requested",
+] as const;
 export type ExtractionStatus = (typeof EXTRACTION_STATUSES)[number];
 
 /**
- * Where a card's draft came from: nothing yet, the card's own QR code, the AI reading, or the
- * owner's hand. Once it is the owner's, an automatic reading no longer replaces it.
+ * Owner edits and fields supplied on import survive an automatic reading.
  */
-export const DRAFT_SOURCES = ["none", "qr", "ai", "owner"] as const;
+export const DRAFT_SOURCES = ["none", "qr", "ai", "owner", "import"] as const;
 export type DraftSource = (typeof DRAFT_SOURCES)[number];
 
 /**

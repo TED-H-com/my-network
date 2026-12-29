@@ -1585,6 +1585,7 @@ export const UNFINISHED_READINGS: readonly ExtractionStatus[] = ["pending", "run
 export function settleCardReading(eb: ExpressionBuilder<Database, "card">) {
 	const unfinished = eb("extraction_status", "in", UNFINISHED_READINGS);
 	return {
+		replace_draft_hash: null,
 		extraction_status: eb
 			.case()
 			.when(unfinished)

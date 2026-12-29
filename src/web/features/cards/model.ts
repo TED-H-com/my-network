@@ -1,8 +1,27 @@
-import type { CardDetail, CardImage, CardSummary } from "../../../shared/api.ts";
+import {
+	CARD_FILTERS,
+	type CardDetail,
+	type CardImage,
+	type CardSummary,
+	type CardsQuery,
+} from "../../../shared/api.ts";
 import { bilingual } from "../../../shared/bilingual.ts";
 import { personEditSchema, tagInputName } from "../../../shared/edit.ts";
 import type { CardDraft, DraftIdentity, UncertainField } from "../../../shared/extraction.ts";
 import { isConvexQuad, type Point, type Quad, quadSignedArea } from "../../../shared/geometry.ts";
+
+export function wallStatus(search: string) {
+	const status = new URLSearchParams(search).get("status");
+	return CARD_FILTERS.find((value) => value === status);
+}
+
+export function wallUrl(status: CardsQuery["status"] | undefined) {
+	return status && status !== "active" ? `/cards?status=${status}` : "/cards";
+}
+
+export function wallCardUrl(id: string, status: CardsQuery["status"]) {
+	return `/cards/${id}?status=${status}`;
+}
 
 export function cardStatus(
 	card: Pick<CardSummary, "status" | "processStatus" | "extractionStatus">,

@@ -153,6 +153,9 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
   Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
   In **Cards**, filter by status or queue waiting readings, including earlier failures if needed.
+  Open a card from the list and use **Previous card** or **Next card** to follow the filtered list in order.
+  While that list has another card, a card you confirm stays open so that you can continue with the next one;
+  confirming the last card of the list opens the contact’s page.
   Unlink confirmed faces on the back before deleting that side. When matching roles, choose **Card is newer**,
   **Card is older** or **Keep all**. Detaching a card returns it to drafts and can remove a contact created solely from it.
 - **People and roles.** In **Contacts**, change the sort order, filter archived contacts or your own profile
@@ -326,6 +329,7 @@ import timings and the [original benchmark report](site/src/data/bench.json) for
 | Reading or nickname / detail label / extension / tag name | 200 / 100 / 20 / 60 |
 | Contact value / person note / role note / follow-up note | 2,000 / 20,000 / 4,000 / 2,000 |
 | Meeting occasion / introducer text / card note | 500 / 200 / 4,000 |
+| Card draft on creation, save or confirmation — other text items / length of each / uncertainties / path length / reason length / whole draft as compact UTF-8 JSON | 100 / 4,000 / 100 / 200 / 4,000 / 4 MiB |
 | AI reading, before QR additions — roles / titles per role / details per list / suggested tags | 20 / 20 / 50 / 8 |
 | AI reading — other text items / length each / languages / uncertainties after checks / length of each AI reason before QR checks | 30 / 1,000 / 10 / 60 / 300 |
 | Tag suggestion input — roles / titles per role / addresses / other text items / code points per script of each field or per other text item | 8 / 8 / 6 / 12 / 300 |
@@ -629,6 +633,11 @@ before confirming a retry in **Settings → Google Contacts**. The CLI cannot co
 | Excluded from that request | Separate portraits, face records, other contact records and the notes field |
 | Cost | Skipped readings make no provider request. Without a provider, the server can still fill drafts from QR codes. Setting up a provider does not automatically send waiting cards. Choose **Read waiting cards** to send them. Outages and rate limits can trigger automatic retries. Retries, rereads and evaluation may incur additional charges. The provider determines your bill. |
 
+A card created with fields shows **Fields supplied on import** and **Not read by AI**.
+**Read with AI** shows the provider and any custom URL before you confirm sending the card.
+The first reading leaves your draft unchanged. **Use the AI reading** switches to the stored result
+without another request. **Reset to imported fields** brings the supplied fields back.
+
 In **Settings → AI card reading**, enter a model ID (up to 200 characters) or choose **List available models**.
 You can also select **Test connection** or **Remove saved key**.
 Use the provider’s final API URL. AI requests reject redirects, including redirects on the same server.
@@ -637,7 +646,8 @@ Plain-language search and tag suggestions for saved contacts call AI only when y
 Search sends your question, up to 200 tag names, the reply language, today's date and date ranges for the current
 and previous week, month and year. It does not attach contact records.
 Tag suggestions send one person’s organizations, departments, titles, addresses and
-other printed card text. AI suggests only industry, function, region and expertise tags. It also receives
+other printed card text. They omit other printed text from cards marked **Not read by AI**.
+AI suggests only industry, function, region and expertise tags. It also receives
 tags in those categories from your collection and the person’s record.
 Suggestions omit the name, phone, email and notes fields. Questions, tags and other text can still contain personal information.
 
@@ -756,6 +766,10 @@ Only the owner’s session can discard draft edits or view and answer Google rev
 Review counts still include Google questions for both token scopes.
 
 The [HTTP API reference](docs/api.md) lists every route and who can call it.
+
+If you already have the fields, `POST /api/cards` also accepts a complete `draft` with the pictures.
+The app prepares the pictures locally and keeps the fields. It sends nothing from that card to an AI provider
+until the signed-in owner requests a reading of that card. The reference covers the parts, limits and conflict responses.
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
