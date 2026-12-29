@@ -3,14 +3,25 @@ import { AppError } from "../../shared/errors.ts";
 import { connectionFault, faultError, httpFault, timeoutFault } from "../ai/errors.ts";
 import type { AppConfig } from "../config.ts";
 
+// Observed SDK 2.x resources. Confirm these origins on a real client.
+const scriptHost = "https://static.line-scdn.net";
+const apiHost = "https://api.line.me";
+export function liffHosts(ctx: { config: AppConfig }) {
+	const script = ctx.config.lineTestOrigin ?? scriptHost;
+	const connect =
+		ctx.config.lineTestOrigin ??
+		[apiHost, "https://liffsdk.line-scdn.net", "https://uts-front.line-apps.com"].join(" ");
+	return { script, connect, images: ctx.config.lineTestOrigin ?? `${script} ${connect}` };
+}
+
 // The context holds the LINE token cache, which calls this module. So neither imports the
 // context type: each names what it reads from the runtime.
 export function endpoints(ctx: { config: AppConfig }) {
 	const origin = ctx.config.lineTestOrigin;
 	return {
-		api: origin ?? "https://api.line.me",
+		api: origin ?? apiHost,
 		data: origin ?? "https://api-data.line.me",
-		script: `${origin ?? "https://static.line-scdn.net"}/liff/edge/2/sdk.js`,
+		script: `${origin ?? scriptHost}/liff/edge/2/sdk.js`,
 		liff: `${origin ?? "https://liff.line.me"}/`,
 	};
 }
@@ -96,7 +107,12 @@ export type MenuPath =
 
 export async function lineRequest<T>(
 	ctx: { config: AppConfig },
-	path: "/oauth2/v3/token" | "/v2/bot/info" | "/v2/bot/message/reply" | MenuPath,
+	path:
+		| "/oauth2/v3/token"
+		| "/oauth2/v2.1/verify"
+		| "/v2/bot/info"
+		| "/v2/bot/message/reply"
+		| MenuPath,
 	init: RequestInit,
 	schema: z.ZodType<T>,
 	timeoutMs = 10000,

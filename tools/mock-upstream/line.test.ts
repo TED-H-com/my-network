@@ -345,7 +345,10 @@ it("runs a configurable LIFF stand-in with and without a signed-in user", async 
 		});
 		const script = await (await fetch(`${url}/liff/edge/2/sdk.js`)).text();
 		expect(script).toMatch(/^\/\/ Test stand-in/);
-		const liff = runInNewContext(`${script}\nwindow.liff`, { window: {} });
+		const liff = runInNewContext(`${script}\nwindow.liff`, {
+			window: { location: { pathname: "/line", search: "" } },
+			URLSearchParams,
+		});
 		await expect(liff.init({ liffId: "other" })).rejects.toThrow();
 		await liff.init({ liffId });
 		expect(liff.isInClient()).toBe(loggedIn);

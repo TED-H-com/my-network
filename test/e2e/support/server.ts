@@ -108,6 +108,7 @@ async function launch(
 				MYNETWORK_AI_MODEL: "mock-gemini-large",
 				MYNETWORK_AI_API_KEY: MOCK_API_KEY,
 				MYNETWORK_AI_BASE_URL: mock.url,
+				MYNETWORK_TEST_LINE_ORIGIN: mock.url,
 				...(options.google
 					? {
 							MYNETWORK_TEST_GOOGLE_ORIGIN: mock.url,

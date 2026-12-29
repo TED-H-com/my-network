@@ -141,7 +141,21 @@ function sdk(state: ReturnType<typeof initialState>["liff"]) {
 (() => {
  const state = ${JSON.stringify({ ...state, ids: [...state.ids] })};
  window.liff = {
-   async init({liffId}) { if (!state.ids.includes(liffId)) throw new Error("Unknown LIFF ID"); },
+   async init({liffId}) {
+     if (!state.ids.includes(liffId)) throw new Error("Unknown LIFF ID");
+     const query = new URLSearchParams(window.location.search);
+     const suffix = query.get("liff.state");
+     if (window.location.pathname === "/line" && ["/capture", "/cards", "/people"].includes(suffix)) {
+       window.location.replace("/line" + suffix);
+       // Only the newly loaded document can finish initialization.
+       return new Promise(() => {});
+     }
+     if (query.get("code") === "mock-callback") state.loggedIn = true;
+   },
+   login({redirectUri}) {
+     window.liff.loginRedirect = redirectUri;
+     window.location.replace(redirectUri + "?code=mock-callback");
+   },
    isInClient: () => state.inClient,
    isLoggedIn: () => state.loggedIn,
    getIDToken: () => state.token,

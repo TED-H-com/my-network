@@ -1,14 +1,15 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useRef, useState } from "react";
+import { useSearch } from "wouter/use-browser-location";
 import type { SessionState } from "../../shared/api.ts";
 import { ApiError } from "../data/client.ts";
 import { errorText } from "../data/errors.ts";
 import { queryKeys } from "../data/keys.ts";
-import { sessionApi } from "../data/session.ts";
+import { liffNotice, sessionApi } from "../data/session.ts";
 import { useSubmission } from "../data/submission.ts";
 import { type TranslateFn, useT } from "../i18n/index.tsx";
 import { useFocusOnChange } from "../ui/focus.ts";
-import { Button, TextField } from "../ui/index.ts";
+import { Button, TextField, useLiveRegionReady } from "../ui/index.ts";
 import { SignInLayout } from "./SignInLayout.tsx";
 
 /** The words for a refused sign-in or setup, from the server's error code and details. */
@@ -28,6 +29,8 @@ export function signInError(t: TranslateFn, error: Error, supabase: boolean): st
 
 export function Login() {
 	const t = useT();
+	const ready = useLiveRegionReady();
+	const notice = liffNotice(useSearch());
 	const client = useQueryClient();
 	// AuthGate owns the session check. Mounting Login after a 401 must not start a second one.
 	const session = useQuery<SessionState>({ queryKey: queryKeys.session, enabled: false });
@@ -58,6 +61,11 @@ export function Login() {
 			<p className="text-sm text-ink-secondary">
 				{supabase ? t("auth.loginIntroSupabase") : t("auth.loginIntro")}
 			</p>
+			{notice && (
+				<p role="status" className="text-sm font-medium text-ink-primary">
+					{ready && t(`auth.${notice}`)}
+				</p>
+			)}
 			<form className="flex flex-col gap-4" onSubmit={submit} noValidate>
 				{supabase && (
 					<TextField

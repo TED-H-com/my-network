@@ -31,6 +31,11 @@ const PUBLIC_ROUTES = new Set([
 	"POST /api/setup",
 	"POST /api/login",
 	"POST /api/logout",
+	"GET /line",
+	"GET /line/capture",
+	"GET /line/cards",
+	"GET /line/people",
+	"POST /line/session",
 ]);
 /** The calendar feed carries its own secret in the address: calendar apps cannot send headers. */
 const CALENDAR_FEED = /^\/api\/calendar\/[A-Za-z0-9_-]{20,}\.ics$/;
@@ -234,7 +239,7 @@ export async function resolvePrincipal(c: Context, ctx: AppContext): Promise<Pri
 const loginRequired = () =>
 	new AppError("unauthorized", "Sign in to continue", { details: { reason: "login_required" } });
 
-const crossSite = () =>
+export const crossSite = () =>
 	new AppError("forbidden", "This request did not come from the app itself", {
 		details: { reason: "cross_site" },
 	});

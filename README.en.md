@@ -953,8 +953,14 @@ length, startup stops with an error.
   (N = 2^17). With the Supabase backend and `MYNETWORK_SUPABASE_OWNER_EMAIL` set,
   sign in through Supabase Auth instead. There is no local passphrase setup.
   Sessions are HttpOnly cookies that expire after 30 days idle or 90 days at most.
+- Optional [LINE sign-in](docs/api.md#line-sign-in-and-linking) is off by default. When enabled, the entry page loads
+  LINE’s script for signed-out visitors and sends the ID token to your server for verification with LINE.
+  Sign in normally before choosing whether to link your own LINE account. The flow was built against a local
+  emulator. The redirects and sign-in behavior still need confirmation in the real LINE client.
 - In 15 minutes, browsers without a valid device cookie share a limit of 100 failed sign-ins, with up to 5 per
   IP address. Each recognized browser has its own limit of 10 even when the shared limits are reached.
+  LINE sign-in keeps a separate count with the same limits, so trouble on the LINE side never uses up
+  ordinary sign-in attempts.
   The server issues a signed device cookie for this limit only when browser setup or sign-in succeeds
   without an `Authorization` header. It lasts 365 days, survives sign-out and passphrase changes, grants no access
   on its own and is invalidated by `mynetwork passphrase reset`.
