@@ -61,6 +61,15 @@ describe("i18n dictionaries", () => {
 		}
 	});
 
+	it("addresses the owner as 你 in zh-TW, as the README does", () => {
+		expect([...zhMap].filter(([, text]) => text.includes("您"))).toEqual([]);
+	});
+
+	it("puts a space between Chinese characters and Latin letters or digits in zh-TW", () => {
+		const touching = /\p{Script=Han}[A-Za-z0-9]|[A-Za-z0-9]\p{Script=Han}/u;
+		expect([...zhMap].filter(([, text]) => touching.test(text))).toEqual([]);
+	});
+
 	it("contains required product signature labels", () => {
 		expect(translate("zh-TW", "bilingual.localLabel")).toBe("中文／原文");
 		expect(translate("zh-TW", "bilingual.latinLabel")).toBe("英文／拉丁字母");

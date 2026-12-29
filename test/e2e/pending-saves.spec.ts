@@ -230,7 +230,7 @@ test("editing after a lost reply keeps the draft and links to the saved contact"
 
 	const notice = page.getByRole("alert");
 	await expect(notice).toContainText(
-		"這位新聯絡人先前已經存過，但內容和目前的表單不同。您輸入的內容仍在這裡。",
+		"這位新聯絡人先前已經存過，但內容和目前的表單不同。你輸入的內容仍在這裡。",
 	);
 	await expect(name).toHaveValue("王大明");
 	await expect(name).toBeEditable();

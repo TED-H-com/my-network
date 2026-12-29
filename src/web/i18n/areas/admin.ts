@@ -23,7 +23,7 @@ export const adminZh = {
 	googleMismatch: "帳戶不同，已暫停傳送。請中斷連結後重新連結原帳戶，或改用目前的帳戶重新開始。",
 	googleStartOver: "使用新帳戶重新開始",
 	googleForget:
-		"將清除本機的舊連結和未確認的新增紀錄，並關閉Google 待確認項目。原帳戶的 Google 聯絡人會保留。下次傳送時，會在 {email} 重新新增所有選取的聯絡人。",
+		"將清除本機的舊連結和未確認的新增紀錄，並關閉 Google 待確認項目。原帳戶的 Google 聯絡人會保留。下次傳送時，會在 {email} 重新新增所有選取的聯絡人。",
 	googleRevokeFailed:
 		"已移除本機權杖，但 Google 撤銷授權失敗。請到 Google 帳戶移除應用程式存取權。",
 	googleSelect: "傳送對象",
@@ -159,7 +159,7 @@ export const adminZh = {
 	latency: "連線成功 · {provider} · {model} · 延遲 {ms} ms",
 	disclosure: "哪些資料會傳給 AI 供應商？",
 	cardData: "讀取名片時，會傳送名片影像與解碼後的 QR 文字。",
-	searchData: "AI 搜尋會傳送您的問題、今天的日期與標籤名稱，不會傳送聯絡人清單。",
+	searchData: "AI 搜尋會傳送你的問題、今天的日期與標籤名稱，不會傳送聯絡人清單。",
 	tagData:
 		"建議標籤時，會傳送組織與類型、部門、職稱、任職狀態、身分下的地址、其他名片文字和工作相關標籤名稱。姓名、電話、電子郵件與備註欄位不會傳送。",
 	face: "人臉辨識",
@@ -194,7 +194,7 @@ export const adminZh = {
 	install: "下載模型",
 	suggestThreshold: "列為候選的相似度",
 	strongThreshold: "主動詢問的相似度",
-	thresholdHint: "請輸入 0 到 1 的數值。主動詢問門檻須大於或等於候選門檻。配對一律由您確認。",
+	thresholdHint: "請輸入 0 到 1 的數值。主動詢問門檻須大於或等於候選門檻。配對一律由你確認。",
 	calibration: {
 		local:
 			"只在本機比對目前模型已確認的人臉。達到候選門檻就會列為可能對象。達到主動詢問門檻時，系統可單憑人臉詢問是否為同一人。",
@@ -225,7 +225,7 @@ export const adminZh = {
 	mcp: "給 AI 助理用的 MCP。請只授權信任的用戶端。",
 	read: "唯讀",
 	write: "讀寫",
-	readHint: "唯讀可查詢您的私人聯絡資料。",
+	readHint: "唯讀可查詢你的私人聯絡資料。",
 	writeHint: "讀寫也能修改資料，管理設定仍需本人登入。",
 	tokenName: "權杖名稱",
 	scope: "權限",
@@ -271,8 +271,8 @@ export const adminZh = {
 	disable: "關閉日曆",
 	breakLink: "舊網址會立即失效，已訂閱的行事曆將停止更新。",
 	storage: "儲存空間",
-	local: "資料庫和圖片都儲存在您自己的伺服器上。",
-	hosted: "資料庫和圖片由您設定的 Supabase 服務儲存。",
+	local: "資料庫和圖片都儲存在你自己的伺服器上。",
+	hosted: "資料庫和圖片由你設定的 Supabase 服務儲存。",
 	backend: "儲存方式",
 	database: "資料庫位置",
 	databaseSize: "資料庫大小",
