@@ -234,6 +234,50 @@ for (const lang of LANGUAGES) {
 			await setUiLanguage(page, lang);
 			await recordLiveRegions(page);
 		});
+		test("Batch review and the offline queue expose counts and keyboard controls", async ({
+			page,
+			context,
+			installation: _installation,
+		}) => {
+			await page.goto("/capture");
+			const picker = button(page, en ? "Choose multiple fronts" : "一次選取多張正面照片");
+			const chooser = page.waitForEvent("filechooser");
+			await picker.press("Enter");
+			const buffer = await readFile("test/fixtures/faces/group-1.jpg");
+			await (await chooser).setFiles(
+				["one.jpg", "two.jpg", "three.jpg"].map((name) => ({
+					name,
+					buffer,
+					mimeType: "image/jpeg",
+				})),
+			);
+			await expect(
+				page.getByRole("heading", { name: en ? "Cards to add · 3" : "將新增 3 張名片" }),
+			).toBeFocused();
+			await page.keyboard.press("Tab");
+			const remove = button(page, en ? "Remove 1. one.jpg" : "移除 1. one.jpg");
+			await expect(remove).toBeFocused();
+			await remove.press("Enter");
+			await expect(
+				page.getByRole("heading", { name: en ? "Cards to add · 2" : "將新增 2 張名片" }),
+			).toBeFocused();
+			await survey(page, "capture-batch");
+			await context.setOffline(true);
+			await button(page, en ? "Add 2 cards" : "新增 2 張名片").press("Enter");
+			const queue = page.getByRole("list", { name: en ? "Upload queue" : "上傳佇列" });
+			await expect(queue.getByRole("listitem")).toHaveCount(2);
+			const again = button(page, en ? "Add another card" : "繼續新增下一張");
+			await again.press("Shift+Tab");
+			await expect(queue).toBeFocused();
+			await page.keyboard.press("Shift+Tab");
+			await expect(queue).not.toBeFocused();
+			await page.keyboard.press("Tab");
+			await expect(queue).toBeFocused();
+			await survey(page, "capture-queue");
+			const messages = (await liveRecords(page)).map((row) => row.text);
+			expect(messages).toContain(en ? "Cards to add · 2" : "將新增 2 張名片");
+			expect(messages).toContain(en ? "Cards waiting to upload · 2" : "2 張名片等待上傳");
+		});
 		test("A face comparison identifies the candidate and confirms the choice by keyboard", async ({
 			page,
 			installation: { api },

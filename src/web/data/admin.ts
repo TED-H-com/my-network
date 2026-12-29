@@ -66,7 +66,8 @@ export const admin = {
 	removeUnmatchedFace: (faceId: string) =>
 		requestNoContent(`/api/faces/${faceId}/unmatched`, remove),
 	install: () => request("/api/settings/face-models/install", api.faceStatusSchema, post),
-	storage: () => request("/api/settings/storage", api.storageInfoSchema),
+	storage: ({ signal }: { signal: AbortSignal }) =>
+		request("/api/settings/storage", api.storageInfoSchema, { signal }),
 	dashboard: () => request("/api/dashboard", api.dashboardSchema),
 	feed: () => request(feed, api.calendarFeedStatusSchema),
 	createFeed: () => request(feed, api.calendarFeedCreatedSchema, post),

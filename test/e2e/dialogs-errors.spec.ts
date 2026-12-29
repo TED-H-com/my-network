@@ -177,7 +177,7 @@ test("oversize photo shows localized recovery after a real 413", async ({
 	);
 	await btn(page, "儲存").click();
 	expect((await result).status()).toBe(413);
-	await expect(page.getByText(/large.jpg/)).toBeVisible();
+	await expect(page.getByRole("listitem").getByText(/large.jpg/)).toBeVisible();
 
 	await expect(page.locator("main")).toContainText("檔案超過上傳限制");
 	await expect(page.locator("main")).not.toContainText(

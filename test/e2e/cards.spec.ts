@@ -1,8 +1,12 @@
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import sharp from "sharp";
+import { sha256Hex } from "../../src/server/blobs/store.ts";
 import { openSqlite } from "../../src/server/db/connect.ts";
+import { normalizePhoto } from "../../src/server/imaging/normalize.ts";
 import { cardDetailSchema, cardListSchema, cardSummarySchema } from "../../src/shared/api.ts";
 import { bilingual } from "../../src/shared/bilingual.ts";
+import { emptyRelationship, type Relationship } from "../../src/shared/confirm.ts";
 import { type CardExtraction, emptyExtraction } from "../../src/shared/extraction.ts";
 import { organizationDetailSchema, personDetailSchema } from "../../src/shared/model.ts";
 import { draft } from "../helpers/drafts.ts";
@@ -10,6 +14,7 @@ import { renderTestCard } from "../helpers/images.ts";
 import { insertLegacyTag } from "../helpers/legacy-tags.ts";
 import { personWithTags } from "../helpers/people.ts";
 import { setUiLanguage } from "./support/a11y.ts";
+import { failUploadWrite, selectBatch } from "./support/capture.ts";
 import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
 
@@ -42,7 +47,7 @@ async function start(page: Page, both = false) {
 	await captureFront(page, both);
 }
 
-async function captureFront(page: Page, both = false) {
+async function captureFront(page: Page, both = false, personal = false) {
 	await expect(page.getByRole("heading", { name: "名片正面" })).toBeVisible();
 	const file = {
 		name: "front.jpg",
@@ -71,6 +76,11 @@ async function captureFront(page: Page, both = false) {
 		await button(page, "略過").click();
 	}
 	await page.getByLabel("場合").fill("測試交流會");
+	if (personal) {
+		await page.getByLabel("收到日期").fill("2026-01-03");
+		await page.getByLabel("備註").fill("First person only");
+		await page.getByLabel("介紹人").fill("Test introducer");
+	}
 	await button(page, "儲存").click();
 }
 async function confirmCard(page: Page) {
@@ -803,7 +813,7 @@ test("the English waiting count opens the queue and disappears on confirmed disc
 		}),
 	);
 	await start(page);
-	await expect(page.getByText(/不支援這個檔案格式/)).toBeVisible();
+	await expect(page.getByRole("listitem").getByText(/不支援這個檔案格式/)).toBeVisible();
 	await page.unroute("**/api/cards");
 	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
 	if (info.project.name === "phone") await page.setViewportSize({ width: 320, height: 780 });
@@ -813,7 +823,9 @@ test("the English waiting count opens the queue and disappears on confirmed disc
 	await layout(page);
 	await waiting.click();
 	await expect(page).toHaveURL("/cards");
-	await expect(page.getByText(/This file format is unsupported/)).toBeVisible();
+	await expect(
+		page.getByRole("listitem").getByText(/This file format is unsupported/),
+	).toBeVisible();
 	await layout(page);
 	await button(page, "Discard").click();
 	await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
@@ -907,8 +919,9 @@ test("permanent rejection stays queued until retry, with batch fields carried fo
 			json: { error: { code: "unsupported_media", message: "Image rejected" } },
 		}),
 	);
-	await start(page);
-	await expect(page.getByText(/不支援這個檔案格式/)).toBeVisible();
+	await page.goto("/capture");
+	await captureFront(page, false, true);
+	await expect(page.getByRole("listitem").getByText(/不支援這個檔案格式/)).toBeVisible();
 	await button(page, "繼續新增下一張").click();
 	await page.locator("input[capture]").setInputFiles({
 		name: "batch.jpg",
@@ -919,6 +932,13 @@ test("permanent rejection stays queued until retry, with batch fields carried fo
 	await button(page, "略過").click();
 	await button(page, "略過").click();
 	await expect(page.getByLabel("場合")).toHaveValue("測試交流會");
+	await expect(page.getByText("沿用上一張名片的資料：測試交流會 · 2026-01-03")).toBeVisible();
+	await expect(page.getByLabel("收到日期")).toHaveValue("2026-01-03");
+	await expect(page.getByLabel("備註")).toHaveValue("");
+	await expect(page.getByLabel("介紹人")).toHaveValue("");
+	await button(page, "清除場合和收到日期").click();
+	await expect(page.getByLabel("場合")).toHaveValue("");
+	await expect(page.getByLabel("收到日期")).toHaveValue("");
 	await page.unroute("**/api/cards");
 	await button(page, "重試").click();
 	await expect(page.getByText("名片已上傳", { exact: true })).toBeVisible();
@@ -1202,7 +1222,7 @@ test("oversize photo can be replaced after reload without losing the back or mee
 	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
 	await page.reload();
 	await expect(page.getByText(/Server refused the upload/)).toBeVisible();
-	await expect(page.getByText(/The upload is too large/)).toBeVisible();
+	await expect(page.getByRole("listitem").getByText(/The upload is too large/)).toBeVisible();
 	await layout(page);
 	const chooser = page.waitForEvent("filechooser");
 	await button(page, "Replace front photo").click();
@@ -1239,14 +1259,14 @@ test("a monthly quota stop survives reload and waits for Retry across tabs", asy
 		});
 	});
 	await start(page);
-	await expect(page.getByText(/本月額度已用完/)).toBeVisible();
+	await expect(page.getByRole("listitem").getByText(/本月額度已用完/)).toBeVisible();
 	await expect(button(page, "更換正面照片")).toHaveCount(0);
 	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
 	const other = await context.newPage();
 	await other.goto("/cards");
-	await expect(other.getByText(/Monthly quota reached/)).toBeVisible();
+	await expect(other.getByRole("listitem").getByText(/Monthly quota reached/)).toBeVisible();
 	await page.reload();
-	await expect(page.getByText(/Monthly quota reached/)).toBeVisible();
+	await expect(page.getByRole("listitem").getByText(/Monthly quota reached/)).toBeVisible();
 	await page.evaluate(() => window.dispatchEvent(new Event("online")));
 	await layout(page);
 	expect(attempts).toBe(1);
@@ -1345,4 +1365,752 @@ test("local phone hints leave the printed number in the card draft", async ({
 	await expect(input).toHaveValue(number);
 	await expect(button(page, "儲存草稿")).toBeDisabled();
 	await layout(page);
+});
+
+async function fronts() {
+	return Promise.all(
+		["alpha", "beta", "gamma"].map(async (name) => ({
+			name: `${name}.jpg`,
+			mimeType: "image/jpeg",
+			buffer: await renderTestCard({ lines: [name] }),
+		})),
+	);
+}
+
+test("multiple fronts create three drafts in selection order with only the shared meeting", async ({
+	page,
+	installation,
+}) => {
+	await page.goto("/capture");
+	const photos = await fronts();
+	const originals = await Promise.all(
+		photos.map(async (file) => sha256Hex((await normalizePhoto(file.buffer)).bytes)),
+	);
+	await page.locator("input[multiple]").setInputFiles(photos);
+	await expect(page.getByRole("heading", { name: "將新增 3 張名片" })).toBeFocused();
+	await expect(page.getByLabel("介紹人")).toHaveCount(0);
+	await expect(page.getByLabel("備註")).toHaveCount(0);
+	await layout(page);
+	expect(await list(installation)).toHaveLength(0);
+	expect(installation.mock.control.requests).toHaveLength(0);
+	await page.getByLabel("場合").fill("Fictional gallery");
+	await page.getByLabel("收到日期").fill("2026-06-07");
+	await button(page, "新增 3 張名片").click();
+	await expect.poll(() => list(installation)).toHaveLength(3);
+	expect(new Set(originals).size).toBe(3);
+	const cards = await list(installation);
+	await page.goto("/cards");
+	const links = page.locator('main a[href^="/cards/"]');
+	await expect(links).toHaveCount(3);
+	expect(await links.evaluateAll((rows) => rows.map((row) => row.getAttribute("href")))).toEqual(
+		cards.map(({ id }) => `/cards/${id}`),
+	);
+	// The card wall presents newest first.
+	for (const [index, { id, status }] of cards.entries()) {
+		expect(status).toBe("draft");
+		const card = cardDetailSchema.parse(
+			await (await installation.api.get(`/api/cards/${id}`)).json(),
+		);
+		expect(card.images[0]?.originalSha).toBe(originals.at(-1 - index));
+		expect(card.images.map((image) => image.side)).toEqual(["front"]);
+		expect(card.relationship).toMatchObject({
+			receivedDate: "2026-06-07",
+			occasion: "Fictional gallery",
+			note: "",
+			introducerText: "",
+		});
+	}
+});
+
+test("a mixed drop explains unreadable, non-image and oversized files and allows removal", async ({
+	page,
+	installation,
+}) => {
+	await page.goto("/capture");
+	await expect(button(page, "一次選取多張正面照片")).toBeVisible();
+	await page.evaluate(
+		(data) => {
+			const files = new DataTransfer();
+			const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+			files.items.add(new File([bytes], "kept.jpg", { type: "image/jpeg" }));
+			files.items.add(new File([bytes.slice(0, 4)], "broken.jpg", { type: "image/jpeg" }));
+			files.items.add(
+				new File([new Uint8Array(25 * 1024 * 1024 + 1)], "large.png", { type: "image/png" }),
+			);
+			files.items.add(new File(["memo"], "memo.txt", { type: "text/plain" }));
+			files.items.add(new File([bytes], "remove.jpg", { type: "image/jpeg" }));
+			document.body.dispatchEvent(
+				new DragEvent("drop", { dataTransfer: files, bubbles: true, cancelable: true }),
+			);
+		},
+		(await renderTestCard()).toString("base64"),
+	);
+	await expect(page.getByText(/broken.jpg · 無法讀取/)).toBeVisible();
+	await expect(page.getByText(/large.png · 檔案超過/)).toBeVisible();
+	await expect(page.getByText(/memo.txt · 不是圖片/)).toBeVisible();
+	await button(page, "移除 5. remove.jpg").press("Enter");
+	await button(page, "新增 1 張名片").click();
+	await expect.poll(() => list(installation)).toHaveLength(1);
+});
+
+async function pastePhotos(page: Page, names: string[]) {
+	return page.evaluate(
+		({ data, names }) => {
+			const files = new DataTransfer();
+			const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+			for (const name of names) files.items.add(new File([bytes], name, { type: "image/jpeg" }));
+			return (document.activeElement ?? document.body).dispatchEvent(
+				new ClipboardEvent("paste", { clipboardData: files, bubbles: true, cancelable: true }),
+			);
+		},
+		{ data: (await renderTestCard()).toString("base64"), names },
+	);
+}
+
+test("paste takes one front or several, leaving text and editable targets alone", async ({
+	page,
+	context,
+	installation,
+}) => {
+	await page.goto("/capture");
+	await expect(button(page, "一次選取多張正面照片")).toBeVisible();
+	expect(await pastePhotos(page, ["one.jpg"])).toBe(false);
+	await expect(page.getByRole("img", { name: "名片正面" })).toBeVisible();
+	await button(page, "下一步").click();
+	await button(page, "略過").click();
+	await button(page, "略過").click();
+	for (const label of ["備註", "場合"]) {
+		await page.getByLabel(label).focus();
+		expect(await pastePhotos(page, ["ignored.jpg"])).toBe(true);
+	}
+	await context.grantPermissions(["clipboard-write", "clipboard-read"], {
+		origin: installation.url,
+	});
+	await page.evaluate(() => navigator.clipboard.writeText("Test venue"));
+	await page.keyboard.press("Control+v");
+	await expect(page.getByLabel("場合")).toHaveValue("Test venue");
+	await page.evaluate(() => {
+		const editor = document.createElement("div");
+		editor.contentEditable = "true";
+		document.body.appendChild(editor).focus();
+	});
+	expect(await pastePhotos(page, ["ignored.jpg"])).toBe(true);
+	await button(page, "儲存").click();
+	await button(page, "繼續新增下一張").click();
+	expect(await pastePhotos(page, ["a.jpg", "b.jpg"])).toBe(false);
+	await expect(button(page, "新增 2 張名片")).toBeVisible();
+	await expect(page.getByLabel("場合")).toHaveValue("");
+});
+
+async function openCapture(page: Page) {
+	await page
+		.getByRole("link", { name: "新增名片", exact: true })
+		.or(page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true }))
+		.press("Enter");
+}
+
+for (const batch of [false, true]) {
+	test(`leaving ${batch ? "batch review" : "a single front"} protects Back, links and reload`, async ({
+		page,
+		installation,
+	}) => {
+		await page.goto("/cards");
+		await openCapture(page);
+		await expect(page).toHaveURL("/capture");
+		await people(page).press("Enter");
+		await expect(page).toHaveURL("/people");
+		await expect(page.getByRole("dialog")).toHaveCount(0);
+		const photos = await fronts();
+		async function choose() {
+			await openCapture(page);
+			await page
+				.locator(batch ? "input[multiple]" : "input[capture]")
+				.setInputFiles(batch ? photos : photos.slice(0, 1));
+			await expect(button(page, batch ? "新增 3 張名片" : "下一步")).toBeVisible();
+		}
+		await choose();
+		const opener = button(page, batch ? "新增 3 張名片" : "下一步");
+		await opener.focus();
+		await page.goBack();
+		await expect(button(page, "留在此頁")).toBeVisible();
+		await button(page, "留在此頁").click();
+		await expect(opener).toBeFocused();
+		const warning = page.waitForEvent("dialog");
+		const reload = page.evaluate(() => location.reload());
+		const prompt = await warning;
+		expect(prompt.type()).toBe("beforeunload");
+		await prompt.dismiss();
+		await reload;
+		await expect(opener).toBeVisible();
+		if (batch) await page.goBack();
+		else await people(page).press("Enter");
+		await button(page, "捨棄並離開").click();
+		await expect(page).toHaveURL("/people");
+		expect(await list(installation)).toHaveLength(0);
+		await choose();
+		if (batch) {
+			await people(page).press("Enter");
+			await button(page, "留在此頁").click();
+			await expect(people(page)).toBeFocused();
+			await people(page).press("Enter");
+		} else await page.goBack();
+		await button(page, "加入佇列並離開").click();
+		await expect(page).toHaveURL("/people");
+		await expect.poll(() => list(installation)).toHaveLength(batch ? 3 : 1);
+	});
+}
+
+test("Back after Stay on a link still reaches the previous screen", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.goto("/cards");
+	await openCapture(page);
+	await page.locator("input[multiple]").setInputFiles([await photo("a.jpg"), await photo("b.jpg")]);
+	await expect(button(page, "新增 2 張名片")).toBeVisible();
+	await people(page).press("Enter");
+	await button(page, "留在此頁").press("Enter");
+	await expect(people(page)).toBeFocused();
+	await page.goBack();
+	await expect(button(page, "捨棄並離開")).toBeVisible();
+	await button(page, "捨棄並離開").press("Enter");
+	await expect(page).toHaveURL("/cards");
+});
+
+test("without Navigation API indices Stay retains the Back destination", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.addInitScript(() =>
+		Object.defineProperty(window, "navigation", { value: undefined, configurable: true }),
+	);
+	await page.goto("/people");
+	await page.locator('a[href="/cards"]:visible').first().press("Enter");
+	await expect(page).toHaveURL("/cards");
+	await openCapture(page);
+	await page.locator("input[capture]").setInputFiles(await photo("camera.jpg"));
+	await button(page, "下一步").focus();
+	await page.goBack();
+	await button(page, "留在此頁").press("Enter");
+	await expect(button(page, "下一步")).toBeFocused();
+	await expect(page).toHaveURL("/capture");
+	await page.goBack();
+	await button(page, "捨棄並離開").press("Enter");
+	await expect(page).toHaveURL("/cards");
+});
+
+const people = (page: Page) => page.locator('a[href="/people"]:visible').first();
+const photo = async (name: string) => ({
+	name,
+	mimeType: "image/jpeg",
+	buffer: await sharp({ create: { width: 160, height: 90, channels: 3, background: "white" } })
+		.jpeg()
+		.toBuffer(),
+});
+
+async function stored(page: Page) {
+	return page.evaluate(
+		() =>
+			new Promise<
+				{
+					front: string;
+					back?: string;
+					portrait?: string;
+					relationship: Relationship;
+					key: string;
+				}[]
+			>((resolve, reject) => {
+				const open = indexedDB.open("my-network-captures");
+				open.onerror = () => reject(open.error);
+				open.onsuccess = () => {
+					const db = open.result;
+					const all = db.transaction("uploads").objectStore("uploads").getAll();
+					all.onsuccess = () =>
+						resolve(
+							all.result.map((row) => ({
+								front: row.front.name,
+								back: row.back?.name,
+								portrait: row.portrait?.name,
+								relationship: row.relationship,
+								key: row.clientKey,
+							})),
+						);
+					all.onerror = () => reject(all.error);
+					db.close();
+				};
+			}),
+	);
+}
+
+async function queueBeforeLeaving(page: Page) {
+	await people(page).press("Enter");
+	await button(page, "Queue now and leave").press("Enter");
+}
+
+async function expectStillGuarded(page: Page) {
+	const question = page.getByRole("dialog", { name: "Queue photos before leaving?" });
+	await expect(page).toHaveURL("/capture");
+	await expect(question).toHaveCount(0);
+	await people(page).press("Enter");
+	await expect(question).toBeVisible();
+	await button(page, "Stay").press("Enter");
+	await expect(question).toHaveCount(0);
+	await expect(page).toHaveURL("/capture");
+	await expect(people(page)).toBeFocused();
+}
+
+test("Queue now and leave asks again after a single front fails to save", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/capture");
+	await page.locator("input[capture]").setInputFiles(await photo("single.jpg"));
+	await expect(button(page, "Next")).toBeVisible();
+	await context.setOffline(true);
+	await failUploadWrite(page, 1);
+	await queueBeforeLeaving(page);
+	await expect(page.getByText("Cannot save on this device")).toBeVisible();
+	expect(await stored(page)).toEqual([]);
+	await expectStillGuarded(page);
+	await expect(button(page, "Next")).toBeVisible();
+	await expect(button(page, "Retry")).toBeEnabled();
+});
+
+test("Queue now and leave asks again after a partial batch write", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/capture");
+	await selectBatch(page, 3);
+	await expect(button(page, "Add 3 cards")).toBeEnabled();
+	await context.setOffline(true);
+	await failUploadWrite(page, 2);
+	await queueBeforeLeaving(page);
+	await expect(page.getByText(/Saving stopped/)).toBeVisible();
+	expect((await stored(page)).map((row) => row.front)).toEqual(["file-1.jpg"]);
+	await expect(page.getByRole("list", { name: "Upload queue" })).toHaveText("file-1.jpg · Waiting");
+	await expectStillGuarded(page);
+	await expect(button(page, "Remove 2. file-2.jpg")).toBeVisible();
+	await expect(button(page, "Remove 3. file-3.jpg")).toBeVisible();
+	await expect(button(page, "Add 2 cards")).toBeEnabled();
+});
+
+test("Queue now and leave stays to show what a full queue left out, and that list alone holds nobody", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	const peer = await context.newPage();
+	for (const tab of [page, peer]) {
+		await setUiLanguage(tab, "en");
+		await tab.goto("/capture");
+		await expect(button(tab, "Choose multiple fronts")).toBeVisible();
+	}
+	await context.setOffline(true);
+	await selectBatch(page, 3);
+	await expect(button(page, "Add 3 cards")).toBeEnabled();
+	await selectBatch(peer, 199, "peer");
+	await button(peer, "Add 199 cards").click();
+	await expect(peer.getByRole("heading", { name: "Added to the queue · 199" })).toBeVisible();
+	await queueBeforeLeaving(page);
+	for (const n of [2, 3])
+		await expect(page.getByText(`${n}. file-${n}.jpg · Over the queue limit of 200`)).toBeVisible();
+	const rows = await stored(page);
+	expect(rows).toHaveLength(200);
+	expect(rows.filter((row) => row.front.startsWith("file-"))).toMatchObject([
+		{ front: "file-1.jpg" },
+	]);
+	const question = page.getByRole("dialog", { name: "Queue photos before leaving?" });
+	await expect(question).toHaveCount(0);
+	await expect(page).toHaveURL("/capture");
+	await expect(page.getByText("Left out of the queue")).toBeVisible();
+	await expect(page.getByRole("heading", { name: "Added to the queue · 1" })).toBeFocused();
+	// Nothing on this screen can still be queued, so a second request leaves without a question.
+	await people(page).press("Enter");
+	await expect(page).toHaveURL("/people");
+	await expect(question).toHaveCount(0);
+});
+
+for (const action of ["Confirm", "Cancel", "Retake"] as const) {
+	test(`all photos and meeting fields follow the replacement decision · ${action}`, async ({
+		page,
+		context,
+		installation: _installation,
+	}) => {
+		await setUiLanguage(page, "en");
+		await page.goto("/capture");
+		const camera = page.locator("input[capture]");
+		await expect(camera).toHaveCount(1);
+		await context.setOffline(true);
+		await camera.setInputFiles(await photo("saved.jpg"));
+		for (const name of ["Next", "Skip", "Skip"]) await button(page, name).press("Enter");
+		await page.getByLabel("Occasion").fill("Saved event");
+		await page.getByLabel("Received on").fill("2025-05-01");
+		await button(page, "Save").press("Enter");
+		await button(page, "Add another card").press("Enter");
+		for (const name of ["A-front.jpg", "A-back.jpg", "A-person.jpg"]) {
+			await camera.setInputFiles(await photo(name));
+			await button(page, "Next").press("Enter");
+		}
+		await page.getByLabel("Occasion").fill("A only");
+		await page.getByLabel("Received on").fill("2026-05-10");
+		await page.getByLabel("Introduced by").fill("Fictional guide");
+		await page.getByLabel("Note", { exact: true }).fill("For A only");
+		const previous = button(page, "Previous");
+		if (action === "Retake") {
+			await previous.press("Enter");
+			const chooser = page.waitForEvent("filechooser");
+			await button(page, "Retake").press("Enter");
+			await (await chooser).setFiles(await photo("retaken.jpg"));
+			await button(page, "Next").press("Enter");
+		} else {
+			await previous.focus();
+			await pastePhotos(page, ["B-front.jpg"]);
+			await expect(page.getByRole("dialog")).toContainText(
+				"Discard the photos you have not queued?",
+			);
+			await button(page, action).press("Enter");
+			if (action === "Confirm") {
+				await expect(page.getByRole("heading", { name: "Card front" })).toBeVisible();
+				await expect(
+					page.getByText(/From the previous card.*Saved event.*2025-05-01/),
+				).toBeVisible();
+			} else await expect(previous).toBeFocused();
+		}
+		await people(page).press("Enter");
+		await button(page, "Queue now and leave").press("Enter");
+		await expect(page).toHaveURL("/people");
+		const rows = await stored(page);
+		expect(rows).toHaveLength(2);
+		const actual = rows.map(({ key: _, ...row }) => row)[1];
+		expect(actual).toEqual(
+			action === "Confirm"
+				? {
+						front: "B-front.jpg",
+						relationship: {
+							...emptyRelationship(),
+							occasion: "Saved event",
+							receivedDate: "2025-05-01",
+						},
+					}
+				: {
+						front: "A-front.jpg",
+						back: "A-back.jpg",
+						portrait: action === "Retake" ? "retaken.jpg" : "A-person.jpg",
+						relationship: {
+							...emptyRelationship(),
+							occasion: "A only",
+							receivedDate: "2026-05-10",
+							introducerText: "Fictional guide",
+							note: "For A only",
+						},
+					},
+		);
+	});
+}
+
+test("leave during a pending settings lookup offers a choice", async ({
+	page,
+	installation: _installation,
+}) => {
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route("**/api/settings/storage", async (route) => {
+		await held;
+		await route.continue();
+	});
+	await page.goto("/capture");
+	const request = page.waitForRequest("**/api/settings/storage");
+	await page
+		.locator("input[multiple]")
+		.setInputFiles([await photo("one.jpg"), await photo("two.jpg")]);
+	await request;
+	try {
+		await people(page).press("Enter");
+		await expect(page.getByRole("dialog")).toContainText("正在檢查檔案", { timeout: 2500 });
+		await expect(button(page, "加入佇列並離開")).toHaveCount(0);
+		await expect(button(page, "捨棄並離開")).toBeEnabled();
+		await button(page, "留在此頁").press("Enter");
+		await expect(people(page)).toBeFocused();
+		await people(page).press("Enter");
+		await expect(page.getByRole("dialog")).toContainText("正在檢查檔案");
+	} finally {
+		release();
+	}
+	await button(page, "加入佇列並離開").press("Enter");
+	await expect(page).toHaveURL("/people");
+	await expect
+		.poll(
+			async () =>
+				cardListSchema.parse(await (await _installation.api.get("/api/cards")).json()).items,
+		)
+		.toHaveLength(2);
+});
+
+test("clearing the carried meeting keeps keyboard focus", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/capture");
+	await page.locator("input[capture]").setInputFiles(await photo("one.jpg"));
+	await context.setOffline(true);
+	for (const name of ["Next", "Skip", "Skip"]) await button(page, name).press("Enter");
+	await page.getByLabel("Occasion").fill("Fictional booth");
+	await button(page, "Save").press("Enter");
+	await button(page, "Add another card").press("Enter");
+	await button(page, "Clear occasion and date").press("Enter");
+	await expect(button(page, "Clear occasion and date")).toHaveCount(0);
+	await expect(page.getByRole("heading", { name: "Card front" })).toBeFocused();
+	await pastePhotos(page, ["after-clear.jpg"]);
+	await expect(button(page, "Next")).toBeVisible();
+	await expect(button(page, "Clear occasion and date")).toHaveCount(0);
+	await people(page).press("Enter");
+	await button(page, "Queue now and leave").press("Enter");
+	await expect(page).toHaveURL("/people");
+	expect((await stored(page))[1]?.relationship).toEqual(emptyRelationship());
+});
+
+test("offline duplicate names and bytes survive removal, return and reload in order", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await page.goto("/capture");
+	await expect(button(page, "一次選取多張正面照片")).toBeVisible();
+	await context.setOffline(true);
+	const duplicate = await photo("same.jpg");
+	await page
+		.locator("input[multiple]")
+		.setInputFiles([duplicate, duplicate, await photo("other.jpg"), duplicate]);
+	await button(page, "移除 2. same.jpg").press("Enter");
+	await people(page).press("Enter");
+	await button(page, "留在此頁").press("Enter");
+	await button(page, "新增 3 張名片").press("Enter");
+	await expect(page.getByRole("heading", { name: "已加入佇列（3 張）" })).toBeVisible();
+	const rows = await stored(page);
+	expect(rows.map((r) => r.front)).toEqual(["same.jpg", "other.jpg", "same.jpg"]);
+	expect(new Set(rows.map((r) => r.key)).size).toBe(3);
+	await page.evaluate(() =>
+		Object.defineProperty(navigator, "onLine", { value: false, configurable: true }),
+	);
+	await page.addInitScript(() =>
+		Object.defineProperty(navigator, "onLine", { value: false, configurable: true }),
+	);
+	await context.setOffline(false);
+	await page.reload();
+	await expect(page.getByRole("list", { name: "上傳佇列" }).getByRole("listitem")).toHaveText(
+		rows.map((row) => `${row.front} · 等待上傳`),
+	);
+	expect(await stored(page)).toEqual(rows);
+});
+
+test("a multi-drop on a camera side can be cancelled and Back can queue the original, then return cleanly", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/cards");
+	const start = page
+		.getByRole("link", { name: "Add card", exact: true })
+		.or(page.getByRole("complementary").getByRole("button", { name: "Add card", exact: true }));
+	await start.press("Enter");
+	await page.locator("input[capture]").setInputFiles(await photo("camera.jpg"));
+	await context.setOffline(true);
+	await button(page, "Next").press("Enter");
+	const side = page.getByRole("button", { name: /Card back/ });
+	const sendDrop = async (names: string[]) =>
+		side.evaluate(
+			(target, { names, data }) => {
+				const transfer = new DataTransfer();
+				const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+				for (const name of names)
+					transfer.items.add(new File([bytes], name, { type: "image/jpeg" }));
+				target.dispatchEvent(
+					new DragEvent("drop", { dataTransfer: transfer, bubbles: true, cancelable: true }),
+				);
+			},
+			{ names, data: (await photo("data.jpg")).buffer.toString("base64") },
+		);
+	await sendDrop(["back.jpg"]);
+	await expect(button(page, "Next")).toBeVisible();
+	await side.focus();
+	await sendDrop(["other.jpg", "more.jpg"]);
+	await expect(page.getByRole("dialog")).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(side).toBeFocused();
+	await page.goBack();
+	await button(page, "Queue now and leave").press("Enter");
+	await expect(page).toHaveURL("/cards");
+	const rows = await stored(page);
+	expect(rows).toHaveLength(1);
+	expect(rows[0]).toMatchObject({ front: "camera.jpg", back: "back.jpg" });
+	await page.goForward();
+	await expect(button(page, "Choose multiple fronts")).toBeVisible();
+	await expect(button(page, "Next")).toHaveCount(0);
+	await people(page).press("Enter");
+	await expect(page).toHaveURL("/people");
+	expect(await stored(page)).toEqual(rows);
+});
+
+test("Back during decoding can abandon the check without opening the next photo", async ({
+	page,
+	installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/cards");
+	await page
+		.getByRole("link", { name: "Add card", exact: true })
+		.or(page.getByRole("complementary").getByRole("button", { name: "Add card", exact: true }))
+		.press("Enter");
+	await expect(button(page, "Choose multiple fronts")).toBeVisible();
+	await page.evaluate(() => {
+		const decode = window.createImageBitmap.bind(window);
+		const opened: string[] = [];
+		const held = new Promise<void>((resolve) =>
+			Object.assign(window, { releaseDecode: resolve, opened }),
+		);
+		window.createImageBitmap = async (image: ImageBitmapSource) => {
+			if (image instanceof File) opened.push(image.name);
+			await held;
+			return decode(image);
+		};
+	});
+	await page
+		.locator("input[multiple]")
+		.setInputFiles([await photo("one.jpg"), await photo("two.jpg")]);
+	await expect.poll(() => page.evaluate(() => Reflect.get(window, "opened"))).toEqual(["one.jpg"]);
+	await pastePhotos(page, ["different.jpg"]);
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await page.goBack();
+	await expect(page.getByRole("dialog")).toContainText("Still checking files");
+	await expect(button(page, "Queue now and leave")).toHaveCount(0);
+	await button(page, "Discard and leave").press("Enter");
+	await expect(page).toHaveURL("/cards");
+	await page.evaluate(() => Reflect.get(window, "releaseDecode")());
+	await page.goForward();
+	await expect(button(page, "Choose multiple fronts")).toBeVisible();
+	expect(await page.evaluate(() => Reflect.get(window, "opened"))).toEqual(["one.jpg"]);
+	expect(await stored(page)).toEqual([]);
+	expect(await list(installation)).toHaveLength(0);
+});
+
+test("a stalled storage lookup falls back to 25 MiB after five seconds", async ({
+	page,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route("**/api/settings/storage", async (route) => {
+		await held;
+		await route.continue();
+	});
+	await page.goto("/capture");
+	await expect(button(page, "Choose multiple fronts")).toBeVisible();
+	const start = Date.now();
+	await page.locator("input[multiple]").setInputFiles(await photo("held.jpg"));
+
+	try {
+		await expect(page.getByText(/Server limit unavailable.*25 MiB/)).toBeVisible({ timeout: 7500 });
+		expect(Date.now() - start).toBeGreaterThanOrEqual(4500);
+		await expect(button(page, "Add 1 card")).toBeEnabled();
+	} finally {
+		release();
+	}
+});
+
+test("review accepts 80 million decoded pixels and rejects one more", async ({
+	page,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/capture");
+	// Decode real JPEGs. Supply dimensions at the boundary without allocating two
+	// 320 MB bitmaps. 80,000,001 factors as 27 × 2,962,963, beyond JPEG dimensions.
+	await page.evaluate(() => {
+		const decode = window.createImageBitmap.bind(window);
+		window.createImageBitmap = async (image: ImageBitmapSource) => {
+			const bitmap = await decode(image);
+			const over = image instanceof File && image.name === "over.jpg";
+			return Object.defineProperties(bitmap, {
+				width: { value: over ? 2962963 : 10000 },
+				height: { value: over ? 27 : 8000 },
+			});
+		};
+	});
+	await page
+		.locator("input[multiple]")
+		.setInputFiles([await photo("limit.jpg"), await photo("over.jpg")]);
+	await expect(button(page, "Remove 1. limit.jpg")).toBeVisible();
+	await expect(page.getByText(/over.jpg · Cannot read this image/)).toBeVisible();
+	await expect(button(page, "Add 1 card")).toBeEnabled();
+});
+
+test("pasting after a receipt starts a fresh front with only the last saved meeting", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/capture");
+	await page.locator("input[capture]").setInputFiles(await photo("first.jpg"));
+	await context.setOffline(true);
+	for (const name of ["Next", "Skip", "Skip"]) await button(page, name).press("Enter");
+	await page.getByLabel("Occasion").fill("Saved event");
+	await page.getByLabel("Note", { exact: true }).fill("Private first note");
+	await button(page, "Save").press("Enter");
+	await expect(button(page, "Add another card")).toBeVisible();
+	await pastePhotos(page, ["second.jpg"]);
+	await expect(button(page, "Next")).toBeVisible();
+	await expect(page.getByText(/From the previous card.*Saved event/)).toBeVisible();
+	await pastePhotos(page, ["batch1.jpg", "batch2.jpg"]);
+	await button(page, "Confirm").press("Enter");
+	await page.getByLabel("Occasion").fill("New saved event");
+	await button(page, "Add 2 cards").press("Enter");
+	await expect(button(page, "Add another card")).toBeVisible();
+	await pastePhotos(page, ["third.jpg"]);
+	await expect(button(page, "Next")).toBeVisible();
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(page.getByText(/From the previous card.*New saved event/)).toBeVisible();
+});
+
+test("a failed batch write cannot become the saved meeting on replacement", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/capture");
+	await expect(button(page, "Choose multiple fronts")).toBeVisible();
+	await context.setOffline(true);
+	await page.locator("input[multiple]").setInputFiles(await photo("unsaved.jpg"));
+	await page.getByLabel("Occasion").fill("Unsaved event");
+	await page.getByLabel("Received on").fill("2020-01-01");
+	await failUploadWrite(page, 1);
+	await button(page, "Add 1 card").press("Enter");
+	await expect(page.getByText(/Saving stopped/)).toBeVisible();
+	await pastePhotos(page, ["fresh.jpg"]);
+	await button(page, "Confirm").press("Enter");
+	await expect(button(page, "Next")).toBeVisible();
+	await expect(page.getByText(/Unsaved event/)).toHaveCount(0);
+	await people(page).press("Enter");
+	await button(page, "Queue now and leave").press("Enter");
+	await expect(page).toHaveURL("/people");
+	const rows = await stored(page);
+	expect(rows).toHaveLength(1);
+	expect(rows[0]?.front).toBe("fresh.jpg");
+	const today = await page.evaluate(() => new Intl.DateTimeFormat("sv-SE").format(new Date()));
+	expect(rows[0]?.relationship).toEqual({ ...emptyRelationship(), receivedDate: today });
 });

@@ -1,8 +1,16 @@
 import { CloudUpload } from "lucide-react";
-import { useRef, useState, useSyncExternalStore } from "react";
+import {
+	useEffect,
+	useEffectEvent,
+	useLayoutEffect,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { errorText } from "../../data/errors.ts";
 import { inCaptureOrder, type Replacement, type Upload, uploads } from "../../data/uploads.ts";
-import { useT } from "../../i18n/index.tsx";
+import { type TranslateFn, useT } from "../../i18n/index.tsx";
+import { pageHeading } from "../../ui/focus.ts";
 import { Button, Card, ErrorState, useConfirm, useLiveRegionReady } from "../../ui/index.ts";
 import { useOnline } from "./shared.tsx";
 
@@ -57,6 +65,35 @@ function ReplacePhoto({
 	);
 }
 
+export function Thumbnail({ file }: { file: File }) {
+	const [src, setSrc] = useState<string>();
+	useEffect(() => {
+		const url = URL.createObjectURL(file);
+		setSrc(url);
+		return () => URL.revokeObjectURL(url);
+	}, [file]);
+	return (
+		<img
+			className="h-12 w-16 shrink-0 rounded object-contain bg-surface-subtle"
+			alt=""
+			src={src}
+			loading="lazy"
+		/>
+	);
+}
+
+function refusal(t: TranslateFn, item: Upload) {
+	return item.failure === "oversize"
+		? t("capture.oversize")
+		: typeof item.lastError === "string"
+			? t("errors.uploadFailed")
+			: errorText(t, item.lastError);
+}
+
+function hasProblem(item: Upload) {
+	return item.lastError || item.nextAt === null;
+}
+
 function UploadMessage({ item }: { item: Upload }) {
 	const t = useT();
 	const quota = item.failure === "quota";
@@ -67,18 +104,13 @@ function UploadMessage({ item }: { item: Upload }) {
 			: "capture.retrying";
 	return (
 		<span>
+			<span className="block font-medium">
+				{t(item.nextAt === null ? "capture.paused" : "capture.sendFailed")}
+			</span>
 			<span className="block">
 				{item.front.name} · {t(status)}
 			</span>{" "}
-			{!quota && (
-				<span className="block text-danger-700">
-					{item.failure === "oversize"
-						? t("capture.oversize")
-						: typeof item.lastError === "string"
-							? t("errors.uploadFailed")
-							: errorText(t, item.lastError)}
-				</span>
-			)}
+			{!quota && <span className="block text-danger-700">{refusal(t, item)}</span>}
 		</span>
 	);
 }
@@ -92,13 +124,11 @@ function UploadProblem({
 }) {
 	const t = useT();
 	const online = useOnline();
-	// Announce each problem independently so a refusal never repeats the count or earlier errors.
-	const ready = useLiveRegionReady();
 	const quota = item.failure === "quota";
 	const paused = item.nextAt === null;
 	return (
-		<div className="border-t border-brand-200 pt-2">
-			<output className="block">{ready && <UploadMessage item={item} />}</output>
+		<div className="min-w-0">
+			<UploadMessage item={item} />
 			{paused && (
 				<div className="mt-2 flex flex-wrap gap-2">
 					{!quota &&
@@ -124,9 +154,111 @@ function UploadProblem({
 	);
 }
 
-export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void }) {
-	const { items } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
+const PAGE_SIZE = 50;
+
+function UploadList({
+	receipt,
+	items,
+	sending,
+	resolve,
+}: {
+	receipt: ReceiptHeading | undefined;
+	items: Upload[];
+	sending: string | undefined;
+	resolve: (key: string, discard: boolean, replacement?: Replacement) => Promise<void>;
+}) {
+	const t = useT();
+	const [page, setPage] = useState(0);
+	const last = Math.ceil(items.length / PAGE_SIZE) - 1;
+	const current = Math.min(last, page);
+	const start = current * PAGE_SIZE;
+	const list = useRef<HTMLOListElement>(null);
+	const region = useRef<HTMLDivElement>(null);
+	const restoreFocus = useEffectEvent(() => (receipt?.() ?? pageHeading())?.focus());
+	useLayoutEffect(() => {
+		const root = region.current;
+		return () => {
+			if (root?.contains(document.activeElement)) restoreFocus();
+		};
+	}, []);
+	function move(next: number) {
+		setPage(next);
+		list.current?.scrollTo(0, 0);
+		list.current?.focus();
+	}
+	return (
+		<div ref={region}>
+			{last > 0 && (
+				<div className="flex flex-wrap gap-2 items-center">
+					<Button
+						size="sm"
+						variant="secondary"
+						disabled={!current}
+						onClick={() => move(current - 1)}
+					>
+						{t("capture.older")}
+					</Button>
+					<output>
+						{t("capture.range", {
+							start: start + 1,
+							end: Math.min(start + PAGE_SIZE, items.length),
+							count: items.length,
+						})}
+					</output>
+					<Button
+						size="sm"
+						variant="secondary"
+						disabled={current === last}
+						onClick={() => move(current + 1)}
+					>
+						{t("capture.newer")}
+					</Button>
+				</div>
+			)}
+			<ol
+				ref={list}
+				// biome-ignore lint/a11y/noNoninteractiveTabindex: The scrollable queue needs keyboard access even when no row has actions.
+				tabIndex={0}
+				aria-label={t("capture.queue")}
+				className="max-h-64 space-y-2 overflow-y-auto p-1"
+			>
+				{items.slice(start, start + PAGE_SIZE).map((item) => (
+					<li
+						key={item.clientKey}
+						className="flex gap-3 items-start border-t border-brand-200 pt-2"
+					>
+						<Thumbnail file={item.front} />
+						{sending === item.clientKey ? (
+							<span>
+								{item.front.name} · {t("capture.sending")}
+							</span>
+						) : hasProblem(item) ? (
+							<UploadProblem item={item} resolve={resolve} />
+						) : (
+							<span>
+								{item.front.name} · {t("capture.pending")}
+							</span>
+						)}
+					</li>
+				))}
+			</ol>
+		</div>
+	);
+}
+
+type ReceiptHeading = () => HTMLHeadingElement | null | undefined;
+
+export function UploadStatus({
+	onDiscard,
+	receipt,
+}: {
+	onDiscard?: (key: string) => void;
+	receipt?: ReceiptHeading;
+}) {
+	const { items, sending } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
 	const showQueue = useLiveRegionReady() && items.length > 0;
+	const paused = Array.from(items).filter((item) => item.nextAt === null);
+	const newest = paused.sort((a, b) => (b.failedAt ?? 0) - (a.failedAt ?? 0))[0];
 	const t = useT();
 	const confirm = useConfirm();
 	const [problem, setProblem] = useState(false);
@@ -170,19 +302,30 @@ export function UploadStatus({ onDiscard }: { onDiscard?: (key: string) => void 
 					{showQueue && (
 						<span className="flex items-center gap-2">
 							<CloudUpload size={20} aria-hidden="true" />
-							{t(items.some((item) => item.nextAt === null) ? "capture.unsent" : "capture.queued", {
+							{t(paused.length ? "capture.unsent" : "capture.queued", {
 								count: items.length,
 							})}
 						</span>
 					)}
 				</output>
-				{showQueue &&
-					inCaptureOrder(items).map(
-						(item) =>
-							(item.lastError || item.nextAt === null) && (
-								<UploadProblem key={item.clientKey} item={item} resolve={resolve} />
-							),
-					)}
+				<output className="block empty:sr-only" aria-atomic="true">
+					{showQueue &&
+						newest &&
+						t(paused.length === 1 ? "capture.attentionOne" : "capture.attention", {
+							count: paused.length,
+							name: newest.front.name,
+						}) +
+							" " +
+							(newest.failure === "quota" ? t("capture.quota") : refusal(t, newest))}
+				</output>
+				{showQueue && (
+					<UploadList
+						receipt={receipt}
+						items={inCaptureOrder(items)}
+						sending={sending}
+						resolve={resolve}
+					/>
+				)}
 			</Card>
 		</>
 	);

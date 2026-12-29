@@ -144,6 +144,11 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
 ## Features
 
 - **Capture.** Photograph or upload the front. The back, portrait and meeting details are optional.
+  Choose several files, drop them or paste images to review a batch. Each image becomes a separate card with only a front.
+  Remove any you do not want and optionally set the occasion and date received for all of them.
+  **Add another card** carries over only the occasion and date you saved. You can clear both together.
+  Skipping meeting details carries nothing over. The app asks before you leave with photos still outside the queue.
+  Up to 200 captures can wait in one browser across all tabs.
   The app tries to detect and crop the card, rotate it upright and correct the perspective automatically.
   It keeps the original alongside the crop. You can adjust all four corners. Use the arrow keys to move
   a corner 1 pixel at a time or hold Shift for 10. After loading the signed-in app online, you can open
@@ -308,8 +313,11 @@ At startup and periodically, the server checks for missing jobs. It rechecks eac
 queuing work so a photo or reading that just finished is left alone. If a job ended but the card
 is still waiting, the server marks that step as failed so you can retry it.
 
-**Upload queue.** Select the unsent count to see the queue. You can retry or discard a paused upload.
-Uploads resume from any screen when you reconnect.
+**Upload queue.** Select the unsent count to see each photo and its state. Each page shows up to 50 rows and thumbnails.
+Captures appear in the order they entered the queue, oldest first, with the capture key breaking ties.
+Photos in a batch keep their review order.
+You can retry or discard a paused upload.
+Uploads resume from any screen when you reconnect with the app open and signed in.
 If saving on this device fails, **Retry** uses the original photos and your choice to include or skip meeting details.
 If an upload finishes while you sign back in after a session expires, **Add card** shows the confirmation and
 card link when you return. Reloading or signing out clears this confirmation.
