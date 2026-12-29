@@ -141,6 +141,10 @@ function Tile({ card }: { card: CardSummary }) {
 					<BilingualText value={card.organization} size="sm" className="text-balance" />
 					<div className="mt-auto pt-1 flex flex-col items-start gap-1 text-xs text-ink-secondary">
 						<Badge tone={tone[status]}>{t(`cards.status.${status}`)}</Badge>
+						{card.hasImportDraft && <span>{t("cards.imported")}</span>}
+						{card.extractionStatus === "not_requested" && (
+							<span>{t("cards.extraction.not_requested")}</span>
+						)}
 						{card.receivedDate && (
 							<time dateTime={card.receivedDate}>{formatDate(card.receivedDate, language)}</time>
 						)}

@@ -34,6 +34,7 @@ import { newId } from "../../shared/ids.ts";
 import { reviewSubject, type TitleHistoryPayload } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
 import type { CardTable, Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
+import { checkedDraft } from "./cards.ts";
 import { recordChange } from "./changelog.ts";
 import { loadCardAdditions, personAfterDetach } from "./detach.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
@@ -1003,6 +1004,7 @@ export async function confirmCard(
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
 		const loaded = await loadConfirmation(tx, cardId, request);
+		checkedDraft(request.draft);
 		await validateIntroducer(tx, request);
 		const { outcome, groupId, applied } = await applyCardDraft(
 			tx,

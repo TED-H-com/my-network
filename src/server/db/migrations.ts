@@ -596,5 +596,17 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				await db.schema.dropTable("google_import").execute();
 			},
 		},
+		"0010_card_import": {
+			async up(db) {
+				await db.schema.alterTable("card").addColumn("import_draft_json", "text").execute();
+				await db.schema.alterTable("card").addColumn("import_destination_json", "text").execute();
+				await db.schema.alterTable("card").addColumn("replace_draft_hash", "text").execute();
+			},
+			async down(db) {
+				await db.schema.alterTable("card").dropColumn("replace_draft_hash").execute();
+				await db.schema.alterTable("card").dropColumn("import_destination_json").execute();
+				await db.schema.alterTable("card").dropColumn("import_draft_json").execute();
+			},
+		},
 	};
 }
