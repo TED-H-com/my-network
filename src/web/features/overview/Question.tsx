@@ -13,6 +13,7 @@ import type { ReviewAnswer, ReviewList } from "../../../shared/review-answer.ts"
 import { isGoogleReview } from "../../../shared/vocab.ts";
 import { ApiError } from "../../data/client.ts";
 import { errorText, googleMessages } from "../../data/errors.ts";
+import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson } from "../../data/overview.ts";
 import { peopleApi } from "../../data/people.ts";
 import { formatDate, joinSentences, useLanguage, useT } from "../../i18n/index.tsx";
@@ -164,6 +165,7 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 		case "field_uncertain":
 			return (
 				<Corrections
+					key={item.revision}
 					cardId={item.cardId}
 					fields={reviewPayloadSchemas.field_uncertain.parse(item.payload).fields}
 					id={item.personId}
@@ -173,6 +175,7 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 		case "duplicate_role":
 			return item.personId ? (
 				<RoleQuestion
+					key={item.revision}
 					id={item.personId}
 					ids={reviewPayloadSchemas.duplicate_role.parse(item.payload).identityIds}
 					answer={answer}
@@ -204,6 +207,7 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 		case "tag_suggestion":
 			return (
 				<Suggestions
+					key={item.revision}
 					payload={reviewPayloadSchemas.tag_suggestion.parse(item.payload)}
 					answer={answer}
 				/>
@@ -279,9 +283,21 @@ function useReviewAnswer(item: ReviewItem, people: ReviewList["people"], onAnswe
 			(value.action === "merge" || value.action === "different" || value.action === "dismiss")
 		)
 			value = { ...value, personIds: payload.personIds };
+		else if (
+			value.action === "checked" ||
+			value.action === "assign_face" ||
+			value.action === "reject_face" ||
+			value.action === "accept_tags" ||
+			value.action === "title_history" ||
+			value.action === "dismiss"
+		)
+			value = { ...value, revision: item.revision };
 		void change.mutateAsync(value).catch((error: Error) => {
-			if (payload?.scope === "pair" && error instanceof ApiError && error.code === "conflict")
-				refreshPair(client, ...payload.personIds);
+			if (error instanceof ApiError && error.code === "conflict") {
+				if (payload?.scope === "pair") refreshPair(client, ...payload.personIds);
+				else if (error.reason === "review_changed")
+					void client.invalidateQueries({ queryKey: queryKeys.review });
+			}
 			remember({ name: answerSubject(item, people), error, messages });
 		});
 	}

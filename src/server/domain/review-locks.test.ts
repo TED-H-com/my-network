@@ -8,14 +8,20 @@ import { createTestRuntime, TEST_DIALECT } from "../../../test/helpers/runtime.t
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject as key } from "../../shared/review.ts";
-import type { ReviewAnswer } from "../../shared/review-answer.ts";
+import { type ReviewAnswer, reviewAnswerSchema } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
 import type { ReviewItemTable } from "../db/schema.ts";
 import { createCard } from "./cards.ts";
 import { suggestForFace } from "./faces.ts";
 import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
 import { savePerson } from "./people.ts";
-import { getReviewRow, openReviewItem, reviewPayload, updateReviewRow } from "./review.ts";
+import {
+	getReviewRow,
+	openReviewItem,
+	reviewPayload,
+	toReviewItem,
+	updateReviewRow,
+} from "./review.ts";
 import { answerReviewItem } from "./review-actions.ts";
 
 const actor = "owner";
@@ -61,6 +67,7 @@ async function raceAnswer(
 	answer: ReviewAnswer,
 	change: () => Promise<unknown>,
 ) {
+	const { revision } = toReviewItem(await getReviewRow(ctx.db, id));
 	const hold = reading(id);
 	const answering = answerReviewItem(paused(ctx, hold), id, answer, actor);
 	await hold.reached;
@@ -70,8 +77,43 @@ async function raceAnswer(
 		hold.release();
 	}
 	await expect(answering).rejects.toMatchObject(changed);
-	expect((await getReviewRow(ctx.db, id)).status).toBe("open");
+	const current = await getReviewRow(ctx.db, id);
+	expect(current.status).toBe("open");
+
+	// A second client saw the same question, but its request arrives after the change.
+	const delayed = reviewAnswerSchema.parse({ ...answer, revision });
+	await expect(answerReviewItem(ctx, id, delayed, actor)).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "review_changed" },
+	});
+	expect(await getReviewRow(ctx.db, id)).toEqual(current);
 }
+
+it("checks the listed revision under the writer lock when undo races tag acceptance", async () => {
+	const { ctx, db, merge, undo, suggest } = await setup();
+	const id = await suggest();
+	expect.assert(id);
+	await merge();
+	const { revision } = toReviewItem(await getReviewRow(db, id));
+	const hold = reading(id);
+	const pending = answerReviewItem(
+		paused(ctx, hold),
+		id,
+		{ action: "accept_tags", tags, revision },
+		actor,
+	);
+	await hold.reached;
+	try {
+		await undo();
+	} finally {
+		hold.release();
+	}
+	await expect(pending).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "review_changed" },
+	});
+	expect(await db.selectFrom("person_tag").selectAll().execute()).toEqual([]);
+});
 
 it("accepting tags during undo never tags the former keeper", async () => {
 	const { ctx, db, ana, merge, undo, suggest } = await setup();
@@ -234,6 +276,29 @@ async function titleQuestion(afterMerge = false) {
 	return { ...data, id };
 }
 
+it("ignores the internal refresh marker in the revision of an unchanged title question", async () => {
+	const { ctx, db, id, at } = await titleQuestion();
+	const row = await getReviewRow(db, id);
+	const { revision } = toReviewItem(row);
+	await openReviewItem(db, at, {
+		kind: "title_history",
+		subjectKey: row.subject_key,
+		cardId: row.card_id,
+		personId: row.person_id,
+		payload: reviewPayload(row, "title_history"),
+	});
+	const refreshed = toReviewItem(await getReviewRow(db, id));
+	expect(refreshed.payload.revision).toEqual(expect.any(String));
+	expect(refreshed.revision).toBe(revision);
+	const { item } = await answerReviewItem(
+		ctx,
+		id,
+		{ action: "title_history", decision: "keep_all", revision },
+		actor,
+	);
+	expect(item.revision).not.toBe(revision);
+});
+
 it("a title answer cannot change the role returned by undo", async () => {
 	const { ctx, db, id, merge, undo } = await titleQuestion();
 	await merge();
@@ -291,6 +356,7 @@ it.each<[string, ReviewPatch, ReviewPatch?]>([
 	const read = await getReviewRow(db, id);
 	await edit(change(ids));
 	const current = await getReviewRow(db, id);
+	expect(toReviewItem(current).revision).not.toBe(toReviewItem(read).revision);
 	await expect(
 		updateReviewRow(db, read, { subject_key: "tag_suggestion:written" }),
 	).rejects.toMatchObject(changed);

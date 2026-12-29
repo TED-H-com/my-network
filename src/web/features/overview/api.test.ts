@@ -23,6 +23,7 @@ it("encodes organization search and the numeric paging cursor", async () => {
 it("requests only open questions and submits the selected answer", async () => {
 	const item = {
 		id: "r",
+		revision: "v2",
 		kind: "duplicate_person",
 		status: "resolved",
 		cardId: null,

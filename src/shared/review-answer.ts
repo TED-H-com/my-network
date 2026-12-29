@@ -9,6 +9,8 @@ const personIds = z.tuple([lookupId, lookupId]).optional();
 const otherAnswer = z.object({
 	personIds: z.never("personIds is only valid for a duplicate contact pair.").optional(),
 });
+const revision = z.string().optional();
+const questionAnswer = otherAnswer.extend({ revision });
 
 /**
  * The owner's answers to the questions in the review list. Each kind of question accepts its own
@@ -37,24 +39,27 @@ export const reviewAnswerSchema = z.discriminatedUnion("action", [
 		decision: z.enum(["delete", "keep", "later"]),
 		hash: z.string(),
 	}),
-	z.object({ action: z.literal("dismiss"), personIds }),
+	z.object({ action: z.literal("dismiss"), personIds, revision }),
 	/** `field_uncertain`: the owner checked the values (and corrected the person if needed). */
-	otherAnswer.extend({ action: z.literal("checked") }),
+	questionAnswer.extend({ action: z.literal("checked") }),
 	/** `duplicate_person` (pair): they are one person; keep this record and fold the other in. */
 	z.object({ action: z.literal("merge"), keepPersonId: z.string(), personIds }),
 	/** `duplicate_person` (pair): they are different people. Never asked again. */
 	z.object({ action: z.literal("different"), personIds }),
 	/** `face_match`: the face is this person (one of the candidates or anyone else). */
-	otherAnswer.extend({ action: z.literal("assign_face"), personId: z.string() }),
+	questionAnswer.extend({ action: z.literal("assign_face"), personId: z.string() }),
 	/** `face_match`: the face is none of the people offered. */
-	otherAnswer.extend({ action: z.literal("reject_face") }),
+	questionAnswer.extend({ action: z.literal("reject_face") }),
 	/** `tag_suggestion`: keep these tags; the rest of the suggestion is dropped. */
-	otherAnswer.extend({
+	questionAnswer.extend({
 		action: z.literal("accept_tags"),
 		tags: z.array(extractedTagSchema).max(50),
 	}),
 	/** `title_history`: which of the card and the stored role is the newer one. */
-	otherAnswer.extend({ action: z.literal("title_history"), decision: z.enum(HISTORY_DECISIONS) }),
+	questionAnswer.extend({
+		action: z.literal("title_history"),
+		decision: z.enum(HISTORY_DECISIONS),
+	}),
 ]);
 export type ReviewAnswer = z.infer<typeof reviewAnswerSchema>;
 
