@@ -136,6 +136,8 @@ const agreement = z.object({
 	// Taking a manual note advances the local snapshot, but Google may
 	// still hold paragraphs from the last send.
 	googleNoteWritten: z.string().optional(),
+	// A Take after undo can still carry the primary from the merged send.
+	carriedWritten: z.string().optional(),
 	returned: z.array(z.number().int().nonnegative()).optional(),
 	// After taking a sibling edit, these Google slots no longer have a
 	// counterpart in mine. They still await removal by the next send.
@@ -263,6 +265,24 @@ function returnedSlots(key: Field, prior: Agreement, source: ProjectedValues) {
 	return { removals, returned };
 }
 
+// A reviewed Google primary can differ from the local snapshot. The
+// keeper's role and title IDs describe only the local side.
+function withheldPrimary(
+	key: "organizations" | "nicknames",
+	prior: Agreement,
+	source: ProjectedValues,
+	inWindow: boolean,
+) {
+	const saved = prior.carried?.[0];
+	if (!saved || (prior.mine[0] && same(key, saved, prior.mine[0]))) return;
+	if (!inWindow && !(prior.carriedWritten && source.inWindow(prior.carriedWritten))) return;
+	const columns =
+		key === "organizations" && source.wholeEmployer(saved)
+			? owned.organizations
+			: source.columns(key, saved);
+	return columns.length ? { columns, matches: (row: Fields) => same(key, saved, row) } : undefined;
+}
+
 export function redactAgreement(
 	masterKey: Buffer,
 	key: Field,
@@ -282,17 +302,26 @@ export function redactAgreement(
 	}
 	const inWindow = source.inWindow(prior.written);
 	const { removals, returned } = returnedSlots(key, prior, source);
-	if (!inWindow && !returned.size) return value;
+	const primary = key === "organizations" || key === "nicknames";
+	const withheld =
+		primary && !prior.keptPastJob ? withheldPrimary(key, prior, source, inWindow) : undefined;
+	// Taking another job can advance the local revision after undo without
+	// changing the past job the owner chose to leave in Google.
+	const past = prior.keptPastJob && prior.carried?.[0];
+	const erasePast =
+		past &&
+		(inWindow || (prior.carriedWritten && source.inWindow(prior.carriedWritten))) &&
+		(source.wholeEmployer(past) || source.columns(key, past).length > 0);
+	if (!inWindow && !returned.size && !withheld && !erasePast) return value;
 	const hidden = markers.safeParse(asRecord(value)?.redacted).data ?? {};
 	const salt = randomBytes(16).toString("base64url");
 	const digest = agreementDigest(masterKey, salt, key);
 	const single = key === "names" || key === "biographies";
-	const primary = key === "organizations" || key === "nicknames";
 	const mine: Rows = [],
 		contactIds: string[] = [],
 		carried: Carried = {};
 	const paired = new Map<number, boolean>();
-	let changed = false;
+	let changed = !!withheld || !!erasePast;
 	const erased = (row: Fields) => source.columns(key, row, prior);
 	for (const [i, row] of prior.mine.entries()) {
 		const id = prior.contactIds?.[i];
@@ -308,15 +337,14 @@ export function redactAgreement(
 		}
 		const saved = prior.carried?.[i];
 		if (saved) {
-			// A declined job move points at the past employer. When that
-			// employer is erased, keep the decision and the new local role.
-			if (prior.keptPastJob && source.wholeEmployer(saved)) carried[mine.length] = row;
-			else if (!prior.keptPastJob || !source.columns(key, saved).length)
-				carried[mine.length] = saved;
+			// A surviving primary needs a complete carried row, including
+			// when the owner declined a move away from the erased job.
+			carried[mine.length] = withheld || erasePast ? row : saved;
 		}
 		mine.push(row);
 		if (id) contactIds.push(id);
 	}
+	const slot = withheld && prior.google.findIndex((row, i) => !hidden[i] && withheld.matches(row));
 	const google = prior.google.map((row, i) => {
 		if (hidden[i]) {
 			// A different deletion may already have removed part of this job.
@@ -326,15 +354,23 @@ export function redactAgreement(
 			changed = true;
 			return Object.fromEntries(Object.entries(row).filter(([column]) => !remove.includes(column)));
 		}
-		if (!returned.has(i) && (!inWindow || removals[i])) return row;
-		const managed = returned.has(i) || paired.get(i);
-		const columns =
-			prior.keptPastJob && source.wholeEmployer(row)
-				? owned.organizations
-				: managed
-					? erased(row)
-					: source.columns(key, row);
-		if (!managed && (!columns.length || (managed === false && !prior.keptPastJob))) return row;
+		let managed = returned.has(i) || paired.get(i);
+		let columns: string[];
+		if (withheld && i === slot) {
+			// A manual Take still needs sending. Keep Google's does not.
+			managed ||= !!prior.resend;
+			columns = withheld.columns;
+		} else {
+			const pastJob = erasePast && row.name === past.name;
+			if (!returned.has(i) && ((!inWindow && !pastJob) || removals[i])) return row;
+			columns =
+				prior.keptPastJob && source.wholeEmployer(row)
+					? owned.organizations
+					: managed
+						? erased(row)
+						: source.columns(key, row);
+			if (!managed && (!columns.length || (managed === false && !prior.keptPastJob))) return row;
+		}
 		changed = true;
 		hidden[i] = {
 			salt,
@@ -358,9 +394,9 @@ export function redactAgreement(
 	const resend =
 		key === "biographies" && returned.has(0)
 			? undefined
-			: inWindow
-				? prior.resend?.filter((row) => !source.columns(key, row).length)
-				: prior.resend;
+			: prior.resend?.filter(
+					(row) => !withheld?.matches(row) && (!inWindow || !source.columns(key, row).length),
+				);
 	if (!changed && resend?.length === prior.resend?.length) return value;
 	return {
 		...prior,
@@ -374,15 +410,12 @@ export function redactAgreement(
 		googleNoteWritten: hidden[0] ? undefined : prior.googleNoteWritten,
 		titleIds: prior.titleIds?.filter((id) => !source.owns(id)),
 		carried: Object.keys(carried).length ? carried : undefined,
+		carriedWritten: withheld ? undefined : prior.carriedWritten,
 		redacted: hidden,
 		removals: Object.keys(removals).length ? removals : undefined,
 		returned: prior.returned?.filter((i) => !hidden[i]),
 		// A declined job move still has to ask before adding the new role.
-		...(primary &&
-			prior.keptPastJob &&
-			prior.carried &&
-			!source.wholeEmployer(prior.carried[0] ?? {}) &&
-			!source.columns(key, prior.carried[0] ?? {}).length && { carried: prior.carried }),
+		...(primary && prior.keptPastJob && prior.carried && !erasePast && { carried: prior.carried }),
 	};
 }
 
@@ -540,6 +573,16 @@ function agreedRows(
 	if (!prior) return;
 	const single = key === "names" || key === "biographies";
 	const primary = key === "organizations" || key === "nicknames";
+	// A kept primary with no pending write needs its marker on the next read.
+	if (
+		!incoming &&
+		primary &&
+		!prior.resend &&
+		!prior.keptPastJob &&
+		prior.mine.length &&
+		equal(prior.mine, rendered.fields[key])
+	)
+		return;
 	if (!single && !primary) reclaimContacts(key, prior, rendered, region);
 	let missing = false;
 	const { matched, remaining } = exactMatches(masterKey, key, entries, prior, current);
@@ -563,8 +606,8 @@ function agreedRows(
 	// removals there too, but never persist them as the keeper's rows.
 	const includeForRemoval = (row: Fields) => {
 		const local = parts(key, row);
-		prior.mine.push(local);
-		if (!single && !primary) prior.resend?.push(local);
+		if (!primary || !prior.mine.length) prior.mine.push(local);
+		if (!single) prior.resend?.push(local);
 		return local;
 	};
 	const unmatched = prior.google.length - matched.size;
@@ -699,7 +742,15 @@ export function baseline(
 		redacted,
 	} of changes) {
 		const google = pending?.google ?? snapshot(remote, key, groups);
+		const previousPrimary =
+			(key === "organizations" || key === "nicknames") &&
+			(keptPastJob || resend || acceptGoogle) &&
+			carried?.[0] &&
+			!equal(carried[0], mine[key][0])
+				? readAgreement(key, saved[key])
+				: undefined;
 		saved[key] = {
+			carriedWritten: previousPrimary?.carriedWritten ?? previousPrimary?.written,
 			resend,
 			removals,
 			redacted,
