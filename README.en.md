@@ -146,6 +146,10 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
 - **Capture.** Photograph or upload the front. The back, portrait and meeting details are optional.
   Choose several files, drop them or paste images to review a batch. Each image becomes a separate card with only a front.
   Remove any you do not want and optionally set the occasion and date received for all of them.
+  **Shoot several cards** keeps the camera open and creates a separate card with only a front for each shot.
+  Each photo enters the browser’s upload queue before you can take the next one.
+  Browsers allow this camera access only over HTTPS or on localhost.
+  We tested only with the synthetic camera in Chromium, so behaviour on real phones (iOS Safari and Android Chrome) remains to be confirmed.
   **Add another card** carries over only the occasion and date you saved. You can clear both together.
   Skipping meeting details carries nothing over. The app asks before you leave with photos still outside the queue.
   Up to 200 captures can wait in one browser across all tabs.
