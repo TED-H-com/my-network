@@ -101,10 +101,11 @@ type Update = Pick<
 async function cause(
 	db: Queryable,
 	{ sources, ids, row }: Target,
-	{ mergedId, mergeId, undo }: Operation,
+	operation: Operation | undefined,
 ) {
 	// The merge being made now is not logged yet.
-	if (!undo && sources.includes(mergedId)) return mergeId;
+	if (operation && !operation.undo && sources.includes(operation.mergedId))
+		return operation.mergeId;
 	for (const source of sources) {
 		const entry = await currentMerge(db, source, "merge");
 		if (entry) return entry.group_id;
@@ -113,7 +114,7 @@ async function cause(
 	if (sources.length) return;
 	// A collision back on the original pair belongs to the undo that returned
 	// an endpoint. A later full reconciliation must preserve that attribution.
-	if (undo && ids.includes(mergedId)) return mergeId;
+	if (operation?.undo && ids.includes(operation.mergedId)) return operation.mergeId;
 	const previous = reviewObject(row.resolution_json ?? "{}").mergeId;
 	return typeof previous === "string" ? previous : undefined;
 }
@@ -123,7 +124,7 @@ async function project(
 	at: string,
 	target: Target,
 	owner: string | undefined,
-	operation: Operation,
+	operation: Operation | undefined,
 ): Promise<Update> {
 	const { row, payload, ids, subject } = target;
 	const raw = reviewObject(row.payload_json);
@@ -174,13 +175,15 @@ async function project(
 // A live or replaced row names its current endpoints. A collapsed row retains
 // the two endpoints from just before the collapse and its keeper in the resolution.
 // Legacy rows may name neither, so reconcile the full set when recovering them.
-async function affectedPairs(db: Queryable, { keptId, mergedId, questionId }: Operation) {
+async function affectedPairs(db: Queryable, operation: Operation | undefined) {
 	const pairs = db
 		.selectFrom("review_item")
 		.selectAll()
 		.where("kind", "=", "duplicate_person")
 		.where("subject_key", "not like", "duplicate_person:card:%")
 		.orderBy("id");
+	if (!operation) return pairs.execute();
+	const { keptId, mergedId, questionId } = operation;
 	const rows = await pairs
 		.where((eb) =>
 			eb.or([
@@ -260,8 +263,9 @@ async function updatePair(
 }
 
 /** Called after the person redirect changes, inside the same transaction.
- * Only open moves go in the audit record. Undo computes the projection afresh. */
-export async function reconcilePairs(db: Queryable, at: string, operation: Operation) {
+ * Without a new operation, recover legacy pairs against the existing redirects.
+ * Only open moves during a merge go in the audit record. */
+export async function reconcilePairs(db: Queryable, at: string, operation?: Operation) {
 	const rows = await affectedPairs(db, operation);
 	const fixed = new Map<string, string>();
 	const questions: Question[] = [];
@@ -305,7 +309,7 @@ export async function reconcilePairs(db: Queryable, at: string, operation: Opera
 	const changes: ReviewChange[] = [];
 	for (const [before, next] of updates) {
 		await updatePair(db, before, vacated.get(before.id) ?? before.subject_key, next);
-		if (before.status === "open" && !operation.undo) {
+		if (before.status === "open" && operation && !operation.undo) {
 			const { person_id, subject_key, payload_json } = next;
 			changes.push({
 				before,

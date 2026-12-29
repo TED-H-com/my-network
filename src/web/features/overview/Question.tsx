@@ -13,7 +13,6 @@ import type { ReviewAnswer, ReviewList } from "../../../shared/review-answer.ts"
 import { isGoogleReview } from "../../../shared/vocab.ts";
 import { ApiError } from "../../data/client.ts";
 import { errorText, googleMessages } from "../../data/errors.ts";
-import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson } from "../../data/overview.ts";
 import { peopleApi } from "../../data/people.ts";
 import { formatDate, joinSentences, useLanguage, useT } from "../../i18n/index.tsx";
@@ -28,14 +27,14 @@ import {
 } from "../../ui/index.ts";
 import { ReviewRoles } from "../people/MergeRole.tsx";
 import { laterRoleMergeLink, personUndoMessage } from "../people/Undo.tsx";
-import type { Answer } from "./answer.ts";
+import { type Answer, refreshPair } from "./answer.ts";
 import { Corrections } from "./Corrections.tsx";
 import { GoogleConflict, GoogleDeleted, GoogleMerged } from "./GoogleQuestions.tsx";
 import { GoogleUpdate } from "./GoogleUpdate.tsx";
 import { answerSubject, byCategory } from "./logic.ts";
 import { Duplicate, Faces } from "./MatchQuestions.tsx";
 import { useReviewNotice } from "./ReviewNotices.tsx";
-import { linkStyle, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
+import { DismissQuestion, linkStyle, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
 
 function Suggestions({ payload, answer }: { payload: TagSuggestionPayload; answer: Answer }) {
 	const t = useT();
@@ -277,7 +276,7 @@ function useReviewAnswer(item: ReviewItem, people: ReviewList["people"], onAnswe
 			value = { ...value, personIds: payload.personIds };
 		void change.mutateAsync(value).catch((error: Error) => {
 			if (payload?.scope === "pair" && error instanceof ApiError && error.code === "conflict")
-				void client.invalidateQueries({ queryKey: queryKeys.review });
+				refreshPair(client, ...payload.personIds);
 			remember({ name: answerSubject(item, people), error, messages });
 		});
 	}
@@ -313,28 +312,6 @@ function QuestionHeader({ item, page }: { item: ReviewItem; page: ReviewList }) 
 				</Link>
 			)}
 		</>
-	);
-}
-
-function DismissQuestion({ answer }: { answer: Answer }) {
-	const t = useT();
-	const confirm = useConfirm();
-	return (
-		<Button
-			variant="ghost"
-			size="sm"
-			onClick={async () => {
-				if (
-					await confirm({
-						title: t("overview.dismiss"),
-						description: t("overview.dismissHelp"),
-					})
-				)
-					answer({ action: "dismiss" });
-			}}
-		>
-			{t("overview.dismiss")}
-		</Button>
 	);
 }
 
@@ -381,7 +358,10 @@ export function Question({
 				) : (
 					<p>{t("overview.missing")}</p>
 				)}
-				{!isGoogleReview(item.kind) && <DismissQuestion answer={answer} />}
+				{!isGoogleReview(item.kind) &&
+					!(item.kind === "duplicate_person" && item.payload.scope === "pair") && (
+						<DismissQuestion answer={answer} />
+					)}
 			</fieldset>
 		</Card>
 	);

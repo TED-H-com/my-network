@@ -18,7 +18,7 @@ export function registerReviewRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 			...reviewQuerySchema.parse(c.req.query()),
 			excludeGoogle: c.get("principal").kind === "token",
 		};
-		return c.json(reviewListSchema.parse(await listReviewWithContext(ctx.db, query)));
+		return c.json(reviewListSchema.parse(await listReviewWithContext(ctx.db, query, ctx.now)));
 	});
 
 	app.post("/api/review/:id/answer", async (c) => {

@@ -184,7 +184,7 @@ still include Google questions.
 | POST | `/api/review/:id/answer` | write | Answer a review question. Only the owner can answer Google questions. |
 
 For a `duplicate_person` question with `scope: "pair"`, send both IDs from `payload.personIds` in `personIds` (either order) with `merge`, `different` or `dismiss`.
-If the pair has changed, the server returns 409 `conflict` and changes nothing.
+The server follows merges before checking both IDs, including for questions from older backups. If the pair has changed, it returns 409 `conflict` and changes nothing. Reload `GET /api/review` to see the current pair.
 Omitting `personIds` applies the answer to the question’s current pair.
 
 For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`. A `google_conflict` also accepts `take_google`.

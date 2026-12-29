@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { blobUrl } from "../../../shared/api.ts";
 import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
@@ -11,8 +12,8 @@ import { usePerson, useSettings } from "../../data/overview.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Avatar, Badge, BilingualText, Button, useConfirm } from "../../ui/index.ts";
 import { PersonMergePreview } from "../people/MergeRole.tsx";
-import type { Answer } from "./answer.ts";
-import { PersonLink, Status } from "./Shared.tsx";
+import { type Answer, refreshPair } from "./answer.ts";
+import { DismissQuestion, PersonLink, Status } from "./Shared.tsx";
 
 function Contacts({ items }: { items: Contact[] }) {
 	const t = useT();
@@ -24,7 +25,7 @@ function Contacts({ items }: { items: Contact[] }) {
 	));
 }
 
-function Comparison({ id, person }: { id: string; person: ReturnType<typeof usePerson> }) {
+function Comparison({ person }: { person: ReturnType<typeof usePerson> }) {
 	const t = useT();
 
 	const data = person.data;
@@ -34,7 +35,6 @@ function Comparison({ id, person }: { id: string; person: ReturnType<typeof useP
 			{data && (
 				<>
 					<PersonLink person={data} stack />
-					{data.id !== id && <p className="text-sm">{t("overview.reviewMoved")}</p>}
 					<Contacts items={data.contacts} />
 					{!data.identities.length && !data.contacts.length && (
 						<p className="text-sm text-ink-secondary">{t("overview.emptyRecord")}</p>
@@ -131,10 +131,33 @@ function Pair({
 }) {
 	const t = useT();
 	const [keep, choose] = useState(payload.personIds[0]);
-	const people = [usePerson(payload.personIds[0]), usePerson(payload.personIds[1])] as const;
+	const client = useQueryClient();
+	const [first, second] = payload.personIds;
+	const people = [usePerson(first), usePerson(second)] as const;
+	const moved = payload.personIds.some((id, i) => {
+		const detail = people[i]?.data;
+		return page.people[id]?.status === "merged" || (detail && detail.id !== id);
+	});
+	const unavailable = payload.personIds.some((id, i) => !page.people[id] || people[i]?.isError);
+	const ready = !moved && !unavailable && people.every((person) => person.isSuccess);
+	const refreshed = useRef(false);
+	useEffect(() => {
+		// A failed detail can return to pending on retry. Refresh once until
+		// the question matches again, or a different pair mounts.
+		if (ready) refreshed.current = false;
+		if ((moved || unavailable) && !refreshed.current) {
+			refreshed.current = true;
+			refreshPair(client, first, second);
+		}
+	}, [client, first, second, moved, unavailable, ready]);
+	const actions = useRef<HTMLFieldSetElement>(null);
+	// A confirmation can outlive the comparison that opened it.
+	const answerPair: Answer = (value) => {
+		if (actions.current?.disabled === false) answer(value);
+	};
 	const kept = people[keep === payload.personIds[0] ? 0 : 1].data;
 	const incoming = people[keep === payload.personIds[0] ? 1 : 0].data;
-	const limit = kept && incoming && previewMergeLimit(kept, incoming);
+	const limit = ready && kept && incoming && previewMergeLimit(kept, incoming);
 	const name = (id: string) => {
 		const person = page.people[id];
 		return (person && (joinBilingual(person.name) || person.nickname)) || t("overview.unnamed");
@@ -163,31 +186,29 @@ function Pair({
 								/>
 								{t("overview.keep")} {i + 1}
 							</label>
-							<Comparison id={id} person={people[i]} />
+							<Comparison person={people[i]} />
 						</div>
 					);
 				})}
 			</div>
-			{kept && incoming && <PersonMergePreview kept={kept} incoming={incoming} />}
+			{(moved || unavailable) && (
+				<div role="status" className="text-sm">
+					<p>{t(moved ? "overview.reviewMoved" : "overview.missing")}</p>
+					<Button variant="ghost" size="sm" onClick={() => refreshPair(client, first, second)}>
+						{t("overview.reload")}
+					</Button>
+				</div>
+			)}
+			{ready && kept && incoming && <PersonMergePreview kept={kept} incoming={incoming} />}
 			{limit && (
 				<p role="alert" className="text-danger-700">
 					{mergeLimitMessage(t, limit)}
 				</p>
 			)}
-			<PairActions
-				keep={keep}
-				name={name(keep)}
-				answer={answer}
-				mergeDisabled={
-					!!limit ||
-					payload.personIds.some(
-						(id, index) =>
-							!page.people[id] ||
-							page.people[id]?.status === "merged" ||
-							people[index]?.data?.id !== id,
-					)
-				}
-			/>
+			<fieldset ref={actions} disabled={!ready} className="min-w-0 space-y-3">
+				<PairActions keep={keep} name={name(keep)} answer={answerPair} mergeDisabled={!!limit} />
+				<DismissQuestion answer={answerPair} />
+			</fieldset>
 		</>
 	);
 }
