@@ -1,9 +1,25 @@
 const encoder = new TextEncoder();
 
+/**
+ * The UTF-8 size without encoding: line folding measures every character of a long line.
+ * A lone surrogate counts as the 3-byte U+FFFD that TextEncoder writes in its place.
+ */
 export function utf8Length(text: string): number {
-	// Line folding often measures individual ASCII characters.
-	if (text.length === 1 && text.charCodeAt(0) < 128) return 1;
-	return encoder.encode(text).length;
+	let bytes = 0;
+	for (let i = 0; i < text.length; i++) {
+		const unit = text.charCodeAt(i);
+		if (unit < 0x80) bytes += 1;
+		else if (unit < 0x800) bytes += 2;
+		else if (unit >= 0xd800 && unit < 0xdc00 && isLowSurrogate(text.charCodeAt(i + 1))) {
+			bytes += 4;
+			i++;
+		} else bytes += 3;
+	}
+	return bytes;
+}
+
+function isLowSurrogate(unit: number) {
+	return unit >= 0xdc00 && unit < 0xe000;
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

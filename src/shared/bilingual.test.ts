@@ -72,6 +72,15 @@ describe("matchKey", () => {
 		expect(matchKey("乾隆")).toBe(matchKey("乾") + matchKey("隆"));
 	});
 
+	it("folds a character the same way when it comes again", () => {
+		const text = "薴臺灣積體電路裡裏里";
+		const first = matchKey(text);
+		expect(first).toBe("苎台湾积体电路里里里");
+		expect(matchKey(text)).toBe(first);
+		expect([...text].map((character) => matchKey(character)).join("")).toBe(first);
+		expect(matchKey("苧")).toBe("苎");
+	});
+
 	it("checks tag emptiness without a dictionary", () => {
 		for (const text of ["", "　％！", "🌈", "张", "張", "Ａ", "１２", "㈱"]) {
 			expect(hasMatchableText(text)).toBe(matchKey(text) !== "");
