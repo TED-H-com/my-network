@@ -90,6 +90,9 @@ function useMenu(items: MenuProps["items"]) {
 	const focusItemAt = (targetIdx: number | undefined) => {
 		if (targetIdx === undefined) return;
 		requestAnimationFrame(() => {
+			// An item that took focus before the first frame keeps it.
+			const active = document.activeElement;
+			if (active instanceof HTMLButtonElement && itemRefs.current.includes(active)) return;
 			itemRefs.current[targetIdx]?.focus();
 		});
 	};
