@@ -65,14 +65,7 @@ export function byId<T extends { id: string }>(rows: T[], value: (row: T) => str
 	return sql<string>`case id ${sql.join(cases, sql` `)} end`;
 }
 
-/**
- * Upgrade derived fields only, including archived and merged records. A restore rebuilds
- * every key, so rows whose keys are already current are not written again.
- */
-export async function rebuildSearchKeys(
-	db: Queryable,
-	{ organizationSearchText, personSearchRows }: SearchReaders,
-): Promise<number> {
+async function rebuildTagKeys(db: Queryable): Promise<number> {
 	let count = 0;
 	for await (const ids of batches(db, "tag")) {
 		const tags = await db
@@ -111,7 +104,11 @@ export async function rebuildSearchKeys(
 			)
 			.execute();
 	}
+	return count;
+}
 
+async function rebuildContactPointKeys(db: Queryable): Promise<number> {
+	let count = 0;
 	for await (const rows of freeTextContacts(db)) {
 		count += rows.length;
 		const stale = rows.flatMap((row) => {
@@ -130,7 +127,14 @@ export async function rebuildSearchKeys(
 				.execute();
 		}
 	}
+	return count;
+}
 
+async function rebuildOrganizationKeys(
+	db: Queryable,
+	organizationSearchText: SearchReaders["organizationSearchText"],
+): Promise<number> {
+	let count = 0;
 	for await (const ids of batches(db, "organization")) {
 		const rows = await db.selectFrom("organization").selectAll().where("id", "in", ids).execute();
 		count += rows.length;
@@ -166,7 +170,14 @@ export async function rebuildSearchKeys(
 			)
 			.execute();
 	}
+	return count;
+}
 
+async function rebuildPersonKeys(
+	db: Queryable,
+	personSearchRows: SearchReaders["personSearchRows"],
+): Promise<number> {
+	let count = 0;
 	for await (const ids of batches(db, "person", readSize)) {
 		const rows = await personSearchRows(db, ids);
 		count += rows.length;
@@ -200,4 +211,19 @@ export async function rebuildSearchKeys(
 		}
 	}
 	return count;
+}
+
+/**
+ * Upgrade derived fields only, including archived and merged records. A restore rebuilds
+ * every key, so rows whose keys are already current are not written again.
+ */
+export async function rebuildSearchKeys(
+	db: Queryable,
+	{ organizationSearchText, personSearchRows }: SearchReaders,
+): Promise<number> {
+	const tags = await rebuildTagKeys(db);
+	const contacts = await rebuildContactPointKeys(db);
+	const organizations = await rebuildOrganizationKeys(db, organizationSearchText);
+	const people = await rebuildPersonKeys(db, personSearchRows);
+	return tags + contacts + organizations + people;
 }
