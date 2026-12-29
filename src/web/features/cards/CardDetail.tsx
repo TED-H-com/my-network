@@ -2,7 +2,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
-import { blobUrl, type CardDetail } from "../../../shared/api.ts";
+import {
+	blobUrl,
+	type CardDetail,
+	type ReadDestination,
+	readDestinationSchema,
+} from "../../../shared/api.ts";
 import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
@@ -24,6 +29,7 @@ import {
 	Button,
 	Card,
 	Checkbox,
+	ConfirmDialog,
 	ConfirmProvider,
 	Dialog,
 	ErrorState,
@@ -36,14 +42,7 @@ import { DraftEditor } from "./DraftEditor.tsx";
 import { Match } from "./Match.tsx";
 import { canPreview, editChanged } from "./model.ts";
 import { Pictures } from "./Pictures.tsx";
-import {
-	ManualNote,
-	QueryError,
-	RelationshipFields,
-	useInvalidate,
-	useOnline,
-	useProvider,
-} from "./shared.tsx";
+import { ManualNote, QueryError, RelationshipFields, useInvalidate, useOnline } from "./shared.tsx";
 import { UploadBridge, UploadStatus } from "./Uploads.tsx";
 
 export default function CardDetailPage({ params }: RoutePageProps) {
@@ -283,6 +282,7 @@ function ProcessingStatus({ card }: { card: CardDetail }) {
 				<Badge tone={card.extractionStatus === "failed" ? "danger" : "brand"}>
 					{t(`cards.extraction.${card.extractionStatus}`)}
 				</Badge>
+				{card.hasImportDraft && <Badge>{t("cards.imported")}</Badge>}
 			</div>
 			{card.processError && (
 				<ErrorState
@@ -302,18 +302,43 @@ function ProcessingStatus({ card }: { card: CardDetail }) {
 	);
 }
 
+function useCardAi() {
+	return useQuery({
+		queryKey: [...queryKeys.settings, "card-provider"],
+		queryFn: cardsApi.settings,
+		select: (settings) => settings.ai,
+	});
+}
+
 function DraftActions({
 	review,
-	hasProvider,
+	ai,
 	warn,
 }: {
 	review: ReviewState;
-	hasProvider: boolean;
+	ai: ReturnType<typeof useCardAi>;
 	warn: string;
 }) {
 	const t = useT();
 	const ask = useConfirm();
+	const [reset, setReset] = useState<{
+		title: string;
+		description: string;
+		to?: "reading";
+	}>();
 	const [replace, setReplace] = useState(false);
+	const toast = useToast();
+	const [pending, setPending] = useState<{
+		destination: ReadDestination;
+		base: CardDraft;
+		replace: boolean;
+		first: boolean;
+		changed: boolean;
+	}>();
+	const destination = readDestinationSchema.safeParse({
+		provider: ai.data?.provider,
+		baseUrl: ai.data?.baseUrl,
+	});
 	const {
 		card: { id },
 		edits: { dirty, setDraft },
@@ -322,75 +347,192 @@ function DraftActions({
 		canEdit,
 	} = review;
 	if (!canEdit) return null;
+	const firstRead = review.card.extractionStatus === "not_requested";
+	const readLabel = t(firstRead ? "cards.readWithAi" : "cards.reprocess");
+	const resetLabel = t(review.card.hasImportDraft ? "cards.resetImport" : "cards.reset");
+	const canReplace = review.card.hasImportDraft
+		? !firstRead && review.card.draftSource === "owner"
+		: true;
+	const replacing = canReplace && replace;
+	function submitRead() {
+		if (!pending) return;
+		review.operation.mutate(async () => {
+			try {
+				const card = await cardsApi.reprocess(
+					id,
+					pending.replace,
+					pending.destination,
+					pending.replace ? pending.base : undefined,
+				);
+				review.edits.update(card);
+				setReplace(false);
+			} catch (error) {
+				if (error instanceof ApiError && error.reason === "destination_changed") {
+					const latest = await ai.refetch();
+					const current = readDestinationSchema.safeParse({
+						provider: latest.data?.provider,
+						baseUrl: latest.data?.baseUrl,
+					});
+					if (latest.isSuccess && current.success) {
+						setPending({ ...pending, destination: current.data, changed: true });
+						return;
+					}
+					toast.error(t("cards.destinationChanged"));
+				} else if (error instanceof ApiError && error.reason === "draft_changed") {
+					setPending(undefined);
+					await review.edits.reload();
+					toast.error(t("cards.conflict"));
+				} else {
+					setPending(undefined);
+					throw error;
+				}
+			}
+			setPending(undefined);
+		});
+	}
+	const recipient =
+		pending &&
+		t(`admin.providers.${pending.destination.provider}`) +
+			(pending.destination.baseUrl ? ` (${pending.destination.baseUrl})` : "");
 	return (
 		<div className="space-y-2">
-			{hasProvider && (
+			{pending && recipient && (
+				<ConfirmDialog
+					open
+					title={readLabel}
+					loading={review.busy}
+					onCancel={() => setPending(undefined)}
+					onConfirm={submitRead}
+					tone={pending.replace ? "danger" : "primary"}
+					description={
+						<span className="break-all">
+							{pending.changed && (
+								<strong role="alert" className="block">
+									{t("cards.destinationChanged")}
+								</strong>
+							)}
+							{pending.first
+								? t("cards.importWarning", { provider: recipient })
+								: joinSentences(
+										t("cards.bill", { provider: recipient, count: 1 }),
+										t(pending.replace ? "cards.replacing" : "cards.keep"),
+									)}
+						</span>
+					}
+				/>
+			)}
+			{review.card.hasImportDraft && ai.data?.provider && !destination.success && (
+				<p role="alert">{t("cards.invalidDestination")}</p>
+			)}
+			{ai.data?.provider && (
 				<>
-					<Checkbox
-						label={t("cards.replaceDraft")}
-						checked={replace}
-						disabled={blocked}
-						onCheckedChange={setReplace}
-					/>
+					{canReplace && (
+						<Checkbox
+							label={t("cards.replaceDraft")}
+							checked={replace}
+							disabled={blocked}
+							onCheckedChange={setReplace}
+						/>
+					)}
 					<Button
 						fullWidth
 						variant="secondary"
-						disabled={blocked || dirty}
+						disabled={blocked || dirty || (!!review.card.hasImportDraft && !destination.success)}
 						onClick={async () => {
+							if (review.card.hasImportDraft) {
+								if (destination.success)
+									setPending({
+										destination: destination.data,
+										base: review.card.draft,
+										replace: replacing,
+										first: firstRead,
+										changed: false,
+									});
+								return;
+							}
 							if (
 								await ask({
-									title: t("cards.reprocess"),
-									description: joinSentences(warn, t(replace ? "cards.replacing" : "cards.keep")),
-									tone: replace ? "danger" : "primary",
+									title: readLabel,
+									description: joinSentences(warn, t(replacing ? "cards.replacing" : "cards.keep")),
+									tone: replacing ? "danger" : "primary",
 								})
 							) {
-								if (await run(() => cardsApi.reprocess(id, replace))) setReplace(false);
+								if (await run(() => cardsApi.reprocess(id, replacing))) setReplace(false);
 							}
 						}}
 					>
-						{t("cards.reprocess")}
+						{readLabel}
 					</Button>
 				</>
+			)}
+			{review.card.hasImportDraft && review.card.extraction && (
+				<Button
+					fullWidth
+					variant="secondary"
+					disabled={blocked}
+					onClick={() =>
+						setReset({
+							title: t("cards.useReading"),
+							description: t("cards.useReadingHint"),
+							to: "reading",
+						})
+					}
+				>
+					{t("cards.useReading")}
+				</Button>
 			)}
 			<Button
 				fullWidth
 				variant="ghost"
 				disabled={blocked}
-				onClick={async () => {
-					if (
-						await ask({
-							title: t("cards.reset"),
-							description: t("cards.resetHint"),
-							tone: "danger",
-						})
-					) {
-						if (await run(() => cardsApi.reset(id))) setDraft(undefined);
-					}
-				}}
+				onClick={() =>
+					setReset({
+						title: resetLabel,
+						description: t(
+							review.card.hasImportDraft ? "cards.resetImportHint" : "cards.resetHint",
+						),
+					})
+				}
 			>
-				{t("cards.reset")}
+				{resetLabel}
 			</Button>
+			{reset && (
+				<ConfirmDialog
+					open
+					title={reset.title}
+					description={reset.description}
+					tone="danger"
+					loading={review.busy}
+					onCancel={() => setReset(undefined)}
+					onConfirm={async () => {
+						if (await run(() => cardsApi.reset(id, reset.to))) setDraft(undefined);
+						setReset(undefined);
+					}}
+				/>
+			)}
 		</div>
 	);
 }
 
 function ReviewPictures({ review }: { review: ReviewState }) {
 	const t = useT();
-	const provider = useProvider();
+	const ai = useCardAi();
+	const provider = ai.data?.provider;
 	const { card, run, blocked, canEdit, conflict, previewValid, setConfirming, confirmed } = review;
 	const { data, values, valid, checkLatest } = review.edits;
 	const warn =
-		provider.data && card.status === "draft"
-			? t("cards.bill", { provider: provider.data, count: 1 })
-			: "";
-	const pictureHint = joinSentences(t("cards.pictureHint"), warn);
+		provider && card.status === "draft" ? t("cards.bill", { provider: provider, count: 1 }) : "";
+	const firstRead = card.extractionStatus === "not_requested";
+	const pictureHint = firstRead
+		? t("cards.pictureHint")
+		: joinSentences(t("cards.pictureHint"), warn);
 	return (
 		<div className="min-w-0 grid gap-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:pr-1">
 			<Pictures
 				card={card}
 				run={run}
 				busy={review.busy}
-				disabled={blocked || provider.isPending || provider.isError}
+				disabled={blocked || ai.isPending || ai.isError}
 				warning={pictureHint}
 			/>
 			<ProcessingStatus card={card} />
@@ -405,9 +547,9 @@ function ReviewPictures({ review }: { review: ReviewState }) {
 					done={confirmed}
 				/>
 			)}
-			<QueryError query={provider} />
-			{canEdit && provider.data === null && <ManualNote />}
-			<DraftActions review={review} hasProvider={!!provider.data} warn={warn} />
+			<QueryError query={ai} />
+			{canEdit && provider === null && <ManualNote />}
+			<DraftActions review={review} ai={ai} warn={warn} />
 		</div>
 	);
 }

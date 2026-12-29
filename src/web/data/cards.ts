@@ -7,6 +7,7 @@ import {
 	cardListSchema,
 	dashboardSchema,
 	personListSchema,
+	type ReadDestination,
 	readWaitingResultSchema,
 	selfSchema,
 	settingsSchema,
@@ -41,11 +42,12 @@ export const cardsApi = {
 	get: (id: string) => detail(id),
 	save: (id: string, draft: CardDraft, base: CardDraft) =>
 		detail(id, "/draft", jsonBody("PUT", { draft, base })),
-	reset: (id: string) => detail(id, "/draft", { method: "DELETE" }),
+	reset: (id: string, to?: "reading") =>
+		detail(id, `/draft${queryString({ to })}`, { method: "DELETE" }),
 	relationship: (id: string, value: Relationship, base: Relationship) =>
 		detail(id, "/relationship", jsonBody("PUT", { ...value, base })),
-	reprocess: (id: string, replaceDraft: boolean) =>
-		detail(id, "/reprocess", jsonBody("POST", { replaceDraft })),
+	reprocess: (id: string, replaceDraft: boolean, destination?: ReadDestination, base?: CardDraft) =>
+		detail(id, "/reprocess", jsonBody("POST", { replaceDraft, destination, base })),
 	replace(id: string, side: CardSide, image: File) {
 		const body = new FormData();
 		body.append("image", image);

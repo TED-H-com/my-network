@@ -168,6 +168,7 @@ export const cardsZh = {
 		failed: "圖片處理失敗",
 	},
 	extraction: {
+		not_requested: "尚未用 AI 辨識",
 		pending: "等待辨識",
 		running: "辨識中",
 		done: "辨識完成",
@@ -177,6 +178,19 @@ export const cardsZh = {
 	replaceDraft: "以新結果取代編輯過的草稿",
 	keep: "保留手動編輯過的草稿。",
 	replacing: "以新結果取代手動編輯過的草稿。",
+	imported: "匯入時已提供欄位資料",
+	readWithAi: "用 AI 辨識",
+	destinationChanged: "辨識服務或網址已變更。請核對新的傳送目的地。",
+	invalidDestination: "請在設定中使用不含帳密、查詢參數或片段的服務網址，最多 2,048 個字元。",
+	invalidDraft: "請檢查草稿欄位 {field} 的長度或項目數量。整份草稿上限為 4 MiB。",
+	importWarning:
+		"這張名片的照片和 QR 碼資料會傳送至 {provider} 辨識，可能產生費用。草稿會保留。之後若修改照片，系統可能會再次傳送名片辨識。辨識完成後，選擇「改用 AI 辨識結果」即可將結果套用到草稿。",
+	useReading: "改用 AI 辨識結果",
+	useReadingHint:
+		"已儲存的 AI 辨識結果將取代目前的草稿，包括尚未儲存的修改。這次操作不會傳送資料，也不會產生費用。選擇「還原為匯入的欄位資料」即可復原匯入時提供的內容。",
+	noReading: "這張名片沒有已儲存的 AI 辨識結果。",
+	resetImport: "還原為匯入的欄位資料",
+	resetImportHint: "捨棄草稿的所有修改，還原為匯入時提供的欄位資料。",
 	reprocess: "重新辨識",
 	reset: "還原為辨識結果",
 	resetHint: "將捨棄草稿的所有修改。若無辨識或 QR 碼資料，草稿將清空。",
@@ -374,6 +388,7 @@ export const cardsEn = {
 		failed: "Image processing failed",
 	},
 	extraction: {
+		not_requested: "Not read by AI",
 		pending: "Waiting to read",
 		running: "Reading card",
 		done: "Card read",
@@ -383,6 +398,21 @@ export const cardsEn = {
 	replaceDraft: "Replace the edited draft with the new reading",
 	keep: "Manually edited drafts will be kept.",
 	replacing: "Manually edited drafts will be replaced with the new reading.",
+	imported: "Fields supplied on import",
+	readWithAi: "Read with AI",
+	destinationChanged: "The AI provider or URL changed. Check the new destination.",
+	invalidDestination:
+		"In Settings, use a provider URL without credentials, query or fragment, up to 2,048 characters.",
+	invalidDraft:
+		"Check the length or number of items in {field}. The whole draft must fit in 4 MiB.",
+	importWarning:
+		"The card pictures and QR details will be sent to {provider}. This may incur a charge. Your draft will stay as it is. Future picture edits may send the card again. When the reading is ready, choose “Use the AI reading” to switch to it.",
+	useReading: "Use the AI reading",
+	useReadingHint:
+		"The stored AI reading will replace your current draft, including unsaved edits. Nothing will be sent or charged. Choose “Reset to imported fields” to bring back the supplied fields.",
+	noReading: "This card has no stored AI reading.",
+	resetImport: "Reset to imported fields",
+	resetImportHint: "Discard all draft edits and restore the fields supplied on import.",
 	reprocess: "Read again",
 	reset: "Restore original reading",
 	resetHint: "Discard all draft edits. Without a reading or QR data this leaves an empty draft.",

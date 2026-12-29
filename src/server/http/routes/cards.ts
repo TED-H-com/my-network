@@ -31,6 +31,7 @@ import type { AppContext } from "../../context.ts";
 import {
 	adjustCardImage,
 	createCard,
+	createCardWithDraft,
 	getCardCandidates,
 	getCardDetail,
 	listCards,
@@ -88,21 +89,48 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	const detail = async (id: string) => cardDetailSchema.parse(await getCardDetail(ctx.db, id));
 
 	app.post("/api/cards", async (c) => {
-		const { front, back, portrait, relationship, clientKey } = cardCaptureSchema.parse(
-			await multipartBody(c),
-		);
+		const parsed = cardCaptureSchema.safeParse(await multipartBody(c));
+		if (!parsed.success) {
+			const issue = parsed.error.issues[0];
+			const part = issue?.path.join(".") || (issue?.code === "unrecognized_keys" && issue.keys[0]);
+			throw badRequest(`Invalid ${part || "multipart form"}: ${issue?.message}`);
+		}
+		const {
+			front,
+			back,
+			portrait,
+			relationship,
+			clientKey,
+			draft,
+			corners,
+			frontCropped,
+			backCropped,
+		} = parsed.data;
 		checkIntroducer(relationship);
-		const card = await createCard(
-			ctx,
-			{
-				front: await front.bytes(),
-				...(back === undefined ? {} : { back: await back.bytes() }),
-				...(portrait === undefined ? {} : { portrait: await portrait.bytes() }),
-				...(relationship === undefined ? {} : { relationship }),
-				...(clientKey === undefined ? {} : { clientKey }),
-			},
-			c.get("principal").actor,
-		);
+		const input = {
+			front: await front.bytes(),
+			...(back === undefined ? {} : { back: await back.bytes() }),
+			...(portrait === undefined ? {} : { portrait: await portrait.bytes() }),
+			...(relationship === undefined ? {} : { relationship }),
+			...(clientKey === undefined ? {} : { clientKey }),
+		};
+		const actor = c.get("principal").actor;
+		const card =
+			draft === undefined
+				? await createCard(ctx, input, actor)
+				: await createCardWithDraft(
+						ctx,
+						{
+							...input,
+							draft,
+							...(corners && { corners }),
+							cropped: {
+								...(frontCropped && { front: await frontCropped.bytes() }),
+								...(backCropped && { back: await backCropped.bytes() }),
+							},
+						},
+						actor,
+					);
 		return c.json(cardSummarySchema.parse(card), card.created ? 201 : 200);
 	});
 
@@ -119,14 +147,26 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.put("/api/cards/:id/draft", async (c) => {
 		const id = requireId(c.req.param("id"), "Card");
-		const { draft, base } = cardDraftSaveSchema.parse(await jsonBody(c));
+		const parsed = cardDraftSaveSchema.safeParse(await jsonBody(c));
+		if (!parsed.success) {
+			const issue = parsed.error.issues[0];
+			if (issue?.code === "too_big" || (issue?.path.length === 1 && issue.code === "custom")) {
+				const field = issue.path.join(".");
+				throw badRequest(`Invalid ${field}: ${issue.message}`, { field });
+			}
+			throw parsed.error;
+		}
+		const { draft, base } = parsed.data;
 		await saveCardDraft(ctx, id, draft, base);
 		return c.json(await detail(id));
 	});
 
 	app.delete("/api/cards/:id/draft", ownerOnly, async (c) => {
 		const id = requireId(c.req.param("id"), "Card");
-		await resetCardDraft(ctx, id);
+		const [to, extra] = c.req.queries("to") ?? [];
+		if (extra !== undefined || (to !== undefined && to !== "reading"))
+			throw badRequest("Invalid to parameter. Supply to=reading once or omit it.");
+		await resetCardDraft(ctx, id, to);
 		return c.json(await detail(id));
 	});
 
@@ -165,8 +205,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.post("/api/cards/:id/reprocess", async (c) => {
 		const id = requireId(c.req.param("id"), "Card");
 		const options = cardReprocessSchema.parse(await jsonBody(c));
-		if (options.replaceDraft) sessionId(c);
-		await reprocessCard(ctx, id, options);
+		await reprocessCard(ctx, id, options, () => sessionId(c));
 		return c.json(await detail(id));
 	});
 

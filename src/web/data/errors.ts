@@ -61,6 +61,12 @@ export function errorText(
 ): string {
 	if (error instanceof Error && !(error instanceof ApiError)) return error.message;
 	const { code, reason, details } = error;
+	if (
+		code === "bad_request" &&
+		typeof details.field === "string" &&
+		details.field.startsWith("draft")
+	)
+		return t("cards.invalidDraft", { field: details.field });
 	const limit = details.maxBytes;
 	if (Object.hasOwn(errorsZh.wallet, reason ?? "")) {
 		const key = reason as keyof typeof errorsZh.wallet;
@@ -73,6 +79,8 @@ export function errorText(
 	switch (reason) {
 		case "client_key_reused":
 			return t("people.creationConflict");
+		case "no_reading":
+			return t("cards.noReading");
 		case "capture_deleted":
 			return t("capture.deleted");
 		case "multiple_self_profiles":

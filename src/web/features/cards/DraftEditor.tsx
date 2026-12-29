@@ -1,4 +1,5 @@
 import { Plus, Trash2 } from "lucide-react";
+import { DRAFT_LIMITS } from "../../../shared/api.ts";
 import { type Bilingual, bilingual } from "../../../shared/bilingual.ts";
 import {
 	type CardDraft,
@@ -378,6 +379,7 @@ function renderOtherText({ draft, t, edit, remove, marks }: DraftFields) {
 							<TextArea
 								containerClassName="flex-1 min-w-0"
 								label={t("cards.other")}
+								maxLength={DRAFT_LIMITS.otherText}
 								value={value}
 								onValueChange={(next) =>
 									edit((d) => {
@@ -394,6 +396,7 @@ function renderOtherText({ draft, t, edit, remove, marks }: DraftFields) {
 			<Button
 				variant="secondary"
 				leadingIcon={Plus}
+				disabled={draft.otherText.length >= DRAFT_LIMITS.otherTexts}
 				onClick={() => edit((d) => d.otherText.push(""))}
 			>
 				{t("cards.addOther")}
