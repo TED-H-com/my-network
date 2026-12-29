@@ -78,17 +78,23 @@ export function hasMatchableText(text: string): boolean {
 }
 
 let simplify: ReturnType<typeof Converter> | undefined;
+// Search keys fold the same names again and again. One entry per Han character at most.
+const folded = new Map<string, string>();
 
 // Convert one character at a time so a fragment matches inside any phrase. Some variants
 // take more than one step to reach their comparison form (薴 → 苧 → 苎).
 function foldCharacter(character: string): string {
+	const known = folded.get(character);
+	if (known !== undefined) return known;
 	simplify ??= Converter({ from: "tw", to: "cn" });
-	let next = simplify(character);
-	while (next !== character) {
-		character = next;
-		next = simplify(character);
+	let current = character;
+	let next = simplify(current);
+	while (next !== current) {
+		current = next;
+		next = simplify(current);
 	}
-	return character;
+	folded.set(character, current);
+	return current;
 }
 
 function foldText(text: string): string {
