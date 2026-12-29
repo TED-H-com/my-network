@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import { type Bilingual, matchKey, organizationKey } from "../../shared/bilingual.ts";
 import type { Queryable } from "./schema.ts";
+import { chunk } from "./util.ts";
 
 // Bump whenever the fold, its dictionaries or the fields in search text change.
 export const SEARCH_KEY_VERSION = 1;
@@ -11,21 +12,50 @@ interface SearchReaders {
 	personSearchRows(
 		db: Queryable,
 		ids: readonly string[],
-	): Promise<{ id: string; name: Bilingual; search_text: string }[]>;
+	): Promise<
+		{
+			id: string;
+			name: Bilingual;
+			search_text: string;
+			previous: string;
+			previousKeys: Bilingual;
+		}[]
+	>;
 }
 
 // Three CASE expressions and one IN list use at most seven parameters per row.
 const batchSize = 120;
+// Reads take one IN list per table (chunk() in db/util.ts), so a page can be larger.
+const readSize = 400;
 
-async function* batches(db: Queryable, table: "tag" | "contact_point" | "organization" | "person") {
+async function* batches(db: Queryable, table: "tag" | "organization" | "person", size = batchSize) {
 	let after: string | undefined;
 	for (;;) {
-		let query = db.selectFrom(table).select("id").orderBy("id").limit(batchSize);
+		let query = db.selectFrom(table).select("id").orderBy("id").limit(size);
 		if (after !== undefined) query = query.where("id", ">", after);
 		const rows = await query.execute();
 		if (!rows.length) return;
 		yield rows.map((row) => row.id);
-		if (rows.length < batchSize) return;
+		if (rows.length < size) return;
+		after = rows.at(-1)?.id;
+	}
+}
+
+// Only free-text kinds use the fold. The other kinds keep their own normalization.
+async function* freeTextContacts(db: Queryable) {
+	let after: string | undefined;
+	for (;;) {
+		let query = db
+			.selectFrom("contact_point")
+			.select(["id", "value", "value_latin", "normalized"])
+			.where("kind", "in", ["address", "other"])
+			.orderBy("id")
+			.limit(readSize);
+		if (after !== undefined) query = query.where("id", ">", after);
+		const rows = await query.execute();
+		if (!rows.length) return;
+		yield rows;
+		if (rows.length < readSize) return;
 		after = rows.at(-1)?.id;
 	}
 }
@@ -35,7 +65,10 @@ export function byId<T extends { id: string }>(rows: T[], value: (row: T) => str
 	return sql<string>`case id ${sql.join(cases, sql` `)} end`;
 }
 
-/** Upgrade derived fields only, including archived and merged records. */
+/**
+ * Upgrade derived fields only, including archived and merged records. A restore rebuilds
+ * every key, so rows whose keys are already current are not written again.
+ */
 export async function rebuildSearchKeys(
 	db: Queryable,
 	{ organizationSearchText, personSearchRows }: SearchReaders,
@@ -57,70 +90,114 @@ export async function rebuildSearchKeys(
 			.where("name_key", "in", keys)
 			.execute();
 		const owners = new Map(taken.map((tag) => [`${tag.category}\n${tag.name_key}`, tag.id]));
-		const name_key = byId(tags, (tag) => {
+		const stale = tags.flatMap((tag) => {
 			const key = matchKey(tag.name);
 			const group = `${tag.category}\n${key}`;
 			const owner = owners.get(group);
-			if (owner && owner !== tag.id) return `${key}\n${tag.id}`;
-			owners.set(group, tag.id);
-			return key;
+			let name_key = key;
+			if (owner && owner !== tag.id) name_key = `${key}\n${tag.id}`;
+			else owners.set(group, tag.id);
+			return name_key === tag.name_key ? [] : [{ id: tag.id, name_key }];
 		});
 		count += tags.length;
-		await db.updateTable("tag").set({ name_key }).where("id", "in", ids).execute();
-	}
-
-	for await (const ids of batches(db, "contact_point")) {
-		const rows = await db
-			.selectFrom("contact_point")
-			.select(["id", "value", "value_latin"])
-			.where("id", "in", ids)
-			.where("kind", "in", ["address", "other"])
-			.execute();
-		if (!rows.length) continue;
-		count += rows.length;
+		if (!stale.length) continue;
 		await db
-			.updateTable("contact_point")
-			.set({ normalized: byId(rows, (row) => matchKey(row.value || row.value_latin)) })
+			.updateTable("tag")
+			.set({ name_key: byId(stale, (tag) => tag.name_key) })
 			.where(
 				"id",
 				"in",
-				rows.map((row) => row.id),
+				stale.map((tag) => tag.id),
 			)
 			.execute();
+	}
+
+	for await (const rows of freeTextContacts(db)) {
+		count += rows.length;
+		const stale = rows.flatMap((row) => {
+			const normalized = matchKey(row.value || row.value_latin);
+			return normalized === row.normalized ? [] : [{ id: row.id, normalized }];
+		});
+		for (const part of chunk(stale, batchSize)) {
+			await db
+				.updateTable("contact_point")
+				.set({ normalized: byId(part, (row) => row.normalized) })
+				.where(
+					"id",
+					"in",
+					part.map((row) => row.id),
+				)
+				.execute();
+		}
 	}
 
 	for await (const ids of batches(db, "organization")) {
 		const rows = await db.selectFrom("organization").selectAll().where("id", "in", ids).execute();
 		count += rows.length;
+		const stale = rows.flatMap((row) => {
+			const next = {
+				id: row.id,
+				name_key_local: organizationKey(row.name_local),
+				name_key_latin: organizationKey(row.name_latin),
+				search_text: organizationSearchText(
+					{ local: row.name_local, latin: row.name_latin },
+					row.website,
+					row.note,
+				),
+			};
+			return next.name_key_local === row.name_key_local &&
+				next.name_key_latin === row.name_key_latin &&
+				next.search_text === row.search_text
+				? []
+				: [next];
+		});
+		if (!stale.length) continue;
 		await db
 			.updateTable("organization")
 			.set({
-				name_key_local: byId(rows, (row) => organizationKey(row.name_local)),
-				name_key_latin: byId(rows, (row) => organizationKey(row.name_latin)),
-				search_text: byId(rows, (row) =>
-					organizationSearchText(
-						{ local: row.name_local, latin: row.name_latin },
-						row.website,
-						row.note,
-					),
-				),
+				name_key_local: byId(stale, (row) => row.name_key_local),
+				name_key_latin: byId(stale, (row) => row.name_key_latin),
+				search_text: byId(stale, (row) => row.search_text),
 			})
-			.where("id", "in", ids)
+			.where(
+				"id",
+				"in",
+				stale.map((row) => row.id),
+			)
 			.execute();
 	}
 
-	for await (const ids of batches(db, "person")) {
+	for await (const ids of batches(db, "person", readSize)) {
 		const rows = await personSearchRows(db, ids);
 		count += rows.length;
-		await db
-			.updateTable("person")
-			.set({
-				name_key_local: byId(rows, (row) => matchKey(row.name.local)),
-				name_key_latin: byId(rows, (row) => matchKey(row.name.latin)),
-				search_text: byId(rows, (row) => row.search_text),
-			})
-			.where("id", "in", ids)
-			.execute();
+		const stale = rows.flatMap((row) => {
+			const next = {
+				id: row.id,
+				name_key_local: matchKey(row.name.local),
+				name_key_latin: matchKey(row.name.latin),
+				search_text: row.search_text,
+			};
+			return next.name_key_local === row.previousKeys.local &&
+				next.name_key_latin === row.previousKeys.latin &&
+				next.search_text === row.previous
+				? []
+				: [next];
+		});
+		for (const part of chunk(stale, batchSize)) {
+			await db
+				.updateTable("person")
+				.set({
+					name_key_local: byId(part, (row) => row.name_key_local),
+					name_key_latin: byId(part, (row) => row.name_key_latin),
+					search_text: byId(part, (row) => row.search_text),
+				})
+				.where(
+					"id",
+					"in",
+					part.map((row) => row.id),
+				)
+				.execute();
+		}
 	}
 	return count;
 }
