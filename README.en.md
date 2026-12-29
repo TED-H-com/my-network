@@ -332,6 +332,12 @@ If the server received a card but its reply was lost, retrying cannot recreate a
 The queue removes that entry and tells you. The server and backups retain only the capture key and time
 for this check.
 
+**Optional LINE photos.** With the receiver enabled, photos sent from your linked account become drafts.
+Turning it off, changing channels or unlinking stops downloads from adding cards under the changed settings.
+After a restore, relink the same channel. Even with a new master key, redelivery will skip saved cards
+and leave permanently deleted cards deleted. A partial receipt tells you how many photos were saved out of the set. If none were saved,
+there is no receipt. Built against a local emulator only. The real LINE service has not been exercised.
+
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
 a role up to 50 titles and 500 cards. Each input image is limited to 80 million pixels. Ordinary uploads default to
 25 MiB per request (`MYNETWORK_MAX_UPLOAD_MB`, 1–200). Web backup inspection and restore have a separate

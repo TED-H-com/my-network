@@ -44,7 +44,7 @@
 - 500 `internal`、502 `upstream_failed`、503 `busy`、504 `upstream_timeout`
 - 400 格式驗證錯誤的 `details.issues` 會列出 `path` 和 `message`。收到 409 時，重試前請先查看錯誤代碼及可能附上的原因。
 - 已通過授權的 MCP GET 或 DELETE 會收到 405，附有 `Allow: POST`。
-- 413 可能附上 `details.maxBytes`。公開的 POST 上限為 16 KiB。一般請求（含 MCP）的本文上限由 `MYNETWORK_MAX_UPLOAD_MB` 設定（預設 25 MiB）。MCP 另有傳輸層限制。備份上傳和名片快手預覽各有獨立的上限。
+- 413 可能附上 `details.maxBytes`。公開的 POST 上限為 16 KiB，已啟用的 LINE Webhook 則為 128 KiB。一般請求（含 MCP）的本文上限由 `MYNETWORK_MAX_UPLOAD_MB` 設定（預設 25 MiB）。MCP 另有傳輸層限制。備份上傳和名片快手預覽各有獨立的上限。
 - 415 表示不支援該媒體類型。名片影像、照片及匯入檔案請用 `multipart/form-data` 上傳。
 - 429 `rate_limited` 和 503 `busy` 的 `details.retryAfterSeconds` 為數字時會附上 `Retry-After`。收到 `quota_exceeded` 時請勿依賴此標頭。
 - 中止 AI 搜尋、單一聯絡人的標籤建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
@@ -572,6 +572,10 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | POST | `/api/settings/ai/check` | owner | 測試 AI 連線並回報回應時間。 |
 | PUT | `/api/settings/line` | owner | 儲存 LINE 頻道設定與開關，回傳已隱藏密鑰的設定。 |
 | POST | `/api/settings/line/check` | owner | 向 LINE 驗證已儲存的頻道並記錄官方帳號資料。 |
+| POST | `/api/line/webhook` | public | 啟用後接收 LINE 簽署的事件。 |
+| POST | `/api/settings/line/link-code` | owner | 產生一次性代碼，連結你的 LINE 帳號。 |
+| DELETE | `/api/settings/line/link` | owner | 解除 Webhook 連結並取消待用代碼。 |
+| GET | `/api/settings/line/webhook-status` | owner | 查詢伺服器本次啟動後的接收統計與代碼狀態。 |
 | DELETE | `/api/settings/line` | owner | 在本機解除連結並關閉所有開關，回傳更新後的設定。 |
 | PUT | `/api/settings/face` | owner | 設定人臉比對的候選與待確認門檻。 |
 | GET | `/api/settings/face-models` | read | 取得模型狀態、下載進度與已確認的人臉數量。 |
@@ -600,7 +604,7 @@ LINE 預設關閉。擁有者工作階段和兩種權杖均可從 `GET /api/sett
 `bot`（含 `basicId`、`displayName`，尚無資料時為 null）。回應不含密鑰或使用者識別碼。
 `webhookUrl` 與 `liffEndpointUrl` 在 `MYNETWORK_PUBLIC_URL` 後分別加上 `/api/line/webhook` 與 `/line`。
 未設定公開網址，或網址未使用 HTTPS、含帳密、查詢參數或片段時，兩者均為 null，`urlReason` 為
-`public_url_unset` 或 `https_required`。這些網址供日後設定使用，目前尚未開放公開接收端或 LIFF 頁面。
+`public_url_unset` 或 `https_required`。請將 Webhook 網址填入 LINE 控制台。LIFF 網址供日後設定使用。
 
 PUT 需傳入下列完整欄位，各開關均為布林值。
 
@@ -611,8 +615,26 @@ PUT 需傳入下列完整欄位，各開關均為布林值。
 - 兩個頻道 ID 均為 1–32 位數字。LIFF ID 為 1–32 位數字、連字號和八個英文字母或數字。空字串可清除 ID。密鑰去除頭尾空白後最多 1,024 個字元，null 表示保留，空字串表示清除。變更頻道會清除未替換的密鑰、兩個連結、官方帳號資料和選單 ID。變更任一 LIFF 識別碼會解除登入連結。
 - 開啟總開關至少須完成一組設定。啟用 Webhook 須有頻道 ID 和密鑰（`line_credentials`），啟用 LIFF 須有登入頻道 ID 和 LIFF ID（`line_liff`）。缺少必要設定回傳 409 `not_configured`，欄位無效回傳 400 `bad_request`。
 - PUT 和 DELETE 均須將 `line.version` 填入 `base.version`（初始值為 null）。明確傳入 `base: null` 可略過比對。版本過期回傳 409 `conflict`、原因 `line_changed` 和目前設定 `details.stored`。DELETE 只需傳 `{base}`，清除密鑰、連結、官方帳號資料與選單 ID。兩者成功均回傳 200。原生備份含加密密鑰。還原到其他安裝環境或無法解密時，會在本機解除連結並關閉所有開關。
-- POST 測試連線不需本文。只有主動測試才會連線至 LINE，總開關關閉時也可測試。伺服器傳送頻道憑證取得僅存於記憶體的權杖，再查詢官方帳號資料。成功回傳 200 `{ok, bot, webhookUrl, liffEndpointUrl}`。缺少憑證回傳 409 `not_configured`，測試期間更換憑證回傳 409 `line_changed`。連線失敗回傳 502 `upstream_failed`（原因為 `auth`、`server` 或 `malformed`）、429 `rate_limited` 或 504 `upstream_timeout`。
+- POST 測試連線不需本文。總開關關閉時，主動測試仍會連線至 LINE。伺服器傳送頻道憑證取得僅存於記憶體的權杖，再查詢官方帳號資料。成功回傳 200 `{ok, bot, webhookUrl, liffEndpointUrl}`。缺少憑證回傳 409 `not_configured`，測試期間更換憑證回傳 409 `line_changed`。連線失敗回傳 502 `upstream_failed`（原因為 `auth`、`server` 或 `malformed`）、429 `rate_limited` 或 504 `upstream_timeout`。
 - 使用 `mynetwork line status` 查詢本機設定，使用 `mynetwork line check` 執行相同的連線測試。兩者都接受 `--json` 和 `--data-dir`。測試專用的 `MYNETWORK_TEST_LINE_ORIGIN` 只接受 `http://127.0.0.1:<數字>`。僅以本機模擬服務測試，尚未連線至實際 LINE 服務驗證。
+
+### 透過 LINE 接收照片
+
+開啟 `enabled` 和 `webhook.enabled` 且頻道密鑰可讀取時，以 POST 傳送 UTF-8 JSON 原文 `{destination, events}`。
+用頻道密鑰對原始位元組計算 HMAC-SHA256，經 base64 編碼後放入 `x-line-signature`。
+未啟用或缺少可用密鑰時，回應與未知的 API 路徑相同。啟用後的回應均無本文，超過 128 KiB 回傳 413，
+缺少簽章或簽章錯誤回傳 401，UTF-8、JSON 或事件格式不符或超過 100 個事件回傳 400。
+已有四個請求處理中（含等待回覆的請求）或無法儲存整批工作時回傳 503。工作已存入佇列或事件已略過時回傳 200，
+包括驗證用的空事件清單和收件者與上次驗證的官方帳號不符的情況。
+
+- POST link-code 需要已儲存的頻道與密鑰，否則回傳 409 `not_configured`（原因 `line_credentials`）。成功回傳 200 `{code, expiresAt}`，代碼只顯示一次。請在啟用模式下一對一傳送八碼給官方帳號，不分大小寫，前後可加空白，第四碼後可加一個連字號。伺服器只保留用金鑰算出的代碼雜湊值，限該頻道使用，十分鐘內有效。連結成功、20 則不同的訊息輸錯代碼、重新產生、解除連結或重新啟動都會使代碼失效。DELETE link 回傳 200 `{ok:true}`。兩者均不需本文，也不會變更設定版本。
+- 每個待用代碼最多記錄 20 個嘗試事件的 ID，另記錄最近一次連結成功的事件 ID，均以金鑰計算雜湊值。重複事件不再扣次數或回覆。首次收到的事件即使標示 `isRedelivery` 仍會處理。代碼變更、嘗試次數與整批結果在交易提交後才生效。
+- GET webhook-status 回傳 200，包含 `since`、`lastSignedAt`、依結果代碼統計的 `counts`、`lastOutcome`、`linkCodeWaiting` 與 `linkCodeExpiresAt`。時間採 ISO 格式，無資料的時間與初始的最近結果為 null。統計、文字事件紀錄與待用代碼只保留在本次執行的記憶體中。一次請求可能累計多個結果。
+- 請求結果有 `busy`、`oversize`、`unsigned`、`invalid`、`unavailable`、`verified` 與 `destination`（官方帳號不符）。事件結果有 `ignored`、`linked`、`prompt`、`file_too_large`、`full`、`queued`、`duplicate` 與 `capture_deleted`。工作結果有 `created`、`duplicate`、`capture_deleted`、`disabled`（接收設定或連結已變更）與 `failed`（含最後一次執行的租約逾期）。回覆失敗記為 `reply_failed`，不會重試工作。
+- 只有 `mode: active`、`source.type: user` 且 `source.userId` 與連結帳號相符的一對一訊息可以建立名片。其他人、群組、聊天室、外部圖片與非訊息事件均不回覆。圖片訊息須符合 `contentProvider.type: line`，有 `imageSet` 時須附 ID。檔案須有字串 `fileName` 和非負整數 `fileSize`。伺服器不儲存檔名，宣告大小超過上限時不下載。兩者都需有圖片內容類型，實際格式須為 JPEG、PNG 或 WebP，並符合一般上傳與解碼限制。每張照片各建一張草稿，不填見面資料，沿用原有的 AI 設定與預算。
+- 上傳識別碼由 `line:` 加上固定標記、頻道 ID 和訊息 ID 的 SHA-256 雜湊值組成。原生備份保留識別碼，不含主金鑰。還原後重新連結同一頻道，即使主金鑰不同，重送時仍會略過已儲存的名片，已永久刪除的名片則回覆「已經處理過了」。兩者都不占用佇列，也不重新下載照片。
+- 等待與執行中的照片工作合計上限為 50，超過時會嘗試回覆請稍後再試。重新啟動或還原後，本機工作仍保留，備份不含工作佇列。伺服器在下載前、寫入名片的交易中和回覆收件訊息前，都會檢查兩個開關、頻道與連結帳號。寫入前若已不符，工作就會停止，不建立名片、不交給 AI 辨識，也不回覆收件訊息。
+- 固定回覆使用系統的匯出與行事曆語言（預設 `zh-TW`）。整組照片只有序號等於總張數的工作會回覆收件訊息，依當時已儲存的名片計算，重複的名片只算一次。全部儲存時回覆總張數，部分儲存時說明總張數和已儲存張數，並請你到「我的人脈」查看。一張都沒儲存或無法判定最後一張時不回覆收件訊息。僅以本機模擬服務開發及測試，尚未連線至實際 LINE 服務驗證。
 
 ## 事件
 

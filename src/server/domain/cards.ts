@@ -178,13 +178,17 @@ async function assertIntroducer(
 	}
 }
 
-export async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<string | null> {
-	const row = await db
+export function lookupCapture(db: Queryable, clientKey: string) {
+	return db
 		.selectFrom("capture_key")
 		.leftJoin("card", "card.client_key", "capture_key.client_key")
 		.select("card.id")
 		.where("capture_key.client_key", "=", clientKey)
 		.executeTakeFirst();
+}
+
+export async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<string | null> {
+	const row = await lookupCapture(db, clientKey);
 	if (row === undefined) return null;
 	if (row.id === null) {
 		throw new AppError("conflict", "This capture was already uploaded and deleted", {
@@ -201,8 +205,14 @@ export async function cardIdOfClientKey(db: Queryable, clientKey: string): Promi
  *
  * Every photo is decoded before the card is inserted.
  */
-export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner"): Promise<NewCard> {
-	return insertCard(ctx, input, actor, null);
+export async function createCard(
+	ctx: Ctx,
+	input: NewCardInput,
+	actor = "owner",
+	/** Recheck the authority to store a background capture under the writer lock. */
+	beforeInsert?: (tx: Queryable) => Promise<void>,
+): Promise<NewCard> {
+	return insertCard(ctx, input, actor, null, beforeInsert);
 }
 
 /** Supply known fields atomically with the pictures, before any job can see them. */
@@ -242,6 +252,7 @@ async function insertCard(
 		corners: NonNullable<CardWithDraftInput["corners"]>;
 		cropped: Partial<Record<CardSide, Uint8Array>>;
 	} | null,
+	beforeInsert?: (tx: Queryable) => Promise<void>,
 ): Promise<NewCard> {
 	const clientKey = input.clientKey === undefined ? null : input.clientKey.trim();
 	if (clientKey !== null) {
@@ -268,6 +279,7 @@ async function insertCard(
 	let stored: CardSummary;
 	try {
 		stored = await writeTransaction(ctx.db, async (tx) => {
+			await beforeInsert?.(tx);
 			// The introducer may have been deleted while the photos were being stored.
 			await assertIntroducer(tx, relationship.introducerPersonId, null);
 			if (clientKey !== null) {

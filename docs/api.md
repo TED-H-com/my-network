@@ -46,7 +46,7 @@ Success defaults to 200. Application errors use JSON, for example
 - 500 `internal`, 502 `upstream_failed`, 503 `busy`, 504 `upstream_timeout`
 - 400 schema validation errors include `details.issues` with `path` and `message`. On 409, check the code and any reason before retrying.
 - 405 on authorized MCP GET or DELETE includes `Allow: POST`.
-- 413 may include `details.maxBytes`. Public POSTs allow 16 KiB. Ordinary requests, including MCP, use `MYNETWORK_MAX_UPLOAD_MB` (default 25 MiB). MCP also has a transport limit. Backup uploads and 名片快手 previews have separate limits.
+- 413 may include `details.maxBytes`. Public POSTs allow 16 KiB, except the enabled LINE webhook (128 KiB). Ordinary requests, including MCP, use `MYNETWORK_MAX_UPLOAD_MB` (default 25 MiB). MCP also has a transport limit. Backup uploads and 名片快手 previews have separate limits.
 - 415 applies to unsupported media. Send card images, photos and import files as `multipart/form-data`.
 - 429 `rate_limited` and 503 `busy` set `Retry-After` when `details.retryAfterSeconds` is numeric. Do not rely on that header for `quota_exceeded`.
 - Aborting AI search, single-contact tag suggestions, AI model listing, connection checks or MCP can produce an empty 499. Disconnected clients may see no response.
@@ -586,6 +586,10 @@ and copy its values for any fields you did not edit.
 | POST | `/api/settings/ai/check` | owner | Test the AI connection and report latency. |
 | PUT | `/api/settings/line` | owner | Save LINE channel settings and switches and return the redacted view. |
 | POST | `/api/settings/line/check` | owner | Check the saved channel with LINE and store the bot profile. |
+| POST | `/api/line/webhook` | public | Receive signed LINE events when enabled. |
+| POST | `/api/settings/line/link-code` | owner | Issue a one-time code for the owner's LINE account. |
+| DELETE | `/api/settings/line/link` | owner | Remove the webhook link and cancel any pending code. |
+| GET | `/api/settings/line/webhook-status` | owner | Get delivery counters and link code status for this server run. |
 | DELETE | `/api/settings/line` | owner | Disconnect locally, turn off all switches and return the updated view. |
 | PUT | `/api/settings/face` | owner | Set the similarity thresholds for suggestions and review questions. |
 | GET | `/api/settings/face-models` | read | Get model status, download progress and counts of confirmed faces. |
@@ -614,7 +618,7 @@ LINE starts off. `GET /api/settings` includes `line` for sessions and either tok
 `bot` (`basicId`, `displayName`, or a null profile). It omits secrets and user IDs.
 `webhookUrl` and `liffEndpointUrl` append `/api/line/webhook` and `/line` to `MYNETWORK_PUBLIC_URL`.
 Both are null with `urlReason` set to `public_url_unset` or `https_required` unless you configure a public HTTPS base without
-credentials, query or fragment. These URLs are for future setup. No public receiver or LIFF page is available yet.
+credentials, query or fragment. Use the webhook URL in the LINE console. The LIFF URL is for future setup.
 
 PUT accepts this complete shape, with a boolean for each switch.
 
@@ -625,8 +629,26 @@ PUT accepts this complete shape, with a boolean for each switch.
 - Both channel IDs accept 1–32 digits. A LIFF ID has 1–32 digits, a hyphen and eight ASCII letters or digits. Empty strings unset IDs. The trimmed secret accepts up to 1,024 characters. Use null to retain it or an empty string to clear it. Changing the channel drops any unreplaced secret, both links, profile and menu ID. Changing either LIFF field drops the login link.
 - The master switch needs at least one complete configuration. Webhook needs channel ID and secret (`line_credentials`). LIFF needs both login and LIFF IDs (`line_liff`). Missing prerequisites return 409 `not_configured`. Invalid fields give 400 `bad_request`.
 - For PUT and DELETE copy `line.version` into `base.version` (initially null). Explicit `base: null` overrides the comparison. A stale version gives 409 `conflict` with `line_changed` and the current view in `details.stored`. DELETE takes only `{base}` and clears the secret, links, bot and menu ID. Both return 200. Native backups carry encrypted credentials. Another installation or an unreadable secret causes a local disconnect on restore.
-- POST check takes no body. Only this explicit check contacts LINE, even during setup with the master switch off. It sends channel credentials to obtain an in-memory token and uses it to fetch the bot profile. Success returns 200 `{ok, bot, webhookUrl, liffEndpointUrl}`. Missing credentials give 409 `not_configured`. Concurrent replacement gives 409 `line_changed`. LINE failures give 502 `upstream_failed` (reason `auth`, `server` or `malformed`), 429 `rate_limited` or 504 `upstream_timeout`.
+- POST check takes no body. The check contacts LINE even during setup with the master switch off. It sends channel credentials to obtain an in-memory token and uses it to fetch the bot profile. Success returns 200 `{ok, bot, webhookUrl, liffEndpointUrl}`. Missing credentials give 409 `not_configured`. Concurrent replacement gives 409 `line_changed`. LINE failures give 502 `upstream_failed` (reason `auth`, `server` or `malformed`), 429 `rate_limited` or 504 `upstream_timeout`.
 - Use `mynetwork line status` for the local view and `mynetwork line check` for the same explicit check. Both accept `--json` and `--data-dir`. Tests use a local emulator only. `MYNETWORK_TEST_LINE_ORIGIN` accepts only `http://127.0.0.1:<digits>`. Real LINE service behavior has not been exercised.
+
+### LINE photo delivery
+
+With both `enabled` and `webhook.enabled` on and a readable channel secret, POST the raw UTF-8 JSON
+`{destination, events}` with `x-line-signature` set to base64 of HMAC-SHA256 over those bytes using the channel secret.
+Otherwise the route behaves like an unknown API path. Enabled webhook responses have empty bodies. The server returns 413 over 128 KiB, 401
+for a missing or invalid signature, 400 for invalid UTF-8, JSON, event structure or more than 100 events, and 503
+when four deliveries (including pending replies) are in progress or the batch cannot be saved. A 200 acknowledges durable queuing or an ignored
+delivery, including an empty verification batch or a destination different from the last checked bot.
+
+- POST link-code needs a stored channel and secret (409 `not_configured`, reason `line_credentials`). It returns 200 `{code, expiresAt}` once. Send the eight characters directly to the account in active mode. The code is case-insensitive and accepts surrounding whitespace and one optional hyphen after the fourth character. The server keeps a keyed digest for ten minutes on that channel. Success, 20 distinct wrong texts, replacement, unlinking or restart void it. DELETE link returns 200 `{ok:true}`. Neither operation takes a body or changes the settings version.
+- The server remembers up to 20 attempt event IDs per pending code and the most recent successful link event as keyed digests. A repeated event spends no further attempt and gets no second reply. A first delivery marked `isRedelivery` still counts. Code changes, attempts and batch outcomes take effect only on commit.
+- GET webhook-status returns 200 with `since`, `lastSignedAt`, `counts` by outcome, `lastOutcome`, `linkCodeWaiting` and `linkCodeExpiresAt`. Times are ISO timestamps. Absent times and the initial last outcome are null. Counters, text event history and pending codes live only in this process. One delivery can add several outcomes.
+- Request outcomes are `busy`, `oversize`, `unsigned`, `invalid`, `unavailable`, `verified` and `destination` (a different bot). Events can record `ignored`, `linked`, `prompt`, `file_too_large`, `full`, `queued`, `duplicate` or `capture_deleted`. A job can record `created`, `duplicate`, `capture_deleted`, `disabled` (receiver or binding changed) or `failed` (including an expired final lease). A failed reply records `reply_failed` without retrying the job.
+- Only messages with `mode: active`, `source.type: user` and the linked `source.userId` can create cards. Other senders, groups, rooms, external images and non-message events get no answer. Images require `contentProvider.type: line` and any `imageSet` needs an ID. A file requires a string `fileName` and nonnegative integer `fileSize`. The server discards the name and refuses oversized declarations before download. Both inputs require an image content type, JPEG, PNG or WebP bytes and the usual upload and decoding limits. Each picture creates a separate draft without meeting details and follows the usual AI settings and budget.
+- Capture keys use `line:` and SHA-256 over a fixed label, channel ID and message ID. A native backup keeps the keys and excludes the master key. After restore and relinking the same channel, even with a different master key, redelivery skips a saved card and gives the fixed “Already handled” reply for a permanently deleted card. Neither takes a queue slot or downloads the picture again.
+- Up to 50 queued and running pictures share the queue. Further pictures get a best-effort request to try later. Jobs survive a restart and stay local on restore. Backups exclude jobs. The server checks both switches, the channel and linked sender before download, again in the card write transaction and before a receipt. A mismatch before insertion stops the job without a card, AI read or receipt.
+- Fixed replies use the installation's export and calendar language (default `zh-TW`). For a set, only the last indexed job can send a receipt. It counts distinct saved cards at that time, including existing duplicates. A complete set gets the full count. A partial set gets the saved count out of the total and a request to check My Network. Zero saved or no identifiable last member means no receipt. Built against a local emulator only. The real LINE service has not been exercised.
 
 ## Events
 

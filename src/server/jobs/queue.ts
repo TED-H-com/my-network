@@ -182,7 +182,7 @@ function deadJob(at: string) {
  * takes the job in one statement, so two workers can never take the same job.
  */
 export async function claimJob(
-	ctx: Pick<AppContext, "db" | "dialect">,
+	ctx: Pick<AppContext, "db" | "dialect"> & Partial<Pick<AppContext, "lineWebhook">>,
 	at: string,
 	options: ClaimOptions,
 ): Promise<Job | null> {
@@ -196,7 +196,7 @@ export async function claimJob(
 		])
 		.executeTakeFirstOrThrow();
 	if (work.sweep) {
-		await db
+		const expired = await db
 			.updateTable("job")
 			.set({
 				status: "failed",
@@ -207,7 +207,10 @@ export async function claimJob(
 				last_error: "The worker stopped before finishing this job, on every attempt",
 			})
 			.where(deadJob(at))
+			.returning(["id", "kind"])
 			.execute();
+		// Only the worker that actually transitioned the row reports its failure.
+		for (const row of expired) ctx.lineWebhook?.jobFailed(row.kind);
 	}
 	if (!work.claim) return null;
 
