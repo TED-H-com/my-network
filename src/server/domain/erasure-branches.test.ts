@@ -161,7 +161,7 @@ describe("archive and erasure history", () => {
 				id: before.id,
 				personId: keeper,
 				cardId: id,
-				payload: JSON.parse(before.payload_json),
+				payload: { ...JSON.parse(before.payload_json), blockIdentityId: undefined },
 			}),
 		]);
 		expect(await roleId(source)).toBe(old);
@@ -195,6 +195,7 @@ describe("archive and erasure history", () => {
 		});
 		expect(reviewPayload(kept, "title_history")).toEqual({
 			...payload,
+			blockIdentityId: undefined,
 			identityId: "",
 			organization: EMPTY_BILINGUAL,
 			notOnCard: [],
@@ -506,6 +507,7 @@ describe("archive and erasure history", () => {
 		expect(kept.resolution_json).toBe(released.resolution_json);
 		expect(reviewPayload(kept, "title_history")).toEqual({
 			...reviewPayload(released, "title_history"),
+			blockIdentityId: undefined,
 			identityId: "",
 			organization: EMPTY_BILINGUAL,
 			department: { stored: EMPTY_BILINGUAL, card: bilingual("", "Sales") },

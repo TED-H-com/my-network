@@ -1,3 +1,5 @@
+import { createWriteStream } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
 import {
@@ -7,6 +9,7 @@ import {
 	insertPhoto,
 	ScriptedFaceEngine,
 } from "../../../test/helpers/faces.ts";
+import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { legacyPersonMerge } from "../../../test/helpers/legacy-merge.ts";
 import { identity, person } from "../../../test/helpers/people.ts";
@@ -14,7 +17,9 @@ import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runti
 import { bilingual, EMPTY_BILINGUAL } from "../../shared/bilingual.ts";
 import type { IdentityEdit } from "../../shared/edit.ts";
 import { reviewSubject } from "../../shared/review.ts";
+import { reviewAnswerResultSchema, reviewListSchema } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
+import { restoreInstallationBackup, writeInstallationBackup } from "./backup.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard, detachCard, resolveTitleHistory } from "./confirm.ts";
 import { applyFaceDecision, detectCardImageFaces, suggestForFace } from "./faces.ts";
@@ -22,7 +27,7 @@ import { deletePerson } from "./lifecycle.ts";
 import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
 import { savePerson } from "./people.ts";
 import { snapshotPersonEdit } from "./people-read.ts";
-import { getReviewRow, openReviewItem, reviewPayload } from "./review.ts";
+import { getReviewRow, openReviewItem, type ReviewChange, reviewPayload } from "./review.ts";
 import { answerReviewItem } from "./review-actions.ts";
 
 let runtime: TestRuntime;
@@ -226,6 +231,148 @@ describe("stored and printed values in title history", () => {
 		await savePerson(ctx, personId, { edit: doc, baseUpdatedAt: null }, actor);
 	}
 
+	it.each([true, false])(
+		"clears merged title decisions and undo snapshots before backup (deleteCards %s)",
+		async (deleteCards) => {
+			const source = await add(
+				"Ana",
+				identity({ latin: "Acme" }, [{ latin: "Lead" }, { latin: "Private title" }], {
+					department: bilingual("業務", "Sales"),
+				}),
+			);
+			const keeper = await add("Ben", acme("Sales"));
+			const old = await roleOf(source);
+			const dated = await card();
+			const date = "2025-03-12";
+			await confirmCard(
+				ctx,
+				dated,
+				{
+					draft: draft({}, [draftIdentity({ latin: "Acme" }, [], { identityId: old })]),
+					personId: source,
+					baseUpdatedAt: null,
+					faceIds: [],
+					isSelf: false,
+					relationship: relationship({ receivedDate: date }),
+				},
+				actor,
+			);
+			const moved = await ask(source, undefined, "Chair");
+			const own = await ask(keeper);
+			await merge(source, keeper);
+			const pending = await ask(keeper);
+			const ignored = await ask(keeper);
+			// An independent merge captures both before and after copies of the open
+			// questions. Undo it so erasure must also clean those historical copies.
+			const third = await add("Cal");
+			const onward = await merge(keeper, third);
+			await undo(keeper);
+			const copies = async (rt: TestRuntime) => {
+				const log = await rt.ctx.db
+					.selectFrom("change_log")
+					.select("after_json")
+					.where("action", "in", ["merge", "merge_identity"])
+					.execute();
+				return log
+					.flatMap(({ after_json }) => {
+						const snapshot = JSON.parse(after_json ?? "{}") as { reviewChanges?: ReviewChange[] };
+						return (snapshot.reviewChanges ?? []).flatMap(({ before, after }) =>
+							after ? [before, { ...before, ...after }] : [before],
+						);
+					})
+					.filter((row) => row.kind === "title_history");
+			};
+			expect(onward.mergeId).toBeTruthy();
+			const snapshots = await copies(runtime);
+			expect(
+				snapshots.filter((r) => r.id === pending.id && r.payload_json.includes(dated)),
+			).toHaveLength(2);
+			const client = await signedInApp(runtime);
+			const items = async (status: string) =>
+				reviewListSchema.parse(
+					await (await client.request(`/api/review?kind=title_history&status=${status}`)).json(),
+				).items;
+			const open = await items("open");
+			for (const { id } of [moved, own, ignored]) {
+				const current = open.find((item) => item.id === id);
+				expect.assert(current);
+				expect(current.payload).toMatchObject({
+					otherCardsLatestDate: date,
+					department: { stored: bilingual("業務", "Sales") },
+				});
+				expect(JSON.stringify(current.payload)).toContain("Private title");
+				const action = id === ignored.id ? "dismiss" : "title_history";
+				const response = await client.request(`/api/review/${id}/answer`, {
+					method: "POST",
+					body: JSON.stringify({ action, decision: "keep_all", revision: current.revision }),
+				});
+				expect(response.status).toBe(200);
+				expect(reviewAnswerResultSchema.parse(await response.json()).item.payload).toEqual(
+					current.payload,
+				);
+				expect(reviewPayload(await question(id), "title_history")).toMatchObject({
+					revision: expect.any(String),
+					otherCardId: dated,
+				});
+			}
+			await undo(source);
+			await detach(moved.cardId);
+			await confirm(moved.cardId, third);
+			await erase(source, deleteCards);
+			const verify = async (rt: TestRuntime) => {
+				const saved = await rt.ctx.db
+					.selectFrom("review_item")
+					.selectAll()
+					.where("kind", "=", "title_history")
+					.execute();
+				expect(saved.map((r) => r.id).sort()).toEqual(
+					[moved.id, own.id, ignored.id, pending.id].sort(),
+				);
+				const history = await copies(rt);
+				expect(history.filter((r) => r.id === pending.id)).toHaveLength(2);
+				for (const row of [...saved, ...history]) {
+					for (const privateValue of [dated, date, old, "Private title", "業務"])
+						expect(row.payload_json).not.toContain(privateValue);
+					expect(reviewPayload(row, "title_history").otherCardId).toBeUndefined();
+				}
+				const restored = await getReviewRow(rt.ctx.db, moved.id);
+				expect(restored.resolution_json).toBe(JSON.stringify({ decision: "keep_all" }));
+				expect(reviewPayload(restored, "title_history")).toMatchObject({
+					department: { stored: bilingual("", "Sales"), card: bilingual("", "Printed") },
+					added: [{ id: "", title: bilingual("", "Chair") }],
+					otherCardsLatestDate: null,
+				});
+				const record = await rt.ctx.db
+					.selectFrom("card")
+					.select(["status", "person_id"])
+					.where("id", "=", dated)
+					.executeTakeFirst();
+				expect(record).toEqual(deleteCards ? undefined : { status: "draft", person_id: null });
+			};
+			await verify(runtime);
+			for (const status of ["open", "resolved", "dismissed"]) {
+				const page = await items(status);
+				expect(page).toHaveLength(status === "resolved" ? 2 : 1);
+				for (const item of page) {
+					expect(item.payload.otherCardsLatestDate).toBeNull();
+					expect(item.payload.department).toMatchObject({
+						stored: bilingual("", "Sales"),
+						card: bilingual("", "Printed"),
+					});
+					expect(JSON.stringify(item.payload)).not.toContain("Private title");
+				}
+			}
+			const path = join(runtime.dataDir, "questions.zip");
+			await writeInstallationBackup(ctx, createWriteStream(path));
+			const restored = await createTestRuntime();
+			try {
+				await restoreInstallationBackup(restored.ctx, path);
+				await verify(restored);
+			} finally {
+				await restored.dispose();
+			}
+		},
+	);
 	it("removes a retired comparison of the keeper's former job on Cal's reassigned card", async () => {
 		const source = await add(
 			"Ana",
@@ -484,6 +631,7 @@ describe("stored and printed values in title history", () => {
 				// title the keeper typed while the role was theirs.
 				expect(reviewPayload(await question(id), "title_history")).toEqual({
 					...payload,
+					blockIdentityId: undefined,
 					identityId: "",
 					organization: EMPTY_BILINGUAL,
 					department: { stored: EMPTY_BILINGUAL, card: bilingual("", "Printed") },

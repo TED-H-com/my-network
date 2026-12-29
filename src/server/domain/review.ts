@@ -10,6 +10,7 @@ import {
 	type ReviewPayloads,
 	reviewPayloadSchemas,
 	reviewSubject,
+	type TitleHistoryPayload,
 } from "../../shared/review.ts";
 import {
 	GOOGLE_REVIEW_KINDS,
@@ -19,6 +20,7 @@ import {
 } from "../../shared/vocab.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
 import type { PairUpdates } from "./review-pairs.ts";
+import { titleComparison } from "./title-history.ts";
 
 /**
  * Storage of the questions the system asks the owner. What answering a question does lives with
@@ -31,8 +33,16 @@ export function contactsChanged(): never {
 
 // Cover the same columns as updateReviewRow. Object key order and the internal
 // title/Google refresh marker can change without changing the question.
-function reviewRevision(row: ReviewItemTable, payload = reviewObject(row.payload_json)) {
-	const question = { ...row, payload_json: { ...payload, revision: undefined } };
+function reviewRevision(
+	row: ReviewItemTable,
+	comparison?: TitleHistoryPayload,
+	stored = reviewObject(row.payload_json),
+) {
+	const question = {
+		...row,
+		payload_json: { ...stored, revision: undefined },
+		comparison: comparison && { ...comparison, revision: undefined },
+	};
 	const json = JSON.stringify(question, (_, value: unknown) => {
 		if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
 		const fields = value as Record<string, unknown>;
@@ -45,11 +55,18 @@ function reviewRevision(row: ReviewItemTable, payload = reviewObject(row.payload
 	return createHash("sha256").update(json).digest("base64url");
 }
 
-export function checkReviewRevision(row: ReviewItemTable | undefined, revision: string) {
-	if (!row || reviewRevision(row) !== revision)
-		throw new AppError("conflict", "This question changed. Reload before answering.", {
-			details: { reason: "review_changed" },
-		});
+export function reviewChanged(): never {
+	throw new AppError("conflict", "This question changed. Reload before answering.", {
+		details: { reason: "review_changed" },
+	});
+}
+
+export function checkReviewRevision(
+	row: ReviewItemTable | undefined,
+	revision: string,
+	comparison?: TitleHistoryPayload,
+) {
+	if (!row || reviewRevision(row, comparison) !== revision) reviewChanged();
 }
 
 // Compare the request's first read with the question under the writer lock.
@@ -141,9 +158,18 @@ export function reviewObject(json: string): Record<string, unknown> {
 	return {};
 }
 
-export function toReviewItem(row: ReviewItemTable): ReviewItem {
-	const payload = reviewObject(row.payload_json);
-	const revision = reviewRevision(row, payload);
+export function toReviewItem(row: ReviewItemTable, comparison?: TitleHistoryPayload): ReviewItem {
+	const stored = reviewObject(row.payload_json);
+	const revision = reviewRevision(row, comparison, stored);
+	const payload: Record<string, unknown> = comparison ? { ...comparison } : stored;
+	if (row.kind === "title_history") {
+		delete payload.blockIdentityId;
+		delete payload.otherCardId;
+		delete payload.revision;
+		payload.notOnCard = (payload.notOnCard as TitleHistoryPayload["notOnCard"]).map(
+			({ id, title }) => ({ id, title }),
+		);
+	}
 	if (row.kind === "duplicate_person") delete payload.originalPersonIds;
 	if (row.kind === "face_match" || row.kind === "duplicate_person") delete payload.candidateSources;
 	// Carry the operation that closed the question even if the pair is later merged again.
@@ -309,13 +335,20 @@ export async function closeReviewItems(
 	return Number(result.numUpdatedRows);
 }
 
-export async function getReviewRow(db: Queryable, id: string): Promise<ReviewItemTable> {
+export async function getReviewRow(
+	db: Queryable,
+	id: string,
+	guarded = false,
+): Promise<ReviewItemTable> {
 	const row = await db
 		.selectFrom("review_item")
 		.selectAll()
 		.where("id", "=", id)
 		.executeTakeFirst();
-	if (row === undefined) throw new AppError("not_found", "Review item not found");
+	if (row === undefined) {
+		if (guarded) reviewChanged();
+		throw new AppError("not_found", "Review item not found");
+	}
 	return row;
 }
 
@@ -376,7 +409,18 @@ export async function listReviewItems(
 	}
 	const page = rows.slice(0, query.limit);
 	return {
-		items: page.map(toReviewItem),
+		items: await Promise.all(
+			page.map(async (row) => {
+				if (row.kind !== "title_history" || row.status !== "open") return toReviewItem(row);
+				const result = await titleComparison(
+					db,
+					row.person_id,
+					row.card_id,
+					reviewPayload(row, "title_history"),
+				);
+				return toReviewItem(row, typeof result === "string" ? undefined : result.comparison);
+			}),
+		),
 		nextCursor: rows.length > query.limit ? (page.at(-1)?.id ?? null) : null,
 	};
 }

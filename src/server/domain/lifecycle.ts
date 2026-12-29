@@ -1173,6 +1173,7 @@ async function eraseKeeperSnapshots(
 
 function reviewCleaner(
 	erased: Set<string>,
+	cardIds: Set<string>,
 	references: Set<string>,
 	windows: Map<string, MergeWindow[]>,
 	redactVersion?: Awaited<ReturnType<typeof historicalRoles>>["redact"],
@@ -1217,10 +1218,17 @@ function reviewCleaner(
 		// keep the printed side and the decision after its role disappears.
 		if (lostRole && row.status === "open") return null;
 		const copied = copies.get(row.id)?.some(([, value]) => value === row.payload_json);
+		if (payload.blockIdentityId && references.has(payload.blockIdentityId))
+			delete payload.blockIdentityId;
+		// Kept cards go back to drafts. Their dates still belonged to the erased
+		// contact, even when the comparison was saved again during a merge.
+		if (lostRole || (payload.otherCardId ? cardIds.has(payload.otherCardId) : copied)) {
+			payload.otherCardsLatestDate = null;
+			delete payload.otherCardId;
+		}
 		if (lostRole || copied) {
 			if (lostRole) payload.identityId = "";
 			payload.organization = EMPTY_BILINGUAL;
-			payload.otherCardsLatestDate = null;
 			payload.notOnCard = [];
 			if (payload.department) payload.department.stored = EMPTY_BILINGUAL;
 		} else {
@@ -1228,9 +1236,11 @@ function reviewCleaner(
 			redactDepartment(payload, revision);
 			if (payload.department)
 				redactVersion?.(payload.identityId, payload.department.stored, revision);
-			payload.notOnCard = payload.notOnCard.filter(({ id, title }) => {
-				if (references.has(id)) return false;
-				redactVersion?.(id, title, revision);
+			payload.notOnCard = payload.notOnCard.filter(({ id, sourceId, title }) => {
+				// A title without a write target still names the row it was read from.
+				const source = sourceId ?? id;
+				if (references.has(source)) return false;
+				redactVersion?.(source, title, revision);
 				return !isEmptyBilingual(title);
 			});
 		}
@@ -1310,7 +1320,7 @@ async function eraseSharedReviews(
 	redactVersion?: Awaited<ReturnType<typeof historicalRoles>>["redact"],
 ) {
 	const rows = await db.selectFrom("review_item").selectAll().execute();
-	const clean = reviewCleaner(erased, references, windows, redactVersion);
+	const clean = reviewCleaner(erased, cardIds, references, windows, redactVersion);
 	let reread = false;
 	const removed = new Set<string>();
 	for (const row of rows) {

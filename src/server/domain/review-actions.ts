@@ -24,6 +24,7 @@ import {
 	getReviewRow,
 	listReviewItems,
 	type ReviewQuery,
+	reviewChanged,
 	reviewObject,
 	reviewPayload,
 	toReviewItem,
@@ -57,14 +58,14 @@ export async function answerReviewItem(
 	answer: ReviewAnswer,
 	actor: string,
 ): Promise<ReviewAnswerResult> {
-	const initial = await getReviewRow(ctx.db, itemId);
+	const revision = "revision" in answer ? answer.revision : undefined;
+	const initial = await getReviewRow(ctx.db, itemId, revision !== undefined);
 	// Preserve the read-to-write guard for callers without a pair. Recheck
 	// the question under the writer lock before making any decision.
 	if (initial.kind === "duplicate_person")
 		return ctx.db
 			.transaction()
 			.execute((tx) => answerDuplicatePerson(tx, initial, answer, actor, ctx.now().toISOString()));
-	const revision = "revision" in answer ? answer.revision : undefined;
 	if (initial.status !== "open" && revision === undefined)
 		throw new AppError("conflict", "This question is already answered");
 
@@ -79,7 +80,19 @@ export async function answerReviewItem(
 	}
 
 	const kind = initial.kind;
-	return writeTransaction(ctx.db, async (tx) => {
+	const result = await writeTransaction(ctx.db, async (tx) => {
+		if (kind === "title_history") {
+			if (answer.action !== "title_history" && answer.action !== "dismiss")
+				refuse(initial, answer.action);
+			const row =
+				revision === undefined
+					? await currentReview(tx, initial)
+					: await getReviewRow(tx, itemId, true);
+			const decision = answer.action === "dismiss" ? "dismiss" : answer.decision;
+			const outcome = await applyTitleAnswer(tx, at, row, decision, actor, revision);
+			if (outcome === "changed") return null;
+			return finish(tx, itemId, row.person_id);
+		}
 		const row = await currentReview(tx, initial, undefined, revision);
 		if (answer.action === "dismiss") {
 			await closeReviewRow(tx, at, row, "dismissed", { by: actor });
@@ -90,12 +103,6 @@ export async function answerReviewItem(
 			case "field_uncertain": {
 				if (answer.action !== "checked") refuse(row, answer.action);
 				await closeReviewRow(tx, at, row, "resolved", { by: actor });
-				return finish(tx, itemId, row.person_id);
-			}
-
-			case "title_history": {
-				if (answer.action !== "title_history") refuse(row, answer.action);
-				await applyTitleAnswer(tx, at, row, answer.decision, actor);
 				return finish(tx, itemId, row.person_id);
 			}
 
@@ -146,6 +153,9 @@ export async function answerReviewItem(
 			}
 		}
 	});
+	// A lost target is dismissed even when the guarded request needs a reload.
+	if (result === null) reviewChanged();
+	return result;
 }
 
 // An answer belongs to the contacts shown. Once they are kept separate,
@@ -208,13 +218,12 @@ async function answerDuplicatePerson(
 	// Postgres locks at BEGIN. Take SQLite's writer lock before the first read
 	// even when another process shares the file. This statement changes no rows.
 	if (!isPostgres(tx)) await sql`update review_item set status = status where 0`.execute(tx);
-	let row = await getReviewRow(tx, itemId);
-	if (
-		answer.action === "dismiss" &&
-		answer.revision !== undefined &&
-		reviewPayload(initial, "duplicate_person").scope === "card"
-	)
-		checkReviewRevision(row, answer.revision);
+	const revision =
+		answer.action === "dismiss" && reviewPayload(initial, "duplicate_person").scope === "card"
+			? answer.revision
+			: undefined;
+	let row = await getReviewRow(tx, itemId, revision !== undefined);
+	if (revision !== undefined) checkReviewRevision(row, revision);
 	if (row.status !== "open") return closedDuplicate(tx, initial, row, answer);
 	if (!isDeepStrictEqual(initial, row)) contactsChanged();
 	let payload = reviewPayload(row, "duplicate_person");
