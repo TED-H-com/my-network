@@ -804,8 +804,8 @@ The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and 
 390 × 844 phone and a 1440 × 900 desktop, in Traditional Chinese and English (`test/e2e/a11y-*.spec.ts` and
 `test/e2e/a11y2-*.spec.ts`):
 
-- A skip link is the first Tab stop. Dialogs keep Tab inside, close on Escape and return focus to what opened them.
-  Menus work with the arrow keys.
+- A skip link is the first Tab stop. Tab stays inside the top dialog. Escape closes only that dialog and returns
+  focus to what opened it. Menus work with the arrow keys.
 - Focus moves to the result or stays nearby instead of falling back to the top of the page. This covers Review answers
   and edits, removed contact rows, the capture steps and **Add another card**, import, backup and restore results, new
   API tokens, a wrong passphrase, Settings section links and moving to another page.
