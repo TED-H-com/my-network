@@ -58,6 +58,10 @@ async function linked() {
 		webhook: { ...s.webhook, userId: owner },
 		liff: { ...s.liff, userId: sub },
 		richMenuId: "menu",
+		unfinishedMenuId: "unfinished",
+		richMenuTarget: "browser",
+		richMenuLanguage: "en",
+		richMenuCreatedAt: "2026-01-01T00:00:00.000Z",
 		bot: mock().control.line.state.bot,
 	});
 	return result;
@@ -73,6 +77,10 @@ it("shows only safe settings to sessions and tokens and gates every mutation on 
 		webhook: { enabled: true, linked: true },
 		liff: { ...input.liff, linked: true },
 		richMenuId: "menu",
+		unfinishedMenuId: "unfinished",
+		richMenuTarget: "browser",
+		richMenuLanguage: "en",
+		richMenuCreatedAt: "2026-01-01T00:00:00.000Z",
 		bot: { basicId: "@example", displayName: "Example Cards" },
 		webhookUrl: null,
 		liffEndpointUrl: null,
@@ -188,6 +196,10 @@ it("retains or clears secrets explicitly, and unlinks on channel and LIFF change
 			hasSecret: channelSecret !== null,
 			bot: null,
 			richMenuId: null,
+			unfinishedMenuId: null,
+			richMenuTarget: null,
+			richMenuLanguage: null,
+			richMenuCreatedAt: null,
 			webhook: { linked: false },
 			liff: { linked: false },
 		});
@@ -210,6 +222,10 @@ it("disconnects locally, removes both owner links and evicts cached authorizatio
 		liff: { enabled: false, linked: false },
 		bot: null,
 		richMenuId: null,
+		unfinishedMenuId: null,
+		richMenuTarget: null,
+		richMenuLanguage: null,
+		richMenuCreatedAt: null,
 	});
 	expect(mock().control.requests).toHaveLength(2);
 	await json(await put({ ...input, base: null }));

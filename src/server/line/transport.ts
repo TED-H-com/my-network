@@ -26,7 +26,7 @@ export function malformed(): never {
 // Limit the decoded stream, even with compression or no Content-Length.
 async function boundedBody(response: Response, limit: number, picture: boolean) {
 	const reader = response.body?.getReader();
-	if (!reader) return malformed();
+	if (!reader) return Buffer.alloc(0);
 	const chunks: Uint8Array[] = [];
 	let used = 0;
 	for (;;) {
@@ -91,16 +91,21 @@ export function lineContent(
 	);
 }
 
+export type MenuPath =
+	"/v2/bot/richmenu" | `/v2/bot/richmenu/${string}` | `/v2/bot/user/${string}/richmenu${string}`;
+
 export async function lineRequest<T>(
 	ctx: { config: AppConfig },
-	path: "/oauth2/v3/token" | "/v2/bot/info" | "/v2/bot/message/reply",
+	path: "/oauth2/v3/token" | "/v2/bot/info" | "/v2/bot/message/reply" | MenuPath,
 	init: RequestInit,
 	schema: z.ZodType<T>,
 	timeoutMs = 10000,
 ): Promise<T> {
+	// Of the supported paths, only the PNG upload ends in /content.
+	const host = path.endsWith("/content") ? "data" : "api";
 	const text = (
 		await request(
-			endpoints(ctx).api + path,
+			endpoints(ctx)[host] + path,
 			init,
 			timeoutMs,
 			jsonLimit,
@@ -108,7 +113,7 @@ export async function lineRequest<T>(
 		)
 	).toString("utf8");
 	try {
-		const parsed = schema.safeParse(JSON.parse(text));
+		const parsed = schema.safeParse(text === "" ? undefined : JSON.parse(text));
 		if (parsed.success) return parsed.data;
 	} catch {
 		// JSON errors can contain response text. Never propagate them.

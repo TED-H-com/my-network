@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { UI_LANGUAGES } from "./vocab.ts";
 
 const channelId = z.string().max(32).regex(/^\d*$/);
 const liffId = z
@@ -16,6 +17,21 @@ export const linePutSchema = lineDeleteSchema.extend({
 });
 export type LineInput = z.infer<typeof linePutSchema>;
 
+export const menuTarget = z.enum(["browser", "liff"]);
+export const richMenuInputSchema = z.strictObject({
+	target: menuTarget.optional(),
+	replace: z.boolean().optional(),
+});
+export type RichMenuInput = z.infer<typeof richMenuInputSchema>;
+export const menuFields = z.object({
+	unfinishedMenuId: z.string().nullable().default(null),
+	richMenuId: z.string().nullable().default(null),
+	richMenuTarget: menuTarget.nullable().default(null),
+	richMenuLanguage: z.enum(UI_LANGUAGES).nullable().default(null),
+	richMenuCreatedAt: z.string().nullable().default(null),
+});
+export type MenuFields = z.infer<typeof menuFields>;
+
 const link = z.object({ enabled: z.boolean(), linked: z.boolean() });
 export const lineViewSchema = z.object({
 	version,
@@ -24,7 +40,7 @@ export const lineViewSchema = z.object({
 	hasSecret: z.boolean(),
 	webhook: link,
 	liff: link.extend({ loginChannelId: channelId, liffId }),
-	richMenuId: z.string().nullable(),
+	...menuFields.shape,
 	bot: z.object({ basicId: z.string(), displayName: z.string() }).nullable(),
 	webhookUrl: z.string().nullable(),
 	liffEndpointUrl: z.string().nullable(),

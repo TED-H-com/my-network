@@ -67,6 +67,12 @@ export function errorText(
 		details.field.startsWith("draft")
 	)
 		return t("cards.invalidDraft", { field: details.field });
+	if (
+		details.creationUncertain === true &&
+		typeof details.name === "string" &&
+		typeof details.createdAt === "string"
+	)
+		return t("errors.lineMenuCreateUncertain", { name: details.name, time: details.createdAt });
 	const limit = details.maxBytes;
 	if (Object.hasOwn(errorsZh.wallet, reason ?? "")) {
 		const key = reason as keyof typeof errorsZh.wallet;
@@ -125,6 +131,20 @@ export function errorText(
 			return t("overview.undoNameRequired");
 		case "organization_assignments_unknown":
 			return t("overview.undoAssignmentsUnknown");
+		case "line_disabled":
+			return t("errors.lineDisabled");
+		case "line_owner":
+			return t("errors.lineOwner");
+		case "line_menu_busy":
+			return t("errors.lineMenuBusy");
+		case "line_menu_replace":
+			return t("errors.lineMenuReplace");
+		case "line_menu_liff":
+			return t("errors.lineMenuLiff");
+		case "public_url_unset":
+			return t("errors.lineMenuUrl");
+		case "https_required":
+			return t("errors.lineMenuHttps");
 		case "line_changed":
 			return t("errors.lineChanged");
 		case "line_credentials":

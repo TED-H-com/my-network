@@ -577,6 +577,9 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | DELETE | `/api/settings/line/link` | owner | 解除 Webhook 連結並取消待用代碼。 |
 | GET | `/api/settings/line/webhook-status` | owner | 查詢伺服器本次啟動後的接收統計與代碼狀態。 |
 | DELETE | `/api/settings/line` | owner | 在本機解除連結並關閉所有開關，回傳更新後的設定。 |
+| POST | `/api/settings/line/rich-menu` | owner | 建立圖文選單，僅連結至擁有者已連結的 LINE 帳號。 |
+| DELETE | `/api/settings/line/rich-menu` | owner | 從 LINE 移除本站儲存的圖文選單。 |
+| POST | `/api/settings/line/rich-menu/check` | owner | 查詢已儲存的圖文選單是否存在及連結狀態。 |
 | PUT | `/api/settings/face` | owner | 設定人臉比對的候選與待確認門檻。 |
 | GET | `/api/settings/face-models` | read | 取得模型狀態、下載進度與已確認的人臉數量。 |
 | GET | `/api/settings/face-models/unmatched` | owner | 列出重新掃描後未找到的已確認人臉與裁切圖識別碼。 |
@@ -617,6 +620,23 @@ PUT 需傳入下列完整欄位，各開關均為布林值。
 - PUT 和 DELETE 均須將 `line.version` 填入 `base.version`（初始值為 null）。明確傳入 `base: null` 可略過比對。版本過期回傳 409 `conflict`、原因 `line_changed` 和目前設定 `details.stored`。DELETE 只需傳 `{base}`，清除密鑰、連結、官方帳號資料與選單 ID。兩者成功均回傳 200。原生備份含加密密鑰。還原到其他安裝環境或無法解密時，會在本機解除連結並關閉所有開關。
 - POST 測試連線不需本文。總開關關閉時，主動測試仍會連線至 LINE。伺服器傳送頻道憑證取得僅存於記憶體的權杖，再查詢官方帳號資料。成功回傳 200 `{ok, bot, webhookUrl, liffEndpointUrl}`。缺少憑證回傳 409 `not_configured`，測試期間更換憑證回傳 409 `line_changed`。連線失敗回傳 502 `upstream_failed`（原因為 `auth`、`server` 或 `malformed`）、429 `rate_limited` 或 504 `upstream_timeout`。
 - 使用 `mynetwork line status` 查詢本機設定，使用 `mynetwork line check` 執行相同的連線測試。兩者都接受 `--json` 和 `--data-dir`。測試專用的 `MYNETWORK_TEST_LINE_ORIGIN` 只接受 `http://127.0.0.1:<數字>`。僅以本機模擬服務測試，尚未連線至實際 LINE 服務驗證。
+
+#### 擁有者的 LINE 圖文選單
+
+圖文選單為選用功能，預設關閉。只有主動操作選單時才會連線至 LINE。建立時會傳送三個網址、選單文字與 PNG 圖片，並使用已連結的通訊 API 使用者 ID 設定個人選單。不會設定官方帳號的預設選單，也不會傳送名片或聯絡人資料。這三個端點都需要擁有者工作階段，兩種 API 權杖均會收到 403。
+
+- `line` 包含 `richMenuId`、`richMenuTarget`、`richMenuLanguage` 和 `richMenuCreatedAt`（UTC 的 ISO 時間戳記）。未設定選單時四者皆為 null。各項操作成功時回傳 200 與這四個欄位，無須傳入 `base`，也不變更 `version`。LINE 設定的 PUT 無法指定開啟方式。
+- POST 接受 `{}`，可選填 `target`（預設為 `browser`，也可選 `liff`）和布林值 `replace`（預設為 false）。格式無效回傳 400 `bad_request`。瀏覽器按鈕開啟本站公開網址下的 `/capture`、`/cards`、`/people`，並加上 `?openExternalBrowser=1`。LIFF 在 `https://liff.line.me/{liffId}` 後接相同路徑，無須此參數。變更開啟方式或本站語言後請重新建立。連結新選單後才會刪除本站原先儲存的選單。POST 另回傳 `cleanupFailedId`，通常為 null。若刪除失敗，該欄位會顯示舊選單 ID，仍會保留新選單的紀錄。
+- POST 查詢無須本文，另回傳 `exists` 與 `linked`，不儲存變更。未儲存選單時兩者皆為 false。DELETE 無須本文，僅在目前的個人選單與本站紀錄相符時解除連結，僅刪除下述有紀錄的選單。已不存在的選單視為已移除。
+- 三項操作均須開啟 LINE、設定通訊頻道憑證並連結擁有者帳號，否則回傳 409 `not_configured`，原因為 `line_disabled`、`line_credentials` 或 `line_owner`。建立時兩種開啟方式都需要上述 HTTPS 公開網址（`public_url_unset` 或 `https_required`）。使用 LIFF 還須開啟該功能並設定兩個 ID（`line_menu_liff`）。
+- 同一安裝環境的 HTTP 和命令列一次只能執行一項選單操作，包含查詢。第二個要求會收到 409 `conflict` 與 `line_menu_busy`，命令列則以非零狀態碼結束。程序異常中止後，最多保留操作權十分鐘。
+- 若已有其他個人選單，須先確認（409 `line_menu_replace`）。傳入 `replace: true` 可取代連結並保留原選單。更新權杖後，連結或解除連結前會重新查詢個人選單。建立期間若 LINE 開關、頻道、加密密鑰、已連結的擁有者、儲存的選單或所用的 LIFF 開關或 ID 變更，可能中止並回傳 409 `line_changed`。瀏覽器選單不受 LIFF 編輯影響。公開網址會保留路徑前綴，即使查詢或片段為空也不接受。
+- 伺服器用 `richMenuId` 記錄已安裝的選單，並在上傳前用可為 null 的 `unfinishedMenuId` 記錄新選單，取代後則改記待刪除的舊選單。建立要求通過驗證後，伺服器會先移除上次尚未處理完的選單，再建立新選單。
+- 設定、選單操作結果及兩個命令列狀態指令都會顯示 `unfinishedMenuId`。若建立失敗後也無法清理選單，原始錯誤會附上 `details.unfinishedMenuId`。查詢的 `exists` 和 `linked` 只適用於已儲存的選單。**DELETE 和命令列 remove 會一併刪除兩個有紀錄的選單**，包括仍在使用的選單。不會列出或刪除其他選單。
+- LINE 連線失敗的 502、429 和 504 回應與頻道測試相同。選單內容不完整時回傳 502 `malformed`。驗證、上傳、連結、解除連結與刪除接受本文為空或 JSON 物件的 200 回應。若未收到建立結果，`details.creationUncertain` 為 true。重試可能重複建立，請先到 LINE 管理平台核對 `name` 與 `createdAt`。
+- 若未收到連結結果，伺服器會查詢一次個人選單，確認已連結新選單就儲存，否則會嘗試移除新選單。伺服器不會重新連結其他選單，因此建立失敗後，到下次重新建立前，你的帳號可能沒有連結任何選單（`check` 顯示 `linked: false`）。
+- **變更頻道或中斷 LINE 連線前，請先移除選單。** 這些本機操作會清除紀錄，選單仍留在 LINE。原生備份還原至同一安裝環境且密鑰可解密時，會保留全部五個欄位。若還原時在本機解除連結，則會清除這些欄位，不會連線至 LINE。
+- 使用 `mynetwork line rich-menu status` 向 LINE 查詢，使用 `mynetwork line rich-menu create [--target browser] [--replace]`（也可用 `--target liff`）建立，使用 `mynetwork line rich-menu remove` 移除。三者均接受 `--json` 和 `--data-dir`。僅以本機模擬服務測試。
 
 ### 透過 LINE 接收照片
 
