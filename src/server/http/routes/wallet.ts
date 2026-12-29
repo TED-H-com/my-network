@@ -7,6 +7,7 @@ import { z } from "zod";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { checkCancelled } from "../../backup/format.ts";
 import type { AppContext } from "../../context.ts";
+import { applyWallet, checkWalletRequest, walletStatus } from "../../import/wallet/apply.ts";
 import { WALLET } from "../../import/wallet/limits.ts";
 import type { Choices } from "../../import/wallet/map.ts";
 import { previewWallet, walletPage } from "../../import/wallet/preview.ts";
@@ -43,20 +44,14 @@ async function upload(ctx: AppContext, request: Request, choices: Choices, signa
 	try {
 		const hash = createHash("sha256");
 		for await (const bytes of createReadStream(file.path, { signal })) hash.update(bytes);
-		const { close, picture, ...report } = await previewWallet(
-			ctx,
-			file.path,
-			file.filename ?? "",
-			choices,
-			signal,
-		);
+		const report = await previewWallet(ctx, file.path, file.filename ?? "", choices, signal);
 		return {
 			token: randomBytes(24).toString("base64url"),
 			digest: hash.digest("hex"),
-			picture,
+			status: walletStatus(report.rows.length),
 			report,
 			async dispose() {
-				close();
+				report.close();
 				await file.dispose();
 			},
 		};
@@ -71,6 +66,7 @@ function staging(ctx: AppContext) {
 	const shutdown = new AbortController();
 	const ready = cleanup(ctx.config.dataDir);
 	void ready.catch((error) => ctx.log.error("Could not clear staged previews", { error }));
+	let running: { stop: AbortController; task: Promise<void> } | undefined;
 	let active: Promise<unknown> | undefined;
 	let held: Upload | undefined;
 	let expires = 0;
@@ -92,16 +88,16 @@ function staging(ctx: AppContext) {
 	function touch() {
 		clearTimeout(timer);
 		expires = ctx.now().getTime() + WALLET.lifetime;
-		timer = setTimeout(discard, WALLET.lifetime).unref();
+		if (!running) timer = setTimeout(discard, WALLET.lifetime).unref();
 	}
 	ctx.onClose(async () => {
 		shutdown.abort();
-		await Promise.allSettled([ready, active]);
+		await Promise.allSettled([ready, active, running?.task]);
 		await discard();
 		await Promise.allSettled(closing);
 	});
 	function get(c: Context<AppEnv>) {
-		if (held && ctx.now().getTime() >= expires) void discard();
+		if (held && !running && ctx.now().getTime() >= expires) void discard();
 		if (!held || held.token !== c.req.param("token") || held.digest !== c.req.query("digest"))
 			throw new AppError("not_found", "Preview not found or expired", {
 				details: { reason: "wallet_missing" },
@@ -129,9 +125,51 @@ function staging(ctx: AppContext) {
 		if (!readers.size) await previous;
 		return response;
 	}
+	function requireIdle() {
+		if (running)
+			throw new AppError("conflict", "An import is in progress", {
+				details: { reason: "wallet_applying" },
+			});
+	}
 	return {
 		get,
+		start(c: Context<AppEnv>, input: unknown) {
+			const file = get(c);
+			requireIdle();
+			if (active || shutdown.signal.aborted)
+				throw new AppError("conflict", "Preview is being replaced or closed", {
+					details: { reason: "wallet_busy", limit: 1 },
+				});
+			const request = checkWalletRequest(file.report, input);
+			const stop = new AbortController();
+			const signal = AbortSignal.any([stop.signal, shutdown.signal]);
+			// One object for the whole run, so a stop request marks what the run itself fills in.
+			file.status = walletStatus(file.report.rows.length, "running");
+			clearTimeout(timer);
+			const task = applyWallet(
+				ctx,
+				file.report,
+				request,
+				c.get("principal").actor,
+				signal,
+				file.status,
+			).finally(() => {
+				running = undefined;
+				touch();
+			});
+			running = { stop, task };
+			return file.status;
+		},
+		stop(c: Context<AppEnv>) {
+			const file = get(c);
+			if (running) {
+				file.status.state = "cancelling";
+				running.stop.abort();
+			}
+			return file.status;
+		},
 		async create(c: Context<AppEnv>, choices: Choices) {
+			requireIdle();
 			if (active || closing.size)
 				throw new AppError("conflict", "Another preview is in progress", {
 					details: { reason: "wallet_busy", limit: 1 },
@@ -161,7 +199,7 @@ function staging(ctx: AppContext) {
 				{ min: 1 },
 			);
 			const signal = AbortSignal.any([c.req.raw.signal, shutdown.signal]);
-			const task = file.picture(position, signal);
+			const task = file.report.picture(position, signal);
 			readers.add(task);
 			try {
 				return await task;
@@ -174,6 +212,7 @@ function staging(ctx: AppContext) {
 		},
 		cancel(c: Context<AppEnv>) {
 			get(c);
+			requireIdle();
 			return discard();
 		},
 	};
@@ -225,6 +264,12 @@ export function registerWalletRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		const picture = await store.picture(c);
 		return c.body(new Uint8Array(picture.bytes), 200, { "Content-Type": picture.mime });
 	});
+	app.post("/api/import/wallet/:token/apply", async (c) => {
+		const input: unknown = await c.req.json().catch(() => null);
+		return c.json(store.start(c, input), 202);
+	});
+	app.get("/api/import/wallet/:token/apply", rejectCrossSite, (c) => c.json(store.get(c).status));
+	app.delete("/api/import/wallet/:token/apply", (c) => c.json(store.stop(c)));
 	app.delete("/api/import/wallet/:token", async (c) => {
 		await store.cancel(c);
 		return c.body(null, 204);

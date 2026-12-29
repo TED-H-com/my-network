@@ -1,0 +1,869 @@
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { loadavg } from "node:os";
+import { join } from "node:path";
+import sharp from "sharp";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cliProvider } from "../../../../test/helpers/cli.ts";
+import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
+import { person } from "../../../../test/helpers/people.ts";
+import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
+import { walletZip } from "../../../../test/helpers/wallet.ts";
+import { useMockUpstream } from "../../../../tools/mock-upstream/testkit.ts";
+import { emptyRelationship } from "../../../shared/confirm.ts";
+import { CHECK_REASONS } from "../../../shared/extraction.ts";
+import { fullFrameQuad } from "../../../shared/geometry.ts";
+import { newId } from "../../../shared/ids.ts";
+import { createApiToken } from "../../auth/tokens.ts";
+import * as hashes from "../../blobs/store.ts";
+import * as cards from "../../domain/cards.ts";
+import * as confirmation from "../../domain/confirm.ts";
+import { deleteCard } from "../../domain/lifecycle.ts";
+import { getPerson, savePerson } from "../../domain/people.ts";
+import { createCardWork } from "../../domain/pipeline.ts";
+import { normalizePhoto } from "../../imaging/normalize.ts";
+import type { WalletStatus } from "../../import/wallet/apply.ts";
+import * as preview from "../../import/wallet/preview.ts";
+
+const root = "/api/import/wallet";
+const originalImageFile = "images/card-1.png";
+const displayImageFile = "images/card-1-display.png";
+const fn = "Foxtrot Fictional";
+const first = { fn, originalImageFile, timestamp: 1 };
+const second = { ...first, timestamp: 2 };
+const suggested = { rest: "suggested", decisions: [] };
+let runtime: TestRuntime;
+let client: TestClient;
+let now: number;
+let front: Buffer;
+let crop: Buffer;
+beforeEach(async () => {
+	now = Date.now();
+	runtime = await createTestRuntime(
+		{ MYNETWORK_TIME_ZONE: "Asia/Taipei" },
+		{ now: () => new Date(now) },
+	);
+	client = await signedInApp(runtime);
+	const image = (width: number, height: number, background: string) =>
+		sharp({ create: { width, height, channels: 3, background } })
+			.png()
+			.toBuffer();
+	front = await image(160, 80, "blue");
+	crop = await image(90, 50, "white");
+});
+afterEach(async () => {
+	vi.restoreAllMocks();
+	await runtime.dispose();
+});
+
+type FilePreview = Awaited<ReturnType<typeof preview.walletPage>> & {
+	token: string;
+	digest: string;
+};
+async function upload(rows: unknown[], query = "") {
+	const zip = await walletZip([
+		["data.json", JSON.stringify(rows)],
+		[originalImageFile, front],
+		[displayImageFile, crop],
+	]);
+	const body = new FormData();
+	body.set("file", new File([new Uint8Array(zip)], "sample.zip"));
+	return client.request(`${root}/preview${query}`, { method: "POST", body });
+}
+async function stage(rows: unknown[], query = "") {
+	const response = await upload(rows, query);
+	expect(response.status).toBe(200);
+	return (await response.json()) as FilePreview;
+}
+function url(file: FilePreview, suffix = "/apply") {
+	return `${root}/${file.token}${suffix}?digest=${file.digest}`;
+}
+function post(input: unknown = suggested) {
+	return {
+		method: "POST",
+		body: JSON.stringify(input),
+		headers: { "Content-Type": "application/json" },
+	};
+}
+async function start(file: FilePreview, input: unknown = suggested) {
+	const response = await client.request(url(file), post(input));
+	expect(response.status).toBe(202);
+	expect(await response.json()).toMatchObject({
+		state: "running",
+		processed: 0,
+		total: file.summary.total,
+	});
+}
+async function status(file: FilePreview) {
+	const response = await client.request(url(file));
+	expect(response.status).toBe(200);
+	return (await response.json()) as WalletStatus;
+}
+async function finish(file: FilePreview, state = "done") {
+	return vi.waitUntil(
+		async () => {
+			const report = await status(file);
+			return report.state === state ? report : undefined;
+		},
+		{ interval: 20, timeout: 90000 },
+	);
+}
+async function run(file: FilePreview, input: unknown = suggested) {
+	await start(file, input);
+	return finish(file);
+}
+async function refusal(response: Response, code: number, reason: string, extra = {}) {
+	expect(response.status).toBe(code);
+	expect(await response.json()).toMatchObject({ error: { details: { reason, ...extra } } });
+}
+const people = () => runtime.ctx.db.selectFrom("person").selectAll().execute();
+const stored = () => runtime.ctx.db.selectFrom("card").selectAll().execute();
+
+describe("confirmed ZIP", () => {
+	const mock = useMockUpstream();
+	it("keeps printed fields, supplied crops, relationships and Review local through preparation", async () => {
+		await runtime.close();
+		runtime = await createTestRuntime(
+			{ ...cliProvider(mock().url), MYNETWORK_TIME_ZONE: "Asia/Taipei" },
+			{},
+			runtime.dataDir,
+		);
+		client = await signedInApp(runtime);
+		const { ctx } = runtime;
+		const card = {
+			firstName: "虛構",
+			lastName: "測",
+			orgName: "星紙測試社",
+			companyEn: "Star Paper Fictional",
+			orgUnit: "測試部",
+			title: "製圖員",
+			emails: [{ type: "work", value: "star@example.org" }],
+			phones: [{ type: "home", value: "+1 202 555 0122", ext: "321" }],
+			originalImageFile,
+			displayImageFile,
+			cropQuad: fullFrameQuad(0.75, 0.75),
+			categories: "紙、星",
+			createdAt: "2026-08-01T19:22:00Z",
+			note: "臺北測試",
+		};
+		const file = await stage(
+			[
+				card,
+				{ fn, note: "Contact note", categories: "星", emails: [{ value: "other@example.org" }] },
+			],
+			"?allCategories=1&useCreationDate=1",
+		);
+		expect(file.rows.map((r) => r.suggested)).toEqual(["new", "new"]);
+		expect(await status(file)).toMatchObject({ state: "idle", total: 2, processed: 0 });
+		const report = await run(file);
+		expect(report).toMatchObject({
+			processed: 2,
+			counts: { cardsWithContact: 1, contactsCreated: 1, failed: 0 },
+		});
+		expect(JSON.stringify(report)).not.toContain("測");
+		const [saved] = await stored();
+		expect.assert(saved?.person_id);
+		const work = createCardWork(ctx);
+		try {
+			await work.idle();
+		} finally {
+			await work.stop();
+		}
+		expect(mock().control.requests).toEqual([]);
+		expect(await ctx.db.selectFrom("ai_usage").selectAll().execute()).toEqual([]);
+		expect(await cards.getCardDetail(ctx.db, saved.id)).toMatchObject({
+			status: "confirmed",
+			processStatus: "ready",
+			extractionStatus: "not_requested",
+			relationship: { ...emptyRelationship(), note: card.note, receivedDate: "2026-08-02" },
+			draft: file.rows[0]?.draft,
+			images: [
+				{
+					side: "front",
+					cropMethod: "supplied",
+					quad: fullFrameQuad(120, 60),
+					originalSha: hashes.sha256Hex((await normalizePhoto(front)).bytes),
+					croppedSha: hashes.sha256Hex((await normalizePhoto(crop)).bytes),
+				},
+			],
+		});
+		const person = await getPerson(ctx.db, saved.person_id);
+		expect(person).toMatchObject({
+			name: { local: "測虛構" },
+			isSelf: false,
+			contacts: [{ kind: "phone", value: card.phones[0]?.value, label: "住家", extension: "321" }],
+			identities: [
+				{
+					organization: { name: { local: card.orgName, latin: card.companyEn } },
+					department: { local: card.orgUnit },
+					titles: [{ title: { local: card.title } }],
+					contacts: [{ kind: "email", value: card.emails[0]?.value }],
+				},
+			],
+		});
+		expect(person.tags.map((t) => t.name).sort()).toEqual(["星", "紙"]);
+		const review = await ctx.db
+			.selectFrom("review_item")
+			.selectAll()
+			.where("kind", "=", "field_uncertain")
+			.executeTakeFirstOrThrow();
+		expect(review).toMatchObject({ person_id: person.id, card_id: saved.id, status: "open" });
+		expect(JSON.parse(review.payload_json)).toEqual({
+			fields: [
+				{ path: "person.name.local", reason: CHECK_REASONS.walletNameOrder, value: "測虛構" },
+			],
+		});
+		const other = (await people()).find((p) => p.id !== person.id);
+		expect.assert(other);
+		expect(await getPerson(ctx.db, other.id)).toMatchObject({
+			name: { latin: fn },
+			note: "Contact note",
+			tags: [{ name: "星", category: "custom" }],
+			contacts: [{ value: "other@example.org" }],
+		});
+	});
+});
+
+it("rechecks matches in file order, respects explicit new, and never confirms a duplicate key", async () => {
+	const events: string[] = [];
+	runtime.ctx.events.subscribe((event) => events.push(event.type));
+	const file = await stage([
+		first,
+		second,
+		{ fn },
+		first,
+		{ ...first, timestamp: 3 },
+		{ originalImageFile, title: "Only role", timestamp: 4 },
+	]);
+	expect(file.rows.map((r) => r.suggested)).toEqual([
+		"new",
+		"draft",
+		"undecided",
+		"draft",
+		"draft",
+		"draft",
+	]);
+	const report = await run(file, {
+		rest: "suggested",
+		decisions: [{ position: 5, action: "new" }],
+	});
+	expect(report).toMatchObject({
+		processed: 6,
+		counts: {
+			cardsWithContact: 2,
+			cardsWaiting: 2,
+			undecided: 1,
+			skipped: { already_here: 1 },
+			failed: 0,
+		},
+		waiting: [{ position: 2 }, { position: 6 }],
+		undecided: [{ position: 3 }],
+	});
+	expect(events).toEqual(["card", "job", "person"]);
+	expect(await people()).toHaveLength(2);
+	expect(await stored()).toHaveLength(4);
+	for (const row of report.waiting)
+		expect(await cards.getCardDetail(runtime.ctx.db, row.cardId)).toMatchObject({
+			status: "draft",
+			draftSource: "import",
+			draft: file.rows[row.position - 1]?.draft,
+			personId: null,
+		});
+});
+
+it("matches a person saved after preview and leaves a deleted card alone", async () => {
+	const { ctx } = runtime;
+	const file = await stage([first, { ...second, fn: "Other Fictional" }]);
+	expect(file.rows.map((r) => r.suggested)).toEqual(["new", "new"]);
+	await savePerson(ctx, null, { edit: person({ latin: fn }), baseUpdatedAt: null }, "owner");
+	const key = file.rows[1]?.identity;
+	expect.assert(key);
+	const gone = await cards.createCard(ctx, { front, clientKey: key });
+	await deleteCard(ctx, gone.id, "owner");
+	expect((await run(file)).counts).toMatchObject({
+		cardsWaiting: 1,
+		cardsWithContact: 0,
+		skipped: { deleted: 1 },
+	});
+	expect((await stage([first, second])).rows.map((r) => r.suggested)).toEqual([null, null]);
+});
+
+it("compares only the creation record after editing, confirming and adjusting a picture", async () => {
+	const { ctx } = runtime;
+	const file = await stage([first, second]);
+	const report = await run(file, { rest: "skip", decisions: [{ action: "draft", position: 1 }] });
+	expect(report.counts.skipped.decision).toBe(1);
+	const id = report.waiting[0]?.cardId;
+	const row = file.rows[0];
+	const other = file.rows[1];
+	expect.assert(id && row && other);
+	const draft = structuredClone(row.draft);
+	draft.person.name.latin = "Owner Edit Example";
+	await cards.saveCardDraft(ctx, id, draft);
+	await confirmation.confirmCard(
+		ctx,
+		id,
+		{
+			draft,
+			personId: null,
+			isSelf: false,
+			baseUpdatedAt: null,
+			relationship: emptyRelationship(),
+			faceIds: [],
+		},
+		"owner",
+	);
+	await cards.adjustCardImage(ctx, id, "front", { quad: null, rotation: 90 }, "owner");
+	const actions = await ctx.db
+		.selectFrom("change_log")
+		.select("action")
+		.where("entity_id", "=", id)
+		.execute();
+	expect(actions.map((r) => r.action).sort()).toEqual(["adjust_picture", "confirm", "create"]);
+	await cards.createCardWithDraft(ctx, { front, clientKey: other.identity, draft });
+	const same = await stage([first, second]);
+	expect(same.rows.map((r) => r.contentMatch)).toEqual(["same", "unknown"]);
+	const changed = await stage([{ ...first, note: "Changed" }]);
+	expect(changed.rows[0]).toMatchObject({
+		status: "alreadyHere",
+		contentMatch: "different",
+		suggested: null,
+	});
+	expect(
+		(await run(changed, { rest: "skip", decisions: [{ position: 1, action: "new" }] })).counts
+			.skipped.already_here,
+	).toBe(1);
+	expect(await cards.getCardDetail(ctx.db, id)).toMatchObject({
+		draft,
+		relationship: emptyRelationship(),
+	});
+});
+
+it("checks the entire decision list before starting and restricts write access", async () => {
+	const file = await stage([
+		first,
+		{ fn },
+		{ originalImageFile, orgName: "  ", phones: [{ value: "  " }] },
+	]);
+	const { ctx } = runtime;
+	const token = async (scope: "write" | "read") => ({
+		Authorization:
+			"Bearer " +
+			(await createApiToken(ctx.db, ctx.now().toISOString(), { name: scope, scope })).token,
+	});
+	const read = await token("read");
+	const write = await token("write");
+	for (const method of ["GET", "DELETE", "POST"]) {
+		expect((await client.anonymous(url(file), { method, headers: read })).status).toBe(403);
+		expect((await client.anonymous(url(file), { method })).status).toBe(401);
+		await refusal(await client.request(`${url(file)}bad`, { method }), 404, "wallet_missing");
+	}
+	await refusal(
+		await client.request(url(file), { method: "POST", body: "{" }),
+		400,
+		"wallet_request",
+	);
+	expect(
+		(await client.request(url(file), { headers: { "Sec-Fetch-Site": "cross-site" } })).status,
+	).toBe(403);
+	for (const value of [{ decisions: [] }, { rest: "new", decisions: [] }, { rest: "suggested" }])
+		await refusal(await client.request(url(file), post(value)), 400, "wallet_request");
+	for (const [decision, reason] of [
+		[{ position: 2, action: "merge" }, "wallet_decision"],
+		[{ position: 1, action: "new", personId: newId() }, "wallet_decision"],
+		[{ position: 1, action: "merge", personId: newId() }, "wallet_card_merge"],
+		[{ position: 2, action: "draft" }, "wallet_contact_draft"],
+		[{ position: 2, action: "new", organizationIds: Array(101).fill(null) }, "wallet_decision"],
+		[{ position: 1, action: "new", organizationIds: [null] }, "wallet_card_organizations"],
+		[{ position: 3, action: "new" }, "wallet_empty_card"],
+		[{ position: 0, action: "skip" }, "wallet_decision"],
+		[{ position: 4, action: "new" }, "wallet_decision_position"],
+	] as const)
+		await refusal(
+			await client.request(url(file), post({ rest: "suggested", decisions: [decision] })),
+			400,
+			reason,
+			{ position: decision.position },
+		);
+	const decision = { position: 1, action: "new" };
+	await refusal(
+		await client.request(url(file), post({ rest: "skip", decisions: [decision, decision] })),
+		400,
+		"wallet_decision_position",
+		{ position: 1 },
+	);
+	expect((await status(file)).state).toBe("idle");
+	expect(await stored()).toEqual([]);
+	expect(await people()).toEqual([]);
+	expect((await client.anonymous(url(file), { ...post(), headers: write })).status).toBe(202);
+	expect((await client.anonymous(url(file), { headers: write })).status).toBe(200);
+	expect((await client.anonymous(url(file), { method: "DELETE", headers: write })).status).toBe(
+		200,
+	);
+});
+
+it("distinguishes note limits, blocked rows and both skip choices", async () => {
+	const rows = [
+		{ ...first, note: "a".repeat(4000) },
+		{ ...second, note: "b".repeat(4001) },
+		{ fn: "Another Example", note: "c".repeat(20000) },
+		{ fn, note: "d".repeat(20001) },
+		{ fn: "x".repeat(501) },
+		{ fn: "Skipped Example" },
+	];
+	const file = await stage(rows);
+	await refusal(await client.request(url(file), post()), 409, "wallet_note_choice");
+	expect(file.rows[1]?.problems).toMatchObject([{ field: "note", actual: 4001, limit: 4000 }]);
+	expect(file.rows[3]?.problems).toMatchObject([{ field: "note", actual: 20001, limit: 20000 }]);
+	const skipped = await stage(rows, "?longNotes=skip");
+	expect(skipped.rows.map((r) => r.suggested)).toEqual(["new", null, "new", null, null, "new"]);
+	expect(
+		(
+			await run(skipped, {
+				rest: "suggested",
+				decisions: [2, 4, 5, 6].map((position) => ({
+					position,
+					action: position === 6 ? "skip" : "new",
+				})),
+			})
+		).counts,
+	).toMatchObject({
+		cardsWithContact: 1,
+		contactsCreated: 1,
+		skipped: { blocked: 1, long_note: 2, decision: 1 },
+		failed: 0,
+	});
+	expect((await stored())[0]?.note).toEqual(rows[0]?.note);
+	expect((await people()).map((p) => p.note)).toContain(rows[2]?.note);
+});
+
+it("merges only on request, appends each dated note, and isolates organization choices", async () => {
+	const { ctx } = runtime;
+	const file = await stage(
+		[
+			{ fn, companyEn: "Blue Fictional" },
+			{ fn, companyEn: "Red Fictional", note: "Added note", categories: "Paper" },
+		],
+		"?allCategories=1",
+	);
+	const events: string[] = [];
+	ctx.events.subscribe((event) => events.push(event.type));
+	expect((await run(file)).counts).toMatchObject({ contactsCreated: 1, undecided: 1 });
+	expect(events).toEqual(["person"]);
+	const [target] = await people();
+	expect.assert(target);
+	const org = (await getPerson(ctx.db, target.id)).identities[0]?.organization?.id;
+	expect.assert(org);
+	const merge = {
+		rest: "skip",
+		decisions: [
+			{
+				position: 2,
+				action: "merge",
+				personId: target.id,
+				organizationIds: [org, ...Array(99).fill(null)],
+			},
+		],
+	};
+	for (let i = 1; i <= 2; i++) {
+		expect((await run(file, merge)).counts.contactsMerged).toBe(1);
+		const current = await getPerson(ctx.db, target.id);
+		expect(current.note.match(/Added note/g)).toHaveLength(i);
+		expect(current.tags.map((t) => t.name)).toContain("Paper");
+		expect(current.identities.map((r) => r.organization?.id)).toEqual([org]);
+	}
+	const rejected = await run(file, {
+		rest: "skip",
+		decisions: [{ position: 2, action: "new", organizationIds: [newId()] }],
+	});
+	expect(rejected.failed).toMatchObject([{ position: 2, reason: "organization_missing" }]);
+	expect(
+		(await run(file, { rest: "skip", decisions: [{ position: 2, action: "new" }] })).counts
+			.contactsCreated,
+	).toBe(1);
+	expect(await ctx.db.selectFrom("organization").select("id").execute()).toHaveLength(2);
+});
+
+it("joins a category to the stored tag of that name, whatever its category", async () => {
+	const { ctx } = runtime;
+	const holder = await savePerson(
+		ctx,
+		null,
+		{
+			edit: person(
+				{ latin: "Holder Example" },
+				{ tags: [{ name: "Paper", category: "industry", source: "user" }] },
+			),
+			baseUpdatedAt: null,
+		},
+		"owner",
+	);
+	const file = await stage(
+		[
+			{ ...first, categories: "paper、Fresh、PAPER" },
+			{ fn: "Another Example", categories: "PAPER" },
+			{ fn: "Third Example", categories: "Paper、Fresh" },
+			{ ...second, categories: "paper、PAPER" },
+		],
+		"?allCategories=1",
+	);
+	const report = await run(file, {
+		rest: "suggested",
+		decisions: [{ position: 3, action: "merge", personId: holder.id }],
+	});
+	expect(report.counts).toMatchObject({
+		cardsWithContact: 1,
+		cardsWaiting: 1,
+		contactsCreated: 1,
+		contactsMerged: 1,
+		failed: 0,
+	});
+	// A draft left for the owner shows the stored tag once, not two spellings of it.
+	const [waiting] = report.waiting;
+	expect.assert(waiting);
+	expect((await cards.getCardDetail(ctx.db, waiting.cardId)).draft.tags).toEqual([
+		{ name: "Paper", category: "industry" },
+	]);
+	expect(
+		await ctx.db.selectFrom("tag").select(["name", "category"]).orderBy("name").execute(),
+	).toEqual([
+		{ name: "Fresh", category: "custom" },
+		{ name: "Paper", category: "industry" },
+	]);
+	const tagsOf = new Map<string, string[]>();
+	for (const row of await people()) {
+		const saved = await getPerson(ctx.db, row.id);
+		tagsOf.set(saved.name.latin, saved.tags.map((tag) => `${tag.category} ${tag.name}`).sort());
+	}
+	expect(Object.fromEntries(tagsOf)).toEqual({
+		"Holder Example": ["custom Fresh", "industry Paper"],
+		[fn]: ["custom Fresh", "industry Paper"],
+		"Another Example": ["industry Paper"],
+	});
+});
+
+it("leaves the imported draft on a failed confirmation, redacts unexpected errors and continues", async () => {
+	const file = await stage([{ ...first, categories: "---" }, second, { fn }], "?allCategories=1");
+	const errors = vi.spyOn(runtime.ctx.log, "error");
+	const confirm = confirmation.confirmCard;
+	vi.spyOn(confirmation, "confirmCard")
+		.mockImplementationOnce(confirm)
+		.mockRejectedValueOnce(new Error(fn));
+	const report = await run(file);
+	expect(report.counts).toMatchObject({ failed: 2, cardsWithContact: 0, contactsCreated: 1 });
+	expect(report.failed).toEqual([
+		{
+			position: 1,
+			reason: "bad_request",
+			message: "Card saved but confirmation failed",
+			cardId: expect.any(String),
+		},
+		{
+			position: 2,
+			reason: "internal",
+			message: "Card saved but confirmation failed",
+			cardId: expect.any(String),
+		},
+	]);
+	expect(errors.mock.calls).toEqual([["Could not import wallet row", { position: 2 }]]);
+	expect(JSON.stringify(report)).not.toContain(fn);
+	for (const { cardId, position } of report.failed) {
+		expect.assert(cardId);
+		expect(await cards.getCardDetail(runtime.ctx.db, cardId)).toMatchObject({
+			status: "draft",
+			personId: null,
+			draft: file.rows[position - 1]?.draft,
+		});
+	}
+	expect(await people()).toHaveLength(1);
+});
+
+it("checks both staged digests and detects a changed archive before saving anything", async () => {
+	const file = await stage([{ ...first, displayImageFile }]);
+	for (const changed of [front, crop]) {
+		const hash = hashes.sha256Hex;
+		const spy = vi
+			.spyOn(hashes, "sha256Hex")
+			.mockImplementation((bytes) =>
+				Buffer.from(bytes).equals(changed) ? "changed" : hash(bytes),
+			);
+		expect((await run(file)).failed).toEqual([
+			{ position: 1, reason: "wallet_picture_changed", message: "Could not import this row" },
+		]);
+		spy.mockRestore();
+	}
+	const dir = (await readdir(runtime.dataDir)).find((name) =>
+		name.startsWith(".my-network-wallet-"),
+	);
+	expect.assert(dir);
+	const path = join(runtime.dataDir, dir, "upload");
+	const bytes = await readFile(path);
+	expect(bytes.indexOf(crop)).toBeGreaterThan(0);
+	bytes[bytes.indexOf(crop)] = 0;
+	await writeFile(path, bytes);
+	expect((await run(file)).failed).toMatchObject([{ reason: "wallet_picture_changed" }]);
+	expect(await stored()).toEqual([]);
+	expect(await people()).toEqual([]);
+});
+
+it("leaves a capture created during picture loading untouched", async () => {
+	const file = await stage([first]);
+	const create = cards.createCardWithDraft;
+	vi.spyOn(cards, "createCardWithDraft").mockImplementationOnce(async (ctx, input, actor) => {
+		await cards.createCard(ctx, { front, ...(input.clientKey && { clientKey: input.clientKey }) });
+		return create(ctx, input, actor);
+	});
+	const report = await run(file);
+	expect(report.counts.skipped.already_here).toBe(1);
+	expect(await stored()).toMatchObject([{ person_id: null, draft_json: null, status: "draft" }]);
+	expect(await people()).toEqual([]);
+});
+
+function gate() {
+	let resolve!: () => void;
+	const promise = new Promise<void>((done) => {
+		resolve = done;
+	});
+	return { resolve, promise };
+}
+
+it.each(["cancel", "shutdown"])(
+	"finishes the current row on %s and resumes on the same storage",
+	async (mode) => {
+		const file = await stage([{ fn: "x".repeat(501) }, first, second]);
+		const entered = gate();
+		const release = gate();
+		const confirm = confirmation.confirmCard;
+		vi.spyOn(confirmation, "confirmCard").mockImplementationOnce(async (...args) => {
+			entered.resolve();
+			await release.promise;
+			return confirm(...args);
+		});
+		// Both the scheduled timer and the explicit deadline must be suspended,
+		// including when a status request refreshes a running preview.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const disconnect = new AbortController();
+		const response = await client.request(url(file), { ...post(), signal: disconnect.signal });
+		expect(response.status).toBe(202);
+		disconnect.abort();
+		await entered.promise;
+		let closing: Promise<void> | undefined;
+		try {
+			await vi.advanceTimersByTimeAsync(3600001);
+			now += 3600001;
+			expect(await status(file)).toMatchObject({
+				state: "running",
+				processed: 1,
+				counts: { skipped: { blocked: 1 } },
+			});
+			await vi.advanceTimersByTimeAsync(3600001);
+			vi.useRealTimers();
+			expect((await client.request(url(file, "/rows"))).status).toBe(200);
+			expect((await client.request(url(file, "/rows/2/picture"))).status).toBe(200);
+			await refusal(await client.request(url(file), post()), 409, "wallet_applying");
+			await refusal(
+				await client.request(url(file, ""), { method: "DELETE" }),
+				409,
+				"wallet_applying",
+			);
+			await refusal(await upload([first]), 409, "wallet_applying");
+			if (mode === "shutdown") {
+				closing = runtime.close();
+				expect(
+					await Promise.race([
+						closing.then(() => "closed"),
+						new Promise((resolve) => setTimeout(() => resolve("waiting"), 30)),
+					]),
+				).toBe("waiting");
+			} else {
+				for (let i = 0; i < 2; i++)
+					expect(
+						await (await client.request(url(file), { method: "DELETE" })).json(),
+					).toMatchObject({ state: "cancelling" });
+			}
+		} finally {
+			vi.useRealTimers();
+			release.resolve();
+		}
+		if (closing) {
+			await closing;
+			runtime = await runtime.reopen();
+			client = await signedInApp(runtime);
+			await refusal(await client.request(url(file)), 404, "wallet_missing");
+		} else {
+			expect(await finish(file, "cancelled")).toMatchObject({
+				processed: 2,
+				counts: { cardsWithContact: 1 },
+			});
+			expect(await (await client.request(url(file), { method: "DELETE" })).json()).toMatchObject({
+				state: "cancelled",
+			});
+		}
+		expect(await stored()).toMatchObject([{ status: "confirmed" }]);
+		const next = closing ? await stage([{ fn: "x".repeat(501) }, first, second]) : file;
+		const rows = (await (await client.request(url(next, "/rows"))).json()) as FilePreview;
+		expect(rows.rows.map((r) => r.status)).toEqual(["new", "alreadyHere", "new"]);
+		expect(rows.rows.map((r) => r.suggested)).toEqual([null, null, "draft"]);
+		const resumed = await run(next);
+		expect(resumed.counts).toMatchObject({ cardsWaiting: 1, skipped: { already_here: 1 } });
+		expect(await people()).toHaveLength(1);
+		now += 3599999;
+		expect(await status(next)).toEqual(resumed);
+		now += 3600000;
+		await refusal(await client.request(url(next)), 404, "wallet_missing");
+	},
+);
+
+it("does not start on a file being replaced", async () => {
+	const file = await stage([first]);
+	const entered = gate();
+	const release = gate();
+	const page = preview.walletPage;
+	vi.spyOn(preview, "walletPage").mockImplementationOnce(async (...args) => {
+		entered.resolve();
+		await release.promise;
+		return page(...args);
+	});
+	const next = upload([second]);
+	await entered.promise;
+	try {
+		await refusal(await client.request(url(file), post()), 409, "wallet_busy");
+	} finally {
+		release.resolve();
+	}
+	expect((await next).status).toBe(200);
+	expect(await stored()).toHaveLength(0);
+});
+
+it("checks 5001 decisions before doing work and accepts 5000", async () => {
+	const file = await stage(Array(5000).fill({ fn }));
+	const decisions = Array.from({ length: 5000 }, (_, i) => ({ position: i + 1, action: "skip" }));
+	await refusal(
+		await client.request(
+			url(file),
+			post({ rest: "skip", decisions: [...decisions, decisions[0]] }),
+		),
+		400,
+		"wallet_decisions",
+		{ size: 5001, limit: 5000 },
+	);
+	await start(file, { rest: "suggested", decisions });
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	expect(await status(file)).toMatchObject({ state: "running" });
+	expect(await finish(file)).toMatchObject({
+		processed: 5000,
+		counts: { skipped: { decision: 5000 } },
+	});
+	expect(await people()).toHaveLength(0);
+});
+
+it("imports 301 pictures, batches events, and caps each 201-row list at 200", async () => {
+	const photos = Array.from({ length: 301 }, (_, i) => ({ fn, originalImageFile, timestamp: i }));
+	const file = await stage([...photos, ...Array(402).fill({ fn })]);
+	const decisions = [
+		...Array.from({ length: 100 }, (_, i) => ({ position: i + 1, action: "new" })),
+		...Array.from({ length: 201 }, (_, i) => ({
+			position: i + 503,
+			action: "merge",
+			personId: newId(),
+		})),
+	];
+	const events: string[] = [];
+	runtime.ctx.events.subscribe((event) => events.push(event.type));
+	const load = loadavg();
+	const begin = performance.now();
+	const report = await run(file, { rest: "suggested", decisions });
+	process.stdout.write(
+		`Wallet ${runtime.ctx.dialect} 301 pictures + 402 contacts ${Math.round(performance.now() - begin)} ms, load ${load}\n`,
+	);
+	expect(report.counts).toMatchObject({
+		cardsWithContact: 100,
+		cardsWaiting: 201,
+		undecided: 201,
+		failed: 201,
+	});
+	for (const [list, first] of [
+		[report.waiting, 101],
+		[report.undecided, 302],
+		[report.failed, 503],
+	] as const)
+		expect(list.map((r) => r.position)).toEqual(Array.from({ length: 200 }, (_, i) => i + first));
+	expect(events).toEqual(["card", "job", "person", "card", "job", "card", "job", "card", "job"]);
+	expect(await stored()).toHaveLength(301);
+	expect(await people()).toHaveLength(100);
+}, 120000);
+
+it("treats pictureless rows as contacts even when a client chose the same capture key", async () => {
+	const file = await stage([{ fn }]);
+	const key = file.rows[0]?.identity;
+	expect.assert(key);
+	await cards.createCard(runtime.ctx, { front, clientKey: key });
+	const next = await stage([{ fn }, { fn, originalImageFile }]);
+	expect(next.rows[1]).toMatchObject({ identity: key, status: "alreadyHere" });
+	expect(next.rows[0]).toMatchObject({ status: "new", suggested: "new" });
+	expect((await run(next)).counts.contactsCreated).toBe(1);
+	const again = await stage([{ fn }]);
+	expect(again.rows[0]).toMatchObject({ status: "new", suggested: "undecided" });
+});
+
+it("recognizes existing keys before skipping by decision", async () => {
+	const file = await stage([first]);
+	expect((await run(file)).counts.cardsWithContact).toBe(1);
+	const report = await run(file, { rest: "skip", decisions: [] });
+	expect(report.counts.skipped).toMatchObject({ decision: 0, already_here: 1 });
+	expect(await stored()).toHaveLength(1);
+});
+
+it("saves both paths at the field and item limits while keeping oversized neighbours out", async () => {
+	const boundary = (n: number) => ({
+		fn: "名".repeat(500 + n),
+		nameEn: "a".repeat(500 + n),
+		orgName: "紙".repeat(500 + n),
+		companyEn: "b".repeat(500 + n),
+		orgUnit: "部".repeat(500 + n),
+		departmentEn: "c".repeat(500 + n),
+		title: "職".repeat(500 + n),
+		titleEn: "d".repeat(500 + n),
+		phones: Array.from({ length: 100 + n }, (_, i) => ({
+			type: "l".repeat(100 + n),
+			value: String(i + 100).padEnd(2000 + n, "2"),
+			ext: "1".repeat(20 + n),
+		})),
+		emails: Array.from({ length: 100 + n }, (_, i) => ({
+			type: "home",
+			value: `fake${i}@example.org`,
+		})),
+		categories: Array.from({ length: 200 + n }, (_, i) => String(i).padEnd(60 + n, "a")).join("、"),
+	});
+	const file = await stage(
+		[
+			{ ...boundary(0), originalImageFile },
+			boundary(1),
+			boundary(0),
+			{ ...boundary(1), originalImageFile },
+		],
+		"?allCategories=1",
+	);
+	expect(file.rows.map((row) => row.canImport)).toEqual([true, false, true, false]);
+	// An oversized row is refused before its fields are cleaned or weighed.
+	expect(file.rows.map((row) => row.hasSubstance)).toEqual([true, false, true, false]);
+	for (const row of file.rows.filter((row) => !row.canImport)) {
+		expect(row.problems.length).toBeGreaterThan(210);
+		for (const issue of row.problems) expect(issue.actual).toBe(issue.limit + 1);
+	}
+	const result = await run(file, {
+		rest: "suggested",
+		decisions: [{ position: 3, action: "new" }],
+	});
+	expect(result.counts).toMatchObject({
+		cardsWithContact: 1,
+		contactsCreated: 1,
+		failed: 0,
+		skipped: { blocked: 2 },
+	});
+	for (const row of await people()) {
+		const saved = await getPerson(runtime.ctx.db, row.id);
+		expect(saved.tags).toHaveLength(200);
+		expect(saved.contacts).toHaveLength(100);
+		expect(saved.identities[0]?.contacts).toHaveLength(100);
+	}
+});

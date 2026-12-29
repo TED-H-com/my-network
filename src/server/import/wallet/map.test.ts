@@ -211,13 +211,13 @@ it("attributes background, legacy sections and sources without importing email d
 	expect(plan({ emailSubject: "Subject" }).hasEmailDraft).toBe(true);
 });
 it("never truncates a long note and omits only background when asked", () => {
-	const f = { note: "Meeting", suffix: "III", background: "a".repeat(4001) };
+	const f = { note: "Meeting", suffix: "III", background: "a".repeat(20001) };
 	const result = plan(f);
 	expect(result).toMatchObject({
 		longNote: true,
 		skip: false,
 		canImport: false,
-		problems: [{ field: "note", actual: result.note.length, limit: 4000 }],
+		problems: [{ field: "note", actual: result.note.length, limit: 20000 }],
 	});
 	expect(result.note).toContain(f.background);
 	expect(plan(f, { longNotes: "omitBackground" })).toMatchObject({
@@ -225,12 +225,12 @@ it("never truncates a long note and omits only background when asked", () => {
 		canImport: true,
 	});
 	expect(plan(f, { longNotes: "skip" }).skip).toBe(true);
-	expect(plan({ note: "a".repeat(4000) }, { longNotes: "skip" })).toMatchObject({
+	expect(plan({ note: "a".repeat(20000) }, { longNotes: "skip" })).toMatchObject({
 		longNote: false,
 		skip: false,
 		canImport: true,
 	});
-	expect(plan({ note: "a".repeat(4001) }, { longNotes: "omitBackground" }).canImport).toBe(false);
+	expect(plan({ note: "a".repeat(20001) }, { longNotes: "omitBackground" }).canImport).toBe(false);
 });
 it("reports exact lengths at and over each edit limit", () => {
 	for (const n of [0, 1]) {

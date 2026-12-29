@@ -248,7 +248,7 @@ it("keeps source digests stable, compares creation provenance and remembers perm
 it("applies file-wide preview choices without silently dropping long values", async () => {
 	const data = Buffer.from(
 		JSON.stringify([
-			{ fn: name, createdAt, background: "x".repeat(4001), categories: "A、B" },
+			{ fn: name, createdAt, background: "x".repeat(20001), categories: "A、B" },
 			{ fn: "x".repeat(501), note: "short" },
 		]),
 	);
@@ -271,7 +271,7 @@ it("applies file-wide preview choices without silently dropping long values", as
 		{ name: "B", count: 1, selected: false },
 	]);
 	expect(omitted.rows[0]?.warnings).toEqual([
-		{ reason: "wallet_long_note", actual: expect.any(Number), limit: 4000 },
+		{ reason: "wallet_long_note", actual: expect.any(Number), limit: 20000 },
 	]);
 	expect(omitted.requiresNoteChoice).toBe(false);
 	expect(omitted.rows[0]).toMatchObject({
@@ -622,7 +622,7 @@ it("refreshes capture status and totals after permanent deletion", async () => {
 });
 it("blocks mail-only rows that fail new person preparation", async () => {
 	const file = await stage(
-		encode([{ emailBody: "draft only" }, { fn: name }, { note: "a".repeat(4001) }]),
+		encode([{ emailBody: "draft only" }, { fn: name }, { note: "a".repeat(20001) }]),
 	);
 	expect(file.rows[2]).toMatchObject({ reason: "wallet_field_limit", canImport: false });
 	const [row] = file.rows;
@@ -888,7 +888,7 @@ it("excludes oversized projections from matching and keeps the other rows", asyn
 	const file = await stage(
 		encode([
 			{ fn: name, orgName: "x".repeat(501) },
-			{ fn: name, note: "x".repeat(4001) },
+			{ fn: name, note: "x".repeat(20001) },
 			{ fn: name, categories: "a".repeat(61) },
 		]),
 		"names.json",

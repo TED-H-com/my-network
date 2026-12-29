@@ -373,6 +373,9 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 | POST | `/api/import/wallet/preview` | write | Stage one multipart `file` named with a .zip or .json extension and return the first page. |
 | GET | `/api/import/wallet/:token/rows` | write | Supply `digest` and optional `cursor` to read up to 100 rows. |
 | GET | `/api/import/wallet/:token/rows/:position/picture` | write | Supply `digest` to read a metadata-free WebP thumbnail up to 480 px. |
+| POST | `/api/import/wallet/:token/apply` | write | Supply `digest` and JSON decisions to start an import (202 with status). |
+| GET | `/api/import/wallet/:token/apply` | write | Supply `digest` to read progress and results (200). |
+| DELETE | `/api/import/wallet/:token/apply` | write | Supply `digest` to stop between rows and return status (200, idempotent). |
 | DELETE | `/api/import/wallet/:token` | write | Supply `digest` to cancel the preview and remove the upload (204). |
 
 - Preview runs locally without AI, external lookups or changes to cards and contacts. Each volume stands alone. ZIP previews use `data.json` and ignore the vCard and thumbnails.
@@ -392,6 +395,22 @@ Preview failures include `error.details.reason`. Limits use `limit` (upload byte
 - 400 for content limits (`wallet_cards`, `wallet_json_size`, `wallet_structure`, `wallet_categories`, `wallet_picture_size`, `wallet_expanded`) or ZIP limits (`wallet_zip_entries`, `wallet_zip_names`, `wallet_zip_expanded`, `wallet_zip_ratio`).
 - 400 for an unreadable ZIP (`wallet_zip_damaged`), missing or multiple data files (`wallet_zip_manifest`), inconsistent folder (`wallet_zip_folder`), unsafe path or link (`wallet_zip_path`), duplicate or unsupported entry (`wallet_zip_entry`), inconsistent header (`wallet_zip_header`), checksum or size mismatch (`wallet_zip_checksum`) or invalid compressed total (`wallet_zip_compressed`).
 - 404 for an absent or expired preview or wrong token or digest (`wallet_missing`) or absent picture (`wallet_no_picture`). 409 while another upload or cleanup is active (`wallet_busy`). 413 for `wallet_upload_size`. 415 for a non-multipart upload (`wallet_multipart`), wrong extension (`wallet_extension`) or unreadable, unsupported or excessive-pixel picture (`wallet_image`). 429 above four simultaneous picture reads (`wallet_readers`).
+
+#### Applying the preview
+
+Pass `?digest=…` on all three requests. Use an owner session or a write token. A read token gets 403.
+For example, this request leaves row 2 in Cards, skips row 3 and uses current suggestions elsewhere.
+
+```json
+{"rest":"suggested","decisions":[{"position":2,"action":"draft"},{"position":3,"action":"skip"}]}
+```
+
+- Both keys are required. Use `rest: "skip"` to leave all unlisted rows alone. Each decision needs a unique one-based `position` and an `action`. Either kind of row accepts `skip` and explicit `new` (create a separate person even with matches). With a picture, `new` saves and confirms the card, including Review questions for uncertain fields. A `draft` keeps the card with its supplied fields for manual confirmation. Imports never attach a card to an existing person, update an existing card (even when `contentMatch` is `different`) or ask AI to read it.
+- Without a picture, `new` creates only a contact. Only these rows accept `merge` with a required `personId`. Both actions allow `organizationIds` in role order (up to 100 UUIDv7 IDs, null for name matching). The ordinary contact merger appends the note again on each explicit merge. The combined contact must fit the edit limits. Pictureless rows have no capture key and are recognized later only through ordinary matching.
+- Each preview row has a `suggested` value for now. An earlier `duplicatePosition` counts as a possible match. Applying `rest: "suggested"` checks active contacts again in file order as each row starts, including earlier saves. No match gives `new`. A possible match gives `draft` with a picture or `undecided` without one. An undecided row writes nothing. Send another request with an explicit choice and `rest: "skip"`. A picture without a name, organization or contact detail after cleaning always needs a draft. Blocked, long-note skip, existing and deleted rows have a null suggestion and are skipped regardless of decisions. Notes allow 4,000 characters on cards and 20,000 on contacts.
+- The server checks the entire request before writing. HTTP 400 gives `error.details.reason` and for individual decisions `position` (null if unavailable). Reasons are `wallet_request` (invalid JSON, rest or decisions array), `wallet_decisions` (over 5,000), `wallet_decision` (invalid shape, action, positive integer, UUIDv7 ID, organization list or missing merge target), `wallet_decision_position` (out of file or repeated), `wallet_contact_draft`, `wallet_card_merge`, `wallet_card_organizations` and `wallet_empty_card` (explicit new without identifying details). A missing preview or wrong token or digest gives 404 `wallet_missing`. HTTP 409 gives `wallet_note_choice` when the long-note choice is pending, `wallet_busy` during replacement or shutdown, and `wallet_applying` for another start, replacement upload or preview deletion during import.
+- Status includes `state` (`idle`, `running`, `cancelling`, `done` or `cancelled`), `total`, `processed` and `counts`. Counts are `cardsWithContact`, `cardsWaiting`, `contactsCreated`, `contactsMerged`, `undecided`, `failed` and `skipped` by reason (`decision`, `already_here`, `deleted`, `blocked`, `long_note`). Top-level lists hold the first 200 entries each, with full counts above. All entries have `position`. The `waiting` list adds `cardId`, `undecided` adds nothing and `failed` adds `reason`, `message` and, if confirmation failed, the saved draft’s `cardId`. Changed picture bytes give `wallet_picture_changed`. A failure leaves later rows eligible.
+- Closing the browser does not stop the import. Rows and pictures remain readable, and the preview cannot expire during import. A stop or shutdown finishes the current row. The last report stays until the next run or the end of the preview. After a restart, upload again to resume. Saved cards appear as `alreadyHere`.
 
 ## Export
 

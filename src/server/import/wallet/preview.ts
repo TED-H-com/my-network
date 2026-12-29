@@ -40,6 +40,7 @@ async function plans(
 	signal: AbortSignal,
 ) {
 	const sources = parseWallet(archive.json, ctx.config.maxUploadBytes, archive.expandedBytes);
+	const { defaultRegion } = await readSetting(ctx.db, "preferences");
 	const files = new Map<string, Picture>();
 	// Verify each distinct member once, even if several cards reference it.
 	for (const [name, read] of archive.pictures) files.set(name, await inspect(read, signal));
@@ -57,12 +58,25 @@ async function plans(
 		const original = await picture(entry.fields.originalImageFile, entry.original);
 		const display = await picture(entry.fields.displayImageFile, entry.display);
 		const plan = mapWallet(entry, original, display, ctx.config.timeZone, choices);
-		result.push(plan);
+		// Only clean bounded input. A photo alone may be kept as a draft.
+		const hasSubstance =
+			plan.canImport &&
+			!!personWithSubstance(
+				mergeDraftIntoPerson(null, plan.draft, {
+					cardId: null,
+					isSelf: false,
+					defaultRegion,
+					aiTagKeys: new Set(),
+				}).edit,
+			);
+		const reason =
+			plan.reason ?? (!plan.pictures.front && !hasSubstance ? "wallet_empty_contact" : null);
+		result.push({ ...plan, hasSubstance, reason, canImport: !reason });
 	}
 	return result;
 }
 
-type Plan = ReturnType<typeof mapWallet>;
+type Plan = Awaited<ReturnType<typeof plans>>[number];
 
 // A client key alone proves identity, never equality. Ordinary captures have
 // no wallet provenance. Owner edits to draft_json cannot stand in for it.
@@ -149,13 +163,23 @@ function summarize(plans: Plan[], choices: Choices) {
 }
 
 type Source = ReturnType<typeof summarize>;
+export type WalletRow = Source["rows"][number];
+
+export function suggested(
+	row: WalletRow,
+	possibleMatch: boolean,
+): "new" | "draft" | "undecided" | null {
+	if (!row.canImport || row.skip) return null;
+	if (!row.hasSubstance) return "draft";
+	if (!possibleMatch) return "new";
+	return row.contactOnly ? "undecided" : "draft";
+}
 
 // Only file-derived rows are staged. Even the first response resolves current
 // matches and file-wide counts in one short, read-only snapshot.
-export function walletPage(db: Db, file: Source, offset = 0) {
+export function walletPage(db: Db, file: Source, offset = 0, size: number = WALLET.page) {
 	return readTransaction(db, async (db) => {
-		const end = offset + WALLET.page;
-		const { defaultRegion } = await readSetting(db, "preferences");
+		const end = offset + size;
 		const keys = await captures(db, file.rows);
 		const summary = { ...file.summary, new: 0, alreadyHere: 0, deleted: 0 };
 		const projection = file.rows.map(({ draft, problems, position }) => {
@@ -170,28 +194,22 @@ export function walletPage(db: Db, file: Source, offset = 0) {
 			await previewContacts({ db }, projection.slice(offset, end), projection),
 		);
 		const rows = file.rows.flatMap((row, i) => {
-			const match = keys.get(row.identity);
+			// Undated records can share a digest across picture and contact rows.
+			const match = row.contactOnly ? undefined : keys.get(row.identity);
 			const status = !match ? "new" : match.id ? "alreadyHere" : "deleted";
 			summary[status]++;
-			let reason = row.reason;
-			if (row.contactOnly && row.canImport) {
-				const { edit } = mergeDraftIntoPerson(null, row.draft, {
-					cardId: null,
-					isSelf: false,
-					defaultRegion,
-					aiTagKeys: new Set(),
-				});
-				if (!personWithSubstance(edit)) {
-					reason = "wallet_empty_contact";
-					summary.blocked++;
-				}
-			}
 			const contact = contacts[i - offset];
 			if (!contact) return [];
 			return {
 				...row,
-				reason,
-				canImport: !reason,
+				suggested:
+					status === "new"
+						? suggested(
+								row,
+								contact.candidates.length > 0 ||
+									(contact.duplicatePosition !== null && contact.duplicatePosition < row.position),
+							)
+						: null,
 				status,
 				cardId: match?.id ?? null,
 				contentMatch: match?.id ? comparison(match.after_json, row.content) : null,
@@ -202,6 +220,15 @@ export function walletPage(db: Db, file: Source, offset = 0) {
 		return { summary, rows, nextCursor: end < file.rows.length ? String(end) : null };
 	});
 }
+
+async function verified(picture: Picture, signal?: AbortSignal) {
+	const bytes = await picture.read(signal);
+	if (sha256Hex(bytes) !== picture.sha256)
+		throw badRequest("Staged picture has changed", { reason: "wallet_picture_changed" });
+	return bytes;
+}
+
+export type WalletSource = Awaited<ReturnType<typeof previewWallet>>;
 
 export async function previewWallet(
 	ctx: AppContext,
@@ -220,6 +247,22 @@ export async function previewWallet(
 			ignored: archive.ignored,
 			ignoredCount: archive.ignoredCount,
 			close: archive.close,
+			async cardPictures(position: number) {
+				const pictures = mapped[position - 1]?.pictures;
+				if (!pictures?.front) throw new Error("Missing staged card");
+				try {
+					const front = await verified(pictures.front);
+					const crop = pictures.suppliedCrop;
+					return {
+						front,
+						corners: { front: pictures.corners ?? undefined },
+						cropped: crop ? { front: await verified(crop) } : {},
+					};
+				} catch {
+					// A changed ZIP member can fail its CRC before the digest check.
+					throw badRequest("Staged picture has changed", { reason: "wallet_picture_changed" });
+				}
+			},
 			async picture(position: number, signal: AbortSignal) {
 				const pictures = mapped[position - 1]?.pictures;
 				const picture = pictures?.suppliedCrop ?? pictures?.front;
@@ -227,9 +270,7 @@ export async function previewWallet(
 					throw new AppError("not_found", "Picture not found", {
 						details: { reason: "wallet_no_picture" },
 					});
-				const bytes = await picture.read(signal);
-				if (sha256Hex(bytes) !== picture.sha256)
-					throw badRequest("Staged picture has changed", { reason: "wallet_picture_changed" });
+				const bytes = await verified(picture, signal);
 				return makeThumbnail(bytes).catch(() => {
 					throw unreadable();
 				});

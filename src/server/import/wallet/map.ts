@@ -160,7 +160,7 @@ function notes(f: Fields, { local, latin }: CardDraft["person"]["name"]) {
 	return { full: build([...names, ...background]), withoutBackground: build(names) };
 }
 
-function problemsOf(draft: CardDraft, note: string) {
+function problemsOf(draft: CardDraft, note: string, noteLimit: number | null) {
 	const problems: { reason: "wallet_field_limit"; field: string; actual: number; limit: number }[] =
 		[];
 	function check(field: string, actual: number, limit: number | null) {
@@ -191,7 +191,7 @@ function problemsOf(draft: CardDraft, note: string) {
 	check("tags", draft.tags.length, PERSON_LIMITS.tags);
 	for (const [i, tag] of draft.tags.entries())
 		check(`tags[${i}].name`, tag.name.length, tagEditSchema.shape.name.maxLength);
-	check("note", note.length, relationshipSchema.shape.note.maxLength);
+	check("note", note.length, noteLimit);
 	return problems;
 }
 
@@ -235,10 +235,12 @@ export function mapWallet(
 		if (choices.categories === "all" || choices.categories?.has(name))
 			draft.tags.push({ name, category: "custom" });
 	const { full, withoutBackground } = notes(f, draft.person.name);
-	const longNote = !relationshipSchema.shape.note.safeParse(full).success;
+	const noteSchema =
+		original || display ? relationshipSchema.shape.note : personEditSchema.shape.note;
+	const longNote = !noteSchema.safeParse(full).success;
 	const note = longNote && choices.longNotes === "omitBackground" ? withoutBackground : full;
 	const pictures = picturePlan(f, original, display);
-	const problems = problemsOf(draft, note);
+	const problems = problemsOf(draft, note, noteSchema.maxLength);
 	const reason = pictures.invalidCorners
 		? "wallet_corners"
 		: problems.length
@@ -272,7 +274,7 @@ export function mapWallet(
 		warnings.push({
 			reason: "wallet_long_note",
 			actual: full.length,
-			limit: relationshipSchema.shape.note.maxLength,
+			limit: noteSchema.maxLength,
 		});
 	// The parser emits each object (including nested arrays of contacts) in
 	// schema order. Normalize legacy timestamps to the same field position.
