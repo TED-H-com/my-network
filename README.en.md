@@ -201,7 +201,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
   Pending questions follow the contact and role you keep. Undo independent contact merges in either order. When a duplicate question reopens, it follows each person through any remaining merges. Once you undo them all, the question returns to the original pair. Decisions to keep people or roles separate still stand.
-  If detaching a card removes a contact, their duplicate questions disappear too. Reloading Review updates restored pairs to the contacts you kept and clears pairs with missing contacts.
+  If detaching a card removes a contact, their duplicate questions disappear too. At startup, after a restore and when you reload Review, the app updates pairs to the contacts you kept and dismisses pairs with missing contacts.
   When you undo a merge, open face and card questions return each unchanged match to the original contact. Review keeps newer match evidence and your answers.
   Review enables **Merge**, **Different people** and **Dismiss** only when both contacts match the question.
   If a merge or undo changes the pair you saw, Review leaves your answer unsaved and shows the current pair so you can decide again.
@@ -721,7 +721,7 @@ Choose **Use suggested values** to change the thresholds.
 
 Create a token in Settings → API tokens or with `mynetwork token create <name> [--scope read|write]`. Tokens are
 stored hashed. Copy each new token immediately. Revoke it before removing its entry.
-A read token cannot change anything. Write tokens can request another card reading.
+With a read token, you see corrected pairs and counts in Review, and only the token’s last-used time can change. Write tokens can request another card reading.
 Only the owner’s session can discard draft edits or view and answer Google review questions.
 Review counts still include Google questions for both token scopes.
 

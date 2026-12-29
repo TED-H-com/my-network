@@ -18,6 +18,7 @@ import {
 	type ReviewStatus,
 } from "../../shared/vocab.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
+import type { PairUpdates } from "./review-pairs.ts";
 
 /**
  * Storage of the questions the system asks the owner. What answering a question does lives with
@@ -344,33 +345,46 @@ export type ReviewQuery = ReviewFilters & { excludeGoogle?: boolean };
 export async function listReviewItems(
 	db: Queryable,
 	query: ReviewQuery,
-): Promise<{ items: ReviewItem[]; nextCursor: string | null; hasLegacyPair: boolean }> {
+	updates?: PairUpdates,
+): Promise<{ items: ReviewItem[]; nextCursor: string | null }> {
+	// Overfetch one row per possible removal so filtering never shortens a
+	// page or hides its cursor. Reopened pairs can enter from another status.
+	const pairs = query.kind === undefined || query.kind === "duplicate_person" ? updates : undefined;
 	let select = db
 		.selectFrom("review_item")
 		.selectAll()
 		.where("status", "=", query.status)
 		.orderBy("id", "desc")
-		.limit(query.limit + 1);
+		.limit(query.limit + 1 + (pairs?.size ?? 0));
 	if (query.excludeGoogle) select = select.where("kind", "not in", GOOGLE_REVIEW_KINDS);
 	if (query.kind === "google") select = select.where("kind", "in", GOOGLE_REVIEW_KINDS);
 	else if (query.kind !== undefined) select = select.where("kind", "=", query.kind);
 	if (query.cursor !== undefined) select = select.where("id", "<", query.cursor);
-	const rows = await select.execute();
+	let rows = await select.execute();
+	if (pairs?.size) {
+		const changed = new Set<string>();
+		const projected: ReviewItemTable[] = [];
+		for (const [row, next] of pairs) {
+			changed.add(row.id);
+			if (next.status === query.status && (query.cursor === undefined || row.id < query.cursor))
+				projected.push({ ...row, ...next });
+		}
+		rows = rows
+			.filter((row) => !changed.has(row.id))
+			.concat(projected)
+			.sort((a, b) => (a.id < b.id ? 1 : -1));
+	}
 	const page = rows.slice(0, query.limit);
 	return {
 		items: page.map(toReviewItem),
-		hasLegacyPair: page.some((row) => {
-			if (row.status !== "open" || row.kind !== "duplicate_person") return false;
-			const { data } = reviewPayloadSchemas.duplicate_person.safeParse(
-				reviewObject(row.payload_json),
-			);
-			return data?.scope === "pair" && !data.originalPersonIds;
-		}),
 		nextCursor: rows.length > query.limit ? (page.at(-1)?.id ?? null) : null,
 	};
 }
 
-export async function countOpenReviewItems(db: Queryable): Promise<Record<ReviewKind, number>> {
+export async function countOpenReviewItems(
+	db: Queryable,
+	updates?: PairUpdates,
+): Promise<Record<ReviewKind, number>> {
 	const rows = await db
 		.selectFrom("review_item")
 		.select(["kind", (eb) => eb.fn.countAll<number>().as("count")])
@@ -382,6 +396,10 @@ export async function countOpenReviewItems(db: Queryable): Promise<Record<Review
 		number
 	>;
 	for (const row of rows) counts[row.kind] = Number(row.count);
+	if (updates) {
+		for (const [row, next] of updates)
+			counts.duplicate_person += Number(next.status === "open") - Number(row.status === "open");
+	}
 	return counts;
 }
 

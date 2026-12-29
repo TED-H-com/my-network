@@ -200,7 +200,7 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 		"read",
 		"Show AI calls, tokens, limits and usage by purpose and model for a month (YYYY-MM, default current).",
 		aiUsageQuerySchema,
-		async (input) => getAiUsage(ctx, input.month),
+		async (input) => getAiUsage(ctx, input.month, scope),
 	);
 
 	tool(

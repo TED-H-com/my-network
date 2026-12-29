@@ -14,11 +14,14 @@ import type { AppEnv } from "../auth.ts";
 
 export function registerReviewRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get("/api/review", async (c) => {
+		const principal = c.get("principal");
 		const query = {
 			...reviewQuerySchema.parse(c.req.query()),
-			excludeGoogle: c.get("principal").kind === "token",
+			excludeGoogle: principal.kind === "token",
 		};
-		return c.json(reviewListSchema.parse(await listReviewWithContext(ctx.db, query, ctx.now)));
+		return c.json(
+			reviewListSchema.parse(await listReviewWithContext(ctx.db, query, ctx.now, principal.scope)),
+		);
 	});
 
 	app.post("/api/review/:id/answer", async (c) => {

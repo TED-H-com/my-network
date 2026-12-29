@@ -7,7 +7,7 @@ import { hashToken } from "./sessions.ts";
 /**
  * API tokens let another program (an AI assistant over MCP, a script, the CLI against a remote
  * server) use the contact database without the passphrase. A token is shown once, when created;
- * only its SHA-256 is stored. `read` tokens cannot change anything.
+ * only its SHA-256 is stored. A read token can update only its own last-used time.
  */
 export type TokenScope = ApiTokenTable["scope"];
 

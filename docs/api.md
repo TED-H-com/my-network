@@ -19,6 +19,7 @@ print files, blobs, card details and candidates, dashboard, storage and events. 
 - **public** requires no prior sign-in. Keep the calendar URL private. Its secret filename grants access to the feed.
 - **owner** requires the signed-in owner’s browser session. The server refuses both token scopes.
 - **read** accepts a read token, a write token or the owner’s session.
+  Requests with a read token return corrected Review pairs and counts without changing stored questions or AI usage records, and can update only the token’s last-used time.
 - **write** accepts a write token or the owner’s session.
 
 **Request conventions**
