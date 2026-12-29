@@ -60,6 +60,19 @@ export function person(
 	};
 }
 
+export function personWithTags(latin: string, count: number): PersonEdit {
+	return person(
+		{ latin },
+		{
+			tags: Array.from({ length: count }, (_, i) => ({
+				name: `Group ${i + 1}`,
+				category: "custom",
+				source: "user",
+			})),
+		},
+	);
+}
+
 /** 王大明: chairman of a company and president of an association, as one card might show. */
 export function wangDaming(): PersonEdit {
 	return person(

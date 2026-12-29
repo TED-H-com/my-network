@@ -11,6 +11,7 @@ import { fullFrameQuad, type Point } from "../../../shared/geometry.ts";
 import { CARD_SIDES, type CardSide } from "../../../shared/vocab.ts";
 import { cardsApi } from "../../data/cards.ts";
 import { joinSentences, useT } from "../../i18n/index.tsx";
+import { topDialog } from "../../ui/focus.ts";
 import {
 	Button,
 	Card,
@@ -32,7 +33,7 @@ function useCornerPlacement(image: CardImage, busy: boolean) {
 		if (selected === null) return;
 		// Cancel placement before the dialog handles Escape, even after focus moves.
 		const cancel = (event: KeyboardEvent) => {
-			if (event.key !== "Escape") return;
+			if (event.key !== "Escape" || !topDialog()?.panel.contains(frame.current)) return;
 			event.preventDefault();
 			event.stopPropagation();
 			setSelected(null);

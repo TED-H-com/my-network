@@ -28,14 +28,14 @@ import {
 } from "../../ui/index.ts";
 import { ReviewRoles } from "../people/MergeRole.tsx";
 import { laterRoleMergeLink, personUndoMessage } from "../people/Undo.tsx";
-import type { Answer } from "./answer.ts";
+import { type Answer, refreshPair } from "./answer.ts";
 import { Corrections } from "./Corrections.tsx";
 import { GoogleConflict, GoogleDeleted, GoogleMerged } from "./GoogleQuestions.tsx";
 import { GoogleUpdate } from "./GoogleUpdate.tsx";
 import { answerSubject, byCategory } from "./logic.ts";
 import { Duplicate, Faces } from "./MatchQuestions.tsx";
 import { useReviewNotice } from "./ReviewNotices.tsx";
-import { linkStyle, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
+import { DismissQuestion, linkStyle, PersonLink, Problem, Status, useOnline } from "./Shared.tsx";
 
 function Suggestions({ payload, answer }: { payload: TagSuggestionPayload; answer: Answer }) {
 	const t = useT();
@@ -165,6 +165,7 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 		case "field_uncertain":
 			return (
 				<Corrections
+					key={item.revision}
 					cardId={item.cardId}
 					fields={reviewPayloadSchemas.field_uncertain.parse(item.payload).fields}
 					id={item.personId}
@@ -174,6 +175,7 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 		case "duplicate_role":
 			return item.personId ? (
 				<RoleQuestion
+					key={item.revision}
 					id={item.personId}
 					ids={reviewPayloadSchemas.duplicate_role.parse(item.payload).identityIds}
 					answer={answer}
@@ -205,6 +207,7 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 		case "tag_suggestion":
 			return (
 				<Suggestions
+					key={item.revision}
 					payload={reviewPayloadSchemas.tag_suggestion.parse(item.payload)}
 					answer={answer}
 				/>
@@ -231,7 +234,7 @@ function useReviewAnswer(item: ReviewItem, people: ReviewList["people"], onAnswe
 	const t = useT();
 	const toast = useToast();
 	const undo = useChange(peopleApi.unmerge, (result) =>
-		toast.success(personUndoMessage(t, result), { durationMs: 12000 }),
+		toast.success((translate) => personUndoMessage(translate, result), { durationMs: 12000 }),
 	);
 	const change = useChange(
 		(answer: ReviewAnswer) => overviewApi.answer(item.id, answer),
@@ -244,19 +247,24 @@ function useReviewAnswer(item: ReviewItem, people: ReviewList["people"], onAnswe
 				item: { mergeId },
 			} = result;
 			if (merged && mergeId && keptId)
-				toast.success(<Link href={`/people/${merged}`}>{t("overview.merged")}</Link>, {
-					durationMs: 12000,
-					action: {
-						label: t("overview.undo"),
-						onClick: () => {
-							void undo.mutateAsync({ mergedId: merged, mergeId }).catch((error: Error) => {
-								const recovery = laterRoleMergeLink(t, error, keptId);
-								if (recovery) toast.error(recovery, { durationMs: 0 });
-								else toast.error(errorText(t, error));
-							});
+				toast.success(
+					(translate) => <Link href={`/people/${merged}`}>{translate("overview.merged")}</Link>,
+					{
+						durationMs: 12000,
+						action: {
+							label: (translate) => translate("overview.undo"),
+							onClick: () => {
+								void undo.mutateAsync({ mergedId: merged, mergeId }).catch((error: Error) => {
+									if (laterRoleMergeLink(t, error, keptId))
+										toast.error((translate) => laterRoleMergeLink(translate, error, keptId), {
+											durationMs: 0,
+										});
+									else toast.error((translate) => errorText(translate, error));
+								});
+							},
 						},
 					},
-				});
+				);
 		},
 	);
 	const client = useQueryClient();
@@ -275,9 +283,21 @@ function useReviewAnswer(item: ReviewItem, people: ReviewList["people"], onAnswe
 			(value.action === "merge" || value.action === "different" || value.action === "dismiss")
 		)
 			value = { ...value, personIds: payload.personIds };
+		else if (
+			value.action === "checked" ||
+			value.action === "assign_face" ||
+			value.action === "reject_face" ||
+			value.action === "accept_tags" ||
+			value.action === "title_history" ||
+			value.action === "dismiss"
+		)
+			value = { ...value, revision: item.revision };
 		void change.mutateAsync(value).catch((error: Error) => {
-			if (payload?.scope === "pair" && error instanceof ApiError && error.code === "conflict")
-				void client.invalidateQueries({ queryKey: queryKeys.review });
+			if (error instanceof ApiError && error.code === "conflict") {
+				if (payload?.scope === "pair") refreshPair(client, ...payload.personIds);
+				else if (error.reason === "review_changed")
+					void client.invalidateQueries({ queryKey: queryKeys.review });
+			}
 			remember({ name: answerSubject(item, people), error, messages });
 		});
 	}
@@ -313,28 +333,6 @@ function QuestionHeader({ item, page }: { item: ReviewItem; page: ReviewList }) 
 				</Link>
 			)}
 		</>
-	);
-}
-
-function DismissQuestion({ answer }: { answer: Answer }) {
-	const t = useT();
-	const confirm = useConfirm();
-	return (
-		<Button
-			variant="ghost"
-			size="sm"
-			onClick={async () => {
-				if (
-					await confirm({
-						title: t("overview.dismiss"),
-						description: t("overview.dismissHelp"),
-					})
-				)
-					answer({ action: "dismiss" });
-			}}
-		>
-			{t("overview.dismiss")}
-		</Button>
 	);
 }
 
@@ -381,7 +379,10 @@ export function Question({
 				) : (
 					<p>{t("overview.missing")}</p>
 				)}
-				{!isGoogleReview(item.kind) && <DismissQuestion answer={answer} />}
+				{!isGoogleReview(item.kind) &&
+					!(item.kind === "duplicate_person" && item.payload.scope === "pair") && (
+						<DismissQuestion answer={answer} />
+					)}
 			</fieldset>
 		</Card>
 	);

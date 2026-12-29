@@ -94,12 +94,16 @@ export function gapBetween(before: string, after: string): "" | " " {
 	return FULL_WIDTH_START.test(after) ? "" : gapAfter(before);
 }
 
-/** Join the pieces of text that are present, with a space only where neither side carries one. */
+/**
+ * Join the pieces of text that are present, with a space only where neither side carries one.
+ * Spaces at the edges of a piece are dropped, so a blank piece adds nothing.
+ */
 export function joinSentences(...parts: readonly (string | false | null | undefined)[]): string {
 	let text = "";
 	for (const part of parts) {
-		if (!part) continue;
-		text = text ? `${text}${gapBetween(text, part)}${part}` : part;
+		const piece = part ? part.trim() : "";
+		if (!piece) continue;
+		text = text ? `${text}${gapBetween(text, piece)}${piece}` : piece;
 	}
 	return text;
 }

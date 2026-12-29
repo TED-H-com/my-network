@@ -280,3 +280,13 @@ export function findActiveDestination(
 ): ActiveDestination | undefined {
 	return getActiveRoutes(destinations).find((entry) => matchPathPattern(entry.path, pathname));
 }
+
+/** The shell needs the destination's name before its lazy page mounts. */
+export function routeTitleKey(
+	route: ActiveDestination | undefined,
+	search: string,
+): TranslationKey {
+	if (route?.path === "/people/new" && new URLSearchParams(search).get("self") === "1")
+		return "people.createMe";
+	return route?.titleKey ?? "notFound.title";
+}

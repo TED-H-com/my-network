@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import type { TagSave, TagUpdate } from "../../shared/api.ts";
 import { matchKey } from "../../shared/bilingual.ts";
+import { PERSON_LIMITS } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { Tag, TagWithCount } from "../../shared/model.ts";
@@ -43,7 +44,10 @@ async function findByName(
 export async function ensureTag(db: Queryable, at: string, tag: TagSave): Promise<Tag> {
 	const name = validTagName(tag.name);
 	const existing = await findByName(db, tag.category, name);
-	if (existing !== undefined) return toTag(existing);
+	return existing === undefined ? insertTag(db, at, tag) : toTag(existing);
+}
+
+async function insertTag(db: Queryable, at: string, tag: TagSave): Promise<Tag> {
 	const row = tagRow(at, tag);
 	await db.insertInto("tag").values(row).execute();
 	return toTag(row);
@@ -299,6 +303,25 @@ export interface TagPeopleResult {
 	changed: string[];
 }
 
+export function tagLimitError(atLimit: number) {
+	return new AppError("conflict", `Each person can have up to ${PERSON_LIMITS.tags} tags.`, {
+		details: { reason: "tag_limit", limit: PERSON_LIMITS.tags, atLimit },
+	});
+}
+
+async function checkTagCapacity(db: Queryable, ids: readonly string[]) {
+	const full = await inChunks(ids, (part) =>
+		db
+			.selectFrom("person_tag")
+			.select("person_id")
+			.where("person_id", "in", part)
+			.groupBy("person_id")
+			.having((eb) => eb.fn.countAll(), ">=", PERSON_LIMITS.tags)
+			.execute(),
+	);
+	if (full.length) throw tagLimitError(full.length);
+}
+
 /**
  * Adds one tag to several people, or takes it off them. People who already have it (or do not
  * have it) are left as they are; merged records are refused.
@@ -320,24 +343,26 @@ export async function tagPeople(
 		throw new AppError("conflict", "One of these people was merged into another one");
 	}
 
-	const existing = action === "add" ? undefined : await findByName(db, tag.category, tag.name);
+	const name = action === "add" ? validTagName(tag.name) : tag.name.trim();
+	const existing = await findByName(db, tag.category, name);
 	if (action === "remove" && existing === undefined) {
-		return { tag: { id: "", name: tag.name.trim(), category: tag.category }, changed: [] };
+		return { tag: { id: "", name, category: tag.category }, changed: [] };
 	}
-	const target = existing === undefined ? await ensureTag(db, at, tag) : toTag(existing);
-	const holders = new Set(
-		(
-			await inChunks(ids, (part) =>
-				db
-					.selectFrom("person_tag")
-					.select("person_id")
-					.where("tag_id", "=", target.id)
-					.where("person_id", "in", part)
-					.execute(),
-			)
-		).map((row) => row.person_id),
-	);
-	const changed = ids.filter((id) => (action === "add" ? !holders.has(id) : holders.has(id)));
+	let changed = ids;
+	if (existing !== undefined) {
+		const rows = await inChunks(ids, (part) =>
+			db
+				.selectFrom("person_tag")
+				.select("person_id")
+				.where("tag_id", "=", existing.id)
+				.where("person_id", "in", part)
+				.execute(),
+		);
+		const holders = new Set(rows.map((row) => row.person_id));
+		changed = ids.filter((id) => (action === "add" ? !holders.has(id) : holders.has(id)));
+	}
+	if (action === "add") await checkTagCapacity(db, changed);
+	const target = existing === undefined ? await insertTag(db, at, tag) : toTag(existing);
 	if (changed.length === 0) return { tag: target, changed };
 
 	if (action === "add") {

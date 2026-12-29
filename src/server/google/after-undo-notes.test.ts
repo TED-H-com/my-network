@@ -320,7 +320,8 @@ it("taking a note first received after deletion keeps the edited text out of the
 	expect(await sync("receive")).toMatchObject({ changed: 1 });
 	const { payload } = await question("google_conflict");
 	expect(payload.received?.manual).toContain("notes");
-	expect(JSON.stringify(payload.received?.after)).toContain("private clinic visit on Thursdays");
+	expect(payload.received?.after.notes).toMatchObject({ added: [{ value: "…" }] });
+	expect(await reviewText()).not.toContain("private clinic visit");
 	await answer("google_conflict");
 	expect(biography()).toBe(edited);
 	expect.soft((await link(keeper)).baseline_json).not.toContain("private clinic visit");

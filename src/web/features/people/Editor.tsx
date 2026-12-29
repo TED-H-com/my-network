@@ -23,13 +23,13 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
-import { Contacts, FollowFields, Pair, RoleFields } from "./Fields.tsx";
+import { Contacts, FollowFields, Pair, RoleFields, useRowRemovalFocus } from "./Fields.tsx";
 import { changedFields, editorChecks, MAX_ROLES, newRole, snapshot, updateRole } from "./model.ts";
 import { Loading, Problem, useChange, useOnline, usePerson } from "./shared.tsx";
 
 type Props = { person: PersonDetail | null; self: boolean; close?: () => void };
-function EditorHeader({ title, back }: { title: string; back: () => void }) {
-	usePageHeader({ title, back });
+function EditorHeader({ back }: { back: () => void }) {
+	usePageHeader({ back });
 	useEffect(() => {
 		window.scrollTo(0, 0);
 	}, []);
@@ -82,7 +82,6 @@ function usePersonEditor({ person, self, close }: Props) {
 	}, []);
 	const { validation, preserveTitles } = useMemo(() => editorChecks(base.edit), [base.edit]);
 	const back = self ? "/me" : person ? `/people/${person.id}` : "/people";
-	const title = t(self && !person ? "people.createMe" : person ? "people.edit" : "people.create");
 	const save = useChange(
 		async () => {
 			try {
@@ -130,7 +129,6 @@ function usePersonEditor({ person, self, close }: Props) {
 	return {
 		person,
 		close,
-		title,
 		edit,
 		change,
 		changeRole,
@@ -258,17 +256,21 @@ const EditorRoles = memo(function EditorRoles({
 	changeRole,
 }: Pick<PersonEditor, "change" | "changeRole"> & { roles: IdentityEdit[] }) {
 	const t = useT();
+	const { add, removed } = useRowRemovalFocus(roles.length);
+	const update = useCallback(
+		(index: number, value: IdentityEdit | null) => {
+			if (value === null) removed.current = index;
+			changeRole(index, value);
+		},
+		[changeRole, removed],
+	);
 	return (
 		<>
 			{roles.map((role, index) => (
-				<RoleFields
-					key={role.id ?? `role-${index}`}
-					index={index}
-					role={role}
-					update={changeRole}
-				/>
+				<RoleFields key={role.id ?? `role-${index}`} index={index} role={role} update={update} />
 			))}
 			<Button
+				ref={add}
 				variant="secondary"
 				leadingIcon={Plus}
 				disabled={roles.length >= MAX_ROLES}
@@ -322,8 +324,11 @@ function PersonFields({ edit, change, changeRole }: FieldProps & Pick<PersonEdit
 	);
 }
 
+/** Leave room for a single-line field and its focus outline between the sticky controls. */
+const MIN_FIELD_SPACE = 64;
+
 /** The nav includes the safe area. Validation and conflict messages can resize the save bar. */
-function useEditorScrollPadding() {
+function useEditorScrollPadding(error: Error | null) {
 	const actions = useRef<HTMLDivElement>(null);
 	useLayoutEffect(() => {
 		const bar = actions.current;
@@ -337,33 +342,46 @@ function useEditorScrollPadding() {
 				...Array.from(headers, (header) => header.getBoundingClientRect().height),
 			);
 			const bottom = nav?.getBoundingClientRect().height ?? 0;
+			const height = bar.getBoundingClientRect().height;
+			const viewport = window.visualViewport?.height ?? window.innerHeight;
+			const sticky = viewport - top - bottom - height >= MIN_FIELD_SPACE;
+			// When the actions scroll with the form, only the navigation covers fields below.
+			bar.style.position = sticky ? "" : "static";
 			style.setProperty("--editor-header", `${top}px`);
 			style.setProperty("--editor-nav", `${bottom}px`);
-			style.setProperty("--editor-actions", `${bar.getBoundingClientRect().height}px`);
+			style.setProperty("--editor-actions", `${sticky ? height : 0}px`);
 			const field = document.activeElement;
-			if (field && bar.closest("form")?.contains(field) && !bar.contains(field))
+			if (field && bar.closest("form")?.contains(field) && (!sticky || !bar.contains(field)))
 				field.scrollIntoView({ block: "nearest" });
+			return sticky;
 		};
 		const observer = new ResizeObserver(measure);
 		for (const element of [bar, nav, ...headers]) {
 			if (element) observer.observe(element, { box: "border-box" });
 		}
-		measure();
+		window.addEventListener("resize", measure);
+		window.visualViewport?.addEventListener("resize", measure);
+		const sticky = measure();
+		// Disabling Save can leave focus on the body. Show a newly inline error in that case.
+		if (error && !sticky && document.activeElement === document.body)
+			bar.scrollIntoView({ block: "start" });
 		return () => {
 			observer.disconnect();
+			window.removeEventListener("resize", measure);
+			window.visualViewport?.removeEventListener("resize", measure);
 			style.removeProperty("--editor-header");
 			style.removeProperty("--editor-nav");
 			style.removeProperty("--editor-actions");
 		};
-	}, []);
+	}, [error]);
 	return actions;
 }
 
 function Form(props: Props) {
 	const t = useT();
 	const editor = usePersonEditor(props);
-	const actions = useEditorScrollPadding();
-	const { edit, change, save, title, cancel, problem, online, latest, close } = editor;
+	const actions = useEditorScrollPadding(editor.save.error);
+	const { edit, change, save, cancel, problem, online, latest, close } = editor;
 	const form = (
 		<form
 			className="mx-auto max-w-3xl space-y-4 [overflow-wrap:anywhere]"
@@ -372,7 +390,7 @@ function Form(props: Props) {
 				if (!problem && !save.isPending && online && !latest) save.mutate(undefined);
 			}}
 		>
-			{!close && <EditorHeader title={title} back={cancel} />}
+			{!close && <EditorHeader back={cancel} />}
 			<fieldset disabled={save.isPending} className="min-w-0 space-y-4">
 				{close ? (
 					<FollowFields edit={edit} change={change} />

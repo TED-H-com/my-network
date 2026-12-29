@@ -1,8 +1,9 @@
+import type { Page } from "@playwright/test";
 import { renderTestCard } from "../helpers/images.ts";
 import { identity, person } from "../helpers/people.ts";
-import { liveRecords, measure, recordLiveRegions } from "./support/a11y.ts";
+import { liveRecords, measure, recordLiveRegions, setUiLanguage } from "./support/a11y.ts";
 import { addPerson, settle } from "./support/a11y-seed.ts";
-import { expect, test } from "./support/fixtures.ts";
+import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
 
 /**
  * Status messages, motion and hover. Live regions are recorded with a MutationObserver from the
@@ -21,6 +22,283 @@ test("the toast region and the duplicate-scan status exist before their messages
 		"polite",
 	);
 	await expect(page.locator("p[role=status]")).toHaveCount(1);
+});
+
+test("the first notice is added to the notice region that was already on the page", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	await setUiLanguage(page, "en");
+	await page.goto("/settings?section=tokens");
+	await page.getByRole("textbox", { name: /Token name/ }).fill("Region");
+	await page.getByRole("button", { name: "Create token", exact: true }).click();
+	const copy = page.getByRole("button", { name: "Copy New token", exact: true });
+	await expect(copy).toBeVisible();
+	const region = page.getByRole("region", { name: "Notifications" });
+	await expect(region).toBeEmpty();
+	// A region rendered together with its first message may not announce it.
+	await region.evaluate((node) => node.setAttribute("data-before-notice", ""));
+	await copy.click();
+	await expect(region.getByRole("status").filter({ hasText: "Copied" })).toBeVisible();
+	await expect(region).toHaveAttribute("data-before-notice", "");
+});
+
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const notices = (page: Page) => page.locator("section[aria-live=polite]");
+
+async function prepareCopy(page: Page) {
+	await page.context().grantPermissions(["clipboard-write", "clipboard-read"]);
+	await setUiLanguage(page, "en");
+	await page.clock.install();
+	await page.goto("/settings?section=tokens");
+	await page.getByRole("textbox", { name: /Token name/ }).fill("Keyboard");
+	await button(page, "Create token").press("Enter");
+	const copy = button(page, "Copy New token");
+	await expect(copy).toBeVisible();
+	await page.mouse.move(0, 0);
+	return async () => {
+		await copy.press("Enter");
+		const notice = notices(page).getByRole("status").filter({ hasText: "Copied" });
+		await expect(notice).toBeVisible();
+		return notice;
+	};
+}
+
+test("a focused notice resumes with its remaining time after sign-in", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	const other = await context.newPage();
+	await other.goto("/people/new");
+	await other.getByLabel("暱稱").fill("Draft");
+	const copy = await prepareCopy(page);
+	const notice = await copy();
+	await expect(notice).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(2000);
+	const close = notice.getByRole("button");
+	await close.focus();
+	await page.clock.fastForward(8000);
+	await expect(close).toBeFocused();
+	await context.clearCookies();
+	await button(other, "儲存").press("Enter");
+	await expect(page).toHaveURL(/login/);
+	await page.clock.fastForward(10000);
+	await page
+		.getByRole("main")
+		.getByLabel(/^Passphrase/)
+		.fill(PASSPHRASE);
+	await button(page, "Sign in").press("Enter");
+	await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+	await page.clock.fastForward(500);
+	await expect(notice).toBeVisible();
+	await page.clock.fastForward(2600);
+	await expect(notice).toHaveCount(0, { timeout: 600 });
+});
+
+// The upload receiver gets one broadcast per card from the sending tab.
+async function reportUploads(page: Page, count: number, deleted = false) {
+	await page.evaluate(
+		({ total, deleted }) => {
+			const channel = new BroadcastChannel("my-network-uploads");
+			for (let i = 0; i < total; i++)
+				channel.postMessage({
+					key: crypto.randomUUID(),
+					id: deleted ? null : crypto.randomUUID(),
+					deleted,
+				});
+			channel.close();
+		},
+		{ total: count, deleted },
+	);
+}
+
+function reportDeletions(page: Page, count: number) {
+	return reportUploads(page, count, true);
+}
+
+async function prepareUploads(page: Page) {
+	await setUiLanguage(page, "en");
+	await page.clock.install();
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await page.goto("/people");
+	await expect(page.getByRole("searchbox")).toBeVisible();
+	await settle(page);
+	await page.mouse.move(0, 0);
+	return notices(page).getByRole("status");
+}
+
+test("a sheet pauses both existing and incoming upload notices until it closes", async ({
+	page,
+	installation: _installation,
+}) => {
+	const rows = await prepareUploads(page);
+	await reportUploads(page, 1);
+	await expect(rows).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(2000);
+	await button(page, "Filters").press("Enter");
+	const panel = page.getByRole("dialog");
+	await expect(panel.locator(":focus")).toHaveCount(1);
+	await reportUploads(page, 1);
+	await expect(rows).toHaveText(["Card uploaded", "Card uploaded"]);
+	// Intersection alone still reports a fully visible row behind the sheet.
+	await expect(rows.last()).toBeInViewport({ ratio: 1 });
+	await settle(page);
+	await page.clock.fastForward(6000);
+	await page.keyboard.press("Escape");
+	await expect(panel).toHaveCount(0);
+	await expect(rows).toHaveCount(2, { timeout: 1000 });
+	await expect(rows.last()).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(1000);
+	await expect(rows).toHaveCount(2);
+	await page.clock.fastForward(2100);
+	await expect(rows).toHaveCount(1, { timeout: 1000 });
+	await page.clock.fastForward(2000);
+	await expect(rows).toHaveCount(0);
+});
+
+test("a new notice leaves the focused Close button in view until focus leaves the stack", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.setViewportSize({ width: 320, height: 320 });
+	await recordLiveRegions(page);
+	const rows = await prepareUploads(page);
+	// Hold the notice timers: a closing notice would scroll the arrival into view by itself.
+	await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+	await reportUploads(page, 3);
+	await expect(rows).toHaveCount(3);
+	const close = rows.first().getByRole("button");
+	await close.focus();
+	await expect(close).toBeInViewport({ ratio: 1 });
+	await reportDeletions(page, 1);
+	await expect(rows).toHaveCount(4);
+	await expect(close).toBeFocused();
+	await expect(close).toBeInViewport({ ratio: 1, timeout: 1000 });
+	expect(
+		(await liveRecords(page)).some(
+			(record) =>
+				record.kind === "changed" &&
+				record.live === "polite" &&
+				record.text.includes("already been deleted"),
+		),
+	).toBe(true);
+	await expect(rows.last()).not.toBeInViewport({ ratio: 1 });
+	await page.getByRole("searchbox").focus();
+	await expect(rows.last()).toBeInViewport({ ratio: 1 });
+});
+
+test("a hovered notice delays scrolling and the clipped arrival keeps its full time", async ({
+	page,
+	installation: _installation,
+}) => {
+	const rows = await prepareUploads(page);
+	await notices(page).evaluate((stack) => {
+		stack.style.maxHeight = "64px";
+	});
+	await reportDeletions(page, 1);
+	const close = rows.first().getByRole("button");
+	await close.hover();
+	await reportUploads(page, 1);
+	await expect(rows).toHaveCount(2);
+	await expect(close).toBeInViewport({ ratio: 1, timeout: 1000 });
+	const arrival = rows.filter({ hasText: "Card uploaded" });
+	await expect(arrival).not.toBeInViewport();
+	await page.clock.fastForward(6000);
+	await expect(arrival).toHaveCount(1);
+	await page.mouse.move(0, 0);
+	await expect(arrival).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(3000);
+	await expect(arrival).toHaveCount(1);
+	await page.clock.fastForward(2000);
+	await expect(arrival).toHaveCount(0);
+});
+
+test("repeated deletion notices update one count and leave new feedback visible", async ({
+	page,
+	installation: _installation,
+}) => {
+	await recordLiveRegions(page);
+	const copy = await prepareCopy(page);
+	const rows = notices(page).getByRole("status");
+	await reportDeletions(page, 1);
+	await expect(rows).toContainText("already been deleted");
+	const single = await rows.innerText();
+	const close = rows.getByRole("button");
+	await close.focus();
+	await reportDeletions(page, 17);
+	await expect(rows).toHaveText([/\b18\b/], { timeout: 2000 });
+	await expect(close).toBeFocused();
+	const updates = (await liveRecords(page)).filter(
+		(record) => record.kind === "changed" && record.text.includes("already been deleted"),
+	);
+	const messages = updates.map((record) => record.text);
+	expect(new Set(messages).size).toBe(messages.length);
+	expect(messages.at(-1)).toContain("18");
+	await page.clock.fastForward(30000);
+	const notice = await copy();
+	await expect(notice).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(5000);
+	await expect(notice).toHaveCount(0);
+	await expect(rows).toHaveCount(1);
+	await close.press("Enter");
+	await reportDeletions(page, 1);
+	await expect(rows).toHaveText(single);
+});
+
+test("a new notice scrolls into view and pauses while the stack hides it", async ({
+	page,
+	installation: _installation,
+}) => {
+	const copy = await prepareCopy(page);
+	// Leave room for one row, as in a crowded stack of persistent recovery links.
+	await notices(page).evaluate((stack) => {
+		stack.style.maxHeight = "64px";
+	});
+	await reportDeletions(page, 1);
+	await expect(notices(page)).toContainText("already been deleted");
+	const notice = await copy();
+	await expect(notice).toBeInViewport({ ratio: 1, timeout: 1500 });
+	await page.clock.fastForward(2000);
+	await notices(page).evaluate((stack) => {
+		stack.scrollTop = 0;
+	});
+	await expect(notice).not.toBeInViewport();
+	await page.clock.fastForward(8000);
+	await expect(notice).toHaveCount(1);
+	await notice.scrollIntoViewIfNeeded();
+	await expect(notice).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(500);
+	await expect(notice).toBeVisible();
+	await page.clock.fastForward(2600);
+	await expect(notice).toHaveCount(0, { timeout: 600 });
+});
+
+test("a retained notice follows the page language without replacing the live region", async ({
+	page,
+	installation: _installation,
+}, info) => {
+	await recordLiveRegions(page);
+	const copy = await prepareCopy(page);
+	const region = notices(page);
+	await expect(region).toBeEmpty();
+	await region.evaluate((node) => node.setAttribute("data-before-copy", "true"));
+	await copy();
+	await expect(region).toHaveAttribute("data-before-copy", "true");
+	const changes = (await liveRecords(page)).filter(
+		(record) => record.role === "section" && record.text === "Copied",
+	);
+	expect(changes.map((record) => record.kind)).toEqual(["changed"]);
+	if (info.project.name === "phone") {
+		await button(page, "More").press("Enter");
+		await page.getByRole("dialog").getByText("繁體中文").click();
+		await page.keyboard.press("Escape");
+	} else await page.getByRole("complementary").getByText("繁體中文").click();
+	await expect(page.locator("html")).toHaveAttribute("lang", "zh-Hant-TW");
+	await expect(region.getByRole("button")).toHaveAccessibleName("關閉");
+	await expect(region.getByRole("status")).toHaveText("已複製", { timeout: 1000 });
 });
 
 test("going offline is announced through a live region that was already on the page", async ({

@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
-import { person } from "../../../../test/helpers/people.ts";
+import { person, personWithTags } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import { personDetailSchema } from "../../../shared/model.ts";
 import { reviewSubject } from "../../../shared/review.ts";
 import { reviewAnswerResultSchema, reviewListSchema } from "../../../shared/review-answer.ts";
 import { createApiToken } from "../../auth/tokens.ts";
-import { savePerson } from "../../domain/people.ts";
+import { mergePeople, undoMergePeople } from "../../domain/merge.ts";
+import { getPerson, savePerson } from "../../domain/people.ts";
 import { closeReviewItems, openReviewItem } from "../../domain/review.ts";
 
 describe("review over HTTP", () => {
@@ -45,6 +46,97 @@ describe("review over HTTP", () => {
 			method: "POST",
 			body: JSON.stringify(body),
 		});
+
+	it("refuses a tag acceptance for the listed keeper after undo changes the recipient", async () => {
+		const { ctx } = runtime;
+		const { id, itemId } = await ask("Ana");
+		const keeper = await savePerson(
+			ctx,
+			null,
+			{ edit: person({ latin: "Ben" }), baseUpdatedAt: null },
+			"owner",
+		);
+		await mergePeople(ctx, keeper.id, id, "owner");
+		const [shown] = (await list("")).items;
+		expect.assert(shown);
+		expect(shown.personId).toBe(keeper.id);
+		await undoMergePeople(ctx, id, "owner");
+		const response = await answer(itemId, {
+			action: "accept_tags",
+			tags,
+			revision: shown.revision,
+		});
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			error: { code: "conflict", details: { reason: "review_changed" } },
+		});
+		expect(await ctx.db.selectFrom("person_tag").selectAll().execute()).toEqual([]);
+		const [current] = (await list("")).items;
+		expect(current).toMatchObject({ id: itemId, personId: id });
+		expect(current?.revision).not.toBe(shown.revision);
+		// Older clients still answer the current question.
+		const legacy = await answer(itemId, { action: "accept_tags", tags });
+		expect(await legacy.json()).toMatchObject({ personId: id, item: { status: "resolved" } });
+	});
+
+	it("keeps the question open when accepting three suggestions at 199 tags", async () => {
+		const { ctx } = runtime;
+		const edit = personWithTags("Ana", 199);
+		const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const offered = ["Optics", "Energy", "Transport"].map((name) => ({
+			name,
+			category: "industry" as const,
+		}));
+		const itemId = await openReviewItem(ctx.db, ctx.now().toISOString(), {
+			kind: "tag_suggestion",
+			personId: saved.id,
+			subjectKey: reviewSubject.tagSuggestion(saved.id),
+			payload: { tags: offered },
+		});
+		const [shown] = (await list("")).items;
+		expect.assert(shown && shown.id === itemId);
+		const body = { action: "accept_tags", tags: offered, revision: shown.revision };
+		const history = () => ctx.db.selectFrom("change_log").select("id").orderBy("id").execute();
+		const before = await history();
+		const response = await answer(shown.id, body);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			error: { code: "conflict", details: { reason: "tag_limit", limit: 200, atLimit: 1 } },
+		});
+		expect(await getPerson(ctx.db, saved.id)).toEqual(saved);
+		expect(
+			await ctx.db.selectFrom("tag").select("id").where("category", "=", "industry").execute(),
+		).toEqual([]);
+		expect(await history()).toEqual(before);
+		expect((await list("")).items).toEqual([shown]);
+		const retry = await answer(shown.id, { ...body, tags: offered.slice(0, 1) });
+		expect(await retry.json()).toMatchObject({ item: { status: "resolved" } });
+		expect((await getPerson(ctx.db, saved.id)).tags).toHaveLength(200);
+	});
+
+	it("keeps a revision across identical suggestions and replaces it on answer", async () => {
+		const { ctx } = runtime;
+		const { id, itemId } = await ask("Ana");
+		const [shown] = (await list("")).items;
+		expect.assert(shown);
+		expect(shown.revision).toEqual(expect.any(String));
+		await openReviewItem(ctx.db, ctx.now().toISOString(), {
+			kind: "tag_suggestion",
+			personId: id,
+			subjectKey: reviewSubject.tagSuggestion(id),
+			payload: { tags: [...tags] },
+		});
+		expect((await list("")).items[0]?.revision).toBe(shown.revision);
+		const body = { action: "accept_tags", tags, revision: shown.revision };
+		const response = await answer(itemId, body);
+		expect(response.status).toBe(200);
+		const { item } = reviewAnswerResultSchema.parse(await response.json());
+		expect(item.revision).not.toBe(shown.revision);
+		expect((await list("status=resolved")).items[0]?.revision).toBe(item.revision);
+		expect(await (await answer(itemId, body)).json()).toMatchObject({
+			error: { code: "conflict", details: { reason: "review_changed" } },
+		});
+	});
 
 	it("checks the two listed IDs before accepting a duplicate answer", async () => {
 		const { ctx } = runtime;

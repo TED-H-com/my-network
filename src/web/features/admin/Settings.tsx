@@ -11,7 +11,7 @@ import {
 	ShieldCheck,
 	Sparkles,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearch } from "wouter";
 import {
 	type AiSettingsView,
@@ -31,6 +31,7 @@ import { admin } from "../../data/admin.ts";
 import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { languageOptions, toHtmlLang, useLanguage, useT } from "../../i18n/index.tsx";
+import { hasOpenDialog } from "../../ui/focus.ts";
 import {
 	Avatar,
 	Badge,
@@ -796,14 +797,24 @@ export default function Settings() {
 		media.addEventListener("change", update);
 		return () => media.removeEventListener("change", update);
 	}, []);
-	const active = sections.find(([key]) => key === current);
+	const active = sections.find(([key]) => key === current)?.[0];
+	const previousSection = useRef(active);
 	const detail = !desktop && !!active;
 	usePageHeader({ title: t("nav.settings"), back: detail ? "/settings" : false });
-	useEffect(() => {
+	useLayoutEffect(() => {
+		const previous = previousSection.current;
+		previousSection.current = active;
+		if (hasOpenDialog()) return;
 		if (usage) document.getElementById("usage")?.scrollIntoView();
-		else if (desktop && current) document.getElementById(current)?.scrollIntoView();
-		else window.scrollTo(0, 0);
-	}, [current, desktop, usage]);
+		else if (desktop && active) document.getElementById(active)?.scrollIntoView();
+		else if (!desktop && previous && !active) {
+			document.querySelector<HTMLAnchorElement>(`a[href="/settings?section=${previous}"]`)?.focus();
+		} else {
+			window.scrollTo(0, 0);
+			if (!desktop && active && previous !== active)
+				document.getElementById(active)?.querySelector("h2")?.focus({ preventScroll: true });
+		}
+	}, [active, desktop, usage]);
 	const logout = useAction(admin.logout, "session");
 	const confirm = useConfirm();
 	const online = useOnline();
@@ -818,7 +829,7 @@ export default function Settings() {
 								title={<span className="whitespace-normal">{t(`admin.${key}`)}</span>}
 								href={`/settings?section=${key}`}
 								onClick={() => {
-									if (!desktop) return;
+									if (!desktop || hasOpenDialog()) return;
 									const panel = document.getElementById(key);
 									panel?.scrollIntoView();
 									panel?.querySelector("h2")?.focus({ preventScroll: true });

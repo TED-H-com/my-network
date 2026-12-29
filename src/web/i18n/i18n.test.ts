@@ -195,6 +195,22 @@ describe("joining sentences", () => {
 		expect(joinSentences()).toBe("");
 	});
 
+	it("drops the spaces at the edges of each piece, so a blank piece adds nothing", () => {
+		for (const parts of [
+			["One. ", "Two."],
+			["One.", " Two."],
+			["One. ", " Two."],
+			["One.", " ", "Two."],
+			[" ", "One.", "\t", "Two.", " "],
+		])
+			expect(joinSentences(...parts), JSON.stringify(parts)).toBe("One. Two.");
+		expect(joinSentences("甲。 ", "乙")).toBe("甲。乙");
+		expect(joinSentences("甲", " （乙）")).toBe("甲（乙）");
+		expect(joinSentences(" ", "\u3000")).toBe("");
+		// Spaces inside a piece are the owner's.
+		expect(joinSentences("North  Manager ", "(Past role)")).toBe("North  Manager (Past role)");
+	});
+
 	it("knows each full-width closing mark and nothing else", () => {
 		for (const mark of "。，、；：？！」』）】〕》〉") expect(gapAfter(`字${mark}`), mark).toBe("");
 		for (const end of ["字", "AI", "10%", ".", ":", ")", "」 ", "Ａ"])

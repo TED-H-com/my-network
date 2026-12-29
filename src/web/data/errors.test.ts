@@ -25,6 +25,18 @@ it.each([...ERROR_CODES, "network", "unexpected_reply"] as const)(
 	},
 );
 
+it("explains the tag limit and affected contact count in both languages", () => {
+	const failure = (atLimit: number) =>
+		new ApiError("conflict", diagnostic, 409, { reason: "tag_limit", limit: 200, atLimit });
+	expect(errorText(zh, failure(1))).toContain("一位聯絡人的標籤會超過 200 個");
+	expect(errorText(en, failure(1))).toContain("One contact would exceed the limit of 200 tags");
+	// Card confirmation uses the same refusal, so the text must not claim anything else was saved.
+	expect(errorText(en, failure(1))).toMatch(/^Nothing was saved\./);
+	expect(errorText(zh, failure(1))).toMatch(/^這次未儲存任何變更/);
+	expect(errorText(zh, failure(3))).toContain("3 位聯絡人的標籤會超過每人 200 個");
+	expect(errorText(en, failure(3))).toContain("3 contacts would exceed the limit of 200 tags");
+});
+
 it("uses actionable reasons in both languages, including stored background failures", () => {
 	const keys: Record<string, TranslationKey> = {
 		google_email: "admin.googleEmailScope",

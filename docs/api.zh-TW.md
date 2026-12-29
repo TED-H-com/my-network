@@ -2,36 +2,56 @@
 
 [English](api.md)
 
-將下列路徑接在伺服器的基本網址（預設為 `http://127.0.0.1:8787`）後面，並將 `:id` 等參數換成實際值。
-使用 API 權杖時，請帶上 `Authorization: Bearer <token>` 標頭。若同時帶有登入 cookie，伺服器會以權杖為準。
-透過瀏覽器工作階段變更資料、登出或送出需要登入的 POST 請求時，請求必須來自同一來源。
+將路徑接在伺服器的基本網址（預設 `http://127.0.0.1:8787`）後面，並將 `:id` 等路徑參數換成實際值。
+使用權杖時請附上 `Authorization: Bearer <token>`。需要登入的端點和 `GET /api/session` 都優先採用
+`Authorization` 標頭，即使憑證無效也不會改用工作階段 Cookie。
 
-資料記錄的 ID 請使用 API 回傳的小寫 UUIDv7。查詢時，其他格式一律視為找不到該筆資料。
-可指定新 ID 的欄位、儲存的選項、匯入決定和以 ID 分頁的游標若格式錯誤，會回傳 400。
-瀏覽器工作階段 ID 則由 64 個小寫十六進位字元組成。
+透過工作階段變更資料或送出需要登入的 POST 時，`Sec-Fetch-Site` 須為 `same-origin` 或 `none`。
+若未附此標頭，`Origin` 須指向伺服器認得的主機。使用權杖驗證時會略過這項檢查。
+公開的登出端點直接讀取工作階段 Cookie，只要有這個 Cookie，即使你也附上權杖，仍會檢查請求來源。登出成功會清除工作階段 Cookie。
 
-下載備份、匯出資料（含單筆 vCard 與行事曆訂閱）、列印檔案、名片影像與其他儲存檔案，以及查詢名片詳情、
-可能相符的聯絡人、總覽、儲存空間與事件時，若 GET 或 HEAD 請求的 `Sec-Fetch-Site` 為 `cross-site` 或
-`same-site`，伺服器會回傳 403 `cross_site`。標頭為 `same-origin`、`none` 或未附此標頭時可通過這項檢查。
+用 GET 或 HEAD 下載備份、匯出資料（含單筆 vCard 與行事曆訂閱）、列印檔案或儲存的檔案，或查詢名片詳情、可能相符的聯絡人、
+總覽、儲存空間與事件時，若 `Sec-Fetch-Site` 為 `cross-site` 或 `same-site`，會回傳 403 `forbidden`，`error.details.reason` 為 `cross_site`。
+標頭為 `same-origin`、`none` 或未附此標頭時可通過這項檢查。需要登入的端點會先驗證身分，因此你可能先收到 401。
 
 - **public** 不必事先登入。持有行事曆訂閱網址中的私密檔名即可讀取提醒，請妥善保管網址。
 - **owner** 僅限擁有者已登入的瀏覽器工作階段，兩種 API 權杖都無法使用。
 - **read** 可使用唯讀權杖、可寫入權杖或擁有者的工作階段。
 - **write** 可使用可寫入權杖或擁有者的工作階段。
 
-應用程式會以 JSON 回傳錯誤，例如
-`{"error":{"code":"unauthorized","message":"Sign in to continue","details":{"reason":"login_required"}}}`。
-`details` 欄位不一定會出現。403 的原因可能是 `read_only_token`、`session_required` 或 `cross_site`。
+**請求格式**
 
+除非另有說明，請用 JSON。`?` 表示選填。若本文欄位皆可省略，請傳 `{}`，除非端點允許省略本文。未列出輸入欄位的端點只需依表中的路徑與權限呼叫。
+
+- 紀錄 ID 請用小寫 UUIDv7。一般查詢的 ID 格式錯誤時回傳 404。瀏覽器工作階段 ID 為 64 個小寫十六進位字元。
+- 聯絡人編輯內容、儲存的草稿、Google 標籤選項、匯入決定和以 ID 分頁的游標若有格式錯誤的 ID，會回傳 400。匯出或列印的 ID 清單含空白項目也會回傳 400。
+- 通過格式驗證後，若聯絡人的 `tagIds`、`organizationId` 或名片的 `personId` 無效，會回傳空白頁面。匯出會略過格式錯誤的 ID，列印掃描名片時，ID 格式錯誤或找不到名片則回傳 404。
+- 合併或復原身分時身分 ID 已失效、非空白的 `mergeId` 無效（`stale_merge`）、`base.introducerPersonId` 無效或要移除的人臉已不在未比對清單中，都會回傳 409。新填的介紹人 ID 無效則回傳 400。
+- 聯絡人、組織、名片及待確認清單可帶 `limit?`（1–200，預設 50）和 `cursor?`。下一頁傳入 `nextCursor`，直到回傳 null。聯絡人與組織用 1–9 位十進位數字表示偏移量，名片與待確認清單用 UUIDv7。
+
+**回應**
+
+成功時預設回傳 200。應用程式會以 JSON 回傳錯誤，例如
+`{"error":{"code":"unauthorized","message":"Sign in to continue","details":{"reason":"login_required"}}}`。
+`details` 不一定會出現。收到 403 `forbidden` 時，請查看 `error.details.reason`，可能是 `cross_site`（來源不符）、`read_only_token`（需要寫入權限）或 `session_required`（需要擁有者的工作階段）。
+
+- 201 回傳新增的資源或結果。使用相同 `clientKey` 重送相同聯絡人回傳 201，重送名片上傳請求回傳 200。
+- 202 表示已接受背景作業。待讀取名片及標籤建議排入佇列後回傳 200。MCP 通知也使用 202。
+- 204 沒有本文。Google 授權重新導向用 302。檔案的 `ETag`（含引號）相符時回傳 304。
 - 400 `bad_request`、401 `unauthorized`、403 `forbidden`、404 `not_found`、409 `conflict` 或 `not_configured`
 - 413 `payload_too_large`、415 `unsupported_media`、429 `rate_limited` 或 `quota_exceeded`
 - 500 `internal`、502 `upstream_failed`、503 `busy`、504 `upstream_timeout`
+- 400 格式驗證錯誤的 `details.issues` 會列出 `path` 和 `message`。收到 409 時，重試前請先查看錯誤代碼及可能附上的原因。
+- 已通過授權的 MCP GET 或 DELETE 會收到 405，附有 `Allow: POST`。
+- 413 可能附上 `details.maxBytes`。公開的 POST 上限為 16 KiB。一般請求（含 MCP）的本文上限由 `MYNETWORK_MAX_UPLOAD_MB` 設定（預設 25 MiB）。MCP 另有傳輸層限制。備份上傳有獨立的上限。
+- 415 表示不支援該媒體類型。名片影像、照片及匯入檔案請用 `multipart/form-data` 上傳。
+- 429 `rate_limited` 和 503 `busy` 的 `details.retryAfterSeconds` 為數字時會附上 `Retry-After`。收到 `quota_exceeded` 時請勿依賴此標頭。
+- 中止 AI 搜尋、單一聯絡人的標籤建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
 
-Google 聯絡人操作可能回傳 503 `busy`，此時若 `details.reason` 為 `google_busy`，請等傳送完成後再試。若已用完重試次數，Google 狀態會包含 `last.reason` 和 `last.message`。
-Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄位。`mine` 顯示預計寫入的內容。
+Google 聯絡人操作可能回傳 503 `busy`，此時若 `details.reason` 為 `google_busy`，請等目前的作業完成後再試。若傳送因忙碌而用完重試次數，Google 狀態會包含 `last.reason` 和 `last.message`。
+Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩邊都可能列出未變更的值，方便辨認項目。刪除聯絡人後，部分內容可能以 `…` 隱藏。回答時請直接使用問題中的 `etag` 和 `hash`。
 
 請參閱[請求與回應格式](../src/shared/api.ts)和[錯誤代碼](../src/shared/errors.ts)。
-`GET /api/events` 透過伺服器傳送事件（SSE）提供通知，異動後的資料需另行查詢。
 `POST /api/mcp` 的設定方式與各工具所需的權限請見 [API 與 MCP](../README.md#api-與-mcp)。
 
 ## 工作階段與裝置
@@ -51,15 +71,26 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | POST | `/api/tokens/:id/revoke` | owner | 撤銷權杖並保留清單紀錄。 |
 | DELETE | `/api/tokens/:id` | owner | 從清單移除已撤銷的權杖。 |
 
+**請求**
+
+- `GET /api/session`、設定及登入都會回傳 `authenticated`、`setupRequired`、`loginMethod`、`passphraseMinLength`、`via` 和 `scope`。
+- 初次設定傳 `{code, passphrase}`（`code` 去除頭尾空白後為 1–64 個字元）。登入傳 `{passphrase, email?}`。使用 Supabase 時，請填 `email`（去除頭尾空白後最多 320 個字元），並把密碼填入 `passphrase`。
+- 兩者成功時都會設定工作階段 Cookie。只有未附 `Authorization` 標頭時，伺服器才會另發經簽署的裝置 Cookie，讓這個瀏覽器有獨立的登入失敗次數上限。
+- 變更通行密語傳 `{current, next}`（204）。各密碼或通行密語欄位限 1–2,000 個字元。本機新通行密語經 NFKC 正規化後須至少 10 個字元，且以 UTF-8 編碼後不得超過 1,024 位元組。
+- 請查看 `error.details.reason`。401 可能是 `invalid_setup_code` 或 `invalid_credentials`，403 可能是 `wrong_passphrase`。
+- 409 `not_configured` 可能是 `setup_required` 或 `supabase_login`。重複設定會回傳 409 `conflict`，原因為 `already_set_up`。
+- `POST /api/tokens` 傳 `{name, scope}`（名稱去除頭尾空白後為 1–80 個字元，權限為 `read` 或 `write`）。請保存 201 回應中的 `token`。尚未撤銷就刪除權杖會收到 409。
+- 登出（204）、`revoke-others`（回傳 `ended`）、撤銷權杖（回傳權杖紀錄）、刪除工作階段或權杖（204）都不需本文。
+
 ## 聯絡人
 
-編輯聯絡人或組織時，請將載入時的 `updatedAt` 當作 `baseUpdatedAt` 送出。共用標籤或組織的變更也可能更新聯絡人的版本。
-若收到 409 `conflict`，請保留草稿，重新用 GET 取得最新資料並比對後再儲存。
+儲存聯絡人與組織時須傳 `baseUpdatedAt`，省略會收到 400。新增時填 `null`。PUT 請傳載入時的 `updatedAt`，明確填 `null` 可略過時間戳記比對。
+共用標籤或組織的變更也可能更新聯絡人的版本。版本過期時會回傳 409，`details.updatedAt` 是目前的時間戳記。請保留草稿，重新用 GET 取得最新資料並比對。
 
 合併聯絡人、組織或身分時，回應會包含 `keptId`、`mergedId` 和這次合併專屬的 `mergeId`。復原時，
 請將被合併的 `mergedId` 放在 unmerge 路徑中，並在 JSON 本文送出當時取得的 `mergeId`。
-若對應到另一次合併，即使是同一對紀錄，伺服器也會回傳 409 `conflict`。
-用被合併的聯絡人或組織 ID 查詢詳情時，回應會包含 `mergeId`。在待確認項目中合併重複聯絡人時，請讀取 `item.mergeId`。
+伺服器比對 `mergeId` 時，若發現是另一次合併，即使是同一對紀錄，也會回傳 409 `conflict`，原因為 `stale_merge`。復原身分合併時，若 `baseUpdatedAt` 已過期，可能先收到 409 和 `details.updatedAt`。
+用被合併的聯絡人或組織 ID 查詢詳情時，若仍有合併紀錄，回應會包含 `mergeId`。在待確認項目中合併重複聯絡人時，請讀取 `item.mergeId`。
 
 例如，復原聯絡人合併時，請向 `/api/people/<mergedId>/unmerge` POST `{"mergeId":"<mergeId>"}`。組織也使用相同的本文。
 合併與復原身分還需要聯絡人的 `baseUpdatedAt`，復原時請送出 `{"baseUpdatedAt":"<updatedAt>","mergeId":"<mergeId>"}`。
@@ -94,6 +125,29 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | POST | `/api/people/duplicates/scan/:id/cancel` | write | 取消重複聯絡人掃描。 |
 | POST | `/api/people/:id/tag-suggestions` | write | 請 AI 為一位聯絡人建議標籤，供擁有者確認。 |
 
+**請求**
+
+- `GET /api/people` 的篩選條件皆可省略。可用 `q`（最多 200 個字元，取前 12 個不重複的詞）、`organizationId`、以逗號分隔的 `tagIds`（須全部符合，最多 50 個）或 `orgKinds`（最多 8 種[類型](../src/shared/vocab.ts)）。
+- `any` 須符合每一組關鍵字，以逗號分隔各組（最多 8 組）。組內任一詞符合即可，請用垂直線（`%7C`）分隔，每組最多 8 個詞，每詞最多 80 個字元。
+- `status`（active、archived）、`self`（exclude、include、only）、`followup`（any、due、scheduled）、`face`（any、with、without）及 `sort`（name、recent、last_contacted、followup）都預設為第一項。
+- 日期格式為 `YYYY-MM-DD`。已確認名片的收件日期（`receivedFrom` 到 `receivedTo`）和最後聯絡日期（`contactedFrom` 到 `contactedTo`）都包含起訖日。`notContactedSince` 會找出沒有聯絡日期或最後聯絡日期早於指定日期的聯絡人。
+- 只有擁有者的 `GET /api/people/:id` 回應可能含 `introducerCounts` 和 `googleStoppedResourceName`。`GET /api/self` 的 `person` 是使用中的個人檔案，沒有時回傳 `{"person":null}`。
+- POST（201）和 PUT 都傳 `{edit, baseUpdatedAt}`，只有 POST 會使用 `clientKey?`。兩者都回傳聯絡人詳情。PUT 須送出[完整編輯內容](../src/shared/edit.ts)，未列出的資料列會被移除。
+- `edit` 須含 `name:{local,latin}`、`reading`、`nickname`、`note`、`isSelf`、`lastContactedDate`、`nextFollowupDate`、`nextFollowupNote`、`avatarFaceId`、`identities`（最多 100 筆）、`contacts`（100 筆）和 `tags`（200 筆）。
+- 每個身分須含 `id`、`organizationId`、`organization`、`organizationKind`、`department`、`isPrimary`、`isCurrent`、`startDate`、`endDate`、`note`、`titles`（最多 50 筆）、`contacts`（100 筆）和 `cardIds`（500 筆）。
+- 職稱傳 `{id, title, isCurrent}`。組織名稱、部門和職稱用 `{local, latin}`。新增資料列的 ID、未填的日期或大頭照 ID 傳 `null`，未用的文字或清單傳空字串或空陣列。
+- 聯絡方式傳 `{id, kind, label, value, valueLatin, extension, isPrimary, status}`（active 或 retired）。標籤傳 `{name, category, source}`（user 或 ai）。
+- 至少須填姓名、暱稱、組織或一筆聯絡方式。指定第二份個人檔案時會回傳 409 及 `details.personId`。
+- `contacted` 可省略本文或傳 `{date?, followup?}`。日期省略或填 `null` 代表今天。只有 `followup:{date,note}` 與原提醒相符才會清除提醒（備註最多 2,000 個字元）。
+- 封存與還原不需本文，會回傳聯絡人詳情。若還原後會有兩份使用中的個人檔案，則回傳 409（`multiple_self_profiles`）。
+- DELETE 可省略本文或傳 `{deleteCards?}`（預設 `false`），回傳 204。
+- 合併聯絡人傳 `{mergedId}`，復原傳 `{mergeId?}` 或省略本文。收到 409 且原因為 `later_person_merge` 或 `later_role_merge` 時，請先復原較晚的合併。
+- 其他復原衝突包括 `not_merged`、`missing_merge` 和 `merge_mismatch`。Google 刪除作業也可能阻止復原（`google_delete_in_progress` 或 `google_delete_unconfirmed`）。
+- 合併與復原身分時，除上述欄位外還須傳聯絡人的 `baseUpdatedAt`，不可留白。多傳欄位回傳 400，時間戳記過期回傳 409。
+- 回應除 ID 外還有 `updatedAt`、`organizationsDiffer` 和 `organizationMerge`。合併後超過編輯上限時回傳 400（`person_merge_limit` 或 `role_limit`）。
+- 啟動或加入重複聯絡人掃描（202）或依 ID 取消都不需本文。GET 可帶 `id?`，省略時回傳最近一次掃描結果或 `null`。
+- `tag-suggestions` 不需本文，回傳 `personId`、可為 `null` 的 `reviewItemId` 和 `tags`。已封存的聯絡人會回傳 409。標籤建議需設定 AI 供應商，否則回傳 409 `not_configured`。
+
 ## 名片
 
 | 方法 | 路徑 | 權限 | 用途 |
@@ -117,6 +171,28 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | POST | `/api/cards/:id/restore` | write | 還原已封存的名片。 |
 | DELETE | `/api/cards/:id` | owner | 永久刪除名片。 |
 
+**請求**
+
+- 拍攝上傳用 multipart，傳 `front`、`back?`、`portrait?`（檔案不可為空）、`relationship?`（JSON 字串）及 `clientKey?`（去除頭尾空白後 8–100 個字元）。新名片回傳 201 及摘要。
+- 用相同識別碼重送時，伺服器不比對影像，直接回傳原名片摘要（200）。名片已刪除時回傳 409，原因為 `capture_deleted`。
+- 清單可依 `personId?` 和 `status?` 篩選（預設 `active`，包含所有未封存名片，另可選 `draft`、`confirmed`、`archived`）。可能相符的聯絡人列在 `items`。
+- PUT `draft` 傳 `{draft, base?}`。[草稿](../src/shared/extraction.ts)包含 `person:{name,reading,nickname}`、`identities`、`sharedContacts`、`tags`、`uncertain` 和 `otherText`。
+- 草稿中的身分須含 `organization`、`organizationKind`、`department`、`titles`、`contacts`、`isPrimary`，以及可為 `null` 的 `identityId`、`organizationId` 和 `historyDecision`。
+- PUT `relationship` 在最外層傳下列欄位和 `base?`。請填 `receivedDate`（YYYY-MM-DD 或 null）、`occasion`（最多 500 個字元）、`introducerText`（200）、`introducerPersonId`（ID 或 null）和 `note`（4,000）。
+- 兩種 PUT 都可將原草稿或原關係資料放入 `base`。省略會略過比對，填 `null` 會回傳 400。內容相同就不變更，內容不同且原值過期則回傳 409。成功時都回傳名片詳情。
+- `:side` 可用 `front` 或 `back`。PUT 用 multipart 傳非空的 `image`。已封存名片須先還原才能修改影像。刪除背面前，請先解除背面已確認的人臉連結，以免收到 409。
+- `adjust` 傳順時針角度 `rotation`（0、90、180 或 270 度）及 `quad`（填 null 保留原輪廓）。
+- 要變更 `quad`，請以儲存影像的像素座標傳四個 `{x,y}` 點。伺服器從左上角順時針排序，輪廓須為凸四邊形且面積至少 400 平方像素。
+- 只有草稿狀態的名片可編輯或重設草稿、重新處理或確認，否則回傳 409。`reprocess` 傳 `{}` 或 `{replaceDraft?}`（預設 `false`，僅擁有者可填 `true`），回傳名片詳情。
+- `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。
+- [預覽](../src/shared/confirm.ts)傳 `{draft, personId, isSelf, autoLink}`。將 `autoLink` 設為 `true` 可依組織比對身分。請檢查預計套用的 `edit`、`changes` 和 `questions`。
+- `confirm` 傳預覽回傳的 `draft`、`personId` 和 `baseUpdatedAt`，另加 `isSelf`、`relationship` 和 `faceIds`（限這張名片相關照片中的人臉，最多 50 個）。
+- 若確認名片時加入的標籤會讓聯絡人的標籤超過 200 個，`confirm` 會回傳 409 `conflict`，原因為 `tag_limit`，名片仍未確認。
+- 新增聯絡人時，`personId` 與 `baseUpdatedAt` 填 null。既有聯絡人的時間戳記不可為 null（填 null 回傳 400，過期回傳 409）。
+- 確認後回傳 `cardId`、`personId`、`created`、`identityIds` 和 `reviewItemIds`。再次確認會收到 409，內含 `details.personId`。
+- `detach` 傳 `{removeAdded}`（布林值），回傳 `personId` 和 `personRemoved`。只有已確認的名片可解除連結，否則回傳 409。
+- 封存、還原、重設草稿及移除背面都不需本文，回傳更新後的詳情。刪除整張名片不需本文，回傳 204。
+
 ## 人臉與照片
 
 | 方法 | 路徑 | 權限 | 用途 |
@@ -133,6 +209,15 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | POST | `/api/people/find-by-face` | read | 以 multipart 表單上傳 `photo` 搜尋相似人臉，不儲存照片。 |
 | GET | `/api/blobs/:sha` | read | 依 SHA-256 取得檔案內容，支援 `If-None-Match` 條件式請求。 |
 
+**請求**
+
+- 上傳與人臉搜尋都用 multipart 傳非空的 `photo`。上傳回傳 `photo` 和 `suggestions`（201），搜尋回傳含候選人的 `faces`。
+- `assign` 傳 `{personId}`，`reject` 傳 `{personIds}`（1–50 個）。兩者都回傳 204。排除已確認的聯絡人會收到 409，請先解除連結。
+- `unassign` 可省略本文或傳 `{}`（204）。傳 `{rejectPersonId}` 可同時排除該人選並取得 `faceId` 和 `candidates`（200）。連結對象已變更時回傳 409。
+- PUT `avatar` 傳 `{faceId}`，須為已確認屬於該聯絡人的人臉。傳 `{"faceId":null}` 可恢復自動選取（204）。
+- 刪除照片或重新掃描後未找到的人臉不需本文（204）。搜尋人臉及移除未找到的人臉前需先載入模型，否則回傳 409 `not_configured`。
+- 取得檔案時，`:sha` 須為 64 個小寫十六進位字元。將含引號的 `ETag` 填入 `If-None-Match`，相符時回傳 304。
+
 ## 組織
 
 | 方法 | 路徑 | 權限 | 用途 |
@@ -145,13 +230,23 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | POST | `/api/organizations/:id/merge` | write | 將 `mergedId` 指定的組織併入此組織。 |
 | POST | `/api/organizations/:id/unmerge` | write | 用被合併的組織 ID 復原合併。 |
 
+**請求**
+
+- 清單可帶 `q?`（最多 200 個字元）、`kind?` 和 `sort?`（預設 `people`，另可選 `name`、`recent`）。
+- POST（201）及 PUT 回傳詳情。請傳 `name:{local,latin}`（各最多 500 個字元，至少一個不可空白）、[`kind`](../src/shared/vocab.ts)、`website`（500）、`note`（4,000）及 `baseUpdatedAt`。
+- 新增時用 `baseUpdatedAt: null`。PUT 會比對原 `updatedAt`，明確填 null 可略過比對。省略欄位回傳 400。版本過期回傳 409 及 `details.updatedAt`，名稱重複回傳 409 及 `details.organizationId`。
+- 合併傳 `{mergedId}`。復原傳 `{mergeId?}` 或省略本文。收到 409 且原因為 `organization_merged_again` 時，請先復原較晚的合併。
+- 復原也可能因紀錄不全（`missing_merge`、`organization_assignments_unknown`）、身分歸屬改變（`organization_role_changed`）或會失去組織名稱（`organization_name_required`）而回傳 409。
+- DELETE 不需本文（204）。仍有關聯身分或合併紀錄時回傳 409。
+
 ## 標籤
 
 呼叫 `PUT /api/tags/:id` 時，請送出新的 `name` 和 `category`，並將先前從 `GET /api/tags` 讀到的名稱與分類放在 `base`，
 例如 `{"name":"Optics","category":"industry","base":{"name":"Lens","category":"custom"}}`。
-原始名稱與分類必須完全相符，否則會回傳 409 `conflict`，不寫入任何變更。
+`base` 缺漏或格式錯誤時會回傳 400 `bad_request`。除非填 `null`，否則 `base` 須包含字串 `name` 和有效的 `category`。
+兩個值都須與儲存值完全相符，否則伺服器會回傳 409 `conflict`，不寫入任何變更。
 `error.details.reason` 為 `tag_changed`，`error.details.stored` 包含目前的 `id`、`name` 和 `category`。
-請先與草稿比對，再用回傳的名稱與分類作為 `base` 重試。省略 `base` 會回傳 400 `bad_request`。
+請先與草稿比對，再用回傳的名稱與分類作為 `base` 重試。
 明確送出 `base: null` 可略過比對，與更新組織時送出 `baseUpdatedAt: null` 相同。新增標籤仍只需要 `name` 和 `category`。
 
 | 方法 | 路徑 | 權限 | 用途 |
@@ -166,9 +261,18 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | GET | `/api/tags/suggestions` | read | 查詢待處理與失敗件數及最近的錯誤。 |
 | DELETE | `/api/tags/suggestions/failed` | write | 清除失敗的標籤建議作業並回傳清除筆數。 |
 
+**請求**
+
+- POST（201）及 PUT 傳 `name`（去除頭尾空白後 1–60 個字元）及 `category`（industry、function、region、expertise、relationship 或 custom）。PUT 還須傳 `base`。同分類中名稱重複時回傳 409 及 `details.tagId`。
+- 合併傳 `{mergedId}`，回傳保留的標籤。刪除標籤不需本文（204）。
+- `bulk` 傳 `personIds`（1–500 個）、`tag:{name,category}` 和 `action`（`add` 或 `remove`）。回應含 `tag` 和受影響的 ID 清單 `changed`。指定已被合併的聯絡人會回傳 409。
+- 加入標籤時，只要有一位聯絡人的標籤會超過 200 個，整筆請求就會失敗並回傳 409 `conflict`。`error.details` 包含 `reason: "tag_limit"`、`limit`（200）和 `atLimit`（會超過上限的聯絡人人數，每人只算一次）。已經有該標籤的聯絡人不計入。達到上限後仍可移除標籤。
+- POST `suggestions` 傳 `{personIds}`（1–200 個），回傳 `queued`、`alreadyQueued` 和 `skipped`（200）。未設定 AI 時回傳 409 `not_configured`。
+- GET `suggestions` 回傳 `waiting` 和 `failedCount`（最近一次請求失敗的使用中聯絡人數）。`failed` 依請求時間由新到舊列出最多 50 筆這類錯誤。DELETE `suggestions/failed` 不需本文，回傳 `cleared`。
+
 ## 待確認
 
-只有擁有者的工作階段可列出或回答 `google_conflict`、`google_deleted`、`google_merged` 問題。
+只有擁有者的工作階段可列出或回答 `google_update`、`google_conflict`、`google_deleted`、`google_merged` 問題。
 使用任一種權杖時，伺服器會在分頁前排除這些問題，即使指定 Google 類型或查詢已處理的問題也一樣。
 權杖無法取得 Google 資源名稱或 Google 端的欄位值。待確認清單、總覽與 MCP 的統計仍包含 Google 問題。
 
@@ -177,11 +281,28 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | GET | `/api/review` | read | 依狀態或類型列出待確認的問題與相關資料。 |
 | POST | `/api/review/:id/answer` | write | 回答待確認的問題。只有擁有者可回答 Google 問題。 |
 
-回答 `scope: "pair"` 的 `duplicate_person` 問題時，請在 `merge`、`different` 或 `dismiss` 的 `personIds` 欄位傳送 `payload.personIds` 中的兩個聯絡人 ID，順序不限。
-若配對的聯絡人已變更，伺服器會回傳 409 `conflict`，不會變更任何資料。
-若省略 `personIds`，回答會套用到該問題目前的兩位聯絡人。
+**請求**
 
-回答 `google_update` 時，請傳送問題的 `etag`、`hash` 和 `decision`（`take_google`、`keep_mine` 或 `later`）。`google_conflict` 也支援 `take_google`。
+- 清單可帶 `status?`（預設 `open`，另可選 `resolved`、`dismissed`）及 `kind?`（任一[問題類型](../src/shared/vocab.ts)，或用 `google` 查詢全部四種 Google 問題）。
+- 每個[回答](../src/shared/review-answer.ts)都須傳 `action`，回應含 `item` 和可為 `null` 的 `personId`。伺服器取得寫入鎖後會重新核對問題。若問題已變更或已回答而收到 409，請重新載入。
+- 非 Google 問題都可用 `dismiss`。名片重複時可略過或確認名片。`duplicate_role` 可略過或呼叫身分合併端點。
+- 重複聯絡人配對的 `merge` 須傳 `keepPersonId`，新合併會回傳 `keptId`、`mergedId` 和 `item.mergeId`。`different` 和 `dismiss` 都會保留兩筆獨立紀錄。
+- `field_uncertain` 用 `checked`。`face_match` 用 `assign_face` 搭配 `personId`，或用 `reject_face` 排除所有候選人。
+- `tag_suggestion` 用 `accept_tags` 搭配 `tags`（限建議的 `{name, category}`，最多 50 組）。`title_history` 用同名動作，另傳 `decision`（`card_is_newer`、`card_is_older` 或 `keep_all`）。
+- 若 `accept_tags` 會讓標籤超過 200 個，伺服器會回傳 409 `conflict`，原因為 `tag_limit`。這次不會加入任何標籤，問題仍待確認。
+- Google 問題以類型名稱作為 `action`。`google_conflict` 須傳 `etag`、`hash` 和 `decision`（`send_mine`、`keep_google`、`take_google` 或 `later`）。
+- `google_merged` 須傳 `hash` 和 `decision`（`delete`、`keep` 或 `later`）。
+
+每個待確認項目（包括回答後回傳的 `item`）最外層都有 `revision`。這是伺服器依儲存的問題產生的版本字串，客戶端無須解析。重新整理時若問題相同，版本也不變。
+回答 `checked`、`assign_face`、`reject_face`、`accept_tags`、`title_history` 或略過非配對問題（`dismiss`）時，請在請求中原樣帶入畫面上該項目的 `revision`。重複聯絡人配對和 Google 問題各自沿用原有的核對方式。
+若伺服器取得寫入鎖後發現版本不同，會回傳 409 `conflict`，`error.details.reason` 為 `review_changed`，不會變更任何資料。請重新呼叫 `GET /api/review`，讓擁有者再次確認。
+省略 `revision` 時沿用原有行為，只核對處理請求期間問題是否有變更。
+
+回答 `scope: "pair"` 的 `duplicate_person` 問題時，請在 `merge`、`different` 或 `dismiss` 的 `personIds` 欄位傳送 `payload.personIds` 中的兩個聯絡人 ID，順序不限。
+伺服器會先查出合併後保留的聯絡人，再核對兩個 ID，從舊版備份還原的問題也一樣。若配對的聯絡人已變更，伺服器會回傳 409 `conflict`，不會變更任何資料。請重新呼叫 `GET /api/review` 查看目前的配對。
+只有配對問題可傳 `personIds`。省略時會套用到目前的配對。若省略此欄位的合併請求與另一個請求同時合併同一對聯絡人且選擇保留同一人，可能回傳已保留的聯絡人，不會另發 `mergeId`。
+
+回答 `google_update` 時，請傳送問題的 `etag`、`hash` 和 `decision`（`take_google`、`keep_mine` 或 `later`）。
 
 回答 `action: "google_deleted"` 時，請傳送 `decision`（`stop` 或 `recreate`）與問題卡片上的 `resourceName`。
 若卡片含有 `mergedWith`，請在該物件中一併傳送其 `personId` 與 `resourceName`；否則不要傳送 `mergedWith`。
@@ -193,11 +314,20 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 |---|---|---|---|
 | POST | `/api/search/ask` | write | 用 AI 將問題轉成篩選條件並回傳相符的聯絡人。 |
 
+**請求**
+
+- `ask` 傳 `question`（去除頭尾空白後 1–500 個字元）和 `limit?`（1–200，預設 50），回傳 `query`、`understood`、`fallback` 及 `people`。
+- AI 未辨識出搜尋意圖也找不到能縮小範圍的條件時，`fallback` 為 true，會將前 200 個字元當作 `q`。未設定供應商時回傳 409 `not_configured`。
+
 ## 總覽
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/dashboard` | read | 取得統計數字、聯絡提醒、近期聯絡人、名片草稿與待確認件數。 |
+
+**請求**
+
+- GET 不需參數。回應含 `today`、`counts`、`review`、`followups`、`recentPeople`、`drafts`、`self`、`aiConfigured` 和 `faceState`。
 
 ## 匯入
 
@@ -206,7 +336,23 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | POST | `/api/import/preview` | write | 以 multipart 表單的 `file` 欄位上傳 vCard 或 CSV，預覽聯絡人、可能重複的對象與 `fileSha256`。 |
 | POST | `/api/import/apply` | write | 重新上傳檔案，附上 `fileSha256` 與 JSON 格式的 `decisions`，以新增、略過或合併聯絡人。 |
 
+**請求**
+
+- 兩種請求都用 multipart 傳非空的 `file`，可另傳 `encoding`（`utf-8`、`big5`、`gb18030`、`shift_jis`、`euc-kr`、`utf-16le`、`utf-16be`）。聯絡人超過 20,000 位時，預覽會回傳 413。
+- 未指定編碼時，伺服器先檢查位元組順序記號，再嘗試 UTF-8，失敗時改用 Big5。預覽回傳 `encoding`、`format`、`unmappedColumns`、`contacts` 和 `fileSha256`。
+- 套用時請原樣傳回 `fileSha256`，並使用相同的檔案和編碼。若與預覽不符，即使聯絡人超過 20,000 位，也會回傳 409。上傳大小仍有限制。請將最多 20,000 筆決定的陣列轉成 JSON 字串填入 `decisions`。
+- 每筆決定須有不重複的正整數 `position` 和 `action`（`skip`、`new` 或 `merge`）。未指定的項次會略過。合併須加上 `personId`。
+- `new` 和 `merge` 可另傳 `organizationIds?`，按預覽中的身分順序排列（最多 100 個 ID，填 `null` 表示依名稱比對）。報告含 `created`、`merged`、`skipped`、`failed` 和選填的 `notices`。
+
 ## 匯出
+
+以 `ids` 匯出時，會依列出的順序匯出這些人；其他篩選條件只有 `status` 和 `self` 仍會套用。
+沒有對應到可匯出聯絡人的 ID（不存在、已刪除、已合併到其他聯絡人、格式錯誤，或被 `status`、`self` 排除）
+會直接略過而不回傳錯誤，因此檔案中的人數可能比列出的少。沒有符合的聯絡人時，vCard 為空檔，CSV 只含欄名，JSON 的 `people` 為空陣列。伺服器不會改成匯出所有人。
+
+四種格式的 GET 和 POST 請求只要指定 `ids`，回應標頭 `X-Export-Left-Out` 就會提供未匯出的 ID 數量。
+相同 ID 只算一次，全部符合時為 `0`。未指定 `ids` 時不含此標頭。若實際匯出人數與串流開始前計算的符合人數不同，
+下載會失敗。請重新送出請求，取得最新的檔案和人數。
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
@@ -225,6 +371,14 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | DELETE | `/api/settings/calendar-feed` | owner | 撤銷目前的行事曆訂閱網址。 |
 | GET | `/api/calendar/:file` | public | 使用訂閱網址中的私密 `.ics` 檔名取得 iCalendar 格式的聯絡提醒。 |
 
+**請求**
+
+- GET 查詢參數或 POST 的 JSON 物件可用[聯絡人](#聯絡人)篩選條件（傳 `{}` 使用預設值）。分頁不影響匯出範圍。預設為 `status=active` 和 `self=exclude`。
+- 選填的 `ids` 限 1–5,000 筆，GET 用逗號分隔，POST 用陣列。重複的 ID 也計入上限。符合條件的聯絡人依 ID 首次出現的順序各匯出一次。空白項目會回傳 400。
+- 批次及單一聯絡人的 vCard 可選 `version`（3.0、4.0）、`audience`（owner、public）、`layout`（person、identity）、`extension`（label、pause、android）和 `photos`（字串 `0` 或 `1`），都預設為第一項。
+- 上述 vCard 和 Google CSV 還可選 `prefer`（`local` 或 `latin`，英文預設 `latin`，繁中預設 `local`）。單一身分的 vCard 只用 `version` 和 `audience`，預設為 `3.0` 和 `public`。
+- 行事曆設定 GET 回傳 `enabled`。POST（201）和 DELETE（204）不需本文。請立即保存回傳的 `url`。訂閱檔名為 43 個字元的 base64url 權杖加上 `.ics`。
+
 ## 列印
 
 | 方法 | 路徑 | 權限 | 用途 |
@@ -234,6 +388,15 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | GET | `/api/people/:id/identities/:identityId/card.png` | read | 依指定解析度將該身分的名片製成 PNG。 |
 | GET | `/api/people/:id/identities/:identityId/card-sheet.pdf` | read | 將同一身分的名片排版成可列印的 PDF。 |
 | GET | `/api/self/cards` | read | 列出擁有者的身分及各身分的 SVG、PNG 與 vCard 連結。 |
+
+**請求**
+
+- 所有列印格式都可帶 `size?`（預設 `90x54`，另可選 `91x55`、`88.9x50.8`、`85x55`、`85.6x54`）。兩種 PDF 都可帶 `paper?`（預設 `A4`，另可選 `Letter`）及 `cropMarks?`（預設 `1`，另可選 `0`）。
+- 掃描名片排版須傳 `cards`（以逗號分隔的 1–200 個名片 ID）。可帶 `backs?`（預設 `none`，另可選 `beside`、`duplex`）與 `copies?`（1–20，預設 1）。
+- 身分名片可帶 `template?`（classic、modern、minimal）、`script?`（both、local、latin）及 `photo?`（0、1），都預設為第一項。`accent?` 使用 `#RRGGBB` 格式（預設 `#1e3a8a`，請將 `#` 編碼為 `%23`）。
+- 身分名片 PDF 的 `count?` 限 1–100，省略時排滿一張紙。PNG 的 `dpi?` 限 72–1,200（預設 300）。
+- 身分名片的 `X-Card-Qr` 為 `full`、`none` 或 `reduced:` 後接省略的群組。SVG 和 PNG 另以 `X-Card-Overflow` 回傳百分比編碼的 JSON。
+- `GET /api/self/cards` 的身分清單在 `person.roles`，沒有使用中的個人檔案時回傳 `{"person":null}`。
 
 ## 備份與還原
 
@@ -245,6 +408,14 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | GET | `/api/backup` | owner | 下載 ZIP 備份，預設包含圖片。指定 `photos=0` 可略過圖片。 |
 | POST | `/api/backup/inspect` | owner | 在空白的安裝環境驗證 ZIP，回傳備份清單、`uploadId` 與到期時間。 |
 | POST | `/api/backup/restore` | owner | 以 ZIP 檔或已驗證的 `uploadId` 將備份還原到空白的安裝環境。 |
+
+**請求**
+
+- GET 可帶 `photos?`（預設 `1`，填 `0` 略過圖片）。檢查及還原時，安裝環境中不可有聯絡人、組織、名片、聯絡人照片或人臉，否則回傳 409。
+- 兩種 POST 都可傳 `application/zip` 或 multipart 的 `backup` 檔案。請求大小上限由 `MYNETWORK_MAX_RESTORE_MB` 設定（預設 4,096 MiB）。
+- 檢查會回傳清單欄位、`uploadId`、`expiresAt`，也可能有 `upgradeTo`。同時執行另一項檢查會收到 409，原因為 `backup_inspection_busy`。
+- 要使用最近一次檢查成功的檔案，還原時請用 `application/json` 傳 `{uploadId}`（最多 4,096 位元組）。ID 最長有效 30 分鐘，取用後即失效，即使還原失敗也一樣。
+- ID 不存在、已用過或已過期時回傳 404。新檢查成功後才會取代前一次上傳的檔案。舊 ID 到期前，使用它會收到 404，原因為 `backup_replaced`。還原會回傳資料列及檔案數量，以及是否已清除憑證。
 
 ## Google 聯絡人
 
@@ -266,6 +437,20 @@ Google 衝突問題的 `mine` 和 `google` 只列出有差異的項目和子欄�
 | POST | `/api/google/send-again` | owner | 以 `personId` 和 `resourceName` 恢復傳送。若 Google 仍有聯絡人則保留連結（`resume`），否則下次傳送時新增（`create`）。可先傳 `preview: true` 查看 `outcome`，確認時傳 `expected`，若結果改變則回傳 409。 |
 | POST | `/api/google/cancel` | owner | 要求取消傳送、接收或匯入作業。 |
 
+**請求**
+
+- `status` 的 `conflicts` 計入所有尚未處理的 Google 問題。[Google 請求](../src/shared/google.ts)請使用目前的帳戶資料。
+- `start` 傳 `clientId`（1–1,024 個字元）及 `clientSecret`（1–4,096 個字元），兩者都會去除頭尾空白。使用已儲存的憑證時，本文直接傳 JSON `null`。已連結時須先中斷連結，否則回傳 409。
+- 請在 10 分鐘內用同一工作階段開啟回傳的 `url`。`authorize` 帶 `state`，重新導向 Google（302）。`callback` 帶 `state` 和 `code`，成功時重新導向 `/settings?section=google`（302）。
+- 只有 `Sec-Fetch-Mode: navigate` 會將回呼處理時的應用程式錯誤轉成 302，導回上述設定頁並加上 `authorization=busy`、`email` 或 `failed`。其他用戶端會收到原本的應用程式錯誤，例如 503 `busy`。
+- `start-over` 傳 `{email, linkEmail, confirmed:true}`（`linkEmail` 可為 null），回傳 204。帳戶仍須不一致且與畫面資料相符，否則回傳 409。`disconnect` 不需本文，回傳 `revoked`。
+- PUT `options` 傳 `tagIds`、布林值 `daily` 和 [`base`](#設定)。`tagIds` 填 `null` 可選取所有使用中的聯絡人，或傳 1–500 個 UUIDv7 標籤 ID，選取符合任一標籤的使用中聯絡人。比對 `base` 時忽略標籤順序及重複值。
+- POST `import/preview`、`receive` 和 `send` 不需本文。這三者和 `import/apply` 都回傳 202 及 `id`、`created`。請用 `import/jobs/:id` 輪詢匯入結果。
+- 先 GET `import/preview`，再 POST `import/apply`，傳 `previewId` 和 JSON 陣列格式的 [`decisions`](#匯入)。作業會檢查項次，合併對象須為預覽中的候選人。若收到 409 且原因為 `google_import_stale`，請重新預覽。
+- 新增作業中斷後，`send` 可能回傳 409。請先在 Google 聯絡人檢查是否重複，再加上 `?retry=confirmed` 確認重試。
+- `send-again` 傳 `{personId, resourceName, preview?, expected?}`。先傳 `preview: true`，再省略 `preview` 並把回傳的 `outcome`（`resume` 或 `create`）填入 `expected`。
+- 連結已變更或結果與 `expected` 不符時回傳 409。`cancel` 不需本文（204）。
+
 ## 設定
 
 請將所有欄位的新值和 `base` 放在請求最外層。`base` 須包含擁有者當時看到的原值。請從 `GET /api/settings` 取出下列欄位，
@@ -274,14 +459,14 @@ Google 聯絡人則從 `GET /api/google/status` 取得。
 - `PUT /api/settings/preferences` 的 `base` 為 `preferences` 中的 `language`、`defaultRegion`。衝突原因為 `preferences_changed`。
 - `PUT /api/settings/ai` 的 `base` 僅含 `ai` 中的 `provider`、`model`、`baseUrl`。衝突原因為 `ai_changed`。
 - `PUT /api/settings/face` 的 `base` 為 `face` 中的 `suggestThreshold`、`strongThreshold`，套用建議值時也須提供。衝突原因為 `face_changed`。
-- `PUT /api/google/options` 的 `base` 為 `options` 中的 `tagIds`（傳送給全部聯絡人時為 `null`，指定標籤時陣列不可為空）及 `daily`。衝突原因為 `google_options_changed`。
+- `PUT /api/google/options` 的 `base` 為 `options` 中的 `tagIds`（選取所有使用中的聯絡人時為 `null`，否則為非空的標籤 ID 陣列）及 `daily`。衝突原因為 `google_options_changed`。
 
 省略 `base`、欄位不完整或格式錯誤會回傳 400 `bad_request`。明確傳入 `"base": null` 可略過檢查。
 若任一原值已變更，伺服器不會儲存，並回傳 409 `conflict`。
 `error.details.reason` 會指出衝突原因，`error.details.stored` 包含目前儲存的值，格式與 `base` 相同。
 請先核對差異，再以 `stored` 作為新的 `base` 重試，未編輯的欄位也請沿用 `stored` 中的值。
 
-AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，空字串會移除金鑰，填 `null` 時只有供應商與伺服器皆相同才保留原金鑰。
+AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，空白或空字串會移除金鑰，填 `null` 時只有供應商與伺服器皆相同才保留原金鑰。
 `base` 和 `stored` 均不含憑證。由環境變數管理的 AI 連線仍為唯讀。
 
 `PUT /api/settings/ai/limits` 須傳入三個新值，並將 `GET /api/settings/ai/usage` 回應中的 `limits`
@@ -321,11 +506,28 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | GET | `/api/settings/face-models/calibration/:id` | read | 查詢量測進度，完成後可取得報表。 |
 | DELETE | `/api/settings/face-models/calibration/:id` | owner | 取消量測作業。 |
 
+**請求**
+
+- 偏好設定須傳 `language`（`zh-TW` 或 `en`）及 `defaultRegion`（支援的兩碼國家代碼）。人臉設定須符合 `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`。兩種 PUT 都須傳 `base`。
+- GET `ai/usage` 只接受 `month?`（`YYYY-MM`，預設當月）。`months` 包含截至該月的 12 個月。PUT `ai/limits` 傳 `monthlyCalls`、`monthlyTokens`、`warningPercent` 及 `base`。
+- PUT `ai` 須傳 `provider`（gemini、anthropic、openai、openai-compatible 或 null）、`model`（去除頭尾空白後最多 200 個字元）、`baseUrl`（HTTP 或 HTTPS 網址、空字串或 null）、`apiKey`（最多 500 個字元或 null）及 `base`。
+- `base` 不可含 `apiKey`、`hasApiKey` 或 `fromEnvironment`。只變更金鑰時，比對無法察覺。判斷能否沿用金鑰時，會忽略通訊協定及主機名稱的大小寫與結尾斜線，路徑則區分大小寫。
+- POST `ai/models` 傳不可為 null 的 `provider`，以及 `baseUrl` 和 `apiKey`，回傳 `provider` 和 `models`。
+- POST `ai/check` 可傳上述欄位加上 `model?`，或省略本文使用已儲存的設定。回應含 `ok`、`provider`、`model` 和 `latencyMs`。
+- 測試尚未儲存的設定時，`apiKey: null` 須搭配已儲存的供應商與伺服器，否則回傳 400。環境變數的設定優先，嘗試變更這類 AI 連線會回傳 409。
+- POST `face-models/install` 或 `face-models/calibration` 不需本文（202）。安裝回傳模型狀態，校正回傳作業。依 `id` 輪詢或取消時會取得 `status`、`progress` 和可為 null 的 `report`。
+- 模式為 `off` 時要求安裝，或模型尚未就緒時要求校正，都會回傳 409 `not_configured`。
+
 ## 事件
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/events` | read | 透過伺服器傳送事件（SSE）接收異動通知與作業進度，事件資料為 JSON。 |
+
+**請求**
+
+- GET 不需參數。可監聽 `card`、`person`、`organization`、`tags`、`review`、`google`、`duplicateScan`、`job` 和 `system`。異動後的資料需另行查詢。
+- 即使沒有事件，伺服器也會每 25 秒透過心跳訊號重新驗證權限。失去權限時會關閉串流。
 
 ## MCP
 
@@ -335,8 +537,18 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | GET | `/api/mcp` | read | 回傳 405，並附上 `Allow: POST`。 |
 | DELETE | `/api/mcp` | write | 通過權限檢查後回傳 405，並附上 `Allow: POST`。 |
 
+**請求**
+
+- POST 傳 JSON-RPC 2.0，附上 `Content-Type: application/json` 和 `Accept: application/json, text/event-stream`。標頭錯誤時分別回傳 415、406。請求本文須同時符合伺服器的上傳限制和傳輸層的 4 MiB 上限。每批最多 100 則訊息。
+- 呼叫 `tools/call` 時傳 `id` 和 `params`，後者包含 `name` 與 `arguments`。若 `result.isError` 為 `true`，請檢查 `result.content[0].text`。應用程式錯誤會以 JSON 字串回傳。找不到工具或參數格式錯誤時，這個欄位可能是純文字。只傳通知時回傳 202，無本文。
+- 通過授權的 GET 與 DELETE 回傳 405，含 JSON-RPC 錯誤 `-32000` 及 `Allow: POST`。
+
 ## 健康狀態
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/health` | public | 取得伺服器狀態、應用程式版本與儲存後端。 |
+
+**請求**
+
+- GET 不需參數。回應含 `status`（`ok`）、`version` 和 `backend`（`local` 或 `supabase`）。

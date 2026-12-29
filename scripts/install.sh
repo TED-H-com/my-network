@@ -10,7 +10,8 @@ fail() {
 usage() {
 	printf '%s\n' 'Usage: scripts/install.sh [--yes] [--data DIR] [--bind IP] [--port PORT] [--time-zone ZONE]' \
 		'Defaults for a new install are ~/my-network-data, 127.0.0.1, 8787 and the host time zone.' \
-		'With an existing .env, options apply to this invocation only.'
+		'With an existing .env, only --data, --bind and --port override settings for this run.' \
+		'Use --time-zone on first install only. To change MYNETWORK_TIME_ZONE, edit .env and recreate the container.'
 }
 
 yes=false
@@ -18,6 +19,7 @@ data=${MYNETWORK_DATA_PATH:-}
 bind=${MYNETWORK_BIND:-}
 port=${MYNETWORK_HOST_PORT:-}
 zone=${MYNETWORK_TIME_ZONE:-}
+zone_given=false
 while (($#)); do
 	case "$1" in
 		--help|-h) usage; exit 0 ;;
@@ -28,13 +30,20 @@ while (($#)); do
 				--data) data=$2 ;;
 				--bind) bind=$2 ;;
 				--port) port=$2 ;;
-				--time-zone) zone=$2 ;;
+				--time-zone) zone=$2; zone_given=true ;;
 			esac
 			shift ;;
 		*) usage >&2; fail "Unknown option: $1" ;;
 	esac
 	shift
 done
+
+# Resolve a relative --data from the caller's directory before switching to the Compose project.
+if [[ -n $data && $data != /* ]]; then data=$PWD/$data; fi
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ $zone_given == true && ( -e .env || -L .env ) ]]; then
+	fail "For an existing installation, set MYNETWORK_TIME_ZONE in .env and recreate the container."
+fi
 
 # The container's own clock is UTC. Received dates and follow-up reminders follow the owner's
 # day, so a new install takes the host's IANA zone unless one is given.
@@ -62,9 +71,6 @@ else
 	valid_zone "$zone" || zone=""
 fi
 
-# Resolve a relative --data from the caller's directory before switching to the Compose project.
-if [[ -n $data && $data != /* ]]; then data=$PWD/$data; fi
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 command -v docker >/dev/null || fail "Install Docker and Docker Compose v2 first."
 version=$(docker compose version --short) || fail "Install the Docker Compose plugin, v2.24 or newer."
 # Optional env_file entries require Compose 2.24 or later.

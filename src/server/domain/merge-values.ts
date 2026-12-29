@@ -214,7 +214,8 @@ function projectedRoles(originals: PersonMergeRecord["originals"], data: Transfe
 		fill?.start_date,
 		fill?.end_date,
 	]);
-	return { organizations, columns, inSummary, summaryParts, unknownTitle };
+	const jobParts = roles.flatMap(({ titles, departments }) => [...titles, ...departments]);
+	return { organizations, columns, inSummary, summaryParts, unknownTitle, jobParts };
 }
 
 const roleLabels = new Set(
@@ -230,6 +231,7 @@ function projectedContacts(originals: PersonMergeRecord["originals"], data: Tran
 		data.roles.some((role) => data.ids.has(role.id) && !role.children);
 	const contacts = new Map<Field, Set<string>>();
 	const noteParts = new Set<string>();
+	const handles = new Set<string>();
 	const accountPrefixes = new Set<string>();
 	const fields = data.fields;
 	for (const part of [
@@ -253,10 +255,11 @@ function projectedContacts(originals: PersonMergeRecord["originals"], data: Tran
 		else if (kind === "address") add("addresses", value, value_latin);
 		else {
 			noteParts.add(value || normalized);
+			handles.add(value || normalized);
 			accountPrefixes.add(googleAccountPrefix(fields));
 		}
 	}
-	return { fields, unknownContacts, contacts, noteParts, accountPrefixes };
+	return { fields, unknownContacts, contacts, handles, noteParts, accountPrefixes };
 }
 
 function googleMatchers(
@@ -264,10 +267,8 @@ function googleMatchers(
 	data: Transfer,
 	keeper?: PersonDetail,
 ) {
-	const { fields, unknownContacts, contacts, noteParts, accountPrefixes } = projectedContacts(
-		originals,
-		data,
-	);
+	const { fields, unknownContacts, contacts, handles, noteParts, accountPrefixes } =
+		projectedContacts(originals, data);
 	const roles = projectedRoles(originals, data);
 	const names = [fields.name_local, fields.name_latin].flatMap((name) =>
 		name ? [splitStructuredName(name)] : [],
@@ -334,7 +335,16 @@ function googleMatchers(
 			)
 		);
 	}
-	return { roles, matches, columns, noteParts, accountPrefixes, unknownContacts };
+	return {
+		roles,
+		matches,
+		columns,
+		contacts,
+		handles,
+		noteParts,
+		accountPrefixes,
+		unknownContacts,
+	};
 }
 
 // Withhold the whole Google note if any word of the contribution
@@ -351,7 +361,13 @@ function noteWords(folded: string) {
 
 function noteMatcher(
 	data: Transfer,
-	{ roles, noteParts, accountPrefixes, unknownContacts }: ReturnType<typeof googleMatchers>,
+	{
+		roles,
+		handles,
+		noteParts,
+		accountPrefixes,
+		unknownContacts,
+	}: ReturnType<typeof googleMatchers>,
 	keeper?: PersonDetail,
 ) {
 	// Whole roles and cards moved by ID. Their remarks and dates aren't
@@ -384,6 +400,7 @@ function noteMatcher(
 				prefixes.push(`${label}:`);
 	}
 	const headings = prefixes.map(foldNote);
+	const identifiers = [...handles].filter(Boolean).map(foldNote);
 	const original = new Set<string>();
 	for (const part of parts) {
 		if (!part) continue;
@@ -405,10 +422,91 @@ function noteMatcher(
 			if (own.has(line)) return false;
 			const text = foldNote(line.trimStart());
 			return (
+				identifiers.some((handle) => text.includes(handle)) ||
 				headings.some((prefix) => text.startsWith(prefix)) ||
 				noteWords(text).some((word) => original.has(word))
 			);
 		});
+}
+
+// Agreement revisions can advance without rewriting every Google column.
+// Keep the transferred values themselves available until deletion commits.
+// Whole roles and cards have IDs in the ledger but no snapshot of their dates
+// or remarks, so read those from the source while it is still available.
+function contributions(
+	originals: PersonMergeRecord["originals"],
+	data: Transfer,
+	matchers: ReturnType<typeof googleMatchers>,
+	keeper?: PersonDetail,
+	source?: PersonDetail,
+) {
+	const { roles, contacts, noteParts } = matchers;
+	const own = new Set<string>();
+	const ownNotes = keeper
+		? Object.entries(EXPORT_LABELS)
+				.map(([lang, labels]) => {
+					const projected = googleFields(keeper, lang === "en" ? "latin" : "local", labels);
+					for (const value of Object.values(projected))
+						if (typeof value === "string") own.add(value);
+					for (const list of Object.values(projected.groups))
+						for (const row of list) {
+							own.add(row.value);
+							own.add(row.label);
+						}
+					return projected.notes;
+				})
+				.join("\n")
+		: "";
+	for (const role of keeper?.identities ?? []) {
+		for (const part of [
+			role.organization?.name,
+			role.department,
+			...role.titles.map((t) => t.title),
+		])
+			if (part)
+				for (const name of [part.local, part.latin, ...renderings(part.local, part.latin)])
+					own.add(name);
+	}
+	const values = new Set<string>();
+	function add(...parts: (string | null | undefined)[]) {
+		for (const part of parts)
+			if (part && !own.has(part) && !ownNotes.includes(part)) values.add(part);
+	}
+	const fields = data.fields;
+	add(
+		fields.name_local,
+		fields.name_latin,
+		fields.name_reading,
+		fields.nickname,
+		...noteParts,
+		...roles.summaryParts,
+		...roles.jobParts,
+	);
+	for (const list of contacts.values()) add(...list);
+	for (const role of data.roleFields.values())
+		add(role.department_local, role.department_latin, role.note);
+	for (const { id, fields } of originals?.titles ?? [])
+		if (data.ids.has(id)) add(fields.title_local, fields.title_latin);
+	for (const { id, fields } of originals?.contacts ?? []) if (data.ids.has(id)) add(fields.label);
+	for (const role of source?.identities ?? [])
+		if (data.ids.has(role.id)) add(role.startDate, role.endDate, role.note);
+	for (const card of source?.cards ?? [])
+		if (data.ids.has(card.id))
+			add(card.receivedDate, card.occasion, card.introducerText, card.note);
+	// An independent value (e.g. an account handle) still needs substring
+	// matching even if the entire personal note happens to be identical.
+	const note = data.note && !values.has(data.note) ? data.note : undefined;
+	add(data.note);
+	const parts = [...values].map(foldNote);
+	const contains = (value: unknown): boolean => {
+		if (typeof value === "string") {
+			if (!value || own.has(value)) return false;
+			const text = foldNote(value);
+			return parts.some((part) => text.includes(part));
+		}
+		return !!value && typeof value === "object" && Object.values(value).some(contains);
+	};
+	return { values, note, ownNotes, contains, own };
 }
 
 export function projectedValues(
@@ -417,10 +515,12 @@ export function projectedValues(
 	start: string,
 	end?: string,
 	keeper?: PersonDetail,
+	source?: PersonDetail,
 ) {
 	const inWindow = (written?: string) => !written || (start < written && (!end || written < end));
 	const matchers = googleMatchers(originals, data, keeper);
 	const { roles, matches, columns } = matchers;
+	const copied = contributions(originals, data, matchers, keeper, source);
 	let overlaps: ReturnType<typeof noteMatcher> | undefined;
 	function overlapsNote(note: GoogleValues["notes"]) {
 		if (!note) return false;
@@ -434,12 +534,16 @@ export function projectedValues(
 	}
 	return {
 		inWindow,
+		sinceMerge: (written?: string) => !written || start < written,
+		copied,
 		overlapsNote,
 		owns: (id: string) => data.ids.has(id),
-		wholeEmployer: (row: Fields) => roles.organizations.has(String(row.name)),
+		wholeEmployer: (row: Fields) =>
+			roles.organizations.has(String(row.name)) && !copied.own.has(String(row.name)),
 		matches,
 		columns,
 		inReview(row: ReviewItemTable, payload: Record<string, unknown>, afterUndo = false) {
+			if (row.kind === "google_merged") return copied.contains(payload.google);
 			if (row.kind !== "google_conflict" && row.kind !== "google_update") return false;
 			const { mine, google, take, received, agreements, localJob, destinationRoleId } =
 				payload as Partial<ReviewPayloads["google_conflict"]>;
@@ -460,6 +564,13 @@ export function projectedValues(
 			}
 			const before = [take?.before, received?.before];
 			const remote = [google, take?.after, received?.after];
+			if (
+				keeper &&
+				[...before, ...remote, mine, take?.destinations, received?.destinations].some(
+					copied.contains,
+				)
+			)
+				return true;
 			return (Object.keys(reviewKeys) as Field[]).some((field) => {
 				const key = reviewKeys[field];
 				if (

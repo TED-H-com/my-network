@@ -635,6 +635,18 @@ test("a skipped card explains the quota in both languages and can be read again"
 	await button(page, "查看這張名片").click();
 	await expect(page.getByText(/已保留名片草稿/)).toBeVisible();
 	await expect(button(page, "重新辨識")).toBeEnabled();
+	// Whole sentences, with no space after 「。」. The replace option reads as one too.
+	for (const [replace, end] of [
+		[true, "每張計費一次。以新結果取代手動編輯過的草稿。"],
+		[false, "每張計費一次。保留手動編輯過的草稿。"],
+	] as const) {
+		await page.getByLabel("以新結果取代編輯過的草稿").setChecked(replace);
+		await button(page, "重新辨識").click();
+		const dialog = page.getByRole("dialog");
+		await expect(dialog).toHaveAccessibleDescription(new RegExp(`${end}$`));
+		await dialog.getByRole("button", { name: "取消", exact: true }).click();
+		await expect(dialog).toHaveCount(0);
+	}
 	await layout(page);
 	await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
 	await page.reload();

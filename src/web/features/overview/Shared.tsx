@@ -12,11 +12,35 @@ import { useT } from "../../i18n/index.tsx";
 import {
 	Avatar,
 	BilingualText,
+	Button,
 	ErrorState,
 	LoadMore,
 	Skeleton,
 	useConfirm,
 } from "../../ui/index.ts";
+import type { Answer } from "./answer.ts";
+
+export function DismissQuestion({ answer }: { answer: Answer }) {
+	const t = useT();
+	const confirm = useConfirm();
+	return (
+		<Button
+			variant="ghost"
+			size="sm"
+			onClick={async () => {
+				if (
+					await confirm({
+						title: t("overview.dismiss"),
+						description: t("overview.dismissHelp"),
+					})
+				)
+					answer({ action: "dismiss" });
+			}}
+		>
+			{t("overview.dismiss")}
+		</Button>
+	);
+}
 
 const subscribe = onlineManager.subscribe.bind(onlineManager);
 export function useOnline() {

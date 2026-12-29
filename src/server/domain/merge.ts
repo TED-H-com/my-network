@@ -28,6 +28,7 @@ import { restoreSharedLink } from "../google/links.ts";
 import {
 	combinedReviewHash,
 	conflictHash,
+	contributedLink,
 	googlePerson,
 	identifyLink,
 	linkIdentity,
@@ -71,6 +72,9 @@ import {
 import { contactValues, titleValues } from "./person-edit.ts";
 import {
 	closeReviewItems,
+	closeReviewRow,
+	contactsChanged,
+	currentReview,
 	mapTitleHistory,
 	moveReviews,
 	openReviewItem,
@@ -78,6 +82,7 @@ import {
 	type ReviewMapping,
 	restoreReviews,
 	reviewPayload,
+	updateReviewRow,
 } from "./review.ts";
 import { reconcilePairs } from "./review-pairs.ts";
 import { defaultRegion, readSetting, writeSetting } from "./settings.ts";
@@ -138,6 +143,10 @@ export async function currentPersonId(db: Queryable, personId: string): Promise<
 		if (row.status !== "merged" || row.merged_into === null) return id;
 		id = row.merged_into;
 	}
+}
+
+export function currentPairIds(db: Queryable, [first, second]: [string, string]) {
+	return Promise.all([currentPersonId(db, first), currentPersonId(db, second)]);
 }
 
 async function loadPerson(db: Queryable, id: string): Promise<PersonTable> {
@@ -835,10 +844,7 @@ async function dismissGoogleReviews(tx: Tx, { keptId, mergedId }: MergePair, at:
 			fingerprint: (await googleReviewState(tx, row, mergedId))?.fingerprint ?? null,
 		});
 	}
-	if (rows.length)
-		await closeReviewItems(tx, at, { personId: mergedId, kind: GOOGLE_REVIEW_KINDS }, "dismissed", {
-			keptId,
-		});
+	for (const row of rows) await closeReviewRow(tx, at, row, "dismissed", { keptId });
 	return dismissed;
 }
 
@@ -971,17 +977,15 @@ export async function mergePeople(
 		const pair = { keptId, mergedId };
 		const { kept, merged, mergedStatus, fields } = await loadMergePeople(tx, pair);
 		if (question) {
-			const current = await tx
-				.selectFrom("review_item")
-				.selectAll()
-				.where("id", "=", question.id)
-				.executeTakeFirst();
-			if (current?.status !== "open" || current.payload_json !== question.payload_json)
-				throw new AppError("conflict", "These contacts changed. Reload before merging.");
+			const current = await currentReview(
+				tx,
+				question,
+				new AppError("conflict", "These contacts changed. Reload before merging."),
+			);
 			const payload = reviewPayload(current, "duplicate_person");
 			if (payload.scope !== "pair")
 				throw new AppError("bad_request", "Only a duplicate pair can be merged.");
-			const ids = await Promise.all(payload.personIds.map((id) => currentPersonId(tx, id)));
+			const ids = await currentPairIds(tx, payload.personIds);
 			if (!ids.includes(keptId) || !ids.includes(mergedId))
 				throw new AppError("conflict", "These contacts changed. Reload before merging.");
 		}
@@ -1054,6 +1058,15 @@ export async function mergePeople(
 			questionId: question?.id,
 		}))
 			reviewChanges.push(change);
+		// Reconciliation reads the pair again after moving the contacts. If a
+		// standalone answer won in between, the entire merge must roll back.
+		if (
+			question &&
+			!reviewChanges.some(
+				({ before, after }) => after === null && isDeepStrictEqual(before, question),
+			)
+		)
+			contactsChanged();
 		record.reviewItemIds = reviewChanges
 			.filter((c) => c.after && c.before.person_id === mergedId)
 			.map((c) => c.before.id);
@@ -1234,21 +1247,22 @@ async function restoreGoogleReviews(tx: Tx, record: PersonMergeRecord) {
 		if (state?.fingerprint !== saved.fingerprint) continue;
 		const { payload } = state;
 		if ("deferred" in payload) payload.deferred = saved.deferred || (reused && payload.deferred);
-		await tx
-			.updateTable("review_item")
-			.set({
-				person_id: mergedId,
-				payload_json: JSON.stringify(payload),
-				status: "open",
-				resolution_json: null,
-				resolved_at: null,
-			})
-			.where("id", "=", row.id)
-			.execute();
+		await updateReviewRow(tx, row, {
+			person_id: mergedId,
+			payload_json: JSON.stringify(payload),
+			status: "open",
+			resolution_json: null,
+			resolved_at: null,
+		});
 	}
 }
 
-async function undoMergedGoogleContact(tx: Tx, record: UndoRecord, at: string) {
+async function undoMergedGoogleContact(
+	tx: Tx,
+	record: UndoRecord,
+	at: string,
+	changes: UndoChanges,
+) {
 	const { keptId, mergedId } = record;
 	const run = await readSetting(tx, "googleRun");
 	const sameAccount =
@@ -1257,15 +1271,20 @@ async function undoMergedGoogleContact(tx: Tx, record: UndoRecord, at: string) {
 	const unchanged =
 		sameAccount && (!record.inheritedGoogleLink || (await returnGoogleLink(tx, record, at)));
 	if (unchanged) await restoreGoogleReviews(tx, record);
-	const { contactIds } = transferredRows(record);
-	if (contactIds.size) {
-		const link = await tx
-			.selectFrom("google_link")
-			.select("baseline_json")
-			.where("person_id", "=", keptId)
-			.executeTakeFirst();
-		if (link) {
-			const baseline_json = returnedContacts(link.baseline_json, contactIds);
+	const link = await tx
+		.selectFrom("google_link")
+		.select("baseline_json")
+		.where("person_id", "=", keptId)
+		.executeTakeFirst();
+	const data = transferred(record);
+	const values = projectedValues(record.originals, data, record.mergeId);
+	if (link) {
+		// A corrective send can clear every copied value before deletion.
+		// Remember only which link had them, so a new link stays independent.
+		const id = contributedLink(link.baseline_json, values);
+		if (id) changes.googleLinkId = id;
+		if (data.contactIds.size) {
+			const baseline_json = returnedContacts(link.baseline_json, data.contactIds);
 			if (baseline_json !== link.baseline_json)
 				await tx
 					.updateTable("google_link")
@@ -1284,13 +1303,12 @@ async function undoMergedGoogleContact(tx: Tx, record: UndoRecord, at: string) {
 		.where("kind", "in", ["google_conflict", "google_update"])
 		.execute();
 	if (previews.length) {
-		const values = projectedValues(record.originals, transferred(record), record.mergeId);
 		for (const item of previews) {
 			if (item.kind !== "google_update" && item.kind !== "google_conflict") continue;
 			const payload = reviewPayload(item, item.kind);
 			if ((payload.revision ?? item.id) <= record.mergeId || !values.inReview(item, payload))
 				continue;
-			await closeReviewItems(tx, at, { ids: [item.id] }, "dismissed", { reason: "unmerge" });
+			await closeReviewRow(tx, at, item, "dismissed", { reason: "unmerge" });
 			if (payload.received && run.syncToken)
 				await writeSetting(tx, at, "googleRun", {
 					...run,
@@ -1310,7 +1328,7 @@ async function undoMergedGoogleContact(tx: Tx, record: UndoRecord, at: string) {
 	for (const item of open) {
 		const source = reviewPayload(item, "google_merged").mergedId;
 		if ((await currentPersonId(tx, source)) !== keptId)
-			await closeReviewItems(tx, at, { ids: [item.id] }, "dismissed", { reason: "unmerge" });
+			await closeReviewRow(tx, at, item, "dismissed", { reason: "unmerge" });
 	}
 	const restored = await tx
 		.updateTable("google_link")
@@ -1344,6 +1362,7 @@ interface UndoMedia {
 }
 
 interface UndoChanges extends UndoNotices, UndoMedia {
+	googleLinkId?: string;
 	returnedIdentityIds: string[];
 	restoredFields: Array<{ identityId: string; personId: string }>;
 	titleCopies: Array<{ originalId: string; copyId: string }>;
@@ -2013,9 +2032,9 @@ async function returnMediaAndReviews(
 	// reconciled after this. An answer stays with the contacts it names.
 	if (record.reviewChanges) return;
 	for (const part of chunk(without(record.reviewItemIds, stayed.reviewItemIds))) {
-		await tx
-			.updateTable("review_item")
-			.set({ person_id: mergedId })
+		const rows = await tx
+			.selectFrom("review_item")
+			.selectAll()
 			.where("id", "in", part)
 			.where("person_id", "=", keptId)
 			.where((eb) =>
@@ -2025,6 +2044,7 @@ async function returnMediaAndReviews(
 				]),
 			)
 			.execute();
+		for (const row of rows) await updateReviewRow(tx, row, { person_id: mergedId });
 	}
 }
 
@@ -2063,25 +2083,25 @@ async function restoreIntroductions(tx: Tx, record: UndoRecord, returning: Set<s
  * Close later role comparisons as soon as one of their roles goes home. */
 async function retireRoleQuestions(tx: Tx, at: string, record: UndoRecord) {
 	const ids = new Set(record.roleReviewIds);
-	if (record.identities.length) {
-		const transferred = new Set(record.identities.map((row) => row.id));
-		const pending = await tx
-			.selectFrom("review_item")
-			.selectAll()
-			.where("kind", "=", "duplicate_role")
-			.where("status", "=", "open")
-			.where("person_id", "=", record.keptId)
-			.execute();
-		for (const row of pending) {
-			if (reviewPayload(row, "duplicate_role").identityIds.some((id) => transferred.has(id)))
-				ids.add(row.id);
-		}
+	if (!ids.size && !record.identities.length) return;
+	const transferred = new Set(record.identities.map((row) => row.id));
+	const pending = await tx
+		.selectFrom("review_item")
+		.selectAll()
+		.where("kind", "=", "duplicate_role")
+		.where("status", "=", "open")
+		.where("person_id", "=", record.keptId)
+		.execute();
+	for (const row of pending) {
+		if (
+			ids.has(row.id) ||
+			reviewPayload(row, "duplicate_role").identityIds.some((id) => transferred.has(id))
+		)
+			await closeReviewRow(tx, at, row, "dismissed", {
+				reason: "person_unmerge",
+				mergeId: record.mergeId,
+			});
 	}
-	for (const part of chunk([...ids]))
-		await closeReviewItems(tx, at, { ids: part }, "dismissed", {
-			reason: "person_unmerge",
-			mergeId: record.mergeId,
-		});
 }
 
 /** Keep each open question with its card and only offer decisions about titles
@@ -2142,7 +2162,7 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 		const added = retarget(payload.added);
 		const notOnCard = retarget(payload.notOnCard);
 		if (!role || (!added.length && !notOnCard.length && !payload.department)) {
-			await closeReviewItems(tx, at, { ids: [item.id] }, "dismissed", {
+			await closeReviewRow(tx, at, item, "dismissed", {
 				reason: "person_unmerge",
 				mergeId: record.mergeId,
 			});
@@ -2170,22 +2190,19 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 		if (payload.department)
 			payload.department.stored = { local: role.department_local, latin: role.department_latin };
 		if (existing)
-			await closeReviewItems(tx, at, { ids: [item.id] }, "dismissed", {
+			await closeReviewRow(tx, at, item, "dismissed", {
 				reason: "replaced",
 				replacementId: existing.id,
 			});
-		await tx
-			.updateTable("review_item")
-			.set({
-				subject_key: subject,
-				person_id: personId,
-				status: "open",
-				resolution_json: null,
-				resolved_at: null,
-				payload_json: JSON.stringify({ ...payload, identityId, added, notOnCard }),
-			})
-			.where("id", "=", existing?.id ?? item.id)
-			.execute();
+		if (existing && existing.status !== "open") continue;
+		await updateReviewRow(tx, existing ?? item, {
+			subject_key: subject,
+			person_id: personId,
+			status: "open",
+			resolution_json: null,
+			resolved_at: null,
+			payload_json: JSON.stringify({ ...payload, identityId, added, notOnCard }),
+		});
 	}
 }
 
@@ -2324,12 +2341,13 @@ export async function undoMergePeople(
 			record.reviewChanges ?? [],
 			record.mergeId,
 			changes.skippedCardIds,
+			pair,
 		);
 		await retireRoleQuestions(tx, at, record);
 		await reconcileTitleHistory(tx, record, changes, at);
 		const notices = await writeUnmergedPeople(tx, pair, kept, merged, record, at);
 		await reconcilePairs(tx, at, { ...pair, mergeId: record.mergeId, undo: true });
-		const deleted = await undoMergedGoogleContact(tx, record, at);
+		const deleted = await undoMergedGoogleContact(tx, record, at, changes);
 		await logPersonUnmerge(tx, pair, actor, at, { ...changes, ...notices });
 		return {
 			...notices,

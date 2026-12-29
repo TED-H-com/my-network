@@ -33,12 +33,12 @@ import {
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject, type TitleHistoryPayload } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
-import type { CardTable, Queryable, Tx } from "../db/schema.ts";
+import type { CardTable, Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
 import { recordChange } from "./changelog.ts";
 import { loadCardAdditions, personAfterDetach } from "./detach.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { assignFace, faceIdsOfCard } from "./faces.ts";
-import { purgePersonRows, settleCardReading } from "./lifecycle.ts";
+import { purgeDetachedPerson, settleCardReading } from "./lifecycle.ts";
 import { currentPersonId, currentTitleHistory } from "./merge.ts";
 import { normalizeContact } from "./normalize.ts";
 import {
@@ -49,7 +49,13 @@ import {
 } from "./organizations.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
-import { closeReviewItems, getReviewRow, openReviewItem, reviewPayload } from "./review.ts";
+import {
+	closeReviewItems,
+	closeReviewRow,
+	getReviewRow,
+	openReviewItem,
+	reviewPayload,
+} from "./review.ts";
 import { defaultRegion } from "./settings.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -1050,48 +1056,58 @@ export async function resolveTitleHistory(
 	await ctx.db.transaction().execute(async (tx) => {
 		const row = await getReviewRow(tx, itemId);
 		if (row.status !== "open") throw new AppError("conflict", "This question is already answered");
-		const original = reviewPayload(row, "title_history");
-		const personId = row.person_id && (await currentPersonId(tx, row.person_id));
-		const payload = personId
-			? await currentTitleHistory(tx, personId, row.card_id, original)
-			: original;
-		const snapshot = personId === null ? null : await snapshotPersonEdit(tx, personId);
-		const position =
-			snapshot?.identities.findIndex((identity) => identity.id === payload.identityId) ?? -1;
-		const identity = position < 0 ? undefined : snapshot?.identities[position];
-		if (personId === null || snapshot === null || identity === undefined) {
-			// The role was removed or the person erased since the question was asked.
-			await closeReviewItems(tx, at, { ids: [itemId] }, "dismissed", { reason: "role_gone" });
-			return;
-		}
-		const past = new Set(
-			(decision === "card_is_newer"
-				? payload.notOnCard
-				: decision === "card_is_older"
-					? payload.added
-					: []
-			).map((item) => item.id),
-		);
-		const next: IdentityEdit = {
-			...identity,
-			titles: identity.titles.map((title) =>
-				title.id !== null && past.has(title.id) ? { ...title, isCurrent: false } : title,
-			),
-			department:
-				decision === "card_is_newer" && payload.department !== null
-					? payload.department.card
-					: identity.department,
-		};
-		snapshot.identities[position] = next;
-		if (decision !== "keep_all") {
-			await applyPersonEdit(tx, at, personId, snapshot, {
-				actor,
-				action: "title_history",
-				defaultRegion: await defaultRegion(tx),
-			});
-		}
-		await closeReviewItems(tx, at, { ids: [itemId] }, "resolved", { decision });
+		await applyTitleAnswer(tx, at, row, decision, actor);
 	});
+}
+
+export async function applyTitleAnswer(
+	tx: Queryable,
+	at: string,
+	row: ReviewItemTable,
+	decision: HistoryDecision,
+	actor: string,
+) {
+	const original = reviewPayload(row, "title_history");
+	const personId = row.person_id && (await currentPersonId(tx, row.person_id));
+	const payload = personId
+		? await currentTitleHistory(tx, personId, row.card_id, original)
+		: original;
+	const snapshot = personId === null ? null : await snapshotPersonEdit(tx, personId);
+	const position =
+		snapshot?.identities.findIndex((identity) => identity.id === payload.identityId) ?? -1;
+	const identity = position < 0 ? undefined : snapshot?.identities[position];
+	if (personId === null || snapshot === null || identity === undefined) {
+		// The role was removed or the person erased since the question was asked.
+		await closeReviewRow(tx, at, row, "dismissed", { reason: "role_gone" });
+		return;
+	}
+	const past = new Set(
+		(decision === "card_is_newer"
+			? payload.notOnCard
+			: decision === "card_is_older"
+				? payload.added
+				: []
+		).map((item) => item.id),
+	);
+	const next: IdentityEdit = {
+		...identity,
+		titles: identity.titles.map((title) =>
+			title.id !== null && past.has(title.id) ? { ...title, isCurrent: false } : title,
+		),
+		department:
+			decision === "card_is_newer" && payload.department !== null
+				? payload.department.card
+				: identity.department,
+	};
+	snapshot.identities[position] = next;
+	if (decision !== "keep_all") {
+		await applyPersonEdit(tx, at, personId, snapshot, {
+			actor,
+			action: "title_history",
+			defaultRegion: await defaultRegion(tx),
+		});
+	}
+	await closeReviewRow(tx, at, row, "resolved", { decision });
 }
 
 export interface DetachOptions {
@@ -1174,7 +1190,7 @@ export async function detachCard(
 
 		await releaseCard(tx, at, cardId, personId, ownFaces);
 		if (onlyFromThisCard) {
-			await purgePersonRows(tx, personId);
+			await purgeDetachedPerson(tx, personId, at);
 		} else {
 			await applyPersonEdit(tx, at, personId, edit, {
 				actor,

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Compass } from "lucide-react";
-import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { Redirect, Route, Router, Switch, useLocation } from "wouter";
 import { ApiError } from "../data/client.ts";
 import { useDashboard } from "../data/overview.ts";
@@ -16,6 +16,7 @@ import {
 } from "../ui/index.ts";
 import { AppShell } from "./AppShell.tsx";
 import { AuthGate } from "./AuthGate.tsx";
+import { NavigationGuardProvider } from "./NavigationGuard.tsx";
 import { usePageHeader } from "./PageHeader.tsx";
 import {
 	DESTINATIONS,
@@ -100,23 +101,26 @@ function NotFoundPage() {
 }
 
 function SwUpdateToastBridge() {
-	const t = useT();
 	const { showToast } = useToast();
+	const announced = useRef<(() => void) | null>(null);
 
 	useEffect(() => {
 		return subscribeSwUpdate((applyUpdate) => {
+			// Resubscribing after a language change or sign-in replays the same worker's action.
+			if (announced.current === applyUpdate) return;
+			announced.current = applyUpdate;
 			showToast({
 				id: "sw-update-available",
 				variant: "info",
 				durationMs: 0,
-				message: t("app.updateAvailable"),
+				message: (t) => t("app.updateAvailable"),
 				action: {
-					label: t("app.reload"),
+					label: (t) => t("app.reload"),
 					onClick: applyUpdate,
 				},
 			});
 		});
-	}, [showToast, t]);
+	}, [showToast]);
 
 	return null;
 }
@@ -185,18 +189,20 @@ export function App({ queryClient }: AppProps) {
 	return (
 		<QueryClientProvider client={auth}>
 			<LanguageProvider>
-				<Router>
-					<AuthGate createOwner={() => queryClient ?? createDefaultQueryClient()}>
-						<ToastProvider>
-							<ConfirmProvider>
-								<ErrorBoundary>
-									<SwUpdateToastBridge />
-									<RoutedViewport />
-								</ErrorBoundary>
-							</ConfirmProvider>
-						</ToastProvider>
-					</AuthGate>
-				</Router>
+				<NavigationGuardProvider>
+					<Router>
+						<AuthGate createOwner={() => queryClient ?? createDefaultQueryClient()}>
+							<ToastProvider>
+								<ConfirmProvider>
+									<ErrorBoundary>
+										<SwUpdateToastBridge />
+										<RoutedViewport />
+									</ErrorBoundary>
+								</ConfirmProvider>
+							</ToastProvider>
+						</AuthGate>
+					</Router>
+				</NavigationGuardProvider>
 			</LanguageProvider>
 		</QueryClientProvider>
 	);

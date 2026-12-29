@@ -9,9 +9,10 @@ import type {
 import { AppError } from "../../shared/errors.ts";
 import { addDays, localDate } from "../../shared/ids.ts";
 import type { Identity, PersonDetail } from "../../shared/model.ts";
+import type { PersonStatus } from "../../shared/vocab.ts";
 import { hashToken } from "../auth/sessions.ts";
 import type { AppContext } from "../context.ts";
-import { chunk } from "../db/util.ts";
+import { chunk, inChunks } from "../db/util.ts";
 import { toCsv, toGoogleCsv } from "../export/csv.ts";
 import { toIcsCalendar } from "../export/ics.ts";
 import { toJsonExport } from "../export/json.ts";
@@ -131,16 +132,26 @@ type ContactExport =
 
 const BATCH = 500;
 
+function matchesSelection(query: ExportQuery, status: PersonStatus, isSelf: boolean) {
+	return (
+		status === query.status && (query.self === "include" || isSelf === (query.self === "only"))
+	);
+}
+
+/** Count distinct matches for the download headers without loading details or following merges. */
+export async function countSelectedContacts(ctx: AppContext, query: ExportQuery) {
+	const rows = await inChunks(query.ids ?? [], (part) =>
+		ctx.db.selectFrom("person").select(["status", "is_self"]).where("id", "in", part).execute(),
+	);
+	return rows.filter((row) => matchesSelection(query, row.status, row.is_self === 1)).length;
+}
+
 async function* batches(ctx: AppContext, query: ExportQuery, ids: string[]) {
 	for (const part of chunk(ids, BATCH)) {
 		// This is getPerson's batch reader. Resolving merged ids individually
 		// would silently substitute other people for a saved selection.
 		const people = await loadPersonDetails(ctx.db, part);
-		yield people.filter(
-			(person) =>
-				person.status === query.status &&
-				(query.self === "include" || person.isSelf === (query.self === "only")),
-		);
+		yield people.filter((person) => matchesSelection(query, person.status, person.isSelf));
 	}
 }
 
@@ -171,15 +182,26 @@ async function googleColumns(
 	return [...new Set([...widest.values()].map(({ person }) => person))];
 }
 
-export async function* exportContacts(ctx: AppContext, request: ContactExport) {
+/** `tally.people` counts the people written, for callers that report a partial selection. */
+export async function* exportContacts(
+	ctx: AppContext,
+	request: ContactExport,
+	tally?: { people: number },
+) {
 	const { query } = request;
 	const ids =
 		query.ids === undefined
 			? await findPeopleIds(ctx, filterFromQuery(query), query.sort)
 			: [...new Set(query.ids)];
 	const { language } = await readSetting(ctx.db, "preferences");
-	if (request.format === "vcf") {
+	async function* written() {
 		for await (const people of batches(ctx, query, ids)) {
+			if (tally) tally.people += people.length;
+			yield people;
+		}
+	}
+	if (request.format === "vcf") {
+		for await (const people of written()) {
 			// Release the JPEG and folded PHOTO before decoding the next portrait.
 			for (const person of people) yield await vCard(ctx, person, language, request.query);
 		}
@@ -191,7 +213,7 @@ export async function* exportContacts(ctx: AppContext, request: ContactExport) {
 		const start = envelope.indexOf("[") + 1;
 		let first = true;
 		yield envelope.slice(0, start);
-		for await (const people of batches(ctx, query, ids)) {
+		for await (const people of written()) {
 			if (!people.length) continue;
 			const json = toJsonExport(people, meta);
 			yield (first ? "" : ",") + json.slice(start, json.lastIndexOf("]")).trimEnd();
@@ -209,7 +231,7 @@ export async function* exportContacts(ctx: AppContext, request: ContactExport) {
 	const samples = request.format === "google" ? await googleColumns(ctx, query, ids, encode) : [];
 	const prefix = encode(samples);
 	let first = true;
-	for await (const people of batches(ctx, query, ids)) {
+	for await (const people of written()) {
 		const csv = encode([...samples, ...people]);
 		const header = csvHeader(csv);
 		if (ids.length > BATCH && header !== csvHeader(prefix)) {

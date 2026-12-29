@@ -1,22 +1,38 @@
+import { createWriteStream } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { runDuplicateScan } from "../../../test/helpers/duplicate-scan.ts";
+import { signedInApp } from "../../../test/helpers/http.ts";
 import { legacyPersonMerge } from "../../../test/helpers/legacy-merge.ts";
 import { person } from "../../../test/helpers/people.ts";
 import {
 	createTestRuntime,
+	openSecondDatabase,
 	TEST_DIALECT,
 	type TestRuntime,
 } from "../../../test/helpers/runtime.ts";
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
-import { reviewSubject as key } from "../../shared/review.ts";
+import { personDetailSchema } from "../../shared/model.ts";
+import { reviewSubject as key, reviewPayloadSchemas } from "../../shared/review.ts";
+import { reviewAnswerResultSchema, reviewListSchema } from "../../shared/review-answer.ts";
+import { createApiToken } from "../auth/tokens.ts";
+import { restoreBackup } from "../backup/index.ts";
 import type { AppContext } from "../context.ts";
 import type { ReviewItemTable } from "../db/schema.ts";
+import { schemaVersion, writeInstallationBackup } from "./backup.ts";
 import { currentMerge } from "./changelog.ts";
-import { deletePerson } from "./lifecycle.ts";
+import { archivePerson, deletePerson } from "./lifecycle.ts";
 import { mergePeople, undoMergePeople } from "./merge.ts";
 import type { PersonMergeRecord } from "./merge-record.ts";
 import { savePerson } from "./people.ts";
-import { closeReviewItems, getReviewRow, openReviewItem, type ReviewChange } from "./review.ts";
-import { answerReviewItem } from "./review-actions.ts";
+import {
+	closeReviewItems,
+	getReviewRow,
+	openReviewItem,
+	type ReviewChange,
+	reviewPayload,
+} from "./review.ts";
+import { answerReviewItem, listReviewWithContext } from "./review-actions.ts";
 
 const at = "2026-05-01T12:00:00.000Z";
 let runtime: TestRuntime;
@@ -96,6 +112,117 @@ async function merge(source: string, keeper: string, changes: ReviewChange[]) {
 	]);
 	return mergeId;
 }
+
+async function redirectedPair() {
+	const ana = await add("Ana");
+	const ben = await add("Ben");
+	const cal = await add("Cal");
+	const original = await pair(ana, cal);
+	await mergePeople(ctx, ben, ana, "owner");
+	// v0.1.0 moved the foreign key but left the subject and endpoints as they were.
+	await legacyPersonMerge(ctx.db, ana, "before snapshots");
+	const row = await legacy(original, ben);
+	return { ana, ben, cal, row };
+}
+
+for (const action of ["merge", "different", "dismiss"] as const) {
+	it(`rejects ${action} for a redirected v0.1.0 pair and accepts the two people shown after reload`, async () => {
+		const { ana, ben, cal, row } = await redirectedPair();
+		const client = await signedInApp(runtime);
+		const answer = (personIds: string[]) =>
+			client.request(`/api/review/${row.id}/answer`, {
+				method: "POST",
+				body: JSON.stringify({
+					action,
+					personIds,
+					...(action === "merge" && { keepPersonId: cal }),
+				}),
+			});
+		const before = await people();
+		const log = await history();
+		const stale = await answer([ana, cal]);
+		expect(stale.status).toBe(409);
+		expect(await stale.json()).toMatchObject({ error: { code: "conflict" } });
+		expect(await reviews()).toEqual([row]);
+		expect(await people()).toEqual(before);
+		expect(await history()).toEqual(log);
+
+		const list = reviewListSchema.parse(await (await client.request("/api/review")).json());
+		expect(list.items).toMatchObject([{ id: row.id, personId: ben, status: "open" }]);
+		const shown = reviewPayloadSchemas.duplicate_person.parse(list.items[0]?.payload);
+		expect.assert(shown.scope === "pair");
+		expect(shown.personIds).toEqual([ben, cal]);
+		expect(shown.originalPersonIds).toBeUndefined();
+		for (const id of shown.personIds) {
+			expect(list.people[id]?.id).toBe(id);
+			const detail = await client.request(`/api/people/${id}`);
+			expect(personDetailSchema.parse(await detail.json()).id).toBe(id);
+		}
+		const response = await answer(shown.personIds);
+		expect(response.status).toBe(200);
+		const result = reviewAnswerResultSchema.parse(await response.json());
+		expect(result.item.payload.personIds).toEqual(shown.personIds);
+		if (action === "merge") expect([result.mergedId, result.keptId]).toEqual([ben, cal]);
+		else expect(result.item.status).toBe("dismissed");
+	});
+
+	it(`applies ${action} to the current v0.1.0 pair when the caller omits personIds`, async () => {
+		const { ben, cal, row } = await redirectedPair();
+		const answer = action === "merge" ? { action, keepPersonId: cal } : { action };
+		const result = await answerReviewItem(ctx, row.id, answer, "owner");
+		expect(result.item.payload.personIds).toEqual([ben, cal]);
+		if (action === "merge") expect([result.mergedId, result.keptId]).toEqual([ben, cal]);
+		else expect((await getReviewRow(ctx.db, row.id)).subject_key).toBe(key.duplicatePair(ben, cal));
+	});
+
+	it(`rejects ${action} when a stored endpoint with origins redirects to someone else`, async () => {
+		const ana = await add("Ana");
+		const ben = await add("Ben");
+		const cal = await add("Cal");
+		await mergePeople(ctx, ben, ana, "owner");
+		const row = await pair(cal, ana);
+		const personIds: [string, string] = [ana, cal];
+		const answer =
+			action === "merge" ? { action, personIds, keepPersonId: cal } : { action, personIds };
+		await expect(answerReviewItem(ctx, row.id, answer, "owner")).rejects.toMatchObject({
+			code: "conflict",
+		});
+		expect(await reviews()).toEqual([row]);
+	});
+
+	it(`rejects ${action} naming the live contacts of a stored pair that redirects`, async () => {
+		const ana = await add("Ana");
+		const ben = await add("Ben");
+		const cal = await add("Cal");
+		await mergePeople(ctx, ben, ana, "owner");
+		const row = await pair(cal, ana);
+		// The question still names Ana, so an answer about Ben and Cal is not this question's.
+		const personIds: [string, string] = [ben, cal];
+		const answer =
+			action === "merge" ? { action, personIds, keepPersonId: cal } : { action, personIds };
+		await expect(answerReviewItem(ctx, row.id, answer, "owner")).rejects.toMatchObject({
+			code: "conflict",
+		});
+		expect(await reviews()).toEqual([row]);
+	});
+}
+
+it("reloading skips a displaced v0.1.0 pair and undo returns it to its original contacts", async () => {
+	const { ana, ben, cal, row } = await redirectedPair();
+	const winner = await pair(ben, cal);
+	const client = await signedInApp(runtime);
+	const list = reviewListSchema.parse(await (await client.request("/api/review")).json());
+	expect(list.items.map((item) => item.id)).toEqual([winner.id]);
+	expect(list.counts.duplicate_person).toBe(1);
+	expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
+	await undoMergePeople(ctx, ana, "owner");
+	expect(await getReviewRow(ctx.db, row.id)).toMatchObject({
+		status: "open",
+		person_id: ana,
+		subject_key: key.duplicatePair(ana, cal),
+	});
+	expect(await getReviewRow(ctx.db, winner.id)).toEqual(winner);
+});
 
 it("a nickname matching the reviewChanges filter cannot hide a legacy pair's original contacts", async () => {
 	const ann = await add("Ann", "reviewChanges");
@@ -287,7 +414,7 @@ it("pairs with missing merge history survive erasure of the unrelated keeper tha
 	]);
 });
 
-it("a missing first merge still lets the second endpoint identify the merge that joined the pair", async () => {
+it("a missing branch history leaves the joining merge unknown even when the other merge can be undone", async () => {
 	const ann = await add("Ann");
 	const ben = await add("Ben");
 	const cal = await add("Cal");
@@ -303,7 +430,7 @@ it("a missing first merge still lets the second endpoint identify the merge that
 			person_id: cal,
 			status: "resolved",
 			resolved_at: at,
-			resolution_json: JSON.stringify({ answer: "merged", keptId: cal, mergeId: second }),
+			resolution_json: JSON.stringify({ answer: "merged", keptId: cal }),
 		},
 	]);
 	await undoMergePeople(ctx, ben, "owner", second);
@@ -514,3 +641,273 @@ for (const action of ["different", "dismiss"] as const) {
 		},
 	);
 }
+
+const list = (db = ctx.db) => listReviewWithContext(db, { status: "open", limit: 50 }, ctx.now);
+
+it("reload drops an orphaned pair and builds the cursor and counts from the surviving questions", async () => {
+	const a = await add("Ana");
+	const b = await add("Ben");
+	const c = await add("Cal");
+	const older = await pair(a, b);
+	const newer = await pair(a, c);
+	const missing = await add("Dee");
+	const orphan = await pair(a, missing);
+	// Recreate the state after an older detach left a non-owner endpoint behind.
+	await ctx.db.deleteFrom("person").where("id", "=", missing).execute();
+	const page = await listReviewWithContext(ctx.db, { status: "open", limit: 1 }, ctx.now);
+	expect(page.items.map((item) => item.id)).toEqual([newer.id]);
+	expect(page.nextCursor).toBe(newer.id);
+	expect(page.counts.duplicate_person).toBe(2);
+	expect(Object.keys(page.people).sort()).toEqual([a, c]);
+	const next = await listReviewWithContext(
+		ctx.db,
+		{ status: "open", limit: 1, cursor: newer.id },
+		ctx.now,
+	);
+	expect(next.items.map((item) => item.id)).toEqual([older.id]);
+	expect(next.nextCursor).toBeNull();
+	expect((await getReviewRow(ctx.db, orphan.id)).status).toBe("dismissed");
+});
+
+it("reload keeps a pair with an archived contact while it clears an orphaned pair", async () => {
+	const a = await add("Ana");
+	const b = await add("Ben");
+	const kept = await pair(a, b);
+	await archivePerson(ctx, b, "owner");
+	const missing = await add("Dee");
+	const orphan = await pair(a, missing);
+	await ctx.db.deleteFrom("person").where("id", "=", missing).execute();
+	const page = await listReviewWithContext(ctx.db, { status: "open", limit: 20 }, ctx.now);
+	expect(page.items.map((item) => item.id)).toEqual([kept.id]);
+	expect(page.counts.duplicate_person).toBe(1);
+	expect((await getReviewRow(ctx.db, orphan.id)).status).toBe("dismissed");
+	expect(await getReviewRow(ctx.db, kept.id)).toEqual(kept);
+});
+
+it("the page and count share a snapshot when Different wins mid-read", async ({
+	onTestFinished,
+}) => {
+	const a = await add("Ana");
+	const b = await add("Ben");
+	const { id } = await pair(a, b);
+	const reader = await openSecondDatabase(runtime.dataDir);
+	onTestFinished(() => reader.close());
+	const hold = new Hold(readsTable("review_item"));
+	const pending = list(reader.db.withPlugin(hold));
+	await hold.reached;
+	try {
+		await answerReviewItem(ctx, id, { action: "different", personIds: [b, a] }, "owner");
+	} finally {
+		hold.release();
+	}
+	const page = await pending;
+	expect(page.items.map((item) => item.id)).toEqual([id]);
+	expect(page.counts.duplicate_person).toBe(1);
+	expect((await list()).counts.duplicate_person).toBe(0);
+});
+
+it.runIf(TEST_DIALECT === "postgres")(
+	"a legacy answer refuses a standalone retarget after the locked read",
+	async () => {
+		const a = await add("Ana");
+		const b = await add("Ben");
+		const c = await add("Cal");
+		const row = await legacy(await pair(a, b));
+		const prior = await history();
+		const contacts = await people();
+		let reads = 0;
+		const hold = new Hold((node) => readsTable("review_item")(node) && ++reads === 2);
+		const pending = answerReviewItem(
+			{ ...ctx, db: ctx.db.withPlugin(hold) },
+			row.id,
+			{ action: "merge", keepPersonId: a },
+			"owner",
+		);
+		await hold.reached;
+		const changed = moved(row, a, c);
+		try {
+			await ctx.db.updateTable("review_item").set(changed).where("id", "=", row.id).execute();
+		} finally {
+			hold.release();
+		}
+		await expect(pending).rejects.toMatchObject({ status: 409, code: "conflict" });
+		expect(await reviews()).toEqual([{ ...row, ...changed }]);
+		expect(await people()).toEqual(contacts);
+		expect(await history()).toEqual(prior);
+	},
+);
+
+for (const reverse of [false, true]) {
+	for (const redirect of [false, true]) {
+		it(`a collapsed legacy pair names the joining merge (${reverse ? "reversed" : "forward"}, ${redirect ? "later redirect" : "same keeper"})`, async () => {
+			const a = await add("Ana");
+			const b = await add("Ben");
+			const c = await add("Cal");
+			const row = reverse ? await pair(c, a) : await pair(a, c);
+			await mergePeople(ctx, b, a, "owner");
+			await legacyPersonMerge(ctx.db, a, "before snapshots");
+			const joining = await mergePeople(ctx, b, c, "owner");
+			await legacyPersonMerge(ctx.db, c, "before snapshots");
+			const keeper = redirect ? await add("Dee") : b;
+			if (redirect) await mergePeople(ctx, keeper, b, "owner");
+			await ctx.db
+				.updateTable("review_item")
+				.set({ status: "open", resolution_json: null, resolved_at: null })
+				.where("id", "=", row.id)
+				.execute();
+			await legacy(row, keeper);
+			expect((await list()).items).toHaveLength(0);
+			const resolved = await listReviewWithContext(
+				ctx.db,
+				{ status: "resolved", limit: 50 },
+				ctx.now,
+			);
+			expect(resolved.items).toMatchObject([{ id: row.id, mergeId: joining.mergeId }]);
+			if (redirect) await undoMergePeople(ctx, b, "owner");
+			await undoMergePeople(ctx, c, "owner", resolved.items[0]?.mergeId);
+			expect((await list()).items[0]?.payload.personIds).toEqual(reverse ? [c, b] : [b, c]);
+		});
+	}
+}
+
+it("a read token repairs a legacy chain once without audit noise", async () => {
+	const a = await add("Ana"),
+		b = await add("Ben"),
+		c = await add("Cal"),
+		d = await add("Dee");
+	await mergePeople(ctx, b, a, "owner");
+	await legacyPersonMerge(ctx.db, a, "before snapshots");
+	await mergePeople(ctx, c, b, "owner");
+	await legacyPersonMerge(ctx.db, b, "before snapshots");
+	const { id } = await legacy(await pair(d, a));
+	const client = await signedInApp(runtime);
+	const { token } = await createApiToken(ctx.db, at, { name: "reader", scope: "read" });
+	const read = async () => {
+		const res = await client.anonymous("/api/review", {
+			headers: { Authorization: `Bearer ${token}` },
+		});
+		expect(res.status).toBe(200);
+		return reviewListSchema.parse(await res.json());
+	};
+	const old = await history();
+	const page = await read();
+	expect(page.items[0]?.payload.personIds).toEqual([d, c]);
+	const repaired = await reviews();
+	expect(await read()).toEqual(page);
+	expect(await reviews()).toEqual(repaired);
+	expect(await history()).toEqual(old);
+	await expect(
+		answerReviewItem(ctx, id, { action: "different", personIds: [a, d] }, "owner"),
+	).rejects.toMatchObject({ status: 409 });
+	await answerReviewItem(ctx, id, { action: "different", personIds: [c, d] }, "owner");
+	expect((await list()).items).toHaveLength(0);
+});
+
+it("a modern pair with a stored redirect can be answered after reload", async ({
+	onTestFinished,
+}) => {
+	const a = await add("Ana"),
+		b = await add("Ben"),
+		c = await add("Cal");
+	await mergePeople(ctx, b, a, "owner");
+	const { id } = await pair(c, a);
+	const path = resolve(runtime.dataDir, "redirect.zip");
+	await writeInstallationBackup(ctx, createWriteStream(path));
+	const fresh = await createTestRuntime();
+	onTestFinished(() => fresh.dispose());
+	ctx = fresh.ctx;
+	await restoreBackup(ctx, path, { schemaVersion: schemaVersion(ctx.dialect) });
+	await expect(
+		answerReviewItem(ctx, id, { action: "dismiss", personIds: [c, a] }, "owner"),
+	).rejects.toMatchObject({ status: 409 });
+	const page = await list();
+	expect(page.items[0]?.payload.personIds).toEqual([c, b]);
+	expect(Object.keys(page.people).sort()).toEqual([b, c]);
+	const reloaded = await listReviewWithContext(ctx.db, { status: "open", limit: 50 }, () => {
+		throw new Error("An unchanged page should not start another repair");
+	});
+	expect(reloaded).toEqual(page);
+	await expect(
+		answerReviewItem(ctx, id, { action: "dismiss", personIds: [c, a] }, "owner"),
+	).rejects.toMatchObject({ status: 409 });
+	await answerReviewItem(ctx, id, { action: "dismiss", personIds: [c, b] }, "owner");
+});
+
+it("one winner across two tabs and no pair left after permanent deletion", async () => {
+	const a = await add("Ana"),
+		b = await add("Ben");
+	const { id } = await pair(a, b);
+	const hold = new Hold(readsTable("review_item"));
+	const pending = answerReviewItem(
+		{ ...ctx, db: ctx.db.withPlugin(hold) },
+		id,
+		{ action: "different", personIds: [a, b] },
+		"owner",
+	);
+	await hold.reached;
+	try {
+		await answerReviewItem(
+			ctx,
+			id,
+			{ action: "merge", keepPersonId: b, personIds: [b, a] },
+			"owner",
+		);
+	} finally {
+		hold.release();
+	}
+	await expect(pending).rejects.toMatchObject({ status: 409 });
+	expect((await list()).items).toHaveLength(0);
+	await undoMergePeople(ctx, a, "owner");
+	expect((await list()).items).toHaveLength(1);
+	await deletePerson(ctx, b, { deleteCards: true }, "owner");
+	expect(await reviews()).toHaveLength(0);
+});
+
+it("restore the release ZIP and list a collapsed legacy pair", async () => {
+	await restoreBackup(ctx, resolve("test/fixtures/backups/v0.1.0.zip"), {
+		schemaVersion: schemaVersion(ctx.dialect),
+	});
+	const pairs = (await reviews()).filter((r) => r.subject_key.startsWith("duplicate_person:pair:"));
+	expect(pairs.map((r) => r.status)).toEqual(["resolved"]);
+	const row = pairs[0];
+	expect.assert(row);
+	const payload = reviewPayload(row, "duplicate_person");
+	expect.assert(payload.scope === "pair");
+	await ctx.db
+		.updateTable("review_item")
+		.set({ status: "open", resolution_json: null, resolved_at: null })
+		.where("id", "=", row.id)
+		.execute();
+	const log = await history();
+	expect((await list()).items.map((r) => r.id)).not.toContain(row.id);
+	expect(await history()).toEqual(log);
+	expect((await getReviewRow(ctx.db, row.id)).status).toBe("resolved");
+	await undoMergePeople(ctx, payload.personIds[1], "owner");
+	expect((await list()).items.find((r) => r.id === row.id)?.payload.personIds).toEqual(
+		payload.personIds,
+	);
+});
+
+it("an unchanged duplicate scan does not turn Different into a conflict", async () => {
+	const a = await add("Ana Green"),
+		b = await add("Ana Green");
+	await runDuplicateScan(ctx);
+	const row = (await reviews()).find((r) => r.subject_key === key.duplicatePair(a, b));
+	expect.assert(row);
+	const hold = new Hold(readsTable("review_item"));
+	const pending = answerReviewItem(
+		{ ...ctx, db: ctx.db.withPlugin(hold) },
+		row.id,
+		{ action: "different", personIds: [b, a] },
+		"owner",
+	);
+	await hold.reached;
+	try {
+		await runDuplicateScan(ctx);
+	} finally {
+		hold.release();
+	}
+	expect((await pending).item.status).toBe("dismissed");
+	await runDuplicateScan(ctx);
+	expect((await list()).items).toHaveLength(0);
+});

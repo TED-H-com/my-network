@@ -1,5 +1,7 @@
 import type { Page, Route } from "@playwright/test";
 import { dashboardSchema } from "../../src/shared/api.ts";
+import { setUiLanguage } from "./support/a11y.ts";
+import { settle } from "./support/a11y-seed.ts";
 import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
@@ -209,6 +211,31 @@ async function announceUpdate(page: Page) {
 		worker.dispatchEvent(new Event("statechange"));
 	});
 }
+
+test("a dismissed update stays closed across a language change until another worker arrives", async ({
+	page,
+	installation: _installation,
+}, info) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/people");
+	await expect(page.getByRole("searchbox")).toBeVisible();
+	await announceUpdate(page);
+	const region = page.locator("section[aria-live=polite]");
+	await expect(region).toContainText("A new version is available");
+	await region.getByRole("button", { name: "Close" }).press("Enter");
+	await expect(region).toBeEmpty();
+	if (info.project.name === "phone") {
+		await button(page, "More").press("Enter");
+		await page.getByRole("dialog").getByText("繁體中文").click();
+		await page.keyboard.press("Escape");
+	} else await page.getByRole("complementary").getByText("繁體中文").click();
+	await expect(page.locator("html")).toHaveAttribute("lang", "zh-Hant-TW");
+	await settle(page);
+	await expect(region).toBeEmpty({ timeout: 1000 });
+	await announceUpdate(page);
+	await expect(region).toContainText("有新版本，重新整理以更新");
+	await expect(region.getByRole("button", { name: "重新整理" })).toBeVisible();
+});
 
 test("a replacement update notice does not inherit the previous reload button's focus", async ({
 	page,

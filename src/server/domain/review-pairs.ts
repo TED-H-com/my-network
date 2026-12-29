@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { AppError } from "../../shared/errors.ts";
 import {
 	type DuplicatePersonPayload,
@@ -5,9 +6,16 @@ import {
 	reviewSubject,
 } from "../../shared/review.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
+import { inChunks } from "../db/util.ts";
 import { currentMerge } from "./changelog.ts";
 import type { PersonMergeRecord } from "./merge-record.ts";
-import { type ReviewChange, reviewObject } from "./review.ts";
+import {
+	closeReviewRow,
+	contactsChanged,
+	type ReviewChange,
+	reviewObject,
+	updateReviewRow,
+} from "./review.ts";
 
 type Pair = Extract<DuplicatePersonPayload, { scope: "pair" }>;
 type Ids = Pair["personIds"];
@@ -16,7 +24,7 @@ type Target = Question & {
 	ids: Ids;
 	subject: string;
 	original: boolean;
-	/** The last merged record on each side's way to its current contact. */
+	/** The last source on each path before the paths meet or reach separate keepers. */
 	sources: string[];
 };
 type Operation = {
@@ -101,10 +109,22 @@ type Update = Pick<
 async function cause(
 	db: Queryable,
 	{ sources, ids, row }: Target,
-	{ mergedId, mergeId, undo }: Operation,
+	operation: Operation | undefined,
 ) {
 	// The merge being made now is not logged yet.
-	if (!undo && sources.includes(mergedId)) return mergeId;
+	if (operation && !operation.undo && sources.includes(operation.mergedId))
+		return operation.mergeId;
+	// Each branch enters the common contact once. The later of those two
+	// outstanding merges joined the pair. A missing branch leaves the order unknown.
+	if (ids[0] === ids[1]) {
+		let joining: Awaited<ReturnType<typeof currentMerge>>;
+		for (const source of sources) {
+			const entry = await currentMerge(db, source, "merge");
+			if (!entry?.after_json) return;
+			if (!joining || entry.id > joining.id) joining = entry;
+		}
+		return joining?.group_id;
+	}
 	for (const source of sources) {
 		const entry = await currentMerge(db, source, "merge");
 		if (entry) return entry.group_id;
@@ -113,7 +133,7 @@ async function cause(
 	if (sources.length) return;
 	// A collision back on the original pair belongs to the undo that returned
 	// an endpoint. A later full reconciliation must preserve that attribution.
-	if (undo && ids.includes(mergedId)) return mergeId;
+	if (operation?.undo && ids.includes(operation.mergedId)) return operation.mergeId;
 	const previous = reviewObject(row.resolution_json ?? "{}").mergeId;
 	return typeof previous === "string" ? previous : undefined;
 }
@@ -123,7 +143,7 @@ async function project(
 	at: string,
 	target: Target,
 	owner: string | undefined,
-	operation: Operation,
+	operation: Operation | undefined,
 ): Promise<Update> {
 	const { row, payload, ids, subject } = target;
 	const raw = reviewObject(row.payload_json);
@@ -174,13 +194,15 @@ async function project(
 // A live or replaced row names its current endpoints. A collapsed row retains
 // the two endpoints from just before the collapse and its keeper in the resolution.
 // Legacy rows may name neither, so reconcile the full set when recovering them.
-async function affectedPairs(db: Queryable, { keptId, mergedId, questionId }: Operation) {
+async function affectedPairs(db: Queryable, operation: Operation | undefined) {
 	const pairs = db
 		.selectFrom("review_item")
 		.selectAll()
 		.where("kind", "=", "duplicate_person")
 		.where("subject_key", "not like", "duplicate_person:card:%")
 		.orderBy("id");
+	if (!operation) return pairs.execute();
+	const { keptId, mergedId, questionId } = operation;
 	const rows = await pairs
 		.where((eb) =>
 			eb.or([
@@ -220,27 +242,31 @@ async function targetsFor(db: Queryable, questions: Question[]) {
 	const parents = new Map<string, string>();
 	for (const row of merged) if (row.merged_into) parents.set(row.id, row.merged_into);
 	const resolve = (id: string) => {
-		let source: string | undefined;
-		let steps = 0;
+		const path: string[] = [];
 		for (let next = parents.get(id); next; next = parents.get(id)) {
-			if (++steps > parents.size) throw new AppError("bad_request", "Person merge cycle");
-			source = id;
+			if (path.length >= parents.size) throw new AppError("bad_request", "Person merge cycle");
+			path.push(id);
 			id = next;
 		}
-		return { id, source };
+		return { id, path };
 	};
 	return questions.map(({ row, payload }): Target => {
 		const [a, b] = payload.originalPersonIds ?? payload.personIds;
 		const left = resolve(a),
 			right = resolve(b);
 		const ids: Ids = [left.id, right.id];
+		// Redirects shared by both paths happened after the pair had already collapsed.
+		while (left.path.length && left.path.at(-1) === right.path.at(-1)) {
+			left.path.pop();
+			right.path.pop();
+		}
 		return {
 			row,
 			payload,
 			ids,
 			subject: reviewSubject.duplicatePair(...ids),
 			original: a === left.id && b === right.id,
-			sources: [left.source, right.source].filter((id) => id !== undefined),
+			sources: [left.path.at(-1), right.path.at(-1)].filter((id) => id !== undefined),
 		};
 	});
 }
@@ -251,24 +277,63 @@ async function updatePair(
 	expectedKey: string,
 	update: Update | Pick<Update, "subject_key">,
 ) {
-	const result = await db
-		.updateTable("review_item")
-		.set(update)
-		.where("id", "=", row.id)
-		.where("status", "=", row.status)
-		.where("subject_key", "=", expectedKey)
-		.where("person_id", row.person_id === null ? "is" : "=", row.person_id)
-		.where("payload_json", "=", row.payload_json)
-		.where("resolution_json", row.resolution_json === null ? "is" : "=", row.resolution_json)
-		.executeTakeFirst();
-	if (!result.numUpdatedRows)
-		throw new AppError("conflict", "A duplicate question changed. Reload before trying again.");
+	await updateReviewRow(
+		db,
+		{ ...row, subject_key: expectedKey },
+		update,
+		new AppError("conflict", "A duplicate question changed. Reload before trying again."),
+	);
+}
+
+// Old detaches only removed questions owned by the deleted person.
+// Check both projected endpoints before assigning subjects to survivors.
+async function retireMissingPairs(
+	db: Queryable,
+	at: string,
+	targets: Target[],
+	fixed: Map<string, string>,
+) {
+	const people = await inChunks(
+		targets.flatMap((target) => target.ids),
+		(ids) =>
+			db
+				.selectFrom("person")
+				.select("id")
+				.where("id", "in", ids)
+				.where("status", "!=", "merged")
+				.execute(),
+	);
+	const present = new Set(people.map((person) => person.id));
+	const survivors: Target[] = [];
+	for (const target of targets) {
+		if (target.ids.every((id) => present.has(id))) {
+			survivors.push(target);
+			continue;
+		}
+		const { row } = target;
+		if (row.status === "open")
+			await closeReviewRow(db, at, row, "dismissed", { reason: "person_gone" });
+		fixed.set(row.subject_key, row.id);
+	}
+	return survivors;
 }
 
 /** Called after the person redirect changes, inside the same transaction.
- * Only open moves go in the audit record. Undo computes the projection afresh. */
-export async function reconcilePairs(db: Queryable, at: string, operation: Operation) {
+ * Without a new operation, recover legacy pairs against the existing redirects.
+ * Only open moves during a merge go in the audit record. */
+export async function reconcilePairs(
+	db: Queryable,
+	at: string,
+	operation?: Operation,
+	expected?: ReviewItemTable,
+) {
 	const rows = await affectedPairs(db, operation);
+	// A standalone Postgres update can bypass the advisory lock. Only
+	// project the row the answer checked. updatePair guards the write itself.
+	if (expected) {
+		const stored = rows.find((row) => row.id === expected.id);
+		if (!isDeepStrictEqual(stored, expected)) contactsChanged();
+	}
 	const fixed = new Map<string, string>();
 	const questions: Question[] = [];
 	for (const row of rows) {
@@ -281,7 +346,8 @@ export async function reconcilePairs(db: Queryable, at: string, operation: Opera
 		else fixed.set(row.subject_key, row.id);
 	}
 	if (!questions.length) return [];
-	const targets = await targetsFor(db, questions);
+	let targets = await targetsFor(db, questions);
+	if (!operation) targets = await retireMissingPairs(db, at, targets, fixed);
 	const owners = winners(targets, fixed);
 	const updates = new Map<ReviewItemTable, Update>();
 	for (const target of targets) {
@@ -311,7 +377,7 @@ export async function reconcilePairs(db: Queryable, at: string, operation: Opera
 	const changes: ReviewChange[] = [];
 	for (const [before, next] of updates) {
 		await updatePair(db, before, vacated.get(before.id) ?? before.subject_key, next);
-		if (before.status === "open" && !operation.undo) {
+		if (before.status === "open" && operation && !operation.undo) {
 			const { person_id, subject_key, payload_json } = next;
 			changes.push({
 				before,

@@ -16,6 +16,7 @@ import { localDate } from "../../../shared/ids.ts";
 import type { AppContext } from "../../context.ts";
 import {
 	calendarFeed,
+	countSelectedContacts,
 	createCalendarFeed,
 	exportContacts,
 	exportPersonVCard,
@@ -50,10 +51,28 @@ export function attachment(ctx: AppContext, ext: keyof typeof types) {
 }
 
 async function download(ctx: AppContext, request: Parameters<typeof exportContacts>[1]) {
+	const listed = request.query.ids && new Set(request.query.ids).size;
 	request.query = exportSelection(request.query);
-	const chunks = exportContacts(ctx, request);
+	const headers = new Headers(
+		attachment(ctx, request.format === "google" ? "csv" : request.format),
+	);
+	let expected: number | undefined;
+	if (listed !== undefined) {
+		expected = await countSelectedContacts(ctx, request.query);
+		headers.set("X-Export-Left-Out", String(listed - expected));
+	}
+	const tally = { people: 0 };
+	const chunks = exportContacts(ctx, request, tally);
+	async function next() {
+		const part = await chunks.next();
+		// A concurrent edit can change a later batch after the count went out.
+		if (part.done && expected !== undefined && tally.people !== expected) {
+			throw new AppError("conflict", "Selection changed during export");
+		}
+		return part;
+	}
 	// Resolve selection errors before sending headers, then follow backpressure.
-	const first = await chunks.next();
+	const first = await next();
 	const encoder = new TextEncoder();
 	const stream = new ReadableStream<Uint8Array>({
 		start(controller) {
@@ -61,7 +80,7 @@ async function download(ctx: AppContext, request: Parameters<typeof exportContac
 			else controller.enqueue(encoder.encode(first.value));
 		},
 		async pull(controller) {
-			const part = await chunks.next();
+			const part = await next();
 			if (part.done) controller.close();
 			else controller.enqueue(encoder.encode(part.value));
 		},
@@ -69,9 +88,7 @@ async function download(ctx: AppContext, request: Parameters<typeof exportContac
 			await chunks.return();
 		},
 	});
-	return new Response(stream, {
-		headers: attachment(ctx, request.format === "google" ? "csv" : request.format),
-	});
+	return new Response(stream, { headers });
 }
 
 export function registerExportRoutes(app: Hono<AppEnv>, ctx: AppContext) {

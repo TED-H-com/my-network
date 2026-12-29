@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { APIRequestContext, Page } from "@playwright/test";
+import type { APIRequestContext, Page, Route } from "@playwright/test";
 import { openSqlite } from "../../src/server/db/connect.ts";
 import { CARD_JOBS } from "../../src/server/domain/card-queue.ts";
 import { claimJob, enqueueJob } from "../../src/server/jobs/queue.ts";
@@ -18,6 +18,7 @@ import { organizationDetailSchema, personDetailSchema } from "../../src/shared/m
 import { cardContact, draftIdentity, draft as makeDraft } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { contact, identity, person } from "../helpers/people.ts";
+import { liveRecords, recordLiveRegions } from "./support/a11y.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { holdReply } from "./support/holdReply.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -142,6 +143,52 @@ async function duplicates(api: APIRequestContext) {
 }
 
 for (const language of ["zh-TW", "en"]) {
+	test(`a detached second contact does not leave a disabled pair in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		const { api } = installation;
+		await add(api, person({ latin: "Ana Green" }));
+		const upload = await api.post("/api/cards", {
+			multipart: {
+				front: { name: "front.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
+			},
+		});
+		const card = cardSummarySchema.parse(await upload.json());
+		const confirmed = await api.post(`/api/cards/${card.id}/confirm`, {
+			data: {
+				draft: makeDraft({ latin: "Ana Green" }, []),
+				personId: null,
+				baseUpdatedAt: null,
+				isSelf: false,
+				faceIds: [],
+				relationship: emptyRelationship(),
+			},
+		});
+		const result = confirmResultSchema.parse(await confirmed.json());
+		expect((await api.post("/api/people/duplicates/scan")).status()).toBe(202);
+		await expect.poll(async () => (await dashboard(api)).review.byKind.duplicate_person).toBe(1);
+		await page.addInitScript(
+			(value) => localStorage.setItem("my-network.language", value),
+			language,
+		);
+		await page.goto("/review?kind=duplicate_person");
+		const article = page.getByRole("article");
+		await expect(article.locator(`a[href="/people/${result.personId}"]`)).toBeVisible();
+		const detached = await api.post(`/api/cards/${card.id}/detach`, {
+			data: { removeAdded: true },
+		});
+		expect(await detached.json()).toMatchObject({
+			personId: result.personId,
+			personRemoved: true,
+		});
+		await page.reload();
+		await expect(
+			page.getByText(language === "en" ? "Nothing to review" : "沒有待確認的項目"),
+		).toBeVisible();
+		await expect(article).toHaveCount(0);
+	});
+
 	test(`Review scans contacts and shows the new pair without a reload in ${language}`, async ({
 		page,
 		installation: { api },
@@ -873,6 +920,284 @@ test("organization undo explains why the keeper needs a name", async ({
 	await button(page, "Undo merge").click();
 	await expect(page.getByText(/without a name/)).toBeVisible();
 	await layout(page);
+});
+
+for (const language of ["en", "zh-TW"]) {
+	const en = language === "en";
+	const merge = en ? "Merge" : "合併";
+	const different = en ? "Different people" : "不是同一人";
+	const dismiss = en ? "Dismiss" : "略過並關閉";
+
+	test(`Review announces a pending pair once and lets the owner retry a stalled contact in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		const { first, second } = await duplicates(api);
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await recordLiveRegions(page);
+		await page.clock.install();
+		await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+		const path = `/api/people/${second.id}`;
+		const reads: Route[] = [];
+		await page.route(`**${path}`, (route) => {
+			reads.push(route);
+		});
+		await page.goto("/review?kind=duplicate_person");
+		const article = page.getByRole("article");
+		const actions = [merge, different, dismiss].map((name) =>
+			article.getByRole("button", { name, exact: true }),
+		);
+		const retry = article.getByRole("button", {
+			name: en ? "Reload latest" : "重新載入最新資料",
+			exact: true,
+		});
+		const status = article.getByRole("status");
+		const loading = en ? "Contact details · Loading…" : "聯絡人詳情 · 載入中…";
+		await expect(article.locator(`a[href="/people/${first.id}"]`)).toBeVisible();
+		await expect.poll(() => reads.length).toBe(1);
+		await expect(status).toHaveText(loading);
+		await expect(retry).toHaveCount(0);
+		for (const action of actions) await expect(action).toBeDisabled();
+		await page.clock.fastForward(120_000);
+		await expect(status).toHaveText(
+			en
+				? "Contact details are taking longer than usual. You can wait or reload."
+				: "載入聯絡人資料的時間比平常久。你可以繼續等候或重新載入。",
+		);
+		expect((await liveRecords(page)).filter((record) => record.text === loading)).toMatchObject([
+			{ kind: "changed", role: "status" },
+		]);
+		await expect(retry).toBeVisible();
+		await expect(article.locator(".animate-pulse[aria-hidden=true]")).toHaveCount(1);
+		for (const action of actions) await expect(action).toBeDisabled();
+		await layout(page);
+
+		// Keep the original reply until the retry has shown the edited contact.
+		const [stalled] = reads;
+		if (!stalled) throw new Error("Missing initial contact request");
+		const original = await stalled.fetch();
+		const edit = person({ latin: "Updated Beta" }, { contacts: second.contacts });
+		const saved = await api.put(path, { data: { edit, baseUpdatedAt: second.updatedAt } });
+		expect(saved.ok(), await saved.text()).toBeTruthy();
+		await retry.click();
+		await expect.poll(() => reads.length).toBe(2);
+		await expect(status).toHaveText(loading);
+		await expect(retry).toHaveCount(0);
+		for (const action of actions) await expect(action).toBeDisabled();
+		// A second wait also offers recovery, but the fresh read can still finish on its own.
+		await page.clock.fastForward(120_000);
+		await expect(retry).toBeVisible();
+		await reads[1]?.continue();
+		const link = article.locator(`a[href="/people/${second.id}"]`);
+		await expect(link).toContainText("Updated Beta");
+		await stalled.fulfill({ response: original });
+		await expect.poll(() => stalled.request().failure()?.errorText).toContain("ERR_ABORTED");
+		await expect(link).toContainText("Updated Beta");
+		await expect(status).toHaveCount(0);
+		await expect(retry).toHaveCount(0);
+		for (const action of actions) await expect(action).toBeEnabled();
+	});
+
+	test(`Review disables Merge, Different and Dismiss until both details match after a redirect and undo in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		const { first, second } = await duplicates(api);
+		const keeper = await add(api, person({ latin: "Cal" }));
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+
+		// Hold the refresh until another client undoes the merge while Cal is still visible.
+		let release!: () => void;
+		const wait = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let loadSecond!: () => void;
+		const compare = new Promise<void>((resolve) => {
+			loadSecond = resolve;
+		});
+		const reads = { list: 0, first: 0, second: 0 };
+		let mergeId: string | undefined;
+		await page.route("**/api/review?*", async (route) => {
+			if (++reads.list > 1) await wait;
+			await route.continue();
+		});
+		await page.route(`**/api/people/${first.id}`, async (route) => {
+			if (++reads.first > 1) await wait;
+			await route.continue();
+		});
+		await page.route(`**/api/people/${second.id}`, async (route) => {
+			if (++reads.second === 1) {
+				await compare;
+				const result = await api.post(`/api/people/${keeper.id}/merge`, {
+					data: { mergedId: second.id },
+				});
+				expect(result.status()).toBe(200);
+				mergeId = (await result.json()).mergeId;
+			} else await wait;
+			await route.continue();
+		});
+		const article = page.getByRole("article");
+		const link = (id: string) => article.locator(`a[href="/people/${id}"]`);
+		const actions = [merge, different, dismiss].map((name) =>
+			article.getByRole("button", { name, exact: true }),
+		);
+		try {
+			await page.goto("/review");
+			await expect(link(first.id)).toBeVisible();
+			for (const action of actions) await expect(action).toBeDisabled();
+			loadSecond();
+			await expect(link(keeper.id)).toBeVisible();
+			expect(mergeId).toBeTruthy();
+			const undo = await api.post(`/api/people/${second.id}/unmerge`, { data: { mergeId } });
+			expect(undo.status()).toBe(200);
+			await expect(link(keeper.id)).toBeVisible();
+			await expect(link(second.id)).toHaveCount(0);
+			for (const action of actions) await expect(action).toBeDisabled();
+			await expect(article.getByText(en ? /This person was merged/ : /此人已合併/)).toBeVisible();
+			await expect.poll(() => reads).toEqual({ list: 2, first: 2, second: 2 });
+			await layout(page);
+		} finally {
+			loadSecond();
+			release();
+		}
+		await expect(link(second.id)).toBeVisible();
+		await expect(link(keeper.id)).toHaveCount(0);
+		for (const action of actions) await expect(action).toBeEnabled();
+		expect((await dashboard(api)).review.total).toBe(1);
+	});
+
+	test(`Review clears selected tags when undo changes the recipient during delivery in ${language}`, async ({
+		page,
+		installation: { api, mock },
+	}) => {
+		const ana = await add(
+			api,
+			person(
+				{ latin: "Ana Green" },
+				{ identities: [identity({ latin: "North Studio" }, [{ latin: "Engineer" }])] },
+			),
+		);
+		const ben = await add(api, person({ latin: "Ben Blue" }));
+		mock.control.enqueue({ value: { tags: [{ name: "Ceramics", category: "industry" }] } });
+		expect((await api.post(`/api/people/${ana.id}/tag-suggestions`)).ok()).toBe(true);
+		const merged = await api.post(`/api/people/${ben.id}/merge`, { data: { mergedId: ana.id } });
+		expect(merged.ok()).toBe(true);
+		const { mergeId } = await merged.json();
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		// The refusal must refresh the list even if the event stream is offline.
+		await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+		await page.goto("/review");
+		await expect(page.locator(`article a[href="/people/${ben.id}"]`)).toBeVisible();
+		const checkbox = page.getByRole("checkbox", { name: "Ceramics" });
+		await checkbox.check();
+		let attempts = 0;
+		await page.route("**/api/review/*/answer", async (route) => {
+			if (++attempts === 1) {
+				const undo = await api.post(`/api/people/${ana.id}/unmerge`, { data: { mergeId } });
+				expect(undo.status()).toBe(200);
+			}
+			await route.continue();
+		});
+		const pending = page.waitForResponse("**/api/review/*/answer");
+		const submit = button(page, en ? "Add selected tags" : "加入勾選的標籤");
+		await submit.click();
+		expect((await pending).status()).toBe(409);
+		await expect(
+			page.getByText(
+				en
+					? "The data changed. Check the latest version before trying again."
+					: "資料已有變更，請先核對最新版本再試。",
+			),
+		).toBeVisible();
+		await expect(page.locator(`article a[href="/people/${ana.id}"]`)).toBeVisible();
+		await expect(checkbox).not.toBeChecked();
+		await expect(submit).toBeDisabled();
+		await layout(page);
+		expect((await load(api, ben.id)).tags).toEqual([]);
+		expect((await load(api, ana.id)).tags).toEqual([]);
+		expect(attempts).toBe(1);
+	});
+
+	test(`Review refreshes both contacts when Different people conflicts with a merge in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		const { first, second } = await duplicates(api);
+		const keeper = await add(api, person({ latin: "Cal" }));
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+		await page.goto("/review");
+		await expect(button(page, different)).toBeEnabled();
+		expect(
+			(
+				await api.post(`/api/people/${keeper.id}/merge`, { data: { mergedId: second.id } })
+			).status(),
+		).toBe(200);
+		await button(page, different).click();
+		const pending = page.waitForResponse("**/api/review/*/answer");
+		await accept(page, en ? "Confirm" : "確認");
+		const response = await pending;
+		expect(response.request().postDataJSON()).toEqual({
+			action: "different",
+			personIds: [first.id, second.id],
+		});
+		expect(response.status()).toBe(409);
+		await expect(
+			page.getByText(
+				en
+					? "The data changed. Check the latest version before trying again."
+					: "資料已有變更，請先核對最新版本再試。",
+			),
+		).toBeVisible();
+		await expect(page.locator(`article a[href="/people/${keeper.id}"]`)).toBeVisible();
+		await expect(page.locator(`article a[href="/people/${second.id}"]`)).toHaveCount(0);
+		await expect(button(page, different)).toBeEnabled();
+	});
+}
+
+test("Review keeps all pair actions disabled when a detail is unavailable and allows a retry", async ({
+	page,
+	installation: { api },
+}) => {
+	const { first } = await duplicates(api);
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	let attempts = 0;
+	await page.route(`**/api/people/${first.id}`, (route) =>
+		++attempts <= 2 ? route.fulfill({ status: 404 }) : route.continue(),
+	);
+	await page.goto("/review");
+	await expect.poll(() => attempts).toBe(2);
+	const retry = button(page, "重新載入最新資料");
+	await expect(retry).toBeVisible();
+	for (const name of ["合併", "不是同一人", "略過並關閉"])
+		await expect(button(page, name)).toBeDisabled();
+	await retry.click();
+	await expect(retry).toHaveCount(0);
+	await expect(button(page, "略過並關閉")).toBeEnabled();
+});
+
+test("Review discards a Dismiss confirmation if another client replaces the pair", async ({
+	page,
+	installation: { api },
+}) => {
+	const { second } = await duplicates(api);
+	const keeper = await add(api, person({ latin: "Cal" }));
+	const answers: string[] = [];
+	page.on("request", (request) => {
+		if (request.url().endsWith("/answer")) answers.push(request.url());
+	});
+	await page.goto("/review");
+	await button(page, "略過並關閉").click();
+	await expect(page.getByRole("dialog")).toBeVisible();
+	const merge = await api.post(`/api/people/${keeper.id}/merge`, { data: { mergedId: second.id } });
+	expect(merge.status()).toBe(200);
+	await expect(page.locator(`article a[href="/people/${keeper.id}"]`)).toBeVisible();
+	await accept(page);
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(button(page, "略過並關閉")).toBeEnabled();
+	expect((await dashboard(api)).review.total).toBe(1);
+	expect(answers).toEqual([]);
 });
 
 test("Review refreshes a changed pair before retrying the merge and undoing it", async ({

@@ -1,18 +1,32 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-describe("installer Compose version check", () => {
-	const hadEnv = existsSync(".env");
-	let bin: string;
+describe("installer", () => {
+	let project: string;
+	const settings = "MYNETWORK_TIME_ZONE=Asia/Taipei\n";
 
 	beforeAll(() => {
-		bin = mkdtempSync(join(tmpdir(), "mn-install-"));
+		project = mkdtempSync(join(tmpdir(), "mn-install-"));
+		mkdirSync(join(project, "scripts"));
+		for (const file of ["scripts/install.sh", "compose.yaml", ".env.example"]) {
+			copyFileSync(file, join(project, file));
+		}
+		writeFileSync(join(project, ".env"), settings);
 		writeFileSync(
-			join(bin, "docker"),
+			join(project, "docker"),
 			`#!/bin/sh
+if [ -n "$DOCKER_LOG" ]; then echo "$*" >> "$DOCKER_LOG"; fi
 [ "$*" = "compose version --short" ] || exit 1
 [ "$FAKE_COMPOSE_VERSION" != "fail" ] || exit 1
 printf '%s\\n' "$FAKE_COMPOSE_VERSION"
@@ -22,14 +36,30 @@ printf '%s\\n' "$FAKE_COMPOSE_VERSION"
 	});
 
 	afterAll(() => {
-		rmSync(bin, { recursive: true, force: true });
-		if (!hadEnv) expect(existsSync(".env")).toBe(false);
+		rmSync(project, { recursive: true, force: true });
+	});
+
+	it("rejects --time-zone with an existing .env before invoking Docker", () => {
+		const log = join(project, "docker.log");
+		const result = spawnSync("bash", ["install.sh", "--yes", "--time-zone", "UTC"], {
+			cwd: join(project, "scripts"),
+			encoding: "utf8",
+			env: { PATH: `${project}:/usr/bin:/bin`, DOCKER_LOG: log },
+		});
+		expect(result.status).toBe(1);
+		expect(result.stderr.trim()).toMatch(
+			/^.*MYNETWORK_TIME_ZONE.*\.env.*recreate the container.*$/,
+		);
+		expect(result.stdout).toBe("");
+		expect(existsSync(log)).toBe(false);
+		expect(readFileSync(join(project, ".env"), "utf8")).toBe(settings);
 	});
 
 	function runInstaller(version: string) {
 		const { status, stderr } = spawnSync("bash", ["scripts/install.sh", "--yes"], {
+			cwd: project,
 			encoding: "utf8",
-			env: { PATH: `${bin}:/usr/bin:/bin`, FAKE_COMPOSE_VERSION: version },
+			env: { PATH: `${project}:/usr/bin:/bin`, FAKE_COMPOSE_VERSION: version },
 		});
 		expect(status, stderr).toBe(1);
 		return stderr.trim();

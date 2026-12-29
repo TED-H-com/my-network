@@ -23,12 +23,13 @@ async function layout(page: Page) {
 	await expectNoHorizontalOverflow(page);
 	await expectImagesLoaded(page);
 }
-async function seed(installation: Installation, local: string) {
+async function seed(installation: Installation, local: string, isSelf = false) {
 	const response = await installation.api.post("/api/people", {
 		data: {
 			edit: person(
 				{ local },
 				{
+					isSelf,
 					identities: [
 						identity({ local: "雲朵測試協會" }, [{ local: "會員" }], {
 							organizationKind: "association",
@@ -588,6 +589,104 @@ test("keyword search, filter chips, selection, bulk tagging and canceling a bill
 	await layout(page);
 });
 
+async function selectContacts(list: Locator, phone: boolean, names: string[]) {
+	if (phone) await button(list, "批次操作").click();
+	for (const name of names) await list.getByRole("checkbox", { name: `選取 ${name}` }).check();
+	await expect(list.getByText(`已選取 ${names.length} 人`)).toBeVisible();
+}
+
+async function downloadSelection(page: Page, list: Locator, label = "匯出所選聯絡人") {
+	const download = page.waitForEvent("download");
+	await button(list, label).click();
+	const text = await readFile(await (await download).path(), "utf8");
+	// The button stays busy until the export has settled, so any left-out notice is already shown.
+	await expect(button(list, label)).toBeEnabled();
+	return text;
+}
+
+test("exports only the selected archived contacts including my profile", async ({
+	page,
+	installation,
+}, info) => {
+	const first = await seed(installation, "星雲甲");
+	const profile = await seed(installation, "星雲乙", true);
+	const unselected = await seed(installation, "星雲丙");
+	for (const { id } of [first, profile, unselected]) {
+		expect((await installation.api.post(`/api/people/${id}/archive`)).ok()).toBeTruthy();
+	}
+	await seed(installation, "星雲丁");
+	await page.goto("/people");
+	const list = page.getByRole("region", { name: "聯絡人", exact: true });
+	const phone = info.project.name === "phone";
+	await selectContacts(list, phone, ["星雲丁"]);
+	await button(list, "篩選").click();
+	const dialog = page.getByRole("dialog");
+	await dialog.getByLabel("我的資料").selectOption("include");
+	await dialog.getByLabel("已封存").check();
+	await button(dialog, "套用篩選").click();
+	await expect(button(list, "移除 已封存")).toBeVisible();
+	await expect(button(list, "匯出所選聯絡人")).toHaveCount(0);
+	await selectContacts(list, phone, ["星雲甲", "星雲乙"]);
+	const text = await downloadSelection(page, list);
+	expect(text.match(/BEGIN:VCARD/g)).toHaveLength(2);
+	expect(text).toContain("星雲甲");
+	expect(text).toContain("星雲乙");
+	expect(text).not.toContain("星雲丙");
+	expect(text).not.toContain("星雲丁");
+	// A notice closes by itself within the assertion timeout, so count once after the export settled.
+	expect(await page.getByText(/人未匯出/).count()).toBe(0);
+	await layout(page);
+});
+
+test("reports contacts deleted after selection when the download finishes", async ({
+	page,
+	installation,
+}, info) => {
+	await seed(installation, "月光甲");
+	const deleted = await seed(installation, "月光乙");
+	await page.goto("/people");
+	const list = page.getByRole("region", { name: "聯絡人", exact: true });
+	await selectContacts(list, info.project.name === "phone", ["月光甲", "月光乙"]);
+	const removal = await installation.api.delete(`/api/people/${deleted.id}`, {
+		data: { deleteCards: false },
+	});
+	expect(removal.ok()).toBeTruthy();
+	const text = await downloadSelection(page, list);
+	expect(text).toContain("月光甲");
+	expect(text).not.toContain("月光乙");
+	await expect(
+		page.getByText("所選聯絡人中有 1 人未匯出（已刪除、已合併或不再符合篩選條件）。"),
+	).toBeVisible();
+	await layout(page);
+});
+
+test("reports both contacts in English when the entire selection stops matching", async ({
+	page,
+	installation,
+}, info) => {
+	await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+	const contacts = [
+		await seed(installation, "Orbit Alpha"),
+		await seed(installation, "Orbit Beta"),
+	];
+	await page.goto("/people");
+	const list = page.getByRole("region", { name: "Contacts", exact: true });
+	if (info.project.name === "phone") await button(list, "Bulk actions").click();
+	for (const contact of contacts) {
+		await list.getByRole("checkbox", { name: `Select ${contact.name.local}` }).check();
+	}
+	for (const { id } of contacts) {
+		expect((await installation.api.post(`/api/people/${id}/archive`)).ok()).toBeTruthy();
+	}
+	expect(await downloadSelection(page, list, "Export selection")).toBe("");
+	await expect(
+		page.getByText(
+			"2 of the selected contacts were left out (deleted, merged or no longer matching).",
+		),
+	).toBeVisible();
+	await layout(page);
+});
+
 test("cancel, take back an avatar face and confirm it again after reload", async ({
 	installation,
 	page,
@@ -722,6 +821,7 @@ test("upload and delete a photo, archive, restore and delete the contact", async
 	await page.getByRole("menuitem", { name: "永久刪除聯絡人" }).click();
 	await dialog.getByLabel("也永久刪除名片與照片").check();
 	await button(dialog, "永久刪除聯絡人").click();
+	await expect(dialog).toHaveAccessibleDescription(/無法復原。名片與照片也會永久刪除。$/);
 	await button(dialog, "確認").click();
 	await expect(page).toHaveURL("/people");
 	await expect(page.getByText("尚無聯絡人")).toBeVisible();

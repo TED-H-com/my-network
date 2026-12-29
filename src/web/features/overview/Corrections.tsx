@@ -180,10 +180,13 @@ export function Corrections({
 		enabled: !!cardId,
 	});
 	const [editing, edit] = useState<Field>();
-	// Cancel and save both give focus back to the row's button. A saved correction leaves the
-	// question open until the owner confirms the rest.
+	// The editor is gone on Cancel or Save. Only replace focus lost with it.
 	const triggerRow = useRef<HTMLElement | null>(null);
-	useFocusOnChange(editing, () => (!editing ? triggerRow.current?.querySelector("button") : null));
+	useFocusOnChange(editing, () =>
+		!editing && document.activeElement === document.body
+			? triggerRow.current?.querySelector("button")
+			: null,
+	);
 	const [changes, setChanges] = useState(new Map<string, string>());
 	return (
 		<>

@@ -13,6 +13,9 @@ can import without mangling the Chinese address.
 [繁體中文](README.md) · [Project site](https://ted-h-com.github.io/my-network/) ·
 [v0.1.0 release](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
 
+This guide describes the current development branch. The latest published release is v0.1.0.
+Google Contacts sync and monthly AI limits were added after that release.
+
 <p>
 <img src="docs/screenshots/person-390-en.webp" width="200" alt="A person with three roles in three organizations">
 <img src="docs/screenshots/digital-card-390-en.webp" width="200" alt="Digital card of one role with a vCard QR code">
@@ -21,8 +24,8 @@ can import without mangling the Chinese address.
 
 <img src="docs/screenshots/people-1440-en.webp" width="820" alt="Contact list with the selected person beside it">
 
-All screenshots show invented people and organizations, created through the product's own API by
-`npm run showcase`; the face photos are synthetic composites (see [Development](#development)).
+The screenshots use fictional people and organizations created through the API by
+`npm run showcase -- --out shots`. The portraits are synthetic composites (see [Development](#development)).
 
 ## Why
 
@@ -37,8 +40,8 @@ My Network is built around the opposite assumptions:
 |---|---|
 | One company and title per contact | A person has many **roles** (up to 100). Each role has an organization, a department, current and past titles, its own phones, e-mails and addresses, and the cards it came from. |
 | Chinese or English, not both | Every name, organization, department, title and address has a **local-script** and a **Latin-script** field. The AI is told to copy each as printed and never to translate or romanize. |
-| Guessing OCR | A value the AI is unsure of is kept exactly as it reads it and marked **待確認 (to confirm)**; a value it cannot read at all stays empty and is marked too. Nothing the card does not print is filled in. QR codes on the card are decoded locally and used as facts. |
-| Duplicates merged behind your back | Matching **always asks first**: a new card that looks like someone you know becomes a question on the Review screen. Nothing is overwritten or deleted without a change log entry, and merges can be undone. |
+| Guessing OCR | The app asks the AI to flag uncertain fields and leave unreadable values blank. The server decodes QR codes locally and can use the data to fill gaps and check readings. [Card reading](#ai-card-reading) sends the decoded data with the pictures. |
+| Duplicates merged behind your back | Likely matches for a new card go to **Review**. You decide whether to merge. The app logs contact edits and merges. You can undo eligible merges. |
 | Cards scattered across apps | A photo of the person's **face** links every card and role to one person, and finds them again from a new photo. |
 | Cards only go in | Cards come back out: an A4/Letter **true-size scan sheet** of the card photos, a **digital card** per role (SVG, PNG, print sheet) with a vCard QR code, including your own cards, and exports for phones and Google Contacts. |
 
@@ -81,9 +84,16 @@ scripts/install.sh            # builds the image, keeps data in ~/my-network-dat
 # open http://127.0.0.1:8787, enter the one-time setup code the installer printed, choose a passphrase
 ```
 
-`scripts/install.sh --help` lists the options (`--data`, `--bind`, `--port`, `--time-zone`, `--yes`). Without the
-script, run `cp .env.example .env`, create the data folder writable by UID 1000 and run `docker compose up -d --build`.
-For passphrase sign-in, read the setup code with `docker compose logs my-network`.
+Run `scripts/install.sh --help` for options. Use `--yes` to skip the build prompt. The data path
+(`--data`) cannot contain colons or control characters. Use `--bind` for an IPv4 or IPv6 address and
+`--port` for a host port from 1 to 65535. On first install, `--time-zone` overrides the detected host zone.
+With an existing `.env`, only `--data`, `--bind` and `--port` override settings for one run. The installer
+rejects `--time-zone`. Edit `MYNETWORK_TIME_ZONE` in `.env` and recreate the container with
+`docker compose up -d --force-recreate my-network`.
+
+To install manually, run `cp .env.example .env` and create the data folder. Give UID 1000 write access
+or set `MYNETWORK_CONTAINER_USER` in `.env` to a non-root UID:GID that can write to the folder.
+Run `docker compose up -d --build`. For passphrase sign-in, read the setup code with `docker compose logs my-network`.
 
 Without Docker (Node 22.18 or newer):
 
@@ -92,12 +102,16 @@ npm ci && npm run build
 node dist/cli/main.js serve --data-dir ~/my-network-data    # prints a code if passphrase setup is required
 ```
 
-PNG and PDF cards are set in the system's fonts: install Noto Sans CJK (`fonts-noto-cjk` on Debian or Ubuntu) so
-Chinese and Japanese text does not turn into boxes. `node dist/cli/main.js doctor` checks for it.
+For this installation, replace `mynetwork` with `node dist/cli/main.js` and add `--data-dir ~/my-network-data`
+to every command, or run `export MYNETWORK_DATA_DIR="$HOME/my-network-data"` once per shell.
+For example, `node dist/cli/main.js doctor --data-dir ~/my-network-data` checks for printing fonts.
+Install Noto Sans CJK (`fonts-noto-cjk` on Debian or Ubuntu) for Chinese and Japanese in PNGs and PDFs.
 
-The server listens on `127.0.0.1` only. To use it from your phone, put it behind HTTPS on a network you control,
-for example `tailscale serve --bg 8787` on the host. Set `MYNETWORK_PUBLIC_URL` to that HTTPS origin for
-calendar links and the Google OAuth callback. Digital-card QR codes contain the role’s vCard data directly.
+Node listens on `127.0.0.1` by default. Compose publishes on that same host address by default,
+while the server inside the container listens on `0.0.0.0:8787`. Change the host port with `MYNETWORK_HOST_PORT`.
+For phone access, use HTTPS on a network you control, for example `tailscale serve --bg 8787` on the host.
+Set `MYNETWORK_PUBLIC_URL` to that HTTPS origin for stable calendar links and the Google OAuth callback.
+Digital-card QR codes contain the role’s vCard data directly.
 
 The official Docker image trusts loopback and the container's IPv4 and IPv6 default gateways, detected at
 startup. This lets a reverse proxy on the host forward client IPs in `X-Forwarded-For` so failed sign-ins
@@ -106,6 +120,10 @@ If an older `.env` sets `MYNETWORK_TRUSTED_PROXIES=127.0.0.1,::1`, remove that l
 to enable detection. Run `docker compose exec my-network mynetwork doctor` to see the list and its source.
 With `network_mode: host` the default gateway is your router, so set `MYNETWORK_TRUSTED_PROXIES=127.0.0.1,::1`
 there; a proxy on the same host reaches the server over loopback.
+
+In **Settings → Language & region**, choose this browser’s interface language separately from the installation’s
+export and calendar language (default `zh-TW`) and default phone region (`TW`). Without a saved choice,
+English browser locales get English and all others get Traditional Chinese.
 
 **AI card reading is optional.** In Settings → AI card reading, choose a provider and model. Gemini, Claude
 and OpenAI require an API key. For an OpenAI-compatible server, enter its base URL and model ID.
@@ -123,38 +141,69 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
 
 ## Features
 
-- **Capture.** Photograph or upload front and back. The card is found and cropped, rotated and
-  perspective-corrected automatically, with four-corner manual adjustment; the original stays beside the crop.
-  Once the signed-in app has loaded online, you can open **Add card** for the first time offline.
-  Photos and meeting details stay in this browser until the server confirms the upload.
-- **Reading.** One AI call per card through Gemini, Claude, OpenAI or any OpenAI-compatible server. Traditional
-  and Simplified Chinese, English and Japanese are copied as printed, never translated. QR codes (vCard, MECARD,
-  URL, LINE, WeChat) are decoded on the server. When a vCard QR code has no formatted name, the draft puts
+- **Capture.** Photograph or upload the front. The back, portrait and meeting details are optional.
+  The app tries to detect and crop the card, rotate it upright and correct the perspective automatically.
+  It keeps the original alongside the crop. You can adjust all four corners. Use the arrow keys to move
+  a corner 1 pixel at a time or hold Shift for 10. After loading the signed-in app online, you can open
+  **Add card** for the first time offline. Photos and meeting details stay in this browser until the server confirms the upload.
+- **Reading.** Each attempt sends the front and, if available, the back together to Gemini, Claude, OpenAI or an
+  OpenAI-compatible server. The AI is asked to copy Traditional and Simplified Chinese, English and Japanese
+  as printed. The server normalizes the text and checks it against locally decoded QR codes (vCard, MECARD,
+  URL, LINE, WeChat). It can fill gaps or replace a reading and flag the discrepancy. When a vCard QR code has no formatted name, the draft puts
   Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
-  Unclear values are marked 待確認.
-- **People and roles.** Many roles per person (up to 100, each with up to 50 current and past titles);
-  organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
-  contact details per role or per person; tags in five categories plus your own.
+  Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
+  In **Cards**, filter by status or queue waiting readings, including earlier failures if needed.
+  Unlink confirmed faces on the back before deleting that side. When matching roles, choose **Card is newer**,
+  **Card is older** or **Keep all**. Detaching a card returns it to drafts and can remove a contact created solely from it.
+- **People and roles.** In **Contacts**, change the sort order, filter archived contacts or your own profile
+  and select up to 5,000 people for export. You can also merge contacts manually, archive them or restore them.
+  Enter a reading and nickname, choose a primary role and record current and former roles with dates.
+  Each person can have 100 roles with up to 50 current and past titles each. Choose from 15 contact types
+  and mark details as primary or retired. Each person and each role can hold 100 details independently.
+  Open email links or dial numbers with extensions. Opening an address sends it to Google Maps.
+  In **My card**, edit your own current and former roles.
   On desktop, the contact shown beside the list stays in place when rows reorder. Changing the search or
   filters, or losing that contact from the results, selects the first match again.
+  In **Contacts**, **Export selection** saves the contacts you checked. You can also select archived contacts or your own profile when the filters show them.
+  If any were deleted, merged or no longer match the filters, you will see how many were left out after the download.
   If a save finishes after you leave the editor, a notification links to the saved record and keeps your current screen open.
   If a shared tag or organization changes your contact while you edit, the editor keeps your draft and flags the conflict.
-  On the Tags screen, a rename or category change elsewhere leaves your draft beside the saved version.
-  Load that version or overwrite it with your draft. If the tag disappears, you can save the draft as a new tag.
   Fields lock during a save and keep your draft if it fails. If a new contact’s save reply is lost,
   retry without changes in the same editor to open the saved contact. If you change the draft
   before retrying, the editor keeps your changes and links to the saved contact. Neither retry creates a duplicate.
-- **Relationship.** Received date, occasion, introducer (free text or a linked person), personal notes, last
-  contacted, next follow-up with a note; follow-ups due today and overdue on the dashboard, and a private calendar
-  feed (ICS) your phone calendar can subscribe to.
-- **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
-  question you answer. Undo applies only to the merge you were shown, even if the same records are merged again.
+- **Organizations and tags.** Browse organizations by kind (Company, Association, Guild, Foundation, Academic,
+  Government, Nonprofit or Other), see current and past members, edit websites and notes, merge organizations,
+  undo merges or delete unused organizations. Each person can have up to 200 tags in six categories
+  (Industry, Function, Region, Expertise, Relationship and Custom). Bulk adds, MCP `add_tags` requests,
+  accepted AI suggestions and card confirmations fail in full if anyone would exceed that limit.
+  In **Tags**, name a new tag and choose its category. You can also rename, recategorize or combine tags.
+  In **Contacts**, edit tags for up to 500 people or request AI suggestions for up to 200 at once.
+  Review up to six suggestions per person. **Tags** lists up to 50 failures and lets you clear the list.
+  On the Tags screen, a rename or category change elsewhere leaves your draft beside the saved version.
+  Load that version or overwrite it with your draft. If the tag disappears, you can save the draft as a new tag.
+- **Relationship.** Record the date you received a card, occasion, introducer (text or a linked person), personal notes,
+  last contact and next follow-up with a note. **Overview** shows reminders overdue or due today, those coming up
+  in the next 14 days, recent contacts and drafts. Each list shows up to six items. **Contacted today** logs
+  the contact and completes the reminder if its date and note still match.
+  In **Settings → Follow-up calendar**, copy the private ICS link when it appears. You can replace or disable it.
+  Anyone with the link can see reminders for active contacts other than yourself from 30 days ago through
+  365 days ahead, including names, follow-up notes and, with a public URL configured, contact links.
+- **Review.** A link to a question highlights it once it loads. If it is not shown yet, choose **Load more**.
+  Filter by kind, including uncertain fields, duplicate people or roles, title history, face matches,
+  AI tag suggestions and Google changes.
+  Undo applies only to the merge you were shown, even if the same records are merged again.
+  If the contact or choices change before your answer is saved, Review reloads the list and leaves the decision to you. Select any suggested tags again. Undo keeps questions you’ve already dismissed closed.
   If another window answers while you’re correcting a field, Review keeps your text on screen so you can copy it and open the contact. It doesn’t apply the correction automatically.
   If your answer fails after the question disappears, Review shows the contact name and reason until you dismiss the notice.
-  In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.
+  In **Review**, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background.
+  The scan skips pairs you marked as different people. Undoing a merge can bring the question back.
+  If you cancel the scan, questions it has already added stay in **Review**.
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
   Pending questions follow the contact and role you keep. Undo independent contact merges in either order. When a duplicate question reopens, it follows each person through any remaining merges. Once you undo them all, the question returns to the original pair. Decisions to keep people or roles separate still stand.
+  If detaching a card removes a contact, their duplicate questions disappear too. Reloading Review updates restored pairs to the contacts you kept and clears pairs with missing contacts.
+  When you undo a merge, open face and card questions return each unchanged match to the original contact. Review keeps newer match evidence and your answers.
+  Review enables **Merge**, **Different people** and **Dismiss** only when both contacts match the question.
   If a merge or undo changes the pair you saw, Review leaves your answer unsaved and shows the current pair so you can decide again.
   The preview shows which roles will move or combine and counts cards on both contacts, including archived cards, that would list the holder as introducer. Merging clears those links. Undo restores them unless you’ve changed them since.
   Distinct extensions and address translations stay visible on the contact you keep.
@@ -166,8 +215,10 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Undo keeps tags you added back, renewed face rejections and your newer choice of profile. It removes only the note added by that merge. If you edited the combined note, undo leaves it intact and asks you to check it.
   Only older merges without copy tracking can trigger an uncertain origin notice. Undo removes identifiable copies of tags and face rejections and lists the ones it cannot identify.
   Undo updates the stored department in open title questions. Questions about cards that stayed with the contact you kept stay with those cards.
-  Permanent deletion clears the contact’s private data from shared merge history and Review, including answered questions, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
-  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. If you keep the deleted contact’s cards, they return to drafts without that contact’s questions. Questions about other people and unassigned faces stay. If a question about other people links to the deleted contact only through a merge, Review removes just that link. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details.
+  Permanent deletion removes the contact’s edit and merge entries. The change log records the deletion with
+  the contact ID, the number of cards and whether you deleted those cards.
+  Deletion also clears the contact’s private data from shared merge history and **Review**, including answered questions, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
+  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. You can delete the contact’s cards and photos too. If you keep them, cards return to drafts without that contact’s questions and photos lose their contact link. Questions about other people and unassigned faces stay. If a question about other people links to the deleted contact only through a merge, Review removes just that link. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details.
   You can still undo other merges. If deletion removed a field’s previous value, undo leaves that field unchanged and asks you to check it.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
   Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
@@ -179,22 +230,31 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   person from a photo of their face. Search and duplicate checks match Traditional and Simplified Chinese
   in either direction and preserve the original text. Search keys are rebuilt automatically after an
   upgrade that changes how they are generated and after every restore.
-- **Output.** Digital card per role in three templates (classic, modern, minimal), Chinese, English or both,
-  as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks. If the vCard is too large for the QR code,
-  it drops social accounts, “Other” entries and fax, then websites and addresses, then the department and
+  On **Search**, this browser remembers up to eight distinct keyword searches and questions.
+  Repeating one moves it to the top. Keywords allow 200 characters and questions 500.
+  If AI identifies neither a search nor a useful filter, the first 200 characters become keywords.
+- **Output.** Choose a template (classic, modern, minimal) and show the local script, Latin script or both.
+  The installed app exports each role’s digital card as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks.
+  If the vCard is too large for the QR code, it drops social accounts, “Other” entries and fax,
+  then websites and addresses, then the department and
   the second script of the name, organization and titles. The smallest version keeps the name, organization
-  if present, current titles, first phone or mobile number and first email address. If that still won’t fit,
-  the card omits the QR code. The print layout uses the full details but can truncate text or omit lines
-  that don’t fit. This also applies to your own profile under My card.
+  if present, current titles, first phone or mobile number and first email address. It drops contact labels,
+  name reading and former titles. If that still won’t fit, the card omits the QR code. The print layout uses
+  the full details but can truncate text or omit lines that don’t fit. This also applies to your profile under My card.
+  In the [Pages demo](https://ted-h-com.github.io/my-network/#designer), you can download SVG and a public vCard.
+  The vCard matches the QR code, including any reductions, even when all the printed lines fit.
+  If no code fits, you get the full public vCard. Install the app for PNG and print sheets.
   You can also print an A4 or Letter scan sheet at true size (90×54, 91×55, 88.9×50.8, 85×55 or 85.6×54 mm).
-  It uses the cropped card photos, or the originals when there is no crop.
+  It uses the cropped card photos, or the originals when there is no crop. Select 1–200 scans and 1–20 copies
+  each. Print fronts alone, backs beside fronts or on both sides. A scan PDF holds up to 500 printed sides,
+  counting copies and backs. For digital cards, choose an accent color, an optional photo and 1–100 copies. Both sheet types default to A4 with crop marks.
 - **Exports and backup.** See [Exports](#exports-and-interoperability). Backups are ZIP files that restore into an
   empty installation on either backend.
 - **API and MCP.** A REST API with read or write tokens, and an MCP server (HTTP and stdio) so AI assistants can
   share the same address book.
-- **Private by default.** One owner, passphrase sign-in by default, no telemetry. Nothing leaves the machine
-  except configured AI calls, optional Google Contacts sends, a one-time face model download outside Docker and, if you
-  choose the Supabase backend, your records and pictures, which then live in your own Supabase project.
+- **Private by default.** One owner, passphrase sign-in by default, no telemetry. Face matching runs locally.
+  Docker includes the models. Other installations fetch missing or damaged models by default.
+  Optional AI, Google authorization and sync, and Supabase storage use the services you configure.
 
 ## Where your data lives
 
@@ -227,14 +287,16 @@ At startup and periodically, the server checks for missing jobs. It rechecks eac
 queuing work so a photo or reading that just finished is left alone. If a job ended but the card
 is still waiting, the server marks that step as failed so you can retry it.
 
-**Upload queue.** Select the unsent count to see the queue. Uploads resume from any screen when you reconnect.
+**Upload queue.** Select the unsent count to see the queue. You can retry or discard a paused upload.
+Uploads resume from any screen when you reconnect.
 If saving on this device fails, **Retry** uses the original photos and your choice to include or skip meeting details.
 If an upload finishes while you sign back in after a session expires, **Add card** shows the confirmation and
 card link when you return. Reloading or signing out clears this confirmation.
 
 Other ready cards get a turn before a failed upload retries. When the server specifies a delay, the queue
 waits at least one second and honors longer delays even after a reload. Without a retry time, temporary failures
-retry at increasing intervals. If the monthly quota runs out, choose **Retry** when quota is available again.
+retry at increasing intervals. If the upload queue reports a quota error, choose **Retry** when quota returns.
+AI reading happens after upload. If the AI quota runs out, the saved card stays in drafts.
 If the server refuses a photo, replace it in the queue to retry with the other photos and meeting details intact.
 
 If the server received a card but its reply was lost, retrying cannot recreate a card you deleted.
@@ -242,24 +304,57 @@ The queue removes that entry and tells you. The server and backups retain only t
 for this check.
 
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
-a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Ordinary uploads default to
+a role up to 50 titles and 500 cards. Each input image is limited to 80 million pixels. Ordinary uploads default to
 25 MiB per request (`MYNETWORK_MAX_UPLOAD_MB`, 1–200). Web backup inspection and restore have a separate
-upload limit (`MYNETWORK_MAX_RESTORE_MB`, default 4096 MiB). See [Performance](#performance) for current
+upload limit (`MYNETWORK_MAX_RESTORE_MB`, default 4096 MiB). See [Performance](#performance) for
 import timings and the [original benchmark report](site/src/data/bench.json) for the full suite.
+
+**Field limits.** Text limits count UTF-16 code units, except that tag suggestion inputs count Unicode code points.
+
+| Fields | Maximum, in order |
+|---|---|
+| Name, organization, department or title, per script | 500 |
+| Reading or nickname / detail label / extension / tag name | 200 / 100 / 20 / 60 |
+| Contact value / person note / role note / follow-up note | 2,000 / 20,000 / 4,000 / 2,000 |
+| Meeting occasion / introducer text / card note | 500 / 200 / 4,000 |
+| AI reading, before QR additions — roles / titles per role / details per list / suggested tags | 20 / 20 / 50 / 8 |
+| AI reading — other text items / length each / languages / uncertainties after checks / length of each AI reason before QR checks | 30 / 1,000 / 10 / 60 / 300 |
+| Tag suggestion input — roles / titles per role / addresses / other text items / code points per script of each field or per other text item | 8 / 8 / 6 / 12 / 300 |
+| Tag suggestions — source cards / tags per vocabulary / request timeout | 20 / 200 / 45 seconds |
+
+**Settings → Storage** shows the backend, database and file locations, file count, space used, free space
+when available and the current upload limit.
 
 **Backups.** Use Export & backup or `mynetwork backup [--no-photos]`. The ZIP includes contacts, cards,
 settings and other records, with the pictures they reference unless you omit them. It excludes sessions,
 sign-in secrets (including the passphrase hash), pending Google authorization and import previews, the job queue,
 the private calendar link and the master key. It includes API token hashes. After restoring an older backup,
-check Settings → API tokens and revoke any you no longer use. `mynetwork restore` inspects an archive
-and restores it into an empty installation, which is also how you move between SQLite and Supabase.
+check Settings → API tokens and revoke any you no longer use.
+
+**Restore.** Use Export & backup or `mynetwork restore <file>` to move between SQLite and Supabase.
+The target must have no people, organizations, cards, person photos or faces. For a SQLite CLI restore,
+stop the server first. Both `serve` and `restore` need exclusive access to `mynetwork.lock`. Supabase skips this lock.
+With Compose, put the archive in the project directory as `backup.zip` and run these commands there.
+Use the same data path as the service.
+
+```sh
+docker compose stop my-network
+docker compose run --rm -v "$PWD/backup.zip:/backup.zip:ro" my-network restore /backup.zip
+docker compose start my-network
+```
+
 If a backup marks several contacts as your profile, restore keeps every contact, clears the conflicting marks and lists the names. Edit the right contact and select **My profile**.
 If restoring an archived contact would create a second active profile, clear **My profile** on one contact first.
 The web app inspects one upload at a time and keeps only the last successful inspection for up to 30 minutes.
 
+Restore keeps local API tokens and capture keys, preferring local rows when primary keys match.
+If the restored AI key is unreadable, restore can reuse a working local key with its provider and URL.
+Check the AI settings and whether Google needs to reconnect.
+
 Before extracting any files, the web app and CLI check the combined size of all ZIP entries.
 The uncompressed total must stay within both limits, four times the restore upload limit
-(16 GiB by default) and 100 times the combined compressed size.
+(16 GiB by default) and 100 times the combined compressed size. A ZIP can have up to 2 million entries,
+a 144 MiB manifest, 64 MiB per record line and 256 MiB per image.
 
 The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
 temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.
@@ -271,15 +366,19 @@ migration, all 93 images and cleanup.
 
 ## Exports and interoperability
 
+In **Export & backup**, filter active or archived contacts, pick a vCard version and choose whether to
+include photos. For bulk vCards, the API also lets you choose the preferred script, audience,
+one card per person or per role, and extension format.
+
 | Format | What it carries | Meant for |
 |---|---|---|
-| vCard 3.0 | One name/organization/title with both scripts side by side, further roles summarized in the note, the whole address as printed in the street field | Phones and address books, including Google Contacts |
-| vCard 4.0 | Every role, title and contact detail in full | Complete transfer to software that reads vCard 4.0 |
+| vCard 3.0 | The name, organization and title fields show both scripts when available. The street field holds the full stored address. An owner card for a person summarizes additional roles in the note. | Phones and address books, including Google Contacts |
+| vCard 4.0 | One owner card per person keeps role and contact detail history. Public cards omit personal contact details, notes, tags, retired contact details and record IDs. A public card for a person includes only current roles. If you select a former role, the card can show its organization and title and mark the role as past. | Software that reads vCard 4.0 |
 | CSV | 35 columns covering people, role history, contact details, tag categories and follow-up | Spreadsheets; imports back into My Network |
 | Google Contacts CSV | Google's own column headers; both scripts in name, organization and title; the address verbatim | Google Contacts import |
-| JSON | The complete records | Scripts and other tools |
+| JSON | Selected contact records, export time, format and version, and app version | Scripts and other tools |
 | ICS feed | Follow-up dates | Phone and desktop calendars |
-| ZIP backup | Records and optional pictures. See [backup exclusions](#where-your-data-lives). | Restore and moving between backends |
+| ZIP backup | Records and optional pictures. See [backup exclusions](#where-your-data-lives). | Include pictures to move the installation. |
 
 **What comes back when you import a file as new people**
 
@@ -288,22 +387,24 @@ migration, all 93 images and cleanup.
 - **vCard 3.0** restores visible fields and recognizable role summaries. Accounts remain links or notes. Shared numbers, script boundaries, labels and role ownership can be ambiguous.
 - **Google Contacts CSV** restores the main role, visible contact details and labels. Additional roles, accounts and follow-up remain in Notes. Address variants import separately.
 
-Both address-book formats omit retired details and numbers on former roles in a per-person export. They flatten tag categories and can normalize numbers. For record IDs, timestamps, source cards and the full photo collection, use a ZIP backup with pictures.
+vCard 3.0 and Google Contacts CSV omit retired details and numbers on former roles in a per-person export. They flatten tag categories and can normalize numbers. For record IDs, timestamps, source cards and the full photo collection, use a ZIP backup with pictures.
 
-Addresses are never split into city, region and postcode, and never romanized: the address goes out exactly as
-it was printed, in the script it was printed in, with the Latin version beside it when the card had one.
+The export keeps each stored address together, including the Latin version when available. It does not
+romanize the address or split it into city, region and postcode.
 
 Import reads vCard (2.1, 3.0, 4.0) and CSV files from Google Contacts, Outlook and similar address books, in
-UTF-8, UTF-16, Big5, GB18030, Shift_JIS or EUC-KR. A preview shows the likely duplicates, and each match is
-skipped unless you choose otherwise. On the Import screen you can instead add it as a separate person or merge it
-into the person it matches; a merge only adds (new roles, titles and contact details, empty fields filled, the
-imported note under a dated heading) and never overwrites what is stored. The command line skips matches or, with
+UTF-8, UTF-16, Big5, GB18030, Shift_JIS or EUC-KR. Check the encoding, unmapped columns and possible duplicates
+in the preview. Each match is skipped unless you choose otherwise. In **Export & backup → Import contacts**,
+you can add the match as a separate person or merge it into the existing contact. A merge adds new roles,
+titles and contact details, fills empty fields and appends the imported note under a dated heading.
+It never overwrites stored values. The command line skips matches or, with
 `--duplicates new`, keeps them as separate people; it never merges.
 The import preview shows which organization each role will use, including matches through former names.
 You can choose a different existing organization before importing. Unmatched names are marked for creation.
 My Network files distinguish organizations by kind and spelling. If one script is missing, a former
 name can still match when the supplied name and kind identify a single destination.
 If a manually selected organization is deleted before import, only that contact fails.
+Check the report even when the contact was saved. Its photo can fail separately.
 
 Facts about phone import behavior that the exports rely on, with sources: Android's vCard parser
 ([AOSP `com.android.vcard`](https://android.googlesource.com/platform/frameworks/opt/vcard)) keeps only digits,
@@ -324,8 +425,8 @@ This optional connection was tested only with the local emulator. No real Google
    [connected account](https://developers.google.com/identity/openid-connect/openid-connect).
 3. Under Clients, [create an OAuth client](https://developers.google.com/workspace/guides/create-credentials)
    of type Web application. Add the exact URI under Authorized redirect URIs. Enter the client ID and secret
-   in Settings, select **Connect Google** and approve access. Reconnect with the same account if prompted.
-4. Choose everyone active or people with any selected tag. Save changes and choose **Send now**. Daily sync is
+   in Settings, select **Connect Google** and approve access within 10 minutes. Reconnect with the same account if prompted.
+4. Choose everyone active or people with any of up to 500 selected tags. Save changes and choose **Send now**. Daily sync is
    off by default. When enabled, it runs once per local day and receives before sending. If the receive fails
    or you cancel it, the send is skipped and the next scheduled run is tomorrow. During a send, cancellation
    takes effect after the current batch.
@@ -339,18 +440,22 @@ asks you to reconnect. Publishing the app (**In production**) avoids that limit.
 a warning you can accept for your own app. For your account alone,
 [Personal mode](https://console.cloud.google.com/auth/overview/personal) skips verification and the warning.
 
-Choose **Receive now** or run `mynetwork google receive [--json]`. Every incoming change to a linked
-person waits in **Review**. The unlinked count and date come from the last successful full read.
+Choose **Receive now** or run `mynetwork google receive [--json]`. For active linked contacts you have
+not stopped sending, **Review** shows changes to synced Google fields that still differ from local values.
+Matching edits need no decision.
+Sending preserves independent Google edits and asks before overwriting conflicting changes.
+On receipt, Review shows previous values alongside replacements or removals, except where deletion has hidden them.
+The unlinked count and date come from the last successful full read.
 Importing contacts reduces that count by the number of new links.
 Google may take several minutes to show recent changes. After the first full read, only changes are requested.
 The sync token expires seven days after a full read. My Network then reads all contacts again and reuses
 open questions.
 
 To bring in existing Google contacts, choose **Preview import** in **Settings → Google Contacts**.
-Open the ready preview and check the organization and action for each contact. Possible matches
+Check the connected account, then open the preview and check the organization and action for each contact. Possible matches
 and duplicates start as **Skip**. Confirm the import to create people or merge into selected matches.
 Each saved person links to the original Google contact so later sends update it. A merge into someone
-already linked keeps their existing link. The report flags those merges and skips contacts linked or
+already linked keeps their existing link. If you stopped sending that contact, the merge keeps that choice. The report flags these merges and skips contacts linked or
 changed in Google since the preview. Preview again to see the latest values. Only labels managed by
 My Network become tags. Birthdays go into notes.
 The first manual or daily send leaves imported values unchanged in Google, even when names, phone
@@ -434,17 +539,20 @@ Undo restores unanswered Google questions that still apply, including **Decide l
 that show the other contact’s details, including where a new work number would go. The next send or receive
 asks again if needed.
 
-Permanently deleting the other contact after undo preserves the keeper’s last agreed values.
-If you chose to keep a past job in Google, clearing a department or title copied by the merge preserves that choice.
-This also applies if you take another job change after undo. If Google removed the past job, deletion clears its copied details from answered Review questions too.
-Deletion also clears copied job details and nicknames from the Google values saved here, even if you took a Google change after undo. Pending sends and your choice to keep Google’s version still apply.
-If a note you took from Google may still contain the other contact’s text, including account or role details, only a comparison marker is kept for that note.
-Renaming the keeper or their organization does not prevent deletion from clearing copied details.
-Notes you send after undo keep their comparison history, even if they repeat the other contact’s words.
+After undo, permanently deleting the other contact clears their copied details from local Google records
+and from open and answered Review questions. New backups include comparison markers in place of those
+details. Keep the original master key with the backup so the markers still work after restore.
+Review shows **…** for a hidden value. It hides a whole note for a copied phrase (three consecutive words
+or four Chinese, Japanese or Korean characters), a shorter paragraph copied in full, or copied details
+such as account handles, role dates or card notes. Phrases in the kept contact’s own note stay visible.
+Shared values and notes you sent yourself after undo keep their history.
+
+Deletion leaves Google unchanged until the next send. That send removes or replaces unchanged copies.
+If you edited or relabelled them in Google, Review asks first. **Keep Google’s** still applies to a note,
+a job title or a past job you chose to keep. Those values can remain in Google. Clearing a copied
+department leaves a kept title alone. Taking a separate job change leaves pending corrections in place.
 If an older Google record lacks enough information to identify the source, Review may ask again.
-Sending respects changes you made in Google. Receiving shows the previous values alongside any replacements
-or removals. The next send removes or replaces unchanged details sent by the merge, including the combined
-note. If you edited or relabelled those details in Google, Review asks first.
+
 Taking a change to one number after undo leaves the other contact’s number pending removal from
 the keeper’s Google contact. If Google relabels that number, **Keep mine** removes it immediately.
 If you merge the contacts again or add the number back by hand, it belongs to the keeper again.
@@ -478,8 +586,8 @@ and if the contact is missing, the next send creates a new Google contact.
 Disconnect removes the local refresh token even if Google cannot revoke access. In that case remove access
 in your Google Account. Backups include links and encrypted credentials. Restore clears unusable credentials
 and asks you to reconnect if the master key differs. Restoring an older backup loses links made since that backup.
-The next send creates those selected contacts again. If a create was interrupted, check Google before retrying
-to avoid duplicates.
+The next send creates those selected contacts again. After an interrupted create, check Google for duplicates
+before confirming a retry in **Settings → Google Contacts**. The CLI cannot confirm this retry.
 
 ## AI card reading
 
@@ -487,30 +595,38 @@ to avoid duplicates.
 |---|---|
 | Providers | Google Gemini, Anthropic Claude, OpenAI, any OpenAI-compatible server (for example a local model server) |
 | Defaults | `gemini-helium`, `claude-opus-5-5`, `gpt-6.2-sol`; Settings suggests others and can list the models your key can use |
-| Sent per card | The card pictures, cropped to the card or, where no card outline was found, the whole photo (JPEG, at most 2048 px), and the text of QR codes found on them, with the reading instructions |
-| Cost | One billed call per card, on your own account. A call that fails because of an outage or a rate limit is retried automatically; nothing is read until a provider is configured, and a reading that failed for good runs again only when you ask |
-| Never sent | Your other contacts, notes, faces or anything else in the database |
+| Sent per reading attempt | One request includes the front and any back image (JPEG, longest edge up to 2048 px), decoded QR information and reading instructions. Images use the crop when available or the whole photo otherwise. Printed faces and visible background can be included. |
+| Excluded from that request | Separate portraits, face records, other contact records and the notes field |
+| Cost | Skipped readings make no provider request. Without a provider, the server can still fill drafts from QR codes. Setting up a provider does not automatically send waiting cards. Choose **Read waiting cards** to send them. Outages and rate limits can trigger automatic retries. Retries, rereads and evaluation may incur additional charges. The provider determines your bill. |
 
+In **Settings → AI card reading**, enter a model ID (up to 200 characters) or choose **List available models**.
+You can also select **Test connection** or **Remove saved key**.
 Use the provider’s final API URL. AI requests reject redirects, including redirects on the same server.
 
-Search and tag suggestions call the provider only when you request them. The plain-language search question sends
-the question, today's date with the week, month and year around it, the names of your tags and the language for
-its one-line explanation, and nothing about any contact. AI tag suggestions send one person's organizations,
-departments, titles, addresses and other printed card text, the industry, function, region and expertise tags you
-already use and those the person already carries; never their name, phone numbers, e-mail addresses or notes.
+Plain-language search and tag suggestions for saved contacts call AI only when you request them.
+Search sends your question, up to 200 tag names, the reply language, today's date and date ranges for the current
+and previous week, month and year. It does not attach contact records.
+Tag suggestions send one person’s organizations, departments, titles, addresses and
+other printed card text. AI suggests only industry, function, region and expertise tags. It also receives
+tags in those categories from your collection and the person’s record.
+Suggestions omit the name, phone, email and notes fields. Questions, tags and other text can still contain personal information.
 
-**Usage and limits.** Under Settings → AI card reading, the owner can limit monthly calls and total
-input plus output tokens. Both limits start unlimited. Leave a field blank to clear it or set it to zero
-to pause billed calls. The dashboard warns at 80% by default. Months follow `MYNETWORK_TIME_ZONE`.
-Changes from another device update untouched fields. If **Apply limits** finds a change you haven’t
+**Usage and limits.** Under Settings → AI card reading, the owner can view 12 months of usage and limit monthly
+calls and total input plus output tokens. Both limits start unlimited. Leave a field blank to clear it or set it to zero
+to block new calls that count toward quota. The warning on **Overview** defaults to 80% (range 1–100%).
+Months follow `MYNETWORK_TIME_ZONE`.
+Changes from another device update untouched fields. If **Apply limits** finds a change you have not
 seen, nothing is saved. The form keeps your edits and shows the saved values beside the affected
 fields. Choose **Apply mine over these** to save your edits or **Use the saved values** to discard them.
 
-Card readings, AI searches, tag suggestions, key checks and evaluation cases count, including pending
-and failed calls. Model listings are recorded separately and use no quota. Once either limit is reached,
-new billed calls stop with `quota_exceeded` (HTTP 429). Cards stay editable drafts. Choose **Read again**
-after raising the limit or after the monthly reset. Tokens are counted when the provider reports them,
-so calls already in progress can take you over the token limit.
+The app counts calls for card readings, AI searches, tag suggestions, key checks and evaluation cases,
+including pending and failed calls. The app may retry a request several times and still count it as one call.
+Model listings are recorded separately and use no quota. At either limit, the app blocks new calls that
+count toward quota. A direct request such as a key check returns HTTP 429 (`quota_exceeded`).
+If a background reading hits the limit, the upload has already succeeded and you can still edit the draft.
+After raising the limit or waiting for the monthly reset, choose **Read again** or use **Read waiting cards**
+on the Cards screen. To retry failed readings too, check **Include previous failures** before you start.
+Tokens are counted when the provider reports them, so calls in progress can take you over the token limit.
 
 If the database is temporarily busy, the server retries saving the AI answer before retrying the reading.
 Once the answer is saved, a failed duplicate check is retried separately without another AI call.
@@ -526,7 +642,7 @@ code. It never stores prompts, images or answers. Backups include the ledger and
 An owner session or either token scope can read `GET /api/settings/ai/usage?month=YYYY-MM` (omit the
 month for the current one). Only an owner session can `PUT /api/settings/ai/limits` with
 `monthlyCalls`, `monthlyTokens` (nonnegative integers or `null`), `warningPercent` (1–100) and
-`base` (the three values read from `usage.limits`). A stale base returns 409. Scripts can explicitly
+`base`. Copy the three values from the usage response’s top-level `limits` into `base`. A stale base returns 409. Scripts can explicitly
 send `base: null` to skip the check.
 
 With Claude, the adapter turns on Anthropic's server-side refusal fallback (beta `server-side-fallback-2026-07-01`)
@@ -535,25 +651,27 @@ and that run is billed at the fallback model's rate.
 
 **What was and was not tested.** Every adapter was built from the providers' documentation and is tested end to
 end against a local mock server (`tools/mock-upstream`) that speaks each provider's wire format, including errors,
-rate limits and malformed answers. No call to a real provider was made for this release, so reading accuracy on
-real cards is not claimed here. Measure it on your own cards with
-`mynetwork eval <folder>` (photos with matching `.expected.json` files; every case is a billed call).
+rate limits and malformed answers. These tests do not measure reading accuracy on real cards.
+To measure it, run `mynetwork eval <folder>` with photos and matching `.expected.json` files.
+Each case can incur provider charges.
 
 ## Faces
 
 Face detection and recognition run on your server with two models from
-[OpenCV Zoo](https://github.com/opencv/opencv_zoo): YuNet (MIT) and SFace (Apache-2.0). No picture leaves the
-machine for this. The Docker image includes the models. Outside Docker, `MYNETWORK_FACE_MODELS=auto` (the
-default there) downloads the two files (38.9 MB) once from GitHub at a pinned commit and checks their SHA-256;
-`manual` uses files you place yourself (`mynetwork models fetch|status`) and `off` disables faces.
+[OpenCV Zoo](https://github.com/opencv/opencv_zoo), YuNet (MIT) and SFace (Apache-2.0). The Docker image includes
+both files (38.9 MB). Outside Docker, `MYNETWORK_FACE_MODELS=auto` checks SHA-256 by default, downloads missing
+or damaged files from a pinned GitHub commit and retries failed downloads. With `manual`, supply the files or run
+`mynetwork models fetch`. Check them with `mynetwork models status`. Use `off` to disable faces.
 
-On a person’s page, choose **Not {name}** to undo a face confirmation and stop suggesting that person for that face.
+On a contact’s page, add or remove portraits, assign or reject face matches and set or clear an avatar.
+Choose **Not {name}** to undo a face confirmation and stop suggesting that person for that face.
+In **Settings → Face recognition**, check model status and install missing models when enabled.
 
 When models change, the server rescans photos and printed portraits. Where face boxes overlap
 closely, it updates faces in place and keeps your assignments and rejections, including rejections
 for unassigned faces. Settings → Face recognition and `mynetwork models status` show how many
-confirmed faces are current, pending or unmatched. Unmatched faces stay linked but are excluded
-from matching. In Settings you can review their old crops and keep or remove each face without
+confirmed faces are current, pending or unmatched. Previously confirmed faces that the new model cannot
+locate stay linked but are excluded from matching. In Settings you can review their old crops and keep or remove each face without
 deleting the photo or card.
 
 When you adjust a card or the server turns it upright, the server moves confirmed face boxes to
@@ -571,13 +689,16 @@ few, historical and mostly black-and-white studio photos.
 
 You can change both thresholds in Settings → Face recognition. By default, a similarity of 0.363 or higher
 lists a candidate and can support other matching details. At 0.5 or higher, the face alone can trigger a
-“same person?” question. Face detection requires both width and height to be at least 40 px.
+“same person?” question. By default, the detector returns up to 20 faces per image, each at least
+40 px wide and high with confidence of at least 0.8. For faces printed on cards, the app keeps only
+those scoring at least 0.9.
 
 A second set has 46 colour public-domain photos of 19 people from US federal sources (official portraits and
 event photos, dated 1971 to 2021 where known; all 1,035 pairs). At 0.363 no same-person pair was missed (0 of 39)
 and 1 of 996 different-person pairs matched. At 0.5, 7 of the 39 same-person pairs fell short and no
 different-person pair matched. [`tools/face-eval/modern.json`](tools/face-eval/modern.json) pins each photo by
-URL and SHA-256; the photos are not in the repository. Casual phone snapshots have not been measured.
+URL and SHA-256. The repository does not include the photos. These results apply only to the labelled
+photos. Casual phone snapshots have not been measured.
 
 Use [`npm run face-eval`](tools/face-eval/README.md) to measure any labelled photo set locally in the same way.
 
@@ -599,7 +720,8 @@ Choose **Use suggested values** to change the thresholds.
 ## API and MCP
 
 Create a token in Settings → API tokens or with `mynetwork token create <name> [--scope read|write]`. Tokens are
-stored hashed. A read token cannot change anything. Write tokens can request another card reading.
+stored hashed. Copy each new token immediately. Revoke it before removing its entry.
+A read token cannot change anything. Write tokens can request another card reading.
 Only the owner’s session can discard draft edits or view and answer Google review questions.
 Review counts still include Google questions for both token scopes.
 
@@ -609,7 +731,9 @@ The [HTTP API reference](docs/api.md) lists every route and who can call it.
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 ```
 
-MCP over HTTP at `/api/mcp` (the settings screen and `token create` print this block):
+This local MCP example uses the Settings label `my-network`. Settings uses the browser’s origin.
+`token create` prints `mynetwork` and uses `MYNETWORK_PUBLIC_URL` or the configured server port on loopback.
+Use the `/api/mcp` URL your client can reach.
 
 ```json
 {
@@ -626,47 +750,74 @@ MCP over HTTP at `/api/mcp` (the settings screen and `token create` print this b
 For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 `docker compose exec -T my-network mynetwork mcp --scope read`).
 
-| Tool | Scope | What it does |
-|---|---|---|
-| `search_contacts` | read | Keywords in either script, tags, organization, paging |
-| `get_contact` | read | A person with current and past roles, contacts, tags, notes, follow-up |
-| `list_organizations`, `get_organization` | read | Organizations by keyword or kind, and their members |
-| `list_tags` | read | Tags with categories and counts |
-| `get_dashboard` | read | Counts, due and upcoming follow-ups, open questions |
-| `get_google_sync_status` | read | Google connection, selection, last send and receive, pending import count and time, and conflict counts |
-| `get_ai_usage` | read | Monthly AI usage by purpose and model, limits and 12 months of totals |
-| `ask_contacts` | write | A plain-language question turned into filters (billed AI call) |
-| `log_contact` | write | Record that you were in touch |
-| `set_followup` | write | Set or clear the follow-up date and note |
-| `append_note` | write | Add a dated paragraph to a person's note |
-| `add_tags`, `remove_tags` | write | Add tags to (creating missing ones) or remove tags from the listed people |
-| `merge_roles`, `undo_merge_roles` | write | Merge two roles of one contact or undo the merge |
-| `create_contact` | write | Create a separate contact; never merges; duplicates become questions on the Review screen |
+Both scopes list every MCP tool. A read token calling a write tool gets a tool error.
+Check `isError` first. On success, parse `content[0].text` as JSON. On error, it can contain JSON or plain text.
+Paged tools take `limit` (default 20, range 1–50)
+and `cursor`. Pass `nextCursor` back as `cursor` until it is `null`. Use UUIDv7 IDs and `YYYY-MM-DD` dates.
+
+| Tool | Scope | Inputs | What it does |
+|---|---|---|---|
+| `search_contacts` | read | `query`, `filters`, `tags`, `organization`, `followup`, `sort`, paging | Search either script (up to 200 characters). All supplied tag IDs must match (up to 50). Use an ID for `organization` and `due` or `scheduled` for `followup`. Direct fields override `filters`. |
+| `get_contact` | read | `id`, optional `roleId`, paging | Get current and past roles, details, tags, notes, follow-up and card introductions. To continue a role’s titles and details, send its `roleId` and its own `nextCursor` as `cursor`. |
+| `list_organizations` | read | `query`, `kind`, `sort`, paging | Search by keyword (up to 200 characters) or kind and see member counts. |
+| `get_organization` | read | `id`, paging | List members with current and past roles. |
+| `list_tags` | read | Paging | Get tag IDs, categories and contact counts. |
+| `get_dashboard` | read | `{}` | Get totals, due and upcoming reminders, recent contacts and open question counts by kind. |
+| `get_google_sync_status` | read | `{}` | Check connection, selection, last send and receive, pending import count and preview time, open Google question count and number of stopped contacts. |
+| `get_ai_usage` | read | Optional `month` (`YYYY-MM`, default current) | Get usage by purpose and model, limits and 12 months of totals ending in that month. |
+| `ask_contacts` | write | `question` (1–500 characters), `limit` | A billed AI search. To page locally without another AI call, use `search_contacts` with the returned `query` as `filters` and `people.nextCursor` as `cursor`. |
+| `log_contact` | write | `personId`, optional `date` | Log contact, defaulting to today in the installation’s time zone. |
+| `set_followup` | write | `personId`, `date`, optional `note` | Set the date or clear it with `"date": null`. Omit `note` to keep it, send `""` to clear it or supply new text. |
+| `append_note` | write | `personId`, nonblank `text` | Append a dated paragraph. The combined note must fit the 20,000-character limit. |
+| `add_tags`, `remove_tags` | write | `personIds`, `tags` | Supply 1–50 people and 1–50 `{name, category}` pairs. Adding creates missing tags. |
+| `merge_roles` | write | `personId`, `keptId`, `mergedId`, `baseUpdatedAt` | Merge roles of one contact. Pass `updatedAt` from `get_contact` as `baseUpdatedAt`. Organization merges are separate. |
+| `undo_merge_roles` | write | `personId`, `mergedId`, `mergeId`, `baseUpdatedAt` | Supply the returned `mergeId` and pass the returned `updatedAt` as `baseUpdatedAt`. Undo stops if the roles changed. |
+| `create_contact` | write | `name`, `roles`, `contacts`, `note`, `tags` | Supply `name.local` or `name.latin`. Other inputs are optional. Up to 50 current roles, 50 titles per role, 50 personal details and 50 tags. No role contacts or extension field. |
+
+`create_contact` saves a separate contact and returns up to 20 matches in `possibleDuplicates` with IDs, names and reasons.
+It opens no Review question. In **Review**, choose **Scan all contacts for duplicates** to find new pairs.
 
 ## Command line
 
-```
-mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
-mynetwork google status [--json]
-mynetwork google send
-mynetwork google receive [--json]
-mynetwork google send-again <person> [--json]
-mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
-mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
-mynetwork scan-duplicates
-mynetwork backup [--no-photos] | restore <file>
-mynetwork ai usage [--month YYYY-MM] [--json]
-mynetwork ai limits [--calls <n|clear>] [--tokens <n|clear>] [--warning <percent>] [--json]
-mynetwork ai limits --clear
-mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--check-ai]
-```
+Run `mynetwork -v` or `mynetwork --version` for the version. Use `-h` or `--help` on any command.
+For the [Node example](#quickstart), use `node dist/cli/main.js` and put `-d <dir>` or `--data-dir <dir>` on the final
+subcommand, including `doctor`, unless you exported `MYNETWORK_DATA_DIR`. For diagnostics in a running
+container, use `docker compose exec my-network mynetwork doctor`. For SQLite restore, follow the
+[stop and restart steps](#where-your-data-lives).
 
-`mynetwork <command> --help` describes every option. In Docker, prefix with `docker compose exec my-network`.
+| After `mynetwork` | Options and behavior |
+|---|---|
+| `serve` | `-H` / `--host <host>`, `-p` / `--port <port>` (0–65535). Outside Docker, 0 selects a free port. |
+| `setup [--passphrase-stdin]` | Set the first local passphrase on the host. The flag reads one line from standard input. |
+| `passphrase reset [--yes]` | Remove the passphrase, sign out all devices and print a fresh setup code. Revoke API tokens separately. |
+| `token create <name>`, `mcp` | Token creation and local stdio both accept `--scope read` (default) or `--scope write`. |
+| `token list`, `token revoke <id-or-name>` | List includes revoked tokens. Revoke by ID or unique name. |
+| `google status`, `google receive`, `google send-again <person-id>` | Each accepts `--json`. Use the contact ID to resume sending. |
+| `google send` | Prints JSON directly. |
+| `export <format>`, `backup [--no-photos]` | Export as `vcf`, `csv`, `google-csv` or `json`. Default files are `contacts.<extension>` and `my-network-backup.zip` (mode 0600). Both accept `--out <file>`, `--out -` for stdout and `--force` to replace a file. |
+| `restore <file> [--yes]` | Inspect a ZIP and restore into an empty installation. `--yes` skips confirmation. |
+| `import <file>` | Preview by default. Use `--encoding <label>` (e.g. `big5`) to override detection and `--apply` to save. `--duplicates skip` (default) skips matches. Use `--duplicates new` for separate contacts. A photo can fail after the contact is saved. |
+| `scan-duplicates` | Waits for the scan to finish. |
+| `ai usage [--month YYYY-MM] [--json]` | Defaults to the current month. |
+| `ai limits [--json]` | View limits or change them. `--calls` and `--tokens` each accept a nonnegative integer or `clear` to remove that limit. Set `--warning` to an integer from 1 to 100. Use `--clear` alone to remove both limits and reset the warning. |
+| `eval <folder> [--concurrency <n>] [--json] [--per-case]` | Runs two cases at a time by default. `--per-case` adds details to the text report. |
+| `models status`, `models fetch`, `models calibrate [--json]` | Only calibration supports JSON. |
+| `doctor [--json] [--check-ai]` | The optional AI check may incur charges. |
+
+**Export options.** Filter with `--query`, `--any`, repeatable `--tag`, `--tag-ids`, `--organization`,
+`--org-kinds`, `--status`, `--self`, `--followup`, `--face`, `--received-from`, `--received-to`,
+`--contacted-from`, `--contacted-to` and `--not-contacted-since`. Use `--sort` for ordering.
+With `--ids` (comma-separated, in order), only `--status` and `--self` still filter.
+Exports include all pages even with `--limit` (1–200) or `--cursor`.
+For vCard, use `--vcard` (3.0/4.0), `--photos`, `--audience` (owner/public), `--layout` (person/identity)
+and `--extension` (label/pause/android). Both vCard and Google CSV accept `--prefer` (local/latin).
+
 With SQLite, saving in the web app while `mynetwork import <file> --apply` is running may show a message that the database is busy and ask you to try again shortly.
 
 ## Configuration
 
-`.env.example` lists these variables and their defaults.
+Compose reads `.env`. The active values in `.env.example` use container paths and network settings.
+For Node, set variables in your shell or load a separate file with `node --env-file=.env.node dist/cli/main.js <command>`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -675,13 +826,13 @@ With SQLite, saving in the web app while `mynetwork import <file> --apply` is ru
 | `MYNETWORK_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Server listen address |
 | `MYNETWORK_PORT` | `8787` | Server port |
 | `MYNETWORK_WEB_DIR` | `dist/web` if built, otherwise API only (`/app/dist/web` in Docker) | Built web client |
-| `MYNETWORK_PUBLIC_URL` | unset | HTTPS origin for calendar links and the Google OAuth callback |
-| `MYNETWORK_TIME_ZONE` | system time zone | IANA zone for dates, reminders and monthly AI quotas. The installer uses the host zone. |
+| `MYNETWORK_PUBLIC_URL` | unset | Set the public HTTPS origin for Google OAuth and stable calendar links. Calendar feeds otherwise use the request origin. |
+| `MYNETWORK_TIME_ZONE` | system time zone | IANA zone for dates, reminders and monthly AI quotas. On first install the script defaults to the detected host zone. |
 | `MYNETWORK_MAX_UPLOAD_MB` | 25 | Ordinary upload limit per request in MiB (1–200) |
-| `MYNETWORK_MAX_RESTORE_MB` | 4096 | Web backup upload limit in MiB for inspection and restore |
-| `MYNETWORK_LOG_LEVEL` | `info` | Server log level |
-| `MYNETWORK_DATA_PATH` | `./data` (installer uses `~/my-network-data`) | Host folder mounted at `/data` |
-| `MYNETWORK_CONTAINER_USER` | `node` (UID 1000) | Compose user for data folder access |
+| `MYNETWORK_MAX_RESTORE_MB` | 4096 | Web backup inspection and restore upload limit in MiB (minimum 1) |
+| `MYNETWORK_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` or `silent` |
+| `MYNETWORK_DATA_PATH` | `./data` (`~/my-network-data` on first install with the script) | Host folder mounted at `/data` |
+| `MYNETWORK_CONTAINER_USER` | `node` (UID 1000) | On first install on Linux, the script uses your UID:GID if you set no user and your UID is neither 0 nor 1000. |
 | `MYNETWORK_DATA_DIR` | `./data` (`/data` in Docker) | SQLite, images and generated keys |
 | `MYNETWORK_BACKEND` | `local` | Choose `local` or `supabase` |
 | `MYNETWORK_MODEL_DIR` | `<data>/models` (`/opt/my-network/models` in Docker) | Face model directory |
@@ -693,29 +844,33 @@ With SQLite, saving in the web app while `mynetwork import <file> --apply` is ru
 | `MYNETWORK_SUPABASE_URL` | unset | Project URL required for Supabase |
 | `MYNETWORK_SUPABASE_SERVICE_KEY` | unset | Server-only service role key required for Supabase |
 | `MYNETWORK_SUPABASE_DB_URL` | unset | Direct Postgres connection URL required for Supabase |
-| `MYNETWORK_SUPABASE_SCHEMA` | `mynetwork` | Postgres schema |
+| `MYNETWORK_SUPABASE_SCHEMA` | `mynetwork` | Postgres schema matching `^[a-z_][a-z0-9_]*$` |
 | `MYNETWORK_SUPABASE_BUCKET` | `my-network` | Storage bucket for images |
 | `MYNETWORK_SUPABASE_OWNER_EMAIL` | unset | On Supabase, enable Supabase Auth for this address only |
 | `MYNETWORK_CONTAINER` | unset (`1` in Docker) | The official image sets this to `1` for proxy gateway detection |
 | `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` plus default gateways in the official image | Comma-separated IPs or CIDRs trusted for forwarded headers. Replaces the defaults. An empty value trusts no proxies. |
 | `MYNETWORK_MASTER_KEY` | unset | 32-byte key in base64. When unset, the server uses `master.key`. |
-| `MYNETWORK_TEST_GOOGLE_ORIGIN` | unset | Tests only. Loopback URL for the Google emulator. |
+| `MYNETWORK_TEST_GOOGLE_ORIGIN` | unset | Google emulator tests only. Accepts only `http://127.0.0.1:<digits>`. |
 
-Keys belong in `.env`, which is git-ignored. Stored AI and Google credentials are encrypted
+Keep Compose keys in the git-ignored `.env`. Stored AI and Google credentials are encrypted
 (AES-256-GCM) with `MYNETWORK_MASTER_KEY` if set, or with `master.key` otherwise. The server and CLI check
 the master key before opening or migrating the database. If the key cannot be read or has the wrong
 length, startup stops with an error.
 
 ## Security
 
-- One owner. With passphrase sign-in, the server prints a one-time setup code until a passphrase is set.
-  It stores a scrypt hash (N = 2^17). With the Supabase backend and `MYNETWORK_SUPABASE_OWNER_EMAIL` set,
+- One owner. Until local setup is complete, each server start prints a new one-time code and invalidates the previous one. After NFKC normalization,
+  a passphrase needs at least 10 characters and at most 1,024 UTF-8 bytes. The server stores a scrypt hash
+  (N = 2^17). With the Supabase backend and `MYNETWORK_SUPABASE_OWNER_EMAIL` set,
   sign in through Supabase Auth instead. There is no local passphrase setup.
   Sessions are HttpOnly cookies that expire after 30 days idle or 90 days at most.
 - In 15 minutes, browsers without a valid device cookie share a limit of 100 failed sign-ins, with up to 5 per
-  IP address. Each recognised browser has its own limit of 10, even when the shared limits are reached. Setup and
-  sign-in issue a signed device cookie valid for 365 days. It survives sign-out and passphrase changes, grants no
-  access on its own and is invalidated by `mynetwork passphrase reset`.
+  IP address. Each recognized browser has its own limit of 10 even when the shared limits are reached.
+  The server issues a signed device cookie for this limit only when browser setup or sign-in succeeds
+  without an `Authorization` header. It lasts 365 days, survives sign-out and passphrase changes, grants no access
+  on its own and is invalidated by `mynetwork passphrase reset`.
+- Use **Settings → Signed-in devices** to sign out individual devices and **Settings → Passphrase**
+  to change your local passphrase.
 - Signing out returns all tabs to sign-in and clears unsaved edits, cached personal data and recent searches.
   Unsent captures stay on the device for upload after the next sign-in.
 - If your session expires, sign in again in the same tab to continue editing, then press Save again.
@@ -724,9 +879,9 @@ length, startup stops with an error.
   resume for their remaining time. Reloading or closing the tab loses unsaved edits.
   The sign-in address omits search text and AI questions.
 - API requests authenticated by session cookie require `Sec-Fetch-Site` to be `same-origin` or `none`,
-  except for GET, HEAD and OPTIONS. This includes read-only POSTs and logout with a session cookie.
-  If the header is absent, `Origin` must name a recognized host. This check skips bearer-token requests,
-  setup and login.
+  except for GET, HEAD and OPTIONS. This includes read-only POSTs. If the header is absent, `Origin` must name
+  a recognized host. Bearer-authenticated changes, setup and sign-in skip this origin check.
+  Logout checks the origin whenever a session cookie is present, even with a bearer token.
 - Downloads, printouts, stored images, calendar feeds, card details and candidates, the dashboard, storage
   statistics and the event stream reject GET and HEAD requests marked `cross-site` or `same-site`. This check allows direct
   navigation and requests without `Sec-Fetch-Site`.
@@ -741,8 +896,8 @@ The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and 
 390 × 844 phone and a 1440 × 900 desktop, in Traditional Chinese and English (`test/e2e/a11y-*.spec.ts` and
 `test/e2e/a11y2-*.spec.ts`):
 
-- A skip link is the first Tab stop. Dialogs keep Tab inside, close on Escape and return focus to what opened them.
-  Menus work with the arrow keys.
+- A skip link is the first Tab stop. Tab stays inside the top dialog. Escape closes only that dialog and returns
+  focus to what opened it. Menus work with the arrow keys.
 - Focus moves to the result or stays nearby instead of falling back to the top of the page. This covers Review answers
   and edits, removed contact rows, the capture steps and **Add another card**, import, backup and restore results, new
   API tokens, a wrong passphrase, Settings section links and moving to another page.
@@ -753,8 +908,11 @@ The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and 
   names, the navigation labels and the sign-in and first-run pages, with a narrow and a wide fallback font (Noto Sans
   and DejaVu Sans).
 - Status messages go into live regions that are on the page before the message arrives: notices, the upload queue and
-  refused uploads, capture results, the offline banner and AI connection tests. Notices pause while hovered or focused.
-  An error notice with a recovery link or an action stays until you close it.
+  refused uploads, capture results, the offline banner and AI connection tests. Timed notices count down only while
+  in view. They pause on hover or focus and while a dialog is open. The list waits until both the pointer and focus
+  leave before scrolling to a new notice. Dismissed update notices stay closed when you change languages.
+  Repeated upload deletion notices show a single count. An error notice with a recovery link or an action stays
+  until you close it.
 - Names match what you see, including the Review count in the navigation and both sides of a two-sided card. The page
   language and each language name carry the right `lang`, and every page has its own title. Form errors are tied to
   their fields, and the chosen AI model is announced in its list.
@@ -766,8 +924,11 @@ and the Supabase e-mail sign-in page.
 
 ## Performance
 
-The [original benchmark](site/src/data/bench.json) ran at `c7f6ccb`. We reran the import suite after adding batch
-writes. Both runs used synthetic data on an Intel Xeon Gold 6132 (56 logical CPUs), 499 GiB RAM, Linux x64,
+The [original benchmark](site/src/data/bench.json) includes raw samples from `c7f6ccb`. The later batch import,
+v0.1.0 fixture restore, event-loop comparison and modern portrait results are historical summaries.
+Their raw runs are unavailable here.
+
+We reran the import suite after adding batch writes. Both runs used synthetic data on an Intel Xeon Gold 6132 (56 logical CPUs), 499 GiB RAM, Linux x64,
 Node 24.22.1 and local Postgres 17. Each cell shows median / p95 after 2 warm-ups and 10 timed runs
 (3 timed runs for imports and backups).
 
@@ -816,8 +977,9 @@ round trips to every Postgres measurement.
 
 ### Event-loop delay during card processing
 
-Run `node tools/bench/imaging-delay.ts` to repeat this comparison. Each fresh process normalizes, detects
-and flattens a 3000×2250 JPEG once without warm-up, then ten more times in sequence. A 10 ms timer records
+Run `node tools/bench/imaging-delay.ts` separately to measure this checkout only. The main-thread column
+is historical. Each fresh process normalizes a 3000×2250 JPEG, finds the card outline
+and corrects perspective once without warm-up, then ten more times in sequence. A 10 ms timer records
 the longest delay beyond its scheduled interval in each phase. Values are medians of five runs per version
 on two Intel Xeon Gold 6132 CPUs at 2.60 GHz (56 logical CPUs), Linux x64, Node 24.22.1.
 
@@ -833,10 +995,12 @@ on two Intel Xeon Gold 6132 CPUs at 2.60 GHz (56 logical CPUs), Linux x64, Node 
 npm ci
 npm run typecheck && npm run lint && npm test     # strict TypeScript, Biome, Vitest
 npm run test:e2e                                   # Playwright, phone 390×844 and desktop 1440×900
-npm run bench                                      # the benchmark above
-npm run showcase -- --out shots                    # seeded screenshots of every screen
+npm run bench                                      # set MYNETWORK_BENCH_PG_URL to include Postgres
+npm run showcase -- --out shots                    # 19 selected views per language and width
 ```
 
+- Put the face models in `./models` before running the showcase.
+- For Postgres benchmarks, set `MYNETWORK_BENCH_PG_URL` to a database URL that allows creating and dropping schemas.
 - `MYNETWORK_TEST_PG_URL=postgres://…` runs the whole suite on Postgres in throwaway schemas;
   `MYNETWORK_TEST_ANY_ORDER=1` shuffles unordered query results to catch order assumptions.
 - `node tools/mock-upstream/main.ts --port 4010` starts the local AI mock on its own.
@@ -845,8 +1009,9 @@ npm run showcase -- --out shots                    # seeded screenshots of every
   that every blend matches none of its sources.
 
 CI runs the Supabase integration tests and the full suite on Supabase Postgres on every push to `main`
-and every pull request. To run them locally with Docker, use the commands below. The stack's images take about
-4.5 GB of disk space. The API and database ports listen only on `127.0.0.1`.
+and every pull request. To run them locally with Docker, use the commands below. Allow about 4.5 GB for
+the stack’s images. This estimate has no saved disk report. Actual space depends on image versions and
+layers already present. The API and database ports listen only on `127.0.0.1`.
 
 ```sh
 npm run test:supabase:up
