@@ -434,17 +434,18 @@ Undo restores unanswered Google questions that still apply, including **Decide l
 that show the other contact’s details, including where a new work number would go. The next send or receive
 asks again if needed.
 
-Permanently deleting the other contact after undo preserves the keeper’s last agreed values.
-If you chose to keep a past job in Google, clearing a department or title copied by the merge preserves that choice.
-This also applies if you take another job change after undo. If Google removed the past job, deletion clears its copied details from answered Review questions too.
-Deletion also clears copied job details and nicknames from the Google values saved here, even if you took a Google change after undo. Pending sends and your choice to keep Google’s version still apply.
-If a note you took from Google may still contain the other contact’s text, including account or role details, only a comparison marker is kept for that note.
-Renaming the keeper or their organization does not prevent deletion from clearing copied details.
-Notes you send after undo keep their comparison history, even if they repeat the other contact’s words.
+After undo, permanently deleting the other contact clears their copied details from local Google records
+and from open and answered Review questions. New backups include comparison markers in place of those
+details. Keep the original master key with the backup so the markers still work after restore.
+Review shows **…** for a hidden value. This can hide a whole note containing copied text, account details,
+role dates or card notes. Shared values and notes you sent yourself after undo keep their history.
+
+Deletion leaves Google unchanged until the next send. That send removes or replaces unchanged copies.
+If you edited or relabelled them in Google, Review asks first. **Keep Google’s** still applies to a note,
+a job title or a past job you chose to keep. Those values can remain in Google. Clearing a copied
+department leaves a kept title alone. Taking a separate job change leaves pending corrections in place.
 If an older Google record lacks enough information to identify the source, Review may ask again.
-Sending respects changes you made in Google. Receiving shows the previous values alongside any replacements
-or removals. The next send removes or replaces unchanged details sent by the merge, including the combined
-note. If you edited or relabelled those details in Google, Review asks first.
+
 Taking a change to one number after undo leaves the other contact’s number pending removal from
 the keeper’s Google contact. If Google relabels that number, **Keep mine** removes it immediately.
 If you merge the contacts again or add the number back by hand, it belongs to the keeper again.

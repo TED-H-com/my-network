@@ -359,7 +359,8 @@ it.each([true, false])(
 		const { payload } = await question("google_conflict");
 		expect(payload.received?.destinations).toEqual([]);
 		expect(payload.received?.after.phones?.added).toBeUndefined();
-		expect(JSON.stringify(payload.google)).toContain(other);
+		expect(payload.google.phones?.removed).toEqual([{ type: "Work", value: "…" }]);
+		expect(await reviewText()).not.toContain(other);
 		await answer("google_conflict", keepMine);
 		expect((await getPerson(ctx.db, keeper)).contacts.map((row) => row.value)).toEqual([
 			replacement,
