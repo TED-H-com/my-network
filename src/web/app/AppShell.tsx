@@ -1,7 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, MoreHorizontal, Search } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Link, useLocation } from "wouter";
+import {
+	type ReactNode,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
+import { Link, useLocation, useSearch } from "wouter";
 import type { UiLanguage } from "../../shared/vocab.ts";
 import { uploads } from "../data/uploads.ts";
 import { languageOptions, toHtmlLang, useLanguage, useT } from "../i18n/index.tsx";
@@ -38,6 +45,7 @@ import {
 	getActivePrimaryRoutes,
 	getActiveRoutes,
 	isNavPathActive,
+	routeTitleKey,
 } from "./routes.tsx";
 
 export interface AppShellProps {
@@ -91,14 +99,14 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 	const headerConfig = usePageHeaderSnapshot(location);
 
 	const matchedRoute = findActiveDestination(location, destinations);
-	const fallbackTitle = matchedRoute !== undefined ? t(matchedRoute.titleKey) : t("notFound.title");
+	const fallbackTitle = t(routeTitleKey(matchedRoute, useSearch()));
 	const resolvedTitle = headerConfig.title ?? fallbackTitle;
 
 	const searchRoute = activeRoutes.find((route) => route.path === "/search");
 	const settingsActive = activeRoutes.some((route) => route.path === "/settings");
 	const showSearchButton = searchRoute !== undefined && !isNavPathActive("/search", location);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (typeof document === "undefined") return;
 		const plainTitle = typeof resolvedTitle === "string" ? resolvedTitle : fallbackTitle;
 		const appName = t("app.name");

@@ -1,6 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { Clock, UserPlus, Users } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+	type RefCallback,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { useLocation, useRouter } from "wouter";
 import { type PeopleQuery, peopleQuerySchema } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
@@ -145,6 +152,7 @@ type DirectoryProps = {
 	query: PeopleQuery;
 	id: string | undefined;
 	question: string;
+	listRef: RefCallback<HTMLElement>;
 };
 
 function useDirectoryHeader({ query, id }: DirectoryProps, desktop: boolean, create: () => void) {
@@ -292,6 +300,7 @@ function Directory(props: DirectoryProps) {
 	return (
 		<div className="grid items-start gap-6 [overflow-wrap:anywhere] lg:grid-cols-[minmax(17rem,36%)_minmax(0,1fr)]">
 			<section
+				ref={props.listRef}
 				aria-label={t("nav.people")}
 				className="min-w-0 space-y-3 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:border-r lg:border-hairline lg:pr-4"
 			>
@@ -306,12 +315,36 @@ function Directory(props: DirectoryProps) {
 	);
 }
 
+/** A new query resets the directory, including selection and pending questions.
+ * Carry the caret across that commit only if the old search box owned focus. */
+function useSearchFocus() {
+	const caret = useRef<Parameters<HTMLInputElement["setSelectionRange"]> | null>(null);
+	return useCallback((list: HTMLElement | null) => {
+		const input = list?.querySelector<HTMLInputElement>('input[type="search"]');
+		if (!input) return;
+		if (caret.current) {
+			input.focus();
+			input.setSelectionRange(...caret.current);
+			caret.current = null;
+		}
+		return () => {
+			if (input === document.activeElement)
+				caret.current = [
+					input.selectionStart,
+					input.selectionEnd,
+					input.selectionDirection ?? "none",
+				];
+		};
+	}, []);
+}
+
 export default function People({ params }: RoutePageProps) {
 	// Parse the owner router’s raw query once, even while the browser shows sign-in.
 	const router = useRouter();
 	const search = router.searchHook(router);
 	const values = new URLSearchParams(search);
 	const query = peopleQuerySchema.safeParse(Object.fromEntries(values));
+	const listRef = useSearchFocus();
 	const t = useT();
 	const [, go] = useLocation();
 	if (!query.success)
@@ -325,6 +358,7 @@ export default function People({ params }: RoutePageProps) {
 	return (
 		<Directory
 			key={search}
+			listRef={listRef}
 			query={query.data}
 			id={params?.id}
 			question={values.get("ask")?.trim() ?? ""}

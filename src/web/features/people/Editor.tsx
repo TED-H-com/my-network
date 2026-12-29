@@ -23,13 +23,13 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
-import { Contacts, FollowFields, Pair, RoleFields } from "./Fields.tsx";
+import { Contacts, FollowFields, Pair, RoleFields, useRowRemovalFocus } from "./Fields.tsx";
 import { changedFields, editorChecks, MAX_ROLES, newRole, snapshot, updateRole } from "./model.ts";
 import { Loading, Problem, useChange, useOnline, usePerson } from "./shared.tsx";
 
 type Props = { person: PersonDetail | null; self: boolean; close?: () => void };
-function EditorHeader({ title, back }: { title: string; back: () => void }) {
-	usePageHeader({ title, back });
+function EditorHeader({ back }: { back: () => void }) {
+	usePageHeader({ back });
 	useEffect(() => {
 		window.scrollTo(0, 0);
 	}, []);
@@ -82,7 +82,6 @@ function usePersonEditor({ person, self, close }: Props) {
 	}, []);
 	const { validation, preserveTitles } = useMemo(() => editorChecks(base.edit), [base.edit]);
 	const back = self ? "/me" : person ? `/people/${person.id}` : "/people";
-	const title = t(self && !person ? "people.createMe" : person ? "people.edit" : "people.create");
 	const save = useChange(
 		async () => {
 			try {
@@ -130,7 +129,6 @@ function usePersonEditor({ person, self, close }: Props) {
 	return {
 		person,
 		close,
-		title,
 		edit,
 		change,
 		changeRole,
@@ -258,17 +256,21 @@ const EditorRoles = memo(function EditorRoles({
 	changeRole,
 }: Pick<PersonEditor, "change" | "changeRole"> & { roles: IdentityEdit[] }) {
 	const t = useT();
+	const { add, removed } = useRowRemovalFocus(roles.length);
+	const update = useCallback(
+		(index: number, value: IdentityEdit | null) => {
+			if (value === null) removed.current = index;
+			changeRole(index, value);
+		},
+		[changeRole, removed],
+	);
 	return (
 		<>
 			{roles.map((role, index) => (
-				<RoleFields
-					key={role.id ?? `role-${index}`}
-					index={index}
-					role={role}
-					update={changeRole}
-				/>
+				<RoleFields key={role.id ?? `role-${index}`} index={index} role={role} update={update} />
 			))}
 			<Button
+				ref={add}
 				variant="secondary"
 				leadingIcon={Plus}
 				disabled={roles.length >= MAX_ROLES}
@@ -363,7 +365,7 @@ function Form(props: Props) {
 	const t = useT();
 	const editor = usePersonEditor(props);
 	const actions = useEditorScrollPadding();
-	const { edit, change, save, title, cancel, problem, online, latest, close } = editor;
+	const { edit, change, save, cancel, problem, online, latest, close } = editor;
 	const form = (
 		<form
 			className="mx-auto max-w-3xl space-y-4 [overflow-wrap:anywhere]"
@@ -372,7 +374,7 @@ function Form(props: Props) {
 				if (!problem && !save.isPending && online && !latest) save.mutate(undefined);
 			}}
 		>
-			{!close && <EditorHeader title={title} back={cancel} />}
+			{!close && <EditorHeader back={cancel} />}
 			<fieldset disabled={save.isPending} className="min-w-0 space-y-4">
 				{close ? (
 					<FollowFields edit={edit} change={change} />
