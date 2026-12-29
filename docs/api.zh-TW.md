@@ -340,6 +340,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 - 兩種請求都用 multipart 傳非空的 `file`，可另傳 `encoding`（`utf-8`、`big5`、`gb18030`、`shift_jis`、`euc-kr`、`utf-16le`、`utf-16be`）。聯絡人超過 20,000 位時，預覽會回傳 413。
 - 未指定編碼時，伺服器先檢查位元組順序記號，再嘗試 UTF-8，失敗時改用 Big5。預覽回傳 `encoding`、`format`、`unmappedColumns`、`contacts` 和 `fileSha256`。
+- 每位聯絡人的 `summary.tags` 依來源順序列出標籤名稱，`summary.roles` 中的每個身分都有雙語部門欄位 `department`，內含 `local` 和 `latin`。舊版本儲存的 Google 預覽可能沒有這兩個欄位。
 - 套用時請原樣傳回 `fileSha256`，並使用相同的檔案和編碼。若與預覽不符，即使聯絡人超過 20,000 位，也會回傳 409。上傳大小仍有限制。請將最多 20,000 筆決定的陣列轉成 JSON 字串填入 `decisions`。
 - 每筆決定須有不重複的正整數 `position` 和 `action`（`skip`、`new` 或 `merge`）。未指定的項次會略過。合併須加上 `personId`。
 - `new` 和 `merge` 可另傳 `organizationIds?`，按預覽中的身分順序排列（最多 100 個 ID，填 `null` 表示依名稱比對）。報告含 `created`、`merged`、`skipped`、`failed` 和選填的 `notices`。

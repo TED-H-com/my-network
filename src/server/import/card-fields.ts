@@ -165,7 +165,7 @@ export function cardFields(lines: string[]) {
 	const identities: ParsedVCardText[] = [];
 	const labels: ParsedVCardText[] = [];
 	const notes: string[] = [];
-	const extras: { label: string; value: string }[] = [];
+	const extras: { key: string; label: string; value: string }[] = [];
 	const groupLabels = new Map<string, string>();
 	const products = card.noteEntries.filter((entry) => entry.params[parameter] === "PRODID");
 	const own =
@@ -217,7 +217,8 @@ export function cardFields(lines: string[]) {
 						: field || label;
 			value = data;
 		}
-		if (value) extras.push({ label: groupLabels.get(entry.group.toLowerCase()) || label, value });
+		if (value)
+			extras.push({ key, label: groupLabels.get(entry.group.toLowerCase()) || label, value });
 	}
 	return { card, skipped, extras, names, identities, labels, notes, own, metadata, detailOrder };
 }

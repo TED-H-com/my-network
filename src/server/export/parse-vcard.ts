@@ -39,6 +39,8 @@ export interface ParsedVCardContact extends Property {
 
 export interface ParsedVCardPhone extends ParsedVCardContact {
 	extension: string;
+	/** Do not retry a malformed extension as another kind of dial string. */
+	literal?: boolean;
 }
 
 export interface ParsedVCardAddress extends Representation {
@@ -255,6 +257,13 @@ function quotedPrintable(raw: string, charset: string) {
 
 function parsePhone(text: string) {
 	if (/^tel:/i.test(text)) return parseTelUri(text);
+	if (/; *ext=/i.test(text)) {
+		const separator = text.indexOf(";");
+		const value = text.slice(0, separator).trimEnd();
+		const extension = /^; *ext=(\d{1,10})$/i.exec(text.slice(separator))?.[1];
+		if (value && extension) return { value, extension };
+		return { value: text, extension: "", literal: true };
+	}
 	return splitDialString(text);
 }
 

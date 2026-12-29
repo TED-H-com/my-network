@@ -134,9 +134,11 @@ export async function previewContacts(ctx: AppContext, contacts: ImportedContact
 			position,
 			summary: {
 				name: probe.name,
+				tags: contact.tags,
 				roles: draft.identities.map((role, index) => ({
 					organization: role.organization,
 					organizationMatch: organizationMatches[index],
+					department: role.department,
 					title:
 						role.titles.find(
 							(title, i) => !isEmptyBilingual(title) && !roles[index]?.pastTitles.includes(i),

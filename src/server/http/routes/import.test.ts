@@ -4,6 +4,8 @@ import { person } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import { importPreviewSchema, importReportSchema } from "../../../shared/api.ts";
 import { bilingual } from "../../../shared/bilingual.ts";
+import { personDetailSchema } from "../../../shared/model.ts";
+import { decision } from "../../../web/features/admin/import-decision.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { sha256Hex } from "../../blobs/store.ts";
 import { IMPORT_CHUNK_SIZE } from "../../domain/import.ts";
@@ -233,4 +235,165 @@ it("passes request cancellation through to the next import boundary", async () =
 	const report = importReportSchema.parse(await response.json());
 	expect(report.created).toHaveLength(IMPORT_CHUNK_SIZE);
 	expect(report.failed).toEqual([]);
+});
+
+it("previews, saves and then proposes skipping three vCard 3.0 contacts with English roles and extensions", async () => {
+	const file = new File(
+		[
+			[
+				"BEGIN:VCARD",
+				"VERSION:3.0",
+				"FN;CHARSET=UTF-8:雲小星",
+				"N:雲;小星;;;",
+				"ORG:雲織;風箏部",
+				"TITLE:試飛員",
+				"X-COMPANY-ENGLISH-NAME:Cloud Loom",
+				"X-DEPARTMENT-ENGLISH:Kites",
+				"X-TITLE-ENGLISH:Pilot",
+				"TEL;TYPE=WORK:+1 202 555 0101;ext=123",
+				"item1.TEL;TYPE=WORK:+1 202 555 0102",
+				"item1.X-ABLabel:客服專線",
+				"TEL;TYPE=WORK,FAX:+1 202 555 0103",
+				"EMAIL;TYPE=INTERNET,WORK:star@example.org",
+				"URL;TYPE=WORK:https://cloud.example.org",
+				"ADR;TYPE=WORK:;某某大樓;忠孝東路四段547號10樓;信義區;台北市;110;台灣",
+				"NOTE:風箏展",
+				"CATEGORIES:名片快手,客戶",
+				"REV:20261201T090000Z",
+				"X-TAX-ID:fictional",
+				"END:VCARD",
+				"BEGIN:VCARD",
+				"VERSION:3.0",
+				"FN:月小舟",
+				"N:月;小舟;;;",
+				"X-COMPANY-ENGLISH-NAME:Moon Raft",
+				"X-DEPARTMENT-ENGLISH:Sails",
+				"X-TITLE-ENGLISH:Maker",
+				"item2.X-ABLabel:值班 分機 567",
+				"item2.TEL;TYPE=WORK:+1 202 555 0104 ; EXT=004",
+				"NOTE:船展",
+				"CATEGORIES:合作",
+				"END:VCARD",
+				"BEGIN:VCARD",
+				"VERSION:3.0",
+				"FN:雪小羽",
+				"N:雪;小羽;;;",
+				"ORG:雪屋 Snow Hut;羽毛部",
+				"TITLE:設計師",
+				"X-COMPANY-ENGLISH-NAME:Snow Nest",
+				"X-DEPARTMENT-ENGLISH:Feathers",
+				"X-TITLE-ENGLISH:Designer",
+				"item3.TEL;TYPE=WORK:+1 202 555 0105",
+				"item3.X-ABLabel:總機 分機 345",
+				"NOTE:冬季展",
+				"CATEGORIES:客戶",
+				"END:VCARD",
+				"",
+			].join("\r\n"),
+		],
+		"three.vcf",
+		{ type: "text/vcard" },
+	);
+	async function inspect() {
+		const body = new FormData();
+		body.set("file", file);
+		const response = await client.request(preview, { method: "POST", body });
+		expect(response.status).toBe(200);
+		return importPreviewSchema.parse(await response.json());
+	}
+	const first = await inspect();
+	const roles = [
+		{
+			organization: bilingual("雲織", "Cloud Loom"),
+			department: bilingual("風箏部", "Kites"),
+			title: bilingual("試飛員", "Pilot"),
+		},
+		{
+			organization: bilingual("", "Moon Raft"),
+			department: bilingual("", "Sails"),
+			title: bilingual("", "Maker"),
+		},
+		{
+			organization: bilingual("雪屋", "Snow Hut"),
+			department: bilingual("羽毛部", "Feathers"),
+			title: bilingual("設計師", "Designer"),
+		},
+	];
+	const names = ["雲小星", "月小舟", "雪小羽"];
+	const tags = [["名片快手", "客戶"], ["合作"], ["客戶"]];
+	const phones = [
+		{ kind: "phone", value: "+1 202 555 0101", extension: "123", label: "" },
+		{ kind: "phone", value: "+1 202 555 0104", extension: "004", label: "值班 分機 567" },
+		{ kind: "phone", value: "+1 202 555 0105", extension: "345", label: "總機" },
+	];
+	const notes = ["風箏展\nTax id: fictional", "船展", "冬季展\nCompany english name: Snow Nest"];
+	expect(first.format).toBe("vcard");
+	expect(first.contacts.map((row) => decision(row))).toEqual(
+		[1, 2, 3].map((position) => ({ position, action: "new" })),
+	);
+	for (const [i, row] of first.contacts.entries()) {
+		expect(row.summary).toMatchObject({
+			name: bilingual(names[i]),
+			roles: [roles[i]],
+			phone: phones[i]?.value,
+			tags: tags[i],
+		});
+	}
+	expect(first.contacts.map((row) => row.extras)).toEqual([
+		[{ label: "Tax id", value: "fictional" }],
+		[],
+		[{ label: "Company english name", value: "Snow Nest" }],
+	]);
+	const body = new FormData();
+	body.set("file", file);
+	body.set("fileSha256", first.fileSha256);
+	body.set("decisions", JSON.stringify(first.contacts.map((row) => decision(row))));
+	const response = await client.request(apply, { method: "POST", body });
+	expect(response.status).toBe(200);
+	const report = importReportSchema.parse(await response.json());
+	expect(report).toMatchObject({
+		created: [{ position: 1 }, { position: 2 }, { position: 3 }],
+		merged: [],
+		skipped: [],
+		failed: [],
+	});
+	for (const [i, { personId }] of report.created.entries()) {
+		const saved = personDetailSchema.parse(
+			await (await client.request(`/api/people/${personId}`)).json(),
+		);
+		expect(saved).toMatchObject({
+			name: bilingual(names[i]),
+			note: notes[i],
+			contacts: [],
+			identities: [
+				{
+					organization: { name: roles[i]?.organization },
+					department: roles[i]?.department,
+					titles: [{ title: roles[i]?.title }],
+					isPrimary: true,
+				},
+			],
+		});
+		expect(saved.tags.map((tag) => tag.name).sort()).toEqual(tags[i]?.toSorted());
+		const details = saved.identities[0]?.contacts ?? [];
+		expect(details).toHaveLength(i === 0 ? 6 : 1);
+		expect(details).toContainEqual(expect.objectContaining(phones[i]));
+		if (i === 0) {
+			for (const detail of [
+				{ kind: "phone", label: "客服專線", value: "+1 202 555 0102", extension: "" },
+				{ kind: "fax", value: "+1 202 555 0103" },
+				{ kind: "email", value: "star@example.org" },
+				{ kind: "website", value: "https://cloud.example.org" },
+				{ kind: "address", value: "台灣110台北市信義區忠孝東路四段547號10樓某某大樓" },
+			])
+				expect(details).toContainEqual(expect.objectContaining(detail));
+		}
+	}
+	const again = await inspect();
+	expect(again.contacts.map((row) => row.candidates.map((c) => c.personId))).toEqual(
+		report.created.map((row) => [row.personId]),
+	);
+	expect(again.contacts.map((row) => decision(row))).toEqual(
+		[1, 2, 3].map((position) => ({ position, action: "skip" })),
+	);
 });

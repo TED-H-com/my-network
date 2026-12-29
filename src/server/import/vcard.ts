@@ -19,7 +19,14 @@ import {
 	newContact,
 	structuredName,
 } from "./draft.ts";
-import { alternatives, readPeriod, readRoles, roleNames, variant } from "./roles.ts";
+import {
+	alternatives,
+	readEnglishRole,
+	readPeriod,
+	readRoles,
+	roleNames,
+	variant,
+} from "./roles.ts";
 import { nativeTags, pointState, restoreTitles } from "./transfer.ts";
 import type { ImportedContact, ImportedRole } from "./types.ts";
 
@@ -175,6 +182,7 @@ function addresses({ card, labels, own, metadata }: CardFields, contact: Importe
 function details(fields: CardFields, contact: ImportedContact) {
 	const { card, detailOrder } = fields;
 	const grouped = readRoles(fields, contact);
+	readEnglishRole(fields, contact);
 	const formatted = addresses(fields, contact);
 	const roles = contact.draft.identities;
 	// The address-book export has no groups. There, a further role's details carry the role's name
@@ -250,11 +258,12 @@ function details(fields: CardFields, contact: ImportedContact) {
 					? "mobile"
 					: "phone";
 			const value = entry.params["X-PRINTED"] ?? entry.value;
+			const name = fields.metadata ? entry.label : label(entry);
 			place(
 				entry,
-				fields.metadata
-					? { kind, value, valueLatin: "", label: entry.label, extension: entry.extension }
-					: detail(kind, value, label(entry), entry.extension),
+				fields.metadata || entry.literal
+					? { kind, value, valueLatin: "", label: name, extension: entry.extension }
+					: detail(kind, value, name, entry.extension),
 			);
 		} else if (key === "EMAIL" || key === "URL") {
 			const entry = key === "EMAIL" ? card.emails[email++] : card.urls[url++];
@@ -433,7 +442,6 @@ export function readCards(text: string, accept: (contact: ImportedContact) => vo
 		if (!fields) continue;
 		const contact = newContact(position);
 		contact.skipped = fields.skipped;
-		contact.extras = fields.extras;
 		if (fields.metadata) {
 			contact.tags = fields.card.categories.map((name, i) => fields.metadata?.tags?.[i] ?? name);
 			nativeTags(contact, fields.metadata.categories);

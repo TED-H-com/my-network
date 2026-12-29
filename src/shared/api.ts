@@ -1205,10 +1205,12 @@ export const importPreviewSchema = z.object({
 			position: importPosition,
 			summary: z.object({
 				name: bilingualSchema,
+				tags: z.array(z.string()).optional(),
 				roles: z.array(
 					z.object({
 						organizationMatch: organizationSummarySchema.pick({ id: true, name: true }).optional(),
 						organization: bilingualSchema,
+						department: bilingualSchema.optional(),
 						title: bilingualSchema,
 						isCurrent: z.boolean(),
 					}),

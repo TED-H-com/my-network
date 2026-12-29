@@ -350,6 +350,7 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 
 - Both requests take a nonempty multipart `file` and optional `encoding` (`utf-8`, `big5`, `gb18030`, `shift_jis`, `euc-kr`, `utf-16le`, `utf-16be`). Preview returns 413 for more than 20,000 contacts.
 - Without an override the server checks the byte order mark, then tries UTF-8 and falls back to Big5. Preview returns `encoding`, `format`, `unmappedColumns`, `contacts` and `fileSha256`.
+- Each contact’s `summary.tags` lists the tag names in the order of the source and each entry in `summary.roles` includes a bilingual `department` with `local` and `latin` fields. A Google preview saved by an earlier version can lack both.
 - Apply with the original `fileSha256` and the same file and encoding. A mismatch returns 409 even above 20,000 contacts. The upload size limit still applies. Send `decisions` as a JSON string containing an array of up to 20,000 decisions.
 - Each decision needs a unique positive integer `position` and `action` (`skip`, `new` or `merge`). Omitted positions are skipped. Merge requires `personId`.
 - `new` and `merge` also accept `organizationIds?` in preview role order (up to 100 IDs, use `null` to match by name). Read `created`, `merged`, `skipped`, `failed` and optional `notices` in the report.

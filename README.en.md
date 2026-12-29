@@ -399,6 +399,7 @@ you can add the match as a separate person or merge it into the existing contact
 titles and contact details, fills empty fields and appends the imported note under a dated heading.
 It never overwrites stored values. The command line skips matches or, with
 `--duplicates new`, keeps them as separate people; it never merges.
+When importing a vCard, My Network splits `…;ext=123` into the number and extension and uses `X-COMPANY-ENGLISH-NAME`, `X-DEPARTMENT-ENGLISH` and `X-TITLE-ENGLISH` to fill the English company, department and title fields when the role is clear and the values do not conflict.
 The import preview shows which organization each role will use, including matches through former names.
 You can choose a different existing organization before importing. Unmatched names are marked for creation.
 My Network files distinguish organizations by kind and spelling. If one script is missing, a former
