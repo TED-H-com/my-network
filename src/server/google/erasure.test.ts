@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { expect, it } from "vitest";
 import { projectedValues } from "../domain/merge-values.ts";
-import { erasureIndex, linkErasure, maskReview } from "./erasure.ts";
+import { erasureIndex, linkErasure, maskReview, maskValues } from "./erasure.ts";
 import { eraseBaseline, readBaseline, reviewHash } from "./mapping.ts";
 
 const key = randomBytes(32);
@@ -179,7 +179,7 @@ it("binds note markers to both the link and the master key", () => {
 	for (const index of [first, second]) index.addNote("核對倉庫清單", "");
 	expect(first.saved.notes).not.toEqual(second.saved.notes);
 	expect(JSON.stringify(first.saved)).not.toContain("倉庫");
-	expect(erasureIndex(randomBytes(32), first.saved).hidden("倉庫清單", true)).toBe(false);
+	expect(erasureIndex(randomBytes(32), first.saved).hidden("倉庫清單", true)).toBe(true);
 	expect(erasureIndex(key, first.saved).hidden("倉庫清單", true)).toBe(true);
 });
 
@@ -258,4 +258,84 @@ it("bounds the value index independently and protects values on overflow", () =>
 	const restored = erasureIndex(key, next.saved);
 	expect(restored.hidden("Another value")).toBe(true);
 	expect(restored.hidden("A note", true)).toBe(true);
+});
+
+it("under another key a read preserves selective matching when the original key returns", () => {
+	const first = erasureIndex(key, undefined);
+	first.addNote("Schedule orchid delivery tomorrow", "");
+	const other = erasureIndex(randomBytes(32), first.saved);
+	expect(other.hidden("Unrelated")).toBe(true);
+	expect(other.saved).toEqual(first.saved);
+	const restored = erasureIndex(key, other.saved);
+	expect(restored.hidden("orchid delivery tomorrow", true)).toBe(true);
+	expect(restored.hidden("Unrelated", true)).toBe(false);
+});
+
+it("an unchecked index remains readable and gains a check on its next write", () => {
+	const first = erasureIndex(key, undefined);
+	first.add("Coastal Research");
+	const { check, ...legacy } = first.saved;
+	const next = erasureIndex(key, legacy);
+	expect(next.hidden("Coastal Research")).toBe(true);
+	expect(next.hidden("Unrelated")).toBe(false);
+	next.add("Other department");
+	expect(next.saved.check).toBeTruthy();
+	expect(next.saved.check).toBe(check);
+	expect(erasureIndex(randomBytes(32), next.saved).hidden("Unrelated")).toBe(true);
+});
+
+it("under another key both indexes share the link's phrase and value limits", () => {
+	const first = erasureIndex(key, undefined);
+	for (let i = 0; i < 4095; i++) first.add(String(i));
+	first.addNote(Array.from({ length: 8193 }, (_, i) => `item${i}`).join(" "), "");
+	const secondKey = randomBytes(32);
+	const second = erasureIndex(secondKey, first.saved);
+	second.add("Last value");
+	second.addNote("Last note", "");
+	expect(Object.keys(second.saved.secondary?.values ?? {})).toHaveLength(2);
+	expect(second.saved.secondary?.notes).toHaveLength(1);
+	const full = erasureIndex(secondKey, second.saved);
+	full.add("Overflow");
+	full.addNote("Overflow", "");
+	expect(full.saved.secondary?.values).toBeNull();
+	expect(full.saved.secondary?.notes).toBeNull();
+	const again = erasureIndex(key, second.saved);
+	again.add("Overflow");
+	again.addNote("Overflow", "");
+	expect(again.saved.values).toBeNull();
+	expect(again.saved.notes).toBeNull();
+	expect(again.saved.secondary).toEqual(second.saved.secondary);
+	const third = erasureIndex(randomBytes(32), second.saved);
+	third.add("Private");
+	third.addNote("Private", "");
+	expect(third.saved).toEqual(second.saved);
+	expect(third.hidden("Private")).toBe(true);
+});
+
+it("under another key a deletion of only values or only phrases keeps a second set of markers", () => {
+	for (const kind of ["values", "phrases"]) {
+		const first = erasureIndex(key, undefined);
+		first.add("Coastal Research");
+		const second = erasureIndex(randomBytes(32), first.saved);
+		if (kind === "values") second.add("Davie");
+		else second.addNote("Schedule orchid delivery tomorrow", "");
+		expect(second.saved.secondary, kind).toBeTruthy();
+		// Back under the original key, nothing rules out the other key's markers.
+		const restored = erasureIndex(key, JSON.parse(JSON.stringify(second.saved)));
+		expect(restored.hidden("Unrelated"), kind).toBe(true);
+	}
+});
+
+it("with markers from two keys the keeper’s own biography row stays visible beside a hidden one", () => {
+	const first = erasureIndex(key, undefined);
+	first.addNote("Schedule orchid delivery tomorrow", "");
+	const second = erasureIndex(randomBytes(32), first.saved);
+	second.add("Davie");
+	const own = "Please schedule orchid";
+	const filter = linkErasure(key, { erased: second.saved }, { biographies: [{ value: own }] });
+	if (!filter) throw new Error("expected a comparison index");
+	// The deleted phrase "schedule orchid delivery" continues into the second row.
+	const values = { notes: { entries: [{ value: own }, { value: "delivery tomorrow afternoon" }] } };
+	maskValues(filter, values);
+	expect(values.notes.entries).toEqual([{ value: own }, { value: "…" }]);
 });

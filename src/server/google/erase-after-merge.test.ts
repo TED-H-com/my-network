@@ -1,8 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { draft, relationship } from "../../../test/helpers/drafts.ts";
+import { googleCredentials } from "../../../test/helpers/google.ts";
 import { googleLeaseFixture } from "../../../test/helpers/google-lease.ts";
+import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime } from "../../../test/helpers/runtime.ts";
@@ -17,7 +20,8 @@ import { reviewPayload } from "../domain/review.ts";
 import { answerReviewItem } from "../domain/review-actions.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { linkErasure } from "./erasure.ts";
-import { googleStatus, googleWorker, queueSend } from "./jobs.ts";
+import { googleStatus, googleWorker, queueReceive, queueSend } from "./jobs.ts";
+import { disconnectGoogle } from "./oauth.ts";
 
 const { fixture, add, send, receive, link, questions, conflict } = googleLeaseFixture();
 const dept = "Coastal Research";
@@ -640,6 +644,164 @@ const phrase = "orchid delivery tomorrow";
 const copiedNote = "Schedule orchid delivery tomorrow morning";
 const bio = (...values: string[]) => ({
 	biographies: values.map((value) => ({ value, contentType: "TEXT_PLAIN" })),
+});
+
+it.each([
+	[false, false],
+	[true, false],
+	[true, true],
+])(
+	"reconnecting under another key hides a deleted note (corrected %s, disconnected %s)",
+	async (corrected, disconnected) => {
+		const p = await setup({ note: "Office hours" }, { note: copiedNote });
+		await p.undo();
+		await p.erase();
+		if (corrected) await send();
+		const { runtime, ctx, url, control } = fixture();
+		if (disconnected) await disconnectGoogle(ctx);
+		const path = join(runtime.dataDir, "restore.zip");
+		await writeInstallationBackup(ctx, createWriteStream(path));
+		const copy = await createTestRuntime(
+			{
+				MYNETWORK_TEST_GOOGLE_ORIGIN: url,
+				MYNETWORK_PUBLIC_URL: runtime.config.publicUrl ?? undefined,
+			},
+			{ now: () => ctx.now() },
+		);
+		try {
+			const result = await restoreInstallationBackup(copy.ctx, path);
+			expect(result.googleCredentialsCleared).toBe(true);
+			const client = await signedInApp(copy);
+			const start = await client.request("/api/google/start", {
+				method: "POST",
+				body: JSON.stringify(googleCredentials),
+			});
+			expect(start.status).toBe(200);
+			const redirect = await client.request(((await start.json()) as { url: string }).url);
+			const target = new URL(redirect.headers.get("location") ?? "");
+			expect(target.origin).toBe(url);
+			const approved = await fetch(target, { redirect: "manual" });
+			const callback = new URL(approved.headers.get("location") ?? "");
+			expect((await client.request(callback.pathname + callback.search)).status).toBe(302);
+			control.google.edit(
+				p.name,
+				corrected ? bio(`Reminder: ${phrase}`) : { nicknames: [{ value: "Davie" }] },
+			);
+			await queueReceive(copy.ctx);
+			await googleWorker(copy.ctx).idle();
+			expect((await googleStatus(copy.ctx)).lastReceive).toMatchObject({ changed: 1, failed: 0 });
+			const row = await copy.ctx.db
+				.selectFrom("review_item")
+				.selectAll()
+				.where("status", "=", "open")
+				.executeTakeFirstOrThrow();
+			expect(row.payload_json).not.toContain(phrase);
+			expect(row.payload_json).toContain("…");
+			expect(row.payload_json).toContain("Office hours");
+		} finally {
+			await copy.dispose();
+		}
+	},
+);
+
+async function changeKey() {
+	const { ctx, connect } = fixture();
+	await disconnectGoogle(ctx);
+	ctx.masterKey = randomBytes(32);
+	await connect();
+}
+
+it.each(["take_google", "keep_mine"] as const)(
+	"under another key %s keeps a hidden nickname out of local history",
+	async (decision) => {
+		const p = await undoDeleteAndSend({ note: "Office hours" }, { note: copiedNote });
+		const original = (await p.saved()).erased;
+		await changeKey();
+		await p.edit((edit) => {
+			edit.nickname = "Dave";
+		});
+		expect(await send()).toMatchObject({ updated: 1 });
+		await p.change({ nicknames: [{ value: "Davie" }] });
+		const row = await openUpdate();
+		const { hash, etag, received } = reviewPayload(row, "google_update");
+		expect(received).toMatchObject({
+			before: { nickname: { entries: [{ value: "Dave" }] } },
+			after: { nickname: { entries: [{ value: "…" }] } },
+			manual: ["nickname"],
+		});
+		const { ctx } = fixture();
+		await answerReviewItem(ctx, row.id, { action: "google_update", decision, hash, etag }, "owner");
+		expect((await getPerson(ctx.db, p.keeper)).nickname).toBe("Dave");
+		expect(p.remote()?.nicknames).toMatchObject([
+			{ value: decision === "keep_mine" ? "Dave" : "Davie" },
+		]);
+		expect((await p.saved()).erased).toEqual(original);
+		for (const table of ["google_link", "review_item", "change_log"] as const)
+			expect(
+				JSON.stringify(await ctx.db.selectFrom(table).selectAll().execute()),
+				table,
+			).not.toContain("Davie");
+
+		// Reopen with the original key file after the answer advanced the agreement.
+		await disconnectGoogle(ctx);
+		await fixture().runtime.reopen();
+		await fixture().connect();
+		const restored = linkErasure(fixture().ctx.masterKey, await p.saved());
+		expect(restored?.hidden(phrase, true)).toBe(true);
+		expect(restored?.hidden("Davie")).toBe(false);
+	},
+);
+
+it("under another key recreating a missing contact starts a link without old markers", async () => {
+	const p = await undoDeleteAndSend({ note: "Office hours" }, { note: copiedNote });
+	await changeKey();
+	const { ctx, control } = fixture();
+	expect(linkErasure(ctx.masterKey, await p.saved())?.hidden("Davie")).toBe(true);
+	control.google.deleteContact(p.name);
+	expect(await send()).toMatchObject({ conflicts: 1 });
+	const row = (await questions()).find((q) => q.status === "open" && q.kind === "google_deleted");
+	expect.assert(row);
+	await answerReviewItem(
+		ctx,
+		row.id,
+		{ action: "google_deleted", decision: "recreate", resourceName: p.name },
+		"owner",
+	);
+	expect(await send()).toMatchObject({ created: 1 });
+	const replacement = await link(p.keeper);
+	expect(replacement.resource_name).not.toBe(p.name);
+	expect(JSON.parse(replacement.baseline_json).erased).toBeUndefined();
+	control.google.edit(replacement.resource_name, { nicknames: [{ value: "Davie" }] });
+	await receive();
+	expect((await openUpdate()).payload_json).toContain("Davie");
+});
+
+it("a later deletion under another key preserves both sets of markers", async () => {
+	const p = await undoDeleteAndSend({ note: "Office hours" }, { note: copiedNote });
+	const { ctx } = fixture();
+	const firstKey = ctx.masterKey;
+	const original = (await p.saved()).erased;
+	await changeKey();
+	const next = "Collect violet tickets today";
+	const second = await add(person({ latin: "Taylor Chen" }, { note: next }));
+	await mergePeople(ctx, p.keeper, second, "owner");
+	expect(await send()).toMatchObject({ updated: 1 });
+	await undoMergePeople(ctx, second, "owner");
+	await deletePerson(ctx, second, { deleteCards: true }, "owner");
+	const saved = await p.saved();
+	expect(JSON.stringify(saved)).not.toMatch(/orchid|violet/);
+	const { secondary, ...first } = saved.erased;
+	expect(first).toEqual(original);
+	expect(linkErasure(firstKey, { erased: first })?.hidden(phrase, true)).toBe(true);
+	expect(
+		linkErasure(ctx.masterKey, { erased: secondary })?.hidden("violet tickets today", true),
+	).toBe(true);
+	expect(linkErasure(ctx.masterKey, { erased: secondary })?.hidden(phrase, true)).toBe(false);
+	for (const key of [firstKey, ctx.masterKey, randomBytes(32)]) {
+		const filter = linkErasure(key, saved);
+		expect(filter?.hidden(phrase, true)).toBe(true);
+		expect(filter?.hidden("violet tickets today", true)).toBe(true);
+	}
 });
 
 async function correctBeforeDeletion(p: Awaited<ReturnType<typeof setup>>) {

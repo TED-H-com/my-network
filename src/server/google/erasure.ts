@@ -14,10 +14,28 @@ import type { Fields } from "./fields.ts";
 const limit = 8192;
 const index = z.object({
 	salt: z.string(),
+	check: z.string().optional(),
 	region: z.string().refine(isCountryCode).optional(),
 	values: z.record(z.string(), z.array(z.number().int().positive())).nullable(),
 	notes: z.array(z.string()).nullable(),
 });
+
+const storedIndex = index.extend({ secondary: index.optional() });
+type Index = z.infer<typeof index>;
+
+function emptyIndex(): Index {
+	return { salt: randomBytes(16).toString("base64url"), values: {}, notes: [] };
+}
+
+function bindIndex(masterKey: Buffer, slot: Index) {
+	const key = createHmac("sha256", masterKey)
+		.update(`mynetwork/google-erasure/v1/${slot.salt}`)
+		.digest();
+	const check = createHmac("sha256", key).update("key-check").digest("base64url");
+	// Unchecked indexes predate the check. Keep their salt and comparisons.
+	slot.check ??= check;
+	return { key, matches: slot.check === check };
+}
 
 const normalize = (text: string) => text.normalize("NFKC").toLowerCase();
 const compact = (text: string) => normalize(text).trim().replace(/\s+/gu, " ");
@@ -51,26 +69,30 @@ export function erasureIndex(
 	own = new Set<string>(),
 	ownNotes = new Set<string>(),
 ) {
-	const saved: z.infer<typeof index> = index.safeParse(previous).data ?? {
-		salt: randomBytes(16).toString("base64url"),
-		values: {},
-		notes: [],
-	};
-	const key = createHmac("sha256", masterKey)
-		.update(`mynetwork/google-erasure/v1/${saved.salt}`)
-		.digest();
+	const saved: z.infer<typeof storedIndex> = storedIndex.safeParse(previous).data ?? emptyIndex();
+	const primary = bindIndex(masterKey, saved);
+	// A read or ordinary sync must never replace an unreadable index. Only
+	// a later deletion needs a second slot, sharing both per-link budgets.
+	const writable = primary.matches ? saved : (saved.secondary ?? emptyIndex());
+	const { key, matches: canWrite } = primary.matches ? primary : bindIndex(masterKey, writable);
+	const other = primary.matches ? saved.secondary : saved;
+	const noteLimit = limit - (other?.notes?.length ?? 0);
+	// With markers from two keys, neither alone can rule out a match.
+	// Even a third key is covered by this same overflow state.
+	const readable: Index = other ? { ...saved, values: null, notes: null } : saved;
 	const digest = (kind: "prefix" | "field" | "value" | "note" | "phone" | "dial", text: string) =>
 		createHmac("sha256", key).update(kind).update(text).digest("base64url");
 	const widths = new Set(
-		Object.values(saved.values ?? {})
+		Object.values(writable.values ?? {})
 			.flat()
 			.map((n) => Math.min(n, prefix)),
 	);
-	let count = Object.keys(saved.values ?? {}).length;
-	const notes = new Set(saved.notes);
+	let count = Object.keys(writable.values ?? {}).length + Object.keys(other?.values ?? {}).length;
+	const notes = new Set(writable.notes);
 	function add(value: string, personalNote = false, phoneRegion?: CountryCode) {
 		const text = compact(value);
-		if (!text || !saved.values) return;
+		if (!canWrite || !text || !writable.values) return;
+		if (!primary.matches) saved.secondary = writable;
 		const width = Math.min(prefix, text.length);
 		widths.add(width);
 		const start = digest("prefix", text.slice(0, width));
@@ -81,35 +103,36 @@ export function erasureIndex(
 			text,
 		);
 		if (phoneRegion) {
-			saved.region = phoneRegion;
+			writable.region = phoneRegion;
 			const id = digest("phone", contactKey("phoneNumbers", { value }, phoneRegion));
-			if (!saved.values[id]) count++;
-			saved.values[id] = [];
+			if (!writable.values[id]) count++;
+			writable.values[id] = [];
 		}
-		if (!saved.values[start]) count++;
-		if (!saved.values[full]) count++;
+		if (!writable.values[start]) count++;
+		if (!writable.values[full]) count++;
 		if (count > limit) {
-			saved.values = null;
+			writable.values = null;
 			return;
 		}
-		saved.values[start] ??= [];
-		const lengths = saved.values[start];
+		writable.values[start] ??= [];
+		const lengths = writable.values[start];
 		if (!lengths.includes(text.length)) lengths.push(text.length);
-		saved.values[full] = [];
+		writable.values[full] = [];
 	}
 	function addNote(value: string, own: string) {
-		if (!saved.notes) return;
+		if (!canWrite || !writable.notes) return;
 		const safe = new Set(phrases(normalize(own), "search"));
 		for (const paragraph of normalize(value).split(/\r?\n\s*\r?\n/u)) {
 			for (const phrase of phrases(paragraph, "index")) {
 				if (safe.has(phrase)) continue;
 				const hash = digest("note", phrase);
 				if (notes.has(hash)) continue;
-				if (notes.size >= limit) {
-					saved.notes = null;
+				if (!primary.matches) saved.secondary = writable;
+				if (notes.size >= noteLimit) {
+					writable.notes = null;
 					return;
 				}
-				saved.notes.push(hash);
+				writable.notes.push(hash);
 				notes.add(hash);
 			}
 		}
@@ -117,7 +140,7 @@ export function erasureIndex(
 	// Check full values even inside a longer note or a combined bilingual
 	// column. Index a bounded prefix to avoid scanning once per contribution.
 	function* matches(text: string, note: boolean, phone: boolean) {
-		const values = saved.values;
+		const values = readable.values;
 		if (!values) return;
 		for (const width of widths) {
 			for (let i = 0; i + width <= text.length; i++) {
@@ -129,7 +152,7 @@ export function erasureIndex(
 					if (
 						values[digest("value", part)] ||
 						(!note && values[digest("field", part)]) ||
-						(!phone && saved.region && values[digest("dial", part)])
+						(!phone && readable.region && values[digest("dial", part)])
 					)
 						yield { start: i, end: i + n };
 				}
@@ -140,19 +163,20 @@ export function erasureIndex(
 	function hidden(value: unknown, note = false, phone = false): boolean {
 		if (!value || typeof value !== "string" || own.has(value) || (note && ownNotes.has(value)))
 			return false;
-		if (!saved.values || (note && !saved.notes)) return true;
+		if (!readable.values || (note && !readable.notes)) return true;
 		const text = compact(value);
 		if (note && notes.size)
 			for (const phrase of phrases(text, "search"))
 				if (notes.has(digest("note", phrase))) return true;
-		const region = saved.region;
+		const region = readable.region;
 		if (
 			region &&
 			isCountryCode(region) &&
 			(phone || (!note && /^[+()\d][\d ().,+-]*$/u.test(splitExtension(text).number)))
 		) {
 			phone = true;
-			if (saved.values[digest("phone", contactKey("phoneNumbers", { value }, region))]) return true;
+			if (readable.values[digest("phone", contactKey("phoneNumbers", { value }, region))])
+				return true;
 		}
 		return !matches(text, note, phone).next().done;
 	}
@@ -189,7 +213,7 @@ export function erasureIndex(
 	// Keep their row identities so unrelated biographies remain readable.
 	function acrossNotes(rows: Fields[]) {
 		const affected = new Set<Fields>();
-		if (rows.length < 2 || !notes.size) return affected;
+		if (rows.length < 2 || !readable.notes || !notes.size) return affected;
 		const tail: { word: string; row: Fields }[] = [];
 		for (const row of rows) {
 			if (typeof row.value !== "string") continue;
