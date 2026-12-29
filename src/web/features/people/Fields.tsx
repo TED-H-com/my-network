@@ -108,6 +108,21 @@ export function FollowFields({
 	);
 }
 
+/** The Add button and its rows are siblings. Ignore any rows nested inside a role. */
+export function useRowRemovalFocus(count: number) {
+	const add = useRef<HTMLButtonElement>(null);
+	const removed = useRef<number | null>(null);
+	useFocusOnChange(count, () => {
+		const index = removed.current;
+		removed.current = null;
+		if (index === null) return;
+		const rows = add.current?.parentElement?.querySelectorAll(":scope > [data-editor-row]");
+		const row = rows?.[index] ?? rows?.[index - 1];
+		return row?.querySelector<HTMLElement>("select, input") ?? add.current;
+	});
+	return { add, removed };
+}
+
 export function Contacts({
 	label,
 	rows,
@@ -118,18 +133,9 @@ export function Contacts({
 	change: (value: ContactEdit[]) => void;
 }) {
 	const t = useT();
-	const section = useRef<HTMLElement>(null);
-	const add = useRef<HTMLButtonElement>(null);
-	const removed = useRef<number | null>(null);
-	useFocusOnChange(rows.length, () => {
-		const index = removed.current;
-		removed.current = null;
-		if (index === null) return;
-		const kinds = section.current?.querySelectorAll("select");
-		return kinds?.[index] ?? kinds?.[index - 1] ?? add.current;
-	});
+	const { add, removed } = useRowRemovalFocus(rows.length);
 	return (
-		<section ref={section} className="space-y-3">
+		<section className="space-y-3">
 			<SectionHeader title={label} />
 			{rows.map((row, i) => {
 				const patch = (fields: Partial<ContactEdit>) =>
@@ -137,6 +143,7 @@ export function Contacts({
 				return (
 					<div
 						key={row.id ?? `contact-${i}`}
+						data-editor-row
 						className="grid gap-3 rounded-xl bg-surface-subtle p-3"
 					>
 						<div className="flex items-end gap-2">
@@ -347,13 +354,18 @@ function OrganizationFields({ role, patch }: RoleSectionProps) {
 
 function RoleTitles({ role, patch }: RoleSectionProps) {
 	const t = useT();
+	const { add, removed } = useRowRemovalFocus(role.titles.length);
 	return (
 		<div className="space-y-3">
 			{role.titles.map((row, i) => {
 				const change = (fields: Partial<typeof row>) =>
 					patch({ titles: replaceAt(role.titles, i, { ...row, ...fields }) });
 				return (
-					<div key={row.id ?? `title-${i}`} className="space-y-1 rounded-xl bg-surface-subtle p-3">
+					<div
+						key={row.id ?? `title-${i}`}
+						data-editor-row
+						className="space-y-1 rounded-xl bg-surface-subtle p-3"
+					>
 						<Pair
 							label={t("people.title")}
 							value={row.title}
@@ -368,7 +380,10 @@ function RoleTitles({ role, patch }: RoleSectionProps) {
 							/>
 							<Remove
 								what={t("people.title")}
-								onRemove={() => patch({ titles: replaceAt(role.titles, i, null) })}
+								onRemove={() => {
+									removed.current = i;
+									patch({ titles: replaceAt(role.titles, i, null) });
+								}}
 							/>
 						</div>
 						{row.id && row.isCurrent && (
@@ -378,6 +393,7 @@ function RoleTitles({ role, patch }: RoleSectionProps) {
 				);
 			})}
 			<Button
+				ref={add}
 				size="sm"
 				variant="secondary"
 				leadingIcon={Plus}
@@ -430,7 +446,7 @@ export const RoleFields = memo(function RoleFields({
 	const label = t("people.role", { n: index + 1 });
 	const patch: PatchRole = (fields) => update(index, { ...role, ...fields });
 	return (
-		<Card as="section" aria-label={label} className="grid gap-4">
+		<Card as="section" data-editor-row aria-label={label} className="grid gap-4">
 			<div>
 				<SectionHeader
 					className="pb-0!"

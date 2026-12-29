@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { cardDetailSchema } from "../../src/shared/api.ts";
-import { contact, person } from "../helpers/people.ts";
+import { contact, identity, person } from "../helpers/people.ts";
 import { focused, focusIndicator, measure, setUiLanguage } from "./support/a11y.ts";
 import { addPerson, dashboard, draftCard, settle } from "./support/a11y-seed.ts";
 import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
@@ -264,7 +264,6 @@ test("a Settings section link moves keyboard focus to that section", async ({
 	page,
 	installation: _installation,
 }, info) => {
-	test.skip(info.project.name === "phone", "On the phone each section opens as its own screen");
 	await page.goto("/settings");
 	await settle(page);
 	const link = page.getByRole("link", { name: "API 權杖" });
@@ -277,6 +276,14 @@ test("a Settings section link moves keyboard focus to that section", async ({
 		() => !!document.activeElement?.closest("#tokens") || document.activeElement?.id === "tokens",
 	);
 	expect(inside, `Tab after the link went to ${JSON.stringify(await focused(page))}`).toBe(true);
+	if (info.project.name === "phone") {
+		await button(page, "返回").press("Enter");
+		await expect(link).toBeFocused();
+		await link.press("Enter");
+		await expect(page).toHaveURL(/section=tokens/);
+		await page.goBack();
+		await expect(link).toBeFocused();
+	}
 });
 
 test("focus is not dropped when an API token is created and hidden again", async ({
@@ -482,6 +489,52 @@ test("the skip link is the first Tab stop and moves the Tab order into main", as
 	expect(await page.evaluate(() => !!document.activeElement?.closest("main"))).toBe(true);
 });
 
+test("Contacts search keeps the caret on submit and accepts typing immediately after Escape", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.goto("/people");
+	const search = page.getByRole("searchbox");
+	await search.fill("orchid");
+	await search.press("ArrowLeft");
+	await search.press("Enter");
+	await expect(page).toHaveURL(/q=orchid/);
+	await expect(search).toBeFocused();
+	await expect(search).toHaveJSProperty("selectionStart", 5);
+	await expect(search).toHaveJSProperty("selectionEnd", 5);
+	await page.keyboard.press("Escape");
+	await page.keyboard.type("rose");
+	await expect(page).toHaveURL("/people");
+	await expect(search).toBeFocused();
+	await expect(search).toHaveValue("rose");
+});
+
+test("Create my profile has the right heading and document title when navigation focuses it", async ({
+	page,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/me");
+	const create = button(page, "Create my profile");
+	await expect(create).toBeVisible();
+	const heading = page.getByRole("heading", { level: 1 });
+	await heading.evaluate((node) => {
+		node.addEventListener(
+			"focus",
+			() => {
+				node.setAttribute("data-heading-at-focus", node.textContent ?? "");
+				node.setAttribute("data-title-at-focus", document.title);
+			},
+			{ once: true },
+		);
+	});
+	await create.press("Enter");
+	await expect(heading).toBeFocused();
+	expect(await heading.getAttribute("data-heading-at-focus")).toBe("Create my profile");
+	expect(await heading.getAttribute("data-title-at-focus")).toBe("Create my profile — My Network");
+	await expect(page).toHaveTitle("Create my profile — My Network");
+});
+
 test("Tab moves through the People screen without getting stuck", async ({
 	page,
 	installation: { api },
@@ -557,6 +610,52 @@ test("removing the last contact detail focuses the previous row, then the add bu
 		else await expect(button(page, "Add contact detail")).toBeFocused();
 	}
 });
+
+for (const kind of ["title", "role"] as const) {
+	test(`removing a ${kind} focuses the next row, previous row or Add ${kind}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		await setUiLanguage(page, "en");
+		const identities = [
+			identity({ latin: "Studio" }, [
+				{ latin: "Lead" },
+				{ latin: "Designer" },
+				{ latin: "Artist" },
+			]),
+			identity({ latin: "College" }, []),
+			identity({ latin: "Gallery" }, []),
+		];
+		const entry = await addPerson(api, person({ latin: "Row removal" }, { identities }));
+		await page.goto(`/people/${entry.id}/edit`);
+		const remove = button(page, kind === "title" ? "Remove Title" : /^Remove Role \d+$/);
+		const add =
+			kind === "title"
+				? page
+						.getByRole("region", { name: "Role 1", exact: true })
+						.getByRole("button", { name: "Add title" })
+				: button(page, "Add role");
+		const fields =
+			kind === "title"
+				? page.getByRole("group", { name: "Title", exact: true }).getByLabel("Local script")
+				: page
+						.getByRole("region", { name: /^Role \d+$/ })
+						.getByRole("checkbox", { name: "Primary", exact: true });
+		await expect(remove).toHaveCount(3);
+		for (const [index, remaining] of [
+			[1, 2],
+			[1, 1],
+			[0, 0],
+		] as const) {
+			await remove.nth(index).press("Enter");
+			const dialog = await openedDialog(page);
+			await dialog.getByRole("button", { name: "Remove", exact: true }).press("Enter");
+			await expect(remove).toHaveCount(remaining);
+			const target = remaining ? fields.nth(remaining - 1) : add;
+			await expect(target).toBeFocused();
+		}
+	});
+}
 
 test("hover and focus independently pause a notification until both leave", async ({
 	page,
