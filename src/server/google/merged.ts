@@ -18,6 +18,7 @@ import {
 } from "../domain/merge.ts";
 import { closeReviewRow, currentReview, reviewPayload, updateReviewRow } from "../domain/review.ts";
 import { readSetting } from "../domain/settings.ts";
+import { linkErasure } from "./erasure.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease } from "./lease.ts";
 import {
@@ -26,7 +27,7 @@ import {
 	readLinkedContacts,
 	reconcileGoogleLinks,
 } from "./links.ts";
-import { mergedReviewData } from "./mapping.ts";
+import { mergedReviewData, readBaseline } from "./mapping.ts";
 import { peopleApi, type Remote } from "./people.ts";
 import type { UpdateWrites } from "./update-writes.ts";
 
@@ -128,6 +129,7 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 				"google_link.person_id",
 				"google_link.resource_name",
 				"google_link.keep_after_merge",
+				"google_link.baseline_json",
 				"question.payload_json",
 			])
 			.execute();
@@ -156,6 +158,7 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 					resource_name: extra.resource_name,
 					keptId: target.person_id,
 					payload_json: extra.payload_json,
+					erased: readBaseline(extra.baseline_json ?? undefined).erased,
 				},
 			];
 		});
@@ -164,6 +167,7 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 }
 
 export function reviewMergedLinks(
+	masterKey: Buffer,
 	batch: UpdateWrites,
 	links: MergedLink[],
 	state: Awaited<ReturnType<typeof readMergedState>>,
@@ -192,7 +196,7 @@ export function reviewMergedLinks(
 			personId: keptId,
 			subjectKey,
 			payload: {
-				...mergedReviewData(keptId, moved, remote, groups),
+				...mergedReviewData(keptId, moved, remote, groups, linkErasure(masterKey, pair)),
 				deferred: open
 					? reviewPayload({ kind: "google_merged", payload_json: open }, "google_merged").deferred
 					: false,
@@ -538,15 +542,25 @@ async function saveMergedAnswer(review: MergeReview, state: MergedContactState) 
 	const { ctx, api, row, link, operation, kept, payload, decision, stale, at } = review;
 	const { keptId, linkedResourceName: extra } = link;
 	const remote = copies.get(extra);
-	const replacement =
+	const refreshLink =
 		remote &&
 		!protectedContact &&
-		(refresh || (decision === "later" && remote.resourceName !== extra))
+		(refresh || (decision === "later" && remote.resourceName !== extra));
+	const prior = refreshLink
+		? await ctx.db
+				.selectFrom("google_link")
+				.select("baseline_json")
+				.where("person_id", "=", link.mergedId)
+				.executeTakeFirst()
+		: undefined;
+	const replacement =
+		remote && refreshLink
 			? mergedReviewData(
 					keptId,
 					{ ...link, linkedResourceName: remote.resourceName },
 					remote,
 					await api.labels(),
+					linkErasure(ctx.masterKey, readBaseline(prior?.baseline_json)),
 				)
 			: payload;
 	const same = await writeTransaction(ctx.db, async (tx) => {

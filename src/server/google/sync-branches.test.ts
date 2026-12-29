@@ -2056,7 +2056,7 @@ it("asks about a missing merged row even when all keeper rows match", async () =
 	expect((await question("google_conflict")).row.payload_json).not.toContain(sourceNumber);
 });
 
-it("records a relabelled number only after the owner chooses Keep Google's", async () => {
+it("honors Keep Google's without recording a relabelled erased number", async () => {
 	const { ctx, source, control, resourceName, personId } = await mergePhones();
 	await undoMergePeople(ctx, source, "owner");
 	await retireSource(source, true);
@@ -2069,8 +2069,11 @@ it("records a relabelled number only after the owner chooses Keep Google's", asy
 		payload: { hash, etag },
 	} = await question("google_conflict");
 	await answerGoogle(ctx, row, { action: "google_conflict", decision: "keep_google", hash, etag });
-	expect(JSON.parse((await link(personId)).baseline_json).phoneNumbers.google).toEqual(rows);
+	const saved = (await link(personId)).baseline_json;
+	expect(saved).not.toContain(sourceNumber);
+	expect(JSON.parse(saved).phoneNumbers.google).toEqual([mobileRow(keeperNumber), {}]);
 	expect(await sendWithLog(false)).toMatchObject({ unchanged: 1 });
+	expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual(rows);
 });
 
 it("keeps a question about the same department and title at a different employer", async () => {

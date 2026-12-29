@@ -399,7 +399,15 @@ async function prepareUpdates(
 			else if (remote && name !== remote.resourceName) batch.renames.set(name, remote.resourceName);
 		}
 		if (state.merges)
-			reviewMergedLinks(batch, merged, state.merges, remotes, ownership.extras, groups);
+			reviewMergedLinks(
+				ctx.masterKey,
+				batch,
+				merged,
+				state.merges,
+				remotes,
+				ownership.extras,
+				groups,
+			);
 
 		const ready: Ready[] = [];
 		const done = new Map<string, Outcome>();
@@ -1211,7 +1219,7 @@ async function takeGoogleChanges(review: ContactReview, remote: Remote, initial:
 		}
 		const [after] = await loadPersonDetails(tx, [person.id]);
 		if (!after) throw stale;
-		const agreed = knownTags(googlePerson(after, mapped.language), groups);
+		const agreed = knownTags(googlePerson(after, mapped.language, ctx.masterKey), groups);
 		currentGoogleLease()?.check();
 		await updateLink(
 			tx,

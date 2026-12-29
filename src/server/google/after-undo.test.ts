@@ -175,7 +175,8 @@ it("asks again before deleting a Google relabel when erasure removed the unanswe
 	expect(phones()).toContainEqual(relabelled);
 	const { id, hash, etag, payload } = await question("google_conflict");
 	expect(JSON.stringify(payload.mine)).not.toContain(other);
-	expect(JSON.stringify(payload.google)).toContain(other);
+	expect(payload.google.phones?.removed).toEqual([{ type: "Work", value: "…" }]);
+	expect(JSON.stringify(payload)).not.toContain(other);
 	await answerReviewItem(
 		ctx,
 		id,
@@ -241,7 +242,8 @@ it("keeps a returned phone only when Keep Google’s accepts the send comparison
 		"phoneNumbers",
 		readBaseline((await link(keeper)).baseline_json).phoneNumbers,
 	);
-	expect(saved?.google).toEqual(rows);
+	expect(saved?.google).toEqual([mobile(replacement), {}]);
+	expect((await link(keeper)).baseline_json).not.toContain(other);
 	expect(await sync("send")).toMatchObject({ unchanged: 1, conflicts: 0 });
 	expect(phones()).toEqual(rows);
 });

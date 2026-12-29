@@ -19,6 +19,7 @@ import {
 	pool,
 	same,
 } from "./entries.ts";
+import { type Erasure, maskReview } from "./erasure.ts";
 import { type Field, type Fields, fieldNames, reviewKeys } from "./fields.ts";
 import type { ManagedGroups } from "./labels.ts";
 import {
@@ -396,6 +397,7 @@ function incomingDifferences(
 }
 
 type IncomingReview = {
+	filter: Erasure | undefined;
 	mapped: Mapped;
 	region: CountryCode;
 	edit: PersonEdit;
@@ -516,7 +518,11 @@ function reviewField(field: IncomingField, review: IncomingReview, groups: Manag
 			if (pair.next) removals.push(parts(key, pair.next));
 			continue;
 		}
-		const exact = edited && takeRow(key, pair, prior, mapped, edit, region, received);
+		// A reappearing deleted value is never an automatic addition to
+		// the keeper, even after the original removal was sent.
+		const hidden =
+			pair.next && Object.values(pair.next).some((value) => review.filter?.hidden(value));
+		const exact = edited && !hidden && takeRow(key, pair, prior, mapped, edit, region, received);
 		if (edited && !exact) received.manual.push(reviewKeys[key]);
 		if (pair.next && shouldResendRow(key, pair, exact))
 			resend.push(
@@ -534,7 +540,7 @@ function prepareKeepMine(
 ) {
 	if (keepPrimary) {
 		const reverse = { ...prior, mine, google: current, language: mapped.language, resend: mine };
-		if (localEdit) change.resend = prior.mine;
+		if (prior.resend || localEdit) change.resend = prior.resend ?? prior.mine;
 		return reverse;
 	}
 	// Reuse the send's per-entry decisions, treating only the matched
@@ -575,7 +581,7 @@ export function incomingChanges(
 	const returned: ReturnedContact[] = [];
 	let local = false;
 	const reverse: Fields = {};
-	const review = { mapped, region, edit, received, returned };
+	const review = { mapped, region, edit, received, returned, filter: mapped.erasure(saved) };
 	for (const key of fieldNames) {
 		const current = snapshot(remote, key, groups);
 		const field = compareLocalField(key, saved, mine[key], current, mapped, region);
@@ -692,7 +698,7 @@ export function incomingPlan(
 		google,
 		received,
 	};
-	return { payload, update, edit, changes, plan };
+	return { payload: maskReview(mapped.erasure(agreements), payload), update, edit, changes, plan };
 }
 
 // A send question shows the proposed write. Taking instead needs a separate,
@@ -722,11 +728,11 @@ export function sendReviewData(
 		destinations,
 	});
 	const hash = combinedReviewHash(question.hash, previewHash);
-	return {
+	return maskReview(mapped.erasure(readBaseline(plan.previous)), {
 		...question,
 		...reviewOrigins(mapped, readBaseline(plan.previous), plan, take, incoming.returned),
 		previewHash,
 		hash,
 		take,
-	};
+	});
 }

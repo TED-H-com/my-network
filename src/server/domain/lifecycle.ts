@@ -11,10 +11,9 @@ import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Database, Queryable, ReviewItemTable } from "../db/schema.ts";
 import { chunk, groupBy, inChunks } from "../db/util.ts";
-import { fieldNames } from "../google/fields.ts";
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { detachSharedLink } from "../google/links.ts";
-import { linkIdentity, readBaseline, reclaimReturned, redactAgreement } from "../google/mapping.ts";
+import { eraseBaseline, linkIdentity, reclaimReturned } from "../google/mapping.ts";
 import { currentRoleMerges, mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces } from "./faces.ts";
@@ -408,28 +407,12 @@ function cleanOnward(
 	return onward;
 }
 
-function baselineCleaner(values: ProjectedValues, masterKey: Buffer) {
-	return (json: string) => {
-		const baseline = readBaseline(json);
-		let changed = false;
-		for (const field of fieldNames) {
-			const prior = baseline[field];
-			const cleaned = redactAgreement(masterKey, field, prior, values);
-			if (cleaned !== prior) {
-				baseline[field] = cleaned;
-				changed = true;
-			}
-		}
-		return changed ? JSON.stringify(baseline) : json;
-	};
-}
-
 type MergeWindow = {
 	values: ProjectedValues;
 	start: string;
 	end: string | undefined;
 	data: Transfer;
-	cleanBaseline: ReturnType<typeof baselineCleaner>;
+	cleanBaseline: (json: string) => string;
 };
 
 /** Take ownership before the cards become drafts or disappear. A photo can
@@ -542,7 +525,9 @@ async function eraseSharedSnapshots(
 	const windows = new Map<string, MergeWindow[]>();
 	const { related, json, ends } = await loadRelatedMerges(db, ids);
 	const keeperIds = new Set(related.map((row) => row.keeper).filter((id) => !erased.has(id)));
-	const keepers = new Map((await loadPersonDetails(db, [...keeperIds])).map((p) => [p.id, p]));
+	const keepers = new Map(
+		(await loadPersonDetails(db, [...keeperIds, ...ids])).map((p) => [p.id, p]),
+	);
 	const update = async (id: string, after: unknown) => {
 		const after_json = JSON.stringify(after);
 		if (after_json !== json.get(id))
@@ -564,19 +549,25 @@ async function eraseSharedSnapshots(
 		const record = JSON.parse(raw) as PersonMergeRecord;
 		const track = (data: Transfer, originals: PersonMergeRecord["originals"]) => {
 			const list = windows.get(keeper) ?? [];
+			const end = ends.get(row.group_id);
+			const undo = end && json.get(end);
+			const contributedId = undo
+				? (JSON.parse(undo) as { googleLinkId?: string }).googleLinkId
+				: undefined;
 			const values = projectedValues(
 				originals,
 				data,
 				row.summary,
-				ends.get(row.group_id),
+				end,
 				keepers.get(keeper),
+				keepers.get(source),
 			);
 			list.push({
 				start: row.summary,
-				end: ends.get(row.group_id),
+				end,
 				data,
 				values,
-				cleanBaseline: baselineCleaner(values, masterKey),
+				cleanBaseline: (json) => eraseBaseline(masterKey, json, values, contributedId),
 			});
 			windows.set(keeper, list);
 		};
@@ -768,7 +759,12 @@ function reviewCleaner(
 		)
 			return null;
 		// A dismissed suggestion can still display the source's tags on the keeper.
-		const history = row.person_id ? windows.get(row.person_id) : undefined;
+		const history =
+			row.kind === "google_merged"
+				? windows.get(reviewPayload(row, "google_merged").mergedId)
+				: row.person_id
+					? windows.get(row.person_id)
+					: undefined;
 		if (
 			row.kind === "tag_suggestion" &&
 			history?.some(({ data }) => data.copiedQuestions.get(row.id) === row.payload_json)
