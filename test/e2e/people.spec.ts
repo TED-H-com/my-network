@@ -722,6 +722,7 @@ test("upload and delete a photo, archive, restore and delete the contact", async
 	await page.getByRole("menuitem", { name: "永久刪除聯絡人" }).click();
 	await dialog.getByLabel("也永久刪除名片與照片").check();
 	await button(dialog, "永久刪除聯絡人").click();
+	await expect(dialog).toHaveAccessibleDescription(/無法復原。名片與照片也會永久刪除。$/);
 	await button(dialog, "確認").click();
 	await expect(page).toHaveURL("/people");
 	await expect(page.getByText("尚無聯絡人")).toBeVisible();

@@ -111,6 +111,7 @@ export const peopleZh = {
 	deleteCards: "也永久刪除名片與照片",
 	deletePrompt: "將永久刪除「{name}」與合併至此的聯絡人，無法復原。",
 	keepCards: "名片會回到草稿，照片會解除連結。",
+	deletingCards: "名片與照片也會永久刪除。",
 	roleMenu: "身分操作",
 	mergeRole: "併入另一個身分…",
 	keepRole: "要保留的身分",
@@ -387,6 +388,7 @@ export const peopleEn = {
 	deletePrompt:
 		"Permanently delete “{name}” and any contacts merged into this record. This cannot be undone.",
 	keepCards: "Cards return to drafts and photos are unlinked.",
+	deletingCards: "Cards and photos are permanently deleted too.",
 	roleMenu: "Role actions",
 	mergeRole: "Merge into another role…",
 	keepRole: "Role to keep",

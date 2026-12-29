@@ -1,6 +1,6 @@
 import { renderTestCard } from "../helpers/images.ts";
 import { identity, person } from "../helpers/people.ts";
-import { liveRecords, measure, recordLiveRegions } from "./support/a11y.ts";
+import { liveRecords, measure, recordLiveRegions, setUiLanguage } from "./support/a11y.ts";
 import { addPerson, settle } from "./support/a11y-seed.ts";
 import { expect, test } from "./support/fixtures.ts";
 
@@ -21,6 +21,27 @@ test("the toast region and the duplicate-scan status exist before their messages
 		"polite",
 	);
 	await expect(page.locator("p[role=status]")).toHaveCount(1);
+});
+
+test("the first notice is added to the notice region that was already on the page", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	await setUiLanguage(page, "en");
+	await page.goto("/settings?section=tokens");
+	await page.getByRole("textbox", { name: /Token name/ }).fill("Region");
+	await page.getByRole("button", { name: "Create token", exact: true }).click();
+	const copy = page.getByRole("button", { name: "Copy New token", exact: true });
+	await expect(copy).toBeVisible();
+	const region = page.getByRole("region", { name: "Notifications" });
+	await expect(region).toBeEmpty();
+	// A region rendered together with its first message may not announce it.
+	await region.evaluate((node) => node.setAttribute("data-before-notice", ""));
+	await copy.click();
+	await expect(region.getByRole("status").filter({ hasText: "Copied" })).toBeVisible();
+	await expect(region).toHaveAttribute("data-before-notice", "");
 });
 
 test("going offline is announced through a live region that was already on the page", async ({

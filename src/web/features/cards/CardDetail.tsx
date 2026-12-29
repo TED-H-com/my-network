@@ -313,9 +313,7 @@ function DraftActions({
 							if (
 								await ask({
 									title: t("cards.reprocess"),
-									description: [warn, replace ? t("cards.replaceDraft") : t("cards.keep")].join(
-										" ",
-									),
+									description: joinSentences(warn, t(replace ? "cards.replacing" : "cards.keep")),
 									tone: replace ? "danger" : "primary",
 								})
 							) {
