@@ -2,36 +2,58 @@
 
 [繁體中文](api.zh-TW.md)
 
-Append each path to your server’s base URL (default `http://127.0.0.1:8787`). Replace parameters such as `:id`
-with their values. Send `Authorization: Bearer <token>` for token access. A bearer token takes precedence over a
-session cookie. Browser sessions require same-origin requests for changes, including sign-out, and for protected POSTs.
+Append each path to the server’s base URL (default `http://127.0.0.1:8787`) and replace path parameters such as `:id`.
+Send `Authorization: Bearer <token>` for token access. On protected routes and `GET /api/session`, an
+`Authorization` header takes precedence over the session cookie, even if the credential is invalid.
 
-Use the lowercase UUIDv7 values returned by the API for record IDs. Lookups treat any other value as a
-missing record. Fields that can supply new IDs, saved selections, import decisions and ID cursors reject
-malformed IDs with 400. Browser session IDs use 64 lowercase hexadecimal characters.
+Session-authenticated changes and protected POSTs require `Sec-Fetch-Site: same-origin` or `none`.
+If absent, `Origin` must name a recognized host. Bearer authentication skips this check. Public logout
+reads the session cookie directly and checks the origin whenever that cookie is present, even with a token.
+Successful logout clears the session cookie.
 
-GET and HEAD requests for backups, exports (including individual vCards and calendar feeds), print files, card
-images and other blobs, card details and candidates, dashboard, storage and events return 403 `cross_site` when
-`Sec-Fetch-Site` is `cross-site` or `same-site`. The guard allows `same-origin`, `none` and an absent header.
+For GET and HEAD, `Sec-Fetch-Site: cross-site` or `same-site` triggers 403 `forbidden` with
+`error.details.reason` set to `cross_site` on backups, exports (including individual vCards and calendar feeds),
+print files, blobs, card details and candidates, dashboard, storage and events. This check allows `same-origin`,
+`none` and a missing header. Protected routes check authentication first, so you can receive 401 before this check.
 
 - **public** requires no prior sign-in. Keep the calendar URL private. Its secret filename grants access to the feed.
 - **owner** requires the signed-in owner’s browser session. The server refuses both token scopes.
 - **read** accepts a read token, a write token or the owner’s session.
 - **write** accepts a write token or the owner’s session.
 
-Application errors use JSON, for example
-`{"error":{"code":"unauthorized","message":"Sign in to continue","details":{"reason":"login_required"}}}`.
-`details` is optional. A 403 can indicate `read_only_token`, `session_required` or `cross_site`.
+**Request conventions**
 
+Use JSON unless stated otherwise. `?` marks optional fields. Send `{}` for an all-optional body unless the route accepts no body. Routes without listed inputs need only the path and access shown.
+
+- Use lowercase UUIDv7 record IDs. Malformed IDs in ordinary lookups give 404. Browser session IDs use 64 lowercase hexadecimal characters.
+- Malformed IDs in contact edits, saved drafts, Google tag selections, import decisions and ID cursors give 400. A blank entry in an export or print ID list also gives 400.
+- After validation, invalid `tagIds` or `organizationId` on people and `personId` on cards yield empty pages. Exports skip malformed selections. A malformed or missing scan-sheet card gives 404.
+- Expect 409 for stale role IDs during merge or undo, an invalid nonblank `mergeId` (`stale_merge`), an invalid `base.introducerPersonId` or an obsolete unmatched face. An invalid new introducer gives 400.
+- People, organizations, cards and Review accept `limit?` (1–200, default 50) and `cursor?`. Pass `nextCursor` until null. People and organizations use decimal offsets (1–9 digits), cards and Review use UUIDv7.
+
+**Responses**
+
+Success defaults to 200. Application errors use JSON, for example
+`{"error":{"code":"unauthorized","message":"Sign in to continue","details":{"reason":"login_required"}}}`.
+`details` is optional. For 403 `forbidden`, check `error.details.reason` for `cross_site` (origin), `read_only_token` (write access needed) or `session_required` (owner session needed).
+
+- 201 returns the created resource or result. With the same `clientKey`, an identical contact replay returns 201 and a capture replay returns 200.
+- 202 accepts background work. Waiting-card and tag suggestion queues return 200. MCP notifications also use 202.
+- 204 has no body. Google authorization redirects use 302. A matching quoted blob `ETag` gives 304.
 - 400 `bad_request`, 401 `unauthorized`, 403 `forbidden`, 404 `not_found`, 409 `conflict` or `not_configured`
 - 413 `payload_too_large`, 415 `unsupported_media`, 429 `rate_limited` or `quota_exceeded`
 - 500 `internal`, 502 `upstream_failed`, 503 `busy`, 504 `upstream_timeout`
+- 400 schema validation errors include `details.issues` with `path` and `message`. On 409, check the code and any reason before retrying.
+- 405 on authorized MCP GET or DELETE includes `Allow: POST`.
+- 413 may include `details.maxBytes`. Public POSTs allow 16 KiB. Ordinary requests, including MCP, use `MYNETWORK_MAX_UPLOAD_MB` (default 25 MiB). MCP also has a transport limit. Backup uploads have a separate limit.
+- 415 applies to unsupported media. Send card images, photos and import files as `multipart/form-data`.
+- 429 `rate_limited` and 503 `busy` set `Retry-After` when `details.retryAfterSeconds` is numeric. Do not rely on that header for `quota_exceeded`.
+- Aborting AI search, single-contact tag suggestions, AI model listing, connection checks or MCP can produce an empty 499. Disconnected clients may see no response.
 
-A Google Contacts operation can return 503 `busy` with `details.reason` set to `google_busy`. Try again when the send finishes. If retries run out, Google status includes `last.reason` and `last.message`.
-Google conflict questions show only differing entries and subfields in `mine` and `google`. The `mine` side reflects the proposed write.
+A Google Contacts operation can return 503 `busy` with `details.reason` set to `google_busy`. Wait for the current operation to finish. If a busy send exhausts its retries, Google status includes `last.reason` and `last.message`.
+Google conflict questions compare the proposed write (`mine`) with `google`. Both may show an unchanged value to identify an entry. After you delete a contact, hidden values may appear as `…`. Copy `etag` and `hash` from the question when answering.
 
 See [request and response schemas](../src/shared/api.ts) and [error codes](../src/shared/errors.ts).
-`GET /api/events` streams server-sent events (SSE). Fetch changed records separately.
 For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.md#api-and-mcp).
 
 ## Session and devices
@@ -51,16 +73,29 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 | POST | `/api/tokens/:id/revoke` | owner | Disable a token and keep it in the list. |
 | DELETE | `/api/tokens/:id` | owner | Remove a revoked token from the list. |
 
+**Requests**
+
+- `GET /api/session`, setup and login return `authenticated`, `setupRequired`, `loginMethod`, `passphraseMinLength`, `via` and `scope`.
+- Setup takes `{code, passphrase}` (trimmed `code` 1–64 characters). Login takes `{passphrase, email?}`. For Supabase, supply `email` (trimmed, up to 320) and put the password in `passphrase`.
+- Successful setup and login set the session cookie. Only requests without `Authorization` also get a signed device cookie for a separate failed sign-in limit.
+- Change the passphrase with `{current, next}` (204). Each passphrase or password field accepts 1–2,000 characters. New local passphrases need at least 10 characters and at most 1,024 UTF-8 bytes after NFKC normalization.
+- Check `error.details.reason` for 401 (`invalid_setup_code` or `invalid_credentials`) and 403 (`wrong_passphrase`).
+- 409 `not_configured` can mean `setup_required` or `supabase_login`. Repeating setup gives 409 `conflict` with reason `already_set_up`.
+- `POST /api/tokens` takes `{name, scope}` (trimmed name 1–80 characters, `read` or `write`). Save `token` from the 201 response. Deleting a token before revoking it returns 409.
+- No body for logout (204), `revoke-others` (returns `ended`), token revocation (returns the token record) or session and token deletion (204).
+
 ## People
 
-For contact and organization edits, send the `updatedAt` you loaded as `baseUpdatedAt`. A change to a
-shared tag or organization can also change the contact’s version. On 409 `conflict`, keep the draft
-and compare it with a fresh GET before saving again.
+Contact and organization saves require `baseUpdatedAt` (400 if missing). Use `null` on creation.
+For PUT, send the `updatedAt` you loaded. Explicit `null` skips the timestamp check. A shared tag or
+organization change can also update the contact’s version. On a stale save (409), keep your draft and
+compare it with a fresh GET. The current timestamp is in `details.updatedAt`.
 
 Contact, organization and role merges return `keptId`, `mergedId` and a unique `mergeId`. Use the
 absorbed record’s `mergedId` in the unmerge path and send the original `mergeId` in the JSON body.
-A different merge returns 409 `conflict`, even for the same pair. A GET by an absorbed contact or
-organization ID includes `mergeId` on the returned detail. A duplicate review that merges the pair
+If the server compares `mergeId` and finds a different merge, it returns 409 `conflict` with reason `stale_merge`, even for the same pair.
+For role undo, a stale `baseUpdatedAt` can first trigger 409 with `details.updatedAt`. A GET by an absorbed contact or
+organization ID includes `mergeId` when the merge record is available. A duplicate review that merges the pair
 returns it as `item.mergeId`.
 
 For example, after a contact merge, POST `{"mergeId":"<mergeId>"}` to `/api/people/<mergedId>/unmerge`.
@@ -98,6 +133,29 @@ Omitting the key creates a separate contact on each request. See the [request sc
 | POST | `/api/people/duplicates/scan/:id/cancel` | write | Cancel a duplicate scan. |
 | POST | `/api/people/:id/tag-suggestions` | write | Ask AI to suggest tags for one contact. |
 
+**Requests**
+
+- `GET /api/people` accepts optional filters. Use `q` (up to 200 characters, first 12 distinct terms), `organizationId`, comma-separated `tagIds` (all must match, up to 50) or `orgKinds` (up to 8 [kinds](../src/shared/vocab.ts)).
+- `any` matches every comma-separated group (up to 8). Separate alternatives within each group with a vertical bar (`%7C`), up to 8 terms of 80 characters each.
+- `status` (active, archived), `self` (exclude, include, only), `followup` (any, due, scheduled), `face` (any, with, without) and `sort` (name, recent, last_contacted, followup) default to the first choice.
+- Use `YYYY-MM-DD`. Both ranges include their endpoints (`receivedFrom` to `receivedTo` for confirmed cards and `contactedFrom` to `contactedTo` for last contact). `notContactedSince` matches contacts with no contact date or a date before the cutoff.
+- `GET /api/people/:id` can include `introducerCounts` and `googleStoppedResourceName` for owners only. `GET /api/self` wraps the active profile in `person` and returns `{"person":null}` if absent.
+- POST (201) and PUT take `{edit, baseUpdatedAt}`. Only POST uses `clientKey?`. Both return contact details. Send the [full edit](../src/shared/edit.ts) on PUT. Omitted rows are removed.
+- `edit` needs `name:{local,latin}`, `reading`, `nickname`, `note`, `isSelf`, `lastContactedDate`, `nextFollowupDate`, `nextFollowupNote`, `avatarFaceId`, `identities` (up to 100), `contacts` (100) and `tags` (200).
+- Each role needs `id`, `organizationId`, `organization`, `organizationKind`, `department`, `isPrimary`, `isCurrent`, `startDate`, `endDate`, `note`, `titles` (up to 50), `contacts` (100) and `cardIds` (500).
+- Titles use `{id, title, isCurrent}`. Use `{local, latin}` for organization, department and title. Send `null` for new row IDs and absent dates or avatar, and empty strings or arrays for unused text or lists.
+- Contact details use `{id, kind, label, value, valueLatin, extension, isPrimary, status}` (active or retired). Tags use `{name, category, source}` (user or ai).
+- Include at least a name, nickname, organization or contact detail. A second self profile gives 409 with `details.personId`.
+- `contacted` accepts an empty body or `{date?, followup?}`. A missing or `null` date means today. Only a matching `followup:{date,note}` clears a reminder (note up to 2,000 characters).
+- Archive and restore need no body and return contact details. Restoring a second active self profile gives 409 (`multiple_self_profiles`).
+- DELETE accepts an empty body or `{deleteCards?}` (default `false`) and returns 204.
+- Merge contacts with `{mergedId}`. Undo with `{mergeId?}` or no body. On 409 with reason `later_person_merge` or `later_role_merge`, undo the later merge first.
+- Other undo conflicts include `not_merged`, `missing_merge` and `merge_mismatch`. Google deletion can also block undo (`google_delete_in_progress` or `google_delete_unconfirmed`).
+- Role merge and undo require the same fields plus the contact’s nonblank `baseUpdatedAt`. Extra fields give 400, a stale timestamp gives 409.
+- Both return `updatedAt`, `organizationsDiffer` and `organizationMerge` alongside the IDs. Merges over the editing limits give 400 (`person_merge_limit` or `role_limit`).
+- Start or join a duplicate scan (202) or cancel by ID without a body. GET accepts `id?` and returns the specified scan, or the latest scan (possibly `null`) if omitted.
+- `tag-suggestions` needs no body and returns `personId`, nullable `reviewItemId` and `tags`. An archived contact gives 409. Suggestions require an AI provider (409 `not_configured`).
+
 ## Cards
 
 | Method | Path | Access | What it does |
@@ -121,6 +179,27 @@ Omitting the key creates a separate contact on each request. See the [request sc
 | POST | `/api/cards/:id/restore` | write | Restore an archived card. |
 | DELETE | `/api/cards/:id` | owner | Permanently delete a card. |
 
+**Requests**
+
+- Capture uses multipart `front`, `back?`, `portrait?` (nonempty files), `relationship?` (JSON string) and `clientKey?` (trimmed, 8–100 characters). A new card returns its summary with 201.
+- Retrying with the same key returns the existing summary (200) without comparing images. A deleted capture returns 409 with reason `capture_deleted`.
+- List by `personId?` and `status?` (default `active` for all unarchived cards, or `draft`, `confirmed`, `archived`). Candidates come in `items`.
+- PUT `draft` takes `{draft, base?}`. A [draft](../src/shared/extraction.ts) contains `person:{name,reading,nickname}`, `identities`, `sharedContacts`, `tags`, `uncertain` and `otherText`.
+- Draft roles need `organization`, `organizationKind`, `department`, `titles`, `contacts`, `isPrimary`, and nullable `identityId`, `organizationId` and `historyDecision`.
+- PUT `relationship` takes these fields at the top level plus `base?`. Send `receivedDate` (YYYY-MM-DD or null), `occasion` (up to 500 characters), `introducerText` (200), `introducerPersonId` (ID or null) and `note` (4,000).
+- For both PUTs, copy the original draft or relationship into `base`. Omit it to skip comparison. `null` gives 400. An identical save changes nothing. A different edit against stale data gives 409. Both return card details.
+- Use `front` or `back` for `:side`. PUT a nonempty multipart `image`. Restore archived cards before side changes. Before deleting the back, unlink confirmed faces on that side to avoid 409.
+- `adjust` takes clockwise `rotation` (0, 90, 180 or 270 degrees) and `quad` (null keeps the outline).
+- For a new `quad`, send four `{x,y}` points in stored image pixels. The server sorts clockwise from top left and requires a convex outline of at least 400 square pixels.
+- Only cards in draft status allow draft edits, resets, reprocessing or confirmation (otherwise 409). `reprocess` takes `{}` or `{replaceDraft?}` (default `false`, owner only for `true`) and returns card details.
+- `read-waiting` takes `{includeFailed}` (boolean) and returns `queued` (200).
+- [Preview](../src/shared/confirm.ts) takes `{draft, personId, isSelf, autoLink}`. Set `autoLink` to `true` to match roles by organization. Review the proposed `edit`, `changes` and `questions`.
+- `confirm` takes the preview’s `draft`, `personId` and `baseUpdatedAt`, plus `isSelf`, `relationship` and `faceIds` (up to 50 from this card).
+- For a new contact set `personId` and `baseUpdatedAt` to null. An existing contact needs a non-null timestamp (400 if null, 409 if stale).
+- Confirmation returns `cardId`, `personId`, `created`, `identityIds` and `reviewItemIds`. Reconfirming gives 409 with `details.personId`.
+- `detach` takes `{removeAdded}` (boolean) and returns `personId` and `personRemoved`. Only confirmed cards can be detached (otherwise 409).
+- Archive, restore, draft reset and back removal need no body and return updated details. Deleting the card needs no body and returns 204.
+
 ## Faces and photos
 
 | Method | Path | Access | What it does |
@@ -137,6 +216,15 @@ Omitting the key creates a separate contact on each request. See the [request sc
 | POST | `/api/people/find-by-face` | read | Find possible matches in a multipart `photo` without saving it. |
 | GET | `/api/blobs/:sha` | read | Fetch stored bytes by SHA-256, with conditional requests via `If-None-Match`. |
 
+**Requests**
+
+- Upload and face search take a nonempty multipart `photo`. Upload returns `photo` and `suggestions` (201). Search returns `faces` with candidates.
+- `assign` takes `{personId}` and `reject` takes `{personIds}` (1–50). Both return 204. Rejecting the confirmed person gives 409. Unassign first.
+- `unassign` accepts no body or `{}` (204). Send `{rejectPersonId}` to also reject that match and get `faceId` and `candidates` (200). A changed assignment gives 409.
+- PUT `avatar` takes `{faceId}` for a confirmed face of this person. Send `{"faceId":null}` to return to automatic selection (204).
+- Deleting a photo or unmatched face needs no body (204). Face search and unmatched removal require loaded models (409 `not_configured`).
+- For blobs, `:sha` takes 64 lowercase hexadecimal characters. Copy the quoted `ETag` into `If-None-Match` for 304 on a match.
+
 ## Organizations
 
 | Method | Path | Access | What it does |
@@ -149,14 +237,24 @@ Omitting the key creates a separate contact on each request. See the [request sc
 | POST | `/api/organizations/:id/merge` | write | Merge the organization named by `mergedId` into this one. |
 | POST | `/api/organizations/:id/unmerge` | write | Undo a merge using the absorbed organization’s ID. |
 
+**Requests**
+
+- List with `q?` (up to 200 characters), `kind?` and `sort?` (default `people`, or `name`, `recent`).
+- POST (201) and PUT return details. Send `name:{local,latin}` (up to 500 characters each, at least one nonblank), [`kind`](../src/shared/vocab.ts), `website` (500), `note` (4,000) and `baseUpdatedAt`.
+- Use `baseUpdatedAt: null` on creation. PUT compares the original `updatedAt` unless you send null. Omission gives 400. A stale save gives 409 with `details.updatedAt`. A name clash gives 409 with `details.organizationId`.
+- Merge with `{mergedId}`. Undo with `{mergeId?}` or no body. On 409 with reason `organization_merged_again`, undo the later merge first.
+- Undo can also fail with 409 if history is missing (`missing_merge`, `organization_assignments_unknown`), roles changed (`organization_role_changed`) or a name would be lost (`organization_name_required`).
+- DELETE needs no body (204). Linked roles or merged records give 409.
+
 ## Tags
 
 For `PUT /api/tags/:id`, send the new `name` and `category` with the original pair from `GET /api/tags`,
 for example `{"name":"Optics","category":"industry","base":{"name":"Lens","category":"custom"}}`.
-Both original values must match exactly. A mismatch returns 409 `conflict` without writing anything.
+A missing or malformed `base` returns 400 `bad_request`. Unless `base` is `null`, it must contain a string `name` and a valid `category`.
+Both values must match exactly. A mismatch returns 409 `conflict` without saving.
 `error.details.reason` is `tag_changed` and `error.details.stored` contains the current `id`, `name` and
 `category`. Compare them with the draft before retrying with the returned name and category as `base`.
-Omitting `base` returns 400 `bad_request`. Explicit `base: null` skips the check, like an organization
+Explicit `base: null` skips the check, like an organization
 update with `baseUpdatedAt: null`. Creating a tag still takes just `name` and `category`.
 
 | Method | Path | Access | What it does |
@@ -171,9 +269,17 @@ update with `baseUpdatedAt: null`. Creating a tag still takes just `name` and `c
 | GET | `/api/tags/suggestions` | read | Get pending and failed counts and recent errors. |
 | DELETE | `/api/tags/suggestions/failed` | write | Clear failed suggestion jobs and return the count. |
 
+**Requests**
+
+- POST (201) and PUT take a trimmed `name` (1–60 characters) and `category` (industry, function, region, expertise, relationship or custom). PUT also requires `base`. A name clash in the category gives 409 with `details.tagId`.
+- Merge takes `{mergedId}` and returns the kept tag. DELETE a tag without a body (204).
+- `bulk` takes `personIds` (1–500), `tag:{name,category}` and `action` (`add` or `remove`). It returns `tag` and the affected IDs in `changed`. Merged contacts give 409.
+- POST `suggestions` takes `{personIds}` (1–200) and returns `queued`, `alreadyQueued` and `skipped` (200). Missing AI configuration gives 409 `not_configured`.
+- GET `suggestions` returns `waiting` and `failedCount` (active contacts whose latest request failed). `failed` lists up to 50 of those errors, newest request first. DELETE `suggestions/failed` needs no body and returns `cleared`.
+
 ## Review
 
-Only the owner’s session can list or answer `google_conflict`, `google_deleted` and `google_merged` questions.
+Only the owner’s session can list or answer `google_update`, `google_conflict`, `google_deleted` and `google_merged` questions.
 Both token scopes omit them before paging, including when filtering by Google kind or browsing resolved questions.
 Tokens receive no Google resource names or Google-side values. Review and dashboard counts, including MCP counts,
 still include Google questions.
@@ -183,11 +289,22 @@ still include Google questions.
 | GET | `/api/review` | read | List review questions with context, filtered by status or kind. |
 | POST | `/api/review/:id/answer` | write | Answer a review question. Only the owner can answer Google questions. |
 
+**Requests**
+
+- List by `status?` (default `open`, or `resolved`, `dismissed`) and `kind?` (a [question kind](../src/shared/vocab.ts) or `google` for all four Google kinds).
+- Each [answer](../src/shared/review-answer.ts) requires `action` and returns `item` and nullable `personId`. The server rechecks the question under the write lock. Reload on 409 if it changed or was already answered.
+- Use `dismiss` for any non-Google question. For a card duplicate, dismiss or confirm the card. For `duplicate_role`, dismiss or use the role merge route.
+- For a duplicate pair, `merge` requires `keepPersonId` and a new merge returns `keptId`, `mergedId` and `item.mergeId`. Both `different` and `dismiss` keep the pair separate.
+- For `field_uncertain` use `checked`. For `face_match` use `assign_face` with `personId` or `reject_face` to reject all offered matches.
+- For `tag_suggestion` use `accept_tags` with `tags` (up to 50 offered `{name, category}` pairs). For `title_history` use the same action name with `decision` (`card_is_newer`, `card_is_older` or `keep_all`).
+- Use the Google question kind as `action`. For `google_conflict` send `etag`, `hash` and `decision` (`send_mine`, `keep_google`, `take_google` or `later`).
+- For `google_merged` send `hash` and `decision` (`delete`, `keep` or `later`).
+
 For a `duplicate_person` question with `scope: "pair"`, send both IDs from `payload.personIds` in `personIds` (either order) with `merge`, `different` or `dismiss`.
 The server follows merges before checking both IDs, including for questions from older backups. If the pair has changed, it returns 409 `conflict` and changes nothing. Reload `GET /api/review` to see the current pair.
-Omitting `personIds` applies the answer to the question’s current pair.
+Only pair answers accept `personIds`. Omit it to use the current pair. If a merge without this guard races another merge of the same pair into the same contact, it can return that contact without a new `mergeId`.
 
-For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`. A `google_conflict` also accepts `take_google`.
+For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`.
 
 For `action: "google_deleted"`, send `decision` (`stop` or `recreate`) and the card’s `resourceName`.
 If the card contains `mergedWith`, include both its `personId` and `resourceName` in that object.
@@ -199,11 +316,20 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 |---|---|---|---|
 | POST | `/api/search/ask` | write | Use AI to turn a question into filters and return matching contacts. |
 
+**Requests**
+
+- `ask` takes `question` (trimmed, 1–500 characters) and `limit?` (1–200, default 50). It returns `query`, `understood`, `fallback` and `people`.
+- If AI finds neither a search intent nor narrowing filters, `fallback` is true and the first 200 characters become `q`. Without a provider the request returns 409 `not_configured`.
+
 ## Dashboard
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/dashboard` | read | Get counts, reminders, recent contacts, drafts and review totals. |
+
+**Requests**
+
+- GET needs no parameters. Read `today`, `counts`, `review`, `followups`, `recentPeople`, `drafts`, `self`, `aiConfigured` and `faceState`.
 
 ## Import
 
@@ -212,12 +338,20 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 | POST | `/api/import/preview` | write | Upload a vCard or CSV `file` as multipart data to preview contacts, matches and `fileSha256`. |
 | POST | `/api/import/apply` | write | Resubmit the file with `fileSha256` and JSON `decisions` to create, skip or merge contacts. |
 
+**Requests**
+
+- Both requests take a nonempty multipart `file` and optional `encoding` (`utf-8`, `big5`, `gb18030`, `shift_jis`, `euc-kr`, `utf-16le`, `utf-16be`). Preview returns 413 for more than 20,000 contacts.
+- Without an override the server checks the byte order mark, then tries UTF-8 and falls back to Big5. Preview returns `encoding`, `format`, `unmappedColumns`, `contacts` and `fileSha256`.
+- Apply with the original `fileSha256` and the same file and encoding. A mismatch returns 409 even above 20,000 contacts. The upload size limit still applies. Send `decisions` as a JSON string containing an array of up to 20,000 decisions.
+- Each decision needs a unique positive integer `position` and `action` (`skip`, `new` or `merge`). Omitted positions are skipped. Merge requires `personId`.
+- `new` and `merge` also accept `organizationIds?` in preview role order (up to 100 IDs, use `null` to match by name). Read `created`, `merged`, `skipped`, `failed` and optional `notices` in the report.
+
 ## Export
 
 An `ids` list exports those people in the order listed. Of the other filters, only `status` and `self` still apply.
 IDs that match no contact you can export (unknown, deleted, merged into another contact, malformed, or excluded by
-`status` or `self`) are left out without an error, so the file can hold fewer people than you listed. An empty
-result is an empty file, never everyone.
+`status` or `self`) are left out without an error, so the file can hold fewer people than you listed. If no contacts match, the vCard file is empty,
+CSV contains only headers and JSON contains an empty `people` array. The selection never expands to everyone.
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
@@ -236,6 +370,14 @@ result is an empty file, never everyone.
 | DELETE | `/api/settings/calendar-feed` | owner | Revoke the current subscription URL. |
 | GET | `/api/calendar/:file` | public | Fetch follow-ups as iCalendar using the secret `.ics` filename from the subscription URL. |
 
+**Requests**
+
+- Use [People](#people) filters in the GET query or a POST JSON object (`{}` for defaults). Pagination does not limit exports. Defaults are `status=active` and `self=exclude`.
+- If you use `ids`, send 1–5,000 entries, comma-separated on GET or in an array on POST. Duplicates count toward the limit. The server exports each matching contact once, in the order IDs first appear. Blank entries give 400.
+- Bulk and single-person vCards accept `version` (3.0, 4.0), `audience` (owner, public), `layout` (person, identity), `extension` (label, pause, android) and `photos` (string `0` or `1`). Each defaults to the first choice.
+- These vCards and Google CSV also accept `prefer` (`local` or `latin`, default `latin` for English and `local` for zh-TW). Role vCards use only `version` and `audience`, defaulting to `3.0` and `public`.
+- Calendar settings GET returns `enabled`. POST (201) and DELETE (204) need no body. Save the returned `url` immediately. The feed filename is a 43-character base64url token followed by `.ics`.
+
 ## Print
 
 | Method | Path | Access | What it does |
@@ -245,6 +387,15 @@ result is an empty file, never everyone.
 | GET | `/api/people/:id/identities/:identityId/card.png` | read | Render a role’s business card as PNG at the requested resolution. |
 | GET | `/api/people/:id/identities/:identityId/card-sheet.pdf` | read | Lay out copies of one role’s card on a printable PDF sheet. |
 | GET | `/api/self/cards` | read | List the owner’s roles and their SVG, PNG and vCard links. |
+
+**Requests**
+
+- All renderings accept `size?` (default `90x54`, or `91x55`, `88.9x50.8`, `85x55`, `85.6x54`). Both PDF sheets accept `paper?` (`A4` or `Letter`, default `A4`) and `cropMarks?` (`1` or `0`, default `1`).
+- Scan sheets require `cards` (1–200 comma-separated card IDs). Set `backs?` (default `none`, or `beside`, `duplex`) and `copies?` (1–20, default 1).
+- Role cards accept `template?` (classic, modern, minimal), `script?` (both, local, latin) and `photo?` (0, 1), defaulting to the first choice. Use `accent?` in `#RRGGBB` format (default `#1e3a8a`, encode `#` as `%23`).
+- Role PDF `count?` is 1–100. Omit it to fill one sheet. PNG `dpi?` is 72–1,200 (default 300).
+- Role outputs include `X-Card-Qr` (`full`, `none` or `reduced:` followed by omitted groups). SVG and PNG also return percent-encoded JSON in `X-Card-Overflow`.
+- `GET /api/self/cards` returns roles in `person.roles`, or `{"person":null}` without an active profile.
 
 ## Backup
 
@@ -256,6 +407,14 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 | GET | `/api/backup` | owner | Download a ZIP backup with pictures by default. Use `photos=0` to omit them. |
 | POST | `/api/backup/inspect` | owner | Verify a ZIP on an empty installation and return its manifest, `uploadId` and expiry. |
 | POST | `/api/backup/restore` | owner | Restore a ZIP or an inspected `uploadId` into an empty installation. |
+
+**Requests**
+
+- GET accepts `photos?` (default `1`, use `0` to omit pictures). Inspect and restore require an installation with no people, organizations, cards, person photos or faces (otherwise 409).
+- For either POST, send `application/zip` or a multipart `backup` file. The request limit is `MYNETWORK_MAX_RESTORE_MB` (default 4,096 MiB).
+- Inspect returns manifest fields, `uploadId`, `expiresAt` and optional `upgradeTo`. Concurrent inspection gives 409 with reason `backup_inspection_busy`.
+- To reuse the latest successful inspection, restore with `application/json` and `{uploadId}` (4,096 bytes maximum). The ID lasts up to 30 minutes. Claiming it consumes it even if restore fails.
+- Unknown, used or expired IDs give 404. Only a successful inspection replaces the previous upload. Until the old ID expires, using it returns 404 with reason `backup_replaced`. Restore returns row and file counts and credential clearing flags.
 
 ## Google
 
@@ -277,6 +436,20 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 | POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` for an existing Google contact or `create` for a new one next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
 | POST | `/api/google/cancel` | owner | Request cancellation of a send, receive or import. |
 
+**Requests**
+
+- `status` counts all open Google questions in `conflicts`. Use the current account values for [Google requests](../src/shared/google.ts).
+- `start` takes `clientId` (1–1,024 characters) and `clientSecret` (1–4,096), both trimmed, or literal JSON `null` for saved credentials. Disconnect first if already connected (409).
+- Open the returned `url` in the same session within 10 minutes. `authorize` takes `state` and redirects to Google (302). `callback` takes `state` and `code` and redirects to `/settings?section=google` on success (302).
+- Only `Sec-Fetch-Mode: navigate` turns callback application errors into 302 redirects to those settings with `authorization=busy`, `email` or `failed`. Other clients receive the application error, such as 503 `busy`.
+- `start-over` takes `{email, linkEmail, confirmed:true}` (nullable `linkEmail`) and returns 204. A 409 means the accounts changed or no longer differ. `disconnect` needs no body and returns `revoked`.
+- PUT `options` takes `tagIds`, boolean `daily` and [`base`](#settings). Set `tagIds` to `null` for all active contacts or pass 1–500 UUIDv7 tag IDs for active contacts with any listed tag. The `base` comparison ignores tag order and duplicates.
+- POST `import/preview`, `receive` and `send` need no body. Like `import/apply`, they return 202 with `id` and `created`. Poll `import/jobs/:id` for import results.
+- GET `import/preview` then POST `import/apply` with `previewId` and [`decisions`](#import) as a JSON array. The job checks positions and requires a preview candidate for each merge. On 409 with reason `google_import_stale`, preview again.
+- Interrupted creates can block `send` with 409. Check Google Contacts for duplicates before explicitly retrying with `?retry=confirmed`.
+- `send-again` takes `{personId, resourceName, preview?, expected?}`. Set `preview: true`, then omit `preview` and send the returned `outcome` (`resume` or `create`) as `expected`.
+- A stale link or mismatched `expected` gives 409. `cancel` needs no body (204).
+
 ## Settings
 
 Send all new field values at the top level alongside `base`, which holds the original values shown to the owner.
@@ -285,14 +458,14 @@ Copy the fields below from `GET /api/settings`, or `GET /api/google/status` for 
 - For `PUT /api/settings/preferences`, copy `preferences` (`language` and `defaultRegion`) into `base`. A conflict reports `preferences_changed`.
 - For `PUT /api/settings/ai`, copy only `provider`, `model` and `baseUrl` from `ai` into `base`. A conflict reports `ai_changed`.
 - For `PUT /api/settings/face`, copy `face` (`suggestThreshold` and `strongThreshold`) into `base`, including when applying a suggestion. A conflict reports `face_changed`.
-- For `PUT /api/google/options`, copy `options` into `base`. Include `tagIds` (`null` for everyone or a nonempty list) and `daily`. A conflict reports `google_options_changed`.
+- For `PUT /api/google/options`, copy `options` into `base`. Include `tagIds` (`null` for all active contacts or a nonempty list of tag IDs) and `daily`. A conflict reports `google_options_changed`.
 
 A missing, incomplete or invalid `base` returns 400 `bad_request`. Explicit `"base": null` skips the comparison.
 If any original value has changed, the server saves nothing and returns 409 `conflict`. Check `error.details.reason` and review
 `error.details.stored`, which contains the current fields in the same shape as `base`. For a retry, use
 `stored` as the new `base` and copy its values for untouched fields.
 
-For AI, send `apiKey` only at the top level. A string replaces the key, an empty string removes it and
+For AI, send `apiKey` only at the top level. A nonblank string replaces the key, a blank string removes it and
 `null` keeps it only for the same provider and server. Neither `base` nor `stored` includes credentials.
 Environment-managed AI connections remain read-only.
 
@@ -335,11 +508,28 @@ and copy its values for any fields you did not edit.
 | GET | `/api/settings/face-models/calibration/:id` | read | Get measurement progress and the report when ready. |
 | DELETE | `/api/settings/face-models/calibration/:id` | owner | Cancel a measurement job. |
 
+**Requests**
+
+- Preferences require `language` (`zh-TW` or `en`) and `defaultRegion` (supported two-letter country code). Face settings require `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`. Both PUTs require `base`.
+- GET `ai/usage` accepts only `month?` (`YYYY-MM`, default current month). `months` covers the 12 months ending then. PUT `ai/limits` takes `monthlyCalls`, `monthlyTokens`, `warningPercent` and `base`.
+- PUT `ai` requires `provider` (gemini, anthropic, openai, openai-compatible or null), `model` (trimmed, up to 200 characters), `baseUrl` (HTTP or HTTPS URL, empty string or null), `apiKey` (up to 500 characters or null) and `base`.
+- Exclude `apiKey`, `hasApiKey` and `fromEnvironment` from `base`. The comparison cannot detect a key-only change. Key reuse ignores scheme and host case and trailing slashes, but preserves path case.
+- POST `ai/models` takes `provider` (non-null), `baseUrl` and `apiKey` and returns `provider` and `models`.
+- POST `ai/check` accepts those fields plus `model?` or no body for saved settings. It returns `ok`, `provider`, `model` and `latencyMs`.
+- For unsaved settings, `apiKey: null` needs the same stored provider and server (otherwise 400). Environment settings take precedence and block AI connection edits with 409.
+- POST `face-models/install` or `face-models/calibration` without a body (202). Install returns model status. Calibration returns a job. Poll or cancel by `id` to get `status`, `progress` and nullable `report`.
+- Installation in `off` mode and calibration without a ready model return 409 `not_configured`.
+
 ## Events
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/events` | read | Stream change notifications and job progress as named server-sent events with JSON data. |
+
+**Requests**
+
+- GET needs no parameters. Listen for `card`, `person`, `organization`, `tags`, `review`, `google`, `duplicateScan`, `job` and `system`. Fetch changed records separately.
+- A heartbeat rechecks authorization every 25 seconds even when idle. Losing authorization closes the stream.
 
 ## MCP
 
@@ -349,8 +539,18 @@ and copy its values for any fields you did not edit.
 | GET | `/api/mcp` | read | Return 405 with `Allow: POST`. |
 | DELETE | `/api/mcp` | write | Return 405 with `Allow: POST` after authorization. |
 
+**Requests**
+
+- POST JSON-RPC 2.0 with `Content-Type: application/json` and `Accept: application/json, text/event-stream`. Invalid headers give 415 and 406 respectively. Keep bodies within both the server upload limit and the 4 MiB transport limit. Send up to 100 messages per batch.
+- For `tools/call`, send `id` and `params` with `name` and `arguments`. If `result.isError` is `true`, check `result.content[0].text`. Application errors use JSON. Unknown tools and invalid arguments can produce plain text. Notifications alone get 202 without a body.
+- Authorized GET and DELETE return 405 with JSON-RPC error `-32000` and `Allow: POST`.
+
 ## Health
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/health` | public | Get server status, app version and storage backend. |
+
+**Requests**
+
+- GET needs no parameters. Read `status` (`ok`), `version` and `backend` (`local` or `supabase`).
