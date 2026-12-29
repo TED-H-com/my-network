@@ -931,7 +931,9 @@ The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and 
   and DejaVu Sans).
 - Status messages go into live regions that are on the page before the message arrives: notices, the upload queue and
   refused uploads, capture results, the offline banner and AI connection tests. Timed notices count down only while
-  in view. They pause on hover or focus and while a dialog is open. The list waits until both the pointer and focus
+  in view. They pause on hover or focus and while a dialog is open. Five timed notices show at once. A new one takes
+  the place of the oldest one you have already seen, never the one with focus. If you have seen none of them, new
+  notices wait their turn, and beyond ten the oldest gives way. The list waits until both the pointer and focus
   leave before scrolling to a new notice. Dismissed update notices stay closed when you change languages.
   Repeated upload deletion notices show a single count. An error notice with a recovery link or an action stays
   until you close it.
