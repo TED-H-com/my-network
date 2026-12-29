@@ -20,6 +20,7 @@ import { badRequest } from "../../../shared/errors.ts";
 import { isId } from "../../../shared/ids.ts";
 import { type PersonDetail, personDetailSchema } from "../../../shared/model.ts";
 import type { AppContext } from "../../context.ts";
+import type { Queryable } from "../../db/schema.ts";
 import { readTransaction } from "../../db/util.ts";
 import {
 	cancelDuplicateScan,
@@ -34,7 +35,14 @@ import {
 	undoMergeIdentities,
 	undoMergePeople,
 } from "../../domain/merge.ts";
-import { getPerson, getSelf, listPeople, markContacted, savePerson } from "../../domain/people.ts";
+import {
+	getPerson,
+	getSelf,
+	listPeople,
+	persistPerson,
+	recordContact,
+	savePerson,
+} from "../../domain/people.ts";
 import { suggestTagsForPerson } from "../../domain/tag-suggest.ts";
 import {
 	checkMergeId,
@@ -48,9 +56,9 @@ import { stoppedLinks } from "../../google/sync.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 
 /** Only the owner sees stopped Google links and counts that include archived cards. */
-async function personDetail(ctx: AppContext, person: PersonDetail, owner: boolean) {
+async function personDetail(db: Queryable, person: PersonDetail, owner: boolean) {
 	if (owner) {
-		const counts = await ctx.db
+		const counts = await db
 			.selectFrom("card")
 			.select(["introducer_person_id", (eb) => eb.fn.countAll().as("count")])
 			.where("person_id", "=", person.id)
@@ -61,7 +69,7 @@ async function personDetail(ctx: AppContext, person: PersonDetail, owner: boolea
 			person.introducerCounts = Object.fromEntries(
 				counts.map((row) => [row.introducer_person_id, Number(row.count)]),
 			);
-		const stopped = await stoppedLinks(ctx.db)
+		const stopped = await stoppedLinks(db)
 			.select("resource_name")
 			.where("person_id", "=", person.id)
 			.executeTakeFirst();
@@ -86,10 +94,12 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		return c.json(personListSchema.parse(await listPeople(ctx, query)));
 	});
 
+	const readDetail = (id: string, owner: boolean) =>
+		readTransaction(ctx.db, async (tx) => personDetail(tx, await getPerson(tx, id), owner));
+
 	app.get("/api/people/:id", async (c) => {
 		const id = requireId(c.req.param("id"), "Person");
-		const result = await readTransaction(ctx.db, (tx) => getPerson(tx, id));
-		return c.json(await personDetail(ctx, result, c.get("principal").kind === "session"));
+		return c.json(await readDetail(id, c.get("principal").kind === "session"));
 	});
 
 	app.get("/api/self", async (c) => c.json(selfSchema.parse({ person: await getSelf(ctx.db) })));
@@ -105,29 +115,26 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.put("/api/people/:id", async (c) => {
 		const input = personSaveSchema.parse(jsonTextSchema.parse(await c.req.text()));
 		checkEdit(input.edit);
-		const person = await savePerson(
+		const id = await persistPerson(
 			ctx,
 			requireId(c.req.param("id"), "Person"),
 			input,
 			c.get("principal").actor,
 		);
+		const person = await readDetail(id, c.get("principal").kind === "session");
 		ctx.events.publish({ type: "person", personId: person.id });
-		return c.json(await personDetail(ctx, person, c.get("principal").kind === "session"));
+		return c.json(person);
 	});
 
 	app.post("/api/people/:id/contacted", async (c) => {
 		const { date, followup } = contactedSchema.parse(
 			jsonTextSchema.parse((await c.req.text()) || "{}"),
 		);
-		const person = await markContacted(
-			ctx,
-			requireId(c.req.param("id"), "Person"),
-			date ?? null,
-			c.get("principal").actor,
-			followup,
-		);
+		const id = requireId(c.req.param("id"), "Person");
+		await recordContact(ctx, id, date ?? null, c.get("principal").actor, followup);
+		const person = await readDetail(id, c.get("principal").kind === "session");
 		ctx.events.publish({ type: "person", personId: person.id });
-		return c.json(await personDetail(ctx, person, c.get("principal").kind === "session"));
+		return c.json(person);
 	});
 
 	for (const [action, change] of [
@@ -138,13 +145,7 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 			const personId = requireId(c.req.param("id"), "Person");
 			await change(ctx, personId, c.get("principal").actor);
 			ctx.events.publish({ type: "person", personId });
-			return c.json(
-				await personDetail(
-					ctx,
-					await getPerson(ctx.db, personId),
-					c.get("principal").kind === "session",
-				),
-			);
+			return c.json(await readDetail(personId, c.get("principal").kind === "session"));
 		});
 	}
 

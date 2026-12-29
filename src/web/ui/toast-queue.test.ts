@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { queueToast, type ToastVariant, toastDuration } from "./Toast.tsx";
+import { displayedToasts, queueToast, type ToastVariant, toastDuration } from "./Toast.tsx";
 
-const notice = (id: string, variant: ToastVariant = "info", durationMs = 4500) => ({
+const notice = (id: string, variant: ToastVariant = "info", durationMs = 4500, seen = true) => ({
+	seen,
 	id,
 	variant,
 	durationMs,
@@ -34,6 +35,61 @@ describe("notice timing and queue", () => {
 			"e",
 			"f",
 		]);
+	});
+
+	it("skips focused and unseen rows when choosing the oldest timed notice to remove", () => {
+		const previous = [
+			notice("focused"),
+			notice("clipped", "success", 4500, false),
+			notice("oldest"),
+			notice("d"),
+			notice("e"),
+		];
+		const updated = queueToast(previous, notice("f"), "focused");
+		expect(updated.map((item) => item.id)).toEqual(["focused", "clipped", "d", "e", "f"]);
+		expect(queueToast(updated, notice("g")).map((item) => item.id)).toEqual([
+			"clipped",
+			"d",
+			"e",
+			"f",
+			"g",
+		]);
+	});
+
+	it("shows persistent notices immediately and admits waiting timed notices in arrival order", () => {
+		const waiting = ["a", "b", "c", "d", "e", "f", "g"].map((id) =>
+			notice(id, "success", 4500, false),
+		);
+		const queue = waiting.reduce<typeof waiting>((prev, item) => queueToast(prev, item), []);
+		const deletion = notice("deleted", "info", 0);
+		const updated = queueToast(queue, deletion);
+		expect(updated).toEqual([...waiting, deletion]);
+		expect(displayedToasts(updated)).toEqual([...waiting.slice(0, 5), deletion]);
+		expect(displayedToasts(updated.slice(1))).toEqual([...waiting.slice(1, 6), deletion]);
+		expect(displayedToasts(updated.slice(2))).toEqual([...waiting.slice(2), deletion]);
+	});
+
+	it("keeps at most ten unseen timed notices and never drops the focused one for a later arrival", () => {
+		const ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+		const unseen = (id: string) => notice(id, "success", 4500, false);
+		const full = ids.reduce<ReturnType<typeof unseen>[]>(
+			(prev, id) => queueToast(prev, unseen(id), "a"),
+			[],
+		);
+		expect(full.map((item) => item.id)).toEqual(ids);
+		// The focused first row stays. The oldest of the others makes room.
+		const next = queueToast(full, unseen("k"), "a");
+		expect(next.map((item) => item.id)).toEqual(["a", "c", "d", "e", "f", "g", "h", "i", "j", "k"]);
+		expect(queueToast(full, unseen("k")).map((item) => item.id)).toEqual([...ids.slice(1), "k"]);
+		// A persistent notice takes no timed place, so nothing unseen is dropped for it.
+		const deletion = notice("deleted", "info", 0);
+		expect(queueToast(full, deletion)).toEqual([...full, deletion]);
+		// Nine waiting rows are not yet a full queue.
+		expect(queueToast(full.slice(1), unseen("k")).map((item) => item.id)).toEqual([
+			...ids.slice(1),
+			"k",
+		]);
+		expect(queueToast(full.slice(2), unseen("k"))).toHaveLength(9);
 	});
 
 	it("counts repeated deletions in place without combining different recovery destinations", () => {

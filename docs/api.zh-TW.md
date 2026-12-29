@@ -17,6 +17,7 @@
 - **public** 不必事先登入。持有行事曆訂閱網址中的私密檔名即可讀取提醒，請妥善保管網址。
 - **owner** 僅限擁有者已登入的瀏覽器工作階段，兩種 API 權杖都無法使用。
 - **read** 可使用唯讀權杖、可寫入權杖或擁有者的工作階段。
+  使用唯讀權杖可取得修正後的「待確認」配對與筆數，不會更動已儲存的問題或 AI 用量紀錄，伺服器只會記錄該權杖的最後使用時間。
 - **write** 可使用可寫入權杖或擁有者的工作階段。
 
 **請求格式**
@@ -133,7 +134,10 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 日期格式為 `YYYY-MM-DD`。已確認名片的收件日期（`receivedFrom` 到 `receivedTo`）和最後聯絡日期（`contactedFrom` 到 `contactedTo`）都包含起訖日。`notContactedSince` 會找出沒有聯絡日期或最後聯絡日期早於指定日期的聯絡人。
 - 只有擁有者的 `GET /api/people/:id` 回應可能含 `introducerCounts` 和 `googleStoppedResourceName`。`GET /api/self` 的 `person` 是使用中的個人檔案，沒有時回傳 `{"person":null}`。
 - POST（201）和 PUT 都傳 `{edit, baseUpdatedAt}`，只有 POST 會使用 `clientKey?`。兩者都回傳聯絡人詳情。PUT 須送出[完整編輯內容](../src/shared/edit.ts)，未列出的資料列會被移除。
-- `edit` 須含 `name:{local,latin}`、`reading`、`nickname`、`note`、`isSelf`、`lastContactedDate`、`nextFollowupDate`、`nextFollowupNote`、`avatarFaceId`、`identities`（最多 100 筆）、`contacts`（100 筆）和 `tags`（200 筆）。
+- `edit` 須含 `name:{local,latin}`、`reading`、`nickname`、`note`、`isSelf`、`lastContactedDate`、`nextFollowupDate`、`nextFollowupNote`、`avatarFaceId`、`identities`（最多 100 筆）、`contacts`（100 筆）和 `tags`。
+- 透過 POST 或 PUT 儲存從清單選取的標籤時，請在 `edit.tags[i].selectedId` 填入標籤的 UUID，並一併送出選取時顯示的 `name` 和 `category`。兩者都相符時，伺服器才會連結該 ID。若標籤已重新命名、變更分類、合併或刪除，會回傳 409 `conflict`，不會儲存任何變更或建立標籤。`error.details` 包含 `reason: "selected_tag_changed"`、`tagId`、送出的 `name` 和 `stored`（目前的 `id`、`name` 和 `category`，若已不存在則為 `null`）。請確認變更或移除已不存在的標籤後再送出。手動輸入名稱時省略 `selectedId`，同一分類中優先採用名稱完全相同的標籤，其次採用正規化後相符且最早建立的標籤，找不到才建立。
+- 儲存聯絡人、預覽或確認名片時，若標籤名稱只有符號或標點，伺服器會在檢查數量上限前回傳 400 `bad_request`。`error.details.issues` 中的路徑會指出欄位，例如 `edit.tags.0.name` 或 `draft.tags.0.name`。
+- 若加入新標籤後會超過 200 個不同的標籤，即使同時移除其他標籤，POST 和 PUT 都會回傳 409 `conflict`，原因為 `tag_limit`。GET 會回傳所有標籤。還原後標籤已超過上限的聯絡人仍可透過 PUT 保留或移除標籤。
 - 每個身分須含 `id`、`organizationId`、`organization`、`organizationKind`、`department`、`isPrimary`、`isCurrent`、`startDate`、`endDate`、`note`、`titles`（最多 50 筆）、`contacts`（100 筆）和 `cardIds`（500 筆）。
 - 職稱傳 `{id, title, isCurrent}`。組織名稱、部門和職稱用 `{local, latin}`。新增資料列的 ID、未填的日期或大頭照 ID 傳 `null`，未用的文字或清單傳空字串或空陣列。
 - 聯絡方式傳 `{id, kind, label, value, valueLatin, extension, isPrimary, status}`（active 或 retired）。標籤傳 `{name, category, source}`（user 或 ai）。
@@ -187,7 +191,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。
 - [預覽](../src/shared/confirm.ts)傳 `{draft, personId, isSelf, autoLink}`。將 `autoLink` 設為 `true` 可依組織比對身分。請檢查預計套用的 `edit`、`changes` 和 `questions`。
 - `confirm` 傳預覽回傳的 `draft`、`personId` 和 `baseUpdatedAt`，另加 `isSelf`、`relationship` 和 `faceIds`（限這張名片相關照片中的人臉，最多 50 個）。
-- 若確認名片時加入的標籤會讓聯絡人的標籤超過 200 個，`confirm` 會回傳 409 `conflict`，原因為 `tag_limit`，名片仍未確認。
+- 若加入新標籤後會超過 200 個不同的標籤，`preview` 和 `confirm` 都會回傳 409 `conflict`，`error.details` 包含 `reason: "tag_limit"`、`limit: 200` 和 `atLimit: 1`，名片仍未確認。草稿沒有加入新標籤時，即使原有標籤已超過上限，仍可預覽和確認，並保留所有標籤。
 - 新增聯絡人時，`personId` 與 `baseUpdatedAt` 填 null。既有聯絡人的時間戳記不可為 null（填 null 回傳 400，過期回傳 409）。
 - 確認後回傳 `cardId`、`personId`、`created`、`identityIds` 和 `reviewItemIds`。再次確認會收到 409，內含 `details.personId`。
 - `detach` 傳 `{removeAdded}`（布林值），回傳 `personId` 和 `personRemoved`。只有已確認的名片可解除連結，否則回傳 409。
@@ -295,8 +299,15 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 每個待確認項目（包括回答後回傳的 `item`）最外層都有 `revision`。這是伺服器依儲存的問題產生的版本字串，客戶端無須解析。重新整理時若問題相同，版本也不變。
 回答 `checked`、`assign_face`、`reject_face`、`accept_tags`、`title_history` 或略過非配對問題（`dismiss`）時，請在請求中原樣帶入畫面上該項目的 `revision`。重複聯絡人配對和 Google 問題各自沿用原有的核對方式。
-若伺服器取得寫入鎖後發現版本不同，會回傳 409 `conflict`，`error.details.reason` 為 `review_changed`，不會變更任何資料。請重新呼叫 `GET /api/review`，讓擁有者再次確認。
-省略 `revision` 時沿用原有行為，只核對處理請求期間問題是否有變更。
+若問題已不存在，或伺服器取得寫入鎖後發現版本不同，會回傳 409 `conflict`，`error.details.reason` 為 `review_changed`。請重新呼叫 `GET /api/review`，讓擁有者再次確認。
+
+尚未回答的 `title_history` 問題，其 `revision` 也涵蓋最新的比對內容。列出問題時和取得寫入鎖後，伺服器都會將名片上對應的資料與目前的組織、部門及職稱比對。畫面也會顯示這張名片的收件日期，以及同一身分連結的其他名片中最近的收件日期。若比對內容已變更，伺服器會拒絕回答，回傳相同的 409，不寫入任何資料。重新載入一次即可看到最新的比對內容和版本。
+
+帶入 `revision` 時，`card_is_newer` 會將 `notOnCard` 列出的職稱改為過去職稱，且只有在比對結果列出部門差異時才會採用名片上的部門。`card_is_older` 會將 `added` 列出的職稱改為過去職稱。兩邊的項目只要 `id` 是空字串，就僅供參考，回答後仍維持原狀。`keep_all` 不會變更聯絡人資料。結案的問題會保留回答時看到的比對內容。
+
+若聯絡人、身分或該身分與這張名片的連結已移除，清單會顯示原先儲存的問題。回答時，伺服器會將問題標為已略過，不會修改聯絡人。帶入 `revision` 時會回傳 409 `review_changed`。省略 `revision` 時會回傳已略過的項目，移除名片連結的情況也一樣。
+
+其他情況下，省略 `revision` 時沿用原有行為，只核對處理請求期間問題是否有變更。若找不到問題，會回傳 404 `not_found`。職稱問題會依儲存的比對內容套用回答。較晚送達的 `card_is_newer` 可能覆蓋後來修改的部門，也可能將改名後仍沿用原 ID 的職稱改為過去職稱。
 
 回答 `scope: "pair"` 的 `duplicate_person` 問題時，請在 `merge`、`different` 或 `dismiss` 的 `personIds` 欄位傳送 `payload.personIds` 中的兩個聯絡人 ID，順序不限。
 伺服器會先查出合併後保留的聯絡人，再核對兩個 ID，從舊版備份還原的問題也一樣。若配對的聯絡人已變更，伺服器會回傳 409 `conflict`，不會變更任何資料。請重新呼叫 `GET /api/review` 查看目前的配對。

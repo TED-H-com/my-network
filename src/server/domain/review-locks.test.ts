@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished } from "vitest";
+import { draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
 import { embedding, insertFace } from "../../../test/helpers/faces.ts";
 import { googleLeaseFixture } from "../../../test/helpers/google-lease.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
@@ -6,15 +7,18 @@ import { legacyPersonMerge } from "../../../test/helpers/legacy-merge.ts";
 import { identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, TEST_DIALECT } from "../../../test/helpers/runtime.ts";
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
+import { editFromDetail } from "../../shared/edit.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject as key } from "../../shared/review.ts";
 import { type ReviewAnswer, reviewAnswerSchema } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
 import type { ReviewItemTable } from "../db/schema.ts";
 import { createCard } from "./cards.ts";
+import { confirmCard } from "./confirm.ts";
 import { suggestForFace } from "./faces.ts";
+import { deleteCard, deletePerson } from "./lifecycle.ts";
 import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
-import { savePerson } from "./people.ts";
+import { getPerson, savePerson } from "./people.ts";
 import {
 	getReviewRow,
 	openReviewItem,
@@ -22,7 +26,7 @@ import {
 	toReviewItem,
 	updateReviewRow,
 } from "./review.ts";
-import { answerReviewItem } from "./review-actions.ts";
+import { answerReviewItem, listReviewWithContext } from "./review-actions.ts";
 
 const actor = "owner";
 const tags = [{ name: "Ceramics", category: "industry" as const }];
@@ -34,6 +38,8 @@ const changed = {
 const readsReview = readsTable("review_item");
 const reading = (value: string) =>
 	new Hold((node) => readsReview(node) && JSON.stringify(node).includes(value));
+// The mover's own read: open questions of the merged contact, or ones that name them in a payload.
+const moving = (mergedId: string) => reading(`%\\"${mergedId}\\"%`);
 const paused = (ctx: AppContext, hold: Hold) => ({ ...ctx, db: ctx.db.withPlugin(hold) });
 
 async function setup(...titles: string[]) {
@@ -67,7 +73,10 @@ async function raceAnswer(
 	answer: ReviewAnswer,
 	change: () => Promise<unknown>,
 ) {
-	const { revision } = toReviewItem(await getReviewRow(ctx.db, id));
+	const page = await listReviewWithContext(ctx.db, { status: "open", limit: 100 });
+	const item = page.items.find((item) => item.id === id);
+	expect.assert(item);
+	const { revision } = item;
 	const hold = reading(id);
 	const answering = answerReviewItem(paused(ctx, hold), id, answer, actor);
 	await hold.reached;
@@ -251,35 +260,44 @@ it.each(["assign_face", "reject_face"] as const)(
 
 async function titleQuestion(afterMerge = false) {
 	const data = await setup("Director");
-	const { ctx, db, ana, at } = data;
+	const { ctx, db, ana } = data;
 	const role = ana.identities[0];
-	const title = role?.titles[0];
-	expect.assert(role && title);
+	expect.assert(role);
 	if (afterMerge) await data.merge();
 	const cardId = (await createCard(ctx, { front: await renderTestCard() })).id;
-	const id = await openReviewItem(db, at, {
-		kind: "title_history",
-		subjectKey: key.titleHistory(cardId, role.id),
+	const owner = afterMerge ? data.ben.id : ana.id;
+	const {
+		reviewItemIds: [id],
+	} = await confirmCard(
+		ctx,
 		cardId,
-		personId: afterMerge ? data.ben.id : ana.id,
-		payload: {
-			identityId: role.id,
-			organization: { latin: "Cedar", local: "" },
-			added: [],
-			notOnCard: [{ id: title.id, title: title.title }],
-			department: null,
-			cardReceivedDate: null,
-			otherCardsLatestDate: null,
+		{
+			draft: draft({}, [
+				draftIdentity({ latin: "Cedar" }, [{ latin: "Chief" }], { identityId: role.id }),
+			]),
+			personId: owner,
+			baseUpdatedAt: null,
+			faceIds: [],
+			isSelf: false,
+			relationship: relationship(),
 		},
-	});
+		actor,
+	);
 	expect.assert(id);
-	return { ...data, id };
+	const listed = async () => {
+		const item = (
+			await listReviewWithContext(db, { status: "open", kind: "title_history", limit: 10 })
+		).items.find((row) => row.id === id);
+		expect.assert(item);
+		return item;
+	};
+	return { ...data, id, ana: await getPerson(db, ana.id), listed };
 }
 
 it("ignores the internal refresh marker in the revision of an unchanged title question", async () => {
-	const { ctx, db, id, at } = await titleQuestion();
+	const { ctx, db, id, at, listed } = await titleQuestion();
 	const row = await getReviewRow(db, id);
-	const { revision } = toReviewItem(row);
+	const { revision } = await listed();
 	await openReviewItem(db, at, {
 		kind: "title_history",
 		subjectKey: row.subject_key,
@@ -287,8 +305,10 @@ it("ignores the internal refresh marker in the revision of an unchanged title qu
 		personId: row.person_id,
 		payload: reviewPayload(row, "title_history"),
 	});
-	const refreshed = toReviewItem(await getReviewRow(db, id));
-	expect(refreshed.payload.revision).toEqual(expect.any(String));
+	const refreshed = await listed();
+	expect(reviewPayload(await getReviewRow(db, id), "title_history").revision).toEqual(
+		expect.any(String),
+	);
 	expect(refreshed.revision).toBe(revision);
 	const { item } = await answerReviewItem(
 		ctx,
@@ -299,13 +319,95 @@ it("ignores the internal refresh marker in the revision of an unchanged title qu
 	expect(item.revision).not.toBe(revision);
 });
 
+it("refreshes a title renamed between the first answer read and the writer lock", async () => {
+	const { ctx, db, id, ana, listed } = await titleQuestion();
+	const row = await getReviewRow(db, id);
+	const { revision } = await listed();
+	const hold = reading(id);
+	const answer = { action: "title_history", decision: "card_is_newer" } as const;
+	const pending = answerReviewItem(paused(ctx, hold), id, { ...answer, revision }, actor);
+	await hold.reached;
+	try {
+		const edit = editFromDetail(ana);
+		const title = edit.identities[0]?.titles[0];
+		expect.assert(title);
+		title.title.latin = "President";
+		await savePerson(ctx, ana.id, { edit, baseUpdatedAt: ana.updatedAt }, actor);
+	} finally {
+		hold.release();
+	}
+	await expect(pending).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "review_changed" },
+	});
+	expect(await getReviewRow(db, id)).toEqual(row);
+	const fresh = await listed();
+	expect(fresh.payload).toMatchObject({ notOnCard: [{ title: { latin: "President" } }] });
+	expect(fresh.revision).not.toBe(revision);
+	const retried = await answerReviewItem(ctx, id, { ...answer, revision: fresh.revision }, actor);
+	expect(retried.item.status).toBe("resolved");
+});
+
+it.each(["title_history", "dismiss"] as const)(
+	"reports review_changed when a title question is erased before the writer lock (%s)",
+	async (action) => {
+		const { ctx, db, id, ana, listed } = await titleQuestion();
+		const { revision } = await listed();
+		const hold = reading(id);
+		const answer =
+			action === "dismiss"
+				? { action, revision }
+				: { action, decision: "keep_all" as const, revision };
+		const pending = answerReviewItem(paused(ctx, hold), id, answer, actor);
+		await hold.reached;
+		try {
+			await deletePerson(ctx, ana.id, { deleteCards: true }, actor);
+		} finally {
+			hold.release();
+		}
+		await expect(pending).rejects.toMatchObject({
+			code: "conflict",
+			details: { reason: "review_changed" },
+		});
+		await expect(getReviewRow(db, id)).rejects.toMatchObject({ code: "not_found" });
+	},
+);
+
+it("reports review_changed when the card disappears during a guarded dismissal", async () => {
+	const { ctx, db, at, ana } = await setup();
+	const cardId = (await createCard(ctx, { front: await renderTestCard() })).id;
+	const id = await openReviewItem(db, at, {
+		kind: "duplicate_person",
+		cardId,
+		subjectKey: key.duplicateCard(cardId),
+		payload: {
+			scope: "card",
+			candidates: [{ personId: ana.id, reasons: ["email"], faceSimilarity: null, score: 1 }],
+		},
+	});
+	expect.assert(id);
+	const { revision } = toReviewItem(await getReviewRow(db, id));
+	const hold = reading(id);
+	const pending = answerReviewItem(paused(ctx, hold), id, { action: "dismiss", revision }, actor);
+	await hold.reached;
+	try {
+		await deleteCard(ctx, cardId, actor);
+	} finally {
+		hold.release();
+	}
+	await expect(pending).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "review_changed" },
+	});
+	expect((await listReviewWithContext(db, { status: "open", limit: 10 })).items).toEqual([]);
+});
+
 it("a title answer cannot change the role returned by undo", async () => {
 	const { ctx, db, id, merge, undo } = await titleQuestion();
+	const before = await db.selectFrom("identity_title").selectAll().orderBy("id").execute();
 	await merge();
 	await raceAnswer(ctx, id, { action: "title_history", decision: "card_is_newer" }, undo);
-	expect(await db.selectFrom("identity_title").select("is_current").execute()).toEqual([
-		{ is_current: 1 },
-	]);
+	expect(await db.selectFrom("identity_title").selectAll().orderBy("id").execute()).toEqual(before);
 });
 
 async function roleQuestion() {
@@ -442,7 +544,7 @@ describe.runIf(TEST_DIALECT === "postgres")(
 				await outsideDismissal(
 					ctx,
 					id,
-					reading(operation === "move" ? "face_match" : id),
+					operation === "move" ? moving(ana.id) : reading(id),
 					operation === "move" ? merge : undo,
 				);
 			},
@@ -462,7 +564,7 @@ describe.runIf(TEST_DIALECT === "postgres")(
 				},
 			});
 			expect.assert(id);
-			await outsideDismissal(ctx, id, reading("face_match"), (context) =>
+			await outsideDismissal(ctx, id, moving(ana.id), (context) =>
 				answerReviewItem(context, id, { action: "merge", keepPersonId: ben.id }, actor),
 			);
 		});

@@ -1,5 +1,6 @@
 import { createWriteStream } from "node:fs";
 import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { runDuplicateScan } from "../../../test/helpers/duplicate-scan.ts";
 import { signedInApp } from "../../../test/helpers/http.ts";
@@ -11,16 +12,21 @@ import {
 	TEST_DIALECT,
 	type TestRuntime,
 } from "../../../test/helpers/runtime.ts";
-import { Hold, readsTable } from "../../../test/helpers/staging.ts";
+import { Hold, readsTable, writesColumn } from "../../../test/helpers/staging.ts";
+import { newId } from "../../shared/ids.ts";
 import { personDetailSchema } from "../../shared/model.ts";
 import { reviewSubject as key, reviewPayloadSchemas } from "../../shared/review.ts";
 import { reviewAnswerResultSchema, reviewListSchema } from "../../shared/review-answer.ts";
 import { createApiToken } from "../auth/tokens.ts";
 import { restoreBackup } from "../backup/index.ts";
+import { createRuntime } from "../bootstrap.ts";
 import type { AppContext } from "../context.ts";
 import type { ReviewItemTable } from "../db/schema.ts";
-import { schemaVersion, writeInstallationBackup } from "./backup.ts";
+import { writeTransaction } from "../db/util.ts";
+import { createLogger } from "../log.ts";
+import { restoreInstallationBackup, schemaVersion, writeInstallationBackup } from "./backup.ts";
 import { currentMerge } from "./changelog.ts";
+import { getDashboard } from "./dashboard.ts";
 import { archivePerson, deletePerson } from "./lifecycle.ts";
 import { mergePeople, undoMergePeople } from "./merge.ts";
 import type { PersonMergeRecord } from "./merge-record.ts";
@@ -770,7 +776,273 @@ for (const reverse of [false, true]) {
 	}
 }
 
-it("a read token repairs a legacy chain once without audit noise", async () => {
+it("a read-only token leaves the stored orphan open and the owner repairs it", async () => {
+	const orphan = await legacy(await pair(await add("Ana"), newId()));
+	const client = await signedInApp(runtime);
+	const { token } = await createApiToken(ctx.db, at, { name: "reader", scope: "read" });
+	const log = await history();
+	const res = await client.anonymous("/api/review", {
+		headers: { Authorization: `Bearer ${token}` },
+	});
+	expect(res.status).toBe(200);
+	const page = reviewListSchema.parse(await res.json());
+	expect(page).toMatchObject({
+		items: [],
+		people: {},
+		nextCursor: null,
+		counts: { duplicate_person: 0 },
+	});
+	expect(await reviews()).toEqual([orphan]);
+	expect(await history()).toEqual(log);
+
+	const owner = await client.request("/api/review");
+	expect(owner.status).toBe(200);
+	expect(await owner.json()).toEqual(page);
+	expect(await reviews()).toMatchObject([
+		{
+			id: orphan.id,
+			status: "dismissed",
+			resolution_json: JSON.stringify({ reason: "person_gone" }),
+		},
+	]);
+	expect(await history()).toEqual(log);
+});
+
+it("a repair leaves answered pairs as they were answered, for a reader's counts and in what the owner stores", async () => {
+	const ana = await add("Ana");
+	const ben = await add("Ben");
+	const cal = await add("Cal");
+	const dee = await add("Dee");
+	const open = await pair(ana, await add("Eve"));
+	const lost = await pair(ana, cal);
+	const loser = await pair(ben, cal);
+	// Ben joins Ana, so Ben's question about Cal gives way to Ana's.
+	await mergePeople(ctx, ana, ben, "owner");
+	const joined = await pair(ana, dee);
+	await answerReviewItem(ctx, joined.id, { action: "merge", keepPersonId: ana }, "owner");
+	// An earlier version deleted Cal and left both of Ana's questions about Cal behind. It also
+	// kept no record of the two contacts an answered question first named.
+	await ctx.db.deleteFrom("person").where("id", "=", cal).execute();
+	const displaced = await getReviewRow(ctx.db, loser.id);
+	expect(displaced).toMatchObject({ status: "dismissed", resolution_json: expect.any(String) });
+	const answered = await legacy(await getReviewRow(ctx.db, joined.id));
+	expect(answered.status).toBe("resolved");
+	const stored = await reviews();
+
+	const shown = { items: [{ id: open.id }], counts: { duplicate_person: 1 } };
+	expect(
+		await listReviewWithContext(ctx.db, { status: "open", limit: 50 }, ctx.now, "read"),
+	).toMatchObject(shown);
+	expect(await reviews()).toEqual(stored);
+
+	expect(await list()).toMatchObject(shown);
+	expect(await getReviewRow(ctx.db, lost.id)).toMatchObject({
+		status: "dismissed",
+		resolution_json: JSON.stringify({ reason: "person_gone" }),
+	});
+	expect(await getReviewRow(ctx.db, loser.id)).toEqual(displaced);
+	const repaired = await getReviewRow(ctx.db, joined.id);
+	expect(repaired).toEqual({ ...answered, payload_json: expect.any(String) });
+	expect(reviewPayload(repaired, "duplicate_person")).toMatchObject({
+		originalPersonIds: [ana, dee],
+	});
+});
+
+it("dashboard and paged reads agree across missing, redirected and colliding pairs", async () => {
+	const { ana, ben, cal, row } = await redirectedPair();
+	const original = await pair(ben, cal);
+	const orphan = await pair(ben, newId());
+	const otherOrphan = await pair(cal, newId());
+	const latest = await pair(await add("Dee"), ana);
+	const before = await reviews();
+	const client = await signedInApp(runtime);
+	const { token } = await createApiToken(ctx.db, at, { name: "reader", scope: "read" });
+	const read = async (path: string) => {
+		const res = await client.anonymous(path, { headers: { Authorization: `Bearer ${token}` } });
+		expect(res.status).toBe(200);
+		return res.json();
+	};
+	for (const dashboard of [
+		await read("/api/dashboard"),
+		await (await client.request("/api/dashboard")).json(),
+	]) {
+		expect(dashboard).toMatchObject({ review: { total: 2, byKind: { duplicate_person: 2 } } });
+	}
+	const url = "/api/review?kind=duplicate_person&limit=1";
+	const first = reviewListSchema.parse(await read(url));
+	expect(first).toMatchObject({
+		items: [{ id: latest.id, payload: { personIds: [latest.person_id, ben] } }],
+		nextCursor: latest.id,
+		counts: { duplicate_person: 2 },
+	});
+	expect(Object.keys(first.people).sort()).toEqual([ben, latest.person_id].sort());
+	const second = await read(`${url}&cursor=${latest.id}`);
+	expect(second).toMatchObject({
+		items: [{ id: original.id }],
+		nextCursor: null,
+		counts: { duplicate_person: 2 },
+	});
+	expect(await read("/api/review?kind=tag_suggestion")).toMatchObject({
+		items: [],
+		counts: { duplicate_person: 2 },
+	});
+	const closed = await read("/api/review?status=dismissed");
+	expect(closed).toMatchObject({
+		items: [{ id: otherOrphan.id }, { id: orphan.id }, { id: row.id }],
+		counts: { duplicate_person: 2 },
+	});
+	expect(await reviews()).toEqual(before);
+	expect(await (await client.request(url)).json()).toEqual(first);
+	expect(await (await client.request(`${url}&cursor=${latest.id}`)).json()).toEqual(second);
+	expect(await (await client.request("/api/review?status=dismissed")).json()).toEqual(closed);
+});
+
+it("startup repairs stored pairs before the first request without changing the log", async () => {
+	const { ben, cal, row } = await redirectedPair();
+	const orphan = await pair(ben, newId());
+	const log = await history();
+	// The doctor command opens the records to inspect them and changes nothing.
+	const stored = await reviews();
+	const doctor = await createRuntime(runtime.config, {
+		...runtime.storage,
+		inspectSearchKeys: true,
+	});
+	await doctor.close();
+	expect(await reviews()).toEqual(stored);
+	runtime = await runtime.reopen();
+	ctx = runtime.ctx;
+	expect(reviewPayload(await getReviewRow(ctx.db, row.id), "duplicate_person")).toMatchObject({
+		personIds: [ben, cal],
+	});
+	expect((await getReviewRow(ctx.db, orphan.id)).status).toBe("dismissed");
+	expect(await history()).toEqual(log);
+});
+
+// On Postgres every start waits for the writer, because its migration check does.
+it.runIf(TEST_DIALECT === "sqlite")(
+	"a start with nothing to repair does not wait for another process that is writing",
+	async ({ onTestFinished }) => {
+		await pair(await add("Ana"), await add("Ben"));
+		const other = await openSecondDatabase(runtime.dataDir);
+		onTestFinished(() => other.close());
+		const lines: string[] = [];
+		await writeTransaction(other.db, async () => {
+			const start = createRuntime(runtime.config, {
+				...runtime.storage,
+				log: createLogger("warn", (line) => lines.push(line)),
+			});
+			onTestFinished(async () => (await start).close());
+			// Longer than a start takes, shorter than the wait for the writer.
+			expect(await Promise.race([start, delay(4_000, null, { ref: false })])).not.toBeNull();
+		});
+		expect(lines).toEqual([]);
+	},
+);
+
+it("pairs that cannot be planned stop neither startup, a restore, the dashboard nor other questions", async ({
+	onTestFinished,
+}) => {
+	const ann = await add("Ann");
+	const ben = await add("Ben");
+	const cal = await add("Cal");
+	await pair(ann, cal);
+	const tags = await openReviewItem(ctx.db, at, {
+		kind: "tag_suggestion",
+		subjectKey: key.tagSuggestion(cal),
+		personId: cal,
+		payload: { tags: [{ name: "登山", category: "custom" }] },
+	});
+	// No version writes two merged contacts that point at each other. A damaged file can hold them.
+	for (const [id, target] of [
+		[ann, ben],
+		[ben, ann],
+	] as const) {
+		await ctx.db
+			.updateTable("person")
+			.set({ status: "merged", merged_into: target })
+			.where("id", "=", id)
+			.execute();
+	}
+	const stored = await reviews();
+	const log = await history();
+	const lines: string[] = [];
+	const overrides = {
+		now: () => new Date(at),
+		log: createLogger("warn", (line) => lines.push(line)),
+	};
+	const warnings = () =>
+		lines
+			.splice(0)
+			.map((line) => JSON.parse(line))
+			.filter((line) => line.message === "could not repair duplicate questions");
+	const warning = { level: "warn", error: { name: "AppError", message: "Person merge cycle" } };
+
+	await runtime.close();
+	runtime = await createTestRuntime({}, overrides, runtime.dataDir);
+	ctx = runtime.ctx;
+	expect(warnings()).toMatchObject([warning]);
+
+	// The list that shows the pairs reports the fault, to a reader and to the owner alike.
+	const cycle = { code: "bad_request", message: "Person merge cycle" };
+	await expect(list()).rejects.toMatchObject(cycle);
+	await expect(
+		listReviewWithContext(
+			ctx.db,
+			{ status: "open", limit: 50, kind: "duplicate_person" },
+			ctx.now,
+			"read",
+		),
+	).rejects.toMatchObject(cycle);
+	// Every other list and the dashboard count the pair as it is stored.
+	const counts = { duplicate_person: 1, tag_suggestion: 1 };
+	for (const scope of ["read", "write"] as const) {
+		expect(
+			await listReviewWithContext(
+				ctx.db,
+				{ status: "open", limit: 50, kind: "tag_suggestion" },
+				ctx.now,
+				scope,
+			),
+		).toMatchObject({ items: [{ id: tags }], counts });
+	}
+	expect((await getDashboard(ctx)).review).toMatchObject({ total: 2, byKind: counts });
+	expect(await reviews()).toEqual(stored);
+	expect(await history()).toEqual(log);
+
+	const path = resolve(runtime.dataDir, "cycle.zip");
+	await writeInstallationBackup(ctx, createWriteStream(path));
+	const fresh = await createTestRuntime({}, overrides);
+	onTestFinished(() => fresh.dispose());
+	await restoreInstallationBackup(fresh.ctx, path);
+	expect(warnings()).toMatchObject([warning]);
+	expect(await fresh.ctx.db.selectFrom("review_item").selectAll().orderBy("id").execute()).toEqual(
+		stored,
+	);
+});
+
+it("concurrent GETs repair once and clean reads do not update review_item", async () => {
+	await legacy(await pair(await add("Ana"), await add("Ben")));
+	const log = await history();
+	let updates = 0;
+	const track = new Hold((node) => {
+		if (writesColumn("review_item", "payload_json")(node)) updates++;
+		return false;
+	});
+	const db = ctx.db.withPlugin(track);
+	const [first, second] = await Promise.all([list(db), list(db)]);
+	expect(first).toEqual(second);
+	expect(updates).toBe(1);
+	await list(db);
+	await list(db);
+	expect(updates).toBe(1);
+	expect(await history()).toEqual(log);
+	// A list of another kind only counts the pairs, and clean pairs need no plan.
+	await listReviewWithContext(db, { status: "open", limit: 50, kind: "tag_suggestion" }, () => {
+		throw new Error("Clean pairs should not be planned");
+	});
+});
+
+it("a read token previews a legacy chain and a write token repairs it without audit noise", async () => {
 	const a = await add("Ana"),
 		b = await add("Ben"),
 		c = await add("Cal"),
@@ -790,9 +1062,17 @@ it("a read token repairs a legacy chain once without audit noise", async () => {
 		return reviewListSchema.parse(await res.json());
 	};
 	const old = await history();
+	const before = await reviews();
 	const page = await read();
 	expect(page.items[0]?.payload.personIds).toEqual([d, c]);
+	expect(await reviews()).toEqual(before);
+	const writer = await createApiToken(ctx.db, at, { name: "writer", scope: "write" });
+	const saved = await client.anonymous("/api/review", {
+		headers: { Authorization: `Bearer ${writer.token}` },
+	});
+	expect(await saved.json()).toEqual(page);
 	const repaired = await reviews();
+	expect(repaired).not.toEqual(before);
 	expect(await read()).toEqual(page);
 	expect(await reviews()).toEqual(repaired);
 	expect(await history()).toEqual(old);
@@ -803,7 +1083,7 @@ it("a read token repairs a legacy chain once without audit noise", async () => {
 	expect((await list()).items).toHaveLength(0);
 });
 
-it("a modern pair with a stored redirect can be answered after reload", async ({
+it("restore repairs a modern pair with a stored redirect before reload", async ({
 	onTestFinished,
 }) => {
 	const a = await add("Ana"),
@@ -811,12 +1091,17 @@ it("a modern pair with a stored redirect can be answered after reload", async ({
 		c = await add("Cal");
 	await mergePeople(ctx, b, a, "owner");
 	const { id } = await pair(c, a);
+	const orphan = await legacy(await pair(c, newId()));
 	const path = resolve(runtime.dataDir, "redirect.zip");
 	await writeInstallationBackup(ctx, createWriteStream(path));
 	const fresh = await createTestRuntime();
 	onTestFinished(() => fresh.dispose());
 	ctx = fresh.ctx;
-	await restoreBackup(ctx, path, { schemaVersion: schemaVersion(ctx.dialect) });
+	await restoreInstallationBackup(ctx, path);
+	expect(reviewPayload(await getReviewRow(ctx.db, id), "duplicate_person")).toMatchObject({
+		personIds: [c, b],
+	});
+	expect((await getReviewRow(ctx.db, orphan.id)).status).toBe("dismissed");
 	await expect(
 		answerReviewItem(ctx, id, { action: "dismiss", personIds: [c, a] }, "owner"),
 	).rejects.toMatchObject({ status: 409 });

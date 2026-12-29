@@ -79,12 +79,17 @@ export type TagSuggestionPayload = z.infer<typeof tagSuggestionPayloadSchema>;
 const titleHistoryPayloadSchema = z.object({
 	/** Ordered with change-log IDs, even when a refreshed question retains its ID. */
 	revision: z.string().optional(),
+	/** Private origins, independent of the role and title IDs remapped by merges. */
+	blockIdentityId: z.string().optional(),
+	otherCardId: z.string().optional(),
 	identityId: z.string(),
 	organization: bilingualSchema,
 	/** Set when the card prints a different department from the stored one. */
 	department: z.object({ stored: bilingualSchema, card: bilingualSchema }).nullable(),
 	/** Stored current titles that the card does not print. */
-	notOnCard: z.array(z.object({ id: z.string(), title: bilingualSchema })),
+	notOnCard: z.array(
+		z.object({ id: z.string(), title: bilingualSchema, sourceId: z.string().optional() }),
+	),
 	/** Titles this card added. */
 	added: z.array(z.object({ id: z.string(), title: bilingualSchema })),
 	cardReceivedDate: z.string().nullable(),

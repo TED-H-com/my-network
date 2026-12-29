@@ -1,13 +1,21 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
-import { cardSummarySchema, dashboardSchema, photoResultSchema } from "../../src/shared/api.ts";
+import { openSqlite } from "../../src/server/db/connect.ts";
+import { tagRow } from "../../src/server/domain/tags.ts";
+import {
+	cardSummarySchema,
+	dashboardSchema,
+	photoResultSchema,
+	tagListSchema,
+} from "../../src/shared/api.ts";
 import { confirmResultSchema } from "../../src/shared/confirm.ts";
 import { editFromDetail } from "../../src/shared/edit.ts";
-import { personDetailSchema } from "../../src/shared/model.ts";
+import { personDetailSchema, tagSchema } from "../../src/shared/model.ts";
 import { cardContact, draft, draftIdentity, relationship } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
-import { identity, person, wangDaming } from "../helpers/people.ts";
+import { insertLegacyTag } from "../helpers/legacy-tags.ts";
+import { identity, person, personWithTags, wangDaming } from "../helpers/people.ts";
 import { withSqliteWriter } from "../helpers/sqlite.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
 import { holdReply } from "./support/holdReply.ts";
@@ -42,6 +50,427 @@ async function seed(installation: Installation, local: string, isSelf = false) {
 	});
 	expect(response.ok(), await response.text()).toBeTruthy();
 	return personDetailSchema.parse(await response.json());
+}
+
+for (const language of ["zh-TW", "en"] as const) {
+	test(`the editor saves removals from 201 legacy tags before adding a new one in ${language}`, async ({
+		page,
+		installation: { api, dataDir },
+	}) => {
+		const en = language === "en";
+		if (en) await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+		const created = await api.post("/api/people", {
+			data: { edit: personWithTags("Ana", 200), baseUpdatedAt: null },
+		});
+		const { id } = personDetailSchema.parse(await created.json());
+		const store = openSqlite(join(dataDir, "my-network.db"));
+		try {
+			await insertLegacyTag(store.db, id);
+		} finally {
+			await store.close();
+		}
+		const path = `/people/${id}`;
+		const tags = async () =>
+			personDetailSchema.parse(await (await api.get(`/api${path}`)).json()).tags;
+		const add = en ? "Add tag" : "加入標籤";
+		const save = button(page, en ? "Save" : "儲存");
+		const remove = (i: number) => button(page, `${en ? "Remove" : "移除"} Group ${i}`);
+		await page.goto(`${path}/edit`);
+		await expect(
+			page.getByText(en ? "Remove 2 tags to add a new one." : "再移除 2 個標籤就能加入新標籤。"),
+		).toBeVisible();
+		await expect(save).toBeEnabled();
+		await expect(button(page, add)).toBeDisabled();
+		await layout(page);
+		await remove(201).click();
+		await expect(
+			page.getByRole("status").filter({
+				hasText: en ? "Remove 1 tag to add a new one." : "再移除 1 個標籤就能加入新標籤。",
+			}),
+		).toBeVisible();
+		await expect(button(page, add)).toBeDisabled();
+		await remove(1).click();
+		await expect(button(page, add)).toBeEnabled();
+		expect(await tags()).toHaveLength(201);
+		await save.click();
+		await expect(page).toHaveURL(path);
+		const reduced = await tags();
+		expect(reduced).toHaveLength(199);
+		expect(reduced.some((tag) => ["Group 1", "Group 201"].includes(tag.name))).toBe(false);
+
+		await page.goto(`${path}/edit`);
+		await button(page, add).click();
+		const dialog = page.getByRole("dialog");
+		await dialog.getByLabel(en ? "Tag name" : "標籤名稱").fill("Optics");
+		await button(dialog, add).click();
+		await expect(button(page, add)).toBeDisabled();
+		await save.click();
+		await expect(page).toHaveURL(path);
+		const saved = await tags();
+		expect(saved).toHaveLength(200);
+		expect(saved).toEqual(
+			expect.arrayContaining([...reduced, expect.objectContaining({ name: "Optics" })]),
+		);
+		await layout(page);
+
+		// On the contact page, removing a tag takes effect as soon as it is confirmed.
+		const optics = button(page, en ? "Remove Optics" : "移除 Optics");
+		const limit = page.getByText(
+			en ? "Remove 1 tag to add a new one." : "再移除 1 個標籤就能加入新標籤。",
+			{ exact: true },
+		);
+		await expect(optics).toBeEnabled();
+		await expect(limit).toHaveRole("status");
+		await expect(limit).toBeVisible();
+		await expect(button(page, add)).toBeDisabled();
+		await optics.click();
+		const removal = page.waitForResponse("**/api/tags/bulk");
+		await button(dialog, en ? "Confirm" : "確認").click();
+		expect((await removal).ok()).toBe(true);
+		await expect(optics).toHaveCount(0);
+		await expect(button(page, add)).toBeEnabled();
+		await expect(limit).toHaveCount(0);
+		expect(await tags()).toHaveLength(199);
+	});
+}
+
+async function tagEditor(page: Page, { api }: Installation, count: number, en = true) {
+	if (en) await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+	const created = await api.post("/api/people", {
+		data: { edit: personWithTags("Ana", count), baseUpdatedAt: null },
+	});
+	const person = personDetailSchema.parse(await created.json());
+	const path = `/people/${person.id}`;
+	await page.goto(`${path}/edit`);
+	const add = button(page, en ? "Add tag" : "加入標籤");
+	await expect(add).toBeVisible();
+	const dialog = page.getByRole("dialog");
+	const list = dialog.getByLabel(en ? "Choose tag" : "選擇標籤", { exact: true });
+	const option = (name: string) => list.getByRole("option", { name, exact: true });
+	const submit = button(dialog, en ? "Add tag" : "加入標籤");
+	const save = button(page, en ? "Save" : "儲存");
+	const read = async () => personDetailSchema.parse(await (await api.get(`/api${path}`)).json());
+	return {
+		add,
+		option,
+		submit,
+		dialog,
+		path,
+		save,
+		read,
+		remove: (name: string) => button(page, `${en ? "Remove" : "移除"} ${name}`),
+		async type(name: string) {
+			await add.click();
+			const input = dialog.getByLabel(en ? "Tag name" : "標籤名稱");
+			await expect(input).toHaveAccessibleDescription("");
+			await input.fill(name);
+			return input;
+		},
+		async pick(id: string, label?: string) {
+			await add.click();
+			if (label) await expect(option(label)).toHaveCount(1);
+			await list.selectOption(id);
+			await submit.click();
+		},
+		async finish() {
+			await save.click();
+			await expect(page).toHaveURL(path);
+			return read();
+		},
+	};
+}
+
+test("keyboard removal focuses the next chip at capacity", async ({ page, installation }) => {
+	const { remove, add } = await tagEditor(page, installation, 200);
+	const next = await page
+		.getByRole("button", { name: /^Remove Group / })
+		.nth(1)
+		.getAttribute("aria-label");
+	await remove("Group 1").press("Enter");
+	await expect(remove("Group 1")).toHaveCount(0);
+	await expect(add).toBeEnabled();
+	await expect(button(page, String(next))).toBeFocused();
+});
+
+test("removing the final chip focuses the previous chip, Add or the offline heading", async ({
+	page,
+	installation,
+}) => {
+	const { remove, add, type, submit } = await tagEditor(page, installation, 2);
+	await remove("Group 2").press("Enter");
+	await expect(remove("Group 1")).toBeFocused();
+	await remove("Group 1").press("Enter");
+	await expect(add).toBeFocused();
+	await type("Optics");
+	await submit.press("Enter");
+	await expect(add).toBeFocused();
+	await page.context().setOffline(true);
+	await expect(add).toBeDisabled();
+	await remove("Optics").press("Enter");
+	await expect(page.getByRole("heading", { name: "Tags", exact: true })).toBeFocused();
+});
+
+test("adding the last tag focuses its remove button in category order", async ({
+	page,
+	installation,
+}) => {
+	const { add, remove, type, dialog, submit } = await tagEditor(page, installation, 199);
+	await type("Optics");
+	await dialog.locator("select").last().selectOption("industry");
+	await submit.press("Enter");
+	await expect(remove("Optics")).toBeFocused();
+	await expect(add).toBeDisabled();
+});
+
+test("a folded duplicate does not consume the last slot", async ({ page, installation }) => {
+	const { add, type, submit, finish } = await tagEditor(page, installation, 199);
+	await type("GROUP 1");
+	await expect(submit).toBeDisabled();
+	await page.keyboard.press("Escape");
+	await expect(add).toBeEnabled();
+	await expect(page.getByText("Remove 1 tag to add a new one.")).toHaveCount(0);
+	expect((await finish()).tags).toHaveLength(199);
+});
+
+test("checks the vocabulary before staging a name and follows a selected ID across a rename", async ({
+	page,
+	installation,
+}) => {
+	const { api } = installation;
+	const base = { name: "Optics", category: "custom" };
+	const { id } = tagSchema.parse(await (await api.post("/api/tags", { data: base })).json());
+	const { type, submit, dialog } = await tagEditor(page, installation, 0);
+	let release!: () => void;
+	const wait = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route("**/api/tags", async (route) => {
+		await wait;
+		await route.continue();
+	});
+	await type("Optics");
+	try {
+		await expect(submit).toBeDisabled();
+	} finally {
+		release();
+	}
+	const list = dialog.getByLabel("Choose tag");
+	await list.selectOption(id);
+	await submit.click();
+	expect(
+		(await api.put(`/api/tags/${id}`, { data: { ...base, name: "Photonics", base } })).ok(),
+	).toBe(true);
+	await type("Photonics");
+	await expect(list.locator("option", { hasText: "Photonics" })).toHaveCount(1);
+	await expect(submit).toBeDisabled();
+});
+
+test("typed tags match staged spellings within their own category", async ({
+	page,
+	installation,
+}) => {
+	const { type, submit, dialog, finish } = await tagEditor(page, installation, 0);
+	await type("Optics");
+	await submit.click();
+	await type("ＯＰＴ-ＩＣＳ");
+	await expect(submit).toBeDisabled();
+	await dialog.locator("select").last().selectOption("industry");
+	await expect(submit).toBeEnabled();
+	await submit.click();
+	expect((await finish()).tags).toHaveLength(2);
+});
+
+test("a typed spelling prefers an exact legacy ID then the oldest, even if it is listed last", async ({
+	page,
+	installation,
+}) => {
+	const { api, dataDir } = installation;
+	const original = { name: "Optics", category: "custom" as const };
+	const older = tagSchema.parse(await (await api.post("/api/tags", { data: original })).json());
+	const newer = tagRow(new Date().toISOString(), { ...original, name: "OPTICS" });
+	newer.name_key += `\n${newer.id}`;
+	const store = openSqlite(join(dataDir, "my-network.db"));
+	try {
+		await store.db.insertInto("tag").values(newer).execute();
+	} finally {
+		await store.close();
+	}
+	const other = personWithTags("Bo", 0);
+	other.tags.push({ name: newer.name, category: newer.category, source: "user" });
+	const saved = personDetailSchema.parse(
+		await (await api.post("/api/people", { data: { edit: other, baseUpdatedAt: null } })).json(),
+	);
+	expect(saved.tags[0]?.id).toBe(newer.id);
+	const { pick, type, submit, finish } = await tagEditor(page, installation, 0);
+	await pick(older.id);
+	const input = await type("op-tics");
+	await expect(submit).toBeDisabled();
+	await input.fill(newer.name);
+	await expect(submit).toBeEnabled();
+	await submit.click();
+	expect((await finish()).tags.map((tag) => tag.id).sort()).toEqual([older.id, newer.id]);
+});
+
+test("typing an existing name keeps name-based creation after a rename", async ({
+	page,
+	installation,
+}) => {
+	const { api } = installation;
+	const base = { name: "Optics", category: "custom" };
+	const { id } = tagSchema.parse(await (await api.post("/api/tags", { data: base })).json());
+	const { type, submit, finish } = await tagEditor(page, installation, 0);
+	await type(base.name);
+	await submit.click();
+	expect(
+		(await api.put(`/api/tags/${id}`, { data: { ...base, name: "Photonics", base } })).ok(),
+	).toBe(true);
+	const saved = await finish();
+	expect(saved.tags).toMatchObject([base]);
+	expect(saved.tags[0]?.id).not.toBe(id);
+});
+
+test("a tag limit refusal leaves Save available for a reduction", async ({
+	page,
+	installation,
+}) => {
+	const { api, dataDir } = installation;
+	const created = await api.post("/api/people", {
+		data: { edit: personWithTags("Ana", 200), baseUpdatedAt: null },
+	});
+	const person = personDetailSchema.parse(await created.json());
+	const store = openSqlite(join(dataDir, "my-network.db"));
+	const path = `/people/${person.id}`;
+	try {
+		await insertLegacyTag(store.db, person.id);
+		await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+		await page.goto(`${path}/edit`);
+		await expect(button(page, "Remove Group 201")).toBeVisible();
+		// Simulate a historical link disappearing without advancing the contact version.
+		await store.db
+			.deleteFrom("person_tag")
+			.where("person_id", "=", person.id)
+			.where("tag_id", "=", person.tags[0]?.id ?? "")
+			.execute();
+	} finally {
+		await store.close();
+	}
+	const save = button(page, "Save");
+	await save.click();
+	await expect(
+		page.getByText("Nothing was saved. One contact would exceed the limit of 200 tags."),
+	).toBeVisible();
+	await expect(save).toBeEnabled();
+	await button(page, "Remove Group 201").click();
+	await save.click();
+	await expect(page).toHaveURL(path);
+});
+
+for (const language of ["zh-TW", "en"] as const) {
+	test(`the contact picker rejects a symbol-only name and preserves other edits in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		const en = language === "en";
+		const { type, submit, finish, remove } = await tagEditor(page, installation, 199, en);
+		await page.getByLabel(en ? "Nickname" : "暱稱").fill("Annie");
+		const field = await type("★");
+		await expect(field).toHaveAccessibleDescription(
+			en
+				? "A tag name cannot contain only symbols or punctuation."
+				: "標籤名稱不能只有符號或標點。",
+		);
+		await expect(submit).toBeDisabled();
+		await page.keyboard.press("Escape");
+		await expect(remove("★")).toHaveCount(0);
+		expect((await finish()).nickname).toBe("Annie");
+	});
+
+	test(`saving a selected tag after a rename or deletion keeps the draft in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		const en = language === "en";
+		const { api } = installation;
+		const base = { name: "Optics", category: "custom" };
+		const { id } = tagSchema.parse(await (await api.post("/api/tags", { data: base })).json());
+		const gone = tagSchema.parse(
+			await (await api.post("/api/tags", { data: { ...base, name: "Lab" } })).json(),
+		);
+		// Only the refusal can refresh the vocabulary, even on a slow run.
+		await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+		await page.clock.setFixedTime(new Date());
+		// Leave a slot free to reopen the picker after each refusal.
+		const initial = 198;
+		const { pick, path, remove, read, save, finish, add, dialog, option } = await tagEditor(
+			page,
+			installation,
+			initial,
+			en,
+		);
+		const optics = en ? "Custom · Optics" : "自訂 · Optics";
+		const lab = en ? "Custom · Lab" : "自訂 · Lab";
+		async function checkPicker(hasLab: boolean) {
+			await add.click();
+			await expect(option(en ? "Industry · Photonics" : "產業 · Photonics")).toHaveCount(1);
+			await expect(option(optics)).toHaveCount(0);
+			await expect(option(lab)).toHaveCount(hasLab ? 1 : 0);
+			await page.keyboard.press("Escape");
+			await expect(dialog).toHaveCount(0);
+		}
+		const nickname = page.getByLabel(en ? "Nickname" : "暱稱");
+		await nickname.fill("Annie");
+		await remove("Group 1").click();
+		await pick(id, optics);
+		await pick(gone.id, lab);
+		await expect(remove(base.name)).toBeVisible();
+		await expect(remove("Lab")).toBeVisible();
+		expect(
+			(
+				await api.put(`/api/tags/${id}`, {
+					data: { name: "Photonics", category: "industry", base },
+				})
+			).ok(),
+		).toBe(true);
+		async function refuse() {
+			const response = page.waitForResponse(
+				(r) => r.url().endsWith(`/api${path}`) && r.request().method() === "PUT",
+			);
+			await save.click();
+			expect((await response).status()).toBe(409);
+			await expect(nickname).toHaveValue("Annie");
+			await expect(remove("Group 1")).toHaveCount(0);
+			const person = await read();
+			expect(person.nickname).toBe("");
+			expect(person.tags).toHaveLength(initial);
+			expect(person.tags.some((t) => t.id === id || t.name === base.name)).toBe(false);
+		}
+		await refuse();
+		await expect(
+			page.getByText(
+				en ? /Optics.*Photonics.*Industry.*save again/ : /Optics.*Photonics.*產業.*儲存/,
+			),
+		).toBeVisible();
+		await expect(remove("Optics")).toHaveCount(0);
+		await expect(remove("Photonics")).toBeVisible();
+		await expect(remove("Lab")).toBeVisible();
+		await layout(page);
+		await checkPicker(true);
+
+		expect((await api.delete(`/api/tags/${gone.id}`)).ok()).toBe(true);
+		await refuse();
+		await expect(page.getByText(en ? /Lab.*deleted.*save again/ : /Lab.*刪除.*儲存/)).toBeVisible();
+		await expect(remove("Lab")).toHaveCount(0);
+		await checkPicker(false);
+		const saved = await finish();
+		expect(saved.nickname).toBe("Annie");
+		expect(saved.tags).toHaveLength(initial);
+		expect(saved.tags.find((t) => t.id === id)).toMatchObject({
+			name: "Photonics",
+			category: "industry",
+		});
+		const vocabulary = tagListSchema.parse(await (await api.get("/api/tags")).json()).items;
+		expect(vocabulary.some((tag) => tag.name === "Optics" || tag.name === "Lab")).toBe(false);
+	});
 }
 
 test("typing leaves unrelated role fields untouched and keeps the caret", async ({
@@ -322,6 +751,10 @@ test("a stale contact keeps its typed nickname without recreating a deleted tag"
 	const saved = personDetailSchema.parse(await (await api.get(`/api${path}`)).json());
 	expect(saved.tags.some((t) => t.name === tag.name)).toBe(false);
 	expect(saved.nickname).toBe(owner.nickname);
+	// Reloading a different version is not a request to move focus to the tag controls.
+	await button(page, "重新載入最新版本").click();
+	await expect(button(page, "移除 半導體")).toHaveCount(0);
+	await expect(button(page, "加入標籤")).not.toBeFocused();
 });
 
 test("a live edit never clobbers the local draft, tags and follow-up can be changed", async ({
@@ -589,10 +1022,59 @@ test("keyword search, filter chips, selection, bulk tagging and canceling a bill
 	await layout(page);
 });
 
-async function selectContacts(list: Locator, phone: boolean, names: string[]) {
-	if (phone) await button(list, "批次操作").click();
-	for (const name of names) await list.getByRole("checkbox", { name: `選取 ${name}` }).check();
-	await expect(list.getByText(`已選取 ${names.length} 人`)).toBeVisible();
+async function selectContacts(list: Locator, phone: boolean, names: string[], en = false) {
+	if (phone) await button(list, en ? "Bulk actions" : "批次操作").click();
+	for (const name of names) {
+		await list
+			.getByRole("checkbox", { name: `${en ? "Select" : "選取"} ${name}`, exact: true })
+			.check();
+	}
+	const selected = en ? `${names.length} selected` : `已選取 ${names.length} 人`;
+	await expect(list.getByText(selected, { exact: true })).toBeVisible();
+}
+
+for (const language of ["zh-TW", "en"] as const) {
+	test(`bulk tag removal confirms the tag and affects only the three selected contacts in ${language}`, async ({
+		page,
+		installation: { api },
+	}, info) => {
+		const en = language === "en";
+		if (en) await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+		const names = ["Ana", "Bo", "Cam"];
+		const contacts = [];
+		for (const name of [...names, "Dan"]) {
+			const created = await api.post("/api/people", {
+				data: { edit: personWithTags(name, 1), baseUpdatedAt: null },
+			});
+			contacts.push(personDetailSchema.parse(await created.json()));
+		}
+		await page.goto("/people");
+		const list = page.getByRole("region", { name: en ? "Contacts" : "聯絡人", exact: true });
+		const tags = list.getByText("Group 1", { exact: true });
+		await expect(tags).toHaveCount(4);
+		await selectContacts(list, info.project.name === "phone", names, en);
+		const remove = en ? "Remove tag" : "移除標籤";
+		await button(list, remove).click();
+		const dialog = page.getByRole("dialog");
+		await dialog.getByLabel(en ? "Choose tag" : "選擇標籤", { exact: true }).selectOption({
+			label: en ? "Custom · Group 1" : "自訂 · Group 1",
+		});
+		await button(dialog, remove).click();
+		const confirm = button(dialog, en ? "Confirm" : "確認");
+		await expect(confirm).toBeVisible();
+		const description = en
+			? "Remove “Group 1” from 3 selected contacts?"
+			: "從 3 位聯絡人移除「Group 1」？";
+		await expect(dialog).toHaveAccessibleDescription(description);
+		await confirm.click();
+		await expect(tags).toHaveCount(1);
+		for (const contact of contacts) {
+			const saved = personDetailSchema.parse(
+				await (await api.get(`/api/people/${contact.id}`)).json(),
+			);
+			expect(saved.tags).toEqual(contact.name.latin === "Dan" ? contact.tags : []);
+		}
+	});
 }
 
 async function downloadSelection(page: Page, list: Locator, label = "匯出所選聯絡人") {

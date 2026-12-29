@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import type { CountryCode } from "libphonenumber-js/max";
 import {
 	type Bilingual,
@@ -18,6 +19,7 @@ import {
 	type ContactEdit,
 	emptyPersonEdit,
 	type IdentityEdit,
+	PERSON_LIMITS,
 	type PersonEdit,
 	type TitleEdit,
 } from "../../shared/edit.ts";
@@ -34,10 +36,11 @@ import { newId } from "../../shared/ids.ts";
 import { reviewSubject, type TitleHistoryPayload } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
 import type { CardTable, Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
+import { writeTransaction } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
 import { loadCardAdditions, personAfterDetach } from "./detach.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
-import { assignFace, faceIdsOfCard } from "./faces.ts";
+import { assignFace, faceIdsOfCard, refreshFaceQuestions } from "./faces.ts";
 import { purgeDetachedPerson, settleCardReading } from "./lifecycle.ts";
 import { currentPersonId, currentTitleHistory } from "./merge.ts";
 import { normalizeContact } from "./normalize.ts";
@@ -50,13 +53,26 @@ import {
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
 import {
+	checkReviewRevision,
 	closeReviewItems,
 	closeReviewRow,
 	getReviewRow,
 	openReviewItem,
+	reviewChanged,
 	reviewPayload,
+	updateReviewRow,
 } from "./review.ts";
 import { defaultRegion } from "./settings.ts";
+import { tagLimitError } from "./tags.ts";
+import {
+	agrees,
+	bilingualClashes,
+	bilingualMatches,
+	otherCardDate,
+	printedTitles,
+	titleComparison,
+	trimmed,
+} from "./title-history.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Merging a card into a person (pure)
@@ -93,27 +109,6 @@ export interface MergeOutcome {
 }
 
 export const tagKey = (category: string, name: string): string => `${category}\n${matchKey(name)}`;
-
-function clashes(a: string, b: string): boolean {
-	const keyA = matchKey(a);
-	const keyB = matchKey(b);
-	return keyA !== "" && keyB !== "" && keyA !== keyB;
-}
-
-function agrees(a: string, b: string): boolean {
-	const keyA = matchKey(a);
-	return keyA !== "" && keyA === matchKey(b);
-}
-
-/** Both values contradict each other on a script that both of them have. */
-function bilingualClashes(a: Bilingual, b: Bilingual): boolean {
-	return clashes(a.local, b.local) || clashes(a.latin, b.latin);
-}
-
-/** Same text in at least one script, and no contradiction in the other. */
-function bilingualMatches(a: Bilingual, b: Bilingual): boolean {
-	return (agrees(a.local, b.local) || agrees(a.latin, b.latin)) && !bilingualClashes(a, b);
-}
 
 /** Takes the card's text for each script the stored value lacks. Filled sides are never replaced. */
 function fillSides(stored: Bilingual, card: Bilingual): { value: Bilingual; filled: string } {
@@ -238,11 +233,6 @@ function isEmptyDraftIdentity(identity: CardDraft["identities"][number]): boolea
 		)
 	);
 }
-
-const trimmed = (value: Bilingual): Bilingual => ({
-	local: value.local.trim(),
-	latin: value.latin.trim(),
-});
 
 /** All steps append to one list in preview order, including contact merges. */
 function draftChanges(options: MergeOptions) {
@@ -503,7 +493,7 @@ function mergeDraftRoles(edit: PersonEdit, draft: CardDraft, isNew: boolean, mer
 			identityIndexes.push(-1);
 			continue;
 		}
-		const cardTitles = block.titles.map(trimmed).filter((title) => !isEmptyBilingual(title));
+		const cardTitles = printedTitles(block);
 		const cardDepartment = trimmed(block.department);
 		const cardOrganization = trimmed(block.organization);
 
@@ -666,6 +656,9 @@ export async function previewConfirm(
 		defaultRegion: await defaultRegion(ctx.db),
 		aiTagKeys: aiTagKeysOf(card),
 	});
+	// mergeDraftTags only appends distinct additions. Never reject the stored links themselves.
+	const count = outcome.edit.tags.length;
+	if (count > PERSON_LIMITS.tags && count > (base?.tags.length ?? 0)) throw tagLimitError(1);
 	return {
 		draft,
 		personId: request.personId,
@@ -910,16 +903,6 @@ async function reviewTitleHistory(
 	question: PendingQuestion,
 	receivedDate: string | null,
 ) {
-	const otherDates = await tx
-		.selectFrom("card_identity")
-		.innerJoin("card", "card.id", "card_identity.card_id")
-		.select("card.received_date as received_date")
-		.where("card_identity.identity_id", "=", question.identityId)
-		.where("card.id", "!=", cardId)
-		.where("card.received_date", "is not", null)
-		.orderBy("card.received_date", "desc")
-		.limit(1)
-		.executeTakeFirst();
 	const payload: TitleHistoryPayload = {
 		identityId: question.identityId,
 		organization: question.organization,
@@ -927,7 +910,8 @@ async function reviewTitleHistory(
 		notOnCard: question.notOnCard,
 		added: question.added,
 		cardReceivedDate: receivedDate,
-		otherCardsLatestDate: otherDates?.received_date ?? null,
+		blockIdentityId: question.identityId,
+		...(await otherCardDate(tx, question.identityId, cardId)),
 	};
 
 	return openReviewItem(
@@ -1053,7 +1037,7 @@ export async function resolveTitleHistory(
 	actor: string,
 ): Promise<void> {
 	const at = ctx.now().toISOString();
-	await ctx.db.transaction().execute(async (tx) => {
+	await writeTransaction(ctx.db, async (tx) => {
 		const row = await getReviewRow(tx, itemId);
 		if (row.status !== "open") throw new AppError("conflict", "This question is already answered");
 		await applyTitleAnswer(tx, at, row, decision, actor);
@@ -1064,50 +1048,58 @@ export async function applyTitleAnswer(
 	tx: Queryable,
 	at: string,
 	row: ReviewItemTable,
-	decision: HistoryDecision,
+	decision: HistoryDecision | "dismiss",
 	actor: string,
-) {
-	const original = reviewPayload(row, "title_history");
-	const personId = row.person_id && (await currentPersonId(tx, row.person_id));
-	const payload = personId
-		? await currentTitleHistory(tx, personId, row.card_id, original)
-		: original;
-	const snapshot = personId === null ? null : await snapshotPersonEdit(tx, personId);
-	const position =
-		snapshot?.identities.findIndex((identity) => identity.id === payload.identityId) ?? -1;
-	const identity = position < 0 ? undefined : snapshot?.identities[position];
-	if (personId === null || snapshot === null || identity === undefined) {
-		// The role was removed or the person erased since the question was asked.
-		await closeReviewRow(tx, at, row, "dismissed", { reason: "role_gone" });
-		return;
+	revision?: string,
+): Promise<"answered" | "changed"> {
+	if (row.status !== "open") reviewChanged();
+	let payload = reviewPayload(row, "title_history");
+	let target = await titleComparison(tx, row.person_id, row.card_id, payload);
+	// Unversioned clients can still send a pre-upgrade question whose role
+	// was absorbed before merges began remapping the stored references.
+	if (revision === undefined && target === "role_gone") {
+		assert(row.person_id);
+		const personId = await currentPersonId(tx, row.person_id);
+		payload = await currentTitleHistory(tx, personId, row.card_id, payload);
+		target = await titleComparison(tx, personId, row.card_id, payload);
 	}
-	const past = new Set(
-		(decision === "card_is_newer"
-			? payload.notOnCard
-			: decision === "card_is_older"
-				? payload.added
-				: []
-		).map((item) => item.id),
-	);
-	const next: IdentityEdit = {
-		...identity,
-		titles: identity.titles.map((title) =>
-			title.id !== null && past.has(title.id) ? { ...title, isCurrent: false } : title,
-		),
-		department:
-			decision === "card_is_newer" && payload.department !== null
-				? payload.department.card
-				: identity.department,
-	};
-	snapshot.identities[position] = next;
-	if (decision !== "keep_all") {
-		await applyPersonEdit(tx, at, personId, snapshot, {
+	if (typeof target === "string") {
+		await closeReviewRow(tx, at, row, "dismissed", { reason: target });
+		return revision === undefined ? "answered" : "changed";
+	}
+	if (revision !== undefined) {
+		payload = target.comparison;
+		checkReviewRevision(row, revision, payload);
+	}
+	const newer = decision === "card_is_newer";
+	const rows = newer ? payload.notOnCard : decision === "card_is_older" ? payload.added : [];
+	const past = new Set(rows.map((item) => item.id).filter(Boolean));
+	const department = newer && payload.department?.card;
+	if (past.size || department) {
+		const snapshot = await snapshotPersonEdit(tx, target.personId);
+		const identity = snapshot?.identities.find((role) => role.id === payload.identityId);
+		// The joined read above established both under this same writer lock.
+		assert(snapshot && identity);
+		for (const title of identity.titles) {
+			if (past.has(title.id ?? "")) title.isCurrent = false;
+		}
+		if (department) identity.department = department;
+		await applyPersonEdit(tx, at, target.personId, snapshot, {
 			actor,
 			action: "title_history",
 			defaultRegion: await defaultRegion(tx),
 		});
 	}
-	await closeReviewRow(tx, at, row, "resolved", { decision });
+	// Date the snapshot of the decision for erasure inside a merge window.
+	await updateReviewRow(tx, row, {
+		status: decision === "dismiss" ? "dismissed" : "resolved",
+		resolved_at: at,
+		resolution_json: JSON.stringify(decision === "dismiss" ? { by: actor } : { decision }),
+		...(revision !== undefined && {
+			payload_json: JSON.stringify({ ...payload, revision: newId() }),
+		}),
+	});
+	return "answered";
 }
 
 export interface DetachOptions {
@@ -1189,6 +1181,7 @@ export async function detachCard(
 		const { edit, onlyFromThisCard } = await personAfterDetach(tx, cardId, loaded, added, ownFaces);
 
 		await releaseCard(tx, at, cardId, personId, ownFaces);
+		await refreshFaceQuestions(tx, at);
 		if (onlyFromThisCard) {
 			await purgeDetachedPerson(tx, personId, at);
 		} else {

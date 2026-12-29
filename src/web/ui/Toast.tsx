@@ -33,6 +33,7 @@ export interface ToastInput {
 }
 
 export interface ToastProps {
+	readonly onSeen?: (() => void) | undefined;
 	readonly onArrival?: (row: HTMLDivElement) => void;
 	readonly count?: number | undefined;
 	readonly lang?: string | undefined;
@@ -58,6 +59,7 @@ function reveal(row: HTMLDivElement) {
 
 export function Toast({
 	onArrival = reveal,
+	onSeen,
 	count = 1,
 	lang,
 	id,
@@ -117,6 +119,10 @@ export function Toast({
 	}, [durationMs]);
 
 	useLayoutEffect(() => {
+		if (visible) onSeen?.();
+	}, [visible, onSeen]);
+
+	useLayoutEffect(() => {
 		if (durationMs <= 0 || !visible || hovered || focused) return;
 		const start = performance.now();
 		const timer = setTimeout(() => onDismiss(id), remaining.current);
@@ -139,6 +145,7 @@ export function Toast({
 	return (
 		<div
 			ref={root}
+			data-toast-id={id}
 			onPointerEnter={() => setHovered(true)}
 			onPointerLeave={() => setHovered(false)}
 			onFocusCapture={() => setFocused(true)}
@@ -192,6 +199,7 @@ export function Toast({
 }
 
 interface StoredToast {
+	readonly seen?: boolean;
 	readonly count?: number | undefined;
 	readonly lang: string;
 	readonly key: number;
@@ -207,10 +215,20 @@ export function toastDuration({ variant, durationMs, action }: ToastInput) {
 	return variant === "error" && action ? 0 : (durationMs ?? 4500);
 }
 
-/** Keep the four most recent predecessors plus all persistent notices. */
-export function queueToast<T extends Pick<StoredToast, "id" | "durationMs" | "count">>(
+const TIMED_LIMIT = 5;
+/** Shown and waiting together, so a burst behind a sheet or in a hidden tab stays short. */
+const QUEUE_LIMIT = 10;
+
+/** Waiting rows have no live-region entry or timer until a slot opens. */
+export function displayedToasts<T extends Pick<StoredToast, "durationMs">>(queue: readonly T[]) {
+	let timed = 0;
+	return queue.filter((item) => !item.durationMs || ++timed <= TIMED_LIMIT);
+}
+
+export function queueToast<T extends Pick<StoredToast, "id" | "durationMs" | "count" | "seen">>(
 	previous: readonly T[],
 	next: T,
+	focusedId?: string,
 ): T[] {
 	// Update the existing text node once, preserving focus on its Close button.
 	if (next.count !== undefined) {
@@ -221,8 +239,17 @@ export function queueToast<T extends Pick<StoredToast, "id" | "durationMs" | "co
 		}
 	}
 	const others = previous.filter((item) => item.id !== next.id);
-	const kept = others.filter((item, index) => index >= others.length - 4 || !item.durationMs);
-	return [...kept, next];
+	// Preserve the order of waiting arrivals. A persistent notice can always appear
+	// even if every timed row is protected.
+	const timed = others.filter((item) => item.durationMs);
+	if (timed.length >= TIMED_LIMIT) {
+		const removable = timed.filter((item) => item.id !== focusedId);
+		// An unseen row waits its turn. Only a full queue makes the oldest give way to a timed arrival.
+		const full = next.durationMs && timed.length >= QUEUE_LIMIT;
+		const oldest = removable.find((item) => item.seen) ?? (full ? removable[0] : undefined);
+		if (oldest) others.splice(others.indexOf(oldest), 1);
+	}
+	return [...others, next];
 }
 
 export interface ToastController {
@@ -255,8 +282,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
 	const counterRef = useRef(0);
 	const pending = useRef<HTMLDivElement | null>(null);
 
-	// Insert arrivals into the live region immediately. Only the latest reveal needs
-	// to wait, and only until both the pointer and keyboard have left the stack.
+	// Only the latest reveal needs to wait for both pointer and keyboard to leave.
 	const onArrival = useCallback((row: HTMLDivElement) => {
 		pending.current = null;
 		if (row.parentElement?.matches(":hover, :focus-within")) {
@@ -274,6 +300,10 @@ export function ToastProvider({ children }: ToastProviderProps) {
 	const dismissToast = useCallback((id: string) => {
 		setToasts((prev) => prev.filter((item) => item.id !== id));
 	}, []);
+
+	function markSeen(key: number) {
+		setToasts((prev) => prev.map((item) => (item.key === key ? { ...item, seen: true } : item)));
+	}
 
 	const showToast = useCallback(
 		(input: ToastInput): string => {
@@ -294,7 +324,9 @@ export function ToastProvider({ children }: ToastProviderProps) {
 				action: input.action,
 			};
 
-			setToasts((prev) => queueToast(prev, nextToast));
+			const focusedId =
+				document.activeElement?.closest<HTMLElement>("[data-toast-id]")?.dataset.toastId;
+			setToasts((prev) => queueToast(prev, nextToast, focusedId));
 
 			return id;
 		},
@@ -330,10 +362,11 @@ export function ToastProvider({ children }: ToastProviderProps) {
 					"max-h-[calc(100dvh-7rem)] overflow-y-auto",
 				)}
 			>
-				{toasts.map((item) => (
+				{displayedToasts(toasts).map((item) => (
 					<Toast
 						key={item.key}
 						onArrival={onArrival}
+						onSeen={item.seen ? undefined : () => markSeen(item.key)}
 						lang={item.lang}
 						count={item.count}
 						id={item.id}

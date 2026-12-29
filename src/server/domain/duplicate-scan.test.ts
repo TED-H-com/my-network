@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { runDuplicateScan } from "../../../test/helpers/duplicate-scan.ts";
 import { embedding, insertFace } from "../../../test/helpers/faces.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { createTestRuntime, duringRead, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import type { ServerEvent } from "../../shared/api.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import { reviewSubject } from "../../shared/review.ts";
@@ -313,3 +314,42 @@ if (process.env.MYNETWORK_BENCH_DUPLICATES === "1") {
 		}
 	}, 300_000);
 }
+
+it("compares each scan batch with the contact details it read before an email moved", async () => {
+	const { ctx } = runtime;
+	const edit = (latin: string, value: string) =>
+		person({ latin }, { contacts: [contact("email", value)] });
+	const a = await savePerson(
+		ctx,
+		null,
+		{ edit: edit("Ana", "a@example.org"), baseUpdatedAt: null },
+		"owner",
+	);
+	const b = await savePerson(
+		ctx,
+		null,
+		{ edit: edit("Ben", "b@example.org"), baseUpdatedAt: null },
+		"owner",
+	);
+	const scan = await duringRead(
+		runtime,
+		new Hold(readsTable("contact_point")),
+		(reader) => runDuplicateScan(reader.ctx),
+		async () => {
+			await savePerson(
+				ctx,
+				a.id,
+				{ edit: edit("Ana", "new@example.org"), baseUpdatedAt: a.updatedAt },
+				"owner",
+			);
+			await savePerson(
+				ctx,
+				b.id,
+				{ edit: edit("Ben", "a@example.org"), baseUpdatedAt: b.updatedAt },
+				"owner",
+			);
+		},
+	);
+	expect(scan).toMatchObject({ state: "done", scanned: 2, opened: 0 });
+	expect(await questions()).toEqual([]);
+});

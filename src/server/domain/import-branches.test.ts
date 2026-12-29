@@ -35,6 +35,32 @@ it("imports a Tags cell holding a quarter of a million copies of one name as one
 	expect(links).toEqual([{ person_id: report.created[0]?.personId }]);
 });
 
+it("rejects 201 tags on CSV, Google CSV and vCard without creating links", async ({
+	onTestFinished,
+}) => {
+	const rt = await createTestRuntime();
+	onTestFinished(() => rt.dispose());
+	const names = Array.from({ length: 201 }, (_, i) => `Topic${i}`);
+	for (const data of [
+		`Name,Tags\nAna,${names.join(";")}`,
+		`Given Name,Group Membership\nBen,${names.join(" ::: ")}`,
+		`BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Cam\r\nCATEGORIES:${names.join(",")}\r\nEND:VCARD\r\n`,
+	]) {
+		const bytes = Buffer.from(data);
+		const preview = await previewImport(rt.ctx, bytes);
+		expect(preview.contacts[0]?.counts.tags).toBe(201);
+		const result = await applyImport(
+			rt.ctx,
+			bytes,
+			{ fileSha256: preview.fileSha256, decisions: [{ position: 1, action: "new" }] },
+			"owner",
+		);
+		expect(result.failed).toHaveLength(1);
+		expect(result.created).toHaveLength(0);
+	}
+	expect(await rt.ctx.db.selectFrom("person_tag").selectAll().execute()).toEqual([]);
+});
+
 it("reports a contact with more distinct tags than a person holds and imports the next row", async ({
 	onTestFinished,
 }) => {

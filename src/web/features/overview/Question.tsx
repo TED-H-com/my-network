@@ -107,8 +107,13 @@ function History({ payload, answer }: { payload: TitleHistoryPayload; answer: An
 							<SectionHeader title={t(stored ? "overview.stored" : "overview.printed")} />
 							{date && <p className="text-sm">{formatDate(date, language)}</p>}
 							{payload.department && <BilingualText value={payload.department[source]} />}
-							{(stored ? payload.notOnCard : payload.added).map((title) => (
-								<BilingualText key={title.id} value={title.title} />
+							{(stored ? payload.notOnCard : payload.added).map(({ id, title }, index) => (
+								<div key={id || `${source}-${index}`}>
+									<BilingualText value={title} />
+									{!id && (
+										<p className="text-sm text-ink-secondary">{t("overview.titleUnchanged")}</p>
+									)}
+								</div>
 							))}
 						</div>
 					);

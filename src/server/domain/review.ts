@@ -10,6 +10,7 @@ import {
 	type ReviewPayloads,
 	reviewPayloadSchemas,
 	reviewSubject,
+	type TitleHistoryPayload,
 } from "../../shared/review.ts";
 import {
 	GOOGLE_REVIEW_KINDS,
@@ -18,6 +19,7 @@ import {
 	type ReviewStatus,
 } from "../../shared/vocab.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
+import { titleComparison } from "./title-history.ts";
 
 /**
  * Storage of the questions the system asks the owner. What answering a question does lives with
@@ -30,8 +32,16 @@ export function contactsChanged(): never {
 
 // Cover the same columns as updateReviewRow. Object key order and the internal
 // title/Google refresh marker can change without changing the question.
-function reviewRevision(row: ReviewItemTable, payload = reviewObject(row.payload_json)) {
-	const question = { ...row, payload_json: { ...payload, revision: undefined } };
+function reviewRevision(
+	row: ReviewItemTable,
+	comparison?: TitleHistoryPayload,
+	stored = reviewObject(row.payload_json),
+) {
+	const question = {
+		...row,
+		payload_json: { ...stored, revision: undefined },
+		comparison: comparison && { ...comparison, revision: undefined },
+	};
 	const json = JSON.stringify(question, (_, value: unknown) => {
 		if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
 		const fields = value as Record<string, unknown>;
@@ -44,11 +54,18 @@ function reviewRevision(row: ReviewItemTable, payload = reviewObject(row.payload
 	return createHash("sha256").update(json).digest("base64url");
 }
 
-export function checkReviewRevision(row: ReviewItemTable | undefined, revision: string) {
-	if (!row || reviewRevision(row) !== revision)
-		throw new AppError("conflict", "This question changed. Reload before answering.", {
-			details: { reason: "review_changed" },
-		});
+export function reviewChanged(): never {
+	throw new AppError("conflict", "This question changed. Reload before answering.", {
+		details: { reason: "review_changed" },
+	});
+}
+
+export function checkReviewRevision(
+	row: ReviewItemTable | undefined,
+	revision: string,
+	comparison?: TitleHistoryPayload,
+) {
+	if (!row || reviewRevision(row, comparison) !== revision) reviewChanged();
 }
 
 // Compare the request's first read with the question under the writer lock.
@@ -102,6 +119,14 @@ export async function updateReviewRow(
 	}
 }
 
+// Card paths only serve undo. Face sources also identify evidence for erasure.
+function closedPayload(row: ReviewItemTable) {
+	if (row.kind !== "duplicate_person") return row.payload_json;
+	const payload = reviewObject(row.payload_json);
+	delete payload.candidateSources;
+	return JSON.stringify(payload);
+}
+
 export function closeReviewRow(
 	db: Queryable,
 	at: string,
@@ -114,7 +139,12 @@ export function closeReviewRow(
 	return updateReviewRow(
 		db,
 		row,
-		{ status, resolved_at: at, resolution_json: JSON.stringify(resolution) },
+		{
+			status,
+			resolved_at: at,
+			resolution_json: JSON.stringify(resolution),
+			payload_json: closedPayload(row),
+		},
 		stale,
 	);
 }
@@ -126,6 +156,7 @@ export interface NewReviewItem<K extends ReviewKind> {
 	cardId?: string | null;
 	personId?: string | null;
 	payload: ReviewPayloads[K];
+	faceSources?: FaceSource[];
 }
 
 export function reviewObject(json: string): Record<string, unknown> {
@@ -140,9 +171,18 @@ export function reviewObject(json: string): Record<string, unknown> {
 	return {};
 }
 
-export function toReviewItem(row: ReviewItemTable): ReviewItem {
-	const payload = reviewObject(row.payload_json);
-	const revision = reviewRevision(row, payload);
+export function toReviewItem(row: ReviewItemTable, comparison?: TitleHistoryPayload): ReviewItem {
+	const stored = reviewObject(row.payload_json);
+	const revision = reviewRevision(row, comparison, stored);
+	const payload: Record<string, unknown> = comparison ? { ...comparison } : stored;
+	if (row.kind === "title_history") {
+		delete payload.blockIdentityId;
+		delete payload.otherCardId;
+		delete payload.revision;
+		payload.notOnCard = (payload.notOnCard as TitleHistoryPayload["notOnCard"]).map(
+			({ id, title }) => ({ id, title }),
+		);
+	}
 	if (row.kind === "duplicate_person") delete payload.originalPersonIds;
 	if (row.kind === "face_match" || row.kind === "duplicate_person") delete payload.candidateSources;
 	// Carry the operation that closed the question even if the pair is later merged again.
@@ -189,7 +229,11 @@ export async function askReviewItem<K extends ReviewKind>(
 ): Promise<{ id: string | null; asked: boolean }> {
 	const parsed = reviewPayloadSchemas[item.kind].parse(item.payload);
 	const pair = "scope" in parsed && parsed.scope === "pair" ? parsed : undefined;
-	let payload = JSON.stringify(pair ? { ...pair, originalPersonIds: pair.personIds } : parsed);
+	let payload = JSON.stringify({
+		...parsed,
+		...(pair && { originalPersonIds: pair.personIds }),
+		candidateSources: item.faceSources,
+	});
 	const existing = await db
 		.selectFrom("review_item")
 		.selectAll()
@@ -224,7 +268,8 @@ export async function askReviewItem<K extends ReviewKind>(
 		resolution.answer !== "different" &&
 		(resolution.answer === "merged" || typeof resolution.keptId === "string");
 	const retiredRole = item.kind === "duplicate_role" && resolution.reason === "person_unmerge";
-	if (existing.status !== "open" && !options.reopen && !reversed && !retiredRole)
+	const withdrawn = item.kind === "face_match" && resolution.reason === "no_candidates";
+	if (existing.status !== "open" && !options.reopen && !reversed && !retiredRole && !withdrawn)
 		return { id: null, asked: false };
 	if (
 		item.kind === "google_conflict" ||
@@ -232,8 +277,9 @@ export async function askReviewItem<K extends ReviewKind>(
 		item.kind === "title_history"
 	)
 		payload = JSON.stringify({ ...parsed, revision: newId() });
-	if ("candidates" in parsed && existing.status === "open") {
-		payload = JSON.stringify(shortlist(parsed, sourcesFor(existing, parsed)));
+	if ("scope" in parsed && parsed.scope === "card" && existing.status === "open") {
+		const sources = sourcesFor(existing, parsed);
+		payload = JSON.stringify(shortlist(parsed, sources));
 	}
 	if (pair) {
 		const { deferred, originalPersonIds } = reviewObject(existing.payload_json);
@@ -304,17 +350,28 @@ export async function closeReviewItems(
 		else if (filter.subjectKey.length) query = query.where("subject_key", "in", filter.subjectKey);
 		else return 0;
 	}
-	const result = await query.executeTakeFirst();
-	return Number(result.numUpdatedRows);
+	const rows = await query.returningAll().execute();
+	for (const row of rows) {
+		const payload_json = closedPayload(row);
+		if (payload_json !== row.payload_json) await updateReviewRow(db, row, { payload_json });
+	}
+	return rows.length;
 }
 
-export async function getReviewRow(db: Queryable, id: string): Promise<ReviewItemTable> {
+export async function getReviewRow(
+	db: Queryable,
+	id: string,
+	guarded = false,
+): Promise<ReviewItemTable> {
 	const row = await db
 		.selectFrom("review_item")
 		.selectAll()
 		.where("id", "=", id)
 		.executeTakeFirst();
-	if (row === undefined) throw new AppError("not_found", "Review item not found");
+	if (row === undefined) {
+		if (guarded) reviewChanged();
+		throw new AppError("not_found", "Review item not found");
+	}
 	return row;
 }
 
@@ -337,6 +394,13 @@ export function reviewPayload<K extends ReviewKind>(
 
 export { reviewQuerySchema } from "../../shared/api.ts";
 
+/** How a stored duplicate pair reads once its repair is saved. A list or a count can show it first. */
+export type PairUpdate = Pick<
+	ReviewItemTable,
+	"person_id" | "payload_json" | "subject_key" | "status" | "resolution_json" | "resolved_at"
+>;
+export type PairUpdates = Map<ReviewItemTable, PairUpdate>;
+
 /** Visibility is set by the server, outside the public filter schema. */
 export type ReviewQuery = ReviewFilters & { excludeGoogle?: boolean };
 
@@ -344,33 +408,57 @@ export type ReviewQuery = ReviewFilters & { excludeGoogle?: boolean };
 export async function listReviewItems(
 	db: Queryable,
 	query: ReviewQuery,
-): Promise<{ items: ReviewItem[]; nextCursor: string | null; hasLegacyPair: boolean }> {
+	updates?: PairUpdates,
+): Promise<{ items: ReviewItem[]; nextCursor: string | null }> {
+	// Overfetch one row per possible removal so filtering never shortens a
+	// page or hides its cursor. Reopened pairs can enter from another status.
+	const pairs = query.kind === undefined || query.kind === "duplicate_person" ? updates : undefined;
 	let select = db
 		.selectFrom("review_item")
 		.selectAll()
 		.where("status", "=", query.status)
 		.orderBy("id", "desc")
-		.limit(query.limit + 1);
+		.limit(query.limit + 1 + (pairs?.size ?? 0));
 	if (query.excludeGoogle) select = select.where("kind", "not in", GOOGLE_REVIEW_KINDS);
 	if (query.kind === "google") select = select.where("kind", "in", GOOGLE_REVIEW_KINDS);
 	else if (query.kind !== undefined) select = select.where("kind", "=", query.kind);
 	if (query.cursor !== undefined) select = select.where("id", "<", query.cursor);
-	const rows = await select.execute();
+	let rows = await select.execute();
+	if (pairs?.size) {
+		const changed = new Set<string>();
+		const projected: ReviewItemTable[] = [];
+		for (const [row, next] of pairs) {
+			changed.add(row.id);
+			if (next.status === query.status && (query.cursor === undefined || row.id < query.cursor))
+				projected.push({ ...row, ...next });
+		}
+		rows = rows
+			.filter((row) => !changed.has(row.id))
+			.concat(projected)
+			.sort((a, b) => (a.id < b.id ? 1 : -1));
+	}
 	const page = rows.slice(0, query.limit);
 	return {
-		items: page.map(toReviewItem),
-		hasLegacyPair: page.some((row) => {
-			if (row.status !== "open" || row.kind !== "duplicate_person") return false;
-			const { data } = reviewPayloadSchemas.duplicate_person.safeParse(
-				reviewObject(row.payload_json),
-			);
-			return data?.scope === "pair" && !data.originalPersonIds;
-		}),
+		items: await Promise.all(
+			page.map(async (row) => {
+				if (row.kind !== "title_history" || row.status !== "open") return toReviewItem(row);
+				const result = await titleComparison(
+					db,
+					row.person_id,
+					row.card_id,
+					reviewPayload(row, "title_history"),
+				);
+				return toReviewItem(row, typeof result === "string" ? undefined : result.comparison);
+			}),
+		),
 		nextCursor: rows.length > query.limit ? (page.at(-1)?.id ?? null) : null,
 	};
 }
 
-export async function countOpenReviewItems(db: Queryable): Promise<Record<ReviewKind, number>> {
+export async function countOpenReviewItems(
+	db: Queryable,
+	updates?: PairUpdates,
+): Promise<Record<ReviewKind, number>> {
 	const rows = await db
 		.selectFrom("review_item")
 		.select(["kind", (eb) => eb.fn.countAll<number>().as("count")])
@@ -382,6 +470,10 @@ export async function countOpenReviewItems(db: Queryable): Promise<Record<Review
 		number
 	>;
 	for (const row of rows) counts[row.kind] = Number(row.count);
+	if (updates) {
+		for (const [row, next] of updates)
+			counts.duplicate_person += Number(next.status === "open") - Number(row.status === "open");
+	}
 	return counts;
 }
 
@@ -391,28 +483,44 @@ export interface ReviewMapping {
 	titles: Map<string, string>;
 }
 
-type Shortlist = Extract<
-	ReviewPayloads["face_match" | "duplicate_person"],
-	{ candidates: unknown }
->;
-const path = { moves: z.array(z.string()) };
-const faceSources = reviewPayloadSchemas.face_match.shape.candidates.element.extend(path).array();
-const cardSources = personCandidateSchema.extend(path).array();
-type Source = z.infer<typeof faceSources | typeof cardSources>[number];
+type Shortlist = Extract<ReviewPayloads["duplicate_person"], { candidates: unknown }>;
+const cardSources = personCandidateSchema.extend({ moves: z.array(z.string()) }).array();
+type Source = z.infer<typeof cardSources>[number];
+
+type FaceMatch = ReviewPayloads["face_match"]["candidates"][number];
+export type FaceSource = FaceMatch & { evidenceFaceId: string };
+
+// The matcher and stored copies use the same order, including partial undos.
+export function compareFaceMatches(a: FaceMatch, b: FaceMatch) {
+	return (
+		b.similarity - a.similarity || (a.personId < b.personId ? -1 : a.personId > b.personId ? 1 : 0)
+	);
+}
 
 // Keep every ranked contribution, even when several people now share a single
 // visible match. The last merge in each path is the only one that can move it back.
 function shortlist(payload: Shortlist, sources: Source[]) {
+	return { ...payload, ...shortlistEntries(sources) };
+}
+
+// Older face sources have only moves. Never project either private field.
+type StoredSource = (FaceMatch | Shortlist["candidates"][number]) & {
+	moves?: string[];
+	evidenceFaceId?: string;
+};
+
+export function shortlistEntries(sources: StoredSource[]) {
 	const seen = new Set<string>();
-	const candidates = sources.flatMap(({ moves, ...candidate }) => {
+	const candidates = sources.flatMap(({ moves, evidenceFaceId, ...candidate }) => {
 		if (seen.has(candidate.personId)) return [];
 		seen.add(candidate.personId);
 		return [candidate];
 	});
 	return {
-		...payload,
 		candidates,
-		...(sources.some((s) => s.moves.length) && { candidateSources: sources }),
+		...(sources.some((s) => s.evidenceFaceId || s.moves?.length) && {
+			candidateSources: sources,
+		}),
 	};
 }
 
@@ -420,11 +528,10 @@ function shortlist(payload: Shortlist, sources: Source[]) {
 // provenance only for entries still offered with the very same evidence.
 function sourcesFor(row: ReviewItemTable, payload: Shortlist): Source[] {
 	const raw = reviewObject(row.payload_json);
-	const schema = "faceId" in payload ? faceSources : cardSources;
 	const sources = Array.isArray(raw.candidateSources)
-		? schema.safeParse(raw.candidateSources).data
+		? cardSources.safeParse(raw.candidateSources).data
 		: undefined;
-	if (sources && (!("faceId" in payload) || raw.faceId === payload.faceId)) {
+	if (sources) {
 		if (isDeepStrictEqual(shortlist(payload, sources).candidates, payload.candidates))
 			return sources;
 		return payload.candidates.flatMap((candidate): Source[] => {
@@ -460,8 +567,7 @@ function mappedReview(row: ReviewItemTable, mapping: ReviewMapping, candidateMov
 			if (person_id && person_id !== row.person_id)
 				subject_key = `${reviewSubject.tagSuggestion(person_id)}:${row.id}`;
 			break;
-		case "duplicate_person":
-		case "face_match": {
+		case "duplicate_person": {
 			const prior = reviewPayload(row, row.kind);
 			if (!("candidates" in prior)) return;
 			const sources = sourcesFor(row, prior).map((source) =>
@@ -530,7 +636,7 @@ export async function moveReviews(
 				? eb.or([
 						eb("person_id", "=", pair.mergedId),
 						eb.and([
-							eb("kind", "in", ["face_match", "duplicate_person"]),
+							eb("kind", "=", "duplicate_person"),
 							eb("payload_json", "like", `%"${pair.mergedId}"%`),
 						]),
 					])
@@ -542,8 +648,7 @@ export async function moveReviews(
 		.execute();
 	const changes: ReviewChange[] = [];
 	for (const before of rows) {
-		const candidateMove =
-			before.kind === "face_match" || before.kind === "duplicate_person" ? newId() : undefined;
+		const candidateMove = before.kind === "duplicate_person" ? newId() : undefined;
 		const after = mappedReview(before, mapping, candidateMove);
 		if (after === undefined) continue;
 		if (!after) {
@@ -618,16 +723,17 @@ async function restoreShortlist(
 	before: ReviewItemTable,
 	after: NonNullable<ReviewChange["after"]>,
 	people: NonNullable<ReviewMapping["people"]>,
-	candidateMove?: string,
+	candidateMove: string | undefined,
 ) {
 	if (row.kind !== before.kind || row.card_id !== before.card_id) return;
-	const payload = reviewPayload(row, row.kind);
+	const payload = reviewPayload(row, "duplicate_person");
 	if (!("candidates" in payload)) return;
+	const person_id = row.person_id === after.person_id ? before.person_id : row.person_id;
 	const legacy = !candidateMove;
 	if (legacy && row.payload_json === after.payload_json && row.person_id === after.person_id) {
 		// A legacy snapshot is the only record of two candidates folded into one.
 		await updateReviewRow(db, row, {
-			person_id: before.person_id,
+			person_id,
 			payload_json: before.payload_json,
 		});
 		return;
@@ -641,7 +747,6 @@ async function restoreShortlist(
 			return source;
 		return { ...source, personId: people.mergedId, moves: source.moves.slice(0, -1) };
 	});
-	const person_id = row.person_id === after.person_id ? before.person_id : row.person_id;
 	const payload_json = JSON.stringify(shortlist(payload, sources));
 	if (person_id !== row.person_id || payload_json !== row.payload_json)
 		await updateReviewRow(db, row, { person_id, payload_json });
@@ -657,8 +762,10 @@ export async function restoreReviews(
 ) {
 	for (const { before, after, candidateMove } of changes) {
 		// Older merge snapshots also contain pair moves. Only their origins are needed now.
-		if (before.subject_key.startsWith("duplicate_person:pair:")) continue;
-		if (before.card_id && skipped.includes(before.card_id)) continue;
+		// Even old face moves are snapshots only. Refresh after returning the media.
+		if (before.subject_key.startsWith("duplicate_person:pair:") || before.kind === "face_match")
+			continue;
+		if (before.card_id !== null && skipped.includes(before.card_id)) continue;
 		const row = await db
 			.selectFrom("review_item")
 			.selectAll()
@@ -672,7 +779,7 @@ export async function restoreReviews(
 		}
 		if (after) {
 			if (row.status !== "open" || row.subject_key !== after.subject_key) continue;
-			if (people && (row.kind === "face_match" || row.kind === "duplicate_person")) {
+			if (people && row.kind === "duplicate_person") {
 				await restoreShortlist(db, row, before, after, people, candidateMove);
 				continue;
 			}

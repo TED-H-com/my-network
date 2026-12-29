@@ -4,6 +4,8 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { googleFixture } from "../../../test/helpers/google.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
+import { duringRead } from "../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { held } from "../../../tools/mock-upstream/testkit.ts";
 import {
 	googleImportJobSchema,
@@ -25,6 +27,7 @@ import { readSetting, writeSetting } from "../domain/settings.ts";
 import { createTag, mergeTags } from "../domain/tags.ts";
 import * as queue from "../jobs/queue.ts";
 import { getJob } from "../jobs/queue.ts";
+import { readGooglePreview } from "./import.ts";
 import {
 	cancelSend,
 	dailySend,
@@ -1326,6 +1329,35 @@ it.each(["archived", "merged"])(
 		expect(await people()).toEqual(before);
 	},
 );
+
+it("describes a stored preview's candidate from one snapshot when the contact is deleted meanwhile", async () => {
+	const {
+		ctx,
+		runtime,
+		connect,
+		control: { google },
+	} = fixture();
+	await connect();
+	const edit = person(
+		{ latin: "Lavender" },
+		{ identities: [identity({ latin: "Grove" }, [{ latin: "Editor" }])] },
+	);
+	const local = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	google.edit("people/twin", { names: [{ familyName: "Lavender" }] });
+	await preview();
+	const expected = await readGooglePreview(ctx.db);
+	expect(expected.contacts[0]?.candidates).toMatchObject([
+		{ personId: local.id, headline: { title: { latin: "Editor" } } },
+	]);
+	// Hold the roles before their titles and organizations are read.
+	const result = await duringRead(
+		runtime,
+		new Hold(readsTable("identity")),
+		(reader) => readGooglePreview(reader.ctx.db),
+		() => deletePerson(ctx, local.id, { deleteCards: false }, "owner"),
+	);
+	expect(result).toEqual(expected);
+});
 
 // Apply batches preview positions, including omitted rows. Leave a gap so
 // the second chosen contact requires a fresh Google read.

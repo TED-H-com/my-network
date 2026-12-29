@@ -5,6 +5,7 @@ import { schemaVersion } from "../db/connect.ts";
 import { decryptSecret } from "../secrets.ts";
 import { appVersion } from "../version.ts";
 import { sweepUnreferencedBlobs } from "./lifecycle.ts";
+import { repairStoredPairs } from "./review-pairs.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 
 export { schemaVersion };
@@ -87,6 +88,9 @@ export async function restoreInstallationBackup(
 		...options,
 	});
 	const { manifest, rows, blobsWritten, blobsSkipped, clearedProfiles } = report;
+	// An archive can hold duplicate questions from before a merge or a deletion. The restore has
+	// committed, so their repair is a separate step that cannot undo it.
+	await repairStoredPairs(ctx.db, ctx.now, ctx.log);
 	ctx.events.publish({ type: "system" });
 	return {
 		...(clearedProfiles && { clearedProfiles }),

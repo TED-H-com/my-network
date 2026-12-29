@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { matchKey, organizationKey } from "../../shared/bilingual.ts";
-import { type PersonEdit, personEditSchema, ROLE_LIMITS } from "../../shared/edit.ts";
+import { importOrMergeEditSchema, type PersonEdit, ROLE_LIMITS } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import { hasContactDetail, hasTitleDetail, mergeNote } from "../../shared/merge-preview.ts";
@@ -42,7 +42,7 @@ import {
 } from "../google/mapping.ts";
 import { currentMerge, currentRoleMerges, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
-import { faceIdsOfCard } from "./faces.ts";
+import { faceIdsOfCard, refreshFaceQuestions } from "./faces.ts";
 import {
 	foldRole,
 	type IdentityMergeRecord,
@@ -938,7 +938,7 @@ async function logPersonMerge(
 
 /** Validate the real result inside the transaction, after all duplicate checks and fills. */
 async function checkMergeLimits(tx: Tx, keptId: string) {
-	const result = personEditSchema.safeParse(await snapshotPersonEdit(tx, keptId));
+	const result = importOrMergeEditSchema.safeParse(await snapshotPersonEdit(tx, keptId));
 	if (result.success) return;
 	const issue = result.error.issues[0];
 	if (issue?.code === "too_big") {
@@ -1056,6 +1056,7 @@ export async function mergePeople(
 		}
 		if (inheritedGoogleLink?.deleted_in_google) record.inheritedStoppedGoogleLink = true;
 		await writeMergedPeople(tx, record, kept, merged, at);
+		await refreshFaceQuestions(tx, at, reviewChanges);
 		await checkMergeLimits(tx, keptId);
 		for (const change of await reconcilePairs(tx, at, {
 			...pair,
@@ -2210,7 +2211,7 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 	for (const item of questions) {
 		const { card_id: cardId, person_id: personId } = item;
 		if (!cardId || !personId) continue;
-		const payload = reviewPayload(item, "title_history");
+		let payload = reviewPayload(item, "title_history");
 		if (
 			!transferred.has(payload.identityId) &&
 			!(payload.department && departments.has(payload.identityId)) &&
@@ -2235,15 +2236,18 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 					.execute()
 			: [];
 		const byId = new Map(titles.map((title) => [title.id, title]));
-		const retarget = (refs: typeof payload.added) =>
-			refs.flatMap((ref) => {
-				const title = byId.get(ref.id) ?? byId.get(copies.get(ref.id) ?? "");
-				return title
-					? [{ id: title.id, title: { local: title.title_local, latin: title.title_latin } }]
-					: [];
-			});
-		const added = retarget(payload.added);
-		const notOnCard = retarget(payload.notOnCard);
+		const target = (id: string) => byId.get(id) ?? byId.get(copies.get(id) ?? "");
+		// A correction to an added row must not become its printed wording.
+		const added = payload.added.flatMap((ref) => {
+			const title = target(ref.id);
+			return title ? [{ ...ref, id: title.id }] : [];
+		});
+		const notOnCard = payload.notOnCard.flatMap((ref) => {
+			const title = target(ref.id);
+			return title
+				? [{ id: title.id, title: { local: title.title_local, latin: title.title_latin } }]
+				: [];
+		});
 		if (!role || (!added.length && !notOnCard.length && !payload.department)) {
 			await closeReviewRow(tx, at, item, "dismissed", {
 				reason: "person_unmerge",
@@ -2268,7 +2272,8 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 			] as const) {
 				for (const ref of refs) if (!target.some((row) => row.id === ref.id)) target.push(ref);
 			}
-			payload.department ??= other.department;
+			// The surviving question still belongs to its own printed block.
+			payload = other;
 		}
 		if (payload.department)
 			payload.department.stored = { local: role.department_local, latin: role.department_latin };
@@ -2429,6 +2434,7 @@ export async function undoMergePeople(
 		await retireRoleQuestions(tx, at, record);
 		await reconcileTitleHistory(tx, record, changes, at);
 		const notices = await writeUnmergedPeople(tx, pair, kept, merged, record, at);
+		await refreshFaceQuestions(tx, at);
 		await reconcilePairs(tx, at, { ...pair, mergeId: record.mergeId, undo: true });
 		const deleted = await undoMergedGoogleContact(tx, record, at, changes);
 		await logPersonUnmerge(tx, pair, actor, at, { ...changes, ...notices });

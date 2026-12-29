@@ -19,6 +19,7 @@ print files, blobs, card details and candidates, dashboard, storage and events. 
 - **public** requires no prior sign-in. Keep the calendar URL private. Its secret filename grants access to the feed.
 - **owner** requires the signed-in owner’s browser session. The server refuses both token scopes.
 - **read** accepts a read token, a write token or the owner’s session.
+  Requests with a read token return corrected Review pairs and counts without changing stored questions or AI usage records, and can update only the token’s last-used time.
 - **write** accepts a write token or the owner’s session.
 
 **Request conventions**
@@ -141,7 +142,10 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - Use `YYYY-MM-DD`. Both ranges include their endpoints (`receivedFrom` to `receivedTo` for confirmed cards and `contactedFrom` to `contactedTo` for last contact). `notContactedSince` matches contacts with no contact date or a date before the cutoff.
 - `GET /api/people/:id` can include `introducerCounts` and `googleStoppedResourceName` for owners only. `GET /api/self` wraps the active profile in `person` and returns `{"person":null}` if absent.
 - POST (201) and PUT take `{edit, baseUpdatedAt}`. Only POST uses `clientKey?`. Both return contact details. Send the [full edit](../src/shared/edit.ts) on PUT. Omitted rows are removed.
-- `edit` needs `name:{local,latin}`, `reading`, `nickname`, `note`, `isSelf`, `lastContactedDate`, `nextFollowupDate`, `nextFollowupNote`, `avatarFaceId`, `identities` (up to 100), `contacts` (100) and `tags` (200).
+- `edit` needs `name:{local,latin}`, `reading`, `nickname`, `note`, `isSelf`, `lastContactedDate`, `nextFollowupDate`, `nextFollowupNote`, `avatarFaceId`, `identities` (up to 100), `contacts` (100) and `tags`.
+- For POST and PUT, include `edit.tags[i].selectedId` (the vocabulary UUID) with the exact `name` and `category` shown when the owner picked a tag. The server links that ID only if both still match. A rename, category change, combination or deletion returns 409 `conflict` without saving anything or creating a tag. `error.details` includes `reason: "selected_tag_changed"`, `tagId`, the submitted `name` and `stored` (current `id`, `name` and `category`, or `null` if gone). Review the updated choice or remove the missing one, then submit again. Omit `selectedId` for typed names. These still match within the category by exact spelling, then the oldest normalized match, creating a tag if none matches.
+- Before checking capacity, contact saves and card preview and confirmation reject names containing only symbols or punctuation with 400 `bad_request`. The path in `error.details.issues` identifies the field, for example `edit.tags.0.name` or `draft.tags.0.name`.
+- POST and PUT return 409 `conflict` with reason `tag_limit` if a new link would leave more than 200 distinct tags, even when replacing another tag. GET returns all tags. PUT can keep or remove tags on a restored contact above the limit.
 - Each role needs `id`, `organizationId`, `organization`, `organizationKind`, `department`, `isPrimary`, `isCurrent`, `startDate`, `endDate`, `note`, `titles` (up to 50), `contacts` (100) and `cardIds` (500).
 - Titles use `{id, title, isCurrent}`. Use `{local, latin}` for organization, department and title. Send `null` for new row IDs and absent dates or avatar, and empty strings or arrays for unused text or lists.
 - Contact details use `{id, kind, label, value, valueLatin, extension, isPrimary, status}` (active or retired). Tags use `{name, category, source}` (user or ai).
@@ -197,7 +201,7 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - `confirm` takes the preview’s `draft`, `personId` and `baseUpdatedAt`, plus `isSelf`, `relationship` and `faceIds` (up to 50 from this card).
 - For a new contact set `personId` and `baseUpdatedAt` to null. An existing contact needs a non-null timestamp (400 if null, 409 if stale).
 - Confirmation returns `cardId`, `personId`, `created`, `identityIds` and `reviewItemIds`. Reconfirming gives 409 with `details.personId`.
-- If confirming a card would add a tag beyond the 200-tag limit, `confirm` returns 409 `conflict` with reason `tag_limit` and leaves the card unconfirmed.
+- If adding a tag would leave more than 200 distinct tags, both `preview` and `confirm` return 409 `conflict` with `error.details` containing `reason: "tag_limit"`, `limit: 200` and `atLimit: 1`. The card stays unconfirmed. Both operations preserve all existing tags when the draft adds none, even above the limit.
 - `detach` takes `{removeAdded}` (boolean) and returns `personId` and `personRemoved`. Only confirmed cards can be detached (otherwise 409).
 - Archive, restore, draft reset and back removal need no body and return updated details. Deleting the card needs no body and returns 204.
 
@@ -305,8 +309,15 @@ still include Google questions.
 
 Each review item, including the `item` returned after an answer, has a top-level `revision`. The server derives this opaque string from the stored question. Refreshing an unchanged question preserves it.
 Copy the displayed item’s `revision` into the answer for `checked`, `assign_face`, `reject_face`, `accept_tags`, `title_history` or a non-pair `dismiss`. Duplicate pairs and Google questions keep their own checks.
-If the revision differs under the write lock, the server changes nothing and returns 409 `conflict` with `error.details.reason` set to `review_changed`. Reload `GET /api/review` and ask the owner to decide again.
-Omitting `revision` preserves the previous behavior. The server checks for changes during the request only.
+If the question is gone or its revision differs under the write lock, the server returns 409 `conflict` with `error.details.reason` set to `review_changed`. Reload `GET /api/review` and ask the owner to decide again.
+
+For an open `title_history` question, `revision` also covers the current comparison. The list and the locked answer compare the printed block with the current organization, department and titles. They show the received date of this card and the latest received date among other cards linked to the role. If the comparison has changed, the server refuses the answer with the same 409 and writes nothing. One reload shows the current comparison and its revision.
+
+With `revision`, `card_is_newer` marks the titles listed in `notOnCard` as past and uses the printed department only if the comparison shows a department difference. `card_is_older` marks the titles listed in `added` as past. An entry with an empty `id` on either side is shown for context and stays unchanged. `keep_all` leaves the contact unchanged. The closed item records the comparison shown.
+
+If the person, role or link between the role and this card is gone, the list shows the saved question. An answer dismisses it without editing the contact. With `revision` this returns 409 `review_changed`. Without `revision` it returns the dismissed item, including when the card link was removed.
+
+Otherwise, omitting `revision` keeps the original behavior. The server checks for changes to the question only during the request. A missing question returns 404 `not_found`. Title decisions use the stored payload. A delayed `card_is_newer` can replace a later department edit and mark a renamed title as past if it still has the stored ID.
 
 For a `duplicate_person` question with `scope: "pair"`, send both IDs from `payload.personIds` in `personIds` (either order) with `merge`, `different` or `dismiss`.
 The server follows merges before checking both IDs, including for questions from older backups. If the pair has changed, it returns 409 `conflict` and changes nothing. Reload `GET /api/review` to see the current pair.

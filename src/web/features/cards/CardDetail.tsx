@@ -1,13 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
-import { useContext, useLayoutEffect, useRef, useState } from "react";
-import { Link, useLocation } from "wouter";
+import { useState } from "react";
+import { Link } from "wouter";
 import { blobUrl, type CardDetail } from "../../../shared/api.ts";
-import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
+import { hasMatchableText, isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
 import { parseFailure } from "../../../shared/failure.ts";
-import { NavigationGuard } from "../../app/NavigationGuard.tsx";
+import { useLeaveGuard } from "../../app/NavigationGuard.tsx";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
 import { cardsApi } from "../../data/cards.ts";
@@ -72,65 +72,6 @@ interface Edit<T> {
 	value: T;
 }
 
-interface LeaveTarget {
-	path: string;
-	delta: number;
-}
-
-function useReviewNavigation(dirty: boolean, busy: boolean) {
-	const [, go] = useLocation();
-	const guard = useContext(NavigationGuard);
-	const [leave, setLeave] = useState<LeaveTarget | null>(null);
-	const bypass = useRef(false);
-	function navigate(path: string, delta = 0) {
-		bypass.current = true;
-		if (delta) history.go(delta);
-		else go(path);
-	}
-	useLayoutEffect(() => {
-		if (!guard || (!dirty && !busy)) return;
-		const current = location.pathname + location.search;
-		let entry = window.navigation?.currentEntry;
-		let returning: LeaveTarget | null = null;
-		guard.current = (event) => {
-			const target = location.pathname + location.search;
-			if (bypass.current || target === "/login" || target === "/setup") return;
-			if (current === target) {
-				entry = window.navigation?.currentEntry;
-				if (returning && !busy) setLeave(returning);
-				returning = null;
-				return;
-			}
-			event.stopImmediatePropagation();
-			// Undo a traversal before showing the prompt. Replacing the destination
-			// with this card would consume Back and leave Forward pointing at itself.
-			const next = window.navigation?.currentEntry;
-			if (event.type === "popstate" && entry && next && entry.index !== next.index) {
-				const delta = next.index - entry.index;
-				returning = { path: target, delta };
-				history.go(-delta);
-				return;
-			}
-			// In-app pushes and browsers without history indices.
-			history.replaceState(null, "", current);
-			entry = window.navigation?.currentEntry;
-			if (!busy) setLeave({ path: target, delta: 0 });
-		};
-		const unload = (event: BeforeUnloadEvent) => {
-			if (!bypass.current) {
-				event.preventDefault();
-				event.returnValue = true;
-			}
-		};
-		window.addEventListener("beforeunload", unload);
-		return () => {
-			window.removeEventListener("beforeunload", unload);
-			guard.current = null;
-		};
-	}, [guard, dirty, busy]);
-	return { navigate, leave, setLeave };
-}
-
 /** Each working copy keeps the server version on which the first edit was made. */
 function useCardEdits(card: CardDetail) {
 	const finish = useSaveCompletion();
@@ -178,8 +119,9 @@ function useCardEdits(card: CardDetail) {
 		await saveRelationship();
 		finish(`/cards/${id}`, () => {
 			toast.success(t("capture.saved"));
-			afterSave?.();
 		});
+		// The guard owns the decision across query changes and cancels it on hide.
+		afterSave?.();
 	}
 	async function reload() {
 		update(await cardsApi.get(id));
@@ -223,7 +165,7 @@ function useCardReview(card: CardDetail) {
 	const blocked = busy || !online;
 	const conflict =
 		edits.changed || (operation.error instanceof ApiError && operation.error.code === "conflict");
-	const navigation = useReviewNavigation(dirty, busy);
+	const navigation = useLeaveGuard(dirty, busy);
 	async function run(action: () => Promise<CardDetail>) {
 		try {
 			await operation.mutateAsync(async () => {
@@ -244,7 +186,9 @@ function useCardReview(card: CardDetail) {
 				: !valid
 					? t("capture.dateError")
 					: "";
-	const draftReason = reason || (!dirty && t("cards.unchanged"));
+	const invalidTag = draft?.value.tags.some(({ name }) => name.trim() && !hasMatchableText(name));
+	const draftReason =
+		reason || (invalidTag && t("people.tagText")) || (!dirty && t("cards.unchanged"));
 	const relationshipReason = reason || (!relationship && t("cards.unchanged"));
 	function confirmed(personId: string) {
 		toast.success(t("cards.confirmed"));
@@ -633,23 +577,22 @@ function CardActions({ review }: { review: ReviewState }) {
 
 function LeaveDialog({ review }: { review: ReviewState }) {
 	const t = useT();
-	const { operation, busy, blocked, conflict, navigation, edits } = review;
-	const { navigate, leave, setLeave } = navigation;
-	const { valid, save } = edits;
+	const { operation, busy, draftReason, navigation } = review;
+	const { leave, stay } = navigation;
+	const { save } = review.edits;
 	if (!leave) return null;
 	return (
-		<Dialog open title={t("cards.leave")} onClose={() => setLeave(null)}>
+		<Dialog open title={t("cards.leave")} onClose={stay}>
 			<div className="grid gap-2">
 				<Button
-					disabled={blocked || !valid || conflict}
+					disabled={!!draftReason}
 					onClick={() => {
-						setLeave(null);
-						operation.mutate(() => save(() => navigate(leave.path, leave.delta)));
+						operation.mutate(() => save(leave), { onError: stay });
 					}}
 				>
 					{t("cards.saveLeave")}
 				</Button>
-				<Button variant="danger" disabled={busy} onClick={() => navigate(leave.path, leave.delta)}>
+				<Button variant="danger" disabled={busy} onClick={leave}>
 					{t("cards.dropLeave")}
 				</Button>
 			</div>

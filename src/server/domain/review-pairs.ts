@@ -5,13 +5,15 @@ import {
 	reviewPayloadSchemas,
 	reviewSubject,
 } from "../../shared/review.ts";
-import type { Queryable, ReviewItemTable } from "../db/schema.ts";
-import { inChunks } from "../db/util.ts";
+import type { Db, Queryable, ReviewItemTable } from "../db/schema.ts";
+import { inChunks, readTransaction, writeTransaction } from "../db/util.ts";
+import type { Logger } from "../log.ts";
 import { currentMerge } from "./changelog.ts";
 import type { PersonMergeRecord } from "./merge-record.ts";
 import {
-	closeReviewRow,
 	contactsChanged,
+	type PairUpdate,
+	type PairUpdates,
 	type ReviewChange,
 	reviewObject,
 	updateReviewRow,
@@ -35,7 +37,7 @@ type Operation = {
 	undo?: boolean;
 };
 
-function pairPayload(row: ReviewItemTable) {
+function pairPayload(row: Pick<ReviewItemTable, "payload_json">) {
 	const { data } = reviewPayloadSchemas.duplicate_person.safeParse(reviewObject(row.payload_json));
 	return data?.scope === "pair" ? data : undefined;
 }
@@ -99,11 +101,6 @@ function winners(targets: Target[], fixed: Map<string, string>) {
 	return owners;
 }
 
-type Update = Pick<
-	ReviewItemTable,
-	"person_id" | "payload_json" | "subject_key" | "status" | "resolution_json" | "resolved_at"
->;
-
 // Name the merge that keeps the row where it is, not an unrelated merge that
 // only reconciled it. Erasing that merge's contacts removes the row too.
 async function cause(
@@ -144,7 +141,7 @@ async function project(
 	target: Target,
 	owner: string | undefined,
 	operation: Operation | undefined,
-): Promise<Update> {
+): Promise<PairUpdate> {
 	const { row, payload, ids, subject } = target;
 	const raw = reviewObject(row.payload_json);
 	const origin = payload.originalPersonIds;
@@ -275,7 +272,7 @@ async function updatePair(
 	db: Queryable,
 	row: ReviewItemTable,
 	expectedKey: string,
-	update: Update | Pick<Update, "subject_key">,
+	update: PairUpdate | Pick<PairUpdate, "subject_key">,
 ) {
 	await updateReviewRow(
 		db,
@@ -285,6 +282,38 @@ async function updatePair(
 	);
 }
 
+async function presentPeople(db: Queryable, ids: string[]) {
+	const people = await inChunks(ids, (part) =>
+		db
+			.selectFrom("person")
+			.select("id")
+			.where("id", "in", part)
+			.where("status", "!=", "merged")
+			.execute(),
+	);
+	return new Set(people.map((person) => person.id));
+}
+
+// Check the whole open set, even for a filtered page. A later page can
+// lose a collision with this one, and all pages report the same counts.
+export async function needsPairRepair(db: Queryable) {
+	const rows = await db
+		.selectFrom("review_item")
+		.select("payload_json")
+		.where("kind", "=", "duplicate_person")
+		.where("status", "=", "open")
+		.where("subject_key", "not like", "duplicate_person:card:%")
+		.execute();
+	const endpoints = new Set<string>();
+	for (const row of rows) {
+		const pair = pairPayload(row);
+		if (!pair) continue;
+		if (!pair.originalPersonIds) return true;
+		for (const id of pair.personIds) endpoints.add(id);
+	}
+	return (await presentPeople(db, [...endpoints])).size !== endpoints.size;
+}
+
 // Old detaches only removed questions owned by the deleted person.
 // Check both projected endpoints before assigning subjects to survivors.
 async function retireMissingPairs(
@@ -292,18 +321,12 @@ async function retireMissingPairs(
 	at: string,
 	targets: Target[],
 	fixed: Map<string, string>,
+	updates: PairUpdates,
 ) {
-	const people = await inChunks(
+	const present = await presentPeople(
+		db,
 		targets.flatMap((target) => target.ids),
-		(ids) =>
-			db
-				.selectFrom("person")
-				.select("id")
-				.where("id", "in", ids)
-				.where("status", "!=", "merged")
-				.execute(),
 	);
-	const present = new Set(people.map((person) => person.id));
 	const survivors: Target[] = [];
 	for (const target of targets) {
 		if (target.ids.every((id) => present.has(id))) {
@@ -312,16 +335,21 @@ async function retireMissingPairs(
 		}
 		const { row } = target;
 		if (row.status === "open")
-			await closeReviewRow(db, at, row, "dismissed", { reason: "person_gone" });
+			updates.set(row, {
+				person_id: row.person_id,
+				subject_key: row.subject_key,
+				payload_json: row.payload_json,
+				status: "dismissed",
+				resolved_at: at,
+				resolution_json: JSON.stringify({ reason: "person_gone" }),
+			});
 		fixed.set(row.subject_key, row.id);
 	}
 	return survivors;
 }
 
-/** Called after the person redirect changes, inside the same transaction.
- * Without a new operation, recover legacy pairs against the existing redirects.
- * Only open moves during a merge go in the audit record. */
-export async function reconcilePairs(
+/** Plan against a single snapshot. Only reconcilePairs may apply the plan. */
+export async function planPairUpdates(
 	db: Queryable,
 	at: string,
 	operation?: Operation,
@@ -345,11 +373,11 @@ export async function reconcilePairs(
 		if (payload) questions.push({ row, payload });
 		else fixed.set(row.subject_key, row.id);
 	}
-	if (!questions.length) return [];
+	const updates: PairUpdates = new Map();
+	if (!questions.length) return updates;
 	let targets = await targetsFor(db, questions);
-	if (!operation) targets = await retireMissingPairs(db, at, targets, fixed);
+	if (!operation) targets = await retireMissingPairs(db, at, targets, fixed, updates);
 	const owners = winners(targets, fixed);
-	const updates = new Map<ReviewItemTable, Update>();
 	for (const target of targets) {
 		const { row, subject } = target;
 		const next = await project(db, at, target, owners.get(subject), operation);
@@ -362,6 +390,19 @@ export async function reconcilePairs(
 		)
 			updates.set(row, next);
 	}
+	return updates;
+}
+
+/** Called after the person redirect changes, inside the same transaction.
+ * Without a new operation, recover legacy pairs against the existing redirects.
+ * Only open moves during a merge go in the audit record. */
+export async function reconcilePairs(
+	db: Queryable,
+	at: string,
+	operation?: Operation,
+	expected?: ReviewItemTable,
+) {
+	const updates = await planPairUpdates(db, at, operation, expected);
 	// subject_key is unique even for closed rows. Vacate changing keys first.
 	const vacated = new Map<string, string>();
 	for (const [row, next] of updates) {
@@ -386,4 +427,27 @@ export async function reconcilePairs(
 		}
 	}
 	return changes;
+}
+
+/**
+ * The repair a reader shows without storing it, for a count beside another list. Pairs that
+ * cannot be planned count as they are stored. The duplicate list is where that fault is reported.
+ */
+export async function pairUpdatesForCounts(db: Queryable, now: () => Date) {
+	if (!(await needsPairRepair(db))) return;
+	return planPairUpdates(db, now().toISOString()).catch(() => undefined);
+}
+
+/**
+ * Startup and restore repair the stored pairs so that nobody has to open Review first. Neither
+ * may fail or wait long over it: the next Review list that is allowed to write tries again and
+ * reports what is wrong.
+ */
+export async function repairStoredPairs(db: Db, now: () => Date, log: Logger) {
+	try {
+		if (await readTransaction(db, needsPairRepair))
+			await writeTransaction(db, (tx) => reconcilePairs(tx, now().toISOString()));
+	} catch (error) {
+		log.warn("could not repair duplicate questions", { error });
+	}
 }

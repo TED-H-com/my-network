@@ -3,13 +3,10 @@ import { sql } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import { googleDeletedSchema } from "../../shared/google.ts";
 import { isId } from "../../shared/ids.ts";
-import {
-	type FaceMatchPayload,
-	reviewPayloadSchemas,
-	type TagSuggestionPayload,
-} from "../../shared/review.ts";
+import type { FaceMatchPayload, TagSuggestionPayload } from "../../shared/review.ts";
 import type { ReviewAnswer, ReviewAnswerResult, ReviewList } from "../../shared/review-answer.ts";
 import { isGoogleReview } from "../../shared/vocab.ts";
+import type { TokenScope } from "../auth/tokens.ts";
 import type { AppContext } from "../context.ts";
 import type { Db, Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
 import { inChunks, isPostgres, readTransaction, writeTransaction } from "../db/util.ts";
@@ -26,13 +23,20 @@ import {
 	currentReview,
 	getReviewRow,
 	listReviewItems,
+	type PairUpdates,
 	type ReviewQuery,
+	reviewChanged,
 	reviewObject,
 	reviewPayload,
 	toReviewItem,
 	updateReviewRow,
 } from "./review.ts";
-import { reconcilePairs } from "./review-pairs.ts";
+import {
+	needsPairRepair,
+	pairUpdatesForCounts,
+	planPairUpdates,
+	reconcilePairs,
+} from "./review-pairs.ts";
 import { tagPeople } from "./tags.ts";
 
 /**
@@ -54,14 +58,14 @@ export async function answerReviewItem(
 	answer: ReviewAnswer,
 	actor: string,
 ): Promise<ReviewAnswerResult> {
-	const initial = await getReviewRow(ctx.db, itemId);
+	const revision = "revision" in answer ? answer.revision : undefined;
+	const initial = await getReviewRow(ctx.db, itemId, revision !== undefined);
 	// Preserve the read-to-write guard for callers without a pair. Recheck
 	// the question under the writer lock before making any decision.
 	if (initial.kind === "duplicate_person")
 		return ctx.db
 			.transaction()
 			.execute((tx) => answerDuplicatePerson(tx, initial, answer, actor, ctx.now().toISOString()));
-	const revision = "revision" in answer ? answer.revision : undefined;
 	if (initial.status !== "open" && revision === undefined)
 		throw new AppError("conflict", "This question is already answered");
 
@@ -76,7 +80,19 @@ export async function answerReviewItem(
 	}
 
 	const kind = initial.kind;
-	return writeTransaction(ctx.db, async (tx) => {
+	const result = await writeTransaction(ctx.db, async (tx) => {
+		if (kind === "title_history") {
+			if (answer.action !== "title_history" && answer.action !== "dismiss")
+				refuse(initial, answer.action);
+			const row =
+				revision === undefined
+					? await currentReview(tx, initial)
+					: await getReviewRow(tx, itemId, true);
+			const decision = answer.action === "dismiss" ? "dismiss" : answer.decision;
+			const outcome = await applyTitleAnswer(tx, at, row, decision, actor, revision);
+			if (outcome === "changed") return null;
+			return finish(tx, itemId, row.person_id);
+		}
 		const row = await currentReview(tx, initial, undefined, revision);
 		if (answer.action === "dismiss") {
 			await closeReviewRow(tx, at, row, "dismissed", { by: actor });
@@ -87,12 +103,6 @@ export async function answerReviewItem(
 			case "field_uncertain": {
 				if (answer.action !== "checked") refuse(row, answer.action);
 				await closeReviewRow(tx, at, row, "resolved", { by: actor });
-				return finish(tx, itemId, row.person_id);
-			}
-
-			case "title_history": {
-				if (answer.action !== "title_history") refuse(row, answer.action);
-				await applyTitleAnswer(tx, at, row, answer.decision, actor);
 				return finish(tx, itemId, row.person_id);
 			}
 
@@ -143,6 +153,9 @@ export async function answerReviewItem(
 			}
 		}
 	});
+	// A lost target is dismissed even when the guarded request needs a reload.
+	if (result === null) reviewChanged();
+	return result;
 }
 
 // An answer belongs to the contacts shown. Once they are kept separate,
@@ -205,13 +218,12 @@ async function answerDuplicatePerson(
 	// Postgres locks at BEGIN. Take SQLite's writer lock before the first read
 	// even when another process shares the file. This statement changes no rows.
 	if (!isPostgres(tx)) await sql`update review_item set status = status where 0`.execute(tx);
-	let row = await getReviewRow(tx, itemId);
-	if (
-		answer.action === "dismiss" &&
-		answer.revision !== undefined &&
-		reviewPayload(initial, "duplicate_person").scope === "card"
-	)
-		checkReviewRevision(row, answer.revision);
+	const revision =
+		answer.action === "dismiss" && reviewPayload(initial, "duplicate_person").scope === "card"
+			? answer.revision
+			: undefined;
+	let row = await getReviewRow(tx, itemId, revision !== undefined);
+	if (revision !== undefined) checkReviewRevision(row, revision);
 	if (row.status !== "open") return closedDuplicate(tx, initial, row, answer);
 	if (!isDeepStrictEqual(initial, row)) contactsChanged();
 	let payload = reviewPayload(row, "duplicate_person");
@@ -286,23 +298,18 @@ export async function listReviewWithContext(
 	db: Db,
 	query: ReviewQuery,
 	now = () => new Date(),
+	scope: TokenScope = "write",
 ): Promise<ReviewList> {
 	const result = await readTransaction(db, async (tx) => {
-		const page = await listReviewItems(tx, query);
-		if (page.hasLegacyPair) return;
-		const context = await reviewContext(tx, page);
-		// Reuse the summaries already loaded for this page. A restored pair
-		// can have origins but still name a missing or redirected contact.
-		for (const { kind, status, payload } of page.items) {
-			if (status !== "open" || kind !== "duplicate_person") continue;
-			const { data } = reviewPayloadSchemas.duplicate_person.safeParse(payload);
-			if (data?.scope !== "pair") continue;
-			for (const id of data.personIds) {
-				const person = context.people[id];
-				if (!person || person.status === "merged") return;
-			}
+		let updates: PairUpdates | undefined;
+		// Any other kind only counts the pairs, so a fault in them must not hide its own questions.
+		if (query.kind !== undefined && query.kind !== "duplicate_person")
+			updates = await pairUpdatesForCounts(tx, now);
+		else if (await needsPairRepair(tx)) {
+			if (scope === "write") return;
+			updates = await planPairUpdates(tx, now().toISOString());
 		}
-		return context;
+		return reviewContext(tx, await listReviewItems(tx, query, updates), updates);
 	});
 	if (result) return result;
 
@@ -315,6 +322,7 @@ export async function listReviewWithContext(
 async function reviewContext(
 	db: Db,
 	page: Awaited<ReturnType<typeof listReviewItems>>,
+	updates?: PairUpdates,
 ): Promise<ReviewList> {
 	const personIds = new Set<string>();
 	const faceIds = new Set<string>();
@@ -359,7 +367,7 @@ async function reviewContext(
 				.where("card_id", "in", part)
 				.execute(),
 		),
-		countOpenReviewItems(db),
+		countOpenReviewItems(db, updates),
 	]);
 
 	const cardThumbs: Record<string, string> = {};

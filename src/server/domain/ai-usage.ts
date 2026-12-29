@@ -5,6 +5,7 @@ import { localDate, newId } from "../../shared/ids.ts";
 import { AI_PURPOSES, type AiPurpose } from "../../shared/vocab.ts";
 import { createStructuredLLM } from "../ai/factory.ts";
 import type { LlmSettings, StructuredLLM, UsageListener } from "../ai/types.ts";
+import type { TokenScope } from "../auth/tokens.ts";
 import type { AppContext } from "../context.ts";
 import type { AiUsageTable, Queryable } from "../db/schema.ts";
 import { readSetting } from "./settings.ts";
@@ -184,7 +185,11 @@ function add(to: AiTotals, row: AiTotals) {
 	to.outputTokens += row.outputTokens;
 }
 
-export async function getAiUsage(ctx: AppContext, selected?: string): Promise<AiUsage> {
+export async function getAiUsage(
+	ctx: AppContext,
+	selected?: string,
+	scope: TokenScope = "write",
+): Promise<AiUsage> {
 	const now = ctx.now();
 	const { timeZone } = ctx.config;
 	const month = selected ?? localDate(timeZone, now).slice(0, 7);
@@ -195,7 +200,8 @@ export async function getAiUsage(ctx: AppContext, selected?: string): Promise<Ai
 	const byMonth = new Map(months.map((item) => [item.month, item]));
 	const byPurpose = AI_PURPOSES.map((purpose) => ({ purpose, ...emptyTotals() }));
 	const models = new Map<string, AiUsage["byModel"][number]>();
-	await abandonStale(ctx.db, now);
+	// The totals count pending and abandoned reservations alike.
+	if (scope === "write") await abandonStale(ctx.db, now);
 	const limits = await readSetting(ctx.db, "aiLimits");
 	// All breakdowns come from the same snapshot, even if a pending call finishes as we read.
 	const rows = await aggregate(ctx.db)

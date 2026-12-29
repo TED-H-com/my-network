@@ -1,10 +1,11 @@
 import { sql } from "kysely";
 import type { TagSave, TagUpdate } from "../../shared/api.ts";
 import { matchKey } from "../../shared/bilingual.ts";
-import { PERSON_LIMITS } from "../../shared/edit.ts";
+import { PERSON_LIMITS, type TagEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { Tag, TagWithCount } from "../../shared/model.ts";
+import { tagLookup } from "../../shared/tag-match.ts";
 import { DEFAULT_RELATIONSHIP_TAGS, TAG_CATEGORIES, type TagCategory } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable, TagTable } from "../db/schema.ts";
@@ -35,9 +36,33 @@ async function findByName(
 		.selectAll()
 		.where("category", "=", category)
 		.where(tagNameKey, "=", matchKey(name))
-		.orderBy("id")
 		.execute();
-	return matches.find((tag) => tag.name === name.trim()) ?? matches[0];
+	return tagLookup(matches)({ category, name });
+}
+
+/** Check every choice before cleaning duplicates or creating any typed tags. */
+export async function checkTagSelections(db: Queryable, tags: TagEdit[]) {
+	const selections = tags.flatMap(({ selectedId, name, category }) =>
+		selectedId ? [{ selectedId, name, category }] : [],
+	);
+	const ids = selections.map((tag) => tag.selectedId);
+	const rows = await inChunks(ids, (part) =>
+		db.selectFrom("tag").select(["id", "name", "category"]).where("id", "in", part).execute(),
+	);
+	const current = new Map(rows.map((row) => [row.id, row]));
+	for (const { selectedId, name, category } of selections) {
+		const stored = current.get(selectedId);
+		if (stored?.name !== name || stored.category !== category) {
+			throw new AppError("conflict", "A selected tag changed or no longer exists", {
+				details: {
+					reason: "selected_tag_changed",
+					tagId: selectedId,
+					name,
+					stored: stored ?? null,
+				},
+			});
+		}
+	}
 }
 
 /** The tag with this name in this category, created when it does not exist yet. */

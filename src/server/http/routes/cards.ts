@@ -28,6 +28,7 @@ import {
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { isId } from "../../../shared/ids.ts";
 import type { AppContext } from "../../context.ts";
+import { readTransaction } from "../../db/util.ts";
 import {
 	adjustCardImage,
 	createCard,
@@ -85,7 +86,8 @@ function checkDraft(input: Pick<PreviewRequest, "personId" | "draft">) {
 }
 
 export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
-	const detail = async (id: string) => cardDetailSchema.parse(await getCardDetail(ctx.db, id));
+	const detail = async (id: string) =>
+		cardDetailSchema.parse(await readTransaction(ctx.db, (tx) => getCardDetail(tx, id)));
 
 	app.post("/api/cards", async (c) => {
 		const { front, back, portrait, relationship, clientKey } = cardCaptureSchema.parse(
@@ -177,7 +179,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 
 	app.get("/api/cards/:id/candidates", rejectCrossSite, async (c) => {
 		const id = requireId(c.req.param("id"), "Card");
-		const items = await getCardCandidates(ctx.db, id);
+		const items = await readTransaction(ctx.db, (tx) => getCardCandidates(tx, id));
 		return c.json(cardCandidateListSchema.parse({ items }));
 	});
 

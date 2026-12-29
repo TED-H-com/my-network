@@ -104,7 +104,7 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 
 	app.get("/api/settings/ai/usage", async (c) => {
 		const { month } = aiUsageQuerySchema.parse(c.req.query());
-		return c.json(await getAiUsage(ctx, month));
+		return c.json(await getAiUsage(ctx, month, c.get("principal").scope));
 	});
 	app.put("/api/settings/ai/limits", ownerOnly, async (c) => {
 		const { base, ...input } = aiLimitsInputSchema.parse(jsonTextSchema.parse(await c.req.text()));
