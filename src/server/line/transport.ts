@@ -1,9 +1,11 @@
 import type { z } from "zod";
 import { AppError } from "../../shared/errors.ts";
 import { connectionFault, faultError, httpFault, timeoutFault } from "../ai/errors.ts";
-import type { AppContext } from "../context.ts";
+import type { AppConfig } from "../config.ts";
 
-export function endpoints(ctx: Pick<AppContext, "config">) {
+// The context holds the LINE token cache, which calls this module. So neither imports the
+// context type: each names what it reads from the runtime.
+export function endpoints(ctx: { config: AppConfig }) {
 	const origin = ctx.config.lineTestOrigin;
 	return {
 		api: origin ?? "https://api.line.me",
@@ -40,7 +42,7 @@ async function boundedBody(response: Response) {
 }
 
 export async function lineRequest<T>(
-	ctx: Pick<AppContext, "config">,
+	ctx: { config: AppConfig },
 	path: "/oauth2/v3/token" | "/v2/bot/info",
 	init: RequestInit,
 	schema: z.ZodType<T>,

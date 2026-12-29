@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../shared/errors.ts";
-import type { AppContext } from "../context.ts";
+import type { AppConfig } from "../config.ts";
 import { lineRequest } from "./transport.ts";
 
 export interface Credentials {
@@ -18,6 +18,12 @@ interface Entry {
 	expires: number;
 	pending: Promise<string>;
 }
+// The context holds this cache, so the cache names what it reads from the runtime
+// and does not import the context type.
+interface Runtime {
+	config: AppConfig;
+	now(): Date;
+}
 
 // Each runtime has one configured channel. Replacing its slot also detaches
 // any pending issuance. Late results can only update their own entry.
@@ -26,7 +32,7 @@ export class LineTokens {
 	clear() {
 		this.entry = undefined;
 	}
-	private get(ctx: AppContext, { channelId, channelSecret }: Credentials) {
+	private get(ctx: Runtime, { channelId, channelSecret }: Credentials) {
 		const key = `${channelId}:${createHash("sha256").update(channelSecret).digest("hex")}`;
 		const now = ctx.now().getTime();
 		if (this.entry?.key === key && now < this.entry.expires) return this.entry;
@@ -52,7 +58,7 @@ export class LineTokens {
 		return entry;
 	}
 	async authorized<T>(
-		ctx: AppContext,
+		ctx: Runtime,
 		credentials: Credentials,
 		call: (token: string) => Promise<T>,
 	): Promise<T> {
