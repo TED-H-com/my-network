@@ -5,7 +5,7 @@ import type { AppContext } from "../context.ts";
 import type { Db } from "../db/schema.ts";
 import { chunk, groupBy, inChunks, writeTransaction } from "../db/util.ts";
 import { loadPersonDetails } from "../domain/people-read.ts";
-import { closeReviewItems, reviewPayload } from "../domain/review.ts";
+import { closeReviewRow, reviewPayload } from "../domain/review.ts";
 import { defaultRegion, readSetting } from "../domain/settings.ts";
 import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
@@ -249,7 +249,7 @@ async function processCopies(
 			if (priorTime && remote.updateTime && instant(priorTime) > instant(remote.updateTime))
 				continue;
 			if (!incoming.changes.length && shown.received) {
-				await closeReviewItems(tx, at, { ids: [question.id] }, "dismissed", { reason: "reverted" });
+				await closeReviewRow(tx, at, question, "dismissed", { reason: "reverted" });
 			}
 			incoming.payload.deferred = shown.deferred;
 			if (shown.hash === incoming.payload.hash && shown.etag === remote.etag) continue;

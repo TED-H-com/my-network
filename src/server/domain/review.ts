@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ReviewQuery as ReviewFilters } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
@@ -15,6 +16,72 @@ import type { Queryable, ReviewItemTable } from "../db/schema.ts";
  * Storage of the questions the system asks the owner. What answering a question does lives with
  * the feature that asked it; this module only opens, lists and closes them.
  */
+
+export function contactsChanged(): never {
+	throw new AppError("conflict", "These contacts changed. Reload before answering.");
+}
+
+// Compare the request's first read with the question under the writer lock.
+// A refresh or undo can reuse the id while changing what the answer means.
+export async function currentReview(db: Queryable, initial: ReviewItemTable, stale?: AppError) {
+	const row = await db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("id", "=", initial.id)
+		.executeTakeFirst();
+	if (row && row.status !== "open" && !stale)
+		throw new AppError("conflict", "This question is already answered");
+	if (row?.status !== "open" || !isDeepStrictEqual(row, initial)) {
+		if (stale) throw stale;
+		contactsChanged();
+	}
+	return row;
+}
+
+// A standalone statement can bypass Postgres's advisory writer lock. Match the
+// entire row, including nullable owners and the resolution being undone.
+export async function updateReviewRow(
+	db: Queryable,
+	row: ReviewItemTable,
+	changes: Partial<ReviewItemTable>,
+	stale?: AppError,
+) {
+	const result = await db
+		.updateTable("review_item")
+		.set(changes)
+		.where("id", "=", row.id)
+		.where("kind", "=", row.kind)
+		.where("status", "=", row.status)
+		.where("subject_key", "=", row.subject_key)
+		.where("person_id", row.person_id === null ? "is" : "=", row.person_id)
+		.where("card_id", row.card_id === null ? "is" : "=", row.card_id)
+		.where("payload_json", "=", row.payload_json)
+		.where("resolution_json", row.resolution_json === null ? "is" : "=", row.resolution_json)
+		.where("created_at", "=", row.created_at)
+		.where("resolved_at", row.resolved_at === null ? "is" : "=", row.resolved_at)
+		.executeTakeFirst();
+	if (!result.numUpdatedRows) {
+		if (stale) throw stale;
+		contactsChanged();
+	}
+}
+
+export function closeReviewRow(
+	db: Queryable,
+	at: string,
+	row: ReviewItemTable,
+	status: Exclude<ReviewStatus, "open">,
+	resolution: unknown,
+	stale?: AppError,
+) {
+	if (row.status !== "open") contactsChanged();
+	return updateReviewRow(
+		db,
+		row,
+		{ status, resolved_at: at, resolution_json: JSON.stringify(resolution) },
+		stale,
+	);
+}
 
 export interface NewReviewItem<K extends ReviewKind> {
 	kind: K;
@@ -86,7 +153,7 @@ export async function askReviewItem<K extends ReviewKind>(
 	let payload = JSON.stringify(pair ? { ...pair, originalPersonIds: pair.personIds } : parsed);
 	const existing = await db
 		.selectFrom("review_item")
-		.select(["id", "status", "resolution_json", "payload_json"])
+		.selectAll()
 		.where("subject_key", "=", item.subjectKey)
 		.executeTakeFirst();
 	if (existing === undefined) {
@@ -135,19 +202,15 @@ export async function askReviewItem<K extends ReviewKind>(
 			originalPersonIds,
 		});
 	}
-	await db
-		.updateTable("review_item")
-		.set({
-			status: "open",
-			card_id: item.cardId ?? null,
-			person_id: item.personId ?? null,
-			payload_json: payload,
-			resolution_json: null,
-			resolved_at: null,
-			...(existing.status === "open" ? {} : { created_at: at }),
-		})
-		.where("id", "=", existing.id)
-		.execute();
+	await updateReviewRow(db, existing, {
+		status: "open",
+		card_id: item.cardId ?? null,
+		person_id: item.personId ?? null,
+		payload_json: payload,
+		resolution_json: null,
+		resolved_at: null,
+		...(existing.status === "open" ? {} : { created_at: at }),
+	});
 	return { id: existing.id, asked: existing.status !== "open" };
 }
 
@@ -397,7 +460,7 @@ export async function moveReviews(
 		const after = mappedReview(before, mapping);
 		if (after === undefined) continue;
 		if (!after) {
-			await closeReviewItems(db, at, { ids: [before.id] }, "resolved", {
+			await closeReviewRow(db, at, before, "resolved", {
 				answer: "merged",
 				keptId: personId,
 				mergeId,
@@ -409,7 +472,7 @@ export async function moveReviews(
 					// Only one question per pair. Independent tag and title suggestions
 					// must both remain answerable, even when they now share a target.
 					if (before.kind === "duplicate_role") {
-						await closeReviewItems(db, at, { ids: [before.id] }, "dismissed", {
+						await closeReviewRow(db, at, before, "dismissed", {
 							replacementId: existing.id,
 							mergeId,
 						});
@@ -425,7 +488,7 @@ export async function moveReviews(
 				after.payload_json === before.payload_json
 			)
 				continue;
-			await db.updateTable("review_item").set(after).where("id", "=", before.id).execute();
+			await updateReviewRow(db, before, after);
 		}
 		changes.push({ before, after });
 	}
@@ -440,20 +503,16 @@ async function restoreQuestion(
 	mergeId: string,
 ) {
 	const existing = await otherQuestion(db, row, before.subject_key);
-	await db
-		.updateTable("review_item")
-		.set({
-			person_id: before.person_id,
-			payload_json: before.payload_json,
-			subject_key: existing ? `replaced:${row.id}` : before.subject_key,
-			status: existing ? "dismissed" : before.status,
-			resolved_at: existing ? at : before.resolved_at,
-			resolution_json: existing
-				? JSON.stringify({ replacementId: existing.id, mergeId })
-				: before.resolution_json,
-		})
-		.where("id", "=", row.id)
-		.execute();
+	await updateReviewRow(db, row, {
+		person_id: before.person_id,
+		payload_json: before.payload_json,
+		subject_key: existing ? `replaced:${row.id}` : before.subject_key,
+		status: existing ? "dismissed" : before.status,
+		resolved_at: existing ? at : before.resolved_at,
+		resolution_json: existing
+			? JSON.stringify({ replacementId: existing.id, mergeId })
+			: before.resolution_json,
+	});
 }
 
 export async function restoreReviews(
@@ -482,6 +541,7 @@ export async function restoreReviews(
 			// A new face shortlist or other refreshed suggestion supersedes the old one.
 			if (
 				row.status !== "open" ||
+				row.person_id !== after.person_id ||
 				row.subject_key !== after.subject_key ||
 				row.payload_json !== after.payload_json
 			)

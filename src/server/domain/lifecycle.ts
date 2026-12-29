@@ -30,7 +30,7 @@ import {
 	transferred,
 } from "./merge-values.ts";
 import { loadPersonDetails, refreshPersonSearch } from "./people-read.ts";
-import { closeReviewItems, reviewPayload } from "./review.ts";
+import { closeReviewItems, reviewPayload, updateReviewRow } from "./review.ts";
 import { defaultRegion, readSetting, writeSetting } from "./settings.ts";
 
 /**
@@ -871,15 +871,13 @@ async function eraseSharedReviews(
 				reread = true;
 		} else {
 			const lostRole = row.kind === "title_history" && !JSON.parse(payload_json).identityId;
-			await db
-				.updateTable("review_item")
-				.set({
-					payload_json,
-					...(unlinked && { resolution_json: row.resolution_json }),
-					...(lostRole && { subject_key: `replaced:${row.id}` }),
-				})
-				.where("id", "=", row.id)
-				.execute();
+			const changes = {
+				payload_json,
+				...(unlinked && { resolution_json: row.resolution_json }),
+				...(lostRole && { subject_key: `replaced:${row.id}` }),
+			};
+			await updateReviewRow(db, { ...row, resolution_json: originalResolution }, changes);
+			Object.assign(row, changes);
 		}
 	}
 	await cleanReviewResolutions(db, rows, removed, erased);
@@ -914,11 +912,7 @@ async function cleanReviewResolutions(
 			if (kept.length === resolution.rejected.length) continue;
 			resolution.rejected = kept;
 		} else continue;
-		await db
-			.updateTable("review_item")
-			.set({ resolution_json: JSON.stringify(resolution) })
-			.where("id", "=", row.id)
-			.execute();
+		await updateReviewRow(db, row, { resolution_json: JSON.stringify(resolution) });
 	}
 }
 

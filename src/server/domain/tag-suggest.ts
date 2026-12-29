@@ -19,7 +19,7 @@ import type { JobHandler, JobRun } from "../jobs/worker.ts";
 import { checkAiQuota, meteredLLM } from "./ai-usage.ts";
 import { draftOf } from "./cards.ts";
 import { getPerson } from "./people.ts";
-import { askReviewItem, closeReviewItems } from "./review.ts";
+import { askReviewItem, closeReviewItems, closeReviewRow } from "./review.ts";
 import { readSetting, resolveLlmSettings } from "./settings.ts";
 import { listTags } from "./tags.ts";
 
@@ -188,15 +188,16 @@ export async function suggestTagsForPerson(
 		// roles this answer has looked at too.
 		const older = await tx
 			.selectFrom("review_item")
-			.select("id")
+			.selectAll()
 			.where("person_id", "=", person.id)
 			.where("kind", "=", "tag_suggestion")
 			.where("status", "=", "open")
 			.where("subject_key", "!=", subjectKey)
 			.execute();
-		await closeReviewItems(tx, at, { ids: older.map((row) => row.id) }, "dismissed", {
-			reason: "superseded",
-		});
+		for (const row of older)
+			await closeReviewRow(tx, at, row, "dismissed", {
+				reason: "superseded",
+			});
 		return { reviewItemId: id, tags, changed: true };
 	});
 
