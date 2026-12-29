@@ -130,6 +130,104 @@ async function prepareUploads(page: Page) {
 	return notices(page).getByRole("status");
 }
 
+async function uploadInsertions(page: Page) {
+	return (await liveRecords(page)).filter(
+		(record) =>
+			record.kind === "inserted-with-content" &&
+			record.role === "status" &&
+			record.text === "Card uploaded",
+	).length;
+}
+
+test("a focused upload keeps its Close button when a deletion arrives at the limit", async ({
+	page,
+	installation: _installation,
+}) => {
+	await recordLiveRegions(page);
+	const rows = await prepareUploads(page);
+	await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500));
+	await reportUploads(page, 1);
+	await expect(rows).toBeInViewport({ ratio: 1 });
+	const close = rows.first().getByRole("button");
+	await close.focus();
+	await expect(close).toBeFocused();
+	await reportUploads(page, 4);
+	await expect(rows).toHaveCount(5);
+	await expect(rows.last()).toBeInViewport({ ratio: 1 });
+	await expect(close).toBeFocused();
+	await reportDeletions(page, 1);
+	await expect(rows.last()).toContainText("already been deleted");
+	await expect(close).toBeFocused({ timeout: 1000 });
+	// A different, already visible notice still makes room.
+	await expect(rows).toHaveCount(5, { timeout: 1000 });
+	expect(await uploadInsertions(page)).toBe(5);
+	await close.press("Enter");
+	await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+});
+
+test("all five uploads get time after Filters closes even when a deletion follows", async ({
+	page,
+	installation: _installation,
+}) => {
+	await recordLiveRegions(page);
+	const rows = await prepareUploads(page);
+	await button(page, "Filters").press("Enter");
+	const panel = page.getByRole("dialog");
+	await expect(panel.locator(":focus")).toHaveCount(1);
+	await reportUploads(page, 5);
+	await expect(rows).toHaveCount(5);
+	await reportDeletions(page, 1);
+	await expect(rows.last()).toContainText("already been deleted");
+	await page.clock.fastForward(15000);
+	await page.keyboard.press("Escape");
+	await expect(panel).toHaveCount(0);
+	const uploads = rows.filter({ hasText: "Card uploaded" });
+	await expect(uploads).toHaveCount(5, { timeout: 1000 });
+	await expect(uploads.first()).toBeInViewport({ ratio: 1 });
+	await expect(uploads.last()).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(3000);
+	await expect(uploads).toHaveCount(5);
+	await page.clock.fastForward(2000);
+	await expect(rows).toHaveCount(1);
+	await expect(rows).toContainText("already been deleted");
+	expect(await uploadInsertions(page)).toBe(5);
+});
+
+test("clipped uploads keep their places and the next upload enters the live region once a slot opens", async ({
+	page,
+	installation: _installation,
+}) => {
+	await recordLiveRegions(page);
+	const rows = await prepareUploads(page);
+	await notices(page).evaluate((stack) => {
+		stack.style.maxHeight = "64px";
+	});
+	await reportDeletions(page, 1);
+	const close = rows.first().getByRole("button");
+	await close.hover();
+	await reportUploads(page, 6);
+	// A later deletion updates the persistent row even while the sixth upload waits.
+	await reportDeletions(page, 1);
+	await expect(rows.first()).toContainText("× 2");
+	const uploads = rows.filter({ hasText: "Card uploaded" });
+	await expect(uploads).toHaveCount(5, { timeout: 1000 });
+	await expect(uploads.first()).not.toBeInViewport();
+	await page.clock.fastForward(6000);
+	expect(await uploadInsertions(page)).toBe(5);
+	await page.mouse.move(0, 0);
+	await uploads.last().scrollIntoViewIfNeeded();
+	await expect(uploads.last()).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(5000);
+	await expect.poll(() => uploadInsertions(page)).toBe(6);
+	await expect(uploads).toHaveCount(5);
+	await expect(uploads.last()).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(3000);
+	await expect(uploads).toHaveCount(5);
+	await page.clock.fastForward(2000);
+	await expect(uploads).toHaveCount(4);
+	expect(await uploadInsertions(page)).toBe(6);
+});
+
 test("a sheet pauses both existing and incoming upload notices until it closes", async ({
 	page,
 	installation: _installation,
