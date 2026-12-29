@@ -1,21 +1,18 @@
 import { isDeepStrictEqual } from "node:util";
+import { sql } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import { googleDeletedSchema } from "../../shared/google.ts";
 import { isId } from "../../shared/ids.ts";
-import type {
-	DuplicatePersonPayload,
-	FaceMatchPayload,
-	TagSuggestionPayload,
-} from "../../shared/review.ts";
+import type { FaceMatchPayload, TagSuggestionPayload } from "../../shared/review.ts";
 import type { ReviewAnswer, ReviewAnswerResult, ReviewList } from "../../shared/review-answer.ts";
 import { isGoogleReview } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
-import type { Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
-import { inChunks, writeTransaction } from "../db/util.ts";
+import type { Db, Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
+import { inChunks, isPostgres, writeTransaction } from "../db/util.ts";
 import { answerGoogle } from "../google/sync.ts";
 import { applyTitleAnswer, tagKey } from "./confirm.ts";
 import { assignFace, rejectFace } from "./faces.ts";
-import { currentPersonId, mergePeople } from "./merge.ts";
+import { currentPairIds, currentPersonId, mergePeople } from "./merge.ts";
 import { loadPersonSummaries } from "./people-read.ts";
 import {
 	closeReviewRow,
@@ -30,6 +27,7 @@ import {
 	toReviewItem,
 	updateReviewRow,
 } from "./review.ts";
+import { reconcilePairs } from "./review-pairs.ts";
 import { tagPeople } from "./tags.ts";
 
 /**
@@ -198,23 +196,19 @@ async function answerDuplicatePerson(
 	at: string,
 ): Promise<ReviewAnswerResult> {
 	const itemId = initial.id;
-	const row = await getReviewRow(tx, itemId);
+	// Postgres locks at BEGIN. Take SQLite's writer lock before the first read
+	// even when another process shares the file. This statement changes no rows.
+	if (!isPostgres(tx)) await sql`update review_item set status = status where 0`.execute(tx);
+	let row = await getReviewRow(tx, itemId);
 	if (row.status !== "open") return closedDuplicate(tx, initial, row, answer);
-	const payload: DuplicatePersonPayload = reviewPayload(row, "duplicate_person");
-	if (answer.personIds !== undefined) {
-		if (payload.scope !== "pair") refusePersonIds();
-		const [a, b] = answer.personIds;
-		const [first, second] = payload.personIds;
-		if (!isId(a) || !isId(b) || !((a === first && b === second) || (a === second && b === first)))
-			contactsChanged();
-	}
 	if (!isDeepStrictEqual(initial, row)) contactsChanged();
-	if (answer.action === "dismiss") {
-		if (payload.scope === "pair") await keepSeparate(tx, at, row, { by: actor });
-		else await closeReviewRow(tx, at, row, "dismissed", { by: actor });
-		return finish(tx, itemId, row.person_id);
-	}
+	let payload = reviewPayload(row, "duplicate_person");
 	if (payload.scope === "card") {
+		if (answer.personIds !== undefined) refusePersonIds();
+		if (answer.action === "dismiss") {
+			await closeReviewRow(tx, at, row, "dismissed", { by: actor });
+			return finish(tx, itemId, row.person_id);
+		}
 		// Whose card it is gets decided on the card itself, by confirming it.
 		throw new AppError(
 			"bad_request",
@@ -222,15 +216,41 @@ async function answerDuplicatePerson(
 			{ details: { cardId: row.card_id } },
 		);
 	}
+	let [first, second] = await currentPairIds(tx, payload.personIds);
+	// A redirected contact can still have its old ID in the stored question.
+	// Require the list and the live endpoints to agree before accepting a guard.
+	if (answer.personIds && (first !== payload.personIds[0] || second !== payload.personIds[1]))
+		contactsChanged();
+	// A client can answer a restored question without listing it first. Recover
+	// its subject too, so a decision survives the next scan of the current pair.
+	if (!payload.originalPersonIds && first !== second) {
+		await reconcilePairs(tx, at);
+		row = await getReviewRow(tx, itemId);
+		payload = reviewPayload(row, "duplicate_person");
+		if (row.status !== "open" || payload.scope !== "pair") contactsChanged();
+		[first, second] = payload.personIds;
+	}
+	if (answer.personIds) {
+		const [a, b] = answer.personIds;
+		if (
+			!isId(a) ||
+			!isId(b) ||
+			first === second ||
+			!((a === first && b === second) || (a === second && b === first))
+		)
+			contactsChanged();
+	}
+	if (answer.action === "dismiss") {
+		await keepSeparate(tx, at, row, { by: actor });
+		return finish(tx, itemId, row.person_id);
+	}
 	if (answer.action === "different") {
 		await keepSeparate(tx, at, row, { answer: "different" });
 		return finish(tx, itemId, null);
 	}
 	if (answer.action !== "merge") refuse(row, answer.action);
-	// Either record may itself have been merged since the question was asked.
-	const [first, second] = await Promise.all(payload.personIds.map((id) => currentPersonId(tx, id)));
 	const keep = await currentPersonId(tx, answer.keepPersonId);
-	if (first === undefined || second === undefined || (keep !== first && keep !== second)) {
+	if (keep !== first && keep !== second) {
 		throw new AppError("bad_request", "The record to keep must be one of the two in question");
 	}
 	if (first !== second) {
@@ -251,10 +271,19 @@ async function answerDuplicatePerson(
 
 /** The people, faces and cards a page of questions mentions. */
 export async function listReviewWithContext(
-	db: Queryable,
+	db: Db,
 	query: ReviewQuery,
+	now = () => new Date(),
 ): Promise<ReviewList> {
-	const page = await listReviewItems(db, query);
+	let page = await listReviewItems(db, query);
+	if (page.hasLegacyPair) {
+		// Reconciliation can collapse or displace questions. Rebuild the page
+		// and cursor before loading the summaries for the surviving contacts.
+		page = await writeTransaction(db, async (tx) => {
+			await reconcilePairs(tx, now().toISOString());
+			return listReviewItems(tx, query);
+		});
+	}
 	const personIds = new Set<string>();
 	const faceIds = new Set<string>();
 	const cardIds = new Set<string>();

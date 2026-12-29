@@ -302,7 +302,7 @@ export type ReviewQuery = ReviewFilters & { excludeGoogle?: boolean };
 export async function listReviewItems(
 	db: Queryable,
 	query: ReviewQuery,
-): Promise<{ items: ReviewItem[]; nextCursor: string | null }> {
+): Promise<{ items: ReviewItem[]; nextCursor: string | null; hasLegacyPair: boolean }> {
 	let select = db
 		.selectFrom("review_item")
 		.selectAll()
@@ -317,6 +317,13 @@ export async function listReviewItems(
 	const page = rows.slice(0, query.limit);
 	return {
 		items: page.map(toReviewItem),
+		hasLegacyPair: page.some((row) => {
+			if (row.status !== "open" || row.kind !== "duplicate_person") return false;
+			const { data } = reviewPayloadSchemas.duplicate_person.safeParse(
+				reviewObject(row.payload_json),
+			);
+			return data?.scope === "pair" && !data.originalPersonIds;
+		}),
 		nextCursor: rows.length > query.limit ? (page.at(-1)?.id ?? null) : null,
 	};
 }

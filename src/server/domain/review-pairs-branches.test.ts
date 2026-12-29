@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { signedInApp } from "../../../test/helpers/http.ts";
 import { legacyPersonMerge } from "../../../test/helpers/legacy-merge.ts";
 import { person } from "../../../test/helpers/people.ts";
 import {
@@ -7,7 +8,9 @@ import {
 	type TestRuntime,
 } from "../../../test/helpers/runtime.ts";
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
-import { reviewSubject as key } from "../../shared/review.ts";
+import { personDetailSchema } from "../../shared/model.ts";
+import { reviewSubject as key, reviewPayloadSchemas } from "../../shared/review.ts";
+import { reviewAnswerResultSchema, reviewListSchema } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
 import type { ReviewItemTable } from "../db/schema.ts";
 import { currentMerge } from "./changelog.ts";
@@ -96,6 +99,117 @@ async function merge(source: string, keeper: string, changes: ReviewChange[]) {
 	]);
 	return mergeId;
 }
+
+async function redirectedPair() {
+	const ana = await add("Ana");
+	const ben = await add("Ben");
+	const cal = await add("Cal");
+	const original = await pair(ana, cal);
+	await mergePeople(ctx, ben, ana, "owner");
+	// v0.1.0 moved the foreign key but left the subject and endpoints as they were.
+	await legacyPersonMerge(ctx.db, ana, "before snapshots");
+	const row = await legacy(original, ben);
+	return { ana, ben, cal, row };
+}
+
+for (const action of ["merge", "different", "dismiss"] as const) {
+	it(`rejects ${action} for a redirected v0.1.0 pair and accepts the two people shown after reload`, async () => {
+		const { ana, ben, cal, row } = await redirectedPair();
+		const client = await signedInApp(runtime);
+		const answer = (personIds: string[]) =>
+			client.request(`/api/review/${row.id}/answer`, {
+				method: "POST",
+				body: JSON.stringify({
+					action,
+					personIds,
+					...(action === "merge" && { keepPersonId: cal }),
+				}),
+			});
+		const before = await people();
+		const log = await history();
+		const stale = await answer([ana, cal]);
+		expect(stale.status).toBe(409);
+		expect(await stale.json()).toMatchObject({ error: { code: "conflict" } });
+		expect(await reviews()).toEqual([row]);
+		expect(await people()).toEqual(before);
+		expect(await history()).toEqual(log);
+
+		const list = reviewListSchema.parse(await (await client.request("/api/review")).json());
+		expect(list.items).toMatchObject([{ id: row.id, personId: ben, status: "open" }]);
+		const shown = reviewPayloadSchemas.duplicate_person.parse(list.items[0]?.payload);
+		expect.assert(shown.scope === "pair");
+		expect(shown.personIds).toEqual([ben, cal]);
+		expect(shown.originalPersonIds).toBeUndefined();
+		for (const id of shown.personIds) {
+			expect(list.people[id]?.id).toBe(id);
+			const detail = await client.request(`/api/people/${id}`);
+			expect(personDetailSchema.parse(await detail.json()).id).toBe(id);
+		}
+		const response = await answer(shown.personIds);
+		expect(response.status).toBe(200);
+		const result = reviewAnswerResultSchema.parse(await response.json());
+		expect(result.item.payload.personIds).toEqual(shown.personIds);
+		if (action === "merge") expect([result.mergedId, result.keptId]).toEqual([ben, cal]);
+		else expect(result.item.status).toBe("dismissed");
+	});
+
+	it(`applies ${action} to the current v0.1.0 pair when the caller omits personIds`, async () => {
+		const { ben, cal, row } = await redirectedPair();
+		const answer = action === "merge" ? { action, keepPersonId: cal } : { action };
+		const result = await answerReviewItem(ctx, row.id, answer, "owner");
+		expect(result.item.payload.personIds).toEqual([ben, cal]);
+		if (action === "merge") expect([result.mergedId, result.keptId]).toEqual([ben, cal]);
+		else expect((await getReviewRow(ctx.db, row.id)).subject_key).toBe(key.duplicatePair(ben, cal));
+	});
+
+	it(`rejects ${action} when a stored endpoint with origins redirects to someone else`, async () => {
+		const ana = await add("Ana");
+		const ben = await add("Ben");
+		const cal = await add("Cal");
+		await mergePeople(ctx, ben, ana, "owner");
+		const row = await pair(cal, ana);
+		const personIds: [string, string] = [ana, cal];
+		const answer =
+			action === "merge" ? { action, personIds, keepPersonId: cal } : { action, personIds };
+		await expect(answerReviewItem(ctx, row.id, answer, "owner")).rejects.toMatchObject({
+			code: "conflict",
+		});
+		expect(await reviews()).toEqual([row]);
+	});
+
+	it(`rejects ${action} naming the live contacts of a stored pair that redirects`, async () => {
+		const ana = await add("Ana");
+		const ben = await add("Ben");
+		const cal = await add("Cal");
+		await mergePeople(ctx, ben, ana, "owner");
+		const row = await pair(cal, ana);
+		// The question still names Ana, so an answer about Ben and Cal is not this question's.
+		const personIds: [string, string] = [ben, cal];
+		const answer =
+			action === "merge" ? { action, personIds, keepPersonId: cal } : { action, personIds };
+		await expect(answerReviewItem(ctx, row.id, answer, "owner")).rejects.toMatchObject({
+			code: "conflict",
+		});
+		expect(await reviews()).toEqual([row]);
+	});
+}
+
+it("reloading skips a displaced v0.1.0 pair and undo returns it to its original contacts", async () => {
+	const { ana, ben, cal, row } = await redirectedPair();
+	const winner = await pair(ben, cal);
+	const client = await signedInApp(runtime);
+	const list = reviewListSchema.parse(await (await client.request("/api/review")).json());
+	expect(list.items.map((item) => item.id)).toEqual([winner.id]);
+	expect(list.counts.duplicate_person).toBe(1);
+	expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
+	await undoMergePeople(ctx, ana, "owner");
+	expect(await getReviewRow(ctx.db, row.id)).toMatchObject({
+		status: "open",
+		person_id: ana,
+		subject_key: key.duplicatePair(ana, cal),
+	});
+	expect(await getReviewRow(ctx.db, winner.id)).toEqual(winner);
+});
 
 it("a nickname matching the reviewChanges filter cannot hide a legacy pair's original contacts", async () => {
 	const ann = await add("Ann", "reviewChanges");

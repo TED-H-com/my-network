@@ -144,6 +144,10 @@ export async function currentPersonId(db: Queryable, personId: string): Promise<
 	}
 }
 
+export function currentPairIds(db: Queryable, [first, second]: [string, string]) {
+	return Promise.all([currentPersonId(db, first), currentPersonId(db, second)]);
+}
+
 async function loadPerson(db: Queryable, id: string): Promise<PersonTable> {
 	const row = await db.selectFrom("person").selectAll().where("id", "=", id).executeTakeFirst();
 	// The database adapter strips NULs from text parameters. Merge history and Review must use the same id.
@@ -980,7 +984,7 @@ export async function mergePeople(
 			const payload = reviewPayload(current, "duplicate_person");
 			if (payload.scope !== "pair")
 				throw new AppError("bad_request", "Only a duplicate pair can be merged.");
-			const ids = await Promise.all(payload.personIds.map((id) => currentPersonId(tx, id)));
+			const ids = await currentPairIds(tx, payload.personIds);
 			if (!ids.includes(keptId) || !ids.includes(mergedId))
 				throw new AppError("conflict", "These contacts changed. Reload before merging.");
 		}
