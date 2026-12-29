@@ -503,9 +503,32 @@ function redactAgreement(
 	};
 }
 
+// The agreement still describes the previous send while Google is writing.
+// Keep only the revision and field names needed to attribute an outstanding
+// write at undo. Deletion builds the comparison index from the transfer.
+const mergedSend = z.object({
+	written: z.string(),
+	fields: z.array(z.enum(fieldNames)),
+	language: z.enum(["en", "zh-TW"]),
+});
+
+export function pendingMergedSend(saved: Fields) {
+	return saved.mergedSend ? mergedSend.safeParse(saved.mergedSend).data : undefined;
+}
+
+export function stageMergedSend(json: string, mapped: Mapped, fields: Field[]) {
+	const saved = readBaseline(json);
+	// An older keeper link can predate stable link identities.
+	if (typeof saved.linkId !== "string") saved.linkId = newId();
+	saved.mergedSend = { written: newId(), language: mapped.language, fields };
+	return JSON.stringify(saved);
+}
+
 export function contributedLink(json: string, source: ProjectedValues) {
 	const saved = readBaseline(json);
 	if (typeof saved.linkId !== "string") return;
+	const pending = pendingMergedSend(saved);
+	if (pending && source.inWindow(pending.written)) return saved.linkId;
 	for (const key of fieldNames) {
 		const prior = readAgreement(key, saved[key]);
 		if (!prior || !source.inWindow(prior.written) || key === "memberships") continue;
@@ -527,11 +550,14 @@ export function eraseBaseline(
 ) {
 	const saved = readBaseline(json);
 	const filter = erasureIndex(masterKey, saved.erased);
-	let changed = false;
 	const touched = !!contributedId && saved.linkId === contributedId && source.copied.hasContent;
-	// Another deletion can already have hidden the same combined biography.
-	// In that case there is no readable row left to trigger a second change.
-	let protectedRows = touched && !!saved.erased;
+	const pending = pendingMergedSend(saved);
+	const sending = !!pending && source.inWindow(pending.written);
+	if (sending) delete saved.mergedSend;
+	let changed = sending;
+	// A pending write has no agreed rows yet. Another deletion can also
+	// have hidden the same combined biography before this one.
+	let protectedRows = touched && (!!saved.erased || sending);
 	for (const key of fieldNames) {
 		const before = saved[key];
 		const prior = readAgreement(key, before);
