@@ -35,6 +35,7 @@ import { useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Card, cx, Dialog, ErrorState, useConfirm } from "../../ui/index.ts";
 import { BatchReview } from "./BatchReview.tsx";
+import { Burst } from "./Burst.tsx";
 import { type Batch, carriedDetails, queueFronts, reviewFronts, withDetails } from "./batch.ts";
 import { RelationshipFields, useOnline, useProvider } from "./shared.tsx";
 import { UploadBridge, UploadStatus } from "./Uploads.tsx";
@@ -233,10 +234,14 @@ function useCapture() {
 		},
 		onSuccess: setBatch,
 	});
-	const saving = enqueue.isPending || many.isPending;
+	// Shots queued by the open continuous session. Undefined while that mode is closed.
+	const [shots, setShots] = useState<number>();
+	const [shooting, setShooting] = useState(false);
+	const saving = enqueue.isPending || many.isPending || shooting;
 	const dirty = review.isPending || !!files.front || !!selection?.accepted.length;
 	const navigation = useLeaveGuard(dirty, saving);
 	function restart() {
+		setShots(undefined);
 		enqueue.reset();
 		many.reset();
 		review.reset();
@@ -260,9 +265,10 @@ function useCapture() {
 			}))
 		)
 			return;
-		// A first paste on a clean front respects an explicit Clear. Only a
-		// replacement or a completed flow starts a fresh card.
-		if (dirty || receipt || batch) restart();
+		// A first paste on a clean front respects an explicit Clear. Only a replacement
+		// or a completed flow, continuous shots included, starts a fresh card.
+		if (dirty || receipt || batch || shots) restart();
+		else setShots(undefined);
 		if (single) setFiles({ front: first });
 		else {
 			setCarried(false);
@@ -303,6 +309,11 @@ function useCapture() {
 				? t("cards.bill", { count, provider: provider.data })
 				: t("capture.unknownProvider");
 	return {
+		shots,
+		setShots,
+		setShooting,
+		setSaved,
+		provider: provider.data,
 		billing,
 		index,
 		setIndex,
@@ -549,6 +560,13 @@ function CaptureStep({ capture }: { capture: CaptureState }) {
 							{t("capture.many")}
 						</Button>
 						<p className="text-sm text-ink-secondary">{t("capture.manyHint")}</p>
+						{typeof navigator.mediaDevices?.getUserMedia === "function" ? (
+							<Button variant="secondary" fullWidth onClick={() => capture.setShots(0)}>
+								{t("capture.burst")}
+							</Button>
+						) : (
+							<p className="text-sm text-ink-secondary">{t("capture.noCameraAccess")}</p>
+						)}
 					</div>
 				</>
 			)}
@@ -576,14 +594,17 @@ export default function Capture() {
 	const { receipt, restart, relationship, batch, navigation, saving } = capture;
 	const { leave, stay } = navigation;
 	const panel = useRef<HTMLDivElement>(null);
-	useFocusOnChange(batch?.source, () => panel.current?.querySelector("h2"));
+	const burst = capture.shots !== undefined;
+	useFocusOnChange(batch?.source ?? burst, () => panel.current?.querySelector("h2"));
 	usePageHeader({ title: t("nav.capture"), back: "/cards" });
 	return (
 		<div className="mx-auto max-w-lg space-y-4">
 			<UploadBridge />
 			<UploadStatus
 				receipt={() =>
-					receipt || batch?.source.queued.length ? panel.current?.querySelector("h2") : null
+					receipt || batch?.source.queued.length || burst
+						? panel.current?.querySelector("h2")
+						: null
 				}
 				onDiscard={(discarded) => {
 					if (discarded === receipt?.clientKey) restart();
@@ -591,7 +612,19 @@ export default function Capture() {
 			/>
 			<div ref={panel}>
 				<Card className="space-y-5">
-					{capture.checking ? (
+					{capture.shots !== undefined ? (
+						<Burst
+							count={capture.shots}
+							setCount={capture.setShots}
+							initial={relationship}
+							provider={capture.provider}
+							saving={saving}
+							setSaving={capture.setShooting}
+							setSaved={capture.setSaved}
+							close={() => capture.setShots(undefined)}
+							restart={restart}
+						/>
+					) : capture.checking ? (
 						<output>{t("common.loading")}</output>
 					) : batch ? (
 						<BatchReview
