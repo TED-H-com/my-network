@@ -23,6 +23,7 @@ import {
 	currentReview,
 	getReviewRow,
 	listReviewItems,
+	type PairUpdates,
 	type ReviewQuery,
 	reviewChanged,
 	reviewObject,
@@ -32,7 +33,6 @@ import {
 } from "./review.ts";
 import {
 	needsPairRepair,
-	type PairUpdates,
 	pairUpdatesForCounts,
 	planPairUpdates,
 	reconcilePairs,

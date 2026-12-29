@@ -10,7 +10,14 @@ import { inChunks, readTransaction, writeTransaction } from "../db/util.ts";
 import type { Logger } from "../log.ts";
 import { currentMerge } from "./changelog.ts";
 import type { PersonMergeRecord } from "./merge-record.ts";
-import { contactsChanged, type ReviewChange, reviewObject, updateReviewRow } from "./review.ts";
+import {
+	contactsChanged,
+	type PairUpdate,
+	type PairUpdates,
+	type ReviewChange,
+	reviewObject,
+	updateReviewRow,
+} from "./review.ts";
 
 type Pair = Extract<DuplicatePersonPayload, { scope: "pair" }>;
 type Ids = Pair["personIds"];
@@ -94,11 +101,6 @@ function winners(targets: Target[], fixed: Map<string, string>) {
 	return owners;
 }
 
-type Update = Pick<
-	ReviewItemTable,
-	"person_id" | "payload_json" | "subject_key" | "status" | "resolution_json" | "resolved_at"
->;
-
 // Name the merge that keeps the row where it is, not an unrelated merge that
 // only reconciled it. Erasing that merge's contacts removes the row too.
 async function cause(
@@ -139,7 +141,7 @@ async function project(
 	target: Target,
 	owner: string | undefined,
 	operation: Operation | undefined,
-): Promise<Update> {
+): Promise<PairUpdate> {
 	const { row, payload, ids, subject } = target;
 	const raw = reviewObject(row.payload_json);
 	const origin = payload.originalPersonIds;
@@ -270,7 +272,7 @@ async function updatePair(
 	db: Queryable,
 	row: ReviewItemTable,
 	expectedKey: string,
-	update: Update | Pick<Update, "subject_key">,
+	update: PairUpdate | Pick<PairUpdate, "subject_key">,
 ) {
 	await updateReviewRow(
 		db,
@@ -311,8 +313,6 @@ export async function needsPairRepair(db: Queryable) {
 	}
 	return (await presentPeople(db, [...endpoints])).size !== endpoints.size;
 }
-
-export type PairUpdates = Map<ReviewItemTable, Update>;
 
 // Old detaches only removed questions owned by the deleted person.
 // Check both projected endpoints before assigning subjects to survivors.

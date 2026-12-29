@@ -19,7 +19,6 @@ import {
 	type ReviewStatus,
 } from "../../shared/vocab.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
-import type { PairUpdates } from "./review-pairs.ts";
 import { titleComparison } from "./title-history.ts";
 
 /**
@@ -394,6 +393,13 @@ export function reviewPayload<K extends ReviewKind>(
 }
 
 export { reviewQuerySchema } from "../../shared/api.ts";
+
+/** How a stored duplicate pair reads once its repair is saved. A list or a count can show it first. */
+export type PairUpdate = Pick<
+	ReviewItemTable,
+	"person_id" | "payload_json" | "subject_key" | "status" | "resolution_json" | "resolved_at"
+>;
+export type PairUpdates = Map<ReviewItemTable, PairUpdate>;
 
 /** Visibility is set by the server, outside the public filter schema. */
 export type ReviewQuery = ReviewFilters & { excludeGoogle?: boolean };
