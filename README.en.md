@@ -152,6 +152,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   (industry, function, region, expertise, relationship or custom).
   On desktop, the contact shown beside the list stays in place when rows reorder. Changing the search or
   filters, or losing that contact from the results, selects the first match again.
+  In **Contacts**, **Export selection** saves the contacts you checked. You can also select archived contacts or your own profile when the filters show them.
+  If any were deleted, merged or no longer match the filters, you will see how many were left out after the download.
   If a save finishes after you leave the editor, a notification links to the saved record and keeps your current screen open.
   If a shared tag or organization changes your contact while you edit, the editor keeps your draft and flags the conflict.
   On the Tags screen, a rename or category change elsewhere leaves your draft beside the saved version.

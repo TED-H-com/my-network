@@ -1,7 +1,7 @@
 import { Plus, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Link } from "wouter";
-import { MAX_TAG_SUGGESTION_PEOPLE, type TagSave } from "../../../shared/api.ts";
+import { MAX_TAG_SUGGESTION_PEOPLE, type PeopleQuery, type TagSave } from "../../../shared/api.ts";
 import type { PersonDetail } from "../../../shared/model.ts";
 import { TAG_CATEGORIES, type TagCategory } from "../../../shared/vocab.ts";
 import { exportFiles, exportSelected, peopleApi } from "../../data/people.ts";
@@ -234,12 +234,29 @@ export function Tags({ person }: { person: PersonDetail }) {
 	);
 }
 
-export function Selection({ ids, clear }: { ids: string[]; clear: () => void }) {
+export function Selection({
+	ids,
+	query,
+	clear,
+}: {
+	ids: string[];
+	query: PeopleQuery;
+	clear: () => void;
+}) {
 	const t = useT();
+	const toast = useToast();
 	const online = useOnline();
 	const [tag, showTag] = useState<"add" | "remove" | null>(null);
 	const [file, choose] = useState<(typeof exportFiles)[number]>("contacts.vcf");
-	const download = useSubmission({ mutationFn: () => exportSelected(file, ids) });
+	const download = useSubmission({
+		mutationFn: () => exportSelected(file, ids, query),
+		onSuccess: (n) => {
+			if (n > 0)
+				toast.info((translate) =>
+					translate(n === 1 ? "people.exportLeftOutOne" : "people.exportLeftOut", { n }),
+				);
+		},
+	});
 	return (
 		<Card tinted padding="sm" className="space-y-3">
 			<div className="flex flex-wrap items-center justify-between gap-1">

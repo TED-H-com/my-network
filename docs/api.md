@@ -358,6 +358,10 @@ IDs that match no contact you can export (unknown, deleted, merged into another 
 `status` or `self`) are left out without an error, so the file can hold fewer people than you listed. If no contacts match, the vCard file is empty,
 CSV contains only headers and JSON contains an empty `people` array. The selection never expands to everyone.
 
+For all four formats, GET and POST with `ids` return the number of distinct IDs left out in the `X-Export-Left-Out` response header.
+The value is `0` when all match. Requests without `ids` omit the header. If the final contact count differs from the count
+computed before streaming, the download fails. Retry the request to get an updated file and count.
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/export/contacts.vcf` | read | Download contacts as vCards using query filters or comma-separated `ids`. |

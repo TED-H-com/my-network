@@ -9,9 +9,10 @@ import type {
 import { AppError } from "../../shared/errors.ts";
 import { addDays, localDate } from "../../shared/ids.ts";
 import type { Identity, PersonDetail } from "../../shared/model.ts";
+import type { PersonStatus } from "../../shared/vocab.ts";
 import { hashToken } from "../auth/sessions.ts";
 import type { AppContext } from "../context.ts";
-import { chunk } from "../db/util.ts";
+import { chunk, inChunks } from "../db/util.ts";
 import { toCsv, toGoogleCsv } from "../export/csv.ts";
 import { toIcsCalendar } from "../export/ics.ts";
 import { toJsonExport } from "../export/json.ts";
@@ -131,16 +132,26 @@ type ContactExport =
 
 const BATCH = 500;
 
+function matchesSelection(query: ExportQuery, status: PersonStatus, isSelf: boolean) {
+	return (
+		status === query.status && (query.self === "include" || isSelf === (query.self === "only"))
+	);
+}
+
+/** Count distinct matches for the download headers without loading details or following merges. */
+export async function countSelectedContacts(ctx: AppContext, query: ExportQuery) {
+	const rows = await inChunks(query.ids ?? [], (part) =>
+		ctx.db.selectFrom("person").select(["status", "is_self"]).where("id", "in", part).execute(),
+	);
+	return rows.filter((row) => matchesSelection(query, row.status, row.is_self === 1)).length;
+}
+
 async function* batches(ctx: AppContext, query: ExportQuery, ids: string[]) {
 	for (const part of chunk(ids, BATCH)) {
 		// This is getPerson's batch reader. Resolving merged ids individually
 		// would silently substitute other people for a saved selection.
 		const people = await loadPersonDetails(ctx.db, part);
-		yield people.filter(
-			(person) =>
-				person.status === query.status &&
-				(query.self === "include" || person.isSelf === (query.self === "only")),
-		);
+		yield people.filter((person) => matchesSelection(query, person.status, person.isSelf));
 	}
 }
 
