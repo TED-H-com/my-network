@@ -290,6 +290,11 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - Google 問題以類型名稱作為 `action`。`google_conflict` 須傳 `etag`、`hash` 和 `decision`（`send_mine`、`keep_google`、`take_google` 或 `later`）。
 - `google_merged` 須傳 `hash` 和 `decision`（`delete`、`keep` 或 `later`）。
 
+每個待確認項目（包括回答後回傳的 `item`）最外層都有 `revision`。這是伺服器依儲存的問題產生的版本字串，客戶端無須解析。重新整理時若問題相同，版本也不變。
+回答 `checked`、`assign_face`、`reject_face`、`accept_tags`、`title_history` 或略過非配對問題（`dismiss`）時，請在請求中原樣帶入畫面上該項目的 `revision`。重複聯絡人配對和 Google 問題各自沿用原有的核對方式。
+若伺服器取得寫入鎖後發現版本不同，會回傳 409 `conflict`，`error.details.reason` 為 `review_changed`，不會變更任何資料。請重新呼叫 `GET /api/review`，讓擁有者再次確認。
+省略 `revision` 時沿用原有行為，只核對處理請求期間問題是否有變更。
+
 回答 `scope: "pair"` 的 `duplicate_person` 問題時，請在 `merge`、`different` 或 `dismiss` 的 `personIds` 欄位傳送 `payload.personIds` 中的兩個聯絡人 ID，順序不限。
 伺服器會先查出合併後保留的聯絡人，再核對兩個 ID，從舊版備份還原的問題也一樣。若配對的聯絡人已變更，伺服器會回傳 409 `conflict`，不會變更任何資料。請重新呼叫 `GET /api/review` 查看目前的配對。
 只有配對問題可傳 `personIds`。省略時會套用到目前的配對。若省略此欄位的合併請求與另一個請求同時合併同一對聯絡人且選擇保留同一人，可能回傳已保留的聯絡人，不會另發 `mergeId`。

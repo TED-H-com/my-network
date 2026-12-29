@@ -15,6 +15,7 @@ import { assignFace, rejectFace } from "./faces.ts";
 import { currentPairIds, currentPersonId, mergePeople } from "./merge.ts";
 import { loadPersonSummaries } from "./people-read.ts";
 import {
+	checkReviewRevision,
 	closeReviewRow,
 	contactsChanged,
 	countOpenReviewItems,
@@ -56,7 +57,8 @@ export async function answerReviewItem(
 		return ctx.db
 			.transaction()
 			.execute((tx) => answerDuplicatePerson(tx, initial, answer, actor, ctx.now().toISOString()));
-	if (initial.status !== "open")
+	const revision = "revision" in answer ? answer.revision : undefined;
+	if (initial.status !== "open" && revision === undefined)
 		throw new AppError("conflict", "This question is already answered");
 
 	const at = ctx.now().toISOString();
@@ -71,7 +73,7 @@ export async function answerReviewItem(
 
 	const kind = initial.kind;
 	return writeTransaction(ctx.db, async (tx) => {
-		const row = await currentReview(tx, initial);
+		const row = await currentReview(tx, initial, undefined, revision);
 		if (answer.action === "dismiss") {
 			await closeReviewRow(tx, at, row, "dismissed", { by: actor });
 			return finish(tx, itemId, row.person_id);
@@ -200,6 +202,12 @@ async function answerDuplicatePerson(
 	// even when another process shares the file. This statement changes no rows.
 	if (!isPostgres(tx)) await sql`update review_item set status = status where 0`.execute(tx);
 	let row = await getReviewRow(tx, itemId);
+	if (
+		answer.action === "dismiss" &&
+		answer.revision !== undefined &&
+		reviewPayload(initial, "duplicate_person").scope === "card"
+	)
+		checkReviewRevision(row, answer.revision);
 	if (row.status !== "open") return closedDuplicate(tx, initial, row, answer);
 	if (!isDeepStrictEqual(initial, row)) contactsChanged();
 	let payload = reviewPayload(row, "duplicate_person");

@@ -164,7 +164,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   feed (ICS) your phone calendar can subscribe to.
 - **Review.** Uncertain fields, likely duplicate people, face matches and AI tag suggestions, each one a
   question you answer. Undo applies only to the merge you were shown, even if the same records are merged again.
-  If a merge or undo changes a question while your answer is being saved, reload and check it again. Undo keeps questions you’ve already dismissed closed.
+  If the contact or choices change before your answer is saved, Review reloads the list and leaves the decision to you. Select any suggested tags again. Undo keeps questions you’ve already dismissed closed.
   If another window answers while you’re correcting a field, Review keeps your text on screen so you can copy it and open the contact. It doesn’t apply the correction automatically.
   If your answer fails after the question disappears, Review shows the contact name and reason until you dismiss the notice.
   In Review, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background. The scan skips pairs you’ve answered and leaves new questions in Review, even if you cancel.

@@ -300,6 +300,11 @@ still include Google questions.
 - Use the Google question kind as `action`. For `google_conflict` send `etag`, `hash` and `decision` (`send_mine`, `keep_google`, `take_google` or `later`).
 - For `google_merged` send `hash` and `decision` (`delete`, `keep` or `later`).
 
+Each review item, including the `item` returned after an answer, has a top-level `revision`. The server derives this opaque string from the stored question. Refreshing an unchanged question preserves it.
+Copy the displayed item’s `revision` into the answer for `checked`, `assign_face`, `reject_face`, `accept_tags`, `title_history` or a non-pair `dismiss`. Duplicate pairs and Google questions keep their own checks.
+If the revision differs under the write lock, the server changes nothing and returns 409 `conflict` with `error.details.reason` set to `review_changed`. Reload `GET /api/review` and ask the owner to decide again.
+Omitting `revision` preserves the previous behavior. The server checks for changes during the request only.
+
 For a `duplicate_person` question with `scope: "pair"`, send both IDs from `payload.personIds` in `personIds` (either order) with `merge`, `different` or `dismiss`.
 The server follows merges before checking both IDs, including for questions from older backups. If the pair has changed, it returns 409 `conflict` and changes nothing. Reload `GET /api/review` to see the current pair.
 Only pair answers accept `personIds`. Omit it to use the current pair. If a merge without this guard races another merge of the same pair into the same contact, it can return that contact without a new `mergeId`.

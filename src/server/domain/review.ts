@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ReviewQuery as ReviewFilters } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
@@ -21,14 +22,43 @@ export function contactsChanged(): never {
 	throw new AppError("conflict", "These contacts changed. Reload before answering.");
 }
 
+// Cover the same columns as updateReviewRow. Object key order and the internal
+// title/Google refresh marker can change without changing the question.
+function reviewRevision(row: ReviewItemTable, payload = reviewObject(row.payload_json)) {
+	const question = { ...row, payload_json: { ...payload, revision: undefined } };
+	const json = JSON.stringify(question, (_, value: unknown) => {
+		if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+		const fields = value as Record<string, unknown>;
+		return Object.fromEntries(
+			Object.keys(fields)
+				.sort()
+				.map((key) => [key, fields[key]]),
+		);
+	});
+	return createHash("sha256").update(json).digest("base64url");
+}
+
+export function checkReviewRevision(row: ReviewItemTable | undefined, revision: string) {
+	if (!row || reviewRevision(row) !== revision)
+		throw new AppError("conflict", "This question changed. Reload before answering.", {
+			details: { reason: "review_changed" },
+		});
+}
+
 // Compare the request's first read with the question under the writer lock.
 // A refresh or undo can reuse the id while changing what the answer means.
-export async function currentReview(db: Queryable, initial: ReviewItemTable, stale?: AppError) {
+export async function currentReview(
+	db: Queryable,
+	initial: ReviewItemTable,
+	stale?: AppError,
+	revision?: string,
+) {
 	const row = await db
 		.selectFrom("review_item")
 		.selectAll()
 		.where("id", "=", initial.id)
 		.executeTakeFirst();
+	if (revision !== undefined) checkReviewRevision(row, revision);
 	if (row && row.status !== "open" && !stale)
 		throw new AppError("conflict", "This question is already answered");
 	if (row?.status !== "open" || !isDeepStrictEqual(row, initial)) {
@@ -106,6 +136,7 @@ export function reviewObject(json: string): Record<string, unknown> {
 
 export function toReviewItem(row: ReviewItemTable): ReviewItem {
 	const payload = reviewObject(row.payload_json);
+	const revision = reviewRevision(row, payload);
 	if (row.kind === "duplicate_person") delete payload.originalPersonIds;
 	// Carry the operation that closed the question even if the pair is later merged again.
 	const mergeId =
@@ -115,6 +146,7 @@ export function toReviewItem(row: ReviewItemTable): ReviewItem {
 	return {
 		...(typeof mergeId === "string" && { mergeId }),
 		id: row.id,
+		revision,
 		kind: row.kind,
 		status: row.status,
 		cardId: row.card_id,

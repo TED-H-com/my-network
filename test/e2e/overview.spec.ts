@@ -950,6 +950,58 @@ for (const language of ["en", "zh-TW"]) {
 		expect((await dashboard(api)).review.total).toBe(1);
 	});
 
+	test(`Review clears selected tags when undo changes the recipient during delivery in ${language}`, async ({
+		page,
+		installation: { api, mock },
+	}) => {
+		const ana = await add(
+			api,
+			person(
+				{ latin: "Ana Green" },
+				{ identities: [identity({ latin: "North Studio" }, [{ latin: "Engineer" }])] },
+			),
+		);
+		const ben = await add(api, person({ latin: "Ben Blue" }));
+		mock.control.enqueue({ value: { tags: [{ name: "Ceramics", category: "industry" }] } });
+		expect((await api.post(`/api/people/${ana.id}/tag-suggestions`)).ok()).toBe(true);
+		const merged = await api.post(`/api/people/${ben.id}/merge`, { data: { mergedId: ana.id } });
+		expect(merged.ok()).toBe(true);
+		const { mergeId } = await merged.json();
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		// The refusal must refresh the list even if the event stream is offline.
+		await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+		await page.goto("/review");
+		await expect(page.locator(`article a[href="/people/${ben.id}"]`)).toBeVisible();
+		const checkbox = page.getByRole("checkbox", { name: "Ceramics" });
+		await checkbox.check();
+		let attempts = 0;
+		await page.route("**/api/review/*/answer", async (route) => {
+			if (++attempts === 1) {
+				const undo = await api.post(`/api/people/${ana.id}/unmerge`, { data: { mergeId } });
+				expect(undo.status()).toBe(200);
+			}
+			await route.continue();
+		});
+		const pending = page.waitForResponse("**/api/review/*/answer");
+		const submit = button(page, en ? "Add selected tags" : "加入勾選的標籤");
+		await submit.click();
+		expect((await pending).status()).toBe(409);
+		await expect(
+			page.getByText(
+				en
+					? "The data changed. Check the latest version before trying again."
+					: "資料已有變更，請先核對最新版本再試。",
+			),
+		).toBeVisible();
+		await expect(page.locator(`article a[href="/people/${ana.id}"]`)).toBeVisible();
+		await expect(checkbox).not.toBeChecked();
+		await expect(submit).toBeDisabled();
+		await layout(page);
+		expect((await load(api, ben.id)).tags).toEqual([]);
+		expect((await load(api, ana.id)).tags).toEqual([]);
+		expect(attempts).toBe(1);
+	});
+
 	test(`Review refreshes both contacts when Different people conflicts with a merge in ${language}`, async ({
 		page,
 		installation: { api },

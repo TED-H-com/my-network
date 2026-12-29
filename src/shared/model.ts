@@ -222,6 +222,8 @@ export type OrganizationDetail = z.infer<typeof organizationDetailSchema>;
 export const reviewItemSchema = z.object({
 	mergeId: z.string().optional(),
 	id: z.string(),
+	/** Opaque version of the stored question, echoed by answers that use it. */
+	revision: z.string().min(1),
 	kind: z.enum(REVIEW_KINDS),
 	status: z.enum(REVIEW_STATUSES),
 	cardId: z.string().nullable(),
