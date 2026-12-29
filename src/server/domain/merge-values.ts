@@ -259,7 +259,11 @@ function projectedContacts(originals: PersonMergeRecord["originals"], data: Tran
 	return { fields, unknownContacts, contacts, noteParts, accountPrefixes };
 }
 
-function googleMatchers(originals: PersonMergeRecord["originals"], data: Transfer) {
+function googleMatchers(
+	originals: PersonMergeRecord["originals"],
+	data: Transfer,
+	keeper?: PersonDetail,
+) {
 	const { fields, unknownContacts, contacts, noteParts, accountPrefixes } = projectedContacts(
 		originals,
 		data,
@@ -317,6 +321,12 @@ function googleMatchers(originals: PersonMergeRecord["originals"], data: Transfe
 		if (!value || typeof value !== "object") return false;
 		if (Array.isArray(value)) return value.some((item) => matches(field, item, origin));
 		const row = value as Fields;
+		// Review can show several jobs under one primary role ID. That ID
+		// cannot establish ownership of a different, transferred employer.
+		if (field === "organizations" && origin?.roleId && roles.organizations.has(String(row.name))) {
+			const name = keeper?.identities.find((r) => r.id === origin.roleId)?.organization?.name;
+			if (!renderings(name?.local, name?.latin).includes(String(row.name))) return true;
+		}
 		return (
 			!!columns(field, row, origin).length ||
 			[row.entries, row.added, row.removed].some(
@@ -409,7 +419,7 @@ export function projectedValues(
 	keeper?: PersonDetail,
 ) {
 	const inWindow = (written?: string) => !written || (start < written && (!end || written < end));
-	const matchers = googleMatchers(originals, data);
+	const matchers = googleMatchers(originals, data, keeper);
 	const { roles, matches, columns } = matchers;
 	let overlaps: ReturnType<typeof noteMatcher> | undefined;
 	function overlapsNote(note: GoogleValues["notes"]) {

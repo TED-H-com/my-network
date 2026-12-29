@@ -435,6 +435,9 @@ that show the other contact’s details, including where a new work number would
 asks again if needed.
 
 Permanently deleting the other contact after undo preserves the keeper’s last agreed values.
+If you chose to keep a past job in Google, clearing a department or title copied by the merge preserves that choice.
+This also applies if you take another job change after undo. If Google removed the past job, deletion clears its copied details from answered Review questions too.
+Deletion also clears copied job details and nicknames from the Google values saved here, even if you took a Google change after undo. Pending sends and your choice to keep Google’s version still apply.
 If a note you took from Google may still contain the other contact’s text, including account or role details, only a comparison marker is kept for that note.
 Renaming the keeper or their organization does not prevent deletion from clearing copied details.
 Notes you send after undo keep their comparison history, even if they repeat the other contact’s words.

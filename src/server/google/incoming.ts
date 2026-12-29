@@ -553,6 +553,13 @@ function reviewOrigins(
 	const keys = plan.conflicts;
 	const agreements: Record<string, GoogleOrigin> = {};
 	for (const key of keys) {
+		// The local role and title IDs describe the new job. They cannot
+		// identify a kept past job shown in the Google comparison.
+		const job = key === "organizations" ? readAgreement(key, saved[key]) : undefined;
+		if (job?.keptPastJob) {
+			agreements.organization = { written: job.carriedWritten ?? job.written };
+			continue;
+		}
 		const written = key === "biographies" && readAgreement(key, saved[key])?.googleNoteWritten;
 		if (written) {
 			agreements.notes = { written };
