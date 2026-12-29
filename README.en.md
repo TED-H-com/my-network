@@ -473,7 +473,10 @@ asks again if needed.
 After undo, permanently deleting the other contact clears their copied details from local Google records
 and from open and answered Review questions. This also applies when undo returns the Google link to its
 original owner and you delete the person who inherited it. New backups include comparison markers in place of
-those details. Keep the original master key with the backup so the markers still work after restore.
+those details. Keep the original master key with the backup. Without it, Review hides even unrelated
+Google changes on links with those markers. The kept contact’s own values, including values you
+enter or send again, stay visible.
+
 Review shows **…** for a hidden value. It hides a whole note for a copied phrase (three consecutive words
 or four Chinese, Japanese or Korean characters), a shorter paragraph copied in full, or copied details
 such as account handles, role dates or card notes. Phrases in the kept contact’s own note stay visible.
@@ -522,7 +525,19 @@ and if the contact is missing, the next send creates a new Google contact.
 
 Disconnect removes the local refresh token even if Google cannot revoke access. In that case remove access
 in your Google Account. Backups include links and encrypted credentials. Restore clears unusable credentials
-and asks you to reconnect if the master key differs. Restoring an older backup loses links made since that backup.
+and asks you to reconnect if the master key differs. Reconnecting keeps the comparison markers,
+even if you made the backup while disconnected. When a link has markers made with another key,
+Review shows **…** for values the kept contact does not have. For a hidden nickname,
+**Take Google’s changes** leaves the nickname in Google and keeps yours here. **Keep mine**
+immediately sends your nickname back to Google.
+
+With the original key restored, Review can again hide just the values that match the markers.
+If a later deletion added markers under a different key, neither key alone can check all the
+markers. Review then continues to hide values that the kept contact does not have.
+If the Google contact is missing, **Create again at the next send** starts a new link without the
+old markers. When switching accounts, **Start over with this account** clears all links and markers.
+
+Restoring an older backup loses links made since that backup.
 The next send creates those selected contacts again. If a create was interrupted, check Google before retrying
 to avoid duplicates.
 
