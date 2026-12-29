@@ -1,7 +1,10 @@
 import sharp from "sharp";
+import { expect } from "vitest";
 import { saveBlob } from "../../src/server/blobs/blobs.ts";
 import type { AppContext } from "../../src/server/context.ts";
-import { type CardCrop, embeddingToBytes } from "../../src/server/domain/faces.ts";
+import { type CardCrop, embeddingToBytes, matchFace } from "../../src/server/domain/faces.ts";
+import { reviewPayload } from "../../src/server/domain/review.ts";
+import { readSetting } from "../../src/server/domain/settings.ts";
 import { type DetectedFace, EMBEDDING_SIZE, type FaceEngine } from "../../src/server/face/types.ts";
 import type { EncodedImage } from "../../src/server/imaging/normalize.ts";
 import { newId } from "../../src/shared/ids.ts";
@@ -181,4 +184,30 @@ export async function photoBytes(shade = 128): Promise<Buffer> {
 	})
 		.jpeg()
 		.toBuffer();
+}
+
+// Check persisted Review independently of refresh, including the strong cutoff and rank.
+export async function expectOpenFaceMatches(ctx: AppContext) {
+	const rows = await ctx.db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("kind", "=", "face_match")
+		.where("status", "=", "open")
+		.execute();
+	if (!rows.length) return;
+	const { strongThreshold } = await readSetting(ctx.db, "face");
+	for (const row of rows) {
+		const { faceId, candidates } = reviewPayload(row, "face_match");
+		const expected = (await matchFace(ctx.db, faceId))
+			.filter((c) => c.similarity >= strongThreshold)
+			.map(({ personId, similarity }) => ({ personId, similarity }));
+		expect(expected.length, row.subject_key).toBeGreaterThan(0);
+		expect(candidates, row.subject_key).toEqual(expected);
+	}
+}
+
+export async function checkFaceStep<T>(ctx: AppContext, step: Promise<T>) {
+	const result = await step;
+	await expectOpenFaceMatches(ctx);
+	return result;
 }

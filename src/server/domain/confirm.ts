@@ -39,7 +39,7 @@ import { writeTransaction } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
 import { loadCardAdditions, personAfterDetach } from "./detach.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
-import { assignFace, faceIdsOfCard } from "./faces.ts";
+import { assignFace, faceIdsOfCard, refreshFaceQuestions } from "./faces.ts";
 import { purgeDetachedPerson, settleCardReading } from "./lifecycle.ts";
 import { currentPersonId, currentTitleHistory } from "./merge.ts";
 import { normalizeContact } from "./normalize.ts";
@@ -1176,6 +1176,7 @@ export async function detachCard(
 		const { edit, onlyFromThisCard } = await personAfterDetach(tx, cardId, loaded, added, ownFaces);
 
 		await releaseCard(tx, at, cardId, personId, ownFaces);
+		await refreshFaceQuestions(tx, at);
 		if (onlyFromThisCard) {
 			await purgeDetachedPerson(tx, personId, at);
 		} else {

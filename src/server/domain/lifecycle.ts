@@ -26,7 +26,7 @@ import {
 } from "../google/mapping.ts";
 import { currentRoleMerges, mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
-import { clearAvatarsForRemovedFaces } from "./faces.ts";
+import { clearAvatarsForRemovedFaces, refreshFaceQuestions } from "./faces.ts";
 import { type IdentityMergeRecord, sameTitle } from "./identity-merge.ts";
 import { checkGoogleDelete, type ReturnedGoogleLink } from "./merge.ts";
 import type { PersonMergeRecord } from "./merge-record.ts";
@@ -44,7 +44,13 @@ import {
 } from "./merge-values.ts";
 import { normalizeContact } from "./normalize.ts";
 import { loadPersonDetails, refreshPersonSearch } from "./people-read.ts";
-import { closeReviewItems, reviewPayload, updateReviewRow } from "./review.ts";
+import {
+	closeReviewItems,
+	compareFaceMatches,
+	reviewPayload,
+	shortlistEntries,
+	updateReviewRow,
+} from "./review.ts";
 import { defaultRegion, readSetting, writeSetting } from "./settings.ts";
 
 /**
@@ -94,6 +100,7 @@ async function setPersonStatus(
 			.set({ status: to, updated_at: nextUpdatedAt(at, person.updated_at) })
 			.where("id", "=", personId)
 			.execute();
+		await refreshFaceQuestions(tx, at);
 		if (to === "archived")
 			await closeReviewItems(tx, at, { personId, kind: GOOGLE_REVIEW_KINDS }, "dismissed", {
 				reason: "archived",
@@ -936,6 +943,12 @@ async function eraseSharedSnapshots(
 		}
 		if (!raw) continue;
 		const record = JSON.parse(raw) as PersonMergeRecord;
+		// The path replaces the original person ID with the keeper. Collect
+		// its question-specific markers before discarding this merge history.
+		if (direct) {
+			for (const change of record.reviewChanges ?? [])
+				if (change.candidateMove) references.add(change.candidateMove);
+		}
 		const end = ends.get(row.group_id);
 		const rawUndo = end && json.get(end);
 		const undo = rawUndo
@@ -1172,6 +1185,7 @@ async function eraseKeeperSnapshots(
 }
 
 function reviewCleaner(
+	faces: Set<string>,
 	erased: Set<string>,
 	cardIds: Set<string>,
 	references: Set<string>,
@@ -1204,7 +1218,10 @@ function reviewCleaner(
 		}
 	}
 	function named(value: unknown, key = ""): boolean {
-		if (typeof value === "string") return /ids?$/i.test(key) && references.has(value);
+		if (typeof value === "string") {
+			if (key === "evidenceFaceId" && !faces.has(value)) return true;
+			return (key === "moves" || /ids?$/i.test(key)) && references.has(value);
+		}
 		if (Array.isArray(value)) return value.some((item) => named(item, key));
 		return (
 			!!value &&
@@ -1286,11 +1303,15 @@ function reviewCleaner(
 			payload.candidates = payload.candidates.filter(
 				(candidate: { personId: string }) => !erased.has(candidate.personId),
 			);
-			if (Array.isArray(payload.candidateSources))
-				payload.candidateSources = payload.candidateSources.filter(
-					(source: unknown) => !named(source),
-				);
-			if (payload.candidates.length && !named(payload)) return JSON.stringify(payload);
+			if (Array.isArray(payload.candidateSources)) {
+				const sources = payload.candidateSources.filter((source: unknown) => !named(source));
+				delete payload.candidateSources;
+				// A keeper's next best recorded face can rank below another person.
+				if (row.kind === "face_match") sources.sort(compareFaceMatches);
+				Object.assign(payload, shortlistEntries(sources));
+			}
+			if ((payload.candidates.length || row.kind === "face_match") && !named(payload))
+				return JSON.stringify(payload);
 		}
 		if (row.kind === "google_deleted" && erased.has(payload.mergedWith?.personId))
 			return JSON.stringify({ resourceName: payload.resourceName });
@@ -1320,7 +1341,10 @@ async function eraseSharedReviews(
 	redactVersion?: Awaited<ReturnType<typeof historicalRoles>>["redact"],
 ) {
 	const rows = await db.selectFrom("review_item").selectAll().execute();
-	const clean = reviewCleaner(erased, cardIds, references, windows, redactVersion);
+	const faces = new Set(
+		(await db.selectFrom("face").select("id").execute()).map((face) => face.id),
+	);
+	const clean = reviewCleaner(faces, erased, cardIds, references, windows, redactVersion);
 	let reread = false;
 	const removed = new Set<string>();
 	for (const row of rows) {
@@ -1445,13 +1469,16 @@ async function eraseMergeReviews(
 			if (!row.after_json) continue;
 			const record = JSON.parse(row.after_json) as Partial<PersonMergeRecord>;
 			if (record.reviewChanges)
-				record.reviewChanges = record.reviewChanges.filter(({ before, after }) => {
+				record.reviewChanges = record.reviewChanges.filter((change) => {
+					const { before, after, candidateMove } = change;
 					if (!keep(before.id)) return false;
 					const original = clean(before);
 					if (original === null) return false;
 					if (after) {
 						const moved = clean({ ...before, ...after });
 						if (moved === null) return false;
+						// An onward merge may have moved only the erased contribution.
+						if (candidateMove && !moved.includes(`"${candidateMove}"`)) delete change.candidateMove;
 						after.payload_json = moved;
 					}
 					before.payload_json = original;
@@ -1539,6 +1566,7 @@ export async function deletePerson(
 			.execute();
 		for (const other of absorbed) await purgePersonRows(tx, other);
 		await purgePersonRows(tx, personId);
+		await refreshFaceQuestions(tx, at);
 		// The log keeps the fact of the deletion, not the data.
 		await recordChange(tx, at, {
 			groupId: newId(),
@@ -1618,6 +1646,7 @@ export async function deleteCard(ctx: Ctx, cardId: string, actor: string): Promi
 			.executeTakeFirst();
 		if (card === undefined) throw new AppError("not_found", "Card not found");
 		await purgeCardRows(tx, cardId, at);
+		await refreshFaceQuestions(tx, at);
 		await recordChange(tx, at, {
 			groupId: newId(),
 			actor,

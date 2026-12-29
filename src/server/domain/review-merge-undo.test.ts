@@ -1,21 +1,31 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createWriteStream } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { cardContact, draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
 import { runDuplicateScan } from "../../../test/helpers/duplicate-scan.ts";
-import { embedding, insertFace } from "../../../test/helpers/faces.ts";
+import {
+	checkFaceStep,
+	embedding,
+	expectOpenFaceMatches,
+	insertFace,
+	insertPhoto,
+} from "../../../test/helpers/faces.ts";
 import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
-import { Hold, readsTable } from "../../../test/helpers/staging.ts";
+import { Hold, readsTable, writesColumn } from "../../../test/helpers/staging.ts";
 import type { IdentityEdit, PersonEdit } from "../../shared/edit.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject as key } from "../../shared/review.ts";
 import { type ReviewAnswer, reviewAnswerResultSchema } from "../../shared/review-answer.ts";
+import { restoreBackup } from "../backup/index.ts";
 import type { AppContext } from "../context.ts";
+import { schemaVersion, writeInstallationBackup } from "./backup.ts";
 import { createCard, getCardDetail, saveCardDraft, saveCardRelationship } from "./cards.ts";
 import { currentMerge } from "./changelog.ts";
 import { confirmCard, detachCard } from "./confirm.ts";
-import { suggestForFace } from "./faces.ts";
+import { applyFaceDecision, assignFace, matchFace, suggestForFace } from "./faces.ts";
 import { deletePerson } from "./lifecycle.ts";
 import { currentPersonId, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
 import { organizationTargets } from "./organizations.ts";
@@ -51,8 +61,8 @@ describe("Review across merge and undo", () => {
 		(await savePerson(c, null, { edit: person({ latin }, extra), baseUpdatedAt: null }, actor)).id;
 	const edit = async (id: string) => required(await snapshotPersonEdit(c.db, id));
 	const get = (id: string) => getPerson(c.db, id);
-	const merge = (a: string, b: string) => mergePeople(c, b, a, actor);
-	const undo = (a: string) => undoMergePeople(c, a, actor);
+	const merge = (a: string, b: string) => checkFaceStep(c, mergePeople(c, b, a, actor));
+	const undo = (a: string) => checkFaceStep(c, undoMergePeople(c, a, actor));
 	const card = async () => (await createCard(c, { front: await renderTestCard() })).id;
 	const confirm = (
 		id: string,
@@ -148,7 +158,7 @@ describe("Review across merge and undo", () => {
 			);
 			await insertFace(c, vec, { personId: a });
 			const face = await insertFace(c, vec);
-			await suggestForFace(c.db, c.now().toISOString(), face);
+			await checkFaceStep(c, suggestForFace(c.db, c.now().toISOString(), face));
 			const before = await reviews();
 			const title = required(before.find((r) => r.kind === "title_history")),
 				match = required(before.find((r) => r.kind === "face_match"));
@@ -174,11 +184,12 @@ describe("Review across merge and undo", () => {
 				decision: "card_is_newer",
 			});
 			expect(decision.item.status).toBe("resolved");
+			await expectOpenFaceMatches(c);
 			expect(
 				(await get(b)).identities.flatMap((r) => r.titles).find((t) => t.id === prior.id)
 					?.isCurrent,
 			).toBe(false);
-			const rejection = await answer(match.id, { action: "reject_face" });
+			const rejection = await checkFaceStep(c, answer(match.id, { action: "reject_face" }));
 			expect(rejection.item.status).toBe("dismissed");
 			expect(await c.db.selectFrom("face_rejection").selectAll().execute()).toMatchObject([
 				{ face_id: face, person_id: b },
@@ -421,8 +432,9 @@ describe("Review across merge and undo", () => {
 		);
 		await insertFace(c, vec, { personId: a });
 		const face = await insertFace(c, vec);
-		await suggestForFace(c.db, c.now().toISOString(), face);
+		await checkFaceStep(c, suggestForFace(c.db, c.now().toISOString(), face));
 		const pairId = required(await pair(a, e));
+		await expectOpenFaceMatches(c);
 		const original = await reviews();
 		await merge(a, b);
 		await merge(b, d);
@@ -443,6 +455,7 @@ describe("Review across merge and undo", () => {
 		await answer(required(original.find((row) => row.kind === "face_match")).id, {
 			action: "reject_face",
 		});
+		await expectOpenFaceMatches(c);
 		expect(await c.db.selectFrom("face_rejection").selectAll().execute()).toMatchObject([
 			{ person_id: d },
 		]);
@@ -989,14 +1002,132 @@ describe("Review across merge and undo", () => {
 
 	async function faceQuestion(...people: string[]) {
 		for (const personId of people) await insertFace(c, vec, { personId });
-		const faceId = await insertFace(c, vec);
-		const refresh = () => suggestForFace(c.db, c.now().toISOString(), faceId);
+		return askFace(await insertFace(c, vec));
+	}
+
+	async function askFace(faceId: string) {
+		const refresh = () => checkFaceStep(c, suggestForFace(c.db, c.now().toISOString(), faceId));
 		await refresh();
 		const { id } = required((await reviews()).find((r) => r.subject_key === key.faceMatch(faceId)));
 		const candidates = async () =>
 			reviewPayload(await getReviewRow(c.db, id), "face_match").candidates;
 		return { id, faceId, refresh, candidates };
 	}
+
+	it("returns an unchanged face match on a card detached during the merge", async () => {
+		const a = await add("Ana"),
+			b = await add("Ben"),
+			cardId = await card();
+		await insertFace(c, vec, { personId: a });
+		const photoId = await insertPhoto(c, { cardId });
+		const faceId = await insertFace(c, vec, { photoId });
+		await checkFaceStep(
+			c,
+			confirm(cardId, a, draft({ latin: "Ana" }, []), null, (await get(a)).updatedAt),
+		);
+		const { id, candidates } = await askFace(faceId);
+		expect(await candidates()).toEqual([{ personId: a, similarity: 1 }]);
+		await merge(a, b);
+		expect(await candidates()).toEqual([{ personId: b, similarity: 1 }]);
+		await checkFaceStep(c, detachCard(c, cardId, { removeAdded: false }, actor));
+		const stale = toReviewItem(await getReviewRow(c.db, id));
+		expect(await undo(a)).toMatchObject({ skippedCardLinks: true });
+		expect(
+			await c.db
+				.selectFrom("card")
+				.select(["status", "person_id"])
+				.where("id", "=", cardId)
+				.executeTakeFirst(),
+		).toEqual({ status: "draft", person_id: null });
+		const current = toReviewItem(await getReviewRow(c.db, id));
+		expect(current.status).toBe("open");
+		expect.soft(current.payload.candidates).toEqual([{ personId: a, similarity: 1 }]);
+		await expect
+			.soft(answerReviewItem(c, id, { action: "reject_face", revision: stale.revision }, actor))
+			.rejects.toMatchObject({ details: { reason: "review_changed" } });
+		await expectOpenFaceMatches(c);
+		await checkFaceStep(
+			c,
+			answerReviewItem(c, id, { action: "reject_face", revision: current.revision }, actor),
+		);
+		expect(
+			await c.db
+				.selectFrom("face_rejection")
+				.select("person_id")
+				.where("face_id", "=", faceId)
+				.execute(),
+		).toEqual([{ person_id: a }]);
+	});
+
+	it("drops move paths on assignment and leaves an already assigned face alone on undo", async () => {
+		const a = await add("Ana"),
+			b = await add("Ben"),
+			d = await add("Dan");
+		const { id, faceId } = await faceQuestion(a);
+		await merge(a, b);
+		const moved = await getReviewRow(c.db, id);
+		await checkFaceStep(c, assignFace(c.db, c.now().toISOString(), faceId, d, { actor }));
+		const resolved = await getReviewRow(c.db, id);
+		expect(resolved.status).toBe("resolved");
+		expect(resolved.payload_json).toEqual(moved.payload_json);
+		expect(resolved.payload_json).not.toContain("moves");
+		// A restored installation can contain a stale open question for an assigned face.
+		await c.db.updateTable("review_item").set(moved).where("id", "=", id).execute();
+		// This deliberately inconsistent fixture has no unassigned subject to match.
+		await undoMergePeople(c, a, actor);
+		expect(await getReviewRow(c.db, id)).toEqual(moved);
+		expect(
+			await c.db.selectFrom("face").select("person_id").where("id", "=", faceId).executeTakeFirst(),
+		).toEqual({ person_id: d });
+	});
+
+	it.each([0.9, 0.8])(
+		"restores interleaved face ranks after an unrelated new match (middle weight %s)",
+		async (weight) => {
+			const a = await add("Ana"),
+				d = await add("Dan"),
+				b = await add("Ben"),
+				e = await add("Eva");
+			const tied = embedding({ 1: 0.8, 2: 0.6 });
+			await insertFace(c, tied, { personId: b });
+			await insertFace(c, weight === 0.8 ? tied : embedding({ 1: weight, 2: 0.43 }), {
+				personId: d,
+			});
+			const { id, candidates, refresh } = await faceQuestion(a);
+			const original = await candidates();
+			expect(original.map((p) => p.personId)).toEqual([a, d, b]);
+			await merge(a, b);
+			await checkFaceStep(
+				c,
+				assignFace(c.db, at(), await insertFace(c, embedding({ 1: 0.6, 2: 0.8 })), e, { actor }),
+			);
+			await refresh();
+			const refreshed = await candidates();
+			expect(refreshed.map((p) => p.personId)).toEqual([b, d, e]);
+			expect
+				.soft(JSON.parse((await getReviewRow(c.db, id)).payload_json).candidateSources)
+				.toMatchObject([{ personId: b, similarity: 1 }, original[1], original[2], refreshed[2]]);
+			await undo(a);
+			expect(await candidates()).toEqual([...original, refreshed[2]]);
+		},
+	);
+
+	it("breaks a tie with a new face match using the restored person's ID", async () => {
+		const b = await add("Ben"),
+			e = await add("Eva"),
+			a = await add("Ana");
+		await insertFace(c, embedding({ 1: 0.8, 2: 0.6 }), { personId: b });
+		const { candidates, refresh } = await faceQuestion(a);
+		await merge(a, b);
+		await checkFaceStep(c, assignFace(c.db, at(), await insertFace(c, vec), e, { actor }));
+		await refresh();
+		expect(await candidates()).toEqual([
+			{ personId: b, similarity: 1 },
+			{ personId: e, similarity: 1 },
+		]);
+		await undo(a);
+		expect((await candidates()).map((p) => p.personId)).toEqual([e, a, b]);
+	});
 
 	it.each(["merge", "reverse"])(
 		"rejects only the original face candidates after independent undos in %s order",
@@ -1016,7 +1147,7 @@ describe("Review across merge and undo", () => {
 			expect.soft(await offered()).toEqual(first ? [a, d] : [b, cal]);
 			await undo(first ? cal : a);
 			expect.soft(await offered()).toEqual([a, cal]);
-			await answerReviewItem(c, id, { action: "reject_face" }, actor);
+			await checkFaceStep(c, answerReviewItem(c, id, { action: "reject_face" }, actor));
 			const rejected = await c.db
 				.selectFrom("face_rejection")
 				.select("person_id")
@@ -1111,7 +1242,10 @@ describe("Review across merge and undo", () => {
 			cal = await add("Cal");
 		const { candidates, refresh } = await faceQuestion(a);
 		await merge(a, b);
-		await insertFace(c, embedding({ 1: 0.8, 2: 0.6 }), { personId: cal });
+		await checkFaceStep(
+			c,
+			assignFace(c.db, at(), await insertFace(c, embedding({ 1: 0.8, 2: 0.6 })), cal, { actor }),
+		);
 		await refresh();
 		const refreshed = await candidates();
 		expect(refreshed).toMatchObject([{ personId: b }, { personId: cal }]);
@@ -1127,14 +1261,20 @@ describe("Review across merge and undo", () => {
 		await undo(a);
 		expect(await candidates()).toMatchObject([{ personId: a }]);
 		const { mergeId } = await merge(a, b);
-		await answerReviewItem(c, id, { action: "assign_face", personId: b }, actor);
+		await checkFaceStep(c, answerReviewItem(c, id, { action: "assign_face", personId: b }, actor));
 		const answered = await getReviewRow(c.db, id);
 		expect(answered.status).toBe("resolved");
 		await undo(a);
 		expect(await getReviewRow(c.db, id)).toEqual(answered);
-		await deletePerson(c, a, { deleteCards: true }, actor);
+		await checkFaceStep(c, deletePerson(c, a, { deleteCards: true }, actor));
 		const retained = await getReviewRow(c.db, id);
-		expect(toReviewItem(retained)).toEqual(toReviewItem(answered));
+		expect(retained).toEqual({
+			...answered,
+			payload_json: JSON.stringify({
+				faceId: reviewPayload(answered, "face_match").faceId,
+				candidates: [],
+			}),
+		});
 		expect(retained.payload_json).not.toContain(mergeId);
 	});
 
@@ -1209,15 +1349,10 @@ describe("Review across merge and undo", () => {
 			b = await add("Ben"),
 			d = await add("Dee");
 		const faceId = await insertFace(c, vec);
-		const offer = (personId: string) =>
-			openReviewItem(c.db, c.now().toISOString(), {
-				kind: "face_match",
-				subjectKey: key.faceMatch(faceId),
-				payload: { faceId, candidates: [{ personId, similarity: 0.9 }] },
-			});
-		const id = required(await offer(a));
+		const reference = await insertFace(c, vec, { personId: a });
+		const { id } = await askFace(faceId);
 		await merge(a, b);
-		await offer(d);
+		await checkFaceStep(c, assignFace(c.db, c.now().toISOString(), reference, d, { actor }));
 		const refreshed = await getReviewRow(c.db, id);
 		await undo(a);
 		expect(await getReviewRow(c.db, id)).toEqual(refreshed);
@@ -1227,7 +1362,7 @@ describe("Review across merge and undo", () => {
 		const a = await add("Ann");
 		await insertFace(c, vec, { personId: a });
 		const face = await insertFace(c, vec);
-		await suggestForFace(c.db, c.now().toISOString(), face);
+		await checkFaceStep(c, suggestForFace(c.db, c.now().toISOString(), face));
 		const id = required((await reviews())[0]).id;
 		const hold = new Hold(readsTable("review_item"));
 		const stale = answerReviewItem(
@@ -1238,13 +1373,301 @@ describe("Review across merge and undo", () => {
 		);
 		await hold.reached;
 		try {
-			await answer(id, { action: "dismiss" });
+			await checkFaceStep(c, answer(id, { action: "dismiss" }));
 		} finally {
 			hold.release();
 		}
 		await expect(stale).rejects.toMatchObject({
 			code: "conflict",
 			message: "This question is already answered",
+		});
+		await expectOpenFaceMatches(c);
+	});
+
+	const logs = () => c.db.selectFrom("change_log").selectAll().orderBy("id").execute();
+	async function restore() {
+		const path = resolve(rt.dataDir, "round.zip");
+		await writeInstallationBackup(c, createWriteStream(path));
+		const fresh = await createTestRuntime();
+		onTestFinished(() => fresh.dispose());
+		c = fresh.ctx;
+		await restoreBackup(c, path, { schemaVersion: schemaVersion(c.dialect) });
+		return fresh;
+	}
+
+	const at = () => c.now().toISOString();
+	const faceQ = async (faceId: string) => (await askFace(faceId)).id;
+	const candidates = async (id: string) =>
+		JSON.parse((await getReviewRow(c.db, id)).payload_json).candidates as {
+			personId: string;
+			similarity: number;
+		}[];
+	it.each(["012", "021", "102", "120", "201", "210"])(
+		"three independent undos %s preserve both shortlists",
+		async (order) => {
+			const people = [await add("Ana"), await add("Ben"), await add("Dan")],
+				keeper = await add("Keeper");
+			for (const personId of people) await insertFace(c, vec, { personId });
+			const faceId = await insertFace(c, vec);
+			const f = await faceQ(faceId);
+			const cardId = await card();
+			const id = required(
+				await openReviewItem(c.db, at(), {
+					kind: "duplicate_person",
+					cardId,
+					subjectKey: key.duplicateCard(cardId),
+					payload: {
+						scope: "card",
+						candidates: people.map((personId, i) => ({
+							personId,
+							score: 1 - i * 0.1,
+							faceSimilarity: null,
+							reasons: ["email"],
+						})),
+					},
+				}),
+			);
+			await expectOpenFaceMatches(c);
+			const before = await reviews();
+			for (const a of people) await merge(a, keeper);
+			expect(await candidates(f)).toHaveLength(1);
+			expect(await candidates(id)).toHaveLength(1);
+			const raw = await reviews();
+			expect(raw.every((r) => r.payload_json.includes("candidateSources"))).toBe(true);
+			if (order === "102") {
+				const history = await logs();
+				expect(JSON.stringify(history.filter((h) => h.entity_type === "merge"))).toMatch(
+					/candidateSources/,
+				);
+				for (const h of history.filter((h) => h.entity_type === "merge")) {
+					const changes = JSON.parse(required(h.after_json)).reviewChanges;
+					expect(changes).toContainEqual(
+						expect.objectContaining({
+							before: expect.objectContaining({ id }),
+							candidateMove: expect.any(String),
+						}),
+					);
+					expect(changes).toContainEqual(
+						expect.objectContaining({ before: expect.objectContaining({ id: f }) }),
+					);
+					expect(
+						JSON.stringify(
+							changes.filter((change: { before: { id: string } }) => change.before.id === f),
+						),
+					).not.toMatch(/candidateMove|moves/);
+				}
+				expect(JSON.stringify(history.filter((h) => h.entity_type === "person"))).not.toMatch(
+					/candidateSources|candidateMove|evidenceFaceId/,
+				);
+				const fresh = await restore();
+				expect(await reviews()).toEqual(raw);
+				await expectOpenFaceMatches(c);
+				const client = await signedInApp(fresh);
+				for (const path of [
+					"/api/review",
+					"/api/export/contacts.json",
+					"/api/export/contacts.csv",
+					"/api/export/google.csv",
+					"/api/export/contacts.vcf",
+				]) {
+					const res = await client.request(path);
+					expect(res.status).toBe(200);
+					expect(await res.text()).not.toMatch(/candidateSources|candidateMove|evidenceFaceId/);
+				}
+			}
+			const remaining = new Set(people);
+			for (const index of order) {
+				const a = required(people[Number(index)]);
+				await undo(a);
+				remaining.delete(a);
+				const wanted = [...new Set(people.map((p) => (remaining.has(p) ? keeper : p)))];
+				expect((await candidates(id)).map((p) => p.personId)).toEqual(wanted);
+			}
+			expect(await reviews()).toEqual(before);
+		},
+	);
+	const medium = embedding({ 1: 0.81, 2: 0.55 });
+	const matchList = async (face: string) =>
+		(await matchFace(c.db, face)).map(({ personId, similarity }) => ({ personId, similarity }));
+	const reject = async (id: string, face: string) => {
+		const { revision } = toReviewItem(await getReviewRow(c.db, id));
+		await checkFaceStep(c, answerReviewItem(c, id, { action: "reject_face", revision }, "owner"));
+		return (
+			await c.db
+				.selectFrom("face_rejection")
+				.select("person_id")
+				.where("face_id", "=", face)
+				.execute()
+		)
+			.map((r) => r.person_id)
+			.sort();
+	};
+
+	it("orders a new tie after one of two independent merges is undone", async () => {
+		const b = await add("Ben"),
+			d = await add("Dan"),
+			x = await add("Xavier"),
+			e = await add("Eva"),
+			a = await add("Ana");
+		for (const personId of [x, a]) await insertFace(c, vec, { personId });
+		const face = await insertFace(c, vec),
+			id = await faceQ(face);
+		await merge(a, b);
+		await merge(x, d);
+		await checkFaceStep(c, assignFace(c.db, at(), await insertFace(c, vec), e, { actor: "owner" }));
+		expect((await candidates(id)).map((p) => p.personId)).toEqual([b, d, e]);
+		await undo(a);
+		expect(await matchList(face)).toEqual(
+			[d, e, a].map((personId) => ({ personId, similarity: 1 })),
+		);
+		expect.soft(await candidates(id)).toEqual(await matchList(face));
+		await undo(x);
+		expect(await candidates(id)).toEqual(await matchList(face));
+	});
+
+	it("keeps the matching face with its new owner when the evidence is reassigned on a detached card", async () => {
+		const a = await add("Ana"),
+			b = await add("Ben"),
+			cardId = await card();
+		const photoId = await insertPhoto(c, { cardId });
+		const ref = await insertFace(c, medium, { photoId }),
+			face = await insertFace(c, vec, { photoId: await insertPhoto(c, { cardId }) });
+		const confirm = async (personId: string) =>
+			confirmCard(
+				c,
+				cardId,
+				{
+					draft: draft({}, []),
+					personId,
+					isSelf: false,
+					baseUpdatedAt: null,
+					relationship: relationship(),
+					faceIds: [ref],
+				},
+				"owner",
+			);
+		await checkFaceStep(c, confirm(a));
+		const id = await faceQ(face);
+		await merge(a, b);
+		await checkFaceStep(c, detachCard(c, cardId, { removeAdded: false }, "owner"));
+		expect(await getReviewRow(c.db, id)).toMatchObject({
+			status: "dismissed",
+			resolution_json: JSON.stringify({ reason: "no_candidates" }),
+		});
+		await checkFaceStep(c, confirm(b));
+		expect((await candidates(id)).map((p) => p.personId)).toEqual([b]);
+		await undo(a);
+		expect((await matchList(face)).map((p) => p.personId)).toEqual([b]);
+		expect.soft(await candidates(id)).toEqual(await matchList(face));
+		expect.soft(await reject(id, face)).toEqual([b]);
+	});
+
+	it("reopens an automatic withdrawal when undo removes a copied rejection", async () => {
+		const a = await add("Ana"),
+			b = await add("Ben");
+		const { id, faceId } = await faceQuestion(b);
+		await checkFaceStep(
+			c,
+			applyFaceDecision(c, faceId, { action: "reject", personIds: [a] }, actor),
+		);
+		await merge(a, b);
+		expect(await getReviewRow(c.db, id)).toMatchObject({
+			status: "dismissed",
+			resolution_json: JSON.stringify({ reason: "no_candidates" }),
+		});
+		await undo(a);
+		expect(await getReviewRow(c.db, id)).toMatchObject({ status: "open", resolution_json: null });
+		expect(await candidates(id)).toEqual([{ personId: b, similarity: 1 }]);
+	});
+
+	it("loads confirmations once per merge and undo and skips unchanged questions", async () => {
+		const a = await add("Ana"),
+			b = await add("Ben"),
+			d = await add("Dan");
+		let reads = 0,
+			writes = 0,
+			statusWrites = 0;
+		const db = c.db.withPlugin({
+			transformQuery({ node }) {
+				if (
+					readsTable("face")(node) &&
+					JSON.stringify(node).includes('"embedding"') &&
+					JSON.stringify(node).includes('"active"')
+				)
+					reads++;
+				if (writesColumn("review_item", "payload_json")(node)) writes++;
+				if (
+					writesColumn("review_item", "status")(node) &&
+					writesColumn("review_item", "payload_json")(node)
+				)
+					statusWrites++;
+				return node;
+			},
+			async transformResult({ result }) {
+				return result;
+			},
+		});
+		const measured = { ...c, db };
+		await checkFaceStep(c, mergePeople(measured, b, a, actor));
+		await checkFaceStep(c, undoMergePeople(measured, a, actor));
+		expect(reads).toBe(0);
+		const ref = await insertFace(c, vec);
+		await checkFaceStep(c, assignFace(db, at(), ref, a, { actor }));
+		expect(reads).toBe(0);
+		const different = embedding({ 2: 1 });
+		await insertFace(c, different, { personId: d });
+		await askFace(await insertFace(c, different));
+		for (let n = 0; n < 3; n++) await askFace(await insertFace(c, vec));
+		await checkFaceStep(c, mergePeople(measured, b, a, actor));
+		expect([reads, writes]).toEqual([1, 3]);
+		await checkFaceStep(c, undoMergePeople(measured, a, actor));
+		expect([reads, writes]).toEqual([2, 6]);
+		// A snapshot restore also writes status, even on questions still open.
+		expect(statusWrites).toBe(0);
+	});
+	it("discards only the private card paths on closure and keeps a withdrawal closed on a draft edit", async () => {
+		const a = await add("Ana", { contacts: [contact("email", "ana@example.org")] }),
+			b = await add("Ben");
+		const cardId = await card();
+		const offer = () =>
+			saveCardDraft(
+				c,
+				cardId,
+				draft({}, [], { sharedContacts: [cardContact("email", "ana@example.org")] }),
+			);
+		await offer();
+		const row = required((await reviews())[0]);
+		await merge(a, b);
+		expect((await getReviewRow(c.db, row.id)).payload_json).toContain("candidateSources");
+		await saveCardDraft(c, cardId, draft({}, []));
+		const closed = await getReviewRow(c.db, row.id);
+		expect(closed.payload_json).not.toContain("candidateSources");
+		expect(closed.status).toBe("dismissed");
+		await undo(a);
+		await offer();
+		expect(await getReviewRow(c.db, row.id)).toEqual(closed);
+	});
+
+	it("discards the private card paths when the owner dismisses the question itself", async () => {
+		const a = await add("Ana", { contacts: [contact("email", "ana@example.org")] }),
+			b = await add("Ben");
+		const cardId = await card();
+		await saveCardDraft(
+			c,
+			cardId,
+			draft({}, [], { sharedContacts: [cardContact("email", "ana@example.org")] }),
+		);
+		const row = required((await reviews())[0]);
+		await merge(a, b);
+		const moved = await getReviewRow(c.db, row.id);
+		expect(moved.payload_json).toContain("candidateSources");
+		const { revision } = toReviewItem(moved);
+		await answerReviewItem(c, row.id, { action: "dismiss", revision }, actor);
+		const closed = await getReviewRow(c.db, row.id);
+		expect(closed.status).toBe("dismissed");
+		expect(closed.payload_json).not.toContain("candidateSources");
+		expect(reviewPayload(closed, "duplicate_person")).toMatchObject({
+			candidates: [{ personId: b }],
 		});
 	});
 });

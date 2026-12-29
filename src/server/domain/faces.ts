@@ -8,14 +8,23 @@ import type { FaceState } from "../../shared/vocab.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import type { FaceTable, Queryable, ReviewItemTable } from "../db/schema.ts";
-import { inChunks } from "../db/util.ts";
+import { groupBy, inChunks } from "../db/util.ts";
 import { type DetectedFace, EMBEDDING_SIZE, type FaceEngine } from "../face/types.ts";
 import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
 import { recordChange } from "./changelog.ts";
 import { advancePeople, nextUpdatedAt } from "./edit-version.ts";
 import { facesWithPicture, unmatchedFaces } from "./face-status.ts";
 import { selectFaces, toFace } from "./people-read.ts";
-import { closeReviewItems, closeReviewRow, openReviewItem, updateReviewRow } from "./review.ts";
+import {
+	closeReviewItems,
+	closeReviewRow,
+	compareFaceMatches,
+	type FaceSource,
+	openReviewItem,
+	type ReviewChange,
+	reviewPayload,
+	updateReviewRow,
+} from "./review.ts";
 import { faceSettingsSchema, readSetting } from "./settings.ts";
 
 /**
@@ -97,27 +106,49 @@ export async function matchEmbedding(
 	embedding: Float32Array,
 	options: MatchOptions,
 ): Promise<FaceCandidate[]> {
+	const confirmed = await confirmedFaces(db, [options.model]);
+	return scoreFaces(confirmed, embedding, options).candidates;
+}
+
+// Load and decode once per refresh, even when many questions share a model.
+async function confirmedFaces(db: Queryable, models: string[]) {
 	const rows = await db
 		.selectFrom("face")
 		.innerJoin("person", "person.id", "face.person_id")
-		.select(["face.id as id", "face.person_id as person_id", "face.embedding as embedding"])
-		.where("face.model", "=", options.model)
+		.select(["face.id", "person.id as personId", "face.embedding", "face.model"])
+		.where("face.model", "in", models)
 		.where("person.status", "=", "active")
+		.orderBy("face.id")
 		.execute();
+	return groupBy(
+		rows
+			.filter((row) => row.embedding.byteLength === EMBEDDING_SIZE * 4)
+			.map((row) => ({ ...row, embedding: bytesToEmbedding(row.embedding) })),
+		(row) => row.model,
+	);
+}
+
+function scoreFaces(
+	confirmed: Awaited<ReturnType<typeof confirmedFaces>>,
+	embedding: Float32Array,
+	options: MatchOptions,
+) {
 	const best = new Map<string, FaceCandidate>();
-	for (const row of rows) {
-		if (row.person_id === null || options.excludePersonIds?.has(row.person_id) === true) continue;
-		if (row.embedding.byteLength !== EMBEDDING_SIZE * 4) continue;
-		const similarity = cosineSimilarity(embedding, bytesToEmbedding(row.embedding));
+	const sources: FaceSource[] = [];
+	for (const { id, personId, embedding: reference } of confirmed.get(options.model) ?? []) {
+		if (options.excludePersonIds?.has(personId)) continue;
+		const similarity = cosineSimilarity(embedding, reference);
 		if (similarity < options.threshold) continue;
-		const current = best.get(row.person_id);
+		sources.push({ personId, similarity, evidenceFaceId: id });
+		const current = best.get(personId);
 		if (current === undefined || similarity > current.similarity) {
-			best.set(row.person_id, { personId: row.person_id, similarity, faceId: row.id });
+			best.set(personId, { personId, similarity, faceId: id });
 		}
 	}
-	return [...best.values()]
-		.sort((a, b) => b.similarity - a.similarity || (a.personId < b.personId ? -1 : 1))
-		.slice(0, options.limit ?? 5);
+	return {
+		candidates: [...best.values()].sort(compareFaceMatches).slice(0, options.limit ?? 5),
+		sources,
+	};
 }
 
 async function loadFace(db: Queryable, faceId: string): Promise<FaceTable> {
@@ -126,29 +157,50 @@ async function loadFace(db: Queryable, faceId: string): Promise<FaceTable> {
 	return row;
 }
 
+async function prepareMatches(db: Queryable, ids: string[]) {
+	const faces = await inChunks(ids, (part) =>
+		facesWithPicture(db)
+			.selectAll("face")
+			.select((eb) =>
+				eb.fn.coalesce("person_photo.faces_model", "card_image.faces_model").as("scanned"),
+			)
+			.where("face.id", "in", part)
+			.execute(),
+	);
+	const probes = new Map(faces.map((face) => [face.id, face]));
+	const rejected = groupBy(
+		await inChunks(ids, (part) =>
+			db
+				.selectFrom("face_rejection")
+				.select(["face_id", "person_id"])
+				.where("face_id", "in", part)
+				.execute(),
+		),
+		(row) => row.face_id,
+	);
+	function probe(faceId: string) {
+		const face = probes.get(faceId);
+		if (!face) throw new AppError("not_found", "Face not found");
+		return face;
+	}
+	const { suggestThreshold, strongThreshold } = await readSetting(db, "face");
+	const confirmed = await confirmedFaces(db, [...new Set(faces.map((face) => face.model)), ""]);
+	function match(face: (typeof faces)[number]) {
+		// A missed confirmation must not serve as an old-model probe for its own card.
+		if (face.scanned !== face.model) return { candidates: [], sources: [] };
+		return scoreFaces(confirmed, bytesToEmbedding(face.embedding), {
+			model: face.model,
+			threshold: suggestThreshold,
+			excludePersonIds: new Set(rejected.get(face.id)?.map((row) => row.person_id)),
+		});
+	}
+	return { probes, probe, match, strongThreshold };
+}
+
 /** People a stored face may be, leaving out those the owner has ruled out for it. */
 export async function matchFace(db: Queryable, faceId: string): Promise<FaceCandidate[]> {
-	const face = await facesWithPicture(db)
-		.select(["face.model", "face.embedding"])
-		.select((eb) =>
-			eb.fn.coalesce("person_photo.faces_model", "card_image.faces_model").as("scanned"),
-		)
-		.where("face.id", "=", faceId)
-		.executeTakeFirst();
-	if (!face) throw new AppError("not_found", "Face not found");
-	// A missed confirmation must not serve as an old-model probe for its own card.
-	if (face.scanned !== face.model) return [];
-	const rejected = await db
-		.selectFrom("face_rejection")
-		.select("person_id")
-		.where("face_id", "=", faceId)
-		.execute();
-	const { suggestThreshold } = await readSetting(db, "face");
-	return matchEmbedding(db, bytesToEmbedding(face.embedding), {
-		model: face.model,
-		threshold: suggestThreshold,
-		excludePersonIds: new Set(rejected.map((row) => row.person_id)),
-	});
+	const { probe, match } = await prepareMatches(db, [faceId]);
+	return match(probe(faceId)).candidates;
 }
 
 /**
@@ -194,6 +246,7 @@ async function cardOfFace(
 }
 
 const DEFAULT_STRONG_THRESHOLD = faceSettingsSchema.parse({}).strongThreshold;
+const NO_CANDIDATES = { reason: "no_candidates" };
 const RESCAN_RESOLUTION = { reason: "face_rescan" };
 
 /**
@@ -214,18 +267,18 @@ export async function suggestForFace(
 		rejected?: string[];
 		question?: ReviewItemTable | undefined;
 		rescan?: boolean;
+		batch?: Awaited<ReturnType<typeof prepareMatches>>;
+		changes?: ReviewChange[] | undefined;
 	} = {},
 ): Promise<FaceCandidate[]> {
-	const face = await loadFace(db, faceId);
+	const { probe, match, strongThreshold } = subject.batch ?? (await prepareMatches(db, [faceId]));
+	const face = probe(faceId);
 	if (face.person_id !== null) return [];
 	const subjectKey = reviewSubject.faceMatch(faceId);
-	const candidates = await matchFace(db, faceId);
-	const { strongThreshold } = await readSetting(db, "face");
+	const { candidates, sources } = match(face);
 	const strong = candidates.filter((candidate) => candidate.similarity >= strongThreshold);
 	if (strong.length === 0) {
-		const resolution = subject.rejected
-			? { rejected: subject.rejected }
-			: { reason: "no_candidates" };
+		const resolution = subject.rejected ? { rejected: subject.rejected } : NO_CANDIDATES;
 		if (subject.question) await closeReviewRow(db, at, subject.question, "dismissed", resolution);
 		else await closeReviewItems(db, at, { subjectKey }, "dismissed", resolution);
 		return candidates;
@@ -251,20 +304,65 @@ export async function suggestForFace(
 					offered?.candidates.every((entry) => entry.personId !== personId),
 			);
 	}
-	const cardId = subject.cardId ?? (await cardOfFace(db, face));
+	// Keep the lower strong scores for the displayed people as well. A later
+	// erasure may remove the winning face but leave a different one of theirs.
+	const shown = new Set(strong.map((c) => c.personId));
+	const faceSources = sources
+		.filter((s) => shown.has(s.personId) && s.similarity >= strongThreshold)
+		.sort(compareFaceMatches);
 	const payload = {
 		faceId,
 		candidates: strong.map(({ personId, similarity }) => ({ personId, similarity })),
 	};
 	if (subject.question) {
-		await updateReviewRow(db, subject.question, {
-			card_id: cardId,
-			payload_json: JSON.stringify(payload),
-		});
+		const before = subject.question;
+		const after = {
+			person_id: before.person_id,
+			subject_key: before.subject_key,
+			payload_json: JSON.stringify({ ...payload, candidateSources: faceSources }),
+		};
+		if (before.payload_json !== after.payload_json) {
+			await updateReviewRow(db, before, after);
+			subject.changes?.push({ before, after });
+		}
 	} else {
-		await openReviewItem(db, at, { kind: "face_match", subjectKey, cardId, payload }, { reopen });
+		const cardId = subject.cardId ?? (await cardOfFace(db, face));
+		await openReviewItem(
+			db,
+			at,
+			{ kind: "face_match", subjectKey, cardId, payload, faceSources },
+			{ reopen },
+		);
 	}
 	return candidates;
+}
+
+// A rejection copied or removed by a merge can hide both endpoints, and a
+// person just outside the five best can enter on a split. Include every open
+// question and automatic withdrawal, never an owner's answer.
+export async function refreshFaceQuestions(db: Queryable, at: string, changes?: ReviewChange[]) {
+	const rows = await db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("kind", "=", "face_match")
+		.where((eb) =>
+			eb.or([eb("status", "=", "open"), eb("resolution_json", "=", JSON.stringify(NO_CANDIDATES))]),
+		)
+		.execute();
+	if (!rows.length) return;
+	const questions = rows.map((row) => ({ row, faceId: reviewPayload(row, "face_match").faceId }));
+	const batch = await prepareMatches(
+		db,
+		questions.map((q) => q.faceId),
+	);
+	for (const { row, faceId } of questions) {
+		if (!batch.probes.has(faceId)) continue;
+		await suggestForFace(db, at, faceId, {
+			batch,
+			question: row.status === "open" ? row : undefined,
+			changes,
+		});
+	}
 }
 
 /**
@@ -291,7 +389,7 @@ async function askAboutLookalikes(
 		// the questions are listed by when they were asked.
 		.orderBy("id")
 		.execute();
-	const asked: string[] = [];
+	const eligible: string[] = [];
 	for (const row of unclaimed) {
 		if (row.id === confirmed.id || row.embedding.byteLength !== EMBEDDING_SIZE * 4) continue;
 		if (cosineSimilarity(reference, bytesToEmbedding(row.embedding)) < strongThreshold) continue;
@@ -303,9 +401,15 @@ async function askAboutLookalikes(
 				continue;
 			}
 		}
-		const candidates = await suggestForFace(db, at, row.id, { reopenFor: personId });
+		eligible.push(row.id);
+	}
+	if (!eligible.length) return [];
+	const batch = await prepareMatches(db, eligible);
+	const asked: string[] = [];
+	for (const id of eligible) {
+		const candidates = await suggestForFace(db, at, id, { reopenFor: personId, batch });
 		// Not asked when the owner has already said this face is not this person.
-		if (candidates.some((candidate) => candidate.personId === personId)) asked.push(row.id);
+		if (candidates.some((candidate) => candidate.personId === personId)) asked.push(id);
 	}
 	return asked;
 }
@@ -411,6 +515,7 @@ export async function unassignFace(
 		.executeTakeFirst();
 	if (!result.numUpdatedRows) throw new AppError("conflict", "The face assignment changed");
 	await clearOwnerAvatar(db, face.person_id, faceId);
+	await refreshFaceQuestions(db, at);
 	await advancePeople(db, at, [face.person_id]);
 	await recordChange(db, at, {
 		groupId: change.groupId ?? newId(),
@@ -1126,6 +1231,7 @@ export async function deletePersonPhoto(
 		}
 		// Faces and their rejections cascade with the photo.
 		await tx.deleteFrom("person_photo").where("id", "=", photoId).execute();
+		await refreshFaceQuestions(tx, at);
 		await recordChange(tx, at, {
 			groupId: newId(),
 			actor,
@@ -1222,6 +1328,7 @@ export async function removeUnmatchedFace(ctx: AppContext, faceId: string, actor
 		}
 		const personId = face.person_id;
 		await clearAvatarsForRemovedFaces(tx, at, [face]);
+		await refreshFaceQuestions(tx, at);
 		await closeReviewItems(tx, at, { subjectKey: reviewSubject.faceMatch(face.id) }, "dismissed", {
 			reason: "face_deleted",
 		});

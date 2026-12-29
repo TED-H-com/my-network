@@ -42,7 +42,7 @@ import {
 } from "../google/mapping.ts";
 import { currentMerge, currentRoleMerges, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
-import { faceIdsOfCard } from "./faces.ts";
+import { faceIdsOfCard, refreshFaceQuestions } from "./faces.ts";
 import {
 	foldRole,
 	type IdentityMergeRecord,
@@ -1056,6 +1056,7 @@ export async function mergePeople(
 		}
 		if (inheritedGoogleLink?.deleted_in_google) record.inheritedStoppedGoogleLink = true;
 		await writeMergedPeople(tx, record, kept, merged, at);
+		await refreshFaceQuestions(tx, at, reviewChanges);
 		await checkMergeLimits(tx, keptId);
 		for (const change of await reconcilePairs(tx, at, {
 			...pair,
@@ -2433,6 +2434,7 @@ export async function undoMergePeople(
 		await retireRoleQuestions(tx, at, record);
 		await reconcileTitleHistory(tx, record, changes, at);
 		const notices = await writeUnmergedPeople(tx, pair, kept, merged, record, at);
+		await refreshFaceQuestions(tx, at);
 		await reconcilePairs(tx, at, { ...pair, mergeId: record.mergeId, undo: true });
 		const deleted = await undoMergedGoogleContact(tx, record, at, changes);
 		await logPersonUnmerge(tx, pair, actor, at, { ...changes, ...notices });
