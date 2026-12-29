@@ -33,6 +33,17 @@ export function toHtmlLang(language: UiLanguage): string {
 	return language === "zh-TW" ? "zh-Hant-TW" : "en";
 }
 
+export function languageOptions(t: TranslateFn, short = false) {
+	return UI_LANGUAGES.map((value) => ({
+		value,
+		lang: toHtmlLang(value),
+		label:
+			value === "zh-TW"
+				? t(short ? "nav.langShortZh" : "nav.langZhTw")
+				: t(short ? "nav.langShortEn" : "nav.langEn"),
+	}));
+}
+
 /**
  * Resolves the startup language: honours a stored preference first, otherwise inspects
  * `navigator.language` only to pick between `zh-TW` and `en`, defaulting to `zh-TW`.

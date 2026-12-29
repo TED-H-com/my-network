@@ -1,7 +1,17 @@
 import type { LucideIcon } from "lucide-react";
-import { isValidElement, type ReactNode } from "react";
+import { isValidElement, type ReactNode, useEffect, useState } from "react";
 
 export type IconProp = ReactNode | LucideIcon;
+
+export const fieldBorder =
+	"border-control-border hover:border-ink-secondary disabled:border-hairline";
+
+/** Mount an empty live region first, even if the page opens with a message pending. */
+export function useLiveRegionReady() {
+	const [ready, setReady] = useState(false);
+	useEffect(() => setReady(true), []);
+	return ready;
+}
 
 export function cx(...parts: readonly (string | false | null | undefined)[]): string {
 	let result = "";

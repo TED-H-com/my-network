@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import type { IdentityEdit, PersonEdit } from "../../../shared/edit.ts";
 import { newId } from "../../../shared/ids.ts";
@@ -322,9 +322,47 @@ function PersonFields({ edit, change, changeRole }: FieldProps & Pick<PersonEdit
 	);
 }
 
+/** The nav includes the safe area. Validation and conflict messages can resize the save bar. */
+function useEditorScrollPadding() {
+	const actions = useRef<HTMLDivElement>(null);
+	useLayoutEffect(() => {
+		const bar = actions.current;
+		if (!bar) return;
+		const nav = document.querySelector("nav[data-app-chrome]");
+		const headers = document.querySelectorAll("header[data-app-chrome]");
+		const style = document.documentElement.style;
+		const measure = () => {
+			const top = Math.max(
+				0,
+				...Array.from(headers, (header) => header.getBoundingClientRect().height),
+			);
+			const bottom = nav?.getBoundingClientRect().height ?? 0;
+			style.setProperty("--editor-header", `${top}px`);
+			style.setProperty("--editor-nav", `${bottom}px`);
+			style.setProperty("--editor-actions", `${bar.getBoundingClientRect().height}px`);
+			const field = document.activeElement;
+			if (field && bar.closest("form")?.contains(field) && !bar.contains(field))
+				field.scrollIntoView({ block: "nearest" });
+		};
+		const observer = new ResizeObserver(measure);
+		for (const element of [bar, nav, ...headers]) {
+			if (element) observer.observe(element, { box: "border-box" });
+		}
+		measure();
+		return () => {
+			observer.disconnect();
+			style.removeProperty("--editor-header");
+			style.removeProperty("--editor-nav");
+			style.removeProperty("--editor-actions");
+		};
+	}, []);
+	return actions;
+}
+
 function Form(props: Props) {
 	const t = useT();
 	const editor = usePersonEditor(props);
+	const actions = useEditorScrollPadding();
 	const { edit, change, save, title, cancel, problem, online, latest, close } = editor;
 	const form = (
 		<form
@@ -343,8 +381,11 @@ function Form(props: Props) {
 				)}
 			</fieldset>
 			<div
+				ref={close ? undefined : actions}
 				className={
-					close ? "" : "sticky bottom-16 z-10 border-t border-hairline bg-surface py-3 md:bottom-0"
+					close
+						? ""
+						: "sticky bottom-[var(--editor-nav)] z-10 border-t border-hairline bg-surface py-3"
 				}
 			>
 				<EditorActions editor={editor} />

@@ -24,7 +24,11 @@ export function ModelChoices({
 			className="max-h-80 divide-y divide-hairline overflow-y-auto rounded-xl border border-hairline"
 		>
 			{items.map(({ id, note }) => (
-				<li key={id} className={current === id ? "bg-surface-tint" : ""}>
+				<li
+					key={id}
+					aria-current={current === id ? "true" : undefined}
+					className={current === id ? "bg-surface-tint" : ""}
+				>
 					<ListRow
 						title={<span className="whitespace-normal text-sm">{id}</span>}
 						subtitle={note && <span className="whitespace-normal">{note}</span>}
@@ -43,7 +47,7 @@ export function AvailableModels({ models, ...selection }: Selection & { models: 
 	const t = useT();
 	const [search, setSearch] = useState("");
 	const matches = filterModels(models, search);
-	if (!models.length) return <EmptyState title={t("admin.noModels")} />;
+	if (!models.length) return <EmptyState titleAs="h3" title={t("admin.noModels")} />;
 	return (
 		<div className="grid min-w-0 grid-cols-1 gap-2">
 			{models.length > 1 && (
@@ -60,7 +64,7 @@ export function AvailableModels({ models, ...selection }: Selection & { models: 
 					{...selection}
 				/>
 			) : (
-				<EmptyState title={t("admin.noModelMatches")} description={t("admin.again")} />
+				<EmptyState titleAs="h3" title={t("admin.noModelMatches")} description={t("admin.again")} />
 			)}
 		</div>
 	);

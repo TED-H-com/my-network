@@ -5,6 +5,7 @@ import { Button } from "./Button.tsx";
 import { cx } from "./helpers.tsx";
 
 export interface ErrorStateProps {
+	readonly titleAs?: "h2" | "h3" | "p" | undefined;
 	readonly title?: ReactNode | undefined;
 	readonly description?: ReactNode | undefined;
 	readonly onRetry?: (() => void) | undefined;
@@ -14,6 +15,7 @@ export interface ErrorStateProps {
 }
 
 export function ErrorState({
+	titleAs: Title = "h2",
 	title,
 	description,
 	onRetry,
@@ -65,7 +67,7 @@ export function ErrorState({
 			<div className="mb-3 inline-flex size-11 items-center justify-center rounded-full bg-danger-50 text-danger-700">
 				<AlertCircle aria-hidden="true" className="size-5" />
 			</div>
-			<h3 className="m-0 text-base font-semibold text-ink-primary">{resolvedTitle}</h3>
+			<Title className="m-0 text-base font-semibold text-ink-primary">{resolvedTitle}</Title>
 			{resolvedDescription !== undefined && (
 				<p className="m-0 mt-1.5 max-w-md text-sm leading-relaxed text-ink-secondary">
 					{resolvedDescription}

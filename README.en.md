@@ -167,7 +167,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Only older merges without copy tracking can trigger an uncertain origin notice. Undo removes identifiable copies of tags and face rejections and lists the ones it cannot identify.
   Undo updates the stored department in open title questions. Questions about cards that stayed with the contact you kept stay with those cards.
   Permanent deletion clears the contact’s private data from shared merge history and Review, including answered questions, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
-  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. If you keep the deleted contact’s cards, they return to drafts without that contact’s questions. Questions about other people and unassigned faces stay. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details.
+  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. If you keep the deleted contact’s cards, they return to drafts without that contact’s questions. Questions about other people and unassigned faces stay. If a question about other people links to the deleted contact only through a merge, Review removes just that link. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details.
   You can still undo other merges. If deletion removed a field’s previous value, undo leaves that field unchanged and asks you to check it.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
   Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
@@ -731,6 +731,34 @@ length, startup stops with an error.
 - Changing the AI provider or server address removes its saved key unless you supply a replacement in the same save.
 - The container runs as an unprivileged user, publishes on `127.0.0.1` by default, and stops cleanly on SIGTERM.
 - Report a vulnerability privately through GitHub's security advisories for this repository.
+
+## Accessibility
+
+The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and every pull request, in Chromium on a
+390 × 844 phone and a 1440 × 900 desktop, in Traditional Chinese and English (`test/e2e/a11y-*.spec.ts` and
+`test/e2e/a11y2-*.spec.ts`):
+
+- A skip link is the first Tab stop. Dialogs keep Tab inside, close on Escape and return focus to what opened them.
+  Menus work with the arrow keys.
+- Focus moves to the result or stays nearby instead of falling back to the top of the page. This covers Review answers
+  and edits, removed contact rows, the capture steps and **Add another card**, import, backup and restore results, new
+  API tokens, a wrong passphrase, Settings section links and moving to another page.
+- On the phone, the field you are editing stays visible above the save bar and the bottom navigation.
+- Measured contrast: text meets the WCAG minimum (4.5:1, or 3:1 for large text), placeholders reach 4.5:1, and the
+  edges of fields, checkboxes, switches and selected segments reach 3:1. Screens reflow at 320 CSS px without sideways
+  scrolling. WCAG text spacing cuts off no text on the checked screens, including phone headings and long
+  organization names.
+- Status messages go into live regions that are on the page before the message arrives: notices, the upload queue and
+  refused uploads, capture results, the offline banner and AI connection tests. Notices pause while hovered or focused.
+  An error notice with a recovery link or an action stays until you close it.
+- Names match what you see, including the Review count in the navigation and both sides of a two-sided card. The page
+  language and each language name carry the right `lang`, and every page has its own title. Form errors are tied to
+  their fields, and the chosen AI model is announced in its list.
+- Outline corners can be moved by tapping or with the arrow keys, not only by dragging. Reduced motion stops loading
+  animations.
+
+Not tested: real screen readers (VoiceOver, TalkBack, NVDA, JAWS), Firefox and Safari, forced colours, text-only zoom,
+and the Supabase e-mail sign-in page.
 
 ## Performance
 

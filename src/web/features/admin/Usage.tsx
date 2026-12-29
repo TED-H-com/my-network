@@ -103,7 +103,7 @@ function Limits({ limits }: { limits: AiLimits }) {
 	const { form, changed, input } = reconcileLimits(limits, draft, refusedBase);
 	const change = (key: keyof AiLimits, value: string) =>
 		setDraft((current) => editLimit(current, limits, key, value));
-	const valid = aiLimitsInputSchema.safeParse(input).success;
+	const validation = aiLimitsInputSchema.safeParse(input);
 	const save = useAction(admin.limits, "settings", true);
 	function updateLimits(next: AiLimits) {
 		// Use the reply even during a slow refresh, without replacing newer live data.
@@ -148,6 +148,12 @@ function Limits({ limits }: { limits: AiLimits }) {
 						inputMode="numeric"
 						value={form[key]}
 						onValueChange={(value) => change(key, value)}
+						error={
+							validation.error?.issues.some((issue) => issue.path[0] === key) &&
+							t(key === "warningPercent" ? "admin.badWarning" : "admin.badLimit", {
+								field: t(`admin.${key}`),
+							})
+						}
 						hint={
 							changed[key] !== undefined && (
 								<span role="status" className="text-warning-700">
@@ -158,16 +164,11 @@ function Limits({ limits }: { limits: AiLimits }) {
 					/>
 				))}
 			</div>
-			{!valid && (
-				<p role="alert" className="text-danger-700">
-					{t("admin.badLimit")}
-				</p>
-			)}
 			<Failure error={limitConflict(save.error) ? null : save.error} />
 			<div className="flex flex-wrap gap-2">
 				<Save
 					pending={save.isPending}
-					disabled={!valid || limitFields.every((k) => input[k] === limits[k])}
+					disabled={!validation.success || limitFields.every((k) => input[k] === limits[k])}
 					label={t(refusedBase ? "admin.applyMyLimits" : "admin.applyLimits")}
 					onClick={submit}
 				/>

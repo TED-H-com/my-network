@@ -610,7 +610,9 @@ test("capture accepts a dropped front image and offers the appropriate primary a
 		},
 		[...bytes],
 	);
-	await button(page, "名片正面").dispatchEvent("drop", { dataTransfer: drop });
+	await page
+		.getByRole("button", { name: "名片正面" })
+		.dispatchEvent("drop", { dataTransfer: drop });
 	await drop.dispose();
 	await expect(page.getByRole("img", { name: "名片正面" })).toBeVisible();
 	await layout(page);

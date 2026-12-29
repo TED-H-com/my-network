@@ -98,14 +98,24 @@ type Update = Pick<
 
 // Name the merge that keeps the row where it is, not an unrelated merge that
 // only reconciled it. Erasing that merge's contacts removes the row too.
-async function cause(db: Queryable, { sources }: Target, { mergedId, mergeId, undo }: Operation) {
+async function cause(
+	db: Queryable,
+	{ sources, ids, row }: Target,
+	{ mergedId, mergeId, undo }: Operation,
+) {
 	// The merge being made now is not logged yet.
 	if (!undo && sources.includes(mergedId)) return mergeId;
 	for (const source of sources) {
 		const entry = await currentMerge(db, source, "merge");
 		if (entry) return entry.group_id;
 	}
-	return mergeId;
+	// A restored redirect can outlive its log. No undo is known in that case.
+	if (sources.length) return;
+	// A collision back on the original pair belongs to the undo that returned
+	// an endpoint. A later full reconciliation must preserve that attribution.
+	if (undo && ids.includes(mergedId)) return mergeId;
+	const previous = reviewObject(row.resolution_json ?? "{}").mergeId;
+	return typeof previous === "string" ? previous : undefined;
 }
 
 async function project(

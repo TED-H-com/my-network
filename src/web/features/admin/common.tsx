@@ -1,6 +1,6 @@
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { LucideIcon } from "lucide-react";
-import { type ReactNode, useId, useSyncExternalStore } from "react";
+import { type ReactNode, useId, useRef, useSyncExternalStore } from "react";
 import { admin } from "../../data/admin.ts";
 import { ApiError, SESSION_ENDED } from "../../data/client.ts";
 import { type ErrorMessages, errorText } from "../../data/errors.ts";
@@ -8,6 +8,7 @@ import { queryKeys } from "../../data/keys.ts";
 import { useSubmission } from "../../data/submission.ts";
 import { unsentCount } from "../../data/uploads.ts";
 import { type TranslateFn, useT } from "../../i18n/index.tsx";
+import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
 
 function subscribe(listener: () => void) {
@@ -24,6 +25,16 @@ export function useOnline() {
 export function useStorage() {
 	return useQuery({ queryKey: [...queryKeys.settings, "storage"], queryFn: admin.storage });
 }
+
+/** Replace focus lost with the action button, but leave a user's new focus alone. */
+export function useResultHeading(result: unknown) {
+	const heading = useRef<HTMLHeadingElement>(null);
+	useFocusOnChange(result, () =>
+		document.activeElement === document.body ? heading.current : null,
+	);
+	return heading;
+}
+
 export async function signOutDescription(t: TranslateFn, message: string) {
 	const count = await unsentCount();
 	return count ? `${message} ${t("admin.unsent", { count })}` : message;
@@ -123,7 +134,10 @@ export function Panel({
 			padding="none"
 			className="min-w-0 scroll-mt-20 [overflow-wrap:anywhere]"
 		>
-			<h2 className="flex items-center gap-3 border-b border-hairline px-4 py-4 text-lg font-semibold md:px-6">
+			<h2
+				tabIndex={-1}
+				className="flex items-center gap-3 border-b border-hairline px-4 py-4 text-lg font-semibold md:px-6 focus-visible:-outline-offset-4"
+			>
 				<Icon aria-hidden="true" className="size-5 shrink-0 text-brand-700" />
 				{title}
 			</h2>
@@ -202,7 +216,7 @@ export function FileField({
 				/>
 				<label
 					htmlFor={id}
-					className="inline-flex min-h-11 items-center rounded-xl border border-hairline px-4 font-medium text-ink-primary cursor-pointer hover:bg-surface-subtle peer-disabled:opacity-55 peer-focus-visible:outline-2 peer-focus-visible:outline-brand-500"
+					className="inline-flex min-h-11 items-center rounded-xl border border-control-border px-4 font-medium text-ink-primary cursor-pointer hover:bg-surface-subtle peer-disabled:opacity-55 peer-focus-visible:outline-2 peer-focus-visible:outline-brand-500"
 				>
 					{t("admin.chooseFile")}
 				</label>

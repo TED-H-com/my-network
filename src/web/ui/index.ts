@@ -35,7 +35,7 @@ export {
 } from "./ErrorBoundary.tsx";
 export { ErrorState, type ErrorStateProps } from "./ErrorState.tsx";
 export { FormField, type FormFieldProps } from "./FormField.tsx";
-export { cx, type IconProp, renderIcon } from "./helpers.tsx";
+export { cx, type IconProp, renderIcon, useLiveRegionReady } from "./helpers.tsx";
 export { IconButton, type IconButtonProps } from "./IconButton.tsx";
 export { ListRow, type ListRowProps } from "./ListRow.tsx";
 export { LoadMore, type LoadMoreProps } from "./LoadMore.tsx";

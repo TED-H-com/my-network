@@ -1,6 +1,6 @@
 import { type InputHTMLAttributes, type ReactNode, type Ref, useId } from "react";
 import { FormField } from "./FormField.tsx";
-import { cx } from "./helpers.tsx";
+import { cx, fieldBorder } from "./helpers.tsx";
 
 export interface TextFieldProps extends InputHTMLAttributes<HTMLInputElement> {
 	readonly ref?: Ref<HTMLInputElement> | undefined;
@@ -59,7 +59,7 @@ export function TextField({
 					"text-base text-ink-primary placeholder:text-ink-tertiary",
 					"transition-colors focus:border-brand-500",
 					"disabled:bg-surface-subtle disabled:text-ink-tertiary disabled:cursor-not-allowed",
-					hasError ? "border-danger-600" : "border-hairline hover:border-hairline-strong",
+					hasError ? "border-danger-600" : fieldBorder,
 					leading !== undefined && "pl-10",
 					trailing !== undefined && "pr-11",
 					className,

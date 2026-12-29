@@ -1,5 +1,12 @@
 import { Camera, CheckCircle2, ImagePlus, ScanLine, UserRound } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+	useContext,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { useLocation } from "wouter";
 import {
 	emptyRelationship,
@@ -7,10 +14,12 @@ import {
 	relationshipSchema,
 } from "../../../shared/confirm.ts";
 import { localDate } from "../../../shared/ids.ts";
+import { ActiveCapture } from "../../app/ActiveCapture.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { useSubmission } from "../../data/submission.ts";
 import { prepareUpload, type Upload, type UploadReceipt, uploads } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
+import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Card, cx, ErrorState } from "../../ui/index.ts";
 import { RelationshipFields, useOnline, useProvider } from "./shared.tsx";
 import { UploadBridge, UploadStatus } from "./Uploads.tsx";
@@ -49,6 +58,11 @@ function Photo({
 		return () => URL.revokeObjectURL(url);
 	}, [file]);
 	const Icon = kind === "portrait" ? UserRound : ScanLine;
+	const side = t(`capture.${kind}`);
+	const hint = desktop
+		? t(kind === "portrait" ? "capture.dropPortrait" : "capture.drop")
+		: kind === "front" && t("capture.frontHint");
+	const preview = source && !invalid;
 	return (
 		<>
 			{kind === "portrait" && (
@@ -56,7 +70,7 @@ function Photo({
 			)}
 			<button
 				type="button"
-				aria-label={t(`capture.${kind}`)}
+				aria-label={!preview && hint ? t("capture.zoneName", { hint, side }) : side}
 				onClick={() => library.current?.click()}
 				onDragOver={(event) => event.preventDefault()}
 				onDrop={(event) => {
@@ -64,11 +78,11 @@ function Photo({
 					const first = event.dataTransfer.files[0];
 					if (first) onPick(first);
 				}}
-				className="aspect-[5/3] w-full rounded-xl bg-surface-subtle border border-dashed border-hairline-strong grid place-items-center overflow-hidden"
+				className="aspect-[5/3] w-full rounded-xl bg-surface-subtle border border-dashed border-control-border grid place-items-center overflow-hidden"
 			>
-				{source && !invalid ? (
+				{preview ? (
 					<img
-						alt={t(`capture.${kind}`)}
+						alt={side}
 						src={source}
 						onError={() => setInvalid(true)}
 						className="w-full h-full min-h-0 min-w-0 object-contain"
@@ -76,9 +90,7 @@ function Photo({
 				) : (
 					<span className="grid justify-items-center text-center gap-3 px-3 text-sm text-ink-secondary">
 						<Icon size={52} className="text-brand-500" strokeWidth={1.3} />
-						{desktop
-							? t(kind === "portrait" ? "capture.dropPortrait" : "capture.drop")
-							: kind === "front" && t("capture.frontHint")}
+						{hint}
 					</span>
 				)}
 			</button>
@@ -183,39 +195,58 @@ function useCapture() {
 
 type CaptureState = ReturnType<typeof useCapture>;
 
-function CaptureResult({ receipt, restart }: { receipt: UploadReceipt; restart: () => void }) {
+function CaptureResult({ receipt, restart }: Pick<CaptureState, "receipt" | "restart">) {
 	const t = useT();
 	const [, go] = useLocation();
 	const online = useOnline();
 	const { items } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
-	const { clientKey, id } = receipt;
-	const waiting = !id && items.some((row) => row.clientKey === clientKey && row.nextAt !== null);
+	const activeCapture = useContext(ActiveCapture);
+	const clientKey = receipt?.clientKey;
+	useLayoutEffect(() => {
+		if (!activeCapture) return;
+		activeCapture.current = clientKey;
+		return () => {
+			activeCapture.current = undefined;
+		};
+	}, [activeCapture, clientKey]);
+
+	const id = receipt?.id;
+	const waiting =
+		clientKey && !id && items.some((row) => row.clientKey === clientKey && row.nextAt !== null);
+	const message = id
+		? t("capture.sent")
+		: waiting
+			? t(online ? "capture.waiting" : "capture.local")
+			: "";
 	return (
-		<div className="grid gap-4 text-center py-4" aria-live="polite">
-			{id ? (
-				<>
-					<CheckCircle2 size={44} className="mx-auto text-success-700" />
-					<h2 className="text-xl font-semibold">{t("capture.sent")}</h2>
-					<Button size="lg" onClick={() => go(`/cards/${id}`)}>
-						{t("capture.view")}
-					</Button>
-				</>
-			) : (
-				waiting && (
-					<h2 className="text-xl font-semibold">
-						{t(online ? "capture.waiting" : "capture.local")}
-					</h2>
-				)
+		<div className={receipt ? "grid gap-4 text-center py-4" : "sr-only"}>
+			{id && <CheckCircle2 aria-hidden="true" size={44} className="mx-auto text-success-700" />}
+			<div aria-live="polite" className="empty:sr-only">
+				{message && <h2 className="text-xl font-semibold">{message}</h2>}
+			</div>
+			{id && (
+				<Button size="lg" onClick={() => go(`/cards/${id}`)}>
+					{t("capture.view")}
+				</Button>
 			)}
-			<Button size="lg" variant="secondary" onClick={restart}>
-				{t("capture.continue")}
-			</Button>
+			{receipt && (
+				<Button size="lg" variant="secondary" onClick={restart}>
+					{t("capture.continue")}
+				</Button>
+			)}
 		</div>
 	);
 }
 
-function CaptureProgress({ index, step }: Pick<CaptureState, "index" | "step">) {
+function CaptureProgress({
+	index,
+	step,
+	receipt,
+}: Pick<CaptureState, "index" | "step" | "receipt">) {
 	const t = useT();
+	const heading = useRef<HTMLHeadingElement>(null);
+	useFocusOnChange(receipt ? null : step, () => heading.current);
+	if (receipt) return null;
 	return (
 		<>
 			<div className="flex gap-1.5">
@@ -231,7 +262,7 @@ function CaptureProgress({ index, step }: Pick<CaptureState, "index" | "step">) 
 			</div>
 			<div aria-live="polite">
 				<p className="text-sm text-brand-700">{t("capture.progress", { step: index + 1 })}</p>
-				<h2 className="text-xl font-semibold">
+				<h2 ref={heading} tabIndex={-1} className="text-xl font-semibold">
 					{t(`capture.${step}`)}
 					{index > 0 && (
 						<span className="text-sm font-normal text-ink-secondary">{t("capture.optional")}</span>
@@ -350,11 +381,10 @@ export default function Capture() {
 				}}
 			/>
 			<Card className="space-y-5">
-				{receipt ? (
-					<CaptureResult receipt={receipt} restart={restart} />
-				) : (
+				<CaptureResult receipt={receipt} restart={restart} />
+				<CaptureProgress index={capture.index} step={capture.step} receipt={receipt} />
+				{!receipt && (
 					<>
-						<CaptureProgress index={capture.index} step={capture.step} />
 						<CaptureStep capture={capture} />
 						<CaptureActions capture={capture} />
 					</>

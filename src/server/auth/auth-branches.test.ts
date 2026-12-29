@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import { InsertQueryNode } from "kysely";
 import { beforeEach, expect, it } from "vitest";
@@ -108,7 +109,7 @@ it("clearing an unknown device's failure history leaves other lockouts intact", 
 	devices.release("laptop");
 });
 
-it.runIf(process.platform === "linux")(
+it.runIf(process.platform === "linux" && existsSync("/usr/bin/prlimit"))(
 	"propagates a native scrypt allocation failure and releases the queue",
 	async () => {
 		// Linux enforces RLIMIT_DATA for anonymous mappings. Limit only the child to
@@ -124,16 +125,8 @@ it.runIf(process.platform === "linux")(
 		console.log((await hashPassphrase(phrase, ${JSON.stringify(TEST_COST)})).algorithm);
 	`;
 		const { stdout } = await promisify(execFile)(
-			"/bin/bash",
-			[
-				"-c",
-				'ulimit -d 1048576 && exec "$@"',
-				"scrypt",
-				process.execPath,
-				"--input-type=module",
-				"-e",
-				script,
-			],
+			"/usr/bin/prlimit",
+			[`--data=${2 ** 30}`, process.execPath, "--input-type=module", "-e", script],
 			{ env: { ...process.env, UV_THREADPOOL_SIZE: "1" } },
 		);
 		// OpenSSL words the failure differently across Node versions (22: "Deriving bits failed").

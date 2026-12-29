@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClipboardCheck, UsersRound } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import type { DuplicateScan } from "../../../shared/api.ts";
 import { REVIEW_KINDS } from "../../../shared/vocab.ts";
@@ -78,6 +78,23 @@ export default function Review() {
 		scrolledTo.current = focusId;
 		target.scrollIntoView({ block: "center" });
 	}, [focusId, loadedPages]);
+	// After this window's answer, focus goes to the question that takes its place once the list
+	// drops it (a live refresh may come before or after the answer's reply). Answers from
+	// elsewhere move no focus, and a user who moved to another control keeps it.
+	const [advance, setAdvance] = useState<{ id: string; index: number; kind: typeof kind }>();
+	const empty = useRef<HTMLHeadingElement>(null);
+	useLayoutEffect(() => {
+		if (!advance) return;
+		const items = pages?.flatMap((page) => page.items) ?? [];
+		if (advance.kind === kind && items.some((item) => item.id === advance.id)) return;
+		setAdvance(undefined);
+		if (advance.kind !== kind || document.activeElement !== document.body) return;
+		const next = items[advance.index] ?? items.at(-1);
+		const heading = next
+			? document.getElementById(`review-${next.id}`)?.querySelector("h2")
+			: empty.current;
+		heading?.focus();
+	}, [advance, kind, pages]);
 	const counts = pages?.[0]?.counts;
 	return (
 		<div className="mx-auto max-w-3xl space-y-4 wrap-anywhere">
@@ -99,21 +116,23 @@ export default function Review() {
 			<ReviewNotices
 				allFieldsLoaded={!!pages && !query.hasNextPage && (!kind || kind === "field_uncertain")}
 			>
-				{pages?.flatMap((page) =>
-					page.items.map((item, position) => (
+				{pages
+					?.flatMap((page) => page.items.map((item, position) => ({ item, position, page })))
+					.map(({ item, position, page }, index) => (
 						<Question
 							key={item.id}
 							item={item}
 							page={page}
 							position={position}
+							onAnswered={() => setAdvance({ id: item.id, index, kind })}
 							reload={() => query.refetch()}
 							highlighted={item.id === focusId}
 						/>
-					)),
-				)}
+					))}
 			</ReviewNotices>
 			{pages?.[0]?.items.length === 0 && (
 				<EmptyState
+					headingRef={empty}
 					icon={ClipboardCheck}
 					title={t("overview.noReview")}
 					action={

@@ -86,6 +86,7 @@ function NotFoundPage() {
 		<div className="py-6">
 			<EmptyState
 				icon={Compass}
+				titleAs="p"
 				title={t("notFound.title")}
 				description={t("notFound.description")}
 				action={

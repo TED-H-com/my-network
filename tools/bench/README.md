@@ -39,7 +39,8 @@ SQLite uses temporary directories. Set `MYNETWORK_BENCH_PG_URL` to repeat databa
 suites, including cards and pipeline, in disposable Postgres schemas. Use a database where
 the account may create and drop schemas. Setup, seeding, test image generation, and cleanup
 are outside the timers. Each import apply, restore and pipeline sample starts with a fresh
-installation.
+installation. A pipeline installation starts its imaging worker before timing, as the server
+does when it starts.
 
 The face engine reads local files from `models/` or `MYNETWORK_MODEL_DIR`. Missing or
 damaged models cause a skip. RSS is for the entire worker process, sampled before warm-ups

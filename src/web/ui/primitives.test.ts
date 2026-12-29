@@ -1,7 +1,46 @@
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
 import { bilingual, EMPTY_BILINGUAL } from "../../shared/bilingual.ts";
 import { TAG_CATEGORIES } from "../../shared/vocab.ts";
-import { cx, getAvatarInitials, resolveBilingualDisplay, TAG_CATEGORY_STYLES } from "./index.ts";
+import {
+	BilingualField,
+	cx,
+	EmptyState,
+	ErrorState,
+	getAvatarInitials,
+	resolveBilingualDisplay,
+	TAG_CATEGORY_STYLES,
+} from "./index.ts";
+
+describe("accessible field and state markup", () => {
+	it("keeps the hint alongside the error on both scripts and the fieldset", () => {
+		for (const multiline of [false, true]) {
+			const html = renderToStaticMarkup(
+				createElement(BilingualField, {
+					id: "title",
+					value: EMPTY_BILINGUAL,
+					onChange: vi.fn(),
+					multiline,
+					hint: "中文／原文",
+					error: "必填",
+				}),
+			);
+			expect(html.match(/aria-describedby="title-error title-hint"/g)).toHaveLength(3);
+			expect(html).toContain('id="title-error"');
+			expect(html).toContain('id="title-hint"');
+		}
+	});
+
+	it("uses h2 for page states and permits a heading nested in a section", () => {
+		for (const State of [EmptyState, ErrorState]) {
+			expect(renderToStaticMarkup(createElement(State, { title: "待確認" }))).toContain("<h2 ");
+			expect(
+				renderToStaticMarkup(createElement(State, { title: "待確認", titleAs: "h3" })),
+			).toContain("<h3 ");
+		}
+	});
+});
 
 describe("cx helper", () => {
 	it("joins truthy class strings and ignores falsy entries", () => {

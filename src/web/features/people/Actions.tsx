@@ -130,6 +130,7 @@ function Merge({ person, close }: { person: PersonDetail; close: () => void }) {
 							<>
 								{!rows.length && !results.hasNextPage && (
 									<EmptyState
+										titleAs="h3"
 										title={t("people.noResults")}
 										action={
 											<Button variant="secondary" onClick={close}>

@@ -4,12 +4,13 @@ import {
 	type ReactNode,
 	useCallback,
 	useContext,
-	useEffect,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
 } from "react";
 import { useT } from "../i18n/index.tsx";
+import { pageHeading } from "./focus.ts";
 import { cx } from "./helpers.tsx";
 
 export type ToastVariant = "info" | "success" | "error";
@@ -28,6 +29,7 @@ export interface ToastInput {
 }
 
 export interface ToastProps {
+	readonly durationMs?: number | undefined;
 	readonly id: string;
 	readonly message: ReactNode;
 	readonly variant?: ToastVariant | undefined;
@@ -43,13 +45,48 @@ const VARIANT_STYLES: Readonly<
 	error: { border: "border-danger-200", iconColor: "text-danger-600" },
 };
 
-export function Toast({ id, message, variant = "info", action, onDismiss }: ToastProps) {
+export function Toast({
+	id,
+	message,
+	variant = "info",
+	action,
+	onDismiss,
+	durationMs = 0,
+}: ToastProps) {
 	const t = useT();
+	const root = useRef<HTMLDivElement>(null);
+	const remaining = useRef(durationMs);
+	const [hovered, setHovered] = useState(false);
+	const [focused, setFocused] = useState(false);
+	useLayoutEffect(() => {
+		if (durationMs <= 0 || hovered || focused) return;
+		const start = performance.now();
+		const timer = setTimeout(() => onDismiss(id), remaining.current);
+		return () => {
+			clearTimeout(timer);
+			remaining.current = Math.max(0, remaining.current - (performance.now() - start));
+		};
+	}, [id, durationMs, onDismiss, hovered, focused]);
+
+	// Also covers replacement and eviction when the notification stack is full.
+	useLayoutEffect(() => {
+		const toast = root.current;
+		return () => {
+			if (toast?.contains(document.activeElement)) pageHeading()?.focus();
+		};
+	}, []);
 	const style = VARIANT_STYLES[variant];
 	const Icon = variant === "success" ? CheckCircle2 : variant === "error" ? AlertCircle : Info;
 
 	return (
 		<div
+			ref={root}
+			onPointerEnter={() => setHovered(true)}
+			onPointerLeave={() => setHovered(false)}
+			onFocusCapture={() => setFocused(true)}
+			onBlurCapture={(event) => {
+				if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+			}}
 			role={variant === "error" ? "alert" : "status"}
 			className={cx(
 				"pointer-events-auto flex w-full items-center gap-3 rounded-[var(--radius-card)]",
@@ -99,27 +136,19 @@ interface StoredToast {
 	readonly action?: ToastAction | undefined;
 }
 
-function TimedToast({ item, dismiss }: { item: StoredToast; dismiss: ToastProps["onDismiss"] }) {
-	const remaining = useRef(item.durationMs);
-	useEffect(() => {
-		if (item.durationMs <= 0) return;
-		const start = performance.now();
-		const timer = setTimeout(() => dismiss(item.id), remaining.current);
-		return () => {
-			clearTimeout(timer);
-			remaining.current = Math.max(0, remaining.current - (performance.now() - start));
-		};
-	}, [item, dismiss]);
+/** An error that offers an action stays until it is closed. Other notices keep their timing. */
+export function toastDuration({ variant, durationMs, action }: ToastInput) {
+	return variant === "error" && action ? 0 : (durationMs ?? 4500);
+}
 
-	return (
-		<Toast
-			id={item.id}
-			message={item.message}
-			variant={item.variant}
-			action={item.action}
-			onDismiss={dismiss}
-		/>
-	);
+/** Keep the four latest notices, and never evict one that stays until it is closed. */
+export function queueToast<T extends Pick<StoredToast, "id" | "durationMs">>(
+	previous: readonly T[],
+	next: T,
+): T[] {
+	const others = previous.filter((item) => item.id !== next.id);
+	const kept = others.filter((item, index) => index >= others.length - 4 || !item.durationMs);
+	return [...kept, next];
 }
 
 export interface ToastController {
@@ -152,7 +181,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
 		counterRef.current += 1;
 		const id = input.id ?? `toast-${counterRef.current}`;
 		const variant = input.variant ?? "info";
-		const durationMs = input.durationMs ?? 4500;
+		const durationMs = toastDuration({ ...input, variant });
 
 		const nextToast: StoredToast = {
 			key: counterRef.current,
@@ -163,10 +192,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
 			action: input.action,
 		};
 
-		setToasts((prev) => {
-			const filtered = prev.filter((item) => item.id !== id);
-			return [...filtered.slice(-4), nextToast];
-		});
+		setToasts((prev) => queueToast(prev, nextToast));
 
 		return id;
 	}, []);
@@ -193,10 +219,19 @@ export function ToastProvider({ children }: ToastProviderProps) {
 				className={cx(
 					"pointer-events-none fixed inset-x-4 bottom-20 z-50 flex flex-col gap-2.5 mb-safe",
 					"md:inset-x-auto md:bottom-6 md:right-6 md:w-96",
+					toasts.length > 1 && "max-h-[calc(100dvh-7rem)] overflow-y-auto",
 				)}
 			>
 				{toasts.map((item) => (
-					<TimedToast key={item.key} item={item} dismiss={dismissToast} />
+					<Toast
+						key={item.key}
+						id={item.id}
+						message={item.message}
+						variant={item.variant}
+						action={item.action}
+						durationMs={item.durationMs}
+						onDismiss={dismissToast}
+					/>
 				))}
 			</section>
 		</ToastContext.Provider>

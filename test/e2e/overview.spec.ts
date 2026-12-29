@@ -219,7 +219,7 @@ test("review badge, dashboard filter and rejecting a duplicate", async ({
 	const { first, second } = await duplicates(api);
 	await page.goto("/");
 	await expect(page.getByRole("link", { name: /可能是同一人/ })).toBeVisible();
-	if (info.project.name === "phone") await button(page, "更多").click();
+	if (info.project.name === "phone") await button(page, "更多 有待確認的項目").click();
 	const nav = page.getByRole("link", { name: /待確認/ });
 	await expect(nav).toHaveText(/待確認\s*1/);
 	if (info.project.name === "phone") await page.keyboard.press("Escape");

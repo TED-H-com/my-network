@@ -1,12 +1,13 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { type Bilingual, isEmptyBilingual } from "../../../shared/bilingual.ts";
 import type { ContactEdit, IdentityEdit, PersonEdit } from "../../../shared/edit.ts";
 import { CONTACT_KINDS, ORG_KINDS, PHONE_KINDS } from "../../../shared/vocab.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
 import { useT } from "../../i18n/index.tsx";
+import { useFocusOnChange } from "../../ui/focus.ts";
 import {
 	BilingualField,
 	BilingualText,
@@ -117,8 +118,18 @@ export function Contacts({
 	change: (value: ContactEdit[]) => void;
 }) {
 	const t = useT();
+	const section = useRef<HTMLElement>(null);
+	const add = useRef<HTMLButtonElement>(null);
+	const removed = useRef<number | null>(null);
+	useFocusOnChange(rows.length, () => {
+		const index = removed.current;
+		removed.current = null;
+		if (index === null) return;
+		const kinds = section.current?.querySelectorAll("select");
+		return kinds?.[index] ?? kinds?.[index - 1] ?? add.current;
+	});
 	return (
-		<section className="space-y-3">
+		<section ref={section} className="space-y-3">
 			<SectionHeader title={label} />
 			{rows.map((row, i) => {
 				const patch = (fields: Partial<ContactEdit>) =>
@@ -140,7 +151,10 @@ export function Contacts({
 							</div>
 							<Remove
 								what={t(`people.contact.${row.kind}`)}
-								onRemove={() => change(replaceAt(rows, i, null))}
+								onRemove={() => {
+									removed.current = i;
+									change(replaceAt(rows, i, null));
+								}}
 							/>
 						</div>
 						{row.kind === "address" ? (
@@ -204,6 +218,7 @@ export function Contacts({
 				);
 			})}
 			<Button
+				ref={add}
 				size="sm"
 				variant="secondary"
 				leadingIcon={Plus}
@@ -251,6 +266,7 @@ export function OrganizationPicker({
 				<>
 					{result.data.pages[0]?.total === 0 && (
 						<EmptyState
+							titleAs="h3"
 							title={t("common.emptyTitle")}
 							action={<Button onClick={close}>{t("nav.back")}</Button>}
 						/>

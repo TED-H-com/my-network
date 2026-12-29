@@ -1,10 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, MoreHorizontal, Search } from "lucide-react";
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "wouter";
 import type { UiLanguage } from "../../shared/vocab.ts";
 import { uploads } from "../data/uploads.ts";
-import { useLanguage, useT } from "../i18n/index.tsx";
+import { languageOptions, toHtmlLang, useLanguage, useT } from "../i18n/index.tsx";
+import { pageHeading, useFocusOnChange } from "../ui/focus.ts";
 import {
 	Badge,
 	Button,
@@ -17,6 +18,7 @@ import {
 	Sheet,
 	useToast,
 } from "../ui/index.ts";
+import { ActiveCapture } from "./ActiveCapture.ts";
 import { BrandMark } from "./BrandMark.tsx";
 import { type PageBackTarget, PageHeaderProvider, usePageHeaderSnapshot } from "./PageHeader.tsx";
 
@@ -85,12 +87,11 @@ interface ShellHeaderBarsProps {
 
 function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 	const t = useT();
-	const { language, setLanguage } = useLanguage();
 	const [location, setLocation] = useLocation();
-	const headerConfig = usePageHeaderSnapshot();
+	const headerConfig = usePageHeaderSnapshot(location);
 
 	const matchedRoute = findActiveDestination(location, destinations);
-	const fallbackTitle = matchedRoute !== undefined ? t(matchedRoute.titleKey) : t("app.name");
+	const fallbackTitle = matchedRoute !== undefined ? t(matchedRoute.titleKey) : t("notFound.title");
 	const resolvedTitle = headerConfig.title ?? fallbackTitle;
 
 	const searchRoute = activeRoutes.find((route) => route.path === "/search");
@@ -105,9 +106,6 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 	}, [resolvedTitle, fallbackTitle, t]);
 
 	const hasBack = headerConfig.back !== undefined && headerConfig.back !== false;
-	const nextLang: UiLanguage = language === "zh-TW" ? "en" : "zh-TW";
-	const langToggleLabel =
-		language === "zh-TW" ? t("nav.switchLanguageToEn") : t("nav.switchLanguageToZh");
 
 	return (
 		<>
@@ -123,7 +121,10 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 						) : (
 							<BrandMark className="size-7" />
 						)}
-						<h1 className="m-0 truncate text-[21px] font-semibold leading-tight text-ink-primary">
+						<h1
+							tabIndex={-1}
+							className="m-0 wrap-anywhere text-[21px] font-semibold leading-tight text-ink-primary"
+						>
 							{resolvedTitle}
 						</h1>
 					</div>
@@ -141,21 +142,7 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 						{headerConfig.actions !== undefined && (
 							<div className="flex items-center gap-1.5">{headerConfig.actions}</div>
 						)}
-						{!settingsActive && (
-							<button
-								type="button"
-								aria-label={langToggleLabel}
-								title={langToggleLabel}
-								onClick={() => setLanguage(nextLang)}
-								className={cx(
-									"inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--radius-control)]",
-									"border border-hairline bg-surface text-xs font-semibold text-ink-secondary",
-									"hover:bg-surface-subtle hover:text-ink-primary transition-colors cursor-pointer",
-								)}
-							>
-								{language === "zh-TW" ? t("nav.langShortEn") : t("nav.langShortZh")}
-							</button>
-						)}
+						{!settingsActive && <LanguageToggle />}
 					</div>
 				</div>
 			</header>
@@ -168,7 +155,10 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 				<div className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-4 px-page py-2">
 					<div className="flex min-w-0 flex-1 items-center gap-2.5">
 						{hasBack && headerConfig.back !== undefined && <BackControl back={headerConfig.back} />}
-						<h1 className="m-0 truncate text-[22px] font-semibold leading-tight text-ink-primary lg:text-2xl">
+						<h1
+							tabIndex={-1}
+							className="m-0 truncate text-[22px] font-semibold leading-tight text-ink-primary lg:text-2xl"
+						>
 							{resolvedTitle}
 						</h1>
 					</div>
@@ -218,15 +208,19 @@ function WaitingUploads({ className }: { className?: string }) {
 }
 
 function useShellUploads() {
+	const activeCapture = useRef<string | undefined>(undefined);
 	const t = useT();
 	const client = useQueryClient();
 	const toast = useToast();
 
 	useEffect(
 		() =>
-			uploads.onSuccess(() => {
+			uploads.onSuccess((key) => {
 				void client.invalidateQueries();
-				toast.success(t("capture.uploaded"));
+				// The visible capture result already announces its own successful upload.
+				toast.success(
+					<span aria-hidden={activeCapture.current === key}>{t("capture.uploaded")}</span>,
+				);
 			}),
 		[client, t, toast],
 	);
@@ -240,6 +234,7 @@ function useShellUploads() {
 		[client, t, toast],
 	);
 	useEffect(() => uploads.start(), []);
+	return activeCapture;
 }
 
 function LanguageSelector() {
@@ -251,39 +246,42 @@ function LanguageSelector() {
 			ariaLabel={t("nav.language")}
 			value={language}
 			onChange={setLanguage}
-			options={[
-				{ value: "zh-TW", label: t("nav.langZhTw") },
-				{ value: "en", label: t("nav.langEn") },
-			]}
+			options={languageOptions(t)}
 		/>
 	);
 }
 
-function SidebarLanguage() {
+function LanguageToggle() {
 	const t = useT();
 	const { language, setLanguage } = useLanguage();
-	const nextLang: UiLanguage = language === "zh-TW" ? "en" : "zh-TW";
-	const langToggleLabel =
-		language === "zh-TW" ? t("nav.switchLanguageToEn") : t("nav.switchLanguageToZh");
+	const next = language === "zh-TW" ? "en" : "zh-TW";
+	const glyph = t(next === "en" ? "nav.langShortEn" : "nav.langShortZh");
+	const action = t(next === "en" ? "nav.switchLanguageToEn" : "nav.switchLanguageToZh");
+	return (
+		<button
+			type="button"
+			aria-label={t("nav.languageToggle", { glyph, action })}
+			title={action}
+			onClick={() => setLanguage(next)}
+			className={cx(
+				"inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--radius-control)]",
+				"border border-control-border bg-surface text-xs font-semibold text-ink-secondary",
+				"hover:bg-surface-subtle hover:text-ink-primary transition-colors cursor-pointer",
+			)}
+		>
+			<span lang={toHtmlLang(next)}>{glyph}</span>
+		</button>
+	);
+}
+
+function SidebarLanguage() {
 	return (
 		<div className="shrink-0 border-t border-hairline p-2.5 pb-[max(0.625rem,var(--safe-bottom))] lg:p-4 lg:pb-[max(1rem,var(--safe-bottom))]">
 			<div className="hidden lg:block">
 				<LanguageSelector />
 			</div>
 			<div className="flex justify-center lg:hidden">
-				<button
-					type="button"
-					aria-label={langToggleLabel}
-					title={langToggleLabel}
-					onClick={() => setLanguage(nextLang)}
-					className={cx(
-						"inline-flex size-11 items-center justify-center rounded-[var(--radius-control)]",
-						"border border-hairline bg-surface text-xs font-semibold text-ink-secondary",
-						"hover:bg-surface-subtle hover:text-ink-primary transition-colors cursor-pointer",
-					)}
-				>
-					{language === "zh-TW" ? t("nav.langShortEn") : t("nav.langShortZh")}
-				</button>
+				<LanguageToggle />
 			</div>
 		</div>
 	);
@@ -332,7 +330,11 @@ function SidebarLink({ route, location, reviewCount }: NavLinkProps & { reviewCo
 	return (
 		<Link
 			href={route.path}
-			aria-label={label}
+			aria-label={
+				badgeValue === undefined
+					? label
+					: t(badgeValue === 1 ? "nav.reviewOne" : "nav.reviewCount", { label, count: badgeValue })
+			}
 			title={label}
 			aria-current={active ? "page" : undefined}
 			className={cx(
@@ -521,10 +523,9 @@ function MoreButton({
 			<MoreHorizontal aria-hidden="true" className="size-5" />
 			<span className="text-[11px] font-medium leading-none">{t("nav.more")}</span>
 			{reviewCount > 0 && moreRoutes.some((route) => route.supportsBadge === true) && (
-				<span
-					aria-hidden="true"
-					className="absolute right-3 top-1.5 size-2 rounded-full bg-brand-500"
-				/>
+				<span className="absolute right-3 top-1.5 size-2 rounded-full bg-brand-500">
+					<span className="sr-only">{t("nav.reviewPending")}</span>
+				</span>
 			)}
 		</button>
 	);
@@ -597,7 +598,14 @@ export function AppShell({
 }: AppShellProps) {
 	const t = useT();
 	const [location] = useLocation();
-	useShellUploads();
+	const activeCapture = useShellUploads();
+	// A persistent control can still have focus from the previous path. Only defer to
+	// focus placed by the destination itself, including autoFocus and step headings.
+	const focusedPath = useRef<string | null>(null);
+	useFocusOnChange(location, () => {
+		if (focusedPath.current === location && document.activeElement?.closest("main")) return null;
+		return pageHeading();
+	});
 	const activeRoutes = getActiveRoutes(destinations);
 	const primaryRoutes = getActivePrimaryRoutes(destinations);
 	const moreRoutes = getActiveMoreRoutes(destinations);
@@ -639,12 +647,15 @@ export function AppShell({
 					<main
 						id="main-content"
 						data-app-main
+						onFocusCapture={() => {
+							focusedPath.current = location;
+						}}
 						className={cx(
 							"mx-auto w-full max-w-5xl flex-1 px-page pt-5 md:pt-7 md:pb-12",
 							showMobileTabBar ? "pb-28" : "pb-10",
 						)}
 					>
-						{children}
+						<ActiveCapture value={activeCapture}>{children}</ActiveCapture>
 					</main>
 				</div>
 

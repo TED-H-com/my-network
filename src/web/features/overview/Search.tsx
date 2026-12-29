@@ -114,7 +114,7 @@ function Photo({
 					onRetry={online ? () => mutate(file) : undefined}
 				/>
 			)}
-			{data?.faces.length === 0 && <EmptyState title={t("overview.noFaces")} />}
+			{data?.faces.length === 0 && <EmptyState titleAs="h3" title={t("overview.noFaces")} />}
 			{data?.faces.map(({ box, candidates }, index) => (
 				<section key={`${box.x}-${box.y}`}>
 					<SectionHeader title={t("overview.faceNumber", { number: index + 1 })} />
