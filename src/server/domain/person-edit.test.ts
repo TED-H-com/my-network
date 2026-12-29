@@ -1,8 +1,20 @@
+import { DeleteQueryNode, sql } from "kysely";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { embedding, insertFace } from "../../../test/helpers/faces.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
-import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import {
+	contact,
+	identity,
+	person,
+	personWithTags,
+	wangDaming,
+} from "../../../test/helpers/people.ts";
+import {
+	createTestRuntime,
+	TEST_DIALECT,
+	type TestRuntime,
+} from "../../../test/helpers/runtime.ts";
+import { Hold, Rendezvous, readsTable } from "../../../test/helpers/staging.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { AppContext } from "../context.ts";
@@ -11,6 +23,7 @@ import { mergeOrganizations, mergePeople } from "./merge.ts";
 import { savePerson } from "./people.ts";
 import { loadPersonDetails, loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
 import { type ApplyOptions, applyPersonEdit } from "./person-edit.ts";
+import { tagRow } from "./tags.ts";
 
 const OPTIONS: ApplyOptions = { actor: "owner", action: "update", defaultRegion: "TW" };
 
@@ -37,6 +50,169 @@ describe("applyPersonEdit", () => {
 	afterEach(async () => {
 		await runtime.dispose();
 	});
+
+	it("removes 401 restored links in bounded batches and leaves the retained tag intact", async () => {
+		const saved = await savePerson(
+			ctx,
+			null,
+			{ edit: personWithTags("Ana", 1), baseUpdatedAt: null },
+			"owner",
+		);
+		const at = ctx.now().toISOString();
+		const rows = Array.from({ length: 401 }, (_, i) =>
+			tagRow(at, { category: "custom", name: `Legacy ${i}` }),
+		);
+		await ctx.db.insertInto("tag").values(rows).execute();
+		await ctx.db
+			.insertInto("person_tag")
+			.values(
+				rows.map(({ id }) => ({
+					tag_id: id,
+					person_id: saved.id,
+					source: "user" as const,
+					created_at: at,
+				})),
+			)
+			.execute();
+		expect((await detail(ctx, saved.id)).tags).toHaveLength(402);
+		let batches = 0;
+		const db = ctx.db.withPlugin(
+			new Rendezvous((node) => {
+				if (DeleteQueryNode.is(node)) batches++;
+				return false;
+			}),
+		);
+		const result = await savePerson(
+			{ ...ctx, db },
+			saved.id,
+			{ edit: personWithTags("Ana", 1), baseUpdatedAt: saved.updatedAt },
+			"owner",
+		);
+		expect(result.tags).toEqual(saved.tags);
+		expect(batches).toBe(2);
+	});
+
+	it("links distinct selected IDs even when a restore left two identical names", async () => {
+		const at = ctx.now().toISOString();
+		const choice = { category: "custom" as const, name: "Optics" };
+		const first = tagRow(at, choice);
+		const second = tagRow(at, choice);
+		second.name_key += `\n${second.id}`;
+		await ctx.db.insertInto("tag").values([first, second]).execute();
+		const edit = person(
+			{ latin: "Ana" },
+			{ tags: [first, second].map(({ id }) => ({ ...choice, selectedId: id, source: "user" })) },
+		);
+		const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		expect(saved.tags.map((tag) => tag.id).sort()).toEqual([first.id, second.id]);
+	});
+
+	it.each(["oldest first", "oldest last"])(
+		"links a typed name to the oldest of two identical restored names, stored %s",
+		async (order) => {
+			const at = ctx.now().toISOString();
+			const choice = { category: "custom" as const, name: "Optics" };
+			const [oldest, newer] = [tagRow(at, choice), tagRow(at, choice)].sort((a, b) =>
+				a.id < b.id ? -1 : 1,
+			);
+			if (!oldest || !newer) throw new Error("two rows expected");
+			newer.name_key += `\n${newer.id}`;
+			await ctx.db
+				.insertInto("tag")
+				.values(order === "oldest first" ? [oldest, newer] : [newer, oldest])
+				.execute();
+			const edit = person({ latin: "Ana" }, { tags: [{ ...choice, source: "user" }] });
+			const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+			expect(saved.tags.map((tag) => tag.id)).toEqual([oldest.id]);
+		},
+	);
+
+	it.each([
+		["oldest first", "oldest"],
+		["oldest first", "newer"],
+		["oldest last", "oldest"],
+		["oldest last", "newer"],
+	] as const)(
+		"links a typed spelling to its exact legacy tag, else to the oldest folded one (stored %s, suffix on the %s)",
+		async (order, suffixed) => {
+			const at = ctx.now().toISOString();
+			const [oldest, newer] = [
+				tagRow(at, { category: "custom", name: "optics" }),
+				tagRow(at, { category: "custom", name: "optics" }),
+			].sort((a, b) => (a.id < b.id ? -1 : 1));
+			if (!oldest || !newer) throw new Error("two rows expected");
+			newer.name = "Optics";
+			// Either row may carry the suffix that kept both spellings when folding arrived.
+			const marked = suffixed === "oldest" ? oldest : newer;
+			marked.name_key += `\n${marked.id}`;
+			await ctx.db
+				.insertInto("tag")
+				.values(order === "oldest first" ? [oldest, newer] : [newer, oldest])
+				.execute();
+			const typed = [
+				["Optics", newer.id],
+				["optics", oldest.id],
+				["OPTICS", oldest.id],
+			] as const;
+			for (const [name, id] of typed) {
+				const edit = person(
+					{ latin: `Ana ${name}` },
+					{ tags: [{ category: "custom", name, source: "user" }] },
+				);
+				const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+				expect(
+					saved.tags.map((tag) => tag.id),
+					name,
+				).toEqual([id]);
+			}
+			const spellings = await ctx.db
+				.selectFrom("tag")
+				.select("id")
+				.where("name", "in", ["optics", "Optics", "OPTICS"])
+				.execute();
+			expect(spellings.map((row) => row.id).sort()).toEqual([oldest.id, newer.id]);
+		},
+	);
+
+	it.runIf(TEST_DIALECT === "sqlite")(
+		"takes the SQLite writer before an update reads the contact, so a second runtime waits",
+		async () => {
+			const saved = await savePerson(
+				ctx,
+				null,
+				{ edit: person({ latin: "Ana" }), baseUpdatedAt: null },
+				"owner",
+			);
+			const second = await createTestRuntime({}, {}, runtime.dataDir);
+			const hold = new Hold(readsTable("person"));
+			const update = savePerson(
+				{ ...ctx, db: ctx.db.withPlugin(hold) },
+				saved.id,
+				{
+					edit: person({ latin: "Ana" }, { nickname: "Annie" }),
+					baseUpdatedAt: saved.updatedAt,
+				},
+				"owner",
+			);
+			try {
+				await hold.reached;
+				// A deferred transaction would let this commit and strand the update in a stale snapshot.
+				await sql`pragma busy_timeout = 10`.execute(second.ctx.db);
+				await expect(
+					savePerson(
+						second.ctx,
+						null,
+						{ edit: person({ latin: "Ben" }), baseUpdatedAt: null },
+						"owner",
+					),
+				).rejects.toMatchObject({ code: "SQLITE_BUSY" });
+			} finally {
+				hold.release();
+				expect((await update).nickname).toBe("Annie");
+				await second.close();
+			}
+		},
+	);
 
 	it.each(["!!!", "🌈"])("rolls back savePerson when tag %s has no match key", async (name) => {
 		const edit = wangDaming();

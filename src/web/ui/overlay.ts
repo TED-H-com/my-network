@@ -1,5 +1,11 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
-import { hasOpenDialog, registerDialog, subscribeDialogs, topDialog } from "./focus.ts";
+import {
+	hasOpenDialog,
+	pageHeading,
+	registerDialog,
+	subscribeDialogs,
+	topDialog,
+} from "./focus.ts";
 
 const FOCUSABLE_SELECTOR = [
 	"a[href]",
@@ -32,16 +38,44 @@ subscribeDialogs(() => {
 	}
 });
 
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
+function isNamedRadio(node: HTMLElement): node is HTMLInputElement {
+	return node instanceof HTMLInputElement && node.type === "radio" && node.name !== "";
+}
+
+function getFocusableElements(container: HTMLElement, backwards = false): HTMLElement[] {
 	const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
 	// A responsive layout can hide the first or last Tab stop without disabling it.
-	return nodes.filter(
+	const eligible = nodes.filter(
 		(node) => node.tabIndex >= 0 && !node.matches(":disabled") && isVisible(node),
+	);
+	// Positive tab indices precede zero, with ties in document order.
+	const order = (node: HTMLElement) => node.tabIndex || Number.MAX_SAFE_INTEGER;
+	eligible.sort((a, b) => order(a) - order(b));
+
+	// All descendants share a tree. Within it, the form owner and name identify a group.
+	const radios = eligible.filter(isNamedRadio);
+	const groups = new Map<HTMLFormElement | null, Map<string, HTMLInputElement>>();
+	if (backwards) radios.reverse();
+	// A group is one stop: the member that has focus, else the checked one, else the first one
+	// in the direction of travel.
+	const rank = (radio: HTMLInputElement) =>
+		radio === document.activeElement ? 2 : radio.checked ? 1 : 0;
+	for (const radio of radios) {
+		let byName = groups.get(radio.form);
+		if (!byName) {
+			byName = new Map();
+			groups.set(radio.form, byName);
+		}
+		const stop = byName.get(radio.name);
+		if (!stop || rank(radio) > rank(stop)) byName.set(radio.name, radio);
+	}
+	return eligible.filter(
+		(node) => !isNamedRadio(node) || groups.get(node.form)?.get(node.name) === node,
 	);
 }
 
 function trapFocusOnTab(event: KeyboardEvent, container: HTMLElement): void {
-	const focusable = getFocusableElements(container);
+	const focusable = getFocusableElements(container, event.shiftKey);
 	if (focusable.length === 0) {
 		event.preventDefault();
 		container.focus();
@@ -75,18 +109,31 @@ function isVisible(node: HTMLElement) {
 // that replaces a tag picker or the More sheet, returns focus to its opener.
 const inheritedOpeners = new WeakMap<HTMLElement, HTMLElement>();
 
-function restoreFocus(opener: HTMLElement) {
-	if (document.activeElement !== document.body || !isVisible(opener)) return;
-	const parent = topDialog();
-	if (parent && !parent.panel.contains(opener)) {
-		inheritedOpeners.set(parent.panel, opener);
-		return;
-	}
-	if (!opener.matches(":disabled")) {
-		opener.focus();
-		return;
-	}
+function focusPanel(panel: HTMLElement) {
+	(getFocusableElements(panel)[0] ?? panel).focus();
+}
 
+function restoreFocus(opener: HTMLElement | undefined, covered: HTMLDialogElement | undefined) {
+	if (document.activeElement !== document.body) return;
+	const panel = topDialog()?.panel;
+	if (opener && isVisible(opener)) {
+		if (panel && !panel.contains(opener)) {
+			// Only a replacement inherits. A panel we just uncovered keeps its own opener.
+			if (panel !== covered) inheritedOpeners.set(panel, opener);
+		} else if (opener.matches(":disabled")) {
+			waitForOpener(opener);
+			return;
+		} else {
+			opener.focus();
+		}
+	}
+	// A visible opener can still reject focus (for example in an inert subtree).
+	if (document.activeElement !== document.body) return;
+	if (panel) focusPanel(panel);
+	else pageHeading()?.focus();
+}
+
+function waitForOpener(opener: HTMLElement) {
 	// React can enable the opener after the dialog closes. Once focus or the screen
 	// changes, returning to body must never revive that earlier request.
 	const controller = new AbortController();
@@ -171,7 +218,7 @@ export function useModalOverlay(
 
 		const frame = requestAnimationFrame(() => {
 			if (topDialog()?.panel !== panel) return;
-			(getFocusableElements(panel)[0] ?? panel).focus();
+			focusPanel(panel);
 		});
 
 		return () => {
@@ -181,10 +228,8 @@ export function useModalOverlay(
 			unregister();
 			// Wait for React to remove the old panel and focus any new destination.
 			if (!wasTop) return;
-			queueMicrotask(() => {
-				const target = returnTarget(opener, panel);
-				if (target) restoreFocus(target);
-			});
+			const covered = topDialog()?.panel;
+			queueMicrotask(() => restoreFocus(returnTarget(opener, panel), covered));
 		};
 	}, [open, panelRef, onCloseRef]);
 }

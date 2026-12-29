@@ -178,9 +178,15 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   before retrying, the editor keeps your changes and links to the saved contact. Neither retry creates a duplicate.
 - **Organizations and tags.** Browse organizations by kind (Company, Association, Guild, Foundation, Academic,
   Government, Nonprofit or Other), see current and past members, edit websites and notes, merge organizations,
-  undo merges or delete unused organizations. Each person can have up to 200 tags in six categories
-  (Industry, Function, Region, Expertise, Relationship and Custom). Bulk adds, MCP `add_tags` requests,
-  accepted AI suggestions and card confirmations fail in full if anyone would exceed that limit.
+  undo merges or delete unused organizations. Tags have six categories
+  (Industry, Function, Region, Expertise, Relationship and Custom). Adding a tag fails for the whole request
+  if it would leave anyone with more than 200 tags. This includes bulk adds, MCP `add_tags`, accepted AI
+  suggestions and card confirmations. Card preview flags the limit before you confirm.
+  If a restored contact already has more than 200 tags, you can edit the contact and keep or remove tags.
+  The editor shows how many to remove before you can add another.
+  If a tag you selected changes before you save, the contact editor shows its current name and category
+  or removes it if it is gone. Your other edits stay in the draft. Review the changes and save again.
+  Typing a name uses the matching tag in that category or creates one.
   In **Tags**, name a new tag and choose its category. You can also rename, recategorize or combine tags.
   In **Contacts**, edit tags for up to 500 people or request AI suggestions for up to 200 at once.
   Review up to six suggestions per person. **Tags** lists up to 50 failures and lets you clear the list.
@@ -206,8 +212,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   The result shows when the scan finished.
   The server runs duplicate scans and face threshold measurements one at a time. It can still prepare new cards during either task.
   Pending questions follow the contact and role you keep. Undo independent contact merges in either order. When a duplicate question reopens, it follows each person through any remaining merges. Once you undo them all, the question returns to the original pair. Decisions to keep people or roles separate still stand.
-  If detaching a card removes a contact, their duplicate questions disappear too. Reloading Review updates restored pairs to the contacts you kept and clears pairs with missing contacts.
-  When you undo a merge, open face and card questions return each unchanged match to the original contact. Review keeps newer match evidence and your answers.
+  If detaching a card removes a contact, their duplicate questions disappear too. At startup, after a restore and when you reload Review, the app updates pairs to the contacts you kept and dismisses pairs with missing contacts.
+  Merging contacts or undoing a merge refreshes open face questions using the faces currently confirmed for each contact. If no strong match remains, Review withdraws the question and asks again when a strong match returns. Undo returns unchanged card matches to the original contact and keeps newer matches and your answers.
   Review enables **Merge**, **Different people** and **Dismiss** only when both contacts match the question.
   If a merge or undo changes the pair you saw, Review leaves your answer unsaved and shows the current pair so you can decide again.
   The preview shows which roles will move or combine and counts cards on both contacts, including archived cards, that would list the holder as introducer. Merging clears those links. Undo restores them unless you’ve changed them since.
@@ -219,11 +225,14 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   If you combine tags copied by two contact merges, undoing the earlier merge removes the combined tag from the keeper.
   Undo keeps tags you added back, renewed face rejections and your newer choice of profile. It removes only the note added by that merge. If you edited the combined note, undo leaves it intact and asks you to check it.
   Only older merges without copy tracking can trigger an uncertain origin notice. Undo removes identifiable copies of tags and face rejections and lists the ones it cannot identify.
-  Undo updates the stored department in open title questions. Questions about cards that stayed with the contact you kept stay with those cards.
+  Open title questions compare the printed card with the current role and show the latest card dates. Review labels titles that your answer leaves unchanged. If you unlink the card from the role, answering dismisses the question without editing the contact.
+  After undo, questions about cards that stayed with the contact you kept stay with those cards.
   Permanent deletion removes the contact’s edit and merge entries. The change log records the deletion with
   the contact ID, the number of cards and whether you deleted those cards.
   Deletion also clears the contact’s private data from shared merge history and **Review**, including answered questions, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
-  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. You can delete the contact’s cards and photos too. If you keep them, cards return to drafts without that contact’s questions and photos lose their contact link. Questions about other people and unassigned faces stay. If a question about other people links to the deleted contact only through a merge, Review removes just that link. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details.
+  Permanent deletion also removes scores from that contact’s faces in answered questions and merge history, even if another name was shown. Review keeps the answer and its date. A remaining contact appears with their own recorded score or drops off the list if they had none.
+  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. You can delete the contact’s cards and photos too. If you keep them, cards return to drafts without that contact’s questions and photos lose their contact link. Questions about other people and unassigned faces stay. If a question about other people links to the deleted contact only through a merge, Review removes just that link. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details. This includes temporary department or title edits made while the role was merged, even if you detached the card.
+  If you undo a chain of merges and a role returns to its original contact, deleting an intermediate contact leaves the original department and titles in Review.
   You can still undo other merges. If deletion removed a field’s previous value, undo leaves that field unchanged and asks you to check it.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
   Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
@@ -548,11 +557,20 @@ that show the other contact’s details, including where a new work number would
 asks again if needed.
 
 After undo, permanently deleting the other contact clears their copied details from local Google records
-and from open and answered Review questions. New backups include comparison markers in place of those
-details. Keep the original master key with the backup so the markers still work after restore.
+and from open and answered Review questions. This also applies when undo returns the Google link to its
+original owner and you delete the person who inherited it. New backups include comparison markers in place of
+those details. Keep the original master key with the backup. Without it, Review hides even unrelated
+Google changes on links with those markers. The kept contact’s own values, including values you
+enter or send again, stay visible.
+
 Review shows **…** for a hidden value. It hides a whole note for a copied phrase (three consecutive words
 or four Chinese, Japanese or Korean characters), a shorter paragraph copied in full, or copied details
 such as account handles, role dates or card notes. Phrases in the kept contact’s own note stay visible.
+The same phrase check applies to saved comparisons and across Google biography rows. Review recognizes
+a copied employer or department in either script, a line break between words, and a nickname split
+across name fields. A word inside your note does not establish that you use it as a nickname.
+Review matches reformatted phone numbers by number and extension. A number you enter again stays
+visible even in the preview of an extra Google contact.
 Shared values and notes you sent yourself after undo keep their history.
 
 Deletion leaves Google unchanged until the next send. That send removes or replaces unchanged copies.
@@ -593,7 +611,19 @@ and if the contact is missing, the next send creates a new Google contact.
 
 Disconnect removes the local refresh token even if Google cannot revoke access. In that case remove access
 in your Google Account. Backups include links and encrypted credentials. Restore clears unusable credentials
-and asks you to reconnect if the master key differs. Restoring an older backup loses links made since that backup.
+and asks you to reconnect if the master key differs. Reconnecting keeps the comparison markers,
+even if you made the backup while disconnected. When a link has markers made with another key,
+Review shows **…** for values the kept contact does not have. For a hidden nickname,
+**Take Google’s changes** leaves the nickname in Google and keeps yours here. **Keep mine**
+immediately sends your nickname back to Google.
+
+With the original key restored, Review can again hide just the values that match the markers.
+If a later deletion added markers under a different key, neither key alone can check all the
+markers. Review then continues to hide values that the kept contact does not have.
+If the Google contact is missing, **Create again at the next send** starts a new link without the
+old markers. When switching accounts, **Start over with this account** clears all links and markers.
+
+Restoring an older backup loses links made since that backup.
 The next send creates those selected contacts again. After an interrupted create, check Google for duplicates
 before confirming a retry in **Settings → Google Contacts**. The CLI cannot confirm this retry.
 
@@ -729,7 +759,7 @@ Choose **Use suggested values** to change the thresholds.
 
 Create a token in Settings → API tokens or with `mynetwork token create <name> [--scope read|write]`. Tokens are
 stored hashed. Copy each new token immediately. Revoke it before removing its entry.
-A read token cannot change anything. Write tokens can request another card reading.
+With a read token, you see corrected pairs and counts in Review, and only the token’s last-used time can change. Write tokens can request another card reading.
 Only the owner’s session can discard draft edits or view and answer Google review questions.
 Review counts still include Google questions for both token scopes.
 
@@ -783,7 +813,9 @@ and `cursor`. Pass `nextCursor` back as `cursor` until it is `null`. Use UUIDv7 
 | `create_contact` | write | `name`, `roles`, `contacts`, `note`, `tags` | Supply `name.local` or `name.latin`. Other inputs are optional. Up to 50 current roles, 50 titles per role, 50 personal details and 50 tags. No role contacts or extension field. |
 
 `create_contact` saves a separate contact and returns up to 20 matches in `possibleDuplicates` with IDs, names and reasons.
-It opens no Review question. In **Review**, choose **Scan all contacts for duplicates** to find new pairs.
+If the new contact was deleted or merged before the tool could read it back, the result includes `created: true`,
+`present: false` and an empty `possibleDuplicates` list. Do not repeat the creation.
+The tool opens no Review question. In **Review**, choose **Scan all contacts for duplicates** to find new pairs.
 
 ## Command line
 
@@ -905,7 +937,8 @@ The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and 
 `test/e2e/a11y2-*.spec.ts`):
 
 - A skip link is the first Tab stop. Tab stays inside the top dialog. Escape closes only that dialog and returns
-  focus to what opened it. Menus work with the arrow keys.
+  focus to what opened it. If that control is gone or hidden, focus moves into the remaining dialog or,
+  if none is open, to the page heading. Menus work with the arrow keys.
 - Focus moves to the result or stays nearby instead of falling back to the top of the page. This covers Review answers
   and edits, removed contact rows, the capture steps and **Add another card**, import, backup and restore results, new
   API tokens, a wrong passphrase, Settings section links and moving to another page.
@@ -917,7 +950,9 @@ The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and 
   and DejaVu Sans).
 - Status messages go into live regions that are on the page before the message arrives: notices, the upload queue and
   refused uploads, capture results, the offline banner and AI connection tests. Timed notices count down only while
-  in view. They pause on hover or focus and while a dialog is open. The list waits until both the pointer and focus
+  in view. They pause on hover or focus and while a dialog is open. Five timed notices show at once. A new one takes
+  the place of the oldest one you have already seen, never the one with focus. If you have seen none of them, new
+  notices wait their turn, and beyond ten the oldest gives way. The list waits until both the pointer and focus
   leave before scrolling to a new notice. Dismissed update notices stay closed when you change languages.
   Repeated upload deletion notices show a single count. An error notice with a recovery link or an action stays
   until you close it.

@@ -4,7 +4,7 @@ import { AppError } from "../../shared/errors.ts";
 import { type PersonCandidate, reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
-import { chunk } from "../db/util.ts";
+import { chunk, readTransaction } from "../db/util.ts";
 import { enqueueJob, getJob, type Job, toJob } from "../jobs/queue.ts";
 import type { JobHandler, JobRun } from "../jobs/worker.ts";
 import { CARD_JOBS } from "./card-queue.ts";
@@ -124,7 +124,6 @@ async function askPairs(
 
 async function scanDuplicatePeople(ctx: AppContext, payload: unknown, run: JobRun) {
 	const at = ctx.now().toISOString();
-	const region = await defaultRegion(ctx.db);
 	const people = await ctx.db
 		.selectFrom("person")
 		.select("id")
@@ -163,10 +162,13 @@ async function scanDuplicatePeople(ctx: AppContext, payload: unknown, run: JobRu
 		// SQLite can otherwise run every batch as microtasks before a cancel request gets a turn.
 		await setImmediate();
 		run.signal.throwIfAborted();
-		const details = await loadPersonDetails(ctx.db, part);
-		const matches = await findCandidateBatch(ctx.db, details.map(probeFromDetail), {
-			defaultRegion: region,
-			limit: 10,
+		const { details, matches } = await readTransaction(ctx.db, async (db) => {
+			const details = await loadPersonDetails(db, part);
+			const matches = await findCandidateBatch(db, details.map(probeFromDetail), {
+				defaultRegion: await defaultRegion(db),
+				limit: 10,
+			});
+			return { details, matches };
 		});
 		const pairs = details.flatMap((person, i) =>
 			(matches[i] ?? [])

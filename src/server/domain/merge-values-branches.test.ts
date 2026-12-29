@@ -5,6 +5,7 @@ import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { bilingual } from "../../shared/bilingual.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
+import type { PersonDetail } from "../../shared/model.ts";
 import type { AppContext } from "../context.ts";
 import { googleStatus, googleWorker, queueReceive, queueSend } from "../google/jobs.ts";
 import { googlePerson } from "../google/mapping.ts";
@@ -27,8 +28,8 @@ const role = (department = "", note = "") =>
 	});
 
 type Merge = Awaited<ReturnType<typeof mergePeople>>;
-function project(record: Merge) {
-	return projectedValues(record.originals, transferred(record), record.mergeId);
+function project(record: Merge, detail?: PersonDetail) {
+	return projectedValues(record.originals, transferred(record), record.mergeId, undefined, detail);
 }
 
 describe("values carried by a contact merge", () => {
@@ -89,6 +90,32 @@ describe("values carried by a contact merge", () => {
 		const written = project(await merge({ note: fact }, { lastContactedDate: "2026-02-03" }));
 		expect(written.matches("biographies", fact, { noteLength: 0 })).toBe(false);
 		expect(written.matches("biographies", fact, { noteLength: fact.length })).toBe(true);
+	});
+
+	const copiedNote = "Schedule orchid delivery tomorrow morning";
+
+	it("leaves a full note visible in other fields when the keeper repeats it after undo", async () => {
+		const record = await merge({ note: copiedNote });
+		await undoMergePeople(ctx, record.mergedId, "owner");
+		const detail = await getPerson(ctx.db, record.keptId);
+		expect(project(record).copied.filter.hidden(copiedNote)).toBe(true);
+		detail.note = `Calendar reminder: ${copiedNote}`;
+		expect(project(record, detail).copied.filter.hidden(copiedNote)).toBe(false);
+	});
+
+	it("detects a copied phrase but not a shared word before undo loads the keeper", async () => {
+		const { overlapsNote } = project(await merge({ note: copiedNote }));
+		expect(overlapsNote("Reminder: orchid delivery tomorrow")).toBe(true);
+		expect(overlapsNote("New delivery instructions")).toBe(false);
+	});
+
+	it("keeps an active WeChat handle visible when it matches a copied nickname", async () => {
+		const nickname = "SaffronSparrow";
+		const record = await merge({ nickname }, { contacts: [contact("wechat", nickname)] });
+		await undoMergePeople(ctx, record.mergedId, "owner");
+		const detail = await getPerson(ctx.db, record.keptId);
+		expect(project(record).copied.filter.hidden(nickname)).toBe(true);
+		expect(project(record, detail).copied.filter.hidden(nickname)).toBe(false);
 	});
 
 	it("selects only the filled department script when the keeper changes its translation", async () => {

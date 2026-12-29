@@ -275,18 +275,22 @@ function useCapture() {
 		}
 	}
 	useFronts(select);
-	function save(details = relationship, after?: () => void) {
+	// `after` runs when everything was queued, `kept` when something stays on this screen.
+	function save(details = relationship, after?: () => void, kept?: () => void) {
 		if (reviewed) {
 			many.mutate(reviewed, {
 				onSettled: () => many.reset(),
 				onSuccess: (result) => {
 					if (!result.accepted.length && result.excluded.length === reviewed.excluded.length)
 						after?.();
+					else kept?.();
 				},
+				onError: () => kept?.(),
 			});
 		} else if (files.front) {
 			enqueue.mutate(prepareUpload({ ...files, front: files.front, relationship: details }), {
 				onSuccess: () => after?.(),
+				onError: () => kept?.(),
 			});
 		}
 	}
@@ -569,7 +573,7 @@ export default function Capture() {
 	const t = useT();
 	const capture = useCapture();
 	const { receipt, restart, relationship, batch, navigation, saving } = capture;
-	const { leave, setLeave, navigate } = navigation;
+	const { leave, stay } = navigation;
 	const panel = useRef<HTMLDivElement>(null);
 	useFocusOnChange(batch?.source, () => panel.current?.querySelector("h2"));
 	usePageHeader({ title: t("nav.capture"), back: "/cards" });
@@ -627,9 +631,9 @@ export default function Capture() {
 				</Card>
 			</div>
 			{leave && (
-				<Dialog open title={t("capture.leave")} onClose={() => setLeave(null)}>
+				<Dialog open title={t("capture.leave")} onClose={stay}>
 					<div className="grid gap-2">
-						<Button variant="secondary" onClick={() => setLeave(null)}>
+						<Button variant="secondary" onClick={stay}>
 							{t("capture.stay")}
 						</Button>
 						{capture.checking ? (
@@ -638,10 +642,7 @@ export default function Capture() {
 							capture.count > 0 && (
 								<Button
 									disabled={saving || !relationshipSchema.safeParse(relationship).success}
-									onClick={() => {
-										setLeave(null);
-										capture.save(relationship, () => navigate(leave.path, leave.delta));
-									}}
+									onClick={() => capture.save(relationship, leave, stay)}
 								>
 									{t("capture.queueLeave")}
 								</Button>
@@ -652,7 +653,7 @@ export default function Capture() {
 							disabled={saving}
 							onClick={() => {
 								capture.abandon();
-								navigate(leave.path, leave.delta);
+								leave();
 							}}
 						>
 							{t("capture.dropLeave")}

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { insertLegacyTag } from "../../../test/helpers/legacy-tags.ts";
 import { person, personWithTags } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { peopleQuerySchema } from "../../shared/api.ts";
@@ -233,6 +234,20 @@ describe("tags", () => {
 			.orderBy("tag_id")
 			.execute(),
 		log: await ctx.db.selectFrom("change_log").selectAll().orderBy("id").execute(),
+	});
+
+	it("retains links in an over-limit bulk no-op, then permits removal", async () => {
+		const { id } = await fullContact("Ana");
+		await insertLegacyTag(ctx.db, id);
+		const person = await getPerson(ctx.db, id);
+		const tag = { category: "custom" as const, name: "Group 201" };
+		expect((await bulkTag(ctx, [person.id], tag, "add", "owner")).changed).toEqual([]);
+		await expect(
+			bulkTag(ctx, [person.id], { ...tag, name: "New" }, "add", "owner"),
+		).rejects.toMatchObject({ details: { reason: "tag_limit" } });
+		expect(await getPerson(ctx.db, person.id)).toEqual(person);
+		await bulkTag(ctx, [person.id], tag, "remove", "owner");
+		expect((await getPerson(ctx.db, person.id)).tags).toHaveLength(200);
 	});
 
 	it("refuses a new tag at 200 without creating a tag, link or change record", async () => {

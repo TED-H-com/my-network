@@ -3,7 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { Link } from "wouter";
 import { blobUrl, type CardDetail } from "../../../shared/api.ts";
-import { isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
+import { hasMatchableText, isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
 import { parseFailure } from "../../../shared/failure.ts";
@@ -119,8 +119,9 @@ function useCardEdits(card: CardDetail) {
 		await saveRelationship();
 		finish(`/cards/${id}`, () => {
 			toast.success(t("capture.saved"));
-			afterSave?.();
 		});
+		// The guard owns the decision across query changes and cancels it on hide.
+		afterSave?.();
 	}
 	async function reload() {
 		update(await cardsApi.get(id));
@@ -185,7 +186,9 @@ function useCardReview(card: CardDetail) {
 				: !valid
 					? t("capture.dateError")
 					: "";
-	const draftReason = reason || (!dirty && t("cards.unchanged"));
+	const invalidTag = draft?.value.tags.some(({ name }) => name.trim() && !hasMatchableText(name));
+	const draftReason =
+		reason || (invalidTag && t("people.tagText")) || (!dirty && t("cards.unchanged"));
 	const relationshipReason = reason || (!relationship && t("cards.unchanged"));
 	function confirmed(personId: string) {
 		toast.success(t("cards.confirmed"));
@@ -574,23 +577,22 @@ function CardActions({ review }: { review: ReviewState }) {
 
 function LeaveDialog({ review }: { review: ReviewState }) {
 	const t = useT();
-	const { operation, busy, blocked, conflict, navigation, edits } = review;
-	const { navigate, leave, setLeave } = navigation;
-	const { valid, save } = edits;
+	const { operation, busy, draftReason, navigation } = review;
+	const { leave, stay } = navigation;
+	const { save } = review.edits;
 	if (!leave) return null;
 	return (
-		<Dialog open title={t("cards.leave")} onClose={() => setLeave(null)}>
+		<Dialog open title={t("cards.leave")} onClose={stay}>
 			<div className="grid gap-2">
 				<Button
-					disabled={blocked || !valid || conflict}
+					disabled={!!draftReason}
 					onClick={() => {
-						setLeave(null);
-						operation.mutate(() => save(() => navigate(leave.path, leave.delta)));
+						operation.mutate(() => save(leave), { onError: stay });
 					}}
 				>
 					{t("cards.saveLeave")}
 				</Button>
-				<Button variant="danger" disabled={busy} onClick={() => navigate(leave.path, leave.delta)}>
+				<Button variant="danger" disabled={busy} onClick={leave}>
 					{t("cards.dropLeave")}
 				</Button>
 			</div>

@@ -9,9 +9,14 @@ import {
 } from "../../../shared/edit.ts";
 import { badRequest, notFound } from "../../../shared/errors.ts";
 import type { AppContext } from "../../context.ts";
+import { readTransaction } from "../../db/util.ts";
 import { findPersonCandidates, probeFromDetail } from "../../domain/dedupe.ts";
-import { savePerson } from "../../domain/people.ts";
-import { loadPersonSummaries, snapshotPersonEdit } from "../../domain/people-read.ts";
+import { persistPerson, savePerson } from "../../domain/people.ts";
+import {
+	loadPersonDetails,
+	loadPersonSummaries,
+	snapshotPersonEdit,
+} from "../../domain/people-read.ts";
 import { defaultRegion } from "../../domain/settings.ts";
 import { DEFAULT_LIMIT, MAX_LIMIT } from "./views.ts";
 
@@ -79,26 +84,38 @@ export async function createContact(
 		})),
 		tags: input.tags.map((tag) => ({ ...tag, source: "user" })),
 	} satisfies PersonEdit);
-	// savePerson cleans the edit and picks a primary role before writing the change log.
-	const person = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, actor);
-	const candidates = await findPersonCandidates(ctx.db, probeFromDetail(person), {
-		defaultRegion: await defaultRegion(ctx.db),
-		limit: DEFAULT_LIMIT,
+	const id = await persistPerson(ctx, null, { edit, baseUpdatedAt: null }, actor);
+	return readTransaction(ctx.db, async (db) => {
+		// A merge keeper is not the contact we just created. Look up the exact ID.
+		const [person] = await loadPersonDetails(db, [id]);
+		if (!person || person.status === "merged") {
+			return {
+				id,
+				created: true,
+				present: false,
+				message: "The contact was created and is no longer present. Do not create it again.",
+				possibleDuplicates: [],
+			};
+		}
+		const candidates = await findPersonCandidates(db, probeFromDetail(person), {
+			defaultRegion: await defaultRegion(db),
+			limit: DEFAULT_LIMIT,
+		});
+		const matches = await loadPersonSummaries(
+			db,
+			candidates.map((item) => item.personId),
+		);
+		const names = new Map(matches.map(({ id, name }) => [id, name]));
+		return {
+			id: person.id,
+			name: person.name,
+			possibleDuplicates: candidates.map(({ personId, reasons }) => ({
+				personId,
+				name: names.get(personId),
+				reasons,
+			})),
+		};
 	});
-	const matches = await loadPersonSummaries(
-		ctx.db,
-		candidates.map((item) => item.personId),
-	);
-	const names = new Map(matches.map(({ id, name }) => [id, name]));
-	return {
-		id: person.id,
-		name: person.name,
-		possibleDuplicates: candidates.map(({ personId, reasons }) => ({
-			personId,
-			name: names.get(personId),
-			reasons,
-		})),
-	};
 }
 
 export async function updateContact(

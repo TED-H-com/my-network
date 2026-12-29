@@ -1,9 +1,11 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import sharp from "sharp";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { embedding, insertFace, insertPhoto } from "../../../test/helpers/faces.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, ouyang, PRIVATE, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { readsTable } from "../../../test/helpers/staging.ts";
 import {
 	exportQuerySchema,
 	googleCsvQuerySchema,
@@ -11,7 +13,7 @@ import {
 } from "../../shared/api.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
-import { addDays } from "../../shared/ids.ts";
+import { addDays, newId } from "../../shared/ids.ts";
 import { hashToken } from "../auth/sessions.ts";
 import type { AppContext } from "../context.ts";
 import { toCsv, toGoogleCsv } from "../export/csv.ts";
@@ -78,6 +80,26 @@ it("exports the filtered list across pages, or the selected ids once in order, e
 		await selected({ ids: [b.id, merged.id, a.id, a.id, archived.id, me.id].join(",") }),
 	).toEqual([b.id, a.id]);
 	expect(await selected({ ids: me.id, self: "include" })).toEqual([me.id]);
+});
+
+it("releases the batch connection while the consumer pauses and reads the next batch afresh", async () => {
+	const first = await add(wangDaming());
+	const last = await add(ouyang());
+	const ids = [first.id, ...Array.from({ length: 499 }, () => newId()), last.id];
+	const query = exportQuerySchema.parse({ ids });
+	// Pin even the Postgres pool to one connection so a writer cannot borrow another.
+	await ctx.db.connection().execute(async (db) => {
+		const pinned = { ...ctx, db };
+		const tally = { people: 0 };
+		const stream = exportContacts(pinned, { format: "json", query }, tally);
+		let text = "";
+		for await (const part of stream) {
+			text += part;
+			if (part.includes(first.id)) await archivePerson(pinned, last.id, "owner");
+		}
+		expect(parseJsonExport(text).people).toEqual([first]);
+		expect(tally.people).toBe(1);
+	});
 });
 
 it("writes a valid empty selection and header-only downloads", async () => {
@@ -281,4 +303,40 @@ it("uses the English calendar name, reminder and name order", async () => {
 	const ics = await calendarFeed(ctx, url.slice(-47, -4));
 	expect(ics).toContain("X-WR-CALNAME:My Network");
 	expect(ics).toContain("SUMMARY:Follow up: David Wang 王大明");
+});
+
+it("gives scheduled work a turn between batches in both Google passes with a fast consumer", async () => {
+	const first = await add(wangDaming());
+	const last = await add(ouyang());
+	const ids = [first.id, ...Array.from({ length: 499 }, () => newId()), last.id];
+	const query = googleCsvQuerySchema.parse({ ids });
+	const events: string[] = [];
+	const turns: Promise<void>[] = [];
+	const db = ctx.db.withPlugin({
+		transformQuery({ node }) {
+			if (readsTable("identity")(node)) {
+				const batch = turns.length;
+				events.push(`read ${batch}`);
+				turns.push(
+					nextTurn().then(() => {
+						events.push(`turn ${batch}`);
+					}),
+				);
+			}
+			return node;
+		},
+		async transformResult({ result }) {
+			return result;
+		},
+	});
+	const tally = { people: 0 };
+	let text = "";
+	for await (const part of exportContacts({ ...ctx, db }, { format: "google", query }, tally))
+		text += part;
+	await Promise.all(turns);
+	expect(tally.people).toBe(2);
+	expect(text).toBe(toGoogleCsv([first, last], { prefer: "local" }));
+	expect(turns).toHaveLength(4);
+	expect(events.indexOf("turn 0")).toBeLessThan(events.indexOf("read 1"));
+	expect(events.indexOf("turn 2")).toBeLessThan(events.indexOf("read 3"));
 });

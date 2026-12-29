@@ -28,7 +28,9 @@ import {
 	combinedReviewHash,
 	compare,
 	differences,
+	full,
 	type Mapped,
+	multipleNotes,
 	projection,
 	readAgreement,
 	readBaseline,
@@ -510,6 +512,12 @@ function reviewField(field: IncomingField, review: IncomingReview, groups: Manag
 	const pairs = pairsFor(key, { ...prior, google }, current, mapped, region);
 	const changed = incomingDifferences(key, pairs, received, verified?.relabelled);
 	if (!changed) return;
+	// Only the primary biography is managed. Include all rows in the
+	// preview so a phrase crossing that boundary can be masked in place.
+	if (key === "biographies" && multipleNotes(google, current)) {
+		received.before.notes = { entries: google.map(full) };
+		received.after.notes = { entries: current.map(full) };
+	}
 
 	const resend: Fields[] = [];
 	for (const pair of pairs) {
@@ -520,8 +528,7 @@ function reviewField(field: IncomingField, review: IncomingReview, groups: Manag
 		}
 		// A reappearing deleted value is never an automatic addition to
 		// the keeper, even after the original removal was sent.
-		const hidden =
-			pair.next && Object.values(pair.next).some((value) => review.filter?.hidden(value));
+		const hidden = pair.next && review.filter?.columns(reviewKeys[key], pair.next).length;
 		const exact = edited && !hidden && takeRow(key, pair, prior, mapped, edit, region, received);
 		if (edited && !exact) received.manual.push(reviewKeys[key]);
 		if (pair.next && shouldResendRow(key, pair, exact))

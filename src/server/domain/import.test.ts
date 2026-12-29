@@ -7,7 +7,7 @@ import {
 	ScriptedFaceEngine,
 } from "../../../test/helpers/faces.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { createTestRuntime, duringRead, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { importPreviewSchema, type ServerEvent } from "../../shared/api.ts";
 import { bilingual, displayText } from "../../shared/bilingual.ts";
@@ -16,7 +16,7 @@ import { LEGACY_CSV_HEADERS, toCsv, toGoogleCsv } from "../export/csv.ts";
 import { toVCards } from "../export/vcard.ts";
 import { IMPORT_ENCODINGS, IMPORT_FORMATS } from "../import/types.ts";
 import { applyImport, IMPORT_CHUNK_SIZE, previewImport } from "./import.ts";
-import { archivePerson } from "./lifecycle.ts";
+import { archivePerson, deletePerson } from "./lifecycle.ts";
 import { mergePeople } from "./merge.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { writeSetting } from "./settings.ts";
@@ -70,6 +70,25 @@ async function exportedPerson() {
 	);
 	return savePerson(runtime.ctx, null, { edit, baseUpdatedAt: null }, "owner");
 }
+
+it("keeps the candidate headline with the name during import preview", async () => {
+	const saved = await exportedPerson();
+	const bytes = Buffer.from(toCsv([saved]));
+	let reads = 0;
+	const result = await duringRead(
+		runtime,
+		new Hold((node) => readsTable("person")(node) && ++reads === 2),
+		(reader) => previewImport(reader.ctx, bytes),
+		() => deletePerson(runtime.ctx, saved.id, { deleteCards: false }, "owner"),
+	);
+	expect(result.contacts[0]?.candidates).toMatchObject([
+		{
+			personId: saved.id,
+			displayName: "林小美",
+			headline: { title: bilingual("經理", "Manager") },
+		},
+	]);
+});
 
 it.each(["3.0", "4.0", "csv"] as const)(
 	"imports a real %s export with role and follow-up history",
@@ -1020,4 +1039,49 @@ it("keeps a former title past when a preceding title column contains only spaces
 	expect((await getPerson(ctx.db, created.personId)).identities[0]?.titles).toMatchObject([
 		{ title: { latin: "Editor" }, isCurrent: false },
 	]);
+});
+
+it("file preview never combines a former email match and a later name match", async () => {
+	const { ctx } = runtime;
+	const before = person({ latin: "Ana" }, { contacts: [contact("email", "shared@example.org")] });
+	const after = person({ latin: "Ben" }, { contacts: [contact("email", "other@example.org")] });
+	const saved = await savePerson(ctx, null, { edit: before, baseUpdatedAt: null }, "owner");
+	const file = Buffer.from("First Name,E-mail 1 - Value\r\nBen,shared@example.org\r\n");
+	const read = async (reader: TestRuntime) =>
+		(await previewImport(reader.ctx, file)).contacts[0]?.candidates;
+	const first = await read(runtime);
+	expect(first).toMatchObject([{ displayName: "Ana", reasons: ["email"] }]);
+	const result = await duringRead(runtime, new Hold(readsTable("contact_point")), read, () =>
+		savePerson(ctx, saved.id, { edit: after, baseUpdatedAt: saved.updatedAt }, "owner"),
+	);
+	const last = await read(runtime);
+	expect(last).toMatchObject([{ displayName: "Ben", reasons: ["name"] }]);
+	expect(result).toEqual(first);
+});
+
+it("reads organization matches and candidate headlines together, then refreshes the next preview batch", async () => {
+	const { ctx } = runtime;
+	const edit = person(
+		{ latin: "Ana" },
+		{ identities: [identity({ latin: "Grove" }, [{ latin: "Editor" }])] },
+	);
+	const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	const bytes = Buffer.from(`First Name,Organization Name\r\n${"Ana,Grove\r\n".repeat(401)}`);
+	const result = await duringRead(
+		runtime,
+		new Hold(readsTable("organization")),
+		(reader) => previewImport(reader.ctx, bytes),
+		() => deletePerson(ctx, saved.id, { deleteCards: false }, "owner"),
+	);
+	expect(result.contacts[0]?.summary.roles[0]?.organizationMatch?.id).toBe(
+		saved.identities[0]?.organization?.id,
+	);
+	expect(result.contacts[0]?.candidates).toMatchObject([
+		{
+			personId: saved.id,
+			reasons: ["name", "name_and_organization"],
+			headline: { title: { latin: "Editor" } },
+		},
+	]);
+	expect(result.contacts[400]).toMatchObject({ duplicatePosition: 1, candidates: [] });
 });

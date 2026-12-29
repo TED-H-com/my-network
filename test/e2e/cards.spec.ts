@@ -1,13 +1,17 @@
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import sharp from "sharp";
 import { sha256Hex } from "../../src/server/blobs/store.ts";
+import { openSqlite } from "../../src/server/db/connect.ts";
 import { normalizePhoto } from "../../src/server/imaging/normalize.ts";
-import { cardDetailSchema, cardListSchema } from "../../src/shared/api.ts";
+import { cardDetailSchema, cardListSchema, cardSummarySchema } from "../../src/shared/api.ts";
 import { bilingual } from "../../src/shared/bilingual.ts";
 import { emptyRelationship, type Relationship } from "../../src/shared/confirm.ts";
 import { type CardExtraction, emptyExtraction } from "../../src/shared/extraction.ts";
 import { organizationDetailSchema, personDetailSchema } from "../../src/shared/model.ts";
 import { renderTestCard } from "../helpers/images.ts";
+import { insertLegacyTag } from "../helpers/legacy-tags.ts";
+import { personWithTags } from "../helpers/people.ts";
 import { setUiLanguage } from "./support/a11y.ts";
 import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -85,6 +89,169 @@ async function confirmCard(page: Page) {
 async function list(installation: Installation) {
 	return cardListSchema.parse(await (await installation.api.get("/api/cards")).json()).items;
 }
+for (const language of ["zh-TW", "en"] as const) {
+	test(`Match explains the tag limit at preview and confirmation in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		const { api } = installation;
+		const created = await api.post("/api/people", {
+			data: { edit: personWithTags("Ana", 200), baseUpdatedAt: null },
+		});
+		expect(created.status()).toBe(201);
+		installation.mock.control.defaultValue = reading("紙鳶測試社");
+		await start(page);
+		await expect
+			.poll(async () => (await list(installation))[0]?.extractionStatus, { timeout: 20000 })
+			.toBe("done");
+		const en = language === "en";
+		if (en) await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+		const path = `/cards/${(await list(installation))[0]?.id}`;
+		await page.goto(path);
+		await button(page, en ? "Add tag" : "新增標籤").click();
+		const field = page.getByRole("textbox", { name: en ? "Tag" : "標籤", exact: true });
+		// An unfinished blank draft field is still editable and can be saved for later.
+		await expect(button(page, en ? "Save draft" : "儲存草稿")).toBeEnabled();
+		await field.fill("★");
+		await expect(field).toHaveAccessibleDescription(
+			en
+				? "A tag name cannot contain only symbols or punctuation."
+				: "標籤名稱不能只有符號或標點。",
+		);
+		await expect(button(page, en ? "Save draft" : "儲存草稿")).toBeDisabled();
+		await expect(button(page, en ? "Other contacts…" : "其他聯絡人…")).toBeDisabled();
+		await page
+			.getByRole("link", { name: en ? "Contacts" : "聯絡人", exact: true })
+			.first()
+			.click();
+		await expect(button(page, en ? "Save and leave" : "儲存並離開")).toBeDisabled();
+		await page.keyboard.press("Escape");
+		await field.fill("Optics");
+		await expect(button(page, en ? "Save draft" : "儲存草稿")).toBeEnabled();
+		const search = button(page, en ? "Other contacts…" : "其他聯絡人…");
+		const pick = button(page, en ? "Choose Ana" : "是這位：Ana");
+		const confirm = button(page, en ? "Confirm card" : "確認名片");
+		const explanation = page.getByText(
+			en
+				? "Nothing was saved. One contact would exceed the limit of 200 tags."
+				: "這次未儲存任何變更，因為有一位聯絡人的標籤會超過 200 個。",
+		);
+		await search.click();
+		const refused = page.waitForResponse(`**/api${path}/preview`);
+		await pick.click();
+		const response = await refused;
+		expect(response.status()).toBe(409);
+		await expect(explanation).toBeVisible();
+		await expect(confirm).toHaveCount(0);
+		await layout(page);
+
+		// Preview an existing tag, then replay the same refusal at write time.
+		await field.fill("Group 1");
+		await search.click();
+		await pick.click();
+		await expect(confirm).toBeVisible();
+		async function submit() {
+			await confirm.click();
+			await page
+				.getByRole("dialog")
+				.getByRole("button", { name: en ? "Confirm" : "確認", exact: true })
+				.click();
+		}
+		// A stale contact triggers a fresh preview. Its notice must not mask a later refusal.
+		const { id } = personDetailSchema.parse(await created.json());
+		const changed = await api.post(`/api/people/${id}/contacted`, { data: { date: "2026-01-02" } });
+		expect(changed.ok()).toBe(true);
+		const refreshed = page.waitForResponse(`**/api${path}/preview`);
+		await submit();
+		expect((await refreshed).status()).toBe(200);
+		const notice = page.getByText(en ? /The contact changed/ : /聯絡人已變更/);
+		await expect(notice).toBeVisible();
+		const refusal = await response.json();
+		await page.route(`**/api${path}/confirm`, (route) =>
+			route.fulfill({ status: 409, json: refusal }),
+		);
+		let previews = 0;
+		page.on("request", (request) => {
+			if (request.url().endsWith(`/api${path}/preview`)) previews++;
+		});
+		await submit();
+		await expect(notice).toHaveCount(0);
+		await expect(explanation).toBeVisible();
+		expect(previews).toBe(0);
+		await layout(page);
+	});
+}
+
+for (const writer of ["bulk", "legacy"] as const) {
+	test(`Match handles a real refusal after a ${writer} addition fills the last slot`, async ({
+		page,
+		installation,
+	}) => {
+		const { api, dataDir } = installation;
+		const { id } = personDetailSchema.parse(
+			await (
+				await api.post("/api/people", {
+					data: { edit: personWithTags("Ana", 199), baseUpdatedAt: null },
+				})
+			).json(),
+		);
+		const extraction = emptyExtraction();
+		extraction.person.name.latin = "Bo";
+		installation.mock.control.defaultValue = extraction;
+		const upload = await api.post("/api/cards", {
+			multipart: {
+				front: {
+					name: "front.jpg",
+					mimeType: "image/jpeg",
+					buffer: await renderTestCard(),
+				},
+			},
+		});
+		const path = `/cards/${cardSummarySchema.parse(await upload.json()).id}`;
+		const card = async () => cardDetailSchema.parse(await (await api.get(`/api${path}`)).json());
+		await expect.poll(async () => (await card()).extractionStatus, { timeout: 20000 }).toBe("done");
+		await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+		await page.goto(path);
+		const button = (name: string) => page.getByRole("button", { name, exact: true });
+		await button("Add tag").click();
+		await page.getByRole("textbox", { name: "Tag", exact: true }).fill("Optics");
+		await button("Other contacts…").click();
+		await button("Choose Ana").click();
+		await expect(button("Confirm card")).toBeVisible();
+		if (writer === "bulk") {
+			const result = await api.post("/api/tags/bulk", {
+				data: { personIds: [id], tag: { name: "Last", category: "custom" }, action: "add" },
+			});
+			expect(result.ok()).toBe(true);
+		} else {
+			// Simulate a historical link without changing updatedAt so the real writer check runs.
+			const store = openSqlite(join(dataDir, "my-network.db"));
+			try {
+				await insertLegacyTag(store.db, id, "Last");
+			} finally {
+				await store.close();
+			}
+		}
+		let previews = 0;
+		page.on("request", (r) => {
+			if (r.url().endsWith(`/api${path}/preview`)) previews++;
+		});
+		const refusal = page.waitForResponse(`**/api${path}/confirm`);
+		await button("Confirm card").click();
+		await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
+		const response = await refusal;
+		expect(response.status()).toBe(409);
+		if (writer === "legacy")
+			expect(await response.json()).toMatchObject({ error: { details: { reason: "tag_limit" } } });
+		await expect(
+			page.getByText("Nothing was saved. One contact would exceed the limit of 200 tags."),
+		).toBeVisible();
+		expect(previews).toBe(writer === "bulk" ? 1 : 0);
+		expect((await card()).person).toBeNull();
+		await expectNoHorizontalOverflow(page);
+	});
+}
+
 test("capture both sides and a face, review, then add a second role by mobile", async ({
 	page,
 	installation,
@@ -693,7 +860,9 @@ test("offline first visit to Add card accepts a photo from the signed-in dashboa
 	});
 	await context.setOffline(true);
 	await (info.project.name === "phone"
-		? page.getByRole("link", { name: "新增名片", exact: true })
+		? page
+				.getByRole("navigation", { name: "主要導覽" })
+				.getByRole("link", { name: "新增名片", exact: true })
 		: page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true })
 	).click();
 	await captureFront(page);

@@ -8,7 +8,11 @@ import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
 import { asArray, asRecord } from "../ai/shape.ts";
-import type { ProjectedValues } from "../domain/merge-values.ts";
+import {
+	type MergedSource,
+	type ProjectedValues,
+	sentContributions,
+} from "../domain/merge-values.ts";
 import { googleFields } from "../export/csv.ts";
 import { type ExportLanguage, exportLabels } from "../export/labels.ts";
 import { needsRolesSummary } from "../export/vcard-writer.ts";
@@ -26,7 +30,14 @@ import {
 	pool,
 	same,
 } from "./entries.ts";
-import { type Erasure, erasureIndex, linkErasure, maskValues } from "./erasure.ts";
+import {
+	type Erasure,
+	erasureIndex,
+	linkErasure,
+	maskValues,
+	mergedWrites,
+	selectWrites,
+} from "./erasure.ts";
 import { type Field, type Fields, fieldNames, reviewKeys } from "./fields.ts";
 import type { ManagedGroups } from "./labels.ts";
 import type { Remote } from "./people.ts";
@@ -89,6 +100,7 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage, mas
 		tagIds,
 		language,
 		edit: () => editFromDetail(person),
+		detail: () => person,
 		// Like render and edit, this stays out of serialized projections and review hashes.
 		origin: (key: Field) => {
 			if (key === "memberships") return;
@@ -118,7 +130,7 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage, mas
 		) => masterKey && agreedRows(masterKey, key, value, current, rendered, region, incoming),
 		erasure: (saved: Fields) => linkErasure(masterKey, saved, rendered.fields),
 		protect: (key: Field, value: unknown, filter: Erasure) =>
-			masterKey ? protectAgreement(masterKey, key, value, filter) : value,
+			masterKey ? redactAgreement(masterKey, key, value, undefined, filter) : value,
 		sentRows: (key: Field, value: unknown, rows: Rows, mine: Rows) =>
 			masterKey ? sentRows(masterKey, key, value, rows, mine) : rows,
 		render: (other: ExportLanguage) => renderFields(person, other).fields,
@@ -259,7 +271,9 @@ function redactUnreadableAgreement(key: AgreementKey, value: unknown, source: So
 	const raw = asRecord(value);
 	if (!raw || legacy.safeParse(raw).success) return value;
 	return [raw.mine, raw.google, raw.resend, ...Object.values(asRecord(raw.carried) ?? {})].some(
-		(rows) => source.matches(key, rows),
+		(rows) =>
+			source.matches(key, rows) ||
+			(key === "biographies" && source.copied?.filter.contains(rows, "notes")),
 	) || asArray(raw.contactIds).some((id) => typeof id === "string" && source.owns(id))
 		? undefined
 		: value;
@@ -272,8 +286,9 @@ function redactionScope(
 	value: unknown,
 	prior: Agreement,
 	source: Source | undefined,
-	contains: (value: unknown) => boolean,
+	filter: Erasure | undefined,
 ) {
+	const contains = (v: unknown) => (filter ? filter.contains(v, reviewKeys[key]) : true);
 	const inWindow = source?.inWindow(prior.written);
 	const removals = { ...prior.removals };
 	const returned = new Set<number>();
@@ -304,10 +319,32 @@ function redactionScope(
 	)
 		slot = 0;
 	const keeperNote = (row: Fields) =>
-		key === "biographies" && typeof row.value === "string" && source?.copied?.own.has(row.value);
+		key === "biographies" &&
+		typeof row.value === "string" &&
+		source?.copied?.keeperNotes.has(row.value);
+	const splitNotes = new Set<Fields>();
+	if (key === "biographies" && filter) {
+		for (const rows of [prior.mine, prior.google, prior.resend ?? []])
+			for (const row of filter.acrossNotes(rows)) splitNotes.add(row);
+	}
 	function columns(row: Fields, carried = false) {
 		if (keeperNote(row)) return [];
-		const remove = new Set(Object.keys(row).filter((column) => contains(row[column])));
+		const remove = new Set(filter ? filter.columns(reviewKeys[key], row) : Object.keys(row));
+		if (splitNotes.has(row)) remove.add("value");
+		// A new Google job with a different title can share the moved
+		// employer. Its name alone is not evidence of the old job.
+		if (
+			key === "organizations" &&
+			source &&
+			!inWindow &&
+			!carried &&
+			row.title &&
+			remove.size === 1 &&
+			remove.has("name") &&
+			source.wholeEmployer(row) &&
+			!source.columns(key, row).length
+		)
+			remove.delete("name");
 		if (source && (inWindow || (carried && reviewedJob))) {
 			if (key === "organizations" && reviewed && carried && source.wholeEmployer(row))
 				return [...owned.organizations];
@@ -339,6 +376,7 @@ function redactionScope(
 		columns,
 		contains,
 		keeperNote,
+		splitNotes,
 		withheld,
 	};
 }
@@ -355,11 +393,11 @@ function keepLocalRows(scope: Redaction) {
 		const id = prior.contactIds?.[i];
 		const local = source?.columns(key, row, prior) ?? [];
 		const remove =
-			!!inWindow &&
-			!scope.keeperNote(row) &&
-			(id
-				? !!source?.owns(id)
-				: local.length > 0 || (key === "biographies" && scope.columns(row).length > 0));
+			key === "biographies"
+				? !!source &&
+					!scope.keeperNote(row) &&
+					((inWindow && local.length > 0) || scope.columns(row).length > 0)
+				: !!inWindow && (id ? !!source?.owns(id) : local.length > 0);
 		const saved = prior.carried?.[i];
 		const agreed = saved ?? row;
 		const index = prior.google.findIndex(
@@ -402,7 +440,10 @@ function redactGoogleRows(masterKey: Buffer, scope: Redaction, paired: Map<numbe
 			changed = true;
 			return Object.fromEntries(Object.entries(row).filter(([k]) => !columns.includes(k)));
 		}
-		if (!managed && (!columns.length || (managed === false && !primary && !scope.contains(row))))
+		if (
+			!managed &&
+			(!columns.length || (managed === false && !single && !primary && !scope.contains(row)))
+		)
 			return row;
 		changed = true;
 		hidden[i] = {
@@ -413,7 +454,11 @@ function redactGoogleRows(masterKey: Buffer, scope: Redaction, paired: Map<numbe
 				? i === 0 && (!!managed || !!prior.resend || (!prior.googleNoteWritten && !!scope.inWindow))
 				: !!managed || (i === slot && !!prior.resend && !prior.keptPastJob),
 		};
-		if (key === "organizations" && (!prior.roleId || !source?.owns(prior.roleId)) && columns.length)
+		if (
+			(key === "names" ||
+				(key === "organizations" && (!prior.roleId || !source?.owns(prior.roleId)))) &&
+			columns.length
+		)
 			return Object.fromEntries(
 				Object.entries(parts(key, row)).filter(([k]) => !columns.includes(k)),
 			);
@@ -427,17 +472,17 @@ function redactAgreement(
 	key: Field,
 	value: unknown,
 	source: Source | undefined,
-	contains: (value: unknown) => boolean,
+	filter = source?.copied?.filter,
 ) {
 	if (key === "memberships" || !value) return value;
 	const prior = readAgreement(key, value);
 	if (!prior)
 		return source
 			? redactUnreadableAgreement(key, value, source)
-			: contains(value)
+			: filter?.contains(value, reviewKeys[key])
 				? undefined
 				: value;
-	const scope = redactionScope(key, value, prior, source, contains);
+	const scope = redactionScope(key, value, prior, source, filter);
 	const { hidden, removals, withheld } = scope;
 	const { mine, contactIds, carried, paired, changed } = keepLocalRows(scope);
 	const remote = redactGoogleRows(masterKey, scope, paired);
@@ -445,7 +490,9 @@ function redactAgreement(
 		key === "biographies" && hidden[0]
 			? undefined
 			: prior.resend?.filter((row) =>
-					key === "biographies" ? !contains(row) : !scope.columns(row, true).length,
+					key === "biographies"
+						? !scope.contains(row) && !scope.splitNotes.has(row)
+						: !scope.columns(row, true).length,
 				);
 	if (!changed && !remote.changed && resend?.length === prior.resend?.length) return value;
 	return {
@@ -468,16 +515,70 @@ function redactAgreement(
 	};
 }
 
-export function contributedLink(json: string, source: ProjectedValues) {
+// The agreement still describes the previous send while Google is writing.
+// Old reservations have only field names. New ones also have dormant markers.
+const mergedSend = z.object({
+	written: z.string(),
+	fields: z.array(z.enum(fieldNames)),
+	language: z.enum(["en", "zh-TW"]),
+});
+
+export function pendingMergedSend(saved: Fields) {
+	return saved.mergedSend ? mergedSend.safeParse(saved.mergedSend).data : undefined;
+}
+
+export function stageMergedSend(
+	masterKey: Buffer,
+	json: string,
+	mapped: Mapped,
+	fields: Field[],
+	outgoing: Fields,
+	sources: MergedSource[],
+	region: CountryCode,
+) {
+	const saved = readBaseline(json);
+	if (typeof saved.linkId !== "string") saved.linkId = newId();
+	const written = mapped.origin("names")?.written ?? newId();
+	saved.mergedSend = { written, language: mapped.language, fields };
+	const contributions = sentContributions(mapped.detail(), sources, fields, outgoing, mapped);
+	for (const [owner, { merge, values, phones, notes }] of contributions) {
+		const index = erasureIndex(masterKey, saved.erased, undefined, undefined, {
+			owner,
+			merge,
+			written,
+		});
+		for (const value of values) index.add(value, false, phones.has(value) ? region : undefined);
+		for (const note of notes) {
+			index.add(note, true);
+			index.addNote(note, "");
+		}
+		saved.erased = index.saved;
+	}
+	return JSON.stringify(saved);
+}
+
+export function confirmedSend(json: string) {
+	const saved = readBaseline(json);
+	delete saved.mergedSend;
+	return JSON.stringify(saved);
+}
+
+export function contributedLink(json: string, source: ProjectedValues, owner: string) {
 	const saved = readBaseline(json);
 	if (typeof saved.linkId !== "string") return;
+	const writes = mergedWrites(saved).filter((w) => source.inWindow(w.last));
+	// A keeper-only write in this window does not establish that the
+	// transferred person's values were ever sent on this link.
+	if (writes.length) return writes.some((w) => w.owner === owner) ? saved.linkId : undefined;
+	const pending = pendingMergedSend(saved);
+	if (pending && source.inWindow(pending.written)) return saved.linkId;
 	for (const key of fieldNames) {
 		const prior = readAgreement(key, saved[key]);
 		if (!prior || !source.inWindow(prior.written) || key === "memberships") continue;
 		if (
 			prior.contactIds?.some(source.owns) ||
 			source.matches(key, prior.mine, prior) ||
-			source.copied.contains(prior.google)
+			source.copied.filter.contains(prior.google, reviewKeys[key])
 		)
 			return saved.linkId;
 	}
@@ -489,13 +590,28 @@ export function eraseBaseline(
 	json: string,
 	source: ProjectedValues,
 	contributedId?: string,
+	owners?: Set<string>,
 ) {
 	const saved = readBaseline(json);
-	const filter = erasureIndex(masterKey, saved.erased);
-	let changed = false;
-	let protectedRows = false;
-	const touched =
-		!!contributedId && saved.linkId === contributedId && source.copied.values.size > 0;
+	const selected =
+		owners &&
+		selectWrites(
+			masterKey,
+			saved.erased,
+			owners,
+			source.copied.own,
+			source.copied.keeperNotes,
+			source.inWindow,
+		);
+	const filter = erasureIndex(masterKey, selected?.saved ?? saved.erased);
+	const touched = !!contributedId && saved.linkId === contributedId && source.copied.hasContent;
+	const pending = pendingMergedSend(saved);
+	const sending = !!pending && source.inWindow(pending.written);
+	if (sending) delete saved.mergedSend;
+	let changed = sending || !!selected;
+	// A pending write has no agreed rows yet. Another deletion can also
+	// have hidden the same combined biography before this one.
+	let protectedRows = !!selected || (touched && (!!saved.erased || sending));
 	for (const key of fieldNames) {
 		const before = saved[key];
 		const prior = readAgreement(key, before);
@@ -503,15 +619,20 @@ export function eraseBaseline(
 		// A post-undo comparison can already have cleared the last copy.
 		// An unreadable agreement alone cannot establish such a write.
 		if (touched && prior && !source.inWindow(prior.written)) protectedRows = true;
-		const clean = redactAgreement(masterKey, key, before, source, source.copied.contains);
+		const clean = redactAgreement(masterKey, key, before, source);
 		if (clean === before) continue;
 		changed = true;
 		saved[key] = clean;
 		protectedRows ||= !!prior;
-		if (!prior || key === "memberships") continue;
+		// Hidden biographies may mix several people's prose. The transfer
+		// itself supplies the phrases, never the entire Google replacement.
+		if (selected || !prior || key === "memberships" || key === "biographies") continue;
 		const visible = readAgreement(key, clean)?.google;
 		for (const [i, row] of prior.google.entries()) {
-			for (const column of owned[key]) {
+			// A name may merely render a multiword nickname. Never promote
+			// individual words from that rendering to independent markers.
+			const columns = key === "names" ? source.columns(key, row, prior) : owned[key];
+			for (const column of columns) {
 				const text = row[column];
 				if (
 					typeof text !== "string" ||
@@ -520,29 +641,16 @@ export function eraseBaseline(
 					source.copied.own.has(text)
 				)
 					continue;
-				if (key === "biographies" && column === "value")
-					filter.addNote(text, source.copied.ownNotes);
-				else if (column !== "type" && column !== "contentType") filter.add(text);
+				if (column !== "type")
+					filter.add(text, false, key === "phoneNumbers" ? source.copied.region : undefined);
 			}
 		}
 	}
 	if (!changed && !protectedRows) return json;
 	// The undo may already have removed the merged biography from Google.
-	const { note, ownNotes, values } = source.copied;
-	if (note) filter.addNote(note, ownNotes);
-	for (const value of values) filter.add(value, value === note);
+	if (!selected) source.copied.populate?.(filter);
 	if (protectedRows) saved.erased = filter.saved;
 	return JSON.stringify(saved);
-}
-
-// On subsequent writes all local details belong to the keeper. Never persist
-// a reconstructed remote value just because another entry was accepted.
-function protectAgreement(masterKey: Buffer, key: Field, value: unknown, filter: Erasure) {
-	const contains = (v: unknown): boolean =>
-		v && typeof v === "object"
-			? Object.values(v).some(contains)
-			: filter.hidden(v, key === "biographies");
-	return redactAgreement(masterKey, key, value, undefined, contains);
 }
 
 // A write that outlived its lease cannot tell which rows came from a merge
@@ -556,7 +664,7 @@ const everyRow: Source = {
 	columns: (key) => (key === "memberships" ? [] : [...owned[key]]),
 };
 export function redactSent(masterKey: Buffer, key: Field, value: unknown) {
-	return redactAgreement(masterKey, key, value, everyRow, () => true);
+	return redactAgreement(masterKey, key, value, everyRow);
 }
 
 // W10.10 stored a single salt and a digest for every Google row.
@@ -1188,7 +1296,13 @@ function visible(key: string, value: unknown): GooglePart {
 	return display(value);
 }
 
-function full(row: Fields): ReviewRow {
+export function multipleNotes(...sides: Rows[]) {
+	return sides.some((rows) =>
+		rows.slice(1).some((row) => typeof row.value === "string" && row.value),
+	);
+}
+
+export function full(row: Fields): ReviewRow {
 	return Object.fromEntries(
 		Object.entries(row)
 			.filter(([key, value]) => key !== "metadata" && value != null && value !== "")
@@ -1275,13 +1389,21 @@ export function reviewData(
 			continue;
 		}
 		proposed[key] = outgoing;
-		if (
-			key === "biographies" &&
-			[...outgoing, ...current].every((row) => !row.contentType || row.contentType === "TEXT_PLAIN")
-		) {
-			mine.notes = String(outgoing[0]?.value ?? "");
-			google.notes = String(current[0]?.value ?? "");
-			continue;
+		if (key === "biographies") {
+			if (multipleNotes(current, outgoing)) {
+				mine.notes = { entries: outgoing.map(full) };
+				google.notes = { entries: current.map(full) };
+				continue;
+			}
+			if (
+				[...outgoing, ...current].every(
+					(row) => !row.contentType || row.contentType === "TEXT_PLAIN",
+				)
+			) {
+				mine.notes = String(outgoing[0]?.value ?? "");
+				google.notes = String(current[0]?.value ?? "");
+				continue;
+			}
 		}
 		const name = reviewKeys[key];
 		const diff = differences(key, plan.pairs.get(key) ?? []);

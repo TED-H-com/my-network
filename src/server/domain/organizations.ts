@@ -6,7 +6,7 @@ import type { OrganizationDetail, OrganizationSummary } from "../../shared/model
 import type { OrgKind } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { OrganizationTable, Queryable } from "../db/schema.ts";
-import { containsPattern, groupBy, inChunks, likeEscaped } from "../db/util.ts";
+import { containsPattern, groupBy, inChunks, likeEscaped, readTransaction } from "../db/util.ts";
 import { currentMerge, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { loadPersonSummaries, refreshPeople, toTitle } from "./people-read.ts";
@@ -464,7 +464,7 @@ export async function saveOrganization(
 		}
 		return id;
 	});
-	return getOrganization(ctx.db, savedId);
+	return readTransaction(ctx.db, (tx) => getOrganization(tx, savedId));
 }
 
 /** Deletes an organisation nobody has a role at. One that is still in use is refused. */

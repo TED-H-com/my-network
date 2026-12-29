@@ -16,7 +16,7 @@ import {
 	useState,
 } from "react";
 import { Router } from "wouter";
-import { navigate, useHistoryState, usePathname, useSearch } from "wouter/use-browser-location";
+import { navigate, useHistoryState } from "wouter/use-browser-location";
 import type { SessionState } from "../../shared/api.ts";
 import {
 	acceptSessionEnd,
@@ -33,6 +33,7 @@ import { gateRedirect, safeNext, sessionApi } from "../data/session.ts";
 import { type TranslateFn, useT } from "../i18n/index.tsx";
 import { pageHeading, useFocusOnChange } from "../ui/focus.ts";
 import { ErrorState, Spinner } from "../ui/index.ts";
+import { useGuardedLocation, useGuardedNavigate } from "./NavigationGuard.tsx";
 
 function Checking() {
 	const t = useT();
@@ -78,8 +79,9 @@ function Owner({
 			active.current = false;
 		};
 	}, [visible]);
+	const guardedNavigate = useGuardedNavigate();
 	const go: typeof navigate = (to, options) => {
-		if (active.current) navigate(to, options);
+		if (active.current) guardedNavigate(to, options);
 	};
 	useEffect(() => {
 		if (import.meta.env.MODE === "e2e") {
@@ -142,7 +144,7 @@ function useSignedOutCleanup(auth: QueryClient, signedIn: boolean | undefined) {
 	}, [signedIn, auth]);
 }
 
-function listenForSessionEnd(auth: QueryClient, setScreen: (screen: Screen | null) => void) {
+function listenForSessionEnd(auth: QueryClient, signOutOwner: () => void) {
 	const channel =
 		typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(SESSION_ENDED);
 	const end = (explicit: boolean) => {
@@ -156,10 +158,7 @@ function listenForSessionEnd(auth: QueryClient, setScreen: (screen: Screen | nul
 				via: null,
 			});
 		}
-		if (explicit) {
-			setScreen(null);
-			navigate("/login", { replace: true });
-		}
+		if (explicit) signOutOwner();
 	};
 	const announce = (type: typeof SESSION_ENDED | typeof SESSION_EXPIRED) => {
 		const generation = advanceSession();
@@ -197,18 +196,29 @@ function useFocusAfterSignIn(showingOwner: boolean, returningFromSignIn: RefObje
 }
 
 function useSessionScreen(auth: QueryClient, t: TranslateFn) {
-	const path = usePathname();
+	const { path, search, returning } = useGuardedLocation();
 	const entry = useHistoryState<unknown>();
 	const [screen, setScreen] = useState<Screen | null>(null);
-	const search = useSearch();
 	const session = useSessionQuery(auth);
 	const state = session.data;
 	const signedIn = state?.authenticated;
 
 	useSignedOutCleanup(auth, signedIn);
-	useEffect(() => listenForSessionEnd(auth, setScreen), [auth]);
+	const [signingOut, setSigningOut] = useState(false);
+	useEffect(
+		() =>
+			listenForSessionEnd(auth, () => {
+				setScreen(null);
+				setSigningOut(true);
+			}),
+		[auth],
+	);
 
-	const target = state === undefined ? null : gateRedirect(state, path, search);
+	const target = signingOut
+		? "/login"
+		: state === undefined
+			? null
+			: gateRedirect(state, path, search);
 	const visible = signedIn === true && target === null;
 	const returningFromSignIn = useRef(false);
 	useLayoutEffect(() => {
@@ -222,7 +232,10 @@ function useSessionScreen(auth: QueryClient, t: TranslateFn) {
 						: t("auth.loginTitle");
 			document.title = signedIn === false ? `${title} — ${t("app.name")}` : t("app.name");
 		}
+		// Hide the owner immediately, but never replace an intermediate Back entry.
+		if (returning) return;
 		if (target !== null) {
+			setSigningOut(false);
 			// Route keys can include private filters. Keep those keys in memory for this
 			// history entry only. Even navigating to the same path again ends recovery.
 			if (signedIn && screen && target === safeNext(screen.path + screen.search)) {
@@ -235,7 +248,7 @@ function useSessionScreen(auth: QueryClient, t: TranslateFn) {
 			if (screen?.path !== path || screen.search !== search || screen.resumedEntry)
 				setScreen({ path, search });
 		}
-	}, [target, visible, signedIn, path, search, entry, screen, t]);
+	}, [target, returning, visible, signedIn, path, search, entry, screen, t]);
 
 	useFocusAfterSignIn(visible && screen !== null, returningFromSignIn);
 	return { session, state, signedIn, screen, target, visible };

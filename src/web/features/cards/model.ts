@@ -1,6 +1,6 @@
 import type { CardDetail, CardImage, CardSummary } from "../../../shared/api.ts";
 import { bilingual } from "../../../shared/bilingual.ts";
-import { personEditSchema, tagEditSchema } from "../../../shared/edit.ts";
+import { personEditSchema, tagInputName } from "../../../shared/edit.ts";
 import type { CardDraft, DraftIdentity, UncertainField } from "../../../shared/extraction.ts";
 import { isConvexQuad, type Point, type Quad, quadSignedArea } from "../../../shared/geometry.ts";
 
@@ -90,6 +90,6 @@ export function canPreview(draft: CardDraft) {
 				text.safeParse(role.department).success &&
 				role.titles.every((title) => text.safeParse(title).success),
 		) &&
-		draft.tags.every((tag) => tagEditSchema.shape.name.safeParse(tag.name).success)
+		draft.tags.every((tag) => tagInputName.safeParse(tag.name).success)
 	);
 }

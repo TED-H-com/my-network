@@ -11,10 +11,16 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../../test/helpers/images.ts";
 import { contact, identity, person } from "../../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
+import {
+	createTestRuntime,
+	duringRead,
+	type TestRuntime,
+} from "../../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../../test/helpers/staging.ts";
 import { selfCardsSchema } from "../../../shared/api.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { createCard } from "../../domain/cards.ts";
+import { deletePerson } from "../../domain/lifecycle.ts";
 import { savePerson } from "../../domain/people.ts";
 import { writeSetting } from "../../domain/settings.ts";
 import { parseVCards } from "../../export/vcard.ts";
@@ -102,6 +108,29 @@ async function saveSelf() {
 	);
 	return savePerson(runtime.ctx, null, { edit, baseUpdatedAt: null }, "owner");
 }
+
+it.each(["profile", "SVG"])(
+	"keeps role data in the %s when deleted during printing",
+	async (kind) => {
+		const saved = await saveSelf();
+		const path =
+			kind === "profile"
+				? "/api/self/cards"
+				: `/api/people/${saved.id}/identities/${saved.identities[0]?.id}/card.svg`;
+		const expected = await (await read(path)).text();
+		expect(expected).toContain("科技");
+		const result = await duringRead(
+			runtime,
+			new Hold(readsTable("identity")),
+			async (reader) => {
+				const app = await signedInApp(reader);
+				return (await app.anonymous(path, { headers })).text();
+			},
+			() => deletePerson(runtime.ctx, saved.id, { deleteCards: false }, "owner"),
+		);
+		expect(result).toBe(expected);
+	},
+);
 
 it("links each self role to working read-scoped SVG, PNG and matching public vCard", async () => {
 	const path = "/api/self/cards";
