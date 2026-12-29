@@ -276,11 +276,11 @@ it("recognizes the account kind after Google rewrites the prefix and handle", as
 	await check("meiching88", setup);
 });
 
-it("recognizes a note word rewritten in fullwidth letters", async () => {
+it("recognizes a note phrase rewritten in fullwidth letters", async () => {
 	const setup = await takenAfterUndo(
 		[],
 		"Clinic visits on Fridays.",
-		() => "Call Ｆｒｉｄａｙｓ instead.",
+		() => "Plan visits on Ｆｒｉｄａｙｓ instead.",
 	);
 	expect(setup.merged).toContain("Clinic visits on Fridays.");
 	await check("Ｆｒｉｄａｙｓ", setup);

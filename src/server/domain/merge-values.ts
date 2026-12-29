@@ -1,13 +1,18 @@
-import { joinBilingual } from "../../shared/bilingual.ts";
+import { randomBytes } from "node:crypto";
+import type { CountryCode } from "libphonenumber-js/max";
+import { type Bilingual, joinBilingual } from "../../shared/bilingual.ts";
 import type { GoogleOrigin, GoogleValues } from "../../shared/google.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
+import { asArray, asRecord } from "../ai/shape.ts";
 import type { ReviewItemTable } from "../db/schema.ts";
 import { dialString } from "../export/content-line.ts";
 import { googleAccountPrefix, googleFields } from "../export/csv.ts";
 import { EXPORT_LABELS } from "../export/labels.ts";
-import { splitStructuredName } from "../export/vcard-writer.ts";
-import { type Field, type Fields, reviewKeys } from "../google/fields.ts";
+import { needsRolesSummary, splitStructuredName } from "../export/vcard-writer.ts";
+import { type Erasure, erasureIndex } from "../google/erasure.ts";
+import { type Field, type Fields, fieldNames, reviewKeys } from "../google/fields.ts";
+import type { Mapped } from "../google/mapping.ts";
 import type { PersonMergeRecord } from "./merge-record.ts";
 
 export function transferredRows(
@@ -249,7 +254,11 @@ function projectedContacts(originals: PersonMergeRecord["originals"], data: Tran
 			contacts.set(key, items);
 		};
 		if (kind === "mobile" || kind === "phone" || kind === "fax")
-			add("phoneNumbers", value, normalized, dialString(normalized || value, extension));
+			add(
+				"phoneNumbers",
+				dialString(value || normalized, extension),
+				dialString(normalized || value, extension),
+			);
 		else if (kind === "email") add("emailAddresses", value || normalized);
 		else if (kind === "website") add("urls", value || normalized);
 		else if (kind === "address") add("addresses", value, value_latin);
@@ -347,8 +356,8 @@ function googleMatchers(
 	};
 }
 
-// Withhold the whole Google note if any word of the contribution
-// survives. A completely disjoint replacement can keep its history.
+// Older merged summaries can identify a rewritten account, follow-up or role
+// by its heading or surviving details. Personal prose uses the phrase index.
 const words = new Intl.Segmenter("zh-TW", { granularity: "word" });
 function foldNote(note: string) {
 	return note.normalize("NFKC").toLowerCase();
@@ -380,7 +389,8 @@ function noteMatcher(
 	)
 		return () => true;
 
-	const parts = [data.note, ...noteParts, ...accountPrefixes, ...roles.summaryParts];
+	if (data.note && !noteWords(foldNote(data.note)).length) return () => true;
+	const parts = [...noteParts, ...accountPrefixes, ...roles.summaryParts];
 	const prefixes = [...accountPrefixes];
 	for (const labels of Object.values(EXPORT_LABELS)) {
 		if (data.fields.next_followup_note) prefixes.push(`${labels.followupNote}:`);
@@ -429,25 +439,244 @@ function noteMatcher(
 		});
 }
 
-// Agreement revisions can advance without rewriting every Google column.
-// Keep the transferred values themselves available until deletion commits.
-// Whole roles and cards have IDs in the ledger but no snapshot of their dates
-// or remarks, so read those from the source while it is still available.
-function contributions(
-	originals: PersonMergeRecord["originals"],
-	data: Transfer,
-	matchers: ReturnType<typeof googleMatchers>,
-	keeper?: PersonDetail,
-	source?: PersonDetail,
+export interface MergedSource {
+	start: string;
+	record: PersonMergeRecord;
+	data: Transfer;
+}
+
+// Follow a value through the active transfers, oldest first. A later
+// transfer of the same row must not take credit for an earlier one.
+// Compare edited children against the snapshot, before undo splits IDs.
+export function sentContributions(
+	person: PersonDetail,
+	sources: MergedSource[],
+	fields: Field[],
+	outgoing: Fields,
+	mapped: Mapped,
 ) {
-	const { roles, contacts, noteParts } = matchers;
+	const groups = new Map<
+		string,
+		{ merge: string; values: Set<string>; phones: Set<string>; notes: Set<string> }
+	>();
+	const inherited = sources.find(
+		(s) => s.record.keptId === person.id && s.record.inheritedGoogleLink,
+	);
+	const initial = inherited ?? sources[0];
+	if (!initial) return groups;
+	const start = initial.start;
+	function group(source?: MergedSource) {
+		const owner = source?.record.mergedId ?? person.id;
+		let bucket = groups.get(owner);
+		if (!bucket) {
+			bucket = {
+				merge: source?.start ?? start,
+				values: new Set(),
+				phones: new Set(),
+				notes: new Set(),
+			};
+			groups.set(owner, bucket);
+		}
+		return bucket;
+	}
+	group();
+
+	function add(source: MergedSource | undefined, ...values: (string | null | undefined)[]) {
+		for (const value of values) if (value) group(source).values.add(value);
+	}
+	const sent = (field: Field, key: string, value: unknown) =>
+		fields.includes(field) &&
+		!!value &&
+		asArray(outgoing[field]).some((row) => asRecord(row)?.[key] === value);
+	function scalar(key: keyof Transfer["fields"], value: string | null) {
+		return sources.find((s) => s.data.fields[key] === value);
+	}
+	const name = mapped.fields.names[0];
+	if (name && fields.includes("names")) {
+		for (const [key, value] of Object.entries(name)) {
+			if (!sent("names", key, value)) continue;
+			if (key === "phoneticFamilyName") add(scalar("name_reading", value), value);
+			else if (person.name.local && person.name.latin) {
+				const local = scalar("name_local", person.name.local);
+				const latin = scalar("name_latin", person.name.latin);
+				add(local, person.name.local);
+				add(latin, person.name.latin);
+				if (local === latin) add(local, value);
+			} else
+				add(
+					scalar(
+						person.name.local ? "name_local" : "name_latin",
+						person.name.local || person.name.latin,
+					),
+					value,
+				);
+		}
+	}
+	if (sent("nicknames", "value", person.nickname))
+		add(scalar("nickname", person.nickname), person.nickname);
+	const bio = sent("biographies", "value", mapped.fields.biographies[0]?.value);
+	if (bio) {
+		for (const part of person.note.split("\n\n")) {
+			if (!part) continue;
+			const source = sources.find((s) => s.data.note && contributionIndex(s.data.note, part) >= 0);
+			group(source).notes.add(part);
+		}
+		for (const [key, value] of [
+			["last_contacted_date", person.lastContactedDate],
+			["next_followup_date", person.nextFollowupDate],
+			["next_followup_note", person.nextFollowupNote],
+		] as const)
+			add(scalar(key, value), value);
+		for (const card of person.cards)
+			add(
+				sources.find((s) => s.data.cardIds.includes(card.id)),
+				card.receivedDate,
+				card.occasion,
+				card.introducerText,
+				card.note,
+			);
+	}
+	const contacts = [
+		...person.contacts,
+		...person.identities.filter((r) => r.isCurrent).flatMap((r) => r.contacts),
+	];
+	for (const c of contacts) {
+		if (c.status !== "active") continue;
+		const source = sources.find((s) => {
+			if (!s.data.contactIds.has(c.id)) return false;
+			const original = s.record.originals?.contacts.find((row) => row.id === c.id)?.fields;
+			return (
+				!original ||
+				(original.kind === c.kind &&
+					original.value === c.value &&
+					original.value_latin === c.valueLatin &&
+					original.extension === c.extension)
+			);
+		});
+		const labelOwner = sources.find((s) =>
+			s.record.originals?.contacts.some((row) => row.id === c.id && row.fields.label === c.label),
+		);
+		const field = fieldNames.find((key) => mapped.contactIds[key]?.includes(c.id));
+		if (!field || field === "memberships") {
+			if (bio) {
+				add(source, c.value || c.normalized);
+				add(labelOwner, c.label);
+			}
+			continue;
+		}
+		const key = field === "addresses" ? "formattedValue" : "value";
+		for (const [i, id] of (mapped.contactIds[field] ?? []).entries()) {
+			if (id !== c.id) continue;
+			const value = asRecord(mapped.fields[field][i])?.[key];
+			if (typeof value !== "string" || !sent(field, key, value)) continue;
+			add(source, value);
+			if (field === "phoneNumbers") group(source).phones.add(value);
+			if (sent(field, "type", c.label)) add(labelOwner, c.label);
+		}
+	}
+	const summary = bio && needsRolesSummary(person.identities);
+	const job = mapped.fields.organizations[0];
+	function bilingual(
+		part: Bilingual,
+		owner: (side: "local" | "latin") => MergedSource | undefined,
+	) {
+		const local = owner("local"),
+			latin = owner("latin");
+		add(local, part.local);
+		add(latin, part.latin);
+		if (local === latin && part.local && part.latin)
+			add(
+				local,
+				...renderings(part.local, part.latin),
+				joinBilingual(part, " / "),
+				joinBilingual({ local: part.latin, latin: part.local }, " / "),
+			);
+	}
+	for (const role of person.identities) {
+		const primary = role.id === mapped.role().roleId;
+		const column = (key: keyof NonNullable<typeof job>) =>
+			primary && sent("organizations", key, job?.[key]);
+		const moved = (s: MergedSource) => s.data.roles.some((r) => r.id === role.id);
+		if (role.organization && (summary || column("name"))) {
+			const name = role.organization.name;
+			bilingual(name, (side) =>
+				sources.find((s) => {
+					const old = s.record.originals?.roles?.find((r) => r.id === role.id);
+					return moved(s) && (!old || old[`name_${side}`] === name[side]);
+				}),
+			);
+		}
+		if (summary || column("department"))
+			bilingual(role.department, (side) =>
+				sources.find((s) => {
+					const key = `department_${side}` as const;
+					const old = s.record.originals?.roles?.find((r) => r.id === role.id);
+					return (
+						s.data.roleFields.get(role.id)?.[key] === role.department[side] ||
+						(moved(s) && (!old || old[key] === role.department[side]))
+					);
+				}),
+			);
+		for (const title of role.titles)
+			if (summary || (title.isCurrent && column("title")))
+				bilingual(title.title, (side) =>
+					sources.find((s) => {
+						const old = s.record.originals?.titles.find((t) => t.id === title.id);
+						return (
+							s.data.ids.has(title.id) &&
+							(!old || old.fields[`title_${side}`] === title.title[side])
+						);
+					}),
+				);
+		if (summary)
+			for (const [key, value] of [
+				["start_date", role.startDate],
+				["end_date", role.endDate],
+				["note", role.note],
+			] as const)
+				add(
+					sources.find((s) => s.data.roleFields.get(role.id)?.[key] === value || moved(s)),
+					value,
+				);
+	}
+	return groups;
+}
+
+export function googleOwnership(keeper?: PersonDetail) {
 	const own = new Set<string>();
+	const keeperNotes = new Set<string>();
+	// Some fields appear only in the rendered note. Use their actual
+	// values for ownership, never a substring of the rendered text.
+	if (keeper) {
+		for (const contact of [
+			...keeper.contacts,
+			...keeper.identities.flatMap((role) => role.contacts),
+		]) {
+			if (contact.status === "active" && !contact.extension) own.add(contact.value);
+		}
+		for (const value of [
+			keeper.name.local,
+			keeper.name.latin,
+			keeper.lastContactedDate,
+			keeper.nextFollowupDate,
+			keeper.nextFollowupNote,
+			...keeper.identities.flatMap((role) => [role.startDate, role.endDate, role.note]),
+			...keeper.cards.flatMap((card) => [
+				card.receivedDate,
+				card.occasion,
+				card.introducerText,
+				card.note,
+			]),
+		])
+			if (value) own.add(value);
+	}
 	const ownNotes = keeper
 		? Object.entries(EXPORT_LABELS)
 				.map(([lang, labels]) => {
 					const projected = googleFields(keeper, lang === "en" ? "latin" : "local", labels);
-					for (const value of Object.values(projected))
-						if (typeof value === "string") own.add(value);
+					keeperNotes.add(projected.notes);
+					for (const [key, value] of Object.entries(projected))
+						if (key !== "notes" && typeof value === "string") own.add(value);
 					for (const list of Object.values(projected.groups))
 						for (const row of list) {
 							own.add(row.value);
@@ -464,13 +693,35 @@ function contributions(
 			...role.titles.map((t) => t.title),
 		])
 			if (part)
-				for (const name of [part.local, part.latin, ...renderings(part.local, part.latin)])
+				for (const name of [
+					part.local,
+					part.latin,
+					...renderings(part.local, part.latin),
+					joinBilingual(part, " / "),
+				])
 					own.add(name);
 	}
+	if (keeper?.note) keeperNotes.add(keeper.note);
+	return { own, keeperNotes, ownNotes };
+}
+
+// Agreement revisions can advance without rewriting every Google column.
+// Keep the transferred values themselves available until deletion commits.
+// Whole roles and cards have IDs in the ledger but no snapshot of their dates
+// or remarks, so read those from the source while it is still available.
+function contributions(
+	originals: PersonMergeRecord["originals"],
+	data: Transfer,
+	matchers: ReturnType<typeof googleMatchers>,
+	keeper?: PersonDetail,
+	source?: PersonDetail,
+	region?: CountryCode,
+) {
+	const { roles, contacts, noteParts } = matchers;
+	const { own, keeperNotes, ownNotes } = googleOwnership(keeper);
 	const values = new Set<string>();
 	function add(...parts: (string | null | undefined)[]) {
-		for (const part of parts)
-			if (part && !own.has(part) && !ownNotes.includes(part)) values.add(part);
+		for (const part of parts) if (part && !own.has(part)) values.add(part);
 	}
 	const fields = data.fields;
 	add(
@@ -485,6 +736,17 @@ function contributions(
 	for (const list of contacts.values()) add(...list);
 	for (const role of data.roleFields.values())
 		add(role.department_local, role.department_latin, role.note);
+	for (const role of originals?.roles ?? []) {
+		if (!data.ids.has(role.id)) continue;
+		add(
+			role.name_local,
+			role.name_latin,
+			...renderings(role.name_local, role.name_latin),
+			joinBilingual({ local: role.name_local, latin: role.name_latin }, " / "),
+			role.department_local,
+			role.department_latin,
+		);
+	}
 	for (const { id, fields } of originals?.titles ?? [])
 		if (data.ids.has(id)) add(fields.title_local, fields.title_latin);
 	for (const { id, fields } of originals?.contacts ?? []) if (data.ids.has(id)) add(fields.label);
@@ -493,20 +755,86 @@ function contributions(
 	for (const card of source?.cards ?? [])
 		if (data.ids.has(card.id))
 			add(card.receivedDate, card.occasion, card.introducerText, card.note);
+	return indexedContribution({
+		values,
+		text: data.note,
+		phones: contacts.get("phoneNumbers"),
+		own,
+		keeperNotes,
+		ownNotes,
+		region,
+	});
+}
+
+// Both a transfer and a returned link supply the values that actually crossed
+// over. Compare them now and populate the link's saved index from the same set.
+interface Contribution {
+	hasContent: boolean;
+	populate?: (filter: Erasure) => void;
+	filter: Erasure;
+	keeperNotes: Set<string>;
+	own: Set<string>;
+	region: CountryCode | undefined;
+}
+
+export function indexedContribution(input: {
+	values: Set<string>;
+	text: string | undefined;
+	phones: Set<string> | undefined;
+	own: Set<string>;
+	keeperNotes: Set<string>;
+	ownNotes: string;
+	region: CountryCode | undefined;
+}): Contribution {
+	const { values, text, phones, own, keeperNotes, ownNotes, region } = input;
 	// An independent value (e.g. an account handle) still needs substring
 	// matching even if the entire personal note happens to be identical.
-	const note = data.note && !values.has(data.note) ? data.note : undefined;
-	add(data.note);
-	const parts = [...values].map(foldNote);
-	const contains = (value: unknown): boolean => {
-		if (typeof value === "string") {
-			if (!value || own.has(value)) return false;
-			const text = foldNote(value);
-			return parts.some((part) => text.includes(part));
-		}
-		return !!value && typeof value === "object" && Object.values(value).some(contains);
-	};
-	return { values, note, ownNotes, contains, own };
+	const note = text && !values.has(text) ? text : undefined;
+	// An owner-written note may repeat the entire contribution after
+	// undo. Keep that exemption local to prose, never independent fields.
+	if (note && !ownNotes.includes(note) && !own.has(note)) values.add(note);
+	function populate(filter: Erasure) {
+		if (note) filter.addNote(note, ownNotes);
+		for (const value of values)
+			filter.add(value, value === note, phones?.has(value) ? region : undefined);
+	}
+	// Use the same bounded matcher for existing copies and future writes.
+	// This temporary index belongs only to this transfer, never to another
+	// contributor whose markers may already be on the link.
+	const filter = erasureIndex(randomBytes(32), undefined, own, keeperNotes);
+	populate(filter);
+	const hasContent = values.size > 0 || filter.saved.notes?.length !== 0;
+	return { hasContent, populate, filter, keeperNotes, own, region };
+}
+
+// Only compare the displayed sides and answer. IDs, hashes and revision
+// metadata are not evidence that a question contains an erased value.
+export function copiedInReview(
+	copied: ReturnType<typeof indexedContribution>,
+	row: ReviewItemTable,
+	payload: Record<string, unknown>,
+	checkSides: boolean,
+) {
+	if (
+		row.kind !== "google_conflict" &&
+		row.kind !== "google_update" &&
+		row.kind !== "google_merged"
+	)
+		return false;
+	if (row.resolution_json && copied.filter.contains(JSON.parse(row.resolution_json))) return true;
+	if (row.kind === "google_merged") return copied.filter.contains(payload.google);
+	if (!checkSides) return false;
+	const { mine, google, take, received } = payload as Partial<ReviewPayloads["google_conflict"]>;
+	return [
+		mine,
+		google,
+		take?.before,
+		take?.after,
+		take?.destinations,
+		received?.before,
+		received?.after,
+		received?.destinations,
+	].some((side) => copied.filter.contains(side));
 }
 
 export function projectedValues(
@@ -516,14 +844,17 @@ export function projectedValues(
 	end?: string,
 	keeper?: PersonDetail,
 	source?: PersonDetail,
+	region: CountryCode = "TW",
 ) {
 	const inWindow = (written?: string) => !written || (start < written && (!end || written < end));
 	const matchers = googleMatchers(originals, data, keeper);
 	const { roles, matches, columns } = matchers;
-	const copied = contributions(originals, data, matchers, keeper, source);
+	const copied = contributions(originals, data, matchers, keeper, source, region);
 	let overlaps: ReturnType<typeof noteMatcher> | undefined;
 	function overlapsNote(note: GoogleValues["notes"]) {
 		if (!note) return false;
+		// Undo checks previews before the restored keeper is available.
+		if (!keeper && copied.filter.contains(note, "notes")) return true;
 		overlaps ??= noteMatcher(data, matchers, keeper);
 		const check = overlaps;
 		const rows =
@@ -543,7 +874,7 @@ export function projectedValues(
 		matches,
 		columns,
 		inReview(row: ReviewItemTable, payload: Record<string, unknown>, afterUndo = false) {
-			if (row.kind === "google_merged") return copied.contains(payload.google);
+			if (copiedInReview(copied, row, payload, !!keeper)) return true;
 			if (row.kind !== "google_conflict" && row.kind !== "google_update") return false;
 			const { mine, google, take, received, agreements, localJob, destinationRoleId } =
 				payload as Partial<ReviewPayloads["google_conflict"]>;
@@ -564,13 +895,6 @@ export function projectedValues(
 			}
 			const before = [take?.before, received?.before];
 			const remote = [google, take?.after, received?.after];
-			if (
-				keeper &&
-				[...before, ...remote, mine, take?.destinations, received?.destinations].some(
-					copied.contains,
-				)
-			)
-				return true;
 			return (Object.keys(reviewKeys) as Field[]).some((field) => {
 				const key = reviewKeys[field];
 				if (
