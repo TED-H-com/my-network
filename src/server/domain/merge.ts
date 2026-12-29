@@ -34,6 +34,7 @@ import {
 	identifyLink,
 	linkIdentity,
 	mergedHash,
+	pendingMergedSend,
 	readAgreement,
 	readBaseline,
 	returnedContacts,
@@ -1201,7 +1202,14 @@ async function returnedWrites(tx: Tx, record: UndoRecord, json: string, changes:
 	const writes: ReturnedGoogleLink["writes"] = {};
 	const contacts = new Set<string>();
 	const localFirst: Field[] = [];
-	const [source] = await loadPersonDetails(tx, [record.mergedId]);
+	const pending = pendingMergedSend(saved);
+	const sending = pending && pending.written > record.mergeId ? pending : undefined;
+	const people = await loadPersonDetails(
+		tx,
+		sending ? [record.mergedId, record.keptId] : [record.mergedId],
+	);
+	const source = people.find((person) => person.id === record.mergedId);
+	const keeper = people.find((person) => person.id === record.keptId);
 	if (!source) return json;
 	const restored = googlePerson(source, "en");
 	const translated = restored.render("zh-TW");
@@ -1223,6 +1231,17 @@ async function returnedWrites(tx: Tx, record: UndoRecord, json: string, changes:
 		for (const [i, id] of prior.contactIds.entries()) {
 			if (!owned.get(id)?.some(([j]) => isDeepStrictEqual(rows[j], prior.mine[i])))
 				contacts.add(id);
+		}
+	}
+	// The outstanding request has no agreed rows yet. As with a superseded
+	// agreement, deletion can reconstruct these fields from the keeper's edits.
+	if (sending && keeper) {
+		const mapped = googlePerson(keeper, sending.language);
+		for (const field of sending.fields) {
+			if (field === "memberships" || writes[field]) continue;
+			writes[field] = sending.written;
+			if (sending.language === "zh-TW") localFirst.push(field);
+			for (const id of mapped.contactIds[field] ?? []) contacts.add(id);
 		}
 	}
 	if (!Object.keys(writes).length) return json;
