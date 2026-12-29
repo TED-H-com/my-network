@@ -310,6 +310,33 @@ test("reconnecting leaves focus alone after moving away from a disabled outline 
 	}
 });
 
+test("a Review answer disabled with its question regains focus when the connection returns", async ({
+	page,
+	context,
+	installation: { api },
+}) => {
+	const contacts = [contact("email", "pair@example.test")];
+	for (const latin of ["Ana", "Beth"]) await addPerson(api, person({ latin }, { contacts }));
+	expect((await api.post("/api/people/duplicates/scan")).status()).toBe(202);
+	await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);
+	await setUiLanguage(page, "en");
+	await page.goto("/review?kind=duplicate_person");
+	const opener = button(page, "Different people");
+	await expect(opener).toBeEnabled();
+	await opener.press("Enter");
+	await openedDialog(page);
+	await context.setOffline(true);
+	await expect(opener).toBeDisabled();
+	// The question's fieldset disables the button, which has no attribute of its own.
+	expect(await opener.evaluate((node) => node.hasAttribute("disabled"))).toBe(false);
+	await press(page, "Escape");
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	expect((await focused(page)).isBody).toBe(true);
+	await context.setOffline(false);
+	await expect(opener).toBeEnabled();
+	await expect(opener).toBeFocused();
+});
+
 test("the More actions menu works with arrow keys and Escape", async ({
 	page,
 	installation: { api },
@@ -482,6 +509,34 @@ test("a hidden Filters sheet allows passphrase retry after session expiry", asyn
 	await button(page, "Sign in").press("Enter");
 	await expect(field).toHaveAttribute("aria-invalid", "true");
 	await expect(field).toBeFocused();
+});
+
+test("after signing in again, Escape on the Filters sheet returns focus to Filters", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	const other = await context.newPage();
+	await other.goto("/people/new");
+	await other.getByLabel("暱稱").fill("Draft");
+	await setUiLanguage(page, "en");
+	await page.goto("/people");
+	await button(page, "Filters").press("Enter");
+	await openedDialog(page);
+	await context.clearCookies();
+	await button(other, "儲存").press("Enter");
+	await expect(page).toHaveURL(/login/);
+	await page
+		.getByRole("main")
+		.getByLabel(/^Passphrase/)
+		.fill(PASSPHRASE);
+	await button(page, "Sign in").press("Enter");
+	await expect(page).toHaveURL("/people");
+	// The sheet stays open across the sign-in and keeps the button that opened it.
+	await openedDialog(page);
+	await press(page, "Escape");
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(button(page, "Filters")).toBeFocused();
 });
 
 test("focus stays on a control after Next in card capture", async ({
