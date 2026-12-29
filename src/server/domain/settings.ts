@@ -15,7 +15,7 @@ import {
 	googleReceiveSchema,
 	googleResultSchema,
 } from "../../shared/google.ts";
-import { linePutSchema } from "../../shared/line.ts";
+import { linePutSchema, menuFields } from "../../shared/line.ts";
 import { AI_PROVIDERS } from "../../shared/vocab.ts";
 import type { LlmSettings } from "../ai/types.ts";
 import type { AppContext } from "../context.ts";
@@ -64,7 +64,7 @@ export const storedLineSchema = z.object({
 			liffId: linePutSchema.shape.liff.shape.liffId.default(""),
 		})
 		.prefault({}),
-	richMenuId: z.string().nullable().default(null),
+	...menuFields.shape,
 	bot: botSchema.nullable().default(null),
 });
 export type StoredLine = z.infer<typeof storedLineSchema>;

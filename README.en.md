@@ -412,6 +412,14 @@ Facts about phone import behavior that the exports rely on, with sources: Androi
 names follow [Google's template](https://support.google.com/contacts/answer/15147365). How iPhones treat a pause
 inside a phone number was not verified, so the extension format is a setting described by what it writes.
 
+**Personal LINE menu**
+
+Optional and off by default. With a linked owner, `mynetwork line rich-menu create` sends LINE a menu image, labels and three links for Add a card, Cards and Contacts. It uses your LINE user ID to link the menu only to you. No cards or contacts are sent. Browser links need a public HTTPS address without a query or fragment. See [setup requirements and LIFF options](docs/api.md#owners-line-rich-menu).
+
+Run one menu operation at a time across the CLI and HTTP. Use `mynetwork line rich-menu status` to check the link and see any unfinished menu ID. `mynetwork line rich-menu remove` deletes both the saved and unfinished menus. Remove them before disconnecting or changing channels. If creation fails partway through, you may have no linked menu until you run `create` again to clear any unfinished menu ID and finish setup. If creation returned no ID, check the name and time in the LINE console before retrying to avoid a duplicate.
+
+Built against a local emulator only. Real LINE behavior, including empty success replies, remains to confirm.
+
 ## Sync with Google Contacts
 
 This optional connection was tested only with the local emulator. No real Google account was used.

@@ -41,7 +41,7 @@ it("bounds the mock request body and rejects malformed JSON", async () => {
 	const send = (bytes: number) =>
 		fetch(url, {
 			method: "POST",
-			headers: { authorization: `Bearer ${bearer}` },
+			headers: { authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
 			body: new Uint8Array(bytes),
 		});
 	expect(await check(await send(32 * 1024 * 1024), 400)).toHaveProperty(
@@ -405,4 +405,113 @@ it("signs the exact POST bytes for checks, batches, altered layouts and redelive
 		server.closeAllConnections();
 		server.close();
 	}
+});
+
+it("validates user and menu IDs and keeps personal links independent of the default", async () => {
+	const state = mock().control.line.state;
+	const user = `U${"1".repeat(32)}`,
+		other = `U${"2".repeat(32)}`;
+	const path = `user/${user}/richmenu`;
+	const id = String((await check(await call("richmenu", "POST", menu))).richMenuId);
+	const post = (menuId: string) => call(`${path}/${menuId}`, "POST");
+	for (const method of ["GET", "DELETE", "POST"]) {
+		const suffix = method === "POST" ? `/${id}` : "";
+		for (const bad of [user.slice(1), `${user}1`, user.replace("1", "g")])
+			await check(await call(`user/${bad}/richmenu${suffix}`, method), 400);
+		await check(await call(path + suffix, method), 404);
+	}
+	state.users.set(user, {});
+	state.users.set(other, {});
+	for (const bad of [id.slice(1), `${id}0`, `${id.slice(0, -1)}g`])
+		await check(await post(bad), 400);
+	await check(await post(`richmenu-${"a".repeat(32)}`), 404);
+	await check(await post(id), 400);
+	await check(await call(`richmenu/${id}/content`, "POST", await picture(800, 250), "image/png"));
+	await check(await call(`user/all/richmenu/${id}`, "POST"));
+	await check(await call(path), 404);
+	await check(await post(id));
+	await check(await call(path, "PUT"), 404);
+	expect(await check(await call(path))).toEqual({ richMenuId: id });
+	await check(await call(`user/${other}/richmenu`), 404);
+	await check(await call(path, "DELETE"));
+	await check(await call(path), 404);
+	await check(await call(path, "DELETE"), 404);
+	expect(state.defaultMenu).toBe(id);
+	await check(await post(id));
+	await check(await call(`richmenu/${id}`, "DELETE"));
+	expect(state.userMenus.size).toBe(0);
+});
+
+it("requires JSON media types on menu, reply and webhook endpoints and allows parameters", async () => {
+	for (const [path, method, body] of [
+		["richmenu", "POST", menu],
+		["richmenu/validate", "POST", menu],
+		["channel/webhook/test", "POST", { endpoint: "https://example.org" }],
+		["channel/webhook/endpoint", "PUT", { endpoint: "https://example.org" }],
+		[
+			"message/reply",
+			"POST",
+			{
+				replyToken: mock().control.line.issueReplyToken(),
+				messages: [{ type: "text", text: "Hi" }],
+			},
+		],
+	] as const) {
+		for (const type of ["text/plain", "application/jsonp", ""])
+			expect(await check(await call(path, method, body, type), 400)).toHaveProperty(
+				"details.0.property",
+				"content-type",
+			);
+		await check(await call(path, method, body, "Application/JSON ; charset=UTF-8"));
+	}
+	expect(mock().control.line.state.menus.size).toBe(1);
+});
+it("scopes menus, uploads, defaults and personal assignments to the channel that issued the token", async () => {
+	const user = `U${"1".repeat(32)}`,
+		personal = `user/${user}/richmenu`,
+		all = "user/all/richmenu";
+	mock().control.line.state.users.set(user, {});
+	async function install() {
+		const { richMenuId: id } = await check(await call("richmenu", "POST", menu));
+		await check(await call(`richmenu/${id}/content`, "POST", await picture(800, 250), "image/png"));
+		await check(await call(`${personal}/${id}`, "POST"));
+		await check(await call(`${all}/${id}`, "POST"));
+		return id;
+	}
+	const first = bearer;
+	const id = await install();
+	lineChannel(mock(), "8888", "other-channel-secret");
+	bearer = String(
+		(await check(await token("other-channel-secret", "client_credentials", "8888"))).access_token,
+	);
+	for (const path of [personal, all, `richmenu/${id}`]) await check(await call(path), 404);
+	await check(await call(`richmenu/${id}`, "DELETE"), 404);
+	await check(
+		await call(`richmenu/${id}/content`, "POST", await picture(800, 250), "image/png"),
+		404,
+	);
+	await check(await call(`${personal}/${id}`, "POST"), 404);
+	expect(await check(await call("richmenu/list"))).toEqual({ richmenus: [] });
+	const second = await install();
+	expect(await check(await call(personal))).toEqual({ richMenuId: second });
+	bearer = first;
+	for (const path of [personal, all])
+		expect(await check(await call(path))).toEqual({ richMenuId: id });
+	expect(mock().control.line.state.images.size).toBe(1);
+	await check(await call(`richmenu/${second}`), 404);
+	// Removing the first registration must not reassign its fixture to a later channel.
+	mock().control.line.state.channels.clear();
+	lineChannel(mock(), "9999", "third-secret");
+	bearer = String(
+		(await check(await token("third-secret", "client_credentials", "9999"))).access_token,
+	);
+	expect(await check(await call("richmenu/list"))).toEqual({ richmenus: [] });
+	mock().control.reset();
+	lineChannel(mock(), "8888", "other-channel-secret");
+	bearer = String(
+		(await check(await token("other-channel-secret", "client_credentials", "8888"))).access_token,
+	);
+	expect(await check(await call("richmenu/list"))).toEqual({ richmenus: [] });
+	await check(await call("richmenu", "POST", menu));
+	expect(mock().control.line.state.menus.size).toBe(1);
 });

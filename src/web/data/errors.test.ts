@@ -137,13 +137,38 @@ it("explains LINE credential, login and concurrent edit failures in both languag
 		["line_credentials", "lineCredentials"],
 		["line_liff", "lineLiff"],
 		["line_changed", "lineChanged"],
+		["line_disabled", "lineDisabled"],
+		["line_owner", "lineOwner"],
+		["line_menu_busy", "lineMenuBusy"],
+		["line_menu_replace", "lineMenuReplace"],
+		["line_menu_liff", "lineMenuLiff"],
+		["public_url_unset", "lineMenuUrl"],
+		["https_required", "lineMenuHttps"],
 	] as const) {
 		const error = new ApiError(
-			reason === "line_changed" ? "conflict" : "not_configured",
+			["line_changed", "line_menu_busy", "line_menu_replace"].includes(reason)
+				? "conflict"
+				: "not_configured",
 			diagnostic,
 			409,
 			{ reason },
 		);
 		for (const t of [zh, en]) expect(errorText(t, error)).toBe(t(`errors.${key}`));
+	}
+});
+it("shows the name and time for an uncertain LINE creation only with complete details", () => {
+	const fields = {
+		creationUncertain: true,
+		name: "My Network 2026-12-01",
+		createdAt: "2026-12-01T12:34:56.000Z",
+	};
+	const failure = (patch: object) =>
+		new ApiError("upstream_failed", diagnostic, 502, { ...fields, ...patch });
+	for (const t of [zh, en]) {
+		const message = errorText(t, failure({}));
+		expect(message).toContain(fields.name);
+		expect(message).toContain(fields.createdAt);
+		for (const patch of [{ creationUncertain: false }, { createdAt: null }, { name: null }])
+			expect(errorText(t, failure(patch))).toBe(t("errors.upstreamFailed"));
 	}
 });
