@@ -92,7 +92,11 @@ it("writes a valid empty selection and header-only downloads", async () => {
 
 it("honours a vCard script choice and defaults to the language for an unset preference", async () => {
 	await add(ouyang());
-	await writeSetting(ctx.db, at, "preferences", { language: "en", defaultRegion: "TW" });
+	await writeSetting(ctx.db, at, "preferences", {
+		showLocalNumbers: true,
+		language: "en",
+		defaultRegion: "TW",
+	});
 	const name = async (prefer?: string) => {
 		const query = vCardExportQuerySchema.parse({ prefer });
 		return parseVCards(await output({ format: "vcf", query }))[0]?.formattedName;
@@ -112,7 +116,11 @@ it("reports a portrait storage outage instead of silently omitting the photo", a
 
 it("round trips bilingual text through the native formats and leaves Google addresses verbatim", async () => {
 	const saved = await add(ouyang());
-	await writeSetting(ctx.db, at, "preferences", { language: "en", defaultRegion: "TW" });
+	await writeSetting(ctx.db, at, "preferences", {
+		showLocalNumbers: true,
+		language: "en",
+		defaultRegion: "TW",
+	});
 	const query = exportQuerySchema.parse({});
 	const csv = await output({ format: "csv", query });
 	expect(csv).toMatch(/^\uFEFFperson_id,name_local,/);
@@ -275,7 +283,11 @@ it("includes both local-date boundaries, only for active contacts, without inven
 });
 
 it("uses the English calendar name, reminder and name order", async () => {
-	await writeSetting(ctx.db, at, "preferences", { language: "en", defaultRegion: "TW" });
+	await writeSetting(ctx.db, at, "preferences", {
+		showLocalNumbers: true,
+		language: "en",
+		defaultRegion: "TW",
+	});
 	await add(person({ local: "王大明", latin: "David Wang" }, { nextFollowupDate: "2027-01-01" }));
 	const url = await createCalendarFeed(ctx, "https://calendar.example");
 	const ics = await calendarFeed(ctx, url.slice(-47, -4));

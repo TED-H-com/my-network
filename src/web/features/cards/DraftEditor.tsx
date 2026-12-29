@@ -23,12 +23,15 @@ import {
 	useConfirm,
 } from "../../ui/index.ts";
 import { MoreFields } from "../../ui/MoreFields.tsx";
+import { useNumberDisplay } from "../phone.ts";
 import { newRole, shiftMarks } from "./model.ts";
+import { usePreferences } from "./shared.tsx";
 
 type Modify = (draft: CardDraft) => void;
 function useDraftEdits(draft: CardDraft, onChange: (value: CardDraft) => void) {
 	const t = useT();
 	const confirm = useConfirm();
+	const display = useNumberDisplay(usePreferences());
 	function edit(modify: Modify) {
 		const next = structuredClone(draft);
 		modify(next);
@@ -56,7 +59,7 @@ function useDraftEdits(draft: CardDraft, onChange: (value: CardDraft) => void) {
 			/>
 		);
 	}
-	return { draft, edit, remove, t };
+	return { draft, edit, remove, t, display };
 }
 
 type DraftEdits = ReturnType<typeof useDraftEdits>;
@@ -91,7 +94,7 @@ function UncertainMark({
 }
 
 /** Build inline marks while rendering the fields so unmatched paths can be shown at the end. */
-function draftFields({ draft, edit, t, remove }: DraftEdits) {
+function draftFields({ draft, edit, t, remove, display }: DraftEdits) {
 	const marked = new Set<string>();
 	function marks(path: string) {
 		marked.add(path);
@@ -133,7 +136,13 @@ function draftFields({ draft, edit, t, remove }: DraftEdits) {
 			</div>
 		);
 	}
-	return { draft, edit, t, remove, marks, pair, marked };
+	function phoneHint(contact: ExtractedContact, value: string) {
+		const local = display(contact.kind, value);
+		return (
+			local !== value && <span title={value}>{t("cards.localNumber", { number: local })}</span>
+		);
+	}
+	return { draft, edit, t, remove, marks, pair, marked, phoneHint };
 }
 
 type DraftFields = ReturnType<typeof draftFields>;
@@ -175,6 +184,7 @@ function renderContact(
 				/>
 			) : (
 				<TextField
+					hint={fields.phoneHint(contact, contact.value)}
 					label={t("cards.value")}
 					maxLength={2000}
 					value={contact.value}
@@ -188,7 +198,7 @@ function renderContact(
 }
 
 function renderContactExtras(
-	{ draft, t, marks }: DraftFields,
+	{ draft, t, marks, phoneHint }: DraftFields,
 	contact: ExtractedContact,
 	base: string,
 	patch: (part: Partial<ExtractedContact>) => void,
@@ -211,6 +221,7 @@ function renderContactExtras(
 				draft.uncertain.some((mark) => mark.path === `${base}.valueLatin`)) && (
 				<TextArea
 					label={t("cards.addressLatin")}
+					hint={phoneHint(contact, contact.valueLatin)}
 					maxLength={2000}
 					value={contact.valueLatin}
 					onValueChange={(valueLatin) => patch({ valueLatin })}

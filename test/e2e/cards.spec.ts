@@ -673,7 +673,7 @@ test("offline first visit to Add card accepts a photo from the signed-in dashboa
 	});
 	await context.setOffline(true);
 	await (info.project.name === "phone"
-		? page.getByRole("link", { name: "新增名片", exact: true })
+		? page.getByRole("navigation").getByRole("link", { name: "新增名片", exact: true })
 		: page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true })
 	).click();
 	await captureFront(page);
@@ -880,4 +880,47 @@ test("reopening a draft keeps its organization through two merges and card match
 		await (await api.get(`/api${new URL(page.url()).pathname}`)).json(),
 	);
 	expect(saved.identities[0]?.organization?.id).toBe(last);
+});
+
+test("local phone hints leave the printed number in the card draft", async ({
+	page,
+	installation,
+}) => {
+	const { api } = installation;
+	const created = await api.post("/api/cards", {
+		multipart: {
+			front: { name: "original.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
+		},
+	});
+	expect(created.status()).toBe(201);
+	const path = `/cards/${(await created.json()).id}`;
+	const { draft } = cardDetailSchema.parse(await (await api.get(`/api${path}`)).json());
+	const number = "00886 912 345 678";
+	draft.sharedContacts.push({
+		kind: "mobile",
+		value: number,
+		label: "",
+		extension: "",
+		valueLatin: "",
+	});
+	expect((await api.put(`/api${path}/draft`, { data: { draft } })).ok()).toBeTruthy();
+	await page.goto(path);
+	const input = page.locator(`input[value="${number}"]`);
+	await expect(input).toBeVisible();
+	const hint = page.getByText("本地格式：0912 345 678");
+	await expect(page.getByText("本地格式", { exact: false })).toHaveCount(0);
+	await expect(input).toHaveAccessibleDescription("");
+	await page.goto("/settings?section=regionTitle");
+	await page.getByRole("switch", { name: "以本地格式顯示我所在地區的電話號碼" }).click();
+	await page
+		.getByRole("region", { name: "語言與地區" })
+		.getByRole("button", { name: "儲存" })
+		.click();
+	await expect(page.getByText("已儲存", { exact: true })).toBeVisible();
+	await page.goto(path);
+	await expect(hint).toBeVisible();
+	await expect(input).toHaveAccessibleDescription("本地格式：0912 345 678");
+	await expect(input).toHaveValue(number);
+	await expect(button(page, "儲存草稿")).toBeDisabled();
+	await layout(page);
 });
