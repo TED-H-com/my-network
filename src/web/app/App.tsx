@@ -16,6 +16,7 @@ import {
 } from "../ui/index.ts";
 import { AppShell } from "./AppShell.tsx";
 import { AuthGate } from "./AuthGate.tsx";
+import { NavigationGuardProvider } from "./NavigationGuard.tsx";
 import { usePageHeader } from "./PageHeader.tsx";
 import {
 	DESTINATIONS,
@@ -184,18 +185,20 @@ export function App({ queryClient }: AppProps) {
 	return (
 		<QueryClientProvider client={auth}>
 			<LanguageProvider>
-				<Router>
-					<AuthGate createOwner={() => queryClient ?? createDefaultQueryClient()}>
-						<ToastProvider>
-							<ConfirmProvider>
-								<ErrorBoundary>
-									<SwUpdateToastBridge />
-									<RoutedViewport />
-								</ErrorBoundary>
-							</ConfirmProvider>
-						</ToastProvider>
-					</AuthGate>
-				</Router>
+				<NavigationGuardProvider>
+					<Router>
+						<AuthGate createOwner={() => queryClient ?? createDefaultQueryClient()}>
+							<ToastProvider>
+								<ConfirmProvider>
+									<ErrorBoundary>
+										<SwUpdateToastBridge />
+										<RoutedViewport />
+									</ErrorBoundary>
+								</ConfirmProvider>
+							</ToastProvider>
+						</AuthGate>
+					</Router>
+				</NavigationGuardProvider>
 			</LanguageProvider>
 		</QueryClientProvider>
 	);
