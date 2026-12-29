@@ -40,6 +40,7 @@ import { collectQrFacts, hasQrFacts, type QrFacts } from "../extract/qr.ts";
 import { draftFromQr } from "../extract/read.ts";
 import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
 import { parseQrPayload } from "../qr/payload.ts";
+import { draftOf } from "./card-draft.ts";
 import { enqueuePrepare, enqueueRead, requestRead } from "./card-queue.ts";
 import { recordChange } from "./changelog.ts";
 import { findPersonCandidates, probeFromDraft, worthAsking } from "./dedupe.ts";
@@ -264,16 +265,7 @@ export async function loadCardRow(db: Queryable, id: string): Promise<CardTable>
 	return card;
 }
 
-/** The draft as stored; an empty draft when nothing is stored yet or it no longer parses. */
-export function draftOf(card: Pick<CardTable, "draft_json">): CardDraft {
-	if (card.draft_json === null) return emptyDraft();
-	try {
-		const parsed = cardDraftSchema.safeParse(JSON.parse(card.draft_json));
-		return parsed.success ? parsed.data : emptyDraft();
-	} catch {
-		return emptyDraft();
-	}
-}
+export { draftOf } from "./card-draft.ts";
 
 export function extractionOf(card: Pick<CardTable, "extraction_json">): CardExtraction | null {
 	if (card.extraction_json === null) return null;

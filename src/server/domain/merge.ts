@@ -2127,7 +2127,7 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 	for (const item of questions) {
 		const { card_id: cardId, person_id: personId } = item;
 		if (!cardId || !personId) continue;
-		const payload = reviewPayload(item, "title_history");
+		let payload = reviewPayload(item, "title_history");
 		if (
 			!transferred.has(payload.identityId) &&
 			!(payload.department && departments.has(payload.identityId)) &&
@@ -2152,15 +2152,18 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 					.execute()
 			: [];
 		const byId = new Map(titles.map((title) => [title.id, title]));
-		const retarget = (refs: typeof payload.added) =>
-			refs.flatMap((ref) => {
-				const title = byId.get(ref.id) ?? byId.get(copies.get(ref.id) ?? "");
-				return title
-					? [{ id: title.id, title: { local: title.title_local, latin: title.title_latin } }]
-					: [];
-			});
-		const added = retarget(payload.added);
-		const notOnCard = retarget(payload.notOnCard);
+		const target = (id: string) => byId.get(id) ?? byId.get(copies.get(id) ?? "");
+		// A correction to an added row must not become its printed wording.
+		const added = payload.added.flatMap((ref) => {
+			const title = target(ref.id);
+			return title ? [{ ...ref, id: title.id }] : [];
+		});
+		const notOnCard = payload.notOnCard.flatMap((ref) => {
+			const title = target(ref.id);
+			return title
+				? [{ id: title.id, title: { local: title.title_local, latin: title.title_latin } }]
+				: [];
+		});
 		if (!role || (!added.length && !notOnCard.length && !payload.department)) {
 			await closeReviewRow(tx, at, item, "dismissed", {
 				reason: "person_unmerge",
@@ -2185,7 +2188,8 @@ async function reconcileTitleHistory(tx: Tx, record: UndoRecord, changes: UndoCh
 			] as const) {
 				for (const ref of refs) if (!target.some((row) => row.id === ref.id)) target.push(ref);
 			}
-			payload.department ??= other.department;
+			// The surviving question still belongs to its own printed block.
+			payload = other;
 		}
 		if (payload.department)
 			payload.department.stored = { local: role.department_local, latin: role.department_latin };

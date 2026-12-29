@@ -295,8 +295,15 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 每個待確認項目（包括回答後回傳的 `item`）最外層都有 `revision`。這是伺服器依儲存的問題產生的版本字串，客戶端無須解析。重新整理時若問題相同，版本也不變。
 回答 `checked`、`assign_face`、`reject_face`、`accept_tags`、`title_history` 或略過非配對問題（`dismiss`）時，請在請求中原樣帶入畫面上該項目的 `revision`。重複聯絡人配對和 Google 問題各自沿用原有的核對方式。
-若伺服器取得寫入鎖後發現版本不同，會回傳 409 `conflict`，`error.details.reason` 為 `review_changed`，不會變更任何資料。請重新呼叫 `GET /api/review`，讓擁有者再次確認。
-省略 `revision` 時沿用原有行為，只核對處理請求期間問題是否有變更。
+若問題已不存在，或伺服器取得寫入鎖後發現版本不同，會回傳 409 `conflict`，`error.details.reason` 為 `review_changed`。請重新呼叫 `GET /api/review`，讓擁有者再次確認。
+
+尚未回答的 `title_history` 問題，其 `revision` 也涵蓋最新的比對內容。列出問題時和取得寫入鎖後，伺服器都會將名片上對應的資料與目前的組織、部門及職稱比對。畫面也會顯示這張名片的收件日期，以及同一身分連結的其他名片中最近的收件日期。若比對內容已變更，伺服器會拒絕回答，回傳相同的 409，不寫入任何資料。重新載入一次即可看到最新的比對內容和版本。
+
+帶入 `revision` 時，`card_is_newer` 會將 `notOnCard` 列出的職稱改為過去職稱，且只有在比對結果列出部門差異時才會採用名片上的部門。`card_is_older` 會將 `added` 列出的職稱改為過去職稱。兩邊的項目只要 `id` 是空字串，就僅供參考，回答後仍維持原狀。`keep_all` 不會變更聯絡人資料。結案的問題會保留回答時看到的比對內容。
+
+若聯絡人、身分或該身分與這張名片的連結已移除，清單會顯示原先儲存的問題。回答時，伺服器會將問題標為已略過，不會修改聯絡人。帶入 `revision` 時會回傳 409 `review_changed`。省略 `revision` 時會回傳已略過的項目，移除名片連結的情況也一樣。
+
+其他情況下，省略 `revision` 時沿用原有行為，只核對處理請求期間問題是否有變更。若找不到問題，會回傳 404 `not_found`。職稱問題會依儲存的比對內容套用回答。較晚送達的 `card_is_newer` 可能覆蓋後來修改的部門，也可能將改名後仍沿用原 ID 的職稱改為過去職稱。
 
 回答 `scope: "pair"` 的 `duplicate_person` 問題時，請在 `merge`、`different` 或 `dismiss` 的 `personIds` 欄位傳送 `payload.personIds` 中的兩個聯絡人 ID，順序不限。
 伺服器會先查出合併後保留的聯絡人，再核對兩個 ID，從舊版備份還原的問題也一樣。若配對的聯絡人已變更，伺服器會回傳 409 `conflict`，不會變更任何資料。請重新呼叫 `GET /api/review` 查看目前的配對。

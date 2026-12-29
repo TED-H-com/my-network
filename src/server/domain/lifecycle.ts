@@ -745,6 +745,7 @@ async function eraseKeeperSnapshots(
 
 function reviewCleaner(
 	erased: Set<string>,
+	cardIds: Set<string>,
 	references: Set<string>,
 	windows: Map<string, MergeWindow[]>,
 ) {
@@ -788,15 +789,24 @@ function reviewCleaner(
 		// keep the printed side and the decision after its role disappears.
 		if (lostRole && row.status === "open") return null;
 		const copied = copies.get(row.id)?.some(([, value]) => value === row.payload_json);
+		if (payload.blockIdentityId && references.has(payload.blockIdentityId))
+			delete payload.blockIdentityId;
+		// Kept cards go back to drafts. Their dates still belonged to the erased
+		// contact, even when the comparison was saved again during a merge.
+		if (lostRole || (payload.otherCardId ? cardIds.has(payload.otherCardId) : copied)) {
+			payload.otherCardsLatestDate = null;
+			delete payload.otherCardId;
+		}
 		if (lostRole || copied) {
 			if (lostRole) payload.identityId = "";
 			payload.organization = EMPTY_BILINGUAL;
-			payload.otherCardsLatestDate = null;
 			payload.notOnCard = [];
 			if (payload.department) payload.department.stored = EMPTY_BILINGUAL;
 		} else {
 			redactDepartment(payload, payload.revision ?? row.id);
-			payload.notOnCard = payload.notOnCard.filter(({ id }) => !references.has(id));
+			payload.notOnCard = payload.notOnCard.filter(
+				({ id, sourceId }) => !references.has(sourceId ?? id),
+			);
 		}
 		// The printed text came from the card. Its database id can belong to
 		// the erased role even when the card and answer belong to someone else.
@@ -873,7 +883,7 @@ async function eraseSharedReviews(
 	windows: Map<string, MergeWindow[]>,
 ) {
 	const rows = await db.selectFrom("review_item").selectAll().execute();
-	const clean = reviewCleaner(erased, references, windows);
+	const clean = reviewCleaner(erased, cardIds, references, windows);
 	let reread = false;
 	const removed = new Set<string>();
 	for (const row of rows) {

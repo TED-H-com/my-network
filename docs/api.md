@@ -305,8 +305,15 @@ still include Google questions.
 
 Each review item, including the `item` returned after an answer, has a top-level `revision`. The server derives this opaque string from the stored question. Refreshing an unchanged question preserves it.
 Copy the displayed item’s `revision` into the answer for `checked`, `assign_face`, `reject_face`, `accept_tags`, `title_history` or a non-pair `dismiss`. Duplicate pairs and Google questions keep their own checks.
-If the revision differs under the write lock, the server changes nothing and returns 409 `conflict` with `error.details.reason` set to `review_changed`. Reload `GET /api/review` and ask the owner to decide again.
-Omitting `revision` preserves the previous behavior. The server checks for changes during the request only.
+If the question is gone or its revision differs under the write lock, the server returns 409 `conflict` with `error.details.reason` set to `review_changed`. Reload `GET /api/review` and ask the owner to decide again.
+
+For an open `title_history` question, `revision` also covers the current comparison. The list and the locked answer compare the printed block with the current organization, department and titles. They show the received date of this card and the latest received date among other cards linked to the role. If the comparison has changed, the server refuses the answer with the same 409 and writes nothing. One reload shows the current comparison and its revision.
+
+With `revision`, `card_is_newer` marks the titles listed in `notOnCard` as past and uses the printed department only if the comparison shows a department difference. `card_is_older` marks the titles listed in `added` as past. An entry with an empty `id` on either side is shown for context and stays unchanged. `keep_all` leaves the contact unchanged. The closed item records the comparison shown.
+
+If the person, role or link between the role and this card is gone, the list shows the saved question. An answer dismisses it without editing the contact. With `revision` this returns 409 `review_changed`. Without `revision` it returns the dismissed item, including when the card link was removed.
+
+Otherwise, omitting `revision` keeps the original behavior. The server checks for changes to the question only during the request. A missing question returns 404 `not_found`. Title decisions use the stored payload. A delayed `card_is_newer` can replace a later department edit and mark a renamed title as past if it still has the stored ID.
 
 For a `duplicate_person` question with `scope: "pair"`, send both IDs from `payload.personIds` in `personIds` (either order) with `merge`, `different` or `dismiss`.
 The server follows merges before checking both IDs, including for questions from older backups. If the pair has changed, it returns 409 `conflict` and changes nothing. Reload `GET /api/review` to see the current pair.

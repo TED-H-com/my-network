@@ -12,7 +12,7 @@ import {
 	tagListSchema,
 } from "../../src/shared/api.ts";
 import { confirmResultSchema, emptyRelationship } from "../../src/shared/confirm.ts";
-import type { PersonEdit } from "../../src/shared/edit.ts";
+import { editFromDetail, type PersonEdit } from "../../src/shared/edit.ts";
 import { emptyDraft, emptyExtraction } from "../../src/shared/extraction.ts";
 import { organizationDetailSchema, personDetailSchema } from "../../src/shared/model.ts";
 import { cardContact, draftIdentity, draft as makeDraft } from "../helpers/drafts.ts";
@@ -802,6 +802,181 @@ test("card duplicates lead to confirmation and newer titles replace old ones", a
 	const titles = (await load(api, entry.id)).identities[0]?.titles;
 	expect(titles?.find((item) => item.title.local === "組長")?.isCurrent).toBe(false);
 	expect(titles?.find((item) => item.title.local === "部長")?.isCurrent).toBe(true);
+});
+
+async function confirmTitleQuestion(api: APIRequestContext, titles: string[]) {
+	const company = { local: "星河公司" };
+	const role = identity(company, [{ local: "組長" }], {
+		department: { local: "業務部", latin: "" },
+	});
+	const entry = await add(api, person({ local: "王小明" }, { identities: [role] }));
+	const [saved] = entry.identities;
+	if (!saved) throw new Error("Expected role");
+	const upload = await api.post("/api/cards", {
+		multipart: {
+			front: { name: "front.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
+		},
+	});
+	const card = cardSummarySchema.parse(await upload.json());
+	const printed = draftIdentity(
+		company,
+		titles.map((local) => ({ local })),
+		{
+			identityId: saved.id,
+			department: { local: "行銷部", latin: "" },
+		},
+	);
+	const confirmed = await api.post(`/api/cards/${card.id}/confirm`, {
+		data: {
+			draft: makeDraft(entry.name, [printed]),
+			relationship: emptyRelationship(),
+			personId: entry.id,
+			baseUpdatedAt: entry.updatedAt,
+			isSelf: false,
+			faceIds: [],
+		},
+	});
+	expect(confirmed.ok(), await confirmed.text()).toBe(true);
+	return entry;
+}
+
+test("Review refreshes the comparison after another tab edits a role and accepts the second answer", async ({
+	page,
+	context,
+	installation: { api },
+}) => {
+	const entry = await confirmTitleQuestion(api, ["部長"]);
+	// Only the refused answer can trigger a reload in this tab.
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/review?kind=title_history");
+	const article = page.getByRole("article");
+	const value = (text: string) => article.getByText(text, { exact: true });
+	await expect(value("組長")).toBeVisible();
+	await expect(value("業務部")).toBeVisible();
+
+	const other = await context.newPage();
+	await other.goto(`/people/${entry.id}/edit`);
+	await other.locator('input[value="業務部"]').fill("研究部");
+	await other.locator('input[value="組長"]').fill("總經理");
+	const saving = other.waitForResponse(
+		(res) => res.request().method() === "PUT" && res.url().endsWith(`/api/people/${entry.id}`),
+	);
+	await button(other, "儲存").click();
+	expect((await saving).status()).toBe(200);
+	await other.close();
+
+	const decide = async () => {
+		await button(page, "名片較新").click();
+		const pending = page.waitForResponse("**/api/review/*/answer");
+		await accept(page);
+		return pending;
+	};
+	await expect(value("組長")).toBeVisible();
+	const refused = await decide();
+	expect(refused.status()).toBe(409);
+	await expect(page.getByText("資料已有變更，請先核對最新版本再試。")).toBeVisible();
+	for (const text of ["研究部", "總經理", "行銷部", "部長"])
+		await expect(value(text)).toBeVisible();
+	await expect(value("組長")).toHaveCount(0);
+	await expect(value("業務部")).toHaveCount(0);
+	await layout(page);
+	const retried = await decide();
+	expect(retried.status()).toBe(200);
+	expect(retried.request().postDataJSON().revision).not.toBe(
+		refused.request().postDataJSON().revision,
+	);
+	await clear(page);
+	const after = (await load(api, entry.id)).identities[0];
+	expect(after?.department.local).toBe("行銷部");
+	expect(after?.titles.find((t) => t.title.local === "總經理")?.isCurrent).toBe(false);
+	expect(after?.titles.find((t) => t.title.local === "部長")?.isCurrent).toBe(true);
+});
+
+test("Review labels every unchanged title on both sides in both languages", async ({
+	page,
+	installation: { api },
+}) => {
+	const entry = await confirmTitleQuestion(api, ["部長", "經理"]);
+	const detail = await load(api, entry.id);
+	const edit = editFromDetail(detail);
+	const [role] = edit.identities;
+	if (!role) throw new Error("Expected confirmed role");
+	for (const row of role.titles) {
+		if (row.title.local === "部長") row.title.local = "主任";
+		if (row.title.local === "經理") row.title.local = "主管";
+	}
+	const saved = await api.put(`/api/people/${entry.id}`, {
+		data: { edit, baseUpdatedAt: detail.updatedAt },
+	});
+	expect(saved.ok(), await saved.text()).toBe(true);
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/review?kind=title_history");
+	const article = page.getByRole("article");
+	for (const note of ["回答後仍維持原狀。", "Your answer leaves this title unchanged."]) {
+		if (note.startsWith("Your")) {
+			await page.evaluate(() => localStorage.setItem("my-network.language", "en"));
+			await page.reload();
+		}
+		await expect(article.getByText(note, { exact: true })).toHaveCount(4);
+		for (const name of ["部長", "經理", "主任", "主管"]) {
+			const row = article.getByText(name, { exact: true }).locator("../..");
+			await expect(row.getByText(note, { exact: true })).toBeVisible();
+		}
+		await layout(page);
+	}
+	// The next comparison drops the first two rows. Reusing an empty key can
+	// leave the first protected row on screen after React reconciles the list.
+	const current = await load(api, entry.id);
+	const updated = editFromDetail(current);
+	for (const row of updated.identities[0]?.titles ?? []) {
+		if (row.title.local !== "主管") row.isCurrent = false;
+	}
+	const changed = await api.put(`/api/people/${entry.id}`, {
+		data: { edit: updated, baseUpdatedAt: current.updatedAt },
+	});
+	expect(changed.ok(), await changed.text()).toBe(true);
+	await button(page, "Card is newer").click();
+	const refused = page.waitForResponse("**/api/review/*/answer");
+	await accept(page, "Confirm");
+	expect((await refused).status()).toBe(409);
+	await expect(article.getByText("主任", { exact: true })).toHaveCount(0);
+	await expect(article.getByText("Your answer leaves this title unchanged.")).toHaveCount(3);
+	await button(page, "Card is newer").click();
+	await accept(page, "Confirm");
+	await expect(page.getByText("Nothing to review")).toBeVisible();
+	const after = (await load(api, entry.id)).identities[0];
+	expect(after?.titles.filter((row) => row.isCurrent).map((row) => row.title.local)).toEqual([
+		"主管",
+	]);
+});
+
+test("Review removes an erased tag question and keeps the conflict notice without events", async ({
+	page,
+	installation: { api, mock },
+}) => {
+	const entry = await add(
+		api,
+		person(
+			{ latin: "Ana Green" },
+			{
+				identities: [identity({ latin: "North Studio" }, [{ latin: "Engineer" }])],
+			},
+		),
+	);
+	mock.control.enqueue({ value: { tags: [{ name: "Ceramics", category: "industry" }] } });
+	expect((await api.post(`/api/people/${entry.id}/tag-suggestions`)).ok()).toBe(true);
+	await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+	await page.goto("/review");
+	await page.getByRole("checkbox", { name: "Ceramics" }).check();
+	expect((await api.delete(`/api/people/${entry.id}`, { data: { deleteCards: false } })).ok()).toBe(
+		true,
+	);
+	const pending = page.waitForResponse("**/api/review/*/answer");
+	await button(page, "加入勾選的標籤").click();
+	expect((await pending).status()).toBe(409);
+	await clear(page);
+	await expect(page.getByText("資料已有變更，請先核對最新版本再試。")).toBeVisible();
+	await expect(page.getByRole("checkbox", { name: "Ceramics" })).toHaveCount(0);
 });
 
 test("failed tag suggestions show the cause and can be cleared", async ({

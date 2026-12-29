@@ -214,7 +214,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   If you combine tags copied by two contact merges, undoing the earlier merge removes the combined tag from the keeper.
   Undo keeps tags you added back, renewed face rejections and your newer choice of profile. It removes only the note added by that merge. If you edited the combined note, undo leaves it intact and asks you to check it.
   Only older merges without copy tracking can trigger an uncertain origin notice. Undo removes identifiable copies of tags and face rejections and lists the ones it cannot identify.
-  Undo updates the stored department in open title questions. Questions about cards that stayed with the contact you kept stay with those cards.
+  Open title questions compare the printed card with the current role and show the latest card dates. Review labels titles that your answer leaves unchanged. If you unlink the card from the role, answering dismisses the question without editing the contact.
+  After undo, questions about cards that stayed with the contact you kept stay with those cards.
   Permanent deletion removes the contact’s edit and merge entries. The change log records the deletion with
   the contact ID, the number of cards and whether you deleted those cards.
   Deletion also clears the contact’s private data from shared merge history and **Review**, including answered questions, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
