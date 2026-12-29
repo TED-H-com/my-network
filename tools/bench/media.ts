@@ -154,6 +154,8 @@ export async function pipeline(bench: Bench) {
 					worker = createCardWork(runtime.ctx);
 					runtime.ctx.onClose(() => worker.stop());
 					try {
+						// The server starts OpenCV in its worker thread at startup (main.ts).
+						await runtime.ctx.imaging.warmUp();
 						await worker.start();
 						await worker.idle();
 					} catch (error) {
