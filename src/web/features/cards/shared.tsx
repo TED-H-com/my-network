@@ -19,10 +19,16 @@ function subscribe(listener: () => void) {
 export function useOnline() {
 	return useSyncExternalStore(subscribe, () => navigator.onLine);
 }
+const cardSettings = {
+	queryKey: [...queryKeys.settings, "card-provider"],
+	queryFn: cardsApi.settings,
+};
+export function usePreferences() {
+	return useQuery({ ...cardSettings, select: (settings) => settings.preferences }).data;
+}
 export function useProvider() {
 	return useQuery({
-		queryKey: [...queryKeys.settings, "card-provider"],
-		queryFn: cardsApi.settings,
+		...cardSettings,
 		select: (settings) => settings.ai.provider,
 	});
 }

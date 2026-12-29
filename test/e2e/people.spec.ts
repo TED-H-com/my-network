@@ -15,7 +15,7 @@ import { personDetailSchema, tagSchema } from "../../src/shared/model.ts";
 import { cardContact, draft, draftIdentity, relationship } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { insertLegacyTag } from "../helpers/legacy-tags.ts";
-import { identity, person, personWithTags, wangDaming } from "../helpers/people.ts";
+import { contact, identity, person, personWithTags, wangDaming } from "../helpers/people.ts";
 import { withSqliteWriter } from "../helpers/sqlite.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
 import { holdReply } from "./support/holdReply.ts";
@@ -1572,4 +1572,199 @@ test("AI search and tag suggestions explain the monthly quota", async ({ page, i
 	await expect(page.getByText(/本月 AI 額度已用完/)).toBeVisible();
 	expect(installation.mock.control.requests).toHaveLength(0);
 	await layout(page);
+});
+
+test("contact actions follow kind and status, copy printed values and keep keyboard focus", async ({
+	page,
+	context,
+	installation,
+}) => {
+	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+	const fax = "02-2345-6780";
+	const old = "0912-345-670";
+	const mobile = "+886 912 345 678";
+	const phone = "+886 2 2345 6789";
+	const edit = person(
+		{ latin: "Contact Test" },
+		{
+			identities: [
+				identity({ latin: "Test Switchboard" }, [], {
+					contacts: [contact("phone", phone, { extension: "042" })],
+				}),
+			],
+			contacts: [
+				contact("fax", fax, { label: "Studio" }),
+				contact("mobile", old, { status: "retired", label: "Old SIM" }),
+				contact("mobile", mobile),
+				contact("email", "retired@example.test", { status: "retired" }),
+				contact("website", "javascript:alert(42)"),
+				contact("email", "data:text/plain,123"),
+				contact("address", "file:///123"),
+				contact("website", "http://example.test"),
+			],
+		},
+	);
+	const { api } = installation;
+	const created = await api.post("/api/people", { data: { baseUpdatedAt: null, edit } });
+	expect(created.status()).toBe(201);
+	const saved = personDetailSchema.parse(await created.json());
+	const path = `/people/${saved.id}`;
+	const svg = async () =>
+		(await api.get(`/api${path}/identities/${saved.identities[0]?.id}/card.svg`)).text();
+	const preview = await svg();
+	expect(preview).toContain("<svg");
+	const vcard = async () => (await api.get(`/api${path}/contact.vcf`)).text();
+	const before = await vcard();
+	expect(before).toContain("BEGIN:VCARD");
+	await page.goto(path);
+	const row = (value: string) => page.locator("dd").filter({ hasText: value });
+	const action = (value: string, name: string) =>
+		row(value).getByRole("link", { name, exact: true });
+	const copy = async (value: string) => {
+		const control = button(row(value), "Copy");
+		await expect(control).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(value);
+		await expect(control).toBeFocused();
+	};
+	await expect(page.locator("dt").filter({ hasText: "Fax Studio" })).toBeVisible();
+	await expect(page.locator("dt").filter({ hasText: "Old SIM" })).toContainText("No longer used");
+	for (const value of [
+		fax,
+		old,
+		"retired@example.test",
+		"javascript:alert(42)",
+		"data:text/plain,123",
+	]) {
+		await expect(row(value)).toBeVisible();
+		await expect(row(value).getByRole("link")).toHaveCount(0);
+	}
+	await expect(row("file:///123").getByRole("link")).toHaveAttribute(
+		"href",
+		"https://www.google.com/maps/search/?api=1&query=file%3A%2F%2F%2F123",
+	);
+	await expect(page.getByRole("link", { name: "http://example.test" })).toHaveAttribute(
+		"href",
+		"http://example.test",
+	);
+	await expect(row(phone).getByText("Extension 042", { exact: true })).toHaveCount(1);
+	await expect(row(mobile).getByText(mobile, { exact: true })).not.toHaveAttribute("title");
+	const call = action(phone, "Call");
+	const pause = action(phone, "Call, then dial extension 042 after a pause");
+	await expect(call).toHaveAttribute("href", "tel:+886223456789;ext=042");
+	await expect(pause).toHaveAttribute("href", "tel:+886223456789,042");
+	await expect(row(phone).getByRole("link")).toHaveCount(2);
+	await call.focus();
+	await page.keyboard.press("Tab");
+	await expect(pause).toBeFocused();
+	await page.keyboard.press("Tab");
+	await copy(phone);
+	await expect(page.getByRole("status").filter({ hasText: "Copied" }).first()).toBeVisible();
+	await button(row(fax), "Copy").focus();
+	await copy(fax);
+	await page.keyboard.press("Tab");
+	await copy(old);
+	await page.keyboard.press("Tab");
+	await expect(action(mobile, "Call")).toBeFocused();
+	await expect(action(mobile, "Call")).toHaveAttribute("href", "tel:+886912345678");
+	await page.keyboard.press("Tab");
+	await expect(action(mobile, "Message")).toBeFocused();
+	await expect(action(mobile, "Message")).toHaveAttribute("href", "sms:+886912345678");
+	await page.keyboard.press("Tab");
+	await copy(mobile);
+	await page.keyboard.press("Tab");
+	await copy("retired@example.test");
+	await layout(page);
+
+	await page.goto("/settings?section=regionTitle");
+	const toggle = page.getByRole("switch", {
+		name: "Show phone numbers of my region in local form",
+	});
+	await expect(toggle).not.toBeChecked();
+	await toggle.press("Space");
+	await expect(toggle).toBeChecked();
+	await button(page.getByRole("region", { name: "Language & region" }), "Save").click();
+	await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+	await page.reload();
+	await expect(toggle).toBeChecked();
+	await layout(page);
+	await page.goto(path);
+	const local = "0912 345 678";
+	await expect(row(local).getByText(local, { exact: true })).toHaveAttribute("title", mobile);
+	await expect(action(local, "Call")).toHaveAttribute("href", "tel:+886912345678");
+	await expect(action(local, "Message")).toHaveAttribute("href", "sms:+886912345678");
+	await expect(row("02 2345 6789").getByRole("link").last()).toHaveAttribute(
+		"href",
+		"tel:+886223456789,042",
+	);
+	await button(row(local), "Copy").click();
+	await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(mobile);
+	await expect(row(fax)).toBeVisible();
+	await expect(row(old)).toBeVisible();
+	expect(await vcard()).toBe(before);
+	expect(await svg()).toBe(preview);
+	await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+	await button(row(local), "Copy").press("Enter");
+	await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe(mobile);
+	await expect(page.getByText(/Copy the selected text manually/).first()).toBeVisible();
+	await page.keyboard.press("Tab");
+	await expect(row(local)).toBeVisible();
+	await button(page, "Edit contact").click();
+	await expect(page.locator(`input[value="${mobile}"]`)).toBeVisible();
+	await expect(page.locator(`input[value="${phone}"]`)).toBeVisible();
+	await expect(page.locator('input[value="042"]')).toBeVisible();
+	expect(installation.mock.control.requests).toHaveLength(0);
+});
+
+test.describe("the number formatter is fetched on demand", () => {
+	// A service worker would answer the page's requests for script files out of this test's reach.
+	test.use({ serviceWorkers: "block" });
+
+	test("numbers stay as printed while local display is off or its formatter cannot be fetched", async ({
+		page,
+		installation,
+	}) => {
+		await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+		const { api } = installation;
+		const mobile = "+886 912 345 678";
+		const created = await api.post("/api/people", {
+			data: {
+				baseUpdatedAt: null,
+				edit: person({ latin: "Printed Number" }, { contacts: [contact("mobile", mobile)] }),
+			},
+		});
+		expect(created.status()).toBe(201);
+		const path = `/people/${personDetailSchema.parse(await created.json()).id}`;
+		const fetched: string[] = [];
+		let refuse = true;
+		await page.route(/\/assets\/phone-format-[^/]*\.js$/, (route) => {
+			fetched.push(route.request().url());
+			return refuse ? route.abort() : route.continue();
+		});
+		const printed = page.locator("dd").filter({ hasText: mobile });
+		const call = (row: typeof printed) => row.getByRole("link", { name: "Call", exact: true });
+
+		await page.goto(path);
+		await expect(call(printed)).toHaveAttribute("href", "tel:+886912345678");
+		await page.waitForLoadState("networkidle");
+		expect(fetched).toEqual([]);
+
+		const preferences = { language: "en", defaultRegion: "TW", showLocalNumbers: true };
+		expect(
+			(await api.put("/api/settings/preferences", { data: { ...preferences, base: null } })).ok(),
+		).toBeTruthy();
+		await page.reload();
+		await expect.poll(() => fetched.length).toBe(1);
+		await page.waitForLoadState("networkidle");
+		await expect(printed.getByText(mobile, { exact: true })).toBeVisible();
+		await expect(call(printed)).toHaveAttribute("href", "tel:+886912345678");
+
+		refuse = false;
+		await page.reload();
+		const local = page.locator("dd").filter({ hasText: "0912 345 678" });
+		await expect(local.getByText("0912 345 678", { exact: true })).toHaveAttribute("title", mobile);
+		await expect(call(local)).toHaveAttribute("href", "tel:+886912345678");
+		expect(fetched).toHaveLength(2);
+	});
 });

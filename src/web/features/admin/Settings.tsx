@@ -43,6 +43,7 @@ import {
 	SegmentedControl,
 	Select,
 	Skeleton,
+	Switch,
 	TextField,
 	useConfirm,
 } from "../../ui/index.ts";
@@ -111,7 +112,7 @@ function PreferencesForm({
 	const editor = useSettingEditor({
 		section: "preferences",
 		snapshot: preferences,
-		fields: { language: preferences.language, defaultRegion: String(preferences.defaultRegion) },
+		fields: { ...preferences, defaultRegion: String(preferences.defaultRegion) },
 		reason: "preferences_changed",
 		schema: preferencesInputSchema,
 		send: admin.preferences,
@@ -146,6 +147,16 @@ function PreferencesForm({
 					onValueChange={(code) => change({ defaultRegion: code.toUpperCase() })}
 				/>
 			</div>
+			<Switch
+				label={t("admin.showLocalNumbers")}
+				checked={value.showLocalNumbers}
+				disabled={isPending}
+				description={hint(
+					"showLocalNumbers",
+					t(preferences.showLocalNumbers ? "admin.on" : "admin.off"),
+				)}
+				onCheckedChange={(showLocalNumbers) => change({ showLocalNumbers })}
+			/>
 			<Failure
 				error={editor.error}
 				reload={() => {

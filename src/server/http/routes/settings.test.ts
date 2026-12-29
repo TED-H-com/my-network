@@ -223,16 +223,21 @@ describe("settings over HTTP", () => {
 
 	it("shows defaults, saves preferences and accepts equal thresholds", async () => {
 		expect(await get()).toMatchObject({
-			preferences: { defaultRegion: "TW", language: "zh-TW" },
+			preferences: { defaultRegion: "TW", language: "zh-TW", showLocalNumbers: false },
 			ai: { provider: null, hasApiKey: false },
 			face: { suggestThreshold: 0.363, strongThreshold: 0.5 },
 			faceModels: { mode: "manual", state: "missing" },
 		});
-		const preferences = { defaultRegion: "US", language: "en" };
+		const legacy = { defaultRegion: "US", language: "en" };
+		expect(await (await put("preferences", { ...legacy, base: null })).json()).toEqual({
+			...legacy,
+			showLocalNumbers: false,
+		});
+		const preferences = { ...legacy, showLocalNumbers: true };
 		const face = { suggestThreshold: 0.6, strongThreshold: 0.6 };
 		expect(
 			preferencesSchema.parse(
-				await (await put("preferences", { ...preferences, base: null })).json(),
+				await (await put("preferences", { ...preferences, base: legacy })).json(),
 			),
 		).toEqual(preferences);
 		expect(
@@ -246,6 +251,7 @@ describe("settings over HTTP", () => {
 		for (const [section, body] of [
 			["preferences", { defaultRegion: "XX", language: "en" }],
 			["preferences", { language: "de", defaultRegion: "US" }],
+			["preferences", { language: "en", defaultRegion: "US", showLocalNumbers: "yes" }],
 			["ai", { ...ai(), baseUrl: "file:///tmp" }],
 			["ai", { ...ai(), provider: "unknown" }],
 			["face", { suggestThreshold: 0.7, strongThreshold: 0.6 }],

@@ -74,7 +74,11 @@ it("downloads, verifies without changing anything and restores an address book i
 	const saved = await savePerson(ctx, null, { edit: ouyang(), baseUpdatedAt: null }, "owner");
 	await insertPhoto(ctx, { personId: saved.id, shade: 45 });
 	const card = await createCard(ctx, { front: await renderTestCard() });
-	await writeSetting(ctx.db, at, "preferences", { language: "en", defaultRegion: "US" });
+	await writeSetting(ctx.db, at, "preferences", {
+		showLocalNumbers: true,
+		language: "en",
+		defaultRegion: "US",
+	});
 	await saveAiSettings(ctx, { provider: "openai", model: "demo", apiKey: "source", baseUrl: null });
 	const auth = await target.ctx.db.selectFrom("auth_secret").selectAll().execute();
 	const response = await client.request("/api/backup?photos=1");
@@ -118,7 +122,11 @@ it("downloads, verifies without changing anything and restores an address book i
 	expect(await getPerson(db, saved.id)).toEqual(await getPerson(ctx.db, saved.id));
 	expect(await getCard(db, card.id)).toEqual(await getCard(ctx.db, card.id));
 	expect(await listTags(db)).toEqual(await listTags(ctx.db));
-	expect(await readSetting(db, "preferences")).toEqual(await readSetting(ctx.db, "preferences"));
+	expect(await readSetting(db, "preferences")).toEqual({
+		language: "en",
+		defaultRegion: "US",
+		showLocalNumbers: true,
+	});
 	expect(await readSetting(db, "ai")).toMatchObject({ model: "demo", apiKeyEncrypted: null });
 	expect(await db.selectFrom("auth_secret").selectAll().execute()).toEqual(auth);
 	for await (const key of ctx.blobs.list())
@@ -429,7 +437,11 @@ it("refuses uploads before reading the body and preserves unrelated people, sett
 	const bytes = await (await client.request("/api/backup")).arrayBuffer();
 	const { ctx } = target;
 	const saved = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
-	await writeSetting(ctx.db, at, "preferences", { language: "en", defaultRegion: "CA" });
+	await writeSetting(ctx.db, at, "preferences", {
+		showLocalNumbers: true,
+		language: "en",
+		defaultRegion: "CA",
+	});
 	await createTag(ctx, { category: "custom", name: "Local only" }, "owner");
 	const local = await getPerson(ctx.db, saved.id);
 	const settings = await ctx.db.selectFrom("setting").selectAll().orderBy("key").execute();

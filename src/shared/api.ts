@@ -929,6 +929,7 @@ export const preferencesSchema = z.object({
 		.refine(isSupportedCountry, "must be an ISO 3166-1 alpha-2 country code")
 		.default("TW"),
 	language: z.enum(UI_LANGUAGES).default("zh-TW"),
+	showLocalNumbers: z.boolean().default(false),
 });
 export type Preferences = z.infer<typeof preferencesSchema>;
 
@@ -1030,6 +1031,7 @@ export function sameAiServer(saved: AiServer, next: AiServer): boolean {
 export const preferencesInputSchema = z.strictObject({
 	defaultRegion: preferencesSchema.shape.defaultRegion.removeDefault(),
 	language: preferencesSchema.shape.language.removeDefault(),
+	showLocalNumbers: preferencesSchema.shape.showLocalNumbers,
 });
 export const preferencesPutSchema = preferencesInputSchema.extend({
 	base: preferencesInputSchema.nullable(),
@@ -1333,10 +1335,12 @@ export const importPreviewSchema = z.object({
 			position: importPosition,
 			summary: z.object({
 				name: bilingualSchema,
+				tags: z.array(z.string()).optional(),
 				roles: z.array(
 					z.object({
 						organizationMatch: organizationSummarySchema.pick({ id: true, name: true }).optional(),
 						organization: bilingualSchema,
+						department: bilingualSchema.optional(),
 						title: bilingualSchema,
 						isCurrent: z.boolean(),
 					}),

@@ -14,6 +14,7 @@ import type {
 	Tag,
 	Title,
 } from "../../shared/model.ts";
+import { isTaxId } from "../../shared/tax-id.ts";
 import type {
 	CardIdentityTable,
 	ContactPointTable,
@@ -651,7 +652,11 @@ export function personSearchText(
 	for (const card of cards) {
 		if (card.draft_json === null) continue;
 		const draft = cardDraftSchema.safeParse(JSON.parse(card.draft_json));
-		if (draft.success) for (const line of draft.data.otherText) pieces.push(line);
+		if (draft.success) {
+			for (const line of draft.data.otherText) pieces.push(line);
+			for (const role of draft.data.identities)
+				for (const contact of role.contacts) if (isTaxId(contact)) pieces.push(contact.value);
+		}
 	}
 
 	return [...new Set(pieces.map(matchKey).filter((piece) => piece !== ""))].join("\n");

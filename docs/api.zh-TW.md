@@ -365,6 +365,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 - 兩種請求都用 multipart 傳非空的 `file`，可另傳 `encoding`（`utf-8`、`big5`、`gb18030`、`shift_jis`、`euc-kr`、`utf-16le`、`utf-16be`）。聯絡人超過 20,000 位時，預覽會回傳 413。
 - 未指定編碼時，伺服器先檢查位元組順序記號，再嘗試 UTF-8，失敗時改用 Big5。預覽回傳 `encoding`、`format`、`unmappedColumns`、`contacts` 和 `fileSha256`。
+- 每位聯絡人的 `summary.tags` 依來源順序列出標籤名稱，`summary.roles` 中的每個身分都有雙語部門欄位 `department`，內含 `local` 和 `latin`。舊版本儲存的 Google 預覽可能沒有這兩個欄位。
 - 套用時請原樣傳回 `fileSha256`，並使用相同的檔案和編碼。若與預覽不符，即使聯絡人超過 20,000 位，也會回傳 409。上傳大小仍有限制。請將最多 20,000 筆決定的陣列轉成 JSON 字串填入 `decisions`。
 - 每筆決定須有不重複的正整數 `position` 和 `action`（`skip`、`new` 或 `merge`）。未指定的項次會略過。合併須加上 `personId`。
 - `new` 和 `merge` 可另傳 `organizationIds?`，按預覽中的身分順序排列（最多 100 個 ID，填 `null` 表示依名稱比對）。報告含 `created`、`merged`、`skipped`、`failed` 和選填的 `notices`。
@@ -481,7 +482,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 請將所有欄位的新值和 `base` 放在請求最外層。`base` 須包含擁有者當時看到的原值。請從 `GET /api/settings` 取出下列欄位，
 Google 聯絡人則從 `GET /api/google/status` 取得。
 
-- `PUT /api/settings/preferences` 的 `base` 為 `preferences` 中的 `language`、`defaultRegion`。衝突原因為 `preferences_changed`。
+- `PUT /api/settings/preferences` 的 `base` 為 `preferences` 中的 `language`、`defaultRegion`、`showLocalNumbers`。衝突原因為 `preferences_changed`。
 - `PUT /api/settings/ai` 的 `base` 僅含 `ai` 中的 `provider`、`model`、`baseUrl`。衝突原因為 `ai_changed`。
 - `PUT /api/settings/face` 的 `base` 為 `face` 中的 `suggestThreshold`、`strongThreshold`，套用建議值時也須提供。衝突原因為 `face_changed`。
 - `PUT /api/google/options` 的 `base` 為 `options` 中的 `tagIds`（選取所有使用中的聯絡人時為 `null`，否則為非空的標籤 ID 陣列）及 `daily`。衝突原因為 `google_options_changed`。
@@ -517,7 +518,7 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 |---|---|---|---|
 | GET | `/api/settings` | read | 取得偏好設定、AI 設定、可選模型與人臉辨識設定及狀態。 |
 | GET | `/api/settings/storage` | read | 查詢資料庫與檔案位置、使用量、可用空間及上傳限制。 |
-| PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言與電話號碼的預設地區。 |
+| PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言、預設電話地區和電話號碼顯示格式。 |
 | GET | `/api/settings/ai/usage` | read | 查詢每月各用途與模型的 AI 用量、額度及近期總數。 |
 | PUT | `/api/settings/ai/limits` | owner | 設定每月 AI 呼叫次數與 token 用量上限及警示門檻。 |
 | PUT | `/api/settings/ai` | owner | 儲存 AI 供應商、模型、伺服器網址與金鑰設定。 |
@@ -533,7 +534,7 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 
 **請求**
 
-- 偏好設定須傳 `language`（`zh-TW` 或 `en`）及 `defaultRegion`（支援的兩碼國家代碼）。人臉設定須符合 `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`。兩種 PUT 都須傳 `base`。
+- 偏好設定須傳 `language`（`zh-TW` 或 `en`）及 `defaultRegion`（支援的兩碼國家代碼）。布林值 `showLocalNumbers` 控制是否以本地格式顯示該地區的有效國際號碼，儲存的偏好設定、請求或 `base` 省略此欄時預設為 `false`。人臉設定須符合 `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`。兩種 PUT 都須傳 `base`。
 - GET `ai/usage` 只接受 `month?`（`YYYY-MM`，預設當月）。`months` 包含截至該月的 12 個月。PUT `ai/limits` 傳 `monthlyCalls`、`monthlyTokens`、`warningPercent` 及 `base`。
 - PUT `ai` 須傳 `provider`（gemini、anthropic、openai、openai-compatible 或 null）、`model`（去除頭尾空白後最多 200 個字元）、`baseUrl`（HTTP 或 HTTPS 網址、空字串或 null）、`apiKey`（最多 500 個字元或 null）及 `base`。
 - `base` 不可含 `apiKey`、`hasApiKey` 或 `fromEnvironment`。只變更金鑰時，比對無法察覺。判斷能否沿用金鑰時，會忽略通訊協定及主機名稱的大小寫與結尾斜線，路徑則區分大小寫。

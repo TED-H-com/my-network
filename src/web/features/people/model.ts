@@ -12,6 +12,7 @@ import {
 	type TitleEdit,
 } from "../../../shared/edit.ts";
 import type { Contact, PersonCard, PersonDetail, Tag } from "../../../shared/model.ts";
+import { splitExtension } from "../../../shared/phone.ts";
 import { PHONE_KINDS, type UiLanguage } from "../../../shared/vocab.ts";
 import { formatDate, type TranslateFn } from "../../i18n/index.tsx";
 
@@ -195,31 +196,84 @@ const networks = {
 	line: "line.me/ti/p/~",
 	whatsapp: "wa.me/",
 };
-export function contactLink(contact: Contact, value: string) {
-	const { kind, normalized, extension } = contact;
+
+interface ContactActions {
+	href: string;
+	pause?: string;
+	message?: string;
+}
+
+/**
+ * What to dial for a number without a valid comparison key: its digits behind a printed leading "+".
+ * Text with anything else in it (letters, "/", "*", "#") is left for the owner to dial by hand.
+ */
+function printedNumber(value: string) {
+	const { number } = splitExtension(value.normalize("NFKC").replace(/^\s*tel:/i, ""));
+	const digits = number.replace(/\D/g, "");
+	if (!digits || !/^\+?[\d\s().\p{Pd}]+$/u.test(number)) return "";
+	return number.startsWith("+") ? `+${digits}` : digits;
+}
+
+function phoneActions(
+	{ kind, normalized, extension }: Contact,
+	value: string,
+): ContactActions | null {
+	// Only a valid number has a +E.164 comparison key. Any other is dialed as printed, without an
+	// extension that is written inside it.
+	const target = /^\+[1-9]\d{1,14}$/.test(normalized) ? normalized : printedNumber(value);
+	if (!target) return null;
+	const actions: ContactActions = { href: `tel:${target}` };
+	const digits = extension.normalize("NFKC").trim();
+	if (/^\d+$/.test(digits)) {
+		actions.href += `;ext=${digits}`;
+		actions.pause = `tel:${target},${digits}`;
+	}
+	if (kind === "mobile") actions.message = `sms:${target}`;
+	return actions;
+}
+
+function parses(href: string) {
+	// Safari 16 has no URL.canParse.
+	try {
+		return Boolean(new URL(href));
+	} catch {
+		return false;
+	}
+}
+
+export function contactActions(contact: Contact, value: string): ContactActions | null {
+	const { kind, normalized, status } = contact;
+	if (status === "retired" || kind === "fax" || kind === "other") return null;
+	// A number to dial is digits behind a fixed prefix, and a map search is the encoded text behind a
+	// fixed address, so neither can become anything else whatever the text says.
+	if (PHONE_KINDS.includes(kind)) return phoneActions(contact, value);
 	if (kind === "address")
-		return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(value)}`;
+		return { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(value)}` };
+
+	// Text that names another scheme is not wrapped into a mail, web or profile link. A bare domain
+	// with a numeric port is still a web address.
+	const scheme = /^([a-z][a-z\d+.-]*):/i
+		.exec(value.trimStart().replace(/[\t\n\r]/g, ""))?.[1]
+		?.toLowerCase();
 	if (kind === "email") {
-		const email = normalized || value;
+		if (scheme && scheme !== "mailto") return null;
+		const email = normalized || value.replace(/^mailto:/i, "");
 		const separator = email.lastIndexOf("@");
-		if (separator === -1) return `mailto:${encodeURIComponent(email)}`;
+		if (separator === -1) return { href: `mailto:${encodeURIComponent(email)}` };
 		const local = encodeURIComponent(email.slice(0, separator));
 		const domain = encodeURIComponent(email.slice(separator + 1));
-		return `mailto:${local}@${domain}`;
+		return { href: `mailto:${local}@${domain}` };
 	}
-	if (PHONE_KINDS.includes(kind))
-		return `tel:${(normalized || value).replace(/[^+\d*#]/g, "").replaceAll("#", "%23")}${extension ? `;ext=${encodeURIComponent(extension)}` : ""}`;
-	if (kind === "other") return null;
-	if (/^https?:\/\//i.test(value)) return value;
-	if (
-		/^[\w.-]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(value) ||
-		(kind === "website" && !/^[a-z]+:/i.test(value))
-	)
-		return `https://${value}`;
+	const explicit = /^https?:\/\//i.test(value);
+	if (scheme && !explicit && !/^[\w.-]+\.[a-z]{2,}:\d+(?:[/?#]|$)/i.test(value)) return null;
+	if (explicit || kind === "website" || /^[\w.-]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(value)) {
+		const href = explicit ? value : `https://${value}`;
+		return parses(href) ? { href } : null;
+	}
 	if (kind in networks) {
 		const prefix = networks[kind as keyof typeof networks];
 		const handle = kind === "whatsapp" ? value.replace(/\D/g, "") : value.replace(/^@/, "");
-		if (handle) return `https://${prefix}${encodeURIComponent(handle)}`;
+		if (handle) return { href: `https://${prefix}${encodeURIComponent(handle)}` };
 	}
 	return null;
 }

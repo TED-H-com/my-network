@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import type { DraftIdentity, ExtractedContact } from "../../shared/extraction.ts";
+import { isTaxId, TAX_ID_LABEL, taxIdContact, taxIdDigits } from "../../shared/tax-id.ts";
 import type { ContactKind } from "../../shared/vocab.ts";
 import { decodeUriPart } from "../export/content-line.ts";
 import { EXPORT_LABELS } from "../export/labels.ts";
@@ -19,7 +20,14 @@ import {
 	newContact,
 	structuredName,
 } from "./draft.ts";
-import { alternatives, readPeriod, readRoles, roleNames, variant } from "./roles.ts";
+import {
+	alternatives,
+	readEnglishRole,
+	readPeriod,
+	readRoles,
+	roleNames,
+	variant,
+} from "./roles.ts";
 import { nativeTags, pointState, restoreTitles } from "./transfer.ts";
 import type { ImportedContact, ImportedRole } from "./types.ts";
 
@@ -175,6 +183,7 @@ function addresses({ card, labels, own, metadata }: CardFields, contact: Importe
 function details(fields: CardFields, contact: ImportedContact) {
 	const { card, detailOrder } = fields;
 	const grouped = readRoles(fields, contact);
+	readEnglishRole(fields, contact);
 	const formatted = addresses(fields, contact);
 	const roles = contact.draft.identities;
 	// The address-book export has no groups. There, a further role's details carry the role's name
@@ -202,7 +211,7 @@ function details(fields: CardFields, contact: ImportedContact) {
 		return work || roles.length === 1 ? main : undefined;
 	}
 	let pointIndex = 0;
-	function place(entry: Entry, value: ExtractedContact) {
+	function place(entry: Entry, value: ExtractedContact, owner?: DraftIdentity) {
 		if (fields.metadata) {
 			const correction = fields.metadata.points[pointIndex++];
 			value.label = correction?.label ?? entry.label;
@@ -226,13 +235,15 @@ function details(fields: CardFields, contact: ImportedContact) {
 			/^personal\d+$/.test(group) ||
 			entry.types.some((t) => /^home$/i.test(t)) ||
 			entry.label === "_$!<Home>!$_";
-		const role = grouped.get(group) ?? (addressBook ? holder(entry, value, home) : undefined);
+		const role =
+			owner ?? grouped.get(group) ?? (addressBook ? holder(entry, value, home) : undefined);
 		if (role) role.contacts.push(value);
 		else if (addressBook) contact.draft.sharedContacts.push(value);
 		else addDetail(contact, value, home);
 		return true;
 	}
-	let tel = 0,
+	let tax = 0,
+		tel = 0,
 		email = 0,
 		url = 0,
 		adr = 0,
@@ -241,7 +252,16 @@ function details(fields: CardFields, contact: ImportedContact) {
 	for (const key of detailOrder) {
 		const previous = before;
 		before = undefined;
-		if (key === "TEL") {
+		if (key === "X-TAX-ID") {
+			const entry = card.taxIds[tax++];
+			if (!entry?.value) continue;
+			const digits = taxIdDigits(entry.value);
+			const only = roles.length === 1 ? roles[0] : undefined;
+			if (only && digits) place({ ...entry, label: TAX_ID_LABEL }, taxIdContact(digits), only);
+			// The address-book export also wrote the number into the note, where it stays.
+			else if (!addressBook)
+				contact.extras.push({ label: entry.label || "Tax id", value: entry.value });
+		} else if (key === "TEL") {
 			const entry = card.phones[tel++];
 			if (!entry) continue;
 			const kind = entry.types.some((t) => /^fax$/i.test(t))
@@ -250,11 +270,12 @@ function details(fields: CardFields, contact: ImportedContact) {
 					? "mobile"
 					: "phone";
 			const value = entry.params["X-PRINTED"] ?? entry.value;
+			const name = fields.metadata ? entry.label : label(entry);
 			place(
 				entry,
-				fields.metadata
-					? { kind, value, valueLatin: "", label: entry.label, extension: entry.extension }
-					: detail(kind, value, label(entry), entry.extension),
+				fields.metadata || entry.literal
+					? { kind, value, valueLatin: "", label: name, extension: entry.extension }
+					: detail(kind, value, name, entry.extension),
 			);
 		} else if (key === "EMAIL" || key === "URL") {
 			const entry = key === "EMAIL" ? card.emails[email++] : card.urls[url++];
@@ -371,8 +392,9 @@ function readFact(contact: ImportedContact, line: string): Fact | null {
 
 /**
  * Takes back out of the note what this product's exports wrote into it: each number that has an
- * extension, the dates of the relationship, and each role's period and remark where the complete
- * form put them. Left there, the next export would write every one of them a second time.
+ * extension, the tax ID that is back on its role, the dates of the relationship, and each role's
+ * period and remark where the complete form put them. Left there, the next export would write every
+ * one of them a second time.
  */
 function ownerNote(fields: CardFields, contact: ImportedContact) {
 	const asides = new Set<string>();
@@ -381,6 +403,8 @@ function ownerNote(fields: CardFields, contact: ImportedContact) {
 		for (const labels of Object.values(EXPORT_LABELS))
 			asides.add(`${phone.value} ${labels.extension} ${phone.extension}`);
 	}
+	for (const role of contact.draft.identities)
+		for (const { value } of role.contacts.filter(isTaxId)) asides.add(`${TAX_ID_LABEL}: ${value}`);
 	const paragraphs: string[] = [];
 	for (const paragraph of contact.note.split("\n\n")) {
 		const lines = paragraph.split("\n").filter((line) => !asides.has(line));
@@ -433,7 +457,6 @@ export function readCards(text: string, accept: (contact: ImportedContact) => vo
 		if (!fields) continue;
 		const contact = newContact(position);
 		contact.skipped = fields.skipped;
-		contact.extras = fields.extras;
 		if (fields.metadata) {
 			contact.tags = fields.card.categories.map((name, i) => fields.metadata?.tags?.[i] ?? name);
 			nativeTags(contact, fields.metadata.categories);

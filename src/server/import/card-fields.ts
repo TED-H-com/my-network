@@ -54,6 +54,7 @@ const known = new Set<string>([
 	"IMPP",
 	"X-SOCIALPROFILE",
 	"X-OTHER-CONTACT",
+	"X-TAX-ID",
 	"X-ABLABEL",
 	"CATEGORIES",
 	"PHOTO",
@@ -145,7 +146,18 @@ export function cardFields(lines: string[]) {
 		}
 		if (key === "X-NAME-LOCAL" || key === "X-NAME-LATIN")
 			names.push(key === "X-NAME-LOCAL" ? "local" : "latin");
-		if (["TEL", "EMAIL", "URL", "ADR", "IMPP", "X-SOCIALPROFILE", "X-OTHER-CONTACT"].includes(key))
+		if (
+			[
+				"TEL",
+				"EMAIL",
+				"URL",
+				"ADR",
+				"IMPP",
+				"X-SOCIALPROFILE",
+				"X-OTHER-CONTACT",
+				"X-TAX-ID",
+			].includes(key)
+		)
 			detailOrder.push(key);
 		if (
 			key !== "PRODID" &&
@@ -165,7 +177,7 @@ export function cardFields(lines: string[]) {
 	const identities: ParsedVCardText[] = [];
 	const labels: ParsedVCardText[] = [];
 	const notes: string[] = [];
-	const extras: { label: string; value: string }[] = [];
+	const extras: { key: string; label: string; value: string }[] = [];
 	const groupLabels = new Map<string, string>();
 	const products = card.noteEntries.filter((entry) => entry.params[parameter] === "PRODID");
 	const own =
@@ -217,7 +229,8 @@ export function cardFields(lines: string[]) {
 						: field || label;
 			value = data;
 		}
-		if (value) extras.push({ label: groupLabels.get(entry.group.toLowerCase()) || label, value });
+		if (value)
+			extras.push({ key, label: groupLabels.get(entry.group.toLowerCase()) || label, value });
 	}
 	return { card, skipped, extras, names, identities, labels, notes, own, metadata, detailOrder };
 }

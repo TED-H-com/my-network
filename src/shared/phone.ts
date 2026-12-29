@@ -11,3 +11,8 @@ export function splitExtension(value: string): { number: string; extension: stri
 	if (number.replace(/\D/g, "").length < 5) return { number: value.trim(), extension: "" };
 	return { number, extension: match[1] };
 }
+
+export function isTaiwanTollFree(value: string, region: string | undefined) {
+	const number = value.replace(/[\p{Zs}.()-]/gu, "");
+	return /^\+88680[09]\d{6}$/.test(number) || (region === "TW" && /^080[09]\d{6}$/.test(number));
+}

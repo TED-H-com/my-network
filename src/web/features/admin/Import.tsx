@@ -53,11 +53,12 @@ function ReviewRow({
 				{summary.roles.map((role, index) => {
 					const source = joinBilingual(role.organization);
 					const match = selections[index] ?? role.organizationMatch;
+					const department = role.department && joinBilingual(role.department);
 					const title = joinBilingual(role.title);
 					return (
 						// biome-ignore lint/suspicious/noArrayIndexKey: File roles have a fixed order and can be identical.
 						<div key={index} className="[overflow-wrap:anywhere]">
-							<p>{joinSentences(source, title, !role.isCurrent && t("admin.past"))}</p>
+							<p>{joinSentences(source, department, title, !role.isCurrent && t("admin.past"))}</p>
 							{source && (
 								<>
 									<p className="text-sm text-ink-secondary">
@@ -94,6 +95,11 @@ function ReviewRow({
 				<p>
 					{t("admin.counts", { roles: counts.roles, contacts: counts.contacts, tags: counts.tags })}
 				</p>
+				{!!summary.tags?.length && (
+					<p className="[overflow-wrap:anywhere]">
+						{t("people.tags")} · {summary.tags.join(" · ")}
+					</p>
+				)}
 				<div className="flex flex-wrap gap-2">
 					{counts.photo && <Badge>{t("admin.photo")}</Badge>}
 					{counts.note && <Badge>{t("admin.note")}</Badge>}

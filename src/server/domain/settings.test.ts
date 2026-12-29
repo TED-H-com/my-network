@@ -22,6 +22,7 @@ describe("settings", () => {
 		const { ctx } = runtime;
 		expect(await readSetting(ctx.db, "preferences")).toEqual({
 			defaultRegion: "TW",
+			showLocalNumbers: false,
 			language: "zh-TW",
 		});
 		expect(await defaultRegion(ctx.db)).toBe("TW");
@@ -48,6 +49,7 @@ describe("settings", () => {
 		expect(await defaultRegion(ctx.db)).toBe("TW");
 		await writeSetting(ctx.db, "2026-12-26T00:00:01.000Z", "preferences", {
 			defaultRegion: "JP",
+			showLocalNumbers: false,
 			language: "en",
 		});
 		expect(await defaultRegion(ctx.db)).toBe("JP");

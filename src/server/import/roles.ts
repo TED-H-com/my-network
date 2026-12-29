@@ -116,6 +116,48 @@ export function readRoles(fields: CardFields, contact: ImportedContact) {
 	return grouped;
 }
 
+const englishFields = [
+	["X-COMPANY-ENGLISH-NAME", "organization"],
+	["X-DEPARTMENT-ENGLISH", "department"],
+	["X-TITLE-ENGLISH", "title"],
+] as const;
+
+/**
+ * Another program's English company, department and title fill the empty English half of the only
+ * role. Read after the card's own role lines and summary, which say how many roles there are.
+ */
+export function readEnglishRole({ card, extras }: CardFields, contact: ImportedContact) {
+	const roles = contact.draft.identities;
+	const taken = new Set<string>();
+	if (card.orgs.length <= 1 && card.titles.length <= 1 && roles.length <= 1) {
+		// Only three keys can be taken. Keep the original order and labels of all other extras.
+		for (const [key, field] of englishFields) {
+			const text = extras.find((entry) => entry.key === key)?.value.trim();
+			if (!text) continue;
+			const folded = text.toLowerCase();
+			if (extras.some((entry) => entry.key === key && entry.value.trim().toLowerCase() !== folded))
+				continue;
+
+			let role = roles[0];
+			if (!role) {
+				role = newRole(true);
+				roles.push(role);
+				contact.roles.push(roleHistory());
+			}
+			// One TITLE can itself list several positions.
+			if (field === "title" && role.titles.length > 1) continue;
+			const pair = field === "title" ? (role.titles[0] ?? bilingual()) : role[field];
+			const latin = pair.latin.trim();
+			if (latin && latin.toLowerCase() !== folded) continue;
+			if (!latin && pair.local.trim().toLowerCase() !== folded) pair.latin = text;
+			if (field === "title" && !role.titles.length) role.titles.push(pair);
+			taken.add(key);
+		}
+	}
+	for (const { key, label, value } of extras)
+		if (!taken.has(key)) contact.extras.push({ label, value });
+}
+
 /**
  * The words an export uses where it must point at a role in text: its organisation, without one
  * its department, without either its titles. In both scripts, since a file does not say which of

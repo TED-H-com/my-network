@@ -491,6 +491,7 @@ describe("suggesting tags for someone already stored", () => {
 		]);
 
 		await writeSetting(ctx.db, ctx.now().toISOString(), "preferences", {
+			showLocalNumbers: false,
 			defaultRegion: "TW",
 			language: "en",
 		});

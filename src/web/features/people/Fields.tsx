@@ -3,7 +3,8 @@ import { Plus, Trash2 } from "lucide-react";
 import { memo, useRef, useState } from "react";
 import { type Bilingual, isEmptyBilingual } from "../../../shared/bilingual.ts";
 import type { ContactEdit, IdentityEdit, PersonEdit } from "../../../shared/edit.ts";
-import { CONTACT_KINDS, ORG_KINDS, PHONE_KINDS } from "../../../shared/vocab.ts";
+import { isTaxId, taxIdContact } from "../../../shared/tax-id.ts";
+import { ORG_KINDS, PHONE_KINDS } from "../../../shared/vocab.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
 import { useT } from "../../i18n/index.tsx";
@@ -26,8 +27,9 @@ import {
 	useConfirm,
 } from "../../ui/index.ts";
 import { MoreFields } from "../../ui/MoreFields.tsx";
+import { ContactLabel, ContactType, ServiceSuggestion, TaxIdField } from "../ContactFields.tsx";
 import { newContact, newTitle, replaceAt } from "./model.ts";
-import { Choice, Loading, useOnline } from "./shared.tsx";
+import { Choice, Loading, useOnline, usePeopleSettings } from "./shared.tsx";
 
 export function Pair({
 	label,
@@ -124,16 +126,20 @@ export function useRowRemovalFocus(count: number) {
 }
 
 export function Contacts({
+	role = false,
 	label,
 	rows,
 	change,
 }: {
 	label: string;
+	role?: boolean;
 	rows: ContactEdit[];
 	change: (value: ContactEdit[]) => void;
 }) {
 	const t = useT();
 	const { add, removed } = useRowRemovalFocus(rows.length);
+	const region = usePeopleSettings().data?.preferences.defaultRegion;
+	const tax = role ? rows.findIndex(isTaxId) : -1;
 	return (
 		<section className="space-y-3">
 			<SectionHeader title={label} />
@@ -148,67 +154,73 @@ export function Contacts({
 					>
 						<div className="flex items-end gap-2">
 							<div className="min-w-0 flex-1">
-								<Choice
-									label={t("people.kind")}
-									values={CONTACT_KINDS}
-									value={row.kind}
-									display={(v) => t(`people.contact.${v}`)}
-									change={(kind) => patch({ kind })}
-								/>
+								{i === tax ? (
+									<TaxIdField value={row.value} change={(value) => patch({ value })} />
+								) : (
+									<ContactType
+										contact={row}
+										area="people"
+										offerTaxId={role && tax < 0}
+										change={patch}
+									/>
+								)}
 							</div>
 							<Remove
-								what={t(`people.contact.${row.kind}`)}
+								what={i === tax ? t("cards.taxId") : t(`people.contact.${row.kind}`)}
 								onRemove={() => {
 									removed.current = i;
 									change(replaceAt(rows, i, null));
 								}}
 							/>
 						</div>
-						{row.kind === "address" ? (
-							<Pair
-								label={t("people.contact.address")}
-								max={2000}
-								value={{ local: row.value, latin: row.valueLatin }}
-								change={(v) => patch({ value: v.local, valueLatin: v.latin })}
-								required
-							/>
-						) : (
-							<>
-								<TextField
-									label={t("people.value")}
-									maxLength={2000}
-									value={row.value}
-									onValueChange={(value) => patch({ value })}
-									error={!row.value.trim() && !row.valueLatin.trim() && t("common.required")}
+						{i !== tax &&
+							(row.kind === "address" ? (
+								<Pair
+									label={t("people.contact.address")}
+									max={2000}
+									value={{ local: row.value, latin: row.valueLatin }}
+									change={(v) => patch({ value: v.local, valueLatin: v.latin })}
+									required
 								/>
-								{row.valueLatin && (
+							) : (
+								<>
 									<TextField
-										label={t("people.latinValue")}
-										value={row.valueLatin}
+										label={t("people.value")}
 										maxLength={2000}
-										onValueChange={(valueLatin) => patch({ valueLatin })}
+										value={row.value}
+										onValueChange={(value) => patch({ value })}
+										error={!row.value.trim() && !row.valueLatin.trim() && t("common.required")}
 									/>
-								)}
-							</>
+									{row.valueLatin && (
+										<TextField
+											label={t("people.latinValue")}
+											value={row.valueLatin}
+											maxLength={2000}
+											onValueChange={(valueLatin) => patch({ valueLatin })}
+										/>
+									)}
+								</>
+							))}
+						<ServiceSuggestion contact={row} region={region} change={(label) => patch({ label })} />
+						{i !== tax && (
+							<MoreFields filled={!!(row.label || row.extension)}>
+								<div className="grid gap-3 sm:grid-cols-2">
+									<ContactLabel
+										title={t("people.label")}
+										contact={row}
+										change={(label) => patch({ label })}
+									/>
+									{(PHONE_KINDS.includes(row.kind) || row.extension) && (
+										<TextField
+											label={t("people.extension")}
+											maxLength={20}
+											value={row.extension}
+											onValueChange={(extension) => patch({ extension })}
+										/>
+									)}
+								</div>
+							</MoreFields>
 						)}
-						<MoreFields filled={!!(row.label || row.extension)}>
-							<div className="grid gap-3 sm:grid-cols-2">
-								<TextField
-									label={t("people.label")}
-									maxLength={100}
-									value={row.label}
-									onValueChange={(label) => patch({ label })}
-								/>
-								{(PHONE_KINDS.includes(row.kind) || row.extension) && (
-									<TextField
-										label={t("people.extension")}
-										maxLength={20}
-										value={row.extension}
-										onValueChange={(extension) => patch({ extension })}
-									/>
-								)}
-							</div>
-						</MoreFields>
 						<div className="flex flex-wrap gap-x-6">
 							<Checkbox
 								label={t("people.primary")}
@@ -234,6 +246,17 @@ export function Contacts({
 			>
 				{t("people.newContact")}
 			</Button>
+			{role && tax < 0 && (
+				<Button
+					size="sm"
+					variant="secondary"
+					leadingIcon={Plus}
+					disabled={rows.length >= 100}
+					onClick={() => change([...rows, { ...newContact(), ...taxIdContact("") }])}
+				>
+					{t("cards.addTaxId")}
+				</Button>
+			)}
 		</section>
 	);
 }
@@ -470,6 +493,7 @@ export const RoleFields = memo(function RoleFields({
 			<RoleTitles role={role} patch={patch} />
 			<RoleDatesAndNote role={role} patch={patch} />
 			<Contacts
+				role
 				label={t("people.roleContacts")}
 				rows={role.contacts}
 				change={(contacts) => patch({ contacts })}

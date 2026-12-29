@@ -807,6 +807,48 @@ test("AI usage shows tokens, warns on the dashboard and lets the owner raise or 
 });
 
 for (const language of ["zh-TW", "en"]) {
+	test(`vCard preview shows Latin-only fields and both tag names in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await page.addInitScript(
+			(value) => localStorage.setItem("my-network.language", value),
+			language,
+		);
+		const en = language === "en";
+		await page.goto("/export");
+		await page.getByLabel(en ? "Choose vCard or CSV" : "選擇 vCard 或 CSV").setInputFiles({
+			name: "roles.vcf",
+			mimeType: "text/vcard",
+			buffer: Buffer.from(
+				[
+					"BEGIN:VCARD",
+					"VERSION:3.0",
+					"FN;CHARSET=UTF-8:月小舟",
+					"X-COMPANY-ENGLISH-NAME:Moon Raft",
+					"X-DEPARTMENT-ENGLISH:Sails",
+					"X-TITLE-ENGLISH:Maker",
+					"CATEGORIES:名片快手,客戶",
+					"END:VCARD",
+				].join("\r\n"),
+			),
+		});
+		await button(page, en ? "Preview import" : "預覽匯入").press("Enter");
+		await expect(page.getByText("Moon Raft Sails Maker", { exact: true })).toBeVisible();
+		await expect(
+			page.getByText(en ? "Tags · 名片快手 · 客戶" : "標籤 · 名片快手 · 客戶"),
+		).toBeVisible();
+		await check(page);
+		await button(page, en ? "Apply import" : "確認匯入").press("Enter");
+		await page
+			.getByRole("dialog")
+			.getByRole("button", { name: en ? "Confirm" : "確認", exact: true })
+			.press("Enter");
+		await expect(page.getByRole("link", { name: /月小舟/ })).toBeVisible();
+		expect(installation.mock.control.requests).toHaveLength(0);
+		await check(page);
+	});
+
 	test(`import reports a deleted override in ${language} and saves automatic matches`, async ({
 		page,
 		installation: { api },

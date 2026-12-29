@@ -344,7 +344,7 @@ test("Region reviews a newer language before applying or discarding a phone edit
 		return response.request().postDataJSON();
 	};
 	await expect(region).toHaveValue("TW");
-	const initial = { defaultRegion: "TW", language: "zh-TW" };
+	const initial = { defaultRegion: "TW", language: "zh-TW", showLocalNumbers: false };
 	const first = { ...initial, language: "en" };
 	expect((await api.put(path, { data: { ...first, base: initial } })).ok()).toBeTruthy();
 	await region.fill("US");
