@@ -527,7 +527,10 @@ export function eraseBaseline(
 		}
 	}
 	if (!changed && !protectedRows) return json;
-	for (const value of source.copied.values) filter.add(value);
+	// The undo may already have removed the merged biography from Google.
+	const { note, ownNotes, values } = source.copied;
+	if (note) filter.addNote(note, ownNotes);
+	for (const value of values) filter.add(value, value === note);
 	if (protectedRows) saved.erased = filter.saved;
 	return JSON.stringify(saved);
 }
