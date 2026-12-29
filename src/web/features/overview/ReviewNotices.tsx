@@ -9,7 +9,7 @@ import {
 	useState,
 } from "react";
 import { type ErrorMessages, errorText } from "../../data/errors.ts";
-import { useT } from "../../i18n/index.tsx";
+import { gapAfter, useT } from "../../i18n/index.tsx";
 import { Button, Card, useToast } from "../../ui/index.ts";
 import { fieldLabel } from "./logic.ts";
 import { linkStyle } from "./Shared.tsx";
@@ -69,7 +69,8 @@ function KeptCorrection({
 				{draft.name || t("overview.unnamed")} · {fieldLabel(draft.path, t)}
 			</p>
 			<p>
-				{t("overview.yourCorrection")}{" "}
+				{t("overview.yourCorrection")}
+				{gapAfter(t("overview.yourCorrection"))}
 				<span ref={text} className="whitespace-pre-wrap font-semibold select-all">
 					{draft.value}
 				</span>

@@ -308,7 +308,7 @@ export const cardsEn = {
 	likely: "Likely the same person",
 	possible: "Possibly the same person",
 	match: {
-		email: "Same e-mail",
+		email: "Same email",
 		mobile: "Same mobile",
 		phone: "Same phone",
 		name: "Same name",
@@ -318,7 +318,7 @@ export const cardsEn = {
 	pick: "Choose {name}",
 	noMatch: "No contacts found",
 	"new": "New contact",
-	stored: " (on file · {value})",
+	stored: "(on file · {value})",
 	preview: "Preview changes",
 	link: "Link to role",
 	newRole: "Create a new role",

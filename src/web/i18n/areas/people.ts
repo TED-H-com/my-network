@@ -47,8 +47,8 @@ export const peopleZh = {
 	remove: "移除{what}",
 	keepImages: "儲存後會移除這筆資料，名片影像仍會保留。",
 	discard: "放棄尚未儲存的變更？",
-	conflict: "這筆資料已在其他地方變更，您的輸入仍在。",
-	creationConflict: "這位新聯絡人先前已經存過，但內容和目前的表單不同。您輸入的內容仍在這裡。",
+	conflict: "這筆資料已在其他地方變更，你的輸入仍在。",
+	creationConflict: "這位新聯絡人先前已經存過，但內容和目前的表單不同。你輸入的內容仍在這裡。",
 	openSaved: "開啟已存的聯絡人",
 	changes: "已變更的欄位：{fields}",
 	reload: "重新載入最新版本",
@@ -79,9 +79,9 @@ export const peopleZh = {
 	ask: "用一句話找人",
 	example: "去年在台北認識的建築業客戶",
 	privacy:
-		"每次詢問會向 {provider} 發出一次付費請求，送出問題、今天日期和您的標籤名稱，不會附上聯絡人資料。",
+		"每次詢問會向 {provider} 發出一次付費請求，送出問題、今天日期和你的標籤名稱，不會附上聯絡人資料。",
 	provider: "設定的 AI 服務",
-	understood: "我理解您要找的是「{text}」。",
+	understood: "我理解你要找的是「{text}」。",
 	fallback: "無法辨識條件，已逐字搜尋。",
 	unconfigured: "請先設定 AI 服務，或改用關鍵字搜尋。",
 	suggest: "AI 建議標籤",
@@ -147,6 +147,7 @@ export const peopleZh = {
 	googleDeleting: "Google 正在刪除這筆聯絡人，請等刪除完成後再試一次。",
 	googleDeleteUnconfirmed:
 		"尚未確認 Google 是否已刪除這筆聯絡人。請再次傳送至 Google 或回答待確認項目。",
+	undone: "已復原合併。",
 	undoKeptAdditions: "合併後新增的身分資料與名片連結仍留在保留的聯絡人名下。",
 	undoSkippedCards: "部分名片的歸屬或連結已變更，這次未還原。",
 	undoStale: "這個復原按鈕對應的是另一次合併。請重新載入聯絡人。",
@@ -428,6 +429,7 @@ export const peopleEn = {
 	googleDeleting: "Google is deleting this contact. Try again when deletion finishes.",
 	googleDeleteUnconfirmed:
 		"To check whether Google deleted this contact, send to Google again or answer the question in Review.",
+	undone: "Merge undone.",
 	undoKeptAdditions:
 		"Role details and card links added after the merge stayed with the contact you kept.",
 	undoSkippedCards: "Some cards changed owners or links. Those changes were left in place.",

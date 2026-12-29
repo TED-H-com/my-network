@@ -806,6 +806,10 @@ test("a manual AI fallback searches literally and tag suggestions stay in review
 	// The link opens the review list with that very question marked.
 	await page.getByRole("link", { name: "查看待確認的標籤" }).click();
 	await expect(page.locator("article[aria-current='true']")).toContainText("星雲地區");
+	// Chinese sentences follow each other without a space after the full stop.
+	await expect(page.locator("article[aria-current='true']")).toContainText(
+		"已選 0 個。請至少選擇一個標籤。未勾選的建議會捨棄。",
+	);
 	await page.goBack();
 	expect(
 		personDetailSchema.parse(await (await installation.api.get(`/api/people/${p.id}`)).json()).tags,

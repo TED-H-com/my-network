@@ -144,4 +144,5 @@ it("reports missing models and makes a skip fatal only in strict mode", async ()
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
-}, 30000);
+	// Two child processes: about 2 s each alone, together over 30 s while three other suites ran.
+}, 120_000);

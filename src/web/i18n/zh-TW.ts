@@ -81,13 +81,13 @@ export const zhTW = {
 		databaseBusy: "另一個「我的人脈」程序正在寫入資料庫，請稍後再試。",
 		errorDescription: "請檢查網路連線，或稍後再試一次。",
 		boundaryTitle: "畫面發生未預期的錯誤",
-		boundaryDescription: "您可以嘗試重設畫面，或重新整理瀏覽器。",
+		boundaryDescription: "你可以嘗試重設畫面，或重新整理瀏覽器。",
 		resetView: "重設畫面",
 		reloadPage: "重新整理頁面",
 	},
 	notFound: {
 		title: "找不到這個頁面",
-		description: "您開啟的網址不存在，或該功能頁面尚未啟用。",
+		description: "你開啟的網址不存在，或該功能頁面尚未啟用。",
 		goHome: "返回首頁",
 	},
 	tagCategories: {
