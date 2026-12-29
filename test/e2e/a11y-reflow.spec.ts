@@ -122,6 +122,34 @@ test("editor validation leaves room for keyboard focus with text spacing and a s
 	await expectCenterHit(cancel);
 });
 
+test("the editor actions stop pinning when less than a field's height is left between the bars", async ({
+	page,
+	installation: _installation,
+}, info) => {
+	await setUiLanguage(page, "en");
+	await page.goto(info.project.name === "phone" ? "/people/new?self=1" : "/people/new");
+	await page.getByRole("textbox", { name: "Nickname" }).fill("Form");
+	const bar = page.locator("main form > div").last();
+	await page.setViewportSize({ width: 320, height: 640 });
+	await settle(page);
+	await expect(bar).toHaveCSS("position", "sticky");
+	const property = (name: string) =>
+		page.evaluate((key) => parseFloat(document.documentElement.style.getPropertyValue(key)), name);
+	// The header, the navigation and the actions stay the same height at this width.
+	const occupied =
+		(await bar.evaluate((node) => node.getBoundingClientRect().height)) +
+		(await property("--editor-header")) +
+		(await property("--editor-nav"));
+	for (const free of [64, 63, 1, 64]) {
+		await page.setViewportSize({ width: 320, height: Math.ceil(occupied) + free });
+		await settle(page);
+		await expect(bar).toHaveCSS("position", free < 64 ? "static" : "sticky");
+		expect(await property("--editor-actions"), `${free} px left`).toBe(
+			free < 64 ? 0 : await bar.evaluate((node) => node.getBoundingClientRect().height),
+		);
+	}
+});
+
 test("a long save conflict leaves the edited field and reload action reachable", async ({
 	page,
 	installation: { api },
