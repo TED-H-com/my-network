@@ -1065,6 +1065,26 @@ it("deletion checks local, resend and answer text independently of the Google no
 	expect(JSON.stringify(await questions())).not.toContain(phrase);
 });
 
+it("protects both contributors’ phrases when the first deletion already hid the biography", async () => {
+	const p = await setup({ note: "Office hours" }, { note: copiedNote });
+	const { ctx } = fixture();
+	const second = await add(
+		person({ latin: "Taylor Chen" }, { note: "Collect violet tickets today" }),
+	);
+	await mergePeople(ctx, p.keeper, second, "owner");
+	expect(await send()).toMatchObject({ updated: 1 });
+	await undoMergePeople(ctx, second, "owner");
+	await p.undo();
+	await p.erase();
+	await deletePerson(ctx, second, { deleteCards: true }, "owner");
+	expect(await send()).toMatchObject({ conflicts: 0 });
+	const filter = linkErasure(ctx.masterKey, await p.saved());
+	expect.assert(filter);
+	expect(filter.hidden(phrase, true)).toBe(true);
+	expect(filter.hidden("violet tickets today", true)).toBe(true);
+	expect(filter.hidden("Office hours", true)).toBe(false);
+});
+
 it("hiding a copied phrase never indexes neighboring Google prose or keeper phrases", async () => {
 	const p = await setup({ note: "Please schedule orchid delivery" }, { note: copiedNote });
 	await p.undo();
