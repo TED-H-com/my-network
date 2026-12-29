@@ -257,8 +257,8 @@ export function UploadStatus({
 }) {
 	const { items, sending } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
 	const showQueue = useLiveRegionReady() && items.length > 0;
-	const problems = Array.from(items).filter(hasProblem);
-	const newest = problems.sort((a, b) => (b.failedAt ?? 0) - (a.failedAt ?? 0))[0];
+	const paused = Array.from(items).filter((item) => item.nextAt === null);
+	const newest = paused.sort((a, b) => (b.failedAt ?? 0) - (a.failedAt ?? 0))[0];
 	const t = useT();
 	const confirm = useConfirm();
 	const [problem, setProblem] = useState(false);
@@ -302,7 +302,7 @@ export function UploadStatus({
 					{showQueue && (
 						<span className="flex items-center gap-2">
 							<CloudUpload size={20} aria-hidden="true" />
-							{t(items.some((item) => item.nextAt === null) ? "capture.unsent" : "capture.queued", {
+							{t(paused.length ? "capture.unsent" : "capture.queued", {
 								count: items.length,
 							})}
 						</span>
@@ -311,8 +311,8 @@ export function UploadStatus({
 				<output className="block empty:sr-only" aria-atomic="true">
 					{showQueue &&
 						newest &&
-						t(problems.length === 1 ? "capture.attentionOne" : "capture.attention", {
-							count: problems.length,
+						t(paused.length === 1 ? "capture.attentionOne" : "capture.attention", {
+							count: paused.length,
 							name: newest.front.name,
 						}) +
 							" " +

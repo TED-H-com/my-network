@@ -920,6 +920,54 @@ it("counts delivered captures once per drain and excludes deleted captures", asy
 	stop();
 });
 
+it("clears a final upload count in one new snapshot", async () => {
+	const queue = new UploadQueue(store(), async () => ({ id: "saved" }));
+	await queue.add(capture);
+	await queue.add(capture);
+	const stop = queue.start();
+	await tick();
+	const final = queue.snapshot();
+	expect(final.completed).toBe(2);
+	const listener = vi.fn();
+	queue.subscribe(listener);
+	queue.clearFinalCount();
+	expect(listener).toHaveBeenCalledTimes(1);
+	expect(queue.snapshot()).toEqual({ ...final, completed: 0 });
+	expect(final.completed).toBe(2);
+	stop();
+});
+
+it("keeps the running upload count while another capture is sending", async () => {
+	const queue = new UploadQueue(store(), async ({ clientKey }) => {
+		if (clientKey === second) await wait(10);
+		return { id: clientKey };
+	});
+	await queue.add(capture);
+	const second = await queue.add(capture);
+	const stop = queue.start();
+	await tick();
+	const running = queue.snapshot();
+	expect(running).toMatchObject({ completed: 1, sending: second });
+	const listener = vi.fn();
+	queue.subscribe(listener);
+	queue.clearFinalCount();
+	expect(queue.snapshot()).toBe(running);
+	expect(listener).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(10);
+	expect(queue.snapshot().completed).toBe(2);
+	stop();
+});
+
+it("publishes nothing when clearing an empty queue with no upload count", () => {
+	const queue = new UploadQueue(store(), vi.fn());
+	const empty = queue.snapshot();
+	const listener = vi.fn();
+	queue.subscribe(listener);
+	queue.clearFinalCount();
+	expect(queue.snapshot()).toBe(empty);
+	expect(listener).not.toHaveBeenCalled();
+});
+
 it("breaks equal enqueue times by key across a reload", async () => {
 	const queue = new UploadQueue(store(), vi.fn());
 	const earlierKey = prepareUpload(capture);
@@ -953,16 +1001,28 @@ it("uses incremental reads for new arrivals while another tab owns the lock", as
 });
 
 it("starts only one pass on reconnect and does not shorten a subsequent failure", async () => {
+	connectTabs();
+	const storage = store();
+	const scans = vi.spyOn(storage, "list");
 	const send = vi
 		.fn()
 		.mockRejectedValueOnce(new TypeError("offline"))
+		.mockRejectedValueOnce(new TypeError("still offline"))
 		.mockResolvedValue({ id: "saved" });
-	const queue = new UploadQueue(store(), send);
+	const queue = new UploadQueue(storage, send);
 	await queue.add(capture);
 	const stop = queue.start();
 	await tick();
 	expect(send).toHaveBeenCalledTimes(1);
-	await vi.advanceTimersByTimeAsync(2000);
+	scans.mockClear();
+	window.dispatchEvent(new Event("online"));
+	await tick();
+	expect(scans).toHaveBeenCalledTimes(1);
 	expect(send).toHaveBeenCalledTimes(2);
+	await vi.advanceTimersByTimeAsync(4999);
+	expect(send).toHaveBeenCalledTimes(2);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(send).toHaveBeenCalledTimes(3);
+	expect(queue.snapshot().items).toHaveLength(0);
 	stop();
 });

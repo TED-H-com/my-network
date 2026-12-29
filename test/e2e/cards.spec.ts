@@ -13,6 +13,7 @@ import { renderTestCard } from "../helpers/images.ts";
 import { insertLegacyTag } from "../helpers/legacy-tags.ts";
 import { personWithTags } from "../helpers/people.ts";
 import { setUiLanguage } from "./support/a11y.ts";
+import { failUploadWrite, selectBatch } from "./support/capture.ts";
 import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
 
@@ -1206,24 +1207,27 @@ test("paste takes one front or several, leaving text and editable targets alone"
 	await expect(page.getByLabel("場合")).toHaveValue("");
 });
 
+async function openCapture(page: Page) {
+	await page
+		.getByRole("link", { name: "新增名片", exact: true })
+		.or(page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true }))
+		.press("Enter");
+}
+
 for (const batch of [false, true]) {
 	test(`leaving ${batch ? "batch review" : "a single front"} protects Back, links and reload`, async ({
 		page,
 		installation,
 	}) => {
 		await page.goto("/cards");
-		const start = page
-			.getByRole("link", { name: "新增名片", exact: true })
-			.or(page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true }));
-		const people = page.locator('a[href="/people"]:visible').first();
-		await start.press("Enter");
+		await openCapture(page);
 		await expect(page).toHaveURL("/capture");
-		await people.press("Enter");
+		await people(page).press("Enter");
 		await expect(page).toHaveURL("/people");
 		await expect(page.getByRole("dialog")).toHaveCount(0);
 		const photos = await fronts();
 		async function choose() {
-			await start.press("Enter");
+			await openCapture(page);
 			await page
 				.locator(batch ? "input[multiple]" : "input[capture]")
 				.setInputFiles(batch ? photos : photos.slice(0, 1));
@@ -1244,22 +1248,61 @@ for (const batch of [false, true]) {
 		await reload;
 		await expect(opener).toBeVisible();
 		if (batch) await page.goBack();
-		else await people.press("Enter");
+		else await people(page).press("Enter");
 		await button(page, "捨棄並離開").click();
 		await expect(page).toHaveURL("/people");
 		expect(await list(installation)).toHaveLength(0);
 		await choose();
 		if (batch) {
-			await people.press("Enter");
+			await people(page).press("Enter");
 			await button(page, "留在此頁").click();
-			await expect(people).toBeFocused();
-			await people.press("Enter");
+			await expect(people(page)).toBeFocused();
+			await people(page).press("Enter");
 		} else await page.goBack();
 		await button(page, "加入佇列並離開").click();
 		await expect(page).toHaveURL("/people");
 		await expect.poll(() => list(installation)).toHaveLength(batch ? 3 : 1);
 	});
 }
+
+test("Back after Stay on a link still reaches the previous screen", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.goto("/cards");
+	await openCapture(page);
+	await page.locator("input[multiple]").setInputFiles([await photo("a.jpg"), await photo("b.jpg")]);
+	await expect(button(page, "新增 2 張名片")).toBeVisible();
+	await people(page).press("Enter");
+	await button(page, "留在此頁").press("Enter");
+	await expect(people(page)).toBeFocused();
+	await page.goBack();
+	await expect(button(page, "捨棄並離開")).toBeVisible();
+	await button(page, "捨棄並離開").press("Enter");
+	await expect(page).toHaveURL("/cards");
+});
+
+test("without Navigation API indices Stay retains the Back destination", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.addInitScript(() =>
+		Object.defineProperty(window, "navigation", { value: undefined, configurable: true }),
+	);
+	await page.goto("/people");
+	await page.locator('a[href="/cards"]:visible').first().press("Enter");
+	await expect(page).toHaveURL("/cards");
+	await openCapture(page);
+	await page.locator("input[capture]").setInputFiles(await photo("camera.jpg"));
+	await button(page, "下一步").focus();
+	await page.goBack();
+	await button(page, "留在此頁").press("Enter");
+	await expect(button(page, "下一步")).toBeFocused();
+	await expect(page).toHaveURL("/capture");
+	await page.goBack();
+	await button(page, "捨棄並離開").press("Enter");
+	await expect(page).toHaveURL("/cards");
+});
 
 const people = (page: Page) => page.locator('a[href="/people"]:visible').first();
 const photo = async (name: string) => ({
@@ -1303,6 +1346,99 @@ async function stored(page: Page) {
 			}),
 	);
 }
+
+async function queueBeforeLeaving(page: Page) {
+	await people(page).press("Enter");
+	await button(page, "Queue now and leave").press("Enter");
+}
+
+async function expectStillGuarded(page: Page) {
+	const question = page.getByRole("dialog", { name: "Queue photos before leaving?" });
+	await expect(page).toHaveURL("/capture");
+	await expect(question).toHaveCount(0);
+	await people(page).press("Enter");
+	await expect(question).toBeVisible();
+	await button(page, "Stay").press("Enter");
+	await expect(question).toHaveCount(0);
+	await expect(page).toHaveURL("/capture");
+	await expect(people(page)).toBeFocused();
+}
+
+test("Queue now and leave asks again after a single front fails to save", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/capture");
+	await page.locator("input[capture]").setInputFiles(await photo("single.jpg"));
+	await expect(button(page, "Next")).toBeVisible();
+	await context.setOffline(true);
+	await failUploadWrite(page, 1);
+	await queueBeforeLeaving(page);
+	await expect(page.getByText("Cannot save on this device")).toBeVisible();
+	expect(await stored(page)).toEqual([]);
+	await expectStillGuarded(page);
+	await expect(button(page, "Next")).toBeVisible();
+	await expect(button(page, "Retry")).toBeEnabled();
+});
+
+test("Queue now and leave asks again after a partial batch write", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/capture");
+	await selectBatch(page, 3);
+	await expect(button(page, "Add 3 cards")).toBeEnabled();
+	await context.setOffline(true);
+	await failUploadWrite(page, 2);
+	await queueBeforeLeaving(page);
+	await expect(page.getByText(/Saving stopped/)).toBeVisible();
+	expect((await stored(page)).map((row) => row.front)).toEqual(["file-1.jpg"]);
+	await expect(page.getByRole("list", { name: "Upload queue" })).toHaveText("file-1.jpg · Waiting");
+	await expectStillGuarded(page);
+	await expect(button(page, "Remove 2. file-2.jpg")).toBeVisible();
+	await expect(button(page, "Remove 3. file-3.jpg")).toBeVisible();
+	await expect(button(page, "Add 2 cards")).toBeEnabled();
+});
+
+test("Queue now and leave stays to show what a full queue left out, and that list alone holds nobody", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	const peer = await context.newPage();
+	for (const tab of [page, peer]) {
+		await setUiLanguage(tab, "en");
+		await tab.goto("/capture");
+		await expect(button(tab, "Choose multiple fronts")).toBeVisible();
+	}
+	await context.setOffline(true);
+	await selectBatch(page, 3);
+	await expect(button(page, "Add 3 cards")).toBeEnabled();
+	await selectBatch(peer, 199, "peer");
+	await button(peer, "Add 199 cards").click();
+	await expect(peer.getByRole("heading", { name: "Added to the queue · 199" })).toBeVisible();
+	await queueBeforeLeaving(page);
+	for (const n of [2, 3])
+		await expect(page.getByText(`${n}. file-${n}.jpg · Over the queue limit of 200`)).toBeVisible();
+	const rows = await stored(page);
+	expect(rows).toHaveLength(200);
+	expect(rows.filter((row) => row.front.startsWith("file-"))).toMatchObject([
+		{ front: "file-1.jpg" },
+	]);
+	const question = page.getByRole("dialog", { name: "Queue photos before leaving?" });
+	await expect(question).toHaveCount(0);
+	await expect(page).toHaveURL("/capture");
+	await expect(page.getByText("Left out of the queue")).toBeVisible();
+	await expect(page.getByRole("heading", { name: "Added to the queue · 1" })).toBeFocused();
+	// Nothing on this screen can still be queued, so a second request leaves without a question.
+	await people(page).press("Enter");
+	await expect(page).toHaveURL("/people");
+	await expect(question).toHaveCount(0);
+});
 
 for (const action of ["Confirm", "Cancel", "Retake"] as const) {
 	test(`all photos and meeting fields follow the replacement decision · ${action}`, async ({
@@ -1667,17 +1803,7 @@ test("a failed batch write cannot become the saved meeting on replacement", asyn
 	await page.locator("input[multiple]").setInputFiles(await photo("unsaved.jpg"));
 	await page.getByLabel("Occasion").fill("Unsaved event");
 	await page.getByLabel("Received on").fill("2020-01-01");
-	await page.evaluate(() => {
-		const put = IDBObjectStore.prototype.put;
-		IDBObjectStore.prototype.put = function (...args) {
-			const request = put.apply(this, args);
-			if (this.name === "uploads") {
-				this.transaction.abort();
-				IDBObjectStore.prototype.put = put;
-			}
-			return request;
-		};
-	});
+	await failUploadWrite(page, 1);
 	await button(page, "Add 1 card").press("Enter");
 	await expect(page.getByText(/Saving stopped/)).toBeVisible();
 	await pastePhotos(page, ["fresh.jpg"]);

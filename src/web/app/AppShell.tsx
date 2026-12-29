@@ -217,12 +217,16 @@ function WaitingUploads({ className }: { className?: string }) {
 }
 
 function UploadNotices() {
+	const [path] = useLocation();
 	const activeCapture = useContext(ActiveCapture);
 	const { items, completed: count } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
 	const empty = items.length === 0;
 	const t = useT();
 	const client = useQueryClient();
 	const toast = useToast();
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: Leaving a path, or the shell, ends the count that finished there.
+	useLayoutEffect(() => () => uploads.clearFinalCount(), [path]);
 
 	useEffect(
 		() =>

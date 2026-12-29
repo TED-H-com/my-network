@@ -260,6 +260,10 @@ export class UploadQueue {
 		this.send = send;
 	}
 	snapshot = () => this.state;
+	clearFinalCount() {
+		if (!this.state.items.length && this.state.completed > 0)
+			this.emit({ ...this.state, completed: 0 });
+	}
 	subscribe = (listener: () => void) => {
 		this.listeners.add(listener);
 		return () => this.listeners.delete(listener);

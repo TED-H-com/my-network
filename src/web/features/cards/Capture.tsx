@@ -276,16 +276,17 @@ function useCapture() {
 	}
 	useFronts(select);
 	// `after` runs when everything was queued, `kept` when something stays on this screen.
+	// queueFronts reports every failure in its result, so a batch has no error path.
 	function save(details = relationship, after?: () => void, kept?: () => void) {
 		if (reviewed) {
 			many.mutate(reviewed, {
 				onSettled: () => many.reset(),
 				onSuccess: (result) => {
-					if (!result.accepted.length && result.excluded.length === reviewed.excluded.length)
-						after?.();
-					else kept?.();
+					// A full queue refuses the rest. Stay, so the owner sees what was left out.
+					const refused = result.excluded.length > reviewed.excluded.length;
+					if (result.accepted.length || refused) kept?.();
+					else after?.();
 				},
-				onError: () => kept?.(),
 			});
 		} else if (files.front) {
 			enqueue.mutate(prepareUpload({ ...files, front: files.front, relationship: details }), {

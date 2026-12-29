@@ -4,6 +4,7 @@ import { cardDetailSchema, cardListSchema, cardSummarySchema } from "../../src/s
 import { emptyRelationship } from "../../src/shared/confirm.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { liveRecords, recordLiveRegions, setUiLanguage } from "./support/a11y.ts";
+import { failUploadWrite, selectBatch } from "./support/capture.ts";
 import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
 import { holdReply } from "./support/holdReply.ts";
 
@@ -143,23 +144,6 @@ test("Add another carries nothing when the meeting was skipped", async ({
 		await expect(page.getByLabel(label)).toHaveValue("");
 });
 
-async function selectBatch(page: Page, count: number, prefix = "file") {
-	const data = await sharp({ create: { width: 160, height: 90, channels: 3, background: "white" } })
-		.jpeg()
-		.toBuffer();
-	await page.locator("input[multiple]").evaluate(
-		(input, { data, count, prefix }) => {
-			const files = new DataTransfer();
-			const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-			for (let i = 1; i <= count; i++)
-				files.items.add(new File([bytes], `${prefix}-${i}.jpg`, { type: "image/jpeg" }));
-			(input as HTMLInputElement).files = files.files;
-			input.dispatchEvent(new Event("change", { bubbles: true }));
-		},
-		{ data: data.toString("base64"), count, prefix },
-	);
-}
-
 test("offline batch lists each waiting card, recovers a partial write and drains after reconnect", async ({
 	page,
 	context,
@@ -169,18 +153,7 @@ test("offline batch lists each waiting card, recovers a partial write and drains
 	await expect(button(page, "一次選取多張正面照片")).toBeVisible();
 	await context.setOffline(true);
 	await selectBatch(page, 3);
-	await page.evaluate(() => {
-		const put = IDBObjectStore.prototype.put;
-		let writes = 0;
-		IDBObjectStore.prototype.put = function (...args) {
-			const result = put.apply(this, args);
-			if (this.name === "uploads" && ++writes === 2) {
-				this.transaction.abort();
-				IDBObjectStore.prototype.put = put;
-			}
-			return result;
-		};
-	});
+	await failUploadWrite(page, 2);
 	await button(page, "新增 3 張名片").click();
 	await expect(page.getByText(/儲存中斷/)).toBeVisible();
 	await expect(page.getByText("1. file-1.jpg", { exact: true })).toBeVisible();
@@ -315,6 +288,115 @@ test("a second tab can inspect an upload while its reply is held", async ({
 	}
 	await expect(queue(page)).toHaveCount(0);
 	await expect(queue(listener)).toHaveCount(0);
+});
+
+const busyResponse = {
+	status: 503,
+	headers: { "Retry-After": "60" },
+	json: { error: { code: "busy" } },
+};
+
+test("two automatic failures update the row without announcing a need for attention", async ({
+	page,
+	installation: _installation,
+}) => {
+	await recordLiveRegions(page);
+	await openCapture(page);
+	let attempts = 0;
+	await page.route("**/api/cards", (route) => {
+		if (route.request().method() !== "POST") return route.continue();
+		if (++attempts === 1)
+			return route.fulfill({ status: 500, json: { error: { code: "internal" } } });
+		return route.fulfill(busyResponse);
+	});
+	await selectBatch(page, 1);
+	await button(page, "Add 1 card").press("Enter");
+	const row = queue(page).getByRole("listitem");
+	const summary = page.locator('output[aria-atomic="true"]');
+	await expect(row).toContainText("file-1.jpg · Will retry automatically");
+	await expect(summary).toBeEmpty();
+	// The second response has a distinct explanation, so the first row cannot satisfy this check.
+	await expect(row).toContainText("Another My Network process is writing");
+	expect(attempts).toBe(2);
+	await expect(row).toContainText("file-1.jpg · Will retry automatically");
+	await expect(summary).toBeEmpty();
+	expect((await liveRecords(page)).filter((r) => r.text.includes("attention"))).toEqual([]);
+});
+
+test("only paused captures need attention, counted apart from one that will retry", async ({
+	page,
+	installation: _installation,
+}) => {
+	await recordLiveRegions(page);
+	await openCapture(page);
+	let attempts = 0;
+	let answerThird!: () => void;
+	const third = new Promise<void>((resolve) => {
+		answerThird = resolve;
+	});
+	await page.route("**/api/cards", async (route) => {
+		if (route.request().method() !== "POST") return route.continue();
+		const attempt = ++attempts;
+		if (attempt === 2) return route.fulfill(busyResponse);
+		if (attempt === 3) await third;
+		return route.fulfill({ status: 415, json: { error: { code: "unsupported_media" } } });
+	});
+	await selectBatch(page, 3);
+	await button(page, "Add 3 cards").press("Enter");
+	await expect(queue(page)).toContainText("file-1.jpg · Server refused the upload");
+	await expect(queue(page)).toContainText("file-2.jpg · Will retry automatically");
+	const summary = page.getByRole("status").filter({ hasText: "attention" });
+	// Three captures are in the queue. One is paused, one will retry, one is being sent.
+	await expect(summary).toContainText("1 capture needs attention · file-1.jpg.");
+	await expect(summary).toContainText("This file format is unsupported");
+	const one = await summary.textContent();
+	answerThird();
+	await expect(queue(page)).toContainText("file-3.jpg · Server refused the upload");
+	await expect(summary).toContainText("2 captures need attention. Latest file · file-3.jpg.");
+	expect((await liveRecords(page)).filter((r) => r.text.includes("attention"))).toMatchObject([
+		{ kind: "changed", text: one },
+		{ kind: "changed", text: await summary.textContent() },
+	]);
+});
+
+test("the final upload count clears on the next screen and Back does not bring it back", async ({
+	page,
+	installation: _installation,
+}) => {
+	await openCapture(page);
+	await selectBatch(page, 2);
+	await button(page, "Add 2 cards").press("Enter");
+	const notice = page.getByRole("status").filter({ hasText: "Cards uploaded · 2" });
+	await expect(notice).toBeVisible();
+	await page.locator('a[href="/people"]:visible').first().press("Enter");
+	await expect(page).toHaveURL("/people");
+	await expect(page.getByRole("heading", { level: 1, name: "Contacts" })).toBeVisible();
+	await expect(page.getByText(/Cards uploaded/)).toHaveCount(0);
+	await page.goBack();
+	await expect(page).toHaveURL("/capture");
+	await expect(page.getByRole("heading", { level: 1, name: "Add card" })).toBeVisible();
+	await expect(page.getByText(/Cards uploaded/)).toHaveCount(0);
+});
+
+test("the running upload count follows navigation and finishes with the full batch", async ({
+	page,
+	installation: _installation,
+}) => {
+	await openCapture(page);
+	await selectBatch(page, 2);
+	const held = await holdReply(page, "/cards", button(page, "Add 2 cards"), "POST", 2);
+	try {
+		const progress = page.getByText("Cards uploaded · 1", { exact: true });
+		await expect(progress).toBeVisible();
+		await expect(queue(page)).toContainText("file-2.jpg · Sending");
+		await page.locator('a[href="/people"]:visible').first().press("Enter");
+		await expect(page).toHaveURL("/people");
+		await expect(page.getByRole("heading", { level: 1, name: "Contacts" })).toBeVisible();
+		await expect(progress).toBeVisible();
+	} finally {
+		held.release();
+	}
+	await expect(page.getByRole("status").filter({ hasText: "Cards uploaded · 2" })).toBeVisible();
 });
 
 test("a failure on page two is announced before visiting that page", async ({
