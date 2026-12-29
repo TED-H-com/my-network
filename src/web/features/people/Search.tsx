@@ -1,6 +1,6 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, SlidersHorizontal } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { useHistoryState } from "wouter/use-browser-location";
 import { z } from "zod";
@@ -12,6 +12,7 @@ import { peopleApi, peopleUrl } from "../../data/people.ts";
 import { useCurrentScreen } from "../../data/saveCompletion.tsx";
 import { useSubmission } from "../../data/submission.ts";
 import { joinSentences, useLanguage, useT } from "../../i18n/index.tsx";
+import { hasOpenDialog } from "../../ui/focus.ts";
 import {
 	Button,
 	Checkbox,
@@ -211,8 +212,59 @@ function useQuestionSearch(
 	return { ask, run, online, pending };
 }
 
+type SearchFocus = "filters" | Parameters<HTMLInputElement["setSelectionRange"]>;
+
+// A query replaces the directory, and leaving a selected contact replaces People too.
+// Share focus only between the old and new forms in the same owner's commit.
+const pendingFocus = new WeakMap<QueryClient, SearchFocus>();
+
+function useSearchFocus(path: string) {
+	const owner = useQueryClient();
+	const form = useRef<HTMLFormElement>(null);
+	const filters = useRef<HTMLButtonElement>(null);
+	const submission = useRef<{ url: string; filterSource?: Element | null } | null>(null);
+	useLayoutEffect(() => {
+		const input = form.current?.querySelector<HTMLInputElement>('input[type="search"]');
+		const focus = pendingFocus.get(owner);
+		pendingFocus.delete(owner);
+		if (focus && document.activeElement === document.body && !hasOpenDialog()) {
+			if (focus === "filters") filters.current?.focus();
+			else {
+				input?.focus();
+				input?.setSelectionRange(...focus);
+			}
+		}
+		const previousSearch = window.location.search;
+		return () => {
+			const active = document.activeElement;
+			const next = submission.current;
+			const { pathname, search } = window.location;
+			// A layout change has no destination. History within the list can
+			// keep the caret, but crossing routes requires this exact submission.
+			if (next) {
+				if (next.url !== pathname + search) return;
+			} else if (pathname !== path || search === previousSearch) return;
+			if (next?.filterSource !== undefined) {
+				if (next.filterSource !== active) return;
+				pendingFocus.set(owner, "filters");
+			} else {
+				if (!input || input !== active || hasOpenDialog()) return;
+				pendingFocus.set(owner, [
+					input.selectionStart,
+					input.selectionEnd,
+					input.selectionDirection ?? "none",
+				]);
+			}
+			// A bad query or a phone detail can leave no replacement form.
+			queueMicrotask(() => pendingFocus.delete(owner));
+		};
+	}, [owner, path]);
+	return { form, filters, submission };
+}
+
 function useSearchBar(query: PeopleQuery, question: string) {
-	const [, go] = useLocation();
+	const [path, go] = useLocation();
+	const focus = useSearchFocus(path);
 	const state = reading.safeParse(useHistoryState()).data;
 	const chips = useFilterChips(query);
 	const [open, show] = useState(false);
@@ -221,8 +273,11 @@ function useSearchBar(query: PeopleQuery, question: string) {
 	const { ask, run, online, pending } = useQuestionSearch(query, question, state?.provider, go);
 
 	function apply(next: PeopleQuery) {
-		show(false);
-		go(peopleUrl({ ...next, cursor: undefined }));
+		const url = peopleUrl({ ...next, cursor: undefined });
+		// Let the ordinary overlay restore its opener if the form will stay mounted.
+		if (url === window.location.pathname + window.location.search) show(false);
+		else focus.submission.current = open ? { url, filterSource: document.activeElement } : { url };
+		go(url);
 	}
 
 	function changeMode(value: boolean) {
@@ -233,6 +288,7 @@ function useSearchBar(query: PeopleQuery, question: string) {
 	}
 
 	return {
+		focus,
 		query,
 		state,
 		chips,
@@ -258,6 +314,7 @@ function SearchForm({ search }: { search: SearchState }) {
 	return (
 		<>
 			<form
+				ref={search.focus.form}
 				onSubmit={(event) => {
 					event.preventDefault();
 					if (ai) void run(text);
@@ -298,6 +355,7 @@ function SearchForm({ search }: { search: SearchState }) {
 					onCheckedChange={changeMode}
 				/>
 				<Button
+					ref={search.focus.filters}
 					size="sm"
 					variant="ghost"
 					leadingIcon={SlidersHorizontal}
