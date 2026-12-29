@@ -23,6 +23,7 @@ import type {
 	Tx,
 } from "../db/schema.ts";
 import { chunk, groupBy, inChunks, writeTransaction } from "../db/util.ts";
+import { type Field, fieldNames } from "../google/fields.ts";
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { restoreSharedLink } from "../google/links.ts";
 import {
@@ -33,6 +34,8 @@ import {
 	identifyLink,
 	linkIdentity,
 	mergedHash,
+	readAgreement,
+	readBaseline,
 	returnedContacts,
 } from "../google/mapping.ts";
 import { currentMerge, currentRoleMerges, recordChange } from "./changelog.ts";
@@ -1182,7 +1185,52 @@ export async function checkGoogleDelete(db: Queryable, mergedId: string, now: Da
 	}
 }
 
-async function returnGoogleLink(tx: Tx, record: PersonMergeRecord, at: string) {
+export interface ReturnedGoogleLink {
+	id: string;
+	writes: Partial<Record<Field, string>>;
+	localFirst: Field[];
+	contactIds: string[];
+}
+
+// The restored person owns the link again, but a merged write may still
+// need correcting. Keep only its revisions and row IDs in undo history.
+async function returnedWrites(tx: Tx, record: UndoRecord, json: string, changes: UndoChanges) {
+	const saved = readBaseline(json);
+	const id = linkIdentity(json);
+	if (!id) return json;
+	const writes: ReturnedGoogleLink["writes"] = {};
+	const contacts = new Set<string>();
+	const localFirst: Field[] = [];
+	const [source] = await loadPersonDetails(tx, [record.mergedId]);
+	if (!source) return json;
+	const restored = googlePerson(source, "en");
+	const translated = restored.render("zh-TW");
+	for (const field of fieldNames) {
+		const prior = readAgreement(field, saved[field]);
+		if (
+			field === "memberships" ||
+			!prior?.written ||
+			prior.written <= record.mergeId ||
+			!prior.mine.length
+		)
+			continue;
+		const rows = prior.language === "zh-TW" ? translated[field] : restored.fields[field];
+		if (isDeepStrictEqual(prior.mine, rows)) continue;
+		writes[field] = prior.written;
+		if (prior.language === "zh-TW") localFirst.push(field);
+		if (!prior.contactIds) continue;
+		const owned = groupBy([...(restored.contactIds[field] ?? []).entries()], ([, id]) => id);
+		for (const [i, id] of prior.contactIds.entries()) {
+			if (!owned.get(id)?.some(([j]) => isDeepStrictEqual(rows[j], prior.mine[i])))
+				contacts.add(id);
+		}
+	}
+	if (!Object.keys(writes).length) return json;
+	changes.returnedGoogleLink = { id, writes, contactIds: [...contacts], localFirst };
+	return contacts.size ? returnedContacts(json, contacts) : json;
+}
+
+async function returnGoogleLink(tx: Tx, record: UndoRecord, at: string, changes: UndoChanges) {
 	const { keptId, mergedId, googleLinkBeforeMerge: original } = record;
 	const current = await tx
 		.selectFrom("google_link")
@@ -1200,7 +1248,10 @@ async function returnGoogleLink(tx: Tx, record: PersonMergeRecord, at: string) {
 	if (returned)
 		await tx
 			.updateTable("google_link")
-			.set({ person_id: mergedId })
+			.set({
+				person_id: mergedId,
+				baseline_json: await returnedWrites(tx, record, current.baseline_json, changes),
+			})
 			.where("person_id", "=", keptId)
 			.execute();
 	if (original && !returned) {
@@ -1269,7 +1320,8 @@ async function undoMergedGoogleContact(
 		(record.googleLinkGeneration ?? 0) === run.generation &&
 		(record.googleLinkAccount === undefined || record.googleLinkAccount === run.linkEmail);
 	const unchanged =
-		sameAccount && (!record.inheritedGoogleLink || (await returnGoogleLink(tx, record, at)));
+		sameAccount &&
+		(!record.inheritedGoogleLink || (await returnGoogleLink(tx, record, at, changes)));
 	if (unchanged) await restoreGoogleReviews(tx, record);
 	const link = await tx
 		.selectFrom("google_link")
@@ -1363,6 +1415,7 @@ interface UndoMedia {
 
 interface UndoChanges extends UndoNotices, UndoMedia {
 	googleLinkId?: string;
+	returnedGoogleLink?: ReturnedGoogleLink;
 	returnedIdentityIds: string[];
 	restoredFields: Array<{ identityId: string; personId: string }>;
 	titleCopies: Array<{ originalId: string; copyId: string }>;

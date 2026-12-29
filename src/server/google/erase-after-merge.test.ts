@@ -15,6 +15,7 @@ import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
 import { reviewPayload } from "../domain/review.ts";
 import { answerReviewItem } from "../domain/review-actions.ts";
+import { readSetting, writeSetting } from "../domain/settings.ts";
 import { linkErasure } from "./erasure.ts";
 import { googleStatus, googleWorker, queueSend } from "./jobs.ts";
 
@@ -912,4 +913,162 @@ it("hiding a copied phrase never indexes neighboring Google prose or keeper phra
 	expect(filter?.hidden(phrase, true)).toBe(true);
 	expect.soft(filter?.hidden("Pick up luggage", true)).toBe(false);
 	expect(filter?.hidden("Schedule orchid delivery", true)).toBe(false);
+});
+
+async function returnedLink(mine = "Office hours", number = "+886911555666") {
+	const { ctx, control } = fixture();
+	const note = copiedNote;
+	const nickname = "MagentaSparrow";
+	const mobile = (value: string) => ({ type: "Mobile", value });
+	const own = mobile("+886912111222");
+	const other = mobile(number);
+	const source = await add(
+		person({ latin: "Mei Chen" }, { note: mine, contacts: [contact("mobile", own.value)] }),
+	);
+	await send();
+	const original = await link(source);
+	const keeper = await add(
+		person({ latin: "David Wang" }, { nickname, note, contacts: [contact("mobile", other.value)] }),
+	);
+	await mergePeople(ctx, keeper, source, "owner");
+	expect(await send()).toMatchObject({ updated: 1 });
+	expect((await link(keeper)).baseline_json).toContain(note);
+	await undoMergePeople(ctx, source, "owner");
+	const saved = async () => JSON.parse((await link(source)).baseline_json);
+	expect((await saved()).linkId).toBe(JSON.parse(original.baseline_json).linkId);
+	const erase = () => deletePerson(ctx, keeper, { deleteCards: true }, "owner");
+	const remote = () => control.google.contacts.get(original.resource_name);
+	return {
+		source,
+		keeper,
+		saved,
+		erase,
+		remote,
+		mine,
+		note,
+		nickname,
+		own,
+		other,
+		name: original.resource_name,
+	};
+}
+
+it("clears the deleted keeper from a returned Google link and corrects the same contact", async () => {
+	const p = await returnedLink();
+	await p.erase();
+	const saved = await p.saved();
+	for (const value of ["David", "Wang", p.nickname, p.note, p.other.value])
+		expect(JSON.stringify(saved)).not.toContain(value);
+	expect(saved.phoneNumbers.mine).toEqual([p.own]);
+	const index = linkErasure(fixture().ctx.masterKey, saved);
+	expect(index?.hidden("orchid delivery tomorrow", true)).toBe(true);
+	expect(index?.hidden(p.mine, true)).toBe(false);
+	expect(JSON.stringify(p.remote())).toContain(p.note);
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(p.remote()).toMatchObject({
+		names: [{ givenName: "Mei", familyName: "Chen" }],
+		biographies: [{ value: p.mine }],
+		phoneNumbers: [p.own],
+	});
+	expect(JSON.stringify(p.remote())).not.toContain(p.nickname);
+});
+
+it.each([false, true])(
+	"cleans returned link Review history and retains a pending correction (answered %s)",
+	async (answered) => {
+		const p = await returnedLink();
+		const replacement = { type: "Mobile", value: "+886933777888" };
+		fixture().control.google.edit(p.name, { phoneNumbers: [p.other, replacement] });
+		expect(await receive()).toMatchObject({ changed: 1 });
+		expect((await conflict()).row.payload_json).toContain(p.other.value);
+		if (answered) await decide();
+		await p.erase();
+		expect(JSON.stringify(await questions())).not.toContain(p.other.value);
+		const saved = await p.saved();
+		expect(JSON.stringify(saved)).not.toContain(p.other.value);
+		if (answered) {
+			expect(saved.phoneNumbers.resend).toEqual([replacement]);
+			expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+			expect(p.remote()?.phoneNumbers).toEqual([replacement]);
+		}
+	},
+);
+
+it("remembers the merged write after a corrective send on a returned link", async () => {
+	const p = await returnedLink();
+	const { ctx } = fixture();
+	const keeper = await getPerson(ctx.db, p.keeper);
+	const changed = editFromDetail(keeper);
+	changed.nickname = "Never sent";
+	changed.note = "A different appointment";
+	await savePerson(ctx, p.keeper, { edit: changed, baseUpdatedAt: keeper.updatedAt }, "owner");
+	await archivePerson(ctx, p.keeper, "owner");
+	const detail = await getPerson(ctx.db, p.source);
+	const edit = editFromDetail(detail);
+	edit.note = "Office hours on Thursday";
+	await savePerson(ctx, p.source, { edit, baseUpdatedAt: detail.updatedAt }, "owner");
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	await p.erase();
+	const saved = await p.saved();
+	expect(saved.biographies).toMatchObject({
+		mine: [{ value: edit.note }],
+		google: [{ value: edit.note }],
+	});
+	const index = linkErasure(ctx.masterKey, saved);
+	expect(index?.hidden(p.nickname)).toBe(true);
+	expect(index?.hidden(changed.nickname)).toBe(false);
+	expect(index?.hidden(changed.note, true)).toBe(false);
+	expect(index?.hidden("orchid delivery tomorrow", true)).toBe(true);
+	expect(index?.hidden(edit.note, true)).toBe(false);
+});
+
+it("cleans a returned link inherited again and preserves the source's re-entered nickname", async () => {
+	const p = await returnedLink();
+	const { ctx } = fixture();
+	const detail = await getPerson(ctx.db, p.source);
+	const edit = editFromDetail(detail);
+	edit.nickname = p.nickname;
+	await savePerson(ctx, p.source, { edit, baseUpdatedAt: detail.updatedAt }, "owner");
+	const next = await add(person({ latin: "Taylor Clark" }));
+	await mergePeople(ctx, next, p.source, "owner");
+	await p.erase();
+	const inherited = await link(next);
+	expect(inherited.baseline_json).not.toContain(p.note);
+	expect(inherited.baseline_json).toContain(p.nickname);
+	const history = await ctx.db.selectFrom("change_log").selectAll().execute();
+	expect(JSON.stringify(history)).not.toContain(p.note);
+	await undoMergePeople(ctx, p.source, "owner");
+	expect((await link(p.source)).baseline_json).toBe(inherited.baseline_json);
+});
+
+it("masks a copied phrase and reformatted phone on a returned link while keeping a shared word", async () => {
+	const { ctx, control } = fixture();
+	await writeSetting(ctx.db, ctx.now().toISOString(), "preferences", {
+		...(await readSetting(ctx.db, "preferences")),
+		defaultRegion: "US",
+	});
+	const p = await returnedLink("New delivery instructions", "+12025550146");
+	await archivePerson(ctx, p.keeper, "owner");
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	const formatted = "(202) 555-0146";
+	control.google.edit(p.name, {
+		...bio(`Reminder: ${phrase}`),
+		phoneNumbers: [p.own, { type: "Mobile", value: formatted }],
+	});
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const before = await openUpdate();
+	expect(before.payload_json).toContain(phrase);
+	expect(before.payload_json).toContain(formatted);
+	await p.erase();
+	expect(await questions()).not.toContainEqual(expect.objectContaining({ id: before.id }));
+	expect((await p.saved()).biographies.google).toMatchObject([{ value: p.mine }]);
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const row = await openUpdate();
+	expect(row.payload_json).not.toContain(phrase);
+	expect(row.payload_json).not.toContain(formatted);
+	const { received } = reviewPayload(row, "google_update");
+	expect(received?.before.notes).toMatchObject({ entries: [{ value: p.mine }] });
+	expect(received?.after.notes).toMatchObject({ entries: [{ value: "…" }] });
+	expect(received?.after.phones).toMatchObject({ added: [{ value: "…" }] });
+	expect(received?.manual).toContain("phones");
 });

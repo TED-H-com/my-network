@@ -295,6 +295,69 @@ describe("stored and printed values in title history", () => {
 		},
 	);
 
+	it.each(["department", "title"])(
+		"clears only the temporary keeper %s on a released comparison",
+		async (field) => {
+			const source = await add("Ana", acme("Original dept"));
+			const keeper = await add("Ben");
+			await merge(source, keeper);
+			const set = (value: string) =>
+				changeRole(keeper, (role) => {
+					const title = role.titles[0];
+					expect.assert(title);
+					const text = field === "department" ? role.department : title.title;
+					text.latin = value;
+				});
+			await set("Keeper private");
+			const { id, cardId } = await ask(keeper, undefined, "Chair");
+			await resolveTitleHistory(ctx, id, "keep_all", actor);
+			await detach(cardId);
+			await set(field === "department" ? "Original dept" : "Lead");
+			await undo(source);
+			expect(JSON.stringify(await edit(source))).not.toContain("Keeper private");
+			const before = await question(id);
+			expect(before.payload_json).toContain("Keeper private");
+			await erase(keeper, true);
+			const after = await question(id);
+			expect(after.resolution_json).toBe('{"decision":"keep_all"}');
+			expect(after.payload_json).not.toContain("Keeper private");
+			expect(reviewPayload(after, "title_history")).toMatchObject({
+				organization: bilingual("", "Acme"),
+				department: {
+					stored: bilingual("", field === "department" ? "" : "Original dept"),
+					card: bilingual("", "Printed"),
+				},
+				notOnCard: field === "title" ? [] : [{ title: bilingual("", "Lead") }],
+				added: [{ id: "", title: bilingual("", "Chair") }],
+			});
+		},
+	);
+
+	it("keeps the survivor's scripts when clearing a temporary keeper title translation", async () => {
+		const source = await add("Ana", acme("Original dept"));
+		const keeper = await add("Ben");
+		await merge(source, keeper);
+		await changeRole(keeper, (role) => {
+			const title = role.titles[0];
+			expect.assert(title);
+			title.title.local = "私人職稱";
+			role.department.local = "研發部";
+		});
+		const { id, cardId } = await ask(keeper, undefined, "Chair");
+		await resolveTitleHistory(ctx, id, "keep_all", actor);
+		await detach(cardId);
+		await undo(source);
+		await changeRole(source, (role) => {
+			role.department.local = "研發部";
+		});
+		await erase(keeper);
+		expect(reviewPayload(await question(id), "title_history")).toMatchObject({
+			department: { stored: bilingual("研發部", "Original dept") },
+			notOnCard: [{ title: bilingual("", "Lead") }],
+			added: [{ title: bilingual("", "Chair") }],
+		});
+	});
+
 	it.each(["keeper", "source", "keeper without role", "legacy keeper"])(
 		"clears the deleted contact's titles on a returned role when deleting the %s",
 		async (owner) => {
