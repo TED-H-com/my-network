@@ -4,7 +4,12 @@ import { relationship, wangFirstCard } from "../../../../test/helpers/drafts.ts"
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../../test/helpers/images.ts";
 import { contact, identity, person, wangDaming } from "../../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
+import {
+	createTestRuntime,
+	duringRead,
+	type TestRuntime,
+} from "../../../../test/helpers/runtime.ts";
+import { Hold, readsTable } from "../../../../test/helpers/staging.ts";
 import { MOCK_API_KEY } from "../../../../tools/mock-upstream/server.ts";
 import { useMockUpstream, waitFor } from "../../../../tools/mock-upstream/testkit.ts";
 import {
@@ -23,6 +28,9 @@ import { personDetailSchema } from "../../../shared/model.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { createCard } from "../../domain/cards.ts";
 import { confirmCard } from "../../domain/confirm.ts";
+import { deletePerson } from "../../domain/lifecycle.ts";
+import { savePerson } from "../../domain/people.ts";
+import { snapshotPersonEdit } from "../../domain/people-read.ts";
 import { createCardWork } from "../../domain/pipeline.ts";
 import { saveAiSettings } from "../../domain/settings.ts";
 
@@ -55,6 +63,100 @@ describe("people over HTTP", () => {
 		personListSchema.parse(await (await client.request(`${root}?${query}`)).json());
 	const self = async () =>
 		selfSchema.parse(await (await client.request("/api/self")).json()).person;
+
+	it.each(["GET", "PUT", "contacted", "archive"])(
+		"%s keeps the introduction count with its card",
+		async (method) => {
+			const { ctx } = runtime;
+			const intro = await create(person({ latin: "Ana" }));
+			const card = await createCard(ctx, { front: await renderTestCard() });
+			const { personId } = await confirmCard(
+				ctx,
+				card.id,
+				{
+					draft: wangFirstCard(),
+					personId: null,
+					baseUpdatedAt: null,
+					isSelf: false,
+					relationship: relationship({ introducerPersonId: intro.id }),
+					faceIds: [],
+				},
+				"owner",
+			);
+			const path = `/api/people/${personId}`;
+			const resource = "people/c1";
+			await ctx.db
+				.insertInto("google_link")
+				.values({
+					person_id: personId,
+					resource_name: resource,
+					deleted_in_google: 1,
+					keep_after_merge: 0,
+					etag: "v1",
+					baseline_json: "{}",
+					last_synced_at: ctx.now().toISOString(),
+					last_error: "",
+				})
+				.execute();
+			const saved = await get(personId);
+			expect(saved.googleStoppedResourceName).toBe(resource);
+			expect(saved.introducerCounts).toEqual({ [intro.id]: 1 });
+			const edit = await snapshotPersonEdit(ctx.db, personId);
+			let images = 0;
+			const result = await duringRead(
+				runtime,
+				new Hold(
+					(node) => readsTable("card_image")(node) && ++images === (method === "PUT" ? 2 : 1),
+				),
+				async (reader) => {
+					const app = await signedInApp(reader);
+					const response =
+						method === "GET"
+							? await app.request(path)
+							: method === "PUT"
+								? await app.request(path, {
+										method,
+										body: JSON.stringify({
+											edit: { ...edit, nickname: "Changed" },
+											baseUpdatedAt: saved.updatedAt,
+										}),
+									})
+								: await app.request(`${path}/${method}`, { method: "POST", body: "{}" });
+					expect(response.status).toBe(200);
+					return personDetailSchema.parse(await response.json());
+				},
+				() => deletePerson(ctx, personId, { deleteCards: true }, "owner"),
+			);
+			if (method === "GET") expect(result).toEqual(saved);
+			if (method === "PUT") expect(result.nickname).toBe("Changed");
+			if (method === "contacted") expect(result.lastContactedDate).toBe("2026-12-27");
+			if (method === "archive") expect(result.status).toBe("archived");
+			expect(result.googleStoppedResourceName).toBe(resource);
+			expect(result.cards).toMatchObject([{ id: card.id, introducerPersonId: intro.id }]);
+			expect(result.introducerCounts).toEqual({ [intro.id]: 1 });
+		},
+	);
+
+	it("keeps the active self selection and its roles in one read", async () => {
+		const { ctx } = runtime;
+		const edit = person(
+			{ latin: "Owner" },
+			{ isSelf: true, identities: [identity({ latin: "Studio" }, [{ latin: "Editor" }])] },
+		);
+		const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const result = await duringRead(
+			runtime,
+			new Hold(readsTable("person")),
+			async (reader) => {
+				const app = await signedInApp(reader);
+				const response = await app.request("/api/self");
+				expect(response.status).toBe(200);
+				return response.json();
+			},
+			() => deletePerson(ctx, saved.id, { deleteCards: false }, "owner"),
+		);
+		expect(result).toEqual({ person: saved });
+	});
 
 	it("saves a complete record, searches it and refuses a stale edit with the current version", async () => {
 		const original = person({ latin: "Ann Li" });

@@ -1,9 +1,10 @@
+import { ColumnNode, ReferenceNode, SelectQueryNode } from "kysely";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
 
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { createTestRuntime, duringRead, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { AnyOrder, Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { type PeopleQuery, peopleQueryParams, peopleQuerySchema } from "../../shared/api.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
@@ -100,6 +101,48 @@ describe("the contact list and keyword search", () => {
 		expect((await loadPersonDetails(ctx.db, ["gone", id])).map((p) => p.id)).toEqual([id]);
 		expect(await names({ q: "David" })).toEqual(["王大明"]);
 	});
+
+	it.each(["save", "contacted"])(
+		"keeps the full %s readback when deleted after resolving the saved ID",
+		async (action) => {
+			const edit = person(
+				{ latin: "Ana" },
+				{
+					identities: [identity({ latin: "Studio" }, [{ latin: "Editor" }])],
+					contacts: [contact("email", "ana@example.org")],
+				},
+			);
+			const id = action === "contacted" ? await add(edit) : null;
+
+			const result = await duringRead(
+				runtime,
+				// currentPersonId checks for a merge at the start of the post-commit read.
+				new Hold(
+					(node) =>
+						readsTable("person")(node) &&
+						SelectQueryNode.is(node) &&
+						node.selections?.some(
+							({ selection }) =>
+								ReferenceNode.is(selection) &&
+								ColumnNode.is(selection.column) &&
+								selection.column.column.name === "merged_into",
+						) === true,
+				),
+				(reader) =>
+					id === null
+						? savePerson(reader.ctx, null, { edit, baseUpdatedAt: null }, "owner")
+						: markContacted(reader.ctx, id, null, "owner"),
+				async () => {
+					const row = await ctx.db.selectFrom("person").select("id").executeTakeFirstOrThrow();
+					await deletePerson(ctx, row.id, { deleteCards: false }, "owner");
+				},
+			);
+			expect(result).toMatchObject({
+				identities: [{ titles: [{ title: { latin: "Editor" } }] }],
+				contacts: [{ value: "ana@example.org" }],
+			});
+		},
+	);
 
 	it("reports not found if a person disappears after resolving their id", async () => {
 		const id = await add(wangDaming());

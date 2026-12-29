@@ -2,7 +2,7 @@ import { decodePDFRawStream, PDFArray, PDFDocument, PDFRawStream } from "pdf-lib
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { person } from "../../../test/helpers/people.ts";
-import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { createTestRuntime, duringRead, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { scanSheetQuerySchema } from "../../shared/api.ts";
 import type { AppContext } from "../context.ts";
@@ -23,7 +23,7 @@ beforeEach(async () => {
 });
 afterEach(async () => runtime.dispose());
 
-it("leaves the upcoming note blank if the contact disappears between the summary and note reads", async () => {
+it("keeps the upcoming note with its summary if the contact disappears during the read", async () => {
 	const edit = person(
 		{ local: "王大明" },
 		{ nextFollowupDate: "2026-12-27", nextFollowupNote: "回電" },
@@ -33,16 +33,14 @@ it("leaves the upcoming note blank if the contact disappears between the summary
 	let summaries = 0;
 	const roles = readsTable("identity");
 	const hold = new Hold((node) => roles(node) && ++summaries === 2);
-	const reading = getDashboard({ ...ctx, db: ctx.db.withPlugin(hold) });
-	try {
-		await hold.reached;
-		await deletePerson(ctx, id, { deleteCards: false }, "owner");
-		hold.release();
-		expect((await reading).followups.upcoming).toMatchObject([{ person: { id }, note: "" }]);
-		expect((await getDashboard(ctx)).followups.upcoming).toEqual([]);
-	} finally {
-		hold.release();
-	}
+	const reading = await duringRead(
+		runtime,
+		hold,
+		(reader) => getDashboard(reader.ctx),
+		() => deletePerson(ctx, id, { deleteCards: false }, "owner"),
+	);
+	expect(reading.followups.upcoming).toMatchObject([{ person: { id }, note: "回電" }]);
+	expect((await getDashboard(ctx)).followups.upcoming).toEqual([]);
 });
 
 it("does not report free space on the local host for Supabase storage", async () => {

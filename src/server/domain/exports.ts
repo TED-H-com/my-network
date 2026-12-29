@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
 import type {
 	ExportQuery,
 	GoogleCsvQuery,
@@ -12,7 +13,7 @@ import type { Identity, PersonDetail } from "../../shared/model.ts";
 import type { PersonStatus } from "../../shared/vocab.ts";
 import { hashToken } from "../auth/sessions.ts";
 import type { AppContext } from "../context.ts";
-import { chunk, inChunks } from "../db/util.ts";
+import { chunk, inChunks, readTransaction } from "../db/util.ts";
 import { toCsv, toGoogleCsv } from "../export/csv.ts";
 import { toIcsCalendar } from "../export/ics.ts";
 import { toJsonExport } from "../export/json.ts";
@@ -20,7 +21,7 @@ import type { ExportLanguage } from "../export/labels.ts";
 import { identityVCard, isActiveContact, sideBySide, toVCards } from "../export/vcard.ts";
 import { normalizePhoto } from "../imaging/normalize.ts";
 import { appVersion } from "../version.ts";
-import { filterFromQuery, findPeopleIds, getPerson } from "./people.ts";
+import { filterFromQuery, findPeopleIds, readPersonSnapshot } from "./people.ts";
 import { loadPersonDetails } from "./people-read.ts";
 import { readSetting } from "./settings.ts";
 
@@ -120,7 +121,7 @@ export async function exportPersonVCard(
 	query: PersonVCardQuery | IdentityVCardQuery,
 	identityId?: string,
 ) {
-	const person = await getPerson(ctx.db, id);
+	const person = await readPersonSnapshot(ctx.db, id);
 	const { language } = await readSetting(ctx.db, "preferences");
 	return vCard(ctx, person, language, query, identityId);
 }
@@ -148,9 +149,13 @@ export async function countSelectedContacts(ctx: AppContext, query: ExportQuery)
 
 async function* batches(ctx: AppContext, query: ExportQuery, ids: string[]) {
 	for (const part of chunk(ids, BATCH)) {
+		// Synchronous SQLite can otherwise run a whole pass as microtasks.
+		// Give incoming requests a turn before every snapshot, also between two passes.
+		await setImmediate();
 		// This is getPerson's batch reader. Resolving merged ids individually
 		// would silently substitute other people for a saved selection.
-		const people = await loadPersonDetails(ctx.db, part);
+		// Finish the snapshot before yielding to the encoder, portrait store or stream.
+		const people = await readTransaction(ctx.db, (tx) => loadPersonDetails(tx, part));
 		yield people.filter((person) => matchesSelection(query, person.status, person.isSelf));
 	}
 }

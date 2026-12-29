@@ -16,7 +16,7 @@ import {
 	openSqlite,
 } from "../../src/server/db/connect.ts";
 import type { SqlDialect } from "../../src/server/db/schema.ts";
-import { AnyOrder } from "./staging.ts";
+import { AnyOrder, type Hold } from "./staging.ts";
 
 /**
  * `MYNETWORK_TEST_PG_URL`: a Postgres connection string. When set, every test runtime keeps its
@@ -86,6 +86,33 @@ export async function openSecondDatabase(dataDir: string): Promise<DatabaseHandl
 	return TEST_PG_URL === null
 		? openSqlite(join(dataDir, "my-network.db"))
 		: openPostgres(TEST_PG_URL, testSchema(dataDir));
+}
+
+/** Pause a real read on a second handle while the original handle commits a change. */
+export async function duringRead<T>(
+	runtime: TestRuntime,
+	hold: Hold,
+	read: (reader: TestRuntime) => Promise<T>,
+	change: () => Promise<unknown>,
+): Promise<T> {
+	const reader = await openSecondDatabase(runtime.dataDir);
+	try {
+		const pending = read({ ...runtime, ctx: { ...runtime.ctx, db: reader.db.withPlugin(hold) } });
+		try {
+			await Promise.race([
+				hold.reached,
+				pending.then(() => {
+					throw new Error("Read completed before the expected query");
+				}),
+			]);
+			await change();
+		} finally {
+			hold.release();
+		}
+		return await pending;
+	} finally {
+		await reader.close();
+	}
 }
 
 async function dropSchema(url: string, schema: string): Promise<void> {

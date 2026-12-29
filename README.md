@@ -645,6 +645,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 | `create_contact` | write | `name`、`roles`、`contacts`、`note`、`tags` | 請填 `name.local` 或 `name.latin`，其餘選填。最多 50 個現任身分、每個身分 50 個職稱、50 筆個人聯絡方式和 50 個標籤。沒有身分專用聯絡方式或分機欄位。 |
 
 `create_contact` 會另外新增一位聯絡人，在 `possibleDuplicates` 回傳最多 20 位可能重複者的 ID、姓名和原因，不會建立待確認問題。
+如果工具讀回資料前，新聯絡人已被刪除或合併，結果會包含 `created: true`、`present: false`，而且 `possibleDuplicates` 是空清單。請勿重複新增。
 要找出新的配對，請在「待確認」選擇「掃描所有聯絡人，找出可能重複的人」。
 
 ## 命令列

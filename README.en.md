@@ -797,7 +797,9 @@ and `cursor`. Pass `nextCursor` back as `cursor` until it is `null`. Use UUIDv7 
 | `create_contact` | write | `name`, `roles`, `contacts`, `note`, `tags` | Supply `name.local` or `name.latin`. Other inputs are optional. Up to 50 current roles, 50 titles per role, 50 personal details and 50 tags. No role contacts or extension field. |
 
 `create_contact` saves a separate contact and returns up to 20 matches in `possibleDuplicates` with IDs, names and reasons.
-It opens no Review question. In **Review**, choose **Scan all contacts for duplicates** to find new pairs.
+If the new contact was deleted or merged before the tool could read it back, the result includes `created: true`,
+`present: false` and an empty `possibleDuplicates` list. Do not repeat the creation.
+The tool opens no Review question. In **Review**, choose **Scan all contacts for duplicates** to find new pairs.
 
 ## Command line
 
