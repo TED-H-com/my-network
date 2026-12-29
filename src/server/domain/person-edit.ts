@@ -142,7 +142,9 @@ function cleanPersonEdit(edit: PersonEdit, keepEmptyRoles = false): PersonEdit {
 	};
 }
 
-function assertHasSubstance(edit: PersonEdit): void {
+/** Preview and save must agree after discarding whitespace-only fields. */
+export function personWithSubstance(input: PersonEdit, keepEmptyRoles = false): PersonEdit | null {
+	const edit = cleanPersonEdit(input, keepEmptyRoles);
 	const named = edit.name.local !== "" || edit.name.latin !== "" || edit.nickname !== "";
 	const hasOrg = edit.identities.some(
 		(identity) =>
@@ -152,12 +154,7 @@ function assertHasSubstance(edit: PersonEdit): void {
 	);
 	const hasContact =
 		edit.contacts.length > 0 || edit.identities.some((identity) => identity.contacts.length > 0);
-	if (!named && !hasOrg && !hasContact) {
-		throw new AppError(
-			"bad_request",
-			"A person needs at least a name, an organisation or one contact detail",
-		);
-	}
+	return named || hasOrg || hasContact ? edit : null;
 }
 
 function assertUniqueIds(edit: PersonEdit): void {
@@ -250,8 +247,13 @@ export function titleValues(title: TitleEdit, identityId: string, order: number,
 }
 
 export function preparePersonEdit(input: PersonEdit, keepEmptyRoles = false) {
-	const edit = cleanPersonEdit(input, keepEmptyRoles);
-	assertHasSubstance(edit);
+	const edit = personWithSubstance(input, keepEmptyRoles);
+	if (!edit) {
+		throw new AppError(
+			"bad_request",
+			"A person needs at least a name, an organisation or one contact detail",
+		);
+	}
 	assertUniqueIds(edit);
 
 	return edit;

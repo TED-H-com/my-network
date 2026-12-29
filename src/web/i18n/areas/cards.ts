@@ -28,6 +28,7 @@ export const cardsZh = {
 	},
 	checked: "確認無誤",
 	reasons: {
+		"@wallet_name_order": "請確認名片快手姓名各部分的排列順序。",
 		"@invalid_email": "請核對電子郵件格式",
 		"@invalid_phone": "請核對電話號碼",
 		"@invalid_url": "請核對網址",
@@ -233,6 +234,7 @@ export const cardsEn = {
 	},
 	checked: "Looks right",
 	reasons: {
+		"@wallet_name_order": "Check the order of the name parts from 名片快手.",
 		"@invalid_email": "Check the email format",
 		"@invalid_phone": "Check the phone number",
 		"@invalid_url": "Check the web address",

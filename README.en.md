@@ -406,6 +406,10 @@ name can still match when the supplied name and kind identify a single destinati
 If a manually selected organization is deleted before import, only that contact fails.
 Check the report even when the contact was saved. Its photo can fail separately.
 
+You can [preview a 名片快手 ZIP or JSON backup through the API](docs/api.md#名片快手-backup-preview).
+The preview runs locally without AI and saves no contacts or cards. Each page refreshes possible matches
+and flags rows that cannot be imported. If a replacement upload fails or you cancel it, the previous preview stays available.
+
 Facts about phone import behavior that the exports rely on, with sources: Android's vCard parser
 ([AOSP `com.android.vcard`](https://android.googlesource.com/platform/frameworks/opt/vcard)) keeps only digits,
 `*`, `#` and a leading `+` in phone numbers, and turns `p` into a pause and `w` into a wait; the Google CSV header

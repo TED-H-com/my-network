@@ -42,7 +42,11 @@ export function toAppError(error: unknown): AppError {
 export function errorResponse(error: unknown, c: Context, log: Logger): Response {
 	const appError = toAppError(error);
 	if (appError.code === "internal") {
-		const path = c.req.path.startsWith("/api/calendar/") ? "/api/calendar/[redacted]" : c.req.path;
+		const path = c.req.path.startsWith("/api/import/wallet/")
+			? "/api/import/wallet/[redacted]"
+			: c.req.path.startsWith("/api/calendar/")
+				? "/api/calendar/[redacted]"
+				: c.req.path;
 		log.error("request failed", { method: c.req.method, path, error: appError });
 	} else if (appError.code === "busy" && appError.details?.reason !== "google_busy") {
 		log.warn("database busy", { method: c.req.method });

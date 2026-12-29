@@ -89,10 +89,27 @@ export async function previewImport(
 	};
 }
 
-export async function previewContacts(ctx: AppContext, contacts: ImportedContact[]) {
+export async function previewContacts(
+	ctx: Pick<AppContext, "db">,
+	contacts: ImportedContact[],
+	file = contacts,
+) {
 	const { defaultRegion } = await readSetting(ctx.db, "preferences");
 	const first = new Map<string, number>();
 	const duplicates = new Map<number, number>();
+	// Paged previews still need peers on other pages. Only the requested
+	// contacts go through the organization and person lookups below.
+	for (const { position, draft } of file) {
+		// Remember just one peer per position so a shared switchboard cannot create a quadratic response.
+		for (const key of fileKeys(probeFromDraft(draft), defaultRegion)) {
+			const other = first.get(key);
+			if (other === undefined) first.set(key, position);
+			else {
+				if (!duplicates.has(position)) duplicates.set(position, other);
+				if (!duplicates.has(other)) duplicates.set(other, position);
+			}
+		}
+	}
 	const organizations = await importOrganizations(
 		ctx.db,
 		contacts.flatMap((c) => c.draft.identities),
@@ -120,15 +137,6 @@ export async function previewContacts(ctx: AppContext, contacts: ImportedContact
 	const summaries = [];
 	for (const [index, { contact, probe, organizationMatches }] of rows.entries()) {
 		const { position, draft, roles } = contact;
-		// Remember just one peer per position so a shared switchboard cannot create a quadratic response.
-		for (const key of fileKeys(probe, defaultRegion)) {
-			const other = first.get(key);
-			if (other === undefined) first.set(key, position);
-			else {
-				if (!duplicates.has(position)) duplicates.set(position, other);
-				if (!duplicates.has(other)) duplicates.set(other, position);
-			}
-		}
 		summaries.push({
 			candidates: (matches[index] ?? []).map(({ personId, reasons }) => ({ personId, reasons })),
 			position,

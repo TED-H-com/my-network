@@ -179,6 +179,7 @@ export const overviewZh = {
 	relink: "更改組織名稱會將這個身分連到同名或新建的組織。",
 	badValue: "請檢查必填欄位和字數限制。",
 	check: {
+		"@wallet_name_order": "請確認名片快手姓名各部分的排列順序。",
 		"@invalid_email": "請檢查電子郵件格式",
 		"@invalid_phone": "請檢查電話格式",
 		"@invalid_url": "請檢查網址格式",
@@ -483,6 +484,7 @@ export const overviewEn = {
 	relink: "Changing the organization name links this role to a matching or new organization.",
 	badValue: "Check required fields and text length.",
 	check: {
+		"@wallet_name_order": "Check the order of the name parts from 名片快手.",
 		"@invalid_email": "Check the email format",
 		"@invalid_phone": "Check the phone format",
 		"@invalid_url": "Check the URL format",
