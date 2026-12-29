@@ -295,7 +295,11 @@ it("translates standard extras, preserves custom labels, and appends in the owne
 	const personId = result.created[0]?.personId ?? "";
 	const note = "Hello\n生日: 1980-02-01\n紀念日: 2000-03-04\nClub ID: 007";
 	expect((await getPerson(ctx.db, personId)).note).toBe(note);
-	await writeSetting(ctx.db, at, "preferences", { language: "en", defaultRegion: "GB" });
+	await writeSetting(ctx.db, at, "preferences", {
+		showLocalNumbers: true,
+		language: "en",
+		defaultRegion: "GB",
+	});
 	await applyImport(
 		ctx,
 		bytes,
@@ -856,7 +860,11 @@ it("batches preview reads while keeping each row's evidence and in-file peers se
 
 it("labels unnamed matches by nickname, organisation or id and prefers English when selected", async () => {
 	const { ctx } = runtime;
-	await writeSetting(ctx.db, at, "preferences", { language: "en", defaultRegion: "GB" });
+	await writeSetting(ctx.db, at, "preferences", {
+		showLocalNumbers: true,
+		language: "en",
+		defaultRegion: "GB",
+	});
 	const expected = [];
 	const rows = ["Name,Email"];
 	for (const [index, edit] of [

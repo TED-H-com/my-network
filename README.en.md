@@ -124,6 +124,8 @@ there; a proxy on the same host reaches the server over loopback.
 In **Settings → Language & region**, choose this browser’s interface language separately from the installation’s
 export and calendar language (default `zh-TW`) and default phone region (`TW`). Without a saved choice,
 English browser locales get English and all others get Traditional Chinese.
+Turn on **Show phone numbers of my region in local form** (off by default) to see valid `+` or `00` numbers
+from that region in local format on contacts and roles and as hints in card drafts, without changing saved values or exports.
 
 **AI card reading is optional.** In Settings → AI card reading, choose a provider and model. Gemini, Claude
 and OpenAI require an API key. For an OpenAI-compatible server, enter its base URL and model ID.
@@ -132,7 +134,7 @@ The key is optional if the server allows it. For environment setup, set `MYNETWO
 AI connection settings from the environment. They appear read-only in Settings. Without AI, you can
 still store, crop and search cards, read QR codes and enter details yourself.
 
-**Editing settings on two devices.** The export and calendar language, default phone region, AI connection,
+**Editing settings on two devices.** The export and calendar language, default phone region, local number display, AI connection,
 face thresholds (including suggestions) and Google Contacts selection and schedule follow changes on other
 devices in fields you haven’t edited. Selecting the same Google Contacts tags in a different order
 doesn’t count as a change. If a save finds a change you haven’t seen, the form keeps your edits
@@ -160,7 +162,12 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Enter a reading and nickname, choose a primary role and record current and former roles with dates.
   Each person can have 100 roles with up to 50 current and past titles each. Choose from 15 contact types
   and mark details as primary or retired. Each person and each role can hold 100 details independently.
-  Open email links or dial numbers with extensions. Opening an address sends it to Google Maps.
+  Open email links, call a number or send an SMS to a mobile number. Opening an address sends it to Google Maps.
+  Every phone number and every retired detail has a Copy button. Fax numbers and retired details cannot be
+  dialed from the page. A number that is not valid for its country is called as printed, including a leading
+  `+`, and one written with letters or other symbols has no call link.
+  You can dial an extension manually or ask your phone to pause and then dial the extension digits.
+  Support for the pause and extension depends on the phone’s dialer. We have not verified it on devices.
   In **My card**, edit your own current and former roles.
   On desktop, the contact shown beside the list stays in place when rows reorder. Changing the search or
   filters, or losing that contact from the results, selects the first match again.

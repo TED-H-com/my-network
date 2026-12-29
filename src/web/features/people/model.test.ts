@@ -3,11 +3,13 @@ import { cardSvgQuerySchema, peopleQuerySchema } from "../../../shared/api.ts";
 import { bilingual } from "../../../shared/bilingual.ts";
 import { emptyPersonEdit, identityEditSchema, personEditSchema } from "../../../shared/edit.ts";
 import { type Contact, type PersonCard, personDetailSchema } from "../../../shared/model.ts";
+import { CONTACT_KINDS } from "../../../shared/vocab.ts";
 import { digitalUrls, peopleUrl } from "../../data/people.ts";
 import { translate } from "../../i18n/index.tsx";
+import { displayNumber } from "../phone-format.ts";
 import {
 	changedFields,
-	contactLink,
+	contactActions,
 	earliest,
 	editorChecks,
 	filters,
@@ -225,11 +227,99 @@ describe("editable people", () => {
 			])?.occasion,
 		).toBe("show");
 	});
+	const active = { ...source, status: "active" as const };
+	const actions = (kind: Contact["kind"], value: string, normalized = "", extension = "") =>
+		contactActions({ ...active, kind, value, normalized, extension }, value);
+	it("never links a fax or a retired detail of any kind", () => {
+		expect(actions("fax", "02 2345 6789", "+886223456789", "42")).toBeNull();
+		for (const kind of CONTACT_KINDS) {
+			expect(contactActions({ ...source, kind }, "12345678"), kind).toBeNull();
+		}
+	});
+	it("calls the comparison number and offers a separate pause and mobile-only SMS", () => {
+		expect(actions("phone", "02-2345-6789", "+886223456789")).toEqual({
+			href: "tel:+886223456789",
+		});
+		expect(actions("phone", "02-2345-6789", "+886223456789", "042")).toEqual({
+			href: "tel:+886223456789;ext=042",
+			pause: "tel:+886223456789,042",
+		});
+		expect(actions("mobile", "0912 345 678", "+886912345678", "42")).toEqual({
+			href: "tel:+886912345678;ext=42",
+			pause: "tel:+886912345678,42",
+			message: "sms:+886912345678",
+		});
+		expect(actions("mobile", "0912 345 678", "+886912345678")).toEqual({
+			href: "tel:+886912345678",
+			message: "sms:+886912345678",
+		});
+	});
+	it("dials a valid number whatever is printed around it", () => {
+		expect(actions("mobile", "Mobile: 0912 345 678 (Ana)", "+886912345678")).toEqual({
+			href: "tel:+886912345678",
+			message: "sms:+886912345678",
+		});
+		expect(actions("phone", "javascript:alert(1)", "+886223456789")).toEqual({
+			href: "tel:+886223456789",
+		});
+	});
+	it("dials any other number as printed, with its plus sign and without an embedded extension", () => {
+		expect(actions("phone", "+886 2 1234", "88621234")).toEqual({ href: "tel:+88621234" });
+		expect(actions("phone", "tel:+886-2-1234")).toEqual({ href: "tel:+88621234" });
+		expect(actions("mobile", "(１２) 3")).toEqual({ href: "tel:123", message: "sms:123" });
+		expect(actions("phone", "23 45.67–89", "23456789")).toEqual({ href: "tel:23456789" });
+		expect(actions("phone", "12345 ext. 99", "", "99")).toEqual({
+			href: "tel:12345;ext=99",
+			pause: "tel:12345,99",
+		});
+		expect(actions("phone", "tel:123", "", "1,2")).toEqual({ href: "tel:123" });
+	});
+	it.each([
+		"unknown",
+		"+12-ABC-3",
+		"2345-6789/6790",
+		"*123#",
+		"1234 5678, 1234 5679",
+		"+",
+		"( )",
+		"+()",
+	])("leaves %s for manual dialing when it is not a valid number", (value) => {
+		expect(actions("phone", value, value.replace(/\D/g, ""))).toBeNull();
+		expect(actions("mobile", value)).toBeNull();
+	});
+	const foreign = [
+		"javascript:alert(1)",
+		"  JaVaScRiPt:1",
+		"java\nscript:1",
+		"data:text/plain,123",
+		"file:///123",
+		"x+custom.2-foo:123",
+		"ftp://example.org/123",
+	];
+	it.each(foreign)("keeps %s as text, or as the text of a map search", (value) => {
+		for (const kind of CONTACT_KINDS) {
+			const built = actions(kind, value);
+			if (kind === "address")
+				expect(built).toEqual({
+					href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(value)}`,
+				});
+			else expect(built, kind).toBeNull();
+		}
+	});
+	it("keeps the map link of an address that starts with a label", () => {
+		expect(actions("address", "Office: 5F, No. 7")?.href).toBe(
+			"https://www.google.com/maps/search/?api=1&query=Office%3A%205F%2C%20No.%207",
+		);
+	});
 	it("uses normalized links, escapes addresses and never executes free text", () => {
-		const link = (kind: Contact["kind"], value: string, normalized = "", extension = "") =>
-			contactLink({ ...source, kind, value, normalized, extension }, value);
+		const link = (kind: Contact["kind"], value: string, normalized = "") =>
+			actions(kind, value, normalized)?.href ?? null;
 		expect(link("address", address.value)).toContain(encodeURIComponent(address.value));
-		expect(link("mobile", "(123)", "+123", "42")).toBe("tel:+123;ext=42");
+		expect(link("website", "http://example.test")).toBe("http://example.test");
+		expect(link("website", "example.test:8080/path")).toBe("https://example.test:8080/path");
+		expect(link("website", "https://")).toBeNull();
+		expect(link("email", "mailto:owner@example.test")).toBe("mailto:owner@example.test");
+		expect(link("email", "MAILTO:owner@example.test")).toBe("mailto:owner@example.test");
 		expect(link("email", "TEST@example.test", "test@example.test")).toBe(
 			"mailto:test@example.test",
 		);
@@ -248,16 +338,44 @@ describe("editable people", () => {
 		["a@例子.test", "mailto:a@%E4%BE%8B%E5%AD%90.test"],
 		["no address", "mailto:no%20address"],
 	])("builds a mailto link for %s", (value, expected) => {
-		expect(contactLink({ ...source, kind: "email", value }, value)).toBe(expected);
+		expect(contactActions({ ...active, kind: "email", value }, value)?.href).toBe(expected);
 	});
 	it("uses the displayed email when the normalized address is empty", () => {
 		const email = {
-			...source,
+			...active,
 			kind: "email" as const,
 			value: "王@example.test",
 			valueLatin: "Wang@example.test",
 		};
-		expect(contactLink(email, email.valueLatin)).toBe("mailto:Wang@example.test");
+		expect(contactActions(email, email.valueLatin)?.href).toBe("mailto:Wang@example.test");
+	});
+});
+
+describe("local phone display", () => {
+	const preferences = { defaultRegion: "TW", language: "zh-TW", showLocalNumbers: true } as const;
+	it.each([
+		["phone", "+886 2 2345 6789", "02 2345 6789"],
+		["phone", "+886 2 2345 6789 分機 42", "02 2345 6789"],
+		["phone", "+886 2 2345 6789 分機４２", "02 2345 6789"],
+		["mobile", "00886 912 345 678", "0912 345 678"],
+		["fax", "+886223456789", "02 2345 6789"],
+		["other", "+886223456789", "+886223456789"],
+		["phone", "02-2345-6789", "02-2345-6789"],
+		["phone", "+88621234567", "+88621234567"],
+		["phone", "+886 2 2345 6789 office", "+886 2 2345 6789 office"],
+		["phone", "+1 202 555 0137", "+1 202 555 0137"],
+	] as const)(
+		"formats only verified international numbers in my region (%s %s)",
+		(kind, value, expected) => {
+			expect(displayNumber(kind, value, preferences)).toBe(expected);
+			expect(displayNumber(kind, value, { ...preferences, showLocalNumbers: false })).toBe(value);
+			expect(displayNumber(kind, value, undefined)).toBe(value);
+		},
+	);
+	it("follows a different default region", () => {
+		expect(displayNumber("phone", "+1 202 555 0137", { ...preferences, defaultRegion: "US" })).toBe(
+			"(202) 555-0137",
+		);
 	});
 });
 

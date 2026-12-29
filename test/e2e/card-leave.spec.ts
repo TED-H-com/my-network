@@ -117,3 +117,23 @@ test("Save and leave follows browser Back once after the draft save finishes", a
 	const saved = cardDetailSchema.parse(await save.response.json());
 	expect(saved.draft.person.nickname).toBe("Saved nickname");
 });
+
+test("cancelling a link chosen in More returns focus to More", async ({ page, installation }) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	const path = await openDraft(page, installation);
+	const nickname = page.getByLabel("Nickname", { exact: true });
+	await nickname.fill("Draft nickname");
+	const more = page.getByRole("navigation").getByRole("button", { name: "More" });
+	await more.press("Enter");
+	const sheet = page.getByRole("dialog");
+	await expect(sheet.getByRole("button", { name: "Close" })).toBeFocused();
+	// More closes as the link is chosen, and the leave question takes its place.
+	await sheet.getByRole("link").first().press("Enter");
+	const leave = leaveDialog(page);
+	await expect(leave.getByRole("button", { name: "Close" })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(leave).toHaveCount(0);
+	await expect(page).toHaveURL(path);
+	await expect(nickname).toHaveValue("Draft nickname");
+	await expect(more).toBeFocused();
+});

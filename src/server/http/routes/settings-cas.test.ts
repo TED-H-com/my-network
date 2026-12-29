@@ -10,8 +10,8 @@ const forms = [
 		path: "/api/settings/preferences",
 		reason: "preferences_changed",
 		bad: { defaultRegion: "XX" },
-		base: { language: "zh-TW", defaultRegion: "TW" },
-		changes: [{ language: "en" }, { defaultRegion: "US" }],
+		base: { language: "zh-TW", defaultRegion: "TW", showLocalNumbers: false },
+		changes: [{ language: "en" }, { defaultRegion: "US" }, { showLocalNumbers: true }],
 	},
 	{
 		path: "/api/settings/ai",

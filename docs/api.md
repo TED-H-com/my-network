@@ -468,7 +468,7 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 Send all new field values at the top level alongside `base`, which holds the original values shown to the owner.
 Copy the fields below from `GET /api/settings`, or `GET /api/google/status` for Google options.
 
-- For `PUT /api/settings/preferences`, copy `preferences` (`language` and `defaultRegion`) into `base`. A conflict reports `preferences_changed`.
+- For `PUT /api/settings/preferences`, copy `preferences` (`language`, `defaultRegion`, `showLocalNumbers`) into `base`. A conflict reports `preferences_changed`.
 - For `PUT /api/settings/ai`, copy only `provider`, `model` and `baseUrl` from `ai` into `base`. A conflict reports `ai_changed`.
 - For `PUT /api/settings/face`, copy `face` (`suggestThreshold` and `strongThreshold`) into `base`, including when applying a suggestion. A conflict reports `face_changed`.
 - For `PUT /api/google/options`, copy `options` into `base`. Include `tagIds` (`null` for all active contacts or a nonempty list of tag IDs) and `daily`. A conflict reports `google_options_changed`.
@@ -507,7 +507,7 @@ and copy its values for any fields you did not edit.
 |---|---|---|---|
 | GET | `/api/settings` | read | Get preferences, AI configuration, model choices and face recognition settings and status. |
 | GET | `/api/settings/storage` | read | Check database and file locations, usage, free space and the upload limit. |
-| PUT | `/api/settings/preferences` | owner | Set the export and calendar language and default phone region. |
+| PUT | `/api/settings/preferences` | owner | Set the export and calendar language, default phone region and local number display. |
 | GET | `/api/settings/ai/usage` | read | Get monthly usage by purpose and model, limits and recent totals. |
 | PUT | `/api/settings/ai/limits` | owner | Set monthly call and token limits and the warning threshold. |
 | PUT | `/api/settings/ai` | owner | Save the AI provider, model, server URL and key settings. |
@@ -523,7 +523,7 @@ and copy its values for any fields you did not edit.
 
 **Requests**
 
-- Preferences require `language` (`zh-TW` or `en`) and `defaultRegion` (supported two-letter country code). Face settings require `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`. Both PUTs require `base`.
+- Preferences require `language` (`zh-TW` or `en`) and `defaultRegion` (supported two-letter country code). The boolean `showLocalNumbers` controls local display of valid international numbers from that region. It defaults to `false` when omitted from stored preferences, the request or its `base`. Face settings require `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`. Both PUTs require `base`.
 - GET `ai/usage` accepts only `month?` (`YYYY-MM`, default current month). `months` covers the 12 months ending then. PUT `ai/limits` takes `monthlyCalls`, `monthlyTokens`, `warningPercent` and `base`.
 - PUT `ai` requires `provider` (gemini, anthropic, openai, openai-compatible or null), `model` (trimmed, up to 200 characters), `baseUrl` (HTTP or HTTPS URL, empty string or null), `apiKey` (up to 500 characters or null) and `base`.
 - Exclude `apiKey`, `hasApiKey` and `fromEnvironment` from `base`. The comparison cannot detect a key-only change. Key reuse ignores scheme and host case and trailing slashes, but preserves path case.
