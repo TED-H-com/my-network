@@ -101,11 +101,19 @@ export const archivePerson = (ctx: Ctx, personId: string, actor: string) =>
 export const restorePerson = (ctx: Ctx, personId: string, actor: string) =>
 	setPersonStatus(ctx, personId, "archived", "active", actor);
 
+// The untouched contact goes away, but the detached card stays in drafts.
+// Other people's questions and merge snapshots can also name this contact.
+export async function purgeDetachedPerson(db: Queryable, personId: string, at: string) {
+	const erased = new Set([personId]);
+	await eraseSharedReviews(db, erased, erased, new Set(), at, new Map());
+	await purgePersonRows(db, personId);
+}
+
 /**
  * Removes a person and every row that exists only because of them. Their cards and photos are
  * not touched here; the caller decides what happens to those first.
  */
-export async function purgePersonRows(db: Queryable, personId: string): Promise<void> {
+async function purgePersonRows(db: Queryable, personId: string): Promise<void> {
 	await db
 		.updateTable("card")
 		.set({ introducer_person_id: null })

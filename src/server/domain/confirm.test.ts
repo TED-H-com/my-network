@@ -6,6 +6,7 @@ import {
 	relationship,
 	wangFirstCard,
 } from "../../../test/helpers/drafts.ts";
+import { runDuplicateScan } from "../../../test/helpers/duplicate-scan.ts";
 import { embedding, insertFace, insertPhoto } from "../../../test/helpers/faces.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
@@ -410,6 +411,26 @@ describe("confirming a card", () => {
 		expect(JSON.parse(card.draft_json ?? "{}")).toMatchObject({
 			person: { name: { local: "王大明" } },
 		});
+	});
+
+	it("detaching the second contact's only card removes the scanned pair before any reload", async () => {
+		const data = request(draft({ latin: "Ana Green" }, []));
+		const first = await confirmCard(ctx, await newCard(), data, "owner");
+		tick();
+		const second = await confirmCard(ctx, await newCard(), data, "owner");
+		await runDuplicateScan(ctx);
+		const subject = reviewSubject.duplicatePair(first.personId, second.personId);
+		const stored = () =>
+			ctx.db
+				.selectFrom("review_item")
+				.selectAll()
+				.where("subject_key", "=", subject)
+				.executeTakeFirst();
+		expect(await stored()).toMatchObject({ status: "open", person_id: first.personId });
+		expect(await detachCard(ctx, second.cardId, { removeAdded: true }, "owner")).toMatchObject({
+			personRemoved: true,
+		});
+		expect(await stored()).toBeUndefined();
 	});
 
 	it("removes a person who existed only because of the detached card", async () => {
