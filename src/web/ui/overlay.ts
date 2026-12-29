@@ -32,16 +32,44 @@ subscribeDialogs(() => {
 	}
 });
 
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
+function isNamedRadio(node: HTMLElement): node is HTMLInputElement {
+	return node instanceof HTMLInputElement && node.type === "radio" && node.name !== "";
+}
+
+function getFocusableElements(container: HTMLElement, backwards = false): HTMLElement[] {
 	const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
 	// A responsive layout can hide the first or last Tab stop without disabling it.
-	return nodes.filter(
+	const eligible = nodes.filter(
 		(node) => node.tabIndex >= 0 && !node.matches(":disabled") && isVisible(node),
+	);
+	// Positive tab indices precede zero, with ties in document order.
+	const order = (node: HTMLElement) => node.tabIndex || Number.MAX_SAFE_INTEGER;
+	eligible.sort((a, b) => order(a) - order(b));
+
+	// All descendants share a tree. Within it, the form owner and name identify a group.
+	const radios = eligible.filter(isNamedRadio);
+	const groups = new Map<HTMLFormElement | null, Map<string, HTMLInputElement>>();
+	if (backwards) radios.reverse();
+	// A group is one stop: the member that has focus, else the checked one, else the first one
+	// in the direction of travel.
+	const rank = (radio: HTMLInputElement) =>
+		radio === document.activeElement ? 2 : radio.checked ? 1 : 0;
+	for (const radio of radios) {
+		let byName = groups.get(radio.form);
+		if (!byName) {
+			byName = new Map();
+			groups.set(radio.form, byName);
+		}
+		const stop = byName.get(radio.name);
+		if (!stop || rank(radio) > rank(stop)) byName.set(radio.name, radio);
+	}
+	return eligible.filter(
+		(node) => !isNamedRadio(node) || groups.get(node.form)?.get(node.name) === node,
 	);
 }
 
 function trapFocusOnTab(event: KeyboardEvent, container: HTMLElement): void {
-	const focusable = getFocusableElements(container);
+	const focusable = getFocusableElements(container, event.shiftKey);
 	if (focusable.length === 0) {
 		event.preventDefault();
 		container.focus();

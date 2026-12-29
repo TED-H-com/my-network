@@ -1,7 +1,14 @@
 import type { Locator, Page } from "@playwright/test";
 import { cardDetailSchema } from "../../src/shared/api.ts";
 import { contact, identity, person } from "../helpers/people.ts";
-import { focused, focusIndicator, measure, setUiLanguage } from "./support/a11y.ts";
+import {
+	focused,
+	focusIndicator,
+	LANGUAGES,
+	type Language,
+	measure,
+	setUiLanguage,
+} from "./support/a11y.ts";
 import { addPerson, dashboard, draftCard, settle } from "./support/a11y-seed.ts";
 import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
 import { holdReply } from "./support/holdReply.ts";
@@ -85,6 +92,128 @@ test("Tab and Shift+Tab stay in the confirmation above Filters", async ({
 	await expect(confirmation.getByRole("button", { name: "Close" })).toBeFocused();
 	await press(page, "Shift+Tab");
 	await expect(confirmation.getByRole("button", { name: "Confirm" })).toBeFocused();
+});
+
+async function openMore(page: Page, language: Language) {
+	// The opener only appears on narrow screens. Keep the sheet open across a resize.
+	const viewport = page.viewportSize();
+	await page.setViewportSize({ width: 390, height: 844 });
+	await setUiLanguage(page, language);
+	await page.goto("/people");
+	await button(page, language === "en" ? /^More/ : /^更多/).press("Enter");
+	const sheet = await openedDialog(page);
+	if (viewport) await page.setViewportSize(viewport);
+	const close = sheet.getByRole("button", { name: /^(Close|關閉)$/ });
+	await expect(close).toBeFocused();
+	return { sheet, close };
+}
+
+for (const language of LANGUAGES) {
+	test(`Tab and Shift+Tab wrap between Close and the checked language in More in ${language}`, async ({
+		page,
+		installation: _installation,
+	}) => {
+		const { sheet, close } = await openMore(page, language);
+		const selected = sheet.getByRole("radio", { checked: true });
+		await expect(selected).toHaveValue(language);
+		await press(page, "Tab");
+		await expect(sheet.getByRole("link").first()).toBeFocused();
+		await press(page, "Shift+Tab");
+		await expect(close).toBeFocused();
+		await press(page, "Shift+Tab");
+		await expect(selected).toBeFocused();
+		await press(page, "Shift+Tab");
+		await expect(sheet.getByRole("link").last()).toBeFocused();
+		await press(page, "Tab");
+		await expect(selected).toBeFocused();
+		await press(page, "Tab");
+		await expect(close).toBeFocused();
+
+		// Arrow keys change the group's Tab stop while More stays open.
+		await press(page, "Shift+Tab");
+		await press(page, language === "en" ? "ArrowLeft" : "ArrowRight");
+		await expect(selected).toHaveValue(language === "en" ? "zh-TW" : "en");
+		await press(page, "Tab");
+		await expect(close).toBeFocused();
+	});
+}
+
+test("a focused language that is not the checked one still ends More", async ({
+	page,
+	installation: _installation,
+}) => {
+	const { sheet, close } = await openMore(page, "en");
+	// Some browsers move focus inside a group without changing the choice (Ctrl+Arrow in Firefox).
+	const other = sheet.getByRole("radio", { checked: false });
+	await other.focus();
+	await expect(sheet.getByRole("radio", { checked: true })).toHaveValue("en");
+	await press(page, "Tab");
+	await expect(close).toBeFocused();
+	await other.focus();
+	await press(page, "Shift+Tab");
+	await expect(sheet.getByRole("link").last()).toBeFocused();
+});
+
+test("an unselected radio group at either end of More wraps in both directions", async ({
+	page,
+	installation: _installation,
+}) => {
+	const { sheet, close } = await openMore(page, "en");
+	// The language always has a value. Model a group awaiting its first choice.
+	const radios = sheet.locator('input[type="radio"]');
+	await radios.evaluateAll((inputs: HTMLInputElement[]) => {
+		for (const input of inputs) input.checked = false;
+	});
+	const lastLink = sheet.getByRole("link").last();
+	await lastLink.press("Tab");
+	await expect(radios.first()).toBeFocused();
+	await press(page, "Tab");
+	await expect(close).toBeFocused();
+	await press(page, "Shift+Tab");
+	await expect(radios.last()).toBeFocused();
+	await press(page, "Tab");
+	await expect(close).toBeFocused();
+
+	// Put the group before Close, keeping the sheet's controls together in Tab order.
+	await sheet.locator("button, a, input").evaluateAll((controls: HTMLElement[]) => {
+		for (const control of controls) control.tabIndex = control.matches("input") ? 1 : 2;
+	});
+	await lastLink.press("Tab");
+	await expect(radios.first()).toBeFocused();
+	await press(page, "Shift+Tab");
+	await expect(lastLink).toBeFocused();
+	await radios.last().press("Shift+Tab");
+	await expect(lastLink).toBeFocused();
+});
+
+test("More only skips a radio when its own group has an available selection", async ({
+	page,
+	installation: _installation,
+}) => {
+	const { sheet, close } = await openMore(page, "zh-TW");
+	const radios = sheet.locator('input[type="radio"]');
+	const first = radios.first();
+	const last = radios.last();
+	// Vary the two real inputs to cover group boundaries a language picker never needs.
+	for (const state of ["hidden", "disabled", "form", "different names", "unnamed", "same group"]) {
+		await radios.evaluateAll((inputs: HTMLInputElement[], state) => {
+			const [selected, other] = inputs;
+			if (!selected || !other) throw new Error("Expected two language options");
+			selected.style.visibility = state === "hidden" ? "hidden" : "";
+			selected.disabled = state === "disabled";
+			if (state === "form") {
+				const form = document.createElement("form");
+				selected.before(form);
+				form.append(selected);
+			} else if (selected.form) {
+				selected.form.replaceWith(selected);
+			}
+			selected.name = state === "unnamed" ? "" : "language";
+			other.name = state === "different names" ? "other" : selected.name;
+		}, state);
+		await close.press("Shift+Tab");
+		await expect(state === "same group" ? first : last, state).toBeFocused();
+	}
 });
 
 test("Escape closes one dialog at a time and returns to the focused link in More", async ({
