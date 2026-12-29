@@ -15,6 +15,7 @@ import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
 import { reviewPayload } from "../domain/review.ts";
 import { answerReviewItem } from "../domain/review-actions.ts";
+import { linkErasure } from "./erasure.ts";
 import { googleStatus, googleWorker, queueSend } from "./jobs.ts";
 
 const { fixture, add, send, receive, link, questions, conflict } = googleLeaseFixture();
@@ -182,13 +183,14 @@ it.each([true, false])(
 	},
 );
 it("a correction survives restart and restore with the original master key", async () => {
-	const p = await setup();
+	const p = await setup(undefined, { identities: [job(dept)], note: "明天寄出藍色樣本" });
 	await p.undo();
 	await p.change({ organizations: [changed] });
 	await decide();
 	await p.erase();
 	const before = await p.saved();
 	expect(JSON.stringify(before)).not.toContain(dept);
+	expect(JSON.stringify(before)).not.toContain("藍色樣本");
 	await fixture().runtime.reopen();
 	expect(await p.saved()).toEqual(before);
 	const { runtime, ctx, url } = fixture();
@@ -206,6 +208,9 @@ it("a correction survives restart and restore with the original master key", asy
 		await restoreInstallationBackup(copy.ctx, path);
 		const row = await copy.ctx.db.selectFrom("google_link").selectAll().executeTakeFirstOrThrow();
 		expect(JSON.parse(row.baseline_json)).toEqual(before);
+		const filter = linkErasure(copy.ctx.masterKey, JSON.parse(row.baseline_json));
+		expect(filter?.hidden("收到藍色樣本了", true)).toBe(true);
+		expect(filter?.hidden("收到藍色信封了", true)).toBe(false);
 		await queueSend(copy.ctx);
 		await googleWorker(copy.ctx).idle();
 		expect((await googleStatus(copy.ctx)).last).toMatchObject({
@@ -541,10 +546,24 @@ it("masks a fullwidth copy of an erased department inside a later Google note", 
 	expect(row.payload_json).not.toContain(value);
 });
 
-it("taking a later note with one erased word saves a digest instead of the text", async () => {
-	const p = await undoDeleteAndSend({ note: "Office hours" }, { note: "Orchid appointment" });
-	const value = "Orchid delivery tomorrow";
+it("Review shows an unrelated note sharing a word and Take protects a copied phrase", async () => {
+	const p = await undoDeleteAndSend(
+		{ note: "Office hours" },
+		{ note: "Schedule orchid delivery tomorrow morning" },
+	);
+	const unrelated = "New delivery instructions";
+	await p.change({ biographies: [{ value: unrelated, contentType: "TEXT_PLAIN" }] });
+	expect(reviewPayload(await openUpdate(), "google_update").received?.after.notes).toMatchObject({
+		entries: [{ value: unrelated }],
+	});
+	await takeUpdate();
+	expect((await p.saved()).biographies.google).toMatchObject([{ value: unrelated }]);
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	const value = "Reminder: Orchid delivery\n tomorrow at noon";
 	await p.change({ biographies: [{ value, contentType: "TEXT_PLAIN" }] });
+	expect(reviewPayload(await openUpdate(), "google_update").received?.after.notes).toMatchObject({
+		entries: [{ value: "…" }],
+	});
 	expect((await openUpdate()).payload_json).not.toContain("Orchid");
 	await takeUpdate();
 	const { biographies } = await p.saved();
@@ -556,6 +575,21 @@ it("taking a later note with one erased word saves a digest instead of the text"
 	expect(p.remote()?.biographies).toMatchObject([{ value }]);
 	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
 	expect(p.remote()?.biographies).toMatchObject([{ value: "Office hours" }]);
+});
+
+it("recognizes a partial Chinese copy even when the undo was sent before deletion", async () => {
+	const p = await setup({ note: "確認時間" }, { note: "明天寄出藍色樣本給倉庫" });
+	await p.undo();
+	await archivePerson(fixture().ctx, p.source, "owner");
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(JSON.stringify(await p.saved())).not.toContain("藍色樣本");
+	await p.erase();
+	await p.change({ biographies: [{ value: "已經收到藍色樣本了", contentType: "TEXT_PLAIN" }] });
+	const row = await openUpdate();
+	expect(reviewPayload(row, "google_update").received?.after.notes).toMatchObject({
+		entries: [{ value: "…" }],
+	});
+	expect(row.payload_json).not.toContain("藍色樣本");
 });
 
 it("a different mobile number can still be taken after erasing a mobile row", async () => {

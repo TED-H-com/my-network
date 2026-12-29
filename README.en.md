@@ -471,8 +471,10 @@ asks again if needed.
 After undo, permanently deleting the other contact clears their copied details from local Google records
 and from open and answered Review questions. New backups include comparison markers in place of those
 details. Keep the original master key with the backup so the markers still work after restore.
-Review shows **…** for a hidden value. This can hide a whole note containing copied text, account details,
-role dates or card notes. Shared values and notes you sent yourself after undo keep their history.
+Review shows **…** for a hidden value. It hides a whole note for a copied phrase (three consecutive words
+or four Chinese, Japanese or Korean characters), a shorter paragraph copied in full, or copied details
+such as account handles, role dates or card notes. Phrases in the kept contact’s own note stay visible.
+Shared values and notes you sent yourself after undo keep their history.
 
 Deletion leaves Google unchanged until the next send. That send removes or replaces unchanged copies.
 If you edited or relabelled them in Google, Review asks first. **Keep Google’s** still applies to a note,

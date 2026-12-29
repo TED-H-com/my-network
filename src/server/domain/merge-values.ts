@@ -478,7 +478,6 @@ function contributions(
 		fields.name_latin,
 		fields.name_reading,
 		fields.nickname,
-		data.note,
 		...noteParts,
 		...roles.summaryParts,
 		...roles.jobParts,
@@ -494,6 +493,10 @@ function contributions(
 	for (const card of source?.cards ?? [])
 		if (data.ids.has(card.id))
 			add(card.receivedDate, card.occasion, card.introducerText, card.note);
+	// An independent value (e.g. an account handle) still needs substring
+	// matching even if the entire personal note happens to be identical.
+	const note = data.note && !values.has(data.note) ? data.note : undefined;
+	add(data.note);
 	const parts = [...values].map(foldNote);
 	const contains = (value: unknown): boolean => {
 		if (typeof value === "string") {
@@ -503,7 +506,7 @@ function contributions(
 		}
 		return !!value && typeof value === "object" && Object.values(value).some(contains);
 	};
-	return { values, ownNotes, contains, own };
+	return { values, note, ownNotes, contains, own };
 }
 
 export function projectedValues(
