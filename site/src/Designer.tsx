@@ -1,5 +1,6 @@
 import { Check, Download, ShieldCheck } from "lucide-react";
 import { useState } from "react";
+import { version } from "../../package.json";
 import { digitalCardOf, renderDigitalCard } from "../../src/server/print/digital-card.ts";
 import type { CardSvgQuery } from "../../src/shared/api.ts";
 import { displayText, joinBilingual } from "../../src/shared/bilingual.ts";
@@ -159,7 +160,7 @@ function CardOutput({
 		accent,
 		size,
 		language: lang ?? language,
-		productId: "-//My Network//0.1.0//EN",
+		productId: `-//My Network//${version}//EN`,
 	};
 	const card = renderDigitalCard(person, role.id, options);
 	const payload = card.qrText || digitalCardOf(person, role.id, options).qrText;

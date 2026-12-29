@@ -175,6 +175,12 @@ export function Reference(props: Locale) {
 							/>
 						))}
 					</div>
+					<p className="mt-5 text-ink-secondary">
+						{t(c.installer)}{" "}
+						<a className="text-brand-700 underline" href={`${repo}/blob/main/${t(c.cliPath)}`}>
+							{t(c.cli)}
+						</a>
+					</p>
 				</div>
 			</section>
 			<section id="limits" className="wash">

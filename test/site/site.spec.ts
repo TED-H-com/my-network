@@ -49,10 +49,15 @@ for (const language of ["zh-TW", "en"]) {
 		const title = await page.title();
 		expect(
 			await page.evaluate(
-				"Array.from(document.links).filter(a => a.hash && !document.getElementById(a.hash.slice(1))).map(a => a.href)",
+				"Array.from(document.links).filter(a => a.origin === location.origin && a.pathname === location.pathname && a.hash && !document.getElementById(a.hash.slice(1))).map(a => a.href)",
 			),
 		).toEqual([]);
 		await expect(page.locator('a:not([href]), a[href=""]')).toHaveCount(0);
+		const guide = zh ? "README.md#命令列" : "README.en.md#command-line";
+		await expect(page.locator("#install a")).toHaveAttribute(
+			"href",
+			`https://github.com/TED-H-com/my-network/blob/main/${guide}`,
+		);
 		if (isMobile) {
 			const menu = page.getByRole("button", { name: zh ? "選單" : "Menu" });
 			await menu.click();

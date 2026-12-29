@@ -11,6 +11,8 @@
 [English](README.en.md) · [專案網站](https://ted-h-com.github.io/my-network/) ·
 [v0.1.0 版本](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
 
+這份說明適用於目前的開發分支。最新發布的版本是 v0.1.0。Google 聯絡人同步與 AI 每月額度是之後新增的功能。
+
 <p>
 <img src="docs/screenshots/person-390-zh-TW.webp" width="200" alt="一位在三個組織各有一個身分的聯絡人">
 <img src="docs/screenshots/digital-card-390-zh-TW.webp" width="200" alt="其中一個身分的數位名片與 vCard QR code">
@@ -19,7 +21,7 @@
 
 <img src="docs/screenshots/people-1440-zh-TW.webp" width="820" alt="聯絡人列表與右側選取的聯絡人">
 
-截圖中的人物與組織全是虛構的，由 `npm run showcase` 透過產品自己的 API 建立；人臉照片是合成影像（見[開發](#開發)）。
+截圖中的人物與組織都是虛構的，由 `npm run showcase -- --out shots` 透過產品的 API 建立。人像照是合成影像（見[開發](#開發)）。
 
 ## 為什麼要做這個
 
@@ -33,7 +35,7 @@ My Network 反過來設計：
 |---|---|
 | 一個聯絡人只有一間公司、一個職稱 | 一個人可以有許多**身分**（最多 100 個）。每個身分有自己的組織、部門、現任與過去的職稱、自己的電話、電子郵件、地址，以及來源名片。 |
 | 只能存中文或英文 | 姓名、組織、部門、職稱、地址都有**原文**與**拉丁字母**兩個欄位。AI 被要求照名片上印的內容抄寫，不翻譯、不自行音譯。 |
-| OCR 亂猜 | AI 沒把握的內容照它讀到的保留並標示**待確認**；完全讀不出來的留空，也一樣標示。名片上沒印的資訊一律不補。名片上的 QR code 在本機解碼，當作確定的資料。 |
+| OCR 亂猜 | 系統會請 AI 標示沒把握的欄位，讀不出來的值先留空。伺服器會在本機解碼 QR code，可用解碼後的資料補上缺漏並核對辨識結果。[辨識名片](#ai-名片辨識)時會連同影像一起送出這些資料。 |
 | 重複資料被自動合併 | 比對一律**先問你**：新名片看起來像已有的人，會變成「待確認」裡的一個問題。任何覆蓋或刪除都會留下變更紀錄，合併也可以復原。 |
 | 名片散在各個 App | 拍下這個人的**臉**，就能把他所有的名片和身分連到同一個人，之後用新照片也能找回他。 |
 | 名片只進不出 | 名片可以再輸出：A4／Letter 的**等比例名片掃描頁**（用名片照片）、每個身分一張**數位名片**（SVG、PNG、列印頁）附 vCard QR code，自己的名片也一樣，還有給手機與 Google 聯絡人用的匯出檔。 |
@@ -77,9 +79,14 @@ scripts/install.sh            # 建置映像檔，資料放在 ~/my-network-data
 # 打開 http://127.0.0.1:8787，輸入安裝程式印出的一次性設定碼，設定通行密語
 ```
 
-`scripts/install.sh --help` 會列出選項（`--data`、`--bind`、`--port`、`--time-zone`、`--yes`）。不用安裝程式的話：
-`cp .env.example .env`，建立 UID 1000 可寫入的資料夾，執行 `docker compose up -d --build`。
-使用通行密語登入時，可用 `docker compose logs my-network` 查看設定碼。
+`scripts/install.sh --help` 會列出選項。用 `--yes` 可略過建置確認。`--data` 指定的資料夾路徑不能含冒號或控制字元。
+用 `--bind` 指定 IPv4 或 IPv6 位址，用 `--port` 指定主機連接埠（1–65535）。初次安裝時可用 `--time-zone` 取代偵測到的主機時區。
+已有 `.env` 時，只有 `--data`、`--bind` 和 `--port` 能在單次執行時覆寫設定。若指定 `--time-zone`，安裝程式會停止。
+請在 `.env` 修改 `MYNETWORK_TIME_ZONE`，再執行 `docker compose up -d --force-recreate my-network` 重新建立容器。
+
+手動安裝時，請執行 `cp .env.example .env` 並建立資料夾。請讓 UID 1000 能寫入該資料夾，或選用有寫入權限的非 root 使用者，
+在 `.env` 中將 `MYNETWORK_CONTAINER_USER` 設為該使用者的 UID:GID。
+再執行 `docker compose up -d --build`。使用通行密語登入時，可用 `docker compose logs my-network` 查看設定碼。
 
 不用 Docker（Node 22.18 以上）：
 
@@ -88,11 +95,14 @@ npm ci && npm run build
 node dist/cli/main.js serve --data-dir ~/my-network-data    # 需要設定通行密語時會印出設定碼
 ```
 
-數位名片的 PNG 與 PDF 用系統字型排版，請先安裝 Noto Sans CJK（Debian / Ubuntu 為 `fonts-noto-cjk`），中文與日文才不會變成方框；
-`node dist/cli/main.js doctor` 會檢查。
+使用這套安裝時，請把 `mynetwork` 換成 `node dist/cli/main.js`，每個指令都加上 `--data-dir ~/my-network-data`，
+或在每個 shell 先執行一次 `export MYNETWORK_DATA_DIR="$HOME/my-network-data"`。
+例如，執行 `node dist/cli/main.js doctor --data-dir ~/my-network-data` 可檢查列印字型。
+請安裝 Noto Sans CJK（Debian / Ubuntu 為 `fonts-noto-cjk`），讓 PNG 和 PDF 正確顯示中文與日文。
 
-伺服器只在 `127.0.0.1` 上提供服務。想用手機連線，請放在你能掌控的網路上並加上 HTTPS，例如在主機上執行
-`tailscale serve --bg 8787`，再把 `MYNETWORK_PUBLIC_URL` 設成該 HTTPS 網址，供行事曆連結與 Google OAuth 回呼使用。
+Node 預設監聽 `127.0.0.1`。Compose 預設也只在主機的這個位址開放服務，容器內則監聽 `0.0.0.0:8787`。
+請用 `MYNETWORK_HOST_PORT` 更改主機連接埠。想用手機連線，請在你能掌控的網路上使用 HTTPS，例如在主機上執行
+`tailscale serve --bg 8787`，再把 `MYNETWORK_PUBLIC_URL` 設成該 HTTPS 網址，供行事曆固定連結與 Google OAuth 回呼使用。
 數位名片的 QR code 直接包含該身分的 vCard 資料。
 
 官方 Docker 映像檔預設信任本機回送位址，以及啟動時偵測到的容器 IPv4 和 IPv6 預設閘道。
@@ -119,12 +129,12 @@ node dist/cli/main.js serve --data-dir ~/my-network-data    # 需要設定通行
 - **拍攝。** 拍照或上傳正面與背面。系統自動找出名片並裁切、轉正、透視校正，也可以手動調整四個角；原始照片與裁切後
   的影像都會保留。連線登入並載入應用程式後，即使第一次開啟「新增名片」時已離線，也能拍攝。
   照片和認識經過會保存在這個瀏覽器中，直到伺服器確認收到為止。
-- **辨識。** 每張名片一次 AI 呼叫，可用 Gemini、Claude、OpenAI 或任何相容 OpenAI 的伺服器。繁體中文、簡體中文、英文、
+- **辨識。** 每次辨識會將名片正面與背面（若有）一起送給 Gemini、Claude、OpenAI 或相容 OpenAI 的伺服器。繁體中文、簡體中文、英文、
   日文照原樣抄寫，不翻譯。QR code（vCard、MECARD、網址、LINE、WeChat）在伺服器端解碼。
   vCard QR code 沒有提供完整顯示名稱時，草稿裡的中文、日文和韓文姓名會把姓氏放在前面。同一支電話的不同分機會分別保留。
-  沒把握的內容標示待確認。
+  請對照名片，核對標示為待確認的欄位。
 - **聯絡人與身分。** 每個人可以有許多身分（最多 100 個，每個身分最多 50 個現任與過去的職稱）；組織分八類（公司、協會、公會、基金會、學術、政府、非營利、
-  其他）；聯絡方式可以掛在某個身分下或掛在個人；標籤分五類，也可以自訂。
+  其他）。聯絡方式可歸在某個身分或個人名下。你可以自訂標籤名稱，分類可選產業、職能、地區、專長、關係或自訂。
   桌面版的清單重新排序時，右側仍會顯示原本的聯絡人。變更搜尋條件或篩選方式，或原本的聯絡人不再出現在結果中時，才會重新顯示第一筆。
   若離開編輯畫面後才收到儲存成功的通知，畫面會停留在目前的位置。你可以從通知開啟已儲存的資料。
   編輯期間，若共用標籤或組織的變更影響這位聯絡人，編輯器會保留你的輸入並提示衝突。
@@ -162,18 +172,21 @@ node dist/cli/main.js serve --data-dir ~/my-network-data    # 需要設定通行
 - **搜尋。** 關鍵字同時搜尋中英文、電話、電子郵件與備註；可依標籤、組織類型、日期、提醒、人臉篩選；也可以用一句話
   發問，由 AI 轉成同樣的篩選條件；還能用一張人臉照片找人。搜尋和檢查重複聯絡人時，繁簡中文可互相比對，原文保持不變。
   升級後若搜尋鍵的產生方式有變，或每次還原備份後，系統都會自動重建搜尋鍵。
-- **輸出。** 每個身分的數位名片有三種版型（經典、現代、極簡），可選中文、英文或中英並列，輸出 SVG、PNG（300 或
+- **輸出。** 每個身分的數位名片有三種版型（經典、現代、極簡），可顯示原文、拉丁字母或兩者並列。安裝後可輸出 SVG、PNG（300 或
   600 dpi）或附裁切線的列印頁。QR code 放不下完整的 vCard 時，會先移除社群帳號、「其他」聯絡方式與傳真，再移除網站和地址，
   接著移除部門，姓名、組織和職稱也各只保留一種文字。最精簡的版本保留姓名、組織（若有）、現任職稱、
-  第一支電話或手機號碼和第一個電子郵件地址。若仍放不下，就不附 QR code。列印時會用完整資料排版，超出空間的文字
-  可能會截短或省略整行。「我的名片」裡自己的身分也一樣。
+  第一支電話或手機號碼和第一個電子郵件地址，省略聯絡方式的標籤、姓名讀音與過去的職稱。若仍放不下，就不附 QR code。
+  列印時會用完整資料排版，超出空間的文字可能會截短或省略整行。「我的名片」裡自己的身分也一樣。
+  你可以在 [Pages 示範頁](https://ted-h-com.github.io/my-network/#designer)下載 SVG 與公開版 vCard。
+  即使名片上的文字印得下，下載的 vCard 仍會跟著 QR code 精簡。若連最精簡的版本都放不下，下載的是完整公開版 vCard。
+  PNG 與列印頁需安裝後才能輸出。
   A4 或 Letter 的等比例名片掃描頁用裁切後的名片照片（沒有裁切圖時用原圖），尺寸可選
   90×54、91×55、88.9×50.8、85×55、85.6×54 mm。
 - **匯出與備份。** 見[匯出與互通](#匯出與互通)。備份是 ZIP 檔，可以還原到任一種後端的空白安裝。
 - **API 與 MCP。** 提供唯讀或可寫入權杖的 REST API，以及 MCP 伺服器（HTTP 與 stdio），讓多個 AI 助理共用同一份通訊錄。
-- **預設私人。** 只有一位擁有者，預設以通行密語登入，不回傳任何使用統計。除了你設定的 AI 呼叫、選擇傳送到 Google 聯絡人的資料、
-  在 Docker 之外第一次下載人臉模型，以及選用 Supabase 後端時存進你自己 Supabase 專案的資料與圖片，沒有任何資料離開
-  這台機器。
+- **預設私人。** 只有一位擁有者，預設以通行密語登入，不回傳使用統計。人臉比對在本機執行。
+  Docker 映像檔內含模型，其他安裝方式預設會下載缺少或損壞的模型。
+  你啟用的 AI、Google 授權與同步、Supabase 儲存功能會連線到相應服務。
 
 ## 資料放在哪裡
 
@@ -207,23 +220,33 @@ node dist/cli/main.js serve --data-dir ~/my-network-data    # 需要設定通行
 
 上傳失敗時，佇列會先處理其他可上傳的名片。若伺服器指定重試時間，至少會等一秒，指定的時間較長時會等到該時間，
 重新整理頁面也一樣。若未指定時間，暫時性錯誤的重試間隔會逐次拉長。
-本月額度用完時，請等額度恢復後再按「重試」。若伺服器拒絕上傳照片，可在佇列中更換該張照片後重新上傳，
-其他照片和認識經過都會保留。
+若上傳佇列顯示額度不足，請等額度恢復後再按「重試」。AI 辨識在上傳後才執行。若辨識時 AI 額度用完，已儲存的名片會留在草稿中。
+若伺服器拒絕上傳照片，可在佇列中更換該張照片後重新上傳，其他照片和認識經過都會保留。
 
 若伺服器已收到名片但回覆途中斷線，之後刪掉的名片不會因重試而重新出現。佇列會移除該筆資料並通知你。
 伺服器和備份只保留這次拍攝的識別碼與時間，供重試時核對。
 
 **容量。** 聯絡人與名片的數量沒有內建上限。一個人最多 100 個身分，一個身分最多 50 個職稱、500 張名片，一次名片
 辨識最多保留 20 個身分。一般上傳每次預設上限為 25 MiB（`MYNETWORK_MAX_UPLOAD_MB`，1–200）。
-網頁版檢查或還原備份時另有上傳上限（`MYNETWORK_MAX_RESTORE_MB`，預設 4096 MiB）。最新的匯入時間見
+網頁版檢查或還原備份時另有上傳上限（`MYNETWORK_MAX_RESTORE_MB`，預設 4096 MiB）。匯入時間見
 [效能](#效能)，完整測試結果見[原始基準測試報告](site/src/data/bench.json)。
 
 **備份。** 在「匯出與備份」畫面操作，或執行 `mynetwork backup [--no-photos]`。ZIP 檔包含聯絡人、名片、設定等紀錄，
 以及這些紀錄用到的圖片，也可選擇不含圖片。備份不含登入工作階段、登入用的機密資料（含通行密語雜湊值）、
 尚未完成的 Google 授權狀態、Google 匯入預覽、工作佇列、私人行事曆連結和主金鑰。備份包含 API 權杖的雜湊值，
 還原較舊的備份後，請到「設定 → API 權杖」撤銷不再使用的權杖。
-`mynetwork restore` 會先檢查備份檔，再還原到空白的安裝，
-SQLite 與 Supabase 之間搬移也是用這個方法。
+
+**還原。** 你可以在「匯出與備份」還原，也可以執行 `mynetwork restore <file>`，在 SQLite 和 Supabase 之間搬移資料。
+目標環境不能有聯絡人、組織、名片、個人照片或人臉紀錄。用命令列還原 SQLite 時，請先停止伺服器。
+`serve` 和 `restore` 都要獨占 `mynetwork.lock`，Supabase 則不使用這個鎖。
+使用 Compose 時，將備份檔命名為 `backup.zip`，放在專案目錄，在該目錄執行下列指令。請沿用原服務的資料夾路徑。
+
+```sh
+docker compose stop my-network
+docker compose run --rm -v "$PWD/backup.zip:/backup.zip:ro" my-network restore /backup.zip
+docker compose start my-network
+```
+
 若備份中有多位聯絡人設為本人，還原時會保留所有聯絡人，取消這些標記並列出姓名。請編輯自己的聯絡人，勾選「我的資料」。
 若還原已封存的聯絡人會讓兩位使用中的聯絡人都設為本人，請先在其中一人的編輯畫面取消勾選「我的資料」。
 網頁版一次只能檢查一份備份，只保留最後一次通過檢查的檔案，最長保留 30 分鐘。
@@ -412,25 +435,27 @@ Google 聯絡人的資源名稱變更後，連結仍會保留。若多人連結�
 |---|---|
 | 服務 | Google Gemini、Anthropic Claude、OpenAI、任何相容 OpenAI 的伺服器（例如本機模型伺服器） |
 | 預設模型 | `gemini-helium`、`claude-opus-5-5`、`gpt-6.2-sol`；設定畫面會建議其他模型，也能列出你的金鑰可用的模型 |
-| 每張名片送出 | 名片圖片：裁切到名片本身，找不到名片輪廓時則是整張照片（JPEG，最長邊 2048 px）；圖上 QR code 的文字，以及辨識指示 |
-| 費用 | 每張名片一次計費呼叫，用你自己的帳號。服務中斷或流量限制造成的失敗會自動重試；設定服務之前不會辨識任何名片，最終失敗的辨識只在你要求時才重跑 |
-| 絕不送出 | 你的其他聯絡人、備註、人臉，以及資料庫裡的任何其他內容 |
+| 每次辨識送出 | 一次請求會送出名片正面與背面（若有），格式為 JPEG，最長邊不超過 2048 px，另附 QR code 解碼後的資訊與辨識指示。有裁切圖時用裁切圖，否則用整張照片。影像可能包含印在名片上的人像與背景。 |
+| 辨識時不附上 | 另外拍攝的人像照、人臉紀錄、其他聯絡人紀錄與備註欄位 |
+| 費用 | 略過辨識時不會呼叫服務。未設定 AI 服務時，伺服器仍可用 QR code 資料填寫草稿。設定完成後，系統不會自動送出等待辨識的名片。要送出時，請按「辨識等待中的名片」。服務中斷或限流時可能自動重試。重試、重新辨識與評測都可能另行計費，實際費用由服務商決定。 |
 
 請填入 AI 服務最終的 API 網址。AI 請求會拒絕重新導向，即使目的地在同一台伺服器上也一樣。
 
-搜尋與標籤建議只在你要求時才會呼叫 AI 服務。一句話搜尋送出問題本身、今天的日期與本週、本月、今年的日期
-範圍、你的標籤名稱，以及一句話解讀要用的語言，不送出任何聯絡人的資料。AI 標籤建議送出這個人的組織、部門、職稱、地址
-與名片上的其他文字、你已在用的產業、職能、地區、專長標籤，以及這個人已有的這幾類標籤；絕不送出姓名、電話、電子郵件
-或備註。
+只有在你要求時，一句話搜尋與已儲存聯絡人的標籤建議才會呼叫 AI。
+一句話搜尋會送出問題、標籤名稱、回覆語言、今天的日期，以及本週與上週、本月與上月、今年與去年的日期範圍，不會附上聯絡人紀錄。
+標籤建議會送出一個人的組織、部門、職稱、地址與其他印刷文字。AI 只建議產業、職能、地區與專長標籤。你已在用和這個人已有的這幾類標籤也會送出。
+建議標籤時會排除姓名、電話、電子郵件與備註欄位。問題、標籤和其他文字仍可能含有個人資料。
 
-**用量與額度。** 在「設定 → AI 名片辨識」中，擁有者可設定每月計費次數與 Token 總數（輸入加輸出）的上限。
-兩者預設都不限，留空可取消上限，填 0 可暫停計費呼叫。總覽預設在用量達 80% 時提醒。月份依 `MYNETWORK_TIME_ZONE` 計算。
+**用量與額度。** 在「設定 → AI 名片辨識」中，擁有者可設定每月呼叫次數與 Token 總數（輸入加輸出）的上限。
+兩者預設都不限，留空可取消該項上限，填 0 可暫停新的計次呼叫。總覽預設在用量達 80% 時提醒。月份依 `MYNETWORK_TIME_ZONE` 計算。
 在其他裝置變更額度時，尚未編輯的欄位會自動更新。按「套用額度」時，若有尚未顯示的變更，這次就不會儲存。
 表單會保留你的輸入，並在相關欄位旁顯示目前儲存的值。按「套用我的變更」可儲存你的修改，按「使用已儲存的值」則放棄修改。
 
-名片辨識、AI 搜尋、標籤建議、金鑰測試與辨識評測都會計次，包含進行中與失敗的呼叫。列出模型會另行記錄，不占額度。
-任一項達到上限後，新的計費呼叫會被擋下，回傳 `quota_exceeded`（HTTP 429）。名片會保留為可編輯的草稿，
-調高上限或下個月額度重設後，可按「重新辨識」。Token 依供應商回報的數量累計，進行中的呼叫可能使總數超過上限。
+名片辨識、AI 搜尋、標籤建議、金鑰測試與辨識評測都會計次，包含進行中與失敗的呼叫。系統可能重試同一個請求多次，仍只計為一次呼叫。
+列出模型會另行記錄，不占額度。任一項達上限時，系統就會暫停新的計次呼叫。直接測試金鑰等操作會收到 HTTP 429（`quota_exceeded`）。
+若背景辨識時額度不足，名片已上傳成功，你仍可編輯草稿。
+調高上限或下個月額度重設後，可按「重新辨識」，或到「名片」按「辨識等待中的名片」。若也要重試辨識失敗的名片，請先勾選「包含先前辨識失敗的名片」。
+Token 依供應商回報的數量累計，進行中的呼叫可能使總數超過上限。
 
 資料庫暫時忙碌時，伺服器會先重試儲存 AI 的辨識結果，仍無法儲存才會重新辨識。
 結果儲存後，如果比對重複聯絡人失敗，系統只會重試比對，不會再次呼叫 AI。
@@ -443,29 +468,28 @@ Google 聯絡人的資源名稱變更後，連結仍會保留。若多人連結�
 用量紀錄只包含時間、供應商、模型、用途、次數、Token 數、結果與錯誤代碼，不儲存提示詞、圖片或回答。
 備份包含用量紀錄與額度設定。擁有者及持有唯讀或可寫入權杖的用戶端都能以 `GET /api/settings/ai/usage?month=YYYY-MM`
 查詢，省略月份即查本月。只有登入的擁有者能以 `PUT /api/settings/ai/limits` 更新 `monthlyCalls`、`monthlyTokens`
-（非負整數或 `null`）及 `warningPercent`（1–100）。請一併傳入 `base`（從用量回應的 `limits` 讀到的三個原值）。
+（非負整數或 `null`）及 `warningPercent`（1–100）。請將用量回應最外層 `limits` 中的三個原值複製到 `base` 一併傳入。
 若原值已變更，會回傳 409。指令碼可明確傳入 `base: null` 略過檢查。
 
 使用 Claude 時，程式會對支援的模型開啟 Anthropic 的伺服器端拒答備援（beta `server-side-fallback-2026-07-01`）：模型
 拒絕的請求會改由 Anthropic 為該情況指定的模型重跑，這次重跑以備援模型的費率計費。
 
 **測過與沒測過的部分。** 每個介接程式都依照各服務的官方文件撰寫，並以本機模擬伺服器（`tools/mock-upstream`）做端到端
-測試，模擬各家的傳輸格式，包含錯誤、流量限制和格式錯誤的回應。這個版本沒有呼叫過任何真正的 AI 服務，因此這裡不宣稱
-實際名片的辨識準確度。請用 `mynetwork eval <資料夾>` 在你自己的名片上量測（照片搭配同名的 `.expected.json`；每一筆
-都是一次計費呼叫）。
+測試，模擬各家的傳輸格式，包含錯誤、流量限制和格式錯誤的回應。這些測試無法衡量實際名片的辨識準確度。
+你可以用 `mynetwork eval <資料夾>` 在自己的名片上量測，照片搭配同名的 `.expected.json`。每個案例都可能產生費用。
 
 ## 人臉
 
 人臉偵測與辨識在你的伺服器上執行，使用 [OpenCV Zoo](https://github.com/opencv/opencv_zoo) 的兩個模型：YuNet（MIT）
-與 SFace（Apache-2.0）。這個過程沒有任何圖片離開機器。Docker 映像檔內含模型。在 Docker 之外，
-`MYNETWORK_FACE_MODELS=auto`（那裡的預設值）會從 GitHub 固定版本下載這兩個檔案一次（38.9 MB）並核對 SHA-256；
-`manual` 使用你自行放置的檔案（`mynetwork models fetch|status`），`off` 則關閉人臉功能。
+與 SFace（Apache-2.0）。Docker 映像檔內含這兩個檔案（38.9 MB）。在 Docker 之外，預設的 `MYNETWORK_FACE_MODELS=auto`
+會核對 SHA-256，從 GitHub 固定版本下載缺少或損壞的檔案，下載失敗時會重試。選用 `manual` 時，請自行放置檔案或執行
+`mynetwork models fetch`。用 `mynetwork models status` 可檢查檔案，設為 `off` 則關閉人臉功能。
 
 在聯絡人頁面選擇「**不是 {name}**」可取消人臉確認，之後比對這張人臉時就不會再建議這位聯絡人。
 
 更換模型後，伺服器會重新掃描照片和名片上的肖像。若新舊人臉框高度重疊，系統會更新原有的人臉資料，保留已確認的
 聯絡人和排除紀錄，包括尚未指定給聯絡人的人臉所排除的對象。「設定 → 人臉辨識」和 `mynetwork models status`
-會列出已確認的人臉中，已使用目前模型、等待重新掃描和重新掃描後未找到的數量。未找到的人臉仍會連結到原本的
+會列出已確認的人臉中，已使用目前模型、等待重新掃描和重新掃描後未找到的數量。新模型找不到先前已確認的人臉時，這些人臉仍連結原本的
 聯絡人，但不參與比對。你可以在設定中查看原本的裁切圖，逐一決定保留或移除人臉，原始照片和名片都會保留。
 
 手動調整名片或由伺服器自動轉正時，伺服器會依新的裁切範圍移動已確認的人臉框，再重新掃描。若使用同一個模型，
@@ -484,7 +508,7 @@ Google 聯絡人的資源名稱變更後，連結仍會保留。若多人連結�
 第二組是 19 個人的 46 張彩色公有領域照片，來自美國聯邦政府（官方肖像與活動照片，可考的拍攝年份為 1971 至 2021 年；
 全部 1,035 組配對）。門檻 0.363 時，同一人的配對沒有漏掉（39 組中 0 組），不同人的 996 組中有 1 組誤判。門檻 0.5 時，
 同一人的 39 組中有 7 組未達門檻，不同人沒有誤判。[`tools/face-eval/modern.json`](tools/face-eval/modern.json) 以網址與
-SHA-256 固定每張照片，照片本身不放在倉庫裡。尚未量測一般手機隨手拍的照片。
+SHA-256 固定每張照片，照片本身不放在倉庫裡。結果只適用於這些已標註的照片。尚未量測一般手機隨手拍的照片。
 
 用 [`npm run face-eval`](tools/face-eval/README.md) 就能在本機以相同方式量測任何已標註人物身分的照片集。
 
@@ -512,7 +536,9 @@ Google 待確認問題。兩種權杖取得的待確認件數都仍包含 Google
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 ```
 
-HTTP 版 MCP 位於 `/api/mcp`（設定畫面與 `token create` 會印出這段設定）：
+這個本機 MCP 範例沿用「設定」的 `my-network` 標籤。「設定」使用瀏覽器目前的來源網址。
+`token create` 則顯示 `mynetwork`，使用 `MYNETWORK_PUBLIC_URL`，未設定時使用本機回送位址與伺服器連接埠。
+請填入用戶端能連線的 `/api/mcp` 網址。
 
 ```json
 {
@@ -548,28 +574,44 @@ HTTP 版 MCP 位於 `/api/mcp`（設定畫面與 `token create` 會印出這段�
 
 ## 命令列
 
-```
-mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
-mynetwork google status [--json]
-mynetwork google send
-mynetwork google receive [--json]
-mynetwork google send-again <person> [--json]
-mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
-mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
-mynetwork scan-duplicates
-mynetwork backup [--no-photos] | restore <file>
-mynetwork ai usage [--month YYYY-MM] [--json]
-mynetwork ai limits [--calls <n|clear>] [--tokens <n|clear>] [--warning <percent>] [--json]
-mynetwork ai limits --clear
-mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--check-ai]
-```
+用 `mynetwork -v` 或 `mynetwork --version` 查版本。每個指令都可加 `-h` 或 `--help` 查看說明。
+使用 [Node 範例](#三步驟開始使用)時，請執行 `node dist/cli/main.js`，並在最後一層子指令（包括 `doctor`）加上
+`-d <dir>` 或 `--data-dir <dir>` 指定資料夾。若已匯出 `MYNETWORK_DATA_DIR` 即可省略。
+要在執行中的容器內診斷，請用 `docker compose exec my-network mynetwork doctor`。還原 SQLite 時，請依照[停機與重新啟動步驟](#資料放在哪裡)。
 
-`mynetwork <指令> --help` 會說明每個選項。在 Docker 內請在前面加上 `docker compose exec my-network`。
+| 接在 `mynetwork` 後的指令 | 選項與行為 |
+|---|---|
+| `serve` | `-H` / `--host <host>` 指定位址，`-p` / `--port <port>` 指定連接埠（0–65535）。在 Docker 之外設為 0 可自動選用空閒連接埠。 |
+| `setup [--passphrase-stdin]` | 在主機設定第一組本機通行密語。加上選項可從標準輸入讀取一行。 |
+| `passphrase reset [--yes]` | 移除通行密語、登出所有裝置並顯示新設定碼。API 權杖須另行撤銷。 |
+| `token create <name>`、`mcp` | 建立權杖與本機 stdio 都可用 `--scope read`（預設）或 `--scope write`。 |
+| `token list`、`token revoke <id-or-name>` | 清單包含已撤銷的權杖。可用 ID 或唯一名稱撤銷。 |
+| `google status`、`google receive`、`google send-again <person-id>` | 三者都可加 `--json`。恢復傳送時請填入聯絡人 ID。 |
+| `google send` | 直接輸出 JSON。 |
+| `export <format>`、`backup [--no-photos]` | 匯出格式可選 `vcf`、`csv`、`google-csv` 或 `json`。預設檔名為 `contacts.<extension>` 和 `my-network-backup.zip`（權限 0600）。兩者都能用 `--out <file>` 指定檔案、`--out -` 寫到標準輸出、`--force` 覆寫檔案。 |
+| `restore <file> [--yes]` | 檢查 ZIP 並還原到空白環境。用 `--yes` 略過確認。 |
+| `import <file>` | 預設只預覽。用 `--encoding <label>`（例如 `big5`）指定編碼，加上 `--apply` 才會儲存。`--duplicates skip`（預設）略過符合的聯絡人，用 `--duplicates new` 可另建一筆。相片處理失敗時，聯絡人可能已儲存。 |
+| `scan-duplicates` | 等待掃描完成。 |
+| `ai usage [--month YYYY-MM] [--json]` | 預設查詢本月。 |
+| `ai limits [--json]` | 查看上限，或用 `--calls`、`--tokens` 分別設定非負整數，填 `clear` 可清除該項上限。`--warning` 請填 1 到 100 的整數。單獨使用 `--clear` 可移除兩項上限並重設警示比例。 |
+| `eval <folder> [--concurrency <n>] [--json] [--per-case]` | 預設同時處理兩個案例。用 `--per-case` 在文字報告列出個別結果。 |
+| `models status`、`models fetch`、`models calibrate [--json]` | 只有校準支援 JSON。 |
+| `doctor [--json] [--check-ai]` | 選用 AI 連線測試可能產生費用。 |
+
+**匯出選項。** 可用 `--query`、`--any`、可重複的 `--tag`、`--tag-ids`、`--organization`、`--org-kinds`、
+`--status`、`--self`、`--followup`、`--face`、`--received-from`、`--received-to`、`--contacted-from`、
+`--contacted-to` 和 `--not-contacted-since` 篩選，用 `--sort` 排序。
+用 `--ids` 依序列出 ID（逗號分隔）時，只套用 `--status` 和 `--self` 篩選。
+即使指定 `--limit`（1–200）或 `--cursor`，仍會匯出所有符合的頁面。
+vCard 可用 `--vcard`（3.0/4.0）、`--photos`、`--audience`（owner/public）、`--layout`（person/identity）
+與 `--extension`（label/pause/android）。vCard 和 Google CSV 都可用 `--prefer`（local/latin）。
+
 使用 SQLite 時，若在 `mynetwork import <file> --apply` 匯入期間從網頁儲存資料，系統可能會提示資料庫忙碌中，請稍後再試。
 
 ## 設定
 
-`.env.example` 列出以下變數與預設值。
+Compose 會讀取 `.env`。`.env.example` 啟用的路徑與網路設定供容器使用。
+直接使用 Node 時，請在 shell 設定環境變數，或用 `node --env-file=.env.node dist/cli/main.js <指令>` 載入另外準備的設定檔。
 
 | 變數 | 預設 | 說明 |
 |---|---|---|
@@ -578,13 +620,13 @@ mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--che
 | `MYNETWORK_HOST` | `127.0.0.1`（Docker 內為 `0.0.0.0`） | 伺服器監聽位址 |
 | `MYNETWORK_PORT` | `8787` | 伺服器連接埠 |
 | `MYNETWORK_WEB_DIR` | 建置後為 `dist/web`，否則只提供 API（Docker 內為 `/app/dist/web`） | 網頁版程式目錄 |
-| `MYNETWORK_PUBLIC_URL` | 未設定 | 行事曆連結與 Google OAuth 回呼使用的 HTTPS 網址 |
-| `MYNETWORK_TIME_ZONE` | 系統時區 | 日期、提醒與每月 AI 額度採用的 IANA 時區。安裝程式使用主機時區。 |
+| `MYNETWORK_PUBLIC_URL` | 未設定 | 請設定對外 HTTPS 來源網址，供 Google OAuth 回呼與行事曆固定連結使用。未設定時，行事曆訂閱連結沿用請求的來源網址。 |
+| `MYNETWORK_TIME_ZONE` | 系統時區 | 日期、提醒與每月 AI 額度採用的 IANA 時區。初次安裝時，安裝程式預設使用偵測到的主機時區。 |
 | `MYNETWORK_MAX_UPLOAD_MB` | 25 | 一般上傳每次的上限，單位為 MiB（1–200） |
-| `MYNETWORK_MAX_RESTORE_MB` | 4096 | 網頁版檢查及還原備份時的上傳上限，單位為 MiB |
-| `MYNETWORK_LOG_LEVEL` | `info` | 伺服器日誌層級 |
-| `MYNETWORK_DATA_PATH` | `./data`（安裝程式用 `~/my-network-data`） | 掛載到 `/data` 的主機資料夾 |
-| `MYNETWORK_CONTAINER_USER` | `node`（UID 1000） | Compose 容器存取資料夾的使用者 |
+| `MYNETWORK_MAX_RESTORE_MB` | 4096 | 網頁版檢查及還原備份時的上傳上限，單位為 MiB（至少 1） |
+| `MYNETWORK_LOG_LEVEL` | `info` | 日誌層級可選 `debug`、`info`、`warn`、`error` 或 `silent` |
+| `MYNETWORK_DATA_PATH` | `./data`（用安裝程式初次安裝時為 `~/my-network-data`） | 掛載到 `/data` 的主機資料夾 |
+| `MYNETWORK_CONTAINER_USER` | `node`（UID 1000） | 在 Linux 初次安裝時，若你未指定使用者且 UID 不是 0 或 1000，安裝程式會使用你的 UID:GID。 |
 | `MYNETWORK_DATA_DIR` | `./data`（Docker 內為 `/data`） | SQLite、圖片與產生的金鑰 |
 | `MYNETWORK_BACKEND` | `local` | 選用 `local` 或 `supabase` |
 | `MYNETWORK_MODEL_DIR` | `<data>/models`（Docker 內為 `/opt/my-network/models`） | 人臉模型目錄 |
@@ -596,15 +638,15 @@ mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--che
 | `MYNETWORK_SUPABASE_URL` | 未設定 | Supabase 專案網址，使用此後端時必填 |
 | `MYNETWORK_SUPABASE_SERVICE_KEY` | 未設定 | 僅供伺服器使用的服務角色金鑰，使用 Supabase 時必填 |
 | `MYNETWORK_SUPABASE_DB_URL` | 未設定 | 直接連線至 Postgres 的網址，使用 Supabase 時必填 |
-| `MYNETWORK_SUPABASE_SCHEMA` | `mynetwork` | Postgres 結構描述 |
+| `MYNETWORK_SUPABASE_SCHEMA` | `mynetwork` | Postgres 結構描述名稱須符合 `^[a-z_][a-z0-9_]*$` |
 | `MYNETWORK_SUPABASE_BUCKET` | `my-network` | Supabase Storage 中存放圖片的儲存桶 |
 | `MYNETWORK_SUPABASE_OWNER_EMAIL` | 未設定 | 使用 Supabase 時，指定唯一可透過 Supabase Auth 登入的電子郵件地址 |
 | `MYNETWORK_CONTAINER` | 未設定（Docker 內為 `1`） | 官方映像檔設為 `1`，以便自動偵測代理伺服器的閘道 |
 | `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1`，官方映像檔另含容器的預設閘道 | 以逗號分隔的 IP 位址或 CIDR 範圍，指定採信哪些代理伺服器的轉送標頭。設定後會取代預設清單，設為空值則不信任任何代理伺服器。 |
 | `MYNETWORK_MASTER_KEY` | 未設定 | 以 base64 編碼的 32 位元組金鑰。未設定時使用 `master.key`。 |
-| `MYNETWORK_TEST_GOOGLE_ORIGIN` | 未設定 | 僅供測試。Google 模擬服務的本機回送網址。 |
+| `MYNETWORK_TEST_GOOGLE_ORIGIN` | 未設定 | 僅供 Google 模擬服務測試，只接受 `http://127.0.0.1:<數字>`。 |
 
-金鑰請放在 `.env`，這個檔案不會進入 git。儲存的 AI 金鑰與 Google 憑證會用 `MYNETWORK_MASTER_KEY` 加密
+Compose 的金鑰請放在 Git 忽略的 `.env`。儲存的 AI 金鑰與 Google 憑證會用 `MYNETWORK_MASTER_KEY` 加密
 （AES-256-GCM）後保存，未設定時則使用 `master.key`。伺服器和命令列工具會先檢查主金鑰，再開啟或升級資料庫。
 如果無法讀取主金鑰或長度不符，就會顯示錯誤並停止啟動。
 
@@ -655,7 +697,9 @@ Supabase 電子郵件登入頁。
 
 ## 效能
 
-[原始基準測試](site/src/data/bench.json)使用 `c7f6ccb` 版。加入批次寫入後，重新量測了匯入效能。
+[原始基準測試](site/src/data/bench.json)附有 `c7f6ccb` 版的逐次量測資料。後來的批次匯入、v0.1.0 備份還原、事件迴圈比較與現代人像結果為歷次測試摘要，這裡沒有保留逐次量測資料。
+
+加入批次寫入後，重新量測了匯入效能。
 兩次都使用合成資料，測試環境為 Intel Xeon Gold 6132（56 個邏輯核心）、499 GiB 記憶體、Linux x64、
 Node 24.22.1 與本機 Postgres 17。先暖機 2 次，再計時 10 次（匯入與備份為 3 次），每格為中位數 / p95。
 
@@ -703,7 +747,8 @@ Node 24.22.1 與本機 Postgres 17。先暖機 2 次，再計時 10 次（匯入
 
 ### 處理名片時的事件迴圈延遲
 
-執行 `node tools/bench/imaging-delay.ts` 即可重測。每次啟動新的行程，不先暖機，將一張 3000×2250 JPEG
+另行執行 `node tools/bench/imaging-delay.ts` 只會量測目前的程式碼。主執行緒欄是先前的結果。
+每次啟動新的行程，不先暖機，將一張 3000×2250 JPEG
 轉正並統一格式、偵測輪廓、校正透視，再連續處理同一張照片 10 次。計時器每 10 毫秒觸發一次，分別記錄兩個階段
 超出預定間隔的最大延遲。下表為每個版本各測 5 次的中位數。測試主機搭載兩顆 Intel Xeon Gold 6132 2.60 GHz
 （共 56 個邏輯核心），執行 Linux x64 與 Node 24.22.1。
@@ -720,10 +765,12 @@ Node 24.22.1 與本機 Postgres 17。先暖機 2 次，再計時 10 次（匯入
 npm ci
 npm run typecheck && npm run lint && npm test     # 嚴格 TypeScript、Biome、Vitest
 npm run test:e2e                                   # Playwright，手機 390×844 與桌機 1440×900
-npm run bench                                      # 上面的效能測試
-npm run showcase -- --out shots                    # 每個畫面的展示截圖
+npm run bench                                      # 設定 MYNETWORK_BENCH_PG_URL 才會加測 Postgres
+npm run showcase -- --out shots                    # 每種語言與寬度組合各產生 19 個指定畫面
 ```
 
+- 產生展示截圖前，請先把人臉模型放在 `./models`。
+- 要量測 Postgres 效能，請將 `MYNETWORK_BENCH_PG_URL` 設為可建立與刪除結構描述的資料庫連線網址。
 - `MYNETWORK_TEST_PG_URL=postgres://…` 會在用完即丟的 schema 中，以 Postgres 跑完整測試；
   `MYNETWORK_TEST_ANY_ORDER=1` 會打亂未排序的查詢結果，抓出依賴順序的錯誤。
 - `node tools/mock-upstream/main.ts --port 4010` 可單獨啟動本機 AI 模擬伺服器。
@@ -731,7 +778,8 @@ npm run showcase -- --out shots                    # 每個畫面的展示截圖
   人臉，並用真正的模型確認每張合成臉都不會被認成任何一位來源人物。
 
 每次推送到 `main` 或提出拉取請求時，CI 都會執行 Supabase 整合測試，並在 Supabase 的 Postgres 上跑完整測試。
-在本機可用 Docker 執行下列指令。映像檔約占 4.5 GB 磁碟空間，API 和資料庫的連接埠只在 `127.0.0.1` 上監聽。
+在本機可用 Docker 執行下列指令。請為映像檔預留約 4.5 GB 磁碟空間。這是估計值，未保留磁碟用量報告。實際用量依映像檔版本與你已有的映像層而定。
+API 和資料庫的連接埠只在 `127.0.0.1` 上監聽。
 
 ```sh
 npm run test:supabase:up
