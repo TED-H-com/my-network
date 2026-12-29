@@ -5,7 +5,13 @@ import { joinBilingual } from "../../../shared/bilingual.ts";
 import { REVIEW_KINDS } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { overviewApi, useChange, useDashboard, useSettings } from "../../data/overview.ts";
-import { formatDate, formatRelativeDay, useLanguage, useT } from "../../i18n/index.tsx";
+import {
+	formatDate,
+	formatRelativeDay,
+	joinSentences,
+	useLanguage,
+	useT,
+} from "../../i18n/index.tsx";
 import {
 	Badge,
 	Button,
@@ -217,7 +223,7 @@ export default function Dashboard() {
 							<Card tinted padding="sm" className="flex flex-col items-start">
 								{!data.aiConfigured && (
 									<Link className={linkStyle} href="/settings">
-										{t("overview.noAI")} {t("nav.settings")}
+										{joinSentences(t("overview.noAI"), t("nav.settings"))}
 									</Link>
 								)}
 								<FaceNotice state={data.faceState} />

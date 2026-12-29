@@ -7,7 +7,7 @@ import type { FieldUncertainPayload } from "../../../shared/review.ts";
 import { cardsApi } from "../../data/cards.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson } from "../../data/overview.ts";
-import { useLanguage, useT } from "../../i18n/index.tsx";
+import { joinSentences, useLanguage, useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Select, TextField, useToast } from "../../ui/index.ts";
 import { fieldLabel, hasCorrection, matchingPath, personDocument, targets } from "./logic.ts";
@@ -196,7 +196,10 @@ export function Corrections({
 							{fieldLabel(field.path, t, card.data?.draft, language === "en" ? "latin" : "local")}
 						</strong>
 						<p>
-							{t("overview.readValue")} {field.value || t("overview.reviewEmptyValue")}
+							{joinSentences(
+								t("overview.readValue"),
+								field.value || t("overview.reviewEmptyValue"),
+							)}
 						</p>
 						{changes.has(field.path) && (
 							<p className="text-sm font-medium text-success-700">

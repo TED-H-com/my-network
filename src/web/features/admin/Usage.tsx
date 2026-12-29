@@ -4,7 +4,7 @@ import { Link } from "wouter";
 import { type AiLimits, type AiUsage, aiLimitsInputSchema } from "../../../shared/api.ts";
 import { admin } from "../../data/admin.ts";
 import { queryKeys } from "../../data/keys.ts";
-import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
+import { gapAfter, timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, TextField } from "../../ui/index.ts";
 import { Failure, Loaded, Save, useAction } from "./common.tsx";
 import {
@@ -34,14 +34,16 @@ export function UsageNotice() {
 	const states = Object.values(data.state);
 	if (states.every((s) => s === "ok")) return null;
 	const reached = states.includes("exceeded");
+	const message = reached
+		? t("admin.quotaReached")
+		: t("admin.quotaWarning", { percent: data.limits.warningPercent });
 	return (
 		<div
 			role="status"
 			className={`rounded-xl border px-4 py-3 text-sm ${reached ? "bg-danger-50 border-danger-200 text-danger-800" : "bg-warning-50 border-warning-200 text-warning-700"}`}
 		>
-			{reached
-				? t("admin.quotaReached")
-				: t("admin.quotaWarning", { percent: data.limits.warningPercent })}{" "}
+			{message}
+			{gapAfter(message)}
 			<Link className="font-semibold underline" href={usageLink}>
 				{t("admin.usageTitle")}
 			</Link>

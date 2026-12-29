@@ -147,6 +147,7 @@ export const peopleZh = {
 	googleDeleting: "Google 正在刪除這筆聯絡人，請等刪除完成後再試一次。",
 	googleDeleteUnconfirmed:
 		"尚未確認 Google 是否已刪除這筆聯絡人。請再次傳送至 Google 或回答待確認項目。",
+	undone: "已復原合併。",
 	undoKeptAdditions: "合併後新增的身分資料與名片連結仍留在保留的聯絡人名下。",
 	undoSkippedCards: "部分名片的歸屬或連結已變更，這次未還原。",
 	undoStale: "這個復原按鈕對應的是另一次合併。請重新載入聯絡人。",
@@ -428,6 +429,7 @@ export const peopleEn = {
 	googleDeleting: "Google is deleting this contact. Try again when deletion finishes.",
 	googleDeleteUnconfirmed:
 		"To check whether Google deleted this contact, send to Google again or answer the question in Review.",
+	undone: "Merge undone.",
 	undoKeptAdditions:
 		"Role details and card links added after the merge stayed with the contact you kept.",
 	undoSkippedCards: "Some cards changed owners or links. Those changes were left in place.",

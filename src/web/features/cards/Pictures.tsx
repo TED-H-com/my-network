@@ -10,7 +10,7 @@ import {
 import { fullFrameQuad } from "../../../shared/geometry.ts";
 import { CARD_SIDES, type CardSide } from "../../../shared/vocab.ts";
 import { cardsApi } from "../../data/cards.ts";
-import { useT } from "../../i18n/index.tsx";
+import { joinSentences, useT } from "../../i18n/index.tsx";
 import {
 	Button,
 	Card,
@@ -206,7 +206,7 @@ function usePictures({ card, run, busy, disabled, warning }: PicturesProps) {
 		if (
 			await confirm({
 				title: replace,
-				description: current ? [t("cards.replaceHint"), warning].join(" ") : warning,
+				description: current ? joinSentences(t("cards.replaceHint"), warning) : warning,
 				tone: current ? "danger" : "primary",
 			})
 		)
@@ -221,7 +221,7 @@ function usePictures({ card, run, busy, disabled, warning }: PicturesProps) {
 		if (
 			await confirm({
 				title: t("cards.removeBack"),
-				description: [t("cards.backHint"), warning].join(" "),
+				description: joinSentences(t("cards.backHint"), warning),
 				tone: "danger",
 			})
 		) {

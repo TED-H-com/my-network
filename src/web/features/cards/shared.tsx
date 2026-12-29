@@ -5,7 +5,7 @@ import { type Relationship, relationshipSchema } from "../../../shared/confirm.t
 import { cardsApi } from "../../data/cards.ts";
 import { errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
-import { useT } from "../../i18n/index.tsx";
+import { gapAfter, useT } from "../../i18n/index.tsx";
 import { DateField, ErrorState, TextArea, TextField } from "../../ui/index.ts";
 
 function subscribe(listener: () => void) {
@@ -37,7 +37,8 @@ export function ManualNote() {
 	const t = useT();
 	return (
 		<p className="text-sm text-ink-secondary">
-			{t("cards.manual")}{" "}
+			{t("cards.manual")}
+			{gapAfter(t("cards.manual"))}
 			<Link
 				className="inline-flex items-center min-h-11 font-medium text-brand-700 underline"
 				href="/settings"

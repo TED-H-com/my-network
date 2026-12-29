@@ -16,7 +16,7 @@ import { errorText, googleMessages } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, usePerson } from "../../data/overview.ts";
 import { peopleApi } from "../../data/people.ts";
-import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
+import { formatDate, joinSentences, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	BilingualText,
 	Button,
@@ -67,8 +67,11 @@ function Suggestions({ payload, answer }: { payload: TagSuggestionPayload; answe
 				</div>
 			))}
 			<p className="text-sm text-ink-secondary">
-				{t("overview.selected", { count: tags.length })} {!tags.length && t("overview.selectTag")}{" "}
-				{t(tags.length > 50 ? "overview.tooMany" : "overview.tagHint")}
+				{joinSentences(
+					t("overview.selected", { count: tags.length }),
+					!tags.length && t("overview.selectTag"),
+					t(tags.length > 50 ? "overview.tooMany" : "overview.tagHint"),
+				)}
 			</p>
 			<Button
 				fullWidth
