@@ -530,7 +530,7 @@ and copy its values for any fields you did not edit.
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| GET | `/api/settings` | read | Get preferences, AI configuration, model choices and face recognition settings and status. |
+| GET | `/api/settings` | read | Get preferences, LINE and AI configuration, model choices and face recognition settings and status. |
 | GET | `/api/settings/storage` | read | Check database and file locations, usage, free space and the upload limit. |
 | PUT | `/api/settings/preferences` | owner | Set the export and calendar language, default phone region and local number display. |
 | GET | `/api/settings/ai/usage` | read | Get monthly usage by purpose and model, limits and recent totals. |
@@ -538,6 +538,9 @@ and copy its values for any fields you did not edit.
 | PUT | `/api/settings/ai` | owner | Save the AI provider, model, server URL and key settings. |
 | POST | `/api/settings/ai/models` | owner | Ask the AI provider for available model IDs. |
 | POST | `/api/settings/ai/check` | owner | Test the AI connection and report latency. |
+| PUT | `/api/settings/line` | owner | Save LINE channel settings and switches and return the redacted view. |
+| POST | `/api/settings/line/check` | owner | Check the saved channel with LINE and store the bot profile. |
+| DELETE | `/api/settings/line` | owner | Disconnect locally, turn off all switches and return the updated view. |
 | PUT | `/api/settings/face` | owner | Set the similarity thresholds for suggestions and review questions. |
 | GET | `/api/settings/face-models` | read | Get model status, download progress and counts of confirmed faces. |
 | GET | `/api/settings/face-models/unmatched` | owner | List confirmed faces missing after a rescan and their crop references. |
@@ -557,6 +560,27 @@ and copy its values for any fields you did not edit.
 - For unsaved settings, `apiKey: null` needs the same stored provider and server (otherwise 400). Environment settings take precedence and block AI connection edits with 409.
 - POST `face-models/install` or `face-models/calibration` without a body (202). Install returns model status. Calibration returns a job. Poll or cancel by `id` to get `status`, `progress` and nullable `report`.
 - Installation in `off` mode and calibration without a ready model return 409 `not_configured`.
+
+### LINE settings and CLI
+
+LINE starts off. `GET /api/settings` includes `line` for sessions and either token scope. It shows the switches and IDs below,
+`version`, `hasSecret`, a `linked` flag inside each of `webhook` and `liff`, `richMenuId` and the last checked
+`bot` (`basicId`, `displayName`, or a null profile). It omits secrets and user IDs.
+`webhookUrl` and `liffEndpointUrl` append `/api/line/webhook` and `/line` to `MYNETWORK_PUBLIC_URL`.
+Both are null with `urlReason` set to `public_url_unset` or `https_required` unless you configure a public HTTPS base without
+credentials, query or fragment. These URLs are for future setup. No public receiver or LIFF page is available yet.
+
+PUT accepts this complete shape, with a boolean for each switch.
+
+```json
+{"enabled":false,"channelId":"","channelSecret":null,"webhook":{"enabled":false},"liff":{"enabled":false,"loginChannelId":"","liffId":""},"base":{"version":null}}
+```
+
+- Both channel IDs accept 1–32 digits. A LIFF ID has 1–32 digits, a hyphen and eight ASCII letters or digits. Empty strings unset IDs. The trimmed secret accepts up to 1,024 characters. Use null to retain it or an empty string to clear it. Changing the channel drops any unreplaced secret, both links, profile and menu ID. Changing either LIFF field drops the login link.
+- The master switch needs at least one complete configuration. Webhook needs channel ID and secret (`line_credentials`). LIFF needs both login and LIFF IDs (`line_liff`). Missing prerequisites return 409 `not_configured`. Invalid fields give 400 `bad_request`.
+- For PUT and DELETE copy `line.version` into `base.version` (initially null). Explicit `base: null` overrides the comparison. A stale version gives 409 `conflict` with `line_changed` and the current view in `details.stored`. DELETE takes only `{base}` and clears the secret, links, bot and menu ID. Both return 200. Native backups carry encrypted credentials. Another installation or an unreadable secret causes a local disconnect on restore.
+- POST check takes no body. Only this explicit check contacts LINE, even during setup with the master switch off. It sends channel credentials to obtain an in-memory token and uses it to fetch the bot profile. Success returns 200 `{ok, bot, webhookUrl, liffEndpointUrl}`. Missing credentials give 409 `not_configured`. Concurrent replacement gives 409 `line_changed`. LINE failures give 502 `upstream_failed` (reason `auth`, `server` or `malformed`), 429 `rate_limited` or 504 `upstream_timeout`.
+- Use `mynetwork line status` for the local view and `mynetwork line check` for the same explicit check. Both accept `--json` and `--data-dir`. Tests use a local emulator only. `MYNETWORK_TEST_LINE_ORIGIN` accepts only `http://127.0.0.1:<digits>`. Real LINE service behavior has not been exercised.
 
 ## Events
 

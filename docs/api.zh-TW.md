@@ -516,7 +516,7 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
-| GET | `/api/settings` | read | 取得偏好設定、AI 設定、可選模型與人臉辨識設定及狀態。 |
+| GET | `/api/settings` | read | 取得偏好設定、LINE 與 AI 設定、可選模型與人臉辨識設定及狀態。 |
 | GET | `/api/settings/storage` | read | 查詢資料庫與檔案位置、使用量、可用空間及上傳限制。 |
 | PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言、預設電話地區和電話號碼顯示格式。 |
 | GET | `/api/settings/ai/usage` | read | 查詢每月各用途與模型的 AI 用量、額度及近期總數。 |
@@ -524,6 +524,9 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | PUT | `/api/settings/ai` | owner | 儲存 AI 供應商、模型、伺服器網址與金鑰設定。 |
 | POST | `/api/settings/ai/models` | owner | 向 AI 供應商查詢可用的模型 ID。 |
 | POST | `/api/settings/ai/check` | owner | 測試 AI 連線並回報回應時間。 |
+| PUT | `/api/settings/line` | owner | 儲存 LINE 頻道設定與開關，回傳已隱藏密鑰的設定。 |
+| POST | `/api/settings/line/check` | owner | 向 LINE 驗證已儲存的頻道並記錄官方帳號資料。 |
+| DELETE | `/api/settings/line` | owner | 在本機解除連結並關閉所有開關，回傳更新後的設定。 |
 | PUT | `/api/settings/face` | owner | 設定人臉比對的候選與待確認門檻。 |
 | GET | `/api/settings/face-models` | read | 取得模型狀態、下載進度與已確認的人臉數量。 |
 | GET | `/api/settings/face-models/unmatched` | owner | 列出重新掃描後未找到的已確認人臉與裁切圖識別碼。 |
@@ -543,6 +546,27 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 - 測試尚未儲存的設定時，`apiKey: null` 須搭配已儲存的供應商與伺服器，否則回傳 400。環境變數的設定優先，嘗試變更這類 AI 連線會回傳 409。
 - POST `face-models/install` 或 `face-models/calibration` 不需本文（202）。安裝回傳模型狀態，校正回傳作業。依 `id` 輪詢或取消時會取得 `status`、`progress` 和可為 null 的 `report`。
 - 模式為 `off` 時要求安裝，或模型尚未就緒時要求校正，都會回傳 409 `not_configured`。
+
+### LINE 設定與命令列
+
+LINE 預設關閉。擁有者工作階段和兩種權杖均可從 `GET /api/settings` 的 `line` 取得下列開關與識別碼、
+`version`、`hasSecret`、`webhook` 和 `liff` 各自的 `linked`、`richMenuId` 和上次驗證的
+`bot`（含 `basicId`、`displayName`，尚無資料時為 null）。回應不含密鑰或使用者識別碼。
+`webhookUrl` 與 `liffEndpointUrl` 在 `MYNETWORK_PUBLIC_URL` 後分別加上 `/api/line/webhook` 與 `/line`。
+未設定公開網址，或網址未使用 HTTPS、含帳密、查詢參數或片段時，兩者均為 null，`urlReason` 為
+`public_url_unset` 或 `https_required`。這些網址供日後設定使用，目前尚未開放公開接收端或 LIFF 頁面。
+
+PUT 需傳入下列完整欄位，各開關均為布林值。
+
+```json
+{"enabled":false,"channelId":"","channelSecret":null,"webhook":{"enabled":false},"liff":{"enabled":false,"loginChannelId":"","liffId":""},"base":{"version":null}}
+```
+
+- 兩個頻道 ID 均為 1–32 位數字。LIFF ID 為 1–32 位數字、連字號和八個英文字母或數字。空字串可清除 ID。密鑰去除頭尾空白後最多 1,024 個字元，null 表示保留，空字串表示清除。變更頻道會清除未替換的密鑰、兩個連結、官方帳號資料和選單 ID。變更任一 LIFF 識別碼會解除登入連結。
+- 開啟總開關至少須完成一組設定。啟用 Webhook 須有頻道 ID 和密鑰（`line_credentials`），啟用 LIFF 須有登入頻道 ID 和 LIFF ID（`line_liff`）。缺少必要設定回傳 409 `not_configured`，欄位無效回傳 400 `bad_request`。
+- PUT 和 DELETE 均須將 `line.version` 填入 `base.version`（初始值為 null）。明確傳入 `base: null` 可略過比對。版本過期回傳 409 `conflict`、原因 `line_changed` 和目前設定 `details.stored`。DELETE 只需傳 `{base}`，清除密鑰、連結、官方帳號資料與選單 ID。兩者成功均回傳 200。原生備份含加密密鑰。還原到其他安裝環境或無法解密時，會在本機解除連結並關閉所有開關。
+- POST 測試連線不需本文。只有主動測試才會連線至 LINE，總開關關閉時也可測試。伺服器傳送頻道憑證取得僅存於記憶體的權杖，再查詢官方帳號資料。成功回傳 200 `{ok, bot, webhookUrl, liffEndpointUrl}`。缺少憑證回傳 409 `not_configured`，測試期間更換憑證回傳 409 `line_changed`。連線失敗回傳 502 `upstream_failed`（原因為 `auth`、`server` 或 `malformed`）、429 `rate_limited` 或 504 `upstream_timeout`。
+- 使用 `mynetwork line status` 查詢本機設定，使用 `mynetwork line check` 執行相同的連線測試。兩者都接受 `--json` 和 `--data-dir`。測試專用的 `MYNETWORK_TEST_LINE_ORIGIN` 只接受 `http://127.0.0.1:<數字>`。僅以本機模擬服務測試，尚未連線至實際 LINE 服務驗證。
 
 ## 事件
 

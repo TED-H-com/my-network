@@ -14,6 +14,7 @@ import { ERROR_CODES } from "./errors.ts";
 import { cardDraftSchema, cardExtractionSchema, extractedTagSchema } from "./extraction.ts";
 import { quadSchema } from "./geometry.ts";
 import { isIsoDate } from "./ids.ts";
+import { lineViewSchema } from "./line.ts";
 import {
 	faceSchema,
 	organizationSummarySchema,
@@ -1112,6 +1113,7 @@ export const aiModelsResultSchema = z.object({
 });
 
 export const settingsSchema = z.object({
+	line: lineViewSchema,
 	preferences: preferencesSchema,
 	ai: aiSettingsViewSchema,
 	aiModels: z.record(

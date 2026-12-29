@@ -14,7 +14,7 @@ export type UpstreamFailureReason = "auth" | "server" | "malformed" | "refused" 
 
 /** Who is being called, and what must never leak into an error about it. */
 export interface FailureScope {
-	provider: AiProvider | "google";
+	provider: AiProvider | "google" | "line";
 	model: string;
 	/** Values that are removed from every message and detail, whatever the upstream echoes. */
 	secrets: readonly string[];
@@ -44,6 +44,7 @@ const PROVIDER_LABELS: Readonly<Record<AiProvider, string>> = {
 };
 
 function providerLabel(provider: FailureScope["provider"]): string {
+	if (provider === "line") return "LINE";
 	if (provider === "google") return "Google Contacts";
 	return PROVIDER_LABELS[provider] ?? "The AI provider";
 }
@@ -199,8 +200,8 @@ export function faultError(
 		return seal(
 			scope,
 			"upstream_failed",
-			scope.provider === "google"
-				? `Google Contacts rejected authorization (HTTP ${status}).`
+			scope.provider === "google" || scope.provider === "line"
+				? `${label} rejected authorization (HTTP ${status}).`
 				: `${label} rejected the API key (HTTP ${status}).`,
 			{
 				reason: "auth",

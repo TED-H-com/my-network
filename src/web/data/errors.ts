@@ -116,6 +116,12 @@ export function errorText(
 			return t("overview.undoNameRequired");
 		case "organization_assignments_unknown":
 			return t("overview.undoAssignmentsUnknown");
+		case "line_changed":
+			return t("errors.lineChanged");
+		case "line_credentials":
+			return t("errors.lineCredentials");
+		case "line_liff":
+			return t("errors.lineLiff");
 		case "google_email":
 			return t("admin.googleEmailScope");
 		case "backup_replaced":

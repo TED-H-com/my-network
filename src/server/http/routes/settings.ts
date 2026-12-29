@@ -20,6 +20,7 @@ import {
 	unmatchedFaceSchema,
 } from "../../../shared/api.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
+import { lineDeleteSchema, linePutSchema } from "../../../shared/line.ts";
 import { AI_PROVIDERS } from "../../../shared/vocab.ts";
 import { DEFAULT_MODELS, SUGGESTED_MODELS } from "../../ai/models.ts";
 import type { AppContext } from "../../context.ts";
@@ -30,6 +31,7 @@ import {
 	queueCalibration,
 } from "../../domain/face-calibration-job.ts";
 import { confirmedFaceCounts, listUnmatchedFaces } from "../../domain/face-status.ts";
+import { checkLine, deleteLineSettings, lineStatus, saveLineSettings } from "../../domain/line.ts";
 import {
 	getAiSettingsView,
 	readSetting,
@@ -79,13 +81,15 @@ async function faceStatus(ctx: AppContext) {
 
 export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get("/api/settings", async (c) => {
-		const [preferences, ai, face] = await Promise.all([
+		const [preferences, ai, face, line] = await Promise.all([
 			readSetting(ctx.db, "preferences"),
 			getAiSettingsView(ctx),
 			readSetting(ctx.db, "face"),
+			lineStatus(ctx),
 		]);
 		return c.json(
 			settingsSchema.parse({
+				line,
 				preferences,
 				ai,
 				aiModels,
@@ -94,6 +98,16 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 			}),
 		);
 	});
+
+	app.put("/api/settings/line", ownerOnly, async (c) => {
+		const input = linePutSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		return c.json(await saveLineSettings(ctx, input));
+	});
+	app.delete("/api/settings/line", ownerOnly, async (c) => {
+		const { base } = lineDeleteSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		return c.json(await deleteLineSettings(ctx, base));
+	});
+	app.post("/api/settings/line/check", ownerOnly, async (c) => c.json(await checkLine(ctx)));
 
 	app.put("/api/settings/preferences", ownerOnly, async (c) => {
 		const { base, ...input } = preferencesPutSchema.parse(jsonTextSchema.parse(await c.req.text()));
