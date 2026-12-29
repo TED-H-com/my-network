@@ -95,7 +95,9 @@ for (const lang of LANGUAGES) {
 			);
 			await capture(page);
 			await button(page, save).press("Enter");
-			const problem = page.getByText(en ? /This file format is unsupported/ : /不支援這個檔案格式/);
+			const problem = page
+				.getByRole("listitem")
+				.getByText(en ? /This file format is unsupported/ : /不支援這個檔案格式/);
 			await expect(problem).toBeVisible();
 			return problem;
 		}

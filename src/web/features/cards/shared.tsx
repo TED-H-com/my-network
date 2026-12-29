@@ -65,10 +65,12 @@ export function QueryError({
 }
 
 export function RelationshipFields({
+	sharedOnly = false,
 	introducerLink,
 	value,
 	onChange,
 }: {
+	sharedOnly?: boolean;
 	introducerLink?: ReactNode;
 	value: Relationship;
 	onChange: (value: Relationship) => void;
@@ -92,20 +94,24 @@ export function RelationshipFields({
 				maxLength={500}
 				onValueChange={(occasion) => onChange({ ...value, occasion })}
 			/>
-			<TextField
-				label={t("capture.introducer")}
-				value={value.introducerText}
-				maxLength={200}
-				onValueChange={(introducerText) => onChange({ ...value, introducerText })}
-			/>
-			{introducerLink}
-			<TextArea
-				label={t("capture.note")}
-				value={value.note}
-				maxLength={4000}
-				rows={3}
-				onValueChange={(note) => onChange({ ...value, note })}
-			/>
+			{!sharedOnly && (
+				<>
+					<TextField
+						label={t("capture.introducer")}
+						value={value.introducerText}
+						maxLength={200}
+						onValueChange={(introducerText) => onChange({ ...value, introducerText })}
+					/>
+					{introducerLink}
+					<TextArea
+						label={t("capture.note")}
+						value={value.note}
+						maxLength={4000}
+						rows={3}
+						onValueChange={(note) => onChange({ ...value, note })}
+					/>
+				</>
+			)}
 		</div>
 	);
 }

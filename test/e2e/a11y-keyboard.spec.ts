@@ -545,7 +545,7 @@ test("focus stays on a control after Next in card capture", async ({
 }) => {
 	await page.goto("/capture");
 	await page
-		.locator("input[type=file]:not([capture])")
+		.locator("input[type=file]:not([capture]):not([multiple])")
 		.setInputFiles("test/fixtures/faces/group-1.jpg");
 	const next = button(page, "下一步");
 	await next.focus();
