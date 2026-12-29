@@ -401,9 +401,7 @@ export async function persistPerson(
 		return result.personId;
 	}
 	// Serialize the lookup and insert across processes, including SQLite's first read.
-	return creation === null
-		? await ctx.db.transaction().execute(persist)
-		: await writeTransaction(ctx.db, persist);
+	return writeTransaction(ctx.db, persist);
 }
 
 /** Which record is the owner's own profile. Null until it is created, and while it is archived. */

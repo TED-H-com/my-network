@@ -16,13 +16,13 @@ import type {
 	IdentityTitleTable,
 	Queryable,
 } from "../db/schema.ts";
-import { flag, inChunks } from "../db/util.ts";
+import { chunk, flag, inChunks } from "../db/util.ts";
 import { recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { normalizeContact } from "./normalize.ts";
 import { chosenOrganization, organizationTargets, resolveOrganization } from "./organizations.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
-import { ensureTag, tagLimitError } from "./tags.ts";
+import { checkTagSelections, ensureTag, tagLimitError } from "./tags.ts";
 
 export interface ApplyOptions {
 	creation?: { key: string; hash: string } | null;
@@ -120,10 +120,10 @@ function cleanPersonEdit(edit: PersonEdit, keepEmptyRoles = false): PersonEdit {
 	for (const tag of edit.tags) {
 		const name = tag.name.trim();
 		// Legacy script variants can be distinct tags. Resolve equivalent names by id below.
-		const key = `${tag.category}\n${name}`;
+		const key = tag.selectedId ?? `${tag.category}\n${name}`;
 		if (name === "" || seenTags.has(key)) continue;
 		seenTags.add(key);
-		tags.push({ name, category: tag.category, source: tag.source });
+		tags.push({ ...tag, name });
 	}
 
 	return {
@@ -255,18 +255,6 @@ export function preparePersonEdit(input: PersonEdit, keepEmptyRoles = false) {
 	assertUniqueIds(edit);
 
 	return edit;
-}
-
-async function resolveTagIds(
-	db: Queryable,
-	at: string,
-	tags: readonly TagEdit[],
-): Promise<string[]> {
-	const ids: string[] = [];
-	for (const tag of tags) {
-		ids.push((await ensureTag(db, at, tag)).id);
-	}
-	return ids;
 }
 
 interface CardLink {
@@ -634,35 +622,38 @@ async function removeOmittedRows(
 }
 
 async function syncPersonTags(db: Queryable, at: string, id: string, tags: TagEdit[]) {
-	const tagIds = await resolveTagIds(db, at, tags);
 	const storedTags = await db
 		.selectFrom("person_tag")
 		.select("tag_id")
 		.where("person_id", "=", id)
 		.execute();
 	const storedTagIds = new Set(storedTags.map((row) => row.tag_id));
-	const wantedTagIds = new Set(tagIds);
-	// Card confirmation can append tags without parsing the combined edit. Allow removals
-	// from older over-limit records, but never add a link that leaves too many distinct tags.
-	if (wantedTagIds.size > PERSON_LIMITS.tags && tagIds.some((tagId) => !storedTagIds.has(tagId)))
-		throw tagLimitError(1);
-	const removedTags = [...storedTagIds].filter((tagId) => !wantedTagIds.has(tagId));
-	if (removedTags.length > 0) {
+	// Resolve distinct IDs under the writer lock. Stop as soon as a new link and an
+	// over-limit result are both certain, even if the new link came first.
+	const wanted = new Set<string>();
+	const additions = new Map<string, TagEdit["source"]>();
+	for (const tag of tags) {
+		const tagId = tag.selectedId ?? (await ensureTag(db, at, tag)).id;
+		if (wanted.has(tagId)) continue;
+		wanted.add(tagId);
+		if (!storedTagIds.has(tagId)) additions.set(tagId, tag.source);
+		if (wanted.size > PERSON_LIMITS.tags && additions.size > 0) throw tagLimitError(1);
+	}
+	const removedTags = [...storedTagIds].filter((tagId) => !wanted.has(tagId));
+	for (const part of chunk(removedTags)) {
 		await db
 			.deleteFrom("person_tag")
 			.where("person_id", "=", id)
-			.where("tag_id", "in", removedTags)
+			.where("tag_id", "in", part)
 			.execute();
 	}
-	for (const [index, tagId] of tagIds.entries()) {
-		if (storedTagIds.has(tagId)) continue;
-		storedTagIds.add(tagId);
+	for (const [tagId, source] of additions) {
 		await db
 			.insertInto("person_tag")
 			.values({
 				person_id: id,
 				tag_id: tagId,
-				source: tags[index]?.source ?? "user",
+				source,
 				created_at: at,
 			})
 			.execute();
@@ -699,6 +690,7 @@ export async function applyPersonEdit(
 	input: PersonEdit,
 	options: ApplyOptions,
 ): Promise<ApplyResult> {
+	await checkTagSelections(db, input.tags);
 	const edit = preparePersonEdit(input, options.nativeImport);
 	const groupId = options.groupId ?? newId();
 	const change = { groupId, actor: options.actor };

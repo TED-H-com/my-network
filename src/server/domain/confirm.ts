@@ -19,6 +19,7 @@ import {
 	type ContactEdit,
 	emptyPersonEdit,
 	type IdentityEdit,
+	PERSON_LIMITS,
 	type PersonEdit,
 	type TitleEdit,
 } from "../../shared/edit.ts";
@@ -62,6 +63,7 @@ import {
 	updateReviewRow,
 } from "./review.ts";
 import { defaultRegion } from "./settings.ts";
+import { tagLimitError } from "./tags.ts";
 import {
 	agrees,
 	bilingualClashes,
@@ -654,6 +656,9 @@ export async function previewConfirm(
 		defaultRegion: await defaultRegion(ctx.db),
 		aiTagKeys: aiTagKeysOf(card),
 	});
+	// mergeDraftTags only appends distinct additions. Never reject the stored links themselves.
+	const count = outcome.edit.tags.length;
+	if (count > PERSON_LIMITS.tags && count > (base?.tags.length ?? 0)) throw tagLimitError(1);
 	return {
 		draft,
 		personId: request.personId,

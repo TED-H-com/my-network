@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
+import { insertLegacyTag } from "../../../test/helpers/legacy-tags.ts";
 import {
 	contact,
 	identity,
@@ -878,6 +879,24 @@ describe("address book MCP tools", () => {
 			.execute();
 		expect(log.filter((r) => r.action === "tag_added")).toHaveLength(4);
 		expect(log.filter((r) => r.action === "tag_removed")).toHaveLength(4);
+	});
+
+	it("edits notes and removes links above the tag limit while refusing a new link", async () => {
+		const client = await connect("write");
+		const edit = personWithTags("Ana", 200);
+		const { id } = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		await insertLegacyTag(ctx.db, id);
+		const original = await getPerson(ctx.db, id);
+		await read(client, "append_note", { personId: id, text: "Lunch" });
+		const edited = await getPerson(ctx.db, id);
+		expect(edited.note).toContain("Lunch");
+		expect(edited.tags).toEqual(original.tags);
+		const failure = await call(client, "add_tags", { personIds: [id], tags: [tag] }, true);
+		expect(JSON.parse(failure)).toMatchObject({ error: { details: { reason: "tag_limit" } } });
+		const args = { personIds: [id], tags: [{ name: "Group 201", category: "custom" }] };
+		await read(client, "add_tags", args);
+		await read(client, "remove_tags", args);
+		expect((await getPerson(ctx.db, id)).tags).toHaveLength(200);
 	});
 
 	it("returns tag_limit and rolls back the entire add_tags batch", async () => {

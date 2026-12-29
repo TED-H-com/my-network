@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { bilingualSchema } from "./bilingual.ts";
-import { personEditSchema } from "./edit.ts";
-import { cardDraftSchema } from "./extraction.ts";
+import { personEditSchema, tagInputName } from "./edit.ts";
+import { cardDraftSchema, extractedTagSchema } from "./extraction.ts";
 import { isIsoDate } from "./ids.ts";
 
 /**
@@ -37,9 +37,14 @@ export function emptyRelationship(): Relationship {
 	};
 }
 
+// Unfinished draft fields can be read and corrected before matching.
+const reviewedDraft = cardDraftSchema.extend({
+	tags: z.array(extractedTagSchema.extend({ name: tagInputName })),
+});
+
 export const confirmRequestSchema = z
 	.object({
-		draft: cardDraftSchema,
+		draft: reviewedDraft,
 		/** The person this card belongs to. Null creates a new person. */
 		personId: z.string().nullable(),
 		/** `updatedAt` of that person when the preview was made; a stale value refuses the confirm. */
@@ -57,7 +62,7 @@ export const confirmRequestSchema = z
 export type ConfirmRequest = z.infer<typeof confirmRequestSchema>;
 
 export const previewRequestSchema = z.object({
-	draft: cardDraftSchema,
+	draft: reviewedDraft,
 	personId: z.string().nullable(),
 	isSelf: z.boolean(),
 	/**

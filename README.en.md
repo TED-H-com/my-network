@@ -173,9 +173,15 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   before retrying, the editor keeps your changes and links to the saved contact. Neither retry creates a duplicate.
 - **Organizations and tags.** Browse organizations by kind (Company, Association, Guild, Foundation, Academic,
   Government, Nonprofit or Other), see current and past members, edit websites and notes, merge organizations,
-  undo merges or delete unused organizations. Each person can have up to 200 tags in six categories
-  (Industry, Function, Region, Expertise, Relationship and Custom). Bulk adds, MCP `add_tags` requests,
-  accepted AI suggestions and card confirmations fail in full if anyone would exceed that limit.
+  undo merges or delete unused organizations. Tags have six categories
+  (Industry, Function, Region, Expertise, Relationship and Custom). Adding a tag fails for the whole request
+  if it would leave anyone with more than 200 tags. This includes bulk adds, MCP `add_tags`, accepted AI
+  suggestions and card confirmations. Card preview flags the limit before you confirm.
+  If a restored contact already has more than 200 tags, you can edit the contact and keep or remove tags.
+  The editor shows how many to remove before you can add another.
+  If a tag you selected changes before you save, the contact editor shows its current name and category
+  or removes it if it is gone. Your other edits stay in the draft. Review the changes and save again.
+  Typing a name uses the matching tag in that category or creates one.
   In **Tags**, name a new tag and choose its category. You can also rename, recategorize or combine tags.
   In **Contacts**, edit tags for up to 500 people or request AI suggestions for up to 200 at once.
   Review up to six suggestions per person. **Tags** lists up to 50 failures and lets you clear the list.
