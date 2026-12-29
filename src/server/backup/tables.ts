@@ -83,6 +83,9 @@ export const BACKUP_COLUMNS = {
 		"created_at",
 		"updated_at",
 		"confirmed_at",
+		"import_draft_json",
+		"import_destination_json",
+		"replace_draft_hash",
 	],
 	identity: [
 		"id",

@@ -69,10 +69,11 @@ async function checkContents() {
 			expect(row.draft_json).toBeTruthy();
 			const card = await db
 				.selectFrom("card")
-				.select("draft_json")
+				.select(["draft_json", "import_draft_json"])
 				.where("id", "=", row.id)
 				.executeTakeFirstOrThrow();
 			expect(card.draft_json).toBe(row.draft_json);
+			expect(card.import_draft_json).toBeNull();
 		} else if (entry.fileName === "data/face.ndjson") {
 			const row = JSON.parse(content.toString().split("\n")[0] ?? "");
 			const face = await db
