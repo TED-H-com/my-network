@@ -387,10 +387,6 @@ export function Selection({
 	const online = useOnline();
 	const [tag, showTag] = useState<"add" | "remove" | null>(null);
 	const [file, choose] = useState<(typeof exportFiles)[number]>("contacts.vcf");
-	// Removal temporarily replaces the picker with confirmation. Remember the original
-	// trigger across both dialogs. useFocusOnChange leaves an open dialog in charge.
-	const tagTrigger = useRef<HTMLButtonElement>(null);
-	useFocusOnChange(tag, () => tagTrigger.current);
 	const download = useSubmission({
 		mutationFn: () => exportSelected(file, ids, query),
 		onSuccess: (n) => {
@@ -415,10 +411,7 @@ export function Selection({
 						size="sm"
 						variant="secondary"
 						disabled={!online || ids.length > 500}
-						onClick={(event) => {
-							tagTrigger.current = event.currentTarget;
-							showTag(action);
-						}}
+						onClick={() => showTag(action)}
 					>
 						{t(action === "add" ? "people.addTag" : "people.removeTag")}
 					</Button>
