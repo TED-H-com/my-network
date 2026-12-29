@@ -1,7 +1,10 @@
 import { createHmac, randomBytes } from "node:crypto";
+import type { CountryCode } from "libphonenumber-js/max";
 import { z } from "zod";
 import type { GoogleValues } from "../../shared/google.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
+import { isCountryCode, splitExtension } from "../domain/normalize.ts";
+import { contactKey } from "./entries.ts";
 import type { Fields } from "./fields.ts";
 
 // This index belongs to the link, independent of row order, timestamps and
@@ -11,11 +14,13 @@ import type { Fields } from "./fields.ts";
 const limit = 8192;
 const index = z.object({
 	salt: z.string(),
+	region: z.string().refine(isCountryCode).optional(),
 	values: z.record(z.string(), z.array(z.number().int().positive())).nullable(),
 	notes: z.array(z.string()).nullable(),
 });
 
 const normalize = (text: string) => text.normalize("NFKC").toLowerCase();
+const compact = (text: string) => normalize(text).trim().replace(/\s+/gu, " ");
 const prefix = 8;
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]/u;
 const cjkCharacters = new RegExp(cjk, "gu");
@@ -40,8 +45,13 @@ function* phrases(text: string, mode: "index" | "search") {
 	}
 }
 
-export function erasureIndex(masterKey: Buffer, previous: unknown, own = new Set<string>()) {
-	const saved = index.safeParse(previous).data ?? {
+export function erasureIndex(
+	masterKey: Buffer,
+	previous: unknown,
+	own = new Set<string>(),
+	ownNotes = new Set<string>(),
+) {
+	const saved: z.infer<typeof index> = index.safeParse(previous).data ?? {
 		salt: randomBytes(16).toString("base64url"),
 		values: {},
 		notes: [],
@@ -49,7 +59,7 @@ export function erasureIndex(masterKey: Buffer, previous: unknown, own = new Set
 	const key = createHmac("sha256", masterKey)
 		.update(`mynetwork/google-erasure/v1/${saved.salt}`)
 		.digest();
-	const digest = (kind: "prefix" | "field" | "value" | "note", text: string) =>
+	const digest = (kind: "prefix" | "field" | "value" | "note" | "phone" | "dial", text: string) =>
 		createHmac("sha256", key).update(kind).update(text).digest("base64url");
 	const widths = new Set(
 		Object.values(saved.values ?? {})
@@ -58,15 +68,24 @@ export function erasureIndex(masterKey: Buffer, previous: unknown, own = new Set
 	);
 	let count = Object.keys(saved.values ?? {}).length;
 	const notes = new Set(saved.notes);
-	function add(value: string, personalNote = false) {
-		const text = normalize(value.trim());
+	function add(value: string, personalNote = false, phoneRegion?: CountryCode) {
+		const text = compact(value);
 		if (!text || !saved.values) return;
 		const width = Math.min(prefix, text.length);
 		widths.add(width);
 		const start = digest("prefix", text.slice(0, width));
 		// Keep full-note substring protection in other fields. In biographies
 		// it would bypass word boundaries and the keeper's phrase exemption.
-		const full = digest(personalNote && units(text).length ? "field" : "value", text);
+		const full = digest(
+			phoneRegion ? "dial" : personalNote && units(text).length ? "field" : "value",
+			text,
+		);
+		if (phoneRegion) {
+			saved.region = phoneRegion;
+			const id = digest("phone", contactKey("phoneNumbers", { value }, phoneRegion));
+			if (!saved.values[id]) count++;
+			saved.values[id] = [];
+		}
 		if (!saved.values[start]) count++;
 		if (!saved.values[full]) count++;
 		if (count > limit) {
@@ -97,28 +116,113 @@ export function erasureIndex(masterKey: Buffer, previous: unknown, own = new Set
 	}
 	// Check full values even inside a longer note or a combined bilingual
 	// column. Index a bounded prefix to avoid scanning once per contribution.
-	function hidden(value: unknown, note = false): boolean {
-		if (!value || typeof value !== "string" || own.has(value)) return false;
-		if (!saved.values || (note && !saved.notes)) return true;
-		const text = normalize(value);
-		if (note && notes.size)
-			for (const phrase of phrases(text, "search"))
-				if (notes.has(digest("note", phrase))) return true;
+	function* matches(text: string, note: boolean, phone: boolean) {
+		const values = saved.values;
+		if (!values) return;
 		for (const width of widths) {
 			for (let i = 0; i + width <= text.length; i++) {
-				const lengths = saved.values[digest("prefix", text.slice(i, i + width))];
+				const lengths = values[digest("prefix", text.slice(i, i + width))];
 				if (!lengths) continue;
 				for (const n of lengths) {
 					if (i + n > text.length) continue;
 					const part = text.slice(i, i + n);
-					if (saved.values[digest("value", part)] || (!note && saved.values[digest("field", part)]))
-						return true;
+					if (
+						values[digest("value", part)] ||
+						(!note && values[digest("field", part)]) ||
+						(!phone && saved.region && values[digest("dial", part)])
+					)
+						yield { start: i, end: i + n };
 				}
 			}
 		}
-		return false;
 	}
-	return { saved, add, addNote, hidden };
+
+	function hidden(value: unknown, note = false, phone = false): boolean {
+		if (!value || typeof value !== "string" || own.has(value) || (note && ownNotes.has(value)))
+			return false;
+		if (!saved.values || (note && !saved.notes)) return true;
+		const text = compact(value);
+		if (note && notes.size)
+			for (const phrase of phrases(text, "search"))
+				if (notes.has(digest("note", phrase))) return true;
+		const region = saved.region;
+		if (
+			region &&
+			isCountryCode(region) &&
+			(phone || (!note && /^[+()\d][\d ().,+-]*$/u.test(splitExtension(text).number)))
+		) {
+			phone = true;
+			if (saved.values[digest("phone", contactKey("phoneNumbers", { value }, region))]) return true;
+		}
+		return !matches(text, note, phone).next().done;
+	}
+
+	// Match the rendered name, retaining offsets so a neighboring name or
+	// honorific never becomes private merely because it shares the row.
+	function columns(field: string, row: Fields) {
+		const remove = new Set(
+			Object.keys(row).filter((k) =>
+				hidden(row[k], field === "notes" && k === "value", field === "phones" && k === "value"),
+			),
+		);
+		if (field === "name") {
+			let text = "";
+			const spans = [];
+			for (const key of ["givenName", "middleName", "familyName"]) {
+				const value = row[key];
+				if (typeof value !== "string" || !value.trim()) continue;
+				if (text) text += " ";
+				const start = text.length;
+				text += compact(value);
+				spans.push({ key, start, end: text.length });
+			}
+			if (spans.length > 1)
+				for (const match of matches(text, false, false)) {
+					const parts = spans.filter((s) => s.start < match.end && s.end > match.start);
+					if (parts.length > 1) for (const part of parts) remove.add(part.key);
+				}
+		}
+		return [...remove];
+	}
+
+	// Only the last three units can begin a phrase ending in another row.
+	// Keep their row identities so unrelated biographies remain readable.
+	function acrossNotes(rows: Fields[]) {
+		const affected = new Set<Fields>();
+		if (rows.length < 2 || !notes.size) return affected;
+		const tail: { word: string; row: Fields }[] = [];
+		for (const row of rows) {
+			if (typeof row.value !== "string") continue;
+			for (const word of units(normalize(row.value))) {
+				tail.push({ word, row });
+				for (let i = 0; i < tail.length && tail[i]?.row !== row; i++) {
+					const run = tail.slice(i);
+					if (notes.has(digest("note", run.map((p) => p.word).join(" "))))
+						for (const part of run) affected.add(part.row);
+				}
+				if (tail.length === 4) tail.shift();
+			}
+		}
+		return affected;
+	}
+	function contains(value: unknown, field = ""): boolean {
+		if (typeof value === "string") return hidden(value, field === "notes", field === "phones");
+		if (!value || typeof value !== "object") return false;
+		if (Array.isArray(value)) {
+			if (
+				field === "notes" &&
+				acrossNotes(value.filter((row) => row && typeof row === "object")).size
+			)
+				return true;
+			return value.some((item) => contains(item, field));
+		}
+		const row = value as Fields;
+		if (field === "name" && columns(field, row).length) return true;
+		return Object.entries(row).some(([key, item]) =>
+			contains(item, key === "notes" || key === "phones" || key === "name" ? key : field),
+		);
+	}
+	return { saved, add, addNote, hidden, columns, acrossNotes, contains };
 }
 
 export type Erasure = ReturnType<typeof erasureIndex>;
@@ -132,10 +236,12 @@ export function linkErasure(
 	// A value re-entered by hand belongs to the keeper again. Don't
 	// mask it or prevent a later label change from being applied.
 	const own = new Set<string>();
-	for (const rows of Object.values(local ?? {}))
+	const ownNotes = new Set<string>();
+	for (const [field, rows] of Object.entries(local ?? {}))
 		for (const row of rows)
-			for (const value of Object.values(row)) if (typeof value === "string") own.add(value);
-	return erasureIndex(masterKey, saved.erased, own);
+			for (const value of Object.values(row))
+				if (typeof value === "string") (field === "biographies" ? ownNotes : own).add(value);
+	return erasureIndex(masterKey, saved.erased, own, ownNotes);
 }
 
 // The hashes bind the actual proposal. Only the display copy is masked.
@@ -145,9 +251,12 @@ export function maskValues(filter: Erasure, values: GoogleValues) {
 		if (typeof change === "string") {
 			if (filter.hidden(change, true)) values.notes = "…";
 		} else if (change && !Array.isArray(change)) {
-			for (const row of [...change.entries, ...(change.added ?? []), ...(change.removed ?? [])])
-				for (const [key, value] of Object.entries(row))
-					if (filter.hidden(value, field === "notes")) row[key] = "…";
+			const rows = [...change.entries, ...(change.added ?? []), ...(change.removed ?? [])];
+			const across = field === "notes" ? filter.acrossNotes(rows) : undefined;
+			for (const row of rows) {
+				for (const key of filter.columns(field, row)) row[key] = "…";
+				if (across?.has(row)) row.value = "…";
+			}
 		}
 	}
 }

@@ -474,6 +474,11 @@ details. Keep the original master key with the backup so the markers still work 
 Review shows **…** for a hidden value. It hides a whole note for a copied phrase (three consecutive words
 or four Chinese, Japanese or Korean characters), a shorter paragraph copied in full, or copied details
 such as account handles, role dates or card notes. Phrases in the kept contact’s own note stay visible.
+The same phrase check applies to saved comparisons and across Google biography rows. Review recognizes
+a copied employer or department in either script, a line break between words, and a nickname split
+across name fields. A word inside your note does not establish that you use it as a nickname.
+Review matches reformatted phone numbers by number and extension. A number you enter again stays
+visible even in the preview of an extra Google contact.
 Shared values and notes you sent yourself after undo keep their history.
 
 Deletion leaves Google unchanged until the next send. That send removes or replaces unchanged copies.

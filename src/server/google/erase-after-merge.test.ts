@@ -634,3 +634,282 @@ it("a later Google note sharing only the keeper’s words stays visible", async 
 	await takeUpdate();
 	expect((await p.saved()).biographies.google).toMatchObject([{ value }]);
 });
+
+const phrase = "orchid delivery tomorrow";
+const copiedNote = "Schedule orchid delivery tomorrow morning";
+const bio = (...values: string[]) => ({
+	biographies: values.map((value) => ({ value, contentType: "TEXT_PLAIN" })),
+});
+
+async function correctBeforeDeletion(p: Awaited<ReturnType<typeof setup>>) {
+	await p.undo();
+	await archivePerson(fixture().ctx, p.source, "owner");
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+}
+
+it.each([false, true])(
+	"deletion clears a copied phrase from Review and backup (answered %s)",
+	async (answered) => {
+		const p = await setup({ note: "Office hours" }, { note: copiedNote });
+		await correctBeforeDeletion(p);
+		await p.change(bio(`Reminder: ${phrase}`));
+		expect((await openUpdate()).payload_json).toContain(phrase);
+		if (answered) await takeUpdate();
+		await p.erase();
+		expect.soft(JSON.stringify(await questions())).not.toContain(phrase);
+		expect.soft(JSON.stringify(await p.saved())).not.toContain(phrase);
+		const { ctx, runtime } = fixture();
+		const path = join(runtime.dataDir, "after.zip");
+		await writeInstallationBackup(ctx, createWriteStream(path));
+		const copy = await createTestRuntime();
+		try {
+			await restoreInstallationBackup(copy.ctx, path);
+			for (const table of ["google_link", "review_item", "change_log", "person"] as const) {
+				const rows = await copy.ctx.db.selectFrom(table).selectAll().execute();
+				expect.soft(JSON.stringify(rows), table).not.toContain(phrase);
+			}
+		} finally {
+			await copy.dispose();
+		}
+		if (!answered) {
+			expect(await receive()).toMatchObject({ changed: 1 });
+			expect((await openUpdate()).payload_json).not.toContain(phrase);
+		}
+	},
+);
+
+it("a moved employer stays protected after a corrective send", async () => {
+	const name = "VermilionOcean";
+	const p = await setup(
+		{},
+		{
+			identities: [
+				identity({ latin: name, local: "朱海" }, [{ latin: "Technician", local: "技師" }], {
+					isPrimary: true,
+				}),
+			],
+		},
+	);
+	expect(JSON.stringify(p.remote())).toContain(name);
+	await correctBeforeDeletion(p);
+	await p.erase();
+	await p.change(bio(`Call ${name} tonight`));
+	expect((await openUpdate()).payload_json).not.toContain(name);
+	const filter = linkErasure(fixture().ctx.masterKey, await p.saved());
+	for (const value of ["朱海", "Technician", "技師", "技師 Technician"])
+		expect(filter?.hidden(value)).toBe(true);
+});
+
+it("each script of a moved department is private while a shared title stays visible", async () => {
+	const p = await undoDeleteAndSend(
+		{ identities: [job()] },
+		{
+			identities: [
+				identity({ latin: "Western" }, [{ latin: "Buyer" }], {
+					isPrimary: true,
+					department: { latin: "AmberDelta", local: "管理部" },
+				}),
+			],
+		},
+	);
+	await p.change(bio("Call AmberDelta tonight"));
+	expect((await openUpdate()).payload_json).not.toContain("AmberDelta");
+	const filter = linkErasure(fixture().ctx.masterKey, await p.saved());
+	expect(filter?.hidden("管理部")).toBe(true);
+	expect(filter?.hidden("Buyer")).toBe(false);
+});
+
+it("a line break cannot expose a multiword department", async () => {
+	const p = await undoDeleteAndSend();
+	await p.change(bio("Call Coastal\nResearch tonight"));
+	expect((await openUpdate()).payload_json).not.toContain("Coastal");
+});
+
+it("one shared word preserves the note kept in Google and its later edits", async () => {
+	const p = await setup({ note: "Office hours" }, { note: copiedNote });
+	await p.undo();
+	const value = "New delivery instructions";
+	await p.change(bio(value));
+	await decide("keep_google");
+	expect(JSON.stringify(await p.saved())).toContain(value);
+	await p.erase();
+	expect.soft(JSON.stringify(await p.saved())).toContain(value);
+	expect
+		.soft(linkErasure(fixture().ctx.masterKey, await p.saved())?.hidden(value, true))
+		.toBe(false);
+	await p.change(bio(`${value} for Tuesday`));
+	const current = (await questions()).find((q) => q.status === "open");
+	expect(current?.payload_json).toContain(`${value} for Tuesday`);
+});
+
+it("a reformatted erased mobile remains manual through Take", async () => {
+	const value = "+886911555666",
+		formatted = "+886 911 555 666";
+	const p = await undoDeleteAndSend({}, { contacts: [contact("mobile", value)] });
+	await p.change({ phoneNumbers: [{ type: "Mobile", value: formatted }] });
+	const row = await openUpdate();
+	expect.soft(row.payload_json).not.toContain(formatted);
+	expect
+		.soft(reviewPayload(row, "google_update").received)
+		.toMatchObject({ manual: ["phones"], destinations: [] });
+	await takeUpdate();
+	const { db } = fixture().ctx;
+	expect.soft((await getPerson(db, p.keeper)).contacts).toEqual([]);
+	for (const table of [
+		"contact_point",
+		"review_item",
+		"person",
+		"change_log",
+		"google_link",
+		"job",
+	] as const) {
+		const rows = await db.selectFrom(table).selectAll().execute();
+		expect.soft(JSON.stringify(rows), table).not.toMatch(/911555666|911 555 666/);
+	}
+});
+
+it("phone comparisons fold local formatting and keep distinct extensions", async () => {
+	const value = "+886223456789";
+	const p = await undoDeleteAndSend(
+		{},
+		{ contacts: [contact("phone", value, { extension: "123" })] },
+	);
+	await p.change({
+		phoneNumbers: [
+			{ type: "Home", value: "02-2345-6789 ext. 123" },
+			{ type: "Home", value: `${value},124` },
+		],
+	});
+	const row = await openUpdate();
+	expect.soft(row.payload_json).not.toContain("2345-6789");
+	expect.soft(row.payload_json).toContain(`${value},124`);
+	await takeUpdate();
+	expect((await getPerson(fixture().ctx.db, p.keeper)).contacts).toMatchObject([
+		{ extension: "124" },
+	]);
+});
+
+it("initial and refreshed extra previews show only the re-entered phone", async () => {
+	const value = "+886911555666",
+		other = "+886933777888";
+	const p = await undoDeleteAndSend(
+		{},
+		{ contacts: [contact("mobile", value), contact("mobile", other)] },
+	);
+	await p.edit((e) => e.contacts.push(contact("mobile", value)));
+	const next = await add(
+		person({ latin: "Taylor Clark" }, { contacts: [contact("mobile", other)] }),
+	);
+	await send();
+	expect(JSON.stringify((await p.saved()).phoneNumbers.google)).toContain(value);
+	const { ctx, control } = fixture();
+	await mergePeople(ctx, next, p.keeper, "owner");
+	control.google.edit(p.name, {
+		phoneNumbers: [
+			{ type: "Mobile", value },
+			{ type: "Mobile", value: other },
+		],
+	});
+	await send();
+	async function preview() {
+		const row = (await questions()).find((q) => q.kind === "google_merged" && q.status === "open");
+		expect.assert(row);
+		const payload = reviewPayload(row, "google_merged");
+		expect(payload.mergedId).toBe(p.keeper);
+		expect.soft(payload.google.phones?.entries).toMatchObject([{ value }, { value: "…" }]);
+		return { row, hash: payload.hash };
+	}
+	const { row, hash } = await preview();
+	control.google.edit(p.name, bio("New note"));
+	await expect(
+		answerReviewItem(ctx, row.id, { action: "google_merged", decision: "delete", hash }, "owner"),
+	).rejects.toMatchObject({ code: "conflict" });
+	expect((await preview()).hash).not.toBe(hash);
+});
+
+it("a substring of the keeper note cannot exempt a nickname", async () => {
+	const p = await setup({ note: "Master schedule" }, { nickname: "aster" });
+	await correctBeforeDeletion(p);
+	await p.erase();
+	await p.change({ nicknames: [{ value: "Aster" }] });
+	expect.soft((await openUpdate()).payload_json).not.toContain("Aster");
+	await takeUpdate();
+	expect(await getPerson(fixture().ctx.db, p.keeper)).toMatchObject({
+		nickname: "",
+		note: "Master schedule",
+	});
+});
+
+it("a phrase across biography rows hides only those rows through Take", async () => {
+	const p = await undoDeleteAndSend({ note: "Office hours" }, { note: copiedNote });
+	await p.change(bio("orchid delivery", "tomorrow morning", "Packing list"));
+	expect.soft((await openUpdate()).payload_json).not.toContain("orchid");
+	await takeUpdate();
+	const { biographies } = await p.saved();
+	expect(biographies.google).toMatchObject([{}, {}, { value: "Packing list" }]);
+	expect(JSON.stringify(biographies)).not.toMatch(/orchid|tomorrow/);
+});
+
+it.each(["familyName", "middleName"])(
+	"a nickname split across givenName and %s hides only its parts",
+	async (part) => {
+		const p = await undoDeleteAndSend({}, { nickname: "Saffron Sparrow" });
+		await p.change({
+			names: [
+				{ givenName: "Saffron", familyName: "Jones", [part]: "Sparrow", honorificPrefix: "Dr" },
+			],
+		});
+		const payload = reviewPayload(await openUpdate(), "google_update");
+		const row = payload.received?.after.name?.entries[0];
+		expect(row).toMatchObject({ givenName: "…", [part]: "…", honorificPrefix: "Dr" });
+		if (part === "middleName") expect(row?.familyName).toBe("Jones");
+		await takeUpdate();
+		expect(JSON.stringify((await p.saved()).names)).not.toMatch(/Saffron|Sparrow/);
+	},
+);
+
+it("deletion checks local, resend and answer text independently of the Google note", async () => {
+	const p = await setup({ note: "Office hours" }, { note: copiedNote });
+	await correctBeforeDeletion(p);
+	await p.change(bio("New instructions"));
+	const row = await openUpdate();
+	await takeUpdate();
+	// A restored comparison may have a different local snapshot and
+	// pending write. Neither side can be inferred from the remote copy.
+	const saved = await p.saved();
+	saved.biographies.mine = bio(`Local ${phrase}`).biographies;
+	saved.biographies.resend = bio(`Resend ${phrase}`).biographies;
+	const { db } = fixture().ctx;
+	await db
+		.updateTable("google_link")
+		.set({ baseline_json: JSON.stringify(saved) })
+		.where("person_id", "=", p.keeper)
+		.execute();
+	await db
+		.updateTable("review_item")
+		.set({
+			resolution_json: JSON.stringify({
+				decision: "take_google",
+				after: { notes: `Answer ${phrase}` },
+			}),
+		})
+		.where("id", "=", row.id)
+		.execute();
+	await p.erase();
+	const { biographies } = await p.saved();
+	expect.soft(JSON.stringify(biographies)).not.toContain(phrase);
+	expect.soft(biographies.google).toMatchObject([{ value: "New instructions" }]);
+	expect(JSON.stringify(await questions())).not.toContain(phrase);
+});
+
+it("hiding a copied phrase never indexes neighboring Google prose or keeper phrases", async () => {
+	const p = await setup({ note: "Please schedule orchid delivery" }, { note: copiedNote });
+	await p.undo();
+	await p.change(bio(`Reminder: ${phrase}. Pick up luggage.`));
+	await decide("keep_google");
+	await p.erase();
+	const filter = linkErasure(fixture().ctx.masterKey, await p.saved());
+	expect(filter?.hidden(phrase, true)).toBe(true);
+	expect.soft(filter?.hidden("Pick up luggage", true)).toBe(false);
+	expect(filter?.hidden("Schedule orchid delivery", true)).toBe(false);
+});
