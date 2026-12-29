@@ -6,6 +6,7 @@ import type { EventBus } from "./events.ts";
 import type { FaceProvision } from "./face/provision.ts";
 import type { FaceEngine } from "./face/types.ts";
 import type { ImagingWorker } from "./imaging/worker.ts";
+import type { LineTokens } from "./line/token.ts";
 import type { Logger } from "./log.ts";
 
 /**
@@ -33,6 +34,7 @@ export interface AppContext {
 	events: EventBus;
 	/** Key that encrypts stored provider secrets. */
 	masterKey: Buffer;
+	lineTokens: LineTokens;
 	log: Logger;
 	/** The clock. Tests replace it to make time-dependent behaviour deterministic. */
 	now(): Date;

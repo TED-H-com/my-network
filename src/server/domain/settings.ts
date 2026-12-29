@@ -15,12 +15,14 @@ import {
 	googleReceiveSchema,
 	googleResultSchema,
 } from "../../shared/google.ts";
+import { linePutSchema } from "../../shared/line.ts";
 import { AI_PROVIDERS } from "../../shared/vocab.ts";
 import type { LlmSettings } from "../ai/types.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
 import { writeTransaction } from "../db/util.ts";
 import { exclusiveGoogle } from "../google/lease.ts";
+import { botSchema } from "../line/info.ts";
 import { decryptSecret, encryptSecret } from "../secrets.ts";
 import { isCountryCode } from "./normalize.ts";
 
@@ -45,7 +47,30 @@ const storedAiSchema = z.object({
 	apiKeyEncrypted: z.string().nullable().default(null),
 });
 
+const lineLink = z.object({
+	enabled: z.boolean().default(false),
+	userId: z.string().nullable().default(null),
+});
+export const storedLineSchema = z.object({
+	version: z.uuid().nullable().default(null),
+	installation: z.uuid().nullable().default(null),
+	enabled: z.boolean().default(false),
+	channelId: linePutSchema.shape.channelId.default(""),
+	channelSecretEncrypted: z.string().nullable().default(null),
+	webhook: lineLink.prefault({}),
+	liff: lineLink
+		.extend({
+			loginChannelId: linePutSchema.shape.liff.shape.loginChannelId.default(""),
+			liffId: linePutSchema.shape.liff.shape.liffId.default(""),
+		})
+		.prefault({}),
+	richMenuId: z.string().nullable().default(null),
+	bot: botSchema.nullable().default(null),
+});
+export type StoredLine = z.infer<typeof storedLineSchema>;
+
 const SCHEMAS = {
+	line: storedLineSchema,
 	googleAuth: z.object({
 		clientEncrypted: z.string().nullable().default(null),
 		refreshEncrypted: z.string().nullable().default(null),

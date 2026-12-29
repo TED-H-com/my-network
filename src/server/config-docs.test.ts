@@ -33,7 +33,7 @@ function readmeVariables(text: string, header: string) {
 	return names;
 }
 
-it("documents every server environment variable in .env.example and both README tables", () => {
+it("documents every server environment variable in .env.example and both languages", () => {
 	const required = configVariables();
 	expect(required.size).toBeGreaterThan(0);
 	const read = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
@@ -47,6 +47,11 @@ it("documents every server environment variable in .env.example and both README 
 		["README.en.md", readmeVariables(read("README.en.md"), "| Variable | Default | Meaning |")],
 		["README.md", readmeVariables(read("README.md"), "| 變數 | 預設 | 說明 |")],
 	] as const) {
+		// LINE is API/CLI only until the owner interface ships.
+		if (file !== ".env.example") {
+			const api = read(file === "README.md" ? "docs/api.zh-TW.md" : "docs/api.md");
+			if (api.includes("`MYNETWORK_TEST_LINE_ORIGIN`")) names.add("MYNETWORK_TEST_LINE_ORIGIN");
+		}
 		expect(
 			[...required].filter((name) => !names.has(name)),
 			`Missing in ${file}`,

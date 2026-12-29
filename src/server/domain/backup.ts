@@ -1,11 +1,17 @@
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
 import type { RestoreReport } from "../../shared/api.ts";
+import { readAuthSecret } from "../auth/secrets-store.ts";
 import { type Archive, restoreBackup, writeBackup } from "../backup/index.ts";
 import type { AppContext } from "../context.ts";
 import { schemaVersion } from "../db/connect.ts";
+import type { Queryable } from "../db/schema.ts";
 import { decryptSecret } from "../secrets.ts";
 import { appVersion } from "../version.ts";
 import { sweepUnreferencedBlobs } from "./lifecycle.ts";
-import { readSetting, writeSetting } from "./settings.ts";
+import { disconnectedLine } from "./line.ts";
+import { readSetting, storedLineSchema, writeSetting } from "./settings.ts";
 
 export { schemaVersion };
 
@@ -35,6 +41,25 @@ function readable(ctx: AppContext, encrypted: string | null) {
 	}
 }
 
+// Only the settings side of this pair travels in the ZIP. The local marker
+// distinguishes installations even if they share a master key.
+async function reconcileLine(ctx: AppContext, tx: Queryable) {
+	const line = await readSetting(tx, "line");
+	if (isDeepStrictEqual(line, storedLineSchema.parse({}))) return;
+	const local = await readAuthSecret(tx, "line_installation", z.uuid());
+	if (
+		local &&
+		local === line.installation &&
+		(line.channelSecretEncrypted === null || readable(ctx, line.channelSecretEncrypted))
+	)
+		return;
+	await writeSetting(tx, ctx.now().toISOString(), "line", {
+		...disconnectedLine(line),
+		version: randomUUID(),
+		installation: null,
+	});
+}
+
 export async function restoreInstallationBackup(
 	ctx: AppContext,
 	input: string | Archive,
@@ -50,6 +75,7 @@ export async function restoreInstallationBackup(
 			const local = await readSetting(tx, "ai");
 			return async () => {
 				await tx.deleteFrom("auth_secret").where("key", "=", "google_state").execute();
+				await reconcileLine(ctx, tx);
 				const auth = await readSetting(tx, "googleAuth");
 				const clientLost = auth.clientEncrypted !== null && !readable(ctx, auth.clientEncrypted);
 				if (
