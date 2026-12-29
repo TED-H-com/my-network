@@ -38,7 +38,7 @@ import { recordChange } from "./changelog.ts";
 import { loadCardAdditions, personAfterDetach } from "./detach.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { assignFace, faceIdsOfCard } from "./faces.ts";
-import { purgePersonRows, settleCardReading } from "./lifecycle.ts";
+import { purgeDetachedPerson, settleCardReading } from "./lifecycle.ts";
 import { currentPersonId, currentTitleHistory } from "./merge.ts";
 import { normalizeContact } from "./normalize.ts";
 import {
@@ -1190,7 +1190,7 @@ export async function detachCard(
 
 		await releaseCard(tx, at, cardId, personId, ownFaces);
 		if (onlyFromThisCard) {
-			await purgePersonRows(tx, personId);
+			await purgeDetachedPerson(tx, personId, at);
 		} else {
 			await applyPersonEdit(tx, at, personId, edit, {
 				actor,

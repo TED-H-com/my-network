@@ -142,6 +142,52 @@ async function duplicates(api: APIRequestContext) {
 }
 
 for (const language of ["zh-TW", "en"]) {
+	test(`a detached second contact does not leave a disabled pair in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		const { api } = installation;
+		await add(api, person({ latin: "Ana Green" }));
+		const upload = await api.post("/api/cards", {
+			multipart: {
+				front: { name: "front.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
+			},
+		});
+		const card = cardSummarySchema.parse(await upload.json());
+		const confirmed = await api.post(`/api/cards/${card.id}/confirm`, {
+			data: {
+				draft: makeDraft({ latin: "Ana Green" }, []),
+				personId: null,
+				baseUpdatedAt: null,
+				isSelf: false,
+				faceIds: [],
+				relationship: emptyRelationship(),
+			},
+		});
+		const result = confirmResultSchema.parse(await confirmed.json());
+		expect((await api.post("/api/people/duplicates/scan")).status()).toBe(202);
+		await expect.poll(async () => (await dashboard(api)).review.byKind.duplicate_person).toBe(1);
+		await page.addInitScript(
+			(value) => localStorage.setItem("my-network.language", value),
+			language,
+		);
+		await page.goto("/review?kind=duplicate_person");
+		const article = page.getByRole("article");
+		await expect(article.locator(`a[href="/people/${result.personId}"]`)).toBeVisible();
+		const detached = await api.post(`/api/cards/${card.id}/detach`, {
+			data: { removeAdded: true },
+		});
+		expect(await detached.json()).toMatchObject({
+			personId: result.personId,
+			personRemoved: true,
+		});
+		await page.reload();
+		await expect(
+			page.getByText(language === "en" ? "Nothing to review" : "沒有待確認的項目"),
+		).toBeVisible();
+		await expect(article).toHaveCount(0);
+	});
+
 	test(`Review scans contacts and shows the new pair without a reload in ${language}`, async ({
 		page,
 		installation: { api },

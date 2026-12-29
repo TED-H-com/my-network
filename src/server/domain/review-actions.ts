@@ -3,12 +3,16 @@ import { sql } from "kysely";
 import { AppError } from "../../shared/errors.ts";
 import { googleDeletedSchema } from "../../shared/google.ts";
 import { isId } from "../../shared/ids.ts";
-import type { FaceMatchPayload, TagSuggestionPayload } from "../../shared/review.ts";
+import {
+	type FaceMatchPayload,
+	reviewPayloadSchemas,
+	type TagSuggestionPayload,
+} from "../../shared/review.ts";
 import type { ReviewAnswer, ReviewAnswerResult, ReviewList } from "../../shared/review-answer.ts";
 import { isGoogleReview } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Db, Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
-import { inChunks, isPostgres, writeTransaction } from "../db/util.ts";
+import { inChunks, isPostgres, readTransaction, writeTransaction } from "../db/util.ts";
 import { answerGoogle } from "../google/sync.ts";
 import { applyTitleAnswer, tagKey } from "./confirm.ts";
 import { assignFace, rejectFace } from "./faces.ts";
@@ -224,7 +228,7 @@ async function answerDuplicatePerson(
 	// A client can answer a restored question without listing it first. Recover
 	// its subject too, so a decision survives the next scan of the current pair.
 	if (!payload.originalPersonIds && first !== second) {
-		await reconcilePairs(tx, at);
+		await reconcilePairs(tx, at, undefined, row);
 		row = await getReviewRow(tx, itemId);
 		payload = reviewPayload(row, "duplicate_person");
 		if (row.status !== "open" || payload.scope !== "pair") contactsChanged();
@@ -275,15 +279,35 @@ export async function listReviewWithContext(
 	query: ReviewQuery,
 	now = () => new Date(),
 ): Promise<ReviewList> {
-	let page = await listReviewItems(db, query);
-	if (page.hasLegacyPair) {
-		// Reconciliation can collapse or displace questions. Rebuild the page
-		// and cursor before loading the summaries for the surviving contacts.
-		page = await writeTransaction(db, async (tx) => {
-			await reconcilePairs(tx, now().toISOString());
-			return listReviewItems(tx, query);
-		});
-	}
+	const result = await readTransaction(db, async (tx) => {
+		const page = await listReviewItems(tx, query);
+		if (page.hasLegacyPair) return;
+		const context = await reviewContext(tx, page);
+		// Reuse the summaries already loaded for this page. A restored pair
+		// can have origins but still name a missing or redirected contact.
+		for (const { kind, status, payload } of page.items) {
+			if (status !== "open" || kind !== "duplicate_person") continue;
+			const { data } = reviewPayloadSchemas.duplicate_person.safeParse(payload);
+			if (data?.scope !== "pair") continue;
+			for (const id of data.personIds) {
+				const person = context.people[id];
+				if (!person || person.status === "merged") return;
+			}
+		}
+		return context;
+	});
+	if (result) return result;
+
+	// Release the read snapshot before taking the writer lock. A repair can
+	// displace or close rows, so rebuild even the cursor in the new snapshot.
+	await writeTransaction(db, (tx) => reconcilePairs(tx, now().toISOString()));
+	return readTransaction(db, async (tx) => reviewContext(tx, await listReviewItems(tx, query)));
+}
+
+async function reviewContext(
+	db: Db,
+	page: Awaited<ReturnType<typeof listReviewItems>>,
+): Promise<ReviewList> {
 	const personIds = new Set<string>();
 	const faceIds = new Set<string>();
 	const cardIds = new Set<string>();
