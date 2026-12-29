@@ -395,6 +395,164 @@ function incomingDifferences(
 	return changed;
 }
 
+type IncomingReview = {
+	mapped: Mapped;
+	region: CountryCode;
+	edit: PersonEdit;
+	received: Incoming;
+	returned: ReturnedContact[];
+};
+
+function compareLocalField(
+	key: Field,
+	saved: Fields,
+	mine: Fields[],
+	current: Fields[],
+	mapped: Mapped,
+	region: CountryCode,
+) {
+	const verified = mapped.agreedRows(key, saved[key], current, region, true);
+	const prior = verified?.prior ?? readAgreement(key, saved[key]);
+	if (!prior) return;
+	const original =
+		key !== "memberships" && prior.language && prior.language !== mapped.language
+			? mapped.render(prior.language)[key]
+			: mine;
+	const localEdit =
+		key === "memberships" ? !equal(prior.tagIds, mapped.tagIds) : !equal(original, prior.mine);
+	return { key, prior, verified, current, mine, localEdit };
+}
+
+type IncomingField = NonNullable<ReturnType<typeof compareLocalField>>;
+
+function shouldReviewField({ key, prior }: IncomingField, remote: Remote, only?: Field[]) {
+	if (only) return only.includes(key);
+	return !(
+		prior.updateTime &&
+		remote.updateTime &&
+		Number.isFinite(Date.parse(prior.updateTime)) &&
+		instant(remote.updateTime) <= instant(prior.updateTime)
+	);
+}
+
+function recordReturnedOrHidden(
+	{ key, prior, verified, current }: IncomingField,
+	pair: Match,
+	edited: boolean,
+	{ returned, received }: IncomingReview,
+	change: BaselineChange,
+) {
+	const { next, found } = pair;
+	const origin = returnedOrigin(prior, pair);
+	const hidden = found && verified?.concealed.get(found);
+	if (!origin && !hidden) return false;
+	// Undo already moved the local detail back. Keep mine removes
+	// Google's occurrence, even if Google changed its label.
+	if (origin) returned.push({ key, origin, pair, changed: edited });
+	if (edited) received.manual.push(reviewKeys[key]);
+	if (next) {
+		const index = current.indexOf(next);
+		if (hidden) {
+			change.redacted ??= {};
+			change.redacted[index] = hidden;
+		} else if (origin) {
+			change.removals ??= {};
+			change.removals[index] = origin;
+		}
+	}
+	return true;
+}
+
+function shouldResendRow(key: Exclude<Field, "memberships">, pair: Match, exact: boolean) {
+	return (
+		key === "names" ||
+		key === "biographies" ||
+		pair.primary ||
+		pair.index !== undefined ||
+		(!pair.found && (exact || key === "addresses"))
+	);
+}
+
+function carryPrimary(
+	change: BaselineChange,
+	prior: Agreement,
+	resend: Fields[],
+	changed: Set<Match>,
+) {
+	if (change.key !== "organizations" && change.key !== "nicknames") return false;
+	if (resend[0]) change.carried = { 0: resend[0] };
+	else if (prior.carried) change.carried = prior.carried;
+	if (prior.keptPastJob) change.keptPastJob = true;
+	// A separate nickname or past job does not authorize replacing a
+	// value the owner previously chose to keep in Google.
+	return ![...changed].some((pair) => pair.primary);
+}
+
+function reviewField(field: IncomingField, review: IncomingReview, groups: ManagedGroups) {
+	const { key, prior, current, verified, localEdit, mine } = field;
+	const { mapped, region, edit, received } = review;
+	const change: BaselineChange = { key };
+	const removals: Fields[] = [];
+	if (key === "memberships") {
+		if (!takeLabels(prior, current, groups, edit, received)) return;
+		return { change, resend: current, removals, keepPrimary: false };
+	}
+
+	// Leave matching edits to compare, but still show unrelated
+	// Google changes in the same field.
+	const google =
+		!verified?.missing && (localEdit || prior.language !== mapped.language)
+			? matchingGoogle(key, prior, mine, current, mapped.contactIds[key])
+			: prior.google;
+	if (!verified?.relabelled.size && equal(google, current)) return;
+	const pairs = pairsFor(key, { ...prior, google }, current, mapped, region);
+	const changed = incomingDifferences(key, pairs, received, verified?.relabelled);
+	if (!changed) return;
+
+	const resend: Fields[] = [];
+	for (const pair of pairs) {
+		const edited = changed.has(pair);
+		if (recordReturnedOrHidden(field, pair, edited, review, change)) {
+			if (pair.next) removals.push(parts(key, pair.next));
+			continue;
+		}
+		const exact = edited && takeRow(key, pair, prior, mapped, edit, region, received);
+		if (edited && !exact) received.manual.push(reviewKeys[key]);
+		if (pair.next && shouldResendRow(key, pair, exact))
+			resend.push(
+				(!edited && pair.index !== undefined && prior.mine[pair.index]) || parts(key, pair.next),
+			);
+	}
+	const keepPrimary = carryPrimary(change, prior, resend, changed);
+	return { change, resend, removals, keepPrimary };
+}
+
+function prepareKeepMine(
+	{ key, prior, current, verified, localEdit, mine }: IncomingField,
+	{ change, resend, removals, keepPrimary }: NonNullable<ReturnType<typeof reviewField>>,
+	{ mapped, received }: IncomingReview,
+) {
+	if (keepPrimary) {
+		const reverse = { ...prior, mine, google: current, language: mapped.language, resend: mine };
+		if (localEdit) change.resend = prior.mine;
+		return reverse;
+	}
+	// Reuse the send's per-entry decisions, treating only the matched
+	// Google rows as the starting point for an explicit Keep mine.
+	const reverse = {
+		...prior,
+		removals: undefined,
+		returned: undefined,
+		google: current,
+		language: mapped.language,
+		resend: [...resend, ...removals],
+		...(key === "memberships" && { tagIds: mapped.tagIds }),
+	};
+	if (verified?.hiddenNote) change.redacted = { 0: verified.hiddenNote };
+	else if (localEdit || received.manual.includes(reviewKeys[key])) change.resend = resend;
+	return reverse;
+}
+
 export function incomingChanges(
 	mapped: Mapped,
 	remote: Remote,
@@ -417,117 +575,17 @@ export function incomingChanges(
 	const returned: ReturnedContact[] = [];
 	let local = false;
 	const reverse: Fields = {};
+	const review = { mapped, region, edit, received, returned };
 	for (const key of fieldNames) {
 		const current = snapshot(remote, key, groups);
-		const verified = mapped.agreedRows(key, saved[key], current, region, true);
-		const prior = verified?.prior ?? readAgreement(key, saved[key]);
-		if (!prior) continue;
-		const original =
-			key !== "memberships" && prior.language && prior.language !== mapped.language
-				? mapped.render(prior.language)[key]
-				: mine[key];
-		const here =
-			key === "memberships" ? !equal(prior.tagIds, mapped.tagIds) : !equal(original, prior.mine);
-		local ||= here || !!verified?.missing;
-		if (only && !only.includes(key)) continue;
-		if (
-			!only &&
-			prior.updateTime &&
-			remote.updateTime &&
-			Number.isFinite(Date.parse(prior.updateTime)) &&
-			instant(remote.updateTime) <= instant(prior.updateTime)
-		)
-			continue;
-		const change: BaselineChange = { key };
-		const removals: Fields[] = [];
-		let resend: Fields[];
-		if (key === "memberships") {
-			if (!takeLabels(prior, current, groups, edit, received)) continue;
-			resend = current;
-		} else {
-			// Leave matching edits to compare, but still show unrelated
-			// Google changes in the same field.
-			const google =
-				!verified?.missing && (here || prior.language !== mapped.language)
-					? matchingGoogle(key, prior, mine[key], current, mapped.contactIds[key])
-					: prior.google;
-			if (!verified?.relabelled.size && equal(google, current)) continue;
-			const pairs = pairsFor(key, { ...prior, google }, current, mapped, region);
-			const changed = incomingDifferences(key, pairs, received, verified?.relabelled);
-			if (!changed) continue;
-			const name = reviewKeys[key];
-			resend = [];
-			for (const pair of pairs) {
-				const { next, found } = pair;
-				const edited = changed.has(pair);
-				const origin = returnedOrigin(prior, pair);
-				const hidden = found && verified?.concealed.get(found);
-				if (origin || hidden) {
-					// Undo already moved the local detail back. Keep mine removes
-					// Google's occurrence, even if Google changed its label.
-					if (origin) returned.push({ key, origin, pair, changed: edited });
-					if (edited) received.manual.push(name);
-					if (next) {
-						const index = current.indexOf(next);
-						if (hidden) {
-							change.redacted ??= {};
-							change.redacted[index] = hidden;
-						} else if (origin) {
-							change.removals ??= {};
-							change.removals[index] = origin;
-						}
-						removals.push(parts(key, next));
-					}
-					continue;
-				}
-				const exact = edited && takeRow(key, pair, prior, mapped, edit, region, received);
-				if (edited && !exact) received.manual.push(name);
-				if (!next) continue;
-				if (
-					key === "names" ||
-					key === "biographies" ||
-					pair.primary ||
-					pair.index !== undefined ||
-					(!found && (exact || key === "addresses"))
-				)
-					resend.push(
-						(!edited && pair.index !== undefined && prior.mine[pair.index]) || parts(key, next),
-					);
-			}
-			if (key === "organizations" || key === "nicknames") {
-				if (resend[0]) change.carried = { 0: resend[0] };
-				else if (prior.carried) change.carried = prior.carried;
-				if (prior.keptPastJob) change.keptPastJob = true;
-				// A separate nickname or past job does not authorize replacing a
-				// value the owner previously chose to keep in Google.
-				if (![...changed].some((pair) => pair.primary)) {
-					reverse[key] = {
-						...prior,
-						mine: mine[key],
-						google: current,
-						language: mapped.language,
-						resend: mine[key],
-					};
-					if (here) change.resend = prior.mine;
-					changes.push(change);
-					continue;
-				}
-			}
-		}
-		// Reuse the send's per-entry decisions, treating only the matched
-		// Google rows as the starting point for an explicit Keep mine.
-		reverse[key] = {
-			...prior,
-			removals: undefined,
-			returned: undefined,
-			google: current,
-			language: mapped.language,
-			resend: [...resend, ...removals],
-			...(key === "memberships" && { tagIds: mapped.tagIds }),
-		};
-		if (verified?.hiddenNote) change.redacted = { 0: verified.hiddenNote };
-		else if (here || received.manual.includes(reviewKeys[key])) change.resend = resend;
-		changes.push(change);
+		const field = compareLocalField(key, saved, mine[key], current, mapped, region);
+		if (!field) continue;
+		local ||= field.localEdit || !!field.verified?.missing;
+		if (!shouldReviewField(field, remote, only)) continue;
+		const result = reviewField(field, review, groups);
+		if (!result) continue;
+		reverse[key] = prepareKeepMine(field, result, review);
+		changes.push(result.change);
 	}
 	received.manual = [...new Set(received.manual)];
 	return {
