@@ -409,6 +409,27 @@ describe("stored and printed values in title history", () => {
 		},
 	);
 
+	it("keeps a released comparison created after undo with the same temporary department", async () => {
+		const source = await add("Ana", acme("Original dept"));
+		const keeper = await add("Ben");
+		const set = (id: string, value: string) =>
+			changeRole(id, (role) => {
+				role.department.local = value;
+			});
+		await merge(source, keeper);
+		await set(keeper, "研發部");
+		await set(keeper, "");
+		await undo(source);
+		await set(source, "研發部");
+		const { id, cardId } = await ask(source, undefined, "Chair");
+		await resolveTitleHistory(ctx, id, "keep_all", actor);
+		await detach(cardId);
+		await set(source, "");
+		await erase(keeper, true);
+		expect(reviewPayload(await question(id), "title_history").department?.stored.local).toBe(
+			"研發部",
+		);
+	});
 	it("keeps the survivor's scripts when clearing a temporary keeper title translation", async () => {
 		const source = await add("Ana", acme("Original dept"));
 		const keeper = await add("Ben");

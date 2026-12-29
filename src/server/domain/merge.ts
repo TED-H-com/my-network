@@ -23,6 +23,7 @@ import type {
 	Tx,
 } from "../db/schema.ts";
 import { chunk, groupBy, inChunks, writeTransaction } from "../db/util.ts";
+import { mergedWrites } from "../google/erasure.ts";
 import { type Field, fieldNames } from "../google/fields.ts";
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { restoreSharedLink } from "../google/links.ts";
@@ -1187,6 +1188,7 @@ export async function checkGoogleDelete(db: Queryable, mergedId: string, now: Da
 }
 
 export interface ReturnedGoogleLink {
+	evidenced?: boolean;
 	id: string;
 	writes: Partial<Record<Field, string>>;
 	localFirst: Field[];
@@ -1202,7 +1204,10 @@ async function returnedWrites(tx: Tx, record: UndoRecord, json: string, changes:
 	const writes: ReturnedGoogleLink["writes"] = {};
 	const contacts = new Set<string>();
 	const localFirst: Field[] = [];
-	const pending = pendingMergedSend(saved);
+	const evidenced = mergedWrites(saved).some((w) => w.last > record.mergeId);
+	// Field revisions and row IDs still control correction. Only older
+	// outstanding requests need their field values reconstructed.
+	const pending = !evidenced && pendingMergedSend(saved);
 	const sending = pending && pending.written > record.mergeId ? pending : undefined;
 	const people = await loadPersonDetails(
 		tx,
@@ -1244,8 +1249,14 @@ async function returnedWrites(tx: Tx, record: UndoRecord, json: string, changes:
 			for (const id of mapped.contactIds[field] ?? []) contacts.add(id);
 		}
 	}
-	if (!Object.keys(writes).length) return json;
-	changes.returnedGoogleLink = { id, writes, contactIds: [...contacts], localFirst };
+	if (!evidenced && !Object.keys(writes).length) return json;
+	changes.returnedGoogleLink = {
+		id,
+		writes,
+		contactIds: [...contacts],
+		localFirst,
+		...(evidenced && { evidenced }),
+	};
 	return contacts.size ? returnedContacts(json, contacts) : json;
 }
 
@@ -1352,7 +1363,7 @@ async function undoMergedGoogleContact(
 	if (link) {
 		// A corrective send can clear every copied value before deletion.
 		// Remember only which link had them, so a new link stays independent.
-		const id = contributedLink(link.baseline_json, values);
+		const id = contributedLink(link.baseline_json, values, mergedId);
 		if (id) changes.googleLinkId = id;
 		if (data.contactIds.size) {
 			const baseline_json = returnedContacts(link.baseline_json, data.contactIds);

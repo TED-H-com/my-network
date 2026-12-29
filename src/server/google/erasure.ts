@@ -12,14 +12,26 @@ import type { Fields } from "./fields.ts";
 // Each half has its own budget across all deletions on this link. Null
 // means the budget was exceeded and every candidate must be withheld.
 const limit = 8192;
-const index = z.object({
-	salt: z.string(),
-	check: z.string().optional(),
+const markers = z.object({
 	region: z.string().refine(isCountryCode).optional(),
 	values: z.record(z.string(), z.array(z.number().int().positive())).nullable(),
 	notes: z.array(z.string()).nullable(),
 });
 
+// Writes are dormant until the contributor is erased. Each group uses the
+// salt of its containing slot, so deletion can promote hashes without text.
+const evidence = markers.extend({
+	owner: z.string(),
+	merge: z.string(),
+	first: z.string(),
+	last: z.string(),
+});
+const index = markers.extend({
+	salt: z.string(),
+	check: z.string().optional(),
+	writes: z.array(evidence).optional(),
+});
+type Markers = z.infer<typeof markers>;
 const storedIndex = index.extend({ secondary: index.optional() });
 type Index = z.infer<typeof index>;
 
@@ -63,36 +75,66 @@ function* phrases(text: string, mode: "index" | "search") {
 	}
 }
 
+function markerDigest(key: Buffer) {
+	return (kind: "prefix" | "field" | "value" | "note" | "phone" | "dial", text: string) =>
+		createHmac("sha256", key).update(kind).update(text).digest("base64url");
+}
+
+function slots(saved: z.infer<typeof storedIndex>) {
+	return saved.secondary ? [saved, saved.secondary] : [saved];
+}
+
 export function erasureIndex(
 	masterKey: Buffer,
 	previous: unknown,
 	own = new Set<string>(),
 	ownNotes = new Set<string>(),
+	writing?: { owner: string; merge: string; written: string },
 ) {
 	const saved: z.infer<typeof storedIndex> = storedIndex.safeParse(previous).data ?? emptyIndex();
 	const primary = bindIndex(masterKey, saved);
-	// A read or ordinary sync must never replace an unreadable index. Only
-	// a later deletion needs a second slot, sharing both per-link budgets.
-	const writable = primary.matches ? saved : (saved.secondary ?? emptyIndex());
-	const { key, matches: canWrite } = primary.matches ? primary : bindIndex(masterKey, writable);
+	// Reads never replace an unreadable index. Staging and deletion
+	// share the same two slots and the same two per-link budgets.
+	const slot = primary.matches ? saved : (saved.secondary ?? emptyIndex());
+	const { key, matches: canWrite } = primary.matches ? primary : bindIndex(masterKey, slot);
 	const other = primary.matches ? saved.secondary : saved;
-	const noteLimit = limit - (other?.notes?.length ?? 0);
+	let writable: Markers = slot;
+	if (writing && canWrite) {
+		if (!primary.matches) saved.secondary = slot;
+		const { owner, merge, written } = writing;
+		slot.writes ??= [];
+		const writes = slot.writes;
+		let bucket = writes.find((w) => w.owner === owner && w.merge === merge);
+		if (!bucket && writes.length >= limit) {
+			// Even empty writes must not grow the link indefinitely.
+			slot.values = slot.notes = null;
+		} else {
+			if (!bucket) {
+				bucket = { owner, merge, first: written, last: written, values: {}, notes: [] };
+				writes.push(bucket);
+			}
+			bucket.last = written;
+			writable = bucket;
+		}
+	}
+	const all = slots(saved).flatMap((s) => [s, ...(s.writes ?? [])]);
+	const noteLimit =
+		limit - all.reduce((n, s) => n + (s === writable ? 0 : (s.notes?.length ?? 0)), 0);
 	// With markers from two keys, neither alone can rule out a match.
 	// Even a third key is covered by this same overflow state.
 	const readable: Index = other ? { ...saved, values: null, notes: null } : saved;
-	const digest = (kind: "prefix" | "field" | "value" | "note" | "phone" | "dial", text: string) =>
-		createHmac("sha256", key).update(kind).update(text).digest("base64url");
+	const digest = markerDigest(key);
 	const widths = new Set(
 		Object.values(writable.values ?? {})
 			.flat()
 			.map((n) => Math.min(n, prefix)),
 	);
-	let count = Object.keys(writable.values ?? {}).length + Object.keys(other?.values ?? {}).length;
+	let count = all.reduce((n, s) => n + Object.keys(s.values ?? {}).length, 0);
 	const notes = new Set(writable.notes);
 	function add(value: string, personalNote = false, phoneRegion?: CountryCode) {
 		const text = compact(value);
 		if (!canWrite || !text || !writable.values) return;
-		if (!primary.matches) saved.secondary = writable;
+		if (!primary.matches) saved.secondary = slot;
 		const width = Math.min(prefix, text.length);
 		widths.add(width);
 		const start = digest("prefix", text.slice(0, width));
@@ -127,7 +169,7 @@ export function erasureIndex(
 				if (safe.has(phrase)) continue;
 				const hash = digest("note", phrase);
 				if (notes.has(hash)) continue;
-				if (!primary.matches) saved.secondary = writable;
+				if (!primary.matches) saved.secondary = slot;
 				if (notes.size >= noteLimit) {
 					writable.notes = null;
 					return;
@@ -246,10 +288,121 @@ export function erasureIndex(
 			contains(item, key === "notes" || key === "phones" || key === "name" ? key : field),
 		);
 	}
-	return { saved, add, addNote, hidden, columns, acrossNotes, contains };
+	return { saved, add, addNote, hidden, columns, acrossNotes, contains, matches };
 }
 
 export type Erasure = ReturnType<typeof erasureIndex>;
+
+function appendMarkers(to: Markers, from: Markers) {
+	if (!from.notes) to.notes = null;
+	else if (to.notes) to.notes = [...new Set([...to.notes, ...from.notes])];
+	if (!from.values) to.values = null;
+	else if (to.values) {
+		if (from.region) to.region = from.region;
+		for (const [hash, lengths] of Object.entries(from.values))
+			to.values[hash] = [...new Set([...(to.values[hash] ?? []), ...lengths])];
+	}
+}
+
+export function mergedWrites(saved: Fields) {
+	const parsed = storedIndex.safeParse(saved.erased).data;
+	return parsed ? slots(parsed).flatMap((slot) => slot.writes ?? []) : [];
+}
+
+function exemptOwner(
+	masterKey: Buffer,
+	slot: Index,
+	part: Markers,
+	own: Set<string>,
+	keeperNotes: Set<string>,
+) {
+	const { key, matches } = bindIndex(masterKey, slot);
+	if (matches) {
+		const digest = markerDigest(key);
+		if (part.values) {
+			for (const value of own) {
+				const text = compact(value);
+				for (const kind of ["value", "field", "dial"] as const)
+					delete part.values[digest(kind, text)];
+				if (part.region && /\d/u.test(value))
+					delete part.values[digest("phone", contactKey("phoneNumbers", { value }, part.region))];
+			}
+			// Do not retain a field marker for prose repeated inside a
+			// longer note. Independent values still need substring matching.
+			const lookup = erasureIndex(masterKey, {
+				salt: slot.salt,
+				check: slot.check,
+				values: part.values,
+				notes: [],
+			});
+			for (const note of keeperNotes) {
+				const text = compact(note);
+				for (const { start, end } of lookup.matches(text, false, false))
+					delete part.values[digest("field", text.slice(start, end))];
+			}
+			if (Object.values(part.values).every((lengths) => lengths.length)) part.values = {};
+		}
+		if (part.notes) {
+			const safe = new Set<string>();
+			for (const note of keeperNotes)
+				for (const phrase of phrases(normalize(note), "search")) safe.add(digest("note", phrase));
+			part.notes = part.notes.filter((hash) => !safe.has(hash));
+		}
+	}
+}
+
+// An unmerged send establishes independent ownership even if a later
+// edit removes the value again. Leave already active deletion markers alone.
+export function reclaimWrites(
+	masterKey: Buffer,
+	previous: unknown,
+	own: Set<string>,
+	keeperNotes: Set<string>,
+) {
+	const saved = storedIndex.safeParse(previous).data;
+	if (!saved) return previous;
+	for (const slot of slots(saved)) {
+		if (!slot.writes) continue;
+		for (const write of slot.writes) exemptOwner(masterKey, slot, write, own, keeperNotes);
+		slot.writes = slot.writes.filter(
+			(w) => !w.values || !w.notes || Object.keys(w.values).length || w.notes.length,
+		);
+		if (!slot.writes.length) delete slot.writes;
+	}
+	return saved;
+}
+
+// Restrict both the temporary comparison and the permanent markers to
+// these owners. Unreadable slots retain their checks and their original
+// digests. The normal foreign-key null view then applies to both uses.
+export function selectWrites(
+	masterKey: Buffer,
+	previous: unknown,
+	owners: Set<string>,
+	own: Set<string>,
+	keeperNotes: Set<string>,
+	inWindow?: (written: string) => boolean,
+) {
+	const saved = storedIndex.safeParse(previous).data;
+	if (!saved) return;
+	const selected: Index[] = [];
+	for (const slot of slots(saved)) {
+		const writes = slot.writes?.filter(
+			(w) => owners.has(w.owner) && (!inWindow || inWindow(w.first) || inWindow(w.last)),
+		);
+		if (!writes?.length) continue;
+		const part: Index = { salt: slot.salt, check: slot.check, values: {}, notes: [] };
+		for (const write of writes) appendMarkers(part, write);
+		exemptOwner(masterKey, slot, part, own, keeperNotes);
+		selected.push(part);
+		slot.writes = slot.writes?.filter((w) => !writes.includes(w));
+		if (!slot.writes?.length) delete slot.writes;
+		appendMarkers(slot, part);
+	}
+	const [first, secondary] = selected;
+	if (!first) return;
+	return { saved, filter: erasureIndex(masterKey, { ...first, secondary }, own, keeperNotes) };
+}
 
 export function linkErasure(
 	masterKey: Buffer | undefined,
@@ -257,6 +410,12 @@ export function linkErasure(
 	local?: Record<string, Fields[]>,
 ) {
 	if (!masterKey || !saved.erased) return;
+	const parsed = storedIndex.safeParse(saved.erased).data;
+	if (
+		parsed?.writes &&
+		slots(parsed).every((s) => s.values && !Object.keys(s.values).length && s.notes?.length === 0)
+	)
+		return;
 	// A value re-entered by hand belongs to the keeper again. Don't
 	// mask it or prevent a later label change from being applied.
 	const own = new Set<string>();

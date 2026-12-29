@@ -11,7 +11,8 @@ import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Database, Queryable, ReviewItemTable } from "../db/schema.ts";
-import { chunk, groupBy, inChunks } from "../db/util.ts";
+import { chunk, containsPattern, groupBy, inChunks, likeEscaped } from "../db/util.ts";
+import { erasureIndex, mergedWrites, selectWrites } from "../google/erasure.ts";
 import { fieldNames, reviewKeys } from "../google/fields.ts";
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { detachSharedLink } from "../google/links.ts";
@@ -33,6 +34,7 @@ import {
 	contributedNote,
 	contributionIndex,
 	copiedInReview,
+	googleOwnership,
 	indexedContribution,
 	type ProjectedValues,
 	projectedValues,
@@ -704,30 +706,21 @@ async function keeperProjections(
 	return projections;
 }
 
-// Only the agreement crossed back to the source, never the keeper's local edits.
-// The original projection protects shared values, even if the source changed
-// them again. A later correction can already have replaced a merged field.
-async function returnedValues(
+// Only links without write evidence need to reconstruct superseded
+// fields. The original agreement also exempts values shared at hand-back.
+async function legacyReturnedValues(
 	db: Queryable,
 	region: CountryCode,
 	returned: ReturnedGoogleLink,
-	original: string | undefined,
-	survivor: PersonDetail,
 	keeper: PersonDetail,
-	live: { baseline_json: string; resource_name: string } | undefined,
-): Promise<ProjectedValues> {
-	const before = readBaseline(original);
-	const replaced = live && linkIdentity(live.baseline_json) !== returned.id;
-	const current = readBaseline(replaced ? undefined : live?.baseline_json);
-	const own = new Set<string>();
+	current: ReturnType<typeof readBaseline>,
+	own: Set<string>,
+	keeperNotes: Set<string>,
+) {
 	const notes = new Set<string>();
 	const phones = new Set<string>();
 	const values = new Set<string>();
 	const ids = new Set(returned.contactIds);
-	const writes = new Set(Object.values(returned.writes));
-	const first = [...writes].sort()[0];
-	const restored = googlePerson(survivor, "en");
-	const local = restored.render("zh-TW");
 	const missing = new Set<string>();
 	for (const key of fieldNames) {
 		const written = returned.writes[key];
@@ -735,24 +728,6 @@ async function returnedValues(
 	}
 	const projections = await keeperProjections(db, keeper, missing, region);
 	const fallback = googlePerson(keeper, "en");
-	const keeperNotes = new Set([survivor.note]);
-	for (const key of fieldNames) {
-		if (key === "memberships") continue;
-		const prior = readAgreement(key, before[key]);
-		for (const row of [
-			...(prior?.mine ?? []),
-			...(prior?.google ?? []),
-			...restored.fields[key],
-			...local[key],
-		]) {
-			if (key === "biographies") {
-				if ("value" in row && typeof row.value === "string") keeperNotes.add(row.value);
-			} else {
-				for (const value of Object.values(row))
-					if (typeof value === "string" && value) own.add(value);
-			}
-		}
-	}
 	const ownNotes = [...keeperNotes].join("\n\n");
 	for (const key of fieldNames) {
 		const written = returned.writes[key];
@@ -787,7 +762,7 @@ async function returnedValues(
 			}
 		}
 	}
-	const copied = indexedContribution({
+	return indexedContribution({
 		values,
 		text: [...notes].join("\n\n"),
 		phones,
@@ -796,6 +771,82 @@ async function returnedValues(
 		ownNotes,
 		region,
 	});
+}
+
+// Only the agreement crossed back to the source, never the keeper's local edits.
+// The original projection protects shared values, even if the source changed
+// them again. A later correction can already have replaced a merged field.
+async function returnedValues(
+	db: Queryable,
+	region: CountryCode,
+	returned: ReturnedGoogleLink,
+	original: string | undefined,
+	survivor: PersonDetail,
+	keeper: PersonDetail,
+	masterKey: Buffer,
+	erased: Set<string>,
+	evidence: string | undefined,
+	window: { start: string; end: string },
+	live: { baseline_json: string; resource_name: string } | undefined,
+): Promise<ProjectedValues> {
+	const before = readBaseline(original);
+	const replaced = live && linkIdentity(live.baseline_json) !== returned.id;
+	const current = readBaseline(replaced ? undefined : live?.baseline_json);
+	const { own, keeperNotes } = googleOwnership(survivor);
+	const ids = new Set(returned.contactIds);
+	const writes = new Set(Object.values(returned.writes));
+	const restored = googlePerson(survivor, "en");
+	const local = restored.render("zh-TW");
+	for (const key of fieldNames) {
+		if (key === "memberships") continue;
+		const prior = readAgreement(key, before[key]);
+		for (const row of [
+			...(prior?.mine ?? []),
+			...(prior?.google ?? []),
+			...restored.fields[key],
+			...local[key],
+		]) {
+			if (key === "biographies") {
+				if ("value" in row && typeof row.value === "string") keeperNotes.add(row.value);
+			} else {
+				for (const value of Object.values(row))
+					if (typeof value === "string" && value) own.add(value);
+			}
+		}
+	}
+	const saved = readBaseline(evidence);
+	// Reclaiming all the sent values can leave no markers. Falling
+	// back to the keeper here would re-introduce unsent edits.
+	const recorded = returned.evidenced && saved.linkId === returned.id && !!saved.erased;
+	const during = (revision: string) => window.start < revision && revision < window.end;
+	const selected = recorded
+		? selectWrites(masterKey, saved.erased, erased, own, keeperNotes, during)
+		: undefined;
+	const copied = recorded
+		? {
+				own,
+				keeperNotes,
+				region,
+				filter: selected?.filter ?? erasureIndex(masterKey, undefined, own, keeperNotes),
+				hasContent: !!selected,
+			}
+		: await legacyReturnedValues(db, region, returned, keeper, current, own, keeperNotes);
+	if (selected)
+		for (const w of mergedWrites(saved))
+			if (erased.has(w.owner) && (during(w.first) || during(w.last))) {
+				writes.add(w.first);
+				writes.add(w.last);
+			}
+	return returnedComparison(copied, writes, ids, replaced ? live : undefined);
+}
+
+function returnedComparison(
+	copied: ProjectedValues["copied"],
+	writes: Set<string>,
+	ids: Set<string>,
+	replacement?: { resource_name: string },
+): ProjectedValues {
+	const first = [...writes].sort()[0];
 	const { filter } = copied;
 	return {
 		inWindow: (written) => !!written && writes.has(written),
@@ -807,7 +858,7 @@ async function returnedValues(
 		matches: (key, row) => filter.contains(row, reviewKeys[key]),
 		overlapsNote: (value) => filter.contains(value, "notes"),
 		inReview(row, payload) {
-			if (replaced && payload.resourceName === live.resource_name) return false;
+			if (replacement && payload.resourceName === replacement.resource_name) return false;
 			return copiedInReview(copied, row, payload, true);
 		},
 	};
@@ -818,6 +869,30 @@ function activeTransfers(history: MergeWindow[] | undefined, at: string) {
 		(w): w is MergeWindow & { data: Transfer } =>
 			!!w.data && w.start < at && (!w.end || at < w.end),
 	);
+}
+
+// A link can have returned through another undo, even after deletion of
+// the intervening keeper removed that merge log. Use IDs only to narrow
+// the query. The parsed contributor and link identity remain authoritative.
+async function contributedLinks(db: Queryable, ids: string[]) {
+	const candidates = await inChunks(ids, (part) =>
+		db
+			.selectFrom("google_link")
+			.select(["person_id", "baseline_json"])
+			.where((eb) => eb.or(part.map((id) => likeEscaped("baseline_json", containsPattern(id)))))
+			.execute(),
+	);
+	const links = new Map<string, (typeof candidates)[number]>();
+	for (const link of candidates) {
+		const saved = readBaseline(link.baseline_json);
+		if (
+			typeof saved.linkId === "string" &&
+			!ids.includes(link.person_id) &&
+			mergedWrites(saved).some((w) => ids.includes(w.owner))
+		)
+			links.set(saved.linkId, link);
+	}
+	return links;
 }
 
 /** Both halves of a merge share one group. Visit them in change-log order so a
@@ -835,7 +910,9 @@ async function eraseSharedSnapshots(
 	const windows = new Map<string, MergeWindow[]>();
 	const { related, json, ends } = await loadRelatedMerges(db, ids);
 	const region = await defaultRegion(db);
+	const contributed = await contributedLinks(db, ids);
 	const keeperIds = new Set(related.map((row) => row.keeper).filter((id) => !erased.has(id)));
+	for (const link of contributed.values()) keeperIds.add(link.person_id);
 	for (const row of related)
 		if (erased.has(row.keeper) && !erased.has(row.entity_id)) keeperIds.add(row.entity_id);
 	const keepers = new Map(
@@ -875,6 +952,7 @@ async function eraseSharedSnapshots(
 					.select(["baseline_json", "resource_name"])
 					.where("person_id", "=", source)
 					.executeTakeFirst();
+				const holder = contributed.get(returned.id);
 				const values = await returnedValues(
 					db,
 					region,
@@ -882,18 +960,29 @@ async function eraseSharedSnapshots(
 					record.googleLinkBeforeMerge?.baseline_json,
 					survivor,
 					deleted,
+					masterKey,
+					erased,
+					holder?.baseline_json ?? live?.baseline_json,
+					{ start: row.group_id, end },
 					live,
 				);
 				const history = windows.get(source) ?? [];
-				history.push({
+				const window: MergeWindow = {
 					start: end,
 					end,
 					values,
 					cleanBaseline: (json) =>
 						linkIdentity(json) === returned.id
-							? eraseBaseline(masterKey, json, values, returned.id)
+							? eraseBaseline(
+									masterKey,
+									json,
+									values,
+									returned.id,
+									returned.evidenced ? erased : undefined,
+								)
 							: json,
-				});
+				};
+				history.push(window);
 				windows.set(source, history);
 			}
 			continue;
@@ -914,7 +1003,7 @@ async function eraseSharedSnapshots(
 				end,
 				data,
 				values,
-				cleanBaseline: (json) => eraseBaseline(masterKey, json, values, undo?.googleLinkId),
+				cleanBaseline: (json) => eraseBaseline(masterKey, json, values, undo?.googleLinkId, erased),
 			});
 			windows.set(keeper, list);
 		};
@@ -961,6 +1050,41 @@ async function eraseSharedSnapshots(
 		}
 		await update(row.id, record);
 		await update(row.summary, summary);
+	}
+	// Where the intervening merge is gone, compare on the actual
+	// surviving owner. This window never applies to their local edits.
+	for (const [id, link] of contributed) {
+		const keeper = keepers.get(link.person_id);
+		if (!keeper || windows.has(link.person_id)) continue;
+		const saved = readBaseline(link.baseline_json);
+		const { own, keeperNotes } = googleOwnership(keeper);
+		const selected = selectWrites(masterKey, saved.erased, erased, own, keeperNotes);
+		if (!selected) continue;
+		const writes = new Set(
+			mergedWrites(saved)
+				.filter((w) => erased.has(w.owner))
+				.flatMap((w) => [w.first, w.last]),
+		);
+		const start = [...writes].sort()[0];
+		if (!start) continue;
+		const copied = { own, keeperNotes, region, filter: selected.filter, hasContent: true };
+		const contacts = new Set<string>();
+		for (const key of fieldNames) {
+			const prior = readAgreement(key, saved[key]);
+			if (!prior?.written || !writes.has(prior.written)) continue;
+			for (const [i, contact] of (prior.contactIds ?? []).entries())
+				if (selected.filter.contains(prior.mine[i], reviewKeys[key])) contacts.add(contact);
+		}
+		const values = returnedComparison(copied, writes, contacts);
+		windows.set(link.person_id, [
+			{
+				start,
+				end: start,
+				values,
+				cleanBaseline: (json) =>
+					linkIdentity(json) === id ? eraseBaseline(masterKey, json, values, id, erased) : json,
+			},
+		]);
 	}
 	await eraseKeeperSnapshots(db, windows, cardIds, keepers);
 	for (const id of roles.historical) references.add(id);

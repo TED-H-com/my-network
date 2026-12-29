@@ -8,7 +8,11 @@ import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
 import { asArray, asRecord } from "../ai/shape.ts";
-import type { ProjectedValues } from "../domain/merge-values.ts";
+import {
+	type MergedSource,
+	type ProjectedValues,
+	sentContributions,
+} from "../domain/merge-values.ts";
 import { googleFields } from "../export/csv.ts";
 import { type ExportLanguage, exportLabels } from "../export/labels.ts";
 import { needsRolesSummary } from "../export/vcard-writer.ts";
@@ -26,7 +30,14 @@ import {
 	pool,
 	same,
 } from "./entries.ts";
-import { type Erasure, erasureIndex, linkErasure, maskValues } from "./erasure.ts";
+import {
+	type Erasure,
+	erasureIndex,
+	linkErasure,
+	maskValues,
+	mergedWrites,
+	selectWrites,
+} from "./erasure.ts";
 import { type Field, type Fields, fieldNames, reviewKeys } from "./fields.ts";
 import type { ManagedGroups } from "./labels.ts";
 import type { Remote } from "./people.ts";
@@ -89,6 +100,7 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage, mas
 		tagIds,
 		language,
 		edit: () => editFromDetail(person),
+		detail: () => person,
 		// Like render and edit, this stays out of serialized projections and review hashes.
 		origin: (key: Field) => {
 			if (key === "memberships") return;
@@ -504,8 +516,7 @@ function redactAgreement(
 }
 
 // The agreement still describes the previous send while Google is writing.
-// Keep only the revision and field names needed to attribute an outstanding
-// write at undo. Deletion builds the comparison index from the transfer.
+// Old reservations have only field names. New ones also have dormant markers.
 const mergedSend = z.object({
 	written: z.string(),
 	fields: z.array(z.enum(fieldNames)),
@@ -516,17 +527,49 @@ export function pendingMergedSend(saved: Fields) {
 	return saved.mergedSend ? mergedSend.safeParse(saved.mergedSend).data : undefined;
 }
 
-export function stageMergedSend(json: string, mapped: Mapped, fields: Field[]) {
+export function stageMergedSend(
+	masterKey: Buffer,
+	json: string,
+	mapped: Mapped,
+	fields: Field[],
+	outgoing: Fields,
+	sources: MergedSource[],
+	region: CountryCode,
+) {
 	const saved = readBaseline(json);
-	// An older keeper link can predate stable link identities.
 	if (typeof saved.linkId !== "string") saved.linkId = newId();
-	saved.mergedSend = { written: newId(), language: mapped.language, fields };
+	const written = mapped.origin("names")?.written ?? newId();
+	saved.mergedSend = { written, language: mapped.language, fields };
+	const contributions = sentContributions(mapped.detail(), sources, fields, outgoing, mapped);
+	for (const [owner, { merge, values, phones, notes }] of contributions) {
+		const index = erasureIndex(masterKey, saved.erased, undefined, undefined, {
+			owner,
+			merge,
+			written,
+		});
+		for (const value of values) index.add(value, false, phones.has(value) ? region : undefined);
+		for (const note of notes) {
+			index.add(note, true);
+			index.addNote(note, "");
+		}
+		saved.erased = index.saved;
+	}
 	return JSON.stringify(saved);
 }
 
-export function contributedLink(json: string, source: ProjectedValues) {
+export function confirmedSend(json: string) {
+	const saved = readBaseline(json);
+	delete saved.mergedSend;
+	return JSON.stringify(saved);
+}
+
+export function contributedLink(json: string, source: ProjectedValues, owner: string) {
 	const saved = readBaseline(json);
 	if (typeof saved.linkId !== "string") return;
+	const writes = mergedWrites(saved).filter((w) => source.inWindow(w.last));
+	// A keeper-only write in this window does not establish that the
+	// transferred person's values were ever sent on this link.
+	if (writes.length) return writes.some((w) => w.owner === owner) ? saved.linkId : undefined;
 	const pending = pendingMergedSend(saved);
 	if (pending && source.inWindow(pending.written)) return saved.linkId;
 	for (const key of fieldNames) {
@@ -547,17 +590,28 @@ export function eraseBaseline(
 	json: string,
 	source: ProjectedValues,
 	contributedId?: string,
+	owners?: Set<string>,
 ) {
 	const saved = readBaseline(json);
-	const filter = erasureIndex(masterKey, saved.erased);
+	const selected =
+		owners &&
+		selectWrites(
+			masterKey,
+			saved.erased,
+			owners,
+			source.copied.own,
+			source.copied.keeperNotes,
+			source.inWindow,
+		);
+	const filter = erasureIndex(masterKey, selected?.saved ?? saved.erased);
 	const touched = !!contributedId && saved.linkId === contributedId && source.copied.hasContent;
 	const pending = pendingMergedSend(saved);
 	const sending = !!pending && source.inWindow(pending.written);
 	if (sending) delete saved.mergedSend;
-	let changed = sending;
+	let changed = sending || !!selected;
 	// A pending write has no agreed rows yet. Another deletion can also
 	// have hidden the same combined biography before this one.
-	let protectedRows = touched && (!!saved.erased || sending);
+	let protectedRows = !!selected || (touched && (!!saved.erased || sending));
 	for (const key of fieldNames) {
 		const before = saved[key];
 		const prior = readAgreement(key, before);
@@ -572,7 +626,7 @@ export function eraseBaseline(
 		protectedRows ||= !!prior;
 		// Hidden biographies may mix several people's prose. The transfer
 		// itself supplies the phrases, never the entire Google replacement.
-		if (!prior || key === "memberships" || key === "biographies") continue;
+		if (selected || !prior || key === "memberships" || key === "biographies") continue;
 		const visible = readAgreement(key, clean)?.google;
 		for (const [i, row] of prior.google.entries()) {
 			// A name may merely render a multiword nickname. Never promote
@@ -594,7 +648,7 @@ export function eraseBaseline(
 	}
 	if (!changed && !protectedRows) return json;
 	// The undo may already have removed the merged biography from Google.
-	source.copied.populate(filter);
+	if (!selected) source.copied.populate?.(filter);
 	if (protectedRows) saved.erased = filter.saved;
 	return JSON.stringify(saved);
 }
