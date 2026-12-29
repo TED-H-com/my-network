@@ -45,7 +45,7 @@ export async function lineStatus(ctx: AppContext) {
 	return view(ctx, await readSetting(ctx.db, "line"));
 }
 
-function conflict(ctx: AppContext, current: StoredLine): never {
+export function conflict(ctx: AppContext, current: StoredLine): never {
 	throw new AppError("conflict", "LINE settings changed while you were editing.", {
 		details: { reason: "line_changed", stored: view(ctx, current) },
 	});

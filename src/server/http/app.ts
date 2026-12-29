@@ -26,6 +26,7 @@ import { registerExportRoutes } from "./routes/exports.ts";
 import { registerFaceRoutes } from "./routes/faces.ts";
 import { registerGoogleRoutes } from "./routes/google.ts";
 import { registerImportRoutes } from "./routes/import.ts";
+import { registerLiffRoutes } from "./routes/line-liff.ts";
 import { registerOrganizationsRoutes } from "./routes/organizations.ts";
 import { registerPeopleRoutes } from "./routes/people.ts";
 import { registerPrintRoutes } from "./routes/print.ts";
@@ -84,6 +85,8 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 		),
 	);
 
+	// LINE counts its own failures. Trouble there must never use up ordinary sign-in.
+	registerLiffRoutes(app, ctx, { limiter: createLoginLimiter(), trustedProxies }, limitPublic);
 	registerSessionRoutes(app, ctx, {
 		limiter: options.limiter ?? createLoginLimiter(),
 		trustedProxies,

@@ -535,6 +535,30 @@ and copy its values for any fields you did not edit.
 - POST `face-models/install` or `face-models/calibration` without a body (202). Install returns model status. Calibration returns a job. Poll or cancel by `id` to get `status`, `progress` and nullable `report`.
 - Installation in `off` mode and calibration without a ready model return 409 `not_configured`.
 
+### LINE sign-in and linking
+
+| Method | Path | Access | What it does |
+|---|---|---|---|
+| GET | `/line` | public | Open LIFF for the menu destination or home. |
+| GET | `/line/capture` | public | Open LIFF to add a card. |
+| GET | `/line/cards` | public | Open LIFF for cards. |
+| GET | `/line/people` | public | Open LIFF for contacts. |
+| POST | `/line/session` | public | Verify a LINE ID token and redirect the browser. |
+| GET | `/api/settings/line/liff-pending` | owner | Check for a pending identity in this browser. |
+| POST | `/api/settings/line/liff-link` | owner | Confirm the pending LINE sign-in account. |
+| DELETE | `/api/settings/line/liff-link` | owner | Remove the LINE sign-in link. |
+
+On `/line`, a decoded `liff.state` of exactly `/capture`, `/cards` or `/people` selects that destination. Other values go home. An explicit path takes precedence. Retry and regular sign-in preserve the selection without copying one-time parameters. Regular sign-in is available while the script loads.
+
+Turn on both switches, store both LIFF identifiers and configure the endpoint and `openid` scope in LINE. With either switch off or either ID missing, GET keeps the ordinary web fallback and the public POST returns 404. An owner session gets a 303 directly to the selected page. Otherwise GET returns a separate 200 page that loads LINE’s script and may contact LINE usage measurement. The page is never cached and requires a network connection. Tests use a local emulator only. Confirm hosts and sign-in behavior with a real LINE client.
+
+- The public POST requires a same-origin `application/x-www-form-urlencoded` form with `id_token` and optional `key`. Wrong format or missing token gives 400, origin failure gives 403 `cross_site` and over 16 KiB gives 413.
+- The server sends the token and Login channel ID to LINE for verification with a ten-second timeout. A match starts a normal session and redirects with 303 to `/capture`, `/cards` or `/people`. Missing or unknown keys go to `/`. Other outcomes redirect with 303 to `/login?notice=CODE`, adding a URL-encoded `next` for one of those three destinations. Rejection (`line_refused`), a different account (`line_mismatch`) and service or capacity failure (`line_unavailable`) count against a limit of the same size as the ordinary sign-in limit. The two are counted separately: LINE failures never use up passphrase attempts and wrong passphrases never block LINE sign-in. Once the LINE limit is reached, the answer is the same 303 with `line_unavailable` and LINE is not asked.
+- With no linked account, `line_pending` starts no session. The server holds up to 100 pending identities in memory for ten minutes. A random ID replaces the browser’s `mn_liff_pending` cookie (HttpOnly, SameSite=Lax, path `/api/settings/line`, 600 seconds, same Secure rule as the session).
+- After sign-in in that browser, the pending GET returns 200 `{pending: false}` or `{pending: true, name?, tag}`. The server discards the offer if it expired, either switch is off, either identifier changed or an account is already linked.
+- Confirm with the JSON body `{"tag": …}` using the UUID from the pending reply. A missing or invalid body, a missing or malformed UUID or any extra field gives 400 and leaves the offer available. A well-formed confirmation consumes the offer. A different UUID, a missing or expired offer, an existing link, either switch off or either identifier changed gives 409 `conflict` with reason `line_changed`.
+- The dialog submits immediately even offline and stops waiting after ten seconds. A timeout cannot undo a write the server already accepted. Only the verified user ID is stored. Unlink takes no body. Link and unlink both omit `base`, return 204 and leave the settings version unchanged.
+
 ### LINE settings and CLI
 
 LINE starts off. `GET /api/settings` includes `line` for sessions and either token scope. It shows the switches and IDs below,
@@ -542,7 +566,7 @@ LINE starts off. `GET /api/settings` includes `line` for sessions and either tok
 `bot` (`basicId`, `displayName`, or a null profile). It omits secrets and user IDs.
 `webhookUrl` and `liffEndpointUrl` append `/api/line/webhook` and `/line` to `MYNETWORK_PUBLIC_URL`.
 Both are null with `urlReason` set to `public_url_unset` or `https_required` unless you configure a public HTTPS base without
-credentials, query or fragment. These URLs are for future setup. No public receiver or LIFF page is available yet.
+credentials, query or fragment. Use `liffEndpointUrl` for sign-in.
 
 PUT accepts this complete shape, with a boolean for each switch.
 
@@ -553,7 +577,7 @@ PUT accepts this complete shape, with a boolean for each switch.
 - Both channel IDs accept 1–32 digits. A LIFF ID has 1–32 digits, a hyphen and eight ASCII letters or digits. Empty strings unset IDs. The trimmed secret accepts up to 1,024 characters. Use null to retain it or an empty string to clear it. Changing the channel drops any unreplaced secret, both links, profile and menu ID. Changing either LIFF field drops the login link.
 - The master switch needs at least one complete configuration. Webhook needs channel ID and secret (`line_credentials`). LIFF needs both login and LIFF IDs (`line_liff`). Missing prerequisites return 409 `not_configured`. Invalid fields give 400 `bad_request`.
 - For PUT and DELETE copy `line.version` into `base.version` (initially null). Explicit `base: null` overrides the comparison. A stale version gives 409 `conflict` with `line_changed` and the current view in `details.stored`. DELETE takes only `{base}` and clears the secret, links, bot and menu ID. Both return 200. Native backups carry encrypted credentials. Another installation or an unreadable secret causes a local disconnect on restore.
-- POST check takes no body. Only this explicit check contacts LINE, even during setup with the master switch off. It sends channel credentials to obtain an in-memory token and uses it to fetch the bot profile. Success returns 200 `{ok, bot, webhookUrl, liffEndpointUrl}`. Missing credentials give 409 `not_configured`. Concurrent replacement gives 409 `line_changed`. LINE failures give 502 `upstream_failed` (reason `auth`, `server` or `malformed`), 429 `rate_limited` or 504 `upstream_timeout`.
+- POST check takes no body. The explicit check contacts LINE even during setup with the master switch off. It sends channel credentials to obtain an in-memory token and uses it to fetch the bot profile. Success returns 200 `{ok, bot, webhookUrl, liffEndpointUrl}`. Missing credentials give 409 `not_configured`. Concurrent replacement gives 409 `line_changed`. LINE failures give 502 `upstream_failed` (reason `auth`, `server` or `malformed`), 429 `rate_limited` or 504 `upstream_timeout`.
 - Use `mynetwork line status` for the local view and `mynetwork line check` for the same explicit check. Both accept `--json` and `--data-dir`. Tests use a local emulator only. `MYNETWORK_TEST_LINE_ORIGIN` accepts only `http://127.0.0.1:<digits>`. Real LINE service behavior has not been exercised.
 
 ## Events

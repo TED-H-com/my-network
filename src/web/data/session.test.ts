@@ -71,3 +71,29 @@ describe("safeNext", () => {
 		expect(safeNext("/setup")).toBeNull();
 	});
 });
+
+it("keeps only recognized LINE notices on the ordinary signed-out login page", () => {
+	for (const code of ["pending", "refused", "mismatch", "unavailable"]) {
+		const search = `?notice=line_${code}`;
+		expect(gateRedirect(signedOut, "/login", search)).toBeNull();
+		expect(gateRedirect(signedOut, "/login", `${search}&code=private`)).toBe(`/login${search}`);
+		expect(gateRedirect(signedIn, "/login", search)).toBe("/");
+	}
+	expect(gateRedirect(signedOut, "/login", "?notice=private")).toBe("/login");
+	// Anywhere else the parameter is not a notice, and signing in returns to that screen.
+	expect(gateRedirect(signedOut, "/people", "?notice=line_refused")).toBe("/login?next=%2Fpeople");
+});
+
+it("carries only fixed LINE destinations through passphrase sign-in with a notice", () => {
+	for (const path of ["/capture", "/people", "/cards"]) {
+		const login = `?notice=line_pending&next=${encodeURIComponent(path)}`;
+		expect(gateRedirect(signedOut, "/login", login)).toBeNull();
+		expect(gateRedirect(signedOut, "/login", `${login}&code=once`)).toBe(`/login${login}`);
+		expect(gateRedirect(signedIn, "/login", login)).toBe(path);
+	}
+	for (const path of ["/settings", "/capture?code=once", "//example.org"]) {
+		const login = `?notice=line_refused&next=${encodeURIComponent(path)}`;
+		expect(gateRedirect(signedOut, "/login", login)).toBe("/login?notice=line_refused");
+		expect(gateRedirect(signedIn, "/login", login)).toBe("/");
+	}
+});

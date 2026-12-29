@@ -31,3 +31,31 @@ export const lineViewSchema = z.object({
 	urlReason: z.enum(["public_url_unset", "https_required"]).nullable(),
 });
 export type LineView = z.infer<typeof lineViewSchema>;
+
+export const liffKeys = ["capture", "cards", "people"] as const;
+
+export type LiffKey = (typeof liffKeys)[number] | "";
+
+export function liffKey(path: string | undefined | null) {
+	return liffKeys.find((key) => path === `/${key}`) ?? "";
+}
+
+export function liffLoginUrl(key: LiffKey, notice?: LiffNotice) {
+	const params = new URLSearchParams();
+	if (notice) params.set("notice", notice);
+	if (key) params.set("next", `/${key}`);
+	return params.size ? `/login?${params}` : "/login";
+}
+
+export const liffNoticeSchema = z.enum([
+	"line_pending",
+	"line_refused",
+	"line_mismatch",
+	"line_unavailable",
+]);
+export type LiffNotice = z.infer<typeof liffNoticeSchema>;
+export const liffPendingSchema = z.discriminatedUnion("pending", [
+	z.object({ pending: z.literal(false) }),
+	z.object({ pending: z.literal(true), name: z.string().optional(), tag: z.string() }),
+]);
+export const liffLinkSchema = z.strictObject({ tag: z.uuid() });

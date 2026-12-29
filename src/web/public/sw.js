@@ -1,4 +1,4 @@
-const CACHE_NAME = "my-network-shell-v1";
+const CACHE_NAME = "my-network-shell-v2";
 const APP_SHELL_FILES = [
 	"/",
 	"/index.html",
@@ -90,6 +90,9 @@ self.addEventListener("fetch", (event) => {
 
 	// Never cache or intercept API endpoints.
 	if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return;
+
+	// A LIFF navigation must never replace or fall back to the cached app shell.
+	if (url.pathname === "/line" || url.pathname.startsWith("/line/")) return;
 
 	if (request.mode === "navigate") {
 		event.respondWith(networkFirstNavigation(request));
