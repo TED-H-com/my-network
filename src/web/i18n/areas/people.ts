@@ -99,6 +99,8 @@ export const peopleZh = {
 	tagName: "標籤名稱",
 	selectTag: "選擇標籤",
 	export: "匯出所選聯絡人",
+	exportLeftOutOne: "所選聯絡人中有 {n} 人未匯出（已刪除、已合併或不再符合篩選條件）。",
+	exportLeftOut: "所選聯絡人中有 {n} 人未匯出（已刪除、已合併或不再符合篩選條件）。",
 	format: "檔案格式",
 	maxSelection: "標籤操作最多 500 人，AI 建議最多 200 人。",
 	today: "今天聯絡過",
@@ -377,6 +379,10 @@ export const peopleEn = {
 	tagName: "Tag name",
 	selectTag: "Choose tag",
 	export: "Export selection",
+	exportLeftOutOne:
+		"{n} of the selected contacts was left out (deleted, merged or no longer matching).",
+	exportLeftOut:
+		"{n} of the selected contacts were left out (deleted, merged or no longer matching).",
 	format: "File format",
 	maxSelection: "Tag changes support up to 500 people and AI suggestions up to 200.",
 	today: "Contacted today",

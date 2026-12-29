@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { peopleQuerySchema } from "../../../shared/api.ts";
 import { emptyPersonEdit } from "../../../shared/edit.ts";
-import { cardWarnings, exportSelected, peopleApi } from "../../data/people.ts";
+import { cardWarnings, exportFiles, exportSelected, peopleApi } from "../../data/people.ts";
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -39,32 +40,60 @@ describe("people requests", () => {
 		expect((await cardWarnings("/card.svg", signal)).noQr).toBe(true);
 		expect((await cardWarnings("/card.svg", signal)).omitted).toEqual([]);
 	});
-	it("exports an ids array in the body and downloads the named response", async () => {
+	it.each(exportFiles)(
+		"posts only ids, status and self for %s and reports omissions after download",
+		async (file) => {
+			vi.useFakeTimers();
+			const anchor = { href: "", download: "", click: vi.fn() };
+			vi.stubGlobal("document", { createElement: () => anchor });
+			const query = peopleQuerySchema.parse({
+				status: "archived",
+				self: "include",
+				q: "test",
+				cursor: "5",
+			});
+			const fetcher = responses(
+				new Response("download", {
+					headers: {
+						"Content-Disposition": `attachment; filename=test-${file}`,
+						"X-Export-Left-Out": "1",
+					},
+				}),
+			);
+			expect(await exportSelected(file, ["p", "q"], query)).toBe(1);
+			expect(fetcher.mock.calls[0]).toMatchObject([`/api/export/${file}`, { method: "POST" }]);
+			expect(JSON.parse(String(fetcher.mock.calls[0]?.[1].body))).toEqual({
+				ids: ["p", "q"],
+				status: "archived",
+				self: "include",
+			});
+			expect(anchor.download).toBe(`test-${file}`);
+			expect(anchor.href).toMatch(/^blob:/);
+			expect(anchor.click).toHaveBeenCalledOnce();
+			vi.runAllTimers();
+			await expect(exportSelected(file, [], query)).rejects.toThrow();
+		},
+	);
+	it("downloads a profile without warning when an older server omits the count", async () => {
 		vi.useFakeTimers();
-		const anchor = { href: "", download: "", click: vi.fn() };
+		const anchor = { download: "", click: vi.fn() };
 		vi.stubGlobal("document", { createElement: () => anchor });
-		const fetcher = responses(
-			new Response("BEGIN:VCARD", {
-				headers: { "Content-Disposition": "attachment; filename=test.vcf" },
-			}),
-		);
-		await exportSelected("contacts.vcf", ["p", "q"]);
-		expect(fetcher.mock.calls[0]).toMatchObject([
-			"/api/export/contacts.vcf",
-			{ method: "POST", body: '{"ids":["p","q"]}' },
-		]);
-		expect(anchor.download).toBe("test.vcf");
-		expect(anchor.href).toMatch(/^blob:/);
+		const fetcher = responses(new Response("BEGIN:VCARD"));
+		const query = { status: "active", self: "only" } as const;
+		expect(await exportSelected("contacts.vcf", ["p"], query)).toBe(0);
+		expect(JSON.parse(String(fetcher.mock.calls[0]?.[1].body))).toEqual({ ids: ["p"], ...query });
+		expect(anchor.download).toBe("contacts.vcf");
 		expect(anchor.click).toHaveBeenCalledOnce();
 		vi.runAllTimers();
-		await expect(exportSelected("contacts.vcf", [])).rejects.toThrow();
 	});
 	it("fails on errors and invalid response shapes", async () => {
 		responses(
 			Response.json({ error: { code: "forbidden", message: "Denied" } }, { status: 403 }),
 			Response.json({ items: [] }),
 		);
-		await expect(exportSelected("contacts.csv", ["x"])).rejects.toMatchObject({
+		await expect(
+			exportSelected("contacts.csv", ["x"], peopleQuerySchema.parse({})),
+		).rejects.toMatchObject({
 			code: "forbidden",
 			message: "Denied",
 		});

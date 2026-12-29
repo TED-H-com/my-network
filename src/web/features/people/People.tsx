@@ -297,7 +297,7 @@ function Directory(props: DirectoryProps) {
 			>
 				<SearchBar query={query} question={question} />
 				{selection.selected.length > 0 && (
-					<Selection ids={selection.selected} clear={selection.clear} />
+					<Selection ids={selection.selected} query={query} clear={selection.clear} />
 				)}
 				{!question && <DirectoryResults directory={directory} />}
 			</section>

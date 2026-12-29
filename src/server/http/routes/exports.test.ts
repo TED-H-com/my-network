@@ -7,6 +7,8 @@ import { contact, ouyang, PRIVATE, person, wangDaming } from "../../../../test/h
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import { calendarFeedCreatedSchema } from "../../../shared/api.ts";
 import { createApiToken } from "../../auth/tokens.ts";
+import { archivePerson, deletePerson } from "../../domain/lifecycle.ts";
+import { mergePeople } from "../../domain/merge.ts";
 import { getPerson, savePerson } from "../../domain/people.ts";
 import { applyPersonEdit } from "../../domain/person-edit.ts";
 import { parseJsonExport } from "../../export/json.ts";
@@ -61,6 +63,7 @@ it("serves all download formats to a read token with local dates and a single CS
 			`attachment; filename="my-network-20270101.${ext}"`,
 		);
 		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(response.headers.get("X-Export-Left-Out")).toBe(path.includes("?ids=") ? "0" : null);
 		const bytes = Buffer.from(await response.arrayBuffer());
 		if (path.startsWith("/api/export/")) {
 			const url = new URL(path, "http://localhost");
@@ -98,6 +101,76 @@ it("serves all download formats to a read token with local dates and a single CS
 			expect(parseVCards(text)[0]?.note).toContain("台灣範例產業協會");
 		}
 	}
+});
+
+function addContact(latin: string, isSelf = false) {
+	return savePerson(
+		runtime.ctx,
+		null,
+		{ edit: person({ latin }, { isSelf }), baseUpdatedAt: null },
+		"owner",
+	);
+}
+
+it.each(["contacts.vcf", "contacts.csv", "contacts.json", "google.csv"])(
+	"exports an archived selection including the owner's profile in %s",
+	async (file) => {
+		const other = await addContact("Archive Test");
+		const profile = await addContact("Profile Test", true);
+		const active = await addContact("Active Test");
+		await archivePerson(runtime.ctx, other.id, "owner");
+		await archivePerson(runtime.ctx, profile.id, "owner");
+		const response = await client.request(`/api/export/${file}`, {
+			method: "POST",
+			body: JSON.stringify({
+				ids: [other.id, profile.id, active.id],
+				status: "archived",
+				self: "include",
+			}),
+		});
+		expect(response.status).toBe(200);
+		expect(response.headers.get("X-Export-Left-Out")).toBe("1");
+		const text = await response.text();
+		expect(text).toContain("Archive Test");
+		expect(text).toContain("Profile Test");
+		expect(text).not.toContain("Active Test");
+	},
+);
+
+it("counts deleted and merged IDs once without substituting the keeper", async () => {
+	const saved = await addContact("Selected Test");
+	const keeper = await addContact("Keeper Test");
+	const merged = await addContact("Merged Test");
+	const deleted = await addContact("Deleted Test");
+	await mergePeople(runtime.ctx, keeper.id, merged.id, "owner");
+	await deletePerson(runtime.ctx, deleted.id, { deleteCards: false }, "owner");
+	const ids = [saved.id, merged.id, deleted.id, saved.id, merged.id];
+	const response = await client.request("/api/export/contacts.json", {
+		method: "POST",
+		body: JSON.stringify({ ids }),
+	});
+	expect(response.headers.get("X-Export-Left-Out")).toBe("2");
+	expect(parseJsonExport(await response.text()).people).toEqual([saved]);
+});
+
+it("counts excluded contacts even for an empty vCard download", async () => {
+	const profile = await addContact("My Profile", true);
+	const path = `/api/export/contacts.vcf?ids=${profile.id},unknown`;
+	const response = await client.request(path);
+	expect(response.headers.get("X-Export-Left-Out")).toBe("2");
+	expect(await response.text()).toBe("");
+	const only = await client.request(`${path}&self=only`);
+	expect(only.headers.get("X-Export-Left-Out")).toBe("1");
+	expect(await only.text()).toContain("My Profile");
+});
+
+it("rejects a stream whose selection shrinks after the headers are sent", async () => {
+	const saved = await addContact("Changing Test");
+	// JSON yields the envelope before loading the first batch.
+	const response = await client.request(`/api/export/contacts.json?ids=${saved.id}`);
+	expect(response.headers.get("X-Export-Left-Out")).toBe("0");
+	await archivePerson(runtime.ctx, saved.id, "owner");
+	await expect(response.text()).rejects.toMatchObject({ code: "conflict" });
 });
 
 it("keeps relationship data and historical details out of public 4.0 downloads, including the single role default", async () => {
@@ -186,6 +259,7 @@ it("exports 1000 selected IDs in order through a real HTTP server", async () => 
 			body: JSON.stringify({ ids }),
 		});
 		expect(response.status).toBe(200);
+		expect(response.headers.get("X-Export-Left-Out")).toBe("0");
 		expect(parseJsonExport(await response.text()).people.map((p) => p.id)).toEqual(ids);
 	} finally {
 		await new Promise<void>((resolve) => server.close(() => resolve()));
