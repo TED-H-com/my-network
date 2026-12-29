@@ -311,7 +311,11 @@ test("focus is not dropped when the undo toast times out while focused", async (
 	expect((await api.post("/api/people/duplicates/scan")).status()).toBe(202);
 	await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);
 	await page.goto("/review");
-	await button(page, "合併").focus();
+	// Merge stays disabled until both contacts have loaded; a global Enter would reach <body>.
+	const merge = button(page, "合併");
+	await expect(merge).toBeEnabled();
+	await merge.focus();
+	await expect(merge).toBeFocused();
 	await press(page, "Enter");
 	const dialog = await openedDialog(page);
 	await dialog.getByRole("button", { name: "合併", exact: true }).focus();

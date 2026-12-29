@@ -7,7 +7,7 @@ import { type ErrorMessages, errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useSubmission } from "../../data/submission.ts";
 import { unsentCount } from "../../data/uploads.ts";
-import { type TranslateFn, useT } from "../../i18n/index.tsx";
+import { joinSentences, type TranslateFn, useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
 
@@ -37,7 +37,7 @@ export function useResultHeading(result: unknown) {
 
 export async function signOutDescription(t: TranslateFn, message: string) {
 	const count = await unsentCount();
-	return count ? `${message} ${t("admin.unsent", { count })}` : message;
+	return joinSentences(message, count > 0 && t("admin.unsent", { count }));
 }
 
 export function useAction<T, Input = void>(

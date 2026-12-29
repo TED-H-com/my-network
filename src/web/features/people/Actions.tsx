@@ -8,7 +8,7 @@ import type { PersonDetail } from "../../../shared/model.ts";
 import { mergeLimitMessage } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
-import { useT } from "../../i18n/index.tsx";
+import { joinSentences, useT } from "../../i18n/index.tsx";
 import {
 	Button,
 	Card,
@@ -317,7 +317,10 @@ export function Actions({ person }: { person: PersonDetail }) {
 							if (
 								await confirm({
 									title: t("people.delete"),
-									description: `${deleteText} ${t(cards ? "people.deleteCards" : "people.keepCards")}`,
+									description: joinSentences(
+										deleteText,
+										t(cards ? "people.deletingCards" : "people.keepCards"),
+									),
 									tone: "danger",
 								})
 							)
