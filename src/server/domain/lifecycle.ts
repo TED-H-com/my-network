@@ -566,6 +566,7 @@ async function eraseSharedSnapshots(
 	const { historical, firstTitles } = await historicalRoleIds(db, ids);
 	const windows = new Map<string, MergeWindow[]>();
 	const { related, json, ends } = await loadRelatedMerges(db, ids);
+	const region = await defaultRegion(db);
 	const keeperIds = new Set(related.map((row) => row.keeper).filter((id) => !erased.has(id)));
 	const keepers = new Map(
 		(await loadPersonDetails(db, [...keeperIds, ...ids])).map((p) => [p.id, p]),
@@ -614,6 +615,7 @@ async function eraseSharedSnapshots(
 				end,
 				keepers.get(keeper),
 				keepers.get(source),
+				region,
 			);
 			list.push({
 				start: row.summary,
