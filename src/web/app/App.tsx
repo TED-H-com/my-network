@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Compass } from "lucide-react";
-import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { Redirect, Route, Router, Switch, useLocation } from "wouter";
 import { ApiError } from "../data/client.ts";
 import { useDashboard } from "../data/overview.ts";
@@ -101,9 +101,13 @@ function NotFoundPage() {
 
 function SwUpdateToastBridge() {
 	const { showToast } = useToast();
+	const announced = useRef<(() => void) | null>(null);
 
 	useEffect(() => {
 		return subscribeSwUpdate((applyUpdate) => {
+			// Resubscribing after a language change or sign-in replays the same worker's action.
+			if (announced.current === applyUpdate) return;
+			announced.current = applyUpdate;
 			showToast({
 				id: "sw-update-available",
 				variant: "info",

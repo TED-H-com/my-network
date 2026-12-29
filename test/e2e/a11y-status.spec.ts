@@ -98,15 +98,123 @@ test("a focused notice resumes with its remaining time after sign-in", async ({
 	await expect(notice).toHaveCount(0, { timeout: 600 });
 });
 
-// The upload receiver gets one broadcast per deleted card from the sending tab.
-async function reportDeletions(page: Page, count: number) {
-	await page.evaluate((total) => {
-		const channel = new BroadcastChannel("my-network-uploads");
-		for (let i = 0; i < total; i++)
-			channel.postMessage({ key: crypto.randomUUID(), id: null, deleted: true });
-		channel.close();
-	}, count);
+// The upload receiver gets one broadcast per card from the sending tab.
+async function reportUploads(page: Page, count: number, deleted = false) {
+	await page.evaluate(
+		({ total, deleted }) => {
+			const channel = new BroadcastChannel("my-network-uploads");
+			for (let i = 0; i < total; i++)
+				channel.postMessage({
+					key: crypto.randomUUID(),
+					id: deleted ? null : crypto.randomUUID(),
+					deleted,
+				});
+			channel.close();
+		},
+		{ total: count, deleted },
+	);
 }
+
+function reportDeletions(page: Page, count: number) {
+	return reportUploads(page, count, true);
+}
+
+async function prepareUploads(page: Page) {
+	await setUiLanguage(page, "en");
+	await page.clock.install();
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await page.goto("/people");
+	await expect(page.getByRole("searchbox")).toBeVisible();
+	await settle(page);
+	await page.mouse.move(0, 0);
+	return notices(page).getByRole("status");
+}
+
+test("a sheet pauses both existing and incoming upload notices until it closes", async ({
+	page,
+	installation: _installation,
+}) => {
+	const rows = await prepareUploads(page);
+	await reportUploads(page, 1);
+	await expect(rows).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(2000);
+	await button(page, "Filters").press("Enter");
+	const panel = page.getByRole("dialog");
+	await expect(panel.locator(":focus")).toHaveCount(1);
+	await reportUploads(page, 1);
+	await expect(rows).toHaveText(["Card uploaded", "Card uploaded"]);
+	// Intersection alone still reports a fully visible row behind the sheet.
+	await expect(rows.last()).toBeInViewport({ ratio: 1 });
+	await settle(page);
+	await page.clock.fastForward(6000);
+	await page.keyboard.press("Escape");
+	await expect(panel).toHaveCount(0);
+	await expect(rows).toHaveCount(2, { timeout: 1000 });
+	await expect(rows.last()).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(1000);
+	await expect(rows).toHaveCount(2);
+	await page.clock.fastForward(2100);
+	await expect(rows).toHaveCount(1, { timeout: 1000 });
+	await page.clock.fastForward(2000);
+	await expect(rows).toHaveCount(0);
+});
+
+test("a new notice leaves the focused Close button in view until focus leaves the stack", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.setViewportSize({ width: 320, height: 320 });
+	await recordLiveRegions(page);
+	const rows = await prepareUploads(page);
+	// Hold the notice timers: a closing notice would scroll the arrival into view by itself.
+	await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+	await reportUploads(page, 3);
+	await expect(rows).toHaveCount(3);
+	const close = rows.first().getByRole("button");
+	await close.focus();
+	await expect(close).toBeInViewport({ ratio: 1 });
+	await reportDeletions(page, 1);
+	await expect(rows).toHaveCount(4);
+	await expect(close).toBeFocused();
+	await expect(close).toBeInViewport({ ratio: 1, timeout: 1000 });
+	expect(
+		(await liveRecords(page)).some(
+			(record) =>
+				record.kind === "changed" &&
+				record.live === "polite" &&
+				record.text.includes("already been deleted"),
+		),
+	).toBe(true);
+	await expect(rows.last()).not.toBeInViewport({ ratio: 1 });
+	await page.getByRole("searchbox").focus();
+	await expect(rows.last()).toBeInViewport({ ratio: 1 });
+});
+
+test("a hovered notice delays scrolling and the clipped arrival keeps its full time", async ({
+	page,
+	installation: _installation,
+}) => {
+	const rows = await prepareUploads(page);
+	await notices(page).evaluate((stack) => {
+		stack.style.maxHeight = "64px";
+	});
+	await reportDeletions(page, 1);
+	const close = rows.first().getByRole("button");
+	await close.hover();
+	await reportUploads(page, 1);
+	await expect(rows).toHaveCount(2);
+	await expect(close).toBeInViewport({ ratio: 1, timeout: 1000 });
+	const arrival = rows.filter({ hasText: "Card uploaded" });
+	await expect(arrival).not.toBeInViewport();
+	await page.clock.fastForward(6000);
+	await expect(arrival).toHaveCount(1);
+	await page.mouse.move(0, 0);
+	await expect(arrival).toBeInViewport({ ratio: 1 });
+	await page.clock.fastForward(3000);
+	await expect(arrival).toHaveCount(1);
+	await page.clock.fastForward(2000);
+	await expect(arrival).toHaveCount(0);
+});
 
 test("repeated deletion notices update one count and leave new feedback visible", async ({
 	page,
