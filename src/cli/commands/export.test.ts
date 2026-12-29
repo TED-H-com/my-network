@@ -8,6 +8,7 @@ import { createTestRuntime } from "../../../test/helpers/runtime.ts";
 import { savePerson } from "../../server/domain/people.ts";
 import { ensureTag } from "../../server/domain/tags.ts";
 import { parseJsonExport } from "../../server/export/json.ts";
+import { newId } from "../../shared/ids.ts";
 import { exportCommand } from "./export.ts";
 
 it("lists both category IDs for a folded tag collision and rejects format-specific options separately", async ({
@@ -76,5 +77,39 @@ it('exports every contact of --ids "A, B", as v0.1.0 did', async ({ onTestFinish
 		);
 		const people = parseJsonExport(await readFile(file, "utf8")).people;
 		expect(people.map((p) => p.id)).toEqual([first, second]);
+	}
+});
+
+it("says how many listed IDs an export left out, in every format", async ({ onTestFinished }) => {
+	const runtime = await createTestRuntime();
+	onTestFinished(() => runtime.dispose());
+	const { ctx, dataDir } = runtime;
+	const save = async (latin: string) =>
+		(await savePerson(ctx, null, { edit: person({ latin }), baseUpdatedAt: null }, "owner")).id;
+	const first = await save("Ida Export");
+	const second = await save("Jon Export");
+	const mixed = `${first}, ${newId()}, not-an-id, ${second}, ${first}`;
+	for (const format of ["json", "vcf", "csv", "google-csv"]) {
+		const file = join(dataDir, `contacts-${format}`);
+		const run = async (ids: string) =>
+			(
+				await runCli(
+					exportCommand,
+					dataDir,
+					["export", format, "--out", file, "--force", "--ids", ids],
+					cliStorage(dataDir),
+				)
+			).stderr;
+		expect(await run(mixed), format).toEqual([
+			"mynetwork: 2 of 4 listed IDs matched no contact to export and were left out (unknown, merged, deleted, or excluded by --status or --self).",
+		]);
+		if (format === "json") {
+			const people = parseJsonExport(await readFile(file, "utf8")).people;
+			expect(people.map((p) => p.id)).toEqual([first, second]);
+		}
+		expect(await run(newId()), format).toEqual([
+			"mynetwork: 1 of 1 listed ID matched no contact to export and was left out (unknown, merged, deleted, or excluded by --status or --self).",
+		]);
+		expect(await run(`${second},${first}`), format).toEqual([]);
 	}
 });

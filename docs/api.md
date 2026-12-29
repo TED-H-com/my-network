@@ -214,6 +214,11 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 
 ## Export
 
+An `ids` list exports those people in the order listed. Of the other filters, only `status` and `self` still apply.
+IDs that match no contact you can export (unknown, deleted, merged into another contact, malformed, or excluded by
+`status` or `self`) are left out without an error, so the file can hold fewer people than you listed. An empty
+result is an empty file, never everyone.
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/export/contacts.vcf` | read | Download contacts as vCards using query filters or comma-separated `ids`. |
