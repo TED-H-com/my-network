@@ -91,6 +91,42 @@ it("finds fullwidth and differently cased copies inside longer text after reload
 	expect.soft(filter.hidden("Visit Coastal Residency tomorrow")).toBe(false);
 });
 
+const mobile = "+886911555666";
+
+function phoneIndex() {
+	const index = erasureIndex(key, undefined);
+	index.add(mobile, false, "TW");
+	return index;
+}
+
+it("finds an erased phone number inside a longer note", () => {
+	expect(phoneIndex().hidden(`Call ${mobile} after lunch`, true)).toBe(true);
+});
+
+it("recognizes a local number in a Take destination but distinguishes extensions", () => {
+	const index = phoneIndex();
+	expect(index.contains([{ value: "0911 555 666", role: "Sales" }])).toBe(true);
+	expect(index.contains([{ value: "0911 555 666 x12", role: "Sales" }])).toBe(false);
+});
+
+function retypedBiography(value: string) {
+	const index = erasureIndex(key, undefined);
+	index.add(value);
+	const filter = linkErasure(key, { erased: index.saved }, { biographies: [{ value }] });
+	expect.assert(filter);
+	return filter;
+}
+
+it("shows the biography when the keeper retypes it verbatim", () => {
+	const value = "SaffronSparrow";
+	expect(retypedBiography(value).hidden(value, true)).toBe(false);
+});
+
+it("does not treat a retyped biography as the keeper’s nickname", () => {
+	const nickname = "SaffronSparrow";
+	expect(retypedBiography(nickname).hidden(nickname)).toBe(true);
+});
+
 it("exempts the keeper’s exact re-entry without forgetting other copies", () => {
 	const value = "+886911555666";
 	const index = erasureIndex(key, undefined);
