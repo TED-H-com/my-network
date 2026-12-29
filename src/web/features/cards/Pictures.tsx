@@ -7,7 +7,7 @@ import {
 	type CardImageAdjust,
 	cardImageAdjustSchema,
 } from "../../../shared/api.ts";
-import { fullFrameQuad } from "../../../shared/geometry.ts";
+import { fullFrameQuad, type Point } from "../../../shared/geometry.ts";
 import { CARD_SIDES, type CardSide } from "../../../shared/vocab.ts";
 import { cardsApi } from "../../data/cards.ts";
 import { joinSentences, useT } from "../../i18n/index.tsx";
@@ -22,24 +22,8 @@ import {
 } from "../../ui/index.ts";
 import { moveCorner } from "./model.ts";
 
-function Outline({
-	image,
-	onSave,
-	onClose,
-	busy,
-	disabled,
-	warning,
-}: {
-	image: CardImage;
-	onSave: (input: CardImageAdjust) => void;
-	onClose: () => void;
-	busy: boolean;
-	disabled: boolean;
-	warning: string;
-}) {
-	const t = useT();
+function useCornerPlacement(image: CardImage, busy: boolean) {
 	const [quad, setQuad] = useState(image.quad ?? fullFrameQuad(image.width, image.height));
-	const [rotation, setRotation] = useState(image.rotation);
 	const [selected, setSelected] = useState<number | null>(null);
 	const frame = useRef<HTMLDivElement>(null);
 	const press = useRef<{ x: number; y: number } | null>(null);
@@ -66,6 +50,163 @@ function Outline({
 		setSelected(null);
 	}
 
+	return { image, busy, quad, setQuad, selected, setSelected, frame, press, placeCorner };
+}
+
+type CornerPlacement = ReturnType<typeof useCornerPlacement>;
+
+function CornerHandle({
+	corners,
+	point,
+	index,
+}: {
+	corners: CornerPlacement;
+	point: Point;
+	index: number;
+}) {
+	const t = useT();
+	const { image, busy, quad, setQuad, selected, setSelected, press, placeCorner } = corners;
+	return (
+		<button
+			type="button"
+			disabled={busy}
+			aria-label={t("cards.corner", { n: index + 1 })}
+			aria-pressed={selected === index}
+			className="absolute size-11 grid place-items-center -translate-1/2 touch-none cursor-move rounded-full"
+			style={{
+				left: `${(point.x * 100) / image.width}%`,
+				top: `${(point.y * 100) / image.height}%`,
+			}}
+			onPointerDown={(e) => {
+				if (e.button !== 0) return;
+				press.current = { x: e.clientX, y: e.clientY };
+				e.currentTarget.setPointerCapture(e.pointerId);
+			}}
+			onPointerMove={(e) => {
+				if (busy || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+				const start = press.current;
+				if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 3) return;
+				press.current = null;
+				placeCorner(index, e.clientX, e.clientY);
+			}}
+			onClick={(e) => {
+				// A drag can end in a click. Keyboard activation has no pointer press.
+				if (e.detail === 0 || press.current) {
+					setSelected(selected === index ? null : index);
+				}
+			}}
+			onKeyDown={(e) => {
+				const dx = Number(e.key === "ArrowRight") - Number(e.key === "ArrowLeft");
+				const dy = Number(e.key === "ArrowDown") - Number(e.key === "ArrowUp");
+				if (dx || dy) {
+					e.preventDefault();
+					const step = e.shiftKey ? 10 : 1;
+					setQuad(
+						moveCorner(quad, index, { x: point.x + dx * step, y: point.y + dy * step }, image),
+					);
+				}
+			}}
+		>
+			<span className="size-6 bg-brand-700 border-2 border-white shadow rounded-full" />
+		</button>
+	);
+}
+
+function CornerFrame({ corners }: { corners: CornerPlacement }) {
+	const t = useT();
+	const { image, frame, selected, placeCorner, quad } = corners;
+	return (
+		<div className="p-6">
+			<div
+				ref={frame}
+				className="relative"
+				style={{ aspectRatio: `${image.width}/${image.height}` }}
+			>
+				<img
+					src={blobUrl(image.originalSha)}
+					alt={t(`capture.${image.side}`)}
+					draggable={false}
+					className="w-full h-full select-none"
+				/>
+				<svg
+					aria-hidden="true"
+					onClick={(e) => {
+						if (selected !== null) placeCorner(selected, e.clientX, e.clientY);
+					}}
+					className="absolute inset-0 size-full"
+					viewBox={`0 0 ${image.width} ${image.height}`}
+				>
+					<polygon
+						points={quad.map((p) => `${p.x},${p.y}`).join(" ")}
+						className="fill-brand-500/15 stroke-brand-500"
+						strokeWidth={3}
+						vectorEffect="non-scaling-stroke"
+					/>
+				</svg>
+				{quad.map((point, i) => (
+					<CornerHandle
+						key={["tl", "tr", "br", "bl"][i]}
+						corners={corners}
+						point={point}
+						index={i}
+					/>
+				))}
+			</div>
+		</div>
+	);
+}
+
+function RotationControls({
+	rotation,
+	setRotation,
+	busy,
+}: {
+	rotation: number;
+	setRotation: (rotation: number) => void;
+	busy: boolean;
+}) {
+	const t = useT();
+	return (
+		<div className="flex gap-3 items-center justify-center my-3">
+			<IconButton
+				variant="secondary"
+				disabled={busy}
+				icon={RotateCcw}
+				label={t("cards.left")}
+				onClick={() => setRotation((rotation + 270) % 360)}
+			/>
+			<span>{t("cards.rotation", { rotation })}</span>
+			<IconButton
+				variant="secondary"
+				disabled={busy}
+				icon={RotateCw}
+				label={t("cards.right")}
+				onClick={() => setRotation((rotation + 90) % 360)}
+			/>
+		</div>
+	);
+}
+
+function Outline({
+	image,
+	onSave,
+	onClose,
+	busy,
+	disabled,
+	warning,
+}: {
+	image: CardImage;
+	onSave: (input: CardImageAdjust) => void;
+	onClose: () => void;
+	busy: boolean;
+	disabled: boolean;
+	warning: string;
+}) {
+	const t = useT();
+	const corners = useCornerPlacement(image, busy);
+	const { quad, selected } = corners;
+	const [rotation, setRotation] = useState(image.rotation);
+
 	return (
 		<Dialog
 			open
@@ -79,97 +220,8 @@ function Outline({
 			dismissible={!busy}
 			onClose={onClose}
 		>
-			<div className="p-6">
-				<div
-					ref={frame}
-					className="relative"
-					style={{ aspectRatio: `${image.width}/${image.height}` }}
-				>
-					<img
-						src={blobUrl(image.originalSha)}
-						alt={t(`capture.${image.side}`)}
-						draggable={false}
-						className="w-full h-full select-none"
-					/>
-					<svg
-						aria-hidden="true"
-						onClick={(e) => {
-							if (selected !== null) placeCorner(selected, e.clientX, e.clientY);
-						}}
-						className="absolute inset-0 size-full"
-						viewBox={`0 0 ${image.width} ${image.height}`}
-					>
-						<polygon
-							points={quad.map((p) => `${p.x},${p.y}`).join(" ")}
-							className="fill-brand-500/15 stroke-brand-500"
-							strokeWidth={3}
-							vectorEffect="non-scaling-stroke"
-						/>
-					</svg>
-					{quad.map((point, i) => (
-						<button
-							type="button"
-							disabled={busy}
-							key={["tl", "tr", "br", "bl"][i]}
-							aria-label={t("cards.corner", { n: i + 1 })}
-							aria-pressed={selected === i}
-							className="absolute size-11 grid place-items-center -translate-1/2 touch-none cursor-move rounded-full"
-							style={{
-								left: `${(point.x * 100) / image.width}%`,
-								top: `${(point.y * 100) / image.height}%`,
-							}}
-							onPointerDown={(e) => {
-								if (e.button !== 0) return;
-								press.current = { x: e.clientX, y: e.clientY };
-								e.currentTarget.setPointerCapture(e.pointerId);
-							}}
-							onPointerMove={(e) => {
-								if (busy || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-								const start = press.current;
-								if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 3) return;
-								press.current = null;
-								placeCorner(i, e.clientX, e.clientY);
-							}}
-							onClick={(e) => {
-								// A drag can end in a click. Keyboard activation has no pointer press.
-								if (e.detail === 0 || press.current) {
-									setSelected(selected === i ? null : i);
-								}
-							}}
-							onKeyDown={(e) => {
-								const dx = Number(e.key === "ArrowRight") - Number(e.key === "ArrowLeft");
-								const dy = Number(e.key === "ArrowDown") - Number(e.key === "ArrowUp");
-								if (dx || dy) {
-									e.preventDefault();
-									const step = e.shiftKey ? 10 : 1;
-									setQuad(
-										moveCorner(quad, i, { x: point.x + dx * step, y: point.y + dy * step }, image),
-									);
-								}
-							}}
-						>
-							<span className="size-6 bg-brand-700 border-2 border-white shadow rounded-full" />
-						</button>
-					))}
-				</div>
-			</div>
-			<div className="flex gap-3 items-center justify-center my-3">
-				<IconButton
-					variant="secondary"
-					disabled={busy}
-					icon={RotateCcw}
-					label={t("cards.left")}
-					onClick={() => setRotation((rotation + 270) % 360)}
-				/>
-				<span>{t("cards.rotation", { rotation })}</span>
-				<IconButton
-					variant="secondary"
-					disabled={busy}
-					icon={RotateCw}
-					label={t("cards.right")}
-					onClick={() => setRotation((rotation + 90) % 360)}
-				/>
-			</div>
+			<CornerFrame corners={corners} />
+			<RotationControls rotation={rotation} setRotation={setRotation} busy={busy} />
 			<p className="text-sm text-ink-secondary mb-3">{warning}</p>
 			<Button
 				fullWidth
