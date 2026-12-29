@@ -54,6 +54,23 @@ for (const language of ["zh-TW", "en"]) {
 		).toEqual([]);
 		await expect(page.locator('a:not([href]), a[href=""]')).toHaveCount(0);
 		const guide = zh ? "README.md#命令列" : "README.en.md#command-line";
+		const readme = `https://github.com/TED-H-com/my-network/blob/main/${zh ? "README.md" : "README.en.md"}#`;
+		const sections = zh
+			? ["功能", "資料放在哪裡", "匯出與互通", "三步驟開始使用", "安全性"]
+			: [
+					"features",
+					"where-your-data-lives",
+					"exports-and-interoperability",
+					"quickstart",
+					"security",
+				];
+		for (const section of sections) {
+			await expect(page.locator(`#screens a[href="${readme}${section}"]`)).toBeVisible();
+		}
+		await expect(page.locator('#exports a[href*="README"]')).toHaveAttribute(
+			"href",
+			readme + (zh ? "api-與-mcp" : "api-and-mcp"),
+		);
 		await expect(page.locator("#install a")).toHaveAttribute(
 			"href",
 			`https://github.com/TED-H-com/my-network/blob/main/${guide}`,

@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { cardDetailSchema } from "../../src/shared/api.ts";
 import { contact, identity, person } from "../helpers/people.ts";
 import { focused, focusIndicator, measure, setUiLanguage } from "./support/a11y.ts";
@@ -44,8 +44,8 @@ test("a dialog opened from a button keeps Tab inside and gives focus back on Esc
 	await expect(opener).toBeFocused();
 });
 
-// Settings supplies the provider for the incoming question. Let a sheet open first.
-async function confirmationOver(page: Page, sheet: "Filters" | "More") {
+// Settings supplies the provider for the incoming question. Let another dialog open first.
+async function incomingQuestion(page: Page, path = "/people") {
 	await setUiLanguage(page, "en");
 	let release!: () => void;
 	const wait = new Promise<void>((resolve) => {
@@ -55,7 +55,12 @@ async function confirmationOver(page: Page, sheet: "Filters" | "More") {
 		await wait;
 		await route.continue();
 	});
-	await page.goto("/people?ask=designer");
+	await page.goto(`${path}?ask=designer`);
+	return release;
+}
+
+async function confirmationOver(page: Page, sheet: "Filters" | "More") {
+	const release = await incomingQuestion(page);
 	await button(page, sheet).press("Enter");
 	const dialogs = await openedDialog(page);
 	if (sheet === "More") {
@@ -102,6 +107,105 @@ test("Escape closes one dialog at a time and returns to the focused link in More
 	await expect(body).not.toHaveCSS("overflow", "hidden");
 });
 
+// A second focus in the same frame could hide a brief jump into the covered dialog.
+async function watchCoveredDialog(dialog: Locator) {
+	await dialog.evaluate((panel) => {
+		panel.addEventListener("focusin", () => (document.body.dataset.focusedBehind = "true"), {
+			once: true,
+		});
+	});
+}
+
+// Run the provider's zero-delay query notifications without advancing to the focus frame.
+async function showConfirmationBeforePaint(page: Page, release: () => void) {
+	release();
+	const dialogs = page.getByRole("dialog");
+	await expect
+		.poll(async () => {
+			await page.clock.runFor(0);
+			return dialogs.count();
+		})
+		.toBe(2);
+	return dialogs.last();
+}
+
+test("releasing Space on Save as a confirmation opens never focuses the covered follow-up", async ({
+	page,
+	installation: { api },
+}) => {
+	// Only the two-column layout shows the incoming question alongside the selected person.
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const entry = await addPerson(api, person({ latin: "Follow-up" }));
+	await page.clock.install();
+	const release = await incomingQuestion(page, `/people/${entry.id}`);
+	await button(page, "Set follow-up").press("Enter");
+	await openedDialog(page);
+	const followup = page.getByRole("dialog", { name: "Set follow-up" });
+	await followup.getByLabel("Follow-up note").fill("Send samples");
+	const save = button(page, "Save");
+	await save.focus();
+	await page.clock.pauseAt(new Date(Date.now() + 1000));
+	await page.keyboard.down("Space");
+	const confirmation = await showConfirmationBeforePaint(page, release);
+	await expect(save).toBeFocused();
+	// The keyup still activates Save before the confirmation can take focus.
+	await watchCoveredDialog(followup);
+	await page.keyboard.up("Space");
+	await page.clock.resume();
+	await expect(followup).toHaveCount(0);
+	await expect(confirmation.getByRole("button", { name: "Close" })).toBeFocused();
+	expect(await page.locator("body").getAttribute("data-focused-behind")).toBeNull();
+});
+
+test("a confirmation arriving before More gets focus skips the covered sheet and its opener", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.clock.install();
+	const release = await incomingQuestion(page);
+	const more = button(page, "More");
+	await expect(more).toBeVisible();
+	// Both dialogs open before the next frame. The page button is still the active element.
+	await page.clock.pauseAt(new Date(Date.now() + 1000));
+	await more.press("Enter");
+	const dialogs = page.getByRole("dialog");
+	await expect(dialogs).toHaveCount(1);
+	const sheet = dialogs.first();
+	await watchCoveredDialog(sheet);
+	const confirmation = await showConfirmationBeforePaint(page, release);
+	await expect(more).toBeFocused();
+	await page.clock.resume();
+	await expect(confirmation.getByRole("button", { name: "Close" })).toBeFocused();
+	expect(await page.locator("body").getAttribute("data-focused-behind")).toBeNull();
+
+	await press(page, "Escape");
+	await expect(dialogs).toHaveCount(1);
+	await expect(more).not.toBeFocused();
+	await press(page, "Tab");
+	await expect(sheet.getByRole("button", { name: "Close" })).toBeFocused();
+	await press(page, "Escape");
+	await expect(more).toBeFocused();
+});
+
+test("Filters skips a hidden Close button on entry and when wrapping Tab", async ({
+	page,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/people");
+	// Model a compact sheet that hides its header action but keeps the same markup.
+	await page.addStyleTag({ content: 'dialog button[aria-label="Close"] { display: none }' });
+	await button(page, "Filters").press("Enter");
+	const sheet = page.getByRole("dialog");
+	const first = sheet.getByRole("combobox", { name: "Sort" });
+	await expect(first).toBeFocused();
+	await press(page, "Shift+Tab");
+	await expect(button(page, "Apply filters")).toBeFocused();
+	await press(page, "Tab");
+	await expect(first).toBeFocused();
+});
+
 test("applying an outline saves the rotation and returns focus to Adjust outline", async ({
 	page,
 	installation,
@@ -137,6 +241,28 @@ async function closeOutlineOffline(page: Page) {
 	await expect(dialog).toHaveCount(0);
 	return opener;
 }
+
+test("Back from the skip link cancels the offline outline focus return", async ({
+	page,
+	context,
+	installation,
+}) => {
+	const id = await draftCard(installation);
+	await setUiLanguage(page, "en");
+	const path = `/cards/${id}`;
+	await page.goto(path);
+	await page.getByRole("link", { name: "Skip to main content" }).press("Enter");
+	await expect(page).toHaveURL(`${path}#main-content`);
+	const opener = await closeOutlineOffline(page);
+	// Same document and same button, with no intervening click or dialog.
+	await page.goBack();
+	await expect(page).toHaveURL(path);
+	await expect(opener).toBeDisabled();
+	expect((await focused(page)).isBody).toBe(true);
+	await context.setOffline(false);
+	await expect(opener).toBeEnabled();
+	expect((await focused(page)).isBody).toBe(true);
+});
 
 test("a disabled outline opener regains focus when enabled unless focus has moved", async ({
 	page,
@@ -182,6 +308,33 @@ test("reconnecting leaves focus alone after moving away from a disabled outline 
 		await settle(page);
 		expect((await focused(page)).isBody).toBe(true);
 	}
+});
+
+test("a Review answer disabled with its question regains focus when the connection returns", async ({
+	page,
+	context,
+	installation: { api },
+}) => {
+	const contacts = [contact("email", "pair@example.test")];
+	for (const latin of ["Ana", "Beth"]) await addPerson(api, person({ latin }, { contacts }));
+	expect((await api.post("/api/people/duplicates/scan")).status()).toBe(202);
+	await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);
+	await setUiLanguage(page, "en");
+	await page.goto("/review?kind=duplicate_person");
+	const opener = button(page, "Different people");
+	await expect(opener).toBeEnabled();
+	await opener.press("Enter");
+	await openedDialog(page);
+	await context.setOffline(true);
+	await expect(opener).toBeDisabled();
+	// The question's fieldset disables the button, which has no attribute of its own.
+	expect(await opener.evaluate((node) => node.hasAttribute("disabled"))).toBe(false);
+	await press(page, "Escape");
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	expect((await focused(page)).isBody).toBe(true);
+	await context.setOffline(false);
+	await expect(opener).toBeEnabled();
+	await expect(opener).toBeFocused();
 });
 
 test("the More actions menu works with arrow keys and Escape", async ({
@@ -280,6 +433,8 @@ test("focus is kept somewhere useful after a Review question is answered", async
 	expect((await api.post("/api/people/duplicates/scan")).status()).toBe(202);
 	await expect.poll(async () => (await dashboard(api)).review.total).toBe(1);
 	await page.goto("/review");
+	// The pair is disabled until both contacts load, and a disabled button cannot take focus.
+	await expect(button(page, "不是同一人")).toBeEnabled();
 	await button(page, "不是同一人").focus();
 	await press(page, "Enter");
 	const dialog = await openedDialog(page);
@@ -354,6 +509,34 @@ test("a hidden Filters sheet allows passphrase retry after session expiry", asyn
 	await button(page, "Sign in").press("Enter");
 	await expect(field).toHaveAttribute("aria-invalid", "true");
 	await expect(field).toBeFocused();
+});
+
+test("after signing in again, Escape on the Filters sheet returns focus to Filters", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	const other = await context.newPage();
+	await other.goto("/people/new");
+	await other.getByLabel("暱稱").fill("Draft");
+	await setUiLanguage(page, "en");
+	await page.goto("/people");
+	await button(page, "Filters").press("Enter");
+	await openedDialog(page);
+	await context.clearCookies();
+	await button(other, "儲存").press("Enter");
+	await expect(page).toHaveURL(/login/);
+	await page
+		.getByRole("main")
+		.getByLabel(/^Passphrase/)
+		.fill(PASSPHRASE);
+	await button(page, "Sign in").press("Enter");
+	await expect(page).toHaveURL("/people");
+	// The sheet stays open across the sign-in and keeps the button that opened it.
+	await openedDialog(page);
+	await press(page, "Escape");
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(button(page, "Filters")).toBeFocused();
 });
 
 test("focus stays on a control after Next in card capture", async ({

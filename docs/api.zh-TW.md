@@ -187,6 +187,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。
 - [預覽](../src/shared/confirm.ts)傳 `{draft, personId, isSelf, autoLink}`。將 `autoLink` 設為 `true` 可依組織比對身分。請檢查預計套用的 `edit`、`changes` 和 `questions`。
 - `confirm` 傳預覽回傳的 `draft`、`personId` 和 `baseUpdatedAt`，另加 `isSelf`、`relationship` 和 `faceIds`（限這張名片相關照片中的人臉，最多 50 個）。
+- 若確認名片時加入的標籤會讓聯絡人的標籤超過 200 個，`confirm` 會回傳 409 `conflict`，原因為 `tag_limit`，名片仍未確認。
 - 新增聯絡人時，`personId` 與 `baseUpdatedAt` 填 null。既有聯絡人的時間戳記不可為 null（填 null 回傳 400，過期回傳 409）。
 - 確認後回傳 `cardId`、`personId`、`created`、`identityIds` 和 `reviewItemIds`。再次確認會收到 409，內含 `details.personId`。
 - `detach` 傳 `{removeAdded}`（布林值），回傳 `personId` 和 `personRemoved`。只有已確認的名片可解除連結，否則回傳 409。
@@ -265,6 +266,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - POST（201）及 PUT 傳 `name`（去除頭尾空白後 1–60 個字元）及 `category`（industry、function、region、expertise、relationship 或 custom）。PUT 還須傳 `base`。同分類中名稱重複時回傳 409 及 `details.tagId`。
 - 合併傳 `{mergedId}`，回傳保留的標籤。刪除標籤不需本文（204）。
 - `bulk` 傳 `personIds`（1–500 個）、`tag:{name,category}` 和 `action`（`add` 或 `remove`）。回應含 `tag` 和受影響的 ID 清單 `changed`。指定已被合併的聯絡人會回傳 409。
+- 加入標籤時，只要有一位聯絡人的標籤會超過 200 個，整筆請求就會失敗並回傳 409 `conflict`。`error.details` 包含 `reason: "tag_limit"`、`limit`（200）和 `atLimit`（會超過上限的聯絡人人數，每人只算一次）。已經有該標籤的聯絡人不計入。達到上限後仍可移除標籤。
 - POST `suggestions` 傳 `{personIds}`（1–200 個），回傳 `queued`、`alreadyQueued` 和 `skipped`（200）。未設定 AI 時回傳 409 `not_configured`。
 - GET `suggestions` 回傳 `waiting` 和 `failedCount`（最近一次請求失敗的使用中聯絡人數）。`failed` 依請求時間由新到舊列出最多 50 筆這類錯誤。DELETE `suggestions/failed` 不需本文，回傳 `cleared`。
 
@@ -287,6 +289,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 重複聯絡人配對的 `merge` 須傳 `keepPersonId`，新合併會回傳 `keptId`、`mergedId` 和 `item.mergeId`。`different` 和 `dismiss` 都會保留兩筆獨立紀錄。
 - `field_uncertain` 用 `checked`。`face_match` 用 `assign_face` 搭配 `personId`，或用 `reject_face` 排除所有候選人。
 - `tag_suggestion` 用 `accept_tags` 搭配 `tags`（限建議的 `{name, category}`，最多 50 組）。`title_history` 用同名動作，另傳 `decision`（`card_is_newer`、`card_is_older` 或 `keep_all`）。
+- 若 `accept_tags` 會讓標籤超過 200 個，伺服器會回傳 409 `conflict`，原因為 `tag_limit`。這次不會加入任何標籤，問題仍待確認。
 - Google 問題以類型名稱作為 `action`。`google_conflict` 須傳 `etag`、`hash` 和 `decision`（`send_mine`、`keep_google`、`take_google` 或 `later`）。
 - `google_merged` 須傳 `hash` 和 `decision`（`delete`、`keep` 或 `later`）。
 
@@ -346,6 +349,10 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 以 `ids` 匯出時，會依列出的順序匯出這些人；其他篩選條件只有 `status` 和 `self` 仍會套用。
 沒有對應到可匯出聯絡人的 ID（不存在、已刪除、已合併到其他聯絡人、格式錯誤，或被 `status`、`self` 排除）
 會直接略過而不回傳錯誤，因此檔案中的人數可能比列出的少。沒有符合的聯絡人時，vCard 為空檔，CSV 只含欄名，JSON 的 `people` 為空陣列。伺服器不會改成匯出所有人。
+
+四種格式的 GET 和 POST 請求只要指定 `ids`，回應標頭 `X-Export-Left-Out` 就會提供未匯出的 ID 數量。
+相同 ID 只算一次，全部符合時為 `0`。未指定 `ids` 時不含此標頭。若實際匯出人數與串流開始前計算的符合人數不同，
+下載會失敗。請重新送出請求，取得最新的檔案和人數。
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|

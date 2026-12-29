@@ -9,6 +9,7 @@ import {
 import { runDuplicateScan } from "../../../test/helpers/duplicate-scan.ts";
 import { embedding, insertFace, insertPhoto } from "../../../test/helpers/faces.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
+import { personWithTags } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import type { ConfirmRequest } from "../../shared/confirm.ts";
 import type { CardDraft } from "../../shared/extraction.ts";
@@ -25,6 +26,7 @@ import { mergePeople } from "./merge.ts";
 import { savePerson } from "./people.ts";
 import { loadPersonDetails, snapshotPersonEdit } from "./people-read.ts";
 import { listReviewItems, openReviewItem } from "./review.ts";
+import { tagRow } from "./tags.ts";
 
 function request(cardDraft: CardDraft, extra: Partial<ConfirmRequest> = {}): ConfirmRequest {
 	return {
@@ -82,6 +84,47 @@ describe("confirming a card", () => {
 		tick();
 		return result;
 	}
+
+	it("refuses a direct card confirmation that would add a 201st tag", async () => {
+		const edit = personWithTags("Ana", 200);
+		const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const cardId = await newCard();
+		const next = draft(edit.name, [], { tags: [{ name: "Optics", category: "industry" }] });
+		const input = request(next, { personId: saved.id, baseUpdatedAt: saved.updatedAt });
+		await expect(confirmCard(ctx, cardId, input, "owner")).rejects.toMatchObject({
+			code: "conflict",
+			details: { reason: "tag_limit", limit: 200, atLimit: 1 },
+		});
+		expect(await detail(saved.id)).toEqual(saved);
+		expect((await getCardDetail(ctx.db, cardId)).person).toBeNull();
+		expect(
+			await ctx.db.selectFrom("tag").select("id").where("name", "=", "Optics").execute(),
+		).toEqual([]);
+	});
+
+	it("confirms a card for an older contact above 200 tags when it adds none", async () => {
+		const edit = personWithTags("Ana", 200);
+		const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		// A record saved before the limit applied to every path, as a restore keeps it.
+		const at = new Date(clock).toISOString();
+		const extra = tagRow(at, { name: "Group 201", category: "custom" });
+		await ctx.db.insertInto("tag").values(extra).execute();
+		await ctx.db
+			.insertInto("person_tag")
+			.values({ person_id: saved.id, tag_id: extra.id, source: "user", created_at: at })
+			.execute();
+		const before = await detail(saved.id);
+		expect(before.tags).toHaveLength(201);
+		tick();
+		const cardId = await newCard();
+		const next = draft(edit.name, [], { tags: [{ name: "Group 7", category: "custom" }] });
+		const input = request(next, { personId: saved.id, baseUpdatedAt: before.updatedAt });
+		const { personId } = await confirmCard(ctx, cardId, input, "owner");
+		expect(personId).toBe(saved.id);
+		expect((await detail(saved.id)).tags.map((tag) => tag.id).sort()).toEqual(
+			before.tags.map((tag) => tag.id).sort(),
+		);
+	});
 
 	it("creates a person with every role, title and script the card shows", async () => {
 		const { cardId, personId, created, identityIds } = await confirmFirst();

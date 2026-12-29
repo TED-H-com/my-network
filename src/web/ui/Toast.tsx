@@ -10,7 +10,7 @@ import {
 	useState,
 } from "react";
 import { type TranslateFn, toHtmlLang, useLanguage, useT } from "../i18n/index.tsx";
-import { pageHeading } from "./focus.ts";
+import { hasOpenDialog, pageHeading, subscribeDialogs } from "./focus.ts";
 import { cx } from "./helpers.tsx";
 
 export type ToastVariant = "info" | "success" | "error";
@@ -33,6 +33,7 @@ export interface ToastInput {
 }
 
 export interface ToastProps {
+	readonly onArrival?: (row: HTMLDivElement) => void;
 	readonly count?: number | undefined;
 	readonly lang?: string | undefined;
 	readonly durationMs?: number | undefined;
@@ -51,7 +52,12 @@ const VARIANT_STYLES: Readonly<
 	error: { border: "border-danger-200", iconColor: "text-danger-600" },
 };
 
+function reveal(row: HTMLDivElement) {
+	row.scrollIntoView({ block: "nearest" });
+}
+
 export function Toast({
+	onArrival = reveal,
 	count = 1,
 	lang,
 	id,
@@ -69,8 +75,8 @@ export function Toast({
 		// Reveal arrivals without moving focus or resetting the scroll position on sign-in.
 		if (shownCount.current === count) return;
 		shownCount.current = count;
-		root.current?.scrollIntoView({ block: "nearest" });
-	}, [count]);
+		if (root.current) onArrival(root.current);
+	}, [count, onArrival]);
 
 	const [visible, setVisible] = useState(false);
 	const [hovered, setHovered] = useState(false);
@@ -78,12 +84,8 @@ export function Toast({
 	useLayoutEffect(() => {
 		const row = root.current;
 		if (!row || durationMs <= 0) return;
-		// Activity can hide the owner without delivering blur or pointerleave.
-		setHovered(row.matches(":hover"));
-		setFocused(row.contains(document.activeElement));
-		setVisible(false);
 		let inView = false;
-		const update = () => setVisible(inView && !document.hidden);
+		const update = () => setVisible(inView && !document.hidden && !hasOpenDialog());
 		// Ignore subpixel rounding at the edge of the scrollable stack.
 		const threshold = 0.99;
 		const observer = new IntersectionObserver(
@@ -93,9 +95,22 @@ export function Toast({
 			},
 			{ threshold },
 		);
-		observer.observe(row);
+		// A sheet can cover an intersecting row. Get a fresh measurement after the last
+		// dialog closes, including when Activity reconnects without a blur or pointerleave.
+		const checkVisibility = () => {
+			observer.disconnect();
+			inView = false;
+			setVisible(false);
+			if (hasOpenDialog()) return;
+			setHovered(row.matches(":hover"));
+			setFocused(row.contains(document.activeElement));
+			observer.observe(row);
+		};
+		checkVisibility();
+		const unsubscribe = subscribeDialogs(checkVisibility);
 		document.addEventListener("visibilitychange", update);
 		return () => {
+			unsubscribe();
 			observer.disconnect();
 			document.removeEventListener("visibilitychange", update);
 		};
@@ -238,6 +253,23 @@ export function ToastProvider({ children }: ToastProviderProps) {
 	const { language } = useLanguage();
 	const [toasts, setToasts] = useState<readonly StoredToast[]>([]);
 	const counterRef = useRef(0);
+	const pending = useRef<HTMLDivElement | null>(null);
+
+	// Insert arrivals into the live region immediately. Only the latest reveal needs
+	// to wait, and only until both the pointer and keyboard have left the stack.
+	const onArrival = useCallback((row: HTMLDivElement) => {
+		pending.current = null;
+		if (row.parentElement?.matches(":hover, :focus-within")) {
+			pending.current = row;
+			return;
+		}
+		reveal(row);
+	}, []);
+
+	function revealPending() {
+		const row = pending.current;
+		if (row?.isConnected) onArrival(row);
+	}
 
 	const dismissToast = useCallback((id: string) => {
 		setToasts((prev) => prev.filter((item) => item.id !== id));
@@ -284,6 +316,10 @@ export function ToastProvider({ children }: ToastProviderProps) {
 		<ToastContext.Provider value={controller}>
 			{children}
 			<section
+				onPointerLeave={revealPending}
+				onBlur={(event) => {
+					if (!event.currentTarget.contains(event.relatedTarget)) revealPending();
+				}}
 				data-print-hide
 				aria-label={t("common.notifications")}
 				aria-live="polite"
@@ -297,6 +333,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
 				{toasts.map((item) => (
 					<Toast
 						key={item.key}
+						onArrival={onArrival}
 						lang={item.lang}
 						count={item.count}
 						id={item.id}

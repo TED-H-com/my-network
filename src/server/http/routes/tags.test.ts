@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
-import { identity, person } from "../../../../test/helpers/people.ts";
+import { identity, person, personWithTags } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import { MOCK_API_KEY } from "../../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../../tools/mock-upstream/testkit.ts";
@@ -152,6 +152,25 @@ describe("tags over HTTP", () => {
 		expect((await bulk("add")).changed).toEqual([]);
 		expect((await bulk("remove")).changed.sort()).toEqual([...personIds].sort());
 		expect(await list()).toContainEqual({ ...added.tag, personCount: 0 });
+	});
+
+	it("returns a 409 tag_limit conflict without contact data or events", async () => {
+		const { ctx } = runtime;
+		const edit = personWithTags("Ana", 200);
+		const { id } = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const events: ServerEvent[] = [];
+		const unsubscribe = ctx.events.subscribe((event) => events.push(event));
+		const response = await send("/bulk", { personIds: [id], tag, action: "add" });
+		unsubscribe();
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({
+			error: {
+				code: "conflict",
+				message: "Each person can have up to 200 tags.",
+				details: { reason: "tag_limit", limit: 200, atLimit: 1 },
+			},
+		});
+		expect(events).toEqual([]);
 	});
 
 	it("refuses an over-quota batch and reports exhausted quota for already queued tags", async () => {

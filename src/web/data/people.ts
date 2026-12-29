@@ -133,8 +133,15 @@ export const peopleApi = {
 
 export const exportFiles = ["contacts.vcf", "contacts.csv", "contacts.json", "google.csv"] as const;
 
-export async function exportSelected(file: (typeof exportFiles)[number], ids: string[]) {
-	const body = api.exportQuerySchema.pick({ ids: true }).required().parse({ ids });
+export async function exportSelected(
+	file: (typeof exportFiles)[number],
+	ids: string[],
+	{ status, self }: Pick<api.PeopleQuery, "status" | "self">,
+) {
+	const body = api.exportBodySchema
+		.pick({ ids: true, status: true, self: true })
+		.required()
+		.parse({ ids, status, self });
 	const response = await requestResponse(`/api/export/${file}`, jsonBody("POST", body));
 	const url = URL.createObjectURL(await response.blob());
 	const link = document.createElement("a");
@@ -146,6 +153,8 @@ export async function exportSelected(file: (typeof exportFiles)[number], ids: st
 	} finally {
 		setTimeout(() => URL.revokeObjectURL(url), 30000);
 	}
+	const leftOut = Number(response.headers.get("X-Export-Left-Out"));
+	return Number.isInteger(leftOut) && leftOut > 0 && leftOut <= ids.length ? leftOut : 0;
 }
 
 export function digitalUrls(

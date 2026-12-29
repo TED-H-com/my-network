@@ -3,7 +3,7 @@ import { useState } from "react";
 import { AppError } from "../../src/shared/errors.ts";
 import type { UiLanguage } from "../../src/shared/vocab.ts";
 import { Tabs } from "../../src/web/ui/Tabs.tsx";
-import { copy as c, captions, type Translate } from "./copy.ts";
+import { copy as c, captions, repo, type Translate } from "./copy.ts";
 import manifest from "./data/screens.json";
 import { type Screen, screens } from "./data/screens.ts";
 
@@ -62,6 +62,15 @@ export function Gallery(props: Locale) {
 			<div className="wrap">
 				<h2>{t(c.gallery)}</h2>
 				<p className="intro">{t(c.fiction)}</p>
+				<ul className="mb-5 flex flex-wrap gap-x-5 gap-y-2 text-sm">
+					{c.galleryGuides.map(([label, path]) => (
+						<li key={path.en}>
+							<a className="text-brand-700 underline" href={`${repo}/blob/main/${t(path)}`}>
+								{t(label)}
+							</a>
+						</li>
+					))}
+				</ul>
 				<Tabs
 					value={active}
 					onChange={setActive}

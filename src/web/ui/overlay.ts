@@ -34,6 +34,7 @@ subscribeDialogs(() => {
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
 	const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+	// A responsive layout can hide the first or last Tab stop without disabling it.
 	return nodes.filter(
 		(node) => node.tabIndex >= 0 && !node.matches(":disabled") && isVisible(node),
 	);
@@ -70,10 +71,17 @@ function isVisible(node: HTMLElement) {
 	);
 }
 
+// A dialog that takes the place of a closing one, for example a confirmation
+// that replaces a tag picker or the More sheet, returns focus to its opener.
+const inheritedOpeners = new WeakMap<HTMLElement, HTMLElement>();
+
 function restoreFocus(opener: HTMLElement) {
 	if (document.activeElement !== document.body || !isVisible(opener)) return;
 	const parent = topDialog();
-	if (parent && !parent.panel.contains(opener)) return;
+	if (parent && !parent.panel.contains(opener)) {
+		inheritedOpeners.set(parent.panel, opener);
+		return;
+	}
 	if (!opener.matches(":disabled")) {
 		opener.focus();
 		return;
@@ -107,10 +115,22 @@ function restoreFocus(opener: HTMLElement) {
 		window.addEventListener(event, cancel, { signal });
 	}
 	observer.observe(opener, { attributeFilter: ["disabled"] });
-	// Watch the path to the opener for removal, even if it is reinserted in the same turn.
+	// Watch the path to the opener for removal, even if it is reinserted in the same turn,
+	// and for a fieldset that disables it.
 	for (let ancestor = opener.parentElement; ancestor; ancestor = ancestor.parentElement) {
-		observer.observe(ancestor, { childList: true });
+		observer.observe(ancestor, { childList: true, attributeFilter: ["disabled"] });
 	}
+}
+
+function usableOpener(active: Element | null, panel: HTMLElement) {
+	if (!(active instanceof HTMLElement) || active === document.body) return null;
+	return isVisible(active) && !panel.contains(active) ? active : null;
+}
+
+function returnTarget(opener: HTMLElement | null, panel: HTMLElement) {
+	const inherited = inheritedOpeners.get(panel);
+	inheritedOpeners.delete(panel);
+	return opener ?? inherited;
 }
 
 /** Keep the same opener and scroll lock for the whole time a Dialog or Sheet is open. */
@@ -121,6 +141,11 @@ export function useModalOverlay(
 	onCloseRef: RefObject<() => void>,
 ) {
 	const dismissibleRef = useRef(dismissible);
+	// Activity and StrictMode reconnect an open dialog. It keeps its first opener.
+	const openerRef = useRef<HTMLElement | null>(null);
+	useLayoutEffect(() => {
+		if (!open) openerRef.current = null;
+	}, [open]);
 	useLayoutEffect(() => {
 		dismissibleRef.current = dismissible;
 		// Saving can disable every control, including the one that had focus.
@@ -132,7 +157,8 @@ export function useModalOverlay(
 	useLayoutEffect(() => {
 		const panel = panelRef.current;
 		if (!open || !panel) return;
-		const opener = document.activeElement;
+		openerRef.current ??= usableOpener(document.activeElement, panel);
+		const opener = openerRef.current;
 		const unregister = registerDialog({
 			panel,
 			escape(event) {
@@ -150,10 +176,15 @@ export function useModalOverlay(
 
 		return () => {
 			cancelAnimationFrame(frame);
+			// A covered dialog must not reclaim focus if both panels unmount before the microtask.
 			const wasTop = topDialog()?.panel === panel;
 			unregister();
 			// Wait for React to remove the old panel and focus any new destination.
-			if (wasTop && opener instanceof HTMLElement) queueMicrotask(() => restoreFocus(opener));
+			if (!wasTop) return;
+			queueMicrotask(() => {
+				const target = returnTarget(opener, panel);
+				if (target) restoreFocus(target);
+			});
 		};
 	}, [open, panelRef, onCloseRef]);
 }
