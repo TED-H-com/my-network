@@ -1,5 +1,11 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
-import { hasOpenDialog, registerDialog, subscribeDialogs, topDialog } from "./focus.ts";
+import {
+	hasOpenDialog,
+	pageHeading,
+	registerDialog,
+	subscribeDialogs,
+	topDialog,
+} from "./focus.ts";
 
 const FOCUSABLE_SELECTOR = [
 	"a[href]",
@@ -103,18 +109,31 @@ function isVisible(node: HTMLElement) {
 // that replaces a tag picker or the More sheet, returns focus to its opener.
 const inheritedOpeners = new WeakMap<HTMLElement, HTMLElement>();
 
-function restoreFocus(opener: HTMLElement) {
-	if (document.activeElement !== document.body || !isVisible(opener)) return;
-	const parent = topDialog();
-	if (parent && !parent.panel.contains(opener)) {
-		inheritedOpeners.set(parent.panel, opener);
-		return;
-	}
-	if (!opener.matches(":disabled")) {
-		opener.focus();
-		return;
-	}
+function focusPanel(panel: HTMLElement) {
+	(getFocusableElements(panel)[0] ?? panel).focus();
+}
 
+function restoreFocus(opener: HTMLElement | undefined, covered: HTMLDialogElement | undefined) {
+	if (document.activeElement !== document.body) return;
+	const panel = topDialog()?.panel;
+	if (opener && isVisible(opener)) {
+		if (panel && !panel.contains(opener)) {
+			// Only a replacement inherits. A panel we just uncovered keeps its own opener.
+			if (panel !== covered) inheritedOpeners.set(panel, opener);
+		} else if (opener.matches(":disabled")) {
+			waitForOpener(opener);
+			return;
+		} else {
+			opener.focus();
+		}
+	}
+	// A visible opener can still reject focus (for example in an inert subtree).
+	if (document.activeElement !== document.body) return;
+	if (panel) focusPanel(panel);
+	else pageHeading()?.focus();
+}
+
+function waitForOpener(opener: HTMLElement) {
 	// React can enable the opener after the dialog closes. Once focus or the screen
 	// changes, returning to body must never revive that earlier request.
 	const controller = new AbortController();
@@ -199,7 +218,7 @@ export function useModalOverlay(
 
 		const frame = requestAnimationFrame(() => {
 			if (topDialog()?.panel !== panel) return;
-			(getFocusableElements(panel)[0] ?? panel).focus();
+			focusPanel(panel);
 		});
 
 		return () => {
@@ -209,10 +228,8 @@ export function useModalOverlay(
 			unregister();
 			// Wait for React to remove the old panel and focus any new destination.
 			if (!wasTop) return;
-			queueMicrotask(() => {
-				const target = returnTarget(opener, panel);
-				if (target) restoreFocus(target);
-			});
+			const covered = topDialog()?.panel;
+			queueMicrotask(() => restoreFocus(returnTarget(opener, panel), covered));
 		};
 	}, [open, panelRef, onCloseRef]);
 }

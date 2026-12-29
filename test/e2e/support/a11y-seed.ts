@@ -47,10 +47,12 @@ export async function draftCard({ api, mock }: Installation, local = "測試草�
 	});
 	expect(upload.ok(), await upload.text()).toBe(true);
 	const { id } = cardSummarySchema.parse(await upload.json());
+	// The reading is a background job. On a busy machine it can outlast the default wait.
 	await expect
 		.poll(
 			async () =>
 				cardDetailSchema.parse(await (await api.get(`/api/cards/${id}`)).json()).extractionStatus,
+			{ timeout: 30_000 },
 		)
 		.toBe("done");
 	return id;
@@ -158,4 +160,28 @@ export async function settle(page: Page): Promise<void> {
 			.catch(() => undefined);
 	}
 	await page.waitForTimeout(250);
+}
+
+/** Leave one capture paused for the owner to retry or discard. */
+export async function pausedUpload(page: Page, en: boolean) {
+	await page.route(
+		"**/api/cards",
+		(route) =>
+			route.fulfill({
+				status: 415,
+				json: { error: { code: "unsupported_media", message: "Image rejected" } },
+			}),
+		{ times: 1 },
+	);
+	await page.goto("/capture");
+	await page.locator("input[capture]").setInputFiles({
+		name: "retry.jpg",
+		mimeType: "image/jpeg",
+		buffer: await renderTestCard(),
+	});
+	for (const name of en ? ["Next", "Skip", "Skip", "Save"] : ["下一步", "略過", "略過", "儲存"])
+		await page.getByRole("button", { name, exact: true }).press("Enter");
+	const retry = page.getByRole("button", { name: en ? "Retry" : "重試", exact: true });
+	await expect(retry).toBeVisible();
+	return retry;
 }
