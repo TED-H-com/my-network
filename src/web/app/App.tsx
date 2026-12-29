@@ -100,7 +100,6 @@ function NotFoundPage() {
 }
 
 function SwUpdateToastBridge() {
-	const t = useT();
 	const { showToast } = useToast();
 
 	useEffect(() => {
@@ -109,14 +108,14 @@ function SwUpdateToastBridge() {
 				id: "sw-update-available",
 				variant: "info",
 				durationMs: 0,
-				message: t("app.updateAvailable"),
+				message: (t) => t("app.updateAvailable"),
 				action: {
-					label: t("app.reload"),
+					label: (t) => t("app.reload"),
 					onClick: applyUpdate,
 				},
 			});
 		});
-	}, [showToast, t]);
+	}, [showToast]);
 
 	return null;
 }

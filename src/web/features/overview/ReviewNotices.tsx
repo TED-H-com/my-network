@@ -56,10 +56,10 @@ function KeptCorrection({
 	async function copy() {
 		try {
 			await navigator.clipboard.writeText(draft.value);
-			toast.success(t("admin.copied"));
+			toast.success((translate) => translate("admin.copied"));
 		} catch {
 			if (text.current) window.getSelection()?.selectAllChildren(text.current);
-			toast.info(t("admin.manualCopy"));
+			toast.info((translate) => translate("admin.manualCopy"));
 		}
 	}
 	return (

@@ -753,8 +753,9 @@ The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and 
   names, the navigation labels and the sign-in and first-run pages, with a narrow and a wide fallback font (Noto Sans
   and DejaVu Sans).
 - Status messages go into live regions that are on the page before the message arrives: notices, the upload queue and
-  refused uploads, capture results, the offline banner and AI connection tests. Notices pause while hovered or focused.
-  An error notice with a recovery link or an action stays until you close it.
+  refused uploads, capture results, the offline banner and AI connection tests. Timed notices count down only while in view
+  and pause while hovered or focused. Repeated upload deletion notices show a single count. An error notice with a
+  recovery link or an action stays until you close it.
 - Names match what you see, including the Review count in the navigation and both sides of a two-sided card. The page
   language and each language name carry the right `lang`, and every page has its own title. Form errors are tied to
   their fields, and the chosen AI model is announced in its list.
