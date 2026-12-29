@@ -34,6 +34,8 @@ const changed = {
 const readsReview = readsTable("review_item");
 const reading = (value: string) =>
 	new Hold((node) => readsReview(node) && JSON.stringify(node).includes(value));
+// The mover's own read: open questions of the merged contact, or ones that name them in a payload.
+const moving = (mergedId: string) => reading(`%\\"${mergedId}\\"%`);
 const paused = (ctx: AppContext, hold: Hold) => ({ ...ctx, db: ctx.db.withPlugin(hold) });
 
 async function setup(...titles: string[]) {
@@ -442,7 +444,7 @@ describe.runIf(TEST_DIALECT === "postgres")(
 				await outsideDismissal(
 					ctx,
 					id,
-					reading(operation === "move" ? "face_match" : id),
+					operation === "move" ? moving(ana.id) : reading(id),
 					operation === "move" ? merge : undo,
 				);
 			},
@@ -462,7 +464,7 @@ describe.runIf(TEST_DIALECT === "postgres")(
 				},
 			});
 			expect.assert(id);
-			await outsideDismissal(ctx, id, reading("face_match"), (context) =>
+			await outsideDismissal(ctx, id, moving(ana.id), (context) =>
 				answerReviewItem(context, id, { action: "merge", keepPersonId: ben.id }, actor),
 			);
 		});
