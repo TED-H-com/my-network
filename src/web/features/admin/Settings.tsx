@@ -31,6 +31,7 @@ import { admin } from "../../data/admin.ts";
 import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { languageOptions, toHtmlLang, useLanguage, useT } from "../../i18n/index.tsx";
+import { hasOpenDialog } from "../../ui/focus.ts";
 import {
 	Avatar,
 	Badge,
@@ -803,6 +804,7 @@ export default function Settings() {
 	useLayoutEffect(() => {
 		const previous = previousSection.current;
 		previousSection.current = active;
+		if (hasOpenDialog()) return;
 		if (usage) document.getElementById("usage")?.scrollIntoView();
 		else if (desktop && active) document.getElementById(active)?.scrollIntoView();
 		else if (!desktop && previous && !active) {
@@ -827,7 +829,7 @@ export default function Settings() {
 								title={<span className="whitespace-normal">{t(`admin.${key}`)}</span>}
 								href={`/settings?section=${key}`}
 								onClick={() => {
-									if (!desktop) return;
+									if (!desktop || hasOpenDialog()) return;
 									const panel = document.getElementById(key);
 									panel?.scrollIntoView();
 									panel?.querySelector("h2")?.focus({ preventScroll: true });

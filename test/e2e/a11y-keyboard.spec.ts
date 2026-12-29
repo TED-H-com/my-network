@@ -286,6 +286,29 @@ test("a Settings section link moves keyboard focus to that section", async ({
 	}
 });
 
+test("Settings Back and Forward keep focus inside More", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto("/settings");
+	const link = page.getByRole("link", { name: "API 權杖" });
+	const heading = page.getByRole("heading", { name: "API 權杖" });
+	await link.press("Enter");
+	await expect(heading).toBeFocused();
+	const more = page.getByRole("navigation").getByRole("button", { name: /^更多/ });
+	await more.press("Enter");
+	const sheet = await openedDialog(page);
+	await page.goBack();
+	await expect(link).toBeVisible();
+	expect.soft(await sheet.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+	await page.goForward();
+	await expect(heading).toBeVisible();
+	expect(await sheet.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+	await press(page, "Escape");
+	await expect(more).toBeFocused();
+});
+
 test("focus is not dropped when an API token is created and hidden again", async ({
 	page,
 	installation: _installation,
@@ -507,6 +530,90 @@ test("Contacts search keeps the caret on submit and accepts typing immediately a
 	await expect(page).toHaveURL("/people");
 	await expect(search).toBeFocused();
 	await expect(search).toHaveValue("rose");
+});
+
+test("Contacts search from a selected contact keeps the caret for that submission only", async ({
+	page,
+	installation: { api },
+}) => {
+	const entry = await addPerson(api, person({ latin: "Alice" }));
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto(`/people/${entry.id}`);
+	const search = page.getByRole("searchbox");
+	await search.fill("Ali");
+	await search.press("ArrowLeft");
+	await press(page, "Enter");
+	await expect(page).toHaveURL("/people?q=Ali");
+	await expect(search).toBeFocused();
+	await expect(search).toHaveJSProperty("selectionStart", 2);
+	await expect(search).toHaveJSProperty("selectionEnd", 2);
+	await page.keyboard.type("l");
+	await expect(search).toHaveValue("Alli");
+	await page.goBack();
+	await expect(page).toHaveURL(`/people/${entry.id}`);
+	await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+	await page.goForward();
+	await expect(search).toHaveValue("Ali");
+	await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+	await button(page, "清除搜尋").press("Enter");
+	await expect(page).toHaveURL("/people");
+	await expect(search).toBeFocused();
+});
+
+for (const target of ["Set reminder", "More"] as const) {
+	test(`Contacts search does not reclaim focus from ${target} after resizing`, async ({
+		page,
+		installation: { api },
+	}) => {
+		const entry = await addPerson(api, person({ latin: "Alice" }));
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto(`/people/${entry.id}`);
+		const search = page.getByRole("searchbox");
+		await search.fill("Ali");
+		await page.setViewportSize({ width: 390, height: 844 });
+		await expect(search).toHaveCount(0);
+		if (target === "More") {
+			await page.getByRole("navigation").getByRole("button", { name: /^更多/ }).press("Enter");
+			await openedDialog(page);
+		} else {
+			const reminder = button(page, "設定提醒");
+			await reminder.focus();
+			await expect(reminder).toBeFocused();
+		}
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await expect(search).toBeVisible();
+		await settle(page);
+		if (target === "More") expect((await focused(page)).inDialog).toBe(true);
+		await expect(search).not.toBeFocused();
+	});
+}
+
+test("applying changed filters returns focus to the replacement Filters button", async ({
+	page,
+	installation: _installation,
+}) => {
+	await setUiLanguage(page, "en");
+	await page.goto("/people");
+	const filters = button(page, "Filters");
+	await filters.press("Enter");
+	const sheet = await openedDialog(page);
+	await sheet.getByRole("checkbox", { name: "Archived", exact: true }).check();
+	await button(page, "Apply filters").press("Enter");
+	await expect(page).toHaveURL(/status=archived/);
+	await expect(sheet).toHaveCount(0);
+	await expect(filters).toBeFocused();
+
+	// Move focus within the sheet between navigation and the directory replacement.
+	await filters.press("Enter");
+	await openedDialog(page);
+	await sheet.getByRole("checkbox", { name: "Archived", exact: true }).uncheck();
+	await sheet.getByRole("button", { name: "Close" }).evaluate((close) => {
+		window.addEventListener("pushState", () => close.focus(), { once: true });
+	});
+	await button(page, "Apply filters").press("Enter");
+	await expect(page).toHaveURL("/people");
+	await expect(sheet).toHaveCount(0);
+	await expect(filters).not.toBeFocused();
 });
 
 test("Create my profile has the right heading and document title when navigation focuses it", async ({
