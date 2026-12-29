@@ -44,6 +44,64 @@ test("a dialog opened from a button keeps Tab inside and gives focus back on Esc
 	await expect(opener).toBeFocused();
 });
 
+// Settings supplies the provider for the incoming question. Let a sheet open first.
+async function confirmationOver(page: Page, sheet: "Filters" | "More") {
+	await setUiLanguage(page, "en");
+	let release!: () => void;
+	const wait = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route("**/api/settings", async (route) => {
+		await wait;
+		await route.continue();
+	});
+	await page.goto("/people?ask=designer");
+	await button(page, sheet).press("Enter");
+	const dialogs = await openedDialog(page);
+	if (sheet === "More") {
+		await press(page, "Tab");
+		await expect(dialogs.getByRole("link").first()).toBeFocused();
+	}
+	release();
+	await expect(dialogs).toHaveCount(2);
+	const confirmation = dialogs.last();
+	await expect(confirmation.getByRole("button", { name: "Close" })).toBeFocused();
+	return confirmation;
+}
+
+test("Tab and Shift+Tab stay in the confirmation above Filters", async ({
+	page,
+	installation: _installation,
+}) => {
+	const confirmation = await confirmationOver(page, "Filters");
+	await press(page, "Tab");
+	await expect(confirmation.getByRole("button", { name: "Cancel" })).toBeFocused();
+	await press(page, "Shift+Tab");
+	await expect(confirmation.getByRole("button", { name: "Close" })).toBeFocused();
+	await press(page, "Shift+Tab");
+	await expect(confirmation.getByRole("button", { name: "Confirm" })).toBeFocused();
+});
+
+test("Escape closes one dialog at a time and returns to the focused link in More", async ({
+	page,
+	installation: _installation,
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await confirmationOver(page, "More");
+	const body = page.locator("body");
+	await expect(body).toHaveCSS("overflow", "hidden");
+	await press(page, "Escape");
+	await expect(page).toHaveURL("/people");
+	const sheet = page.getByRole("dialog");
+	await expect(sheet).toHaveCount(1);
+	await expect(sheet.getByRole("link").first()).toBeFocused();
+	await expect(body).toHaveCSS("overflow", "hidden");
+	await press(page, "Escape");
+	await expect(sheet).toHaveCount(0);
+	await expect(button(page, "More")).toBeFocused();
+	await expect(body).not.toHaveCSS("overflow", "hidden");
+});
+
 test("applying an outline saves the rotation and returns focus to Adjust outline", async ({
 	page,
 	installation,
@@ -68,6 +126,18 @@ test("applying an outline saves the rotation and returns focus to Adjust outline
 	await expect(opener).toBeFocused();
 });
 
+async function closeOutlineOffline(page: Page) {
+	const opener = button(page, "Adjust outline");
+	await expect(opener).toBeEnabled();
+	await opener.press("Enter");
+	const dialog = await openedDialog(page);
+	await page.context().setOffline(true);
+	await expect(opener).toBeDisabled();
+	await press(page, "Escape");
+	await expect(dialog).toHaveCount(0);
+	return opener;
+}
+
 test("a disabled outline opener regains focus when enabled unless focus has moved", async ({
 	page,
 	context,
@@ -76,20 +146,41 @@ test("a disabled outline opener regains focus when enabled unless focus has move
 	const id = await draftCard(installation);
 	await setUiLanguage(page, "en");
 	await page.goto(`/cards/${id}`);
-	const opener = button(page, "Adjust outline");
 	const preview = button(page, "Enlarge image");
-	await expect(opener).toBeEnabled();
 	for (const moveFocus of [false, true]) {
-		await opener.press("Enter");
-		const dialog = await openedDialog(page);
-		await context.setOffline(true);
-		await expect(opener).toBeDisabled();
-		await press(page, "Escape");
-		await expect(dialog).toHaveCount(0);
+		const opener = await closeOutlineOffline(page);
 		if (moveFocus) await preview.focus();
 		await context.setOffline(false);
 		await expect(opener).toBeEnabled();
 		await expect(moveFocus ? preview : opener).toBeFocused();
+	}
+});
+
+test("reconnecting leaves focus alone after moving away from a disabled outline opener", async ({
+	page,
+	context,
+	installation,
+}) => {
+	const id = await draftCard(installation);
+	await setUiLanguage(page, "en");
+	await page.goto(`/cards/${id}`);
+	const preview = button(page, "Enlarge image");
+	for (const openPreview of [true, false]) {
+		const opener = await closeOutlineOffline(page);
+		if (openPreview) {
+			await preview.press("Enter");
+			await openedDialog(page);
+			await press(page, "Escape");
+		} else {
+			await preview.focus();
+		}
+		await expect(preview).toBeFocused();
+		await preview.blur();
+		expect((await focused(page)).isBody).toBe(true);
+		await context.setOffline(false);
+		await expect(opener).toBeEnabled();
+		await settle(page);
+		expect((await focused(page)).isBody).toBe(true);
 	}
 });
 
@@ -240,6 +331,29 @@ test("the passphrase field keeps focus after a wrong passphrase", async ({ page,
 	await expect(field).toBeFocused();
 	await expect(field).toHaveAttribute("aria-invalid", "true");
 	await expect(field).toHaveAccessibleDescription("通行密語不正確。");
+});
+
+test("a hidden Filters sheet allows passphrase retry after session expiry", async ({
+	page,
+	context,
+	installation: _installation,
+}) => {
+	const other = await context.newPage();
+	await other.goto("/people/new");
+	await other.getByLabel("暱稱").fill("Draft");
+	await setUiLanguage(page, "en");
+	await page.goto("/people");
+	await button(page, "Filters").press("Enter");
+	await openedDialog(page);
+	await context.clearCookies();
+	await button(other, "儲存").press("Enter");
+	await expect(page).toHaveURL(/login/);
+	await expect(page.locator("dialog[open]")).toBeHidden();
+	const field = page.getByRole("main").getByLabel(/^Passphrase/);
+	await field.fill("mistyped passphrase");
+	await button(page, "Sign in").press("Enter");
+	await expect(field).toHaveAttribute("aria-invalid", "true");
+	await expect(field).toBeFocused();
 });
 
 test("focus stays on a control after Next in card capture", async ({

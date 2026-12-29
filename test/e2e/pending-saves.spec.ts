@@ -321,7 +321,10 @@ test("outline adjustment locks corner and rotation controls while saving", async
 	await expect(page.getByRole("dialog")).toBeFocused();
 	await gate.check(submit, corner, rotate);
 	await expect(page.getByText("順時針 90°")).toBeVisible();
-	await submit.click();
+	await expect(page.getByRole("dialog")).toBeFocused();
+	await page.keyboard.press("Shift+Tab");
+	await expect(submit).toBeFocused();
+	await page.keyboard.press("Enter");
 	await expect(page.getByRole("dialog")).toHaveCount(0);
 	await expect(button(page, "調整外框")).toBeFocused();
 	expect(gate.bodies[1]).toEqual(gate.bodies[0]);

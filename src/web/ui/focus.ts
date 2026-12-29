@@ -1,7 +1,39 @@
 import { useLayoutEffect, useRef } from "react";
 
+interface ActiveDialog {
+	readonly panel: HTMLDialogElement;
+	readonly escape: (event: KeyboardEvent) => void;
+}
+
+const dialogs: ActiveDialog[] = [];
+const listeners = new Set<() => void>();
+
+/** Notify the listener after each active dialog opens or closes, including nested dialogs. */
+export function subscribeDialogs(listener: () => void): () => void {
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+	};
+}
+
+// Activity retains the DOM while hidden, but disconnects the overlay's layout effect.
+export function registerDialog(dialog: ActiveDialog) {
+	dialogs.push(dialog);
+	for (const listener of listeners) listener();
+	return () => {
+		const index = dialogs.indexOf(dialog);
+		if (index < 0) return;
+		dialogs.splice(index, 1);
+		for (const listener of listeners) listener();
+	};
+}
+
+export function topDialog() {
+	return dialogs.at(-1);
+}
+
 export function hasOpenDialog() {
-	return document.querySelector("dialog[open]") !== null;
+	return dialogs.length > 0;
 }
 
 /** The phone and desktop headers share a title, but only one is visible. */

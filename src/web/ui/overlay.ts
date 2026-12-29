@@ -1,5 +1,5 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
-import { hasOpenDialog } from "./focus.ts";
+import { type RefObject, useLayoutEffect, useRef } from "react";
+import { hasOpenDialog, registerDialog, subscribeDialogs, topDialog } from "./focus.ts";
 
 const FOCUSABLE_SELECTOR = [
 	"a[href]",
@@ -10,38 +10,36 @@ const FOCUSABLE_SELECTOR = [
 	"[tabindex]:not([tabindex='-1'])",
 ].join(",");
 
-let activeLocks = 0;
-let savedOverflow = "";
+function handleKeyDown(event: KeyboardEvent) {
+	const dialog = topDialog();
+	if (!dialog) return;
+	if (event.key === "Escape") dialog.escape(event);
+	if (event.key === "Tab") trapFocusOnTab(event, dialog.panel);
+}
 
-/**
- * Reference-counted scroll lock on `document.body` so stacked overlays (e.g. a confirm dialog
- * opened on top of a sheet) release body scrolling only after the last overlay closes.
- */
-function acquireScrollLock(): () => void {
-	if (typeof document === "undefined") return () => {};
-	if (activeLocks === 0) {
+// One keyboard listener and one scroll lock from the first open to the last close.
+let savedOverflow: string | undefined;
+subscribeDialogs(() => {
+	const open = hasOpenDialog();
+	if (open && savedOverflow === undefined) {
 		savedOverflow = document.body.style.overflow;
 		document.body.style.overflow = "hidden";
+		document.addEventListener("keydown", handleKeyDown);
+	} else if (!open && savedOverflow !== undefined) {
+		document.removeEventListener("keydown", handleKeyDown);
+		document.body.style.overflow = savedOverflow;
+		savedOverflow = undefined;
 	}
-	activeLocks += 1;
-	let released = false;
-	return () => {
-		if (released) return;
-		released = true;
-		activeLocks = Math.max(0, activeLocks - 1);
-		if (activeLocks === 0) {
-			document.body.style.overflow = savedOverflow;
-		}
-	};
-}
+});
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
 	const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-	return nodes.filter((node) => !node.hasAttribute("disabled") && node.tabIndex >= 0);
+	return nodes.filter(
+		(node) => node.tabIndex >= 0 && !node.matches(":disabled") && isVisible(node),
+	);
 }
 
 function trapFocusOnTab(event: KeyboardEvent, container: HTMLElement): void {
-	if (event.key !== "Tab") return;
 	const focusable = getFocusableElements(container);
 	if (focusable.length === 0) {
 		event.preventDefault();
@@ -53,30 +51,66 @@ function trapFocusOnTab(event: KeyboardEvent, container: HTMLElement): void {
 	if (first === undefined || last === undefined) return;
 
 	const active = document.activeElement;
-	if (event.shiftKey) {
-		if (active === first || !container.contains(active)) {
-			event.preventDefault();
-			last.focus();
-		}
-	} else if (active === last || !container.contains(active)) {
+	// The panel itself can retain focus when a failed save re-enables its controls.
+	if (
+		active === container ||
+		!container.contains(active) ||
+		active === (event.shiftKey ? first : last)
+	) {
 		event.preventDefault();
-		first.focus();
+		(event.shiftKey ? last : first).focus();
 	}
 }
 
+function isVisible(node: HTMLElement) {
+	return (
+		node.isConnected &&
+		node.getClientRects().length > 0 &&
+		getComputedStyle(node).visibility === "visible"
+	);
+}
+
 function restoreFocus(opener: HTMLElement) {
-	if (!opener.isConnected || document.activeElement !== document.body) return;
-	if (!opener.hasAttribute("disabled")) {
+	if (document.activeElement !== document.body || !isVisible(opener)) return;
+	const parent = topDialog();
+	if (parent && !parent.panel.contains(opener)) return;
+	if (!opener.matches(":disabled")) {
 		opener.focus();
 		return;
 	}
-	// A save can finish closing the dialog before React enables the opener.
-	const observer = new MutationObserver(() => {
+
+	// React can enable the opener after the dialog closes. Once focus or the screen
+	// changes, returning to body must never revive that earlier request.
+	const controller = new AbortController();
+	const { signal } = controller;
+	const unsubscribe = subscribeDialogs(cancel);
+	function cancel() {
+		controller.abort();
+		unsubscribe();
 		observer.disconnect();
-		if (opener.isConnected && document.activeElement === document.body && !hasOpenDialog())
-			opener.focus();
+	}
+	const observer = new MutationObserver((records) => {
+		if (
+			!opener.isConnected ||
+			records.some((record) =>
+				Array.from(record.removedNodes).some((node) => node.contains(opener)),
+			)
+		) {
+			cancel();
+		} else if (!opener.matches(":disabled")) {
+			cancel();
+			if (document.activeElement === document.body && isVisible(opener)) opener.focus();
+		}
 	});
+	document.addEventListener("focusin", cancel, { capture: true, signal });
+	for (const event of ["popstate", "pushState", "replaceState", "pagehide"]) {
+		window.addEventListener(event, cancel, { signal });
+	}
 	observer.observe(opener, { attributeFilter: ["disabled"] });
+	// Watch the path to the opener for removal, even if it is reinserted in the same turn.
+	for (let ancestor = opener.parentElement; ancestor; ancestor = ancestor.parentElement) {
+		observer.observe(ancestor, { childList: true });
+	}
 }
 
 /** Keep the same opener and scroll lock for the whole time a Dialog or Sheet is open. */
@@ -90,46 +124,36 @@ export function useModalOverlay(
 	useLayoutEffect(() => {
 		dismissibleRef.current = dismissible;
 		// Saving can disable every control, including the one that had focus.
-		if (!open || dismissible) return;
+		if (!open || dismissible || topDialog()?.panel !== panelRef.current) return;
 		const active = document.activeElement;
 		if (active === document.body || active?.matches(":disabled")) panelRef.current?.focus();
 	}, [open, dismissible, panelRef]);
 
-	useEffect(() => {
-		if (!open || typeof document === "undefined") return;
-		const previousFocused =
-			document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		const releaseScroll = acquireScrollLock();
-
-		const frame = requestAnimationFrame(() => {
-			const panel = panelRef.current;
-			if (panel === null) return;
-			const focusable = getFocusableElements(panel);
-			const initialTarget = focusable[0] ?? panel;
-			initialTarget.focus();
+	useLayoutEffect(() => {
+		const panel = panelRef.current;
+		if (!open || !panel) return;
+		const opener = document.activeElement;
+		const unregister = registerDialog({
+			panel,
+			escape(event) {
+				if (!dismissibleRef.current) return;
+				event.preventDefault();
+				event.stopPropagation();
+				onCloseRef.current();
+			},
 		});
 
-		const handleKeyDown = (event: KeyboardEvent) => {
-			const panel = panelRef.current;
-			if (event.key === "Escape") {
-				if (dismissibleRef.current) {
-					event.preventDefault();
-					event.stopPropagation();
-					onCloseRef.current();
-				}
-				return;
-			}
-			if (panel !== null) {
-				trapFocusOnTab(event, panel);
-			}
-		};
+		const frame = requestAnimationFrame(() => {
+			if (topDialog()?.panel !== panel) return;
+			(getFocusableElements(panel)[0] ?? panel).focus();
+		});
 
-		document.addEventListener("keydown", handleKeyDown);
 		return () => {
 			cancelAnimationFrame(frame);
-			document.removeEventListener("keydown", handleKeyDown);
-			releaseScroll();
-			if (previousFocused) restoreFocus(previousFocused);
+			const wasTop = topDialog()?.panel === panel;
+			unregister();
+			// Wait for React to remove the old panel and focus any new destination.
+			if (wasTop && opener instanceof HTMLElement) queueMicrotask(() => restoreFocus(opener));
 		};
 	}, [open, panelRef, onCloseRef]);
 }
