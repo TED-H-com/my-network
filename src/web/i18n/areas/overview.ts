@@ -292,6 +292,7 @@ export const overviewZh = {
 	confirmReject: "這張臉之後不會再建議配對給這些人。",
 	correctHelp: "請選擇聯絡人資料中要更正的欄位。",
 	keepSeparate: "保留兩個身分",
+	reviewSlow: "載入聯絡人資料的時間比平常久。你可以繼續等候或重新載入。",
 	reviewMoved: "此人已合併。請等兩位聯絡人的資料更新後，再核對並回答。",
 	reviewEmptyValue: "空白",
 	titleInfo: "只列出兩者不同的部門和職稱。",
@@ -599,6 +600,7 @@ export const overviewEn = {
 	confirmReject: "These people will no longer be suggested for this face.",
 	correctHelp: "Choose the field to correct in the contact record.",
 	keepSeparate: "Keep roles separate",
+	reviewSlow: "Contact details are taking longer than usual. You can wait or reload.",
 	reviewMoved:
 		"This person was merged. Wait for both contacts to refresh, then check them before answering.",
 	reviewEmptyValue: "Blank",

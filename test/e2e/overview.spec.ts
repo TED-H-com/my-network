@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { APIRequestContext, Page } from "@playwright/test";
+import type { APIRequestContext, Page, Route } from "@playwright/test";
 import { openSqlite } from "../../src/server/db/connect.ts";
 import { CARD_JOBS } from "../../src/server/domain/card-queue.ts";
 import { claimJob, enqueueJob } from "../../src/server/jobs/queue.ts";
@@ -18,6 +18,7 @@ import { organizationDetailSchema, personDetailSchema } from "../../src/shared/m
 import { cardContact, draftIdentity, draft as makeDraft } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { contact, identity, person } from "../helpers/people.ts";
+import { liveRecords, recordLiveRegions } from "./support/a11y.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { holdReply } from "./support/holdReply.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -880,6 +881,76 @@ for (const language of ["en", "zh-TW"]) {
 	const merge = en ? "Merge" : "合併";
 	const different = en ? "Different people" : "不是同一人";
 	const dismiss = en ? "Dismiss" : "略過並關閉";
+
+	test(`Review announces a pending pair once and lets the owner retry a stalled contact in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		const { first, second } = await duplicates(api);
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await recordLiveRegions(page);
+		await page.clock.install();
+		await page.route("**/api/events", (route) => route.fulfill({ status: 204 }));
+		const path = `/api/people/${second.id}`;
+		const reads: Route[] = [];
+		await page.route(`**${path}`, (route) => {
+			reads.push(route);
+		});
+		await page.goto("/review?kind=duplicate_person");
+		const article = page.getByRole("article");
+		const actions = [merge, different, dismiss].map((name) =>
+			article.getByRole("button", { name, exact: true }),
+		);
+		const retry = article.getByRole("button", {
+			name: en ? "Reload latest" : "重新載入最新資料",
+			exact: true,
+		});
+		const status = article.getByRole("status");
+		const loading = en ? "Contact details · Loading…" : "聯絡人詳情 · 載入中…";
+		await expect(article.locator(`a[href="/people/${first.id}"]`)).toBeVisible();
+		await expect.poll(() => reads.length).toBe(1);
+		await expect(status).toHaveText(loading);
+		await expect(retry).toHaveCount(0);
+		for (const action of actions) await expect(action).toBeDisabled();
+		await page.clock.fastForward(120_000);
+		await expect(status).toHaveText(
+			en
+				? "Contact details are taking longer than usual. You can wait or reload."
+				: "載入聯絡人資料的時間比平常久。你可以繼續等候或重新載入。",
+		);
+		expect((await liveRecords(page)).filter((record) => record.text === loading)).toMatchObject([
+			{ kind: "changed", role: "status" },
+		]);
+		await expect(retry).toBeVisible();
+		await expect(article.locator(".animate-pulse[aria-hidden=true]")).toHaveCount(1);
+		for (const action of actions) await expect(action).toBeDisabled();
+		await layout(page);
+
+		// Keep the original reply until the retry has shown the edited contact.
+		const [stalled] = reads;
+		if (!stalled) throw new Error("Missing initial contact request");
+		const original = await stalled.fetch();
+		const edit = person({ latin: "Updated Beta" }, { contacts: second.contacts });
+		const saved = await api.put(path, { data: { edit, baseUpdatedAt: second.updatedAt } });
+		expect(saved.ok(), await saved.text()).toBeTruthy();
+		await retry.click();
+		await expect.poll(() => reads.length).toBe(2);
+		await expect(status).toHaveText(loading);
+		await expect(retry).toHaveCount(0);
+		for (const action of actions) await expect(action).toBeDisabled();
+		// A second wait also offers recovery, but the fresh read can still finish on its own.
+		await page.clock.fastForward(120_000);
+		await expect(retry).toBeVisible();
+		await reads[1]?.continue();
+		const link = article.locator(`a[href="/people/${second.id}"]`);
+		await expect(link).toContainText("Updated Beta");
+		await stalled.fulfill({ response: original });
+		await expect.poll(() => stalled.request().failure()?.errorText).toContain("ERR_ABORTED");
+		await expect(link).toContainText("Updated Beta");
+		await expect(status).toHaveCount(0);
+		await expect(retry).toHaveCount(0);
+		for (const action of actions) await expect(action).toBeEnabled();
+	});
 
 	test(`Review disables Merge, Different and Dismiss until both details match after a redirect and undo in ${language}`, async ({
 		page,
