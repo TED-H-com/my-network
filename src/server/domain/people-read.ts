@@ -679,6 +679,7 @@ export async function personSearchRows(db: Queryable, ids: readonly string[]) {
 			name: detail.name,
 			updatedAt: detail.updatedAt,
 			previous: person.search_text,
+			previousKeys: { local: person.name_key_local, latin: person.name_key_latin },
 			search_text: personSearchText(detail, byPerson.get(detail.id) ?? []),
 		};
 	});
