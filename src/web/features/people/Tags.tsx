@@ -1,16 +1,21 @@
 import { Plus, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { MAX_TAG_SUGGESTION_PEOPLE, type PeopleQuery, type TagSave } from "../../../shared/api.ts";
+import { hasMatchableText } from "../../../shared/bilingual.ts";
+import { PERSON_LIMITS, type PersonEdit, type TagEdit } from "../../../shared/edit.ts";
 import type { PersonDetail } from "../../../shared/model.ts";
+import { tagLookup, tagNameKey } from "../../../shared/tag-match.ts";
 import { TAG_CATEGORIES, type TagCategory } from "../../../shared/vocab.ts";
 import { exportFiles, exportSelected, peopleApi } from "../../data/people.ts";
 import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
+import { useFocusOnChange } from "../../ui/focus.ts";
 import {
 	Button,
 	Card,
 	Dialog,
+	SectionHeader,
 	Select,
 	TagChip,
 	TextField,
@@ -21,17 +26,7 @@ import { Choice, Loading, Problem, useChange, useOnline, useProvider, useTags } 
 
 function TagDialog({ ids, remove, close }: { ids: string[]; remove: boolean; close: () => void }) {
 	const t = useT();
-	const tags = useTags();
-	const online = useOnline();
 	const toast = useToast();
-	const confirm = useConfirm();
-	const [id, pick] = useState("");
-	const [confirming, setConfirming] = useState(false);
-	const [name, setName] = useState("");
-	const [category, setCategory] = useState<TagCategory>("custom");
-	const tag = tags.data?.items.find((row) => row.id === id);
-	const chosen = tag ?? { name: name.trim(), category };
-	const title = t(remove ? "people.removeTag" : "people.addTag");
 	const save = useChange(
 		(tag: TagSave) => peopleApi.tag(ids, tag, remove ? "remove" : "add"),
 		({ tag }, finish) =>
@@ -41,25 +36,72 @@ function TagDialog({ ids, remove, close }: { ids: string[]; remove: boolean; clo
 			}),
 	);
 	return (
-		<Dialog open={!confirming} title={title} onClose={close} dismissible={!save.isPending}>
+		<TagPicker
+			close={close}
+			removeCount={remove ? ids.length : 0}
+			submit={save.mutate}
+			pending={save.isPending}
+			error={save.error}
+		/>
+	);
+}
+
+function TagPicker({
+	close,
+	removeCount = 0,
+	submit,
+	pending = false,
+	error = null,
+	selected = [],
+}: {
+	close: () => void;
+	removeCount?: number;
+	submit: (tag: TagSave & { selectedId?: string }) => void;
+	pending?: boolean;
+	error?: Error | null;
+	selected?: TagEdit[];
+}) {
+	const remove = removeCount > 0;
+	const t = useT();
+	const tags = useTags();
+	const online = useOnline();
+	const confirm = useConfirm();
+	const [id, pick] = useState("");
+	const [confirming, setConfirming] = useState(false);
+	const [name, setName] = useState("");
+	const [category, setCategory] = useState<TagCategory>("custom");
+	const tag = tags.data?.items.find((row) => row.id === id);
+	const chosen = tag
+		? { name: tag.name, category: tag.category, selectedId: tag.id }
+		: { name: name.trim(), category };
+	const lookup = useMemo(() => tagLookup(tags.data?.items ?? []), [tags.data]);
+	const identity = (item: TagSave & { selectedId?: string | undefined }) =>
+		item.selectedId ?? lookup(item)?.id ?? tagNameKey(item);
+	const title = t(remove ? "people.removeTag" : "people.addTag");
+	const duplicate = selected.some((item) => identity(item) === identity(chosen));
+	const invalid = !hasMatchableText(chosen.name);
+	const disabled = !online || !tags.data || invalid || (remove && !tag) || duplicate;
+	return (
+		<Dialog open={!confirming} title={title} onClose={close} dismissible={!pending}>
 			<form
 				onSubmit={async (event) => {
 					event.preventDefault();
-					if (save.isPending || confirming || !online || !chosen.name || (remove && !tag)) return;
+					event.stopPropagation();
+					if (pending || confirming || disabled) return;
 					if (remove) {
 						setConfirming(true);
 						const ok = await confirm({
 							title,
-							description: t("people.removeTagConfirm", { n: ids.length, tag: chosen.name }),
+							description: t("people.removeTagConfirm", { n: removeCount, tag: chosen.name }),
 							tone: "danger",
 						});
 						setConfirming(false);
 						if (!ok) return;
 					}
-					save.mutate(chosen);
+					submit(chosen);
 				}}
 			>
-				<fieldset disabled={save.isPending} className="min-w-0 grid gap-4">
+				<fieldset disabled={pending} className="min-w-0 grid gap-4">
 					{tags.data ? (
 						<Select
 							label={t("people.selectTag")}
@@ -78,6 +120,7 @@ function TagDialog({ ids, remove, close }: { ids: string[]; remove: boolean; clo
 						<>
 							<TextField
 								label={t("people.tagName")}
+								error={name && invalid && t("people.tagText")}
 								maxLength={60}
 								required
 								value={name}
@@ -92,12 +135,8 @@ function TagDialog({ ids, remove, close }: { ids: string[]; remove: boolean; clo
 							/>
 						</>
 					)}
-					<Problem error={save.error} />
-					<Button
-						type="submit"
-						disabled={!online || !chosen.name || (remove && !tag)}
-						loading={save.isPending}
-					>
+					<Problem error={error} />
+					<Button type="submit" disabled={disabled} loading={pending}>
 						{title}
 					</Button>
 				</fieldset>
@@ -167,6 +206,128 @@ function Suggest({ ids, single = false }: { ids: string[]; single?: boolean }) {
 	);
 }
 
+function TagGroups({
+	tags,
+	remove,
+	pending = false,
+}: {
+	tags: TagEdit[];
+	remove?: ((tag: TagEdit) => void) | undefined;
+	pending?: boolean;
+}) {
+	const t = useT();
+	const needed = tags.length - PERSON_LIMITS.tags + 1;
+	return (
+		<>
+			{needed > 0 && (
+				<p role="status" className="text-sm text-ink-secondary">
+					{t(needed === 1 ? "people.removeOneToAdd" : "people.removeToAdd", { n: needed })}
+				</p>
+			)}
+			<div className="flex flex-wrap gap-x-4 gap-y-2">
+				{TAG_CATEGORIES.map((category) => {
+					const group = tags.filter((tag) => tag.category === category);
+					if (!group.length) return null;
+					return (
+						<div key={category} className="flex flex-wrap items-center gap-2">
+							<h3 className="text-sm text-ink-secondary">{t(`tagCategories.${category}`)}</h3>
+							<div className="flex flex-wrap gap-2">
+								{group.map((tag) => (
+									<TagChip
+										className="max-w-full [overflow-wrap:anywhere] [&>button]:size-11"
+										key={tag.selectedId ?? tag.name}
+										category={category}
+										label={tag.name}
+										removeDisabled={pending}
+										onRemove={remove ? () => remove(tag) : undefined}
+									/>
+								))}
+							</div>
+						</div>
+					);
+				})}
+			</div>
+		</>
+	);
+}
+
+// Match the category groups in the DOM, including new chips that sort before other groups.
+function chipIndex(tags: TagEdit[], target: TagEdit) {
+	return TAG_CATEGORIES.flatMap((category) =>
+		tags.filter((tag) => tag.category === category),
+	).indexOf(target);
+}
+
+export const EditorTags = memo(function EditorTags({
+	tags,
+	change,
+}: {
+	tags: TagEdit[];
+	change: (patch: Partial<PersonEdit>) => void;
+}) {
+	const t = useT();
+	const [open, setOpen] = useState(false);
+	const online = useOnline();
+	const heading = useRef<HTMLHeadingElement>(null);
+	const add = useRef<HTMLButtonElement>(null);
+	const chips = useRef<HTMLDivElement>(null);
+	const focus = useRef<number | null>(null);
+	useFocusOnChange(tags.length, () => {
+		const index = focus.current;
+		focus.current = null;
+		if (index === null) return;
+		const buttons = chips.current?.querySelectorAll("button");
+		return (
+			buttons?.[index] ??
+			buttons?.[index - 1] ??
+			(add.current?.disabled ? heading.current : add.current)
+		);
+	});
+	return (
+		<Card className="space-y-3">
+			<SectionHeader
+				headingRef={heading}
+				title={t("people.tags")}
+				count={tags.length}
+				action={
+					<Button
+						size="sm"
+						leadingIcon={Plus}
+						variant="secondary"
+						ref={add}
+						disabled={!online || tags.length >= PERSON_LIMITS.tags}
+						onClick={() => setOpen(true)}
+					>
+						{t("people.addTag")}
+					</Button>
+				}
+			/>
+			<div ref={chips}>
+				<TagGroups
+					tags={tags}
+					remove={(tag) => {
+						focus.current = chipIndex(tags, tag);
+						change({ tags: tags.filter((item) => item !== tag) });
+					}}
+				/>
+			</div>
+			{open && (
+				<TagPicker
+					selected={tags}
+					close={() => setOpen(false)}
+					submit={(choice) => {
+						const tag: TagEdit = { ...choice, source: "user" };
+						const next = [...tags, tag];
+						if (next.length === PERSON_LIMITS.tags) focus.current = chipIndex(next, tag);
+						change({ tags: next });
+						setOpen(false);
+					}}
+				/>
+			)}
+		</Card>
+	);
+});
+
 export function Tags({ person }: { person: PersonDetail }) {
 	const t = useT();
 	const online = useOnline();
@@ -176,53 +337,31 @@ export function Tags({ person }: { person: PersonDetail }) {
 	const remove = useChange((tag: TagSave) => peopleApi.tag(ids, tag, "remove"));
 	return (
 		<Card className="space-y-3" padding="sm">
-			<div className="flex flex-wrap gap-x-4 gap-y-2">
-				{TAG_CATEGORIES.map((category) => {
-					const group = person.tags.filter((tag) => tag.category === category);
-					return (
-						group.length > 0 && (
-							<div key={category} className="flex flex-wrap items-center gap-2">
-								<h3 className="text-sm text-ink-secondary">{t(`tagCategories.${category}`)}</h3>
-								<div className="flex flex-wrap gap-2">
-									{group.map((tag) => (
-										<TagChip
-											className="[&>button]:size-11"
-											key={tag.id}
-											category={category}
-											label={tag.name}
-											removeDisabled={remove.isPending}
-											onRemove={
-												online
-													? async () => {
-															if (
-																await confirm({
-																	title: t("people.removeTag"),
-																	description: t("people.removeTagConfirm", {
-																		n: 1,
-																		tag: tag.name,
-																	}),
-																	tone: "danger",
-																})
-															)
-																remove.mutate(tag);
-														}
-													: undefined
-											}
-										/>
-									))}
-								</div>
-							</div>
-						)
-					);
-				})}
-				<Problem error={remove.error} />
-			</div>
+			<TagGroups
+				tags={person.tags}
+				pending={remove.isPending}
+				remove={
+					online
+						? async (tag) => {
+								if (
+									await confirm({
+										title: t("people.removeTag"),
+										description: t("people.removeTagConfirm", { n: 1, tag: tag.name }),
+										tone: "danger",
+									})
+								)
+									remove.mutate(tag);
+							}
+						: undefined
+				}
+			/>
+			<Problem error={remove.error} />
 			<div className="flex flex-wrap items-start gap-2">
 				<Button
 					size="sm"
 					leadingIcon={Plus}
 					variant="secondary"
-					disabled={!online || person.tags.length >= 200}
+					disabled={!online || person.tags.length >= PERSON_LIMITS.tags}
 					onClick={() => set(true)}
 				>
 					{t("people.addTag")}
@@ -248,6 +387,10 @@ export function Selection({
 	const online = useOnline();
 	const [tag, showTag] = useState<"add" | "remove" | null>(null);
 	const [file, choose] = useState<(typeof exportFiles)[number]>("contacts.vcf");
+	// Removal temporarily replaces the picker with confirmation. Remember the original
+	// trigger across both dialogs. useFocusOnChange leaves an open dialog in charge.
+	const tagTrigger = useRef<HTMLButtonElement>(null);
+	useFocusOnChange(tag, () => tagTrigger.current);
 	const download = useSubmission({
 		mutationFn: () => exportSelected(file, ids, query),
 		onSuccess: (n) => {
@@ -272,7 +415,10 @@ export function Selection({
 						size="sm"
 						variant="secondary"
 						disabled={!online || ids.length > 500}
-						onClick={() => showTag(action)}
+						onClick={(event) => {
+							tagTrigger.current = event.currentTarget;
+							showTag(action);
+						}}
 					>
 						{t(action === "add" ? "people.addTag" : "people.removeTag")}
 					</Button>

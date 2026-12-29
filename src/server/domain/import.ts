@@ -8,7 +8,7 @@ import {
 	isEmptyBilingual,
 	matchKey,
 } from "../../shared/bilingual.ts";
-import { type PersonEdit, personEditSchema } from "../../shared/edit.ts";
+import { importOrMergeEditSchema, type PersonEdit } from "../../shared/edit.ts";
 import { AppError, badRequest } from "../../shared/errors.ts";
 import { localDate, newId } from "../../shared/ids.ts";
 import type { Tag } from "../../shared/model.ts";
@@ -351,7 +351,7 @@ function contactEdit(
 		edit.nextFollowupNote = contact.nextFollowupNote;
 	}
 	if (!draft.tags.length) addTags(edit, contact.tags, tags);
-	const validated = personEditSchema.safeParse(edit);
+	const validated = importOrMergeEditSchema.safeParse(edit);
 	if (!validated.success) {
 		const issue = validated.error.issues[0];
 		throw badRequest(`Invalid contact field ${issue?.path.join(".")}: ${issue?.message}`);

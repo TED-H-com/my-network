@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { bilingual, bilingualSchema } from "./bilingual.ts";
+import { bilingual, bilingualSchema, hasMatchableText } from "./bilingual.ts";
 import { entityId } from "./entity-id.ts";
 import { isIsoDate } from "./ids.ts";
 import type { PersonDetail } from "./model.ts";
@@ -61,11 +61,17 @@ export const identityEditSchema = z.object({
 export type IdentityEdit = z.infer<typeof identityEditSchema>;
 
 export const tagEditSchema = z.object({
+	/** Only for a vocabulary selection. Typed names keep name-based resolution. */
+	selectedId: entityId.optional(),
 	name: z.string().trim().min(1).max(60),
 	category: z.enum(TAG_CATEGORIES),
 	/** "ai" for a tag the AI suggested and the owner kept; "user" for one the owner chose. */
 	source: z.enum(["user", "ai"]),
 });
+export const tagInputName = tagEditSchema.shape.name.refine(
+	hasMatchableText,
+	"A tag needs a searchable name",
+);
 export type TagEdit = z.infer<typeof tagEditSchema>;
 
 export const personEditSchema = z.object({
@@ -81,9 +87,15 @@ export const personEditSchema = z.object({
 	identities: z.array(identityEditSchema).max(PERSON_LIMITS.identities),
 	/** Personal contact details that belong to no single identity. */
 	contacts: z.array(contactEditSchema).max(PERSON_LIMITS.contacts),
-	tags: z.array(tagEditSchema).max(PERSON_LIMITS.tags),
+	// A restored contact can already exceed the limit. Saves check new links against stored IDs.
+	tags: z.array(tagEditSchema),
 });
 export type PersonEdit = z.infer<typeof personEditSchema>;
+
+/** Imports and person merges must fit the limits as a whole, including all tag links. */
+export const importOrMergeEditSchema = personEditSchema.extend({
+	tags: personEditSchema.shape.tags.max(PERSON_LIMITS.tags),
+});
 
 /** A follow-up can move to a new date without replacing its note. */
 export const followupEditSchema = z.strictObject({
@@ -118,6 +130,7 @@ const savedIdentity = identityEditSchema.extend({
 /** A person create or update, with the version the document was edited from. */
 export const personSaveSchema = z.object({
 	edit: personEditSchema.extend({
+		tags: z.array(tagEditSchema.extend({ name: tagInputName })),
 		contacts: z.array(savedContact).max(PERSON_LIMITS.contacts),
 		identities: z.array(savedIdentity).max(PERSON_LIMITS.identities),
 	}),

@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from "lucide-react";
-import { type Bilingual, bilingual } from "../../../shared/bilingual.ts";
+import { type Bilingual, bilingual, hasMatchableText } from "../../../shared/bilingual.ts";
 import {
 	type CardDraft,
 	type DraftIdentity,
@@ -419,7 +419,9 @@ function DraftTags({ draft, edit, remove }: DraftEdits) {
 							error={
 								!tag.name.trim()
 									? t("common.required")
-									: tag.name.length > 60 && t("cards.limit", { count: 60 })
+									: !hasMatchableText(tag.name)
+										? t("people.tagText")
+										: tag.name.length > 60 && t("cards.limit", { count: 60 })
 							}
 							onValueChange={(name) =>
 								edit((d) => {

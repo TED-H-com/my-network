@@ -1,6 +1,8 @@
+import { createWriteStream } from "node:fs";
+import { join } from "node:path";
 import QRCode from "qrcode";
 import sharp from "sharp";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import {
 	cardContact,
 	draft,
@@ -10,6 +12,8 @@ import {
 import { embedding, photoBytes, ScriptedFaceEngine } from "../../../../test/helpers/faces.ts";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../../test/helpers/images.ts";
+import { insertLegacyTag } from "../../../../test/helpers/legacy-tags.ts";
+import { personWithTags } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import {
 	cardCandidateListSchema,
@@ -20,11 +24,15 @@ import {
 	readWaitingResultSchema,
 } from "../../../shared/api.ts";
 import { confirmPreviewSchema, confirmResultSchema } from "../../../shared/confirm.ts";
+import { editFromDetail } from "../../../shared/edit.ts";
 import { emptyDraft } from "../../../shared/extraction.ts";
 import { fullFrameQuad } from "../../../shared/geometry.ts";
 import { createApiToken } from "../../auth/tokens.ts";
-import { getPerson } from "../../domain/people.ts";
+import { restoreBackup } from "../../backup/index.ts";
+import { schemaVersion, writeInstallationBackup } from "../../domain/backup.ts";
+import { getPerson, savePerson } from "../../domain/people.ts";
 import { createCardWork } from "../../domain/pipeline.ts";
+import { bulkTag } from "../../domain/tags.ts";
 
 function upload(field: string, bytes: Uint8Array): FormData {
 	const form = new FormData();
@@ -88,6 +96,134 @@ describe("card HTTP API", () => {
 			review: await db.selectFrom("review_item").selectAll().orderBy("id").execute(),
 		};
 	}
+
+	async function cardWithTags(n: number) {
+		const { ctx } = runtime;
+		const edit = personWithTags("Ana", Math.min(n, 200));
+		const { id } = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		if (n === 201) await insertLegacyTag(ctx.db, id);
+		const person = await getPerson(ctx.db, id);
+		const cardId = (await capture()).id;
+		const path = `/api/cards/${cardId}`;
+		const compare = async (...names: string[]) => {
+			const tags = names.map((name) => ({ name, category: "custom" as const }));
+			const input = { personId: id, isSelf: false, draft: draft(edit.name, [], { tags }) };
+			const preview = await client.request(`${path}/preview`, json({ ...input, autoLink: true }));
+			const confirm = await client.request(
+				`${path}/confirm`,
+				json({
+					...input,
+					baseUpdatedAt: person.updatedAt,
+					relationship: relationship(),
+					faceIds: [],
+				}),
+			);
+			return { preview, confirm };
+		};
+		return { person, path, compare };
+	}
+
+	it.each([199, 200, 201])(
+		"a symbol-only tag gives the same validation answer at %i",
+		async (n) => {
+			const { person, path, compare } = await cardWithTags(n);
+			for (const names of [["★"], ["Other", "★"]]) {
+				const { preview, confirm } = await compare(...names);
+				for (const response of [preview, confirm]) {
+					expect(response.status).toBe(400);
+					expect(await response.json()).toMatchObject({
+						error: {
+							code: "bad_request",
+							details: { issues: [{ path: `draft.tags.${names.length - 1}.name` }] },
+						},
+					});
+				}
+			}
+			expect((await detail(path)).person).toBeNull();
+			expect(await getPerson(runtime.ctx.db, person.id)).toEqual(person);
+		},
+	);
+
+	it.each([199, 200, 201])("equivalent and distinct card additions at %i", async (n) => {
+		const { person, path, compare } = await cardWithTags(n);
+		const { preview, confirm } = await compare("ＧＲＯＵＰ-１", "Optics", "OPTICS");
+		const expected = n === 199 ? 200 : 409;
+		for (const r of [preview, confirm]) {
+			expect(r.status).toBe(expected);
+			if (expected === 409)
+				expect(await r.json()).toMatchObject({
+					error: { details: { reason: "tag_limit", limit: 200, atLimit: 1 } },
+				});
+		}
+		if (n > 199) {
+			expect((await detail(path)).person).toBeNull();
+			expect(await getPerson(runtime.ctx.db, person.id)).toEqual(person);
+			const retry = await compare("ＧＲＯＵＰ-１");
+			expect([retry.preview.status, retry.confirm.status]).toEqual([200, 200]);
+		}
+		expect((await getPerson(runtime.ctx.db, person.id)).tags).toHaveLength(Math.max(200, n));
+	});
+
+	it("reports the tag limit in the preview used by the web and at confirmation", async () => {
+		const { ctx } = runtime;
+		const edit = personWithTags("Ana", 200);
+		const saved = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const path = `/api/cards/${(await capture()).id}`;
+		const input = {
+			draft: draft(edit.name, [], { tags: [{ name: "Another", category: "custom" }] }),
+			personId: saved.id,
+			isSelf: false,
+		};
+		for (const [action, body] of [
+			["preview", { ...input, autoLink: true }],
+			[
+				"confirm",
+				{ ...input, baseUpdatedAt: saved.updatedAt, faceIds: [], relationship: relationship() },
+			],
+		] as const) {
+			const response = await client.request(`${path}/${action}`, json(body));
+			expect(response.status, action).toBe(409);
+			expect(await response.json()).toMatchObject({
+				error: { code: "conflict", details: { reason: "tag_limit", limit: 200, atLimit: 1 } },
+			});
+		}
+		expect(await getPerson(ctx.db, saved.id)).toEqual(saved);
+	});
+
+	it("previews a no-addition card and opens the editor after legacy restore", async () => {
+		const edit = personWithTags("Ana", 200);
+		const { id } = await savePerson(runtime.ctx, null, { edit, baseUpdatedAt: null }, "owner");
+		const path = `/api/cards/${(await capture()).id}`;
+		await insertLegacyTag(runtime.ctx.db, id);
+		const file = join(runtime.dataDir, "contacts.zip");
+		await writeInstallationBackup(runtime.ctx, createWriteStream(file));
+		const fresh = await createTestRuntime();
+		onTestFinished(() => fresh.dispose());
+		const { ctx } = fresh;
+		await restoreBackup(ctx, file, { schemaVersion: schemaVersion(ctx.dialect) });
+		const restored = await signedInApp(fresh);
+		const person = await getPerson(ctx.db, id);
+		expect(person.tags).toHaveLength(201);
+		const input = { draft: draft(edit.name, []), personId: id, isSelf: false };
+		const preview = await restored.request(`${path}/preview`, json({ ...input, autoLink: true }));
+		expect.soft(preview.status).toBe(200);
+		const opened = editFromDetail(person);
+		expect(opened.tags).toHaveLength(201);
+		expect(confirmPreviewSchema.parse(await preview.json()).edit.tags).toEqual(opened.tags);
+		const confirm = await restored.request(
+			`${path}/confirm`,
+			json({
+				...input,
+				baseUpdatedAt: person.updatedAt,
+				faceIds: [],
+				relationship: relationship(),
+			}),
+		);
+		expect(confirm.status).toBe(200);
+		expect((await getPerson(ctx.db, id)).tags).toEqual(person.tags);
+		await bulkTag(ctx, [id], { name: "Group 201", category: "custom" }, "remove", "owner");
+		expect(editFromDetail(await getPerson(ctx.db, id)).tags).toHaveLength(200);
+	});
 
 	it.each([
 		["PUT", "sides/front"],

@@ -133,7 +133,10 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 日期格式為 `YYYY-MM-DD`。已確認名片的收件日期（`receivedFrom` 到 `receivedTo`）和最後聯絡日期（`contactedFrom` 到 `contactedTo`）都包含起訖日。`notContactedSince` 會找出沒有聯絡日期或最後聯絡日期早於指定日期的聯絡人。
 - 只有擁有者的 `GET /api/people/:id` 回應可能含 `introducerCounts` 和 `googleStoppedResourceName`。`GET /api/self` 的 `person` 是使用中的個人檔案，沒有時回傳 `{"person":null}`。
 - POST（201）和 PUT 都傳 `{edit, baseUpdatedAt}`，只有 POST 會使用 `clientKey?`。兩者都回傳聯絡人詳情。PUT 須送出[完整編輯內容](../src/shared/edit.ts)，未列出的資料列會被移除。
-- `edit` 須含 `name:{local,latin}`、`reading`、`nickname`、`note`、`isSelf`、`lastContactedDate`、`nextFollowupDate`、`nextFollowupNote`、`avatarFaceId`、`identities`（最多 100 筆）、`contacts`（100 筆）和 `tags`（200 筆）。
+- `edit` 須含 `name:{local,latin}`、`reading`、`nickname`、`note`、`isSelf`、`lastContactedDate`、`nextFollowupDate`、`nextFollowupNote`、`avatarFaceId`、`identities`（最多 100 筆）、`contacts`（100 筆）和 `tags`。
+- 透過 POST 或 PUT 儲存從清單選取的標籤時，請在 `edit.tags[i].selectedId` 填入標籤的 UUID，並一併送出選取時顯示的 `name` 和 `category`。兩者都相符時，伺服器才會連結該 ID。若標籤已重新命名、變更分類、合併或刪除，會回傳 409 `conflict`，不會儲存任何變更或建立標籤。`error.details` 包含 `reason: "selected_tag_changed"`、`tagId`、送出的 `name` 和 `stored`（目前的 `id`、`name` 和 `category`，若已不存在則為 `null`）。請確認變更或移除已不存在的標籤後再送出。手動輸入名稱時省略 `selectedId`，同一分類中優先採用名稱完全相同的標籤，其次採用正規化後相符且最早建立的標籤，找不到才建立。
+- 儲存聯絡人、預覽或確認名片時，若標籤名稱只有符號或標點，伺服器會在檢查數量上限前回傳 400 `bad_request`。`error.details.issues` 中的路徑會指出欄位，例如 `edit.tags.0.name` 或 `draft.tags.0.name`。
+- 若加入新標籤後會超過 200 個不同的標籤，即使同時移除其他標籤，POST 和 PUT 都會回傳 409 `conflict`，原因為 `tag_limit`。GET 會回傳所有標籤。還原後標籤已超過上限的聯絡人仍可透過 PUT 保留或移除標籤。
 - 每個身分須含 `id`、`organizationId`、`organization`、`organizationKind`、`department`、`isPrimary`、`isCurrent`、`startDate`、`endDate`、`note`、`titles`（最多 50 筆）、`contacts`（100 筆）和 `cardIds`（500 筆）。
 - 職稱傳 `{id, title, isCurrent}`。組織名稱、部門和職稱用 `{local, latin}`。新增資料列的 ID、未填的日期或大頭照 ID 傳 `null`，未用的文字或清單傳空字串或空陣列。
 - 聯絡方式傳 `{id, kind, label, value, valueLatin, extension, isPrimary, status}`（active 或 retired）。標籤傳 `{name, category, source}`（user 或 ai）。
@@ -187,7 +190,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。
 - [預覽](../src/shared/confirm.ts)傳 `{draft, personId, isSelf, autoLink}`。將 `autoLink` 設為 `true` 可依組織比對身分。請檢查預計套用的 `edit`、`changes` 和 `questions`。
 - `confirm` 傳預覽回傳的 `draft`、`personId` 和 `baseUpdatedAt`，另加 `isSelf`、`relationship` 和 `faceIds`（限這張名片相關照片中的人臉，最多 50 個）。
-- 若確認名片時加入的標籤會讓聯絡人的標籤超過 200 個，`confirm` 會回傳 409 `conflict`，原因為 `tag_limit`，名片仍未確認。
+- 若加入新標籤後會超過 200 個不同的標籤，`preview` 和 `confirm` 都會回傳 409 `conflict`，`error.details` 包含 `reason: "tag_limit"`、`limit: 200` 和 `atLimit: 1`，名片仍未確認。草稿沒有加入新標籤時，即使原有標籤已超過上限，仍可預覽和確認，並保留所有標籤。
 - 新增聯絡人時，`personId` 與 `baseUpdatedAt` 填 null。既有聯絡人的時間戳記不可為 null（填 null 回傳 400，過期回傳 409）。
 - 確認後回傳 `cardId`、`personId`、`created`、`identityIds` 和 `reviewItemIds`。再次確認會收到 409，內含 `details.personId`。
 - `detach` 傳 `{removeAdded}`（布林值），回傳 `personId` 和 `personRemoved`。只有已確認的名片可解除連結，否則回傳 409。

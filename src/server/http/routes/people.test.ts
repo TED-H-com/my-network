@@ -3,7 +3,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { relationship, wangFirstCard } from "../../../../test/helpers/drafts.ts";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../../test/helpers/images.ts";
-import { contact, identity, person, wangDaming } from "../../../../test/helpers/people.ts";
+import { insertLegacyTag } from "../../../../test/helpers/legacy-tags.ts";
+import {
+	contact,
+	identity,
+	person,
+	personWithTags,
+	wangDaming,
+} from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import { MOCK_API_KEY } from "../../../../tools/mock-upstream/server.ts";
 import { useMockUpstream, waitFor } from "../../../../tools/mock-upstream/testkit.ts";
@@ -18,8 +25,8 @@ import {
 	selfSchema,
 	tagSuggestionOutcomeSchema,
 } from "../../../shared/api.ts";
-import { type PersonSave, personSaveSchema } from "../../../shared/edit.ts";
-import { personDetailSchema } from "../../../shared/model.ts";
+import { editFromDetail, type PersonSave, personSaveSchema } from "../../../shared/edit.ts";
+import { personDetailSchema, tagSchema } from "../../../shared/model.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { createCard } from "../../domain/cards.ts";
 import { confirmCard } from "../../domain/confirm.ts";
@@ -55,6 +62,172 @@ describe("people over HTTP", () => {
 		personListSchema.parse(await (await client.request(`${root}?${query}`)).json());
 	const self = async () =>
 		selfSchema.parse(await (await client.request("/api/self")).json()).person;
+
+	it("serializes competing bulk adds and refuses the stale editor", async () => {
+		const person = await create(personWithTags("Ana", 199));
+		const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
+		const answers = await Promise.all(
+			["Optics", "Laboratory"].map((name) =>
+				client.request(
+					"/api/tags/bulk",
+					post({
+						personIds: [person.id],
+						tag: { category: "custom", name },
+						action: "add",
+					}),
+				),
+			),
+		);
+		expect(answers.map((r) => r.status).sort()).toEqual([200, 409]);
+		expect(await answers.find((r) => r.status === 409)?.json()).toMatchObject({
+			error: { details: { reason: "tag_limit" } },
+		});
+		const stale = await client.request(`/api/people/${person.id}`, {
+			...post({ edit: editFromDetail(person), baseUpdatedAt: person.updatedAt }),
+			method: "PUT",
+		});
+		expect(stale.status).toBe(409);
+		expect((await get(person.id)).tags).toHaveLength(200);
+	});
+
+	it.each([199, 200, 201])(
+		"names the invalid tag field before checking capacity at %i",
+		async (n) => {
+			const { id } = await create(personWithTags("Ana", Math.min(n, 200)));
+			if (n === 201) await insertLegacyTag(runtime.ctx.db, id);
+			const base = await get(id);
+			const edit = editFromDetail(base);
+			edit.tags.push(
+				{ name: "Extra", category: "custom", source: "user" },
+				{ name: "★", category: "custom", source: "user" },
+			);
+			const result = await client.request(`${root}/${id}`, {
+				method: "PUT",
+				body: JSON.stringify({ edit, baseUpdatedAt: base.updatedAt }),
+			});
+			expect(result.status).toBe(400);
+			expect(await result.json()).toMatchObject({
+				error: { code: "bad_request", details: { issues: [{ path: `edit.tags.${n + 1}.name` }] } },
+			});
+			expect(await get(id)).toEqual(base);
+		},
+	);
+
+	it("names a malformed selected tag ID as invalid input, not as a changed tag", async () => {
+		const base = await create(personWithTags("Ana", 1));
+		const edit = editFromDetail(base);
+		edit.tags.push({ name: "Optics", category: "custom", source: "user", selectedId: "not-an-id" });
+		const result = await client.request(`${root}/${base.id}`, {
+			method: "PUT",
+			body: JSON.stringify({ edit, baseUpdatedAt: base.updatedAt }),
+		});
+		expect(result.status).toBe(400);
+		expect(await result.json()).toMatchObject({
+			error: { code: "bad_request", details: { issues: [{ path: "edit.tags.1.selectedId" }] } },
+		});
+		expect(await get(base.id)).toEqual(base);
+	});
+
+	it.each(["renamed", "moved", "deleted", "combined"])(
+		"refuses a %s selection without recreating the old name or writing other edits",
+		async (action) => {
+			const base = await create(personWithTags("Ana", 199));
+			const original = { name: "Optics", category: "custom" as const };
+			const send = (path: string, body: unknown, method = "POST") =>
+				client.request(path, { method, body: JSON.stringify(body) });
+			const selected = tagSchema.parse(await (await send("/api/tags", original)).json());
+			const path = `/api/tags/${selected.id}`;
+			let stored = null;
+			if (action === "deleted")
+				expect((await client.request(path, { method: "DELETE" })).status).toBe(204);
+			else if (action === "combined") {
+				const kept = tagSchema.parse(
+					await (await send("/api/tags", { ...original, name: "Lab" })).json(),
+				);
+				expect((await send(`/api/tags/${kept.id}/merge`, { mergedId: selected.id })).status).toBe(
+					200,
+				);
+			} else {
+				const update = action === "renamed" ? { name: "Photonics" } : { category: "industry" };
+				stored = tagSchema.parse(
+					await (await send(path, { ...original, ...update, base: original }, "PUT")).json(),
+				);
+			}
+			const state = async () => ({
+				person: await get(base.id),
+				vocabulary: await runtime.ctx.db.selectFrom("tag").selectAll().orderBy("id").execute(),
+				log: await runtime.ctx.db.selectFrom("change_log").select("id").orderBy("id").execute(),
+			});
+			const before = await state();
+			const edit = editFromDetail(base);
+			edit.nickname = "Annie";
+			// An earlier typed name must never hide a stale selection during deduplication.
+			edit.tags.push(
+				{ ...original, source: "user" },
+				{ ...original, source: "user", selectedId: selected.id },
+			);
+			const result = await send(
+				`${root}/${base.id}`,
+				{ edit, baseUpdatedAt: base.updatedAt },
+				"PUT",
+			);
+			expect(result.status).toBe(409);
+			expect(await result.json()).toMatchObject({
+				error: {
+					code: "conflict",
+					details: { reason: "selected_tag_changed", tagId: selected.id, name: "Optics", stored },
+				},
+			});
+			expect(await state()).toEqual(before);
+		},
+	);
+
+	it("counts distinct links on create and reports tag_limit for a 201st tag", async () => {
+		const edit = personWithTags("Ana", 201);
+		const refused = await post("", { edit, baseUpdatedAt: null });
+		expect(refused.status).toBe(409);
+		expect(await refused.json()).toMatchObject({
+			error: { code: "conflict", details: { reason: "tag_limit", limit: 200, atLimit: 1 } },
+		});
+		expect((await list("")).total).toBe(0);
+		edit.tags[200] = { name: "GROUP 1", category: "custom", source: "ai" };
+		const saved = await create(edit);
+		expect(saved.tags).toHaveLength(200);
+		expect(saved.tags.find((tag) => tag.name === "Group 1")?.source).toBe("user");
+	});
+
+	it("allows edits and reductions above the tag limit but refuses replacements that still exceed it", async () => {
+		const { id } = await create(personWithTags("Ana", 200));
+		await insertLegacyTag(runtime.ctx.db, id);
+		await insertLegacyTag(runtime.ctx.db, id, "Group 202");
+		const original = await get(id);
+		const put = (base: typeof original, tags: typeof original.tags) =>
+			client.request(`${root}/${id}`, {
+				method: "PUT",
+				body: JSON.stringify({
+					baseUpdatedAt: base.updatedAt,
+					edit: { ...base, nickname: "Annie", tags },
+				}),
+			});
+		expect((await put(original, original.tags)).status).toBe(200);
+		const edited = await get(id);
+		expect(edited.nickname).toBe("Annie");
+		expect(edited.tags).toEqual(original.tags);
+		expect((await put(edited, edited.tags.slice(1))).status).toBe(200);
+		const reduced = await get(id);
+		expect(reduced.tags).toHaveLength(201);
+		const [first] = reduced.tags;
+		if (!first) throw new Error("Expected a stored tag");
+		const replacement = { ...first, name: "New" };
+		const rejected = await put(reduced, [replacement, ...reduced.tags.slice(1)]);
+		expect(rejected.status).toBe(409);
+		expect(await rejected.json()).toMatchObject({ error: { details: { reason: "tag_limit" } } });
+		expect(await get(id)).toEqual(reduced);
+		expect((await put(reduced, [...reduced.tags.slice(2), replacement])).status).toBe(200);
+		const saved = editFromDetail(await get(id));
+		expect(saved.tags).toHaveLength(200);
+		expect(saved.tags.map((t) => t.name)).toContain("New");
+	});
 
 	it("saves a complete record, searches it and refuses a stale edit with the current version", async () => {
 		const original = person({ latin: "Ann Li" });

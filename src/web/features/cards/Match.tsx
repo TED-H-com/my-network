@@ -338,7 +338,10 @@ function useCardMatch(props: Props, faceIds: string[]) {
 	const finish = useSaveCompletion();
 	const invalidate = useInvalidate();
 	const save = useSubmission({
-		onMutate: () => setConfirming(true),
+		onMutate: () => {
+			setChanged(false);
+			setConfirming(true);
+		},
 		onSettled: () => setConfirming(false),
 		mutationFn: async ({ result, isSelf, source }: NonNullable<typeof current>) => {
 			if (source !== draft)
@@ -361,6 +364,7 @@ function useCardMatch(props: Props, faceIds: string[]) {
 			if (
 				error instanceof ApiError &&
 				error.code === "conflict" &&
+				error.reason !== "tag_limit" &&
 				!error.details.cardChanged &&
 				value.source === draft
 			) {

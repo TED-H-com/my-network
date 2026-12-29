@@ -387,10 +387,7 @@ export async function savePerson(
 		return result.personId;
 	}
 	// Serialize the lookup and insert across processes, including SQLite's first read.
-	const savedId =
-		creation === null
-			? await ctx.db.transaction().execute(persist)
-			: await writeTransaction(ctx.db, persist);
+	const savedId = await writeTransaction(ctx.db, persist);
 	return getPerson(ctx.db, savedId);
 }
 

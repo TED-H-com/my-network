@@ -2,9 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
+import { z } from "zod";
 import type { IdentityEdit, PersonEdit } from "../../../shared/edit.ts";
 import { newId } from "../../../shared/ids.ts";
-import type { PersonDetail } from "../../../shared/model.ts";
+import { type PersonDetail, tagSchema } from "../../../shared/model.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
 import { ApiError } from "../../data/client.ts";
@@ -26,6 +27,7 @@ import {
 import { Contacts, FollowFields, Pair, RoleFields, useRowRemovalFocus } from "./Fields.tsx";
 import { changedFields, editorChecks, MAX_ROLES, newRole, snapshot, updateRole } from "./model.ts";
 import { Loading, Problem, useChange, useOnline, usePerson } from "./shared.tsx";
+import { EditorTags } from "./Tags.tsx";
 
 type Props = { person: PersonDetail | null; self: boolean; close?: () => void };
 function EditorHeader({ back }: { back: () => void }) {
@@ -54,6 +56,21 @@ function useLatestPerson() {
 	}
 
 	return { latest, setLatest, failure, reading, readLatest };
+}
+
+const selectionConflict = z.object({
+	reason: z.literal("selected_tag_changed"),
+	tagId: z.string(),
+	name: z.string(),
+	stored: tagSchema.nullable(),
+});
+
+function changedSelection(error: unknown) {
+	return error instanceof ApiError ? selectionConflict.safeParse(error.details).data : undefined;
+}
+
+function isSaveConflict(error: unknown): error is ApiError {
+	return error instanceof ApiError && error.code === "conflict" && error.reason !== "tag_limit";
 }
 
 function usePersonEditor({ person, self, close }: Props) {
@@ -91,8 +108,16 @@ function usePersonEditor({ person, self, close }: Props) {
 					edit: preserveTitles(edit),
 				});
 			} catch (error) {
-				if (error instanceof ApiError && error.code === "conflict" && person)
-					await readLatest(person.id);
+				const selection = changedSelection(error);
+				if (selection) {
+					const { tagId, stored } = selection;
+					const tags = edit.tags.flatMap((tag) => {
+						if (tag.selectedId !== tagId) return [tag];
+						return stored ? [{ ...tag, name: stored.name, category: stored.category }] : [];
+					});
+					change({ tags });
+					void client.invalidateQueries({ queryKey: queryKeys.tags });
+				} else if (isSaveConflict(error) && person) await readLatest(person.id);
 				throw error;
 			}
 		},
@@ -151,8 +176,22 @@ type PersonEditor = ReturnType<typeof usePersonEditor>;
 function SaveConflict({ editor }: { editor: PersonEditor }) {
 	const t = useT();
 	const { save, person, changed, latest, readLatest, failure, back, reload } = editor;
-	if (!(save.error instanceof ApiError && save.error.code === "conflict"))
-		return <Problem error={save.error} />;
+	const selection = changedSelection(save.error);
+	if (selection) {
+		const { name: old, stored } = selection;
+		return (
+			<p role="alert" className="text-sm text-warning-700">
+				{stored
+					? t("people.tagUpdated", {
+							old,
+							name: stored.name,
+							category: t(`tagCategories.${stored.category}`),
+						})
+					: t("people.tagGone", { old })}
+			</p>
+		);
+	}
+	if (!isSaveConflict(save.error)) return <Problem error={save.error} />;
 	if (!person) {
 		const { personId } = save.error.details;
 		if (save.error.reason !== "client_key_reused" || typeof personId !== "string")
@@ -305,6 +344,7 @@ function PersonFields({ edit, change, changeRole }: FieldProps & Pick<PersonEdit
 			<NameFields edit={edit} change={change} />
 			<EditorRoles roles={edit.identities} change={change} changeRole={changeRole} />
 			<PersonalContacts rows={edit.contacts} change={change} />
+			<EditorTags tags={edit.tags} change={change} />
 			<Card className="grid gap-3">
 				<TextArea
 					label={t("people.note")}

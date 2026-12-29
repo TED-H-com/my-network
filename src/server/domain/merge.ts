@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { matchKey, organizationKey } from "../../shared/bilingual.ts";
-import { type PersonEdit, personEditSchema, ROLE_LIMITS } from "../../shared/edit.ts";
+import { importOrMergeEditSchema, type PersonEdit, ROLE_LIMITS } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import { hasContactDetail, hasTitleDetail, mergeNote } from "../../shared/merge-preview.ts";
@@ -933,7 +933,7 @@ async function logPersonMerge(
 
 /** Validate the real result inside the transaction, after all duplicate checks and fills. */
 async function checkMergeLimits(tx: Tx, keptId: string) {
-	const result = personEditSchema.safeParse(await snapshotPersonEdit(tx, keptId));
+	const result = importOrMergeEditSchema.safeParse(await snapshotPersonEdit(tx, keptId));
 	if (result.success) return;
 	const issue = result.error.issues[0];
 	if (issue?.code === "too_big") {
