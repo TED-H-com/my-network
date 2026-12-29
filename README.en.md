@@ -435,6 +435,9 @@ that show the other contact’s details, including where a new work number would
 asks again if needed.
 
 Permanently deleting the other contact after undo preserves the keeper’s last agreed values.
+If you chose to keep a past job in Google, clearing a department or title copied by the merge preserves that choice.
+This also applies if you take another job change after undo. If Google removed the past job, deletion clears its copied details from answered Review questions too.
+Deletion also clears copied job details and nicknames from the Google values saved here, even if you took a Google change after undo. Pending sends and your choice to keep Google’s version still apply.
 If a note you took from Google may still contain the other contact’s text, including account or role details, only a comparison marker is kept for that note.
 Renaming the keeper or their organization does not prevent deletion from clearing copied details.
 Notes you send after undo keep their comparison history, even if they repeat the other contact’s words.
@@ -746,8 +749,9 @@ The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and 
 - On the phone, the field you are editing stays visible above the save bar and the bottom navigation.
 - Measured contrast: text meets the WCAG minimum (4.5:1, or 3:1 for large text), placeholders reach 4.5:1, and the
   edges of fields, checkboxes, switches and selected segments reach 3:1. Screens reflow at 320 CSS px without sideways
-  scrolling. WCAG text spacing cuts off no text on the checked screens, including phone headings and long
-  organization names.
+  scrolling. WCAG text spacing cuts off no text on the checked screens, including phone headings, long organization
+  names, the navigation labels and the sign-in and first-run pages, with a narrow and a wide fallback font (Noto Sans
+  and DejaVu Sans).
 - Status messages go into live regions that are on the page before the message arrives: notices, the upload queue and
   refused uploads, capture results, the offline banner and AI connection tests. Notices pause while hovered or focused.
   An error notice with a recovery link or an action stays until you close it.

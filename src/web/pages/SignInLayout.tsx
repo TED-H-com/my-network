@@ -21,8 +21,10 @@ export function SignInLayout({
 					<div className="flex min-w-0 items-center gap-3">
 						<BrandMark className="size-10" />
 						<div className="min-w-0">
-							<p className="truncate text-base font-semibold text-ink-primary">{t("app.name")}</p>
-							<p className="truncate text-xs text-ink-secondary">
+							<p className="text-base font-semibold text-ink-primary wrap-anywhere">
+								{t("app.name")}
+							</p>
+							<p className="text-xs text-ink-secondary wrap-anywhere">
 								{language === "zh-TW" ? t("app.englishName") : "我的人脈"}
 							</p>
 						</div>

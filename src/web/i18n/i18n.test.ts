@@ -4,7 +4,10 @@ import {
 	en,
 	formatDate,
 	formatRelativeDay,
+	gapAfter,
+	gapBetween,
 	interpolate,
+	joinSentences,
 	resolveInitialLanguage,
 	type TranslationKey,
 	toHtmlLang,
@@ -57,6 +60,20 @@ describe("i18n dictionaries", () => {
 			const enValue = enMap.get(key) ?? "";
 			expect(extractTokens(enValue), `tokens for ${key}`).toEqual(extractTokens(zhValue));
 		}
+	});
+
+	it("addresses the owner as 你 in zh-TW, as the README does", () => {
+		expect([...zhMap].filter(([, text]) => text.includes("您"))).toEqual([]);
+	});
+
+	it("puts a space between Chinese characters and Latin letters or digits in zh-TW", () => {
+		const touching = /\p{Script=Han}[A-Za-z0-9]|[A-Za-z0-9]\p{Script=Han}/u;
+		expect([...zhMap].filter(([, text]) => touching.test(text))).toEqual([]);
+	});
+
+	it("uses one apostrophe and one spelling of email in English", () => {
+		expect([...enMap].filter(([, text]) => /[A-Za-z]'[A-Za-z]/u.test(text))).toEqual([]);
+		expect([...enMap].filter(([, text]) => /e-mail/iu.test(text))).toEqual([]);
 	});
 
 	it("contains required product signature labels", () => {
@@ -149,5 +166,75 @@ describe("Intl date helpers", () => {
 			expect(error).toBeInstanceOf(AppError);
 			expect((error as AppError).code).toBe("bad_request");
 		}
+	});
+});
+
+describe("joining sentences", () => {
+	it("puts no space after full-width punctuation and one space after anything else", () => {
+		expect(joinSentences("已選 0 個。", "請至少選擇一個標籤。", "未勾選的建議會捨棄。")).toBe(
+			"已選 0 個。請至少選擇一個標籤。未勾選的建議會捨棄。",
+		);
+		expect(
+			joinSentences(
+				"0 selected.",
+				"Select at least one tag.",
+				"Unchecked suggestions will be discarded.",
+			),
+		).toBe("0 selected. Select at least one tag. Unchecked suggestions will be discarded.");
+		expect(joinSentences("名片上讀到：", "沐知嶼")).toBe("名片上讀到：沐知嶼");
+		expect(joinSentences("Read from card:", "Mira Mu")).toBe("Read from card: Mira Mu");
+		expect(joinSentences("已合併到", "沐知嶼")).toBe("已合併到 沐知嶼");
+	});
+
+	it("leaves out missing parts without leaving a space behind", () => {
+		expect(joinSentences("", false, "已復原合併。", null, undefined, "部分名片未還原。", "")).toBe(
+			"已復原合併。部分名片未還原。",
+		);
+		expect(joinSentences("This reprocesses this side.", "")).toBe("This reprocesses this side.");
+		expect(joinSentences(false, "Merge undone.")).toBe("Merge undone.");
+		expect(joinSentences()).toBe("");
+	});
+
+	it("knows each full-width closing mark and nothing else", () => {
+		for (const mark of "。，、；：？！」』）】〕》〉") expect(gapAfter(`字${mark}`), mark).toBe("");
+		for (const end of ["字", "AI", "10%", ".", ":", ")", "」 ", "Ａ"])
+			expect(gapAfter(end), end).toBe(" ");
+		expect(gapAfter("")).toBe(" ");
+	});
+
+	it("puts no space before a full-width opening mark and one before a half-width one", () => {
+		expect(joinSentences("第 2 筆 · 北方公司", "（過去身分）")).toBe(
+			"第 2 筆 · 北方公司（過去身分）",
+		);
+		expect(joinSentences("#2 · North", "(Past role)")).toBe("#2 · North (Past role)");
+		expect(joinSentences("北方公司", "經理", false, "（過去身分）")).toBe(
+			"北方公司 經理（過去身分）",
+		);
+		expect(joinSentences("North", "Manager", false, "(Past role)")).toBe(
+			"North Manager (Past role)",
+		);
+		for (const mark of "（「『【〔《〈") expect(gapBetween("字", `${mark}字`), mark).toBe("");
+		for (const start of ["(", "字", "A", "“", " "])
+			expect(gapBetween("字", `${start}字`), start).toBe(" ");
+		expect(gapBetween("字。", "字")).toBe("");
+		expect(gapBetween("", "（")).toBe("");
+	});
+
+	it("sets off each parenthesised note of the catalogue as its language does", () => {
+		const zh = flattenEntries(zhTW);
+		const english = flattenEntries(en);
+		for (const key of ["admin.past", "cards.stored"]) {
+			expect(joinSentences("北方公司", zh.get(key)), key).toMatch(/^北方公司（/u);
+			expect(joinSentences("North", english.get(key)), key).toMatch(/^North \(/u);
+		}
+	});
+
+	it("joins every zh-TW sentence of the catalogue without a space and every English one with one", () => {
+		const zh = [...flattenEntries(zhTW).values()].filter((text) => text.endsWith("。"));
+		const english = [...flattenEntries(en).values()].filter((text) => /[.!?]$/.test(text));
+		expect(zh.length).toBeGreaterThan(50);
+		expect(english.length).toBeGreaterThan(50);
+		for (const text of zh) expect(joinSentences(text, "下一句。")).toBe(`${text}下一句。`);
+		for (const text of english) expect(joinSentences(text, "Next.")).toBe(`${text} Next.`);
 	});
 });

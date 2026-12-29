@@ -66,6 +66,29 @@ test("sign-out from a second tab replaces both addresses and Back filters older 
 	await expect(search).toHaveValue("");
 });
 
+test("recent searches stay on the device while the owner is signed in", async ({
+	context,
+	page,
+	installation: _installation,
+}) => {
+	const recent = () => page.evaluate(() => localStorage.getItem("my-network.recent-searches"));
+	await page.goto("/search");
+	await page.getByRole("searchbox", { name: "關鍵字" }).fill("OrchidSupplier");
+	await button(page, "搜尋聯絡人").click();
+	await expect(page).toHaveURL(/people\?q=OrchidSupplier/);
+	expect(await recent()).toContain("OrchidSupplier");
+	// Only a signed-out session clears them: a reload and a second tab both start signed in.
+	await page.reload();
+	await expect(page.getByRole("searchbox")).toHaveValue("OrchidSupplier");
+	const other = await context.newPage();
+	await other.goto("/search");
+	await expect(other.getByText("最近搜尋")).toBeVisible();
+	await expect(button(other, "移除 OrchidSupplier")).toBeVisible();
+	await other.reload();
+	await expect(button(other, "移除 OrchidSupplier")).toBeVisible();
+	expect(await recent()).toContain("OrchidSupplier");
+});
+
 test("expired search keeps a draft and a portal private without putting filters in next", async ({
 	page,
 	context,

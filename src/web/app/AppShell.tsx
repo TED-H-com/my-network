@@ -352,7 +352,7 @@ function SidebarLink({ route, location, reviewCount }: NavLinkProps & { reviewCo
 					active ? "text-brand-700" : "text-ink-secondary group-hover:text-ink-primary",
 				)}
 			/>
-			<span className="hidden flex-1 truncate lg:inline">{label}</span>
+			<span className="hidden min-w-0 flex-1 wrap-anywhere lg:inline">{label}</span>
 			{badgeValue !== undefined && (
 				<>
 					<Badge tone="brand" className="hidden lg:inline-flex">
@@ -487,7 +487,9 @@ function MobileTab({ route, location }: NavLinkProps) {
 			)}
 		>
 			<Icon aria-hidden="true" className="size-5" />
-			<span className="max-w-full truncate px-1 text-[11px] font-medium leading-none">{label}</span>
+			<span className="max-w-full px-1 text-center text-[11px] font-medium leading-none wrap-anywhere">
+				{label}
+			</span>
 		</Link>
 	);
 }

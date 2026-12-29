@@ -21,7 +21,7 @@ import { errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useSaveCompletion } from "../../data/saveCompletion.tsx";
 import { useSubmission } from "../../data/submission.ts";
-import { useT } from "../../i18n/index.tsx";
+import { gapBetween, useT } from "../../i18n/index.tsx";
 import {
 	Avatar,
 	Badge,
@@ -155,6 +155,18 @@ function SearchPeople({ pick }: { pick: (id: string | null) => void }) {
 	);
 }
 
+// The stored value a card line meets, set off the way the language sets off a note.
+function StoredNote({ value, stored }: { value: string; stored: string }) {
+	const t = useT();
+	const note = t("cards.stored", { value: stored });
+	return (
+		<span className="text-ink-secondary">
+			{gapBetween(value, note)}
+			{note}
+		</span>
+	);
+}
+
 function Preview({ value, update }: { value: ConfirmPreview; update: (draft: CardDraft) => void }) {
 	const t = useT();
 	const { draft, changes, edit, questions } = value;
@@ -183,12 +195,7 @@ function Preview({ value, update }: { value: ConfirmPreview; update: (draft: Car
 					// biome-ignore lint/suspicious/noArrayIndexKey: Read-only lines can be identical and have no id.
 					<li key={`${change.kind}-${i}`}>
 						{t(`cards.changes.${change.kind}`)} {change.value}
-						{change.stored && (
-							<span className="text-ink-secondary">
-								{" "}
-								{t("cards.stored", { value: change.stored })}
-							</span>
-						)}
+						{change.stored && <StoredNote value={change.value} stored={change.stored} />}
 					</li>
 				))}
 		</ul>

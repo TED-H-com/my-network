@@ -21,7 +21,7 @@ import {
 	scanUrl,
 } from "../../data/admin.ts";
 import { queryKeys } from "../../data/keys.ts";
-import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
+import { formatDate, joinSentences, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Avatar,
 	Badge,
@@ -381,11 +381,13 @@ function Design({ person }: { person: PersonDetail }) {
 					onValueChange={setRole}
 					options={person.identities.map((role, index) => ({
 						value: role.id,
-						label:
+						label: joinSentences(
 							t("admin.position", {
 								position: index + 1,
 								name: roleName(role) || t("admin.unnamed"),
-							}) + (role.isCurrent ? "" : t("admin.past")),
+							}),
+							!role.isCurrent && t("admin.past"),
+						),
 					}))}
 				/>
 				<Loaded query={preview}>{(data) => <Preview {...data} />}</Loaded>

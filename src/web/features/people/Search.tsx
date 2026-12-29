@@ -11,7 +11,7 @@ import { queryKeys } from "../../data/keys.ts";
 import { peopleApi, peopleUrl } from "../../data/people.ts";
 import { useCurrentScreen } from "../../data/saveCompletion.tsx";
 import { useSubmission } from "../../data/submission.ts";
-import { useLanguage, useT } from "../../i18n/index.tsx";
+import { joinSentences, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Button,
 	Checkbox,
@@ -322,8 +322,10 @@ export function SearchBar({ query, question }: { query: PeopleQuery; question: s
 			)}
 			{state && (
 				<p className="text-sm text-brand-700" role="status">
-					{state.understood && t("people.understood", { text: state.understood })}{" "}
-					{state.fallback && t("people.fallback")}
+					{joinSentences(
+						state.understood && t("people.understood", { text: state.understood }),
+						state.fallback && t("people.fallback"),
+					)}
 				</p>
 			)}
 			<Problem error={ask.error} retry={() => void run(text)} />

@@ -9,6 +9,7 @@ import {
 	Activity,
 	createContext,
 	type ReactNode,
+	type RefObject,
 	useEffect,
 	useLayoutEffect,
 	useRef,
@@ -29,7 +30,7 @@ import { useServerEvents } from "../data/events.ts";
 import { queryKeys } from "../data/keys.ts";
 import { clearBrowserData } from "../data/privacy.ts";
 import { gateRedirect, safeNext, sessionApi } from "../data/session.ts";
-import { useT } from "../i18n/index.tsx";
+import { type TranslateFn, useT } from "../i18n/index.tsx";
 import { pageHeading, useFocusOnChange } from "../ui/focus.ts";
 import { ErrorState, Spinner } from "../ui/index.ts";
 
@@ -116,14 +117,8 @@ function Owner({
 	);
 }
 
-export function AuthGate({ createOwner, children }: GateProps) {
-	const auth = useQueryClient();
-	const t = useT();
-	const path = usePathname();
-	const entry = useHistoryState<unknown>();
-	const [screen, setScreen] = useState<Screen | null>(null);
-	const search = useSearch();
-	const session = useQuery({
+function useSessionQuery(auth: QueryClient) {
+	return useQuery({
 		queryKey: queryKeys.session,
 		queryFn: async () => {
 			const generation = sessionGeneration();
@@ -136,60 +131,82 @@ export function AuthGate({ createOwner, children }: GateProps) {
 		},
 		staleTime: 60_000,
 	});
-	const state = session.data;
-	const signedIn = state?.authenticated;
+}
 
+function useSignedOutCleanup(auth: QueryClient, signedIn: boolean | undefined) {
 	useEffect(() => {
 		if (signedIn === false) {
 			auth.getMutationCache().clear();
 			void clearBrowserData();
 		}
 	}, [signedIn, auth]);
+}
 
-	useEffect(() => {
-		const channel =
-			typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(SESSION_ENDED);
-		const end = (explicit: boolean) => {
-			const current = auth.getQueryData<SessionState>(queryKeys.session);
-			if (current) {
-				void auth.cancelQueries({ queryKey: queryKeys.session });
-				auth.setQueryData<SessionState>(queryKeys.session, {
-					...current,
-					authenticated: false,
-					scope: null,
-					via: null,
-				});
-			}
-			if (explicit) {
-				setScreen(null);
-				navigate("/login", { replace: true });
-			}
+function listenForSessionEnd(auth: QueryClient, setScreen: (screen: Screen | null) => void) {
+	const channel =
+		typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(SESSION_ENDED);
+	const end = (explicit: boolean) => {
+		const current = auth.getQueryData<SessionState>(queryKeys.session);
+		if (current) {
+			void auth.cancelQueries({ queryKey: queryKeys.session });
+			auth.setQueryData<SessionState>(queryKeys.session, {
+				...current,
+				authenticated: false,
+				scope: null,
+				via: null,
+			});
+		}
+		if (explicit) {
+			setScreen(null);
+			navigate("/login", { replace: true });
+		}
+	};
+	const announce = (type: typeof SESSION_ENDED | typeof SESSION_EXPIRED) => {
+		const generation = advanceSession();
+		channel?.postMessage({ type, generation });
+		end(type === SESSION_ENDED);
+	};
+	const signOut = () => announce(SESSION_ENDED);
+	const expire = () => {
+		// A refused login is also a 401. Only announce expiry from an authenticated tab.
+		if (!auth.getQueryData<SessionState>(queryKeys.session)?.authenticated) return;
+		announce(SESSION_EXPIRED);
+	};
+	// Keep listening during recovery. A sign-out in another tab must discard hidden drafts too.
+	if (channel)
+		channel.onmessage = (event) => {
+			const type = acceptSessionEnd(event.data);
+			if (type) end(type === SESSION_ENDED);
 		};
-		const announce = (type: typeof SESSION_ENDED | typeof SESSION_EXPIRED) => {
-			const generation = advanceSession();
-			channel?.postMessage({ type, generation });
-			end(type === SESSION_ENDED);
-		};
-		const signOut = () => announce(SESSION_ENDED);
-		const expire = () => {
-			// A refused login is also a 401. Only announce expiry from an authenticated tab.
-			if (!auth.getQueryData<SessionState>(queryKeys.session)?.authenticated) return;
-			announce(SESSION_EXPIRED);
-		};
-		// Keep listening during recovery. A sign-out in another tab must discard hidden drafts too.
-		if (channel)
-			channel.onmessage = (event) => {
-				const type = acceptSessionEnd(event.data);
-				if (type) end(type === SESSION_ENDED);
-			};
-		window.addEventListener(SESSION_ENDED, signOut);
-		window.addEventListener(SESSION_EXPIRED, expire);
-		return () => {
-			window.removeEventListener(SESSION_ENDED, signOut);
-			window.removeEventListener(SESSION_EXPIRED, expire);
-			channel?.close();
-		};
-	}, [auth]);
+	window.addEventListener(SESSION_ENDED, signOut);
+	window.addEventListener(SESSION_EXPIRED, expire);
+	return () => {
+		window.removeEventListener(SESSION_ENDED, signOut);
+		window.removeEventListener(SESSION_EXPIRED, expire);
+		channel?.close();
+	};
+}
+
+function useFocusAfterSignIn(showingOwner: boolean, returningFromSignIn: RefObject<boolean>) {
+	// The shell can't observe a path change across sign-in, when it is hidden or unmounted.
+	useFocusOnChange(showingOwner, () => {
+		if (!showingOwner || !returningFromSignIn.current) return null;
+		returningFromSignIn.current = false;
+		return document.activeElement === document.body ? pageHeading() : null;
+	});
+}
+
+function useSessionScreen(auth: QueryClient, t: TranslateFn) {
+	const path = usePathname();
+	const entry = useHistoryState<unknown>();
+	const [screen, setScreen] = useState<Screen | null>(null);
+	const search = useSearch();
+	const session = useSessionQuery(auth);
+	const state = session.data;
+	const signedIn = state?.authenticated;
+
+	useSignedOutCleanup(auth, signedIn);
+	useEffect(() => listenForSessionEnd(auth, setScreen), [auth]);
 
 	const target = state === undefined ? null : gateRedirect(state, path, search);
 	const visible = signedIn === true && target === null;
@@ -220,13 +237,14 @@ export function AuthGate({ createOwner, children }: GateProps) {
 		}
 	}, [target, visible, signedIn, path, search, entry, screen, t]);
 
-	// The shell can't observe a path change across sign-in, when it is hidden or unmounted.
-	const showingOwner = visible && screen !== null;
-	useFocusOnChange(showingOwner, () => {
-		if (!showingOwner || !returningFromSignIn.current) return null;
-		returningFromSignIn.current = false;
-		return document.activeElement === document.body ? pageHeading() : null;
-	});
+	useFocusAfterSignIn(visible && screen !== null, returningFromSignIn);
+	return { session, state, signedIn, screen, target, visible };
+}
+
+export function AuthGate({ createOwner, children }: GateProps) {
+	const auth = useQueryClient();
+	const t = useT();
+	const { session, state, signedIn, screen, target, visible } = useSessionScreen(auth, t);
 
 	if (session.isError && state === undefined) {
 		return (

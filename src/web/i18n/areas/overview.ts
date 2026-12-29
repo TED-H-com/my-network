@@ -446,7 +446,7 @@ export const overviewEn = {
 		field_uncertain: "Check these fields",
 		duplicate_role: "Combine these roles?",
 		duplicate_person: "Possible duplicate",
-		face_match: "Is this the same person's face?",
+		face_match: "Is this the same person’s face?",
 		tag_suggestion: "AI tag suggestions",
 		google_update: "Google Contacts update",
 		google_conflict: "Google Contacts conflict",

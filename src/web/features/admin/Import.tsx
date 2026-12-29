@@ -16,7 +16,7 @@ import {
 	runGoogleImport,
 } from "../../data/admin.ts";
 import { googleMessages } from "../../data/errors.ts";
-import { useT } from "../../i18n/index.tsx";
+import { joinSentences, useT } from "../../i18n/index.tsx";
 import { Badge, Button, Card, LoadMore, Select, useConfirm } from "../../ui/index.ts";
 import { OrganizationPicker } from "../people/Fields.tsx";
 import { Failure, FileField, Save, useAction, useResultHeading } from "./common.tsx";
@@ -57,9 +57,7 @@ function ReviewRow({
 					return (
 						// biome-ignore lint/suspicious/noArrayIndexKey: File roles have a fixed order and can be identical.
 						<div key={index} className="[overflow-wrap:anywhere]">
-							<p>
-								{[source, title, role.isCurrent ? "" : t("admin.past")].filter(Boolean).join(" ")}
-							</p>
+							<p>{joinSentences(source, title, !role.isCurrent && t("admin.past"))}</p>
 							{source && (
 								<>
 									<p className="text-sm text-ink-secondary">

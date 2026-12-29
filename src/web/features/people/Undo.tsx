@@ -1,12 +1,10 @@
 import { Link } from "wouter";
 import type { MergeResult } from "../../../shared/api.ts";
 import { ApiError } from "../../data/client.ts";
-import type { TranslateFn } from "../../i18n/index.tsx";
+import { joinSentences, type TranslateFn } from "../../i18n/index.tsx";
 
 export function personUndoMessage(t: TranslateFn, result: MergeResult) {
-	const messages = [
-		t(result.googleContactDeleted ? "people.undoGoogleDeleted" : "overview.undone"),
-	];
+	const messages = [t(result.googleContactDeleted ? "people.undoGoogleDeleted" : "people.undone")];
 	if (result.keptLaterAdditions) messages.push(t("people.undoKeptAdditions"));
 	if (result.skippedCardLinks) messages.push(t("people.undoSkippedCards"));
 	if (result.selfNotRestored) messages.push(t("people.undoSelf"));
@@ -16,7 +14,7 @@ export function personUndoMessage(t: TranslateFn, result: MergeResult) {
 		messages.push(t("people.undoKeptTags", { tags: result.keptTags.join(", ") }));
 	if (result.keptRejections)
 		messages.push(t("people.undoKeptRejections", { faces: result.keptRejections.join(", ") }));
-	return messages.join(" ");
+	return joinSentences(...messages);
 }
 
 /** Open the existing role undo notice for exactly the operation that blocks this undo. */

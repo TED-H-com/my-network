@@ -15,7 +15,7 @@ import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useSaveCompletion } from "../../data/saveCompletion.tsx";
 import { useSubmission } from "../../data/submission.ts";
-import { useT } from "../../i18n/index.tsx";
+import { joinSentences, useT } from "../../i18n/index.tsx";
 import {
 	Avatar,
 	Badge,
@@ -358,7 +358,7 @@ function ReviewPictures({ review }: { review: ReviewState }) {
 		provider.data && card.status === "draft"
 			? t("cards.bill", { provider: provider.data, count: 1 })
 			: "";
-	const pictureHint = [t("cards.pictureHint"), warn].join(" ");
+	const pictureHint = joinSentences(t("cards.pictureHint"), warn);
 	return (
 		<div className="min-w-0 grid gap-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:pr-1">
 			<Pictures
