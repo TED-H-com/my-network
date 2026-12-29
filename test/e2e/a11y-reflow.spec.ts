@@ -1,7 +1,28 @@
-import { person } from "../helpers/people.ts";
+import type { Locator, Page } from "@playwright/test";
+import { contact, person } from "../helpers/people.ts";
 import { type Language, measure, setUiLanguage } from "./support/a11y.ts";
 import { addOrganization, addPerson, settle } from "./support/a11y-seed.ts";
 import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
+
+// Keep spacing applied through validation, focus changes and server replies.
+async function applyTextSpacing(page: Page) {
+	await page.evaluate(() => {
+		const sheet = new CSSStyleSheet();
+		sheet.replaceSync(
+			"* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }",
+		);
+		document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+	});
+}
+
+async function expectCenterHit(control: Locator) {
+	await expect(control).toBeFocused();
+	const hit = await control.evaluate((node) => {
+		const r = node.getBoundingClientRect();
+		return node.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+	});
+	expect(hit, `Center of ${control} should be reachable`).toBe(true);
+}
 
 /**
  * WCAG 1.4.12 text spacing (line height 1.5, letter spacing 0.12em, word spacing 0.16em,
@@ -53,6 +74,93 @@ test("screens reflow at 320 CSS px without sideways scrolling", async ({
 		if (result.scrollWidth > result.width) wide.push(`${path}: ${JSON.stringify(result)}`);
 	}
 	expect(wide).toEqual([]);
+});
+
+test("editor validation leaves room for keyboard focus with text spacing and a safe area", async ({
+	page,
+	installation: _installation,
+}, info) => {
+	const phone = info.project.name === "phone";
+	await setUiLanguage(page, "en");
+	await page.goto(phone ? "/people/new?self=1" : "/people/new");
+	await page.evaluate(() => document.documentElement.style.setProperty("--safe-bottom", "34px"));
+	await applyTextSpacing(page);
+	const nickname = page.getByRole("textbox", { name: "Nickname" });
+	const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+	const compact = { width: 320, height: 320 };
+	const larger = phone ? { width: 320, height: 420 } : { width: 720, height: 450 };
+	for (const size of [larger, compact]) {
+		await page.setViewportSize(size);
+		await nickname.fill("Name");
+		await nickname.clear();
+		await expect(page.getByRole("main").getByRole("alert")).toBeVisible();
+		await settle(page);
+		await expectCenterHit(nickname);
+		for (let i = 0; i < 45; i++) {
+			await page.keyboard.press("Tab");
+			if (
+				!(await page.evaluate(() => document.activeElement?.closest("main form fieldset") != null))
+			)
+				break;
+			const where = await measure(page, "obscured");
+			expect(where.visible, `${where.rect} under ${where.cover}`).toBeGreaterThan(0);
+		}
+		await expectCenterHit(cancel);
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+			size.width,
+		);
+	}
+	// Only the viewport height changes. The actions should pin again when they fit.
+	await nickname.focus();
+	await page.setViewportSize({ width: 320, height: 640 });
+	await settle(page);
+	await expectCenterHit(nickname);
+	await expect(cancel).toBeInViewport({ ratio: 1 });
+	await cancel.focus();
+	await page.setViewportSize(compact);
+	await settle(page);
+	await expectCenterHit(cancel);
+});
+
+test("a long save conflict leaves the edited field and reload action reachable", async ({
+	page,
+	installation: { api },
+}, info) => {
+	await setUiLanguage(page, "en");
+	const entry = await addPerson(api, person({ latin: "Original" }));
+	const path = `/people/${entry.id}`;
+	await page.setViewportSize(
+		info.project.name === "phone" ? { width: 320, height: 480 } : { width: 720, height: 450 },
+	);
+	await page.goto(`${path}/edit`);
+	const nickname = page.getByRole("textbox", { name: "Nickname" });
+	await nickname.fill("Local");
+	await applyTextSpacing(page);
+	const edit = person(
+		{ latin: "Remote" },
+		{
+			reading: "Remote",
+			nickname: "Remote",
+			note: "Remote",
+			contacts: [contact("email", "remote@example.test")],
+			lastContactedDate: "2026-01-01",
+			nextFollowupDate: "2026-12-31",
+			nextFollowupNote: "Later",
+		},
+	);
+	const response = await api.put(`/api${path}`, { data: { baseUpdatedAt: entry.updatedAt, edit } });
+	expect(response.ok(), await response.text()).toBe(true);
+	await page.getByRole("button", { name: "Save", exact: true }).press("Enter");
+	const reload = page.getByRole("button", { name: "Reload latest version" });
+	await expect(reload).toBeVisible();
+	await expect(page.getByRole("main").getByRole("alert")).toBeInViewport();
+	await nickname.focus();
+	await settle(page);
+	await expectCenterHit(nickname);
+	await reload.focus();
+	await expectCenterHit(reload);
+	await reload.press("Enter");
+	await expect(nickname).toHaveValue("Remote");
 });
 
 test("phone headings and organization names keep their text at 320 px with WCAG spacing", async ({
