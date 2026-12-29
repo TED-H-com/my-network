@@ -13,6 +13,9 @@ can import without mangling the Chinese address.
 [繁體中文](README.md) · [Project site](https://ted-h-com.github.io/my-network/) ·
 [v0.1.0 release](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
 
+This guide describes the current development branch. The latest published release is v0.1.0.
+Google Contacts sync and monthly AI limits were added after that release.
+
 <p>
 <img src="docs/screenshots/person-390-en.webp" width="200" alt="A person with three roles in three organizations">
 <img src="docs/screenshots/digital-card-390-en.webp" width="200" alt="Digital card of one role with a vCard QR code">
@@ -21,8 +24,8 @@ can import without mangling the Chinese address.
 
 <img src="docs/screenshots/people-1440-en.webp" width="820" alt="Contact list with the selected person beside it">
 
-All screenshots show invented people and organizations, created through the product's own API by
-`npm run showcase`; the face photos are synthetic composites (see [Development](#development)).
+The screenshots use fictional people and organizations created through the API by
+`npm run showcase -- --out shots`. The portraits are synthetic composites (see [Development](#development)).
 
 ## Why
 
@@ -37,7 +40,7 @@ My Network is built around the opposite assumptions:
 |---|---|
 | One company and title per contact | A person has many **roles** (up to 100). Each role has an organization, a department, current and past titles, its own phones, e-mails and addresses, and the cards it came from. |
 | Chinese or English, not both | Every name, organization, department, title and address has a **local-script** and a **Latin-script** field. The AI is told to copy each as printed and never to translate or romanize. |
-| Guessing OCR | A value the AI is unsure of is kept exactly as it reads it and marked **待確認 (to confirm)**; a value it cannot read at all stays empty and is marked too. Nothing the card does not print is filled in. QR codes on the card are decoded locally and used as facts. |
+| Guessing OCR | The app asks the AI to flag uncertain fields and leave unreadable values blank. The server decodes QR codes locally and can use the data to fill gaps and check readings. [Card reading](#ai-card-reading) sends the decoded data with the pictures. |
 | Duplicates merged behind your back | Matching **always asks first**: a new card that looks like someone you know becomes a question on the Review screen. Nothing is overwritten or deleted without a change log entry, and merges can be undone. |
 | Cards scattered across apps | A photo of the person's **face** links every card and role to one person, and finds them again from a new photo. |
 | Cards only go in | Cards come back out: an A4/Letter **true-size scan sheet** of the card photos, a **digital card** per role (SVG, PNG, print sheet) with a vCard QR code, including your own cards, and exports for phones and Google Contacts. |
@@ -81,9 +84,16 @@ scripts/install.sh            # builds the image, keeps data in ~/my-network-dat
 # open http://127.0.0.1:8787, enter the one-time setup code the installer printed, choose a passphrase
 ```
 
-`scripts/install.sh --help` lists the options (`--data`, `--bind`, `--port`, `--time-zone`, `--yes`). Without the
-script, run `cp .env.example .env`, create the data folder writable by UID 1000 and run `docker compose up -d --build`.
-For passphrase sign-in, read the setup code with `docker compose logs my-network`.
+Run `scripts/install.sh --help` for options. Use `--yes` to skip the build prompt. The data path
+(`--data`) cannot contain colons or control characters. Use `--bind` for an IPv4 or IPv6 address and
+`--port` for a host port from 1 to 65535. On first install, `--time-zone` overrides the detected host zone.
+With an existing `.env`, only `--data`, `--bind` and `--port` override settings for one run. The installer
+rejects `--time-zone`. Edit `MYNETWORK_TIME_ZONE` in `.env` and recreate the container with
+`docker compose up -d --force-recreate my-network`.
+
+To install manually, run `cp .env.example .env` and create the data folder. Give UID 1000 write access
+or set `MYNETWORK_CONTAINER_USER` in `.env` to a non-root UID:GID that can write to the folder.
+Run `docker compose up -d --build`. For passphrase sign-in, read the setup code with `docker compose logs my-network`.
 
 Without Docker (Node 22.18 or newer):
 
@@ -92,12 +102,16 @@ npm ci && npm run build
 node dist/cli/main.js serve --data-dir ~/my-network-data    # prints a code if passphrase setup is required
 ```
 
-PNG and PDF cards are set in the system's fonts: install Noto Sans CJK (`fonts-noto-cjk` on Debian or Ubuntu) so
-Chinese and Japanese text does not turn into boxes. `node dist/cli/main.js doctor` checks for it.
+For this installation, replace `mynetwork` with `node dist/cli/main.js` and add `--data-dir ~/my-network-data`
+to every command, or run `export MYNETWORK_DATA_DIR="$HOME/my-network-data"` once per shell.
+For example, `node dist/cli/main.js doctor --data-dir ~/my-network-data` checks for printing fonts.
+Install Noto Sans CJK (`fonts-noto-cjk` on Debian or Ubuntu) for Chinese and Japanese in PNGs and PDFs.
 
-The server listens on `127.0.0.1` only. To use it from your phone, put it behind HTTPS on a network you control,
-for example `tailscale serve --bg 8787` on the host. Set `MYNETWORK_PUBLIC_URL` to that HTTPS origin for
-calendar links and the Google OAuth callback. Digital-card QR codes contain the role’s vCard data directly.
+Node listens on `127.0.0.1` by default. Compose publishes on that same host address by default,
+while the server inside the container listens on `0.0.0.0:8787`. Change the host port with `MYNETWORK_HOST_PORT`.
+For phone access, use HTTPS on a network you control, for example `tailscale serve --bg 8787` on the host.
+Set `MYNETWORK_PUBLIC_URL` to that HTTPS origin for stable calendar links and the Google OAuth callback.
+Digital-card QR codes contain the role’s vCard data directly.
 
 The official Docker image trusts loopback and the container's IPv4 and IPv6 default gateways, detected at
 startup. This lets a reverse proxy on the host forward client IPs in `X-Forwarded-For` so failed sign-ins
@@ -127,14 +141,15 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   perspective-corrected automatically, with four-corner manual adjustment; the original stays beside the crop.
   Once the signed-in app has loaded online, you can open **Add card** for the first time offline.
   Photos and meeting details stay in this browser until the server confirms the upload.
-- **Reading.** One AI call per card through Gemini, Claude, OpenAI or any OpenAI-compatible server. Traditional
-  and Simplified Chinese, English and Japanese are copied as printed, never translated. QR codes (vCard, MECARD,
+- **Reading.** Each attempt sends the front and, if available, the back together to Gemini, Claude, OpenAI or an
+  OpenAI-compatible server. Traditional and Simplified Chinese, English and Japanese are copied as printed, never translated. QR codes (vCard, MECARD,
   URL, LINE, WeChat) are decoded on the server. When a vCard QR code has no formatted name, the draft puts
   Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
-  Unclear values are marked 待確認.
+  Check the marked fields against the card.
 - **People and roles.** Many roles per person (up to 100, each with up to 50 current and past titles);
   organizations of eight kinds (company, association, guild, foundation, academic, government, nonprofit, other);
-  contact details per role or per person; tags in five categories plus your own.
+  contact details per role or per person. Name your own tags and choose a category for each one
+  (industry, function, region, expertise, relationship or custom).
   On desktop, the contact shown beside the list stays in place when rows reorder. Changing the search or
   filters, or losing that contact from the results, selects the first match again.
   If a save finishes after you leave the editor, a notification links to the saved record and keeps your current screen open.
@@ -181,22 +196,26 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   person from a photo of their face. Search and duplicate checks match Traditional and Simplified Chinese
   in either direction and preserve the original text. Search keys are rebuilt automatically after an
   upgrade that changes how they are generated and after every restore.
-- **Output.** Digital card per role in three templates (classic, modern, minimal), Chinese, English or both,
-  as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks. If the vCard is too large for the QR code,
-  it drops social accounts, “Other” entries and fax, then websites and addresses, then the department and
+- **Output.** Choose a template (classic, modern, minimal) and show the local script, Latin script or both.
+  The installed app exports each role’s digital card as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks.
+  If the vCard is too large for the QR code, it drops social accounts, “Other” entries and fax,
+  then websites and addresses, then the department and
   the second script of the name, organization and titles. The smallest version keeps the name, organization
-  if present, current titles, first phone or mobile number and first email address. If that still won’t fit,
-  the card omits the QR code. The print layout uses the full details but can truncate text or omit lines
-  that don’t fit. This also applies to your own profile under My card.
+  if present, current titles, first phone or mobile number and first email address. It drops contact labels,
+  name reading and former titles. If that still won’t fit, the card omits the QR code. The print layout uses
+  the full details but can truncate text or omit lines that don’t fit. This also applies to your profile under My card.
+  In the [Pages demo](https://ted-h-com.github.io/my-network/#designer), you can download SVG and a public vCard.
+  The vCard matches the QR code, including any reductions, even when all the printed lines fit.
+  If no code fits, you get the full public vCard. Install the app for PNG and print sheets.
   You can also print an A4 or Letter scan sheet at true size (90×54, 91×55, 88.9×50.8, 85×55 or 85.6×54 mm).
   It uses the cropped card photos, or the originals when there is no crop.
 - **Exports and backup.** See [Exports](#exports-and-interoperability). Backups are ZIP files that restore into an
   empty installation on either backend.
 - **API and MCP.** A REST API with read or write tokens, and an MCP server (HTTP and stdio) so AI assistants can
   share the same address book.
-- **Private by default.** One owner, passphrase sign-in by default, no telemetry. Nothing leaves the machine
-  except configured AI calls, optional Google Contacts sends, a one-time face model download outside Docker and, if you
-  choose the Supabase backend, your records and pictures, which then live in your own Supabase project.
+- **Private by default.** One owner, passphrase sign-in by default, no telemetry. Face matching runs locally.
+  Docker includes the models. Other installations fetch missing or damaged models by default.
+  Optional AI, Google authorization and sync, and Supabase storage use the services you configure.
 
 ## Where your data lives
 
@@ -236,7 +255,8 @@ card link when you return. Reloading or signing out clears this confirmation.
 
 Other ready cards get a turn before a failed upload retries. When the server specifies a delay, the queue
 waits at least one second and honors longer delays even after a reload. Without a retry time, temporary failures
-retry at increasing intervals. If the monthly quota runs out, choose **Retry** when quota is available again.
+retry at increasing intervals. If the upload queue reports a quota error, choose **Retry** when quota returns.
+AI reading happens after upload. If the AI quota runs out, the saved card stays in drafts.
 If the server refuses a photo, replace it in the queue to retry with the other photos and meeting details intact.
 
 If the server received a card but its reply was lost, retrying cannot recreate a card you deleted.
@@ -246,15 +266,27 @@ for this check.
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
 a role up to 50 titles and 500 cards, and one card reading keeps up to 20 roles. Ordinary uploads default to
 25 MiB per request (`MYNETWORK_MAX_UPLOAD_MB`, 1–200). Web backup inspection and restore have a separate
-upload limit (`MYNETWORK_MAX_RESTORE_MB`, default 4096 MiB). See [Performance](#performance) for current
+upload limit (`MYNETWORK_MAX_RESTORE_MB`, default 4096 MiB). See [Performance](#performance) for
 import timings and the [original benchmark report](site/src/data/bench.json) for the full suite.
 
 **Backups.** Use Export & backup or `mynetwork backup [--no-photos]`. The ZIP includes contacts, cards,
 settings and other records, with the pictures they reference unless you omit them. It excludes sessions,
 sign-in secrets (including the passphrase hash), pending Google authorization and import previews, the job queue,
 the private calendar link and the master key. It includes API token hashes. After restoring an older backup,
-check Settings → API tokens and revoke any you no longer use. `mynetwork restore` inspects an archive
-and restores it into an empty installation, which is also how you move between SQLite and Supabase.
+check Settings → API tokens and revoke any you no longer use.
+
+**Restore.** Use Export & backup or `mynetwork restore <file>` to move between SQLite and Supabase.
+The target must have no people, organizations, cards, person photos or faces. For a SQLite CLI restore,
+stop the server first. Both `serve` and `restore` need exclusive access to `mynetwork.lock`. Supabase skips this lock.
+With Compose, put the archive in the project directory as `backup.zip` and run these commands there.
+Use the same data path as the service.
+
+```sh
+docker compose stop my-network
+docker compose run --rm -v "$PWD/backup.zip:/backup.zip:ro" my-network restore /backup.zip
+docker compose start my-network
+```
+
 If a backup marks several contacts as your profile, restore keeps every contact, clears the conflicting marks and lists the names. Edit the right contact and select **My profile**.
 If restoring an archived contact would create a second active profile, clear **My profile** on one contact first.
 The web app inspects one upload at a time and keeps only the last successful inspection for up to 30 minutes.
@@ -490,30 +522,35 @@ to avoid duplicates.
 |---|---|
 | Providers | Google Gemini, Anthropic Claude, OpenAI, any OpenAI-compatible server (for example a local model server) |
 | Defaults | `gemini-helium`, `claude-opus-5-5`, `gpt-6.2-sol`; Settings suggests others and can list the models your key can use |
-| Sent per card | The card pictures, cropped to the card or, where no card outline was found, the whole photo (JPEG, at most 2048 px), and the text of QR codes found on them, with the reading instructions |
-| Cost | One billed call per card, on your own account. A call that fails because of an outage or a rate limit is retried automatically; nothing is read until a provider is configured, and a reading that failed for good runs again only when you ask |
-| Never sent | Your other contacts, notes, faces or anything else in the database |
+| Sent per reading attempt | One request includes the front and any back image (JPEG, longest edge up to 2048 px), decoded QR information and reading instructions. Images use the crop when available or the whole photo otherwise. Printed faces and visible background can be included. |
+| Excluded from that request | Separate portraits, face records, other contact records and the notes field |
+| Cost | Skipped readings make no provider request. Without a provider, the server can still fill drafts from QR codes. Setting up a provider does not automatically send waiting cards. Choose **Read waiting cards** to send them. Outages and rate limits can trigger automatic retries. Retries, rereads and evaluation may incur additional charges. The provider determines your bill. |
 
 Use the provider’s final API URL. AI requests reject redirects, including redirects on the same server.
 
-Search and tag suggestions call the provider only when you request them. The plain-language search question sends
-the question, today's date with the week, month and year around it, the names of your tags and the language for
-its one-line explanation, and nothing about any contact. AI tag suggestions send one person's organizations,
-departments, titles, addresses and other printed card text, the industry, function, region and expertise tags you
-already use and those the person already carries; never their name, phone numbers, e-mail addresses or notes.
+Plain-language search and tag suggestions for saved contacts call AI only when you request them.
+Search sends your question, tag names, the reply language, today's date and date ranges for the current
+and previous week, month and year. It does not attach contact records.
+Tag suggestions send one person’s organizations, departments, titles, addresses and
+other printed card text. AI suggests only industry, function, region and expertise tags. It also receives
+tags in those categories from your collection and the person’s record.
+Suggestions omit the name, phone, email and notes fields. Questions, tags and other text can still contain personal information.
 
 **Usage and limits.** Under Settings → AI card reading, the owner can limit monthly calls and total
 input plus output tokens. Both limits start unlimited. Leave a field blank to clear it or set it to zero
-to pause billed calls. The dashboard warns at 80% by default. Months follow `MYNETWORK_TIME_ZONE`.
-Changes from another device update untouched fields. If **Apply limits** finds a change you haven’t
+to block new calls that count toward quota. The dashboard warns at 80% by default. Months follow `MYNETWORK_TIME_ZONE`.
+Changes from another device update untouched fields. If **Apply limits** finds a change you have not
 seen, nothing is saved. The form keeps your edits and shows the saved values beside the affected
 fields. Choose **Apply mine over these** to save your edits or **Use the saved values** to discard them.
 
-Card readings, AI searches, tag suggestions, key checks and evaluation cases count, including pending
-and failed calls. Model listings are recorded separately and use no quota. Once either limit is reached,
-new billed calls stop with `quota_exceeded` (HTTP 429). Cards stay editable drafts. Choose **Read again**
-after raising the limit or after the monthly reset. Tokens are counted when the provider reports them,
-so calls already in progress can take you over the token limit.
+The app counts calls for card readings, AI searches, tag suggestions, key checks and evaluation cases,
+including pending and failed calls. The app may retry a request several times and still count it as one call.
+Model listings are recorded separately and use no quota. At either limit, the app blocks new calls that
+count toward quota. A direct request such as a key check returns HTTP 429 (`quota_exceeded`).
+If a background reading hits the limit, the upload has already succeeded and you can still edit the draft.
+After raising the limit or waiting for the monthly reset, choose **Read again** or use **Read waiting cards**
+on the Cards screen. To retry failed readings too, check **Include previous failures** before you start.
+Tokens are counted when the provider reports them, so calls in progress can take you over the token limit.
 
 If the database is temporarily busy, the server retries saving the AI answer before retrying the reading.
 Once the answer is saved, a failed duplicate check is retried separately without another AI call.
@@ -529,7 +566,7 @@ code. It never stores prompts, images or answers. Backups include the ledger and
 An owner session or either token scope can read `GET /api/settings/ai/usage?month=YYYY-MM` (omit the
 month for the current one). Only an owner session can `PUT /api/settings/ai/limits` with
 `monthlyCalls`, `monthlyTokens` (nonnegative integers or `null`), `warningPercent` (1–100) and
-`base` (the three values read from `usage.limits`). A stale base returns 409. Scripts can explicitly
+`base`. Copy the three values from the usage response’s top-level `limits` into `base`. A stale base returns 409. Scripts can explicitly
 send `base: null` to skip the check.
 
 With Claude, the adapter turns on Anthropic's server-side refusal fallback (beta `server-side-fallback-2026-07-01`)
@@ -538,25 +575,25 @@ and that run is billed at the fallback model's rate.
 
 **What was and was not tested.** Every adapter was built from the providers' documentation and is tested end to
 end against a local mock server (`tools/mock-upstream`) that speaks each provider's wire format, including errors,
-rate limits and malformed answers. No call to a real provider was made for this release, so reading accuracy on
-real cards is not claimed here. Measure it on your own cards with
-`mynetwork eval <folder>` (photos with matching `.expected.json` files; every case is a billed call).
+rate limits and malformed answers. These tests do not measure reading accuracy on real cards.
+To measure it, run `mynetwork eval <folder>` with photos and matching `.expected.json` files.
+Each case can incur provider charges.
 
 ## Faces
 
 Face detection and recognition run on your server with two models from
-[OpenCV Zoo](https://github.com/opencv/opencv_zoo): YuNet (MIT) and SFace (Apache-2.0). No picture leaves the
-machine for this. The Docker image includes the models. Outside Docker, `MYNETWORK_FACE_MODELS=auto` (the
-default there) downloads the two files (38.9 MB) once from GitHub at a pinned commit and checks their SHA-256;
-`manual` uses files you place yourself (`mynetwork models fetch|status`) and `off` disables faces.
+[OpenCV Zoo](https://github.com/opencv/opencv_zoo), YuNet (MIT) and SFace (Apache-2.0). The Docker image includes
+both files (38.9 MB). Outside Docker, `MYNETWORK_FACE_MODELS=auto` checks SHA-256 by default, downloads missing
+or damaged files from a pinned GitHub commit and retries failed downloads. With `manual`, supply the files or run
+`mynetwork models fetch`. Check them with `mynetwork models status`. Use `off` to disable faces.
 
 On a person’s page, choose **Not {name}** to undo a face confirmation and stop suggesting that person for that face.
 
 When models change, the server rescans photos and printed portraits. Where face boxes overlap
 closely, it updates faces in place and keeps your assignments and rejections, including rejections
 for unassigned faces. Settings → Face recognition and `mynetwork models status` show how many
-confirmed faces are current, pending or unmatched. Unmatched faces stay linked but are excluded
-from matching. In Settings you can review their old crops and keep or remove each face without
+confirmed faces are current, pending or unmatched. Previously confirmed faces that the new model cannot
+locate stay linked but are excluded from matching. In Settings you can review their old crops and keep or remove each face without
 deleting the photo or card.
 
 When you adjust a card or the server turns it upright, the server moves confirmed face boxes to
@@ -580,7 +617,8 @@ A second set has 46 colour public-domain photos of 19 people from US federal sou
 event photos, dated 1971 to 2021 where known; all 1,035 pairs). At 0.363 no same-person pair was missed (0 of 39)
 and 1 of 996 different-person pairs matched. At 0.5, 7 of the 39 same-person pairs fell short and no
 different-person pair matched. [`tools/face-eval/modern.json`](tools/face-eval/modern.json) pins each photo by
-URL and SHA-256; the photos are not in the repository. Casual phone snapshots have not been measured.
+URL and SHA-256. The repository does not include the photos. These results apply only to the labelled
+photos. Casual phone snapshots have not been measured.
 
 Use [`npm run face-eval`](tools/face-eval/README.md) to measure any labelled photo set locally in the same way.
 
@@ -612,7 +650,9 @@ The [HTTP API reference](docs/api.md) lists every route and who can call it.
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 ```
 
-MCP over HTTP at `/api/mcp` (the settings screen and `token create` print this block):
+This local MCP example uses the Settings label `my-network`. Settings uses the browser’s origin.
+`token create` prints `mynetwork` and uses `MYNETWORK_PUBLIC_URL` or the configured server port on loopback.
+Use the `/api/mcp` URL your client can reach.
 
 ```json
 {
@@ -648,28 +688,45 @@ For a local client over stdio: `mynetwork mcp --scope read` (in Docker:
 
 ## Command line
 
-```
-mynetwork serve | setup | passphrase reset | token create|list|revoke | mcp
-mynetwork google status [--json]
-mynetwork google send
-mynetwork google receive [--json]
-mynetwork google send-again <person> [--json]
-mynetwork export vcf|csv|google-csv|json [--query …] [--tag …] [--out file]
-mynetwork import <file> [--encoding big5] [--apply] [--duplicates skip|new]
-mynetwork scan-duplicates
-mynetwork backup [--no-photos] | restore <file>
-mynetwork ai usage [--month YYYY-MM] [--json]
-mynetwork ai limits [--calls <n|clear>] [--tokens <n|clear>] [--warning <percent>] [--json]
-mynetwork ai limits --clear
-mynetwork eval <folder> | models status|fetch|calibrate [--json] | doctor [--check-ai]
-```
+Run `mynetwork -v` or `mynetwork --version` for the version. Use `-h` or `--help` on any command.
+For the [Node example](#quickstart), use `node dist/cli/main.js` and put `-d <dir>` or `--data-dir <dir>` on the final
+subcommand, including `doctor`, unless you exported `MYNETWORK_DATA_DIR`. For diagnostics in a running
+container, use `docker compose exec my-network mynetwork doctor`. For SQLite restore, follow the
+[stop and restart steps](#where-your-data-lives).
 
-`mynetwork <command> --help` describes every option. In Docker, prefix with `docker compose exec my-network`.
+| After `mynetwork` | Options and behavior |
+|---|---|
+| `serve` | `-H` / `--host <host>`, `-p` / `--port <port>` (0–65535). Outside Docker, 0 selects a free port. |
+| `setup [--passphrase-stdin]` | Set the first local passphrase on the host. The flag reads one line from standard input. |
+| `passphrase reset [--yes]` | Remove the passphrase, sign out all devices and print a fresh setup code. Revoke API tokens separately. |
+| `token create <name>`, `mcp` | Token creation and local stdio both accept `--scope read` (default) or `--scope write`. |
+| `token list`, `token revoke <id-or-name>` | List includes revoked tokens. Revoke by ID or unique name. |
+| `google status`, `google receive`, `google send-again <person-id>` | Each accepts `--json`. Use the contact ID to resume sending. |
+| `google send` | Prints JSON directly. |
+| `export <format>`, `backup [--no-photos]` | Export as `vcf`, `csv`, `google-csv` or `json`. Default files are `contacts.<extension>` and `my-network-backup.zip` (mode 0600). Both accept `--out <file>`, `--out -` for stdout and `--force` to replace a file. |
+| `restore <file> [--yes]` | Inspect a ZIP and restore into an empty installation. `--yes` skips confirmation. |
+| `import <file>` | Preview by default. Use `--encoding <label>` (e.g. `big5`) to override detection and `--apply` to save. `--duplicates skip` (default) skips matches. Use `--duplicates new` for separate contacts. A photo can fail after the contact is saved. |
+| `scan-duplicates` | Waits for the scan to finish. |
+| `ai usage [--month YYYY-MM] [--json]` | Defaults to the current month. |
+| `ai limits [--json]` | View limits or change them. `--calls` and `--tokens` each accept a nonnegative integer or `clear` to remove that limit. Set `--warning` to an integer from 1 to 100. Use `--clear` alone to remove both limits and reset the warning. |
+| `eval <folder> [--concurrency <n>] [--json] [--per-case]` | Runs two cases at a time by default. `--per-case` adds details to the text report. |
+| `models status`, `models fetch`, `models calibrate [--json]` | Only calibration supports JSON. |
+| `doctor [--json] [--check-ai]` | The optional AI check may incur charges. |
+
+**Export options.** Filter with `--query`, `--any`, repeatable `--tag`, `--tag-ids`, `--organization`,
+`--org-kinds`, `--status`, `--self`, `--followup`, `--face`, `--received-from`, `--received-to`,
+`--contacted-from`, `--contacted-to` and `--not-contacted-since`. Use `--sort` for ordering.
+With `--ids` (comma-separated, in order), only `--status` and `--self` still filter.
+Exports include all pages even with `--limit` (1–200) or `--cursor`.
+For vCard, use `--vcard` (3.0/4.0), `--photos`, `--audience` (owner/public), `--layout` (person/identity)
+and `--extension` (label/pause/android). Both vCard and Google CSV accept `--prefer` (local/latin).
+
 With SQLite, saving in the web app while `mynetwork import <file> --apply` is running may show a message that the database is busy and ask you to try again shortly.
 
 ## Configuration
 
-`.env.example` lists these variables and their defaults.
+Compose reads `.env`. The active values in `.env.example` use container paths and network settings.
+For Node, set variables in your shell or load a separate file with `node --env-file=.env.node dist/cli/main.js <command>`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -678,13 +735,13 @@ With SQLite, saving in the web app while `mynetwork import <file> --apply` is ru
 | `MYNETWORK_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Server listen address |
 | `MYNETWORK_PORT` | `8787` | Server port |
 | `MYNETWORK_WEB_DIR` | `dist/web` if built, otherwise API only (`/app/dist/web` in Docker) | Built web client |
-| `MYNETWORK_PUBLIC_URL` | unset | HTTPS origin for calendar links and the Google OAuth callback |
-| `MYNETWORK_TIME_ZONE` | system time zone | IANA zone for dates, reminders and monthly AI quotas. The installer uses the host zone. |
+| `MYNETWORK_PUBLIC_URL` | unset | Set the public HTTPS origin for Google OAuth and stable calendar links. Calendar feeds otherwise use the request origin. |
+| `MYNETWORK_TIME_ZONE` | system time zone | IANA zone for dates, reminders and monthly AI quotas. On first install the script defaults to the detected host zone. |
 | `MYNETWORK_MAX_UPLOAD_MB` | 25 | Ordinary upload limit per request in MiB (1–200) |
-| `MYNETWORK_MAX_RESTORE_MB` | 4096 | Web backup upload limit in MiB for inspection and restore |
-| `MYNETWORK_LOG_LEVEL` | `info` | Server log level |
-| `MYNETWORK_DATA_PATH` | `./data` (installer uses `~/my-network-data`) | Host folder mounted at `/data` |
-| `MYNETWORK_CONTAINER_USER` | `node` (UID 1000) | Compose user for data folder access |
+| `MYNETWORK_MAX_RESTORE_MB` | 4096 | Web backup inspection and restore upload limit in MiB (minimum 1) |
+| `MYNETWORK_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` or `silent` |
+| `MYNETWORK_DATA_PATH` | `./data` (`~/my-network-data` on first install with the script) | Host folder mounted at `/data` |
+| `MYNETWORK_CONTAINER_USER` | `node` (UID 1000) | On first install on Linux, the script uses your UID:GID if you set no user and your UID is neither 0 nor 1000. |
 | `MYNETWORK_DATA_DIR` | `./data` (`/data` in Docker) | SQLite, images and generated keys |
 | `MYNETWORK_BACKEND` | `local` | Choose `local` or `supabase` |
 | `MYNETWORK_MODEL_DIR` | `<data>/models` (`/opt/my-network/models` in Docker) | Face model directory |
@@ -696,15 +753,15 @@ With SQLite, saving in the web app while `mynetwork import <file> --apply` is ru
 | `MYNETWORK_SUPABASE_URL` | unset | Project URL required for Supabase |
 | `MYNETWORK_SUPABASE_SERVICE_KEY` | unset | Server-only service role key required for Supabase |
 | `MYNETWORK_SUPABASE_DB_URL` | unset | Direct Postgres connection URL required for Supabase |
-| `MYNETWORK_SUPABASE_SCHEMA` | `mynetwork` | Postgres schema |
+| `MYNETWORK_SUPABASE_SCHEMA` | `mynetwork` | Postgres schema matching `^[a-z_][a-z0-9_]*$` |
 | `MYNETWORK_SUPABASE_BUCKET` | `my-network` | Storage bucket for images |
 | `MYNETWORK_SUPABASE_OWNER_EMAIL` | unset | On Supabase, enable Supabase Auth for this address only |
 | `MYNETWORK_CONTAINER` | unset (`1` in Docker) | The official image sets this to `1` for proxy gateway detection |
 | `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` plus default gateways in the official image | Comma-separated IPs or CIDRs trusted for forwarded headers. Replaces the defaults. An empty value trusts no proxies. |
 | `MYNETWORK_MASTER_KEY` | unset | 32-byte key in base64. When unset, the server uses `master.key`. |
-| `MYNETWORK_TEST_GOOGLE_ORIGIN` | unset | Tests only. Loopback URL for the Google emulator. |
+| `MYNETWORK_TEST_GOOGLE_ORIGIN` | unset | Google emulator tests only. Accepts only `http://127.0.0.1:<digits>`. |
 
-Keys belong in `.env`, which is git-ignored. Stored AI and Google credentials are encrypted
+Keep Compose keys in the git-ignored `.env`. Stored AI and Google credentials are encrypted
 (AES-256-GCM) with `MYNETWORK_MASTER_KEY` if set, or with `master.key` otherwise. The server and CLI check
 the master key before opening or migrating the database. If the key cannot be read or has the wrong
 length, startup stops with an error.
@@ -770,8 +827,11 @@ and the Supabase e-mail sign-in page.
 
 ## Performance
 
-The [original benchmark](site/src/data/bench.json) ran at `c7f6ccb`. We reran the import suite after adding batch
-writes. Both runs used synthetic data on an Intel Xeon Gold 6132 (56 logical CPUs), 499 GiB RAM, Linux x64,
+The [original benchmark](site/src/data/bench.json) includes raw samples from `c7f6ccb`. The later batch import,
+v0.1.0 fixture restore, event-loop comparison and modern portrait results are historical summaries.
+Their raw runs are unavailable here.
+
+We reran the import suite after adding batch writes. Both runs used synthetic data on an Intel Xeon Gold 6132 (56 logical CPUs), 499 GiB RAM, Linux x64,
 Node 24.22.1 and local Postgres 17. Each cell shows median / p95 after 2 warm-ups and 10 timed runs
 (3 timed runs for imports and backups).
 
@@ -820,8 +880,9 @@ round trips to every Postgres measurement.
 
 ### Event-loop delay during card processing
 
-Run `node tools/bench/imaging-delay.ts` to repeat this comparison. Each fresh process normalizes, detects
-and flattens a 3000×2250 JPEG once without warm-up, then ten more times in sequence. A 10 ms timer records
+Run `node tools/bench/imaging-delay.ts` separately to measure this checkout only. The main-thread column
+is historical. Each fresh process normalizes a 3000×2250 JPEG, finds the card outline
+and corrects perspective once without warm-up, then ten more times in sequence. A 10 ms timer records
 the longest delay beyond its scheduled interval in each phase. Values are medians of five runs per version
 on two Intel Xeon Gold 6132 CPUs at 2.60 GHz (56 logical CPUs), Linux x64, Node 24.22.1.
 
@@ -837,10 +898,12 @@ on two Intel Xeon Gold 6132 CPUs at 2.60 GHz (56 logical CPUs), Linux x64, Node 
 npm ci
 npm run typecheck && npm run lint && npm test     # strict TypeScript, Biome, Vitest
 npm run test:e2e                                   # Playwright, phone 390×844 and desktop 1440×900
-npm run bench                                      # the benchmark above
-npm run showcase -- --out shots                    # seeded screenshots of every screen
+npm run bench                                      # set MYNETWORK_BENCH_PG_URL to include Postgres
+npm run showcase -- --out shots                    # 19 selected views per language and width
 ```
 
+- Put the face models in `./models` before running the showcase.
+- For Postgres benchmarks, set `MYNETWORK_BENCH_PG_URL` to a database URL that allows creating and dropping schemas.
 - `MYNETWORK_TEST_PG_URL=postgres://…` runs the whole suite on Postgres in throwaway schemas;
   `MYNETWORK_TEST_ANY_ORDER=1` shuffles unordered query results to catch order assumptions.
 - `node tools/mock-upstream/main.ts --port 4010` starts the local AI mock on its own.
@@ -849,8 +912,9 @@ npm run showcase -- --out shots                    # seeded screenshots of every
   that every blend matches none of its sources.
 
 CI runs the Supabase integration tests and the full suite on Supabase Postgres on every push to `main`
-and every pull request. To run them locally with Docker, use the commands below. The stack's images take about
-4.5 GB of disk space. The API and database ports listen only on `127.0.0.1`.
+and every pull request. To run them locally with Docker, use the commands below. Allow about 4.5 GB for
+the stack’s images. This estimate has no saved disk report. Actual space depends on image versions and
+layers already present. The API and database ports listen only on `127.0.0.1`.
 
 ```sh
 npm run test:supabase:up
