@@ -12,7 +12,14 @@ import { en } from "./en.ts";
 import { type TranslationCatalog, type TranslationKey, zhTW } from "./zh-TW.ts";
 
 export { en } from "./en.ts";
-export { formatDate, formatRelativeDay, gapAfter, joinSentences, timestamp } from "./format.ts";
+export {
+	formatDate,
+	formatRelativeDay,
+	gapAfter,
+	gapBetween,
+	joinSentences,
+	timestamp,
+} from "./format.ts";
 export { type TranslationCatalog, type TranslationKey, zhTW } from "./zh-TW.ts";
 
 const LANGUAGE_STORAGE_KEY = "my-network.language";

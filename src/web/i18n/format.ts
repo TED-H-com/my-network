@@ -79,20 +79,27 @@ export function formatRelativeDay(isoDate: string, today: string, language: UiLa
 	}).format(diffDays, "day");
 }
 
-// Full-width punctuation carries its own space. Chinese text adds no other space after it.
+// Full-width punctuation carries its own space. Chinese text adds no other
+// space after a closing mark or before an opening one.
 const FULL_WIDTH_END = /[。，、；：？！」』）】〕》〉]$/u;
+const FULL_WIDTH_START = /^[（「『【〔《〈]/u;
 
 /** The space between a sentence or label and what follows it: none after full-width punctuation. */
 export function gapAfter(text: string): "" | " " {
 	return FULL_WIDTH_END.test(text) ? "" : " ";
 }
 
-/** Join the sentences that are present. A space goes only where the previous one ends without one. */
+/** The space between two pieces of text: none next to full-width punctuation. */
+export function gapBetween(before: string, after: string): "" | " " {
+	return FULL_WIDTH_START.test(after) ? "" : gapAfter(before);
+}
+
+/** Join the pieces of text that are present, with a space only where neither side carries one. */
 export function joinSentences(...parts: readonly (string | false | null | undefined)[]): string {
 	let text = "";
 	for (const part of parts) {
 		if (!part) continue;
-		text = text ? `${text}${gapAfter(text)}${part}` : part;
+		text = text ? `${text}${gapBetween(text, part)}${part}` : part;
 	}
 	return text;
 }

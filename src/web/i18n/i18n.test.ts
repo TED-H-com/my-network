@@ -5,6 +5,7 @@ import {
 	formatDate,
 	formatRelativeDay,
 	gapAfter,
+	gapBetween,
 	interpolate,
 	joinSentences,
 	resolveInitialLanguage,
@@ -68,6 +69,11 @@ describe("i18n dictionaries", () => {
 	it("puts a space between Chinese characters and Latin letters or digits in zh-TW", () => {
 		const touching = /\p{Script=Han}[A-Za-z0-9]|[A-Za-z0-9]\p{Script=Han}/u;
 		expect([...zhMap].filter(([, text]) => touching.test(text))).toEqual([]);
+	});
+
+	it("uses one apostrophe and one spelling of email in English", () => {
+		expect([...enMap].filter(([, text]) => /[A-Za-z]'[A-Za-z]/u.test(text))).toEqual([]);
+		expect([...enMap].filter(([, text]) => /e-mail/iu.test(text))).toEqual([]);
 	});
 
 	it("contains required product signature labels", () => {
@@ -194,6 +200,33 @@ describe("joining sentences", () => {
 		for (const end of ["字", "AI", "10%", ".", ":", ")", "」 ", "Ａ"])
 			expect(gapAfter(end), end).toBe(" ");
 		expect(gapAfter("")).toBe(" ");
+	});
+
+	it("puts no space before a full-width opening mark and one before a half-width one", () => {
+		expect(joinSentences("第 2 筆 · 北方公司", "（過去身分）")).toBe(
+			"第 2 筆 · 北方公司（過去身分）",
+		);
+		expect(joinSentences("#2 · North", "(Past role)")).toBe("#2 · North (Past role)");
+		expect(joinSentences("北方公司", "經理", false, "（過去身分）")).toBe(
+			"北方公司 經理（過去身分）",
+		);
+		expect(joinSentences("North", "Manager", false, "(Past role)")).toBe(
+			"North Manager (Past role)",
+		);
+		for (const mark of "（「『【〔《〈") expect(gapBetween("字", `${mark}字`), mark).toBe("");
+		for (const start of ["(", "字", "A", "“", " "])
+			expect(gapBetween("字", `${start}字`), start).toBe(" ");
+		expect(gapBetween("字。", "字")).toBe("");
+		expect(gapBetween("", "（")).toBe("");
+	});
+
+	it("sets off each parenthesised note of the catalogue as its language does", () => {
+		const zh = flattenEntries(zhTW);
+		const english = flattenEntries(en);
+		for (const key of ["admin.past", "cards.stored"]) {
+			expect(joinSentences("北方公司", zh.get(key)), key).toMatch(/^北方公司（/u);
+			expect(joinSentences("North", english.get(key)), key).toMatch(/^North \(/u);
+		}
 	});
 
 	it("joins every zh-TW sentence of the catalogue without a space and every English one with one", () => {
