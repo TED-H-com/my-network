@@ -197,6 +197,7 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - `confirm` takes the preview’s `draft`, `personId` and `baseUpdatedAt`, plus `isSelf`, `relationship` and `faceIds` (up to 50 from this card).
 - For a new contact set `personId` and `baseUpdatedAt` to null. An existing contact needs a non-null timestamp (400 if null, 409 if stale).
 - Confirmation returns `cardId`, `personId`, `created`, `identityIds` and `reviewItemIds`. Reconfirming gives 409 with `details.personId`.
+- If confirming a card would add a tag beyond the 200-tag limit, `confirm` returns 409 `conflict` with reason `tag_limit` and leaves the card unconfirmed.
 - `detach` takes `{removeAdded}` (boolean) and returns `personId` and `personRemoved`. Only confirmed cards can be detached (otherwise 409).
 - Archive, restore, draft reset and back removal need no body and return updated details. Deleting the card needs no body and returns 204.
 
@@ -274,6 +275,7 @@ update with `baseUpdatedAt: null`. Creating a tag still takes just `name` and `c
 - POST (201) and PUT take a trimmed `name` (1–60 characters) and `category` (industry, function, region, expertise, relationship or custom). PUT also requires `base`. A name clash in the category gives 409 with `details.tagId`.
 - Merge takes `{mergedId}` and returns the kept tag. DELETE a tag without a body (204).
 - `bulk` takes `personIds` (1–500), `tag:{name,category}` and `action` (`add` or `remove`). It returns `tag` and the affected IDs in `changed`. Merged contacts give 409.
+- If an addition would exceed 200 tags for any contact, the whole request fails with 409 `conflict`. `error.details` contains `reason: "tag_limit"`, `limit` (200) and `atLimit` (the number of distinct contacts that would exceed it). Contacts who already have the tag do not count. Removals still work at the limit.
 - POST `suggestions` takes `{personIds}` (1–200) and returns `queued`, `alreadyQueued` and `skipped` (200). Missing AI configuration gives 409 `not_configured`.
 - GET `suggestions` returns `waiting` and `failedCount` (active contacts whose latest request failed). `failed` lists up to 50 of those errors, newest request first. DELETE `suggestions/failed` needs no body and returns `cleared`.
 
@@ -297,6 +299,7 @@ still include Google questions.
 - For a duplicate pair, `merge` requires `keepPersonId` and a new merge returns `keptId`, `mergedId` and `item.mergeId`. Both `different` and `dismiss` keep the pair separate.
 - For `field_uncertain` use `checked`. For `face_match` use `assign_face` with `personId` or `reject_face` to reject all offered matches.
 - For `tag_suggestion` use `accept_tags` with `tags` (up to 50 offered `{name, category}` pairs). For `title_history` use the same action name with `decision` (`card_is_newer`, `card_is_older` or `keep_all`).
+- If `accept_tags` would exceed 200 tags, the server returns 409 `conflict` with reason `tag_limit`. No tags are added and the question stays open.
 - Use the Google question kind as `action`. For `google_conflict` send `etag`, `hash` and `decision` (`send_mine`, `keep_google`, `take_google` or `later`).
 - For `google_merged` send `hash` and `decision` (`delete`, `keep` or `later`).
 

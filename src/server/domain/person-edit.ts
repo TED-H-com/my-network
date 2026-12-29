@@ -1,11 +1,12 @@
 import type { CountryCode } from "libphonenumber-js/max";
 import { matchKey } from "../../shared/bilingual.ts";
-import type {
-	ContactEdit,
-	IdentityEdit,
-	PersonEdit,
-	TagEdit,
-	TitleEdit,
+import {
+	type ContactEdit,
+	type IdentityEdit,
+	PERSON_LIMITS,
+	type PersonEdit,
+	type TagEdit,
+	type TitleEdit,
 } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
@@ -21,7 +22,7 @@ import { nextUpdatedAt } from "./edit-version.ts";
 import { normalizeContact } from "./normalize.ts";
 import { chosenOrganization, organizationTargets, resolveOrganization } from "./organizations.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
-import { ensureTag } from "./tags.ts";
+import { ensureTag, tagLimitError } from "./tags.ts";
 
 export interface ApplyOptions {
 	creation?: { key: string; hash: string } | null;
@@ -641,6 +642,10 @@ async function syncPersonTags(db: Queryable, at: string, id: string, tags: TagEd
 		.execute();
 	const storedTagIds = new Set(storedTags.map((row) => row.tag_id));
 	const wantedTagIds = new Set(tagIds);
+	// Card confirmation can append tags without parsing the combined edit. Allow removals
+	// from older over-limit records, but never add a link that leaves too many distinct tags.
+	if (wantedTagIds.size > PERSON_LIMITS.tags && tagIds.some((tagId) => !storedTagIds.has(tagId)))
+		throw tagLimitError(1);
 	const removedTags = [...storedTagIds].filter((tagId) => !wantedTagIds.has(tagId));
 	if (removedTags.length > 0) {
 		await db
