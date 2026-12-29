@@ -163,3 +163,15 @@ it("keeps a Google-only removal pending even when the remaining nickname matches
 		updateTime: original.updateTime,
 	});
 });
+
+it("sends a role tax ID like any labelled other detail in the Google biography", () => {
+	const mapped = googlePerson(
+		person({
+			identities: [role({ contacts: [contact("other", "04595257", { label: "統一編號" })] })],
+		}),
+		"en",
+	);
+	expect(mapped.fields.biographies).toMatchObject([
+		{ value: expect.stringContaining("other (統一編號): 04595257"), contentType: "TEXT_PLAIN" },
+	]);
+});

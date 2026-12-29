@@ -2,7 +2,7 @@ import { createWriteStream } from "node:fs";
 import { join } from "node:path";
 import QRCode from "qrcode";
 import sharp from "sharp";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	cardContact,
 	draft,
@@ -32,9 +32,11 @@ import { confirmPreviewSchema, confirmResultSchema } from "../../../shared/confi
 import { editFromDetail } from "../../../shared/edit.ts";
 import { emptyDraft } from "../../../shared/extraction.ts";
 import { fullFrameQuad } from "../../../shared/geometry.ts";
+import { newId } from "../../../shared/ids.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { restoreBackup } from "../../backup/index.ts";
 import { schemaVersion, writeInstallationBackup } from "../../domain/backup.ts";
+import { cardNeighbours } from "../../domain/cards.ts";
 import { deletePerson } from "../../domain/lifecycle.ts";
 import { getPerson, savePerson } from "../../domain/people.ts";
 import { createCardWork } from "../../domain/pipeline.ts";
@@ -93,6 +95,111 @@ describe("card HTTP API", () => {
 		const result = await createApiToken(ctx.db, ctx.now().toISOString(), { name: scope, scope });
 		return { Authorization: `Bearer ${result.token}` };
 	}
+
+	async function neighbours(id: string, query = "") {
+		const response = await client.request(`/api/cards/${id}/neighbours${query}`);
+		expect(response.status).toBe(200);
+		return response.json();
+	}
+
+	it("bounds both neighbours to one ID in a single read", async () => {
+		const { id } = await capture();
+		let statement: unknown;
+		let reads = 0;
+		const db = runtime.ctx.db.withPlugin({
+			transformQuery({ node }) {
+				statement = node;
+				return node;
+			},
+			async transformResult({ result }) {
+				reads++;
+				return result;
+			},
+		});
+		await cardNeighbours(db, id, { status: "active" });
+		const seek = {
+			selection: { node: { kind: "SelectQueryNode", limit: { limit: { value: 1 } } } },
+		};
+		expect(reads).toBe(1);
+		expect(statement).toMatchObject({ kind: "SelectQueryNode", selections: [seek, seek] });
+	});
+
+	it("finds the nearest neighbours in list order across pages and tied timestamps", async () => {
+		vi.spyOn(runtime.ctx, "now").mockReturnValue(new Date());
+		const oldest = await capture();
+		expect(await neighbours(oldest.id)).toEqual({ previous: null, next: null });
+		const older = await capture();
+		const middle = await capture();
+		const newer = await capture();
+		const newest = await capture();
+		expect(oldest.createdAt).toBe(newest.createdAt);
+		const ids = [newest.id, newer.id, middle.id, older.id, oldest.id];
+		const list = cardListSchema.parse(await (await client.request("/api/cards")).json());
+		expect(list.items.map((card) => card.id)).toEqual(ids);
+		for (const [i, id] of ids.entries()) {
+			expect(await neighbours(id, `?limit=1&cursor=${oldest.id}`)).toEqual({
+				previous: ids[i - 1] ?? null,
+				next: ids[i + 1] ?? null,
+			});
+		}
+		await detail(`/api/cards/${newer.id}/archive`, { method: "POST" });
+		expect((await client.request(`/api/cards/${older.id}`, { method: "DELETE" })).status).toBe(204);
+		expect(await neighbours(middle.id)).toEqual({ previous: newest.id, next: oldest.id });
+		expect(await neighbours(middle.id, "?status=archived")).toEqual({
+			previous: newer.id,
+			next: null,
+		});
+		for (const id of [older.id, newId(), "bad-id"]) {
+			const response = await client.request(`/api/cards/${id}/neighbours`);
+			expect(response.status).toBe(404);
+			expect(await response.json()).toMatchObject({ error: { code: "not_found" } });
+		}
+	});
+
+	it("filters neighbours even when the current card no longer matches", async () => {
+		const next = (await capture()).id;
+		const id = (await capture()).id;
+		const previous = (await capture()).id;
+		const response = await client.request(
+			`/api/cards/${id}/confirm`,
+			json({
+				draft: first,
+				personId: null,
+				baseUpdatedAt: null,
+				isSelf: false,
+				relationship: meeting,
+				faceIds: [],
+			}),
+		);
+		const { personId } = confirmResultSchema.parse(await response.json());
+		expect(await neighbours(id, "?status=draft")).toEqual({ previous, next });
+		expect(await neighbours(previous, "?status=draft")).toEqual({ previous: null, next });
+		expect(await neighbours(previous, `?personId=${personId}`)).toEqual({
+			previous: null,
+			next: id,
+		});
+		for (const filter of [
+			`personId=${personId}&status=draft`,
+			`personId=${newId()}`,
+			`personId=${personId}%00`,
+		]) {
+			expect(await neighbours(previous, `?${filter}`)).toEqual({ previous: null, next: null });
+		}
+	});
+
+	it("allows the same readers and filters for neighbours as for the card list", async () => {
+		const id = (await capture()).id;
+		const path = `/api/cards/${id}/neighbours`;
+		expect((await client.anonymous(path)).status).toBe(401);
+		for (const scope of ["read", "write"] as const) {
+			const response = await client.anonymous(path, { headers: await token(scope) });
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({ previous: null, next: null });
+		}
+		for (const query of ["?status=missing", "?personId="]) {
+			expect((await client.request(path + query)).status).toBe(400);
+		}
+	});
 
 	async function snapshot() {
 		const { db } = runtime.ctx;

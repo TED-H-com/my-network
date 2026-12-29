@@ -1,8 +1,39 @@
-import type { CardDetail, CardImage, CardSummary } from "../../../shared/api.ts";
+import {
+	CARD_FILTERS,
+	type CardDetail,
+	type CardImage,
+	type CardSummary,
+	type CardsQuery,
+} from "../../../shared/api.ts";
 import { bilingual } from "../../../shared/bilingual.ts";
-import { personEditSchema, tagInputName } from "../../../shared/edit.ts";
-import type { CardDraft, DraftIdentity, UncertainField } from "../../../shared/extraction.ts";
+import { personEditSchema, ROLE_LIMITS, tagInputName } from "../../../shared/edit.ts";
+import {
+	type CardDraft,
+	CHECK_REASONS,
+	type DraftIdentity,
+	type UncertainField,
+} from "../../../shared/extraction.ts";
 import { isConvexQuad, type Point, type Quad, quadSignedArea } from "../../../shared/geometry.ts";
+import {
+	checkTaxId,
+	cleanTaxId,
+	isTaxId,
+	printedTaxId,
+	taxIdContact,
+} from "../../../shared/tax-id.ts";
+
+export function wallStatus(search: string) {
+	const status = new URLSearchParams(search).get("status");
+	return CARD_FILTERS.find((value) => value === status);
+}
+
+export function wallUrl(status: CardsQuery["status"] | undefined) {
+	return status && status !== "active" ? `/cards?status=${status}` : "/cards";
+}
+
+export function wallCardUrl(id: string, status: CardsQuery["status"]) {
+	return `/cards/${id}?status=${status}`;
+}
 
 export function cardStatus(
 	card: Pick<CardSummary, "status" | "processStatus" | "extractionStatus">,
@@ -64,6 +95,43 @@ export function shiftMarks(marks: UncertainField[], list: string, index: number)
 		if (end === -1 || !Number.isInteger(n) || n < index) return [mark];
 		return n === index ? [] : [{ ...mark, path: prefix + (n - 1) + path.slice(end) }];
 	});
+}
+
+export function markTaxId(draft: CardDraft, path: string, value: string) {
+	const reason = CHECK_REASONS.invalidTaxId;
+	draft.uncertain = draft.uncertain.filter((m) => m.path !== path || m.reason !== reason);
+	if (
+		value &&
+		checkTaxId(cleanTaxId(value)) !== "ok" &&
+		!draft.uncertain.some((m) => m.path === path)
+	)
+		draft.uncertain.push({ path, reason });
+}
+
+/** Reuse a blank field. A move never overwrites the number already on a role. */
+export function taxIdSlot(role: DraftIdentity) {
+	const i = role.contacts.findIndex(isTaxId);
+	const existing = role.contacts[i];
+	if (existing) return existing.value || existing.valueLatin || existing.extension ? undefined : i;
+	return role.contacts.length < ROLE_LIMITS.contacts ? role.contacts.length : undefined;
+}
+
+export function moveTaxId(draft: CardDraft, line: number, roleIndex: number) {
+	const role = draft.identities[roleIndex];
+	const digits = printedTaxId(draft.otherText[line] ?? "");
+	if (!role || !digits) return;
+	const slot = taxIdSlot(role);
+	if (slot === undefined) return;
+	const target = `identities[${roleIndex}].contacts[${slot}].value`;
+	const source = `otherText[${line}]`;
+	role.contacts[slot] = taxIdContact(digits);
+	draft.otherText.splice(line, 1);
+	draft.uncertain = shiftMarks(
+		draft.uncertain.map((mark) => (mark.path === source ? { ...mark, path: target } : mark)),
+		"otherText",
+		line,
+	);
+	markTaxId(draft, target, digits);
 }
 
 export function moveCorner(

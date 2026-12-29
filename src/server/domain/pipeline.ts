@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { type ReadDestination, sameAiServer } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { draftFromExtraction } from "../../shared/extraction.ts";
 import { describeFailure, formatFailure } from "../../shared/failure.ts";
@@ -39,6 +40,7 @@ import {
 	enqueueRead,
 	type PrepareJobPayload,
 	prepareJobPayloadSchema,
+	type ReadJobPayload,
 	readJobPayloadSchema,
 } from "./card-queue.ts";
 import {
@@ -52,7 +54,7 @@ import { duplicateScanHandlers } from "./duplicate-scan.ts";
 import { CALIBRATION_JOB, runCalibration } from "./face-calibration-job.ts";
 import { type CardCrop, detectCardImageFaces, scanPersonPhoto } from "./faces.ts";
 import { UNFINISHED_READINGS } from "./lifecycle.ts";
-import { readSetting, resolveLlmSettings } from "./settings.ts";
+import { getAiSettingsView, readSetting, resolveLlmSettings } from "./settings.ts";
 import { tagJobHandlers } from "./tag-suggest.ts";
 
 /**
@@ -208,11 +210,11 @@ async function readCodes(
 	ctx: AppContext,
 	where: { cardId: string; side: CardSide },
 	cropped: Uint8Array,
-	original: Uint8Array,
+	original?: Uint8Array,
 ): Promise<DecodedCode[]> {
 	try {
 		let codes = await decodeCodes(cropped);
-		if (codes.length === 0) codes = await decodeCodes(original);
+		if (codes.length === 0 && original) codes = await decodeCodes(original);
 		const seen = new Set<string>();
 		const unique: DecodedCode[] = [];
 		for (const code of codes) {
@@ -245,14 +247,17 @@ async function findPrintedFaces(ctx: AppContext, cardId: string, crop: CardCrop)
 	}
 }
 
-/** Flattens one side and stores what was found on it. False when the job is out of date. */
-async function prepareSide(
-	ctx: AppContext,
-	request: PrepareJobPayload,
-	run: JobRun,
-	image: CardImageTable,
-): Promise<boolean> {
-	const { cardId, rev, prepared } = request;
+/** A supplied crop stays authoritative until an edit of this side changes its method. */
+async function prepareCrop(ctx: AppContext, cardId: string, image: CardImageTable) {
+	if (image.crop_method === "supplied" && image.cropped_sha !== null) {
+		return {
+			bytes: await ctx.blobs.get(image.cropped_sha),
+			croppedSha: image.cropped_sha,
+			thumbSha: image.thumb_sha,
+			quad: storedQuad(image),
+			method: image.crop_method,
+		};
+	}
 	const original = await ctx.blobs.get(image.original_sha);
 	const whole = fullFrameQuad(image.original_width, image.original_height);
 	const rotation = quarterTurn(image.rotation);
@@ -295,7 +300,23 @@ async function prepareSide(
 	const thumb = await makeThumbnail(cropped.bytes);
 	const croppedSha = await saveBlob(ctx, ctx.db, cropped);
 	const thumbSha = await saveBlob(ctx, ctx.db, thumb);
-	const codes = await readCodes(ctx, { cardId, side: image.side }, cropped.bytes, original);
+	return { bytes: cropped.bytes, original, croppedSha, thumbSha, quad, method };
+}
+
+/** Flattens one side and stores what was found on it. False when the job is out of date. */
+async function prepareSide(
+	ctx: AppContext,
+	request: PrepareJobPayload,
+	run: JobRun,
+	image: CardImageTable,
+): Promise<boolean> {
+	const { cardId, rev, prepared } = request;
+	const { bytes, original, croppedSha, thumbSha, quad, method } = await prepareCrop(
+		ctx,
+		cardId,
+		image,
+	);
+	const codes = await readCodes(ctx, { cardId, side: image.side }, bytes, original);
 
 	const at = now(ctx);
 	const written = await ctx.db.transaction().execute(async (tx) => {
@@ -307,7 +328,7 @@ async function prepareSide(
 				faces_model: (eb) =>
 					eb.case().when("cropped_sha", "=", croppedSha).then(eb.ref("faces_model")).else("").end(),
 				thumb_sha: thumbSha,
-				crop_quad_json: JSON.stringify(quad),
+				crop_quad_json: quad ? JSON.stringify(quad) : null,
 				crop_method: method,
 				updated_at: at,
 			})
@@ -342,7 +363,7 @@ async function prepareSide(
 		return true;
 	});
 	if (!written) return false;
-	await findPrintedFaces(ctx, cardId, { id: image.id, sha: croppedSha, rev, bytes: cropped.bytes });
+	await findPrintedFaces(ctx, cardId, { id: image.id, sha: croppedSha, rev, bytes });
 	return true;
 }
 
@@ -458,7 +479,8 @@ async function turnFrontUpright(
 		.where("card_id", "=", cardId)
 		.where("side", "=", "front")
 		.executeTakeFirst();
-	if (front === undefined || front.crop_method === "manual") return;
+	if (front === undefined || front.crop_method === "manual" || front.crop_method === "supplied")
+		return;
 	const quad = storedQuad(front) ?? fullFrameQuad(front.original_width, front.original_height);
 	const rotation = quarterTurn(front.rotation + turn);
 	const cropped = await warpWith(ctx.imaging, await ctx.blobs.get(front.original_sha), quad, {
@@ -499,6 +521,7 @@ async function readCurrentDraft(
 	run: JobRun,
 	llm: StructuredLLM,
 	input: ReadCardInput,
+	destination?: ReadDestination,
 ) {
 	const stale = new AbortController();
 	const signal = AbortSignal.any([run.signal, stale.signal]);
@@ -531,6 +554,9 @@ async function readCurrentDraft(
 	try {
 		await check("before");
 		signal.throwIfAborted();
+		// Settings can change while images load. Dispatch only through the already pinned adapter.
+		if (destination && !sameAiServer(await getAiSettingsView(ctx), destination))
+			return "destination_changed" as const;
 		return await readCard(llm, { ...input, signal });
 	} catch (error) {
 		if (stale.signal.aborted && !run.signal.aborted) return null;
@@ -543,12 +569,12 @@ async function readCurrentDraft(
 
 type ReadingResult =
 	| { status: "done"; reading: ReadCardResult }
-	| { status: "skipped" | "failed" | "running"; error: string };
+	| { status: "skipped" | "failed" | "running" | "not_requested"; error: string };
 
 /** Store this attempt's answer without consuming a request made after its claim. */
 async function finishReading(
 	ctx: AppContext,
-	{ cardId, rev }: CardJobPayload,
+	{ cardId, rev, replaceVersion }: ReadJobPayload,
 	jobId: string,
 	result: ReadingResult,
 ) {
@@ -574,7 +600,18 @@ async function finishReading(
 		};
 		// An owner edit released for replacement by the next reading stays until it arrives.
 		const released = current.draft_source === "none" && current.draft_json !== null;
-		const replace = current.draft_source !== "owner" && !(next && released);
+		// The card holds the active grant for exactly the base in this job. A later save or
+		// reset revokes that grant, including when the owner goes back to the same text.
+		const replace =
+			current.import_draft_json !== null
+				? !next && current.replace_draft_hash === replaceVersion
+				: current.draft_source !== "owner" && !(next && released);
+		if (!next && result.status !== "running") patch.replace_draft_hash = null;
+		if (!next && result.status === "not_requested") {
+			patch.import_destination_json = null;
+			patch.extraction_provider = "";
+			patch.extraction_model = "";
+		}
 		if (result.status === "done") {
 			patch.extraction_model = result.reading.model;
 			patch.extraction_json = JSON.stringify(result.reading.extraction);
@@ -607,7 +644,17 @@ async function readCardJob(
 
 	const store = (result: ReadingResult) =>
 		retryCardWrite(ctx, run, () => finishReading(ctx, request, run.id, result));
+	async function changedDestination() {
+		await store({ status: "not_requested", error: "" });
+		ctx.events.publish({ type: "card", cardId });
+		return { skipped: "destination_changed" };
+	}
 	const settings = await resolveLlmSettings(ctx);
+	if (
+		card.import_draft_json !== null &&
+		(!request.destination || !settings || !sameAiServer(settings, request.destination))
+	)
+		return changedDestination();
 	if (settings === null) {
 		const outcome = await store({ status: "skipped", error: "" });
 		if (outcome === "out_of_date") return { skipped: outcome };
@@ -635,11 +682,20 @@ async function readCardJob(
 			...settings,
 			timeoutMs: READ_TIMEOUT_MS,
 		});
-		reading = await readCurrentDraft(ctx, { cardId, rev }, run, llm, {
-			images,
-			language,
-			...(hasQrFacts(qr) ? { qr } : {}),
-		});
+		const result = await readCurrentDraft(
+			ctx,
+			{ cardId, rev },
+			run,
+			llm,
+			{
+				images,
+				language,
+				...(hasQrFacts(qr) ? { qr } : {}),
+			},
+			request.destination,
+		);
+		if (result === "destination_changed") return changedDestination();
+		reading = result;
 		if (reading === null) return { skipped: "out_of_date" };
 
 		outcome = await store({ status: "done", reading });

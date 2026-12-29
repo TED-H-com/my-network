@@ -158,6 +158,12 @@ export interface CardTable {
 	extraction_json: string | null;
 	/** The owner's working copy until the card is confirmed, then the confirmed content. */
 	draft_json: string | null;
+	/** Original supplied fields. Editing, confirming and reading leave this reset point intact. */
+	import_draft_json: string | null;
+	/** Approved provider and endpoint, including for later picture changes. */
+	import_destination_json: string | null;
+	/** One pending replacement. Saving or resetting revokes it, even on a return to identical text. */
+	replace_draft_hash: string | null;
 	/**
 	 * Where the draft came from. A draft the owner has saved is never replaced by a later
 	 * automatic reading.

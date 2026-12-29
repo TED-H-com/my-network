@@ -41,7 +41,8 @@ export async function readCard(llm: StructuredLLM, input: ReadCardInput): Promis
 		system: SYSTEM_PROMPT,
 		prompt: userPrompt({
 			imageCount: input.images.length,
-			qr,
+			// Tax lines are checked locally after reading. Even a tax-only code leaves the prompt alone.
+			qr: { ...qr, taxLines: [] },
 			language: input.language ?? "zh-TW",
 		}),
 		images: input.images,

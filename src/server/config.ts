@@ -29,6 +29,7 @@ export interface AppConfig {
 	/** Public origin used in links, QR codes and calendar feeds, e.g. `https://cards.example.ts.net`. */
 	publicUrl: string | null;
 	googleTestOrigin: string | null;
+	lineTestOrigin: string | null;
 	backend: "local" | "supabase";
 	supabase: SupabaseConfig | null;
 	/** 32-byte key (base64) that encrypts stored provider secrets. Generated on first start if unset. */
@@ -73,6 +74,13 @@ const emptyToUndefined = (value: unknown) =>
 	typeof value === "string" && value.trim() === "" ? undefined : value;
 const optionalText = z.preprocess(emptyToUndefined, z.string().trim().optional());
 
+const testOrigin = z.preprocess(
+	emptyToUndefined,
+	z
+		.string()
+		.regex(/^http:\/\/127\.0\.0\.1:\d+$/)
+		.optional(),
+);
 const envSchema = z.object({
 	MYNETWORK_DATA_DIR: optionalText,
 	MYNETWORK_HOST: optionalText,
@@ -80,13 +88,8 @@ const envSchema = z.object({
 		emptyToUndefined,
 		z.coerce.number().int().min(0).max(65535).optional(),
 	),
-	MYNETWORK_TEST_GOOGLE_ORIGIN: z.preprocess(
-		emptyToUndefined,
-		z
-			.string()
-			.regex(/^http:\/\/127\.0\.0\.1:\d+$/)
-			.optional(),
-	),
+	MYNETWORK_TEST_GOOGLE_ORIGIN: testOrigin,
+	MYNETWORK_TEST_LINE_ORIGIN: testOrigin,
 	MYNETWORK_PUBLIC_URL: z.preprocess(emptyToUndefined, z.url().optional()),
 	MYNETWORK_BACKEND: z.preprocess(emptyToUndefined, z.enum(["local", "supabase"]).optional()),
 	MYNETWORK_SUPABASE_URL: z.preprocess(emptyToUndefined, z.url().optional()),
@@ -248,6 +251,7 @@ export function loadConfig(
 		dataDir,
 		host: overrides.host ?? e.MYNETWORK_HOST ?? "127.0.0.1",
 		port: overrides.port ?? e.MYNETWORK_PORT ?? 8787,
+		lineTestOrigin: e.MYNETWORK_TEST_LINE_ORIGIN ?? null,
 		googleTestOrigin: e.MYNETWORK_TEST_GOOGLE_ORIGIN ?? null,
 		publicUrl: (overrides.publicUrl ?? e.MYNETWORK_PUBLIC_URL ?? null)?.replace(/\/+$/, "") ?? null,
 		backend,

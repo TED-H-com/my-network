@@ -826,3 +826,158 @@ it.each(["4.0", "csv"] as const)(
 		]);
 	},
 );
+
+const tax = contact("other", "04595257", { label: "統一編號" });
+const kite = role({ contacts: [tax, contact("email", "kite@example.test", { isPrimary: true })] });
+it.each(["3.0", "4.0"] as const)("round trips one and several roles in vCard %s", (version) => {
+	const value = person({
+		identities: [
+			kite,
+			role({
+				id: "b",
+				isPrimary: false,
+				organization: { id: "org-b", name: bilingual("紙鳶測試社"), kind: "company" },
+			}),
+		],
+	});
+	const write = (layout: "identity" | "person") =>
+		toVCards([value], { ...options, layout, version });
+	const separate = write("identity");
+	expect(separate).toContain("X-TAX-ID:04595257");
+	// A phone shows a note and not this property, so the address-book card says it twice.
+	expect(separate.match(/04595257/g)).toHaveLength(version === "3.0" ? 2 : 1);
+	if (version === "3.0") expect(separate).toContain("NOTE:統一編號: 04595257\r\n");
+	const [single] = parseImportFile(Buffer.from(separate)).contacts;
+	expect(single?.draft.identities[0]?.contacts).toMatchObject([
+		{ kind: "other", label: tax.label, value: tax.value },
+		{ kind: "email", value: "kite@example.test" },
+	]);
+	expect(single).toMatchObject({ note: "", extras: [] });
+	const together = write("person");
+	expect(together).not.toContain("X-TAX-ID");
+	const row = parseImportFile(Buffer.from(together)).contacts[0];
+	expect(row?.draft.identities).toHaveLength(2);
+	if (version === "3.0") {
+		expect(together).toContain("統一編號: 04595257");
+		expect(row?.note).toContain("統一編號: 04595257");
+	} else {
+		// The complete card keeps the detail on its role and adds no readable copy.
+		expect(together.match(/04595257/g)).toHaveLength(1);
+		expect(row?.note).toBe("");
+		expect(row?.draft.identities[0]?.contacts[0]).toMatchObject({
+			kind: "other",
+			label: tax.label,
+			value: tax.value,
+		});
+	}
+});
+it("takes the readable tax ID out of the note of its own 3.0 card only", () => {
+	// The owner's line names a number that another detail of the role also holds.
+	const desk = contact("phone", "10458575", { label: "Desk" });
+	const value = person({
+		identities: [role({ contacts: [...kite.contacts, desk] })],
+		note: "Met at the fair\n統一編號: 10458575",
+	});
+	const text = toVCards([value], { ...options, version: "3.0" });
+	expect(text).toContain("X-TAX-ID:04595257");
+	const read = (file: string) => parseImportFile(Buffer.from(file)).contacts[0];
+	// The owner's own line about another number stays; the copy of this card's number goes.
+	expect(read(text)?.note).toBe("Met at the fair\n統一編號: 10458575");
+	// Another program's file keeps every line it wrote.
+	const foreign = text.replace(/PRODID:[^\r]+\r\n/, "");
+	expect(foreign).not.toBe(text);
+	expect(read(foreign)?.note).toBe("Met at the fair\n統一編號: 10458575\n\n統一編號: 04595257");
+	expect(read(foreign)?.draft.identities[0]?.contacts[0]).toMatchObject({
+		label: tax.label,
+		value: tax.value,
+	});
+});
+it("leaves the readable line alone when its own 3.0 card names no role to put the number on", () => {
+	const unnamed = role({
+		organization: { id: "o1", kind: "other", name: bilingual() },
+		department: bilingual(),
+		titles: [],
+		contacts: [tax],
+	});
+	const text = toVCards([person({ identities: [unnamed], note: "Hello" })], {
+		...options,
+		version: "3.0",
+	});
+	expect(text).toContain("X-TAX-ID:04595257");
+	expect(parseImportFile(Buffer.from(text)).contacts[0]).toMatchObject({
+		note: "Hello\n\n統一編號: 04595257",
+		extras: [],
+		draft: { identities: [], sharedContacts: [] },
+	});
+});
+it("leaves the number in the note when its own 3.0 card also lists a past role", () => {
+	const past = role({
+		id: "b",
+		isPrimary: false,
+		isCurrent: false,
+		organization: { id: "org-b", name: bilingual("紙鳶測試社"), kind: "company" },
+	});
+	const text = toVCards([person({ identities: [kite, past] })], { ...options, version: "3.0" });
+	// The card shows one role, so it carries the property. The reader finds two roles in the note.
+	expect(text).toContain("X-TAX-ID:04595257");
+	const row = parseImportFile(Buffer.from(text)).contacts[0];
+	expect(row).toMatchObject({ note: "統一編號: 04595257", extras: [] });
+	expect(row?.draft.identities.map((r) => r.contacts.map((c) => c.kind))).toEqual([["email"], []]);
+});
+it.each(["3.0", "4.0"] as const)(
+	"keeps a tax-labelled detail of the person off the role in vCard %s",
+	(version) => {
+		const shared = contact("other", tax.value, { label: tax.label, identityId: null });
+		const value = person({ identities: [role({ contacts: [] })], contacts: [shared] });
+		const text = toVCards([value], { ...options, version });
+		expect(text).not.toContain("X-TAX-ID");
+		const row = parseImportFile(Buffer.from(text)).contacts[0];
+		expect(row?.draft.identities.map((r) => r.contacts)).toEqual([[]]);
+		// The address-book card keeps such a detail as a readable line; the complete card keeps it whole.
+		expect(row?.note).toBe(version === "3.0" ? "統一編號: 04595257" : "");
+		expect(row?.draft.sharedContacts).toMatchObject(
+			version === "3.0" ? [] : [{ kind: "other", label: tax.label, value: tax.value }],
+		);
+	},
+);
+it.each([
+	["retired", { status: "retired" }, { status: "retired", isPrimary: false }],
+	["preferred", { isPrimary: true }, { status: "active", isPrimary: true }],
+] as const)("keeps a %s tax ID as it was in vCard 4.0", (_name, state, expected) => {
+	const value = person({
+		identities: [role({ contacts: [contact("other", tax.value, { label: tax.label, ...state })] })],
+	});
+	const row = parseImportFile(Buffer.from(toVCards([value], { ...options, version: "4.0" })))
+		.contacts[0];
+	const [point] = row?.draft.identities[0]?.contacts ?? [];
+	expect(point).toMatchObject({ kind: "other", label: tax.label, value: tax.value });
+	expect(point && row?.native?.get(point)).toEqual(expected);
+});
+it("keeps a labelled tax detail in native CSV and in Google CSV Notes", () => {
+	const source = [person({ identities: [kite] })];
+	expect(
+		parseImportFile(Buffer.from(toCsv(source))).contacts[0]?.draft.identities[0]?.contacts[0],
+	).toMatchObject({ kind: "other", label: tax.label, value: tax.value });
+	expect(
+		parseImportFile(Buffer.from(toGoogleCsv(source, { prefer: "local" }))).contacts[0]?.note,
+	).toContain("other (統一編號): 04595257");
+});
+it.each(["公司", "住家", "客服專線", "Work", "Home", "Customer service"])(
+	"keeps the phone preset %s as a label",
+	(label) => {
+		for (const version of ["3.0", "4.0"] as const) {
+			const text = toVCards(
+				[
+					person({
+						identities: [role({ contacts: [contact("phone", "+12025550101", { label })] })],
+					}),
+				],
+				{ ...options, version },
+			);
+			expect(text).toContain(`X-ABLabel:${label}`);
+			expect(
+				parseImportFile(Buffer.from(text)).contacts[0]?.draft.identities[0]?.contacts[0]?.label,
+			).toBe(label);
+		}
+	},
+);

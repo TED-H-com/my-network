@@ -1,5 +1,11 @@
 import { Plus, Trash2 } from "lucide-react";
-import { type Bilingual, bilingual, hasMatchableText } from "../../../shared/bilingual.ts";
+import { DRAFT_LIMITS } from "../../../shared/api.ts";
+import {
+	type Bilingual,
+	bilingual,
+	displayText,
+	hasMatchableText,
+} from "../../../shared/bilingual.ts";
 import {
 	type CardDraft,
 	type DraftIdentity,
@@ -7,7 +13,8 @@ import {
 	parseCheckReason,
 	readFieldPath,
 } from "../../../shared/extraction.ts";
-import { CONTACT_KINDS, ORG_KINDS, PHONE_KINDS, TAG_CATEGORIES } from "../../../shared/vocab.ts";
+import { isTaxId, printedTaxId, taxIdContact } from "../../../shared/tax-id.ts";
+import { ORG_KINDS, PHONE_KINDS, TAG_CATEGORIES } from "../../../shared/vocab.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
 	Badge,
@@ -23,12 +30,17 @@ import {
 	useConfirm,
 } from "../../ui/index.ts";
 import { MoreFields } from "../../ui/MoreFields.tsx";
-import { newRole, shiftMarks } from "./model.ts";
+import { ContactLabel, ContactType, ServiceSuggestion, TaxIdField } from "../ContactFields.tsx";
+import { useNumberDisplay } from "../phone.ts";
+import { markTaxId, moveTaxId, newRole, shiftMarks, taxIdSlot } from "./model.ts";
+import { usePreferences } from "./shared.tsx";
 
 type Modify = (draft: CardDraft) => void;
 function useDraftEdits(draft: CardDraft, onChange: (value: CardDraft) => void) {
 	const t = useT();
 	const confirm = useConfirm();
+	const preferences = usePreferences();
+	const display = useNumberDisplay(preferences);
 	function edit(modify: Modify) {
 		const next = structuredClone(draft);
 		modify(next);
@@ -56,7 +68,7 @@ function useDraftEdits(draft: CardDraft, onChange: (value: CardDraft) => void) {
 			/>
 		);
 	}
-	return { draft, edit, remove, t };
+	return { draft, edit, remove, t, display, region: preferences?.defaultRegion };
 }
 
 type DraftEdits = ReturnType<typeof useDraftEdits>;
@@ -91,7 +103,7 @@ function UncertainMark({
 }
 
 /** Build inline marks while rendering the fields so unmatched paths can be shown at the end. */
-function draftFields({ draft, edit, t, remove }: DraftEdits) {
+function draftFields({ draft, edit, t, remove, display, region }: DraftEdits) {
 	const marked = new Set<string>();
 	function marks(path: string) {
 		marked.add(path);
@@ -133,7 +145,13 @@ function draftFields({ draft, edit, t, remove }: DraftEdits) {
 			</div>
 		);
 	}
-	return { draft, edit, t, remove, marks, pair, marked };
+	function phoneHint(contact: ExtractedContact, value: string) {
+		const local = display(contact.kind, value);
+		return (
+			local !== value && <span title={value}>{t("cards.localNumber", { number: local })}</span>
+		);
+	}
+	return { draft, edit, t, remove, marks, pair, marked, phoneHint, region };
 }
 
 type DraftFields = ReturnType<typeof draftFields>;
@@ -145,23 +163,41 @@ function renderContact(
 	rows: ContactRows,
 	contact: ExtractedContact,
 	i: number,
+	tax: number,
 ) {
 	const { edit, t, remove, marks } = fields;
 	const base = `${path}[${i}]`;
 	const patch = (part: Partial<ExtractedContact>) =>
 		edit((d) => Object.assign(rows(d)[i] as ExtractedContact, part));
+	if (i === tax)
+		return (
+			<div key={base} className="grid min-w-0 gap-2 border-t border-hairline pt-3">
+				<div className="flex items-start gap-1">
+					<div className="min-w-0 flex-1">
+						<TaxIdField
+							value={contact.value}
+							change={(value) =>
+								edit((d) => {
+									const row = rows(d)[i];
+									if (row) row.value = value;
+									markTaxId(d, `${base}.value`, value);
+								})
+							}
+						/>
+					</div>
+					{remove(path, i, t("cards.taxId"), (d) => rows(d).splice(i, 1))}
+				</div>
+				{marks(`${base}.value`)}
+			</div>
+		);
 	return (
 		<div key={base} className="grid min-w-0 gap-2 border-t border-hairline pt-3">
 			<div className="flex items-start gap-1">
-				<Select
-					containerClassName="flex-1 min-w-0"
-					label={t("cards.kind")}
-					value={contact.kind}
-					options={CONTACT_KINDS.map((value) => ({
-						value,
-						label: t(`cards.contacts.${value}`),
-					}))}
-					onValueChange={(kind) => patch({ kind: kind as ExtractedContact["kind"] })}
+				<ContactType
+					contact={contact}
+					area="cards"
+					offerTaxId={path !== "sharedContacts" && tax < 0}
+					change={patch}
 				/>
 				{remove(path, i, t("cards.contact"), (d) => rows(d).splice(i, 1))}
 			</div>
@@ -175,6 +211,7 @@ function renderContact(
 				/>
 			) : (
 				<TextField
+					hint={fields.phoneHint(contact, contact.value)}
 					label={t("cards.value")}
 					maxLength={2000}
 					value={contact.value}
@@ -182,13 +219,18 @@ function renderContact(
 				/>
 			)}
 			{marks(`${base}.value`)}
+			<ServiceSuggestion
+				region={fields.region}
+				contact={contact}
+				change={(label) => patch({ label })}
+			/>
 			{renderContactExtras(fields, contact, base, patch)}
 		</div>
 	);
 }
 
 function renderContactExtras(
-	{ draft, t, marks }: DraftFields,
+	{ draft, t, marks, phoneHint }: DraftFields,
 	contact: ExtractedContact,
 	base: string,
 	patch: (part: Partial<ExtractedContact>) => void,
@@ -211,17 +253,17 @@ function renderContactExtras(
 				draft.uncertain.some((mark) => mark.path === `${base}.valueLatin`)) && (
 				<TextArea
 					label={t("cards.addressLatin")}
+					hint={phoneHint(contact, contact.valueLatin)}
 					maxLength={2000}
 					value={contact.valueLatin}
 					onValueChange={(valueLatin) => patch({ valueLatin })}
 				/>
 			)}
 			{marks(`${base}.valueLatin`)}
-			<TextField
-				label={t("cards.label")}
-				value={contact.label}
-				maxLength={100}
-				onValueChange={(label) => patch({ label })}
+			<ContactLabel
+				title={t("cards.label")}
+				contact={contact}
+				change={(label) => patch({ label })}
 			/>
 			{marks(`${base}.label`)}
 			{PHONE_KINDS.includes(contact.kind) && (
@@ -240,9 +282,11 @@ function renderContactExtras(
 function renderContacts(fields: DraftFields, path: string, rows: ContactRows) {
 	const { draft, edit, t } = fields;
 	const list = rows(draft);
+	const role = path !== "sharedContacts";
+	const tax = role ? list.findIndex(isTaxId) : -1;
 	return (
 		<>
-			{list.map((contact, i) => renderContact(fields, path, rows, contact, i))}
+			{list.map((contact, i) => renderContact(fields, path, rows, contact, i, tax))}
 			<Button
 				variant="secondary"
 				leadingIcon={Plus}
@@ -255,6 +299,16 @@ function renderContacts(fields: DraftFields, path: string, rows: ContactRows) {
 			>
 				{t("cards.addContact")}
 			</Button>
+			{role && tax < 0 && (
+				<Button
+					variant="secondary"
+					leadingIcon={Plus}
+					disabled={list.length >= 100}
+					onClick={() => edit((d) => rows(d).push(taxIdContact("")))}
+				>
+					{t("cards.addTaxId")}
+				</Button>
+			)}
 		</>
 	);
 }
@@ -366,18 +420,23 @@ function renderRole(fields: DraftFields, role: DraftIdentity, i: number) {
 	);
 }
 
-function renderOtherText({ draft, t, edit, remove, marks }: DraftFields) {
+function renderOtherText(
+	{ draft, t, edit, remove, marks }: DraftFields,
+	addToNote: (line: string) => void,
+) {
 	return (
 		<>
 			<SectionHeader title={t("cards.other")} />
 			{draft.otherText.map((value, i) => {
 				const path = `otherText[${i}]`;
+				const digits = printedTaxId(value);
 				return (
 					<div key={path}>
 						<div className="flex items-start gap-2">
 							<TextArea
 								containerClassName="flex-1 min-w-0"
 								label={t("cards.other")}
+								maxLength={DRAFT_LIMITS.otherText}
 								value={value}
 								onValueChange={(next) =>
 									edit((d) => {
@@ -388,12 +447,41 @@ function renderOtherText({ draft, t, edit, remove, marks }: DraftFields) {
 							{remove("otherText", i, t("cards.other"), (d) => d.otherText.splice(i, 1))}
 						</div>
 						{marks(path)}
+						<div className="flex flex-wrap gap-1">
+							<Button
+								size="sm"
+								variant="secondary"
+								disabled={!value.trim()}
+								onClick={() => addToNote(value)}
+							>
+								{t("cards.addToNote")}
+							</Button>
+							{digits &&
+								draft.identities.map((role, n) => {
+									const name = [t("cards.role", { n: n + 1 }), displayText(role.organization)]
+										.filter(Boolean)
+										.join(" · ");
+									return (
+										<Button
+											key={name}
+											size="sm"
+											variant="secondary"
+											className="max-w-full [overflow-wrap:anywhere]"
+											disabled={taxIdSlot(role) === undefined}
+											onClick={() => edit((d) => moveTaxId(d, i, n))}
+										>
+											{t("cards.useTax", { role: name })}
+										</Button>
+									);
+								})}
+						</div>
 					</div>
 				);
 			})}
 			<Button
 				variant="secondary"
 				leadingIcon={Plus}
+				disabled={draft.otherText.length >= DRAFT_LIMITS.otherTexts}
 				onClick={() => edit((d) => d.otherText.push(""))}
 			>
 				{t("cards.addOther")}
@@ -460,9 +548,11 @@ function DraftTags({ draft, edit, remove }: DraftEdits) {
 
 export function DraftEditor({
 	draft,
+	addToNote,
 	onChange,
 }: {
 	draft: CardDraft;
+	addToNote: (line: string) => void;
 	onChange: (value: CardDraft) => void;
 }) {
 	const edits = useDraftEdits(draft, onChange);
@@ -488,7 +578,7 @@ export function DraftEditor({
 				{renderContacts(fields, "sharedContacts", (d) => d.sharedContacts)}
 			</Card>
 			<Card className="grid gap-3">
-				{renderOtherText(fields)}
+				{renderOtherText(fields, addToNote)}
 				<DraftTags {...edits} />
 			</Card>
 			{[...new Set(draft.uncertain.map((mark) => mark.path))]

@@ -12,6 +12,7 @@ import { importOrMergeEditSchema, type PersonEdit } from "../../shared/edit.ts";
 import { AppError, badRequest } from "../../shared/errors.ts";
 import { localDate, newId } from "../../shared/ids.ts";
 import type { Tag } from "../../shared/model.ts";
+import { appendNoteLines } from "../../shared/note.ts";
 import type { PersonCandidate } from "../../shared/review.ts";
 import type { UiLanguage } from "../../shared/vocab.ts";
 import { sha256Hex } from "../blobs/store.ts";
@@ -158,9 +159,11 @@ async function previewRows<T>(
 				position,
 				summary: {
 					name: probe.name,
+					tags: contact.tags,
 					roles: draft.identities.map((role, index) => ({
 						organization: role.organization,
 						organizationMatch: organizations[rowIndex]?.[index],
+						department: role.department,
 						title:
 							role.titles.find(
 								(title, i) => !isEmptyBilingual(title) && !roles[index]?.pastTitles.includes(i),
@@ -370,7 +373,8 @@ function contactEdit(
 	else if (note) {
 		const day = localDate(timeZone, now);
 		const heading = `— ${language === "zh-TW" ? "匯入" : "Imported"} ${day} —`;
-		edit.note = [edit.note, heading, note].filter(Boolean).join("\n");
+		// The check of the whole edit below refuses a note that grew too long.
+		edit.note = appendNoteLines(edit.note, note, Number.POSITIVE_INFINITY, heading).note;
 	}
 	edit.lastContactedDate ??= contact.lastContactedDate;
 	if (edit.nextFollowupDate === null && !edit.nextFollowupNote) {

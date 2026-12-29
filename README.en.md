@@ -124,6 +124,8 @@ there; a proxy on the same host reaches the server over loopback.
 In **Settings → Language & region**, choose this browser’s interface language separately from the installation’s
 export and calendar language (default `zh-TW`) and default phone region (`TW`). Without a saved choice,
 English browser locales get English and all others get Traditional Chinese.
+Turn on **Show phone numbers of my region in local form** (off by default) to see valid `+` or `00` numbers
+from that region in local format on contacts and roles and as hints in card drafts, without changing saved values or exports.
 
 **AI card reading is optional.** In Settings → AI card reading, choose a provider and model. Gemini, Claude
 and OpenAI require an API key. For an OpenAI-compatible server, enter its base URL and model ID.
@@ -132,7 +134,7 @@ The key is optional if the server allows it. For environment setup, set `MYNETWO
 AI connection settings from the environment. They appear read-only in Settings. Without AI, you can
 still store, crop and search cards, read QR codes and enter details yourself.
 
-**Editing settings on two devices.** The export and calendar language, default phone region, AI connection,
+**Editing settings on two devices.** The export and calendar language, default phone region, local number display, AI connection,
 face thresholds (including suggestions) and Google Contacts selection and schedule follow changes on other
 devices in fields you haven’t edited. Selecting the same Google Contacts tags in a different order
 doesn’t count as a change. If a save finds a change you haven’t seen, the form keeps your edits
@@ -142,6 +144,11 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
 ## Features
 
 - **Capture.** Photograph or upload the front. The back, portrait and meeting details are optional.
+  Choose several files, drop them or paste images to review a batch. Each image becomes a separate card with only a front.
+  Remove any you do not want and optionally set the occasion and date received for all of them.
+  **Add another card** carries over only the occasion and date you saved. You can clear both together.
+  Skipping meeting details carries nothing over. The app asks before you leave with photos still outside the queue.
+  Up to 200 captures can wait in one browser across all tabs.
   The app tries to detect and crop the card, rotate it upright and correct the perspective automatically.
   It keeps the original alongside the crop. You can adjust all four corners. Use the arrow keys to move
   a corner 1 pixel at a time or hold Shift for 10. After loading the signed-in app online, you can open
@@ -151,8 +158,13 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   as printed. The server normalizes the text and checks it against locally decoded QR codes (vCard, MECARD,
   URL, LINE, WeChat). It can fill gaps or replace a reading and flag the discrepancy. When a vCard QR code has no formatted name, the draft puts
   Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
+  Each role has a labelled tax ID (統一編號) field, and numbers that fail the tax authority’s published check are kept and marked for confirmation.
+  Phone labels have quick choices, and you can add other printed text to the card’s note.
   Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
   In **Cards**, filter by status or queue waiting readings, including earlier failures if needed.
+  Open a card from the list and use **Previous card** or **Next card** to follow the filtered list in order.
+  While that list has another card, a card you confirm stays open so that you can continue with the next one;
+  confirming the last card of the list opens the contact’s page.
   Unlink confirmed faces on the back before deleting that side. When matching roles, choose **Card is newer**,
   **Card is older** or **Keep all**. Detaching a card returns it to drafts and can remove a contact created solely from it.
 - **People and roles.** In **Contacts**, change the sort order, filter archived contacts or your own profile
@@ -160,7 +172,12 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Enter a reading and nickname, choose a primary role and record current and former roles with dates.
   Each person can have 100 roles with up to 50 current and past titles each. Choose from 15 contact types
   and mark details as primary or retired. Each person and each role can hold 100 details independently.
-  Open email links or dial numbers with extensions. Opening an address sends it to Google Maps.
+  Open email links, call a number or send an SMS to a mobile number. Opening an address sends it to Google Maps.
+  Every phone number and every retired detail has a Copy button. Fax numbers and retired details cannot be
+  dialed from the page. A number that is not valid for its country is called as printed, including a leading
+  `+`, and one written with letters or other symbols has no call link.
+  You can dial an extension manually or ask your phone to pause and then dial the extension digits.
+  Support for the pause and extension depends on the phone’s dialer. We have not verified it on devices.
   In **My card**, edit your own current and former roles.
   On desktop, the contact shown beside the list stays in place when rows reorder. Changing the search or
   filters, or losing that contact from the results, selects the first match again.
@@ -296,8 +313,11 @@ At startup and periodically, the server checks for missing jobs. It rechecks eac
 queuing work so a photo or reading that just finished is left alone. If a job ended but the card
 is still waiting, the server marks that step as failed so you can retry it.
 
-**Upload queue.** Select the unsent count to see the queue. You can retry or discard a paused upload.
-Uploads resume from any screen when you reconnect.
+**Upload queue.** Select the unsent count to see each photo and its state. Each page shows up to 50 rows and thumbnails.
+Captures appear in the order they entered the queue, oldest first, with the capture key breaking ties.
+Photos in a batch keep their review order.
+You can retry or discard a paused upload.
+Uploads resume from any screen when you reconnect with the app open and signed in.
 If saving on this device fails, **Retry** uses the original photos and your choice to include or skip meeting details.
 If an upload finishes while you sign back in after a session expires, **Add card** shows the confirmation and
 card link when you return. Reloading or signing out clears this confirmation.
@@ -326,6 +346,7 @@ import timings and the [original benchmark report](site/src/data/bench.json) for
 | Reading or nickname / detail label / extension / tag name | 200 / 100 / 20 / 60 |
 | Contact value / person note / role note / follow-up note | 2,000 / 20,000 / 4,000 / 2,000 |
 | Meeting occasion / introducer text / card note | 500 / 200 / 4,000 |
+| Card draft on creation, save or confirmation — other text items / length of each / uncertainties / path length / reason length / whole draft as compact UTF-8 JSON | 100 / 4,000 / 100 / 200 / 4,000 / 4 MiB |
 | AI reading, before QR additions — roles / titles per role / details per list / suggested tags | 20 / 20 / 50 / 8 |
 | AI reading — other text items / length each / languages / uncertainties after checks / length of each AI reason before QR checks | 30 / 1,000 / 10 / 60 / 300 |
 | Tag suggestion input — roles / titles per role / addresses / other text items / code points per script of each field or per other text item | 8 / 8 / 6 / 12 / 300 |
@@ -397,6 +418,7 @@ one card per person or per role, and extension format.
 - **Google Contacts CSV** restores the main role, visible contact details and labels. Additional roles, accounts and follow-up remain in Notes. Address variants import separately.
 
 vCard 3.0 and Google Contacts CSV omit retired details and numbers on former roles in a per-person export. They flatten tag categories and can normalize numbers. For record IDs, timestamps, source cards and the full photo collection, use a ZIP backup with pictures.
+vCard 3.0 writes a tax ID into the note, where a phone’s address book shows it. When the exported vCard has one role and the number holds only digits, vCard 3.0 and 4.0 also write it as `X-TAX-ID`.
 
 The export keeps each stored address together, including the Latin version when available. It does not
 romanize the address or split it into city, region and postcode.
@@ -405,9 +427,11 @@ Import reads vCard (2.1, 3.0, 4.0) and CSV files from Google Contacts, Outlook a
 UTF-8, UTF-16, Big5, GB18030, Shift_JIS or EUC-KR. Check the encoding, unmapped columns and possible duplicates
 in the preview. Each match is skipped unless you choose otherwise. In **Export & backup → Import contacts**,
 you can add the match as a separate person or merge it into the existing contact. A merge adds new roles,
-titles and contact details, fills empty fields and appends the imported note under a dated heading.
+titles and contact details, fills empty fields and appends new note lines under a dated heading. Importing the same file again does not repeat note lines.
 It never overwrites stored values. The command line skips matches or, with
 `--duplicates new`, keeps them as separate people; it never merges.
+When importing a vCard, My Network splits `…;ext=123` into the number and extension and uses `X-COMPANY-ENGLISH-NAME`, `X-DEPARTMENT-ENGLISH` and `X-TITLE-ENGLISH` to fill the English company, department and title fields when the role is clear and the values do not conflict.
+When a vCard has exactly one role and its `X-TAX-ID` holds only digits, the number fills that role’s tax ID field; otherwise it stays in the note.
 The import preview shows which organization each role will use, including matches through former names.
 You can choose a different existing organization before importing. Unmatched names are marked for creation.
 My Network files distinguish organizations by kind and spelling. If one script is missing, a former
@@ -629,6 +653,11 @@ before confirming a retry in **Settings → Google Contacts**. The CLI cannot co
 | Excluded from that request | Separate portraits, face records, other contact records and the notes field |
 | Cost | Skipped readings make no provider request. Without a provider, the server can still fill drafts from QR codes. Setting up a provider does not automatically send waiting cards. Choose **Read waiting cards** to send them. Outages and rate limits can trigger automatic retries. Retries, rereads and evaluation may incur additional charges. The provider determines your bill. |
 
+A card created with fields shows **Fields supplied on import** and **Not read by AI**.
+**Read with AI** shows the provider and any custom URL before you confirm sending the card.
+The first reading leaves your draft unchanged. **Use the AI reading** switches to the stored result
+without another request. **Reset to imported fields** brings the supplied fields back.
+
 In **Settings → AI card reading**, enter a model ID (up to 200 characters) or choose **List available models**.
 You can also select **Test connection** or **Remove saved key**.
 Use the provider’s final API URL. AI requests reject redirects, including redirects on the same server.
@@ -637,7 +666,8 @@ Plain-language search and tag suggestions for saved contacts call AI only when y
 Search sends your question, up to 200 tag names, the reply language, today's date and date ranges for the current
 and previous week, month and year. It does not attach contact records.
 Tag suggestions send one person’s organizations, departments, titles, addresses and
-other printed card text. AI suggests only industry, function, region and expertise tags. It also receives
+other printed card text. They omit other printed text from cards marked **Not read by AI**.
+AI suggests only industry, function, region and expertise tags. It also receives
 tags in those categories from your collection and the person’s record.
 Suggestions omit the name, phone, email and notes fields. Questions, tags and other text can still contain personal information.
 
@@ -756,6 +786,10 @@ Only the owner’s session can discard draft edits or view and answer Google rev
 Review counts still include Google questions for both token scopes.
 
 The [HTTP API reference](docs/api.md) lists every route and who can call it.
+
+If you already have the fields, `POST /api/cards` also accepts a complete `draft` with the pictures.
+The app prepares the pictures locally and keeps the fields. It sends nothing from that card to an AI provider
+until the signed-in owner requests a reading of that card. The reference covers the parts, limits and conflict responses.
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"

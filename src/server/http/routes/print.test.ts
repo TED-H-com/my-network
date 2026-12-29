@@ -167,6 +167,7 @@ it("applies script, colour, size, language and dpi, and reports missing lines in
 	const saved = await saveSelf();
 	const base = `/api/people/${saved.id}/identities/${saved.identities[0]?.id}/card`;
 	await writeSetting(ctx.db, ctx.now().toISOString(), "preferences", {
+		showLocalNumbers: true,
 		language: "en",
 		defaultRegion: "TW",
 	});

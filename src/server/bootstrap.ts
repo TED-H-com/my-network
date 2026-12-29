@@ -12,6 +12,7 @@ import { createEventBus } from "./events.ts";
 import { createFaceProvision, type FaceProvision, fixedFaceProvision } from "./face/provision.ts";
 import type { FaceEngine } from "./face/types.ts";
 import { createImagingWorker } from "./imaging/worker.ts";
+import { LineTokens } from "./line/token.ts";
 import { createLogger, type Logger } from "./log.ts";
 import { loadOrCreateMasterKey } from "./secrets.ts";
 
@@ -94,7 +95,10 @@ export async function createRuntime(
 		faceModels.onChange(() => events.publish({ type: "system" }));
 		const imaging = createImagingWorker();
 		onClose(imaging.close);
+		const lineTokens = new LineTokens();
+		closeTasks.defer(() => lineTokens.clear());
 		const ctx: AppContext = {
+			lineTokens,
 			config,
 			db: database.db,
 			dialect: database.dialect,

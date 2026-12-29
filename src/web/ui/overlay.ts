@@ -218,6 +218,8 @@ export function useModalOverlay(
 
 		const frame = requestAnimationFrame(() => {
 			if (topDialog()?.panel !== panel) return;
+			// A control that took focus before the first frame keeps it.
+			if (getFocusableElements(panel).some((node) => node === document.activeElement)) return;
 			focusPanel(panel);
 		});
 

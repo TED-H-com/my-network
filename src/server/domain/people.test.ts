@@ -1,7 +1,6 @@
 import { ColumnNode, ReferenceNode, SelectQueryNode } from "kysely";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
-
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, duringRead, type TestRuntime } from "../../../test/helpers/runtime.ts";
@@ -9,7 +8,11 @@ import { AnyOrder, Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { type PeopleQuery, peopleQueryParams, peopleQuerySchema } from "../../shared/api.ts";
 import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
+import { draftFromExtraction, emptyExtraction } from "../../shared/extraction.ts";
 import type { AppContext } from "../context.ts";
+import { toCsv } from "../export/csv.ts";
+import { toVCards } from "../export/vcard.ts";
+import { finishExtraction } from "../extract/validate.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
 import { archivePerson, deletePerson } from "./lifecycle.ts";
@@ -54,6 +57,76 @@ describe("the contact list and keyword search", () => {
 		(await listPeople(ctx, peopleQuerySchema.parse(query))).items.map(
 			(item) => item.name.local || item.name.latin,
 		);
+
+	it.each([
+		["臺", "台"],
+		["台", "臺"],
+	])(
+		"finds %s through %s and preserves the stored and exported spelling",
+		async (stored, typed) => {
+			const name = `${stored}測星`;
+			const org = `${stored}灣紙鳶測試社`;
+			const address = `${stored}灣測試路`;
+			const id = await add(
+				person(
+					{ local: name },
+					{
+						identities: [identity({ local: org }, [], { contacts: [contact("address", address)] })],
+					},
+				),
+			);
+			expect(await names({ q: typed })).toEqual([name]);
+			const detail = await getPerson(ctx.db, id);
+			expect(detail).toMatchObject({
+				name: { local: name },
+				identities: [{ organization: { name: { local: org } }, contacts: [{ value: address }] }],
+			});
+			for (const text of [
+				toCsv([detail]),
+				toVCards([detail], {
+					version: "3.0",
+					layout: "person",
+					prefer: "local",
+					productId: "-//My Network//1//EN",
+				}),
+			]) {
+				for (const original of [name, org, address]) expect(text).toContain(original);
+				expect(text).not.toContain(typed);
+			}
+		},
+	);
+
+	it("finds the saved role number and the original number on its linked draft independently", async () => {
+		const personId = await add(
+			person(
+				{ latin: "Kite Tester" },
+				{
+					identities: [
+						identity({ latin: "Paper Kite" }, [], {
+							contacts: [contact("other", "10458575", { label: "統一編號" })],
+						}),
+					],
+				},
+			),
+		);
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		const draft = draftFromExtraction(
+			finishExtraction({
+				...emptyExtraction(),
+				identities: [wangFirstCard().identities[0]],
+				otherText: ["統編04595257", "Clouds"],
+			}),
+		);
+		expect(draft.otherText).toEqual(["Clouds"]);
+		await ctx.db
+			.updateTable("card")
+			.set({ person_id: personId, status: "confirmed", draft_json: JSON.stringify(draft) })
+			.where("id", "=", card.id)
+			.execute();
+		await refreshPersonSearch(ctx.db, personId);
+		for (const q of ["10458575", "04595257", "Clouds"])
+			expect(await names({ q })).toEqual(["Kite Tester"]);
+	});
 
 	it("sorts dates in opposite directions, breaking ties by name and leaving missing dates last", async () => {
 		const rows = [

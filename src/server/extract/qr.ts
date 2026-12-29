@@ -1,4 +1,5 @@
 import { hasNonLatinScript } from "../../shared/bilingual.ts";
+import { printedTaxId, TAX_ID_LABEL, taxIdDigits } from "../../shared/tax-id.ts";
 import type { ContactKind } from "../../shared/vocab.ts";
 import type { ParsedVCard } from "../export/parse-vcard.ts";
 import type { QrPayload } from "../qr/payload.ts";
@@ -23,6 +24,8 @@ export interface QrFacts {
 	links: Array<{ url: string; kind: ContactKind; handle: string }>;
 	/** Decoded text that is none of the above. */
 	texts: string[];
+	/** Labelled lines used only by the local checks, never added to the provider prompt. */
+	taxLines: string[];
 }
 
 export function emptyQrFacts(): QrFacts {
@@ -35,6 +38,7 @@ export function emptyQrFacts(): QrFacts {
 		addresses: [],
 		links: [],
 		texts: [],
+		taxLines: [],
 	};
 }
 
@@ -121,6 +125,9 @@ const SERVICE_KIND: Record<string, ContactKind> = {
 	web: "website",
 };
 
+// The reading holds at most this many other printed lines, including lines from codes.
+export const MAX_OTHER_TEXTS = 30;
+
 export function collectQrFacts(payloads: readonly QrPayload[]): QrFacts {
 	const facts = emptyQrFacts();
 	const addPhone = (value: string, extension: string, kind: "mobile" | "phone" | "fax") => {
@@ -158,6 +165,15 @@ export function collectQrFacts(payloads: readonly QrPayload[]): QrFacts {
 		switch (payload.kind) {
 			case "vcard":
 				for (const card of payload.cards) {
+					for (const { value } of card.taxIds) {
+						if (facts.taxLines.length === MAX_OTHER_TEXTS) break;
+						const digits = taxIdDigits(value);
+						if (digits) push(facts.taxLines, `${TAX_ID_LABEL}: ${digits}`);
+					}
+					for (const line of card.note.split(/\r\n?|\n/)) {
+						if (facts.taxLines.length === MAX_OTHER_TEXTS) break;
+						if (printedTaxId(line)) push(facts.taxLines, line);
+					}
 					for (const name of vcardName(card)) push(facts.names, name);
 					push(facts.readings, card.reading);
 					{

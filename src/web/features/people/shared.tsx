@@ -77,12 +77,15 @@ export function usePeople(query: Partial<PeopleQuery>, enabled = true) {
 export function useTags() {
 	return useQuery({ queryKey: queryKeys.tags, queryFn: peopleApi.tags });
 }
-export function useProvider() {
-	const t = useT();
-	const settings = useQuery({
+export function usePeopleSettings() {
+	return useQuery({
 		queryKey: [...queryKeys.settings, "people-ai"],
 		queryFn: peopleApi.settings,
 	});
+}
+export function useProvider() {
+	const t = useT();
+	const settings = usePeopleSettings();
 	return {
 		provider: settings.data?.ai.provider ?? t("people.provider"),
 		pending: settings.isPending,

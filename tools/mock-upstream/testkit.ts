@@ -28,6 +28,17 @@ export function useMockUpstream(): () => MockUpstream {
 	};
 }
 
+/** One fictional Messaging API channel, isolated by useMockUpstream's per-test reset. */
+export function lineChannel(
+	mock: MockUpstream,
+	channelId = "1234567890",
+	channelSecret = "test-channel-secret",
+) {
+	const line = mock.control.line;
+	line.state.channels.set(channelId, channelSecret);
+	return { line, channelId, channelSecret };
+}
+
 export type TestImageMime = "image/jpeg" | "image/png" | "image/webp";
 
 export interface TestImage {

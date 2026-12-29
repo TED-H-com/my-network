@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { emptyRelationship } from "../../shared/confirm.ts";
 import { HTTP_STATUS } from "../../shared/errors.ts";
 import { ApiError, errorFromResponse } from "./client.ts";
-import { inCaptureOrder, prepareUpload, type Upload, UploadQueue } from "./uploads.ts";
+import { inCaptureOrder, prepareUpload, QueueFull, type Upload, UploadQueue } from "./uploads.ts";
 
 const capture = { front: new File(["original"], "front.png"), relationship: emptyRelationship() };
 function store() {
@@ -19,7 +19,8 @@ function store() {
 			const item = data.get(key);
 			return item && { ...item };
 		},
-		put: async (item: Upload) => {
+		put: async (item: Upload, limit?: number) => {
+			if (limit !== undefined && data.size >= limit) throw new QueueFull(data.size);
 			data.set(item.clientKey, item);
 		},
 		remove: async (key: string) => {
@@ -352,10 +353,13 @@ it.each(["rate_limited", "busy", "quota_exceeded"] as const)(
 		await vi.advanceTimersByTimeAsync(6000);
 		stop();
 		const queue = new UploadQueue(storage, send);
+		const reads = storage.enumerated();
 		const finish = queue.start();
 		await tick();
 		queue.resume();
 		await vi.advanceTimersByTimeAsync(23999);
+		// Server deadlines survive each snapshot without an extra retry lookup.
+		expect(storage.enumerated() - reads).toBe(2);
 		expect(times).toEqual([0]);
 		if (code === "quota_exceeded") {
 			await vi.advanceTimersByTimeAsync(600000);
@@ -648,6 +652,7 @@ it("accepts only matching delivery receipts after the worker has paused", async 
 	expect(deleted).not.toHaveBeenCalled();
 	expect(receipt.id).toBe("");
 	expect(queue.snapshot().items).toHaveLength(3);
+	expect(queue.snapshot().sending).toBeUndefined();
 	await vi.advanceTimersByTimeAsync(20);
 	finish();
 	expect(success).toHaveBeenCalledExactlyOnceWith(item.clientKey, "delivered");
@@ -733,5 +738,291 @@ it("lists captures in the order taken while their delivery order rotates", async
 		first,
 		second,
 	]);
+	stop();
+});
+
+it("two tabs competing for slot 200 admit one capture and refuse the next", async () => {
+	const storage = store();
+	const first = new UploadQueue(storage, vi.fn());
+	const second = new UploadQueue(storage, vi.fn());
+	for (let i = 0; i < 199; i++) await first.add(capture);
+	const results = await Promise.allSettled([first.add(capture), second.add(capture)]);
+	expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+	expect(results).toContainEqual({
+		status: "rejected",
+		reason: expect.objectContaining({ waiting: 200 }),
+	});
+	await expect(first.add(capture)).rejects.toMatchObject({ waiting: 200 });
+	expect(await storage.list()).toHaveLength(200);
+});
+
+it("distinguishes the current send from waiting captures", async () => {
+	const queue = new UploadQueue(store(), async ({ clientKey }) => {
+		await wait(10);
+		return { id: clientKey };
+	});
+	const first = await queue.add(capture);
+	const second = await queue.add(capture);
+	const stop = queue.start();
+	await tick();
+	expect(queue.snapshot().sending).toBe(first);
+	await vi.advanceTimersByTimeAsync(10);
+	expect(queue.snapshot().sending).toBe(second);
+	await vi.advanceTimersByTimeAsync(10);
+	expect(queue.snapshot().sending).toBeUndefined();
+	stop();
+});
+
+it("rechecks local retry deadlines after waiting for another tab's delivery lock", async () => {
+	const storage = store();
+	const now = Date.now();
+	vi.stubGlobal("navigator", {
+		onLine: true,
+		locks: {
+			request: async (_: string, send: () => Promise<void>) => {
+				await wait(10);
+				await send();
+			},
+		},
+	});
+	const retry = async () => {
+		const row = { ...prepareUpload(capture), attempts: 1, nextAt: now + 2000 };
+		await storage.put(row);
+		return row;
+	};
+	const removed = await retry();
+	const deferred = await retry();
+	const rescheduled = await retry();
+	const paused = await retry();
+	const local = await retry();
+	const send = vi.fn().mockResolvedValue({ id: "ok" });
+	const queue = new UploadQueue(storage, send);
+	const stop = queue.start();
+	await tick();
+	expect(queue.snapshot().items).toHaveLength(5);
+	await storage.remove(removed.clientKey);
+	await storage.put({ ...deferred, serverDelay: true });
+	await storage.put({ ...rescheduled, nextAt: now + 5000 });
+	await storage.put({ ...paused, nextAt: null });
+	await vi.advanceTimersByTimeAsync(30);
+	expect(send).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ clientKey: local.clientKey }),
+	);
+	expect(inCaptureOrder(queue.snapshot().items).map((row) => [row.clientKey, row.nextAt])).toEqual([
+		[deferred.clientKey, now + 2000],
+		[rescheduled.clientKey, now + 5000],
+		[paused.clientKey, null],
+	]);
+	expect(await storage.list()).toHaveLength(3);
+	stop();
+});
+
+it("coalesces overlapping scans and picks up a reconnect during the first read", async () => {
+	const storage = store();
+	const list = vi.fn(async () => {
+		const rows = await storage.list();
+		await wait(10);
+		return rows;
+	});
+	const send = vi.fn().mockResolvedValue({ id: "saved" });
+	const queue = new UploadQueue({ ...storage, list }, send);
+	const stop = queue.start();
+	await tick();
+	const added = prepareUpload(capture);
+	await storage.put(added);
+	queue.resume();
+	queue.resume();
+	expect(list).toHaveBeenCalledTimes(1);
+	await vi.advanceTimersByTimeAsync(20);
+	expect(list).toHaveBeenCalledTimes(2);
+	expect(send).toHaveBeenCalledExactlyOnceWith(added);
+	stop();
+	queue.resume();
+	expect(list).toHaveBeenCalledTimes(2);
+});
+
+it("retries a failed queue scan before sending anything", async () => {
+	const storage = store();
+	const list = vi.fn(storage.list).mockRejectedValueOnce(new Error("read failed"));
+	const send = vi.fn().mockResolvedValue({ id: "saved" });
+	const queue = new UploadQueue({ ...storage, list }, send);
+	await queue.add(capture);
+	const stop = queue.start();
+	await tick();
+	expect(queue.snapshot().error).toBe(true);
+	expect(send).not.toHaveBeenCalled();
+	queue.resume();
+	await tick();
+	expect(queue.snapshot().error).toBe(false);
+	expect(send).toHaveBeenCalledTimes(1);
+	stop();
+});
+
+it("only the active sender answers a late tab and its key survives a slow snapshot", async () => {
+	connectTabs();
+	const storage = store();
+	const sender = new UploadQueue(storage, async () => {
+		await wait(100);
+		return { id: "saved" };
+	});
+	const first = await sender.add(capture);
+	const stop = sender.start();
+	await tick();
+	vi.stubGlobal("navigator", { onLine: false });
+	const other = new UploadQueue(storage, vi.fn());
+	const leave = other.start();
+	await tick();
+	const channel = new BroadcastChannel("my-network-uploads");
+	const replies: string[] = [];
+	channel.onmessage = ({ data }) => {
+		if ("sending" in data) replies.push(data.sending);
+	};
+	const late = new UploadQueue(
+		{
+			...storage,
+			list: async () => {
+				await wait(10);
+				return storage.list();
+			},
+		},
+		vi.fn(),
+	);
+	const close = late.start();
+	await vi.advanceTimersByTimeAsync(10);
+	expect(replies).toEqual([first]);
+	expect(late.snapshot().sending).toBe(first);
+	expect(late.snapshot().items).toHaveLength(1);
+	await vi.advanceTimersByTimeAsync(90);
+	expect(late.snapshot().sending).toBeUndefined();
+	expect(late.snapshot().items).toHaveLength(0);
+	channel.close();
+	close();
+	leave();
+	stop();
+});
+
+it("counts delivered captures once per drain and excludes deleted captures", async () => {
+	const queue = new UploadQueue(store(), async ({ clientKey }) => {
+		if (clientKey === deleted)
+			throw new ApiError("conflict", "gone", 409, { reason: "capture_deleted" });
+		return { id: "ok" };
+	});
+	await queue.add(capture);
+	const deleted = await queue.add(capture);
+	await queue.add(capture);
+	const stop = queue.start();
+	await tick();
+	expect(queue.snapshot().completed).toBe(2);
+	await queue.add(capture);
+	expect(queue.snapshot().completed).toBe(0);
+	await tick();
+	expect(queue.snapshot().completed).toBe(1);
+	stop();
+});
+
+it("clears a final upload count in one new snapshot", async () => {
+	const queue = new UploadQueue(store(), async () => ({ id: "saved" }));
+	await queue.add(capture);
+	await queue.add(capture);
+	const stop = queue.start();
+	await tick();
+	const final = queue.snapshot();
+	expect(final.completed).toBe(2);
+	const listener = vi.fn();
+	queue.subscribe(listener);
+	queue.clearFinalCount();
+	expect(listener).toHaveBeenCalledTimes(1);
+	expect(queue.snapshot()).toEqual({ ...final, completed: 0 });
+	expect(final.completed).toBe(2);
+	stop();
+});
+
+it("keeps the running upload count while another capture is sending", async () => {
+	const queue = new UploadQueue(store(), async ({ clientKey }) => {
+		if (clientKey === second) await wait(10);
+		return { id: clientKey };
+	});
+	await queue.add(capture);
+	const second = await queue.add(capture);
+	const stop = queue.start();
+	await tick();
+	const running = queue.snapshot();
+	expect(running).toMatchObject({ completed: 1, sending: second });
+	const listener = vi.fn();
+	queue.subscribe(listener);
+	queue.clearFinalCount();
+	expect(queue.snapshot()).toBe(running);
+	expect(listener).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(10);
+	expect(queue.snapshot().completed).toBe(2);
+	stop();
+});
+
+it("publishes nothing when clearing an empty queue with no upload count", () => {
+	const queue = new UploadQueue(store(), vi.fn());
+	const empty = queue.snapshot();
+	const listener = vi.fn();
+	queue.subscribe(listener);
+	queue.clearFinalCount();
+	expect(queue.snapshot()).toBe(empty);
+	expect(listener).not.toHaveBeenCalled();
+});
+
+it("breaks equal enqueue times by key across a reload", async () => {
+	const queue = new UploadQueue(store(), vi.fn());
+	const earlierKey = prepareUpload(capture);
+	const laterKey = prepareUpload(capture);
+	await queue.add(laterKey);
+	await queue.add(earlierKey);
+	vi.stubGlobal("navigator", { onLine: false });
+	const stop = queue.start();
+	await tick();
+	expect(inCaptureOrder(queue.snapshot().items)).toEqual([earlierKey, laterKey]);
+	stop();
+});
+
+it("uses incremental reads for new arrivals while another tab owns the lock", async () => {
+	connectTabs();
+	vi.stubGlobal("navigator", { onLine: false });
+	const storage = store();
+	const sender = new UploadQueue(storage, vi.fn());
+	const listener = new UploadQueue(storage, vi.fn());
+	await sender.add(capture);
+	const stop = sender.start();
+	const close = listener.start();
+	await tick();
+	const before = storage.enumerated();
+	const second = await sender.add(capture);
+	await tick();
+	expect(listener.snapshot().items.map((item) => item.clientKey)).toContain(second);
+	expect(storage.enumerated() - before).toBe(1);
+	close();
+	stop();
+});
+
+it("starts only one pass on reconnect and does not shorten a subsequent failure", async () => {
+	connectTabs();
+	const storage = store();
+	const scans = vi.spyOn(storage, "list");
+	const send = vi
+		.fn()
+		.mockRejectedValueOnce(new TypeError("offline"))
+		.mockRejectedValueOnce(new TypeError("still offline"))
+		.mockResolvedValue({ id: "saved" });
+	const queue = new UploadQueue(storage, send);
+	await queue.add(capture);
+	const stop = queue.start();
+	await tick();
+	expect(send).toHaveBeenCalledTimes(1);
+	scans.mockClear();
+	window.dispatchEvent(new Event("online"));
+	await tick();
+	expect(scans).toHaveBeenCalledTimes(1);
+	expect(send).toHaveBeenCalledTimes(2);
+	await vi.advanceTimersByTimeAsync(4999);
+	expect(send).toHaveBeenCalledTimes(2);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(send).toHaveBeenCalledTimes(3);
+	expect(queue.snapshot().items).toHaveLength(0);
 	stop();
 });

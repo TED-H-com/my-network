@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { blobUrl } from "../../../shared/api.ts";
 import type { Contact, Identity, PersonCard, PersonDetail } from "../../../shared/model.ts";
+import { isTaxId } from "../../../shared/tax-id.ts";
+import { PHONE_KINDS } from "../../../shared/vocab.ts";
 import { formatDate, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Badge,
@@ -11,14 +13,24 @@ import {
 	EmptyState,
 	Menu,
 	SectionHeader,
+	useToast,
 } from "../../ui/index.ts";
 import { StoppedGoogleContact } from "../admin/SendAgain.tsx";
+import { useNumberDisplay } from "../phone.ts";
 import { Actions, RedirectedPerson } from "./Actions.tsx";
 import { DigitalCard } from "./DigitalCard.tsx";
 import { MergeRole, RoleMergeNotice } from "./MergeRole.tsx";
-import { contactLink, earliest } from "./model.ts";
+import { contactActions, earliest } from "./model.ts";
 import { Photos } from "./Photos.tsx";
-import { Loading, Name, Portrait, Problem, useOnline, usePerson } from "./shared.tsx";
+import {
+	Loading,
+	Name,
+	Portrait,
+	Problem,
+	useOnline,
+	usePeopleSettings,
+	usePerson,
+} from "./shared.tsx";
 import { Tags } from "./Tags.tsx";
 
 function CardWall({ cards }: { cards: PersonCard[] }) {
@@ -58,7 +70,84 @@ function CardWall({ cards }: { cards: PersonCard[] }) {
 	);
 }
 
+const actionStyle =
+	"inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2 text-sm font-medium text-brand-700 hover:underline";
+
+function ContactRow({
+	contact,
+	value,
+	display,
+}: {
+	contact: Contact;
+	value: string;
+	display: string;
+}) {
+	const t = useT();
+	const toast = useToast();
+	const id = useId();
+	const text = useRef<HTMLSpanElement>(null);
+	const [manual, setManual] = useState(false);
+	const actions = contactActions(contact, value);
+	async function copy() {
+		try {
+			await navigator.clipboard.writeText(value);
+			toast.success((translate) => translate("admin.copied"));
+		} catch {
+			// Select the same printed value Copy would write, even in local display mode.
+			setManual(true);
+			if (text.current) window.getSelection()?.selectAllChildren(text.current);
+			toast.info((translate) => translate("admin.manualCopy"));
+		}
+	}
+	return (
+		<div className="flex flex-wrap items-center gap-x-2">
+			<span id={id}>
+				<span ref={text} className="select-all" title={display !== value ? value : undefined}>
+					{manual ? value : display}
+				</span>
+				{contact.extension && (
+					<span className="ml-2 text-sm text-ink-secondary">
+						{t("people.extension")} {contact.extension}
+					</span>
+				)}
+			</span>
+			<div className="flex flex-wrap items-center gap-x-1">
+				{actions && (
+					<a className={actionStyle} href={actions.href} aria-describedby={id}>
+						{t("people.call")}
+					</a>
+				)}
+				{actions?.pause && (
+					<a className={actionStyle} href={actions.pause} aria-describedby={id}>
+						{t("people.callPause", { extension: contact.extension })}
+					</a>
+				)}
+				{actions?.message && (
+					<a className={actionStyle} href={actions.message} aria-describedby={id}>
+						{t("people.message")}
+					</a>
+				)}
+				<Button
+					variant="ghost"
+					size="sm"
+					onClick={copy}
+					onBlur={() => setManual(false)}
+					aria-describedby={id}
+				>
+					{t("admin.copy")}
+				</Button>
+			</div>
+		</div>
+	);
+}
+
+/** Numbers, and anything no longer used, get a row of actions instead of one link. */
+function hasActions(contact: Contact) {
+	return isTaxId(contact) || PHONE_KINDS.includes(contact.kind) || contact.status === "retired";
+}
+
 function Details({ contacts }: { contacts: Contact[] }) {
+	const display = useNumberDisplay(usePeopleSettings().data?.preferences);
 	const t = useT();
 	return (
 		<dl className="divide-y divide-hairline">
@@ -72,10 +161,21 @@ function Details({ contacts }: { contacts: Contact[] }) {
 					<dd className="min-w-0 whitespace-pre-wrap">
 						{[contact.value, contact.valueLatin].map((value, index) => {
 							if (!value) return null;
-							const href = contactLink(contact, value);
+							const key = index === 0 ? "local" : "latin";
+							if (hasActions(contact)) {
+								return (
+									<ContactRow
+										key={key}
+										contact={contact}
+										value={value}
+										display={display(contact.kind, value)}
+									/>
+								);
+							}
+							const href = contactActions(contact, value)?.href;
 							return href ? (
 								<a
-									key={index === 0 ? "local" : "latin"}
+									key={key}
 									className={
 										contact.kind === "address" && index === 1 && contact.value
 											? "flex min-h-11 items-start text-sm text-ink-secondary hover:underline"
@@ -90,10 +190,10 @@ function Details({ contacts }: { contacts: Contact[] }) {
 									{value}
 								</a>
 							) : (
-								<p key={index === 0 ? "local" : "latin"}>{value}</p>
+								<p key={key}>{value}</p>
 							);
 						})}
-						{contact.extension && (
+						{contact.extension && !hasActions(contact) && (
 							<span className="text-sm text-ink-secondary">
 								{t("people.extension")} {contact.extension}
 							</span>

@@ -297,6 +297,7 @@ describe("asking for people in your own words", () => {
 		expect(prompt).toContain("The user's tags, one per line:\n客戶\n半導體\n供應商\n合作夥伴\n");
 
 		await writeSetting(ctx.db, ctx.now().toISOString(), "preferences", {
+			showLocalNumbers: false,
 			defaultRegion: "TW",
 			language: "en",
 		});
