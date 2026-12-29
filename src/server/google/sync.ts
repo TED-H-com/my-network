@@ -16,7 +16,7 @@ import { chunk, writeTransaction } from "../db/util.ts";
 import { recordChange } from "../domain/changelog.ts";
 import { loadPersonDetails } from "../domain/people-read.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
-import { closeReviewItems, getReviewRow, reviewPayload } from "../domain/review.ts";
+import { closeReviewRow, currentReview, reviewPayload, updateReviewRow } from "../domain/review.ts";
 import { defaultRegion, readSetting, writeSetting } from "../domain/settings.ts";
 import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
@@ -140,11 +140,11 @@ function linkFields(
 async function updateLink(
 	db: Queryable,
 	at: string,
-	{ mapped, link }: Linked,
+	{ mapped, link, current, stale }: ContactReview,
 	remote: Remote,
 	groups: ManagedGroups,
 	keys: BaselineChange[],
-	decision = "sent",
+	decision: string,
 ) {
 	// Follow a merge while the request was in flight. Never reinsert a deleted link.
 	const saved = await db
@@ -154,13 +154,7 @@ async function updateLink(
 		.returning("person_id")
 		.executeTakeFirst();
 	if (saved?.person_id === mapped.id)
-		await closeReviewItems(
-			db,
-			at,
-			{ personId: mapped.id, kind: GOOGLE_CONTACT_REVIEW_KINDS },
-			"resolved",
-			{ decision },
-		);
+		await closeReviewRow(db, at, current, "resolved", { decision }, stale);
 }
 
 async function writeUpdates(api: Api, ready: Parameters<Api["update"]>[0]) {
@@ -1053,12 +1047,15 @@ async function answerDeletion(
 	);
 	const resolved = await writeTransaction(ctx.db, async (tx) => {
 		await currentGoogleLease()?.verify(tx);
+		await currentReview(tx, row, stale);
 		if (copies.has(resourceName)) {
 			const plan = await reconcileGoogleLinks(tx, at, copies);
 			if (plan.active.get(resourceName)?.person_id !== personId) return false;
 			const owner = plan.shared.get(resourceName);
 			if (!owner) {
-				await closeReviewItems(tx, at, { ids: [row.id] }, "dismissed", { reason: "restored" });
+				// Reconciliation already dismissed the old question on a rename.
+				if (copies.get(resourceName)?.resourceName === resourceName)
+					await closeReviewRow(tx, at, row, "dismissed", { reason: "restored" }, stale);
 				return false;
 			}
 			if (owner.personId !== mergedWith?.personId || owner.resourceName !== mergedWith.resourceName)
@@ -1067,8 +1064,7 @@ async function answerDeletion(
 			await askGoogle(tx, at, link);
 			return false;
 		}
-		const closed = await closeReviewItems(tx, at, { ids: [row.id] }, "resolved", { decision });
-		if (!closed) throw stale;
+		await closeReviewRow(tx, at, row, "resolved", { decision }, stale);
 		const changed =
 			decision === "stop"
 				? await tx
@@ -1097,6 +1093,7 @@ type GoogleAnswer = Extract<ReviewAnswer, { action: (typeof GOOGLE_REVIEW_KINDS)
 type ContactAnswer = Extract<GoogleAnswer, { action: "google_update" | "google_conflict" }>;
 
 interface ReviewTarget {
+	current: ReviewItemTable;
 	ctx: AppContext;
 	at: string;
 	link: GoogleLinkTable;
@@ -1106,7 +1103,6 @@ interface ReviewTarget {
 }
 
 interface ContactReview extends ReviewTarget {
-	current: ReviewItemTable;
 	person: PersonDetail;
 	mapped: Mapped;
 	api: Api;
@@ -1115,9 +1111,18 @@ interface ContactReview extends ReviewTarget {
 	groups: ManagedGroups;
 }
 
-async function reviewMissingContact({ ctx, at, link, payload, answer, stale }: ReviewTarget) {
+async function reviewMissingContact({
+	ctx,
+	at,
+	link,
+	payload,
+	answer,
+	stale,
+	current,
+}: ReviewTarget) {
 	await writeTransaction(ctx.db, async (tx) => {
 		await currentGoogleLease()?.verify(tx);
+		await currentReview(tx, current, stale);
 		return askGoogle(tx, at, link);
 	});
 	if (payload.received || answer.decision === "take_google") throw stale;
@@ -1147,20 +1152,22 @@ async function refreshReview(
 	const { ctx, at, copies, link, mapped, payload, current, stale } = review;
 	await writeTransaction(ctx.db, async (tx) => {
 		await currentGoogleLease()?.verify(tx);
+		await currentReview(tx, current, stale);
 		const ownership = await reconcileGoogleLinks(tx, at, copies);
 		if (
 			ownership.active.get(link.resource_name)?.person_id !== mapped.id ||
 			ownership.shared.has(link.resource_name)
 		)
 			return;
+		const renamed = link.resource_name !== copy.resourceName;
 		link.resource_name = copy.resourceName;
 		if (latest.plan.conflicts.length)
 			await askGoogle(tx, at, link, {
 				conflict: { ...latest.payload, deferred: payload.deferred },
 				update: latest.update,
 			});
-		else
-			await closeReviewItems(tx, at, { ids: [current.id] }, "resolved", { reason: "superseded" });
+		else if (!renamed)
+			await closeReviewRow(tx, at, current, "resolved", { reason: "superseded" }, stale);
 	});
 	ctx.events.publish({ type: "review" });
 	throw stale;
@@ -1168,26 +1175,21 @@ async function refreshReview(
 
 async function verifyReview(tx: Db, { current, person, stale }: ContactReview) {
 	await currentGoogleLease()?.verify(tx);
-	const question = await getReviewRow(tx, current.id);
+	await currentReview(tx, current, stale);
 	const [latest] = await loadPersonDetails(tx, [person.id]);
-	if (
-		question.status !== "open" ||
-		question.payload_json !== current.payload_json ||
-		!isDeepStrictEqual(person, latest)
-	)
-		throw stale;
+	if (!isDeepStrictEqual(person, latest)) throw stale;
 }
 
 async function deferReview(review: ContactReview) {
 	const { ctx, payload, current } = review;
 	await writeTransaction(ctx.db, async (tx) => {
 		await verifyReview(tx, review);
-		await tx
-			.updateTable("review_item")
-			.set({ payload_json: JSON.stringify({ ...payload, deferred: true }) })
-			.where("id", "=", current.id)
-			.where("status", "=", "open")
-			.execute();
+		await updateReviewRow(
+			tx,
+			current,
+			{ payload_json: JSON.stringify({ ...payload, deferred: true }) },
+			review.stale,
+		);
 	});
 }
 
@@ -1214,7 +1216,7 @@ async function takeGoogleChanges(review: ContactReview, remote: Remote, initial:
 		await updateLink(
 			tx,
 			at,
-			{ link, mapped: agreed },
+			{ ...review, mapped: agreed },
 			remote,
 			groups,
 			take.changes,
@@ -1311,7 +1313,7 @@ async function resolveReview(review: ContactReview, remote: Remote, initial: Rev
 		await updateLink(
 			tx,
 			at,
-			{ link, mapped: knownTags(mapped, groups) },
+			{ ...review, mapped: knownTags(mapped, groups) },
 			outcome.saved,
 			groups,
 			changes,
@@ -1343,11 +1345,11 @@ async function answerContact(
 		(await readSetting(ctx.db, "preferences")).language,
 		ctx.masterKey,
 	);
-	const target = { ctx, at, link, answer, payload, stale };
+	const target = { ctx, at, link, answer, payload, stale, current };
 	if (!remote) return reviewMissingContact(target);
 	const region = await defaultRegion(ctx.db);
 	const groups = await api.labels();
-	const review = { ...target, current, person, mapped, api, copies, region, groups };
+	const review = { ...target, person, mapped, api, copies, region, groups };
 	const initial = checkReview(review, remote);
 	if (
 		remote.resourceName !== link.resource_name ||
@@ -1364,10 +1366,10 @@ async function answerContact(
 export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer: GoogleAnswer) {
 	if (answer.action === "google_merged") await checkAnswerReservation(ctx, row);
 	await exclusiveGoogle(ctx, async () => {
-		const current = await getReviewRow(ctx.db, row.id);
 		const stale = new AppError("conflict", "The contact changed. Review both values again.");
+		const current = await currentReview(ctx.db, row, stale);
 		const personId = current.person_id;
-		if (!personId || current.status !== "open") throw stale;
+		if (!personId) throw stale;
 		if (answer.action === "google_merged") return answerMerged(ctx, current, personId, answer);
 		const link = await ctx.db
 			.selectFrom("google_link")

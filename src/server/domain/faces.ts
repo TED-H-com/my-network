@@ -7,7 +7,7 @@ import { faceMatchPayloadSchema, reviewSubject } from "../../shared/review.ts";
 import type { FaceState } from "../../shared/vocab.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
-import type { FaceTable, Queryable } from "../db/schema.ts";
+import type { FaceTable, Queryable, ReviewItemTable } from "../db/schema.ts";
 import { inChunks } from "../db/util.ts";
 import { type DetectedFace, EMBEDDING_SIZE, type FaceEngine } from "../face/types.ts";
 import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
@@ -15,7 +15,7 @@ import { recordChange } from "./changelog.ts";
 import { advancePeople, nextUpdatedAt } from "./edit-version.ts";
 import { facesWithPicture, unmatchedFaces } from "./face-status.ts";
 import { selectFaces, toFace } from "./people-read.ts";
-import { closeReviewItems, openReviewItem } from "./review.ts";
+import { closeReviewItems, closeReviewRow, openReviewItem, updateReviewRow } from "./review.ts";
 import { faceSettingsSchema, readSetting } from "./settings.ts";
 
 /**
@@ -212,6 +212,7 @@ export async function suggestForFace(
 		cardId?: string | null;
 		reopenFor?: string;
 		rejected?: string[];
+		question?: ReviewItemTable | undefined;
 		rescan?: boolean;
 	} = {},
 ): Promise<FaceCandidate[]> {
@@ -222,13 +223,11 @@ export async function suggestForFace(
 	const { strongThreshold } = await readSetting(db, "face");
 	const strong = candidates.filter((candidate) => candidate.similarity >= strongThreshold);
 	if (strong.length === 0) {
-		await closeReviewItems(
-			db,
-			at,
-			{ subjectKey },
-			"dismissed",
-			subject.rejected ? { rejected: subject.rejected } : { reason: "no_candidates" },
-		);
+		const resolution = subject.rejected
+			? { rejected: subject.rejected }
+			: { reason: "no_candidates" };
+		if (subject.question) await closeReviewRow(db, at, subject.question, "dismissed", resolution);
+		else await closeReviewItems(db, at, { subjectKey }, "dismissed", resolution);
 		return candidates;
 	}
 	let reopen = subject.rejected !== undefined;
@@ -252,23 +251,19 @@ export async function suggestForFace(
 					offered?.candidates.every((entry) => entry.personId !== personId),
 			);
 	}
-	await openReviewItem(
-		db,
-		at,
-		{
-			kind: "face_match",
-			subjectKey,
-			cardId: subject.cardId ?? (await cardOfFace(db, face)),
-			payload: {
-				faceId,
-				candidates: strong.map((candidate) => ({
-					personId: candidate.personId,
-					similarity: candidate.similarity,
-				})),
-			},
-		},
-		{ reopen },
-	);
+	const cardId = subject.cardId ?? (await cardOfFace(db, face));
+	const payload = {
+		faceId,
+		candidates: strong.map(({ personId, similarity }) => ({ personId, similarity })),
+	};
+	if (subject.question) {
+		await updateReviewRow(db, subject.question, {
+			card_id: cardId,
+			payload_json: JSON.stringify(payload),
+		});
+	} else {
+		await openReviewItem(db, at, { kind: "face_match", subjectKey, cardId, payload }, { reopen });
+	}
 	return candidates;
 }
 
@@ -339,7 +334,7 @@ export async function assignFace(
 	at: string,
 	faceId: string,
 	personId: string,
-	change: Change & { personAlreadyUpdated?: boolean },
+	change: Change & { personAlreadyUpdated?: boolean; question?: ReviewItemTable },
 ): Promise<void> {
 	const face = await loadFace(db, faceId);
 	const person = await db
@@ -387,9 +382,11 @@ export async function assignFace(
 			after: { personId },
 		});
 	}
-	await closeReviewItems(db, at, { subjectKey: reviewSubject.faceMatch(faceId) }, "resolved", {
-		personId,
-	});
+	if (change.question) await closeReviewRow(db, at, change.question, "resolved", { personId });
+	else
+		await closeReviewItems(db, at, { subjectKey: reviewSubject.faceMatch(faceId) }, "resolved", {
+			personId,
+		});
 	if (face.person_id !== personId) await askAboutLookalikes(db, at, face, personId);
 }
 
@@ -433,6 +430,7 @@ export async function rejectFace(
 	faceId: string,
 	personIds: readonly string[],
 	change?: Change,
+	question?: ReviewItemTable,
 ): Promise<FaceCandidate[]> {
 	await loadFace(db, faceId);
 	const rejected = [...new Set(personIds)];
@@ -458,7 +456,7 @@ export async function rejectFace(
 			after: { personIds: rejected },
 		});
 	}
-	return suggestForFace(db, at, faceId, { rejected });
+	return suggestForFace(db, at, faceId, { rejected, question });
 }
 
 /** Chooses which confirmed face is shown as the person's avatar. Null goes back to automatic. */

@@ -16,7 +16,7 @@ import {
 	pendingDeleteKey,
 	visitMergePerson,
 } from "../domain/merge.ts";
-import { closeReviewItems, getReviewRow, reviewPayload } from "../domain/review.ts";
+import { closeReviewRow, currentReview, reviewPayload, updateReviewRow } from "../domain/review.ts";
 import { readSetting } from "../domain/settings.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease } from "./lease.ts";
@@ -205,6 +205,9 @@ interface Deletion {
 	mergedId: string;
 	keptId: string;
 	rowId: string;
+	/** Older pending deletes did not bind the preview. */
+	hash?: string;
+	deferred?: boolean;
 	linkedResourceName: string;
 	name: string;
 	linkEmail: string | null;
@@ -349,7 +352,7 @@ export async function prepareMergedLinks(ctx: AppContext, signal: AbortSignal) {
 		for (const part of chunk(stopped)) {
 			const rows = await tx
 				.selectFrom("review_item")
-				.select("id")
+				.selectAll()
 				.where("status", "=", "open")
 				.where("kind", "=", "google_merged")
 				.where(
@@ -358,14 +361,10 @@ export async function prepareMergedLinks(ctx: AppContext, signal: AbortSignal) {
 					part.map((link) => reviewSubject.googleMerged(link.person_id)),
 				)
 				.execute();
-			if (rows.length)
-				dismissed += await closeReviewItems(
-					tx,
-					now.toISOString(),
-					{ ids: rows.map((row) => row.id) },
-					"dismissed",
-					{ reason: "stopped" },
-				);
+			for (const row of rows) {
+				await closeReviewRow(tx, now.toISOString(), row, "dismissed", { reason: "stopped" });
+				dismissed++;
+			}
 		}
 		return dismissed > 0;
 	});
@@ -415,15 +414,24 @@ async function recordDeletion(db: Queryable, at: string, operation: Deletion) {
 			.execute();
 	}
 	if (reconcile) {
-		await db
-			.updateTable("review_item")
-			.set({
-				status: "resolved",
-				resolved_at: at,
-				resolution_json: JSON.stringify({ decision: "delete" }),
-			})
+		const row = await db
+			.selectFrom("review_item")
+			.selectAll()
 			.where("id", "=", rowId)
-			.execute();
+			.where("kind", "=", "google_merged")
+			.where("status", "=", "open")
+			.where("person_id", "=", keptId)
+			.executeTakeFirst();
+		if (row) {
+			const payload = reviewPayload(row, "google_merged");
+			if (
+				payload.mergedId === mergedId &&
+				payload.linkedResourceName === linkedResourceName &&
+				(operation.hash === undefined ||
+					(operation.hash === payload.hash && operation.deferred === payload.deferred))
+			)
+				await closeReviewRow(db, at, row, "resolved", { decision: "delete" });
+		}
 	}
 	await recordChange(db, at, {
 		groupId: newId(),
@@ -458,16 +466,9 @@ interface MergeReview extends MergeTarget {
 }
 
 async function checkMergeTarget(db: Queryable, { row, link, operation, stale }: MergeTarget) {
-	const current = await getReviewRow(db, row.id);
+	await currentReview(db, row, stale);
 	const kept = await stillMerged(db, link);
-	if (
-		!kept ||
-		!(await currentAccount(db, operation)) ||
-		current.status !== "open" ||
-		current.person_id !== link.keptId ||
-		current.payload_json !== row.payload_json
-	)
-		throw stale;
+	if (!kept || !(await currentAccount(db, operation)) || row.person_id !== link.keptId) throw stale;
 	return kept;
 }
 
@@ -558,11 +559,12 @@ async function saveMergedAnswer(review: MergeReview, state: MergedContactState) 
 		if (remote && remote.resourceName !== extra)
 			await moveGoogleLink(tx, at, extra, remote.resourceName);
 		if (decision === "later" || refresh) {
-			await tx
-				.updateTable("review_item")
-				.set({ payload_json: JSON.stringify({ ...replacement, deferred: decision === "later" }) })
-				.where("id", "=", row.id)
-				.execute();
+			await updateReviewRow(
+				tx,
+				row,
+				{ payload_json: JSON.stringify({ ...replacement, deferred: decision === "later" }) },
+				stale,
+			);
 			return false;
 		}
 		if (decision === "delete") {
@@ -577,7 +579,7 @@ async function saveMergedAnswer(review: MergeReview, state: MergedContactState) 
 				.where("person_id", "=", payload.mergedId)
 				.execute();
 		}
-		await closeReviewItems(tx, at, { ids: [row.id] }, "resolved", { decision });
+		await closeReviewRow(tx, at, row, "resolved", { decision }, stale);
 		return false;
 	});
 	if (same || refresh) {
@@ -607,6 +609,8 @@ export async function answerMerged(
 		linkedResourceName: payload.linkedResourceName,
 		name: payload.linkedResourceName,
 		rowId: row.id,
+		hash: payload.hash,
+		deferred: payload.deferred,
 	};
 	const api = peopleApi(ctx);
 	const verified = await verifyPending(ctx, api, payload.mergedId);

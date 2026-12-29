@@ -7,7 +7,7 @@ import {
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
 import { currentMerge } from "./changelog.ts";
 import type { PersonMergeRecord } from "./merge-record.ts";
-import { type ReviewChange, reviewObject } from "./review.ts";
+import { type ReviewChange, reviewObject, updateReviewRow } from "./review.ts";
 
 type Pair = Extract<DuplicatePersonPayload, { scope: "pair" }>;
 type Ids = Pair["personIds"];
@@ -251,18 +251,12 @@ async function updatePair(
 	expectedKey: string,
 	update: Update | Pick<Update, "subject_key">,
 ) {
-	const result = await db
-		.updateTable("review_item")
-		.set(update)
-		.where("id", "=", row.id)
-		.where("status", "=", row.status)
-		.where("subject_key", "=", expectedKey)
-		.where("person_id", row.person_id === null ? "is" : "=", row.person_id)
-		.where("payload_json", "=", row.payload_json)
-		.where("resolution_json", row.resolution_json === null ? "is" : "=", row.resolution_json)
-		.executeTakeFirst();
-	if (!result.numUpdatedRows)
-		throw new AppError("conflict", "A duplicate question changed. Reload before trying again.");
+	await updateReviewRow(
+		db,
+		{ ...row, subject_key: expectedKey },
+		update,
+		new AppError("conflict", "A duplicate question changed. Reload before trying again."),
+	);
 }
 
 /** Called after the person redirect changes, inside the same transaction.
