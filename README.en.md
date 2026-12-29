@@ -186,7 +186,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Only older merges without copy tracking can trigger an uncertain origin notice. Undo removes identifiable copies of tags and face rejections and lists the ones it cannot identify.
   Undo updates the stored department in open title questions. Questions about cards that stayed with the contact you kept stay with those cards.
   Permanent deletion clears the contact’s private data from shared merge history and Review, including answered questions, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
-  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. If you keep the deleted contact’s cards, they return to drafts without that contact’s questions. Questions about other people and unassigned faces stay. If a question about other people links to the deleted contact only through a merge, Review removes just that link. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details.
+  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. If you keep the deleted contact’s cards, they return to drafts without that contact’s questions. Questions about other people and unassigned faces stay. If a question about other people links to the deleted contact only through a merge, Review removes just that link. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details. This includes temporary department or title edits made while the role was merged, even if you detached the card.
   You can still undo other merges. If deletion removed a field’s previous value, undo leaves that field unchanged and asks you to check it.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
   Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
@@ -471,8 +471,9 @@ that show the other contact’s details, including where a new work number would
 asks again if needed.
 
 After undo, permanently deleting the other contact clears their copied details from local Google records
-and from open and answered Review questions. New backups include comparison markers in place of those
-details. Keep the original master key with the backup so the markers still work after restore.
+and from open and answered Review questions. This also applies when undo returns the Google link to its
+original owner and you delete the person who inherited it. New backups include comparison markers in place of
+those details. Keep the original master key with the backup so the markers still work after restore.
 Review shows **…** for a hidden value. It hides a whole note for a copied phrase (three consecutive words
 or four Chinese, Japanese or Korean characters), a shorter paragraph copied in full, or copied details
 such as account handles, role dates or card notes. Phrases in the kept contact’s own note stay visible.

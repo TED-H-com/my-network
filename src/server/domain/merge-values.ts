@@ -544,13 +544,35 @@ function contributions(
 	for (const card of source?.cards ?? [])
 		if (data.ids.has(card.id))
 			add(card.receivedDate, card.occasion, card.introducerText, card.note);
+	return indexedContribution({
+		values,
+		text: data.note,
+		phones: contacts.get("phoneNumbers"),
+		own,
+		keeperNotes,
+		ownNotes,
+		region,
+	});
+}
+
+// Both a transfer and a returned link supply the values that actually crossed
+// over. Compare them now and populate the link's saved index from the same set.
+export function indexedContribution(input: {
+	values: Set<string>;
+	text: string | undefined;
+	phones: Set<string> | undefined;
+	own: Set<string>;
+	keeperNotes: Set<string>;
+	ownNotes: string;
+	region: CountryCode | undefined;
+}) {
+	const { values, text, phones, own, keeperNotes, ownNotes, region } = input;
 	// An independent value (e.g. an account handle) still needs substring
 	// matching even if the entire personal note happens to be identical.
-	const note = data.note && !values.has(data.note) ? data.note : undefined;
+	const note = text && !values.has(text) ? text : undefined;
 	// An owner-written note may repeat the entire contribution after
 	// undo. Keep that exemption local to prose, never independent fields.
-	if (note && !ownNotes.includes(note)) add(note);
-	const phones = contacts.get("phoneNumbers");
+	if (note && !ownNotes.includes(note) && !own.has(note)) values.add(note);
 	function populate(filter: Erasure) {
 		if (note) filter.addNote(note, ownNotes);
 		for (const value of values)
@@ -563,6 +585,36 @@ function contributions(
 	populate(filter);
 	const hasContent = values.size > 0 || filter.saved.notes?.length !== 0;
 	return { hasContent, populate, filter, keeperNotes, own, region };
+}
+
+// Only compare the displayed sides and answer. IDs, hashes and revision
+// metadata are not evidence that a question contains an erased value.
+export function copiedInReview(
+	copied: ReturnType<typeof indexedContribution>,
+	row: ReviewItemTable,
+	payload: Record<string, unknown>,
+	checkSides: boolean,
+) {
+	if (
+		row.kind !== "google_conflict" &&
+		row.kind !== "google_update" &&
+		row.kind !== "google_merged"
+	)
+		return false;
+	if (row.resolution_json && copied.filter.contains(JSON.parse(row.resolution_json))) return true;
+	if (row.kind === "google_merged") return copied.filter.contains(payload.google);
+	if (!checkSides) return false;
+	const { mine, google, take, received } = payload as Partial<ReviewPayloads["google_conflict"]>;
+	return [
+		mine,
+		google,
+		take?.before,
+		take?.after,
+		take?.destinations,
+		received?.before,
+		received?.after,
+		received?.destinations,
+	].some((side) => copied.filter.contains(side));
 }
 
 export function projectedValues(
@@ -602,15 +654,8 @@ export function projectedValues(
 		matches,
 		columns,
 		inReview(row: ReviewItemTable, payload: Record<string, unknown>, afterUndo = false) {
-			if (
-				row.kind !== "google_conflict" &&
-				row.kind !== "google_update" &&
-				row.kind !== "google_merged"
-			)
-				return false;
-			if (row.resolution_json && copied.filter.contains(JSON.parse(row.resolution_json)))
-				return true;
-			if (row.kind === "google_merged") return copied.filter.contains(payload.google);
+			if (copiedInReview(copied, row, payload, !!keeper)) return true;
+			if (row.kind !== "google_conflict" && row.kind !== "google_update") return false;
 			const { mine, google, take, received, agreements, localJob, destinationRoleId } =
 				payload as Partial<ReviewPayloads["google_conflict"]>;
 			if (
@@ -630,13 +675,6 @@ export function projectedValues(
 			}
 			const before = [take?.before, received?.before];
 			const remote = [google, take?.after, received?.after];
-			if (
-				keeper &&
-				[...before, ...remote, mine, take?.destinations, received?.destinations].some((side) =>
-					copied.filter.contains(side),
-				)
-			)
-				return true;
 			return (Object.keys(reviewKeys) as Field[]).some((field) => {
 				const key = reviewKeys[field];
 				if (
