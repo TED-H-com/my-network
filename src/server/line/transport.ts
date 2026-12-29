@@ -16,7 +16,7 @@ export function endpoints(ctx: { config: AppConfig }) {
 }
 
 const scope = { provider: "line", model: "", secrets: [] } as const;
-const maxBytes = 64 * 1024;
+const jsonLimit = 64 * 1024;
 export function malformed(): never {
 	throw new AppError("upstream_failed", "LINE returned an invalid response.", {
 		details: { provider: "line", reason: "malformed" },
@@ -24,35 +24,36 @@ export function malformed(): never {
 }
 
 // Limit the decoded stream, even with compression or no Content-Length.
-async function boundedBody(response: Response) {
+async function boundedBody(response: Response, limit: number, picture: boolean) {
 	const reader = response.body?.getReader();
 	if (!reader) return malformed();
-	const bytes = Buffer.alloc(maxBytes);
+	const chunks: Uint8Array[] = [];
 	let used = 0;
 	for (;;) {
 		const { value, done } = await reader.read();
-		if (done) return bytes.toString("utf8", 0, used);
-		if (used + value.length > maxBytes) {
+		if (done) return Buffer.concat(chunks, used);
+		if (used + value.length > limit) {
 			await reader.cancel().catch(() => {});
+			if (picture) throw new AppError("payload_too_large", "LINE picture is too large");
 			return malformed();
 		}
-		bytes.set(value, used);
+		chunks.push(value);
 		used += value.length;
 	}
 }
 
-export async function lineRequest<T>(
-	ctx: { config: AppConfig },
-	path: "/oauth2/v3/token" | "/v2/bot/info",
+async function request(
+	url: string,
 	init: RequestInit,
-	schema: z.ZodType<T>,
-	timeoutMs = 10000,
-): Promise<T> {
+	timeoutMs: number,
+	limit: number,
+	kind: "token" | "json" | "picture",
+) {
 	const signal = AbortSignal.timeout(timeoutMs);
 	const context = { timeoutMs, attempts: 1 };
-	let text: string;
+
 	try {
-		const response = await fetch(endpoints(ctx).api + path, { ...init, redirect: "error", signal });
+		const response = await fetch(url, { ...init, redirect: "error", signal });
 		if (!response.ok) {
 			await response.body?.cancel().catch(() => {});
 			throw faultError(
@@ -60,18 +61,52 @@ export async function lineRequest<T>(
 				httpFault({
 					status: response.status,
 					headers: null,
-					credentialProblem: path === "/oauth2/v3/token" && response.status === 400,
+					credentialProblem: kind === "token" && response.status === 400,
 					code: null,
 					requestId: null,
 				}),
 				context,
 			);
 		}
-		text = await boundedBody(response);
+		return await boundedBody(response, limit, kind === "picture");
 	} catch (error) {
 		if (error instanceof AppError) throw error;
 		throw faultError(scope, signal.aborted ? timeoutFault() : connectionFault(), context);
 	}
+}
+
+// LINE may name any media type for message content. The caller decides from the bytes.
+export function lineContent(
+	ctx: { config: AppConfig },
+	messageId: string,
+	token: string,
+	timeoutMs = 10000,
+) {
+	return request(
+		`${endpoints(ctx).data}/v2/bot/message/${encodeURIComponent(messageId)}/content`,
+		{ headers: { Authorization: `Bearer ${token}` } },
+		timeoutMs,
+		ctx.config.maxUploadBytes,
+		"picture",
+	);
+}
+
+export async function lineRequest<T>(
+	ctx: { config: AppConfig },
+	path: "/oauth2/v3/token" | "/v2/bot/info" | "/v2/bot/message/reply",
+	init: RequestInit,
+	schema: z.ZodType<T>,
+	timeoutMs = 10000,
+): Promise<T> {
+	const text = (
+		await request(
+			endpoints(ctx).api + path,
+			init,
+			timeoutMs,
+			jsonLimit,
+			path === "/oauth2/v3/token" ? "token" : "json",
+		)
+	).toString("utf8");
 	try {
 		const parsed = schema.safeParse(JSON.parse(text));
 		if (parsed.success) return parsed.data;

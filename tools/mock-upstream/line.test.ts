@@ -372,9 +372,18 @@ it("signs the exact POST bytes for checks, batches, altered layouts and redelive
 		if (!address || typeof address === "string") throw Error();
 		const url = `http://127.0.0.1:${address.port}`;
 		await expect(line.signedDelivery([], { url, channelId: "missing" })).rejects.toThrow("channel");
+		const source = { type: "user", userId: `U${"4".repeat(32)}` };
 		const batch = [
-			{ message: { type: "text", text: "測試" } },
-			{ message: { type: "image", id: "123" } },
+			{ source, message: { type: "text", id: "122", text: "測試", quoteToken: "quote-122" } },
+			{
+				source,
+				message: {
+					type: "image",
+					id: "123",
+					quoteToken: "quote-123",
+					contentProvider: { type: "line" },
+				},
+			},
 		];
 		const first = await line.signedDelivery(batch, { url, pretty: true, eventsFirst: true });
 		expect(first.events[0]?.webhookEventId).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
@@ -400,6 +409,66 @@ it("signs the exact POST bytes for checks, batches, altered layouts and redelive
 				expect(signature).toBeTruthy();
 				expect(signature).not.toBe(expected);
 			}
+		}
+	} finally {
+		server.closeAllConnections();
+		server.close();
+	}
+});
+
+it("checks the emulator POST independently using Web Crypto on captured UTF-8 bytes", async () => {
+	const { line } = mock().control;
+	const received: {
+		method: string | undefined;
+		contentType: string | undefined;
+		signature: string | undefined;
+		bytes: Buffer;
+	}[] = [];
+	const server = createServer(async (req, res) => {
+		received.push({
+			method: req.method,
+			contentType: req.headers["content-type"],
+			signature: req.headers["x-line-signature"] as string | undefined,
+			bytes: await buffer(req),
+		});
+		res.end();
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	try {
+		const address = server.address();
+		if (!address || typeof address === "string") throw Error("missing address");
+		const url = `http://127.0.0.1:${address.port}`;
+		const one = await line.signedDelivery(
+			[
+				{
+					source: { type: "user", userId: `U${"4".repeat(32)}` },
+					message: { id: "12345", type: "text", text: "名片\n🥭", quoteToken: "example" },
+				},
+			],
+			{ url, pretty: true, eventsFirst: true },
+		);
+		line.now += 100;
+		const two = await line.signedDelivery(one.events, { url, redelivery: true });
+		expect(two.events).toEqual(
+			one.events.map((e) => ({ ...e, deliveryContext: { isRedelivery: true } })),
+		);
+		expect(received).toHaveLength(2);
+		const key = await crypto.subtle.importKey(
+			"raw",
+			new TextEncoder().encode(secret),
+			{ name: "HMAC", hash: "SHA-256" },
+			false,
+			["sign"],
+		);
+		for (const row of received) {
+			expect(row.method).toBe("POST");
+			expect(row.contentType).toBe("application/json");
+			const mac = await crypto.subtle.sign("HMAC", key, new Uint8Array(row.bytes));
+			expect(row.signature).toBe(Buffer.from(mac).toString("base64"));
+			expect(JSON.parse(row.bytes.toString())).toMatchObject({
+				destination: line.state.bot.userId,
+				events: [{ type: "message", mode: "active", message: { text: "名片\n🥭" } }],
+			});
 		}
 	} finally {
 		server.closeAllConnections();

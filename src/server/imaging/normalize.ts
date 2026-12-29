@@ -23,6 +23,17 @@ function unsupported(error: unknown): AppError {
 	});
 }
 
+/** Restrict LINE attachments to the three picture formats accepted for display. */
+export async function checkPictureFormat(input: Uint8Array): Promise<void> {
+	const { format } = await decode(input)
+		.metadata()
+		.catch((error: unknown) => {
+			throw unsupported(error);
+		});
+	if (format !== "jpeg" && format !== "png" && format !== "webp")
+		throw new AppError("unsupported_media", "Expected JPEG, PNG or WebP");
+}
+
 /**
  * Turns an uploaded photo into the form that is stored as the "original": upright pixels (the
  * EXIF orientation is applied), sRGB JPEG, longest side at most `MAX_STORED_SIDE`, and no

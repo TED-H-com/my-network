@@ -48,7 +48,7 @@ export interface JobWorker {
 	idle(): Promise<void>;
 }
 
-type Ctx = Pick<AppContext, "db" | "dialect" | "now" | "log" | "events">;
+type Ctx = Pick<AppContext, "db" | "dialect" | "now" | "log" | "events" | "lineWebhook">;
 
 /** HTTP statuses with which a service turns a request down for now, not for good. */
 const PASSING_CLIENT_STATUSES = [408, 409, 425, 429];
@@ -165,6 +165,7 @@ async function runJob(worker: WorkerState, job: Job, abort: AbortController): Pr
 			// Never sooner than the other side asked for.
 			delayMs: Math.max(delayFor(job.attempts), requestedDelayMs(error) ?? 0),
 		});
+		if (outcome === "failed") ctx.lineWebhook.jobFailed(job.kind);
 		ctx.log[outcome === "failed" ? "error" : "warn"]("job attempt failed", {
 			jobId: job.id,
 			kind: job.kind,

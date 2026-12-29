@@ -143,13 +143,17 @@ async function assertIntroducer(
 	}
 }
 
-async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<string | null> {
-	const row = await db
+export function lookupCapture(db: Queryable, clientKey: string) {
+	return db
 		.selectFrom("capture_key")
 		.leftJoin("card", "card.client_key", "capture_key.client_key")
 		.select("card.id")
 		.where("capture_key.client_key", "=", clientKey)
 		.executeTakeFirst();
+}
+
+async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<string | null> {
+	const row = await lookupCapture(db, clientKey);
 	if (row === undefined) return null;
 	if (row.id === null) {
 		throw new AppError("conflict", "This capture was already uploaded and deleted", {
@@ -167,7 +171,13 @@ async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<stri
  * Every photo is decoded before anything is written, so a file that is not an image fails the
  * whole request and leaves no card behind.
  */
-export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner"): Promise<NewCard> {
+export async function createCard(
+	ctx: Ctx,
+	input: NewCardInput,
+	actor = "owner",
+	/** Recheck the authority to store a background capture under the writer lock. */
+	beforeInsert?: (tx: Queryable) => Promise<void>,
+): Promise<NewCard> {
 	const clientKey = input.clientKey === undefined ? null : input.clientKey.trim();
 	if (clientKey !== null) {
 		if (clientKey.length < 8 || clientKey.length > 100) {
@@ -190,7 +200,8 @@ export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner")
 	const at = nowIso(ctx.now());
 	let stored: CardSummary;
 	try {
-		stored = await ctx.db.transaction().execute(async (tx) => {
+		stored = await writeTransaction(ctx.db, async (tx) => {
+			await beforeInsert?.(tx);
 			// The introducer may have been deleted while the photos were being stored.
 			await assertIntroducer(tx, relationship.introducerPersonId, null);
 			if (clientKey !== null) {

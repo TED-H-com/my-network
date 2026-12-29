@@ -25,6 +25,7 @@ import {
 	type JobRun,
 	type WorkerOptions,
 } from "../jobs/worker.ts";
+import { pictureHandler, pictureJob } from "../line/webhook.ts";
 import { type DecodedCode, decodeCodes } from "../qr/decode.ts";
 import { parseQrPayload } from "../qr/payload.ts";
 import { meteredLLM } from "./ai-usage.ts";
@@ -760,6 +761,7 @@ export function cardJobHandlers(
 			[CARD_JOBS.faces]: (_payload, run) => backfillFaces(ctx, run),
 		},
 		maintenance: {
+			[pictureJob]: pictureHandler(ctx),
 			[CALIBRATION_JOB]: (payload, run) => runCalibration(ctx, payload, run),
 			...duplicateScanHandlers(ctx),
 		},
@@ -913,12 +915,13 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 		...(options.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
 	};
 	const workers = [
+		// LINE downloads can start picture preparation, which can start a reading.
+		createJobWorker(ctx, handlers.maintenance, { ...shared, concurrency: 1 }),
 		createJobWorker(ctx, handlers.pictures, { ...shared, concurrency: 1 }),
 		createJobWorker(ctx, handlers.reading, {
 			...shared,
 			concurrency: Math.max(1, options.readConcurrency ?? 3),
 		}),
-		createJobWorker(ctx, handlers.maintenance, { ...shared, concurrency: 1 }),
 	];
 	const kinds = Object.values(handlers).flatMap(Object.keys);
 	let timer: NodeJS.Timeout | undefined;
@@ -973,7 +976,7 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 		async idle() {
 			do {
 				await checking;
-				// Wait for pictures first. A reading they start may already be running when we check due().
+				// Drain in dependency order. A follow-up may already be running when we check due().
 				for (const worker of workers) await worker.idle();
 				// A reading may have been queued by the pictures, and the other way round.
 			} while (await due());

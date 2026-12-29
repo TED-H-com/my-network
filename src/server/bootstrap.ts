@@ -12,6 +12,7 @@ import { createFaceProvision, type FaceProvision, fixedFaceProvision } from "./f
 import type { FaceEngine } from "./face/types.ts";
 import { createImagingWorker } from "./imaging/worker.ts";
 import { LineTokens } from "./line/token.ts";
+import { WebhookState } from "./line/webhook-state.ts";
 import { createLogger, type Logger } from "./log.ts";
 import { loadOrCreateMasterKey } from "./secrets.ts";
 
@@ -95,8 +96,11 @@ export async function createRuntime(
 		onClose(imaging.close);
 		const lineTokens = new LineTokens();
 		closeTasks.defer(() => lineTokens.clear());
+		const lineWebhook = new WebhookState(now().toISOString());
+		onClose(() => lineWebhook.idle());
 		const ctx: AppContext = {
 			lineTokens,
+			lineWebhook,
 			config,
 			db: database.db,
 			dialect: database.dialect,
