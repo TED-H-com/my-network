@@ -744,14 +744,13 @@ it("keeps a newer edit when a replacement is already being read", async () => {
 });
 
 it.runIf(TEST_DIALECT === "sqlite")(
-	"takes the SQLite writer before rechecking an introducer in a second runtime",
+	"takes the SQLite writer before checking an introducer in a second runtime",
 	async () => {
 		const { ctx } = runtime;
 		const { id } = await createCard(ctx, { front });
 		const { personId } = await confirm(id, fields);
 		const second = await createTestRuntime({}, { faces: null }, runtime.dataDir);
-		let reads = 0;
-		const hold = new Hold((node) => readsTable("person")(node) && ++reads === 2);
+		const hold = new Hold(readsTable("person"));
 		const capture = createCardWithDraft(
 			{ ...ctx, db: ctx.db.withPlugin(hold) },
 			{ front, draft: fields, relationship: relationship({ introducerPersonId: personId }) },

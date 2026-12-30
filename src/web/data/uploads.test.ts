@@ -1,8 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { emptyRelationship } from "../../shared/confirm.ts";
 import { HTTP_STATUS } from "../../shared/errors.ts";
+import { newId } from "../../shared/ids.ts";
 import { ApiError, errorFromResponse } from "./client.ts";
-import { inCaptureOrder, prepareUpload, QueueFull, type Upload, UploadQueue } from "./uploads.ts";
+import {
+	inCaptureOrder,
+	prepareUpload,
+	QueueFull,
+	type Upload,
+	UploadQueue,
+	uploadBody,
+} from "./uploads.ts";
 
 const capture = { front: new File(["original"], "front.png"), relationship: emptyRelationship() };
 function store() {
@@ -63,6 +71,21 @@ beforeEach(() => {
 afterEach(() => {
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+it("keeps the selected introducer in the queued item and multipart relationship", async () => {
+	const storage = store();
+	const queue = new UploadQueue(storage, vi.fn());
+	const relationship = {
+		...emptyRelationship(),
+		introducerPersonId: newId(),
+		introducerText: "Example Guide",
+	};
+	const key = await queue.add({ ...capture, relationship });
+	const saved = await storage.get(key);
+	expect.assert(saved);
+	expect(saved.relationship).toEqual(relationship);
+	expect(uploadBody(saved).get("relationship")).toBe(JSON.stringify(relationship));
 });
 
 it("commits before sending, orders by age and never runs two sends", async () => {

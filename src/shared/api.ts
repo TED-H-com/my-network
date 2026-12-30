@@ -225,6 +225,12 @@ export const cardSummarySchema = z.object({
 });
 export type CardSummary = z.infer<typeof cardSummarySchema>;
 
+export const cardCaptureResultSchema = cardSummarySchema.extend({
+	/** A missing contact was unlinked while saving this capture. */
+	introducerCleared: z.literal(true).optional(),
+});
+export type CardCaptureResult = z.infer<typeof cardCaptureResultSchema>;
+
 export const cardListSchema = z.object({
 	items: z.array(cardSummarySchema),
 	/** Pass as `cursor` to get the next page. Null on the last page. */

@@ -1,5 +1,5 @@
 import { type PeopleQuery, peopleQueryParams, peopleQuerySchema } from "../../../shared/api.ts";
-import { bilingual, isEmptyBilingual } from "../../../shared/bilingual.ts";
+import { bilingual, isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import {
 	type ContactEdit,
 	editFromDetail,
@@ -11,10 +11,20 @@ import {
 	personEditSchema,
 	type TitleEdit,
 } from "../../../shared/edit.ts";
-import type { Contact, PersonCard, PersonDetail, Tag } from "../../../shared/model.ts";
+import type {
+	Contact,
+	PersonCard,
+	PersonDetail,
+	PersonSummary,
+	Tag,
+} from "../../../shared/model.ts";
 import { splitExtension } from "../../../shared/phone.ts";
 import { PHONE_KINDS, type UiLanguage } from "../../../shared/vocab.ts";
 import { formatDate, type TranslateFn } from "../../i18n/index.tsx";
+
+export function personLabel(person: Pick<PersonSummary, "name" | "nickname">, unnamed: string) {
+	return joinBilingual(person.name) || person.nickname || unnamed;
+}
 
 export const newRole = (isPrimary: boolean): IdentityEdit => ({
 	id: null,

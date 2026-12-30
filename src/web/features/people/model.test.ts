@@ -17,11 +17,19 @@ import {
 	newContact,
 	newRole,
 	newTitle,
+	personLabel,
 	replaceAt,
 	snapshot,
 	toggle,
 	updateRole,
 } from "./model.ts";
+
+it("labels a contact with both names, then the nickname or the localized fallback", () => {
+	const name = bilingual("測試乙", "Example Guide");
+	expect(personLabel({ name, nickname: "Guide" }, "Unnamed")).toBe("測試乙 Example Guide");
+	expect(personLabel({ name: bilingual(), nickname: "Guide" }, "Unnamed")).toBe("Guide");
+	expect(personLabel({ name: bilingual(), nickname: "" }, "未填姓名")).toBe("未填姓名");
+});
 
 describe("implicit desktop selection", () => {
 	const alpha = { id: "alpha" };
