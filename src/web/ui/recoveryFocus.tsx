@@ -13,9 +13,17 @@ function recoverFocus(target: HTMLElement | null) {
 
 export type ActionError = Error | null | (Error | null)[];
 
-/** Shared alerts keep their existing priority when two actions have failed. */
-export function firstError(errors: ActionError) {
-	return Array.isArray(errors) ? errors.find(Boolean) : errors;
+/** Pick the latest failed submission for the text, but keep every action error for focus.
+ * A retry can expose an older failure again without making it a new focus target. */
+export function sharedFailure(
+	actions: readonly { error: Error | null; submittedAt: number }[],
+	passive: Error | null = null,
+) {
+	let latest: (typeof actions)[number] | undefined;
+	for (const action of actions) {
+		if (action.error && (!latest || action.submittedAt > latest.submittedAt)) latest = action;
+	}
+	return { error: latest?.error ?? passive, actionError: actions.map((action) => action.error) };
 }
 
 /** Key the handoff to the failed action, never to translations or background refreshes. */

@@ -22,7 +22,7 @@ import {
 	TextField,
 	useConfirm,
 } from "../../ui/index.ts";
-import { Alert } from "../../ui/recoveryFocus.tsx";
+import { Alert, sharedFailure } from "../../ui/recoveryFocus.tsx";
 import { byCategory } from "./logic.ts";
 import { linkStyle, Problem, Status, useOnline } from "./Shared.tsx";
 
@@ -319,7 +319,7 @@ function TagActions({ item, editor }: TagActionProps) {
 						}))}
 				/>
 			)}
-			<Problem error={[merge.error, remove.error]} reload={reload} />
+			<Problem {...sharedFailure([merge, remove])} reload={reload} />
 			<div className="flex flex-wrap justify-end gap-2">
 				{tags.length > 1 && <MergeTagButton item={item} editor={editor} />}
 				<DeleteTagButton item={item} editor={editor} />

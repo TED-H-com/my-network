@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { Locator, Page } from "@playwright/test";
+import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { en } from "../../src/web/i18n/en.ts";
 import { zhTW } from "../../src/web/i18n/zh-TW.ts";
 import { renderTestCard } from "../helpers/images.ts";
@@ -20,6 +20,15 @@ function gate() {
 
 const alertIn = (page: Page) => page.locator("main").getByRole("alert");
 
+// A settings event causes active queries to refresh without remounting their alerts.
+async function refreshSettings(api: APIRequestContext) {
+	const { preferences } = await (await api.get("/api/settings")).json();
+	const result = await api.put("/api/settings/preferences", {
+		data: { ...preferences, base: preferences },
+	});
+	expect(result.ok()).toBe(true);
+}
+
 async function confirm(page: Page) {
 	await enter(page.getByRole("dialog").getByRole("button").last());
 }
@@ -31,6 +40,7 @@ async function rejectAction(
 	confirmation = false,
 	alert = alertIn(control.page()),
 	reply: { status: number; json: unknown } = failure,
+	pendingFocus?: Locator,
 ) {
 	const page = control.page();
 	await test.step(path, async () => {
@@ -50,6 +60,11 @@ async function rejectAction(
 			await enter(control);
 			if (confirmation) await confirm(page);
 			await request;
+			// The menu trigger and LINE heading survive the pending render. Simulate losing that focus.
+			if (pendingFocus) {
+				await expect(pendingFocus).toBeFocused();
+				await pendingFocus.blur();
+			}
 			await expect(page.locator("body")).toBeFocused();
 		} finally {
 			release.resolve();
@@ -92,6 +107,7 @@ const conflict = (details: object) => ({
 	status: 409,
 	json: { error: { code: "conflict", message: "Conflict", details } },
 });
+const notFound = { status: 404, json: { error: { code: "not_found", message: "Gone" } } };
 const failure = { status: 500, json: { error: { code: "internal", message: "Failed" } } };
 const button = (page: Page | Locator, name: string | RegExp) =>
 	page.getByRole("button", { name, exact: true });
@@ -102,6 +118,8 @@ async function enter(control: Locator) {
 	await expect(control).toBeFocused();
 	await control.page().keyboard.press("Enter");
 }
+
+type Action = [control: Locator, path: string, confirmation?: boolean];
 
 for (const language of LANGUAGES) {
 	test(`setup field failure in ${language}`, async ({ page, server }) => {
@@ -120,6 +138,20 @@ for (const language of LANGUAGES) {
 		});
 		const t = language === "en" ? en : zhTW;
 		const { admin, wallet: w, overview, people, cards, capture } = t;
+
+		async function alternate(
+			first: Action,
+			second: Action,
+			secondText: string = t.errors.notFound,
+		) {
+			const alert = alertIn(first[0].page());
+			await rejectAction(...first);
+			await expect(alert).toContainText(t.errors.internal);
+			await rejectAction(second[0], second[1], second[2], alert, notFound);
+			await expect(alert).toContainText(secondText);
+			await rejectAction(...first);
+			await expect(alert).toContainText(t.errors.internal);
+		}
 
 		test("restore failure and cancel on re-upload", async ({ page, installation: { api } }) => {
 			// An older server returns only the manifest. Restore must upload the file again.
@@ -151,7 +183,16 @@ for (const language of LANGUAGES) {
 			await enter(button(page, t.common.cancel));
 			pending.resolve();
 			await expect(restore).toBeFocused();
-			await rejectAction(restore, "backup/restore", true);
+			await rejectAction(restore, "backup/restore", true, alertIn(page), notFound);
+			await expect(alertIn(page)).toContainText(admin.expired);
+			const inspect = button(page, admin.inspect);
+			await rejectAction(inspect, "backup/inspect");
+			await expect(alertIn(page)).toContainText(t.errors.internal);
+			// Restore is only available with a successful inspection.
+			await enter(inspect);
+			await expect(page.getByRole("heading", { name: admin.manifest })).toBeFocused();
+			await rejectAction(restore, "backup/restore", true, alertIn(page), notFound);
+			await expect(alertIn(page)).toContainText(admin.expired);
 		});
 
 		test("contact preview and apply, including Google apply", async ({ page }) => {
@@ -182,8 +223,10 @@ for (const language of LANGUAGES) {
 				buffer: Buffer.from(JSON.stringify([{ fn: "Test Fiction" }])),
 			});
 			await enter(button(page, w.preview));
-			await rejectAction(button(page, w.show), "import/wallet/*/rows*");
-			await rejectAction(button(page, w.start), "import/wallet/*/apply*", true);
+			await alternate(
+				[button(page, w.show), "import/wallet/*/rows*"],
+				[button(page, w.start), "import/wallet/*/apply*", true],
+			);
 			await rejectAction(button(page, w.discard), "import/wallet/*?digest=*");
 		});
 
@@ -278,21 +321,26 @@ for (const language of LANGUAGES) {
 			await page.reload();
 			const start = button(page, admin.calibration.start);
 			await rejectAction(start, `${models}/calibration`);
+			await expect(alertIn(page)).toContainText(t.errors.internal);
 			const job = { id: "test-job", status: "running", progress: 0.2, report: null };
 			await page.route(`**/api/${models}/calibration`, (route) => route.fulfill({ json: job }));
 			const statusPath = `${models}/calibration/test-job`;
 			await backgroundFailure(page, statusPath, () => enter(start));
+			await expect(alertIn(page)).toContainText(t.errors.internal);
 			// GET continues to fail. Only DELETE is the owner's action.
 			const release = gate();
 			await page.route(`**/api/${statusPath}`, async (route) => {
 				if (route.request().method() !== "DELETE") return route.fallback();
 				await release.promise;
-				await route.fulfill(failure);
+				await route.fulfill(notFound);
 			});
 			await enter(button(page.locator("#face"), t.common.cancel));
 			await expect(page.locator("body")).toBeFocused();
 			release.resolve();
 			await expect(alertIn(page)).toBeFocused();
+			await expect(alertIn(page)).toContainText(t.errors.notFound);
+			await rejectAction(start, `${models}/calibration`);
+			await expect(alertIn(page)).toContainText(t.errors.internal);
 			await page.reload();
 			await enter(button(page, admin.showUnmatched));
 			await rejectAction(button(page, admin.removeFace), "faces/face-test/unmatched", true);
@@ -315,6 +363,28 @@ for (const language of LANGUAGES) {
 			await api.post(`/api/tokens/${token.id}/revoke`);
 			await page.reload();
 			await rejectAction(button(page, admin.delete), "tokens/*", true);
+		});
+
+		test("newest token failure after a live status change", async ({
+			page,
+			installation: { api },
+		}) => {
+			await api.post("/api/tokens", { data: { name: "Test entry", scope: "read" } });
+			const tokens = await (await api.get("/api/tokens")).json();
+			await page.route("**/api/tokens", (route) => route.fulfill({ json: tokens }));
+			await page.goto("/settings?section=tokens");
+			const alert = alertIn(page);
+			const revoke = button(page, admin.revoke);
+			await rejectAction(revoke, "tokens/*/revoke", true);
+			await expect(alert).toContainText(t.errors.internal);
+			tokens.items[0].revokedAt = new Date().toISOString();
+			await refreshSettings(api);
+			await rejectAction(button(page, admin.delete), "tokens/*", true, alert, notFound);
+			await expect(alert).toContainText(t.errors.notFound);
+			tokens.items[0].revokedAt = null;
+			await refreshSettings(api);
+			await rejectAction(revoke, "tokens/*/revoke", true);
+			await expect(alert).toContainText(t.errors.internal);
 		});
 
 		test("session actions and sign out", async ({ page, request, installation }) => {
@@ -365,8 +435,10 @@ for (const language of LANGUAGES) {
 			await rejectAction(button(page, admin.enable), "settings/calendar-feed");
 			await api.post("/api/settings/calendar-feed");
 			await page.reload();
-			await rejectAction(button(page, admin.replace), "settings/calendar-feed", true);
-			await rejectAction(button(page, admin.disable), "settings/calendar-feed", true);
+			await alternate(
+				[button(page, admin.replace), "settings/calendar-feed", true],
+				[button(page, admin.disable), "settings/calendar-feed", true],
+			);
 		});
 
 		test("Google account, sync, selection and import actions", async ({
@@ -395,19 +467,40 @@ for (const language of LANGUAGES) {
 			for (const [label, path] of [
 				[admin.googleDisconnect, "disconnect"],
 				[admin.preview, "import/preview"],
-				[admin.googleSend, "send"],
-				[admin.googleReceive, "receive"],
 				[admin.googleSendAgainFor.replace("{name}", "Test Fiction"), "send-again"],
 			] as const) {
-				if (path !== "receive") await page.reload();
+				await page.reload();
 				await rejectAction(button(page, label), `google/${path}`);
 			}
 			await page.reload();
-			await page.getByRole("checkbox", { name: admin.googleDaily }).press("Space");
-			await rejectAction(button(page.locator("#google"), admin.save), "google/options");
+			const send = button(page, admin.googleSend);
+			await alternate(
+				[send, "google/send"],
+				[button(page, admin.googleReceive), "google/receive"],
+				admin.googleMissing,
+			);
+			const daily = page.getByRole("checkbox", { name: admin.googleDaily });
+			await daily.press("Space");
+			const alert = alertIn(page);
+			await rejectAction(
+				button(page.locator("#google"), admin.save),
+				"google/options",
+				false,
+				alert,
+				notFound,
+			);
+			await expect(alert).toContainText(admin.googleMissing);
+			await daily.press("Space");
+			await rejectAction(send, "google/send");
+			await expect(alert).toContainText(t.errors.internal);
 			state.active = true;
-			await page.reload();
-			await rejectAction(button(page, admin.googleCancel), "google/cancel");
+			await refreshSettings(api);
+			await rejectAction(button(page, admin.googleCancel), "google/cancel", false, alert, notFound);
+			await expect(alert).toContainText(admin.googleMissing);
+			state.active = false;
+			await refreshSettings(api);
+			await rejectAction(send, "google/send");
+			await expect(alert).toContainText(t.errors.internal);
 			Object.assign(state, { active: false, accountMismatch: true });
 			await page.reload();
 			await rejectAction(
@@ -439,12 +532,54 @@ for (const language of LANGUAGES) {
 			await rejectAction(button(page, cards.read), "cards/read-waiting", true);
 		});
 
+		test("newest Review scan failure takes priority over a failed status read", async ({
+			page,
+			installation: { api },
+		}) => {
+			const path = "people/duplicates/scan";
+			const job = {
+				id: "test",
+				state: "running",
+				scanned: 1,
+				total: 2,
+				opened: 0,
+				finishedAt: null,
+			};
+			let running = false;
+			await page.route(`**/api/${path}`, (route) =>
+				route.fulfill(running ? { json: job } : notFound),
+			);
+			await page.goto("/review");
+			const alert = alertIn(page);
+			await expect(alert).toContainText(t.errors.notFound);
+			const start = button(page, overview.scan);
+			await rejectAction(start, path);
+			await expect(alert).toContainText(t.errors.internal);
+			running = true;
+			await refreshSettings(api);
+			await rejectAction(
+				button(page, t.common.cancel),
+				`${path}/test/cancel`,
+				false,
+				alert,
+				notFound,
+			);
+			await expect(alert).toContainText(t.errors.notFound);
+			// Let the next poll return idle. An extra refresh can race the POST on the same URL.
+			await page.unroute(`**/api/${path}`);
+			await rejectAction(start, path);
+			await expect(alert).toContainText(t.errors.internal);
+		});
+
 		test("review scan, answer and correction", async ({ page, installation }) => {
 			const id = await uncertainName(installation);
 			await page.goto("/review?kind=field_uncertain");
 			await rejectAction(button(page, overview.scan), "people/duplicates/scan");
 			await page.reload();
-			await rejectAction(button(page, overview.checked), "review/*/answer");
+			await alternate(
+				[button(page, overview.checked), "review/*/answer"],
+				[button(page, overview.dismiss), "review/*/answer", true],
+			);
 			await page.reload();
 			await enter(button(page, overview.correct));
 			await page.getByLabel(overview.correction).fill("Test correction");
@@ -517,8 +652,10 @@ for (const language of LANGUAGES) {
 			await page.reload();
 			await enter(edit);
 			await page.getByLabel(overview.target).press("End");
-			await rejectAction(button(page, overview.mergeTag), "tags/*/merge", true);
-			await rejectAction(button(page, overview.delete), "tags/*", true);
+			await alternate(
+				[button(page, overview.mergeTag), "tags/*/merge", true],
+				[button(page, overview.delete), "tags/*", true],
+			);
 			await page.route("**/api/tags/suggestions", (route) =>
 				route.fulfill({
 					json: {
@@ -554,7 +691,21 @@ for (const language of LANGUAGES) {
 			await expect(alertIn(page)).toBeFocused();
 			await rejectAction(save, path);
 			await page.goto(`/${path}`);
-			await rejectAction(button(page, people.today), `${path}/contacted`);
+			const contacted = button(page, people.today);
+			await rejectAction(contacted, `${path}/contacted`);
+			await expect(alertIn(page)).toContainText(t.errors.internal);
+			await enter(button(page, people.other));
+			await rejectAction(
+				page.getByRole("menuitem", { name: people.archive, exact: true }),
+				`${path}/archive`,
+				true,
+				alertIn(page),
+				notFound,
+				button(page, people.other),
+			);
+			await expect(alertIn(page)).toContainText(t.errors.notFound);
+			await rejectAction(contacted, `${path}/contacted`);
+			await expect(alertIn(page)).toContainText(t.errors.internal);
 			await page.reload();
 			await rejectAction(button(page, people.suggest), `${path}/tag-suggestions`, true);
 			await page.reload();
@@ -628,15 +779,14 @@ for (const language of LANGUAGES) {
 			const name = "Test Portrait";
 			const { id } = await addPerson(api, person({ latin: name }));
 			const path = `people/${id}`;
-			const result = await api.post(`/api/${path}/photos`, {
-				multipart: {
-					photo: {
-						name: "portrait.jpg",
-						mimeType: "image/jpeg",
-						buffer: await readFile("test/fixtures/faces/amelia-earhart-1.jpg"),
-					},
-				},
-			});
+			const photo = {
+				name: "portrait.jpg",
+				mimeType: "image/jpeg",
+				buffer: await readFile("test/fixtures/faces/amelia-earhart-1.jpg"),
+			};
+			const other = await addPerson(api, person({ latin: "Test Candidate" }));
+			await api.post(`/api/people/${other.id}/photos`, { multipart: { photo } });
+			const result = await api.post(`/api/${path}/photos`, { multipart: { photo } });
 			const [face] = (await result.json()).photo.faces;
 			await api.put(`/api/${path}/avatar`, { data: { faceId: face.id } });
 			await page.goto(`/${path}`);
@@ -646,6 +796,10 @@ for (const language of LANGUAGES) {
 			await rejectAction(remove, "faces/*/unassign", true);
 			await enter(remove);
 			await confirm(page);
+			await alternate(
+				[button(page, people.yes), "faces/*/assign"],
+				[button(page, people.no), "faces/*/reject"],
+			);
 			await rejectAction(
 				button(page, people.confirmFace.replace("{name}", name)),
 				"faces/*/assign",
@@ -679,8 +833,10 @@ for (const language of LANGUAGES) {
 			const path = `cards/${await draftCard(installation)}`;
 			await page.goto(`/${path}`);
 			await rejectAction(button(page, cards.reprocess), `${path}/reprocess`, true);
-			await rejectAction(button(page, cards.archive), `${path}/archive`, true);
-			await rejectAction(button(page, cards.delete), path, true);
+			await alternate(
+				[button(page, cards.archive), `${path}/archive`, true],
+				[button(page, cards.delete), path, true],
+			);
 			await page.getByLabel(capture.occasion, { exact: true }).fill("Test meeting");
 			await rejectAction(button(page, cards.saveRelationship), `${path}/relationship`);
 			expect((await api.post(`/api/${path}/archive`)).ok()).toBe(true);
@@ -924,6 +1080,31 @@ for (const language of LANGUAGES) {
 			await page.keyboard.press("Escape");
 			await expect(digital).toBeFocused();
 			await backgroundFailure(page, path, () => api.post(`/api/${path}/contacted`));
+		});
+
+		test("newest LINE menu failure recovers lost focus", async ({
+			page,
+			installation: { api },
+		}) => {
+			const settings = await (await api.get("/api/settings")).json();
+			Object.assign(settings.line, { channelId: "123", hasSecret: true, richMenuId: "test-menu" });
+			await page.route("**/api/settings", (route) => route.fulfill({ json: settings }));
+			await page.goto("/settings?section=line");
+			const path = "settings/line/rich-menu";
+			const alert = alertIn(page);
+			const heading = page.getByRole("heading", { name: t.line.menu, exact: true });
+			for (const label of [t.line.again, t.line.check, t.line.remove, t.line.check, t.line.again]) {
+				const check = label === t.line.check;
+				await rejectAction(
+					button(page, label),
+					check ? `${path}/check` : path,
+					label === t.line.remove,
+					alert,
+					check ? notFound : failure,
+					heading,
+				);
+				await expect(alert).toContainText(check ? t.errors.notFound : t.errors.internal);
+			}
 		});
 
 		test("a LINE failure keeps the pending heading", async ({ page }) => {

@@ -26,7 +26,7 @@ import {
 	TextField,
 	useConfirm,
 } from "../../ui/index.ts";
-import { useUploadFocus } from "../../ui/recoveryFocus.tsx";
+import { sharedFailure, useUploadFocus } from "../../ui/recoveryFocus.tsx";
 import {
 	Facts,
 	Failure,
@@ -253,7 +253,8 @@ function Restore() {
 	}, "all");
 	const busy = inspect.isPending || restore.isPending;
 	const focus = useUploadFocus(busy);
-	const error = inspect.error ?? restore.error;
+	const failure = sharedFailure([inspect, restore]);
+	const { error } = failure;
 	const expired = restore.error instanceof ApiError && restore.error.status === 404;
 	const uploading = inspect.isPending || (restore.isPending && inspect.data?.uploadId === null);
 	const heading = useResultHeading(restore.data ?? inspect.data);
@@ -319,7 +320,7 @@ function Restore() {
 						)}
 						{error && (
 							<Failure
-								error={error}
+								{...failure}
 								description={uploadError(error, t)}
 								reload={() => {
 									restore.reset();

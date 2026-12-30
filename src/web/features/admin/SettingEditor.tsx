@@ -102,6 +102,7 @@ export function useSettingEditor<
 		dirty: Object.keys(draft).length > 0,
 		refused: !!refused,
 		isPending: save.isPending,
+		submittedAt: save.submittedAt,
 		error: conflicted ? null : save.error,
 	};
 }

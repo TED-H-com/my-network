@@ -13,6 +13,7 @@ import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
 import { useLanguage, useT } from "../../i18n/index.tsx";
 import { Button, Checkbox, useConfirm } from "../../ui/index.ts";
+import { sharedFailure } from "../../ui/recoveryFocus.tsx";
 import { Failure, Loaded, useAction, useOnline } from "./common.tsx";
 import { SettingButtons, useSettingEditor } from "./SettingEditor.tsx";
 
@@ -109,10 +110,7 @@ function SyncActions({ state, save }: { state: GoogleStatus; save: OptionsEditor
 	const disabled = !online || save.dirty || save.refused || save.isPending;
 	return (
 		<>
-			<Failure
-				error={[save.error, send.error, receive.error, cancel.error]}
-				messages={googleMessages}
-			/>
+			<Failure {...sharedFailure([save, send, receive, cancel])} messages={googleMessages} />
 			{state.active ? (
 				<Button
 					variant="secondary"
