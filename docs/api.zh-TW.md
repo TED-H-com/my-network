@@ -564,7 +564,8 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
-| GET | `/api/settings` | read | 取得偏好設定、LINE 與 AI 設定、可選模型與人臉辨識設定及狀態。 |
+| GET | `/api/settings` | read | 取得伺服器的 `version` 與 `timeZone`、偏好設定、LINE 與 AI 設定、可選模型與人臉辨識設定及狀態。 |
+| POST | `/api/settings/release-check` | owner | 查詢 GitHub 上是否有新版本，不需本文。 |
 | GET | `/api/settings/storage` | read | 查詢資料庫與檔案位置、使用量、可用空間及上傳限制。 |
 | PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言、預設電話地區和電話號碼顯示格式。 |
 | GET | `/api/settings/ai/usage` | read | 查詢每月各用途與模型的 AI 用量、額度及近期總數。 |
@@ -589,6 +590,12 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | POST | `/api/settings/face-models/calibration` | owner | 將使用已確認人臉在本機量測比對門檻的作業排入佇列。 |
 | GET | `/api/settings/face-models/calibration/:id` | read | 查詢量測進度，完成後可取得報表。 |
 | DELETE | `/api/settings/face-models/calibration/:id` | owner | 取消量測作業。 |
+
+系統不會自動檢查新版本。每次只送出一次未登入的 `GET https://api.github.com/repos/TED-H-com/my-network/releases/latest`，
+標頭為 `Accept: application/vnd.github+json`、`X-GitHub-Api-Version: 2022-11-28` 和 `User-Agent: release-check/1.0`，不含 Cookie、不跟隨重新導向，限時 10 秒，回覆上限 1 MiB。
+200 回應包含 `current`、`checkedAt` 和 `result`。結果為 `newer`、`same` 或 `ahead` 時，另有 `latest`，內含 `tag`、`version`、`publishedAt` 和 `url`。
+GitHub 回傳 404 時結果為 `none`。本機版本號無效時回傳 `unknown`，不送出請求。錯誤為 429 `rate_limited`、504 `upstream_timeout` 或 502 `upstream_failed`。
+不儲存查詢結果。測試僅使用本機模擬服務，`MYNETWORK_TEST_RELEASES_ORIGIN` 只接受 `http://127.0.0.1:<數字>`。
 
 **請求**
 

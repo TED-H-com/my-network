@@ -282,6 +282,9 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   empty installation on either backend.
 - **API and MCP.** A REST API with read or write tokens, and an MCP server (HTTP and stdio) so AI assistants can
   share the same address book.
+- **Version check.** **Settings → About** shows the server version. Pressing **Check for a newer version** asks
+  GitHub for the latest release, and a newer release links to its notes. Nothing is checked unless you press it, and
+  nothing is installed automatically.
 - **Private by default.** One owner, passphrase sign-in by default, no telemetry. Face matching runs locally.
   Docker includes the models. Other installations fetch missing or damaged models by default.
   Optional AI, Google authorization and sync, and Supabase storage use the services you configure.
@@ -747,6 +750,7 @@ Face detection and recognition run on your server with two models from
 both files (38.9 MB). Outside Docker, `MYNETWORK_FACE_MODELS=auto` checks SHA-256 by default, downloads missing
 or damaged files from a pinned GitHub commit and retries failed downloads. With `manual`, supply the files or run
 `mynetwork models fetch`. Check them with `mynetwork models status`. Use `off` to disable faces.
+The release check contacts `api.github.com` only when the owner asks through About or the command line.
 
 On a contact’s page, add or remove portraits, assign or reject face matches and set or clear an avatar.
 Choose **Not {name}** to undo a face confirmation and stop suggesting that person for that face.
@@ -893,6 +897,7 @@ container, use `docker compose exec my-network mynetwork doctor`. For SQLite res
 | `ai limits [--json]` | View limits or change them. `--calls` and `--tokens` each accept a nonnegative integer or `clear` to remove that limit. Set `--warning` to an integer from 1 to 100. Use `--clear` alone to remove both limits and reset the warning. |
 | `eval <folder> [--concurrency <n>] [--json] [--per-case]` | Runs two cases at a time by default. `--per-case` adds details to the text report. |
 | `models status`, `models fetch`, `models calibrate [--json]` | Only calibration supports JSON. |
+| `release-check` | Check the latest GitHub release without a running server. Prints one line and exits with 0, or writes an error to stderr and exits with 1. |
 | `doctor [--json] [--check-ai]` | The optional AI check may incur charges. |
 
 **Export options.** Filter with `--query`, `--any`, repeatable `--tag`, `--tag-ids`, `--organization`,
@@ -942,6 +947,7 @@ For Node, set variables in your shell or load a separate file with `node --env-f
 | `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` plus default gateways in the official image | Comma-separated IPs or CIDRs trusted for forwarded headers. Replaces the defaults. An empty value trusts no proxies. |
 | `MYNETWORK_MASTER_KEY` | unset | 32-byte key in base64. When unset, the server uses `master.key`. |
 | `MYNETWORK_TEST_GOOGLE_ORIGIN` | unset | Google emulator tests only. Accepts only `http://127.0.0.1:<digits>`. |
+| `MYNETWORK_TEST_RELEASES_ORIGIN` | unset | Release emulator tests only. Accepts only `http://127.0.0.1:<digits>`. |
 
 Keep Compose keys in the git-ignored `.env`. Stored AI and Google credentials are encrypted
 (AES-256-GCM) with `MYNETWORK_MASTER_KEY` if set, or with `master.key` otherwise. The server and CLI check

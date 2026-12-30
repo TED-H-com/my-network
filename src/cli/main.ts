@@ -15,6 +15,7 @@ import { importWalletCommand } from "./commands/import-wallet.ts";
 import { lineCommands } from "./commands/line.ts";
 import { mcpCommand } from "./commands/mcp.ts";
 import { modelCommands } from "./commands/models.ts";
+import { releaseCheckCommand } from "./commands/release-check.ts";
 import { scanDuplicatesCommand } from "./commands/scan-duplicates.ts";
 import { serveCommand } from "./commands/serve.ts";
 import { tokenCommands } from "./commands/token.ts";
@@ -41,6 +42,7 @@ scanDuplicatesCommand(program);
 backupCommands(program);
 evalCommand(program);
 modelCommands(program);
+releaseCheckCommand(program);
 doctorCommand(program);
 
 program.parseAsync(process.argv).catch((cause: unknown) => {

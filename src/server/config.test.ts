@@ -109,11 +109,12 @@ describe("loadConfig", () => {
 	});
 });
 
-it.each(["GOOGLE", "LINE"])(
+it.each(["GOOGLE", "LINE", "RELEASES"])(
 	"restricts the %s test origin to literal HTTP loopback and a port",
 	(provider) => {
 		const origin = (value?: string) => {
 			const config = loadConfig({ [`MYNETWORK_TEST_${provider}_ORIGIN`]: value });
+			if (provider === "RELEASES") return config.releasesTestOrigin;
 			return provider === "LINE" ? config.lineTestOrigin : config.googleTestOrigin;
 		};
 		expect(origin()).toBeNull();

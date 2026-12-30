@@ -40,6 +40,8 @@ import {
 	saveSettingForm,
 } from "../../domain/settings.ts";
 import { requireId } from "../../entity-ids.ts";
+import { checkRelease } from "../../release-check.ts";
+import { appVersion } from "../../version.ts";
 import { type AppEnv, ownerOnly } from "../auth.ts";
 
 const aiModels = Object.fromEntries(
@@ -89,6 +91,8 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 		]);
 		return c.json(
 			settingsSchema.parse({
+				version: appVersion(),
+				timeZone: ctx.config.timeZone,
 				line,
 				preferences,
 				ai,
@@ -98,6 +102,10 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 			}),
 		);
 	});
+
+	app.post("/api/settings/release-check", ownerOnly, async (c) =>
+		c.json(await checkRelease(ctx.config, ctx.now)),
+	);
 
 	app.put("/api/settings/line", ownerOnly, async (c) => {
 		const input = linePutSchema.parse(jsonTextSchema.parse(await c.req.text()));
