@@ -677,7 +677,7 @@ PUT 需傳入下列完整欄位，各開關均為布林值。
 - 每個待用代碼最多記錄 20 個嘗試事件的 ID，另記錄最近一次連結成功的事件 ID，均以金鑰計算雜湊值。重複事件不再扣次數或回覆。首次收到的事件即使標示 `isRedelivery` 仍會處理。代碼變更、嘗試次數與整批結果在交易提交後才生效。
 - GET webhook-status 回傳 200，包含 `since`、`lastSignedAt`、依結果代碼統計的 `counts`、`lastOutcome`、`linkCodeWaiting` 與 `linkCodeExpiresAt`。時間採 ISO 格式，無資料的時間與初始的最近結果為 null。統計、文字事件紀錄與待用代碼只保留在本次執行的記憶體中。一次請求可能累計多個結果。
 - 請求結果有 `busy`、`oversize`、`unsigned`、`invalid`、`unavailable`、`verified` 與 `destination`（官方帳號不符）。事件結果有 `ignored`、`linked`、`prompt`、`file_too_large`、`full`、`queued`、`duplicate` 與 `capture_deleted`。工作結果有 `created`、`duplicate`、`capture_deleted`、`disabled`（接收設定或連結已變更）與 `failed`（含最後一次執行的租約逾期）。回覆失敗記為 `reply_failed`，不會重試工作。
-- 只有 `mode: active`、`source.type: user` 且 `source.userId` 與連結帳號相符的一對一訊息可以建立名片。其他人、群組、聊天室、外部圖片與非訊息事件均不回覆。圖片訊息須符合 `contentProvider.type: line`，有 `imageSet` 時須附 ID。檔案須有字串 `fileName` 和非負整數 `fileSize`。伺服器不儲存檔名，宣告大小超過上限時不下載。兩者都需有圖片內容類型，實際格式須為 JPEG、PNG 或 WebP，並符合一般上傳與解碼限制。每張照片各建一張草稿，不填見面資料，沿用原有的 AI 設定與預算。
+- 只有 `mode: active`、`source.type: user` 且 `source.userId` 與連結帳號相符的一對一訊息可以建立名片。其他人、群組、聊天室、外部圖片與非訊息事件均不回覆。圖片訊息須符合 `contentProvider.type: line`，有 `imageSet` 時須附 ID。檔案須有字串 `fileName` 和非負整數 `fileSize`。伺服器不儲存檔名，宣告大小超過上限時不下載。兩者都以實際內容判斷是否為 JPEG、PNG 或 WebP，不受 LINE 回報的媒體類型影響，並沿用一般上傳與解碼限制。每張照片各建一張草稿，不填見面資料，沿用原有的 AI 設定與預算。
 - 上傳識別碼由 `line:` 加上固定標記、頻道 ID 和訊息 ID 的 SHA-256 雜湊值組成。原生備份保留識別碼，不含主金鑰。還原後重新連結同一頻道，即使主金鑰不同，重送時仍會略過已儲存的名片，已永久刪除的名片則回覆「已經處理過了」。兩者都不占用佇列，也不重新下載照片。
 - 等待與執行中的照片工作合計上限為 50，超過時會嘗試回覆請稍後再試。重新啟動或還原後，本機工作仍保留，備份不含工作佇列。伺服器在下載前、寫入名片的交易中和回覆收件訊息前，都會檢查兩個開關、頻道與連結帳號。寫入前若已不符，工作就會停止，不建立名片、不交給 AI 辨識，也不回覆收件訊息。
 - 固定回覆使用系統的匯出與行事曆語言（預設 `zh-TW`）。整組照片只有序號等於總張數的工作會回覆收件訊息，依當時已儲存的名片計算，重複的名片只算一次。全部儲存時回覆總張數，部分儲存時說明總張數和已儲存張數，並請你到「我的人脈」查看。一張都沒儲存或無法判定最後一張時不回覆收件訊息。僅以本機模擬服務開發及測試，尚未連線至實際 LINE 服務驗證。

@@ -124,6 +124,12 @@ export function Reference(props: Locale) {
 				<div className="wrap">
 					<h2>{t(c.exports)}</h2>
 					<p className="intro">{t(c.roundTrip)}</p>
+					<p className="mt-2 mb-5 text-ink-secondary">
+						{t(c.optionalInputs)}{" "}
+						<a className="text-brand-700 underline" href={`${repo}/blob/main/${t(c.inputsPath)}`}>
+							{t(c.inputsReference)}
+						</a>
+					</p>
 					<dl className="formats">
 						{formats.map(([title, content, use]) => (
 							<div key={title.en}>

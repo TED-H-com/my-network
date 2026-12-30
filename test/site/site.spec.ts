@@ -67,7 +67,23 @@ for (const language of ["zh-TW", "en"]) {
 		for (const section of sections) {
 			await expect(page.locator(`#screens a[href="${readme}${section}"]`)).toBeVisible();
 		}
-		await expect(page.locator('#exports a[href*="README"]')).toHaveAttribute(
+		const inputs = page.getByRole("link", {
+			name: zh ? "匯入步驟與 LINE 設定" : "Import steps and LINE setup",
+		});
+		await expect(inputs).toBeVisible();
+		await expect(inputs).toHaveAttribute(
+			"href",
+			readme +
+				(zh ? "選用的輸入來源名片快手備份與-line" : "optional-inputs-名片快手-backups-and-line"),
+		);
+		const paragraph = page.locator("#exports p").filter({ has: inputs });
+		await expect(paragraph).toContainText("名片快手");
+		await expect(paragraph).toContainText(
+			zh
+				? "LINE 預設關閉，目前只用本機模擬器測試過"
+				: "LINE is off by default and has been tested only with a local emulator",
+		);
+		await expect(page.locator('#exports .api a[href*="README"]')).toHaveAttribute(
 			"href",
 			readme + (zh ? "api-與-mcp" : "api-and-mcp"),
 		);
