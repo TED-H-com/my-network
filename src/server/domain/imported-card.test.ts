@@ -108,7 +108,7 @@ it("upgrades populated 0009 in place and restores its native backup", async () =
 			schemaVersion: "0009_google_import",
 			createdAt: ctx.now(),
 		});
-		expect(await migrateToLatest(stage)).toEqual(["0010_card_import"]);
+		expect(await migrateToLatest(stage)).toEqual(["0010_card_import", "0013_card_research"]);
 		expect(await loadCardRow(stage.db, id)).toEqual({
 			...before,
 			import_draft_json: null,
@@ -116,6 +116,7 @@ it("upgrades populated 0009 in place and restores its native backup", async () =
 			replace_draft_hash: null,
 		});
 		await restoreInstallationBackup(ctx, path);
+		expect(await ctx.db.selectFrom("card_research").selectAll().execute()).toEqual([]);
 		expect(await loadCardRow(ctx.db, id)).toEqual({
 			...before,
 			import_draft_json: null,

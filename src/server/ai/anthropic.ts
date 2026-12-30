@@ -21,6 +21,7 @@ import {
 	timeoutFault,
 	type UpstreamFault,
 } from "./errors.ts";
+import { claudeFindings } from "./research.ts";
 import { runWithRetries } from "./retry.ts";
 import {
 	type AdapterConfig,
@@ -271,6 +272,22 @@ export function createAnthropicLLM(
 	return {
 		provider: "anthropic",
 		model: config.model,
+		research(request, onUsage) {
+			return call(request.signal, async (signal) => {
+				const result = await client.messages.create(
+					{
+						model: config.model,
+						max_tokens: tokenBudget(undefined).withThinking,
+						tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 5 }],
+						messages: [{ role: "user", content: request.prompt }],
+					},
+					{ signal },
+				);
+				const metadata = reportedUsage(scope, result);
+				onUsage?.(metadata);
+				return { model: metadata.model, findings: claudeFindings(scope, result) };
+			});
+		},
 		generate(request: StructuredRequest, onUsage?: UsageListener): Promise<StructuredResponse> {
 			const body = messageBody(config.model, {
 				system: request.system,

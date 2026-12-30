@@ -50,6 +50,12 @@ import {
 } from "../../domain/cards.ts";
 import { confirmCard, detachCard, previewConfirm } from "../../domain/confirm.ts";
 import { archiveCard, deleteCard, restoreCard } from "../../domain/lifecycle.ts";
+import {
+	acceptResearch,
+	acceptResearchSchema,
+	listResearch,
+	queueResearch,
+} from "../../domain/research.ts";
 import { checkOrganizationId, requireId } from "../../entity-ids.ts";
 import { type AppEnv, ownerOnly, rejectCrossSite, sessionId } from "../auth.ts";
 
@@ -229,6 +235,19 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		return c.json(cardCandidateListSchema.parse({ items }));
 	});
 
+	app.post("/api/cards/:id/research", ownerOnly, rejectCrossSite, async (c) =>
+		c.json(await queueResearch(ctx, requireId(c.req.param("id"), "Card")), 202),
+	);
+	app.get("/api/cards/:id/research", rejectCrossSite, async (c) => {
+		const id = requireId(c.req.param("id"), "Card");
+		return c.json(await readTransaction(ctx.db, (db) => listResearch(db, id)));
+	});
+	app.post("/api/cards/:id/research/:researchId/accept", ownerOnly, rejectCrossSite, async (c) => {
+		const id = requireId(c.req.param("id"), "Card");
+		const researchId = requireId(c.req.param("researchId"), "Research");
+		const { findings } = acceptResearchSchema.parse(await jsonBody(c));
+		return c.json(await acceptResearch(ctx, id, researchId, findings, c.get("principal").actor));
+	});
 	registerConfirmationRoutes(app, ctx, detail);
 }
 

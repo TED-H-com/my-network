@@ -167,6 +167,33 @@ async function seed() {
 		})
 		.execute();
 	await db.insertInto("setting").values(setting("theme", "light")).execute();
+	await writeSetting(db, at, "research", { enabled: true });
+	await db
+		.insertInto("card_research")
+		.values({
+			id: newId(),
+			card_id: card.id,
+			person_id: personId,
+			version: 1,
+			status: "done",
+			reason: null,
+			provider: "openai",
+			model: "mock-gpt-small",
+			query_json: JSON.stringify({
+				name: input.name,
+				organization: input.identities[0]?.organization,
+				titles: input.identities[0]?.titles.map((t) => t.title),
+			}),
+			findings_json: JSON.stringify([
+				{
+					text: "Edits the journal.",
+					sources: [{ title: "Journal", url: "https://example.org/journal" }],
+				},
+			]),
+			created_at: at,
+			accepted_json: "[0]",
+		})
+		.execute();
 	await writeSetting(db, at, "aiLimits", {
 		monthlyCalls: 20,
 		monthlyTokens: 5000,

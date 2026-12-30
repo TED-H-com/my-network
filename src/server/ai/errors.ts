@@ -10,7 +10,8 @@ import { AI_PROVIDERS, type AiProvider } from "../../shared/vocab.ts";
  * what callers see: any of those can carry the API key or the card being read.
  */
 
-export type UpstreamFailureReason = "auth" | "server" | "malformed" | "refused" | "truncated";
+export type UpstreamFailureReason =
+	"auth" | "server" | "malformed" | "refused" | "truncated" | "incomplete";
 
 /** Who is being called, and what must never leak into an error about it. */
 export interface FailureScope {
@@ -238,16 +239,19 @@ export function faultError(
 	return seal(scope, "upstream_failed", message, { reason: "server", ...common });
 }
 
-const ANSWER_MESSAGES: Readonly<Record<"malformed" | "refused" | "truncated", string>> = {
+const ANSWER_MESSAGES: Readonly<
+	Record<"malformed" | "refused" | "truncated" | "incomplete", string>
+> = {
 	malformed: "answered, but not with the JSON that was asked for.",
 	refused: "declined to answer this request.",
+	incomplete: "did not finish the research answer.",
 	truncated: "ran out of output tokens before the answer was complete.",
 };
 
 /** The provider answered with HTTP 200, but the answer cannot be used. */
 export function answerError(
 	scope: FailureScope,
-	reason: "malformed" | "refused" | "truncated",
+	reason: "malformed" | "refused" | "truncated" | "incomplete",
 	stop: unknown = null,
 ): AppError {
 	return seal(

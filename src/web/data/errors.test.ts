@@ -193,3 +193,14 @@ it("shows the name and time for an uncertain LINE creation only with complete de
 			expect(errorText(t, failure(patch))).toBe(t("errors.upstreamFailed"));
 	}
 });
+
+it("explains research consent, completion and acceptance errors in both languages", () => {
+	for (const reason of Object.keys(zhTW.errors.research)) {
+		const error = new ApiError("conflict", diagnostic, 409, { reason });
+		expect(errorText(zh, error)).toBe(
+			zhTW.errors.research[reason as keyof typeof zhTW.errors.research],
+		);
+		expect(errorText(en, error)).toMatch(/[a-z]/i);
+		expect(errorText(en, error)).not.toMatch(/\p{Script=Han}|English server diagnostic|^errors\./u);
+	}
+});

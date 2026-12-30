@@ -6,6 +6,7 @@ type Entity =
 	| "Person"
 	| "Organisation"
 	| "Tag"
+	| "Research"
 	| "Card"
 	| "Photo"
 	| "Face"

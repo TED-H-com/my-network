@@ -55,6 +55,7 @@ import { duplicateScanHandlers } from "./duplicate-scan.ts";
 import { CALIBRATION_JOB, runCalibration } from "./face-calibration-job.ts";
 import { type CardCrop, detectCardImageFaces, scanPersonPhoto } from "./faces.ts";
 import { UNFINISHED_READINGS } from "./lifecycle.ts";
+import { researchJob, runResearch } from "./research.ts";
 import { getAiSettingsView, readSetting, resolveLlmSettings } from "./settings.ts";
 import { tagJobHandlers } from "./tag-suggest.ts";
 
@@ -825,6 +826,7 @@ export function cardJobHandlers(
 			[CARD_JOBS.read]: (payload, run) => readCardJob(ctx, payload, run, evalOwner),
 			// Tags asked of the provider wait on it as a reading does, and share its limit.
 			...tagJobHandlers(ctx),
+			[researchJob]: (payload, run) => runResearch(ctx, payload, run),
 		},
 	};
 }

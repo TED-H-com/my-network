@@ -44,11 +44,11 @@ export interface RecordedRequest {
 	path: string;
 	/** Present only while waiting for release. */
 	hold?: string;
-	/** The held request's JSON body, or null for an empty body. OAuth form values are redacted. */
+	/** The research or held request’s JSON body, or null for an empty body. OAuth form values are redacted. */
 	body?: unknown;
 	model: string | null;
 	schemaName: string | null;
-	structuredOutput: "json_schema" | "json_object" | null;
+	structuredOutput: ParsedCall["structuredOutput"] | null;
 	imageCount: number;
 	/** Decoded size of each image, in request order. */
 	imageBytes: number[];
@@ -105,6 +105,7 @@ const STEP_FIELDS = [
 	"body",
 	"value",
 	"rejectJsonSchema",
+	"research",
 ];
 const MAX_DELAY_MS = 600_000;
 /** The smallest request limit among the emulated providers (Anthropic: 32 MB). */
@@ -126,6 +127,16 @@ export function stepProblem(candidate: unknown): string | null {
 	const unknown = Object.keys(step).find((key) => !STEP_FIELDS.includes(key));
 	if (unknown !== undefined) return `unknown field "${unknown}"`;
 	const { status, retryAfterSeconds, delayMs, hold, body, rejectJsonSchema } = step;
+	if (step.research !== undefined) {
+		const script = asRecord(step.research);
+		if (
+			!script ||
+			(script.pauseTurn !== undefined && typeof script.pauseTurn !== "boolean") ||
+			(script.content !== undefined && !Array.isArray(script.content)) ||
+			(script.output !== undefined && !Array.isArray(script.output))
+		)
+			return "invalid research step";
+	}
 	const failure = numberBetween(status, 400, 599) && Number.isInteger(status);
 	if (status !== undefined && status !== 200 && !failure) {
 		return "status must be 200 or an integer from 400 to 599";
@@ -346,7 +357,7 @@ export async function startMockUpstream(
 			let timer: NodeJS.Timeout | undefined;
 			const clearHold = () => {
 				delete record.hold;
-				delete record.body;
+				if (record.structuredOutput !== "research") delete record.body;
 			};
 			const settle = (result: MockStep | null) => {
 				clearTimeout(timer);
@@ -395,6 +406,7 @@ export async function startMockUpstream(
 		}
 		return {
 			kind,
+			research: step.research,
 			text,
 			inputTokens: Math.ceil((call.promptLength + call.systemLength) / 4) + 85 * call.images.length,
 			outputTokens: Math.ceil(text.length / 4),
@@ -566,7 +578,10 @@ export async function startMockUpstream(
 		const parsed: ParseResult = json.ok
 			? dialect.parseCall(json.value, request.headers, route.pathModel)
 			: { ok: false, message: "The request body is not valid JSON.", param: null };
-		if (parsed.ok) describeCall(record, parsed.call);
+		if (parsed.ok) {
+			describeCall(record, parsed.call);
+			if (parsed.call.structuredOutput === "research" && json.ok) record.body = json.value;
+		}
 		// Recorded before any delay or hold, so a test can see a call still waiting for its answer.
 		requests.push(record);
 

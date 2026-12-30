@@ -146,6 +146,9 @@ async function populate(
 		async function* snapshot(tx: Tx) {
 			let end = 0;
 			for (const table of BACKUP_TABLES) {
+				// A staged database can still be at a pre-research migration.
+				if (table.name === "card_research" && options.schemaVersion < "0013_card_research")
+					continue;
 				const start = end;
 				const info = { name: table.name, rows: 0, sha256: "" };
 				for await (const line of encodeTable(tx, table, info, pending, signal)) {

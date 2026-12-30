@@ -96,6 +96,7 @@ const SCHEMAS = {
 	preferences: preferencesSchema,
 	ai: storedAiSchema,
 	aiLimits: aiLimitsSchema,
+	research: z.object({ enabled: z.boolean().default(false) }),
 	face: faceSettingsSchema,
 } as const;
 type SettingKey = keyof typeof SCHEMAS;
@@ -140,6 +141,7 @@ export async function writeSetting<K extends SettingKey>(
 }
 
 const forms = {
+	research: ["research_changed", "Background research"],
 	aiLimits: ["limits_changed", "AI limits"],
 	ai: ["ai_changed", "AI settings"],
 	face: ["face_changed", "Face thresholds"],

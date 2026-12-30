@@ -178,6 +178,9 @@ Omitting the key creates a separate contact on each request. See the [request sc
 | POST | `/api/cards/read-waiting` | write | Queue skipped readings and optionally retry failed ones. |
 | GET | `/api/cards/:id/candidates` | read | List possible cardholders and the evidence for each match. |
 | POST | `/api/cards/:id/preview` | read | Preview how confirmation would change a contact. |
+| POST | `/api/cards/:id/research` | owner | Queue public background research for a confirmed card (202). |
+| GET | `/api/cards/:id/research` | read | List stored versions, newest first. |
+| POST | `/api/cards/:id/research/:researchId/accept` | owner | Append selected findings and source URLs to the contact note. |
 | POST | `/api/cards/:id/confirm` | write | Confirm the card and link it to a new or existing contact. |
 | POST | `/api/cards/:id/detach` | write | Return a card to drafts. `removeAdded` can also remove a contact created solely from it. |
 | POST | `/api/cards/:id/archive` | write | Archive a card. |
@@ -192,7 +195,7 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - Optional `frontCropped` and `backCropped` files require `draft` and the corresponding original. The server normalizes these files, strips metadata and uses them for thumbnails, QR codes and face detection. The outline editor starts at the supplied corners or the full frame. Editing the outline, turning or replacing that side generates a fresh crop from the original.
 - Malformed JSON, unknown or duplicate parts, invalid draft fields or corners, and missing prerequisites give 400 `bad_request` naming the part. A back outline requires `back`.
 - A supplied draft creates an unassigned card with `status: "draft"`, `hasImportDraft: true`, `draftSource: "import"` and `extractionStatus: "not_requested"`. The app prepares the pictures locally and keeps the supplied fields. Processing continues to `ready`. Codes stay visible alongside the draft. Edits change the source to `owner`. Reset without `to` restores the supplied fields.
-- Nothing from that card goes to an AI provider until the signed-in owner calls this card’s `reprocess` route (tokens get 403 on the first request). Until then, picture changes and `read-waiting` skip AI reading. The first reading keeps the draft even with `replaceDraft: true`. Later picture changes can trigger another reading.
+- No AI reading of that card takes place until the signed-in owner calls this card’s `reprocess` route (tokens get 403 on the first request). Until then, picture changes and `read-waiting` skip AI reading. The first reading keeps the draft even with `replaceDraft: true`. Later picture changes can trigger another reading.
 - Use `DELETE /api/cards/:id/draft?to=reading` to replace the draft with the latest finished AI reading (`draftSource: "ai"`), or use PUT for individual edits. This works even while another reading waits or runs. Without a stored reading, even a card with QR data returns 409 `conflict` with `error.details.reason` set to `no_reading` and nothing changes. An empty, repeated or unknown `to` gives 400 `bad_request`.
 - Without `to`, DELETE restores the supplied fields if present, otherwise the reading, QR data or a blank draft. Both forms require an owner session and a draft card, cancel pending permission to replace the draft and return card details. Neither sends anything to a provider or incurs a charge.
 - Retrying with the same key returns the existing summary (200) without comparing images. A deleted capture returns 409 with reason `capture_deleted`.
@@ -218,6 +221,15 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - If adding a tag would leave more than 200 distinct tags, both `preview` and `confirm` return 409 `conflict` with `error.details` containing `reason: "tag_limit"`, `limit: 200` and `atLimit: 1`. The card stays unconfirmed. Both operations preserve all existing tags when the draft adds none, even above the limit.
 - `detach` takes `{removeAdded}` (boolean) and returns `personId` and `personRemoved`. Only confirmed cards can be detached (otherwise 409).
 - Archive, restore, draft reset and back removal need no body and return updated details. Deleting the card needs no body and returns 204.
+
+### Public background research
+
+- Research needs separate consent. The owner can GET `/api/settings/research` for `{enabled}` (default false) and PUT `{enabled, base: {enabled}}` with the original value in `base`. Both return the saved setting. The usual `base` rules apply, with `research_changed` on conflict. Turning it off blocks new requests and keeps stored versions.
+- POST `research` without a body returns `{jobId}`. An unconfirmed or unlinked card or an active job for this card gives 409 `conflict` with reason `research_needs_confirmed_card` or `research_running`. Missing AI settings, disabled consent (`research_off`) or Gemini or OpenAI-compatible settings (`research_unsupported`) give 409 `not_configured`. Monthly call and token limits apply to purpose `research` (429 `quota_exceeded`). All five routes refuse cross-site requests (403).
+- The worker checks consent, the destination and the contact details again before dispatch. Claude or OpenAI receives a fixed request for sourced public professional facts and possible namesakes. The only personal data is `query`, with bilingual `name`, `organization` and an array of current `titles` (each value has `local` and `latin`). The first linked role in saved order supplies organization and titles. Without a linked role those fields are empty.
+- GET returns `{items}`. Each version has `id`, `cardId`, increasing per-card `version`, `provider`, `model`, `createdAt`, `query` (null if blocked before dispatch), `status`, nullable `reason`, `findings` and `accepted` (null or accepted indexes). The server publishes a `card` event after saving. Status is `done`, `empty` when no sourced finding survives, or `failed` with the error code or reason, including `incomplete` for a pause or cutoff and `research_changed` for a changed query or destination. Each attempt leaves previous versions intact. Native backups include versions and consent. Deleting the card or erasing the person removes the research.
+- Each of up to 12 findings has `text` (at most 1,000 characters) and 1–5 `sources` with `url` (HTTPS, no credentials, at most 2,048 characters) and `title`. Claude citations must match returned search results. OpenAI citations must match the search sources when listed. The server removes citation markers and drops oversize facts and unsourced paragraphs.
+- POST `accept` with `{findings: [0, 2]}` (1–12 zero-based indexes). Only new selections are appended as one dated block in the saved language with source URLs. Success returns `{personId, accepted}` (200). Invalid indexes or exceeding the 20,000-character note limit (`research_note_full`) give 400. A missing version on that card gives 404. Unfinished or empty versions (`research_not_done`), a version made for another contact (`research_changed`; a contact merged into the card’s contact counts as the same contact), an unconfirmed card (`research_needs_confirmed_card`) or only previously accepted selections (`research_accepted`) give 409 `conflict`. Errors leave the note unchanged.
 
 ## Faces and photos
 
@@ -582,6 +594,8 @@ and copy its values for any fields you did not edit.
 | GET | `/api/settings/storage` | read | Check database and file locations, usage, free space and the upload limit. |
 | PUT | `/api/settings/preferences` | owner | Set the export and calendar language, default phone region and local number display. |
 | GET | `/api/settings/ai/usage` | read | Get monthly usage by purpose and model, limits and recent totals. |
+| GET | `/api/settings/research` | owner | Get separate consent for public background research. |
+| PUT | `/api/settings/research` | owner | Save research consent with its original value in `base`. |
 | PUT | `/api/settings/ai/limits` | owner | Set monthly call and token limits and the warning threshold. |
 | PUT | `/api/settings/ai` | owner | Save the AI provider, model, server URL and key settings. |
 | POST | `/api/settings/ai/models` | owner | Ask the AI provider for available model IDs. |
