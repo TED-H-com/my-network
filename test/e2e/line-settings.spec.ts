@@ -447,7 +447,8 @@ test("never configured opens after Google with only the channel form and no LINE
 	const links = await page
 		.locator('a[href^="/settings?section="]')
 		.evaluateAll((nodes) => nodes.map((n) => n.getAttribute("href")));
-	expect(links.slice(2, 4)).toEqual(["/settings?section=google", screen]);
+	const google = links.indexOf("/settings?section=google");
+	expect(links.slice(google, google + 2)).toEqual(["/settings?section=google", screen]);
 	await press(page, page.getByRole("link", { name: "LINE", exact: true }));
 	await expect(heading(page, "頻道設定")).toBeVisible();
 	await expect(panel(page).getByRole("switch", { checked: false })).toHaveCount(3);

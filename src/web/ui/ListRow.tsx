@@ -34,11 +34,13 @@ export function ListRow({
 			<span className="min-w-0 flex-1 text-left">
 				<span className="block truncate text-base font-medium text-ink-primary">{title}</span>
 				{subtitle !== undefined && (
-					<span className="mt-0.5 block truncate text-[13px] text-ink-secondary">{subtitle}</span>
+					<span className="mt-0.5 block truncate text-[0.8125rem] text-ink-secondary">
+						{subtitle}
+					</span>
 				)}
 			</span>
 			{trailing !== undefined && (
-				<span className="shrink-0 text-[13px] text-ink-secondary">{trailing}</span>
+				<span className="shrink-0 text-[0.8125rem] text-ink-secondary">{trailing}</span>
 			)}
 			{showChevron && (
 				<ChevronRight aria-hidden="true" className="size-4 shrink-0 text-ink-tertiary" />

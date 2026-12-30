@@ -44,7 +44,7 @@ export function Sheet({
 					onClose();
 				}
 			}}
-			className="fixed inset-0 z-50 flex items-end bg-slate-950/35 md:items-stretch md:justify-end"
+			className="fixed inset-0 z-50 flex items-end bg-scrim md:items-stretch md:justify-end"
 		>
 			<dialog
 				ref={panelRef}

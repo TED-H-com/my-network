@@ -289,7 +289,7 @@ function AccentField({ card }: { card: CardOptions }) {
 				error={!valid && t("people.hex")}
 				onValueChange={changeAccent}
 			/>
-			<div className="flex flex-wrap">
+			<div className="card-swatches flex flex-wrap rounded-xl">
 				{swatches.map((value) => (
 					<button
 						key={value}

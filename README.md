@@ -883,6 +883,8 @@ Compose 的金鑰請放在 Git 忽略的 `.env`。儲存的 AI 金鑰與 Google 
 
 ## 無障礙
 
+在「設定 → 外觀」中，你可以為每個瀏覽器選擇淺色、深色或跟隨系統的主題，並以瀏覽器預設的文字大小為基準，選擇標準、大或特大。
+
 網頁介面以 WCAG 2.2 AA 為目標。每次推送到 main 和每個 pull request 都會用 Playwright 在 Chromium 上檢查，涵蓋
 390 × 844 手機與 1440 × 900 桌機，以及繁體中文與英文介面（`test/e2e/a11y-*.spec.ts` 與 `test/e2e/a11y2-*.spec.ts`）：
 
