@@ -21,6 +21,11 @@ import {
 	testImage,
 	waitFor,
 } from "../../../../tools/mock-upstream/testkit.ts";
+import {
+	lineLinkCodeSchema,
+	lineUnlinkSchema,
+	lineWebhookStatusSchema,
+} from "../../../shared/line.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import * as transactions from "../../db/util.ts";
 import { restoreInstallationBackup, writeInstallationBackup } from "../../domain/backup.ts";
@@ -65,11 +70,17 @@ const cards = () => ctx().db.selectFrom("card").selectAll().execute();
 const replies = () => line().state.replies.flatMap((r) => r.messages.map((m) => m.text));
 const paths = () => mock().control.requests.map((r) => r.path);
 const now = () => ctx().now().toISOString();
-const status = async () => JSON.parse(await (await client.request(statusPath)).text());
+const status = async () => {
+	const body = JSON.parse(await (await client.request(statusPath)).text());
+	expect(lineWebhookStatusSchema.parse(body)).toEqual(body);
+	return body;
+};
 const issue = async () => {
 	const r = await client.request(codePath, { method: "POST" });
 	expect(r.status).toBe(200);
-	const { code, expiresAt } = JSON.parse(await r.text());
+	const body = JSON.parse(await r.text());
+	expect(lineLinkCodeSchema.parse(body)).toEqual(body);
+	const { code, expiresAt } = body;
 	expect(code).toMatch(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/);
 	expect(expiresAt).toBe(new Date(line().now + 600000).toISOString());
 	expect(JSON.stringify(ctx().lineWebhook)).not.toContain(code);
@@ -454,7 +465,10 @@ it("links just once with surrounding spaces, case and a middle hyphen and unlink
 	await issue();
 	const notices: string[] = [];
 	const stop = ctx().events.subscribe((e) => notices.push(e.type));
-	expect((await client.request(unlinkPath, { method: "DELETE" })).status).toBe(200);
+	const unlinked = await client.request(unlinkPath, { method: "DELETE" });
+	expect(unlinked.status).toBe(200);
+	const answer = JSON.parse(await unlinked.text());
+	expect(lineUnlinkSchema.parse(answer)).toEqual(answer);
 	stop();
 	expect(notices).toEqual(["system"]);
 	expect(await stored()).toEqual(before);

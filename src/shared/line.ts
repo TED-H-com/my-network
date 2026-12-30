@@ -75,3 +75,64 @@ export const liffPendingSchema = z.discriminatedUnion("pending", [
 	z.object({ pending: z.literal(true), name: z.string().optional(), tag: z.string() }),
 ]);
 export const liffLinkSchema = z.strictObject({ tag: z.uuid() });
+
+export const lineCheckSchema = z.object({
+	ok: z.literal(true),
+	bot: lineViewSchema.shape.bot.unwrap(),
+	webhookUrl: lineViewSchema.shape.webhookUrl,
+	liffEndpointUrl: lineViewSchema.shape.liffEndpointUrl,
+});
+export type LineCheck = z.infer<typeof lineCheckSchema>;
+
+export const lineLinkCodeSchema = z.object({
+	code: z.string().length(8),
+	expiresAt: z.iso.datetime(),
+});
+export type LineLinkCode = z.infer<typeof lineLinkCodeSchema>;
+
+export const lineOutcomes = [
+	"busy",
+	"oversize",
+	"unsigned",
+	"invalid",
+	"destination",
+	"verified",
+	"ignored",
+	"linked",
+	"prompt",
+	"file_too_large",
+	"full",
+	"queued",
+	"duplicate",
+	"disabled",
+	"created",
+	"capture_deleted",
+	"failed",
+	"reply_failed",
+	"unavailable",
+] as const;
+const outcome = z.enum(lineOutcomes);
+export const lineWebhookStatusSchema = z.object({
+	since: z.iso.datetime(),
+	lastSignedAt: z.iso.datetime().nullable(),
+	counts: z.partialRecord(outcome, z.int().nonnegative()),
+	lastOutcome: outcome.nullable(),
+	linkCodeWaiting: z.boolean(),
+	linkCodeExpiresAt: z.iso.datetime().nullable(),
+});
+export type LineWebhookStatus = z.infer<typeof lineWebhookStatusSchema>;
+
+export const richMenuRemoveSchema = z.object({ ...menuFields.shape });
+export type RichMenuRemove = z.infer<typeof richMenuRemoveSchema>;
+export const richMenuCreateSchema = z.object({
+	...menuFields.shape,
+	cleanupFailedId: z.string().nullable(),
+});
+export type RichMenuCreate = z.infer<typeof richMenuCreateSchema>;
+export const richMenuCheckSchema = z.object({
+	...menuFields.shape,
+	exists: z.boolean(),
+	linked: z.boolean(),
+});
+export type RichMenuCheck = z.infer<typeof richMenuCheckSchema>;
+export const lineUnlinkSchema = z.object({ ok: z.literal(true) });

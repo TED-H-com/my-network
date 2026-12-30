@@ -18,6 +18,11 @@ import {
 	lineChannel,
 	useMockUpstream as mockUpstream,
 } from "../../../../tools/mock-upstream/testkit.ts";
+import {
+	richMenuCheckSchema,
+	richMenuCreateSchema,
+	richMenuRemoveSchema,
+} from "../../../shared/line.ts";
 import { writeAuthSecret } from "../../auth/secrets-store.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { writeTransaction } from "../../db/util.ts";
@@ -106,6 +111,7 @@ it("sends exact browser and LIFF menus in both installation languages to the lin
 			const start = calls().length;
 			const { richMenuId: old } = await stored();
 			const result = await json(await create(target === "browser" ? {} : { target }));
+			expect(richMenuCreateSchema.parse(result)).toEqual(result);
 			const id = result.richMenuId;
 			const fields = {
 				richMenuId: id,
@@ -364,7 +370,9 @@ it("checks linked, displaced, missing and unconfigured menus without writing", a
 	expect(calls()).toEqual([]);
 	const { richMenuId: id } = await json(await create());
 	const original = await stored();
-	expect(await json(await check())).toMatchObject({ exists: true, linked: true, richMenuId: id });
+	const checked = await json(await check());
+	expect(richMenuCheckSchema.parse(checked)).toEqual(checked);
+	expect(checked).toMatchObject({ exists: true, linked: true, richMenuId: id });
 	state().userMenus.delete(owner);
 	expect(await json(await check())).toMatchObject({ exists: true, linked: false });
 	state().userMenus.set(owner, foreign);
@@ -387,7 +395,9 @@ it("unlinks only our own menu and clears all four fields, even if already gone",
 			state().userMenus.delete(owner);
 		}
 		const start = calls().length;
-		expect(await json(await remove())).toEqual(empty);
+		const removed = await json(await remove());
+		expect(richMenuRemoveSchema.parse(removed)).toEqual(removed);
+		expect(removed).toEqual(empty);
 		expect(await stored()).toEqual(before);
 		expect(calls().slice(start)).toEqual([
 			`GET ${userPath}`,

@@ -39,6 +39,7 @@ for (const language of LANGUAGES) {
 			"/review",
 			"/settings",
 			"/export?import=wallet",
+			"/settings?section=line",
 		]) {
 			await page.goto(path);
 			await settle(page);
@@ -46,7 +47,8 @@ for (const language of LANGUAGES) {
 			expect(found.lang).toBe(en ? "en" : "zh-Hant-TW");
 			const h1 = found.headings.find((heading) => heading.level === 1)?.name ?? "";
 			expect(found.title).toContain(h1);
-			titles.set(path, found.title);
+			if (path === "/settings?section=line") expect(found.title).toBe(titles.get("/settings"));
+			else titles.set(path, found.title);
 		}
 		expect(new Set(titles.values()).size).toBe(titles.size);
 	});

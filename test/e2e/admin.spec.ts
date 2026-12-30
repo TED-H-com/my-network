@@ -75,6 +75,7 @@ test("AI uses the configured mock and displays latency, device, face models and 
 	await button(page, "測試連線").click();
 	await expect(page.getByText(/Gemini · mock-gemini-large · 延遲 \d+ ms/)).toBeVisible();
 	await check(page);
+	await settings(page, "LINE");
 	await settings(page, "登入裝置");
 	await expect(page.getByText("這部裝置", { exact: true })).toBeVisible();
 	await settings(page, "人臉辨識");

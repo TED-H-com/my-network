@@ -6,6 +6,7 @@ import {
 	KeyRound,
 	Languages,
 	LogOut,
+	MessageCircle,
 	Monitor,
 	ScanFace,
 	ShieldCheck,
@@ -61,6 +62,7 @@ import {
 } from "./common.tsx";
 import { FaceCalibrationPanel } from "./FaceCalibration.tsx";
 import { Google } from "./Google.tsx";
+import { Line } from "./Line.tsx";
 import {
 	aiBase,
 	aiDraft,
@@ -787,6 +789,7 @@ const sections = [
 	["regionTitle", Languages, Region],
 	["ai", Sparkles, AI],
 	["google", ContactRound, Google],
+	["line", MessageCircle, Line],
 	["face", ScanFace, Face],
 	["tokens", KeyRound, Tokens],
 	["devices", Monitor, Devices],

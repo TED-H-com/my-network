@@ -1,4 +1,5 @@
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
+import type { lineOutcomes } from "../../shared/line.ts";
 import type { Db } from "../db/schema.ts";
 import { writeTransaction } from "../db/util.ts";
 
@@ -26,26 +27,7 @@ interface Pending {
 	attempts: Set<string>;
 }
 
-type Outcome =
-	| "busy"
-	| "oversize"
-	| "unsigned"
-	| "invalid"
-	| "destination"
-	| "verified"
-	| "ignored"
-	| "linked"
-	| "prompt"
-	| "file_too_large"
-	| "full"
-	| "queued"
-	| "duplicate"
-	| "disabled"
-	| "created"
-	| "capture_deleted"
-	| "failed"
-	| "reply_failed"
-	| "unavailable";
+type Outcome = (typeof lineOutcomes)[number];
 
 // A private copy for one writer. Event IDs are digested and the twentieth
 // distinct wrong event discards the entire set. Retain just the last link.

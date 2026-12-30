@@ -36,8 +36,15 @@ const PAGES: Record<Language, string[]> = {
 		"/people/new",
 		"/organizations",
 		"/settings?section=calendar",
+		"/settings?section=line",
 	],
-	"zh-TW": ["/export", "/export?import=wallet", "/people/new", "/organizations"],
+	"zh-TW": [
+		"/export",
+		"/export?import=wallet",
+		"/people/new",
+		"/organizations",
+		"/settings?section=line",
+	],
 };
 
 for (const language of ["en", "zh-TW"] as const) {
@@ -79,6 +86,7 @@ test("screens reflow at 320 CSS px without sideways scrolling", async ({
 		"/capture",
 		"/review",
 		"/settings",
+		"/settings?section=line",
 		"/export",
 		"/export?import=wallet",
 		"/print",

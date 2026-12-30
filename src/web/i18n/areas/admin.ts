@@ -2,6 +2,7 @@ import { receiveMessages } from "../../../shared/google.ts";
 import type { WidenStrings } from "../types.ts";
 export const adminZh = {
 	google: "Google 聯絡人",
+	line: "LINE",
 	googlePrivacy:
 		"只會傳送所選聯絡人的 Google CSV 欄位，包含備註、後續聯絡資訊和所有標籤。接收已連結聯絡人的變更後，會先請你在「待確認」決定如何處理。封存或刪除後停止傳送，不會刪除 Google 聯絡人。",
 	googlePublic: "請設定 MYNETWORK_PUBLIC_URL，讓 Google 授權後能回到這個網站。",
@@ -460,6 +461,7 @@ export const adminZh = {
 } as const;
 export const adminEn = {
 	google: "Google Contacts",
+	line: "LINE",
 	googlePrivacy:
 		"Sends the Google CSV fields of selected contacts, including notes, follow-ups and all labels. Changes received for linked contacts wait in Review for your decision. Archiving or deleting here stops future sends. The Google contact stays in place.",
 	googlePublic: "Set MYNETWORK_PUBLIC_URL so Google can return to this site after authorization.",

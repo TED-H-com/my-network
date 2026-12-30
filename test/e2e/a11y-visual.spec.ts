@@ -129,9 +129,27 @@ test("selected segments stay distinct in Settings, the sidebar, cards and print 
 }, info) => {
 	const card = await draftCard(installation);
 	const desktop = info.project.name === "desktop";
+	// Stored credentials show the menu target switch even when LINE is off.
+	const saved = await installation.api.put("/api/settings/line", {
+		data: {
+			base: { version: null },
+			enabled: false,
+			channelId: "123",
+			channelSecret: "test-channel-secret",
+			webhook: { enabled: false },
+			liff: { enabled: false, loginChannelId: "", liffId: "" },
+		},
+	});
+	expect(saved.status()).toBe(200);
 	for (const language of LANGUAGES) {
 		await setUiLanguage(page, language);
-		for (const path of ["/settings?section=regionTitle", "/cards", "/print", `/cards/${card}`]) {
+		for (const path of [
+			"/settings?section=regionTitle",
+			"/settings?section=line",
+			"/cards",
+			"/print",
+			`/cards/${card}`,
+		]) {
 			await page.goto(path);
 			await settle(page);
 			await expect(page.locator("html")).toHaveAttribute(
