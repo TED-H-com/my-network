@@ -127,7 +127,10 @@ function Introducer({ value, onChange, introducer, onPick, holderId = null }: In
 						onChange({
 							...value,
 							introducerPersonId: person.id,
-							introducerText: value.introducerText || personLabel(person, t("cards.unnamed")),
+							// Text of only spaces counts as empty: the server would save it as no text.
+							introducerText: value.introducerText.trim()
+								? value.introducerText
+								: personLabel(person, t("cards.unnamed")),
 						});
 					}}
 				/>
