@@ -40,7 +40,9 @@ export function useSettingEditor<
 	const queryKey = section === "options" ? queryKeys.googleStatus : generalSettingsKey;
 	const conflict = (error: Error | null) => settingConflict(error, reason, schema);
 	function change(patch: Partial<Fields>, pin?: (keyof Fields)[]) {
-		setDraft((current) => editSettings(current, fields, patch, pin));
+		const next = editSettings(draft, fields, patch, pin);
+		if (Object.keys(next).length === 0) reset();
+		else setDraft(next);
 	}
 	function reset() {
 		setDraft({});

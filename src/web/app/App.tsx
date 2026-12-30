@@ -140,7 +140,8 @@ function RoutedViewport() {
 
 	const routesSwitch = (
 		<ErrorBoundary resetKey={location}>
-			<Suspense fallback={<PageLoadingFallback />}>
+			{/* Drop the previous screen even if Back interrupts the next route's lazy load. */}
+			<Suspense key={currentDestination?.path} fallback={<PageLoadingFallback />}>
 				<Switch>
 					{DevGalleryPage !== null && (
 						<Route path="/__gallery">
