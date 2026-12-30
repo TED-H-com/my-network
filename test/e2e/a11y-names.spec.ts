@@ -31,7 +31,15 @@ for (const language of LANGUAGES) {
 		await addPerson(api, person({ local: "測試標題甲", latin: "Test Title" }));
 		await setUiLanguage(page, language);
 		const titles = new Map<string, string>();
-		for (const path of ["/", "/people", "/capture", "/cards", "/review", "/settings"]) {
+		for (const path of [
+			"/",
+			"/people",
+			"/capture",
+			"/cards",
+			"/review",
+			"/settings",
+			"/export?import=wallet",
+		]) {
 			await page.goto(path);
 			await settle(page);
 			const found = await structure(page);
@@ -99,7 +107,15 @@ test("empty states do not skip from the page h1 to an h3", async ({
 	installation: _installation,
 }) => {
 	const skipped: string[] = [];
-	for (const path of ["/review", "/people", "/organizations", "/tags", "/me", "/no-such-page"]) {
+	for (const path of [
+		"/review",
+		"/people",
+		"/organizations",
+		"/tags",
+		"/me",
+		"/export?import=wallet",
+		"/no-such-page",
+	]) {
 		await page.goto(path);
 		await settle(page);
 		for (const problem of (await structure(page)).problems)

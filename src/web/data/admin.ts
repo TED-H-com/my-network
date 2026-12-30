@@ -200,7 +200,7 @@ export interface Upload {
 	signal: AbortSignal;
 	progress: (percent: number) => void;
 }
-function upload(
+export function upload(
 	{ file, signal, progress }: Upload,
 	path: string,
 	field: string,

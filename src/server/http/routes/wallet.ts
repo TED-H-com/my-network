@@ -62,6 +62,15 @@ async function upload(ctx: AppContext, request: Request, choices: Choices, signa
 }
 
 type Upload = Awaited<ReturnType<typeof upload>>;
+async function previewResponse(
+	ctx: AppContext,
+	c: Context<AppEnv>,
+	{ token, digest, report }: Upload,
+) {
+	const page = await walletPage(ctx.db, report);
+	return c.json({ token, digest, ...report, ...page });
+}
+
 function staging(ctx: AppContext) {
 	const shutdown = new AbortController();
 	const ready = cleanup(ctx.config.dataDir);
@@ -96,22 +105,25 @@ function staging(ctx: AppContext) {
 		await discard();
 		await Promise.allSettled(closing);
 	});
-	function get(c: Context<AppEnv>) {
+	function current() {
 		if (held && !running && ctx.now().getTime() >= expires) void discard();
-		if (!held || held.token !== c.req.param("token") || held.digest !== c.req.query("digest"))
+		return held;
+	}
+	function get(c: Context<AppEnv>) {
+		const file = current();
+		if (!file || file.token !== c.req.param("token") || file.digest !== c.req.query("digest"))
 			throw new AppError("not_found", "Preview not found or expired", {
 				details: { reason: "wallet_missing" },
 			});
 		touch();
-		return held;
+		return file;
 	}
 	async function replace(c: Context<AppEnv>, choices: Choices, signal: AbortSignal) {
 		await ready;
 		const next = await upload(ctx, c.req.raw, choices, signal);
 		let response: Response;
 		try {
-			const page = await walletPage(ctx.db, next.report);
-			response = c.json({ token: next.token, digest: next.digest, ...next.report, ...page });
+			response = await previewResponse(ctx, c, next);
 			checkCancelled(signal);
 		} catch (error) {
 			await next.dispose();
@@ -133,6 +145,12 @@ function staging(ctx: AppContext) {
 	}
 	return {
 		get,
+		preview(c: Context<AppEnv>) {
+			const file = current();
+			if (!file) return c.json(null);
+			touch();
+			return previewResponse(ctx, c, file);
+		},
 		start(c: Context<AppEnv>, input: unknown) {
 			const file = get(c);
 			requireIdle();
@@ -233,6 +251,7 @@ const stores = new WeakMap<AppContext, ReturnType<typeof staging>>();
 export function registerWalletRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	const store = stores.get(ctx) ?? staging(ctx);
 	stores.set(ctx, store);
+	app.get("/api/import/wallet/preview", rejectCrossSite, store.preview);
 	app.post("/api/import/wallet/preview", async (c) => {
 		allowSilentWork(c);
 		const query = parameter(

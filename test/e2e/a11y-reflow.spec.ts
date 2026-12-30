@@ -30,8 +30,14 @@ async function expectCenterHit(control: Locator) {
  */
 
 const PAGES: Record<Language, string[]> = {
-	en: ["/export", "/people/new", "/organizations", "/settings?section=calendar"],
-	"zh-TW": ["/export", "/people/new", "/organizations"],
+	en: [
+		"/export",
+		"/export?import=wallet",
+		"/people/new",
+		"/organizations",
+		"/settings?section=calendar",
+	],
+	"zh-TW": ["/export", "/export?import=wallet", "/people/new", "/organizations"],
 };
 
 for (const language of ["en", "zh-TW"] as const) {
@@ -67,7 +73,16 @@ test("screens reflow at 320 CSS px without sideways scrolling", async ({
 	test.skip(info.project.name !== "phone", "Reflow is measured at 320 CSS px");
 	await page.setViewportSize({ width: 320, height: 640 });
 	const wide: string[] = [];
-	for (const path of ["/", "/people", "/capture", "/review", "/settings", "/export", "/print"]) {
+	for (const path of [
+		"/",
+		"/people",
+		"/capture",
+		"/review",
+		"/settings",
+		"/export",
+		"/export?import=wallet",
+		"/print",
+	]) {
 		await page.goto(path);
 		await settle(page);
 		const result = await measure(page, "overflow");
@@ -210,6 +225,7 @@ test("phone headings and organization names keep their text at 320 px with WCAG 
 	for (const [path, title] of [
 		[`/people/${entry.id}`, "Contact details"],
 		["/export", "Export & backup"],
+		["/export?import=wallet", "Export & backup"],
 		["/missing-page", "Page not found"],
 	] as const) {
 		await page.goto(path);

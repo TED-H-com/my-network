@@ -449,14 +449,12 @@ name can still match when the supplied name and kind identify a single destinati
 If a manually selected organization is deleted before import, only that contact fails.
 Check the report even when the contact was saved. Its photo can fail separately.
 
-The ZIP and JSON backup format comes from 名片快手 (Business Card Wallet).
-[Preview and import through the API](docs/api.md#名片快手-backup-preview) or run
-`mynetwork import-wallet backup.zip` to preview and add `--apply` to import. A photo with usable fields
-and no match becomes a card and a new contact. Possible matches and photos without identifying details
-wait in **Cards** with their fields for you to confirm. Previously imported cards stay untouched.
-Records without photos use ordinary contact matching and possible matches wait for your decision.
-Nothing goes to an AI provider. The CLI queues picture preparation. A running server using the same storage
-checks the queue every two seconds and takes the job when free. Otherwise it waits for the next server startup.
+In **Export & backup → Import a 名片快手 backup**, preview the ZIP or JSON file first and decide what to do with each record without sending anything to an AI service.
+By default, a photo with identifying details and no match creates a card and a contact, while other new cards wait in **Cards** for confirmation.
+Previously imported cards stay untouched, and possible matches without photos wait for your decision.
+You can also [preview and import through the API](docs/api.md#名片快手-backup-preview) or run `mynetwork import-wallet backup.zip` to preview and add `--apply` to import.
+The CLI queues picture preparation for a server using the same storage to process when free or at its next startup.
+[名片快手 (Business Card Wallet)](https://github.com/mfhsieh/business-card-wallet) is an independent project by another author. My Network reads the backup files it exports and contains none of its code.
 
 Facts about phone import behavior that the exports rely on, with sources: Android's vCard parser
 ([AOSP `com.android.vcard`](https://android.googlesource.com/platform/frameworks/opt/vcard)) keeps only digits,

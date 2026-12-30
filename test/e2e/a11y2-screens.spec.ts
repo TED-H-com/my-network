@@ -572,6 +572,21 @@ for (const lang of LANGUAGES) {
 			await expect(button(usage, en ? "Apply limits" : "套用額度")).toBeEnabled();
 		});
 
+		test("Wallet file selection and review", async ({ page, installation: _installation }) => {
+			await page.goto("/export?import=wallet");
+			const action = button(page, en ? "Preview" : "預覽");
+			await expect(action).toBeDisabled();
+			await survey(page, "wallet-file");
+			await page.locator("main input[type=file]").setInputFiles({
+				name: "wallet.json",
+				mimeType: "application/json",
+				buffer: Buffer.from(JSON.stringify([{ fn: "Paper Fiction" }])),
+			});
+			await action.focus();
+			await page.keyboard.press("Enter");
+			await expect(page.getByRole("article")).toBeVisible();
+			await survey(page, "wallet-review");
+		});
 		const preview = en ? "Preview import" : "預覽匯入";
 		const apply = en ? "Apply import" : "確認匯入";
 		const report = en ? "Import report" : "匯入結果";

@@ -1,11 +1,11 @@
 import { setImmediate } from "node:timers/promises";
 import { z } from "zod";
-import { IMPORT_ORGANIZATION_LIMIT, type ServerEvent } from "../../../shared/api.ts";
+import type { ServerEvent } from "../../../shared/api.ts";
 import { matchKey } from "../../../shared/bilingual.ts";
 import { emptyRelationship } from "../../../shared/confirm.ts";
-import { entityId } from "../../../shared/entity-id.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
+import { decisionSchema, type WalletDecision } from "../../../shared/wallet.ts";
 import type { AppContext } from "../../context.ts";
 import type { Queryable } from "../../db/schema.ts";
 import { readTransaction, writeTransaction } from "../../db/util.ts";
@@ -23,16 +23,6 @@ const requestSchema = z.strictObject({
 	rest: z.enum(["skip", "suggested"]),
 	decisions: z.array(z.unknown()),
 });
-const position = z.int().positive();
-const organizationIds = z.array(entityId.nullable()).max(IMPORT_ORGANIZATION_LIMIT).optional();
-const decisionSchema = z.discriminatedUnion("action", [
-	z.strictObject({ position, action: z.literal("skip") }),
-	z.strictObject({ position, action: z.literal("draft") }),
-	z.strictObject({ position, action: z.literal("new"), organizationIds }),
-	z.strictObject({ position, action: z.literal("merge"), personId: entityId, organizationIds }),
-]);
-type Decision = z.infer<typeof decisionSchema>;
-
 export function checkWalletRequest(file: WalletSource, input: unknown) {
 	if (file.requiresNoteChoice)
 		throw new AppError("conflict", "Choose how to handle long notes before importing", {
@@ -47,7 +37,7 @@ export function checkWalletRequest(file: WalletSource, input: unknown) {
 			limit: WALLET.cards,
 			size: decisions.length,
 		});
-	const checked = new Map<number, Decision>();
+	const checked = new Map<number, WalletDecision>();
 	for (const raw of decisions) {
 		const parsed = decisionSchema.safeParse(raw);
 		if (!parsed.success) {
