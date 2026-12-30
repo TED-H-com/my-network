@@ -164,16 +164,17 @@ Omitting the key creates a separate contact on each request. See the [request sc
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| POST | `/api/cards` | write | Upload `front` and optional `back`, `portrait` and `relationship` as multipart form data. |
+| POST | `/api/cards` | write | Upload `front` as multipart form data. You can include a complete `draft` and prepared pictures. |
 | GET | `/api/cards` | read | Page through cards by status or contact. |
+| GET | `/api/cards/:id/neighbours` | read | Get the previous and next card IDs in the filtered list. |
 | GET | `/api/cards/:id` | read | Get images, draft, extraction, codes, photos and possible matches. |
 | PUT | `/api/cards/:id/draft` | write | Save the working draft. |
-| DELETE | `/api/cards/:id/draft` | owner | Reset edits to the AI reading, QR data or a blank draft. |
+| DELETE | `/api/cards/:id/draft` | owner | Restore imported fields, the AI reading, QR data or a blank draft, in that order. `?to=reading` uses only the stored AI reading (409 `no_reading` if absent). Neither sends data to a provider. |
 | PUT | `/api/cards/:id/relationship` | write | Save when and how you received the card. |
 | PUT | `/api/cards/:id/sides/:side` | owner | Add or replace a front or back image using the multipart `image` field. |
 | DELETE | `/api/cards/:id/sides/back` | owner | Remove the back image. |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | Adjust the crop and rotation of one side. |
-| POST | `/api/cards/:id/reprocess` | write | Queue another processing pass. Only the owner’s session may set `replaceDraft: true` to discard edits. Write tokens must omit it or set it to `false`. |
+| POST | `/api/cards/:id/reprocess` | write | Request a reading. The first read of a card with supplied fields and any request with `replaceDraft: true` require an owner session. |
 | POST | `/api/cards/read-waiting` | write | Queue skipped readings and optionally retry failed ones. |
 | GET | `/api/cards/:id/candidates` | read | List possible cardholders and the evidence for each match. |
 | POST | `/api/cards/:id/preview` | read | Preview how confirmation would change a contact. |
@@ -186,8 +187,17 @@ Omitting the key creates a separate contact on each request. See the [request sc
 **Requests**
 
 - Capture uses multipart `front`, `back?`, `portrait?` (nonempty files), `relationship?` (JSON string) and `clientKey?` (trimmed, 8–100 characters). A new card returns its summary with 201.
+- To supply fields, add a `draft` JSON string containing the complete draft described below. Without it the usual automatic reading applies. The server checks [editor limits](../README.en.md#where-your-data-lives) and rejects oversized values without shortening them.
+- With `draft`, you can add a `corners` JSON string with `front`, `back` or both. Each side takes four `{x,y}` points in any order. Use fractions from 0 to 1 of the upright original after EXIF orientation, measured from the top left. The outline must be convex and cover at least 400 square pixels after normalization.
+- Optional `frontCropped` and `backCropped` files require `draft` and the corresponding original. The server normalizes these files, strips metadata and uses them for thumbnails, QR codes and face detection. The outline editor starts at the supplied corners or the full frame. Editing the outline, turning or replacing that side generates a fresh crop from the original.
+- Malformed JSON, unknown or duplicate parts, invalid draft fields or corners, and missing prerequisites give 400 `bad_request` naming the part. A back outline requires `back`.
+- A supplied draft creates an unassigned card with `status: "draft"`, `hasImportDraft: true`, `draftSource: "import"` and `extractionStatus: "not_requested"`. The app prepares the pictures locally and keeps the supplied fields. Processing continues to `ready`. Codes stay visible alongside the draft. Edits change the source to `owner`. Reset without `to` restores the supplied fields.
+- Nothing from that card goes to an AI provider until the signed-in owner calls this card’s `reprocess` route (tokens get 403 on the first request). Until then, picture changes and `read-waiting` skip AI reading. The first reading keeps the draft even with `replaceDraft: true`. Later picture changes can trigger another reading.
+- Use `DELETE /api/cards/:id/draft?to=reading` to replace the draft with the latest finished AI reading (`draftSource: "ai"`), or use PUT for individual edits. This works even while another reading waits or runs. Without a stored reading, even a card with QR data returns 409 `conflict` with `error.details.reason` set to `no_reading` and nothing changes. An empty, repeated or unknown `to` gives 400 `bad_request`.
+- Without `to`, DELETE restores the supplied fields if present, otherwise the reading, QR data or a blank draft. Both forms require an owner session and a draft card, cancel pending permission to replace the draft and return card details. Neither sends anything to a provider or incurs a charge.
 - Retrying with the same key returns the existing summary (200) without comparing images. A deleted capture returns 409 with reason `capture_deleted`.
 - List by `personId?` and `status?` (default `active` for all unarchived cards, or `draft`, `confirmed`, `archived`). Candidates come in `items`.
+- `neighbours` uses the same `status` and `personId` filters without pagination. In descending ID order (newest first), `{previous, next}` gives the closest matching ID on each side, or `null` on a side with no match. The current card can fall outside the filter. An unknown or permanently deleted card gives 404 `not_found`.
 - PUT `draft` takes `{draft, base?}`. A [draft](../src/shared/extraction.ts) contains `person:{name,reading,nickname}`, `identities`, `sharedContacts`, `tags`, `uncertain` and `otherText`.
 - Draft roles need `organization`, `organizationKind`, `department`, `titles`, `contacts`, `isPrimary`, and nullable `identityId`, `organizationId` and `historyDecision`.
 - PUT `relationship` takes these fields at the top level plus `base?`. Send `receivedDate` (YYYY-MM-DD or null), `occasion` (up to 500 characters), `introducerText` (200), `introducerPersonId` (ID or null) and `note` (4,000).
@@ -195,7 +205,11 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - Use `front` or `back` for `:side`. PUT a nonempty multipart `image`. Restore archived cards before side changes. Before deleting the back, unlink confirmed faces on that side to avoid 409.
 - `adjust` takes clockwise `rotation` (0, 90, 180 or 270 degrees) and `quad` (null keeps the outline).
 - For a new `quad`, send four `{x,y}` points in stored image pixels. The server sorts clockwise from top left and requires a convex outline of at least 400 square pixels.
-- Only cards in draft status allow draft edits, resets, reprocessing or confirmation (otherwise 409). `reprocess` takes `{}` or `{replaceDraft?}` (default `false`, owner only for `true`) and returns card details.
+- Only cards in draft status allow draft edits, resets, reprocessing or confirmation (otherwise 409). For ordinary captures, `reprocess` takes `{}` or `{replaceDraft?}` (default `false`, owner only for `true`) and returns card details.
+- A confirmed read goes only to the destination named in the dialog. For cards created with fields, every `POST /api/cards/:id/reprocess` needs `destination: {provider, baseUrl}` from the displayed AI settings. Use `null` for the default URL. A custom HTTP(S) URL can have up to 2,048 characters and must exclude credentials, query and fragment. Omit the key and model. A missing or changed destination gives 409 `conflict` with `error.details.reason` set to `destination_changed`. Check the refreshed settings and confirm again. A change detected before dispatch returns the card to `not_requested`, including for automatic rereads.
+- With `replaceDraft: true`, also send the complete draft you saw as `base`. A missing or stale base gives 409 `draft_changed`. Reload the card before deciding again. The first read keeps the fields. A later read can replace an owner edit only while that version is still current. A save or reset while the read is pending protects the newer draft. Reset returns 409 if the card has already been archived.
+- Creating, saving or confirming a draft allows 4 MiB (4,194,304 bytes) of compact UTF-8 JSON. Text limits count UTF-16 code units. Each script of a name, organization, department or title allows 500, reading and nickname 200 each, contact label 100, each contact value 2,000 and extension 20. Allow up to 100 roles, 50 titles and 100 contacts per role, 100 shared contacts, 200 nonblank tags of 60 each, 100 other printed lines (`otherText`) of 4,000 each and 100 uncertainties (`uncertain`) with a 200-unit path and 4,000-unit reason. Linked role and organization IDs are UUIDv7 or null. Oversize drafts return 400 `bad_request` naming the field. Older drafts still open and can serve as `base` when you shorten them.
+- With a supplied draft, an unknown key inside `relationship` gives 400 naming the part and the key. On leaving a supplied crop, a confirmed face stays on its saved thumbnail unless a strong same-model embedding match identifies it in the new picture.
 - `read-waiting` takes `{includeFailed}` (boolean) and returns `queued` (200).
 - [Preview](../src/shared/confirm.ts) takes `{draft, personId, isSelf, autoLink}`. Set `autoLink` to `true` to match roles by organization. Review the proposed `edit`, `changes` and `questions`.
 - `confirm` takes the preview’s `draft`, `personId` and `baseUpdatedAt`, plus `isSelf`, `relationship` and `faceIds` (up to 50 from this card).
@@ -361,6 +375,7 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 
 - Both requests take a nonempty multipart `file` and optional `encoding` (`utf-8`, `big5`, `gb18030`, `shift_jis`, `euc-kr`, `utf-16le`, `utf-16be`). Preview returns 413 for more than 20,000 contacts.
 - Without an override the server checks the byte order mark, then tries UTF-8 and falls back to Big5. Preview returns `encoding`, `format`, `unmappedColumns`, `contacts` and `fileSha256`.
+- Each contact’s `summary.tags` lists the tag names in the order of the source and each entry in `summary.roles` includes a bilingual `department` with `local` and `latin` fields. A Google preview saved by an earlier version can lack both.
 - Apply with the original `fileSha256` and the same file and encoding. A mismatch returns 409 even above 20,000 contacts. The upload size limit still applies. Send `decisions` as a JSON string containing an array of up to 20,000 decisions.
 - Each decision needs a unique positive integer `position` and `action` (`skip`, `new` or `merge`). Omitted positions are skipped. Merge requires `personId`.
 - `new` and `merge` also accept `organizationIds?` in preview role order (up to 100 IDs, use `null` to match by name). Read `created`, `merged`, `skipped`, `failed` and optional `notices` in the report.
@@ -478,7 +493,7 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 Send all new field values at the top level alongside `base`, which holds the original values shown to the owner.
 Copy the fields below from `GET /api/settings`, or `GET /api/google/status` for Google options.
 
-- For `PUT /api/settings/preferences`, copy `preferences` (`language` and `defaultRegion`) into `base`. A conflict reports `preferences_changed`.
+- For `PUT /api/settings/preferences`, copy `preferences` (`language`, `defaultRegion`, `showLocalNumbers`) into `base`. A conflict reports `preferences_changed`.
 - For `PUT /api/settings/ai`, copy only `provider`, `model` and `baseUrl` from `ai` into `base`. A conflict reports `ai_changed`.
 - For `PUT /api/settings/face`, copy `face` (`suggestThreshold` and `strongThreshold`) into `base`, including when applying a suggestion. A conflict reports `face_changed`.
 - For `PUT /api/google/options`, copy `options` into `base`. Include `tagIds` (`null` for all active contacts or a nonempty list of tag IDs) and `daily`. A conflict reports `google_options_changed`.
@@ -515,14 +530,17 @@ and copy its values for any fields you did not edit.
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| GET | `/api/settings` | read | Get preferences, AI configuration, model choices and face recognition settings and status. |
+| GET | `/api/settings` | read | Get preferences, LINE and AI configuration, model choices and face recognition settings and status. |
 | GET | `/api/settings/storage` | read | Check database and file locations, usage, free space and the upload limit. |
-| PUT | `/api/settings/preferences` | owner | Set the export and calendar language and default phone region. |
+| PUT | `/api/settings/preferences` | owner | Set the export and calendar language, default phone region and local number display. |
 | GET | `/api/settings/ai/usage` | read | Get monthly usage by purpose and model, limits and recent totals. |
 | PUT | `/api/settings/ai/limits` | owner | Set monthly call and token limits and the warning threshold. |
 | PUT | `/api/settings/ai` | owner | Save the AI provider, model, server URL and key settings. |
 | POST | `/api/settings/ai/models` | owner | Ask the AI provider for available model IDs. |
 | POST | `/api/settings/ai/check` | owner | Test the AI connection and report latency. |
+| PUT | `/api/settings/line` | owner | Save LINE channel settings and switches and return the redacted view. |
+| POST | `/api/settings/line/check` | owner | Check the saved channel with LINE and store the bot profile. |
+| DELETE | `/api/settings/line` | owner | Disconnect locally, turn off all switches and return the updated view. |
 | PUT | `/api/settings/face` | owner | Set the similarity thresholds for suggestions and review questions. |
 | GET | `/api/settings/face-models` | read | Get model status, download progress and counts of confirmed faces. |
 | GET | `/api/settings/face-models/unmatched` | owner | List confirmed faces missing after a rescan and their crop references. |
@@ -533,7 +551,7 @@ and copy its values for any fields you did not edit.
 
 **Requests**
 
-- Preferences require `language` (`zh-TW` or `en`) and `defaultRegion` (supported two-letter country code). Face settings require `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`. Both PUTs require `base`.
+- Preferences require `language` (`zh-TW` or `en`) and `defaultRegion` (supported two-letter country code). The boolean `showLocalNumbers` controls local display of valid international numbers from that region. It defaults to `false` when omitted from stored preferences, the request or its `base`. Face settings require `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`. Both PUTs require `base`.
 - GET `ai/usage` accepts only `month?` (`YYYY-MM`, default current month). `months` covers the 12 months ending then. PUT `ai/limits` takes `monthlyCalls`, `monthlyTokens`, `warningPercent` and `base`.
 - PUT `ai` requires `provider` (gemini, anthropic, openai, openai-compatible or null), `model` (trimmed, up to 200 characters), `baseUrl` (HTTP or HTTPS URL, empty string or null), `apiKey` (up to 500 characters or null) and `base`.
 - Exclude `apiKey`, `hasApiKey` and `fromEnvironment` from `base`. The comparison cannot detect a key-only change. Key reuse ignores scheme and host case and trailing slashes, but preserves path case.
@@ -542,6 +560,27 @@ and copy its values for any fields you did not edit.
 - For unsaved settings, `apiKey: null` needs the same stored provider and server (otherwise 400). Environment settings take precedence and block AI connection edits with 409.
 - POST `face-models/install` or `face-models/calibration` without a body (202). Install returns model status. Calibration returns a job. Poll or cancel by `id` to get `status`, `progress` and nullable `report`.
 - Installation in `off` mode and calibration without a ready model return 409 `not_configured`.
+
+### LINE settings and CLI
+
+LINE starts off. `GET /api/settings` includes `line` for sessions and either token scope. It shows the switches and IDs below,
+`version`, `hasSecret`, a `linked` flag inside each of `webhook` and `liff`, `richMenuId` and the last checked
+`bot` (`basicId`, `displayName`, or a null profile). It omits secrets and user IDs.
+`webhookUrl` and `liffEndpointUrl` append `/api/line/webhook` and `/line` to `MYNETWORK_PUBLIC_URL`.
+Both are null with `urlReason` set to `public_url_unset` or `https_required` unless you configure a public HTTPS base without
+credentials, query or fragment. These URLs are for future setup. No public receiver or LIFF page is available yet.
+
+PUT accepts this complete shape, with a boolean for each switch.
+
+```json
+{"enabled":false,"channelId":"","channelSecret":null,"webhook":{"enabled":false},"liff":{"enabled":false,"loginChannelId":"","liffId":""},"base":{"version":null}}
+```
+
+- Both channel IDs accept 1–32 digits. A LIFF ID has 1–32 digits, a hyphen and eight ASCII letters or digits. Empty strings unset IDs. The trimmed secret accepts up to 1,024 characters. Use null to retain it or an empty string to clear it. Changing the channel drops any unreplaced secret, both links, profile and menu ID. Changing either LIFF field drops the login link.
+- The master switch needs at least one complete configuration. Webhook needs channel ID and secret (`line_credentials`). LIFF needs both login and LIFF IDs (`line_liff`). Missing prerequisites return 409 `not_configured`. Invalid fields give 400 `bad_request`.
+- For PUT and DELETE copy `line.version` into `base.version` (initially null). Explicit `base: null` overrides the comparison. A stale version gives 409 `conflict` with `line_changed` and the current view in `details.stored`. DELETE takes only `{base}` and clears the secret, links, bot and menu ID. Both return 200. Native backups carry encrypted credentials. Another installation or an unreadable secret causes a local disconnect on restore.
+- POST check takes no body. Only this explicit check contacts LINE, even during setup with the master switch off. It sends channel credentials to obtain an in-memory token and uses it to fetch the bot profile. Success returns 200 `{ok, bot, webhookUrl, liffEndpointUrl}`. Missing credentials give 409 `not_configured`. Concurrent replacement gives 409 `line_changed`. LINE failures give 502 `upstream_failed` (reason `auth`, `server` or `malformed`), 429 `rate_limited` or 504 `upstream_timeout`.
+- Use `mynetwork line status` for the local view and `mynetwork line check` for the same explicit check. Both accept `--json` and `--data-dir`. Tests use a local emulator only. `MYNETWORK_TEST_LINE_ORIGIN` accepts only `http://127.0.0.1:<digits>`. Real LINE service behavior has not been exercised.
 
 ## Events
 

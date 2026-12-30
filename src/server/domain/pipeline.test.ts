@@ -275,6 +275,32 @@ describe("the work on a captured card", () => {
 		expect(require.cache[opencv]).toBeUndefined();
 	});
 
+	it("keeps a failed tax check from the provider reading through confirmation and Review", async () => {
+		const running = await open();
+		mock().control.enqueue({ value: reading({ otherText: ["統一編號：０４５９-５２５３"] }) });
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		await running.idle();
+		const { draft, relationship } = await getCardDetail(ctx.db, card.id);
+		const mark = { path: "identities[0].contacts[1].value", reason: "@invalid_tax_id" };
+		const tax = { kind: "other", label: "統一編號", value: "04595253" };
+		expect(draft.uncertain).toEqual([mark]);
+		expect(draft.otherText).toEqual([]);
+		expect(draft.identities[0]?.contacts[1]).toMatchObject(tax);
+		const { personId } = await confirmCard(
+			ctx,
+			card.id,
+			{ draft, relationship, personId: null, baseUpdatedAt: null, isSelf: false, faceIds: [] },
+			"owner",
+		);
+		expect((await getPerson(ctx.db, personId)).identities[0]?.contacts).toContainEqual(
+			expect.objectContaining(tax),
+		);
+		expect(await questions()).toMatchObject([
+			{ kind: "field_uncertain", payload: { fields: [{ ...mark, value: tax.value }] } },
+		]);
+		expect(mock().control.requests).toHaveLength(1);
+	});
+
 	it("flattens the pictures, reads the code and the card, and leaves a draft to review", async () => {
 		const running = await open();
 		mock().control.enqueue({ value: reading() });

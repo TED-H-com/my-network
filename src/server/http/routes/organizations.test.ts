@@ -49,6 +49,7 @@ describe("organizations over HTTP", () => {
 		expect((await list(query)).items[0]?.name.local).toBe("A");
 		const { ctx } = runtime;
 		await writeSetting(ctx.db, ctx.now().toISOString(), "preferences", {
+			showLocalNumbers: false,
 			language: "en",
 			defaultRegion: "US",
 		});

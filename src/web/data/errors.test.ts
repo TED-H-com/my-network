@@ -131,3 +131,19 @@ it("gives every code its own text, never another code's or the generic one", () 
 		expect(texts.size).toBe(Object.keys(keys).length);
 	}
 });
+
+it("explains LINE credential, login and concurrent edit failures in both languages", () => {
+	for (const [reason, key] of [
+		["line_credentials", "lineCredentials"],
+		["line_liff", "lineLiff"],
+		["line_changed", "lineChanged"],
+	] as const) {
+		const error = new ApiError(
+			reason === "line_changed" ? "conflict" : "not_configured",
+			diagnostic,
+			409,
+			{ reason },
+		);
+		for (const t of [zh, en]) expect(errorText(t, error)).toBe(t(`errors.${key}`));
+	}
+});

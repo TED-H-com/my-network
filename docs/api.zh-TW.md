@@ -156,16 +156,17 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
-| POST | `/api/cards` | write | 以 multipart 表單上傳 `front`，可附上 `back`、`portrait` 與 `relationship`。 |
+| POST | `/api/cards` | write | 以 multipart 表單上傳 `front`，可附上完整的 `draft` 草稿與已裁切的照片。 |
 | GET | `/api/cards` | read | 依狀態或聯絡人分頁列出名片。 |
+| GET | `/api/cards/:id/neighbours` | read | 依篩選後的清單順序取得上一張與下一張名片的 ID。 |
 | GET | `/api/cards/:id` | read | 取得名片影像、草稿、辨識結果、條碼內容、照片與可能相符的聯絡人。 |
 | PUT | `/api/cards/:id/draft` | write | 儲存名片草稿。 |
-| DELETE | `/api/cards/:id/draft` | owner | 捨棄編輯，依序採用 AI 辨識結果、QR code 資料或空白草稿。 |
+| DELETE | `/api/cards/:id/draft` | owner | 依序採用匯入欄位、AI 辨識結果、QR 碼資料或空白草稿。加上 `?to=reading` 只採用已儲存的 AI 辨識結果（若無則回傳 409 `no_reading`）。兩者都不會傳送資料給 AI 服務。 |
 | PUT | `/api/cards/:id/relationship` | write | 儲存收到名片的時間與場合等資訊。 |
 | PUT | `/api/cards/:id/sides/:side` | owner | 透過 multipart 表單的 `image` 欄位新增或更換正面或背面影像。 |
 | DELETE | `/api/cards/:id/sides/back` | owner | 移除名片背面影像。 |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | 調整名片單面的裁切範圍與旋轉角度。 |
-| POST | `/api/cards/:id/reprocess` | write | 排入佇列重新處理名片。只有擁有者的工作階段可設定 `replaceDraft: true` 捨棄草稿編輯內容。可寫入權杖須省略此欄位或設為 `false`。 |
+| POST | `/api/cards/:id/reprocess` | write | 要求辨識名片。首次辨識已提供欄位資料的名片，或設定 `replaceDraft: true`，都需要擁有者的工作階段。 |
 | POST | `/api/cards/read-waiting` | write | 將略過辨識的名片排入佇列，也可重試辨識失敗的名片。 |
 | GET | `/api/cards/:id/candidates` | read | 列出可能的名片持有人與各項比對依據。 |
 | POST | `/api/cards/:id/preview` | read | 預覽確認名片後聯絡人資料的變化。 |
@@ -178,8 +179,17 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 **請求**
 
 - 拍攝上傳用 multipart，傳 `front`、`back?`、`portrait?`（檔案不可為空）、`relationship?`（JSON 字串）及 `clientKey?`（去除頭尾空白後 8–100 個字元）。新名片回傳 201 及摘要。
+- 若已知欄位資料，可用 `draft` 傳送下述完整草稿的 JSON 字串。省略時沿用原有的自動辨識流程。系統會檢查[編輯欄位上限](../README.md#資料放在哪裡)，超過上限就拒絕建立名片，不會截短內容。
+- 有 `draft` 時可另傳 `corners` JSON 字串，包含 `front`、`back` 或兩者。每面提供四個 `{x,y}` 點，順序不限。以依 EXIF 轉正後的原圖左上角為原點，座標為寬、高的比例，範圍為 0 到 1。輪廓須為凸四邊形，且在正規化後的原圖上至少涵蓋 400 平方像素。
+- 選填的 `frontCropped` 和 `backCropped` 檔案須搭配 `draft` 與對應面的原圖。系統會正規化檔案、移除中繼資料，並用這些照片製作縮圖、讀取 QR 碼與偵測人臉。編輯輪廓時會顯示提供的四個角，未提供則顯示整張原圖。調整輪廓、旋轉或更換該面時會從原圖重新裁切。
+- JSON 格式錯誤、欄位不明或重複、草稿或座標無效、缺少必要的搭配欄位，都會回傳 400 `bad_request` 並指出欄位名稱。提供背面輪廓時須附上 `back`。
+- 附上草稿時，新名片尚未連結聯絡人，狀態為 `status: "draft"`、`hasImportDraft: true`、`draftSource: "import"`、`extractionStatus: "not_requested"`。系統會在本機處理照片並保留提供的欄位資料，處理完成後為 `ready`。可對照條碼內容與草稿。修改草稿後來源改為 `owner`，重設時若省略 `to`，就會還原為匯入時提供的欄位資料。
+- 擁有者登入並對這張名片呼叫 `reprocess` 前，系統不會將這張名片的任何資料傳給 AI 服務，修改照片和 `read-waiting` 都不會觸發 AI 辨識。首次要求辨識時使用權杖會收到 403。首次辨識即使設定 `replaceDraft: true` 也會保留草稿。之後修改照片可能會再次觸發辨識。
+- 可用 `DELETE /api/cards/:id/draft?to=reading` 將草稿換成最近一次完成的 AI 辨識結果（`draftSource: "ai"`），也可用 PUT 個別修改欄位。即使另一次辨識正在等待或執行中，仍可套用已完成的結果。若沒有已儲存的辨識結果，即使有 QR 碼資料也會回傳 409 `conflict`，`error.details.reason` 為 `no_reading`，不會更動任何資料。`to` 為空值、重複出現或值不符時回傳 400 `bad_request`。
+- 省略 `to` 時，DELETE 會還原為匯入時提供的欄位資料。若未提供，依序採用辨識結果、QR 碼資料或空白草稿。兩種操作都限擁有者登入後對草稿狀態的名片使用，會取消先前允許待完成的辨識取代草稿的授權，並回傳名片詳情。兩者都不會傳送資料給 AI 服務，也不會產生費用。
 - 用相同識別碼重送時，伺服器不比對影像，直接回傳原名片摘要（200）。名片已刪除時回傳 409，原因為 `capture_deleted`。
 - 清單可依 `personId?` 和 `status?` 篩選（預設 `active`，包含所有未封存名片，另可選 `draft`、`confirmed`、`archived`）。可能相符的聯絡人列在 `items`。
+- `neighbours` 沿用清單的 `status` 與 `personId` 篩選條件，不分頁。名片依 ID 由大到小排列（最新在前），回傳 `{previous, next}`，分別是前後最近且符合條件的名片 ID，該方向沒有名片時為 `null`。目前這張名片可以不符合條件，若不存在或已永久刪除則回傳 404 `not_found`。
 - PUT `draft` 傳 `{draft, base?}`。[草稿](../src/shared/extraction.ts)包含 `person:{name,reading,nickname}`、`identities`、`sharedContacts`、`tags`、`uncertain` 和 `otherText`。
 - 草稿中的身分須含 `organization`、`organizationKind`、`department`、`titles`、`contacts`、`isPrimary`，以及可為 `null` 的 `identityId`、`organizationId` 和 `historyDecision`。
 - PUT `relationship` 在最外層傳下列欄位和 `base?`。請填 `receivedDate`（YYYY-MM-DD 或 null）、`occasion`（最多 500 個字元）、`introducerText`（200）、`introducerPersonId`（ID 或 null）和 `note`（4,000）。
@@ -187,7 +197,11 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - `:side` 可用 `front` 或 `back`。PUT 用 multipart 傳非空的 `image`。已封存名片須先還原才能修改影像。刪除背面前，請先解除背面已確認的人臉連結，以免收到 409。
 - `adjust` 傳順時針角度 `rotation`（0、90、180 或 270 度）及 `quad`（填 null 保留原輪廓）。
 - 要變更 `quad`，請以儲存影像的像素座標傳四個 `{x,y}` 點。伺服器從左上角順時針排序，輪廓須為凸四邊形且面積至少 400 平方像素。
-- 只有草稿狀態的名片可編輯或重設草稿、重新處理或確認，否則回傳 409。`reprocess` 傳 `{}` 或 `{replaceDraft?}`（預設 `false`，僅擁有者可填 `true`），回傳名片詳情。
+- 只有草稿狀態的名片可編輯或重設草稿、重新處理或確認，否則回傳 409。一般拍攝的名片呼叫 `reprocess` 時傳 `{}` 或 `{replaceDraft?}`（預設 `false`，僅擁有者可填 `true`），回傳名片詳情。
+- 確認辨識後，名片只會傳送到對話框列出的目的地。建立時已提供欄位資料的名片，每次呼叫 `POST /api/cards/:id/reprocess` 都要附上畫面中 AI 設定的 `destination: {provider, baseUrl}`。使用預設網址時填 `null`。自訂 HTTP(S) 網址最多 2,048 個字元，不可含帳密、查詢參數或片段。請勿附上金鑰或模型。缺少目的地或目的地已變更時回傳 409 `conflict`，`error.details.reason` 為 `destination_changed`。請核對更新後的設定再確認。若傳送前發現目的地已變更，名片會回到 `not_requested`，自動重新辨識時也一樣。
+- 設定 `replaceDraft: true` 時，另以 `base` 傳送你看到的完整草稿。省略或版本過期時回傳 409 `draft_changed`，請重新載入名片再決定。首次辨識會保留欄位資料。之後僅在版本仍相同時，辨識結果才能取代你編輯過的草稿。等候辨識時儲存或重設的草稿都會保留。若名片已先封存，重設會回傳 409。
+- 建立、儲存或確認草稿時，以緊湊格式的 UTF-8 JSON 計算，整份上限為 4 MiB（4,194,304 位元組）。文字長度以 UTF-16 碼元計算。姓名、組織、部門、職稱每種文字各限 500，讀音、暱稱各 200，聯絡方式的標示 100，每種文字的值各 2,000，分機 20。最多 100 個身分，每個身分可有 50 個職稱、100 筆聯絡方式。共用聯絡方式最多 100 筆，標籤最多 200 個、不可空白且各限 60，其他印刷文字（`otherText`）最多 100 筆、各限 4,000，待確認欄位（`uncertain`）最多 100 筆、路徑限 200、原因限 4,000。連結的身分與組織識別碼使用 UUIDv7 或 `null`。超過上限會回傳 400 `bad_request` 並指出欄位。仍可開啟舊草稿，縮短內容時可用原稿作為 `base`。
+- 隨草稿提供的 `relationship` 若含未知欄位，回傳 400 並指出該部分與欄位名稱。改用其他影像後，已確認的人臉會保留原縮圖，只有相同模型的人臉特徵達到高度相符門檻時，才會更新為新影像中的人臉。
 - `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。
 - [預覽](../src/shared/confirm.ts)傳 `{draft, personId, isSelf, autoLink}`。將 `autoLink` 設為 `true` 可依組織比對身分。請檢查預計套用的 `edit`、`changes` 和 `questions`。
 - `confirm` 傳預覽回傳的 `draft`、`personId` 和 `baseUpdatedAt`，另加 `isSelf`、`relationship` 和 `faceIds`（限這張名片相關照片中的人臉，最多 50 個）。
@@ -351,6 +365,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 - 兩種請求都用 multipart 傳非空的 `file`，可另傳 `encoding`（`utf-8`、`big5`、`gb18030`、`shift_jis`、`euc-kr`、`utf-16le`、`utf-16be`）。聯絡人超過 20,000 位時，預覽會回傳 413。
 - 未指定編碼時，伺服器先檢查位元組順序記號，再嘗試 UTF-8，失敗時改用 Big5。預覽回傳 `encoding`、`format`、`unmappedColumns`、`contacts` 和 `fileSha256`。
+- 每位聯絡人的 `summary.tags` 依來源順序列出標籤名稱，`summary.roles` 中的每個身分都有雙語部門欄位 `department`，內含 `local` 和 `latin`。舊版本儲存的 Google 預覽可能沒有這兩個欄位。
 - 套用時請原樣傳回 `fileSha256`，並使用相同的檔案和編碼。若與預覽不符，即使聯絡人超過 20,000 位，也會回傳 409。上傳大小仍有限制。請將最多 20,000 筆決定的陣列轉成 JSON 字串填入 `decisions`。
 - 每筆決定須有不重複的正整數 `position` 和 `action`（`skip`、`new` 或 `merge`）。未指定的項次會略過。合併須加上 `personId`。
 - `new` 和 `merge` 可另傳 `organizationIds?`，按預覽中的身分順序排列（最多 100 個 ID，填 `null` 表示依名稱比對）。報告含 `created`、`merged`、`skipped`、`failed` 和選填的 `notices`。
@@ -467,7 +482,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 請將所有欄位的新值和 `base` 放在請求最外層。`base` 須包含擁有者當時看到的原值。請從 `GET /api/settings` 取出下列欄位，
 Google 聯絡人則從 `GET /api/google/status` 取得。
 
-- `PUT /api/settings/preferences` 的 `base` 為 `preferences` 中的 `language`、`defaultRegion`。衝突原因為 `preferences_changed`。
+- `PUT /api/settings/preferences` 的 `base` 為 `preferences` 中的 `language`、`defaultRegion`、`showLocalNumbers`。衝突原因為 `preferences_changed`。
 - `PUT /api/settings/ai` 的 `base` 僅含 `ai` 中的 `provider`、`model`、`baseUrl`。衝突原因為 `ai_changed`。
 - `PUT /api/settings/face` 的 `base` 為 `face` 中的 `suggestThreshold`、`strongThreshold`，套用建議值時也須提供。衝突原因為 `face_changed`。
 - `PUT /api/google/options` 的 `base` 為 `options` 中的 `tagIds`（選取所有使用中的聯絡人時為 `null`，否則為非空的標籤 ID 陣列）及 `daily`。衝突原因為 `google_options_changed`。
@@ -501,14 +516,17 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
-| GET | `/api/settings` | read | 取得偏好設定、AI 設定、可選模型與人臉辨識設定及狀態。 |
+| GET | `/api/settings` | read | 取得偏好設定、LINE 與 AI 設定、可選模型與人臉辨識設定及狀態。 |
 | GET | `/api/settings/storage` | read | 查詢資料庫與檔案位置、使用量、可用空間及上傳限制。 |
-| PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言與電話號碼的預設地區。 |
+| PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言、預設電話地區和電話號碼顯示格式。 |
 | GET | `/api/settings/ai/usage` | read | 查詢每月各用途與模型的 AI 用量、額度及近期總數。 |
 | PUT | `/api/settings/ai/limits` | owner | 設定每月 AI 呼叫次數與 token 用量上限及警示門檻。 |
 | PUT | `/api/settings/ai` | owner | 儲存 AI 供應商、模型、伺服器網址與金鑰設定。 |
 | POST | `/api/settings/ai/models` | owner | 向 AI 供應商查詢可用的模型 ID。 |
 | POST | `/api/settings/ai/check` | owner | 測試 AI 連線並回報回應時間。 |
+| PUT | `/api/settings/line` | owner | 儲存 LINE 頻道設定與開關，回傳已隱藏密鑰的設定。 |
+| POST | `/api/settings/line/check` | owner | 向 LINE 驗證已儲存的頻道並記錄官方帳號資料。 |
+| DELETE | `/api/settings/line` | owner | 在本機解除連結並關閉所有開關，回傳更新後的設定。 |
 | PUT | `/api/settings/face` | owner | 設定人臉比對的候選與待確認門檻。 |
 | GET | `/api/settings/face-models` | read | 取得模型狀態、下載進度與已確認的人臉數量。 |
 | GET | `/api/settings/face-models/unmatched` | owner | 列出重新掃描後未找到的已確認人臉與裁切圖識別碼。 |
@@ -519,7 +537,7 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 
 **請求**
 
-- 偏好設定須傳 `language`（`zh-TW` 或 `en`）及 `defaultRegion`（支援的兩碼國家代碼）。人臉設定須符合 `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`。兩種 PUT 都須傳 `base`。
+- 偏好設定須傳 `language`（`zh-TW` 或 `en`）及 `defaultRegion`（支援的兩碼國家代碼）。布林值 `showLocalNumbers` 控制是否以本地格式顯示該地區的有效國際號碼，儲存的偏好設定、請求或 `base` 省略此欄時預設為 `false`。人臉設定須符合 `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`。兩種 PUT 都須傳 `base`。
 - GET `ai/usage` 只接受 `month?`（`YYYY-MM`，預設當月）。`months` 包含截至該月的 12 個月。PUT `ai/limits` 傳 `monthlyCalls`、`monthlyTokens`、`warningPercent` 及 `base`。
 - PUT `ai` 須傳 `provider`（gemini、anthropic、openai、openai-compatible 或 null）、`model`（去除頭尾空白後最多 200 個字元）、`baseUrl`（HTTP 或 HTTPS 網址、空字串或 null）、`apiKey`（最多 500 個字元或 null）及 `base`。
 - `base` 不可含 `apiKey`、`hasApiKey` 或 `fromEnvironment`。只變更金鑰時，比對無法察覺。判斷能否沿用金鑰時，會忽略通訊協定及主機名稱的大小寫與結尾斜線，路徑則區分大小寫。
@@ -528,6 +546,27 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 - 測試尚未儲存的設定時，`apiKey: null` 須搭配已儲存的供應商與伺服器，否則回傳 400。環境變數的設定優先，嘗試變更這類 AI 連線會回傳 409。
 - POST `face-models/install` 或 `face-models/calibration` 不需本文（202）。安裝回傳模型狀態，校正回傳作業。依 `id` 輪詢或取消時會取得 `status`、`progress` 和可為 null 的 `report`。
 - 模式為 `off` 時要求安裝，或模型尚未就緒時要求校正，都會回傳 409 `not_configured`。
+
+### LINE 設定與命令列
+
+LINE 預設關閉。擁有者工作階段和兩種權杖均可從 `GET /api/settings` 的 `line` 取得下列開關與識別碼、
+`version`、`hasSecret`、`webhook` 和 `liff` 各自的 `linked`、`richMenuId` 和上次驗證的
+`bot`（含 `basicId`、`displayName`，尚無資料時為 null）。回應不含密鑰或使用者識別碼。
+`webhookUrl` 與 `liffEndpointUrl` 在 `MYNETWORK_PUBLIC_URL` 後分別加上 `/api/line/webhook` 與 `/line`。
+未設定公開網址，或網址未使用 HTTPS、含帳密、查詢參數或片段時，兩者均為 null，`urlReason` 為
+`public_url_unset` 或 `https_required`。這些網址供日後設定使用，目前尚未開放公開接收端或 LIFF 頁面。
+
+PUT 需傳入下列完整欄位，各開關均為布林值。
+
+```json
+{"enabled":false,"channelId":"","channelSecret":null,"webhook":{"enabled":false},"liff":{"enabled":false,"loginChannelId":"","liffId":""},"base":{"version":null}}
+```
+
+- 兩個頻道 ID 均為 1–32 位數字。LIFF ID 為 1–32 位數字、連字號和八個英文字母或數字。空字串可清除 ID。密鑰去除頭尾空白後最多 1,024 個字元，null 表示保留，空字串表示清除。變更頻道會清除未替換的密鑰、兩個連結、官方帳號資料和選單 ID。變更任一 LIFF 識別碼會解除登入連結。
+- 開啟總開關至少須完成一組設定。啟用 Webhook 須有頻道 ID 和密鑰（`line_credentials`），啟用 LIFF 須有登入頻道 ID 和 LIFF ID（`line_liff`）。缺少必要設定回傳 409 `not_configured`，欄位無效回傳 400 `bad_request`。
+- PUT 和 DELETE 均須將 `line.version` 填入 `base.version`（初始值為 null）。明確傳入 `base: null` 可略過比對。版本過期回傳 409 `conflict`、原因 `line_changed` 和目前設定 `details.stored`。DELETE 只需傳 `{base}`，清除密鑰、連結、官方帳號資料與選單 ID。兩者成功均回傳 200。原生備份含加密密鑰。還原到其他安裝環境或無法解密時，會在本機解除連結並關閉所有開關。
+- POST 測試連線不需本文。只有主動測試才會連線至 LINE，總開關關閉時也可測試。伺服器傳送頻道憑證取得僅存於記憶體的權杖，再查詢官方帳號資料。成功回傳 200 `{ok, bot, webhookUrl, liffEndpointUrl}`。缺少憑證回傳 409 `not_configured`，測試期間更換憑證回傳 409 `line_changed`。連線失敗回傳 502 `upstream_failed`（原因為 `auth`、`server` 或 `malformed`）、429 `rate_limited` 或 504 `upstream_timeout`。
+- 使用 `mynetwork line status` 查詢本機設定，使用 `mynetwork line check` 執行相同的連線測試。兩者都接受 `--json` 和 `--data-dir`。測試專用的 `MYNETWORK_TEST_LINE_ORIGIN` 只接受 `http://127.0.0.1:<數字>`。僅以本機模擬服務測試，尚未連線至實際 LINE 服務驗證。
 
 ## 事件
 

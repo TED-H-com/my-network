@@ -60,10 +60,18 @@ export function errorText(
 ): string {
 	if (error instanceof Error && !(error instanceof ApiError)) return error.message;
 	const { code, reason, details } = error;
+	if (
+		code === "bad_request" &&
+		typeof details.field === "string" &&
+		details.field.startsWith("draft")
+	)
+		return t("cards.invalidDraft", { field: details.field });
 	const limit = details.maxBytes;
 	switch (reason) {
 		case "client_key_reused":
 			return t("people.creationConflict");
+		case "no_reading":
+			return t("cards.noReading");
 		case "capture_deleted":
 			return t("capture.deleted");
 		case "multiple_self_profiles":
@@ -108,6 +116,12 @@ export function errorText(
 			return t("overview.undoNameRequired");
 		case "organization_assignments_unknown":
 			return t("overview.undoAssignmentsUnknown");
+		case "line_changed":
+			return t("errors.lineChanged");
+		case "line_credentials":
+			return t("errors.lineCredentials");
+		case "line_liff":
+			return t("errors.lineLiff");
 		case "google_email":
 			return t("admin.googleEmailScope");
 		case "backup_replaced":

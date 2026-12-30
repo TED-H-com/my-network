@@ -16,6 +16,7 @@ export interface Upload extends Capture {
 	lastError: ApiFailure | string;
 	// Older IndexedDB rows have only nextAt. Only local backoff can be cut short by reconnect.
 	serverDelay?: boolean;
+	failedAt?: number;
 	failure?: "quota" | "oversize" | "other";
 	// A refusal or monthly quota stop needs the owner's intervention.
 	nextAt: number | null;
@@ -41,10 +42,20 @@ export interface UploadReceipt {
 	id: string;
 }
 
+export const UPLOAD_LIMIT = 200;
+
+export class QueueFull extends AppError {
+	readonly waiting: number;
+	constructor(waiting: number) {
+		super("quota_exceeded", "Browser upload queue is full");
+		this.waiting = waiting;
+	}
+}
+
 interface Storage {
 	list(): Promise<Upload[]>;
 	get(key: string): Promise<Upload | undefined>;
-	put(item: Upload): Promise<void>;
+	put(item: Upload, limit?: number): Promise<void>;
 	remove(key: string): Promise<void>;
 }
 type Sender = (item: Upload) => Promise<Pick<CardSummary, "id">>;
@@ -83,8 +94,25 @@ class IndexedUploads implements Storage {
 	get(key: string): Promise<Upload | undefined> {
 		return this.transaction("readonly", (store) => store.get(key));
 	}
-	async put(item: Upload) {
-		await this.transaction("readwrite", (store) => store.put(item));
+	async put(item: Upload, limit?: number) {
+		if (limit === undefined) {
+			await this.transaction("readwrite", (store) => store.put(item));
+			return;
+		}
+		// Read-write transactions on this object store serialize across tabs.
+		// Queue the write while the count request still owns the transaction.
+		const waiting = await this.transaction("readwrite", (store) => {
+			const count = store.count();
+			count.onsuccess = () => {
+				if (count.result < limit) {
+					// Timestamp the serialized enqueue, even for a key prepared long before review.
+					item.createdAt = Date.now();
+					store.put(item);
+				}
+			};
+			return count;
+		});
+		if (waiting >= limit) throw new QueueFull(waiting);
 	}
 	async remove(key: string) {
 		await this.transaction("readwrite", (store) => store.delete(key));
@@ -166,6 +194,8 @@ function removeRow(head: Row | undefined, key: string): Row | undefined {
 }
 
 interface QueueState {
+	completed: number;
+	sending?: string | undefined;
 	items: UploadRows;
 	error: boolean;
 }
@@ -174,7 +204,7 @@ function byAge(a: Upload, b: Upload) {
 	return a.createdAt - b.createdAt || a.clientKey.localeCompare(b.clientKey);
 }
 
-/** The delivery order rotates after every attempt. The owner sees captures in the order taken. */
+/** The delivery order rotates after every attempt. The owner sees captures in the order queued. */
 export function inCaptureOrder(items: Iterable<Upload>): Upload[] {
 	return Array.from(items).sort(byAge);
 }
@@ -193,6 +223,7 @@ function failedUpload(item: Upload, error: unknown): Upload {
 	return {
 		...item,
 		attempts: item.attempts + 1,
+		failedAt: Date.now(),
 		lastError: {
 			code: api?.code ?? "internal",
 			reason: api?.reason ?? null,
@@ -211,14 +242,16 @@ export class UploadQueue {
 	private readonly send: Sender;
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private running = false;
+	private sending: string | undefined;
 	private session: { stop: () => void; unauthorized: (() => void) | undefined } | undefined;
 	private pending = false;
 	private refresh = false;
+	private reconnect = false;
 	private listing = false;
 	private changed = new Set<string>();
 	private deleted = new Set<(key: string) => void>();
 	private readonly receipts = new Map<string, UploadReceipt>();
-	private state: QueueState = { items: new UploadRows(), error: false };
+	private state: QueueState = { completed: 0, items: new UploadRows(), error: false };
 	private listeners = new Set<() => void>();
 	private completed = new Set<(key: string, id: string) => void>();
 	private channel: BroadcastChannel | undefined;
@@ -227,6 +260,10 @@ export class UploadQueue {
 		this.send = send;
 	}
 	snapshot = () => this.state;
+	clearFinalCount() {
+		if (!this.state.items.length && this.state.completed > 0)
+			this.emit({ ...this.state, completed: 0 });
+	}
 	subscribe = (listener: () => void) => {
 		this.listeners.add(listener);
 		return () => this.listeners.delete(listener);
@@ -244,13 +281,14 @@ export class UploadQueue {
 		};
 	};
 	private emit(state: QueueState) {
+		if (!this.state.items.length && state.items.length) state.completed = 0;
 		this.state = state;
 		for (const listener of this.listeners) listener();
 	}
 	private update(key: string, item?: Upload) {
 		const rest = this.state.items.without(key);
 		if (item || rest !== this.state.items)
-			this.emit({ items: item ? rest.defer(item) : rest, error: false });
+			this.emit({ ...this.state, items: item ? rest.defer(item) : rest, error: false });
 	}
 	private finish(key: string, id: string | null) {
 		const receipt = this.receipts.get(key);
@@ -258,7 +296,10 @@ export class UploadQueue {
 		this.receipts.delete(key);
 		// A lock recheck may already have removed the row before the sending
 		// tab's broadcast arrives. Publish the receipt even in that case.
-		this.emit({ items: this.state.items.without(key), error: false });
+		const items = this.state.items.without(key);
+		// Publish the final count and the empty list in a single snapshot.
+		const completed = (this.state.items.length ? this.state.completed : 0) + Number(id !== null);
+		this.emit({ ...this.state, items, completed, error: false });
 		if (id === null) {
 			for (const listener of this.deleted) listener(key);
 		} else {
@@ -273,6 +314,14 @@ export class UploadQueue {
 		this.channel = undefined;
 	}
 	private receive = ({ data }: MessageEvent) => {
+		if (data?.requestSending) {
+			if (this.sending) this.channel?.postMessage({ sending: this.sending });
+			return;
+		}
+		if (data && typeof data === "object" && "sending" in data) {
+			if (this.session) this.emit({ ...this.state, sending: data.sending });
+			return;
+		}
 		if (data?.key && (data.id || data.deleted || data.discard)) {
 			if (!this.session && !this.receipts.has(data.key)) return;
 			if (data.discard) {
@@ -288,7 +337,7 @@ export class UploadQueue {
 		if (!this.session) return;
 		if (data?.key) this.changed.add(data.key);
 		else this.refresh = true;
-		this.wake();
+		void this.readChanges();
 	};
 	start(unauthorized?: () => void) {
 		if (this.session) return this.session.stop;
@@ -306,6 +355,7 @@ export class UploadQueue {
 				this.channel = new BroadcastChannel("my-network-uploads");
 				this.channel.onmessage = this.receive;
 			}
+			this.channel?.postMessage({ requestSending: true });
 		}
 		this.resume();
 		return stop;
@@ -313,10 +363,10 @@ export class UploadQueue {
 	async add(capture: Capture | Upload, receipt?: UploadReceipt) {
 		const item = "clientKey" in capture ? capture : prepareUpload(capture);
 		const { clientKey } = item;
-		await this.storage.put(item);
+		await this.storage.put(item, UPLOAD_LIMIT);
 		if (receipt) this.receipts.set(clientKey, receipt);
 		this.channel?.postMessage({ key: clientKey });
-		this.emit({ items: this.state.items.defer(item), error: false });
+		this.emit({ ...this.state, items: this.state.items.defer(item), error: false });
 		// An initial scan already in flight may have missed this commit.
 		if (this.listing) this.changed.add(clientKey);
 		this.wake();
@@ -339,6 +389,7 @@ export class UploadQueue {
 				const retry = { ...item, nextAt: 0, attempts: 0, lastError: "", serverDelay: false };
 				if (replacement) retry[replacement.side] = replacement.file;
 				delete retry.failure;
+				delete retry.failedAt;
 				await this.storage.put(retry);
 				this.update(key, retry);
 			}
@@ -348,12 +399,12 @@ export class UploadQueue {
 	}
 	resume = () => {
 		this.refresh = true;
-		this.wake();
+		void this.readChanges();
 	};
 	private wake = () => {
 		clearTimeout(this.timer);
 		this.pending = true;
-		if (this.session && !this.running) void this.run();
+		if (this.session && !this.running && !this.listing) void this.run();
 	};
 	private async run() {
 		this.running = true;
@@ -365,43 +416,62 @@ export class UploadQueue {
 		} catch {
 			this.emit({ ...this.state, error: true });
 		} finally {
-			this.listing = false;
 			this.running = false;
 			this.closeIfIdle();
 		}
 	}
+	private markSending(sending?: string) {
+		this.sending = sending;
+		this.emit({ ...this.state, sending });
+		this.channel?.postMessage({ sending });
+	}
+	// A read must not wait behind another tab's network request. Replay
+	// changes received during the snapshot before starting the sender.
+	private async readChanges() {
+		if (this.listing || !this.session) return;
+		this.listing = true;
+		try {
+			do {
+				if (this.refresh) {
+					this.refresh = false;
+					this.changed.clear();
+					const items = (await this.storage.list()).sort(byAge);
+					let rows = new UploadRows();
+					for (const item of items) rows = rows.defer(item);
+					this.emit({ ...this.state, items: rows, error: false });
+					this.reconnect = true;
+				}
+				for (const key of this.changed) {
+					this.changed.delete(key);
+					this.update(key, await this.storage.get(key));
+				}
+			} while (this.refresh);
+		} catch {
+			this.emit({ ...this.state, error: true });
+			return;
+		} finally {
+			this.listing = false;
+		}
+		this.wake();
+	}
 	private async step() {
 		const session = this.session;
-		if (!session) return;
-		if (this.refresh) {
-			this.refresh = false;
-			this.changed.clear();
-			this.listing = true;
-			const items = (await this.storage.list()).sort(byAge);
-			if (typeof navigator === "undefined" || navigator.onLine !== false) {
-				for (const item of items) {
-					if (!item.serverDelay && item.nextAt !== null && item.nextAt > Date.now()) {
-						item.nextAt = 0;
-						await this.storage.put(item);
+		if (!session || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+		// Only the lock holder may shorten a local backoff. A peer might have
+		// delivered or rescheduled the row since our read-only snapshot.
+		if (this.reconnect) {
+			this.reconnect = false;
+			for (const row of this.state.items) {
+				if (!row.serverDelay && (row.nextAt ?? 0) > Date.now()) {
+					const current = await this.storage.get(row.clientKey);
+					if (current?.nextAt === row.nextAt && !current.serverDelay) {
+						current.nextAt = 0;
+						await this.storage.put(current);
 					}
+					this.update(row.clientKey, current);
 				}
 			}
-			this.listing = false;
-			if (session !== this.session) return;
-			let rows = new UploadRows();
-			for (const item of items) rows = rows.defer(item);
-			this.emit({ items: rows, error: false });
 		}
-		// Reconcile individual commits from other tabs without rescanning all the photos.
-		for (const key of this.changed) {
-			this.changed.delete(key);
-			this.update(key, await this.storage.get(key));
-		}
-		if (
-			session !== this.session ||
-			(typeof navigator !== "undefined" && navigator.onLine === false)
-		)
-			return;
 		if (!this.state.items.ready) {
 			const now = Date.now();
 			const { items, earliest } = this.state.items.nextPass(now);
@@ -410,7 +480,7 @@ export class UploadQueue {
 					this.timer = setTimeout(this.wake, Math.min(earliest - now, 2_147_483_647));
 				return;
 			}
-			this.emit({ items, error: false });
+			this.emit({ ...this.state, items, error: false });
 		}
 		const key = this.state.items.ready?.item.clientKey;
 		if (key === undefined) return;
@@ -423,6 +493,7 @@ export class UploadQueue {
 			return;
 		}
 		let id: string | null;
+		this.markSending(key);
 		try {
 			id = (await this.send(item)).id;
 		} catch (error) {
@@ -449,6 +520,8 @@ export class UploadQueue {
 				this.pending = true;
 				return;
 			}
+		} finally {
+			this.markSending();
 		}
 		await this.storage.remove(key);
 		this.finish(key, id);
@@ -457,7 +530,7 @@ export class UploadQueue {
 	}
 }
 
-export function uploadCard(item: Upload) {
+export function uploadBody(item: Upload) {
 	const body = new FormData();
 	for (const key of ["front", "back", "portrait"] as const) {
 		const image = item[key];
@@ -465,9 +538,13 @@ export function uploadCard(item: Upload) {
 	}
 	body.append("clientKey", item.clientKey);
 	body.append("relationship", JSON.stringify(item.relationship));
+	return body;
+}
+
+export function uploadCard(item: Upload) {
 	return request("/api/cards", cardSummarySchema, {
 		method: "POST",
-		body,
+		body: uploadBody(item),
 		signal: AbortSignal.timeout(120000),
 	});
 }
@@ -475,7 +552,7 @@ export function uploadCard(item: Upload) {
 const storage = new IndexedUploads();
 export const uploads = new UploadQueue(storage, uploadCard);
 
-/** Another tab may be uploading, or the first queue scan may still be waiting on its lock. */
+/** Another tab may be uploading, or the first queue scan may still be in progress. */
 export function unsentCount(): Promise<number> {
 	return storage.count().catch(() => uploads.snapshot().items.length);
 }

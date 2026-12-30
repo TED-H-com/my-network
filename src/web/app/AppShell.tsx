@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, MoreHorizontal, Search } from "lucide-react";
 import {
 	type ReactNode,
+	useContext,
 	useEffect,
 	useLayoutEffect,
 	useRef,
@@ -215,22 +216,32 @@ function WaitingUploads({ className }: { className?: string }) {
 	);
 }
 
-function useShellUploads() {
-	const activeCapture = useRef<string | undefined>(undefined);
+function UploadNotices() {
+	const [path] = useLocation();
+	const activeCapture = useContext(ActiveCapture);
+	const { items, completed: count } = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
+	const empty = items.length === 0;
 	const t = useT();
 	const client = useQueryClient();
 	const toast = useToast();
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: Leaving a path, or the shell, ends the count that finished there.
+	useLayoutEffect(() => () => uploads.clearFinalCount(), [path]);
 
 	useEffect(
 		() =>
 			uploads.onSuccess((key) => {
 				void client.invalidateQueries();
+				// Keep one inline notice through the drain. Only the final count
+				// enters the live region, even if the last row is discarded.
+				const { items, completed } = uploads.snapshot();
+				if (items.length || completed > 1) return;
 				// The visible capture result already announces its own successful upload.
 				toast.success(
-					<span aria-hidden={activeCapture.current === key}>{t("capture.uploaded")}</span>,
+					<span aria-hidden={activeCapture?.current === key}>{t("capture.uploaded")}</span>,
 				);
 			}),
-		[client, t, toast],
+		[activeCapture, client, t, toast],
 	);
 
 	useEffect(
@@ -248,7 +259,15 @@ function useShellUploads() {
 		[client, toast],
 	);
 	useEffect(() => uploads.start(), []);
-	return activeCapture;
+	const message = t("capture.uploadedCount", { count });
+	return (
+		<div className="text-sm font-semibold text-success-700">
+			{count > 0 && !empty && <p className="mb-3">{message}</p>}
+			<output aria-live="polite" className="block mb-3 empty:sr-only">
+				{count > 1 && empty && message}
+			</output>
+		</div>
+	);
 }
 
 function LanguageSelector() {
@@ -614,7 +633,7 @@ export function AppShell({
 }: AppShellProps) {
 	const t = useT();
 	const [location] = useLocation();
-	const activeCapture = useShellUploads();
+	const activeCapture = useRef<string | undefined>(undefined);
 	// A persistent control can still have focus from the previous path. Only defer to
 	// focus placed by the destination itself, including autoFocus and step headings.
 	const focusedPath = useRef<string | null>(null);
@@ -671,7 +690,10 @@ export function AppShell({
 							showMobileTabBar ? "pb-28" : "pb-10",
 						)}
 					>
-						<ActiveCapture value={activeCapture}>{children}</ActiveCapture>
+						<ActiveCapture value={activeCapture}>
+							<UploadNotices />
+							{children}
+						</ActiveCapture>
 					</main>
 				</div>
 

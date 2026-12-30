@@ -34,9 +34,11 @@ import {
 } from "../../shared/extraction.ts";
 import { newId } from "../../shared/ids.ts";
 import { reviewSubject, type TitleHistoryPayload } from "../../shared/review.ts";
+import { isTaxId } from "../../shared/tax-id.ts";
 import type { AppContext } from "../context.ts";
 import type { CardTable, Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
 import { writeTransaction } from "../db/util.ts";
+import { checkedDraft } from "./cards.ts";
 import { recordChange } from "./changelog.ts";
 import { loadCardAdditions, personAfterDetach } from "./detach.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
@@ -143,7 +145,7 @@ const isVoiceLine = (kind: ContactEdit["kind"]) => kind === "mobile" || kind ===
 function contactMatches(stored: ContactEdit, card: ContactEdit, region: CountryCode): boolean {
 	const sameKind =
 		stored.kind === card.kind || (isVoiceLine(stored.kind) && isVoiceLine(card.kind));
-	if (!sameKind) return false;
+	if (!sameKind || isTaxId(stored) !== isTaxId(card)) return false;
 	if (card.kind === "address") {
 		return agrees(stored.value, card.value) || agrees(stored.valueLatin, card.valueLatin);
 	}
@@ -987,6 +989,7 @@ export async function confirmCard(
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
 		const loaded = await loadConfirmation(tx, cardId, request);
+		checkedDraft(request.draft);
 		await validateIntroducer(tx, request);
 		const { outcome, groupId, applied } = await applyCardDraft(
 			tx,

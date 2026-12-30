@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readDestinationSchema } from "../../shared/api.ts";
 import type { Queryable } from "../db/schema.ts";
 import { isPostgres } from "../db/util.ts";
 import { enqueueJob } from "../jobs/queue.ts";
@@ -28,6 +29,8 @@ export const prepareJobPayloadSchema = cardJobPayloadSchema.extend({
 export type PrepareJobPayload = z.infer<typeof prepareJobPayloadSchema>;
 export const readJobPayloadSchema = cardJobPayloadSchema.extend({
 	superseded: z.boolean().optional(),
+	destination: readDestinationSchema.optional(),
+	replaceVersion: z.string().optional(),
 });
 
 export const cardJobKey = (kind: "prepare" | "read", cardId: string, rev: number): string =>
@@ -56,8 +59,27 @@ export function enqueueCandidateRefresh(
 	});
 }
 
+export type ReadJobPayload = z.infer<typeof readJobPayloadSchema>;
+
+/** Also used after preparation, bulk retries and reconciliation after a restore. */
+async function readPayload(db: Queryable, cardId: string, rev: number): Promise<ReadJobPayload> {
+	const card = await db
+		.selectFrom("card")
+		.select(["import_destination_json", "replace_draft_hash"])
+		.where("id", "=", cardId)
+		.executeTakeFirstOrThrow();
+	return {
+		cardId,
+		rev,
+		...(card.import_destination_json && {
+			destination: readDestinationSchema.parse(JSON.parse(card.import_destination_json)),
+		}),
+		...(card.replace_draft_hash && { replaceVersion: card.replace_draft_hash }),
+	};
+}
+
 /** Queues the reading of a card. */
-export function enqueueRead(
+export async function enqueueRead(
 	db: Queryable,
 	at: string,
 	cardId: string,
@@ -66,7 +88,7 @@ export function enqueueRead(
 ) {
 	return enqueueJob(db, at, {
 		kind: CARD_JOBS.read,
-		payload: { cardId, rev } satisfies CardJobPayload,
+		payload: await readPayload(db, cardId, rev),
 		dedupeKey: cardJobKey("read", cardId, rev),
 		...(afterJobId === undefined ? {} : { afterJobId }),
 		// The provider call has its own retries inside one attempt; these are for outages.
@@ -84,7 +106,15 @@ export async function requestRead(tx: Queryable, at: string, cardId: string, rev
 		.where("status", "in", ["queued", "running"]);
 	if (isPostgres(tx)) query = query.forUpdate();
 	const active = await query.executeTakeFirst();
-	if (active?.status === "queued") return;
+	if (active?.status === "queued") {
+		// A second confirmation before claim supersedes the queued permission.
+		await tx
+			.updateTable("job")
+			.set({ payload_json: JSON.stringify(await readPayload(tx, cardId, rev)) })
+			.where("id", "=", active.id)
+			.execute();
+		return;
+	}
 	if (active !== undefined) {
 		// The worker already holds its copy of the payload. Let that attempt finish, but
 		// after a shutdown or retry only the new job should spend another provider call.

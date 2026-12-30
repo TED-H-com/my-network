@@ -18,8 +18,18 @@ import {
 	parseFieldPath,
 } from "../../shared/extraction.ts";
 import { splitExtension } from "../../shared/phone.ts";
+import {
+	checkTaxId,
+	cleanTaxId,
+	isTaxId,
+	isTaxLabel,
+	printedTaxId,
+	TAX_ID_LABEL,
+	taxIdContact,
+	taxIdDigits,
+} from "../../shared/tax-id.ts";
 import { DESCRIPTIVE_TAG_CATEGORIES, PHONE_KINDS, type TagCategory } from "../../shared/vocab.ts";
-import { emptyQrFacts, type QrFacts } from "./qr.ts";
+import { emptyQrFacts, MAX_OTHER_TEXTS, type QrFacts } from "./qr.ts";
 
 /**
  * Turns a model's answer into a reading the rest of the product can rely on.
@@ -50,7 +60,7 @@ const LIMITS = {
 	identities: 20,
 	titles: 20,
 	contacts: 50,
-	otherTexts: 30,
+	otherTexts: MAX_OTHER_TEXTS,
 	tags: 8,
 	languages: 10,
 	uncertain: 60,
@@ -213,8 +223,12 @@ function cleanContact(contact: ExtractedContact, doubts: Doubts): void {
 	}
 	contact.valueLatin = "";
 
+	// A reading may file the number as a detail under whichever label the card prints.
+	if (contact.kind === "other" && isTaxLabel(contact.label) && taxIdDigits(value))
+		contact.label = TAX_ID_LABEL;
 	// The kind follows from the value when the value leaves no doubt about it.
-	if (contact.kind !== "email" && EMAIL.test(value)) contact.kind = "email";
+	if (isTaxId(contact)) value = cleanTaxId(value);
+	else if (contact.kind !== "email" && EMAIL.test(value)) contact.kind = "email";
 	else if (contact.kind === "email" && !value.includes("@") && WEB.test(value)) {
 		contact.kind = "website";
 	}
@@ -236,6 +250,7 @@ function cleanContact(contact: ExtractedContact, doubts: Doubts): void {
 }
 
 function contactKey(contact: ExtractedContact): string {
+	if (isTaxId(contact)) return `tax:${contact.value}`;
 	if (contact.kind === "email") return `email:${contact.value.toLowerCase()}`;
 	if (isPhone(contact)) return `tel:${digitsOf(contact.value)}:${contact.extension}`;
 	if (contact.kind === "address") {
@@ -330,6 +345,8 @@ function foldRepeatedIdentities(
 
 function implausible(contact: ExtractedContact): string | null {
 	if (contact.value === "") return null;
+	if (isTaxId(contact))
+		return checkTaxId(contact.value) === "ok" ? null : CHECK_REASONS.invalidTaxId;
 	if (contact.kind === "email") {
 		return EMAIL.test(contact.value) ? null : CHECK_REASONS.invalidEmail;
 	}
@@ -686,6 +703,31 @@ function rebuildUncertain(x: CardExtraction, doubts: Doubts): CardExtraction["un
 	return out.slice(0, LIMITS.uncertain);
 }
 
+/** Only a single role can own a number printed outside the structured details. */
+function assignTaxIds(x: CardExtraction, doubts: Doubts) {
+	const role = x.identities.length === 1 ? x.identities[0] : undefined;
+	const conflicts: CardExtraction["uncertain"] = [];
+	if (!role) return conflicts;
+	let first = role.contacts.find(isTaxId);
+	const kept: string[] = [];
+	for (const line of x.otherText) {
+		const value = printedTaxId(line);
+		if (value && first) {
+			if (first.value === value) continue;
+			const reason = CHECK_REASONS.conflictingTaxIds;
+			doubts.set(first, "value", reason);
+			conflicts.push({ path: `otherText[${kept.length}]`, reason });
+		} else if (value && role.contacts.length < LIMITS.contacts) {
+			first = taxIdContact(value);
+			role.contacts.push(first);
+			continue;
+		}
+		kept.push(line);
+	}
+	x.otherText = kept;
+	return conflicts;
+}
+
 export function finishExtraction(raw: unknown, options: { qr?: QrFacts } = {}): CardExtraction {
 	const parsed = cardExtractionSchema.safeParse(raw);
 	if (!parsed.success) {
@@ -740,6 +782,14 @@ export function finishExtraction(raw: unknown, options: { qr?: QrFacts } = {}): 
 
 	const fromCode = applyQrFacts(x, options.qr ?? emptyQrFacts(), doubts);
 
+	x.otherText = [
+		...new Set(
+			[...x.otherText, ...(options.qr?.taxLines ?? [])]
+				.map((text) => clip(joinLines(text), LIMITS.otherText))
+				.filter((text) => text !== ""),
+		),
+	].slice(0, LIMITS.otherTexts);
+	const conflicts = assignTaxIds(x, doubts);
 	for (const contact of [
 		...x.identities.flatMap((identity) => identity.contacts),
 		...x.sharedContacts,
@@ -756,13 +806,6 @@ export function finishExtraction(raw: unknown, options: { qr?: QrFacts } = {}): 
 				.filter((tag) => /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(tag)),
 		),
 	].slice(0, LIMITS.languages);
-	x.otherText = [
-		...new Set(
-			x.otherText
-				.map((text) => clip(joinLines(text), LIMITS.otherText))
-				.filter((text) => text !== ""),
-		),
-	].slice(0, LIMITS.otherTexts);
-	x.uncertain = rebuildUncertain(x, doubts);
+	x.uncertain = [...rebuildUncertain(x, doubts), ...conflicts].slice(0, LIMITS.uncertain);
 	return x;
 }

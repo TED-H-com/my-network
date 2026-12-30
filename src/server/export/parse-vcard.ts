@@ -39,6 +39,8 @@ export interface ParsedVCardContact extends Property {
 
 export interface ParsedVCardPhone extends ParsedVCardContact {
 	extension: string;
+	/** Do not retry a malformed extension as another kind of dial string. */
+	literal?: boolean;
 }
 
 export interface ParsedVCardAddress extends Representation {
@@ -78,6 +80,7 @@ export interface ParsedVCard {
 	emails: ParsedVCardContact[];
 	urls: ParsedVCardContact[];
 	addresses: ParsedVCardAddress[];
+	taxIds: ParsedVCardContact[];
 	socials: ParsedVCardSocial[];
 	categories: string[];
 	note: string;
@@ -255,6 +258,13 @@ function quotedPrintable(raw: string, charset: string) {
 
 function parsePhone(text: string) {
 	if (/^tel:/i.test(text)) return parseTelUri(text);
+	if (/; *ext=/i.test(text)) {
+		const separator = text.indexOf(";");
+		const value = text.slice(0, separator).trimEnd();
+		const extension = /^; *ext=(\d{1,10})$/i.exec(text.slice(separator))?.[1];
+		if (value && extension) return { value, extension };
+		return { value: text, extension: "", literal: true };
+	}
 	return splitDialString(text);
 }
 
@@ -278,6 +288,7 @@ function startBlock() {
 		emails: [],
 		urls: [],
 		addresses: [],
+		taxIds: [],
 		socials: [],
 		categories: [],
 		note: "",
@@ -406,6 +417,12 @@ function readContactProperty(state: BlockState, field: CardField, meta: Represen
 	const contact = { group, params, types, label: pending.get(key) ?? "" };
 	let target: { label: string } | undefined;
 	switch (name) {
+		case "X-TAX-ID": {
+			const entry = { ...contact, value: text() };
+			card.taxIds.push(entry);
+			target = entry;
+			break;
+		}
 		case "TEL": {
 			const phone = { ...contact, ...parsePhone(text()) };
 			card.phones.push(phone);

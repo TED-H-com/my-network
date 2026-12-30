@@ -108,3 +108,27 @@ describe("loadConfig", () => {
 		expect(config.modelDir).toBe("/tmp/x/models");
 	});
 });
+
+it.each(["GOOGLE", "LINE"])(
+	"restricts the %s test origin to literal HTTP loopback and a port",
+	(provider) => {
+		const origin = (value?: string) => {
+			const config = loadConfig({ [`MYNETWORK_TEST_${provider}_ORIGIN`]: value });
+			return provider === "LINE" ? config.lineTestOrigin : config.googleTestOrigin;
+		};
+		expect(origin()).toBeNull();
+		expect(origin(" ")).toBeNull();
+		expect(origin("http://127.0.0.1:4010")).toBe("http://127.0.0.1:4010");
+		for (const invalid of [
+			"https://127.0.0.1:4010",
+			"http://localhost:4010",
+			"http://127.0.0.1",
+			"http://127.0.0.1:80/",
+			"http://127.0.0.1:80@example.test",
+			"http://127.0.0.2:80",
+			"http://127x0x0x1:80",
+			"http://127.0.0.1:test",
+		])
+			expect(() => origin(invalid)).toThrow(/ORIGIN/);
+	},
+);

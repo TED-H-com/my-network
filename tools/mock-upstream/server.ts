@@ -18,6 +18,7 @@ import {
 	type ParseResult,
 } from "./dialects.ts";
 import { GoogleMock } from "./google.ts";
+import { LineMock, wireContent } from "./line.ts";
 import { MOCK_BODIES, type MockStep } from "./steps.ts";
 import { asRecord, minimalValue } from "./values.ts";
 
@@ -36,8 +37,8 @@ export { MOCK_BODIES, type MockBody, type MockStep } from "./steps.ts";
 
 /** What the mock saw of one upstream call. Keys and authorization headers are never recorded. */
 export interface RecordedRequest {
-	provider: MockProvider | "google";
-	operation: "google" | "generate" | "list-models" | "unknown";
+	provider: MockProvider | "google" | "line";
+	operation: "line" | "google" | "generate" | "list-models" | "unknown";
 	method: string;
 	/** Path without the query string, which can carry a key. */
 	path: string;
@@ -73,6 +74,7 @@ export interface RecordedRequest {
 
 export interface MockControl {
 	readonly google: GoogleMock;
+	readonly line: LineMock;
 	/** Appends steps to the script. */
 	enqueue(...steps: MockStep[]): void;
 	/** Release the oldest request held under this name, or remember a release for its next use. */
@@ -276,7 +278,9 @@ export async function startMockUpstream(
 	let serial = 0;
 
 	const google = new GoogleMock();
+	const line = new LineMock();
 	const control: MockControl = {
+		line,
 		google,
 		enqueue(...steps) {
 			steps.forEach((step, index) => {
@@ -304,6 +308,7 @@ export async function startMockUpstream(
 			}
 			earlyReleases.length = 0;
 			google.reset();
+			line.reset();
 			script.length = 0;
 			requests.length = 0;
 			defaultValue = undefined;
@@ -464,6 +469,41 @@ export async function startMockUpstream(
 			if (send(response, { ...reply, headers })) record.responseStatus = reply.status;
 		};
 
+		if (/^\/(v2\/bot|oauth2|liff)\//.test(url.pathname)) {
+			record.provider = "line";
+			record.operation = "line";
+			const raw = await readBody(request);
+			requests.push(record);
+			if (!raw) return answer({ status: 413, headers: {}, body: {} });
+			const step = await nextStep(response, record, () => null);
+			if (!step) return;
+			const { status, body, binary } = await line.respond(
+				url.pathname,
+				method,
+				request.headers.authorization,
+				request.headers["content-type"] ?? "",
+				raw,
+				step,
+			);
+			record.authValid = status !== 401 && !(status === 400 && url.pathname.startsWith("/oauth2/"));
+			if (!binary) return answer({ status, headers: {}, body });
+			const bytes = wireContent(binary);
+			response.writeHead(status, {
+				"content-type": binary.contentType,
+				"content-length": bytes.length,
+				...(binary.gzip && { "content-encoding": "gzip" }),
+			});
+			const finish = () => {
+				record.responseStatus = status;
+				response.end(bytes);
+			};
+			if (binary.bodyDelayMs) {
+				response.flushHeaders();
+				const timer = setTimeout(finish, binary.bodyDelayMs);
+				response.once("close", () => clearTimeout(timer));
+			} else finish();
+			return;
+		}
 		if (
 			[
 				"/o/oauth2/v2/auth",

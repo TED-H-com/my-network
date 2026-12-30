@@ -74,6 +74,7 @@ export async function tagProfileOf(db: Queryable, person: PersonDetail): Promise
 					.select(["id", "draft_json"])
 					.where("id", "in", cardIds)
 					.where("status", "=", "confirmed")
+					.where("extraction_status", "!=", "not_requested")
 					.execute();
 	const drafts = new Map(cards.map((card) => [card.id, draftOf(card)]));
 

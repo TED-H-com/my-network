@@ -787,6 +787,18 @@ describe("readCard", () => {
 	}
 	const image = { mime: "image/jpeg" as const, bytes: new Uint8Array([1, 2, 3]) };
 
+	it("uses a QR tax line locally without changing the provider prompt", async () => {
+		const { llm, requests } = scripted(reading({ identities: [identity()] }));
+		const qr = qrOf("BEGIN:VCARD\nVERSION:3.0\nNOTE:統編04595257\nEND:VCARD");
+		const result = await readCard(llm, { images: [image], qr });
+		expect(requests[0]?.prompt).toBe(
+			userPrompt({ imageCount: 1, language: "zh-TW", qr: emptyQrFacts() }),
+		);
+		expect(result.extraction.identities[0]?.contacts).toMatchObject([
+			{ kind: "other", label: "統一編號", value: "04595257" },
+		]);
+	});
+
 	it("asks for a reading under the shared contract and returns it validated", async () => {
 		const { llm, requests } = scripted(
 			reading({
@@ -1000,5 +1012,120 @@ describe("review fields and QR evidence", () => {
 		expect(raw.uncertain[0]?.reason).toBe("blur");
 		expect(raw.sharedContacts[0]?.value).toBe("yu@bay.example");
 		expect(raw.suggestedTags[0]?.name).toBe("Books");
+	});
+});
+
+describe("printed tax IDs", () => {
+	const read = (otherText: string[], identities = [identity()]) =>
+		finishExtraction(reading({ identities, otherText }));
+	it("moves a labelled number only for one role, retaining bare numbers", () => {
+		const lines = ["04595257", "統編：０４５９-５２５７", "Tax ID: 04595257"];
+		expect(read(lines)).toMatchObject({
+			otherText: ["04595257"],
+			identities: [{ contacts: [{ kind: "other", value: "04595257", label: "統一編號" }] }],
+			uncertain: [],
+		});
+		expect(read(lines, []).otherText).toEqual(lines);
+		expect(
+			read(lines, [identity(), identity({ department: { local: "南區", latin: "" } })]).otherText,
+		).toEqual(lines);
+	});
+	it("keeps a different labelled other detail with the same digits", () => {
+		const x = read(
+			[],
+			[
+				identity({
+					contacts: [
+						contact("other", "04595257", { label: "Desk" }),
+						contact("other", "０４５９-５２５７", { label: "統一編號" }),
+					],
+				}),
+			],
+		);
+		expect(x.identities[0]?.contacts).toMatchObject([
+			{ label: "Desk", value: "04595257" },
+			{ label: "統一編號", value: "04595257" },
+		]);
+		expect(x.otherText).toEqual([]);
+	});
+	it("files a detail under any printed tax label as the tax ID, on the role the reading chose", () => {
+		const second = identity({
+			department: { local: "南區", latin: "" },
+			contacts: [
+				contact("other", "０４５９-５２５７", { label: "統編：" }),
+				contact("other", "04595253", { label: "vat no." }),
+				contact("other", "GB123456789", { label: "VAT No." }),
+				contact("phone", "04595257", { label: "統編" }),
+			],
+		});
+		const x = read(["統編 04595257"], [identity(), second]);
+		expect(x.identities[1]?.contacts).toMatchObject([
+			{ kind: "other", label: "統一編號", value: "04595257" },
+			{ kind: "other", label: "統一編號", value: "04595253" },
+			{ kind: "other", label: "VAT No.", value: "GB123456789" },
+			{ kind: "phone", label: "統編", value: "04595257" },
+		]);
+		// With two roles the printed line stays where it is; only the failed check is marked.
+		expect(x.otherText).toEqual(["統編 04595257"]);
+		expect(x.uncertain).toEqual([
+			{ path: "identities[1].contacts[1].value", reason: "@invalid_tax_id" },
+		]);
+		// On a single role the same number printed again is not listed twice.
+		const one = read(
+			["Tax ID: 04595257"],
+			[identity({ contacts: [contact("other", "04595257", { label: "Tax ID" })] })],
+		);
+		expect(one.identities[0]?.contacts).toMatchObject([{ label: "統一編號", value: "04595257" }]);
+		expect(one.otherText).toEqual([]);
+	});
+	it("marks both conflicting values at their final paths", () => {
+		const x = read(["統一編號 04595252", "服務", "統編10458575"]);
+		expect(x.otherText).toEqual(["服務", "統編10458575"]);
+		expect(x.uncertain).toEqual([
+			{ path: "identities[0].contacts[0].value", reason: "@conflicting_tax_ids" },
+			{ path: "otherText[1]", reason: "@conflicting_tax_ids" },
+		]);
+		expect(x.uncertain.map((m) => readFieldPath(x, m.path))).toEqual(["04595252", "統編10458575"]);
+	});
+	it.each(["04595253", "045"])("keeps and marks %s", (value) => {
+		const x = read([`統編${value}`]);
+		expect(x.uncertain).toEqual([
+			{ path: "identities[0].contacts[0].value", reason: "@invalid_tax_id" },
+		]);
+		expect(x.identities[0]?.contacts[0]?.value).toBe(value);
+	});
+	it("applies the same rule to a QR vCard property and labelled note", () => {
+		const qr = qrOf(
+			"BEGIN:VCARD\nVERSION:3.0\nORG:Paper Kite\nX-TAX-ID:０４５９５２５７\nNOTE:統編 04595257\nEND:VCARD",
+		);
+		expect(draftFromQr(qr)).toMatchObject({
+			identities: [{ contacts: [{ kind: "other", value: "04595257", label: "統一編號" }] }],
+			otherText: [],
+			uncertain: [],
+		});
+	});
+	it("bounds QR tax properties and labelled note lines at the reading limit", () => {
+		for (const prefix of ["X-TAX-ID:", "NOTE:統編"]) {
+			for (const count of [30, 31]) {
+				const rows = Array.from({ length: count }, (_, i) => `${prefix}${i}`);
+				const qr = qrOf(["BEGIN:VCARD", "VERSION:3.0", ...rows, "END:VCARD"].join("\n"));
+				expect(qr.taxLines).toHaveLength(30);
+				expect(draftFromQr(qr).otherText).toHaveLength(30);
+			}
+		}
+	});
+	it("retains the print when a full role cannot take another detail", () => {
+		for (const count of [49, 50]) {
+			const x = read(
+				["統編04595257"],
+				[
+					identity({
+						contacts: Array.from({ length: count }, (_, i) => contact("other", `desk-${i}`)),
+					}),
+				],
+			);
+			expect(x.identities[0]?.contacts).toHaveLength(50);
+			expect(x.otherText).toEqual(count === 50 ? ["統編04595257"] : []);
+		}
 	});
 });

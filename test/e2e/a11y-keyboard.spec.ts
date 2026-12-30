@@ -676,7 +676,7 @@ test("focus stays on a control after Next in card capture", async ({
 }) => {
 	await page.goto("/capture");
 	await page
-		.locator("input[type=file]:not([capture])")
+		.locator("input[type=file]:not([capture]):not([multiple])")
 		.setInputFiles("test/fixtures/faces/group-1.jpg");
 	const next = button(page, "下一步");
 	await next.focus();
@@ -1275,7 +1275,7 @@ for (const lang of LANGUAGES) {
 	}) => {
 		if (!en) await page.addInitScript(() => Reflect.deleteProperty(window, "navigation"));
 		await setUiLanguage(page, lang);
-		const path = `/cards/${await draftCard(installation)}`;
+		const path = `/cards/${await draftCard(installation)}?status=active`;
 		await page.goto("/cards");
 		await page.locator(`a[href="${path}"]`).press("Enter");
 		await field(page).fill(value);
@@ -1313,7 +1313,7 @@ for (const lang of LANGUAGES) {
 		if (en) await page.addInitScript(() => Reflect.deleteProperty(window, "navigation"));
 		await setUiLanguage(page, lang);
 		const retry = await pausedUpload(page, en);
-		const path = `/cards/${await draftCard(installation)}`;
+		const path = `/cards/${await draftCard(installation)}?status=active`;
 		await page.goto("/cards");
 		await page.locator(`a[href="${path}"]`).press("Enter");
 		await field(page).fill(value);

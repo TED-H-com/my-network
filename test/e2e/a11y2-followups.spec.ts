@@ -95,7 +95,9 @@ for (const lang of LANGUAGES) {
 			);
 			await capture(page);
 			await button(page, save).press("Enter");
-			const problem = page.getByText(en ? /This file format is unsupported/ : /不支援這個檔案格式/);
+			const problem = page
+				.getByRole("listitem")
+				.getByText(en ? /This file format is unsupported/ : /不支援這個檔案格式/);
 			await expect(problem).toBeVisible();
 			return problem;
 		}
@@ -159,13 +161,30 @@ for (const lang of LANGUAGES) {
 			page,
 			installation,
 		}) => {
+			const older = await draftCard(installation, "測試卡片乙");
 			const id = await draftCard(installation, "測試卡片甲");
 			await page.goto("/cards");
-			const link = page.locator(`a[href="/cards/${id}"]`);
+			const link = page.getByRole("link", { name: /測試卡片甲/ });
 			await expect(link.getByRole("img")).toHaveAccessibleName(en ? "Card front" : "名片正面");
 			await expect(link).toHaveAccessibleName(/測試卡片甲/);
 			await link.press("Enter");
 			await expect(page).toHaveTitle(en ? /Card details/ : /名片詳情/);
+			const previous = en ? "Previous card" : "上一張名片";
+			const nextCard = en ? "Next card" : "下一張名片";
+			const forward = page.getByRole("link", { name: nextCard });
+			await expect(forward).toHaveAttribute("href", `/cards/${older}?status=active`);
+			await expect(page.getByText(previous, { exact: true })).toHaveAttribute(
+				"aria-disabled",
+				"true",
+			);
+			await expect(page.getByRole("link", { name: previous })).toHaveCount(0);
+			await forward.press("Enter");
+			await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+			await expect(page.getByRole("link", { name: previous })).toHaveAttribute(
+				"href",
+				`/cards/${id}?status=active`,
+			);
+			await expect(page.getByRole("link", { name: nextCard })).toHaveCount(0);
 		});
 
 		test("A two-sided card link distinguishes its front and back without repeating the same label", async ({
@@ -210,7 +229,7 @@ for (const lang of LANGUAGES) {
 		}) => {
 			const id = await draftCard(installation);
 			await page.goto("/cards");
-			const link = page.locator(`a[href="/cards/${id}"]`);
+			const link = page.locator(`a[href="/cards/${id}?status=active"]`);
 			await expect(link).toBeVisible();
 			const offset = (await liveRecords(page)).length;
 			const heading = page.getByRole("heading", { level: 1 });

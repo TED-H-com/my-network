@@ -7,7 +7,9 @@ import {
 	cardStatus,
 	editChanged,
 	forMatch,
+	markTaxId,
 	moveCorner,
+	moveTaxId,
 	newRole,
 	shiftMarks,
 } from "./model.ts";
@@ -91,4 +93,74 @@ it("flags invalid tags and bilingual text that would not fit a preview", () => {
 	role.department.latin = "";
 	draft.tags.push({ name: " ", category: "custom" });
 	expect(canPreview(draft)).toBe(false);
+});
+
+it("moves labelled print and its uncertainty into a blank role field and shifts later paths", () => {
+	const draft = emptyDraft();
+	const role = newRole(true);
+	draft.identities = [newRole(false), role];
+	const blank = {
+		kind: "other" as const,
+		label: "統一編號",
+		value: "",
+		valueLatin: "",
+		extension: "",
+	};
+	role.contacts = [blank];
+	draft.otherText = ["統編：０４５９-５２５７", "Sky", "統編10458575"];
+	draft.uncertain = [
+		{ path: "otherText[0]", reason: "Blur" },
+		{ path: "otherText[1]", reason: "Fold" },
+	];
+	moveTaxId(draft, 0, 1);
+	expect(role.contacts).toEqual([{ ...blank, value: "04595257" }]);
+	expect(draft.uncertain).toEqual([
+		{ path: "identities[1].contacts[0].value", reason: "Blur" },
+		{ path: "otherText[0]", reason: "Fold" },
+	]);
+	moveTaxId(draft, 1, 1);
+	moveTaxId(draft, 0, 0);
+	expect(draft.otherText).toEqual(["Sky", "統編10458575"]);
+	expect(role.contacts[0]?.value).toBe("04595257");
+});
+it("leaves an emptied tax ID unmarked and a value the reading already doubts with its one mark", () => {
+	const draft = emptyDraft();
+	const path = "identities[0].contacts[0].value";
+	markTaxId(draft, path, "04595253");
+	expect(draft.uncertain).toEqual([{ path, reason: "@invalid_tax_id" }]);
+	// The owner cleared the field: nothing is left to check.
+	markTaxId(draft, path, "");
+	expect(draft.uncertain).toEqual([]);
+	// As on the server, a value carries one doubt. The reading's own stays through the edits.
+	const doubt = { path, reason: "The last digit is smudged." };
+	draft.uncertain = [doubt];
+	markTaxId(draft, path, "04595253");
+	expect(draft.uncertain).toEqual([doubt]);
+	markTaxId(draft, path, "04595257");
+	expect(draft.uncertain).toEqual([doubt]);
+});
+it("marks a moved bad number until corrected and refuses an extra detail at 100", () => {
+	const draft = emptyDraft();
+	const role = newRole(true);
+	draft.identities = [role];
+	role.contacts = Array.from({ length: 99 }, () => ({
+		kind: "other",
+		label: "Desk",
+		value: "West",
+		valueLatin: "",
+		extension: "",
+	}));
+	draft.otherText = ["統編 04595253"];
+	moveTaxId(draft, 0, 0);
+	const path = "identities[0].contacts[99].value";
+	expect(role.contacts).toHaveLength(100);
+	expect(draft.uncertain).toEqual([{ path, reason: "@invalid_tax_id" }]);
+	markTaxId(draft, path, "04595257");
+	expect(draft.uncertain).toEqual([]);
+	const last = role.contacts[99];
+	if (last) last.label = "Desk";
+	draft.otherText = ["統編 04595257"];
+	moveTaxId(draft, 0, 0);
+	expect(role.contacts).toHaveLength(100);
+	expect(draft.otherText).toEqual(["統編 04595257"]);
 });

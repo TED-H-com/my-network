@@ -7,6 +7,7 @@ import {
 import { bytesToBase64, textToBase64Url } from "../../shared/encoding.ts";
 import { notFound } from "../../shared/errors.ts";
 import type { Contact, Identity, PersonDetail } from "../../shared/model.ts";
+import { isTaxId, TAX_ID_LABEL, taxIdDigits } from "../../shared/tax-id.ts";
 import { PHONE_KINDS } from "../../shared/vocab.ts";
 import { escapeText, foldLine, splitDialString } from "./content-line.ts";
 import { type ExportLabels, type ExportLanguage, exportLabels } from "./labels.ts";
@@ -388,6 +389,7 @@ function startAddressBookCard(person: PersonDetail, options: AddressBookOptions,
 	return {
 		lines,
 		roles,
+		singleRole: roles.length === 1,
 		owner,
 		add,
 		asides,
@@ -432,6 +434,13 @@ function writeAddressBookContact(
 	const { add, asides, groupAddresses, labels, style, prefer } = card;
 	if (!isActiveContact(c)) return;
 	const raw = c.value || c.normalized;
+	const digits = scope === "WORK" && card.singleRole && isTaxId(c) && taxIdDigits(raw);
+	if (digits) {
+		// A phone shows the note and not this property, so the number is written both ways.
+		card.lines.push(`X-TAX-ID:${digits}`);
+		asides.add(`${TAX_ID_LABEL}: ${digits}`);
+		return;
+	}
 	const pref = c.isPrimary ? ",PREF" : "";
 	const label = c.label || roleLabel;
 	switch (c.kind) {
@@ -625,6 +634,11 @@ function writeContact(card: CompleteCard, c: Contact, group: string, role: "HOME
 	const { lines, variants } = card;
 	const point = startContact(card, c, group);
 	const { status, preferred, type, raw } = point;
+	const digits = role === "WORK" && card.identities.length === 1 && isTaxId(c) && taxIdDigits(raw);
+	if (digits) {
+		lines.push(`X-TAX-ID${preferred ? ";PREF=1" : ""}${status}:${digits}`);
+		return;
+	}
 	let labelText = c.label;
 	const label = () => {
 		if (labelText) lines.push(`${group}.X-ABLabel:${escapeText(labelText)}`);
