@@ -85,6 +85,17 @@ const identitySchema = z.object({
 });
 export type Identity = z.infer<typeof identitySchema>;
 
+/** Only active details from the selected role belong on a public card. */
+export function isActiveContact(contact: Contact): boolean {
+	return contact.status !== "retired";
+}
+
+/** The public address-book card shows former titles only for an ended role with no current titles. */
+export function heldRoleTitles(identity: Identity) {
+	const held = identity.titles.filter((t) => t.isCurrent);
+	return held.length || identity.isCurrent ? held : identity.titles;
+}
+
 export const faceSchema = z.object({
 	id: z.string(),
 	source: z.enum(["person_photo", "card_image"]),

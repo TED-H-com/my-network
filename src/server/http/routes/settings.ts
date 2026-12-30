@@ -17,6 +17,7 @@ import {
 	preferencesSchema,
 	sameAiServer,
 	settingsSchema,
+	signatureInputSchema,
 	unmatchedFaceSchema,
 } from "../../../shared/api.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
@@ -38,6 +39,7 @@ import {
 	resolveLlmSettings,
 	saveAiSettings,
 	saveSettingForm,
+	updateFollowupSignatures,
 } from "../../domain/settings.ts";
 import { requireId } from "../../entity-ids.ts";
 import { checkRelease } from "../../release-check.ts";
@@ -106,6 +108,15 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 	app.post("/api/settings/release-check", ownerOnly, async (c) =>
 		c.json(await checkRelease(ctx.config, ctx.now)),
 	);
+
+	const signatures = "/api/settings/followup-signatures";
+	app.get(signatures, async (c) => c.json(await readSetting(ctx.db, "followupSignatures")));
+	app.post(signatures, ownerOnly, async (c) => {
+		const input = signatureInputSchema.safeParse(jsonTextSchema.parse(await c.req.text()));
+		if (!input.success) throw badRequest("Enter a signature of 1 to 1,000 UTF-16 code units.");
+		return c.json(await updateFollowupSignatures(ctx, input.data.text));
+	});
+	app.delete(signatures, ownerOnly, async (c) => c.json(await updateFollowupSignatures(ctx, null)));
 
 	app.put("/api/settings/line", ownerOnly, async (c) => {
 		const input = linePutSchema.parse(jsonTextSchema.parse(await c.req.text()));

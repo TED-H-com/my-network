@@ -19,10 +19,19 @@ export function peopleUrl(query: Partial<api.PeopleQuery>, id?: string) {
 	return (id ? `/people/${encodeURIComponent(id)}` : "/people") + (params ? `?${params}` : "");
 }
 
+const signaturePath = "/api/settings/followup-signatures";
+
 export const peopleApi = {
 	list: (query: Partial<api.PeopleQuery>) =>
 		request(`/api${peopleUrl(api.peopleQuerySchema.parse(query))}`, api.personListSchema),
 	person: (id: string) => request(personPath(id), personDetailSchema),
+	signatures: () => request(signaturePath, api.followupSignaturesSchema),
+	updateSignatures: (text: string | null) =>
+		request(
+			signaturePath,
+			api.followupSignaturesSchema,
+			text === null ? { method: "DELETE" } : { ...jsonBody("POST", { text }), keepalive: true },
+		),
 	self: () => request("/api/self", api.selfSchema),
 	selfCards: () => request("/api/self/cards", api.selfCardsSchema),
 	dashboard: () => request("/api/dashboard", api.dashboardSchema),

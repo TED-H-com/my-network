@@ -222,6 +222,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   **Overview** shows reminders overdue or due today, those coming up
   in the next 14 days, recent contacts and drafts. Each list shows up to six items. **Contacted today** logs
   the contact and completes the reminder if its date and note still match.
+  On a contact’s page, you can draft a follow-up email from saved facts, then open it in your mail app or copy it.
+  My Network sends nothing; it only remembers up to five of your signatures on the server.
   In **Settings → Follow-up calendar**, copy the private ICS link when it appears. You can replace or disable it.
   Anyone with the link can see reminders for active contacts other than yourself from 30 days ago through
   365 days ahead, including names, follow-up notes and, with a public URL configured, contact links.

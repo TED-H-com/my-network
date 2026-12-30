@@ -25,6 +25,7 @@ import { migrateTo, migrateToLatest, openSqlite, schemaVersion } from "../db/con
 import type { Db, Tx } from "../db/schema.ts";
 import * as fold from "../db/search-fold.ts";
 import { chunk } from "../db/util.ts";
+import { restoreInstallationBackup, writeInstallationBackup } from "../domain/backup.ts";
 import { CARD_JOBS } from "../domain/card-queue.ts";
 import { createCard, createCardWithDraft, reprocessCard } from "../domain/cards.ts";
 import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
@@ -33,7 +34,7 @@ import { savePerson } from "../domain/people.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
 import { cardJobHandlers, reconcileCards } from "../domain/pipeline.ts";
 import { searchKeysCurrent } from "../domain/search-keys.ts";
-import { writeSetting } from "../domain/settings.ts";
+import { readSetting, writeSetting } from "../domain/settings.ts";
 import { claimJob } from "../jobs/queue.ts";
 import { createJobWorker } from "../jobs/worker.ts";
 import {
@@ -552,6 +553,14 @@ it("restores a pending Read again as one reading without its old queue dependenc
 	expect(
 		await target.ctx.db.selectFrom("job").select(["kind", "status", "after_job_id"]).execute(),
 	).toEqual([{ kind: CARD_JOBS.read, status: "queued", after_job_id: null }]);
+});
+
+it("restores saved follow-up signatures in order from a native backup", async () => {
+	const history = { signatures: ["測試署名\nSecond line", "Earlier"] };
+	await writeSetting(source.ctx.db, at, "followupSignatures", history);
+	await writeInstallationBackup(source.ctx, createWriteStream(path));
+	await restoreInstallationBackup(target.ctx, path);
+	expect(await readSetting(target.ctx.db, "followupSignatures")).toEqual(history);
 });
 
 it("keeps local settings, adds absent keys and counts only inserted rows after filtering", async () => {
