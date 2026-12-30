@@ -166,6 +166,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
   Each role has a labelled tax ID (統一編號) field, and numbers that fail the tax authority’s published check are kept and marked for confirmation.
   Phone labels have quick choices, and you can add other printed text to the card’s note.
+  If the AI reading arrives after you edit the draft, you can select which empty fields to fill, including each script separately.
+  New contact details and roles are offered as separate entries, and saving the draft keeps your choices.
   Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
   In **Cards**, filter by status or queue waiting readings, including earlier failures if needed.
   Open a card from the list and use **Previous card** or **Next card** to follow the filtered list in order.

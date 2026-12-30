@@ -44,6 +44,7 @@ import { Match } from "./Match.tsx";
 import { canPreview, editChanged, wallCardUrl, wallFilters, wallUrl } from "./model.ts";
 import { Pictures } from "./Pictures.tsx";
 import { PublicBackground } from "./PublicBackground.tsx";
+import { ReadingPanel } from "./ReadingPanel.tsx";
 import { ManualNote, QueryError, RelationshipFields, useInvalidate, useOnline } from "./shared.tsx";
 import { UploadBridge, UploadStatus } from "./Uploads.tsx";
 
@@ -632,14 +633,12 @@ function DraftPanel({ review }: { review: ReviewState }) {
 	const t = useT();
 	const { card, busy, operation, draftReason } = review;
 	const { draft, data, setDraft, save } = review.edits;
+	const change = (value: CardDraft) => setDraft({ base: draft?.base ?? card, value });
 	return (
 		<fieldset className="min-w-0 grid gap-3" disabled={busy}>
 			<SectionHeader title={t("cards.editor")} count={data.uncertain.length} />
-			<DraftEditor
-				addToNote={review.edits.addToNote}
-				draft={data}
-				onChange={(value) => setDraft({ base: draft?.base ?? card, value })}
-			/>
+			<ReadingPanel card={card} draft={data} onChange={change} />
+			<DraftEditor addToNote={review.edits.addToNote} draft={data} onChange={change} />
 			<Button
 				fullWidth
 				disabled={!!draftReason}
