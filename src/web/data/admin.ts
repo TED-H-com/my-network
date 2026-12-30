@@ -30,6 +30,7 @@ export const admin = {
 			jsonBody("PUT", api.aiLimitsInputSchema.parse(input)),
 		),
 	settings: () => request("/api/settings", api.settingsSchema),
+	releaseCheck: () => request("/api/settings/release-check", api.releaseCheckSchema, post),
 	preferences: (input: z.infer<typeof api.preferencesPutSchema>) =>
 		request(
 			"/api/settings/preferences",

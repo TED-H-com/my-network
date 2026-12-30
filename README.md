@@ -230,6 +230,7 @@ Node 預設監聽 `127.0.0.1`。Compose 預設也只在主機的這個位址開�
   掃描名片的 PDF 含背面與複本合計最多 500 面。數位名片可選主色、是否加照片與張數（1–100 張）。兩種列印都預設使用 A4 並加上裁切標記。
 - **匯出與備份。** 見[匯出與互通](#匯出與互通)。備份是 ZIP 檔，可以還原到任一種後端的空白安裝。
 - **API 與 MCP。** 提供唯讀或可寫入權杖的 REST API，以及 MCP 伺服器（HTTP 與 stdio），讓多個 AI 助理共用同一份通訊錄。
+- **檢查版本。** 「設定 → 關於」會顯示伺服器版本。按下「檢查新版本」才會向 GitHub 查詢最新的正式版本，如有新版本，可開啟發布說明。不按就不會查詢，系統也不會自動安裝更新。
 - **預設私人。** 只有一位擁有者，預設以通行密語登入，不回傳使用統計。人臉比對在本機執行。
   Docker 映像檔內含模型，其他安裝方式預設會下載缺少或損壞的模型。
   你啟用的 AI、Google 授權與同步、Supabase 儲存功能會連線到相應服務。
@@ -647,6 +648,7 @@ Token 依供應商回報的數量累計，進行中的呼叫可能使總數超�
 與 SFace（Apache-2.0）。Docker 映像檔內含這兩個檔案（38.9 MB）。在 Docker 之外，預設的 `MYNETWORK_FACE_MODELS=auto`
 會核對 SHA-256，從 GitHub 固定版本下載缺少或損壞的檔案，下載失敗時會重試。選用 `manual` 時，請自行放置檔案或執行
 `mynetwork models fetch`。用 `mynetwork models status` 可檢查檔案，設為 `off` 則關閉人臉功能。
+只有擁有者在「關於」或命令列主動檢查新版本時，伺服器才會向 `api.github.com` 查詢。
 
 在聯絡人頁面可增刪人像照、指認或排除人臉、設定或清除頭像。選擇「**不是 {name}**」可取消人臉確認，之後比對這張人臉時就不會再建議這位聯絡人。
 在「設定 → 人臉辨識」可查看模型狀態，啟用人臉功能後也能安裝缺少的模型。
@@ -774,6 +776,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 | `ai limits [--json]` | 查看上限，或用 `--calls`、`--tokens` 分別設定非負整數，填 `clear` 可清除該項上限。`--warning` 請填 1 到 100 的整數。單獨使用 `--clear` 可移除兩項上限並重設警示比例。 |
 | `eval <folder> [--concurrency <n>] [--json] [--per-case]` | 預設同時處理兩個案例。用 `--per-case` 在文字報告列出個別結果。 |
 | `models status`、`models fetch`、`models calibrate [--json]` | 只有校準支援 JSON。 |
+| `release-check` | 查詢 GitHub 上最新的正式版本，不必啟動伺服器。成功時輸出一行，結束碼為 0。失敗時將訊息寫入標準錯誤輸出，結束碼為 1。 |
 | `doctor [--json] [--check-ai]` | 選用 AI 連線測試可能產生費用。 |
 
 **匯出選項。** 可用 `--query`、`--any`、可重複的 `--tag`、`--tag-ids`、`--organization`、`--org-kinds`、
@@ -823,6 +826,7 @@ Compose 會讀取 `.env`。`.env.example` 啟用的路徑與網路設定供容�
 | `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1`，官方映像檔另含容器的預設閘道 | 以逗號分隔的 IP 位址或 CIDR 範圍，指定採信哪些代理伺服器的轉送標頭。設定後會取代預設清單，設為空值則不信任任何代理伺服器。 |
 | `MYNETWORK_MASTER_KEY` | 未設定 | 以 base64 編碼的 32 位元組金鑰。未設定時使用 `master.key`。 |
 | `MYNETWORK_TEST_GOOGLE_ORIGIN` | 未設定 | 僅供 Google 模擬服務測試，只接受 `http://127.0.0.1:<數字>`。 |
+| `MYNETWORK_TEST_RELEASES_ORIGIN` | 未設定 | 僅供版本查詢模擬服務測試，只接受 `http://127.0.0.1:<數字>`。 |
 
 Compose 的金鑰請放在 Git 忽略的 `.env`。儲存的 AI 金鑰與 Google 憑證會用 `MYNETWORK_MASTER_KEY` 加密
 （AES-256-GCM）後保存，未設定時則使用 `master.key`。伺服器和命令列工具會先檢查主金鑰，再開啟或升級資料庫。

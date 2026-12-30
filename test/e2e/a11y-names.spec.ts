@@ -40,6 +40,7 @@ for (const language of LANGUAGES) {
 			"/settings",
 			"/export?import=wallet",
 			"/settings?section=line",
+			"/settings?section=about",
 		]) {
 			await page.goto(path);
 			await settle(page);
@@ -47,7 +48,7 @@ for (const language of LANGUAGES) {
 			expect(found.lang).toBe(en ? "en" : "zh-Hant-TW");
 			const h1 = found.headings.find((heading) => heading.level === 1)?.name ?? "";
 			expect(found.title).toContain(h1);
-			if (path === "/settings?section=line") expect(found.title).toBe(titles.get("/settings"));
+			if (path.startsWith("/settings?section=")) expect(found.title).toBe(titles.get("/settings"));
 			else titles.set(path, found.title);
 		}
 		expect(new Set(titles.values()).size).toBe(titles.size);
@@ -116,6 +117,7 @@ test("empty states do not skip from the page h1 to an h3", async ({
 		"/tags",
 		"/me",
 		"/export?import=wallet",
+		"/settings?section=about",
 		"/no-such-page",
 	]) {
 		await page.goto(path);

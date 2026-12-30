@@ -1112,7 +1112,27 @@ export const aiModelsResultSchema = z.object({
 	models: z.array(z.string()),
 });
 
+const releaseCheckBase = z.object({
+	current: z.string(),
+	checkedAt: z.iso.datetime(),
+});
+export const releaseCheckSchema = z.discriminatedUnion("result", [
+	releaseCheckBase.extend({ result: z.enum(["none", "unknown"]) }),
+	releaseCheckBase.extend({
+		result: z.enum(["newer", "same", "ahead"]),
+		latest: z.object({
+			tag: z.string(),
+			version: z.string(),
+			publishedAt: z.iso.datetime({ offset: true }),
+			url: z.url(),
+		}),
+	}),
+]);
+export type ReleaseCheck = z.infer<typeof releaseCheckSchema>;
+
 export const settingsSchema = z.object({
+	version: z.string(),
+	timeZone: z.string(),
 	line: lineViewSchema,
 	preferences: preferencesSchema,
 	ai: aiSettingsViewSchema,

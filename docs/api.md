@@ -578,7 +578,8 @@ and copy its values for any fields you did not edit.
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| GET | `/api/settings` | read | Get preferences, LINE and AI configuration, model choices and face recognition settings and status. |
+| GET | `/api/settings` | read | Get server `version` and `timeZone`, preferences, LINE and AI configuration, model choices and face recognition settings and status. |
+| POST | `/api/settings/release-check` | owner | Check for a newer release on GitHub. No body. |
 | GET | `/api/settings/storage` | read | Check database and file locations, usage, free space and the upload limit. |
 | PUT | `/api/settings/preferences` | owner | Set the export and calendar language, default phone region and local number display. |
 | GET | `/api/settings/ai/usage` | read | Get monthly usage by purpose and model, limits and recent totals. |
@@ -603,6 +604,12 @@ and copy its values for any fields you did not edit.
 | POST | `/api/settings/face-models/calibration` | owner | Queue a local measurement of matching thresholds on confirmed faces. |
 | GET | `/api/settings/face-models/calibration/:id` | read | Get measurement progress and the report when ready. |
 | DELETE | `/api/settings/face-models/calibration/:id` | owner | Cancel a measurement job. |
+
+The release check is never automatic. It makes one unauthenticated `GET https://api.github.com/repos/TED-H-com/my-network/releases/latest`
+with `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28` and `User-Agent: release-check/1.0` (no cookies or redirects, 10 seconds, 1 MiB).
+A 200 response includes `current`, `checkedAt` and `result`. For `newer`, `same` or `ahead` it also includes `latest` with `tag`, `version`, `publishedAt` and `url`.
+A GitHub 404 gives `none`. An invalid local version gives `unknown` without a request. Errors are 429 `rate_limited`, 504 `upstream_timeout` and 502 `upstream_failed`.
+Nothing is saved. Tests use a local emulator only. `MYNETWORK_TEST_RELEASES_ORIGIN` accepts only `http://127.0.0.1:<digits>`.
 
 **Requests**
 

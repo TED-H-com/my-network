@@ -3,6 +3,7 @@ import {
 	CalendarDays,
 	ContactRound,
 	HardDrive,
+	Info,
 	KeyRound,
 	Languages,
 	LogOut,
@@ -26,12 +27,13 @@ import {
 	type UnmatchedFace,
 } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
+import { localDate } from "../../../shared/ids.ts";
 import { AI_PROVIDERS, type AiProvider, type UiLanguage } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { admin } from "../../data/admin.ts";
 import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
-import { languageOptions, toHtmlLang, useLanguage, useT } from "../../i18n/index.tsx";
+import { formatDate, languageOptions, toHtmlLang, useLanguage, useT } from "../../i18n/index.tsx";
 import { hasOpenDialog } from "../../ui/focus.ts";
 import {
 	Avatar,
@@ -785,6 +787,65 @@ function Storage() {
 	);
 }
 
+function About() {
+	const settings = useSettings();
+	const t = useT();
+	const { language } = useLanguage();
+	const check = useAction(admin.releaseCheck, "none");
+	const { isPending, error } = check;
+	const result = isPending ? undefined : check.data;
+	const latest = result && "latest" in result ? result.latest : undefined;
+	return (
+		<Loaded query={settings}>
+			{({ version, timeZone }) => (
+				<>
+					<p>{t("admin.serverVersion", { version })}</p>
+					<p>{t("admin.releasePrivacy")}</p>
+					{/* Keep keyboard focus while useAction blocks repeat submissions. */}
+					<Button
+						className="sm:justify-self-start aria-disabled:cursor-not-allowed aria-disabled:opacity-55"
+						aria-disabled={isPending}
+						aria-busy={isPending}
+						onClick={() => check.mutate()}
+					>
+						{t(isPending ? "admin.releaseChecking" : "admin.releaseCheck")}
+					</Button>
+					<output aria-live="polite" className="wrap-anywhere empty:sr-only">
+						{!isPending &&
+							error &&
+							errorText(t, error, {
+								rate_limited: "admin.releaseLimited",
+								upstream_timeout: "admin.releaseFailed",
+								upstream_failed: "admin.releaseFailed",
+							})}
+						{result &&
+							t(`admin.release.${result.result}`, {
+								current: result.current,
+								tag: latest?.tag ?? "",
+								date: latest
+									? formatDate(localDate(timeZone, new Date(latest.publishedAt)), language)
+									: "",
+							})}
+						{result?.result === "newer" && (
+							<>
+								{" "}
+								<a
+									className="font-medium text-brand-700 underline"
+									href={result.latest.url}
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									{t("admin.releaseNotes")}
+								</a>
+							</>
+						)}
+					</output>
+				</>
+			)}
+		</Loaded>
+	);
+}
+
 const sections = [
 	["regionTitle", Languages, Region],
 	["ai", Sparkles, AI],
@@ -796,6 +857,7 @@ const sections = [
 	["pass", ShieldCheck, Passphrase],
 	["calendar", CalendarDays, Calendar],
 	["storage", HardDrive, Storage],
+	["about", Info, About],
 ] as const;
 
 export default function Settings() {
