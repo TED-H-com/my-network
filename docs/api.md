@@ -176,6 +176,8 @@ Contact details and edits include bilingual `familyName` and `givenName` (option
 | PUT | `/api/cards/:id/sides/:side` | owner | Add or replace a front or back image using the multipart `image` field. |
 | DELETE | `/api/cards/:id/sides/back` | owner | Remove the back image. |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | Adjust the crop and rotation of one side. |
+| POST | `/api/cards/:id/sides/:side/undo-adjust` | owner | Undo the last outline change on one side. |
+| GET | `/api/cards/:id/sides/:side/enhanced` | read | View the current crop with normalized levels and light sharpening. |
 | POST | `/api/cards/:id/reprocess` | write | Request a reading. The first read of a card with supplied fields and any request with `replaceDraft: true` require an owner session. |
 | POST | `/api/cards/read-waiting` | write | Queue skipped readings and optionally retry failed ones. |
 | GET | `/api/cards/:id/candidates` | read | List possible cardholders and the evidence for each match. |
@@ -211,6 +213,10 @@ Contact details and edits include bilingual `familyName` and `givenName` (option
 - For both PUTs, copy the original draft or relationship into `base`. Omit it to skip comparison. `null` gives 400. An identical save changes nothing. A different edit against stale data gives 409. Both return card details.
 - Use `front` or `back` for `:side`. PUT a nonempty multipart `image`. Restore archived cards before side changes. Before deleting the back, unlink confirmed faces on that side to avoid 409.
 - `adjust` takes clockwise `rotation` (0, 90, 180 or 270 degrees) and `quad` (null keeps the outline).
+- To reset, send the four corners of the full original from (0,0) to (width,height) and rotation 0. This counts as a manual adjustment.
+- Card details include `images[].undoAdjustmentId` when the last picture change on that side is a reversible `adjust_picture`. Send `undo-adjust` without a body, optionally adding `?change=<undoAdjustmentId>` to guard against a newer adjustment. It restores the prior outline (including null), rotation and method, queues preparation and returns card details. The log entry `undo_adjust_picture` prevents another undo until a new adjustment.
+- No reversible change gives 404 `not_found`, including a legacy supplied crop with no saved blob key. A mismatched change ID or a current outline, rotation or method different from the logged result gives 409 `conflict` with `error.details.reason` set to `picture_changed`. Archived cards also refuse changes with 409.
+- `enhanced` returns a JPEG with `Cache-Control: private, no-store` and saves nothing. It uses the current stored crop even if a client adds a `crop` query string to refresh the view. A missing crop gives 404 and same-site or cross-site browser requests give 403.
 - For a new `quad`, send four `{x,y}` points in stored image pixels. The server sorts clockwise from top left and requires a convex outline of at least 400 square pixels.
 - Only cards in draft status allow draft edits, resets, reprocessing or confirmation (otherwise 409). For ordinary captures, `reprocess` takes `{}` or `{replaceDraft?}` (default `false`, owner only for `true`) and returns card details.
 - A confirmed read goes only to the destination named in the dialog. For cards created with fields, every `POST /api/cards/:id/reprocess` needs `destination: {provider, baseUrl}` from the displayed AI settings. Use `null` for the default URL. A custom HTTP(S) URL can have up to 2,048 characters and must exclude credentials, query and fragment. Omit the key and model. A missing or changed destination gives 409 `conflict` with `error.details.reason` set to `destination_changed`. Check the refreshed settings and confirm again. A change detected before dispatch returns the card to `not_requested`, including for automatic rereads.

@@ -156,7 +156,9 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Up to 200 captures can wait in one browser across all tabs.
   The app tries to detect and crop the card, rotate it upright and correct the perspective automatically.
   It keeps the original alongside the crop. You can adjust all four corners. Use the arrow keys to move
-  a corner 1 pixel at a time or hold Shift for 10. After loading the signed-in app online, you can open
+  a corner 1 pixel at a time or hold Shift for 10. You can reset a side to the whole photo with no rotation
+  or undo its last outline change. Enhanced view adjusts contrast and sharpness without saving the result.
+  After loading the signed-in app online, you can open
   **Add card** for the first time offline. Photos and meeting details stay in this browser until the server confirms the upload.
 - **Optional inputs.** [Import a 名片快手 backup or send photos through LINE](#optional-inputs-名片快手-backups-and-line).
 - **Reading.** Each attempt sends the front and, if available, the back together to Gemini, Claude, OpenAI or an

@@ -61,6 +61,15 @@ export async function normalizePhoto(
 	}
 }
 
+/** A display-only JPEG. The source is already an upright stored crop. */
+export async function enhanceCrop(input: Uint8Array): Promise<Buffer> {
+	try {
+		return await decode(input).normalise().sharpen({ sigma: 0.8 }).jpeg({ quality: 90 }).toBuffer();
+	} catch (error) {
+		throw unsupported(error);
+	}
+}
+
 /** Small WebP preview for lists and the photo wall. */
 export async function makeThumbnail(input: Uint8Array, maxSide = 480): Promise<EncodedImage> {
 	try {

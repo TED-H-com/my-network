@@ -59,6 +59,10 @@ export const cardsApi = {
 	removeBack: (id: string) => detail(id, "/sides/back", { method: "DELETE" }),
 	adjust: (id: string, side: CardSide, adjust: CardImageAdjust) =>
 		detail(id, `/sides/${side}/adjust`, jsonBody("POST", adjust)),
+	undoAdjust: (id: string, side: CardSide, change: string) =>
+		detail(id, `/sides/${side}/undo-adjust${queryString({ change })}`, { method: "POST" }),
+	enhancedUrl: (id: string, side: CardSide, crop: string) =>
+		`${path(id)}/sides/${side}/enhanced${queryString({ crop })}`,
 	faces: (id: string) => request(`${path(id)}/faces`, cardFacesSchema),
 	people: (q: string, cursor: string | null) =>
 		request(`/api/people${queryString({ q, cursor })}`, personListSchema),

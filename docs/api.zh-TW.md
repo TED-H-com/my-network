@@ -168,6 +168,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | PUT | `/api/cards/:id/sides/:side` | owner | 透過 multipart 表單的 `image` 欄位新增或更換正面或背面影像。 |
 | DELETE | `/api/cards/:id/sides/back` | owner | 移除名片背面影像。 |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | 調整名片單面的裁切範圍與旋轉角度。 |
+| POST | `/api/cards/:id/sides/:side/undo-adjust` | owner | 復原名片單面上一次的外框調整。 |
+| GET | `/api/cards/:id/sides/:side/enhanced` | read | 取得目前裁切圖經色階正規化及輕微銳化的影像。 |
 | POST | `/api/cards/:id/reprocess` | write | 要求辨識名片。首次辨識已提供欄位資料的名片，或設定 `replaceDraft: true`，都需要擁有者的工作階段。 |
 | POST | `/api/cards/read-waiting` | write | 將略過辨識的名片排入佇列，也可重試辨識失敗的名片。 |
 | GET | `/api/cards/:id/candidates` | read | 列出可能的名片持有人與各項比對依據。 |
@@ -203,6 +205,10 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 兩種 PUT 都可將原草稿或原關係資料放入 `base`。省略會略過比對，填 `null` 會回傳 400。內容相同就不變更，內容不同且原值過期則回傳 409。成功時都回傳名片詳情。
 - `:side` 可用 `front` 或 `back`。PUT 用 multipart 傳非空的 `image`。已封存名片須先還原才能修改影像。刪除背面前，請先解除背面已確認的人臉連結，以免收到 409。
 - `adjust` 傳順時針角度 `rotation`（0、90、180 或 270 度）及 `quad`（填 null 保留原輪廓）。
+- 重設時，傳入原圖從 (0,0) 到 (width,height) 的四個角，旋轉角度填 0。這算一次手動調整。
+- 該面最近一次影像變更若為可復原的 `adjust_picture`，名片詳情會提供 `images[].undoAdjustmentId`。`undo-adjust` 不需本文，可加上 `?change=<undoAdjustmentId>`，避免復原到較新的調整。系統會還原原有的外框（含 null）、角度及裁切方式，排入處理佇列並回傳名片詳情。紀錄為 `undo_adjust_picture`，再次調整後才能再復原。
+- 沒有可復原的調整（含舊版未記錄檔案識別碼的匯入裁切圖）會回傳 404 `not_found`。變更識別碼不符，或目前外框、角度、裁切方式與紀錄結果不同，回傳 409 `conflict`，`error.details.reason` 為 `picture_changed`。修改已封存的名片也會回傳 409。
+- `enhanced` 回傳 JPEG，標頭為 `Cache-Control: private, no-store`，不儲存結果。即使帶入 `crop` 查詢參數來更新畫面，仍使用目前儲存的裁切圖。沒有裁切圖回傳 404，瀏覽器從同站不同來源或跨站請求時回傳 403。
 - 要變更 `quad`，請以儲存影像的像素座標傳四個 `{x,y}` 點。伺服器從左上角順時針排序，輪廓須為凸四邊形且面積至少 400 平方像素。
 - 只有草稿狀態的名片可編輯或重設草稿、重新處理或確認，否則回傳 409。一般拍攝的名片呼叫 `reprocess` 時傳 `{}` 或 `{replaceDraft?}`（預設 `false`，僅擁有者可填 `true`），回傳名片詳情。
 - 確認辨識後，名片只會傳送到對話框列出的目的地。建立時已提供欄位資料的名片，每次呼叫 `POST /api/cards/:id/reprocess` 都要附上畫面中 AI 設定的 `destination: {provider, baseUrl}`。使用預設網址時填 `null`。自訂 HTTP(S) 網址最多 2,048 個字元，不可含帳密、查詢參數或片段。請勿附上金鑰或模型。缺少目的地或目的地已變更時回傳 409 `conflict`，`error.details.reason` 為 `destination_changed`。請核對更新後的設定再確認。若傳送前發現目的地已變更，名片會回到 `not_requested`，自動重新辨識時也一樣。
