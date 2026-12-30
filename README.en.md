@@ -586,6 +586,8 @@ The sync token expires seven days after a full read. My Network then reads all c
 open questions.
 
 To bring in existing Google contacts, choose **Preview import** in **Settings → Google Contacts**.
+Settings shows the check time when there is nothing to import and tells you when a preview stopped. A stopped import
+shows how many contacts were saved.
 Check the connected account, then open the preview and check the organization and action for each contact. Possible matches
 and duplicates start as **Skip**. Confirm the import to create people or merge into selected matches.
 Each saved person links to the original Google contact so later sends update it. A merge into someone

@@ -520,7 +520,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
-| GET | `/api/google/status` | read | 查詢連結的帳戶、傳送範圍、上次傳送與接收（`lastReceive`）的結果、衝突筆數與停止傳送人數（`stopped`）。目前帳戶待確認的匯入預覽 `importPreview` 提供筆數 `count` 及時間 `at`。擁有者另可查看 `stoppedContacts` 清單。 |
+| GET | `/api/google/status` | read | 查詢連結的帳戶、傳送範圍、上次傳送與接收（`lastReceive`）的結果、衝突筆數與停止傳送人數（`stopped`）。目前帳戶的匯入預覽 `importPreview` 提供筆數 `count` 及檢查時間 `at`。筆數為 0 時，沒有可開啟的預覽。擁有者另可查看 `stoppedContacts` 清單。 |
 | POST | `/api/google/start` | owner | 使用新的或已儲存的用戶端憑證啟動 Google OAuth 授權。 |
 | GET | `/api/google/authorize` | owner | 將目前的瀏覽器工作階段重新導向 Google 授權頁面。 |
 | GET | `/api/google/callback` | owner | 完成 Google 授權並重新導向設定頁面。若正在傳送，瀏覽器重新導向時會帶入 `authorization=busy`。 |
@@ -530,7 +530,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | POST | `/api/google/import/preview` | owner | 將完整讀取未連結聯絡人的作業排入佇列，回傳作業 `id`（202）。 |
 | GET | `/api/google/import/preview` | owner | 讀取目前的 `previewId` 與 `contacts`，格式同檔案匯入，包含仍在使用中且可能重複的人選與組織比對結果。 |
 | POST | `/api/google/import/apply` | owner | 傳入 `{previewId, decisions}`，選項同檔案匯入，未指定的項目略過。回傳作業 `id`（202）。 |
-| GET | `/api/google/import/jobs/:id` | owner | 讀取匯入作業的 `status` 及完成後的 `report`，其中 `notices` 列出資料已變更或已有連結的項次。`person_stopped` 表示合併後仍維持停止傳送。 |
+| GET | `/api/google/import/jobs/:id` | owner | 讀取匯入作業的 `status`。若為 `done`，請先檢查 `cancelled`。預覽完成時會回傳 `count`，包括 0。匯入可能在產生 `report` 前就停止。若有報告，會列出截至停止時的結果，作業也會回傳 `saved`（新增與合併的總筆數）。報告中的 `notices` 列出資料已變更或已有連結的項次。`person_stopped` 表示合併後仍維持停止傳送。 |
 | POST | `/api/google/receive` | owner | 接收已連結聯絡人的變更，交由擁有者確認。 |
 | POST | `/api/google/send` | owner | 將傳送至 Google 聯絡人的作業排入佇列。 |
 | POST | `/api/google/send-again` | owner | 以 `personId` 和 `resourceName` 恢復傳送。若 Google 仍有聯絡人則保留連結（`resume`），否則下次傳送時新增（`create`）。可先傳 `preview: true` 查看 `outcome`，確認時傳 `expected`，若結果改變則回傳 409。 |

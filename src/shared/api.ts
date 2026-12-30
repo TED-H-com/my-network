@@ -1436,11 +1436,21 @@ export const importReportSchema = z.object({
 });
 export type ImportReport = z.infer<typeof importReportSchema>;
 
-export const googleImportJobSchema = z.object({
+const googleImportJob = z.object({
 	error: z.enum(ERROR_CODES).optional(),
 	reason: z.string().nullable().optional(),
 	count: z.int().nonnegative().optional(),
-	status: z.enum(["queued", "running", "failed", "done"]),
 	report: importReportSchema.optional(),
-	cancelled: z.boolean().optional(),
 });
+export const googleImportJobSchema = z.discriminatedUnion("status", [
+	googleImportJob.extend({
+		status: z.enum(["queued", "running", "failed"]),
+		cancelled: z.never().optional(),
+		saved: z.never().optional(),
+	}),
+	googleImportJob.extend({
+		status: z.literal("done"),
+		cancelled: z.boolean(),
+		saved: z.int().nonnegative().optional(),
+	}),
+]);

@@ -178,11 +178,10 @@ function useGooglePanel() {
 		queryFn: () => request("/api/google/status", googleStatusSchema),
 		refetchInterval: (q) => (q.state.data?.active ? 1000 : false),
 	});
-	const preview = useAction(() => runGoogleImport(undefined, () => void query.refetch()));
 	const disconnect = useAction(() =>
 		request("/api/google/disconnect", z.object({ revoked: z.boolean() }), post),
 	);
-	return { query, preview, disconnect };
+	return { query, disconnect };
 }
 
 type GooglePanel = ReturnType<typeof useGooglePanel>;
@@ -330,16 +329,12 @@ function LastReceive({ state }: { state: GoogleStatus }) {
 	);
 }
 
-function ImportPreview({
-	state,
-	preview,
-}: {
-	state: GoogleStatus;
-	preview: GooglePanel["preview"];
-}) {
+function ImportPreview({ state, query }: { state: GoogleStatus; query: GooglePanel["query"] }) {
 	const t = useT();
 	const { language } = useLanguage();
 	const online = useOnline();
+	const preview = useAction(() => runGoogleImport(undefined, () => void query.refetch()));
+	const pending = state.importPreview;
 	return (
 		<>
 			<Button
@@ -351,21 +346,25 @@ function ImportPreview({
 				{t("admin.preview")}
 			</Button>
 			<Failure error={preview.error} messages={googleMessages} />
-			{state.importPreview && (
-				<Link className="py-2 text-brand-700 underline" href="/export?import=google">
-					{t("admin.googleImportReady", {
-						count: state.importPreview.count,
-						at: timestamp(state.importPreview.at, language),
-					})}
-				</Link>
-			)}
+			{preview.data?.cancelled && <p>{t("admin.googlePreviewStopped")}</p>}
+			{pending &&
+				(pending.count === 0 ? (
+					<p>{t("admin.googleImportEmpty", { time: timestamp(pending.at, language) })}</p>
+				) : (
+					<Link className="py-2 text-brand-700 underline" href="/export?import=google">
+						{t("admin.googleImportReady", {
+							count: pending.count,
+							at: timestamp(pending.at, language),
+						})}
+					</Link>
+				))}
 		</>
 	);
 }
 
 export function Google() {
 	const t = useT();
-	const { query, preview, disconnect } = useGooglePanel();
+	const { query, disconnect } = useGooglePanel();
 	return (
 		<Loaded query={query}>
 			{(state) => (
@@ -380,7 +379,7 @@ export function Google() {
 						<LastSend state={state} />
 						<LastReceive state={state} />
 						{state.connected && !state.accountMismatch && (
-							<ImportPreview state={state} preview={preview} />
+							<ImportPreview key={state.email} state={state} query={query} />
 						)}
 						<p>{t("admin.googleStopped", { count: state.stopped })}</p>
 						{state.conflicts > 0 && !state.accountMismatch && (
