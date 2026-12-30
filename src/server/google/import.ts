@@ -97,11 +97,17 @@ export async function googleImportJob(db: Queryable, id: string) {
 		.executeTakeFirst();
 	if (!job) throw new AppError("not_found", "Import job not found");
 	const failure = job.status === "failed" ? parseFailure(job.last_error) : null;
-	return googleImportJobSchema.parse({
+	const result = googleImportJobSchema.parse({
 		...(failure && { error: failure.code, reason: failure.reason }),
 		status: job.status,
-		...(job.status === "done" && job.result_json ? JSON.parse(job.result_json) : {}),
+		// Earlier successful previews stored only the count.
+		...(job.status === "done" && job.result_json
+			? { cancelled: false, ...JSON.parse(job.result_json) }
+			: {}),
 	});
+	if (result.status === "done" && result.report)
+		result.saved = result.report.created.length + result.report.merged.length;
+	return result;
 }
 
 function check(run: JobRun) {
@@ -179,11 +185,14 @@ async function preview(ctx: AppContext, run: JobRun, email: string) {
 			await tx.insertInto("google_import").values(batch).execute();
 		}
 		const state = account.run;
+		// A receive or an apply can also leave the full-read count at zero.
+		// Keep the empty preview's own timestamp even after the job is pruned.
+		state.importRead = { email, emptyAt: rows.length === 0 ? at : undefined };
 		const count = { unlinked: rows.length, fullReadAt: at };
 		if (state.lastReceive) Object.assign(state.lastReceive, count);
 		else state.unlinkedRead = count;
 		await writeSetting(tx, at, "googleRun", state);
-		const result = { count: rows.length };
+		const result = { count: rows.length, cancelled: false };
 		await checkpoint(tx, run, result);
 		return result;
 	});

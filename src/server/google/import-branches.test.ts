@@ -1,12 +1,21 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { googleFixture } from "../../../test/helpers/google.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { held } from "../../../tools/mock-upstream/testkit.ts";
-import type { ImportDecision } from "../../shared/api.ts";
+import { googleImportJobSchema, type ImportDecision } from "../../shared/api.ts";
+import { googleStatusSchema } from "../../shared/google.ts";
+import * as imports from "../domain/import.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
-import { claimJob, getJob } from "../jobs/queue.ts";
+import { claimJob, getJob, pruneJobs } from "../jobs/queue.ts";
 import { googleImportJob, importKind, readGooglePreview, runGoogleImport } from "./import.ts";
-import { cancelSend, googleStatus, googleWorker, queueGoogleImport, queueSend } from "./jobs.ts";
+import {
+	cancelSend,
+	googleStatus,
+	googleWorker,
+	queueGoogleImport,
+	queueReceive,
+	queueSend,
+} from "./jobs.ts";
 import { readAgreement, readBaseline } from "./mapping.ts";
 
 const fixture = googleFixture();
@@ -253,6 +262,7 @@ it("skips explicit and omitted positions without fetching labels or contacts whe
 	expect(await finish(id)).toEqual({
 		status: "done",
 		cancelled: false,
+		saved: 0,
 		report: { created: [], merged: [], failed: [], notices: [], skipped: [1, 2] },
 	});
 	expect(control.requests.slice(start)).toEqual([]);
@@ -298,7 +308,10 @@ it.each([
 		"/token",
 		"/v1/people/me/connections",
 	]);
-	expect((await googleStatus(ctx)).unlinkedRead).toBeUndefined();
+	const status = await googleStatus(ctx);
+	expect(status.unlinkedRead).toBeUndefined();
+	expect(status.importPreview).toBeUndefined();
+	await expect(readGooglePreview(ctx.db)).rejects.toMatchObject({ code: "conflict" });
 });
 
 function claim(workerId: string) {
@@ -367,4 +380,172 @@ it("propagates the original abort reason from an interrupted Google read without
 	}
 	expect((await getJob(ctx.db, id)).result).toBeNull();
 	expect((await googleStatus(ctx)).importPreview).toBeUndefined();
+});
+
+async function status() {
+	return googleStatusSchema.parse(
+		await (await fixture().client.request("/api/google/status")).json(),
+	);
+}
+
+async function emptyPreview() {
+	const { ctx } = fixture();
+	const { id } = await queueGoogleImport(ctx, null);
+	expect(await finish(id)).toEqual({ status: "done", count: 0, cancelled: false });
+	const empty = { count: 0, at: ctx.now().toISOString() };
+	expect((await status()).importPreview).toEqual(empty);
+	return empty;
+}
+
+it("keeps an empty preview and its check time after job cleanup until another preview runs", async () => {
+	const { ctx, control, connect, advance } = fixture();
+	await connect();
+	const empty = await emptyPreview();
+	advance(1000);
+	await pruneJobs(ctx.db, ctx.now().toISOString());
+	expect((await status()).importPreview).toEqual(empty);
+	await expect(readGooglePreview(ctx.db)).rejects.toMatchObject({ code: "conflict" });
+	control.google.edit("people/reed", { names: [{ familyName: "Reed" }] });
+	const { previewId } = await preview();
+	expect((await status()).importPreview).toEqual({ count: 1, at: ctx.now().toISOString() });
+	const { id } = await queueGoogleImport(ctx, { previewId, decisions: [create] });
+	expect(await finish(id)).toMatchObject({ cancelled: false, saved: 1 });
+	expect((await status()).unlinkedRead?.unlinked).toBe(0);
+	expect((await status()).importPreview).toBeUndefined();
+});
+
+it("hides an empty preview and its full-read count after an account change without links", async () => {
+	const { client, connect, control } = fixture();
+	await connect();
+	await emptyPreview();
+	await client.request("/api/google/disconnect", { method: "POST" });
+	control.google.email = "other@example.test";
+	await connect();
+	const next = await status();
+	expect(next.accountMismatch).toBe(false);
+	expect(next.importPreview).toBeUndefined();
+	expect(next.unlinkedRead).toBeUndefined();
+});
+
+it("cancels before the first preview page without keeping an older empty result", async () => {
+	const { ctx, control, connect } = fixture();
+	await connect();
+	await emptyPreview();
+	const start = control.requests.length;
+	const { id } = await queueGoogleImport(ctx, null);
+	expect((await status()).importPreview).toBeUndefined();
+	await cancelSend(ctx);
+	expect(await finish(id)).toEqual({ status: "done", cancelled: true });
+	expect(control.requests.slice(start)).toEqual([]);
+	expect((await status()).importPreview).toBeUndefined();
+});
+
+it("requires an explicit cancellation flag on a completed import response and refuses one elsewhere", () => {
+	expect(googleImportJobSchema.safeParse({ status: "done", count: 0 }).success).toBe(false);
+	for (const status of ["queued", "running", "failed"] as const) {
+		expect(googleImportJobSchema.safeParse({ status }).success).toBe(true);
+		expect(googleImportJobSchema.safeParse({ status, cancelled: false }).success).toBe(false);
+		expect(googleImportJobSchema.safeParse({ status, saved: 0 }).success).toBe(false);
+	}
+});
+
+it("counts creations and merges before a stop and skips all remaining positions", async () => {
+	const { ctx, control, connect } = fixture();
+	await connect();
+	const local = await savePerson(
+		ctx,
+		null,
+		{ edit: person({ latin: "Maple" }), baseUpdatedAt: null },
+		"owner",
+	);
+	for (const familyName of ["Fern", "Maple", "Pine", "Elm"])
+		control.google.edit(`people/${familyName}`, { names: [{ familyName }] });
+	const { previewId } = await preview();
+	const { id } = await queueGoogleImport(ctx, {
+		previewId,
+		decisions: [
+			create,
+			{ position: 2, action: "merge", personId: local.id },
+			{ position: 3, action: "new" },
+			{ position: 4, action: "new" },
+		],
+	});
+	const original = imports.reportSave;
+	using spy = vi.spyOn(imports, "reportSave").mockImplementation(async (...args) => {
+		const saved = await original(...args);
+		if (spy.mock.calls.length === 2) await cancelSend(ctx);
+		return saved;
+	});
+	expect(await finish(id)).toEqual({
+		status: "done",
+		cancelled: true,
+		saved: 2,
+		report: {
+			created: [{ position: 1, personId: expect.any(String) }],
+			merged: [{ position: 2, personId: local.id }],
+			skipped: [3, 4],
+			failed: [],
+			notices: [],
+		},
+	});
+	expect(await ctx.db.selectFrom("google_link").select("person_id").execute()).toHaveLength(2);
+	expect((await status()).importPreview).toBeUndefined();
+	expect((await status()).unlinkedRead?.unlinked).toBe(2);
+});
+
+it("reads a completed preview stored before the cancellation flag was added", async () => {
+	const { ctx } = fixture();
+	const { previewId } = await onePreview();
+	await ctx.db
+		.updateTable("job")
+		.set({ result_json: JSON.stringify({ count: 1 }) })
+		.where("id", "=", previewId)
+		.execute();
+	expect(await googleImportJob(ctx.db, previewId)).toEqual({
+		status: "done",
+		count: 1,
+		cancelled: false,
+	});
+});
+
+it("reports a stopped apply with zero saved when cancellation lands during the first lookup", async () => {
+	const { ctx, control } = fixture();
+	const { previewId } = await onePreview();
+	const { id } = await queueGoogleImport(ctx, { previewId, decisions: [create] });
+	control.enqueue({}, {}, { hold: "first" });
+	const result = finish(id);
+	await held(control, "first");
+	try {
+		await cancelSend(ctx);
+	} finally {
+		control.release("first");
+	}
+	expect(await result).toEqual({
+		status: "done",
+		cancelled: true,
+		saved: 0,
+		report: { created: [], merged: [], skipped: [1], failed: [], notices: [] },
+	});
+	expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([]);
+	expect((await status()).importPreview).toBeUndefined();
+});
+
+it("distinguishes an empty preview from a full receive and hides its check time on mismatch", async () => {
+	const { ctx, client, control, connect, advance } = fixture();
+	await connect();
+	await queueReceive(ctx);
+	await googleWorker(ctx).idle();
+	expect((await status()).lastReceive?.unlinked).toBe(0);
+	expect((await status()).importPreview).toBeUndefined();
+	advance(1000);
+	const empty = await emptyPreview();
+	expect((await status()).lastReceive?.fullReadAt).toBe(empty.at);
+	await client.request("/api/google/disconnect", { method: "POST" });
+	control.google.email = "other@example.test";
+	await connect();
+	const next = await status();
+	expect(next.accountMismatch).toBe(true);
+	expect(next.importPreview).toBeUndefined();
+	expect(next.lastReceive?.fullReadAt).toBeUndefined();
+	expect(next.lastReceive?.unlinked).toBeUndefined();
 });

@@ -241,10 +241,13 @@ function Review({
 	const created = decisions.filter((d) => d.action === "new").length;
 	const merged = decisions.filter((d) => d.action === "merge").length;
 	const apply = useAction(async () => {
-		if ("previewId" in preview)
-			return (await runGoogleImport({ previewId: preview.previewId, decisions })).report;
+		if ("previewId" in preview) return runGoogleImport({ previewId: preview.previewId, decisions });
 		if (!file) throw new Error(t("admin.chooseContacts"));
-		return applyImport(file, preview, decisions);
+		return {
+			report: await applyImport(file, preview, decisions),
+			cancelled: false,
+			saved: undefined,
+		};
 	}, "all");
 	const reportHeading = useResultHeading(apply.data);
 	if (apply.data)
@@ -255,9 +258,13 @@ function Review({
 					tabIndex={-1}
 					className="scroll-mt-20 font-semibold text-ink-primary"
 				>
-					{t("admin.report")}
+					{apply.data.cancelled
+						? apply.data.saved
+							? t("admin.googleImportStopped", { saved: apply.data.saved })
+							: t("admin.googleImportStoppedEmpty")
+						: t("admin.report")}
 				</h3>
-				<Results report={apply.data} preview={preview} />
+				{apply.data.report && <Results report={apply.data.report} preview={preview} />}
 			</>
 		);
 	const pending = t("admin.pending", {

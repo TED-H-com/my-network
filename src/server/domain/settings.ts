@@ -84,6 +84,7 @@ const SCHEMAS = {
 		pending: z.number().default(0),
 		last: googleResultSchema.nullable().default(null),
 		lastReceive: googleReceiveSchema.optional(),
+		importRead: z.object({ email: z.email(), emptyAt: z.string().optional() }).optional(),
 		unlinkedRead: googleReceiveSchema
 			.pick({ unlinked: true, fullReadAt: true })
 			.required()

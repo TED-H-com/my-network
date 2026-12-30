@@ -31,6 +31,10 @@ export const adminZh = {
 	googleEveryone: "所有使用中的聯絡人",
 	googleTagHelp: "只傳送符合任一所選標籤的聯絡人。",
 	googleDaily: "每天自動先接收再傳送",
+	googleImportEmpty: "Google 上沒有尚未連結的聯絡人，沒有可匯入的項目。（檢查時間：{time}）",
+	googlePreviewStopped: "已停止預覽；這次讀取的聯絡人都沒有保留。",
+	googleImportStopped: "匯入已停止。停止前已儲存 {saved} 位；其餘沒有匯入。",
+	googleImportStoppedEmpty: "匯入已停止，沒有儲存任何聯絡人。",
 	googleImportReady: "預覽已就緒 · 檢視 {count} 筆聯絡人（{at}）",
 	googleImportHint:
 		"共 {count} 筆 Google 聯絡人。新增或合併後會連結到原本的 Google 聯絡人，之後傳送時會更新同一筆資料。若已有其他連結，只合併資料並保留原連結。",
@@ -493,6 +497,12 @@ export const adminEn = {
 	googleEveryone: "Everyone active",
 	googleTagHelp: "Send people with any of these tags.",
 	googleDaily: "Receive, then send automatically each day",
+	googleImportEmpty:
+		"Google has no contacts that are not linked yet; there is nothing to import. (Checked {time}.)",
+	googlePreviewStopped: "Preview stopped; nothing read in this run was kept.",
+	googleImportStopped:
+		"Import stopped. Contacts saved before the stop: {saved}. The rest were not imported.",
+	googleImportStoppedEmpty: "Import stopped; no contacts were saved.",
 	googleImportReady: "Preview ready · Review {count} contacts ({at})",
 	googleImportHint:
 		"{count} Google contacts. Each new or merged person links to the original Google contact. Later sends keep that contact up to date. If the person already has a link, merging keeps the existing link.",
