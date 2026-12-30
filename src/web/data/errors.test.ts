@@ -44,6 +44,7 @@ it("uses actionable reasons in both languages, including stored background failu
 		wallet_shape: "admin.walletShape",
 		google_email: "admin.googleEmailScope",
 		google_busy: "admin.googleBusy",
+		qr_unavailable: "people.noQr",
 		client_key_reused: "people.creationConflict",
 		capture_deleted: "capture.deleted",
 		auth: "errors.serviceAuth",

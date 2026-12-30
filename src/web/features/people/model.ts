@@ -13,6 +13,7 @@ import {
 } from "../../../shared/edit.ts";
 import type {
 	Contact,
+	Identity,
 	PersonCard,
 	PersonDetail,
 	PersonSummary,
@@ -25,6 +26,29 @@ import { formatDate, type TranslateFn } from "../../i18n/index.tsx";
 
 export function personLabel(person: Pick<PersonSummary, "name" | "nickname">, unnamed: string) {
 	return joinBilingual(person.name) || person.nickname || unnamed;
+}
+
+// Each nonempty draft block can link a different role. Only a unique link is unambiguous.
+export function shareRoles(identities: Identity[], cardId: string) {
+	const linked = identities.filter((role) => role.cardIds.includes(cardId));
+	return {
+		roles: linked.length ? linked : identities,
+		direct: linked.length === 1 ? linked[0] : undefined,
+	};
+}
+
+export function roleLabel(t: TranslateFn, role: Identity, index: number) {
+	return [
+		t("people.role", { n: index + 1 }),
+		role.organization && joinBilingual(role.organization.name),
+		joinBilingual(role.department),
+		...role.titles.map((row) => joinBilingual(row.title)),
+		t(role.isCurrent ? "people.current" : "people.past"),
+		role.startDate,
+		role.endDate,
+	]
+		.filter(Boolean)
+		.join(" · ");
 }
 
 export const newRole = (isPrimary: boolean): IdentityEdit => ({

@@ -276,6 +276,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   If AI identifies neither a search nor a useful filter, the first 200 characters become keywords.
 - **Output.** Choose a template (classic, modern, minimal) and show the local script, Latin script or both.
   The installed app exports each role’s digital card as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks.
+  You can copy the vCard, share it as a file where the browser supports sharing, or download the QR code alone
+  as PNG or SVG. Each carries public fields only.
   If the vCard is too large for the QR code, it drops social accounts, “Other” entries and fax,
   then websites and addresses, then the department and
   the second script of the name, organization and titles. The smallest version keeps the name, organization

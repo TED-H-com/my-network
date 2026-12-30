@@ -462,6 +462,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | GET | `/api/print/scan-sheet.pdf` | read | 將掃描的名片排成 A4 或 Letter 尺寸的 PDF。 |
 | GET | `/api/people/:id/identities/:identityId/card.svg` | read | 將指定身分的名片製成 SVG。 |
 | GET | `/api/people/:id/identities/:identityId/card.png` | read | 依指定解析度將該身分的名片製成 PNG。 |
+| GET | `/api/people/:id/identities/:identityId/qr.svg` | read | 單獨下載該身分的 QR 碼（SVG）。 |
+| GET | `/api/people/:id/identities/:identityId/qr.png` | read | 單獨下載該身分的 QR 碼（PNG）。 |
 | GET | `/api/people/:id/identities/:identityId/card-sheet.pdf` | read | 將同一身分的名片排版成可列印的 PDF。 |
 | GET | `/api/self/cards` | read | 列出擁有者的身分及各身分的 SVG、PNG 與 vCard 連結。 |
 
@@ -470,8 +472,10 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 所有列印格式都可帶 `size?`（預設 `90x54`，另可選 `91x55`、`88.9x50.8`、`85x55`、`85.6x54`）。兩種 PDF 都可帶 `paper?`（預設 `A4`，另可選 `Letter`）及 `cropMarks?`（預設 `1`，另可選 `0`）。
 - 掃描名片排版須傳 `cards`（以逗號分隔的 1–200 個名片 ID）。可帶 `backs?`（預設 `none`，另可選 `beside`、`duplex`）與 `copies?`（1–20，預設 1）。
 - 身分名片可帶 `template?`（classic、modern、minimal）、`script?`（both、local、latin）及 `photo?`（0、1），都預設為第一項。`accent?` 使用 `#RRGGBB` 格式（預設 `#1e3a8a`，請將 `#` 編碼為 `%23`）。
-- 身分名片 PDF 的 `count?` 限 1–100，省略時排滿一張紙。PNG 的 `dpi?` 限 72–1,200（預設 300）。
-- 身分名片的 `X-Card-Qr` 為 `full`、`none` 或 `reduced:` 後接省略的群組。SVG 和 PNG 另以 `X-Card-Overflow` 回傳百分比編碼的 JSON。
+- 身分名片 PDF 的 `count?` 限 1–100，省略時排滿一張紙。名片 PNG 的 `dpi?` 限 72–1,200（預設 300）。
+- 身分名片的 `X-Card-Qr` 為 `full`、`none` 或 `reduced:` 後接省略的群組。名片 SVG 和 PNG 另以 `X-Card-Overflow` 回傳百分比編碼的 JSON。
+- 兩種 QR 碼圖片皆沿用名片的 `size` 與 `script` 設定、公開版 vCard、精簡方式和 `X-Card-Qr`。圖片為白底黑碼，四周各留四個模組的空白，回傳 `Cache-Control: no-store`。SVG 的 `Content-Security-Policy` 與名片相同。若名片回報 `none`，兩個端點都回傳 409 `conflict`，原因為 `qr_unavailable`，並附上 `X-Card-Qr: none`。
+- `qr.png` 的 `?px=` 指定邊長上限（240–2048 像素的整數，預設 1024，無效值回傳 400）。邊長會向下調整，讓每個模組占整數個像素。
 - `GET /api/self/cards` 的身分清單在 `person.roles`，沒有使用中的個人檔案時回傳 `{"person":null}`。
 
 ## 備份與還原

@@ -820,6 +820,14 @@ function Review(props: ReviewProps) {
 			<div className="min-w-0 grid gap-4">
 				<ReviewErrors review={review} />
 				{card.personId && <LinkedPerson card={card} />}
+				{card.status === "confirmed" && card.personId && (
+					<Link
+						className="inline-flex min-h-11 items-center text-brand-700 underline"
+						href={`/people/${card.personId}?share=${card.id}`}
+					>
+						{t("cards.shareContact")}
+					</Link>
+				)}
 				{showDraft && <DraftPanel review={review} />}
 				<RelationshipPanel review={review} />
 				{canEdit && !previewValid && (
