@@ -281,7 +281,7 @@ test("the active service worker always bypasses LINE navigations and never repla
 	await page.goto("/login");
 	await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
 	const shell = () => page.evaluate(async () => (await caches.match("/"))?.text());
-	expect(await page.evaluate(() => caches.keys())).toContain("my-network-shell-v2");
+	expect(await page.evaluate(() => caches.keys())).toContain("my-network-shell-v3");
 	const initial = await shell();
 	expect(initial).toContain('id="root"');
 	const policies = new Set<string>();

@@ -8,6 +8,7 @@ import {
 	LogOut,
 	MessageCircle,
 	Monitor,
+	Palette,
 	ScanFace,
 	ShieldCheck,
 	Sparkles,
@@ -47,6 +48,7 @@ import {
 	Switch,
 	TextField,
 	useConfirm,
+	useToast,
 } from "../../ui/index.ts";
 import { Calendar, Devices, Passphrase, Tokens } from "./Access.tsx";
 import {
@@ -99,6 +101,59 @@ function Region() {
 					<PreferencesForm preferences={preferences} reload={() => void settings.refetch()} />
 				)}
 			</Loaded>
+		</>
+	);
+}
+
+function Appearance() {
+	const t = useT();
+	const toast = useToast();
+	// The head script validates both values. Keep the document as the page-lifetime
+	// source of truth when this panel unmounts and storage is unavailable.
+	const [value, setValue] = useState(() => {
+		const { theme, textSize } = document.documentElement.dataset;
+		return { theme: theme ?? "light", textSize: textSize ?? "standard" };
+	});
+	function apply(next: typeof value) {
+		Object.assign(document.documentElement.dataset, next);
+		setValue(next);
+		try {
+			localStorage.setItem("my-network.appearance", JSON.stringify(next));
+		} catch {
+			toast.success(t("admin.appearanceOptions.applied"), { id: "appearance" });
+			return;
+		}
+		toast.success(t("admin.saved"), { id: "appearance" });
+	}
+	return (
+		<>
+			<p>{t("admin.appearanceOptions.browserOnly")}</p>
+			<p>{t("admin.appearanceOptions.theme")}</p>
+			<SegmentedControl
+				fullWidth
+				className="max-sm:[&_label]:px-1"
+				ariaLabel={t("admin.appearanceOptions.theme")}
+				value={value.theme}
+				options={[
+					{ value: "light", label: t("admin.appearanceOptions.light") },
+					{ value: "dark", label: t("admin.appearanceOptions.dark") },
+					{ value: "system", label: t("admin.appearanceOptions.system") },
+				]}
+				onChange={(theme) => apply({ ...value, theme })}
+			/>
+			<p>{t("admin.appearanceOptions.textSize")}</p>
+			<SegmentedControl
+				fullWidth
+				className="max-sm:[&_label]:px-1"
+				ariaLabel={t("admin.appearanceOptions.textSize")}
+				value={value.textSize}
+				options={[
+					{ value: "standard", label: t("admin.appearanceOptions.standard") },
+					{ value: "large", label: t("admin.appearanceOptions.large") },
+					{ value: "extra-large", label: t("admin.appearanceOptions.extraLarge") },
+				]}
+				onChange={(textSize) => apply({ ...value, textSize })}
+			/>
 		</>
 	);
 }
@@ -787,6 +842,7 @@ function Storage() {
 
 const sections = [
 	["regionTitle", Languages, Region],
+	["appearance", Palette, Appearance],
 	["ai", Sparkles, AI],
 	["google", ContactRound, Google],
 	["line", MessageCircle, Line],

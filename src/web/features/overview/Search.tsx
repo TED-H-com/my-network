@@ -95,10 +95,10 @@ function Photo({
 								<span
 									key={`${box.x}-${box.y}`}
 									aria-hidden="true"
-									className="absolute rounded border-2 border-white ring-2 ring-brand-700"
+									className="absolute rounded border-2 border-on-accent ring-2 ring-brand-700"
 									style={faceBounds(box, size.width, size.height)}
 								>
-									<span className="absolute top-0 left-0 rounded-br bg-brand-700 px-1 text-xs font-bold text-white">
+									<span className="absolute top-0 left-0 rounded-br bg-brand-700 px-1 text-xs font-bold text-on-accent">
 										{index + 1}
 									</span>
 								</span>

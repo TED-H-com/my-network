@@ -1032,6 +1032,8 @@ length, startup stops with an error.
 
 ## Accessibility
 
+In **Settings → Appearance**, each browser can use a light, dark or system theme and standard, large or extra large text relative to the browser’s default text size.
+
 The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and every pull request, in Chromium on a
 390 × 844 phone and a 1440 × 900 desktop, in Traditional Chinese and English (`test/e2e/a11y-*.spec.ts` and
 `test/e2e/a11y2-*.spec.ts`):

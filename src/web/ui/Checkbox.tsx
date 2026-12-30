@@ -66,13 +66,13 @@ export function Checkbox({
 					<Minus
 						aria-hidden="true"
 						strokeWidth={2.75}
-						className="pointer-events-none absolute size-3.5 text-white"
+						className="pointer-events-none absolute size-3.5 text-on-accent"
 					/>
 				) : (
 					<Check
 						aria-hidden="true"
 						strokeWidth={2.75}
-						className="pointer-events-none absolute size-3.5 text-white opacity-0 transition-opacity peer-checked:opacity-100"
+						className="pointer-events-none absolute size-3.5 text-on-accent opacity-0 transition-opacity peer-checked:opacity-100"
 					/>
 				)}
 			</span>
@@ -82,7 +82,7 @@ export function Checkbox({
 						<span className="text-base leading-snug text-ink-primary">{label}</span>
 					)}
 					{description !== undefined && (
-						<span className="text-[13px] leading-snug text-ink-secondary">{description}</span>
+						<span className="text-[0.8125rem] leading-snug text-ink-secondary">{description}</span>
 					)}
 				</span>
 			)}

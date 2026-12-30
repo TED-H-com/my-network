@@ -47,7 +47,7 @@ export function Switch({
 				<span
 					aria-hidden="true"
 					className={cx(
-						"size-5 rounded-full bg-white transition-transform",
+						"size-5 rounded-full bg-on-accent transition-transform",
 						checked ? "translate-x-5" : "translate-x-0",
 					)}
 				/>
@@ -79,7 +79,7 @@ export function Switch({
 					<span className="text-base leading-snug text-ink-primary">{label}</span>
 				)}
 				{description !== undefined && (
-					<span className="text-[13px] leading-snug text-ink-secondary">{description}</span>
+					<span className="text-[0.8125rem] leading-snug text-ink-secondary">{description}</span>
 				)}
 			</label>
 			{button}

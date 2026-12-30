@@ -60,12 +60,12 @@ export function FormField({
 			{children}
 
 			{hasError ? (
-				<p id={errorId} role="alert" className="m-0 text-[13px] leading-snug text-danger-700">
+				<p id={errorId} role="alert" className="m-0 text-[0.8125rem] leading-snug text-danger-700">
 					{error}
 				</p>
 			) : (
 				hasHint && (
-					<p id={hintId} className="m-0 text-[13px] leading-snug text-ink-secondary">
+					<p id={hintId} className="m-0 text-[0.8125rem] leading-snug text-ink-secondary">
 						{hint}
 					</p>
 				)

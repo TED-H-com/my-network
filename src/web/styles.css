@@ -21,6 +21,9 @@
 	--color-hairline: #e2e8f0;
 	--color-hairline-strong: #cbd5e1;
 	--color-control-border: #768396;
+	--color-on-accent: #ffffff;
+	--color-scrim: color-mix(in oklab, var(--color-slate-950) 35%, transparent);
+	--color-tag-hover: rgb(0 0 0 / 0.1);
 
 	--color-success-50: #f0fdf4;
 	--color-success-200: #bbf7d0;
@@ -59,6 +62,82 @@
 	color-scheme: light;
 }
 
+/* Tailwind expands this palette into both selectors, including live system changes. */
+@utility dark-palette {
+	color-scheme: dark;
+	--color-brand-50: #182e50;
+	--color-brand-100: #203b62;
+	--color-brand-200: #355680;
+	--color-brand-500: #8abaff;
+	--color-brand-600: #9cc6ff;
+	--color-brand-700: #b2d2ff;
+	--color-brand-900: #dbeafe;
+
+	--color-ink-primary: #f1f5ff;
+	--color-ink-secondary: #cad5e5;
+	--color-ink-tertiary: #a8b8cf;
+
+	--color-surface: #101827;
+	--color-surface-subtle: #151f31;
+	--color-surface-muted: #202d42;
+	--color-surface-tint: #192f50;
+
+	--color-hairline: #334259;
+	--color-hairline-strong: #495d79;
+	--color-control-border: #94a8c2;
+	--color-on-accent: #0b1628;
+	--color-scrim: rgb(0 0 0 / 0.6);
+	--color-tag-hover: rgb(255 255 255 / 0.1);
+
+	--color-success-50: #102f28;
+	--color-success-200: #285b49;
+	--color-success-700: #8be6b0;
+	--color-warning-50: #352916;
+	--color-warning-200: #725327;
+	--color-warning-700: #ffd087;
+	--color-danger-50: #3b1e29;
+	--color-danger-200: #753442;
+	--color-danger-600: #ff9696;
+	--color-danger-700: #ffb3b3;
+	--color-danger-800: #ffd2d2;
+
+	/* Category chips keep their distinct hues. */
+	--color-indigo-50: #24264c;
+	--color-indigo-200: #464985;
+	--color-indigo-700: #c7ccff;
+	--color-teal-50: #103431;
+	--color-teal-200: #225c58;
+	--color-teal-700: #85e5dc;
+	--color-amber-50: #372b12;
+	--color-amber-200: #735623;
+	--color-amber-800: #ffdb8b;
+	--color-rose-50: #401e31;
+	--color-rose-200: #733253;
+	--color-rose-700: #ffb6cc;
+	--color-slate-100: #27354b;
+	--color-slate-200: #475971;
+	--color-slate-700: #d4deed;
+
+	/* Keep scans, photos and rendered cards on light paper, including letterboxing. */
+	& img,
+	& .card-swatches {
+		--color-brand-500: #2f5bd0;
+		color-scheme: light;
+		background-color: #ffffff;
+		color: #0f172a;
+	}
+}
+
+:root[data-theme="dark"] {
+	@apply dark-palette;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root[data-theme="system"] {
+		@apply dark-palette;
+	}
+}
+
 *,
 *::before,
 *::after {
@@ -68,10 +147,18 @@
 html {
 	scroll-padding-top: var(--editor-header, auto);
 	scroll-padding-bottom: calc(var(--editor-nav, 0px) + var(--editor-actions, 0px));
-	font-size: 16px;
+	font-size: 100%;
 	line-height: 1.6;
 	-webkit-text-size-adjust: 100%;
 	overflow-x: clip;
+}
+
+html[data-text-size="large"] {
+	font-size: 112.5%;
+}
+
+html[data-text-size="extra-large"] {
+	font-size: 125%;
 }
 
 body {

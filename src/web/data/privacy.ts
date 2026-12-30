@@ -17,7 +17,7 @@ async function clearEntry(cache: Cache, request: Request) {
 
 /**
  * Queries and mutations live only in memory. Recent searches are the only personal web storage
- * entry. Leave the language preference and IndexedDB alone: it holds the original unsent photos.
+ * entry. Keep language, appearance and IndexedDB (the original unsent photos).
  * Keep the offline shell and scripts, but remove API responses and images even from older caches.
  */
 export async function clearBrowserData(): Promise<void> {

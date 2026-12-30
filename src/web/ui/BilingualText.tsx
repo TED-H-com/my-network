@@ -44,7 +44,7 @@ const PRIMARY_CLASSES: Readonly<Record<BilingualTextSize, string>> = {
 
 const SECONDARY_CLASSES: Readonly<Record<BilingualTextSize, string>> = {
 	sm: "text-xs text-ink-secondary",
-	md: "text-[13px] text-ink-secondary",
+	md: "text-[0.8125rem] text-ink-secondary",
 	lg: "text-sm text-ink-secondary",
 };
 

@@ -108,7 +108,7 @@ function CornerHandle({
 				}
 			}}
 		>
-			<span className="size-6 bg-brand-700 border-2 border-white shadow rounded-full" />
+			<span className="size-6 bg-brand-700 border-2 border-on-accent shadow rounded-full" />
 		</button>
 	);
 }
