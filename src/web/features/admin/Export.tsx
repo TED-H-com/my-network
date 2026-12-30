@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArchiveRestore, Contact, Download, FileDown, FileUp, HardDrive } from "lucide-react";
 import { type Ref, useEffect, useRef, useState } from "react";
-import { useSearch } from "wouter";
+import { Link, useSearch } from "wouter";
 import { peopleQueryParams } from "../../../shared/api.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import {
@@ -40,6 +40,7 @@ import {
 } from "./common.tsx";
 import { GoogleImporter, Importer } from "./Import.tsx";
 import { bytes, occupied, pictureStatus, readFilter, uploadError } from "./logic.ts";
+import { WalletImport } from "./WalletImport.tsx";
 
 function Contacts() {
 	const t = useT();
@@ -354,7 +355,14 @@ export default function Export() {
 	const t = useT();
 	const search = useSearch();
 	usePageHeader({ title: t("nav.export") });
-	if (new URLSearchParams(search).get("import") === "google")
+	const source = new URLSearchParams(search).get("import");
+	if (source === "wallet")
+		return (
+			<Panel title={t("wallet.title")} icon={FileUp}>
+				<WalletImport />
+			</Panel>
+		);
+	if (source === "google")
 		return (
 			<Panel title={t("admin.import")} icon={FileUp}>
 				<GoogleImporter />
@@ -376,6 +384,15 @@ export default function Export() {
 			<div className="col-span-full">
 				<Panel title={t("admin.import")} icon={FileUp}>
 					<Importer />
+					<p>
+						{t("wallet.entry")}{" "}
+						<Link
+							className="inline-flex min-h-11 items-center text-brand-700 underline"
+							href="/export?import=wallet"
+						>
+							{t("wallet.title")}
+						</Link>
+					</p>
 				</Panel>
 			</div>
 		</div>

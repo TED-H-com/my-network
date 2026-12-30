@@ -8,6 +8,7 @@ import {
 	sessionStateSchema,
 } from "../../shared/api.ts";
 import { isId } from "../../shared/ids.ts";
+import { liffKey, liffLoginUrl, liffNoticeSchema } from "../../shared/line.ts";
 import { advanceSession, jsonBody, request, requestNoContent } from "./client.ts";
 
 async function signIn(path: string, input: SetupRequest | LoginRequest): Promise<SessionState> {
@@ -32,6 +33,10 @@ export const sessionApi = {
 	},
 };
 
+export function liffNotice(search: string) {
+	return liffNoticeSchema.safeParse(new URLSearchParams(search).get("notice")).data;
+}
+
 /** Where the app should send the browser, given the sign-in state and the address it is at. */
 export function gateRedirect(
 	state: Pick<SessionState, "authenticated" | "setupRequired">,
@@ -40,11 +45,18 @@ export function gateRedirect(
 ): string | null {
 	const onSetup = path === "/setup";
 	const onLogin = path === "/login";
-	const next = safeNext(new URLSearchParams(search).get("next"));
+	const notice = onLogin && liffNotice(search);
+	const target = new URLSearchParams(search).get("next");
+	const key = liffKey(target);
+	const next = notice ? `/${key}` : safeNext(target);
 	if (state.authenticated) return onSetup || onLogin ? (next ?? "/") : null;
 	if (state.setupRequired) return onSetup ? null : "/setup";
 	// Clean old bookmarks and history entries as well as redirects we generate ourselves.
 	const back = onLogin ? next : safeNext(path + search);
+	if (notice) {
+		const login = liffLoginUrl(key, notice);
+		return path + search === login ? null : login;
+	}
 	const login = !back || back === "/" ? "/login" : `/login?next=${encodeURIComponent(back)}`;
 	return path + search === login ? null : login;
 }

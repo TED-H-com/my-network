@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { ERROR_CODES, HTTP_STATUS } from "../../shared/errors.ts";
-import { type TranslationKey, translate } from "../i18n/index.tsx";
+import { type TranslationKey, translate, zhTW } from "../i18n/index.tsx";
 import { ApiError, errorFromResponse } from "./client.ts";
 import { errorText, googleConnectMessages, googleMessages, storedErrorText } from "./errors.ts";
 
@@ -39,6 +39,9 @@ it("explains the tag limit and affected contact count in both languages", () => 
 
 it("uses actionable reasons in both languages, including stored background failures", () => {
 	const keys: Record<string, TranslationKey> = {
+		wallet_app: "admin.walletApp",
+		wallet_version: "admin.walletVersion",
+		wallet_shape: "admin.walletShape",
 		google_email: "admin.googleEmailScope",
 		google_busy: "admin.googleBusy",
 		client_key_reused: "people.creationConflict",
@@ -137,13 +140,56 @@ it("explains LINE credential, login and concurrent edit failures in both languag
 		["line_credentials", "lineCredentials"],
 		["line_liff", "lineLiff"],
 		["line_changed", "lineChanged"],
+		["line_disabled", "lineDisabled"],
+		["line_owner", "lineOwner"],
+		["line_menu_busy", "lineMenuBusy"],
+		["line_menu_replace", "lineMenuReplace"],
+		["line_menu_liff", "lineMenuLiff"],
+		["public_url_unset", "lineMenuUrl"],
+		["https_required", "lineMenuHttps"],
 	] as const) {
 		const error = new ApiError(
-			reason === "line_changed" ? "conflict" : "not_configured",
+			["line_changed", "line_menu_busy", "line_menu_replace"].includes(reason)
+				? "conflict"
+				: "not_configured",
 			diagnostic,
 			409,
 			{ reason },
 		);
 		for (const t of [zh, en]) expect(errorText(t, error)).toBe(t(`errors.${key}`));
+	}
+});
+
+it("gives each wallet refusal and row reason its own localized message", () => {
+	const reasons = Object.keys(zhTW.errors.wallet);
+	for (const t of [zh, en]) {
+		const texts = new Set<string>();
+		for (const reason of reasons) {
+			const message = errorText(
+				t,
+				new ApiError("bad_request", diagnostic, 400, { reason, limit: 100, size: 101, count: 0 }),
+			);
+			expect(message, reason).not.toMatch(/NaN|[{}]|^errors\.|還原|restor/i);
+			expect(message, reason).toMatch(t === zh ? /\p{Script=Han}/u : /[a-z]/i);
+			expect(message, reason).not.toBe(t("errors.badRequest"));
+			texts.add(message);
+		}
+		expect(texts.size).toBe(reasons.length);
+	}
+});
+it("shows the name and time for an uncertain LINE creation only with complete details", () => {
+	const fields = {
+		creationUncertain: true,
+		name: "My Network 2026-12-01",
+		createdAt: "2026-12-01T12:34:56.000Z",
+	};
+	const failure = (patch: object) =>
+		new ApiError("upstream_failed", diagnostic, 502, { ...fields, ...patch });
+	for (const t of [zh, en]) {
+		const message = errorText(t, failure({}));
+		expect(message).toContain(fields.name);
+		expect(message).toContain(fields.createdAt);
+		for (const patch of [{ creationUncertain: false }, { createdAt: null }, { name: null }])
+			expect(errorText(t, failure(patch))).toBe(t("errors.upstreamFailed"));
 	}
 });

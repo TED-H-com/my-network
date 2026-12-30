@@ -146,6 +146,10 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
 - **Capture.** Photograph or upload the front. The back, portrait and meeting details are optional.
   Choose several files, drop them or paste images to review a batch. Each image becomes a separate card with only a front.
   Remove any you do not want and optionally set the occasion and date received for all of them.
+  **Shoot several cards** keeps the camera open and creates a separate card with only a front for each shot.
+  Each photo enters the browser’s upload queue before you can take the next one.
+  Browsers allow this camera access only over HTTPS or on localhost.
+  We tested only with the synthetic camera in Chromium, so behaviour on real phones (iOS Safari and Android Chrome) remains to be confirmed.
   **Add another card** carries over only the occasion and date you saved. You can clear both together.
   Skipping meeting details carries nothing over. The app asks before you leave with photos still outside the queue.
   Up to 200 captures can wait in one browser across all tabs.
@@ -153,6 +157,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   It keeps the original alongside the crop. You can adjust all four corners. Use the arrow keys to move
   a corner 1 pixel at a time or hold Shift for 10. After loading the signed-in app online, you can open
   **Add card** for the first time offline. Photos and meeting details stay in this browser until the server confirms the upload.
+- **Optional inputs.** [Import a 名片快手 backup or send photos through LINE](#optional-inputs-名片快手-backups-and-line).
 - **Reading.** Each attempt sends the front and, if available, the back together to Gemini, Claude, OpenAI or an
   OpenAI-compatible server. The AI is asked to copy Traditional and Simplified Chinese, English and Japanese
   as printed. The server normalizes the text and checks it against locally decoded QR codes (vCard, MECARD,
@@ -332,6 +337,8 @@ If the server received a card but its reply was lost, retrying cannot recreate a
 The queue removes that entry and tells you. The server and backups retain only the capture key and time
 for this check.
 
+See [photos sent through LINE](#optional-inputs-名片快手-backups-and-line) for what the receiver downloads and how it handles repeat deliveries.
+
 **Capacity.** There is no built-in limit on the number of people or cards. One person holds up to 100 roles,
 a role up to 50 titles and 500 cards. Each input image is limited to 80 million pixels. Ordinary uploads default to
 25 MiB per request (`MYNETWORK_MAX_UPLOAD_MB`, 1–200). Web backup inspection and restore have a separate
@@ -439,11 +446,75 @@ name can still match when the supplied name and kind identify a single destinati
 If a manually selected organization is deleted before import, only that contact fails.
 Check the report even when the contact was saved. Its photo can fail separately.
 
+See [importing a 名片快手 backup](#optional-inputs-名片快手-backups-and-line) for ZIP and JSON files.
+
 Facts about phone import behavior that the exports rely on, with sources: Android's vCard parser
 ([AOSP `com.android.vcard`](https://android.googlesource.com/platform/frameworks/opt/vcard)) keeps only digits,
 `*`, `#` and a leading `+` in phone numbers, and turns `p` into a pause and `w` into a wait; the Google CSV header
 names follow [Google's template](https://support.google.com/contacts/answer/15147365). How iPhones treat a pause
 inside a phone number was not verified, so the extension format is a setting described by what it writes.
+
+You can also [open My Network from a personal LINE menu](#optional-inputs-名片快手-backups-and-line).
+
+## Optional inputs: 名片快手 backups and LINE
+
+Besides the camera and file uploads, you can optionally import a 名片快手 backup or send photos through LINE.
+LINE is off by default and everything works as before if you leave it off. The backup importer has no switch and runs only when you supply a file.
+
+**Importing a 名片快手 backup.** In **Export & backup → Import a 名片快手 backup**, preview a ZIP or JSON file and choose what to do with each record. Nothing goes to an AI service.
+You can also [preview and import through the API](docs/api.md#名片快手-backup-preview) or run `mynetwork import-wallet backup.zip` to preview. Add `--apply` to follow the suggestions. The CLI queues picture preparation for the server using the same storage, even if it starts later.
+
+- For a new record **with a picture**, the importer suggests creating a card and a contact if it finds a name, organization or contact detail and no possible match. Otherwise it suggests saving a draft in **Cards**. This screen cannot merge a record with a picture into an existing contact.
+- **Without a picture**, you import only a contact. If there is a possible match, nothing is saved until you choose to merge with a suggested contact or create a separate one. You can also skip the record. Records without pictures have no capture key. Later imports use ordinary contact matching by name, email or phone number.
+- The preview splits categories at `、`, trims each part, drops blanks and suggests each distinct name once as a custom tag. No tags are selected by default. The preview blocks a record with more than 200 selected tags or a tag longer than 60 UTF-16 code units. A matching tag keeps its existing category.
+- For records with pictures, the preview shows **New**, **Already here** or **Permanently deleted**. The capture key is a SHA-256 digest of the source creation time paired with the SHA-256 of the front image bytes. The original takes precedence over the display image. Without a creation time, it uses a null time and the SHA-256 of the source fields in a fixed order instead.
+- A separate SHA-256 digest covers those fields and the original and display image hashes, when present. The preview compares it with the digest saved when the card was created, if available. Import choices do not affect either digest. A repeat import skips a known key even if the content changed. After permanent deletion, the server and backups keep only the key and its creation time in `capture_key`, so importing the same file cannot bring the card back.
+
+[名片快手 (Business Card Wallet)](https://github.com/mfhsieh/business-card-wallet) is an independent project by another author. My Network reads the backup files it exports and contains none of its code.
+
+**LINE: what you need.** Set `MYNETWORK_PUBLIC_URL` to a public HTTPS address without credentials, a query or a fragment. A path prefix is allowed. My Network needs this address to show the two endpoint URLs and create either kind of menu link.
+
+- For photos and menus, create a LINE Official Account and enable its Messaging API. Use the resulting channel’s **Messaging API channel ID** and **Channel secret**. An administrator can find the secret under **Basic settings**. You may find the ID on that tab too (to confirm).
+- On the channel’s **Messaging API** tab, enter the **Webhook URL** from **Settings → LINE** and turn on **Use webhook**. LINE requires HTTPS with a certificate from a widely trusted authority. New accounts also send their own greetings and automatic replies by default.
+- For sign-in, get the **LINE Login channel ID** from **Basic settings** on a LINE Login channel. Add a LIFF app to that channel to get the **LIFF ID**. Set its **Endpoint URL** to the **LIFF endpoint URL** from **Settings → LINE** and select `openid`. A new channel starts in **Developing**, where LINE’s documentation allows only accounts with the Admin or Tester role. Whether that lets you sign in as the channel’s Admin without publishing the channel remains to be confirmed.
+
+**Settings → LINE.** Save the settings for the features you want. The corresponding controls appear below the form.
+
+1. Under **Channel settings**, turn on **Enable LINE**. Enter the messaging ID and secret for **Receive card photos**. Enter the Login and LIFF IDs for **Open from LINE and sign in with LINE**. You can enable both. Turning off the master switch pauses photo reception, menu operations and LINE sign-in while keeping the settings. Even with the switch off, **Test the connection** uses the saved messaging ID and secret to obtain a token from LINE and saves the Official Account profile.
+   When you change messaging channels, the save question lists what will be cleared, including any secret you have not replaced, photo and sign-in links, profile and menu record. Changing only a Login or LIFF ID clears just the sign-in link.
+2. **Receiving card photos** shows the **Webhook URL** and link status. With LINE and reception on, choose **Create a link code**. Send the eight characters from your own LINE account directly to the Official Account within ten minutes. The code appears once, only in this tab. Using or replacing it invalidates it, as do 20 distinct wrong messages. **Refresh** updates **Delivery status**, including when counting began, the last signed request, the last outcome and counts by outcome.
+3. **Personal rich menu** lets you choose **External browser** or **Inside LINE (LIFF)**. Use **Create menu** or **Create again**, **Check with LINE** and **Remove menu**. A hint appears if the menu language differs from the installation language.
+4. **LINE sign-in** shows the **LIFF endpoint URL** and **Address to open in LINE**. Open the second address in LINE and sign in once with your passphrase. Check the pending account in this browser, choose **Link this LINE account** and confirm.
+5. **Disconnect LINE** lists the items to clear before you confirm.
+
+Use `mynetwork line status` for local settings and `mynetwork line check` to test the channel, or see the API for [settings and CLI commands](docs/api.md#line-settings-and-cli), [photo delivery](docs/api.md#line-photo-delivery) and [menu operations](docs/api.md#owners-line-rich-menu).
+
+**Photos sent to your account.** Only direct messages from the account linked for photos can create cards. Apart from link codes, My Network silently ignores other senders, groups, rooms and externally hosted images. Other message types from your linked account prompt you to send a photo.
+The server downloads images and file attachments from LINE. It accepts JPEG, PNG and WebP up to `MYNETWORK_MAX_UPLOAD_MB` each (25 MiB by default) and 80 million pixels. The signed webhook request itself is limited to 128 KiB.
+Each saved photo becomes a separate draft for AI reading under your usual settings and budget. The receiver replies with fixed text. For a set, only the last numbered photo can trigger a receipt. A partial receipt gives the number saved out of the total. No receipt goes out if none were saved.
+Switching off reception, changing channels or unlinking prevents downloads in progress from adding cards under the changed settings. After a restore, relink the same channel if needed. Even with a new master key, redelivery skips saved and permanently deleted cards.
+
+<a name="line-entry"></a>**Opening from LINE and signing in.** Open `https://liff.line.me/{LIFF ID}` in LINE. On your first signed-out visit, follow the linking steps above within ten minutes. On later visits the linked LINE account can sign you in.
+Only this entry page loads LINE’s script from LINE’s servers at run time, and only when LINE sign-in is enabled and you are signed out. Neither this repository nor the built image includes the script. See [LINE sign-in under Security](#line-security).
+
+**Personal rich menu.** With LINE on and your account linked for photos, **Create menu** sends LINE an image, labels and links to **Add a card**, **Cards** and **Contacts**. It uses your LINE user ID to link the menu only to you. My Network never sets this menu as the Official Account default or sends cards or contacts to LINE.
+Run `mynetwork line rich-menu create` for the phone browser or add `--target liff` to open inside LINE with LINE sign-in enabled. Menu text uses the installation language at creation. Create the menu again to change it.
+The screen, CLI and HTTP API share one menu operation at a time. An interrupted command can leave the menu busy for up to ten minutes. Use **Check with LINE** or `mynetwork line rich-menu status` to check the link and see any unfinished menu ID.
+If creation fails partway through, you may have no linked menu. **Create again** or another `create` command cleans up a recorded unfinished menu first. If LINE returned no ID, check the name and time in the LINE console before retrying to avoid a duplicate.
+Before unlinking the photo account, changing channels or disconnecting, use **Remove menu** or `mynetwork line rich-menu remove` to delete both the saved and unfinished menus. Otherwise they stay at LINE.
+
+**Disconnecting, and restoring a backup.** Disconnect is available while LINE or LINE sign-in is on or there is something to clear. It turns off all switches and clears the secret, both account links, the saved Official Account profile and the menu record. Both channel IDs and the LIFF ID stay saved.
+A restore keeps the connection only on the installation that saved the LINE settings and only if its master key can read any stored secret. A sign-in-only setup needs no secret. Otherwise the same local disconnect applies and you need to reconnect.
+
+<a name="input-limits"></a>**Limits and what is not confirmed.**
+
+- LINE was built and tested only with a local emulator. Neither the real service nor a real LINE client was used. Redirects and sign-in inside LINE, empty success replies and the current console screens remain to be confirmed.
+- The server keeps link codes, delivery counters, pending sign-in identities and sign-in failure counts in memory. A restart clears them, together with the records used to ignore repeated messages (link attempts and the last successful link event). If linking was in progress, create a new code for photos or reopen the LIFF address for sign-in.
+- The importer accepts up to 5,000 records and 64 MiB of JSON per 名片快手 file. Web uploads must fit both 700 MiB and `MYNETWORK_MAX_RESTORE_MB`. Records without a picture need a name, organization or contact detail.
+- Text limits count UTF-16 code units. Names, organizations, departments and titles allow 500 each per language. A person and a role can each have 100 contact details, with 2,000 per value in each language, 100 per label and 20 per extension. Notes allow 4,000 with a picture or 20,000 without one. For long notes, choose to omit background material or skip the record. The preview blocks records still over a limit.
+- If the encoded preview options exceed 4,096 bytes, the screen asks you to select fewer categories or all of them. Selecting all sends a single flag in place of the list of names.
+- The preview can suggest a category made up only of punctuation or symbols, such as `---`. If you select that tag, confirmation fails after the card is saved. The results show a failure with a link to the saved draft for review.
+- [Shoot several cards under Features](#features) requires HTTPS or localhost and has been tested only with a synthetic camera.
 
 ## Sync with Google Contacts
 
@@ -930,8 +1001,11 @@ length, startup stops with an error.
   (N = 2^17). With the Supabase backend and `MYNETWORK_SUPABASE_OWNER_EMAIL` set,
   sign in through Supabase Auth instead. There is no local passphrase setup.
   Sessions are HttpOnly cookies that expire after 30 days idle or 90 days at most.
+- <a name="line-security"></a>[LINE sign-in](docs/api.md#line-sign-in-and-linking) is off by default. When it is on, the entry page sends the ID token to your server. The server sends the token and Login channel ID to LINE for verification. See [Opening from LINE and signing in](#line-entry).
 - In 15 minutes, browsers without a valid device cookie share a limit of 100 failed sign-ins, with up to 5 per
   IP address. Each recognized browser has its own limit of 10 even when the shared limits are reached.
+  LINE sign-in keeps a separate count with the same limits, so trouble on the LINE side never uses up
+  ordinary sign-in attempts.
   The server issues a signed device cookie for this limit only when browser setup or sign-in succeeds
   without an `Authorization` header. It lasts 365 days, survives sign-out and passphrase changes, grants no access
   on its own and is invalidated by `mynetwork passphrase reset`.
@@ -1091,9 +1165,10 @@ npm run test:supabase:down
 
 ## Current limits
 
-- Receiving covers linked people only. Use **Preview import** for unlinked Google contacts.
+- See [limits and what is not confirmed for 名片快手 backups and LINE](#input-limits).
+- Receiving from Google Contacts covers linked people only. Use **Preview import** for unlinked Google contacts.
   Changes to names, organizations, titles, departments, addresses and notes are edited by hand.
-- Import accepts up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
+- CSV and vCard imports accept up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
   photos are processed individually. If the connection drops, the current batch finishes and earlier saves
   remain. Preview the file again to identify contacts already saved before retrying.
 - Published tests use mock AI providers and public-domain portraits. They do not measure reading accuracy

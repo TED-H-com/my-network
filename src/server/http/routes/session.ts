@@ -32,6 +32,7 @@ import {
 	checkPassphrase,
 	completeSetup,
 	hasPassphrase,
+	type LoginMethod,
 	loginMethod,
 } from "../../auth/setup.ts";
 import { type SupabaseAuthDeps, verifySupabaseOwner } from "../../auth/supabase.ts";
@@ -42,6 +43,8 @@ import {
 	revokeApiToken,
 } from "../../auth/tokens.ts";
 import type { AppContext } from "../../context.ts";
+import type { Db } from "../../db/schema.ts";
+import { writeTransaction } from "../../db/util.ts";
 import { requireId } from "../../entity-ids.ts";
 import {
 	type AppEnv,
@@ -69,13 +72,16 @@ export interface SessionRouteDeps {
 const wrongCredentials = (reason: string, message: string) =>
 	new AppError("unauthorized", message, { details: { reason } });
 
-function loginAttempt(ctx: AppContext, deps: SessionRouteDeps) {
-	const method = loginMethod(ctx.config);
+export function loginAttempt(
+	ctx: AppContext,
+	deps: SessionRouteDeps,
+	method: LoginMethod | "line" = loginMethod(ctx.config),
+) {
 	// Reserve each attempt immediately, but let one device submit only one passphrase check
 	// at a time. Its ten reservations must not fill the process-wide scrypt queue by themselves.
 	const deviceChecks = new Map<string, Promise<unknown>>();
 
-	async function checkDevice(device: string, verify: () => Promise<boolean>) {
+	async function checkDevice(device: string, verify: () => Promise<boolean | null>) {
 		const previous = deviceChecks.get(device);
 		const result = Promise.resolve(previous).then(verify);
 		const done = result.catch(() => undefined);
@@ -87,14 +93,17 @@ function loginAttempt(ctx: AppContext, deps: SessionRouteDeps) {
 		}
 	}
 
-	async function attempt(c: Context<AppEnv>, verify: (signal: AbortSignal) => Promise<boolean>) {
+	async function attempt(
+		c: Context<AppEnv>,
+		verify: (signal: AbortSignal) => Promise<boolean | null>,
+	) {
 		const { client } = requestOrigin(c, deps.trustedProxies);
 		const { signal } = c.req.raw;
 		const device = await requestDeviceId(c, ctx);
 		const limiter = device === null ? deps.limiter : deps.limiter.devices;
 		const key = device ?? client;
 		limiter.check(key, ctx.now().getTime());
-		let accepted: boolean;
+		let accepted: boolean | null;
 		try {
 			if (signal.aborted) throw badRequest("Cancelled");
 			if (method === "passphrase") assertScryptAvailable();
@@ -111,12 +120,33 @@ function loginAttempt(ctx: AppContext, deps: SessionRouteDeps) {
 			limiter.release(key);
 			throw error;
 		}
-		if (accepted) limiter.succeed(key);
+		// A pending identity proves no ownership and must not clear previous failures.
+		if (accepted === null) limiter.release(key);
+		else if (accepted) limiter.succeed(key);
 		else limiter.fail(key, ctx.now().getTime());
 		return { client, accepted };
 	}
 
 	return attempt;
+}
+
+/** Keep a conditional authorization check and the new session in the same write. */
+export async function signIn(
+	c: Context<AppEnv>,
+	ctx: AppContext,
+	authorize?: (tx: Db) => Promise<boolean>,
+): Promise<Principal | null> {
+	const now = ctx.now().toISOString();
+	const opened = await writeTransaction(ctx.db, async (tx) => {
+		if (authorize && !(await authorize(tx))) return null;
+		await pruneSessions(tx, now);
+		return createSession(tx, now, c.req.header("user-agent") ?? "");
+	});
+	if (!opened) return null;
+	const { token, session } = opened;
+	await setSignInCookies(c, ctx, token);
+	ctx.log.info("signed in", { sessionId: session.id.slice(0, 12) });
+	return { kind: "session", sessionId: session.id, scope: "write", actor: "owner" };
 }
 
 export function registerSessionRoutes(
@@ -137,18 +167,6 @@ export function registerSessionRoutes(
 			via: principal?.kind ?? null,
 			scope: principal?.scope ?? null,
 		});
-	}
-
-	/** Opens a session for the browser that just proved it is the owner. */
-	async function signIn(c: Context<AppEnv>): Promise<Response> {
-		const now = at();
-		await pruneSessions(ctx.db, now);
-		const { token, session } = await createSession(ctx.db, now, c.req.header("user-agent") ?? "");
-		await setSignInCookies(c, ctx, token);
-		ctx.log.info("signed in", { sessionId: session.id.slice(0, 12) });
-		return c.json(
-			await state({ kind: "session", sessionId: session.id, scope: "write", actor: "owner" }),
-		);
 	}
 
 	app.get("/api/session", async (c) => {
@@ -172,7 +190,7 @@ export function registerSessionRoutes(
 			ctx.log.warn("setup refused: wrong setup code", { client });
 			throw wrongCredentials("invalid_setup_code", "That setup code is not valid");
 		}
-		return signIn(c);
+		return c.json(await state(await signIn(c, ctx)));
 	});
 
 	app.post("/api/login", async (c) => {
@@ -202,7 +220,7 @@ export function registerSessionRoutes(
 				method === "supabase" ? "Wrong email or password" : "Wrong passphrase",
 			);
 		}
-		return signIn(c);
+		return c.json(await state(await signIn(c, ctx)));
 	});
 
 	app.use("/api/passphrase", ownerOnly);

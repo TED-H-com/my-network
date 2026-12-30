@@ -12,13 +12,14 @@ import {
 import { findSession, SESSION_COOKIE, SESSION_MAX_MS } from "../auth/sessions.ts";
 import { findApiToken, type TokenScope } from "../auth/tokens.ts";
 import type { AppContext } from "../context.ts";
+import type { Credentials } from "../line/token.ts";
 
 /** Who is making a request. */
 export type Principal =
 	| { kind: "session"; sessionId: string; scope: "write"; actor: string }
 	| { kind: "token"; tokenId: string; scope: TokenScope; actor: string };
 
-export type AppEnv = { Variables: { principal: Principal } };
+export type AppEnv = { Variables: { principal: Principal; webhook?: Credentials } };
 type Ctx = Context<AppEnv>;
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -30,11 +31,17 @@ const PUBLIC_ROUTES = new Set([
 	"POST /api/setup",
 	"POST /api/login",
 	"POST /api/logout",
+	"GET /line",
+	"GET /line/capture",
+	"GET /line/cards",
+	"GET /line/people",
+	"POST /line/session",
 ]);
 /** The calendar feed carries its own secret in the address: calendar apps cannot send headers. */
 const CALENDAR_FEED = /^\/api\/calendar\/[A-Za-z0-9_-]{20,}\.ics$/;
 
-export function isPublicRoute(method: string, path: string): boolean {
+export function isPublicRoute(method: string, path: string, webhook = true): boolean {
+	if (method === "POST" && path === "/api/line/webhook") return webhook;
 	const verb = method === "HEAD" ? "GET" : method;
 	return PUBLIC_ROUTES.has(`${verb} ${path}`) || (verb === "GET" && CALENDAR_FEED.test(path));
 }
@@ -232,7 +239,7 @@ export async function resolvePrincipal(c: Context, ctx: AppContext): Promise<Pri
 const loginRequired = () =>
 	new AppError("unauthorized", "Sign in to continue", { details: { reason: "login_required" } });
 
-const crossSite = () =>
+export const crossSite = () =>
 	new AppError("forbidden", "This request did not come from the app itself", {
 		details: { reason: "cross_site" },
 	});
@@ -250,7 +257,7 @@ export function requireAuth(ctx: AppContext, trusted: BlockList): MiddlewareHand
 	return async (c: Ctx, next) => {
 		const method = c.req.method;
 		const path = c.req.path;
-		if (isPublicRoute(method, path)) return next();
+		if (isPublicRoute(method, path, !!c.get("webhook"))) return next();
 
 		const principal = await resolvePrincipal(c, ctx);
 		if (principal === null) {
@@ -260,7 +267,10 @@ export function requireAuth(ctx: AppContext, trusted: BlockList): MiddlewareHand
 			throw loginRequired();
 		}
 
-		if (!SAFE_METHODS.has(method)) {
+		if (
+			!SAFE_METHODS.has(method) ||
+			(principal.kind === "token" && path.startsWith("/api/import/wallet/"))
+		) {
 			if (principal.kind === "session") {
 				if (!isSameOrigin(c, ctx, requestOrigin(c, trusted))) {
 					throw crossSite();

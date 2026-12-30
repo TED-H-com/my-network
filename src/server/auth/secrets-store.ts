@@ -7,7 +7,12 @@ import type { Queryable } from "../db/schema.ts";
  * They never leave the installation. They are not part of a backup, and no API returns them.
  */
 export type AuthSecretKey =
-	"passphrase" | "setup_code" | "device_key" | "google_state" | "line_installation";
+	| "passphrase"
+	| "setup_code"
+	| "device_key"
+	| "google_state"
+	| "line_installation"
+	| "line_menu_reservation";
 
 export async function readAuthSecret<T>(
 	db: Queryable,

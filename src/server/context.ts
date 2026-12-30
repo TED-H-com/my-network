@@ -7,6 +7,7 @@ import type { FaceProvision } from "./face/provision.ts";
 import type { FaceEngine } from "./face/types.ts";
 import type { ImagingWorker } from "./imaging/worker.ts";
 import type { LineTokens } from "./line/token.ts";
+import type { WebhookState } from "./line/webhook-state.ts";
 import type { Logger } from "./log.ts";
 
 /**
@@ -35,6 +36,7 @@ export interface AppContext {
 	/** Key that encrypts stored provider secrets. */
 	masterKey: Buffer;
 	lineTokens: LineTokens;
+	lineWebhook: WebhookState;
 	log: Logger;
 	/** The clock. Tests replace it to make time-dependent behaviour deterministic. */
 	now(): Date;

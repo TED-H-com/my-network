@@ -46,7 +46,7 @@ Success defaults to 200. Application errors use JSON, for example
 - 500 `internal`, 502 `upstream_failed`, 503 `busy`, 504 `upstream_timeout`
 - 400 schema validation errors include `details.issues` with `path` and `message`. On 409, check the code and any reason before retrying.
 - 405 on authorized MCP GET or DELETE includes `Allow: POST`.
-- 413 may include `details.maxBytes`. Public POSTs allow 16 KiB. Ordinary requests, including MCP, use `MYNETWORK_MAX_UPLOAD_MB` (default 25 MiB). MCP also has a transport limit. Backup uploads have a separate limit.
+- 413 may include `details.maxBytes`. Public POSTs allow 16 KiB, except the enabled LINE webhook (128 KiB). Ordinary requests, including MCP, use `MYNETWORK_MAX_UPLOAD_MB` (default 25 MiB). MCP also has a transport limit. Backup uploads and 名片快手 previews have separate limits.
 - 415 applies to unsupported media. Send card images, photos and import files as `multipart/form-data`.
 - 429 `rate_limited` and 503 `busy` set `Retry-After` when `details.retryAfterSeconds` is numeric. Do not rely on that header for `quota_exceeded`.
 - Aborting AI search, single-contact tag suggestions, AI model listing, connection checks or MCP can produce an empty 499. Disconnected clients may see no response.
@@ -384,6 +384,54 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 - Each decision needs a unique positive integer `position` and `action` (`skip`, `new` or `merge`). Omitted positions are skipped. Merge requires `personId`.
 - `new` and `merge` also accept `organizationIds?` in preview role order (up to 100 IDs, use `null` to match by name). Read `created`, `merged`, `skipped`, `failed` and optional `notices` in the report.
 
+### 名片快手 backup preview
+
+| Method | Path | Access | What it does |
+|---|---|---|---|
+| GET | `/api/import/wallet/preview` | write | Return the current preview or JSON `null` if absent or expired. |
+| POST | `/api/import/wallet/preview` | write | Stage one multipart `file` named with a .zip or .json extension and return the first page. |
+| GET | `/api/import/wallet/:token/rows` | write | Supply `digest` and optional `cursor` to read up to 100 rows. |
+| GET | `/api/import/wallet/:token/rows/:position/picture` | write | Supply `digest` to read a metadata-free WebP thumbnail up to 480 px. |
+| POST | `/api/import/wallet/:token/apply` | write | Supply `digest` and JSON decisions to start an import (202 with status). |
+| GET | `/api/import/wallet/:token/apply` | write | Supply `digest` to read progress and results (200). |
+| DELETE | `/api/import/wallet/:token/apply` | write | Supply `digest` to stop between rows and return status (200, idempotent). |
+| DELETE | `/api/import/wallet/:token` | write | Supply `digest` to cancel the preview and remove the upload (204). |
+
+- GET preview refreshes the inactivity deadline and returns the same token, digest and file facts with a fresh first page, even during import.
+- Preview runs locally without AI, external lookups or changes to cards and contacts. Each volume stands alone. ZIP previews use `data.json` and ignore the vCard and thumbnails.
+- The response includes a random `token`, the file SHA-256 `digest`, `summary`, `categories` with card counts, unknown field counts in `notImported`, `ignoredCount`, up to 100 ignored names in `ignored`, `rows` and `nextCursor` (null at the end). Pass the digest as a query parameter on every request with a token. Use the returned cursor as the next offset and one-based positions for pictures. Responses containing preview data use `Cache-Control: no-store`.
+- Each row gives the draft, note, category names, creation date, picture availability and fractional corners, candidates, file peer, field lengths over limits, the `identity` and `content` digests, and `status` (`new`, `alreadyHere`, `deleted`). Both digests are plain SHA-256 values, the same on every installation, so a restored backup still recognizes its imports. `identity` comes from the creation time and the front picture (the fields stand in for the picture when either is missing). `content` covers the fields and both pictures. For an existing capture, `contentMatch` is `same`, `different` or `unknown` if no source digest was saved. A `contactOnly` row can only become a contact or be skipped. The summary counts excluded email drafts and enhanced pictures. The foreign enhancement filter is never applied.
+- POST query options default to no received date and no tags. Set `useCreationDate=1` for the creation date in the installation time zone. Repeat `category` for selected names or set `allCategories=1` to propose all as custom tags. When `requiresNoteChoice` is true, preview again with `longNotes=omitBackground` or `longNotes=skip`. This affects only overflowing notes. No choice is assumed and values are never truncated.
+- POST and each GET of rows return a fresh file-wide `summary`. Within one read snapshot, the server matches active people for that page, reads their current names, headlines and match reasons, and checks capture keys, card IDs and creation records for the whole file. File peers can be on other pages. Permanent deletion removes a person from later matches and leaves a remembered capture `deleted` with null `cardId` and `contentMatch`. Staging retains no database matches. Thumbnails always come from the uploaded file.
+- The previous token, digest and file stay usable until the replacement and its first response are ready. Failure or cancellation before the switch removes only the new upload. An existing picture read can finish after the switch. DELETE, 60 minutes of inactivity or a restart clears the preview. All routes require an owner session or write token (403 for a read token).
+- The multipart request must fit both 700 MiB and `MYNETWORK_MAX_RESTORE_MB` (413). The ZIP allows 20,010 entries, 8 MiB of names, 1 GiB expanded including decoded embedded pictures, and a total expansion ratio up to 100 to 1. UTF-8 JSON allows 64 MiB, 5,000 cards and 1,000,000 structural separators (opening brackets, opening braces and commas outside strings). A file may contain up to 1,000,000 nonempty category segments before trimming. Each JPEG, PNG or WebP must fit `MYNETWORK_MAX_UPLOAD_MB` and 80 million pixels.
+- A blocked row has `canImport: false`, a `reason` and one count in `summary.blocked`. Reasons are `wallet_empty_contact` (no picture and no name, organization or contact detail after cleaning), `wallet_corners` (invalid crop geometry) and `wallet_field_limit` (see `problems` for field, reason, actual length or item count and limit). Other rows remain available.
+- Each entry in `warnings` has a `reason`. `wallet_date` keeps the source time but leaves both dates null if the local date fails validation. It does not block the row. `wallet_orientation` uses the whole original, `wallet_cropped_only` identifies a display-only picture and `wallet_long_note` gives the full note length and limit before the note choice. Reconstructed names carry `@wallet_name_order` in `draft.uncertain`. Unplaced parts go into the labelled source note.
+
+Preview failures include `error.details.reason`. Limits use `limit` (upload bytes use `maxBytes`), with `size` or `count` for measured totals where applicable.
+
+- 400 for `wallet_options`, `wallet_cursor`, `wallet_position` or `wallet_cancelled`. Multipart errors use `wallet_form_boundary`, `wallet_form_missing` (no body), `wallet_form_disposition`, `wallet_form_headers`, `wallet_form_multiple`, `wallet_form_body` or `wallet_form_incomplete` (missing or incomplete file field).
+- 400 for another app (`wallet_app`), version above 4 (`wallet_version`), invalid UTF-8 or shape (`wallet_shape`), or a repeated JSON key in any one object, even with equal values (`wallet_duplicate_member`). A missing image reference gives `wallet_reference` and a changed picture digest gives `wallet_picture_changed`.
+- 400 for content limits (`wallet_cards`, `wallet_json_size`, `wallet_structure`, `wallet_categories`, `wallet_picture_size`, `wallet_expanded`) or ZIP limits (`wallet_zip_entries`, `wallet_zip_names`, `wallet_zip_expanded`, `wallet_zip_ratio`).
+- 400 for an unreadable ZIP (`wallet_zip_damaged`), missing or multiple data files (`wallet_zip_manifest`), inconsistent folder (`wallet_zip_folder`), unsafe path or link (`wallet_zip_path`), duplicate or unsupported entry (`wallet_zip_entry`), inconsistent header (`wallet_zip_header`), checksum or size mismatch (`wallet_zip_checksum`) or invalid compressed total (`wallet_zip_compressed`).
+- 404 for an absent or expired preview or wrong token or digest (`wallet_missing`) or absent picture (`wallet_no_picture`). 409 while another upload or cleanup is active (`wallet_busy`). 413 for `wallet_upload_size`. 415 for a non-multipart upload (`wallet_multipart`), wrong extension (`wallet_extension`) or unreadable, unsupported or excessive-pixel picture (`wallet_image`). 429 above four simultaneous picture reads (`wallet_readers`).
+
+#### Applying the preview
+
+Pass `?digest=…` on all three requests. Use an owner session or a write token. A read token gets 403.
+For example, this request leaves row 2 in Cards, skips row 3 and uses current suggestions elsewhere.
+
+```json
+{"rest":"suggested","decisions":[{"position":2,"action":"draft"},{"position":3,"action":"skip"}]}
+```
+
+- Both keys are required. Use `rest: "skip"` to leave all unlisted rows alone. Each decision needs a unique one-based `position` and an `action`. Either kind of row accepts `skip` and explicit `new` (create a separate person even with matches). With a picture, `new` saves and confirms the card, including Review questions for uncertain fields. A `draft` keeps the card with its supplied fields for manual confirmation. Imports never attach a card to an existing person, update an existing card (even when `contentMatch` is `different`) or ask AI to read it.
+- Without a picture, `new` creates only a contact. Only these rows accept `merge` with a required `personId`. Both actions allow `organizationIds` in role order (up to 100 UUIDv7 IDs, null for name matching). As in an ordinary contact import, a merge adds only the note lines the contact does not have yet, so repeating it adds none. The combined contact must fit the edit limits. Pictureless rows have no capture key and are recognized later only through ordinary matching.
+- Each preview row has a `suggested` value for now. An earlier `duplicatePosition` counts as a possible match. Applying `rest: "suggested"` checks active contacts again in file order as each row starts, including earlier saves. No match gives `new`. A possible match gives `draft` with a picture or `undecided` without one. An undecided row writes nothing. Send another request with an explicit choice and `rest: "skip"`. A picture without a name, organization or contact detail after cleaning always needs a draft. Blocked, long-note skip, existing and deleted rows have a null suggestion and are skipped regardless of decisions. Notes allow 4,000 characters on cards and 20,000 on contacts.
+- The server checks the entire request before writing. HTTP 400 gives `error.details.reason` and for individual decisions `position` (null if unavailable). Reasons are `wallet_request` (invalid JSON, rest or decisions array), `wallet_decisions` (over 5,000), `wallet_decision` (invalid shape, action, positive integer, UUIDv7 ID, organization list or missing merge target), `wallet_decision_position` (out of file or repeated), `wallet_contact_draft`, `wallet_card_merge`, `wallet_card_organizations` and `wallet_empty_card` (explicit new without identifying details). A missing preview or wrong token or digest gives 404 `wallet_missing`. HTTP 409 gives `wallet_note_choice` when the long-note choice is pending, `wallet_busy` during replacement or shutdown, and `wallet_applying` for another start, replacement upload or preview deletion during import.
+- Status includes `state` (`idle`, `running`, `cancelling`, `done` or `cancelled`), `total`, `processed` and `counts`. Counts are `cardsWithContact`, `cardsWaiting`, `contactsCreated`, `contactsMerged`, `undecided`, `failed` and `skipped` by reason (`decision`, `already_here`, `deleted`, `blocked`, `long_note`). Top-level lists hold the first 200 entries each, with full counts above. All entries have `position`. The `waiting` list adds `cardId`, `undecided` adds nothing and `failed` adds `reason`, `message` and, if confirmation failed, the saved draft’s `cardId`. Changed picture bytes give `wallet_picture_changed`. A failure leaves later rows eligible.
+- Closing the browser does not stop the import. Rows and pictures remain readable, and the preview cannot expire during import. A stop or shutdown finishes the current row. The last report stays until the next run or the end of the preview. After a restart, upload again to resume. Saved cards appear as `alreadyHere`.
+
 ## Export
 
 An `ids` list exports those people in the order listed. Of the other filters, only `status` and `self` still apply.
@@ -544,7 +592,14 @@ and copy its values for any fields you did not edit.
 | POST | `/api/settings/ai/check` | owner | Test the AI connection and report latency. |
 | PUT | `/api/settings/line` | owner | Save LINE channel settings and switches and return the redacted view. |
 | POST | `/api/settings/line/check` | owner | Check the saved channel with LINE and store the bot profile. |
+| POST | `/api/line/webhook` | public | Receive signed LINE events when enabled. |
+| POST | `/api/settings/line/link-code` | owner | Issue a one-time code for the owner's LINE account. |
+| DELETE | `/api/settings/line/link` | owner | Remove the webhook link and cancel any pending code. |
+| GET | `/api/settings/line/webhook-status` | owner | Get delivery counters and link code status for this server run. |
 | DELETE | `/api/settings/line` | owner | Disconnect locally, turn off all switches and return the updated view. |
+| POST | `/api/settings/line/rich-menu` | owner | Create and link a rich menu for the linked owner. |
+| DELETE | `/api/settings/line/rich-menu` | owner | Remove the saved menu from LINE. |
+| POST | `/api/settings/line/rich-menu/check` | owner | Check whether the saved menu exists and is linked. |
 | PUT | `/api/settings/face` | owner | Set the similarity thresholds for suggestions and review questions. |
 | GET | `/api/settings/face-models` | read | Get model status, download progress and counts of confirmed faces. |
 | GET | `/api/settings/face-models/unmatched` | owner | List confirmed faces missing after a rescan and their crop references. |
@@ -565,6 +620,30 @@ and copy its values for any fields you did not edit.
 - POST `face-models/install` or `face-models/calibration` without a body (202). Install returns model status. Calibration returns a job. Poll or cancel by `id` to get `status`, `progress` and nullable `report`.
 - Installation in `off` mode and calibration without a ready model return 409 `not_configured`.
 
+### LINE sign-in and linking
+
+| Method | Path | Access | What it does |
+|---|---|---|---|
+| GET | `/line` | public | Open LIFF for the menu destination or home. |
+| GET | `/line/capture` | public | Open LIFF to add a card. |
+| GET | `/line/cards` | public | Open LIFF for cards. |
+| GET | `/line/people` | public | Open LIFF for contacts. |
+| POST | `/line/session` | public | Verify a LINE ID token and redirect the browser. |
+| GET | `/api/settings/line/liff-pending` | owner | Check for a pending identity in this browser. |
+| POST | `/api/settings/line/liff-link` | owner | Confirm the pending LINE sign-in account. |
+| DELETE | `/api/settings/line/liff-link` | owner | Remove the LINE sign-in link. |
+
+On `/line`, a decoded `liff.state` of exactly `/capture`, `/cards` or `/people` selects that destination. Other values go home. An explicit path takes precedence. Retry and regular sign-in preserve the selection without copying one-time parameters. Regular sign-in is available while the script loads.
+
+Turn on both switches, store both LIFF identifiers and configure the endpoint and `openid` scope in LINE. With either switch off or either ID missing, GET keeps the ordinary web fallback and the public POST returns 404. An owner session gets a 303 directly to the selected page. Otherwise GET returns a separate 200 page that loads LINE’s script and may contact LINE usage measurement. The page is never cached and requires a network connection. Tests use a local emulator only. Confirm hosts and sign-in behavior with a real LINE client.
+
+- The public POST requires a same-origin `application/x-www-form-urlencoded` form with `id_token` and optional `key`. Wrong format or missing token gives 400, origin failure gives 403 `cross_site` and over 16 KiB gives 413.
+- The server sends the token and Login channel ID to LINE for verification with a ten-second timeout. A match starts a normal session and redirects with 303 to `/capture`, `/cards` or `/people`. Missing or unknown keys go to `/`. Other outcomes redirect with 303 to `/login?notice=CODE`, adding a URL-encoded `next` for one of those three destinations. Rejection (`line_refused`), a different account (`line_mismatch`) and service or capacity failure (`line_unavailable`) count against a limit of the same size as the ordinary sign-in limit. The two are counted separately: LINE failures never use up passphrase attempts and wrong passphrases never block LINE sign-in. Once the LINE limit is reached, the answer is the same 303 with `line_unavailable` and LINE is not asked.
+- With no linked account, `line_pending` starts no session. The server holds up to 100 pending identities in memory for ten minutes. A random ID replaces the browser’s `mn_liff_pending` cookie (HttpOnly, SameSite=Lax, path `/api/settings/line`, 600 seconds, same Secure rule as the session).
+- After sign-in in that browser, the pending GET returns 200 `{pending: false}` or `{pending: true, name?, tag}`. The server discards the offer if it expired, either switch is off, either identifier changed or an account is already linked.
+- Confirm with the JSON body `{"tag": …}` using the UUID from the pending reply. A missing or invalid body, a missing or malformed UUID or any extra field gives 400 and leaves the offer available. A well-formed confirmation consumes the offer. A different UUID, a missing or expired offer, an existing link, either switch off or either identifier changed gives 409 `conflict` with reason `line_changed`.
+- The dialog submits immediately even offline and stops waiting after ten seconds. A timeout cannot undo a write the server already accepted. Only the verified user ID is stored. Unlink takes no body. Link and unlink both omit `base`, return 204 and leave the settings version unchanged.
+
 ### LINE settings and CLI
 
 LINE starts off. `GET /api/settings` includes `line` for sessions and either token scope. It shows the switches and IDs below,
@@ -572,7 +651,7 @@ LINE starts off. `GET /api/settings` includes `line` for sessions and either tok
 `bot` (`basicId`, `displayName`, or a null profile). It omits secrets and user IDs.
 `webhookUrl` and `liffEndpointUrl` append `/api/line/webhook` and `/line` to `MYNETWORK_PUBLIC_URL`.
 Both are null with `urlReason` set to `public_url_unset` or `https_required` unless you configure a public HTTPS base without
-credentials, query or fragment. These URLs are for future setup. No public receiver or LIFF page is available yet.
+credentials, query or fragment. Use the webhook URL in the LINE console and `liffEndpointUrl` as the LIFF app’s endpoint URL.
 
 PUT accepts this complete shape, with a boolean for each switch.
 
@@ -583,8 +662,43 @@ PUT accepts this complete shape, with a boolean for each switch.
 - Both channel IDs accept 1–32 digits. A LIFF ID has 1–32 digits, a hyphen and eight ASCII letters or digits. Empty strings unset IDs. The trimmed secret accepts up to 1,024 characters. Use null to retain it or an empty string to clear it. Changing the channel drops any unreplaced secret, both links, profile and menu ID. Changing either LIFF field drops the login link.
 - The master switch needs at least one complete configuration. Webhook needs channel ID and secret (`line_credentials`). LIFF needs both login and LIFF IDs (`line_liff`). Missing prerequisites return 409 `not_configured`. Invalid fields give 400 `bad_request`.
 - For PUT and DELETE copy `line.version` into `base.version` (initially null). Explicit `base: null` overrides the comparison. A stale version gives 409 `conflict` with `line_changed` and the current view in `details.stored`. DELETE takes only `{base}` and clears the secret, links, bot and menu ID. Both return 200. Native backups carry encrypted credentials. Another installation or an unreadable secret causes a local disconnect on restore.
-- POST check takes no body. Only this explicit check contacts LINE, even during setup with the master switch off. It sends channel credentials to obtain an in-memory token and uses it to fetch the bot profile. Success returns 200 `{ok, bot, webhookUrl, liffEndpointUrl}`. Missing credentials give 409 `not_configured`. Concurrent replacement gives 409 `line_changed`. LINE failures give 502 `upstream_failed` (reason `auth`, `server` or `malformed`), 429 `rate_limited` or 504 `upstream_timeout`.
+- POST check takes no body. This explicit check contacts LINE, even during setup with the master switch off. It sends channel credentials to obtain an in-memory token and uses it to fetch the bot profile. Success returns 200 `{ok, bot, webhookUrl, liffEndpointUrl}`. Missing credentials give 409 `not_configured`. Concurrent replacement gives 409 `line_changed`. LINE failures give 502 `upstream_failed` (reason `auth`, `server` or `malformed`), 429 `rate_limited` or 504 `upstream_timeout`.
 - Use `mynetwork line status` for the local view and `mynetwork line check` for the same explicit check. Both accept `--json` and `--data-dir`. Tests use a local emulator only. `MYNETWORK_TEST_LINE_ORIGIN` accepts only `http://127.0.0.1:<digits>`. Real LINE service behavior has not been exercised.
+
+#### Owner’s LINE rich menu
+
+Optional and off by default. Only an explicit menu request contacts LINE. Creation sends LINE the three URLs, menu text and PNG, and uses the linked Messaging API user ID to set a personal menu. It never sets the account default. No cards or contacts are sent. The routes require an owner session. Both API token scopes receive 403.
+
+- The `line` view includes `richMenuId`, `richMenuTarget`, `richMenuLanguage` and `richMenuCreatedAt` (UTC ISO timestamp). All four are null without a menu. Each menu operation returns these fields with 200 on success. They take no `base` and leave `version` unchanged. LINE settings PUT does not set the target.
+- POST accepts `{}` or optional `target` (`browser` by default or `liff`) and boolean `replace` (default false). Invalid input returns 400 `bad_request`. Browser buttons open `/capture`, `/cards`, `/people` under the public URL with `?openExternalBrowser=1`. LIFF uses the same paths under `https://liff.line.me/{liffId}` without that parameter. Create again after changing the target or installation language. This links the new menu before deleting the previous saved menu. POST also returns `cleanupFailedId`, normally null. If deletion fails it contains the previous ID and the new menu stays saved.
+- POST check takes no body and adds `exists` and `linked` without saving changes. Both are false without a saved menu. DELETE takes no body, unlinks only if the current personal menu matches, and deletes the recorded menus described below. A missing menu counts as removed.
+- All three require LINE on, messaging credentials and a linked owner (409 `not_configured` with `line_disabled`, `line_credentials` or `line_owner`). Both targets require the public HTTPS base described above for creation (`public_url_unset` or `https_required`). LIFF also requires its switch and both IDs (`line_menu_liff`).
+- All menu operations, including check, share one reservation across HTTP and CLI for this installation. A second request gets 409 `conflict` with `line_menu_busy`, or a nonzero CLI exit. A crashed process leaves a reservation for at most ten minutes.
+- Another personal menu requires confirmation (409 `line_menu_replace`). Pass `replace: true` to displace it without deleting it. A token refresh repeats the personal lookup before linking or unlinking. A change to LINE enablement, channel, encrypted secret, linked owner, saved menu or the selected LIFF switch or IDs can stop creation with 409 `line_changed`. Browser menus ignore LIFF edits. Public URL path prefixes are preserved. Even an empty query or fragment is refused.
+- The server records the installed menu in `richMenuId` and uses the nullable `unfinishedMenuId` for the new menu before upload or the old one awaiting deletion after replacement. After validation, Create removes any unfinished menu before creating another.
+- The view, menu results and both CLI status commands show `unfinishedMenuId`. If cleanup after a failed creation also fails, the original error includes `details.unfinishedMenuId`. Check reports `exists` and `linked` for the saved menu only. **DELETE and CLI remove delete both recorded menus**, including a still-active saved menu. No other menus are listed or deleted.
+- LINE failures use the same 502, 429 and 504 responses as the channel check. An incomplete full menu gives 502 `malformed`. Empty 200 bodies and JSON objects are accepted for validation, upload, link, unlink and deletion. If a creation reply is lost, `details.creationUncertain` is true. Check `name` and `createdAt` in the LINE console before retrying because a second menu could be created.
+- If the link reply is lost, the server reads the personal menu once, saves the new menu only if LINE shows it as linked, and otherwise tries to remove it. It never relinks another menu, so a failed creation can leave you without a linked menu until the next Create (`check` shows `linked: false`).
+- **Remove the menu before changing channels or disconnecting LINE.** These local changes forget the menu and leave it at LINE. Native backups preserve all five fields on restore to the same installation with a readable secret. A local disconnect on restore clears them without contacting LINE.
+- Use `mynetwork line rich-menu status` to check with LINE, `mynetwork line rich-menu create [--target browser] [--replace]` (or `--target liff`) and `mynetwork line rich-menu remove`. Each accepts `--json` and `--data-dir`. Tested only with the local emulator.
+
+### LINE photo delivery
+
+With both `enabled` and `webhook.enabled` on and a readable channel secret, POST the raw UTF-8 JSON
+`{destination, events}` with `x-line-signature` set to base64 of HMAC-SHA256 over those bytes using the channel secret.
+Otherwise the route behaves like an unknown API path. Enabled webhook responses have empty bodies. The server returns 413 over 128 KiB, 401
+for a missing or invalid signature, 400 for invalid UTF-8, JSON, event structure or more than 100 events, and 503
+when four deliveries (including pending replies) are in progress or the batch cannot be saved. A 200 acknowledges durable queuing or an ignored
+delivery, including an empty verification batch or a destination different from the last checked bot.
+
+- POST link-code needs a stored channel and secret (409 `not_configured`, reason `line_credentials`). It returns 200 `{code, expiresAt}` once. Send the eight characters directly to the account in active mode. The code is case-insensitive and accepts surrounding whitespace and one optional hyphen after the fourth character. The server keeps a keyed digest for ten minutes on that channel. Success, 20 distinct wrong texts, replacement, unlinking or restart void it. DELETE link returns 200 `{ok:true}`. Neither operation takes a body or changes the settings version.
+- The server remembers up to 20 attempt event IDs per pending code and the most recent successful link event as keyed digests. A repeated event spends no further attempt and gets no second reply. A first delivery marked `isRedelivery` still counts. Code changes, attempts and batch outcomes take effect only on commit.
+- GET webhook-status returns 200 with `since`, `lastSignedAt`, `counts` by outcome, `lastOutcome`, `linkCodeWaiting` and `linkCodeExpiresAt`. Times are ISO timestamps. Absent times and the initial last outcome are null. Counters, text event history and pending codes live only in this process. One delivery can add several outcomes.
+- Request outcomes are `busy`, `oversize`, `unsigned`, `invalid`, `unavailable`, `verified` and `destination` (a different bot). Events can record `ignored`, `linked`, `prompt`, `file_too_large`, `full`, `queued`, `duplicate` or `capture_deleted`. A job can record `created`, `duplicate`, `capture_deleted`, `disabled` (receiver or binding changed) or `failed` (including an expired final lease). A failed reply records `reply_failed` without retrying the job.
+- Only messages with `mode: active`, `source.type: user` and the linked `source.userId` can create cards. Other senders, groups, rooms, external images and non-message events get no answer. Images require `contentProvider.type: line` and any `imageSet` needs an ID. A file requires a string `fileName` and nonnegative integer `fileSize`. The server discards the name and refuses oversized declarations before download. For both inputs, the server checks the bytes for JPEG, PNG or WebP regardless of the reported media type and applies the usual upload and decoding limits. Each picture creates a separate draft without meeting details and follows the usual AI settings and budget.
+- Capture keys use `line:` and SHA-256 over a fixed label, channel ID and message ID. A native backup keeps the keys and excludes the master key. After restore and relinking the same channel, even with a different master key, redelivery skips a saved card and gives the fixed “Already handled” reply for a permanently deleted card. Neither takes a queue slot or downloads the picture again.
+- Up to 50 queued and running pictures share the queue. Further pictures get a best-effort request to try later. Jobs survive a restart and stay local on restore. Backups exclude jobs. The server checks both switches, the channel and linked sender before download, again in the card write transaction and before a receipt. A mismatch before insertion stops the job without a card, AI read or receipt.
+- Fixed replies use the installation's export and calendar language (default `zh-TW`). For a set, only the last indexed job can send a receipt. It counts distinct saved cards at that time, including existing duplicates. A complete set gets the full count. A partial set gets the saved count out of the total and a request to check My Network. Zero saved or no identifiable last member means no receipt. Built against a local emulator only. The real LINE service has not been exercised.
 
 ## Events
 

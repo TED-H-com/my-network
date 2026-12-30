@@ -95,6 +95,15 @@ interface DeliveryOptions {
 	eventsFirst?: boolean;
 }
 
+function menuState() {
+	return {
+		menus: new Map<string, Menu>(),
+		userMenus: new Map<string, string>(),
+		defaultMenu: null as string | null,
+		images: new Map<string, Content & { width: number; height: number }>(),
+	};
+}
+
 function initialState() {
 	return {
 		channels: new Map<string, string>(),
@@ -116,9 +125,7 @@ function initialState() {
 		contents: new Map<string, Content>(),
 		webhook: { endpoint: "", active: false },
 		replies: [] as z.infer<typeof replySchema>[],
-		menus: new Map<string, Menu>(),
-		defaultMenu: null as string | null,
-		images: new Map<string, Content & { width: number; height: number }>(),
+		...menuState(),
 		liff: {
 			ids: new Set<string>(),
 			inClient: false,
@@ -134,7 +141,21 @@ function sdk(state: ReturnType<typeof initialState>["liff"]) {
 (() => {
  const state = ${JSON.stringify({ ...state, ids: [...state.ids] })};
  window.liff = {
-   async init({liffId}) { if (!state.ids.includes(liffId)) throw new Error("Unknown LIFF ID"); },
+   async init({liffId}) {
+     if (!state.ids.includes(liffId)) throw new Error("Unknown LIFF ID");
+     const query = new URLSearchParams(window.location.search);
+     const suffix = query.get("liff.state");
+     if (window.location.pathname === "/line" && ["/capture", "/cards", "/people"].includes(suffix)) {
+       window.location.replace("/line" + suffix);
+       // Only the newly loaded document can finish initialization.
+       return new Promise(() => {});
+     }
+     if (query.get("code") === "mock-callback") state.loggedIn = true;
+   },
+   login({redirectUri}) {
+     window.liff.loginRedirect = redirectUri;
+     window.location.replace(redirectUri + "?code=mock-callback");
+   },
    isInClient: () => state.inClient,
    isLoggedIn: () => state.loggedIn,
    getIDToken: () => state.token,
@@ -158,13 +179,27 @@ type IdClaims = {
 export class LineMock {
 	state = initialState();
 	now = Date.now();
-	private access = new Map<string, number>();
+	private access = new Map<string, { channel: string; expires: number }>();
+	private primaryChannel: string | undefined;
+	private byChannel = new Map<string, ReturnType<typeof menuState>>();
+	private menus(channel: string) {
+		let menus = this.byChannel.get(channel);
+		if (!menus) {
+			// Keep the first configured channel directly accessible to single-channel fixtures.
+			this.primaryChannel ??= this.state.channels.keys().next().value;
+			menus = channel === this.primaryChannel ? this.state : menuState();
+			this.byChannel.set(channel, menus);
+		}
+		return menus;
+	}
 	private ids = new Map<string, IdClaims>();
 	private replyTokens = new Map<string, number>();
 	reset() {
 		this.state = initialState();
 		this.now = Date.now();
 		this.access.clear();
+		this.primaryChannel = undefined;
+		this.byChannel.clear();
 		this.ids.clear();
 		this.replyTokens.clear();
 	}
@@ -234,7 +269,7 @@ export class LineMock {
 			)
 				return oauthError("Invalid client credentials");
 			const access_token = randomUUID();
-			this.access.set(access_token, this.now + 900_000);
+			this.access.set(access_token, { channel: client, expires: this.now + 900_000 });
 			return ok({ token_type: "Bearer", access_token, expires_in: 900 });
 		}
 		const claims = this.ids.get(form.get("id_token") ?? "");
@@ -247,7 +282,12 @@ export class LineMock {
 			return oauthError("Invalid IdToken Subject.");
 		return ok(claims);
 	}
-	private async upload(menu: Menu, bytes: Buffer, contentType: string): Promise<LineReply> {
+	private async upload(
+		store: ReturnType<typeof menuState>,
+		menu: Menu,
+		bytes: Buffer,
+		contentType: string,
+	): Promise<LineReply> {
 		if (bytes.length > 1024 * 1024) return invalid("image");
 		try {
 			const image = sharp(bytes, { limitInputPixels: 2500 * 1725 });
@@ -260,7 +300,7 @@ export class LineMock {
 			)
 				return invalid("image");
 			await image.raw().toBuffer();
-			this.state.images.set(menu.richMenuId, { bytes, width, height, contentType });
+			store.images.set(menu.richMenuId, { bytes, width, height, contentType });
 			return ok();
 		} catch {
 			return invalid("image");
@@ -291,14 +331,27 @@ export class LineMock {
 			return this.oauth(path, new URLSearchParams(raw.toString()));
 		}
 		const bearer = /^Bearer (.+)$/.exec(authorization ?? "")?.[1];
-		if (!bearer || (this.access.get(bearer) ?? 0) <= this.now)
-			return failure(401, "Authentication failed.");
+		const access = this.access.get(bearer ?? "");
+		if (!access || access.expires <= this.now) return failure(401, "Authentication failed.");
+		const store = this.menus(access.channel);
 		const missing = failure(404, "Not found");
 		const image = /^\/v2\/bot\/richmenu\/([^/]+)\/content$/.exec(path)?.[1];
 		if (image && method === "POST") {
-			const menu = s.menus.get(image);
-			return menu ? this.upload(menu, raw, contentType) : missing;
+			const menu = store.menus.get(image);
+			return menu ? this.upload(store, menu, raw, contentType) : missing;
 		}
+		const route = `${method} ${path}`;
+		if (
+			[
+				"POST /v2/bot/richmenu",
+				"POST /v2/bot/richmenu/validate",
+				"POST /v2/bot/message/reply",
+				"PUT /v2/bot/channel/webhook/endpoint",
+				"POST /v2/bot/channel/webhook/test",
+			].includes(route) &&
+			contentType.split(";", 1)[0]?.trim().toLowerCase() !== "application/json"
+		)
+			return invalid("content-type");
 		let body: unknown = {};
 		if (raw.length) {
 			try {
@@ -307,7 +360,6 @@ export class LineMock {
 				return invalid("body");
 			}
 		}
-		const route = `${method} ${path}`;
 		if (route === "GET /v2/bot/info") return ok(s.bot);
 		if (route === "GET /v2/bot/channel/webhook/endpoint") return ok(s.webhook);
 		if (route === "PUT /v2/bot/channel/webhook/endpoint") {
@@ -351,31 +403,53 @@ export class LineMock {
 			if (!menu.success) return invalid(menu.error.issues[0]?.path.join(".") || "richMenu");
 			if (path.endsWith("/validate")) return ok();
 			const richMenuId = `richmenu-${randomBytes(16).toString("hex")}`;
-			s.menus.set(richMenuId, { ...menu.data, richMenuId });
+			store.menus.set(richMenuId, { ...menu.data, richMenuId });
 			return ok({ richMenuId });
 		}
-		if (route === "GET /v2/bot/richmenu/list") return ok({ richmenus: [...s.menus.values()] });
+		if (route === "GET /v2/bot/richmenu/list") return ok({ richmenus: [...store.menus.values()] });
 		const id = /^\/v2\/bot\/richmenu\/([^/]+)$/.exec(path)?.[1];
-		if (id && s.menus.has(id)) {
-			if (method === "GET") return ok(s.menus.get(id));
+		if (id && store.menus.has(id)) {
+			if (method === "GET") return ok(store.menus.get(id));
 			if (method === "DELETE") {
-				s.menus.delete(id);
-				s.images.delete(id);
-				if (s.defaultMenu === id) s.defaultMenu = null;
+				store.menus.delete(id);
+				store.images.delete(id);
+				for (const [user, linked] of store.userMenus)
+					if (linked === id) store.userMenus.delete(user);
+				if (store.defaultMenu === id) store.defaultMenu = null;
 				return ok();
 			}
 		}
 		const set = /^POST \/v2\/bot\/user\/all\/richmenu\/([^/]+)$/.exec(route)?.[1];
-		if (set && s.menus.has(set)) {
-			if (!s.images.has(set)) return invalid("image");
-			s.defaultMenu = set;
+		if (set && store.menus.has(set)) {
+			if (!store.images.has(set)) return invalid("image");
+			store.defaultMenu = set;
 			return ok();
 		}
-		if (route === "GET /v2/bot/user/all/richmenu" && s.defaultMenu)
-			return ok({ richMenuId: s.defaultMenu });
+		if (route === "GET /v2/bot/user/all/richmenu" && store.defaultMenu)
+			return ok({ richMenuId: store.defaultMenu });
 		if (route === "DELETE /v2/bot/user/all/richmenu") {
-			s.defaultMenu = null;
+			store.defaultMenu = null;
 			return ok();
+		}
+		const [, user, menu] = /^\/v2\/bot\/user\/([^/]+)\/richmenu(?:\/([^/]+))?$/.exec(path) ?? [];
+		if (user && user !== "all") {
+			if (!/^U[0-9a-f]{32}$/.test(user)) return invalid("userId");
+			if (menu && !/^richmenu-[0-9a-f]{32}$/.test(menu)) return invalid("richMenuId");
+			if (!s.users.has(user)) return missing;
+			if (method === "POST" && menu) {
+				if (!store.menus.has(menu)) return missing;
+				if (!store.images.has(menu)) return invalid("image");
+				store.userMenus.set(user, menu);
+				return ok();
+			}
+			const richMenuId = store.userMenus.get(user);
+			if (!menu && richMenuId) {
+				if (method === "GET") return ok({ richMenuId });
+				if (method === "DELETE") {
+					store.userMenus.delete(user);
+					return ok();
+				}
+			}
 		}
 		return missing;
 	}

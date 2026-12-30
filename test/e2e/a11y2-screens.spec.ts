@@ -511,6 +511,21 @@ for (const lang of LANGUAGES) {
 			},
 		);
 
+		test("The LINE channel reports invalid digits at the keyboard field", async ({
+			page,
+			installation: _installation,
+		}) => {
+			await page.goto("/settings?section=line");
+			const field = page.getByLabel(en ? "Messaging API channel ID" : "訊息頻道 ID", {
+				exact: true,
+			});
+			await field.focus();
+			await page.keyboard.type("a");
+			await expect(field).toHaveAttribute("aria-invalid", "true");
+			await expect(field).toHaveAccessibleDescription(
+				en ? "Enter 1 to 32 digits or leave blank." : "請輸入 1 至 32 位數字，或留空。",
+			);
+		});
 		test("The enabled calendar has a labelled read-only URL that can be hidden by keyboard", async ({
 			page,
 			installation: _installation,
@@ -572,6 +587,21 @@ for (const lang of LANGUAGES) {
 			await expect(button(usage, en ? "Apply limits" : "套用額度")).toBeEnabled();
 		});
 
+		test("Wallet file selection and review", async ({ page, installation: _installation }) => {
+			await page.goto("/export?import=wallet");
+			const action = button(page, en ? "Preview" : "預覽");
+			await expect(action).toBeDisabled();
+			await survey(page, "wallet-file");
+			await page.locator("main input[type=file]").setInputFiles({
+				name: "wallet.json",
+				mimeType: "application/json",
+				buffer: Buffer.from(JSON.stringify([{ fn: "Paper Fiction" }])),
+			});
+			await action.focus();
+			await page.keyboard.press("Enter");
+			await expect(page.getByRole("article")).toBeVisible();
+			await survey(page, "wallet-review");
+		});
 		const preview = en ? "Preview import" : "預覽匯入";
 		const apply = en ? "Apply import" : "確認匯入";
 		const report = en ? "Import report" : "匯入結果";

@@ -2,6 +2,7 @@ import { PERSON_LIMITS, ROLE_LIMITS } from "../../shared/edit.ts";
 import { parseFailure } from "../../shared/failure.ts";
 import { type MergeLimit, mergeLimits } from "../../shared/merge-preview.ts";
 import { FACE_STATES } from "../../shared/vocab.ts";
+import { errorsZh } from "../i18n/areas/errors.ts";
 import { bytes } from "../i18n/format.ts";
 import type { TranslateFn, TranslationKey } from "../i18n/index.tsx";
 import { ApiError, isErrorCode } from "./client.ts";
@@ -66,7 +67,21 @@ export function errorText(
 		details.field.startsWith("draft")
 	)
 		return t("cards.invalidDraft", { field: details.field });
+	if (
+		details.creationUncertain === true &&
+		typeof details.name === "string" &&
+		typeof details.createdAt === "string"
+	)
+		return t("errors.lineMenuCreateUncertain", { name: details.name, time: details.createdAt });
 	const limit = details.maxBytes;
+	if (Object.hasOwn(errorsZh.wallet, reason ?? "")) {
+		const key = reason as keyof typeof errorsZh.wallet;
+		return t(`errors.wallet.${key}`, {
+			limit: Number(details.limit ?? limit),
+			size: Number(details.size),
+			count: Number(details.count),
+		});
+	}
 	switch (reason) {
 		case "client_key_reused":
 			return t("people.creationConflict");
@@ -116,6 +131,20 @@ export function errorText(
 			return t("overview.undoNameRequired");
 		case "organization_assignments_unknown":
 			return t("overview.undoAssignmentsUnknown");
+		case "line_disabled":
+			return t("errors.lineDisabled");
+		case "line_owner":
+			return t("errors.lineOwner");
+		case "line_menu_busy":
+			return t("errors.lineMenuBusy");
+		case "line_menu_replace":
+			return t("errors.lineMenuReplace");
+		case "line_menu_liff":
+			return t("errors.lineMenuLiff");
+		case "public_url_unset":
+			return t("errors.lineMenuUrl");
+		case "https_required":
+			return t("errors.lineMenuHttps");
 		case "line_changed":
 			return t("errors.lineChanged");
 		case "line_credentials":
@@ -124,6 +153,12 @@ export function errorText(
 			return t("errors.lineLiff");
 		case "google_email":
 			return t("admin.googleEmailScope");
+		case "wallet_app":
+			return t("admin.walletApp");
+		case "wallet_version":
+			return t("admin.walletVersion");
+		case "wallet_shape":
+			return t("admin.walletShape");
 		case "backup_replaced":
 			return t("admin.backupReplaced");
 		case "backup_inspection_busy":

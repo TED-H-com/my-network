@@ -42,6 +42,7 @@ export const cardsZh = {
 	},
 	checked: "確認無誤",
 	reasons: {
+		"@wallet_name_order": "請確認名片快手姓名各部分的排列順序。",
 		"@invalid_email": "請核對電子郵件格式",
 		"@invalid_tax_id": "請核對統一編號",
 		"@conflicting_tax_ids": "名片上有不同的統一編號，請核對所屬身分",
@@ -278,6 +279,7 @@ export const cardsEn = {
 	},
 	checked: "Looks right",
 	reasons: {
+		"@wallet_name_order": "Check the order of the name parts from 名片快手.",
 		"@invalid_email": "Check the email format",
 		"@invalid_tax_id": "Check the tax ID",
 		"@conflicting_tax_ids": "Different tax IDs on the card. Check which role each belongs to.",

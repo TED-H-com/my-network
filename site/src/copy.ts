@@ -139,6 +139,15 @@ export const copy = {
 		"將「我的人脈」的 CSV 或自用 vCard 4.0（每人一張）匯回為新聯絡人，可保留雙語姓名、讀音、暱稱、所有身分、職稱順序、聯絡方式的歸屬與沿革、標籤分類、備註與提醒。CSV 不含照片。搬移整套系統時，請用含圖片的 ZIP 備份保留來源名片與所有照片。",
 		"Reimport My Network CSV or one owner vCard 4.0 per person as new contacts to keep bilingual names, readings, nicknames, roles, title order, contact details and their history, tag categories, notes and follow-ups. Both formats keep each detail with its person or role. CSV omits photos. To move the installation with source cards and all photos, use a ZIP backup with pictures.",
 	),
+	optionalInputs: pair(
+		"你也可以匯入名片快手的 ZIP 或 JSON 備份檔，或把名片照片傳給自己的 LINE 官方帳號，存成草稿。LINE 預設關閉，目前只用本機模擬器測試過。",
+		"You can also import a backup from 名片快手 (ZIP or JSON). To create drafts from photos, you can send them to your LINE Official Account. LINE is off by default and has been tested only with a local emulator.",
+	),
+	inputsReference: pair("匯入步驟與 LINE 設定", "Import steps and LINE setup"),
+	inputsPath: pair(
+		"README.md#選用的輸入來源名片快手備份與-line",
+		"README.en.md#optional-inputs-名片快手-backups-and-line",
+	),
 	api: pair(
 		"在「設定」建立唯讀或寫入權杖，供 REST API 或 HTTP 版 MCP 使用。MCP 也支援本機 stdio。下方是本機範例，請填入用戶端能連線的網址。「設定」使用 my-network 與瀏覽器目前的來源網址。token create 使用 mynetwork 與公開網址，未設定時使用本機回送位址與伺服器連接埠。",
 		"Create a read or write token in Settings for the REST API or MCP over HTTP. MCP also supports local stdio. In the local example below, use a URL your client can reach. Settings uses my-network and the browser’s origin. The CLI’s token create uses mynetwork and the public URL or the configured server port on loopback.",
@@ -210,8 +219,8 @@ export const copy = {
 			"Receiving from Google Contacts covers linked people only. Use Preview import for unlinked Google contacts. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.",
 		),
 		pair(
-			"每個檔案最多 20,000 位聯絡人。新增時每批最多 400 位，合併與照片逐筆處理。斷線時會完成當前批次，已儲存的資料會保留。重試前請重新預覽。",
-			"Import up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and photos are handled individually. If the connection drops, the current batch finishes and earlier saves remain. Preview again before retrying.",
+			"每個 CSV 或 vCard 檔案最多 20,000 位聯絡人。新增時每批最多 400 位，合併與照片逐筆處理。斷線時會完成當前批次，已儲存的資料會保留。重試前請重新預覽。",
+			"Import up to 20,000 contacts per CSV or vCard file. New contacts are saved in batches of up to 400. Merges and photos are handled individually. If the connection drops, the current batch finishes and earlier saves remain. Preview again before retrying.",
 		),
 		pair(
 			"使用 SQLite 時，命令列匯入期間若從網頁儲存資料，可能會看到資料庫忙碌的提示。請稍後再試。",

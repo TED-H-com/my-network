@@ -1,5 +1,23 @@
 import type { WidenStrings } from "../types.ts";
 export const captureZh = {
+	burst: "連續拍攝",
+	noCameraAccess:
+		"這個網址無法連續拍攝，因為瀏覽器只允許透過 HTTPS 或 localhost 開啟的網頁使用相機。",
+	burstHint: "每拍一張照片，就會立即加入上傳佇列，成為一張只有正面的名片。",
+	burstShared: "以下兩項皆可略過，會套用到這次拍攝的每張照片。",
+	burstBill: "每張照片都會傳送至 {provider}，每張計費辨識一次。",
+	startCamera: "開啟相機",
+	returnFront: "回到名片正面",
+	preview: "相機預覽",
+	cameraOff: "相機已關閉",
+	restartCamera: "重新開啟相機",
+	permission: "瀏覽器尚未允許這個網站使用相機。請到瀏覽器的網站設定允許使用相機。",
+	unavailable: "無法開啟相機。可能找不到相機，或有其他程式正在使用相機。",
+	shutter: "拍下這張",
+	notAdded: "這張照片未加入上傳佇列。",
+	added: "已加入 {count} 張",
+	finish: "完成",
+	burstDone: "已加入 {count} 張名片",
 	many: "一次選取多張正面照片",
 	manyHint: "也可以拖放或貼上多張照片。每張照片會新增為一張只有正面的名片。",
 	review: "將新增 {count} 張名片",
@@ -83,6 +101,26 @@ export const captureZh = {
 	unknownProvider: "若已設定 AI，每張名片將計費辨識一次。",
 } as const;
 export const captureEn = {
+	burst: "Shoot several cards",
+	noCameraAccess:
+		"Continuous shooting is unavailable at this address because browsers only allow camera access over HTTPS or on localhost.",
+	burstHint: "Each shot goes straight into the upload queue and becomes a card with only a front.",
+	burstShared: "Both fields are optional and apply to every shot.",
+	burstBill: "Each photo is sent to {provider} for one billed reading.",
+	startCamera: "Start camera",
+	returnFront: "Back to card front",
+	preview: "Camera preview",
+	cameraOff: "The camera is off",
+	restartCamera: "Restart camera",
+	permission:
+		"This site does not have permission to use the camera. Allow camera access in your browser’s site settings.",
+	unavailable:
+		"The camera could not be opened. No camera was found or another program is using it.",
+	shutter: "Take this card",
+	notAdded: "This photo was not added to the upload queue.",
+	added: "Added · {count}",
+	finish: "Done",
+	burstDone: "Cards added · {count}",
 	many: "Choose multiple fronts",
 	manyHint: "You can also drop or paste photos. Each becomes a separate card with only a front.",
 	review: "Cards to add · {count}",

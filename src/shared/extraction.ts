@@ -78,6 +78,7 @@ export type UncertainField = z.infer<typeof uncertainFieldSchema>;
  * value after a colon: `@qr_mismatch:王大明`.
  */
 export const CHECK_REASONS = {
+	walletNameOrder: "@wallet_name_order",
 	invalidEmail: "@invalid_email",
 	invalidPhone: "@invalid_phone",
 	invalidTaxId: "@invalid_tax_id",

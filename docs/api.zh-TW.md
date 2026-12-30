@@ -44,7 +44,7 @@
 - 500 `internal`、502 `upstream_failed`、503 `busy`、504 `upstream_timeout`
 - 400 格式驗證錯誤的 `details.issues` 會列出 `path` 和 `message`。收到 409 時，重試前請先查看錯誤代碼及可能附上的原因。
 - 已通過授權的 MCP GET 或 DELETE 會收到 405，附有 `Allow: POST`。
-- 413 可能附上 `details.maxBytes`。公開的 POST 上限為 16 KiB。一般請求（含 MCP）的本文上限由 `MYNETWORK_MAX_UPLOAD_MB` 設定（預設 25 MiB）。MCP 另有傳輸層限制。備份上傳有獨立的上限。
+- 413 可能附上 `details.maxBytes`。公開的 POST 上限為 16 KiB，已啟用的 LINE Webhook 則為 128 KiB。一般請求（含 MCP）的本文上限由 `MYNETWORK_MAX_UPLOAD_MB` 設定（預設 25 MiB）。MCP 另有傳輸層限制。備份上傳和名片快手預覽各有獨立的上限。
 - 415 表示不支援該媒體類型。名片影像、照片及匯入檔案請用 `multipart/form-data` 上傳。
 - 429 `rate_limited` 和 503 `busy` 的 `details.retryAfterSeconds` 為數字時會附上 `Retry-After`。收到 `quota_exceeded` 時請勿依賴此標頭。
 - 中止 AI 搜尋、單一聯絡人的標籤建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
@@ -374,6 +374,54 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 每筆決定須有不重複的正整數 `position` 和 `action`（`skip`、`new` 或 `merge`）。未指定的項次會略過。合併須加上 `personId`。
 - `new` 和 `merge` 可另傳 `organizationIds?`，按預覽中的身分順序排列（最多 100 個 ID，填 `null` 表示依名稱比對）。報告含 `created`、`merged`、`skipped`、`failed` 和選填的 `notices`。
 
+### 預覽名片快手備份
+
+| 方法 | 路徑 | 權限 | 用途 |
+|---|---|---|---|
+| GET | `/api/import/wallet/preview` | write | 回傳目前的預覽，沒有預覽或已過期時回傳 JSON `null`。 |
+| POST | `/api/import/wallet/preview` | write | 以 multipart 表單的 `file` 欄位上傳一個副檔名為 .zip 或 .json 的檔案，暫存後回傳第一頁。 |
+| GET | `/api/import/wallet/:token/rows` | write | 傳入 `digest` 和選填的 `cursor`，每頁最多讀取 100 筆。 |
+| GET | `/api/import/wallet/:token/rows/:position/picture` | write | 傳入 `digest` 取得已移除中繼資料、最長邊不超過 480 像素的 WebP 縮圖。 |
+| POST | `/api/import/wallet/:token/apply` | write | 傳入 `digest` 及 JSON 格式的決定，開始匯入（202，回傳狀態）。 |
+| GET | `/api/import/wallet/:token/apply` | write | 傳入 `digest` 讀取進度與結果（200）。 |
+| DELETE | `/api/import/wallet/:token/apply` | write | 傳入 `digest`，在處理完目前這筆後停止並回傳狀態（200，可重複呼叫）。 |
+| DELETE | `/api/import/wallet/:token` | write | 傳入 `digest` 取消預覽並移除暫存檔（204）。 |
+
+- 以 GET 讀取預覽會重新計算閒置期限，回傳原本的權杖、摘要與檔案資訊，並重新讀取第一頁，匯入中也可以使用。
+- 預覽在本機執行，不使用 AI、不對外查詢，也不變更名片或聯絡人。每一卷可單獨預覽。ZIP 以 `data.json` 為準，忽略 vCard 和縮圖。
+- 回應包含隨機產生的 `token`、檔案的 SHA-256 摘要 `digest`、`summary`、各分類的名片數 `categories`、未知欄位的出現次數 `notImported`、略過的檔案數 `ignoredCount`、最多 100 個略過的檔名 `ignored`、`rows` 和 `nextCursor`（最後一頁為 null）。每次帶有權杖的請求都要在查詢參數傳入摘要。用回傳的游標讀下一頁，圖片項次從 1 開始。含預覽資料的回應都設定 `Cache-Control: no-store`。
+- 每筆包含草稿、備註、分類名稱、建立日期、圖片有無與角點比例、候選聯絡人、檔案內可能重複的項次、超限欄位的長度、`identity` 和 `content` 摘要，以及 `status`（`new`、`alreadyHere`、`deleted`）。兩個摘要都是不加金鑰的 SHA-256，在每個安裝上相同，因此還原備份後仍認得匯入過的項目。`identity` 取自建立時間與正面圖片（缺少其中之一時以欄位代替圖片），`content` 涵蓋欄位與兩張圖片。已存在的名片以 `contentMatch` 表示內容相同（`same`）、不同（`different`）或未儲存來源摘要而無法判斷（`unknown`）。`contactOnly` 只能匯入為聯絡人或略過。摘要列出未匯入的郵件草稿數及曾增強的圖片數，不套用原應用程式的增強濾鏡。
+- POST 預設不填收到日期、不加標籤。查詢參數設 `useCreationDate=1` 可用安裝環境時區換算的建立日期。可重複傳入 `category` 選取分類名稱，或設 `allCategories=1` 將所有分類列為自訂標籤建議。若 `requiresNoteChoice` 為真，請指定 `longNotes=omitBackground` 省略背景資料，或以 `longNotes=skip` 略過，再次預覽。僅影響備註超限的項目，沒有預設選項，也不會截斷內容。
+- POST 和每次讀取資料列的 GET 都會回傳最新的全檔 `summary`。伺服器在同一份唯讀快照中，為當頁比對使用中的聯絡人，查詢目前的姓名、主要身分與比對原因，並為全檔查詢拍攝識別碼、名片 ID 和建立紀錄。檔案內可能重複的資料可在其他頁。永久刪除後，聯絡人不再出現在後續比對結果中，保留拍攝識別碼的名片標示為 `deleted`，`cardId` 和 `contentMatch` 都是 null。暫存不保留資料庫比對結果。縮圖一律取自上傳檔案。
+- 新檔案和第一頁回應準備好前，原本的權杖、摘要和檔案仍可使用。切換前失敗或取消，只會移除新檔案。已開始讀取的圖片可在切換後讀完。DELETE、閒置 60 分鐘或重新啟動會清除預覽。所有路由都需要擁有者工作階段或可寫入的權杖（唯讀權杖回傳 403）。
+- multipart 請求不可超過 700 MiB 和 `MYNETWORK_MAX_RESTORE_MB` 中較小的上限（413）。ZIP 最多 20,010 個項目，檔名合計最多 8 MiB，解壓縮後含解碼的內嵌圖片合計最多 1 GiB，整體壓縮比最多 100 倍。UTF-8 JSON 最多 64 MiB、5,000 張名片和 1,000,000 個結構符號（字串外的左中括號、左大括號和逗號）。各卡片的分類字串分割後、去除空白前，非空片段合計最多 1,000,000 個。每張 JPEG、PNG 或 WebP 均不可超過 `MYNETWORK_MAX_UPLOAD_MB` 和 8,000 萬像素。
+- 無法匯入的資料列會有 `canImport: false` 和 `reason`，並計入 `summary.blocked` 一次。原因為 `wallet_empty_contact`（沒有圖片，整理後也沒有姓名、組織或聯絡方式）、`wallet_corners`（裁切角點無效）或 `wallet_field_limit`（`problems` 列出欄位、原因、實際長度或項目數與上限）。其他資料列仍可使用。
+- `warnings` 每一項都有 `reason`。`wallet_date` 表示換算後的當地日期未通過驗證，保留原始時間，兩個日期欄位都為 null，仍可匯入。`wallet_orientation` 表示使用整張原圖，`wallet_cropped_only` 表示只有裁切圖，`wallet_long_note` 列出套用選項前的完整備註長度與上限。組合出的姓名在 `draft.uncertain` 標示 `@wallet_name_order`，無法確定位置的部分會加上標示，保留在來源備註。
+
+預覽失敗時，`error.details.reason` 會說明原因。上限使用 `limit`（上傳位元組數用 `maxBytes`），有實際總量時以 `size` 或 `count` 表示。
+
+- 400 包含 `wallet_options`、`wallet_cursor`、`wallet_position` 或 `wallet_cancelled`。表單錯誤為 `wallet_form_boundary`、`wallet_form_missing`（無本文）、`wallet_form_disposition`、`wallet_form_headers`、`wallet_form_multiple`、`wallet_form_body` 或 `wallet_form_incomplete`（檔案欄位缺漏或不完整）。
+- 400 包含其他應用程式（`wallet_app`）、版本高於 4（`wallet_version`）、UTF-8 或格式有誤（`wallet_shape`），或同一個 JSON 物件有重複欄位名稱，即使值相同也會拒絕（`wallet_duplicate_member`）。找不到指定圖片為 `wallet_reference`，圖片摘要變更為 `wallet_picture_changed`。
+- 400 包含內容超限（`wallet_cards`、`wallet_json_size`、`wallet_structure`、`wallet_categories`、`wallet_picture_size`、`wallet_expanded`）或 ZIP 超限（`wallet_zip_entries`、`wallet_zip_names`、`wallet_zip_expanded`、`wallet_zip_ratio`）。
+- 400 包含 ZIP 無法讀取（`wallet_zip_damaged`）、找不到資料檔或有多份（`wallet_zip_manifest`）、資料夾不一致（`wallet_zip_folder`）、不安全的路徑或連結（`wallet_zip_path`）、重複或不支援的項目（`wallet_zip_entry`）、標頭不一致（`wallet_zip_header`）、校驗碼或大小不符（`wallet_zip_checksum`）或壓縮大小合計有誤（`wallet_zip_compressed`）。
+- 404 表示找不到預覽、已過期、權杖或摘要不符（`wallet_missing`），或沒有圖片（`wallet_no_picture`）。另一份檔案上傳中或清理中回傳 409（`wallet_busy`）。上傳超限回傳 413（`wallet_upload_size`）。未用多部分表單（`wallet_multipart`）、副檔名不符（`wallet_extension`）、圖片無法讀取、格式不支援或像素超限（`wallet_image`）回傳 415。同時讀取超過四張圖片回傳 429（`wallet_readers`）。
+
+#### 匯入預覽的資料
+
+三種請求都要帶 `?digest=…`，並使用擁有者工作階段或寫入權杖。唯讀權杖會收到 403。
+以下範例將第 2 筆留在「名片」、略過第 3 筆，其他資料依當下的建議處理。
+
+```json
+{"rest":"suggested","decisions":[{"position":2,"action":"draft"},{"position":3,"action":"skip"}]}
+```
+
+- 兩個欄位都必填。用 `rest: "skip"` 略過所有未列出的資料。每項決定都要有從 1 開始、不重複的 `position` 及 `action`。兩種資料都可選 `skip` 或明確指定 `new`（即使可能相符也另建聯絡人）。有圖片時，`new` 會儲存並確認名片，將不確定的欄位列入待確認事項。`draft` 則保留名片與欄位，等你確認。匯入不會將名片連到現有聯絡人、不會更新現有名片（即使 `contentMatch` 為 `different`），也不會請 AI 辨識。
+- 沒有圖片時，`new` 只新增聯絡人。只有這類資料可以用 `merge`，且必須指定 `personId`。這兩種操作都可依身分順序傳入 `organizationIds`（最多 100 個 UUIDv7 識別碼，null 表示依名稱比對）。和一般聯絡人匯入一樣，合併只加入聯絡人還沒有的備註行，重複合併不會再加一次。合併後的資料必須符合編輯上限。沒有圖片的紀錄沒有拍攝識別碼，日後只能靠一般聯絡人比對辨認。
+- 預覽每筆的 `suggested` 是當下的建議。若 `duplicatePosition` 指向前面的資料，也算可能相符。匯入採用 `rest: "suggested"` 時，依檔案順序逐筆重新比對當時有效的聯絡人，包含前面剛儲存的資料。沒有相符時用 `new`。可能相符時，有圖片就用 `draft`，沒有圖片就列為 `undecided`，不寫入資料。可另送請求明確指定決定，並設 `rest: "skip"`。整理後缺少姓名、組織和聯絡方式的名片只能存為草稿。無法匯入、長備註選擇略過、已存在或已刪除的資料，建議值為 null，無論指定什麼都會略過。名片備註上限 4,000 字，聯絡人備註上限 20,000 字。
+- 寫入前會先檢查整份請求。400 回傳 `error.details.reason`，個別決定有誤時另附 `position`（無法取得時為 null）。原因有 `wallet_request`（JSON、rest 或決定陣列有誤）、`wallet_decisions`（超過 5,000 筆）、`wallet_decision`（格式、操作、正整數列號、UUIDv7 識別碼或組織清單有誤，或未指定合併對象）、`wallet_decision_position`（超出檔案範圍或重複）、`wallet_contact_draft`、`wallet_card_merge`、`wallet_card_organizations`、`wallet_empty_card`（缺少可辨識資料卻指定新增）。找不到預覽或權杖、摘要不符時回傳 404 `wallet_missing`。409 包含尚未選擇長備註處理方式（`wallet_note_choice`）、正在更換預覽或關閉伺服器（`wallet_busy`）、匯入中又要求開始匯入、上傳替代檔案或刪除預覽（`wallet_applying`）。
+- 狀態包含 `state`（`idle`、`running`、`cancelling`、`done` 或 `cancelled`）、`total`、`processed` 及 `counts`。計數包含 `cardsWithContact`、`cardsWaiting`、`contactsCreated`、`contactsMerged`、`undecided`、`failed`，以及按原因分類的 `skipped`（`decision`、`already_here`、`deleted`、`blocked`、`long_note`）。最外層的三份清單各列前 200 筆，計數仍包含全部。各筆都有 `position`。`waiting` 另附 `cardId`，`undecided` 只有列號，`failed` 另附 `reason`、`message`，若確認失敗還會附已存草稿的 `cardId`。圖片內容變更時會列為 `wallet_picture_changed`。單筆失敗仍會繼續匯入後面的資料。
+- 關閉瀏覽器不會停止匯入。匯入時仍可讀取資料列和圖片，預覽也不會過期。要求停止或關閉伺服器時會先完成目前這筆。報告會保留到下次匯入或預覽結束。重新啟動後可再上傳同一份檔案繼續，已儲存的名片會顯示為 `alreadyHere`。
+
 ## 匯出
 
 以 `ids` 匯出時，會依列出的順序匯出這些人；其他篩選條件只有 `status` 和 `self` 仍會套用。
@@ -530,7 +578,14 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | POST | `/api/settings/ai/check` | owner | 測試 AI 連線並回報回應時間。 |
 | PUT | `/api/settings/line` | owner | 儲存 LINE 頻道設定與開關，回傳已隱藏密鑰的設定。 |
 | POST | `/api/settings/line/check` | owner | 向 LINE 驗證已儲存的頻道並記錄官方帳號資料。 |
+| POST | `/api/line/webhook` | public | 啟用後接收 LINE 簽署的事件。 |
+| POST | `/api/settings/line/link-code` | owner | 產生一次性代碼，連結你的 LINE 帳號。 |
+| DELETE | `/api/settings/line/link` | owner | 解除 Webhook 連結並取消待用代碼。 |
+| GET | `/api/settings/line/webhook-status` | owner | 查詢伺服器本次啟動後的接收統計與代碼狀態。 |
 | DELETE | `/api/settings/line` | owner | 在本機解除連結並關閉所有開關，回傳更新後的設定。 |
+| POST | `/api/settings/line/rich-menu` | owner | 建立圖文選單，僅連結至擁有者已連結的 LINE 帳號。 |
+| DELETE | `/api/settings/line/rich-menu` | owner | 從 LINE 移除本站儲存的圖文選單。 |
+| POST | `/api/settings/line/rich-menu/check` | owner | 查詢已儲存的圖文選單是否存在及連結狀態。 |
 | PUT | `/api/settings/face` | owner | 設定人臉比對的候選與待確認門檻。 |
 | GET | `/api/settings/face-models` | read | 取得模型狀態、下載進度與已確認的人臉數量。 |
 | GET | `/api/settings/face-models/unmatched` | owner | 列出重新掃描後未找到的已確認人臉與裁切圖識別碼。 |
@@ -551,6 +606,30 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 - POST `face-models/install` 或 `face-models/calibration` 不需本文（202）。安裝回傳模型狀態，校正回傳作業。依 `id` 輪詢或取消時會取得 `status`、`progress` 和可為 null 的 `report`。
 - 模式為 `off` 時要求安裝，或模型尚未就緒時要求校正，都會回傳 409 `not_configured`。
 
+### LINE 登入與連結
+
+| 方法 | 路徑 | 權限 | 用途 |
+|---|---|---|---|
+| GET | `/line` | public | 開啟 LIFF，登入後前往選單指定的頁面或首頁。 |
+| GET | `/line/capture` | public | 開啟 LIFF，登入後新增名片。 |
+| GET | `/line/cards` | public | 開啟 LIFF，登入後前往名片列表。 |
+| GET | `/line/people` | public | 開啟 LIFF，登入後前往聯絡人列表。 |
+| POST | `/line/session` | public | 驗證 LINE ID 權杖並重新導向。 |
+| GET | `/api/settings/line/liff-pending` | owner | 查詢這個瀏覽器中待連結的帳號。 |
+| POST | `/api/settings/line/liff-link` | owner | 確認連結待處理的 LINE 登入帳號。 |
+| DELETE | `/api/settings/line/liff-link` | owner | 解除 LINE 登入連結。 |
+
+在 `/line`，若 `liff.state` 解碼後完全符合 `/capture`、`/cards` 或 `/people`，就前往該頁面，其餘值前往首頁。網址路徑已指定頁面時以路徑為準。重試與一般登入都會保留目的地，並移除一次性參數。程式載入期間即可選擇一般登入。
+
+開啟總開關與 LIFF 開關，填妥登入頻道 ID 與 LIFF ID，並在 LINE 設定端點網址和 `openid` 權限。否則 GET 維持一般網頁的回應，公開 POST 回傳 404。已登入的擁有者會收到 303，直接前往指定頁面。其他人會收到 200 的獨立頁面，載入 LINE 的程式，可能連線至 LINE 的使用情形統計服務。此頁不快取，離線時無法開啟。僅以本機模擬服務測試，仍須在實際 LINE 用戶端確認網域與登入行為。
+
+- 公開 POST 只接受同源的 `application/x-www-form-urlencoded` 表單，包含 `id_token` 和選填的 `key`。格式有誤或缺少權杖回傳 400，來源不符回傳 403 `cross_site`，超過 16 KiB 回傳 413。
+- 伺服器將權杖和登入頻道 ID 送至 LINE 驗證，最多等 10 秒。帳號符合時建立一般工作階段並以 303 前往 `/capture`、`/cards` 或 `/people`。未填或未知的鍵值前往 `/`。其餘情形以 303 前往 `/login?notice=代碼`，若目的地是上述三個頁面之一，會以網址編碼的 `next` 參數保留目的地。驗證遭拒為 `line_refused`，帳號不符為 `line_mismatch`，服務或暫存空間無法使用為 `line_unavailable`。這些失敗計入 LINE 登入自己的失敗次數上限，額度與一般登入相同，但分開計算：LINE 登入失敗不會占用通行密語的嘗試次數，通行密語輸入錯誤也不會擋住 LINE 登入。達到上限後同樣以 303 前往一般登入頁面（`line_unavailable`），伺服器不再向 LINE 驗證。
+- 尚未連結時回傳 `line_pending`，不建立工作階段。伺服器在記憶體暫存待確認資料 10 分鐘，最多 100 筆。隨機識別碼存於 `mn_liff_pending` Cookie（HttpOnly、SameSite=Lax、路徑 `/api/settings/line`、有效 600 秒，Secure 規則同工作階段）。再次操作會替換 Cookie。
+- 在同一瀏覽器登入後，GET 查詢回傳 200 `{pending: false}` 或 `{pending: true, name?, tag}`。若已過期、任一開關關閉、任一識別碼改變或已有連結，伺服器會丟棄待確認資料。
+- 確認連結時，請將查詢回傳的 UUID 填入 JSON 本文 `{"tag": …}`。若未傳本文、本文格式錯誤、缺少 UUID、UUID 格式錯誤或有多餘欄位，回傳 400 並保留待確認資料。格式正確的確認要求會用掉待確認資料。若 UUID 不符、資料遺失或過期、已連結、任一開關關閉或任一識別碼改變，回傳 409 `conflict`，原因為 `line_changed`。
+- 即使離線，對話框也會立即送出連結要求，最多等 10 秒。逾時無法撤銷伺服器已接受的寫入。連結只儲存驗證過的使用者 ID。解除連結不需本文。連結與解除連結皆不傳 `base`，成功回傳 204，不變更設定版本。
+
 ### LINE 設定與命令列
 
 LINE 預設關閉。擁有者工作階段和兩種權杖均可從 `GET /api/settings` 的 `line` 取得下列開關與識別碼、
@@ -558,7 +637,7 @@ LINE 預設關閉。擁有者工作階段和兩種權杖均可從 `GET /api/sett
 `bot`（含 `basicId`、`displayName`，尚無資料時為 null）。回應不含密鑰或使用者識別碼。
 `webhookUrl` 與 `liffEndpointUrl` 在 `MYNETWORK_PUBLIC_URL` 後分別加上 `/api/line/webhook` 與 `/line`。
 未設定公開網址，或網址未使用 HTTPS、含帳密、查詢參數或片段時，兩者均為 null，`urlReason` 為
-`public_url_unset` 或 `https_required`。這些網址供日後設定使用，目前尚未開放公開接收端或 LIFF 頁面。
+`public_url_unset` 或 `https_required`。請將 Webhook 網址填入 LINE 控制台，並以 `liffEndpointUrl` 作為 LIFF 應用程式的端點網址。
 
 PUT 需傳入下列完整欄位，各開關均為布林值。
 
@@ -569,8 +648,43 @@ PUT 需傳入下列完整欄位，各開關均為布林值。
 - 兩個頻道 ID 均為 1–32 位數字。LIFF ID 為 1–32 位數字、連字號和八個英文字母或數字。空字串可清除 ID。密鑰去除頭尾空白後最多 1,024 個字元，null 表示保留，空字串表示清除。變更頻道會清除未替換的密鑰、兩個連結、官方帳號資料和選單 ID。變更任一 LIFF 識別碼會解除登入連結。
 - 開啟總開關至少須完成一組設定。啟用 Webhook 須有頻道 ID 和密鑰（`line_credentials`），啟用 LIFF 須有登入頻道 ID 和 LIFF ID（`line_liff`）。缺少必要設定回傳 409 `not_configured`，欄位無效回傳 400 `bad_request`。
 - PUT 和 DELETE 均須將 `line.version` 填入 `base.version`（初始值為 null）。明確傳入 `base: null` 可略過比對。版本過期回傳 409 `conflict`、原因 `line_changed` 和目前設定 `details.stored`。DELETE 只需傳 `{base}`，清除密鑰、連結、官方帳號資料與選單 ID。兩者成功均回傳 200。原生備份含加密密鑰。還原到其他安裝環境或無法解密時，會在本機解除連結並關閉所有開關。
-- POST 測試連線不需本文。只有主動測試才會連線至 LINE，總開關關閉時也可測試。伺服器傳送頻道憑證取得僅存於記憶體的權杖，再查詢官方帳號資料。成功回傳 200 `{ok, bot, webhookUrl, liffEndpointUrl}`。缺少憑證回傳 409 `not_configured`，測試期間更換憑證回傳 409 `line_changed`。連線失敗回傳 502 `upstream_failed`（原因為 `auth`、`server` 或 `malformed`）、429 `rate_limited` 或 504 `upstream_timeout`。
+- POST 測試連線不需本文。總開關關閉時，主動測試仍會連線至 LINE。伺服器傳送頻道憑證取得僅存於記憶體的權杖，再查詢官方帳號資料。成功回傳 200 `{ok, bot, webhookUrl, liffEndpointUrl}`。缺少憑證回傳 409 `not_configured`，測試期間更換憑證回傳 409 `line_changed`。連線失敗回傳 502 `upstream_failed`（原因為 `auth`、`server` 或 `malformed`）、429 `rate_limited` 或 504 `upstream_timeout`。
 - 使用 `mynetwork line status` 查詢本機設定，使用 `mynetwork line check` 執行相同的連線測試。兩者都接受 `--json` 和 `--data-dir`。測試專用的 `MYNETWORK_TEST_LINE_ORIGIN` 只接受 `http://127.0.0.1:<數字>`。僅以本機模擬服務測試，尚未連線至實際 LINE 服務驗證。
+
+#### 擁有者的 LINE 圖文選單
+
+圖文選單為選用功能，預設關閉。只有主動操作選單時才會連線至 LINE。建立時會傳送三個網址、選單文字與 PNG 圖片，並使用已連結的通訊 API 使用者 ID 設定個人選單。不會設定官方帳號的預設選單，也不會傳送名片或聯絡人資料。這三個端點都需要擁有者工作階段，兩種 API 權杖均會收到 403。
+
+- `line` 包含 `richMenuId`、`richMenuTarget`、`richMenuLanguage` 和 `richMenuCreatedAt`（UTC 的 ISO 時間戳記）。未設定選單時四者皆為 null。各項操作成功時回傳 200 與這四個欄位，無須傳入 `base`，也不變更 `version`。LINE 設定的 PUT 無法指定開啟方式。
+- POST 接受 `{}`，可選填 `target`（預設為 `browser`，也可選 `liff`）和布林值 `replace`（預設為 false）。格式無效回傳 400 `bad_request`。瀏覽器按鈕開啟本站公開網址下的 `/capture`、`/cards`、`/people`，並加上 `?openExternalBrowser=1`。LIFF 在 `https://liff.line.me/{liffId}` 後接相同路徑，無須此參數。變更開啟方式或本站語言後請重新建立。連結新選單後才會刪除本站原先儲存的選單。POST 另回傳 `cleanupFailedId`，通常為 null。若刪除失敗，該欄位會顯示舊選單 ID，仍會保留新選單的紀錄。
+- POST 查詢無須本文，另回傳 `exists` 與 `linked`，不儲存變更。未儲存選單時兩者皆為 false。DELETE 無須本文，僅在目前的個人選單與本站紀錄相符時解除連結，僅刪除下述有紀錄的選單。已不存在的選單視為已移除。
+- 三項操作均須開啟 LINE、設定通訊頻道憑證並連結擁有者帳號，否則回傳 409 `not_configured`，原因為 `line_disabled`、`line_credentials` 或 `line_owner`。建立時兩種開啟方式都需要上述 HTTPS 公開網址（`public_url_unset` 或 `https_required`）。使用 LIFF 還須開啟該功能並設定兩個 ID（`line_menu_liff`）。
+- 同一安裝環境的 HTTP 和命令列一次只能執行一項選單操作，包含查詢。第二個要求會收到 409 `conflict` 與 `line_menu_busy`，命令列則以非零狀態碼結束。程序異常中止後，最多保留操作權十分鐘。
+- 若已有其他個人選單，須先確認（409 `line_menu_replace`）。傳入 `replace: true` 可取代連結並保留原選單。更新權杖後，連結或解除連結前會重新查詢個人選單。建立期間若 LINE 開關、頻道、加密密鑰、已連結的擁有者、儲存的選單或所用的 LIFF 開關或 ID 變更，可能中止並回傳 409 `line_changed`。瀏覽器選單不受 LIFF 編輯影響。公開網址會保留路徑前綴，即使查詢或片段為空也不接受。
+- 伺服器用 `richMenuId` 記錄已安裝的選單，並在上傳前用可為 null 的 `unfinishedMenuId` 記錄新選單，取代後則改記待刪除的舊選單。建立要求通過驗證後，伺服器會先移除上次尚未處理完的選單，再建立新選單。
+- 設定、選單操作結果及兩個命令列狀態指令都會顯示 `unfinishedMenuId`。若建立失敗後也無法清理選單，原始錯誤會附上 `details.unfinishedMenuId`。查詢的 `exists` 和 `linked` 只適用於已儲存的選單。**DELETE 和命令列 remove 會一併刪除兩個有紀錄的選單**，包括仍在使用的選單。不會列出或刪除其他選單。
+- LINE 連線失敗的 502、429 和 504 回應與頻道測試相同。選單內容不完整時回傳 502 `malformed`。驗證、上傳、連結、解除連結與刪除接受本文為空或 JSON 物件的 200 回應。若未收到建立結果，`details.creationUncertain` 為 true。重試可能重複建立，請先到 LINE 管理平台核對 `name` 與 `createdAt`。
+- 若未收到連結結果，伺服器會查詢一次個人選單，確認已連結新選單就儲存，否則會嘗試移除新選單。伺服器不會重新連結其他選單，因此建立失敗後，到下次重新建立前，你的帳號可能沒有連結任何選單（`check` 顯示 `linked: false`）。
+- **變更頻道或中斷 LINE 連線前，請先移除選單。** 這些本機操作會清除紀錄，選單仍留在 LINE。原生備份還原至同一安裝環境且密鑰可解密時，會保留全部五個欄位。若還原時在本機解除連結，則會清除這些欄位，不會連線至 LINE。
+- 使用 `mynetwork line rich-menu status` 向 LINE 查詢，使用 `mynetwork line rich-menu create [--target browser] [--replace]`（也可用 `--target liff`）建立，使用 `mynetwork line rich-menu remove` 移除。三者均接受 `--json` 和 `--data-dir`。僅以本機模擬服務測試。
+
+### 透過 LINE 接收照片
+
+開啟 `enabled` 和 `webhook.enabled` 且頻道密鑰可讀取時，以 POST 傳送 UTF-8 JSON 原文 `{destination, events}`。
+用頻道密鑰對原始位元組計算 HMAC-SHA256，經 base64 編碼後放入 `x-line-signature`。
+未啟用或缺少可用密鑰時，回應與未知的 API 路徑相同。啟用後的回應均無本文，超過 128 KiB 回傳 413，
+缺少簽章或簽章錯誤回傳 401，UTF-8、JSON 或事件格式不符或超過 100 個事件回傳 400。
+已有四個請求處理中（含等待回覆的請求）或無法儲存整批工作時回傳 503。工作已存入佇列或事件已略過時回傳 200，
+包括驗證用的空事件清單和收件者與上次驗證的官方帳號不符的情況。
+
+- POST link-code 需要已儲存的頻道與密鑰，否則回傳 409 `not_configured`（原因 `line_credentials`）。成功回傳 200 `{code, expiresAt}`，代碼只顯示一次。請在啟用模式下一對一傳送八碼給官方帳號，不分大小寫，前後可加空白，第四碼後可加一個連字號。伺服器只保留用金鑰算出的代碼雜湊值，限該頻道使用，十分鐘內有效。連結成功、20 則不同的訊息輸錯代碼、重新產生、解除連結或重新啟動都會使代碼失效。DELETE link 回傳 200 `{ok:true}`。兩者均不需本文，也不會變更設定版本。
+- 每個待用代碼最多記錄 20 個嘗試事件的 ID，另記錄最近一次連結成功的事件 ID，均以金鑰計算雜湊值。重複事件不再扣次數或回覆。首次收到的事件即使標示 `isRedelivery` 仍會處理。代碼變更、嘗試次數與整批結果在交易提交後才生效。
+- GET webhook-status 回傳 200，包含 `since`、`lastSignedAt`、依結果代碼統計的 `counts`、`lastOutcome`、`linkCodeWaiting` 與 `linkCodeExpiresAt`。時間採 ISO 格式，無資料的時間與初始的最近結果為 null。統計、文字事件紀錄與待用代碼只保留在本次執行的記憶體中。一次請求可能累計多個結果。
+- 請求結果有 `busy`、`oversize`、`unsigned`、`invalid`、`unavailable`、`verified` 與 `destination`（官方帳號不符）。事件結果有 `ignored`、`linked`、`prompt`、`file_too_large`、`full`、`queued`、`duplicate` 與 `capture_deleted`。工作結果有 `created`、`duplicate`、`capture_deleted`、`disabled`（接收設定或連結已變更）與 `failed`（含最後一次執行的租約逾期）。回覆失敗記為 `reply_failed`，不會重試工作。
+- 只有 `mode: active`、`source.type: user` 且 `source.userId` 與連結帳號相符的一對一訊息可以建立名片。其他人、群組、聊天室、外部圖片與非訊息事件均不回覆。圖片訊息須符合 `contentProvider.type: line`，有 `imageSet` 時須附 ID。檔案須有字串 `fileName` 和非負整數 `fileSize`。伺服器不儲存檔名，宣告大小超過上限時不下載。兩者都以實際內容判斷是否為 JPEG、PNG 或 WebP，不受 LINE 回報的媒體類型影響，並沿用一般上傳與解碼限制。每張照片各建一張草稿，不填見面資料，沿用原有的 AI 設定與預算。
+- 上傳識別碼由 `line:` 加上固定標記、頻道 ID 和訊息 ID 的 SHA-256 雜湊值組成。原生備份保留識別碼，不含主金鑰。還原後重新連結同一頻道，即使主金鑰不同，重送時仍會略過已儲存的名片，已永久刪除的名片則回覆「已經處理過了」。兩者都不占用佇列，也不重新下載照片。
+- 等待與執行中的照片工作合計上限為 50，超過時會嘗試回覆請稍後再試。重新啟動或還原後，本機工作仍保留，備份不含工作佇列。伺服器在下載前、寫入名片的交易中和回覆收件訊息前，都會檢查兩個開關、頻道與連結帳號。寫入前若已不符，工作就會停止，不建立名片、不交給 AI 辨識，也不回覆收件訊息。
+- 固定回覆使用系統的匯出與行事曆語言（預設 `zh-TW`）。整組照片只有序號等於總張數的工作會回覆收件訊息，依當時已儲存的名片計算，重複的名片只算一次。全部儲存時回覆總張數，部分儲存時說明總張數和已儲存張數，並請你到「我的人脈」查看。一張都沒儲存或無法判定最後一張時不回覆收件訊息。僅以本機模擬服務開發及測試，尚未連線至實際 LINE 服務驗證。
 
 ## 事件
 
