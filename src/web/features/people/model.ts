@@ -13,6 +13,7 @@ import {
 } from "../../../shared/edit.ts";
 import type { Contact, PersonCard, PersonDetail, Tag } from "../../../shared/model.ts";
 import { splitExtension } from "../../../shared/phone.ts";
+import { parseUrl } from "../../../shared/url.ts";
 import { PHONE_KINDS, type UiLanguage } from "../../../shared/vocab.ts";
 import { formatDate, type TranslateFn } from "../../i18n/index.tsx";
 
@@ -233,12 +234,7 @@ function phoneActions(
 }
 
 function parses(href: string) {
-	// Safari 16 has no URL.canParse.
-	try {
-		return Boolean(new URL(href));
-	} catch {
-		return false;
-	}
+	return parseUrl(href) !== null;
 }
 
 export function contactActions(contact: Contact, value: string): ContactActions | null {
