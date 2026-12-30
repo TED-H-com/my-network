@@ -742,8 +742,10 @@ AI suggests only industry, function, region and expertise tags. It also receives
 tags in those categories from your collection and the person’s record.
 Suggestions omit the name, phone, email and notes fields. Questions, tags and other text can still contain personal information.
 
-**Public background research** is off by default and needs separate permission. When you request it for a
-confirmed card, only the person’s name, organization and current titles go to Claude or OpenAI for web search.
+**Public background research** is off by default and needs separate permission. Turn it on under
+**Settings → AI card reading**, then open **Public background** on a confirmed card linked to a contact.
+When you request a search, Claude or OpenAI receives only the contact’s name and the organization and
+current titles from the card’s first role.
 This version does not offer research for Gemini or OpenAI-compatible servers. Each finding must have a source.
 Only findings you accept go into the contact’s note, with their links. Claude and OpenAI can charge for each
 web search on top of tokens; the app’s monthly limits count calls and tokens, not searches. Built against a

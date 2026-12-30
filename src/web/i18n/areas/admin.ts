@@ -91,6 +91,10 @@ export const adminZh = {
 	iso: "無國碼時使用，例如 TW 或 US。",
 	invalidRegion: "請輸入有效的兩碼地區代碼。",
 	ai: "AI 名片辨識",
+	publicResearch: "公開背景資料查詢",
+	applyResearch: "套用查詢設定",
+	researchData:
+		"本版只有 Claude 和 OpenAI 提供這項功能。你在名片頁面提出查詢時，系統會將聯絡人的姓名，以及名片第一個身分的組織和現任職稱送給你選用的服務。除了 Token 費用，服務供應商可能按每次網頁搜尋另外收費。只有你採用的資料才會加入聯絡人的備註。",
 	usageTitle: "用量與額度",
 	quotaReached: "本月 AI 額度已用完。請調高額度或等到下個月再試。",
 	quotaWarning: "本月 AI 用量已達額度的 {percent}% 以上。",
@@ -559,6 +563,10 @@ export const adminEn = {
 	iso: "Two-letter code for numbers without a country code, such as TW or US.",
 	invalidRegion: "Enter a supported two-letter region code.",
 	ai: "AI card reading",
+	publicResearch: "Public background research",
+	applyResearch: "Apply research setting",
+	researchData:
+		"Only Claude and OpenAI offer this feature in this version. When you request research on a card, your provider receives the contact’s name and the organization and current titles from the card’s first role. The provider may charge for each web search in addition to tokens. Only findings you accept go into the contact’s note.",
 	usageTitle: "Usage and limits",
 	quotaReached: "Monthly AI limit reached. Raise the limit or try again next month.",
 	quotaWarning: "AI usage has reached at least {percent}% of a monthly limit.",

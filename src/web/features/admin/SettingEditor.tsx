@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import type { z } from "zod";
 import { queryKeys } from "../../data/keys.ts";
+import { researchSettings } from "../../data/research.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button } from "../../ui/index.ts";
 import { Save, useAction } from "./common.tsx";
@@ -23,7 +24,7 @@ export function useSettingEditor<
 	send,
 	refresh,
 }: {
-	section: "ai" | "face" | "preferences" | "options" | "line";
+	section: "ai" | "face" | "preferences" | "options" | "line" | "research";
 	snapshot: Result;
 	fields: Fields;
 	reason: string;
@@ -37,7 +38,12 @@ export function useSettingEditor<
 	const [refused, setRefused] = useState<Fields>();
 	const { value, changed } = reconcileSettings(fields, draft, refused);
 	const save = useAction(send, refresh, true);
-	const queryKey = section === "options" ? queryKeys.googleStatus : generalSettingsKey;
+	const queryKey =
+		section === "research"
+			? researchSettings.queryKey
+			: section === "options"
+				? queryKeys.googleStatus
+				: generalSettingsKey;
 	const conflict = (error: Error | null) => settingConflict(error, reason, schema);
 	function change(patch: Partial<Fields>, pin?: (keyof Fields)[]) {
 		setDraft((current) => editSettings(current, fields, patch, pin));
@@ -102,11 +108,13 @@ export function useSettingEditor<
 
 export function SettingButtons({
 	editor,
+	label,
 	disabled,
 	onSave,
 	onDiscard,
 }: {
 	editor: { isPending: boolean; refused: boolean; dirty: boolean; reset: () => void };
+	label?: string;
 	disabled?: boolean;
 	onSave: () => void;
 	onDiscard?: () => void;
@@ -117,7 +125,7 @@ export function SettingButtons({
 			<Save
 				pending={editor.isPending}
 				disabled={!editor.dirty || !!disabled}
-				label={t(editor.refused ? "admin.applyMyLimits" : "admin.save")}
+				label={editor.refused ? t("admin.applyMyLimits") : (label ?? t("admin.save"))}
 				onClick={onSave}
 			/>
 			{editor.refused && (

@@ -26,11 +26,13 @@ import {
 	type UnmatchedFace,
 } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
+import { type ResearchSetting, researchSettingSchema } from "../../../shared/research.ts";
 import { AI_PROVIDERS, type AiProvider, type UiLanguage } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { admin } from "../../data/admin.ts";
 import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
+import { researchApi, researchSettings } from "../../data/research.ts";
 import { languageOptions, toHtmlLang, useLanguage, useT } from "../../i18n/index.tsx";
 import { hasOpenDialog } from "../../ui/focus.ts";
 import {
@@ -176,7 +178,52 @@ function PreferencesForm({
 	);
 }
 
+function ResearchForm({ research }: { research: ResearchSetting }) {
+	const t = useT();
+	const search = useSearch();
+	const editor = useSettingEditor({
+		section: "research",
+		snapshot: research,
+		fields: research,
+		reason: "research_changed",
+		schema: researchSettingSchema,
+		send: researchApi.save,
+		refresh: "settings",
+	});
+	useEffect(() => {
+		if (new URLSearchParams(search).get("panel") === "research" && !hasOpenDialog()) {
+			const control = document.getElementById("research");
+			control?.focus();
+			control?.scrollIntoView({ block: "center" });
+		}
+	}, [search]);
+	return (
+		<section
+			aria-label={t("admin.publicResearch")}
+			className="grid gap-3 border-t border-hairline pt-4"
+		>
+			{editor.notice}
+			<Switch
+				id="research"
+				label={t("admin.publicResearch")}
+				checked={editor.value.enabled}
+				disabled={editor.isPending}
+				onCheckedChange={(enabled) => editor.change({ enabled })}
+			/>
+			<p>{t("admin.researchData")}</p>
+			{editor.hint("enabled", t(research.enabled ? "admin.on" : "admin.off"))}
+			<Failure error={editor.error} />
+			<SettingButtons
+				editor={editor}
+				label={t("admin.applyResearch")}
+				onSave={() => editor.submit({ ...editor.value, base: research })}
+			/>
+		</section>
+	);
+}
+
 function AI() {
+	const consent = useQuery(researchSettings);
 	const settings = useSettings();
 	const t = useT();
 	return (
@@ -192,6 +239,7 @@ function AI() {
 				<p>{t("admin.searchData")}</p>
 				<p>{t("admin.tagData")}</p>
 			</div>
+			<Loaded query={consent}>{({ research }) => <ResearchForm research={research} />}</Loaded>
 			<UsagePanel />
 		</>
 	);
