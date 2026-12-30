@@ -55,6 +55,38 @@ async function printedUrl(running: Running): Promise<string> {
 	return running.stdout().trim();
 }
 
+async function probeLocalhost() {
+	const probe = await startMockUpstream({ host: "localhost" });
+	await probe.close();
+	return probe.url;
+}
+
+async function startOnProbedPort(probe = probeLocalhost) {
+	const attempts: string[] = [];
+	for (let attempt = 1; attempt <= 3; attempt++) {
+		const expected = await probe();
+		const port = new URL(expected).port;
+		const running = start(["--port", port, "--host", "localhost"]);
+		attempts.push(`Attempt ${attempt}: localhost:${port}`);
+		let url: string;
+		try {
+			url = await printedUrl(running);
+		} catch (error) {
+			// Only retry the child's bind failure in the gap between close and listen.
+			if (
+				running.exit()?.code === 1 &&
+				running.stderr().includes(`The mock upstream could not listen on localhost:${port}.\n`)
+			) {
+				continue;
+			}
+			throw new Error(attempts.join("\n"), { cause: error });
+		}
+		expect(url, attempts.join("\n")).toBe(expected);
+		return { running, url };
+	}
+	throw new Error(`The mock upstream could not listen after three probes.\n${attempts.join("\n")}`);
+}
+
 afterEach(() => {
 	// Only a test that failed midway leaves a process behind.
 	for (const child of children) child.kill("SIGKILL");
@@ -105,16 +137,32 @@ describe("node tools/mock-upstream/main.ts", () => {
 	});
 
 	it("listens on the port and host it is given", async () => {
-		const probe = await startMockUpstream();
-		const port = new URL(probe.url).port;
-		await probe.close();
-
-		const running = start(["--port", port, "--host", "localhost"]);
-		const url = await printedUrl(running);
-		expect(new URL(url).port).toBe(port);
+		const { running, url } = await startOnProbedPort();
 		expect((await fetch(`${url}/__mock/requests`)).status).toBe(200);
 		running.child.kill("SIGTERM");
 		expect(await running.exited).toEqual({ code: 0, signal: null });
+	});
+
+	it("reports all three attempts when each probed port is taken", async () => {
+		const occupants = [];
+		try {
+			for (let i = 0; i < 3; i++) occupants.push(await startMockUpstream({ host: "localhost" }));
+			const urls = occupants.map((mock) => mock.url);
+			const attempts = urls.map((url, i) => `Attempt ${i + 1}: localhost:${new URL(url).port}`);
+			await expect(startOnProbedPort(async () => urls.shift() ?? "")).rejects.toThrow(
+				attempts.join("\n"),
+			);
+		} finally {
+			await Promise.all(occupants.map((mock) => mock.close()));
+		}
+	});
+
+	it("does not retry a child that rejected its arguments", async () => {
+		// A URL without a port gives the child an empty --port argument.
+		await expect(startOnProbedPort(async () => "http://localhost")).rejects.toMatchObject({
+			message: "Attempt 1: localhost:",
+			cause: { message: expect.stringContaining(USAGE) },
+		});
 	});
 
 	it.each([

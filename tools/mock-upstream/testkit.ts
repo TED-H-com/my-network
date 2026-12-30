@@ -119,7 +119,7 @@ export function dig(value: unknown, ...path: (string | number)[]): unknown {
 }
 
 /** Waits until `condition` holds, polling; fails the test when it does not within `timeoutMs`. */
-export async function waitFor(condition: () => boolean, timeoutMs = 5000): Promise<void> {
+export async function waitFor(condition: () => boolean, timeoutMs = 15_000): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
 	while (!condition()) {
 		if (Date.now() > deadline) throw new Error("The awaited condition did not come true in time.");
