@@ -6,6 +6,14 @@ export const overviewZh = {
 	googleDeleteExtra: "在 Google 刪除這筆聯絡人",
 	googleKeepExtra: "在 Google 保留這筆聯絡人",
 	googleConfirmExtra: "這會刪除 Google 中多出來的那筆聯絡人。「我的人脈」會保留所有資料。",
+	googleReplaceTitle: "「{name}」在 Google 的聯絡人需要你決定",
+	googleReplaceBody:
+		"「我的人脈」已沒有這位聯絡人上次與 Google 同步的紀錄（例如曾與它合併的聯絡人已被永久刪除）。在你決定之前，這位聯絡人不會與 Google 同步。",
+	googleReplace: "以這裡的資料取代 Google 的內容",
+	googleReplaceHint:
+		"Google 中這筆聯絡人由「我的人脈」管理的欄位（姓名、暱稱、公司與職稱、電話、電子郵件、網址、地址、備註、標籤）會改成這裡目前的內容；只在 Google 修改過的內容會被覆蓋。",
+	googleReplaceStop: "停止同步這位聯絡人",
+	googleReplaceStopHint: "Google 中的內容維持原狀，之後可在「設定 → Google 聯絡人」重新傳送。",
 	googleDeleted: "在 Google 找不到這位聯絡人。無論選哪一項，「我的人脈」都會保留這筆資料。",
 	googleSharedTitle: "兩人連結到同一筆 Google 聯絡人",
 	googleShared:
@@ -148,6 +156,7 @@ export const overviewZh = {
 		tag_suggestion: "AI 建議的標籤",
 		google_update: "Google 聯絡人有變更",
 		google_conflict: "Google 聯絡人資料衝突",
+		google_replace: "Google 聯絡人同步已暫停",
 		google_deleted: "Google 聯絡人已刪除",
 		google_merged: "合併後多出一筆 Google 聯絡人",
 		title_history: "確認職稱與部門變更",
@@ -311,6 +320,15 @@ export const overviewEn = {
 	googleDeleteExtra: "Delete it in Google",
 	googleKeepExtra: "Keep it in Google",
 	googleConfirmExtra: "This deletes the extra contact in Google. My Network keeps all its data.",
+	googleReplaceTitle: "The Google contact for {name} needs your decision",
+	googleReplaceBody:
+		"My Network no longer has a record of the last sync for this contact (for example, because a contact that was once merged with it was permanently deleted). This contact will not sync with Google until you decide.",
+	googleReplace: "Replace Google’s copy with the details here",
+	googleReplaceHint:
+		"The fields My Network manages in this Google contact (name, nickname, company and title, phones, emails, websites, addresses, note, labels) change to what is stored here now. Edits made only in Google are overwritten.",
+	googleReplaceStop: "Stop syncing this contact",
+	googleReplaceStopHint:
+		"Google’s copy stays as it is. You can send it again later from Settings → Google Contacts.",
 	googleDeleted: "Google no longer has this contact. Both choices keep the person in My Network.",
 	googleSharedTitle: "Two people share one Google contact",
 	googleShared:
@@ -454,6 +472,7 @@ export const overviewEn = {
 		tag_suggestion: "AI tag suggestions",
 		google_update: "Google Contacts update",
 		google_conflict: "Google Contacts conflict",
+		google_replace: "Google contact sync paused",
 		google_deleted: "Contact deleted in Google",
 		google_merged: "Extra Google contact after a merge",
 		title_history: "Review role changes",

@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { bilingualSchema, isEmptyBilingual, matchKey } from "./bilingual.ts";
 import { extractedTagSchema } from "./extraction.ts";
-import { googleConflictSchema, googleDeletedSchema, googleMergedSchema } from "./google.ts";
+import {
+	googleConflictSchema,
+	googleDeletedSchema,
+	googleMergedSchema,
+	googleReplaceSchema,
+} from "./google.ts";
 import type { Identity } from "./model.ts";
 
 /**
@@ -103,6 +108,7 @@ const duplicateRoleSchema = z.object({ identityIds: z.tuple([z.string(), z.strin
 export const reviewPayloadSchemas = {
 	google_update: googleConflictSchema,
 	google_conflict: googleConflictSchema,
+	google_replace: googleReplaceSchema,
 	google_deleted: googleDeletedSchema,
 	google_merged: googleMergedSchema,
 	field_uncertain: fieldUncertainPayloadSchema,
@@ -116,6 +122,7 @@ export const reviewPayloadSchemas = {
 export interface ReviewPayloads {
 	google_update: z.infer<typeof googleConflictSchema>;
 	google_conflict: z.infer<typeof googleConflictSchema>;
+	google_replace: z.infer<typeof googleReplaceSchema>;
 	google_deleted: z.infer<typeof googleDeletedSchema>;
 	google_merged: z.infer<typeof googleMergedSchema>;
 	field_uncertain: FieldUncertainPayload;
@@ -129,6 +136,7 @@ export interface ReviewPayloads {
 /** Subject keys: one open question per subject. */
 export const reviewSubject = {
 	googleMerged: (mergedId: string) => `google_merged:${mergedId}`,
+	googleReplace: (personId: string) => `google_replace:${personId}`,
 	googleDeleted: (personId: string) => `google_deleted:${personId}`,
 	googleUpdate: (personId: string) => `google_update:${personId}`,
 	googleConflict: (personId: string) => `google_conflict:${personId}`,

@@ -685,7 +685,7 @@ describe("Google agreements after erasure", () => {
 		expect(await link(other)).toEqual(independent);
 	});
 
-	it("preserves a later inherited agreement and its incoming question when no copied note was sent", async () => {
+	it("resets a later inherited agreement even when no copied note was sent", async () => {
 		const keeper = await add("Meiching Lin");
 		const source = await add("David Wang", { note: "Call Monday" });
 		await merge(source, keeper);
@@ -704,13 +704,14 @@ describe("Google agreements after erasure", () => {
 		expect(before).toHaveLength(1);
 		expect(before[0]?.payload_json).toContain("Call Monday");
 		await erase(source);
-		expect((await record(inherited.mergeId)).googleLinkBeforeMerge).toEqual(original);
-		expect(await link(recipient)).toEqual({
-			...original,
-			person_id: recipient,
-			last_error: "conflict",
+		const saved = (await record(inherited.mergeId)).googleLinkBeforeMerge;
+		expect(JSON.parse(saved.baseline_json)).toEqual({
+			linkId: JSON.parse(original.baseline_json).linkId,
+			reset: true,
+			contributors: [],
 		});
-		expect(await open(recipient)).toEqual(before);
+		expect(await link(recipient)).toEqual({ ...saved, person_id: recipient, last_error: "" });
+		expect(await open(recipient)).toMatchObject([{ kind: "google_replace" }]);
 	});
 
 	it("drops both incoming comparisons even when the first erasure already cleared the sync token", async () => {
@@ -734,7 +735,7 @@ describe("Google agreements after erasure", () => {
 		expect(pending).toHaveLength(1);
 		expect(pending[0]?.payload_json).toContain("Expo meeting");
 		await erase(first);
-		expect(await open(left)).toEqual([]);
+		expect(await open(left)).toMatchObject([{ kind: "google_replace" }]);
 		expect(await open(right)).toEqual(pending);
 		const cleared = await run();
 		expect(cleared.syncToken).toBeUndefined();
@@ -749,12 +750,12 @@ describe("Google agreements after erasure", () => {
 		fixture().advance(1000);
 		await erase(second);
 		expect(await state()).toEqual(prior);
-		expect(await open(right)).toEqual([]);
+		expect(await open(right)).toMatchObject([{ kind: "google_replace" }]);
 		expect(await run()).toEqual(cleared);
 		await receive();
 		for (const keeper of [left, right]) {
 			const [fresh] = await open(keeper);
-			expect(fresh?.payload_json).toContain("Remote edit");
+			expect(fresh?.kind).toBe("google_replace");
 			expect(fresh?.payload_json).not.toMatch(/Expo meeting|Call Monday/);
 		}
 	});

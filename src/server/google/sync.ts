@@ -12,10 +12,8 @@ import { GOOGLE_CONTACT_REVIEW_KINDS, GOOGLE_REVIEW_KINDS } from "../../shared/v
 import type { AppContext } from "../context.ts";
 import { transientWriteError } from "../db/errors.ts";
 import type { Database, Db, GoogleLinkTable, Queryable, ReviewItemTable } from "../db/schema.ts";
-import { chunk, writeTransaction } from "../db/util.ts";
-import { currentMerge, recordChange } from "../domain/changelog.ts";
-import type { PersonMergeRecord } from "../domain/merge-record.ts";
-import { googleOwnership, type MergedSource, transferred } from "../domain/merge-values.ts";
+import { chunk, inChunks, writeTransaction } from "../db/util.ts";
+import { recordChange } from "../domain/changelog.ts";
 import { loadPersonDetails } from "../domain/people-read.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
 import {
@@ -29,8 +27,6 @@ import { defaultRegion, readSetting, writeSetting } from "../domain/settings.ts"
 import { getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { linkedGroups, mergedGroups, questionGroup, stamp, union } from "./contributors.ts";
-import { reclaimWrites, selectWrites } from "./erasure.ts";
-import { type Field, fieldNames } from "./fields.ts";
 import {
 	incomingChanges,
 	incomingPlan,
@@ -43,6 +39,8 @@ import {
 	askGoogle,
 	linkDestinations,
 	linkOwnership,
+	moveReservations,
+	planGoogleLinks,
 	readLinkedContacts,
 	reconcileGoogleLinks,
 } from "./links.ts";
@@ -51,14 +49,12 @@ import {
 	type BaselineChange,
 	baseline,
 	compare,
-	confirmedSend,
 	googlePerson,
 	linkIdentity,
 	type Mapped,
 	projection,
 	readBaseline,
-	redactSent,
-	stageMergedSend,
+	replacementFields,
 	updateFields,
 } from "./mapping.ts";
 import {
@@ -73,6 +69,7 @@ import {
 } from "./merged.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, peopleApi, type Remote } from "./people.ts";
+import { deriveReplacements, isReset, paused, resetBaseline } from "./reset.ts";
 import {
 	type Confirmation,
 	confirmUpdates,
@@ -132,7 +129,6 @@ export async function askDeleted(
 
 type Api = ReturnType<typeof peopleApi>;
 type Linked = {
-	staged?: string | undefined;
 	mapped: Mapped;
 	link: GoogleLinkTable;
 	question?: ReviewItemTable | undefined;
@@ -177,58 +173,11 @@ async function updateLink(
 		await closeReviewRow(db, at, current, "resolved", { decision }, stale);
 }
 
-type Update = Linked & Parameters<Api["update"]>[0][number] & { keys: Field[] };
+type Update = Linked & Parameters<Api["update"]>[0][number];
 
-// A second merge can carry an already combined contact onward. Keep
-// the individual sources in merge order, including those below a keeper.
-async function activeSources(db: Db, ids: string[]) {
-	const groups = new Map<string, MergedSource[]>();
-	for (const [root, members] of await mergedGroups(db, ids)) {
-		for (const id of members) {
-			if (id === root) continue;
-			const entry = await currentMerge(db, id, "merge");
-			if (!entry?.after_json) continue;
-			const record = JSON.parse(entry.after_json) as PersonMergeRecord;
-			const group = groups.get(root) ?? [];
-			group.push({ start: entry.group_id, record, data: transferred(record) });
-			groups.set(root, group);
-		}
-	}
-	for (const group of groups.values()) group.sort((a, b) => a.start.localeCompare(b.start));
-	return groups;
-}
-
-async function stageMergedUpdates(
-	{ db, masterKey }: AppContext,
-	ready: Update[],
-	region: Awaited<ReturnType<typeof defaultRegion>>,
-) {
-	const sources = await activeSources(
-		db,
-		ready.map((item) => item.mapped.id),
-	);
-	const staged = new Map<Update, string>();
-	for (const item of ready) {
-		const group = sources.get(item.mapped.id);
-		if (!group) continue;
-		const keys = item.keys.filter((key) => key !== "memberships");
-		if (keys.length)
-			staged.set(
-				item,
-				stageMergedSend(
-					masterKey,
-					item.link.baseline_json,
-					item.mapped,
-					keys,
-					item.fields,
-					group,
-					region,
-				),
-			);
-	}
-	const evidence = new Set(staged.keys());
-	// Evidence is prepared outside the lock. Read membership again under
-	// the lock, even for a labels-only request that needs no evidence.
+async function writeUpdates({ db }: AppContext, api: Api, ready: Update[]) {
+	// A lost response can still mean Google stored the whole request.
+	// Record the group before dispatch and never roll it back.
 	await writeTransaction(db, async (tx) => {
 		await currentGoogleLease()?.verify(tx);
 		const members = await linkedGroups(
@@ -237,12 +186,8 @@ async function stageMergedUpdates(
 		);
 		for (const item of ready) {
 			const { link } = item;
-			const baseline_json = stamp(
-				staged.get(item) ?? link.baseline_json,
-				members.get(link.resource_name),
-			);
+			const baseline_json = stamp(link.baseline_json, members.get(link.resource_name));
 			if (baseline_json === link.baseline_json) continue;
-			staged.set(item, baseline_json);
 			const result = await tx
 				.updateTable("google_link")
 				.set({ baseline_json })
@@ -252,81 +197,21 @@ async function stageMergedUpdates(
 				.where("baseline_json", "=", link.baseline_json)
 				.executeTakeFirst();
 			if (!result.numUpdatedRows) throw googleBusy();
+			link.baseline_json = baseline_json;
 		}
 	});
-	return { staged, evidence };
-}
-
-async function writeUpdates(
-	ctx: AppContext,
-	api: Api,
-	ready: Update[],
-	region: Awaited<ReturnType<typeof defaultRegion>>,
-) {
-	const { staged, evidence } = await stageMergedUpdates(ctx, ready, region);
-	// The transport starts a fresh retry counter after a 401. Count
-	// mutation checks on this run's async-local lease across the entire
-	// update, including retries and token refresh. Always delegate to the
-	// original check, and restore it before the next request on this run.
-	const lease = staged.size ? currentGoogleLease() : undefined;
-	const check = lease?.beforeMutation;
-	let attempts = 0;
-	if (lease && check)
-		lease.beforeMutation = async () => {
-			await check();
-			attempts++;
-		};
-	let updated: Awaited<ReturnType<Api["update"]>> | null;
 	try {
-		updated = await api.update(ready);
+		return await api.update(ready);
 	} catch (error) {
 		const details = error instanceof AppError ? error.details : undefined;
-		const precondition =
+		if (
 			details?.upstreamCode === "failedPrecondition" ||
 			details?.status === 409 ||
-			details?.status === 412;
-		// A refusal of a retry says nothing about an earlier dispatch. Likewise
-		// an unreadable item can be an accepted write. Roll back only a definite
-		// first refusal, and only if the exact reservation is still ours.
-		if (details?.attempts === 1 && (details.status === 403 || precondition) && attempts === 1) {
-			for (const [{ link }, pending] of staged) {
-				await ctx.db
-					.updateTable("google_link")
-					.set({ baseline_json: link.baseline_json })
-					.where("resource_name", "=", link.resource_name)
-					.where("etag", "=", link.etag)
-					.where("baseline_json", "=", pending)
-					.execute();
-			}
-			staged.clear();
-		}
-		if (!precondition) throw error;
-		updated = null;
-	} finally {
-		if (lease && check) lease.beforeMutation = check;
+			details?.status === 412
+		)
+			return null;
+		throw error;
 	}
-	for (const [i, item] of ready.entries()) {
-		const pending = staged.get(item);
-		// Stamping alone must not confirm an older mergedSend or bypass reclaimWrites.
-		if (pending && !evidence.has(item)) item.link.baseline_json = pending;
-		if (!pending || !evidence.has(item)) {
-			if (
-				updated?.[i]?.resourceName === item.remote.resourceName &&
-				item.keys.some((k) => k !== "memberships")
-			) {
-				const saved = readBaseline(item.link.baseline_json);
-				if (saved.erased) {
-					const { own, keeperNotes } = googleOwnership(item.mapped.detail());
-					saved.erased = reclaimWrites(ctx.masterKey, saved.erased, own, keeperNotes);
-					item.link.baseline_json = JSON.stringify(saved);
-				}
-			}
-			continue;
-		}
-		item.staged = pending;
-		if (updated?.[i]?.resourceName !== item.remote.resourceName) item.link.baseline_json = pending;
-	}
-	return updated;
 }
 
 type Ready = Update & Attempt;
@@ -334,7 +219,7 @@ type Tried = Attempt & { etag: string };
 type Outcome = "conflicts" | "updated" | "unchanged" | "skipped" | "failed";
 
 function confirmation(
-	{ mapped, link, staged }: Linked,
+	{ mapped, link }: Linked,
 	remote: Remote,
 	groups: ManagedGroups,
 	changed: BaselineChange[],
@@ -343,31 +228,21 @@ function confirmation(
 		person_id: mapped.id,
 		resource_name: remote.resourceName,
 		etag: remote.etag,
-		baseline_json: baseline(
-			mapped,
-			remote,
-			groups,
-			staged ? confirmedSend(staged) : link.baseline_json,
-			changed,
-		),
+		baseline_json: baseline(mapped, remote, groups, link.baseline_json, changed),
 	};
 }
 
-// If a request outlives its lease, undo can change the person and erasure
-// can redact the link without changing the Google etag. Start from the live
-// agreement. redactSent keeps the owner's tag memberships and retains
-// only verifiable digests for the other fields sent.
-function lateBaseline(masterKey: Buffer, accepted: string, fields: Field[], current?: string) {
+// A late write advances only the fields Google accepted. Preserve any
+// corrections made by undo and the contributor list on the live row.
+function lateBaseline(accepted: string, changed: BaselineChange[], current: string) {
 	const saved = readBaseline(current);
 	const sent = readBaseline(accepted);
-	if (!current) saved.linkId = sent.linkId;
-	for (const key of fields) saved[key] = redactSent(masterKey, key, sent[key]);
+	for (const { key, keptPastJob } of changed) if (!keptPastJob) saved[key] = sent[key];
 	return JSON.stringify(saved);
 }
 
 async function recordLateUpdate(
 	tx: Db,
-	masterKey: Buffer,
 	at: string,
 	item: Linked,
 	saved: Confirmation,
@@ -382,25 +257,18 @@ async function recordLateUpdate(
 		.executeTakeFirst();
 	if (
 		!live ||
-		live.deleted_in_google ||
+		paused(live) ||
 		live.etag !== item.link.etag ||
-		linkIdentity(live.baseline_json) !== linkIdentity(item.staged ?? item.link.baseline_json)
+		linkIdentity(live.baseline_json) !== linkIdentity(item.link.baseline_json)
 	)
 		return;
 	const unchanged =
 		live.person_id === item.mapped.id &&
 		live.updated_at === item.mapped.updatedAt &&
-		live.baseline_json === (item.staged ?? item.link.baseline_json);
+		live.baseline_json === item.link.baseline_json;
 	const accepted = unchanged
 		? saved.baseline_json
-		: lateBaseline(
-				masterKey,
-				saved.baseline_json,
-				// A language change can re-render a declined move without
-				// writing the job. Keep the live decision, including any erasure.
-				changed.filter((c) => !c.keptPastJob).map((c) => c.key),
-				live.baseline_json,
-			);
+		: lateBaseline(saved.baseline_json, changed, live.baseline_json);
 	const owners = members ?? (await linkedGroups(tx, [saved.resource_name]));
 	await tx
 		.updateTable("google_link")
@@ -472,7 +340,6 @@ function planContact(
 		question: link.resource_name === remote.resourceName ? question : undefined,
 		remote,
 		changed,
-		keys: [...writes.keys()],
 		fields: updateFields(remote, writes),
 	};
 }
@@ -658,7 +525,7 @@ async function updateBatch(
 		);
 		merged = [];
 		if (!ready.length) return;
-		const updated = await writeUpdates(ctx, api, ready, region);
+		const updated = await writeUpdates(ctx, api, ready);
 		writesLeft--;
 		// A refused batch used a request but attempted no individual writes.
 		if (updated === null) attempted.clear();
@@ -694,7 +561,7 @@ async function updateBatch(
 					confirmed.map(({ saved }) => saved.resource_name),
 				);
 				for (const { item, saved } of confirmed)
-					await recordLateUpdate(tx, ctx.masterKey, at, item, saved, item.changed, members);
+					await recordLateUpdate(tx, at, item, saved, item.changed, members);
 			});
 			result.updated += confirmed.length;
 			for (const { saved } of confirmed) sending.delete(saved.person_id);
@@ -784,6 +651,7 @@ async function insertCreatedLinks(
 	tx: Db,
 	links: GoogleLinkTable[],
 	dispatched: Map<string, string[]>,
+	at: string,
 ) {
 	if (!links.length) return 0;
 	const people = await tx
@@ -802,45 +670,28 @@ async function insertCreatedLinks(
 		tx,
 		insert.map((link) => link.person_id),
 	);
-	for (const link of insert)
-		link.baseline_json = stamp(
-			link.baseline_json,
-			union(dispatched.get(link.person_id), members.get(link.person_id)),
-		);
+	const current = new Set([...members.values()].flat());
+	const missing = union(...dispatched.values()).filter((id) => !current.has(id));
+	for (const row of await inChunks(missing, (part) =>
+		tx.selectFrom("person").select("id").where("id", "in", part).execute(),
+	))
+		current.add(row.id);
+	const reset: string[] = [];
+	for (const link of insert) {
+		const group = dispatched.get(link.person_id);
+		if (group?.some((id) => !current.has(id))) {
+			link.baseline_json = resetBaseline(link.baseline_json);
+			reset.push(link.person_id);
+		} else
+			link.baseline_json = stamp(link.baseline_json, union(group, members.get(link.person_id)));
+	}
 	for (const rows of chunk(insert, 120)) await tx.insertInto("google_link").values(rows).execute();
+	await deriveReplacements(tx, at, reset);
 	// A previous attempt may have committed despite losing its reply.
 	return (
 		insert.length +
 		links.filter((link) => existing.get(link.person_id) === link.resource_name).length
 	);
-}
-
-// Creates have no link to mark until Google assigns a resource. Keep the
-// transfers in memory for this request only. An undo followed by deletion
-// can remove the original change log before the reply reaches us.
-async function lateCreates(
-	tx: Db,
-	masterKey: Buffer,
-	links: GoogleLinkTable[],
-	transfers: Map<string, MergedSource[]>,
-) {
-	const ids = links.map((link) => link.person_id).filter((id) => transfers.has(id));
-	const keepers = new Map((await loadPersonDetails(tx, ids)).map((p) => [p.id, p]));
-	return links.map((link) => {
-		const json = lateBaseline(masterKey, link.baseline_json, fieldNames);
-		const keeper = keepers.get(link.person_id);
-		if (!keeper) return { ...link, baseline_json: json };
-		const { own, keeperNotes } = googleOwnership(keeper);
-		const owners = new Set(transfers.get(keeper.id)?.map((t) => t.record.mergedId));
-		const erased = selectWrites(
-			masterKey,
-			readBaseline(link.baseline_json).erased,
-			owners,
-			own,
-			keeperNotes,
-		)?.saved;
-		return { ...link, baseline_json: JSON.stringify({ ...readBaseline(json), erased }) };
-	});
 }
 
 async function createBatch(
@@ -855,22 +706,7 @@ async function createBatch(
 ) {
 	const at = ctx.now().toISOString();
 	await api.authenticate();
-	const transfers = await activeSources(
-		ctx.db,
-		items.map((item) => item.id),
-	);
-	const region = transfers.size ? await defaultRegion(ctx.db) : undefined;
-	// No link exists until Google supplies the resource name. Build the
-	// evidence from the same immutable projection before dispatch.
 	const requests = items.map((item) => projection(item, groups));
-	const evidence = items.map((item, i) => {
-		const sources = transfers.get(item.id);
-		const request = requests[i];
-		if (!sources || !region || !request) return undefined;
-		return confirmedSend(
-			stageMergedSend(ctx.masterKey, "{}", item, fieldNames, request, sources, region),
-		);
-	});
 	// Google has no idempotency key for creates. If the process dies after Google commits,
 	// a resumed or daily job must not automatically repeat a batch whose outcome is unknown.
 	let dispatched = new Map<string, string[]>();
@@ -907,18 +743,13 @@ async function createBatch(
 			resource_name: remote.resourceName,
 			deleted_in_google: 0,
 			keep_after_merge: 0,
-			...linkFields(at, item, remote, groups, evidence[i]),
+			...linkFields(at, item, remote, groups),
 		});
 	}
 	try {
 		const saved = await saveCreates(ctx, signal, () =>
 			writeRun(ctx, linkEmail, async (tx) => {
-				const lease = currentGoogleLease();
-				const accepted =
-					links.length && lease && !(await lease.owns(tx))
-						? await lateCreates(tx, ctx.masterKey, links, transfers)
-						: links;
-				const linked = await insertCreatedLinks(tx, accepted, dispatched);
+				const linked = await insertCreatedLinks(tx, links, dispatched, at);
 				const failed = items.length - linked;
 				const last: GoogleResult = failure ?? {
 					...result,
@@ -1040,7 +871,8 @@ async function prepareSendBatch(state: SendState, part: string[]) {
 				question?.kind === "google_update" ||
 				(question?.kind === "google_conflict" &&
 					reviewPayload(question, "google_conflict").received);
-			if (!received && !links.get(person.id)?.deleted_in_google) return true;
+			const link = links.get(person.id);
+			if (!received && (!link || !paused(link))) return true;
 			result.skipped++;
 			return false;
 		})
@@ -1200,7 +1032,7 @@ export function sendAgainGoogle(
 		const { personId } = input;
 		const stale = new AppError("conflict", "The Google contact changed. Review it again.");
 		const link = await stoppedLinks(ctx.db)
-			.select(["person_id", "resource_name"])
+			.select(["person_id", "resource_name", "baseline_json"])
 			.where("person_id", "=", personId)
 			.executeTakeFirst();
 		if (!link || (input.resourceName !== undefined && input.resourceName !== link.resource_name))
@@ -1209,7 +1041,11 @@ export function sendAgainGoogle(
 		const resource = link.resource_name;
 		const copies = await readLinkedContacts(ctx.db, peopleApi(ctx), [resource]);
 		const remote = copies.get(resource);
-		const outcome = remote ? ("resume" as const) : ("create" as const);
+		const outcome = !remote
+			? ("create" as const)
+			: isReset(link.baseline_json)
+				? ("ask" as const)
+				: ("resume" as const);
 		if (input.expected && input.expected !== outcome) throw stale;
 		const result = { personId, outcome };
 		if (input.preview) return result;
@@ -1247,6 +1083,7 @@ export function sendAgainGoogle(
 						.returning("person_id")
 						.executeTakeFirst();
 			if (!changed) throw stale;
+			await deriveReplacements(tx, at, [personId]);
 			await recordChange(tx, at, {
 				groupId: newId(),
 				actor: "owner",
@@ -1287,13 +1124,19 @@ async function answerDeletion(
 		await currentGoogleLease()?.verify(tx);
 		await currentReview(tx, row, stale);
 		if (copies.has(resourceName)) {
-			const plan = await reconcileGoogleLinks(tx, at, copies);
+			const plan = await reconcileGoogleLinks(
+				tx,
+				at,
+				copies,
+				isReset(link.baseline_json) ? resourceName : undefined,
+			);
 			if (plan.active.get(resourceName)?.person_id !== personId) return false;
 			const owner = plan.shared.get(resourceName);
 			if (!owner) {
 				// Reconciliation already dismissed the old question on a rename.
 				if (copies.get(resourceName)?.resourceName === resourceName)
 					await closeReviewRow(tx, at, row, "dismissed", { reason: "restored" }, stale);
+				await deriveReplacements(tx, at, [personId]);
 				return false;
 			}
 			if (owner.personId !== mergedWith?.personId || owner.resourceName !== mergedWith.resourceName)
@@ -1486,11 +1329,9 @@ async function sendReviewChanges(review: ContactReview, remote: Remote) {
 		mapped,
 		remote,
 		fields,
-		keys: conflicts.filter((key) => plan.writes.has(key)),
 	};
-	const updated = (await writeUpdates(ctx, api, [item], review.region))?.[0];
-	if (updated?.resourceName === link.resource_name)
-		return { saved: updated, plan, staged: item.staged };
+	const updated = (await writeUpdates(ctx, api, [item]))?.[0];
+	if (updated?.resourceName === link.resource_name) return { saved: updated, plan };
 
 	review.copies = await readLinkedContacts(ctx.db, api, [link.resource_name]);
 	const latest = review.copies.get(link.resource_name);
@@ -1506,7 +1347,7 @@ async function sendReviewChanges(review: ContactReview, remote: Remote) {
 			: conflicts.some((key) => now.plan.writes.has(key)))
 	)
 		return refreshReview(review, latest, now);
-	return { saved: latest, plan, staged: item.staged };
+	return { saved: latest, plan };
 }
 
 function reviewAgreements(
@@ -1545,9 +1386,7 @@ async function resolveReview(review: ContactReview, remote: Remote, initial: Rev
 	const { plan } = initial;
 	const send = answer.decision === "send_mine" || answer.decision === "keep_mine";
 	const sending = send && plan.conflicts.some((key) => plan.writes.has(key));
-	const outcome = sending
-		? await sendReviewChanges(review, remote)
-		: { saved: remote, plan, staged: undefined };
+	const outcome = sending ? await sendReviewChanges(review, remote) : { saved: remote, plan };
 	if (!outcome) return;
 	const changes = reviewAgreements(review, remote, initial, outcome.plan, send);
 	if (!send) for (const change of changes) change.acceptGoogle = true;
@@ -1555,10 +1394,9 @@ async function resolveReview(review: ContactReview, remote: Remote, initial: Rev
 	const recorded = await writeTransaction(ctx.db, async (tx) => {
 		const lease = currentGoogleLease();
 		if (sending && lease && !(await lease.owns(tx))) {
-			const item = { link, mapped: knownTags(mapped, groups), staged: outcome.staged };
+			const item = { link, mapped: knownTags(mapped, groups) };
 			await recordLateUpdate(
 				tx,
-				ctx.masterKey,
 				at,
 				item,
 				confirmation(item, outcome.saved, groups, changes),
@@ -1572,7 +1410,7 @@ async function resolveReview(review: ContactReview, remote: Remote, initial: Rev
 			at,
 			{
 				...review,
-				link: outcome.staged ? { ...link, baseline_json: confirmedSend(outcome.staged) } : link,
+				link,
 				mapped: knownTags(mapped, groups),
 			},
 			outcome.saved,
@@ -1624,6 +1462,75 @@ async function answerContact(
 	return resolveReview(review, remote, initial);
 }
 
+async function answerReplacement(
+	ctx: AppContext,
+	row: ReviewItemTable,
+	link: GoogleLinkTable,
+	decision: "stop" | "replace",
+	stale: AppError,
+) {
+	const { person_id: personId, resource_name: name } = link;
+	const at = ctx.now().toISOString();
+	const verify = async (tx: Db) => {
+		await currentGoogleLease()?.verify(tx);
+		await currentReview(tx, row, stale);
+	};
+	const update = (tx: Db) =>
+		tx
+			.updateTable("google_link")
+			.where("person_id", "=", personId)
+			.where("resource_name", "=", name)
+			.where("baseline_json", "=", link.baseline_json)
+			.where("etag", "=", link.etag)
+			.where("deleted_in_google", "=", 0);
+	if (decision === "stop") {
+		return writeTransaction(ctx.db, async (tx) => {
+			await verify(tx);
+			const result = await update(tx).set({ deleted_in_google: 1 }).executeTakeFirst();
+			if (!result.numUpdatedRows) throw stale;
+			await deriveReplacements(tx, at, [personId], decision);
+		});
+	}
+	requireGoogleAccount(await googleAccount(ctx.db));
+	const api = peopleApi(ctx);
+	const copies = await readLinkedContacts(ctx.db, api, [name]);
+	const remote = copies.get(name);
+	const shared = await writeTransaction(ctx.db, async (tx) => {
+		await verify(tx);
+		const plan = await planGoogleLinks(tx, copies, name);
+		const mergedWith = plan.shared.get(name);
+		if (remote && !mergedWith && plan.active.get(name)?.person_id === personId) return false;
+		await askGoogle(tx, at, link, { mergedWith });
+		await deriveReplacements(tx, at, [personId]);
+		return true;
+	});
+	if (shared || !remote) return;
+	const [person] = await loadPersonDetails(ctx.db, [personId]);
+	if (!person) throw stale;
+	const mapped = googlePerson(person, (await readSetting(ctx.db, "preferences")).language);
+	const groups = await api.labels(mapped.tagIds);
+	await writeTransaction(ctx.db, verify);
+	const [saved] = await api.update([{ remote, fields: replacementFields(mapped, remote, groups) }]);
+	if (!saved || saved.resourceName !== remote.resourceName) throw stale;
+	await writeTransaction(ctx.db, async (tx) => {
+		await verify(tx);
+		const { linkId } = readBaseline(link.baseline_json);
+		const fresh = linkFields(at, mapped, saved, groups, JSON.stringify({ linkId }));
+		const members = await mergedGroups(tx, [personId]);
+		const result = await update(tx)
+			.set({
+				...fresh,
+				resource_name: saved.resourceName,
+				baseline_json: stamp(fresh.baseline_json, members.get(personId)),
+			})
+			.executeTakeFirst();
+		if (!result.numUpdatedRows) throw stale;
+		if (name !== saved.resourceName)
+			await moveReservations(tx, new Map([[name, saved.resourceName]]));
+		await deriveReplacements(tx, at, [personId], decision);
+	});
+}
+
 export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer: GoogleAnswer) {
 	if (answer.action === "google_merged") await checkAnswerReservation(ctx, row);
 	await exclusiveGoogle(ctx, async () => {
@@ -1631,7 +1538,6 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 		const current = await currentReview(ctx.db, row, stale);
 		const personId = current.person_id;
 		if (!personId) throw stale;
-		if (answer.action === "google_merged") return answerMerged(ctx, current, personId, answer);
 		const link = await ctx.db
 			.selectFrom("google_link")
 			.selectAll()
@@ -1650,6 +1556,18 @@ export async function answerGoogle(ctx: AppContext, row: ReviewItemTable, answer
 				throw stale;
 			return answerDeletion(ctx, current, link, answer.decision);
 		}
+		if (answer.action === "google_replace") {
+			if (
+				!isReset(link.baseline_json) ||
+				link.deleted_in_google ||
+				answer.resourceName !== link.resource_name ||
+				reviewPayload(current, "google_replace").resourceName !== link.resource_name
+			)
+				throw stale;
+			return answerReplacement(ctx, current, link, answer.decision, stale);
+		}
+		if (isReset(link.baseline_json)) throw stale;
+		if (answer.action === "google_merged") return answerMerged(ctx, current, personId, answer);
 		return answerContact(ctx, current, personId, link, at, answer, stale);
 	});
 }

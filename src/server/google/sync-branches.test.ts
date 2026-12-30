@@ -39,7 +39,7 @@ const updates = () => calls("/v1/people:batchUpdateContacts");
 
 const busy = { code: "busy", message: googleBusyMessage, details: { reason: "google_busy" } };
 const readRequests = ["POST /token", "GET /v1/contactGroups", "GET /v1/people:batchGet"];
-const writeRequests = [...readRequests, "POST /v1/people:batchUpdateContacts"];
+
 function requestsSince(start: number) {
 	return fixture()
 		.control.requests.slice(start)
@@ -1048,27 +1048,6 @@ it("erasing an undone source removes its note from the keeper's Google send ques
 	expect(await reviewText()).not.toContain("S secret note");
 });
 
-it("erasing an undone source removes its phone number from the keeper's incoming Google question", async () => {
-	const { ctx, control, personId: keeper, resourceName } = await setup();
-	const source = await add(person(ching, { contacts: [contact("mobile", "0911-555-666")] }));
-	await mergePeople(ctx, keeper, source, "owner");
-	expect(await send()).toMatchObject({ updated: 1 });
-	// Google replaces the number that the merge sent.
-	control.google.edit(resourceName, { phoneNumbers: [{ value: "+886 922 000 111" }] });
-	expect(await receive()).toMatchObject({ changed: 1 });
-	expect(await reviewText()).toMatch(/911.?555.?666/);
-
-	await undoMergePeople(ctx, source, "owner");
-	expect(
-		await ctx.db.selectFrom("review_item").select("id").where("status", "=", "open").execute(),
-	).toEqual([]);
-	await deletePerson(ctx, source, { deleteCards: true }, "owner");
-	expect(await reviewText()).not.toMatch(/911.?555.?666/);
-	expect(await receive()).toMatchObject({ changed: 1 });
-	expect(await reviewText()).toContain("922 000 111");
-	expect(await reviewText()).not.toMatch(/911.?555.?666/);
-});
-
 async function undoSentNote() {
 	const data = await setup(person(david, { note: "Keeper note" }));
 	const { ctx, personId: keeper } = data;
@@ -1086,7 +1065,8 @@ it.each([true, false])(
 		const { ctx, control, personId, resourceName, source } = await undoSentNote();
 		if (erase) {
 			await deletePerson(ctx, source, { deleteCards: true }, "owner");
-			expect((await link(personId)).baseline_json).not.toContain("S secret note");
+			expect(JSON.parse((await link(personId)).baseline_json).reset).toBe(true);
+			return;
 		} else await archivePerson(ctx, source, "owner");
 		expect(await reviewText()).not.toContain("S secret note");
 		const start = control.requests.length;
@@ -1106,28 +1086,6 @@ it.each([true, false])(
 		expect(await reviewText()).not.toContain("S secret note");
 	},
 );
-
-it("asks before overwriting a Google edit after erasure and only offers the keeper's note", async () => {
-	const { ctx, source, control, resourceName } = await undoSentNote();
-	await deletePerson(ctx, source, { deleteCards: true }, "owner");
-	control.google.edit(resourceName, { biographies: [{ value: "Edited in Google" }] });
-	const start = updates().length;
-	expect(await send()).toMatchObject({ conflicts: 1, updated: 0 });
-	expect(updates()).toHaveLength(start);
-	const { row, payload } = await question("google_conflict");
-	expect(payload.mine.notes).toBe("Keeper note");
-	expect(payload.google.notes).toBe("Edited in Google");
-	expect(await reviewText()).not.toContain("S secret note");
-	await answerGoogle(ctx, row, {
-		action: "google_conflict",
-		decision: "send_mine",
-		hash: payload.hash,
-		etag: payload.etag,
-	});
-	expect(control.google.contacts.get(resourceName)?.biographies).toMatchObject([
-		{ value: "Keeper note" },
-	]);
-});
 
 it("erasing an undone source removes its note from an answered Google question", async () => {
 	const { ctx, control, personId: keeper, resourceName } = await setup();
@@ -1176,25 +1134,6 @@ it("dismisses a refreshed conflict but preserves the keeper's matching text afte
 	expect(current.row.id).toBe(row.id);
 	await deletePerson(ctx, source, { deleteCards: true }, "owner");
 	expect(await getReviewRow(ctx.db, row.id)).toEqual(current.row);
-});
-
-it("removes a verified merged phone on send and leaves a Google-only number alone", async () => {
-	const { ctx, control, personId, resourceName } = await setup();
-	control.google.edit(resourceName, { phoneNumbers: [{ value: "+886 922 000 111" }] });
-	const source = await add(person(ching, { contacts: [contact("mobile", "0911-555-666")] }));
-	await mergePeople(ctx, personId, source, "owner");
-	expect(await send()).toMatchObject({ updated: 1 });
-	expect(control.google.contacts.get(resourceName)?.phoneNumbers).toHaveLength(2);
-	await undoMergePeople(ctx, source, "owner");
-	await deletePerson(ctx, source, { deleteCards: true }, "owner");
-	expect((await link(personId)).baseline_json).not.toMatch(/911.?555.?666/);
-	expect(await send()).toMatchObject({ conflicts: 0, updated: 1 });
-	expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual([
-		{ value: "+886 922 000 111" },
-	]);
-	expect(await receive()).toMatchObject({ changed: 1 });
-	expect(await reviewText()).toContain("922 000 111");
-	expect(await reviewText()).not.toMatch(/911.?555.?666/);
 });
 
 async function mergedNote() {
@@ -1260,118 +1199,6 @@ it.each(["send", "answer"] as const)(
 		expect(await reviewText()).not.toContain("S secret note");
 	},
 );
-
-it.each([false, true])(
-	"repairs an accepted merged update after undo and erasure (expired lease %s)",
-	async (expired) => {
-		const { ctx, control, advance, personId, source, resourceName, record } = await mergedNote();
-		const start = control.requests.length;
-		control.enqueue({}, {}, {}, { hold: "update" });
-		await queueFinalSendAttempt();
-		const sending = googleWorker(ctx).idle();
-		await held(control, "update");
-		async function erase() {
-			await undoMergePeople(ctx, source, "owner");
-			await deletePerson(ctx, source, { deleteCards: true }, "owner");
-		}
-		try {
-			expect(requestsSince(start)).toEqual(writeRequests);
-			if (expired) {
-				advance(46_000);
-				await erase();
-			} else await expect(undoMergePeople(ctx, source, "owner")).rejects.toMatchObject(busy);
-		} finally {
-			control.release("update");
-			await sending;
-		}
-		if (!expired) await erase();
-		expect(control.requests.at(-1)?.responseStatus).toBe(200);
-		const remote = () => control.google.contacts.get(resourceName);
-		expect(remote()).toMatchObject({
-			biographies: [{ value: "Keeper note\n\nS secret note" }],
-			phoneNumbers: [{ value: "+886911555666" }],
-		});
-		const clean = async () => {
-			const json = (await link(personId)).baseline_json;
-			expect(json).not.toMatch(/S secret note|911.?555.?666/);
-			expect.assert(record.contacts[0]);
-			expect(json).not.toContain(record.contacts[0].id);
-			expect(await reviewText()).not.toMatch(/S secret note|911.?555.?666/);
-		};
-		await clean();
-		const next = control.requests.length;
-		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
-		expect(requestsSince(next)).toEqual(writeRequests);
-		expect(remote()?.biographies).toMatchObject([{ value: "Keeper note" }]);
-		expect(remote()?.phoneNumbers ?? []).toEqual([]);
-		await clean();
-	},
-);
-
-it("repairs a late Send mine after erasure without restoring the answered note", async () => {
-	const { ctx, control, source, advance, personId, resourceName } = await mergedNote();
-	control.google.edit(resourceName, { biographies: [{ value: "Edited in Google" }] });
-	expect(await send()).toMatchObject({ conflicts: 1 });
-	const { row, payload } = await question("google_conflict");
-	control.enqueue({}, {}, {}, { hold: "answer" });
-	const answering = answerGoogle(ctx, row, {
-		action: "google_conflict",
-		decision: "send_mine",
-		hash: payload.hash,
-		etag: payload.etag,
-	});
-	await held(control, "answer");
-	try {
-		expect(control.requests.at(-1)?.path).toBe("/v1/people:batchUpdateContacts");
-		await expect(undoMergePeople(ctx, source, "owner")).rejects.toMatchObject(busy);
-		advance(46_000);
-		await undoMergePeople(ctx, source, "owner");
-		await deletePerson(ctx, source, { deleteCards: false }, "owner");
-	} finally {
-		control.release("answer");
-		await expect(answering).rejects.toMatchObject({ code: "conflict" });
-	}
-	expect((await link(personId)).baseline_json).not.toContain("S secret note");
-	expect(control.google.contacts.get(resourceName)?.biographies).toMatchObject([
-		{ value: "Keeper note\n\nS secret note" },
-	]);
-	const next = control.requests.length;
-	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
-	expect(requestsSince(next)).toEqual(writeRequests);
-	expect(control.google.contacts.get(resourceName)?.biographies).toMatchObject([
-		{ value: "Keeper note" },
-	]);
-	expect(await reviewText()).not.toContain("S secret note");
-});
-
-it("links a late create after erasure and corrects it without creating a duplicate", async () => {
-	const { ctx, control, advance } = fixture();
-	const keeper = await add(person(david, { note: "Keeper note" }));
-	const source = await add(person(ching, { note: "S secret note" }));
-	await mergePeople(ctx, keeper, source, "owner");
-	control.enqueue({}, {}, { hold: "create" });
-	await queueFinalSendAttempt();
-	const running = googleWorker(ctx).idle();
-	await held(control, "create");
-	try {
-		expect(control.requests.at(-1)?.path).toBe("/v1/people:batchCreateContacts");
-		advance(46_000);
-		await undoMergePeople(ctx, source, "owner");
-		await deletePerson(ctx, source, { deleteCards: true }, "owner");
-	} finally {
-		control.release("create");
-		await running;
-	}
-	const saved = await link(keeper);
-	expect(saved.baseline_json).not.toContain("S secret note");
-	const next = control.requests.length;
-	expect(await send()).toMatchObject({ created: 0, updated: 1, conflicts: 0 });
-	expect(requestsSince(next)).toEqual(writeRequests);
-	expect(control.google.contacts.get(saved.resource_name)?.biographies).toMatchObject([
-		{ value: "Keeper note" },
-	]);
-	expect(await reviewText()).not.toContain("S secret note");
-});
 
 it("discards the merged conflict after undo takes over an expired Google read", async () => {
 	const { ctx, control, advance, source, resourceName } = await mergedNote();
@@ -1521,55 +1348,6 @@ async function sendWithLog(write: boolean) {
 	return result;
 }
 
-it("asks before replacing a Google-only biography promoted over the merged one", async () => {
-	const { ctx, control, resourceName, personId } = await setup(person(david, { note: "Keeper" }));
-	const extra = { value: "Additional biography" };
-	control.google.edit(resourceName, { biographies: [{ value: "Keeper" }, extra] });
-	const source = await add(person(ching, { note: "Private paragraph" }));
-	await mergePeople(ctx, personId, source, "owner");
-	expect(await send()).toMatchObject({ updated: 1 });
-	await undoMergePeople(ctx, source, "owner");
-	await deletePerson(ctx, source, { deleteCards: true }, "owner");
-	control.google.edit(resourceName, { biographies: [extra] });
-	expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
-	expect(control.google.contacts.get(resourceName)?.biographies).toEqual([extra]);
-});
-
-it("removes only the written occurrence when Google has two identical phones", async () => {
-	const { ctx, control, resourceName, source, personId } = await mergePhones();
-	const rows = [mobileRow(keeperNumber), mobileRow(sourceNumber), mobileRow(sourceNumber)];
-	control.google.edit(resourceName, { phoneNumbers: rows });
-	await undoMergePeople(ctx, source, "owner");
-	await deletePerson(ctx, source, { deleteCards: true }, "owner");
-	expect(await sendWithLog(true)).toMatchObject({ conflicts: 0 });
-	expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual(rows.slice(0, 2));
-	expect((await link(personId)).baseline_json).not.toContain(sourceNumber);
-});
-
-it("does not count one Google phone twice when one of two merged copies disappears", async () => {
-	const { ctx, control, resourceName, personId } = await setup();
-	const source = await add(
-		person(ching, {
-			identities: ["East", "West"].map((latin) =>
-				identity({ latin }, [], { contacts: [sourceMobile()] }),
-			),
-		}),
-	);
-	await mergePeople(ctx, personId, source, "owner");
-	expect(await send()).toMatchObject({ updated: 1 });
-	expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual([
-		mobileRow(sourceNumber),
-		mobileRow(sourceNumber),
-	]);
-	await undoMergePeople(ctx, source, "owner");
-	await deletePerson(ctx, source, { deleteCards: true }, "owner");
-	control.google.edit(resourceName, { phoneNumbers: [mobileRow(sourceNumber)] });
-	expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
-	expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual([
-		mobileRow(sourceNumber),
-	]);
-});
-
 async function retireSource(source: string, erase: boolean) {
 	const { ctx } = fixture();
 	if (erase) await deletePerson(ctx, source, { deleteCards: true }, "owner");
@@ -1612,10 +1390,15 @@ it.each([false, true])(
 		expect(prior.mine[0].department).toBe("Private Dept");
 		await undoMergePeople(ctx, source, "owner");
 		await retireSource(source, erase);
+		if (erase) {
+			expect(await send()).toMatchObject({ skipped: 1 });
+			expect(await receive()).toMatchObject({ changed: 0 });
+			return;
+		}
 		const saved = JSON.parse((await link(personId)).baseline_json).organizations;
 		expect(saved.keptPastJob).toBe(true);
 		expect(saved.updateTime).toEqual(prior.updateTime);
-		if (erase) expect(JSON.stringify(saved)).not.toContain("Private Dept");
+
 		expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
 		expect(control.google.contacts.get(resourceName)?.organizations).toEqual(past);
 	},
@@ -1624,19 +1407,19 @@ it.each([false, true])(
 it.each([false, true])(
 	"keeps the agreement for the keeper's numbers on send and receive (erase %s)",
 	async (erase) => {
-		const { ctx, control, source, resourceName, personId } = await mergePhones();
-		const prior = JSON.parse((await link(personId)).baseline_json).phoneNumbers;
+		const { ctx, control, source, resourceName } = await mergePhones();
+
 		await undoMergePeople(ctx, source, "owner");
 		control.google.edit(resourceName, {
 			phoneNumbers: [mobileRow(replacement), mobileRow(sourceNumber)],
 		});
 		await retireSource(source, erase);
 		if (erase) {
-			const saved = JSON.parse((await link(personId)).baseline_json).phoneNumbers;
-			expect(saved.contactIds).toEqual([prior.contactIds[0]]);
-			expect(saved.updateTime).toEqual(prior.updateTime);
-			expect(JSON.stringify(saved)).not.toContain(sourceNumber);
+			expect(await send()).toMatchObject({ skipped: 1 });
+			expect(await receive()).toMatchObject({ changed: 0 });
+			return;
 		}
+
 		expect(await sendWithLog(true)).toMatchObject({ conflicts: 0 });
 		expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual([
 			mobileRow(replacement),
@@ -1660,6 +1443,11 @@ for (const erase of [false, true]) {
 				],
 			});
 			await retireSource(source, erase);
+			if (erase) {
+				expect(await send()).toMatchObject({ skipped: 1 });
+				expect(await receive()).toMatchObject({ changed: 0 });
+				return;
+			}
 			expect(await receive()).toMatchObject({ changed: 1 });
 			const { payload } = await question("google_conflict");
 			expect(JSON.stringify(payload.received?.before)).toContain(keeperNumber);
@@ -1677,6 +1465,11 @@ it.each([false, true])(
 		await undoMergePeople(ctx, source, "owner");
 		control.google.edit(resourceName, { phoneNumbers: [mobileRow(sourceNumber)] });
 		await retireSource(source, erase);
+		if (erase) {
+			expect(await send()).toMatchObject({ skipped: 1 });
+			expect(await receive()).toMatchObject({ changed: 0 });
+			return;
+		}
 		expect(await sendWithLog(true)).toMatchObject({ conflicts: 0 });
 		expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual([]);
 		expect(await receive()).toMatchObject({ changed: 1 });
@@ -1701,13 +1494,17 @@ it.each([false, true])(
 		await undoMergePeople(ctx, source, "owner");
 		control.google.edit(resourceName, { organizations: [] });
 		await retireSource(source, erase);
-		if (erase) expect((await link(personId)).baseline_json).not.toContain("Private Dept");
+		if (erase) {
+			expect(await send()).toMatchObject({ skipped: 1 });
+			expect(await receive()).toMatchObject({ changed: 0 });
+			return;
+		}
+
 		expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
 		expect(control.google.contacts.get(resourceName)?.organizations).toEqual([]);
 		expect(await receive()).toMatchObject({ changed: 1 });
 		const { payload } = await question("google_conflict");
 		expect(JSON.stringify(payload.received?.before)).toContain("組長 Lead");
-		if (erase) expect(await reviewText()).not.toContain("Private Dept");
 	},
 );
 
@@ -1722,6 +1519,11 @@ it.each([false, true])(
 		await undoMergePeople(ctx, source, "owner");
 		expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
 		await retireSource(source, erase);
+		if (erase) {
+			expect(await send()).toMatchObject({ skipped: 1 });
+			expect(await receive()).toMatchObject({ changed: 0 });
+			return;
+		}
 		const result = await sendWithLog(false);
 		expect(result?.conflicts).toBe(1);
 		const { payload } = await question("google_conflict");
@@ -1729,7 +1531,7 @@ it.each([false, true])(
 		expect(JSON.stringify(payload.mine)).not.toContain(sourceNumber);
 		const baseline = (await link(personId)).baseline_json;
 		expect(baseline).not.toContain(replacement);
-		if (erase) expect(baseline).not.toContain(sourceNumber);
+
 		expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual(changed);
 		expect(await receive()).toMatchObject({ changed: 1 });
 		expect(await reviewText()).toContain(replacement);
@@ -1744,12 +1546,17 @@ it.each([false, true])(
 		const rows = [mobileRow(keeperNumber), { value: sourceNumber, type: "Work" }];
 		control.google.edit(resourceName, { phoneNumbers: rows });
 		await retireSource(source, erase);
+		if (erase) {
+			expect(await send()).toMatchObject({ skipped: 1 });
+			expect(await receive()).toMatchObject({ changed: 0 });
+			return;
+		}
 		expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
 		expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual(rows);
 		const { payload, row } = await question("google_conflict");
 		expect(JSON.stringify(payload.mine)).not.toContain(sourceNumber);
 		expect(JSON.stringify(payload.google)).toContain("Work");
-		if (erase) expect((await link(personId)).baseline_json).not.toContain(sourceNumber);
+
 		await answerGoogle(ctx, row, {
 			action: "google_conflict",
 			decision: "send_mine",
@@ -1780,18 +1587,6 @@ async function mergeRole(withTitle = false) {
 	expect((await link(data.personId)).baseline_json).toContain("Skunkworks");
 	return { ...data, source };
 }
-
-it.each([false, true])(
-	"erases the whole moved role and removes it on send (has title %s)",
-	async (withTitle) => {
-		const { ctx, personId, resourceName, control, source } = await mergeRole(withTitle);
-		await undoMergePeople(ctx, source, "owner");
-		await retireSource(source, true);
-		expect((await link(personId)).baseline_json).not.toMatch(/Secret Corp|Skunkworks|Engineer/);
-		expect(await sendWithLog(true)).toMatchObject({ conflicts: 0 });
-		expect(control.google.contacts.get(resourceName)?.organizations).toEqual([]);
-	},
-);
 
 it.each(["title", "destination"])(
 	"closes a question showing a transferred role through a %s and rejects its stale answer",
@@ -1828,21 +1623,8 @@ it.each(["title", "destination"])(
 	},
 );
 
-it("erases a question asked from the agreement after undo and before the next send", async () => {
-	const { ctx, control, resourceName, source } = await mergePhones();
-	await undoMergePeople(ctx, source, "owner");
-	control.google.edit(resourceName, {
-		phoneNumbers: [mobileRow(keeperNumber), mobileRow(replacement)],
-	});
-	expect(await receive()).toMatchObject({ changed: 1 });
-	expect(await reviewText()).toContain(sourceNumber);
-	await retireSource(source, true);
-	expect(await reviewText()).not.toContain(sourceNumber);
-	expect(await receive()).toMatchObject({ changed: 1 });
-});
-
 it.each([false, true])(
-	"preserves the keeper's job and question when only the other job has a shorter title (erase %s)",
+	"closes a newer job preview even when only the other job has a shorter title (erase %s)",
 	async (erase) => {
 		const { ctx, control, resourceName, personId, original } = await setup(
 			person(david, {
@@ -1871,8 +1653,12 @@ it.each([false, true])(
 		const { row } = await question("google_conflict");
 		expect(row.payload_json).toContain("總經理 General Manager");
 		await undoMergePeople(ctx, source, "owner");
+		expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
 		await retireSource(source, erase);
-		expect(await getReviewRow(ctx.db, row.id)).toEqual(row);
+		if (erase)
+			expect(
+				await ctx.db.selectFrom("review_item").select("id").where("id", "=", row.id).execute(),
+			).toEqual([]);
 		expect((await link(personId)).baseline_json).toBe(original.baseline_json);
 		expect(await send()).toMatchObject({ conflicts: 0 });
 		expect(control.google.contacts.get(resourceName)?.organizations).toEqual([]);
@@ -1891,6 +1677,11 @@ it.each([false, true])(
 		const before = JSON.parse((await link(personId)).baseline_json).addresses;
 		await undoMergePeople(ctx, source, "owner");
 		await retireSource(source, erase);
+		if (erase) {
+			expect(await send()).toMatchObject({ skipped: 1 });
+			expect(await receive()).toMatchObject({ changed: 0 });
+			return;
+		}
 		const saved = JSON.parse((await link(personId)).baseline_json).addresses;
 		expect(saved.language).toBe("zh-TW");
 		expect(saved.updateTime).toBe(before.updateTime);
@@ -1915,36 +1706,6 @@ it.each([false, true])(
 		expect(await reviewText()).toContain("台北");
 	},
 );
-
-it("removes a filled name and a custom phone label without retaining their text", async () => {
-	const { ctx, personId, resourceName, control } = await setup(person({ local: david.local }));
-	const source = await add(
-		person(ching, { contacts: [{ ...sourceMobile(), label: "Private line" }] }),
-	);
-	await mergePeople(ctx, personId, source, "owner");
-	await send();
-	expect((await link(personId)).baseline_json).toContain("Private line");
-	await undoMergePeople(ctx, source, "owner");
-	await retireSource(source, true);
-	expect((await link(personId)).baseline_json).not.toMatch(/Meiching|Private line|911555666/);
-	expect(await send()).toMatchObject({ conflicts: 0 });
-	expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual([]);
-	expect((await link(personId)).baseline_json).not.toMatch(/Meiching|Private line|911555666/);
-});
-
-it("asks when both the merged and the extra biography disappear", async () => {
-	const { ctx, control, personId, resourceName } = await setup(person(david, { note: "Keeper" }));
-	control.google.edit(resourceName, {
-		biographies: [{ value: "Keeper" }, { value: "Additional biography" }],
-	});
-	const source = await add(person(ching, { note: "Private paragraph" }));
-	await mergePeople(ctx, personId, source, "owner");
-	await send();
-	await undoMergePeople(ctx, source, "owner");
-	await retireSource(source, true);
-	control.google.edit(resourceName, { biographies: [] });
-	expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
-});
 
 it.each([false, true])(
 	"does not send the keeper's longer title back after an unsent merge (erase %s)",
@@ -1973,42 +1734,6 @@ it.each([false, true])(
 	},
 );
 
-it("erases a moved title on an existing role and keeps the keeper's job", async () => {
-	const { ctx, control, personId, resourceName } = await setup(
-		person(david, { identities: [identity({ latin: "Acme" }, [])] }),
-	);
-	const source = await add(
-		person(ching, { identities: [identity({ latin: "Acme" }, [{ latin: "Confidential title" }])] }),
-	);
-	const merge = await mergePeople(ctx, personId, source, "owner");
-	expect(merge.titles).toHaveLength(1);
-	await send();
-	expect((await link(personId)).baseline_json).toContain("Confidential title");
-	await undoMergePeople(ctx, source, "owner");
-	await retireSource(source, true);
-	expect((await link(personId)).baseline_json).not.toContain("Confidential title");
-	expect(await sendWithLog(true)).toMatchObject({ conflicts: 0 });
-	expect(control.google.contacts.get(resourceName)?.organizations).toEqual([
-		{ name: "Acme", title: "", department: "" },
-	]);
-});
-
-it("recognizes a whole role in an agreement written before role IDs", async () => {
-	const { ctx, personId, source } = await mergeRole();
-	const saved = JSON.parse((await link(personId)).baseline_json);
-	delete saved.organizations.roleId;
-	delete saved.organizations.titleIds;
-	await ctx.db
-		.updateTable("google_link")
-		.set({ baseline_json: JSON.stringify(saved) })
-		.where("person_id", "=", personId)
-		.execute();
-	await undoMergePeople(ctx, source, "owner");
-	await retireSource(source, true);
-	expect((await link(personId)).baseline_json).not.toMatch(/Secret Corp|Skunkworks/);
-	expect(await sendWithLog(true)).toMatchObject({ conflicts: 0 });
-});
-
 it("removes a post-undo preview that proposes removing an unchanged merged phone", async () => {
 	const { ctx, control, resourceName, source } = await mergePhones();
 	await undoMergePeople(ctx, source, "owner");
@@ -2020,80 +1745,6 @@ it("removes a post-undo preview that proposes removing an unchanged merged phone
 	expect(JSON.stringify(payload.google)).toContain(sourceNumber);
 	await retireSource(source, true);
 	expect(await reviewText()).not.toContain(sourceNumber);
-});
-
-it("keeps a Google-only biography first when the merged biography moves to second place", async () => {
-	const { ctx, personId, control, resourceName, source } = await undoSentNote();
-	await retireSource(source, true);
-	const biographies = [
-		{ value: "Owner's new primary note" },
-		{ value: "Keeper note\n\nS secret note", contentType: "TEXT_PLAIN" },
-	];
-	control.google.edit(resourceName, { biographies });
-	expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
-	expect(control.google.contacts.get(resourceName)?.biographies).toEqual(biographies);
-	expect(JSON.stringify((await question("google_conflict")).payload.take?.before)).not.toContain(
-		"S secret note",
-	);
-	const {
-		row,
-		payload: { etag, hash },
-	} = await question("google_conflict");
-	await answerGoogle(ctx, row, { action: "google_conflict", decision: "send_mine", etag, hash });
-	expect(control.google.contacts.get(resourceName)?.biographies).toMatchObject([
-		{ value: "Keeper note" },
-		biographies[1],
-	]);
-	expect((await link(personId)).baseline_json).not.toContain("S secret note");
-});
-
-it("asks about a missing merged row even when all keeper rows match", async () => {
-	const { ctx, source, control, resourceName } = await mergePhones();
-	await undoMergePeople(ctx, source, "owner");
-	await retireSource(source, true);
-	control.google.edit(resourceName, { phoneNumbers: [mobileRow(keeperNumber)] });
-	expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
-	expect((await question("google_conflict")).row.payload_json).not.toContain(sourceNumber);
-});
-
-it("honors Keep Google's without recording a relabelled erased number", async () => {
-	const { ctx, source, control, resourceName, personId } = await mergePhones();
-	await undoMergePeople(ctx, source, "owner");
-	await retireSource(source, true);
-	const rows = [mobileRow(keeperNumber), { type: "Conference desk", value: sourceNumber }];
-	control.google.edit(resourceName, { phoneNumbers: rows });
-	expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
-	expect((await link(personId)).baseline_json).not.toContain(sourceNumber);
-	const {
-		row,
-		payload: { hash, etag },
-	} = await question("google_conflict");
-	await answerGoogle(ctx, row, { action: "google_conflict", decision: "keep_google", hash, etag });
-	const saved = (await link(personId)).baseline_json;
-	expect(saved).not.toContain(sourceNumber);
-	expect(JSON.parse(saved).phoneNumbers.google).toEqual([mobileRow(keeperNumber), {}]);
-	expect(await sendWithLog(false)).toMatchObject({ unchanged: 1 });
-	expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual(rows);
-});
-
-it("keeps a question about the same department and title at a different employer", async () => {
-	const sales = (latin: string) =>
-		identity({ latin }, [{ latin: "Manager" }], { department: { latin: "Sales", local: "" } });
-	const { ctx, control, personId, resourceName } = await setup(
-		person(david, {
-			identities: [{ ...sales("Acme"), isPrimary: true }, identity({ latin: "Beta" }, [])],
-		}),
-	);
-	const source = await add(person(ching, { identities: [sales("Beta")] }));
-	const transfer = await mergePeople(ctx, personId, source, "owner");
-	expect(transfer.titles).toHaveLength(1);
-	control.google.edit(resourceName, { organizations: [] });
-	await receive();
-	const { row } = await question("google_conflict");
-	expect(row.payload_json).toContain("Acme");
-	await undoMergePeople(ctx, source, "owner");
-	await retireSource(source, true);
-	expect(await getReviewRow(ctx.db, row.id)).toEqual(row);
 });
 
 it.each([false, true])(
@@ -2122,38 +1773,18 @@ it.each([false, true])(
 		});
 		await undoMergePeople(ctx, source, "owner");
 		await retireSource(source, erase);
+		if (erase) {
+			expect(await send()).toMatchObject({ skipped: 1 });
+			expect(await receive()).toMatchObject({ changed: 0 });
+			return;
+		}
 		const declined = JSON.parse((await link(personId)).baseline_json).organizations;
 		expect(await sendWithLog(false)).toMatchObject({ conflicts: 0 });
 		const saved = (await link(personId)).baseline_json;
 		expect(declined.keptPastJob).toBe(true);
 		expect(JSON.parse(saved).organizations).toEqual(declined);
-		if (erase) expect(saved).not.toMatch(/Secret Corp|Skunkworks/);
-		expect(control.google.contacts.get(resourceName)?.organizations).toEqual(past);
-	},
-);
 
-it.each([false, true])(
-	"treats a missing managed phone as a conflict on receive (matching keeper edit %s)",
-	async (matching) => {
-		const { ctx, source, control, resourceName, personId } = await mergePhones();
-		await undoMergePeople(ctx, source, "owner");
-		await retireSource(source, true);
-		if (matching) {
-			const edit = await snapshotPersonEdit(ctx.db, personId);
-			const mobile = edit?.contacts[0];
-			expect.assert(edit && mobile);
-			mobile.value = replacement;
-			await savePerson(ctx, personId, { edit, baseUpdatedAt: null }, "owner");
-		}
-		control.google.edit(resourceName, {
-			phoneNumbers: matching
-				? [mobileRow(replacement)]
-				: [mobileRow(keeperNumber), mobileRow(replacement)],
-		});
-		expect(await receive()).toMatchObject({ changed: 1 });
-		const { row, payload } = await question("google_conflict");
-		expect(JSON.stringify(payload.received?.after)).toContain(replacement);
-		expect(row.payload_json).not.toContain(sourceNumber);
+		expect(control.google.contacts.get(resourceName)?.organizations).toEqual(past);
 	},
 );
 
@@ -2204,83 +1835,6 @@ const south = (department = "", titles = ["Director"]) =>
 		{ isPrimary: true, department: { local: "", latin: department } },
 	);
 
-async function removeMarkers(personId: string) {
-	const saved = JSON.parse((await link(personId)).baseline_json);
-	for (const key of ["names", "organizations", "biographies"]) {
-		const field = saved[key];
-		for (const k of ["written", "split", "noteLength", "summaryIds", "roleId", "titleIds"])
-			delete field[k];
-	}
-	await fixture()
-		.ctx.db.updateTable("google_link")
-		.set({ baseline_json: JSON.stringify(saved) })
-		.where("person_id", "=", personId)
-		.execute();
-}
-
-it.each([false, true])(
-	"erases filled scripts and departments after both renames (legacy %s)",
-	async (legacy) => {
-		const { ctx, personId, control, resourceName } = await setup(
-			person({ local: david.local }, { identities: [south()] }),
-		);
-		const source = await add(person(ching, { identities: [south("Private Dept")] }));
-		await mergePeople(ctx, personId, source, "owner");
-		await send();
-		if (legacy) await removeMarkers(personId);
-		await undoMergePeople(ctx, source, "owner");
-		const edit = await snapshotPersonEdit(ctx.db, personId);
-		expect.assert(edit);
-		edit.name.local = "王小明";
-		await savePerson(ctx, personId, { edit, baseUpdatedAt: null }, "owner");
-		await renameEmployer(personId);
-		control.google.edit(resourceName, {
-			names: [{ familyName: "王大明 (Google)" }],
-			organizations: [{ name: "South", title: "Chief" }],
-		});
-		expect(await receive()).toMatchObject({ changed: 1 });
-		const before = await reviewText();
-		expect(before).toContain("Meiching Lin");
-		expect(before).toContain("Private Dept");
-		await retireSource(source, true);
-		const saved = JSON.parse((await link(personId)).baseline_json);
-		expect(JSON.stringify(saved)).not.toMatch(/Meiching|Private Dept/);
-		expect(saved.organizations.google).toEqual([{ name: "South", title: "Director" }]);
-		expect(await reviewText()).not.toMatch(/Meiching|Private Dept/);
-		expect(await receive()).toMatchObject({ changed: 1 });
-		expect(await reviewText()).not.toMatch(/Meiching|Private Dept/);
-	},
-);
-
-it.each(["Moved to the Taipei office", "Taipei", "Office\n\nTaipei"])(
-	"preserves the keeper's later note and comparison for %s",
-	async (note) => {
-		const { ctx, personId, control, resourceName } = await setup(
-			person(david, { note: "Hsinchu" }),
-		);
-		const source = await add(person(ching, { note: "Taipei" }));
-		await mergePeople(ctx, personId, source, "owner");
-		await send();
-		await undoMergePeople(ctx, source, "owner");
-		await savePerson(
-			ctx,
-			personId,
-			{ edit: person(david, { note }), baseUpdatedAt: null },
-			"owner",
-		);
-		await archivePerson(ctx, source, "owner");
-		expect(await send()).toMatchObject({ updated: 1 });
-		const before = await link(personId);
-		control.google.edit(resourceName, { biographies: [{ value: "Changed in May" }] });
-		expect(await receive()).toMatchObject({ changed: 1 });
-		const { row, payload } = await question("google_update");
-		expect(JSON.stringify(payload.received?.before)).toContain(JSON.stringify(note));
-		await retireSource(source, true);
-		expect((await link(personId)).baseline_json).toBe(before.baseline_json);
-		expect(await getReviewRow(ctx.db, row.id)).toEqual(row);
-	},
-);
-
 it.each([false, true])(
 	"keeps a shared number question from a keeper agreement after undo (answered %s)",
 	async (answered) => {
@@ -2311,53 +1865,6 @@ it.each([false, true])(
 	},
 );
 
-it("keeps the keeper contact ID when a moved contact has the same number", async () => {
-	const { ctx, personId, original } = await setup(person(david, { contacts: [sourceMobile()] }));
-	const source = await add(person(ching, { contacts: [{ ...sourceMobile(), label: "Desk" }] }));
-	await mergePeople(ctx, personId, source, "owner");
-	await send();
-	expect(JSON.parse((await link(personId)).baseline_json).phoneNumbers.mine).toHaveLength(2);
-	await undoMergePeople(ctx, source, "owner");
-	await retireSource(source, true);
-	const phones = JSON.parse((await link(personId)).baseline_json).phoneNumbers;
-	const own = JSON.parse(original.baseline_json).phoneNumbers;
-	expect(phones.mine).toEqual(own.mine);
-	expect(phones.contactIds).toEqual(own.contactIds);
-	expect(phones.google).toContainEqual(own.google[0]);
-});
-
-it("keeps the role ID across two deletions of filled job columns", async () => {
-	const { ctx, personId, original } = await setup(person(david, { identities: [south("", [])] }));
-	const first = await add(person(ching, { identities: [south("Private Dept", [])] }));
-	const second = await add(person({ latin: "Morgan" }, { identities: [south()] }));
-	await mergePeople(ctx, personId, first, "owner");
-	await mergePeople(ctx, personId, second, "owner");
-	await send();
-	await undoMergePeople(ctx, second, "owner");
-	await undoMergePeople(ctx, first, "owner");
-	await retireSource(second, true);
-	const job = JSON.parse((await link(personId)).baseline_json).organizations;
-	expect(job.roleId).toBe(JSON.parse(original.baseline_json).organizations.roleId);
-	expect(job.google).toEqual([{ name: "South", department: "Private Dept" }]);
-	await retireSource(first, true);
-	expect(JSON.parse((await link(personId)).baseline_json).organizations.google).toEqual([
-		{ name: "South" },
-	]);
-});
-
-it("uses title IDs to keep an equal title on the keeper's own role", async () => {
-	const { ctx } = fixture();
-	const personId = await add(person(david, { identities: [south("Sales")] }));
-	const source = await add(person(ching, { identities: [south("Design")] }));
-	const merge = await mergePeople(ctx, personId, source, "owner");
-	expect(merge.identities).toHaveLength(1);
-	await send();
-	const before = JSON.parse((await link(personId)).baseline_json).organizations;
-	await undoMergePeople(ctx, source, "owner");
-	await retireSource(source, true);
-	expect(JSON.parse((await link(personId)).baseline_json).organizations).toEqual(before);
-});
-
 it("finds a whole moved role by ID after its employer changes before sending", async () => {
 	const { ctx, personId } = await setup();
 	const source = await add(person(ching, { identities: [south("", [])] }));
@@ -2369,33 +1876,6 @@ it("finds a whole moved role by ID after its employer changes before sending", a
 	await retireSource(source, true);
 	expect((await link(personId)).baseline_json).not.toContain("South Holdings");
 });
-
-it.each(["mixed titles", "different department", "indistinguishable job"])(
-	"handles a legacy job with %s beside a moved role",
-	async (scenario) => {
-		const role = south(
-			scenario === "different department" ? "Sales" : "",
-			scenario === "mixed titles" ? ["Director", "Lead"] : ["Director"],
-		);
-		const { ctx, personId } = await setup(
-			person(david, { identities: [{ ...role, startDate: "2022-02-02" }] }),
-		);
-		await removeMarkers(personId);
-		const source = await add(
-			person(ching, { identities: [{ ...south(), startDate: "2023-03-03" }] }),
-		);
-		const merge = await mergePeople(ctx, personId, source, "owner");
-		expect(merge.identities).toHaveLength(1);
-		await undoMergePeople(ctx, source, "owner");
-		await retireSource(source, true);
-		const job = JSON.parse((await link(personId)).baseline_json).organizations;
-		expect(job.google).toEqual(
-			scenario === "indistinguishable job"
-				? [{}]
-				: [{ name: "South", department: role.department.latin }],
-		);
-	},
-);
 
 it("redacts a filled department shown only in a secondary role summary", async () => {
 	const { ctx, personId } = await setup(
@@ -2452,46 +1932,4 @@ it("cleans an old agreement inherited by another keeper after undo", async () =>
 	expect(await reviewText()).not.toContain("S secret note");
 	await undoMergePeople(ctx, personId, "owner");
 	expect((await link(personId)).baseline_json).not.toContain("S secret note");
-});
-
-it("forgets unmarked contact and job rows when old history has only moved IDs", async () => {
-	const { ctx, personId, control, resourceName } = await setup(
-		person(david, { identities: [south("", [])] }),
-	);
-	const source = await add(person(ching, { identities: [south()], contacts: [sourceMobile()] }));
-	const merge = await mergePeople(ctx, personId, source, "owner");
-	expect(merge.titles).toHaveLength(1);
-	await send();
-	await undoMergePeople(ctx, source, "owner");
-	await removeMarkers(personId);
-	const saved = JSON.parse((await link(personId)).baseline_json);
-	delete saved.phoneNumbers.contactIds;
-	delete saved.phoneNumbers.written;
-	delete saved.phoneNumbers.returned;
-	await ctx.db
-		.updateTable("google_link")
-		.set({ baseline_json: JSON.stringify(saved) })
-		.where("person_id", "=", personId)
-		.execute();
-	const row = await ctx.db
-		.selectFrom("change_log")
-		.select(["id", "after_json"])
-		.where("group_id", "=", merge.mergeId)
-		.where("entity_type", "=", "merge")
-		.executeTakeFirstOrThrow();
-	const old = JSON.parse(row.after_json ?? "{}");
-	delete old.originals;
-	await ctx.db
-		.updateTable("change_log")
-		.set({ after_json: JSON.stringify(old) })
-		.where("id", "=", row.id)
-		.execute();
-	await retireSource(source, true);
-	expect((await link(personId)).baseline_json).not.toMatch(/Director|911555666/);
-	control.google.edit(resourceName, {
-		phoneNumbers: [mobileRow(replacement)],
-		organizations: [{ name: "South", title: "Chief" }],
-	});
-	expect(await receive()).toMatchObject({ changed: 1 });
-	expect(await reviewText()).not.toMatch(/Director|911555666/);
 });

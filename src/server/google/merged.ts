@@ -6,7 +6,7 @@ import { type ReviewPayloads, reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
-import { chunk, groupBy, inChunks, likeEscaped, writeTransaction } from "../db/util.ts";
+import { groupBy, inChunks, likeEscaped, writeTransaction } from "../db/util.ts";
 import { recordChange } from "../domain/changelog.ts";
 import {
 	checkGoogleDelete,
@@ -19,7 +19,6 @@ import {
 import { closeReviewRow, currentReview, reviewPayload, updateReviewRow } from "../domain/review.ts";
 import { readSetting } from "../domain/settings.ts";
 import { questionGroup } from "./contributors.ts";
-import { linkErasure } from "./erasure.ts";
 import { fieldNames } from "./fields.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease } from "./lease.ts";
@@ -31,6 +30,7 @@ import {
 } from "./links.ts";
 import { mergedReviewData, readAgreement, readBaseline } from "./mapping.ts";
 import { peopleApi, type Remote } from "./people.ts";
+import { deriveReplacements, paused } from "./reset.ts";
 import type { UpdateWrites } from "./update-writes.ts";
 
 export interface MergedLink {
@@ -54,14 +54,16 @@ export async function mergedLinks(db: Queryable) {
 			"person.name_local",
 			"person.name_latin",
 			"person.nickname",
+			"baseline_json",
+			"deleted_in_google",
 			"resource_name",
 		])
 		.where("person.status", "=", "merged")
 		.where("keep_after_merge", "=", 0)
-		.where("deleted_in_google", "=", 0)
 		.execute();
 	const links: MergedLink[] = [];
 	for (const row of rows) {
+		if (paused(row)) continue;
 		const keptId =
 			row.parentStatus === "merged" ? await currentPersonId(db, row.parentId) : row.parentId;
 		links.push({
@@ -79,14 +81,14 @@ async function stillMerged(db: Queryable, { keptId, mergedId, linkedResourceName
 		.selectFrom("google_link as extra")
 		.innerJoin("google_link as kept", (join) => join.on("kept.person_id", "=", keptId))
 		.innerJoin("person", "person.id", "kept.person_id")
-		.select("kept.resource_name")
+		.select(["kept.resource_name", "extra.baseline_json", "extra.deleted_in_google"])
 		.where("person.status", "=", "active")
 		.where("extra.person_id", "=", mergedId)
 		.where("extra.resource_name", "=", linkedResourceName)
 		.where("extra.keep_after_merge", "=", 0)
-		.where("extra.deleted_in_google", "=", 0)
 		.executeTakeFirst();
 	return pair &&
+		!paused(pair) &&
 		pair.resource_name !== linkedResourceName &&
 		(await currentPersonId(db, mergedId)) === keptId
 		? pair.resource_name
@@ -96,7 +98,7 @@ async function stillMerged(db: Queryable, { keptId, mergedId, linkedResourceName
 // This extra link stopped syncing when its person merged. Only its local
 // snapshots establish ownership. The combined contact and Google's copy
 // can both include values that never belonged to this person.
-function extraHistory(json?: string) {
+export function extraHistory(json?: string) {
 	const saved = readBaseline(json);
 	if (!saved.erased) return {};
 	const local = Object.fromEntries(
@@ -143,7 +145,6 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 				"google_link.person_id",
 				"google_link.resource_name",
 				"google_link.keep_after_merge",
-				"google_link.baseline_json",
 				"question.payload_json",
 			])
 			.execute();
@@ -172,7 +173,6 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 					resource_name: extra.resource_name,
 					keptId: target.person_id,
 					payload_json: extra.payload_json,
-					...extraHistory(extra.baseline_json ?? undefined),
 				},
 			];
 		});
@@ -181,7 +181,7 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 }
 
 export function reviewMergedLinks(
-	masterKey: Buffer,
+	_masterKey: Buffer,
 	batch: UpdateWrites,
 	links: MergedLink[],
 	state: Awaited<ReturnType<typeof readMergedState>>,
@@ -210,13 +210,7 @@ export function reviewMergedLinks(
 			personId: keptId,
 			subjectKey,
 			payload: {
-				...mergedReviewData(
-					keptId,
-					moved,
-					remote,
-					groups,
-					linkErasure(masterKey, pair, pair.local),
-				),
+				...mergedReviewData(keptId, moved, remote, groups, undefined),
 				deferred: open
 					? reviewPayload({ kind: "google_merged", payload_json: open }, "google_merged").deferred
 					: false,
@@ -351,6 +345,8 @@ async function verifyPending(
 export async function prepareMergedLinks(ctx: AppContext, signal: AbortSignal) {
 	const now = ctx.now();
 	const changed = await writeTransaction(ctx.db, async (tx) => {
+		await currentGoogleLease()?.verify(tx);
+		const derived = await deriveReplacements(tx, now.toISOString());
 		const expired = await tx
 			.selectFrom("auth_secret")
 			.select("key")
@@ -367,30 +363,27 @@ export async function prepareMergedLinks(ctx: AppContext, signal: AbortSignal) {
 					expired.map((r) => r.key),
 				)
 				.execute();
-		const stopped = await tx
-			.selectFrom("google_link")
-			.select("person_id")
-			.where("deleted_in_google", "=", 1)
+		const extras = await tx
+			.selectFrom("review_item")
+			.innerJoin("google_link", (join) =>
+				join.on(
+					"review_item.subject_key",
+					"=",
+					sql<string>`${reviewSubject.googleMerged("")} || google_link.person_id`,
+				),
+			)
+			.selectAll("review_item")
+			.select(["deleted_in_google", "baseline_json"])
+			.where("review_item.status", "=", "open")
+			.where("kind", "=", "google_merged")
 			.execute();
 		let dismissed = 0;
-		for (const part of chunk(stopped)) {
-			const rows = await tx
-				.selectFrom("review_item")
-				.selectAll()
-				.where("status", "=", "open")
-				.where("kind", "=", "google_merged")
-				.where(
-					"subject_key",
-					"in",
-					part.map((link) => reviewSubject.googleMerged(link.person_id)),
-				)
-				.execute();
-			for (const row of rows) {
-				await closeReviewRow(tx, now.toISOString(), row, "dismissed", { reason: "stopped" });
-				dismissed++;
-			}
+		for (const row of extras) {
+			if (!paused(row)) continue;
+			await closeReviewRow(tx, now.toISOString(), row, "dismissed", { reason: "stopped" });
+			dismissed++;
 		}
-		return dismissed > 0;
+		return derived || dismissed > 0;
 	});
 	if (changed) ctx.events.publish({ type: "review" });
 	await verifyPending(ctx, peopleApi(ctx, signal));
@@ -431,11 +424,17 @@ async function recordDeletion(db: Queryable, at: string, operation: Deletion) {
 	const lease = currentGoogleLease();
 	const reconcile = current && (!lease || (await lease.owns(db)));
 	if (current) {
-		await db
-			.deleteFrom("google_link")
+		const targets = await db
+			.selectFrom("google_link")
+			.select(["resource_name", "deleted_in_google"])
 			.where("resource_name", "in", [linkedResourceName, name])
-			.where("deleted_in_google", "=", 0)
 			.execute();
+		for (const link of targets)
+			if (!link.deleted_in_google)
+				await db
+					.deleteFrom("google_link")
+					.where("resource_name", "=", link.resource_name)
+					.execute();
 	}
 	if (reconcile) {
 		const row = await db
@@ -566,14 +565,6 @@ async function saveMergedAnswer(review: MergeReview, state: MergedContactState) 
 		remote &&
 		!protectedContact &&
 		(refresh || (decision === "later" && remote.resourceName !== extra));
-	const prior = refreshLink
-		? await ctx.db
-				.selectFrom("google_link")
-				.select("baseline_json")
-				.where("person_id", "=", link.mergedId)
-				.executeTakeFirst()
-		: undefined;
-	const history = extraHistory(prior?.baseline_json);
 	const replacement =
 		remote && refreshLink
 			? mergedReviewData(
@@ -581,7 +572,7 @@ async function saveMergedAnswer(review: MergeReview, state: MergedContactState) 
 					{ ...link, linkedResourceName: remote.resourceName },
 					remote,
 					await api.labels(),
-					linkErasure(ctx.masterKey, history, history.local),
+					undefined,
 				)
 			: payload;
 	const same = await writeTransaction(ctx.db, async (tx) => {

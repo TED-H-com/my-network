@@ -17,6 +17,7 @@ import { currentGoogleLease, googleBusy } from "./lease.ts";
 import {
 	askGoogle,
 	linkedResourceNames,
+	moveGoogleLink,
 	moveReservations,
 	readLinkedCopies,
 	reconcileGoogleLinks,
@@ -25,6 +26,7 @@ import {
 import { googlePerson } from "./mapping.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, type Connection, connectionParams, peopleApi, type Remote } from "./people.ts";
+import { deriveReplacements, isReset, paused } from "./reset.ts";
 import { askDeleted, emptyResult, sendFailure, writeRun } from "./sync.ts";
 import { malformed } from "./transport.ts";
 
@@ -94,15 +96,16 @@ export async function checkMissing(
 	const listed = new Map(
 		entries.flatMap((entry) => entry.names.map((name) => [name, entry] as const)),
 	);
-	const links = await (allLinks
-		? ctx.db.selectFrom("google_link").select("resource_name")
-		: ctx.db
-				.selectFrom("google_link")
-				.innerJoin("person", "person.id", "person_id")
-				.select("resource_name")
-				.where("person.status", "in", ["active", "merged"])
-				.where("deleted_in_google", "=", 0)
-	).execute();
+	const links = allLinks
+		? await ctx.db.selectFrom("google_link").select("resource_name").execute()
+		: (
+				await ctx.db
+					.selectFrom("google_link")
+					.innerJoin("person", "person.id", "person_id")
+					.select(["resource_name", "person.status", "baseline_json"])
+					.where("deleted_in_google", "=", 0)
+					.execute()
+			).filter((link) => link.status !== "archived" || isReset(link.baseline_json));
 	const missing = links.map((link) => link.resource_name).filter((name) => !listed.has(name));
 	await checkReservations(ctx, api, cancelled, { listed, missing, entries });
 }
@@ -188,11 +191,22 @@ async function processCopies(
 			for (const name of names)
 				if (name !== remote.resourceName) redirects.set(name, remote.resourceName);
 		const matches = names.filter((name) => linked.has(name));
+		const sole = matches.length === 1 && matches[0] && linked.get(matches[0]);
+		if (
+			remote &&
+			sole &&
+			!sole.deleted_in_google &&
+			isReset(sole.baseline_json) &&
+			!linked.has(remote.resourceName)
+		) {
+			const moved = await moveGoogleLink(tx, result.at, sole.resource_name, remote.resourceName);
+			if (moved) await deriveReplacements(tx, result.at, [moved]);
+		}
 		if (result.unlinked !== undefined && remote && !names.some((name) => reserved?.has(name)))
 			result.unlinked++;
 		for (const name of matches) {
 			const link = linked.get(name);
-			if (!link || link.deleted_in_google || link.status !== "active") continue;
+			if (!link || paused(link) || link.status !== "active") continue;
 			if (remote) copies.set(name, remote);
 			else deleted.add(name);
 		}
@@ -291,6 +305,10 @@ export async function runReceive(ctx: AppContext, run: JobRun, attempt: ReceiveA
 	const account = await googleAccount(ctx.db);
 	attempt.linkEmail = account.run.linkEmail;
 	const linkEmail = requireGoogleAccount(account);
+	await writeTransaction(ctx.db, async (tx) => {
+		await currentGoogleLease()?.verify(tx);
+		await deriveReplacements(tx, ctx.now().toISOString());
+	});
 	const api = peopleApi(ctx, run.signal);
 	const cancelled = async () => {
 		run.signal.throwIfAborted();

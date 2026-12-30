@@ -20,6 +20,12 @@ import { dataOption, type Installation, out, withRuntime } from "../common.ts";
 
 type Options = Installation & { json?: boolean };
 
+const sendAgainMessages = {
+	resume: "Sending resumed. The next send will compare changes with the existing Google contact.",
+	create: "The next send will create a new Google contact.",
+	ask: "Sending resumed. Review asks whether to replace the Google contact with the details here or to stop syncing. Nothing is sent until you answer.",
+};
+
 function receiveSummary(result: GoogleReceive, zone: string) {
 	out(`Changed: ${result.changed}  Deleted: ${result.deleted}  Failed: ${result.failed}`);
 	for (const note of receiveNotes(result, zone)) out(note);
@@ -72,11 +78,7 @@ export function googleCommands(program: Command) {
 				checkStoppedPerson(personId);
 				const result = await sendAgainGoogle(ctx, { personId });
 				if (options.json) return out(JSON.stringify(result));
-				out(
-					result.outcome === "resume"
-						? "Sending resumed. The next send will compare changes with the existing Google contact."
-						: "The next send will create a new Google contact.",
-				);
+				out(sendAgainMessages[result.outcome]);
 			}),
 		);
 	for (const direction of ["send", "receive"] as const) {

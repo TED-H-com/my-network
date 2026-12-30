@@ -8,6 +8,7 @@ import { closeReviewItems, openReviewItem, reviewPayload } from "../domain/revie
 import { questionGroup } from "./contributors.ts";
 import { readBaseline } from "./mapping.ts";
 import { batchSize, type peopleApi, type Remote } from "./people.ts";
+import { paused } from "./reset.ts";
 
 type Link = Pick<GoogleLinkTable, "person_id" | "resource_name">;
 type Other = NonNullable<ReviewPayloads["google_deleted"]["mergedWith"]>;
@@ -188,16 +189,16 @@ export async function readLinkedContacts(
 		if (protectMerged || !requested.has(remote.resourceName)) targets.add(remote.resourceName);
 	}
 	if (targets.size) {
-		let query = db
+		const query = db
 			.selectFrom("google_link")
 			.innerJoin("person", "person.id", "person_id")
-			.select("resource_name")
+			.select(["resource_name", "deleted_in_google", "baseline_json"])
 			.where("person.status", "=", "active");
 		// Stopping sends relinquishes a claim on a new name, but never
 		// grants permission to delete that contact in a merge review.
-		if (!protectMerged) query = query.where("deleted_in_google", "=", 0);
 		const active = await query.execute();
 		const others = active
+			.filter((link) => protectMerged || !paused(link))
 			.map((link) => link.resource_name)
 			.filter((name) => !requested.has(name) && !name.startsWith(sharedPrefix));
 		for (const batch of chunk(others, batchSize)) {
@@ -224,7 +225,7 @@ export async function planGoogleLinks(
 		db
 			.selectFrom("google_link")
 			.innerJoin("person", "person.id", "google_link.person_id")
-			.select(["resource_name", "person_id", "person.status", "deleted_in_google"])
+			.select(["resource_name", "person_id", "person.status", "deleted_in_google", "baseline_json"])
 			.where("resource_name", "in", part)
 			.execute(),
 	);
@@ -249,7 +250,9 @@ export async function planGoogleLinks(
 	return linkOwnership(groups, byName, questions, resuming);
 }
 
-type Owner = Link & Pick<GoogleLinkTable, "deleted_in_google"> & Pick<PersonTable, "status">;
+type Owner = Link &
+	Pick<GoogleLinkTable, "deleted_in_google" | "baseline_json"> &
+	Pick<PersonTable, "status">;
 
 // Decide every destination against the same snapshot. In particular, opening
 // one shared question must not break a tie for the next link in this read.
@@ -266,11 +269,9 @@ export function linkOwnership(
 	for (const [resourceName, entries] of groups) {
 		const links = entries.flatMap(([name]) => byName.get(name) ?? []);
 		const live = links
-			.filter((link) => link.status === "active" && !link.deleted_in_google)
+			.filter((link) => link.status === "active" && !paused(link))
 			.sort((a, b) => a.person_id.localeCompare(b.person_id));
-		const returning = links.find(
-			(link) => link.resource_name === resuming && link.deleted_in_google,
-		);
+		const returning = links.find((link) => link.resource_name === resuming && paused(link));
 		const exact = byName.get(resourceName);
 		const candidates =
 			live.length > 1 ? live.filter((link) => !questions.has(link.person_id)) : live;
@@ -320,7 +321,10 @@ export async function moveGoogleLink(db: Queryable, at: string, from: string, to
 		await closeReviewItems(
 			db,
 			at,
-			{ personId: saved.person_id, kind: GOOGLE_CONTACT_REVIEW_KINDS },
+			{
+				personId: saved.person_id,
+				kind: GOOGLE_CONTACT_REVIEW_KINDS,
+			},
 			"dismissed",
 			{ reason: "renamed" },
 		);

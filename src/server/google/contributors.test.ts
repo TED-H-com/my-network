@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { googleLeaseFixture } from "../../../test/helpers/google-lease.ts";
 import { contact, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime } from "../../../test/helpers/runtime.ts";
-import { Hold, readsTable } from "../../../test/helpers/staging.ts";
+
 import { reviewListSchema } from "../../shared/review-answer.ts";
 import { restoreInstallationBackup, writeInstallationBackup } from "../domain/backup.ts";
 import { mergePeople, undoMergePeople } from "../domain/merge.ts";
@@ -310,15 +310,11 @@ it("books no contact as failed when the lease is taken before a create is staged
 	await add();
 	const job = await queueSend(ctx);
 	await ctx.db.updateTable("job").set({ max_attempts: 1 }).where("id", "=", job.id).execute();
-	// The job reads the merged groups of its new contacts before it stages the batch.
-	const hold = new Hold(readsTable("members"));
-	const sending = googleWorker({ ...ctx, db: ctx.db.withPlugin(hold) }).idle();
-	try {
-		await hold.reached;
-		await takeOver();
-	} finally {
-		hold.release();
-	}
+	// The dispatch group is now read inside the writer. Hold the label
+	// lookup immediately before staging, while no writer lock is held.
+	control.enqueue({}, { hold: "request" });
+	const sending = googleWorker(ctx).idle();
+	await duringHold("/v1/contactGroups", takeOver);
 	await sending;
 	expect(control.requests.some((r) => r.path === create)).toBe(false);
 	expect(await getJob(ctx.db, job.id)).toMatchObject({ status: "failed" });

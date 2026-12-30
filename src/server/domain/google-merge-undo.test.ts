@@ -1142,3 +1142,59 @@ it("tracks the identity of an inherited link from a pre-upgrade baseline through
 	await undo();
 	expect((await link(source)).resource_name).toBe(second);
 });
+
+it("returns a kept extra link without a deletion warning", async () => {
+	const { source, original, row, undo } = await deletion();
+	expect((await choose(row.id, "keep")).status).toBe(200);
+	expect(await undo()).not.toHaveProperty("googleContactDeleted");
+	expect(await link(source)).toEqual(original);
+});
+
+it("retains the extra deletion warning after another contributor and the answer are erased", async () => {
+	const { ctx, kept, merge, undo } = await setup();
+	const other = await add("Morgan");
+	await mergePeople(ctx, kept, other, "owner");
+	await merge();
+	await send();
+	const { row } = await question("google_merged");
+	expect((await choose(row.id, "delete")).status).toBe(200);
+	expect(await undoMergePeople(ctx, other, "owner")).not.toHaveProperty("googleContactDeleted");
+	await deletePerson(ctx, other, { deleteCards: true }, "owner");
+	await expect(getReviewRow(ctx.db, row.id)).rejects.toMatchObject({ code: "not_found" });
+	expect(await undo()).toMatchObject({ googleContactDeleted: true });
+});
+
+it("ignores a deletion from an earlier generation after Start over and a return to the same account", async () => {
+	const { ctx, source, control, answer, merge, undo } = await deletion();
+	const linkEmail = control.google.email;
+	expect((await answer()).status).toBe(200);
+	expect(await undo()).toMatchObject({ googleContactDeleted: true });
+	await switchTo("next@example.com");
+	await startOverGoogle(ctx, { email: control.google.email, linkEmail });
+	await switchTo(linkEmail);
+	await send();
+	await merge();
+	// This time Google lost the extra independently. No link returns to mask an old event.
+	control.google.deleteContact((await link(source)).resource_name);
+	await send();
+	expect(await undo()).not.toHaveProperty("googleContactDeleted");
+	expect(
+		await ctx.db
+			.selectFrom("google_link")
+			.select("person_id")
+			.where("person_id", "=", source)
+			.execute(),
+	).toEqual([]);
+	const events = await ctx.db
+		.selectFrom("change_log")
+		.select("before_json")
+		.where("entity_id", "=", source)
+		.where("action", "=", "google_contact_deleted")
+		.execute();
+	expect(events).toHaveLength(1);
+	const run = await readSetting(ctx.db, "googleRun");
+	expect(JSON.parse(events[0]?.before_json ?? "null")).toMatchObject({
+		linkEmail: run.linkEmail,
+		generation: run.generation - 1,
+	});
+});

@@ -313,7 +313,11 @@ it("erases source data in later snapshots, closed and Google questions while pre
 		.where("person_id", "=", b)
 		.executeTakeFirstOrThrow();
 	expect(link.deleted_in_google).toBe(1);
-	expect(JSON.parse(link.baseline_json)).toEqual(baseline);
+	expect(JSON.parse(link.baseline_json)).toEqual({
+		linkId: baseline.linkId,
+		reset: true,
+		contributors: [],
+	});
 	expect(await ctx.db.selectFrom("review_item").selectAll().execute()).toEqual([]);
 	await undo(c);
 	expect((await edit(b)).note).toBe("base");
@@ -1136,7 +1140,7 @@ it("removes a transferred translation from a folded title without deleting the k
 	expect(fold?.after_json).toContain("Director");
 });
 
-it("drops only agreements for rendered details that crossed into a Google link", async () => {
+it("resets even independent fields on a legacy link without contributors", async () => {
 	const keeper = await add("Keeper");
 	const source = await add("Source", {
 		contacts: [contact("email", "private@example.org")],
@@ -1172,7 +1176,11 @@ it("drops only agreements for rendered details that crossed into a Google link",
 		.select("baseline_json")
 		.where("person_id", "=", keeper)
 		.executeTakeFirstOrThrow();
-	expect(JSON.parse(link.baseline_json)).toEqual(own);
+	expect(JSON.parse(link.baseline_json)).toEqual({
+		linkId: own.linkId,
+		reset: true,
+		contributors: [],
+	});
 });
 
 it("keeps the owner's nickname edits between two merges of the same source", async () => {

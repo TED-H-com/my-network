@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { lookupId } from "./entity-id.ts";
 import { extractedTagSchema, HISTORY_DECISIONS } from "./extraction.ts";
-import { googleDeletedSchema } from "./google.ts";
+import { googleDeletedSchema, googleReplaceSchema } from "./google.ts";
 import { personSummarySchema, reviewItemSchema } from "./model.ts";
 
 const personIds = z.tuple([lookupId, lookupId]).optional();
@@ -28,6 +28,11 @@ export const reviewAnswerSchema = z.discriminatedUnion("action", [
 		decision: z.enum(["send_mine", "keep_google", "take_google", "later"]),
 		etag: z.string(),
 		hash: z.string(),
+	}),
+	otherAnswer.extend({
+		action: z.literal("google_replace"),
+		decision: z.enum(["replace", "stop"]),
+		...googleReplaceSchema.shape,
 	}),
 	otherAnswer.extend({
 		action: z.literal("google_deleted"),

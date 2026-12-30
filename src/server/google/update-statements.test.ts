@@ -59,9 +59,9 @@ it("confirms 200 changed contacts with a single link write", async () => {
 	const batches = traceWrites();
 	expect(await send()).toMatchObject({ updated: 200, failed: 0 });
 	const writes = batches();
-	// Expired delete keys and stopped extras, then planning, staging and confirmation.
+	// Lease, Replace and extra questions, expired delete keys and paused extras, then planning, staging and confirmation.
 	expect(writes).toHaveLength(4);
-	expect(writes.map((queries) => queries.length)).toEqual([2, 1, 3, 4]);
+	expect(writes.map((queries) => queries.length)).toEqual([6, 1, 3, 4]);
 	expect(
 		writes.flat().filter((query) => /update (?:"[^"]+"\.)?"google_link"/.test(query)),
 	).toHaveLength(1);
@@ -80,11 +80,11 @@ it("batches renames and 200 questions, preserving open dates and reopening resol
 	const questions = () => ctx.db.selectFrom("review_item").selectAll().orderBy("id").execute();
 	const batches = traceWrites();
 	expect(await send()).toMatchObject({ conflicts: 200, failed: 0 });
-	// Expired delete keys and stopped extras first. Then ownership, rename and dismiss,
+	// Lease, Replace and extra questions, expired delete keys and paused extras first. Then ownership, rename and dismiss,
 	// two error stamps, two supersessions, two contributor reads and three inserts.
 	const [cleanup, batch, ...rest] = batches();
 	expect(rest).toHaveLength(0);
-	expect(cleanup?.length).toBeLessThanOrEqual(2);
+	expect(cleanup?.length).toBe(6);
 	expect(batch?.length).toBe(12);
 	const original = await questions();
 	expect(original).toHaveLength(200);

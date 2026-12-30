@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { blobUrl } from "../../../shared/api.ts";
+import { joinBilingual } from "../../../shared/bilingual.ts";
 import { HISTORY_DECISIONS } from "../../../shared/extraction.ts";
 import type { ReviewItem } from "../../../shared/model.ts";
 import {
@@ -30,7 +31,7 @@ import { ReviewRoles } from "../people/MergeRole.tsx";
 import { laterRoleMergeLink, personUndoMessage } from "../people/Undo.tsx";
 import { type Answer, refreshPair } from "./answer.ts";
 import { Corrections } from "./Corrections.tsx";
-import { GoogleConflict, GoogleDeleted, GoogleMerged } from "./GoogleQuestions.tsx";
+import { GoogleConflict, GoogleDeleted, GoogleMerged, GoogleReplace } from "./GoogleQuestions.tsx";
 import { GoogleUpdate } from "./GoogleUpdate.tsx";
 import { answerSubject, byCategory } from "./logic.ts";
 import { Duplicate, Faces } from "./MatchQuestions.tsx";
@@ -156,6 +157,8 @@ function Content({ item, page, answer }: { item: ReviewItem; page: ReviewList; a
 	switch (item.kind) {
 		case "google_merged":
 			return <GoogleMerged item={item} page={page} answer={answer} />;
+		case "google_replace":
+			return <GoogleReplace item={item} answer={answer} />;
 		case "google_deleted":
 			return <GoogleDeleted item={item} page={page} answer={answer} />;
 		case "google_update":
@@ -316,11 +319,16 @@ function QuestionHeader({ item, page }: { item: ReviewItem; page: ReviewList }) 
 	return (
 		<>
 			<h2 tabIndex={-1} className="text-lg font-semibold">
-				{item.kind === "duplicate_person"
-					? t(item.payload.scope === "card" ? "overview.cardOwner" : "overview.duplicates")
-					: item.kind === "google_deleted" && item.payload.mergedWith
-						? t("overview.googleSharedTitle")
-						: t(`overview.kind.${item.kind}`)}
+				{item.kind === "google_replace"
+					? t("overview.googleReplaceTitle", {
+							name:
+								(person && (joinBilingual(person.name) || person.nickname)) || t("people.unnamed"),
+						})
+					: item.kind === "duplicate_person"
+						? t(item.payload.scope === "card" ? "overview.cardOwner" : "overview.duplicates")
+						: item.kind === "google_deleted" && item.payload.mergedWith
+							? t("overview.googleSharedTitle")
+							: t(`overview.kind.${item.kind}`)}
 			</h2>
 			{person && item.kind !== "duplicate_person" && <PersonLink person={person} />}
 			{item.cardId && (

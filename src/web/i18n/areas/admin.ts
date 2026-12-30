@@ -54,6 +54,8 @@ export const adminZh = {
 	googleSendAgain: "恢復傳送",
 	googleSendAgainFor: "恢復傳送「{name}」",
 	googleResume: "Google 仍有這位聯絡人。恢復傳送後，下次傳送時會先比對在 Google 所做的修改。",
+	googleAskReplace:
+		"Google 仍有這位聯絡人。恢復傳送後，「待確認」會再問一次：要以這裡的資料取代 Google 的內容，還是停止同步。在你決定之前不會傳送。",
 	googleRecreate: "Google 找不到這位聯絡人。下次傳送時會在 Google 新增一筆聯絡人。",
 	googleChanged: "聯絡人或帳戶已變更，請到設定確認後再試一次。",
 	googleCancel: "完成這一批後取消",
@@ -515,6 +517,8 @@ export const adminEn = {
 	googleSendAgainFor: "Send again for {name}",
 	googleResume:
 		"Google still has this contact. Sending will resume and the next send will compare changes made in Google first.",
+	googleAskReplace:
+		"Google still has this contact. After sending resumes, Review asks again whether to replace Google’s copy with the details here or to stop syncing. Nothing is sent until you decide.",
 	googleRecreate:
 		"Google no longer has this contact. The next send will create a new contact in Google.",
 	googleChanged: "The contact or account changed. Check Settings and try again.",

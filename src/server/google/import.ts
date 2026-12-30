@@ -33,6 +33,7 @@ import { linkedResourceNames } from "./links.ts";
 import { googleAccount, requireGoogleAccount } from "./oauth.ts";
 import { batchSize, peopleApi, type Remote } from "./people.ts";
 import { checkMissing, checkReservations, listing } from "./receive.ts";
+import { paused } from "./reset.ts";
 
 export const importKind = "google_import";
 type Row = Database["google_import"];
@@ -201,11 +202,11 @@ async function linkPerson(
 ) {
 	const existing = await tx
 		.selectFrom("google_link")
-		.select("deleted_in_google")
+		.select(["deleted_in_google", "baseline_json"])
 		.where("person_id", "=", personId)
 		.executeTakeFirst();
 	// A stopped link is also a deliberate choice. Never replace it implicitly.
-	if (existing) return existing.deleted_in_google ? "person_stopped" : "person_linked";
+	if (existing) return paused(existing) ? "person_stopped" : "person_linked";
 
 	const person = await getPerson(tx, personId);
 	const members = await mergedGroups(tx, [personId]);

@@ -52,7 +52,7 @@ Success defaults to 200. Application errors use JSON, for example
 - Aborting AI search, single-contact tag suggestions, AI model listing, connection checks or MCP can produce an empty 499. Disconnected clients may see no response.
 
 A Google Contacts operation can return 503 `busy` with `details.reason` set to `google_busy`. Wait for the current operation to finish. If a busy send exhausts its retries, Google status includes `last.reason` and `last.message`.
-Google conflict questions compare the proposed write (`mine`) with `google`. Both may show an unchanged value to identify an entry. After you delete a contact, hidden values may appear as `…`. Copy `etag` and `hash` from the question when answering.
+Google conflict questions compare the proposed write (`mine`) with `google`. Both may show an unchanged value to identify an entry. Copy `etag` and `hash` from the question when answering.
 
 See [request and response schemas](../src/shared/api.ts) and [error codes](../src/shared/errors.ts).
 For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.md#api-and-mcp).
@@ -299,7 +299,7 @@ update with `baseUpdatedAt: null`. Creating a tag still takes just `name` and `c
 
 ## Review
 
-Only the owner’s session can list or answer `google_update`, `google_conflict`, `google_deleted` and `google_merged` questions.
+Only the owner’s session can list or answer `google_update`, `google_conflict`, `google_deleted`, `google_replace` and `google_merged` questions.
 Both token scopes omit them before paging, including when filtering by Google kind or browsing resolved questions.
 Tokens receive no Google resource names or Google-side values. Review and dashboard counts, including MCP counts,
 still include Google questions.
@@ -311,7 +311,7 @@ still include Google questions.
 
 **Requests**
 
-- List by `status?` (default `open`, or `resolved`, `dismissed`) and `kind?` (a [question kind](../src/shared/vocab.ts) or `google` for all four Google kinds).
+- List by `status?` (default `open`, or `resolved`, `dismissed`) and `kind?` (a [question kind](../src/shared/vocab.ts) or `google` for all five Google kinds).
 - Each [answer](../src/shared/review-answer.ts) requires `action` and returns `item` and nullable `personId`. The server rechecks the question under the write lock. Reload on 409 if it changed or was already answered.
 - Use `dismiss` for any non-Google question. For a card duplicate, dismiss or confirm the card. For `duplicate_role`, dismiss or use the role merge route.
 - For a duplicate pair, `merge` requires `keepPersonId` and a new merge returns `keptId`, `mergedId` and `item.mergeId`. Both `different` and `dismiss` keep the pair separate.
@@ -338,6 +338,10 @@ The server follows merges before checking both IDs, including for questions from
 Only pair answers accept `personIds`. Omit it to use the current pair. If a merge without this guard races another merge of the same pair into the same contact, it can return that contact without a new `mergeId`.
 
 For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`.
+
+A `google_replace` question pauses sync after a link’s sync history is cleared. Its payload contains only `resourceName`.
+Send `action: "google_replace"`, that `resourceName` and `decision` (`replace` or `stop`). Replace overwrites all managed fields in Google, including the whole note. If the contact is missing or shared with another link, Replace writes nothing to Google and returns 200 with a `google_deleted` question left for Review.
+Stop leaves Google unchanged. After Stop, Send again returns `ask` and reopens the question if Google still has the contact. Otherwise it returns `create` and the next send creates a new contact. You cannot dismiss or defer `google_replace`.
 
 For `action: "google_deleted"`, send `decision` (`stop` or `recreate`) and the card’s `resourceName`.
 If the card contains `mergedWith`, include both its `personId` and `resourceName` in that object.
@@ -471,7 +475,7 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 | GET | `/api/google/import/jobs/:id` | owner | Read import job `status` and the completed apply `report`. Its `notices` identify changed and already linked rows by position. `person_stopped` means the merge preserved a stopped link. |
 | POST | `/api/google/receive` | owner | Queue a receive for linked contacts. Changes wait in Review. |
 | POST | `/api/google/send` | owner | Queue a send to Google Contacts. |
-| POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` for an existing Google contact or `create` for a new one next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
+| POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` to compare changes, `ask` to reopen Review before sending, or `create` to create a contact on the next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
 | POST | `/api/google/cancel` | owner | Request cancellation of a send, receive or import. |
 
 **Requests**
@@ -485,7 +489,7 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 - POST `import/preview`, `receive` and `send` need no body. Like `import/apply`, they return 202 with `id` and `created`. Poll `import/jobs/:id` for import results.
 - GET `import/preview` then POST `import/apply` with `previewId` and [`decisions`](#import) as a JSON array. The job checks positions and requires a preview candidate for each merge. On 409 with reason `google_import_stale`, preview again.
 - Interrupted creates can block `send` with 409. Check Google Contacts for duplicates before explicitly retrying with `?retry=confirmed`.
-- `send-again` takes `{personId, resourceName, preview?, expected?}`. Set `preview: true`, then omit `preview` and send the returned `outcome` (`resume` or `create`) as `expected`.
+- `send-again` takes `{personId, resourceName, preview?, expected?}`. Set `preview: true`, then omit `preview` and send the returned `outcome` (`resume`, `create`, or `ask` when Review needs a decision) as `expected`.
 - A stale link or mismatched `expected` gives 409. `cancel` needs no body (204).
 
 ## Settings

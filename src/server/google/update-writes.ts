@@ -258,7 +258,10 @@ export class UpdateWrites {
 			await closeReviewItems(
 				tx,
 				at,
-				{ personId: moved.map((row) => row.person_id), kind: GOOGLE_CONTACT_REVIEW_KINDS },
+				{
+					personId: moved.map((row) => row.person_id),
+					kind: GOOGLE_CONTACT_REVIEW_KINDS,
+				},
 				"dismissed",
 				{ reason: "renamed" },
 			);

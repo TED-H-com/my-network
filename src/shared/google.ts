@@ -76,7 +76,7 @@ export const googleStartOverSchema = z.strictObject({
 	linkEmail: z.email().nullable(),
 	confirmed: z.literal(true),
 });
-const sendAgainOutcome = z.enum(["resume", "create"]);
+const sendAgainOutcome = z.enum(["resume", "create", "ask"]);
 export const googleSendAgainSchema = z.strictObject({
 	personId: z.string().min(1),
 	resourceName: z.string().min(1),
@@ -153,8 +153,8 @@ export const googleValuesSchema = z
 	})
 	.partial();
 export type GoogleValues = z.infer<typeof googleValuesSchema>;
-export const googleDeletedSchema = z.object({
-	resourceName: z.string(),
+export const googleReplaceSchema = z.object({ resourceName: z.string() });
+export const googleDeletedSchema = googleReplaceSchema.extend({
 	mergedWith: z.object({ personId: z.string(), resourceName: z.string() }).optional(),
 });
 export const googleMergedSchema = z.object({

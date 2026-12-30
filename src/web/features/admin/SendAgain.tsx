@@ -9,6 +9,12 @@ import { useT } from "../../i18n/index.tsx";
 import { Button, useConfirm } from "../../ui/index.ts";
 import { Failure, useAction, useOnline } from "./common.tsx";
 
+const descriptions = {
+	resume: "admin.googleResume",
+	create: "admin.googleRecreate",
+	ask: "admin.googleAskReplace",
+} as const;
+
 function sendAgain(input: GoogleSendAgain) {
 	return request("/api/google/send-again", googleSendAgainResultSchema, jsonBody("POST", input));
 }
@@ -35,7 +41,7 @@ export function SendAgain({
 		if (
 			await confirm({
 				title: <span className="[overflow-wrap:anywhere]">{label}</span>,
-				description: t(outcome === "resume" ? "admin.googleResume" : "admin.googleRecreate"),
+				description: t(descriptions[outcome]),
 				confirmLabel: t("admin.googleSendAgain"),
 			})
 		) {

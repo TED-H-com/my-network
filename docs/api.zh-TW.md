@@ -50,7 +50,7 @@
 - 中止 AI 搜尋、單一聯絡人的標籤建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
 
 Google 聯絡人操作可能回傳 503 `busy`，此時若 `details.reason` 為 `google_busy`，請等目前的作業完成後再試。若傳送因忙碌而用完重試次數，Google 狀態會包含 `last.reason` 和 `last.message`。
-Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩邊都可能列出未變更的值，方便辨認項目。刪除聯絡人後，部分內容可能以 `…` 隱藏。回答時請直接使用問題中的 `etag` 和 `hash`。
+Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩邊都可能列出未變更的值，方便辨認項目。回答時請直接使用問題中的 `etag` 和 `hash`。
 
 請參閱[請求與回應格式](../src/shared/api.ts)和[錯誤代碼](../src/shared/errors.ts)。
 `POST /api/mcp` 的設定方式與各工具所需的權限請見 [API 與 MCP](../README.md#api-與-mcp)。
@@ -290,7 +290,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 ## 待確認
 
-只有擁有者的工作階段可列出或回答 `google_update`、`google_conflict`、`google_deleted`、`google_merged` 問題。
+只有擁有者的工作階段可列出或回答 `google_update`、`google_conflict`、`google_deleted`、`google_replace`、`google_merged` 問題。
 使用任一種權杖時，伺服器會在分頁前排除這些問題，即使指定 Google 類型或查詢已處理的問題也一樣。
 權杖無法取得 Google 資源名稱或 Google 端的欄位值。待確認清單、總覽與 MCP 的統計仍包含 Google 問題。
 
@@ -301,7 +301,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 **請求**
 
-- 清單可帶 `status?`（預設 `open`，另可選 `resolved`、`dismissed`）及 `kind?`（任一[問題類型](../src/shared/vocab.ts)，或用 `google` 查詢全部四種 Google 問題）。
+- 清單可帶 `status?`（預設 `open`，另可選 `resolved`、`dismissed`）及 `kind?`（任一[問題類型](../src/shared/vocab.ts)，或用 `google` 查詢全部五種 Google 問題）。
 - 每個[回答](../src/shared/review-answer.ts)都須傳 `action`，回應含 `item` 和可為 `null` 的 `personId`。伺服器取得寫入鎖後會重新核對問題。若問題已變更或已回答而收到 409，請重新載入。
 - 非 Google 問題都可用 `dismiss`。名片重複時可略過或確認名片。`duplicate_role` 可略過或呼叫身分合併端點。
 - 重複聯絡人配對的 `merge` 須傳 `keepPersonId`，新合併會回傳 `keptId`、`mergedId` 和 `item.mergeId`。`different` 和 `dismiss` 都會保留兩筆獨立紀錄。
@@ -328,6 +328,10 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 只有配對問題可傳 `personIds`。省略時會套用到目前的配對。若省略此欄位的合併請求與另一個請求同時合併同一對聯絡人且選擇保留同一人，可能回傳已保留的聯絡人，不會另發 `mergeId`。
 
 回答 `google_update` 時，請傳送問題的 `etag`、`hash` 和 `decision`（`take_google`、`keep_mine` 或 `later`）。
+
+連結的同步紀錄清除後，系統會暫停同步並提出 `google_replace` 問題。問題內容只有 `resourceName`。
+請傳送 `action: "google_replace"`、該 `resourceName` 和 `decision`（`replace` 或 `stop`）。選擇取代會覆寫 Google 中所有由「我的人脈」管理的欄位，包含整份備註。若 Google 已沒有這位聯絡人，或其他連結也指向這位聯絡人，取代時不會寫入 Google，會回傳 200，並留下 `google_deleted` 問題待確認。
+選擇停止則保留 Google 中的內容。之後恢復傳送時，若 Google 仍有這位聯絡人，會回傳 `ask` 並再次詢問。否則會回傳 `create`，下次傳送時新增聯絡人。`google_replace` 無法略過或稍後決定。
 
 回答 `action: "google_deleted"` 時，請傳送 `decision`（`stop` 或 `recreate`）與問題卡片上的 `resourceName`。
 若卡片含有 `mergedWith`，請在該物件中一併傳送其 `personId` 與 `resourceName`；否則不要傳送 `mergedWith`。
@@ -460,7 +464,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | GET | `/api/google/import/jobs/:id` | owner | 讀取匯入作業的 `status` 及完成後的 `report`，其中 `notices` 列出資料已變更或已有連結的項次。`person_stopped` 表示合併後仍維持停止傳送。 |
 | POST | `/api/google/receive` | owner | 接收已連結聯絡人的變更，交由擁有者確認。 |
 | POST | `/api/google/send` | owner | 將傳送至 Google 聯絡人的作業排入佇列。 |
-| POST | `/api/google/send-again` | owner | 以 `personId` 和 `resourceName` 恢復傳送。若 Google 仍有聯絡人則保留連結（`resume`），否則下次傳送時新增（`create`）。可先傳 `preview: true` 查看 `outcome`，確認時傳 `expected`，若結果改變則回傳 409。 |
+| POST | `/api/google/send-again` | owner | 以 `personId` 和 `resourceName` 恢復傳送。結果為比對變更（`resume`）、傳送前再次詢問（`ask`）或下次傳送時新增聯絡人（`create`）。可先傳 `preview: true` 查看 `outcome`，確認時傳 `expected`，若結果改變則回傳 409。 |
 | POST | `/api/google/cancel` | owner | 要求取消傳送、接收或匯入作業。 |
 
 **請求**
@@ -474,7 +478,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - POST `import/preview`、`receive` 和 `send` 不需本文。這三者和 `import/apply` 都回傳 202 及 `id`、`created`。請用 `import/jobs/:id` 輪詢匯入結果。
 - 先 GET `import/preview`，再 POST `import/apply`，傳 `previewId` 和 JSON 陣列格式的 [`decisions`](#匯入)。作業會檢查項次，合併對象須為預覽中的候選人。若收到 409 且原因為 `google_import_stale`，請重新預覽。
 - 新增作業中斷後，`send` 可能回傳 409。請先在 Google 聯絡人檢查是否重複，再加上 `?retry=confirmed` 確認重試。
-- `send-again` 傳 `{personId, resourceName, preview?, expected?}`。先傳 `preview: true`，再省略 `preview` 並把回傳的 `outcome`（`resume` 或 `create`）填入 `expected`。
+- `send-again` 傳 `{personId, resourceName, preview?, expected?}`。先傳 `preview: true`，再省略 `preview` 並把回傳的 `outcome`（`resume`、`create` 或需再次確認時的 `ask`）填入 `expected`。
 - 連結已變更或結果與 `expected` 不符時回傳 409。`cancel` 不需本文（204）。
 
 ## 設定

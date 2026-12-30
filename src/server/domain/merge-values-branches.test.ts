@@ -309,7 +309,7 @@ describe("Google agreements and questions about a transfer", () => {
 		await deletePerson(ctx, record.mergedId, { deleteCards: true }, "owner");
 		const { baseline_json } = await link(record);
 		expect(baseline_json).not.toMatch(/Night shift|Call first/);
-		expect(baseline_json).toContain("Atlas");
+		expect(JSON.parse(baseline_json)).toMatchObject({ reset: true, contributors: [] });
 	});
 
 	it("prefers a destination ID over a shared employer and falls back to the employer without an ID", async () => {
@@ -328,7 +328,7 @@ describe("Google agreements and questions about a transfer", () => {
 		// An older preview can have just the displayed employer.
 		expect(values.inReview(row, { ...payload, destinationRoleId: undefined })).toBe(true);
 		await undoMergePeople(ctx, record.mergedId, "owner");
-		expect(await getReviewRow(ctx.db, row.id)).toEqual(row);
+		expect((await getReviewRow(ctx.db, row.id)).status).toBe("dismissed");
 	});
 
 	it("associates a returned contact agreement only with the merge that sent it", async () => {

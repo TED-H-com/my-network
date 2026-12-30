@@ -3,16 +3,16 @@ import { googleLeaseFixture } from "../../../test/helpers/google-lease.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { editFromDetail } from "../../shared/edit.ts";
 import { newId } from "../../shared/ids.ts";
-import * as changelog from "../domain/changelog.ts";
+import * as transactions from "../db/util.ts";
 import { deletePerson } from "../domain/lifecycle.ts";
 import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
-import { reviewPayload } from "../domain/review.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { bulkTag } from "../domain/tags.ts";
 import { googleWorker, queueGoogleImport, queueSend } from "./jobs.ts";
 import { linkIdentity } from "./mapping.ts";
 import { answerGoogle } from "./sync.ts";
+import { UpdateWrites } from "./update-writes.ts";
 
 const { fixture, add, send, receive, finish, link, questions, conflict, takeOver, duringHold } =
 	googleLeaseFixture();
@@ -209,14 +209,16 @@ async function firstMergedUpdate(returned = false) {
 			/orchid|911555666/,
 		);
 		control.google.edit(name, biography(value));
-		expect(await receive()).toMatchObject({ changed: 1 });
-		return reviewPayload((await conflict()).row, "google_conflict");
+		expect(await receive()).toMatchObject({ changed: 0 });
+		expect(await questions()).toContainEqual(
+			expect.objectContaining({ kind: "google_replace", status: "open" }),
+		);
 	}
 	return { survivor, name, source, other, keeper, eraseDuringSend, editedNote };
 }
 
 it.each([false, true])(
-	"masks an edited copy of the first merged update accepted after undo and deletion (legacy link %s)",
+	"pauses an edited copy of the first merged update accepted after undo and deletion (legacy link %s)",
 	async (legacy) => {
 		const { ctx, control } = fixture();
 		const { survivor, eraseDuringSend, editedNote } = await firstMergedUpdate();
@@ -233,16 +235,16 @@ it.each([false, true])(
 		const original = await link(survivor);
 		control.enqueue({}, {}, {}, { status: 403 });
 		expect(await send()).toMatchObject({ failed: 1, httpStatus: 403 });
-		expect((await link(survivor)).baseline_json).toBe(original.baseline_json);
+		expect(JSON.parse((await link(survivor)).baseline_json)).toMatchObject({
+			...JSON.parse(original.baseline_json),
+			contributors: expect.arrayContaining([survivor]),
+		});
 		await holdSend(eraseDuringSend);
-		const payload = await editedNote(`Reminder: ${copiedNote}`);
-		expect(payload.mine.notes).toBe(ownNote);
-		expect(payload.google.notes).toBe("…");
-		expect(JSON.stringify(await questions())).not.toContain("orchid");
+		await editedNote(copiedNote);
 	},
 );
 
-it("protects a phrase from a late Send mine without hiding the keeper's own words", async () => {
+it("ignores a late Send mine when the link was reset", async () => {
 	const { ctx, control } = fixture();
 	const { survivor, name, eraseDuringSend, editedNote } = await firstMergedUpdate();
 	control.google.edit(name, biography("Updated in Google"));
@@ -255,36 +257,20 @@ it("protects a phrase from a late Send mine without hiding the keeper's own word
 	await duringHold(updatePath, eraseDuringSend);
 	await done;
 	expect(control.requests.at(-1)?.responseStatus).toBe(200);
-	const payload = await editedNote("Confirm orchid delivery tomorrow");
-	expect(payload.google.notes).toBe("…");
-	expect(JSON.stringify(await questions())).not.toContain("orchid");
-	const visible = "New office hours tomorrow";
-	control.google.edit(name, biography(visible));
-	expect(await receive()).toMatchObject({ changed: 1 });
-	expect((await conflict()).row.payload_json).toContain(visible);
+	await editedNote("Confirm orchid delivery tomorrow");
 	expect((await link(survivor)).baseline_json).not.toContain("orchid");
 });
 
-it("protects the deleted keeper's first late write on a returned link after correction", async () => {
+it("protects the deleted keeper's first late write on a returned link after reset", async () => {
 	const { control } = fixture();
 	const { survivor, name, eraseDuringSend } = await firstMergedUpdate(true);
 	await holdSend(eraseDuringSend);
 	expect(JSON.stringify(control.google.contacts.get(name))).toContain(copiedNote);
-	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
-	const visible = "New office hours tomorrow";
-	control.google.edit(name, {
-		...biography(visible),
-		phoneNumbers: [{ value: "0911-555-666", type: "Work" }],
-	});
-	expect(await receive()).toMatchObject({ changed: 1 });
-	const rows = JSON.stringify(await questions());
-	expect(rows).toContain(visible);
-	expect(rows).not.toContain("0911-555-666");
-	expect(rows).toContain("…");
+	expect(await send()).toMatchObject({ skipped: 1, updated: 0 });
 	expect((await link(survivor)).baseline_json).not.toMatch(/orchid|911555666/);
 });
 
-it("masks a copied phrase when the first link is created after undo and deletion", async () => {
+it("pauses sync when the first link is created after undo and deletion", async () => {
 	const { ctx, control, advance } = fixture();
 	const keeper = await add(person({ latin: "David Wang" }, { note: ownNote }));
 	const source = await add(person({ latin: "Mei Chen" }, { note: copiedNote }));
@@ -298,10 +284,7 @@ it("masks a copied phrase when the first link is created after undo and deletion
 	expect(created.baseline_json).not.toContain("orchid");
 	expect(JSON.stringify(control.google.contacts.get(created.resource_name))).toContain(copiedNote);
 	control.google.edit(created.resource_name, biography("Confirm orchid delivery tomorrow"));
-	expect(await receive()).toMatchObject({ changed: 1 });
-	const payload = reviewPayload((await conflict()).row, "google_conflict");
-	expect(payload.mine.notes).toBe(ownNote);
-	expect(payload.google.notes).toBe("…");
+	expect(await receive()).toMatchObject({ changed: 0 });
 	expect(JSON.stringify(await questions())).not.toContain("orchid");
 });
 
@@ -333,7 +316,7 @@ it.each([503, 412, 403, 200, 401])(
 		control.google.edit(name, biography("Confirm orchid delivery tomorrow"));
 		await receive();
 		const rows = JSON.stringify(await questions());
-		expect(rows).toContain("…");
+		expect(rows).toContain("google_replace");
 		expect(rows).not.toContain("orchid");
 	},
 );
@@ -432,23 +415,24 @@ it("retains the merged send if a retry needs a refresh and the refresh is refuse
 	control.google.edit(name, biography("Confirm orchid delivery tomorrow"));
 	await receive();
 	const rows = JSON.stringify(await questions());
-	expect(rows).toContain("…");
+	expect(rows).toContain("google_replace");
 	expect(rows).not.toContain("orchid");
 });
 
 it.each(["lease", "owner", "baseline"] as const)(
-	"abandons the staged update if the %s changes after reading its merge",
+	"abandons the staged update if the %s changes after planning",
 	async (change) => {
 		const { ctx, control } = fixture();
-		const { keeper, source } = await firstMergedUpdate();
+		const { keeper } = await firstMergedUpdate();
 		const before = await link(keeper);
 		let expected = before.baseline_json;
 		let holder = keeper;
-		const read = changelog.currentMerge;
+		const plan = vi.spyOn(UpdateWrites.prototype, "apply");
+		const write = transactions.writeTransaction;
 		let interrupted = false;
-		const spy = vi.spyOn(changelog, "currentMerge").mockImplementation(async (db, id, action) => {
-			const result = await read(db, id, action);
-			if (id === source && !interrupted) {
+		const spy = vi.spyOn(transactions, "writeTransaction").mockImplementation(async (db, work) => {
+			const result = await write(db, work);
+			if (plan.mock.calls.length && !interrupted) {
 				interrupted = true;
 				if (change === "lease") await takeOver();
 				else if (change === "owner") {
@@ -472,6 +456,7 @@ it.each(["lease", "owner", "baseline"] as const)(
 			await googleWorker(ctx).idle();
 		} finally {
 			spy.mockRestore();
+			plan.mockRestore();
 		}
 		expect(interrupted).toBe(true);
 		expect(control.requests.some((r) => r.path === updatePath)).toBe(false);

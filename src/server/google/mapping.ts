@@ -30,14 +30,7 @@ import {
 	pool,
 	same,
 } from "./entries.ts";
-import {
-	type Erasure,
-	erasureIndex,
-	linkErasure,
-	maskValues,
-	mergedWrites,
-	selectWrites,
-} from "./erasure.ts";
+import { type Erasure, erasureIndex, maskValues, mergedWrites, selectWrites } from "./erasure.ts";
 import { type Field, type Fields, fieldNames, reviewKeys } from "./fields.ts";
 import type { ManagedGroups } from "./labels.ts";
 import type { Remote } from "./people.ts";
@@ -128,9 +121,6 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage, mas
 			region: CountryCode,
 			incoming = false,
 		) => masterKey && agreedRows(masterKey, key, value, current, rendered, region, incoming),
-		erasure: (saved: Fields) => linkErasure(masterKey, saved, rendered.fields),
-		protect: (key: Field, value: unknown, filter: Erasure) =>
-			masterKey ? redactAgreement(masterKey, key, value, undefined, filter) : value,
 		sentRows: (key: Field, value: unknown, rows: Rows, mine: Rows) =>
 			masterKey ? sentRows(masterKey, key, value, rows, mine) : rows,
 		render: (other: ExportLanguage) => renderFields(person, other).fields,
@@ -1005,6 +995,12 @@ export function projection(mapped: Mapped, groups: ManagedGroups): Projection {
 	return { ...mapped.fields, memberships };
 }
 
+export function replacementFields(mapped: Mapped, remote: Remote, groups: ManagedGroups) {
+	const fields = projection(mapped, groups);
+	fields.memberships.push(...rows(remote, "memberships").filter((row) => !managed(row, groups)));
+	return fields;
+}
+
 export type Agreement = z.infer<typeof agreement>;
 export type BaselineChange = {
 	resend?: Rows;
@@ -1035,7 +1031,6 @@ export function baseline(
 	changes: BaselineChange[] = fieldNames.map((key) => ({ key })),
 ) {
 	const saved = readBaseline(previous);
-	const filter = mapped.erasure(saved);
 	// A rename keeps this local identity. A recreated contact starts a new baseline.
 	if (previous === undefined) saved.linkId = newId();
 	const mine = projection(mapped, groups);
@@ -1079,13 +1074,12 @@ export function baseline(
 					: undefined),
 			google: redacted
 				? google.map((row, i) => (redacted[i] ? {} : row))
-				: acceptGoogle || filter
+				: acceptGoogle
 					? google
 					: mapped.sentRows(key, saved[key], google, mine[key]),
 			updateTime: pending ? pending.updateTime : remote.updateTime,
 			...(key === "memberships" ? { tagIds: mapped.tagIds } : {}),
 		};
-		if (filter) saved[key] = mapped.protect(key, saved[key], filter);
 	}
 	return JSON.stringify(saved);
 }
