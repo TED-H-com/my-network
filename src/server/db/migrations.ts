@@ -10,6 +10,7 @@ import type { SqlDialect } from "./schema.ts";
  */
 export function buildMigrations(dialect: SqlDialect): Record<string, Migration> {
 	const binary = dialect === "postgres" ? "bytea" : "blob";
+	const nameParts = ["family_local", "given_local", "family_latin", "given_latin"];
 
 	return {
 		"0001_initial": {
@@ -606,6 +607,19 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				await db.schema.alterTable("card").dropColumn("replace_draft_hash").execute();
 				await db.schema.alterTable("card").dropColumn("import_destination_json").execute();
 				await db.schema.alterTable("card").dropColumn("import_draft_json").execute();
+			},
+		},
+		"0012_name_parts": {
+			async up(db) {
+				for (const column of nameParts)
+					await db.schema
+						.alterTable("person")
+						.addColumn(column, "text", (c) => c.notNull().defaultTo(""))
+						.execute();
+			},
+			async down(db) {
+				for (const column of nameParts)
+					await db.schema.alterTable("person").dropColumn(column).execute();
 			},
 		},
 	};

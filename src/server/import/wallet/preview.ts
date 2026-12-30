@@ -197,8 +197,9 @@ export function walletPage(db: Db, file: Source, offset = 0, size: number = WALL
 			summary[status]++;
 			const contact = contacts[i - offset];
 			if (!contact) return [];
+			const { familyName, givenName, ...visible } = row;
 			return {
-				...row,
+				...visible,
 				suggested:
 					status === "new"
 						? suggested(

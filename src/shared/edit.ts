@@ -76,6 +76,8 @@ export type TagEdit = z.infer<typeof tagEditSchema>;
 
 export const personEditSchema = z.object({
 	name: bilingualText,
+	familyName: bilingualText.default(bilingual),
+	givenName: bilingualText.default(bilingual),
 	reading: text(200),
 	nickname: text(200),
 	note: text(20_000),
@@ -106,6 +108,8 @@ export const followupEditSchema = z.strictObject({
 export function emptyPersonEdit(): PersonEdit {
 	return {
 		name: { local: "", latin: "" },
+		familyName: bilingual(),
+		givenName: bilingual(),
 		reading: "",
 		nickname: "",
 		note: "",

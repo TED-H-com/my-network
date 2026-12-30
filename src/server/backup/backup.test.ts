@@ -382,9 +382,10 @@ it("backfills consumed keys when upgrading a 0004 installation", async () => {
 it("settles unfinished readings outside drafts on upgrade and restore from 0006", async () => {
 	const { ctx, database } = source;
 	const schemaVersion = "0006_person_client_key";
+	// Create the owner while the current person writer's columns still exist.
+	const owner = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
 	await migrateTo(database, schemaVersion);
 	const front = await renderTestCard();
-	const owner = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
 	const confirmed = await createCard(ctx, { front });
 	const archived = await createCard(ctx, { front });
 	const draft = await createCard(ctx, { front });

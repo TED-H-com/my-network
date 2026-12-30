@@ -4,6 +4,14 @@
   "contacts": [
     {
       "position": 1,
+      "familyName": {
+        "local": "",
+        "latin": "Wang"
+      },
+      "givenName": {
+        "local": "",
+        "latin": "David"
+      },
       "draft": {
         "person": {
           "name": {

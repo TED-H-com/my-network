@@ -43,6 +43,10 @@ export const BACKUP_COLUMNS = {
 		"updated_at",
 		"client_key",
 		"client_key_hash",
+		"family_local",
+		"given_local",
+		"family_latin",
+		"given_latin",
 	],
 	organization: [
 		"id",

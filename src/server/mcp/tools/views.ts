@@ -1,4 +1,5 @@
 import type { Dashboard, Followup, PersonList } from "../../../shared/api.ts";
+import { bilingual } from "../../../shared/bilingual.ts";
 import { notFound } from "../../../shared/errors.ts";
 import type {
 	Contact,
@@ -78,6 +79,8 @@ export function contactDetail(person: PersonDetail, page: Page & { roleId?: stri
 		id,
 		name,
 		reading,
+		familyName = bilingual(),
+		givenName = bilingual(),
 		nickname,
 		status,
 		note,
@@ -88,7 +91,14 @@ export function contactDetail(person: PersonDetail, page: Page & { roleId?: stri
 	if (page.roleId !== undefined) {
 		const role = person.identities.find((item) => item.id === page.roleId);
 		if (!role) throw notFound("Role");
-		return { id, name, updatedAt: person.updatedAt, role: roleDetail(role, page) };
+		return {
+			id,
+			name,
+			familyName,
+			givenName,
+			updatedAt: person.updatedAt,
+			role: roleDetail(role, page),
+		};
 	}
 	// One cursor advances the parallel lists. A long role has its own cursor for titles and details.
 	const roles = pageOf(person.identities, page);
@@ -99,6 +109,8 @@ export function contactDetail(person: PersonDetail, page: Page & { roleId?: stri
 		id,
 		name,
 		updatedAt: person.updatedAt,
+		familyName,
+		givenName,
 		reading,
 		nickname,
 		status,
