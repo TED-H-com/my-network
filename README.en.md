@@ -278,6 +278,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   It uses the cropped card photos, or the originals when there is no crop. Select 1–200 scans and 1–20 copies
   each. Print fronts alone, backs beside fronts or on both sides. A scan PDF holds up to 500 printed sides,
   counting copies and backs. For digital cards, choose an accent color, an optional photo and 1–100 copies. Both sheet types default to A4 with crop marks.
+- **Scheduled backups.** In Settings → Storage, turn on monthly server backups, choose whether to include photos,
+  back up now, download or delete a backup.
 - **Exports and backup.** See [Exports](#exports-and-interoperability). Backups are ZIP files that restore into an
   empty installation on either backend.
 - **API and MCP.** A REST API with read or write tokens, and an MCP server (HTTP and stdio) so AI assistants can
@@ -364,6 +366,15 @@ import timings and the [original benchmark report](site/src/data/bench.json) for
 
 **Settings → Storage** shows the backend, database and file locations, file count, space used, free space
 when available and the current upload limit.
+
+**Scheduled backups.** Off by default. The owner must accept the retention rule before enabling them.
+Once per calendar month in the installation time zone, the server stores `my-network-YYYY-MM.zip` and its
+whole-file checksum `my-network-YYYY-MM.zip.sha256` in `<data>/backups/scheduled/`. Once a fourth backup is
+complete and checked, only the newest three months are kept. A month the server was off for is skipped.
+If an automatic backup fails for a reason other than server shutdown, the server waits 24 hours before
+retrying, but you can use **Back up now** at any time.
+Turning this off keeps existing backups. Manual downloads are unaffected. To restore, download a backup,
+then use Restore under Export & backup.
 
 **Backups.** Use Export & backup or `mynetwork backup [--no-photos]`. The ZIP includes contacts, cards,
 settings and other records, with the pictures they reference unless you omit them. It excludes sessions,

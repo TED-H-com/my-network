@@ -502,6 +502,25 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 - To reuse the latest successful inspection, restore with `application/json` and `{uploadId}` (4,096 bytes maximum). The ID lasts up to 30 minutes. Claiming it consumes it even if restore fails.
 - Unknown, used or expired IDs give 404. Only a successful inspection replaces the previous upload. Until the old ID expires, using it returns 404 with reason `backup_replaced`. Restore returns row and file counts and credential clearing flags.
 
+### Scheduled backups
+
+| Method | Path | Access | What it does |
+|---|---|---|---|
+| GET | `/api/settings/scheduled-backups` | owner | Return settings, list and status (200). |
+| PUT | `/api/settings/scheduled-backups` | owner | Save settings and return status (200). Disabling keeps files. |
+| POST | `/api/settings/scheduled-backups/run` | owner | Back up now, replace this month after verification and return status (200). |
+| GET | `/api/backup/scheduled/:name` | owner | Download the ZIP attachment (200, no-store). |
+| DELETE | `/api/backup/scheduled/:name` | owner | Delete the ZIP and checksum (204). |
+
+- Owner session required. Missing credentials give 401 `unauthorized`. Tokens and cross-site reads give 403 `forbidden`.
+- PUT accepts `{enabled, includePhotos, retentionAccepted, base}`. Defaults are off with photos included. Enabling requires explicit consent to one backup per month, keeping the newest three months once a fourth is checked. Without `retentionAccepted: true`, enabling gives 400 `bad_request` (`scheduled_backup_consent`).
+- After checking consent, the server compares `base` (the `{enabled, includePhotos}` loaded by the form) with the saved values. A mismatch gives 409 `conflict` with `details.reason` set to `scheduled_backups_changed` and the current values in `details.stored`. Nothing is saved. Send `base: null` to skip the comparison.
+- Status contains `enabled`, `includePhotos`, `backups` (each with `period, name, bytes, sha256, createdAt`), optional `nextCheckAt` and optional `lastAttempt` (`at, outcome, code?, message?, reason?, removed`). Outcome is `ok` or `failed`. The `removed` array lists deleted months. Restoring settings leaves the file list intact.
+- A failed attempt has `code` of `internal`, a fixed English `message` and a `reason` of `no_space` (disk full or quota exhausted), `stopped` (server shutdown) or `failed` (other errors, including older records without a reason).
+- After an automatic failure other than `stopped`, automatic retries wait 24 hours. `nextCheckAt` still gives the next hourly check. Back up now bypasses the wait.
+- Checks start ten minutes after startup and repeat hourly for the current month in the installation time zone. Missed months are skipped. Running while off gives 409 `not_configured` (`scheduled_backup_off`). A busy run or delete gives 409 `conflict` (`scheduled_backup_busy`). Backup failure gives 500 `internal` (`scheduled_backup_failed`).
+- Use the exact name `my-network-YYYY-MM.zip`. Invalid names and incomplete or missing pairs give 404 `not_found`. Download first, then use the existing restore flow.
+
 ## Google
 
 | Method | Path | Access | What it does |
