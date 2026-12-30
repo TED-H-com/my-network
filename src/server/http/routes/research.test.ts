@@ -14,6 +14,12 @@ import { MOCK_API_KEY, type MockStep } from "../../../../tools/mock-upstream/ser
 import { held, useMockUpstream as mockUpstream } from "../../../../tools/mock-upstream/testkit.ts";
 import { aiLimitsSchema, preferencesSchema } from "../../../shared/api.ts";
 import { localDate, newId } from "../../../shared/ids.ts";
+import {
+	researchAcceptedSchema,
+	researchListSchema,
+	researchQueuedSchema,
+	researchSettingSchema,
+} from "../../../shared/research.ts";
 import type { AiProvider } from "../../../shared/vocab.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { getAiUsage } from "../../domain/ai-usage.ts";
@@ -75,10 +81,16 @@ const start = () => client.request(path, post);
 const accept = (id: string, findings: number[]) =>
 	client.request(`${path}/${id}/accept`, { ...post, body: JSON.stringify({ findings }) });
 const rows = () => runtime.ctx.db.selectFrom("card_research").selectAll().execute();
-async function versions() {
+async function listed() {
 	const res = await client.request(path);
 	expect(res.status).toBe(200);
-	return ((await res.json()) as Awaited<ReturnType<typeof listResearch>>).items;
+	const body = await res.json();
+	const parsed = researchListSchema.parse(body);
+	expect(parsed).toEqual(body);
+	return parsed;
+}
+async function versions() {
+	return (await listed()).items;
 }
 async function person() {
 	return runtime.ctx.db
@@ -103,9 +115,11 @@ async function drain(all = false) {
 async function queue() {
 	const response = await start();
 	expect(response.status).toBe(202);
-	const { jobId } = (await response.json()) as { jobId: string };
-	expect(jobId).toBeTruthy();
-	return jobId;
+	const body = await response.json();
+	const queued = researchQueuedSchema.parse(body);
+	expect(queued).toEqual(body);
+	expect(queued.jobId).toBeTruthy();
+	return queued.jobId;
 }
 async function run(step: MockStep = {}) {
 	mock().control.enqueue(step);
@@ -215,12 +229,19 @@ it.each(["anthropic", "openai"] as const)(
 );
 
 it("defaults off, requires a base, blocks stale saves, unsupported providers and unconfirmed cards", async () => {
-	expect(await (await client.request(setting)).json()).toEqual({ enabled: false });
+	const initial = await (await client.request(setting)).json();
+	expect(researchSettingSchema.parse(initial)).toEqual(initial);
+	expect(initial).toEqual({ enabled: false });
 	await denied(await start(), "not_configured", "research_off");
 	expect((await client.request(setting, { method: "PUT", body: '{"enabled":true}' })).status).toBe(
 		400,
 	);
-	expect(await (await enable()).json()).toEqual({ enabled: true });
+	const events: unknown[] = [];
+	runtime.ctx.events.subscribe((event) => events.push(event));
+	const saved = await (await enable()).json();
+	expect(events).toContainEqual({ type: "system" });
+	expect(researchSettingSchema.parse(saved)).toEqual(saved);
+	expect(saved).toEqual({ enabled: true });
 	await denied(await enable(false, false), "conflict", "research_changed");
 	for (const provider of ["gemini", "openai-compatible"] as const) {
 		await setAi(provider);
@@ -290,15 +311,18 @@ it("serializes queued and running work, keeps every version, and rechecks consen
 	const { control } = mock();
 	control.enqueue({ hold: "working" });
 	const id = await queue();
+	expect((await listed()).running).toBe(true);
 	await denied(await start(), "conflict", "research_running");
 	const work = drain();
 	try {
 		await held(control, "working");
+		expect((await listed()).running).toBe(true);
 		await denied(await start(), "conflict", "research_running");
 	} finally {
 		control.release("working");
 		await work;
 	}
+	expect((await listed()).running).toBeUndefined();
 	const [original] = await versions();
 	expect(original?.id).toBe(id);
 	const empty = await run({ body: "empty" });
@@ -351,7 +375,9 @@ it("appends only new selected indexes once, atomically, in the saved language wi
 		"preferences",
 		preferencesSchema.parse({ language: "en" }),
 	);
-	expect(await (await accept(id, [1, 0])).json()).toEqual({ personId, accepted: [1, 0] });
+	const result = await (await accept(id, [1, 0])).json();
+	expect(researchAcceptedSchema.parse(result)).toEqual(result);
+	expect(result).toEqual({ personId, accepted: [1, 0] });
 	expect((await person()).note).toBe(
 		`${first}\n\n${date} Background (gathered by AI, sources attached)\nEdits the journal.\n${source}`,
 	);
@@ -514,7 +540,22 @@ it("binds acceptance to the version, card and original person and clears reassig
 	await run();
 	expect((await versions()).map((v) => v.version)).toEqual([1]);
 	path = firstPath;
-	await ctx.db.updateTable("card").set({ person_id: other }).where("id", "=", cardId).execute();
+	expect((await versions())[0]?.sameContact).toBe(true);
+	for (const state of [
+		{ status: "archived", person_id: personId },
+		{ status: "draft", person_id: null },
+		{ status: "confirmed", person_id: null },
+	] as const) {
+		await ctx.db.updateTable("card").set(state).where("id", "=", cardId).execute();
+		expect((await versions())[0]?.sameContact).toBe(false);
+		await denied(await accept(id, [0]), "conflict", "research_changed");
+	}
+	await ctx.db
+		.updateTable("card")
+		.set({ status: "confirmed", person_id: other })
+		.where("id", "=", cardId)
+		.execute();
+	expect((await versions())[0]?.sameContact).toBe(false);
 	await denied(await accept(id, [0]), "conflict", "research_changed");
 	await deletePerson(ctx, other, { deleteCards: false }, "owner");
 	expect(await versions()).toEqual([]);
@@ -555,7 +596,7 @@ it("accepts findings about a contact that was merged into the card's contact", a
 		"owner",
 	);
 	await mergePeople(ctx, kept.personId, personId, "owner");
-	// The researched contact and the card's contact are one record now.
+	expect((await versions())[0]?.sameContact).toBe(true);
 	expect(await (await accept(id, [0])).json()).toEqual({ personId: kept.personId, accepted: [0] });
 	const { note } = await ctx.db
 		.selectFrom("person")

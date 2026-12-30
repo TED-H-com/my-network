@@ -7,7 +7,7 @@ import type { Finding } from "../ai/types.ts";
 import type { AppContext } from "../context.ts";
 import type { CardResearchTable, Queryable } from "../db/schema.ts";
 import { readTransaction, writeTransaction } from "../db/util.ts";
-import { enqueueJob } from "../jobs/queue.ts";
+import { enqueueJob, findActiveJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { checkAiQuota, meteredLLM } from "./ai-usage.ts";
 import { recordChange } from "./changelog.ts";
@@ -112,6 +112,8 @@ async function prepare(ctx: AppContext, db: AppContext["db"], cardId: string) {
 	return { payload, query, research };
 }
 
+const researchKey = (cardId: string) => `${researchJob}:${cardId}`;
+
 export async function queueResearch(ctx: AppContext, cardId: string) {
 	const jobId = await writeTransaction(ctx.db, async (db) => {
 		const local = { ...ctx, db };
@@ -119,7 +121,7 @@ export async function queueResearch(ctx: AppContext, cardId: string) {
 		const result = await enqueueJob(db, ctx.now().toISOString(), {
 			kind: researchJob,
 			payload,
-			dedupeKey: `${researchJob}:${cardId}`,
+			dedupeKey: researchKey(cardId),
 		});
 		if (!result.created)
 			throw conflict("research_running", "Research is already queued or running.");
@@ -222,20 +224,37 @@ function version(row: CardResearchTable) {
 	};
 }
 
+// A merge keeps the original subject for erasure. Resolve it to the current contact.
+async function matchingContact(
+	db: Queryable,
+	card: Awaited<ReturnType<typeof cardLink>>,
+	subjectId: string,
+) {
+	if (card.status !== "confirmed" || !card.person_id) return null;
+	if (subjectId === card.person_id) return card.person_id;
+	return (await currentPersonId(db, subjectId)) === card.person_id ? card.person_id : null;
+}
+
 export async function listResearch(db: Queryable, cardId: string) {
-	await cardLink(db, cardId);
+	const card = await cardLink(db, cardId);
 	const rows = await db
 		.selectFrom("card_research")
 		.selectAll()
 		.where("card_id", "=", cardId)
 		.orderBy("version", "desc")
 		.execute();
-	return { items: rows.map(version) };
+	const matches = new Map<string, boolean>();
+	for (const { person_id } of rows) {
+		if (!matches.has(person_id))
+			matches.set(person_id, !!(await matchingContact(db, card, person_id)));
+	}
+	const items = rows.map((row) => ({
+		...version(row),
+		sameContact: matches.get(row.person_id) === true,
+	}));
+	const job = await findActiveJob(db, researchKey(cardId));
+	return job ? { items, running: true as const } : { items };
 }
-
-export const acceptResearchSchema = z.strictObject({
-	findings: z.array(z.int().nonnegative().max(11)).min(1).max(12),
-});
 
 export async function acceptResearch(
 	ctx: AppContext,
@@ -245,7 +264,7 @@ export async function acceptResearch(
 	actor: string,
 ) {
 	const result = await writeTransaction(ctx.db, async (db) => {
-		const { personId } = await subject(db, cardId);
+		const card = await cardLink(db, cardId);
 		const row = await db
 			.selectFrom("card_research")
 			.selectAll()
@@ -253,11 +272,11 @@ export async function acceptResearch(
 			.where("id", "=", id)
 			.executeTakeFirst();
 		if (!row) throw notFound("Research");
+		const personId = await matchingContact(db, card, row.person_id);
+		if (!personId)
+			throw conflict("research_changed", "The card no longer belongs to this contact.");
 		if (row.status !== "done")
 			throw conflict("research_not_done", "Only completed findings can be accepted.");
-		// A merge keeps the researched record and points it at the contact the card now belongs to.
-		if ((await currentPersonId(db, row.person_id)) !== personId)
-			throw conflict("research_changed", "The card belongs to a different person.");
 		const item = version(row);
 		const accepted = new Set(item.accepted);
 		const lines: string[] = [];

@@ -43,6 +43,7 @@ import { DraftEditor } from "./DraftEditor.tsx";
 import { Match } from "./Match.tsx";
 import { canPreview, editChanged, wallCardUrl, wallFilters, wallUrl } from "./model.ts";
 import { Pictures } from "./Pictures.tsx";
+import { PublicBackground } from "./PublicBackground.tsx";
 import { ManualNote, QueryError, RelationshipFields, useInvalidate, useOnline } from "./shared.tsx";
 import { UploadBridge, UploadStatus } from "./Uploads.tsx";
 
@@ -830,6 +831,7 @@ function Review(props: ReviewProps) {
 				)}
 				{showDraft && <DraftPanel review={review} />}
 				<RelationshipPanel review={review} />
+				{card.status === "confirmed" && card.personId && <PublicBackground cardId={card.id} />}
 				{canEdit && !previewValid && (
 					<p role="alert" className="text-danger-700">
 						{t("cards.reviewErrors")}

@@ -1,5 +1,20 @@
 import type { WidenStrings } from "../types.ts";
 export const cardsZh = {
+	research: {
+		title: "公開背景資料",
+		request: "查詢公開背景資料",
+		add: "加入備註",
+		added: "已加入備註",
+		success: "已將選取的資料與來源加入聯絡人的備註。",
+		other: "這是為其他聯絡人查詢的結果。",
+		noResults: "沒有找到附來源的資料。",
+		sent: "送出的資料",
+		none: "未送出資料",
+		titles: "現任職稱",
+		done: "查詢完成",
+		failed: "查詢失敗",
+		empty: "沒有結果",
+	},
 	taxId: "統一編號",
 	addTaxId: "新增統一編號",
 	taxLength: "統一編號應為 8 位數字",
@@ -241,6 +256,21 @@ export const cardsZh = {
 	backHint: "背面照片將永久移除。",
 } as const;
 export const cardsEn = {
+	research: {
+		title: "Public background",
+		request: "Research public background",
+		add: "Add to note",
+		added: "Added to note",
+		success: "Added the selected findings and sources to the contact’s note.",
+		other: "This research was made for another contact.",
+		noResults: "No finding with a source was found.",
+		sent: "Data sent",
+		none: "None sent",
+		titles: "Current titles",
+		done: "Completed",
+		failed: "Failed",
+		empty: "No results",
+	},
 	taxId: "Tax ID (統一編號)",
 	addTaxId: "Add tax ID",
 	taxLength: "8 digits expected",

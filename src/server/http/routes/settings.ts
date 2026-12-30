@@ -1,5 +1,4 @@
 import type { Hono } from "hono";
-import { z } from "zod";
 import {
 	type AiModelsInput,
 	aiCheckResultSchema,
@@ -23,6 +22,7 @@ import {
 } from "../../../shared/api.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { lineDeleteSchema, linePutSchema } from "../../../shared/line.ts";
+import { researchPutSchema, researchSettingSchema } from "../../../shared/research.ts";
 import { AI_PROVIDERS } from "../../../shared/vocab.ts";
 import { DEFAULT_MODELS, SUGGESTED_MODELS } from "../../ai/models.ts";
 import type { AppContext } from "../../context.ts";
@@ -119,15 +119,14 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 	});
 	app.delete(signatures, ownerOnly, async (c) => c.json(await updateFollowupSignatures(ctx, null)));
 
-	const research = z.strictObject({ enabled: z.boolean() });
 	app.get("/api/settings/research", ownerOnly, rejectCrossSite, async (c) =>
-		c.json(await readSetting(ctx.db, "research")),
+		c.json(researchSettingSchema.parse(await readSetting(ctx.db, "research"))),
 	);
 	app.put("/api/settings/research", ownerOnly, rejectCrossSite, async (c) => {
-		const { base, ...values } = research
-			.extend({ base: research.nullable() })
-			.parse(jsonTextSchema.parse(await c.req.text()));
-		return c.json(await saveSettingForm(ctx, "research", values, base));
+		const { base, ...values } = researchPutSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		const saved = await saveSettingForm(ctx, "research", values, base);
+		ctx.events.publish({ type: "system" });
+		return c.json(researchSettingSchema.parse(saved));
 	});
 
 	app.put("/api/settings/line", ownerOnly, async (c) => {
