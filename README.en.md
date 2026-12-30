@@ -933,7 +933,7 @@ container, use `docker compose exec my-network mynetwork doctor`. For SQLite res
 | `google send` | Prints JSON directly. |
 | `export <format>`, `backup [--no-photos]` | Export as `vcf`, `csv`, `google-csv` or `json`. Default files are `contacts.<extension>` and `my-network-backup.zip` (mode 0600). Both accept `--out <file>`, `--out -` for stdout and `--force` to replace a file. |
 | `restore <file> [--yes]` | Inspect a ZIP and restore into an empty installation. `--yes` skips confirmation. |
-| `import <file>` | Preview by default. Use `--encoding <label>` (e.g. `big5`) to override detection and `--apply` to save. `--duplicates skip` (default) skips matches. Use `--duplicates new` for separate contacts. A photo can fail after the contact is saved. |
+| `import <file>` | Preview by default. Use `--encoding <label>` (e.g. `big5`) to override detection and `--apply` to save. `--duplicates skip` (default) skips address book matches and every row in each group of duplicates within the file. `--duplicates new` saves each as a separate contact. A photo can fail after the contact is saved. |
 | `scan-duplicates` | Waits for the scan to finish. |
 | `ai usage [--month YYYY-MM] [--json]` | Defaults to the current month. |
 | `ai limits [--json]` | View limits or change them. `--calls` and `--tokens` each accept a nonnegative integer or `clear` to remove that limit. Set `--warning` to an integer from 1 to 100. Use `--clear` alone to remove both limits and reset the warning. |
@@ -948,6 +948,12 @@ With `--ids` (comma-separated, in order), only `--status` and `--self` still fil
 Exports include all pages even with `--limit` (1–200) or `--cursor`.
 For vCard, use `--vcard` (3.0/4.0), `--photos`, `--audience` (owner/public), `--layout` (person/identity)
 and `--extension` (label/pause/android). Both vCard and Google CSV accept `--prefer` (local/latin).
+
+**Import preview.** `mynetwork import <file>` counts roles across the whole file, grouped by whether they match
+an existing organization by name or need a new one. By default, it lists only rows with possible duplicates or
+skipped items. Each role gets a line with the title and organization from the file (both scripts when available),
+followed by `→ existing organization: <name>` or `→ new organization`. Use `--roles` to list every row. To merge
+contacts or choose a different organization, use the web app.
 
 With SQLite, saving in the web app while `mynetwork import <file> --apply` is running may show a message that the database is busy and ask you to try again shortly.
 
