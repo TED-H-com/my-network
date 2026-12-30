@@ -956,6 +956,8 @@ npm run bench                                      # 設定 MYNETWORK_BENCH_PG_U
 npm run showcase -- --out shots                    # 每種語言與寬度組合各產生 19 個指定畫面
 ```
 
+- 將 `MYNETWORK_E2E_HOLD_FRAMES` 設為正整數（例如 `100`），Playwright 測試就會延後執行動畫影格，
+  直到焦點移動或經過指定的毫秒數（未設定或留空時不啟用）。
 - 產生展示截圖前，請先把人臉模型放在 `./models`。
 - 要量測 Postgres 效能，請將 `MYNETWORK_BENCH_PG_URL` 設為可建立與刪除結構描述的資料庫連線網址。
 - `MYNETWORK_TEST_PG_URL=postgres://…` 會在用完即丟的 schema 中，以 Postgres 跑完整測試；

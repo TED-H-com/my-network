@@ -1,5 +1,8 @@
 import { type APIRequestContext, test as base, expect } from "@playwright/test";
+import { frameLimit, holdFrames } from "./frames.ts";
 import { type E2EServer, startE2EServer } from "./server.ts";
+
+const frameDelay = frameLimit(process.env.MYNETWORK_E2E_HOLD_FRAMES);
 
 /** The owner's passphrase in every end-to-end installation. */
 export const PASSPHRASE = "我的通行密語 correct horse";
@@ -10,6 +13,7 @@ export interface Installation extends E2EServer {
 }
 
 interface Fixtures {
+	manualFrames: boolean;
 	google: boolean;
 	serverEnv: Record<string, string>;
 	/** A fresh server of its own for this test, not yet set up. The page's base URL points at it. */
@@ -19,6 +23,12 @@ interface Fixtures {
 }
 
 export const test = base.extend<Fixtures>({
+	manualFrames: [false, { option: true }],
+	// Install before even the first navigation of a popup, as well as page and context.newPage().
+	context: async ({ context, manualFrames }, use) => {
+		if (!manualFrames && frameDelay !== undefined) await holdFrames(context, frameDelay);
+		await use(context);
+	},
 	google: [false, { option: true }],
 	serverEnv: [{}, { option: true }],
 	// Every test fails on a script error the page did not catch, or on anything the Content Security

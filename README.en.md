@@ -1142,6 +1142,8 @@ npm run bench                                      # set MYNETWORK_BENCH_PG_URL 
 npm run showcase -- --out shots                    # 19 selected views per language and width
 ```
 
+- Set `MYNETWORK_E2E_HOLD_FRAMES` to a positive integer (for example, `100`) to hold Playwright animation frames
+  until focus moves or that many milliseconds pass (unset or empty disables the switch).
 - Put the face models in `./models` before running the showcase.
 - For Postgres benchmarks, set `MYNETWORK_BENCH_PG_URL` to a database URL that allows creating and dropping schemas.
 - `MYNETWORK_TEST_PG_URL=postgres://…` runs the whole suite on Postgres in throwaway schemas;
