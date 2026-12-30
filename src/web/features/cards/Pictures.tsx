@@ -1,5 +1,5 @@
 import { Crop, ImagePlus, RotateCcw, RotateCw, ZoomIn } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
 	blobUrl,
 	type CardDetail,
@@ -20,6 +20,7 @@ import {
 	SegmentedControl,
 	Tabs,
 	useConfirm,
+	useToast,
 } from "../../ui/index.ts";
 import { moveCorner } from "./model.ts";
 
@@ -188,25 +189,47 @@ function RotationControls({
 	);
 }
 
-function Outline({
-	image,
-	onSave,
-	onClose,
-	busy,
-	disabled,
-	warning,
-}: {
-	image: CardImage;
-	onSave: (input: CardImageAdjust) => void;
-	onClose: () => void;
-	busy: boolean;
-	disabled: boolean;
-	warning: string;
-}) {
+function Outline({ image, pictures }: { image: CardImage; pictures: PictureState }) {
 	const t = useT();
+	const confirm = useConfirm();
+	const { busy, disabled, warning, adjust, setDialog, run, id } = pictures;
 	const corners = useCornerPlacement(image, busy);
-	const { quad, selected } = corners;
+	const { quad, selected, setQuad, setSelected } = corners;
 	const [rotation, setRotation] = useState(image.rotation);
+	const reset = useRef<HTMLButtonElement>(null);
+	const undo = useRef<HTMLButtonElement>(null);
+	const [focus, setFocus] = useState<"reset" | "undo" | "heading" | null>(null);
+	useLayoutEffect(() => {
+		if (!focus || busy) return;
+		const control = focus === "reset" ? reset.current : focus === "undo" ? undo.current : null;
+		const heading = reset.current?.closest("dialog")?.querySelector("h2");
+		if (heading) heading.tabIndex = -1;
+		(control ?? heading)?.focus();
+		setFocus(null);
+	}, [focus, busy]);
+
+	async function restore(change?: string) {
+		const whole = fullFrameQuad(image.width, image.height);
+		if (
+			!change &&
+			!(await confirm({
+				title: t("cards.resetOutline"),
+				description: joinSentences(t("cards.resetOutlineHint"), warning),
+			}))
+		)
+			return;
+		const success = await run(async () => {
+			const saved = change
+				? await cardsApi.undoAdjust(id, image.side, change)
+				: await cardsApi.adjust(id, image.side, { quad: whole, rotation: 0 });
+			const side = saved.images.find((item) => item.side === image.side);
+			setQuad(side?.quad ?? whole);
+			setRotation(side?.rotation ?? 0);
+			setSelected(null);
+			return saved;
+		});
+		setFocus(change ? (success ? "heading" : "undo") : "reset");
+	}
 
 	return (
 		<Dialog
@@ -219,16 +242,31 @@ function Outline({
 				</span>
 			}
 			dismissible={!busy}
-			onClose={onClose}
+			onClose={() => setDialog(null)}
 		>
 			<CornerFrame corners={corners} />
 			<RotationControls rotation={rotation} setRotation={setRotation} busy={busy} />
 			<p className="text-sm text-ink-secondary mb-3">{warning}</p>
+			<div className="mb-2 flex flex-wrap justify-center gap-2">
+				<Button ref={reset} variant="secondary" disabled={disabled} onClick={() => restore()}>
+					{t("cards.resetOutline")}
+				</Button>
+				{image.undoAdjustmentId && (
+					<Button
+						ref={undo}
+						variant="secondary"
+						disabled={disabled}
+						onClick={() => restore(image.undoAdjustmentId)}
+					>
+						{t("cards.undoOutline")}
+					</Button>
+				)}
+			</div>
 			<Button
 				fullWidth
 				loading={busy}
 				disabled={disabled}
-				onClick={() => onSave(cardImageAdjustSchema.parse({ quad, rotation }))}
+				onClick={() => adjust(cardImageAdjustSchema.parse({ quad, rotation }))}
 			>
 				{t("cards.apply")}
 			</Button>
@@ -249,6 +287,7 @@ function usePictures({ card, run, busy, disabled, warning }: PicturesProps) {
 	const confirm = useConfirm();
 	const [side, setSide] = useState<CardSide>("front");
 	const [original, setOriginal] = useState(false);
+	const [enhanced, setEnhanced] = useState(false);
 	const [dialog, setDialog] = useState<"view" | "edit" | null>(null);
 	const file = useRef<HTMLInputElement>(null);
 	const current = card.images.find((item) => item.side === side);
@@ -283,6 +322,10 @@ function usePictures({ card, run, busy, disabled, warning }: PicturesProps) {
 	}
 
 	return {
+		id: card.id,
+		run,
+		enhanced,
+		setEnhanced,
 		side,
 		setSide,
 		original,
@@ -306,19 +349,31 @@ type PictureState = ReturnType<typeof usePictures>;
 
 function PicturePreview({ pictures }: { pictures: PictureState }) {
 	const t = useT();
-	const {
-		current,
-		sha,
-		side,
-		original,
-		setOriginal,
-		dialog,
-		setDialog,
-		warning,
-		disabled,
-		adjust,
-	} = pictures;
+	const toast = useToast();
+	const { current, sha, side, original, setOriginal, dialog, setDialog, enhanced, setEnhanced } =
+		pictures;
 	if (!current || !sha) return null;
+	const showEnhanced = enhanced && !original && !!current.croppedSha;
+	const src = showEnhanced ? cardsApi.enhancedUrl(pictures.id, side, sha) : blobUrl(sha);
+	function onError() {
+		if (!showEnhanced) return;
+		setEnhanced(false);
+		toast.error(t("cards.enhanceError"));
+	}
+	const toggle = (
+		<Button
+			fullWidth
+			variant={showEnhanced ? "primary" : "secondary"}
+			aria-pressed={showEnhanced}
+			disabled={!current.croppedSha}
+			onClick={() => {
+				setOriginal(false);
+				setEnhanced(!showEnhanced);
+			}}
+		>
+			{t("cards.enhanced")}
+		</Button>
+	);
 	return (
 		<>
 			<button
@@ -330,7 +385,8 @@ function PicturePreview({ pictures }: { pictures: PictureState }) {
 				<img
 					loading="lazy"
 					className="w-full aspect-[5/3] object-contain"
-					src={blobUrl(sha)}
+					src={src}
+					onError={onError}
 					alt={t(`capture.${side}`)}
 				/>
 				<ZoomIn className="absolute bottom-1 right-1 rounded-lg bg-surface/90 p-1 size-8" />
@@ -340,30 +396,32 @@ function PicturePreview({ pictures }: { pictures: PictureState }) {
 				className="[&>label]:min-h-11"
 				ariaLabel={t("cards.display")}
 				value={original ? "original" : "cropped"}
-				onChange={(value) => setOriginal(value === "original")}
+				onChange={(value) => {
+					setOriginal(value === "original");
+					setEnhanced(false);
+				}}
 				options={["cropped", "original"].map((value) => ({
 					value,
 					label: value === "original" ? t("cards.original") : t("cards.cropped"),
 				}))}
 			/>
+			{toggle}
 			<Dialog
+				footer={toggle}
 				open={dialog === "view"}
 				size="lg"
 				title={t(`capture.${side}`)}
 				onClose={() => setDialog(null)}
 			>
-				<img className="w-full object-contain" src={blobUrl(sha)} alt={t(`capture.${side}`)} />
+				<img
+					className="w-full object-contain"
+					src={src}
+					onError={onError}
+					alt={t(`capture.${side}`)}
+				/>
 			</Dialog>
 			{dialog === "edit" && (
-				<Outline
-					key={current.originalSha}
-					image={current}
-					warning={warning}
-					busy={pictures.busy}
-					disabled={disabled}
-					onClose={() => setDialog(null)}
-					onSave={adjust}
-				/>
+				<Outline key={current.originalSha} image={current} pictures={pictures} />
 			)}
 		</>
 	);

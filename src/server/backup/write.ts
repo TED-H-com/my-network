@@ -41,7 +41,7 @@ export async function* tablePages(
 		if (referencedOnly && table.name === "blob") {
 			// Image bytes no record shows any more (a deleted card's photo that has not been swept
 			// yet) stay behind: a backup carries what the owner still has, not what they deleted.
-			query = query.where((eb) => blobIsReferenced(eb as ExpressionBuilder<Database, "blob">));
+			query = query.where((eb) => blobIsReferenced(tx, eb as ExpressionBuilder<Database, "blob">));
 		}
 		if (cursor) {
 			const x = cursor[first];

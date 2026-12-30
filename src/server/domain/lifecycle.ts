@@ -1694,7 +1694,7 @@ async function removeUnreferencedBlobs(ctx: SweepContext, graceMs: number): Prom
 		.selectFrom("blob")
 		.select(["sha256", "size"])
 		.where("created_at", "<", before)
-		.where((eb) => eb.not(blobIsReferenced(eb)))
+		.where((eb) => eb.not(blobIsReferenced(ctx.db, eb)))
 		.execute();
 	let blobs = 0;
 	let bytes = 0;
@@ -1706,7 +1706,7 @@ async function removeUnreferencedBlobs(ctx: SweepContext, graceMs: number): Prom
 				.deleteFrom("blob")
 				.where("sha256", "=", candidate.sha256)
 				.where("created_at", "<", before)
-				.where((eb) => eb.not(blobIsReferenced(eb)))
+				.where((eb) => eb.not(blobIsReferenced(ctx.db, eb)))
 				.executeTakeFirst();
 			if (result.numDeletedRows !== 1n) return false;
 

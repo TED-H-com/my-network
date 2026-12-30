@@ -202,6 +202,8 @@ export const cardImageSchema = z.object({
 	height: z.number().int(),
 	quad: quadSchema.nullable(),
 	cropMethod: z.string(),
+	/** Present in card details when the latest change to this side is an adjustment. */
+	undoAdjustmentId: z.string().optional(),
 	rotation: z.number().int(),
 });
 export type CardImage = z.infer<typeof cardImageSchema>;

@@ -29,6 +29,7 @@ import {
 } from "../../../shared/confirm.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { isId } from "../../../shared/ids.ts";
+import { readBlob } from "../../blobs/blobs.ts";
 import type { AppContext } from "../../context.ts";
 import { readTransaction } from "../../db/util.ts";
 import {
@@ -51,6 +52,7 @@ import {
 import { confirmCard, detachCard, previewConfirm } from "../../domain/confirm.ts";
 import { archiveCard, deleteCard, restoreCard } from "../../domain/lifecycle.ts";
 import { checkOrganizationId, requireId } from "../../entity-ids.ts";
+import { enhanceCrop } from "../../imaging/normalize.ts";
 import { type AppEnv, ownerOnly, rejectCrossSite, sessionId } from "../auth.ts";
 
 export async function multipartBody(c: Context<AppEnv>): Promise<unknown> {
@@ -209,6 +211,39 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		const adjust = cardImageAdjustSchema.parse(await jsonBody(c));
 		await adjustCardImage(ctx, id, side, adjust, c.get("principal").actor);
 		return c.json(await detail(id));
+	});
+
+	app.post("/api/cards/:id/sides/:side/undo-adjust", ownerOnly, async (c) => {
+		const id = requireId(c.req.param("id"), "Card");
+		const side = cardImageSchema.shape.side.parse(c.req.param("side"));
+		await adjustCardImage(
+			ctx,
+			id,
+			side,
+			{ undo: true, expected: c.req.query("change") },
+			c.get("principal").actor,
+		);
+		return c.json(await detail(id));
+	});
+
+	app.get("/api/cards/:id/sides/:side/enhanced", rejectCrossSite, async (c) => {
+		const id = requireId(c.req.param("id"), "Card");
+		const side = cardImageSchema.shape.side.parse(c.req.param("side"));
+		const image = await ctx.db
+			.selectFrom("card_image")
+			.select("cropped_sha")
+			.where("card_id", "=", id)
+			.where("side", "=", side)
+			.executeTakeFirst();
+		if (!image?.cropped_sha) throw new AppError("not_found", "No crop available for this side");
+		const crop = await readBlob(ctx, image.cropped_sha);
+		const bytes = await enhanceCrop(crop.bytes);
+		return c.body(new Uint8Array(bytes), 200, {
+			"Content-Type": "image/jpeg",
+			"Content-Length": String(bytes.byteLength),
+			"Cache-Control": "private, no-store",
+			"X-Content-Type-Options": "nosniff",
+		});
 	});
 
 	app.post("/api/cards/:id/reprocess", async (c) => {

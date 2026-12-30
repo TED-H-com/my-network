@@ -10,6 +10,7 @@ import type { LlmImage, StructuredLLM } from "../ai/types.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import { databaseBusyError, transientWriteError } from "../db/errors.ts";
+import { latestPicture } from "../db/picture-history.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
 import { isPostgres, startupTransaction, writeTransaction } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
@@ -248,6 +249,13 @@ async function findPrintedFaces(ctx: AppContext, cardId: string, crop: CardCrop)
 	}
 }
 
+async function isRestored(db: Queryable, image: CardImageTable) {
+	const change = await latestPicture(db, image.card_id, image.side)
+		.select("action")
+		.executeTakeFirst();
+	return change?.action === "undo_adjust_picture";
+}
+
 /** A supplied crop stays authoritative until an edit of this side changes its method. */
 async function prepareCrop(ctx: AppContext, cardId: string, image: CardImageTable) {
 	if (image.crop_method === "supplied" && image.cropped_sha !== null) {
@@ -265,10 +273,13 @@ async function prepareCrop(ctx: AppContext, cardId: string, image: CardImageTabl
 
 	// An outline the owner set stands. Otherwise the card is looked for, and not finding it is
 	// no reason to lose it: the whole photo is then kept as the card.
-	const manual = image.crop_method === "manual" ? storedQuad(image) : null;
-	let quad: Quad = manual ?? whole;
-	let method = manual === null ? "full-frame" : "manual";
-	if (manual === null) {
+	// Undo can restore an automatic outline or even the absence of one. Warp the
+	// whole photo in the latter case without turning that fallback into a saved quad.
+	const fixed = image.crop_method === "manual" || (await isRestored(ctx.db, image));
+	const saved = storedQuad(image);
+	let quad: Quad = saved ?? whole;
+	let method = fixed ? image.crop_method : "full-frame";
+	if (!fixed) {
 		try {
 			const found = await detectWith(ctx.imaging, original);
 			quad = found.quad;
@@ -284,7 +295,7 @@ async function prepareCrop(ctx: AppContext, cardId: string, image: CardImageTabl
 	}
 	let cropped = await warpWith(ctx.imaging, original, quad, { rotation }).catch(
 		(error: unknown) => {
-			if (manual !== null || ctx.imaging.closed) throw error;
+			if (fixed || ctx.imaging.closed) throw error;
 			ctx.log.warn("a card could not be flattened along its outline", {
 				cardId,
 				side: image.side,
@@ -301,7 +312,14 @@ async function prepareCrop(ctx: AppContext, cardId: string, image: CardImageTabl
 	const thumb = await makeThumbnail(cropped.bytes);
 	const croppedSha = await saveBlob(ctx, ctx.db, cropped);
 	const thumbSha = await saveBlob(ctx, ctx.db, thumb);
-	return { bytes: cropped.bytes, original, croppedSha, thumbSha, quad, method };
+	return {
+		bytes: cropped.bytes,
+		original,
+		croppedSha,
+		thumbSha,
+		quad: fixed ? saved : quad,
+		method,
+	};
 }
 
 /** Flattens one side and stores what was found on it. False when the job is out of date. */
@@ -480,7 +498,12 @@ async function turnFrontUpright(
 		.where("card_id", "=", cardId)
 		.where("side", "=", "front")
 		.executeTakeFirst();
-	if (front === undefined || front.crop_method === "manual" || front.crop_method === "supplied")
+	if (
+		front === undefined ||
+		front.crop_method === "manual" ||
+		front.crop_method === "supplied" ||
+		(await isRestored(ctx.db, front))
+	)
 		return;
 	const quad = storedQuad(front) ?? fullFrameQuad(front.original_width, front.original_height);
 	const rotation = quarterTurn(front.rotation + turn);

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
 import type {
 	CardCandidate,
 	CardDetail,
@@ -8,6 +10,7 @@ import type {
 	CardsQuery,
 } from "../../shared/api.ts";
 import {
+	cardImageAdjustSchema,
 	importCornersSchema,
 	importDraftSchema,
 	type ReadDestination,
@@ -44,6 +47,7 @@ import type { CardSide, DraftSource } from "../../shared/vocab.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import { sha256Hex } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
+import { adjustments, latestPicture } from "../db/picture-history.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
 import { isPostgres, writeTransaction } from "../db/util.ts";
 import { collectQrFacts, hasQrFacts, type QrFacts } from "../extract/qr.ts";
@@ -576,8 +580,13 @@ export async function getCardDetail(db: Queryable, id: string): Promise<CardDeta
 	const draft = draftOf(card);
 	const { people, candidates } = await cardCandidates(db, card, draft);
 
+	const summary = toCardSummary(card, images);
+	for (const change of await adjustments(db, id).execute()) {
+		const image = summary.images.find((item) => item.side === change.side);
+		if (image) image.undoAdjustmentId = change.id;
+	}
 	return {
-		...toCardSummary(card, images),
+		...summary,
 		processError: card.process_error,
 		extractionProvider: card.extraction_provider,
 		extractionModel: card.extraction_model,
@@ -1064,20 +1073,62 @@ function checkedOutline(points: readonly Point[], side: CardSide): Quad {
 	return quad;
 }
 
-/**
- * Sets the outline and orientation of a card picture by hand. From then on the picture's
- * geometry is the owner's: neither the outline detection nor a reading changes it again.
- */
+const outlineSchema = z.object({
+	side: z.enum(["front", "back"]),
+	...cardImageAdjustSchema.shape,
+	method: z.string(),
+	suppliedSha: z.string().optional(),
+	thumbSha: z.string().nullable().optional(),
+});
+type Outline = z.infer<typeof outlineSchema>;
+
+function manualOutline(image: CardImageTable, adjust: CardImageAdjust): Outline {
+	const { side, original_width: width, original_height: height } = image;
+	const quad =
+		adjust.quad === null
+			? (storedQuad(image) ?? fullFrameQuad(width, height))
+			: checkedOutline(
+					adjust.quad.map((point) => ({
+						x: Math.min(width, Math.max(0, point.x)),
+						y: Math.min(height, Math.max(0, point.y)),
+					})),
+					side,
+				);
+	return { side, quad, rotation: adjust.rotation, method: "manual" };
+}
+
+async function previousOutline(db: Queryable, cardId: string, current: Outline, expected?: string) {
+	const change = await latestPicture(db, cardId, current.side)
+		.select(["id", "action", "before_json", "after_json"])
+		.executeTakeFirst();
+	if (change?.action !== "adjust_picture") {
+		throw new AppError("not_found", "There is no outline change to undo");
+	}
+	const before = outlineSchema.parse(JSON.parse(change.before_json ?? "null"));
+	const after = outlineSchema.parse(JSON.parse(change.after_json ?? "null"));
+	if ((expected !== undefined && expected !== change.id) || !isDeepStrictEqual(after, current)) {
+		throw new AppError("conflict", "The picture changed after this adjustment", {
+			details: { reason: "picture_changed" },
+		});
+	}
+	// Earlier releases logged the method but no key for an independent supplied crop.
+	if (before.method === "supplied" && !before.suppliedSha) {
+		throw new AppError("not_found", "The supplied picture was not recorded");
+	}
+	return before;
+}
+
+/** Manual adjustments and their single-step undo invalidate exactly the same findings. */
 export async function adjustCardImage(
 	ctx: Ctx,
 	cardId: string,
 	side: CardSide,
-	adjust: CardImageAdjust,
+	adjust: CardImageAdjust | { undo: true; expected: string | undefined },
 	actor: string,
 ): Promise<void> {
 	const at = ctx.now().toISOString();
-	await ctx.db.transaction().execute(async (tx) => {
-		const card = await loadCardRow(tx, cardId);
+	await writeTransaction(ctx.db, async (tx) => {
+		const card = await loadCardRow(tx, cardId, true);
 		assertNotArchived(card);
 		const image = await tx
 			.selectFrom("card_image")
@@ -1087,45 +1138,53 @@ export async function adjustCardImage(
 			.executeTakeFirst();
 		if (image === undefined) throw new AppError("not_found", `This card has no ${side} side`);
 
-		const width = image.original_width;
-		const height = image.original_height;
-		let quad = storedQuad(image) ?? fullFrameQuad(width, height);
-		if (adjust.quad !== null) {
-			// Corners may be given in any order; they are put clockwise from the top left.
-			quad = checkedOutline(
-				adjust.quad.map((point) => ({
-					x: Math.min(width, Math.max(0, point.x)),
-					y: Math.min(height, Math.max(0, point.y)),
-				})),
-				side,
-			);
-		}
+		const before = outlineSchema.parse({
+			side,
+			quad: storedQuad(image),
+			rotation: image.rotation,
+			method: image.crop_method,
+			...(image.crop_method === "supplied" && {
+				suppliedSha: image.cropped_sha,
+				thumbSha: image.thumb_sha,
+			}),
+		});
+		const undo = "undo" in adjust;
+		const after = undo
+			? await previousOutline(tx, cardId, before, adjust.expected)
+			: manualOutline(image, adjust);
+		const { quad, rotation, method, suppliedSha, thumbSha } = after;
 		await tx
 			.updateTable("card_image")
 			.set({
-				crop_quad_json: JSON.stringify(quad),
-				crop_method: "manual",
-				rotation: adjust.rotation,
+				crop_quad_json: quad === null ? null : JSON.stringify(quad),
+				crop_method: method,
+				rotation,
+				...(suppliedSha && { cropped_sha: suppliedSha, thumb_sha: thumbSha }),
 				faces_model: "",
 				updated_at: at,
 			})
 			.where("id", "=", image.id)
 			.execute();
 		await tx.deleteFrom("qr_payload").where("card_image_id", "=", image.id).execute();
-		await reframePrintedFaces(tx, at, image, { quad, rotation: adjust.rotation });
+		await reframePrintedFaces(
+			tx,
+			at,
+			image,
+			suppliedSha
+				? null
+				: {
+						quad: quad ?? fullFrameQuad(image.original_width, image.original_height),
+						rotation,
+					},
+		);
 		await recordChange(tx, at, {
 			groupId: newId(),
 			actor,
 			entityType: "card",
 			entityId: cardId,
-			action: "adjust_picture",
-			before: {
-				side,
-				quad: storedQuad(image),
-				rotation: image.rotation,
-				method: image.crop_method,
-			},
-			after: { side, quad, rotation: adjust.rotation, method: "manual" },
+			action: undo ? "undo_adjust_picture" : "adjust_picture",
+			before,
+			after,
 		});
 		await bumpPictures(tx, at, card);
 	});
