@@ -786,7 +786,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 | `google send` | 直接輸出 JSON。 |
 | `export <format>`、`backup [--no-photos]` | 匯出格式可選 `vcf`、`csv`、`google-csv` 或 `json`。預設檔名為 `contacts.<extension>` 和 `my-network-backup.zip`（權限 0600）。兩者都能用 `--out <file>` 指定檔案、`--out -` 寫到標準輸出、`--force` 覆寫檔案。 |
 | `restore <file> [--yes]` | 檢查 ZIP 並還原到空白環境。用 `--yes` 略過確認。 |
-| `import <file>` | 預設只預覽。用 `--encoding <label>`（例如 `big5`）指定編碼，加上 `--apply` 才會儲存。`--duplicates skip`（預設）略過符合的聯絡人，用 `--duplicates new` 可另建一筆。相片處理失敗時，聯絡人可能已儲存。 |
+| `import <file>` | 預設只預覽。用 `--encoding <label>`（例如 `big5`）指定編碼，加上 `--apply` 才會儲存。`--duplicates skip`（預設）會略過與通訊錄相符的聯絡人，也會略過檔案內每組重複資料的所有列。用 `--duplicates new` 可將每列各自新增為一位聯絡人。相片處理失敗時，聯絡人可能已儲存。 |
 | `scan-duplicates` | 等待掃描完成。 |
 | `ai usage [--month YYYY-MM] [--json]` | 預設查詢本月。 |
 | `ai limits [--json]` | 查看上限，或用 `--calls`、`--tokens` 分別設定非負整數，填 `clear` 可清除該項上限。`--warning` 請填 1 到 100 的整數。單獨使用 `--clear` 可移除兩項上限並重設警示比例。 |
@@ -802,6 +802,11 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 即使指定 `--limit`（1–200）或 `--cursor`，仍會匯出所有符合的頁面。
 vCard 可用 `--vcard`（3.0/4.0）、`--photos`、`--audience`（owner/public）、`--layout`（person/identity）
 與 `--extension`（label/pause/android）。vCard 和 Google CSV 都可用 `--prefer`（local/latin）。
+
+**匯入預覽。** `mynetwork import <file>` 會統計整份檔案中，有多少身分依名稱對應到現有組織、有多少需要新增組織。
+預設只列出可能重複或有略過項目的資料列。每個身分各占一行，先顯示檔案中的職稱與組織名稱（有雙語時並列），再顯示
+`→ existing organization: <名稱>`（對應到現有組織）或 `→ new organization`（新增組織）。加上 `--roles` 可列出所有資料列。
+若要合併聯絡人或改選其他組織，請使用網頁版。
 
 使用 SQLite 時，若在 `mynetwork import <file> --apply` 匯入期間從網頁儲存資料，系統可能會提示資料庫忙碌中，請稍後再試。
 
