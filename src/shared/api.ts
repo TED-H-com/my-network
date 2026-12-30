@@ -25,6 +25,7 @@ import {
 	tagWithCountSchema,
 } from "./model.ts";
 import { personCandidateSchema } from "./review.ts";
+import { parseUrl } from "./url.ts";
 import {
 	AI_PROVIDERS,
 	AI_PURPOSES,
@@ -342,7 +343,7 @@ export const readDestinationSchema = z.strictObject({
 		.url({ protocol: /^https?$/ })
 		.max(2048)
 		.refine((value) => {
-			const url = URL.parse(value);
+			const url = parseUrl(value);
 			return url !== null && !url.username && !url.password && !url.search && !url.hash;
 		}, "Use a provider endpoint without credentials, query or fragment")
 		.nullable(),
