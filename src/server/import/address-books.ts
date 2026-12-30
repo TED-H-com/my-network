@@ -45,11 +45,11 @@ function readNames(contact: ImportedContact, get: Cell, google: boolean) {
 	const first = get("first name") || get("given name");
 	const last = get("last name") || get("family name");
 	const middle = get("middle name") || get("additional name");
-	const prefix = google ? get("name prefix") : get("title");
-	const suffix = google ? get("name suffix") : get("suffix");
+	const prefix = (google ? get("name prefix") : get("title")) || get("prefix");
+	const suffix = (google && get("name suffix")) || get("suffix");
 	person.name = fullName(name);
 	if (first || last || middle)
-		fill(person.name, structuredName(last, first, middle, prefix, suffix));
+		fill(person.name, structuredName(contact, last, first, middle, prefix, suffix));
 	person.nickname = get("nickname");
 	contact.note = get("notes");
 	const birthday = entered(get("birthday"));

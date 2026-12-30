@@ -214,6 +214,10 @@ type RoleValues = PersonMergeRecord["identityFields"][number]["after"];
 const personPaths = {
 	name_local: "name.local",
 	name_latin: "name.latin",
+	family_local: "familyName.local",
+	given_local: "givenName.local",
+	family_latin: "familyName.latin",
+	given_latin: "givenName.latin",
 	name_reading: "reading",
 	nickname: "nickname",
 	last_contacted_date: "lastContactedDate",

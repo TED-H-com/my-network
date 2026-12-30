@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { bilingualSchema } from "./bilingual.ts";
+import { bilingual, bilingualSchema } from "./bilingual.ts";
 import { boxSchema, pointSchema } from "./geometry.ts";
 import {
 	CONTACT_KINDS,
@@ -176,6 +176,8 @@ export const personDetailSchema = z.object({
 	introducerCounts: z.record(z.string(), z.number().int().positive()).optional(),
 	id: z.string(),
 	name: bilingualSchema,
+	familyName: bilingualSchema.default(bilingual),
+	givenName: bilingualSchema.default(bilingual),
 	reading: z.string(),
 	nickname: z.string(),
 	isSelf: z.boolean(),
@@ -202,7 +204,8 @@ export const personDetailSchema = z.object({
 	createdAt: z.string(),
 	updatedAt: z.string(),
 });
-export type PersonDetail = z.infer<typeof personDetailSchema>;
+/** Older JSON records can omit name parts. Parsing always supplies both pairs. */
+export type PersonDetail = z.input<typeof personDetailSchema>;
 
 export const organizationSummarySchema = z.object({
 	id: z.string(),

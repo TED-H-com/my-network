@@ -114,6 +114,8 @@ If the edit differs or the original fingerprint is missing, the server changes n
 The key and fingerprint stay with the record until deletion and survive backup and restore.
 Omitting the key creates a separate contact on each request. See the [request schema](../src/shared/edit.ts).
 
+Contact details and edits include bilingual `familyName` and `givenName` (optional on input, empty by default), which exports use for a single script only when both parts are nonempty after trimming and match `name` after NFKC normalization and whitespace folding (local `familygiven` or `family given`, Latin `given family`, `family given` or `family, given`).
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/people` | read | Search, filter, sort and page through contacts. |

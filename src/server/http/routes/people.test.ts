@@ -177,7 +177,7 @@ describe("people over HTTP", () => {
 			},
 			() => deletePerson(ctx, saved.id, { deleteCards: false }, "owner"),
 		);
-		expect(result).toEqual({ person: saved });
+		expect(result).toEqual({ person: personDetailSchema.parse(saved) });
 	});
 
 	it("serializes competing bulk adds and refuses the stale editor", async () => {

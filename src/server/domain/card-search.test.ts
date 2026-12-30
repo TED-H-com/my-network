@@ -252,7 +252,7 @@ it("rebuilds every card batch on a version 1 upgrade and uses only stored keys u
 		.set({ value_json: "1" })
 		.where("key", "=", "searchKeyVersion")
 		.execute();
-	expect(await migrateToLatest(database)).toEqual(["0011_card_search"]);
+	expect(await migrateToLatest(database)).toEqual(["0011_card_search", "0012_name_parts"]);
 	expect((await loadCardRow(ctx.db, id)).search_text).toBe("");
 	expect(await ids("quill")).toEqual([]);
 	runtime = await runtime.reopen();

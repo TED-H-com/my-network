@@ -26,6 +26,7 @@ import {
 } from "../../ui/index.ts";
 import { Contacts, FollowFields, Pair, RoleFields, useRowRemovalFocus } from "./Fields.tsx";
 import { changedFields, editorChecks, MAX_ROLES, newRole, snapshot, updateRole } from "./model.ts";
+import { NamePartsNotice } from "./NameParts.tsx";
 import { Loading, Problem, useChange, useOnline, usePerson } from "./shared.tsx";
 import { EditorTags } from "./Tags.tsx";
 
@@ -271,6 +272,28 @@ function NameFields({ edit, change }: FieldProps) {
 				onCheckedChange={(isSelf) => change({ isSelf })}
 			/>
 			<Pair label={t("people.name")} value={edit.name} change={(name) => change({ name })} />
+			<fieldset className="min-w-0 space-y-2">
+				<legend className="text-sm font-medium">{t("people.nameParts")}</legend>
+				<div className="grid gap-3 md:grid-cols-2">
+					{(
+						[
+							["familyName", "local", "familyLocal"],
+							["givenName", "local", "givenLocal"],
+							["familyName", "latin", "familyLatin"],
+							["givenName", "latin", "givenLatin"],
+						] as const
+					).map(([field, script, label]) => (
+						<TextField
+							key={label}
+							label={t(`people.${label}`)}
+							maxLength={500}
+							value={edit[field][script]}
+							onValueChange={(value) => change({ [field]: { ...edit[field], [script]: value } })}
+						/>
+					))}
+				</div>
+				<NamePartsNotice person={edit} preview />
+			</fieldset>
 			<div className="grid gap-3 md:grid-cols-2">
 				<TextField
 					label={t("people.reading")}

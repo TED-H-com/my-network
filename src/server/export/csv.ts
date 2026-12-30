@@ -256,7 +256,7 @@ export function googleAccountPrefix({ kind, label }: Pick<Contact, "kind" | "lab
 
 export function googleFields(person: PersonDetail, prefer: keyof Bilingual, labels: ExportLabels) {
 	// Google shows one name, one organisation and one title: each holds both scripts side by side.
-	const [family, given, middle, prefix, suffix] = addressBookName(person.name, prefer);
+	const [family, given, middle, prefix, suffix] = addressBookName(person, prefer);
 	const primary =
 		person.identities.find((id) => id.isPrimary && id.isCurrent) ??
 		person.identities.find((id) => id.isCurrent);

@@ -46,6 +46,10 @@ export interface PersonTable {
 	id: string;
 	name_local: string;
 	name_latin: string;
+	family_local: string;
+	given_local: string;
+	family_latin: string;
+	given_latin: string;
 	/** `matchKey` of each side of the name, for finding the same person on another card. */
 	name_key_local: string;
 	name_key_latin: string;

@@ -13,6 +13,10 @@ export type PersonFields = Pick<
 	PersonTable,
 	| "name_local"
 	| "name_latin"
+	| "family_local"
+	| "given_local"
+	| "family_latin"
+	| "given_latin"
 	| "name_reading"
 	| "nickname"
 	| "note"

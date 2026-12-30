@@ -21,6 +21,7 @@ import { Actions, RedirectedPerson } from "./Actions.tsx";
 import { DigitalCard, ShareFromCard } from "./DigitalCard.tsx";
 import { MergeRole, RoleMergeNotice } from "./MergeRole.tsx";
 import { contactActions, earliest } from "./model.ts";
+import { NamePartsNotice } from "./NameParts.tsx";
 import { Photos } from "./Photos.tsx";
 import {
 	Loading,
@@ -352,6 +353,7 @@ export function Detail({ id }: { id: string }) {
 						<h2>
 							<Name person={person} large />
 						</h2>
+						<NamePartsNotice person={person} />
 						<p className="text-sm text-ink-secondary">
 							{[person.reading, person.nickname].filter(Boolean).join(" · ")}
 						</p>

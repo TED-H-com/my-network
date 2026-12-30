@@ -86,9 +86,10 @@ function names({ card, names, own }: CardFields, contact: ImportedContact) {
 			fill(person.name, value);
 		}
 	}
-	if (names.length || (own && card.formattedNames.some((entry) => entry.value))) return;
+	const keepFormatted = names.length || (own && card.formattedNames.some((entry) => entry.value));
 	for (const n of card.structuredNames) {
-		fill(person.name, structuredName(n.family, n.given, n.additional, n.prefix, n.suffix));
+		const composed = structuredName(contact, n.family, n.given, n.additional, n.prefix, n.suffix);
+		if (!keepFormatted) fill(person.name, composed);
 	}
 }
 

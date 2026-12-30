@@ -35,6 +35,7 @@ import {
 	resolveImportTags,
 } from "./import-people.ts";
 import { currentPersonId } from "./merge.ts";
+import { fillNameParts } from "./name-parts.ts";
 import { normalizeContact } from "./normalize.ts";
 import { loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit, preparePersonEdit } from "./person-edit.ts";
@@ -392,6 +393,14 @@ function contactEdit(
 	});
 	applyRoles(contact, base, outcome);
 	const { edit } = outcome;
+	// Google previews staged before the migration have neither field.
+	if (contact.familyName && contact.givenName) {
+		if (base) fillNameParts(edit, contact);
+		else {
+			edit.familyName = contact.familyName;
+			edit.givenName = contact.givenName;
+		}
+	}
 	const note = importNote(contact, language);
 	if (!base) edit.note = note;
 	else if (note) {

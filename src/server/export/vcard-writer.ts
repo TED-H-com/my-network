@@ -13,6 +13,7 @@ import {
 	isActiveContact,
 	type PersonDetail,
 } from "../../shared/model.ts";
+import { usableNameParts } from "../../shared/name-parts.ts";
 import { isTaxId, TAX_ID_LABEL, taxIdDigits } from "../../shared/tax-id.ts";
 import { PHONE_KINDS } from "../../shared/vocab.ts";
 import { escapeText, foldLine, splitDialString } from "./content-line.ts";
@@ -160,13 +161,19 @@ export function sideBySide(value: Bilingual, prefer: Script): string {
 		.join(" ");
 }
 
+function scriptName({ name, familyName, givenName }: PersonDetail, script: Script): NameParts {
+	const parts = usableNameParts(name, familyName, givenName)[script];
+	return parts ? [parts.family, parts.given, "", "", ""] : splitStructuredName(name[script]);
+}
+
 /**
  * Name components for an address book that shows one name. A name printed in two scripts goes in
  * whole, both scripts side by side, so neither is hidden and either one finds the contact.
  */
-export function addressBookName(name: Bilingual, prefer: Script): NameParts {
-	const joined = sideBySide(name, prefer);
-	return name.local && name.latin ? [joined, "", "", "", ""] : splitStructuredName(joined);
+export function addressBookName(person: PersonDetail, prefer: Script): NameParts {
+	const { name } = person;
+	if (name.local && name.latin) return [sideBySide(name, prefer), "", "", "", ""];
+	return scriptName(person, name.local ? "local" : "latin");
 }
 
 /**
@@ -413,7 +420,7 @@ function writeAddressBookName(
 	const main = roles[0];
 	const both = (value: Bilingual) => sideBySide(value, prefer);
 	lines.push(
-		`N:${addressBookName(person.name, prefer).map(escapeText).join(";")}`,
+		`N:${addressBookName(person, prefer).map(escapeText).join(";")}`,
 		`FN:${escapeText(both(person.name))}`,
 	);
 	if (person.reading) lines.push(`X-PHONETIC-LAST-NAME:${escapeText(person.reading)}`);
@@ -575,8 +582,8 @@ function writeNames({ lines, variants }: CompleteCard, person: PersonDetail) {
 	for (const { params, raw } of names) lines.push(`FN${params}:${escapeText(raw)}`);
 	if (!names.length) lines.push("FN:");
 	const sort = person.reading ? `;SORT-AS=${quoted(person.reading)}` : "";
-	for (const { raw, params } of variants(person.name)) {
-		lines.push(`N${params}${sort}:${splitStructuredName(raw).map(escapeText).join(";")}`);
+	for (const { script, params } of variants(person.name)) {
+		lines.push(`N${params}${sort}:${scriptName(person, script).map(escapeText).join(";")}`);
 	}
 	if (!names.length) lines.push(`N${sort}:;;;;`);
 	if (person.reading) lines.push(`X-PHONETIC-LAST-NAME:${escapeText(person.reading)}`);

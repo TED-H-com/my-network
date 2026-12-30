@@ -1,3 +1,4 @@
+import type { Bilingual } from "../../shared/bilingual.ts";
 import type { ContactEdit } from "../../shared/edit.ts";
 import type { CardDraft, ExtractedContact } from "../../shared/extraction.ts";
 
@@ -46,6 +47,8 @@ export interface ImportedRole {
 }
 
 export interface ImportedContact {
+	familyName: Bilingual;
+	givenName: Bilingual;
 	/** Present only on complete My Network transfers. The scan draft has no contact history. */
 	native?: Map<ExtractedContact, Pick<ContactEdit, "isPrimary" | "status">>;
 	/** Position in the file, counted from 1, for messages to the owner. */

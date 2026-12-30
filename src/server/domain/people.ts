@@ -341,7 +341,7 @@ export function readPersonSnapshot(db: Db, id: string) {
 }
 
 /** Compare the parsed creation edit, before storage assigns row ids or cleans up fields. */
-function creationHash(edit: PersonEdit): string {
+function creationHash(edit: Omit<PersonEdit, "familyName" | "givenName">): string {
 	const json = JSON.stringify(edit, (_, value: unknown) => {
 		if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
 		const fields = value as Record<string, unknown>;
@@ -386,6 +386,16 @@ export async function persistPerson(
 				.executeTakeFirst();
 			if (prior) {
 				if (prior.client_key_hash === creation.hash) return prior.id;
+				// Earlier clients could not send parts and older fingerprints omit them.
+				const { familyName, givenName, ...legacy } = save.edit;
+				if (
+					!familyName.local &&
+					!familyName.latin &&
+					!givenName.local &&
+					!givenName.latin &&
+					prior.client_key_hash === creationHash(legacy)
+				)
+					return prior.id;
 				throw new AppError("conflict", "This key was already used to create a contact", {
 					details: { reason: "client_key_reused", personId: prior.id },
 				});
