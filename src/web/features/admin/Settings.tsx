@@ -75,6 +75,7 @@ import {
 	modelSuggestions,
 } from "./logic.ts";
 import { AvailableModels, ModelChoices } from "./ModelChoices.tsx";
+import { ScheduledBackups } from "./ScheduledBackups.tsx";
 import { generalSettingsKey, SettingButtons, useSettingEditor } from "./SettingEditor.tsx";
 import { UsagePanel } from "./Usage.tsx";
 
@@ -781,6 +782,7 @@ function Storage() {
 							[t("admin.max"), bytes(s.maxUploadBytes)],
 						]}
 					/>
+					<ScheduledBackups />
 				</>
 			)}
 		</Loaded>

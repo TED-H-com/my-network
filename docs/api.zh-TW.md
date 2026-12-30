@@ -491,6 +491,25 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 要使用最近一次檢查成功的檔案，還原時請用 `application/json` 傳 `{uploadId}`（最多 4,096 位元組）。ID 最長有效 30 分鐘，取用後即失效，即使還原失敗也一樣。
 - ID 不存在、已用過或已過期時回傳 404。新檢查成功後才會取代前一次上傳的檔案。舊 ID 到期前，使用它會收到 404，原因為 `backup_replaced`。還原會回傳資料列及檔案數量，以及是否已清除憑證。
 
+### 定期備份
+
+| 方法 | 路徑 | 權限 | 用途 |
+|---|---|---|---|
+| GET | `/api/settings/scheduled-backups` | owner | 200，取得設定、備份清單與狀態。 |
+| PUT | `/api/settings/scheduled-backups` | owner | 儲存設定，200 回傳狀態。關閉時保留檔案。 |
+| POST | `/api/settings/scheduled-backups/run` | owner | 立即備份，檢查通過後取代本月備份，200 回傳狀態。 |
+| GET | `/api/backup/scheduled/:name` | owner | 200，下載 ZIP 附件，禁止快取。 |
+| DELETE | `/api/backup/scheduled/:name` | owner | 刪除 ZIP 及其校驗碼，回傳 204。 |
+
+- 需要擁有者登入，未登入回傳 401 `unauthorized`。使用權杖或跨網站讀取會收到 403 `forbidden`。
+- PUT 傳入 `{enabled, includePhotos, retentionAccepted, base}`。預設關閉、包含照片。開啟須明確同意每月一份，第四份通過檢查後只留最近三個月份。未傳 `retentionAccepted: true` 就開啟會收到 400 `bad_request`（`scheduled_backup_consent`）。
+- 確認同意保留規則後，伺服器會比對 `base`（表單載入時的 `{enabled, includePhotos}`）與已儲存的值。若不符，這次不會儲存，回傳 409 `conflict`，`details.reason` 為 `scheduled_backups_changed`，`details.stored` 為目前儲存的值。傳入 `base: null` 可略過比對。
+- 狀態包含 `enabled`、`includePhotos`、`backups`（每筆有 `period, name, bytes, sha256, createdAt`），以及選填的 `nextCheckAt` 和 `lastAttempt`（`at, outcome, code?, message?, reason?, removed`）。結果為 `ok` 或 `failed`，`removed` 列出已刪除的月份。還原設定不會改變檔案清單。
+- 失敗時，`code` 為 `internal`，`message` 為固定的英文訊息，`reason` 為 `no_space`（磁碟空間不足或配額用盡）、`stopped`（伺服器關閉）或 `failed`（其他錯誤，含沒有記錄原因的舊資料）。
+- 自動備份失敗後，除非原因為 `stopped`，否則會等 24 小時再自動重試。`nextCheckAt` 仍表示下一次每小時檢查的時間。「立即備份」不受等待時間限制。
+- 啟動十分鐘後首次檢查，之後每小時依安裝時區檢查當月，不補做。關閉時執行會收到 409 `not_configured`（`scheduled_backup_off`）。忙碌時執行或刪除會收到 409 `conflict`（`scheduled_backup_busy`）。備份失敗回傳 500 `internal`（`scheduled_backup_failed`）。
+- 檔名須為 `my-network-YYYY-MM.zip`。名稱不符或檔案不成對時回傳 404 `not_found`。要還原時，先下載再使用原有還原流程。
+
 ## Google 聯絡人
 
 | 方法 | 路徑 | 權限 | 用途 |

@@ -2,6 +2,7 @@ import { z } from "zod";
 import * as api from "../../shared/api.ts";
 import { HTTP_STATUS } from "../../shared/errors.ts";
 import { personDetailSchema } from "../../shared/model.ts";
+import { scheduledInput, scheduledStatus } from "../../shared/scheduled-backups.ts";
 import {
 	ApiError,
 	cardOverflow,
@@ -21,7 +22,15 @@ const remove = { method: "DELETE" };
 const calibration = "/api/settings/face-models/calibration";
 const feed = "/api/settings/calendar-feed";
 
+const schedule = "/api/settings/scheduled-backups";
+export const scheduledUrl = (name: string) => `/api/backup/scheduled/${encodeURIComponent(name)}`;
+
 export const admin = {
+	scheduled: () => request(schedule, scheduledStatus),
+	saveSchedule: (input: z.infer<typeof scheduledInput>) =>
+		request(schedule, scheduledStatus, jsonBody("PUT", scheduledInput.parse(input))),
+	runSchedule: () => request(`${schedule}/run`, scheduledStatus, post),
+	removeScheduled: (name: string) => requestNoContent(scheduledUrl(name), remove),
 	usage: () => request("/api/settings/ai/usage", api.aiUsageSchema),
 	limits: (input: api.AiLimitsInput) =>
 		request(
