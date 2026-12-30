@@ -1220,6 +1220,9 @@ export const cardPngQuerySchema = cardSvgQuerySchema.extend({
 	dpi: z.coerce.number().int().min(72).max(1200).default(300),
 });
 
+export const qrSvgQuerySchema = cardSvgQuerySchema.pick({ size: true, script: true });
+export const qrPixelsSchema = z.coerce.number().int().min(240).max(2048).default(1024);
+
 export const selfCardsSchema = z.object({
 	person: z
 		.object({

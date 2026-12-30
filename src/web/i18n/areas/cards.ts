@@ -218,6 +218,7 @@ export const cardsZh = {
 	editor: "核對名片資料",
 	saveRelationship: "儲存認識經過",
 	confirmed: "名片已確認",
+	shareContact: "分享這張名片的聯絡資料",
 	removeAdded: "同時移除這張名片新增的資料",
 	detach: "取消確認",
 	detachRemove:
@@ -457,6 +458,7 @@ export const cardsEn = {
 	editor: "Check card details",
 	saveRelationship: "Save how you met",
 	confirmed: "Card confirmed",
+	shareContact: "Share this card’s contact details",
 	removeAdded: "Also remove details added by this card",
 	detach: "Undo confirmation",
 	detachRemove:

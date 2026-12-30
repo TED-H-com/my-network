@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { role as storedRole } from "../../../../test/helpers/person-detail.ts";
 import { cardSvgQuerySchema, peopleQuerySchema } from "../../../shared/api.ts";
 import { bilingual } from "../../../shared/bilingual.ts";
 import { emptyPersonEdit, identityEditSchema, personEditSchema } from "../../../shared/edit.ts";
@@ -18,10 +19,23 @@ import {
 	newRole,
 	newTitle,
 	replaceAt,
+	shareRoles,
 	snapshot,
 	toggle,
 	updateRole,
 } from "./model.ts";
+
+it("opens only a unique card link directly and offers the applicable roles otherwise", () => {
+	const a = storedRole({ id: "a", cardIds: ["one", "two"] });
+	const b = storedRole({ id: "b", cardIds: ["two"] });
+	const c = storedRole({ id: "c" });
+	const roles = [a, b, c];
+	expect(shareRoles(roles, "one")).toEqual({ roles: [a], direct: a });
+	expect(shareRoles(roles, "two")).toEqual({ roles: [a, b], direct: undefined });
+	expect(shareRoles(roles, "none")).toEqual({ roles, direct: undefined });
+	expect(shareRoles([c], "none")).toEqual({ roles: [c], direct: undefined });
+	expect(shareRoles([], "none")).toEqual({ roles: [], direct: undefined });
+});
 
 describe("implicit desktop selection", () => {
 	const alpha = { id: "alpha" };
@@ -428,7 +442,9 @@ describe("filters and card options", () => {
 			size: "91x55",
 		});
 		const urls = digitalUrls("p", "r", options, 600, "Letter", false);
-		for (const path of Object.values(urls)) {
+		expect(urls.qrSvg).toBe("/api/people/p/identities/r/qr.svg?size=91x55&script=latin");
+		expect(urls.qrPng).toBe("/api/people/p/identities/r/qr.png?size=91x55&script=latin");
+		for (const path of [urls.png, urls.svg, urls.sheet]) {
 			expect(path).toContain("/api/people/p/identities/r/card");
 			expect(path).toContain("script=latin&size=91x55&accent=%23123456&photo=1");
 		}

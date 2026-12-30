@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import { Link, useLocation } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { blobUrl } from "../../../shared/api.ts";
 import type { Contact, Identity, PersonCard, PersonDetail } from "../../../shared/model.ts";
 import { isTaxId } from "../../../shared/tax-id.ts";
@@ -18,7 +18,7 @@ import {
 import { StoppedGoogleContact } from "../admin/SendAgain.tsx";
 import { useNumberDisplay } from "../phone.ts";
 import { Actions, RedirectedPerson } from "./Actions.tsx";
-import { DigitalCard } from "./DigitalCard.tsx";
+import { DigitalCard, ShareFromCard } from "./DigitalCard.tsx";
 import { MergeRole, RoleMergeNotice } from "./MergeRole.tsx";
 import { contactActions, earliest } from "./model.ts";
 import { Photos } from "./Photos.tsx";
@@ -267,7 +267,7 @@ function Role({
 			{role.note && <p className="whitespace-pre-wrap text-sm text-ink-secondary">{role.note}</p>}
 			{role.contacts.length > 0 && <Details contacts={role.contacts} />}
 			{cards.length > 0 && <CardWall cards={cards} />}
-			<DigitalCard id={person.id} role={role.id} updatedAt={person.updatedAt} />
+			<DigitalCard person={person} role={role.id} />
 		</Card>
 	);
 }
@@ -323,6 +323,7 @@ function Relationship({ person }: { person: PersonDetail }) {
 
 export function Detail({ id }: { id: string }) {
 	const result = usePerson(id);
+	const share = new URLSearchParams(useSearch()).get("share");
 	const [moving, setMoving] = useState<{ person: PersonDetail; role: Identity } | null>(null);
 	const t = useT();
 	const [, go] = useLocation();
@@ -362,6 +363,14 @@ export function Detail({ id }: { id: string }) {
 			{moving && <MergeRole {...moving} close={() => setMoving(null)} />}
 			<StoppedGoogleContact person={person} />
 			<RoleMergeNotice person={person} />
+			{share && (
+				<ShareFromCard
+					key={share}
+					person={person}
+					cardId={share}
+					close={() => go(`/people/${id}`, { replace: true })}
+				/>
+			)}
 			{person.identities.length > 0 && (
 				<section>
 					<SectionHeader title={t("people.identities")} count={person.identities.length} />

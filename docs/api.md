@@ -471,6 +471,8 @@ computed before streaming, the download fails. Retry the request to get an updat
 | GET | `/api/print/scan-sheet.pdf` | read | Lay out scanned cards on A4 or Letter PDF sheets. |
 | GET | `/api/people/:id/identities/:identityId/card.svg` | read | Render a role’s business card as SVG. |
 | GET | `/api/people/:id/identities/:identityId/card.png` | read | Render a role’s business card as PNG at the requested resolution. |
+| GET | `/api/people/:id/identities/:identityId/qr.svg` | read | Download only the role’s QR code as SVG. |
+| GET | `/api/people/:id/identities/:identityId/qr.png` | read | Download only the role’s QR code as PNG. |
 | GET | `/api/people/:id/identities/:identityId/card-sheet.pdf` | read | Lay out copies of one role’s card on a printable PDF sheet. |
 | GET | `/api/self/cards` | read | List the owner’s roles and their SVG, PNG and vCard links. |
 
@@ -479,8 +481,10 @@ computed before streaming, the download fails. Retry the request to get an updat
 - All renderings accept `size?` (default `90x54`, or `91x55`, `88.9x50.8`, `85x55`, `85.6x54`). Both PDF sheets accept `paper?` (`A4` or `Letter`, default `A4`) and `cropMarks?` (`1` or `0`, default `1`).
 - Scan sheets require `cards` (1–200 comma-separated card IDs). Set `backs?` (default `none`, or `beside`, `duplex`) and `copies?` (1–20, default 1).
 - Role cards accept `template?` (classic, modern, minimal), `script?` (both, local, latin) and `photo?` (0, 1), defaulting to the first choice. Use `accent?` in `#RRGGBB` format (default `#1e3a8a`, encode `#` as `%23`).
-- Role PDF `count?` is 1–100. Omit it to fill one sheet. PNG `dpi?` is 72–1,200 (default 300).
-- Role outputs include `X-Card-Qr` (`full`, `none` or `reduced:` followed by omitted groups). SVG and PNG also return percent-encoded JSON in `X-Card-Overflow`.
+- Role PDF `count?` is 1–100. Omit it to fill one sheet. Card PNG `dpi?` is 72–1,200 (default 300).
+- Role outputs include `X-Card-Qr` (`full`, `none` or `reduced:` followed by omitted groups). Card SVG and PNG also return percent-encoded JSON in `X-Card-Overflow`.
+- Both QR images use the same `size` and `script` settings, public vCard, reductions and `X-Card-Qr` as the card. They are black on white with a four-module border and `Cache-Control: no-store`. SVG uses the same `Content-Security-Policy` as the card. If the card reports `none`, both routes return 409 `conflict` with reason `qr_unavailable` and `X-Card-Qr: none`.
+- For `qr.png`, `?px=` sets the maximum side in pixels (integer 240–2048, default 1024, invalid values return 400). The actual side rounds down to a whole number of pixels per module.
 - `GET /api/self/cards` returns roles in `person.roles`, or `{"person":null}` without an active profile.
 
 ## Backup

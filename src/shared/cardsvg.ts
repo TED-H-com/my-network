@@ -36,6 +36,7 @@ export interface CardSvgOptions {
 }
 
 interface CardSvgResult {
+	qrMatrix: QRCode.BitMatrix | undefined;
 	svg: string;
 	overflow: string[];
 }
@@ -125,6 +126,19 @@ export function qrPath(text: string, x: number, y: number, size: number, level: 
 	return pathFor(matrix, x, y, size);
 }
 
+function qrArtwork(matrix: QRCode.BitMatrix, pitch: number) {
+	const size = (matrix.size + 8) * pitch;
+	const { d } = pathFor(matrix, 4 * pitch, 4 * pitch, pitch);
+	const artwork = `<rect width="${size}" height="${size}" fill="white"/><path fill="black" shape-rendering="crispEdges" d="${d}"/>`;
+	return { size, artwork };
+}
+
+/** Use the exact matrix that fit on the card, with an integral number of pixels per module. */
+export function renderQrSvg(matrix: QRCode.BitMatrix, px: number) {
+	const { size, artwork } = qrArtwork(matrix, Math.floor(px / (matrix.size + 8)));
+	return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${artwork}</svg>`;
+}
+
 function cardCode(text: string, limit: number) {
 	if (!text) return undefined;
 	if (limit < 180) throw badRequest("Card is too small for an 18 mm QR code");
@@ -133,12 +147,11 @@ function cardCode(text: string, limit: number) {
 		if (!matrix || (matrix.size + 8) * 2.5 > limit) continue;
 		// Four white modules on every side, including when the symbol expands.
 		const pitch = Math.min(limit / (matrix.size + 8), Math.max(2.5, 180 / matrix.size));
-		const size = (matrix.size + 8) * pitch;
-		const { d } = pathFor(matrix, 4 * pitch, 4 * pitch, pitch);
+		const { size, artwork } = qrArtwork(matrix, pitch);
 		return {
+			matrix,
 			size,
-			draw: (x: number, y: number) =>
-				`<g transform="translate(${x} ${y})"><rect width="${size}" height="${size}" fill="white"/><path fill="black" shape-rendering="crispEdges" d="${d}"/></g>`,
+			draw: (x: number, y: number) => `<g transform="translate(${x} ${y})">${artwork}</g>`,
 		};
 	}
 	throw badRequest("QR text is too long for the card", { reason: "qr_too_long" });
@@ -449,5 +462,5 @@ export function renderCardSvg(card: DigitalCard, options: CardSvgOptions): CardS
 		}
 	}
 	const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${widthMm}mm" height="${heightMm}mm" viewBox="0 0 ${width} ${height}" font-family="${escapeXml(clean(fontFamily))}" xml:space="preserve">${body}</svg>`;
-	return { svg, overflow };
+	return { svg, overflow, qrMatrix: code?.matrix };
 }

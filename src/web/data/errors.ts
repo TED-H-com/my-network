@@ -83,6 +83,8 @@ export function errorText(
 		});
 	}
 	switch (reason) {
+		case "qr_unavailable":
+			return t("people.noQr");
 		case "client_key_reused":
 			return t("people.creationConflict");
 		case "no_reading":
