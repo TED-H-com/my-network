@@ -104,6 +104,28 @@ for (const language of ["zh-TW", "en"] as const) {
 		await expectNoHorizontalOverflow(page);
 	});
 
+	test(`a pick replaces an introducer text of only spaces in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		await addPerson(api, person({ latin: guide }));
+		await setUiLanguage(page, language);
+		await meeting(page, en);
+		const field = page.getByRole("textbox", { name: label, exact: true });
+		await field.focus();
+		await page.keyboard.type("   ");
+		await page.keyboard.press("Tab");
+		await expect(button(page, link)).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect(button(page, pick)).toBeVisible();
+		await page.keyboard.press("Tab");
+		await page.keyboard.press("Tab");
+		await expect(button(page, pick)).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect(button(page, unlink)).toBeFocused();
+		await expect(field).toHaveValue(guide);
+	});
+
 	test(`detail excludes the holder and saves both link and unlink in ${language}`, async ({
 		page,
 		installation,
