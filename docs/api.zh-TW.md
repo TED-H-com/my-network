@@ -376,7 +376,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 |---|---|---|---|
 | GET | `/api/import/wallet/preview` | write | 回傳目前的預覽，沒有預覽或已過期時回傳 JSON `null`。 |
 | POST | `/api/import/wallet/preview` | write | 以 multipart 表單的 `file` 欄位上傳一個副檔名為 .zip 或 .json 的檔案，暫存後回傳第一頁。 |
-| GET | `/api/import/wallet/:token/rows` | write | 傳入 `digest` 和選填的 `cursor`，每頁最多讀取 100 筆。 |
+| GET | `/api/import/wallet/:token/rows` | write | 傳入 `digest`，可選填 `cursor` 和 `only=undecided`，每頁最多讀取 100 筆。 |
 | GET | `/api/import/wallet/:token/rows/:position/picture` | write | 傳入 `digest` 取得已移除中繼資料、最長邊不超過 480 像素的 WebP 縮圖。 |
 | POST | `/api/import/wallet/:token/apply` | write | 傳入 `digest` 及 JSON 格式的決定，開始匯入（202，回傳狀態）。 |
 | GET | `/api/import/wallet/:token/apply` | write | 傳入 `digest` 讀取進度與結果（200）。 |
@@ -388,7 +388,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 回應包含隨機產生的 `token`、檔案的 SHA-256 摘要 `digest`、`summary`、各分類的名片數 `categories`、未知欄位的出現次數 `notImported`、略過的檔案數 `ignoredCount`、最多 100 個略過的檔名 `ignored`、`rows` 和 `nextCursor`（最後一頁為 null）。每次帶有權杖的請求都要在查詢參數傳入摘要。用回傳的游標讀下一頁，圖片項次從 1 開始。含預覽資料的回應都設定 `Cache-Control: no-store`。
 - 每筆包含草稿、備註、分類名稱、建立日期、圖片有無與角點比例、候選聯絡人、檔案內可能重複的項次、超限欄位的長度、`identity` 和 `content` 摘要，以及 `status`（`new`、`alreadyHere`、`deleted`）。兩個摘要都是不加金鑰的 SHA-256，在每個安裝上相同，因此還原備份後仍認得匯入過的項目。`identity` 取自建立時間與正面圖片（缺少其中之一時以欄位代替圖片），`content` 涵蓋欄位與兩張圖片。已存在的名片以 `contentMatch` 表示內容相同（`same`）、不同（`different`）或未儲存來源摘要而無法判斷（`unknown`）。`contactOnly` 只能匯入為聯絡人或略過。摘要列出未匯入的郵件草稿數及曾增強的圖片數，不套用原應用程式的增強濾鏡。
 - POST 預設不填收到日期、不加標籤。查詢參數設 `useCreationDate=1` 可用安裝環境時區換算的建立日期。可重複傳入 `category` 選取分類名稱，或設 `allCategories=1` 將所有分類列為自訂標籤建議。若 `requiresNoteChoice` 為真，請指定 `longNotes=omitBackground` 省略背景資料，或以 `longNotes=skip` 略過，再次預覽。僅影響備註超限的項目，沒有預設選項，也不會截斷內容。
-- POST 和每次讀取資料列的 GET 都會回傳最新的全檔 `summary`。伺服器在同一份唯讀快照中，為當頁比對使用中的聯絡人，查詢目前的姓名、主要身分與比對原因，並為全檔查詢拍攝識別碼、名片 ID 和建立紀錄。檔案內可能重複的資料可在其他頁。永久刪除後，聯絡人不再出現在後續比對結果中，保留拍攝識別碼的名片標示為 `deleted`，`cardId` 和 `contentMatch` 都是 null。暫存不保留資料庫比對結果。縮圖一律取自上傳檔案。
+- 設定 `only=undecided` 時，只依檔案順序傳回 `suggested` 為 `undecided` 的資料列。`cursor` 從 0 開始計算篩選後的筆數，`position` 仍是原始檔案的項次。下一頁請沿用相同的篩選條件並傳入 `nextCursor`。切換篩選條件時從頭讀取。`summary` 一律統計全檔，包含需要你決定的筆數 `summary.undecided`。其他 `only` 值或重複指定會回傳 400 `bad_request`（`wallet_cursor`）。
+- POST 和每次讀取資料列的 GET 都會回傳最新的全檔 `summary`。伺服器在同一份唯讀快照中，為當頁及全檔沒有圖片的資料列比對使用中的聯絡人，查詢目前的姓名、主要身分與比對原因，並為全檔查詢拍攝識別碼、名片 ID 和建立紀錄。檔案內可能重複的資料可在其他頁。永久刪除後，聯絡人不再出現在後續比對結果中，保留拍攝識別碼的名片標示為 `deleted`，`cardId` 和 `contentMatch` 都是 null。暫存不保留資料庫比對結果。縮圖一律取自上傳檔案。
 - 新檔案和第一頁回應準備好前，原本的權杖、摘要和檔案仍可使用。切換前失敗或取消，只會移除新檔案。已開始讀取的圖片可在切換後讀完。DELETE、閒置 60 分鐘或重新啟動會清除預覽。所有路由都需要擁有者工作階段或可寫入的權杖（唯讀權杖回傳 403）。
 - multipart 請求不可超過 700 MiB 和 `MYNETWORK_MAX_RESTORE_MB` 中較小的上限（413）。ZIP 最多 20,010 個項目，檔名合計最多 8 MiB，解壓縮後含解碼的內嵌圖片合計最多 1 GiB，整體壓縮比最多 100 倍。UTF-8 JSON 最多 64 MiB、5,000 張名片和 1,000,000 個結構符號（字串外的左中括號、左大括號和逗號）。各卡片的分類字串分割後、去除空白前，非空片段合計最多 1,000,000 個。每張 JPEG、PNG 或 WebP 均不可超過 `MYNETWORK_MAX_UPLOAD_MB` 和 8,000 萬像素。
 - 無法匯入的資料列會有 `canImport: false` 和 `reason`，並計入 `summary.blocked` 一次。原因為 `wallet_empty_contact`（沒有圖片，整理後也沒有姓名、組織或聯絡方式）、`wallet_corners`（裁切角點無效）或 `wallet_field_limit`（`problems` 列出欄位、原因、實際長度或項目數與上限）。其他資料列仍可使用。

@@ -277,7 +277,12 @@ export function registerWalletRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 			"wallet_cursor",
 			{ limit: report.rows.length, min: 0 },
 		);
-		return c.json(await walletPage(ctx.db, report, offset));
+		const only = parameter(
+			z.tuple([z.literal("undecided")]).optional(),
+			c.req.queries("only"),
+			"wallet_cursor",
+		);
+		return c.json(await walletPage(ctx.db, report, offset, WALLET.page, only?.[0]));
 	});
 	app.get("/api/import/wallet/:token/rows/:position/picture", rejectCrossSite, async (c) => {
 		const picture = await store.picture(c);

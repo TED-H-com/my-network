@@ -84,6 +84,7 @@ export const walletPageSchema = z.object({
 		new: count,
 		alreadyHere: count,
 		deleted: count,
+		undecided: count,
 	}),
 	rows: z.array(walletRowSchema),
 	nextCursor: z.string().nullable(),

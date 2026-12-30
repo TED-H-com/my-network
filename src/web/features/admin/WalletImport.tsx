@@ -26,6 +26,7 @@ function ImportSession({ retry }: { retry: () => void }) {
 	const t = useT();
 	const confirm = useConfirm();
 	const [preview, setPreview] = useState<WalletPreview | null>();
+	const [onlyUndecided, setOnlyUndecided] = useState(false);
 	const [status, setStatus] = useState<WalletStatus>();
 	// The report the owner left to look at the rows. Any newer status closes the rows again.
 	const [reviewed, setReviewed] = useState<WalletStatus>();
@@ -53,6 +54,7 @@ function ImportSession({ retry }: { retry: () => void }) {
 	// What belonged to a preview goes with it.
 	const forget = useCallback(() => {
 		setStatus(undefined);
+		setOnlyUndecided(false);
 		setChoices(new Map());
 		setRest("suggested");
 	}, []);
@@ -166,10 +168,11 @@ function ImportSession({ retry }: { retry: () => void }) {
 			forget();
 		});
 	}
-	function read(cursor: string, append: boolean) {
+	function read(cursor: string, append: boolean, filtered = false) {
 		if (!preview) return;
 		void run(async () => {
-			const page = await wallet.rows(preview, cursor);
+			const page = await wallet.rows(preview, cursor, filtered);
+			setOnlyUndecided(filtered);
 			setPreview({
 				...preview,
 				...page,
@@ -251,6 +254,7 @@ function ImportSession({ retry }: { retry: () => void }) {
 					noteChoice={preview.requiresNoteChoice && options.longNotes === null}
 					busy={busy}
 					read={read}
+					onlyUndecided={onlyUndecided}
 					landing={landing}
 					missing={missing}
 					choices={choices}

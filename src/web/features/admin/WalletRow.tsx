@@ -209,7 +209,7 @@ export function RecordRow({
 						)}
 						{candidates.map(({ personId, displayName, headline, reasons }, index) => (
 							<div className="rounded-lg bg-surface-subtle p-3" key={personId}>
-								<strong>{t("admin.position", { position: index + 1, name: displayName })}</strong>
+								<strong>{t("admin.match", { index: index + 1, name: displayName })}</strong>
 								{headline && (
 									<p>
 										{joinBilingual(headline.organization)} {joinBilingual(headline.title)}
