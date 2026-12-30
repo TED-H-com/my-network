@@ -157,8 +157,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | POST | `/api/cards` | write | 以 multipart 表單上傳 `front`，可附上完整的 `draft` 草稿與已裁切的照片。 |
-| GET | `/api/cards` | read | 依狀態或聯絡人分頁列出名片。 |
-| GET | `/api/cards/:id/neighbours` | read | 依篩選後的清單順序取得上一張與下一張名片的 ID。 |
+| GET | `/api/cards` | read | 依關鍵字、狀態或聯絡人分頁列出名片。 |
+| GET | `/api/cards/:id/neighbours` | read | 依相同的關鍵字、狀態和聯絡人條件取得上一張與下一張名片的 ID。 |
 | GET | `/api/cards/:id` | read | 取得名片影像、草稿、辨識結果、條碼內容、照片與可能相符的聯絡人。 |
 | PUT | `/api/cards/:id/draft` | write | 儲存名片草稿。 |
 | DELETE | `/api/cards/:id/draft` | owner | 依序採用匯入欄位、AI 辨識結果、QR 碼資料或空白草稿。加上 `?to=reading` 只採用已儲存的 AI 辨識結果（若無則回傳 409 `no_reading`）。兩者都不會傳送資料給 AI 服務。 |
@@ -189,7 +189,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 省略 `to` 時，DELETE 會還原為匯入時提供的欄位資料。若未提供，依序採用辨識結果、QR 碼資料或空白草稿。兩種操作都限擁有者登入後對草稿狀態的名片使用，會取消先前允許待完成的辨識取代草稿的授權，並回傳名片詳情。兩者都不會傳送資料給 AI 服務，也不會產生費用。
 - 用相同識別碼重送時，伺服器不比對影像，直接回傳原名片摘要（200）。名片已刪除時回傳 409，原因為 `capture_deleted`。
 - 清單可依 `personId?` 和 `status?` 篩選（預設 `active`，包含所有未封存名片，另可選 `draft`、`confirmed`、`archived`）。可能相符的聯絡人列在 `items`。
-- `neighbours` 沿用清單的 `status` 與 `personId` 篩選條件，不分頁。名片依 ID 由大到小排列（最新在前），回傳 `{previous, next}`，分別是前後最近且符合條件的名片 ID，該方向沒有名片時為 `null`。目前這張名片可以不符合條件，若不存在或已永久刪除則回傳 404 `not_found`。
+- `GET /api/cards` 也接受選填的 `q`，去除頭尾空白後最多 200 字，留白表示不依關鍵字篩選。用空白分隔多個詞，每個詞都要在同一張名片中出現。可搜尋姓名、組織、部門、職稱、聯絡方式與標示、其他印刷文字、備註、場合和介紹人文字，包含尚未連結聯絡人的草稿。比對時不分大小寫、全半形和繁簡中文。`%`、`_` 和 `\` 依字面比對。電話開頭的加號請編碼為 `%2B`。
+- `neighbours` 沿用清單的 `q`、`status` 與 `personId` 篩選條件，不分頁。名片依 ID 由大到小排列（最新在前），回傳 `{previous, next}`，分別是前後最近且符合條件的名片 ID，該方向沒有名片時為 `null`。目前這張名片可以不符合條件，若不存在或已永久刪除則回傳 404 `not_found`。
 - PUT `draft` 傳 `{draft, base?}`。[草稿](../src/shared/extraction.ts)包含 `person:{name,reading,nickname}`、`identities`、`sharedContacts`、`tags`、`uncertain` 和 `otherText`。
 - 草稿中的身分須含 `organization`、`organizationKind`、`department`、`titles`、`contacts`、`isPrimary`，以及可為 `null` 的 `identityId`、`organizationId` 和 `historyDecision`。
 - PUT `relationship` 在最外層傳下列欄位和 `base?`。請填 `receivedDate`（YYYY-MM-DD 或 null）、`occasion`（最多 500 個字元）、`introducerText`（200）、`introducerPersonId`（ID 或 null）和 `note`（4,000）。

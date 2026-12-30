@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { sql } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openPromise } from "yauzl";
+import { draft } from "../../../test/helpers/drafts.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { legacyMergeRecord } from "../../../test/helpers/legacy-merge.ts";
 import { person, wangDaming } from "../../../test/helpers/people.ts";
@@ -25,7 +26,7 @@ import type { Db, Tx } from "../db/schema.ts";
 import * as fold from "../db/search-fold.ts";
 import { chunk } from "../db/util.ts";
 import { CARD_JOBS } from "../domain/card-queue.ts";
-import { createCard, reprocessCard } from "../domain/cards.ts";
+import { createCard, createCardWithDraft, reprocessCard } from "../domain/cards.ts";
 import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
 import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { savePerson } from "../domain/people.ts";
@@ -382,12 +383,12 @@ it("backfills consumed keys when upgrading a 0004 installation", async () => {
 it("settles unfinished readings outside drafts on upgrade and restore from 0006", async () => {
 	const { ctx, database } = source;
 	const schemaVersion = "0006_person_client_key";
-	await migrateTo(database, schemaVersion);
 	const front = await renderTestCard();
 	const owner = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
 	const confirmed = await createCard(ctx, { front });
 	const archived = await createCard(ctx, { front });
 	const draft = await createCard(ctx, { front });
+	await migrateTo(database, schemaVersion);
 	await ctx.db
 		.updateTable("card")
 		.set({ extraction_status: "running", extraction_error: "retrying" })
@@ -599,6 +600,11 @@ it.each([0, fold.SEARCH_KEY_VERSION])(
 	async (version) => {
 		const { db } = source.ctx;
 		await applyPersonEdit(db, at, null, person({ local: "張偉" }), edit);
+		await createCardWithDraft(source.ctx, {
+			front: await renderTestCard(),
+			draft: draft({ local: "臺灣星紙" }, []),
+		});
+		await db.updateTable("card").set({ search_text: "obsolete" }).execute();
 		await db.updateTable("person").set({ name_key_local: "張偉", search_text: "張偉" }).execute();
 		await db
 			.updateTable("setting")
@@ -609,6 +615,9 @@ it.each([0, fold.SEARCH_KEY_VERSION])(
 		using stage = vi.spyOn(target.ctx, "withStaging");
 		await restoreBackup(target.ctx, path, options);
 		expect(stage).not.toHaveBeenCalled();
+		expect(await target.ctx.db.selectFrom("card").select("search_text").execute()).toEqual([
+			{ search_text: "台湾星纸" },
+		]);
 		expect(await target.ctx.db.selectFrom("person").selectAll().execute()).toMatchObject([
 			{ name_local: "張偉", name_key_local: "张伟", search_text: "张伟" },
 		]);

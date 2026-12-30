@@ -1,9 +1,11 @@
 import type { Db, Queryable } from "../db/schema.ts";
-import { rebuildSearchKeys, SEARCH_KEY_VERSION } from "../db/search-fold.ts";
+import { batches, byId, rebuildSearchKeys, SEARCH_KEY_VERSION } from "../db/search-fold.ts";
 import { startupTransaction } from "../db/util.ts";
 import type { Logger } from "../log.ts";
+import { cardSearchText } from "./card-search.ts";
 import { organizationSearchText } from "./organizations.ts";
 import { personSearchRows } from "./people-read.ts";
+import { defaultRegion } from "./settings.ts";
 
 const marker = "searchKeyVersion";
 const version = JSON.stringify(SEARCH_KEY_VERSION);
@@ -17,9 +19,40 @@ export async function searchKeysCurrent(db: Queryable): Promise<boolean> {
 	return row?.value_json === version;
 }
 
+async function rebuildCardKeys(tx: Queryable) {
+	const region = await defaultRegion(tx);
+	let count = 0;
+	// Each draft can occupy several MiB. Keep fewer in memory than for people.
+	for await (const ids of batches(tx, "card", 20)) {
+		const rows = await tx
+			.selectFrom("card")
+			.select(["id", "draft_json", "occasion", "introducer_text", "note", "search_text"])
+			.where("id", "in", ids)
+			.execute();
+		count += rows.length;
+		const stale = rows.flatMap((row) => {
+			const search_text = cardSearchText(row, region);
+			return row.search_text === search_text ? [] : [{ id: row.id, search_text }];
+		});
+		if (!stale.length) continue;
+		await tx
+			.updateTable("card")
+			.set({ search_text: byId(stale, (row) => row.search_text) })
+			.where(
+				"id",
+				"in",
+				stale.map((row) => row.id),
+			)
+			.execute();
+	}
+	return count;
+}
+
 /** Always recompute on restore, even if the archive claims the keys are current. */
 export async function refreshSearchKeys(tx: Queryable, now: () => Date): Promise<number> {
-	const count = await rebuildSearchKeys(tx, { organizationSearchText, personSearchRows });
+	const count =
+		(await rebuildSearchKeys(tx, { organizationSearchText, personSearchRows })) +
+		(await rebuildCardKeys(tx));
 	const values = { value_json: version, updated_at: now().toISOString() };
 	// Preserve the timestamp of an unchanged version across backup round trips.
 	await tx

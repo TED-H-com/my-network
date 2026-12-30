@@ -421,6 +421,9 @@ describe("the work on a captured card", () => {
 			name: { local: "林雅婷", latin: "" },
 			organization: { local: "範例科技股份有限公司", latin: "" },
 		});
+		const qrKey = (await cards.loadCardRow(ctx.db, card.id)).search_text;
+		expect(qrKey).toContain("yatinglinexamplecom");
+		expect(qrKey).not.toContain("beginvcard");
 		const contacts = detail.draft.identities.flatMap((entry) => entry.contacts);
 		expect([...contacts, ...detail.draft.sharedContacts].map((entry) => entry.value)).toEqual(
 			expect.arrayContaining(["yating.lin@example.com", "+886912345678"]),
@@ -445,6 +448,9 @@ describe("the work on a captured card", () => {
 		const read = await getCardDetail(ctx.db, card.id);
 		expect(read).toMatchObject({ extractionStatus: "done", draftSource: "ai" });
 		expect(read.draft.identities[0]?.titles[0]?.latin).toBe("Associate Vice President");
+		expect((await cards.loadCardRow(ctx.db, card.id)).search_text).toContain(
+			"associatevicepresident",
+		);
 		expect(await countUnreadCards(ctx.db)).toEqual({ skipped: 0, failed: 0 });
 		expect(await readWaitingCards(ctx, { includeFailed: true })).toBe(0);
 	});
@@ -544,6 +550,9 @@ describe("the work on a captured card", () => {
 		expect(detail).toMatchObject({ extractionStatus: "done", draftSource: "owner" });
 		expect(detail.draft).toEqual(typed);
 		expect(detail.organization.local).toBe("我記得的公司");
+		expect((await cards.loadCardRow(ctx.db, card.id)).search_text).not.toContain(
+			"associatevicepresident",
+		);
 		expect(detail.extraction?.identities[0]?.organization.local).toBe("範例科技股份有限公司");
 		expect((await jobs())[1]).toMatchObject({ result: { draft: "draft_kept" } });
 

@@ -241,6 +241,7 @@ const pageQuerySchema = z.object({
 export const CARD_FILTERS = ["active", "draft", "confirmed", "archived"] as const;
 
 export const cardFiltersSchema = z.object({
+	q: z.string().trim().max(200).optional(),
 	status: z.enum(CARD_FILTERS).default("active"),
 	personId: z.string().min(1).optional(),
 });

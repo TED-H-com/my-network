@@ -86,6 +86,7 @@ export const BACKUP_COLUMNS = {
 		"import_draft_json",
 		"import_destination_json",
 		"replace_draft_hash",
+		"search_text",
 	],
 	identity: [
 		"id",

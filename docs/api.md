@@ -165,8 +165,8 @@ Omitting the key creates a separate contact on each request. See the [request sc
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | POST | `/api/cards` | write | Upload `front` as multipart form data. You can include a complete `draft` and prepared pictures. |
-| GET | `/api/cards` | read | Page through cards by status or contact. |
-| GET | `/api/cards/:id/neighbours` | read | Get the previous and next card IDs in the filtered list. |
+| GET | `/api/cards` | read | Page through cards by keyword, status or contact. |
+| GET | `/api/cards/:id/neighbours` | read | Get the previous and next card IDs with the same keyword, status and contact filters. |
 | GET | `/api/cards/:id` | read | Get images, draft, extraction, codes, photos and possible matches. |
 | PUT | `/api/cards/:id/draft` | write | Save the working draft. |
 | DELETE | `/api/cards/:id/draft` | owner | Restore imported fields, the AI reading, QR data or a blank draft, in that order. `?to=reading` uses only the stored AI reading (409 `no_reading` if absent). Neither sends data to a provider. |
@@ -197,7 +197,8 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - Without `to`, DELETE restores the supplied fields if present, otherwise the reading, QR data or a blank draft. Both forms require an owner session and a draft card, cancel pending permission to replace the draft and return card details. Neither sends anything to a provider or incurs a charge.
 - Retrying with the same key returns the existing summary (200) without comparing images. A deleted capture returns 409 with reason `capture_deleted`.
 - List by `personId?` and `status?` (default `active` for all unarchived cards, or `draft`, `confirmed`, `archived`). Candidates come in `items`.
-- `neighbours` uses the same `status` and `personId` filters without pagination. In descending ID order (newest first), `{previous, next}` gives the closest matching ID on each side, or `null` on a side with no match. The current card can fall outside the filter. An unknown or permanently deleted card gives 404 `not_found`.
+- `GET /api/cards` also accepts `q` (optional, trimmed, up to 200 characters). Blank means no keyword filter. Every whitespace-separated term must match somewhere on the same card. Search covers names, organizations, departments, titles, contact details and labels, other printed text, note, occasion and introducer text, including unlinked drafts. Case, width and Traditional or Simplified Chinese are folded. Type `%`, `_` and `\` literally. Encode a phone’s leading plus as `%2B`.
+- `neighbours` uses the same `q`, `status` and `personId` filters without pagination. In descending ID order (newest first), `{previous, next}` gives the closest matching ID on each side, or `null` on a side with no match. The current card can fall outside the filter. An unknown or permanently deleted card gives 404 `not_found`.
 - PUT `draft` takes `{draft, base?}`. A [draft](../src/shared/extraction.ts) contains `person:{name,reading,nickname}`, `identities`, `sharedContacts`, `tags`, `uncertain` and `otherText`.
 - Draft roles need `organization`, `organizationKind`, `department`, `titles`, `contacts`, `isPrimary`, and nullable `identityId`, `organizationId` and `historyDecision`.
 - PUT `relationship` takes these fields at the top level plus `base?`. Send `receivedDate` (YYYY-MM-DD or null), `occasion` (up to 500 characters), `introducerText` (200), `introducerPersonId` (ID or null) and `note` (4,000).

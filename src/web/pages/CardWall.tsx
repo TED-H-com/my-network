@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { CreditCard, Plus, ScanText } from "lucide-react";
-import { useState } from "react";
-import { Link, useLocation, useSearch } from "wouter";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useRouter } from "wouter";
 import { blobUrl, CARD_FILTERS, type CardSummary, type CardsQuery } from "../../shared/api.ts";
 import { isEmptyBilingual } from "../../shared/bilingual.ts";
 import { usePageHeader } from "../app/PageHeader.tsx";
@@ -9,7 +9,7 @@ import { cardsApi } from "../data/cards.ts";
 import { errorText } from "../data/errors.ts";
 import { queryKeys } from "../data/keys.ts";
 import { useSubmission } from "../data/submission.ts";
-import { cardStatus, wallCardUrl, wallStatus, wallUrl } from "../features/cards/model.ts";
+import { cardStatus, wallCardUrl, wallFilters, wallUrl } from "../features/cards/model.ts";
 import {
 	ManualNote,
 	QueryError,
@@ -28,6 +28,7 @@ import {
 	EmptyState,
 	ErrorState,
 	LoadMore,
+	SearchInput,
 	SegmentedControl,
 	Skeleton,
 	useConfirm,
@@ -102,7 +103,7 @@ function ReadWaiting() {
 	);
 }
 
-function Tile({ card, filter }: { card: CardSummary; filter: CardsQuery["status"] }) {
+function Tile({ card, filter, q }: { card: CardSummary; filter: CardsQuery["status"]; q: string }) {
 	const t = useT();
 	const { language } = useLanguage();
 	const front = card.images.find((image) => image.side === "front");
@@ -120,7 +121,7 @@ function Tile({ card, filter }: { card: CardSummary; filter: CardsQuery["status"
 		<li className="min-w-0">
 			<Link
 				className="flex flex-col h-full rounded-2xl border border-hairline overflow-hidden hover:border-brand-500 wrap-anywhere"
-				href={wallCardUrl(card.id, filter)}
+				href={wallCardUrl(card.id, filter, q)}
 			>
 				{sha ? (
 					<img
@@ -160,11 +161,17 @@ export function CardWall() {
 	const online = useOnline();
 	const { language } = useLanguage();
 	const [, go] = useLocation();
-	const status = wallStatus(useSearch()) ?? "active";
+	const router = useRouter();
+	const { status = "active", q } = wallFilters(router.searchHook(router));
+	const [text, setText] = useState(q);
+	useEffect(() => {
+		setText((current) => (current.trim() === q ? current : q));
+	}, [q]);
 	usePageHeader({ title: t("nav.cards") });
 	const cards = useInfiniteQuery({
-		queryKey: [...queryKeys.cards, { status }],
-		queryFn: ({ pageParam }) => cardsApi.list(status, pageParam),
+		queryKey: [...queryKeys.cards, { status, q }],
+		...(q && { gcTime: 0 }),
+		queryFn: ({ pageParam }) => cardsApi.list(status, pageParam, q),
 		initialPageParam: null as string | null,
 		getNextPageParam: (page) => page.nextCursor,
 	});
@@ -178,8 +185,20 @@ export function CardWall() {
 				className={`max-w-lg [&>label]:min-h-11 [&>label]:px-1 ${language === "en" ? "max-[420px]:grid! max-[420px]:grid-cols-2" : "max-[360px]:grid! max-[360px]:grid-cols-2"}`}
 				ariaLabel={t("cards.filter")}
 				value={status}
-				onChange={(value) => go(wallUrl(value), { replace: true })}
+				onChange={(value) => go(wallUrl(value, q), { replace: true })}
 				options={CARD_FILTERS.map((value) => ({ value, label: t(`cards.status.${value}`) }))}
+			/>
+			<SearchInput
+				label={t("cards.wallSearch")}
+				placeholder={t("cards.searchPlaceholder")}
+				autoComplete="off"
+				maxLength={200}
+				debounceMs={300}
+				value={text}
+				onValueChange={setText}
+				onSearch={(value) => {
+					if (value.trim() !== q) go(wallUrl(status, value.trim()), { replace: true });
+				}}
 			/>
 			<ReadWaiting />
 			<QueryError query={cards} />
@@ -192,7 +211,14 @@ export function CardWall() {
 			{items?.length === 0 && (
 				<EmptyState
 					icon={CreditCard}
-					title={t("cards.empty")}
+					className="min-w-0 wrap-anywhere"
+					title={
+						!q
+							? t("cards.empty")
+							: status === "active"
+								? t("cards.noCardMatch", { q })
+								: t("cards.noStatusMatch", { q, status: t(`cards.status.${status}`) })
+					}
 					action={
 						<Button leadingIcon={Plus} onClick={() => go("/capture")}>
 							{t("nav.capture")}
@@ -202,7 +228,7 @@ export function CardWall() {
 			)}
 			<ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
 				{items?.map((card) => (
-					<Tile key={card.id} card={card} filter={status} />
+					<Tile key={card.id} card={card} filter={status} q={q} />
 				))}
 			</ul>
 			<LoadMore
