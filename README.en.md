@@ -209,7 +209,10 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   On the Tags screen, a rename or category change elsewhere leaves your draft beside the saved version.
   Load that version or overwrite it with your draft. If the tag disappears, you can save the draft as a new tag.
 - **Relationship.** Record the date you received a card, occasion, introducer (text or a linked person), personal notes,
-  last contact and next follow-up with a note. **Overview** shows reminders overdue or due today, those coming up
+  last contact and next follow-up with a note. When adding a card or viewing its details, you can link the introducer
+  to a contact or unlink them without changing the text. If the contact no longer exists when the upload arrives,
+  the server saves the card with the introducer text and no link.
+  **Overview** shows reminders overdue or due today, those coming up
   in the next 14 days, recent contacts and drafts. Each list shows up to six items. **Contacted today** logs
   the contact and completes the reminder if its date and note still match.
   In **Settings → Follow-up calendar**, copy the private ICS link when it appears. You can replace or disable it.

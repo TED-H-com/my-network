@@ -8,7 +8,7 @@ import {
 	type ReadDestination,
 	readDestinationSchema,
 } from "../../../shared/api.ts";
-import { hasMatchableText, isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
+import { hasMatchableText, isEmptyBilingual } from "../../../shared/bilingual.ts";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
 import { parseFailure } from "../../../shared/failure.ts";
@@ -654,6 +654,7 @@ function RelationshipPanel({ review }: { review: ReviewState }) {
 	const t = useT();
 	const toast = useToast();
 	const { card, busy, operation, relationshipReason } = review;
+	const [picked, setPicked] = useState<CardDetail["introducer"]>(null);
 	const { relationship, values, setRelationship, saveRelationship } = review.edits;
 	return (
 		<Card className="space-y-3">
@@ -675,21 +676,9 @@ function RelationshipPanel({ review }: { review: ReviewState }) {
 							</div>
 						))}
 				<RelationshipFields
-					introducerLink={
-						card.introducer && (
-							<Link
-								className="inline-flex items-center min-h-11 text-brand-700 underline"
-								href={`/people/${card.introducer.id}`}
-							>
-								{t("cards.viewContact", {
-									name:
-										joinBilingual(card.introducer.name) ||
-										card.introducer.nickname ||
-										t("cards.unnamed"),
-								})}
-							</Link>
-						)
-					}
+					holderId={card.personId}
+					introducer={card.introducer?.id === values.introducerPersonId ? card.introducer : picked}
+					onPick={setPicked}
 					value={values}
 					onChange={(value) => setRelationship({ base: relationship?.base ?? card, value })}
 				/>

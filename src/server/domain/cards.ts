@@ -1,5 +1,6 @@
 import type {
 	CardCandidate,
+	CardCaptureResult,
 	CardDetail,
 	CardImage,
 	CardImageAdjust,
@@ -84,7 +85,7 @@ export interface NewCardInput {
 }
 
 /** A card as `createCard` returns it. */
-export type NewCard = CardSummary & {
+export type NewCard = CardCaptureResult & {
 	/** False when the same capture had been stored before and that card is returned. */
 	created: boolean;
 };
@@ -161,21 +162,10 @@ async function insertSide(
 		.execute();
 }
 
-async function assertIntroducer(
-	db: Queryable,
-	introducerId: string | null,
-	holderId: string | null,
-): Promise<void> {
-	if (introducerId === null) return;
-	const introducer = await db
-		.selectFrom("person")
-		.select("id")
-		.where("id", "=", introducerId)
-		.executeTakeFirst();
-	if (introducer === undefined) throw new AppError("bad_request", "The introducer does not exist");
-	if (introducerId === holderId) {
-		throw new AppError("bad_request", "A person cannot be their own introducer");
-	}
+async function findIntroducer(db: Queryable, id: string | null) {
+	if (id === null) return null;
+	const person = await db.selectFrom("person").select("id").where("id", "=", id).executeTakeFirst();
+	return person?.id ?? null;
 }
 
 export function lookupCapture(db: Queryable, clientKey: string) {
@@ -263,7 +253,8 @@ async function insertCard(
 		if (existing !== null) return { ...(await getCard(ctx.db, existing)), created: false };
 	}
 	const relationship = input.relationship ?? emptyRelationship();
-	await assertIntroducer(ctx.db, relationship.introducerPersonId, null);
+	const requested = relationship.introducerPersonId;
+	if (requested !== null && !isId(requested)) throw badRequest("The introducer does not exist");
 
 	// Bytes are stored before the transaction opens, so the database is never held locked during
 	// file or network I/O. A failure after this point leaves only unreferenced blobs behind.
@@ -276,12 +267,12 @@ async function insertCard(
 
 	const cardId = newId();
 	const at = nowIso(ctx.now());
-	let stored: CardSummary;
+	let stored: CardCaptureResult;
 	try {
 		stored = await writeTransaction(ctx.db, async (tx) => {
 			await beforeInsert?.(tx);
-			// The introducer may have been deleted while the photos were being stored.
-			await assertIntroducer(tx, relationship.introducerPersonId, null);
+			// A contact can disappear while a capture waits offline or its photos are stored.
+			const introducerId = await findIntroducer(tx, requested);
 			if (clientKey !== null) {
 				await tx
 					.insertInto("capture_key")
@@ -297,7 +288,7 @@ async function insertCard(
 					received_date: relationship.receivedDate,
 					occasion: relationship.occasion.trim(),
 					introducer_text: relationship.introducerText.trim(),
-					introducer_person_id: relationship.introducerPersonId,
+					introducer_person_id: introducerId,
 					note: relationship.note.trim(),
 					process_status: "queued",
 					process_error: "",
@@ -335,7 +326,8 @@ async function insertCard(
 			await enqueuePrepare(tx, at, cardId, 0);
 			// Read here, not after the job is announced: the answer is the card as it was captured,
 			// whether or not a worker has already begun on it by the time the answer is written.
-			return getCard(tx, cardId);
+			const card = await getCard(tx, cardId);
+			return introducerId === requested ? card : { ...card, introducerCleared: true as const };
 		});
 	} catch (error) {
 		// Two copies of one capture arriving together: the second finds the first's card.
@@ -808,7 +800,10 @@ export async function saveCardRelationship(
 		if (stored === JSON.stringify(after)) return false;
 		if (base !== undefined && stored !== JSON.stringify(canonicalRelationship(base)))
 			throw conflict();
-		await assertIntroducer(tx, after.introducerPersonId, card.person_id);
+		if ((await findIntroducer(tx, after.introducerPersonId)) !== after.introducerPersonId)
+			throw badRequest("The introducer does not exist");
+		if (after.introducerPersonId !== null && after.introducerPersonId === card.person_id)
+			throw badRequest("A person cannot be their own introducer");
 		let update = tx
 			.updateTable("card")
 			.set({

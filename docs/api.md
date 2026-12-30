@@ -29,7 +29,7 @@ Use JSON unless stated otherwise. `?` marks optional fields. Send `{}` for an al
 - Use lowercase UUIDv7 record IDs. Malformed IDs in ordinary lookups give 404. Browser session IDs use 64 lowercase hexadecimal characters.
 - Malformed IDs in contact edits, saved drafts, Google tag selections, import decisions and ID cursors give 400. A blank entry in an export or print ID list also gives 400.
 - After validation, invalid `tagIds` or `organizationId` on people and `personId` on cards yield empty pages. Exports skip malformed selections. A malformed or missing scan-sheet card gives 404.
-- Expect 409 for stale role IDs during merge or undo, an invalid nonblank `mergeId` (`stale_merge`), an invalid `base.introducerPersonId` or an obsolete unmatched face. An invalid new introducer gives 400.
+- Expect 409 for stale role IDs during merge or undo, an invalid nonblank `mergeId` (`stale_merge`), an invalid `base.introducerPersonId` or an obsolete unmatched face. A malformed introducer ID gives 400.
 - People, organizations, cards and Review accept `limit?` (1–200, default 50) and `cursor?`. Pass `nextCursor` until null. People and organizations use decimal offsets (1–9 digits), cards and Review use UUIDv7.
 
 **Responses**
@@ -187,6 +187,7 @@ Omitting the key creates a separate contact on each request. See the [request sc
 **Requests**
 
 - Capture uses multipart `front`, `back?`, `portrait?` (nonempty files), `relationship?` (JSON string) and `clientKey?` (trimmed, 8–100 characters). A new card returns its summary with 201.
+- On capture only, if a well-formed `introducerPersonId` matches no person when the upload arrives, the server saves the card with `introducerText` intact, sets `introducerPersonId` to null and includes `introducerCleared: true` in the response. A malformed ID still gives 400. A relationship edit also returns 400 if the person is missing or is the cardholder.
 - To supply fields, add a `draft` JSON string containing the complete draft described below. Without it the usual automatic reading applies. The server checks [editor limits](../README.en.md#where-your-data-lives) and rejects oversized values without shortening them.
 - With `draft`, you can add a `corners` JSON string with `front`, `back` or both. Each side takes four `{x,y}` points in any order. Use fractions from 0 to 1 of the upright original after EXIF orientation, measured from the top left. The outline must be convex and cover at least 400 square pixels after normalization.
 - Optional `frontCropped` and `backCropped` files require `draft` and the corresponding original. The server normalizes these files, strips metadata and uses them for thumbnails, QR codes and face detection. The outline editor starts at the supplied corners or the full frame. Editing the outline, turning or replacing that side generates a fresh crop from the original.

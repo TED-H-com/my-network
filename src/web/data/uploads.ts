@@ -1,4 +1,4 @@
-import { type CardCapture, type CardSummary, cardSummarySchema } from "../../shared/api.ts";
+import { type CardCapture, type CardSummary, cardCaptureResultSchema } from "../../shared/api.ts";
 import type { Relationship } from "../../shared/confirm.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
@@ -542,7 +542,7 @@ export function uploadBody(item: Upload) {
 }
 
 export function uploadCard(item: Upload) {
-	return request("/api/cards", cardSummarySchema, {
+	return request("/api/cards", cardCaptureResultSchema, {
 		method: "POST",
 		body: uploadBody(item),
 		signal: AbortSignal.timeout(120000),
