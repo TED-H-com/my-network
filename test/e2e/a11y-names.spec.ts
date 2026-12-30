@@ -31,14 +31,23 @@ for (const language of LANGUAGES) {
 		await addPerson(api, person({ local: "測試標題甲", latin: "Test Title" }));
 		await setUiLanguage(page, language);
 		const titles = new Map<string, string>();
-		for (const path of ["/", "/people", "/capture", "/cards", "/review", "/settings"]) {
+		for (const path of [
+			"/",
+			"/people",
+			"/capture",
+			"/cards",
+			"/review",
+			"/settings",
+			"/settings?section=line",
+		]) {
 			await page.goto(path);
 			await settle(page);
 			const found = await structure(page);
 			expect(found.lang).toBe(en ? "en" : "zh-Hant-TW");
 			const h1 = found.headings.find((heading) => heading.level === 1)?.name ?? "";
 			expect(found.title).toContain(h1);
-			titles.set(path, found.title);
+			if (path === "/settings?section=line") expect(found.title).toBe(titles.get("/settings"));
+			else titles.set(path, found.title);
 		}
 		expect(new Set(titles.values()).size).toBe(titles.size);
 	});

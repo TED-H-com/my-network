@@ -471,6 +471,7 @@ for (const lang of ["en", "zh-TW"])
 				"regionTitle",
 				"ai",
 				"google",
+				"line",
 				"face",
 				"tokens",
 				"devices",

@@ -3,6 +3,7 @@ import { authZh } from "./areas/auth.ts";
 import { captureZh } from "./areas/capture.ts";
 import { cardsZh } from "./areas/cards.ts";
 import { errorsZh } from "./areas/errors.ts";
+import { lineZh } from "./areas/line.ts";
 import { overviewZh } from "./areas/overview.ts";
 import { peopleZh } from "./areas/people.ts";
 import type { WidenStrings } from "./types.ts";
@@ -99,6 +100,7 @@ export const zhTW = {
 		custom: "自訂",
 	},
 	admin: adminZh,
+	line: lineZh,
 	auth: authZh,
 	cards: cardsZh,
 	capture: captureZh,

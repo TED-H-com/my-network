@@ -3,6 +3,7 @@ import { authEn } from "./areas/auth.ts";
 import { captureEn } from "./areas/capture.ts";
 import { cardsEn } from "./areas/cards.ts";
 import { errorsEn } from "./areas/errors.ts";
+import { lineEn } from "./areas/line.ts";
 import { overviewEn } from "./areas/overview.ts";
 import { peopleEn } from "./areas/people.ts";
 import type { TranslationCatalog } from "./zh-TW.ts";
@@ -99,6 +100,7 @@ export const en = {
 		custom: "Custom",
 	},
 	admin: adminEn,
+	line: lineEn,
 	auth: authEn,
 	cards: cardsEn,
 	capture: captureEn,

@@ -511,6 +511,21 @@ for (const lang of LANGUAGES) {
 			},
 		);
 
+		test("The LINE channel reports invalid digits at the keyboard field", async ({
+			page,
+			installation: _installation,
+		}) => {
+			await page.goto("/settings?section=line");
+			const field = page.getByLabel(en ? "Messaging API channel ID" : "訊息頻道 ID", {
+				exact: true,
+			});
+			await field.focus();
+			await page.keyboard.type("a");
+			await expect(field).toHaveAttribute("aria-invalid", "true");
+			await expect(field).toHaveAccessibleDescription(
+				en ? "Enter 1 to 32 digits or leave blank." : "請輸入 1 至 32 位數字，或留空。",
+			);
+		});
 		test("The enabled calendar has a labelled read-only URL that can be hidden by keyboard", async ({
 			page,
 			installation: _installation,
