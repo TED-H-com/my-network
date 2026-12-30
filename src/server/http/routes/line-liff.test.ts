@@ -426,7 +426,7 @@ it("offers an identity whose LINE name is empty without a name", async () => {
 
 it("expires at exactly ten minutes on read and on confirmation without another read", async () => {
 	const first = await start(),
-		second = await start();
+		second = await start(other);
 	const tag = await preview(second);
 	line().now += 599999;
 	await preview(first);
@@ -467,15 +467,29 @@ it("rechecks the binding after verification without holding the writer lock duri
 	}
 });
 
+it("keeps another account’s link offer available after 100 sign-ins by one account", async () => {
+	const first = await start();
+	const tag = await preview(first);
+	for (let i = 1; i < 100; i++) await start();
+	const cookie = await start(other);
+	await conflict(first, tag);
+	expect((await confirm(cookie, await preview(cookie))).status).toBe(204);
+	expect((await stored()).liff.userId).toBe(other);
+});
+
+async function fillPendingLinks() {
+	for (let i = 0; i < 100; i++) await start(`U${i.toString(16).padStart(32, "0")}`);
+}
+
 it("holds at most 100 pending identities and reclaims expired slots", async () => {
-	for (let i = 0; i < 100; i++) await start();
+	await fillPendingLinks();
 	refused(await post(), "unavailable");
 	line().now += 600000;
 	await start();
 });
 
 it("counts a full store against the LINE limit, so the sixth request no longer asks LINE", async () => {
-	for (let i = 0; i < 100; i++) await start();
+	await fillPendingLinks();
 	for (let n = 0; n < 5; n++) refused(await post(), "unavailable");
 	const asked = mock().control.requests.length;
 	refused(await post(), "unavailable");

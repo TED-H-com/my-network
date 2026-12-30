@@ -54,7 +54,6 @@ export const cardsZh = {
 	removeHint: "這筆資料及相關的待確認標記將從草稿移除。",
 	limit: "最多 {count} 個字元",
 	kind: "聯絡類型",
-	contact: "聯絡方式",
 	contacts: {
 		mobile: "手機",
 		phone: "電話",
@@ -291,7 +290,6 @@ export const cardsEn = {
 	removeHint: "Remove this entry and its uncertainty marks from the draft.",
 	limit: "Up to {count} characters",
 	kind: "Contact type",
-	contact: "Contact detail",
 	contacts: {
 		mobile: "Mobile",
 		phone: "Phone",
