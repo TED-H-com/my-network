@@ -260,6 +260,7 @@ describe.skipIf(TEST_DIALECT !== "postgres")("a Postgres schema", () => {
 			"job",
 			"session",
 			"google_import",
+			"reading_compare",
 		];
 		const tables = await runtime.ctx.db.introspection.getTables();
 		// The neighbour has the same tables under the same names, in the same database.

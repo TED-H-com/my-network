@@ -685,6 +685,7 @@ async function moveCardsAndPhotos(tx: Tx, { keptId, mergedId }: MergePair) {
 			(row) => row.id,
 		);
 	const cardIds = await idsOf("card");
+	await tx.deleteFrom("reading_compare").where("person_id", "=", mergedId).execute();
 	const clearedIntroductions = (
 		await tx
 			.updateTable("card")
@@ -2104,6 +2105,8 @@ async function returnMediaAndReviews(
 	] as const;
 	for (const [table, ids] of back) {
 		for (const part of chunk(ids)) {
+			if (table === "card")
+				await tx.deleteFrom("reading_compare").where("card_id", "in", part).execute();
 			await tx
 				.updateTable(table)
 				.set({ person_id: mergedId })

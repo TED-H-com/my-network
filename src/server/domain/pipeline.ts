@@ -1,21 +1,20 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { type ReadDestination, sameAiServer } from "../../shared/api.ts";
+import { sameAiServer } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { draftFromExtraction } from "../../shared/extraction.ts";
 import { describeFailure, formatFailure } from "../../shared/failure.ts";
 import { fullFrameQuad, type Quad } from "../../shared/geometry.ts";
 import { newId } from "../../shared/ids.ts";
 import type { CardSide } from "../../shared/vocab.ts";
-import type { LlmImage, StructuredLLM } from "../ai/types.ts";
 import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import { databaseBusyError, transientWriteError } from "../db/errors.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
 import { isPostgres, startupTransaction, writeTransaction } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
-import { draftFromQr, type ReadCardInput, type ReadCardResult, readCard } from "../extract/read.ts";
+import { draftFromQr, type ReadCardResult } from "../extract/read.ts";
 import { detectWith } from "../imaging/detect.ts";
-import { makeThumbnail, toModelImage } from "../imaging/normalize.ts";
+import { makeThumbnail } from "../imaging/normalize.ts";
 import type { QuarterTurn } from "../imaging/types.ts";
 import { warpWith } from "../imaging/warp.ts";
 import { findActiveJob, unblockedJobs } from "../jobs/queue.ts";
@@ -29,7 +28,6 @@ import {
 import { pictureHandler, pictureJob } from "../line/webhook.ts";
 import { type DecodedCode, decodeCodes } from "../qr/decode.ts";
 import { parseQrPayload } from "../qr/payload.ts";
-import { meteredLLM } from "./ai-usage.ts";
 import {
 	CARD_JOBS,
 	type CardJobPayload,
@@ -44,6 +42,7 @@ import {
 	type ReadJobPayload,
 	readJobPayloadSchema,
 } from "./card-queue.ts";
+import { readPreparedCard, sidesOf } from "./card-reading.ts";
 import {
 	cardQrFacts,
 	reframePrintedFaces,
@@ -55,7 +54,13 @@ import { duplicateScanHandlers } from "./duplicate-scan.ts";
 import { CALIBRATION_JOB, runCalibration } from "./face-calibration-job.ts";
 import { type CardCrop, detectCardImageFaces, scanPersonPhoto } from "./faces.ts";
 import { UNFINISHED_READINGS } from "./lifecycle.ts";
-import { getAiSettingsView, readSetting, resolveLlmSettings } from "./settings.ts";
+import {
+	COMPARE_JOB,
+	compareReading,
+	pruneComparisons,
+	watchComparisonExpiry,
+} from "./reading-compare.ts";
+import { resolveLlmSettings } from "./settings.ts";
 import { tagJobHandlers } from "./tag-suggest.ts";
 
 /**
@@ -76,13 +81,8 @@ import { tagJobHandlers } from "./tag-suggest.ts";
 /** Who the change log names for what these jobs do. */
 const JOB_ACTOR = "job";
 
-/** A reading may think and look at two photos; the default of one minute is too short for that. */
-const READ_TIMEOUT_MS = 120_000;
-
 /** More codes than this on one side of a card is a pattern, not information. */
 const MAX_CODES_PER_SIDE = 8;
-
-const SIDE_ORDER: Record<CardSide, number> = { front: 0, back: 1 };
 
 const now = (ctx: Pick<AppContext, "now">): string => ctx.now().toISOString();
 
@@ -135,15 +135,6 @@ async function patchCard(
 	const changed = Number(result.numUpdatedRows) > 0;
 	if (changed) ctx.events.publish({ type: "card", cardId });
 	return changed;
-}
-
-async function sidesOf(db: Queryable, cardId: string): Promise<CardImageTable[]> {
-	const rows = await db
-		.selectFrom("card_image")
-		.selectAll()
-		.where("card_id", "=", cardId)
-		.execute();
-	return rows.sort((a, b) => SIDE_ORDER[a.side] - SIDE_ORDER[b.side]);
 }
 
 /** Keep the work in memory across short outages. Each attempt takes a fresh transaction. */
@@ -515,59 +506,6 @@ async function turnFrontUpright(
 	await findPrintedFaces(ctx, cardId, { id: front.id, sha: croppedSha, rev, bytes: cropped.bytes });
 }
 
-/** Watch before the last check so a change during that query cannot slip past the listener. */
-async function readCurrentDraft(
-	ctx: AppContext,
-	{ cardId, rev }: CardJobPayload,
-	run: JobRun,
-	llm: StructuredLLM,
-	input: ReadCardInput,
-	destination?: ReadDestination,
-) {
-	const stale = new AbortController();
-	const signal = AbortSignal.any([run.signal, stale.signal]);
-	let checking = false;
-	let again = false;
-
-	async function check(phase: "before" | "during") {
-		checking = true;
-		do {
-			again = false;
-			try {
-				const current = await cardAtRevision(ctx.db, cardId, rev);
-				// A quick detach or restore can return the card to drafts at the same image revision.
-				if (current?.status !== "draft" || !UNFINISHED_READINGS.includes(current.extraction_status))
-					stale.abort();
-			} catch (error) {
-				// Only start a call we know we can use. Once started, the final write also checks.
-				if (phase === "before") throw error;
-				ctx.log.warn("could not check a card during reading", { cardId, error });
-			}
-		} while (again && !signal.aborted);
-		checking = false;
-	}
-
-	const unsubscribe = ctx.events.subscribe((event) => {
-		if (event.type !== "card" || event.cardId !== cardId || signal.aborted) return;
-		if (checking) again = true;
-		else void check("during");
-	});
-	try {
-		await check("before");
-		signal.throwIfAborted();
-		// Settings can change while images load. Dispatch only through the already pinned adapter.
-		if (destination && !sameAiServer(await getAiSettingsView(ctx), destination))
-			return "destination_changed" as const;
-		return await readCard(llm, { ...input, signal });
-	} catch (error) {
-		if (stale.signal.aborted && !run.signal.aborted) return null;
-		throw error;
-	} finally {
-		unsubscribe();
-		again = false;
-	}
-}
-
 type ReadingResult =
 	| { status: "done"; reading: ReadCardResult }
 	| { status: "skipped" | "failed" | "running" | "not_requested"; error: string };
@@ -672,28 +610,20 @@ async function readCardJob(
 	let reading: ReadCardResult | null;
 	let outcome: Awaited<ReturnType<typeof finishReading>>;
 	try {
-		const images: LlmImage[] = [];
-		for (const side of await sidesOf(ctx.db, cardId)) {
-			const picture = await ctx.blobs.get(side.cropped_sha ?? side.original_sha);
-			images.push({ mime: "image/jpeg", bytes: (await toModelImage(picture)).bytes });
-		}
-		const qr = await cardQrFacts(ctx.db, cardId);
-		const { language } = await readSetting(ctx.db, "preferences");
-		const llm = meteredLLM(evalOwner ?? ctx, evalOwner ? "eval" : "card_read", {
-			...settings,
-			timeoutMs: READ_TIMEOUT_MS,
-		});
-		const result = await readCurrentDraft(
+		const result = await readPreparedCard(
 			ctx,
-			{ cardId, rev },
+			cardId,
 			run,
-			llm,
-			{
-				images,
-				language,
-				...(hasQrFacts(qr) ? { qr } : {}),
-			},
+			settings,
 			request.destination,
+			async () => {
+				const current = await cardAtRevision(ctx.db, cardId, rev);
+				// A quick detach or restore can return the card to drafts at the same image revision.
+				return (
+					current?.status === "draft" && UNFINISHED_READINGS.includes(current.extraction_status)
+				);
+			},
+			evalOwner,
 		);
 		if (result === "destination_changed") return changedDestination();
 		reading = result;
@@ -822,6 +752,7 @@ export function cardJobHandlers(
 			...duplicateScanHandlers(ctx),
 		},
 		reading: {
+			[COMPARE_JOB]: (_payload, run) => compareReading(ctx, run),
 			[CARD_JOBS.read]: (payload, run) => readCardJob(ctx, payload, run, evalOwner),
 			// Tags asked of the provider wait on it as a reading does, and share its limit.
 			...tagJobHandlers(ctx),
@@ -914,6 +845,7 @@ export async function reconcileCards(
 	phase: "startup" | "periodic" = "periodic",
 ): Promise<Reconciliation> {
 	const transaction = phase === "startup" ? startupTransaction : writeTransaction;
+	await pruneComparisons(ctx, transaction);
 	const result: Reconciliation = { prepare: 0, read: 0, failed: 0, faces: false };
 
 	for (const kind of ["prepare", "read"] as const) {
@@ -982,6 +914,7 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 	const kinds = Object.values(handlers).flatMap(Object.keys);
 	let timer: NodeJS.Timeout | undefined;
 	let stopListening: (() => void) | undefined;
+	let stopExpiry: (() => Promise<void>) | undefined;
 	/** The checks asked for while running, one after the other. `idle` and `stop` wait for them. */
 	let checking: Promise<void> = Promise.resolve();
 
@@ -1006,6 +939,7 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 	};
 
 	function startWorkers() {
+		stopExpiry = watchComparisonExpiry(ctx);
 		for (const worker of workers) worker.start();
 		timer = setInterval(check, options.reconcileMs ?? 600_000);
 		timer.unref();
@@ -1026,6 +960,7 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 			timer = undefined;
 			stopListening?.();
 			stopListening = undefined;
+			await stopExpiry?.();
 			await checking;
 			await Promise.all(workers.map((worker) => worker.stop()));
 		},

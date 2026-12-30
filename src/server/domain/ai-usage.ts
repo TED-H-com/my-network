@@ -58,7 +58,7 @@ function state(used: number, limit: number | null, warningPercent: number) {
 	return used * 100 >= limit * warningPercent ? "warning" : "ok";
 }
 
-async function quotaError(db: Queryable, month: string, timeZone: string) {
+async function quotaError(db: Queryable, month: string, timeZone: string, calls = 1) {
 	const limits = await readSetting(db, "aiLimits");
 	if (limits.monthlyCalls === null && limits.monthlyTokens === null) return null;
 	const totals = await aggregate(db).where("month", "=", month).executeTakeFirstOrThrow();
@@ -67,7 +67,8 @@ async function quotaError(db: Queryable, month: string, timeZone: string) {
 		["tokens", limits.monthlyTokens, totals.inputTokens + totals.outputTokens],
 	] as const;
 	for (const [which, limit, usage] of checks) {
-		if (limit !== null && usage >= limit) {
+		// There is no advance token count. Even a minimal answer needs a token per call.
+		if (limit !== null && usage + calls > limit) {
 			const resetsAt = resetTime(month, timeZone);
 			return new AppError(
 				"quota_exceeded",
@@ -80,11 +81,11 @@ async function quotaError(db: Queryable, month: string, timeZone: string) {
 }
 
 /** Avoid queueing an entire batch that cannot start. Each job still reserves its own call. */
-export async function checkAiQuota(ctx: AppContext) {
+export async function checkAiQuota(ctx: Pick<AppContext, "db" | "now" | "config">, calls = 1) {
 	const { timeZone } = ctx.config;
 	const now = ctx.now();
 	await abandonStale(ctx.db, now);
-	const error = await quotaError(ctx.db, localDate(timeZone, now).slice(0, 7), timeZone);
+	const error = await quotaError(ctx.db, localDate(timeZone, now).slice(0, 7), timeZone, calls);
 	if (error) throw error;
 }
 

@@ -167,6 +167,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | DELETE | `/api/cards/:id/sides/back` | owner | 移除名片背面影像。 |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | 調整名片單面的裁切範圍與旋轉角度。 |
 | POST | `/api/cards/:id/reprocess` | write | 要求辨識名片。首次辨識已提供欄位資料的名片，或設定 `replaceDraft: true`，都需要擁有者的工作階段。 |
+| POST | `/api/cards/readings/compare` | owner | 排入 1 至 6 張已儲存的名片，重新辨識以供比對。 |
+| GET | `/api/cards/readings/compare/:comparisonId` | read | 依請求順序取得暫存差異及編輯版本。 |
 | POST | `/api/cards/read-waiting` | write | 將略過辨識的名片排入佇列，也可重試辨識失敗的名片。 |
 | GET | `/api/cards/:id/candidates` | read | 列出可能的名片持有人與各項比對依據。 |
 | POST | `/api/cards/:id/preview` | read | 預覽確認名片後聯絡人資料的變化。 |
@@ -202,6 +204,12 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 設定 `replaceDraft: true` 時，另以 `base` 傳送你看到的完整草稿。省略或版本過期時回傳 409 `draft_changed`，請重新載入名片再決定。首次辨識會保留欄位資料。之後僅在版本仍相同時，辨識結果才能取代你編輯過的草稿。等候辨識時儲存或重設的草稿都會保留。若名片已先封存，重設會回傳 409。
 - 建立、儲存或確認草稿時，以緊湊格式的 UTF-8 JSON 計算，整份上限為 4 MiB（4,194,304 位元組）。文字長度以 UTF-16 碼元計算。姓名、組織、部門、職稱每種文字各限 500，讀音、暱稱各 200，聯絡方式的標示 100，每種文字的值各 2,000，分機 20。最多 100 個身分，每個身分可有 50 個職稱、100 筆聯絡方式。共用聯絡方式最多 100 筆，標籤最多 200 個、不可空白且各限 60，其他印刷文字（`otherText`）最多 100 筆、各限 4,000，待確認欄位（`uncertain`）最多 100 筆、路徑限 200、原因限 4,000。連結的身分與組織識別碼使用 UUIDv7 或 `null`。超過上限會回傳 400 `bad_request` 並指出欄位。仍可開啟舊草稿，縮短內容時可用原稿作為 `base`。
 - 隨草稿提供的 `relationship` 若含未知欄位，回傳 400 並指出該部分與欄位名稱。改用其他影像後，已確認的人臉會保留原縮圖，只有相同模型的人臉特徵達到高度相符門檻時，才會更新為新影像中的人臉。
+- POST `readings/compare` 只接受 `{cardIds}`，包含 1 至 6 個不重複的 UUIDv7 識別碼。回傳 202 `{comparisonId}`。兩條路徑都拒絕瀏覽器跨站或同站不同來源的請求（403）。只有擁有者的工作階段能開始比對。GET 和名片詳情一樣接受讀取或寫入權杖。未登入回傳 401，權限不足回傳 403。
+- 排入佇列前會檢查整批。輸入格式錯誤或缺正面影像回傳 400 `bad_request`，找不到名片或正面影像檔回傳 404 `not_found`。名片已封存、檢查時正面影像已換掉或尚未同意 AI 辨識回傳 409 `conflict`（未同意時原因為 `not_requested`）。匯入的名片必須已同意傳給目前的服務和網址，否則回傳 409 `conflict`，原因為 `destination_changed`。未選服務回傳 409 `not_configured`，原因為 `no_provider`。設定不完整時，`missing` 會指出缺少的金鑰、模型或端點。目的地格式錯誤回傳 400。
+- 每月剩餘額度必須足夠整批使用（429 `quota_exceeded`，`which` 為 `calls` 或 `tokens`）。收到回答後才知道實際用量，事前會檢查每張是否至少還有一個詞元的額度。每次傳送前會再檢查額度、服務和網址。每張計為一次 `card_read`，傳送的影像和已解碼資料與一般辨識相同。
+- GET 回傳 200 `{createdAt,items}`，依請求順序排列。每筆含 `cardId` 和 `status`（`queued`、`running`、`done`、`failed` 或 `stale`）。失敗時附上簡短的 `reason`，例如 `auth`、`upstream_timeout`、`quota_exceeded` 或 `destination_changed`。收到 `card` 事件後可重新取得結果。名片已刪除、改連其他人、重新確認、封存、修改影像或撤回同意時，只回傳識別碼和 `stale`。刪除名片或聯絡人時會移除辨識結果，即使保留名片也一樣。比對結果自送出起 24 小時後到期，不列入原生備份。找不到或已到期回傳 404 `not_found`。
+- 完成的項目包含 `uncertain` 和逐欄列出的 `differences`。每筆差異為 `{path,saved,read}`，缺值以空字串表示。路徑沿用草稿結構，例如 `person.name.local`、`identities[0].titles[1].latin`、`sharedContacts[0].value`。聯絡方式先依種類及正規化後的值配對，再比對同種類的其餘項目。新增項目排在原有項目之後。地址的兩種文字與分機分開比對。
+- 仍有效的項目會提供目前的草稿作為 PUT 草稿的 `base`，或提供 PUT 聯絡人所需的 `personId`、`baseUpdatedAt` 以及依序列出的關聯身分 `identityIds`。已確認的名片以目前的聯絡人、關聯身分、現任職稱和使用中的聯絡方式為準。請透過原有編輯路徑套用選擇。比對本身不會變更已儲存的資料或影像。
 - `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。
 - [預覽](../src/shared/confirm.ts)傳 `{draft, personId, isSelf, autoLink}`。將 `autoLink` 設為 `true` 可依組織比對身分。請檢查預計套用的 `edit`、`changes` 和 `questions`。
 - `confirm` 傳預覽回傳的 `draft`、`personId` 和 `baseUpdatedAt`，另加 `isSelf`、`relationship` 和 `faceIds`（限這張名片相關照片中的人臉，最多 50 個）。

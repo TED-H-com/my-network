@@ -166,6 +166,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Each role has a labelled tax ID (統一編號) field, and numbers that fail the tax authority’s published check are kept and marked for confirmation.
   Phone labels have quick choices, and you can add other printed text to the card’s note.
   Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
+  Through the API, you can read 1–6 saved cards again to compare them with the saved details. Each card counts as one reading. Nothing changes until you apply a difference.
   In **Cards**, filter by status or queue waiting readings, including earlier failures if needed.
   Open a card from the list and use **Previous card** or **Next card** to follow the filtered list in order.
   While that list has another card, a card you confirm stays open so that you can continue with the next one;

@@ -16,6 +16,9 @@ import {
 	cardSideUploadSchema,
 	cardSummarySchema,
 	cardsQuerySchema,
+	compareReadingsSchema,
+	comparisonQueuedSchema,
+	readingComparisonSchema,
 	readWaitingCardsSchema,
 	readWaitingResultSchema,
 } from "../../../shared/api.ts";
@@ -50,6 +53,7 @@ import {
 } from "../../domain/cards.ts";
 import { confirmCard, detachCard, previewConfirm } from "../../domain/confirm.ts";
 import { archiveCard, deleteCard, restoreCard } from "../../domain/lifecycle.ts";
+import { getComparison, queueComparison } from "../../domain/reading-compare.ts";
 import { checkOrganizationId, requireId } from "../../entity-ids.ts";
 import { type AppEnv, ownerOnly, rejectCrossSite, sessionId } from "../auth.ts";
 
@@ -216,6 +220,16 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		const options = cardReprocessSchema.parse(await jsonBody(c));
 		await reprocessCard(ctx, id, options, () => sessionId(c));
 		return c.json(await detail(id));
+	});
+
+	app.post("/api/cards/readings/compare", rejectCrossSite, ownerOnly, async (c) => {
+		const { cardIds } = compareReadingsSchema.parse(await jsonBody(c));
+		return c.json(comparisonQueuedSchema.parse(await queueComparison(ctx, cardIds)), 202);
+	});
+
+	app.get("/api/cards/readings/compare/:comparisonId", rejectCrossSite, async (c) => {
+		const id = requireId(c.req.param("comparisonId"), "Comparison");
+		return c.json(readingComparisonSchema.parse(await getComparison(ctx, id)));
 	});
 
 	app.post("/api/cards/read-waiting", async (c) => {

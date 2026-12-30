@@ -7,6 +7,7 @@ type Entity =
 	| "Organisation"
 	| "Tag"
 	| "Card"
+	| "Comparison"
 	| "Photo"
 	| "Face"
 	| "Review item"
