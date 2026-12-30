@@ -26,6 +26,9 @@ import { registerExportRoutes } from "./routes/exports.ts";
 import { registerFaceRoutes } from "./routes/faces.ts";
 import { registerGoogleRoutes } from "./routes/google.ts";
 import { registerImportRoutes } from "./routes/import.ts";
+import { registerLiffRoutes } from "./routes/line-liff.ts";
+import { registerLineRichMenuRoutes } from "./routes/line-richmenu.ts";
+import { registerLineWebhookRoutes, webhookGate } from "./routes/line-webhook.ts";
 import { registerOrganizationsRoutes } from "./routes/organizations.ts";
 import { registerPeopleRoutes } from "./routes/people.ts";
 import { registerPrintRoutes } from "./routes/print.ts";
@@ -34,6 +37,7 @@ import { registerSearchRoutes } from "./routes/search.ts";
 import { registerSessionRoutes } from "./routes/session.ts";
 import { registerSettingsRoutes } from "./routes/settings.ts";
 import { registerTagsRoutes } from "./routes/tags.ts";
+import { registerWalletRoutes } from "./routes/wallet.ts";
 import { securityHeaders } from "./security.ts";
 import { webClient } from "./static.ts";
 
@@ -63,10 +67,17 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 		maxSize: ctx.config.maxUploadBytes,
 		onError: () => tooLarge(ctx.config.maxUploadBytes),
 	});
+	const gate = webhookGate(ctx, limitUpload);
 	app.use("/api/*", (c, next) => {
 		const { method, path } = c.req;
 		if (method === "POST") {
-			if (path === "/api/backup/restore" || path === "/api/backup/inspect") return next();
+			if (
+				path === "/api/backup/restore" ||
+				path === "/api/backup/inspect" ||
+				path === "/api/import/wallet/preview"
+			)
+				return next();
+			if (path === "/api/line/webhook") return gate(c, next);
 			if (isPublicRoute(method, path)) {
 				if (Number(c.req.header("content-length")) > publicMax) return tooLarge(publicMax);
 				// Select the smaller limit before Hono buffers a chunked body.
@@ -84,6 +95,8 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 		),
 	);
 
+	// LINE counts its own failures. Trouble there must never use up ordinary sign-in.
+	registerLiffRoutes(app, ctx, { limiter: createLoginLimiter(), trustedProxies }, limitPublic);
 	registerSessionRoutes(app, ctx, {
 		limiter: options.limiter ?? createLoginLimiter(),
 		trustedProxies,
@@ -98,11 +111,14 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 	registerSearchRoutes(app, ctx);
 	registerDashboardRoutes(app, ctx);
 	registerSettingsRoutes(app, ctx);
+	registerLineRichMenuRoutes(app, ctx);
+	registerLineWebhookRoutes(app, ctx);
 	registerEventsRoutes(app, ctx);
 	registerExportRoutes(app, ctx);
 	registerPrintRoutes(app, ctx);
 	registerBackupRoutes(app, ctx);
 	registerImportRoutes(app, ctx);
+	registerWalletRoutes(app, ctx);
 	registerGoogleRoutes(app, ctx);
 
 	registerCardRoutes(app, ctx);

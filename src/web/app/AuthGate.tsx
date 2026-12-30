@@ -29,8 +29,9 @@ import { errorText } from "../data/errors.ts";
 import { useServerEvents } from "../data/events.ts";
 import { queryKeys } from "../data/keys.ts";
 import { clearBrowserData } from "../data/privacy.ts";
-import { gateRedirect, safeNext, sessionApi } from "../data/session.ts";
+import { gateRedirect, liffNotice, safeNext, sessionApi } from "../data/session.ts";
 import { type TranslateFn, useT } from "../i18n/index.tsx";
+import { LiffLinkDialog } from "../pages/LiffLinkDialog.tsx";
 import { pageHeading, useFocusOnChange } from "../ui/focus.ts";
 import { ErrorState, Spinner } from "../ui/index.ts";
 import { useGuardedLocation, useGuardedNavigate } from "./NavigationGuard.tsx";
@@ -221,6 +222,7 @@ function useSessionScreen(auth: QueryClient, t: TranslateFn) {
 			: gateRedirect(state, path, search);
 	const visible = signedIn === true && target === null;
 	const returningFromSignIn = useRef(false);
+	const [offerLink, setOfferLink] = useState(false);
 	useLayoutEffect(() => {
 		if (!signedIn) {
 			if (signedIn === false && target === null) returningFromSignIn.current = true;
@@ -236,6 +238,8 @@ function useSessionScreen(auth: QueryClient, t: TranslateFn) {
 		if (returning) return;
 		if (target !== null) {
 			setSigningOut(false);
+			// The server has just told this browser that a LINE identity is waiting. The dialog asks it again.
+			if (liffNotice(search) === "line_pending") setOfferLink(true);
 			// Route keys can include private filters. Keep those keys in memory for this
 			// history entry only. Even navigating to the same path again ends recovery.
 			if (signedIn && screen && target === safeNext(screen.path + screen.search)) {
@@ -251,13 +255,14 @@ function useSessionScreen(auth: QueryClient, t: TranslateFn) {
 	}, [target, returning, visible, signedIn, path, search, entry, screen, t]);
 
 	useFocusAfterSignIn(visible && screen !== null, returningFromSignIn);
-	return { session, state, signedIn, screen, target, visible };
+	return { session, state, signedIn, screen, target, visible, offerLink, setOfferLink };
 }
 
 export function AuthGate({ createOwner, children }: GateProps) {
 	const auth = useQueryClient();
 	const t = useT();
-	const { session, state, signedIn, screen, target, visible } = useSessionScreen(auth, t);
+	const { session, state, signedIn, screen, target, visible, offerLink, setOfferLink } =
+		useSessionScreen(auth, t);
 
 	if (session.isError && state === undefined) {
 		return (
@@ -279,6 +284,7 @@ export function AuthGate({ createOwner, children }: GateProps) {
 				<SessionContext.Provider value={state}>
 					<Owner screen={screen} visible={visible} createOwner={createOwner}>
 						{children}
+						{offerLink && <LiffLinkDialog onClose={() => setOfferLink(false)} />}
 					</Owner>
 				</SessionContext.Provider>
 			)}

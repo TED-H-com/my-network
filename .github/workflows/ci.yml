@@ -195,6 +195,14 @@ jobs:
       - run: node dist/cli/main.js --version
       - name: Build the runtime image
         run: docker build --build-arg VERSION="$(node -p "require('./package.json').version")" -t my-network:ci .
+      - name: Check that the build and the image carry the LINE menu pictures
+        shell: bash
+        run: |
+          set -euo pipefail
+          # These PNGs are the only files of the server that the compiler does not emit.
+          check="import { readFileSync } from 'node:fs'; import { menuImage } from './dist/server/line/richmenu-layout.js'; for (const language of ['en', 'zh-TW']) readFileSync(menuImage(language));"
+          node --input-type=module -e "$check"
+          docker run --rm --entrypoint node my-network:ci --input-type=module -e "$check"
       - name: Check first startup with bundled models
         shell: bash
         run: |

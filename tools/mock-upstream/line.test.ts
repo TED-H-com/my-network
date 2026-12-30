@@ -41,7 +41,7 @@ it("bounds the mock request body and rejects malformed JSON", async () => {
 	const send = (bytes: number) =>
 		fetch(url, {
 			method: "POST",
-			headers: { authorization: `Bearer ${bearer}` },
+			headers: { authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
 			body: new Uint8Array(bytes),
 		});
 	expect(await check(await send(32 * 1024 * 1024), 400)).toHaveProperty(
@@ -345,7 +345,10 @@ it("runs a configurable LIFF stand-in with and without a signed-in user", async 
 		});
 		const script = await (await fetch(`${url}/liff/edge/2/sdk.js`)).text();
 		expect(script).toMatch(/^\/\/ Test stand-in/);
-		const liff = runInNewContext(`${script}\nwindow.liff`, { window: {} });
+		const liff = runInNewContext(`${script}\nwindow.liff`, {
+			window: { location: { pathname: "/line", search: "" } },
+			URLSearchParams,
+		});
 		await expect(liff.init({ liffId: "other" })).rejects.toThrow();
 		await liff.init({ liffId });
 		expect(liff.isInClient()).toBe(loggedIn);
@@ -372,9 +375,18 @@ it("signs the exact POST bytes for checks, batches, altered layouts and redelive
 		if (!address || typeof address === "string") throw Error();
 		const url = `http://127.0.0.1:${address.port}`;
 		await expect(line.signedDelivery([], { url, channelId: "missing" })).rejects.toThrow("channel");
+		const source = { type: "user", userId: `U${"4".repeat(32)}` };
 		const batch = [
-			{ message: { type: "text", text: "測試" } },
-			{ message: { type: "image", id: "123" } },
+			{ source, message: { type: "text", id: "122", text: "測試", quoteToken: "quote-122" } },
+			{
+				source,
+				message: {
+					type: "image",
+					id: "123",
+					quoteToken: "quote-123",
+					contentProvider: { type: "line" },
+				},
+			},
 		];
 		const first = await line.signedDelivery(batch, { url, pretty: true, eventsFirst: true });
 		expect(first.events[0]?.webhookEventId).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
@@ -405,4 +417,173 @@ it("signs the exact POST bytes for checks, batches, altered layouts and redelive
 		server.closeAllConnections();
 		server.close();
 	}
+});
+
+it("checks the emulator POST independently using Web Crypto on captured UTF-8 bytes", async () => {
+	const { line } = mock().control;
+	const received: {
+		method: string | undefined;
+		contentType: string | undefined;
+		signature: string | undefined;
+		bytes: Buffer;
+	}[] = [];
+	const server = createServer(async (req, res) => {
+		received.push({
+			method: req.method,
+			contentType: req.headers["content-type"],
+			signature: req.headers["x-line-signature"] as string | undefined,
+			bytes: await buffer(req),
+		});
+		res.end();
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	try {
+		const address = server.address();
+		if (!address || typeof address === "string") throw Error("missing address");
+		const url = `http://127.0.0.1:${address.port}`;
+		const one = await line.signedDelivery(
+			[
+				{
+					source: { type: "user", userId: `U${"4".repeat(32)}` },
+					message: { id: "12345", type: "text", text: "名片\n🥭", quoteToken: "example" },
+				},
+			],
+			{ url, pretty: true, eventsFirst: true },
+		);
+		line.now += 100;
+		const two = await line.signedDelivery(one.events, { url, redelivery: true });
+		expect(two.events).toEqual(
+			one.events.map((e) => ({ ...e, deliveryContext: { isRedelivery: true } })),
+		);
+		expect(received).toHaveLength(2);
+		const key = await crypto.subtle.importKey(
+			"raw",
+			new TextEncoder().encode(secret),
+			{ name: "HMAC", hash: "SHA-256" },
+			false,
+			["sign"],
+		);
+		for (const row of received) {
+			expect(row.method).toBe("POST");
+			expect(row.contentType).toBe("application/json");
+			const mac = await crypto.subtle.sign("HMAC", key, new Uint8Array(row.bytes));
+			expect(row.signature).toBe(Buffer.from(mac).toString("base64"));
+			expect(JSON.parse(row.bytes.toString())).toMatchObject({
+				destination: line.state.bot.userId,
+				events: [{ type: "message", mode: "active", message: { text: "名片\n🥭" } }],
+			});
+		}
+	} finally {
+		server.closeAllConnections();
+		server.close();
+	}
+});
+
+it("validates user and menu IDs and keeps personal links independent of the default", async () => {
+	const state = mock().control.line.state;
+	const user = `U${"1".repeat(32)}`,
+		other = `U${"2".repeat(32)}`;
+	const path = `user/${user}/richmenu`;
+	const id = String((await check(await call("richmenu", "POST", menu))).richMenuId);
+	const post = (menuId: string) => call(`${path}/${menuId}`, "POST");
+	for (const method of ["GET", "DELETE", "POST"]) {
+		const suffix = method === "POST" ? `/${id}` : "";
+		for (const bad of [user.slice(1), `${user}1`, user.replace("1", "g")])
+			await check(await call(`user/${bad}/richmenu${suffix}`, method), 400);
+		await check(await call(path + suffix, method), 404);
+	}
+	state.users.set(user, {});
+	state.users.set(other, {});
+	for (const bad of [id.slice(1), `${id}0`, `${id.slice(0, -1)}g`])
+		await check(await post(bad), 400);
+	await check(await post(`richmenu-${"a".repeat(32)}`), 404);
+	await check(await post(id), 400);
+	await check(await call(`richmenu/${id}/content`, "POST", await picture(800, 250), "image/png"));
+	await check(await call(`user/all/richmenu/${id}`, "POST"));
+	await check(await call(path), 404);
+	await check(await post(id));
+	await check(await call(path, "PUT"), 404);
+	expect(await check(await call(path))).toEqual({ richMenuId: id });
+	await check(await call(`user/${other}/richmenu`), 404);
+	await check(await call(path, "DELETE"));
+	await check(await call(path), 404);
+	await check(await call(path, "DELETE"), 404);
+	expect(state.defaultMenu).toBe(id);
+	await check(await post(id));
+	await check(await call(`richmenu/${id}`, "DELETE"));
+	expect(state.userMenus.size).toBe(0);
+});
+
+it("requires JSON media types on menu, reply and webhook endpoints and allows parameters", async () => {
+	for (const [path, method, body] of [
+		["richmenu", "POST", menu],
+		["richmenu/validate", "POST", menu],
+		["channel/webhook/test", "POST", { endpoint: "https://example.org" }],
+		["channel/webhook/endpoint", "PUT", { endpoint: "https://example.org" }],
+		[
+			"message/reply",
+			"POST",
+			{
+				replyToken: mock().control.line.issueReplyToken(),
+				messages: [{ type: "text", text: "Hi" }],
+			},
+		],
+	] as const) {
+		for (const type of ["text/plain", "application/jsonp", ""])
+			expect(await check(await call(path, method, body, type), 400)).toHaveProperty(
+				"details.0.property",
+				"content-type",
+			);
+		await check(await call(path, method, body, "Application/JSON ; charset=UTF-8"));
+	}
+	expect(mock().control.line.state.menus.size).toBe(1);
+});
+it("scopes menus, uploads, defaults and personal assignments to the channel that issued the token", async () => {
+	const user = `U${"1".repeat(32)}`,
+		personal = `user/${user}/richmenu`,
+		all = "user/all/richmenu";
+	mock().control.line.state.users.set(user, {});
+	async function install() {
+		const { richMenuId: id } = await check(await call("richmenu", "POST", menu));
+		await check(await call(`richmenu/${id}/content`, "POST", await picture(800, 250), "image/png"));
+		await check(await call(`${personal}/${id}`, "POST"));
+		await check(await call(`${all}/${id}`, "POST"));
+		return id;
+	}
+	const first = bearer;
+	const id = await install();
+	lineChannel(mock(), "8888", "other-channel-secret");
+	bearer = String(
+		(await check(await token("other-channel-secret", "client_credentials", "8888"))).access_token,
+	);
+	for (const path of [personal, all, `richmenu/${id}`]) await check(await call(path), 404);
+	await check(await call(`richmenu/${id}`, "DELETE"), 404);
+	await check(
+		await call(`richmenu/${id}/content`, "POST", await picture(800, 250), "image/png"),
+		404,
+	);
+	await check(await call(`${personal}/${id}`, "POST"), 404);
+	expect(await check(await call("richmenu/list"))).toEqual({ richmenus: [] });
+	const second = await install();
+	expect(await check(await call(personal))).toEqual({ richMenuId: second });
+	bearer = first;
+	for (const path of [personal, all])
+		expect(await check(await call(path))).toEqual({ richMenuId: id });
+	expect(mock().control.line.state.images.size).toBe(1);
+	await check(await call(`richmenu/${second}`), 404);
+	// Removing the first registration must not reassign its fixture to a later channel.
+	mock().control.line.state.channels.clear();
+	lineChannel(mock(), "9999", "third-secret");
+	bearer = String(
+		(await check(await token("third-secret", "client_credentials", "9999"))).access_token,
+	);
+	expect(await check(await call("richmenu/list"))).toEqual({ richmenus: [] });
+	mock().control.reset();
+	lineChannel(mock(), "8888", "other-channel-secret");
+	bearer = String(
+		(await check(await token("other-channel-secret", "client_credentials", "8888"))).access_token,
+	);
+	expect(await check(await call("richmenu/list"))).toEqual({ richmenus: [] });
+	await check(await call("richmenu", "POST", menu));
+	expect(mock().control.line.state.menus.size).toBe(1);
 });

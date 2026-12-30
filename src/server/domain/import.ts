@@ -86,74 +86,98 @@ export async function previewImport(
 		format,
 		encoding,
 		unmappedColumns,
-		contacts: await previewRows(ctx, contacts, describeMatches),
+		contacts: await previewRows(snapshots(ctx), contacts, describeMatches),
 	};
 }
 
 type PreviewRow = ImportPreview["contacts"][number];
 type StoredCandidate = Pick<PersonCandidate, "personId" | "reasons">;
+type Read = <T>(work: (db: Queryable) => Promise<T>) => Promise<T>;
+
+// One snapshot for each batch of lookups.
+function snapshots(ctx: AppContext): Read {
+	return (work) => readTransaction(ctx.db, work);
+}
 
 // A saved Google preview keeps only historical evidence. Resolve names when it is opened.
 export function previewContacts(ctx: AppContext, contacts: ImportedContact[]) {
-	return previewRows(ctx, contacts, async (_db, matches) =>
+	return previewRows(snapshots(ctx), contacts, async (_db, matches) =>
 		matches.map((group) => group.map(({ personId, reasons }) => ({ personId, reasons }))),
 	);
 }
 
+/**
+ * For a caller that already reads inside one snapshot: nothing here opens another.
+ * `file` adds the peers that a page of `contacts` has on other pages.
+ */
+export function previewInSnapshot(
+	db: Queryable,
+	contacts: ImportedContact[],
+	file?: ImportedContact[],
+) {
+	return previewRows((work) => work(db), contacts, describeMatches, file);
+}
+
 async function previewRows<T>(
-	ctx: AppContext,
+	read: Read,
 	contacts: ImportedContact[],
 	candidatesFor: (
 		db: Queryable,
 		matches: PersonCandidate[][],
 		language: UiLanguage,
 	) => Promise<T[][]>,
+	file?: ImportedContact[],
 ) {
 	const first = new Map<string, number>();
 	const duplicates = new Map<number, number>();
+	// Remember just one peer per position so a shared switchboard cannot create a quadratic response.
+	function peers(position: number, probe: PersonProbe, region: CountryCode) {
+		for (const key of fileKeys(probe, region)) {
+			const other = first.get(key);
+			if (other === undefined) first.set(key, position);
+			else {
+				if (!duplicates.has(position)) duplicates.set(position, other);
+				if (!duplicates.has(other)) duplicates.set(other, position);
+			}
+		}
+	}
+	if (file) {
+		// Only `contacts` go through the organization and person lookups below.
+		const { defaultRegion } = await read((db) => readSetting(db, "preferences"));
+		for (const { position, draft } of file) peers(position, probeFromDraft(draft), defaultRegion);
+	}
 	const summaries = [];
 	for (const part of chunk(contacts)) {
 		const rows = part.map((contact) => ({ contact, probe: probeFromDraft(contact.draft) }));
 		const identities = part.flatMap((contact) => contact.draft.identities);
 		// Resolve former organization names, compare people and read any live labels
 		// together. File-wide peer matching and formatting run after the batch closes.
-		const { defaultRegion, organizations, candidates } = await readTransaction(
-			ctx.db,
-			async (db) => {
-				const { defaultRegion, language } = await readSetting(db, "preferences");
-				const lookup = await importOrganizations(db, identities);
-				const organizations = rows.map(({ contact, probe }) =>
-					contact.draft.identities.map((role, index) => {
-						const row = lookup.match(role, !!contact.native)?.row;
-						if (!row) return undefined;
-						const name = { local: row.name_local, latin: row.name_latin };
-						probe.organizations[index] = name;
-						return { id: row.id, name };
-					}),
-				);
-				const matches = await findCandidateBatch(
-					db,
-					rows.map((row) => row.probe),
-					{ defaultRegion },
-				);
-				return {
-					defaultRegion,
-					organizations,
-					candidates: await candidatesFor(db, matches, language),
-				};
-			},
-		);
+		const { defaultRegion, organizations, candidates } = await read(async (db) => {
+			const { defaultRegion, language } = await readSetting(db, "preferences");
+			const lookup = await importOrganizations(db, identities);
+			const organizations = rows.map(({ contact, probe }) =>
+				contact.draft.identities.map((role, index) => {
+					const row = lookup.match(role, !!contact.native)?.row;
+					if (!row) return undefined;
+					const name = { local: row.name_local, latin: row.name_latin };
+					probe.organizations[index] = name;
+					return { id: row.id, name };
+				}),
+			);
+			const matches = await findCandidateBatch(
+				db,
+				rows.map((row) => row.probe),
+				{ defaultRegion },
+			);
+			return {
+				defaultRegion,
+				organizations,
+				candidates: await candidatesFor(db, matches, language),
+			};
+		});
 		for (const [rowIndex, { contact, probe }] of rows.entries()) {
 			const { position, draft, roles } = contact;
-			// Remember just one peer per position so a shared switchboard cannot create a quadratic response.
-			for (const key of fileKeys(probe, defaultRegion)) {
-				const other = first.get(key);
-				if (other === undefined) first.set(key, position);
-				else {
-					if (!duplicates.has(position)) duplicates.set(position, other);
-					if (!duplicates.has(other)) duplicates.set(other, position);
-				}
-			}
+			if (!file) peers(position, probe, defaultRegion);
 			summaries.push({
 				candidates: candidates[rowIndex] ?? [],
 				position,

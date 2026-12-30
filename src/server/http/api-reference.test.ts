@@ -34,7 +34,9 @@ function parseReference(file: string, header: string) {
 		}
 		if (!inTable && !line.includes("|")) continue;
 		const match =
-			/^\| ([A-Z]+) \| `(\/api\/[^\s`|]+)` \| (public|owner|read|write) \| ([^|]+) \|$/.exec(line);
+			/^\| ([A-Z]+) \| `(\/api\/[^\s`|]+|\/line(?:\/\w+)?)` \| (public|owner|read|write) \| ([^|]+) \|$/.exec(
+				line,
+			);
 		if (!inTable || !match?.[4]?.trim()) {
 			throw new Error(`${location} malformed route row, expected ${header}, got ${line}`);
 		}

@@ -90,6 +90,7 @@ export type NewCard = CardSummary & {
 };
 
 export interface CardWithDraftInput extends NewCardInput {
+	creationFacts?: { walletContentDigest: string };
 	draft: CardDraft;
 	/** Fractions of each upright, normalized original. */
 	corners?: Partial<Record<CardSide, Quad | undefined>>;
@@ -177,13 +178,17 @@ async function assertIntroducer(
 	}
 }
 
-async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<string | null> {
-	const row = await db
+export function lookupCapture(db: Queryable, clientKey: string) {
+	return db
 		.selectFrom("capture_key")
 		.leftJoin("card", "card.client_key", "capture_key.client_key")
 		.select("card.id")
 		.where("capture_key.client_key", "=", clientKey)
 		.executeTakeFirst();
+}
+
+export async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<string | null> {
+	const row = await lookupCapture(db, clientKey);
 	if (row === undefined) return null;
 	if (row.id === null) {
 		throw new AppError("conflict", "This capture was already uploaded and deleted", {
@@ -200,8 +205,14 @@ async function cardIdOfClientKey(db: Queryable, clientKey: string): Promise<stri
  *
  * Every photo is decoded before the card is inserted.
  */
-export async function createCard(ctx: Ctx, input: NewCardInput, actor = "owner"): Promise<NewCard> {
-	return insertCard(ctx, input, actor, null);
+export async function createCard(
+	ctx: Ctx,
+	input: NewCardInput,
+	actor = "owner",
+	/** Recheck the authority to store a background capture under the writer lock. */
+	beforeInsert?: (tx: Queryable) => Promise<void>,
+): Promise<NewCard> {
+	return insertCard(ctx, input, actor, null, beforeInsert);
 }
 
 /** Supply known fields atomically with the pictures, before any job can see them. */
@@ -225,6 +236,7 @@ export async function createCardWithDraft(
 	}
 	return insertCard(ctx, input, actor, {
 		json: JSON.stringify(draft),
+		creationFacts: input.creationFacts,
 		corners: corners.data,
 		cropped: input.cropped ?? {},
 	});
@@ -236,9 +248,11 @@ async function insertCard(
 	actor: string,
 	supplied: {
 		json: string;
+		creationFacts: CardWithDraftInput["creationFacts"];
 		corners: NonNullable<CardWithDraftInput["corners"]>;
 		cropped: Partial<Record<CardSide, Uint8Array>>;
 	} | null,
+	beforeInsert?: (tx: Queryable) => Promise<void>,
 ): Promise<NewCard> {
 	const clientKey = input.clientKey === undefined ? null : input.clientKey.trim();
 	if (clientKey !== null) {
@@ -265,6 +279,7 @@ async function insertCard(
 	let stored: CardSummary;
 	try {
 		stored = await writeTransaction(ctx.db, async (tx) => {
+			await beforeInsert?.(tx);
 			// The introducer may have been deleted while the photos were being stored.
 			await assertIntroducer(tx, relationship.introducerPersonId, null);
 			if (clientKey !== null) {
@@ -311,7 +326,11 @@ async function insertCard(
 				entityType: "card",
 				entityId: cardId,
 				action: "create",
-				after: { sides: sides.map((side) => side.side), portrait: portrait !== null },
+				after: {
+					...supplied?.creationFacts,
+					sides: sides.map((side) => side.side),
+					portrait: portrait !== null,
+				},
 			});
 			await enqueuePrepare(tx, at, cardId, 0);
 			// Read here, not after the job is announced: the answer is the card as it was captured,

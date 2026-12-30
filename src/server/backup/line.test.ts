@@ -22,6 +22,10 @@ const defaults = {
 	liff: { enabled: false, loginChannelId: "", liffId: "", userId: null },
 	bot: null,
 	richMenuId: null,
+	unfinishedMenuId: null,
+	richMenuTarget: null,
+	richMenuLanguage: null,
+	richMenuCreatedAt: null,
 	version: null,
 	installation: null,
 };
@@ -82,6 +86,10 @@ it("preserves local links only with the same installation and decryptable key", 
 		webhook: { ...old.webhook, userId: `U${"4".repeat(32)}` },
 		liff: { ...old.liff, userId: `U${"5".repeat(32)}` },
 		richMenuId: "richmenu-example",
+		unfinishedMenuId: `richmenu-${"a".repeat(32)}`,
+		richMenuTarget: "liff" as const,
+		richMenuLanguage: "zh-TW" as const,
+		richMenuCreatedAt: ctx.now().toISOString(),
 	};
 	await writeSetting(ctx.db, ctx.now().toISOString(), "line", linked);
 	const path = join(dataDir, "line.zip");

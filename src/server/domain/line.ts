@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../shared/errors.ts";
-import type { LineInput, LineView } from "../../shared/line.ts";
+import { type LineInput, type LineView, menuFields } from "../../shared/line.ts";
 import { readAuthSecret, writeAuthSecret } from "../auth/secrets-store.ts";
 import type { AppContext } from "../context.ts";
 import { writeTransaction } from "../db/util.ts";
@@ -9,15 +9,22 @@ import { botInfo } from "../line/info.ts";
 import { decryptSecret, encryptSecret } from "../secrets.ts";
 import { readSetting, type StoredLine, writeSetting } from "./settings.ts";
 
-function urls({ config: { publicUrl } }: AppContext) {
+export function publicBase(publicUrl: string) {
+	const url = new URL(publicUrl);
+	url.pathname = `${url.pathname.replace(/\/+$/, "")}/`;
+	return url;
+}
+
+export function urls({ config: { publicUrl } }: AppContext) {
 	if (!publicUrl)
 		return { webhookUrl: null, liffEndpointUrl: null, urlReason: "public_url_unset" as const };
 	const url = new URL(publicUrl);
-	if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
+	if (url.protocol !== "https:" || url.username || url.password || /[?#]/.test(publicUrl))
 		return { webhookUrl: null, liffEndpointUrl: null, urlReason: "https_required" as const };
+	const base = publicBase(publicUrl);
 	return {
-		webhookUrl: `${publicUrl}/api/line/webhook`,
-		liffEndpointUrl: `${publicUrl}/line`,
+		webhookUrl: new URL("api/line/webhook", base).href,
+		liffEndpointUrl: new URL("line", base).href,
 		urlReason: null,
 	};
 }
@@ -35,7 +42,7 @@ function view(ctx: AppContext, s: StoredLine): LineView {
 			liffId: s.liff.liffId,
 			linked: !!s.liff.userId,
 		},
-		richMenuId: s.richMenuId,
+		...menuFields.parse(s),
 		bot: s.bot && { basicId: s.bot.basicId, displayName: s.bot.displayName },
 		...urls(ctx),
 	};
@@ -45,7 +52,7 @@ export async function lineStatus(ctx: AppContext) {
 	return view(ctx, await readSetting(ctx.db, "line"));
 }
 
-function conflict(ctx: AppContext, current: StoredLine): never {
+export function conflict(ctx: AppContext, current: StoredLine): never {
 	throw new AppError("conflict", "LINE settings changed while you were editing.", {
 		details: { reason: "line_changed", stored: view(ctx, current) },
 	});
@@ -58,12 +65,12 @@ export function disconnectedLine(s: StoredLine): StoredLine {
 		channelSecretEncrypted: null,
 		webhook: { enabled: false, userId: null },
 		liff: { ...s.liff, enabled: false, userId: null },
-		richMenuId: null,
+		...menuFields.parse({}),
 		bot: null,
 	};
 }
 
-function missingMessaging(): never {
+export function missingMessaging(): never {
 	throw new AppError("not_configured", "Enter a LINE channel ID and secret.", {
 		details: { reason: "line_credentials" },
 	});

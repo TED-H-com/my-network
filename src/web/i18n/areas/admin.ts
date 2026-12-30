@@ -2,6 +2,7 @@ import { receiveMessages } from "../../../shared/google.ts";
 import type { WidenStrings } from "../types.ts";
 export const adminZh = {
 	google: "Google 聯絡人",
+	line: "LINE",
 	googlePrivacy:
 		"只會傳送所選聯絡人的 Google CSV 欄位，包含備註、後續聯絡資訊和所有標籤。接收已連結聯絡人的變更後，會先請你在「待確認」決定如何處理。封存或刪除後停止傳送，不會刪除 Google 聯絡人。",
 	googlePublic: "請設定 MYNETWORK_PUBLIC_URL，讓 Google 授權後能回到這個網站。",
@@ -286,6 +287,9 @@ export const adminZh = {
 	signout: "在這部裝置上結束登入，下次使用需重新登入。",
 	tooLarge: "檔案太大。伺服器上限為 {limit}。",
 	large: "檔案超過伺服器上限。",
+	walletApp: "這是其他應用程式的備份，請選擇名片快手的備份檔。",
+	walletVersion: "這份名片快手備份的版本高於 4，目前無法預覽。",
+	walletShape: "無法辨識這份名片快手備份的資料格式。",
 	backupReplaced: "較新的檢查已取代這次上傳的檔案，請重新檢查備份。",
 	backupInspectionBusy: "另一份備份正在檢查中，請等檢查完成後再試。",
 	expired: "上傳已過期，請再次檢查備份。",
@@ -457,6 +461,7 @@ export const adminZh = {
 } as const;
 export const adminEn = {
 	google: "Google Contacts",
+	line: "LINE",
 	googlePrivacy:
 		"Sends the Google CSV fields of selected contacts, including notes, follow-ups and all labels. Changes received for linked contacts wait in Review for your decision. Archiving or deleting here stops future sends. The Google contact stays in place.",
 	googlePublic: "Set MYNETWORK_PUBLIC_URL so Google can return to this site after authorization.",
@@ -762,6 +767,9 @@ export const adminEn = {
 	signout: "You’ll need to sign in again on this device.",
 	tooLarge: "This upload exceeds the server limit of {limit}.",
 	large: "The file exceeds the server limit.",
+	walletApp: "This file comes from another app. Choose a 名片快手 backup.",
+	walletVersion: "This 名片快手 backup uses a version newer than 4.",
+	walletShape: "The data format of this 名片快手 backup is unrecognized.",
 	backupReplaced: "A newer inspection replaced this upload. Inspect the backup again.",
 	backupInspectionBusy: "Another backup inspection is in progress. Try again when it finishes.",
 	expired: "The upload expired. Inspect the backup again.",

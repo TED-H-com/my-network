@@ -46,7 +46,7 @@
     "dev:web": "vite",
     "build": "npm run build:web && npm run build:server",
     "build:web": "vite build",
-    "build:server": "tsc -p tsconfig.build.json",
+    "build:server": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('src/server/line/richmenu','dist/server/line/richmenu',{recursive:true})\"",
     "typecheck": "tsc -p tsconfig.server.json && tsc -p tsconfig.web.json && tsc -p tsconfig.e2e.json && tsc -p tsconfig.site.json",
     "build:site": "vite build --config site/vite.config.ts",
     "dev:site": "vite --config site/vite.config.ts",
