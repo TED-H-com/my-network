@@ -158,6 +158,7 @@ export interface CardTable {
 	extraction_json: string | null;
 	/** The owner's working copy until the card is confirmed, then the confirmed content. */
 	draft_json: string | null;
+	search_text: string;
 	/** Original supplied fields. Editing, confirming and reading leave this reset point intact. */
 	import_draft_json: string | null;
 	/** Approved provider and endpoint, including for later picture changes. */

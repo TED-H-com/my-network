@@ -132,7 +132,8 @@ and OpenAI require an API key. For an OpenAI-compatible server, enter its base U
 The key is optional if the server allows it. For environment setup, set `MYNETWORK_AI_PROVIDER`,
 `MYNETWORK_AI_MODEL` and the required key or URL. Setting the provider makes the app use only the
 AI connection settings from the environment. They appear read-only in Settings. Without AI, you can
-still store, crop and search cards, read QR codes and enter details yourself.
+still store and crop cards, read QR codes and enter details yourself. Card search works on saved
+fields, including unlinked drafts. It does not read text from photos.
 
 **Editing settings on two devices.** The export and calendar language, default phone region, local number display, AI connection,
 face thresholds (including suggestions) and Google Contacts selection and schedule follow changes on other
@@ -172,6 +173,11 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   confirming the last card of the list opens the contact’s page.
   Unlink confirmed faces on the back before deleting that side. When matching roles, choose **Card is newer**,
   **Card is older** or **Keep all**. Detaching a card returns it to drafts and can remove a contact created solely from it.
+- **Search cards.** In **Cards**, search by name, organization, department, title, contact details or labels,
+  other printed text, note, occasion or introducer text. This includes drafts without a contact.
+  Combine a status with up to 200 characters of keywords. Separate terms with spaces to require all of them.
+  Previous, Next and Back keep the filters. The query stays in the URL and goes only to your server.
+  The app keeps no recent searches for cards.
 - **People and roles.** In **Contacts**, change the sort order, filter archived contacts or your own profile
   and select up to 5,000 people for export. You can also merge contacts manually, archive them or restore them.
   Enter a reading and nickname, choose a primary role and record current and former roles with dates.
@@ -256,9 +262,10 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   even if it later returned to the same organization. It also stops if the organization you kept would
   have no name in either script, or if an older merge lacks the history needed to verify moved roles.
   Merging or undoing refreshes search for all members. Saved card drafts follow the chain to the active organization.
-- **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
-  follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
-  person from a photo of their face. Search and duplicate checks match Traditional and Simplified Chinese
+- **Contact search.** Search saved contacts and text from their linked, unarchived cards, including
+  other printed text. Use **Cards** for standalone drafts. Keywords match both scripts, phones, e-mails and notes.
+  Filter by tag, organization kind, dates, follow-up and face. You can ask AI to turn a question into
+  those filters. You can also find someone by a photo of their face. Search and duplicate checks match Traditional and Simplified Chinese
   in either direction and preserve the original text. Search keys are rebuilt automatically after an
   upgrade that changes how they are generated and after every restore.
   On **Search**, this browser remembers up to eight distinct keyword searches and questions.
@@ -321,7 +328,11 @@ Sharp decodes and encodes images asynchronously.
 
 At startup and periodically, the server checks for missing jobs. It rechecks each card before
 queuing work so a photo or reading that just finished is left alone. If a job ended but the card
-is still waiting, the server marks that step as failed so you can retry it.
+is still waiting, the server marks that step as failed. **Read again** requires a draft and an AI
+provider. **Read waiting cards** only queues prepared drafts. If preparation failed, the reprocess API
+can retry it. Without AI, you can change the picture or outline to start preparation again.
+Card detail in the API returns the stored reading and draft source. The editor offers a reset
+without a side-by-side comparison.
 
 **Upload queue.** Select the unsent count to see each photo and its state. Each page shows up to 50 rows and thumbnails.
 Captures appear in the order they entered the queue, oldest first, with the capture key breaking ties.

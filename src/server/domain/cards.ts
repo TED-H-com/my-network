@@ -45,13 +45,14 @@ import { saveBlob } from "../blobs/blobs.ts";
 import { sha256Hex } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
-import { isPostgres, writeTransaction } from "../db/util.ts";
+import { containsPattern, isPostgres, likeEscaped, writeTransaction } from "../db/util.ts";
 import { collectQrFacts, hasQrFacts, type QrFacts } from "../extract/qr.ts";
 import { draftFromQr } from "../extract/read.ts";
 import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
 import { parseQrPayload } from "../qr/payload.ts";
 import { draftOf } from "./card-draft.ts";
 import { enqueuePrepare, enqueueRead, requestRead } from "./card-queue.ts";
+import { cardSearchTerms, cardSearchText, meetingColumns } from "./card-search.ts";
 import { recordChange } from "./changelog.ts";
 import { findPersonCandidates, probeFromDraft, worthAsking } from "./dedupe.ts";
 import {
@@ -288,17 +289,15 @@ async function insertCard(
 					.values({ client_key: clientKey, created_at: at })
 					.execute();
 			}
+			const fields = { ...meetingColumns(relationship), draft_json: supplied?.json ?? null };
 			await tx
 				.insertInto("card")
 				.values({
 					id: cardId,
 					person_id: null,
 					status: "draft",
-					received_date: relationship.receivedDate,
-					occasion: relationship.occasion.trim(),
-					introducer_text: relationship.introducerText.trim(),
-					introducer_person_id: relationship.introducerPersonId,
-					note: relationship.note.trim(),
+					...fields,
+					search_text: cardSearchText(fields, await defaultRegion(tx)),
 					process_status: "queued",
 					process_error: "",
 					extraction_status: supplied ? "not_requested" : "pending",
@@ -306,7 +305,6 @@ async function insertCard(
 					extraction_model: "",
 					extraction_error: "",
 					extraction_json: null,
-					draft_json: supplied?.json ?? null,
 					...(supplied && { import_draft_json: supplied.json }),
 					draft_source: supplied ? "import" : "none",
 					image_rev: 0,
@@ -378,14 +376,17 @@ export async function getCard(db: Queryable, id: string): Promise<CardSummary> {
 	return toCardSummary(card, images);
 }
 
-type CardFilters = Pick<CardsQuery, "status" | "personId">;
+type CardFilters = Pick<CardsQuery, "status" | "personId" | "q">;
 
-function filteredCards(db: Queryable, { status, personId }: CardFilters) {
+function filteredCards(db: Queryable, { status, personId, q = "" }: CardFilters) {
 	let select = db.selectFrom("card");
 	select =
 		status === "active"
 			? select.where("status", "!=", "archived")
 			: select.where("status", "=", status);
+	for (const term of cardSearchTerms(q)) {
+		select = select.where(likeEscaped("card.search_text", containsPattern(term)));
+	}
 	if (personId === undefined) return select;
 	return isId(personId)
 		? select.where("person_id", "=", personId)
@@ -710,26 +711,36 @@ export async function saveCardDraft(
 	const stored = JSON.stringify(draftOf(card));
 	if (stored === next) return;
 	const conflict = () => new AppError("conflict", "The draft changed since you opened it.");
-	let update = ctx.db
-		.updateTable("card")
-		.set({
-			draft_json: next,
-			draft_source: "owner",
-			updated_at: at,
-			...(card.import_draft_json != null && { replace_draft_hash: null }),
-		})
-		.where("id", "=", cardId)
-		.where("status", "=", "draft");
-	if (base !== undefined) {
-		if (stored !== JSON.stringify(cardDraftSchema.parse(base))) throw conflict();
-		// Compare the exact bytes read, including the initial SQL NULL.
-		update =
-			card.draft_json === null
-				? update.where("draft_json", "is", null)
-				: update.where("draft_json", "=", card.draft_json);
-	}
-	const result = await update.executeTakeFirst();
-	if (result.numUpdatedRows === 0n) throw conflict();
+	await writeTransaction(ctx.db, async (tx) => {
+		// A meeting edit may have landed since the optimistic draft check.
+		const meeting = await tx
+			.selectFrom("card")
+			.select(["occasion", "introducer_text", "note"])
+			.where("id", "=", cardId)
+			.executeTakeFirst();
+		if (!meeting) throw conflict();
+		let update = tx
+			.updateTable("card")
+			.set({
+				draft_json: next,
+				search_text: cardSearchText({ ...meeting, draft_json: next }, await defaultRegion(tx)),
+				draft_source: "owner",
+				updated_at: at,
+				...(card.import_draft_json != null && { replace_draft_hash: null }),
+			})
+			.where("id", "=", cardId)
+			.where("status", "=", "draft");
+		if (base !== undefined) {
+			if (stored !== JSON.stringify(cardDraftSchema.parse(base))) throw conflict();
+			// Compare the exact bytes read, including the initial SQL NULL.
+			update =
+				card.draft_json === null
+					? update.where("draft_json", "is", null)
+					: update.where("draft_json", "=", card.draft_json);
+		}
+		const result = await update.executeTakeFirst();
+		if (result.numUpdatedRows === 0n) throw conflict();
+	});
 	// A corrected e-mail address or name may point at someone already stored.
 	await refreshCardCandidates(ctx, cardId);
 	ctx.events.publish({ type: "card", cardId });
@@ -768,7 +779,13 @@ export async function resetCardDraft(
 		const { source, json } = await resetDraftValue(tx, card, to);
 		const update = await tx
 			.updateTable("card")
-			.set({ draft_json: json, draft_source: source, replace_draft_hash: null, updated_at: at })
+			.set({
+				draft_json: json,
+				search_text: cardSearchText({ ...card, draft_json: json }, await defaultRegion(tx)),
+				draft_source: source,
+				replace_draft_hash: null,
+				updated_at: at,
+			})
 			.where("id", "=", cardId)
 			.where("status", "=", "draft")
 			.executeTakeFirst();
@@ -800,7 +817,7 @@ export async function saveCardRelationship(
 ): Promise<void> {
 	const at = ctx.now().toISOString();
 	const conflict = () => new AppError("conflict", "The relationship changed since you opened it.");
-	const changed = await ctx.db.transaction().execute(async (tx) => {
+	const changed = await writeTransaction(ctx.db, async (tx) => {
 		const card = await loadCardRow(tx, cardId);
 		const before = canonicalRelationship(relationshipOf(card));
 		const after = canonicalRelationship(relationship);
@@ -809,14 +826,12 @@ export async function saveCardRelationship(
 		if (base !== undefined && stored !== JSON.stringify(canonicalRelationship(base)))
 			throw conflict();
 		await assertIntroducer(tx, after.introducerPersonId, card.person_id);
+		const meeting = meetingColumns(after);
 		let update = tx
 			.updateTable("card")
 			.set({
-				received_date: after.receivedDate,
-				occasion: after.occasion,
-				introducer_text: after.introducerText,
-				introducer_person_id: after.introducerPersonId,
-				note: after.note,
+				...meeting,
+				search_text: cardSearchText({ ...card, ...meeting }, await defaultRegion(tx)),
 				updated_at: at,
 			})
 			.where("id", "=", cardId);

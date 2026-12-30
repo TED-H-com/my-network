@@ -1,7 +1,7 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useState } from "react";
-import { Link, useSearch } from "wouter";
+import { Link, useRouter } from "wouter";
 import {
 	blobUrl,
 	type CardDetail,
@@ -41,7 +41,7 @@ import {
 } from "../../ui/index.ts";
 import { DraftEditor } from "./DraftEditor.tsx";
 import { Match } from "./Match.tsx";
-import { canPreview, editChanged, wallCardUrl, wallStatus, wallUrl } from "./model.ts";
+import { canPreview, editChanged, wallCardUrl, wallFilters, wallUrl } from "./model.ts";
 import { Pictures } from "./Pictures.tsx";
 import { ManualNote, QueryError, RelationshipFields, useInvalidate, useOnline } from "./shared.tsx";
 import { UploadBridge, UploadStatus } from "./Uploads.tsx";
@@ -71,12 +71,14 @@ function CardStep({ href, previous = false }: { href: string | undefined; previo
 export default function CardDetailPage({ params }: RoutePageProps) {
 	const id = params?.id ?? "";
 	const t = useT();
-	const status = wallStatus(useSearch());
-	const back = wallUrl(status);
+	const router = useRouter();
+	const { status, q } = wallFilters(router.searchHook(router));
+	const back = wallUrl(status, q);
 	usePageHeader({ title: t("nav.cardDetail"), back });
 	const neighbours = useQuery({
-		queryKey: [...queryKeys.cards, "neighbours", id, status],
-		queryFn: status ? () => cardsApi.neighbours(id, status) : skipToken,
+		queryKey: [...queryKeys.cards, "neighbours", id, status, q],
+		...(q && { gcTime: 0 }),
+		queryFn: status ? () => cardsApi.neighbours(id, status, q) : skipToken,
 		staleTime: 0,
 		refetchOnWindowFocus: false,
 	});
@@ -87,8 +89,8 @@ export default function CardDetailPage({ params }: RoutePageProps) {
 			{status && (
 				<>
 					<div className="flex flex-wrap justify-between gap-1">
-						<CardStep previous href={previous ? wallCardUrl(previous, status) : undefined} />
-						<CardStep href={next ? wallCardUrl(next, status) : undefined} />
+						<CardStep previous href={previous ? wallCardUrl(previous, status, q) : undefined} />
+						<CardStep href={next ? wallCardUrl(next, status, q) : undefined} />
 					</div>
 					<QueryError query={neighbours} />
 				</>

@@ -4,7 +4,7 @@ import type { Queryable } from "./schema.ts";
 import { chunk } from "./util.ts";
 
 // Bump whenever the fold, its dictionaries or the fields in search text change.
-export const SEARCH_KEY_VERSION = 1;
+export const SEARCH_KEY_VERSION = 2;
 export const SEARCH_KEY_OPENCC_VERSION = "1.4.2";
 
 interface SearchReaders {
@@ -28,7 +28,11 @@ const batchSize = 120;
 // Reads take one IN list per table (chunk() in db/util.ts), so a page can be larger.
 const readSize = 400;
 
-async function* batches(db: Queryable, table: "tag" | "organization" | "person", size = batchSize) {
+export async function* batches(
+	db: Queryable,
+	table: "card" | "tag" | "organization" | "person",
+	size = batchSize,
+) {
 	let after: string | undefined;
 	for (;;) {
 		let query = db.selectFrom(table).select("id").orderBy("id").limit(size);

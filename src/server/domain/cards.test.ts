@@ -8,6 +8,7 @@ import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { emptyDraft, emptyExtraction } from "../../shared/extraction.ts";
 import type { AppContext } from "../context.ts";
+import * as transactions from "../db/util.ts";
 import {
 	createCard,
 	getCardDetail,
@@ -153,10 +154,9 @@ describe("saving an open card", () => {
 		const hold = new Hold(readsTable("card"));
 		const db = ctx.db.withPlugin(hold);
 		// Stage the competing change on the same connection so SQLite can run it mid-transaction.
-		const transaction = db.transaction();
-		const execute = transaction.execute.bind(transaction);
-		transaction.execute = (run) =>
-			execute(async (tx) => {
+		const execute = transactions.writeTransaction;
+		vi.spyOn(transactions, "writeTransaction").mockImplementationOnce((db, run) =>
+			execute(db, async (tx) => {
 				const saving = run(tx);
 				await hold.reached;
 				try {
@@ -169,8 +169,8 @@ describe("saving an open card", () => {
 					hold.release();
 				}
 				return saving;
-			});
-		vi.spyOn(db, "transaction").mockReturnValueOnce(transaction);
+			}),
+		);
 		await expect(
 			saveCardRelationship({ ...ctx, db }, id, meeting, "owner", relationship()),
 		).rejects.toMatchObject(conflict);

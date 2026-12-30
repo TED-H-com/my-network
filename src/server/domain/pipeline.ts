@@ -44,6 +44,7 @@ import {
 	type ReadJobPayload,
 	readJobPayloadSchema,
 } from "./card-queue.ts";
+import { cardSearchText } from "./card-search.ts";
 import {
 	cardQrFacts,
 	reframePrintedFaces,
@@ -55,7 +56,7 @@ import { duplicateScanHandlers } from "./duplicate-scan.ts";
 import { CALIBRATION_JOB, runCalibration } from "./face-calibration-job.ts";
 import { type CardCrop, detectCardImageFaces, scanPersonPhoto } from "./faces.ts";
 import { UNFINISHED_READINGS } from "./lifecycle.ts";
-import { getAiSettingsView, readSetting, resolveLlmSettings } from "./settings.ts";
+import { defaultRegion, getAiSettingsView, readSetting, resolveLlmSettings } from "./settings.ts";
 import { tagJobHandlers } from "./tag-suggest.ts";
 
 /**
@@ -386,6 +387,7 @@ async function finishPreparation(ctx: AppContext, cardId: string, rev: number) {
 			const facts = await cardQrFacts(tx, cardId);
 			const found = hasQrFacts(facts);
 			patch.draft_json = found ? JSON.stringify(draftFromQr(facts)) : null;
+			patch.search_text = cardSearchText({ ...card, ...patch }, await defaultRegion(tx));
 			patch.draft_source = found ? "qr" : "none";
 		}
 		await tx.updateTable("card").set(patch).where("id", "=", cardId).execute();
@@ -618,6 +620,7 @@ async function finishReading(
 			patch.extraction_json = JSON.stringify(result.reading.extraction);
 			if (replace) {
 				patch.draft_json = JSON.stringify(draftFromExtraction(result.reading.extraction));
+				patch.search_text = cardSearchText({ ...current, ...patch }, await defaultRegion(tx));
 				patch.draft_source = "ai";
 			}
 		}
