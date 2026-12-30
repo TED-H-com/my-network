@@ -13,6 +13,7 @@ import { emptyRelationship } from "../../../shared/confirm.ts";
 import { CHECK_REASONS } from "../../../shared/extraction.ts";
 import { fullFrameQuad } from "../../../shared/geometry.ts";
 import { newId } from "../../../shared/ids.ts";
+import { walletPreviewSchema, walletStatusSchema } from "../../../shared/wallet.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import * as hashes from "../../blobs/store.ts";
 import * as cards from "../../domain/cards.ts";
@@ -96,7 +97,9 @@ async function start(file: FilePreview, input: unknown = suggested) {
 async function status(file: FilePreview) {
 	const response = await client.request(url(file));
 	expect(response.status).toBe(200);
-	return (await response.json()) as WalletStatus;
+	const body = await response.json();
+	expect(walletStatusSchema.parse(body)).toEqual(body);
+	return body as WalletStatus;
 }
 async function finish(file: FilePreview, state = "done") {
 	return vi.waitUntil(
@@ -376,6 +379,10 @@ it("checks the entire decision list before starting and restricts write access",
 		[{ position: 1, action: "new", organizationIds: [null] }, "wallet_card_organizations"],
 		[{ position: 3, action: "new" }, "wallet_empty_card"],
 		[{ position: 0, action: "skip" }, "wallet_decision"],
+		[{ position: 1, action: "skip", personId: newId() }, "wallet_decision"],
+		[{ position: 1, action: "draft", organizationIds: [] }, "wallet_decision"],
+		[{ position: 2, action: "merge", personId: newId(), note: "" }, "wallet_decision"],
+		[{ position: 2, action: "merge", personId: "someone" }, "wallet_decision"],
 		[{ position: 4, action: "new" }, "wallet_decision_position"],
 	] as const)
 		await refusal(
@@ -655,6 +662,9 @@ it.each(["cancel", "shutdown"])(
 		try {
 			await vi.advanceTimersByTimeAsync(3600001);
 			now += 3600001;
+			const current = await (await client.request(`${root}/preview`)).json();
+			expect(walletPreviewSchema.parse(current)).toEqual(current);
+			expect(current).toMatchObject({ token: file.token, digest: file.digest });
 			expect(await status(file)).toMatchObject({
 				state: "running",
 				processed: 1,

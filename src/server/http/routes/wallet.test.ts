@@ -9,6 +9,12 @@ import { walletZip } from "../../../../test/helpers/wallet.ts";
 import { relationshipSchema } from "../../../shared/confirm.ts";
 import type { ErrorBody } from "../../../shared/errors.ts";
 import { parseCheckReason } from "../../../shared/extraction.ts";
+import { fullFrameQuad } from "../../../shared/geometry.ts";
+import {
+	walletPageSchema,
+	walletPreviewSchema,
+	walletStatusSchema,
+} from "../../../shared/wallet.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import * as blobs from "../../blobs/store.ts";
 import { createCard } from "../../domain/cards.ts";
@@ -65,6 +71,7 @@ async function stage(bytes = json, filename = "file.json", query = "") {
 	const result = await response.json();
 	expect(response.status, JSON.stringify(result).slice(0, 300)).toBe(200);
 	expect(response.headers.get("Cache-Control")).toBe("no-store");
+	expect(walletPreviewSchema.parse(result)).toEqual(result);
 	return result as Report;
 }
 function url(file: Report, suffix = "/rows") {
@@ -1061,4 +1068,86 @@ it("keeps the preview token out of failure logs", async () => {
 	expect(messages).toHaveLength(1);
 	expect(messages[0]).toContain("/api/import/wallet/[redacted]");
 	expect(messages[0]).not.toContain(file.token);
+});
+async function currentPreview() {
+	const response = await client.request(preview);
+	expect(response.status).toBe(200);
+	const body = await response.json();
+	expect(walletPreviewSchema.nullable().parse(body)).toEqual(body);
+	return body;
+}
+it("attaches only to a live preview, refreshing its inactivity deadline", async () => {
+	expect(await currentPreview()).toBeNull();
+	const first = await stage();
+	expect((await client.anonymous(preview, { headers: await bearer("read") })).status).toBe(403);
+	expect(
+		(await client.request(preview, { headers: { "Sec-Fetch-Site": "cross-site" } })).status,
+	).toBe(403);
+	expect(await currentPreview()).toEqual(first);
+	expect((await client.request(url(first, ""), { method: "DELETE" })).status).toBe(204);
+	expect(await currentPreview()).toBeNull();
+	const second = await stage();
+	now += 30 * 60000;
+	expect(await currentPreview()).toEqual(second);
+	now += 59 * 60000;
+	expect(await currentPreview()).toEqual(second);
+	now += 60 * 60000;
+	expect(await currentPreview()).toBeNull();
+});
+it("round trips preview, rows and apply replies with every warning", async () => {
+	const upright = "images/card-2.jpg";
+	const zip = await walletZip([
+		[
+			"data.json",
+			JSON.stringify([
+				{
+					firstName: name,
+					originalImageFile: path,
+					categories: "Fiction",
+					unknown: 1,
+					createdAt: "9999-12-31T23:00:00Z",
+				},
+				{ fn: name, displayImageFile: path, background: "x".repeat(4001) },
+				{ fn: name },
+				{ fn: "x".repeat(501) },
+				{ fn: name, originalImageFile: upright, cropQuad: fullFrameQuad(1.1, 1) },
+			]),
+		],
+		[path, await image().withMetadata({ orientation: 6 }).jpeg().toBuffer()],
+		[upright, await image().jpeg().toBuffer()],
+		["other", "ignore"],
+	]);
+	const file = await stage(zip, "example.zip", "?longNotes=omitBackground&allCategories=1");
+	expect(file.rows.flatMap((row) => row.warnings.map((w) => w.reason))).toEqual([
+		"wallet_date",
+		"wallet_orientation",
+		"wallet_cropped_only",
+		"wallet_long_note",
+	]);
+	expect(file.rows.map((row) => row.reason)).toEqual([
+		null,
+		null,
+		null,
+		"wallet_field_limit",
+		"wallet_corners",
+	]);
+	expect(file.summary.blocked).toBe(2);
+	expect(await currentPreview()).toEqual(file);
+	const page = await (await client.request(url(file))).json();
+	expect(walletPageSchema.parse(page)).toEqual(page);
+	for (const method of ["POST", "GET", "DELETE"]) {
+		const response = await client.request(
+			url(file, "/apply"),
+			method === "POST"
+				? {
+						method,
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ rest: "suggested", decisions: [] }),
+					}
+				: { method },
+		);
+		expect(response.status).toBe(method === "POST" ? 202 : 200);
+		const body = await response.json();
+		expect(walletStatusSchema.parse(body)).toEqual(body);
+	}
 });

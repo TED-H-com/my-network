@@ -374,6 +374,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
+| GET | `/api/import/wallet/preview` | write | 回傳目前的預覽，沒有預覽或已過期時回傳 JSON `null`。 |
 | POST | `/api/import/wallet/preview` | write | 以 multipart 表單的 `file` 欄位上傳一個副檔名為 .zip 或 .json 的檔案，暫存後回傳第一頁。 |
 | GET | `/api/import/wallet/:token/rows` | write | 傳入 `digest` 和選填的 `cursor`，每頁最多讀取 100 筆。 |
 | GET | `/api/import/wallet/:token/rows/:position/picture` | write | 傳入 `digest` 取得已移除中繼資料、最長邊不超過 480 像素的 WebP 縮圖。 |
@@ -382,8 +383,9 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | DELETE | `/api/import/wallet/:token/apply` | write | 傳入 `digest`，在處理完目前這筆後停止並回傳狀態（200，可重複呼叫）。 |
 | DELETE | `/api/import/wallet/:token` | write | 傳入 `digest` 取消預覽並移除暫存檔（204）。 |
 
+- 以 GET 讀取預覽會重新計算閒置期限，回傳原本的權杖、摘要與檔案資訊，並重新讀取第一頁，匯入中也可以使用。
 - 預覽在本機執行，不使用 AI、不對外查詢，也不變更名片或聯絡人。每一卷可單獨預覽。ZIP 以 `data.json` 為準，忽略 vCard 和縮圖。
-- 回應包含隨機產生的 `token`、檔案的 SHA-256 摘要 `digest`、`summary`、各分類的名片數 `categories`、未知欄位的出現次數 `notImported`、略過的檔案數 `ignoredCount`、最多 100 個略過的檔名 `ignored`、`rows` 和 `nextCursor`（最後一頁為 null）。後續每次請求都要在查詢參數傳入摘要。用回傳的游標讀下一頁，圖片項次從 1 開始。含預覽資料的回應都設定 `Cache-Control: no-store`。
+- 回應包含隨機產生的 `token`、檔案的 SHA-256 摘要 `digest`、`summary`、各分類的名片數 `categories`、未知欄位的出現次數 `notImported`、略過的檔案數 `ignoredCount`、最多 100 個略過的檔名 `ignored`、`rows` 和 `nextCursor`（最後一頁為 null）。每次帶有權杖的請求都要在查詢參數傳入摘要。用回傳的游標讀下一頁，圖片項次從 1 開始。含預覽資料的回應都設定 `Cache-Control: no-store`。
 - 每筆包含草稿、備註、分類名稱、建立日期、圖片有無與角點比例、候選聯絡人、檔案內可能重複的項次、超限欄位的長度、`identity` 和 `content` 摘要，以及 `status`（`new`、`alreadyHere`、`deleted`）。兩個摘要都是不加金鑰的 SHA-256，在每個安裝上相同，因此還原備份後仍認得匯入過的項目。`identity` 取自建立時間與正面圖片（缺少其中之一時以欄位代替圖片），`content` 涵蓋欄位與兩張圖片。已存在的名片以 `contentMatch` 表示內容相同（`same`）、不同（`different`）或未儲存來源摘要而無法判斷（`unknown`）。`contactOnly` 只能匯入為聯絡人或略過。摘要列出未匯入的郵件草稿數及曾增強的圖片數，不套用原應用程式的增強濾鏡。
 - POST 預設不填收到日期、不加標籤。查詢參數設 `useCreationDate=1` 可用安裝環境時區換算的建立日期。可重複傳入 `category` 選取分類名稱，或設 `allCategories=1` 將所有分類列為自訂標籤建議。若 `requiresNoteChoice` 為真，請指定 `longNotes=omitBackground` 省略背景資料，或以 `longNotes=skip` 略過，再次預覽。僅影響備註超限的項目，沒有預設選項，也不會截斷內容。
 - POST 和每次讀取資料列的 GET 都會回傳最新的全檔 `summary`。伺服器在同一份唯讀快照中，為當頁比對使用中的聯絡人，查詢目前的姓名、主要身分與比對原因，並為全檔查詢拍攝識別碼、名片 ID 和建立紀錄。檔案內可能重複的資料可在其他頁。永久刪除後，聯絡人不再出現在後續比對結果中，保留拍攝識別碼的名片標示為 `deleted`，`cardId` 和 `contentMatch` 都是 null。暫存不保留資料庫比對結果。縮圖一律取自上傳檔案。

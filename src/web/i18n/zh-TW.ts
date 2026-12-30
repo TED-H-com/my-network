@@ -5,6 +5,7 @@ import { cardsZh } from "./areas/cards.ts";
 import { errorsZh } from "./areas/errors.ts";
 import { overviewZh } from "./areas/overview.ts";
 import { peopleZh } from "./areas/people.ts";
+import { walletZh } from "./areas/wallet.ts";
 import type { WidenStrings } from "./types.ts";
 
 export const zhTW = {
@@ -98,6 +99,7 @@ export const zhTW = {
 		relationship: "關係",
 		custom: "自訂",
 	},
+	wallet: walletZh,
 	admin: adminZh,
 	auth: authZh,
 	cards: cardsZh,
