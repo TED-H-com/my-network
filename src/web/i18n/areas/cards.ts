@@ -202,6 +202,12 @@ export const cardsZh = {
 	invalidDraft: "請檢查草稿欄位 {field} 的長度或項目數量。整份草稿上限為 4 MiB。",
 	importWarning:
 		"這張名片的照片和 QR 碼資料會傳送至 {provider} 辨識，可能產生費用。草稿會保留。之後若修改照片，系統可能會再次傳送名片辨識。辨識完成後，選擇「改用 AI 辨識結果」即可將結果套用到草稿。",
+	fillEmpty: "AI 讀到的內容可補上空白欄位",
+	fillSelected: "補上勾選的欄位",
+	filled: "已補上 {count} 個欄位。請儲存草稿以保留變更。",
+	fillInvalid: "無法補上這些欄位。請檢查草稿內容或減少勾選的欄位。",
+	dismissReading: "暫時隱藏建議",
+	dismissedReading: "已隱藏建議。重新開啟名片即可再查看。",
 	useReading: "改用 AI 辨識結果",
 	useReadingHint:
 		"已儲存的 AI 辨識結果將取代目前的草稿，包括尚未儲存的修改。這次操作不會傳送資料，也不會產生費用。選擇「還原為匯入的欄位資料」即可復原匯入時提供的內容。",
@@ -441,6 +447,12 @@ export const cardsEn = {
 		"Check the length or number of items in {field}. The whole draft must fit in 4 MiB.",
 	importWarning:
 		"The card pictures and QR details will be sent to {provider}. This may incur a charge. Your draft will stay as it is. Future picture edits may send the card again. When the reading is ready, choose “Use the AI reading” to switch to it.",
+	fillEmpty: "The AI reading can fill empty fields",
+	fillSelected: "Fill selected fields",
+	filled: "Fields filled · {count}. Save the draft to keep your changes.",
+	fillInvalid: "Could not fill these fields. Check the draft or select fewer fields.",
+	dismissReading: "Hide suggestions for now",
+	dismissedReading: "Suggestions hidden. Reopen the card to see them again.",
 	useReading: "Use the AI reading",
 	useReadingHint:
 		"The stored AI reading will replace your current draft, including unsaved edits. Nothing will be sent or charged. Choose “Reset to imported fields” to bring back the supplied fields.",
