@@ -392,6 +392,9 @@ Before extracting any files, the web app and CLI check the combined size of all 
 The uncompressed total must stay within both limits, four times the restore upload limit
 (16 GiB by default) and 100 times the combined compressed size. A ZIP can have up to 2 million entries,
 a 144 MiB manifest, 64 MiB per record line and 256 MiB per image.
+Before streaming a ZIP, the web app and CLI check size and entry limits using recorded picture
+sizes and the largest possible manifest. Pictures stay uncompressed. Text is compressed only if
+the running ratio stays at or below 99 to 1. The web upload limit still applies on restore.
 
 The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
 temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.

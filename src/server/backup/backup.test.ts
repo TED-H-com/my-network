@@ -472,7 +472,7 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	for await (const entry of check.eachEntry()) {
 		last = entry.fileName;
 		expect(entry.fileName).not.toBe("data/google_import.ndjson");
-		if (entry.fileName.startsWith("blobs/")) expect(entry.compressionMethod).toBe(0);
+		expect(entry.compressionMethod).toBe(entry.fileName.startsWith("blobs/") ? 0 : 8);
 		if (entry.fileName === "data/face.ndjson") {
 			const bytes = await buffer(await check.openReadStreamPromise(entry));
 			expect(bytes.at(-1)).toBe(10);
@@ -800,6 +800,65 @@ it("pages through a repeated first key in a composite primary key", async () => 
 	expect(report.rows.person_tag).toBe(tags.length);
 });
 
+it.each(["person", "organization", "change_log"] as const)(
+	"restores 2,000 repetitive %s records without pictures",
+	async (table) => {
+		const rows = sql`with recursive seq(i) as (select 1 union all select i+1 from seq where i<2000)`;
+		const note = "Follow up. ".repeat(350);
+		const id = sql`cast(i as text)`;
+		const { db } = source.ctx;
+		if (table === "change_log") {
+			await db
+				.insertInto(table)
+				.columns([
+					"id",
+					"group_id",
+					"entity_type",
+					"entity_id",
+					"action",
+					"after_json",
+					"actor",
+					"created_at",
+				])
+				.expression(
+					sql`${rows} select ${id},'batch','person',${id},'update',${JSON.stringify({ note })},'owner',${at} from seq`,
+				)
+				.execute();
+		} else {
+			await db
+				.insertInto(table)
+				.columns(["id", "note", "created_at", "updated_at"])
+				.expression(sql`${rows} select ${id},${note},${at},${at} from seq`)
+				.execute();
+		}
+		// This later table is also over 100:1 alone. Storing the earlier
+		// table leaves enough room to compress it in the aggregate.
+		await db
+			.insertInto("setting")
+			.values(setting("later", "x".repeat(512 * 1024)))
+			.execute();
+		const manifest = await save();
+		expect(manifest.blobs.count).toBe(0);
+		const archive = await openVerifiedBackup(path);
+		try {
+			expect(archive.tables.get(table)?.deflated).toBe(false);
+			expect(archive.tables.get("setting")?.deflated).toBe(true);
+			const report = await restoreBackup(target.ctx, archive, options);
+			expect(report.rows[table]).toBe(2000);
+		} finally {
+			archive.zip.close();
+		}
+		const record = await target.ctx.db
+			.selectFrom(table)
+			.selectAll()
+			.where("id", "=", "2000")
+			.executeTakeFirstOrThrow();
+		expect(record).toMatchObject(
+			table === "change_log" ? { after_json: JSON.stringify({ note }) } : { note },
+		);
+	},
+);
+
 it("backs up and restores 5,000 people", async () => {
 	const db = source.ctx.db;
 	await applyPersonEdit(db, at, null, person({ local: "測試", latin: "Example" }), edit);
@@ -901,7 +960,7 @@ it("backs up private in-memory SQLite through its original connection", async ()
 		await migrateToLatest(memory);
 		await memory.db.insertInto("setting").values(setting("memory", "kept")).execute();
 		const manifest = await writeBackup(
-			{ ...memory, blobs: source.ctx.blobs },
+			{ ...memory, blobs: source.ctx.blobs, config: source.config },
 			createWriteStream(path),
 			{
 				...options,

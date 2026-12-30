@@ -73,7 +73,7 @@ export async function* chunks(
 		throw new ZipError("ZIP checksum or size mismatch", "checksum");
 }
 
-const MAX_COMPRESSION_RATIO = 100;
+export const MAX_COMPRESSION_RATIO = 100;
 
 export function restoreExpansionLimit(maxRestoreBytes: number) {
 	return Math.min(Number.MAX_SAFE_INTEGER, 4 * maxRestoreBytes);

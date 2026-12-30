@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
+import { createDeflateRaw } from "node:zlib";
 import type { ExpressionBuilder } from "kysely";
 import { ZipFile } from "yazl";
 import { AppError } from "../../shared/errors.ts";
@@ -23,6 +24,7 @@ import {
 	type WriteOptions,
 } from "./format.ts";
 import { BACKUP_COLUMNS, BACKUP_TABLES, type Table } from "./tables.ts";
+import { checkExpandedSize, MAX_COMPRESSION_RATIO } from "./zip.ts";
 
 export async function* tablePages(
 	tx: Tx,
@@ -61,11 +63,16 @@ export async function* tablePages(
 	}
 }
 
+interface Pictures {
+	keys: Set<string>;
+	bytes: number;
+}
+
 async function* encodeTable(
 	tx: Tx,
 	table: Table,
 	info: BackupManifest["tables"][number],
-	pending: Set<string> | undefined,
+	pictures: Pictures | undefined,
 	signal: AbortSignal,
 ) {
 	const hash = createHash("sha256");
@@ -85,7 +92,14 @@ async function* encodeTable(
 			}
 			if (table.name === "blob" && typeof row.sha256 === "string") {
 				assertSha256(row.sha256);
-				pending?.add(row.sha256);
+				if (pictures) {
+					const size = Number(row.size);
+					pictures.keys.add(row.sha256);
+					checkBlobSize(size);
+					checkEntryCount(pictures.keys.size);
+					// A damaged row must never subtract from the other pictures.
+					pictures.bytes += Math.max(0, size);
+				}
 			}
 			const line = Buffer.from(`${JSON.stringify(record)}\n`);
 			if (line.length - 1 > MAX_LINE)
@@ -98,26 +112,43 @@ async function* encodeTable(
 	info.sha256 = hash.digest("hex");
 }
 
-// yazl keeps entry descriptors until the central directory is written. Feed each
-// through a bounded stream so the descriptors never retain the image buffers.
-async function addEntry(
-	zip: ZipFile,
-	name: string,
-	data: AsyncIterable<Buffer> | Buffer,
-	signal: AbortSignal,
-) {
-	signal.throwIfAborted();
-	const input = new PassThrough();
-	// Two large, repetitive drafts can push even our own ZIP past the reader's
-	// aggregate compression-ratio limit. Keep the card rows stored like the photos.
-	zip.addReadStream(input, name, {
-		compress: !name.startsWith("blobs/") && name !== "data/card.ndjson",
-	});
-	// A small entry can finish writing before yazl starts reading it.
-	await Promise.all([
-		finished(input, { signal, cleanup: true }),
-		pipeline(Buffer.isBuffer(data) ? [data] : data, input, { signal }),
-	]);
+// Measure raw DEFLATE on the same immutable bytes, with the same level and no
+// intermediate flushes as yazl. Count the output without buffering a table.
+const DEFLATE_LEVEL = 6;
+async function deflatedSize(data: AsyncIterable<Buffer> | Buffer, signal: AbortSignal) {
+	let size = 0;
+	await pipeline(
+		Buffer.isBuffer(data) ? [data] : data,
+		createDeflateRaw({ level: DEFLATE_LEVEL }),
+		async (chunks) => {
+			for await (const chunk of chunks) size += chunk.length;
+		},
+		{ signal },
+	);
+	return size;
+}
+
+export function fitsCompressionLimit(expanded: number, compressed: number) {
+	return expanded <= (MAX_COMPRESSION_RATIO - 1) * compressed;
+}
+
+function checkBlobSize(size: number) {
+	if (size > MAX_BLOB) throw new AppError("payload_too_large", "Backup blob exceeds 256 MiB");
+}
+
+export function checkEntryCount(pictureCount: number) {
+	if (pictureCount + BACKUP_TABLES.length + 1 > MAX_ENTRIES)
+		throw new AppError("payload_too_large", `Backup exceeds ${MAX_ENTRIES} ZIP entries`);
+}
+
+// The empty array already includes its brackets. Each validated key adds
+// 64 ASCII digits, two quotes and (except for the first key) one comma.
+// Even the first key removed saves more than both numeric fields can grow.
+export function manifestSizeBound(emptyBytes: number, pictures: number) {
+	const size = emptyBytes + Math.max(0, 67 * pictures - 1);
+	if (size > MAX_MANIFEST)
+		throw new AppError("payload_too_large", "Backup manifest exceeds 144 MiB");
+	return size;
 }
 
 async function populate(
@@ -126,6 +157,35 @@ async function populate(
 	options: WriteOptions,
 	signal: AbortSignal,
 ) {
+	const { maxRestoreBytes } = source.config;
+	let expanded = 0;
+	let compressed = 0;
+	async function addEntry(name: string, size: number, read: () => AsyncIterable<Buffer> | Buffer) {
+		signal.throwIfAborted();
+		expanded += size;
+		checkExpandedSize(expanded, maxRestoreBytes);
+		// At every prefix we can afford either the measured DEFLATE size or STORE.
+		// STORE adds the same number of bytes to both totals, preserving the bound.
+		let compressionLevel = 0;
+		let storedSize = size;
+		if (!name.startsWith("blobs/")) {
+			const candidate = await deflatedSize(read(), signal);
+			if (fitsCompressionLimit(expanded, compressed + candidate)) {
+				compressionLevel = DEFLATE_LEVEL;
+				storedSize = candidate;
+			}
+		}
+		compressed += storedSize;
+		// yazl retains descriptors until the central directory. Keep image buffers out of them.
+		const input = new PassThrough();
+		zip.addReadStream(input, name, { size, compressionLevel });
+		const data = read();
+		await Promise.all([
+			finished(input, { signal, cleanup: true }),
+			pipeline(Buffer.isBuffer(data) ? [data] : data, input, { signal }),
+		]);
+	}
+
 	const manifest: BackupManifest = {
 		format: "my-network-backup",
 		version: 1,
@@ -136,39 +196,49 @@ async function populate(
 		blobs: { count: 0, bytes: 0 },
 		missingBlobs: [],
 	};
-	const pending = options.includeBlobs === false ? undefined : new Set<string>();
+	const pictures =
+		options.includeBlobs === false ? undefined : { keys: new Set<string>(), bytes: 0 };
 	// Only the local table file can apply backpressure while the snapshot is open.
 	// Keep byte ranges so even a very large table need not fit in memory.
 	const dir = await mkdtemp(join(tmpdir(), "my-network-backup-"));
 	try {
 		const path = join(dir, "tables.ndjson");
 		const ranges: { name: string; start: number; end: number }[] = [];
+		let tableBytes = 0;
 		async function* snapshot(tx: Tx) {
-			let end = 0;
 			for (const table of BACKUP_TABLES) {
-				const start = end;
+				const start = tableBytes;
 				const info = { name: table.name, rows: 0, sha256: "" };
-				for await (const line of encodeTable(tx, table, info, pending, signal)) {
-					end += line.length;
+				for await (const line of encodeTable(tx, table, info, pictures, signal)) {
+					tableBytes += line.length;
+					checkExpandedSize(tableBytes, maxRestoreBytes);
 					yield line;
 				}
-				ranges.push({ name: table.name, start, end });
+				ranges.push({ name: table.name, start, end: tableBytes });
 				manifest.tables.push(info);
 			}
 		}
 		await source.withSnapshot((tx) =>
 			pipeline(snapshot(tx), createWriteStream(path, { flags: "wx", mode: 0o600 }), { signal }),
 		);
+		// Reserve every referenced file AND every missing key before yazl can
+		// send a header. addEntry still checks actual lengths during streaming.
+		const manifestBytes = manifestSizeBound(
+			Buffer.byteLength(JSON.stringify(manifest)),
+			pictures?.keys.size ?? 0,
+		);
+		checkExpandedSize(tableBytes + (pictures?.bytes ?? 0) + manifestBytes, maxRestoreBytes);
 		for (const { name, start, end } of ranges) {
 			signal.throwIfAborted();
-			const data =
-				end === start ? Buffer.alloc(0) : createReadStream(path, { start, end: end - 1, signal });
-			await addEntry(zip, `data/${name}.ndjson`, data, signal);
+			await addEntry(`data/${name}.ndjson`, end - start, () =>
+				end === start ? Buffer.alloc(0) : createReadStream(path, { start, end: end - 1, signal }),
+			);
 		}
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
-	if (pending) {
+	if (pictures) {
+		const pending = pictures.keys;
 		// Exactly the images the backed-up records refer to, in a stable order. Files in the store
 		// that no record mentions are left out.
 		for (const key of [...pending].sort()) {
@@ -180,14 +250,9 @@ async function populate(
 				if (error instanceof AppError && error.code === "not_found") continue;
 				throw error;
 			}
-			if (
-				bytes.length > MAX_BLOB ||
-				manifest.blobs.count + BACKUP_TABLES.length + 2 > MAX_ENTRIES
-			) {
-				throw new AppError("payload_too_large", "Backup exceeds ZIP entry limits");
-			}
+			checkBlobSize(bytes.length);
 			if (sha256Hex(bytes) !== key) throw new AppError("internal", `Corrupt source blob ${key}`);
-			await addEntry(zip, `blobs/${key}`, bytes, signal);
+			await addEntry(`blobs/${key}`, bytes.length, () => bytes);
 			pending.delete(key);
 			manifest.blobs.count++;
 			manifest.blobs.bytes += bytes.length;
@@ -195,9 +260,7 @@ async function populate(
 		manifest.missingBlobs = [...pending];
 	}
 	const json = Buffer.from(JSON.stringify(parseManifest(manifest)));
-	if (json.length > MAX_MANIFEST)
-		throw new AppError("payload_too_large", "Backup manifest too large");
-	await addEntry(zip, "manifest.json", json, signal);
+	await addEntry("manifest.json", json.length, () => json);
 	zip.end();
 	return manifest;
 }

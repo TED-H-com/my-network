@@ -389,6 +389,14 @@ it("checks the configured expansion limit before the CLI restore prompt", async 
 		expect(result.stderr).toContain("uncompressed backup size exceeds 4194304 bytes");
 		expect(result.stderr).toContain("解壓縮");
 		expect(result.stdout).not.toContain("Backup from");
+		const options = { env: { ...storageEnv(), MYNETWORK_MAX_RESTORE_MB: "1" } };
+		const before = await readFile(file);
+		for (const path of [file, "-"]) {
+			const refused = await cli(["backup", "--out", path, "--force"], options, 1);
+			expect(refused.stderr).toContain("uncompressed backup size exceeds 4194304 bytes");
+			expect(refused.stdout).toBe("");
+		}
+		expect((await readFile(file)).equals(before)).toBe(true);
 	} finally {
 		await runtime.dispose();
 	}
