@@ -29,6 +29,9 @@
 - 通過格式驗證後，若聯絡人的 `tagIds`、`organizationId` 或名片的 `personId` 無效，會回傳空白頁面。匯出會略過格式錯誤的 ID，列印掃描名片時，ID 格式錯誤或找不到名片則回傳 404。
 - 合併或復原身分時身分 ID 已失效、非空白的 `mergeId` 無效（`stale_merge`）、`base.introducerPersonId` 無效或要移除的人臉已不在未比對清單中，都會回傳 409。新填的介紹人 ID 無效則回傳 400。
 - 聯絡人、組織、名片及待確認清單可帶 `limit?`（1–200，預設 50）和 `cursor?`。下一頁傳入 `nextCursor`，直到回傳 null。聯絡人與組織用 1–9 位十進位數字表示偏移量，名片與待確認清單用 UUIDv7。
+- `GET /api/people` 和 `GET /api/organizations` 使用 `sort=name` 時，每筆資料都有 `group`。以偏好文字的完整姓名或名稱的第一個字分組，缺少該文字時改用另一種。先依筆畫數由少到多排列，例如 `{"kind":"strokes","count":4}`，再依字母 A 到 Z 排列，例如 `{"kind":"letter","letter":"A"}`，最後是 `{"kind":"other"}`。組內依偏好文字的排序規則排列，同序時依 ID 排列。
+- 依姓名或名稱排序時，每頁的 `groups` 都按上述順序列出篩選後全部符合的組別。例如 `{"key":"s4","group":{"kind":"strokes","count":4},"count":12}` 表示四畫這組有 12 筆。組別鍵為 `s` 加筆畫數、大寫字母或 `other`。其他排序不回傳這兩個欄位。
+- 傳入 `from=s4`（或其他回傳的鍵）可從該組第一筆開始。下一頁把 `nextCursor` 的偏移量傳給 `cursor`，若再次傳入 `from`，以 `cursor` 為準。鍵格式錯誤、篩選結果沒有該組或在其他排序使用 `from`，都會回傳 400 `bad_request`。
 
 **回應**
 
@@ -132,7 +135,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 - `GET /api/people` 的篩選條件皆可省略。可用 `q`（最多 200 個字元，取前 12 個不重複的詞）、`organizationId`、以逗號分隔的 `tagIds`（須全部符合，最多 50 個）或 `orgKinds`（最多 8 種[類型](../src/shared/vocab.ts)）。
 - `any` 須符合每一組關鍵字，以逗號分隔各組（最多 8 組）。組內任一詞符合即可，請用垂直線（`%7C`）分隔，每組最多 8 個詞，每詞最多 80 個字元。
-- `status`（active、archived）、`self`（exclude、include、only）、`followup`（any、due、scheduled）、`face`（any、with、without）及 `sort`（name、recent、last_contacted、followup）都預設為第一項。
+- `status`（active、archived）、`self`（exclude、include、only）、`followup`（any、due、scheduled）、`face`（any、with、without）及 `sort`（name、recent、added、last_contacted、followup）都預設為第一項。`added` 依建立時間由新到舊排列，同時建立時依姓名、ID 排列。`recent` 使用最後更新時間。
 - 日期格式為 `YYYY-MM-DD`。已確認名片的收件日期（`receivedFrom` 到 `receivedTo`）和最後聯絡日期（`contactedFrom` 到 `contactedTo`）都包含起訖日。`notContactedSince` 會找出沒有聯絡日期或最後聯絡日期早於指定日期的聯絡人。
 - 只有擁有者的 `GET /api/people/:id` 回應可能含 `introducerCounts` 和 `googleStoppedResourceName`。`GET /api/self` 的 `person` 是使用中的個人檔案，沒有時回傳 `{"person":null}`。
 - POST（201）和 PUT 都傳 `{edit, baseUpdatedAt}`，只有 POST 會使用 `clientKey?`。兩者都回傳聯絡人詳情。PUT 須送出[完整編輯內容](../src/shared/edit.ts)，未列出的資料列會被移除。

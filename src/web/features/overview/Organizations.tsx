@@ -23,6 +23,7 @@ import {
 	TextArea,
 	TextField,
 } from "../../ui/index.ts";
+import { NameGroups, useGroupJump } from "../NameGroups.tsx";
 import { orgForm, validName } from "./logic.ts";
 import { More, Problem, Status, useOnline } from "./Shared.tsx";
 
@@ -132,12 +133,14 @@ export function OrgResults({
 	pick?: (item: OrganizationSummary) => void;
 }) {
 	const t = useT();
-	const query = useOrganizations(filters);
+	const jump = useGroupJump();
+	const query = useOrganizations({ ...filters, from: jump.from });
 	const items = query.data?.pages
 		.flatMap((page) => page.items)
 		.filter((item) => item.id !== exclude);
 	return (
 		<div className="min-w-0">
+			{jump.restart}
 			<Status query={query} />
 			{items && (
 				<>
@@ -148,22 +151,32 @@ export function OrgResults({
 					{items.length === 0 ? (
 						<EmptyState titleAs="h3" icon={Building2} title={t("overview.noOrg")} />
 					) : (
-						<Card padding="none" className="divide-y divide-hairline">
-							{items.map((item) => (
-								<ListRow
-									key={item.id}
-									href={pick ? undefined : `/organizations/${item.id}`}
-									onClick={pick ? () => pick(item) : undefined}
-									title={
-										<BilingualText value={item.name} className="whitespace-normal wrap-anywhere" />
-									}
-									subtitle={<Badge>{t(`overview.org.${item.kind}`)}</Badge>}
-									trailing={t(item.personCount === 1 ? "overview.onePerson" : "overview.count", {
-										count: item.personCount,
-									})}
-								/>
-							))}
-						</Card>
+						<NameGroups groups={query.data?.pages[0]?.groups} jump={jump} items={items} level="h3">
+							{(members) => (
+								<Card padding="none" className="divide-y divide-hairline">
+									{members.map((item) => (
+										<ListRow
+											key={item.id}
+											href={pick ? undefined : `/organizations/${item.id}`}
+											onClick={pick ? () => pick(item) : undefined}
+											title={
+												<BilingualText
+													value={item.name}
+													className="whitespace-normal wrap-anywhere"
+												/>
+											}
+											subtitle={<Badge>{t(`overview.org.${item.kind}`)}</Badge>}
+											trailing={t(
+												item.personCount === 1 ? "overview.onePerson" : "overview.count",
+												{
+													count: item.personCount,
+												},
+											)}
+										/>
+									))}
+								</Card>
+							)}
+						</NameGroups>
 					)}
 					<More query={query} />
 				</>
@@ -209,7 +222,7 @@ export default function Organizations() {
 					</Button>
 				)}
 			</div>
-			<OrgResults filters={{ q, kind, sort }} />
+			<OrgResults key={JSON.stringify([q, kind, sort])} filters={{ q, kind, sort }} />
 		</div>
 	);
 }

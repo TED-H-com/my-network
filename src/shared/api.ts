@@ -387,7 +387,36 @@ const keywordGroups = z.preprocess(
 );
 const dateParam = z.string().refine(isIsoDate, "must be a date written as YYYY-MM-DD").optional();
 
-export const PEOPLE_SORTS = ["name", "recent", "last_contacted", "followup"] as const;
+const nameGroupSchema = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("strokes"), count: z.number().int().positive() }),
+	z.object({ kind: z.literal("letter"), letter: z.string().regex(/^[A-Z]$/) }),
+	z.object({ kind: z.literal("other") }),
+]);
+export type NameGroup = z.infer<typeof nameGroupSchema>;
+
+export function nameGroupKey(group: NameGroup): string {
+	switch (group.kind) {
+		case "strokes":
+			return `s${group.count}`;
+		case "letter":
+			return group.letter;
+		case "other":
+			return "other";
+	}
+}
+
+const groupKeySchema = z.string().regex(/^(?:s[1-9]\d?|[A-Z]|other)$/);
+const groupsSchema = z
+	.array(
+		z.object({
+			key: groupKeySchema,
+			group: nameGroupSchema,
+			count: z.number().int().positive(),
+		}),
+	)
+	.optional();
+
+export const PEOPLE_SORTS = ["name", "recent", "added", "last_contacted", "followup"] as const;
 
 export const peopleQuerySchema = z.object({
 	/** Keywords. Every word must appear somewhere in what is stored about the person. */
@@ -418,6 +447,7 @@ export const peopleQuerySchema = z.object({
 	notContactedSince: dateParam,
 	sort: z.enum(PEOPLE_SORTS).default("name"),
 	limit: z.coerce.number().int().min(1).max(200).default(50),
+	from: groupKeySchema.optional(),
 	cursor: z
 		.string()
 		.regex(/^\d{1,9}$/)
@@ -463,12 +493,14 @@ export function peopleQueryParams(query: Partial<PeopleQuery>): URLSearchParams 
 	set("notContactedSince", query.notContactedSince);
 	set("sort", query.sort, "name");
 	set("limit", query.limit === undefined ? undefined : String(query.limit), "50");
+	set("from", query.from);
 	set("cursor", query.cursor);
 	return params;
 }
 
 export const personListSchema = z.object({
-	items: z.array(personSummarySchema),
+	groups: groupsSchema,
+	items: z.array(personSummarySchema.extend({ group: nameGroupSchema.optional() })),
 	nextCursor: z.string().nullable(),
 	/** How many people match in all, not only on this page. */
 	total: z.number().int(),
@@ -500,6 +532,7 @@ export const organizationsQuerySchema = z.object({
 	kind: z.enum(ORG_KINDS).optional(),
 	sort: z.enum(["people", "name", "recent"]).default("people"),
 	limit: z.coerce.number().int().min(1).max(200).default(50),
+	from: groupKeySchema.optional(),
 	cursor: z
 		.string()
 		.regex(/^\d{1,9}$/)
@@ -508,7 +541,8 @@ export const organizationsQuerySchema = z.object({
 export type OrganizationsQuery = z.infer<typeof organizationsQuerySchema>;
 
 export const organizationListSchema = z.object({
-	items: z.array(organizationSummarySchema),
+	groups: groupsSchema,
+	items: z.array(organizationSummarySchema.extend({ group: nameGroupSchema.optional() })),
 	nextCursor: z.string().nullable(),
 	total: z.number().int(),
 });
@@ -1151,7 +1185,7 @@ const outputFlag = z.enum(["0", "1"]);
 const exportScript = z.enum(["local", "latin"]).optional();
 
 /** Selection covers the whole list, regardless of the current page. */
-export const exportQuerySchema = peopleQuerySchema.extend({
+export const exportQuerySchema = peopleQuerySchema.omit({ from: true }).extend({
 	ids: outputIds(5000).optional(),
 });
 export type ExportQuery = z.infer<typeof exportQuerySchema>;

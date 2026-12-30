@@ -25,6 +25,7 @@ import { withSqliteWriter } from "../../../test/helpers/sqlite.ts";
 import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
+import { peopleQuerySchema } from "../../shared/api.ts";
 import { googleBusyMessage } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
@@ -36,7 +37,7 @@ import { createCard } from "../domain/cards.ts";
 import { confirmCard } from "../domain/confirm.ts";
 import { deletePerson } from "../domain/lifecycle.ts";
 import { mergePeople } from "../domain/merge.ts";
-import { getPerson, markContacted, savePerson } from "../domain/people.ts";
+import { getPerson, listPeople, markContacted, savePerson } from "../domain/people.ts";
 import * as reads from "../domain/people-read.ts";
 import { openReviewItem } from "../domain/review.ts";
 import { writeSetting } from "../domain/settings.ts";
@@ -485,6 +486,19 @@ describe("address book MCP tools", () => {
 			}),
 		).toMatchObject({ keptId, mergedId });
 		expect((await getPerson(ctx.db, personId)).identities).toEqual(wang.identities);
+	});
+
+	it("starts each search at the first contact even when its filters name a group to start from", async () => {
+		const client = await connect();
+		const other = await savePerson(ctx, null, { edit: ouyang(), baseUpdatedAt: null }, "owner");
+		// The web list can start at a name group; the tool pages with its own cursor instead.
+		const from = peopleQuerySchema.parse({ from: "s15" });
+		expect((await listPeople(ctx, from)).items.map((item) => item.id)).toEqual([other.id]);
+		expect(await read(client, "search_contacts", { filters: { from: "s15" } })).toMatchObject({
+			items: [{ id: wang.id }, { id: other.id }],
+			nextCursor: null,
+			total: 2,
+		});
 	});
 
 	it("searches by keyword, tag and organisation ids, sort and due date, and pages the results", async () => {

@@ -154,6 +154,7 @@ describe("the contact list and keyword search", () => {
 			id,
 			name_latin,
 			name_local: "",
+			created_at: new Date(2026, 1, day).toISOString(),
 			updated_at: new Date(2026, 1, day).toISOString(),
 			last_contacted_date: null,
 			next_followup_date: null,
@@ -334,7 +335,7 @@ describe("the contact list and keyword search", () => {
 		for (const name of ["陳志明", "丁一", "王大明", "林小美"]) await add(person({ local: name }));
 		await add(person({ latin: "Zoe Chen" }));
 		await add(person({ latin: "adam Lee" }));
-		// 丁 (2 strokes) < 王 (4) < 林 (8) < 陳 (11). People with only a Latin name are filed under
+		// 丁 (2 strokes) < 王 (4) < 林 (8) < 陳 (10). People with only a Latin name are filed under
 		// it, after the Chinese names, without regard to capital letters.
 		expect(await names({ sort: "name" })).toEqual([
 			"丁一",

@@ -9,6 +9,7 @@ import type { OrganizationTable, Queryable } from "../db/schema.ts";
 import { containsPattern, groupBy, inChunks, likeEscaped, readTransaction } from "../db/util.ts";
 import { currentMerge, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
+import { groupedNames, listPage, nameOrder } from "./name-groups.ts";
 import { loadPersonSummaries, refreshPeople, toTitle } from "./people-read.ts";
 
 export interface ChangeContext {
@@ -255,35 +256,28 @@ export async function listOrganizations(
 		rows.map((row) => row.id),
 	);
 
-	const collator = new Intl.Collator(prefer === "local" ? "zh-TW" : "en", {
-		numeric: true,
-		sensitivity: "base",
-	});
-	const filing = (row: OrganizationTable) => {
-		const first = prefer === "local" ? row.name_local : row.name_latin;
-		return first !== "" ? first : prefer === "local" ? row.name_latin : row.name_local;
-	};
-	const byName = (a: OrganizationTable, b: OrganizationTable) =>
-		collator.compare(filing(a), filing(b)) || (a.id < b.id ? -1 : 1);
-	const sorted = [...rows].sort((a, b) => {
-		if (query.sort === "people") {
-			return (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0) || byName(a, b);
-		}
-		if (query.sort === "recent") {
-			return (
-				(a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) || byName(a, b)
-			);
-		}
-		return byName(a, b);
-	});
-
-	const offset = query.cursor === undefined ? 0 : Number(query.cursor);
-	const page = sorted.slice(offset, offset + query.limit);
-	const next = offset + page.length;
+	const byName = nameOrder(prefer);
+	const sorted =
+		query.sort === "name"
+			? groupedNames(rows, prefer)
+			: rows.sort((a, b) => {
+					const order =
+						query.sort === "people"
+							? (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0)
+							: a.updated_at < b.updated_at
+								? 1
+								: a.updated_at > b.updated_at
+									? -1
+									: 0;
+					return order || byName(a, b);
+				});
+	const page = listPage<OrganizationTable>(sorted, query);
 	return {
-		items: page.map((row) => toSummary(row, counts.get(row.id) ?? 0)),
-		nextCursor: next < sorted.length ? String(next) : null,
-		total: sorted.length,
+		...page,
+		items: page.items.map((row) => ({
+			...toSummary(row, counts.get(row.id) ?? 0),
+			group: row.group,
+		})),
 	};
 }
 

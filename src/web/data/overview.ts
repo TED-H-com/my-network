@@ -47,7 +47,7 @@ const duplicateScan = "/api/people/duplicates/scan";
 const tags = "/api/tags";
 const post = { method: "POST" };
 const remove = { method: "DELETE" };
-type OrgFilters = Partial<Pick<OrganizationsQuery, "q" | "sort" | "kind">>;
+type OrgFilters = Partial<Pick<OrganizationsQuery, "q" | "sort" | "kind" | "from">>;
 
 export const overviewApi = {
 	dashboard: () => request("/api/dashboard", dashboardSchema),

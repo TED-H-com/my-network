@@ -174,6 +174,10 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   **Card is older** or **Keep all**. Detaching a card returns it to drafts and can remove a contact created solely from it.
 - **People and roles.** In **Contacts**, change the sort order, filter archived contacts or your own profile
   and select up to 5,000 people for export. You can also merge contacts manually, archive them or restore them.
+  Sort Contacts or Organizations by name and use **Jump to** to reach a group. The first character of the full name
+  as written determines the group, in order of stroke count, A–Z, then **Other**. No surname is inferred.
+  Stroke counts come from the Unicode Unihan database and may differ from Taiwan’s standard forms for a few characters.
+  In Contacts, **Recently added** puts the newest contacts first, even after you edit older ones.
   Enter a reading and nickname, choose a primary role and record current and former roles with dates.
   Each person can have 100 roles with up to 50 current and past titles each. Choose from 15 contact types
   and mark details as primary or retired. Each person and each role can hold 100 details independently.
