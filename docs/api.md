@@ -580,6 +580,9 @@ and copy its values for any fields you did not edit.
 |---|---|---|---|
 | GET | `/api/settings` | read | Get preferences, LINE and AI configuration, model choices and face recognition settings and status. |
 | GET | `/api/settings/storage` | read | Check database and file locations, usage, free space and the upload limit. |
+| GET | `/api/settings/followup-signatures` | read | Return `{ signatures: string[] }` with up to five distinct signatures, newest first. Native backups include this list. |
+| POST | `/api/settings/followup-signatures` | owner | Send `{ "text": "…" }`. Trims whitespace, moves a repeat to the front, drops the oldest beyond five and returns the updated list. Empty text or more than 1,000 UTF-16 code units after trimming returns 400 `bad_request`. |
+| DELETE | `/api/settings/followup-signatures` | owner | Clear all saved signatures and return `{ "signatures": [] }`. |
 | PUT | `/api/settings/preferences` | owner | Set the export and calendar language, default phone region and local number display. |
 | GET | `/api/settings/ai/usage` | read | Get monthly usage by purpose and model, limits and recent totals. |
 | PUT | `/api/settings/ai/limits` | owner | Set monthly call and token limits and the warning threshold. |

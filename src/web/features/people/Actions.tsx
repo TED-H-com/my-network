@@ -23,6 +23,7 @@ import {
 } from "../../ui/index.ts";
 import { StoppedGoogleContact } from "../admin/SendAgain.tsx";
 import { Followup } from "./Editor.tsx";
+import { FollowupLetter } from "./FollowupLetter.tsx";
 import { PersonMergePreview } from "./MergeRole.tsx";
 import {
 	FileLink,
@@ -221,7 +222,7 @@ export function Actions({ person }: { person: PersonDetail }) {
 	const online = useOnline();
 	const toast = useToast();
 	const [, go] = useLocation();
-	const [dialog, show] = useState<"merge" | "follow" | "delete" | null>(null);
+	const [dialog, show] = useState<"merge" | "follow" | "letter" | "delete" | null>(null);
 	const [cards, setCards] = useState(false);
 	const close = () => show(null);
 	const action = useChange(
@@ -269,7 +270,7 @@ export function Actions({ person }: { person: PersonDetail }) {
 					{t("people.setReminder")}
 				</Button>
 				<Menu
-					className="max-sm:[&>button]:w-full sm:ml-auto"
+					className="max-sm:[&>button]:w-full sm:ml-auto [&>[role=menu]]:w-64"
 					label={t("people.other")}
 					items={[
 						{
@@ -290,6 +291,15 @@ export function Actions({ person }: { person: PersonDetail }) {
 									action.mutate(archived ? "restore" : "archive");
 							},
 						},
+						...(person.status === "active"
+							? [
+									{
+										id: "letter",
+										label: t("people.writeLetter"),
+										onSelect: () => show("letter"),
+									},
+								]
+							: []),
 						{
 							id: "delete",
 							label: t("people.delete"),
@@ -303,6 +313,7 @@ export function Actions({ person }: { person: PersonDetail }) {
 			<FileLink href={peopleApi.vcard(person.id)}>{t("people.vcard")}</FileLink>
 			<Problem error={action.error} />
 			<Problem error={remove.error} />
+			{dialog === "letter" && <FollowupLetter key={person.id} person={person} close={close} />}
 			{dialog === "merge" && <Merge person={person} close={close} />}
 			{dialog === "follow" && <Followup person={person} close={close} />}
 			{dialog === "delete" && (

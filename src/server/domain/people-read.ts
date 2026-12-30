@@ -276,7 +276,7 @@ async function loadDetailRows(db: Queryable, people: readonly PersonTable[]) {
 				.selectFrom("card")
 				.selectAll()
 				.where("person_id", "in", part)
-				.where("status", "!=", "archived")
+				.where("status", "=", "confirmed")
 				.orderBy("id", "desc")
 				.execute(),
 		),

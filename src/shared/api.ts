@@ -1112,6 +1112,18 @@ export const aiModelsResultSchema = z.object({
 	models: z.array(z.string()),
 });
 
+export const SIGNATURE_LIMIT = 1000;
+export const SIGNATURE_COUNT = 5;
+const signatureText = z
+	.string()
+	.trim()
+	.min(1)
+	.refine((text) => text.length <= SIGNATURE_LIMIT);
+export const signatureInputSchema = z.strictObject({ text: signatureText });
+export const followupSignaturesSchema = z.object({
+	signatures: z.array(signatureText).max(SIGNATURE_COUNT).default([]),
+});
+
 export const settingsSchema = z.object({
 	line: lineViewSchema,
 	preferences: preferencesSchema,

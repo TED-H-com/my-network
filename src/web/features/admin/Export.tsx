@@ -386,7 +386,10 @@ export default function Export() {
 					<Importer />
 					<p>
 						{t("wallet.entry")}{" "}
-						<Link className="text-brand-700 underline" href="/export?import=wallet">
+						<Link
+							className="inline-flex min-h-11 items-center text-brand-700 underline"
+							href="/export?import=wallet"
+						>
 							{t("wallet.title")}
 						</Link>
 					</p>
