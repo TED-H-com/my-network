@@ -740,13 +740,13 @@ it("erasing a merged source keeps a minimal record of the merge in the keeper's 
 	await erase(source);
 	const rows = (await logs()).filter((row) => row.group_id === mergeId);
 	expect(JSON.stringify(rows)).not.toMatch(/source private|Source Example/);
-	// Ids, action and time of the keeper's merge stay; only personal data goes.
+	// The keeper retains the action and time without the erased source ID.
 	expect(rows).toMatchObject([
 		{
 			entity_id: keeper,
 			action: "merge",
 			before_json: null,
-			after_json: JSON.stringify({ mergedId: source }),
+			after_json: JSON.stringify({ mergedId: null }),
 		},
 	]);
 });
@@ -939,7 +939,10 @@ async function importCsv(csv: string) {
 		actor,
 	);
 	expect(report.failed).toEqual([]);
-	return report.created.map((row) => row.personId);
+	return report.created.map((row) => {
+		expect.assert(row.personId);
+		return row.personId;
+	});
 }
 
 it.each(["one CSV", "separate CSVs", "same-millisecond saves", "bulk tagging"])(

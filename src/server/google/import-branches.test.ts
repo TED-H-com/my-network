@@ -347,17 +347,13 @@ it("propagates the original abort reason from an interrupted Google read without
 	expect.assert(job);
 	const controller = new AbortController();
 	control.enqueue({}, { hold: "connections" });
-	const result = runGoogleImport(
-		ctx,
-		{
-			id,
-			kind: job.kind,
-			attempt: job.attempts,
-			maxAttempts: job.maxAttempts,
-			signal: controller.signal,
-		},
-		job.payload,
-	);
+	const result = runGoogleImport(ctx, {
+		id,
+		kind: job.kind,
+		attempt: job.attempts,
+		maxAttempts: job.maxAttempts,
+		signal: controller.signal,
+	});
 	await held(control, "connections");
 	try {
 		controller.abort();

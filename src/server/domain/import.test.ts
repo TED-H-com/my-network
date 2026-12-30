@@ -12,6 +12,7 @@ import { Hold, readsTable } from "../../../test/helpers/staging.ts";
 import { importPreviewSchema, type ServerEvent } from "../../shared/api.ts";
 import { bilingual, displayText } from "../../shared/bilingual.ts";
 import { editFromDetail } from "../../shared/edit.ts";
+import * as transactions from "../db/util.ts";
 import { LEGACY_CSV_HEADERS, toCsv, toGoogleCsv } from "../export/csv.ts";
 import { toVCards } from "../export/vcard.ts";
 import { IMPORT_ENCODINGS, IMPORT_FORMATS } from "../import/types.ts";
@@ -670,11 +671,14 @@ it.each([-1, 0, 1])(
 		const bytes = addressBook(count);
 		const options = await allNew(bytes);
 		const transactions = vi.spyOn(ctx.db, "transaction");
+		using reads = vi.spyOn(TransactionBuilder.prototype, "setAccessMode");
 		const report = await applyImport(ctx, bytes, options, "owner");
 		expect(report.failed).toEqual([]);
 		expect(report.created).toHaveLength(count);
 		const expected = Math.ceil(count / IMPORT_CHUNK_SIZE);
-		expect(transactions).toHaveBeenCalledTimes(expected);
+		// One final read-only snapshot for the report, independent of batch count.
+		expect(reads).toHaveBeenCalledExactlyOnceWith("read only");
+		expect(transactions).toHaveBeenCalledTimes(expected + 1);
 		expect(events).toHaveLength(expected);
 		expect(
 			await ctx.db.selectFrom("tag").select("name").where("name", "=", "Team").execute(),
@@ -683,6 +687,45 @@ it.each([-1, 0, 1])(
 	},
 );
 
+it("rechecks committed file rows when deletion wins before the report snapshot", async () => {
+	const { ctx } = runtime;
+	const target = await exportedPerson();
+	const bytes = Buffer.from(
+		"Name,Email\r\nOrchid Fiction,orchid@example.test\r\nFern Fiction,fern@example.test",
+	);
+	const { fileSha256 } = await previewImport(ctx, bytes);
+	const snapshot = transactions.readTransaction;
+	using read = vi
+		.spyOn(transactions, "readTransaction")
+		.mockImplementationOnce(async (db, work) => {
+			const created = await db
+				.selectFrom("person")
+				.select("id")
+				.where("id", "!=", target.id)
+				.executeTakeFirstOrThrow();
+			await deletePerson(ctx, target.id, { deleteCards: false }, "owner");
+			await deletePerson(ctx, created.id, { deleteCards: false }, "owner");
+			return snapshot(db, work);
+		});
+	const report = await applyImport(
+		ctx,
+		bytes,
+		{
+			fileSha256,
+			decisions: [
+				{ action: "merge", position: 1, personId: target.id },
+				{ action: "new", position: 2 },
+			],
+		},
+		"owner",
+	);
+	expect(read).toHaveBeenCalledOnce();
+	expect(report).toMatchObject({
+		merged: [{ position: 1, personId: null, reason: "deleted" }],
+		created: [{ position: 2, personId: null, reason: "deleted" }],
+		failed: [],
+	});
+});
 it("stops between chunks and reports only the committed prefix on cancellation", async () => {
 	const { ctx } = runtime;
 	const controller = new AbortController();
@@ -718,7 +761,7 @@ it("rolls back a failed chunk and retries each row without leaking tags or chang
 	const options = await allNew(bytes);
 	const transactions = vi.spyOn(ctx.db, "transaction");
 	const report = await applyImport(ctx, bytes, options, "owner");
-	expect(transactions).toHaveBeenCalledTimes(4);
+	expect(transactions).toHaveBeenCalledTimes(4 + 1); // failed batch, three retries and report snapshot
 	expect(report.created.map((r) => r.position)).toEqual([1, 3]);
 	expect(report.failed).toEqual([{ position: 2, message: "Could not save this contact" }]);
 	expect(await ctx.db.selectFrom("organization").select("name_latin").execute()).toEqual([
@@ -856,7 +899,7 @@ it("matches individual saves for bilingual history, search, tags, extras and an 
 					throw new Error("retry individually");
 				});
 			const report = await applyImport(ctx, bytes, options, "token:book");
-			expect(transactions).toHaveBeenCalledTimes(individual ? 5 : 1);
+			expect(transactions).toHaveBeenCalledTimes((individual ? 5 : 1) + 1); // plus the report snapshot
 			expect(report.created.map((r) => r.position)).toEqual([1, 3, 4]);
 			expect(report.failed).toEqual([
 				{ position: 2, message: expect.stringContaining("Invalid contact field note") },
@@ -1001,7 +1044,7 @@ it("skips a legacy CSV role with only a current flag", async () => {
 		"owner",
 	);
 	const [created] = result.created;
-	if (!created) throw new Error("Missing import");
+	if (!created?.personId) throw new Error("Missing import");
 	expect(await getPerson(ctx.db, created.personId)).toMatchObject({
 		name: { latin: "Yu Lin" },
 		identities: [],
@@ -1090,7 +1133,7 @@ it("keeps a former title past when a preceding title column contains only spaces
 		"owner",
 	);
 	const [created] = result.created;
-	if (!created) throw new Error("Missing import");
+	if (!created?.personId) throw new Error("Missing import");
 	expect((await getPerson(ctx.db, created.personId)).identities[0]?.titles).toMatchObject([
 		{ title: { latin: "Editor" }, isCurrent: false },
 	]);

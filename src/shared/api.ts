@@ -1372,7 +1372,17 @@ export const importPreviewSchema = z.object({
 });
 export type ImportPreview = z.infer<typeof importPreviewSchema>;
 
-const importedPerson = z.object({ position: importPosition, personId: z.string() });
+// Deletion is an outcome only. A submitted merge still needs an actual ID.
+export const deletedImportPerson = { personId: null, reason: "deleted" } as const;
+const deletedPersonSchema = z.object({ personId: z.null(), reason: z.literal("deleted") });
+const importedPerson = z.union([
+	z.object({ position: importPosition, personId: z.string() }),
+	deletedPersonSchema.extend({ position: importPosition }),
+]);
+export type ImportedPerson = z.infer<typeof importedPerson>;
+export const IMPORT_LINK_LIMIT = 500;
+export const importLinksSchema = z.array(importedPerson).max(IMPORT_LINK_LIMIT);
+
 export const googleImportPreviewSchema = importPreviewSchema
 	.pick({ contacts: true })
 	.extend({ previewId: z.string() });
@@ -1382,6 +1392,19 @@ export const googleImportApplySchema = z.strictObject({
 	decisions: importDecisions,
 });
 export type GoogleImportApply = z.infer<typeof googleImportApplySchema>;
+export const storedGoogleApplySchema = googleImportApplySchema.extend({
+	decisions: z.array(
+		z.union([
+			importDecisionSchema,
+			deletedPersonSchema.extend({
+				position: importPosition,
+				action: z.literal("merge"),
+				organizationIds,
+			}),
+		]),
+	),
+});
+export type StoredGoogleApply = z.infer<typeof storedGoogleApplySchema>;
 
 export const importReportSchema = z.object({
 	notices: z

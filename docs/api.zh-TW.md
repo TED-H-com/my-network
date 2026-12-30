@@ -208,7 +208,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 若加入新標籤後會超過 200 個不同的標籤，`preview` 和 `confirm` 都會回傳 409 `conflict`，`error.details` 包含 `reason: "tag_limit"`、`limit: 200` 和 `atLimit: 1`，名片仍未確認。草稿沒有加入新標籤時，即使原有標籤已超過上限，仍可預覽和確認，並保留所有標籤。
 - 新增聯絡人時，`personId` 與 `baseUpdatedAt` 填 null。既有聯絡人的時間戳記不可為 null（填 null 回傳 400，過期回傳 409）。
 - 確認後回傳 `cardId`、`personId`、`created`、`identityIds` 和 `reviewItemIds`。再次確認會收到 409，內含 `details.personId`。
-- `detach` 傳 `{removeAdded}`（布林值），回傳 `personId` 和 `personRemoved`。只有已確認的名片可解除連結，否則回傳 409。
+- `detach` 傳 `{removeAdded}`（布林值），回傳 `personId` 和 `personRemoved`。只有已確認的名片可解除連結，否則回傳 409。 若解除連結會一併移除聯絡人，而 Google 聯絡人作業仍在進行，則回傳 503 `busy`，且 `details.reason` 為 `google_busy`。
 - 封存、還原、重設草稿及移除背面都不需本文，回傳更新後的詳情。刪除整張名片不需本文，回傳 204。
 
 ## 人臉與照片
@@ -360,15 +360,17 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 |---|---|---|---|
 | POST | `/api/import/preview` | write | 以 multipart 表單的 `file` 欄位上傳 vCard 或 CSV，預覽聯絡人、可能重複的對象與 `fileSha256`。 |
 | POST | `/api/import/apply` | write | 重新上傳檔案，附上 `fileSha256` 與 JSON 格式的 `decisions`，以新增、略過或合併聯絡人。 |
+| POST | `/api/import/report` | write | 以 JSON 陣列傳入最多 500 筆已儲存的匯入結果。依原順序回傳陣列，將已不存在的聯絡人標為已刪除。伺服器不儲存這份陣列。 |
 
 **請求**
 
-- 兩種請求都用 multipart 傳非空的 `file`，可另傳 `encoding`（`utf-8`、`big5`、`gb18030`、`shift_jis`、`euc-kr`、`utf-16le`、`utf-16be`）。聯絡人超過 20,000 位時，預覽會回傳 413。
+- 預覽與套用都用 multipart 傳非空的 `file`，可另傳 `encoding`（`utf-8`、`big5`、`gb18030`、`shift_jis`、`euc-kr`、`utf-16le`、`utf-16be`）。聯絡人超過 20,000 位時，預覽會回傳 413。
 - 未指定編碼時，伺服器先檢查位元組順序記號，再嘗試 UTF-8，失敗時改用 Big5。預覽回傳 `encoding`、`format`、`unmappedColumns`、`contacts` 和 `fileSha256`。
 - 每位聯絡人的 `summary.tags` 依來源順序列出標籤名稱，`summary.roles` 中的每個身分都有雙語部門欄位 `department`，內含 `local` 和 `latin`。舊版本儲存的 Google 預覽可能沒有這兩個欄位。
 - 套用時請原樣傳回 `fileSha256`，並使用相同的檔案和編碼。若與預覽不符，即使聯絡人超過 20,000 位，也會回傳 409。上傳大小仍有限制。請將最多 20,000 筆決定的陣列轉成 JSON 字串填入 `decisions`。
 - 每筆決定須有不重複的正整數 `position` 和 `action`（`skip`、`new` 或 `merge`）。未指定的項次會略過。合併須加上 `personId`。
 - `new` 和 `merge` 可另傳 `organizationIds?`，按預覽中的身分順序排列（最多 100 個 ID，填 `null` 表示依名稱比對）。報告含 `created`、`merged`、`skipped`、`failed` 和選填的 `notices`。
+- 檔案與 Google 匯入報告的 `created` 和 `merged` 列出 `{position, personId}`。永久刪除後該筆改為 `{position, personId: null, reason: "deleted"}`，項次、順序與筆數不變。檔案匯入直接回傳報告，可用 `/api/import/report` 重新核對。若合併對象已刪除，該筆匯入失敗。
 
 ### 預覽名片快手備份
 
@@ -416,6 +418,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 預覽每筆的 `suggested` 是當下的建議。若 `duplicatePosition` 指向前面的資料，也算可能相符。匯入採用 `rest: "suggested"` 時，依檔案順序逐筆重新比對當時有效的聯絡人，包含前面剛儲存的資料。沒有相符時用 `new`。可能相符時，有圖片就用 `draft`，沒有圖片就列為 `undecided`，不寫入資料。可另送請求明確指定決定，並設 `rest: "skip"`。整理後缺少姓名、組織和聯絡方式的名片只能存為草稿。無法匯入、長備註選擇略過、已存在或已刪除的資料，建議值為 null，無論指定什麼都會略過。名片備註上限 4,000 字，聯絡人備註上限 20,000 字。
 - 寫入前會先檢查整份請求。400 回傳 `error.details.reason`，個別決定有誤時另附 `position`（無法取得時為 null）。原因有 `wallet_request`（JSON、rest 或決定陣列有誤）、`wallet_decisions`（超過 5,000 筆）、`wallet_decision`（格式、操作、正整數列號、UUIDv7 識別碼或組織清單有誤，或未指定合併對象）、`wallet_decision_position`（超出檔案範圍或重複）、`wallet_contact_draft`、`wallet_card_merge`、`wallet_card_organizations`、`wallet_empty_card`（缺少可辨識資料卻指定新增）。找不到預覽或權杖、摘要不符時回傳 404 `wallet_missing`。409 包含尚未選擇長備註處理方式（`wallet_note_choice`）、正在更換預覽或關閉伺服器（`wallet_busy`）、匯入中又要求開始匯入、上傳替代檔案或刪除預覽（`wallet_applying`）。
 - 狀態包含 `state`（`idle`、`running`、`cancelling`、`done` 或 `cancelled`）、`total`、`processed` 及 `counts`。計數包含 `cardsWithContact`、`cardsWaiting`、`contactsCreated`、`contactsMerged`、`undecided`、`failed`，以及按原因分類的 `skipped`（`decision`、`already_here`、`deleted`、`blocked`、`long_note`）。最外層的三份清單各列前 200 筆，計數仍包含全部。各筆都有 `position`。`waiting` 另附 `cardId`，`undecided` 只有列號，`failed` 另附 `reason`、`message`，若確認失敗還會附已存草稿的 `cardId`。圖片內容變更時會列為 `wallet_picture_changed`。單筆失敗仍會繼續匯入後面的資料。
+- 名片快手報告只保留計數與名片連結。刪除聯絡人不會改變計數。若合併對象已刪除，該筆匯入失敗。
 - 關閉瀏覽器不會停止匯入。匯入時仍可讀取資料列和圖片，預覽也不會過期。要求停止或關閉伺服器時會先完成目前這筆。報告會保留到下次匯入或預覽結束。重新啟動後可再上傳同一份檔案繼續，已儲存的名片會顯示為 `alreadyHere`。
 
 ## 匯出
@@ -505,7 +508,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | POST | `/api/google/import/preview` | owner | 將完整讀取未連結聯絡人的作業排入佇列，回傳作業 `id`（202）。 |
 | GET | `/api/google/import/preview` | owner | 讀取目前的 `previewId` 與 `contacts`，格式同檔案匯入，包含仍在使用中且可能重複的人選與組織比對結果。 |
 | POST | `/api/google/import/apply` | owner | 傳入 `{previewId, decisions}`，選項同檔案匯入，未指定的項目略過。回傳作業 `id`（202）。 |
-| GET | `/api/google/import/jobs/:id` | owner | 讀取匯入作業的 `status` 及完成後的 `report`，其中 `notices` 列出資料已變更或已有連結的項次。`person_stopped` 表示合併後仍維持停止傳送。 |
+| GET | `/api/google/import/jobs/:id` | owner | 讀取匯入作業的 `status` 及完成後的 `report`，其中 `notices` 列出資料已變更或已有連結的項次。`person_stopped` 表示合併後仍維持停止傳送。 永久刪除會移除預覽候選人，已儲存的決定與報告項目改為 `personId: null, reason: "deleted"`。提交已刪除的合併對象會回傳 409 `google_import_stale`，排隊中尚未儲存的合併也會因相同原因失敗。 |
 | POST | `/api/google/receive` | owner | 接收已連結聯絡人的變更，交由擁有者確認。 |
 | POST | `/api/google/send` | owner | 將傳送至 Google 聯絡人的作業排入佇列。 |
 | POST | `/api/google/send-again` | owner | 以 `personId` 和 `resourceName` 恢復傳送。若 Google 仍有聯絡人則保留連結（`resume`），否則下次傳送時新增（`create`）。可先傳 `preview: true` 查看 `outcome`，確認時傳 `expected`，若結果改變則回傳 409。 |

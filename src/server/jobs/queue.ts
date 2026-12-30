@@ -273,11 +273,20 @@ export async function completeJob(
 	workerId: string,
 	result: unknown,
 ): Promise<boolean> {
+	const encoded = JSON.stringify(result ?? null);
 	const updated = await db
 		.updateTable("job")
 		.set({
 			status: "done",
-			result_json: JSON.stringify(result ?? null),
+			// A Google import checkpoints its final report before releasing its
+			// lease. Erasure may have rewritten it since. Other jobs store progress.
+			result_json: (eb) =>
+				eb
+					.case()
+					.when("kind", "=", "google_import")
+					.then(eb.fn.coalesce("result_json", eb.val(encoded)))
+					.else(eb.val(encoded))
+					.end(),
 			last_error: "",
 			locked_by: null,
 			locked_until: null,

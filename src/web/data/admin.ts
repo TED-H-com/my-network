@@ -254,6 +254,17 @@ export async function restoreBackup(input: Upload, inspection: Inspection): Prom
 	});
 }
 
+export async function refreshImportLinks(links: api.ImportedPerson[]) {
+	const current: api.ImportedPerson[] = [];
+	for (let i = 0; i < links.length; i += api.IMPORT_LINK_LIMIT) {
+		const batch = links.slice(i, i + api.IMPORT_LINK_LIMIT);
+		current.push(
+			...(await request("/api/import/report", api.importLinksSchema, jsonBody("POST", batch))),
+		);
+	}
+	return current;
+}
+
 const googleImport = "/api/google/import";
 export function readGooglePreview() {
 	return request(`${googleImport}/preview`, api.googleImportPreviewSchema);

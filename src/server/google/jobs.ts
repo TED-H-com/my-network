@@ -162,7 +162,7 @@ async function queueGoogle(
 			throw googleBusy();
 		if (requested === importKind) {
 			const email = requireGoogleAccount(await googleAccount(tx));
-			if (input) await requireImportPreview(tx, input.previewId, email);
+			if (input) await requireImportPreview(tx, input, email);
 		}
 		return enqueueGoogle(tx, ctx.now().toISOString(), requested, input);
 	});
@@ -232,7 +232,7 @@ export function googleWorker(ctx: AppContext) {
 		{
 			[kind]: (payload, run) => sendJob(ctx, run, payload === "daily"),
 			[receiveKind]: (_, run) => receiveJob(ctx, run),
-			[importKind]: (payload, run) => runGoogleImport(ctx, run, payload),
+			[importKind]: (_, run) => runGoogleImport(ctx, run),
 		},
 		{ concurrency: 1 },
 	);

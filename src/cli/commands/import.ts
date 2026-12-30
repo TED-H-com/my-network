@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { type Command, Option } from "commander";
 import { applyImport, previewImport } from "../../server/domain/import.ts";
 import { IMPORT_ENCODINGS, type ImportEncoding } from "../../server/import/types.ts";
-import type { ImportPreview } from "../../shared/api.ts";
+import type { ImportedPerson, ImportPreview } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import { dataOption, type Installation, out, withRuntime } from "../common.ts";
 
@@ -14,6 +14,10 @@ type Options = Installation & {
 
 function both(value: { local: string; latin: string }) {
 	return [value.local, value.latin].filter(Boolean).join(" / ");
+}
+
+export function formatCreated({ position, personId }: ImportedPerson) {
+	return `  #${position} created ${personId ?? "deleted later"}`;
 }
 
 export function formatPreview(preview: ImportPreview) {
@@ -85,7 +89,7 @@ export function importCommand(program: Command) {
 				out(
 					`Created: ${report.created.length}, merged: ${report.merged.length}, skipped: ${report.skipped.length}, failed: ${report.failed.length}`,
 				);
-				for (const row of report.created) out(`  #${row.position} created ${row.personId}`);
+				for (const row of report.created) out(formatCreated(row));
 				if (report.skipped.length)
 					out(
 						`Skipped positions: ${report.skipped.join(", ")}. Open the file in the web app to review matches.`,

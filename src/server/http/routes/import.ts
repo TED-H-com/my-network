@@ -1,13 +1,15 @@
 import type { Context, Hono } from "hono";
 import {
 	importApplyRequestSchema,
+	importLinksSchema,
 	importPreviewRequestSchema,
 	importPreviewSchema,
 	importReportSchema,
+	jsonTextSchema,
 } from "../../../shared/api.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import type { AppContext } from "../../context.ts";
-import { applyImport, previewImport } from "../../domain/import.ts";
+import { applyImport, previewImport, refreshImportLinks } from "../../domain/import.ts";
 import type { AppEnv } from "../auth.ts";
 import { allowSilentWork } from "../socket.ts";
 
@@ -38,6 +40,10 @@ export function registerImportRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 			encoding,
 		});
 		return c.json(importPreviewSchema.parse(preview));
+	});
+	app.post("/api/import/report", async (c) => {
+		const links = importLinksSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		return c.json(await refreshImportLinks(ctx.db, links));
 	});
 	app.post("/api/import/apply", async (c) => {
 		allowSilentWork(c);
