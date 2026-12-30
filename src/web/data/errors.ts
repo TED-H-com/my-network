@@ -82,6 +82,10 @@ export function errorText(
 			count: Number(details.count),
 		});
 	}
+	if (Object.hasOwn(errorsZh.research, reason ?? "")) {
+		const key = reason as keyof typeof errorsZh.research;
+		return t(`errors.research.${key}`);
+	}
 	switch (reason) {
 		case "qr_unavailable":
 			return t("people.noQr");

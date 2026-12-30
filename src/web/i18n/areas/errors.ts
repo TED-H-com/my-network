@@ -1,6 +1,17 @@
 import type { WidenStrings } from "../types.ts";
 
 export const errorsZh = {
+	research: {
+		research_changed: "背景查詢資料或設定已變更，請重新載入後再試。",
+		research_running: "這張名片的背景查詢已排入佇列或正在進行。",
+		research_off: "背景資料查詢尚未開啟。",
+		research_unsupported: "這個 AI 服務目前沒有提供背景資料查詢。",
+		research_needs_confirmed_card: "請先確認名片並連結到聯絡人。",
+		research_accepted: "你已採用這些資料。",
+		research_not_done: "只能採用已完成查詢且附有來源的資料。",
+		research_note_full: "加入這些資料後，備註會超過字數上限。請減少選取的項目。",
+		incomplete: "AI 未完成背景資料查詢，請再試一次。",
+	},
 	wallet: {
 		wallet_duplicate_member:
 			"同一個 JSON 物件中有重複的欄位名稱，請重新匯出並確認欄位名稱沒有重複。",
@@ -104,6 +115,17 @@ export const errorsZh = {
 } as const;
 
 export const errorsEn = {
+	research: {
+		research_changed: "The research details or settings changed. Reload and try again.",
+		research_running: "Research for this card is queued or running.",
+		research_off: "Background research is off.",
+		research_unsupported: "Background research is unavailable for this AI provider.",
+		research_needs_confirmed_card: "Confirm the card and link it to a contact first.",
+		research_accepted: "You already accepted these findings.",
+		research_not_done: "Only completed research with sources can be accepted.",
+		research_note_full: "These findings would exceed the note limit. Select fewer findings.",
+		incomplete: "The AI did not finish the research. Try again.",
+	},
 	wallet: {
 		wallet_duplicate_member:
 			"One JSON object repeats a field name. Export a file with unique field names.",

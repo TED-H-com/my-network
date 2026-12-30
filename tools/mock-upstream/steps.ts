@@ -24,6 +24,8 @@ export interface MockStep {
 	body?: MockBody;
 	/** The JSON value the model answers with. */
 	value?: unknown;
+	/** Override the research fixture with Messages content or Responses output items. */
+	research?: { content?: unknown[]; output?: unknown[]; pauseTurn?: boolean };
 	/** Turn away schema-constrained requests, as a server without that feature does. */
 	rejectJsonSchema?: boolean;
 }

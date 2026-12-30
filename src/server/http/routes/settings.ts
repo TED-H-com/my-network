@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { z } from "zod";
 import {
 	type AiModelsInput,
 	aiCheckResultSchema,
@@ -44,7 +45,7 @@ import {
 import { requireId } from "../../entity-ids.ts";
 import { checkRelease } from "../../release-check.ts";
 import { appVersion } from "../../version.ts";
-import { type AppEnv, ownerOnly } from "../auth.ts";
+import { type AppEnv, ownerOnly, rejectCrossSite } from "../auth.ts";
 
 const aiModels = Object.fromEntries(
 	AI_PROVIDERS.map((provider) => [
@@ -117,6 +118,17 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 		return c.json(await updateFollowupSignatures(ctx, input.data.text));
 	});
 	app.delete(signatures, ownerOnly, async (c) => c.json(await updateFollowupSignatures(ctx, null)));
+
+	const research = z.strictObject({ enabled: z.boolean() });
+	app.get("/api/settings/research", ownerOnly, rejectCrossSite, async (c) =>
+		c.json(await readSetting(ctx.db, "research")),
+	);
+	app.put("/api/settings/research", ownerOnly, rejectCrossSite, async (c) => {
+		const { base, ...values } = research
+			.extend({ base: research.nullable() })
+			.parse(jsonTextSchema.parse(await c.req.text()));
+		return c.json(await saveSettingForm(ctx, "research", values, base));
+	});
 
 	app.put("/api/settings/line", ownerOnly, async (c) => {
 		const input = linePutSchema.parse(jsonTextSchema.parse(await c.req.text()));

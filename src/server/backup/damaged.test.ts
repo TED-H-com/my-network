@@ -103,13 +103,18 @@ function initialArchive() {
 		...manifest,
 		schemaVersion: "0001_initial",
 		tables: structuredClone(manifest.tables).filter(
-			(t) => t.name !== "ai_usage" && t.name !== "google_link" && t.name !== "capture_key",
+			(t) =>
+				t.name !== "ai_usage" &&
+				t.name !== "google_link" &&
+				t.name !== "capture_key" &&
+				t.name !== "card_research",
 		),
 	};
 	const files = new Map(original);
 	files.delete("data/ai_usage.ndjson");
 	files.delete("data/google_link.ndjson");
 	files.delete("data/capture_key.ndjson");
+	files.delete("data/card_research.ndjson");
 	return { files, legacy };
 }
 
@@ -119,7 +124,7 @@ it("restores an initial-release archive with an empty AI ledger", async () => {
 	const target = await createTestRuntime();
 	try {
 		const result = await restoreBackup(target.ctx, path, options);
-		expect(result.rows).toMatchObject({ ai_usage: 0, setting: 1 });
+		expect(result.rows).toMatchObject({ ai_usage: 0, setting: 1, card_research: 0 });
 	} finally {
 		await target.dispose();
 	}
@@ -129,10 +134,13 @@ it("upgrades a 0002 backup with an empty Google link table", async () => {
 	const files = new Map(original);
 	files.delete("data/google_link.ndjson");
 	files.delete("data/capture_key.ndjson");
+	files.delete("data/card_research.ndjson");
 	const legacy = {
 		...manifest,
 		schemaVersion: "0002_ai_usage",
-		tables: manifest.tables.filter((t) => t.name !== "google_link" && t.name !== "capture_key"),
+		tables: manifest.tables.filter(
+			(t) => t.name !== "google_link" && t.name !== "capture_key" && t.name !== "card_research",
+		),
 	};
 	await repack(files.set("manifest.json", Buffer.from(JSON.stringify(legacy))));
 	const target = await createTestRuntime();

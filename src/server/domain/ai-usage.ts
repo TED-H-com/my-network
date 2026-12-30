@@ -163,8 +163,12 @@ export function meteredLLM(
 		listModels: (signal) => run("models", () => llm.listModels(signal)),
 	};
 	if (purpose === "models") return listing;
+	const research = llm.research?.bind(llm);
 	return {
 		...listing,
+		...(research && {
+			research: (request) => run("research", (report) => research(request, report)),
+		}),
 		generate: (request) =>
 			run(purpose, async (report) => {
 				const result = await llm.generate(request, report);

@@ -34,19 +34,35 @@ export interface StructuredResponse {
 	usage: { inputTokens: number; outputTokens: number };
 }
 
+export interface Finding {
+	text: string;
+	sources: { url: string; title: string }[];
+}
+
+export interface ResearchRequest {
+	prompt: string;
+	signal?: AbortSignal;
+}
+
+export interface ResearchResponse {
+	findings: Finding[];
+	model: string;
+}
+
 /**
- * The one interface the product needs from a language model: schema-constrained JSON out.
+ * Schema-constrained JSON, plus optional web research with provider citations.
  * Each provider has an adapter; nothing outside `src/server/ai` knows which provider is in use.
  *
  * Failures are `AppError`s:
  * - `not_configured`: no key or model.
- * - `upstream_failed` with `details.reason`: "auth" | "server" | "malformed" | "refused" | "truncated".
+ * - `upstream_failed` with `details.reason`: "auth" | "server" | "malformed" | "refused" | "truncated" | "incomplete".
  * - `rate_limited`: the provider keeps answering 429 after the retries.
  * - `upstream_timeout`: no answer within the time limit.
  */
 export interface StructuredLLM {
 	readonly provider: AiProvider;
 	readonly model: string;
+	research?(request: ResearchRequest, onUsage?: UsageListener): Promise<ResearchResponse>;
 	generate(request: StructuredRequest, onUsage?: UsageListener): Promise<StructuredResponse>;
 	/** The cheapest call that proves the key and the model both work. Throws like `generate`. */
 	probe(signal?: AbortSignal, onUsage?: UsageListener): Promise<void>;

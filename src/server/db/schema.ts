@@ -188,6 +188,22 @@ export interface CardTable {
 	confirmed_at: string | null;
 }
 
+export interface CardResearchTable {
+	id: string;
+	card_id: string;
+	/** Retain the subject for erasure even after a card is detached. */
+	person_id: string;
+	version: number;
+	status: "done" | "empty" | "failed";
+	reason: string | null;
+	provider: "anthropic" | "openai";
+	model: string;
+	query_json: string;
+	findings_json: string;
+	created_at: string;
+	accepted_json: string | null;
+}
+
 export interface CardImageTable {
 	id: string;
 	card_id: string;
@@ -410,6 +426,7 @@ export interface Database {
 	contact_point: ContactPointTable;
 	capture_key: { client_key: string; created_at: string };
 	card: CardTable;
+	card_research: CardResearchTable;
 	card_image: CardImageTable;
 	card_identity: CardIdentityTable;
 	qr_payload: QrPayloadTable;

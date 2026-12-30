@@ -1552,6 +1552,10 @@ export async function deletePerson(
 			await tx.deleteFrom("person_photo").where("id", "in", photos).execute();
 			for (const card of cards) await purgeCardRows(tx, card, at);
 		} else {
+			// A reassigned card can also hold versions made before the reassignment.
+			for (const part of chunk([...cards])) {
+				await tx.deleteFrom("card_research").where("card_id", "in", part).execute();
+			}
 			await tx
 				.updateTable("card")
 				.set({ person_id: null, status: "draft", confirmed_at: null, updated_at: at })

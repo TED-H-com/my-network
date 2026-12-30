@@ -776,6 +776,13 @@ AI suggests only industry, function, region and expertise tags. It also receives
 tags in those categories from your collection and the person’s record.
 Suggestions omit the name, phone, email and notes fields. Questions, tags and other text can still contain personal information.
 
+**Public background research** is off by default and needs separate permission. When you request it for a
+confirmed card, only the person’s name, organization and current titles go to Claude or OpenAI for web search.
+This version does not offer research for Gemini or OpenAI-compatible servers. Each finding must have a source.
+Only findings you accept go into the contact’s note, with their links. Claude and OpenAI can charge for each
+web search on top of tokens; the app’s monthly limits count calls and tokens, not searches. Built against a
+local emulator and not exercised against the real services.
+
 **Usage and limits.** Under Settings → AI card reading, the owner can view 12 months of usage and limit monthly
 calls and total input plus output tokens. Both limits start unlimited. Leave a field blank to clear it or set it to zero
 to block new calls that count toward quota. The warning on **Overview** defaults to 80% (range 1–100%).
@@ -784,8 +791,9 @@ Changes from another device update untouched fields. If **Apply limits** finds a
 seen, nothing is saved. The form keeps your edits and shows the saved values beside the affected
 fields. Choose **Apply mine over these** to save your edits or **Use the saved values** to discard them.
 
-The app counts calls for card readings, AI searches, tag suggestions, key checks and evaluation cases,
-including pending and failed calls. The app may retry a request several times and still count it as one call.
+The app counts calls for card readings, AI searches, background research, tag suggestions, key checks and
+evaluation cases, including pending and failed calls. The app may retry a request several times and still count
+it as one call.
 Model listings are recorded separately and use no quota. At either limit, the app blocks new calls that
 count toward quota. A direct request such as a key check returns HTTP 429 (`quota_exceeded`).
 If a background reading hits the limit, the upload has already succeeded and you can still edit the draft.

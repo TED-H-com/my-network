@@ -500,7 +500,11 @@ it("migrates from 0010, upgrades existing people and restores a pre-column ZIP w
 			createWriteStream(path),
 			{ appVersion: "0.1.0", schemaVersion: "0010_card_import", createdAt: ctx.now() },
 		);
-		expect(await migrateToLatest(stage)).toEqual(["0011_card_search", "0012_name_parts"]);
+		expect(await migrateToLatest(stage)).toEqual([
+			"0011_card_search",
+			"0012_name_parts",
+			"0013_card_research",
+		]);
 		expect(await readDetail(stage.db, id)).toMatchObject({ name: full, ...none });
 		await restoreInstallationBackup(ctx, path);
 		expect(await readDetail(ctx.db, id)).toMatchObject({ name: full, ...none });

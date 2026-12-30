@@ -172,6 +172,9 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | POST | `/api/cards/read-waiting` | write | 將略過辨識的名片排入佇列，也可重試辨識失敗的名片。 |
 | GET | `/api/cards/:id/candidates` | read | 列出可能的名片持有人與各項比對依據。 |
 | POST | `/api/cards/:id/preview` | read | 預覽確認名片後聯絡人資料的變化。 |
+| POST | `/api/cards/:id/research` | owner | 將已確認名片的公開背景資料查詢排入佇列（202）。 |
+| GET | `/api/cards/:id/research` | read | 列出已儲存的版本，最新的在前。 |
+| POST | `/api/cards/:id/research/:researchId/accept` | owner | 將選取的資料與來源網址加到聯絡人備註。 |
 | POST | `/api/cards/:id/confirm` | write | 確認名片並連結到新增或現有的聯絡人。 |
 | POST | `/api/cards/:id/detach` | write | 將名片改回草稿。`removeAdded` 也可能移除僅由此名片建立的聯絡人。 |
 | POST | `/api/cards/:id/archive` | write | 封存名片。 |
@@ -187,7 +190,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 選填的 `frontCropped` 和 `backCropped` 檔案須搭配 `draft` 與對應面的原圖。系統會正規化檔案、移除中繼資料，並用這些照片製作縮圖、讀取 QR 碼與偵測人臉。編輯輪廓時會顯示提供的四個角，未提供則顯示整張原圖。調整輪廓、旋轉或更換該面時會從原圖重新裁切。
 - JSON 格式錯誤、欄位不明或重複、草稿或座標無效、缺少必要的搭配欄位，都會回傳 400 `bad_request` 並指出欄位名稱。提供背面輪廓時須附上 `back`。
 - 附上草稿時，新名片尚未連結聯絡人，狀態為 `status: "draft"`、`hasImportDraft: true`、`draftSource: "import"`、`extractionStatus: "not_requested"`。系統會在本機處理照片並保留提供的欄位資料，處理完成後為 `ready`。可對照條碼內容與草稿。修改草稿後來源改為 `owner`，重設時若省略 `to`，就會還原為匯入時提供的欄位資料。
-- 擁有者登入並對這張名片呼叫 `reprocess` 前，系統不會將這張名片的任何資料傳給 AI 服務，修改照片和 `read-waiting` 都不會觸發 AI 辨識。首次要求辨識時使用權杖會收到 403。首次辨識即使設定 `replaceDraft: true` 也會保留草稿。之後修改照片可能會再次觸發辨識。
+- 擁有者登入並對這張名片呼叫 `reprocess` 前，系統不會將這張名片送給 AI 辨識，修改照片和 `read-waiting` 都不會觸發 AI 辨識。首次要求辨識時使用權杖會收到 403。首次辨識即使設定 `replaceDraft: true` 也會保留草稿。之後修改照片可能會再次觸發辨識。
 - 可用 `DELETE /api/cards/:id/draft?to=reading` 將草稿換成最近一次完成的 AI 辨識結果（`draftSource: "ai"`），也可用 PUT 個別修改欄位。即使另一次辨識正在等待或執行中，仍可套用已完成的結果。若沒有已儲存的辨識結果，即使有 QR 碼資料也會回傳 409 `conflict`，`error.details.reason` 為 `no_reading`，不會更動任何資料。`to` 為空值、重複出現或值不符時回傳 400 `bad_request`。
 - 省略 `to` 時，DELETE 會還原為匯入時提供的欄位資料。若未提供，依序採用辨識結果、QR 碼資料或空白草稿。兩種操作都限擁有者登入後對草稿狀態的名片使用，會取消先前允許待完成的辨識取代草稿的授權，並回傳名片詳情。兩者都不會傳送資料給 AI 服務，也不會產生費用。
 - 用相同識別碼重送時，伺服器不比對影像，直接回傳原名片摘要（200）。名片已刪除時回傳 409，原因為 `capture_deleted`。
@@ -214,6 +217,15 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 確認後回傳 `cardId`、`personId`、`created`、`identityIds` 和 `reviewItemIds`。再次確認會收到 409，內含 `details.personId`。
 - `detach` 傳 `{removeAdded}`（布林值），回傳 `personId` 和 `personRemoved`。只有已確認的名片可解除連結，否則回傳 409。
 - 封存、還原、重設草稿及移除背面都不需本文，回傳更新後的詳情。刪除整張名片不需本文，回傳 204。
+
+### 公開背景資料查詢
+
+- 背景資料查詢須另行取得同意。擁有者用 GET `/api/settings/research` 取得 `{enabled}`（預設 false），用 PUT 傳入 `{enabled, base: {enabled}}`，在 `base` 放入原值。兩者都回傳已儲存的設定。沿用一般的 `base` 規則，衝突原因為 `research_changed`。關閉後停止新請求，保留已儲存的版本。
+- POST `research` 不需主體，回傳 `{jobId}`。名片未確認、未連結聯絡人或已有工作排隊或執行時，回傳 409 `conflict`，原因為 `research_needs_confirmed_card` 或 `research_running`。未設定 AI、未開啟查詢（`research_off`）、選用 Gemini 或相容 OpenAI 的伺服器（`research_unsupported`）會收到 409 `not_configured`。用途 `research` 適用每月呼叫次數與 token 用量上限（429 `quota_exceeded`）。這五條路徑都拒絕跨網站請求（403）。
+- 送出前會再次檢查同意設定、目的地與聯絡人資料。固定指示要求 Claude 或 OpenAI 查詢有來源的公開職涯資料並提醒可能同名的情況。只傳送 `query` 內的雙語姓名 `name`、組織 `organization` 和現任職稱陣列 `titles`，各值都有 `local` 和 `latin`。組織與職稱取自依儲存順序排列的第一個連結身分，未連結身分時留空。
+- GET 回傳 `{items}`。各版本包含 `id`、`cardId`、每張名片遞增的 `version`、`provider`、`model`、`createdAt`、`query`（送出前遭阻擋為 null）、`status`、可為 null 的 `reason`、`findings`、`accepted`（null 或已採用的索引陣列）。儲存後發出 `card` 事件。狀態為 `done`、沒有符合來源要求的資料時為 `empty`、失敗時為 `failed` 並附錯誤代碼或原因。暫停或遭截斷為 `incomplete`，查詢資料或目的地變更為 `research_changed`。每次查詢都保留舊版。原生備份包含各版本和同意設定。刪除名片或永久刪除聯絡人時一併移除查詢結果。
+- 最多 12 筆資料，每筆含 `text`（最多 1,000 字）和 1–5 個 `sources`，各有 `url`（HTTPS，不含帳號密碼，最多 2,048 字）及 `title`。Claude 引用的網址須出現在搜尋結果中。OpenAI 若列出搜尋來源，引用的網址須在其中。伺服器會移除引用標記，捨棄過長或無來源的資料。
+- POST `accept` 傳入 `{findings: [0, 2]}`（1–12 個從 0 起算的索引）。只將新選取的資料連同來源網址加到備註末端，依儲存的語言加上日期和標題，合為一段。成功回傳 `{personId, accepted}`（200）。索引無效或備註會超過 20,000 字（`research_note_full`）回傳 400。找不到這張名片的指定版本回傳 404。未完成或沒有資料（`research_not_done`）、版本屬於其他聯絡人（`research_changed`；已合併到這張名片聯絡人的紀錄視為同一人）、名片未確認（`research_needs_confirmed_card`）或選取的資料都已採用（`research_accepted`）回傳 409 `conflict`。發生錯誤時不更動備註。
 
 ## 人臉與照片
 
@@ -599,6 +611,8 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | DELETE | `/api/settings/followup-signatures` | owner | 清除所有署名紀錄，回傳 `{ "signatures": [] }`。 |
 | PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言、預設電話地區和電話號碼顯示格式。 |
 | GET | `/api/settings/ai/usage` | read | 查詢每月各用途與模型的 AI 用量、額度及近期總數。 |
+| GET | `/api/settings/research` | owner | 取得獨立的公開背景資料查詢同意設定。 |
+| PUT | `/api/settings/research` | owner | 儲存查詢同意設定，`base` 須帶入原值。 |
 | PUT | `/api/settings/ai/limits` | owner | 設定每月 AI 呼叫次數與 token 用量上限及警示門檻。 |
 | PUT | `/api/settings/ai` | owner | 儲存 AI 供應商、模型、伺服器網址與金鑰設定。 |
 | POST | `/api/settings/ai/models` | owner | 向 AI 供應商查詢可用的模型 ID。 |

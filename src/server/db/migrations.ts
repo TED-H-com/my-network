@@ -633,5 +633,38 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 					await db.schema.alterTable("person").dropColumn(column).execute();
 			},
 		},
+		"0013_card_research": {
+			async up(db) {
+				await db.schema
+					.createTable("card_research")
+					.addColumn("id", "text", (c) => c.primaryKey().notNull())
+					.addColumn("card_id", "text", (c) =>
+						c.notNull().references("card.id").onDelete("cascade"),
+					)
+					.addColumn("person_id", "text", (c) =>
+						c.notNull().references("person.id").onDelete("cascade"),
+					)
+					.addColumn("version", "integer", (c) => c.notNull())
+					.addColumn("status", "text", (c) => c.notNull())
+					.addColumn("reason", "text")
+					.addColumn("provider", "text", (c) => c.notNull())
+					.addColumn("model", "text", (c) => c.notNull())
+					.addColumn("query_json", "text", (c) => c.notNull())
+					.addColumn("findings_json", "text", (c) => c.notNull())
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("accepted_json", "text")
+					.addUniqueConstraint("card_research_version", ["card_id", "version"])
+					.addCheckConstraint("card_research_status", sql`status in ('done','empty','failed')`)
+					.execute();
+				await db.schema
+					.createIndex("card_research_person_idx")
+					.on("card_research")
+					.column("person_id")
+					.execute();
+			},
+			async down(db) {
+				await db.schema.dropTable("card_research").execute();
+			},
+		},
 	};
 }

@@ -113,6 +113,7 @@ it("upgrades populated 0009 in place and restores its native backup", async () =
 			"0010_card_import",
 			"0011_card_search",
 			"0012_name_parts",
+			"0013_card_research",
 		]);
 		expect(await loadCardRow(stage.db, id)).toEqual({
 			...before,
@@ -122,6 +123,7 @@ it("upgrades populated 0009 in place and restores its native backup", async () =
 			replace_draft_hash: null,
 		});
 		await restoreInstallationBackup(ctx, path);
+		expect(await ctx.db.selectFrom("card_research").selectAll().execute()).toEqual([]);
 		expect(await loadCardRow(ctx.db, id)).toEqual({
 			...before,
 			search_text: "quartzexample",

@@ -140,6 +140,7 @@ export const adminZh = {
 	listings: "{n} 次免費",
 	purposes: {
 		card_read: "名片辨識",
+		research: "背景資料查詢",
 		search: "AI 搜尋",
 		tags: "標籤建議",
 		probe: "測試連線",
@@ -670,6 +671,7 @@ export const adminEn = {
 	listings: "{n} free",
 	purposes: {
 		card_read: "Card reading",
+		research: "Background research",
 		search: "AI search",
 		tags: "Tag suggestions",
 		probe: "Key check",
