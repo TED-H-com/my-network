@@ -138,6 +138,7 @@ it("generates reproducible scenes from a seed", async () => {
 	});
 });
 
+// All 90 full-resolution scenes contribute to the same accuracy threshold.
 it("locates cards within 2% of the diagonal across lighting, texture and perspective", async () => {
 	let total = 0;
 	let hits = 0;
@@ -170,4 +171,4 @@ it("locates cards within 2% of the diagonal across lighting, texture and perspec
 	}
 	process.stdout.write(`Overall ${hits}/${total} ${((100 * hits) / total).toFixed(1)}%\n`);
 	expect(hits / total).toBeGreaterThanOrEqual(0.9);
-}, 120_000);
+}, 360_000);

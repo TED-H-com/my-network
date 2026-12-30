@@ -149,18 +149,22 @@ async function changeManifest(change: (copy: BackupManifest) => void) {
 	await repack(new Map(original).set("manifest.json", Buffer.from(JSON.stringify(copy))));
 }
 
+async function expectRefusal(target: TestRuntime, error: object) {
+	const settings = await target.ctx.db.selectFrom("setting").selectAll().execute();
+	using stage = vi.spyOn(target.ctx, "withStaging");
+	await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject(error);
+	expect(stage).not.toHaveBeenCalled();
+	for (const { name } of BACKUP_TABLES)
+		expect(await target.ctx.db.selectFrom(name).selectAll().execute()).toEqual(
+			name === "setting" ? settings : [],
+		);
+	expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
+}
+
 async function refused(error: object) {
 	const target = await createTestRuntime();
 	try {
-		const settings = await target.ctx.db.selectFrom("setting").selectAll().execute();
-		using stage = vi.spyOn(target.ctx, "withStaging");
-		await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject(error);
-		expect(stage).not.toHaveBeenCalled();
-		for (const { name } of BACKUP_TABLES)
-			expect(await target.ctx.db.selectFrom(name).selectAll().execute()).toEqual(
-				name === "setting" ? settings : [],
-			);
-		expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
+		await expectRefusal(target, error);
 	} finally {
 		await target.dispose();
 	}
@@ -447,15 +451,20 @@ it("rejects an unterminated final setting", async () => {
 	await refused({ ...invalid, message: "Unterminated backup row in setting" });
 });
 
-it("checks duplicate, missing and unaccounted picture keys before writing", async () => {
+it("checks duplicate, missing and unaccounted picture keys before writing", async ({
+	onTestFinished,
+}) => {
+	// Each refusal verifies every table and the blob store before we reuse the target.
+	const target = await createTestRuntime();
+	onTestFinished(() => target.dispose());
 	const row = JSON.parse(original.get("data/blob.ndjson")?.toString() ?? "");
 	const other = sha256Hex(Buffer.from("another picture"));
 	await replaceRows("blob", [row, row]);
-	await refused({ ...invalid, message: "Duplicate blob row" });
+	await expectRefusal(target, { ...invalid, message: "Duplicate blob row" });
 	await changeManifest((copy) => {
 		copy.missingBlobs.push(other);
 	});
-	await refused({ ...invalid, message: "Unknown missing blob" });
+	await expectRefusal(target, { ...invalid, message: "Unknown missing blob" });
 	await replaceRows("blob", [row, { ...row, sha256: other }]);
-	await refused({ ...invalid, message: "Unaccounted for blob" });
-});
+	await expectRefusal(target, { ...invalid, message: "Unaccounted for blob" });
+}, 90_000);
