@@ -411,7 +411,7 @@ export function GoogleImporter() {
 			<Link className="text-brand-700 underline" href="/settings?section=google">
 				{t("admin.google")}
 			</Link>
-			<Failure error={preview.error} messages={googleMessages} />
+			<Failure actionError={null} error={preview.error} messages={googleMessages} />
 			{preview.isPending && <p>{t("admin.googleRunning")}</p>}
 			{preview.data && (
 				<Review

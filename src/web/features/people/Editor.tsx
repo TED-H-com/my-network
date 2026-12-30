@@ -24,6 +24,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { Contacts, FollowFields, Pair, RoleFields, useRowRemovalFocus } from "./Fields.tsx";
 import { changedFields, editorChecks, MAX_ROLES, newRole, snapshot, updateRole } from "./model.ts";
 import { Loading, Problem, useChange, useOnline, usePerson } from "./shared.tsx";
@@ -180,7 +181,7 @@ function SaveConflict({ editor }: { editor: PersonEditor }) {
 	if (selection) {
 		const { name: old, stored } = selection;
 		return (
-			<p role="alert" className="text-sm text-warning-700">
+			<Alert as="p" actionError={save.error} className="text-sm text-warning-700">
 				{stored
 					? t("people.tagUpdated", {
 							old,
@@ -188,7 +189,7 @@ function SaveConflict({ editor }: { editor: PersonEditor }) {
 							category: t(`tagCategories.${stored.category}`),
 						})
 					: t("people.tagGone", { old })}
-			</p>
+			</Alert>
 		);
 	}
 	if (!isSaveConflict(save.error)) return <Problem error={save.error} />;
@@ -197,16 +198,22 @@ function SaveConflict({ editor }: { editor: PersonEditor }) {
 		if (save.error.reason !== "client_key_reused" || typeof personId !== "string")
 			return <Problem error={save.error} />;
 		return (
-			<div role="alert" className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700">
+			<Alert
+				actionError={save.error}
+				className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700"
+			>
 				<p>{errorText(t, save.error)}</p>
 				<Link className="underline" href={`/people/${personId}`}>
 					{t("people.openSaved")}
 				</Link>
-			</div>
+			</Alert>
 		);
 	}
 	return (
-		<div role="alert" className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700">
+		<Alert
+			actionError={save.error}
+			className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700"
+		>
 			<p>{errorText(t, save.error, { conflict: "people.conflict" })}</p>
 			{changed.length > 0 && (
 				<p>
@@ -226,7 +233,7 @@ function SaveConflict({ editor }: { editor: PersonEditor }) {
 						{t("people.merged")} {latest.name.local || latest.name.latin}
 					</Link>
 				))}
-		</div>
+		</Alert>
 	);
 }
 

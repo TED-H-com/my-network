@@ -3,8 +3,11 @@ import type { ReactNode } from "react";
 import { useT } from "../i18n/index.tsx";
 import { Button } from "./Button.tsx";
 import { cx } from "./helpers.tsx";
+import { type ActionError, Alert } from "./recoveryFocus.tsx";
 
 export interface ErrorStateProps {
+	/** Only action failures should take lost focus. */
+	readonly actionError?: ActionError | undefined;
 	readonly titleAs?: "h2" | "h3" | "p" | undefined;
 	readonly title?: ReactNode | undefined;
 	readonly description?: ReactNode | undefined;
@@ -15,6 +18,7 @@ export interface ErrorStateProps {
 }
 
 export function ErrorState({
+	actionError,
 	titleAs: Title = "h2",
 	title,
 	description,
@@ -29,8 +33,8 @@ export function ErrorState({
 
 	if (compact) {
 		return (
-			<div
-				role="alert"
+			<Alert
+				actionError={actionError}
 				className={cx(
 					"flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-control)]",
 					"border border-danger-200 bg-danger-50 px-4 py-3 text-sm text-danger-800",
@@ -51,13 +55,13 @@ export function ErrorState({
 						{retryLabel ?? t("common.retry")}
 					</Button>
 				)}
-			</div>
+			</Alert>
 		);
 	}
 
 	return (
-		<div
-			role="alert"
+		<Alert
+			actionError={actionError}
 			className={cx(
 				"flex flex-col items-center justify-center rounded-[var(--radius-card)]",
 				"border border-danger-200 bg-danger-50/50 px-6 py-10 text-center",
@@ -80,6 +84,6 @@ export function ErrorState({
 					</Button>
 				</div>
 			)}
-		</div>
+		</Alert>
 	);
 }

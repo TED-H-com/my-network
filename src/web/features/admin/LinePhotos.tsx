@@ -145,7 +145,7 @@ export function LinePhotos({ view }: { view: LineView }) {
 					{t("line.refresh")}
 				</Button>
 			</div>
-			<Failure error={status.error} />
+			<Failure actionError={null} error={status.error} />
 			{status.data && <Delivery status={status.data} />}
 		</div>
 	);

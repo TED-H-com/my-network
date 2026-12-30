@@ -26,6 +26,7 @@ import {
 	TextField,
 	useConfirm,
 } from "../../ui/index.ts";
+import { useUploadFocus } from "../../ui/recoveryFocus.tsx";
 import {
 	Facts,
 	Failure,
@@ -251,6 +252,7 @@ function Restore() {
 		return restoreBackup(start(file), inspect.data);
 	}, "all");
 	const busy = inspect.isPending || restore.isPending;
+	const focus = useUploadFocus(busy);
 	const error = inspect.error ?? restore.error;
 	const expired = restore.error instanceof ApiError && restore.error.status === 404;
 	const uploading = inspect.isPending || (restore.isPending && inspect.data?.uploadId === null);
@@ -293,6 +295,7 @@ function Restore() {
 								<Button
 									variant="secondary"
 									onClick={() => {
+										focus.onCancel();
 										controller.current?.abort();
 										if (inspect.isPending) inspect.reset();
 										else restore.reset();
@@ -304,6 +307,7 @@ function Restore() {
 						)}
 						{(!inspect.data || expired) && (
 							<Save
+								ref={focus.start}
 								pending={inspect.isPending}
 								disabled={!file?.size || occupied(data)}
 								label={t("admin.inspect")}
@@ -328,6 +332,7 @@ function Restore() {
 							<>
 								<Manifest ref={heading} inspection={inspect.data} />
 								<Save
+									ref={focus.start}
 									label={t("admin.restore")}
 									pending={restore.isPending}
 									disabled={occupied(data)}
@@ -386,7 +391,10 @@ export default function Export() {
 					<Importer />
 					<p>
 						{t("wallet.entry")}{" "}
-						<Link className="text-brand-700 underline" href="/export?import=wallet">
+						<Link
+							className="inline-flex min-h-11 items-center text-brand-700 underline"
+							href="/export?import=wallet"
+						>
 							{t("wallet.title")}
 						</Link>
 					</p>

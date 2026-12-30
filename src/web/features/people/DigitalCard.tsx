@@ -103,6 +103,7 @@ function CardPreview({ card }: { card: CardOptions }) {
 				onError={() => setBroken(urls.svg)}
 			/>
 			<Problem
+				actionError={null}
 				error={
 					check.error ??
 					(broken === urls.svg ? new AppError("internal", t("common.errorDescription")) : null)

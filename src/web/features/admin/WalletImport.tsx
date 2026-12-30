@@ -20,9 +20,11 @@ function optionsOf({ categories, useCreationDate, longNotes }: WalletPreview) {
 }
 export function WalletImport() {
 	const [attempt, setAttempt] = useState(0);
-	return <ImportSession key={attempt} retry={() => setAttempt(attempt + 1)} />;
+	return (
+		<ImportSession retrying={attempt > 0} key={attempt} retry={() => setAttempt(attempt + 1)} />
+	);
 }
-function ImportSession({ retry }: { retry: () => void }) {
+function ImportSession({ retry, retrying }: { retrying: boolean; retry: () => void }) {
 	const t = useT();
 	const confirm = useConfirm();
 	const [preview, setPreview] = useState<WalletPreview | null>();
@@ -37,7 +39,8 @@ function ImportSession({ retry }: { retry: () => void }) {
 	const [choices, setChoices] = useState(new Map<number, WalletDecision>());
 	const [rest, setRest] = useState<"suggested" | "skip">("suggested");
 	const [gone, setGone] = useState(false);
-	const [error, setError] = useState<Error | null>(null);
+	const [failure, setFailure] = useState<{ error: Error; passive: boolean }>();
+	const error = failure?.error ?? null;
 	const [busy, setBusy] = useState(false);
 	const [percent, setPercent] = useState<number>();
 	const upload = useRef<AbortController | null>(null);
@@ -59,13 +62,13 @@ function ImportSession({ retry }: { retry: () => void }) {
 	const missing = useCallback(() => {
 		setPreview(null);
 		forget();
-		setError(null);
+		setFailure(undefined);
 		setGone(true);
 	}, [forget]);
 	const fail = useCallback(
-		(err: Error) => {
+		(err: Error, passive = true) => {
 			if (missingPreview(err)) missing();
-			else setError(err);
+			else setFailure({ error: err, passive });
 		},
 		[missing],
 	);
@@ -81,13 +84,13 @@ function ImportSession({ retry }: { retry: () => void }) {
 			setStatus(state);
 		}
 		void attach().catch((err) => {
-			if (!signal.aborted) fail(err);
+			if (!signal.aborted) fail(err, !retrying);
 		});
 		return () => {
 			controller.abort();
 			upload.current?.abort();
 		};
-	}, [fail]);
+	}, [fail, retrying]);
 
 	useEffect(() => {
 		if (view !== "progress" || !preview || busy) return;
@@ -100,7 +103,7 @@ function ImportSession({ retry }: { retry: () => void }) {
 			void wallet.status(file, signal).then(
 				(next) => {
 					if (signal.aborted) return;
-					setError(null);
+					setFailure(undefined);
 					setStatus(next);
 					timer = window.setTimeout(poll, 1000);
 				},
@@ -119,12 +122,12 @@ function ImportSession({ retry }: { retry: () => void }) {
 
 	async function run(action: () => Promise<void>) {
 		setBusy(true);
-		setError(null);
+		setFailure(undefined);
 		try {
 			await action();
 		} catch (err) {
 			if (err instanceof Error && err.name !== "AbortError") {
-				fail(err);
+				fail(err, false);
 				// An import started in another tab or on another device owns this preview. Show it.
 				if (preview && importRunning(err)) await wallet.status(preview).then(setStatus, () => {});
 			}
@@ -240,7 +243,7 @@ function ImportSession({ retry }: { retry: () => void }) {
 					preview={stage}
 				/>
 			)}
-			<Failure error={error} />
+			<Failure actionError={failure?.passive ? null : error} error={error} />
 			{view === "loading" && error && <Button onClick={retry}>{t("common.retry")}</Button>}
 			{preview && stepHeading}
 			{preview && view === "review" && (

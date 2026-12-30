@@ -39,6 +39,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { DraftEditor } from "./DraftEditor.tsx";
 import { Match } from "./Match.tsx";
 import { canPreview, editChanged, wallCardUrl, wallStatus, wallUrl } from "./model.ts";
@@ -569,12 +570,15 @@ function ReviewErrors({ review }: { review: ReviewState }) {
 					<ErrorState
 						compact
 						title={t("cards.saveFailed")}
+						actionError={operation.error}
 						description={errorText(t, operation.error)}
 					/>
 				)}
 			{conflict && (
 				<Card className="space-y-3">
-					<p role="alert">{t("cards.conflict")}</p>
+					<Alert as="p" actionError={operation.error}>
+						{t("cards.conflict")}
+					</Alert>
 					<Button
 						disabled={blocked}
 						onClick={async () => {

@@ -21,6 +21,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { StoppedGoogleContact } from "../admin/SendAgain.tsx";
 import { Followup } from "./Editor.tsx";
 import { PersonMergePreview } from "./MergeRole.tsx";
@@ -188,6 +189,7 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 		)
 			toast.success(personUndoMessage(t, result), { durationMs: 12000 });
 	});
+	const blocked = laterRoleMergeLink(t, undo.error, person.id);
 	return (
 		<Card tinted className="space-y-4">
 			<p>
@@ -210,7 +212,7 @@ export function RedirectedPerson({ id, person }: { id: string; person: PersonDet
 			>
 				{t("people.undo")}
 			</Button>
-			{laterRoleMergeLink(t, undo.error, person.id) ?? <Problem error={undo.error} />}
+			{blocked ? <Alert actionError={undo.error}>{blocked}</Alert> : <Problem error={undo.error} />}
 		</Card>
 	);
 }

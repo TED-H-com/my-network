@@ -8,6 +8,7 @@ import { errorText } from "../../data/errors.ts";
 import { peopleApi } from "../../data/people.ts";
 import { type TranslateFn, useT } from "../../i18n/index.tsx";
 import { Button, Card, Dialog, Select, useConfirm } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { Problem, useChange, useOnline } from "./shared.tsx";
 
 function label(t: TranslateFn, role: Identity, index: number) {
@@ -291,9 +292,9 @@ export function RoleMergeNotice({ person }: { person: PersonDetail }) {
 				)}
 			</div>
 			{undo.error instanceof ApiError && undo.error.code === "conflict" ? (
-				<p role="alert" className="text-danger-700">
+				<Alert as="p" actionError={undo.error} className="text-danger-700">
 					{errorText(t, undo.error, { conflict: "people.undoRoleConflict" })}
-				</p>
+				</Alert>
 			) : (
 				<Problem error={undo.error} />
 			)}

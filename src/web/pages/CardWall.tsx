@@ -94,6 +94,7 @@ function ReadWaiting() {
 			{read.error && (
 				<ErrorState
 					compact
+					actionError={read.error}
 					description={errorText(t, read.error)}
 					onRetry={online && count ? start : undefined}
 				/>

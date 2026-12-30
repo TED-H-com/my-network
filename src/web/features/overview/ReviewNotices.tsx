@@ -11,6 +11,7 @@ import {
 import { type ErrorMessages, errorText } from "../../data/errors.ts";
 import { gapAfter, useT } from "../../i18n/index.tsx";
 import { Button, Card, useToast } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { fieldLabel } from "./logic.ts";
 import { linkStyle } from "./Shared.tsx";
 
@@ -105,26 +106,23 @@ export function ReviewNotices({
 	return (
 		<NoticeContext value={publish}>
 			{Array.from(notices, ([id, notice]) => (
-				<Card
-					key={id}
-					role="alert"
-					padding="sm"
-					className="flex flex-wrap items-center gap-2 text-sm [&>p]:w-full"
-				>
-					{"error" in notice ? (
-						<>
-							<strong className="text-danger-700">
-								{t("overview.answerFailed", { name: notice.name || t("overview.unnamed") })}
-							</strong>
-							<p>{errorText(t, notice.error, notice.messages)}</p>
-						</>
-					) : (
-						<KeptCorrection draft={notice} allFieldsLoaded={allFieldsLoaded} />
-					)}
-					<Button className="ml-auto" size="sm" variant="ghost" onClick={() => publish(id, null)}>
-						{t("overview.dismissNotice")}
-					</Button>
-				</Card>
+				<Alert key={id} actionError={"error" in notice ? notice.error : null}>
+					<Card padding="sm" className="flex flex-wrap items-center gap-2 text-sm [&>p]:w-full">
+						{"error" in notice ? (
+							<>
+								<strong className="text-danger-700">
+									{t("overview.answerFailed", { name: notice.name || t("overview.unnamed") })}
+								</strong>
+								<p>{errorText(t, notice.error, notice.messages)}</p>
+							</>
+						) : (
+							<KeptCorrection draft={notice} allFieldsLoaded={allFieldsLoaded} />
+						)}
+						<Button className="ml-auto" size="sm" variant="ghost" onClick={() => publish(id, null)}>
+							{t("overview.dismissNotice")}
+						</Button>
+					</Card>
+				</Alert>
 			))}
 			{children}
 		</NoticeContext>

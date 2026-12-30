@@ -1,11 +1,13 @@
 import type { ReactNode } from "react";
 import { useT } from "../i18n/index.tsx";
 import { cx } from "./helpers.tsx";
+import { Alert } from "./recoveryFocus.tsx";
 
 export interface FormFieldProps {
 	readonly id?: string | undefined;
 	readonly label?: ReactNode | undefined;
 	readonly hint?: ReactNode | undefined;
+	readonly actionError?: Error | null | undefined;
 	readonly error?: ReactNode | undefined;
 	readonly required?: boolean | undefined;
 	readonly hintId?: string | undefined;
@@ -18,6 +20,7 @@ export function FormField({
 	id,
 	label,
 	hint,
+	actionError,
 	error,
 	required = false,
 	hintId,
@@ -60,9 +63,14 @@ export function FormField({
 			{children}
 
 			{hasError ? (
-				<p id={errorId} role="alert" className="m-0 text-[13px] leading-snug text-danger-700">
+				<Alert
+					as="p"
+					actionError={actionError}
+					id={errorId}
+					className="m-0 text-[13px] leading-snug text-danger-700"
+				>
 					{error}
-				</p>
+				</Alert>
 			) : (
 				hasHint && (
 					<p id={hintId} className="m-0 text-[13px] leading-snug text-ink-secondary">
