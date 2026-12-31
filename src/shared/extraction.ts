@@ -144,6 +144,19 @@ export const cardExtractionSchema = z.object({
 });
 export type CardExtraction = z.infer<typeof cardExtractionSchema>;
 
+// Keep this server-generated evidence out of the provider's response schema and editable fields.
+export const MAX_QR_TEXT_UNITS = 500;
+const omittedQrCodeSchema = z.object({
+	codeId: z.string(),
+	reason: z.literal("text_too_long"),
+	limit: z.number().int().positive(),
+});
+export type OmittedQrCode = z.infer<typeof omittedQrCodeSchema>;
+export const omittedQrCodesSchema = z.array(omittedQrCodeSchema).optional();
+export const storedExtractionSchema = cardExtractionSchema.extend({
+	omittedQrCodes: omittedQrCodesSchema,
+});
+
 export function emptyExtraction(): CardExtraction {
 	return {
 		person: { name: { local: "", latin: "" }, reading: "" },

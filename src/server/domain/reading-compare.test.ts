@@ -1,6 +1,7 @@
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
+import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openPromise } from "yauzl";
 import { cardContact, draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
@@ -12,11 +13,12 @@ import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { held, useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import {
 	aiLimitsSchema,
+	cardDetailSchema,
 	comparisonQueuedSchema,
 	readingComparisonSchema,
 } from "../../shared/api.ts";
 import { editFromDetail } from "../../shared/edit.ts";
-import { type CardDraft, emptyExtraction } from "../../shared/extraction.ts";
+import { type CardDraft, emptyDraft, emptyExtraction } from "../../shared/extraction.ts";
 import { newId } from "../../shared/ids.ts";
 import { createApiToken } from "../auth/tokens.ts";
 import { sha256Hex } from "../blobs/store.ts";
@@ -524,6 +526,94 @@ describe("saved card comparisons", () => {
 		expect((await client.request(`${url}%00`)).status).toBe(404);
 	});
 
+	it("leaves oversized plain QR text out of local draft preparation and reset without billing", async () => {
+		ctx.config.ai = { provider: null, model: null, apiKey: null, baseUrl: null };
+		const text = `${"d".repeat(499)}🌿`;
+		const { id } = await createCard(ctx, { front: await QRCode.toBuffer(text, { width: 720 }) });
+		await drain(true);
+		const path = `/api/cards/${id}`;
+		for (const response of [
+			await client.request(path),
+			await client.request(`${path}/draft`, { method: "DELETE" }),
+		]) {
+			const detail = cardDetailSchema.parse(await response.json());
+			expect(detail.codes.map((code) => code.text)).toEqual([text]);
+			expect(detail.draftSource).toBe("none");
+			expect(detail.draft).toEqual(emptyDraft());
+		}
+		expect(mock().control.requests).toHaveLength(0);
+		expect(await usage()).toEqual([]);
+	});
+
+	it("sends only complete plain QR text on first, late and multi-card comparison readings", async () => {
+		const exact = `${"a".repeat(498)}🌿`;
+		const oversized = ["b".repeat(501), `${"c".repeat(499)}🌿`];
+		const omissions = [];
+		const picture = (text: string) => QRCode.toBuffer(text, { width: 720 });
+		const ids: string[] = [];
+		const detail = async (id: string) =>
+			cardDetailSchema.parse(await (await client.request(`/api/cards/${id}`)).json());
+		const { control } = mock();
+		async function read(names: string[], editId?: string, prepare = false) {
+			control.enqueue(...names.map((hold) => ({ value: answer, hold })));
+			const work = drain(prepare);
+			const pending = new Set(names);
+			try {
+				for (const name of names) {
+					await held(control, name);
+					const sent = JSON.stringify(control.requests.find((req) => req.hold === name)?.body);
+					expect(sent).toContain(`text: ${exact}`);
+					expect(sent).not.toContain("omittedQrCodes");
+					expect(sent).not.toContain("b".repeat(40));
+					expect(sent).not.toContain("c".repeat(40));
+					if (editId) await saveCardDraft(ctx, editId, saved);
+					control.release(name);
+					pending.delete(name);
+				}
+			} finally {
+				for (const name of pending) control.release(name);
+				await work;
+			}
+		}
+		async function checkCalls(count: number) {
+			expect(control.requests).toHaveLength(count);
+			expect((await usage()).map((row) => [row.purpose, row.outcome])).toEqual(
+				Array(count).fill(["card_read", "ok"]),
+			);
+		}
+		for (const text of oversized) {
+			const { id } = await createCard(ctx, {
+				front: await picture(exact),
+				back: await picture(text),
+			});
+			ids.push(id);
+			await read([`first-${id}`], undefined, true);
+			const first = await detail(id);
+			expect(first.codes.map((code) => code.text)).toEqual([exact, text]);
+			expect(first.draftSource).toBe("ai");
+			const omitted = [{ codeId: first.codes[1]?.id, reason: "text_too_long", limit: 500 }];
+			omissions.push(omitted);
+			expect(first.extraction?.omittedQrCodes).toEqual(omitted);
+			await checkCalls(ids.length * 2 - 1);
+
+			await reprocessCard(ctx, id, { replaceDraft: false });
+			await read([`late-${id}`], id);
+			const late = await detail(id);
+			expect(late.draft).toEqual(saved);
+			expect(late.codes).toEqual(first.codes);
+			expect(late.extraction?.omittedQrCodes).toEqual(omitted);
+			await checkCalls(ids.length * 2);
+		}
+		const before = await snapshot();
+		const url = await start(...ids);
+		await read(ids);
+		const { items } = await poll(url);
+		expect(items.map((item) => item.status)).toEqual(["done", "done"]);
+		expect(items.map((item) => item.omittedQrCodes)).toEqual(omissions);
+		await checkCalls(6);
+		expect(await snapshot()).toEqual(before);
+	});
+
 	it("reuses the ordinary two-sided request with stored codes, without granting an imported card permission", async () => {
 		const back = await renderTestCard({ width: 480, height: 300, lines: ["Fable back"] });
 		const { id } = await createCardWithDraft(ctx, {
@@ -572,6 +662,8 @@ describe("saved card comparisons", () => {
 			destination: { provider: "openai-compatible", baseUrl: mock().url },
 		});
 		const body = await requestBody("normal");
+		const detail = cardDetailSchema.parse(await (await client.request(`/api/cards/${id}`)).json());
+		expect(detail.extraction).not.toHaveProperty("omittedQrCodes");
 		const before = await snapshot();
 		const url = await start(id);
 		expect(await requestBody("again")).toEqual(body);

@@ -23,11 +23,12 @@ import { emptyRelationship, type Relationship, relationshipSchema } from "../../
 import { AppError, badRequest } from "../../shared/errors.ts";
 import {
 	type CardDraft,
-	type CardExtraction,
 	cardDraftSchema,
-	cardExtractionSchema,
 	draftFromExtraction,
 	emptyDraft,
+	MAX_QR_TEXT_UNITS,
+	type OmittedQrCode,
+	storedExtractionSchema,
 } from "../../shared/extraction.ts";
 import {
 	type Box,
@@ -51,7 +52,7 @@ import type { AppContext } from "../context.ts";
 import { adjustments, latestPicture } from "../db/picture-history.ts";
 import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
 import { containsPattern, isPostgres, likeEscaped, writeTransaction } from "../db/util.ts";
-import { collectQrFacts, hasQrFacts, type QrFacts } from "../extract/qr.ts";
+import { collectQrFacts, hasQrFacts } from "../extract/qr.ts";
 import { draftFromQr } from "../extract/read.ts";
 import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
 import { parseQrPayload } from "../qr/payload.ts";
@@ -360,10 +361,10 @@ export async function loadCardRow(db: Queryable, id: string, lock = false): Prom
 
 export { draftOf } from "./card-draft.ts";
 
-export function extractionOf(card: Pick<CardTable, "extraction_json">): CardExtraction | null {
+export function extractionOf(card: Pick<CardTable, "extraction_json">): CardDetail["extraction"] {
 	if (card.extraction_json === null) return null;
 	try {
-		const parsed = cardExtractionSchema.safeParse(JSON.parse(card.extraction_json));
+		const parsed = storedExtractionSchema.safeParse(JSON.parse(card.extraction_json));
 		return parsed.success ? parsed.data : null;
 	} catch {
 		return null;
@@ -492,15 +493,22 @@ function toCardImage(row: CardImageTable): CardImage {
 }
 
 /** What the codes printed on a card say, gathered over both sides. */
-export async function cardQrFacts(db: Queryable, cardId: string): Promise<QrFacts> {
+export async function cardQrFacts(db: Queryable, cardId: string) {
 	const rows = await db
 		.selectFrom("qr_payload")
 		.innerJoin("card_image", "card_image.id", "qr_payload.card_image_id")
-		.select("qr_payload.text as text")
+		.select(["qr_payload.id as id", "qr_payload.text as text"])
 		.where("card_image.card_id", "=", cardId)
 		.orderBy("qr_payload.id")
 		.execute();
-	return collectQrFacts(rows.map((row) => parseQrPayload(row.text)));
+	const omittedQrCodes: OmittedQrCode[] = [];
+	const facts = collectQrFacts(
+		rows.map((row) => ({ ...parseQrPayload(row.text), codeId: row.id })),
+		({ codeId }) => {
+			omittedQrCodes.push({ codeId, reason: "text_too_long", limit: MAX_QR_TEXT_UNITS });
+		},
+	);
+	return { facts, omittedQrCodes };
 }
 
 /**
@@ -767,7 +775,7 @@ async function resetDraftValue(
 			details: { reason: "no_reading" },
 		});
 	}
-	const qr = await cardQrFacts(db, card.id);
+	const { facts: qr } = await cardQrFacts(db, card.id);
 	return hasQrFacts(qr)
 		? { source: "qr", json: JSON.stringify(draftFromQr(qr)) }
 		: { source: "none", json: JSON.stringify(emptyDraft()) };

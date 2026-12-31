@@ -189,6 +189,25 @@ describe("collectQrFacts", () => {
 		]);
 	});
 
+	it("keeps complete plain QR text through 500 UTF-16 units and omits longer codes before cleanup", () => {
+		const exact = `${"a".repeat(498)}🌿`;
+		const long = "b".repeat(501);
+		const split = `${"c".repeat(499)}🌿`;
+		const padded = `${"d".repeat(500)} `;
+		expect(qrOf(exact, long, split, padded).texts).toEqual([exact]);
+		const omitted = qrOf(long, split, padded);
+		expect(hasQrFacts(omitted)).toBe(false);
+		expect(draftFromQr(omitted)).toEqual(emptyDraft());
+	});
+
+	it("does not apply the plain QR limit to URLs or fields in a vCard", () => {
+		const url = `https://example.org/${"x".repeat(501)}`;
+		const nested = `${url}/card`;
+		const facts = qrOf(url, `BEGIN:VCARD\nVERSION:3.0\nURL:${nested}\nEND:VCARD`);
+		expect(describeQrFacts(facts)).toBe(`website: ${url}\nwebsite: ${nested}`);
+		expect(draftFromQr(facts).sharedContacts.map((entry) => entry.value)).toEqual([url, nested]);
+	});
+
 	it("has nothing to say about a card without a code", () => {
 		expect(hasQrFacts(collectQrFacts([]))).toBe(false);
 		expect(describeQrFacts(emptyQrFacts())).toBe("");

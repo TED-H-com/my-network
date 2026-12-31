@@ -166,6 +166,7 @@ export const cardsZh = {
 	cropped: "裁切",
 	original: "原始照片",
 	removeBack: "移除背面",
+	qrTextOmitted: "這段 QR 碼文字太長（超過約 {limit} 字），辨識時沒有使用。下方保留完整原文。",
 	likely: "很可能是同一人",
 	possible: "可能是同一人",
 	match: {
@@ -458,6 +459,8 @@ export const cardsEn = {
 	cropped: "Cropped",
 	original: "Original",
 	removeBack: "Remove back",
+	qrTextOmitted:
+		"This QR text is too long (more than about {limit} characters), so the reading did not use it. The full text is below.",
 	likely: "Likely the same person",
 	possible: "Possibly the same person",
 	match: {
