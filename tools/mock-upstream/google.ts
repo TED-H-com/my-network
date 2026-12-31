@@ -40,6 +40,8 @@ export class GoogleMock {
 	email = account;
 	emailVerified = true;
 	loseNextUpdate: "500" | "drop" | null = null;
+	// In-process tests only. Patch a single reply without changing the stored contact or etag.
+	nextBatchGet: { name: string; patch: Fields } | null = null;
 	private lastWrite = 0;
 	private readonly aliases = new Map<string, string>();
 	readonly contacts = new Map<string, Fields>();
@@ -67,6 +69,7 @@ export class GoogleMock {
 		this.email = account;
 		this.emailVerified = true;
 		this.loseNextUpdate = null;
+		this.nextBatchGet = null;
 		this.contacts.clear();
 		this.tokens.clear();
 		this.pages.clear();
@@ -387,6 +390,11 @@ export class GoogleMock {
 					const person = this.contacts.get(
 						this.aliases.get(requestedResourceName) ?? requestedResourceName,
 					);
+					if (person && this.nextBatchGet?.name === requestedResourceName) {
+						const { patch } = this.nextBatchGet;
+						this.nextBatchGet = null;
+						return { requestedResourceName, person: { ...person, ...patch } };
+					}
 					return person
 						? { requestedResourceName, person }
 						: { requestedResourceName, status: { code: 5 } };

@@ -685,7 +685,7 @@ describe("Google agreements after erasure", () => {
 		expect(await link(other)).toEqual(independent);
 	});
 
-	it("preserves a later inherited agreement and its incoming question when no copied note was sent", async () => {
+	it("resets a later inherited agreement even when no copied note was sent", async () => {
 		const keeper = await add("Meiching Lin");
 		const source = await add("David Wang", { note: "Call Monday" });
 		await merge(source, keeper);
@@ -704,13 +704,15 @@ describe("Google agreements after erasure", () => {
 		expect(before).toHaveLength(1);
 		expect(before[0]?.payload_json).toContain("Call Monday");
 		await erase(source);
-		expect((await record(inherited.mergeId)).googleLinkBeforeMerge).toEqual(original);
-		expect(await link(recipient)).toEqual({
-			...original,
-			person_id: recipient,
-			last_error: "conflict",
+		const saved = (await record(inherited.mergeId)).googleLinkBeforeMerge;
+		expect(JSON.parse(saved.baseline_json)).toEqual({
+			linkId: JSON.parse(original.baseline_json).linkId,
+			reset: true,
+			contributors: [],
 		});
-		expect(await open(recipient)).toEqual(before);
+		expect(await link(recipient)).toEqual({ ...saved, person_id: recipient, last_error: "" });
+		expect(await open(recipient)).toEqual([]);
+		expect((await link(recipient)).deleted_in_google).toBe(1);
 	});
 
 	it("drops both incoming comparisons even when the first erasure already cleared the sync token", async () => {
@@ -735,6 +737,7 @@ describe("Google agreements after erasure", () => {
 		expect(pending[0]?.payload_json).toContain("Expo meeting");
 		await erase(first);
 		expect(await open(left)).toEqual([]);
+		expect((await link(left)).deleted_in_google).toBe(1);
 		expect(await open(right)).toEqual(pending);
 		const cleared = await run();
 		expect(cleared.syncToken).toBeUndefined();
@@ -750,12 +753,12 @@ describe("Google agreements after erasure", () => {
 		await erase(second);
 		expect(await state()).toEqual(prior);
 		expect(await open(right)).toEqual([]);
+		expect((await link(right)).deleted_in_google).toBe(1);
 		expect(await run()).toEqual(cleared);
 		await receive();
 		for (const keeper of [left, right]) {
-			const [fresh] = await open(keeper);
-			expect(fresh?.payload_json).toContain("Remote edit");
-			expect(fresh?.payload_json).not.toMatch(/Expo meeting|Call Monday/);
+			expect(await open(keeper)).toEqual([]);
+			expect((await link(keeper)).deleted_in_google).toBe(1);
 		}
 	});
 

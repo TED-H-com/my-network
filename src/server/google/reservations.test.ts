@@ -313,3 +313,32 @@ it("does not try the alias target after a failed reservation request", async () 
 	).toHaveLength(1);
 	expect(await reservation(personId)).toBe(target);
 });
+
+it("keeps the preview and reservation when the folded-name recheck is malformed", async () => {
+	const { ctx, control, advance, personId, target, resourceName, renamed } = await detached();
+	expire(target);
+	expire(resourceName);
+	expect((await importJob()).count).toBe(1);
+	const { previewId } = await readGooglePreview(ctx.db);
+	control.google.edit(resourceName, {});
+	control.google.fold(resourceName, renamed);
+	control.google.nextBatchGet = { name: resourceName, patch: { memberships: "broken" } };
+	const { id } = await queueGoogleImport(ctx, {
+		previewId,
+		decisions: [{ position: 1, action: "new" }],
+	});
+	await googleWorker(ctx).idle();
+	expect(await getJob(ctx.db, id)).toMatchObject({
+		status: "queued",
+		lastError: expect.stringContaining("upstream_failed/malformed"),
+	});
+	expect(await reservation(personId)).toBe(target);
+	expect((await readGooglePreview(ctx.db)).previewId).toBe(previewId);
+	advance(6000);
+	await googleWorker(ctx).idle();
+	expect(await googleImportJob(ctx.db, id)).toMatchObject({
+		status: "done",
+		report: { created: [], skipped: [1] },
+	});
+	expect(await reservation(personId)).toBe(renamed);
+});

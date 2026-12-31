@@ -9,6 +9,12 @@ import { useT } from "../../i18n/index.tsx";
 import { Button, useConfirm } from "../../ui/index.ts";
 import { Failure, useAction, useOnline } from "./common.tsx";
 
+const descriptions = {
+	resume: "admin.googleResume",
+	create: "admin.googleRecreate",
+	new: "admin.googleNewContact",
+} as const;
+
 function sendAgain(input: GoogleSendAgain) {
 	return request("/api/google/send-again", googleSendAgainResultSchema, jsonBody("POST", input));
 }
@@ -35,7 +41,7 @@ export function SendAgain({
 		if (
 			await confirm({
 				title: <span className="[overflow-wrap:anywhere]">{label}</span>,
-				description: t(outcome === "resume" ? "admin.googleResume" : "admin.googleRecreate"),
+				description: t(descriptions[outcome]),
 				confirmLabel: t("admin.googleSendAgain"),
 			})
 		) {
@@ -70,7 +76,15 @@ export function StoppedGoogleContact({
 	if (!person.googleStoppedResourceName) return null;
 	return (
 		<div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface-subtle p-3 text-sm">
-			<p>{t(merged ? "admin.googleMergedStopped" : "admin.googlePersonStopped")}</p>
+			<p>
+				{t(
+					person.googleSyncCleared
+						? "admin.googleSyncCleared"
+						: merged
+							? "admin.googleMergedStopped"
+							: "admin.googlePersonStopped",
+				)}
+			</p>
 			<SendAgain
 				personId={person.id}
 				resourceName={person.googleStoppedResourceName}

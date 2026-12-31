@@ -49,7 +49,7 @@ async function importOne(decision: ImportDecision = create) {
 	};
 }
 
-it("uses the display name and keeps text or year-only birthdays while ignoring empty and malformed entries", async () => {
+it("uses the display name and keeps text or year-only birthdays while ignoring empty objects", async () => {
 	const { connect, control } = fixture();
 	await connect();
 	control.google.edit("people/lin", {
@@ -59,7 +59,7 @@ it("uses the display name and keeps text or year-only birthdays while ignoring e
 			{ date: { year: 1988 }, text: "Early 1988" },
 			{ date: { year: 1991 } },
 			{ date: {} },
-			null,
+			{},
 		],
 	});
 	const { contacts, saved } = await importOne();
@@ -74,6 +74,26 @@ it("uses the display name and keeps text or year-only birthdays while ignoring e
 		},
 	]);
 	expect(saved.note).toBe("生日: Spring festival\n生日: Early 1988\n生日: 1991");
+});
+
+it("rejects the entire preview when a null birthday follows a valid entry", async () => {
+	const { ctx, connect, control, advance } = fixture();
+	await connect();
+	control.google.edit("people/amber", {
+		names: [{ givenName: "Amber" }],
+		birthdays: [{ text: "Spring festival" }, null],
+	});
+	const { id } = await queueGoogleImport(ctx, null);
+	for (const delay of [0, 5000, 20000, 80000]) {
+		advance(delay);
+		await googleWorker(ctx).idle();
+	}
+	expect(await googleImportJob(ctx.db, id)).toMatchObject({
+		status: "failed",
+		error: "upstream_failed",
+		reason: "malformed",
+	});
+	expect(await ctx.db.selectFrom("google_import").selectAll().execute()).toEqual([]);
 });
 
 it("keeps a nameless contact unnamed and omits blank details without shifting the saved email agreement", async () => {

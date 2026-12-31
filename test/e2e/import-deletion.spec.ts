@@ -40,7 +40,7 @@ for (const language of LANGUAGES) {
 		const href = await first.getAttribute("href");
 		expect(href).toMatch(/^\/people\//);
 		await heading.focus();
-		expect((await api.delete(`/api${href}`)).status()).toBe(204);
+		expect((await api.delete(`/api${href}`)).status()).toBe(200);
 		const deleted = en ? "Deleted later" : "之後已刪除";
 		await expect(
 			page.getByText(en ? "Created · #1 · Deleted later" : "已新增 · 第 1 筆 · 之後已刪除", {
@@ -99,7 +99,7 @@ test.describe("Google merge reports", () => {
 			await page.route("**/api/google/import/jobs/*", async (route) => {
 				const response = await route.fetch();
 				if ((await response.json()).report) {
-					expect((await api.delete(`/api/people/${target.id}`)).status()).toBe(204);
+					expect((await api.delete(`/api/people/${target.id}`)).status()).toBe(200);
 					await route.continue();
 				} else await route.fulfill({ response });
 			});

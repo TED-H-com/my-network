@@ -1,17 +1,17 @@
 import { AppError } from "../../shared/errors.ts";
 import type { Tag } from "../../shared/model.ts";
-import { asArray, asRecord, asString } from "../ai/shape.ts";
+import { asString } from "../ai/shape.ts";
 import type { AppContext } from "../context.ts";
 import { groupBy } from "../db/util.ts";
 import type { Fields } from "./fields.ts";
-import { malformed } from "./transport.ts";
+import { malformed, responseRows } from "./transport.ts";
 
 const marker = "myNetworkTag";
 const groupFields = "name,groupType,clientData";
 type Request = (path: string, body?: Fields, method?: "PUT") => Promise<Fields>;
 type Label = { name: string; ids: string[] };
 type Group = Label & { resourceName: string };
-type ListedGroup = Group & { etag: string; clientData: readonly unknown[] };
+type ListedGroup = Group & { etag: string; clientData: readonly Fields[] };
 
 export class ManagedGroups {
 	readonly names = new Map<string, string>();
@@ -40,8 +40,8 @@ async function listGroups(request: Request) {
 		const params = new URLSearchParams({ pageSize: "1000", groupFields });
 		if (pageToken) params.set("pageToken", pageToken);
 		const result = await request(`contactGroups?${params}`);
-		for (const group of asArray(result.contactGroups).map(asRecord)) {
-			if (group?.groupType !== "USER_CONTACT_GROUP") continue;
+		for (const group of responseRows(result.contactGroups)) {
+			if (group.groupType !== "USER_CONTACT_GROUP") continue;
 			const { name, resourceName } = group;
 			if (
 				typeof name !== "string" ||
@@ -49,10 +49,10 @@ async function listGroups(request: Request) {
 				!/^contactGroups\/[^/?#]+$/.test(resourceName)
 			)
 				malformed();
-			const clientData = asArray(group.clientData);
-			const ids = clientData
-				.map(asRecord)
-				.flatMap((entry) => (entry?.key === marker ? [asString(entry.value) ?? ""] : []));
+			const clientData = responseRows(group.clientData);
+			const ids = clientData.flatMap((entry) =>
+				entry.key === marker ? [asString(entry.value) ?? ""] : [],
+			);
 			const etag = asString(group.etag) ?? "";
 			groups.set(name, { name, resourceName, etag, clientData, ids });
 		}
@@ -81,10 +81,7 @@ async function update(request: Request, group: ListedGroup, fields: Fields) {
 
 async function mark(request: Request, group: ListedGroup, ids: string[]) {
 	if (group.ids.length === ids.length && ids.every((id) => group.ids.includes(id))) return;
-	const clientData = [
-		...group.clientData.filter((entry) => asRecord(entry)?.key !== marker),
-		...markers(ids),
-	];
+	const clientData = [...group.clientData.filter((entry) => entry.key !== marker), ...markers(ids)];
 	await update(request, group, { clientData });
 	group.ids = ids;
 }

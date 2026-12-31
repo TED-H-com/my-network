@@ -952,6 +952,7 @@ export const contactedSchema = z.object({
 export type Contacted = z.infer<typeof contactedSchema>;
 
 /** Keep cards as unassigned drafts unless the owner explicitly asks to erase them too. */
+export const deletePersonResultSchema = z.object({ googleStopped: z.int().nonnegative() });
 export const deletePersonSchema = z.strictObject({ deleteCards: z.boolean().default(false) });
 
 export const mergeRequestSchema = z.object({ mergedId: lookupId });

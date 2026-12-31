@@ -4,7 +4,13 @@ import type { AppContext } from "../context.ts";
 import { type Fields, fieldNames, mask } from "./fields.ts";
 import { googleLabels } from "./labels.ts";
 import { refreshGoogle } from "./oauth.ts";
-import { type CreateDispatch, endpoints, googleRequest, malformed } from "./transport.ts";
+import {
+	type CreateDispatch,
+	endpoints,
+	googleRequest,
+	malformed,
+	responseRows,
+} from "./transport.ts";
 
 const readMask = `${mask},metadata`;
 const sources = ["READ_SOURCE_TYPE_CONTACT"] as const;
@@ -39,32 +45,25 @@ function connection(value: unknown): Connection {
 		...asArray(meta.previousResourceNames).map((n) => asString(n) || malformed()),
 	];
 	if (meta.deleted === true) return { names, remote: null };
-	const remote = readPerson({ person: row }) ?? malformed();
-	if (!remote.updateTime || !Number.isFinite(Date.parse(remote.updateTime))) malformed();
-	// An invalid list of values is not a deletion. Do not checkpoint such a page.
-	for (const key of fieldNames) {
-		const values = remote.fields[key];
-		if (
-			values !== undefined &&
-			(!Array.isArray(values) || values.some((value) => !asRecord(value)))
-		)
-			malformed();
-	}
-	return { names, remote };
+	return { names, remote: readPerson({ person: row }) ?? malformed() };
 }
 
 function readPerson(response: unknown): Remote | null {
 	const fields = asRecord(asRecord(response)?.person);
 	const resourceName = asString(fields?.resourceName);
-	const source = asArray(asRecord(fields?.metadata)?.sources)
-		.map(asRecord)
-		.find((s) => s?.type === "CONTACT");
+	const source = responseRows(asRecord(fields?.metadata)?.sources).find(
+		(s) => s.type === "CONTACT",
+	);
 	const etag = asString(source?.etag) ?? asString(fields?.etag);
 	if (!fields || !resourceName || !etag) return null;
+	const updateTime = asString(source?.updateTime);
+	if (!updateTime || !Number.isFinite(Date.parse(updateTime))) malformed();
+	for (const key of fieldNames) responseRows(fields[key]);
+	responseRows(fields.birthdays);
 	return {
 		resourceName,
 		etag,
-		updateTime: asString(source?.updateTime),
+		updateTime,
 		source: { type: "CONTACT", id: source?.id, etag },
 		fields,
 	};

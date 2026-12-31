@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import {
 	contactedSchema,
+	deletePersonResultSchema,
 	deletePersonSchema,
 	duplicateScanSchema,
 	jsonTextSchema,
@@ -55,6 +56,7 @@ import {
 	requireId,
 	validPeopleFilters,
 } from "../../entity-ids.ts";
+import { isReset } from "../../google/reset.ts";
 import { stoppedLinks } from "../../google/sync.ts";
 import { type AppEnv, ownerOnly, rejectCrossSite } from "../auth.ts";
 
@@ -73,10 +75,13 @@ async function personDetail(db: Queryable, person: PersonDetail, owner: boolean)
 				counts.map((row) => [row.introducer_person_id, Number(row.count)]),
 			);
 		const stopped = await stoppedLinks(db)
-			.select("resource_name")
+			.select(["resource_name", "baseline_json"])
 			.where("person_id", "=", person.id)
 			.executeTakeFirst();
-		if (stopped) person.googleStoppedResourceName = stopped.resource_name;
+		if (stopped) {
+			person.googleStoppedResourceName = stopped.resource_name;
+			person.googleSyncCleared = isReset(stopped.baseline_json);
+		}
 	}
 	return personDetailSchema.parse(person);
 }
@@ -155,10 +160,10 @@ export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.delete("/api/people/:id", ownerOnly, async (c) => {
 		const input = deletePersonSchema.parse(jsonTextSchema.parse((await c.req.text()) || "{}"));
 		const personId = requireId(c.req.param("id"), "Person");
-		await deletePerson(ctx, personId, input, c.get("principal").actor);
+		const googleStopped = await deletePerson(ctx, personId, input, c.get("principal").actor);
 		ctx.events.publish({ type: "person", personId });
 		ctx.events.publish({ type: "review" });
-		return c.body(null, 204);
+		return c.json(deletePersonResultSchema.parse({ googleStopped }));
 	});
 
 	registerMergeRoutes(app, ctx);

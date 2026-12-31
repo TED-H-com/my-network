@@ -55,10 +55,14 @@ export const adminZh = {
 	googleStopped: "已停止傳送 {count} 人",
 	googleLastSent: "上次傳送於 {at}",
 	googlePersonStopped: "已停止將這位聯絡人傳送到 Google。",
+	googleSyncCleared:
+		"已停止傳送到 Google：這位聯絡人與 Google 的同步紀錄已清除（例如曾與這位聯絡人合併的人已被永久刪除）。",
 	googleMergedStopped: "合併後，保留的聯絡人仍會停止傳送到 Google，直到你選擇「恢復傳送」。",
 	googleSendAgain: "恢復傳送",
 	googleSendAgainFor: "恢復傳送「{name}」",
 	googleResume: "Google 仍有這位聯絡人。恢復傳送後，下次傳送時會先比對在 Google 所做的修改。",
+	googleNewContact:
+		"這位聯絡人與 Google 的同步紀錄已清除（例如曾與它合併的聯絡人已被永久刪除）。恢復傳送後，下次傳送時會在 Google 新增一筆聯絡人；Google 中原本的聯絡人維持原狀，包含先前傳送的資料，若不需要可到 Google 聯絡人自行刪除。",
 	googleRecreate: "Google 找不到這位聯絡人。下次傳送時會在 Google 新增一筆聯絡人。",
 	googleChanged: "聯絡人或帳戶已變更，請到設定確認後再試一次。",
 	googleCancel: "完成這一批後取消",
@@ -603,12 +607,16 @@ export const adminEn = {
 	googleStopped: "Stopped {count}",
 	googleLastSent: "Last sent {at}",
 	googlePersonStopped: "Sending to Google is stopped for this person.",
+	googleSyncCleared:
+		"Sending to Google stopped: this contact’s sync record with Google was cleared (for example, because a contact that was once merged with it was permanently deleted).",
 	googleMergedStopped:
 		"Sending to Google stays stopped for the kept person until you choose Send again.",
 	googleSendAgain: "Send again",
 	googleSendAgainFor: "Send again for {name}",
 	googleResume:
 		"Google still has this contact. Sending will resume and the next send will compare changes made in Google first.",
+	googleNewContact:
+		"This contact’s sync record with Google was cleared (for example, because a contact that was once merged with it was permanently deleted). After Send again, the next send makes a new Google contact. The old Google contact stays as it is, including what was sent to it before; delete it in Google Contacts if you no longer need it.",
 	googleRecreate:
 		"Google no longer has this contact. The next send will create a new contact in Google.",
 	googleChanged: "The contact or account changed. Check Settings and try again.",

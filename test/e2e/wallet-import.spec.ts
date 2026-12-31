@@ -1218,7 +1218,7 @@ test("a vanished merge target fails separately and the report counts unlisted ma
 		...Array.from({ length: 201 }, () => ({ fn: "Moth Paper" })),
 	]);
 	await select(page, 1).selectOption(before.id);
-	expect((await api.delete(`/api/people/${before.id}`)).status()).toBe(204);
+	expect((await api.delete(`/api/people/${before.id}`)).status()).toBe(200);
 	await apply(page);
 	await fact(page, "匯入失敗", 1);
 	await fact(page, "等你決定", 201);

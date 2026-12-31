@@ -487,7 +487,7 @@ describe("people over HTTP", () => {
 		const input = { edit: person({ latin: "Same" }), baseUpdatedAt: null };
 		const keyed = { ...input, clientKey: "retry-after-deletion" };
 		const original = personDetailSchema.parse(await (await post("", keyed)).json());
-		expect((await client.request(`${root}/${original.id}`, { method: "DELETE" })).status).toBe(204);
+		expect((await client.request(`${root}/${original.id}`, { method: "DELETE" })).status).toBe(200);
 		const replacement = personDetailSchema.parse(await (await post("", keyed)).json());
 		expect(replacement.id).not.toBe(original.id);
 		await create(input.edit);
@@ -619,7 +619,8 @@ describe("people over HTTP", () => {
 			method: "DELETE",
 			...(deleteCards ? { body: JSON.stringify({ deleteCards }) } : {}),
 		});
-		expect(response.status).toBe(204);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ googleStopped: 0 });
 		expect((await client.request(path)).status).toBe(404);
 		const after = await client.request(`/api/cards/${card.id}`);
 		if (deleteCards) expect(after.status).toBe(404);

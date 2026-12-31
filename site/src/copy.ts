@@ -381,8 +381,8 @@ export const privacy = [
 	[
 		pair("永久刪除", "Permanent deletion"),
 		pair(
-			"永久刪除聯絡人時，可一併刪除名片與照片。若選擇保留，名片會回到草稿，照片會解除與聯絡人的連結。即使已取消合併，合併紀錄、「待確認」與 Google 同步紀錄中這位聯絡人的資料也會清除。其他聯絡人的資料與回答會保留。",
-			"When you delete a contact permanently, you can delete their cards and photos too. Otherwise, cards return to drafts and photos lose their contact link. Even after an undo, their details are cleared from merge history, Review and Google sync records. Other contacts keep their details and answers.",
+			"永久刪除聯絡人時，可一併刪除名片與照片。若選擇保留，名片會回到草稿，照片會解除與聯絡人的連結。即使已取消合併，合併紀錄、「待確認」與 Google 同步紀錄中這位聯絡人的資料也會清除。其他聯絡人的資料與回答會保留，但可能含有已刪除者資料的 Google 問題與回答會整筆移除。受影響的聯絡人若還有 Google 變更、衝突或找不到聯絡人的問題，也會關閉。",
+			"When you delete a contact permanently, you can delete their cards and photos too. Otherwise, cards return to drafts and photos lose their contact link. Even after an undo, their details are cleared from merge history, Review and Google sync records. Other contacts keep their details and answers except for Google questions and answers that may include the deleted person’s details. Open questions about changes, conflicts or missing Google contacts also close for affected people.",
 		),
 	],
 	[
@@ -395,8 +395,8 @@ export const privacy = [
 	[
 		pair("與 Google 聯絡人同步", "Sync with Google Contacts"),
 		pair(
-			"可傳送所有使用中的聯絡人，或只傳送符合任一所選標籤的人。內容包含備註與標籤，不含照片或名片掃描檔。使用中的聯絡人若已連結且未停止傳送，接收時會比對同步欄位。Google 端的變更若與本機資料仍有差異，就會列入「待確認」。Google 中原有的聯絡人可先預覽再匯入，可能重複的項目預設略過。每天自動同步預設關閉，開啟後會先接收再傳送。雙方修改有衝突時，請到「待確認」選擇「傳送我的版本」、「保留 Google 的版本」或「稍後決定」。傳送時會記錄寫入的變更，以及雙方已改成相同內容的項目。只在 Google 修改的內容會保留到下次接收時比對。同步期間無法復原聯絡人或身分合併，也無法永久刪除聯絡人。",
-			"Send all active contacts or those with any selected tag. Google receives notes and labels. Photos and scans stay out of the transfer. For active linked contacts you have not stopped sending, Review shows changes to synced Google fields that still differ from local values. Preview existing Google contacts before importing them. Possible duplicates start as Skip. Daily sync is off by default. When enabled, it receives before sending. If edits conflict, open Review and choose Send mine, Keep Google’s or Decide later. A send records changes it writes and edits that already match. Independent Google edits stay in Google for the next receive. During sync you cannot undo contact or role merges or permanently delete contacts.",
+			"可傳送所有使用中的聯絡人，或只傳送符合任一所選標籤的人。內容包含備註與標籤，不含照片或名片掃描檔。使用中的聯絡人若已連結且未停止傳送，接收時會比對同步欄位。Google 端的變更若與本機資料仍有差異，就會列入「待確認」。Google 中原有的聯絡人可先預覽再匯入，可能重複的項目預設略過。每天自動同步預設關閉，開啟後會先接收再傳送。雙方修改有衝突時，請到「待確認」選擇「傳送我的版本」、「保留 Google 的版本」或「稍後決定」。傳送時會記錄寫入的變更，以及雙方已改成相同內容的項目。只在 Google 修改的內容會保留到下次接收時比對。同步期間無法復原聯絡人或身分合併，也無法永久刪除聯絡人。永久刪除後，若其他聯絡人在 Google 的副本可能含有已刪除者的資料，系統會自動停止傳送，並顯示人數。可到「設定 → Google 聯絡人」查看原因。此時選擇「恢復傳送」，下次傳送會新增一筆 Google 聯絡人。舊資料會保留到你自行在 Google 刪除為止。",
+			"Send all active contacts or those with any selected tag. Google receives notes and labels. Photos and scans stay out of the transfer. For active linked contacts still syncing, Review shows changes to synced Google fields that still differ from local values. Preview existing Google contacts before importing them. Possible duplicates start as Skip. Daily sync is off by default. When enabled, it receives before sending. If edits conflict, open Review and choose Send mine, Keep Google’s or Decide later. A send records changes it writes and edits that already match. Independent Google edits stay in Google for the next receive. During sync you cannot undo contact or role merges or permanently delete contacts. Permanent deletion automatically stops sending other contacts whose Google copies may hold the deleted person’s details. The notice shows how many. Check Settings → Google Contacts for the reason. In this case, Send again creates a new Google contact on the next send. The old copy stays until you delete it in Google Contacts.",
 		),
 	],
 	[
@@ -495,6 +495,14 @@ export const tools = [
 		pair(
 			"中英文關鍵字、標籤、組織與分頁",
 			"Search in either script by keyword, tag or organization with paging",
+		),
+	],
+	[
+		"search_cards",
+		"read",
+		pair(
+			"搜尋名片與尚未連結聯絡人的草稿，分頁查看結果",
+			"Search cards, including unlinked drafts, with paging",
 		),
 	],
 	[

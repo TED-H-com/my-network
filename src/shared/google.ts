@@ -76,7 +76,7 @@ export const googleStartOverSchema = z.strictObject({
 	linkEmail: z.email().nullable(),
 	confirmed: z.literal(true),
 });
-const sendAgainOutcome = z.enum(["resume", "create"]);
+const sendAgainOutcome = z.enum(["resume", "create", "new"]);
 export const googleSendAgainSchema = z.strictObject({
 	personId: z.string().min(1),
 	resourceName: z.string().min(1),
@@ -109,6 +109,7 @@ export const googleStatusSchema = z.object({
 				resourceName: z.string(),
 				name: z.string(),
 				lastSyncedAt: z.string(),
+				googleSyncCleared: z.boolean(),
 			}),
 		)
 		.optional(),
@@ -158,6 +159,7 @@ export const googleDeletedSchema = z.object({
 	mergedWith: z.object({ personId: z.string(), resourceName: z.string() }).optional(),
 });
 export const googleMergedSchema = z.object({
+	contributors: z.array(z.string()).optional(),
 	mergedId: z.string(),
 	mergedName: z.string(),
 	linkedResourceName: z.string(),
@@ -174,24 +176,10 @@ const incomingSchema = z.object({
 	destinations: z.array(z.object({ value: z.string(), role: z.string().nullable() })),
 	updateTime: z.string().nullable(),
 });
-// Local provenance accompanies the stored comparison, never the People API payload.
-export const googleOriginSchema = z.object({
-	written: z.string().optional(),
-	split: z.number().optional(),
-	noteLength: z.number().optional(),
-	/** Each exported role followed by its titles, in summary order. */
-	summaryIds: z.array(z.array(z.string())).optional(),
-	roleId: z.string().optional(),
-	titleIds: z.array(z.string()).optional(),
-});
-export type GoogleOrigin = z.infer<typeof googleOriginSchema>;
 export const googleConflictSchema = z.object({
+	contributors: z.array(z.string()).optional(),
 	/** Ordered with change-log IDs, even when a refreshed question retains its ID. */
 	revision: z.string().optional(),
-	/** Field revisions on which this comparison was based, including after an answer. */
-	agreements: z.record(z.string(), googleOriginSchema).optional(),
-	localJob: googleOriginSchema.optional(),
-	destinationRoleId: z.string().optional(),
 	proposalHash: z.string().optional(),
 	previewHash: z.string().optional(),
 	received: incomingSchema.optional(),

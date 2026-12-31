@@ -27,6 +27,7 @@ import {
 import { getPerson } from "../domain/people.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import type { JobRun } from "../jobs/worker.ts";
+import { mergedGroups, stamp } from "./contributors.ts";
 import { type GoogleContact, googleContact, importBaseline } from "./import-contact.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease, exclusiveGoogle } from "./lease.ts";
@@ -228,6 +229,7 @@ async function linkPerson(
 	if (existing) return existing.deleted_in_google ? "person_stopped" : "person_linked";
 
 	const person = await getPerson(tx, personId);
+	const members = await mergedGroups(tx, [personId]);
 	await tx
 		.insertInto("google_link")
 		.values({
@@ -238,7 +240,10 @@ async function linkPerson(
 			keep_after_merge: 0,
 			last_synced_at: at,
 			last_error: "",
-			baseline_json: importBaseline(person, contact, remote, groups, preferences),
+			baseline_json: stamp(
+				importBaseline(person, contact, remote, groups, preferences),
+				members.get(personId),
+			),
 		})
 		.execute();
 	return null;

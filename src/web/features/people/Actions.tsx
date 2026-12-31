@@ -233,7 +233,8 @@ export function Actions({ person }: { person: PersonDetail }) {
 	);
 	const remove = useChange(
 		() => peopleApi.remove(person.id, cards),
-		(_, finish) => finish("/people", () => go("/people", { replace: true })),
+		({ googleStopped }, finish) =>
+			finish("/people", () => go("/people", { replace: true, state: { googleStopped } })),
 	);
 	const disabled = !online || action.isPending || remove.isPending;
 	const archived = person.status === "archived";

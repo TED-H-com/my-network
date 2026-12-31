@@ -72,17 +72,17 @@ async function conflict() {
 			biographies: { mine, google: mine },
 		});
 	}
-	control.enqueue({}, {}, {}, { hold: "update" });
 	return { ctx, control, api, sent, resource, question, open, expectSaved, add };
 }
 
 it("records the accepted batch on the inherited link and leaves the keeper's question open", async () => {
 	const { ctx, control, api, sent, resource, question, open, expectSaved, add } = await conflict();
-	// Reverting the remote note makes the local write safe. The new phone is still incoming.
-	control.google.edit(resource, {
-		biographies: [],
-		phoneNumbers: [{ type: "home", value: "+886912345678" }],
-	});
+	// Capture an incoming phone change before Google reverts it and the note.
+	control.google.edit(resource, { phoneNumbers: [{ type: "home", value: "+886912345678" }] });
+	const remote = await api.lookup(resource);
+	expect.assert(remote);
+	control.google.edit(resource, { biographies: [], phoneNumbers: [] });
+	control.enqueue({}, {}, {}, { hold: "update" });
 	const sending = send();
 	await held(control, "update");
 	expect(control.requests.at(-1)).toMatchObject({
@@ -99,8 +99,6 @@ it("records the accepted batch on the inherited link and leaves the keeper's que
 	});
 
 	// Open the keeper's incoming question through the same comparison and writer as Receive.
-	const remote = await api.lookup(resource);
-	expect.assert(remote);
 	const { language } = await readSetting(ctx.db, "preferences");
 	const incoming = incomingPlan(
 		googlePerson(await getPerson(ctx.db, kept.id), language),
@@ -125,6 +123,7 @@ it("records the accepted batch on the inherited link and leaves the keeper's que
 it("leaves the sender's conflict open if only link ownership changes during Send mine", async () => {
 	const { ctx, control, sent, resource, question, open, expectSaved, add } = await conflict();
 	const { etag, hash } = reviewPayload(question, "google_conflict");
+	control.enqueue({}, {}, {}, { hold: "update" });
 	const answering = answerReviewItem(
 		ctx,
 		question.id,

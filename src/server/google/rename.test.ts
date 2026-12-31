@@ -72,11 +72,24 @@ async function question<K extends "google_conflict" | "google_deleted" | "google
 	return { id: row.id, personId: row.person_id, payload: reviewPayload(row, kind) };
 }
 
-it("sends local edits to the new name and preserves the Google-only phone and its baseline", async () => {
+it("asks about a Google phone at the new name before sending local edits", async () => {
 	const { google, ctx, personId, resourceName, original, editHere } = await setup();
 	const name = google.rename(resourceName);
 	google.edit(name, { phoneNumbers: [{ value: "555-0123" }] });
 	await editHere();
+	expect(await send()).toMatchObject({ updated: 0, conflicts: 1, failed: 0 });
+	expect(await link(personId)).toEqual({ ...original, resource_name: name });
+	const {
+		id,
+		payload: { hash, etag, resourceName: shown },
+	} = await question("google_conflict", personId);
+	expect(shown).toBe(name);
+	await answerReviewItem(
+		ctx,
+		id,
+		{ action: "google_conflict", decision: "keep_google", hash, etag },
+		"owner",
+	);
 	expect(await send()).toMatchObject({ updated: 1, conflicts: 0, failed: 0 });
 	expect(google.contacts.get(name)).toMatchObject({
 		biographies: [{ value: "From here" }],
@@ -84,10 +97,7 @@ it("sends local edits to the new name and preserves the Google-only phone and it
 	});
 	const saved = await link(personId);
 	expect(saved.resource_name).toBe(name);
-	expect(JSON.parse(saved.baseline_json).phoneNumbers).toEqual(
-		JSON.parse(original.baseline_json).phoneNumbers,
-	);
-	expect(JSON.parse(saved.baseline_json).phoneNumbers).toBeDefined();
+	expect(JSON.parse(saved.baseline_json).phoneNumbers.google).toEqual([{ value: "555-0123" }]);
 	expect((await googleStatus(ctx)).conflicts).toBe(0);
 	expect(await send()).toMatchObject({ unchanged: 1, conflicts: 0 });
 });

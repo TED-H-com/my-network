@@ -14,6 +14,7 @@ import { importKind, pendingImport, requireImportPreview, runGoogleImport } from
 import { googleBusy } from "./lease.ts";
 import { googleAccount, redirectUri, requireGoogleAccount } from "./oauth.ts";
 import { type ReceiveAttempt, receiveResult, retainFullRead, runReceive } from "./receive.ts";
+import { isReset } from "./reset.ts";
 import {
 	emptyResult,
 	exclusiveGoogle,
@@ -47,6 +48,7 @@ async function stoppedStatus(ctx: AppContext, includeContacts: boolean) {
 			"person_id",
 			"resource_name",
 			"last_synced_at",
+			"baseline_json",
 			"name_local",
 			"name_latin",
 			"nickname",
@@ -60,6 +62,7 @@ async function stoppedStatus(ctx: AppContext, includeContacts: boolean) {
 			personId: row.person_id,
 			resourceName: row.resource_name,
 			lastSyncedAt: row.last_synced_at,
+			googleSyncCleared: isReset(row.baseline_json),
 			name: joinBilingual({ local: row.name_local, latin: row.name_latin }) || row.nickname,
 		})),
 	};

@@ -21,7 +21,13 @@ it("shows the nickname of a stopped contact with neither spelling of a name", as
 		.where("person_id", "=", personId)
 		.execute();
 	expect((await googleStatus(ctx, true)).stoppedContacts).toEqual([
-		{ name: "小明", personId, resourceName: row.resource_name, lastSyncedAt: row.last_synced_at },
+		{
+			name: "小明",
+			personId,
+			resourceName: row.resource_name,
+			lastSyncedAt: row.last_synced_at,
+			googleSyncCleared: false,
+		},
 	]);
 });
 

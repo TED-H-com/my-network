@@ -55,7 +55,7 @@ Success defaults to 200. Application errors use JSON, for example
 - Aborting AI search, single-contact tag suggestions, follow-up wording, AI model listing, connection checks or MCP can produce an empty 499. Disconnected clients may see no response.
 
 A Google Contacts operation can return 503 `busy` with `details.reason` set to `google_busy`. Wait for the current operation to finish. If a busy send exhausts its retries, Google status includes `last.reason` and `last.message`.
-Google conflict questions compare the proposed write (`mine`) with `google`. Both may show an unchanged value to identify an entry. After you delete a contact, hidden values may appear as `…`. Copy `etag` and `hash` from the question when answering.
+Google conflict questions compare the proposed write (`mine`) with `google`. Both may show an unchanged value to identify an entry. Copy `etag` and `hash` from the question when answering.
 
 See [request and response schemas](../src/shared/api.ts) and [error codes](../src/shared/errors.ts).
 For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.md#api-and-mcp).
@@ -129,7 +129,7 @@ Contact details and edits include bilingual `familyName` and `givenName`. On POS
 | POST | `/api/people/:id/contacted` | write | Record a contact date and optionally complete a matching reminder. |
 | POST | `/api/people/:id/archive` | write | Archive a contact. |
 | POST | `/api/people/:id/restore` | write | Restore an archived contact. |
-| DELETE | `/api/people/:id` | owner | Delete a contact and keep their cards as drafts unless `deleteCards` is true. |
+| DELETE | `/api/people/:id` | owner | Delete a contact and keep their cards as drafts unless `deleteCards` is true. Returns 200 with `googleStopped`, the number of other contacts whose live Google links were cleared and stopped. |
 | POST | `/api/people/:id/identities/:roleId/merge` | write | Merge another role of this contact into `:roleId`. |
 | POST | `/api/people/:id/identities/:roleId/unmerge` | write | Undo a role merge using the absorbed role’s ID. |
 | POST | `/api/people/:id/merge` | write | Merge the contact named by `mergedId` into this one. |
@@ -146,7 +146,7 @@ Contact details and edits include bilingual `familyName` and `givenName`. On POS
 - `any` matches every comma-separated group (up to 8). Separate alternatives within each group with a vertical bar (`%7C`), up to 8 terms of 80 characters each.
 - `status` (active, archived), `self` (exclude, include, only), `followup` (any, due, scheduled), `face` (any, with, without) and `sort` (name, recent, added, last_contacted, followup) default to the first choice. `added` sorts by creation time, newest first, then by name and ID. `recent` uses the last update time.
 - Use `YYYY-MM-DD`. Both ranges include their endpoints (`receivedFrom` to `receivedTo` for confirmed cards and `contactedFrom` to `contactedTo` for last contact). `notContactedSince` matches contacts with no contact date or a date before the cutoff.
-- `GET /api/people/:id` can include `introducerCounts` and `googleStoppedResourceName` for owners only. `GET /api/self` wraps the active profile in `person` and returns `{"person":null}` if absent.
+- `GET /api/people/:id` can include `introducerCounts` and `googleStoppedResourceName` for owners only. Owners also see `googleSyncCleared` for a stopped contact, true if its sync record was cleared and false for an ordinary stop. `GET /api/self` wraps the active profile in `person` and returns `{"person":null}` if absent.
 - POST (201) and PUT take `{edit, baseUpdatedAt}`. Only POST uses `clientKey?`. Both return contact details. Send the [full edit](../src/shared/edit.ts) on PUT. Omitted rows are removed.
 - `edit` needs `name:{local,latin}`, `reading`, `nickname`, `note`, `isSelf`, `lastContactedDate`, `nextFollowupDate`, `nextFollowupNote`, `avatarFaceId`, `identities` (up to 100), `contacts` (100) and `tags`.
 - For POST and PUT, include `edit.tags[i].selectedId` (the vocabulary UUID) with the exact `name` and `category` shown when the owner picked a tag. The server links that ID only if both still match. A rename, category change, combination or deletion returns 409 `conflict` without saving anything or creating a tag. `error.details` includes `reason: "selected_tag_changed"`, `tagId`, the submitted `name` and `stored` (current `id`, `name` and `category`, or `null` if gone). Review the updated choice or remove the missing one, then submit again. Omit `selectedId` for typed names. These still match within the category by exact spelling, then the oldest normalized match, creating a tag if none matches.
@@ -158,7 +158,7 @@ Contact details and edits include bilingual `familyName` and `givenName`. On POS
 - Include at least a name, nickname, organization or contact detail. A second self profile gives 409 with `details.personId`.
 - `contacted` accepts an empty body or `{date?, followup?}`. A missing or `null` date means today. Only a matching `followup:{date,note}` clears a reminder (note up to 2,000 characters).
 - Archive and restore need no body and return contact details. Restoring a second active self profile gives 409 (`multiple_self_profiles`).
-- DELETE accepts an empty body or `{deleteCards?}` (default `false`) and returns 204.
+- DELETE accepts an empty body or `{deleteCards?}` (default `false`). Success always returns 200 with a JSON count, for example `{"googleStopped":2}` for two affected contacts or `{"googleStopped":0}` for none. Copies saved for undo do not count.
 - Merge contacts with `{mergedId}`. Undo with `{mergeId?}` or no body. On 409 with reason `later_person_merge` or `later_role_merge`, undo the later merge first.
 - Other undo conflicts include `not_merged`, `missing_merge` and `merge_mismatch`. Google deletion can also block undo (`google_delete_in_progress` or `google_delete_unconfirmed`).
 - Role merge and undo require the same fields plus the contact’s nonblank `baseUpdatedAt`. Extra fields give 400, a stale timestamp gives 409.
@@ -352,7 +352,7 @@ still include Google questions.
 
 **Requests**
 
-- List by `status?` (default `open`, or `resolved`, `dismissed`) and `kind?` (a [question kind](../src/shared/vocab.ts) or `google` for all four Google kinds).
+- List by `status?` (default `open`, or `resolved`, `dismissed`) and `kind?` (a [question kind](../src/shared/vocab.ts) or `google` for all five Google kinds).
 - Each [answer](../src/shared/review-answer.ts) requires `action` and returns `item` and nullable `personId`. The server rechecks the question under the write lock. Reload on 409 if it changed or was already answered.
 - Use `dismiss` for any non-Google question. For a card duplicate, dismiss or confirm the card. For `duplicate_role`, dismiss or use the role merge route.
 - For a duplicate pair, `merge` requires `keepPersonId` and a new merge returns `keptId`, `mergedId` and `item.mergeId`. Both `different` and `dismiss` keep the pair separate.
@@ -379,6 +379,9 @@ The server follows merges before checking both IDs, including for questions from
 Only pair answers accept `personIds`. Omit it to use the current pair. If a merge without this guard races another merge of the same pair into the same contact, it can return that contact without a new `mergeId`.
 
 For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`.
+
+Permanent deletion clears the sync record and stops sending for each surviving link that may contain the deleted person’s details. This includes links sent while merged, even after undo. A link without a contributor list is also stopped. Open contact questions for that link close. Google keeps the original contact and its details.
+For a cleared record, Send again returns `new` without reading Google. Confirmation removes the local link. The next send creates a new Google contact. Delete the old contact in Google Contacts if you no longer need it.
 
 For `action: "google_deleted"`, send `decision` (`stop` or `recreate`) and the card’s `resourceName`.
 If the card contains `mergedWith`, include both its `personId` and `resourceName` in that object.
@@ -586,7 +589,7 @@ reserving a snapshot. The download checks the current data again.
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| GET | `/api/google/status` | read | Check the account, selection, last send and receive (`lastReceive`), conflicts and `stopped` count. The connected account’s `importPreview` includes `count` and the check time `at`. A zero count means there is no preview to open. Owner sessions also receive `stoppedContacts`. |
+| GET | `/api/google/status` | read | Check the account, selection, last send and receive (`lastReceive`), conflicts and `stopped` count. The connected account’s `importPreview` includes `count` and the check time `at`. A zero count means there is no preview to open. Owner sessions also receive `stoppedContacts`. Each entry includes `googleSyncCleared`, true if the sync record was cleared. In that case **Send again** makes a new contact on the next send and leaves the old Google contact unchanged. |
 | POST | `/api/google/start` | owner | Start Google OAuth with new or saved client credentials. |
 | GET | `/api/google/authorize` | owner | Redirect the current session to Google for consent. |
 | GET | `/api/google/callback` | owner | Complete Google authorization and redirect to settings. A running send redirects the browser with `authorization=busy`. |
@@ -599,7 +602,7 @@ reserving a snapshot. The download checks the current data again.
 | GET | `/api/google/import/jobs/:id` | owner | Read import job `status`. For `done`, check `cancelled` first. A completed preview returns `count`, including zero. An apply can stop before producing a `report`. When present, the report includes partial results and the job returns `saved` (created plus merged). The report’s `notices` identify changed and already linked rows by position. `person_stopped` means the merge preserved a stopped link. Permanent deletion removes preview candidates and replaces their IDs in saved decisions and report entries with `personId: null, reason: "deleted"`. Submitting a deleted target returns 409 `google_import_stale`. An unsaved queued merge into it fails with the same reason. |
 | POST | `/api/google/receive` | owner | Queue a receive for linked contacts. Changes wait in Review. |
 | POST | `/api/google/send` | owner | Queue a send to Google Contacts. |
-| POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` for an existing Google contact or `create` for a new one next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
+| POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` to compare changes, `new` for a cleared sync record, or `create` to create a contact on the next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
 | POST | `/api/google/cancel` | owner | Request cancellation of a send, receive or import. |
 
 **Requests**
@@ -613,7 +616,7 @@ reserving a snapshot. The download checks the current data again.
 - POST `import/preview`, `receive` and `send` need no body. Like `import/apply`, they return 202 with `id` and `created`. Poll `import/jobs/:id` for import results.
 - GET `import/preview` then POST `import/apply` with `previewId` and [`decisions`](#import) as a JSON array. The job checks positions and requires a preview candidate for each merge. On 409 with reason `google_import_stale`, preview again.
 - Interrupted creates can block `send` with 409. Check Google Contacts for duplicates before explicitly retrying with `?retry=confirmed`.
-- `send-again` takes `{personId, resourceName, preview?, expected?}`. Set `preview: true`, then omit `preview` and send the returned `outcome` (`resume` or `create`) as `expected`.
+- `send-again` takes `{personId, resourceName, preview?, expected?}`. Set `preview: true`, then omit `preview` and send the returned `outcome` (`resume`, `create`, or `new`) as `expected`.
 - A stale link or mismatched `expected` gives 409. `cancel` needs no body (204).
 
 ## Settings

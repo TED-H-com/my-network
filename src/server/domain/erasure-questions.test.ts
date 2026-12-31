@@ -628,6 +628,179 @@ describe("stored and printed values in title history", () => {
 	);
 
 	describe("released title history after an onward merge", () => {
+		it.each([
+			{ field: "department", order: "middle", deletion: "BC" },
+			{ field: "department", order: "last", deletion: "CB" },
+			{ field: "title", order: "middle", deletion: "BC" },
+			{ field: "title", order: "last", deletion: "CB" },
+			...["BCD", "BDC", "CBD", "CDB", "DBC", "DCB"].map((deletion) => ({
+				field: "department",
+				order: deletion[0],
+				deletion,
+			})),
+		])(
+			"cleans the temporary $field when deleting the $order keeper first ($deletion)",
+			async ({ field, deletion }) => {
+				const a = await add("Ana Lin", acme("Original dept"));
+				const b = await add("Ben Lee");
+				const c = await add("Carol Chen");
+				const d = deletion.includes("D") ? await add("Dana Wu") : null;
+				const last = d ?? c;
+				await merge(a, b);
+				await merge(b, c);
+				if (d) await merge(c, d);
+				await expect(undo(a)).rejects.toMatchObject({ details: { reason: "later_person_merge" } });
+				const temporary = field === "department" ? "私人部門" : "私人職稱";
+				const setLocal = (value: string) =>
+					changeRole(last, (role) => {
+						const title = role.titles[0];
+						expect.assert(title);
+						const text = field === "department" ? role.department : title.title;
+						text.local = value;
+					});
+				await setLocal(temporary);
+				const { id, cardId, role } = await ask(last, undefined, "Chair");
+				await resolveTitleHistory(ctx, id, "keep_all", actor);
+				await detach(cardId);
+				await setLocal("");
+				if (d) await undo(c);
+				await undo(b);
+				await undo(a);
+				const original = await edit(a);
+				expect(original.identities[0]?.id).toBe(role);
+				const row = await question(id);
+				expect(row).toMatchObject({
+					person_id: null,
+					status: "resolved",
+					resolution_json: '{"decision":"keep_all"}',
+				});
+				const payload = reviewPayload(row, "title_history");
+				expect(payload).toMatchObject({
+					identityId: role,
+					department: {
+						stored: bilingual(field === "department" ? temporary : "", "Original dept"),
+						card: bilingual("", "Printed"),
+					},
+					notOnCard: [{ title: bilingual(field === "title" ? temporary : "", "Lead") }],
+					added: [{ title: bilingual("", "Chair") }],
+				});
+				const before = await questions();
+				const printedId = payload.added[0]?.id;
+				expect.assert(printedId);
+				let cleared = false;
+				for (const key of deletion) {
+					const keeper = key === "B" ? b : key === "C" ? c : d;
+					expect.assert(keeper);
+					await erase(keeper, true);
+					if (keeper === last) cleared = true;
+					// The new Chair row stayed with the last keeper on undo. Only
+					// its write target disappears along with that keeper's script.
+					const expected = cleared
+						? {
+								...row,
+								payload_json: row.payload_json.replace(temporary, "").replace(printedId, ""),
+							}
+						: row;
+					expect(await questions()).toEqual(
+						before.map((item) => (item.id === id ? expected : item)),
+					);
+					expect(await edit(a)).toEqual(original);
+					if (cleared) expect(JSON.stringify(await logs())).not.toContain(temporary);
+				}
+			},
+		);
+
+		it("preserves matching scripts in the survivor's open question and current role", async () => {
+			const a = await add("Ana Lin", acme("Original dept"));
+			const b = await add("Ben Lee");
+			const c = await add("Carol Chen");
+			const set = (personId: string, department: string, title: string, latin = "Lead") =>
+				changeRole(personId, (role) => {
+					const lead = role.titles[0];
+					expect.assert(lead);
+					role.department.local = department;
+					lead.title = bilingual(title, latin);
+				});
+			await merge(a, b);
+			await merge(b, c);
+			await set(c, "研發部", "主管");
+			const { id, cardId } = await ask(c, undefined, "Chair");
+			await resolveTitleHistory(ctx, id, "keep_all", actor);
+			await detach(cardId);
+			await set(c, "", "");
+			await undo(b);
+			await undo(a);
+			const row = await question(id);
+			const chairId = reviewPayload(row, "title_history").added[0]?.id;
+			expect.assert(chairId);
+			await erase(b, true);
+			expect(await questions()).toEqual([row]);
+			// Reuse both scripts in a later comparison. Only the department
+			// is still on the role when the last keeper goes.
+			await set(a, "研發部", "主管");
+			const own = await ask(a, undefined, "Advisor");
+			// Lead must also survive in the old answer once the current title changes.
+			await set(a, "研發部", "", "Manager");
+			const open = await question(own.id);
+			expect(open).toMatchObject({ person_id: a, status: "open" });
+			expect(open.payload_json).toContain("主管");
+			const original = await edit(a);
+			await erase(c, true);
+			expect(await questions()).toEqual([
+				{ ...row, payload_json: row.payload_json.replace("主管", "").replace(chairId, "") },
+				open,
+			]);
+			expect(await edit(a)).toEqual(original);
+		});
+
+		it("cleans both saved copies in a surviving onward merge after the middle keeper goes", async () => {
+			const a = await add("Ana Lin", acme("Original dept"));
+			const b = await add("Ben Lee");
+			const c = await add("Carol Chen");
+			const d = await add("Dana Wu");
+			const e = await add("Eli Ho");
+			await merge(a, b);
+			await merge(b, c);
+			const set = (local: string) =>
+				changeRole(c, (role) => {
+					role.department.local = local;
+				});
+			await set("私人部門");
+			const { id, cardId } = await ask(c, undefined, "Chair");
+			// Move the open question twice so a copy survives on a merge
+			// between two contacts who are both staying.
+			await merge(c, d);
+			const { mergeId } = await merge(d, e);
+			await undo(d);
+			await undo(c);
+			await resolveTitleHistory(ctx, id, "keep_all", actor);
+			await detach(cardId);
+			await set("");
+			await undo(b);
+			await undo(a);
+			const copies = async () => {
+				const changes: ReviewChange[] = (await record(mergeId)).reviewChanges;
+				const change = changes.find(({ before }) => before.id === id);
+				expect.assert(change?.after);
+				return [change.before.payload_json, change.after.payload_json];
+			};
+			const row = await question(id);
+			const printedId = reviewPayload(row, "title_history").added[0]?.id;
+			expect.assert(printedId);
+			const original = await copies();
+			for (const payload of original) expect(payload).toContain("私人部門");
+			await erase(b, true);
+			expect(await copies()).toEqual(original);
+			expect(await questions()).toEqual([row]);
+			await erase(c, true);
+			const cleaned = (json: string) => json.replace("私人部門", "").replace(printedId, "");
+			// Both snapshots are exact copies of the open question C sent
+			// onward. Deletion drops that undo instruction, keeping the answer.
+			expect((await record(mergeId)).reviewChanges).toEqual([]);
+			expect(await questions()).toEqual([{ ...row, payload_json: cleaned(row.payload_json) }]);
+			expect(JSON.stringify(await logs())).not.toContain("私人部門");
+		});
+
 		async function onward(temporaryDepartment = "") {
 			const source = await add("Ana", acme("Original dept"));
 			const keeper = await add("Ben");

@@ -18,8 +18,7 @@ import {
 } from "../domain/merge.ts";
 import { closeReviewRow, currentReview, reviewPayload, updateReviewRow } from "../domain/review.ts";
 import { readSetting } from "../domain/settings.ts";
-import { linkErasure } from "./erasure.ts";
-import { fieldNames } from "./fields.ts";
+import { questionGroup } from "./contributors.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease } from "./lease.ts";
 import {
@@ -28,7 +27,7 @@ import {
 	readLinkedContacts,
 	reconcileGoogleLinks,
 } from "./links.ts";
-import { mergedReviewData, readAgreement, readBaseline } from "./mapping.ts";
+import { mergedReviewData } from "./mapping.ts";
 import { peopleApi, type Remote } from "./people.ts";
 import type { UpdateWrites } from "./update-writes.ts";
 
@@ -92,18 +91,6 @@ async function stillMerged(db: Queryable, { keptId, mergedId, linkedResourceName
 		: null;
 }
 
-// This extra link stopped syncing when its person merged. Only its local
-// snapshots establish ownership. The combined contact and Google's copy
-// can both include values that never belonged to this person.
-function extraHistory(json?: string) {
-	const saved = readBaseline(json);
-	if (!saved.erased) return {};
-	const local = Object.fromEntries(
-		fieldNames.map((key) => [key, readAgreement(key, saved[key])?.mine ?? []]),
-	);
-	return { erased: saved.erased, local };
-}
-
 // UNION visits each reachable person once, even for shared paths or cycles.
 // Keep depth out of the recursive rows so a repeated person is always a duplicate.
 export async function readMergedState(db: Queryable, links: MergedLink[]) {
@@ -142,7 +129,6 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 				"google_link.person_id",
 				"google_link.resource_name",
 				"google_link.keep_after_merge",
-				"google_link.baseline_json",
 				"question.payload_json",
 			])
 			.execute();
@@ -171,7 +157,6 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 					resource_name: extra.resource_name,
 					keptId: target.person_id,
 					payload_json: extra.payload_json,
-					...extraHistory(extra.baseline_json ?? undefined),
 				},
 			];
 		});
@@ -180,7 +165,6 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 }
 
 export function reviewMergedLinks(
-	masterKey: Buffer,
 	batch: UpdateWrites,
 	links: MergedLink[],
 	state: Awaited<ReturnType<typeof readMergedState>>,
@@ -209,13 +193,7 @@ export function reviewMergedLinks(
 			personId: keptId,
 			subjectKey,
 			payload: {
-				...mergedReviewData(
-					keptId,
-					moved,
-					remote,
-					groups,
-					linkErasure(masterKey, pair, pair.local),
-				),
+				...mergedReviewData(keptId, moved, remote, groups),
 				deferred: open
 					? reviewPayload({ kind: "google_merged", payload_json: open }, "google_merged").deferred
 					: false,
@@ -565,14 +543,6 @@ async function saveMergedAnswer(review: MergeReview, state: MergedContactState) 
 		remote &&
 		!protectedContact &&
 		(refresh || (decision === "later" && remote.resourceName !== extra));
-	const prior = refreshLink
-		? await ctx.db
-				.selectFrom("google_link")
-				.select("baseline_json")
-				.where("person_id", "=", link.mergedId)
-				.executeTakeFirst()
-		: undefined;
-	const history = extraHistory(prior?.baseline_json);
 	const replacement =
 		remote && refreshLink
 			? mergedReviewData(
@@ -580,7 +550,6 @@ async function saveMergedAnswer(review: MergeReview, state: MergedContactState) 
 					{ ...link, linkedResourceName: remote.resourceName },
 					remote,
 					await api.labels(),
-					linkErasure(ctx.masterKey, history, history.local),
 				)
 			: payload;
 	const same = await writeTransaction(ctx.db, async (tx) => {
@@ -596,7 +565,17 @@ async function saveMergedAnswer(review: MergeReview, state: MergedContactState) 
 			await updateReviewRow(
 				tx,
 				row,
-				{ payload_json: JSON.stringify({ ...replacement, deferred: decision === "later" }) },
+				{
+					payload_json: JSON.stringify({
+						...replacement,
+						deferred: decision === "later",
+						contributors: await questionGroup(tx, {
+							personId: keptId,
+							subjectKey: row.subject_key,
+							sourceId: link.mergedId,
+						}),
+					}),
+				},
 				stale,
 			);
 			return false;

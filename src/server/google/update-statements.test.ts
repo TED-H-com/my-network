@@ -55,13 +55,16 @@ function traceWrites() {
 	return () => writes.filter((queries) => queries.some((query) => query.includes("google_link")));
 }
 
-it("uses at most two statements per transaction to send 200 changed contacts", async () => {
+it("confirms 200 changed contacts with a single link write", async () => {
 	const batches = traceWrites();
 	expect(await send()).toMatchObject({ updated: 200, failed: 0 });
 	const writes = batches();
-	// Expired delete keys and stopped extras, then one read and one apply for the batch.
-	expect(writes).toHaveLength(3);
-	for (const queries of writes) expect(queries.length).toBeLessThanOrEqual(2);
+	// Expired delete keys and stopped extras, then planning, staging and confirmation.
+	expect(writes).toHaveLength(4);
+	expect(writes.map((queries) => queries.length)).toEqual([2, 1, 3, 4]);
+	expect(
+		writes.flat().filter((query) => /update (?:"[^"]+"\.)?"google_link"/.test(query)),
+	).toHaveLength(1);
 });
 
 it("batches renames and 200 questions, preserving open dates and reopening resolved conflicts", async () => {
@@ -78,11 +81,11 @@ it("batches renames and 200 questions, preserving open dates and reopening resol
 	const batches = traceWrites();
 	expect(await send()).toMatchObject({ conflicts: 200, failed: 0 });
 	// Expired delete keys and stopped extras first. Then ownership, rename and dismiss,
-	// two error stamps, two supersessions and three inserts.
+	// two error stamps, two supersessions, two contributor reads and three inserts.
 	const [cleanup, batch, ...rest] = batches();
 	expect(rest).toHaveLength(0);
-	expect(cleanup?.length).toBeLessThanOrEqual(2);
-	expect(batch?.length).toBeLessThanOrEqual(10);
+	expect(cleanup?.length).toBe(2);
+	expect(batch?.length).toBe(12);
 	const original = await questions();
 	expect(original).toHaveLength(200);
 	expect(original.filter((row) => row.kind === "google_deleted")).toHaveLength(100);
@@ -90,11 +93,14 @@ it("batches renames and 200 questions, preserving open dates and reopening resol
 	advance(1000);
 	expect(await send()).toMatchObject({ conflicts: 200, failed: 0 });
 	expect(await questions()).toEqual(original);
-	await ctx.db.updateTable("person").set({ note: "" }).execute();
-	expect(await send()).toMatchObject({ unchanged: 100, conflicts: 100, failed: 0 });
+	// Matching edits still resolve without a write. A local revert alone now asks about the remote note.
+	await ctx.db.updateTable("person").set({ note: "Remote edit" }).execute();
+	expect(await send()).toMatchObject({ updated: 100, conflicts: 100, failed: 0 });
 	const closed = await questions();
 	expect(closed.filter((row) => row.status === "resolved")).toHaveLength(100);
 	advance(1000);
+	for (const name of google.contacts.keys())
+		google.edit(name, { biographies: [{ value: "New remote edit" }] });
 	await ctx.db.updateTable("person").set({ note: "Changed" }).execute();
 	expect(await send()).toMatchObject({ conflicts: 200, failed: 0 });
 	const reopened = await questions();
@@ -102,12 +108,19 @@ it("batches renames and 200 questions, preserving open dates and reopening resol
 		original.map((row, index) => {
 			if (row.kind !== "google_conflict") return row;
 			const payload = JSON.parse(row.payload_json);
-			const revision = JSON.parse(reopened[index]?.payload_json ?? "{}").revision;
+			const refreshed = JSON.parse(reopened[index]?.payload_json ?? "{}");
+			const { revision } = refreshed;
+			expect(refreshed).toMatchObject({
+				resourceName: payload.resourceName,
+				mine: payload.mine,
+				google: { notes: "New remote edit" },
+				deferred: false,
+			});
 			expect(revision > payload.revision).toBe(true);
 			return {
 				...row,
 				created_at: ctx.now().toISOString(),
-				payload_json: JSON.stringify({ ...payload, revision }),
+				payload_json: expect.any(String),
 			};
 		}),
 	);

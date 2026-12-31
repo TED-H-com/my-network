@@ -39,7 +39,7 @@ function reviewRevision(
 ) {
 	const question = {
 		...row,
-		payload_json: { ...stored, revision: undefined },
+		payload_json: { ...stored, revision: undefined, contributors: undefined },
 		comparison: comparison && { ...comparison, revision: undefined },
 	};
 	const json = JSON.stringify(question, (_, value: unknown) => {
@@ -84,11 +84,28 @@ export async function currentReview(
 	if (revision !== undefined) checkReviewRevision(row, revision);
 	if (row && row.status !== "open" && !stale)
 		throw new AppError("conflict", "This question is already answered");
-	if (row?.status !== "open" || !isDeepStrictEqual(row, initial)) {
+	if (row?.status !== "open" || !sameQuestion(row, initial)) {
 		if (stale) throw stale;
 		contactsChanged();
 	}
 	return row;
+}
+
+// Optimistic question checks and undo fingerprints bind the agreement,
+// not additions to its private history. Preserve legacy text otherwise.
+export function withoutContributors(json: string) {
+	if (!/"(contributors|agreements|localJob|destinationRoleId|erased)"/.test(json)) return json;
+	const saved = reviewObject(json);
+	delete saved.contributors;
+	delete saved.erased;
+	return JSON.stringify(saved);
+}
+
+function sameQuestion(row: ReviewItemTable, initial: ReviewItemTable) {
+	return isDeepStrictEqual(
+		{ ...row, payload_json: withoutContributors(row.payload_json) },
+		{ ...initial, payload_json: withoutContributors(initial.payload_json) },
+	);
 }
 
 // A standalone statement can bypass Postgres's advisory writer lock. Match the
@@ -163,7 +180,13 @@ export function reviewObject(json: string): Record<string, unknown> {
 	try {
 		const parsed: unknown = JSON.parse(json);
 		if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-			return parsed as Record<string, unknown>;
+			const payload = parsed as Record<string, unknown>;
+			// Old Google questions included internal field provenance. It no longer
+			// participates in display, revision checks or comparisons.
+			delete payload.agreements;
+			delete payload.localJob;
+			delete payload.destinationRoleId;
+			return payload;
 		}
 	} catch {
 		return {};
@@ -183,6 +206,7 @@ export function toReviewItem(row: ReviewItemTable, comparison?: TitleHistoryPayl
 			({ id, title }) => ({ id, title }),
 		);
 	}
+	delete payload.contributors;
 	if (row.kind === "duplicate_person") delete payload.originalPersonIds;
 	if (row.kind === "face_match" || row.kind === "duplicate_person") delete payload.candidateSources;
 	// Carry the operation that closed the question even if the pair is later merged again.
