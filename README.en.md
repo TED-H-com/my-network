@@ -174,6 +174,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   If the AI reading arrives after you edit the draft, you can select which empty fields to fill, including each script separately.
   New contact details and roles are offered as separate entries, and saving the draft keeps your choices.
   Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
+  If the saved draft, meeting details, pictures or stored reading change after review, the web app stops confirmation or reset and keeps your unsaved edits on screen.
+  Copy any edits you need before loading the latest version. Check the card and preview it again before confirming.
   **Replace the edited draft with the new reading** applies only to the draft you reviewed. If another device changed it, reload the card and review the changes before trying again.
   If you save a correction or reset the draft while the reading waits or runs, the app keeps your choice and stores the new reading separately.
   In **Cards**, turn on **Compare with a new reading**, choose 1–6 saved cards and select **Start comparison**.

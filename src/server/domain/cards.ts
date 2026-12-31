@@ -567,6 +567,27 @@ function relationshipOf(card: CardTable): Relationship {
 	};
 }
 
+/** Use saved content because two corrections can have the same timestamp. A new reading
+ * can change the reset target even when it leaves the working draft alone. */
+export function cardBaseOf(card: CardTable, expected?: string): string {
+	const current = sha256Hex(
+		Buffer.from(
+			JSON.stringify([
+				card.id,
+				card.draft_json,
+				relationshipOf(card),
+				card.image_rev,
+				card.extraction_json,
+			]),
+		),
+	);
+	if (expected !== undefined && expected !== current)
+		throw new AppError("conflict", "The card changed. Review it again.", {
+			details: { cardChanged: true },
+		});
+	return current;
+}
+
 export async function getCardDetail(db: Queryable, id: string): Promise<CardDetail> {
 	const card = await loadCardRow(db, id);
 	const images = await db.selectFrom("card_image").selectAll().where("card_id", "=", id).execute();
@@ -623,6 +644,7 @@ export async function getCardDetail(db: Queryable, id: string): Promise<CardDeta
 		introducer:
 			card.introducer_person_id === null ? null : (people.get(card.introducer_person_id) ?? null),
 		candidates,
+		cardBase: cardBaseOf(card),
 		imageRev: card.image_rev,
 		confirmedAt: card.confirmed_at,
 	};
@@ -798,11 +820,13 @@ export async function resetCardDraft(
 	ctx: Ctx,
 	cardId: string,
 	to?: "reading",
+	cardBase?: string,
 ): Promise<DraftSource> {
 	const at = ctx.now().toISOString();
 	const source = await writeTransaction(ctx.db, async (tx) => {
 		const card = await loadCardRow(tx, cardId, true);
 		const { source, json } = await resetDraftValue(tx, card, to);
+		cardBaseOf(card, cardBase);
 		const update = await tx
 			.updateTable("card")
 			.set({

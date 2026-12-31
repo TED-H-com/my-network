@@ -1061,6 +1061,40 @@ function reading(name: string) {
 	return value;
 }
 
+it("binds both imported reset choices to the reviewed draft and finished reading", async () => {
+	await withReader(async (id, mock) => {
+		const client = await signedInApp(runtime);
+		const path = `/api/cards/${id}`;
+		const detail = async () => cardDetailSchema.parse(await (await client.request(path)).json());
+		const reset = (base: string, to = "") =>
+			client.request(`${path}/draft?cardBase=${base}${to}`, { method: "DELETE" });
+		const read = async (name: string) => {
+			mock.control.enqueue({ value: reading(name) });
+			await reprocessCard(runtime.ctx, id, { replaceDraft: false, destination: target(mock) });
+			await drain();
+			return detail();
+		};
+		const opened = await read("Amber Example");
+		const latest = await read("Cobalt Example");
+		expect(latest.draft).toEqual(opened.draft);
+		expect((await reset(opened.cardBase, "&to=reading")).status).toBe(409);
+		expect(await detail()).toEqual(latest);
+		const corrected = draft({ latin: "Owner Example" }, []);
+		await saveCardDraft(runtime.ctx, id, corrected, latest.draft);
+		for (const to of ["", "&to=reading"])
+			expect((await reset(latest.cardBase, to)).status).toBe(409);
+		const saved = await detail();
+		expect(saved.draft).toEqual(corrected);
+		const adopted = cardDetailSchema.parse(
+			await (await reset(saved.cardBase, "&to=reading")).json(),
+		);
+		expect(adopted.draft.person.name.latin).toBe("Cobalt Example");
+		expect(await (await reset(adopted.cardBase)).json()).toMatchObject({ draft: fields });
+		await drain();
+		expect(mock.control.requests).toHaveLength(2);
+	});
+});
+
 it("uses the stored reading like ordinary Reset and restores the exact supplied draft without another call", async () => {
 	await withReader(async (id, mock) => {
 		const { ctx } = runtime;

@@ -42,8 +42,12 @@ const reviewedDraft = cardDraftSchema.extend({
 	tags: z.array(extractedTagSchema.extend({ name: tagInputName })),
 });
 
+/** Opaque version of the saved card, independent of edits proposed in a preview. */
+export const cardBaseSchema = z.string().regex(/^[a-f0-9]{64}$/);
+
 export const confirmRequestSchema = z
 	.object({
+		cardBase: cardBaseSchema.optional(),
 		draft: reviewedDraft,
 		/** The person this card belongs to. Null creates a new person. */
 		personId: z.string().nullable(),
@@ -62,6 +66,7 @@ export const confirmRequestSchema = z
 export type ConfirmRequest = z.infer<typeof confirmRequestSchema>;
 
 export const previewRequestSchema = z.object({
+	cardBase: cardBaseSchema.optional(),
 	draft: reviewedDraft,
 	personId: z.string().nullable(),
 	isSelf: z.boolean(),
@@ -118,6 +123,7 @@ const historyQuestionSchema = z.object({
 });
 
 export const confirmPreviewSchema = z.object({
+	cardBase: cardBaseSchema,
 	/** The draft, with role links filled in when `autoLink` was requested. */
 	draft: cardDraftSchema,
 	personId: z.string().nullable(),
