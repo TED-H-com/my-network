@@ -54,6 +54,8 @@ export const googleConnectMessages = {
 } as const satisfies ErrorMessages;
 
 export function mergeLimitMessage(t: TranslateFn, field: MergeLimit, undo = false) {
+	if (undo && field === "identities")
+		return t("people.undoRoleLimit", { limit: mergeLimits.identities });
 	return t(undo ? "people.undoLimit" : "people.mergeLimit", {
 		field: t(`people.mergeField.${field}`),
 		limit: mergeLimits[field] ?? 0,

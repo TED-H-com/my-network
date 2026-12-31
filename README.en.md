@@ -312,7 +312,10 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   **Google Contacts is an exception.** Deletion removes entire Google questions that may contain the deleted person’s details, including past answers. It stops sending other contacts whose Google copies may contain those details. A notice shows how many and links to **Settings → Google Contacts**. The list and each contact’s page explain why. **Send again** creates a new contact on the next send. Delete the old copy yourself in Google Contacts if you no longer need it.
   If you undo a chain of merges and a role returns to its original contact, deleting an intermediate contact leaves the original department and titles in Review.
   You can still undo other merges. If deletion removed a field’s previous value, undo leaves that field unchanged and asks you to check it.
-  On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
+  On a contact’s page, merge two roles manually to combine titles, contact details and card links. Organizations stay separate.
+  You can undo the merge while the merged role remains unchanged. Undo needs room for one more role. If the contact already has 100 roles, nothing changes.
+  Check the other roles and make room without changing the merged role or its position. Save, then use your browser’s Back button to return to **Undo merge**.
+  If you came here to undo a contact merge, finish undoing the role merge first. Then return to the other contact and try again.
   Undo chained organization merges in reverse order. Undo stops if a moved role was deleted or reassigned,
   even if it later returned to the same organization. It also stops if the organization you kept would
   have no name in either script, or if an older merge lacks the history needed to verify moved roles.
@@ -1086,7 +1089,7 @@ and `cursor`. Pass `nextCursor` back as `cursor` until it is `null`. Use UUIDv7 
 | `append_note` | write | `personId`, nonblank `text` | Append a dated paragraph. The combined note must fit the 20,000-character limit. |
 | `add_tags`, `remove_tags` | write | `personIds`, `tags` | Supply 1–50 people and 1–50 `{name, category}` pairs. Adding creates missing tags. |
 | `merge_roles` | write | `personId`, `keptId`, `mergedId`, `baseUpdatedAt` | Merge roles of one contact. Pass `updatedAt` from `get_contact` as `baseUpdatedAt`. Organization merges are separate. |
-| `undo_merge_roles` | write | `personId`, `mergedId`, `mergeId`, `baseUpdatedAt` | Supply the returned `mergeId` and pass the returned `updatedAt` as `baseUpdatedAt`. Undo stops if the roles changed. |
+| `undo_merge_roles` | write | `personId`, `mergedId`, `mergeId`, `baseUpdatedAt` | Use the original `mergeId` and the contact’s current `updatedAt` as `baseUpdatedAt`. Undo needs room for one more role and stops if the merged role changed. |
 | `create_contact` | write | `name`, `familyName`, `givenName`, `roles`, `contacts`, `note`, `tags` | Supply `name.local` or `name.latin`. Other inputs are optional. Each name part accepts `local` and `latin` (up to 500 characters each). Exports use the parts for a single script only when both are present and match the full name. Up to 50 current roles, 50 titles per role, 50 personal details and 50 tags. No role contacts or extension field. |
 
 `create_contact` saves a separate contact and returns up to 20 matches in `possibleDuplicates` with IDs, names and reasons.

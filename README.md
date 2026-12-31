@@ -247,7 +247,10 @@ Node 預設監聽 `127.0.0.1`。Compose 預設也只在主機的這個位址開�
   **Google 聯絡人是例外。** 系統會整筆移除可能含有已刪除者資料的 Google 問題，包括先前的回答。若其他聯絡人在 Google 的副本可能含有這些資料，系統會停止傳送，並顯示人數和「設定 → Google 聯絡人」連結。清單與個人頁面會說明原因。選擇「恢復傳送」後，下次傳送會在 Google 新增聯絡人。若不需要舊的副本，請自行到 Google 聯絡人刪除。
   若接連取消多次合併，讓身分回到原聯絡人名下，刪除中途接手該身分的聯絡人時，「待確認」仍會保留原本的部門和職稱。
   其他合併仍可取消。若永久刪除時已清除某個欄位的原值，取消合併時會保留該欄位的現值並提醒你檢查。
-  在聯絡人頁面可手動合併同一人的兩個身分，保留職稱、聯絡方式與名片連結。資料未變更前可以復原，組織需另行合併。
+  在聯絡人頁面可手動合併同一人的兩個身分，保留職稱、聯絡方式與名片連結。組織需另行合併。
+  合併後的身分未變更時可以復原。復原時會多一個身分，若聯絡人已有 100 個身分，系統會維持合併狀態，資料不變。
+  請調整其他身分，騰出一個位置，並保留合併後身分的內容和順序。儲存後，按瀏覽器的「上一頁」回到「取消合併」。
+  若要取消聯絡人合併，請先復原系統指出的身分合併，再回到另一位聯絡人的頁面重試。
   組織若經過多次合併，請從最後一次開始依序復原。若當時移轉的身分已刪除或改隸其他組織，即使後來又轉回來，也無法復原。
   若復原會讓保留的組織失去所有名稱，或舊版合併紀錄不足以確認移轉的身分歸屬，也無法復原。
   合併或復原時，系統會更新所有成員的搜尋資料。已儲存的名片草稿會連到合併後的組織。
@@ -860,7 +863,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 | `append_note` | write | `personId`、不可空白的 `text` | 追加註明日期的段落，合併後的備註不得超過 20,000 字。 |
 | `add_tags`、`remove_tags` | write | `personIds`、`tags` | 每批提供 1–50 位聯絡人和 1–50 組 `{name, category}`。加上標籤時會建立缺少的標籤。 |
 | `merge_roles` | write | `personId`、`keptId`、`mergedId`、`baseUpdatedAt` | 合併同一人的身分時，將 `get_contact` 的 `updatedAt` 填入 `baseUpdatedAt`。組織須另行合併。 |
-| `undo_merge_roles` | write | `personId`、`mergedId`、`mergeId`、`baseUpdatedAt` | 提供合併結果的 `mergeId`，並將回傳的 `updatedAt` 填入 `baseUpdatedAt`。身分已變更就無法復原。 |
+| `undo_merge_roles` | write | `personId`、`mergedId`、`mergeId`、`baseUpdatedAt` | 沿用原本的 `mergeId`，將聯絡人目前的 `updatedAt` 填入 `baseUpdatedAt`。復原需要多一個身分的位置，合併後的身分已變更就無法復原。 |
 | `create_contact` | write | `name`、`familyName`、`givenName`、`roles`、`contacts`、`note`、`tags` | 請填 `name.local` 或 `name.latin`，其餘選填。姓、名都可填 `local` 和 `latin`（各最多 500 字）。匯出時，若姓名只用一種文字，且姓、名都已填寫並與全名相符，才會使用這兩個欄位。最多 50 個現任身分、每個身分 50 個職稱、50 筆個人聯絡方式和 50 個標籤。沒有身分專用聯絡方式或分機欄位。 |
 
 `create_contact` 會另外新增一位聯絡人，在 `possibleDuplicates` 回傳最多 20 位可能重複者的 ID、姓名和原因，不會建立待確認問題。

@@ -156,6 +156,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 若復原合併後任一位聯絡人會超過編輯上限，`POST /api/people/:id/unmerge` 會撤銷這次操作的所有變更並回傳 400 `bad_request`。`error.details` 包含 `reason: "person_merge_limit"`、`operation: "undo"`、`field` 和 `limit`（例如 `roleContacts` 上限為 100，`titles` 上限為 50）。請先編輯合併後的聯絡人，騰出空間後再用相同的 `mergeId` 重試。
 - 其他復原衝突包括 `not_merged`、`missing_merge` 和 `merge_mismatch`。Google 刪除作業也可能阻止復原（`google_delete_in_progress` 或 `google_delete_unconfirmed`）。
 - 合併與復原身分時，除上述欄位外還須傳聯絡人的 `baseUpdatedAt`，不可留白。多傳欄位回傳 400，時間戳記過期回傳 409。
+- 若復原身分合併會產生第 101 個身分，伺服器會撤銷這次操作的所有變更，回傳 400 `bad_request`，`error.details` 為 `{ "reason": "person_merge_limit", "operation": "undo", "field": "identities", "limit": 100 }`。請調整其他身分，保留合併後身分的內容和順序。重試時沿用原本的 `mergeId`，並將聯絡人最新的 `updatedAt` 填入 `baseUpdatedAt`。
 - 回應除 ID 外還有 `updatedAt`、`organizationsDiffer` 和 `organizationMerge`。合併後超過編輯上限時回傳 400（`person_merge_limit` 或 `role_limit`）。
 - 啟動或加入重複聯絡人掃描（202）或依 ID 取消都不需本文。GET 可帶 `id?`，省略時回傳最近一次掃描結果或 `null`。
 - POST `/api/followup/wording` 只接受 JSON `{language, subject, message}`。語言為 `zh-TW` 或 `en`。去除頭尾空白後，主旨限 0–200 個 UTF-16 碼元，內容限 1–4,000 個，兩者都不可含 NUL。格式錯誤回傳 400 `bad_request`。跨網站請求與 API 權杖都會遭拒（403）。
