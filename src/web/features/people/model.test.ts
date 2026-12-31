@@ -11,6 +11,7 @@ import { displayNumber } from "../phone-format.ts";
 import {
 	changedFields,
 	contactActions,
+	contactMove,
 	earliest,
 	editorChecks,
 	filters,
@@ -59,6 +60,92 @@ describe("implicit desktop selection", () => {
 		expect(implicitPerson([alpha, beta], undefined)).toBe(alpha.id);
 		expect(implicitPerson([alpha], beta.id)).toBe(alpha.id);
 		expect(implicitPerson([], beta.id)).toBeUndefined();
+	});
+});
+
+describe("moving contact details", () => {
+	const row = { ...newContact(), value: "2025550143", label: "Desk", extension: "21" };
+	const sibling = { ...row, extension: "22" };
+	const role = { ...newRole(true), contacts: [sibling] };
+	const other = newRole(false);
+	const edit = { contacts: [row], identities: [role, other] };
+
+	it("moves just the selected unsaved row, preserving both null IDs and distinct extensions", () => {
+		expect(contactMove(edit, row, null)).toBeNull();
+		const first = contactMove(edit, row, role);
+		expect.assert(typeof first === "function");
+		const after = first();
+		expect(after.contacts).toEqual([]);
+		expect(after.identities[0]?.contacts).toEqual([sibling, row]);
+		expect(after.identities[0]?.contacts[1]).toBe(row);
+		expect(after.identities[1]).toBe(other);
+		expect(edit.contacts).toEqual([row]);
+		expect(role.contacts).toEqual([sibling]);
+		const next = contactMove(after, row, other);
+		expect.assert(typeof next === "function");
+		const moved = next();
+		expect(moved.identities.map((r) => r.contacts)).toEqual([[sibling], [row]]);
+		const back = contactMove(moved, row, null);
+		expect.assert(typeof back === "function");
+		expect(back()).toEqual(edit);
+	});
+
+	it("keeps IDs, distinct translations and unrelated kinds when moving a bilingual address", () => {
+		const address = {
+			...row,
+			id: "address",
+			kind: "address" as const,
+			extension: "",
+			value: "台北",
+			valueLatin: "Taipei",
+		};
+		const office = {
+			...role,
+			contacts: [
+				{ ...address, id: "address2", valueLatin: "Taipei City" },
+				{ ...address, id: "other", kind: "other" as const },
+			],
+		};
+		const move = contactMove({ contacts: [address], identities: [office] }, address, office);
+		expect.assert(typeof move === "function");
+		expect(move().identities[0]?.contacts).toEqual([...office.contacts, address]);
+	});
+
+	it("keeps the last free slot and refuses a full list in either direction", () => {
+		const contacts = Array.from({ length: 99 }, (_, i) => ({ ...newContact(), value: String(i) }));
+		const free = { ...other, contacts };
+		const full = { ...other, contacts: [...contacts, sibling] };
+		const last = contactMove({ contacts: [row], identities: [free] }, row, free);
+		expect.assert(typeof last === "function");
+		expect(last().identities[0]?.contacts).toHaveLength(100);
+		expect(contactMove({ contacts: [row], identities: [full] }, row, full)).toBe("people.moveFull");
+		expect(
+			contactMove(
+				{ contacts: full.contacts, identities: [{ ...other, contacts: [row] }] },
+				row,
+				null,
+			),
+		).toBe("people.moveFull");
+	});
+
+	it("leaves exact duplicate, tax ID and primary conflicts to the owner", () => {
+		const target = { ...other, contacts: [{ ...row, value: " 2025550143 " }] };
+		expect(contactMove({ ...edit, identities: [target] }, row, target)).toBe(
+			"people.moveDuplicate",
+		);
+		const primary = { ...row, isPrimary: true };
+		const destination = { ...other, contacts: [{ ...sibling, isPrimary: true }] };
+		expect(
+			contactMove({ contacts: [primary], identities: [destination] }, primary, destination),
+		).toBe("people.movePrimary");
+		const tax = { ...newContact(), kind: "other" as const, label: "統一編號", value: "12345678" };
+		const owned = { ...other, contacts: [{ ...tax, value: "87654321" }] };
+		expect(contactMove({ contacts: [tax], identities: [owned] }, tax, owned)).toBe(
+			"people.moveTaxId",
+		);
+		expect(contactMove({ contacts: [primary], identities: [role] }, primary, role)).toBeTypeOf(
+			"function",
+		);
 	});
 });
 
