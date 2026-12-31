@@ -360,7 +360,10 @@ describe("cards with supplied fields", () => {
 			.execute();
 		const pause = new Hold(readsTable("card"));
 		const queued = readWaitingCards(
-			{ ...ctx, db: ctx.db.withPlugin(pause) },
+			{
+				...ctx,
+				withSnapshot: (work) => ctx.withSnapshot((snapshot) => work(snapshot.withPlugin(pause))),
+			},
 			{ includeFailed: true },
 		);
 		try {

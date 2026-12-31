@@ -11,7 +11,7 @@ import { addDays, localDate } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
 import { inChunks, readTransaction } from "../db/util.ts";
 import { countUnreadCards, listCards } from "./cards.ts";
-import { emptyFilter, findPeopleIds, findSelfId, listPeopleByFilter } from "./people.ts";
+import { countPeopleWithFaces, dashboardPeople, findSelfId, preferredScript } from "./people.ts";
 import { loadPersonSummaries } from "./people-read.ts";
 import { countOpenReviewItems } from "./review.ts";
 import { pairUpdatesForCounts } from "./review-pairs.ts";
@@ -36,26 +36,23 @@ async function readDashboard(ctx: DashboardContext): Promise<Dashboard> {
 	const { db } = ctx;
 	const today = localDate(ctx.config.timeZone, ctx.now());
 	const short = { limit: DASHBOARD_LIST_LENGTH };
+	const prefer = await preferredScript(db);
 
 	const [recent, due, withFace, ahead, organizations, cards, tags, byKind, drafts, unread, self] =
 		await Promise.all([
-			listPeopleByFilter(ctx, emptyFilter(), { ...short, sort: "recent" }),
-			listPeopleByFilter(
-				ctx,
-				{ ...emptyFilter(), followup: "due" },
-				{ ...short, sort: "followup" },
-			),
-			// Counted only, so the cheapest order will do.
-			findPeopleIds(ctx, { ...emptyFilter(), face: "with" }, "recent"),
+			dashboardPeople(db, today, "recent", short.limit, prefer),
+			dashboardPeople(db, today, "followup", short.limit, prefer),
+			countPeopleWithFaces(db, today),
 			db
 				.selectFrom("person")
-				.select("id")
+				.select(["id", (eb) => eb.fn.countAll<number>().over().as("total")])
 				.where("status", "=", "active")
 				.where("is_self", "=", 0)
 				.where("next_followup_date", ">", today)
 				.where("next_followup_date", "<=", addDays(today, DASHBOARD_UPCOMING_DAYS))
 				.orderBy("next_followup_date")
 				.orderBy("id")
+				.limit(short.limit)
 				.execute(),
 			db
 				.selectFrom("organization")
@@ -80,7 +77,7 @@ async function readDashboard(ctx: DashboardContext): Promise<Dashboard> {
 
 	const upcoming = await loadPersonSummaries(
 		db,
-		ahead.slice(0, DASHBOARD_LIST_LENGTH).map((row) => row.id),
+		ahead.map((row) => row.id),
 	);
 	const notes = new Map(
 		(
@@ -107,7 +104,7 @@ async function readDashboard(ctx: DashboardContext): Promise<Dashboard> {
 		today,
 		counts: {
 			people: recent.total,
-			peopleWithFace: withFace.length,
+			peopleWithFace: withFace,
 			organizations: Number(organizations.count),
 			cards: cardCount((status) => status !== "archived"),
 			tags: Number(tags.count),
@@ -117,7 +114,7 @@ async function readDashboard(ctx: DashboardContext): Promise<Dashboard> {
 			due: due.items.map(withNote),
 			dueCount: due.total,
 			upcoming: upcoming.map(withNote),
-			upcomingCount: ahead.length,
+			upcomingCount: Number(ahead[0]?.total ?? 0),
 		},
 		recentPeople: recent.items,
 		drafts: {

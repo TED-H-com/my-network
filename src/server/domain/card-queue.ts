@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { readDestinationSchema } from "../../shared/api.ts";
-import type { Queryable } from "../db/schema.ts";
+import type { CardTable, Queryable } from "../db/schema.ts";
 import { isPostgres } from "../db/util.ts";
-import { enqueueJob } from "../jobs/queue.ts";
+import { enqueueJob, enqueueNewJobs } from "../jobs/queue.ts";
 
 /**
  * The background work of a card, as jobs.
@@ -68,6 +68,12 @@ async function readPayload(db: Queryable, cardId: string, rev: number): Promise<
 		.select(["import_destination_json", "replace_draft_hash"])
 		.where("id", "=", cardId)
 		.executeTakeFirstOrThrow();
+	return payloadForRead(cardId, rev, card);
+}
+
+type ReadPermission = Pick<CardTable, "import_destination_json" | "replace_draft_hash">;
+
+function payloadForRead(cardId: string, rev: number, card: ReadPermission): ReadJobPayload {
 	return {
 		cardId,
 		rev,
@@ -76,6 +82,28 @@ async function readPayload(db: Queryable, cardId: string, rev: number): Promise<
 		}),
 		...(card.replace_draft_hash && { replaceVersion: card.replace_draft_hash }),
 	};
+}
+
+function readJob(payload: ReadJobPayload) {
+	return {
+		kind: CARD_JOBS.read,
+		payload,
+		dedupeKey: cardJobKey("read", payload.cardId, payload.rev),
+		// The provider call has its own retries inside one attempt; these are for outages.
+		maxAttempts: 4,
+	};
+}
+
+/** Use the locked rows' permissions and preserve card order regardless of RETURNING order. */
+export async function enqueueReadBatch(
+	db: Queryable,
+	at: string,
+	cards: (ReadPermission & Pick<CardTable, "id" | "image_rev">)[],
+) {
+	if (!cards.length) return [];
+	const jobs = cards.map((card) => readJob(payloadForRead(card.id, card.image_rev, card)));
+	const created = await enqueueNewJobs(db, at, jobs);
+	return jobs.filter((job) => created.has(job.dedupeKey)).map((job) => job.payload.cardId);
 }
 
 /** Queues the reading of a card. */
@@ -87,12 +115,8 @@ export async function enqueueRead(
 	afterJobId?: string,
 ) {
 	return enqueueJob(db, at, {
-		kind: CARD_JOBS.read,
-		payload: await readPayload(db, cardId, rev),
-		dedupeKey: cardJobKey("read", cardId, rev),
+		...readJob(await readPayload(db, cardId, rev)),
 		...(afterJobId === undefined ? {} : { afterJobId }),
-		// The provider call has its own retries inside one attempt; these are for outages.
-		maxAttempts: 4,
 	});
 }
 

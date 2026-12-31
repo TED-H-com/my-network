@@ -124,12 +124,8 @@ interface MatchRow {
 	next_followup_date: string | null;
 }
 
-/** The people a filter selects, unsorted, as the few columns sorting needs. */
-async function matchPeople(
-	db: Queryable,
-	filter: PeopleFilter,
-	today: string,
-): Promise<MatchRow[]> {
+/** Shared predicates for the full contact list and the overview. */
+function matchPeople(db: Queryable, filter: PeopleFilter, today: string) {
 	let select = db
 		.selectFrom("person")
 		.select([
@@ -232,7 +228,72 @@ async function matchPeople(
 			return eb.exists(cards);
 		});
 	}
-	return select.execute();
+	return select;
+}
+
+export async function countPeopleWithFaces(db: Queryable, today: string) {
+	const row = await matchPeople(db, { ...emptyFilter(), face: "with" }, today)
+		.clearSelect()
+		.select((eb) => eb.fn.countAll<number>().as("total"))
+		.executeTakeFirstOrThrow();
+	return Number(row.total);
+}
+
+// SQL orders ISO dates exactly, but cannot reproduce both filing collators.
+// Only the last date can extend beyond the limit. Keep its best names as
+// subsequent pages arrive, never sorting or retaining the whole tie.
+const TIE_PAGE = 200;
+export async function dashboardPeople(
+	db: Queryable,
+	today: string,
+	sort: "recent" | "followup",
+	limit: number,
+	prefer: Prefer,
+) {
+	const filter = emptyFilter();
+	if (sort === "followup") filter.followup = "due";
+	const date = sort === "recent" ? "updated_at" : "next_followup_date";
+	const query = matchPeople(db, filter, today);
+	const first = await query
+		.select((eb) => eb.fn.countAll<number>().over().as("total"))
+		.orderBy(date, sort === "recent" ? "desc" : "asc")
+		.orderBy("id")
+		.limit(limit)
+		.execute();
+	const total = Number(first[0]?.total ?? 0);
+	const best = sortMatches(first, sort, prefer);
+	const boundary = first.at(-1);
+	const cutoff = boundary?.[date];
+	if (boundary && cutoff != null && total > limit) {
+		const byName = nameOrder(prefer);
+		let after = boundary.id;
+		for (;;) {
+			const page = await query
+				.where(date, "=", cutoff)
+				.where("id", ">", after)
+				.orderBy("id")
+				.limit(TIE_PAGE)
+				.execute();
+			for (const row of page) {
+				after = row.id;
+				const index = best.findIndex(
+					(current) => current[date] === cutoff && byName(row, current) < 0,
+				);
+				if (index >= 0) {
+					best.pop();
+					best.splice(index, 0, row);
+				}
+			}
+			if (page.length < TIE_PAGE) break;
+		}
+	}
+	return {
+		total,
+		items: await loadPersonSummaries(
+			db,
+			best.map((row) => row.id),
+		),
+	};
 }
 
 const byNullableDate = (a: string | null, b: string | null, direction: 1 | -1): number => {
@@ -282,7 +343,7 @@ export async function findPeopleIds(
 async function sortedMatches(ctx: ListContext, filter: PeopleFilter, sort: PeopleQuery["sort"]) {
 	const today = localDate(ctx.config.timeZone, ctx.now());
 	const prefer = await preferredScript(ctx.db);
-	return sortMatches(await matchPeople(ctx.db, filter, today), sort, prefer);
+	return sortMatches(await matchPeople(ctx.db, filter, today).execute(), sort, prefer);
 }
 
 export async function preferredScript(db: Queryable): Promise<Prefer> {

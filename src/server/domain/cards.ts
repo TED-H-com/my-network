@@ -56,8 +56,9 @@ import { collectQrFacts, hasQrFacts } from "../extract/qr.ts";
 import { draftFromQr } from "../extract/read.ts";
 import { makeThumbnail, normalizePhoto } from "../imaging/normalize.ts";
 import { parseQrPayload } from "../qr/payload.ts";
+import { checkAiQuota } from "./ai-usage.ts";
 import { draftOf } from "./card-draft.ts";
-import { enqueuePrepare, enqueueRead, requestRead } from "./card-queue.ts";
+import { enqueuePrepare, enqueueReadBatch, requestRead } from "./card-queue.ts";
 import { cardSearchTerms, cardSearchText, meetingColumns } from "./card-search.ts";
 import { recordChange } from "./changelog.ts";
 import { findPersonCandidates, probeFromDraft, worthAsking } from "./dedupe.ts";
@@ -1285,16 +1286,20 @@ export async function reprocessCard(
 	ctx.events.publish({ type: "job" });
 }
 
+function waitingCards(db: Queryable, includeFailed: boolean) {
+	return db
+		.selectFrom("card")
+		.where("status", "=", "draft")
+		.where("process_status", "=", "ready")
+		.where("extraction_status", "in", includeFailed ? ["skipped", "failed"] : ["skipped"]);
+}
+
 /** Draft cards that no provider has read: skipped for lack of a provider or quota, or failed. */
 export async function countUnreadCards(
 	db: Queryable,
 ): Promise<{ skipped: number; failed: number }> {
-	const rows = await db
-		.selectFrom("card")
+	const rows = await waitingCards(db, true)
 		.select(["extraction_status", (eb) => eb.fn.countAll<number>().as("count")])
-		.where("status", "=", "draft")
-		.where("process_status", "=", "ready")
-		.where("extraction_status", "in", ["skipped", "failed"])
 		.groupBy("extraction_status")
 		.execute();
 	const counts = { skipped: 0, failed: 0 };
@@ -1305,43 +1310,75 @@ export async function countUnreadCards(
 	return counts;
 }
 
-/**
- * Queues the reading of every draft card that was skipped for lack of a provider or quota,
- * and with `includeFailed` of those whose reading failed. The owner asks for this; it is never
- * done on its own, because every reading may be billed. Returns how many cards were queued.
- */
+// Bound the writer lock and the multi-row job insert (16 parameters per job).
+const READ_BATCH = 150;
+const waitingColumns = ["id", "image_rev", "updated_at", "draft_json"] as const;
+type WaitingCard = Pick<CardTable, (typeof waitingColumns)[number]>;
+
+async function queueWaitingBatch(
+	tx: Queryable,
+	at: string,
+	includeFailed: boolean,
+	batch: WaitingCard[],
+) {
+	const selected = new Map(batch.map((card) => [card.id, card]));
+	let live = waitingCards(tx, includeFailed)
+		.select(waitingColumns)
+		.select(["import_destination_json", "replace_draft_hash"])
+		.where("id", "in", [...selected.keys()])
+		.orderBy("id");
+	// SQLite already has the writer lock. Also lock against standalone Postgres updates.
+	if (isPostgres(tx)) live = live.forUpdate();
+	const current = (await live.execute()).filter((card) => {
+		const old = selected.get(card.id);
+		// A same-millisecond edit can leave updated_at unchanged.
+		return (
+			old?.image_rev === card.image_rev &&
+			old.updated_at === card.updated_at &&
+			old.draft_json === card.draft_json
+		);
+	});
+	const ids = await enqueueReadBatch(tx, at, current);
+	if (ids.length)
+		await tx
+			.updateTable("card")
+			.set({ extraction_status: "pending", extraction_error: "", updated_at: at })
+			.where("id", "in", ids)
+			.execute();
+	return ids;
+}
+
+/** Pin eligibility on a separate reader. A high ID alone would admit older cards
+ * that became ready later. Commit each page independently, including its jobs. */
 export async function readWaitingCards(
-	ctx: Ctx,
-	options: { includeFailed: boolean },
+	ctx: Pick<AppContext, "db" | "withSnapshot" | "now" | "events" | "config">,
+	{ includeFailed }: { includeFailed: boolean },
 ): Promise<number> {
-	const at = ctx.now().toISOString();
-	const waiting = await ctx.db
-		.selectFrom("card")
-		.select(["id", "image_rev"])
-		.where("status", "=", "draft")
-		.where("process_status", "=", "ready")
-		.where("extraction_status", "in", options.includeFailed ? ["skipped", "failed"] : ["skipped"])
-		.orderBy("id")
-		.execute();
-	let queued = 0;
-	for (const card of waiting) {
-		const done = await ctx.db.transaction().execute(async (tx) => {
-			const result = await tx
-				.updateTable("card")
-				.set({ extraction_status: "pending", extraction_error: "", updated_at: at })
-				.where("id", "=", card.id)
-				.where("image_rev", "=", card.image_rev)
-				.where("status", "=", "draft")
-				.where("extraction_status", "in", ["skipped", "failed"])
-				.executeTakeFirst();
-			if (Number(result.numUpdatedRows) === 0) return false;
-			await enqueueRead(tx, at, card.id, card.image_rev);
-			return true;
-		});
-		if (!done) continue;
-		queued += 1;
-		ctx.events.publish({ type: "card", cardId: card.id });
-	}
-	if (queued > 0) ctx.events.publish({ type: "job" });
-	return queued;
+	return ctx.withSnapshot(async (snapshot) => {
+		const eligible = waitingCards(snapshot, includeFailed);
+		const { total } = await eligible
+			.select((eb) => eb.fn.countAll<number>().as("total"))
+			.executeTakeFirstOrThrow();
+		let queued = 0;
+		let after = "";
+		for (let offset = 0; offset < total; offset += READ_BATCH) {
+			const batch = await eligible
+				.select(waitingColumns)
+				.where("id", ">", after)
+				.orderBy("id")
+				.limit(READ_BATCH)
+				.execute();
+			const last = batch.at(-1);
+			if (!last) break;
+			const ids = await writeTransaction(ctx.db, async (tx) => {
+				if (!after) await checkAiQuota({ ...ctx, db: tx }, Number(total));
+				return queueWaitingBatch(tx, ctx.now().toISOString(), includeFailed, batch);
+			});
+			after = last.id;
+			queued += ids.length;
+			for (const cardId of ids) ctx.events.publish({ type: "card", cardId });
+			if (ids.length) ctx.events.publish({ type: "job" });
+		}
+		return queued;
+	});
 }
