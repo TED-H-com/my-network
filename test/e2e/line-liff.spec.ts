@@ -159,9 +159,9 @@ test("an unknown LIFF ID or missing token offers retry and ordinary sign-in with
 	const paths = requests(page, installation.url);
 	liff.ids.clear();
 	await page.goto("/line/capture?liff.state=once");
-	await expect(page.getByRole("link", { name: "再試一次" })).toHaveAttribute(
+	await expect(page.getByRole("link", { name: "再試一次" })).toHaveJSProperty(
 		"href",
-		"/line/capture",
+		`${installation.url}/line/capture`,
 	);
 	await expectNoHorizontalOverflow(page);
 	liff.ids.add(liffId);
@@ -269,6 +269,47 @@ test("Not now leaves the LINE identity unlinked", async ({ page, installation })
 	await page.context().clearCookies();
 	await page.goto("/line");
 	await expect(page).toHaveURL(/\/login\?notice=line_pending$/);
+});
+
+test.describe("prefixed LINE entry", () => {
+	test.use({
+		serviceWorkers: "allow",
+		serverEnv: { MYNETWORK_PUBLIC_URL: "https://cards.example.test/app" },
+	});
+
+	test("keeps the prefix through retry, browser login and form submission without caching LIFF", async ({
+		page,
+		installation,
+	}) => {
+		const liff = await enable(installation, page);
+		liff.ids.clear();
+		await page.goto("/login");
+		await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+		const shell = () => page.evaluate(async () => (await caches.match("/"))?.text());
+		const initial = await shell();
+		expect(initial).toContain('id="root"');
+		const response = await page.goto("/app/line?liff.state=%2Fcards&code=once");
+		expect(response?.fromServiceWorker()).toBe(false);
+		const retry = page.locator("#retry");
+		await expect(retry).toBeVisible();
+		await expect(retry).toHaveJSProperty("href", `${installation.url}/app/line/cards`);
+		const secondary = await page.goto("/app/line/cards");
+		expect(secondary?.fromServiceWorker()).toBe(false);
+		await expect(retry).toBeVisible();
+		expect(await shell()).toBe(initial);
+		liff.ids.add(liffId);
+		liff.loggedIn = false;
+		liff.inClient = false;
+		const { documents } = await observeFlow(page);
+		await retry.click();
+		await expect(page).toHaveURL(/\/login\?notice=line_pending&next=%2Fcards$/);
+		expect(documents.filter((request) => request.includes("/app/"))).toEqual([
+			"GET /app/line/cards",
+			"GET /app/line/cards?code=mock-callback",
+			"POST /app/line/session",
+		]);
+		expect(await shell()).toBe(initial);
+	});
 });
 
 test.describe("service worker navigation", () => {
@@ -752,7 +793,7 @@ for (const language of ["en", "zh-TW"]) {
 		await expectNoHorizontalOverflow(page);
 		await page.keyboard.press("Tab");
 		await expect(page.locator("#retry")).toBeFocused();
-		await expect(page.locator("#retry")).toHaveAttribute("href", "/line/cards");
+		await expect(page.locator("#retry")).toHaveJSProperty("href", `${installation.url}/line/cards`);
 		await page.keyboard.press("Tab");
 		await expect(page.locator('a[href="/login?next=%2Fcards"]')).toBeFocused();
 		await page.keyboard.press("Enter");
@@ -852,7 +893,7 @@ test("retry after a failed SDK download keeps the Capture destination", async ({
 	await page.route(sdk, (r) => r.abort(), { times: 1 });
 	await page.goto(`${primary}&code=once`);
 	const retry = page.getByRole("link", { name: "再試一次" });
-	await expect(retry).toHaveAttribute("href", "/line/capture");
+	await expect(retry).toHaveJSProperty("href", `${installation.url}/line/capture`);
 	await retry.click();
 	await expect(page.getByRole("navigation").first()).toBeVisible();
 	expect(new URL(page.url()).pathname).toBe("/capture");
@@ -947,7 +988,10 @@ test("an unknown state keeps both exits at their bare addresses on failure", asy
 	await enable(installation, page);
 	await page.route(sdk, (r) => r.abort());
 	await page.goto("/line?liff.state=%2Fcards%3Fcode%3Donce&code=once");
-	await expect(page.getByRole("link", { name: "再試一次" })).toHaveAttribute("href", "/line");
+	await expect(page.getByRole("link", { name: "再試一次" })).toHaveJSProperty(
+		"href",
+		`${installation.url}/line`,
+	);
 	await expect(page.getByRole("link", { name: "前往一般登入頁面" })).toHaveAttribute(
 		"href",
 		"/login",

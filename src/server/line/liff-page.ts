@@ -28,6 +28,7 @@ export function liffPage(
 	language: Preferences["language"],
 	liffId: string,
 	key: LiffKey,
+	route: LiffKey,
 ) {
 	const nonce = randomBytes(18).toString("base64");
 	const hosts = liffHosts(ctx);
@@ -48,7 +49,9 @@ export function liffPage(
 		"frame-ancestors 'none'",
 	].join("; ");
 	const t = copy[language];
-	const retry = key ? `/line/${key}` : "/line";
+	// Resolve within the browser's mount, even when the proxy strips a prefix.
+	const entry = route ? "." : "line";
+	const retry = key ? `${entry}/${key}` : entry;
 	// All interpolated values are fixed copy, server constants or validated IDs.
 	const html = `<!doctype html>
 <html lang="${language}">
@@ -73,7 +76,7 @@ a {display:block;padding:.75rem;color:#006756}
 <div id="error" hidden><p>${t.error}</p><a href="${retry}" id="retry">${t.retry}</a></div>
 </div>
 <a id="regular" href="${liffLoginUrl(key)}">${t.login}</a>
-<form hidden method="post" action="/line/session">
+<form hidden method="post" action="${entry}/session">
 <input type="hidden" name="id_token">
 <input type="hidden" name="key" value="${key}">
 </form>
@@ -95,7 +98,7 @@ document.getElementById("regular").addEventListener("click", () => { leaving = t
    starting.hidden = true;
    signing.hidden = false;
    if (!sdk.isLoggedIn() && !sdk.isInClient()) {
-     sdk.login({redirectUri:location.origin + "${retry}"});
+     sdk.login({redirectUri:document.getElementById("retry").href});
      return;
    }
    const token = sdk.getIDToken();

@@ -750,6 +750,15 @@ LINE 預設關閉。擁有者工作階段和兩種權杖均可從 `GET /api/sett
 未設定公開網址，或網址未使用 HTTPS、含帳密、查詢參數或片段時，兩者均為 null，`urlReason` 為
 `public_url_unset` 或 `https_required`。請將 Webhook 網址填入 LINE 控制台，並以 `liffEndpointUrl` 作為 LIFF 應用程式的端點網址。
 
+路由表列出來源根目錄下的路徑。若 HTTPS 網址為 `https://cards.example.test/app`，伺服器也接受
+`POST /app/api/line/webhook`、`GET /app/line`、`GET /app/line/capture`、`GET /app/line/cards`、`GET /app/line/people`
+與 `POST /app/line/session`。這些路徑沿用相同的開關、限制與檢查。停用時，直接送到帶前綴路徑的 Webhook 請求會收到 404。
+代理可原樣轉送這六個路徑，也可全部去掉前綴再轉送，請保留請求方法、查詢參數與本文。根目錄下的原有路徑仍可使用。
+`/api` 保留給應用程式使用，若前綴的第一段是 `/api`，須在代理端去掉前綴。
+LIFF 重試、SDK 登入和表單送出都會沿用瀏覽器入口網址的前綴。一般登入、最後重新導向的目的頁面、靜態檔案和其他 API 路徑
+仍須使用同一來源的根目錄。只轉送帶前綴的路徑會導致操作失敗。外部瀏覽器選單的三個目的網址須重新導向根目錄下的對應路徑，
+並保留查詢參數。請參閱[反向代理設定](../README.md#line-proxy)。
+
 PUT 需傳入下列完整欄位，各開關均為布林值。
 
 ```json
@@ -783,7 +792,7 @@ PUT 需傳入下列完整欄位，各開關均為布林值。
 
 開啟 `enabled` 和 `webhook.enabled` 且頻道密鑰可讀取時，以 POST 傳送 UTF-8 JSON 原文 `{destination, events}`。
 用頻道密鑰對原始位元組計算 HMAC-SHA256，經 base64 編碼後放入 `x-line-signature`。
-未啟用或缺少可用密鑰時，回應與未知的 API 路徑相同。啟用後的回應均無本文，超過 128 KiB 回傳 413，
+未啟用或缺少可用密鑰時，根目錄下的 Webhook（含代理已去掉前綴的請求）回應與未知的 API 路徑相同。啟用後的回應均無本文，超過 128 KiB 回傳 413，
 缺少簽章或簽章錯誤回傳 401，UTF-8、JSON 或事件格式不符或超過 100 個事件回傳 400。
 已有四個請求處理中（含等待回覆的請求）或無法儲存整批工作時回傳 503。工作已存入佇列或事件已略過時回傳 200，
 包括驗證用的空事件清單和收件者與上次驗證的官方帳號不符的情況。

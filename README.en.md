@@ -563,6 +563,12 @@ You can also [preview and import through the API](docs/api.md#名片快手-backu
 
 **LINE: what you need.** Set `MYNETWORK_PUBLIC_URL` to a public HTTPS address without credentials, a query or a fragment. A path prefix is allowed. My Network needs this address to show the two endpoint URLs and create either kind of menu link.
 
+<a name="line-proxy"></a>**Reverse proxy setup.** The simplest choice is an origin such as `https://cards.example.test`. Forward `/` and everything below it unchanged to My Network. After changing the address, restart the server and copy the URLs from Settings again.
+
+- With a prefix such as `/app`, keep the app at the same origin’s root. A proxy that serves only `/app/` misses regular sign-in at `/login`, page redirects, assets and `/api/`.
+- Forward `POST /app/api/line/webhook`, `GET /app/line`, its `/capture`, `/cards` and `/people` subpaths, and `POST /app/line/session`. You can pass these paths unchanged or strip `/app` from all of them before forwarding. Preserve the method, query and body. Use a prefix outside `/api`, which is reserved for the app. If your prefix starts with the `/api` segment, strip the prefix at the proxy.
+- External-browser menu buttons also include the prefix. Redirect `/app/capture`, `/app/cards` and `/app/people` to their root paths in the browser, keeping `?openExternalBrowser=1`. If you use Google Contacts, forward `/app/api/google/callback` internally to `/api/google/callback` with the query intact.
+
 - For photos and menus, create a LINE Official Account and enable its Messaging API. Use the resulting channel’s **Messaging API channel ID** and **Channel secret**. An administrator can find the secret under **Basic settings**. You may find the ID on that tab too (to confirm).
 - On the channel’s **Messaging API** tab, enter the **Webhook URL** from **Settings → LINE** and turn on **Use webhook**. LINE requires HTTPS with a certificate from a widely trusted authority. New accounts also send their own greetings and automatic replies by default.
 - For sign-in, get the **LINE Login channel ID** from **Basic settings** on a LINE Login channel. Add a LIFF app to that channel to get the **LIFF ID**. Set its **Endpoint URL** to the **LIFF endpoint URL** from **Settings → LINE** and select `openid`. A new channel starts in **Developing**, where LINE’s documentation allows only accounts with the Admin or Tester role. Whether that lets you sign in as the channel’s Admin without publishing the channel remains to be confirmed.

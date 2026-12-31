@@ -238,6 +238,80 @@ it("disconnects locally, removes both owner links and evicts cached authorizatio
 		"/v2/bot/info",
 	]);
 });
+it.each(["", "/app", "/nested/my%20network"])(
+	"opens the advertised LIFF endpoint and posts its form with base path %s",
+	async (prefix) => {
+		const origin = "https://cards.example.test";
+		runtime.config.publicUrl = origin + prefix;
+		client = await signedInApp(runtime);
+		const endpoint = `${prefix}/line`;
+		const post = (action: string) =>
+			client.anonymous(action, {
+				method: "POST",
+				headers: { Origin: origin },
+				body: new URLSearchParams({
+					key: "cards",
+					id_token: mock().control.line.issueIdToken("456", sub),
+				}),
+			});
+		expect((await client.anonymous(endpoint)).status).toBe(404);
+		expect((await post(`${endpoint}/session`)).status).toBe(404);
+		expect(mock().control.requests).toEqual([]);
+		await linked();
+		const { liffEndpointUrl } = (await json(await client.request("/api/settings"))).line;
+		expect(liffEndpointUrl).toBe(origin + endpoint);
+		const page = await client.anonymous(
+			`${new URL(liffEndpointUrl).pathname}?liff.state=%2Fcards&code=once`,
+		);
+		expect(page.status).toBe(200);
+		const html = await page.text();
+		expect(html).toContain('name="key" value="cards"');
+		expect(html).not.toContain("code=once");
+		expect(html).toContain('id="regular" href="/login?next=%2Fcards"');
+		const retry = new URL(/href="([^"]+)" id="retry"/.exec(html)?.[1] ?? "", liffEndpointUrl);
+		expect(retry.href).toBe(`${liffEndpointUrl}/cards`);
+		const action = new URL(/<form [^>]*action="([^"]+)"/.exec(html)?.[1] ?? "", liffEndpointUrl);
+		expect(action.href).toBe(`${liffEndpointUrl}/session`);
+		const stripped = await client.anonymous("/line/cards");
+		const form = /<form [^>]*action="([^"]+)"/.exec(await stripped.text());
+		expect(new URL(form?.[1] ?? "", retry).href).toBe(action.href);
+		const response = await post(action.pathname);
+		expect(response.status).toBe(303);
+		expect(response.headers.get("location")).toBe("/cards");
+		for (const path of new Set([endpoint, "/line"])) {
+			for (const suffix of ["", "/capture", "/cards", "/people"]) {
+				const redirect = await client.request(path + suffix);
+				expect(redirect.status).toBe(303);
+				expect(redirect.headers.get("location")).toBe(suffix || "/");
+			}
+		}
+		expect((await client.anonymous("/other/line")).status).toBe(404);
+		if (prefix) {
+			expect((await client.anonymous(endpoint, { method: "HEAD" })).status).toBe(200);
+			expect((await client.anonymous(endpoint, { method: "POST" })).status).toBe(404);
+			expect((await client.anonymous(action.pathname)).status).toBe(404);
+			expect((await client.anonymous(`${endpoint}/other`)).status).toBe(404);
+			expect((await client.request(`${prefix}/api/settings`)).status).toBe(404);
+			expect((await client.anonymous(`${prefix}/api/health`)).status).toBe(404);
+		}
+	},
+);
+it("leaves invalid LINE bases and the root API namespace alone", async () => {
+	await linked();
+	for (const [base, prefix, status] of [
+		["http://cards.example.test/app", "/app", 404],
+		["https://cards.example.test/api", "/api", 401],
+	] as const) {
+		runtime.config.publicUrl = base;
+		const app = await signedInApp(runtime);
+		expect((await app.anonymous(`${prefix}/line`)).status).toBe(status);
+		expect((await app.anonymous(`${prefix}/api/line/webhook`, { method: "POST" })).status).toBe(
+			status,
+		);
+		expect((await app.anonymous("/line")).status).toBe(200);
+	}
+	expect(mock().control.requests).toEqual([]);
+});
 it("checks saved credentials on demand and builds console URLs only for public HTTPS", async () => {
 	runtime.config.publicUrl = "http://example.org";
 	const local = await json(await put({ ...input, enabled: false }));

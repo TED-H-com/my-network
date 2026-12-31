@@ -93,7 +93,11 @@ self.addEventListener("fetch", (event) => {
 	if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return;
 
 	// A LIFF navigation must never replace or fall back to the cached app shell.
-	if (url.pathname === "/line" || url.pathname.startsWith("/line/")) return;
+	if (
+		url.pathname.startsWith("/line/") ||
+		/\/line(?:\/(?:capture|cards|people))?$/.test(url.pathname)
+	)
+		return;
 
 	if (request.mode === "navigate") {
 		event.respondWith(networkFirstNavigation(request));
