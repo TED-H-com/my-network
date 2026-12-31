@@ -13,7 +13,10 @@ export function cardsCommand(program: Command) {
 		.command("cards")
 		.description("list cards, including drafts without a contact")
 		.addOption(dataOption())
-		.option("--query <text>", "search card text (up to 200 characters after trimming)")
+		.option(
+			"--query <text>",
+			"require every space-separated word on the same card (up to 200 characters after trimming)",
+		)
 		.option("--status <status>", `filter by ${CARD_FILTERS.join(", ")} (default active)`)
 		.option("--contact <id>", "only cards linked to this contact ID")
 		.option("--limit <n>", "page size (1–200, default 50)")

@@ -212,34 +212,33 @@ describe("what is kept of the model's answer", () => {
 		]);
 	});
 
-	it("keeps one of two groups that say the same, and no more groups or words than the list takes", () => {
+	it("counts only distinct, useful words and groups against the limits", () => {
+		expect(finish({ keywords: groups(["word0", "WORD0"]) }).keywords).toEqual([["word0"]]);
+		const words = Array.from({ length: 8 }, (_, i) => `word${i}`);
+		const rest = Array.from({ length: 7 }, (_, i) => [`group${i}`]);
 		expect(
-			finish({ keywords: groups(["台北", "Taipei"], ["TAIPEI", "台北"], ["新竹"]) }).keywords,
-		).toEqual([["台北", "Taipei"], ["新竹"]]);
-
-		const many = finish({
-			keywords: [
-				{ alternatives: Array.from({ length: 12 }, (_, index) => `word${index}`) },
-				...Array.from({ length: 12 }, (_, index) => ({ alternatives: [`group${index}`] })),
-			],
-		}).keywords;
-		expect(many).toHaveLength(8);
-		expect(many[0]).toEqual([
-			"word0",
-			"word1",
-			"word2",
-			"word3",
-			"word4",
-			"word5",
-			"word6",
-			"word7",
-		]);
-		expect(many[7]).toEqual(["group6"]);
+			finish({
+				keywords: groups([...words, "WORD0", "a", "、"], ...rest, [...words].reverse(), ["x"]),
+			}).keywords,
+		).toEqual([words, ...rest]);
 	});
 
-	it("cuts a very long word instead of refusing the answer", () => {
-		const [group] = finish({ keywords: groups([`${"長".repeat(70)}`]) }).keywords;
-		expect(group).toEqual(["長".repeat(60)]);
+	it("refuses even a late oversized word or an extra group from an unknown tag", () => {
+		const exact = `${"長".repeat(58)}𠮷`;
+		expect(finish({ keywords: groups(["王", `  ${exact}  `]) }).keywords).toEqual([["王", exact]]);
+		expect(() => finish({ keywords: groups(["王", `${"長".repeat(59)}𠮷`]) })).toThrowError(
+			expect.objectContaining({
+				code: "upstream_failed",
+				details: { reason: "ask_word_length", limit: 60 },
+			}),
+		);
+		const keywords = groups(...Array.from({ length: 8 }, (_, i) => [`group${i}`]));
+		expect(() => finish({ keywords, tags: ["新竹"] })).toThrowError(
+			expect.objectContaining({
+				code: "upstream_failed",
+				details: { reason: "ask_groups", limit: 8 },
+			}),
+		);
 	});
 
 	it("uses a tag only when the owner has it, spelled as the owner spells it", () => {
@@ -298,8 +297,15 @@ describe("what is kept of the model's answer", () => {
 		});
 	});
 
-	it("keeps the sentence that says how the question was read short", () => {
-		expect(finish({ understood: "讀".repeat(400) }).understood).toBe("讀".repeat(300));
+	it("refuses the whole answer when its summary is too long after cleaning whitespace", () => {
+		const exact = "讀".repeat(300);
+		expect(finish({ understood: `  ${exact}  ` }).understood).toBe(exact);
+		expect(() => finish({ understood: `${exact}字`, keywords: groups(["王"]) })).toThrowError(
+			expect.objectContaining({
+				code: "upstream_failed",
+				details: { reason: "ask_summary_length", limit: 300 },
+			}),
+		);
 	});
 
 	it("keeps the model's word on whether the question was a search at all", () => {

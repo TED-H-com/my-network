@@ -6,6 +6,7 @@ import { embedding, insertFace, insertPhoto } from "../../../../test/helpers/fac
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import {
 	contact,
+	everyWord,
 	identity,
 	ouyang,
 	PRIVATE,
@@ -19,7 +20,7 @@ import {
 	type TestRuntime,
 } from "../../../../test/helpers/runtime.ts";
 import { Hold, readsTable } from "../../../../test/helpers/staging.ts";
-import { calendarFeedCreatedSchema } from "../../../shared/api.ts";
+import { calendarFeedCreatedSchema, personListSchema } from "../../../shared/api.ts";
 import { newId } from "../../../shared/ids.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import { chunk } from "../../db/util.ts";
@@ -52,6 +53,20 @@ async function bearer(scope: "read" | "write") {
 	});
 	return { Authorization: `Bearer ${token}` };
 }
+
+it("requires the thirteenth word in both the contact list and the exported IDs", async () => {
+	const add = (local: string) =>
+		savePerson(runtime.ctx, null, { edit: person({ local }), baseUpdatedAt: null }, "owner");
+	const wanted = await add(everyWord.query);
+	await add(everyWord.other);
+	const q = encodeURIComponent(everyWord.query);
+	const list = personListSchema.parse(await (await client.request(`/api/people?q=${q}`)).json());
+	const json = await (await client.request(`/api/export/contacts.json?q=${q}`)).text();
+	expect({
+		found: list.items.map((p) => p.id),
+		exported: parseJsonExport(json).people.map((p) => p.id),
+	}).toEqual({ found: [wanted.id], exported: [wanted.id] });
+});
 
 it("serves all download formats to a read token with local dates and a single CSV BOM", async () => {
 	const saved = await savePerson(

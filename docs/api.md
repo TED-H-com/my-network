@@ -142,7 +142,8 @@ Contact details and edits include bilingual `familyName` and `givenName`. On POS
 
 **Requests**
 
-- `GET /api/people` accepts optional filters. Use `q` (up to 200 characters, first 12 distinct terms), `organizationId`, comma-separated `tagIds` (all must match, up to 50) or `orgKinds` (up to 8 [kinds](../src/shared/vocab.ts)).
+- `GET /api/people` accepts optional filters. Use `q` (up to 200 Unicode code points after trimming), `organizationId`, comma-separated `tagIds` (all must match, up to 50) or `orgKinds` (up to 8 [kinds](../src/shared/vocab.ts)).
+- Every distinct whitespace-separated word in `q` must match. This also applies to filtered exports.
 - `any` matches every comma-separated group (up to 8). Separate alternatives within each group with a vertical bar (`%7C`), up to 8 terms of 80 characters each.
 - `status` (active, archived), `self` (exclude, include, only), `followup` (any, due, scheduled), `face` (any, with, without) and `sort` (name, recent, added, last_contacted, followup) default to the first choice. `added` sorts by creation time, newest first, then by name and ID. `recent` uses the last update time.
 - Use `YYYY-MM-DD`. Both ranges include their endpoints (`receivedFrom` to `receivedTo` for confirmed cards and `contactedFrom` to `contactedTo` for last contact). `notContactedSince` matches contacts with no contact date or a date before the cutoff.
@@ -395,8 +396,10 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 
 **Requests**
 
-- `ask` takes `question` (trimmed, 1–500 characters) and `limit?` (1–200, default 50). It returns `query`, `understood`, `fallback` and `people`.
-- If AI finds neither a search intent nor narrowing filters, `fallback` is true and the first 200 characters become `q`. Without a provider the request returns 409 `not_configured`.
+- `ask` takes `question` (trimmed, 1–500 UTF-16 code units) and `limit?` (1–200, default 50). It returns `query`, `understood`, `fallback` and `people`.
+- If AI finds neither a search intent nor narrowing filters, `fallback` is true and the entire question becomes `q`. Over 200 UTF-16 code units, the server asks for a shorter question (400 `bad_request`, reason `ask_fallback_length`). Without a provider the request returns 409 `not_configured`.
+- The server rejects the whole interpretation (502 `upstream_failed`) if a keyword exceeds 60 UTF-16 code units (`ask_word_length`), a group has more than 8 distinct alternatives (`ask_alternatives`), there are more than 8 keyword groups (`ask_groups`), more than 50 tag filters (`ask_tags`), or the summary exceeds 300 units (`ask_summary_length`). Whitespace is cleaned first. Empty and overly broad keywords are ignored.
+- Both kinds of limit errors include `details.reason` and the numeric `details.limit`. No contact search runs. The AI call has already taken place.
 
 ## Dashboard
 

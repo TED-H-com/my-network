@@ -1,14 +1,21 @@
 import {
 	type AskRequest,
 	type AskResult,
+	MAX_PEOPLE_QUERY_LENGTH,
 	type PeopleQuery,
 	peopleQuerySchema,
 } from "../../shared/api.ts";
 import { matchKey } from "../../shared/bilingual.ts";
-import { AppError } from "../../shared/errors.ts";
+import { AppError, badRequest } from "../../shared/errors.ts";
 import { localDate } from "../../shared/ids.ts";
 import type { LlmSettings, StructuredLLM } from "../ai/types.ts";
-import { narrows, type QuestionReading, readQuestion } from "../assist/question.ts";
+import {
+	checkGroupCount,
+	checkTagCount,
+	narrows,
+	type QuestionReading,
+	readQuestion,
+} from "../assist/question.ts";
 import type { AppContext } from "../context.ts";
 import { meteredLLM } from "./ai-usage.ts";
 import { listPeople } from "./people.ts";
@@ -46,11 +53,16 @@ export function queryFromReading(
 	const tagIds: string[] = [];
 	const any = reading.keywords.map((group) => [...group]);
 	for (const name of reading.tags) {
-		const ids = idsByName.get(matchKey(name)) ?? [];
+		const key = matchKey(name);
+		const ids = idsByName.get(key) ?? [];
 		const [only] = ids;
 		if (ids.length === 1 && only !== undefined) tagIds.push(only);
-		else any.push([name]);
+		else if (!any.some((group) => group.length === 1 && matchKey(group[0] ?? "") === key))
+			any.push([name]);
 	}
+	// Ambiguous tag names also need space in the list of keyword groups.
+	checkGroupCount(any.length);
+	checkTagCount(tagIds.length);
 	return peopleQuerySchema.parse({
 		any,
 		tagIds,
@@ -106,8 +118,14 @@ export async function askPeople(
 	// Not read as a search and nothing to filter by: the words of the question themselves are the
 	// best search there is. A search that selects nothing ("everyone, newest first") lists everyone.
 	const fallback = !reading.isSearch && !narrows(reading);
+	if (fallback && request.question.length > MAX_PEOPLE_QUERY_LENGTH) {
+		throw badRequest(
+			`The question has more than about ${MAX_PEOPLE_QUERY_LENGTH} characters and cannot be searched as keywords. Ask a shorter question.`,
+			{ reason: "ask_fallback_length", limit: MAX_PEOPLE_QUERY_LENGTH },
+		);
+	}
 	const query = fallback
-		? peopleQuerySchema.parse({ q: request.question.slice(0, 200), limit: request.limit })
+		? peopleQuerySchema.parse({ q: request.question, limit: request.limit })
 		: queryFromReading(reading, tags, request.limit);
 	const people = await listPeople(ctx, query);
 	ctx.log.info("a question was turned into a search", {
