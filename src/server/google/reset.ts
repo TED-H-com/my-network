@@ -17,9 +17,13 @@ export function isReset(json: string) {
 	return readBaseline(json).reset === true;
 }
 
+function completeList(json: string) {
+	const { contributors, contributorsIncomplete } = readBaseline(json);
+	return Array.isArray(contributors) && contributorsIncomplete !== true ? contributors : null;
+}
+
 export function affected(json: string, erased: Set<string>, requireList = true) {
-	const { contributors } = readBaseline(json);
-	return Array.isArray(contributors) ? contributors.some((id) => erased.has(id)) : requireList;
+	return completeList(json)?.some((id) => erased.has(id)) ?? requireList;
 }
 
 // SQL only narrows the search. A name or a note can contain the same ID.
@@ -28,20 +32,26 @@ export async function resetLinks(tx: Queryable, erased: Set<string>) {
 	const links = await inChunks(ids, (part) =>
 		tx
 			.selectFrom("google_link")
-			.select(["person_id", "baseline_json"])
+			.select(["person_id", "resource_name", "baseline_json"])
 			.where((eb) =>
 				eb.or([
 					eb("baseline_json", "not like", '%"contributors":[%'),
+					eb("baseline_json", "like", '%"contributorsIncomplete"%'),
 					...part.map((id) => likeEscaped("baseline_json", containsPattern(id))),
 				]),
 			)
 			.execute(),
 	);
 	const reset = new Set<string>();
-	for (const { person_id, baseline_json } of links) {
+	// A preview may have been stamped with the current group even though
+	// its Google copy has an incomplete history. Keep its resource for purge.
+	const legacy = new Set<string>();
+	for (const { person_id, resource_name, baseline_json } of links) {
 		// The purge runs later, so skip links and questions it would immediately delete.
-		if (erased.has(person_id) || isReset(baseline_json) || !affected(baseline_json, erased))
-			continue;
+		if (erased.has(person_id) || isReset(baseline_json)) continue;
+		const list = completeList(baseline_json);
+		if (list && !list.some((id) => erased.has(id))) continue;
+		if (!list) legacy.add(resource_name);
 		await tx
 			.updateTable("google_link")
 			.set({ baseline_json: resetBaseline(baseline_json), deleted_in_google: 1, last_error: "" })
@@ -68,5 +78,5 @@ export async function resetLinks(tx: Queryable, erased: Set<string>) {
 			.where("id", "=", row.id)
 			.execute();
 	}
-	return [...reset];
+	return { reset: [...reset], legacy };
 }

@@ -742,8 +742,8 @@ async function eraseSharedSnapshots(
 
 	const histories = await eraseKeeperSnapshots(db, windows, cardIds, current);
 	const { redact, pending } = reviewScripts(roles, histories, current);
-	const reset = await resetLinks(db, erased);
-	await eraseSharedReviews(db, erased, references, cardIds, at, windows, redact);
+	const { reset, legacy } = await resetLinks(db, erased);
+	await eraseSharedReviews(db, erased, references, cardIds, at, windows, redact, legacy);
 	for (const [summary, scripts] of pending) {
 		const undo = JSON.parse(json.get(summary) ?? "{}");
 		undo.storedScripts = [...(undo.storedScripts ?? []), ...scripts.values()];
@@ -856,7 +856,8 @@ function reviewCleaner(
 	cardIds: Set<string>,
 	references: Set<string>,
 	windows: Map<string, MergeWindow[]>,
-	redactVersion?: RedactVersion,
+	redactVersion: RedactVersion | undefined,
+	legacyGoogle: Set<string>,
 ) {
 	// Detaching a card can clear person_id. A question brought over from
 	// the source predates the merge, so match the exact transferred version.
@@ -954,7 +955,9 @@ function reviewCleaner(
 		if (row.kind === "title_history") return cleanTitle(row, payload);
 		if (
 			isGoogleReview(row.kind) &&
-			affected(row.payload_json, erased, row.kind !== "google_deleted")
+			(affected(row.payload_json, erased, row.kind !== "google_deleted") ||
+				(row.kind !== "google_deleted" &&
+					legacyGoogle.has(payload.linkedResourceName ?? payload.resourceName)))
 		)
 			return null;
 		if (!named(payload)) return row.payload_json;
@@ -998,6 +1001,7 @@ async function eraseSharedReviews(
 	at: string,
 	windows: Map<string, MergeWindow[]>,
 	redactVersion?: RedactVersion,
+	legacyGoogle = new Set<string>(),
 ) {
 	// Check unstamped payloads (including non-Google and identifier-only questions),
 	// all resolutions and payloads that might mention an erased ID.
@@ -1009,6 +1013,7 @@ async function eraseSharedReviews(
 			.where((eb) =>
 				eb.or([
 					eb("payload_json", "not like", '%"contributors":[%'),
+					...(legacyGoogle.size ? [eb("kind", "in", GOOGLE_REVIEW_KINDS)] : []),
 					eb("resolution_json", "is not", null),
 					...part.map((id) => likeEscaped("payload_json", containsPattern(id))),
 				]),
@@ -1019,7 +1024,15 @@ async function eraseSharedReviews(
 	const faces = new Set(
 		(await db.selectFrom("face").select("id").execute()).map((face) => face.id),
 	);
-	const clean = reviewCleaner(faces, erased, cardIds, references, windows, redactVersion);
+	const clean = reviewCleaner(
+		faces,
+		erased,
+		cardIds,
+		references,
+		windows,
+		redactVersion,
+		legacyGoogle,
+	);
 	let reread = false;
 	const removed = new Set<string>();
 	for (const row of rows) {

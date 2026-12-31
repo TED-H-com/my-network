@@ -386,7 +386,7 @@ Only pair answers accept `personIds`. Omit it to use the current pair. If a merg
 For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`.
 Before a contact update, `send_mine` and `keep_mine` recheck the person, link and question after checking labels. A change returns 409 `conflict` without sending the update. Reload Review.
 
-Permanent deletion clears the sync record and stops sending for each surviving link that may contain the deleted person’s details. This includes links sent while merged, even after undo. A link without a contributor list is also stopped. Open contact questions for that link close. Google keeps the original contact and its details.
+Permanent deletion clears the sync record and stops sending for each surviving link that may contain the deleted person’s details. This includes links sent while merged, even after undo. If a legacy link’s contributor list is missing or marked incomplete, any permanent deletion also stops the link and removes its Review previews, even after a successful or refused update or an accepted Google change. Open contact questions for that link close. Google keeps the original contact and its details.
 For a cleared record, Send again returns `new` without reading Google. Confirmation removes the local link. The next send creates a new Google contact. Delete the old contact in Google Contacts if you no longer need it.
 
 For `action: "google_deleted"`, send `decision` (`stop` or `recreate`) and the card’s `resourceName`.

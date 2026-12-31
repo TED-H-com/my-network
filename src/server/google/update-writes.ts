@@ -148,7 +148,7 @@ async function reopen(tx: Db, questions: ReviewItemTable[]) {
 	);
 	for (const row of questions) {
 		const group = members.get(row.subject_key);
-		if (group) row.payload_json = stamp(row.payload_json, group);
+		if (group) row.payload_json = stamp(row.payload_json, group, "new");
 	}
 	for (const part of chunk(questions, 90)) {
 		await tx

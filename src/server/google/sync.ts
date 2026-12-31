@@ -685,7 +685,11 @@ async function insertCreatedLinks(
 			link.baseline_json = resetBaseline(link.baseline_json);
 			link.deleted_in_google = 1;
 		} else
-			link.baseline_json = stamp(link.baseline_json, union(group, members.get(link.person_id)));
+			link.baseline_json = stamp(
+				link.baseline_json,
+				union(group, members.get(link.person_id)),
+				"new",
+			);
 	}
 	for (const rows of chunk(insert, 120)) await tx.insertInto("google_link").values(rows).execute();
 	// A previous attempt may have committed despite losing its reply.

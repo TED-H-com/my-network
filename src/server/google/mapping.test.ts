@@ -219,6 +219,15 @@ it("sends a role tax ID like any labelled other detail in the Google biography",
 	]);
 });
 
+it("keeps incomplete contributor history out of undo fingerprints and incoming consent", () => {
+	const legacy = baseline(david, remote({}), groups);
+	const stamped = stamp(legacy, [david.id]);
+	const current = remote({ nicknames: [{ value: "Fern" }] });
+	expect(withoutContributors(stamped)).toBe(legacy);
+	const preview = (json: string) => incomingPlan(david, current, groups, json, "US").payload;
+	expect(preview(stamped)).toEqual(preview(legacy));
+});
+
 it("ignores dormant main evidence in field reads, comparisons, previews, copies and new writes", () => {
 	const { dormant } = JSON.parse(readFileSync("test/fixtures/google/main-90d51f5.json", "utf8"));
 	const raw = dormant.baseline_json;

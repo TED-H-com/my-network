@@ -630,6 +630,7 @@ export function incomingPlan(
 	const agreements = readBaseline(previous);
 	delete agreements.linkId;
 	delete agreements.contributors;
+	delete agreements.contributorsIncomplete;
 	const previewHash = reviewHash({
 		previous: agreements,
 		edit,
