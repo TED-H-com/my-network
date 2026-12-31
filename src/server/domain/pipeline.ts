@@ -955,7 +955,10 @@ export interface CardWork {
 	startWorkers(): void;
 	/** Interrupts what is running and hands it back to the queue. */
 	stop(): Promise<void>;
-	/** Resolves once every card job that is due has run. */
+	/**
+	 * Resolves once every card job that is due has run. After `stop` it resolves at once: stopped
+	 * workers take no more jobs, so what is still queued waits for the next start.
+	 */
 	idle(): Promise<void>;
 }
 
@@ -1037,8 +1040,10 @@ export function createCardWork(ctx: AppContext, options: CardWorkOptions = {}): 
 				await checking;
 				// Drain in dependency order. A follow-up may already be running when we check due().
 				for (const worker of workers) await worker.idle();
-				// A reading may have been queued by the pictures, and the other way round.
-			} while (await due());
+				// A reading may have been queued by the pictures, and the other way round. A stopped
+				// worker returns without taking its job, so a due job would keep this loop going for
+				// good, and on SQLite without ever giving timers or I/O a turn.
+			} while (!workers.some((worker) => worker.stopped) && (await due()));
 		},
 	};
 }
