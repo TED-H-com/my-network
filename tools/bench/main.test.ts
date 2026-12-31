@@ -74,6 +74,33 @@ function cli(args: string[], dir: string) {
 	});
 }
 
+it("announces shared setup once per size and never for imports alone", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "mn-seed-"));
+	try {
+		const args = ["--people", "2,3", "--runs", "1", "--warmup", "0", "--strict", "--suite"];
+		const { stderr, stdout } = await cli([...args, "import,api,export"], dir);
+		const setup = stderr.split("\n").filter((line) => line.startsWith("[setup"));
+		expect(setup).toEqual([
+			"[setup · sqlite · 2 people] Seeding contacts (untimed)",
+			"[setup · sqlite · 3 people] Seeding contacts (untimed)",
+		]);
+		for (const [index, line] of setup.entries()) {
+			const count = [2, 3][index];
+			const apply = stderr.indexOf(`[sqlite · ${count} contacts] import · vCard 3.0 apply`);
+			const api = stderr.indexOf(`[sqlite · ${count} people] api · GET /api/people`);
+			expect(apply).toBeGreaterThanOrEqual(0);
+			expect(stderr.indexOf(line)).toBeGreaterThan(apply);
+			expect(stderr.indexOf(line)).toBeLessThan(api);
+		}
+		expect(stdout).not.toContain("[setup");
+		const imports = await cli([...args, "import"], dir);
+		expect(imports.stderr).toContain("vCard 3.0 apply");
+		expect(imports.stderr).not.toContain("[setup");
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}, 120_000);
+
 it("runs each database suite once on SQLite and cleans up its installations", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "mn-bench-"));
 	try {

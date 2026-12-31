@@ -12,6 +12,11 @@ samples in milliseconds, process RSS in bytes, machine details, the HEAD commit 
 and any skips or failures. A skip sets a failing exit status only with `--strict`. An error
 during measurement always sets a failing status.
 
+The API, export and backup suites share one set of contacts per database and size. A
+`[setup · sqlite · 5000 people] Seeding contacts (untimed)` line on stderr marks the start of
+this preparation. It can take several minutes after the import suite finishes. Import-only
+runs skip this step.
+
 Select suites with a comma-separated list, for example `--suite api,export`. The default
 includes all eight. Each measurement gets two warm-ups. An explicit `--runs` overrides every
 default below. The median averages the middle pair for even counts. Nearest-rank p95 equals
