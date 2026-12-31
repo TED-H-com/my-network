@@ -53,8 +53,8 @@ export const googleConnectMessages = {
 	upstream_failed: "admin.googleDenied",
 } as const satisfies ErrorMessages;
 
-export function mergeLimitMessage(t: TranslateFn, field: MergeLimit) {
-	return t("people.mergeLimit", {
+export function mergeLimitMessage(t: TranslateFn, field: MergeLimit, undo = false) {
+	return t(undo ? "people.undoLimit" : "people.mergeLimit", {
 		field: t(`people.mergeField.${field}`),
 		limit: mergeLimits[field] ?? 0,
 	});
@@ -148,7 +148,7 @@ export function errorText(
 			return t("people.restoreSelfConflict");
 		case "person_merge_limit":
 			if (typeof details.field === "string" && Object.hasOwn(mergeLimits, details.field))
-				return mergeLimitMessage(t, details.field as MergeLimit);
+				return mergeLimitMessage(t, details.field as MergeLimit, details.operation === "undo");
 			break;
 		case "role_limit":
 			return t("people.roleLimit", ROLE_LIMITS);

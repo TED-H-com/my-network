@@ -221,6 +221,8 @@ export const peopleZh = {
 	undoKeptRejections: "無法確認下列人臉排除紀錄是否由合併加上，已保留（{faces}）。",
 	undoSelf: "已有其他聯絡人設為本人，這次還原的聯絡人未設為本人。",
 	undoNote: "合併後備註曾經修改，已保留目前的內容。請檢查保留的聯絡人備註。",
+	undoLimit:
+		"無法取消合併。取消後，{field}會超過上限（{limit}）。資料未變更。請先編輯合併後的聯絡人，騰出空間後再試一次。",
 	mergeLimit: "無法合併。合併後的{field}會超過上限（{limit}）。",
 	mergeField: {
 		note: "備註字數",
@@ -609,6 +611,8 @@ export const peopleEn = {
 	undoSelf: "Another contact is now your profile. The restored contact was left unmarked.",
 	undoNote:
 		"The note changed after the merge. Please check the note on the contact you kept. It was left unchanged.",
+	undoLimit:
+		"Cannot undo this merge. One contact would exceed the limit of {limit} {field}. Nothing changed. Edit the merged contact to make room, then try again.",
 	mergeLimit: "Cannot merge. The combined contact would exceed the limit of {limit} {field}.",
 	mergeField: {
 		note: "characters in the note",

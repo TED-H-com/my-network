@@ -61,6 +61,26 @@ it.each([
 	for (const t of [zh, en]) expect(errorText(t, error)).toContain(String(limit));
 });
 
+it.each([
+	["roleContacts", 100, "單一身分的聯絡方式筆數", "contact details per role"],
+	["titles", 50, "單一身分的職稱數量", "titles per role"],
+] as const)(
+	"explains how to retry undo at the %s limit in both languages",
+	(field, limit, local, english) => {
+		const details = { reason: "person_merge_limit", field, limit };
+		const undo = new ApiError("bad_request", diagnostic, 400, { ...details, operation: "undo" });
+		expect(errorText(en, undo)).toBe(
+			`Cannot undo this merge. One contact would exceed the limit of ${limit} ${english}. Nothing changed. Edit the merged contact to make room, then try again.`,
+		);
+		expect(errorText(zh, undo)).toBe(
+			`無法取消合併。取消後，${local}會超過上限（${limit}）。資料未變更。請先編輯合併後的聯絡人，騰出空間後再試一次。`,
+		);
+		const merge = new ApiError("bad_request", diagnostic, 400, details);
+		expect(errorText(en, merge)).toMatch(/^Cannot merge\./);
+		expect(errorText(zh, merge)).toMatch(/^無法合併。/);
+	},
+);
+
 it("explains the tag limit and affected contact count in both languages", () => {
 	const failure = (atLimit: number) =>
 		new ApiError("conflict", diagnostic, 409, { reason: "tag_limit", limit: 200, atLimit });

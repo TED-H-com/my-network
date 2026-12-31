@@ -153,6 +153,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 封存與還原不需本文，會回傳聯絡人詳情。若還原後會有兩份使用中的個人檔案，則回傳 409（`multiple_self_profiles`）。
 - DELETE 可省略本文或傳 `{deleteCards?}`（預設 `false`）。成功時一律回傳 200 和 JSON，例如影響兩位聯絡人時回傳 `{"googleStopped":2}`，沒有時回傳 `{"googleStopped":0}`。不計為取消合併而保留的連結副本。刪除時會清除標籤建議和公開背景資料查詢作業中的聯絡人識別碼，取消這位聯絡人尚未完成的請求，並捨棄刪除後才收到的回覆。已送給 AI 供應商的請求無法收回。
 - 合併聯絡人傳 `{mergedId}`，復原傳 `{mergeId?}` 或省略本文。收到 409 且原因為 `later_person_merge` 或 `later_role_merge` 時，請先復原較晚的合併。
+- 若復原合併後任一位聯絡人會超過編輯上限，`POST /api/people/:id/unmerge` 會撤銷這次操作的所有變更並回傳 400 `bad_request`。`error.details` 包含 `reason: "person_merge_limit"`、`operation: "undo"`、`field` 和 `limit`（例如 `roleContacts` 上限為 100，`titles` 上限為 50）。請先編輯合併後的聯絡人，騰出空間後再用相同的 `mergeId` 重試。
 - 其他復原衝突包括 `not_merged`、`missing_merge` 和 `merge_mismatch`。Google 刪除作業也可能阻止復原（`google_delete_in_progress` 或 `google_delete_unconfirmed`）。
 - 合併與復原身分時，除上述欄位外還須傳聯絡人的 `baseUpdatedAt`，不可留白。多傳欄位回傳 400，時間戳記過期回傳 409。
 - 回應除 ID 外還有 `updatedAt`、`organizationsDiffer` 和 `organizationMerge`。合併後超過編輯上限時回傳 400（`person_merge_limit` 或 `role_limit`）。

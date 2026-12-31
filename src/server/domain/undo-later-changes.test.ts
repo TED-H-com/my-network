@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { cardContact, draft, draftIdentity, relationship } from "../../../test/helpers/drafts.ts";
 import { embedding, insertFace, insertPhoto } from "../../../test/helpers/faces.ts";
-import { signedInApp } from "../../../test/helpers/http.ts";
+import { signedInApp, type TestClient } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
-import { contact, identity, person } from "../../../test/helpers/people.ts";
+import { insertLegacyTag } from "../../../test/helpers/legacy-tags.ts";
+import { contact, identity, person, personWithTags } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
-import type { IdentityEdit, PersonEdit } from "../../shared/edit.ts";
+import { editFromDetail, type IdentityEdit, type PersonEdit } from "../../shared/edit.ts";
 import { newId } from "../../shared/ids.ts";
 import { BACKUP_TABLES } from "../backup/tables.ts";
 import type { AppContext } from "../context.ts";
@@ -622,6 +623,195 @@ it("keeps a phone moved between returning roles separate from the keeper's corre
 	expect(copy.contacts[0]?.id).not.toBe(phone.id);
 	await deletePerson(ctx, a, { deleteCards: true }, actor);
 	expect(await edit(b)).toEqual(returned);
+});
+
+async function putEdit(client: TestClient, id: string, doc: PersonEdit) {
+	const response = await client.request(`/api/people/${id}`, {
+		method: "PUT",
+		body: JSON.stringify({ edit: doc, baseUpdatedAt: (await getPerson(ctx.db, id)).updatedAt }),
+	});
+	expect(response.status).toBe(200);
+}
+
+async function refuseUndo(
+	client: TestClient,
+	id: string,
+	mergeId: string,
+	field: "roleContacts" | "titles",
+	limit: number,
+) {
+	const before = await snapshot();
+	const response = await client.request(`/api/people/${id}/unmerge`, {
+		method: "POST",
+		body: JSON.stringify({ mergeId }),
+	});
+	expect(response.status).toBe(400);
+	expect(await response.json()).toMatchObject({
+		error: {
+			code: "bad_request",
+			message: expect.stringMatching(/undo/i),
+			details: { reason: "person_merge_limit", operation: "undo", field, limit },
+		},
+	});
+	expect(await snapshot()).toEqual(before);
+}
+
+const editable = async (id: string) => editFromDetail(await getPerson(ctx.db, id));
+
+async function moveWorkEmails(count: number, ...keeperRoles: IdentityEdit[]) {
+	const contacts = Array.from({ length: count }, (_, i) =>
+		contact("email", `desk${i}@example.org`),
+	);
+	const a = await add("Keeper", ...keeperRoles);
+	const b = await add(
+		"Source",
+		{ ...role("Atlas"), contacts },
+		{ ...role("Bridge"), contacts: [contact("email", "bridge@example.org")] },
+	);
+	const original = await editable(b);
+	const { mergeId } = await mergePeople(ctx, a, b, actor);
+	const doc = await editable(a);
+	const [atlas, bridge] = doc.identities.slice(keeperRoles.length);
+	const personal = atlas?.contacts.pop();
+	const moved = bridge?.contacts.pop();
+	expect.assert(atlas && bridge && personal?.id && moved?.id);
+	doc.contacts.push(personal);
+	atlas.contacts.push(moved);
+	return { a, b, original, mergeId, doc, atlas, bridge, moved, personal };
+}
+
+const titledRole = (length: number, latin = "Atlas") =>
+	identity(
+		{ latin },
+		Array.from({ length }, (_, i) => ({ latin: `Title ${i}` })),
+	);
+
+it("refuses 101 returning role contacts atomically and retries at 100 after a correction", async () => {
+	const client = await signedInApp(runtime);
+	const { a, b, original, mergeId, doc, atlas, bridge, moved } = await moveWorkEmails(100);
+	await putEdit(client, a, doc);
+	await refuseUndo(client, b, mergeId, "roleContacts", 100);
+
+	// Move the Bridge email back, leaving the Atlas email in personal details.
+	atlas.contacts.pop();
+	bridge.contacts.push(moved);
+	await putEdit(client, a, doc);
+	await undoMergePeople(ctx, b, actor, mergeId);
+	expect(await editable(b)).toEqual(original);
+	expect(await editable(a)).toMatchObject({ contacts: [], identities: [] });
+});
+
+it("refuses 51 keeper titles atomically and retains both versions at 50 on retry", async () => {
+	const client = await signedInApp(runtime);
+	const a = await add("Keeper", titledRole(49));
+	const b = await add("Source", role("Bridge"));
+	const { mergeId } = await mergePeople(ctx, a, b, actor);
+	const doc = await editable(a);
+	const [atlas, bridge] = doc.identities;
+	const original = bridge?.titles.pop();
+	expect.assert(atlas && original?.id);
+	const corrected = { ...original, title: { ...original.title, latin: "Director" } };
+	atlas.titles.push(corrected);
+	await putEdit(client, a, doc);
+	await refuseUndo(client, b, mergeId, "titles", 50);
+
+	const other = atlas.titles.shift();
+	expect.assert(other);
+	doc.identities.push({ ...role("Beacon"), titles: [other] });
+	await putEdit(client, a, doc);
+	await undoMergePeople(ctx, b, actor, mergeId);
+	const [kept, added] = (await editable(a)).identities;
+	expect(kept?.titles).toHaveLength(50);
+	expect(kept?.titles).toEqual(expect.arrayContaining([...atlas.titles.slice(0, -1), original]));
+	const copy = kept?.titles.find((t) => t.title.latin === "Director");
+	expect.assert(copy?.id);
+	expect(copy.title).toEqual(corrected.title);
+	expect(copy.id).not.toBe(original.id);
+	expect(added?.titles).toEqual([other]);
+	expect((await editable(b)).identities[0]?.titles).toEqual([]);
+});
+
+it("rechecks both people when one of two overflows is corrected", async () => {
+	const client = await signedInApp(runtime);
+	const { a, b, original, mergeId, doc, atlas, bridge, moved } = await moveWorkEmails(
+		100,
+		titledRole(49, "Beacon"),
+	);
+	const beacon = doc.identities[0];
+	const title = bridge.titles.pop();
+	expect.assert(beacon && title?.id);
+	title.title.latin = "Director";
+	beacon.titles.push(title);
+	await putEdit(client, a, doc);
+	await refuseUndo(client, b, mergeId, "titles", 50);
+
+	beacon.titles.pop();
+	bridge.titles.push(title);
+	await putEdit(client, a, doc);
+	await refuseUndo(client, b, mergeId, "roleContacts", 100);
+
+	atlas.contacts.pop();
+	bridge.contacts.push(moved);
+	await putEdit(client, a, doc);
+	const result = await client.request(`/api/people/${b}/unmerge`, {
+		method: "POST",
+		body: JSON.stringify({ mergeId }),
+	});
+	expect(result.status).toBe(200);
+	expect(await editable(b)).toEqual(original);
+	const kept = await editable(a);
+	expect(kept.identities[0]?.titles).toEqual(beacon.titles);
+	expect(kept.identities[1]?.titles).toMatchObject([{ title: title.title }]);
+});
+
+it.each([98, 99])(
+	"checks %i originals plus a moved email only after splitting later additions",
+	async (count) => {
+		const { a, b, mergeId, doc, atlas, personal } = await moveWorkEmails(count);
+		atlas.contacts.push(contact("email", "later@example.org"));
+		await save(a, doc);
+		const later = (await editable(a)).identities[0]?.contacts.at(-1);
+		expect.assert(later?.id);
+		await undoMergePeople(ctx, b, actor, mergeId);
+		const returned = await editable(b);
+		expect(returned.identities[0]?.contacts).toHaveLength(count + 1);
+		expect(returned.identities[0]?.contacts).toEqual(
+			expect.arrayContaining([...atlas.contacts.slice(0, -1), personal]),
+		);
+		expect(returned.identities[1]?.contacts).toEqual([]);
+		expect((await editable(a)).identities[0]?.contacts).toEqual([later]);
+	},
+);
+
+it("allows a temporary 51st title when the correction splits off and preserves existing tags", async () => {
+	const a = (await save(null, personWithTags("Keeper", 200))).id;
+	const b = await add("Source", titledRole(50));
+	const original = await editable(b);
+	const { mergeId } = await mergePeople(ctx, a, b, actor);
+	await insertLegacyTag(ctx.db, a);
+	const doc = await editable(a);
+	const title = doc.identities[0]?.titles[0];
+	expect.assert(title);
+	title.title.latin = "Director";
+	await save(a, doc);
+	await undoMergePeople(ctx, b, actor, mergeId);
+	expect(await editable(b)).toEqual(original);
+	const kept = await editable(a);
+	expect(kept.tags).toHaveLength(201);
+	expect(kept.identities[0]?.titles).toMatchObject([{ title: title.title }]);
+});
+
+it("rolls back undo without reporting a limit if a stored date prevents editing", async () => {
+	const a = (await save(null, person({ latin: "Keeper" }, { nextFollowupDate: "2026-02-28" }))).id;
+	const b = (await save(null, person({ latin: "Source" }, { nextFollowupDate: "2026-02-29" }))).id;
+	const { mergeId } = await mergePeople(ctx, a, b, actor);
+	const before = await snapshot();
+	await expect(undoMergePeople(ctx, b, actor, mergeId)).rejects.toMatchObject({
+		code: "bad_request",
+		message: "Cannot undo the merge because a resulting contact cannot be saved in the editor.",
+		details: undefined,
+	});
+	expect(await snapshot()).toEqual(before);
 });
 
 it("keeps a refiled work phone in place when its original role was removed", async () => {
