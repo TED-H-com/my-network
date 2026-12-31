@@ -290,13 +290,12 @@ export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		const json =
 			request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ===
 			"application/json";
-		const file = json ? await uploads.claim(request) : await upload(ctx, request);
-		try {
-			const report = await restoreInstallationBackup(ctx, file.archive, { signal: request.signal });
-			return c.json(restoreReportSchema.parse(report));
-		} finally {
-			await file.dispose();
-		}
+		const report = await restoreInstallationBackup(
+			ctx,
+			() => (json ? uploads.claim(request) : upload(ctx, request)),
+			{ signal: request.signal },
+		);
+		return c.json(restoreReportSchema.parse(report));
 	});
 
 	app.post("/api/backup/inspect", ownerOnly, async (c) => {

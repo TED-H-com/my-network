@@ -1,3 +1,4 @@
+import { restoreWork } from "../../../shared/restore-work.ts";
 import type { WidenStrings } from "../types.ts";
 
 export const errorsZh = {
@@ -18,6 +19,33 @@ export const errorsZh = {
 		sources: "其中一筆資料的來源超過 5 個，整份回覆都沒有使用。請重新查詢。",
 		url: "其中一個來源網址太長（超過約 2,048 字），整份回覆都沒有使用。請重新查詢。",
 		title: "其中一個來源標題太長（超過約 2,048 字），整份回覆都沒有使用。請重新查詢。",
+	},
+	restoreWait: "「{work}」尚未完成。請等工作完成後再試。",
+	restoreCancel: "「{work}」尚未完成。請等工作完成或取消工作後再試。",
+	restoreWork: {
+		card_prepare: "處理名片照片",
+		card_candidates: "比對名片",
+		card_read: "辨識名片",
+		card_compare: "比較辨識結果",
+		card_research: "查詢背景資料",
+		tags_suggest: "建議標籤",
+		faces_backfill: "偵測人臉",
+		face_calibrate: "校準人臉辨識",
+		people_duplicates: "掃描重複聯絡人",
+		line_picture: "匯入 LINE 照片",
+		google_import: "匯入 Google 聯絡人",
+		google_receive: "接收 Google 聯絡人",
+		google_send: "傳送聯絡人到 Google",
+		google_daily: "每日同步 Google 聯絡人",
+		wallet: "匯入名片快手備份",
+		scheduled: "定期備份",
+		sweep: "清理未使用的圖片",
+		reconcile: "檢查待處理的名片",
+		expiry: "清理暫存的辨識結果",
+		prune: "清理已完成的工作",
+		capture: "上傳名片",
+		restore: "還原備份",
+		other: "背景工作",
 	},
 	research: {
 		research_changed: "背景查詢資料或設定已變更，請重新載入後再試。",
@@ -162,6 +190,9 @@ export const errorsEn = {
 		title:
 			"A source title was too long (more than about 2,048 characters), so none of the answer was used. Try again.",
 	},
+	restoreWait: "{work} is pending. Wait for it to finish, then try again.",
+	restoreCancel: "{work} is pending. Wait for it to finish or cancel it, then try again.",
+	restoreWork,
 	research: {
 		research_changed: "The research details or settings changed. Reload and try again.",
 		research_running: "Research for this card is queued or running.",

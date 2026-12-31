@@ -11,6 +11,7 @@ import { applyWallet, checkWalletRequest, walletStatus } from "../../import/wall
 import { WALLET } from "../../import/wallet/limits.ts";
 import type { Choices } from "../../import/wallet/map.ts";
 import { previewWallet, walletPage } from "../../import/wallet/preview.ts";
+import { reserveWork } from "../../jobs/maintenance.ts";
 import { type AppEnv, rejectCrossSite } from "../auth.ts";
 import { allowSilentWork } from "../socket.ts";
 import { MultipartError, stageUpload } from "../upload.ts";
@@ -143,48 +144,63 @@ function staging(ctx: AppContext) {
 				details: { reason: "wallet_applying" },
 			});
 	}
+	// A client can start the next batch as soon as it sees "done". Keep
+	// reporting progress until the reservation has actually been released.
+	function status(file: Upload) {
+		if (!running) return file.status;
+		return { ...file.status, state: running.stop.signal.aborted ? "cancelling" : "running" };
+	}
 	return {
 		get,
+		status(c: Context<AppEnv>) {
+			return status(get(c));
+		},
 		preview(c: Context<AppEnv>) {
 			const file = current();
 			if (!file) return c.json(null);
 			touch();
 			return previewResponse(ctx, c, file);
 		},
-		start(c: Context<AppEnv>, input: unknown) {
-			const file = get(c);
-			requireIdle();
-			if (active || shutdown.signal.aborted)
-				throw new AppError("conflict", "Preview is being replaced or closed", {
-					details: { reason: "wallet_busy", limit: 1 },
-				});
-			const request = checkWalletRequest(file.report, input);
-			const stop = new AbortController();
-			const signal = AbortSignal.any([stop.signal, shutdown.signal]);
-			// One object for the whole run, so a stop request marks what the run itself fills in.
-			file.status = walletStatus(file.report.rows.length, "running");
-			clearTimeout(timer);
-			const task = applyWallet(
-				ctx,
-				file.report,
-				request,
-				c.get("principal").actor,
-				signal,
-				file.status,
-			).finally(() => {
-				running = undefined;
-				touch();
-			});
-			running = { stop, task };
-			return file.status;
+		async start(c: Context<AppEnv>, input: unknown) {
+			const release = await reserveWork(ctx.db, "wallet");
+			try {
+				const file = get(c);
+				requireIdle();
+				if (active || shutdown.signal.aborted)
+					throw new AppError("conflict", "Preview is being replaced or closed", {
+						details: { reason: "wallet_busy", limit: 1 },
+					});
+				const request = checkWalletRequest(file.report, input);
+				const stop = new AbortController();
+				const signal = AbortSignal.any([stop.signal, shutdown.signal]);
+				// Keep progress and counts in the same object for the whole run.
+				file.status = walletStatus(file.report.rows.length, "running");
+				clearTimeout(timer);
+				const task = applyWallet(
+					ctx,
+					file.report,
+					request,
+					c.get("principal").actor,
+					signal,
+					file.status,
+				)
+					.finally(release)
+					.catch((error: unknown) => ctx.log.error("Could not finish wallet import", { error }))
+					.finally(() => {
+						running = undefined;
+						touch();
+					});
+				running = { stop, task };
+				return file.status;
+			} catch (error) {
+				await release();
+				throw error;
+			}
 		},
 		stop(c: Context<AppEnv>) {
 			const file = get(c);
-			if (running) {
-				file.status.state = "cancelling";
-				running.stop.abort();
-			}
-			return file.status;
+			if (running && file.status.state === "running") running.stop.abort();
+			return status(file);
 		},
 		async create(c: Context<AppEnv>, choices: Choices) {
 			requireIdle();
@@ -290,9 +306,9 @@ export function registerWalletRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	});
 	app.post("/api/import/wallet/:token/apply", async (c) => {
 		const input: unknown = await c.req.json().catch(() => null);
-		return c.json(store.start(c, input), 202);
+		return c.json(await store.start(c, input), 202);
 	});
-	app.get("/api/import/wallet/:token/apply", rejectCrossSite, (c) => c.json(store.get(c).status));
+	app.get("/api/import/wallet/:token/apply", rejectCrossSite, (c) => c.json(store.status(c)));
 	app.delete("/api/import/wallet/:token/apply", (c) => c.json(store.stop(c)));
 	app.delete("/api/import/wallet/:token", async (c) => {
 		await store.cancel(c);

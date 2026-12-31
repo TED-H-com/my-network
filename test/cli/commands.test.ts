@@ -12,7 +12,7 @@ import { createRuntime } from "../../src/server/bootstrap.ts";
 import { loadConfig } from "../../src/server/config.ts";
 import { SEARCH_KEY_VERSION } from "../../src/server/db/search-fold.ts";
 import { schemaVersion, writeInstallationBackup } from "../../src/server/domain/backup.ts";
-import { latestDuplicateScan } from "../../src/server/domain/duplicate-scan.ts";
+import { latestDuplicateScan, startDuplicateScan } from "../../src/server/domain/duplicate-scan.ts";
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
 import { mergePeople } from "../../src/server/domain/merge.ts";
 import { savePerson } from "../../src/server/domain/people.ts";
@@ -398,6 +398,20 @@ it("previews a candidate and imports only new people unless explicitly asked", a
 	);
 	await writeFile(file, "");
 	expect((await cli(["import", file], {}, 1)).stderr).toContain("No contacts");
+});
+
+it("names pending work before opening the restore ZIP or prompting", async () => {
+	const runtime = await createTestRuntime({}, {}, dir);
+	try {
+		await startDuplicateScan(runtime.ctx);
+		const result = await cli(["restore", "missing.zip"], { env: storageEnv() }, 1);
+		expect(result.stderr).toContain(
+			"Duplicate scan is pending. Wait for it to finish or cancel it, then try again.",
+		);
+		expect(result.stdout).toBe("");
+	} finally {
+		await runtime.dispose();
+	}
 });
 
 it("checks the configured expansion limit before the CLI restore prompt", async () => {

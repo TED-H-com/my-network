@@ -1,6 +1,7 @@
 import { type CalibrationJob, calibrationJobSchema } from "../../shared/api.ts";
 import { AppError } from "../../shared/errors.ts";
 import type { AppContext } from "../context.ts";
+import { writeTransaction } from "../db/util.ts";
 import { enqueueJob, getJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { calibrateFaces } from "./face-calibration.ts";
@@ -10,12 +11,14 @@ export const CALIBRATION_JOB = "face.calibrate";
 export async function queueCalibration(ctx: AppContext) {
 	const model = ctx.faces?.model;
 	if (!model) throw new AppError("not_configured", "Face models are not ready");
-	const { id } = await enqueueJob(ctx.db, ctx.now().toISOString(), {
-		kind: CALIBRATION_JOB,
-		dedupeKey: CALIBRATION_JOB,
-		payload: model,
-		maxAttempts: 1,
-	});
+	const { id } = await writeTransaction(ctx.db, (tx) =>
+		enqueueJob(tx, ctx.now().toISOString(), {
+			kind: CALIBRATION_JOB,
+			dedupeKey: CALIBRATION_JOB,
+			payload: model,
+			maxAttempts: 1,
+		}),
+	);
 	ctx.events.publish({ type: "job" });
 	return calibrationStatus(ctx, id);
 }

@@ -546,6 +546,7 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 **請求**
 
 - GET 可帶 `photos?`（預設 `1`，填 `0` 略過圖片）。檢查及還原時，安裝環境中不可有聯絡人、組織、名片、聯絡人照片或人臉，否則回傳 409。
+- 如果有工作正在等候或執行，還原會回傳 409 `conflict`，`error.details.reason` 為 `restore_busy`，`error.details.work` 指出是哪一項工作。請等工作完成，或在可以取消時取消，再試一次。這次拒絕不會用掉檢查時取得的 ID，到期前仍可使用。還原期間，要求啟動工作、上傳名片、套用名片快手匯入或開始備份，也會收到相同的錯誤，`work` 為 `restore`。還原結束後會恢復定期檢查。
 - 兩種 POST 都可傳 `application/zip` 或 multipart 的 `backup` 檔案。請求大小上限由 `MYNETWORK_MAX_RESTORE_MB` 設定（預設 4,096 MiB）。
 - 檢查會回傳清單欄位、`uploadId`、`expiresAt`，也可能有 `upgradeTo`。同時執行另一項檢查會收到 409，原因為 `backup_inspection_busy`。
 - 要使用最近一次檢查成功的檔案，還原時請用 `application/json` 傳 `{uploadId}`（最多 4,096 位元組）。ID 最長有效 30 分鐘，取用後即失效，即使還原失敗也一樣。

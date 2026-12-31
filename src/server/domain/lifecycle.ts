@@ -18,6 +18,7 @@ import { chunk, containsPattern, groupBy, inChunks, likeEscaped } from "../db/ut
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { detachSharedLink } from "../google/links.ts";
 import { affected, resetLinks } from "../google/reset.ts";
+import { withWork } from "../jobs/maintenance.ts";
 import { currentRoleMerges, mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { erasePersonReferences } from "./erase-references.ts";
@@ -1357,11 +1358,11 @@ export async function sweepUnreferencedBlobs(
 	ctx: SweepContext,
 	options: { graceMs?: number } = {},
 ): Promise<SweepResult> {
-	// A backup can start during a scheduled sweep. Wait for it to finish, even on failure,
-	// then select fresh candidates using this caller's grace period.
+	// Register in request order before admission can yield. A pre-backup sweep
+	// must wait for an earlier timer even if its own reservation arrives first.
 	const previous = pendingSweeps.get(ctx.blobs);
 	const run = () => removeUnreferencedBlobs(ctx, options.graceMs ?? SWEEP_GRACE_MS);
-	const sweep = previous ? previous.then(run, run) : run();
+	const sweep = withWork(ctx.db, "sweep", () => (previous ? previous.then(run, run) : run()));
 	pendingSweeps.set(ctx.blobs, sweep);
 	try {
 		return await sweep;

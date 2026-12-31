@@ -12,6 +12,7 @@ import { createEventBus } from "./events.ts";
 import { createFaceProvision, type FaceProvision, fixedFaceProvision } from "./face/provision.ts";
 import type { FaceEngine } from "./face/types.ts";
 import { createImagingWorker } from "./imaging/worker.ts";
+import { recoverWork } from "./jobs/maintenance.ts";
 import { LineTokens } from "./line/token.ts";
 import { WebhookState } from "./line/webhook-state.ts";
 import { createLogger, type Logger } from "./log.ts";
@@ -74,6 +75,7 @@ export async function createRuntime(
 	closeTasks.defer(() => database.close());
 	try {
 		if (!overrides.inspectSearchKeys) {
+			await recoverWork(database.db);
 			await ensureSearchKeys(database.db, now, log).catch((cause: unknown) => {
 				throw new AppError("internal", "Could not refresh search keys", { cause });
 			});

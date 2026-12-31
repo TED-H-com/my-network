@@ -48,7 +48,12 @@ it.each(["interrupted receive", "refused receive", "interrupted send"])(
 		const release = new Hold((node) => {
 			if (!DeleteQueryNode.is(node)) return false;
 			const table = node.from.froms[0];
-			return !!table && TableNode.is(table) && table.table.identifier.name === "auth_secret";
+			return (
+				!!table &&
+				TableNode.is(table) &&
+				table.table.identifier.name === "auth_secret" &&
+				JSON.stringify(node.where).includes('"google_busy"')
+			);
 		});
 		if (refused) control.enqueue({}, { status: 403 });
 		else control.enqueue({}, { hold: "request" });

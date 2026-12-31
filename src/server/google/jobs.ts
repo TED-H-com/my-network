@@ -8,6 +8,7 @@ import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
 import { writeTransaction } from "../db/util.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
+import { withWork } from "../jobs/maintenance.ts";
 import { enqueueJob } from "../jobs/queue.ts";
 import { createJobWorker, isRetryable, type JobRun } from "../jobs/worker.ts";
 import { importKind, pendingImport, requireImportPreview, runGoogleImport } from "./import.ts";
@@ -132,6 +133,12 @@ export function receiveNotes(result: GoogleReceive, zone: string) {
 }
 
 export async function queueSend(ctx: AppContext, retry = false) {
+	// A confirmed retry clears pending creates before enqueueing. Protect that
+	// decision from the first account read through the queue commit.
+	return withWork(ctx.db, kind, () => prepareSend(ctx, retry));
+}
+
+async function prepareSend(ctx: AppContext, retry: boolean) {
 	const state = await googleStatus(ctx);
 	requireGoogleAccount(state);
 	if (state.pending && !state.active) {
@@ -257,6 +264,10 @@ export function googleWorker(ctx: AppContext) {
 }
 
 export async function dailySend(ctx: AppContext) {
+	return withWork(ctx.db, "google_daily", () => scheduleDaily(ctx));
+}
+
+async function scheduleDaily(ctx: AppContext) {
 	const options = await readSetting(ctx.db, "googleOptions");
 	if (!options.daily) return;
 	const { run, email, accountMismatch } = await googleAccount(ctx.db);

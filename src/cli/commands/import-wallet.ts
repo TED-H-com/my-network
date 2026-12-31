@@ -10,6 +10,7 @@ import {
 	type WalletSource,
 	walletPage,
 } from "../../server/import/wallet/preview.ts";
+import { withWork } from "../../server/jobs/maintenance.ts";
 import { badRequest } from "../../shared/errors.ts";
 import { dataOption, type Installation, out, withRuntime } from "../common.ts";
 
@@ -93,7 +94,9 @@ export function importWalletCommand(program: Command) {
 						);
 					const request = checkWalletRequest(file, { rest: "suggested", decisions: [] });
 					const status = walletStatus(file.rows.length, "running");
-					await applyWallet(ctx, file, request, "owner", signal, status);
+					await withWork(ctx.db, "wallet", () =>
+						applyWallet(ctx, file, request, "owner", signal, status),
+					);
 					report(status);
 				} finally {
 					file.close();
