@@ -640,11 +640,11 @@ it("keeps the existing owner link if the secret changes during replacement uploa
 	expect([...state().menus.keys()]).toEqual([old.richMenuId]);
 	expect(await json(await check())).toMatchObject({ exists: true, linked: true });
 });
-it("rejects a CLI creation in a second process while HTTP holds the installation reservation", async () => {
-	const { control } = mock();
-	control.enqueue({}, {}, {}, {}, {}, { hold: "link" });
-	const pending = create();
-	await held(control, "link");
+it("rejects a CLI creation in a second process while the installation reservation is held", async () => {
+	// The reservation is shared through the database. It is held here directly: a creation held at a
+	// LINE request ends at that request's 10 s limit when the second process is slow to start.
+	const holder = randomUUID();
+	await reserve(holder, Date.now() + 600000);
 	try {
 		const cli = promisify(execFile)(
 			process.execPath,
@@ -661,11 +661,12 @@ it("rejects a CLI creation in a second process while HTTP holds the installation
 			code: 1,
 			stderr: expect.stringContaining("Already working on the LINE menu"),
 		});
-		expect(calls()).toHaveLength(6);
+		expect(calls()).toEqual([]);
+		expect((await reservation()).holder).toBe(holder);
 	} finally {
-		control.release("link");
+		await reserve(holder, Date.now() - 1);
 	}
-	const { richMenuId } = await json(await pending);
+	const { richMenuId } = await json(await create());
 	expect((await stored()).richMenuId).toBe(richMenuId);
 	expect([...state().menus.keys()]).toEqual([richMenuId]);
 	expect(state().userMenus.get(owner)).toBe(richMenuId);
