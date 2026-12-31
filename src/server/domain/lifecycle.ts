@@ -118,14 +118,14 @@ export async function purgeDetachedPerson(db: Queryable, personId: string, at: s
 	const erased = new Set([personId]);
 	// An untouched contact has no temporary edits to returned roles or titles.
 	await eraseSharedReviews(db, erased, erased, new Set(), at, new Map());
-	await purgePersonRows(db, personId);
+	await purgePersonRows(db, personId, at);
 }
 
 /**
  * Removes a person and every row that exists only because of them. Their cards and photos are
  * not touched here; the caller decides what happens to those first.
  */
-async function purgePersonRows(db: Queryable, personId: string): Promise<void> {
+async function purgePersonRows(db: Queryable, personId: string, at: string): Promise<void> {
 	await db
 		.updateTable("card")
 		.set({ introducer_person_id: null })
@@ -152,7 +152,7 @@ async function purgePersonRows(db: Queryable, personId: string): Promise<void> {
 		.where("entity_type", "=", "person")
 		.where("entity_id", "=", personId)
 		.execute();
-	await erasePersonReferences(db, personId);
+	await erasePersonReferences(db, personId, at);
 	await db.deleteFrom("person").where("id", "=", personId).execute();
 }
 
@@ -1245,8 +1245,8 @@ export async function deletePerson(
 			.where("entity_type", "=", "merge")
 			.where("entity_id", "in", [personId, ...absorbed])
 			.execute();
-		for (const other of absorbed) await purgePersonRows(tx, other);
-		await purgePersonRows(tx, personId);
+		for (const other of absorbed) await purgePersonRows(tx, other, at);
+		await purgePersonRows(tx, personId, at);
 		await refreshFaceQuestions(tx, at);
 		// The log keeps the fact of the deletion, not the data.
 		await recordChange(tx, at, {
