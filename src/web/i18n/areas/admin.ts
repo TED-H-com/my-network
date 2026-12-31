@@ -38,6 +38,8 @@ export const adminZh = {
 	googleImportReady: "預覽已就緒 · 檢視 {count} 筆聯絡人（{at}）",
 	googleImportHint:
 		"共 {count} 筆 Google 聯絡人。新增或合併後會連結到原本的 Google 聯絡人，之後傳送時會更新同一筆資料。若已有其他連結，只合併資料並保留原連結。",
+	googleSharedWork:
+		"Google 沒有指出這些公司聯絡方式屬於哪個組織，因此匯入時會將它們放在這位聯絡人的個人聯絡方式中。",
 	googleImportStale: "這份預覽已失效，請回到 Google 聯絡人設定重新預覽。",
 	importNotices: {
 		google_changed: "Google 中的資料已變更，請重新預覽。",
@@ -595,6 +597,8 @@ export const adminEn = {
 	googleImportReady: "Preview ready · Review {count} contacts ({at})",
 	googleImportHint:
 		"{count} Google contacts. Each new or merged person links to the original Google contact. Later sends keep that contact up to date. If the person already has a link, merging keeps the existing link.",
+	googleSharedWork:
+		"Google does not say which organization these work details belong to, so they will be added to the contact’s personal details.",
 	googleImportStale:
 		"This preview has expired. Preview the import again in Google Contacts settings.",
 	importNotices: {

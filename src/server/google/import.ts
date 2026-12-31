@@ -13,6 +13,7 @@ import {
 } from "../../shared/api.ts";
 import { AppError, badRequest } from "../../shared/errors.ts";
 import { describeFailure, formatFailure, parseFailure } from "../../shared/failure.ts";
+import { asArray } from "../ai/shape.ts";
 import type { AppContext } from "../context.ts";
 import { transientWriteError } from "../db/errors.ts";
 import type { Database, Db, Queryable } from "../db/schema.ts";
@@ -183,7 +184,7 @@ async function preview(ctx: AppContext, run: JobRun, email: string) {
 			resource_name: remote.resourceName,
 			etag: remote.etag,
 			contact_json: JSON.stringify(contact),
-			summary_json: JSON.stringify(summaries[i]),
+			summary_json: JSON.stringify({ ...summaries[i], sharedWork: contact.sharedWork }),
 			saved_json: null,
 		};
 	});
@@ -346,6 +347,7 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: StoredG
 		.execute();
 	if (!rows.length) throw staleGoogleImport();
 	const chosen = new Map<number, Exclude<ImportDecision, { action: "skip" }>>();
+	const workRoles = new Map<string, string>();
 	for (const decision of decisions) {
 		const row = rows[decision.position - 1];
 		if (!row || row.position !== decision.position) throw badRequest("Unknown contact position");
@@ -359,7 +361,17 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: StoredG
 			if (!summary.candidates.some((c) => c.personId === decision.personId))
 				throw badRequest("Choose a previewed candidate");
 		}
-		if (decision.action !== "skip") chosen.set(decision.position, decision);
+		if (decision.action === "skip") continue;
+		// A preview saved before the placement rule could still assign work
+		// details to the first of several roles. Reject it before saving any rows.
+		if (!row.saved_json) {
+			const { identities } = (JSON.parse(row.contact_json) as GoogleContact).draft;
+			if (identities[0]?.contacts.length) {
+				if (identities.length > 1) throw staleGoogleImport();
+				workRoles.set(row.resource_name, row.etag);
+			}
+		}
+		chosen.set(decision.position, decision);
 	}
 	const report: ImportReport = { created: [], merged: [], skipped: [], failed: [], notices: [] };
 	const preferences = await readSetting(ctx.db, "preferences");
@@ -374,6 +386,14 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: StoredG
 			.filter((row) => !row.saved_json && chosen.has(row.position))
 			.map((row) => row.resource_name);
 		const copies = !stopped && names.length ? await api.get(names) : new Map<string, Remote>();
+		// Blank organizations were dropped from older drafts. Check the raw
+		// count on the normal reread before committing any row in this batch.
+		for (const remote of copies.values())
+			if (
+				workRoles.get(remote.resourceName) === remote.etag &&
+				asArray(remote.fields.organizations).length > 1
+			)
+				throw staleGoogleImport();
 		let changed: string | undefined;
 		for (const row of batch) {
 			check(run);

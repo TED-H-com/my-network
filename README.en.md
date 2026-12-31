@@ -623,6 +623,7 @@ Each saved person links to the original Google contact so later sends update it.
 already linked keeps their existing link. If sending has stopped for that contact, the merge keeps it stopped. The report flags these merges and skips contacts linked or
 changed in Google since the preview. Preview again to see the latest values. Only labels managed by
 My Network become tags. Birthdays go into notes.
+If Google lists several organizations, work details keep their labels and go into the contact’s personal details because Google does not say which organization they belong to.
 The first manual or daily send leaves imported values unchanged in Google, even when names, phone
 numbers or notes look different here. It sends local differences such as a number kept in a merge.
 

@@ -23,7 +23,6 @@ import { OrganizationPicker } from "../people/Fields.tsx";
 import { Failure, FileField, Save, useAction, useResultHeading } from "./common.tsx";
 import {
 	decision,
-	type Incoming,
 	importDecision,
 	type Match,
 	needsDecision,
@@ -37,7 +36,7 @@ function ReviewRow({
 	selections,
 	select,
 }: {
-	row: Incoming;
+	row: GoogleImportPreview["contacts"][number];
 	choice: string;
 	choose: (value: string) => void;
 	selections: Selections;
@@ -97,6 +96,7 @@ function ReviewRow({
 				<p>
 					{t("admin.counts", { roles: counts.roles, contacts: counts.contacts, tags: counts.tags })}
 				</p>
+				{row.sharedWork && <p>{t("admin.googleSharedWork")}</p>}
 				{!!summary.tags?.length && (
 					<p className="[overflow-wrap:anywhere]">
 						{t("people.tags")} · {summary.tags.join(" · ")}
