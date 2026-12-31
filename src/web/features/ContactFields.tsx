@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { ExtractedContact } from "../../shared/extraction.ts";
 import { isTaiwanTollFree } from "../../shared/phone.ts";
 import { checkTaxId, cleanTaxId, taxIdContact } from "../../shared/tax-id.ts";
@@ -46,7 +47,7 @@ const TAX_ID_INPUT_LIMIT = 2000;
 export function TaxIdField({ value, change }: { value: string; change: (value: string) => void }) {
 	const t = useT();
 	// An overlong value stays as typed until the owner corrects it.
-	const cleaned = value.length > TAX_ID_INPUT_LIMIT ? value : cleanTaxId(value);
+	const cleaned = z.util.codePointLength(value) > TAX_ID_INPUT_LIMIT ? value : cleanTaxId(value);
 	const result = checkTaxId(cleaned);
 	return (
 		<TextField

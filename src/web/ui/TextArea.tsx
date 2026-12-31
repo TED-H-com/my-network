@@ -1,9 +1,11 @@
 import { type ReactNode, type Ref, type TextareaHTMLAttributes, useId } from "react";
 import { FormField } from "./FormField.tsx";
 import { cx, fieldBorder } from "./helpers.tsx";
-import { useTextLimit } from "./textLimits.tsx";
+import { type TextLimitOptions, useTextLimit } from "./textLimits.tsx";
 
-export interface TextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
+export interface TextAreaProps
+	extends TextareaHTMLAttributes<HTMLTextAreaElement>,
+		TextLimitOptions {
 	readonly ref?: Ref<HTMLTextAreaElement> | undefined;
 	readonly label?: ReactNode | undefined;
 	readonly hint?: ReactNode | undefined;
@@ -22,6 +24,8 @@ export function TextArea({
 	value,
 	defaultValue,
 	maxLength,
+	lengthUnit,
+	trimForLimit,
 	onCompositionStart,
 	onCompositionEnd,
 	required = false,
@@ -37,6 +41,8 @@ export function TextArea({
 		value,
 		defaultValue,
 		maxLength,
+		lengthUnit,
+		trimForLimit,
 		onCompositionStart,
 		onCompositionEnd,
 		onChange,

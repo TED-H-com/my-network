@@ -71,6 +71,30 @@ describe("people over HTTP", () => {
 	const self = async () =>
 		selfSchema.parse(await (await client.request("/api/self")).json()).person;
 
+	it("round-trips supplementary names and notes at their code point limits and refuses one more", async () => {
+		const local = "𠮷".repeat(500);
+		const note = "🪪".repeat(20_000);
+		const base = await create(person({ local }, { note }));
+		expect(base.name.local).toBe(local);
+		expect(base.note).toBe(note);
+		const edit = editFromDetail(base);
+		edit.nickname = "小吉";
+		const save = () =>
+			client.request(`${root}/${base.id}`, {
+				method: "PUT",
+				body: JSON.stringify({ edit, baseUpdatedAt: base.updatedAt }),
+			});
+		edit.note = `${note}x`;
+		expect((await save()).status).toBe(400);
+		edit.note = note;
+		edit.name.local = `${local}字`;
+		expect((await save()).status).toBe(400);
+		expect(await get(base.id)).toEqual(base);
+		edit.name.local = local;
+		expect((await save()).status).toBe(200);
+		expect(await get(base.id)).toMatchObject({ name: { local }, note, nickname: "小吉" });
+	});
+
 	it("excludes draft and archived meeting details even if linked to a person", async () => {
 		const { ctx } = runtime;
 		const { id } = await create();

@@ -186,7 +186,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   **Card is older** or **Keep all**. Detaching a card returns it to drafts and can remove a contact created solely from it.
 - **Search cards.** In **Cards**, search by name, organization, department, title, contact details or labels,
   other printed text, note, occasion or introducer text. This includes drafts without a contact.
-  Combine a status with up to 200 characters of keywords. Separate terms with spaces to require all of them.
+  Combine a status with up to about 200 characters of keywords. Spaces at either end do not count. Separate terms with spaces to require all of them.
   Previous, Next and Back keep the filters. The query stays in the URL and goes only to your server.
   The app keeps no recent searches for cards.
 - **People and roles.** In **Contacts**, change the sort order, filter archived contacts or your own profile
@@ -395,7 +395,10 @@ a role up to 50 titles and 500 cards. Each input image is limited to 80 million 
 upload limit (`MYNETWORK_MAX_RESTORE_MB`, default 4096 MiB). See [Performance](#performance) for
 import timings and the [original benchmark report](site/src/data/bench.json) for the full suite.
 
-**Field limits.** Text limits count UTF-16 code units, except that tag suggestion inputs count Unicode code points.
+**Field limits.** When text exceeds a limit, the editor keeps it in full and shows the count under the field.
+Contact, organization, card draft and tag fields, keyword searches and tag suggestion inputs count Unicode code points.
+For example, `𠮷` counts once and a combining mark counts separately. AI questions, AI card readings and API token names
+count UTF-16 code units, so `𠮷` counts twice. Spaces at either end of a keyword search or question do not count.
 If a value or list exceeds its limit, the app skips the whole AI reading or just the affected QR code, shows the field and its limit, and lets you read again or type the details.
 
 | Fields | Maximum, in order |

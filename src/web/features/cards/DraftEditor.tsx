@@ -506,9 +506,7 @@ function DraftTags({ draft, edit, remove }: DraftEdits) {
 							error={
 								!tag.name.trim()
 									? t("common.required")
-									: !hasMatchableText(tag.name)
-										? t("people.tagText")
-										: tag.name.length > 60 && t("cards.limit", { count: 60 })
+									: !hasMatchableText(tag.name) && t("people.tagText")
 							}
 							onValueChange={(name) =>
 								edit((d) => {

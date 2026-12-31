@@ -18,7 +18,7 @@ async function pasteText(field: Locator, text: string) {
 
 async function paste(field: Locator, limit: number, en: boolean) {
 	const page = field.page();
-	const text = `${"a".repeat(limit - 1)}🪪`;
+	const text = `${"a".repeat(limit)}🪪`;
 	await pasteText(field, text);
 	await expect(field).toHaveAttribute("aria-invalid", "true");
 	await expect(field).toHaveAccessibleDescription(
@@ -30,6 +30,28 @@ async function paste(field: Locator, limit: number, en: boolean) {
 
 for (const language of ["zh-TW", "en"] as const) {
 	const en = language === "en";
+	test(`editing a nickname preserves an API name of 500 code points in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		await setUiLanguage(page, language);
+		const local = "𠮷".repeat(500);
+		const saved = await addPerson(api, person({ local }));
+		expect(saved.name.local).toBe(local);
+		const path = `/people/${saved.id}`;
+		await page.goto(`${path}/edit`);
+		const name = page
+			.getByRole("textbox", { name: en ? "Local script" : "中文／原文", exact: true })
+			.first();
+		await expect(name).toHaveValue(local);
+		await page.getByLabel(en ? "Nickname" : "暱稱", { exact: true }).fill("小吉");
+		await expect(name).not.toHaveAttribute("aria-invalid", "true");
+		await page.getByRole("button", { name: en ? "Save" : "儲存", exact: true }).click();
+		await expect(page).toHaveURL(path);
+		const after = personDetailSchema.parse(await (await api.get(`/api${path}`)).json());
+		expect(after.name.local).toBe(local);
+		expect(after.nickname).toBe("小吉");
+	});
 	test(`paste into a name part in ${language}`, async ({ page, installation: { api } }) => {
 		await setUiLanguage(page, language);
 		const { id } = await addPerson(api, person({ latin: "Test Quill" }));
@@ -79,7 +101,7 @@ for (const language of ["zh-TW", "en"] as const) {
 		expect(new URL(page.url()).search).toBe("?q=Quill");
 		await expect(field).toHaveAccessibleDescription(en ? /Search paused/ : /暫停搜尋/);
 		expect(queries).toEqual([]);
-		await field.fill(corrected);
+		await field.fill(`  ${corrected}  `);
 		await expect(page).toHaveURL(`/cards?q=${encodeURIComponent(corrected)}`);
 	});
 	test(`paste into the card introducer in ${language}`, async ({ page, installation }) => {
@@ -108,6 +130,74 @@ for (const language of ["zh-TW", "en"] as const) {
 	});
 }
 
+for (const language of ["zh-TW", "en"] as const) {
+	const en = language === "en";
+	test(`Ask counts UTF-16 units on both screens and keywords count code points in ${language}`, async ({
+		page,
+		installation: _installation,
+	}) => {
+		await setUiLanguage(page, language);
+		const label = en ? "Find people in your own words" : "用一句話找人";
+		const question = "𠮷".repeat(250);
+		const long = `${question}x`;
+		const requests: string[] = [];
+		page.on("request", (r) => {
+			if (r.url().endsWith("/api/search/ask")) requests.push(r.url());
+		});
+		await page.goto("/search");
+		const area = page.getByRole("textbox", { name: label });
+		await area.fill(long);
+		await expect(area).toHaveAccessibleDescription(/501 .*500.*𠮷/);
+		await page.getByRole("button", { name: en ? "Ask AI" : "詢問 AI", exact: true }).click();
+		await expect(area).toBeFocused();
+		await area.fill(question);
+		await expect(area).not.toHaveAttribute("aria-invalid", "true");
+		await page.goto("/people");
+		const keyword = page.getByRole("searchbox", { name: en ? "Search" : "搜尋", exact: true });
+		const q = "𠮷".repeat(200);
+		await keyword.fill(q);
+		await keyword.press("Enter");
+		await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe(q);
+		await page.getByRole("switch", { name: label }).click();
+		const ask = page.getByRole("searchbox", { name: label });
+		await ask.fill(long);
+		await ask.press("Enter");
+		await expect(ask).toHaveValue(long);
+		await expect(ask).toHaveAccessibleDescription(/501 .*500.*𠮷/);
+		await expect(page.getByRole("dialog")).toHaveCount(0);
+		await ask.fill(` ${question} `);
+		await ask.press("Enter");
+		await expect(page.getByRole("dialog")).toBeVisible();
+		expect(requests).toEqual([]);
+	});
+}
+
+test("draft tags and additions to the card note keep complete supplementary text", async ({
+	page,
+	installation,
+}) => {
+	await page.goto(`/cards/${await draftCard(installation)}`);
+	await page.getByRole("button", { name: "新增標籤", exact: true }).click();
+	const tag = page.getByRole("textbox", { name: "標籤", exact: true }).last();
+	const name = "𠮷".repeat(60);
+	await tag.fill(`${name} `);
+	await expect(tag).toHaveAccessibleDescription(/61 個字元.*60/);
+	await tag.fill(name);
+	await expect(tag).not.toHaveAttribute("aria-invalid", "true");
+	await page.getByRole("button", { name: "新增其他印刷文字" }).click();
+	const line = page.getByRole("textbox", { name: "其他印刷文字", exact: true }).last();
+	const note = page.getByRole("textbox", { name: "備註", exact: true });
+	const add = page.getByRole("button", { name: "加入名片備註" }).last();
+	const text = "𠮷".repeat(3998);
+	await line.fill(text);
+	await note.fill("甲乙");
+	await add.click();
+	await expect(note).toHaveValue("甲乙");
+	await note.fill("甲");
+	await add.click();
+	await expect(note).toHaveValue(`甲\n${text}`);
+});
+
 test("an IME candidate is neither judged nor searched until committed", async ({
 	page,
 	installation: _installation,
@@ -118,10 +208,10 @@ test("an IME candidate is neither judged nor searched until committed", async ({
 	await expect(field).toHaveValue("Quill");
 	const cdp = await page.context().newCDPSession(page);
 	await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 60000)));
-	await field.fill("字".repeat(199));
+	await field.fill("𠮷".repeat(199));
 	await field.press("End");
 	await cdp.send("Input.imeSetComposition", { text: "注音", selectionStart: 2, selectionEnd: 2 });
-	expect(await field.inputValue()).toBe(`${"字".repeat(199)}注音`);
+	expect(await field.inputValue()).toBe(`${"𠮷".repeat(199)}注音`);
 	await field.dispatchEvent("keydown", { key: "Enter", isComposing: true });
 	await field.dispatchEvent("keydown", { key: "Escape", isComposing: true });
 	await page.clock.runFor(500);
@@ -133,7 +223,7 @@ test("an IME candidate is neither judged nor searched until committed", async ({
 	expect(new URL(page.url()).search).toBe("?q=Quill");
 	await field.press("Backspace");
 	await page.clock.runFor(500);
-	const previous = `${"字".repeat(199)}注`;
+	const previous = `${"𠮷".repeat(199)}注`;
 	expect(new URL(page.url()).searchParams.get("q")).toBe(previous);
 
 	// Cancelling the candidate must resume the pending search for the prior edit.
@@ -158,7 +248,7 @@ test("a native submit stops at the first overlong field and then the text area",
 	const site = page.getByRole("textbox", { name: "網站" });
 	const notes = page.getByRole("textbox", { name: "備註" });
 	const save = page.getByRole("button", { name: "儲存", exact: true });
-	await notes.fill("字".repeat(4001));
+	await notes.fill("𠮷".repeat(4001));
 	await site.fill("a".repeat(501));
 	await save.click();
 	expect(await site.evaluate((e) => e === document.activeElement)).toBe(true);
@@ -166,7 +256,7 @@ test("a native submit stops at the first overlong field and then the text area",
 	await save.click();
 	expect(await notes.evaluate((e) => e === document.activeElement)).toBe(true);
 	await expect(notes).toHaveAccessibleDescription(/4001 個字元.*4000/);
-	await notes.fill("字".repeat(4000));
+	await notes.fill("𠮷".repeat(4000));
 	const response = page.waitForResponse(
 		(r) => r.url().endsWith("/api/organizations") && r.request().method() === "POST",
 	);
@@ -246,6 +336,13 @@ test("tax ID cleanup cannot shorten an overlong value on blur or Enter", async (
 	await field.press("Enter");
 	expect(await field.inputValue()).toBe(text);
 	await expect(field).toHaveAccessibleDescription(/2001 個字元.*2000/);
+	const prefix = "𠮷".repeat(1997);
+	await field.fill(`${prefix}1--2`);
+	await field.blur();
+	await expect(field).toHaveValue(`${prefix}1--2`);
+	await field.fill(`${prefix}1-2`);
+	await field.blur();
+	await expect(field).toHaveValue(`${prefix}12`);
 });
 
 test("settings and tag actions focus the offending field before saving", async ({
@@ -255,12 +352,14 @@ test("settings and tag actions focus the offending field before saving", async (
 	await page.goto("/settings");
 	await page.getByRole("link", { name: "API 權杖", exact: true }).click();
 	const token = page.getByLabel("權杖名稱");
-	await token.fill("測".repeat(81));
+	await token.fill(`${"𠮷".repeat(40)}字`);
+	await expect(token).toHaveAccessibleDescription(/81 字.*80.*𠮷/);
 	const create = page.getByRole("button", { name: "建立權杖", exact: true });
 	expect(await create.isEnabled()).toBe(true);
 	await create.click();
 	expect(await token.evaluate((e) => e === document.activeElement)).toBe(true);
-	await token.fill("");
+	await token.fill(` ${"𠮷".repeat(40)} `);
+	await expect(token).not.toHaveAttribute("aria-invalid", "true");
 	await page.goto("/settings");
 	await page.getByRole("link", { name: "語言與地區", exact: true }).click();
 	const region = page.getByLabel("預設電話地區");
@@ -274,7 +373,8 @@ test("settings and tag actions focus the offending field before saving", async (
 	await page.goto("/tags");
 	await page.getByRole("button", { name: "新增標籤", exact: true }).click();
 	const tag = page.getByRole("textbox", { name: /標籤名稱/ });
-	await tag.fill("測".repeat(61));
+	await tag.fill("𠮷".repeat(61));
+	await expect(tag).toHaveAccessibleDescription(/61 個字元.*60/);
 	await page.getByRole("button", { name: "儲存", exact: true }).click();
 	expect(await tag.evaluate((e) => e === document.activeElement)).toBe(true);
 });
@@ -407,10 +507,10 @@ for (const language of ["zh-TW", "en"] as const) {
 			}
 			await save.click();
 			expect(await latin.evaluate((el) => el === document.activeElement)).toBe(true);
-			await latin.fill("a".repeat(500));
+			await latin.fill("𠮷".repeat(500));
 			await save.click();
 			expect(await later.evaluate((el) => el === document.activeElement)).toBe(true);
-			expect(await later.inputValue()).toBe(`${"a".repeat(limit - 1)}🪪`);
+			expect(await later.inputValue()).toBe(`${"a".repeat(limit)}🪪`);
 			expect(await stored()).toEqual(before);
 			expect(writes).toEqual([]);
 		});
@@ -425,10 +525,10 @@ test("a bilingual IME candidate only blocks Save once committed", async ({
 	await page.goto(`/people/${id}/edit`);
 	const local = page.getByRole("textbox", { name: "中文／原文", exact: true }).first();
 	const cdp = await page.context().newCDPSession(page);
-	await local.fill("字".repeat(499));
+	await local.fill("𠮷".repeat(499));
 	await local.press("End");
 	await cdp.send("Input.imeSetComposition", { text: "注音", selectionStart: 2, selectionEnd: 2 });
-	expect(await local.inputValue()).toBe(`${"字".repeat(499)}注音`);
+	expect(await local.inputValue()).toBe(`${"𠮷".repeat(499)}注音`);
 	expect(await local.getAttribute("aria-invalid")).toBeNull();
 	await cdp.send("Input.insertText", { text: "注音" });
 	await expect(local).toHaveAccessibleDescription(/501 個字元.*500/);

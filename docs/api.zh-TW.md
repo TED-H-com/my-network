@@ -78,12 +78,12 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 **請求**
 
 - `GET /api/session`、設定及登入都會回傳 `authenticated`、`setupRequired`、`loginMethod`、`passphraseMinLength`、`via` 和 `scope`。
-- 初次設定傳 `{code, passphrase}`（`code` 去除頭尾空白後為 1–64 個字元）。登入傳 `{passphrase, email?}`。使用 Supabase 時，請填 `email`（去除頭尾空白後最多 320 個字元），並把密碼填入 `passphrase`。
+- 初次設定傳 `{code, passphrase}`（`code` 去除頭尾空白後為 1–64 個 Unicode 碼位）。登入傳 `{passphrase, email?}`。使用 Supabase 時，請填 `email`（去除頭尾空白後最多 320 個碼位），並把密碼填入 `passphrase`。
 - 兩者成功時都會設定工作階段 Cookie。只有未附 `Authorization` 標頭時，伺服器才會另發經簽署的裝置 Cookie，讓這個瀏覽器有獨立的登入失敗次數上限。
-- 變更通行密語傳 `{current, next}`（204）。各密碼或通行密語欄位限 1–2,000 個字元。本機新通行密語經 NFKC 正規化後須至少 10 個字元，且以 UTF-8 編碼後不得超過 1,024 位元組。
+- 變更通行密語傳 `{current, next}`（204）。各密碼或通行密語欄位限 1–2,000 個 Unicode 碼位，空白也計入。本機新通行密語經 NFKC 正規化後須至少 10 個字元，且以 UTF-8 編碼後不得超過 1,024 位元組。
 - 請查看 `error.details.reason`。401 可能是 `invalid_setup_code` 或 `invalid_credentials`，403 可能是 `wrong_passphrase`。
 - 409 `not_configured` 可能是 `setup_required` 或 `supabase_login`。重複設定會回傳 409 `conflict`，原因為 `already_set_up`。
-- `POST /api/tokens` 傳 `{name, scope}`（名稱去除頭尾空白後為 1–80 個字元，權限為 `read` 或 `write`）。請保存 201 回應中的 `token`。尚未撤銷就刪除權杖會收到 409。
+- `POST /api/tokens` 傳 `{name, scope}`（名稱去除頭尾空白後為 1–80 個 UTF-16 碼元，權限為 `read` 或 `write`）。請保存 201 回應中的 `token`。尚未撤銷就刪除權杖會收到 409。
 - 登出（204）、`revoke-others`（回傳 `ended`）、撤銷權杖（回傳權杖紀錄）、刪除工作階段或權杖（204）都不需本文。
 
 ## 聯絡人
@@ -211,7 +211,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 省略 `to` 時，DELETE 會還原為匯入時提供的欄位資料。若未提供，依序採用辨識結果、QR 碼資料或空白草稿。兩種操作都限擁有者登入後對草稿狀態的名片使用，會取消先前允許待完成的辨識取代草稿的授權，並回傳名片詳情。兩者都不會傳送資料給 AI 服務，也不會產生費用。
 - 用相同識別碼重送時，伺服器不比對影像，直接回傳原名片摘要（200）。名片已刪除時回傳 409，原因為 `capture_deleted`。
 - 清單可依 `personId?` 和 `status?` 篩選（預設 `active`，包含所有未封存名片，另可選 `draft`、`confirmed`、`archived`）。可能相符的聯絡人列在 `items`。
-- `GET /api/cards` 也接受選填的 `q`，去除頭尾空白後最多 200 字，留白表示不依關鍵字篩選。用空白分隔多個詞，每個詞都要在同一張名片中出現。可搜尋姓名、組織、部門、職稱、聯絡方式與標示、其他印刷文字、備註、場合和介紹人文字，包含尚未連結聯絡人的草稿。比對時不分大小寫、全半形和繁簡中文。`%`、`_` 和 `\` 依字面比對。電話開頭的加號請編碼為 `%2B`。
+- `GET /api/cards` 也接受選填的 `q`，去除頭尾空白後最多 200 個 Unicode 碼位，留白表示不依關鍵字篩選。用空白分隔多個詞，每個詞都要在同一張名片中出現。可搜尋姓名、組織、部門、職稱、聯絡方式與標示、其他印刷文字、備註、場合和介紹人文字，包含尚未連結聯絡人的草稿。比對時不分大小寫、全半形和繁簡中文。`%`、`_` 和 `\` 依字面比對。電話開頭的加號請編碼為 `%2B`。
 - `neighbours` 沿用清單的 `q`、`status` 與 `personId` 篩選條件，不分頁。名片依 ID 由大到小排列（最新在前），回傳 `{previous, next}`，分別是前後最近且符合條件的名片 ID，該方向沒有名片時為 `null`。目前這張名片可以不符合條件，若不存在或已永久刪除則回傳 404 `not_found`。
 - PUT `draft` 傳 `{draft, base?}`。[草稿](../src/shared/extraction.ts)包含 `person:{name,reading,nickname}`、`identities`、`sharedContacts`、`tags`、`uncertain` 和 `otherText`。
 - 草稿中的身分須含 `organization`、`organizationKind`、`department`、`titles`、`contacts`、`isPrimary`，以及可為 `null` 的 `identityId`、`organizationId` 和 `historyDecision`。
@@ -227,7 +227,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 只有草稿狀態的名片可編輯或重設草稿、重新處理或確認，否則回傳 409。一般拍攝的名片呼叫 `reprocess` 時傳 `{}` 或 `{replaceDraft?}`（預設 `false`，僅擁有者可填 `true`），回傳名片詳情。已編輯的草稿在辨識成功並取代草稿前，會保持 `draftSource: "owner"`。再次儲存草稿，或再次要求辨識而未指定取代草稿，會取消先前的取代授權。
 - 確認辨識後，名片只會傳送到對話框列出的目的地。建立時已提供欄位資料的名片，每次呼叫 `POST /api/cards/:id/reprocess` 都要附上畫面中 AI 設定的 `destination: {provider, baseUrl}`。使用預設網址時填 `null`。自訂 HTTP(S) 網址最多 2,048 個字元，不可含帳密、查詢參數或片段。請勿附上金鑰或模型。缺少目的地或目的地已變更時回傳 409 `conflict`，`error.details.reason` 為 `destination_changed`。請核對更新後的設定再確認。若傳送前發現目的地已變更，名片會回到 `not_requested`，自動重新辨識時也一樣。
 - 設定 `replaceDraft: true` 時，另以 `base` 傳送你看到的完整草稿。省略或版本過期時回傳 409 `draft_changed`，請重新載入名片再決定。首次辨識會保留欄位資料。之後僅在版本仍相同時，辨識結果才能取代你編輯過的草稿。等候辨識時儲存或重設的草稿都會保留。若名片已先封存，重設會回傳 409。
-- 建立、儲存或確認草稿時，以緊湊格式的 UTF-8 JSON 計算，整份上限為 4 MiB（4,194,304 位元組）。文字長度以 UTF-16 碼元計算。姓名、組織、部門、職稱每種文字各限 500，讀音、暱稱各 200，聯絡方式的標示 100，每種文字的值各 2,000，分機 20。最多 100 個身分，每個身分可有 50 個職稱、100 筆聯絡方式。共用聯絡方式最多 100 筆，標籤最多 200 個、不可空白且各限 60，其他印刷文字（`otherText`）最多 100 筆、各限 4,000，待確認欄位（`uncertain`）最多 100 筆、路徑限 200、原因限 4,000。連結的身分與組織識別碼使用 UUIDv7 或 `null`。超過上限會回傳 400 `bad_request` 並指出欄位。仍可開啟舊草稿，縮短內容時可用原稿作為 `base`。
+- 建立、儲存或確認草稿時，以緊湊格式的 UTF-8 JSON 計算，整份上限為 4 MiB（4,194,304 位元組）。草稿文字長度以 Unicode 碼位計算。姓名、組織、部門、職稱每種文字各限 500，讀音、暱稱各 200，聯絡方式的標示 100，每種文字的值各 2,000，分機 20。最多 100 個身分，每個身分可有 50 個職稱、100 筆聯絡方式。共用聯絡方式最多 100 筆，標籤最多 200 個、不可空白且各限 60，其他印刷文字（`otherText`）最多 100 筆、各限 4,000，待確認欄位（`uncertain`）最多 100 筆、路徑限 200、原因限 4,000。連結的身分與組織識別碼使用 UUIDv7 或 `null`。超過上限會回傳 400 `bad_request` 並指出欄位。仍可開啟舊草稿，縮短內容時可用原稿作為 `base`。
 - 隨草稿提供的 `relationship` 若含未知欄位，回傳 400 並指出該部分與欄位名稱。改用其他影像後，已確認的人臉會保留原縮圖，只有相同模型的人臉特徵達到高度相符門檻時，才會更新為新影像中的人臉。
 - POST `readings/compare` 只接受 `{cardIds}`，包含 1 至 6 個不重複的 UUIDv7 識別碼。回傳 202 `{comparisonId}`。兩條路徑都拒絕瀏覽器跨站或同站不同來源的請求（403）。只有擁有者的工作階段能開始比對。GET 和名片詳情一樣接受讀取或寫入權杖。未登入回傳 401，權限不足回傳 403。
 - 排入佇列前會檢查整批。輸入格式錯誤或缺正面影像回傳 400 `bad_request`，找不到名片或正面影像檔回傳 404 `not_found`。名片已封存、檢查時正面影像已換掉或尚未同意 AI 辨識回傳 409 `conflict`（未同意時原因為 `not_requested`）。匯入的名片必須已同意傳給目前的服務和網址，否則回傳 409 `conflict`，原因為 `destination_changed`。未選服務回傳 409 `not_configured`，原因為 `no_provider`。設定不完整時，`missing` 會指出缺少的金鑰、模型或端點。目的地格式錯誤回傳 400。
@@ -294,7 +294,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 **請求**
 
-- 清單可帶 `q?`（最多 200 個字元）、`kind?` 和 `sort?`（預設 `people`，另可選 `name`、`recent`）。
+- 清單可帶 `q?`（去除頭尾空白後最多 200 個 Unicode 碼位）、`kind?` 和 `sort?`（預設 `people`，另可選 `name`、`recent`）。
 - POST（201）及 PUT 回傳詳情。請傳 `name:{local,latin}`（各最多 500 個字元，至少一個不可空白）、[`kind`](../src/shared/vocab.ts)、`website`（500）、`note`（4,000）及 `baseUpdatedAt`。
 - 新增時用 `baseUpdatedAt: null`。PUT 會比對原 `updatedAt`，明確填 null 可略過比對。省略欄位回傳 400。版本過期回傳 409 及 `details.updatedAt`，名稱重複回傳 409 及 `details.organizationId`。
 - 合併傳 `{mergedId}`。復原傳 `{mergeId?}` 或省略本文。收到 409 且原因為 `organization_merged_again` 時，請先復原較晚的合併。
