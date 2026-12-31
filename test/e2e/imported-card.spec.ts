@@ -80,8 +80,13 @@ for (const language of ["en", "zh-TW"] as const) {
 		await page.keyboard.press("Escape");
 		await expect(use).toBeFocused();
 		await expect(name).toHaveValue("未儲存");
+		const { cardBase } = await (await installation.api.get(`/api/cards/${id}`)).json();
 		await use.press("Enter");
+		const restoring = page.waitForRequest((r) => r.method() === "DELETE");
 		await confirm.click();
+		const params = new URL((await restoring).url()).searchParams;
+		expect(params.get("to")).toBe("reading");
+		expect(params.get("cardBase")).toBe(cardBase);
 		await expect(name).toHaveValue("辨識測試");
 		await expect(use).toBeFocused();
 		await expect(button(en ? "Read again" : "重新辨識")).toBeEnabled();

@@ -76,6 +76,7 @@ async function run(options: Options) {
 			// Lazy, shared setup so a seed failure is visible for each dependent suite.
 			const setup = async () => {
 				runtime = await createTestRuntime();
+				process.stderr.write(`[setup · ${TEST_DIALECT} · ${size}] Seeding contacts (untimed)\n`);
 				return { runtime, first: await seedPeople(runtime, count) };
 			};
 			let pending: ReturnType<typeof setup> | undefined;

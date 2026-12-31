@@ -140,8 +140,8 @@ export const copy = {
 		"Reimport My Network CSV or one owner vCard 4.0 per person as new contacts to keep bilingual names, readings, nicknames, roles, title order, contact details and their history, tag categories, notes and follow-ups. Both formats keep each detail with its person or role. CSV omits photos. To move the installation with source cards and all photos, use a ZIP backup with pictures.",
 	),
 	optionalInputs: pair(
-		"也可匯入名片快手的 ZIP 或 JSON 備份檔。若匯入途中斷線，重新查看同一份預覽即可確認進度，並只重試尚未儲存的項目。預覽 CSV、vCard、Google 或名片快手資料時，可只看需要你決定的項目，依序核對候選人和相符原因。命令列匯入 CSV 或 vCard 時，--roles 會列出各身分。預設會略過檔案中每組重複資料的所有項目，包括第一筆。你也可透過 LINE 傳送照片建立草稿。LINE 預設關閉，目前只用本機模擬器測試過。",
-		"You can also import a 名片快手 backup (ZIP or JSON). If the connection drops, reopen the same preview to check progress and retry only unsaved rows. In CSV, vCard, Google or 名片快手 previews, show only rows needing a decision and compare ranked matches and their reasons. For CSV or vCard imports, the CLI shows roles with --roles and by default skips every row in a duplicate group in the file, including the first. You can send photos through LINE to create drafts. LINE is off by default and has been tested only with a local emulator.",
+		"開發版可在「匯出與備份」匯入名片快手的 ZIP 或 JSON 備份檔。若匯入途中斷線，重新查看同一份預覽即可確認進度，並只重試尚未儲存的項目。預覽 CSV、vCard、Google 或名片快手資料時，可只看需要你決定的項目，依序核對候選人和相符原因。命令列匯入 CSV 或 vCard 時，--roles 會列出各身分。預設會略過檔案中每組重複資料的所有項目，包括第一筆。也可到「設定 → LINE」連結帳號，傳送照片建立草稿。LINE 預設關閉，目前只用本機模擬器測試過。",
+		"In the development build, go to Export & backup to import a 名片快手 backup (ZIP or JSON). If the connection drops, reopen the same preview to check progress and retry only unsaved rows. In CSV, vCard, Google or 名片快手 previews, show only rows needing a decision and compare ranked matches and their reasons. For CSV or vCard imports, the CLI shows roles with --roles and by default skips every row in a duplicate group in the file, including the first. Link your account under Settings → LINE to send photos as drafts. LINE is off by default and has been tested only with a local emulator.",
 	),
 	inputsReference: pair("匯入步驟與 LINE 設定", "Import steps and LINE setup"),
 	inputsPath: pair(
@@ -174,34 +174,34 @@ export const copy = {
 	),
 	notes: [
 		pair(
-			"候選版本 c36a583。表格採用合成聯絡人與名片，人臉效能另用一張公有領域肖像。每項暖機 2 次，再計時 10 次（匯入與備份為 3 次）。人臉比對準確度沿用先前結果。",
-			"Release candidate c36a583. The tables use synthetic contacts and cards and one public-domain portrait. Each test had two warm-ups and ten timed runs (three for imports and backups). Face matching accuracy comes from earlier tests.",
+			"候選版本 c88b147。表格採用合成聯絡人與名片，人臉效能另用一張公有領域肖像。每項暖機 2 次，再計時 10 次（匯入與備份為 3 次）。人臉比對準確度沿用先前結果。",
+			"Release candidate c88b147. The tables use synthetic contacts and cards and one public-domain portrait. Each test had two warm-ups and ten timed runs (three for imports and backups). The user guide covers accuracy on two separate public-domain photo sets.",
 		),
 		pair(
 			"匯入預覽使用空白通訊錄。每次套用都從全新安裝開始，所有聯絡人都選擇新增，且不含照片。數位名片與 PDF 使用 SQLite。",
 			"Import previews used an empty address book. Each apply added all contacts as new, without photos, on a fresh installation. Digital card and PDF timings use SQLite.",
 		),
 		pair(
-			"另外量測了還原 v0.1.0 備份範例（93 張圖片）的時間。各暖機 1 次後測 3 次，中位數為 SQLite 226 毫秒、Postgres 921 毫秒。",
-			"Restoring the v0.1.0 backup fixture with 93 images took 226 ms on SQLite and 921 ms on Postgres. These are medians of three runs after one warm-up.",
+			"另外量測了還原 v0.1.0 備份範例（93 張圖片）的時間。各暖機 1 次後測 3 次，中位數為 SQLite 212 毫秒、Postgres 1031 毫秒。",
+			"Restoring the v0.1.0 backup fixture with 93 images took 212 ms on SQLite and 1031 ms on Postgres. These are medians of three runs after one warm-up.",
 		),
 		pair(
-			"另以 5,000 位合成聯絡人和 10,000 筆名片資料測試。暖機 1 次後測 5 次，以下為 API 回應時間中位數（SQLite / Postgres）。總覽 21.92 / 84.54 ms，聯絡人清單首頁 14.99 / 35.48 ms，讀取一張名片的公開背景資料（50 個版本） 2.39 / 7.34 ms。共用主機的負載會影響結果。",
-			"With 5,000 synthetic contacts and 10,000 card records, median API times (SQLite / Postgres) were 21.92 / 84.54 ms for the overview, 14.99 / 35.48 ms for the first page of contacts and 2.39 / 7.34 ms for 50 versions of one card’s research history. Each test had one warm-up and five timed requests. Shared host load can affect results.",
+			"另以 5,000 位合成聯絡人和 10,000 筆名片資料測試。暖機 1 次後測 5 次，以下為 API 回應時間中位數（SQLite / Postgres）。總覽 23.88 / 60.16 ms，聯絡人清單首頁 15.65 / 28.96 ms，讀取一張名片的公開背景資料（50 個版本） 2.36 / 5.80 ms。共用主機的負載會影響結果。",
+			"With 5,000 synthetic contacts and 10,000 card records, median API times (SQLite / Postgres) were 23.88 / 60.16 ms for the overview, 15.65 / 28.96 ms for the first page of contacts and 2.36 / 5.80 ms for 50 versions of one card’s research history. Each test had one warm-up and five timed requests. Shared host load can affect results.",
 		),
 		pair(
-			"同一組資料中，安排 2,000 張草稿辨識耗時 75.09 / 671.74 ms，10,000 張耗時 364.09 / 1878.60 ms（中位數，SQLite / Postgres）。只計算排入佇列的時間，未執行背景工作，也未呼叫 AI 服務。",
-			"On that dataset, median times to queue 2,000 and 10,000 drafts for reading were 75.09 / 671.74 ms and 364.09 / 1878.60 ms, respectively (SQLite / Postgres). No background jobs ran and no AI provider was called.",
+			"同一組資料中，安排 2,000 張草稿辨識耗時 70.70 / 628.22 ms，10,000 張耗時 337.58 / 2995.59 ms（中位數，SQLite / Postgres）。只計算排入佇列的時間，未執行背景工作，也未呼叫 AI 服務。",
+			"On that dataset, median times to queue 2,000 and 10,000 drafts for reading were 70.70 / 628.22 ms and 337.58 / 2995.59 ms, respectively (SQLite / Postgres). No background jobs ran and no AI provider was called.",
 		),
 		pair(
-			"另啟動 5 個新行程，使用工作執行緒處理 3000×2250 JPEG。第一張的事件迴圈最大延遲中位數為 37.7 毫秒，接下來 10 張為 37.2 毫秒，這 10 張的總耗時中位數為 6.14 秒。",
-			"Across five fresh processes with OpenCV in a worker, median peak event-loop delay was 37.7 ms for the first 3000×2250 JPEG and 37.2 ms for the next ten. Those ten took a median of 6.14 s in total.",
+			"另啟動 5 個新行程，使用工作執行緒處理 3000×2250 JPEG。第一張的事件迴圈最大延遲中位數為 37.3 毫秒，接下來 10 張為 39.4 毫秒，這 10 張的總耗時中位數為 6.38 秒。",
+			"Across five fresh processes with OpenCV in a worker, median peak event-loop delay was 37.3 ms for the first 3000×2250 JPEG and 39.4 ms for the next ten. Those ten took a median of 6.38 s in total.",
 		),
 	],
 	install: pair("三步驟開始使用", "Quick start"),
 	needs: pair(
-		"需要 Docker 與 Compose v2.24 以上。這份說明適用於目前的開發分支。最新發布的版本是 v0.1.0。Google 聯絡人同步與 AI 每月額度是之後新增的功能。",
-		"Requires Docker with Compose v2.24 or newer. This guide describes the current development branch. The latest published release is v0.1.0. Google Contacts sync and monthly AI limits were added after that release.",
+		"需要 Docker 與 Compose v2.24 以上。以下步驟會從 main 建置尚未發布的開發版，提供名片快手備份匯入、LINE 照片與個人圖文選單、LIFF 登入、Google 聯絡人同步和 AI 每月額度。",
+		"Requires Docker with Compose v2.24 or newer. These steps build the unreleased development branch (main), which includes 名片快手 backup import, LINE photos and personal rich menus, LIFF sign-in, Google Contacts sync and monthly AI limits.",
 	),
 	steps: [
 		pair("下載專案", "Clone the repository"),
@@ -231,8 +231,8 @@ export const copy = {
 	limits: pair("目前的限制", "Current limits"),
 	limitations: [
 		pair(
-			"從 Google 聯絡人接收只涵蓋已連結的聯絡人。如需加入未連結的 Google 聯絡人，請使用「預覽匯入」。姓名、組織、職稱、部門、地址和備註的變更請手動編輯。",
-			"Receiving from Google Contacts covers linked people only. Use Preview import for unlinked Google contacts. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.",
+			"從 Google 聯絡人接收只涵蓋已連結的聯絡人。如需加入未連結的 Google 聯絡人，請到「設定 → Google 聯絡人」選「預覽匯入」。姓名、組織、職稱、部門、地址和備註的變更請手動編輯。",
+			"Receiving from Google Contacts covers linked people only. In Settings → Google Contacts, choose Preview import for unlinked Google contacts. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.",
 		),
 		pair(
 			"每個 CSV 或 vCard 檔案最多 20,000 位聯絡人。新增時每批最多 400 位，合併與照片逐筆處理。斷線時會完成當前批次，已儲存的資料會保留。重試前請重新預覽。",
@@ -425,8 +425,8 @@ export const privacy = [
 	[
 		pair("LINE 照片與登入", "LINE photos and sign-in"),
 		pair(
-			"開啟後，把照片傳給自己的 LINE 官方帳號就能建立名片草稿，並依平常的設定進行 AI 辨識。個人圖文選單可在瀏覽器或 LINE 內開啟。LINE 入口網址可含子路徑，主程式仍需使用同一網站的根目錄。選用 LINE 登入時，只有登出狀態下的入口頁會向 LINE 載入程式。連結完成前，在相同頻道和 LIFF 應用程式以同一帳號再次登入，會取代舊請求，重新計算 10 分鐘。",
-			"When enabled, photos sent to your LINE Official Account become drafts under your usual AI reading settings. A personal rich menu can open the app in a browser or inside LINE. LINE entry URLs can use a path prefix. The app still needs the root of the same site. With LINE sign-in enabled, only the signed-out entry page loads LINE’s script. Signing in again with the same account, channel and LIFF app replaces any pending link request and restarts its ten minutes.",
+			"開啟接收後，請用已連結的 LINE 帳號將照片直接傳給自己的官方帳號。系統只會將這些一對一訊息中的照片存成名片草稿，並依平常的 AI 設定辨識。個人圖文選單可在瀏覽器或 LINE 內開啟。LINE 入口網址可含子路徑，主程式仍需使用同一網站的根目錄。啟用 LINE 登入後，只有尚未登入時開啟的 LIFF 入口頁會向 LINE 載入程式。連結完成前，在相同頻道和 LIFF 應用程式以同一帳號再次登入，會取代舊請求，重新計算 10 分鐘。之後只有登入時連結的 LINE 帳號能透過 LIFF 自動登入。主網站仍使用通行密語或 Supabase Auth。",
+			"When photo reception is on, only photos sent directly from your linked account to your LINE Official Account become drafts. Your usual AI reading settings apply. A personal rich menu can open the app in a browser or inside LINE. LINE entry URLs can use a path prefix. The app still needs the root of the same site. With LINE sign-in enabled, only the LIFF entry page loads LINE’s script, and only when you are signed out. Signing in again with the same account, channel and LIFF app replaces any pending link request and restarts its ten minutes. Only the account linked for sign-in can sign you in automatically through LIFF. The main site still uses a passphrase or Supabase Auth.",
 		),
 	],
 	[

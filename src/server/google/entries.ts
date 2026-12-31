@@ -24,6 +24,7 @@ type Key = keyof typeof owned;
 type Rows = Fields[];
 export type Carried = Record<string, Fields>;
 export type Copies = {
+	resend?: Rows | undefined;
 	mine: Rows;
 	google: Rows;
 	contactIds?: string[] | undefined;
@@ -467,8 +468,21 @@ function contactChanges(
 		if (found && same(key, found, next)) continue;
 		if (!found && remote.take(next, true)) continue;
 		if (found) {
-			replacements.set(found, overlay(key, found, next));
-			if (!saved || !same(key, found, saved)) conflict = true;
+			// A pending spelling can share a row with a newly accepted label.
+			// Keep Google's original type when our display label is unchanged.
+			const agreed = saved && same(key, found, saved);
+			if (
+				key === "emailAddresses" &&
+				before.resend &&
+				agreed &&
+				old.type === next.type &&
+				found.type !== next.type
+			) {
+				const spelling = { ...found, value: next.value };
+				replacements.set(found, spelling);
+				carried[mine.indexOf(next)] = parts(key, spelling);
+			} else replacements.set(found, overlay(key, found, next));
+			if (!agreed) conflict = true;
 		} else {
 			additions.push(next);
 			if (saved) conflict = true;

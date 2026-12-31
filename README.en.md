@@ -11,10 +11,11 @@ re-typeset bilingual digital card per role with a vCard QR code, and as files yo
 can import without mangling the Chinese address.
 
 [繁體中文](README.md) · [Project site](https://ted-h-com.github.io/my-network/) ·
-[v0.1.0 release](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
+[Latest release v0.1.0](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
 
-This guide describes the current development branch. The latest published release is v0.1.0.
-Google Contacts sync and monthly AI limits were added after that release.
+This guide covers the unreleased development branch (`main`). [Build from this branch](#quickstart)
+to import 名片快手 backups, receive photos through LINE, set up a personal rich menu, sign in through LIFF,
+sync Google Contacts or set monthly AI limits.
 
 <p>
 <img src="docs/screenshots/person-390-en.webp" width="200" alt="A person with three roles in three organizations">
@@ -174,6 +175,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   If the AI reading arrives after you edit the draft, you can select which empty fields to fill, including each script separately.
   New contact details and roles are offered as separate entries, and saving the draft keeps your choices.
   Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
+  If the saved draft, meeting details, pictures or stored reading change after review, the web app stops confirmation or reset and keeps your unsaved edits on screen.
+  Copy any edits you need before loading the latest version. Check the card and preview it again before confirming.
   **Replace the edited draft with the new reading** applies only to the draft you reviewed. If another device changed it, reload the card and review the changes before trying again.
   If you save a correction or reset the draft while the reading waits or runs, the app keeps your choice and stores the new reading separately.
   In **Cards**, turn on **Compare with a new reading**, choose 1–6 saved cards and select **Start comparison**.
@@ -274,6 +277,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   The preview counts separate roles and details with a new extension, label, translation or status. If the result exceeds an edit limit, the preview warns you and the merge stops without losing data.
   When you undo a contact merge, later titles, contact details and card links stay with the contact you kept. This includes translations and phone extensions added to existing entries. The other contact gets the original values back. Undo leaves changed or recreated card links and later card assignments in place and tells you what stayed. If a later role merge used any of these records, undo the indicated role merge first.
   If you move a work number to the kept contact’s personal details or another role they keep, the original number returns with its role. Only an edited copy stays where you moved it. If both roles go back, the number goes back under the role you chose. If you removed the original role, the number stays where you moved it.
+  If undo would leave either contact over an editing limit, both stay merged and nothing changes. For example, a role can have up to 100 contact details and 50 titles. Edit the merged contact to make room for the returning entries, then try undo again.
   If you combine a tag the keeper already had with a tag copied during the merge, undo keeps the combined tag.
   If you combine tags copied by two contact merges, undoing the earlier merge removes the combined tag from the keeper.
   Undo keeps tags you added back, renewed face rejections and your newer choice of profile. It removes only the note added by that merge. If you edited the combined note, undo leaves it intact and asks you to check it.
@@ -488,8 +492,8 @@ the running ratio stays at or below 99 to 1. The web upload limit still applies 
 The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
 temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.
 
-Restoring `test/fixtures/backups/v0.1.0.zip` took **226 ms on SQLite** and **921 ms on local Postgres**.
-We measured revision `c36a583` in the [benchmark environment](#performance). These are medians of three calls to
+Restoring `test/fixtures/backups/v0.1.0.zip` took **212 ms on SQLite** and **1031 ms on local Postgres**.
+We measured revision `c88b147` in the [benchmark environment](#performance). These are medians of three calls to
 `restoreInstallationBackup` after one warm-up per database. Each used a fresh installation with local
 image storage. Timing includes ZIP verification, migration, all 93 images and cleanup.
 
@@ -554,7 +558,7 @@ You can also [open My Network from a personal LINE menu](#optional-inputs-名片
 ## Optional inputs: 名片快手 backups and LINE
 
 Besides the camera and file uploads, you can optionally import a 名片快手 backup or send photos through LINE.
-LINE is off by default and everything works as before if you leave it off. The backup importer has no switch and runs only when you supply a file.
+LINE is off by default and has been tested only with a local emulator. The backup importer has no switch and runs only when you supply a file.
 
 **Importing a 名片快手 backup.** In **Export & backup → Import a 名片快手 backup**, preview a ZIP or JSON file and choose what to do with each record. The import makes no AI requests.
 You can also [preview and import through the API](docs/api.md#名片快手-backup-preview) or run `mynetwork import-wallet backup.zip` to preview. Add `--apply` to follow the suggestions. The CLI queues picture preparation for the server using the same storage, even if it starts later.
@@ -571,17 +575,29 @@ You can also [preview and import through the API](docs/api.md#名片快手-backu
 
 [名片快手 (Business Card Wallet)](https://github.com/mfhsieh/business-card-wallet) is an independent project by another author. My Network reads the backup files it exports and contains none of its code.
 
-**LINE: what you need.** Set `MYNETWORK_PUBLIC_URL` to a public HTTPS address without credentials, a query or a fragment. A path prefix is allowed. My Network needs this address to show the two endpoint URLs and create either kind of menu link.
+**Setting up LINE.** Set [`MYNETWORK_PUBLIC_URL`](#configuration) to a public HTTPS address without credentials, a query or a fragment. Both menu types need this address. For photos, LINE must be able to reach your webhook.
 
-<a name="line-proxy"></a>**Reverse proxy setup.** The simplest choice is an origin such as `https://cards.example.test`. Forward `/` and everything below it unchanged to My Network. After changing the address, restart the server and copy the URLs from Settings again.
+You can check both URLs before saving any LINE credentials. Keep any path prefix in `MYNETWORK_PUBLIC_URL`.
+
+| LINE setting | URL |
+|---|---|
+| Messaging API → Webhook URL | `<MYNETWORK_PUBLIC_URL>/api/line/webhook` |
+| LIFF → Endpoint URL | `<MYNETWORK_PUBLIC_URL>/line` |
+
+To print both URLs, run `docker compose exec my-network mynetwork line status` with the container running.
+For the [Node installation](#quickstart), use `node dist/cli/main.js line status --data-dir ~/my-network-data` with the same environment as the server.
+
+<a name="line-proxy"></a>**Reverse proxy setup.** The simplest choice is an origin such as `https://cards.example.test`. Forward `/` and everything below it unchanged to My Network. If you change the address, update the URLs in LINE too.
 
 - With a prefix such as `/app`, keep the app at the same origin’s root. A proxy that serves only `/app/` misses regular sign-in at `/login`, page redirects, assets and `/api/`.
 - Forward `POST /app/api/line/webhook`, `GET /app/line`, its `/capture`, `/cards` and `/people` subpaths, and `POST /app/line/session`. You can pass these paths unchanged or strip `/app` from all of them before forwarding. Preserve the method, query and body. Use a prefix outside `/api`, which is reserved for the app. If your prefix starts with the `/api` segment, strip the prefix at the proxy.
 - External-browser menu buttons also include the prefix. Redirect `/app/capture`, `/app/cards` and `/app/people` to their root paths in the browser, keeping `?openExternalBrowser=1`. If you use Google Contacts, forward `/app/api/google/callback` internally to `/api/google/callback` with the query intact.
 
+**LINE channels**
+
 - For photos and menus, create a LINE Official Account and enable its Messaging API. Use the resulting channel’s **Messaging API channel ID** and **Channel secret**. An administrator can find the secret under **Basic settings**. You may find the ID on that tab too (to confirm).
-- On the channel’s **Messaging API** tab, enter the **Webhook URL** from **Settings → LINE** and turn on **Use webhook**. LINE requires HTTPS with a certificate from a widely trusted authority. New accounts also send their own greetings and automatic replies by default.
-- For sign-in, get the **LINE Login channel ID** from **Basic settings** on a LINE Login channel. Add a LIFF app to that channel to get the **LIFF ID**. Set its **Endpoint URL** to the **LIFF endpoint URL** from **Settings → LINE** and select `openid`. A new channel starts in **Developing**, where LINE’s documentation allows only accounts with the Admin or Tester role. Whether that lets you sign in as the channel’s Admin without publishing the channel remains to be confirmed.
+- On the channel’s **Messaging API** tab, enter the **Webhook URL** above and turn on **Use webhook**. LINE requires HTTPS with a certificate from a widely trusted authority. New accounts also send their own greetings and automatic replies by default.
+- For sign-in, get the **LINE Login channel ID** from **Basic settings** on a LINE Login channel. Add a LIFF app to that channel using the **Endpoint URL** above and select `openid`. Copy the **LIFF ID**. A new channel starts in **Developing**, where LINE’s documentation allows only accounts with the Admin or Tester role. Whether that lets you sign in as the channel’s Admin without publishing the channel remains to be confirmed.
 
 **Settings → LINE.** Save the settings for the features you want. The corresponding controls appear below the form.
 
@@ -589,17 +605,18 @@ You can also [preview and import through the API](docs/api.md#名片快手-backu
    When you change messaging channels, the save question lists what will be cleared, including any secret you have not replaced, photo and sign-in links, profile and menu record. Changing only a Login or LIFF ID clears just the sign-in link.
 2. **Receiving card photos** shows the **Webhook URL** and link status. With LINE and reception on, choose **Create a link code**. Send the eight characters from your own LINE account directly to the Official Account within ten minutes. The code appears once, only in this tab. Using or replacing it invalidates it, as do 20 distinct wrong messages. **Refresh** updates **Delivery status**, including when counting began, the last signed request, the last outcome and counts by outcome.
 3. **Personal rich menu** lets you choose **External browser** or **Inside LINE (LIFF)**. Use **Create menu** or **Create again**, **Check with LINE** and **Remove menu**. A hint appears if the menu language differs from the installation language.
-4. **LINE sign-in** shows the **LIFF endpoint URL** and **Address to open in LINE**. Open the second address in LINE and sign in once with your passphrase. Check the pending account in this browser, choose **Link this LINE account** and confirm.
+4. **LINE sign-in** shows the **LIFF endpoint URL** and **Address to open in LINE**. To link your account, open the second address in LINE while signed out of My Network. In the same browser, sign in with your passphrase or Supabase Auth, check the pending LINE account and confirm **Link this LINE account**.
 5. **Disconnect LINE** lists the items to clear before you confirm.
 
-Use `mynetwork line status` for local settings and `mynetwork line check` to test the channel, or see the API for [settings and CLI commands](docs/api.md#line-settings-and-cli), [photo delivery](docs/api.md#line-photo-delivery) and [menu operations](docs/api.md#owners-line-rich-menu).
+Use `mynetwork line check` to test the saved channel, or see the API for [settings and CLI commands](docs/api.md#line-settings-and-cli), [photo delivery](docs/api.md#line-photo-delivery) and [menu operations](docs/api.md#owners-line-rich-menu).
 
 **Photos sent to your account.** Only direct messages from the account linked for photos can create cards. Apart from link codes, My Network silently ignores other senders, groups, rooms and externally hosted images. Other message types from your linked account prompt you to send a photo.
 The server downloads images and file attachments from LINE. It accepts JPEG, PNG and WebP up to `MYNETWORK_MAX_UPLOAD_MB` each (25 MiB by default) and 80 million pixels. The signed webhook request itself is limited to 128 KiB.
 Each saved photo becomes a separate draft for AI reading under your usual settings and budget. The receiver replies with fixed text. For a set, only the last numbered photo can trigger a receipt. A partial receipt gives the number saved out of the total. No receipt goes out if none were saved.
 Switching off reception, changing channels or unlinking prevents downloads in progress from adding cards under the changed settings. After a restore, relink the same channel if needed. Even with a new master key, redelivery skips saved and permanently deleted cards.
 
-<a name="line-entry"></a>**Opening from LINE and signing in.** Open `https://liff.line.me/{LIFF ID}` in LINE. On your first signed-out visit, follow the linking steps above within ten minutes. Starting the link again with the same LINE account, login channel and LIFF app replaces the pending request and restarts the ten minutes. On later visits the linked LINE account can sign you in.
+<a name="line-entry"></a>**Opening from LINE and signing in.** Open `https://liff.line.me/{LIFF ID}` in LINE. On your first signed-out visit, follow the linking steps above within ten minutes. Starting the link again with the same LINE account, login channel and LIFF app replaces the pending request and restarts the ten minutes. On later visits through LIFF, My Network signs you in automatically only if your LINE account matches the one you linked for sign-in. Link your account separately for photos and for sign-in.
+The main site still uses your passphrase or Supabase Auth.
 Only this entry page loads LINE’s script from LINE’s servers at run time, and only when LINE sign-in is enabled and you are signed out. Neither this repository nor the built image includes the script. See [LINE sign-in under Security](#line-security).
 
 **Personal rich menu.** With LINE on and your account linked for photos, **Create menu** sends LINE an image, labels and links to **Add a card**, **Cards** and **Contacts**. It uses your LINE user ID to link the menu only to you. My Network never sets this menu as the Official Account default or sends cards or contacts to LINE.
@@ -625,7 +642,7 @@ A restore keeps the connection only on the installation that saved the LINE sett
 
 This optional sync was built and tested against the local emulator only. It still needs confirmation with a real Google account.
 
-1. Set `MYNETWORK_PUBLIC_URL` to the HTTPS origin where you sign in, restart My Network and open that address.
+1. Set [`MYNETWORK_PUBLIC_URL`](#configuration) to your site’s HTTPS address. If it includes a path prefix, configure the [reverse proxy](#line-proxy). Apply the changes and sign in at the root of the same site.
    In **Settings → Google Contacts**, copy the redirect URI `<MYNETWORK_PUBLIC_URL>/api/google/callback`.
 2. In your [Google Cloud project](https://console.cloud.google.com/), enable the People API. Set up the
    [Google Auth Platform consent screen](https://developers.google.com/workspace/guides/configure-oauth-consent).
@@ -675,6 +692,9 @@ If Google lists several organizations, work details keep their labels and go int
 If you accept a change to another detail in Review and then move a work email to a role, the next send updates that email’s label in Google. Emails you agreed to remove stay deleted.
 The first manual or daily send leaves imported values unchanged in Google, even when names, phone
 numbers or notes look different here. It sends local differences such as a number kept in a merge.
+If you accept a Google deletion in Review before the first send, other email addresses and phone
+numbers you kept in the merge still go to Google. If Google changed only an email’s label, accepting
+the label preserves the capitalization you kept here. You can edit or remove these details before sending.
 
 Only the owner can preview and apply in the web app. Google status in the CLI and MCP shows the pending
 count and preview time for the connected account. Applying, replacing the preview, losing access,
@@ -1104,8 +1124,9 @@ With SQLite, saving in the web app while `mynetwork import <file> --apply` is ru
 
 ## Configuration
 
-Compose reads `.env`. The active values in `.env.example` use container paths and network settings.
-For Node, set variables in your shell or load a separate file with `node --env-file=.env.node dist/cli/main.js <command>`.
+Compose reads `.env` when it creates the container. After changing `MYNETWORK_PUBLIC_URL` in `.env`, run
+`docker compose up -d --force-recreate my-network`. The active values in `.env.example` use container paths and network settings.
+For Node, set variables in your shell or load a separate file with `node --env-file=.env.node dist/cli/main.js <command>`. Restart the server with the updated settings.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -1114,7 +1135,7 @@ For Node, set variables in your shell or load a separate file with `node --env-f
 | `MYNETWORK_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Server listen address |
 | `MYNETWORK_PORT` | `8787` | Server port |
 | `MYNETWORK_WEB_DIR` | `dist/web` if built, otherwise API only (`/app/dist/web` in Docker) | Built web client |
-| `MYNETWORK_PUBLIC_URL` | unset | Set the public HTTPS origin for Google OAuth and stable calendar links. Calendar feeds otherwise use the request origin. |
+| `MYNETWORK_PUBLIC_URL` | unset | Public HTTPS address for LINE, Google OAuth and stable calendar links. Calendar feeds otherwise use the request origin. |
 | `MYNETWORK_TIME_ZONE` | system time zone | IANA zone for dates, reminders and monthly AI quotas. On first install the script defaults to the detected host zone. |
 | `MYNETWORK_MAX_UPLOAD_MB` | 25 | Ordinary upload limit per request in MiB (1–200) |
 | `MYNETWORK_MAX_RESTORE_MB` | 4096 | Web backup inspection and restore upload limit in MiB (minimum 1) |
@@ -1222,9 +1243,9 @@ and the Supabase e-mail sign-in page.
 
 ## Performance
 
-We measured release candidate `c36a583`. The [full benchmark report](site/src/data/bench.json) contains the
+We measured release candidate `c88b147`. The [full benchmark report](site/src/data/bench.json) contains the
 individual samples from `npm run bench -- --strict`. The previous report is in the Git history. The fixture
-restore, larger dataset and event-loop delay have separate summaries. Face matching accuracy comes from earlier tests.
+restore, larger dataset and event-loop delay have separate summaries. The Faces section covers accuracy on two separate public-domain photo sets.
 
 Intel Xeon Gold 6132 (56 logical CPUs) · 499.3 GiB · Linux x64 · Node 24.22.1 · local Postgres
 
@@ -1238,24 +1259,24 @@ In-process API times include reading the response and exclude network latency. R
 
 | Median / p95 | SQLite | Postgres |
 |---|---:|---:|
-| Contact list (`GET /api/people`) | 15.6 / 19.9 ms | 46.0 / 63.7 ms |
-| Keyword search (`GET /api/people?q=林`) | 6.6 / 9.8 ms | 37.8 / 38.8 ms |
-| Person page (`GET /api/people/:id`) | 1.7 / 2.0 ms | 14.5 / 21.2 ms |
-| Overview (`GET /api/dashboard`) | 18.0 / 23.8 ms | 62 / 72 ms |
+| Contact list (`GET /api/people`) | 13.9 / 19.2 ms | 48.6 / 61.7 ms |
+| Keyword search (`GET /api/people?q=林`) | 6.2 / 6.5 ms | 35.4 / 36.7 ms |
+| Person page (`GET /api/people/:id`) | 1.4 / 1.6 ms | 14.4 / 14.5 ms |
+| Overview (`GET /api/dashboard`) | 15.9 / 17.2 ms | 52 / 68 ms |
 
 ### Cards, pictures and faces
 
 | Measurement | Median / p95 |
 |---|---:|
-| Card photo outline and perspective correction (`3000×2250 JPEG`) | 577 / 628 ms |
-| New card to draft (immediate AI mock), SQLite · Postgres | 515 / 523 ms · 660 / 703 ms |
-| Face engine start | 188 / 233 ms |
-| Detect and embed 606×800 | 85 / 97 ms |
-| Detect and embed 4096×3072 | 230 / 238 ms |
-| Digital card SVG | 4.9 / 5.7 ms |
-| SVG to PNG, 300 dpi | 51 / 107 ms |
-| Card sheet PDF | 270 / 279 ms |
-| True-size scan sheet of 10 cards (PDF) | 201 / 222 ms |
+| Card photo outline and perspective correction (`3000×2250 JPEG`) | 604 / 643 ms |
+| New card to draft (immediate AI mock), SQLite · Postgres | 522 / 543 ms · 670 / 705 ms |
+| Face engine start | 182 / 208 ms |
+| Detect and embed 606×800 | 82 / 94 ms |
+| Detect and embed 4096×3072 | 223 / 228 ms |
+| Digital card SVG | 5.2 / 7.3 ms |
+| SVG to PNG, 300 dpi | 55 / 61 ms |
+| Card sheet PDF | 277 / 330 ms |
+| True-size scan sheet of 10 cards (PDF) | 202 / 209 ms |
 
 The card test covers upload, image preparation, reading and draft creation. A real AI provider adds its own response time. The digital card and PDF rows use SQLite.
 
@@ -1263,10 +1284,10 @@ The card test covers upload, image preparation, reading and draft creation. A re
 
 | Median / p95 | SQLite | Postgres |
 |---|---:|---:|
-| Export vCard 3.0 | 424 / 492 ms | 2.1 / 2.3 s |
-| Export Google CSV | 717 / 758 ms | 3.9 / 4.3 s |
-| Backup ZIP with 50 cards | 3.0 / 3.1 s | 3.8 / 3.8 s |
-| Restore ZIP with 50 cards | 2.5 / 2.6 s | 9.8 / 9.9 s |
+| Export vCard 3.0 | 410 / 451 ms | 1.9 / 2.1 s |
+| Export Google CSV | 761 / 787 ms | 3.8 / 4.3 s |
+| Backup ZIP with 50 cards | 2.1 / 2.1 s | 2.5 / 2.5 s |
+| Restore ZIP with 50 cards | 2.5 / 2.5 s | 10.2 / 10.5 s |
 
 ### Importing vCard 3.0
 
@@ -1274,39 +1295,39 @@ Each preview used an empty address book. Each apply started from a fresh install
 
 | Median / p95 | SQLite | Postgres |
 |---|---:|---:|
-| 1,000 contacts, preview | 96 / 104 ms | 152 / 159 ms |
-| 1,000 contacts, apply | 237 / 237 ms | 908 / 985 ms |
-| 5,000 contacts, preview | 467 / 572 ms | 499 / 508 ms |
-| 5,000 contacts, apply | 1.2 / 1.3 s | 3.7 / 3.8 s |
+| 1,000 contacts, preview | 95 / 101 ms | 139 / 161 ms |
+| 1,000 contacts, apply | 227 / 228 ms | 953 / 954 ms |
+| 5,000 contacts, preview | 434 / 438 ms | 629 / 686 ms |
+| 5,000 contacts, apply | 1.2 / 1.3 s | 3.1 / 3.7 s |
 
 ### 5,000 contacts and 10,000 card records
 
-We ran `node tools/bench/scale.ts` on `c36a583` with synthetic contacts and copies of one draft,
+We ran `node tools/bench/scale.ts` on `c88b147` with synthetic contacts and copies of one draft,
 setting `MYNETWORK_TEST_PG_URL` for Postgres. Each cell is the median in-process API time for five requests
 after one warm-up. Research history used stored versions with three findings each. Queue times cover scheduling only.
 No background jobs ran and no AI provider was called. Shared host load can affect the timings.
-One-minute load averages recorded after each test ranged from 7.13 to 9.90.
+One-minute load averages recorded after each test ranged from 4.65 to 5.09.
 
 | Request | SQLite | Postgres |
 |---|---:|---:|
-| Overview | 21.92 ms | 84.54 ms |
-| First page of contacts (50 people) | 14.99 ms | 35.48 ms |
-| Research history for one card (50 versions) | 2.39 ms | 7.34 ms |
-| Queue 2,000 drafts for reading | 75.09 ms | 671.74 ms |
-| Queue 10,000 drafts for reading | 364.09 ms | 1878.60 ms |
+| Overview | 23.88 ms | 60.16 ms |
+| First page of contacts (50 people) | 15.65 ms | 28.96 ms |
+| Research history for one card (50 versions) | 2.36 ms | 5.80 ms |
+| Queue 2,000 drafts for reading | 70.70 ms | 628.22 ms |
+| Queue 10,000 drafts for reading | 337.58 ms | 2995.59 ms |
 
 ### Event-loop delay during card processing
 
-We ran `node tools/bench/imaging-delay.ts` on `c36a583` with OpenCV in a worker. Each fresh process
+We ran `node tools/bench/imaging-delay.ts` on `c88b147` with OpenCV in a worker. Each fresh process
 normalizes a 3000×2250 JPEG, finds the outline and corrects perspective once without warm-up, then ten more times
 in sequence. A 10 ms timer records the longest delay beyond its scheduled interval in each phase. Each column shows
 medians from five processes. The main-thread column is a historical summary. Its raw samples are unavailable here.
 
-| Measurement | Main thread (historical) | Worker (`c36a583`) |
+| Measurement | Main thread (historical) | Worker (`c88b147`) |
 |---|---:|---:|
-| First card, peak delay | 256.9 ms | 37.7 ms |
-| Next ten cards, peak delay | 142.7 ms | 37.2 ms |
-| Next ten cards, total time | 6.75 s | 6.14 s |
+| First card, peak delay | 256.9 ms | 37.3 ms |
+| Next ten cards, peak delay | 142.7 ms | 39.4 ms |
+| Next ten cards, total time | 6.75 s | 6.38 s |
 
 ## Development
 

@@ -39,7 +39,7 @@ import type { AppContext } from "../context.ts";
 import type { CardTable, Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
 import { writeTransaction } from "../db/util.ts";
 import { cardSearchText, meetingColumns } from "./card-search.ts";
-import { checkedDraft } from "./cards.ts";
+import { cardBaseOf, checkedDraft, loadCardRow } from "./cards.ts";
 import { recordChange } from "./changelog.ts";
 import { loadCardAdditions, personAfterDetach } from "./detach.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
@@ -603,12 +603,6 @@ export function linkDraftToPerson(base: PersonEdit, draft: CardDraft): CardDraft
 // Preview and confirm
 // ---------------------------------------------------------------------------------------------
 
-async function loadCard(db: Queryable, cardId: string): Promise<CardTable> {
-	const card = await db.selectFrom("card").selectAll().where("id", "=", cardId).executeTakeFirst();
-	if (card === undefined) throw new AppError("not_found", "Card not found");
-	return card;
-}
-
 function aiTagKeysOf(card: CardTable): Set<string> {
 	if (card.extraction_json === null) return new Set();
 	try {
@@ -643,7 +637,8 @@ export async function previewConfirm(
 	cardId: string,
 	request: PreviewRequest,
 ): Promise<ConfirmPreview> {
-	const card = await loadCard(ctx.db, cardId);
+	const card = await loadCardRow(ctx.db, cardId);
+	const cardBase = cardBaseOf(card, request.cardBase);
 	const { base, updatedAt } = await loadBase(ctx.db, request.personId);
 	const targets = await organizationTargets(
 		ctx.db,
@@ -667,6 +662,7 @@ export async function previewConfirm(
 	const count = outcome.edit.tags.length;
 	if (count > PERSON_LIMITS.tags && count > (base?.tags.length ?? 0)) throw tagLimitError(1);
 	return {
+		cardBase,
 		draft,
 		personId: request.personId,
 		baseUpdatedAt: updatedAt,
@@ -725,7 +721,7 @@ async function fillOrganizationName(
 }
 
 async function loadConfirmation(tx: Tx, cardId: string, request: ConfirmRequest) {
-	const card = await loadCard(tx, cardId);
+	const card = await loadCardRow(tx, cardId, true);
 	if (card.status === "confirmed") {
 		throw new AppError("conflict", "This card is already confirmed", {
 			details: { personId: card.person_id },
@@ -734,6 +730,7 @@ async function loadConfirmation(tx: Tx, cardId: string, request: ConfirmRequest)
 	if (card.status === "archived") {
 		throw new AppError("conflict", "This card is archived. Restore it before confirming.");
 	}
+	cardBaseOf(card, request.cardBase);
 	const { base, updatedAt } = await loadBase(tx, request.personId);
 	if (
 		request.personId !== null &&
@@ -1129,7 +1126,7 @@ export interface DetachOptions {
 }
 
 async function loadDetachment(tx: Tx, cardId: string) {
-	const card = await loadCard(tx, cardId);
+	const card = await loadCardRow(tx, cardId);
 	const personId = card.person_id;
 	if (card.status !== "confirmed" || personId === null) {
 		throw new AppError("conflict", "Only a confirmed card can be detached");

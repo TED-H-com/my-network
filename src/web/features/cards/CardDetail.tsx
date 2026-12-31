@@ -336,6 +336,7 @@ function DraftActions({
 	const t = useT();
 	const ask = useConfirm();
 	const [reset, setReset] = useState<{
+		cardBase: string;
 		title: string;
 		description: string;
 		to?: "reading";
@@ -488,6 +489,7 @@ function DraftActions({
 					disabled={blocked}
 					onClick={() =>
 						setReset({
+							cardBase: review.card.cardBase,
 							title: t("cards.useReading"),
 							description: t("cards.useReadingHint"),
 							to: "reading",
@@ -503,6 +505,7 @@ function DraftActions({
 				disabled={blocked}
 				onClick={() =>
 					setReset({
+						cardBase: review.card.cardBase,
 						title: resetLabel,
 						description: t(
 							review.card.hasImportDraft ? "cards.resetImportHint" : "cards.resetHint",
@@ -521,7 +524,7 @@ function DraftActions({
 					loading={review.busy}
 					onCancel={() => setReset(undefined)}
 					onConfirm={async () => {
-						if (await run(() => cardsApi.reset(id, reset.to))) setDraft(undefined);
+						if (await run(() => cardsApi.reset(id, reset.cardBase, reset.to))) setDraft(undefined);
 						setReset(undefined);
 					}}
 				/>

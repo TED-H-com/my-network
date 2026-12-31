@@ -23,6 +23,7 @@ import {
 	readWaitingResultSchema,
 } from "../../../shared/api.ts";
 import {
+	cardBaseSchema,
 	confirmPreviewSchema,
 	confirmRequestSchema,
 	confirmResultSchema,
@@ -192,7 +193,9 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		const [to, extra] = c.req.queries("to") ?? [];
 		if (extra !== undefined || (to !== undefined && to !== "reading"))
 			throw badRequest("Invalid to parameter. Supply to=reading once or omit it.");
-		await resetCardDraft(ctx, id, to);
+		const [base, duplicate] = c.req.queries("cardBase") ?? [];
+		if (duplicate !== undefined) throw badRequest("Supply cardBase only once.");
+		await resetCardDraft(ctx, id, to, cardBaseSchema.optional().parse(base));
 		return c.json(await detail(id));
 	});
 

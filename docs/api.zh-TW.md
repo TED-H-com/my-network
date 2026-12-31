@@ -153,6 +153,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 封存與還原不需本文，會回傳聯絡人詳情。若還原後會有兩份使用中的個人檔案，則回傳 409（`multiple_self_profiles`）。
 - DELETE 可省略本文或傳 `{deleteCards?}`（預設 `false`）。成功時一律回傳 200 和 JSON，例如影響兩位聯絡人時回傳 `{"googleStopped":2}`，沒有時回傳 `{"googleStopped":0}`。不計為取消合併而保留的連結副本。刪除時會清除標籤建議和公開背景資料查詢作業中的聯絡人識別碼，取消這位聯絡人尚未完成的請求，並捨棄刪除後才收到的回覆。已送給 AI 供應商的請求無法收回。
 - 合併聯絡人傳 `{mergedId}`，復原傳 `{mergeId?}` 或省略本文。收到 409 且原因為 `later_person_merge` 或 `later_role_merge` 時，請先復原較晚的合併。
+- 若復原合併後任一位聯絡人會超過編輯上限，`POST /api/people/:id/unmerge` 會撤銷這次操作的所有變更並回傳 400 `bad_request`。`error.details` 包含 `reason: "person_merge_limit"`、`operation: "undo"`、`field` 和 `limit`（例如 `roleContacts` 上限為 100，`titles` 上限為 50）。請先編輯合併後的聯絡人，騰出空間後再用相同的 `mergeId` 重試。
 - 其他復原衝突包括 `not_merged`、`missing_merge` 和 `merge_mismatch`。Google 刪除作業也可能阻止復原（`google_delete_in_progress` 或 `google_delete_unconfirmed`）。
 - 合併與復原身分時，除上述欄位外還須傳聯絡人的 `baseUpdatedAt`，不可留白。多傳欄位回傳 400，時間戳記過期回傳 409。
 - 回應除 ID 外還有 `updatedAt`、`organizationsDiffer` 和 `organizationMerge`。合併後超過編輯上限時回傳 400（`person_merge_limit` 或 `role_limit`）。
@@ -209,6 +210,9 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 整理後的欄位或清單超限時，整次 AI 辨識失敗，錯誤為 `upstream_failed`，詳情為 `{reason: "too_long", field, limit}`。`field` 指出文字欄位（以 UTF-16 碼元計算）、清單（以項目數計算）或整份草稿（`draftBytes`，以緊湊格式 UTF-8 JSON 的位元組數計算）。名片詳情會顯示 `extractionStatus: "failed"`，例如 `extractionError: "upstream_failed/too_long: name > 500"`。這次呼叫計入用量一次，不會自動重試，原有草稿、照片和 QR 碼都會保留。
 - 可用 `DELETE /api/cards/:id/draft?to=reading` 將草稿換成最近一次完成的 AI 辨識結果（`draftSource: "ai"`），也可用 PUT 個別修改欄位。即使另一次辨識正在等待或執行中，仍可套用已完成的結果。若沒有已儲存的辨識結果，即使有 QR 碼資料也會回傳 409 `conflict`，`error.details.reason` 為 `no_reading`，不會更動任何資料。`to` 為空值、重複出現或值不符時回傳 400 `bad_request`。
 - 省略 `to` 時，DELETE 會還原為匯入時提供的欄位資料。若未提供，依序採用辨識結果、QR 碼資料或空白草稿。兩種操作都限擁有者登入後對草稿狀態的名片使用，會取消先前允許待完成的辨識取代草稿的授權，並回傳名片詳情。兩者都不會傳送資料給 AI 服務，也不會產生費用。
+- 名片詳情和 `preview` 會回傳 `cardBase`，代表已儲存的名片版本（64 個小寫十六進位字元）。網頁版將畫面上名片詳情的版本原樣放入每次 `preview` 和 `confirm` 的 JSON 本文，或放入兩種重設操作的查詢參數，例如 `DELETE /api/cards/:id/draft?to=reading&cardBase=<cardBase>`。編輯或選擇身分時請保留原版本值。送出的草稿和認識經過可以與已儲存的內容不同。聯絡人的 `baseUpdatedAt` 仍會另外檢查。
+- 若提供 `cardBase`，名片識別碼、已儲存的草稿、認識經過、照片版本和已儲存的 AI 辨識結果都必須相符。預覽只檢查，不寫入。確認和重設會在寫入交易內再次檢查。版本不符會回傳 409 `conflict`，`error.details.cardChanged` 為 `true`，不儲存任何變更。請重新載入並核對後再試。格式錯誤（包括 JSON null）或重複傳入查詢參數會回傳 400。
+- 舊版用戶端可在每次請求省略 `cardBase`。省略時，預覽回傳當時讀到的版本，無法察覺先前的修改。即使預覽時有提供，確認或重設時若省略，仍會略過名片版本比對，可能覆蓋其他裝置的修正。
 - 用相同識別碼重送時，伺服器不比對影像，直接回傳原名片摘要（200）。名片已刪除時回傳 409，原因為 `capture_deleted`。
 - 清單可依 `personId?` 和 `status?` 篩選（預設 `active`，包含所有未封存名片，另可選 `draft`、`confirmed`、`archived`）。可能相符的聯絡人列在 `items`。
 - `GET /api/cards` 也接受選填的 `q`，去除頭尾空白後最多 200 個 Unicode 碼位，留白表示不依關鍵字篩選。用空白分隔多個詞，每個詞都要在同一張名片中出現。可搜尋姓名、組織、部門、職稱、聯絡方式與標示、其他印刷文字、備註、場合和介紹人文字，包含尚未連結聯絡人的草稿。比對時不分大小寫、全半形和繁簡中文。`%`、`_` 和 `\` 依字面比對。電話開頭的加號請編碼為 `%2B`。
