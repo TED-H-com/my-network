@@ -1,26 +1,19 @@
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
-import { draft, relationship } from "../../../test/helpers/drafts.ts";
+import { afterEach, expect, it, vi } from "vitest";
 import { googleLeaseFixture } from "../../../test/helpers/google-lease.ts";
-import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person, wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime } from "../../../test/helpers/runtime.ts";
 import { held } from "../../../tools/mock-upstream/testkit.ts";
 import { editFromDetail } from "../../shared/edit.ts";
 import { newId } from "../../shared/ids.ts";
-import { reviewListSchema } from "../../shared/review-answer.ts";
 import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
-import { createApiToken } from "../auth/tokens.ts";
 import { writeTransaction } from "../db/util.ts";
 import { restoreInstallationBackup, writeInstallationBackup } from "../domain/backup.ts";
-import { createCard } from "../domain/cards.ts";
-import { confirmCard, detachCard } from "../domain/confirm.ts";
 import { archivePerson, restorePerson } from "../domain/lifecycle.ts";
 import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
 import { getReviewRow, reviewPayload } from "../domain/review.ts";
-import { answerReviewItem } from "../domain/review-actions.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { googleStatus, googleWorker, queueGoogleImport, queueSend } from "./jobs.ts";
 import { linkIdentity } from "./mapping.ts";
@@ -65,33 +58,25 @@ const open = async (id: string) =>
 	(await questions()).filter(
 		(q) => q.person_id === id && q.status === "open" && q.kind.startsWith("google_"),
 	);
-async function replacement(id: string) {
-	const rows = await open(id);
-	expect(rows).toMatchObject([
-		{
-			kind: "google_replace",
-			subject_key: `google_replace:${id}`,
-			payload_json: JSON.stringify({ resourceName: (await link(id)).resource_name }),
-		},
-	]);
-	const [row] = rows;
-	expect.assert(row);
-	return row;
-}
-async function answer(id: string, decision: "replace" | "stop" = "replace") {
-	const row = await replacement(id);
-	return answerReviewItem(
-		fixture().ctx,
-		row.id,
-		{ action: "google_replace", decision, ...reviewPayload(row, "google_replace") },
-		"owner",
-	);
+
+async function stopped(id: string) {
+	expect((await link(id)).deleted_in_google).toBe(1);
+	expect(await saved(id)).toMatchObject({ reset: true, contributors: [] });
+	expect(await open(id)).toEqual([]);
 }
 
 async function copies() {
 	const rows = await fixture().ctx.db.selectFrom("change_log").select("after_json").execute();
 	return rows.flatMap((row) => JSON.parse(row.after_json ?? "null")?.googleLinkBeforeMerge ?? []);
 }
+
+// Check all owners and every saved handback, even when this flow only touched one link.
+afterEach(async function checkStoppedResets() {
+	const live = await fixture().ctx.db.selectFrom("google_link").selectAll().execute();
+	for (const row of [...live, ...(await copies())]) {
+		if (JSON.parse(row.baseline_json).reset === true) expect(row.deleted_in_google).toBe(1);
+	}
+});
 
 // Check all statuses and both sides of each question, including unrelated owners.
 async function expectErased(...ids: string[]) {
@@ -107,7 +92,7 @@ async function expectErased(...ids: string[]) {
 		.execute();
 	for (const row of links) expect(JSON.parse(row.baseline_json).contributors).toBeInstanceOf(Array);
 	for (const row of reviews)
-		if (row.kind !== "google_deleted" && row.kind !== "google_replace")
+		if (row.kind !== "google_deleted")
 			expect(JSON.parse(row.payload_json).contributors).toBeInstanceOf(Array);
 	const all = JSON.stringify([links, reviews]);
 	for (const value of [...ids, ...Object.values(markers)]) expect(all).not.toContain(value);
@@ -138,9 +123,14 @@ async function reset() {
 	const linkId = linkIdentity(before.baseline_json);
 	expect(before.baseline_json).toContain(markers.nickname);
 	await undo(b);
+	const contacts = fixture().control.google.contacts;
+	const original = structuredClone(contacts.get(before.resource_name));
+	expect(original).toBeDefined();
 	await erase(b);
+	expect(contacts.get(before.resource_name)).toEqual(original);
 	expect(await link(a)).toEqual({
 		...before,
+		deleted_in_google: 1,
 		last_error: "",
 		baseline_json: JSON.stringify({
 			linkId: JSON.parse(before.baseline_json).linkId,
@@ -148,7 +138,7 @@ async function reset() {
 			contributors: [],
 		}),
 	});
-	await replacement(a);
+	await stopped(a);
 	return { a, b, name: before.resource_name, linkId };
 }
 async function edit(id: string, note: string, nickname?: string) {
@@ -164,19 +154,40 @@ async function edit(id: string, note: string, nickname?: string) {
 		"owner",
 	);
 }
-it("resets exactly the contributed link at deletion without contacting Google", async () => {
-	const { a, b } = await reset();
-	const question = await replacement(a);
-	await archivePerson(fixture().ctx, a, "owner");
-	expect(await getReviewRow(fixture().ctx.db, question.id)).toMatchObject({
+
+it("dismisses the open missing-contact question on deletion and refuses the old answer", async () => {
+	const { ctx, control } = fixture();
+	const { a, b } = await pair();
+	await send();
+	await undo(b);
+	const name = (await link(a)).resource_name;
+	const remote = control.google.contacts.get(name);
+	expect.assert(remote);
+	control.google.deleteContact(name);
+	await receive();
+	const [question] = await open(a);
+	expect.assert(question);
+	expect(question.kind).toBe("google_deleted");
+	control.google.edit(name, remote);
+	const before = structuredClone(control.google.contacts.get(name));
+	await erase(b);
+	await stopped(a);
+	expect(await getReviewRow(ctx.db, question.id)).toMatchObject({
 		status: "dismissed",
-		resolution_json: '{"reason":"archived"}',
+		resolution_json: '{"reason":"reset"}',
 	});
-	expect(await open(a)).toEqual([]);
-	await restorePerson(fixture().ctx, a, "owner");
-	await replacement(a);
-	await expectErased(b);
+	const start = control.requests.length;
+	await expect(
+		answerGoogle(ctx, question, {
+			action: "google_deleted",
+			decision: "recreate",
+			resourceName: name,
+		}),
+	).rejects.toMatchObject({ code: "conflict" });
+	expect(control.requests).toHaveLength(start);
+	expect(control.google.contacts.get(name)).toEqual(before);
 });
+
 it("resets the middle contributor's nested links and copies but leaves another owner untouched", async () => {
 	const unrelated = await add();
 	const a = await add(person({ latin: "Delta" }));
@@ -212,29 +223,27 @@ it("retains an older nickname's contributor through a later biography write", as
 	expect(later.nicknames).toEqual(prior.nicknames);
 	expect(later.contributors).toContain(b);
 	await erase(b);
-	await replacement(a);
+	await stopped(a);
 });
-it("clears errors on saved copies and derives the question again on handback", async () => {
-	const { ctx } = fixture();
+it("reinserts the cleared and stopped saved copy on undo", async () => {
+	const { ctx, control } = fixture();
 	const { a, b } = await pair();
 	await send();
 	await undo(b);
-	await writeTransaction(ctx.db, (tx) =>
-		tx
-			.updateTable("google_link")
-			.set({ last_error: "conflict" })
-			.where("person_id", "=", a)
-			.execute(),
-	);
+	control.enqueue({}, { status: 403 });
+	expect(await send()).toMatchObject({ httpStatus: 403 });
 	const keeper = await add();
 	await merge(keeper, a);
 	const before = await link(keeper);
-	expect((await copies())[0].last_error).toBe("conflict");
+	expect(before.last_error).not.toBe("");
+	expect((await copies())[0].last_error).toBe(before.last_error);
 	await erase(b);
+	expect((await link(keeper)).last_error).toBe("");
 	const [copy] = await copies();
 	expect(copy).toEqual({
 		...before,
 		person_id: a,
+		deleted_in_google: 1,
 		last_error: "",
 		baseline_json: JSON.stringify({
 			linkId: JSON.parse(before.baseline_json).linkId,
@@ -242,10 +251,13 @@ it("clears errors on saved copies and derives the question again on handback", a
 			contributors: [],
 		}),
 	});
-	await replacement(keeper);
+	await stopped(keeper);
+	// Discard the inherited live link. Undo must actually reinsert the saved copy.
+	expect(await sendAgainGoogle(ctx, { personId: keeper })).toMatchObject({ outcome: "new" });
+	expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
 	await undo(a);
-	expect(await open(keeper)).toEqual([]);
-	await replacement(a);
+	expect(await link(a)).toEqual(copy);
+	await stopped(a);
 	await expectErased(b);
 });
 it("resets unstamped links and drops legacy value questions even for an unrelated deletion", async () => {
@@ -281,7 +293,7 @@ it("resets unstamped links and drops legacy value questions even for an unrelate
 		contributors: [],
 	});
 	expect((await questions()).some((q) => q.id === question.id)).toBe(false);
-	await replacement(a);
+	await stopped(a);
 });
 it("leaves an independent received question answerable", async () => {
 	const { ctx, control } = fixture();
@@ -321,14 +333,15 @@ it("removes contributed questions of every status and clears the received cursor
 			})
 			.execute();
 	await erase(b);
-	expect(await questions()).toMatchObject([{ kind: "google_replace" }]);
+	expect(await questions()).toEqual([]);
+	await stopped(a);
 	const run = await readSetting(ctx.db, "googleRun");
 	expect(run.syncToken).toBeUndefined();
 	expect(run.syncParams).toBeUndefined();
 });
 
 it.each([false, true])(
-	"follows a sole rename without comparing, sending or offering it for import (incremental %s)",
+	"retains a stopped name on rename without comparing, sending or offering it for import (incremental %s)",
 	async (incremental) => {
 		const { control, ctx } = fixture();
 		const { a, b, name } = await reset();
@@ -336,9 +349,12 @@ it.each([false, true])(
 		const renamed = control.google.rename(name);
 		control.google.edit(renamed, { nicknames: [{ value: markers.nickname }] });
 		expect(await receive()).toMatchObject({ changed: 0, deleted: 0 });
-		expect((await link(a)).resource_name).toBe(renamed);
-		await replacement(a);
-		expect(await googleStatus(ctx, true)).toMatchObject({ stopped: 0, stoppedContacts: [] });
+		expect((await link(a)).resource_name).toBe(name);
+		await stopped(a);
+		expect(await googleStatus(ctx, true)).toMatchObject({
+			stopped: 1,
+			stoppedContacts: [{ personId: a, resourceName: name }],
+		});
 		const start = control.requests.length;
 		expect(await send()).toMatchObject({ skipped: 1, updated: 0 });
 		expect(control.requests.slice(start)).toEqual([]);
@@ -353,191 +369,111 @@ it.each([false, true])(
 		await expectErased(b);
 	},
 );
-it("replaces every managed field once and keeps only unmanaged memberships from Google", async () => {
+
+it("skips a stopped link through send, full and incremental receive, import preview and apply", async () => {
 	const { ctx, control } = fixture();
 	const { a, b, name } = await reset();
-	const extra = { contactGroupMembership: { contactGroupResourceName: "contactGroups/starred" } };
-	control.google.edit(name, { biographies: [{ value: "Only in Google" }], memberships: [extra] });
+	const before = await link(a);
+	expect(await googleStatus(ctx, true)).toMatchObject({
+		stopped: 1,
+		stoppedContacts: [{ personId: a, resourceName: name }],
+	});
 	const start = control.requests.length;
-	control.enqueue({}, {}, {}, { hold: "request" });
-	const pending = answer(a);
-	const body = await duringHold(update, async () => control.requests.at(-1)?.body);
-	const result = await pending;
-	expect(await getReviewRow(ctx.db, result.item.id)).toMatchObject({
-		status: "resolved",
-		resolution_json: '{"decision":"replace"}',
-	});
-	const updates = control.requests.slice(start).filter((r) => r.path === update);
-	expect(updates).toHaveLength(1);
-	expect(body).toMatchObject({
-		updateMask:
-			"names,nicknames,organizations,emailAddresses,phoneNumbers,addresses,urls,biographies,memberships",
-		contacts: {
-			[name]: {
-				names: [{ familyName: "River" }],
-				nicknames: [],
-				organizations: [],
-				emailAddresses: [],
-				phoneNumbers: [],
-				addresses: [],
-				urls: [],
-				biographies: [{ value: "Lunch", contentType: "TEXT_PLAIN" }],
-				memberships: [
-					{ contactGroupMembership: { contactGroupResourceName: "contactGroups/myContacts" } },
-					extra,
-				],
-			},
-		},
-	});
-	const baseline = await saved(a);
-	expect(baseline).not.toHaveProperty("reset");
-	expect(baseline.contributors).toEqual([a]);
-	expect(JSON.stringify([await link(a), await questions()])).not.toContain("Only in Google");
-	await expectErased(b);
-	// The fresh baseline is complete: the next send reads the contact and has nothing to write or ask.
-	const next = control.requests.length;
-	expect(await send()).toMatchObject({ unchanged: 1, updated: 0 });
-	const later = control.requests.slice(next);
-	expect(later.some((r) => r.path.endsWith(":batchGet"))).toBe(true);
-	expect(later.filter((r) => r.path === update)).toEqual([]);
+	expect(await send()).toMatchObject({ skipped: 1, updated: 0, created: 0 });
+	expect(control.requests).toHaveLength(start);
+	expect((await readSetting(ctx.db, "googleRun")).syncToken).toBeUndefined();
+	expect(await receive()).toMatchObject({ changed: 0, deleted: 0, unlinked: 0 });
+	expect((await readSetting(ctx.db, "googleRun")).syncToken).toBeTruthy();
+	control.google.edit(name, { nicknames: [{ value: "RemoteAmethyst" }] });
+	expect(await receive()).toMatchObject({ changed: 0, deleted: 0 });
+	control.google.edit("people/independent", { names: [{ familyName: "Indigo" }] });
+	const preview = await queueGoogleImport(ctx, null);
+	await finish(preview);
+	const rows = await ctx.db.selectFrom("google_import").selectAll().execute();
+	expect(rows).toMatchObject([{ resource_name: "people/independent" }]);
+	expect(JSON.stringify(rows)).not.toContain(markers.note);
+	await finish(
+		await queueGoogleImport(ctx, {
+			previewId: preview.id,
+			decisions: [{ position: 1, action: "new" }],
+		}),
+	);
+	expect(
+		await ctx.db
+			.selectFrom("google_link")
+			.select("resource_name")
+			.where("person_id", "!=", a)
+			.execute(),
+	).toEqual([{ resource_name: "people/independent" }]);
+	expect(await link(a)).toEqual(before);
 	expect(await open(a)).toEqual([]);
-	expect((await getPerson(ctx.db, a)).note).toBe("Lunch");
+	expect(
+		JSON.stringify([await getPerson(ctx.db, a), await questions(), await saved(a), await copies()]),
+	).not.toContain("RemoteAmethyst");
+	await expectErased(b);
 });
 
-it("sends a local edit immediately after Replace", async () => {
-	const { a, name } = await reset();
-	await answer(a);
-	await edit(a, "Tuesday lunch");
-	expect(await send()).toMatchObject({ updated: 1 });
-	expect(fixture().control.google.contacts.get(name)?.biographies).toMatchObject([
-		{ value: "Tuesday lunch" },
-	]);
-});
-it.each(["missing", "shared", "alias"])(
-	"hands a %s replacement to the deletion question",
-	async (kind) => {
-		const { ctx, control } = fixture();
-		const { a, b, name } = await reset();
-		const other = await add();
-		await send();
-		const peer = (await link(other)).resource_name;
-		if (kind === "missing") control.google.deleteContact(name);
-		if (kind === "shared") control.google.fold(name, peer);
-		if (kind === "alias") {
-			const alias = `shared:${newId()}:${peer}`;
-			await writeTransaction(ctx.db, (tx) =>
-				tx
-					.updateTable("google_link")
-					.set({ resource_name: alias })
-					.where("person_id", "=", a)
-					.execute(),
-			);
-			await receive();
-		}
-		const start = control.requests.length;
-		expect((await answer(a)).item.status).toBe("dismissed");
-		expect(control.requests.slice(start).some((r) => r.path === update)).toBe(false);
-		const [question] = await open(a);
-		expect.assert(question);
-		expect(question.kind).toBe("google_deleted");
-		const payload = reviewPayload(question, "google_deleted");
-		if (kind !== "missing")
-			expect(payload.mergedWith).toEqual({ personId: other, resourceName: peer });
-		await receive();
-		expect(await open(a)).toEqual([question]);
-		if (kind === "missing") {
-			control.google.edit(name, { names: [{ familyName: "Returned" }] });
-			await expect(
-				answerGoogle(ctx, question, { action: "google_deleted", decision: "stop", ...payload }),
-			).rejects.toMatchObject({ code: "conflict" });
-			await replacement(a);
-		} else {
-			await answerGoogle(ctx, question, { action: "google_deleted", decision: "stop", ...payload });
-			expect((await link(a)).deleted_in_google).toBe(1);
-		}
-		await expectErased(b);
-	},
-);
-it.each(["refusal", "lost reply", "lost lease"] as const)(
-	"leaves Replace open after %s and accepts another attempt",
-	async (mode) => {
-		const { control, advance, ctx } = fixture();
-		const { a, b } = await reset();
-		const start = control.requests.length;
-		const initial = await link(a);
-		const question = await replacement(a);
-		control.enqueue({}, {}, {});
-		if (mode === "lost reply") {
-			control.google.loseNextUpdate = "500";
-			control.enqueue({ retryAfterSeconds: 0 });
-		} else if (mode === "refusal") control.enqueue({ status: 403 });
-		else control.enqueue({ hold: "request" });
-		// A lost reply is sent again like any other write; Google refuses the second copy by its etag.
-		const codes = { refusal: "upstream_failed", "lost reply": "conflict", "lost lease": "busy" };
-		const rejected = expect(answer(a)).rejects.toMatchObject({ code: codes[mode] });
-		if (mode === "lost lease")
-			await duringHold(update, async () => {
-				advance(46000);
-				await ctx.db.deleteFrom("auth_secret").where("key", "=", "google_busy").execute();
-			});
-		await rejected;
-		expect(control.requests.slice(start).filter((r) => r.path === update)).toHaveLength(
-			mode === "lost reply" ? 2 : 1,
-		);
-		expect(await link(a)).toEqual(initial);
-		expect(await replacement(a)).toEqual(question);
-		await answer(a);
-		expect(await saved(a)).not.toHaveProperty("reset");
-		await expectErased(b);
-	},
-);
 it.each([false, true])(
-	"stops without reading Google; Send again resumes into Review, or starts anew once Google's copy is gone (%s)",
+	"Send again starts a new contact without reading the old one (missing %s)",
 	async (missing) => {
-		const { control, ctx } = fixture();
-		const { a, b, name } = await reset();
+		const { ctx, client, control } = fixture();
+		const { a, b, name, linkId } = await reset();
 		const before = await link(a);
-		const count = control.requests.length;
-		const { item } = await answer(a, "stop");
-		expect(await getReviewRow(ctx.db, item.id)).toMatchObject({
-			status: "resolved",
-			resolution_json: '{"decision":"stop"}',
-		});
-		expect(control.requests.length).toBe(count);
-		expect(await link(a)).toEqual({ ...before, deleted_in_google: 1 });
-		expect(await googleStatus(ctx)).toMatchObject({ stopped: 1 });
 		if (missing) control.google.deleteContact(name);
-		else {
-			const stopped = await link(a);
-			const request = (expected?: string) =>
-				fixture().client.request("/api/google/send-again", {
-					method: "POST",
-					body: JSON.stringify({ personId: a, resourceName: name, preview: true, expected }),
-				});
-			expect(await (await request()).json()).toEqual({ personId: a, outcome: "ask" });
-			expect((await request("resume")).status).toBe(409);
-			expect(await link(a)).toEqual(stopped);
-			expect(await open(a)).toEqual([]);
-		}
-		const outcome = await sendAgainGoogle(ctx, { personId: a });
-		if (missing) {
-			// Nothing of the old contact is left on either side, so the next send creates a new one.
-			expect(outcome).toEqual({ personId: a, outcome: "create" });
-			expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
-			expect(await open(a)).toEqual([]);
-			expect(await send()).toMatchObject({ created: 1 });
-			expect(await saved(a)).toMatchObject({ contributors: [a] });
-			expect(await saved(a)).not.toHaveProperty("reset");
-		} else {
-			expect(outcome).toEqual({ personId: a, outcome: "ask" });
-			expect(await link(a)).toEqual(before);
-			await replacement(a);
-			await answer(a);
-		}
-		expect(await open(a)).toEqual([]);
+		const old = structuredClone(control.google.contacts.get(name));
+		const start = control.requests.length;
+		const request = (options: object) =>
+			client.request("/api/google/send-again", {
+				method: "POST",
+				body: JSON.stringify({ personId: a, resourceName: name, ...options }),
+			});
+		const result = { personId: a, outcome: "new" };
+		expect(await (await request({ preview: true })).json()).toEqual(result);
+		expect(control.requests).toHaveLength(start);
+		expect((await request({ expected: "resume" })).status).toBe(409);
+		expect(await link(a)).toEqual(before);
+		expect(await (await request({ expected: "new" })).json()).toEqual(result);
+		expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
+		expect((await request({ expected: "new" })).status).toBe(409);
+		expect(control.requests).toHaveLength(start);
+		expect(await send()).toMatchObject({ created: 1, updated: 0 });
+		const fresh = await link(a);
+		expect(fresh.resource_name).not.toBe(name);
+		expect(linkIdentity(fresh.baseline_json)).not.toBe(linkId);
+		expect(await saved(a)).toMatchObject({ contributors: [a] });
+		const created = control.google.contacts.get(fresh.resource_name);
+		expect(created).toMatchObject({
+			names: [{ familyName: "River" }],
+			biographies: [{ value: "Lunch" }],
+		});
+		for (const value of Object.values(markers))
+			expect(JSON.stringify(created)).not.toContain(value);
+		expect(control.google.contacts.get(name)).toEqual(old);
+		await edit(a, "Tuesday lunch");
+		expect(await send()).toMatchObject({ updated: 1 });
+		expect(control.google.contacts.get(fresh.resource_name)?.biographies).toMatchObject([
+			{ value: "Tuesday lunch" },
+		]);
+		expect(control.google.contacts.get(name)).toEqual(old);
 		await expectErased(b);
 	},
 );
+
+it("refuses a stale new preview after the stopped link moved to a keeper", async () => {
+	const { ctx, control } = fixture();
+	const { a, name } = await reset();
+	const input = { personId: a, resourceName: name };
+	const start = control.requests.length;
+	const { outcome } = await sendAgainGoogle(ctx, { ...input, preview: true });
+	const keeper = await add();
+	await merge(keeper, a);
+	await expect(sendAgainGoogle(ctx, { ...input, expected: outcome })).rejects.toMatchObject({
+		code: "conflict",
+	});
+	await stopped(keeper);
+	expect(control.requests).toHaveLength(start);
+});
+
 async function heldSend(path: string, work: () => Promise<void>, status?: number) {
 	const { ctx, control } = fixture();
 	const job = await queueSend(ctx);
@@ -552,7 +488,7 @@ async function heldSend(path: string, work: () => Promise<void>, status?: number
 	}
 	expect(control.requests.findLast((r) => r.path === path)?.responseStatus).toBe(status ?? 200);
 }
-it.each([update, create])("pauses a late %s after its contributor disappears", async (path) => {
+it.each([update, create])("stops a late %s after its contributor disappears", async (path) => {
 	const { a, b } = await pair(path === create);
 	await heldSend(path, async () => {
 		fixture().advance(46000);
@@ -560,11 +496,11 @@ it.each([update, create])("pauses a late %s after its contributor disappears", a
 		await erase(b);
 	});
 	expect(await saved(a)).toEqual({ linkId: expect.any(String), reset: true, contributors: [] });
-	await replacement(a);
+	await stopped(a);
 	await expectErased(b);
 });
 it.each(["lost response", "restart before confirmation"])(
-	"repairs an applied write after %s only on Replace",
+	"leaves the applied Google write alone after %s and deletion",
 	async (mode) => {
 		const { control, runtime } = fixture();
 		const { a, b } = await pair();
@@ -583,10 +519,9 @@ it.each(["lost response", "restart before confirmation"])(
 		await runtime.reopen();
 		await undo(b);
 		await erase(b);
-		await replacement(a);
-		await answer(a);
-		for (const value of Object.values(markers))
-			expect(JSON.stringify(control.google.contacts.get(name))).not.toContain(value);
+		await stopped(a);
+		expect(await send()).toMatchObject({ skipped: 1 });
+		expect(JSON.stringify(control.google.contacts.get(name))).toContain(markers.nickname);
 		await expectErased(b);
 	},
 );
@@ -668,7 +603,7 @@ it("keeps both links intact through undo during a refused update", async () => {
 	expect((await saved(a)).contributors).toEqual([a, b].sort());
 	expect(await link(second)).toEqual(other);
 	await erase(b);
-	await replacement(a);
+	await stopped(a);
 });
 it("records an unchanged late reply against the exact stamped text", async () => {
 	const { ctx, control } = fixture();
@@ -726,32 +661,22 @@ it.each([true, false])(
 		expect(await open(id)).toMatchObject([{ kind: row.kind }]);
 	},
 );
-it("moves a reset question to an inheriting keeper and back on undo", async () => {
+
+it("moves the stopped row to an unlinked keeper and back without a question", async () => {
 	const { a, b } = await reset();
-	const { ctx } = fixture();
-	const original = await replacement(a);
+	const before = await link(a);
 	const keeper = await add();
-	const { mergeId } = await merge(keeper, a);
-	expect(await getReviewRow(ctx.db, original.id)).toMatchObject({
-		status: "dismissed",
-		resolution_json: JSON.stringify({ keptId: keeper }),
-	});
-	expect(await dismissed(mergeId)).toMatchObject([
-		{ id: original.id, kind: "google_replace", fingerprint: null },
-	]);
-	expect((await saved(keeper)).reset).toBe(true);
-	const inherited = await replacement(keeper);
-	expect(await open(a)).toEqual([]);
-	expect(await undo(a)).toMatchObject({ keptId: keeper });
-	expect(await getReviewRow(ctx.db, inherited.id)).toMatchObject({
-		status: "dismissed",
-		resolution_json: JSON.stringify({ mergedId: a }),
-	});
+	await merge(keeper, a);
+	expect(await link(keeper)).toEqual({ ...before, person_id: keeper });
+	expect(await send()).toMatchObject({ skipped: 1 });
 	expect(await open(keeper)).toEqual([]);
-	expect((await replacement(a)).id).toBe(original.id);
+	expect(await open(a)).toEqual([]);
+	await undo(a);
+	expect(await link(a)).toEqual(before);
+	await stopped(a);
 	await expectErased(b);
 });
-it("round trips a reset link and question through an installation backup", async () => {
+it("round trips a stopped reset link through an installation backup", async () => {
 	const { a } = await reset();
 	const { ctx, runtime } = fixture();
 	const path = join(runtime.dataDir, "reset.zip");
@@ -762,105 +687,38 @@ it("round trips a reset link and question through an installation backup", async
 		expect(await copy.ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([
 			await link(a),
 		]);
-		expect(await copy.ctx.db.selectFrom("review_item").selectAll().execute()).toEqual([
-			await replacement(a),
-		]);
+		expect(await copy.ctx.db.selectFrom("review_item").selectAll().execute()).toEqual([]);
 	} finally {
 		await copy.dispose();
 	}
 });
-it("lists only the name for the owner and validates Replace answers over HTTP", async () => {
-	const { ctx, client } = fixture();
-	const { a, name } = await reset();
-	const row = await replacement(a);
-	const list = async (headers = {}) =>
-		reviewListSchema.parse(
-			await (await client.request("/api/review?kind=google_replace", { headers })).json(),
-		);
-	expect((await list()).items.map((q) => q.payload)).toEqual([{ resourceName: name }]);
-	const { token } = await createApiToken(ctx.db, ctx.now().toISOString(), {
-		name: "Review",
-		scope: "write",
-	});
-	const headers = { Authorization: `Bearer ${token}` };
-	expect((await list(headers)).items).toEqual([]);
-	const post = async (body: unknown, headers = {}) =>
-		(
-			await client.request(`/api/review/${row.id}/answer`, {
-				headers,
-				method: "POST",
-				body: JSON.stringify(body),
-			})
-		).status;
-	const valid = { action: "google_replace", decision: "replace", resourceName: name };
-	expect(await post(valid, headers)).toBe(403);
-	expect(await post({ ...valid, decision: "later" })).toBe(400);
-	expect(await post({ ...valid, resourceName: undefined })).toBe(400);
-	expect(await post({ ...valid, resourceName: "people/stale" })).toBe(409);
-	expect(await post({ action: "dismiss" })).toBe(400);
-	expect(await post(valid)).toBe(200);
-	expect(await open(a)).toEqual([]);
-});
-it.each(["send", "receive"])(
-	"repairs missing and orphaned replacement questions at %s startup",
-	async (job) => {
-		const { ctx } = fixture();
-		const { a } = await reset();
-		await ctx.db
-			.updateTable("review_item")
-			.set({ status: "dismissed" })
-			.where("kind", "=", "google_replace")
-			.execute();
-		const other = await add();
-		const row = (await questions())[0];
-		expect.assert(row);
-		const id = newId();
-		await ctx.db
-			.insertInto("review_item")
-			.values({
-				...row,
-				id,
-				person_id: other,
-				subject_key: `google_replace:${other}`,
-				status: "open",
-			})
-			.execute();
-		await (job === "send" ? send() : receive());
-		await replacement(a);
-		expect(await open(other)).toEqual([]);
-	},
-);
-it("closes a replacement when Start over forgets the link", async () => {
-	const { a } = await reset();
+it("forgets a stopped reset link on Start over", async () => {
+	await reset();
 	const { client, ctx, control, connect } = fixture();
-	const question = await replacement(a);
 	const linkEmail = control.google.email;
 	await client.request("/api/google/disconnect", { method: "POST" });
 	control.google.email = "other@example.com";
 	await connect();
 	await startOverGoogle(ctx, { linkEmail, email: control.google.email });
-	expect(await getReviewRow(ctx.db, question.id)).toMatchObject({
-		status: "dismissed",
-		resolution_json: '{"decision":"start_over"}',
-	});
+	expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
 	expect(
 		(await questions()).filter((q) => q.kind.startsWith("google_") && q.status === "open"),
 	).toEqual([]);
 });
 
-it("follows an archived reset name on a full receive without opening a question", async () => {
+it("retains an archived reset name on a full receive without opening a question", async () => {
 	const { ctx, control } = fixture();
 	const { a, name } = await reset();
 	await archivePerson(ctx, a, "owner");
-	const renamed = control.google.rename(name);
+	control.google.rename(name);
 	await receive();
-	expect((await link(a)).resource_name).toBe(renamed);
+	expect((await link(a)).resource_name).toBe(name);
 	expect(await open(a)).toEqual([]);
 	await restorePerson(ctx, a, "owner");
-	await replacement(a);
+	await stopped(a);
 });
 
-it("keeps the paused link when an unrelated import is merged into its person", async () => {
+it("keeps the stopped link when an unrelated import is merged into its person", async () => {
 	const { ctx, control, client } = fixture();
 	const { a, b } = await reset();
 	const before = await link(a);
@@ -883,36 +741,17 @@ it("keeps the paused link when an unrelated import is merged into its person", a
 	await expectErased(b);
 });
 
-it("keeps a reset extra out of stale Keep answers and cleans its old preview at startup", async () => {
-	const { ctx, control } = fixture();
-	const keeper = await add(),
-		extra = await add();
+it("keeps an already stopped extra out of merge review", async () => {
+	const { a } = await reset();
+	const keeper = await add();
 	await send();
-	await merge(keeper, extra);
-	await send();
-	const [row] = await open(keeper);
-	expect.assert(row);
-	const { hash } = reviewPayload(row, "google_merged");
-	const before = await saved(extra);
-	await writeTransaction(ctx.db, (tx) =>
-		tx
-			.updateTable("google_link")
-			.set({
-				baseline_json: JSON.stringify({ linkId: before.linkId, reset: true, contributors: [] }),
-			})
-			.where("person_id", "=", extra)
-			.execute(),
-	);
-	const start = control.requests.length;
-	await expect(
-		answerGoogle(ctx, row, { action: "google_merged", hash, decision: "keep" }),
-	).rejects.toMatchObject({ code: "conflict" });
-	expect(control.requests).toHaveLength(start);
+	const original = await link(a);
+	await merge(keeper, a);
 	await send();
 	expect(await open(keeper)).toEqual([]);
-	expect((await link(extra)).keep_after_merge).toBe(0);
+	expect(await link(a)).toEqual(original);
 });
-it("does not send a paused link to the look-beyond lookup on another person's rename", async () => {
+it("does not send a stopped link to the look-beyond lookup on another person's rename", async () => {
 	const { control } = fixture();
 	const { name } = await reset();
 	const other = await add();
@@ -924,11 +763,11 @@ it("does not send a paused link to the look-beyond lookup on another person's re
 	expect(control.requests.slice(start).filter((r) => r.path.endsWith(":batchGet"))).toHaveLength(1);
 	expect(control.google.contacts.has(name)).toBe(true);
 });
-it("asks about a disappeared reset contact only on Replace", async () => {
+it("keeps a disappeared reset contact stopped", async () => {
 	const { a, name } = await reset();
 	fixture().control.google.deleteContact(name);
 	expect(await receive()).toMatchObject({ deleted: 0 });
-	await replacement(a);
+	await stopped(a);
 });
 it.each(["google_update", "google_conflict"] as const)(
 	"retires a competing %s with reason reset even when its own list is independent",
@@ -965,44 +804,9 @@ it.each(["google_update", "google_conflict"] as const)(
 			status: "dismissed",
 			resolution_json: '{"reason":"reset"}',
 		});
-		await replacement(a);
+		await stopped(a);
 	},
 );
-it("refuses an obsolete replacement against a fresh ordinary baseline", async () => {
-	const { ctx, control } = fixture();
-	const { a } = await reset();
-	const row = await replacement(a);
-	await answer(a);
-	await ctx.db
-		.updateTable("review_item")
-		.set({ status: "open", resolution_json: null, resolved_at: null })
-		.where("id", "=", row.id)
-		.execute();
-	const start = control.requests.length;
-	await expect(answer(a)).rejects.toMatchObject({ code: "conflict" });
-	expect(control.requests).toHaveLength(start);
-});
-it("rolls back Replace when the exact reset row changes before confirmation", async () => {
-	const { ctx, control } = fixture();
-	const { a } = await reset();
-	const initial = await saved(a);
-	control.enqueue({}, {}, {}, { hold: "request" });
-	const pending = expect(answer(a)).rejects.toMatchObject({ code: "conflict" });
-	const updated = { ...initial, sharedReservation: "people/moved" };
-	await duringHold(update, async () => {
-		await writeTransaction(ctx.db, (tx) =>
-			tx
-				.updateTable("google_link")
-				.set({ baseline_json: JSON.stringify(updated) })
-				.where("person_id", "=", a)
-				.execute(),
-		);
-	});
-	await pending;
-	expect(await saved(a)).toEqual(updated);
-	await replacement(a);
-});
-
 async function extraQuestion(keeper: string, extra: string) {
 	const [row] = await open(keeper);
 	expect.assert(row);
@@ -1024,35 +828,13 @@ async function keeperWithExtra() {
 	return { a, b, extra, question };
 }
 
-it.each([false, true])(
-	"withdraws the extra question on keeper reset and asks again after Replace (stop first %s)",
-	async (stop) => {
-		const { ctx, client } = fixture();
-		const { a, b, extra, question } = await keeperWithExtra();
-		await erase(b);
-		expect(await getReviewRow(ctx.db, question.id)).toMatchObject({
-			status: "dismissed",
-			resolution_json: '{"reason":"reset"}',
-		});
-		await replacement(a);
-		if (stop) {
-			await answer(a, "stop");
-			expect(await open(a)).toEqual([]);
-			expect(await sendAgainGoogle(ctx, { personId: a })).toMatchObject({ outcome: "ask" });
-		}
-		await answer(a);
-		await send();
-		const reopened = await extraQuestion(a, extra);
-		const { hash } = reviewPayload(reopened, "google_merged");
-		const response = await client.request(`/api/review/${reopened.id}/answer`, {
-			method: "POST",
-			body: JSON.stringify({ action: "google_merged", decision: "keep", hash }),
-		});
-		expect(response.status).toBe(200);
-	},
-);
-
-it("closes an extra question restored by undo to a reset keeper in the same transaction", async () => {
+it("keeps a separate extra's independent question when the keeper stops", async () => {
+	const { a, b, question } = await keeperWithExtra();
+	await erase(b);
+	expect((await link(a)).deleted_in_google).toBe(1);
+	expect(await open(a)).toEqual([question]);
+});
+it("restores an independent extra question on undo to a stopped keeper", async () => {
 	const { ctx } = fixture();
 	const { a, b, question } = await keeperWithExtra();
 	const outer = await add();
@@ -1063,14 +845,9 @@ it("closes an extra question restored by undo to a reset keeper in the same tran
 		resolution_json: JSON.stringify({ keptId: outer }),
 	});
 	await undo(a);
-	expect(await getReviewRow(ctx.db, question.id)).toMatchObject({
-		person_id: a,
-		status: "dismissed",
-		resolution_json: '{"reason":"reset"}',
-	});
-	await replacement(a);
+	expect(await open(a)).toMatchObject([{ id: question.id, kind: "google_merged" }]);
+	expect((await link(a)).deleted_in_google).toBe(1);
 });
-
 it("keeps an extra question open when reset is only the keeper's nickname", async () => {
 	const a = await add(person({ latin: "River" }, { nickname: "reset" }));
 	const extra = await add();
@@ -1129,33 +906,6 @@ it("returns one inherited link without an identity after an unrelated deletion",
 	).toEqual([{ person_id: original, resource_name }]);
 });
 
-it.each(["archive", "merge away"])(
-	"withdraws Replace before dispatch after %s during label lookup",
-	async (change) => {
-		const { ctx, control, client } = fixture();
-		const { a, name } = await reset();
-		const keeper = await add();
-		const row = await replacement(a);
-		const biographies = [{ value: "Remote only" }];
-		control.google.edit(name, { biographies });
-		const start = control.requests.length;
-		control.enqueue({}, {}, { hold: "request" });
-		const pending = client.request(`/api/review/${row.id}/answer`, {
-			method: "POST",
-			body: JSON.stringify({ action: "google_replace", decision: "replace", resourceName: name }),
-		});
-		await duringHold("/v1/contactGroups", async () => {
-			if (change === "archive") await archivePerson(ctx, a, "owner");
-			else await merge(keeper, a);
-			expect(await open(a)).toEqual([]);
-		});
-		expect((await pending).status).toBe(409);
-		expect(control.requests.slice(start).filter((r) => r.path === update)).toEqual([]);
-		expect(control.google.contacts.get(name)?.biographies).toMatchObject(biographies);
-		expect((await saved(change === "archive" ? a : keeper)).reset).toBe(true);
-	},
-);
-
 it("preserves a link and preview when the deleted ID occurs only in independent notes", async () => {
 	const b = await add();
 	const a = await add(person({ latin: "Nora" }, { note: `Reference ${b}` }));
@@ -1173,19 +923,13 @@ it("preserves a link and preview when the deleted ID occurs only in independent 
 	expect(await open(a)).toEqual([row]);
 });
 
-it("keeps both open and answered Replace questions through an unrelated deletion", async () => {
+it("leaves a stopped reset link unchanged through another deletion", async () => {
 	const { a } = await reset();
-	const { a: c } = await reset();
-	const openRow = await replacement(a);
-	const { item } = await answer(c, "stop");
+	const before = await link(a);
 	await erase(await add());
-	expect(await replacement(a)).toEqual(openRow);
-	expect(await getReviewRow(fixture().ctx.db, item.id)).toMatchObject({
-		status: "resolved",
-		resolution_json: '{"decision":"stop"}',
-	});
+	expect(await link(a)).toEqual(before);
+	await stopped(a);
 });
-
 it("erases a dismissed preview that names the deleted keeper only in its resolution", async () => {
 	const { ctx, control } = fixture();
 	const m = await add();
@@ -1211,7 +955,7 @@ it("erases a dismissed preview that names the deleted keeper only in its resolut
 	expect((await questions()).some((q) => q.id === row.id)).toBe(false);
 });
 
-it("keeps independent groups and drops obsolete managed memberships without an echo", async () => {
+it("leaves all old memberships in Google and creates only local groups", async () => {
 	const { google } = fixture().control;
 	const a = await add(wangDaming());
 	const b = await source();
@@ -1229,8 +973,10 @@ it("keeps independent groups and drops obsolete managed memberships without an e
 	});
 	const kept = [membership(custom.resourceName), membership("contactGroups/starred")];
 	google.edit(name, { memberships: [membership(old.resourceName), ...kept] });
-	await answer(a);
-	expect(google.contacts.get(name)?.memberships).toEqual([...memberships, ...kept]);
+	await sendAgainGoogle(fixture().ctx, { personId: a });
+	expect(await send()).toMatchObject({ created: 1 });
+	expect(google.contacts.get(name)?.memberships).toEqual([membership(old.resourceName), ...kept]);
+	expect(google.contacts.get((await link(a)).resource_name)?.memberships).toEqual(memberships);
 	expect(await receive()).toMatchObject({ changed: 0 });
 	expect(await send()).toMatchObject({ unchanged: 1, updated: 0 });
 	expect(await open(a)).toEqual([]);
@@ -1266,13 +1012,6 @@ it("removes a dismissed Google question from the merge record when its contribut
 	expect(await dismissed(mergeId)).toEqual([]);
 });
 
-it("preserves the original link identity through reset and Replace", async () => {
-	const { a, linkId } = await reset();
-	expect(linkId).toBeTruthy();
-	await answer(a);
-	expect(linkIdentity((await link(a)).baseline_json)).toBe(linkId);
-});
-
 async function restoreResetAlias() {
 	const { ctx, control } = fixture();
 	const { a, b } = await pair();
@@ -1299,118 +1038,13 @@ async function restoreResetAlias() {
 	return { a, keeper, name };
 }
 
-it("asks about the shared contact immediately when undo restores a reset alias", async () => {
-	const { a, keeper, name } = await restoreResetAlias();
-	const alias = await link(a);
-	expect(alias.resource_name).toMatch(/^shared:/);
-	expect(alias.deleted_in_google).toBe(0);
-	expect(await saved(a)).toMatchObject({ reset: true, sharedReservation: name });
-	const rows = await open(a);
-	expect(rows).toMatchObject([{ kind: "google_deleted" }]);
-	const [row] = rows;
-	expect.assert(row);
-	expect(reviewPayload(row, "google_deleted")).toEqual({
-		resourceName: alias.resource_name,
-		mergedWith: { personId: keeper, resourceName: name },
-	});
+it("restores a stopped shared alias without asking about it", async () => {
+	const { a, name } = await restoreResetAlias();
+	expect((await link(a)).resource_name).toMatch(/^shared:/);
+	expect(await saved(a)).toMatchObject({ sharedReservation: name });
+	await stopped(a);
 });
-
-it("moves the link and its reservation on Replace and sends the next edit to the renamed contact", async () => {
-	const { control } = fixture();
-	const { a: alias, keeper, name } = await restoreResetAlias();
-	const contributor = await add(person({ latin: "Clover" }, { note: "Monday" }));
-	await merge(keeper, contributor);
-	await send();
-	await undo(contributor);
-	await deleteOverHttp(contributor);
-	await replacement(keeper);
-	expect((await saved(alias)).sharedReservation).toBe(name);
-	const renamed = control.google.rename(name);
-	expect((await answer(keeper)).item.status).toBe("resolved");
-	expect((await link(keeper)).resource_name).toBe(renamed);
-	expect((await saved(alias)).sharedReservation).toBe(renamed);
-	await edit(keeper, "Friday");
-	control.enqueue({}, {}, {}, { hold: "request" });
-	const sending = send();
-	const body = await duringHold(update, async () => control.requests.at(-1)?.body);
-	expect(await sending).toMatchObject({ updated: 1 });
-	expect(body).toMatchObject({ contacts: { [renamed]: { biographies: [{ value: "Friday" }] } } });
-});
-
-it("restores the same missing-contact question on undo of a reset link", async () => {
-	const { a, name } = await reset();
-	fixture().control.google.deleteContact(name);
-	await answer(a);
-	const [question] = await open(a);
-	expect.assert(question);
-	expect(question.kind).toBe("google_deleted");
-	await merge(await add(), a);
-	expect(await open(a)).toEqual([]);
-	await undo(a);
-	expect(await open(a)).toEqual([question]);
-});
-
-it("keeps Replace open when Google refuses the old name during an update", async () => {
-	const { control, client } = fixture();
-	const { a, name } = await reset();
-	const row = await replacement(a);
-	const before = await link(a);
-	control.enqueue({}, {}, {}, { hold: "request" });
-	const pending = client.request(`/api/review/${row.id}/answer`, {
-		method: "POST",
-		body: JSON.stringify({ action: "google_replace", decision: "replace", resourceName: name }),
-	});
-	const renamed = await duringHold(update, async () => control.google.rename(name));
-	const response = await pending;
-	expect(response.status).toBe(502);
-	expect(await response.json()).toMatchObject({
-		error: { code: "upstream_failed", details: { status: 404, upstreamCode: "NOT_FOUND" } },
-	});
-	expect(await link(a)).toEqual(before);
-	expect(await replacement(a)).toEqual(row);
-	await answer(a);
-	expect((await link(a)).resource_name).toBe(renamed);
-});
-
-it("rejects the earlier Replace answer after detaching the shared owner's only card", async () => {
-	const { ctx, control, client } = fixture();
-	const { a, name } = await reset();
-	const row = await replacement(a);
-	const card = await createCard(ctx, { front: await renderTestCard() });
-	const peer = await confirmCard(
-		ctx,
-		card.id,
-		{
-			draft: draft({ latin: "Willow" }, []),
-			personId: null,
-			baseUpdatedAt: null,
-			isSelf: false,
-			relationship: relationship(),
-			faceIds: [],
-		},
-		"owner",
-	);
-	await send();
-	const shared = (await link(peer.personId)).resource_name;
-	control.google.fold(name, shared);
-	await answer(a);
-	expect(await open(a)).toMatchObject([{ kind: "google_deleted" }]);
-	expect(await detachCard(ctx, card.id, { removeAdded: true }, "owner")).toMatchObject({
-		personRemoved: true,
-	});
-	const alias = await link(a);
-	expect(alias.resource_name).toMatch(/^shared:/);
-	expect(await saved(a)).toMatchObject({ reset: true, sharedReservation: shared });
-	const start = control.requests.length;
-	const response = await client.request(`/api/review/${row.id}/answer`, {
-		method: "POST",
-		body: JSON.stringify({ action: "google_replace", decision: "replace", resourceName: name }),
-	});
-	expect(response.status).toBe(409);
-	expect(control.requests).toHaveLength(start);
-});
-
-it("removes a reset extra when the send confirms an uncertain Google deletion", async () => {
+it("retains a stopped reset extra when the send confirms an uncertain Google deletion", async () => {
 	const { ctx, control } = fixture();
 	const { a, b } = await pair();
 	await send();
@@ -1443,7 +1077,7 @@ it("removes a reset extra when the send confirms an uncertain Google deletion", 
 	).toEqual([500, 404]);
 	await deleteOverHttp(b);
 	expect(await saved(a)).toMatchObject({ reset: true });
-	expect((await link(a)).deleted_in_google).toBe(0);
+	expect((await link(a)).deleted_in_google).toBe(1);
 	await send();
 	expect(
 		await ctx.db
@@ -1452,7 +1086,66 @@ it("removes a reset extra when the send confirms an uncertain Google deletion", 
 			.where("action", "=", "google_contact_deleted")
 			.execute(),
 	).toEqual([{ entity_id: a }]);
+	expect((await link(a)).deleted_in_google).toBe(1);
+});
+
+async function requests(work: () => Promise<unknown>) {
+	const { control } = fixture();
+	const start = control.requests.length;
+	await work();
+	return control.requests.slice(start).map(({ method, path }) => `${method} ${path}`);
+}
+
+it("matches main's requests for a send with a merged pair, both reads and import preview", async () => {
+	const { ctx } = fixture();
+	const keeper = await add(person({ latin: "Violet" }));
+	const extra = await add(person({ latin: "Indigo" }, { nickname: "Iris" }));
+	await add(person({ latin: "Lilac" }));
+	await add(person({ latin: "Rose" }));
+	await send();
+	await mergePeople(ctx, keeper, extra, "owner");
+	// Recorded from the same flows on main at 90d51f5, including authentication.
+	expect(await requests(send)).toEqual([
+		"POST /token",
+		"GET /v1/contactGroups",
+		"GET /v1/people:batchGet",
+		"POST /v1/people:batchUpdateContacts",
+	]);
+	const listing = ["POST /token", "GET /v1/people/me/connections", "GET /v1/contactGroups"];
+	expect(await requests(receive)).toEqual(listing);
+	expect((await readSetting(ctx.db, "googleRun")).syncToken).toBeTruthy();
+	expect(await requests(receive)).toEqual(listing);
+	expect(await requests(async () => finish(await queueGoogleImport(ctx, null)))).toEqual(listing);
+});
+
+it.each(["resume", "create"] as const)("matches main's ordinary Send again %s", async (outcome) => {
+	const { ctx, control } = fixture();
+	const personId = await add(person({ latin: "Lilac" }));
+	await send();
+	const resourceName = (await link(personId)).resource_name;
+	control.google.deleteContact(resourceName);
+	await receive();
+	const [row] = await questions();
+	expect.assert(row);
+	await answerGoogle(ctx, row, { action: "google_deleted", decision: "stop", resourceName });
+	const before = await link(personId);
+	expect(before.deleted_in_google).toBe(1);
+	if (outcome === "resume") control.google.edit(resourceName, { names: [{ familyName: "Lilac" }] });
+	const input = { personId, resourceName };
+	const result = { personId, outcome };
 	expect(
-		await ctx.db.selectFrom("google_link").select("person_id").where("person_id", "=", a).execute(),
-	).toEqual([]);
+		await requests(async () =>
+			expect(await sendAgainGoogle(ctx, { ...input, preview: true })).toEqual(result),
+		),
+	).toEqual(["POST /token", "GET /v1/people:batchGet"]);
+	expect(await link(personId)).toEqual(before);
+	expect(
+		await requests(async () =>
+			expect(await sendAgainGoogle(ctx, { ...input, expected: outcome })).toEqual(result),
+		),
+	).toEqual(["POST /token", "GET /v1/people:batchGet"]);
+	expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual(
+		outcome === "resume" ? [{ ...before, deleted_in_google: 0 }] : [],
+	);
+	expect((await questions()).filter((row) => row.status === "open")).toEqual([]);
 });

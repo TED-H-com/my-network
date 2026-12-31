@@ -162,36 +162,3 @@ export function GoogleDeleted({
 		</>
 	);
 }
-
-export function GoogleReplace({ item, answer }: { item: ReviewItem; answer: Answer }) {
-	const t = useT();
-	const { resourceName } = reviewPayloadSchemas.google_replace.parse(item.payload);
-	const choose = (decision: "replace" | "stop") =>
-		answer({ action: "google_replace", resourceName, decision });
-	const hint = `replace-${item.id}`;
-	return (
-		<>
-			<p>{t("overview.googleReplaceBody")}</p>
-			<div className="space-y-2">
-				<p id={hint}>{t("overview.googleReplaceHint")}</p>
-				<Button
-					className="max-w-full whitespace-normal"
-					aria-describedby={hint}
-					onClick={() => choose("replace")}
-				>
-					{t("overview.googleReplace")}
-				</Button>
-			</div>
-			<div className="space-y-2">
-				<p id={`${hint}-stop`}>{t("overview.googleReplaceStopHint")}</p>
-				<Button
-					variant="secondary"
-					aria-describedby={`${hint}-stop`}
-					onClick={() => choose("stop")}
-				>
-					{t("overview.googleReplaceStop")}
-				</Button>
-			</div>
-		</>
-	);
-}

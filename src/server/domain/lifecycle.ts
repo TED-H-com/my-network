@@ -6,7 +6,12 @@ import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import { reviewPayloadSchemas, type TitleHistoryPayload } from "../../shared/review.ts";
-import { type ExtractionStatus, GOOGLE_REVIEW_KINDS, isGoogleReview } from "../../shared/vocab.ts";
+import {
+	type ExtractionStatus,
+	GOOGLE_CONTACT_REVIEW_KINDS,
+	GOOGLE_REVIEW_KINDS,
+	isGoogleReview,
+} from "../../shared/vocab.ts";
 import { blobTransaction } from "../blobs/blobs.ts";
 import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
@@ -17,7 +22,7 @@ import { fieldNames, reviewKeys } from "../google/fields.ts";
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { detachSharedLink } from "../google/links.ts";
 import { googlePerson, linkIdentity, readAgreement, readBaseline } from "../google/mapping.ts";
-import { affected, deriveReplacements, resetLinks } from "../google/reset.ts";
+import { affected, resetLinks } from "../google/reset.ts";
 import { currentRoleMerges, mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { clearAvatarsForRemovedFaces, refreshFaceQuestions } from "./faces.ts";
@@ -98,7 +103,6 @@ async function setPersonStatus(
 			await closeReviewItems(tx, at, { personId, kind: GOOGLE_REVIEW_KINDS }, "dismissed", {
 				reason: "archived",
 			});
-		await deriveReplacements(tx, at, [personId]);
 		await recordChange(tx, at, {
 			groupId: newId(),
 			actor,
@@ -981,7 +985,11 @@ async function eraseSharedSnapshots(
 	}
 	const reset = await resetLinks(db, erased);
 	await eraseSharedReviews(db, erased, references, cardIds, at, windows, roles.redact);
-	await deriveReplacements(db, at, reset);
+	// Erase contributed previews first so their open status can invalidate the receive cursor.
+	for (const people of chunk(reset)) {
+		const filter = { personId: people, kind: GOOGLE_CONTACT_REVIEW_KINDS };
+		await closeReviewItems(db, at, filter, "dismissed", { reason: "reset" });
+	}
 	return cardIds;
 }
 
@@ -1138,11 +1146,7 @@ function reviewCleaner(
 		if (row.kind === "title_history") return cleanTitle(row, payload);
 		if (
 			isGoogleReview(row.kind) &&
-			affected(
-				row.payload_json,
-				erased,
-				row.kind !== "google_deleted" && row.kind !== "google_replace",
-			)
+			affected(row.payload_json, erased, row.kind !== "google_deleted")
 		)
 			return null;
 		if (!named(payload)) return row.payload_json;

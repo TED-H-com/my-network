@@ -711,7 +711,8 @@ describe("Google agreements after erasure", () => {
 			contributors: [],
 		});
 		expect(await link(recipient)).toEqual({ ...saved, person_id: recipient, last_error: "" });
-		expect(await open(recipient)).toMatchObject([{ kind: "google_replace" }]);
+		expect(await open(recipient)).toEqual([]);
+		expect((await link(recipient)).deleted_in_google).toBe(1);
 	});
 
 	it("drops both incoming comparisons even when the first erasure already cleared the sync token", async () => {
@@ -735,7 +736,8 @@ describe("Google agreements after erasure", () => {
 		expect(pending).toHaveLength(1);
 		expect(pending[0]?.payload_json).toContain("Expo meeting");
 		await erase(first);
-		expect(await open(left)).toMatchObject([{ kind: "google_replace" }]);
+		expect(await open(left)).toEqual([]);
+		expect((await link(left)).deleted_in_google).toBe(1);
 		expect(await open(right)).toEqual(pending);
 		const cleared = await run();
 		expect(cleared.syncToken).toBeUndefined();
@@ -750,13 +752,13 @@ describe("Google agreements after erasure", () => {
 		fixture().advance(1000);
 		await erase(second);
 		expect(await state()).toEqual(prior);
-		expect(await open(right)).toMatchObject([{ kind: "google_replace" }]);
+		expect(await open(right)).toEqual([]);
+		expect((await link(right)).deleted_in_google).toBe(1);
 		expect(await run()).toEqual(cleared);
 		await receive();
 		for (const keeper of [left, right]) {
-			const [fresh] = await open(keeper);
-			expect(fresh?.kind).toBe("google_replace");
-			expect(fresh?.payload_json).not.toMatch(/Expo meeting|Call Monday/);
+			expect(await open(keeper)).toEqual([]);
+			expect((await link(keeper)).deleted_in_google).toBe(1);
 		}
 	});
 

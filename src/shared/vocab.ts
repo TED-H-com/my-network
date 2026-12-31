@@ -106,7 +106,6 @@ export type PersonStatus = (typeof PERSON_STATUSES)[number];
 export const GOOGLE_CONTACT_REVIEW_KINDS = [
 	"google_conflict",
 	"google_deleted",
-	"google_replace",
 	"google_update",
 ] as const;
 export const GOOGLE_REVIEW_KINDS = [...GOOGLE_CONTACT_REVIEW_KINDS, "google_merged"] as const;

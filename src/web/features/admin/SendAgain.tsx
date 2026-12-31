@@ -12,7 +12,7 @@ import { Failure, useAction, useOnline } from "./common.tsx";
 const descriptions = {
 	resume: "admin.googleResume",
 	create: "admin.googleRecreate",
-	ask: "admin.googleAskReplace",
+	new: "admin.googleNewContact",
 } as const;
 
 function sendAgain(input: GoogleSendAgain) {

@@ -995,12 +995,6 @@ export function projection(mapped: Mapped, groups: ManagedGroups): Projection {
 	return { ...mapped.fields, memberships };
 }
 
-export function replacementFields(mapped: Mapped, remote: Remote, groups: ManagedGroups) {
-	const fields = projection(mapped, groups);
-	fields.memberships.push(...rows(remote, "memberships").filter((row) => !managed(row, groups)));
-	return fields;
-}
-
 export type Agreement = z.infer<typeof agreement>;
 export type BaselineChange = {
 	resend?: Rows;

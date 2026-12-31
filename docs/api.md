@@ -301,7 +301,7 @@ update with `baseUpdatedAt: null`. Creating a tag still takes just `name` and `c
 
 ## Review
 
-Only the owner’s session can list or answer `google_update`, `google_conflict`, `google_deleted`, `google_replace` and `google_merged` questions.
+Only the owner’s session can list or answer `google_update`, `google_conflict`, `google_deleted` and `google_merged` questions.
 Both token scopes omit them before paging, including when filtering by Google kind or browsing resolved questions.
 Tokens receive no Google resource names or Google-side values. Review and dashboard counts, including MCP counts,
 still include Google questions.
@@ -341,9 +341,8 @@ Only pair answers accept `personIds`. Omit it to use the current pair. If a merg
 
 For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`.
 
-A `google_replace` question pauses sync after a link’s sync history is cleared. Its payload contains only `resourceName`.
-Send `action: "google_replace"`, that `resourceName` and `decision` (`replace` or `stop`). Replace overwrites all managed fields in Google, including the whole note. If the contact is missing or shared with another link, Replace writes nothing to Google and returns 200 with a `google_deleted` question left for Review.
-Stop leaves Google unchanged. After Stop, Send again returns `ask` and reopens the question if Google still has the contact. Otherwise it returns `create` and the next send creates a new contact. You cannot dismiss or defer `google_replace`.
+Permanent deletion clears the sync record and stops sending for each surviving link that may contain the deleted person’s details. This includes links sent while merged, even after undo. A link without a contributor list is also stopped. Open contact questions for that link close. Google keeps the original contact and its details.
+For a cleared record, Send again returns `new` without reading Google. Confirmation removes the local link. The next send creates a new Google contact. Delete the old contact in Google Contacts if you no longer need it.
 
 For `action: "google_deleted"`, send `decision` (`stop` or `recreate`) and the card’s `resourceName`.
 If the card contains `mergedWith`, include both its `personId` and `resourceName` in that object.
@@ -548,7 +547,7 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 | GET | `/api/google/import/jobs/:id` | owner | Read import job `status`. For `done`, check `cancelled` first. A completed preview returns `count`, including zero. An apply can stop before producing a `report`. When present, the report includes partial results and the job returns `saved` (created plus merged). The report’s `notices` identify changed and already linked rows by position. `person_stopped` means the merge preserved a stopped link. |
 | POST | `/api/google/receive` | owner | Queue a receive for linked contacts. Changes wait in Review. |
 | POST | `/api/google/send` | owner | Queue a send to Google Contacts. |
-| POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` to compare changes, `ask` to reopen Review before sending, or `create` to create a contact on the next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
+| POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` to compare changes, `new` for a cleared sync record, or `create` to create a contact on the next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
 | POST | `/api/google/cancel` | owner | Request cancellation of a send, receive or import. |
 
 **Requests**
@@ -562,7 +561,7 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 - POST `import/preview`, `receive` and `send` need no body. Like `import/apply`, they return 202 with `id` and `created`. Poll `import/jobs/:id` for import results.
 - GET `import/preview` then POST `import/apply` with `previewId` and [`decisions`](#import) as a JSON array. The job checks positions and requires a preview candidate for each merge. On 409 with reason `google_import_stale`, preview again.
 - Interrupted creates can block `send` with 409. Check Google Contacts for duplicates before explicitly retrying with `?retry=confirmed`.
-- `send-again` takes `{personId, resourceName, preview?, expected?}`. Set `preview: true`, then omit `preview` and send the returned `outcome` (`resume`, `create`, or `ask` when Review needs a decision) as `expected`.
+- `send-again` takes `{personId, resourceName, preview?, expected?}`. Set `preview: true`, then omit `preview` and send the returned `outcome` (`resume`, `create`, or `new`) as `expected`.
 - A stale link or mismatched `expected` gives 409. `cancel` needs no body (204).
 
 ## Settings

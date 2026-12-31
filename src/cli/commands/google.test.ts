@@ -118,7 +118,7 @@ it("requests reconnection and prints the send error code when Google rejects the
 });
 
 it.each([false, true])(
-	"describes Send again and counts the pending decision across HTTP, CLI and MCP (reset %s)",
+	"describes Send again and counts stopped links across HTTP, CLI and MCP (reset %s)",
 	async (reset) => {
 		const { ctx, client, control, connect } = fixture();
 		await connect();
@@ -144,13 +144,6 @@ it.each([false, true])(
 			await queueReceive(ctx);
 			await googleWorker(ctx).idle();
 		}
-		const kind = reset ? "google_replace" : "google_deleted";
-		const question = await ctx.db
-			.selectFrom("review_item")
-			.select("id")
-			.where("kind", "=", kind)
-			.where("status", "=", "open")
-			.executeTakeFirstOrThrow();
 		const [local, remote] = InMemoryTransport.createLinkedPair();
 		const server = createMcpServer(ctx, { scope: "read", actor: "token:test" });
 		const mcp = new Client({ name: "google-status", version: "1" });
@@ -165,27 +158,39 @@ it.each([false, true])(
 		try {
 			await server.connect(remote);
 			await mcp.connect(local);
-			await counts(0, 1);
-			const response = await client.request(`/api/review/${question.id}/answer`, {
-				method: "POST",
-				body: JSON.stringify({ action: kind, decision: "stop", resourceName: resource_name }),
-			});
-			expect(response.status).toBe(200);
+			if (!reset) {
+				const question = await ctx.db
+					.selectFrom("review_item")
+					.select("id")
+					.where("kind", "=", "google_deleted")
+					.where("status", "=", "open")
+					.executeTakeFirstOrThrow();
+				await counts(0, 1);
+				const response = await client.request(`/api/review/${question.id}/answer`, {
+					method: "POST",
+					body: JSON.stringify({
+						action: "google_deleted",
+						decision: "stop",
+						resourceName: resource_name,
+					}),
+				});
+				expect(response.status).toBe(200);
+			}
 			await counts(1, 0);
 			if (!reset) control.google.edit(resource_name, { names: [{ familyName: "Alex" }] });
 			expect(await google("send-again", id)).toEqual([
 				reset
-					? "Sending resumed. Review asks whether to replace the Google contact with the details here or to stop syncing. Nothing is sent until you answer."
+					? "The sync record was cleared. The next send will create a new Google contact. The old contact and its details stay in Google until you delete it there."
 					: "Sending resumed. The next send will compare changes with the existing Google contact.",
 			]);
-			await counts(0, reset ? 1 : 0);
+			await counts(0, 0);
 			const event = await ctx.db
 				.selectFrom("change_log")
 				.select("after_json")
 				.where("action", "=", "google_send_again")
 				.where("entity_id", "=", id)
 				.executeTakeFirstOrThrow();
-			expect(event.after_json).toBe(JSON.stringify({ outcome: reset ? "ask" : "resume" }));
+			expect(event.after_json).toBe(JSON.stringify({ outcome: reset ? "new" : "resume" }));
 		} finally {
 			await mcp.close();
 			await server.close();

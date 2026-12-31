@@ -210,15 +210,14 @@ async function firstMergedUpdate(returned = false) {
 		);
 		control.google.edit(name, biography(value));
 		expect(await receive()).toMatchObject({ changed: 0 });
-		expect(await questions()).toContainEqual(
-			expect.objectContaining({ kind: "google_replace", status: "open" }),
-		);
+		expect((await link(survivor)).deleted_in_google).toBe(1);
+		expect(await questions()).toEqual([]);
 	}
 	return { survivor, name, source, other, keeper, eraseDuringSend, editedNote };
 }
 
 it.each([false, true])(
-	"pauses an edited copy of the first merged update accepted after undo and deletion (legacy link %s)",
+	"stops syncing an edited copy of the first merged update accepted after undo and deletion (legacy link %s)",
 	async (legacy) => {
 		const { ctx, control } = fixture();
 		const { survivor, eraseDuringSend, editedNote } = await firstMergedUpdate();
@@ -270,7 +269,7 @@ it("protects the deleted keeper's first late write on a returned link after rese
 	expect((await link(survivor)).baseline_json).not.toMatch(/orchid|911555666/);
 });
 
-it("pauses sync when the first link is created after undo and deletion", async () => {
+it("stops sync when the first link is created after undo and deletion", async () => {
 	const { ctx, control, advance } = fixture();
 	const keeper = await add(person({ latin: "David Wang" }, { note: ownNote }));
 	const source = await add(person({ latin: "Mei Chen" }, { note: copiedNote }));
@@ -281,6 +280,7 @@ it("pauses sync when the first link is created after undo and deletion", async (
 		await deletePerson(ctx, source, { deleteCards: true }, "owner");
 	}, "/v1/people:batchCreateContacts");
 	const created = await link(keeper);
+	expect(created.deleted_in_google).toBe(1);
 	expect(created.baseline_json).not.toContain("orchid");
 	expect(JSON.stringify(control.google.contacts.get(created.resource_name))).toContain(copiedNote);
 	control.google.edit(created.resource_name, biography("Confirm orchid delivery tomorrow"));
@@ -315,9 +315,8 @@ it.each([503, 412, 403, 200, 401])(
 		expect(JSON.parse((await link(survivor)).baseline_json)).not.toHaveProperty("mergedSend");
 		control.google.edit(name, biography("Confirm orchid delivery tomorrow"));
 		await receive();
-		const rows = JSON.stringify(await questions());
-		expect(rows).toContain("google_replace");
-		expect(rows).not.toContain("orchid");
+		expect((await link(survivor)).deleted_in_google).toBe(1);
+		expect(await questions()).toEqual([]);
 	},
 );
 
@@ -405,7 +404,7 @@ it("does not stage contact details for a merged membership-only update", async (
 
 it("retains the merged send if a retry needs a refresh and the refresh is refused", async () => {
 	const { ctx, control } = fixture();
-	const { source, other, name } = await firstMergedUpdate(true);
+	const { survivor, source, other, name } = await firstMergedUpdate(true);
 	control.google.loseNextUpdate = "500";
 	control.enqueue({}, {}, {}, { retryAfterSeconds: 0 }, { status: 401 }, { status: 403 });
 	expect(await send()).toMatchObject({ httpStatus: 403 });
@@ -414,9 +413,8 @@ it("retains the merged send if a retry needs a refresh and the refresh is refuse
 	await deletePerson(ctx, other, { deleteCards: true }, "owner");
 	control.google.edit(name, biography("Confirm orchid delivery tomorrow"));
 	await receive();
-	const rows = JSON.stringify(await questions());
-	expect(rows).toContain("google_replace");
-	expect(rows).not.toContain("orchid");
+	expect((await link(survivor)).deleted_in_google).toBe(1);
+	expect(await questions()).toEqual([]);
 });
 
 it.each(["lease", "owner", "baseline"] as const)(

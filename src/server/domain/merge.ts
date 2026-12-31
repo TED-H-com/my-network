@@ -37,7 +37,6 @@ import {
 	readBaseline,
 	returnedContacts,
 } from "../google/mapping.ts";
-import { deriveReplacements, paused } from "../google/reset.ts";
 import { currentMerge, currentRoleMerges, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { faceIdsOfCard, refreshFaceQuestions } from "./faces.ts";
@@ -787,7 +786,7 @@ async function googleReviewState(
 		const extra = await linkFor(payload.mergedId);
 		if (
 			!extra ||
-			paused(extra) ||
+			extra.deleted_in_google ||
 			extra.keep_after_merge ||
 			extra.resource_name !== payload.linkedResourceName ||
 			(await currentPersonId(tx, payload.mergedId)) !== personId
@@ -815,12 +814,7 @@ async function googleReviewState(
 	}
 	hash.update(JSON.stringify(link));
 	const payload = reviewPayload(row, row.kind);
-	if (
-		link.resource_name !== payload.resourceName ||
-		!("proposalHash" in payload) ||
-		!payload.proposalHash ||
-		!payload.previewHash
-	)
+	if (link.resource_name !== payload.resourceName || !payload.proposalHash || !payload.previewHash)
 		return null;
 	const [person] = await loadPersonDetails(tx, [personId]);
 	if (!person) return null;
@@ -1061,7 +1055,6 @@ export async function mergePeople(
 		}
 		if (inheritedGoogleLink?.deleted_in_google) record.inheritedStoppedGoogleLink = true;
 		await writeMergedPeople(tx, record, kept, merged, at);
-		if (prior) await deriveReplacements(tx, at, [keptId, mergedId]);
 		await refreshFaceQuestions(tx, at, reviewChanges);
 		await checkMergeLimits(tx, keptId);
 		for (const change of await reconcilePairs(tx, at, {
@@ -2399,7 +2392,6 @@ export async function undoMergePeople(
 		await refreshFaceQuestions(tx, at);
 		await reconcilePairs(tx, at, { ...pair, mergeId: record.mergeId, undo: true });
 		const deleted = await undoMergedGoogleContact(tx, record, at);
-		await deriveReplacements(tx, at, [record.keptId, record.mergedId]);
 		await logPersonUnmerge(tx, pair, actor, at, { ...changes, ...notices });
 		return {
 			...notices,

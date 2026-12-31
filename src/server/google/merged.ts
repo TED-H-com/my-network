@@ -6,7 +6,7 @@ import { type ReviewPayloads, reviewSubject } from "../../shared/review.ts";
 import type { ReviewAnswer } from "../../shared/review-answer.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable, ReviewItemTable } from "../db/schema.ts";
-import { groupBy, inChunks, likeEscaped, writeTransaction } from "../db/util.ts";
+import { chunk, groupBy, inChunks, likeEscaped, writeTransaction } from "../db/util.ts";
 import { recordChange } from "../domain/changelog.ts";
 import {
 	checkGoogleDelete,
@@ -30,7 +30,6 @@ import {
 } from "./links.ts";
 import { mergedReviewData, readAgreement, readBaseline } from "./mapping.ts";
 import { peopleApi, type Remote } from "./people.ts";
-import { deriveReplacements, paused } from "./reset.ts";
 import type { UpdateWrites } from "./update-writes.ts";
 
 export interface MergedLink {
@@ -54,16 +53,14 @@ export async function mergedLinks(db: Queryable) {
 			"person.name_local",
 			"person.name_latin",
 			"person.nickname",
-			"baseline_json",
-			"deleted_in_google",
 			"resource_name",
 		])
 		.where("person.status", "=", "merged")
 		.where("keep_after_merge", "=", 0)
+		.where("deleted_in_google", "=", 0)
 		.execute();
 	const links: MergedLink[] = [];
 	for (const row of rows) {
-		if (paused(row)) continue;
 		const keptId =
 			row.parentStatus === "merged" ? await currentPersonId(db, row.parentId) : row.parentId;
 		links.push({
@@ -81,14 +78,14 @@ async function stillMerged(db: Queryable, { keptId, mergedId, linkedResourceName
 		.selectFrom("google_link as extra")
 		.innerJoin("google_link as kept", (join) => join.on("kept.person_id", "=", keptId))
 		.innerJoin("person", "person.id", "kept.person_id")
-		.select(["kept.resource_name", "extra.baseline_json", "extra.deleted_in_google"])
+		.select("kept.resource_name")
 		.where("person.status", "=", "active")
 		.where("extra.person_id", "=", mergedId)
 		.where("extra.resource_name", "=", linkedResourceName)
 		.where("extra.keep_after_merge", "=", 0)
+		.where("extra.deleted_in_google", "=", 0)
 		.executeTakeFirst();
 	return pair &&
-		!paused(pair) &&
 		pair.resource_name !== linkedResourceName &&
 		(await currentPersonId(db, mergedId)) === keptId
 		? pair.resource_name
@@ -345,8 +342,6 @@ async function verifyPending(
 export async function prepareMergedLinks(ctx: AppContext, signal: AbortSignal) {
 	const now = ctx.now();
 	const changed = await writeTransaction(ctx.db, async (tx) => {
-		await currentGoogleLease()?.verify(tx);
-		const derived = await deriveReplacements(tx, now.toISOString());
 		const expired = await tx
 			.selectFrom("auth_secret")
 			.select("key")
@@ -363,27 +358,30 @@ export async function prepareMergedLinks(ctx: AppContext, signal: AbortSignal) {
 					expired.map((r) => r.key),
 				)
 				.execute();
-		const extras = await tx
-			.selectFrom("review_item")
-			.innerJoin("google_link", (join) =>
-				join.on(
-					"review_item.subject_key",
-					"=",
-					sql<string>`${reviewSubject.googleMerged("")} || google_link.person_id`,
-				),
-			)
-			.selectAll("review_item")
-			.select(["deleted_in_google", "baseline_json"])
-			.where("review_item.status", "=", "open")
-			.where("kind", "=", "google_merged")
+		const stopped = await tx
+			.selectFrom("google_link")
+			.select("person_id")
+			.where("deleted_in_google", "=", 1)
 			.execute();
 		let dismissed = 0;
-		for (const row of extras) {
-			if (!paused(row)) continue;
-			await closeReviewRow(tx, now.toISOString(), row, "dismissed", { reason: "stopped" });
-			dismissed++;
+		for (const part of chunk(stopped)) {
+			const rows = await tx
+				.selectFrom("review_item")
+				.selectAll()
+				.where("status", "=", "open")
+				.where("kind", "=", "google_merged")
+				.where(
+					"subject_key",
+					"in",
+					part.map((link) => reviewSubject.googleMerged(link.person_id)),
+				)
+				.execute();
+			for (const row of rows) {
+				await closeReviewRow(tx, now.toISOString(), row, "dismissed", { reason: "stopped" });
+				dismissed++;
+			}
 		}
-		return derived || dismissed > 0;
+		return dismissed > 0;
 	});
 	if (changed) ctx.events.publish({ type: "review" });
 	await verifyPending(ctx, peopleApi(ctx, signal));
@@ -424,17 +422,11 @@ async function recordDeletion(db: Queryable, at: string, operation: Deletion) {
 	const lease = currentGoogleLease();
 	const reconcile = current && (!lease || (await lease.owns(db)));
 	if (current) {
-		const targets = await db
-			.selectFrom("google_link")
-			.select(["resource_name", "deleted_in_google"])
+		await db
+			.deleteFrom("google_link")
 			.where("resource_name", "in", [linkedResourceName, name])
+			.where("deleted_in_google", "=", 0)
 			.execute();
-		for (const link of targets)
-			if (!link.deleted_in_google)
-				await db
-					.deleteFrom("google_link")
-					.where("resource_name", "=", link.resource_name)
-					.execute();
 	}
 	if (reconcile) {
 		const row = await db

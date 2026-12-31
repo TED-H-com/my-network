@@ -59,8 +59,8 @@ export const adminZh = {
 	googleSendAgain: "恢復傳送",
 	googleSendAgainFor: "恢復傳送「{name}」",
 	googleResume: "Google 仍有這位聯絡人。恢復傳送後，下次傳送時會先比對在 Google 所做的修改。",
-	googleAskReplace:
-		"Google 仍有這位聯絡人。恢復傳送後，「待確認」會再問一次：要以這裡的資料取代 Google 的內容，還是停止同步。在你決定之前不會傳送。",
+	googleNewContact:
+		"這位聯絡人與 Google 的同步紀錄已清除（例如曾與它合併的聯絡人已被永久刪除）。恢復傳送後，下次傳送時會在 Google 新增一筆聯絡人；Google 中原本的聯絡人維持原狀，包含先前傳送的資料，若不需要可到 Google 聯絡人自行刪除。",
 	googleRecreate: "Google 找不到這位聯絡人。下次傳送時會在 Google 新增一筆聯絡人。",
 	googleChanged: "聯絡人或帳戶已變更，請到設定確認後再試一次。",
 	googleCancel: "完成這一批後取消",
@@ -572,8 +572,8 @@ export const adminEn = {
 	googleSendAgainFor: "Send again for {name}",
 	googleResume:
 		"Google still has this contact. Sending will resume and the next send will compare changes made in Google first.",
-	googleAskReplace:
-		"Google still has this contact. After sending resumes, Review asks again whether to replace Google’s copy with the details here or to stop syncing. Nothing is sent until you decide.",
+	googleNewContact:
+		"This contact’s sync record with Google was cleared (for example, because a contact that was once merged with it was permanently deleted). After Send again, the next send makes a new Google contact. The old Google contact stays as it is, including what was sent to it before; delete it in Google Contacts if you no longer need it.",
 	googleRecreate:
 		"Google no longer has this contact. The next send will create a new contact in Google.",
 	googleChanged: "The contact or account changed. Check Settings and try again.",

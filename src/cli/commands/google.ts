@@ -23,7 +23,7 @@ type Options = Installation & { json?: boolean };
 const sendAgainMessages = {
 	resume: "Sending resumed. The next send will compare changes with the existing Google contact.",
 	create: "The next send will create a new Google contact.",
-	ask: "Sending resumed. Review asks whether to replace the Google contact with the details here or to stop syncing. Nothing is sent until you answer.",
+	new: "The sync record was cleared. The next send will create a new Google contact. The old contact and its details stay in Google until you delete it there.",
 };
 
 function receiveSummary(result: GoogleReceive, zone: string) {

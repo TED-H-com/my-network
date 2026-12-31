@@ -292,7 +292,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 ## 待確認
 
-只有擁有者的工作階段可列出或回答 `google_update`、`google_conflict`、`google_deleted`、`google_replace`、`google_merged` 問題。
+只有擁有者的工作階段可列出或回答 `google_update`、`google_conflict`、`google_deleted`、`google_merged` 問題。
 使用任一種權杖時，伺服器會在分頁前排除這些問題，即使指定 Google 類型或查詢已處理的問題也一樣。
 權杖無法取得 Google 資源名稱或 Google 端的欄位值。待確認清單、總覽與 MCP 的統計仍包含 Google 問題。
 
@@ -331,9 +331,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 回答 `google_update` 時，請傳送問題的 `etag`、`hash` 和 `decision`（`take_google`、`keep_mine` 或 `later`）。
 
-連結的同步紀錄清除後，系統會暫停同步並提出 `google_replace` 問題。問題內容只有 `resourceName`。
-請傳送 `action: "google_replace"`、該 `resourceName` 和 `decision`（`replace` 或 `stop`）。選擇取代會覆寫 Google 中所有由「我的人脈」管理的欄位，包含整份備註。若 Google 已沒有這位聯絡人，或其他連結也指向這位聯絡人，取代時不會寫入 Google，會回傳 200，並留下 `google_deleted` 問題待確認。
-選擇停止則保留 Google 中的內容。之後恢復傳送時，若 Google 仍有這位聯絡人，會回傳 `ask` 並再次詢問。否則會回傳 `create`，下次傳送時新增聯絡人。`google_replace` 無法略過或稍後決定。
+永久刪除聯絡人時，若其他連結可能含有該聯絡人的資料，系統會清除這些連結的同步紀錄並停止傳送。這也包含合併期間曾傳送、之後又復原合併的連結。沒有資料來源人員清單的連結也會停止傳送。系統會關閉這些連結尚待確認的聯絡人問題。Google 中原本的聯絡人和資料維持原狀。
+同步紀錄已清除時，恢復傳送會直接回傳 `new`，不會讀取 Google。確認後會移除本機連結，下次傳送時會在 Google 新增一筆聯絡人。若不再需要原本的聯絡人，可到 Google 聯絡人自行刪除。
 
 回答 `action: "google_deleted"` 時，請傳送 `decision`（`stop` 或 `recreate`）與問題卡片上的 `resourceName`。
 若卡片含有 `mergedWith`，請在該物件中一併傳送其 `personId` 與 `resourceName`；否則不要傳送 `mergedWith`。
@@ -537,7 +536,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | GET | `/api/google/import/jobs/:id` | owner | 讀取匯入作業的 `status`。若為 `done`，請先檢查 `cancelled`。預覽完成時會回傳 `count`，包括 0。匯入可能在產生 `report` 前就停止。若有報告，會列出截至停止時的結果，作業也會回傳 `saved`（新增與合併的總筆數）。報告中的 `notices` 列出資料已變更或已有連結的項次。`person_stopped` 表示合併後仍維持停止傳送。 |
 | POST | `/api/google/receive` | owner | 接收已連結聯絡人的變更，交由擁有者確認。 |
 | POST | `/api/google/send` | owner | 將傳送至 Google 聯絡人的作業排入佇列。 |
-| POST | `/api/google/send-again` | owner | 以 `personId` 和 `resourceName` 恢復傳送。結果為比對變更（`resume`）、傳送前再次詢問（`ask`）或下次傳送時新增聯絡人（`create`）。可先傳 `preview: true` 查看 `outcome`，確認時傳 `expected`，若結果改變則回傳 409。 |
+| POST | `/api/google/send-again` | owner | 以 `personId` 和 `resourceName` 恢復傳送。結果為比對變更（`resume`）、同步紀錄已清除（`new`）或下次傳送時新增聯絡人（`create`）。可先傳 `preview: true` 查看 `outcome`，確認時傳 `expected`，若結果改變則回傳 409。 |
 | POST | `/api/google/cancel` | owner | 要求取消傳送、接收或匯入作業。 |
 
 **請求**
@@ -551,7 +550,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - POST `import/preview`、`receive` 和 `send` 不需本文。這三者和 `import/apply` 都回傳 202 及 `id`、`created`。請用 `import/jobs/:id` 輪詢匯入結果。
 - 先 GET `import/preview`，再 POST `import/apply`，傳 `previewId` 和 JSON 陣列格式的 [`decisions`](#匯入)。作業會檢查項次，合併對象須為預覽中的候選人。若收到 409 且原因為 `google_import_stale`，請重新預覽。
 - 新增作業中斷後，`send` 可能回傳 409。請先在 Google 聯絡人檢查是否重複，再加上 `?retry=confirmed` 確認重試。
-- `send-again` 傳 `{personId, resourceName, preview?, expected?}`。先傳 `preview: true`，再省略 `preview` 並把回傳的 `outcome`（`resume`、`create` 或需再次確認時的 `ask`）填入 `expected`。
+- `send-again` 傳 `{personId, resourceName, preview?, expected?}`。先傳 `preview: true`，再省略 `preview` 並把回傳的 `outcome`（`resume`、`create` 或 `new`）填入 `expected`。
 - 連結已變更或結果與 `expected` 不符時回傳 409。`cancel` 不需本文（204）。
 
 ## 設定
