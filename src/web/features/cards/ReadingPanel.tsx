@@ -1,11 +1,13 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CardDetail } from "../../../shared/api.ts";
-import type { CardDraft } from "../../../shared/extraction.ts";
+import { joinBilingual } from "../../../shared/bilingual.ts";
+import type { CardDraft, ExtractedIdentity } from "../../../shared/extraction.ts";
 import { isCountryCode } from "../../../shared/normalize.ts";
 import { type TranslateFn, useT } from "../../i18n/index.tsx";
 import { Button, Card, Checkbox, SectionHeader, useToast } from "../../ui/index.ts";
 import {
 	availableReading,
+	contactText,
 	fillReading,
 	type ReadingProposal,
 	readingProposals,
@@ -24,6 +26,17 @@ function label(t: TranslateFn, item: ReadingProposal) {
 	]
 		.filter(Boolean)
 		.join(" · ");
+}
+
+function roleDetails(t: TranslateFn, role: ExtractedIdentity) {
+	const department = joinBilingual(role.department);
+	return [
+		t(`cards.orgs.${role.organizationKind}`),
+		department && `${t("cards.department")} · ${department}`,
+		...role.contacts.map((row) => `${t(`cards.contacts.${row.kind}`)} · ${contactText(row)}`),
+	]
+		.filter(Boolean)
+		.join("\n");
 }
 
 interface Props {
@@ -71,7 +84,9 @@ function Offers({ draft, reading, onChange }: Omit<Props, "card"> & { reading: C
 					{items.map((item) => (
 						<Checkbox
 							key={item.path}
+							className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]"
 							label={label(t, item)}
+							description={item.newRole && roleDetails(t, item.newRole)}
 							checked={checked.includes(item)}
 							onCheckedChange={(on) =>
 								setChecked(on ? [...selected, item] : selected.filter((row) => row !== item))

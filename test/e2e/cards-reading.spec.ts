@@ -137,7 +137,7 @@ for (const language of LANGUAGES) {
 		await expect(panel).toBeVisible({ timeout: 20000 });
 		await expect(ownName).toHaveValue("Owner");
 		await expect(panel).not.toContainText("誤讀測試");
-		await expect(panel).not.toContainText("ink@example.org");
+		await expect(panel).toContainText("ink@example.org");
 		const choices = panel.getByRole("checkbox");
 		await expect(choices).toHaveCount(6);
 		await expect(choices.nth(0)).toHaveAccessibleName(`${name} · ${latin} · Ink Test`);
@@ -212,6 +212,113 @@ for (const language of LANGUAGES) {
 		expect(control.requests).toHaveLength(1);
 	});
 
+	test(`distinguishes complete late roles and saves just the keyboard choice in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await setUiLanguage(page, language);
+		const { control } = installation.mock;
+		const reading = emptyExtraction();
+		const organization = bilingual("紙鳶測試社", "Kite Test");
+		const titles = [bilingual("主任", "Lead"), bilingual("顧問", "Advisor")];
+		const roles = [
+			{
+				department: bilingual("北部", "North"),
+				address: bilingual("臺北測試路一號", "1 Test Road"),
+			},
+			{
+				department: bilingual("南部", "South"),
+				address: bilingual("臺南測試路二號", "2 Test Road"),
+			},
+		].map(({ department, address }, i) => ({
+			organization,
+			organizationKind: "company" as const,
+			titles,
+			department,
+			contacts: [
+				cardContact("address", address.local, { label: "Office", valueLatin: address.latin }),
+				cardContact("phone", `+1 202 555 011${i}`, { label: "Desk", extension: `7${i}` }),
+				cardContact("email", `kite${i}@example.org`),
+				cardContact("website", `https://example.org/${"kite".repeat(30)}${i}`),
+			],
+		}));
+		reading.identities = roles;
+		reading.uncertain = roles.map((role, i) => ({
+			path: `identities[${i}].contacts[0].value`,
+			reason: role.department.latin,
+		}));
+		control.enqueue({ value: reading, hold: "roles" });
+		const path = await capture(installation);
+		const owner = draft(bilingual("自填測試"), []);
+		const panel = page.getByRole("region", { name: title });
+		try {
+			await expect.poll(() => control.requests[0]?.hold).toBe("roles");
+			const stored = await installation.api.put(`/api${path}/draft`, { data: { draft: owner } });
+			expect(stored.status()).toBe(200);
+			await page.goto(path);
+			await expect(button(page, save)).toBeVisible();
+			await expect(panel).toHaveCount(0);
+		} finally {
+			control.release("roles");
+		}
+		const choices = panel.getByRole("checkbox");
+		await expect(choices).toHaveCount(2, { timeout: 20000 });
+		for (const [i, role] of roles.entries()) {
+			const label = panel.locator("label").nth(i);
+			const values = [
+				en ? "Add role" : "新增身分",
+				organization.local,
+				organization.latin,
+				en ? "Company" : "公司",
+				...titles.flatMap((t) => [t.local, t.latin]),
+				en ? "Department" : "部門",
+				role.department.local,
+				role.department.latin,
+				...(en ? ["Address", "Phone", "Email", "Website"] : ["地址", "電話", "電子郵件", "網站"]),
+				...role.contacts
+					.flatMap((c) => [c.label, c.value, c.valueLatin, c.extension && `#${c.extension}`])
+					.filter(Boolean),
+			];
+			const visible = await label.innerText();
+			for (const value of values) expect(visible).toContain(value);
+			expect(visible).not.toContain(i ? "North" : "South");
+			await expect(choices.nth(i)).toHaveAccessibleName(new RegExp(role.department.latin));
+			expect(
+				await label.evaluate((node) => {
+					const rect = node.getBoundingClientRect();
+					return (
+						rect.left >= 0 &&
+						rect.right <= document.documentElement.clientWidth &&
+						node.scrollWidth <= node.clientWidth + 1
+					);
+				}),
+			).toBe(true);
+			expect(
+				visible.split("\n").filter((line) => role.contacts.some((c) => line.includes(c.value))),
+			).toHaveLength(role.contacts.length);
+		}
+		await expectNoHorizontalOverflow(page);
+		await tabTo(page, choices.last());
+		await page.keyboard.press("Space");
+		await page.keyboard.press("Tab");
+		await expect(button(page, fill)).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect(
+			page.getByRole("status").filter({ hasText: en ? "Fields filled · 1" : "已補上 1 個欄位" }),
+		).toBeFocused();
+		const saving = page.waitForResponse(
+			(r) => r.url().endsWith(`/api${path}/draft`) && r.request().method() === "PUT",
+		);
+		await button(page, save).press("Enter");
+		expect((await saving).status()).toBe(200);
+		const saved = cardDetailSchema.parse(await (await installation.api.get(`/api${path}`)).json());
+		expect(saved.draft).toEqual({
+			...owner,
+			identities: [draftIdentity(organization, titles, { ...roles[1], isPrimary: true })],
+			uncertain: [{ path: "identities[0].contacts[0].value", reason: "South" }],
+		});
+	});
+
 	test(`hides reading drafts and clears suggestions after typing, dismissing or filling the last field in ${language}`, async ({
 		page,
 		installation,
@@ -238,6 +345,9 @@ for (const language of LANGUAGES) {
 		await tabTo(page, button(page, en ? "Hide suggestions for now" : "暫時隱藏建議"), true);
 		await page.keyboard.press("Enter");
 		await expect(panel).toHaveCount(0);
+		await expect(
+			page.getByRole("status").filter({ hasText: en ? "Suggestions hidden" : "已隱藏建議" }),
+		).toBeFocused();
 		await expect(input).toHaveValue("");
 		await page.reload();
 		await tabTo(page, panel.getByRole("checkbox"));

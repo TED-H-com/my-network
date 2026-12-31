@@ -354,9 +354,9 @@ it("writes matching single-script parts in vCards, role cards, Google CSV and sy
 	for (const [name, n, csv] of [
 		[bilingual("", full.latin), "Wang;Da-Ming;;;", "Da-Ming,,Wang,"],
 		[bilingual(full.local), "歐陽;娜娜;;;", "娜娜,,歐陽,"],
-		[full, "Wang Da-Ming 歐陽娜娜;;;;", ",,Wang Da-Ming 歐陽娜娜,"],
-		[bilingual("", "Wang Edited"), "Edited;Wang;;;", "Wang,,Edited,"],
-		[bilingual("歐陽星星"), "歐陽星星;;;;", ",,歐陽星星,"],
+		[full, "Wang Da-Ming 歐陽娜娜;;;;", "Wang Da-Ming 歐陽娜娜,,,"],
+		[bilingual("", "Wang Edited"), "Wang Edited;;;;", "Wang Edited,,,"],
+		[bilingual("歐陽星星"), "歐陽星星;;;;", "歐陽星星,,,"],
 	] as const) {
 		const p = await create(
 			person(name, { ...both, identities: [identity({ latin: "Cloud Test" }, [])] }),
@@ -367,7 +367,7 @@ it("writes matching single-script parts in vCards, role cards, Google CSV and sy
 		expect(text).toContain(`\r\nN:${n}\r\n`);
 		expect(identityVCard(p, role, options)).toContain(`\r\nN:${n}\r\n`);
 		expect(toGoogleCsv([p], options).split("\n")[1]?.startsWith(csv)).toBe(true);
-		const [familyName, givenName] = n.split(";");
+		const [givenName, , familyName] = csv.split(",");
 		expect(googlePerson(p, "en").fields.names[0]).toMatchObject({ familyName, givenName });
 		const v4 = toVCards([p], { ...options, version: "4.0" });
 		const json = parseJsonExport(toJsonExport([p], { exportedAt: p.createdAt, appVersion: "1" }));
@@ -388,12 +388,63 @@ it("writes matching single-script parts in vCards, role cards, Google CSV and sy
 		}
 	}
 });
+it.each([
+	{ scenario: "unconfirmed", name: bilingual("", "Wang Da Ming"), stored: none, expected: none },
+	{ scenario: "compound surname", name: bilingual(full.local), stored: local, expected: local },
+	{ scenario: "edited", name: bilingual("", "Wang Edited"), stored: latin, expected: none },
+	{ scenario: "bilingual", name: full, stored: both, expected: none },
+])(
+	"round trips names ($scenario) through role, QR, owner v4 and Google CSV without inventing parts",
+	async ({ name, stored, expected, scenario }) => {
+		const options = { ...exportLabelsFor("en"), version: "3.0", audience: "public" } as const;
+		const original = await create(
+			person(scenario === "edited" ? bilingual("", full.latin) : name, {
+				...stored,
+				identities: [identity({ latin: "Cloud Test" }, [])],
+			}),
+		);
+		const p =
+			scenario === "edited"
+				? await savePerson(
+						runtime.ctx,
+						original.id,
+						{
+							edit: { ...editFromDetail(original), name },
+							baseUpdatedAt: original.updatedAt,
+						},
+						"owner",
+					)
+				: original;
+		expect(personDetailSchema.parse(p)).toMatchObject({ ...stored, name });
+		const role = p.identities[0]?.id ?? "";
+		const display = [name.latin, name.local].filter(Boolean).join(" ");
+		const qr = renderDigitalCard(p, role, {
+			...cardSvgQuerySchema.parse({ script: "latin" }),
+			...exportLabelsFor("en"),
+		});
+		expect(qr.qr).toBe("full");
+		for (const file of [identityVCard(p, role, options), qr.qrText]) {
+			expect(file).toContain(`\r\nFN:${display}\r\n`);
+			expect(await fromFile(file)).toMatchObject({ name, ...expected });
+		}
+		const owner = toVCards([p], { ...options, version: "4.0", layout: "person" });
+		expect(await fromFile(owner)).toMatchObject({
+			name,
+			...(scenario === "bilingual" ? both : expected),
+		});
+		const csv = toGoogleCsv([p], options);
+		expect(csv.split("\n")[1]?.split(",").slice(0, 3)).toEqual(
+			expected === local ? ["娜娜", "", "歐陽"] : [display, "", ""],
+		);
+		expect(await fromFile(csv)).toMatchObject({ name, ...expected });
+	},
+);
 it("uses the remaining Latin name after QR reduction and keeps a short bilingual QR whole", async () => {
 	const query = { ...cardSvgQuerySchema.parse({ script: "latin" }), ...exportLabelsFor("en") };
 	for (const [name, n] of [
 		[full, "Wang Da-Ming 歐陽娜娜;;;;"],
 		[bilingual("字".repeat(480), full.latin), "Wang;Da-Ming;;;"],
-		[bilingual("字".repeat(480), "Wang Edited"), "Edited;Wang;;;"],
+		[bilingual("字".repeat(480), "Wang Edited"), "Wang Edited;;;;"],
 	] as const) {
 		const p = await create(
 			person(name, { ...both, identities: [identity({ latin: "Cloud Test" }, [])] }),

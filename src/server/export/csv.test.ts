@@ -185,9 +185,9 @@ it.each(["local", "latin"] as const)(
 		const local = prefer === "local";
 		expect(row).toMatchObject({
 			// One name field holds both scripts, so neither is hidden and either finds the contact.
-			"First Name": "",
+			"First Name": local ? "王大明 David Wang" : "David Wang 王大明",
 			"Middle Name": "",
-			"Last Name": local ? "王大明 David Wang" : "David Wang 王大明",
+			"Last Name": "",
 			"Phonetic Last Name": "Wang Da Ming",
 			Nickname: "Dave",
 			"File As": local ? "王大明 David Wang" : "David Wang 王大明",

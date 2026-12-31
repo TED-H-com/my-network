@@ -232,13 +232,13 @@ it("accepts a bilingual name and employer already rendered in the new export lan
 			},
 		),
 	);
-	expect((await agreement("names")).mine).toMatchObject([{ familyName: "王大明 David Wang" }]);
+	expect((await agreement("names")).mine).toMatchObject([{ givenName: "王大明 David Wang" }]);
 	expect((await agreement("organizations")).mine).toMatchObject([{ name: "北方 North" }]);
 	await writeSetting(ctx.db, ctx.now().toISOString(), "preferences", {
 		...(await readSetting(ctx.db, "preferences")),
 		language: "en",
 	});
-	const names = [{ familyName: "David Wang 王大明" }];
+	const names = [{ givenName: "David Wang 王大明" }];
 	const organizations = [{ name: "North 北方", title: "Lead" }];
 	const updateTime = patch({ names, organizations });
 	await receive(0);

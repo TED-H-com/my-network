@@ -13,7 +13,6 @@ export {
 	relationshipFacts,
 	rolesSummary,
 	sideBySide,
-	splitStructuredName,
 	toVCards,
 	type VCardOptions,
 } from "./vcard-writer.ts";

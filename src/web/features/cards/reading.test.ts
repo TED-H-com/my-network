@@ -141,6 +141,21 @@ it("adds unmatched roles whole without matching empty sides or replacing a prima
 	expect(plan(owner, reading)).toEqual([]);
 });
 
+it("offers the complete role it will add, including every contact and both address scripts", () => {
+	const incoming = role();
+	incoming.contacts.push(
+		cardContact("phone", "+1 202 555 0113", { label: "Desk", extension: "77" }),
+		cardContact("address", "測試路", { valueLatin: "Test Road" }),
+	);
+	const reading = draft({}, [incoming]);
+	const owner = emptyDraft();
+	const items = plan(owner, reading);
+	expect(items).toMatchObject([{ field: "addRole", newRole: incoming }]);
+	expect(fillReading(owner, reading, items)?.identities).toEqual([
+		{ ...incoming, isPrimary: true },
+	]);
+});
+
 it("adds several numbers separately, respecting default region, extensions, kinds and list ownership", () => {
 	const stored = draftIdentity(org, [], {
 		contacts: [cardContact("mobile", "(202) 555-0112 x4"), cardContact("phone", "+1 202 555 0113")],
