@@ -202,6 +202,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - JSON 格式錯誤、欄位不明或重複、草稿或座標無效、缺少必要的搭配欄位，都會回傳 400 `bad_request` 並指出欄位名稱。提供背面輪廓時須附上 `back`。
 - 附上草稿時，新名片尚未連結聯絡人，狀態為 `status: "draft"`、`hasImportDraft: true`、`draftSource: "import"`、`extractionStatus: "not_requested"`。系統會在本機處理照片並保留提供的欄位資料，處理完成後為 `ready`。可對照條碼內容與草稿。修改草稿後來源改為 `owner`，重設時若省略 `to`，就會還原為匯入時提供的欄位資料。
 - 擁有者登入並對這張名片呼叫 `reprocess` 前，系統不會將這張名片送給 AI 辨識，修改照片和 `read-waiting` 都不會觸發 AI 辨識。首次要求辨識時使用權杖會收到 403。首次辨識即使設定 `replaceDraft: true` 也會保留草稿。之後修改照片可能會再次觸發辨識。
+- 每個純文字 QR 碼（`kind: "text"`）上限為 500 個 UTF-16 碼元，整理空白前計算。超過上限時，本機填寫草稿及每次送交 AI 辨識時都會略過整段文字，包括稍後才完成的辨識和重新比對。名片照片仍照常傳送，不會增加呼叫次數。此限制不適用於 vCard 或網址。
+- 名片詳情的 `codes[].text` 保留完整原文。辨識時若有略過的 QR 碼，`extraction.omittedQrCodes` 會逐筆列出 `{codeId, reason: "text_too_long", limit: 500}`，其中 `codeId` 對應 `codes[].id`。比對完成後，有略過 QR 碼的名片也會在 `items[].omittedQrCodes` 列出相同資訊。
 - 可用 `DELETE /api/cards/:id/draft?to=reading` 將草稿換成最近一次完成的 AI 辨識結果（`draftSource: "ai"`），也可用 PUT 個別修改欄位。即使另一次辨識正在等待或執行中，仍可套用已完成的結果。若沒有已儲存的辨識結果，即使有 QR 碼資料也會回傳 409 `conflict`，`error.details.reason` 為 `no_reading`，不會更動任何資料。`to` 為空值、重複出現或值不符時回傳 400 `bad_request`。
 - 省略 `to` 時，DELETE 會還原為匯入時提供的欄位資料。若未提供，依序採用辨識結果、QR 碼資料或空白草稿。兩種操作都限擁有者登入後對草稿狀態的名片使用，會取消先前允許待完成的辨識取代草稿的授權，並回傳名片詳情。兩者都不會傳送資料給 AI 服務，也不會產生費用。
 - 用相同識別碼重送時，伺服器不比對影像，直接回傳原名片摘要（200）。名片已刪除時回傳 409，原因為 `capture_deleted`。

@@ -1,4 +1,5 @@
 import { hasNonLatinScript } from "../../shared/bilingual.ts";
+import { MAX_QR_TEXT_UNITS } from "../../shared/extraction.ts";
 import { printedTaxId, TAX_ID_LABEL, taxIdDigits } from "../../shared/tax-id.ts";
 import type { ContactKind } from "../../shared/vocab.ts";
 import type { ParsedVCard } from "../export/parse-vcard.ts";
@@ -128,7 +129,10 @@ const SERVICE_KIND: Record<string, ContactKind> = {
 // The reading holds at most this many other printed lines, including lines from codes.
 export const MAX_OTHER_TEXTS = 30;
 
-export function collectQrFacts(payloads: readonly QrPayload[]): QrFacts {
+export function collectQrFacts<T extends QrPayload>(
+	payloads: readonly T[],
+	onTextTooLong?: (payload: T) => void,
+): QrFacts {
 	const facts = emptyQrFacts();
 	const addPhone = (value: string, extension: string, kind: "mobile" | "phone" | "fax") => {
 		const text = value.trim();
@@ -227,7 +231,9 @@ export function collectQrFacts(payloads: readonly QrPayload[]): QrFacts {
 				addPhone(payload.number, "", "phone");
 				break;
 			case "text":
-				push(facts.texts, payload.text.slice(0, 500));
+				// Measure the decoded value before whitespace cleanup. Never present a prefix as exact.
+				if (payload.text.length > MAX_QR_TEXT_UNITS) onTextTooLong?.(payload);
+				else push(facts.texts, payload.text);
 				break;
 		}
 	}

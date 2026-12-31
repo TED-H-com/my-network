@@ -493,14 +493,22 @@ export function Pictures(props: PicturesProps) {
 			/>
 			<PicturePreview pictures={pictures} />
 			{card.status !== "archived" && <PictureActions pictures={pictures} />}
-			{card.codes.map((code) => (
-				<div key={code.id} className="text-sm border-t border-hairline pt-2">
-					<strong>
-						{t(`capture.${code.side}`)} · {code.format}
-					</strong>
-					<p className="whitespace-pre-wrap wrap-anywhere">{code.text}</p>
-				</div>
-			))}
+			{card.codes.map((code) => {
+				const omission = card.extraction?.omittedQrCodes?.find((item) => item.codeId === code.id);
+				return (
+					<div key={code.id} className="text-sm border-t border-hairline pt-2">
+						<strong>
+							{t(`capture.${code.side}`)} · {code.format}
+						</strong>
+						{omission && (
+							<p className="my-1 font-medium">
+								{t("cards.qrTextOmitted", { limit: omission.limit })}
+							</p>
+						)}
+						<p className="whitespace-pre-wrap wrap-anywhere">{code.text}</p>
+					</div>
+				);
+			})}
 		</Card>
 	);
 }

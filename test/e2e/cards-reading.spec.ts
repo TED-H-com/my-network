@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import QRCode from "qrcode";
 import { cardDetailSchema } from "../../src/shared/api.ts";
 import { bilingual } from "../../src/shared/bilingual.ts";
 import { emptyExtraction } from "../../src/shared/extraction.ts";
@@ -41,6 +42,51 @@ for (const language of LANGUAGES) {
 	const name = en ? "Name" : "姓名";
 	const button = (page: Page, label: string) =>
 		page.getByRole("button", { name: label, exact: true });
+
+	test(`marks only the omitted plain QR text and shows both full codes in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await setUiLanguage(page, language);
+		const exact = `${"a".repeat(498)}🌿`;
+		const long = `${"b".repeat(499)}🌿`;
+		const image = async (text: string) => ({
+			name: "code.png",
+			mimeType: "image/png",
+			buffer: await QRCode.toBuffer(text, { width: 720 }),
+		});
+		installation.mock.control.enqueue({ value: emptyExtraction() });
+		const response = await installation.api.post("/api/cards", {
+			multipart: { front: await image(exact), back: await image(long) },
+		});
+		expect(response.status()).toBe(201);
+		const { id } = await response.json();
+		const api = installation.api;
+		await expect
+			.poll(async () => (await (await api.get(`/api/cards/${id}`)).json()).extractionStatus)
+			.toBe("done");
+		await page.goto(`/cards/${id}`);
+		const note = en
+			? "This QR text is too long (more than about 500 characters), so the reading did not use it. The full text is below."
+			: "這段 QR 碼文字太長（超過約 500 字），辨識時沒有使用。下方保留完整原文。";
+		const raw = page.getByText(long, { exact: true });
+		await expect(raw).toBeVisible();
+		await expect(page.getByText(exact, { exact: true })).toBeVisible();
+		expect(await raw.locator("..").innerText()).toContain(note);
+		expect(await page.getByText(note, { exact: true }).count()).toBe(1);
+		await expectNoHorizontalOverflow(page);
+
+		installation.mock.control.enqueue({ value: emptyExtraction() });
+		const comparison = await api.post("/api/cards/readings/compare", { data: { cardIds: [id] } });
+		expect(comparison.status()).toBe(202);
+		await page.goto(`/cards/compare/${(await comparison.json()).comparisonId}`);
+		const summary = page.getByText(note, { exact: true });
+		await expect(summary).toBeVisible();
+		await summary.press("Enter");
+		await expect(page.locator("details strong")).toBeVisible();
+		expect(await page.locator("details p").innerText()).toBe(long);
+		await expectNoHorizontalOverflow(page);
+	});
 
 	test(`chooses two late reading fields by keyboard before saving and confirming in ${language}`, async ({
 		page,

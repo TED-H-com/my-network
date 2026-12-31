@@ -11,7 +11,12 @@ import {
 } from "./edit.ts";
 import { entityId, lookupId } from "./entity-id.ts";
 import { ERROR_CODES } from "./errors.ts";
-import { cardDraftSchema, cardExtractionSchema, extractedTagSchema } from "./extraction.ts";
+import {
+	cardDraftSchema,
+	extractedTagSchema,
+	omittedQrCodesSchema,
+	storedExtractionSchema,
+} from "./extraction.ts";
 import { quadSchema } from "./geometry.ts";
 import { isIsoDate } from "./ids.ts";
 import { lineViewSchema } from "./line.ts";
@@ -295,7 +300,7 @@ export const cardDetailSchema = cardSummarySchema.extend({
 	/** The working copy. Empty until something has been read or typed. */
 	draft: cardDraftSchema,
 	/** What the AI read, untouched by later edits. Null when nothing was read. */
-	extraction: cardExtractionSchema.nullable(),
+	extraction: storedExtractionSchema.nullable(),
 	relationship: relationshipSchema,
 	codes: z.array(cardCodeSchema),
 	/** Photos of the person taken or chosen with this card. */
@@ -373,6 +378,7 @@ const comparisonItemSchema = z.object({
 	identityIds: z.array(entityId).optional(),
 	differences: z.array(differenceSchema).optional(),
 	uncertain: cardDraftSchema.shape.uncertain.optional(),
+	omittedQrCodes: omittedQrCodesSchema,
 });
 export type ComparisonItem = z.infer<typeof comparisonItemSchema>;
 export const readingComparisonSchema = z.object({
