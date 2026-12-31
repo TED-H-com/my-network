@@ -39,10 +39,13 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { DraftEditor } from "./DraftEditor.tsx";
 import { Match } from "./Match.tsx";
 import { canPreview, editChanged, wallCardUrl, wallFilters, wallUrl } from "./model.ts";
 import { Pictures } from "./Pictures.tsx";
+import { PublicBackground } from "./PublicBackground.tsx";
+import { ReadingPanel } from "./ReadingPanel.tsx";
 import { ManualNote, QueryError, RelationshipFields, useInvalidate, useOnline } from "./shared.tsx";
 import { UploadBridge, UploadStatus } from "./Uploads.tsx";
 
@@ -571,12 +574,15 @@ function ReviewErrors({ review }: { review: ReviewState }) {
 					<ErrorState
 						compact
 						title={t("cards.saveFailed")}
+						actionError={operation.error}
 						description={errorText(t, operation.error)}
 					/>
 				)}
 			{conflict && (
 				<Card className="space-y-3">
-					<p role="alert">{t("cards.conflict")}</p>
+					<Alert as="p" actionError={operation.error}>
+						{t("cards.conflict")}
+					</Alert>
 					<Button
 						disabled={blocked}
 						onClick={async () => {
@@ -631,14 +637,12 @@ function DraftPanel({ review }: { review: ReviewState }) {
 	const t = useT();
 	const { card, busy, operation, draftReason } = review;
 	const { draft, data, setDraft, save } = review.edits;
+	const change = (value: CardDraft) => setDraft({ base: draft?.base ?? card, value });
 	return (
 		<fieldset className="min-w-0 grid gap-3" disabled={busy}>
 			<SectionHeader title={t("cards.editor")} count={data.uncertain.length} />
-			<DraftEditor
-				addToNote={review.edits.addToNote}
-				draft={data}
-				onChange={(value) => setDraft({ base: draft?.base ?? card, value })}
-			/>
+			<ReadingPanel card={card} draft={data} onChange={change} />
+			<DraftEditor addToNote={review.edits.addToNote} draft={data} onChange={change} />
 			<Button
 				fullWidth
 				disabled={!!draftReason}
@@ -830,6 +834,7 @@ function Review(props: ReviewProps) {
 				)}
 				{showDraft && <DraftPanel review={review} />}
 				<RelationshipPanel review={review} />
+				{card.status === "confirmed" && card.personId && <PublicBackground cardId={card.id} />}
 				{canEdit && !previewValid && (
 					<p role="alert" className="text-danger-700">
 						{t("cards.reviewErrors")}

@@ -24,8 +24,10 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { Contacts, FollowFields, Pair, RoleFields, useRowRemovalFocus } from "./Fields.tsx";
 import { changedFields, editorChecks, MAX_ROLES, newRole, snapshot, updateRole } from "./model.ts";
+import { NamePartsNotice } from "./NameParts.tsx";
 import { Loading, Problem, useChange, useOnline, usePerson } from "./shared.tsx";
 import { EditorTags } from "./Tags.tsx";
 
@@ -180,7 +182,7 @@ function SaveConflict({ editor }: { editor: PersonEditor }) {
 	if (selection) {
 		const { name: old, stored } = selection;
 		return (
-			<p role="alert" className="text-sm text-warning-700">
+			<Alert as="p" actionError={save.error} className="text-sm text-warning-700">
 				{stored
 					? t("people.tagUpdated", {
 							old,
@@ -188,7 +190,7 @@ function SaveConflict({ editor }: { editor: PersonEditor }) {
 							category: t(`tagCategories.${stored.category}`),
 						})
 					: t("people.tagGone", { old })}
-			</p>
+			</Alert>
 		);
 	}
 	if (!isSaveConflict(save.error)) return <Problem error={save.error} />;
@@ -197,16 +199,22 @@ function SaveConflict({ editor }: { editor: PersonEditor }) {
 		if (save.error.reason !== "client_key_reused" || typeof personId !== "string")
 			return <Problem error={save.error} />;
 		return (
-			<div role="alert" className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700">
+			<Alert
+				actionError={save.error}
+				className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700"
+			>
 				<p>{errorText(t, save.error)}</p>
 				<Link className="underline" href={`/people/${personId}`}>
 					{t("people.openSaved")}
 				</Link>
-			</div>
+			</Alert>
 		);
 	}
 	return (
-		<div role="alert" className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700">
+		<Alert
+			actionError={save.error}
+			className="space-y-2 rounded-xl bg-warning-50 p-3 text-sm text-warning-700"
+		>
 			<p>{errorText(t, save.error, { conflict: "people.conflict" })}</p>
 			{changed.length > 0 && (
 				<p>
@@ -226,7 +234,7 @@ function SaveConflict({ editor }: { editor: PersonEditor }) {
 						{t("people.merged")} {latest.name.local || latest.name.latin}
 					</Link>
 				))}
-		</div>
+		</Alert>
 	);
 }
 
@@ -271,6 +279,28 @@ function NameFields({ edit, change }: FieldProps) {
 				onCheckedChange={(isSelf) => change({ isSelf })}
 			/>
 			<Pair label={t("people.name")} value={edit.name} change={(name) => change({ name })} />
+			<fieldset className="min-w-0 space-y-2">
+				<legend className="text-sm font-medium">{t("people.nameParts")}</legend>
+				<div className="grid gap-3 md:grid-cols-2">
+					{(
+						[
+							["familyName", "local", "familyLocal"],
+							["givenName", "local", "givenLocal"],
+							["familyName", "latin", "familyLatin"],
+							["givenName", "latin", "givenLatin"],
+						] as const
+					).map(([field, script, label]) => (
+						<TextField
+							key={label}
+							label={t(`people.${label}`)}
+							maxLength={500}
+							value={edit[field][script]}
+							onValueChange={(value) => change({ [field]: { ...edit[field], [script]: value } })}
+						/>
+					))}
+				</div>
+				<NamePartsNotice person={edit} preview />
+			</fieldset>
 			<div className="grid gap-3 md:grid-cols-2">
 				<TextField
 					label={t("people.reading")}

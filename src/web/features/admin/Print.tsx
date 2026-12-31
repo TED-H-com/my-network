@@ -203,7 +203,7 @@ function Thumbnail({
 					<span className="block text-sm wrap-anywhere text-pretty">
 						{details}
 						{date && (
-							<span className="inline-block max-w-full text-[13px] text-ink-secondary">
+							<span className="inline-block max-w-full text-[0.8125rem] text-ink-secondary">
 								&nbsp;·&nbsp;<time dateTime={card.receivedDate ?? undefined}>{date}</time>
 							</span>
 						)}

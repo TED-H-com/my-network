@@ -273,7 +273,7 @@ function useSearchBar(query: PeopleQuery, question: string) {
 	const { ask, run, online, pending } = useQuestionSearch(query, question, state?.provider, go);
 
 	function apply(next: PeopleQuery) {
-		const url = peopleUrl({ ...next, cursor: undefined });
+		const url = peopleUrl({ ...next, cursor: undefined, from: undefined });
 		// Let the ordinary overlay restore its opener if the form will stay mounted.
 		if (url === window.location.pathname + window.location.search) show(false);
 		else focus.submission.current = open ? { url, filterSource: document.activeElement } : { url };

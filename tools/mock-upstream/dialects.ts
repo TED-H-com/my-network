@@ -1,4 +1,5 @@
 import type { IncomingHttpHeaders } from "node:http";
+import type { MockStep } from "./steps.ts";
 import {
 	asArray,
 	asRecord,
@@ -37,7 +38,7 @@ export interface ParsedCall {
 	/** The JSON Schema the answer must follow; null in JSON-object mode. */
 	schema: Record<string, unknown> | null;
 	schemaName: string | null;
-	structuredOutput: "json_schema" | "json_object";
+	structuredOutput: "json_schema" | "json_object" | "research";
 	images: InlineImage[];
 	/** False when a text part comes before an image part. */
 	imagesBeforeText: boolean;
@@ -50,6 +51,7 @@ export type ParseResult =
 	{ ok: true; call: ParsedCall } | { ok: false; message: string; param: string | null };
 
 export interface Answer {
+	research?: MockStep["research"];
 	kind: "ok" | "malformed" | "truncated" | "refusal" | "empty";
 	/** The answer text for "ok", "malformed" and "truncated"; empty otherwise. */
 	text: string;
@@ -243,6 +245,28 @@ function parseAnthropicCall(body: unknown, headers: IncomingHttpHeaders): ParseR
 		}
 	}
 
+	const tool = asRecord(asArray(root.tools)[0]);
+	if (
+		tool?.type === "web_search_20250305" &&
+		tool.name === "web_search" &&
+		tool.max_uses === 5 &&
+		root.output_config === undefined
+	) {
+		return {
+			ok: true,
+			call: {
+				model,
+				schema: null,
+				schemaName: null,
+				structuredOutput: "research",
+				images: tally.images,
+				imagesBeforeText: tally.imagesBeforeText,
+				promptLength: tally.promptLength,
+				systemLength: anthropicSystemLength(root.system),
+				maxOutputTokens: maxTokens,
+			},
+		};
+	}
 	const format = asRecord(asRecord(root.output_config)?.format);
 	const schema = asRecord(format?.schema);
 	if (format?.type !== "json_schema" || schema === null) {
@@ -280,6 +304,82 @@ function parseAnthropicCall(body: unknown, headers: IncomingHttpHeaders): ParseR
 	};
 }
 
+const resultUrl = "https://example.org/journal";
+const outsideUrl = "https://example.org/unlisted";
+const facts = [
+	"Edits the journal.",
+	"An uncited paragraph.",
+	"Unlisted source.",
+	"Founded the journal.",
+];
+const links = [resultUrl, null, outsideUrl, resultUrl];
+function searchBlocks() {
+	return [
+		{ type: "server_tool_use", id: "srv_mock", name: "web_search", input: { query: "journal" } },
+		{
+			type: "web_search_tool_result",
+			tool_use_id: "srv_mock",
+			content: [
+				{
+					type: "web_search_result",
+					url: resultUrl,
+					title: "Journal",
+					encrypted_content: "mock",
+					page_age: null,
+				},
+			],
+		},
+		...facts.map((text, i) => ({
+			type: "text",
+			text,
+			citations: links[i]
+				? [
+						{
+							type: "web_search_result_location",
+							url: links[i],
+							title: "Journal",
+							cited_text: text,
+							encrypted_index: "mock",
+						},
+					]
+				: [],
+		})),
+	];
+}
+function searchOutput() {
+	let text = "";
+	const annotations = [];
+	for (const [i, fact] of facts.entries()) {
+		text += (i ? "\n\n" : "") + fact;
+		const url = links[i];
+		if (!url) continue;
+		const start_index = text.length;
+		text += " [Journal]";
+		annotations.push({
+			type: "url_citation",
+			title: "Journal",
+			url,
+			start_index,
+			end_index: text.length,
+		});
+	}
+	return [
+		{
+			type: "web_search_call",
+			id: "ws_mock",
+			status: "completed",
+			action: { type: "search", sources: [{ type: "url", url: resultUrl }] },
+		},
+		{
+			type: "message",
+			id: "msg_mock",
+			role: "assistant",
+			status: "completed",
+			content: [{ type: "output_text", text, annotations }],
+		},
+	];
+}
+
 function anthropicMessage(call: ParsedCall, answer: Answer, serial: number): unknown {
 	const refused = answer.kind === "refusal";
 	const hasText = answer.kind !== "refusal" && answer.kind !== "empty";
@@ -288,8 +388,20 @@ function anthropicMessage(call: ParsedCall, answer: Answer, serial: number): unk
 		type: "message",
 		role: "assistant",
 		model: call.model,
-		content: hasText ? [{ type: "text", text: answer.text }] : [],
-		stop_reason: refused ? "refusal" : answer.kind === "truncated" ? "max_tokens" : "end_turn",
+		content:
+			call.structuredOutput === "research" && hasText
+				? (answer.research?.content ?? searchBlocks())
+				: hasText
+					? [{ type: "text", text: answer.text }]
+					: [],
+		stop_reason:
+			call.structuredOutput === "research" && answer.research?.pauseTurn
+				? "pause_turn"
+				: refused
+					? "refusal"
+					: answer.kind === "truncated"
+						? "max_tokens"
+						: "end_turn",
 		stop_sequence: null,
 		stop_details: refused ? { type: "refusal", category: null, explanation: null } : null,
 		usage: {
@@ -657,6 +769,26 @@ function parseResponsesCall(body: unknown): ParseResult {
 		}
 	}
 
+	if (
+		asRecord(asArray(root.tools)[0])?.type === "web_search" &&
+		asArray(root.include).includes("web_search_call.action.sources") &&
+		root.text === undefined
+	) {
+		return {
+			ok: true,
+			call: {
+				model,
+				schema: null,
+				schemaName: null,
+				structuredOutput: "research",
+				images: tally.images,
+				imagesBeforeText: tally.imagesBeforeText,
+				promptLength: tally.promptLength,
+				systemLength,
+				maxOutputTokens: positiveInteger(root.max_output_tokens),
+			},
+		};
+	}
 	const format = asRecord(asRecord(root.text)?.format);
 	if (format?.type !== "json_schema") {
 		return fail("Missing required parameter: 'text.format' of type 'json_schema'.", "text.format");
@@ -797,7 +929,10 @@ function responsesObject(call: ParsedCall, answer: Answer, serial: number): unkn
 		error: null,
 		incomplete_details: truncated ? { reason: "max_output_tokens" } : null,
 		model: call.model,
-		output,
+		output:
+			call.structuredOutput === "research" && answer.kind !== "empty" && answer.kind !== "refusal"
+				? (answer.research?.output ?? searchOutput())
+				: output,
 		usage: {
 			input_tokens: answer.inputTokens,
 			input_tokens_details: { cached_tokens: 0 },

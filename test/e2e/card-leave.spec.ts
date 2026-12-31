@@ -691,7 +691,7 @@ for (const lang of LANGUAGES) {
 			await page.goBack();
 			await nickname(page).fill(value);
 			await page.goForward();
-			await expect(question(page)).toBeVisible();
+			await expect(button(question(page), close)).toBeFocused();
 			await skip(page);
 			await expect(page).toHaveURL(`${path}#main-content`);
 			const before = await historySnapshot(page);

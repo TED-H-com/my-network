@@ -39,7 +39,7 @@ My Network is built around the opposite assumptions:
 | Problem | What My Network does |
 |---|---|
 | One company and title per contact | A person has many **roles** (up to 100). Each role has an organization, a department, current and past titles, its own phones, e-mails and addresses, and the cards it came from. |
-| Chinese or English, not both | Every name, organization, department, title and address has a **local-script** and a **Latin-script** field. The AI is told to copy each as printed and never to translate or romanize. |
+| Chinese or English, not both | Every name, organization, department, title and address has a **local-script** and a **Latin-script** field. The AI is told to copy each as printed and never to translate or romanize. Family and given names kept from imports or typed by you are used in exports only when they match the full name; an export that puts both scripts in one field still writes the whole name. |
 | Guessing OCR | The app asks the AI to flag uncertain fields and leave unreadable values blank. The server decodes QR codes locally and can use the data to fill gaps and check readings. [Card reading](#ai-card-reading) sends the decoded data with the pictures. |
 | Duplicates merged behind your back | Likely matches for a new card go to **Review**. You decide whether to merge. The app logs contact edits and merges. You can undo eligible merges. |
 | Cards scattered across apps | A photo of the person's **face** links every card and role to one person, and finds them again from a new photo. |
@@ -156,7 +156,9 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Up to 200 captures can wait in one browser across all tabs.
   The app tries to detect and crop the card, rotate it upright and correct the perspective automatically.
   It keeps the original alongside the crop. You can adjust all four corners. Use the arrow keys to move
-  a corner 1 pixel at a time or hold Shift for 10. After loading the signed-in app online, you can open
+  a corner 1 pixel at a time or hold Shift for 10. You can reset a side to the whole photo with no rotation
+  or undo its last outline change. Enhanced view adjusts contrast and sharpness without saving the result.
+  After loading the signed-in app online, you can open
   **Add card** for the first time offline. Photos and meeting details stay in this browser until the server confirms the upload.
 - **Optional inputs.** [Import a 名片快手 backup or send photos through LINE](#optional-inputs-名片快手-backups-and-line).
 - **Reading.** Each attempt sends the front and, if available, the back together to Gemini, Claude, OpenAI or an
@@ -166,7 +168,13 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
   Each role has a labelled tax ID (統一編號) field, and numbers that fail the tax authority’s published check are kept and marked for confirmation.
   Phone labels have quick choices, and you can add other printed text to the card’s note.
+  If the AI reading arrives after you edit the draft, you can select which empty fields to fill, including each script separately.
+  New contact details and roles are offered as separate entries, and saving the draft keeps your choices.
   Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
+  In **Cards**, turn on **Compare with a new reading**, choose 1–6 saved cards and select **Start comparison**.
+  You can also start a comparison through the API. Each card counts as one reading. Results stay at the comparison URL for 24 hours.
+  Review the saved and newly read values side by side. For each card, check the differences you want and choose **Apply selected**.
+  Until then, nothing changes. **Undo last apply** restores that card’s previous values while the page stays open, provided they have not changed again.
   In **Cards**, filter by status or queue waiting readings, including earlier failures if needed.
   Open a card from the list and use **Previous card** or **Next card** to follow the filtered list in order.
   While that list has another card, a card you confirm stays open so that you can continue with the next one;
@@ -180,6 +188,10 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   The app keeps no recent searches for cards.
 - **People and roles.** In **Contacts**, change the sort order, filter archived contacts or your own profile
   and select up to 5,000 people for export. You can also merge contacts manually, archive them or restore them.
+  Sort Contacts or Organizations by name and use **Jump to** to reach a group. The first character of the full name
+  as written determines the group, in order of stroke count, A–Z, then **Other**. No surname is inferred.
+  Stroke counts come from the Unicode Unihan database and may differ from Taiwan’s standard forms for a few characters.
+  In Contacts, **Recently added** puts the newest contacts first, even after you edit older ones.
   Enter a reading and nickname, choose a primary role and record current and former roles with dates.
   Each person can have 100 roles with up to 50 current and past titles each. Choose from 15 contact types
   and mark details as primary or retired. Each person and each role can hold 100 details independently.
@@ -222,6 +234,9 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   **Overview** shows reminders overdue or due today, those coming up
   in the next 14 days, recent contacts and drafts. Each list shows up to six items. **Contacted today** logs
   the contact and completes the reminder if its date and note still match.
+  On a contact’s page, you can draft a follow-up email from saved facts, then open it in your mail app or copy it.
+  My Network never sends email and remembers up to five signatures on the server.
+  AI wording is off by default, and each confirmed request sends only the current subject, message and letter language to your configured provider and counts as one AI call.
   In **Settings → Follow-up calendar**, copy the private ICS link when it appears. You can replace or disable it.
   Anyone with the link can see reminders for active contacts other than yourself from 30 days ago through
   365 days ahead, including names, follow-up notes and, with a public URL configured, contact links.
@@ -255,7 +270,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   After undo, questions about cards that stayed with the contact you kept stay with those cards.
   Permanent deletion removes the contact’s edit and merge entries. The change log records the deletion with
   the contact ID, the number of cards and whether you deleted those cards.
-  Deletion also clears the contact’s private data from shared merge history and **Review**, including answered questions, even after undo. The other contact’s merge entry keeps only IDs, the action and the time. You cannot recover a deleted contact by undoing a merge.
+  Deletion also clears the contact’s private data from shared merge history and **Review**, including answered questions, even after undo. The other contact’s history no longer includes the deleted ID. Deletion removes that person from import suggestions and tag suggestion jobs. Import reports keep row numbers and counts and show “Deleted later” instead of a link. You cannot recover a deleted contact by undoing a merge.
   Permanent deletion also removes scores from that contact’s faces in answered questions and merge history, even if another name was shown. Review keeps the answer and its date. A remaining contact appears with their own recorded score or drops off the list if they had none.
   Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. You can delete the contact’s cards and photos too. If you keep them, cards return to drafts without that contact’s questions and photos lose their contact link. Questions about other people and unassigned faces stay. If a question about other people links to the deleted contact only through a merge, Review removes just that link. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details. This includes temporary department or title edits made while the role was merged, even if you detached the card.
   If you undo a chain of merges and a role returns to its original contact, deleting an intermediate contact leaves the original department and titles in Review.
@@ -422,6 +437,9 @@ Before extracting any files, the web app and CLI check the combined size of all 
 The uncompressed total must stay within both limits, four times the restore upload limit
 (16 GiB by default) and 100 times the combined compressed size. A ZIP can have up to 2 million entries,
 a 144 MiB manifest, 64 MiB per record line and 256 MiB per image.
+Before streaming a ZIP, the web app and CLI check size and entry limits using recorded picture
+sizes and the largest possible manifest. Pictures stay uncompressed. Text is compressed only if
+the running ratio stays at or below 99 to 1. The web upload limit still applies on restore.
 
 The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
 temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.
@@ -772,7 +790,18 @@ Tag suggestions send one person’s organizations, departments, titles, addresse
 other printed card text. They omit other printed text from cards marked **Not read by AI**.
 AI suggests only industry, function, region and expertise tags. It also receives
 tags in those categories from your collection and the person’s record.
-Suggestions omit the name, phone, email and notes fields. Questions, tags and other text can still contain personal information.
+Tag suggestions omit the name, phone, email and notes fields. Questions, tags and other text can still contain personal information.
+**Suggest follow-up wording with AI** is off by default. When you confirm, the configured provider receives only the current subject, message and letter language. Each suggestion counts as one AI call toward your monthly limits.
+The signature stays local to the letter editor during this request. Check the preview for personal information already in the text, such as the recipient’s name.
+
+**Public background research** is off by default and needs separate permission. Turn it on under
+**Settings → AI card reading**, then open **Public background** on a confirmed card linked to a contact.
+When you request a search, Claude or OpenAI receives only the contact’s name and the organization and
+current titles from the card’s first role.
+This version does not offer research for Gemini or OpenAI-compatible servers. Each finding must have a source.
+Only findings you accept go into the contact’s note, with their links. Claude and OpenAI can charge for each
+web search on top of tokens; the app’s monthly limits count calls and tokens, not searches. Built against a
+local emulator and not exercised against the real services.
 
 **Usage and limits.** Under Settings → AI card reading, the owner can view 12 months of usage and limit monthly
 calls and total input plus output tokens. Both limits start unlimited. Leave a field blank to clear it or set it to zero
@@ -782,8 +811,9 @@ Changes from another device update untouched fields. If **Apply limits** finds a
 seen, nothing is saved. The form keeps your edits and shows the saved values beside the affected
 fields. Choose **Apply mine over these** to save your edits or **Use the saved values** to discard them.
 
-The app counts calls for card readings, AI searches, tag suggestions, key checks and evaluation cases,
-including pending and failed calls. The app may retry a request several times and still count it as one call.
+The app counts calls for card readings, AI searches, background research, tag suggestions, follow-up wording, key
+checks and evaluation cases, including pending and failed calls. The app may retry a request several times and
+still count it as one call.
 Model listings are recorded separately and use no quota. At either limit, the app blocks new calls that
 count toward quota. A direct request such as a key check returns HTTP 429 (`quota_exceeded`).
 If a background reading hits the limit, the upload has already succeeded and you can still edit the draft.
@@ -1073,6 +1103,9 @@ length, startup stops with an error.
 
 ## Accessibility
 
+In **Settings → Appearance**, each browser can use a light, dark or system theme and standard, large or extra large text relative to the browser’s default text size.
+If you turn on **Reopen where I left off**, this browser alone keeps the last screen, record ID, list filter, sort order and top item ID for 24 hours, without names, notes, search text or pictures, and clears them when you sign out or turn it off.
+
 The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and every pull request, in Chromium on a
 390 × 844 phone and a 1440 × 900 desktop, in Traditional Chinese and English (`test/e2e/a11y-*.spec.ts` and
 `test/e2e/a11y2-*.spec.ts`):
@@ -1183,6 +1216,8 @@ npm run bench                                      # set MYNETWORK_BENCH_PG_URL 
 npm run showcase -- --out shots                    # 19 selected views per language and width
 ```
 
+- Set `MYNETWORK_E2E_HOLD_FRAMES` to a positive integer (for example, `100`) to hold Playwright animation frames
+  until focus moves or that many milliseconds pass (unset or empty disables the switch).
 - Put the face models in `./models` before running the showcase.
 - For Postgres benchmarks, set `MYNETWORK_BENCH_PG_URL` to a database URL that allows creating and dropping schemas.
 - `MYNETWORK_TEST_PG_URL=postgres://…` runs the whole suite on Postgres in throwaway schemas;

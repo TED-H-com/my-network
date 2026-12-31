@@ -128,7 +128,7 @@ it("native import still recognizes an intermediate organization after a name fil
 	expect(report.failed).toEqual([]);
 	expect({
 		preview: preview.contacts[0]?.summary.roles[0]?.organizationMatch?.id,
-		target: org(await get(required(report.created[0]).personId)),
+		target: org(await get(required(report.created[0]?.personId))),
 		names: await active(),
 	}).toEqual({
 		preview: org(c),
@@ -156,7 +156,7 @@ it("native import never takes an active organization that shares only one script
 		actor,
 	);
 	expect(report.failed).toEqual([]);
-	const created = await get(required(report.created[0]).personId);
+	const created = await get(required(report.created[0]?.personId));
 	const names = await active();
 	expect({
 		preview: preview.contacts[0]?.summary.roles[0]?.organizationMatch?.id ?? null,
@@ -251,7 +251,7 @@ it("chains longer than fifty and ordinary edits", async () => {
 		{ fileSha256: p.fileSha256, decisions: [{ position: 1, action: "new" }] },
 		actor,
 	);
-	expect(org(await get(required(r.created[0]).personId))).toBe(last);
+	expect(org(await get(required(r.created[0]?.personId)))).toBe(last);
 });
 
 function countStatements() {
@@ -701,7 +701,7 @@ it("keeps ambiguous historical names and conflicting translations separate on na
 			{ fileSha256: preview.fileSha256, decisions: [{ position: 1, action: "new" }] },
 			actor,
 		);
-		const saved = await get(required(result.created[0]).personId);
+		const saved = await get(required(result.created[0]?.personId));
 		expect(saved.identities[0]?.organization?.name).toEqual({ local, latin: "Bravo" });
 		expect([org(c), org(d)]).not.toContain(org(saved));
 	}
@@ -727,7 +727,7 @@ it("sends only changed organization selections in file order", async () => {
 		{ fileSha256: preview.fileSha256, decisions: [decision] },
 		actor,
 	);
-	const saved = await get(required(report.created[0]).personId);
+	const saved = await get(required(report.created[0]?.personId));
 	expect(saved.identities.map((role) => role.organization?.id)).toEqual([
 		org(original),
 		org(other),

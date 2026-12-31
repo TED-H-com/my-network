@@ -72,7 +72,7 @@ export function LineLogin({ view }: { view: LineView }) {
 			) : (
 				<>
 					<p>{t("line.loginHelp")}</p>
-					<Failure error={pending.error} />
+					<Failure actionError={null} error={pending.error} />
 					{identity && (
 						<>
 							<p>

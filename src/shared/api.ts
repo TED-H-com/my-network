@@ -203,6 +203,8 @@ export const cardImageSchema = z.object({
 	height: z.number().int(),
 	quad: quadSchema.nullable(),
 	cropMethod: z.string(),
+	/** Present in card details when the latest change to this side is an adjustment. */
+	undoAdjustmentId: z.string().optional(),
 	rotation: z.number().int(),
 });
 export type CardImage = z.infer<typeof cardImageSchema>;
@@ -350,6 +352,35 @@ export const readDestinationSchema = z.strictObject({
 });
 export type ReadDestination = z.infer<typeof readDestinationSchema>;
 
+export const MAX_COMPARE_CARDS = 6;
+export const compareReadingsSchema = z.strictObject({
+	cardIds: z
+		.array(entityId)
+		.min(1)
+		.max(MAX_COMPARE_CARDS)
+		.refine((ids) => new Set(ids).size === ids.length, "Choose distinct cards"),
+});
+export const comparisonQueuedSchema = z.object({ comparisonId: entityId });
+const differenceSchema = z.object({ path: z.string(), saved: z.string(), read: z.string() });
+export type ReadingDifference = z.infer<typeof differenceSchema>;
+const comparisonItemSchema = z.object({
+	cardId: entityId,
+	status: z.enum(["queued", "running", "done", "failed", "stale"]),
+	reason: z.string().optional(),
+	base: cardDraftSchema.optional(),
+	personId: entityId.optional(),
+	baseUpdatedAt: z.string().optional(),
+	identityIds: z.array(entityId).optional(),
+	differences: z.array(differenceSchema).optional(),
+	uncertain: cardDraftSchema.shape.uncertain.optional(),
+});
+export type ComparisonItem = z.infer<typeof comparisonItemSchema>;
+export const readingComparisonSchema = z.object({
+	createdAt: z.string(),
+	items: z.array(comparisonItemSchema).min(1).max(MAX_COMPARE_CARDS),
+});
+export type ReadingComparison = z.infer<typeof readingComparisonSchema>;
+
 export const cardReprocessSchema = z.object({
 	/** True lets the new reading replace a draft the owner has already edited. */
 	replaceDraft: z.boolean().default(false),
@@ -395,7 +426,36 @@ const keywordGroups = z.preprocess(
 );
 const dateParam = z.string().refine(isIsoDate, "must be a date written as YYYY-MM-DD").optional();
 
-export const PEOPLE_SORTS = ["name", "recent", "last_contacted", "followup"] as const;
+const nameGroupSchema = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("strokes"), count: z.number().int().positive() }),
+	z.object({ kind: z.literal("letter"), letter: z.string().regex(/^[A-Z]$/) }),
+	z.object({ kind: z.literal("other") }),
+]);
+export type NameGroup = z.infer<typeof nameGroupSchema>;
+
+export function nameGroupKey(group: NameGroup): string {
+	switch (group.kind) {
+		case "strokes":
+			return `s${group.count}`;
+		case "letter":
+			return group.letter;
+		case "other":
+			return "other";
+	}
+}
+
+const groupKeySchema = z.string().regex(/^(?:s[1-9]\d?|[A-Z]|other)$/);
+const groupsSchema = z
+	.array(
+		z.object({
+			key: groupKeySchema,
+			group: nameGroupSchema,
+			count: z.number().int().positive(),
+		}),
+	)
+	.optional();
+
+export const PEOPLE_SORTS = ["name", "recent", "added", "last_contacted", "followup"] as const;
 
 export const peopleQuerySchema = z.object({
 	/** Keywords. Every word must appear somewhere in what is stored about the person. */
@@ -426,6 +486,7 @@ export const peopleQuerySchema = z.object({
 	notContactedSince: dateParam,
 	sort: z.enum(PEOPLE_SORTS).default("name"),
 	limit: z.coerce.number().int().min(1).max(200).default(50),
+	from: groupKeySchema.optional(),
 	cursor: z
 		.string()
 		.regex(/^\d{1,9}$/)
@@ -471,12 +532,14 @@ export function peopleQueryParams(query: Partial<PeopleQuery>): URLSearchParams 
 	set("notContactedSince", query.notContactedSince);
 	set("sort", query.sort, "name");
 	set("limit", query.limit === undefined ? undefined : String(query.limit), "50");
+	set("from", query.from);
 	set("cursor", query.cursor);
 	return params;
 }
 
 export const personListSchema = z.object({
-	items: z.array(personSummarySchema),
+	groups: groupsSchema,
+	items: z.array(personSummarySchema.extend({ group: nameGroupSchema.optional() })),
 	nextCursor: z.string().nullable(),
 	/** How many people match in all, not only on this page. */
 	total: z.number().int(),
@@ -508,6 +571,7 @@ export const organizationsQuerySchema = z.object({
 	kind: z.enum(ORG_KINDS).optional(),
 	sort: z.enum(["people", "name", "recent"]).default("people"),
 	limit: z.coerce.number().int().min(1).max(200).default(50),
+	from: groupKeySchema.optional(),
 	cursor: z
 		.string()
 		.regex(/^\d{1,9}$/)
@@ -516,7 +580,8 @@ export const organizationsQuerySchema = z.object({
 export type OrganizationsQuery = z.infer<typeof organizationsQuerySchema>;
 
 export const organizationListSchema = z.object({
-	items: z.array(organizationSummarySchema),
+	groups: groupsSchema,
+	items: z.array(organizationSummarySchema.extend({ group: nameGroupSchema.optional() })),
 	nextCursor: z.string().nullable(),
 	total: z.number().int(),
 });
@@ -1138,9 +1203,46 @@ export const releaseCheckSchema = z.discriminatedUnion("result", [
 ]);
 export type ReleaseCheck = z.infer<typeof releaseCheckSchema>;
 
+export const SIGNATURE_LIMIT = 1000;
+export const SIGNATURE_COUNT = 5;
+const signatureText = z
+	.string()
+	.trim()
+	.min(1)
+	.refine((text) => text.length <= SIGNATURE_LIMIT);
+export const signatureInputSchema = z.strictObject({ text: signatureText });
+export const followupSignaturesSchema = z.object({
+	signatures: z.array(signatureText).max(SIGNATURE_COUNT).default([]),
+});
+
+export const followupWordingSchema = z.strictObject({ enabled: z.boolean() });
+export const followupWordingPutSchema = followupWordingSchema.extend({
+	base: followupWordingSchema.nullable(),
+});
+
+const letterText = z.string().refine((text) => !text.includes("\0"));
+export const wordingSchema = z.strictObject({
+	subject: letterText.refine((text) => text.length <= 200),
+	message: letterText
+		.refine((text) => text.length <= 4000)
+		.refine((text) => text.trim().length > 0),
+});
+export const wordingRequestSchema = z.strictObject({
+	language: z.enum(UI_LANGUAGES),
+	subject: z.string().trim().pipe(wordingSchema.shape.subject),
+	message: z.string().trim().pipe(wordingSchema.shape.message),
+});
+export type WordingRequest = z.infer<typeof wordingRequestSchema>;
+
+// Bind the browser's confirmation to the exact destination, even across a settings change.
+export function wordingDestination({ provider, baseUrl }: ReadDestination) {
+	return encodeURIComponent(JSON.stringify([provider, baseUrl]));
+}
+
 export const settingsSchema = z.object({
 	version: z.string(),
 	timeZone: z.string(),
+	followupWording: followupWordingSchema,
 	line: lineViewSchema,
 	preferences: preferencesSchema,
 	ai: aiSettingsViewSchema,
@@ -1179,7 +1281,7 @@ const outputFlag = z.enum(["0", "1"]);
 const exportScript = z.enum(["local", "latin"]).optional();
 
 /** Selection covers the whole list, regardless of the current page. */
-export const exportQuerySchema = peopleQuerySchema.extend({
+export const exportQuerySchema = peopleQuerySchema.omit({ from: true }).extend({
 	ids: outputIds(5000).optional(),
 });
 export type ExportQuery = z.infer<typeof exportQuerySchema>;
@@ -1403,7 +1505,17 @@ export const importPreviewSchema = z.object({
 });
 export type ImportPreview = z.infer<typeof importPreviewSchema>;
 
-const importedPerson = z.object({ position: importPosition, personId: z.string() });
+// Deletion is an outcome only. A submitted merge still needs an actual ID.
+export const deletedImportPerson = { personId: null, reason: "deleted" } as const;
+const deletedPersonSchema = z.object({ personId: z.null(), reason: z.literal("deleted") });
+const importedPerson = z.union([
+	z.object({ position: importPosition, personId: z.string() }),
+	deletedPersonSchema.extend({ position: importPosition }),
+]);
+export type ImportedPerson = z.infer<typeof importedPerson>;
+export const IMPORT_LINK_LIMIT = 500;
+export const importLinksSchema = z.array(importedPerson).max(IMPORT_LINK_LIMIT);
+
 export const googleImportPreviewSchema = importPreviewSchema
 	.pick({ contacts: true })
 	.extend({ previewId: z.string() });
@@ -1413,6 +1525,19 @@ export const googleImportApplySchema = z.strictObject({
 	decisions: importDecisions,
 });
 export type GoogleImportApply = z.infer<typeof googleImportApplySchema>;
+export const storedGoogleApplySchema = googleImportApplySchema.extend({
+	decisions: z.array(
+		z.union([
+			importDecisionSchema,
+			deletedPersonSchema.extend({
+				position: importPosition,
+				action: z.literal("merge"),
+				organizationIds,
+			}),
+		]),
+	),
+});
+export type StoredGoogleApply = z.infer<typeof storedGoogleApplySchema>;
 
 export const importReportSchema = z.object({
 	notices: z

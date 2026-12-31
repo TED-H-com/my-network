@@ -11,12 +11,7 @@ import {
 	roleOf,
 	roleText,
 } from "../print/digital-card.ts";
-import {
-	renderScanSheet,
-	type SheetCard,
-	type SheetOptions,
-	sheetCapacity,
-} from "../print/sheet.ts";
+import type { SheetCard, SheetOptions } from "../print/sheet.ts";
 import { exportLabelsFor, portraitJpeg } from "./exports.ts";
 import { getSelf, readPersonSnapshot } from "./people.ts";
 import { readSetting } from "./settings.ts";
@@ -52,6 +47,7 @@ export async function scanSheet(ctx: AppContext, query: ScanSheetQuery) {
 			copies: query.copies,
 		});
 	}
+	const { renderScanSheet } = await import("../print/sheet.ts");
 	return renderScanSheet(cards, {
 		paper: query.paper,
 		card: CARD_SIZES_MM[query.size],
@@ -95,6 +91,7 @@ export async function identityCardSheet(
 	query: CardSheetQuery,
 ) {
 	const { svg, qr } = await renderIdentityCard(ctx, id, identityId, query);
+	const { renderScanSheet, sheetCapacity } = await import("../print/sheet.ts");
 	const front = await cardSvgToPng(svg, 600);
 	const options: SheetOptions = {
 		paper: query.paper,

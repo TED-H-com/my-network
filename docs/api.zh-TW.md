@@ -29,6 +29,9 @@
 - 通過格式驗證後，若聯絡人的 `tagIds`、`organizationId` 或名片的 `personId` 無效，會回傳空白頁面。匯出會略過格式錯誤的 ID，列印掃描名片時，ID 格式錯誤或找不到名片則回傳 404。
 - 合併或復原身分時身分 ID 已失效、非空白的 `mergeId` 無效（`stale_merge`）、`base.introducerPersonId` 無效或要移除的人臉已不在未比對清單中，都會回傳 409。新填的介紹人 ID 格式錯誤則回傳 400。
 - 聯絡人、組織、名片及待確認清單可帶 `limit?`（1–200，預設 50）和 `cursor?`。下一頁傳入 `nextCursor`，直到回傳 null。聯絡人與組織用 1–9 位十進位數字表示偏移量，名片與待確認清單用 UUIDv7。
+- `GET /api/people` 和 `GET /api/organizations` 使用 `sort=name` 時，每筆資料都有 `group`。以偏好文字的完整姓名或名稱的第一個字分組，缺少該文字時改用另一種。先依筆畫數由少到多排列，例如 `{"kind":"strokes","count":4}`，再依字母 A 到 Z 排列，例如 `{"kind":"letter","letter":"A"}`，最後是 `{"kind":"other"}`。組內依偏好文字的排序規則排列，同序時依 ID 排列。
+- 依姓名或名稱排序時，每頁的 `groups` 都按上述順序列出篩選後全部符合的組別。例如 `{"key":"s4","group":{"kind":"strokes","count":4},"count":12}` 表示四畫這組有 12 筆。組別鍵為 `s` 加筆畫數、大寫字母或 `other`。其他排序不回傳這兩個欄位。
+- 傳入 `from=s4`（或其他回傳的鍵）可從該組第一筆開始。下一頁把 `nextCursor` 的偏移量傳給 `cursor`，若再次傳入 `from`，以 `cursor` 為準。鍵格式錯誤、篩選結果沒有該組或在其他排序使用 `from`，都會回傳 400 `bad_request`。
 
 **回應**
 
@@ -47,7 +50,7 @@
 - 413 可能附上 `details.maxBytes`。公開的 POST 上限為 16 KiB，已啟用的 LINE Webhook 則為 128 KiB。一般請求（含 MCP）的本文上限由 `MYNETWORK_MAX_UPLOAD_MB` 設定（預設 25 MiB）。MCP 另有傳輸層限制。備份上傳和名片快手預覽各有獨立的上限。
 - 415 表示不支援該媒體類型。名片影像、照片及匯入檔案請用 `multipart/form-data` 上傳。
 - 429 `rate_limited` 和 503 `busy` 的 `details.retryAfterSeconds` 為數字時會附上 `Retry-After`。收到 `quota_exceeded` 時請勿依賴此標頭。
-- 中止 AI 搜尋、單一聯絡人的標籤建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
+- 中止 AI 搜尋、單一聯絡人的標籤建議、追蹤信用字建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
 
 Google 聯絡人操作可能回傳 503 `busy`，此時若 `details.reason` 為 `google_busy`，請等目前的作業完成後再試。若傳送因忙碌而用完重試次數，Google 狀態會包含 `last.reason` 和 `last.message`。
 Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩邊都可能列出未變更的值，方便辨認項目。回答時請直接使用問題中的 `etag` 和 `hash`。
@@ -106,6 +109,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 識別碼和雜湊值隨紀錄保留至刪除為止，備份還原後仍有效。省略識別碼時，每次請求都會新增一位聯絡人。
 詳見[請求格式](../src/shared/edit.ts)。
 
+聯絡人詳情與編輯資料包含雙語欄位 `familyName`（姓）與 `givenName`（名），輸入時可省略，預設為空字串，僅在單一文字版本的姓與名去除首尾空白後皆非空白，且經 NFKC 正規化與合併連續空白後符合 `name` 時才用於匯出（原文為「姓名」或「姓 名」，拉丁字母為「名 姓」、「姓 名」或「姓, 名」）。
+
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/people` | read | 搜尋、篩選、排序及分頁列出聯絡人。 |
@@ -124,13 +129,14 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | POST | `/api/people/duplicates/scan` | write | 在背景掃描可能重複的聯絡人。 |
 | GET | `/api/people/duplicates/scan` | read | 查詢最近一次掃描，或用查詢參數 `id` 指定掃描作業。 |
 | POST | `/api/people/duplicates/scan/:id/cancel` | write | 取消重複聯絡人掃描。 |
+| POST | `/api/followup/wording` | owner | 請已設定的 AI 供應商建議追蹤信用字。 |
 | POST | `/api/people/:id/tag-suggestions` | write | 請 AI 為一位聯絡人建議標籤，供擁有者確認。 |
 
 **請求**
 
 - `GET /api/people` 的篩選條件皆可省略。可用 `q`（最多 200 個字元，取前 12 個不重複的詞）、`organizationId`、以逗號分隔的 `tagIds`（須全部符合，最多 50 個）或 `orgKinds`（最多 8 種[類型](../src/shared/vocab.ts)）。
 - `any` 須符合每一組關鍵字，以逗號分隔各組（最多 8 組）。組內任一詞符合即可，請用垂直線（`%7C`）分隔，每組最多 8 個詞，每詞最多 80 個字元。
-- `status`（active、archived）、`self`（exclude、include、only）、`followup`（any、due、scheduled）、`face`（any、with、without）及 `sort`（name、recent、last_contacted、followup）都預設為第一項。
+- `status`（active、archived）、`self`（exclude、include、only）、`followup`（any、due、scheduled）、`face`（any、with、without）及 `sort`（name、recent、added、last_contacted、followup）都預設為第一項。`added` 依建立時間由新到舊排列，同時建立時依姓名、ID 排列。`recent` 使用最後更新時間。
 - 日期格式為 `YYYY-MM-DD`。已確認名片的收件日期（`receivedFrom` 到 `receivedTo`）和最後聯絡日期（`contactedFrom` 到 `contactedTo`）都包含起訖日。`notContactedSince` 會找出沒有聯絡日期或最後聯絡日期早於指定日期的聯絡人。
 - 只有擁有者的 `GET /api/people/:id` 回應可能含 `introducerCounts` 和 `googleStoppedResourceName`。`GET /api/self` 的 `person` 是使用中的個人檔案，沒有時回傳 `{"person":null}`。
 - POST（201）和 PUT 都傳 `{edit, baseUpdatedAt}`，只有 POST 會使用 `clientKey?`。兩者都回傳聯絡人詳情。PUT 須送出[完整編輯內容](../src/shared/edit.ts)，未列出的資料列會被移除。
@@ -150,6 +156,9 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 合併與復原身分時，除上述欄位外還須傳聯絡人的 `baseUpdatedAt`，不可留白。多傳欄位回傳 400，時間戳記過期回傳 409。
 - 回應除 ID 外還有 `updatedAt`、`organizationsDiffer` 和 `organizationMerge`。合併後超過編輯上限時回傳 400（`person_merge_limit` 或 `role_limit`）。
 - 啟動或加入重複聯絡人掃描（202）或依 ID 取消都不需本文。GET 可帶 `id?`，省略時回傳最近一次掃描結果或 `null`。
+- POST `/api/followup/wording` 只接受 JSON `{language, subject, message}`。語言為 `zh-TW` 或 `en`。去除頭尾空白後，主旨限 0–200 個 UTF-16 碼元，內容限 1–4,000 個，兩者都不可含 NUL。格式錯誤回傳 400 `bad_request`。跨網站請求與 API 權杖都會遭拒（403）。
+- 伺服器依序檢查開關（未開啟回傳 409 `not_configured`，`details.reason` 為 `wording_off`）、供應商（未設定回傳 409 `not_configured`，`details.feature` 為 `followup_wording`）及每月額度（用完回傳 429 `quota_exceeded`）。瀏覽器以選填的 `X-AI-Destination` 標頭指定確認過的目的地，值為 `encodeURIComponent(JSON.stringify([provider, baseUrl]))`。若不符，會在預留額度前回傳 409 `conflict`，原因為 `destination_changed`。
+- 只會將去除頭尾空白的文字和信件語言送給供應商，不查詢聯絡人、不附上署名或圖片，也不使用搜尋工具。用途為 `letter`，45 秒內最多重試一次，合計一次呼叫，只儲存用量紀錄。成功時只回傳 `{subject, message}`。若回覆不是有效的 JSON、缺少或多出欄位、型別錯誤、內容空白、含 NUL 或任一欄超長，回傳 502 `upstream_failed`，原因為 `malformed`。供應商的其他錯誤會回傳 502 `upstream_failed`、429 `rate_limited` 或 504 `upstream_timeout`。
 - `tag-suggestions` 不需本文，回傳 `personId`、可為 `null` 的 `reviewItemId` 和 `tags`。已封存的聯絡人會回傳 409。標籤建議需設定 AI 供應商，否則回傳 409 `not_configured`。
 
 ## 名片
@@ -166,10 +175,17 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | PUT | `/api/cards/:id/sides/:side` | owner | 透過 multipart 表單的 `image` 欄位新增或更換正面或背面影像。 |
 | DELETE | `/api/cards/:id/sides/back` | owner | 移除名片背面影像。 |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | 調整名片單面的裁切範圍與旋轉角度。 |
+| POST | `/api/cards/:id/sides/:side/undo-adjust` | owner | 復原名片單面上一次的外框調整。 |
+| GET | `/api/cards/:id/sides/:side/enhanced` | read | 取得目前裁切圖經色階正規化及輕微銳化的影像。 |
 | POST | `/api/cards/:id/reprocess` | write | 要求辨識名片。首次辨識已提供欄位資料的名片，或設定 `replaceDraft: true`，都需要擁有者的工作階段。 |
+| POST | `/api/cards/readings/compare` | owner | 排入 1 至 6 張已儲存的名片，重新辨識以供比對。 |
+| GET | `/api/cards/readings/compare/:comparisonId` | read | 依請求順序取得暫存差異及編輯版本。 |
 | POST | `/api/cards/read-waiting` | write | 將略過辨識的名片排入佇列，也可重試辨識失敗的名片。 |
 | GET | `/api/cards/:id/candidates` | read | 列出可能的名片持有人與各項比對依據。 |
 | POST | `/api/cards/:id/preview` | read | 預覽確認名片後聯絡人資料的變化。 |
+| POST | `/api/cards/:id/research` | owner | 將已確認名片的公開背景資料查詢排入佇列（202）。 |
+| GET | `/api/cards/:id/research` | read | 列出已儲存的版本，最新的在前。 |
+| POST | `/api/cards/:id/research/:researchId/accept` | owner | 將選取的資料與來源網址加到聯絡人備註。 |
 | POST | `/api/cards/:id/confirm` | write | 確認名片並連結到新增或現有的聯絡人。 |
 | POST | `/api/cards/:id/detach` | write | 將名片改回草稿。`removeAdded` 也可能移除僅由此名片建立的聯絡人。 |
 | POST | `/api/cards/:id/archive` | write | 封存名片。 |
@@ -185,7 +201,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 選填的 `frontCropped` 和 `backCropped` 檔案須搭配 `draft` 與對應面的原圖。系統會正規化檔案、移除中繼資料，並用這些照片製作縮圖、讀取 QR 碼與偵測人臉。編輯輪廓時會顯示提供的四個角，未提供則顯示整張原圖。調整輪廓、旋轉或更換該面時會從原圖重新裁切。
 - JSON 格式錯誤、欄位不明或重複、草稿或座標無效、缺少必要的搭配欄位，都會回傳 400 `bad_request` 並指出欄位名稱。提供背面輪廓時須附上 `back`。
 - 附上草稿時，新名片尚未連結聯絡人，狀態為 `status: "draft"`、`hasImportDraft: true`、`draftSource: "import"`、`extractionStatus: "not_requested"`。系統會在本機處理照片並保留提供的欄位資料，處理完成後為 `ready`。可對照條碼內容與草稿。修改草稿後來源改為 `owner`，重設時若省略 `to`，就會還原為匯入時提供的欄位資料。
-- 擁有者登入並對這張名片呼叫 `reprocess` 前，系統不會將這張名片的任何資料傳給 AI 服務，修改照片和 `read-waiting` 都不會觸發 AI 辨識。首次要求辨識時使用權杖會收到 403。首次辨識即使設定 `replaceDraft: true` 也會保留草稿。之後修改照片可能會再次觸發辨識。
+- 擁有者登入並對這張名片呼叫 `reprocess` 前，系統不會將這張名片送給 AI 辨識，修改照片和 `read-waiting` 都不會觸發 AI 辨識。首次要求辨識時使用權杖會收到 403。首次辨識即使設定 `replaceDraft: true` 也會保留草稿。之後修改照片可能會再次觸發辨識。
 - 可用 `DELETE /api/cards/:id/draft?to=reading` 將草稿換成最近一次完成的 AI 辨識結果（`draftSource: "ai"`），也可用 PUT 個別修改欄位。即使另一次辨識正在等待或執行中，仍可套用已完成的結果。若沒有已儲存的辨識結果，即使有 QR 碼資料也會回傳 409 `conflict`，`error.details.reason` 為 `no_reading`，不會更動任何資料。`to` 為空值、重複出現或值不符時回傳 400 `bad_request`。
 - 省略 `to` 時，DELETE 會還原為匯入時提供的欄位資料。若未提供，依序採用辨識結果、QR 碼資料或空白草稿。兩種操作都限擁有者登入後對草稿狀態的名片使用，會取消先前允許待完成的辨識取代草稿的授權，並回傳名片詳情。兩者都不會傳送資料給 AI 服務，也不會產生費用。
 - 用相同識別碼重送時，伺服器不比對影像，直接回傳原名片摘要（200）。名片已刪除時回傳 409，原因為 `capture_deleted`。
@@ -198,20 +214,39 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 兩種 PUT 都可將原草稿或原關係資料放入 `base`。省略會略過比對，填 `null` 會回傳 400。內容相同就不變更，內容不同且原值過期則回傳 409。成功時都回傳名片詳情。
 - `:side` 可用 `front` 或 `back`。PUT 用 multipart 傳非空的 `image`。已封存名片須先還原才能修改影像。刪除背面前，請先解除背面已確認的人臉連結，以免收到 409。
 - `adjust` 傳順時針角度 `rotation`（0、90、180 或 270 度）及 `quad`（填 null 保留原輪廓）。
+- 重設時，傳入原圖從 (0,0) 到 (width,height) 的四個角，旋轉角度填 0。這算一次手動調整。
+- 該面最近一次影像變更若為可復原的 `adjust_picture`，名片詳情會提供 `images[].undoAdjustmentId`。`undo-adjust` 不需本文，可加上 `?change=<undoAdjustmentId>`，避免復原到較新的調整。系統會還原原有的外框（含 null）、角度及裁切方式，排入處理佇列並回傳名片詳情。紀錄為 `undo_adjust_picture`，再次調整後才能再復原。
+- 沒有可復原的調整（含舊版未記錄檔案識別碼的匯入裁切圖）會回傳 404 `not_found`。變更識別碼不符，或目前外框、角度、裁切方式與紀錄結果不同，回傳 409 `conflict`，`error.details.reason` 為 `picture_changed`。修改已封存的名片也會回傳 409。
+- `enhanced` 回傳 JPEG，標頭為 `Cache-Control: private, no-store`，不儲存結果。即使帶入 `crop` 查詢參數來更新畫面，仍使用目前儲存的裁切圖。沒有裁切圖回傳 404，瀏覽器從同站不同來源或跨站請求時回傳 403。
 - 要變更 `quad`，請以儲存影像的像素座標傳四個 `{x,y}` 點。伺服器從左上角順時針排序，輪廓須為凸四邊形且面積至少 400 平方像素。
 - 只有草稿狀態的名片可編輯或重設草稿、重新處理或確認，否則回傳 409。一般拍攝的名片呼叫 `reprocess` 時傳 `{}` 或 `{replaceDraft?}`（預設 `false`，僅擁有者可填 `true`），回傳名片詳情。
 - 確認辨識後，名片只會傳送到對話框列出的目的地。建立時已提供欄位資料的名片，每次呼叫 `POST /api/cards/:id/reprocess` 都要附上畫面中 AI 設定的 `destination: {provider, baseUrl}`。使用預設網址時填 `null`。自訂 HTTP(S) 網址最多 2,048 個字元，不可含帳密、查詢參數或片段。請勿附上金鑰或模型。缺少目的地或目的地已變更時回傳 409 `conflict`，`error.details.reason` 為 `destination_changed`。請核對更新後的設定再確認。若傳送前發現目的地已變更，名片會回到 `not_requested`，自動重新辨識時也一樣。
 - 設定 `replaceDraft: true` 時，另以 `base` 傳送你看到的完整草稿。省略或版本過期時回傳 409 `draft_changed`，請重新載入名片再決定。首次辨識會保留欄位資料。之後僅在版本仍相同時，辨識結果才能取代你編輯過的草稿。等候辨識時儲存或重設的草稿都會保留。若名片已先封存，重設會回傳 409。
 - 建立、儲存或確認草稿時，以緊湊格式的 UTF-8 JSON 計算，整份上限為 4 MiB（4,194,304 位元組）。文字長度以 UTF-16 碼元計算。姓名、組織、部門、職稱每種文字各限 500，讀音、暱稱各 200，聯絡方式的標示 100，每種文字的值各 2,000，分機 20。最多 100 個身分，每個身分可有 50 個職稱、100 筆聯絡方式。共用聯絡方式最多 100 筆，標籤最多 200 個、不可空白且各限 60，其他印刷文字（`otherText`）最多 100 筆、各限 4,000，待確認欄位（`uncertain`）最多 100 筆、路徑限 200、原因限 4,000。連結的身分與組織識別碼使用 UUIDv7 或 `null`。超過上限會回傳 400 `bad_request` 並指出欄位。仍可開啟舊草稿，縮短內容時可用原稿作為 `base`。
 - 隨草稿提供的 `relationship` 若含未知欄位，回傳 400 並指出該部分與欄位名稱。改用其他影像後，已確認的人臉會保留原縮圖，只有相同模型的人臉特徵達到高度相符門檻時，才會更新為新影像中的人臉。
+- POST `readings/compare` 只接受 `{cardIds}`，包含 1 至 6 個不重複的 UUIDv7 識別碼。回傳 202 `{comparisonId}`。兩條路徑都拒絕瀏覽器跨站或同站不同來源的請求（403）。只有擁有者的工作階段能開始比對。GET 和名片詳情一樣接受讀取或寫入權杖。未登入回傳 401，權限不足回傳 403。
+- 排入佇列前會檢查整批。輸入格式錯誤或缺正面影像回傳 400 `bad_request`，找不到名片或正面影像檔回傳 404 `not_found`。名片已封存、檢查時正面影像已換掉或尚未同意 AI 辨識回傳 409 `conflict`（未同意時原因為 `not_requested`）。匯入的名片必須已同意傳給目前的服務和網址，否則回傳 409 `conflict`，原因為 `destination_changed`。未選服務回傳 409 `not_configured`，原因為 `no_provider`。設定不完整時，`missing` 會指出缺少的金鑰、模型或端點。目的地格式錯誤回傳 400。
+- 每月剩餘額度必須足夠整批使用（429 `quota_exceeded`，`which` 為 `calls` 或 `tokens`）。收到回答後才知道實際用量，事前會檢查每張是否至少還有一個詞元的額度。每次傳送前會再檢查額度、服務和網址。每張計為一次 `card_read`，傳送的影像和已解碼資料與一般辨識相同。
+- GET 回傳 200 `{createdAt,items}`，依請求順序排列。每筆含 `cardId` 和 `status`（`queued`、`running`、`done`、`failed` 或 `stale`）。失敗時附上簡短的 `reason`，例如 `auth`、`upstream_timeout`、`quota_exceeded` 或 `destination_changed`。收到 `card` 事件後可重新取得結果。名片已刪除、改連其他人、重新確認、封存、修改影像或撤回同意時，只回傳識別碼和 `stale`。刪除名片或聯絡人時會移除辨識結果，即使保留名片也一樣。比對結果自送出起 24 小時後到期，不列入原生備份。找不到或已到期回傳 404 `not_found`。
+- 完成的項目包含 `uncertain` 和逐欄列出的 `differences`。每筆差異為 `{path,saved,read}`，缺值以空字串表示。路徑沿用草稿結構，例如 `person.name.local`、`identities[0].titles[1].latin`、`sharedContacts[0].value`。聯絡方式先依種類及正規化後的值配對，再比對同種類的其餘項目。新增項目排在原有項目之後。地址的兩種文字與分機分開比對。
+- 仍有效的項目會提供目前的草稿作為 PUT 草稿的 `base`，或提供 PUT 聯絡人所需的 `personId`、`baseUpdatedAt` 以及依序列出的關聯身分 `identityIds`。已確認的名片以目前的聯絡人、關聯身分、現任職稱和使用中的聯絡方式為準。請透過原有編輯路徑套用選擇。比對本身不會變更已儲存的資料或影像。
 - `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。
 - [預覽](../src/shared/confirm.ts)傳 `{draft, personId, isSelf, autoLink}`。將 `autoLink` 設為 `true` 可依組織比對身分。請檢查預計套用的 `edit`、`changes` 和 `questions`。
 - `confirm` 傳預覽回傳的 `draft`、`personId` 和 `baseUpdatedAt`，另加 `isSelf`、`relationship` 和 `faceIds`（限這張名片相關照片中的人臉，最多 50 個）。
 - 若加入新標籤後會超過 200 個不同的標籤，`preview` 和 `confirm` 都會回傳 409 `conflict`，`error.details` 包含 `reason: "tag_limit"`、`limit: 200` 和 `atLimit: 1`，名片仍未確認。草稿沒有加入新標籤時，即使原有標籤已超過上限，仍可預覽和確認，並保留所有標籤。
 - 新增聯絡人時，`personId` 與 `baseUpdatedAt` 填 null。既有聯絡人的時間戳記不可為 null（填 null 回傳 400，過期回傳 409）。
 - 確認後回傳 `cardId`、`personId`、`created`、`identityIds` 和 `reviewItemIds`。再次確認會收到 409，內含 `details.personId`。
-- `detach` 傳 `{removeAdded}`（布林值），回傳 `personId` 和 `personRemoved`。只有已確認的名片可解除連結，否則回傳 409。
+- `detach` 傳 `{removeAdded}`（布林值），回傳 `personId` 和 `personRemoved`。只有已確認的名片可解除連結，否則回傳 409。 若解除連結會一併移除聯絡人，而 Google 聯絡人作業仍在進行，則回傳 503 `busy`，且 `details.reason` 為 `google_busy`。
 - 封存、還原、重設草稿及移除背面都不需本文，回傳更新後的詳情。刪除整張名片不需本文，回傳 204。
+
+### 公開背景資料查詢
+
+- 背景資料查詢須另行取得同意。擁有者用 GET `/api/settings/research` 取得 `{enabled}`（預設 false），用 PUT 傳入 `{enabled, base: {enabled}}`，在 `base` 放入原值。兩者都回傳已儲存的設定。PUT 成功後會發出 `system` 事件。沿用一般的 `base` 規則，衝突原因為 `research_changed`。關閉後停止新請求，保留已儲存的版本。
+- POST `research` 不需主體，回傳 `{jobId}`。名片未確認、未連結聯絡人或已有工作排隊或執行時，回傳 409 `conflict`，原因為 `research_needs_confirmed_card` 或 `research_running`。未設定 AI、未開啟查詢（`research_off`）、選用 Gemini 或相容 OpenAI 的伺服器（`research_unsupported`）會收到 409 `not_configured`。用途 `research` 適用每月呼叫次數與 token 用量上限（429 `quota_exceeded`）。這五條路徑都拒絕跨網站請求（403）。
+- 送出前會再次檢查同意設定、目的地與聯絡人資料。固定指示要求 Claude 或 OpenAI 查詢有來源的公開職涯資料並提醒可能同名的情況。只傳送 `query` 內的雙語姓名 `name`、組織 `organization` 和現任職稱陣列 `titles`，各值都有 `local` 和 `latin`。組織與職稱取自依儲存順序排列的第一個連結身分，未連結身分時留空。
+- GET 回傳 `{items}`，這張名片有工作排隊或執行時另含 `running: true`。各版本的布林值 `sameContact` 只有在名片已確認，且追溯合併紀錄後查詢對象與目前連結的聯絡人相同時才是 true。各版本包含 `id`、`cardId`、每張名片遞增的 `version`、`provider`、`model`、`createdAt`、`query`（送出前遭阻擋為 null）、`status`、可為 null 的 `reason`、`findings`、`accepted`（null 或已採用的索引陣列）。儲存後發出 `card` 事件。狀態為 `done`、沒有符合來源要求的資料時為 `empty`、失敗時為 `failed` 並附錯誤代碼或原因。暫停或遭截斷為 `incomplete`，查詢資料或目的地變更為 `research_changed`。每次查詢都保留舊版。原生備份包含各版本和同意設定。刪除名片或永久刪除聯絡人時一併移除查詢結果。
+- 最多 12 筆資料，每筆含 `text`（最多 1,000 字）和 1–5 個 `sources`，各有 `url`（HTTPS，不含帳號密碼，最多 2,048 字）及 `title`。Claude 引用的網址須出現在搜尋結果中。OpenAI 若列出搜尋來源，引用的網址須在其中。伺服器會移除引用標記，捨棄過長或無來源的資料。
+- POST `accept` 傳入 `{findings: [0, 2]}`（1–12 個從 0 起算的索引）。只將新選取的資料連同來源網址加到備註末端，依儲存的語言加上日期和標題，合為一段。成功回傳 `{personId, accepted}`（200）。索引無效或備註會超過 20,000 字（`research_note_full`）回傳 400。找不到這張名片的指定版本回傳 404。未完成或沒有資料（`research_not_done`）、`sameContact: false`（含已解除連結或未確認的名片，`research_changed`）或選取的資料都已採用（`research_accepted`）回傳 409 `conflict`。發生錯誤時不更動備註。
 
 ## 人臉與照片
 
@@ -365,15 +400,17 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 |---|---|---|---|
 | POST | `/api/import/preview` | write | 以 multipart 表單的 `file` 欄位上傳 vCard 或 CSV，預覽聯絡人、可能重複的對象與 `fileSha256`。 |
 | POST | `/api/import/apply` | write | 重新上傳檔案，附上 `fileSha256` 與 JSON 格式的 `decisions`，以新增、略過或合併聯絡人。 |
+| POST | `/api/import/report` | write | 以 JSON 陣列傳入最多 500 筆已儲存的匯入結果。依原順序回傳陣列，將已不存在的聯絡人標為已刪除。伺服器不儲存這份陣列。 |
 
 **請求**
 
-- 兩種請求都用 multipart 傳非空的 `file`，可另傳 `encoding`（`utf-8`、`big5`、`gb18030`、`shift_jis`、`euc-kr`、`utf-16le`、`utf-16be`）。聯絡人超過 20,000 位時，預覽會回傳 413。
+- 預覽與套用都用 multipart 傳非空的 `file`，可另傳 `encoding`（`utf-8`、`big5`、`gb18030`、`shift_jis`、`euc-kr`、`utf-16le`、`utf-16be`）。聯絡人超過 20,000 位時，預覽會回傳 413。
 - 未指定編碼時，伺服器先檢查位元組順序記號，再嘗試 UTF-8，失敗時改用 Big5。預覽回傳 `encoding`、`format`、`unmappedColumns`、`contacts` 和 `fileSha256`。
 - 每位聯絡人的 `summary.tags` 依來源順序列出標籤名稱，`summary.roles` 中的每個身分都有雙語部門欄位 `department`，內含 `local` 和 `latin`。舊版本儲存的 Google 預覽可能沒有這兩個欄位。
 - 套用時請原樣傳回 `fileSha256`，並使用相同的檔案和編碼。若與預覽不符，即使聯絡人超過 20,000 位，也會回傳 409。上傳大小仍有限制。請將最多 20,000 筆決定的陣列轉成 JSON 字串填入 `decisions`。
 - 每筆決定須有不重複的正整數 `position` 和 `action`（`skip`、`new` 或 `merge`）。未指定的項次會略過。合併須加上 `personId`。
 - `new` 和 `merge` 可另傳 `organizationIds?`，按預覽中的身分順序排列（最多 100 個 ID，填 `null` 表示依名稱比對）。報告含 `created`、`merged`、`skipped`、`failed` 和選填的 `notices`。
+- 檔案與 Google 匯入報告的 `created` 和 `merged` 列出 `{position, personId}`。永久刪除後該筆改為 `{position, personId: null, reason: "deleted"}`，項次、順序與筆數不變。檔案匯入直接回傳報告，可用 `/api/import/report` 重新核對。若合併對象已刪除，該筆匯入失敗。
 
 ### 預覽名片快手備份
 
@@ -381,7 +418,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 |---|---|---|---|
 | GET | `/api/import/wallet/preview` | write | 回傳目前的預覽，沒有預覽或已過期時回傳 JSON `null`。 |
 | POST | `/api/import/wallet/preview` | write | 以 multipart 表單的 `file` 欄位上傳一個副檔名為 .zip 或 .json 的檔案，暫存後回傳第一頁。 |
-| GET | `/api/import/wallet/:token/rows` | write | 傳入 `digest` 和選填的 `cursor`，每頁最多讀取 100 筆。 |
+| GET | `/api/import/wallet/:token/rows` | write | 傳入 `digest`，可選填 `cursor` 和 `only=undecided`，每頁最多讀取 100 筆。 |
 | GET | `/api/import/wallet/:token/rows/:position/picture` | write | 傳入 `digest` 取得已移除中繼資料、最長邊不超過 480 像素的 WebP 縮圖。 |
 | POST | `/api/import/wallet/:token/apply` | write | 傳入 `digest` 及 JSON 格式的決定，開始匯入（202，回傳狀態）。 |
 | GET | `/api/import/wallet/:token/apply` | write | 傳入 `digest` 讀取進度與結果（200）。 |
@@ -393,7 +430,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 回應包含隨機產生的 `token`、檔案的 SHA-256 摘要 `digest`、`summary`、各分類的名片數 `categories`、未知欄位的出現次數 `notImported`、略過的檔案數 `ignoredCount`、最多 100 個略過的檔名 `ignored`、`rows` 和 `nextCursor`（最後一頁為 null）。每次帶有權杖的請求都要在查詢參數傳入摘要。用回傳的游標讀下一頁，圖片項次從 1 開始。含預覽資料的回應都設定 `Cache-Control: no-store`。
 - 每筆包含草稿、備註、分類名稱、建立日期、圖片有無與角點比例、候選聯絡人、檔案內可能重複的項次、超限欄位的長度、`identity` 和 `content` 摘要，以及 `status`（`new`、`alreadyHere`、`deleted`）。兩個摘要都是不加金鑰的 SHA-256，在每個安裝上相同，因此還原備份後仍認得匯入過的項目。`identity` 取自建立時間與正面圖片（缺少其中之一時以欄位代替圖片），`content` 涵蓋欄位與兩張圖片。已存在的名片以 `contentMatch` 表示內容相同（`same`）、不同（`different`）或未儲存來源摘要而無法判斷（`unknown`）。`contactOnly` 只能匯入為聯絡人或略過。摘要列出未匯入的郵件草稿數及曾增強的圖片數，不套用原應用程式的增強濾鏡。
 - POST 預設不填收到日期、不加標籤。查詢參數設 `useCreationDate=1` 可用安裝環境時區換算的建立日期。可重複傳入 `category` 選取分類名稱，或設 `allCategories=1` 將所有分類列為自訂標籤建議。若 `requiresNoteChoice` 為真，請指定 `longNotes=omitBackground` 省略背景資料，或以 `longNotes=skip` 略過，再次預覽。僅影響備註超限的項目，沒有預設選項，也不會截斷內容。
-- POST 和每次讀取資料列的 GET 都會回傳最新的全檔 `summary`。伺服器在同一份唯讀快照中，為當頁比對使用中的聯絡人，查詢目前的姓名、主要身分與比對原因，並為全檔查詢拍攝識別碼、名片 ID 和建立紀錄。檔案內可能重複的資料可在其他頁。永久刪除後，聯絡人不再出現在後續比對結果中，保留拍攝識別碼的名片標示為 `deleted`，`cardId` 和 `contentMatch` 都是 null。暫存不保留資料庫比對結果。縮圖一律取自上傳檔案。
+- 設定 `only=undecided` 時，只依檔案順序傳回 `suggested` 為 `undecided` 的資料列。`cursor` 從 0 開始計算篩選後的筆數，`position` 仍是原始檔案的項次。下一頁請沿用相同的篩選條件並傳入 `nextCursor`。切換篩選條件時從頭讀取。`summary` 一律統計全檔，包含需要你決定的筆數 `summary.undecided`。其他 `only` 值或重複指定會回傳 400 `bad_request`（`wallet_cursor`）。
+- POST 和每次讀取資料列的 GET 都會回傳最新的全檔 `summary`。伺服器在同一份唯讀快照中，為當頁及全檔沒有圖片的資料列比對使用中的聯絡人，查詢目前的姓名、主要身分與比對原因，並為全檔查詢拍攝識別碼、名片 ID 和建立紀錄。檔案內可能重複的資料可在其他頁。永久刪除後，聯絡人不再出現在後續比對結果中，保留拍攝識別碼的名片標示為 `deleted`，`cardId` 和 `contentMatch` 都是 null。暫存不保留資料庫比對結果。縮圖一律取自上傳檔案。
 - 新檔案和第一頁回應準備好前，原本的權杖、摘要和檔案仍可使用。切換前失敗或取消，只會移除新檔案。已開始讀取的圖片可在切換後讀完。DELETE、閒置 60 分鐘或重新啟動會清除預覽。所有路由都需要擁有者工作階段或可寫入的權杖（唯讀權杖回傳 403）。
 - multipart 請求不可超過 700 MiB 和 `MYNETWORK_MAX_RESTORE_MB` 中較小的上限（413）。ZIP 最多 20,010 個項目，檔名合計最多 8 MiB，解壓縮後含解碼的內嵌圖片合計最多 1 GiB，整體壓縮比最多 100 倍。UTF-8 JSON 最多 64 MiB、5,000 張名片和 1,000,000 個結構符號（字串外的左中括號、左大括號和逗號）。各卡片的分類字串分割後、去除空白前，非空片段合計最多 1,000,000 個。每張 JPEG、PNG 或 WebP 均不可超過 `MYNETWORK_MAX_UPLOAD_MB` 和 8,000 萬像素。
 - 無法匯入的資料列會有 `canImport: false` 和 `reason`，並計入 `summary.blocked` 一次。原因為 `wallet_empty_contact`（沒有圖片，整理後也沒有姓名、組織或聯絡方式）、`wallet_corners`（裁切角點無效）或 `wallet_field_limit`（`problems` 列出欄位、原因、實際長度或項目數與上限）。其他資料列仍可使用。
@@ -421,6 +459,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 預覽每筆的 `suggested` 是當下的建議。若 `duplicatePosition` 指向前面的資料，也算可能相符。匯入採用 `rest: "suggested"` 時，依檔案順序逐筆重新比對當時有效的聯絡人，包含前面剛儲存的資料。沒有相符時用 `new`。可能相符時，有圖片就用 `draft`，沒有圖片就列為 `undecided`，不寫入資料。可另送請求明確指定決定，並設 `rest: "skip"`。整理後缺少姓名、組織和聯絡方式的名片只能存為草稿。無法匯入、長備註選擇略過、已存在或已刪除的資料，建議值為 null，無論指定什麼都會略過。名片備註上限 4,000 字，聯絡人備註上限 20,000 字。
 - 寫入前會先檢查整份請求。400 回傳 `error.details.reason`，個別決定有誤時另附 `position`（無法取得時為 null）。原因有 `wallet_request`（JSON、rest 或決定陣列有誤）、`wallet_decisions`（超過 5,000 筆）、`wallet_decision`（格式、操作、正整數列號、UUIDv7 識別碼或組織清單有誤，或未指定合併對象）、`wallet_decision_position`（超出檔案範圍或重複）、`wallet_contact_draft`、`wallet_card_merge`、`wallet_card_organizations`、`wallet_empty_card`（缺少可辨識資料卻指定新增）。找不到預覽或權杖、摘要不符時回傳 404 `wallet_missing`。409 包含尚未選擇長備註處理方式（`wallet_note_choice`）、正在更換預覽或關閉伺服器（`wallet_busy`）、匯入中又要求開始匯入、上傳替代檔案或刪除預覽（`wallet_applying`）。
 - 狀態包含 `state`（`idle`、`running`、`cancelling`、`done` 或 `cancelled`）、`total`、`processed` 及 `counts`。計數包含 `cardsWithContact`、`cardsWaiting`、`contactsCreated`、`contactsMerged`、`undecided`、`failed`，以及按原因分類的 `skipped`（`decision`、`already_here`、`deleted`、`blocked`、`long_note`）。最外層的三份清單各列前 200 筆，計數仍包含全部。各筆都有 `position`。`waiting` 另附 `cardId`，`undecided` 只有列號，`failed` 另附 `reason`、`message`，若確認失敗還會附已存草稿的 `cardId`。圖片內容變更時會列為 `wallet_picture_changed`。單筆失敗仍會繼續匯入後面的資料。
+- 名片快手報告只保留計數與名片連結。刪除聯絡人不會改變計數。若合併對象已刪除，該筆匯入失敗。
 - 關閉瀏覽器不會停止匯入。匯入時仍可讀取資料列和圖片，預覽也不會過期。要求停止或關閉伺服器時會先完成目前這筆。報告會保留到下次匯入或預覽結束。重新啟動後可再上傳同一份檔案繼續，已儲存的名片會顯示為 `alreadyHere`。
 
 ## 匯出
@@ -486,6 +525,11 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 檢查或還原備份時，若超過[解壓縮限制](../README.md#資料放在哪裡)，會回傳 400 `bad_request`。
 原因為 `backup_expanded_size`（附 `maxBytes`）或 `backup_compression_ratio`（附 `maxRatio`）。
 
+GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可能大小，檢查大小與項目數量上限。
+圖片不壓縮，文字只在壓縮後的累計壓縮比不超過 99 倍時才壓縮。
+解壓縮後的總大小超過上限時，會回傳 400 `bad_request`，原因為 `backup_expanded_size`（附 `maxBytes`）。
+項目數量、單行紀錄、單張圖片或清單超過上限時，會回傳 413 `payload_too_large`。
+
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/backup` | owner | 下載 ZIP 備份，預設包含圖片。指定 `photos=0` 可略過圖片。 |
@@ -533,7 +577,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | POST | `/api/google/import/preview` | owner | 將完整讀取未連結聯絡人的作業排入佇列，回傳作業 `id`（202）。 |
 | GET | `/api/google/import/preview` | owner | 讀取目前的 `previewId` 與 `contacts`，格式同檔案匯入，包含仍在使用中且可能重複的人選與組織比對結果。 |
 | POST | `/api/google/import/apply` | owner | 傳入 `{previewId, decisions}`，選項同檔案匯入，未指定的項目略過。回傳作業 `id`（202）。 |
-| GET | `/api/google/import/jobs/:id` | owner | 讀取匯入作業的 `status`。若為 `done`，請先檢查 `cancelled`。預覽完成時會回傳 `count`，包括 0。匯入可能在產生 `report` 前就停止。若有報告，會列出截至停止時的結果，作業也會回傳 `saved`（新增與合併的總筆數）。報告中的 `notices` 列出資料已變更或已有連結的項次。`person_stopped` 表示合併後仍維持停止傳送。 |
+| GET | `/api/google/import/jobs/:id` | owner | 讀取匯入作業的 `status`。若為 `done`，請先檢查 `cancelled`。預覽完成時會回傳 `count`，包括 0。匯入可能在產生 `report` 前就停止。若有報告，會列出截至停止時的結果，作業也會回傳 `saved`（新增與合併的總筆數）。報告中的 `notices` 列出資料已變更或已有連結的項次。`person_stopped` 表示合併後仍維持停止傳送。永久刪除會移除預覽候選人，已儲存的決定與報告項目改為 `personId: null, reason: "deleted"`。提交已刪除的合併對象會回傳 409 `google_import_stale`，排隊中尚未儲存的合併也會因相同原因失敗。 |
 | POST | `/api/google/receive` | owner | 接收已連結聯絡人的變更，交由擁有者確認。 |
 | POST | `/api/google/send` | owner | 將傳送至 Google 聯絡人的作業排入佇列。 |
 | POST | `/api/google/send-again` | owner | 以 `personId` 和 `resourceName` 恢復傳送。結果為比對變更（`resume`）、同步紀錄已清除（`new`）或下次傳送時新增聯絡人（`create`）。可先傳 `preview: true` 查看 `outcome`，確認時傳 `expected`，若結果改變則回傳 409。 |
@@ -560,6 +604,7 @@ Google 聯絡人則從 `GET /api/google/status` 取得。
 
 - `PUT /api/settings/preferences` 的 `base` 為 `preferences` 中的 `language`、`defaultRegion`、`showLocalNumbers`。衝突原因為 `preferences_changed`。
 - `PUT /api/settings/ai` 的 `base` 僅含 `ai` 中的 `provider`、`model`、`baseUrl`。衝突原因為 `ai_changed`。
+- `PUT /api/settings/followup-wording` 的 `base` 為 `followupWording`（預設為 `{enabled: false}`），另傳新的布林值 `enabled`。衝突原因為 `wording_changed`。原生備份包含此設定。
 - `PUT /api/settings/face` 的 `base` 為 `face` 中的 `suggestThreshold`、`strongThreshold`，套用建議值時也須提供。衝突原因為 `face_changed`。
 - `PUT /api/google/options` 的 `base` 為 `options` 中的 `tagIds`（選取所有使用中的聯絡人時為 `null`，否則為非空的標籤 ID 陣列）及 `daily`。衝突原因為 `google_options_changed`。
 
@@ -595,8 +640,14 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | GET | `/api/settings` | read | 取得伺服器的 `version` 與 `timeZone`、偏好設定、LINE 與 AI 設定、可選模型與人臉辨識設定及狀態。 |
 | POST | `/api/settings/release-check` | owner | 查詢 GitHub 上是否有新版本，不需本文。 |
 | GET | `/api/settings/storage` | read | 查詢資料庫與檔案位置、使用量、可用空間及上傳限制。 |
+| PUT | `/api/settings/followup-wording` | owner | 儲存獨立的 AI 用字建議開關，回傳 `{enabled}`。 |
+| GET | `/api/settings/followup-signatures` | read | 回傳 `{ signatures: string[] }`，最多五筆不同的署名，最近使用的排在最前面。原生備份包含這份清單。 |
+| POST | `/api/settings/followup-signatures` | owner | 傳入 `{ "text": "…" }`。去除頭尾空白後，重複的署名會移到最前面，超過五筆時會移除最舊的一筆，並回傳更新後的清單。去除頭尾空白後若為空字串或超過 1,000 個 UTF-16 碼元，回傳 400 `bad_request`。 |
+| DELETE | `/api/settings/followup-signatures` | owner | 清除所有署名紀錄，回傳 `{ "signatures": [] }`。 |
 | PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言、預設電話地區和電話號碼顯示格式。 |
 | GET | `/api/settings/ai/usage` | read | 查詢每月各用途與模型的 AI 用量、額度及近期總數。 |
+| GET | `/api/settings/research` | owner | 取得獨立的公開背景資料查詢同意設定。 |
+| PUT | `/api/settings/research` | owner | 儲存查詢同意設定，`base` 須帶入原值。 |
 | PUT | `/api/settings/ai/limits` | owner | 設定每月 AI 呼叫次數與 token 用量上限及警示門檻。 |
 | PUT | `/api/settings/ai` | owner | 儲存 AI 供應商、模型、伺服器網址與金鑰設定。 |
 | POST | `/api/settings/ai/models` | owner | 向 AI 供應商查詢可用的模型 ID。 |
@@ -628,7 +679,7 @@ GitHub 回傳 404 時結果為 `none`。本機版本號無效時回傳 `unknown`
 **請求**
 
 - 偏好設定須傳 `language`（`zh-TW` 或 `en`）及 `defaultRegion`（支援的兩碼國家代碼）。布林值 `showLocalNumbers` 控制是否以本地格式顯示該地區的有效國際號碼，儲存的偏好設定、請求或 `base` 省略此欄時預設為 `false`。人臉設定須符合 `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`。兩種 PUT 都須傳 `base`。
-- GET `ai/usage` 只接受 `month?`（`YYYY-MM`，預設當月）。`months` 包含截至該月的 12 個月。PUT `ai/limits` 傳 `monthlyCalls`、`monthlyTokens`、`warningPercent` 及 `base`。
+- GET `ai/usage` 只接受 `month?`（`YYYY-MM`，預設當月）。`months` 包含截至該月的 12 個月。`byPurpose` 列出 `card_read`、`search`、`tags`、`letter`、`probe`、`models` 及 `eval`。只有 `models` 不計入額度。PUT `ai/limits` 傳 `monthlyCalls`、`monthlyTokens`、`warningPercent` 及 `base`。
 - PUT `ai` 須傳 `provider`（gemini、anthropic、openai、openai-compatible 或 null）、`model`（去除頭尾空白後最多 200 個字元）、`baseUrl`（HTTP 或 HTTPS 網址、空字串或 null）、`apiKey`（最多 500 個字元或 null）及 `base`。
 - `base` 不可含 `apiKey`、`hasApiKey` 或 `fromEnvironment`。只變更金鑰時，比對無法察覺。判斷能否沿用金鑰時，會忽略通訊協定及主機名稱的大小寫與結尾斜線，路徑則區分大小寫。
 - POST `ai/models` 傳不可為 null 的 `provider`，以及 `baseUrl` 和 `apiKey`，回傳 `provider` 和 `models`。
@@ -656,7 +707,7 @@ GitHub 回傳 404 時結果為 `none`。本機版本號無效時回傳 `unknown`
 
 - 公開 POST 只接受同源的 `application/x-www-form-urlencoded` 表單，包含 `id_token` 和選填的 `key`。格式有誤或缺少權杖回傳 400，來源不符回傳 403 `cross_site`，超過 16 KiB 回傳 413。
 - 伺服器將權杖和登入頻道 ID 送至 LINE 驗證，最多等 10 秒。帳號符合時建立一般工作階段並以 303 前往 `/capture`、`/cards` 或 `/people`。未填或未知的鍵值前往 `/`。其餘情形以 303 前往 `/login?notice=代碼`，若目的地是上述三個頁面之一，會以網址編碼的 `next` 參數保留目的地。驗證遭拒為 `line_refused`，帳號不符為 `line_mismatch`，服務或暫存空間無法使用為 `line_unavailable`。這些失敗計入 LINE 登入自己的失敗次數上限，額度與一般登入相同，但分開計算：LINE 登入失敗不會占用通行密語的嘗試次數，通行密語輸入錯誤也不會擋住 LINE 登入。達到上限後同樣以 303 前往一般登入頁面（`line_unavailable`），伺服器不再向 LINE 驗證。
-- 尚未連結時回傳 `line_pending`，不建立工作階段。伺服器在記憶體暫存待確認資料 10 分鐘，最多 100 筆。隨機識別碼存於 `mn_liff_pending` Cookie（HttpOnly、SameSite=Lax、路徑 `/api/settings/line`、有效 600 秒，Secure 規則同工作階段）。再次操作會替換 Cookie。
+- 尚未連結時回傳 `line_pending`，不建立工作階段。伺服器在記憶體暫存待確認資料，最多 100 筆，每筆保留 10 分鐘。同一個 LINE 帳號在相同登入頻道和 LIFF 應用程式再次登入時，原識別碼失效，10 分鐘重新起算，不會多占一筆。隨機識別碼存於 `mn_liff_pending` Cookie（HttpOnly、SameSite=Lax、路徑 `/api/settings/line`、有效 600 秒，Secure 規則同工作階段）。再次操作會替換 Cookie。
 - 在同一瀏覽器登入後，GET 查詢回傳 200 `{pending: false}` 或 `{pending: true, name?, tag}`。若已過期、任一開關關閉、任一識別碼改變或已有連結，伺服器會丟棄待確認資料。
 - 確認連結時，請將查詢回傳的 UUID 填入 JSON 本文 `{"tag": …}`。若未傳本文、本文格式錯誤、缺少 UUID、UUID 格式錯誤或有多餘欄位，回傳 400 並保留待確認資料。格式正確的確認要求會用掉待確認資料。若 UUID 不符、資料遺失或過期、已連結、任一開關關閉或任一識別碼改變，回傳 409 `conflict`，原因為 `line_changed`。
 - 即使離線，對話框也會立即送出連結要求，最多等 10 秒。逾時無法撤銷伺服器已接受的寫入。連結只儲存驗證過的使用者 ID。解除連結不需本文。連結與解除連結皆不傳 `base`，成功回傳 204，不變更設定版本。

@@ -10,6 +10,7 @@ import type { SqlDialect } from "./schema.ts";
  */
 export function buildMigrations(dialect: SqlDialect): Record<string, Migration> {
 	const binary = dialect === "postgres" ? "bytea" : "blob";
+	const nameParts = ["family_local", "given_local", "family_latin", "given_latin"];
 
 	return {
 		"0001_initial": {
@@ -617,6 +618,97 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 			},
 			async down(db) {
 				await db.schema.alterTable("card").dropColumn("search_text").execute();
+			},
+		},
+		"0012_name_parts": {
+			async up(db) {
+				for (const column of nameParts)
+					await db.schema
+						.alterTable("person")
+						.addColumn(column, "text", (c) => c.notNull().defaultTo(""))
+						.execute();
+			},
+			async down(db) {
+				for (const column of nameParts)
+					await db.schema.alterTable("person").dropColumn(column).execute();
+			},
+		},
+		"0013_card_research": {
+			async up(db) {
+				await db.schema
+					.createTable("card_research")
+					.addColumn("id", "text", (c) => c.primaryKey().notNull())
+					.addColumn("card_id", "text", (c) =>
+						c.notNull().references("card.id").onDelete("cascade"),
+					)
+					.addColumn("person_id", "text", (c) =>
+						c.notNull().references("person.id").onDelete("cascade"),
+					)
+					.addColumn("version", "integer", (c) => c.notNull())
+					.addColumn("status", "text", (c) => c.notNull())
+					.addColumn("reason", "text")
+					.addColumn("provider", "text", (c) => c.notNull())
+					.addColumn("model", "text", (c) => c.notNull())
+					.addColumn("query_json", "text", (c) => c.notNull())
+					.addColumn("findings_json", "text", (c) => c.notNull())
+					.addColumn("created_at", "text", (c) => c.notNull())
+					.addColumn("accepted_json", "text")
+					.addUniqueConstraint("card_research_version", ["card_id", "version"])
+					.addCheckConstraint("card_research_status", sql`status in ('done','empty','failed')`)
+					.execute();
+				await db.schema
+					.createIndex("card_research_person_idx")
+					.on("card_research")
+					.column("person_id")
+					.execute();
+			},
+			async down(db) {
+				await db.schema.dropTable("card_research").execute();
+			},
+		},
+		"0014_reading_compare": {
+			async up(db) {
+				// Job metadata retains the request order even when a cascade erases an answer.
+				await db.schema
+					.createTable("reading_compare")
+					.addColumn("job_id", "text", (c) =>
+						c.primaryKey().notNull().references("job.id").onDelete("cascade"),
+					)
+					.addColumn("card_id", "text", (c) =>
+						c.notNull().references("card.id").onDelete("cascade"),
+					)
+					.addColumn("person_id", "text", (c) => c.references("person.id").onDelete("cascade"))
+					.addColumn("confirmed_at", "text")
+					.addColumn("image_rev", "integer", (c) => c.notNull())
+					.addColumn("destination_json", "text", (c) => c.notNull())
+					.addColumn("reading_json", "text")
+					.addColumn("failure", "text")
+					.execute();
+				await db.schema
+					.createIndex("reading_card_idx")
+					.on("reading_compare")
+					.column("card_id")
+					.execute();
+				await db.schema
+					.createIndex("reading_person_idx")
+					.on("reading_compare")
+					.column("person_id")
+					.execute();
+				await db.schema
+					.createIndex("job_kind_created_idx")
+					.on("job")
+					.columns(["kind", "created_at"])
+					.execute();
+				await db.schema
+					.createIndex("job_kind_key_idx")
+					.on("job")
+					.columns(["kind", "dedupe_key"])
+					.execute();
+			},
+			async down(db) {
+				await db.schema.dropIndex("job_kind_key_idx").execute();
+				await db.schema.dropIndex("job_kind_created_idx").execute();
+				await db.schema.dropTable("reading_compare").execute();
 			},
 		},
 	};

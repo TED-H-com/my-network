@@ -1,9 +1,12 @@
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 import { person } from "../helpers/people.ts";
 import { setUiLanguage } from "./support/a11y.ts";
 import { addPerson, draftCard } from "./support/a11y-seed.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
 import { holdFrames } from "./support/frames.ts";
+
+// These tests supply their own frame limits, including holding indefinitely until focus moves.
+test.use({ manualFrames: true });
 
 test.beforeEach(async ({ page }) => {
 	await setUiLanguage(page, "en");
@@ -59,4 +62,33 @@ test("without a control in focus the first frame still places focus", async ({
 	await page.keyboard.press("Escape");
 	const dialog = await openLeaveDialog(page, installation);
 	await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
+});
+
+test.describe("slow Contacts navigation", () => {
+	test("Back before Contacts loads cannot restore a discarded card draft", async ({
+		page,
+		installation,
+	}) => {
+		await holdFrames(page);
+		const dialog = await openLeaveDialog(page, installation);
+		const card = page.url();
+		let hold!: (route: Route) => void;
+		const pending = new Promise<Route>((resolve) => {
+			hold = resolve;
+		});
+		await page.route("**/assets/People-*.js", hold);
+		await dialog.getByRole("button", { name: "Discard changes and leave" }).press("Enter");
+		const chunk = await pending;
+		try {
+			await expect(page).toHaveURL("/people");
+			await expect(nickname(page)).toBeHidden();
+			await page.goBack();
+			await expect(page).toHaveURL(card);
+			await expect(nickname(page)).toBeVisible();
+			await expect(nickname(page)).toHaveValue("");
+			await expect(page.getByRole("button", { name: "Save draft", exact: true })).toBeDisabled();
+		} finally {
+			await chunk.continue();
+		}
+	});
 });

@@ -1,6 +1,6 @@
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { LucideIcon } from "lucide-react";
-import { type ReactNode, useId, useRef, useSyncExternalStore } from "react";
+import { type ReactNode, type Ref, useId, useRef, useSyncExternalStore } from "react";
 import { admin } from "../../data/admin.ts";
 import { ApiError, SESSION_ENDED } from "../../data/client.ts";
 import { type ErrorMessages, errorText } from "../../data/errors.ts";
@@ -10,6 +10,7 @@ import { unsentCount } from "../../data/uploads.ts";
 import { joinSentences, type TranslateFn, useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
+import type { ActionError } from "../../ui/recoveryFocus.tsx";
 
 function subscribe(listener: () => void) {
 	window.addEventListener("online", listener);
@@ -91,10 +92,12 @@ export function Loaded<T>({
 }
 export function Failure({
 	error,
+	actionError = error,
 	reload,
 	description,
 	messages,
 }: {
+	actionError?: ActionError;
 	error: Error | null;
 	reload?: () => void;
 	description?: string;
@@ -106,6 +109,7 @@ export function Failure({
 	return (
 		<ErrorState
 			compact
+			actionError={actionError}
 			title={t("admin.failed")}
 			description={description ?? errorText(t, error, messages)}
 			retryLabel={t("admin.reload")}
@@ -160,11 +164,13 @@ export function Facts({ rows }: { rows: [string, ReactNode][] }) {
 	);
 }
 export function Save({
+	ref,
 	pending,
 	disabled = false,
 	label,
 	onClick,
 }: {
+	ref?: Ref<HTMLButtonElement>;
 	pending: boolean;
 	disabled?: boolean;
 	label?: string;
@@ -176,6 +182,7 @@ export function Save({
 		<Button
 			className="sm:justify-self-start"
 			disabled={!online || disabled}
+			ref={ref}
 			loading={pending}
 			onClick={onClick}
 		>

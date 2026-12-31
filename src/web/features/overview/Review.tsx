@@ -5,11 +5,13 @@ import { Link, useLocation, useSearch } from "wouter";
 import type { DuplicateScan } from "../../../shared/api.ts";
 import { REVIEW_KINDS } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
+import { useListPlace } from "../../app/ResumePlace.tsx";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useReview } from "../../data/overview.ts";
 import { useSubmission } from "../../data/submission.ts";
 import { useLanguage, useT } from "../../i18n/index.tsx";
 import { Button, EmptyState, Select } from "../../ui/index.ts";
+import { sharedFailure } from "../../ui/recoveryFocus.tsx";
 import { scanMessage } from "./logic.ts";
 import { Question } from "./Question.tsx";
 import { ReviewNotices } from "./ReviewNotices.tsx";
@@ -53,7 +55,7 @@ function ScanContacts() {
 					{scan && scanMessage(scan, language)}
 				</p>
 			</div>
-			<Problem error={change.error ?? query.error} />
+			<Problem {...sharedFailure([change], query.error)} />
 		</div>
 	);
 }
@@ -67,6 +69,7 @@ export default function Review() {
 	const focusId = search.get("id");
 	const kind = filter === "google" ? "google" : REVIEW_KINDS.find((value) => value === filter);
 	const query = useReview(kind);
+	useListPlace(query, query.data?.pages.length);
 	const pages = query.data?.pages;
 	// A link to one question (from a person page) brings it into view once it has loaded.
 	const scrolledTo = useRef<string | null>(null);

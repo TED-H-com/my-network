@@ -130,7 +130,7 @@ function getPerson(api: APIRequestContext, id: string) {
 async function importWithDuplicate(api: APIRequestContext, vcard: string) {
 	const rows = await importContacts(api, vcard);
 	const first = rows.find((r) => r.position === 1);
-	if (!first) throw new AppError("internal", "Missing first vCard");
+	if (!first?.personId) throw new AppError("internal", "Missing first vCard");
 	const original = await getPerson(api, first.personId);
 	const duplicate = emptyPersonEdit();
 	duplicate.name = original.name;

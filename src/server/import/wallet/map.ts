@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { bilingual, hasLatinLetters } from "../../../shared/bilingual.ts";
+import { type Bilingual, bilingual, hasLatinLetters } from "../../../shared/bilingual.ts";
 import { relationshipSchema } from "../../../shared/confirm.ts";
 import {
 	contactEditSchema,
@@ -18,7 +18,7 @@ import { fullFrameQuad, isConvexQuad, quadSignedArea } from "../../../shared/geo
 import { localDate } from "../../../shared/ids.ts";
 import { TAX_ID_LABEL } from "../../../shared/tax-id.ts";
 import { sha256Hex } from "../../blobs/store.ts";
-import { fullName, hasLocalScript, newRole, structuredName, withAffixes } from "../draft.ts";
+import { fullName, hasLocalScript, newRole, structuredName } from "../draft.ts";
 import type { Fields, SourceEntry } from "./parse.ts";
 
 export interface Choices {
@@ -33,26 +33,37 @@ export interface Picture {
 	read(signal?: AbortSignal): Promise<Buffer>;
 }
 
-function nameOf(f: Fields, draft: CardDraft) {
-	if (f.fn?.trim() && f.nameEn?.trim()) return bilingual(f.fn, f.nameEn);
-	if (f.fn?.trim() || f.nameEn?.trim()) return fullName(f.fn?.trim() ? f.fn : (f.nameEn ?? ""));
+function nameOf(
+	f: Fields,
+	draft: CardDraft,
+	parts: { familyName: Bilingual; givenName: Bilingual },
+) {
 	// Each explicit pair owns its side. A lone legacy pair can also
 	// contain a Latin name, as in vCard. Never let it replace the English pair.
 	const english = !!(f.surnameEn?.trim() || f.givenNameEn?.trim());
 	const family = english ? bilingual(f.lastName, f.surnameEn) : fullName(f.lastName ?? "");
 	const given = english ? bilingual(f.firstName, f.givenNameEn) : fullName(f.firstName ?? "");
-	const pair = structuredName(family, given);
+	const pair = structuredName(null, family, given);
 	function placed(value = "") {
 		const local = hasLocalScript(value);
 		if (local === hasLatinLetters(value)) return "";
 		const side = local ? "local" : "latin";
 		return pair[side] ? value : "";
 	}
-	const name = withAffixes(
-		structuredName(family, given, placed(f.middleName)),
-		placed(f.prefix),
-		placed(f.suffix),
+	const prefix = placed(f.prefix);
+	const suffix = placed(f.suffix);
+	// An unplaced affix cannot be safely attributed to either pair.
+	const ambiguous = (f.prefix?.trim() && !prefix) || (f.suffix?.trim() && !suffix);
+	const name = structuredName(
+		ambiguous ? null : parts,
+		family,
+		given,
+		placed(f.middleName),
+		prefix,
+		suffix,
 	);
+	if (f.fn?.trim() && f.nameEn?.trim()) return bilingual(f.fn, f.nameEn);
+	if (f.fn?.trim() || f.nameEn?.trim()) return fullName(f.fn?.trim() ? f.fn : (f.nameEn ?? ""));
 	for (const side of ["local", "latin"] as const) {
 		if (name[side])
 			draft.uncertain.push({
@@ -161,7 +172,12 @@ function notes(f: Fields, { local, latin }: CardDraft["person"]["name"]) {
 	return { full: build([...names, ...background]), withoutBackground: build(names) };
 }
 
-function problemsOf(draft: CardDraft, note: string, noteLimit: number | null) {
+function problemsOf(
+	draft: CardDraft,
+	note: string,
+	noteLimit: number | null,
+	parts: { familyName: Bilingual; givenName: Bilingual },
+) {
 	const problems: { reason: "wallet_field_limit"; field: string; actual: number; limit: number }[] =
 		[];
 	function check(field: string, actual: number, limit: number | null) {
@@ -181,6 +197,8 @@ function problemsOf(draft: CardDraft, note: string, noteLimit: number | null) {
 		}
 	}
 	pair("person.name", draft.person.name);
+	pair("person.familyName", parts.familyName);
+	pair("person.givenName", parts.givenName);
 	contacts("sharedContacts", draft.sharedContacts, PERSON_LIMITS.contacts);
 	const role = draft.identities[0];
 	if (role) {
@@ -225,7 +243,8 @@ export function mapWallet(
 ) {
 	const { fields: f, notImported } = entry;
 	const draft = emptyDraft();
-	draft.person.name = nameOf(f, draft);
+	const parts = { familyName: bilingual(), givenName: bilingual() };
+	draft.person.name = nameOf(f, draft, parts);
 	details(f, draft);
 	const names = new Set<string>();
 	for (const [name] of (f.categories ?? "").matchAll(/[^、]+/gu)) {
@@ -241,7 +260,7 @@ export function mapWallet(
 	const longNote = !noteSchema.safeParse(full).success;
 	const note = longNote && choices.longNotes === "omitBackground" ? withoutBackground : full;
 	const pictures = picturePlan(f, original, display);
-	const problems = problemsOf(draft, note, noteSchema.maxLength);
+	const problems = problemsOf(draft, note, noteSchema.maxLength, parts);
 	const reason = pictures.invalidCorners
 		? "wallet_corners"
 		: problems.length
@@ -296,6 +315,7 @@ export function mapWallet(
 	return {
 		draft,
 		note,
+		...parts,
 		tagNames,
 		pictures,
 		identity,

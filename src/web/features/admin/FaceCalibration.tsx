@@ -4,6 +4,7 @@ import { admin } from "../../data/admin.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button } from "../../ui/index.ts";
+import { sharedFailure } from "../../ui/recoveryFocus.tsx";
 import { Failure, useAction, useOnline } from "./common.tsx";
 
 function scores(group: FaceCalibration["same"]) {
@@ -107,7 +108,7 @@ export function FaceCalibrationPanel({
 			>
 				{t("admin.calibration.start")}
 			</Button>
-			<Failure error={start.error ?? status.error ?? cancel.error} />
+			<Failure {...sharedFailure([start, cancel], status.error)} />
 			{busy && (
 				<div className="flex items-center gap-3">
 					<progress

@@ -13,11 +13,12 @@ import {
 	applyImport,
 	previewImport,
 	readGooglePreview,
+	refreshImportLinks,
 	runGoogleImport,
 } from "../../data/admin.ts";
 import { googleMessages } from "../../data/errors.ts";
 import { joinSentences, useT } from "../../i18n/index.tsx";
-import { Badge, Button, Card, LoadMore, Select, useConfirm } from "../../ui/index.ts";
+import { Badge, Button, Card, LoadMore, Select, Switch, useConfirm } from "../../ui/index.ts";
 import { OrganizationPicker } from "../people/Fields.tsx";
 import { Failure, FileField, Save, useAction, useResultHeading } from "./common.tsx";
 import {
@@ -25,6 +26,7 @@ import {
 	type Incoming,
 	importDecision,
 	type Match,
+	needsDecision,
 	type Selections,
 } from "./import-decision.ts";
 
@@ -128,7 +130,7 @@ function ReviewRow({
 				)}
 				{candidates.map(({ personId, displayName, headline, reasons }, index) => (
 					<div className="rounded-lg bg-surface-subtle p-3" key={personId}>
-						<strong>{t("admin.position", { position: index + 1, name: displayName })}</strong>
+						<strong>{t("admin.match", { index: index + 1, name: displayName })}</strong>
 						{headline && (
 							<p>
 								{joinBilingual(headline.organization)} {joinBilingual(headline.title)}
@@ -166,6 +168,17 @@ function Results({ report, preview }: { report: ImportReport; preview: Preview }
 		]),
 	);
 	const links = [...report.created, ...report.merged];
+	// A file report exists only in this tab. Refresh visible links on the same
+	// person events as the directory, including deletion in another tab.
+	const visible = links.slice(0, limit);
+	const current = useQuery({
+		queryKey: ["people", "import-report", visible],
+		queryFn: () => refreshImportLinks(visible),
+		initialData: visible,
+		staleTime: 0,
+		gcTime: 0,
+		enabled: visible.length > 0,
+	});
 	// A failed photo can appear alongside a successfully saved contact.
 	const saved = new Set(links.map((row) => row.position));
 	return (
@@ -197,17 +210,31 @@ function Results({ report, preview }: { report: ImportReport; preview: Preview }
 					})}
 				</p>
 			))}
-			<div className="grid grid-cols-1 sm:grid-cols-2">
-				{links.slice(0, limit).map(({ position, personId }, i) => (
-					<Link
-						className="min-h-11 py-3 text-brand-700 underline"
-						key={position}
-						href={`/people/${personId}`}
-					>
-						{t(i < report.created.length ? "admin.added" : "admin.changed")} ·{" "}
-						{t("admin.position", { position, name: names.get(position) ?? personId })}
-					</Link>
-				))}
+			<Failure error={current.error} />
+			<div className="grid grid-cols-1 sm:grid-cols-2" aria-live="polite">
+				{current.data.map(({ position, personId }, i) => {
+					const action = t(i < report.created.length ? "admin.added" : "admin.changed");
+					const name =
+						personId === null ? t("admin.deletedLater") : (names.get(position) ?? personId);
+					const text = (
+						<>
+							{action} · {t("admin.position", { position, name })}
+						</>
+					);
+					return personId === null ? (
+						<p key={position} className="py-3">
+							{text}
+						</p>
+					) : (
+						<Link
+							className="min-h-11 py-3 text-brand-700 underline [overflow-wrap:anywhere]"
+							key={position}
+							href={`/people/${personId}`}
+						>
+							{text}
+						</Link>
+					);
+				})}
 			</div>
 			<LoadMore
 				autoLoad={false}
@@ -233,6 +260,8 @@ function Review({
 	const [choices, setChoices] = useState<Record<number, string>>({});
 	const [selections, setSelections] = useState<Record<number, Selections>>({});
 	const [limit, setLimit] = useState(30);
+	const [onlyUndecided, setOnlyUndecided] = useState(false);
+	const rows = onlyUndecided ? preview.contacts.filter(needsDecision) : preview.contacts;
 	const t = useT();
 	const confirm = useConfirm();
 	const decisions = preview.contacts.map((row) =>
@@ -294,7 +323,12 @@ function Review({
 			)}
 			<p>{t("admin.reviewHint")}</p>
 			<fieldset disabled={apply.isPending} className="grid min-w-0 grid-cols-1 gap-3">
-				{preview.contacts.slice(0, limit).map((row) => {
+				<Switch
+					label={t("admin.onlyUndecided")}
+					checked={onlyUndecided}
+					onCheckedChange={setOnlyUndecided}
+				/>
+				{rows.slice(0, limit).map((row) => {
 					const chosen = decision(row, choices[row.position]);
 					return (
 						<ReviewRow
@@ -314,7 +348,7 @@ function Review({
 				})}
 				<LoadMore
 					autoLoad={false}
-					hasMore={limit < decisions.length}
+					hasMore={limit < rows.length}
 					onLoadMore={() => setLimit(limit + 30)}
 				/>
 			</fieldset>
@@ -418,7 +452,7 @@ export function GoogleImporter() {
 			<Link className="text-brand-700 underline" href="/settings?section=google">
 				{t("admin.google")}
 			</Link>
-			<Failure error={preview.error} messages={googleMessages} />
+			<Failure actionError={null} error={preview.error} messages={googleMessages} />
 			{preview.isPending && <p>{t("admin.googleRunning")}</p>}
 			{preview.data && (
 				<Review

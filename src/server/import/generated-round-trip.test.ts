@@ -225,7 +225,10 @@ it.each(["4.0", "csv"] as const)(
 			expect(result.failed).toEqual([]);
 			const stored = await loadPersonDetails(
 				ctx.db,
-				result.created.map((c) => c.personId),
+				result.created.map((c) => {
+					expect.assert(c.personId);
+					return c.personId;
+				}),
 			);
 			expect(stored).toHaveLength(count);
 			for (const [index, copy] of stored.entries()) {

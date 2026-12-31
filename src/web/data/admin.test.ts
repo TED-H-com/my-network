@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { inspection } from "../../../test/helpers/backup.ts";
 import { translate } from "../i18n/index.tsx";
-import { inspectBackup, restoreBackup } from "./admin.ts";
+import { inspectBackup, refreshImportLinks, restoreBackup } from "./admin.ts";
 import { ApiError, advanceSession, SESSION_EXPIRED } from "./client.ts";
 import { errorText } from "./errors.ts";
 
@@ -108,4 +108,21 @@ it("stages the file with progress and commits via JSON without uploading a secon
 	await expect(inspectBackup({ ...input, signal: AbortSignal.abort() })).rejects.toMatchObject({
 		name: "AbortError",
 	});
+});
+
+it("rechecks 501 visible import positions in order without exceeding 500 per request", async () => {
+	const rows = Array.from({ length: 501 }, (_, i) => ({
+		position: i + 1,
+		personId: null,
+		reason: "deleted" as const,
+	}));
+	const sizes: number[] = [];
+	vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+		expect(path).toBe("/api/import/report");
+		const batch = JSON.parse(String(init.body));
+		sizes.push(batch.length);
+		return Response.json(batch);
+	});
+	expect(await refreshImportLinks(rows)).toEqual(rows);
+	expect(sizes).toEqual([500, 1]);
 });

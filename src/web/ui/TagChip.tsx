@@ -41,7 +41,7 @@ export function TagChip({
 				aria-pressed={selected}
 				onClick={onClick}
 				className={cx(
-					"inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 py-1 text-[13px] font-medium",
+					"inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 py-1 text-[0.8125rem] font-medium",
 					"transition-colors cursor-pointer select-none",
 					palette,
 					selected && "ring-2 ring-brand-500 ring-offset-1",
@@ -56,7 +56,7 @@ export function TagChip({
 	return (
 		<span
 			className={cx(
-				"inline-flex min-h-8 items-center gap-1 rounded-full border pl-3 text-[13px] font-medium",
+				"inline-flex min-h-8 items-center gap-1 rounded-full border pl-3 text-[0.8125rem] font-medium",
 				onRemove !== undefined ? "pr-1" : "pr-3",
 				palette,
 				className,
@@ -83,7 +83,7 @@ export function TagChip({
 					onClick={onRemove}
 					className={cx(
 						"relative inline-flex size-6 items-center justify-center rounded-full",
-						"hover:bg-black/10 transition-colors cursor-pointer",
+						"hover:bg-tag-hover transition-colors cursor-pointer",
 						"after:absolute after:-inset-2 after:content-['']",
 					)}
 				>

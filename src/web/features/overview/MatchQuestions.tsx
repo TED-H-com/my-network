@@ -117,7 +117,7 @@ export function Duplicate({
 				})}
 				{cardId && (
 					<Link
-						className="flex min-h-11 items-center justify-center rounded-xl bg-brand-700 px-4 py-2 text-center font-medium text-white hover:bg-brand-900"
+						className="flex min-h-11 items-center justify-center rounded-xl bg-brand-700 px-4 py-2 text-center font-medium text-on-accent hover:bg-brand-900"
 						href={`/cards/${cardId}`}
 					>
 						{t("overview.pickCard")}

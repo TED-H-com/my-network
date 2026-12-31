@@ -1,13 +1,15 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Building2, Plus } from "lucide-react";
 import { useState } from "react";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { type OrganizationsQuery, organizationsQuerySchema } from "../../../shared/api.ts";
 import type { OrganizationDetail, OrganizationSummary } from "../../../shared/model.ts";
 import { ORG_KINDS, type OrgKind } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
+import { useListPlace } from "../../app/ResumePlace.tsx";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, useOrganizations } from "../../data/overview.ts";
+import { organizationFilters, organizationParams, resumeEnabled } from "../../data/place.ts";
 import { useT } from "../../i18n/index.tsx";
 import {
 	Badge,
@@ -23,6 +25,7 @@ import {
 	TextArea,
 	TextField,
 } from "../../ui/index.ts";
+import { NameGroups, useGroupJump } from "../NameGroups.tsx";
 import { orgForm, validName } from "./logic.ts";
 import { More, Problem, Status, useOnline } from "./Shared.tsx";
 
@@ -132,12 +135,15 @@ export function OrgResults({
 	pick?: (item: OrganizationSummary) => void;
 }) {
 	const t = useT();
-	const query = useOrganizations(filters);
+	const jump = useGroupJump();
+	const query = useOrganizations({ ...filters, from: jump.from });
+	useListPlace(query, query.data?.pages.length);
 	const items = query.data?.pages
 		.flatMap((page) => page.items)
 		.filter((item) => item.id !== exclude);
 	return (
 		<div className="min-w-0">
+			{jump.restart}
 			<Status query={query} />
 			{items && (
 				<>
@@ -148,22 +154,33 @@ export function OrgResults({
 					{items.length === 0 ? (
 						<EmptyState titleAs="h3" icon={Building2} title={t("overview.noOrg")} />
 					) : (
-						<Card padding="none" className="divide-y divide-hairline">
-							{items.map((item) => (
-								<ListRow
-									key={item.id}
-									href={pick ? undefined : `/organizations/${item.id}`}
-									onClick={pick ? () => pick(item) : undefined}
-									title={
-										<BilingualText value={item.name} className="whitespace-normal wrap-anywhere" />
-									}
-									subtitle={<Badge>{t(`overview.org.${item.kind}`)}</Badge>}
-									trailing={t(item.personCount === 1 ? "overview.onePerson" : "overview.count", {
-										count: item.personCount,
-									})}
-								/>
-							))}
-						</Card>
+						<NameGroups groups={query.data?.pages[0]?.groups} jump={jump} items={items} level="h3">
+							{(members) => (
+								<Card padding="none" className="divide-y divide-hairline">
+									{members.map((item) => (
+										<ListRow
+											placeId={pick ? undefined : item.id}
+											key={item.id}
+											href={pick ? undefined : `/organizations/${item.id}`}
+											onClick={pick ? () => pick(item) : undefined}
+											title={
+												<BilingualText
+													value={item.name}
+													className="whitespace-normal wrap-anywhere"
+												/>
+											}
+											subtitle={<Badge>{t(`overview.org.${item.kind}`)}</Badge>}
+											trailing={t(
+												item.personCount === 1 ? "overview.onePerson" : "overview.count",
+												{
+													count: item.personCount,
+												},
+											)}
+										/>
+									))}
+								</Card>
+							)}
+						</NameGroups>
 					)}
 					<More query={query} />
 				</>
@@ -176,8 +193,18 @@ export default function Organizations() {
 	const t = useT();
 	usePageHeader({ title: t("nav.organizations") });
 	const [q, search] = useState("");
-	const [kind, setKind] = useState<OrgKind>();
-	const [sort, setSort] = useState<OrganizationsQuery["sort"]>("people");
+	const [, go] = useLocation();
+	const searchParams = useSearch();
+	const [local, setLocal] = useState(() => organizationFilters(""));
+	const remember = resumeEnabled();
+	const { kind, sort } = remember ? organizationFilters(searchParams) : local;
+	function change(next: typeof local) {
+		setLocal(next);
+		if (remember) {
+			const params = organizationParams(next);
+			go(params.size ? `/organizations?${params}` : "/organizations", { replace: true });
+		}
+	}
 	const [creating, create] = useState(false);
 	return (
 		<div className="grid items-start gap-5 lg:grid-cols-[19rem_minmax(0,1fr)]">
@@ -189,11 +216,13 @@ export default function Organizations() {
 					onSearch={search}
 				/>
 				<div className="grid grid-cols-2 gap-3 lg:grid-cols-1">
-					<Kind all value={kind} onChange={setKind} />
+					<Kind all value={kind} onChange={(kind) => change({ kind, sort })} />
 					<Select
 						label={t("overview.sort")}
 						value={sort}
-						onValueChange={(value) => setSort(organizationsQuerySchema.shape.sort.parse(value))}
+						onValueChange={(value) =>
+							change({ kind, sort: organizationsQuerySchema.shape.sort.parse(value) })
+						}
 						options={organizationsQuerySchema.shape.sort
 							.removeDefault()
 							.options.map((value) => ({ value, label: t(`overview.order.${value}`) }))}
@@ -209,7 +238,7 @@ export default function Organizations() {
 					</Button>
 				)}
 			</div>
-			<OrgResults filters={{ q, kind, sort }} />
+			<OrgResults key={JSON.stringify([q, kind, sort])} filters={{ q, kind, sort }} />
 		</div>
 	);
 }

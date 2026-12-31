@@ -82,11 +82,21 @@ export function errorText(
 			count: Number(details.count),
 		});
 	}
+	if (Object.hasOwn(errorsZh.research, reason ?? "")) {
+		const key = reason as keyof typeof errorsZh.research;
+		return t(`errors.research.${key}`);
+	}
 	switch (reason) {
 		case "qr_unavailable":
 			return t("people.noQr");
 		case "client_key_reused":
 			return t("people.creationConflict");
+		case "not_requested":
+			return t("cards.compare.consent");
+		case "destination_changed":
+			return t("cards.destinationChanged");
+		case "reading_selection":
+			return t("cards.compare.incomplete");
 		case "no_reading":
 			return t("cards.noReading");
 		case "capture_deleted":

@@ -229,7 +229,7 @@ export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	});
 	const uploads = inspections.get(ctx) ?? inspectedUploads(ctx);
 	inspections.set(ctx, uploads);
-	app.get("/api/backup", rejectCrossSite, ownerOnly, (c) => {
+	app.get("/api/backup", rejectCrossSite, ownerOnly, async (c) => {
 		const { photos } = backupQuerySchema.parse(c.req.query());
 		const headers = {
 			"Content-Type": "application/zip",
@@ -240,6 +240,11 @@ export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		const output = new PassThrough();
 		const cancelled = new AbortController();
 		const signal = AbortSignal.any([c.req.raw.signal, cancelled.signal]);
+		// The sweep, snapshot and first trial compression can exceed the idle timeout.
+		allowSilentWork(c);
+		// Wait for the first ZIP bytes or the writer's original preflight error.
+		const writing = writeInstallationBackup(ctx, output, { includePhotos: photos === "1", signal });
+		await Promise.race([new Promise<void>((resolve) => output.once("readable", resolve)), writing]);
 		const reader = Readable.toWeb(output, {
 			strategy: new ByteLengthQueuingStrategy({ highWaterMark: output.readableHighWaterMark }),
 		}).getReader();
@@ -254,12 +259,10 @@ export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 				return reader.cancel(reason);
 			},
 		});
-		void writeInstallationBackup(ctx, output, { includePhotos: photos === "1", signal }).catch(
-			(error) => {
-				if (!signal.aborted) ctx.log.error("Backup download failed", { error });
-				output.destroy(error);
-			},
-		);
+		void writing.catch((error) => {
+			if (!signal.aborted) ctx.log.error("Backup download failed", { error });
+			output.destroy(error);
+		});
 		return new Response(body, { headers });
 	});
 

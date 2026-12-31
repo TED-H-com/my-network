@@ -103,13 +103,18 @@ function initialArchive() {
 		...manifest,
 		schemaVersion: "0001_initial",
 		tables: structuredClone(manifest.tables).filter(
-			(t) => t.name !== "ai_usage" && t.name !== "google_link" && t.name !== "capture_key",
+			(t) =>
+				t.name !== "ai_usage" &&
+				t.name !== "google_link" &&
+				t.name !== "capture_key" &&
+				t.name !== "card_research",
 		),
 	};
 	const files = new Map(original);
 	files.delete("data/ai_usage.ndjson");
 	files.delete("data/google_link.ndjson");
 	files.delete("data/capture_key.ndjson");
+	files.delete("data/card_research.ndjson");
 	return { files, legacy };
 }
 
@@ -119,7 +124,7 @@ it("restores an initial-release archive with an empty AI ledger", async () => {
 	const target = await createTestRuntime();
 	try {
 		const result = await restoreBackup(target.ctx, path, options);
-		expect(result.rows).toMatchObject({ ai_usage: 0, setting: 1 });
+		expect(result.rows).toMatchObject({ ai_usage: 0, setting: 1, card_research: 0 });
 	} finally {
 		await target.dispose();
 	}
@@ -129,10 +134,13 @@ it("upgrades a 0002 backup with an empty Google link table", async () => {
 	const files = new Map(original);
 	files.delete("data/google_link.ndjson");
 	files.delete("data/capture_key.ndjson");
+	files.delete("data/card_research.ndjson");
 	const legacy = {
 		...manifest,
 		schemaVersion: "0002_ai_usage",
-		tables: manifest.tables.filter((t) => t.name !== "google_link" && t.name !== "capture_key"),
+		tables: manifest.tables.filter(
+			(t) => t.name !== "google_link" && t.name !== "capture_key" && t.name !== "card_research",
+		),
 	};
 	await repack(files.set("manifest.json", Buffer.from(JSON.stringify(legacy))));
 	const target = await createTestRuntime();
@@ -149,18 +157,22 @@ async function changeManifest(change: (copy: BackupManifest) => void) {
 	await repack(new Map(original).set("manifest.json", Buffer.from(JSON.stringify(copy))));
 }
 
+async function expectRefusal(target: TestRuntime, error: object) {
+	const settings = await target.ctx.db.selectFrom("setting").selectAll().execute();
+	using stage = vi.spyOn(target.ctx, "withStaging");
+	await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject(error);
+	expect(stage).not.toHaveBeenCalled();
+	for (const { name } of BACKUP_TABLES)
+		expect(await target.ctx.db.selectFrom(name).selectAll().execute()).toEqual(
+			name === "setting" ? settings : [],
+		);
+	expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
+}
+
 async function refused(error: object) {
 	const target = await createTestRuntime();
 	try {
-		const settings = await target.ctx.db.selectFrom("setting").selectAll().execute();
-		using stage = vi.spyOn(target.ctx, "withStaging");
-		await expect(restoreBackup(target.ctx, path, options)).rejects.toMatchObject(error);
-		expect(stage).not.toHaveBeenCalled();
-		for (const { name } of BACKUP_TABLES)
-			expect(await target.ctx.db.selectFrom(name).selectAll().execute()).toEqual(
-				name === "setting" ? settings : [],
-			);
-		expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
+		await expectRefusal(target, error);
 	} finally {
 		await target.dispose();
 	}
@@ -447,15 +459,20 @@ it("rejects an unterminated final setting", async () => {
 	await refused({ ...invalid, message: "Unterminated backup row in setting" });
 });
 
-it("checks duplicate, missing and unaccounted picture keys before writing", async () => {
+it("checks duplicate, missing and unaccounted picture keys before writing", async ({
+	onTestFinished,
+}) => {
+	// Each refusal verifies every table and the blob store before we reuse the target.
+	const target = await createTestRuntime();
+	onTestFinished(() => target.dispose());
 	const row = JSON.parse(original.get("data/blob.ndjson")?.toString() ?? "");
 	const other = sha256Hex(Buffer.from("another picture"));
 	await replaceRows("blob", [row, row]);
-	await refused({ ...invalid, message: "Duplicate blob row" });
+	await expectRefusal(target, { ...invalid, message: "Duplicate blob row" });
 	await changeManifest((copy) => {
 		copy.missingBlobs.push(other);
 	});
-	await refused({ ...invalid, message: "Unknown missing blob" });
+	await expectRefusal(target, { ...invalid, message: "Unknown missing blob" });
 	await replaceRows("blob", [row, { ...row, sha256: other }]);
-	await refused({ ...invalid, message: "Unaccounted for blob" });
-});
+	await expectRefusal(target, { ...invalid, message: "Unaccounted for blob" });
+}, 90_000);

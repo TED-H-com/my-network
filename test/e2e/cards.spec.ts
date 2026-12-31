@@ -657,82 +657,86 @@ async function cachedPersonalData(page: Page) {
 	});
 }
 
-test("sign-out clears private data in both tabs and keeps unsent captures for the next sign-in", async ({
-	page,
-	context,
-	installation,
-}, info) => {
-	const { api } = installation;
-	const created = await api.post("/api/cards", {
-		multipart: {
-			front: { name: "original.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
-		},
-	});
-	expect(created.status()).toBe(201);
-	await page.goto("/people");
-	await expect(page.getByRole("region", { name: "聯絡人", exact: true })).toBeVisible();
-	await page.evaluate(async () => {
-		await navigator.serviceWorker.ready;
-	});
-	await page.getByRole("link", { name: "名片", exact: true }).click();
-	await page.locator('#main-content a[href^="/cards/"]').first().click();
-	const front = page.locator('#main-content img[src^="/api/blobs/"]').first();
-	await front.click();
-	const photo = page.getByRole("dialog").getByRole("img");
-	await expect(photo).toBeVisible();
-	await layout(page);
-	// Simulate responses left by an older worker, including an image with no file extension.
-	await photo.evaluate(async (image) => {
-		const cache = await caches.open("my-network-previous");
-		const url = (image as HTMLImageElement).src;
-		await cache.addAll(["/api/people", url]);
-		await cache.put("/preview", await fetch(url));
-		localStorage.setItem(
-			"my-network.recent-searches",
-			JSON.stringify([{ mode: "q", text: "王大明" }]),
+test.describe("service worker cache cleanup", () => {
+	test.use({ serviceWorkers: "allow" });
+
+	test("sign-out clears private data in both tabs and keeps unsent captures for the next sign-in", async ({
+		page,
+		context,
+		installation,
+	}, info) => {
+		const { api } = installation;
+		const created = await api.post("/api/cards", {
+			multipart: {
+				front: { name: "original.jpg", mimeType: "image/jpeg", buffer: await renderTestCard() },
+			},
+		});
+		expect(created.status()).toBe(201);
+		await page.goto("/people");
+		await expect(page.getByRole("region", { name: "聯絡人", exact: true })).toBeVisible();
+		await page.evaluate(async () => {
+			await navigator.serviceWorker.ready;
+		});
+		await page.getByRole("link", { name: "名片", exact: true }).click();
+		await page.locator('#main-content a[href^="/cards/"]').first().click();
+		const front = page.locator('#main-content img[src^="/api/blobs/"]').first();
+		await front.click();
+		const photo = page.getByRole("dialog").getByRole("img");
+		await expect(photo).toBeVisible();
+		await layout(page);
+		// Simulate responses left by an older worker, including an image with no file extension.
+		await photo.evaluate(async (image) => {
+			const cache = await caches.open("my-network-previous");
+			const url = (image as HTMLImageElement).src;
+			await cache.addAll(["/api/people", url]);
+			await cache.put("/preview", await fetch(url));
+			localStorage.setItem(
+				"my-network.recent-searches",
+				JSON.stringify([{ mode: "q", text: "王大明" }]),
+			);
+		});
+		expect((await cachedPersonalData(page)).entries).toContain("/preview");
+		await page.keyboard.press("Escape");
+		const other = await context.newPage();
+		await other.goto("/people");
+		await expect(other.getByRole("region", { name: "聯絡人", exact: true })).toBeVisible();
+		expect((await cacheSizes(other))[0]).toBeGreaterThan(0);
+		await context.route("**/api/cards", (route) =>
+			route.request().method() === "POST" ? route.fulfill({ status: 503 }) : route.continue(),
 		);
+		const phone = info.project.name === "phone";
+		await (phone
+			? page.getByRole("link", { name: "新增名片", exact: true })
+			: page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true })
+		).click();
+		await captureFront(page);
+		await expect(page.getByRole("link", { name: "1 張名片等待上傳" })).toBeVisible();
+		if (phone) await button(page, "更多").click();
+		await page.getByRole("link", { name: "設定", exact: true }).click();
+		expect((await cacheSizes(page))[0]).toBeGreaterThan(2);
+		await button(page, "登出").click();
+		const dialog = page.getByRole("dialog");
+		await expect(dialog).toContainText("尚有 1 張名片未上傳");
+		await expectNoHorizontalOverflow(page);
+		await dialog.getByRole("button", { name: "確認", exact: true }).click();
+		for (const tab of [page, other]) {
+			// Settings labels its own passphrase section and fields the same way, and a strict-mode
+			// clash fails at once instead of retrying, so wait for the sign-in screen first.
+			await expect(tab.getByRole("heading", { level: 1, name: "登入" })).toBeVisible();
+			await expect(tab.getByLabel("通行密語")).toBeVisible();
+			expect(await cacheSizes(tab)).toEqual([0, 0]);
+		}
+		await expect.poll(() => cachedPersonalData(page)).toEqual({ entries: [], searches: null });
+		await other.close();
+		await context.unroute("**/api/cards");
+		await page.reload();
+		await page.getByLabel("通行密語").fill(PASSPHRASE);
+		await button(page, "登入").click();
+		await expect(page.getByText("名片已上傳", { exact: true })).toBeVisible();
+		expect(
+			cardListSchema.parse(await (await context.request.get("/api/cards")).json()).items,
+		).toHaveLength(2);
 	});
-	expect((await cachedPersonalData(page)).entries).toContain("/preview");
-	await page.keyboard.press("Escape");
-	const other = await context.newPage();
-	await other.goto("/people");
-	await expect(other.getByRole("region", { name: "聯絡人", exact: true })).toBeVisible();
-	expect((await cacheSizes(other))[0]).toBeGreaterThan(0);
-	await context.route("**/api/cards", (route) =>
-		route.request().method() === "POST" ? route.fulfill({ status: 503 }) : route.continue(),
-	);
-	const phone = info.project.name === "phone";
-	await (phone
-		? page.getByRole("link", { name: "新增名片", exact: true })
-		: page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true })
-	).click();
-	await captureFront(page);
-	await expect(page.getByRole("link", { name: "1 張名片等待上傳" })).toBeVisible();
-	if (phone) await button(page, "更多").click();
-	await page.getByRole("link", { name: "設定", exact: true }).click();
-	expect((await cacheSizes(page))[0]).toBeGreaterThan(2);
-	await button(page, "登出").click();
-	const dialog = page.getByRole("dialog");
-	await expect(dialog).toContainText("尚有 1 張名片未上傳");
-	await expectNoHorizontalOverflow(page);
-	await dialog.getByRole("button", { name: "確認", exact: true }).click();
-	for (const tab of [page, other]) {
-		// Settings labels its own passphrase section and fields the same way, and a strict-mode
-		// clash fails at once instead of retrying, so wait for the sign-in screen first.
-		await expect(tab.getByRole("heading", { level: 1, name: "登入" })).toBeVisible();
-		await expect(tab.getByLabel("通行密語")).toBeVisible();
-		expect(await cacheSizes(tab)).toEqual([0, 0]);
-	}
-	await expect.poll(() => cachedPersonalData(page)).toEqual({ entries: [], searches: null });
-	await other.close();
-	await context.unroute("**/api/cards");
-	await page.reload();
-	await page.getByLabel("通行密語").fill(PASSPHRASE);
-	await button(page, "登入").click();
-	await expect(page.getByText("名片已上傳", { exact: true })).toBeVisible();
-	expect(
-		cardListSchema.parse(await (await context.request.get("/api/cards")).json()).items,
-	).toHaveLength(2);
 });
 
 test("a capture rejected by an expired session resumes after signing back in", async ({
@@ -1100,58 +1104,62 @@ test("a skipped card explains the quota in both languages and can be read again"
 	await layout(page);
 });
 
-test("offline first visit to Add card accepts a photo from the signed-in dashboard", async ({
-	page,
-	context,
-	installation,
-}, info) => {
-	installation.mock.control.defaultValue = reading("離線測試");
-	await page.goto("/");
-	await page.locator("main").waitFor();
-	await page.evaluate(async () => {
-		await navigator.serviceWorker.ready;
-	});
-	await context.setOffline(true);
-	await (info.project.name === "phone"
-		? page
-				.getByRole("navigation", { name: "主要導覽" })
-				.getByRole("link", { name: "新增名片", exact: true })
-		: page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true })
-	).click();
-	await captureFront(page);
-	await expect(page.getByRole("heading", { name: "名片已保存在這台裝置上" })).toBeVisible();
-	await expect(button(page, "查看這張名片")).toHaveCount(0);
-	await layout(page);
-	await context.setOffline(false);
-	await expect(page.getByRole("heading", { name: "已將名片上傳至伺服器" })).toBeVisible();
-	await expect(button(page, "查看這張名片")).toBeEnabled();
-	expect(await list(installation)).toHaveLength(1);
-});
+test.describe("offline app shell", () => {
+	test.use({ serviceWorkers: "allow" });
 
-test("Reset view retries an uncached route after reconnecting", async ({
-	page,
-	context,
-	installation: _installation,
-}) => {
-	await page.goto("/");
-	await page.locator("main").waitFor();
-	await page.evaluate(async () => {
-		await navigator.serviceWorker.ready;
+	test("offline first visit to Add card accepts a photo from the signed-in dashboard", async ({
+		page,
+		context,
+		installation,
+	}, info) => {
+		installation.mock.control.defaultValue = reading("離線測試");
+		await page.goto("/");
+		await page.locator("main").waitFor();
+		await page.evaluate(async () => {
+			await navigator.serviceWorker.ready;
+		});
+		await context.setOffline(true);
+		await (info.project.name === "phone"
+			? page
+					.getByRole("navigation", { name: "主要導覽" })
+					.getByRole("link", { name: "新增名片", exact: true })
+			: page.getByRole("complementary").getByRole("button", { name: "新增名片", exact: true })
+		).click();
+		await captureFront(page);
+		await expect(page.getByRole("heading", { name: "名片已保存在這台裝置上" })).toBeVisible();
+		await expect(button(page, "查看這張名片")).toHaveCount(0);
+		await layout(page);
+		await context.setOffline(false);
+		await expect(page.getByRole("heading", { name: "已將名片上傳至伺服器" })).toBeVisible();
+		await expect(button(page, "查看這張名片")).toBeEnabled();
+		expect(await list(installation)).toHaveLength(1);
 	});
-	await context.setOffline(true);
-	await page.getByRole("link", { name: "聯絡人", exact: true }).click();
-	await expect(page.getByText("畫面發生未預期的錯誤")).toBeVisible();
-	// Moving to a page that has loaded clears the error without a reload.
-	await page.getByRole("link", { name: "總覽", exact: true }).click();
-	await expect(page.getByText("畫面發生未預期的錯誤")).toHaveCount(0);
-	await expect(page).toHaveURL("/");
-	await page.getByRole("link", { name: "聯絡人", exact: true }).click();
-	await expect(page.getByText("畫面發生未預期的錯誤")).toBeVisible();
-	await context.setOffline(false);
-	await button(page, "重設畫面").click();
-	await expect(page.getByRole("region", { name: "聯絡人", exact: true })).toBeVisible();
-	await expect(page).toHaveURL("/people");
-	await layout(page);
+
+	test("Reset view retries an uncached route after reconnecting", async ({
+		page,
+		context,
+		installation: _installation,
+	}) => {
+		await page.goto("/");
+		await page.locator("main").waitFor();
+		await page.evaluate(async () => {
+			await navigator.serviceWorker.ready;
+		});
+		await context.setOffline(true);
+		await page.getByRole("link", { name: "聯絡人", exact: true }).click();
+		await expect(page.getByText("畫面發生未預期的錯誤")).toBeVisible();
+		// Moving to a page that has loaded clears the error without a reload.
+		await page.getByRole("link", { name: "總覽", exact: true }).click();
+		await expect(page.getByText("畫面發生未預期的錯誤")).toHaveCount(0);
+		await expect(page).toHaveURL("/");
+		await page.getByRole("link", { name: "聯絡人", exact: true }).click();
+		await expect(page.getByText("畫面發生未預期的錯誤")).toBeVisible();
+		await context.setOffline(false);
+		await button(page, "重設畫面").click();
+		await expect(page.getByRole("region", { name: "聯絡人", exact: true })).toBeVisible();
+		await expect(page).toHaveURL("/people");
+		await layout(page);
+	});
 });
 
 test("deleted pending card stays deleted after a lost response", async ({ page, installation }) => {

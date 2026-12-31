@@ -9,6 +9,7 @@ import {
 	LogOut,
 	MessageCircle,
 	Monitor,
+	Palette,
 	ScanFace,
 	ShieldCheck,
 	Sparkles,
@@ -21,6 +22,7 @@ import {
 	blobUrl,
 	type FaceSettings,
 	faceSettingsInputSchema,
+	followupWordingSchema,
 	type Preferences,
 	preferencesInputSchema,
 	type Settings as SettingsData,
@@ -28,11 +30,14 @@ import {
 } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import { localDate } from "../../../shared/ids.ts";
+import { type ResearchSetting, researchSettingSchema } from "../../../shared/research.ts";
 import { AI_PROVIDERS, type AiProvider, type UiLanguage } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import { admin } from "../../data/admin.ts";
 import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
+import { resumeEnabled, setResume } from "../../data/place.ts";
+import { researchApi, researchSettings } from "../../data/research.ts";
 import { formatDate, languageOptions, toHtmlLang, useLanguage, useT } from "../../i18n/index.tsx";
 import { hasOpenDialog } from "../../ui/focus.ts";
 import {
@@ -49,6 +54,7 @@ import {
 	Switch,
 	TextField,
 	useConfirm,
+	useToast,
 } from "../../ui/index.ts";
 import { Calendar, Devices, Passphrase, Tokens } from "./Access.tsx";
 import {
@@ -102,6 +108,72 @@ function Region() {
 					<PreferencesForm preferences={preferences} reload={() => void settings.refetch()} />
 				)}
 			</Loaded>
+		</>
+	);
+}
+
+function Appearance() {
+	const [resume, changeResume] = useState(resumeEnabled);
+	const t = useT();
+	const toast = useToast();
+	// The head script validates both values. Keep the document as the page-lifetime
+	// source of truth when this panel unmounts and storage is unavailable.
+	const [value, setValue] = useState(() => {
+		const { theme, textSize } = document.documentElement.dataset;
+		return { theme: theme ?? "light", textSize: textSize ?? "standard" };
+	});
+	function apply(next: typeof value) {
+		Object.assign(document.documentElement.dataset, next);
+		setValue(next);
+		try {
+			localStorage.setItem("my-network.appearance", JSON.stringify(next));
+		} catch {
+			toast.success(t("admin.appearanceOptions.applied"), { id: "appearance" });
+			return;
+		}
+		toast.success(t("admin.saved"), { id: "appearance" });
+	}
+	return (
+		<>
+			<p>{t("admin.appearanceOptions.browserOnly")}</p>
+			<p>{t("admin.appearanceOptions.theme")}</p>
+			<SegmentedControl
+				fullWidth
+				className="max-sm:[&_label]:px-1"
+				ariaLabel={t("admin.appearanceOptions.theme")}
+				value={value.theme}
+				options={[
+					{ value: "light", label: t("admin.appearanceOptions.light") },
+					{ value: "dark", label: t("admin.appearanceOptions.dark") },
+					{ value: "system", label: t("admin.appearanceOptions.system") },
+				]}
+				onChange={(theme) => apply({ ...value, theme })}
+			/>
+			<p>{t("admin.appearanceOptions.textSize")}</p>
+			<SegmentedControl
+				fullWidth
+				className="max-sm:[&_label]:px-1"
+				ariaLabel={t("admin.appearanceOptions.textSize")}
+				value={value.textSize}
+				options={[
+					{ value: "standard", label: t("admin.appearanceOptions.standard") },
+					{ value: "large", label: t("admin.appearanceOptions.large") },
+					{ value: "extra-large", label: t("admin.appearanceOptions.extraLarge") },
+				]}
+				onChange={(textSize) => apply({ ...value, textSize })}
+			/>
+			<Switch
+				checked={resume === true}
+				disabled={resume === null}
+				label={t("admin.appearanceOptions.resume")}
+				ariaLabel={t("admin.appearanceOptions.resume")}
+				description={
+					resume === null
+						? t("admin.appearanceOptions.blocked")
+						: t("admin.appearanceOptions.remember")
+				}
+				onCheckedChange={(checked) => changeResume(setResume(checked))}
+			/>
 		</>
 	);
 }
@@ -179,14 +251,62 @@ function PreferencesForm({
 	);
 }
 
+function ResearchForm({ research }: { research: ResearchSetting }) {
+	const t = useT();
+	const search = useSearch();
+	const editor = useSettingEditor({
+		section: "research",
+		snapshot: research,
+		fields: research,
+		reason: "research_changed",
+		schema: researchSettingSchema,
+		send: researchApi.save,
+		refresh: "settings",
+	});
+	useEffect(() => {
+		if (new URLSearchParams(search).get("panel") === "research" && !hasOpenDialog()) {
+			const control = document.getElementById("research");
+			control?.focus();
+			control?.scrollIntoView({ block: "center" });
+		}
+	}, [search]);
+	return (
+		<section
+			aria-label={t("admin.publicResearch")}
+			className="grid gap-3 border-t border-hairline pt-4"
+		>
+			{editor.notice}
+			<Switch
+				id="research"
+				label={t("admin.publicResearch")}
+				checked={editor.value.enabled}
+				disabled={editor.isPending}
+				onCheckedChange={(enabled) => editor.change({ enabled })}
+			/>
+			<p>{t("admin.researchData")}</p>
+			{editor.hint("enabled", t(research.enabled ? "admin.on" : "admin.off"))}
+			<Failure error={editor.error} />
+			<SettingButtons
+				editor={editor}
+				label={t("admin.applyResearch")}
+				onSave={() => editor.submit({ ...editor.value, base: research })}
+			/>
+		</section>
+	);
+}
+
 function AI() {
+	const consent = useQuery(researchSettings);
 	const settings = useSettings();
 	const t = useT();
 	return (
 		<>
 			<Loaded query={settings}>
-				{({ ai, aiModels }) => (
-					<Provider view={ai} models={aiModels} reload={() => void settings.refetch()} />
+				{({ ai, aiModels, followupWording }) => (
+					<>
+						<Provider view={ai} models={aiModels} reload={() => void settings.refetch()} />
+						<WordingSetting saved={followupWording} />
+					</>
 				)}
 			</Loaded>
 			<div className="grid gap-2 border-t border-hairline pt-4">
@@ -195,8 +315,48 @@ function AI() {
 				<p>{t("admin.searchData")}</p>
 				<p>{t("admin.tagData")}</p>
 			</div>
+			<Loaded query={consent}>{({ research }) => <ResearchForm research={research} />}</Loaded>
 			<UsagePanel />
 		</>
+	);
+}
+
+function WordingSetting({ saved }: { saved: SettingsData["followupWording"] }) {
+	const t = useT();
+	const editor = useSettingEditor({
+		section: "followupWording",
+		snapshot: saved,
+		fields: saved,
+		reason: "wording_changed",
+		schema: followupWordingSchema,
+		send: admin.followupWording,
+		refresh: "settings",
+	});
+	const label = t("admin.wording");
+	return (
+		<fieldset aria-label={label} className="grid min-w-0 gap-3 border-t border-hairline pt-4">
+			{editor.notice}
+			<Switch
+				label={label}
+				ariaLabel={label}
+				checked={editor.value.enabled}
+				disabled={editor.isPending}
+				description={
+					<>
+						{t("admin.wordingData")}{" "}
+						{editor.hint("enabled", t(saved.enabled ? "admin.on" : "admin.off"))}
+					</>
+				}
+				onCheckedChange={(enabled) => editor.change({ enabled })}
+			/>
+			<Failure error={editor.error} />
+			{editor.dirty && (
+				<SettingButtons
+					editor={editor}
+					onSave={() => editor.submit({ ...editor.value, base: saved })}
+				/>
+			)}
+		</fieldset>
 	);
 }
 
@@ -420,6 +580,7 @@ function ProviderModelList({ form }: { form: ProviderForm }) {
 			{listing.error && (
 				<ErrorState
 					compact
+					actionError={listing.error}
 					title={t("admin.listFailed")}
 					description={errorText(t, listing.error)}
 					onRetry={canList ? () => listing.mutate(undefined, refreshUsage) : undefined}
@@ -850,6 +1011,7 @@ function About() {
 
 const sections = [
 	["regionTitle", Languages, Region],
+	["appearance", Palette, Appearance],
 	["ai", Sparkles, AI],
 	["google", ContactRound, Google],
 	["line", MessageCircle, Line],

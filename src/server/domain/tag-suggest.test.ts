@@ -775,8 +775,8 @@ describe("suggesting tags in the background", () => {
 			});
 		}
 		expect((await jobs()).map((job) => [job.status, job.attempts, job.result])).toEqual([
-			["done", 1, { personId: first, suggested: 1 }],
-			["done", 1, { personId: second, suggested: 2 }],
+			["done", 1, { suggested: 1 }],
+			["done", 1, { suggested: 2 }],
 		]);
 		expect((await questions()).map((item) => [item.personId, item.payload]).sort()).toEqual(
 			[
@@ -811,10 +811,9 @@ describe("suggesting tags in the background", () => {
 		await running.idle();
 
 		expect((await jobs()).map((job) => [job.status, job.result])).toEqual([
-			["done", { skipped: "person_gone" }],
 			["done", { skipped: "person_archived" }],
 			// Merged into someone: the question is asked about the one who was kept.
-			["done", { personId: kept, suggested: 1 }],
+			["done", { suggested: 1 }],
 		]);
 		expect(mock().control.requests).toHaveLength(1);
 		expect((await questions()).map((item) => item.personId)).toEqual([kept]);

@@ -1,6 +1,8 @@
 import { z } from "zod";
+import { bilingual, bilingualSchema } from "../../shared/bilingual.ts";
 import { AppError } from "../../shared/errors.ts";
 import { type PersonDetail, personDetailSchema } from "../../shared/model.ts";
+import { usableNameParts } from "../../shared/name-parts.ts";
 
 export const EXPORT_FORMAT = "my-network.export";
 export const EXPORT_VERSION = 1;
@@ -10,7 +12,12 @@ const jsonExportEnvelopeSchema = z.strictObject({
 	version: z.literal(EXPORT_VERSION),
 	exportedAt: z.string().refine((value) => value.trim() !== ""),
 	appVersion: z.string().refine((value) => value.trim() !== ""),
-	people: z.array(personDetailSchema),
+	people: z.array(
+		personDetailSchema.extend({
+			familyName: bilingualSchema.optional(),
+			givenName: bilingualSchema.optional(),
+		}),
+	),
 });
 
 export function toJsonExport(
@@ -25,7 +32,16 @@ export function toJsonExport(
 		version: EXPORT_VERSION,
 		exportedAt: meta.exportedAt,
 		appVersion: meta.appVersion,
-		people: [...people],
+		people: people.map((person) => {
+			const { familyName, givenName, ...legacy } = person;
+			const usable = usableNameParts(person.name, familyName, givenName);
+			if (!usable.local && !usable.latin) return legacy;
+			return {
+				...legacy,
+				familyName: bilingual(usable.local?.family, usable.latin?.family),
+				givenName: bilingual(usable.local?.given, usable.latin?.given),
+			};
+		}),
 	};
 	return `${JSON.stringify(payload, null, 2)}\n`;
 }

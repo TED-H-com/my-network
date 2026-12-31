@@ -1,5 +1,6 @@
 import { useT } from "../../i18n/index.tsx";
 import { Button, Checkbox } from "../../ui/index.ts";
+import { useUploadFocus } from "../../ui/recoveryFocus.tsx";
 import { FileField, Save } from "./common.tsx";
 import { type Options, walletQuery } from "./wallet.ts";
 
@@ -61,6 +62,7 @@ export function WalletOptions({
 	preview: (query: string) => void;
 }) {
 	const t = useT();
+	const focus = useUploadFocus(busy || percent !== undefined);
 	const { categories } = options;
 	const { query, tooLong } = walletQuery(options);
 	const checked = categories.filter((c) => c.selected).length;
@@ -133,6 +135,7 @@ export function WalletOptions({
 				{tooLong && <p role="alert">{t("wallet.tooLong")}</p>}
 				{percent === undefined && (
 					<Save
+						ref={focus.start}
 						label={t(again ? "wallet.again" : "wallet.preview")}
 						pending={false}
 						disabled={!file?.size || tooLong}
@@ -146,7 +149,14 @@ export function WalletOptions({
 					<p aria-live="polite">
 						{percent === 100 ? t("wallet.reading") : `${t("admin.upload")} ${percent}%`}
 					</p>
-					<Button className="justify-self-start" variant="secondary" onClick={cancel}>
+					<Button
+						className="justify-self-start"
+						variant="secondary"
+						onClick={() => {
+							focus.onCancel();
+							cancel();
+						}}
+					>
 						{t("common.cancel")}
 					</Button>
 				</div>

@@ -6,12 +6,21 @@ import {
 } from "../../shared/bilingual.ts";
 import { bytesToBase64, textToBase64Url } from "../../shared/encoding.ts";
 import { notFound } from "../../shared/errors.ts";
-import type { Contact, Identity, PersonDetail } from "../../shared/model.ts";
+import {
+	type Contact,
+	heldRoleTitles,
+	type Identity,
+	isActiveContact,
+	type PersonDetail,
+} from "../../shared/model.ts";
+import { usableNameParts } from "../../shared/name-parts.ts";
 import { isTaxId, TAX_ID_LABEL, taxIdDigits } from "../../shared/tax-id.ts";
 import { PHONE_KINDS } from "../../shared/vocab.ts";
 import { escapeText, foldLine, splitDialString } from "./content-line.ts";
 import { type ExportLabels, type ExportLanguage, exportLabels } from "./labels.ts";
 import { type PointCorrections, transferMetadata } from "./transfer.ts";
+
+export { isActiveContact } from "../../shared/model.ts";
 
 // The vCard writer. It runs in the browser as well as on the server (the project site renders
 // digital cards with it), so it must not import Node modules. The parser, which needs Node
@@ -152,13 +161,19 @@ export function sideBySide(value: Bilingual, prefer: Script): string {
 		.join(" ");
 }
 
+function scriptName({ name, familyName, givenName }: PersonDetail, script: Script): NameParts {
+	const parts = usableNameParts(name, familyName, givenName)[script];
+	return parts ? [parts.family, parts.given, "", "", ""] : splitStructuredName(name[script]);
+}
+
 /**
  * Name components for an address book that shows one name. A name printed in two scripts goes in
  * whole, both scripts side by side, so neither is hidden and either one finds the contact.
  */
-export function addressBookName(name: Bilingual, prefer: Script): NameParts {
-	const joined = sideBySide(name, prefer);
-	return name.local && name.latin ? [joined, "", "", "", ""] : splitStructuredName(joined);
+export function addressBookName(person: PersonDetail, prefer: Script): NameParts {
+	const { name } = person;
+	if (name.local && name.latin) return [sideBySide(name, prefer), "", "", "", ""];
+	return scriptName(person, name.local ? "local" : "latin");
 }
 
 /**
@@ -166,8 +181,7 @@ export function addressBookName(name: Bilingual, prefer: Script): NameParts {
  * for a role that has ended, the ones it had.
  */
 export function heldTitles(identity: Identity, prefer: Script): string {
-	const held = identity.titles.filter((t) => t.isCurrent);
-	return (held.length || identity.isCurrent ? held : identity.titles)
+	return heldRoleTitles(identity)
 		.map((t) => sideBySide(t.title, prefer))
 		.filter(Boolean)
 		.join(" / ");
@@ -341,11 +355,6 @@ function roleName(identity: Identity, prefer: Script): string {
 	);
 }
 
-/** Only active details from the selected role belong on a public card. */
-export function isActiveContact(contact: Contact): boolean {
-	return contact.status !== "retired";
-}
-
 type AddressBookOptions = Extract<CardOptions, { version: "3.0" }>;
 
 /** All roles and personal details share one set of property keys and group numbers. */
@@ -411,7 +420,7 @@ function writeAddressBookName(
 	const main = roles[0];
 	const both = (value: Bilingual) => sideBySide(value, prefer);
 	lines.push(
-		`N:${addressBookName(person.name, prefer).map(escapeText).join(";")}`,
+		`N:${addressBookName(person, prefer).map(escapeText).join(";")}`,
 		`FN:${escapeText(both(person.name))}`,
 	);
 	if (person.reading) lines.push(`X-PHONETIC-LAST-NAME:${escapeText(person.reading)}`);
@@ -573,8 +582,8 @@ function writeNames({ lines, variants }: CompleteCard, person: PersonDetail) {
 	for (const { params, raw } of names) lines.push(`FN${params}:${escapeText(raw)}`);
 	if (!names.length) lines.push("FN:");
 	const sort = person.reading ? `;SORT-AS=${quoted(person.reading)}` : "";
-	for (const { raw, params } of variants(person.name)) {
-		lines.push(`N${params}${sort}:${splitStructuredName(raw).map(escapeText).join(";")}`);
+	for (const { script, params } of variants(person.name)) {
+		lines.push(`N${params}${sort}:${scriptName(person, script).map(escapeText).join(";")}`);
 	}
 	if (!names.length) lines.push(`N${sort}:;;;;`);
 	if (person.reading) lines.push(`X-PHONETIC-LAST-NAME:${escapeText(person.reading)}`);

@@ -19,12 +19,15 @@ import { createCard } from "./cards.ts";
 import { confirmCard, detachCard, resolveTitleHistory } from "./confirm.ts";
 import { applyFaceDecision, setAvatar, suggestForFace } from "./faces.ts";
 import { applyImport, previewImport } from "./import.ts";
+import { insertImportPeople } from "./import-people.ts";
 import { archiveCard, archivePerson, deletePerson, restorePerson } from "./lifecycle.ts";
 import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { snapshotPersonEdit } from "./people-read.ts";
+import { preparePersonEdit } from "./person-edit.ts";
 import { getReviewRow, openReviewItem } from "./review.ts";
 import { answerReviewItem } from "./review-actions.ts";
+import { defaultRegion } from "./settings.ts";
 import { mergeTags, tagPeople } from "./tags.ts";
 
 let runtime: TestRuntime;
@@ -744,13 +747,13 @@ it("erasing a merged source keeps a minimal record of the merge in the keeper's 
 	await erase(source);
 	const rows = (await logs()).filter((row) => row.group_id === mergeId);
 	expect(JSON.stringify(rows)).not.toMatch(/source private|Source Example/);
-	// Ids, action and time of the keeper's merge stay; only personal data goes.
+	// The keeper retains the action and time without the erased source ID.
 	expect(rows).toMatchObject([
 		{
 			entity_id: keeper,
 			action: "merge",
 			before_json: null,
-			after_json: JSON.stringify({ mergedId: source }),
+			after_json: JSON.stringify({ mergedId: null }),
 		},
 	]);
 });
@@ -943,7 +946,10 @@ async function importCsv(csv: string) {
 		actor,
 	);
 	expect(report.failed).toEqual([]);
-	return report.created.map((row) => row.personId);
+	return report.created.map((row) => {
+		expect.assert(row.personId);
+		return row.personId;
+	});
 }
 
 it.each(["one CSV", "separate CSVs", "same-millisecond saves", "bulk tagging"])(
@@ -1638,6 +1644,15 @@ it("matches the server for 160 seeded pairs near edit limits", async () => {
 		contact("address", sample("台北市", "台北市", ""), { valueLatin: "Taipei" }),
 		contact("address", "高雄市", { valueLatin: sample("", "Kaohsiung") }),
 	];
+	// These new people have no links or tags. Batch their titles and contacts instead of
+	// saving each row separately and loading both full profiles twice per pair.
+	const region = await defaultRegion(ctx.db);
+	const fixture = (latin: string, fields: Partial<PersonEdit>) => ({
+		personId: newId(),
+		edit: preparePersonEdit(person({ latin }, fields)),
+		native: false,
+		tags: [],
+	});
 	const outcomes = new Set<string | null>();
 	for (let i = 0; i < 160; i++) {
 		const roles = i % 8 === 0,
@@ -1664,7 +1679,7 @@ it("matches the server for 160 seeded pairs near edit limits", async () => {
 			extraKept.push(...(boardFirst ? [board, office] : [office, board]));
 			extraSource.push(moreContacts(), moreTitles());
 		}
-		const keeper = await add(`Keeper ${i}`, {
+		const kept = fixture(`Keeper ${i}`, {
 			identities: [
 				shared(false),
 				...extraKept,
@@ -1672,10 +1687,17 @@ it("matches the server for 160 seeded pairs near edit limits", async () => {
 			],
 			contacts: personal ? [...details(95 + random(3)), ...variants()] : [],
 		});
-		const source = await add(`Source ${i}`, {
+		const incomingPerson = fixture(`Source ${i}`, {
 			identities: [shared(true), ...extraSource],
 			contacts: personal ? variants() : [],
 		});
+		await ctx.db
+			.transaction()
+			.execute((tx) =>
+				insertImportPeople(tx, [kept, incomingPerson], [], ctx.now().toISOString(), actor, region),
+			);
+		const keeper = kept.personId;
+		const source = incomingPerson.personId;
 		const preview = previewMergeLimit(await get(keeper), await get(source));
 		let field: string | null = null;
 		try {

@@ -7,7 +7,7 @@ import { isTaxId, taxIdContact } from "../../../shared/tax-id.ts";
 import { ORG_KINDS, PHONE_KINDS } from "../../../shared/vocab.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
-import { useT } from "../../i18n/index.tsx";
+import { removeRowLabel, useLanguage, useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
 import {
 	BilingualField,
@@ -63,8 +63,9 @@ export function Pair({
 }
 function Remove({ what, onRemove }: { what: string; onRemove: () => void }) {
 	const confirm = useConfirm();
+	const { language } = useLanguage();
 	const t = useT();
-	const title = t("people.remove", { what });
+	const title = removeRowLabel(language, what);
 	return (
 		<IconButton
 			icon={Trash2}

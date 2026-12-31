@@ -33,6 +33,7 @@ import {
 	Skeleton,
 	useConfirm,
 } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { PersonChoice, PersonSearch } from "../people/PersonSearch.tsx";
 import { forMatch } from "./model.ts";
 import { QueryError, useInvalidate, useOnline } from "./shared.tsx";
@@ -394,13 +395,14 @@ function MatchStatus({ match, draft }: { match: MatchState; draft: CardDraft }) 
 		<>
 			{preview.isPending && <Skeleton variant="card" />}
 			{changed && (
-				<p role="alert" className="text-warning-700">
+				<Alert as="p" actionError={save.error} className="text-warning-700">
 					{t("cards.changed")}
-				</p>
+				</Alert>
 			)}
 			{preview.error && preview.variables.source === draft && (
 				<ErrorState
 					compact
+					actionError={preview.error}
 					description={errorText(t, preview.error)}
 					onRetry={
 						online
@@ -412,7 +414,12 @@ function MatchStatus({ match, draft }: { match: MatchState; draft: CardDraft }) 
 				/>
 			)}
 			{save.error && !changed && (
-				<ErrorState compact title={t("cards.saveFailed")} description={errorText(t, save.error)} />
+				<ErrorState
+					compact
+					title={t("cards.saveFailed")}
+					actionError={save.error}
+					description={errorText(t, save.error)}
+				/>
 			)}
 		</>
 	);

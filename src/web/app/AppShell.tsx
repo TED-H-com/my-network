@@ -132,7 +132,7 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 						)}
 						<h1
 							tabIndex={-1}
-							className="m-0 wrap-anywhere text-[21px] font-semibold leading-tight text-ink-primary"
+							className="m-0 wrap-anywhere text-[1.3125rem] font-semibold leading-tight text-ink-primary"
 						>
 							{resolvedTitle}
 						</h1>
@@ -166,7 +166,7 @@ function ShellHeaderBars({ activeRoutes, destinations }: ShellHeaderBarsProps) {
 						{hasBack && headerConfig.back !== undefined && <BackControl back={headerConfig.back} />}
 						<h1
 							tabIndex={-1}
-							className="m-0 truncate text-[22px] font-semibold leading-tight text-ink-primary lg:text-2xl"
+							className="m-0 truncate text-[1.375rem] font-semibold leading-tight text-ink-primary lg:text-2xl"
 						>
 							{resolvedTitle}
 						</h1>
@@ -490,7 +490,7 @@ function MobileTab({ route, location }: NavLinkProps) {
 					<span
 						className={cx(
 							"-mt-5 inline-flex size-12 items-center justify-center rounded-full",
-							"border-2 border-surface bg-brand-700 text-white transition-colors",
+							"border-2 border-surface bg-brand-700 text-on-accent transition-colors",
 							"hover:bg-brand-900 active:bg-brand-900",
 						)}
 					>
@@ -498,7 +498,7 @@ function MobileTab({ route, location }: NavLinkProps) {
 					</span>
 					<span
 						className={cx(
-							"text-[11px] font-medium leading-none",
+							"text-[0.6875rem] font-medium leading-none",
 							active ? "text-brand-700" : "text-ink-secondary",
 						)}
 					>
@@ -520,7 +520,7 @@ function MobileTab({ route, location }: NavLinkProps) {
 			)}
 		>
 			<Icon aria-hidden="true" className="size-5" />
-			<span className="max-w-full px-1 text-center text-[11px] font-medium leading-none wrap-anywhere">
+			<span className="max-w-full px-1 text-center text-[0.6875rem] font-medium leading-none wrap-anywhere">
 				{label}
 			</span>
 		</Link>
@@ -556,7 +556,7 @@ function MoreButton({
 			)}
 		>
 			<MoreHorizontal aria-hidden="true" className="size-5" />
-			<span className="text-[11px] font-medium leading-none">{t("nav.more")}</span>
+			<span className="text-[0.6875rem] font-medium leading-none">{t("nav.more")}</span>
 			{reviewCount > 0 && moreRoutes.some((route) => route.supportsBadge === true) && (
 				<span className="absolute right-3 top-1.5 size-2 rounded-full bg-brand-500">
 					<span className="sr-only">{t("nav.reviewPending")}</span>
@@ -656,7 +656,7 @@ export function AppShell({
 					className={cx(
 						"sr-only left-4 top-4 focus:not-sr-only focus:fixed focus:z-50",
 						"focus:rounded-[var(--radius-control)] focus:bg-brand-700 focus:px-4 focus:py-2.5",
-						"focus:text-sm focus:font-medium focus:text-white",
+						"focus:text-sm focus:font-medium focus:text-on-accent",
 					)}
 				>
 					{t("app.skipToContent")}

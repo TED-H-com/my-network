@@ -18,6 +18,8 @@ export default defineConfig({
 	reporter: process.env.CI === undefined ? "list" : [["list"], ["github"]],
 	use: {
 		browserName: "chromium",
+		// A controlling worker can take requests away from page.route. Opt in only for worker tests.
+		serviceWorkers: "block",
 		locale: "zh-TW",
 		timezoneId: "Asia/Taipei",
 		trace: "retain-on-failure",

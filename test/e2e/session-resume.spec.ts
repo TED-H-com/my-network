@@ -1,4 +1,4 @@
-import type { Page, Route } from "@playwright/test";
+import type { BrowserContext, Page, Route } from "@playwright/test";
 import { dashboardSchema } from "../../src/shared/api.ts";
 import { setUiLanguage } from "./support/a11y.ts";
 import { settle } from "./support/a11y-seed.ts";
@@ -14,15 +14,24 @@ async function draft(page: Page, name: string) {
 	await nameField(page).fill(name);
 }
 
-async function expire(page: Page) {
+async function expire(page: Page, context?: BrowserContext) {
 	await draft(page, "Other draft");
-	await refuseSave(page);
+	await refuseSave(page, context);
 }
 
-async function refuseSave(page: Page) {
-	await page.route("**/api/people", (route) => route.fulfill({ status: 401 }));
+async function refuseSave(page: Page, context?: BrowserContext) {
+	// Keep the 401 local to this tab unless a worker can issue the request on its behalf.
+	let refusedMethod: string | undefined;
+	await (context ?? page).route("**/api/people", (route) => {
+		const method = route.request().method();
+		if (method !== "POST") return route.fallback();
+		refusedMethod = method;
+		return route.fulfill({ status: 401 });
+	});
 	await button(page, "儲存").click();
 	await expect(login(page)).toBeVisible();
+	// A 401 on the list refresh after a successful save would also open the login screen.
+	expect(refusedMethod).toBe("POST");
 }
 
 async function resume(page: Page) {
@@ -212,69 +221,73 @@ async function announceUpdate(page: Page) {
 	});
 }
 
-test("a dismissed update stays closed across a language change until another worker arrives", async ({
-	page,
-	installation: _installation,
-}, info) => {
-	await setUiLanguage(page, "en");
-	await page.goto("/people");
-	await expect(page.getByRole("searchbox")).toBeVisible();
-	await announceUpdate(page);
-	const region = page.locator("section[aria-live=polite]");
-	await expect(region).toContainText("A new version is available");
-	await region.getByRole("button", { name: "Close" }).press("Enter");
-	await expect(region).toBeEmpty();
-	if (info.project.name === "phone") {
-		await button(page, "More").press("Enter");
-		await page.getByRole("dialog").getByText("繁體中文").click();
-		await page.keyboard.press("Escape");
-	} else await page.getByRole("complementary").getByText("繁體中文").click();
-	await expect(page.locator("html")).toHaveAttribute("lang", "zh-Hant-TW");
-	await settle(page);
-	await expect(region).toBeEmpty({ timeout: 1000 });
-	await announceUpdate(page);
-	await expect(region).toContainText("有新版本，重新整理以更新");
-	await expect(region.getByRole("button", { name: "重新整理" })).toBeVisible();
-});
+test.describe("service worker updates", () => {
+	test.use({ serviceWorkers: "allow" });
 
-test("a replacement update notice does not inherit the previous reload button's focus", async ({
-	page,
-	installation: _installation,
-}) => {
-	await draft(page, "Before update");
-	await announceUpdate(page);
-	const reload = button(page, "重新整理");
-	await reload.focus();
-	await expect(reload).toBeFocused();
-	// Both notices use the same ID. Enter must not activate a different update.
-	await announceUpdate(page);
-	await expect(reload).not.toBeFocused();
-	await expect(reload).toBeVisible();
-});
+	test("a dismissed update stays closed across a language change until another worker arrives", async ({
+		page,
+		installation: _installation,
+	}, info) => {
+		await setUiLanguage(page, "en");
+		await page.goto("/people");
+		await expect(page.getByRole("searchbox")).toBeVisible();
+		await announceUpdate(page);
+		const region = page.locator("section[aria-live=polite]");
+		await expect(region).toContainText("A new version is available");
+		await region.getByRole("button", { name: "Close" }).press("Enter");
+		await expect(region).toBeEmpty();
+		if (info.project.name === "phone") {
+			await button(page, "More").press("Enter");
+			await page.getByRole("dialog").getByText("繁體中文").click();
+			await page.keyboard.press("Escape");
+		} else await page.getByRole("complementary").getByText("繁體中文").click();
+		await expect(page.locator("html")).toHaveAttribute("lang", "zh-Hant-TW");
+		await settle(page);
+		await expect(region).toBeEmpty({ timeout: 1000 });
+		await announceUpdate(page);
+		await expect(region).toContainText("有新版本，重新整理以更新");
+		await expect(region.getByRole("button", { name: "重新整理" })).toBeVisible();
+	});
 
-test("a sticky update notice survives expiry and resume until dismissed", async ({
-	page,
-	context,
-	installation: _installation,
-}) => {
-	await page.clock.install();
-	await draft(page, "Before update");
-	await announceUpdate(page);
-	const notice = page.getByText("有新版本，重新整理以更新", { exact: true });
-	await page.clock.fastForward(10_000);
-	await expect(notice).toBeVisible();
-	await expire(await context.newPage());
-	await expect(login(page)).toBeVisible();
-	await page.clock.fastForward(10_000);
-	await resume(page);
-	await expect(nameField(page)).toHaveValue("Before update");
-	await page.clock.fastForward(10_000);
-	await expect(notice).toBeVisible();
-	await page
-		.getByRole("region", { name: "系統通知" })
-		.getByRole("button", { name: "關閉" })
-		.click();
-	await expect(notice).toBeHidden();
+	test("a replacement update notice does not inherit the previous reload button's focus", async ({
+		page,
+		installation: _installation,
+	}) => {
+		await draft(page, "Before update");
+		await announceUpdate(page);
+		const reload = button(page, "重新整理");
+		await reload.focus();
+		await expect(reload).toBeFocused();
+		// Both notices use the same ID. Enter must not activate a different update.
+		await announceUpdate(page);
+		await expect(reload).not.toBeFocused();
+		await expect(reload).toBeVisible();
+	});
+
+	test("a sticky update notice survives expiry and resume until dismissed", async ({
+		page,
+		context,
+		installation: _installation,
+	}) => {
+		await page.clock.install();
+		await draft(page, "Before update");
+		await announceUpdate(page);
+		const notice = page.getByText("有新版本，重新整理以更新", { exact: true });
+		await page.clock.fastForward(10_000);
+		await expect(notice).toBeVisible();
+		await expire(await context.newPage(), context);
+		await expect(login(page)).toBeVisible();
+		await page.clock.fastForward(10_000);
+		await resume(page);
+		await expect(nameField(page)).toHaveValue("Before update");
+		await page.clock.fastForward(10_000);
+		await expect(notice).toBeVisible();
+		await page
+			.getByRole("region", { name: "系統通知" })
+			.getByRole("button", { name: "關閉" })
+			.click();
+		await expect(notice).toBeHidden();
+	});
 });
 
 test("a success toast uses only its remaining visible time after sign-in", async ({

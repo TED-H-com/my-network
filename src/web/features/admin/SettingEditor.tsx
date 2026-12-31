@@ -2,8 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import type { z } from "zod";
 import { queryKeys } from "../../data/keys.ts";
+import { researchSettings } from "../../data/research.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { Save, useAction } from "./common.tsx";
 import { editSettings, reconcileSettings, type SettingsDraft, settingConflict } from "./logic.ts";
 
@@ -25,7 +27,15 @@ export function useSettingEditor<
 	send,
 	refresh,
 }: {
-	section: "ai" | "face" | "preferences" | "options" | "line" | "scheduledBackups";
+	section:
+		| "ai"
+		| "followupWording"
+		| "face"
+		| "preferences"
+		| "options"
+		| "line"
+		| "scheduledBackups"
+		| "research";
 	snapshot: Result;
 	fields: Fields;
 	reason: string;
@@ -42,12 +52,16 @@ export function useSettingEditor<
 	const queryKey =
 		section === "scheduledBackups"
 			? scheduledSettingsKey
-			: section === "options"
-				? queryKeys.googleStatus
-				: generalSettingsKey;
+			: section === "research"
+				? researchSettings.queryKey
+				: section === "options"
+					? queryKeys.googleStatus
+					: generalSettingsKey;
 	const conflict = (error: Error | null) => settingConflict(error, reason, schema);
 	function change(patch: Partial<Fields>, pin?: (keyof Fields)[]) {
-		setDraft((current) => editSettings(current, fields, patch, pin));
+		const next = editSettings(draft, fields, patch, pin);
+		if (Object.keys(next).length === 0) reset();
+		else setDraft(next);
 	}
 	function reset() {
 		setDraft({});
@@ -88,10 +102,15 @@ export function useSettingEditor<
 			)
 		);
 	}
+	const conflicted = conflict(save.error);
 	const notice = refused && (
-		<p role="alert" className="rounded-xl bg-warning-50 p-3 text-warning-700">
+		<Alert
+			as="p"
+			actionError={conflicted ? save.error : null}
+			className="rounded-xl bg-warning-50 p-3 text-warning-700"
+		>
 			{t("admin.settingsChanged")}
-		</p>
+		</Alert>
 	);
 	return {
 		value,
@@ -103,17 +122,20 @@ export function useSettingEditor<
 		dirty: Object.keys(draft).length > 0,
 		refused: !!refused,
 		isPending: save.isPending,
-		error: conflict(save.error) ? null : save.error,
+		submittedAt: save.submittedAt,
+		error: conflicted ? null : save.error,
 	};
 }
 
 export function SettingButtons({
 	editor,
+	label,
 	disabled,
 	onSave,
 	onDiscard,
 }: {
 	editor: { isPending: boolean; refused: boolean; dirty: boolean; reset: () => void };
+	label?: string;
 	disabled?: boolean;
 	onSave: () => void;
 	onDiscard?: () => void;
@@ -124,7 +146,7 @@ export function SettingButtons({
 			<Save
 				pending={editor.isPending}
 				disabled={!editor.dirty || !!disabled}
-				label={t(editor.refused ? "admin.applyMyLimits" : "admin.save")}
+				label={editor.refused ? t("admin.applyMyLimits") : (label ?? t("admin.save"))}
 				onClick={onSave}
 			/>
 			{editor.refused && (

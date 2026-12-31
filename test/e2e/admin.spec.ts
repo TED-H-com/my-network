@@ -18,6 +18,7 @@ import { MOCK_API_KEY } from "../../tools/mock-upstream/server.ts";
 import { seedCalibration } from "../helpers/calibration.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { contact, identity, person } from "../helpers/people.ts";
+import { LANGUAGES, setUiLanguage } from "./support/a11y.ts";
 import { expect, type Installation, PASSPHRASE, test } from "./support/fixtures.ts";
 import { expectImagesLoaded, expectNoHorizontalOverflow } from "./support/layout.ts";
 import { startE2EServer } from "./support/server.ts";
@@ -756,7 +757,7 @@ test("CSV preview shows unmapped columns and can add to an existing person", asy
 	await expect(page.getByText(/無法對應的欄位.*Mystery/)).toBeVisible();
 	const choice = page.getByRole("combobox", { name: /處理方式/ });
 	await expect(choice).toHaveValue("skip");
-	await choice.selectOption({ label: `加入第 1 筆 · ${name}` });
+	await choice.selectOption({ label: `加入可能對象 1 · ${name}` });
 	await button(page, "確認匯入").click();
 	await confirm(page);
 	await expect(page.getByText(/新增 0 筆 · 更新 1 筆/)).toBeVisible();
@@ -807,7 +808,92 @@ test("AI usage shows tokens, warns on the dashboard and lets the owner raise or 
 	});
 });
 
-for (const language of ["zh-TW", "en"]) {
+for (const language of LANGUAGES) {
+	test(`keyboard filters import decisions and keeps choices across pages in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		const en = language === "en";
+		const id = await seed(installation);
+		await setUiLanguage(page, language);
+		await page.goto("/export");
+		const chooser = page.waitForEvent("filechooser");
+		await page.getByLabel(en ? "Choose vCard or CSV" : "選擇 vCard 或 CSV").press("Enter");
+		await (await chooser).setFiles({
+			name: "paper.csv",
+			mimeType: "text/csv",
+			buffer: Buffer.from(
+				[
+					"Name,Email",
+					...Array.from({ length: 30 }, (_, i) => `Paper ${i},paper${i}@example.test`),
+					"Paper Match,star@example.test",
+					"Paper Twin,one@example.test",
+					"Paper Twin,two@example.test",
+				].join("\r\n"),
+			),
+		});
+		await button(page, en ? "Preview import" : "預覽匯入").press("Enter");
+		const filter = page.getByRole("switch", {
+			name: en ? "Show only rows that need your decision" : "只顯示需要你決定的項目",
+			exact: true,
+		});
+		const rows = page.getByRole("article");
+		const more = button(page, en ? "Load more" : "載入更多");
+		const choice = (i: number) => rows.nth(i).getByRole("combobox");
+		await expect(filter).not.toBeChecked();
+		await expect(rows).toHaveCount(30);
+		await choice(0).press("Home");
+		await expect(choice(0)).toHaveValue("skip");
+		await filter.press("Space");
+		await expect(filter).toBeChecked();
+		await expect(rows).toHaveCount(3);
+		await expect(more).toHaveCount(0);
+		await expect(rows.locator("h3")).toHaveText(
+			en
+				? ["#31 · Paper Match", "#32 · Paper Twin", "#33 · Paper Twin"]
+				: ["第 31 筆 · Paper Match", "第 32 筆 · Paper Twin", "第 33 筆 · Paper Twin"],
+		);
+		await expect(rows.locator("strong")).toHaveText(
+			en ? `Match 1 · ${name}` : `可能對象 1 · ${name}`,
+		);
+		await expect(choice(0).locator("option").last()).toHaveText(
+			en ? `Add to match 1 · ${name}` : `加入可能對象 1 · ${name}`,
+		);
+		await expect(choice(0)).toHaveValue("skip");
+		await choice(0).press("End");
+		await expect(choice(0)).toHaveValue(id);
+		const pending = en
+			? "Create 29, add to existing contacts 1, skip 3."
+			: "將新增 29 筆、加入既有聯絡人 1 筆、略過 3 筆。";
+		await expect(page.getByText(pending, { exact: true })).toBeVisible();
+		await expectNoHorizontalOverflow(page);
+		await filter.press("Space");
+		await expect(filter).not.toBeChecked();
+		await expect(rows).toHaveCount(30);
+		await expect(choice(0)).toHaveValue("skip");
+		await more.press("Enter");
+		await expect(rows).toHaveCount(33);
+		await expect(choice(30)).toHaveValue(id);
+		await filter.press("Space");
+		await expect(rows).toHaveCount(3);
+		await button(page, en ? "Apply import" : "確認匯入").press("Enter");
+		const dialog = page.getByRole("dialog");
+		await expect(dialog).toContainText(pending);
+		await dialog.getByRole("button", { name: en ? "Confirm" : "確認", exact: true }).press("Enter");
+		await expect(
+			page.getByText(
+				en
+					? "Created 29 · Updated 1 · Skipped 3 · Errors 0"
+					: "新增 29 筆 · 更新 1 筆 · 略過 3 筆 · 錯誤 0 筆",
+			),
+		).toBeVisible();
+		await expect(page.getByRole("link", { name: /Paper Match/ })).toHaveAttribute(
+			"href",
+			`/people/${id}`,
+		);
+		await expectNoHorizontalOverflow(page);
+	});
+
 	test(`vCard preview shows Latin-only fields and both tag names in ${language}`, async ({
 		page,
 		installation,

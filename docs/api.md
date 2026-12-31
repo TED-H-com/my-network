@@ -31,6 +31,9 @@ Use JSON unless stated otherwise. `?` marks optional fields. Send `{}` for an al
 - After validation, invalid `tagIds` or `organizationId` on people and `personId` on cards yield empty pages. Exports skip malformed selections. A malformed or missing scan-sheet card gives 404.
 - Expect 409 for stale role IDs during merge or undo, an invalid nonblank `mergeId` (`stale_merge`), an invalid `base.introducerPersonId` or an obsolete unmatched face. A malformed introducer ID gives 400.
 - People, organizations, cards and Review accept `limit?` (1–200, default 50) and `cursor?`. Pass `nextCursor` until null. People and organizations use decimal offsets (1–9 digits), cards and Review use UUIDv7.
+- With `sort=name`, `GET /api/people` and `GET /api/organizations` return a `group` on each item. The first character of the full name in the preferred script (falling back to the other script) sets the order. Stroke groups such as `{"kind":"strokes","count":4}` come first in ascending order, followed by letters such as `{"kind":"letter","letter":"A"}` from A to Z, then `{"kind":"other"}`. Within a group, names use the preferred collation, with ID breaking ties.
+- Each name-sorted page includes `groups` in that order for all filtered matches. For example, `{"key":"s4","group":{"kind":"strokes","count":4},"count":12}` means 12 matches in the four-stroke group. Keys are `s` followed by the stroke count, an uppercase letter or `other`. Other sorts omit both fields.
+- Send `from=s4` (or another returned key) to begin at that group’s first item. Continue with `cursor=nextCursor` using the returned offset, which takes precedence if you repeat `from`. An invalid key, a group missing from the filtered results or `from` with any other sort gives 400 `bad_request`.
 
 **Responses**
 
@@ -49,7 +52,7 @@ Success defaults to 200. Application errors use JSON, for example
 - 413 may include `details.maxBytes`. Public POSTs allow 16 KiB, except the enabled LINE webhook (128 KiB). Ordinary requests, including MCP, use `MYNETWORK_MAX_UPLOAD_MB` (default 25 MiB). MCP also has a transport limit. Backup uploads and 名片快手 previews have separate limits.
 - 415 applies to unsupported media. Send card images, photos and import files as `multipart/form-data`.
 - 429 `rate_limited` and 503 `busy` set `Retry-After` when `details.retryAfterSeconds` is numeric. Do not rely on that header for `quota_exceeded`.
-- Aborting AI search, single-contact tag suggestions, AI model listing, connection checks or MCP can produce an empty 499. Disconnected clients may see no response.
+- Aborting AI search, single-contact tag suggestions, follow-up wording, AI model listing, connection checks or MCP can produce an empty 499. Disconnected clients may see no response.
 
 A Google Contacts operation can return 503 `busy` with `details.reason` set to `google_busy`. Wait for the current operation to finish. If a busy send exhausts its retries, Google status includes `last.reason` and `last.message`.
 Google conflict questions compare the proposed write (`mine`) with `google`. Both may show an unchanged value to identify an entry. Copy `etag` and `hash` from the question when answering.
@@ -114,6 +117,8 @@ If the edit differs or the original fingerprint is missing, the server changes n
 The key and fingerprint stay with the record until deletion and survive backup and restore.
 Omitting the key creates a separate contact on each request. See the [request schema](../src/shared/edit.ts).
 
+Contact details and edits include bilingual `familyName` and `givenName` (optional on input, empty by default), which exports use for a single script only when both parts are nonempty after trimming and match `name` after NFKC normalization and whitespace folding (local `familygiven` or `family given`, Latin `given family`, `family given` or `family, given`).
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/people` | read | Search, filter, sort and page through contacts. |
@@ -132,13 +137,14 @@ Omitting the key creates a separate contact on each request. See the [request sc
 | POST | `/api/people/duplicates/scan` | write | Start a background scan for possible duplicates. |
 | GET | `/api/people/duplicates/scan` | read | Get the latest scan or select one with the `id` query parameter. |
 | POST | `/api/people/duplicates/scan/:id/cancel` | write | Cancel a duplicate scan. |
+| POST | `/api/followup/wording` | owner | Request a follow-up wording suggestion from the configured AI provider. |
 | POST | `/api/people/:id/tag-suggestions` | write | Ask AI to suggest tags for one contact. |
 
 **Requests**
 
 - `GET /api/people` accepts optional filters. Use `q` (up to 200 characters, first 12 distinct terms), `organizationId`, comma-separated `tagIds` (all must match, up to 50) or `orgKinds` (up to 8 [kinds](../src/shared/vocab.ts)).
 - `any` matches every comma-separated group (up to 8). Separate alternatives within each group with a vertical bar (`%7C`), up to 8 terms of 80 characters each.
-- `status` (active, archived), `self` (exclude, include, only), `followup` (any, due, scheduled), `face` (any, with, without) and `sort` (name, recent, last_contacted, followup) default to the first choice.
+- `status` (active, archived), `self` (exclude, include, only), `followup` (any, due, scheduled), `face` (any, with, without) and `sort` (name, recent, added, last_contacted, followup) default to the first choice. `added` sorts by creation time, newest first, then by name and ID. `recent` uses the last update time.
 - Use `YYYY-MM-DD`. Both ranges include their endpoints (`receivedFrom` to `receivedTo` for confirmed cards and `contactedFrom` to `contactedTo` for last contact). `notContactedSince` matches contacts with no contact date or a date before the cutoff.
 - `GET /api/people/:id` can include `introducerCounts` and `googleStoppedResourceName` for owners only. `GET /api/self` wraps the active profile in `person` and returns `{"person":null}` if absent.
 - POST (201) and PUT take `{edit, baseUpdatedAt}`. Only POST uses `clientKey?`. Both return contact details. Send the [full edit](../src/shared/edit.ts) on PUT. Omitted rows are removed.
@@ -158,6 +164,9 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - Role merge and undo require the same fields plus the contact’s nonblank `baseUpdatedAt`. Extra fields give 400, a stale timestamp gives 409.
 - Both return `updatedAt`, `organizationsDiffer` and `organizationMerge` alongside the IDs. Merges over the editing limits give 400 (`person_merge_limit` or `role_limit`).
 - Start or join a duplicate scan (202) or cancel by ID without a body. GET accepts `id?` and returns the specified scan, or the latest scan (possibly `null`) if omitted.
+- POST `/api/followup/wording` accepts only JSON `{language, subject, message}`. Use `zh-TW` or `en`. After trimming, the subject must contain 0–200 UTF-16 code units and the message 1–4,000. Neither string may contain NUL. Invalid requests return 400 `bad_request`. Cross-site requests and API tokens are refused (403).
+- The server checks the switch first (409 `not_configured`, `details.reason` of `wording_off`), then the provider (409 `not_configured`, `details.feature` of `followup_wording`) and monthly limits (429 `quota_exceeded`). The browser pins the confirmed provider with the optional `X-AI-Destination` header, computed as `encodeURIComponent(JSON.stringify([provider, baseUrl]))`. A mismatch returns 409 `conflict` with reason `destination_changed` before quota reservation.
+- Only the trimmed text and letter language go to the provider. No contact lookup, signature, images or search tools are involved. One call counts under `letter`, including a possible retry within 45 seconds. Only usage metadata is stored. Success returns only `{subject, message}`. Invalid JSON, missing or extra fields, incorrect types, a blank message, NUL or either length limit exceeded return 502 `upstream_failed` with reason `malformed`. Other provider failures return 502 `upstream_failed`, 429 `rate_limited` or 504 `upstream_timeout`.
 - `tag-suggestions` needs no body and returns `personId`, nullable `reviewItemId` and `tags`. An archived contact gives 409. Suggestions require an AI provider (409 `not_configured`).
 
 ## Cards
@@ -174,10 +183,17 @@ Omitting the key creates a separate contact on each request. See the [request sc
 | PUT | `/api/cards/:id/sides/:side` | owner | Add or replace a front or back image using the multipart `image` field. |
 | DELETE | `/api/cards/:id/sides/back` | owner | Remove the back image. |
 | POST | `/api/cards/:id/sides/:side/adjust` | write | Adjust the crop and rotation of one side. |
+| POST | `/api/cards/:id/sides/:side/undo-adjust` | owner | Undo the last outline change on one side. |
+| GET | `/api/cards/:id/sides/:side/enhanced` | read | View the current crop with normalized levels and light sharpening. |
 | POST | `/api/cards/:id/reprocess` | write | Request a reading. The first read of a card with supplied fields and any request with `replaceDraft: true` require an owner session. |
+| POST | `/api/cards/readings/compare` | owner | Queue a fresh reading of 1–6 saved cards for comparison. |
+| GET | `/api/cards/readings/compare/:comparisonId` | read | Get temporary differences and edit versions in request order. |
 | POST | `/api/cards/read-waiting` | write | Queue skipped readings and optionally retry failed ones. |
 | GET | `/api/cards/:id/candidates` | read | List possible cardholders and the evidence for each match. |
 | POST | `/api/cards/:id/preview` | read | Preview how confirmation would change a contact. |
+| POST | `/api/cards/:id/research` | owner | Queue public background research for a confirmed card (202). |
+| GET | `/api/cards/:id/research` | read | List stored versions, newest first. |
+| POST | `/api/cards/:id/research/:researchId/accept` | owner | Append selected findings and source URLs to the contact note. |
 | POST | `/api/cards/:id/confirm` | write | Confirm the card and link it to a new or existing contact. |
 | POST | `/api/cards/:id/detach` | write | Return a card to drafts. `removeAdded` can also remove a contact created solely from it. |
 | POST | `/api/cards/:id/archive` | write | Archive a card. |
@@ -193,7 +209,7 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - Optional `frontCropped` and `backCropped` files require `draft` and the corresponding original. The server normalizes these files, strips metadata and uses them for thumbnails, QR codes and face detection. The outline editor starts at the supplied corners or the full frame. Editing the outline, turning or replacing that side generates a fresh crop from the original.
 - Malformed JSON, unknown or duplicate parts, invalid draft fields or corners, and missing prerequisites give 400 `bad_request` naming the part. A back outline requires `back`.
 - A supplied draft creates an unassigned card with `status: "draft"`, `hasImportDraft: true`, `draftSource: "import"` and `extractionStatus: "not_requested"`. The app prepares the pictures locally and keeps the supplied fields. Processing continues to `ready`. Codes stay visible alongside the draft. Edits change the source to `owner`. Reset without `to` restores the supplied fields.
-- Nothing from that card goes to an AI provider until the signed-in owner calls this card’s `reprocess` route (tokens get 403 on the first request). Until then, picture changes and `read-waiting` skip AI reading. The first reading keeps the draft even with `replaceDraft: true`. Later picture changes can trigger another reading.
+- No AI reading of that card takes place until the signed-in owner calls this card’s `reprocess` route (tokens get 403 on the first request). Until then, picture changes and `read-waiting` skip AI reading. The first reading keeps the draft even with `replaceDraft: true`. Later picture changes can trigger another reading.
 - Use `DELETE /api/cards/:id/draft?to=reading` to replace the draft with the latest finished AI reading (`draftSource: "ai"`), or use PUT for individual edits. This works even while another reading waits or runs. Without a stored reading, even a card with QR data returns 409 `conflict` with `error.details.reason` set to `no_reading` and nothing changes. An empty, repeated or unknown `to` gives 400 `bad_request`.
 - Without `to`, DELETE restores the supplied fields if present, otherwise the reading, QR data or a blank draft. Both forms require an owner session and a draft card, cancel pending permission to replace the draft and return card details. Neither sends anything to a provider or incurs a charge.
 - Retrying with the same key returns the existing summary (200) without comparing images. A deleted capture returns 409 with reason `capture_deleted`.
@@ -206,20 +222,39 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - For both PUTs, copy the original draft or relationship into `base`. Omit it to skip comparison. `null` gives 400. An identical save changes nothing. A different edit against stale data gives 409. Both return card details.
 - Use `front` or `back` for `:side`. PUT a nonempty multipart `image`. Restore archived cards before side changes. Before deleting the back, unlink confirmed faces on that side to avoid 409.
 - `adjust` takes clockwise `rotation` (0, 90, 180 or 270 degrees) and `quad` (null keeps the outline).
+- To reset, send the four corners of the full original from (0,0) to (width,height) and rotation 0. This counts as a manual adjustment.
+- Card details include `images[].undoAdjustmentId` when the last picture change on that side is a reversible `adjust_picture`. Send `undo-adjust` without a body, optionally adding `?change=<undoAdjustmentId>` to guard against a newer adjustment. It restores the prior outline (including null), rotation and method, queues preparation and returns card details. The log entry `undo_adjust_picture` prevents another undo until a new adjustment.
+- No reversible change gives 404 `not_found`, including a legacy supplied crop with no saved blob key. A mismatched change ID or a current outline, rotation or method different from the logged result gives 409 `conflict` with `error.details.reason` set to `picture_changed`. Archived cards also refuse changes with 409.
+- `enhanced` returns a JPEG with `Cache-Control: private, no-store` and saves nothing. It uses the current stored crop even if a client adds a `crop` query string to refresh the view. A missing crop gives 404 and same-site or cross-site browser requests give 403.
 - For a new `quad`, send four `{x,y}` points in stored image pixels. The server sorts clockwise from top left and requires a convex outline of at least 400 square pixels.
 - Only cards in draft status allow draft edits, resets, reprocessing or confirmation (otherwise 409). For ordinary captures, `reprocess` takes `{}` or `{replaceDraft?}` (default `false`, owner only for `true`) and returns card details.
 - A confirmed read goes only to the destination named in the dialog. For cards created with fields, every `POST /api/cards/:id/reprocess` needs `destination: {provider, baseUrl}` from the displayed AI settings. Use `null` for the default URL. A custom HTTP(S) URL can have up to 2,048 characters and must exclude credentials, query and fragment. Omit the key and model. A missing or changed destination gives 409 `conflict` with `error.details.reason` set to `destination_changed`. Check the refreshed settings and confirm again. A change detected before dispatch returns the card to `not_requested`, including for automatic rereads.
 - With `replaceDraft: true`, also send the complete draft you saw as `base`. A missing or stale base gives 409 `draft_changed`. Reload the card before deciding again. The first read keeps the fields. A later read can replace an owner edit only while that version is still current. A save or reset while the read is pending protects the newer draft. Reset returns 409 if the card has already been archived.
 - Creating, saving or confirming a draft allows 4 MiB (4,194,304 bytes) of compact UTF-8 JSON. Text limits count UTF-16 code units. Each script of a name, organization, department or title allows 500, reading and nickname 200 each, contact label 100, each contact value 2,000 and extension 20. Allow up to 100 roles, 50 titles and 100 contacts per role, 100 shared contacts, 200 nonblank tags of 60 each, 100 other printed lines (`otherText`) of 4,000 each and 100 uncertainties (`uncertain`) with a 200-unit path and 4,000-unit reason. Linked role and organization IDs are UUIDv7 or null. Oversize drafts return 400 `bad_request` naming the field. Older drafts still open and can serve as `base` when you shorten them.
 - With a supplied draft, an unknown key inside `relationship` gives 400 naming the part and the key. On leaving a supplied crop, a confirmed face stays on its saved thumbnail unless a strong same-model embedding match identifies it in the new picture.
+- POST `readings/compare` takes only `{cardIds}` with 1–6 distinct UUIDv7 IDs. It returns 202 `{comparisonId}`. Both routes reject cross-site and same-site browser requests (403). Only an owner session can start a comparison. GET accepts read and write tokens like card details. Missing authentication gives 401, insufficient access gives 403.
+- The whole batch is refused before queueing for invalid input or a missing front (400 `bad_request`), a missing card or missing stored front bytes (404 `not_found`), an archived card, a front replaced during the check or missing AI permission (409 `conflict`, reason `not_requested` for an unapproved card). Imported cards require an existing approval for the current provider and URL (409 `conflict`, reason `destination_changed`). No provider gives 409 `not_configured` with reason `no_provider`. Incomplete configuration uses `missing` for the required key, model or endpoint. An invalid destination format gives 400.
+- Monthly headroom must cover the set (429 `quota_exceeded`, `which` is `calls` or `tokens`). Actual tokens are unknown until the answer, so preflight checks at least one token per card. Each dispatch checks quota again and counts as one `card_read`. The provider and URL are checked again before sending the same pictures and decoded facts as a normal reading.
+- GET returns 200 `{createdAt,items}` in request order. Each item has `cardId` and `status` (`queued`, `running`, `done`, `failed`, or `stale`). A failure includes a short `reason`, such as `auth`, `upstream_timeout`, `quota_exceeded` or `destination_changed`. Refresh on a `card` event. Deleted, reassigned, re-confirmed, archived, picture-revised or permission-withdrawn cards give only the ID and `stale`. Deleting a card or erasing its contact removes its reading even if cards are kept. Comparisons expire 24 hours after submission, stay out of native backups and give 404 `not_found` when unknown or expired.
+- Completed items include `uncertain` and flat `differences` of `{path,saved,read}` with empty strings for missing values. Paths follow the draft, e.g. `person.name.local`, `identities[0].titles[1].latin` and `sharedContacts[0].value`. Contacts match by kind and normalized value before pairing remaining entries of the same kind. New entries follow saved slots. The two address scripts and extensions compare separately.
+- Non-stale items include the current draft as `base` for PUT draft, or `personId`, `baseUpdatedAt` and ordered linked `identityIds` for PUT person. For confirmed cards the saved side uses the current contact, linked roles, current titles and active details. Use the existing edit routes to apply choices. Comparison itself changes no saved details or pictures.
 - `read-waiting` takes `{includeFailed}` (boolean) and returns `queued` (200).
 - [Preview](../src/shared/confirm.ts) takes `{draft, personId, isSelf, autoLink}`. Set `autoLink` to `true` to match roles by organization. Review the proposed `edit`, `changes` and `questions`.
 - `confirm` takes the preview’s `draft`, `personId` and `baseUpdatedAt`, plus `isSelf`, `relationship` and `faceIds` (up to 50 from this card).
 - For a new contact set `personId` and `baseUpdatedAt` to null. An existing contact needs a non-null timestamp (400 if null, 409 if stale).
 - Confirmation returns `cardId`, `personId`, `created`, `identityIds` and `reviewItemIds`. Reconfirming gives 409 with `details.personId`.
 - If adding a tag would leave more than 200 distinct tags, both `preview` and `confirm` return 409 `conflict` with `error.details` containing `reason: "tag_limit"`, `limit: 200` and `atLimit: 1`. The card stays unconfirmed. Both operations preserve all existing tags when the draft adds none, even above the limit.
-- `detach` takes `{removeAdded}` (boolean) and returns `personId` and `personRemoved`. Only confirmed cards can be detached (otherwise 409).
+- `detach` takes `{removeAdded}` (boolean) and returns `personId` and `personRemoved`. Only confirmed cards can be detached (otherwise 409). If detaching would remove the contact while Google Contacts is busy, the request returns 503 `busy` with `details.reason` set to `google_busy`.
 - Archive, restore, draft reset and back removal need no body and return updated details. Deleting the card needs no body and returns 204.
+
+### Public background research
+
+- Research needs separate consent. The owner can GET `/api/settings/research` for `{enabled}` (default false) and PUT `{enabled, base: {enabled}}` with the original value in `base`. Both return the saved setting. A successful PUT publishes a `system` event. The usual `base` rules apply, with `research_changed` on conflict. Turning it off blocks new requests and keeps stored versions.
+- POST `research` without a body returns `{jobId}`. An unconfirmed or unlinked card or an active job for this card gives 409 `conflict` with reason `research_needs_confirmed_card` or `research_running`. Missing AI settings, disabled consent (`research_off`) or Gemini or OpenAI-compatible settings (`research_unsupported`) give 409 `not_configured`. Monthly call and token limits apply to purpose `research` (429 `quota_exceeded`). All five routes refuse cross-site requests (403).
+- The worker checks consent, the destination and the contact details again before dispatch. Claude or OpenAI receives a fixed request for sourced public professional facts and possible namesakes. The only personal data is `query`, with bilingual `name`, `organization` and an array of current `titles` (each value has `local` and `latin`). The first linked role in saved order supplies organization and titles. Without a linked role those fields are empty.
+- GET returns `{items}` with an additional `running: true` while this card has a queued or running job. Each version includes a boolean `sameContact`. It is true exactly when the card is confirmed and its linked contact is the subject of that version, following merges. Each version has `id`, `cardId`, increasing per-card `version`, `provider`, `model`, `createdAt`, `query` (null if blocked before dispatch), `status`, nullable `reason`, `findings` and `accepted` (null or accepted indexes). The server publishes a `card` event after saving. Status is `done`, `empty` when no sourced finding survives, or `failed` with the error code or reason, including `incomplete` for a pause or cutoff and `research_changed` for a changed query or destination. Each attempt leaves previous versions intact. Native backups include versions and consent. Deleting the card or erasing the person removes the research.
+- Each of up to 12 findings has `text` (at most 1,000 characters) and 1–5 `sources` with `url` (HTTPS, no credentials, at most 2,048 characters) and `title`. Claude citations must match returned search results. OpenAI citations must match the search sources when listed. The server removes citation markers and drops oversize facts and unsourced paragraphs.
+- POST `accept` with `{findings: [0, 2]}` (1–12 zero-based indexes). Only new selections are appended as one dated block in the saved language with source URLs. Success returns `{personId, accepted}` (200). Invalid indexes or exceeding the 20,000-character note limit (`research_note_full`) give 400. A missing version on that card gives 404. Unfinished or empty versions (`research_not_done`), a version with `sameContact: false` (including detached or unconfirmed cards, `research_changed`) or only previously accepted selections (`research_accepted`) give 409 `conflict`. Errors leave the note unchanged.
 
 ## Faces and photos
 
@@ -375,15 +410,17 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 |---|---|---|---|
 | POST | `/api/import/preview` | write | Upload a vCard or CSV `file` as multipart data to preview contacts, matches and `fileSha256`. |
 | POST | `/api/import/apply` | write | Resubmit the file with `fileSha256` and JSON `decisions` to create, skip or merge contacts. |
+| POST | `/api/import/report` | write | Recheck up to 500 saved entries as a JSON array. Returns the array in order with missing contacts marked deleted. Stores nothing. |
 
 **Requests**
 
-- Both requests take a nonempty multipart `file` and optional `encoding` (`utf-8`, `big5`, `gb18030`, `shift_jis`, `euc-kr`, `utf-16le`, `utf-16be`). Preview returns 413 for more than 20,000 contacts.
+- Preview and apply take a nonempty multipart `file` and optional `encoding` (`utf-8`, `big5`, `gb18030`, `shift_jis`, `euc-kr`, `utf-16le`, `utf-16be`). Preview returns 413 for more than 20,000 contacts.
 - Without an override the server checks the byte order mark, then tries UTF-8 and falls back to Big5. Preview returns `encoding`, `format`, `unmappedColumns`, `contacts` and `fileSha256`.
 - Each contact’s `summary.tags` lists the tag names in the order of the source and each entry in `summary.roles` includes a bilingual `department` with `local` and `latin` fields. A Google preview saved by an earlier version can lack both.
 - Apply with the original `fileSha256` and the same file and encoding. A mismatch returns 409 even above 20,000 contacts. The upload size limit still applies. Send `decisions` as a JSON string containing an array of up to 20,000 decisions.
 - Each decision needs a unique positive integer `position` and `action` (`skip`, `new` or `merge`). Omitted positions are skipped. Merge requires `personId`.
 - `new` and `merge` also accept `organizationIds?` in preview role order (up to 100 IDs, use `null` to match by name). Read `created`, `merged`, `skipped`, `failed` and optional `notices` in the report.
+- File and Google reports list `{position, personId}` in `created` and `merged`. After permanent deletion, the entry becomes `{position, personId: null, reason: "deleted"}`. Position, order and counts stay the same. File reports are returned directly. Use `/api/import/report` to refresh their entries. A deleted merge target fails that row.
 
 ### 名片快手 backup preview
 
@@ -391,7 +428,7 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 |---|---|---|---|
 | GET | `/api/import/wallet/preview` | write | Return the current preview or JSON `null` if absent or expired. |
 | POST | `/api/import/wallet/preview` | write | Stage one multipart `file` named with a .zip or .json extension and return the first page. |
-| GET | `/api/import/wallet/:token/rows` | write | Supply `digest` and optional `cursor` to read up to 100 rows. |
+| GET | `/api/import/wallet/:token/rows` | write | Supply `digest` and optional `cursor` and `only=undecided` to read up to 100 rows. |
 | GET | `/api/import/wallet/:token/rows/:position/picture` | write | Supply `digest` to read a metadata-free WebP thumbnail up to 480 px. |
 | POST | `/api/import/wallet/:token/apply` | write | Supply `digest` and JSON decisions to start an import (202 with status). |
 | GET | `/api/import/wallet/:token/apply` | write | Supply `digest` to read progress and results (200). |
@@ -403,7 +440,8 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 - The response includes a random `token`, the file SHA-256 `digest`, `summary`, `categories` with card counts, unknown field counts in `notImported`, `ignoredCount`, up to 100 ignored names in `ignored`, `rows` and `nextCursor` (null at the end). Pass the digest as a query parameter on every request with a token. Use the returned cursor as the next offset and one-based positions for pictures. Responses containing preview data use `Cache-Control: no-store`.
 - Each row gives the draft, note, category names, creation date, picture availability and fractional corners, candidates, file peer, field lengths over limits, the `identity` and `content` digests, and `status` (`new`, `alreadyHere`, `deleted`). Both digests are plain SHA-256 values, the same on every installation, so a restored backup still recognizes its imports. `identity` comes from the creation time and the front picture (the fields stand in for the picture when either is missing). `content` covers the fields and both pictures. For an existing capture, `contentMatch` is `same`, `different` or `unknown` if no source digest was saved. A `contactOnly` row can only become a contact or be skipped. The summary counts excluded email drafts and enhanced pictures. The foreign enhancement filter is never applied.
 - POST query options default to no received date and no tags. Set `useCreationDate=1` for the creation date in the installation time zone. Repeat `category` for selected names or set `allCategories=1` to propose all as custom tags. When `requiresNoteChoice` is true, preview again with `longNotes=omitBackground` or `longNotes=skip`. This affects only overflowing notes. No choice is assumed and values are never truncated.
-- POST and each GET of rows return a fresh file-wide `summary`. Within one read snapshot, the server matches active people for that page, reads their current names, headlines and match reasons, and checks capture keys, card IDs and creation records for the whole file. File peers can be on other pages. Permanent deletion removes a person from later matches and leaves a remembered capture `deleted` with null `cardId` and `contentMatch`. Staging retains no database matches. Thumbnails always come from the uploaded file.
+- With `only=undecided`, rows with `suggested` equal to `undecided` appear in file order. The zero-based `cursor` counts filtered rows, while `position` keeps the original file number. Keep the same filter when passing `nextCursor` and start over when changing filters. The whole-file `summary` includes the count of these rows in `summary.undecided`. Any other value or a repeated `only` returns 400 `bad_request` (`wallet_cursor`).
+- POST and each GET of rows return a fresh file-wide `summary`. Within one read snapshot, the server matches active people for that page and all rows without pictures, reads their current names, headlines and match reasons, and checks capture keys, card IDs and creation records for the whole file. File peers can be on other pages. Permanent deletion removes a person from later matches and leaves a remembered capture `deleted` with null `cardId` and `contentMatch`. Staging retains no database matches. Thumbnails always come from the uploaded file.
 - The previous token, digest and file stay usable until the replacement and its first response are ready. Failure or cancellation before the switch removes only the new upload. An existing picture read can finish after the switch. DELETE, 60 minutes of inactivity or a restart clears the preview. All routes require an owner session or write token (403 for a read token).
 - The multipart request must fit both 700 MiB and `MYNETWORK_MAX_RESTORE_MB` (413). The ZIP allows 20,010 entries, 8 MiB of names, 1 GiB expanded including decoded embedded pictures, and a total expansion ratio up to 100 to 1. UTF-8 JSON allows 64 MiB, 5,000 cards and 1,000,000 structural separators (opening brackets, opening braces and commas outside strings). A file may contain up to 1,000,000 nonempty category segments before trimming. Each JPEG, PNG or WebP must fit `MYNETWORK_MAX_UPLOAD_MB` and 80 million pixels.
 - A blocked row has `canImport: false`, a `reason` and one count in `summary.blocked`. Reasons are `wallet_empty_contact` (no picture and no name, organization or contact detail after cleaning), `wallet_corners` (invalid crop geometry) and `wallet_field_limit` (see `problems` for field, reason, actual length or item count and limit). Other rows remain available.
@@ -431,6 +469,7 @@ For example, this request leaves row 2 in Cards, skips row 3 and uses current su
 - Each preview row has a `suggested` value for now. An earlier `duplicatePosition` counts as a possible match. Applying `rest: "suggested"` checks active contacts again in file order as each row starts, including earlier saves. No match gives `new`. A possible match gives `draft` with a picture or `undecided` without one. An undecided row writes nothing. Send another request with an explicit choice and `rest: "skip"`. A picture without a name, organization or contact detail after cleaning always needs a draft. Blocked, long-note skip, existing and deleted rows have a null suggestion and are skipped regardless of decisions. Notes allow 4,000 characters on cards and 20,000 on contacts.
 - The server checks the entire request before writing. HTTP 400 gives `error.details.reason` and for individual decisions `position` (null if unavailable). Reasons are `wallet_request` (invalid JSON, rest or decisions array), `wallet_decisions` (over 5,000), `wallet_decision` (invalid shape, action, positive integer, UUIDv7 ID, organization list or missing merge target), `wallet_decision_position` (out of file or repeated), `wallet_contact_draft`, `wallet_card_merge`, `wallet_card_organizations` and `wallet_empty_card` (explicit new without identifying details). A missing preview or wrong token or digest gives 404 `wallet_missing`. HTTP 409 gives `wallet_note_choice` when the long-note choice is pending, `wallet_busy` during replacement or shutdown, and `wallet_applying` for another start, replacement upload or preview deletion during import.
 - Status includes `state` (`idle`, `running`, `cancelling`, `done` or `cancelled`), `total`, `processed` and `counts`. Counts are `cardsWithContact`, `cardsWaiting`, `contactsCreated`, `contactsMerged`, `undecided`, `failed` and `skipped` by reason (`decision`, `already_here`, `deleted`, `blocked`, `long_note`). Top-level lists hold the first 200 entries each, with full counts above. All entries have `position`. The `waiting` list adds `cardId`, `undecided` adds nothing and `failed` adds `reason`, `message` and, if confirmation failed, the saved draft’s `cardId`. Changed picture bytes give `wallet_picture_changed`. A failure leaves later rows eligible.
+- The wallet report keeps counts and card links only. Deleting a contact leaves those counts unchanged. A merge into a deleted contact fails that row.
 - Closing the browser does not stop the import. Rows and pictures remain readable, and the preview cannot expire during import. A stop or shutdown finishes the current row. The last report stays until the next run or the end of the preview. After a restart, upload again to resume. Saved cards appear as `alreadyHere`.
 
 ## Export
@@ -497,6 +536,12 @@ computed before streaming, the download fails. Retry the request to get an updat
 Inspection and restore return 400 `bad_request` when the [expansion limits](../README.en.md#where-your-data-lives)
 are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_compression_ratio` (with `maxRatio`).
 
+Before streaming a ZIP, GET checks size and entry limits using recorded picture sizes and the
+largest possible manifest. Pictures stay uncompressed. Text is compressed only if the running
+ratio stays at or below 99 to 1. Exceeding the total uncompressed size returns 400
+`bad_request` with reason `backup_expanded_size` and `maxBytes`. Exceeding the entry count, record line,
+picture or manifest limit returns 413 `payload_too_large`.
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/backup` | owner | Download a ZIP backup with pictures by default. Use `photos=0` to omit them. |
@@ -544,7 +589,7 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 | POST | `/api/google/import/preview` | owner | Queue a full read of unlinked contacts. Returns a job `id` (202). |
 | GET | `/api/google/import/preview` | owner | Read the current `previewId` and file-import style `contacts` with active duplicate candidates and organization matches. |
 | POST | `/api/google/import/apply` | owner | Queue `{previewId, decisions}` using file import decisions. Omitted positions are skipped. Returns a job `id` (202). |
-| GET | `/api/google/import/jobs/:id` | owner | Read import job `status`. For `done`, check `cancelled` first. A completed preview returns `count`, including zero. An apply can stop before producing a `report`. When present, the report includes partial results and the job returns `saved` (created plus merged). The report’s `notices` identify changed and already linked rows by position. `person_stopped` means the merge preserved a stopped link. |
+| GET | `/api/google/import/jobs/:id` | owner | Read import job `status`. For `done`, check `cancelled` first. A completed preview returns `count`, including zero. An apply can stop before producing a `report`. When present, the report includes partial results and the job returns `saved` (created plus merged). The report’s `notices` identify changed and already linked rows by position. `person_stopped` means the merge preserved a stopped link. Permanent deletion removes preview candidates and replaces their IDs in saved decisions and report entries with `personId: null, reason: "deleted"`. Submitting a deleted target returns 409 `google_import_stale`. An unsaved queued merge into it fails with the same reason. |
 | POST | `/api/google/receive` | owner | Queue a receive for linked contacts. Changes wait in Review. |
 | POST | `/api/google/send` | owner | Queue a send to Google Contacts. |
 | POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` to compare changes, `new` for a cleared sync record, or `create` to create a contact on the next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
@@ -571,6 +616,7 @@ Copy the fields below from `GET /api/settings`, or `GET /api/google/status` for 
 
 - For `PUT /api/settings/preferences`, copy `preferences` (`language`, `defaultRegion`, `showLocalNumbers`) into `base`. A conflict reports `preferences_changed`.
 - For `PUT /api/settings/ai`, copy only `provider`, `model` and `baseUrl` from `ai` into `base`. A conflict reports `ai_changed`.
+- For `PUT /api/settings/followup-wording`, copy `followupWording` (`{enabled: false}` by default) into `base` and send the new boolean `enabled`. A conflict reports `wording_changed`. Native backups include this setting.
 - For `PUT /api/settings/face`, copy `face` (`suggestThreshold` and `strongThreshold`) into `base`, including when applying a suggestion. A conflict reports `face_changed`.
 - For `PUT /api/google/options`, copy `options` into `base`. Include `tagIds` (`null` for all active contacts or a nonempty list of tag IDs) and `daily`. A conflict reports `google_options_changed`.
 
@@ -609,8 +655,14 @@ and copy its values for any fields you did not edit.
 | GET | `/api/settings` | read | Get server `version` and `timeZone`, preferences, LINE and AI configuration, model choices and face recognition settings and status. |
 | POST | `/api/settings/release-check` | owner | Check for a newer release on GitHub. No body. |
 | GET | `/api/settings/storage` | read | Check database and file locations, usage, free space and the upload limit. |
+| PUT | `/api/settings/followup-wording` | owner | Save the independent AI wording switch and return `{enabled}`. |
+| GET | `/api/settings/followup-signatures` | read | Return `{ signatures: string[] }` with up to five distinct signatures, newest first. Native backups include this list. |
+| POST | `/api/settings/followup-signatures` | owner | Send `{ "text": "…" }`. Trims whitespace, moves a repeat to the front, drops the oldest beyond five and returns the updated list. Empty text or more than 1,000 UTF-16 code units after trimming returns 400 `bad_request`. |
+| DELETE | `/api/settings/followup-signatures` | owner | Clear all saved signatures and return `{ "signatures": [] }`. |
 | PUT | `/api/settings/preferences` | owner | Set the export and calendar language, default phone region and local number display. |
 | GET | `/api/settings/ai/usage` | read | Get monthly usage by purpose and model, limits and recent totals. |
+| GET | `/api/settings/research` | owner | Get separate consent for public background research. |
+| PUT | `/api/settings/research` | owner | Save research consent with its original value in `base`. |
 | PUT | `/api/settings/ai/limits` | owner | Set monthly call and token limits and the warning threshold. |
 | PUT | `/api/settings/ai` | owner | Save the AI provider, model, server URL and key settings. |
 | POST | `/api/settings/ai/models` | owner | Ask the AI provider for available model IDs. |
@@ -642,7 +694,7 @@ Nothing is saved. Tests use a local emulator only. `MYNETWORK_TEST_RELEASES_ORIG
 **Requests**
 
 - Preferences require `language` (`zh-TW` or `en`) and `defaultRegion` (supported two-letter country code). The boolean `showLocalNumbers` controls local display of valid international numbers from that region. It defaults to `false` when omitted from stored preferences, the request or its `base`. Face settings require `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`. Both PUTs require `base`.
-- GET `ai/usage` accepts only `month?` (`YYYY-MM`, default current month). `months` covers the 12 months ending then. PUT `ai/limits` takes `monthlyCalls`, `monthlyTokens`, `warningPercent` and `base`.
+- GET `ai/usage` accepts only `month?` (`YYYY-MM`, default current month). `months` covers the 12 months ending then. `byPurpose` lists `card_read`, `search`, `tags`, `letter`, `probe`, `models` and `eval`. Only `models` is exempt from quota. PUT `ai/limits` takes `monthlyCalls`, `monthlyTokens`, `warningPercent` and `base`.
 - PUT `ai` requires `provider` (gemini, anthropic, openai, openai-compatible or null), `model` (trimmed, up to 200 characters), `baseUrl` (HTTP or HTTPS URL, empty string or null), `apiKey` (up to 500 characters or null) and `base`.
 - Exclude `apiKey`, `hasApiKey` and `fromEnvironment` from `base`. The comparison cannot detect a key-only change. Key reuse ignores scheme and host case and trailing slashes, but preserves path case.
 - POST `ai/models` takes `provider` (non-null), `baseUrl` and `apiKey` and returns `provider` and `models`.
@@ -670,7 +722,7 @@ Turn on both switches, store both LIFF identifiers and configure the endpoint an
 
 - The public POST requires a same-origin `application/x-www-form-urlencoded` form with `id_token` and optional `key`. Wrong format or missing token gives 400, origin failure gives 403 `cross_site` and over 16 KiB gives 413.
 - The server sends the token and Login channel ID to LINE for verification with a ten-second timeout. A match starts a normal session and redirects with 303 to `/capture`, `/cards` or `/people`. Missing or unknown keys go to `/`. Other outcomes redirect with 303 to `/login?notice=CODE`, adding a URL-encoded `next` for one of those three destinations. Rejection (`line_refused`), a different account (`line_mismatch`) and service or capacity failure (`line_unavailable`) count against a limit of the same size as the ordinary sign-in limit. The two are counted separately: LINE failures never use up passphrase attempts and wrong passphrases never block LINE sign-in. Once the LINE limit is reached, the answer is the same 303 with `line_unavailable` and LINE is not asked.
-- With no linked account, `line_pending` starts no session. The server holds up to 100 pending identities in memory for ten minutes. A random ID replaces the browser’s `mn_liff_pending` cookie (HttpOnly, SameSite=Lax, path `/api/settings/line`, 600 seconds, same Secure rule as the session).
+- With no linked account, `line_pending` starts no session. The server holds up to 100 pending identities in memory for ten minutes each. Signing in again with the same LINE account on the same login channel and LIFF app invalidates the previous ID and restarts the ten minutes without using another slot. A random ID replaces the browser’s `mn_liff_pending` cookie (HttpOnly, SameSite=Lax, path `/api/settings/line`, 600 seconds, same Secure rule as the session).
 - After sign-in in that browser, the pending GET returns 200 `{pending: false}` or `{pending: true, name?, tag}`. The server discards the offer if it expired, either switch is off, either identifier changed or an account is already linked.
 - Confirm with the JSON body `{"tag": …}` using the UUID from the pending reply. A missing or invalid body, a missing or malformed UUID or any extra field gives 400 and leaves the offer available. A well-formed confirmation consumes the offer. A different UUID, a missing or expired offer, an existing link, either switch off or either identifier changed gives 409 `conflict` with reason `line_changed`.
 - The dialog submits immediately even offline and stops waiting after ten seconds. A timeout cannot undo a write the server already accepted. Only the verified user ID is stored. Unlink takes no body. Link and unlink both omit `base`, return 204 and leave the settings version unchanged.

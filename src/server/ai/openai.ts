@@ -13,6 +13,7 @@ import {
 } from "./answer.ts";
 import { answerError, type FailureScope, failedAnswerError } from "./errors.ts";
 import { callOpenAi, createOpenAiClient, listOpenAiModels } from "./openai-shared.ts";
+import { openAiFindings } from "./research.ts";
 import { type AdapterInternals, adapterConfig, withVersionPath } from "./settings.ts";
 import { asArray, asRecord, asString } from "./shape.ts";
 import type {
@@ -165,6 +166,24 @@ export function createOpenAiLLM(
 	return {
 		provider: "openai",
 		model: config.model,
+		research(request, onUsage) {
+			return callOpenAi(scope, policy, request.signal, async (signal) => {
+				const result = await client.responses.create(
+					{
+						model: config.model,
+						max_output_tokens: tokenBudget(undefined).withThinking,
+						store: false,
+						tools: [{ type: "web_search" }],
+						include: ["web_search_call.action.sources"],
+						input: request.prompt,
+					},
+					{ signal },
+				);
+				const metadata = reportedUsage(scope, result);
+				onUsage?.(metadata);
+				return { model: metadata.model, findings: openAiFindings(scope, result) };
+			});
+		},
 		generate(request: StructuredRequest, onUsage?: UsageListener): Promise<StructuredResponse> {
 			const params = responseParams(config.model, {
 				system: request.system,

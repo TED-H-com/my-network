@@ -98,8 +98,7 @@ async function titleQuestion(personId: string, identityId: string, department = 
 	return row;
 }
 
-// Deletion should change just the source's merge snapshot, remove the keeper's
-// own history and append one deletion. The undo and all earlier edits stay intact.
+// Keep the source history without references to the erased keeper.
 async function eraseKeeper(keptId: string, mergedId: string, mergeId: string) {
 	const before = await history();
 	const surviving = before.filter((row) => row.entity_id !== keptId);
@@ -109,9 +108,20 @@ async function eraseKeeper(keptId: string, mergedId: string, mergeId: string) {
 	]);
 	await erase(keptId);
 	expect(await history()).toEqual([
-		...surviving.map((row) =>
-			row.group_id === mergeId ? { ...row, after_json: JSON.stringify({ keptId, mergedId }) } : row,
-		),
+		...surviving.map((row) => {
+			if (row.group_id === mergeId)
+				return { ...row, after_json: JSON.stringify({ keptId: null, mergedId }) };
+			if (row.action !== "unmerge") return row;
+			const undo = JSON.parse(row.after_json ?? "{}");
+			undo.primaryRoles = undo.primaryRoles.filter(
+				(role: { personId: string }) => role.personId === mergedId,
+			);
+			return {
+				...row,
+				before_json: JSON.stringify({ keptId: null }),
+				after_json: JSON.stringify(undo),
+			};
+		}),
 		{
 			id: expect.any(String),
 			group_id: expect.any(String),

@@ -9,6 +9,7 @@ import {
 	gapBetween,
 	interpolate,
 	joinSentences,
+	removeRowLabel,
 	resolveInitialLanguage,
 	type TranslationKey,
 	toHtmlLang,
@@ -90,6 +91,14 @@ describe("interpolation and translation lookup", () => {
 		expect(translate("en", "common.removeItem", { name: "Semiconductor" })).toBe(
 			"Remove Semiconductor",
 		);
+	});
+
+	it("spaces removal actions before Latin letters and digits but not Chinese row names", () => {
+		expect(removeRowLabel("zh-TW", "統一編號")).toBe("移除統一編號");
+		expect(removeRowLabel("zh-TW", "身分 1")).toBe("移除身分 1");
+		expect(removeRowLabel("zh-TW", "LINE")).toBe("移除 LINE");
+		expect(removeRowLabel("zh-TW", "1")).toBe("移除 1");
+		expect(removeRowLabel("en", "Tax ID (統一編號)")).toBe("Remove Tax ID (統一編號)");
 	});
 
 	it("handles multiple parameters, numbers, and leaves missing tokens intact", () => {

@@ -1,20 +1,22 @@
 import { setImmediate } from "node:timers/promises";
 import {
+	deletedImportPerson,
 	type GoogleImportApply,
 	type GoogleImportPreview,
-	googleImportApplySchema,
 	googleImportJobSchema,
 	googleImportPreviewSchema,
 	type ImportDecision,
 	type ImportReport,
 	type Preferences,
+	type StoredGoogleApply,
+	storedGoogleApplySchema,
 } from "../../shared/api.ts";
 import { AppError, badRequest } from "../../shared/errors.ts";
 import { describeFailure, formatFailure, parseFailure } from "../../shared/failure.ts";
 import type { AppContext } from "../context.ts";
 import { transientWriteError } from "../db/errors.ts";
 import type { Database, Db, Queryable } from "../db/schema.ts";
-import { chunk, writeTransaction } from "../db/util.ts";
+import { chunk, inChunks, writeTransaction } from "../db/util.ts";
 import {
 	chooseOrganizations,
 	describeCandidates,
@@ -37,7 +39,7 @@ import { checkMissing, checkReservations, listing } from "./receive.ts";
 export const importKind = "google_import";
 type Row = Database["google_import"];
 type Saved = {
-	personId: string;
+	personId: string | null;
 	created: boolean;
 	notice: "person_linked" | "person_stopped" | null;
 };
@@ -51,7 +53,11 @@ function staleGoogleImport() {
 		details: { reason: "google_import_stale" },
 	});
 }
-export async function requireImportPreview(db: Queryable, previewId: string, email: string) {
+export async function requireImportPreview(
+	db: Queryable,
+	{ previewId, decisions }: GoogleImportApply,
+	email: string,
+) {
 	const row = await db
 		.selectFrom("google_import")
 		.select("job_id")
@@ -59,6 +65,12 @@ export async function requireImportPreview(db: Queryable, previewId: string, ema
 		.where("email", "=", email)
 		.executeTakeFirst();
 	if (!row) throw staleGoogleImport();
+	// Do not put a stale browser's deleted target back into the queue.
+	const ids = new Set(decisions.flatMap((d) => (d.action === "merge" ? [d.personId] : [])));
+	const people = await inChunks([...ids], (part) =>
+		db.selectFrom("person").select("id").where("id", "in", part).execute(),
+	);
+	if (people.length !== ids.size) throw staleGoogleImport();
 }
 
 export async function pendingImport(db: Queryable, email: string) {
@@ -323,7 +335,7 @@ async function saveRow(
 	});
 }
 
-async function apply(ctx: AppContext, run: JobRun, email: string, input: GoogleImportApply) {
+async function apply(ctx: AppContext, run: JobRun, email: string, input: StoredGoogleApply) {
 	const { previewId, decisions } = input;
 	const rows = await ctx.db
 		.selectFrom("google_import")
@@ -333,15 +345,21 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: GoogleI
 		.orderBy("position")
 		.execute();
 	if (!rows.length) throw staleGoogleImport();
-	const chosen = new Map(decisions.filter((d) => d.action !== "skip").map((d) => [d.position, d]));
+	const chosen = new Map<number, Exclude<ImportDecision, { action: "skip" }>>();
 	for (const decision of decisions) {
 		const row = rows[decision.position - 1];
 		if (!row || row.position !== decision.position) throw badRequest("Unknown contact position");
 		if (decision.action === "merge") {
+			if (decision.personId === null) {
+				// A prior attempt may have committed this row before deletion.
+				if (!row.saved_json) throw staleGoogleImport();
+				continue;
+			}
 			const summary = storedSummary.parse(JSON.parse(row.summary_json));
 			if (!summary.candidates.some((c) => c.personId === decision.personId))
 				throw badRequest("Choose a previewed candidate");
 		}
+		if (decision.action !== "skip") chosen.set(decision.position, decision);
 	}
 	const report: ImportReport = { created: [], merged: [], skipped: [], failed: [], notices: [] };
 	const preferences = await readSetting(ctx.db, "preferences");
@@ -395,7 +413,11 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: GoogleI
 				}
 			}
 			if (saved.notice) report.notices?.push({ position, reason: saved.notice });
-			await reportSave(ctx, report, { contact, ...saved }, "owner");
+			if (saved.personId === null) {
+				(saved.created ? report.created : report.merged).push({ position, ...deletedImportPerson });
+				continue;
+			}
+			await reportSave(ctx, report, { contact, ...saved, personId: saved.personId }, "owner");
 			changed ??= saved.personId;
 		}
 		if (changed) ctx.events.publish({ type: "person", personId: changed });
@@ -410,20 +432,22 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: GoogleI
 	return result;
 }
 
-export async function runGoogleImport(ctx: AppContext, run: JobRun, payload: unknown) {
+export async function runGoogleImport(ctx: AppContext, run: JobRun) {
 	try {
 		return await exclusiveGoogle(ctx, async () => {
 			const job = await ctx.db
 				.selectFrom("job")
-				.select("result_json")
+				.select(["result_json", "payload_json"])
 				.where("id", "=", run.id)
 				.executeTakeFirstOrThrow();
 			if (job.result_json) return JSON.parse(job.result_json);
 			if (await cancelled(ctx.db, run)) return { cancelled: true };
 			const email = requireGoogleAccount(await googleAccount(ctx.db));
+			// The claim can predate a deletion. Read its sanitized decisions under the lease.
+			const payload: unknown = JSON.parse(job.payload_json);
 			return payload === null
 				? preview(ctx, run, email)
-				: apply(ctx, run, email, googleImportApplySchema.parse(payload));
+				: apply(ctx, run, email, storedGoogleApplySchema.parse(payload));
 		});
 	} catch (error) {
 		// Preserve the code and reason through the queue's text-only last_error.

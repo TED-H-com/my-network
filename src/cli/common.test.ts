@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../server/config.ts";
 import { importPreviewSchema } from "../shared/api.ts";
-import { formatPreview } from "./commands/import.ts";
+import { formatCreated, formatPreview } from "./commands/import.ts";
 import { parsePort } from "./commands/serve.ts";
 import { appUrl } from "./common.ts";
 import { lockState, withLock } from "./lock.ts";
@@ -24,6 +24,12 @@ it("parses listening ports and formats public or loopback URLs", () => {
 	);
 });
 
+it("prints the position of a contact deleted during file import", () => {
+	expect(formatCreated({ position: 1, personId: null, reason: "deleted" })).toBe(
+		"  #1 created deleted later",
+	);
+	expect(formatCreated({ position: 2, personId: "live" })).toBe("  #2 created live");
+});
 it("shows skipped items, file duplicates and both scripts in a preview", () => {
 	const preview = importPreviewSchema.parse({
 		format: "vcard",

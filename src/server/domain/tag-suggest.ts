@@ -13,7 +13,7 @@ import type { LlmSettings, StructuredLLM } from "../ai/types.ts";
 import { suggestTags, type TagProfile } from "../assist/tags.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
-import { inChunks } from "../db/util.ts";
+import { inChunks, writeTransaction } from "../db/util.ts";
 import { enqueueJob, toJob } from "../jobs/queue.ts";
 import type { JobHandler, JobRun } from "../jobs/worker.ts";
 import { checkAiQuota, meteredLLM } from "./ai-usage.ts";
@@ -228,22 +228,22 @@ export async function queueTagSuggestions(
 ): Promise<TagSuggestQueued> {
 	await requireTagProvider(ctx);
 	const ids = [...new Set(personIds)];
-	const people = await inChunks(ids, (part) =>
-		ctx.db.selectFrom("person").select(["id", "status"]).where("id", "in", part).execute(),
-	);
-	if (people.length !== ids.length) throw new AppError("not_found", "Person not found");
-	const active = new Set(
-		people.filter((person) => person.status === "active").map((person) => person.id),
-	);
+	const result = await writeTransaction(ctx.db, async (tx) => {
+		const people = await inChunks(ids, (part) =>
+			tx.selectFrom("person").select(["id", "status"]).where("id", "in", part).execute(),
+		);
+		if (people.length !== ids.length) throw new AppError("not_found", "Person not found");
+		const active = new Set(
+			people.filter((person) => person.status === "active").map((person) => person.id),
+		);
 
-	const at = ctx.now().toISOString();
-	if (active.size) await checkAiQuota(ctx);
-	const result: TagSuggestQueued = {
-		queued: 0,
-		alreadyQueued: 0,
-		skipped: ids.length - active.size,
-	};
-	await ctx.db.transaction().execute(async (tx) => {
+		const at = ctx.now().toISOString();
+		if (active.size) await checkAiQuota({ ...ctx, db: tx });
+		const result: TagSuggestQueued = {
+			queued: 0,
+			alreadyQueued: 0,
+			skipped: ids.length - active.size,
+		};
 		for (const personId of ids) {
 			if (!active.has(personId)) continue;
 			const { created } = await enqueueJob(tx, at, {
@@ -254,6 +254,7 @@ export async function queueTagSuggestions(
 			if (created) result.queued += 1;
 			else result.alreadyQueued += 1;
 		}
+		return result;
 	});
 	if (result.queued > 0) ctx.events.publish({ type: "job" });
 	return result;
@@ -320,7 +321,9 @@ async function suggestJob(ctx: AppContext, payload: unknown, run: JobRun): Promi
 	const { personId } = tagJobPayloadSchema.parse(payload);
 	try {
 		const outcome = await suggestTagsForPerson(ctx, personId, { signal: run.signal });
-		return { personId: outcome.personId, suggested: outcome.tags.length };
+		// The resolved target may differ from the queued person after a merge.
+		// Completion needs only the count and can race a later undo and deletion.
+		return { suggested: outcome.tags.length };
 	} catch (error) {
 		// Someone erased or archived while they waited leaves nothing to do, and nothing to report.
 		if (!run.signal.aborted && error instanceof AppError) {

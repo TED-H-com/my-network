@@ -14,15 +14,17 @@ import {
 	roleHistory,
 	splitTitles,
 	structuredName,
-	withAffixes,
 } from "./draft.ts";
 import { readNetworkRows, undoPrefix } from "./network-csv.ts";
 import type { ImportedContact, ImportFormat } from "./types.ts";
 
 export const GENERIC_CSV_ALIASES = {
 	name: ["姓名", "名字", "name", "full name", "聯絡人", "联系人"],
-	givenName: ["名", "first name", "firstname"],
-	familyName: ["姓", "姓氏", "last name", "lastname", "surname"],
+	givenName: ["名", "first name", "firstname", "first"],
+	familyName: ["姓", "姓氏", "last name", "lastname", "surname", "last"],
+	middle: ["middle name", "additional name"],
+	prefix: ["name prefix", "prefix"],
+	suffix: ["name suffix", "suffix"],
 	company: [
 		"公司",
 		"公司名稱",
@@ -216,6 +218,8 @@ function genericRow(
 ) {
 	const parts = { givenName: bilingual(), familyName: bilingual() };
 	let prefix = "";
+	let middle = "";
+	let suffix = "";
 	const role = newRole(true);
 	const notes: string[] = [];
 	const entries = [];
@@ -229,6 +233,12 @@ function genericRow(
 			case "givenName":
 			case "familyName":
 				fill(parts[key], fullName(value));
+				break;
+			case "middle":
+				middle = value;
+				break;
+			case "suffix":
+				suffix = value;
 				break;
 			case "prefix":
 				prefix = value;
@@ -253,9 +263,15 @@ function genericRow(
 				for (const part of listed(key, value)) entries.push(detail(key, part));
 		}
 	}
-	const name = contact.draft.person.name;
-	fill(name, structuredName(parts.familyName, parts.givenName));
-	if (prefix) withAffixes(name, prefix);
+	contact.draft.person.name = structuredName(
+		contact,
+		parts.familyName,
+		parts.givenName,
+		middle,
+		prefix,
+		suffix,
+		contact.draft.person.name,
+	);
 	if (
 		role.organization.local ||
 		role.organization.latin ||

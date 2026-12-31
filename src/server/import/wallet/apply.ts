@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { z } from "zod";
 import type { ServerEvent } from "../../../shared/api.ts";
-import { matchKey } from "../../../shared/bilingual.ts";
+import { isEmptyBilingual, matchKey } from "../../../shared/bilingual.ts";
 import { emptyRelationship } from "../../../shared/confirm.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
@@ -13,6 +13,8 @@ import { cardIdOfClientKey, createCardWithDraft } from "../../domain/cards.ts";
 import { confirmCard } from "../../domain/confirm.ts";
 import { chooseOrganizations, previewInSnapshot, saveImportContact } from "../../domain/import.ts";
 import { importTags } from "../../domain/import-people.ts";
+import { snapshotPersonEdit } from "../../domain/people-read.ts";
+import { applyPersonEdit } from "../../domain/person-edit.ts";
 import { readSetting } from "../../domain/settings.ts";
 import { createEventBus } from "../../events.ts";
 import { newContact, roleHistory } from "../draft.ts";
@@ -89,6 +91,8 @@ const listLimit = 200;
 
 function importedContact(row: WalletRow) {
 	const contact = newContact(row.position);
+	contact.familyName = row.familyName;
+	contact.givenName = row.givenName;
 	// Organization choices mutate the contact. Keep the staged draft reusable.
 	// Tags go by name alone, so the save reuses a stored tag of any category.
 	contact.draft = { ...structuredClone(row.draft), tags: [] };
@@ -136,6 +140,7 @@ async function applyRow(
 		counts.skipped[reason]++;
 	}
 	let cardId: string | undefined;
+	let message = "Could not import this row";
 	try {
 		if (row.skip) return skip("long_note");
 		if (!row.canImport) return skip("blocked");
@@ -185,6 +190,7 @@ async function applyRow(
 		);
 		if (!card.created) return skip("already_here");
 		cardId = card.id;
+		message = "Card saved but confirmation failed";
 		if (action === "draft") {
 			if (waiting.length < listLimit) waiting.push({ position, cardId });
 			counts.cardsWaiting++;
@@ -203,6 +209,27 @@ async function applyRow(
 			},
 			actor,
 		);
+		// A wallet "new" with a picture creates a person through confirmation.
+		// Keep the import-only fields out of the card and any later confirmations.
+		if (!isEmptyBilingual(row.familyName)) {
+			message = "Contact saved but name parts could not be imported";
+			await writeTransaction(ctx.db, async (tx) => {
+				const edit = await snapshotPersonEdit(tx, confirmed.personId);
+				if (!edit || !isEmptyBilingual(edit.familyName) || !isEmptyBilingual(edit.givenName))
+					throw new AppError("conflict", "Contact changed during wallet import");
+				await applyPersonEdit(
+					tx,
+					ctx.now().toISOString(),
+					confirmed.personId,
+					{ ...edit, familyName: row.familyName, givenName: row.givenName },
+					{
+						actor,
+						action: "import",
+						defaultRegion: (await readSetting(tx, "preferences")).defaultRegion,
+					},
+				);
+			});
+		}
 		ctx.events.publish({ type: "person", personId: confirmed.personId });
 		counts.cardsWithContact++;
 	} catch (error) {
@@ -215,7 +242,7 @@ async function applyRow(
 			failed.push({
 				position,
 				reason: String(reason),
-				message: cardId ? "Card saved but confirmation failed" : "Could not import this row",
+				message,
 				...(cardId ? { cardId } : {}),
 			});
 	}

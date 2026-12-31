@@ -62,6 +62,48 @@ for (const en of [false, true]) {
 		await expect(label).toHaveValue("Studio");
 	}
 
+	test(`both editors name detail removal buttons and dialogs alike in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await page.addInitScript((l) => localStorage.setItem("my-network.language", l), language);
+		const contacts = [
+			contact("other", "04595253", { label: "統一編號" }),
+			contact("phone", "0800-000-000"),
+			contact("line", "kite_test"),
+			contact("wechat", "kite_test"),
+		];
+		const name = { latin: "Kite Tester" };
+		const org = { latin: "Paper Kite" };
+		const reading = emptyExtraction();
+		reading.person.name.latin = name.latin;
+		reading.identities = [
+			draftIdentity(org, [], {
+				contacts: contacts.map(({ kind, value, label }) => cardContact(kind, value, { label })),
+			}),
+		];
+		const card = await uploadCard(installation, reading);
+		const path = await createPerson(
+			installation,
+			person(name, {
+				identities: [identity(org, [], { contacts })],
+			}),
+		);
+		for (const url of [card.path, `${path}/edit`]) {
+			await page.goto(url);
+			for (const label of [
+				en ? "Remove Tax ID (統一編號)" : "移除統一編號",
+				en ? "Remove Phone" : "移除電話",
+				en ? "Remove LINE" : "移除 LINE",
+				en ? "Remove WeChat" : "移除 WeChat",
+			]) {
+				await checkRemoval(page, label);
+				await page.keyboard.press("Escape");
+				await expect(button(page, label)).toBeFocused();
+			}
+		}
+	});
+
 	test(`assign printed tax ID, save an uncertain value and add print to the card note in ${language}`, async ({
 		page,
 		installation,
@@ -219,7 +261,7 @@ async function checkPersonalDetails(page: Page) {
 async function checkRemoval(page: Page, name: string) {
 	const remove = button(page, name);
 	await expect(remove).toBeVisible();
-	await remove.click();
+	await remove.press("Enter");
 	await expect(page.getByRole("dialog", { name, exact: true })).toBeVisible();
 }
 
@@ -249,7 +291,7 @@ test("a draft offers a printed tax ID only to a role without one and keeps perso
 	const types = contactTypes(page);
 	await expect(types).toHaveCount(3);
 	await expect(taxOption(types.first())).toHaveCount(0);
-	await checkRemoval(page, "移除 統一編號");
+	await checkRemoval(page, "移除統一編號");
 });
 
 test("editing a person offers phone labels for phone numbers and one tax ID per role", async ({

@@ -70,6 +70,7 @@ export function Setup() {
 					autoFocus
 					value={code}
 					onValueChange={setCode}
+					actionError={setup.error}
 					error={setup.isError ? signInError(t, setup.error, false) : undefined}
 				/>
 				<TextField

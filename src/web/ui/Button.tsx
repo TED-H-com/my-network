@@ -18,13 +18,13 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
 
 const VARIANT_CLASSES: Readonly<Record<ButtonVariant, string>> = {
 	primary:
-		"bg-brand-700 text-white border border-transparent hover:bg-brand-900 active:bg-brand-900",
+		"bg-brand-700 text-on-accent border border-transparent hover:bg-brand-900 active:bg-brand-900",
 	secondary:
 		"bg-surface text-ink-primary border border-control-border hover:bg-surface-subtle active:bg-surface-muted",
 	ghost:
 		"bg-transparent text-ink-secondary border border-transparent hover:bg-surface-muted hover:text-ink-primary active:bg-hairline",
 	danger:
-		"bg-danger-600 text-white border border-transparent hover:bg-danger-700 active:bg-danger-800",
+		"bg-danger-600 text-on-accent border border-transparent hover:bg-danger-700 active:bg-danger-800",
 };
 
 const SIZE_CLASSES: Readonly<Record<ButtonSize, string>> = {

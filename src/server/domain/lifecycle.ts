@@ -25,6 +25,7 @@ import { googlePerson, linkIdentity, readAgreement, readBaseline } from "../goog
 import { affected, resetLinks } from "../google/reset.ts";
 import { currentRoleMerges, mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
+import { erasePersonReferences } from "./erase-references.ts";
 import { clearAvatarsForRemovedFaces, refreshFaceQuestions } from "./faces.ts";
 import { type IdentityMergeRecord, sameTitle } from "./identity-merge.ts";
 import { checkGoogleDelete, type ReturnedGoogleLink } from "./merge.ts";
@@ -123,6 +124,7 @@ export const restorePerson = (ctx: Ctx, personId: string, actor: string) =>
 // The untouched contact goes away, but the detached card stays in drafts.
 // Other people's questions and merge snapshots can also name this contact.
 export async function purgeDetachedPerson(db: Queryable, personId: string, at: string) {
+	await reserveGoogleUntilCommit(db, new Date(at));
 	const erased = new Set([personId]);
 	// An untouched contact has no temporary edits to returned roles or titles.
 	await eraseSharedReviews(db, erased, erased, new Set(), at, new Map());
@@ -160,6 +162,7 @@ async function purgePersonRows(db: Queryable, personId: string): Promise<void> {
 		.where("entity_type", "=", "person")
 		.where("entity_id", "=", personId)
 		.execute();
+	await erasePersonReferences(db, personId);
 	await db.deleteFrom("person").where("id", "=", personId).execute();
 }
 
@@ -212,6 +215,10 @@ type RoleValues = PersonMergeRecord["identityFields"][number]["after"];
 const personPaths = {
 	name_local: "name.local",
 	name_latin: "name.latin",
+	family_local: "familyName.local",
+	given_local: "givenName.local",
+	family_latin: "familyName.latin",
+	given_latin: "givenName.latin",
 	name_reading: "reading",
 	nickname: "nickname",
 	last_contacted_date: "lastContactedDate",
@@ -1413,6 +1420,10 @@ export async function deletePerson(
 			await tx.deleteFrom("person_photo").where("id", "in", photos).execute();
 			for (const card of cards) await purgeCardRows(tx, card, at);
 		} else {
+			// A reassigned card can also hold versions made before the reassignment.
+			for (const part of chunk([...cards])) {
+				await tx.deleteFrom("card_research").where("card_id", "in", part).execute();
+			}
 			await tx
 				.updateTable("card")
 				.set({ person_id: null, status: "draft", confirmed_at: null, updated_at: at })
@@ -1559,7 +1570,7 @@ async function removeUnreferencedBlobs(ctx: SweepContext, graceMs: number): Prom
 		.selectFrom("blob")
 		.select(["sha256", "size"])
 		.where("created_at", "<", before)
-		.where((eb) => eb.not(blobIsReferenced(eb)))
+		.where((eb) => eb.not(blobIsReferenced(ctx.db, eb)))
 		.execute();
 	let blobs = 0;
 	let bytes = 0;
@@ -1571,7 +1582,7 @@ async function removeUnreferencedBlobs(ctx: SweepContext, graceMs: number): Prom
 				.deleteFrom("blob")
 				.where("sha256", "=", candidate.sha256)
 				.where("created_at", "<", before)
-				.where((eb) => eb.not(blobIsReferenced(eb)))
+				.where((eb) => eb.not(blobIsReferenced(ctx.db, eb)))
 				.executeTakeFirst();
 			if (result.numDeletedRows !== 1n) return false;
 
