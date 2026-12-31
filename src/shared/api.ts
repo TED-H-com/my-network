@@ -949,7 +949,6 @@ export const jsonTextSchema = z.string().transform((text, ctx): unknown => {
 
 /** GET /api/self returns a null person until the owner creates an active profile. */
 export const selfSchema = z.object({ person: personDetailSchema.nullable() });
-export type Self = z.infer<typeof selfSchema>;
 
 export const contactedSchema = z.object({
 	date: dateParam.nullable(),
@@ -1539,9 +1538,14 @@ export type ImportedPerson = z.infer<typeof importedPerson>;
 export const IMPORT_LINK_LIMIT = 500;
 export const importLinksSchema = z.array(importedPerson).max(IMPORT_LINK_LIMIT);
 
-export const googleImportPreviewSchema = importPreviewSchema
-	.pick({ contacts: true })
-	.extend({ previewId: z.string() });
+export const googleImportPreviewSchema = z.object({
+	previewId: z.string(),
+	contacts: z.array(
+		importPreviewSchema.shape.contacts.element.extend({
+			sharedWork: z.literal(true).optional(),
+		}),
+	),
+});
 export type GoogleImportPreview = z.infer<typeof googleImportPreviewSchema>;
 export const googleImportApplySchema = z.strictObject({
 	previewId: z.string().min(1),

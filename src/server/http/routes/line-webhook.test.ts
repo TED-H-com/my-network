@@ -846,7 +846,10 @@ it("leaves jobs local across restore and picks a waiting picture up once on rest
 	} finally {
 		await other.dispose();
 	}
-	await restoreInstallationBackup(ctx(), path);
+	await expect(restoreInstallationBackup(ctx(), path)).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "restore_busy", work: pictureJob },
+	});
 	expect(await jobs()).toHaveLength(1);
 	runtime = await runtime.reopen();
 	client = await signedInApp(runtime);
@@ -1126,7 +1129,7 @@ it.each([false, true])(
 		}
 	},
 );
-it("does not import a download across a restore that disconnects LINE", async () => {
+it("refuses restore during a LINE download and lets the existing link finish", async () => {
 	const path = join(runtime.dataDir, "off.zip");
 	const other = await createTestRuntime({
 		MYNETWORK_TEST_LINE_ORIGIN: mock().url,
@@ -1157,17 +1160,20 @@ it("does not import a download across a restore that disconnects LINE", async ()
 			headers: { "Content-Type": "application/zip" },
 			body: new Uint8Array(await readFile(path)),
 		});
-		expect(restored.status).toBe(200);
-		expect((await readSetting(ctx().db, "line")).enabled).toBe(false);
-		expect(await linked()).toBeNull();
+		expect(restored.status).toBe(409);
+		expect(await restored.json()).toMatchObject({
+			error: { code: "conflict", details: { reason: "restore_busy", work: pictureJob } },
+		});
+		expect((await readSetting(ctx().db, "line")).enabled).toBe(true);
+		expect(await linked()).toBe(owner);
+		expect((await readSetting(ctx().db, "ai")).provider).toBeNull();
 	} finally {
 		control.release("inflight");
 		await pending;
 	}
-	expect((await cards()).length).toBe(0);
-	expect((await status()).counts.disabled).toBe(1);
+	expect(await cards()).toHaveLength(1);
 	expect(control.requests.filter((r) => r.operation === "generate")).toHaveLength(0);
-	expect(replies()).toEqual([]);
+	expect(replies()).toHaveLength(1);
 });
 it("records failure when a final picture lease expires across restart", async () => {
 	await link();

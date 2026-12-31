@@ -4,7 +4,8 @@ import type { Page } from "@playwright/test";
 import SqliteDatabase from "better-sqlite3";
 import { createRuntime } from "../../src/server/bootstrap.ts";
 import { loadConfig } from "../../src/server/config.ts";
-import { schemaVersion } from "../../src/server/db/connect.ts";
+import { openSqlite, schemaVersion } from "../../src/server/db/connect.ts";
+import { enqueueJob } from "../../src/server/jobs/queue.ts";
 import {
 	blobUrl,
 	cardDetailSchema,
@@ -809,6 +810,55 @@ test("AI usage shows tokens, warns on the dashboard and lets the owner raise or 
 });
 
 for (const language of LANGUAGES) {
+	test(`restore names a delayed scan and keeps the inspection in ${language}`, async ({
+		page,
+		installation: { api, dataDir },
+	}) => {
+		const en = language === "en";
+		await setUiLanguage(page, language);
+		const backup = await api.get("/api/backup");
+		expect(backup.ok()).toBeTruthy();
+		await page.goto("/export");
+		await page.getByLabel(en ? "Choose backup ZIP" : "選擇備份 ZIP").setInputFiles({
+			name: "contacts.zip",
+			mimeType: "application/zip",
+			buffer: await backup.body(),
+		});
+		await button(page, en ? "Inspect backup" : "檢查備份").click();
+		const restore = button(page, en ? "Restore" : "還原");
+		await expect(restore).toBeVisible();
+		const store = openSqlite(join(dataDir, "my-network.db"));
+		try {
+			const job = await enqueueJob(store.db, new Date().toISOString(), {
+				kind: "people.duplicates",
+				payload: { scanned: 0, total: 0, opened: 0 },
+				runAfter: new Date(Date.now() + 86400000).toISOString(),
+			});
+			async function submit() {
+				await restore.press("Enter");
+				const result = page.waitForResponse("**/api/backup/restore");
+				await page
+					.getByRole("dialog")
+					.getByRole("button", { name: en ? "Confirm" : "確認", exact: true })
+					.press("Enter");
+				return (await result).status();
+			}
+			expect(await submit()).toBe(409);
+			await expect(
+				page.getByText(
+					en
+						? "Duplicate scan is pending. Wait for it to finish or cancel it, then try again."
+						: "「掃描重複聯絡人」尚未完成。請等工作完成或取消工作後再試。",
+				),
+			).toBeVisible();
+			await expectNoHorizontalOverflow(page);
+			await store.db.updateTable("job").set({ status: "done" }).where("id", "=", job.id).execute();
+			expect(await submit()).toBe(200);
+		} finally {
+			await store.close();
+		}
+	});
+
 	test(`keyboard filters import decisions and keeps choices across pages in ${language}`, async ({
 		page,
 		installation,

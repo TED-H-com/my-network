@@ -18,6 +18,7 @@ import { chunk, containsPattern, groupBy, inChunks, likeEscaped } from "../db/ut
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { detachSharedLink } from "../google/links.ts";
 import { affected, resetLinks } from "../google/reset.ts";
+import { withWork } from "../jobs/maintenance.ts";
 import { currentRoleMerges, mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { erasePersonReferences } from "./erase-references.ts";
@@ -118,14 +119,14 @@ export async function purgeDetachedPerson(db: Queryable, personId: string, at: s
 	const erased = new Set([personId]);
 	// An untouched contact has no temporary edits to returned roles or titles.
 	await eraseSharedReviews(db, erased, erased, new Set(), at, new Map());
-	await purgePersonRows(db, personId);
+	await purgePersonRows(db, personId, at);
 }
 
 /**
  * Removes a person and every row that exists only because of them. Their cards and photos are
  * not touched here; the caller decides what happens to those first.
  */
-async function purgePersonRows(db: Queryable, personId: string): Promise<void> {
+async function purgePersonRows(db: Queryable, personId: string, at: string): Promise<void> {
 	await db
 		.updateTable("card")
 		.set({ introducer_person_id: null })
@@ -152,7 +153,7 @@ async function purgePersonRows(db: Queryable, personId: string): Promise<void> {
 		.where("entity_type", "=", "person")
 		.where("entity_id", "=", personId)
 		.execute();
-	await erasePersonReferences(db, personId);
+	await erasePersonReferences(db, personId, at);
 	await db.deleteFrom("person").where("id", "=", personId).execute();
 }
 
@@ -1245,8 +1246,8 @@ export async function deletePerson(
 			.where("entity_type", "=", "merge")
 			.where("entity_id", "in", [personId, ...absorbed])
 			.execute();
-		for (const other of absorbed) await purgePersonRows(tx, other);
-		await purgePersonRows(tx, personId);
+		for (const other of absorbed) await purgePersonRows(tx, other, at);
+		await purgePersonRows(tx, personId, at);
 		await refreshFaceQuestions(tx, at);
 		// The log keeps the fact of the deletion, not the data.
 		await recordChange(tx, at, {
@@ -1357,11 +1358,11 @@ export async function sweepUnreferencedBlobs(
 	ctx: SweepContext,
 	options: { graceMs?: number } = {},
 ): Promise<SweepResult> {
-	// A backup can start during a scheduled sweep. Wait for it to finish, even on failure,
-	// then select fresh candidates using this caller's grace period.
+	// Register in request order before admission can yield. A pre-backup sweep
+	// must wait for an earlier timer even if its own reservation arrives first.
 	const previous = pendingSweeps.get(ctx.blobs);
 	const run = () => removeUnreferencedBlobs(ctx, options.graceMs ?? SWEEP_GRACE_MS);
-	const sweep = previous ? previous.then(run, run) : run();
+	const sweep = withWork(ctx.db, "sweep", () => (previous ? previous.then(run, run) : run()));
 	pendingSweeps.set(ctx.blobs, sweep);
 	try {
 		return await sweep;

@@ -1,4 +1,9 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { Router } from "wouter";
+import { LanguageProvider } from "../../i18n/index.tsx";
+import { WalletFailures } from "./WalletResults.tsx";
 import { decide, defaults, schedulePicture, step, walletQuery } from "./wallet.ts";
 
 it("limits the encoded wallet query to 4096 bytes inclusive", () => {
@@ -57,4 +62,65 @@ it("admits four pictures and releases departed readers and queued rows in order"
 	await Promise.resolve();
 	expect(started).toEqual([0, 1, 2, 3, 5, 6]);
 	for (const cancel of release) cancel();
+});
+
+it("offers paging and retry only when available, with distinct saved links and safe reasons", () => {
+	const message = "Private test message";
+	const view = (saved: boolean) => {
+		const children = createElement(WalletFailures, {
+			page: () => {},
+			review: () => {},
+			busy: false,
+			total: 202,
+			status: saved
+				? {
+						failureOffset: 200,
+						nextFailureCursor: null,
+						unsaved: 0,
+						failed: [
+							{ position: 201, step: "draft", message, reason: "internal", cardId: "draft-id" },
+							{
+								position: 202,
+								step: "confirmed",
+								message,
+								reason: "conflict",
+								cardId: "confirmed-id",
+							},
+						],
+					}
+				: {
+						failureOffset: 0,
+						nextFailureCursor: "200",
+						unsaved: 3,
+						failed: [
+							{ position: 1, step: "unsaved", message, reason: "not_found" },
+							{ position: 2, step: "unsaved", message, reason: "organization_missing" },
+							{ position: 3, step: "unsaved", message, reason: "wallet_picture_changed" },
+						],
+					},
+		});
+		const route = { ssrPath: "/export", children };
+		const props = {
+			initialLanguage: "en" as const,
+			children: createElement(Router, route),
+		};
+		return renderToStaticMarkup(createElement(LanguageProvider, props));
+	};
+	const first = view(false);
+	expect(first).toContain("Next failed records");
+	expect(first).not.toContain("Previous failed records");
+	expect(first).toContain("Review unsaved records (3)");
+	expect(first).not.toContain("href=");
+	expect(first).toContain("may have been deleted");
+	expect(first).toContain("chosen organization");
+	expect(first).toContain("picture");
+	const last = view(true);
+	expect(last).toContain("Previous failed records");
+	expect(last).not.toContain("Next failed records");
+	expect(last).not.toContain("Review unsaved");
+	expect(last).toContain('href="/cards/draft-id"');
+	expect(last).toContain('href="/cards/confirmed-id"');
+	expect(last).toContain("Open draft for record 201");
+	expect(last).toContain("Open confirmed card for record 202");
+	expect(first + last).not.toContain(message);
 });

@@ -565,3 +565,62 @@ it("distinguishes an empty preview from a full receive and hides its check time 
 	expect(next.lastReceive?.fullReadAt).toBeUndefined();
 	expect(next.lastReceive?.unlinked).toBeUndefined();
 });
+
+it("keeps a nonempty preview count in Last receive only for its account without links", async () => {
+	const { ctx, client, control, connect, advance } = fixture();
+	await connect();
+	// A cancelled first receive leaves a result but no cursor or links to bind the account.
+	await queueReceive(ctx);
+	await cancelSend(ctx);
+	await googleWorker(ctx).idle();
+	expect((await status()).lastReceive?.cancelled).toBe(true);
+	advance(1000);
+	control.google.edit("people/reed", { names: [{ familyName: "Reed" }] });
+	await preview();
+	const count = { unlinked: 1, fullReadAt: ctx.now().toISOString() };
+	expect((await status()).lastReceive).toMatchObject(count);
+	await client.request("/api/google/disconnect", { method: "POST" });
+	await connect();
+	expect((await status()).lastReceive).toMatchObject(count);
+	await queueReceive(ctx);
+	await cancelSend(ctx);
+	await googleWorker(ctx).idle();
+	expect((await status()).lastReceive).toMatchObject(count);
+	await client.request("/api/google/disconnect", { method: "POST" });
+	control.google.email = "other@example.test";
+	await connect();
+	const next = await status();
+	expect(next.accountMismatch).toBe(false);
+	expect(next.importPreview).toBeUndefined();
+	expect.soft(next.lastReceive?.unlinked).toBeUndefined();
+	expect.soft(next.lastReceive?.fullReadAt).toBeUndefined();
+	const cancelled = await queueReceive(ctx);
+	await cancelSend(ctx);
+	await googleWorker(ctx).idle();
+	expect((await getJob(ctx.db, cancelled.id)).result).not.toHaveProperty("unlinked");
+	advance(1000);
+	control.google.contacts.clear();
+	await queueReceive(ctx);
+	await googleWorker(ctx).idle();
+	expect((await status()).lastReceive).toMatchObject({
+		unlinked: 0,
+		fullReadAt: ctx.now().toISOString(),
+	});
+});
+
+it("drops the previous account's standalone preview count when the new receive is cancelled", async () => {
+	const { ctx, client, control, connect } = fixture();
+	await connect();
+	control.google.edit("people/fern", { names: [{ familyName: "Fern" }] });
+	await preview();
+	expect((await status()).unlinkedRead?.unlinked).toBe(1);
+	await client.request("/api/google/disconnect", { method: "POST" });
+	control.google.email = "other@example.test";
+	await connect();
+	await queueReceive(ctx);
+	await cancelSend(ctx);
+	await googleWorker(ctx).idle();
+	const next = await status();
+	expect(next.lastReceive?.cancelled).toBe(true);
+	expect(next.unlinkedRead).toBeUndefined();
+});

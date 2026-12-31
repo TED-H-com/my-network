@@ -10,6 +10,7 @@ import {
 	type WalletSource,
 	walletPage,
 } from "../../server/import/wallet/preview.ts";
+import { withWork } from "../../server/jobs/maintenance.ts";
 import { badRequest } from "../../shared/errors.ts";
 import { dataOption, type Installation, out, withRuntime } from "../common.ts";
 
@@ -44,7 +45,10 @@ function report(status: WalletStatus) {
 	out(JSON.stringify(status.counts));
 	for (const { position } of status.waiting) out(`Waiting #${position}`);
 	for (const { position } of status.undecided) out(`Undecided #${position}`);
-	for (const { position, reason } of status.failed) out(`Failed #${position} ${reason}`);
+	for (const { position, reason, step } of status.failed)
+		out(
+			`Failed #${position} ${reason} (${step}) ${step === "unsaved" ? "Nothing saved" : step === "draft" ? "Draft saved" : "Contact confirmed"}`,
+		);
 	if (status.counts.failed) process.exitCode = 1;
 }
 
@@ -93,7 +97,9 @@ export function importWalletCommand(program: Command) {
 						);
 					const request = checkWalletRequest(file, { rest: "suggested", decisions: [] });
 					const status = walletStatus(file.rows.length, "running");
-					await applyWallet(ctx, file, request, "owner", signal, status);
+					await withWork(ctx.db, "wallet", () =>
+						applyWallet(ctx, file, request, "owner", signal, status),
+					);
 					report(status);
 				} finally {
 					file.close();

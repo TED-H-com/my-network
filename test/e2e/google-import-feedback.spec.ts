@@ -92,6 +92,42 @@ for (const language of LANGUAGES) {
 		return stopped;
 	}
 
+	test(`${language} explains shared work details only on affected Google import rows`, async ({
+		page,
+		installation,
+	}) => {
+		const { google } = installation.mock.control;
+		const organizations = [{ name: "Quill" }, { name: "Fable" }];
+		google.edit("people/sparrow", {
+			names: [{ givenName: "Sparrow" }],
+			organizations,
+			emailAddresses: [{ type: "work", value: "sparrow@example.test" }],
+		});
+		google.edit("people/willow", {
+			names: [{ givenName: "Willow" }],
+			organizations,
+			emailAddresses: [{ type: "home", value: "willow@example.test" }],
+		});
+		google.edit("people/fern", {
+			names: [{ givenName: "Fern" }],
+			organizations: [{ name: "Quill" }],
+			phoneNumbers: [{ type: "work", value: "+1 202 555 0133" }],
+		});
+		await connect(page);
+		await button(page, preview).press("Enter");
+		await page.getByRole("link", { name: ready }).press("Enter");
+		const notice = zh
+			? "Google 沒有指出這些公司聯絡方式屬於哪個組織，因此匯入時會將它們放在這位聯絡人的個人聯絡方式中。"
+			: "Google does not say which organization these work details belong to, so they will be added to the contact’s personal details.";
+		const rows = page.getByRole("article");
+		await expect(rows).toHaveCount(3);
+		await expect(
+			rows.filter({ hasText: "Sparrow" }).getByText(notice, { exact: true }),
+		).toBeVisible();
+		await expect(page.getByText(notice, { exact: true })).toHaveCount(1);
+		await expectNoHorizontalOverflow(page);
+	});
+
 	test(`${language} shows a checked empty preview after reload and announces a stopped preview`, async ({
 		page,
 		installation,
@@ -124,6 +160,30 @@ for (const language of LANGUAGES) {
 		await expectTouchTarget(link);
 		await expect(stopped).toHaveCount(0);
 		await expect(empty).toHaveCount(0);
+	});
+
+	test(`${language} hides the previous account's preview count under Last receive`, async ({
+		page,
+		installation,
+	}) => {
+		await connect(page);
+		const { control } = installation.mock;
+		control.enqueue({}, { hold: "read" });
+		await button(page, zh ? "立即接收" : "Receive now").press("Enter");
+		await cancel(page, installation, "/v1/people/me/connections");
+		await expect(page.getByText(zh ? "已取消接收" : "Receive cancelled")).toBeVisible();
+		control.google.edit("people/fern", { names: [{ familyName: "Fern" }] });
+		await button(page, preview).press("Enter");
+		const count = page.getByText(
+			zh
+				? /上次完整讀取（.+）時，Google 中有 1 筆/
+				: /Unlinked Google contacts at the last full read on .+ · 1/,
+		);
+		await expect(count).toBeVisible();
+		await switchAccount(page, installation, "other@example.test");
+		await expect(count).toHaveCount(0);
+		await expect(page.getByRole("link", { name: ready })).toHaveCount(0);
+		await expectNoHorizontalOverflow(page);
 	});
 
 	test(`${language} clears preview feedback when the connected Google account changes`, async ({

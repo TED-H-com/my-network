@@ -255,7 +255,10 @@ it("imports bilingual fields, verbatim addresses, birthdays and only managed lab
 	expect(saved.note).toContain("Synthetic note");
 	expect(saved.note).toContain("--03-02");
 	expect(saved.identities[0]?.titles).toHaveLength(2);
-	expect(saved.identities[0]?.contacts[0]?.value).toBe("fern@example.test");
+	expect(saved.identities.map((role) => role.contacts.map((c) => c.value))).toEqual([[], []]);
+	expect(saved.contacts).toContainEqual(
+		expect.objectContaining({ kind: "email", value: "fern@example.test", label: "公司" }),
+	);
 	expect(saved.contacts).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({ kind: "mobile", extension: "345" }),
@@ -274,6 +277,207 @@ it("imports bilingual fields, verbatim addresses, birthdays and only managed lab
 	expect(after?.biographies).toMatchObject([{ value: expect.stringContaining("Illustrator") }]);
 	expect(after?.organizations).toEqual(before?.organizations);
 	expect(after?.birthdays).toEqual(before?.birthdays);
+});
+
+it.each([
+	{ count: 0, type: "work", label: "公司", inRole: false },
+	{ count: 1, type: "work", label: "公司", inRole: true },
+	{ count: 2, type: "home", label: "住家", inRole: false },
+	{ count: 3, type: "work", label: "公司", inRole: false },
+])("places a $type email with $count organizations", async ({ count, type, label, inRole }) => {
+	const { ctx, connect, control } = fixture();
+	await connect();
+	const email = { type, value: "willow@example.test" };
+	control.google.edit("people/willow", {
+		names: [{ givenName: "Willow" }],
+		organizations: [{ name: "Fable" }, { name: "Kite" }, { name: "Quill" }].slice(0, count),
+		emailAddresses: [email],
+		memberships,
+	});
+	const { contacts, previewId } = await preview();
+	expect(contacts[0]?.sharedWork).toBe(count === 3 ? true : undefined);
+	const report = await apply(previewId, [create(1)]);
+	const saved = await getPerson(ctx.db, report.created[0]?.personId ?? "");
+	const expected = [{ kind: "email", label, value: email.value }];
+	expect(saved.identities).toHaveLength(count);
+	expect(saved.identities.flatMap((role) => role.contacts)).toMatchObject(inRole ? expected : []);
+	expect(saved.contacts).toMatchObject(inRole ? [] : expected);
+	await unchangedSends();
+});
+
+it("keeps an unrecognized work label even if Google also gives a localized label", async () => {
+	const { ctx, connect, control } = fixture();
+	await connect();
+	control.google.edit("people/sage", {
+		names: [{ givenName: "Sage" }],
+		organizations: [{ name: "Quill" }, {}],
+		phoneNumbers: [{ type: "office", formattedType: "Bureau", value: "+1 202 555 0143" }],
+		memberships,
+	});
+	const { contacts, previewId } = await preview();
+	expect(contacts[0]?.sharedWork).toBe(true);
+	const report = await apply(previewId, [create(1)]);
+	const saved = await getPerson(ctx.db, report.created[0]?.personId ?? "");
+	expect(saved.contacts).toMatchObject([{ kind: "phone", label: "office" }]);
+	await unchangedSends();
+});
+
+it("keeps shared work details linked and sends an owner move to the second role once", async () => {
+	const { ctx, connect, control } = fixture();
+	await connect();
+	const name = "people/sparrow";
+	const email = { type: "work", value: "sparrow@example.test" };
+	const phone = { type: "workFax", value: "+1 202 555 0143,42" };
+	const organizations = [{ name: "Quill" }, { name: "Fable" }];
+	control.google.edit(name, {
+		names: [{ givenName: "Sparrow" }],
+		organizations,
+		emailAddresses: [email],
+		phoneNumbers: [phone],
+		memberships,
+	});
+	const { contacts, previewId } = await preview();
+	expect(contacts[0]?.sharedWork).toBe(true);
+	expect(JSON.parse((await stored())[0]?.contact_json ?? "{}").sources).toMatchObject({
+		emailAddresses: [{ row: 0, work: false, index: 0 }],
+		phoneNumbers: [{ row: 0, work: false, index: 1 }],
+	});
+	const report = await apply(previewId, [create(1)]);
+	const saved = await getPerson(ctx.db, report.created[0]?.personId ?? "");
+	expect(saved.contacts).toMatchObject([
+		{ kind: "email", value: email.value, label: "公司" },
+		{ kind: "fax", label: "公司傳真", extension: "42" },
+	]);
+	expect(readBaseline((await links())[0]?.baseline_json)).toMatchObject({
+		emailAddresses: { carried: { 0: email }, contactIds: [saved.contacts[0]?.id] },
+		phoneNumbers: { carried: { 0: phone }, contactIds: [saved.contacts[1]?.id] },
+	});
+	const writes = () =>
+		control.requests.filter((r) => r.path.startsWith("/v1/") && r.method !== "GET");
+	expect(await send()).toMatchObject({ unchanged: 1, updated: 0, conflicts: 0 });
+	expect(writes()).toHaveLength(0);
+	await compareUnchanged();
+	expect((await googleStatus(ctx)).conflicts).toBe(0);
+	await editImported((edit) => {
+		const point = edit.contacts.shift();
+		const role = edit.identities[1];
+		expect.assert(point && role);
+		role.contacts.push(point);
+	});
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(writes()).toMatchObject([{ path: "/v1/people:batchUpdateContacts" }]);
+	expect(control.google.contacts.get(name)).toMatchObject({
+		emailAddresses: [{ type: "公司", value: email.value }],
+		phoneNumbers: [phone],
+		organizations,
+	});
+	await compareUnchanged();
+	expect(await job("/preview")).toMatchObject({ count: 0 });
+	expect(await send()).toMatchObject({ unchanged: 1 });
+	expect(writes()).toHaveLength(1);
+});
+
+it("tracks each shared work email across a merge and two separate moves", async () => {
+	const { ctx, connect, control } = fixture();
+	await connect();
+	await writeSetting(ctx.db, ctx.now().toISOString(), "preferences", {
+		...(await readSetting(ctx.db, "preferences")),
+		language: "en",
+	});
+	const local = contact("email", "desk@example.test");
+	const edit = person({ latin: "Reed" }, { contacts: [local] });
+	const { id } = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	const name = "people/reed";
+	const email = { type: "work", value: "reed@example.test" };
+	const second = { type: "work", value: "other@example.test" };
+	control.google.edit(name, {
+		names: [{ givenName: "Reed" }],
+		organizations: [{ name: "Fable" }, { name: "Quill" }],
+		emailAddresses: [email, second],
+		memberships,
+	});
+	const { previewId } = await preview();
+	const report = await apply(previewId, [{ position: 1, action: "merge", personId: id }]);
+	expect(report.merged).toMatchObject([{ personId: id }]);
+	async function move(value: string, index: number) {
+		await editImported((person) => {
+			const point = person.contacts.find((c) => c.value === value);
+			const role = person.identities[index];
+			expect.assert(point && role);
+			person.contacts = person.contacts.filter((c) => c !== point);
+			role.contacts.push(point);
+		});
+		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	}
+	await move(email.value, 0);
+	const added = { type: "Home", value: local.value };
+	expect(control.google.contacts.get(name)?.emailAddresses).toEqual([
+		{ ...email, type: "Work" },
+		second,
+		added,
+	]);
+	await move(second.value, 1);
+	expect(control.google.contacts.get(name)?.emailAddresses).toEqual([
+		{ ...email, type: "Work" },
+		{ ...second, type: "Work" },
+		added,
+	]);
+	await compareUnchanged();
+	expect(await send()).toMatchObject({ unchanged: 1 });
+	expect(updates()).toHaveLength(2);
+});
+
+it.each([{ name: "Fable" }, {}])(
+	"rejects a stored first-role guess with a second Google organization %j before saving any selected contact",
+	async (second) => {
+		const { ctx, connect, control } = fixture();
+		await connect();
+		control.google.edit("people/leaf", { names: [{ givenName: "Leaf" }] });
+		control.google.edit("people/sage", {
+			names: [{ givenName: "Sage" }],
+			organizations: [{ name: "Quill" }, second],
+			emailAddresses: [{ type: "work", value: "sage@example.test" }],
+		});
+		const { previewId } = await preview();
+		const row = (await stored()).find((r) => r.position === 2);
+		expect.assert(row);
+		// Recreate the persisted draft an earlier version would apply.
+		const old = JSON.parse(row.contact_json);
+		old.draft.identities[0].contacts = old.draft.sharedContacts;
+		old.draft.sharedContacts = [];
+		old.sources.emailAddresses = [{ row: 0, work: true, index: 0 }];
+		delete old.sharedWork;
+		await ctx.db
+			.updateTable("google_import")
+			.set({ contact_json: JSON.stringify(old) })
+			.where("position", "=", 2)
+			.execute();
+		const requests = control.requests.length;
+		const { id } = await queueGoogleImport(ctx, { previewId, decisions: [create(1), create(2)] });
+		await googleWorker(ctx).idle();
+		// When both roles survived in the draft, no Google call was needed.
+		if ("name" in second) expect(control.requests).toHaveLength(requests);
+		expect(await result(id)).toMatchObject({ status: "failed", reason: "google_import_stale" });
+		expect(await links()).toHaveLength(0);
+	},
+);
+
+it("skips a new Google organization added after preview without blocking the other rows", async () => {
+	const { connect, control } = fixture();
+	await connect();
+	control.google.edit("people/leaf", { names: [{ givenName: "Leaf" }] });
+	control.google.edit("people/sage", {
+		names: [{ givenName: "Sage" }],
+		organizations: [{ name: "Quill" }],
+		emailAddresses: [{ type: "work", value: "sage@example.test" }],
+	});
+	const { previewId } = await preview();
+	control.google.edit("people/sage", { organizations: [{ name: "Quill" }, { name: "Fable" }] });
+	expect(await apply(previewId, [create(1), create(2)])).toMatchObject({
+		created: [{ position: 1 }],
+		skipped: [2],
+		notices: [{ position: 2, reason: "google_changed" }],
+	});
 });
 
 it("creates, merges and skips with import history, baseline identities and only differing writes", async () => {
@@ -886,7 +1090,7 @@ it("sends only an edited imported phone and receives only a later Google email c
 	});
 	await apply((await preview()).previewId, [create(1)]);
 	expect(readBaseline((await links())[0]?.baseline_json).phoneNumbers).toMatchObject({
-		carried: { 0: work, 1: { type: "mobile", value: "0912 345 678" } },
+		carried: { 0: { type: "mobile", value: "0912 345 678" }, 1: work },
 	});
 	await editImported((edit) => {
 		const point = edit.contacts.find((c) => c.kind === "mobile");

@@ -271,7 +271,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   After undo, questions about cards that stayed with the contact you kept stay with those cards.
   Permanent deletion removes the contact’s edit and merge entries. The change log records the deletion with
   the contact ID, the number of cards and whether you deleted those cards.
-  Deletion also clears the contact’s private data from shared merge history and **Review**, including answered questions, even after undo. The other contact’s history no longer includes the deleted ID. Deletion removes that person from import suggestions and tag suggestion jobs. Import reports keep row numbers and counts and show “Deleted later” instead of a link. You cannot recover a deleted contact by undoing a merge.
+  Deletion also clears the contact’s private data from shared merge history and **Review**, including answered questions, even after undo. The other contact’s history no longer includes the deleted ID. Deletion removes that person from import suggestions and clears their ID from tag suggestions and background research jobs. The app discards late answers to those requests. It cannot recall data already sent to an AI provider. If the work details sent for tag suggestions change while you wait, the app discards those suggestions too. Import reports keep row numbers and counts and show “Deleted later” instead of a link. You cannot recover a deleted contact by undoing a merge.
   Permanent deletion also removes scores from that contact’s faces in answered questions and merge history, even if another name was shown. Review keeps the answer and its date. A remaining contact appears with their own recorded score or drops off the list if they had none.
   Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. You can delete the contact’s cards and photos too. If you keep them, cards return to drafts without that contact’s questions and photos lose their contact link. Questions about unassigned faces stay. Outside Google sync, if a question about other people links to the deleted contact only through a merge, Review removes just that link. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details. This includes temporary department or title edits made while the role was merged, even if you detached the card.
   **Google Contacts is an exception.** Deletion removes entire Google questions that may contain the deleted person’s details, including past answers. It stops sending other contacts whose Google copies may contain those details. A notice shows how many and links to **Settings → Google Contacts**. The list and each contact’s page explain why. **Send again** creates a new contact on the next send. Delete the old copy yourself in Google Contacts if you no longer need it.
@@ -426,6 +426,10 @@ the private calendar link and the master key. It includes API token hashes. Afte
 check Settings → API tokens and revoke any you no longer use.
 
 **Restore.** Use Export & backup or `mynetwork restore <file>` to move between SQLite and Supabase.
+If background work is queued or running, wait for it to finish or cancel it where available before restoring.
+After an interruption, restart the server to clear work it can verify has stopped. On Supabase, a crash
+on another host or in a previous container can leave a reservation that blocks restore or startup.
+Ask the database administrator to verify the work has stopped before clearing that reservation.
 The target must have no people, organizations, cards, person photos or faces. For a SQLite CLI restore,
 stop the server first. Both `serve` and `restore` need exclusive access to `mynetwork.lock`. Supabase skips this lock.
 With Compose, put the archive in the project directory as `backup.zip` and run these commands there.
@@ -526,6 +530,8 @@ You can also [preview and import through the API](docs/api.md#名片快手-backu
 
 - For a new record **with a picture**, the importer suggests creating a card and a contact if it finds a name, organization or contact detail and no possible match. Otherwise it suggests saving a draft in **Cards**. This screen cannot merge a record with a picture into an existing contact. The card note shows any family and given names that 名片快手 recorded separately, and the importer fills in those fields automatically only when creating a new contact.
 - **Without a picture**, you import only a contact. If there is a possible match, nothing is saved until you choose to merge with a suggested contact or create a separate one. You can also skip the record. Records without pictures have no capture key. Later imports use ordinary contact matching by name, email or phone number.
+- If an import fails partway through, successful records stay saved. The report pages through all failures, and the CLI lists each failed record number, reason and last completed step. Open a saved draft to finish confirmation. For a confirmed contact, check the card note and fill in missing family and given names on the contact.
+- To retry, review the unsaved records in the same preview. Choose an action for each record you want to retry, then select **Start import** and confirm. This skips all other records, including saved contacts without pictures. The next import replaces the report. Finishing the preview, replacing it, an hour of inactivity or a server restart clears it.
 - The preview splits categories at `、`, trims each part, drops blanks and suggests each distinct name once as a custom tag. No tags are selected by default. The preview blocks a record with more than 200 selected tags or a tag longer than 60 UTF-16 code units. A matching tag keeps its existing category.
 - For records with pictures, the preview shows **New**, **Already here** or **Permanently deleted**. The capture key is a SHA-256 digest of the source creation time paired with the SHA-256 of the front image bytes. The original takes precedence over the display image. Without a creation time, it uses a null time and the SHA-256 of the source fields in a fixed order instead.
 - A separate SHA-256 digest covers those fields and the original and display image hashes, when present. The preview compares it with the digest saved when the card was created, if available. Import choices do not affect either digest. A repeat import skips a known key even if the content changed. After permanent deletion, the server and backups keep only the key and its creation time in `capture_key`, so importing the same file cannot bring the card back.
@@ -608,7 +614,7 @@ Choose **Receive now** or run `mynetwork google receive [--json]`. For active li
 Matching edits need no decision.
 Sending preserves independent Google edits and asks before overwriting conflicting changes.
 On receipt, Review shows previous values alongside changes or removals. Sending can stop automatically after a permanent deletion.
-The unlinked count and date come from the last successful full read.
+The unlinked count and date come from the last successful full read. After you switch accounts, **Last receive** hides the previous account’s preview count and date.
 Importing contacts reduces that count by the number of new links.
 Google may take several minutes to show recent changes. After the first full read, only changes are requested.
 The sync token expires seven days after a full read. My Network then reads all contacts again and reuses
@@ -623,6 +629,7 @@ Each saved person links to the original Google contact so later sends update it.
 already linked keeps their existing link. If sending has stopped for that contact, the merge keeps it stopped. The report flags these merges and skips contacts linked or
 changed in Google since the preview. Preview again to see the latest values. Only labels managed by
 My Network become tags. Birthdays go into notes.
+If Google lists several organizations, work details keep their labels and go into the contact’s personal details because Google does not say which organization they belong to.
 The first manual or daily send leaves imported values unchanged in Google, even when names, phone
 numbers or notes look different here. It sends local differences such as a number kept in a merge.
 
@@ -652,8 +659,9 @@ For selected contacts, My Network sends Google the same data as in Google CSV ex
 This includes bilingual names, readings, nicknames, organization, department, titles,
 current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
-vCard metadata are sent. The first send creates contacts for selected people without links, including CSV imports. Later sends
-update only entries edited here and keep entries added in Google. If Google has changes you have not
+vCard metadata are sent. The first send creates contacts for selected people without links, including CSV imports.
+Before creating each batch, My Network skips anyone who changed, gained a link or is no longer active or selected.
+The next send checks the current selection again. Later sends update only entries edited here and keep entries added in Google. If Google has changes you have not
 reviewed, sending pauses for that person and asks you to review the changes.
 Changing the export language updates
 only entries that still match what My Network sent. It leaves Google edits and versions you kept alone.
@@ -684,7 +692,9 @@ update or ask again about a job change you already declined.
 If Google rejects an entire update batch because a contact changed, My Network reads the contacts again,
 compares the changes and retries any remaining updates once.
 
-When edits conflict, Review shows what **Send mine** would change. **Keep Google’s** remembers your choice
+When edits conflict, Review shows what **Send mine** would change. If the contact, link or question changes
+while My Network checks labels, it stops the update. Reload Review and check any remaining question.
+**Keep Google’s** remembers your choice
 until you edit that entry here again. **Decide later** keeps
 the question open and skips the person on subsequent sends. Matching edits need no decision.
 If you edit an entry by hand to match Google, the next read of that contact closes the question
@@ -1167,6 +1177,13 @@ Everyday screens, 5000 people (API time in-process, without network):
 | Keyword search (`?q=林`) | 5.9 / 10.1 ms | 32.1 / 32.5 ms |
 | Person page (`GET /api/people/:id`) | 1.3 / 1.8 ms | 8.3 / 21.0 ms |
 | Overview (`GET /api/dashboard`) | 12.4 / 16.5 ms | 32.0 / 43.7 ms |
+
+We also ran `node tools/bench/scale.ts` with 5,000 synthetic contacts and 10,000 card records on a shared 56-thread Xeon Gold 6132 host, Linux x64, Node 24.22.1 and local Postgres 17.11 (set `MYNETWORK_TEST_PG_URL` for Postgres). Each cell shows median in-process API time in ms on `de1cf72` → after limiting the overview queries, with one warm-up and five timed requests. Load varied. We repeated SQLite with both versions running side by side. The first page of contacts was unchanged in code.
+
+| Request | SQLite | SQLite side by side | Postgres |
+|---|---:|---:|---:|
+| Overview | 37.68 → 58.95 | 99.53 → 60.56 | 262.40 → 110.20 |
+| First page of contacts | 19.88 → 65.72 | 37.64 → 34.24 | 130.61 → 88.07 |
 
 Cards, pictures and faces:
 

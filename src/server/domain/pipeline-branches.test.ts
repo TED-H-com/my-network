@@ -8,6 +8,8 @@ import { Hold, readsTable, writesColumn } from "../../../test/helpers/staging.ts
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { emptyExtraction } from "../../shared/extraction.ts";
+import { restoreBackup } from "../backup/index.ts";
+import { schemaVersion } from "../db/connect.ts";
 import { restoreInstallationBackup, writeInstallationBackup } from "./backup.ts";
 import { adjustCardImage, createCard, getCardDetail, setCardSide } from "./cards.ts";
 import { deleteCard } from "./lifecycle.ts";
@@ -65,7 +67,15 @@ describe("Card rotation during restore", () => {
 			await hold.reached;
 			expect((await getCardDetail(ctx.db, id)).imageRev).toBe(manual.imageRev);
 			await deleteCard(ctx, id, "owner");
-			await copy("manual.zip");
+			await expect(copy("manual.zip")).rejects.toMatchObject({
+				code: "conflict",
+				details: { reason: "restore_busy", work: "card.read" },
+			});
+			// Exercise the image guard independently, even if a lower-level replay
+			// bypassed installation admission while the provider answer was in flight.
+			await restoreBackup(ctx, join(original.dataDir, "manual.zip"), {
+				schemaVersion: schemaVersion(ctx.dialect),
+			});
 			hold.release();
 			await done;
 			const after = await getCardDetail(ctx.db, id);

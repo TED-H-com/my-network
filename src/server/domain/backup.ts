@@ -7,6 +7,7 @@ import { type Archive, preflightBackup, restoreBackup, writeBackup } from "../ba
 import type { AppContext } from "../context.ts";
 import { schemaVersion } from "../db/connect.ts";
 import type { Queryable } from "../db/schema.ts";
+import { withWork } from "../jobs/maintenance.ts";
 import { decryptSecret } from "../secrets.ts";
 import { appVersion } from "../version.ts";
 import { sweepUnreferencedBlobs } from "./lifecycle.ts";
@@ -73,9 +74,26 @@ async function reconcileLine(ctx: AppContext, tx: Queryable) {
 
 export async function restoreInstallationBackup(
 	ctx: AppContext,
-	input: string | Archive,
+	input: string | Archive | (() => Promise<{ archive: Archive; dispose(): Promise<void> }>),
 	options: { signal?: AbortSignal } = {},
 ): Promise<RestoreReport> {
+	return withWork(ctx.db, "restore", async () => {
+		if (typeof input !== "function") return install(ctx, input, options);
+		// Refuse before taking a one-use inspection or staging a direct upload.
+		const file = await input();
+		try {
+			return await install(ctx, file.archive, options);
+		} finally {
+			await file.dispose();
+		}
+	});
+}
+
+async function install(
+	ctx: AppContext,
+	input: string | Archive,
+	options: { signal?: AbortSignal },
+) {
 	let aiKeyCleared = false;
 	let googleCredentialsCleared = false;
 	const report = await restoreBackup(ctx, input, {

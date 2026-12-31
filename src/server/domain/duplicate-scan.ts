@@ -4,7 +4,7 @@ import { AppError } from "../../shared/errors.ts";
 import { type PersonCandidate, reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
-import { chunk, readTransaction } from "../db/util.ts";
+import { chunk, readTransaction, writeTransaction } from "../db/util.ts";
 import { enqueueJob, getJob, type Job, toJob } from "../jobs/queue.ts";
 import type { JobHandler, JobRun } from "../jobs/worker.ts";
 import { CARD_JOBS } from "./card-queue.ts";
@@ -42,11 +42,13 @@ export async function latestDuplicateScan(db: Queryable) {
 }
 
 export async function startDuplicateScan(ctx: AppContext) {
-	const { id, created } = await enqueueJob(ctx.db, ctx.now().toISOString(), {
-		kind,
-		dedupeKey: kind,
-		payload: { scanned: 0, total: 0, opened: 0 },
-	});
+	const { id, created } = await writeTransaction(ctx.db, (tx) =>
+		enqueueJob(tx, ctx.now().toISOString(), {
+			kind,
+			dedupeKey: kind,
+			payload: { scanned: 0, total: 0, opened: 0 },
+		}),
+	);
 	const scan = await getDuplicateScan(ctx.db, id);
 	if (created) {
 		ctx.events.publish({ type: "duplicateScan", ...scan });

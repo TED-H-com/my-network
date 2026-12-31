@@ -4,11 +4,12 @@ export const adminZh = {
 	google: "Google 聯絡人",
 	line: "LINE",
 	googlePrivacy:
-		"只會傳送所選聯絡人的 Google CSV 欄位，包含備註、後續聯絡資訊和所有標籤。接收已連結聯絡人的變更後，會先請你在「待確認」決定如何處理。封存或刪除後停止傳送，不會刪除 Google 聯絡人。",
+		"只會傳送所選聯絡人的 Google CSV 欄位，包含備註、後續聯絡資訊和所有標籤。接收已連結聯絡人的變更後，會先請你在「待確認」決定如何處理。準備新增時，若聯絡人有變更或已連結，這次會略過。封存或刪除後停止傳送，不會刪除 Google 聯絡人。",
 	googlePublic: "請設定 MYNETWORK_PUBLIC_URL，讓 Google 授權後能回到這個網站。",
 	googleRedirect: "授權重新導向 URI",
 	googleSetup: "請在 Google Cloud 啟用 People API，建立網頁應用程式 OAuth 用戶端，並登錄此 URI。",
-	googleReuse: "如要保留連結，請使用原本的 Google 帳戶。兩欄留空可沿用已儲存的用戶端。",
+	googleReuse:
+		"如要保留連結，請使用原本的 Google 帳戶。切換帳戶後，「上次接收」會隱藏原帳戶的匯入預覽筆數。兩欄留空可沿用已儲存的用戶端。",
 	googleId: "OAuth 用戶端 ID",
 	googleSecret: "OAuth 用戶端密鑰",
 	googleConnect: "連結 Google",
@@ -38,6 +39,8 @@ export const adminZh = {
 	googleImportReady: "預覽已就緒 · 檢視 {count} 筆聯絡人（{at}）",
 	googleImportHint:
 		"共 {count} 筆 Google 聯絡人。新增或合併後會連結到原本的 Google 聯絡人，之後傳送時會更新同一筆資料。若已有其他連結，只合併資料並保留原連結。",
+	googleSharedWork:
+		"Google 沒有指出這些公司聯絡方式屬於哪個組織，因此匯入時會將它們放在這位聯絡人的個人聯絡方式中。",
 	googleImportStale: "這份預覽已失效，請回到 Google 聯絡人設定重新預覽。",
 	importNotices: {
 		google_changed: "Google 中的資料已變更，請重新預覽。",
@@ -556,13 +559,13 @@ export const adminEn = {
 	google: "Google Contacts",
 	line: "LINE",
 	googlePrivacy:
-		"Sends the Google CSV fields of selected contacts, including notes, follow-ups and all labels. Changes received for linked contacts wait in Review for your decision. Archiving or deleting here stops future sends. The Google contact stays in place.",
+		"Sends the Google CSV fields of selected contacts, including notes, follow-ups and all labels. Changes received for linked contacts wait in Review for your decision. If a contact changes or gains a link while preparing to add it, this send skips it. Archiving or deleting here stops future sends. The Google contact stays in place.",
 	googlePublic: "Set MYNETWORK_PUBLIC_URL so Google can return to this site after authorization.",
 	googleRedirect: "Authorized redirect URI",
 	googleSetup:
 		"Enable the People API in Google Cloud, create a Web application OAuth client and register this URI.",
 	googleReuse:
-		"Reconnect the same Google account to keep your links. Leave both fields blank to reuse the saved client.",
+		"Reconnect the same Google account to keep your links. When you switch accounts, Last receive hides the previous account’s import preview count. Leave both fields blank to reuse the saved client.",
 	googleId: "OAuth client ID",
 	googleSecret: "OAuth client secret",
 	googleConnect: "Connect Google",
@@ -595,6 +598,8 @@ export const adminEn = {
 	googleImportReady: "Preview ready · Review {count} contacts ({at})",
 	googleImportHint:
 		"{count} Google contacts. Each new or merged person links to the original Google contact. Later sends keep that contact up to date. If the person already has a link, merging keeps the existing link.",
+	googleSharedWork:
+		"Google does not say which organization these work details belong to, so they will be added to the contact’s personal details.",
 	googleImportStale:
 		"This preview has expired. Preview the import again in Google Contacts settings.",
 	importNotices: {

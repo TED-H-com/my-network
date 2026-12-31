@@ -11,15 +11,21 @@ import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/ru
 import { walletZip } from "../../../../test/helpers/wallet.ts";
 import { useMockUpstream } from "../../../../tools/mock-upstream/testkit.ts";
 import { emptyRelationship } from "../../../shared/confirm.ts";
+import { AppError } from "../../../shared/errors.ts";
 import { CHECK_REASONS } from "../../../shared/extraction.ts";
 import { fullFrameQuad } from "../../../shared/geometry.ts";
 import { newId } from "../../../shared/ids.ts";
-import { walletPreviewSchema, walletStatusSchema } from "../../../shared/wallet.ts";
+import {
+	walletPageSchema,
+	walletPreviewSchema,
+	walletStatusSchema,
+} from "../../../shared/wallet.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import * as hashes from "../../blobs/store.ts";
 import { restoreInstallationBackup, writeInstallationBackup } from "../../domain/backup.ts";
 import * as cards from "../../domain/cards.ts";
 import * as confirmation from "../../domain/confirm.ts";
+import * as imports from "../../domain/import.ts";
 import { deleteCard } from "../../domain/lifecycle.ts";
 import { getPerson, savePerson } from "../../domain/people.ts";
 import * as personEdits from "../../domain/person-edit.ts";
@@ -747,6 +753,7 @@ it("leaves the imported draft on a failed confirmation, redacts unexpected error
 		{
 			position: 1,
 			reason: "internal",
+			step: "draft",
 			message: "Card saved but confirmation failed",
 			cardId: expect.any(String),
 		},
@@ -775,7 +782,12 @@ it("checks both staged digests and detects a changed archive before saving anyth
 				Buffer.from(bytes).equals(changed) ? "changed" : hash(bytes),
 			);
 		expect((await run(file)).failed).toEqual([
-			{ position: 1, reason: "wallet_picture_changed", message: "Could not import this row" },
+			{
+				position: 1,
+				step: "unsaved",
+				reason: "wallet_picture_changed",
+				message: "Could not import this row",
+			},
 		]);
 		spy.mockRestore();
 	}
@@ -969,7 +981,7 @@ it("imports 301 pictures, batches events, and caps each 201-row list at 200", as
 	await start(file, { rest: "suggested", decisions });
 	expect(apply).toHaveBeenCalledOnce();
 	await apply.mock.results[0]?.value;
-	const report = await status(file);
+	const report = await finish(file);
 	expect(report.state).toBe("done");
 	process.stdout.write(
 		`Wallet ${runtime.ctx.dialect} 301 pictures + 402 contacts ${Math.round(performance.now() - begin)} ms, load ${load}\n`,
@@ -1094,4 +1106,269 @@ it("keeps wallet counts without a person link and rejects a deleted merge target
 		failed: [{ position: 1, reason: "not_found" }],
 	});
 	expect(await ctx.db.selectFrom("job").select("id").execute()).toEqual([]);
+});
+
+it("pages every mixed failure after 200 and retries only unsaved records", async () => {
+	const privateName = "Test Fictional";
+	const privateNote = "Synthetic note contents";
+	const file = await stage([
+		{ fn: "First Fictional" },
+		...Array(199).fill({ fn }),
+		{ ...first, fn: "Draft Fictional" },
+		{
+			...second,
+			fn: privateName,
+			nameEn: privateName,
+			givenNameEn: "Test",
+			surnameEn: "Fictional",
+			note: privateNote,
+		},
+		{ fn: "Successful Fictional" },
+		{ fn: "Last Fictional" },
+	]);
+	const decisions = Array.from({ length: 204 }, (_, i) => {
+		const position = i + 1;
+		return position >= 201 && position <= 203
+			? { position, action: "new" }
+			: { position, action: "merge", personId: newId() };
+	});
+	vi.spyOn(confirmation, "confirmCard").mockRejectedValueOnce(
+		new AppError("conflict", fn, { details: { reason: fn, note: privateNote } }),
+	);
+	const applyEdit = personEdits.applyPersonEdit;
+	vi.spyOn(personEdits, "applyPersonEdit")
+		.mockImplementationOnce(applyEdit)
+		.mockRejectedValueOnce(new Error(privateName));
+	const report = await run(file, { rest: "skip", decisions });
+	expect(report.counts).toMatchObject({ failed: 203, contactsCreated: 1 });
+	expect(report.failed).toHaveLength(200);
+	const later = await client.request(`${url(file)}&cursor=200&run=1`);
+	expect(later.status).toBe(200);
+	const body = await later.json();
+	const page = walletStatusSchema.parse(body);
+	expect(page).toEqual(body);
+	expect(JSON.stringify(body)).not.toContain(privateNote);
+	expect(later.headers.get("cache-control")).toContain("no-store");
+	expect(page.failed.map((row) => row.position)).toEqual([201, 202, 204]);
+	expect(report).toMatchObject({ run: 1, nextFailureCursor: "200", unsaved: 201 });
+	expect(report.failed[0]).toMatchObject({ position: 1, step: "unsaved", reason: "not_found" });
+	expect(report.failed[199]).toMatchObject({ position: 200, step: "unsaved" });
+	expect(page.failed).toMatchObject([
+		{ position: 201, step: "draft", cardId: expect.any(String) },
+		{ position: 202, step: "confirmed", cardId: expect.any(String) },
+		{ position: 204, step: "unsaved", reason: "not_found" },
+	]);
+	expect(await people()).toHaveLength(2);
+	expect(page.nextFailureCursor).toBeNull();
+	const end = await client.request(`${url(file)}&cursor=203&run=1`);
+	expect(end.status).toBe(200);
+	expect(await end.json()).toEqual({ ...page, failureOffset: 203, failed: [] });
+	expect(page.failed[0]?.reason).toBe("conflict");
+	expect(JSON.stringify(page)).not.toContain(fn);
+	expect(JSON.stringify(page)).not.toContain(privateName);
+	for (const failure of page.failed.slice(0, 2)) {
+		const card = (await stored()).find((c) => c.id === failure.cardId);
+		expect(card?.status).toBe(failure.step);
+	}
+	for (const query of [
+		"cursor=200",
+		"cursor=200&run=0",
+		"cursor=1e2&run=1",
+		"cursor=0&run=1.0",
+		"run=1",
+		"cursor=-1&run=1",
+		"cursor=204&run=1",
+		"cursor=1&cursor=2&run=1",
+		"cursor=1&run=1&run=2",
+		"cursor=&run=1",
+		"cursor=1.5&run=1",
+	])
+		await refusal(await client.request(`${url(file)}&${query}`), 400, "wallet_cursor");
+	const rows = `${url(file, "/rows")}&only=unsaved`;
+	await refusal(await client.request(rows), 400, "wallet_cursor");
+	for (const offset of [0, 100, 200]) {
+		const filtered = walletPageSchema.parse(
+			await (await client.request(`${rows}&run=1&cursor=${offset}`)).json(),
+		);
+		expect(filtered.rows.map((r) => r.position)).toEqual(
+			offset === 200 ? [204] : Array.from({ length: 100 }, (_, i) => i + offset + 1),
+		);
+		expect(filtered.nextCursor).toBe(offset === 200 ? null : String(offset + 100));
+	}
+	const retry = { rest: "skip", retryRun: 1, decisions: [{ position: 204, action: "new" }] };
+	for (const retryRun of [0, -1, 1.5, "1", null])
+		await refusal(
+			await client.request(url(file), post({ ...retry, retryRun })),
+			400,
+			"wallet_request",
+		);
+	for (const invalid of [
+		{ ...retry, rest: "suggested" },
+		...[201, 202, 203].map((position) => ({
+			...retry,
+			decisions: [...retry.decisions, { position, action: "new" }],
+		})),
+	])
+		await refusal(await client.request(url(file), post(invalid)), 400, "wallet_retry");
+	expect(await status(file)).toEqual(report);
+	const saved = await people();
+	const next = await run(file, retry);
+	expect(next).toMatchObject({
+		run: 2,
+		failed: [],
+		unsaved: 0,
+		nextFailureCursor: null,
+		counts: { failed: 0, contactsCreated: 1 },
+	});
+	await refusal(await client.request(`${url(file)}&cursor=200&run=1`), 409, "wallet_run");
+	await refusal(await client.request(`${rows}&run=1`), 409, "wallet_run");
+	await refusal(await client.request(url(file), post(retry)), 409, "wallet_run");
+	expect(await people()).toHaveLength(3);
+	expect(await people()).toEqual(expect.arrayContaining(saved));
+	expect(await stored()).toHaveLength(2);
+	now += 3600000;
+	await refusal(await client.request(`${url(file)}&cursor=0&run=2`), 404, "wallet_missing");
+	expect(await people()).toHaveLength(3);
+});
+
+it("retains all 5000 failures until staging expires, including the last full page", async () => {
+	const file = await stage(Array(5000).fill({ fn }));
+	const decisions = Array.from({ length: 5000 }, (_, i) => ({ position: i + 1, action: "new" }));
+	vi.spyOn(imports, "chooseOrganizations").mockImplementation(() => {
+		throw new AppError("bad_request", fn, { details: { reason: fn.repeat(1000) } });
+	});
+	using apply = vi.spyOn(wallet, "applyWallet");
+	await start(file, { rest: "skip", decisions });
+	await apply.mock.results[0]?.value;
+	const report = await finish(file);
+	expect(report).toMatchObject({
+		state: "done",
+		processed: 5000,
+		unsaved: 5000,
+		counts: { failed: 5000 },
+	});
+	const last = await client.request(`${url(file)}&cursor=4800&run=1`);
+	const page = walletStatusSchema.parse(await last.json());
+	expect(page.nextFailureCursor).toBeNull();
+	expect(page.failed).toEqual(
+		Array.from({ length: 200 }, (_, i) => ({
+			position: 4801 + i,
+			step: "unsaved",
+			reason: "bad_request",
+			message: "Could not import this row",
+		})),
+	);
+	expect(await people()).toEqual([]);
+	expect(await (await client.request(url(file), { method: "DELETE" })).json()).toEqual(report);
+	now += 3600000;
+	await refusal(await client.request(`${url(file)}&cursor=4800&run=1`), 404, "wallet_missing");
+});
+
+it("rejects a stale unsaved page across a new run and clears it on discard", async () => {
+	const file = await stage([first, { fn }]);
+	const create = cards.createCardWithDraft;
+	vi.spyOn(cards, "createCardWithDraft").mockRejectedValueOnce(new Error(fn));
+	const report = await run(file);
+	expect(report.failed).toEqual([
+		{ position: 1, step: "unsaved", reason: "internal", message: "Could not import this row" },
+	]);
+	const urlRows = `${url(file, "/rows")}&only=unsaved&run=1`;
+	const rows = walletPageSchema.parse(await (await client.request(urlRows)).json());
+	expect(rows.rows).toMatchObject([{ position: 1, contactOnly: false, status: "new" }]);
+	const entered = gate();
+	const release = gate();
+	const page = preview.walletPage;
+	vi.spyOn(preview, "walletPage").mockImplementationOnce(async (...args) => {
+		entered.resolve();
+		await release.promise;
+		return page(...args);
+	});
+	const old = client.request(urlRows);
+	await entered.promise;
+	const writing = gate();
+	const finishWrite = gate();
+	vi.spyOn(cards, "createCardWithDraft").mockImplementationOnce(async (...args) => {
+		writing.resolve();
+		await finishWrite.promise;
+		return create(...args);
+	});
+	try {
+		await start(file, { rest: "skip", retryRun: 1, decisions: [{ position: 1, action: "draft" }] });
+		await writing.promise;
+		release.resolve();
+		await refusal(await old, 409, "wallet_run");
+		await refusal(await client.request(urlRows.replace("run=1", "run=2")), 409, "wallet_applying");
+		expect(await status(file)).toMatchObject({ run: 2, state: "running", failed: [], unsaved: 0 });
+	} finally {
+		release.resolve();
+		finishWrite.resolve();
+	}
+	expect((await finish(file)).counts.cardsWaiting).toBe(1);
+	expect((await client.request(url(file, ""), { method: "DELETE" })).status).toBe(204);
+	await refusal(await client.request(urlRows), 404, "wallet_missing");
+	expect(await people()).toHaveLength(1);
+});
+
+it("limits a cancelled import retry to unsaved rows and replaces their steps on the next failure", async () => {
+	const file = await stage([{ fn: "Saved Fictional" }, first, { fn: "Unprocessed Fictional" }]);
+	const entered = gate();
+	const release = gate();
+	vi.spyOn(cards, "createCardWithDraft").mockImplementationOnce(async () => {
+		entered.resolve();
+		await release.promise;
+		throw new Error(fn);
+	});
+	await start(file);
+	await entered.promise;
+	try {
+		const stop = await client.request(url(file), { method: "DELETE" });
+		expect(await stop.json()).toMatchObject({ state: "cancelling", processed: 1 });
+	} finally {
+		release.resolve();
+	}
+	expect(await finish(file, "cancelled")).toMatchObject({
+		run: 1,
+		processed: 2,
+		unsaved: 1,
+		counts: { contactsCreated: 1, failed: 1 },
+		failed: [{ position: 2, step: "unsaved" }],
+	});
+	const saved = await people();
+	const rows = async (run: number) => {
+		const response = await client.request(`${url(file, "/rows")}&only=unsaved&run=${run}`);
+		expect(response.status).toBe(200);
+		return walletPageSchema.parse(await response.json()).rows.map((row) => row.position);
+	};
+	expect(await rows(1)).toEqual([2]);
+	const retry = (retryRun: number, position: number) => ({
+		rest: "skip",
+		retryRun,
+		decisions: [{ position, action: "new" }],
+	});
+	for (const position of [1, 3])
+		await refusal(await client.request(url(file), post(retry(1, position))), 400, "wallet_retry");
+	vi.spyOn(confirmation, "confirmCard").mockRejectedValueOnce(new Error(fn));
+	const secondRun = await run(file, retry(1, 2));
+	expect(secondRun).toMatchObject({
+		run: 2,
+		unsaved: 0,
+		counts: { failed: 1, skipped: { decision: 2 } },
+		failed: [{ position: 2, step: "draft", cardId: expect.any(String) }],
+	});
+	expect(await rows(2)).toEqual([]);
+	await refusal(await client.request(url(file), post(retry(1, 2))), 409, "wallet_run");
+	await refusal(await client.request(url(file), post(retry(2, 2))), 400, "wallet_retry");
+	expect(await status(file)).toEqual(secondRun);
+	expect(await people()).toEqual(saved);
+	expect(await stored()).toMatchObject([{ id: secondRun.failed[0]?.cardId, status: "draft" }]);
+});
+
+it("does not hide a saved draft behind a later capture deletion error", async () => {
+	const file = await stage([first]);
+	vi.spyOn(confirmation, "confirmCard").mockRejectedValueOnce(
+		new AppError("conflict", fn, { details: { reason: "capture_deleted" } }),
+	);
+	expect((await run(file)).failed).toMatchObject([
+		{ position: 1, step: "draft", reason: "conflict" },
+	]);
 });

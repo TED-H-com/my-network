@@ -72,7 +72,6 @@ export const en = {
 		remove: "Remove",
 		removeItem: "Remove {name}",
 		required: "Required",
-		optional: "Optional",
 		selectPlaceholder: "Select…",
 		openMenu: "Open menu",
 		notifications: "Notifications",

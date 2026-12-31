@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Queryable } from "../db/schema.ts";
+import { restoreInProgress } from "../jobs/maintenance.ts";
 
 /** A session ends after this long without a request … */
 export const SESSION_IDLE_MS = 30 * 86_400_000;
@@ -74,18 +75,27 @@ export async function findSession(
 		.executeTakeFirst();
 	if (row === undefined) return null;
 	if (row.expires_at <= at) {
-		await db.deleteFrom("session").where("id_hash", "=", id).execute();
+		await db
+			.deleteFrom("session")
+			.where("id_hash", "=", id)
+			.where((eb) => eb.not(eb.exists(restoreInProgress(db))))
+			.execute();
 		return null;
 	}
 	let { last_seen_at: lastSeenAt, expires_at: expiresAt } = row;
 	if (Date.parse(at) - Date.parse(lastSeenAt) >= TOUCH_EVERY_MS) {
 		lastSeenAt = at;
 		expiresAt = earlier(plus(at, SESSION_IDLE_MS), plus(row.created_at, SESSION_MAX_MS));
-		await db
+		const saved = await db
 			.updateTable("session")
 			.set({ last_seen_at: lastSeenAt, expires_at: expiresAt })
 			.where("id_hash", "=", id)
-			.execute();
+			.where((eb) => eb.not(eb.exists(restoreInProgress(db))))
+			.executeTakeFirst();
+		if (!saved.numUpdatedRows) {
+			lastSeenAt = row.last_seen_at;
+			expiresAt = row.expires_at;
+		}
 	}
 	return { id, createdAt: row.created_at, lastSeenAt, expiresAt, userAgent: row.user_agent };
 }

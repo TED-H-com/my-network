@@ -320,7 +320,10 @@ describe("cards across edits and deletions", () => {
 			.execute();
 		const hold = new Hold(readsTable("card"));
 		const starting = readWaitingCards(
-			{ ...ctx, db: ctx.db.withPlugin(hold) },
+			{
+				...ctx,
+				withSnapshot: (work) => ctx.withSnapshot((snapshot) => work(snapshot.withPlugin(hold))),
+			},
 			{ includeFailed: true },
 		);
 		await hold.reached;

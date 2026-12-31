@@ -30,13 +30,6 @@ import { ActiveCapture } from "./ActiveCapture.ts";
 import { BrandMark } from "./BrandMark.tsx";
 import { type PageBackTarget, PageHeaderProvider, usePageHeaderSnapshot } from "./PageHeader.tsx";
 
-export {
-	type PageBackTarget,
-	PageHeader,
-	type PageHeaderConfig,
-	usePageHeader,
-} from "./PageHeader.tsx";
-
 import {
 	type ActiveDestination,
 	DESTINATIONS,

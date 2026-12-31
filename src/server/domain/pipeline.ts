@@ -18,6 +18,7 @@ import { detectWith } from "../imaging/detect.ts";
 import { makeThumbnail } from "../imaging/normalize.ts";
 import type { QuarterTurn } from "../imaging/types.ts";
 import { warpWith } from "../imaging/warp.ts";
+import { withWork } from "../jobs/maintenance.ts";
 import { findActiveJob, unblockedJobs } from "../jobs/queue.ts";
 import {
 	createJobWorker,
@@ -871,6 +872,10 @@ export async function reconcileCards(
 	phase: "startup" | "periodic" = "periodic",
 ): Promise<Reconciliation> {
 	const transaction = phase === "startup" ? startupTransaction : writeTransaction;
+	return withWork(ctx.db, "reconcile", () => checkCards(ctx, transaction), phase === "startup");
+}
+
+async function checkCards(ctx: AppContext, transaction: typeof writeTransaction) {
 	await pruneComparisons(ctx, transaction);
 	const result: Reconciliation = { prepare: 0, read: 0, failed: 0, faces: false };
 

@@ -35,6 +35,25 @@ export function readsTable(table: string): (node: RootOperationNode) => boolean 
 	};
 }
 
+/** Count returned rows without retaining them. A snapshot can share the same observer. */
+export function measureReads(
+	table: string,
+	record: (size: number, first: UnknownRow | undefined) => void,
+): KyselyPlugin {
+	const matches = readsTable(table);
+	const reads = new Set<string>();
+	return {
+		transformQuery({ node, queryId }) {
+			if (matches(node)) reads.add(queryId.queryId);
+			return node;
+		},
+		async transformResult({ queryId, result }) {
+			if (reads.delete(queryId.queryId)) record(result.rows.length, result.rows[0]);
+			return result;
+		},
+	};
+}
+
 /** An update that writes the given column, including when other columns change with it. */
 export function writesColumn(table: string, name: string): (node: RootOperationNode) => boolean {
 	return (node) =>

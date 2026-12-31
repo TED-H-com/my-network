@@ -18,6 +18,7 @@ import { newId } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
 import type { CardTable, Database, Db } from "../db/schema.ts";
 import { readTransaction, writeTransaction } from "../db/util.ts";
+import { withWork } from "../jobs/maintenance.ts";
 import { enqueueJob } from "../jobs/queue.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { checkAiQuota, meteredLLM } from "./ai-usage.ts";
@@ -328,7 +329,7 @@ export function watchComparisonExpiry(ctx: AppContext) {
 			if (first) {
 				wait = Math.min(wait, Date.parse(first.created_at) + lifetime - ctx.now().getTime());
 				if (wait <= 0) {
-					await pruneComparisons(ctx);
+					await withWork(ctx.db, "expiry", () => pruneComparisons(ctx));
 					wait = 0;
 				}
 			}

@@ -72,7 +72,6 @@ export const zhTW = {
 		remove: "移除",
 		removeItem: "移除 {name}",
 		required: "必填",
-		optional: "選填",
 		selectPlaceholder: "請選擇…",
 		openMenu: "開啟選單",
 		notifications: "系統通知",

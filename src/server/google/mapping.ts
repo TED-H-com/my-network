@@ -102,6 +102,8 @@ export function googlePerson(person: PersonDetail, language: ExportLanguage) {
 				};
 			return { written };
 		},
+		roleContacts: () =>
+			new Set(person.identities.flatMap((role) => role.contacts.map((c) => c.id))),
 		role: () => ({
 			roleId: primary?.id,
 			titleIds: primary?.titles.filter((t) => t.isCurrent).map((t) => t.id),
@@ -146,6 +148,7 @@ const agreement = z.object({
 		.record(z.string(), z.object({ contactId: z.string(), written: z.string().optional() }))
 		.optional(),
 	contactIds: z.array(z.string()).optional(),
+	sharedWorkIds: z.array(z.string()).optional(),
 	keptPastJob: z.boolean().optional(),
 	carried: z.record(z.string(), z.record(z.string(), z.string())).optional(),
 	tagIds: z.array(z.string()).optional(),
@@ -380,6 +383,7 @@ export function projection(mapped: Mapped, groups: ManagedGroups): Projection {
 
 export type Agreement = z.infer<typeof agreement>;
 export type BaselineChange = {
+	sharedWorkIds?: string[];
 	resend?: Rows;
 	removals?: NonNullable<Agreement["removals"]>;
 	key: Field;
@@ -409,7 +413,8 @@ export function baseline(
 	// A rename keeps this local identity. A recreated contact starts a new baseline.
 	if (previous === undefined) saved.linkId = newId();
 	const mine = projection(mapped, groups);
-	for (const { key, pending, carried, keptPastJob, resend, acceptGoogle, removals } of changes) {
+	for (const change of changes) {
+		const { key, pending, carried, keptPastJob, resend, acceptGoogle, removals } = change;
 		const google = pending?.google ?? snapshot(remote, key, groups);
 		const previousPrimary =
 			(key === "organizations" || key === "nicknames") &&
@@ -419,6 +424,7 @@ export function baseline(
 				? readAgreement(key, saved[key])
 				: undefined;
 		saved[key] = {
+			sharedWorkIds: change.sharedWorkIds,
 			carriedWritten: previousPrimary?.carriedWritten ?? previousPrimary?.written,
 			resend,
 			removals,
@@ -534,6 +540,23 @@ function pendingGoogle(
 	return { google, updateTime: before.updateTime };
 }
 
+// A move can leave both the value and its local label unchanged. Compare
+// against the original Google type so the role now sends its usual label.
+function accountForMoves(stored: Agreement, mapped: Mapped) {
+	const roles = mapped.roleContacts();
+	for (const id of stored.sharedWorkIds ?? []) {
+		if (!roles.has(id)) continue;
+		const index = stored.contactIds?.indexOf(id) ?? -1;
+		const row = stored.mine[index];
+		const original = stored.carried?.[index];
+		if (!row || !original) continue;
+		// Merges may still have a subset queued for their first send.
+		const resend = stored.resend?.find((item) => equal(item, row));
+		if (resend) resend.type = original.type;
+		row.type = original.type;
+	}
+}
+
 export function compare(
 	mapped: Mapped,
 	remote: Remote,
@@ -552,6 +575,7 @@ export function compare(
 		const current = rows(remote, key);
 		const verified = mapped.agreedRows(key, saved[key], current, region);
 		const stored = verified?.prior ?? readAgreement(key, saved[key]);
+		if (stored?.sharedWorkIds) accountForMoves(stored, mapped);
 		const before = stored?.resend
 			? {
 					...stored,
@@ -593,7 +617,15 @@ export function compare(
 					mapped.contactIds[key],
 				);
 		if (kept) advance.kept = kept;
-		if (carried && Object.keys(carried).length) advance.carried = carried;
+		if (carried && Object.keys(carried).length) {
+			advance.carried = carried;
+			// A sibling edit can leave other imported work details untouched.
+			const ids = stored?.sharedWorkIds?.filter((id) => {
+				const index = mapped.contactIds[key]?.indexOf(id) ?? -1;
+				return carried[index];
+			});
+			if (ids?.length) advance.sharedWorkIds = ids;
+		}
 		const conflict = change?.conflict || verified?.missing;
 		if (conflict) conflicts.push(key);
 		else if (before && key !== "memberships") {
