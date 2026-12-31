@@ -1,6 +1,8 @@
 import type { Locator, Page } from "@playwright/test";
 import { cardSummarySchema } from "../../src/shared/api.ts";
 import { confirmResultSchema } from "../../src/shared/confirm.ts";
+import { editFromDetail } from "../../src/shared/edit.ts";
+import { personDetailSchema } from "../../src/shared/model.ts";
 import { draft, draftIdentity, relationship } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { person } from "../helpers/people.ts";
@@ -106,7 +108,7 @@ for (const language of LANGUAGES) {
 				: "這張名片的背景查詢已排入佇列或正在進行。",
 		);
 	const marks = (page: Page) =>
-		panel(page).getByText(en ? "Added to note" : "已加入備註", { exact: true });
+		panel(page).getByText(en ? "Added before" : "曾加入備註", { exact: true });
 	const acceptError = (page: Page) =>
 		panel(page).getByText(en ? /research details or settings changed/ : /背景查詢資料或設定已變更/);
 	const success = (page: Page) =>
@@ -368,7 +370,138 @@ for (const language of LANGUAGES) {
 				await request(page).press("Enter");
 				const link = panel(page).getByRole("link");
 				await expect(link).toHaveAttribute("href", source);
+				await expect(request(page)).toBeEnabled();
+				expect(await panel(page).getByRole("status").textContent()).toBe(
+					en ? "Research complete. 1 finding with sources." : "查詢完成，共 1 筆資料。",
+				);
 				expect((await axLines(link))[0]?.name).toBe("example.org");
+			});
+
+			test("previously added finding copies after note removal without reinserting", async ({
+				page,
+				installation,
+				context,
+			}) => {
+				const { personId, path } = await openResearch(page, installation);
+				const { api } = installation;
+				const personPath = `/api/people/${personId}`;
+				const read = async () => personDetailSchema.parse(await (await api.get(personPath)).json());
+				await request(page).press("Enter");
+				const region = panel(page);
+				await region.getByRole("checkbox").first().press("Space");
+				await add(page).press("Enter");
+				await expect(success(page)).toBeFocused();
+				const current = await read();
+				expect(current.note).toContain(source);
+				const edit = editFromDetail(current);
+				edit.note = "Edited";
+				expect(
+					(await api.put(personPath, { data: { edit, baseUpdatedAt: current.updatedAt } })).ok(),
+				).toBe(true);
+				await page.reload();
+				await expect(region.getByRole("checkbox")).toHaveCount(1);
+				expect(await marks(page).count()).toBe(1);
+				expect(await region.getByRole("status").textContent()).toBe("");
+				const copy = region.getByRole("button", {
+					name: en ? "Copy finding and sources" : "複製資料與來源",
+				});
+				expect(await copy.count()).toBe(1);
+				await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+				await copy.press("Enter");
+				const expected = `Edits the journal.\n${source}`;
+				await expect(page.getByText(en ? "Copied" : "已複製", { exact: true })).toBeVisible();
+				expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+				await page.evaluate(() =>
+					Object.defineProperty(navigator, "clipboard", { value: undefined }),
+				);
+				await copy.press("Enter");
+				const manual = region.getByRole("textbox");
+				await expect(
+					page.getByText(en ? /Copy the selected text manually/ : /瀏覽器無法自動複製/),
+				).toBeVisible();
+				expect(await manual.allTextContents()).toEqual([expected]);
+				expect(await manual.evaluate((node) => node === document.activeElement)).toBe(true);
+				expect(
+					await manual.evaluate((el: HTMLTextAreaElement) =>
+						el.value.slice(el.selectionStart, el.selectionEnd),
+					),
+				).toBe(expected);
+				const { items } = await (await api.get(`/api${path}/research`)).json();
+				expect(
+					(
+						await api.post(`/api${path}/research/${items[0].id}/accept`, {
+							data: { findings: [0] },
+						})
+					).status(),
+				).toBe(409);
+				expect((await read()).note).toBe("Edited");
+				await layout(page, region);
+			});
+
+			test("announces completion once through polling without moving focus", async ({
+				page,
+				installation,
+			}) => {
+				const { personId } = await openResearch(page, installation);
+				const { control } = installation.mock;
+				const live = panel(page).locator('[aria-live="polite"]').first();
+				expect(await live.textContent()).toBe("");
+				const changes = await live.evaluateHandle((node) => {
+					const texts: string[] = [];
+					new MutationObserver(() => texts.push(node.textContent ?? "")).observe(node, {
+						childList: true,
+						subtree: true,
+						characterData: true,
+					});
+					return texts;
+				});
+				const contact = page.locator(`a[href="/people/${personId}"]`).first();
+				control.enqueue({ hold: "announcement" });
+				try {
+					await request(page).press("Enter");
+					await expect(running(page)).toBeVisible();
+					await expect.poll(() => control.requests[0]?.hold).toBe("announcement");
+					await contact.focus();
+				} finally {
+					control.release("announcement");
+				}
+				await expect(panel(page).getByRole("checkbox")).toHaveCount(2);
+				await expect(request(page)).toBeEnabled();
+				const complete = en
+					? "Research complete. 2 findings with sources."
+					: "查詢完成，共 2 筆資料。";
+				expect(await live.textContent()).toBe(complete);
+				await expect(contact).toBeFocused();
+				await panel(page).getByRole("checkbox").first().press("Space");
+				await add(page).press("Enter");
+				await expect(success(page)).toBeFocused();
+				await expect(marks(page)).toHaveCount(1);
+				await page.route("**/api/cards/*/research", (route) =>
+					route.request().method() === "POST"
+						? route.fulfill({ status: 429, json: { error: { code: "quota_exceeded" } } })
+						: route.continue(),
+				);
+				expect(await changes.jsonValue()).toEqual([
+					en
+						? "Research for this card is queued or running."
+						: "這張名片的背景查詢已排入佇列或正在進行。",
+					complete,
+				]);
+				await request(page).press("Enter");
+				await expect(panel(page).getByRole("alert")).toBeVisible();
+				expect(await live.textContent()).toBe("");
+			});
+
+			test("announces the limit for an oversized answer", async ({ page, installation }) => {
+				await openResearch(page, installation);
+				enqueueFinding(installation, "x".repeat(1001), "Journal");
+				await request(page).press("Enter");
+				await expect(panel(page).locator("summary")).toBeVisible();
+				await expect(request(page)).toBeEnabled();
+				expect(await panel(page).locator('[aria-live="polite"]').first().textContent()).toContain(
+					en ? "more than about 1,000 characters" : "超過約 1,000 字",
+				);
+				await expect(panel(page).getByRole("checkbox")).toHaveCount(0);
 			});
 
 			test("missed events, conflicting request, empty and failed history", async ({
@@ -377,28 +510,48 @@ for (const language of LANGUAGES) {
 			}) => {
 				const { path } = await openResearch(page, installation);
 				const { control } = installation.mock;
-				control.enqueue({ body: "empty", hold: "pending" }, { research: { pauseTurn: true } });
+				const live = panel(page).locator('[aria-live="polite"]').first();
+				expect(await live.textContent()).toBe("");
+				await live.evaluate((node) => node.setAttribute("data-held", "yes"));
+				control.enqueue(
+					{ body: "empty", hold: "pending" },
+					{ research: { pauseTurn: true }, hold: "failed" },
+				);
 				try {
 					expect((await installation.api.post(`/api${path}/research`)).status()).toBe(202);
+					// The pending button alone cannot prove that the server saw the competing request.
+					const conflict = page.waitForResponse(
+						(response) =>
+							response.url().endsWith(`/api${path}/research`) &&
+							response.request().method() === "POST",
+					);
 					await request(page).press("Enter");
+					expect((await conflict).status()).toBe(409);
 					await expect(running(page)).toBeVisible();
 					await expect(request(page)).toBeDisabled();
 					await expect.poll(() => control.requests[0]?.hold).toBe("pending");
 				} finally {
 					control.release("pending");
 				}
-				const empty = panel(page).getByText(
-					en ? "No finding with a source was found." : "沒有找到附來源的資料。",
-				);
+				const noResults = en ? "No finding with a source was found." : "沒有找到附來源的資料。";
+				const empty = panel(page).locator("details").getByText(noResults);
 				await expect(empty).toBeVisible();
-				await request(page).press("Enter");
-				await expect(
-					panel(page).getByText(
-						en
-							? "The AI did not finish the research. Try again."
-							: "AI 未完成背景資料查詢，請再試一次。",
-					),
-				).toBeVisible();
+				await expect(request(page)).toBeEnabled();
+				expect(await live.textContent()).toBe(noResults);
+				try {
+					await request(page).press("Enter");
+					await expect(running(page)).toBeVisible();
+					await expect.poll(() => control.requests[1]?.hold).toBe("failed");
+				} finally {
+					control.release("failed");
+				}
+				const reason = en
+					? "The AI did not finish the research. Try again."
+					: "AI 未完成背景資料查詢，請再試一次。";
+				await expect(panel(page).locator("details").getByText(reason)).toBeVisible();
+				await expect(request(page)).toBeEnabled();
+				expect(await live.textContent()).toBe((en ? "Research failed. " : "查詢失敗。") + reason);
+				expect(await live.getAttribute("data-held")).toBe("yes");
 				await expect(empty).toBeHidden();
 				await expect(panel(page).locator("details[open]")).toHaveCount(1);
 				await panel(page).locator("summary").last().press("Enter");

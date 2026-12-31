@@ -228,6 +228,87 @@ it.each(["anthropic", "openai"] as const)(
 	},
 );
 
+for (const provider of ["anthropic", "openai"] as const) {
+	it.each(["unsupported", "fact"] as const)(
+		`${provider} stores %s as incomplete with one usage entry and no partial note`,
+		async (kind) => {
+			await setAi(provider);
+			await enable();
+			const before = await person();
+			const texts = kind === "fact" ? ["Valid", "x".repeat(1001)] : ["Unsupported"];
+			const citation = { url: source, title: "Journal" };
+			const result = {
+				type: "web_search_tool_result",
+				content: [{ type: "web_search_result", url: source }],
+			};
+			const search = {
+				type: "web_search_call",
+				status: "completed",
+				action: { type: "search", sources: [{ type: "url", url: source }] },
+			};
+			const blocks = texts.map((text) => ({
+				type: "text",
+				text,
+				citations: [{ type: "web_search_result_location", ...citation }],
+			}));
+			const content = texts.map((text) => ({
+				type: "output_text",
+				text: `${text}[1]`,
+				annotations: [
+					{
+						type: "url_citation",
+						...citation,
+						start_index: text.length,
+						end_index: text.length + 3,
+					},
+				],
+			}));
+			const message = { type: "message", status: "completed", content };
+			const id = await run({
+				research: {
+					content: kind === "fact" ? [result, ...blocks] : blocks,
+					output: kind === "fact" ? [search, message] : [message],
+				},
+			});
+			const [item] = await versions();
+			expect(item).toMatchObject({
+				id,
+				status: "failed",
+				reason: "incomplete",
+				findings: [],
+				accepted: null,
+			});
+			expect(item?.limit).toBe(kind === "fact" ? "fact" : undefined);
+			await denied(await accept(id, [0]), "conflict", "research_not_done");
+			expect(await person()).toEqual(before);
+			expect((await getAiUsage(runtime.ctx)).byPurpose).toContainEqual({
+				purpose: "research",
+				requests: 1,
+				calls: 1,
+				...mock().control.requests[0]?.usage,
+			});
+		},
+	);
+}
+it("describes past acceptance after note removal and leaves the edit intact", async () => {
+	await enable();
+	const id = await run();
+	expect((await accept(id, [0])).status).toBe(200);
+	await runtime.ctx.db
+		.updateTable("person")
+		.set({ note: "Edited" })
+		.where("id", "=", personId)
+		.execute();
+	const before = await person();
+	const repeated = await accept(id, [0]);
+	await denied(repeated.clone(), "conflict", "research_accepted");
+	expect(await repeated.json()).toMatchObject({
+		error: { message: "These findings were added before." },
+	});
+	expect(await person()).toEqual(before);
+	expect((await versions())[0]?.accepted).toEqual([0]);
+});
+
 it("defaults off, requires a base, blocks stale saves, unsupported providers and unconfirmed cards", async () => {
 	const initial = await (await client.request(setting)).json();
 	expect(researchSettingSchema.parse(initial)).toEqual(initial);

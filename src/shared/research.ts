@@ -10,7 +10,26 @@ export const researchPutSchema = researchSettingSchema.extend({
 	base: researchSettingSchema.nullable(),
 });
 
-const indexes = z.array(z.int().nonnegative().max(11)).min(1).max(12);
+export const researchLimits = {
+	entries: 512,
+	text: 65536,
+	facts: 12,
+	fact: 1000,
+	sources: 5,
+	url: 2048,
+	title: 2048,
+} as const;
+export type ResearchLimit = keyof typeof researchLimits;
+export const researchLimitSchema = z.enum(Object.keys(researchLimits) as ResearchLimit[]);
+const indexes = z
+	.array(
+		z
+			.int()
+			.nonnegative()
+			.max(researchLimits.facts - 1),
+	)
+	.min(1)
+	.max(researchLimits.facts);
 export const acceptResearchSchema = z.strictObject({ findings: indexes });
 export const researchAcceptedSchema = z.object({ personId: entityId, accepted: indexes });
 export const researchQueuedSchema = z.object({ jobId: entityId });
@@ -18,16 +37,16 @@ export const researchQueuedSchema = z.object({ jobId: entityId });
 const sourceSchema = z.object({
 	url: z
 		.string()
-		.max(2048)
+		.max(researchLimits.url)
 		.refine((value) => {
 			const url = parseUrl(value);
 			return url?.protocol === "https:" && !url.username && !url.password;
 		}),
-	title: z.string().max(2048),
+	title: z.string().max(researchLimits.title),
 });
 const findingSchema = z.object({
-	text: z.string().min(1).max(1000),
-	sources: z.array(sourceSchema).min(1).max(5),
+	text: z.string().min(1).max(researchLimits.fact),
+	sources: z.array(sourceSchema).min(1).max(researchLimits.sources),
 });
 export const researchVersionSchema = z.object({
 	id: entityId,
@@ -36,6 +55,7 @@ export const researchVersionSchema = z.object({
 	sameContact: z.boolean(),
 	status: z.enum(["done", "empty", "failed"]),
 	reason: z.string().nullable(),
+	limit: researchLimitSchema.optional(),
 	provider: z.enum(["anthropic", "openai"]),
 	model: z.string(),
 	query: z
@@ -45,7 +65,7 @@ export const researchVersionSchema = z.object({
 			titles: z.array(bilingualSchema).max(ROLE_LIMITS.titles),
 		})
 		.nullable(),
-	findings: z.array(findingSchema).max(12),
+	findings: z.array(findingSchema).max(researchLimits.facts),
 	createdAt: z.iso.datetime(),
 	accepted: indexes.nullable(),
 });
