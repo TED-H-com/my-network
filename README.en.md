@@ -759,6 +759,7 @@ cleared but do not add to the count. If undo restores one, it is stopped and sho
 - Details you accept with **Take Google’s changes** or **Keep Google’s** belong to that contact, even if they came from someone else. Permanently deleting that other person does not remove them.
 - Google may combine contacts, restore an older version or receive the same details again by hand. My Network treats those details as Google data, even if they belonged to a deleted person. The next receive or import can ask about them without identifying that person. Nothing is accepted without your answer. A question already open about such Google data stays open unless it falls under the clearing rules above.
 - Some builds before the first release with Google sync kept no list of whose details could be in a link. Any permanent deletion stops such a link.
+- Development builds that hid a deleted person’s details inside Google sync records and questions are upgraded the same way: each link holding such hidden details is cleared and stopped, and the affected people’s open Google questions close. An open question about another contact that shows hidden details, or details removed since, also closes. If the difference is still there, the next receive or send asks again.
 
 ## AI card reading
 
