@@ -244,6 +244,7 @@ async function linkPerson(
 			baseline_json: stamp(
 				importBaseline(person, contact, remote, groups, preferences),
 				members.get(personId),
+				"new",
 			),
 		})
 		.execute();

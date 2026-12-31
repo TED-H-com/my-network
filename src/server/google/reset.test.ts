@@ -316,6 +316,134 @@ it("resets unstamped links and drops legacy value questions even for an unrelate
 	expect((await questions()).some((q) => q.id === question.id)).toBe(false);
 	await stopped(a);
 });
+
+async function legacyLink() {
+	const id = await add();
+	const known = await add(person({ latin: "Willow" }));
+	await send();
+	const legacy = await saved(id);
+	delete legacy.contributors;
+	await fixture()
+		.ctx.db.updateTable("google_link")
+		.set({ baseline_json: JSON.stringify(legacy) })
+		.where("person_id", "=", id)
+		.execute();
+	async function expectStop(owner = id, ...others: string[]) {
+		const before = await link(known);
+		expect((await saved(owner)).contributors).toEqual([id, ...others].sort());
+		expect(await deleteOverHttp(await add())).toEqual({ googleStopped: 1 });
+		await stopped(owner);
+		expect(await saved(owner)).not.toHaveProperty("contributorsIncomplete");
+		expect(await link(known)).toEqual(before);
+	}
+	return { id, known, name: (await link(id)).resource_name, expectStop };
+}
+
+it.each([200, 403])(
+	"stops only the legacy link on unrelated deletion after a %i update",
+	async (status) => {
+		const { id, expectStop } = await legacyLink();
+		await edit(id, "Call next week");
+		await heldSend(
+			update,
+			async () => {
+				expect(await saved(id)).toMatchObject({ contributors: [id], contributorsIncomplete: true });
+			},
+			status,
+		);
+		await expectStop();
+	},
+);
+
+it("stops only the legacy link after matching Google without dispatch", async () => {
+	const { id, name, expectStop } = await legacyLink();
+	await edit(id, "Call next week");
+	const { control } = fixture();
+	control.google.edit(name, {
+		biographies: [{ value: "Call next week", contentType: "TEXT_PLAIN" }],
+	});
+	expect(await send()).toMatchObject({ updated: 1 });
+	expect(control.requests.some((r) => r.path === update)).toBe(false);
+	await expectStop();
+});
+
+it("removes a received preview from an unstamped link before an owner answers", async () => {
+	const { ctx, control } = fixture();
+	const { id, name } = await legacyLink();
+	control.google.edit(name, { nicknames: [{ value: "Fern" }] });
+	await receive();
+	const [row] = await open(id);
+	expect.assert(row);
+	expect(JSON.parse(row.payload_json).contributors).toEqual([id]);
+	expect(await saved(id)).not.toHaveProperty("contributors");
+	expect((await readSetting(ctx.db, "googleRun")).syncToken).toBeTruthy();
+	expect(await deleteOverHttp(await add())).toEqual({ googleStopped: 1 });
+	await stopped(id);
+	expect((await questions()).some((q) => q.id === row.id)).toBe(false);
+	expect((await readSetting(ctx.db, "googleRun")).syncToken).toBeUndefined();
+});
+
+it("stops only the legacy link after accepting a received change", async () => {
+	const { ctx, control } = fixture();
+	const { id, known, name, expectStop } = await legacyLink();
+	control.google.edit((await link(known)).resource_name, { nicknames: [{ value: "Ivy" }] });
+	control.google.edit(name, { nicknames: [{ value: "Fern" }] });
+	await receive();
+	const [row] = await open(id);
+	expect.assert(row);
+	const { etag, hash } = reviewPayload(row, "google_update");
+	await answerGoogle(ctx, row, { action: "google_update", decision: "take_google", etag, hash });
+	expect((await getPerson(ctx.db, id)).nickname).toBe("Fern");
+	const independent = await open(known);
+	expect(independent).toHaveLength(1);
+	await expectStop();
+	expect((await questions()).some((q) => q.id === row.id)).toBe(false);
+	expect(await open(known)).toEqual(independent);
+});
+
+it("removes a legacy extra's deletion question when an unrelated deletion stops its link", async () => {
+	const { id, expectStop } = await legacyLink();
+	await edit(id, "Call next week");
+	expect(await send()).toMatchObject({ updated: 1 });
+	const keeper = await add();
+	await send();
+	await merge(keeper, id);
+	await send();
+	const row = await extraQuestion(keeper, id);
+	await expectStop();
+	expect(await open(keeper)).toEqual([]);
+	expect((await questions()).some((q) => q.id === row.id)).toBe(false);
+});
+
+it("stops only the legacy link after a merge with no field changes", async () => {
+	const { id, expectStop } = await legacyLink();
+	const member = await add();
+	await merge(id, member);
+	expect(await send()).toMatchObject({ unchanged: 2, updated: 0 });
+	await expectStop(id, member);
+});
+
+it("clears the stamped legacy copy for undo but leaves its replacement syncing", async () => {
+	const { ctx } = fixture();
+	const { id, expectStop } = await legacyLink();
+	await edit(id, "Call next week");
+	expect(await send()).toMatchObject({ updated: 1 });
+	const keeper = await add();
+	await merge(keeper, id);
+	expect(JSON.parse((await copies())[0].baseline_json)).toMatchObject({
+		contributors: [id],
+		contributorsIncomplete: true,
+	});
+	await expectStop(keeper);
+	expect(await sendAgainGoogle(ctx, { personId: keeper })).toMatchObject({ outcome: "new" });
+	expect(await send()).toMatchObject({ created: 1 });
+	const replacement = await link(keeper);
+	await undo(id);
+	await stopped(id);
+	expect(await deleteOverHttp(await add())).toEqual({ googleStopped: 0 });
+	expect(await link(keeper)).toEqual(replacement);
+});
+
 it("leaves an independent received question answerable", async () => {
 	const { ctx, control } = fixture();
 	const a = await add();

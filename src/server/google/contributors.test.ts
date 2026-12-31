@@ -54,7 +54,7 @@ async function ownerQuestion(id: string) {
 	const response = await fixture().client.request("/api/review");
 	expect(response.status).toBe(200);
 	const body = await response.json();
-	expect(JSON.stringify(body)).not.toContain('"contributors"');
+	expect(JSON.stringify(body)).not.toMatch(/"contributors(Incomplete)?"/);
 	const item = reviewListSchema.parse(body).items.find((item) => item.id === id);
 	expect.assert(item);
 	return item;
@@ -63,6 +63,7 @@ async function ownerQuestion(id: string) {
 async function expectQuestion(kind: Parameters<typeof open>[0], ...ids: string[]) {
 	const row = await open(kind);
 	expect(JSON.parse(row.payload_json).contributors).toEqual(ids.sort());
+	expect(JSON.parse(row.payload_json)).not.toHaveProperty("contributorsIncomplete");
 	expect((await ownerQuestion(row.id)).kind).toBe(kind);
 	return row;
 }
@@ -282,6 +283,7 @@ it.each([false, true])(
 		);
 		const row = await ctx.db.selectFrom("google_link").selectAll().executeTakeFirstOrThrow();
 		expect(row.resource_name).toBe("people/david");
+		expect(JSON.parse(row.baseline_json)).not.toHaveProperty("contributorsIncomplete");
 		await expectLink(row.person_id, ...(keeper ? ids : [row.person_id]));
 	},
 );
