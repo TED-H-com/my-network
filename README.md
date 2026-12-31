@@ -9,9 +9,9 @@
 數位名片（附 vCard QR code），以及手機和 Google 聯絡人匯入時不會把中文地址弄亂的檔案。
 
 [English](README.en.md) · [專案網站](https://ted-h-com.github.io/my-network/) ·
-[v0.1.0 版本](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
+[最新發布版本 v0.1.0](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
 
-這份說明適用於目前的開發分支。最新發布的版本是 v0.1.0。Google 聯絡人同步與 AI 每月額度是之後新增的功能。
+這份說明適用於尚未發布的開發分支（`main`）。若要匯入名片快手備份、接收 LINE 照片、使用個人圖文選單或 LIFF 登入、同步 Google 聯絡人或設定 AI 每月額度，請依照[安裝步驟](#三步驟開始使用)建置開發版。
 
 <p>
 <img src="docs/screenshots/person-390-zh-TW.webp" width="200" alt="一位在三個組織各有一個身分的聯絡人">
@@ -439,7 +439,7 @@ vCard 只有一個身分且 `X-TAX-ID` 都是數字時，號碼會填入該身�
 ## 選用的輸入來源：名片快手備份與 LINE
 
 除了拍攝和上傳檔案，你也可以選擇匯入名片快手備份，或透過 LINE 傳送照片。
-LINE 預設關閉，從未啟用時一切照舊。備份匯入沒有開關，你提供檔案後才會開始處理。
+LINE 預設關閉，目前只用本機模擬器測試過。備份匯入沒有開關，你提供檔案後才會開始處理。
 
 **匯入名片快手的備份。** 在「匯出與備份」選「匯入名片快手的備份」，先預覽 ZIP 或 JSON 檔，再逐筆決定如何匯入。匯入時不會呼叫 AI 服務。
 你也可以[透過 API 預覽和匯入](docs/api.zh-TW.md#預覽名片快手備份)，或執行 `mynetwork import-wallet backup.zip` 預覽。加上 `--apply` 就會依建議匯入。命令列會將圖片處理工作排入佇列，由使用同一份資料的伺服器處理，若伺服器尚未執行則等到下次啟動。
@@ -456,17 +456,31 @@ LINE 預設關閉，從未啟用時一切照舊。備份匯入沒有開關，你
 
 [名片快手（Business Card Wallet）](https://github.com/mfhsieh/business-card-wallet) 是另一位作者的獨立專案。「我的人脈」可讀取它匯出的備份檔，未包含它的任何程式碼。
 
-**LINE：需要準備什麼。** 請將 `MYNETWORK_PUBLIC_URL` 設為公開的 HTTPS 網址，不可含帳密、查詢參數或片段。可以保留路徑前綴。系統需要這個網址才能顯示兩個端點網址，或建立任一種開啟方式的選單連結。
+**設定 LINE 的公開網址**
 
-<a name="line-proxy"></a>**反向代理設定。** 最簡單的做法是使用 `https://cards.example.test` 這樣的來源網址，將 `/` 和底下所有路徑原樣轉送到「我的人脈」。變更網址後，請重新啟動伺服器，再從「設定」複製更新後的網址。
+請將 [`MYNETWORK_PUBLIC_URL`](#設定) 設為公開的 HTTPS 網址，不可含帳密、查詢參數或片段。兩種圖文選單都需要這個網址。若要接收照片，LINE 必須能連到你的 Webhook。
+
+初次設定時，儲存頻道資料前就能查到以下兩個網址。若 `MYNETWORK_PUBLIC_URL` 含路徑前綴，請保留前綴。
+
+| LINE 設定欄位 | 網址 |
+|---|---|
+| Messaging API → Webhook URL | `<MYNETWORK_PUBLIC_URL>/api/line/webhook` |
+| LIFF → Endpoint URL | `<MYNETWORK_PUBLIC_URL>/line` |
+
+容器執行時，可用 `docker compose exec my-network mynetwork line status` 查看這兩個網址。
+若依[安裝步驟](#三步驟開始使用)直接使用 Node，請沿用伺服器的環境變數，執行 `node dist/cli/main.js line status --data-dir ~/my-network-data`。
+
+<a name="line-proxy"></a>**反向代理設定。** 最簡單的做法是使用 `https://cards.example.test` 這樣的來源網址，將 `/` 和底下所有路徑原樣轉送到「我的人脈」。變更網址後，請一併更新 LINE 上的網址。
 
 - 若使用 `/app` 等前綴，仍須在同一來源的根目錄提供網頁應用程式。只轉送 `/app/` 底下的路徑，會漏掉一般登入頁面 `/login`、重新導向的目的頁面、靜態檔案與 `/api/`。
 - 請轉送 `POST /app/api/line/webhook`、`GET /app/line` 及其下的 `/capture`、`/cards`、`/people`，以及 `POST /app/line/session`。這些路徑可以原樣轉送，也可以全部去掉 `/app` 再轉送。請保留請求方法、查詢參數與本文。`/api` 保留給應用程式使用，請選其他前綴。若前綴的第一段是 `/api`，請在代理端去掉前綴。
 - 外部瀏覽器的選單連結也會帶上前綴。請讓瀏覽器將 `/app/capture`、`/app/cards` 和 `/app/people` 重新導向根目錄下的對應路徑，並保留 `?openExternalBrowser=1`。若使用 Google 聯絡人，請將 `/app/api/google/callback` 在代理內部轉送至 `/api/google/callback`，並保留查詢參數。
 
+**設定 LINE 頻道**
+
 - 如要接收照片或使用選單，請建立 LINE 官方帳號並啟用 Messaging API。使用該頻道的「訊息頻道 ID」和「頻道密鑰」。管理員可在「Basic settings」分頁找到密鑰。訊息頻道 ID 是否也在這個分頁，仍待確認。
-- 在頻道的「Messaging API」分頁填入「設定 → LINE」顯示的「Webhook 網址」，並開啟「Use webhook」。LINE 只接受 HTTPS 網址，憑證須由廣受信任的憑證機構簽發。新官方帳號預設也會自行傳送歡迎訊息和自動回覆。
-- 如要登入，請從 LINE Login 頻道的「Basic settings」取得「LINE 登入頻道 ID」。在該頻道新增 LIFF 應用程式，取得「LIFF ID」。把「設定 → LINE」顯示的「LIFF 端點網址」填入「Endpoint URL」，並勾選 `openid` 權限。新頻道一開始是「Developing」狀態，依 LINE 的說明，這時只有具 Admin 或 Tester 角色的帳號能使用。你是頻道的 Admin 時，不發布頻道是否就能登入，仍待確認。
+- 在頻道的「Messaging API」分頁填入上表的「Webhook URL」，並開啟「Use webhook」。LINE 只接受 HTTPS 網址，憑證須由廣受信任的憑證機構簽發。新官方帳號預設也會自行傳送歡迎訊息和自動回覆。
+- 如要登入，請從 LINE Login 頻道的「Basic settings」取得「LINE 登入頻道 ID」。在該頻道新增 LIFF 應用程式時，填入上表的「Endpoint URL」，勾選 `openid` 權限，再複製「LIFF ID」。新頻道一開始是「Developing」狀態，依 LINE 的說明，這時只有具 Admin 或 Tester 角色的帳號能使用。你是頻道的 Admin 時，不發布頻道是否就能登入，仍待確認。
 
 **在「設定 → LINE」設定。** 儲存你要用的功能設定後，對應的操作區就會出現在表單下方。
 
@@ -474,17 +488,18 @@ LINE 預設關閉，從未啟用時一切照舊。備份匯入沒有開關，你
    更換訊息頻道時，儲存前會列出將清除的項目，包括未替換的密鑰、接收照片和登入的帳號連結、官方帳號資料與選單紀錄。若只變更登入頻道 ID 或 LIFF ID，則只會清除登入連結。
 2. 「接收名片照片」會顯示「Webhook 網址」與連結狀態。開啟 LINE 和接收功能後，選「建立連結碼」。請在 10 分鐘內用自己的 LINE 帳號把這 8 個字元直接傳給官方帳號。連結碼只在建立它的分頁顯示一次。用過、換發或收到 20 則不同的錯誤訊息後，連結碼就會失效。按「重新整理」可更新「接收狀態」，包括開始統計時間、上次收到已簽署請求的時間、最近一次結果和各項結果的次數。
 3. 「個人圖文選單」可選「外部瀏覽器」或「LINE 內（LIFF）」。你可以「建立選單」或「重新建立」、「向 LINE 查詢」和「移除選單」。若選單語言與系統設定的語言不同，畫面會提示你。
-4. 「LINE 登入」會顯示「LIFF 端點網址」和「在 LINE 開啟的網址」。在 LINE 開啟第二個網址，用通行密語登入一次。核對此瀏覽器待連結的帳號，選「連結這個 LINE 帳號」並確認。
+4. 「LINE 登入」會顯示「LIFF 端點網址」和「在 LINE 開啟的網址」。要連結帳號，請在尚未登入「我的人脈」時，從 LINE 開啟第二個網址。在同一個瀏覽器中用通行密語或 Supabase Auth 登入，核對待連結的 LINE 帳號，選「連結這個 LINE 帳號」並確認。
 5. 選「中斷 LINE 連線」後，畫面會列出要清除的項目，請你確認。
 
-用 `mynetwork line status` 查看本機設定，用 `mynetwork line check` 測試頻道，或參閱 API 的 [LINE 設定與命令列](docs/api.zh-TW.md#line-設定與命令列)、[接收照片](docs/api.zh-TW.md#透過-line-接收照片)與[選單操作](docs/api.zh-TW.md#擁有者的-line-圖文選單)。
+用 `mynetwork line check` 測試已儲存的頻道，或參閱 API 的 [LINE 設定與命令列](docs/api.zh-TW.md#line-設定與命令列)、[接收照片](docs/api.zh-TW.md#透過-line-接收照片)與[選單操作](docs/api.zh-TW.md#擁有者的-line-圖文選單)。
 
 **接收名片照片。** 只有已連結接收照片的帳號透過一對一訊息傳來的照片能建立名片。除了連結碼，「我的人脈」會略過其他人、群組、聊天室的訊息和外部圖片，不予回覆。已連結的帳號傳來其他類型的訊息時，系統會提示你傳送照片。
 伺服器會從 LINE 下載圖片和檔案附件。支援 JPEG、PNG 和 WebP，每張上限為 `MYNETWORK_MAX_UPLOAD_MB`（預設 25 MiB）和 8,000 萬像素。已簽署的 Webhook 請求本身上限為 128 KiB。
 每張存下的照片各自成為一張名片草稿，依一般 AI 設定和預算辨識。接收器以固定文字回覆。整組照片只有編號最後一張能觸發收件訊息。只存下一部分時，訊息會列出已儲存張數和總張數。一張都沒存下時不回覆收件訊息。
 關閉接收、更換頻道或取消連結後，下載中的照片不會在變更後的設定下建立名片。還原後若需重新連結，請連回同一頻道。即使換了主金鑰，重送時也會略過已儲存和已永久刪除的名片。
 
-<a name="line-entry"></a>**從 LINE 開啟並登入。** 在 LINE 開啟 `https://liff.line.me/{LIFF ID}`。第一次在尚未登入時開啟，請在 10 分鐘內依上面的步驟連結帳號。連結完成前，在同一個登入頻道和 LIFF 應用程式以同一個 LINE 帳號再次登入，會取代前一次的連結請求，並重新計算 10 分鐘。之後再開啟時，就能用已連結的 LINE 帳號登入。
+<a name="line-entry"></a>**從 LINE 開啟並登入。** 在 LINE 開啟 `https://liff.line.me/{LIFF ID}`。第一次在尚未登入時開啟，請在 10 分鐘內依上面的步驟連結帳號。連結完成前，在同一個登入頻道和 LIFF 應用程式以同一個 LINE 帳號再次登入，會取代前一次的連結請求，並重新計算 10 分鐘。之後從 LIFF 入口開啟時，系統會核對你的 LINE 帳號。只有與「LINE 登入」中連結的帳號相符時，才會自動登入。接收照片和登入需要分別連結帳號。
+直接開啟主網站時，仍使用通行密語或 Supabase Auth 登入。
 只有入口頁面會在執行時從 LINE 的伺服器載入 LINE 的指令碼，而且只在啟用這項功能且尚未登入時載入。專案原始碼和建置好的容器映像檔都不含這份指令碼。請參閱[安全性中的 LINE 登入說明](#line-security)。
 
 **個人圖文選單。** 啟用 LINE 並連結接收照片的帳號後，按「建立選單」會將圖片、文字和「新增名片」、「名片」、「聯絡人」三個連結傳給 LINE。系統用你的 LINE 使用者 ID，只將選單連結到你的帳號。「我的人脈」不會把這個選單設為官方帳號的預設選單，也不會傳送名片或聯絡人資料給 LINE。
@@ -510,7 +525,7 @@ LINE 預設關閉，從未啟用時一切照舊。備份匯入沒有開關，你
 
 這項同步功能可自行選用，僅用本機模擬服務開發與測試，仍待以真實 Google 帳戶確認。
 
-1. 將 `MYNETWORK_PUBLIC_URL` 設為登入時使用的 HTTPS 網址，重新啟動後從該網址登入。在「設定 → Google 聯絡人」
+1. 將 [`MYNETWORK_PUBLIC_URL`](#設定) 設為網站的 HTTPS 網址。若含路徑前綴，請先設定[反向代理](#line-proxy)。套用變更後，從同一網站的根目錄登入。在「設定 → Google 聯絡人」
    複製重新導向 URI `<MYNETWORK_PUBLIC_URL>/api/google/callback`。
 2. 在自己的 [Google Cloud 專案](https://console.cloud.google.com/) 啟用 People API，設定
    [Google Auth Platform 同意畫面](https://developers.google.com/workspace/guides/configure-oauth-consent)。
@@ -882,8 +897,8 @@ vCard 可用 `--vcard`（3.0/4.0）、`--photos`、`--audience`（owner/public�
 
 ## 設定
 
-Compose 會讀取 `.env`。`.env.example` 啟用的路徑與網路設定供容器使用。
-直接使用 Node 時，請在 shell 設定環境變數，或用 `node --env-file=.env.node dist/cli/main.js <指令>` 載入另外準備的設定檔。
+Compose 建立容器時會讀取 `.env`。修改 `.env` 中的 `MYNETWORK_PUBLIC_URL` 後，請執行 `docker compose up -d --force-recreate my-network` 重新建立容器。`.env.example` 啟用的路徑與網路設定供容器使用。
+直接使用 Node 時，請在 shell 設定環境變數，或用 `node --env-file=.env.node dist/cli/main.js <指令>` 載入另外準備的設定檔。變更後請用新設定重新啟動伺服器。
 
 | 變數 | 預設 | 說明 |
 |---|---|---|
@@ -892,7 +907,7 @@ Compose 會讀取 `.env`。`.env.example` 啟用的路徑與網路設定供容�
 | `MYNETWORK_HOST` | `127.0.0.1`（Docker 內為 `0.0.0.0`） | 伺服器監聽位址 |
 | `MYNETWORK_PORT` | `8787` | 伺服器連接埠 |
 | `MYNETWORK_WEB_DIR` | 建置後為 `dist/web`，否則只提供 API（Docker 內為 `/app/dist/web`） | 網頁版程式目錄 |
-| `MYNETWORK_PUBLIC_URL` | 未設定 | 請設定對外 HTTPS 來源網址，供 Google OAuth 回呼與行事曆固定連結使用。未設定時，行事曆訂閱連結沿用請求的來源網址。 |
+| `MYNETWORK_PUBLIC_URL` | 未設定 | 供 LINE、Google OAuth 回呼與行事曆固定連結使用的對外 HTTPS 網址。未設定時，行事曆訂閱連結沿用請求的來源網址。 |
 | `MYNETWORK_TIME_ZONE` | 系統時區 | 日期、提醒與每月 AI 額度採用的 IANA 時區。初次安裝時，安裝程式預設使用偵測到的主機時區。 |
 | `MYNETWORK_MAX_UPLOAD_MB` | 25 | 一般上傳每次的上限，單位為 MiB（1–200） |
 | `MYNETWORK_MAX_RESTORE_MB` | 4096 | 網頁版檢查及還原備份時的上傳上限，單位為 MiB（至少 1） |

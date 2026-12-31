@@ -140,8 +140,8 @@ export const copy = {
 		"Reimport My Network CSV or one owner vCard 4.0 per person as new contacts to keep bilingual names, readings, nicknames, roles, title order, contact details and their history, tag categories, notes and follow-ups. Both formats keep each detail with its person or role. CSV omits photos. To move the installation with source cards and all photos, use a ZIP backup with pictures.",
 	),
 	optionalInputs: pair(
-		"也可匯入名片快手的 ZIP 或 JSON 備份檔。若匯入途中斷線，重新查看同一份預覽即可確認進度，並只重試尚未儲存的項目。預覽 CSV、vCard、Google 或名片快手資料時，可只看需要你決定的項目，依序核對候選人和相符原因。命令列匯入 CSV 或 vCard 時，--roles 會列出各身分。預設會略過檔案中每組重複資料的所有項目，包括第一筆。你也可透過 LINE 傳送照片建立草稿。LINE 預設關閉，目前只用本機模擬器測試過。",
-		"You can also import a 名片快手 backup (ZIP or JSON). If the connection drops, reopen the same preview to check progress and retry only unsaved rows. In CSV, vCard, Google or 名片快手 previews, show only rows needing a decision and compare ranked matches and their reasons. For CSV or vCard imports, the CLI shows roles with --roles and by default skips every row in a duplicate group in the file, including the first. You can send photos through LINE to create drafts. LINE is off by default and has been tested only with a local emulator.",
+		"開發版可在「匯出與備份」匯入名片快手的 ZIP 或 JSON 備份檔。若匯入途中斷線，重新查看同一份預覽即可確認進度，並只重試尚未儲存的項目。預覽 CSV、vCard、Google 或名片快手資料時，可只看需要你決定的項目，依序核對候選人和相符原因。命令列匯入 CSV 或 vCard 時，--roles 會列出各身分。預設會略過檔案中每組重複資料的所有項目，包括第一筆。也可到「設定 → LINE」連結帳號，傳送照片建立草稿。LINE 預設關閉，目前只用本機模擬器測試過。",
+		"In the development build, go to Export & backup to import a 名片快手 backup (ZIP or JSON). If the connection drops, reopen the same preview to check progress and retry only unsaved rows. In CSV, vCard, Google or 名片快手 previews, show only rows needing a decision and compare ranked matches and their reasons. For CSV or vCard imports, the CLI shows roles with --roles and by default skips every row in a duplicate group in the file, including the first. Link your account under Settings → LINE to send photos as drafts. LINE is off by default and has been tested only with a local emulator.",
 	),
 	inputsReference: pair("匯入步驟與 LINE 設定", "Import steps and LINE setup"),
 	inputsPath: pair(
@@ -200,8 +200,8 @@ export const copy = {
 	],
 	install: pair("三步驟開始使用", "Quick start"),
 	needs: pair(
-		"需要 Docker 與 Compose v2.24 以上。這份說明適用於目前的開發分支。最新發布的版本是 v0.1.0。Google 聯絡人同步與 AI 每月額度是之後新增的功能。",
-		"Requires Docker with Compose v2.24 or newer. This guide describes the current development branch. The latest published release is v0.1.0. Google Contacts sync and monthly AI limits were added after that release.",
+		"需要 Docker 與 Compose v2.24 以上。以下步驟會從 main 建置尚未發布的開發版，提供名片快手備份匯入、LINE 照片與個人圖文選單、LIFF 登入、Google 聯絡人同步和 AI 每月額度。",
+		"Requires Docker with Compose v2.24 or newer. These steps build the unreleased development branch (main), which includes 名片快手 backup import, LINE photos and personal rich menus, LIFF sign-in, Google Contacts sync and monthly AI limits.",
 	),
 	steps: [
 		pair("下載專案", "Clone the repository"),
@@ -231,8 +231,8 @@ export const copy = {
 	limits: pair("目前的限制", "Current limits"),
 	limitations: [
 		pair(
-			"從 Google 聯絡人接收只涵蓋已連結的聯絡人。如需加入未連結的 Google 聯絡人，請使用「預覽匯入」。姓名、組織、職稱、部門、地址和備註的變更請手動編輯。",
-			"Receiving from Google Contacts covers linked people only. Use Preview import for unlinked Google contacts. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.",
+			"從 Google 聯絡人接收只涵蓋已連結的聯絡人。如需加入未連結的 Google 聯絡人，請到「設定 → Google 聯絡人」選「預覽匯入」。姓名、組織、職稱、部門、地址和備註的變更請手動編輯。",
+			"Receiving from Google Contacts covers linked people only. In Settings → Google Contacts, choose Preview import for unlinked Google contacts. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.",
 		),
 		pair(
 			"每個 CSV 或 vCard 檔案最多 20,000 位聯絡人。新增時每批最多 400 位，合併與照片逐筆處理。斷線時會完成當前批次，已儲存的資料會保留。重試前請重新預覽。",
@@ -425,8 +425,8 @@ export const privacy = [
 	[
 		pair("LINE 照片與登入", "LINE photos and sign-in"),
 		pair(
-			"開啟後，把照片傳給自己的 LINE 官方帳號就能建立名片草稿，並依平常的設定進行 AI 辨識。個人圖文選單可在瀏覽器或 LINE 內開啟。LINE 入口網址可含子路徑，主程式仍需使用同一網站的根目錄。選用 LINE 登入時，只有登出狀態下的入口頁會向 LINE 載入程式。連結完成前，在相同頻道和 LIFF 應用程式以同一帳號再次登入，會取代舊請求，重新計算 10 分鐘。",
-			"When enabled, photos sent to your LINE Official Account become drafts under your usual AI reading settings. A personal rich menu can open the app in a browser or inside LINE. LINE entry URLs can use a path prefix. The app still needs the root of the same site. With LINE sign-in enabled, only the signed-out entry page loads LINE’s script. Signing in again with the same account, channel and LIFF app replaces any pending link request and restarts its ten minutes.",
+			"開啟接收後，請用已連結的 LINE 帳號將照片直接傳給自己的官方帳號。系統只會將這些一對一訊息中的照片存成名片草稿，並依平常的 AI 設定辨識。個人圖文選單可在瀏覽器或 LINE 內開啟。LINE 入口網址可含子路徑，主程式仍需使用同一網站的根目錄。啟用 LINE 登入後，只有尚未登入時開啟的 LIFF 入口頁會向 LINE 載入程式。連結完成前，在相同頻道和 LIFF 應用程式以同一帳號再次登入，會取代舊請求，重新計算 10 分鐘。之後只有登入時連結的 LINE 帳號能透過 LIFF 自動登入。主網站仍使用通行密語或 Supabase Auth。",
+			"When photo reception is on, only photos sent directly from your linked account to your LINE Official Account become drafts. Your usual AI reading settings apply. A personal rich menu can open the app in a browser or inside LINE. LINE entry URLs can use a path prefix. The app still needs the root of the same site. With LINE sign-in enabled, only the LIFF entry page loads LINE’s script, and only when you are signed out. Signing in again with the same account, channel and LIFF app replaces any pending link request and restarts its ten minutes. Only the account linked for sign-in can sign you in automatically through LIFF. The main site still uses a passphrase or Supabase Auth.",
 		),
 	],
 	[

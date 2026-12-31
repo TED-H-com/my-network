@@ -11,10 +11,11 @@ re-typeset bilingual digital card per role with a vCard QR code, and as files yo
 can import without mangling the Chinese address.
 
 [繁體中文](README.md) · [Project site](https://ted-h-com.github.io/my-network/) ·
-[v0.1.0 release](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
+[Latest release v0.1.0](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
 
-This guide describes the current development branch. The latest published release is v0.1.0.
-Google Contacts sync and monthly AI limits were added after that release.
+This guide covers the unreleased development branch (`main`). [Build from this branch](#quickstart)
+to import 名片快手 backups, receive photos through LINE, set up a personal rich menu, sign in through LIFF,
+sync Google Contacts or set monthly AI limits.
 
 <p>
 <img src="docs/screenshots/person-390-en.webp" width="200" alt="A person with three roles in three organizations">
@@ -554,7 +555,7 @@ You can also [open My Network from a personal LINE menu](#optional-inputs-名片
 ## Optional inputs: 名片快手 backups and LINE
 
 Besides the camera and file uploads, you can optionally import a 名片快手 backup or send photos through LINE.
-LINE is off by default and everything works as before if you leave it off. The backup importer has no switch and runs only when you supply a file.
+LINE is off by default and has been tested only with a local emulator. The backup importer has no switch and runs only when you supply a file.
 
 **Importing a 名片快手 backup.** In **Export & backup → Import a 名片快手 backup**, preview a ZIP or JSON file and choose what to do with each record. The import makes no AI requests.
 You can also [preview and import through the API](docs/api.md#名片快手-backup-preview) or run `mynetwork import-wallet backup.zip` to preview. Add `--apply` to follow the suggestions. The CLI queues picture preparation for the server using the same storage, even if it starts later.
@@ -571,17 +572,29 @@ You can also [preview and import through the API](docs/api.md#名片快手-backu
 
 [名片快手 (Business Card Wallet)](https://github.com/mfhsieh/business-card-wallet) is an independent project by another author. My Network reads the backup files it exports and contains none of its code.
 
-**LINE: what you need.** Set `MYNETWORK_PUBLIC_URL` to a public HTTPS address without credentials, a query or a fragment. A path prefix is allowed. My Network needs this address to show the two endpoint URLs and create either kind of menu link.
+**Setting up LINE.** Set [`MYNETWORK_PUBLIC_URL`](#configuration) to a public HTTPS address without credentials, a query or a fragment. Both menu types need this address. For photos, LINE must be able to reach your webhook.
 
-<a name="line-proxy"></a>**Reverse proxy setup.** The simplest choice is an origin such as `https://cards.example.test`. Forward `/` and everything below it unchanged to My Network. After changing the address, restart the server and copy the URLs from Settings again.
+You can check both URLs before saving any LINE credentials. Keep any path prefix in `MYNETWORK_PUBLIC_URL`.
+
+| LINE setting | URL |
+|---|---|
+| Messaging API → Webhook URL | `<MYNETWORK_PUBLIC_URL>/api/line/webhook` |
+| LIFF → Endpoint URL | `<MYNETWORK_PUBLIC_URL>/line` |
+
+To print both URLs, run `docker compose exec my-network mynetwork line status` with the container running.
+For the [Node installation](#quickstart), use `node dist/cli/main.js line status --data-dir ~/my-network-data` with the same environment as the server.
+
+<a name="line-proxy"></a>**Reverse proxy setup.** The simplest choice is an origin such as `https://cards.example.test`. Forward `/` and everything below it unchanged to My Network. If you change the address, update the URLs in LINE too.
 
 - With a prefix such as `/app`, keep the app at the same origin’s root. A proxy that serves only `/app/` misses regular sign-in at `/login`, page redirects, assets and `/api/`.
 - Forward `POST /app/api/line/webhook`, `GET /app/line`, its `/capture`, `/cards` and `/people` subpaths, and `POST /app/line/session`. You can pass these paths unchanged or strip `/app` from all of them before forwarding. Preserve the method, query and body. Use a prefix outside `/api`, which is reserved for the app. If your prefix starts with the `/api` segment, strip the prefix at the proxy.
 - External-browser menu buttons also include the prefix. Redirect `/app/capture`, `/app/cards` and `/app/people` to their root paths in the browser, keeping `?openExternalBrowser=1`. If you use Google Contacts, forward `/app/api/google/callback` internally to `/api/google/callback` with the query intact.
 
+**LINE channels**
+
 - For photos and menus, create a LINE Official Account and enable its Messaging API. Use the resulting channel’s **Messaging API channel ID** and **Channel secret**. An administrator can find the secret under **Basic settings**. You may find the ID on that tab too (to confirm).
-- On the channel’s **Messaging API** tab, enter the **Webhook URL** from **Settings → LINE** and turn on **Use webhook**. LINE requires HTTPS with a certificate from a widely trusted authority. New accounts also send their own greetings and automatic replies by default.
-- For sign-in, get the **LINE Login channel ID** from **Basic settings** on a LINE Login channel. Add a LIFF app to that channel to get the **LIFF ID**. Set its **Endpoint URL** to the **LIFF endpoint URL** from **Settings → LINE** and select `openid`. A new channel starts in **Developing**, where LINE’s documentation allows only accounts with the Admin or Tester role. Whether that lets you sign in as the channel’s Admin without publishing the channel remains to be confirmed.
+- On the channel’s **Messaging API** tab, enter the **Webhook URL** above and turn on **Use webhook**. LINE requires HTTPS with a certificate from a widely trusted authority. New accounts also send their own greetings and automatic replies by default.
+- For sign-in, get the **LINE Login channel ID** from **Basic settings** on a LINE Login channel. Add a LIFF app to that channel using the **Endpoint URL** above and select `openid`. Copy the **LIFF ID**. A new channel starts in **Developing**, where LINE’s documentation allows only accounts with the Admin or Tester role. Whether that lets you sign in as the channel’s Admin without publishing the channel remains to be confirmed.
 
 **Settings → LINE.** Save the settings for the features you want. The corresponding controls appear below the form.
 
@@ -589,17 +602,18 @@ You can also [preview and import through the API](docs/api.md#名片快手-backu
    When you change messaging channels, the save question lists what will be cleared, including any secret you have not replaced, photo and sign-in links, profile and menu record. Changing only a Login or LIFF ID clears just the sign-in link.
 2. **Receiving card photos** shows the **Webhook URL** and link status. With LINE and reception on, choose **Create a link code**. Send the eight characters from your own LINE account directly to the Official Account within ten minutes. The code appears once, only in this tab. Using or replacing it invalidates it, as do 20 distinct wrong messages. **Refresh** updates **Delivery status**, including when counting began, the last signed request, the last outcome and counts by outcome.
 3. **Personal rich menu** lets you choose **External browser** or **Inside LINE (LIFF)**. Use **Create menu** or **Create again**, **Check with LINE** and **Remove menu**. A hint appears if the menu language differs from the installation language.
-4. **LINE sign-in** shows the **LIFF endpoint URL** and **Address to open in LINE**. Open the second address in LINE and sign in once with your passphrase. Check the pending account in this browser, choose **Link this LINE account** and confirm.
+4. **LINE sign-in** shows the **LIFF endpoint URL** and **Address to open in LINE**. To link your account, open the second address in LINE while signed out of My Network. In the same browser, sign in with your passphrase or Supabase Auth, check the pending LINE account and confirm **Link this LINE account**.
 5. **Disconnect LINE** lists the items to clear before you confirm.
 
-Use `mynetwork line status` for local settings and `mynetwork line check` to test the channel, or see the API for [settings and CLI commands](docs/api.md#line-settings-and-cli), [photo delivery](docs/api.md#line-photo-delivery) and [menu operations](docs/api.md#owners-line-rich-menu).
+Use `mynetwork line check` to test the saved channel, or see the API for [settings and CLI commands](docs/api.md#line-settings-and-cli), [photo delivery](docs/api.md#line-photo-delivery) and [menu operations](docs/api.md#owners-line-rich-menu).
 
 **Photos sent to your account.** Only direct messages from the account linked for photos can create cards. Apart from link codes, My Network silently ignores other senders, groups, rooms and externally hosted images. Other message types from your linked account prompt you to send a photo.
 The server downloads images and file attachments from LINE. It accepts JPEG, PNG and WebP up to `MYNETWORK_MAX_UPLOAD_MB` each (25 MiB by default) and 80 million pixels. The signed webhook request itself is limited to 128 KiB.
 Each saved photo becomes a separate draft for AI reading under your usual settings and budget. The receiver replies with fixed text. For a set, only the last numbered photo can trigger a receipt. A partial receipt gives the number saved out of the total. No receipt goes out if none were saved.
 Switching off reception, changing channels or unlinking prevents downloads in progress from adding cards under the changed settings. After a restore, relink the same channel if needed. Even with a new master key, redelivery skips saved and permanently deleted cards.
 
-<a name="line-entry"></a>**Opening from LINE and signing in.** Open `https://liff.line.me/{LIFF ID}` in LINE. On your first signed-out visit, follow the linking steps above within ten minutes. Starting the link again with the same LINE account, login channel and LIFF app replaces the pending request and restarts the ten minutes. On later visits the linked LINE account can sign you in.
+<a name="line-entry"></a>**Opening from LINE and signing in.** Open `https://liff.line.me/{LIFF ID}` in LINE. On your first signed-out visit, follow the linking steps above within ten minutes. Starting the link again with the same LINE account, login channel and LIFF app replaces the pending request and restarts the ten minutes. On later visits through LIFF, My Network signs you in automatically only if your LINE account matches the one you linked for sign-in. Link your account separately for photos and for sign-in.
+The main site still uses your passphrase or Supabase Auth.
 Only this entry page loads LINE’s script from LINE’s servers at run time, and only when LINE sign-in is enabled and you are signed out. Neither this repository nor the built image includes the script. See [LINE sign-in under Security](#line-security).
 
 **Personal rich menu.** With LINE on and your account linked for photos, **Create menu** sends LINE an image, labels and links to **Add a card**, **Cards** and **Contacts**. It uses your LINE user ID to link the menu only to you. My Network never sets this menu as the Official Account default or sends cards or contacts to LINE.
@@ -625,7 +639,7 @@ A restore keeps the connection only on the installation that saved the LINE sett
 
 This optional sync was built and tested against the local emulator only. It still needs confirmation with a real Google account.
 
-1. Set `MYNETWORK_PUBLIC_URL` to the HTTPS origin where you sign in, restart My Network and open that address.
+1. Set [`MYNETWORK_PUBLIC_URL`](#configuration) to your site’s HTTPS address. If it includes a path prefix, configure the [reverse proxy](#line-proxy). Apply the changes and sign in at the root of the same site.
    In **Settings → Google Contacts**, copy the redirect URI `<MYNETWORK_PUBLIC_URL>/api/google/callback`.
 2. In your [Google Cloud project](https://console.cloud.google.com/), enable the People API. Set up the
    [Google Auth Platform consent screen](https://developers.google.com/workspace/guides/configure-oauth-consent).
@@ -1104,8 +1118,9 @@ With SQLite, saving in the web app while `mynetwork import <file> --apply` is ru
 
 ## Configuration
 
-Compose reads `.env`. The active values in `.env.example` use container paths and network settings.
-For Node, set variables in your shell or load a separate file with `node --env-file=.env.node dist/cli/main.js <command>`.
+Compose reads `.env` when it creates the container. After changing `MYNETWORK_PUBLIC_URL` in `.env`, run
+`docker compose up -d --force-recreate my-network`. The active values in `.env.example` use container paths and network settings.
+For Node, set variables in your shell or load a separate file with `node --env-file=.env.node dist/cli/main.js <command>`. Restart the server with the updated settings.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -1114,7 +1129,7 @@ For Node, set variables in your shell or load a separate file with `node --env-f
 | `MYNETWORK_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Server listen address |
 | `MYNETWORK_PORT` | `8787` | Server port |
 | `MYNETWORK_WEB_DIR` | `dist/web` if built, otherwise API only (`/app/dist/web` in Docker) | Built web client |
-| `MYNETWORK_PUBLIC_URL` | unset | Set the public HTTPS origin for Google OAuth and stable calendar links. Calendar feeds otherwise use the request origin. |
+| `MYNETWORK_PUBLIC_URL` | unset | Public HTTPS address for LINE, Google OAuth and stable calendar links. Calendar feeds otherwise use the request origin. |
 | `MYNETWORK_TIME_ZONE` | system time zone | IANA zone for dates, reminders and monthly AI quotas. On first install the script defaults to the detected host zone. |
 | `MYNETWORK_MAX_UPLOAD_MB` | 25 | Ordinary upload limit per request in MiB (1–200) |
 | `MYNETWORK_MAX_RESTORE_MB` | 4096 | Web backup inspection and restore upload limit in MiB (minimum 1) |
