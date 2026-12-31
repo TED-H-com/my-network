@@ -997,7 +997,7 @@ async function eraseSharedSnapshots(
 		const filter = { personId: people, kind: GOOGLE_CONTACT_REVIEW_KINDS };
 		await closeReviewItems(db, at, filter, "dismissed", { reason: "reset" });
 	}
-	return cardIds;
+	return { cards: cardIds, googleStopped: reset.length };
 }
 
 async function eraseKeeperSnapshots(
@@ -1381,9 +1381,9 @@ export async function deletePerson(
 	personId: string,
 	options: DeletePersonOptions,
 	actor: string,
-): Promise<void> {
+): Promise<number> {
 	const at = ctx.now().toISOString();
-	await ctx.db.transaction().execute(async (tx) => {
+	return ctx.db.transaction().execute(async (tx) => {
 		const person = await tx
 			.selectFrom("person")
 			.select(["id", "status"])
@@ -1408,7 +1408,12 @@ export async function deletePerson(
 		}
 		for (const id of absorbed) await checkGoogleDelete(tx, id, ctx.now());
 		await reserveGoogleUntilCommit(tx, ctx.now());
-		const cards = await eraseSharedSnapshots(tx, [personId, ...absorbed], options.deleteCards, at);
+		const { cards, googleStopped } = await eraseSharedSnapshots(
+			tx,
+			[personId, ...absorbed],
+			options.deleteCards,
+			at,
+		);
 		if (options.deleteCards) {
 			const photos = tx.selectFrom("person_photo").select("id").where("person_id", "=", personId);
 			const faces = await tx
@@ -1452,6 +1457,7 @@ export async function deletePerson(
 			action: "delete",
 			after: { cards: cards.size, cardsDeleted: options.deleteCards },
 		});
+		return googleStopped;
 	});
 }
 

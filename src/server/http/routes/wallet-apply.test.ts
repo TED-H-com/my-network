@@ -903,7 +903,7 @@ it("keeps wallet counts without a person link and rejects a deleted merge target
 	const input = { rest: "skip", decisions: [{ action: "merge", position: 1, personId: id }] };
 	const report = await run(file, input);
 	expect(report.counts.contactsMerged).toBe(1);
-	expect((await client.request(`/api/people/${id}`, { method: "DELETE" })).status).toBe(204);
+	expect((await client.request(`/api/people/${id}`, { method: "DELETE" })).status).toBe(200);
 	const rows = await (await client.request(url(file, "/rows"))).json();
 	expect(rows).toMatchObject({ rows: [{ candidates: [] }] });
 	expect(JSON.stringify(rows)).not.toContain(id);

@@ -109,6 +109,7 @@ export const googleStatusSchema = z.object({
 				resourceName: z.string(),
 				name: z.string(),
 				lastSyncedAt: z.string(),
+				googleSyncCleared: z.boolean(),
 			}),
 		)
 		.optional(),

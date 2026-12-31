@@ -153,6 +153,7 @@ function StoppedContacts({ state }: { state: GoogleStatus }) {
 							>
 								{name}
 							</Link>
+							{contact.googleSyncCleared && <p>{t("admin.googleSyncCleared")}</p>}
 							<p>
 								{t("admin.googleLastSent", {
 									at: timestamp(contact.lastSyncedAt, language),

@@ -93,8 +93,9 @@ export const peopleApi = {
 				: { method: "POST" },
 		),
 	remove: (id: string, deleteCards: boolean) =>
-		requestNoContent(
+		request(
 			personPath(id),
+			api.deletePersonResultSchema,
 			jsonBody("DELETE", api.deletePersonSchema.parse({ deleteCards })),
 		),
 	mergeRoles: (id: string, keptId: string, mergedId: string, baseUpdatedAt: string) =>

@@ -167,6 +167,11 @@ export const peopleZh = {
 	archivePrompt: "封存後可從已封存的聯絡人還原。",
 	restore: "還原",
 	delete: "永久刪除聯絡人",
+	googleStopOne:
+		"已停止將 {count} 位聯絡人傳送到 Google，因為這位聯絡人在 Google 的資料可能包含剛刪除的聯絡人資料。可在「{settings}」恢復傳送。",
+	googleStopMany:
+		"已停止將 {count} 位聯絡人傳送到 Google，因為他們在 Google 的資料可能包含剛刪除的聯絡人資料。可在「{settings}」恢復傳送。",
+	googleSettings: "設定 → Google 聯絡人",
 	deleteCards: "也永久刪除名片與照片",
 	deletePrompt: "將永久刪除「{name}」與合併至此的聯絡人，無法復原。",
 	keepCards: "名片會回到草稿，照片會解除連結。",
@@ -517,6 +522,11 @@ export const peopleEn = {
 	archivePrompt: "You can restore this person from archived contacts.",
 	restore: "Restore",
 	delete: "Delete contact permanently",
+	googleStopOne:
+		"Sending to Google stopped for {count} contact, because its Google copy may hold details of the contact you just deleted. You can send it again from {settings}.",
+	googleStopMany:
+		"Sending to Google stopped for {count} contacts, because their Google copies may hold details of the contact you just deleted. You can send them again from {settings}.",
+	googleSettings: "Settings → Google Contacts",
 	deleteCards: "Also permanently delete cards and photos",
 	deletePrompt:
 		"Permanently delete “{name}” and any contacts merged into this record. This cannot be undone.",

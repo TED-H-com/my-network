@@ -76,7 +76,15 @@ export function StoppedGoogleContact({
 	if (!person.googleStoppedResourceName) return null;
 	return (
 		<div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface-subtle p-3 text-sm">
-			<p>{t(merged ? "admin.googleMergedStopped" : "admin.googlePersonStopped")}</p>
+			<p>
+				{t(
+					person.googleSyncCleared
+						? "admin.googleSyncCleared"
+						: merged
+							? "admin.googleMergedStopped"
+							: "admin.googlePersonStopped",
+				)}
+			</p>
 			<SendAgain
 				personId={person.id}
 				resourceName={person.googleStoppedResourceName}
