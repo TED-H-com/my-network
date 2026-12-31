@@ -26,7 +26,9 @@ export function releaseMessage(check: ReleaseCheck, timeZone: string) {
 export function releaseCheckCommand(program: Command) {
 	program
 		.command("release-check")
-		.description("Check GitHub for a newer version · 向 GitHub 檢查新版本")
+		.description(
+			"Check api.github.com for a newer version. GitHub sees the server IP. The request includes no contacts, settings or installed version. · 向 GitHub 檢查新版本。GitHub 會看到伺服器 IP，請求不含聯絡人、設定或目前版本。",
+		)
 		.addOption(dataOption())
 		.action(async (options: Installation) => {
 			const settings = config(options);

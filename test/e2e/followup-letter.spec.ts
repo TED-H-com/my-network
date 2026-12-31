@@ -283,6 +283,8 @@ for (const language of ["zh-TW", "en"] as const) {
 		await button(copyMessage).click();
 		const selected = field(en ? "Selected text" : "選取的文字");
 		await expect(selected).toBeFocused();
+		// The signature is sent to this server even when clipboard access fails.
+		await expect.poll(history).toEqual({ signatures: ["Sky\nExample"] });
 		await expect(selected).toHaveAttribute("readonly", "");
 		expect(
 			await selected.evaluate((el: HTMLTextAreaElement) =>

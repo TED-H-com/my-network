@@ -109,7 +109,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 識別碼和雜湊值隨紀錄保留至刪除為止，備份還原後仍有效。省略識別碼時，每次請求都會新增一位聯絡人。
 詳見[請求格式](../src/shared/edit.ts)。
 
-聯絡人詳情與編輯資料包含雙語欄位 `familyName`（姓）與 `givenName`（名）。新增時（POST）省略的欄位預設為空白。編輯時（PUT）省略任一欄位，會保留該欄位的中英文內容。若要清空，請將該欄位設為 `{"local":"","latin":""}`。僅在單一文字版本的姓與名去除首尾空白後皆非空白，且經 NFKC 正規化與合併連續空白後符合 `name` 時才用於匯出（原文為「姓名」或「姓 名」，拉丁字母為「名 姓」、「姓 名」或「姓, 名」）。
+聯絡人詳情與編輯資料包含雙語欄位 `familyName`（姓）與 `givenName`（名）。新增時（POST）省略的欄位預設為空白。編輯時（PUT）省略任一欄位，會保留該欄位的中英文內容。若要清空，請將該欄位設為 `{"local":"","latin":""}`。僅在單一文字版本的姓與名去除首尾空白後皆非空白，且經 NFKC 正規化與合併連續空白後符合 `name` 時才用於匯出（原文為「姓名」或「姓 名」，拉丁字母為「名 姓」、「姓 名」或「姓, 名」）。姓名未拆分時（含中英文並列），Google 聯絡人 CSV 會把全名放在 `First Name`，`Last Name` 留白。
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
@@ -201,7 +201,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 選填的 `frontCropped` 和 `backCropped` 檔案須搭配 `draft` 與對應面的原圖。系統會正規化檔案、移除中繼資料，並用這些照片製作縮圖、讀取 QR 碼與偵測人臉。編輯輪廓時會顯示提供的四個角，未提供則顯示整張原圖。調整輪廓、旋轉或更換該面時會從原圖重新裁切。
 - JSON 格式錯誤、欄位不明或重複、草稿或座標無效、缺少必要的搭配欄位，都會回傳 400 `bad_request` 並指出欄位名稱。提供背面輪廓時須附上 `back`。
 - 附上草稿時，新名片尚未連結聯絡人，狀態為 `status: "draft"`、`hasImportDraft: true`、`draftSource: "import"`、`extractionStatus: "not_requested"`。系統會在本機處理照片並保留提供的欄位資料，處理完成後為 `ready`。可對照條碼內容與草稿。修改草稿後來源改為 `owner`，重設時若省略 `to`，就會還原為匯入時提供的欄位資料。
-- 擁有者登入並對這張名片呼叫 `reprocess` 前，系統不會將這張名片送給 AI 辨識，修改照片和 `read-waiting` 都不會觸發 AI 辨識。首次要求辨識時使用權杖會收到 403。首次辨識即使設定 `replaceDraft: true` 也會保留草稿。之後修改照片可能會再次觸發辨識。
+- 擁有者登入並對這張名片呼叫 `reprocess` 前，系統不會將這張名片送給 AI 辨識，修改照片和 `read-waiting` 都不會觸發 AI 辨識。首次要求辨識時使用權杖會收到 403。首次辨識即使設定 `replaceDraft: true` 也會保留草稿。之後修改照片可能會再次觸發辨識。確認名片後，另行要求查詢公開背景或建議標籤時，即使名片未經 AI 辨識，也可能傳送已儲存的聯絡人與身分資料。
 - 每個純文字 QR 碼（`kind: "text"`）上限為 500 個 UTF-16 碼元，整理空白前計算。超過上限時，本機填寫草稿及每次送交 AI 辨識時都會略過整段文字，包括稍後才完成的辨識和重新比對。名片照片仍照常傳送，不會增加呼叫次數。此限制不適用於 vCard 或網址。
 - 名片詳情的 `codes[].text` 保留完整原文。辨識時若有略過的 QR 碼，`extraction.omittedQrCodes` 會逐筆列出 `{codeId, reason: "text_too_long", limit: 500}`，其中 `codeId` 對應 `codes[].id`。比對完成後，有略過 QR 碼的名片也會在 `items[].omittedQrCodes` 列出相同資訊。
 - 可用 `DELETE /api/cards/:id/draft?to=reading` 將草稿換成最近一次完成的 AI 辨識結果（`draftSource: "ai"`），也可用 PUT 個別修改欄位。即使另一次辨識正在等待或執行中，仍可套用已完成的結果。若沒有已儲存的辨識結果，即使有 QR 碼資料也會回傳 409 `conflict`，`error.details.reason` 為 `no_reading`，不會更動任何資料。`to` 為空值、重複出現或值不符時回傳 400 `bad_request`。
@@ -525,6 +525,9 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - `GET /api/self/cards` 的身分清單在 `person.roles`，沒有使用中的個人檔案時回傳 `{"person":null}`。
 
 ## 備份與還原
+
+ZIP 檔本身未加密，含 API 權杖的雜湊值與已儲存的署名，請妥善保管。
+儲存的 AI 金鑰、Google 憑證與 LINE 頻道密鑰由主金鑰加密。ZIP 不含主金鑰，請另行備份。
 
 檢查或還原備份時，若超過[解壓縮限制](../README.md#資料放在哪裡)，會回傳 400 `bad_request`。
 原因為 `backup_expanded_size`（附 `maxBytes`）或 `backup_compression_ratio`（附 `maxRatio`）。

@@ -233,7 +233,7 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 	tool(
 		"ask_contacts",
 		"write",
-		"Find contacts from a question. This bills the configured AI provider. For more pages, call search_contacts with the returned query as filters and people.nextCursor as cursor.",
+		"Find contacts from a question. This bills the configured AI provider. It receives the question, up to 200 tag names, the reply language, today’s date and date ranges for the current and previous week, month and year, without contact records. The question and tags may contain personal information. For more pages without another AI call, use search_contacts with the returned query as filters and people.nextCursor as cursor.",
 		z.strictObject({ question: askRequestSchema.shape.question, limit: page.limit }),
 		async (input, signal) => {
 			const answer = await askPeople(ctx, input, { signal });

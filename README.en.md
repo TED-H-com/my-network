@@ -166,6 +166,9 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   as printed. The server normalizes the text and checks it against locally decoded QR codes (vCard, MECARD,
   URL, LINE, WeChat). It can fill gaps or replace a reading and flag the discrepancy. When a vCard QR code has no formatted name, the draft puts
   Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
+  If a plain-text QR code has more than about 500 characters, you can still see it on the card.
+  The app omits its entire decoded text from local draft filling and AI readings, including comparisons.
+  The photos still go to the provider. The limit applies before trimming and excludes vCards and URLs.
   Each role has a labelled tax ID (統一編號) field, and numbers that fail the tax authority’s published check are kept and marked for confirmation.
   Phone labels have quick choices, and you can add other printed text to the card’s note.
   If the AI reading arrives after you edit the draft, you can select which empty fields to fill, including each script separately.
@@ -236,7 +239,11 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   the contact and completes the reminder if its date and note still match.
   On a contact’s page, you can draft a follow-up email from saved facts, then open it in your mail app or copy it.
   The draft mentions a meeting only when you choose an occasion from a card.
-  My Network never sends email and remembers up to five signatures on the server.
+  My Network never sends email or saves the letter. **Copy message** and **Open in mail app** start saving
+  a nonblank signature even if the handoff fails. Copying the subject alone does not save a signature.
+  The server keeps the five most recent distinct signatures. Backups include them and read tokens can see them.
+  If the history is unreadable, it stays in place and blocks new saves. In the letter editor, confirm
+  **Clear saved signatures** to remove the server history. The signature in the draft stays.
   AI wording is off by default, and each confirmed request sends only the current subject, message and letter language to your configured provider and counts as one AI call.
   In **Settings → Follow-up calendar**, copy the private ICS link when it appears. You can replace or disable it.
   Anyone with the link can see reminders for active contacts other than yourself from 30 days ago through
@@ -292,6 +299,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Repeating one moves it to the top. Keywords allow 200 characters and questions 500.
   If AI identifies neither a search nor a useful filter, the first 200 characters become keywords.
 - **Output.** Choose a template (classic, modern, minimal) and show the local script, Latin script or both.
+  From a confirmed card, open its linked contact’s digital card and choose a role.
   The installed app exports each role’s digital card as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks.
   You can copy the vCard, share it as a file where the browser supports sharing, or download the QR code alone
   as PNG or SVG. Each carries public fields only.
@@ -329,7 +337,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
 | `supabase` | Postgres schema `mynetwork` | Storage bucket `my-network` |
 
 `<data>` is `~/my-network-data` with the installer, `/data` inside the container, `./data` otherwise. It also holds
-`master.key` (encrypts stored AI and Google credentials, so keep it with your backups) and, outside Docker, `models/` with the two
+`master.key` (encrypts stored AI keys, Google credentials and the LINE channel secret, so keep a separate copy) and, outside Docker, `models/` with the two
 face model files.
 
 **Photos.** Each card side keeps three pictures. The *original* is rotated according to EXIF, stripped of
@@ -417,6 +425,8 @@ settings and other records, with the pictures they reference unless you omit the
 sign-in secrets (including the passphrase hash), pending Google authorization and import previews, the job queue,
 the private calendar link and the master key. It includes API token hashes. After restoring an older backup,
 check Settings → API tokens and revoke any you no longer use.
+Keep the ZIP private. The archive itself is unencrypted. The master key protects stored AI keys,
+Google credentials and the LINE channel secret.
 
 **Restore.** Use Export & backup or `mynetwork restore <file>` to move between SQLite and Supabase.
 The target must have no people, organizations, cards, person photos or faces. For a SQLite CLI restore,
@@ -436,12 +446,14 @@ The web app inspects one upload at a time and keeps only the last successful ins
 
 Restore keeps local API tokens and capture keys, preferring local rows when primary keys match.
 If the restored AI key is unreadable, restore can reuse a working local key with its provider and URL.
-Check the AI settings and whether Google needs to reconnect.
+Check the AI settings and whether Google or LINE needs to reconnect.
 
 Before extracting any files, the web app and CLI check the combined size of all ZIP entries.
 The uncompressed total must stay within both limits, four times the restore upload limit
 (16 GiB by default) and 100 times the combined compressed size. A ZIP can have up to 2 million entries,
 a 144 MiB manifest, 64 MiB per record line and 256 MiB per image.
+The browser first calls `GET /api/backup/preflight`. A 204 means the checks passed at that moment.
+The server does not reserve a snapshot. The download repeats the checks.
 Before streaming a ZIP, the web app and CLI check size and entry limits using recorded picture
 sizes and the largest possible manifest. Pictures stay uncompressed. Text is compressed only if
 the running ratio stays at or below 99 to 1. The web upload limit still applies on restore.
@@ -485,7 +497,10 @@ romanize the address or split it into city, region and postcode.
 
 Import reads vCard (2.1, 3.0, 4.0) and CSV files from Google Contacts, Outlook and similar address books, in
 UTF-8, UTF-16, Big5, GB18030, Shift_JIS or EUC-KR. Check the encoding, unmapped columns and possible duplicates
-in the preview. Each match is skipped unless you choose otherwise. In **Export & backup → Import contacts**,
+in the preview. Each match is skipped unless you choose otherwise. In CSV, vCard, Google and 名片快手 previews,
+choose **Show only rows that need your decision**. Compare each numbered match’s organization,
+title and reasons for matching before you choose a person.
+In **Export & backup → Import contacts**,
 you can add the match as a separate person or merge it into the existing contact. A merge adds new roles,
 titles and contact details, fills empty fields and appends new note lines under a dated heading. Importing the same file again does not repeat note lines.
 It never overwrites stored values. The command line skips matches or, with
@@ -514,7 +529,7 @@ You can also [open My Network from a personal LINE menu](#optional-inputs-名片
 Besides the camera and file uploads, you can optionally import a 名片快手 backup or send photos through LINE.
 LINE is off by default and everything works as before if you leave it off. The backup importer has no switch and runs only when you supply a file.
 
-**Importing a 名片快手 backup.** In **Export & backup → Import a 名片快手 backup**, preview a ZIP or JSON file and choose what to do with each record. Nothing goes to an AI service.
+**Importing a 名片快手 backup.** In **Export & backup → Import a 名片快手 backup**, preview a ZIP or JSON file and choose what to do with each record. The import makes no AI requests.
 You can also [preview and import through the API](docs/api.md#名片快手-backup-preview) or run `mynetwork import-wallet backup.zip` to preview. Add `--apply` to follow the suggestions. The CLI queues picture preparation for the server using the same storage, even if it starts later.
 
 - For a new record **with a picture**, the importer suggests creating a card and a contact if it finds a name, organization or contact detail and no possible match. Otherwise it suggests saving a draft in **Cards**. This screen cannot merge a record with a picture into an existing contact.
@@ -547,7 +562,7 @@ The server downloads images and file attachments from LINE. It accepts JPEG, PNG
 Each saved photo becomes a separate draft for AI reading under your usual settings and budget. The receiver replies with fixed text. For a set, only the last numbered photo can trigger a receipt. A partial receipt gives the number saved out of the total. No receipt goes out if none were saved.
 Switching off reception, changing channels or unlinking prevents downloads in progress from adding cards under the changed settings. After a restore, relink the same channel if needed. Even with a new master key, redelivery skips saved and permanently deleted cards.
 
-<a name="line-entry"></a>**Opening from LINE and signing in.** Open `https://liff.line.me/{LIFF ID}` in LINE. On your first signed-out visit, follow the linking steps above within ten minutes. On later visits the linked LINE account can sign you in.
+<a name="line-entry"></a>**Opening from LINE and signing in.** Open `https://liff.line.me/{LIFF ID}` in LINE. On your first signed-out visit, follow the linking steps above within ten minutes. Starting the link again with the same LINE account, login channel and LIFF app replaces the pending request and restarts the ten minutes. On later visits the linked LINE account can sign you in.
 Only this entry page loads LINE’s script from LINE’s servers at run time, and only when LINE sign-in is enabled and you are signed out. Neither this repository nor the built image includes the script. See [LINE sign-in under Security](#line-security).
 
 **Personal rich menu.** With LINE on and your account linked for photos, **Create menu** sends LINE an image, labels and links to **Add a card**, **Cards** and **Contacts**. It uses your LINE user ID to link the menu only to you. My Network never sets this menu as the Official Account default or sends cards or contacts to LINE.
@@ -804,6 +819,12 @@ Only findings you accept go into the contact’s note, with their links. Claude 
 web search on top of tokens; the app’s monthly limits count calls and tokens, not searches. Built against a
 local emulator and not exercised against the real services.
 
+Each source must match an HTTPS link from a completed search in the same response. The app accepts
+up to 12 findings with 1–5 distinct sources each. The limits are 1,000 UTF-16 units per finding,
+2,048 per URL or title and 65,536 across the answer, with at most 512 list entries.
+Exceeding a limit rejects the entire answer. Removing a finding from your note leaves it marked as
+previously added. You can copy it with its links. The app will not put it back automatically.
+
 **Usage and limits.** Under Settings → AI card reading, the owner can view 12 months of usage and limit monthly
 calls and total input plus output tokens. Both limits start unlimited. Leave a field blank to clear it or set it to zero
 to block new calls that count toward quota. The warning on **Overview** defaults to 80% (range 1–100%).
@@ -857,6 +878,7 @@ both files (38.9 MB). Outside Docker, `MYNETWORK_FACE_MODELS=auto` checks SHA-25
 or damaged files from a pinned GitHub commit and retries failed downloads. With `manual`, supply the files or run
 `mynetwork models fetch`. Check them with `mynetwork models status`. Use `off` to disable faces.
 The release check contacts `api.github.com` only when the owner asks through About or the command line.
+GitHub sees the server’s IP address. The request includes no contacts, settings or installed version.
 
 On a contact’s page, add or remove portraits, assign or reject face matches and set or clear an avatar.
 Choose **Not {name}** to undo a face confirmation and stop suggesting that person for that face.
@@ -921,10 +943,15 @@ Only the owner’s session can discard draft edits or view and answer Google rev
 Review counts still include Google questions for both token scopes.
 
 The [HTTP API reference](docs/api.md) lists every route and who can call it.
+For `PUT /api/people/:id`, omit `familyName` or `givenName` to keep that part in both scripts.
+Send `{"local":"","latin":""}` for the part you want to clear.
 
 If you already have the fields, `POST /api/cards` also accepts a complete `draft` with the pictures.
-The app prepares the pictures locally and keeps the fields. It sends nothing from that card to an AI provider
-until the signed-in owner requests a reading of that card. The reference covers the parts, limits and conflict responses.
+The app prepares the pictures locally and keeps the fields. Only the signed-in owner can request the first AI reading.
+After that, changing the pictures can trigger another reading. Once you confirm the card, the owner
+can request public research or tag suggestions that use saved contact and role details even if AI has
+never read the card.
+The reference covers the parts, limits and conflict responses.
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
@@ -1000,6 +1027,9 @@ container, use `docker compose exec my-network mynetwork doctor`. For SQLite res
 | `export <format>`, `backup [--no-photos]` | Export as `vcf`, `csv`, `google-csv` or `json`. Default files are `contacts.<extension>` and `my-network-backup.zip` (mode 0600). Both accept `--out <file>`, `--out -` for stdout and `--force` to replace a file. |
 | `restore <file> [--yes]` | Inspect a ZIP and restore into an empty installation. `--yes` skips confirmation. |
 | `import <file>` | Preview by default. Use `--encoding <label>` (e.g. `big5`) to override detection and `--apply` to save. `--duplicates skip` (default) skips address book matches and every row in each group of duplicates within the file. `--duplicates new` saves each as a separate contact. A photo can fail after the contact is saved. |
+| `import-wallet <file>` | [Preview a 名片快手 backup](#optional-inputs-名片快手-backups-and-line). Use `--apply` to accept current suggestions. Options include `--use-creation-date`, `--all-categories` or repeated `--category <name>`, and `--long-notes omit-background` or `--long-notes skip`. This command also accepts `--data <dir>`. |
+| `line status`, `line check` | [LINE setup](#line-entry). Use `status` for local settings and `check` to contact LINE. Both accept `--json`. |
+| `line rich-menu status`, `line rich-menu create`, `line rich-menu remove` | [Manage your personal menu](#line-entry). On creation, `--target liff` opens it inside LINE. Use `--replace` to replace a link to another tool’s menu. |
 | `scan-duplicates` | Waits for the scan to finish. |
 | `ai usage [--month YYYY-MM] [--json]` | Defaults to the current month. |
 | `ai limits [--json]` | View limits or change them. `--calls` and `--tokens` each accept a nonnegative integer or `clear` to remove that limit. Set `--warning` to an integer from 1 to 100. Use `--clear` alone to remove both limits and reset the warning. |
@@ -1063,7 +1093,7 @@ For Node, set variables in your shell or load a separate file with `node --env-f
 | `MYNETWORK_TEST_GOOGLE_ORIGIN` | unset | Google emulator tests only. Accepts only `http://127.0.0.1:<digits>`. |
 | `MYNETWORK_TEST_RELEASES_ORIGIN` | unset | Release emulator tests only. Accepts only `http://127.0.0.1:<digits>`. |
 
-Keep Compose keys in the git-ignored `.env`. Stored AI and Google credentials are encrypted
+Keep Compose keys in the git-ignored `.env`. Stored AI keys, Google credentials and the LINE channel secret are encrypted
 (AES-256-GCM) with `MYNETWORK_MASTER_KEY` if set, or with `master.key` otherwise. The server and CLI check
 the master key before opening or migrating the database. If the key cannot be read or has the wrong
 length, startup stops with an error.
@@ -1231,9 +1261,8 @@ npm run showcase -- --out shots                    # 19 selected views per langu
   that every blend matches none of its sources.
 
 CI runs the Supabase integration tests and the full suite on Supabase Postgres on every push to `main`
-and every pull request. To run them locally with Docker, use the commands below. Allow about 4.5 GB for
-the stack’s images. This estimate has no saved disk report. Actual space depends on image versions and
-layers already present. The API and database ports listen only on `127.0.0.1`.
+and every pull request. To run them locally with Docker, use the commands below. The API and
+database ports listen only on `127.0.0.1`.
 
 ```sh
 npm run test:supabase:up

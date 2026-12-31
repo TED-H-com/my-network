@@ -371,6 +371,17 @@ it("skips both file duplicates by default and creates both with --duplicates new
 	}
 });
 
+it("explains the first skipped row and the scope of the release check in command help", async () => {
+	const imports = await cli(["import", "--help"]);
+	expect(imports.stdout.replace(/\s+/g, " ")).toContain(
+		"every row in a duplicate group, including the first",
+	);
+	const release = await cli(["release-check", "--help"]);
+	expect(release.stdout).toContain("api.github.com");
+	expect(release.stdout).toContain("server IP");
+	expect(release.stdout).toContain("no contacts");
+});
+
 it("previews a candidate and imports only new people unless explicitly asked", async () => {
 	await seed();
 	const file = join(dir, "contacts.csv");
