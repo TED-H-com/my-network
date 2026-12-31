@@ -174,28 +174,28 @@ export const copy = {
 	),
 	notes: [
 		pair(
-			"候選版本 c36a583。表格採用合成聯絡人與名片，人臉效能另用一張公有領域肖像。每項暖機 2 次，再計時 10 次（匯入與備份為 3 次）。人臉比對準確度沿用先前結果。",
-			"Release candidate c36a583. The tables use synthetic contacts and cards and one public-domain portrait. Each test had two warm-ups and ten timed runs (three for imports and backups). Face matching accuracy comes from earlier tests.",
+			"候選版本 c88b147。表格採用合成聯絡人與名片，人臉效能另用一張公有領域肖像。每項暖機 2 次，再計時 10 次（匯入與備份為 3 次）。人臉比對準確度沿用先前結果。",
+			"Release candidate c88b147. The tables use synthetic contacts and cards and one public-domain portrait. Each test had two warm-ups and ten timed runs (three for imports and backups). The user guide covers accuracy on two separate public-domain photo sets.",
 		),
 		pair(
 			"匯入預覽使用空白通訊錄。每次套用都從全新安裝開始，所有聯絡人都選擇新增，且不含照片。數位名片與 PDF 使用 SQLite。",
 			"Import previews used an empty address book. Each apply added all contacts as new, without photos, on a fresh installation. Digital card and PDF timings use SQLite.",
 		),
 		pair(
-			"另外量測了還原 v0.1.0 備份範例（93 張圖片）的時間。各暖機 1 次後測 3 次，中位數為 SQLite 226 毫秒、Postgres 921 毫秒。",
-			"Restoring the v0.1.0 backup fixture with 93 images took 226 ms on SQLite and 921 ms on Postgres. These are medians of three runs after one warm-up.",
+			"另外量測了還原 v0.1.0 備份範例（93 張圖片）的時間。各暖機 1 次後測 3 次，中位數為 SQLite 212 毫秒、Postgres 1031 毫秒。",
+			"Restoring the v0.1.0 backup fixture with 93 images took 212 ms on SQLite and 1031 ms on Postgres. These are medians of three runs after one warm-up.",
 		),
 		pair(
-			"另以 5,000 位合成聯絡人和 10,000 筆名片資料測試。暖機 1 次後測 5 次，以下為 API 回應時間中位數（SQLite / Postgres）。總覽 21.92 / 84.54 ms，聯絡人清單首頁 14.99 / 35.48 ms，讀取一張名片的公開背景資料（50 個版本） 2.39 / 7.34 ms。共用主機的負載會影響結果。",
-			"With 5,000 synthetic contacts and 10,000 card records, median API times (SQLite / Postgres) were 21.92 / 84.54 ms for the overview, 14.99 / 35.48 ms for the first page of contacts and 2.39 / 7.34 ms for 50 versions of one card’s research history. Each test had one warm-up and five timed requests. Shared host load can affect results.",
+			"另以 5,000 位合成聯絡人和 10,000 筆名片資料測試。暖機 1 次後測 5 次，以下為 API 回應時間中位數（SQLite / Postgres）。總覽 23.88 / 60.16 ms，聯絡人清單首頁 15.65 / 28.96 ms，讀取一張名片的公開背景資料（50 個版本） 2.36 / 5.80 ms。共用主機的負載會影響結果。",
+			"With 5,000 synthetic contacts and 10,000 card records, median API times (SQLite / Postgres) were 23.88 / 60.16 ms for the overview, 15.65 / 28.96 ms for the first page of contacts and 2.36 / 5.80 ms for 50 versions of one card’s research history. Each test had one warm-up and five timed requests. Shared host load can affect results.",
 		),
 		pair(
-			"同一組資料中，安排 2,000 張草稿辨識耗時 75.09 / 671.74 ms，10,000 張耗時 364.09 / 1878.60 ms（中位數，SQLite / Postgres）。只計算排入佇列的時間，未執行背景工作，也未呼叫 AI 服務。",
-			"On that dataset, median times to queue 2,000 and 10,000 drafts for reading were 75.09 / 671.74 ms and 364.09 / 1878.60 ms, respectively (SQLite / Postgres). No background jobs ran and no AI provider was called.",
+			"同一組資料中，安排 2,000 張草稿辨識耗時 70.70 / 628.22 ms，10,000 張耗時 337.58 / 2995.59 ms（中位數，SQLite / Postgres）。只計算排入佇列的時間，未執行背景工作，也未呼叫 AI 服務。",
+			"On that dataset, median times to queue 2,000 and 10,000 drafts for reading were 70.70 / 628.22 ms and 337.58 / 2995.59 ms, respectively (SQLite / Postgres). No background jobs ran and no AI provider was called.",
 		),
 		pair(
-			"另啟動 5 個新行程，使用工作執行緒處理 3000×2250 JPEG。第一張的事件迴圈最大延遲中位數為 37.7 毫秒，接下來 10 張為 37.2 毫秒，這 10 張的總耗時中位數為 6.14 秒。",
-			"Across five fresh processes with OpenCV in a worker, median peak event-loop delay was 37.7 ms for the first 3000×2250 JPEG and 37.2 ms for the next ten. Those ten took a median of 6.14 s in total.",
+			"另啟動 5 個新行程，使用工作執行緒處理 3000×2250 JPEG。第一張的事件迴圈最大延遲中位數為 37.3 毫秒，接下來 10 張為 39.4 毫秒，這 10 張的總耗時中位數為 6.38 秒。",
+			"Across five fresh processes with OpenCV in a worker, median peak event-loop delay was 37.3 ms for the first 3000×2250 JPEG and 39.4 ms for the next ten. Those ten took a median of 6.38 s in total.",
 		),
 	],
 	install: pair("三步驟開始使用", "Quick start"),
