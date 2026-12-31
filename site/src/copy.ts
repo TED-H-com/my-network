@@ -381,8 +381,8 @@ export const privacy = [
 	[
 		pair("每月備份", "Monthly backups"),
 		pair(
-			"預設關閉。在「設定 → 儲存空間」選擇是否包含照片，並同意伺服器依安裝時區保留最近三個已驗證月份的備份。損壞的檔案另行保留，當月備份損壞時會重新備份。手動取代當月已驗證的備份前會先詢問。可下載或刪除備份。",
-			"Off by default. In Settings → Storage, choose whether to include photos and accept the retention rule. The server uses the installation time zone and keeps the latest three verified months. It sets damaged files aside and remakes a damaged current month’s copy. Back up now asks before replacing a verified copy. Download or delete backups here.",
+			"預設關閉。在「設定 → 儲存空間」選擇是否包含照片，並確認保留規則。伺服器依安裝時區保留最近三個通過檢查的月份，以及最新一份含照片且沒有缺漏的備份，合計最多四份。若有照片缺漏，畫面會顯示缺少的張數。損壞的檔案另行保留，當月備份損壞時會重新備份。手動取代當月已驗證的備份前會先詢問。可下載或刪除備份。",
+			"Off by default. In Settings → Storage, choose whether to include photos and accept the retention rule. The server uses the installation time zone and keeps the latest three verified months and the newest complete copy with photos, up to four backups in all. You can see how many photos are missing from an incomplete copy. It sets damaged files aside and remakes a damaged current month’s copy. Back up now asks before replacing a verified copy. Download or delete backups here.",
 		),
 	],
 	[
