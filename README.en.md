@@ -195,6 +195,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Enter a reading and nickname, choose a primary role and record current and former roles with dates.
   Each person can have 100 roles with up to 50 current and past titles each. Choose from 15 contact types
   and mark details as primary or retired. Each person and each role can hold 100 details independently.
+  In the editor, use **Move contact detail** to move an entry between personal details and roles, then save.
   Open email links, call a number or send an SMS to a mobile number. Opening an address sends it to Google Maps.
   Every phone number and every retired detail has a Copy button. Fax numbers and retired details cannot be
   dialed from the page. A number that is not valid for its country is called as printed, including a leading

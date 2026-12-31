@@ -34,6 +34,7 @@ import {
 } from "../../ui/index.ts";
 import { MoreFields } from "../../ui/MoreFields.tsx";
 import { ContactLabel, ContactType, ServiceSuggestion, TaxIdField } from "../ContactFields.tsx";
+import { MoveButton } from "./ContactMove.tsx";
 import { newContact, newTitle, replaceAt } from "./model.ts";
 import { Choice, Loading, useOnline, usePeopleSettings } from "./shared.tsx";
 
@@ -239,6 +240,7 @@ export function Contacts({
 								checked={row.status === "retired"}
 								onCheckedChange={(retired) => patch({ status: retired ? "retired" : "active" })}
 							/>
+							<MoveButton row={row} />
 						</div>
 					</div>
 				);
