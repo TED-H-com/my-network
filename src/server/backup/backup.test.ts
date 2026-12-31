@@ -34,7 +34,12 @@ import { savePerson } from "../domain/people.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
 import { cardJobHandlers, reconcileCards } from "../domain/pipeline.ts";
 import { searchKeysCurrent } from "../domain/search-keys.ts";
-import { readSetting, writeSetting } from "../domain/settings.ts";
+import {
+	readFollowupSignatures,
+	readSetting,
+	updateFollowupSignatures,
+	writeSetting,
+} from "../domain/settings.ts";
 import { claimJob } from "../jobs/queue.ts";
 import { createJobWorker } from "../jobs/worker.ts";
 import {
@@ -603,8 +608,29 @@ it("restores follow-up wording consent and ordered signatures from a native back
 	await writeSetting(source.ctx.db, at, "followupWording", { enabled: true });
 	await writeInstallationBackup(source.ctx, createWriteStream(path));
 	await restoreInstallationBackup(target.ctx, path);
-	expect(await readSetting(target.ctx.db, "followupSignatures")).toEqual(history);
+	expect(await readFollowupSignatures(target.ctx.db)).toEqual(history);
 	expect(await readSetting(target.ctx.db, "followupWording")).toEqual({ enabled: true });
+});
+
+it("preserves unreadable signatures after native restore until explicit clear", async () => {
+	const row = {
+		key: "followupSignatures",
+		value_json: ' { "signatures": ["old"], "version": 2 } ',
+		updated_at: at,
+	};
+	await source.ctx.db.insertInto("setting").values(row).execute();
+	await writeInstallationBackup(source.ctx, createWriteStream(path));
+	await restoreInstallationBackup(target.ctx, path);
+	const stored = () =>
+		target.ctx.db.selectFrom("setting").selectAll().where("key", "=", row.key).executeTakeFirst();
+	expect(await stored()).toEqual(row);
+	await expect(updateFollowupSignatures(target.ctx, "new")).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "signatures_unreadable" },
+	});
+	expect(await stored()).toEqual(row);
+	expect(await updateFollowupSignatures(target.ctx, null)).toEqual({ signatures: [] });
+	expect(await updateFollowupSignatures(target.ctx, "new")).toEqual({ signatures: ["new"] });
 });
 
 it("keeps local settings, adds absent keys and counts only inserted rows after filtering", async () => {

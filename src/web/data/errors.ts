@@ -87,6 +87,8 @@ export function errorText(
 		return t(`errors.research.${key}`);
 	}
 	switch (reason) {
+		case "signatures_unreadable":
+			return t("people.letter.unreadable");
 		case "qr_unavailable":
 			return t("people.noQr");
 		case "client_key_reused":

@@ -1,4 +1,6 @@
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import { openSqlite } from "../../src/server/db/connect.ts";
 import { cardSummarySchema } from "../../src/shared/api.ts";
 import { confirmResultSchema } from "../../src/shared/confirm.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
@@ -9,7 +11,7 @@ import { expect, type Installation, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
 const path = "/api/settings/followup-signatures";
-async function seed({ api }: Installation) {
+async function seed({ api }: Installation, occasion = "交流會") {
 	const self = await api.post("/api/people", {
 		data: {
 			baseUpdatedAt: null,
@@ -56,7 +58,7 @@ async function seed({ api }: Installation) {
 			faceIds: [],
 			relationship: relationship({
 				receivedDate: "2026-12-30",
-				occasion: "交流會",
+				occasion,
 				note: "private meeting",
 			}),
 		},
@@ -74,8 +76,13 @@ for (const language of ["zh-TW", "en"] as const) {
 		? "Choose a recipient first or copy the message."
 		: "請先選擇收件人，或改用複製。";
 	const copyMessage = en ? "Copy message" : "複製內容";
-	const subject = en ? "Great to meet you at 交流會" : "很高興在交流會認識您";
+	const mention = en ? "Mention where we met" : "提到認識的場合";
+	const subject = en ? "Staying in touch" : "保持聯絡";
 	const message = en
+		? "Dear Ari Example,\n\nI look forward to staying in touch.\n\nBest regards,"
+		: "林範例 您好：\n\n期待日後有機會進一步交流。\n\n敬祝\n商祺";
+	const meetingSubject = en ? "Great to meet you at 交流會" : "很高興在交流會認識您";
+	const meetingMessage = en
 		? "Dear Ari Example,\n\nIt was a pleasure to meet you at 交流會 on 30 December 2026.\nI look forward to staying in touch.\n\nBest regards,"
 		: "林範例 您好：\n\n很高興在 2026 年 12 月 30 日的交流會認識您。\n期待日後有機會進一步交流。\n\n敬祝\n商祺";
 	const first = en
@@ -150,26 +157,45 @@ for (const language of ["zh-TW", "en"] as const) {
 		await expect(sender).toBeFocused();
 		const lang = field(en ? "Letter language" : "信件語言");
 		await expect(lang).toHaveValue(language);
-		for (const control of [lang, title, body]) {
+		await expect(lang.locator("option")).toHaveText(["繁體中文", "English"]);
+		const occasion = field(mention);
+		await expect(occasion).toHaveValue("");
+		await expect(occasion.locator("option")).toHaveText([
+			en ? "Do not mention a meeting" : "不提見面",
+			"交流會 · 2026-12-30",
+		]);
+		for (const control of [lang, occasion, title, body]) {
 			await page.keyboard.press("Tab");
 			await expect(control).toBeFocused();
 		}
 		await page.keyboard.press("Control+a");
 		await page.keyboard.type("Edited locally");
-		for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+Tab");
+		for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+Tab");
 		await expect(sender).toBeFocused();
 		await page.keyboard.press("ArrowDown");
 		await expect(signature).toHaveValue(second);
 		await expect(body).toHaveValue("Edited locally");
 		await page.keyboard.press("Tab");
 		await page.keyboard.press(en ? "ArrowUp" : "ArrowDown");
-		await expect(title).not.toHaveValue(subject);
+		await expect(title).toHaveValue(en ? "保持聯絡" : "Staying in touch");
 		await expect(body).toHaveValue("Edited locally");
+		await page.keyboard.press("Tab");
+		await expect(occasion).toBeFocused();
+		await page.keyboard.press("ArrowDown");
+		await expect(title).toHaveValue(en ? "很高興在交流會認識您" : "Great to meet you at 交流會");
+		await expect(body).toHaveValue("Edited locally");
+		await expect(link).toHaveAttribute("href", /^mailto:home@example.org\?/);
+		await page.keyboard.press("Shift+Tab");
 		await page.keyboard.press(en ? "ArrowDown" : "ArrowUp");
-		for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+		await expect(signature).toHaveValue(second);
+		await expect(title).toHaveValue(meetingSubject);
+		for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
 		await expect(button(en ? "Reset Message" : "還原 內容")).toBeFocused();
 		await page.keyboard.press("Enter");
+		await expect(body).toHaveValue(meetingMessage);
+		await occasion.selectOption("");
 		await expect(body).toHaveValue(message);
+		await expect(title).toHaveValue(subject);
 		await to.selectOption("");
 		await expect(button(openMail)).toBeDisabled();
 		await expect(button(openMail)).toHaveAccessibleDescription(noRecipient);
@@ -267,6 +293,113 @@ for (const language of ["zh-TW", "en"] as const) {
 			page.getByText(en ? /Copy the selected text manually/ : /請複製已選取的文字/),
 		).toBeVisible();
 	});
+	test(`unreadable signatures survive hand-off until confirmed clear in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		const id = await seed(installation);
+		await visit(page, id);
+		const initialRead = page.waitForResponse((r) => r.url().endsWith(path));
+		const { button, dialog, signature, field } = await open(page);
+		expect(await (await initialRead).json()).toEqual({ signatures: [] });
+		const store = openSqlite(join(installation.dataDir, "my-network.db"));
+		try {
+			await store.db
+				.insertInto("setting")
+				.values({
+					key: "followupSignatures",
+					value_json: '{"signatures": [',
+					updated_at: new Date().toISOString(),
+				})
+				.execute();
+		} finally {
+			await store.close();
+		}
+		const notice = dialog
+			.getByRole("alert")
+			.filter({ hasText: en ? "saved signatures could not be read" : "無法讀取已儲存的署名" });
+		const clear = button(en ? "Clear saved signatures" : "清除署名紀錄");
+		const writes: string[] = [];
+		page.on("request", (req) => {
+			if (req.url().endsWith(path) && req.method() !== "GET") writes.push(req.method());
+		});
+		const rejected = page.waitForResponse(
+			(r) => r.url().endsWith(path) && r.request().method() === "POST",
+		);
+		await button(copyMessage).click();
+		expect((await rejected).status()).toBe(409);
+		await expect(notice).toBeVisible();
+		await page.reload();
+		await open(page);
+		await expect(notice).toBeVisible();
+		await expect(notice).toContainText(en ? "cannot save new ones" : "暫時無法儲存新署名");
+		await expect(clear).toBeVisible();
+		await expect(field(en ? "Earlier signatures" : "之前的署名")).toHaveCount(0);
+		await expectNoHorizontalOverflow(page);
+		await signature.fill("Keep this draft");
+		await button(copyMessage).click();
+		await clear.click();
+		await page.keyboard.press("Escape");
+		await expect(clear).toBeFocused();
+		expect(await (await installation.api.get(path)).json()).toEqual({ unreadable: true });
+		expect(writes).toEqual(["POST"]);
+		await clear.click();
+		await page.getByRole("button", { name: en ? "Confirm" : "確認", exact: true }).click();
+		await expect(notice).toHaveCount(0);
+		await expect(clear).toHaveCount(0);
+		await expect(signature).toHaveValue("Keep this draft");
+		expect(await (await installation.api.get(path)).json()).toEqual({ signatures: [] });
+		expect(writes).toEqual(["POST", "DELETE"]);
+	});
+
+	test(`only the visible draft goes to AI with the meeting off and on in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		const id = await seed(installation);
+		const { api, mock } = installation;
+		expect(
+			(
+				await api.put("/api/settings/followup-wording", {
+					data: { enabled: true, base: { enabled: false } },
+				})
+			).ok(),
+		).toBe(true);
+		await visit(page, id);
+		const { button, field, signature, title, body } = await open(page);
+		await signature.fill("Private signature");
+		for (const index of [0, 1]) {
+			await field(mention).selectOption({ index });
+			const draft = {
+				subject: await title.inputValue(),
+				message: await body.inputValue(),
+				language,
+			};
+			expect(draft.subject).toBe(index ? meetingSubject : subject);
+			expect(draft.message).toBe(index ? meetingMessage : message);
+			const hold = `inspect-${index}`;
+			mock.control.enqueue({ hold, value: { subject: "Suggestion", message: "Hello" } });
+			const sent = page.waitForRequest((req) => req.url().endsWith("/api/followup/wording"));
+			await button(en ? "Suggest wording with AI" : "用 AI 建議用字").click();
+			await page.getByRole("button", { name: en ? "Confirm" : "確認", exact: true }).click();
+			expect((await sent).postDataJSON()).toEqual(draft);
+			// The emulator drops the body on release.
+			await expect.poll(() => mock.control.requests[index]?.hold).toBe(hold);
+			const wire = JSON.stringify(mock.control.requests[index]?.body);
+			mock.control.release(hold);
+			await button(en ? "Discard" : "捨棄").click();
+			expect(wire).not.toMatch(/Private signature|private meeting|team@example.org/);
+			expect(wire.includes("交流會")).toBe(index === 1);
+		}
+		expect(mock.control.requests).toHaveLength(2);
+	});
+	test(`a receipt date alone offers no meeting in ${language}`, async ({ page, installation }) => {
+		await visit(page, await seed(installation, ""));
+		const { field, title, body } = await open(page);
+		await expect(field(mention)).toHaveCount(0);
+		await expect(title).toHaveValue(subject);
+		await expect(body).toHaveValue(message);
+	});
 	test(`no address or owner role, archived menu in ${language}`, async ({
 		page,
 		installation: { api, mock },
@@ -280,7 +413,10 @@ for (const language of ["zh-TW", "en"] as const) {
 		page.on("request", (req) => {
 			if (req.method() !== "GET") writes.push(req.url());
 		});
-		const { button, signature, dialog, to } = await open(page);
+		const { button, signature, dialog, to, body, title, field } = await open(page);
+		await expect(field(mention)).toHaveCount(0);
+		await expect(title).toHaveValue(subject);
+		await expect(body).toHaveValue(en ? message : message.replace("林範例", "Ari Example"));
 		await expect(to).toHaveValue("");
 		await expect(signature).toHaveValue("");
 		await expect(dialog.getByRole("link", { name: en ? "My cards" : "我的名片" })).toHaveAttribute(

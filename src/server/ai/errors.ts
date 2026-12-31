@@ -10,9 +10,6 @@ import { AI_PROVIDERS, type AiProvider } from "../../shared/vocab.ts";
  * what callers see: any of those can carry the API key or the card being read.
  */
 
-export type UpstreamFailureReason =
-	"auth" | "server" | "malformed" | "refused" | "truncated" | "incomplete";
-
 /** Who is being called, and what must never leak into an error about it. */
 export interface FailureScope {
 	provider: AiProvider | "google" | "line";

@@ -37,6 +37,7 @@ import { confirmedFaceCounts, listUnmatchedFaces } from "../../domain/face-statu
 import { checkLine, deleteLineSettings, lineStatus, saveLineSettings } from "../../domain/line.ts";
 import {
 	getAiSettingsView,
+	readFollowupSignatures,
 	readSetting,
 	resolveLlmSettings,
 	saveAiSettings,
@@ -123,7 +124,7 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 	});
 
 	const signatures = "/api/settings/followup-signatures";
-	app.get(signatures, async (c) => c.json(await readSetting(ctx.db, "followupSignatures")));
+	app.get(signatures, async (c) => c.json(await readFollowupSignatures(ctx.db)));
 	app.post(signatures, ownerOnly, async (c) => {
 		const input = signatureInputSchema.safeParse(jsonTextSchema.parse(await c.req.text()));
 		if (!input.success) throw badRequest("Enter a signature of 1 to 1,000 UTF-16 code units.");

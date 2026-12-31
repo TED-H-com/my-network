@@ -653,9 +653,9 @@ and copy its values for any fields you did not edit.
 | POST | `/api/settings/release-check` | owner | Check for a newer release on GitHub. No body. |
 | GET | `/api/settings/storage` | read | Check database and file locations, usage, free space and the upload limit. |
 | PUT | `/api/settings/followup-wording` | owner | Save the independent AI wording switch and return `{enabled}`. |
-| GET | `/api/settings/followup-signatures` | read | Return `{ signatures: string[] }` with up to five distinct signatures, newest first. Native backups include this list. |
-| POST | `/api/settings/followup-signatures` | owner | Send `{ "text": "…" }`. Trims whitespace, moves a repeat to the front, drops the oldest beyond five and returns the updated list. Empty text or more than 1,000 UTF-16 code units after trimming returns 400 `bad_request`. |
-| DELETE | `/api/settings/followup-signatures` | owner | Clear all saved signatures and return `{ "signatures": [] }`. |
+| GET | `/api/settings/followup-signatures` | read | Return `{ signatures: string[] }` with up to five distinct signatures, newest first. Native backups include this list. A missing row returns `{ "signatures": [] }`. An unreadable row returns 200 `{ "unreadable": true }` without the stored content. |
+| POST | `/api/settings/followup-signatures` | owner | Send `{ "text": "…" }`. Trims whitespace, moves a repeat to the front, drops the oldest beyond five and returns the updated list. Empty text or more than 1,000 UTF-16 code units after trimming returns 400 `bad_request`. Unreadable history returns 409 `conflict` with `details.reason` set to `signatures_unreadable`. The stored row stays unchanged. |
+| DELETE | `/api/settings/followup-signatures` | owner | Clear all saved signatures and return `{ "signatures": [] }`. This also clears unreadable history. |
 | PUT | `/api/settings/preferences` | owner | Set the export and calendar language, default phone region and local number display. |
 | GET | `/api/settings/ai/usage` | read | Get monthly usage by purpose and model, limits and recent totals. |
 | GET | `/api/settings/research` | owner | Get separate consent for public background research. |

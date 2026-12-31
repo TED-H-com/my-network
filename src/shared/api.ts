@@ -1205,15 +1205,24 @@ export type ReleaseCheck = z.infer<typeof releaseCheckSchema>;
 
 export const SIGNATURE_LIMIT = 1000;
 export const SIGNATURE_COUNT = 5;
+// Stored history must already be in the writer's format. Never repair a future or
+// damaged row by stripping fields, trimming entries or supplying a missing list.
 const signatureText = z
 	.string()
-	.trim()
 	.min(1)
-	.refine((text) => text.length <= SIGNATURE_LIMIT);
-export const signatureInputSchema = z.strictObject({ text: signatureText });
-export const followupSignaturesSchema = z.object({
-	signatures: z.array(signatureText).max(SIGNATURE_COUNT).default([]),
+	.refine((text) => text.length <= SIGNATURE_LIMIT)
+	.refine((text) => text === text.trim());
+export const signatureInputSchema = z.strictObject({ text: z.string().trim().pipe(signatureText) });
+export const followupSignaturesSchema = z.strictObject({
+	signatures: z
+		.array(signatureText)
+		.max(SIGNATURE_COUNT)
+		.refine((list) => new Set(list).size === list.length),
 });
+export const signatureHistorySchema = z.union([
+	followupSignaturesSchema,
+	z.strictObject({ unreadable: z.literal(true) }),
+]);
 
 export const followupWordingSchema = z.strictObject({ enabled: z.boolean() });
 export const followupWordingPutSchema = followupWordingSchema.extend({
