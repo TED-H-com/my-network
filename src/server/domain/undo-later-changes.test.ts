@@ -12,7 +12,7 @@ import type { AppContext } from "../context.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard, detachCard } from "./confirm.ts";
 import { setAvatar } from "./faces.ts";
-import { deleteCard } from "./lifecycle.ts";
+import { deleteCard, deletePerson } from "./lifecycle.ts";
 import { mergeIdentities, mergePeople, undoMergeIdentities, undoMergePeople } from "./merge.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { snapshotPersonEdit } from "./people-read.ts";
@@ -507,6 +507,141 @@ it("preserves both sets of title references when the destination already has an 
 	expect(new Set(payload.notOnCard)).toEqual(new Set([ref("Manager"), ref("Director")]));
 });
 
+it.each([
+	{ destination: "personal", extension: "" },
+	{ destination: "personal", extension: "456" },
+	{ destination: "keeper role", extension: "789" },
+])(
+	"returns a refiled work phone from $destination (extension '$extension')",
+	async ({ destination, extension }) => {
+		const a = await add("A", role("Beacon"));
+		const b = await add("B", {
+			...role("Atlas"),
+			contacts: [contact("email", "office@example.org"), contact("phone", "2125550100")],
+		});
+		const original = await edit(b);
+		const storedPhone = () =>
+			ctx.db
+				.selectFrom("contact_point")
+				.select(["id", "person_id", "identity_id", "sort_order", "normalized"])
+				.where("person_id", "=", b)
+				.where("kind", "=", "phone")
+				.executeTakeFirstOrThrow();
+		const before = await storedPhone();
+		const { mergeId } = await mergePeople(ctx, a, b, actor);
+		const doc = await edit(a);
+		const [beacon, atlas] = doc.identities;
+		const phone = atlas?.contacts.pop();
+		expect.assert(beacon && phone?.id);
+		phone.extension = extension;
+		const personal = destination === "personal";
+		if (!personal) phone.value = "2125550199";
+		(personal ? doc.contacts : beacon.contacts).push(phone);
+		doc.note = "Keep this note";
+		await save(a, doc);
+		const result = await undoMergePeople(ctx, b, actor, mergeId);
+		expect(await edit(b)).toEqual(original);
+		expect(await storedPhone()).toEqual(before);
+		const kept = await edit(a);
+		const copies = [...kept.contacts, ...kept.identities.flatMap((r) => r.contacts)];
+		expect(kept.note).toBe(doc.note);
+		expect(copies).toHaveLength(extension ? 1 : 0);
+		expect(result.keptLaterAdditions).toBe(extension ? true : undefined);
+		if (extension) {
+			const copy = copies[0];
+			expect.assert(copy?.id);
+			expect(copy.id).not.toBe(phone.id);
+			expect(personal ? kept.contacts : kept.identities[0]?.contacts).toEqual([
+				{ ...phone, id: copy.id },
+			]);
+			expect((await history(a)).keptAdditions).toMatchObject([
+				{ toIdentityId: personal ? null : beacon.id, contactIds: [copy.id] },
+			]);
+			copy.label = "New desk";
+		}
+		await save(a, kept);
+		await save(b, original);
+		await deletePerson(ctx, b, { deleteCards: true }, actor);
+		expect(await edit(a)).toEqual(kept);
+		const logs = await ctx.db
+			.selectFrom("change_log")
+			.select(["before_json", "after_json"])
+			.execute();
+		expect(JSON.stringify(logs)).not.toContain(phone.id);
+		expect(JSON.stringify(logs)).not.toContain("office@example.org");
+		expect(await ctx.db.selectFrom("contact_point").select("id").execute()).toEqual(
+			copies.map(({ id }) => ({ id })),
+		);
+		await expect(undoMergePeople(ctx, b, actor, mergeId)).rejects.toMatchObject({
+			code: "not_found",
+		});
+	},
+);
+
+it("leaves deleted and reassigned details out of the returning role", async () => {
+	const a = await add("A");
+	const b = await add("B", {
+		...role("Atlas"),
+		contacts: [contact("phone", "2125550100"), contact("email", "office@example.org")],
+	});
+	const { mergeId } = await mergePeople(ctx, a, b, actor);
+	const doc = await edit(a);
+	const phone = doc.identities[0]?.contacts.splice(0)[0];
+	expect.assert(phone?.id);
+	await save(a, doc);
+	const c = (
+		await save(null, person({ latin: "C" }, { contacts: [{ ...phone, extension: "123" }] }))
+	).id;
+	const other = await edit(c);
+	expect(other.contacts[0]?.id).toBe(phone.id);
+	await undoMergePeople(ctx, b, actor, mergeId);
+	expect(await edit(c)).toEqual(other);
+	expect((await firstRole(b)).contacts).toEqual([]);
+	expect((await edit(a)).contacts).toEqual([]);
+});
+
+it("keeps a phone moved between returning roles separate from the keeper's correction", async () => {
+	const a = await add("A");
+	const b = await add("B", role("Atlas"), {
+		...role("Bridge"),
+		contacts: [contact("phone", "2125550100")],
+	});
+	const { mergeId } = await mergePeople(ctx, a, b, actor);
+	const doc = await edit(a);
+	const [atlas, bridge] = doc.identities;
+	const phone = bridge?.contacts.pop();
+	expect.assert(atlas && phone?.id);
+	atlas.contacts.push({ ...phone, extension: "456" });
+	await save(a, doc);
+	await undoMergePeople(ctx, b, actor, mergeId);
+	const returned = await edit(b);
+	expect(returned.identities).toEqual([{ ...atlas, contacts: [phone] }, bridge]);
+	const copy = await firstRole(a);
+	expect(copy.organizationId).toBe(atlas.organizationId);
+	expect(copy.contacts).toMatchObject([{ value: phone.value, extension: "456" }]);
+	expect(copy.contacts[0]?.id).not.toBe(phone.id);
+	await deletePerson(ctx, a, { deleteCards: true }, actor);
+	expect(await edit(b)).toEqual(returned);
+});
+
+it("keeps a refiled work phone in place when its original role was removed", async () => {
+	const a = await add("A");
+	const b = await add("B", role("Bridge"), {
+		...role("Atlas"),
+		contacts: [contact("phone", "2125550100")],
+	});
+	const { mergeId } = await mergePeople(ctx, a, b, actor);
+	const doc = await edit(a);
+	const phone = doc.identities.pop()?.contacts[0];
+	expect.assert(phone?.id);
+	phone.extension = "456";
+	doc.contacts.push(phone);
+	await save(a, doc);
+	await undoMergePeople(ctx, b, actor, mergeId);
+	expect((await edit(a)).contacts).toEqual([phone]);
+	expect((await edit(b)).identities).toEqual(doc.identities);
+});
+
 it("returns refiled original rows", async () => {
 	const a = await add(
 		"A",
@@ -522,6 +657,7 @@ it("returns refiled original rows", async () => {
 	s.titles.push(...r.titles.splice(0));
 	await save(b, doc);
 	await undoMergePeople(ctx, a, actor, mergeId);
+	expect((await edit(a)).identities).toEqual([r, s]);
 	const details = (p: PersonEdit) =>
 		p.identities
 			.flatMap((i) => [...i.titles.map((t) => t.title.latin), ...i.contacts.map((c) => c.value)])
