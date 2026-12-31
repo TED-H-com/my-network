@@ -14,6 +14,7 @@ import { queryKeys } from "../../data/keys.ts";
 import { useCurrentScreen } from "../../data/saveCompletion.tsx";
 import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, TextField, useConfirm } from "../../ui/index.ts";
+import { LimitButton, TextLimitScope } from "../../ui/textLimits.tsx";
 import { CopyField } from "./Access.tsx";
 import { Failure, Loaded, useAction, useOnline } from "./common.tsx";
 import { Selection } from "./GoogleSelection.tsx";
@@ -41,7 +42,7 @@ function Connect({ state }: { state: GoogleStatus }) {
 		window.location.assign(url);
 	}, "none");
 	return (
-		<>
+		<TextLimitScope>
 			{state.reconnect && <p role="alert">{t("admin.googleReconnect")}</p>}
 			{authorization && (
 				<p role="alert">
@@ -59,6 +60,8 @@ function Connect({ state }: { state: GoogleStatus }) {
 				label={t("admin.googleId")}
 				autoComplete="off"
 				disabled={connect.isPending}
+				maxLength={googleClientSchema.shape.clientId.maxLength ?? undefined}
+				trimForLimit
 				value={clientId}
 				onValueChange={setId}
 			/>
@@ -67,11 +70,13 @@ function Connect({ state }: { state: GoogleStatus }) {
 				autoComplete="new-password"
 				label={t("admin.googleSecret")}
 				disabled={connect.isPending}
+				maxLength={googleClientSchema.shape.clientSecret.maxLength ?? undefined}
+				trimForLimit
 				value={clientSecret}
 				onValueChange={setSecret}
 			/>
 			<Failure error={connect.error} messages={googleConnectMessages} />
-			<Button
+			<LimitButton
 				disabled={
 					!online || !state.redirectUri || !googleClientSchema.nullable().safeParse(input).success
 				}
@@ -79,8 +84,8 @@ function Connect({ state }: { state: GoogleStatus }) {
 				onClick={() => connect.mutate()}
 			>
 				{t("admin.googleConnect")}
-			</Button>
-		</>
+			</LimitButton>
+		</TextLimitScope>
 	);
 }
 

@@ -2,7 +2,13 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { memo, useRef, useState } from "react";
 import { type Bilingual, isEmptyBilingual } from "../../../shared/bilingual.ts";
-import type { ContactEdit, IdentityEdit, PersonEdit } from "../../../shared/edit.ts";
+import {
+	type ContactEdit,
+	contactEditSchema,
+	type IdentityEdit,
+	type PersonEdit,
+	personEditSchema,
+} from "../../../shared/edit.ts";
 import { isTaxId, taxIdContact } from "../../../shared/tax-id.ts";
 import { ORG_KINDS, PHONE_KINDS } from "../../../shared/vocab.ts";
 import { queryKeys } from "../../data/keys.ts";
@@ -35,13 +41,13 @@ export function Pair({
 	label,
 	value,
 	change,
-	max = 500,
+	multiline = false,
 	required = false,
 }: {
 	label: string;
 	value: Bilingual;
 	change: (value: Bilingual) => void;
-	max?: number;
+	multiline?: boolean;
 	required?: boolean;
 }) {
 	const t = useT();
@@ -49,15 +55,15 @@ export function Pair({
 		<BilingualField
 			label={label}
 			value={value}
-			multiline={max === 2000}
+			multiline={multiline}
+			maxLength={
+				(multiline ? contactEditSchema.shape.value : personEditSchema.shape.name.shape.local)
+					.maxLength ?? undefined
+			}
 			localPlaceholder=""
 			latinPlaceholder=""
 			onChange={change}
-			error={
-				value.local.length > max || value.latin.length > max
-					? t("people.tooLong", { n: max })
-					: required && isEmptyBilingual(value) && t("common.required")
-			}
+			error={required && isEmptyBilingual(value) && t("common.required")}
 		/>
 	);
 }
@@ -178,7 +184,7 @@ export function Contacts({
 							(row.kind === "address" ? (
 								<Pair
 									label={t("people.contact.address")}
-									max={2000}
+									multiline
 									value={{ local: row.value, latin: row.valueLatin }}
 									change={(v) => patch({ value: v.local, valueLatin: v.latin })}
 									required

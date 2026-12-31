@@ -49,3 +49,19 @@ for (const language of ["zh-TW", "en"] as const) {
 		});
 	}
 }
+
+it("measures trimmed credentials only when requested and preserves the full value", () => {
+	for (const trimForLimit of [true, false]) {
+		const html = renderToStaticMarkup(
+			createElement(TextField, {
+				type: "password",
+				defaultValue: " 字🪪 ",
+				maxLength: 3,
+				trimForLimit,
+			}),
+		);
+		expect(html).toContain('value=" 字🪪 "');
+		expect(html.includes('aria-invalid="true"')).toBe(!trimForLimit);
+		expect(html.toLowerCase()).not.toContain("trimforlimit");
+	}
+});

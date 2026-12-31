@@ -1,7 +1,9 @@
-import { type ChangeEvent, type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { type Bilingual, normalizeBilingualPlacement } from "../../shared/bilingual.ts";
 import { useT } from "../i18n/index.tsx";
-import { cx, fieldBorder } from "./helpers.tsx";
+import { cx } from "./helpers.tsx";
+import { TextArea } from "./TextArea.tsx";
+import { TextField } from "./TextField.tsx";
 
 export interface BilingualFieldProps {
 	readonly collapseLatin?: boolean;
@@ -13,6 +15,7 @@ export interface BilingualFieldProps {
 	readonly error?: ReactNode | undefined;
 	readonly required?: boolean | undefined;
 	readonly disabled?: boolean | undefined;
+	readonly maxLength?: number | undefined;
 	readonly multiline?: boolean | undefined;
 	readonly rows?: number | undefined;
 	readonly normalizeOnBlur?: boolean | undefined;
@@ -29,6 +32,7 @@ function useBilingualField({
 	hint,
 	error,
 	disabled = false,
+	maxLength,
 	multiline = false,
 	rows = 2,
 	normalizeOnBlur = false,
@@ -43,14 +47,6 @@ function useBilingualField({
 	const hasError = error !== undefined && error !== null && error !== false && error !== "";
 	const hasHint = hint !== undefined && hint !== null && hint !== false && hint !== "";
 	const describedBy = cx(hasError && errorId, hasHint && hintId) || undefined;
-
-	const inputClasses = cx(
-		"min-h-11 w-full rounded-[var(--radius-control)] border bg-surface px-3.5 py-2.5",
-		"text-base text-ink-primary placeholder:text-ink-tertiary",
-		"transition-colors focus:border-brand-500",
-		"disabled:bg-surface-subtle disabled:text-ink-tertiary disabled:cursor-not-allowed",
-		hasError ? "border-danger-600" : fieldBorder,
-	);
 
 	const handleBlur = () => {
 		if (!normalizeOnBlur) return;
@@ -72,7 +68,7 @@ function useBilingualField({
 		disabled,
 		multiline,
 		rows,
-		inputClasses,
+		maxLength,
 		handleBlur,
 		value,
 		onChange,
@@ -91,39 +87,23 @@ function ScriptInput({
 	placeholder: string | undefined;
 }) {
 	const t = useT();
-	const { baseId, value, onChange, disabled, hasError, handleBlur, multiline, rows, inputClasses } =
+	const { baseId, value, onChange, disabled, hasError, handleBlur, multiline, rows, maxLength } =
 		field;
-	const id = `${baseId}-${script}`;
-	const latin = script === "latin";
 	const control = {
-		id,
+		id: `${baseId}-${script}`,
+		label: t(`bilingual.${script}Label`),
 		value: value[script],
+		maxLength,
 		disabled,
-		"aria-invalid": hasError || undefined,
+		...(hasError && { "aria-invalid": true }),
 		"aria-describedby": field.describedBy,
 		placeholder: placeholder ?? t(`bilingual.${script}Placeholder`),
-		onChange(event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) {
-			const text = event.target.value;
-			onChange(latin ? { local: value.local, latin: text } : { local: text, latin: value.latin });
-		},
+		onValueChange: (text: string) => onChange({ ...value, [script]: text }),
 		onBlur: handleBlur,
+		containerClassName: "min-w-0",
+		className: "aria-invalid:border-danger-600",
 	};
-	return (
-		<div className={latin ? "flex min-w-0 flex-col gap-1" : "flex flex-col gap-1"}>
-			<label htmlFor={id} className="text-[0.8125rem] font-medium text-ink-secondary">
-				{t(`bilingual.${script}Label`)}
-			</label>
-			{multiline ? (
-				<textarea
-					{...control}
-					rows={rows}
-					className={cx(inputClasses, "min-h-[76px] leading-relaxed resize-y")}
-				/>
-			) : (
-				<input {...control} type="text" className={inputClasses} />
-			)}
-		</div>
-	);
+	return multiline ? <TextArea {...control} rows={rows} /> : <TextField {...control} type="text" />;
 }
 
 export function BilingualField(props: BilingualFieldProps) {

@@ -6,15 +6,20 @@ import { addPerson, draftCard } from "./support/a11y-seed.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
-async function paste(field: Locator, limit: number, en: boolean) {
+async function pasteText(field: Locator, text: string) {
 	const page = field.page();
-	const text = `${"a".repeat(limit - 1)}🪪`;
 	await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
 	await field.focus();
 	await field.press("Control+a");
 	await page.evaluate((value) => navigator.clipboard.writeText(value), text);
 	await field.press("Control+v");
 	expect(await field.inputValue()).toBe(text);
+}
+
+async function paste(field: Locator, limit: number, en: boolean) {
+	const page = field.page();
+	const text = `${"a".repeat(limit - 1)}🪪`;
+	await pasteText(field, text);
 	await expect(field).toHaveAttribute("aria-invalid", "true");
 	await expect(field).toHaveAccessibleDescription(
 		new RegExp(en ? `${limit + 1} characters.*${limit}` : `${limit + 1} 個字元.*${limit}`),
@@ -313,4 +318,120 @@ test("switching contact type keeps an overlong draft extension editable", async 
 	expect(await extension.evaluate((e) => e === document.activeElement)).toBe(true);
 	await extension.fill("");
 	await expect(extension).toHaveCount(0);
+});
+
+test("Save focuses a 501-character local name", async ({ page, installation: { api } }) => {
+	const { id } = await addPerson(api, person({ local: "測試甲" }));
+	await page.goto(`/people/${id}/edit`);
+	const local = page.getByRole("textbox", { name: "中文／原文", exact: true }).first();
+	await pasteText(local, "字".repeat(501));
+	const save = page.getByRole("button", { name: "儲存", exact: true });
+	await local.blur();
+	await save.evaluate((button) => {
+		if (button instanceof HTMLButtonElement) button.click();
+	});
+	expect({
+		disabled: await save.isDisabled(),
+		invalid: await local.getAttribute("aria-invalid"),
+		focused: await local.evaluate((element) => element === document.activeElement),
+	}).toEqual({ disabled: false, invalid: "true", focused: true });
+});
+
+for (const language of ["zh-TW", "en"] as const) {
+	const en = language === "en";
+	for (const screen of ["person", "draft", "organization"] as const) {
+		test(`${screen} saves in script order in ${language}`, async ({ page, installation }) => {
+			await setUiLanguage(page, language);
+			const { api } = installation;
+			let path: string;
+			if (screen === "person") {
+				const { id } = await addPerson(
+					api,
+					person(
+						{ latin: "Test Quill" },
+						{
+							contacts: [contact("address", "測試路")],
+						},
+					),
+				);
+				path = `/people/${id}`;
+				await page.goto(`${path}/edit`);
+			} else if (screen === "draft") {
+				path = `/cards/${await draftCard(installation)}`;
+				await page.goto(path);
+				await page.getByRole("button", { name: en ? "Add role" : "新增身分", exact: true }).click();
+			} else {
+				path = "/organizations";
+				await page.goto(path);
+				await page.getByRole("button", { name: en ? "New organization" : "新增組織" }).click();
+			}
+			async function stored() {
+				const response = await api.get(`/api${path}`);
+				expect(response.ok()).toBe(true);
+				return response.json();
+			}
+			const before = await stored();
+			const local = page.getByRole("textbox", {
+				name: en ? "Local script" : "中文／原文",
+				exact: true,
+			});
+			const latin = page
+				.getByRole("textbox", {
+					name: en ? "Latin script (English)" : "英文／拉丁字母",
+					exact: true,
+				})
+				.first();
+			// The organization form has only one pair. Its next field is a plain website.
+			const organization = screen === "organization";
+			const later = organization
+				? page.getByLabel(en ? "Website" : "網站", { exact: true })
+				: local.nth(1);
+			const save = page.getByRole("button", {
+				name: screen === "draft" ? (en ? "Save draft" : "儲存草稿") : en ? "Save" : "儲存",
+				exact: true,
+			});
+			const writes: string[] = [];
+			page.on("request", (r) => {
+				if (r.url().includes(`/api${path}`) && r.method() !== "GET") writes.push(r.method());
+			});
+			// Register the later error first, so insertion order would be wrong.
+			const limit = screen === "person" ? 2000 : 500;
+			await paste(later, limit, en);
+			await paste(latin, 500, en);
+			await expect(local.first()).not.toHaveAttribute("aria-invalid", "true");
+			if (organization) {
+				await paste(local.first(), 500, en);
+				await save.click();
+				await expect(local.first()).toBeFocused();
+				await local.first().fill("測試組織");
+			}
+			await save.click();
+			expect(await latin.evaluate((el) => el === document.activeElement)).toBe(true);
+			await latin.fill("a".repeat(500));
+			await save.click();
+			expect(await later.evaluate((el) => el === document.activeElement)).toBe(true);
+			expect(await later.inputValue()).toBe(`${"a".repeat(limit - 1)}🪪`);
+			expect(await stored()).toEqual(before);
+			expect(writes).toEqual([]);
+		});
+	}
+}
+
+test("a bilingual IME candidate only blocks Save once committed", async ({
+	page,
+	installation: { api },
+}) => {
+	const { id } = await addPerson(api, person({ local: "測試乙" }));
+	await page.goto(`/people/${id}/edit`);
+	const local = page.getByRole("textbox", { name: "中文／原文", exact: true }).first();
+	const cdp = await page.context().newCDPSession(page);
+	await local.fill("字".repeat(499));
+	await local.press("End");
+	await cdp.send("Input.imeSetComposition", { text: "注音", selectionStart: 2, selectionEnd: 2 });
+	expect(await local.inputValue()).toBe(`${"字".repeat(499)}注音`);
+	expect(await local.getAttribute("aria-invalid")).toBeNull();
+	await cdp.send("Input.insertText", { text: "注音" });
+	await expect(local).toHaveAccessibleDescription(/501 個字元.*500/);
+	await page.getByRole("button", { name: "儲存", exact: true }).click();
+	await expect(local).toBeFocused();
 });

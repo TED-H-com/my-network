@@ -3,6 +3,25 @@ import type { UiLanguage } from "../../shared/vocab.ts";
 import { BrandMark } from "../app/BrandMark.tsx";
 import { languageOptions, useLanguage, useT } from "../i18n/index.tsx";
 import { Card, SegmentedControl } from "../ui/index.ts";
+import { TextLimitScope, useOverLimitField } from "../ui/textLimits.tsx";
+
+/** Direct form submissions skip the button click, and noValidate skips native validity checks. */
+export function SignInForm({ children, onSubmit }: { children: ReactNode; onSubmit: () => void }) {
+	const overLimit = useOverLimitField();
+	return (
+		<form
+			className="flex flex-col gap-4"
+			noValidate
+			onSubmit={(event) => {
+				event.preventDefault();
+				if (overLimit) overLimit.focus();
+				else onSubmit();
+			}}
+		>
+			{children}
+		</form>
+	);
+}
 
 /** The frame of the sign-in and setup screens: the mark, the name, a language switch, one card. */
 export function SignInLayout({
@@ -40,7 +59,7 @@ export function SignInLayout({
 					<h1 tabIndex={-1} className="text-xl font-semibold text-ink-primary">
 						{title}
 					</h1>
-					{children}
+					<TextLimitScope>{children}</TextLimitScope>
 				</Card>
 				<p className="text-center text-xs text-ink-tertiary">{t("auth.tagline")}</p>
 			</div>

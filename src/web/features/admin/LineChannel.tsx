@@ -2,6 +2,7 @@ import { type LineView, linePutSchema, lineViewSchema } from "../../../shared/li
 import { lineApi } from "../../data/line.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button, Switch, TextField, useConfirm } from "../../ui/index.ts";
+import { TextLimitScope } from "../../ui/textLimits.tsx";
 import { Failure } from "./common.tsx";
 import { DropList, headingStyle, useLineAction, useLineHeading } from "./lineActions.tsx";
 import { lineDraft, lineDrops, lineEdit, lineInput } from "./lineForm.ts";
@@ -76,6 +77,12 @@ export function LineChannel({
 		return (
 			<TextField
 				label={t(`line.${key}`)}
+				maxLength={
+					(key === "channelId"
+						? linePutSchema.shape.channelId
+						: linePutSchema.shape.liff.shape[key]
+					).maxLength ?? undefined
+				}
 				value={value[key]}
 				hint={hint(key)}
 				autoComplete="off"
@@ -86,7 +93,7 @@ export function LineChannel({
 		);
 	}
 	return (
-		<>
+		<TextLimitScope>
 			<h3 ref={heading} tabIndex={-1} className={headingStyle}>
 				{t("line.channel")}
 			</h3>
@@ -98,9 +105,10 @@ export function LineChannel({
 					type="password"
 					autoComplete="new-password"
 					label={t("line.secret")}
+					maxLength={linePutSchema.shape.channelSecret.unwrap().maxLength ?? undefined}
+					trimForLimit
 					value={value.secret}
 					hint={view.hasSecret && t("line.stored")}
-					error={invalid("channelSecret") && t("line.tooLong")}
 					onValueChange={(secret) => change({ secret })}
 				/>
 			</div>
@@ -146,6 +154,6 @@ export function LineChannel({
 					</div>
 				</fieldset>
 			)}
-		</>
+		</TextLimitScope>
 	);
 }
