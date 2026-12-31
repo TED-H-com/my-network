@@ -37,7 +37,7 @@ async function reflow(page: Page, dialog: Locator) {
 }
 for (const language of ["en", "zh-TW"] as const) {
 	const en = language === "en";
-	const toggle = en ? "Suggest follow-up wording with AI" : "用 AI 建議追蹤信用字";
+	const toggle = en ? "Suggest follow-up wording with AI" : "用 AI 建議追蹤信的用字";
 	const label = en ? "Suggest wording with AI" : "用 AI 建議用字";
 	const title = en ? "Write a follow-up email" : "寫跟進信";
 	const use = en ? "Use this wording" : "使用這個用字";
@@ -106,7 +106,7 @@ for (const language of ["en", "zh-TW"] as const) {
 		const { dialog, ask, confirm, subject } = await open(page, id);
 		await edit(subject, "Paper sample");
 		for (const [details, text] of [
-			[{ reason: "wording_off" }, en ? "AI wording suggestions are off" : "追蹤信用字建議已關閉"],
+			[{ reason: "wording_off" }, en ? "AI wording suggestions are off" : "追蹤信的用字建議已關閉"],
 			[{ feature: "followup_wording" }, en ? "Set up an AI provider" : "請先設定 AI 服務"],
 		] as const) {
 			await page.route(
@@ -245,7 +245,7 @@ for (const language of ["en", "zh-TW"] as const) {
 		await page.keyboard.press("Escape");
 		await settings(page, false);
 		await expect(
-			page.getByText(en ? "Follow-up wording" : "追蹤信用字建議", { exact: true }),
+			page.getByText(en ? "Follow-up wording" : "追蹤信的用字建議", { exact: true }),
 		).toBeVisible();
 		await expect((await open(page, id)).ask).toHaveCount(0);
 		expect(mock.control.requests).toHaveLength(3);

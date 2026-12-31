@@ -50,7 +50,7 @@
 - 413 可能附上 `details.maxBytes`。公開的 POST 上限為 16 KiB，已啟用的 LINE Webhook 則為 128 KiB。一般請求（含 MCP）的本文上限由 `MYNETWORK_MAX_UPLOAD_MB` 設定（預設 25 MiB）。MCP 另有傳輸層限制。備份上傳和名片快手預覽各有獨立的上限。
 - 415 表示不支援該媒體類型。名片影像、照片及匯入檔案請用 `multipart/form-data` 上傳。
 - 429 `rate_limited` 和 503 `busy` 的 `details.retryAfterSeconds` 為數字時會附上 `Retry-After`。收到 `quota_exceeded` 時請勿依賴此標頭。
-- 中止 AI 搜尋、單一聯絡人的標籤建議、追蹤信用字建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
+- 中止 AI 搜尋、單一聯絡人的標籤建議、追蹤信的用字建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
 
 Google 聯絡人操作可能回傳 503 `busy`，此時若 `details.reason` 為 `google_busy`，請等目前的作業完成後再試。若傳送因忙碌而用完重試次數，Google 狀態會包含 `last.reason` 和 `last.message`。
 Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩邊都可能列出未變更的值，方便辨認項目。刪除聯絡人後，部分內容可能以 `…` 隱藏。回答時請直接使用問題中的 `etag` 和 `hash`。
@@ -129,7 +129,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | POST | `/api/people/duplicates/scan` | write | 在背景掃描可能重複的聯絡人。 |
 | GET | `/api/people/duplicates/scan` | read | 查詢最近一次掃描，或用查詢參數 `id` 指定掃描作業。 |
 | POST | `/api/people/duplicates/scan/:id/cancel` | write | 取消重複聯絡人掃描。 |
-| POST | `/api/followup/wording` | owner | 請已設定的 AI 供應商建議追蹤信用字。 |
+| POST | `/api/followup/wording` | owner | 請已設定的 AI 供應商建議追蹤信的用字。 |
 | POST | `/api/people/:id/tag-suggestions` | write | 請 AI 為一位聯絡人建議標籤，供擁有者確認。 |
 
 **請求**

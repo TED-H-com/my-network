@@ -46,7 +46,7 @@ for (const language of LANGUAGES) {
 					: "定期備份設定已變更"
 				: language === "en"
 					? "Follow-up wording settings changed"
-					: "追蹤信用字設定已變更";
+					: "追蹤信的用字設定已變更";
 			expect(await alert.innerText()).toContain(prefix);
 		});
 	}

@@ -212,7 +212,7 @@ it.each([
 	["no_provider", "not_configured", "尚未設定 AI", "No AI provider is set"],
 	["not_requested", "conflict", "用 AI 辨識", "Read with AI"],
 	["destination_changed", "conflict", "核對新的傳送目的地", "Check the new destination"],
-	["wording_off", "not_configured", "追蹤信用字建議已關閉", "AI wording suggestions are off"],
+	["wording_off", "not_configured", "追蹤信的用字建議已關閉", "AI wording suggestions are off"],
 	["followup_wording", "not_configured", "請先設定 AI 服務", "Set up an AI provider"],
 	[
 		"scheduled_backups_changed",
@@ -220,7 +220,7 @@ it.each([
 		"定期備份設定已變更",
 		"Scheduled backup settings changed",
 	],
-	["wording_changed", "conflict", "追蹤信用字設定已變更", "Follow-up wording settings changed"],
+	["wording_changed", "conflict", "追蹤信的用字設定已變更", "Follow-up wording settings changed"],
 ] as const)("explains %s in both languages", (reason, code, local, english) => {
 	const details = reason === "followup_wording" ? { feature: reason } : { reason };
 	const error = new ApiError(code, diagnostic, 409, details);
