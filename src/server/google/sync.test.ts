@@ -911,7 +911,7 @@ describe("Google Contacts", () => {
 		expect(await send()).toMatchObject({ created: 0, updated: 0, unchanged: 0 });
 		expect(
 			(await client.request(`/api/people/${first.id}`, { method: "DELETE", body: "{}" })).status,
-		).toBe(204);
+		).toBe(200);
 		expect(control().google.contacts.size).toBe(1);
 		expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
 	});

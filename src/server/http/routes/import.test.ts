@@ -469,7 +469,7 @@ it.each([
 		const refresh = () =>
 			client.request("/api/import/report", { method: "POST", body: JSON.stringify(report.merged) });
 		expect(await (await refresh()).json()).toEqual(report.merged);
-		expect((await client.request(`/api/people/${id}`, { method: "DELETE" })).status).toBe(204);
+		expect((await client.request(`/api/people/${id}`, { method: "DELETE" })).status).toBe(200);
 		expect((await read()).contacts[0]?.candidates).toEqual([]);
 		expect(await merge()).toMatchObject({
 			merged: [],

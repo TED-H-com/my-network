@@ -137,8 +137,8 @@ fields, including unlinked drafts. It does not read text from photos.
 
 **Editing settings on two devices.** The export and calendar language, default phone region, local number display, AI connection,
 face thresholds (including suggestions) and Google Contacts selection and schedule follow changes on other
-devices in fields you haven’t edited. Selecting the same Google Contacts tags in a different order
-doesn’t count as a change. If a save finds a change you haven’t seen, the form keeps your edits
+devices in fields you have not edited. Selecting the same Google Contacts tags in a different order
+does not count as a change. If a save finds a change you have not seen, the form keeps your edits
 and shows the saved values. Review them, then choose **Apply mine over these** or **Use the saved values**.
 [API clients](docs/api.md#settings) must include the original values in `base` or send `base: null` to overwrite them.
 
@@ -244,8 +244,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Filter by kind, including uncertain fields, duplicate people or roles, title history, face matches,
   AI tag suggestions and Google changes.
   Undo applies only to the merge you were shown, even if the same records are merged again.
-  If the contact or choices change before your answer is saved, Review reloads the list and leaves the decision to you. Select any suggested tags again. Undo keeps questions you’ve already dismissed closed.
-  If another window answers while you’re correcting a field, Review keeps your text on screen so you can copy it and open the contact. It doesn’t apply the correction automatically.
+  If the contact or choices change before your answer is saved, Review reloads the list and leaves the decision to you. Select any suggested tags again. Undo keeps questions you have already dismissed closed.
+  If another window answers while you are correcting a field, Review keeps your text on screen so you can copy it and open the contact. It does not apply the correction automatically.
   If your answer fails after the question disappears, Review shows the contact name and reason until you dismiss the notice.
   In **Review**, choose **Scan all contacts for duplicates** or run `mynetwork scan-duplicates` to check active contacts in the background.
   The scan skips pairs you marked as different people. Undoing a merge can bring the question back.
@@ -257,7 +257,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   Merging contacts or undoing a merge refreshes open face questions using the faces currently confirmed for each contact. If no strong match remains, Review withdraws the question and asks again when a strong match returns. Undo returns unchanged card matches to the original contact and keeps newer matches and your answers.
   Review enables **Merge**, **Different people** and **Dismiss** only when both contacts match the question.
   If a merge or undo changes the pair you saw, Review leaves your answer unsaved and shows the current pair so you can decide again.
-  The preview shows which roles will move or combine and counts cards on both contacts, including archived cards, that would list the holder as introducer. Merging clears those links. Undo restores them unless you’ve changed them since.
+  The preview shows which roles will move or combine and counts cards on both contacts, including archived cards, that would list the holder as introducer. Merging clears those links. Undo restores them unless you have changed them since.
   Distinct extensions and address translations stay visible on the contact you keep.
   When roles at the same organization differ in department, dates or titles, both stay visible. In Review, preview a role merge or keep them separate.
   The preview counts separate roles and details with a new extension, label, translation or status. If the result exceeds an edit limit, the preview warns you and the merge stops without losing data.
@@ -272,7 +272,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   the contact ID, the number of cards and whether you deleted those cards.
   Deletion also clears the contact’s private data from shared merge history and **Review**, including answered questions, even after undo. The other contact’s history no longer includes the deleted ID. Deletion removes that person from import suggestions and tag suggestion jobs. Import reports keep row numbers and counts and show “Deleted later” instead of a link. You cannot recover a deleted contact by undoing a merge.
   Permanent deletion also removes scores from that contact’s faces in answered questions and merge history, even if another name was shown. Review keeps the answer and its date. A remaining contact appears with their own recorded score or drops off the list if they had none.
-  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. You can delete the contact’s cards and photos too. If you keep them, cards return to drafts without that contact’s questions and photos lose their contact link. Questions about other people and unassigned faces stay. If a question about other people links to the deleted contact only through a merge, Review removes just that link. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details. This includes temporary department or title edits made while the role was merged, even if you detached the card.
+  Cards, photos and faces you reassigned after undo keep their open and answered questions. The same applies to cards already in drafts. You can delete the contact’s cards and photos too. If you keep them, cards return to drafts without that contact’s questions and photos lose their contact link. Questions about unassigned faces stay. Outside Google sync, if a question about other people links to the deleted contact only through a merge, Review removes just that link. In the remaining title questions, Review keeps the printed details and your answers and removes the deleted contact’s stored details. This includes temporary department or title edits made while the role was merged, even if you detached the card.
+  **Google Contacts is an exception.** Deletion removes entire Google questions that may contain the deleted person’s details, including past answers. It stops sending other contacts whose Google copies may contain those details. A notice shows how many and links to **Settings → Google Contacts**. The list and each contact’s page explain why. **Send again** creates a new contact on the next send. Delete the old copy yourself in Google Contacts if you no longer need it.
   If you undo a chain of merges and a role returns to its original contact, deleting an intermediate contact leaves the original department and titles in Review.
   You can still undo other merges. If deletion removed a field’s previous value, undo leaves that field unchanged and asks you to check it.
   On a contact’s page, merge two roles manually to combine titles, contact details and card links. You can undo the merge until the roles change. Organizations stay separate.
@@ -297,8 +298,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   then websites and addresses, then the department and
   the second script of the name, organization and titles. The smallest version keeps the name, organization
   if present, current titles, first phone or mobile number and first email address. It drops contact labels,
-  name reading and former titles. If that still won’t fit, the card omits the QR code. The print layout uses
-  the full details but can truncate text or omit lines that don’t fit. This also applies to your profile under My card.
+  name reading and former titles. If that still will not fit, the card omits the QR code. The print layout uses
+  the full details but can truncate text or omit lines that do not fit. This also applies to your profile under My card.
   In the [Pages demo](https://ted-h-com.github.io/my-network/#designer), you can download SVG and a public vCard.
   The vCard matches the QR code, including any reductions, even when all the printed lines fit.
   If no code fits, you get the full public vCard. Install the app for PNG and print sheets.
@@ -566,7 +567,7 @@ A restore keeps the connection only on the installation that saved the LINE sett
 
 ## Sync with Google Contacts
 
-This optional connection was tested only with the local emulator. No real Google account was used.
+This optional sync was built and tested against the local emulator only. It still needs confirmation with a real Google account.
 
 1. Set `MYNETWORK_PUBLIC_URL` to the HTTPS origin where you sign in, restart My Network and open that address.
    In **Settings → Google Contacts**, copy the redirect URI `<MYNETWORK_PUBLIC_URL>/api/google/callback`.
@@ -592,11 +593,10 @@ asks you to reconnect. Publishing the app (**In production**) avoids that limit.
 a warning you can accept for your own app. For your account alone,
 [Personal mode](https://console.cloud.google.com/auth/overview/personal) skips verification and the warning.
 
-Choose **Receive now** or run `mynetwork google receive [--json]`. For active linked contacts you have
-not stopped sending, **Review** shows changes to synced Google fields that still differ from local values.
+Choose **Receive now** or run `mynetwork google receive [--json]`. For active linked contacts still syncing, **Review** shows changes to synced Google fields that still differ from local values.
 Matching edits need no decision.
 Sending preserves independent Google edits and asks before overwriting conflicting changes.
-On receipt, Review shows previous values alongside replacements or removals, except where deletion has hidden them.
+On receipt, Review shows previous values alongside changes or removals. Sending can stop automatically after a permanent deletion.
 The unlinked count and date come from the last successful full read.
 Importing contacts reduces that count by the number of new links.
 Google may take several minutes to show recent changes. After the first full read, only changes are requested.
@@ -609,7 +609,7 @@ shows how many contacts were saved.
 Check the connected account, then open the preview and check the organization and action for each contact. Possible matches
 and duplicates start as **Skip**. Confirm the import to create people or merge into selected matches.
 Each saved person links to the original Google contact so later sends update it. A merge into someone
-already linked keeps their existing link. If you stopped sending that contact, the merge keeps that choice. The report flags these merges and skips contacts linked or
+already linked keeps their existing link. If sending has stopped for that contact, the merge keeps it stopped. The report flags these merges and skips contacts linked or
 changed in Google since the preview. Preview again to see the latest values. Only labels managed by
 My Network become tags. Birthdays go into notes.
 The first manual or daily send leaves imported values unchanged in Google, even when names, phone
@@ -619,7 +619,7 @@ Only the owner can preview and apply in the web app. Google status in the CLI an
 count and preview time for the connected account. Applying, replacing the preview, losing access,
 switching accounts, disconnecting, starting over or restoring a backup clears it. The preview looks
 up active matches when opened. Permanently deleted people disappear from the choices, and the
-preview stores no copy of their names or job details.
+preview stores no copy of their local names or job details. The incoming Google contact can still contain those details.
 A Google CSV import does not establish links.
 
 **Take Google’s changes** applies unambiguous phone, email, website, nickname, reading and managed label
@@ -631,7 +631,7 @@ unless you edit them first. **Keep mine** sends the affected fields back immedia
 the person out of sends. Deleting a Google contact always leaves the person here.
 
 Settings, `google status` and `get_google_sync_status` show the account and last send and receive. If the links belong to a
-different account, you’ll see both addresses. Sync pauses until you reconnect the original account or confirm
+different account, you will see both addresses. Sync pauses until you reconnect the original account or confirm
 **Start over with this account** in Settings. Starting over forgets local links, closes open Google questions
 and clears pending creates and the sync token. Undoing a merge cannot bring back forgotten links, even if you
 reconnect the original account. The original Google contacts stay in place. The next send creates all selected
@@ -642,7 +642,7 @@ This includes bilingual names, readings, nicknames, organization, department, ti
 current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
 vCard metadata are sent. The first send creates contacts for selected people without links, including CSV imports. Later sends
-update only entries edited here and keep entries added in Google. Sending leaves Google changes you haven’t
+update only entries edited here and keep entries added in Google. Sending leaves Google changes you have not
 reviewed for the next receive, even when you send another change to the same field.
 Changing the export language updates
 only entries that still match what My Network sent. It leaves Google edits and versions you kept alone.
@@ -667,7 +667,7 @@ in Google. My Network maintains My Contacts membership and keeps stars and unmar
 
 My Network compares contacts without holding the database write lock, then saves link changes and Review
 questions in batches. You can keep saving edits while it compares contacts.
-If Google accepts an update after the sync lock expires, Review won’t ask about labels added by that
+If Google accepts an update after the sync lock expires, Review will not ask about labels added by that
 update or ask again about a job change you already declined.
 
 If Google rejects an entire update batch because a contact changed, My Network reads the contacts again,
@@ -681,57 +681,38 @@ when no differences remain. After sending, even a full read skips the matching e
 If you and Google each remove one of two identical numbers, whichever copy you keep, numbers you added here
 are sent without a question about the removal.
 
-After you merge two people linked to different Google contacts, the next send asks in Review whether to delete
+After you merge two people linked to different Google contacts, the next send normally asks in Review whether to delete
 the extra contact in Google or keep it. Nothing is deleted unless you confirm deletion. Wait for Google to
 finish before answering again, undoing the merge or permanently deleting the people involved. If the result
 is uncertain, send again or answer the question in Review to check whether the contact is gone.
-If you stopped sending a contact, merging and undoing keep that choice. You won’t be asked to delete it.
+Manual and automatic stops survive a merge and undo. A stopped extra contact raises no deletion
+question. If sending stopped for the person you kept, the send skips that person.
 
-While Google Contacts sync is running, you can’t undo a contact or role merge or permanently delete a contact. Try again when sync finishes.
+While Google Contacts sync is running, you cannot undo a contact or role merge or permanently delete a contact. Try again when sync finishes.
 
-Undo restores unanswered Google questions that still apply, including **Decide later**. It closes questions
-that show the other contact’s details, including where a new work number would go. The next send or receive
-asks again if needed.
+Undo restores unanswered Google questions that still apply, including **Decide later**. It closes all
+previews of changes and conflicts opened for the person you kept since the merge, even for unrelated
+edits. The next send or receive can ask again if the link is still syncing.
 
-After undo, permanently deleting the other contact clears their copied details from local Google records
-and from open and answered Review questions. This also applies when undo returns the Google link to its
-original owner and you delete the person who inherited it. New backups include comparison markers in place of
-those details. Keep the original master key with the backup. Without it, Review hides even unrelated
-Google changes on links with those markers. The kept contact’s own values, including values you
-enter or send again, stay visible.
-
-Review shows **…** for a hidden value. It hides a whole note for a copied phrase (three consecutive words
-or four Chinese, Japanese or Korean characters), a shorter paragraph copied in full, or copied details
-such as account handles, role dates or card notes. Phrases in the kept contact’s own note stay visible.
-The same phrase check applies to saved comparisons and across Google biography rows. Review recognizes
-a copied employer or department in either script, a line break between words, and a nickname split
-across name fields. A word inside your note does not establish that you use it as a nickname.
-Review matches reformatted phone numbers by number and extension. A number you enter again stays
-visible even in the preview of an extra Google contact.
-Shared values and notes you sent yourself after undo keep their history.
-
-Deletion leaves Google unchanged until the next send. That send removes or replaces unchanged copies.
-If you edited or relabelled them in Google, Review asks first. **Keep Google’s** still applies to a note,
-a job title or a past job you chose to keep. Those values can remain in Google. Clearing a copied
-department leaves a kept title alone. Taking a separate job change leaves pending corrections in place.
-If an older Google record lacks enough information to identify the source, Review may ask again.
-
+**Undo while both contacts still exist and sending continues.**
 Taking a change to one number after undo leaves the other contact’s number pending removal from
 the keeper’s Google contact. If Google relabels that number, **Keep mine** removes it immediately.
 If you merge the contacts again or add the number back by hand, it belongs to the keeper again.
 **Take Google’s changes** then applies a new label to that number.
 
 If you recreated an inherited Google contact, the new contact stays with the person you kept. The next send asks what to
-do about the restored person’s missing contact before creating anything for them.
+do about the restored person’s missing contact before creating anything for them. A restored link that is stopped skips this question.
 
-A contact stays linked when its Google resource name changes. If several people share one Google contact,
+An active link can follow a changed Google resource name. A stopped link keeps its old name and may
+lose the new one. The renamed contact can then appear as unlinked or be offered for import. If several people share one Google contact,
 Review asks whether to stop sending or create a separate contact. When ownership is unclear, My Network
 pauses sends for everyone involved. Answer for each person who should give up the shared contact.
-The next send keeps the remaining person linked. Review won’t offer to delete a contact used by an active person.
-If you permanently delete the person who owns the shared Google link, Review removes their details but keeps
-the other person’s open question or past Stop answer, even after you recreate their contact.
+The next send keeps the remaining person linked. Review will not offer to delete a contact used by an active person.
+Deleting the owner of a shared link normally leaves the other person’s open question or previous
+Stop answer in place without the deleted owner’s details. The clearing rules below apply if the
+question or link could contain details from a merge.
 Sending stays paused on an open question until you choose to stop or create a separate contact.
-While you decide and after you stop sending, the shared contact stays out of imports and the unlinked count
+While you decide and after you stop sending, an existing reservation for a shared contact keeps it out of imports and the unlinked count
 as long as Google can find it by either old resource name. If neither name leads to it, the renamed contact
 may appear as unlinked. If Google restores the other contact under its original name, it counts as unlinked
 and you can import it separately.
@@ -743,26 +724,41 @@ next send**. Both keep the person here. Archiving, deleting or deselecting a per
 leaves the Google contact in place.
 
 Choose **Send again** in **Settings → Google Contacts** or on the person’s page to resume sending.
-If Google still has the contact, the next send compares changes on both sides first,
-and if the contact is missing, the next send creates a new Google contact.
+For an ordinary stop, the next send compares both sides if the Google contact still exists and creates
+a new one if it is missing. If the sync record was cleared, **Send again** skips the lookup and
+the next send creates a new contact even if the old one still exists.
 
 Disconnect removes the local refresh token even if Google cannot revoke access. In that case remove access
 in your Google Account. Backups include links and encrypted credentials. Restore clears unusable credentials
-and asks you to reconnect if the master key differs. Reconnecting keeps the comparison markers,
-even if you made the backup while disconnected. When a link has markers made with another key,
-Review shows **…** for values the kept contact does not have. For a hidden nickname,
-**Take Google’s changes** leaves the nickname in Google and keeps yours here. **Keep mine**
-immediately sends your nickname back to Google.
-
-With the original key restored, Review can again hide just the values that match the markers.
-If a later deletion added markers under a different key, neither key alone can check all the
-markers. Review then continues to hide values that the kept contact does not have.
-If the Google contact is missing, **Create again at the next send** starts a new link without the
-old markers. When switching accounts, **Start over with this account** clears all links and markers.
-
+and asks you to reconnect if the master key differs.
 Restoring an older backup loses links made since that backup.
 The next send creates those selected contacts again. After an interrupted create, check Google for duplicates
 before confirming a retry in **Settings → Google Contacts**. The CLI cannot confirm this retry.
+
+**Permanent deletion and Google Contacts**
+
+Suppose you merge two people, send their combined details to Google, undo the merge and permanently
+delete one person. My Network clears the local sync record for every surviving contact whose Google
+copy may hold that person’s details and stops sending and comparing it. This also applies when undo
+returned a link to its original owner. Deletion removes entire Google questions that may hold those
+details, including answered or dismissed questions. It closes other open questions about changes,
+conflicts or a missing Google contact for each affected person.
+
+If sending stops, the deletion notice gives the count and links to **Settings → Google Contacts**.
+Check the stopped list or the person’s page for the reason. Copies of links saved for undo are also
+cleared but do not add to the count. If undo restores one, it is stopped and shows the same reason.
+
+**Limits to keep in mind**
+
+- After **Send again**, the next send makes a new Google contact. My Network leaves the old one untouched, including any details of the deleted person. They stay there until you delete the old contact in Google Contacts.
+- Deletion still stops a contact that was merged, synced and separated even if a later send already corrected the Google copy.
+- **Start over with this account** forgets all links. Recreating a contact forgets its old link. This loses the history of whose details may have been sent. A later import or new link treats the old copy as Google data.
+- If Google creates a contact and the reply never arrives, My Network cannot tell that it exists. Check Google before retrying.
+- A backup records only what was sent up to that point. After a restore, any details sent later can come back as Google data.
+- If the reply arrives after the person who would receive the link was permanently deleted, the new contact stays unlinked in Google. This applies whether other people whose details were sent survived or were all deleted. The same happens if that person took over a different link before the reply arrived. A later import can offer the contact. Delete it in Google Contacts if you do not need it.
+- Details you accept with **Take Google’s changes** or **Keep Google’s** belong to that contact, even if they came from someone else. Permanently deleting that other person does not remove them.
+- Google may combine contacts, restore an older version or receive the same details again by hand. My Network treats those details as Google data, even if they belonged to a deleted person. The next receive or import can ask about them without identifying that person. Nothing is accepted without your answer. A question already open about such Google data stays open unless it falls under the clearing rules above.
+- Some builds before the first release with Google sync kept no list of whose details could be in a link. Any permanent deletion stops such a link.
 
 ## AI card reading
 
@@ -1085,7 +1081,7 @@ length, startup stops with an error.
 - Signing out returns all tabs to sign-in and clears unsaved edits, cached personal data and recent searches.
   Unsent captures stay on the device for upload after the next sign-in.
 - If your session expires, sign in again in the same tab to continue editing, then press Save again.
-  A late failure from the previous session won’t sign you out again. Face search keeps its results
+  A late failure from the previous session will not sign you out again. Face search keeps its results
   without uploading the photo again. Pending confirmations close, and temporary notifications
   resume for their remaining time. Reloading or closing the tab loses unsaved edits.
   The sign-in address omits search text and AI questions.

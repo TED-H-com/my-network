@@ -1,8 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { Clock, UserPlus, Users } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useLocation, useRouter } from "wouter";
-import { type PeopleQuery, peopleQuerySchema } from "../../../shared/api.ts";
+import { Link, useLocation, useRouter } from "wouter";
+import { useHistoryState } from "wouter/use-browser-location";
+import {
+	deletePersonResultSchema,
+	type PeopleQuery,
+	peopleQuerySchema,
+} from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import type { PersonSummary } from "../../../shared/model.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
@@ -11,6 +16,7 @@ import type { RoutePageProps } from "../../app/routes.tsx";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi, peopleUrl } from "../../data/people.ts";
 import { useLanguage, useT } from "../../i18n/index.tsx";
+import { pageHeading } from "../../ui/focus.ts";
 import {
 	Badge,
 	Button,
@@ -300,6 +306,48 @@ function DirectoryResults({ directory }: { directory: DirectoryState }) {
 	);
 }
 
+function GoogleStopNotice() {
+	const t = useT();
+	const [, go] = useLocation();
+	const entry = useHistoryState();
+	const [count, setCount] = useState(0);
+	useEffect(() => {
+		const result = deletePersonResultSchema.safeParse(entry);
+		if (!result.success) return;
+		// Consume the result once. Back must not replay a deletion notice.
+		setCount(result.data.googleStopped);
+		go("/people", { replace: true });
+	}, [entry, go]);
+	const [before, after] = t(count === 1 ? "people.googleStopOne" : "people.googleStopMany", {
+		count,
+	}).split("{settings}");
+	return (
+		<div role="status" aria-live="polite" className="empty:sr-only">
+			{count > 0 && (
+				<div className="mb-4 flex items-start gap-3 rounded-xl bg-surface-tint p-3 text-sm">
+					<p>
+						{before}
+						<Link className="font-medium text-brand-700 underline" href="/settings?section=google">
+							{t("people.googleSettings")}
+						</Link>
+						{after}
+					</p>
+					<Button
+						variant="ghost"
+						size="sm"
+						onClick={() => {
+							setCount(0);
+							pageHeading()?.focus();
+						}}
+					>
+						{t("overview.dismissNotice")}
+					</Button>
+				</div>
+			)}
+		</div>
+	);
+}
+
 function Directory(props: DirectoryProps) {
 	const t = useT();
 	const { query, id, question } = props;
@@ -342,11 +390,14 @@ export default function People({ params }: RoutePageProps) {
 			/>
 		);
 	return (
-		<Directory
-			key={search}
-			query={query.data}
-			id={params?.id}
-			question={values.get("ask")?.trim() ?? ""}
-		/>
+		<>
+			{!params?.id && <GoogleStopNotice />}
+			<Directory
+				key={search}
+				query={query.data}
+				id={params?.id}
+				question={values.get("ask")?.trim() ?? ""}
+			/>
+		</>
 	);
 }

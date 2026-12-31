@@ -121,7 +121,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | POST | `/api/people/:id/contacted` | write | 記錄聯絡日期，可一併完成相符的提醒。 |
 | POST | `/api/people/:id/archive` | write | 封存聯絡人。 |
 | POST | `/api/people/:id/restore` | write | 還原已封存的聯絡人。 |
-| DELETE | `/api/people/:id` | owner | 刪除聯絡人，預設將名片保留為草稿，`deleteCards` 為真時一併刪除。 |
+| DELETE | `/api/people/:id` | owner | 刪除聯絡人，預設將名片保留為草稿，`deleteCards` 為真時一併刪除。回傳 200，`googleStopped` 表示有多少位其他聯絡人因此清除 Google 同步紀錄並停止傳送。 |
 | POST | `/api/people/:id/identities/:roleId/merge` | write | 將同一人的另一個身分併入 `:roleId`。 |
 | POST | `/api/people/:id/identities/:roleId/unmerge` | write | 用被合併的身分 ID 復原身分合併。 |
 | POST | `/api/people/:id/merge` | write | 將 `mergedId` 指定的聯絡人併入這位聯絡人。 |
@@ -138,7 +138,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - `any` 須符合每一組關鍵字，以逗號分隔各組（最多 8 組）。組內任一詞符合即可，請用垂直線（`%7C`）分隔，每組最多 8 個詞，每詞最多 80 個字元。
 - `status`（active、archived）、`self`（exclude、include、only）、`followup`（any、due、scheduled）、`face`（any、with、without）及 `sort`（name、recent、added、last_contacted、followup）都預設為第一項。`added` 依建立時間由新到舊排列，同時建立時依姓名、ID 排列。`recent` 使用最後更新時間。
 - 日期格式為 `YYYY-MM-DD`。已確認名片的收件日期（`receivedFrom` 到 `receivedTo`）和最後聯絡日期（`contactedFrom` 到 `contactedTo`）都包含起訖日。`notContactedSince` 會找出沒有聯絡日期或最後聯絡日期早於指定日期的聯絡人。
-- 只有擁有者的 `GET /api/people/:id` 回應可能含 `introducerCounts` 和 `googleStoppedResourceName`。`GET /api/self` 的 `person` 是使用中的個人檔案，沒有時回傳 `{"person":null}`。
+- 只有擁有者的 `GET /api/people/:id` 回應可能含 `introducerCounts` 和 `googleStoppedResourceName`。擁有者另可查看已停止傳送的聯絡人的 `googleSyncCleared`，同步紀錄已清除時為 true，一般停止傳送時為 false。`GET /api/self` 的 `person` 是使用中的個人檔案，沒有時回傳 `{"person":null}`。
 - POST（201）和 PUT 都傳 `{edit, baseUpdatedAt}`，只有 POST 會使用 `clientKey?`。兩者都回傳聯絡人詳情。PUT 須送出[完整編輯內容](../src/shared/edit.ts)，未列出的資料列會被移除。
 - `edit` 須含 `name:{local,latin}`、`reading`、`nickname`、`note`、`isSelf`、`lastContactedDate`、`nextFollowupDate`、`nextFollowupNote`、`avatarFaceId`、`identities`（最多 100 筆）、`contacts`（100 筆）和 `tags`。
 - 透過 POST 或 PUT 儲存從清單選取的標籤時，請在 `edit.tags[i].selectedId` 填入標籤的 UUID，並一併送出選取時顯示的 `name` 和 `category`。兩者都相符時，伺服器才會連結該 ID。若標籤已重新命名、變更分類、合併或刪除，會回傳 409 `conflict`，不會儲存任何變更或建立標籤。`error.details` 包含 `reason: "selected_tag_changed"`、`tagId`、送出的 `name` 和 `stored`（目前的 `id`、`name` 和 `category`，若已不存在則為 `null`）。請確認變更或移除已不存在的標籤後再送出。手動輸入名稱時省略 `selectedId`，同一分類中優先採用名稱完全相同的標籤，其次採用正規化後相符且最早建立的標籤，找不到才建立。
@@ -150,7 +150,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 至少須填姓名、暱稱、組織或一筆聯絡方式。指定第二份個人檔案時會回傳 409 及 `details.personId`。
 - `contacted` 可省略本文或傳 `{date?, followup?}`。日期省略或填 `null` 代表今天。只有 `followup:{date,note}` 與原提醒相符才會清除提醒（備註最多 2,000 個字元）。
 - 封存與還原不需本文，會回傳聯絡人詳情。若還原後會有兩份使用中的個人檔案，則回傳 409（`multiple_self_profiles`）。
-- DELETE 可省略本文或傳 `{deleteCards?}`（預設 `false`），回傳 204。
+- DELETE 可省略本文或傳 `{deleteCards?}`（預設 `false`）。成功時一律回傳 200 和 JSON，例如影響兩位聯絡人時回傳 `{"googleStopped":2}`，沒有時回傳 `{"googleStopped":0}`。不計為取消合併而保留的連結副本。
 - 合併聯絡人傳 `{mergedId}`，復原傳 `{mergeId?}` 或省略本文。收到 409 且原因為 `later_person_merge` 或 `later_role_merge` 時，請先復原較晚的合併。
 - 其他復原衝突包括 `not_merged`、`missing_merge` 和 `merge_mismatch`。Google 刪除作業也可能阻止復原（`google_delete_in_progress` 或 `google_delete_unconfirmed`）。
 - 合併與復原身分時，除上述欄位外還須傳聯絡人的 `baseUpdatedAt`，不可留白。多傳欄位回傳 400，時間戳記過期回傳 409。
@@ -567,7 +567,7 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
-| GET | `/api/google/status` | read | 查詢連結的帳戶、傳送範圍、上次傳送與接收（`lastReceive`）的結果、衝突筆數與停止傳送人數（`stopped`）。目前帳戶的匯入預覽 `importPreview` 提供筆數 `count` 及檢查時間 `at`。筆數為 0 時，沒有可開啟的預覽。擁有者另可查看 `stoppedContacts` 清單。 |
+| GET | `/api/google/status` | read | 查詢連結的帳戶、傳送範圍、上次傳送與接收（`lastReceive`）的結果、衝突筆數與停止傳送人數（`stopped`）。目前帳戶的匯入預覽 `importPreview` 提供筆數 `count` 及檢查時間 `at`。筆數為 0 時，沒有可開啟的預覽。擁有者另可查看 `stoppedContacts` 清單。每筆都有 `googleSyncCleared`，為 true 表示同步紀錄已清除。此時選擇「恢復傳送」，下次傳送會在 Google 新增聯絡人，原有的 Google 聯絡人維持原狀。 |
 | POST | `/api/google/start` | owner | 使用新的或已儲存的用戶端憑證啟動 Google OAuth 授權。 |
 | GET | `/api/google/authorize` | owner | 將目前的瀏覽器工作階段重新導向 Google 授權頁面。 |
 | GET | `/api/google/callback` | owner | 完成 Google 授權並重新導向設定頁面。若正在傳送，瀏覽器重新導向時會帶入 `authorization=busy`。 |

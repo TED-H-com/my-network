@@ -116,7 +116,8 @@ describe("people requests", () => {
 				},
 				suggestions: [],
 			}),
-			...Array.from({ length: 5 }, () => new Response(null, { status: 204 })),
+			...Array.from({ length: 4 }, () => new Response(null, { status: 204 })),
+			Response.json({ googleStopped: 2 }),
 		);
 		expect((await peopleApi.photo("p", file)).photo.id).toBe("photo");
 		const form = fetcher.mock.calls[0]?.[1].body;
@@ -125,7 +126,7 @@ describe("people requests", () => {
 		await peopleApi.decide("f", "q", "reject");
 		await peopleApi.avatar("p", null);
 		await peopleApi.deletePhoto("pic");
-		await peopleApi.remove("p", false);
+		expect(await peopleApi.remove("p", false)).toEqual({ googleStopped: 2 });
 		expect(fetcher.mock.calls.slice(1)).toMatchObject([
 			["/api/faces/f/assign", { method: "POST", body: '{"personId":"p"}' }],
 			["/api/faces/f/reject", { method: "POST", body: '{"personIds":["q"]}' }],

@@ -136,9 +136,12 @@ it.each([false, true])(
 			.executeTakeFirstOrThrow();
 		if (other) {
 			await undoMergePeople(ctx, other, "owner");
-			expect(
-				(await client.request(`/api/people/${other}`, { method: "DELETE", body: "{}" })).status,
-			).toBe(204);
+			const response = await client.request(`/api/people/${other}`, {
+				method: "DELETE",
+				body: "{}",
+			});
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({ googleStopped: 1 });
 		} else {
 			control.google.deleteContact(resource_name);
 			await queueReceive(ctx);
@@ -177,6 +180,13 @@ it.each([false, true])(
 				expect(response.status).toBe(200);
 			}
 			await counts(1, 0);
+			expect(await (await client.request(`/api/people/${id}`)).json()).toMatchObject({
+				googleStoppedResourceName: resource_name,
+				googleSyncCleared: reset,
+			});
+			expect(await (await client.request("/api/google/status")).json()).toMatchObject({
+				stoppedContacts: [{ personId: id, googleSyncCleared: reset }],
+			});
 			if (!reset) control.google.edit(resource_name, { names: [{ familyName: "Alex" }] });
 			expect(await google("send-again", id)).toEqual([
 				reset

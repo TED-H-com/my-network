@@ -235,7 +235,7 @@ for (const language of LANGUAGES) {
 		await page.goto(path);
 		await remembered(page, path);
 		await page.goto(settings);
-		expect((await api.delete(`/api${path}`, { data: { deleteCards: false } })).status()).toBe(204);
+		expect((await api.delete(`/api${path}`, { data: { deleteCards: false } })).status()).toBe(200);
 		await page.goto("/");
 		await expect.poll(() => page.evaluate(stored)).toBeNull();
 		await home(page);

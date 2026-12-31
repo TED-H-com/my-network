@@ -101,9 +101,9 @@ async function deleteOverHttp(id: string) {
 	const { client, control } = fixture();
 	const count = control.requests.length;
 	const result = await client.request(`/api/people/${id}`, { method: "DELETE", body: "{}" });
-	expect(result.status).toBe(204);
-	expect(await result.text()).toBe("");
+	expect(result.status).toBe(200);
 	expect(control.requests).toHaveLength(count);
+	return result.json();
 }
 async function erase(id: string, ...absorbed: string[]) {
 	await deleteOverHttp(id);
@@ -237,7 +237,8 @@ it("reinserts the cleared and stopped saved copy on undo", async () => {
 	const before = await link(keeper);
 	expect(before.last_error).not.toBe("");
 	expect((await copies())[0].last_error).toBe(before.last_error);
-	await erase(b);
+	expect(await deleteOverHttp(b)).toEqual({ googleStopped: 1 });
+	await expectErased(b);
 	expect((await link(keeper)).last_error).toBe("");
 	const [copy] = await copies();
 	expect(copy).toEqual({
@@ -258,7 +259,27 @@ it("reinserts the cleared and stopped saved copy on undo", async () => {
 	await undo(a);
 	expect(await link(a)).toEqual(copy);
 	await stopped(a);
+	const { client } = fixture();
+	expect(await (await client.request(`/api/people/${a}`)).json()).toMatchObject({
+		googleSyncCleared: true,
+	});
+	expect((await googleStatus(ctx, true)).stoppedContacts).toMatchObject([
+		{ personId: a, googleSyncCleared: true },
+	]);
 	await expectErased(b);
+});
+it("counts two live links once each and none on an independent deletion", async () => {
+	const { a, b } = await pair(true);
+	await send();
+	await undo(b);
+	const c = await add(person({ latin: "Willow" }));
+	await merge(c, b);
+	await send();
+	await undo(b);
+	expect(await deleteOverHttp(b)).toEqual({ googleStopped: 2 });
+	await stopped(a);
+	await stopped(c);
+	expect(await deleteOverHttp(await add())).toEqual({ googleStopped: 0 });
 });
 it("resets unstamped links and drops legacy value questions even for an unrelated deletion", async () => {
 	const { ctx, control } = fixture();

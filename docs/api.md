@@ -129,7 +129,7 @@ Contact details and edits include bilingual `familyName` and `givenName` (option
 | POST | `/api/people/:id/contacted` | write | Record a contact date and optionally complete a matching reminder. |
 | POST | `/api/people/:id/archive` | write | Archive a contact. |
 | POST | `/api/people/:id/restore` | write | Restore an archived contact. |
-| DELETE | `/api/people/:id` | owner | Delete a contact and keep their cards as drafts unless `deleteCards` is true. |
+| DELETE | `/api/people/:id` | owner | Delete a contact and keep their cards as drafts unless `deleteCards` is true. Returns 200 with `googleStopped`, the number of other contacts whose live Google links were cleared and stopped. |
 | POST | `/api/people/:id/identities/:roleId/merge` | write | Merge another role of this contact into `:roleId`. |
 | POST | `/api/people/:id/identities/:roleId/unmerge` | write | Undo a role merge using the absorbed role’s ID. |
 | POST | `/api/people/:id/merge` | write | Merge the contact named by `mergedId` into this one. |
@@ -146,7 +146,7 @@ Contact details and edits include bilingual `familyName` and `givenName` (option
 - `any` matches every comma-separated group (up to 8). Separate alternatives within each group with a vertical bar (`%7C`), up to 8 terms of 80 characters each.
 - `status` (active, archived), `self` (exclude, include, only), `followup` (any, due, scheduled), `face` (any, with, without) and `sort` (name, recent, added, last_contacted, followup) default to the first choice. `added` sorts by creation time, newest first, then by name and ID. `recent` uses the last update time.
 - Use `YYYY-MM-DD`. Both ranges include their endpoints (`receivedFrom` to `receivedTo` for confirmed cards and `contactedFrom` to `contactedTo` for last contact). `notContactedSince` matches contacts with no contact date or a date before the cutoff.
-- `GET /api/people/:id` can include `introducerCounts` and `googleStoppedResourceName` for owners only. `GET /api/self` wraps the active profile in `person` and returns `{"person":null}` if absent.
+- `GET /api/people/:id` can include `introducerCounts` and `googleStoppedResourceName` for owners only. Owners also see `googleSyncCleared` for a stopped contact, true if its sync record was cleared and false for an ordinary stop. `GET /api/self` wraps the active profile in `person` and returns `{"person":null}` if absent.
 - POST (201) and PUT take `{edit, baseUpdatedAt}`. Only POST uses `clientKey?`. Both return contact details. Send the [full edit](../src/shared/edit.ts) on PUT. Omitted rows are removed.
 - `edit` needs `name:{local,latin}`, `reading`, `nickname`, `note`, `isSelf`, `lastContactedDate`, `nextFollowupDate`, `nextFollowupNote`, `avatarFaceId`, `identities` (up to 100), `contacts` (100) and `tags`.
 - For POST and PUT, include `edit.tags[i].selectedId` (the vocabulary UUID) with the exact `name` and `category` shown when the owner picked a tag. The server links that ID only if both still match. A rename, category change, combination or deletion returns 409 `conflict` without saving anything or creating a tag. `error.details` includes `reason: "selected_tag_changed"`, `tagId`, the submitted `name` and `stored` (current `id`, `name` and `category`, or `null` if gone). Review the updated choice or remove the missing one, then submit again. Omit `selectedId` for typed names. These still match within the category by exact spelling, then the oldest normalized match, creating a tag if none matches.
@@ -158,7 +158,7 @@ Contact details and edits include bilingual `familyName` and `givenName` (option
 - Include at least a name, nickname, organization or contact detail. A second self profile gives 409 with `details.personId`.
 - `contacted` accepts an empty body or `{date?, followup?}`. A missing or `null` date means today. Only a matching `followup:{date,note}` clears a reminder (note up to 2,000 characters).
 - Archive and restore need no body and return contact details. Restoring a second active self profile gives 409 (`multiple_self_profiles`).
-- DELETE accepts an empty body or `{deleteCards?}` (default `false`) and returns 204.
+- DELETE accepts an empty body or `{deleteCards?}` (default `false`). Success always returns 200 with a JSON count, for example `{"googleStopped":2}` for two affected contacts or `{"googleStopped":0}` for none. Copies saved for undo do not count.
 - Merge contacts with `{mergedId}`. Undo with `{mergeId?}` or no body. On 409 with reason `later_person_merge` or `later_role_merge`, undo the later merge first.
 - Other undo conflicts include `not_merged`, `missing_merge` and `merge_mismatch`. Google deletion can also block undo (`google_delete_in_progress` or `google_delete_unconfirmed`).
 - Role merge and undo require the same fields plus the contact’s nonblank `baseUpdatedAt`. Extra fields give 400, a stale timestamp gives 409.
@@ -579,7 +579,7 @@ picture or manifest limit returns 413 `payload_too_large`.
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| GET | `/api/google/status` | read | Check the account, selection, last send and receive (`lastReceive`), conflicts and `stopped` count. The connected account’s `importPreview` includes `count` and the check time `at`. A zero count means there is no preview to open. Owner sessions also receive `stoppedContacts`. |
+| GET | `/api/google/status` | read | Check the account, selection, last send and receive (`lastReceive`), conflicts and `stopped` count. The connected account’s `importPreview` includes `count` and the check time `at`. A zero count means there is no preview to open. Owner sessions also receive `stoppedContacts`. Each entry includes `googleSyncCleared`, true if the sync record was cleared. In that case **Send again** makes a new contact on the next send and leaves the old Google contact unchanged. |
 | POST | `/api/google/start` | owner | Start Google OAuth with new or saved client credentials. |
 | GET | `/api/google/authorize` | owner | Redirect the current session to Google for consent. |
 | GET | `/api/google/callback` | owner | Complete Google authorization and redirect to settings. A running send redirects the browser with `authorization=busy`. |

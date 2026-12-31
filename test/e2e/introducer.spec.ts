@@ -226,7 +226,7 @@ test("offline capture drains the queue after permanent deletion of the introduce
 	const queue = page.getByRole("list", { name: "上傳佇列" });
 	await expect(queue.getByRole("listitem")).toHaveText("front.jpg · 等待上傳");
 	expect((await api.delete(`/api/people/${id}`, { data: { deleteCards: false } })).status()).toBe(
-		204,
+		200,
 	);
 	const response = page.waitForResponse(
 		(r) => r.request().method() === "POST" && r.url().endsWith("/api/cards"),

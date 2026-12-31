@@ -459,6 +459,7 @@ for (const language of LANGUAGES) {
 					{
 						personId: "test",
 						resourceName: "people/test",
+						googleSyncCleared: false,
 						name: "Test Fiction",
 						lastSyncedAt: "2026-01-01T00:00:00Z",
 					},

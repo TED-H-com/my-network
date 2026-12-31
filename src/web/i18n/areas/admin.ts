@@ -55,6 +55,8 @@ export const adminZh = {
 	googleStopped: "已停止傳送 {count} 人",
 	googleLastSent: "上次傳送於 {at}",
 	googlePersonStopped: "已停止將這位聯絡人傳送到 Google。",
+	googleSyncCleared:
+		"已停止傳送到 Google：這位聯絡人與 Google 的同步紀錄已清除（例如曾與這位聯絡人合併的人已被永久刪除）。",
 	googleMergedStopped: "合併後，保留的聯絡人仍會停止傳送到 Google，直到你選擇「恢復傳送」。",
 	googleSendAgain: "恢復傳送",
 	googleSendAgainFor: "恢復傳送「{name}」",
@@ -595,6 +597,8 @@ export const adminEn = {
 	googleStopped: "Stopped {count}",
 	googleLastSent: "Last sent {at}",
 	googlePersonStopped: "Sending to Google is stopped for this person.",
+	googleSyncCleared:
+		"Sending to Google stopped: this contact’s sync record with Google was cleared (for example, because a contact that was once merged with it was permanently deleted).",
 	googleMergedStopped:
 		"Sending to Google stays stopped for the kept person until you choose Send again.",
 	googleSendAgain: "Send again",
