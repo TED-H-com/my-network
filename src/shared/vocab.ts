@@ -126,7 +126,15 @@ export type ReviewKind = (typeof REVIEW_KINDS)[number];
 export const REVIEW_STATUSES = ["open", "resolved", "dismissed"] as const;
 export type ReviewStatus = (typeof REVIEW_STATUSES)[number];
 
-export const AI_PURPOSES = ["card_read", "search", "tags", "probe", "models", "eval"] as const;
+export const AI_PURPOSES = [
+	"card_read",
+	"search",
+	"tags",
+	"letter",
+	"probe",
+	"models",
+	"eval",
+] as const;
 export type AiPurpose = (typeof AI_PURPOSES)[number];
 
 export const AI_PROVIDERS = ["gemini", "anthropic", "openai", "openai-compatible"] as const;

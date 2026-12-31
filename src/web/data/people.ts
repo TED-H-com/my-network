@@ -25,6 +25,18 @@ export const peopleApi = {
 	list: (query: Partial<api.PeopleQuery>) =>
 		request(`/api${peopleUrl(api.peopleQuerySchema.parse(query))}`, api.personListSchema),
 	person: (id: string) => request(personPath(id), personDetailSchema),
+	wording: ({
+		draft,
+		destination,
+	}: {
+		draft: api.WordingRequest;
+		destination: api.ReadDestination;
+	}) => {
+		const init = jsonBody("POST", draft);
+		const headers = new Headers(init.headers);
+		headers.set("X-AI-Destination", api.wordingDestination(destination));
+		return request("/api/followup/wording", api.wordingSchema, { ...init, headers });
+	},
 	signatures: () => request(signaturePath, api.followupSignaturesSchema),
 	updateSignatures: (text: string | null) =>
 		request(

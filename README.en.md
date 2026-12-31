@@ -214,7 +214,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   in the next 14 days, recent contacts and drafts. Each list shows up to six items. **Contacted today** logs
   the contact and completes the reminder if its date and note still match.
   On a contact’s page, you can draft a follow-up email from saved facts, then open it in your mail app or copy it.
-  My Network sends nothing; it only remembers up to five of your signatures on the server.
+  My Network never sends email and remembers up to five signatures on the server.
+  AI wording is off by default, and each confirmed request sends only the current subject, message and letter language to your configured provider and counts as one AI call.
   In **Settings → Follow-up calendar**, copy the private ICS link when it appears. You can replace or disable it.
   Anyone with the link can see reminders for active contacts other than yourself from 30 days ago through
   365 days ahead, including names, follow-up notes and, with a public URL configured, contact links.
@@ -742,7 +743,9 @@ Tag suggestions send one person’s organizations, departments, titles, addresse
 other printed card text. They omit other printed text from cards marked **Not read by AI**.
 AI suggests only industry, function, region and expertise tags. It also receives
 tags in those categories from your collection and the person’s record.
-Suggestions omit the name, phone, email and notes fields. Questions, tags and other text can still contain personal information.
+Tag suggestions omit the name, phone, email and notes fields. Questions, tags and other text can still contain personal information.
+**Suggest follow-up wording with AI** is off by default. When you confirm, the configured provider receives only the current subject, message and letter language. Each suggestion counts as one AI call toward your monthly limits.
+The signature stays local to the letter editor during this request. Check the preview for personal information already in the text, such as the recipient’s name.
 
 **Usage and limits.** Under Settings → AI card reading, the owner can view 12 months of usage and limit monthly
 calls and total input plus output tokens. Both limits start unlimited. Leave a field blank to clear it or set it to zero
@@ -752,7 +755,7 @@ Changes from another device update untouched fields. If **Apply limits** finds a
 seen, nothing is saved. The form keeps your edits and shows the saved values beside the affected
 fields. Choose **Apply mine over these** to save your edits or **Use the saved values** to discard them.
 
-The app counts calls for card readings, AI searches, tag suggestions, key checks and evaluation cases,
+The app counts calls for card readings, AI searches, tag suggestions, follow-up wording, key checks and evaluation cases,
 including pending and failed calls. The app may retry a request several times and still count it as one call.
 Model listings are recorded separately and use no quota. At either limit, the app blocks new calls that
 count toward quota. A direct request such as a key check returns HTTP 429 (`quota_exceeded`).

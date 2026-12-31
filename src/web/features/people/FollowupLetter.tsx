@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { SIGNATURE_LIMIT } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
@@ -17,6 +17,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { LetterWording } from "./LetterWording.tsx";
 import {
 	type Letter,
 	letterBody,
@@ -49,21 +50,36 @@ function useSignatures() {
 
 export function FollowupLetter({ person, close }: { person: PersonDetail; close: () => void }) {
 	const t = useT();
+	const heading = useRef<HTMLHeadingElement>(null);
 	const self = useQuery({ queryKey: queryKeys.self, queryFn: peopleApi.self });
 	return (
 		<Dialog
 			open
 			onClose={close}
 			title={t("people.writeLetter")}
+			titleRef={heading}
 			size="lg"
 			className="max-sm:fixed! max-sm:inset-0! max-sm:h-dvh max-sm:max-h-none! max-sm:rounded-none!"
 		>
-			{self.data ? <Composer person={person} owner={self.data.person} /> : <Loading query={self} />}
+			{self.data ? (
+				<Composer heading={heading} person={person} owner={self.data.person} />
+			) : (
+				<Loading query={self} />
+			)}
 		</Dialog>
 	);
 }
 
-function Composer({ person, owner }: { person: PersonDetail; owner: PersonDetail | null }) {
+function Composer({
+	person,
+	owner,
+	heading,
+}: {
+	person: PersonDetail;
+	owner: PersonDetail | null;
+	heading: RefObject<HTMLHeadingElement | null>;
+}) {
+	const subject = useRef<HTMLInputElement>(null);
 	const t = useT();
 	const toast = useToast();
 	const confirm = useConfirm();
@@ -123,7 +139,7 @@ function Composer({ person, owner }: { person: PersonDetail; owner: PersonDetail
 		return (
 			<div className="relative">
 				{key === "subject" ? (
-					<TextField {...props} />
+					<TextField ref={subject} {...props} />
 				) : (
 					<TextArea
 						{...props}
@@ -195,6 +211,14 @@ function Composer({ person, owner }: { person: PersonDetail; owner: PersonDetail
 			</div>
 			{field("subject")}
 			{field("message")}
+			<LetterWording
+				draft={{ language, subject: letter.subject, message: letter.message }}
+				heading={heading}
+				apply={(wording) => {
+					setEdits((prev) => ({ ...prev, ...wording }));
+					subject.current?.focus();
+				}}
+			/>
 			{field("signature")}
 			<p className="text-sm text-ink-secondary">{t("people.letter.hint")}</p>
 			<Problem error={history.error} retry={history.refetch} />

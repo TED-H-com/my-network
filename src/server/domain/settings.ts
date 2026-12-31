@@ -73,6 +73,7 @@ export type StoredLine = z.infer<typeof storedLineSchema>;
 
 const SCHEMAS = {
 	followupSignatures: followupSignaturesSchema,
+	followupWording: z.strictObject({ enabled: z.boolean().default(false) }),
 	line: storedLineSchema,
 	googleAuth: z.object({
 		clientEncrypted: z.string().nullable().default(null),
@@ -159,6 +160,7 @@ export function updateFollowupSignatures(ctx: AppContext, text: string | null) {
 }
 
 const forms = {
+	followupWording: ["wording_changed", "Follow-up wording"],
 	aiLimits: ["limits_changed", "AI limits"],
 	ai: ["ai_changed", "AI settings"],
 	face: ["face_changed", "Face thresholds"],

@@ -12,6 +12,7 @@ import {
 	faceSettingsPutSchema,
 	faceSettingsSchema,
 	faceStatusSchema,
+	followupWordingPutSchema,
 	jsonTextSchema,
 	preferencesPutSchema,
 	preferencesSchema,
@@ -83,15 +84,17 @@ async function faceStatus(ctx: AppContext) {
 
 export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get("/api/settings", async (c) => {
-		const [preferences, ai, face, line] = await Promise.all([
+		const [preferences, ai, face, line, followupWording] = await Promise.all([
 			readSetting(ctx.db, "preferences"),
 			getAiSettingsView(ctx),
 			readSetting(ctx.db, "face"),
 			lineStatus(ctx),
+			readSetting(ctx.db, "followupWording"),
 		]);
 		return c.json(
 			settingsSchema.parse({
 				line,
+				followupWording,
 				preferences,
 				ai,
 				aiModels,
@@ -99,6 +102,15 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 				faceModels: await faceStatus(ctx),
 			}),
 		);
+	});
+
+	app.put("/api/settings/followup-wording", ownerOnly, async (c) => {
+		const { base, ...values } = followupWordingPutSchema.parse(
+			jsonTextSchema.parse(await c.req.text()),
+		);
+		const saved = await saveSettingForm(ctx, "followupWording", values, base);
+		ctx.events.publish({ type: "system" });
+		return c.json(saved);
 	});
 
 	const signatures = "/api/settings/followup-signatures";

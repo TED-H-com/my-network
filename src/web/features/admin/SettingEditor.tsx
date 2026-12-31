@@ -23,7 +23,7 @@ export function useSettingEditor<
 	send,
 	refresh,
 }: {
-	section: "ai" | "face" | "preferences" | "options" | "line";
+	section: "ai" | "followupWording" | "face" | "preferences" | "options" | "line";
 	snapshot: Result;
 	fields: Fields;
 	reason: string;
