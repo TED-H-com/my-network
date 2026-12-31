@@ -36,6 +36,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import { admin } from "../../data/admin.ts";
 import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
+import { resumeEnabled, setResume } from "../../data/place.ts";
 import { researchApi, researchSettings } from "../../data/research.ts";
 import { formatDate, languageOptions, toHtmlLang, useLanguage, useT } from "../../i18n/index.tsx";
 import { hasOpenDialog } from "../../ui/focus.ts";
@@ -112,6 +113,7 @@ function Region() {
 }
 
 function Appearance() {
+	const [resume, changeResume] = useState(resumeEnabled);
 	const t = useT();
 	const toast = useToast();
 	// The head script validates both values. Keep the document as the page-lifetime
@@ -159,6 +161,18 @@ function Appearance() {
 					{ value: "extra-large", label: t("admin.appearanceOptions.extraLarge") },
 				]}
 				onChange={(textSize) => apply({ ...value, textSize })}
+			/>
+			<Switch
+				checked={resume === true}
+				disabled={resume === null}
+				label={t("admin.appearanceOptions.resume")}
+				ariaLabel={t("admin.appearanceOptions.resume")}
+				description={
+					resume === null
+						? t("admin.appearanceOptions.blocked")
+						: t("admin.appearanceOptions.remember")
+				}
+				onCheckedChange={(checked) => changeResume(setResume(checked))}
 			/>
 		</>
 	);

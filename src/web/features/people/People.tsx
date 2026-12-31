@@ -6,6 +6,7 @@ import { type PeopleQuery, peopleQuerySchema } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import type { PersonSummary } from "../../../shared/model.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
+import { useListPlace } from "../../app/ResumePlace.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi, peopleUrl } from "../../data/people.ts";
@@ -60,6 +61,7 @@ function Row({
 	const name = joinBilingual(person.name) || person.nickname || t("people.unnamed");
 	return (
 		<li
+			data-place-id={person.id}
 			className={cx(
 				"flex min-w-0 items-center rounded-xl",
 				active ? "lg:bg-surface-tint" : "hover:bg-surface-subtle",
@@ -205,6 +207,7 @@ function useDirectory(props: DirectoryProps) {
 		enabled: desktop || !id,
 		refetchInterval: 60000,
 	});
+	useListPlace(list, list.data?.pages.length);
 	const items = list.data?.pages.flatMap((page) => page.items) ?? [];
 	// Directory is keyed by search, so a new filter starts with a fresh selection.
 	const [shown, setShown] = useState<string>();
@@ -292,6 +295,7 @@ function Directory(props: DirectoryProps) {
 	return (
 		<div className="grid items-start gap-6 [overflow-wrap:anywhere] lg:grid-cols-[minmax(17rem,36%)_minmax(0,1fr)]">
 			<section
+				data-place-pane
 				aria-label={t("nav.people")}
 				className="min-w-0 space-y-3 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:border-r lg:border-hairline lg:pr-4"
 			>
