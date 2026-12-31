@@ -75,7 +75,27 @@ site/         the project site (GitHub Pages) and its in-browser card designer
 test/         fixtures, integration helpers, Playwright end-to-end tests
 ```
 
+## Before upgrading
+
+When upgrading from v0.1.0, the new server migrates the database on first startup.
+Pending card readings can resume and incur charges.
+
+1. Let background work finish and pause edits. In **Export & backup**, download a ZIP with photos
+   and check for missing pictures. The archive is unencrypted and excludes sign-in secrets and the master key.
+2. Stop the old server. Keep the old software version, `.env` and a full copy of the data directory.
+   For Supabase, also save matching copies of Postgres and the Storage files. Keep `master.key` or
+   your configured `MYNETWORK_MASTER_KEY` private and available.
+3. Test the upgrade on an isolated copy with no connections to production data, storage or external services.
+   Check contact counts, photos and drafts. For the actual upgrade, keep the original data location
+   and master key. Make sure the old server has stopped before starting the new one.
+
+To roll back, stop the new server, preserve the upgraded data and start the old version on a separate
+copy of the pre-upgrade installation. That copy excludes later edits. For a ZIP restore into an empty
+installation, see [Where your data lives](#where-your-data-lives).
+
 ## Quickstart
+
+Already have data? Read [Before upgrading](#before-upgrading) first. These steps are for a fresh installation.
 
 Needs Docker with Compose v2.24 or newer. These steps use the default passphrase sign-in.
 
