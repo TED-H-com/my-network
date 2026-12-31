@@ -14,6 +14,7 @@ import {
 	selfSchema,
 	tagSuggestionOutcomeSchema,
 	unmergeRequestSchema,
+	wordingRequestSchema,
 } from "../../../shared/api.ts";
 import { type PersonEdit, personSaveSchema } from "../../../shared/edit.ts";
 import { badRequest } from "../../../shared/errors.ts";
@@ -28,6 +29,7 @@ import {
 	latestDuplicateScan,
 	startDuplicateScan,
 } from "../../domain/duplicate-scan.ts";
+import { suggestWording } from "../../domain/followup-wording.ts";
 import { archivePerson, deletePerson, restorePerson } from "../../domain/lifecycle.ts";
 import {
 	mergeIdentities,
@@ -54,7 +56,7 @@ import {
 	validPeopleFilters,
 } from "../../entity-ids.ts";
 import { stoppedLinks } from "../../google/sync.ts";
-import { type AppEnv, ownerOnly } from "../auth.ts";
+import { type AppEnv, ownerOnly, rejectCrossSite } from "../auth.ts";
 
 /** Only the owner sees stopped Google links and counts that include archived cards. */
 async function personDetail(db: Queryable, person: PersonDetail, owner: boolean) {
@@ -248,6 +250,17 @@ function registerScanRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 			),
 		),
 	);
+
+	app.post("/api/followup/wording", ownerOnly, rejectCrossSite, async (c) => {
+		const input = wordingRequestSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		const { signal } = c.req.raw;
+		try {
+			return c.json(await suggestWording(ctx, input, signal, c.req.header("X-AI-Destination")));
+		} catch (error) {
+			if (signal.aborted) return new Response(null, { status: 499 });
+			throw error;
+		}
+	});
 
 	app.post("/api/people/:id/tag-suggestions", async (c) => {
 		const { signal } = c.req.raw;

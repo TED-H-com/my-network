@@ -91,6 +91,10 @@ export const adminZh = {
 	regionTitle: "語言與地區",
 	appearance: "外觀",
 	appearanceOptions: {
+		resume: "重新開啟時回到上次的畫面",
+		remember:
+			"只在這個瀏覽器保留 24 小時，記住你上次開啟的畫面和紀錄、清單的篩選與排序方式，以及清單最上方的項目。不會儲存姓名、備註、搜尋文字或圖片。登出或關閉此功能時就會清除。",
+		blocked: "這個瀏覽器不允許儲存，無法記住上次的畫面。",
 		theme: "主題",
 		light: "淺色",
 		dark: "深色",
@@ -112,6 +116,9 @@ export const adminZh = {
 	applyResearch: "套用查詢設定",
 	researchData:
 		"本版只有 Claude 和 OpenAI 提供這項功能。你在名片頁面提出查詢時，系統會將聯絡人的姓名，以及名片第一個身分的組織和現任職稱送給你選用的服務。除了 Token 費用，服務供應商可能按每次網頁搜尋另外收費。只有你採用的資料才會加入聯絡人的備註。",
+	wording: "用 AI 建議追蹤信用字",
+	wordingData:
+		"每次確認後，只會將信件當下的主旨、內容與信件語言送給你設定的 AI 供應商。不會附上署名、你或收件人的聯絡方式、備註、其他名片或任何其他紀錄。寫在主旨和內容裡的資料都會送出。每次建議算一次 AI 呼叫，計入每月額度。",
 	usageTitle: "用量與額度",
 	quotaReached: "本月 AI 額度已用完。請調高額度或等到下個月再試。",
 	quotaWarning: "本月 AI 用量已達額度的 {percent}% 以上。",
@@ -147,6 +154,7 @@ export const adminZh = {
 		research: "背景資料查詢",
 		search: "AI 搜尋",
 		tags: "標籤建議",
+		letter: "追蹤信用字建議",
 		probe: "測試連線",
 		models: "模型清單",
 		eval: "辨識評測",
@@ -622,6 +630,10 @@ export const adminEn = {
 	regionTitle: "Language & region",
 	appearance: "Appearance",
 	appearanceOptions: {
+		resume: "Reopen where I left off",
+		remember:
+			"For 24 hours, this browser alone remembers the last screen and record you opened, the list filter and sort order, and which item was at the top. It never saves names, notes, search text or pictures here. Signing out or turning this off clears the record.",
+		blocked: "This browser does not allow storage, so it cannot remember where you left off.",
 		theme: "Theme",
 		light: "Light",
 		dark: "Dark",
@@ -644,6 +656,9 @@ export const adminEn = {
 	applyResearch: "Apply research setting",
 	researchData:
 		"Only Claude and OpenAI offer this feature in this version. When you request research on a card, your provider receives the contact’s name and the organization and current titles from the card’s first role. The provider may charge for each web search in addition to tokens. Only findings you accept go into the contact’s note.",
+	wording: "Suggest follow-up wording with AI",
+	wordingData:
+		"When you confirm, your configured AI provider receives only the current subject, message and letter language. The app does not attach your signature, your contact details or the recipient’s, notes, other cards or any other record. Everything written in the subject and message is included. Each suggestion counts as one AI call toward your monthly limits.",
 	usageTitle: "Usage and limits",
 	quotaReached: "Monthly AI limit reached. Raise the limit or try again next month.",
 	quotaWarning: "AI usage has reached at least {percent}% of a monthly limit.",
@@ -682,6 +697,7 @@ export const adminEn = {
 		research: "Background research",
 		search: "AI search",
 		tags: "Tag suggestions",
+		letter: "Follow-up wording",
 		probe: "Key check",
 		models: "Model listings",
 		eval: "Evaluation",

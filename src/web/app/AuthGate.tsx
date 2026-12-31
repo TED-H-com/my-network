@@ -28,13 +28,14 @@ import {
 import { errorText } from "../data/errors.ts";
 import { useServerEvents } from "../data/events.ts";
 import { queryKeys } from "../data/keys.ts";
-import { clearBrowserData } from "../data/privacy.ts";
+import { clearBrowserData, clearCachedData } from "../data/privacy.ts";
 import { gateRedirect, liffNotice, safeNext, sessionApi } from "../data/session.ts";
 import { type TranslateFn, useT } from "../i18n/index.tsx";
 import { LiffLinkDialog } from "../pages/LiffLinkDialog.tsx";
 import { pageHeading, useFocusOnChange } from "../ui/focus.ts";
 import { ErrorState, Spinner } from "../ui/index.ts";
 import { useGuardedLocation, useGuardedNavigate } from "./NavigationGuard.tsx";
+import { initialLaunch, ResumePlace } from "./ResumePlace.tsx";
 
 function Checking() {
 	const t = useT();
@@ -136,13 +137,20 @@ function useSessionQuery(auth: QueryClient) {
 	});
 }
 
-function useSignedOutCleanup(auth: QueryClient, signedIn: boolean | undefined) {
+function useSignedOutCleanup(
+	auth: QueryClient,
+	signedIn: boolean | undefined,
+	setup: boolean | undefined,
+) {
+	const wasSignedIn = useRef(false);
 	useEffect(() => {
 		if (signedIn === false) {
 			auth.getMutationCache().clear();
-			void clearBrowserData();
+			if (wasSignedIn.current || setup) void clearBrowserData();
+			else void clearCachedData();
 		}
-	}, [signedIn, auth]);
+		wasSignedIn.current = signedIn === true;
+	}, [signedIn, auth, setup]);
 }
 
 function listenForSessionEnd(auth: QueryClient, signOutOwner: () => void) {
@@ -204,7 +212,7 @@ function useSessionScreen(auth: QueryClient, t: TranslateFn) {
 	const state = session.data;
 	const signedIn = state?.authenticated;
 
-	useSignedOutCleanup(auth, signedIn);
+	useSignedOutCleanup(auth, signedIn, state?.setupRequired);
 	const [signingOut, setSigningOut] = useState(false);
 	useEffect(
 		() =>
@@ -259,6 +267,7 @@ function useSessionScreen(auth: QueryClient, t: TranslateFn) {
 }
 
 export function AuthGate({ createOwner, children }: GateProps) {
+	const [launch] = useState(initialLaunch);
 	const auth = useQueryClient();
 	const t = useT();
 	const { session, state, signedIn, screen, target, visible, offerLink, setOfferLink } =
@@ -283,7 +292,9 @@ export function AuthGate({ createOwner, children }: GateProps) {
 			{screen && (
 				<SessionContext.Provider value={state}>
 					<Owner screen={screen} visible={visible} createOwner={createOwner}>
-						{children}
+						<ResumePlace launch={launch} path={screen.path} search={screen.search}>
+							{children}
+						</ResumePlace>
 						{offerLink && <LiffLinkDialog onClose={() => setOfferLink(false)} />}
 					</Owner>
 				</SessionContext.Provider>

@@ -303,7 +303,20 @@ for (const language of LANGUAGES) {
 		const sections = await page
 			.locator('main a[href^="/settings?section="]')
 			.evaluateAll((links) => links.map((link) => (link as HTMLAnchorElement).href));
-		expect(sections).toHaveLength(11);
+		expect(sections.map((url) => new URL(url).searchParams.get("section"))).toEqual([
+			"regionTitle",
+			"appearance",
+			"ai",
+			"google",
+			"line",
+			"face",
+			"tokens",
+			"devices",
+			"pass",
+			"calendar",
+			"storage",
+			"about",
+		]);
 		// All panels are already rendered together on the wide layout.
 		for (const url of sections) {
 			if (info.project.name === "phone") await page.goto(url);

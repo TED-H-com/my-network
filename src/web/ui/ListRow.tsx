@@ -9,6 +9,7 @@ export interface ListRowProps {
 	readonly subtitle?: ReactNode | undefined;
 	readonly trailing?: ReactNode | undefined;
 	readonly chevron?: boolean | undefined;
+	readonly placeId?: string | undefined;
 	readonly href?: string | undefined;
 	readonly onClick?: (() => void) | undefined;
 	readonly disabled?: boolean | undefined;
@@ -22,6 +23,7 @@ export function ListRow({
 	trailing,
 	chevron,
 	href,
+	placeId,
 	onClick,
 	disabled = false,
 	className,
@@ -56,6 +58,7 @@ export function ListRow({
 	if (href !== undefined && !disabled) {
 		return (
 			<Link
+				data-place-id={placeId}
 				href={href}
 				onClick={onClick}
 				className={cx(

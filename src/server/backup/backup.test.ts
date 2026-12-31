@@ -597,12 +597,14 @@ it("restores a pending Read again as one reading without its old queue dependenc
 	).toEqual([{ kind: CARD_JOBS.read, status: "queued", after_job_id: null }]);
 });
 
-it("restores saved follow-up signatures in order from a native backup", async () => {
+it("restores follow-up wording consent and ordered signatures from a native backup", async () => {
 	const history = { signatures: ["測試署名\nSecond line", "Earlier"] };
 	await writeSetting(source.ctx.db, at, "followupSignatures", history);
+	await writeSetting(source.ctx.db, at, "followupWording", { enabled: true });
 	await writeInstallationBackup(source.ctx, createWriteStream(path));
 	await restoreInstallationBackup(target.ctx, path);
 	expect(await readSetting(target.ctx.db, "followupSignatures")).toEqual(history);
+	expect(await readSetting(target.ctx.db, "followupWording")).toEqual({ enabled: true });
 });
 
 it("keeps local settings, adds absent keys and counts only inserted rows after filtering", async () => {
