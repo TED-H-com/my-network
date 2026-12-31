@@ -344,7 +344,7 @@ test("disconnect with only a switch on keeps IDs without listing losses", async 
 	await expect(heading(page, line.channel)).toBeFocused();
 });
 
-test("disconnect clears a refused save after the switch is put back", async ({
+test("putting the switch back clears the save error before disconnect", async ({
 	page,
 	installation,
 }) => {
@@ -357,14 +357,15 @@ test("disconnect clears a refused save after the switch is put back", async ({
 	await expect(message).toBeVisible();
 	await press(page, toggle(page, line.liff));
 	await expect(text(page, line.dirty)).toHaveCount(0);
-	await expect(message).toBeVisible();
+	await expect(message).toHaveCount(0);
+	await expect(button(page, "儲存")).toBeDisabled();
 	await press(page, button(page, disconnect));
 	await decide(page);
 	await expect(heading(page, disconnect)).toHaveCount(0);
 	await expect(message).toHaveCount(0);
 });
 
-test("a disconnect that fails leaves an earlier refused save's message", async ({
+test("a failed disconnect shows its own error after the refused change is undone", async ({
 	page,
 	installation,
 }) => {
@@ -376,13 +377,14 @@ test("a disconnect that fails leaves an earlier refused save's message", async (
 	await expect(message).toBeVisible();
 	await press(page, toggle(page, line.liff));
 	await expect(text(page, line.dirty)).toHaveCount(0);
+	await expect(message).toHaveCount(0);
 	await page.route(`**${path}`, (r) =>
 		r.request().method() === "DELETE" ? r.abort() : r.fallback(),
 	);
 	await press(page, button(page, disconnect));
 	await decide(page);
 	await failure(page, disconnect, network);
-	await expect(message).toBeVisible();
+	await expect(message).toHaveCount(0);
 	await expect(heading(page, disconnect)).toBeVisible();
 });
 
