@@ -115,8 +115,3 @@ export function usePageHeaderSnapshot(path: string): PageHeaderConfig {
 	// The new route can receive focus before its page effect publishes the header.
 	return snapshot.path === path ? snapshot : EMPTY_HEADER;
 }
-
-export function PageHeader(props: PageHeaderConfig): null {
-	usePageHeader(props);
-	return null;
-}
