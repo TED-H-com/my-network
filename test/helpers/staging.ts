@@ -2,12 +2,15 @@ import {
 	ColumnNode,
 	type KyselyPlugin,
 	OrderByItemNode,
+	OrderByNode,
 	type PluginTransformQueryArgs,
 	type PluginTransformResultArgs,
 	QueryNode,
 	type QueryResult,
+	RawNode,
 	type RootOperationNode,
 	SelectQueryNode,
+	type SetOperationNode,
 	sql,
 	TableNode,
 	type UnknownRow,
@@ -146,15 +149,35 @@ export class AnyOrder implements KyselyPlugin {
 	transformQuery(args: PluginTransformQueryArgs): RootOperationNode {
 		const node = args.node;
 		if (!SelectQueryNode.is(node)) return node;
-		// Distinct rows, and the rows of a union, can only be sorted by what they select.
-		if (node.distinctOn !== undefined || (node.setOperations?.length ?? 0) > 0) return node;
+		// The rows of a union can only be sorted by what they select.
+		const parts = node.setOperations;
+		if (parts !== undefined && parts.length > 0)
+			return { ...node, setOperations: parts.map(withoutAnyOrder) };
+		// Neither can distinct rows.
+		if (node.distinctOn !== undefined) return node;
 		if (node.frontModifiers?.some((modifier) => modifier.modifier === "Distinct")) return node;
-		return QueryNode.cloneWithOrderByItems(node, [
-			OrderByItemNode.create(sql`random()`.toOperationNode()),
-		]);
+		return QueryNode.cloneWithOrderByItems(node, [anyRow]);
 	}
 
 	async transformResult(args: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> {
 		return args.result;
 	}
+}
+
+/** The order `AnyOrder` adds. */
+const anyRow = OrderByItemNode.create(sql`random()`.toOperationNode());
+// Other plugins copy the nodes they pass on, so the order is known by what it says.
+const isAnyRow = ({ orderBy, direction }: OrderByItemNode) =>
+	RawNode.is(orderBy) && orderBy.sqlFragments.join("") === "random()" && direction === undefined;
+
+// A part of a union is built, and so given this order, before the union takes it in. SQLite and
+// Postgres then refuse the order, because it would sort the whole union by something unselected.
+function withoutAnyOrder(operation: SetOperationNode): SetOperationNode {
+	const part = operation.expression;
+	if (!SelectQueryNode.is(part) || !part.orderBy?.items.some(isAnyRow)) return operation;
+	const { orderBy, ...rest } = part;
+	const items = orderBy?.items.filter((item) => !isAnyRow(item)) ?? [];
+	const expression: SelectQueryNode =
+		items.length > 0 ? { ...rest, orderBy: OrderByNode.create(items) } : rest;
+	return { ...operation, expression };
 }

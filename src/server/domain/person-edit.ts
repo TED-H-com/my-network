@@ -129,6 +129,8 @@ function cleanPersonEdit(edit: PersonEdit, keepEmptyRoles = false): PersonEdit {
 	return {
 		...edit,
 		name: trimBilingual(edit.name),
+		familyName: trimBilingual(edit.familyName),
+		givenName: trimBilingual(edit.givenName),
 		reading: edit.reading.trim(),
 		nickname: edit.nickname.trim(),
 		note: edit.note.trim(),
@@ -177,6 +179,10 @@ export function personValues(edit: PersonEdit, at: string) {
 	return {
 		name_local: edit.name.local,
 		name_latin: edit.name.latin,
+		family_local: edit.familyName.local,
+		given_local: edit.givenName.local,
+		family_latin: edit.familyName.latin,
+		given_latin: edit.givenName.latin,
 		name_key_local: matchKey(edit.name.local),
 		name_key_latin: matchKey(edit.name.latin),
 		name_reading: edit.reading,

@@ -46,6 +46,10 @@ export interface PersonTable {
 	id: string;
 	name_local: string;
 	name_latin: string;
+	family_local: string;
+	given_local: string;
+	family_latin: string;
+	given_latin: string;
 	/** `matchKey` of each side of the name, for finding the same person on another card. */
 	name_key_local: string;
 	name_key_latin: string;
@@ -182,6 +186,22 @@ export interface CardTable {
 
 	updated_at: string;
 	confirmed_at: string | null;
+}
+
+export interface CardResearchTable {
+	id: string;
+	card_id: string;
+	/** Retain the subject for erasure even after a card is detached. */
+	person_id: string;
+	version: number;
+	status: "done" | "empty" | "failed";
+	reason: string | null;
+	provider: "anthropic" | "openai";
+	model: string;
+	query_json: string;
+	findings_json: string;
+	created_at: string;
+	accepted_json: string | null;
 }
 
 export interface CardImageTable {
@@ -385,6 +405,16 @@ export interface GoogleLinkTable {
 }
 
 export interface Database {
+	reading_compare: {
+		job_id: string;
+		card_id: string;
+		person_id: string | null;
+		confirmed_at: string | null;
+		image_rev: number;
+		destination_json: string;
+		reading_json: string | null;
+		failure: string | null;
+	};
 	google_link: GoogleLinkTable;
 	google_import: {
 		job_id: string;
@@ -406,6 +436,7 @@ export interface Database {
 	contact_point: ContactPointTable;
 	capture_key: { client_key: string; created_at: string };
 	card: CardTable;
+	card_research: CardResearchTable;
 	card_image: CardImageTable;
 	card_identity: CardIdentityTable;
 	qr_payload: QrPayloadTable;

@@ -1316,6 +1316,17 @@ test("narrow phone and two-pane breakpoint handle long names, role removal and o
 	await page.setViewportSize({ width: info.project.name === "phone" ? 320 : 1024, height: 800 });
 	const name = "NarrowScreenTest".repeat(10);
 	const p = await seed(installation, name);
+	// A second organization shows when the picker's search has taken effect.
+	const other = await installation.api.post("/api/organizations", {
+		data: {
+			name: { local: "晴空測試公司", latin: "" },
+			kind: "company",
+			note: "",
+			website: "",
+			baseUpdatedAt: null,
+		},
+	});
+	expect(other.ok(), await other.text()).toBeTruthy();
 	await page.goto("/people");
 	const row = page.getByRole("button", { name: new RegExp(name) });
 	await expect(row).toBeVisible();
@@ -1327,8 +1338,12 @@ test("narrow phone and two-pane breakpoint handle long names, role removal and o
 	await button(page, "新增身分").click();
 	await button(role(page, 2), "搜尋現有組織").click();
 	const dialog = page.getByRole("dialog");
+	const choices = dialog.getByRole("button", { name: / · / });
+	await expect(choices).toHaveCount(2);
 	await dialog.getByRole("searchbox").fill("雲朵");
-	await dialog.getByRole("button", { name: /雲朵測試協會/ }).click();
+	// The earlier list is replaced while the search loads, so pick from the searched list.
+	await expect(choices).toHaveCount(1);
+	await choices.click();
 	await expect(pair(role(page, 2), "組織").getByLabel("中文／原文")).toHaveValue("雲朵測試協會");
 	await layout(page);
 	await button(role(page, 2), "移除身分 2").click();
@@ -1718,9 +1733,6 @@ test("contact actions follow kind and status, copy printed values and keep keybo
 });
 
 test.describe("the number formatter is fetched on demand", () => {
-	// A service worker would answer the page's requests for script files out of this test's reach.
-	test.use({ serviceWorkers: "block" });
-
 	test("numbers stay as printed while local display is off or its formatter cannot be fetched", async ({
 		page,
 		installation,

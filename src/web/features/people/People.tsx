@@ -6,6 +6,7 @@ import { type PeopleQuery, peopleQuerySchema } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import type { PersonSummary } from "../../../shared/model.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
+import { useListPlace } from "../../app/ResumePlace.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi, peopleUrl } from "../../data/people.ts";
@@ -22,6 +23,7 @@ import {
 	resolveBilingualDisplay,
 	TagChip,
 } from "../../ui/index.ts";
+import { NameGroups, useGroupJump } from "../NameGroups.tsx";
 import { Detail } from "./Detail.tsx";
 import { implicitPerson, toggle } from "./model.ts";
 import { SearchBar } from "./Search.tsx";
@@ -60,6 +62,7 @@ function Row({
 	const name = joinBilingual(person.name) || person.nickname || t("people.unnamed");
 	return (
 		<li
+			data-place-id={person.id}
 			className={cx(
 				"flex min-w-0 items-center rounded-xl",
 				active ? "lg:bg-surface-tint" : "hover:bg-surface-subtle",
@@ -198,13 +201,18 @@ function useDirectory(props: DirectoryProps) {
 		() => window.matchMedia("(min-width: 1024px)").matches,
 	);
 	const selection = useDirectorySelection();
-	const list = usePeople(query, !question && (desktop || !id));
+	const jump = useGroupJump(query.from);
+	const list = usePeople(
+		{ ...query, from: jump.from, cursor: jump.from ? undefined : query.cursor },
+		!question && (desktop || !id),
+	);
 	const dashboard = useQuery({
 		queryKey: queryKeys.dashboard,
 		queryFn: peopleApi.dashboard,
 		enabled: desktop || !id,
 		refetchInterval: 60000,
 	});
+	useListPlace(list, list.data?.pages.length);
 	const items = list.data?.pages.flatMap((page) => page.items) ?? [];
 	// Directory is keyed by search, so a new filter starts with a fresh selection.
 	const [shown, setShown] = useState<string>();
@@ -214,7 +222,7 @@ function useDirectory(props: DirectoryProps) {
 	const today = dashboard.data?.today;
 	const create = () => go("/people/new");
 	useDirectoryHeader(props, desktop, create);
-	return { query, go, create, online, desktop, list, items, current, today, selection };
+	return { query, go, create, online, desktop, list, jump, items, current, today, selection };
 }
 
 type DirectoryState = ReturnType<typeof useDirectory>;
@@ -259,20 +267,29 @@ function DirectoryResults({ directory }: { directory: DirectoryState }) {
 					</Button>
 				)}
 			</p>
-			<ul className="divide-y divide-hairline">
-				{items.map((person) => (
-					<Row
-						key={person.id}
-						person={person}
-						selected={selected}
-						selecting={selecting || !!selected.length}
-						choose={() => choose(person.id)}
-						active={desktop && person.id === current}
-						due={!!today && !!person.nextFollowupDate && person.nextFollowupDate <= today}
-						open={() => go(peopleUrl(query, person.id))}
-					/>
-				))}
-			</ul>
+			<NameGroups
+				groups={list.data.pages[0]?.groups}
+				jump={directory.jump}
+				items={items}
+				level="h2"
+			>
+				{(members) => (
+					<ul className="divide-y divide-hairline">
+						{members.map((person) => (
+							<Row
+								key={person.id}
+								person={person}
+								selected={selected}
+								selecting={selecting || !!selected.length}
+								choose={() => choose(person.id)}
+								active={desktop && person.id === current}
+								due={!!today && !!person.nextFollowupDate && person.nextFollowupDate <= today}
+								open={() => go(peopleUrl(query, person.id))}
+							/>
+						))}
+					</ul>
+				)}
+			</NameGroups>
 			<LoadMore
 				hasMore={online && list.hasNextPage}
 				autoLoad={false}
@@ -292,6 +309,7 @@ function Directory(props: DirectoryProps) {
 	return (
 		<div className="grid items-start gap-6 [overflow-wrap:anywhere] lg:grid-cols-[minmax(17rem,36%)_minmax(0,1fr)]">
 			<section
+				data-place-pane
 				aria-label={t("nav.people")}
 				className="min-w-0 space-y-3 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:border-r lg:border-hairline lg:pr-4"
 			>
@@ -299,6 +317,7 @@ function Directory(props: DirectoryProps) {
 				{selection.selected.length > 0 && (
 					<Selection ids={selection.selected} query={query} clear={selection.clear} />
 				)}
+				{directory.jump.restart}
 				{!question && <DirectoryResults directory={directory} />}
 			</section>
 			{desktop && current && <Detail key={current} id={current} />}

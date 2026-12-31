@@ -5,10 +5,13 @@ import {
 } from "../../../shared/api.ts";
 
 export type Incoming = ImportPreview["contacts"][number];
+export function needsDecision(row: Incoming) {
+	return row.candidates.length > 0 || row.duplicatePosition !== null;
+}
+
 export function decision(row: Incoming, value?: string): ImportDecision {
 	const position = row.position;
-	if (value === undefined)
-		value = row.candidates.length || row.duplicatePosition !== null ? "skip" : "new";
+	if (value === undefined) value = needsDecision(row) ? "skip" : "new";
 	if (value === "new") return { position, action: "new" };
 	const match = row.candidates.find((c) => value === c.personId);
 	return match

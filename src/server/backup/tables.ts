@@ -3,11 +3,11 @@ import type { Database } from "../db/schema.ts";
 
 /**
  * Everything travels except what belongs to one running installation: its sessions, its job
- * queue, Google import preview and login secrets. A backup never holds anything a passphrase can be guessed from.
+ * queue, temporary readings, Google import preview and login secrets. A backup never holds anything a passphrase can be guessed from.
  */
 export type TableName = Exclude<
 	keyof Database,
-	"session" | "job" | "auth_secret" | "google_import"
+	"session" | "job" | "auth_secret" | "google_import" | "reading_compare"
 >;
 
 export const BACKUP_COLUMNS = {
@@ -43,6 +43,10 @@ export const BACKUP_COLUMNS = {
 		"updated_at",
 		"client_key",
 		"client_key_hash",
+		"family_local",
+		"given_local",
+		"family_latin",
+		"given_latin",
 	],
 	organization: [
 		"id",
@@ -87,6 +91,20 @@ export const BACKUP_COLUMNS = {
 		"import_destination_json",
 		"replace_draft_hash",
 		"search_text",
+	],
+	card_research: [
+		"id",
+		"card_id",
+		"person_id",
+		"version",
+		"status",
+		"reason",
+		"provider",
+		"model",
+		"query_json",
+		"findings_json",
+		"created_at",
+		"accepted_json",
 	],
 	identity: [
 		"id",
@@ -240,6 +258,7 @@ export const BACKUP_TABLES: readonly Table[] = [
 	{ name: "organization", primaryKey: ["id"], binary: [] },
 	{ name: "capture_key", primaryKey: ["client_key"], binary: [] },
 	{ name: "card", primaryKey: ["id"], binary: [] },
+	{ name: "card_research", primaryKey: ["id"], binary: [] },
 	{ name: "identity", primaryKey: ["id"], binary: [] },
 	{ name: "identity_title", primaryKey: ["id"], binary: [] },
 	{ name: "contact_point", primaryKey: ["id"], binary: [] },

@@ -15,7 +15,7 @@ import {
 } from "../../../shared/extraction.ts";
 import { isTaxId, printedTaxId, taxIdContact } from "../../../shared/tax-id.ts";
 import { ORG_KINDS, PHONE_KINDS, TAG_CATEGORIES } from "../../../shared/vocab.ts";
-import { useT } from "../../i18n/index.tsx";
+import { removeRowLabel, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Badge,
 	BilingualField,
@@ -39,6 +39,7 @@ type Modify = (draft: CardDraft) => void;
 function useDraftEdits(draft: CardDraft, onChange: (value: CardDraft) => void) {
 	const t = useT();
 	const confirm = useConfirm();
+	const { language } = useLanguage();
 	const preferences = usePreferences();
 	const display = useNumberDisplay(preferences);
 	function edit(modify: Modify) {
@@ -47,15 +48,16 @@ function useDraftEdits(draft: CardDraft, onChange: (value: CardDraft) => void) {
 		onChange(next);
 	}
 	function remove(list: string, index: number, label: string, modify: Modify) {
+		const title = removeRowLabel(language, label);
 		return (
 			<IconButton
 				icon={Trash2}
 				variant="ghost"
-				label={t("common.removeItem", { name: label })}
+				label={title}
 				onClick={async () => {
 					if (
 						await confirm({
-							title: t("common.removeItem", { name: label }),
+							title,
 							description: t("cards.removeHint"),
 							tone: "danger",
 						})
@@ -199,7 +201,7 @@ function renderContact(
 					offerTaxId={path !== "sharedContacts" && tax < 0}
 					change={patch}
 				/>
-				{remove(path, i, t("cards.contact"), (d) => rows(d).splice(i, 1))}
+				{remove(path, i, t(`people.contact.${contact.kind}`), (d) => rows(d).splice(i, 1))}
 			</div>
 			{marks(`${base}.kind`)}
 			{contact.kind === "address" ? (

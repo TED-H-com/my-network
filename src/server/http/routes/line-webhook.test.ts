@@ -938,10 +938,13 @@ it("bounds pending prompt batches and releases capacity even after failed replie
 	await enable();
 	const { control } = mock();
 	control.enqueue({ hold: "issue", status: 503 });
+	// Each reply asks for the one held token, however late it reads its settings.
+	using tokens = vi.spyOn(ctx().lineTokens, "authorized");
 	try {
 		for (let i = 0; i < 4; i++)
 			expect((await send(body([text("private-message")]))).status).toBe(200);
 		await held(control, "issue");
+		await waitFor(() => tokens.mock.calls.length === 4);
 		expect((await send(body())).status).toBe(503);
 	} finally {
 		control.release("issue");

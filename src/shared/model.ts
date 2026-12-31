@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { bilingualSchema } from "./bilingual.ts";
+import { bilingual, bilingualSchema } from "./bilingual.ts";
 import { boxSchema, pointSchema } from "./geometry.ts";
 import {
 	CONTACT_KINDS,
@@ -85,6 +85,17 @@ const identitySchema = z.object({
 });
 export type Identity = z.infer<typeof identitySchema>;
 
+/** Only active details from the selected role belong on a public card. */
+export function isActiveContact(contact: Contact): boolean {
+	return contact.status !== "retired";
+}
+
+/** The public address-book card shows former titles only for an ended role with no current titles. */
+export function heldRoleTitles(identity: Identity) {
+	const held = identity.titles.filter((t) => t.isCurrent);
+	return held.length || identity.isCurrent ? held : identity.titles;
+}
+
 export const faceSchema = z.object({
 	id: z.string(),
 	source: z.enum(["person_photo", "card_image"]),
@@ -165,6 +176,8 @@ export const personDetailSchema = z.object({
 	introducerCounts: z.record(z.string(), z.number().int().positive()).optional(),
 	id: z.string(),
 	name: bilingualSchema,
+	familyName: bilingualSchema.default(bilingual),
+	givenName: bilingualSchema.default(bilingual),
 	reading: z.string(),
 	nickname: z.string(),
 	isSelf: z.boolean(),
@@ -191,7 +204,8 @@ export const personDetailSchema = z.object({
 	createdAt: z.string(),
 	updatedAt: z.string(),
 });
-export type PersonDetail = z.infer<typeof personDetailSchema>;
+/** Older JSON records can omit name parts. Parsing always supplies both pairs. */
+export type PersonDetail = z.input<typeof personDetailSchema>;
 
 export const organizationSummarySchema = z.object({
 	id: z.string(),

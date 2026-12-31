@@ -282,6 +282,11 @@ function googleMatchers(
 	const names = [fields.name_local, fields.name_latin].flatMap((name) =>
 		name ? [splitStructuredName(name)] : [],
 	);
+	for (const script of ["local", "latin"] as const) {
+		const family = fields[`family_${script}`];
+		const given = fields[`given_${script}`];
+		if (family && given) names.push([family, given, "", "", ""]);
+	}
 	function biography(value: string, noteLength?: number, summaryIds?: string[][]) {
 		if (summaryIds?.some((ids) => ids.some((id) => data.ids.has(id)))) return true;
 		const note = value.slice(0, noteLength);
@@ -502,14 +507,13 @@ export function sentContributions(
 				add(local, person.name.local);
 				add(latin, person.name.latin);
 				if (local === latin) add(local, value);
-			} else
-				add(
-					scalar(
-						person.name.local ? "name_local" : "name_latin",
-						person.name.local || person.name.latin,
-					),
-					value,
-				);
+			} else {
+				const script = person.name.local ? "local" : "latin";
+				const part = key === "familyName" ? "family" : "given";
+				const source =
+					scalar(`${part}_${script}`, value) ?? scalar(`name_${script}`, person.name[script]);
+				add(source, value);
+			}
 		}
 	}
 	if (sent("nicknames", "value", person.nickname))
@@ -728,6 +732,10 @@ function contributions(
 		fields.name_local,
 		fields.name_latin,
 		fields.name_reading,
+		fields.family_local,
+		fields.given_local,
+		fields.family_latin,
+		fields.given_latin,
 		fields.nickname,
 		...noteParts,
 		...roles.summaryParts,

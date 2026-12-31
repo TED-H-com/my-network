@@ -64,7 +64,10 @@ export function googleContact(
 	const { draft } = contact;
 	const rows = (key: string) => asArray(remote.fields[key]).map((row) => asRecord(row) ?? {});
 	const name = rows("names")[0] ?? {};
+	// Other entries come from other sources (a profile, for one). Only the entry that names the
+	// contact gives its parts, so the parts always describe the stored name.
 	draft.person.name = structuredName(
+		contact,
 		value(name, "familyName"),
 		value(name, "givenName"),
 		value(name, "middleName"),

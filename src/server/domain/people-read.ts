@@ -238,6 +238,11 @@ export function personFields(
 
 	return {
 		name: { local: person.name_local, latin: person.name_latin },
+		// Keep old detail records compact for JSON. The API schema and edit snapshots
+		// supply the empty bilingual pairs even when all four columns are blank.
+		...(person.family_local || person.given_local || person.family_latin || person.given_latin
+			? storedNameParts(person)
+			: {}),
 		reading: person.name_reading,
 		nickname: person.nickname,
 		isSelf: person.is_self === 1,
@@ -276,7 +281,7 @@ async function loadDetailRows(db: Queryable, people: readonly PersonTable[]) {
 				.selectFrom("card")
 				.selectAll()
 				.where("person_id", "in", part)
-				.where("status", "!=", "archived")
+				.where("status", "=", "confirmed")
 				.orderBy("id", "desc")
 				.execute(),
 		),
@@ -380,7 +385,14 @@ function personPhotos(
 	}));
 }
 
-function personDetail(person: PersonTable, rows: DetailRows): PersonDetail {
+export function storedNameParts(person: PersonTable) {
+	return {
+		familyName: { local: person.family_local, latin: person.family_latin },
+		givenName: { local: person.given_local, latin: person.given_latin },
+	};
+}
+
+function personDetail(person: PersonTable, rows: DetailRows) {
 	const {
 		identitiesByPerson,
 		orgs,
@@ -583,6 +595,7 @@ export function snapshotFromRows(
 
 	return {
 		name: { local: person.name_local, latin: person.name_latin },
+		...storedNameParts(person),
 		reading: person.name_reading,
 		nickname: person.nickname,
 		note: person.note,

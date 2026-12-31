@@ -524,7 +524,7 @@ describe("archive and erasure history", () => {
 		await legacyRedaction(ctx.db, prior.mergeId, "merge", "Dave");
 		expect((await record(prior.mergeId, "person")).name.latin).toBe("David Wang");
 		await erase(source);
-		expect(await record(prior.mergeId, "person")).toEqual({ mergedId: source });
+		expect(await record(prior.mergeId, "person")).toEqual({ mergedId: null });
 		expect((await edit(keeper)).name.latin).toBe("Meiching Lin");
 	});
 

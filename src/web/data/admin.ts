@@ -59,6 +59,12 @@ export const admin = {
 			api.aiModelsResultSchema,
 			jsonBody("POST", api.aiModelsInputSchema.parse(input)),
 		),
+	followupWording: (input: z.infer<typeof api.followupWordingPutSchema>) =>
+		request(
+			"/api/settings/followup-wording",
+			api.followupWordingSchema,
+			jsonBody("PUT", api.followupWordingPutSchema.parse(input)),
+		),
 	face: (input: z.infer<typeof api.faceSettingsPutSchema>) =>
 		request(
 			"/api/settings/face",
@@ -262,6 +268,17 @@ export async function restoreBackup(input: Upload, inspection: Inspection): Prom
 		...jsonBody("POST", { uploadId: inspection.uploadId }),
 		signal: input.signal,
 	});
+}
+
+export async function refreshImportLinks(links: api.ImportedPerson[]) {
+	const current: api.ImportedPerson[] = [];
+	for (let i = 0; i < links.length; i += api.IMPORT_LINK_LIMIT) {
+		const batch = links.slice(i, i + api.IMPORT_LINK_LIMIT);
+		current.push(
+			...(await request("/api/import/report", api.importLinksSchema, jsonBody("POST", batch))),
+		);
+	}
+	return current;
 }
 
 const googleImport = "/api/google/import";

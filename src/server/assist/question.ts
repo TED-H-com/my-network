@@ -121,7 +121,7 @@ OTHER FILTERS
   - "notContactedSince": for "not in touch for six months" or "haven't talked since March": the date before which the last contact must lie. Contacts the user has never been in touch with match too.
 - "followup": "due" when the question asks who should be contacted now or whose reminder is overdue; "scheduled" for anyone with a reminder set; otherwise "any".
 - "face": "with" or "without" only when the question asks about having a photo of the person's face; otherwise "any".
-- "sort": "recent" for most recently added or changed first, "last_contacted" for most recently in touch first, "followup" for the earliest reminder first; otherwise "name".
+- "sort": "added" for most recently added first, "recent" for most recently changed first, "last_contacted" for most recently in touch first, "followup" for the earliest reminder first; otherwise "name".
 
 UNDERSTOOD
 - "isSearch" is true when the question asks to find or list contacts, all of them included. A question that only asks for an order ("everyone, newest first") is a search with no filters.

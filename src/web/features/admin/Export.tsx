@@ -26,6 +26,7 @@ import {
 	TextField,
 	useConfirm,
 } from "../../ui/index.ts";
+import { sharedFailure, useUploadFocus } from "../../ui/recoveryFocus.tsx";
 import {
 	Facts,
 	Failure,
@@ -251,7 +252,9 @@ function Restore() {
 		return restoreBackup(start(file), inspect.data);
 	}, "all");
 	const busy = inspect.isPending || restore.isPending;
-	const error = inspect.error ?? restore.error;
+	const focus = useUploadFocus(busy);
+	const failure = sharedFailure([inspect, restore]);
+	const { error } = failure;
 	const expired = restore.error instanceof ApiError && restore.error.status === 404;
 	const uploading = inspect.isPending || (restore.isPending && inspect.data?.uploadId === null);
 	const heading = useResultHeading(restore.data ?? inspect.data);
@@ -293,6 +296,7 @@ function Restore() {
 								<Button
 									variant="secondary"
 									onClick={() => {
+										focus.onCancel();
 										controller.current?.abort();
 										if (inspect.isPending) inspect.reset();
 										else restore.reset();
@@ -304,6 +308,7 @@ function Restore() {
 						)}
 						{(!inspect.data || expired) && (
 							<Save
+								ref={focus.start}
 								pending={inspect.isPending}
 								disabled={!file?.size || occupied(data)}
 								label={t("admin.inspect")}
@@ -315,7 +320,7 @@ function Restore() {
 						)}
 						{error && (
 							<Failure
-								error={error}
+								{...failure}
 								description={uploadError(error, t)}
 								reload={() => {
 									restore.reset();
@@ -328,6 +333,7 @@ function Restore() {
 							<>
 								<Manifest ref={heading} inspection={inspect.data} />
 								<Save
+									ref={focus.start}
 									label={t("admin.restore")}
 									pending={restore.isPending}
 									disabled={occupied(data)}

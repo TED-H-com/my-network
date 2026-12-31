@@ -7,6 +7,7 @@ import { hasMatchableText } from "../../../shared/bilingual.ts";
 import type { Tag, TagWithCount } from "../../../shared/model.ts";
 import { TAG_CATEGORIES } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
+import { useListPlace } from "../../app/ResumePlace.tsx";
 import { storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, useDashboard, useTagSave } from "../../data/overview.ts";
@@ -22,6 +23,7 @@ import {
 	TextField,
 	useConfirm,
 } from "../../ui/index.ts";
+import { Alert, sharedFailure } from "../../ui/recoveryFocus.tsx";
 import { byCategory } from "./logic.ts";
 import { linkStyle, Problem, Status, useOnline } from "./Shared.tsx";
 
@@ -178,18 +180,18 @@ function TagFields({ editor }: { editor: TagEditor }) {
 			}}
 		>
 			{missing && (
-				<p role="alert" className="text-warning-700">
+				<Alert as="p" actionError={save.handled ? save.error : null} className="text-warning-700">
 					{t("overview.tagMissing")}
-				</p>
+				</Alert>
 			)}
 			{changed && (
 				<div className="rounded-xl bg-warning-50 p-3 text-warning-700">
-					<p role="alert">
+					<Alert as="p" actionError={save.handled ? save.error : null}>
 						{t("overview.tagChanged", {
 							name: changed.name,
 							category: t(`tagCategories.${changed.category}`),
 						})}
-					</p>
+					</Alert>
 					<Button variant="secondary" onClick={loadStored}>
 						{t("overview.loadTag")}
 					</Button>
@@ -318,7 +320,7 @@ function TagActions({ item, editor }: TagActionProps) {
 						}))}
 				/>
 			)}
-			<Problem error={merge.error ?? remove.error} reload={reload} />
+			<Problem {...sharedFailure([merge, remove])} reload={reload} />
 			<div className="flex flex-wrap justify-end gap-2">
 				{tags.length > 1 && <MergeTagButton item={item} editor={editor} />}
 				<DeleteTagButton item={item} editor={editor} />
@@ -346,6 +348,7 @@ export default function Tags() {
 	const t = useT();
 	usePageHeader({ title: t("nav.tags") });
 	const query = useQuery({ queryKey: queryKeys.tags, queryFn: overviewApi.tags });
+	useListPlace(query);
 	const tags = query.data?.items ?? [];
 	// Keep disappeared tags mounted for recovery. Only a new or still-existing tag
 	// occupies the editor, so opening another one never discards a stranded draft.
@@ -387,6 +390,7 @@ export default function Tags() {
 							{group.items.map((item) => (
 								<div
 									key={item.id}
+									data-place-id={item.id}
 									ref={item.id === focusId ? showTag : undefined}
 									aria-current={item.id === focusId ? "true" : undefined}
 									className="aria-[current=true]:bg-surface-tint"

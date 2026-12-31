@@ -6,9 +6,11 @@ import {
 	cardFacesSchema,
 	cardListSchema,
 	cardNeighboursSchema,
+	comparisonQueuedSchema,
 	dashboardSchema,
 	personListSchema,
 	type ReadDestination,
+	readingComparisonSchema,
 	readWaitingResultSchema,
 	selfSchema,
 	settingsSchema,
@@ -29,7 +31,13 @@ const path = (id: string) => `/api/cards/${encodeURIComponent(id)}`;
 const detail = (id: string, suffix = "", init?: RequestInit) =>
 	request(path(id) + suffix, cardDetailSchema, init);
 
+const comparisons = "/api/cards/readings/compare";
+
 export const cardsApi = {
+	compare: (cardIds: string[]) =>
+		request(comparisons, comparisonQueuedSchema, jsonBody("POST", { cardIds })),
+	comparison: (id: string) =>
+		request(`${comparisons}/${encodeURIComponent(id)}`, readingComparisonSchema),
 	list: (status: CardsQuery["status"], cursor: string | null, q = "") =>
 		request(`/api/cards${queryString({ status, cursor, q })}`, cardListSchema),
 	dashboard: () => request("/api/dashboard", dashboardSchema),
@@ -59,6 +67,10 @@ export const cardsApi = {
 	removeBack: (id: string) => detail(id, "/sides/back", { method: "DELETE" }),
 	adjust: (id: string, side: CardSide, adjust: CardImageAdjust) =>
 		detail(id, `/sides/${side}/adjust`, jsonBody("POST", adjust)),
+	undoAdjust: (id: string, side: CardSide, change: string) =>
+		detail(id, `/sides/${side}/undo-adjust${queryString({ change })}`, { method: "POST" }),
+	enhancedUrl: (id: string, side: CardSide, crop: string) =>
+		`${path(id)}/sides/${side}/enhanced${queryString({ crop })}`,
 	faces: (id: string) => request(`${path(id)}/faces`, cardFacesSchema),
 	people: (q: string, cursor: string | null) =>
 		request(`/api/people${queryString({ q, cursor })}`, personListSchema),

@@ -16,12 +16,12 @@ export function SectionHeader({ title, count, action, className, headingRef }: S
 				<h2
 					ref={headingRef}
 					tabIndex={headingRef ? -1 : undefined}
-					className="m-0 text-[13px] font-semibold tracking-wider uppercase text-ink-secondary"
+					className="m-0 text-[0.8125rem] font-semibold tracking-wider uppercase text-ink-secondary"
 				>
 					{title}
 				</h2>
 				{count !== undefined && count > 0 && (
-					<span className="text-[13px] font-medium text-ink-tertiary">{count}</span>
+					<span className="text-[0.8125rem] font-medium text-ink-tertiary">{count}</span>
 				)}
 			</div>
 			{action !== undefined && <div className="shrink-0">{action}</div>}

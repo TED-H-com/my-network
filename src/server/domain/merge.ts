@@ -65,6 +65,7 @@ import type {
 	TitleFields,
 } from "./merge-record.ts";
 import { projectedValues, transferred, transferredRows } from "./merge-values.ts";
+import { fillNameParts } from "./name-parts.ts";
 import { organizationSearchText, refreshOrganizationMembers } from "./organizations.ts";
 import {
 	loadConfirmedAvatar,
@@ -72,6 +73,7 @@ import {
 	refreshPeople,
 	refreshPersonSearch,
 	snapshotPersonEdit,
+	storedNameParts,
 	toTitle,
 } from "./people-read.ts";
 import { contactValues, titleValues } from "./person-edit.ts";
@@ -212,6 +214,16 @@ function personFill(kept: PersonTable, merged: PersonTable): FieldChange<PersonF
 	const text = ["name_local", "name_latin", "name_reading", "nickname"] as const;
 	for (const key of text)
 		if (kept[key] === "" && merged[key] !== "") fill(change, kept, key, merged[key]);
+	const result = { ...kept, ...change.after };
+	const parts = storedNameParts(kept);
+	fillNameParts(
+		{ name: { local: result.name_local, latin: result.name_latin }, ...parts },
+		storedNameParts(merged),
+	);
+	for (const script of ["local", "latin"] as const) {
+		fill(change, kept, `family_${script}`, parts.familyName[script]);
+		fill(change, kept, `given_${script}`, parts.givenName[script]);
+	}
 	// Both notes are kept: the owner wrote each of them.
 	fill(change, kept, "note", mergeNote(kept.note, merged.note));
 	fill(
@@ -685,6 +697,7 @@ async function moveCardsAndPhotos(tx: Tx, { keptId, mergedId }: MergePair) {
 			(row) => row.id,
 		);
 	const cardIds = await idsOf("card");
+	await tx.deleteFrom("reading_compare").where("person_id", "=", mergedId).execute();
 	const clearedIntroductions = (
 		await tx
 			.updateTable("card")
@@ -2104,6 +2117,8 @@ async function returnMediaAndReviews(
 	] as const;
 	for (const [table, ids] of back) {
 		for (const part of chunk(ids)) {
+			if (table === "card")
+				await tx.deleteFrom("reading_compare").where("card_id", "in", part).execute();
 			await tx
 				.updateTable(table)
 				.set({ person_id: mergedId })

@@ -58,7 +58,7 @@ function state(used: number, limit: number | null, warningPercent: number) {
 	return used * 100 >= limit * warningPercent ? "warning" : "ok";
 }
 
-async function quotaError(db: Queryable, month: string, timeZone: string) {
+async function quotaError(db: Queryable, month: string, timeZone: string, calls = 1) {
 	const limits = await readSetting(db, "aiLimits");
 	if (limits.monthlyCalls === null && limits.monthlyTokens === null) return null;
 	const totals = await aggregate(db).where("month", "=", month).executeTakeFirstOrThrow();
@@ -67,7 +67,8 @@ async function quotaError(db: Queryable, month: string, timeZone: string) {
 		["tokens", limits.monthlyTokens, totals.inputTokens + totals.outputTokens],
 	] as const;
 	for (const [which, limit, usage] of checks) {
-		if (limit !== null && usage >= limit) {
+		// There is no advance token count. Even a minimal answer needs a token per call.
+		if (limit !== null && usage + calls > limit) {
 			const resetsAt = resetTime(month, timeZone);
 			return new AppError(
 				"quota_exceeded",
@@ -80,11 +81,11 @@ async function quotaError(db: Queryable, month: string, timeZone: string) {
 }
 
 /** Avoid queueing an entire batch that cannot start. Each job still reserves its own call. */
-export async function checkAiQuota(ctx: AppContext) {
+export async function checkAiQuota(ctx: Pick<AppContext, "db" | "now" | "config">, calls = 1) {
 	const { timeZone } = ctx.config;
 	const now = ctx.now();
 	await abandonStale(ctx.db, now);
-	const error = await quotaError(ctx.db, localDate(timeZone, now).slice(0, 7), timeZone);
+	const error = await quotaError(ctx.db, localDate(timeZone, now).slice(0, 7), timeZone, calls);
 	if (error) throw error;
 }
 
@@ -131,11 +132,13 @@ export function meteredLLM(
 	ctx: AppContext,
 	purpose: Exclude<AiPurpose, "models">,
 	source: Source,
+	validate?: (value: unknown) => void,
 ): StructuredLLM;
 export function meteredLLM(
 	ctx: AppContext,
 	purpose: AiPurpose,
 	source: Source,
+	validate?: (value: unknown) => void,
 ): StructuredLLM | Listing {
 	const llm = "generate" in source ? source : createStructuredLLM(source);
 	async function run<T>(kind: AiPurpose, call: (report: UsageListener) => Promise<T>) {
@@ -144,7 +147,12 @@ export function meteredLLM(
 		let counts: Pick<AiUsageTable, "model" | "input_tokens" | "output_tokens"> | undefined;
 		try {
 			return await call(({ model, usage }) => {
-				counts = { model, input_tokens: usage.inputTokens, output_tokens: usage.outputTokens };
+				// Keep the configured model for letters. A provider could echo draft text in metadata.
+				counts = {
+					model: kind === "letter" ? llm.model : model,
+					input_tokens: usage.inputTokens,
+					output_tokens: usage.outputTokens,
+				};
 			});
 		} catch (error) {
 			errorCode = error instanceof AppError ? error.code : "internal";
@@ -163,12 +171,18 @@ export function meteredLLM(
 		listModels: (signal) => run("models", () => llm.listModels(signal)),
 	};
 	if (purpose === "models") return listing;
+	const research = llm.research?.bind(llm);
 	return {
 		...listing,
+		...(research && {
+			research: (request) => run("research", (report) => research(request, report)),
+		}),
 		generate: (request) =>
 			run(purpose, async (report) => {
 				const result = await llm.generate(request, report);
 				report(result);
+				// Count a schema failure as a failed call, retaining the reported token usage.
+				validate?.(result.value);
 				return result;
 			}),
 		probe: (signal) => run("probe", (report) => llm.probe(signal, report)),

@@ -6,6 +6,7 @@ import { admin } from "../../data/admin.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { gapAfter, timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Badge, Button, TextField } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { Failure, Loaded, Save, useAction } from "./common.tsx";
 import {
 	editLimit,
@@ -133,14 +134,19 @@ function Limits({ limits }: { limits: AiLimits }) {
 			},
 		});
 	}
+	const conflicted = limitConflict(save.error);
 	return (
 		<fieldset disabled={save.isPending} className="grid min-w-0 grid-cols-1 gap-3">
 			<legend className="mb-2 font-semibold text-ink-primary">{t("admin.editLimits")}</legend>
 			<p>{t("admin.quotaHelp")}</p>
 			{refusedBase && (
-				<p role="alert" className="rounded-xl bg-warning-50 p-3 text-warning-700">
+				<Alert
+					as="p"
+					actionError={conflicted ? save.error : null}
+					className="rounded-xl bg-warning-50 p-3 text-warning-700"
+				>
 					{t("admin.limitsChanged")}
-				</p>
+				</Alert>
 			)}
 			<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
 				{limitFields.map((key) => (
@@ -166,7 +172,7 @@ function Limits({ limits }: { limits: AiLimits }) {
 					/>
 				))}
 			</div>
-			<Failure error={limitConflict(save.error) ? null : save.error} />
+			<Failure error={conflicted ? null : save.error} />
 			<div className="flex flex-wrap gap-2">
 				<Save
 					pending={save.isPending}

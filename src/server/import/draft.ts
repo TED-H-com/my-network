@@ -15,6 +15,8 @@ export function newContact(position: number): ImportedContact {
 	return {
 		position,
 		draft: emptyDraft(),
+		familyName: bilingual(),
+		givenName: bilingual(),
 		note: "",
 		tags: [],
 		photo: null,
@@ -115,11 +117,13 @@ export function splitTitles(raw: string, ownFile = false) {
 }
 
 export function structuredName(
+	contact: Pick<ImportedContact, "familyName" | "givenName"> | null,
 	family: string | Bilingual,
 	given: string | Bilingual,
 	middle = "",
 	prefix = "",
 	suffix = "",
+	display?: Bilingual,
 ) {
 	const familyName = typeof family === "string" ? fullName(family) : family;
 	const givenName = typeof given === "string" ? fullName(given) : given;
@@ -137,7 +141,22 @@ export function structuredName(
 			.join(cjk ? "" : " "),
 		[givenName.latin, additional.latin, familyName.latin].filter(Boolean).join(" "),
 	);
-	return withAffixes(name, prefix, suffix);
+	// Generic CSV applies affixes to the display name even when supplied separately.
+	const combined = display ? { ...display } : name;
+	if (display) fill(combined, name);
+	const formatted = withAffixes({ ...combined }, prefix, suffix);
+	if (contact) {
+		for (const script of ["local", "latin"] as const) {
+			const f = familyName[script].trim();
+			const g = givenName[script].trim();
+			// Keep a complete source pair together, even if FN supplies a different display name.
+			if (!f || !g || formatted[script] !== combined[script] || contact.familyName[script])
+				continue;
+			contact.familyName[script] = f;
+			contact.givenName[script] = [g, additional[script]].filter(Boolean).join(" ");
+		}
+	}
+	return formatted;
 }
 
 export function withAffixes(name: Bilingual, prefix: string, suffix = "") {

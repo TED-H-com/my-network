@@ -1,7 +1,8 @@
-const CACHE_NAME = "my-network-shell-v2";
+const CACHE_NAME = "my-network-shell-v3";
 const APP_SHELL_FILES = [
 	"/",
 	"/index.html",
+	"/appearance.js",
 	"/manifest.webmanifest",
 	"/icon.svg",
 	"/icon-192.png",

@@ -177,11 +177,17 @@ export function suggested(
 
 // Only file-derived rows are staged. Even the first response resolves current
 // matches and file-wide counts in one short, read-only snapshot.
-export function walletPage(db: Db, file: Source, offset = 0, size: number = WALLET.page) {
+export function walletPage(
+	db: Db,
+	file: Source,
+	offset = 0,
+	size: number = WALLET.page,
+	only?: "undecided",
+) {
 	return readTransaction(db, async (db) => {
 		const end = offset + size;
 		const keys = await captures(db, file.rows);
-		const summary = { ...file.summary, new: 0, alreadyHere: 0, deleted: 0 };
+		const summary = { ...file.summary, new: 0, alreadyHere: 0, deleted: 0, undecided: 0 };
 		const projection = file.rows.map(({ draft, problems, position }) => {
 			const contact = newContact(position);
 			// No oversized matching input reaches normalization, name permutations or SQL.
@@ -189,24 +195,36 @@ export function walletPage(db: Db, file: Source, offset = 0, size: number = WALL
 				contact.draft = draft;
 			return contact;
 		});
-		const contacts = await previewInSnapshot(db, projection.slice(offset, end), projection);
+		// Only contact-only records can be undecided. Include them across the file for
+		// the count, but look up picture matches only when displaying those rows.
+		const lookup = projection.filter(
+			(_, i) => file.rows[i]?.contactOnly || (!only && i >= offset && i < end),
+		);
+		const contacts = await previewInSnapshot(db, lookup, projection);
+		const byPosition = new Map(contacts.map((contact) => [contact.position, contact]));
 		const rows = file.rows.flatMap((row, i) => {
 			// Undated records can share a digest across picture and contact rows.
 			const match = row.contactOnly ? undefined : keys.get(row.identity);
 			const status = !match ? "new" : match.id ? "alreadyHere" : "deleted";
 			summary[status]++;
-			const contact = contacts[i - offset];
+			const contact = byPosition.get(row.position);
 			if (!contact) return [];
+			const suggestion =
+				status === "new"
+					? suggested(
+							row,
+							contact.candidates.length > 0 ||
+								(contact.duplicatePosition !== null && contact.duplicatePosition < row.position),
+						)
+					: null;
+			if (suggestion === "undecided") summary.undecided++;
+			if (only && suggestion !== only) return [];
+			const index = only ? summary.undecided - 1 : i;
+			if (index < offset || index >= end) return [];
+			const { familyName, givenName, ...visible } = row;
 			return {
-				...row,
-				suggested:
-					status === "new"
-						? suggested(
-								row,
-								contact.candidates.length > 0 ||
-									(contact.duplicatePosition !== null && contact.duplicatePosition < row.position),
-							)
-						: null,
+				...visible,
+				suggested: suggestion,
 				status,
 				cardId: match?.id ?? null,
 				contentMatch: match?.id ? comparison(match.after_json, row.content) : null,
@@ -214,7 +232,8 @@ export function walletPage(db: Db, file: Source, offset = 0, size: number = WALL
 				duplicatePosition: contact.duplicatePosition,
 			};
 		});
-		return { summary, rows, nextCursor: end < file.rows.length ? String(end) : null };
+		const total = only ? summary.undecided : summary.total;
+		return { summary, rows, nextCursor: end < total ? String(end) : null };
 	});
 }
 

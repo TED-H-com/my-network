@@ -191,6 +191,28 @@ async function fill(ctx: AppContext): Promise<{ cardId: string }> {
 		})
 		.execute();
 	await ctx.db
+		.insertInto("card_research")
+		.values({
+			id: newId(),
+			card_id: card.id,
+			person_id: personId,
+			version: 1,
+			status: "done",
+			reason: null,
+			provider: "openai",
+			model: "a-research-model",
+			query_json: JSON.stringify({ name: "王大明", organization: "台北 🎪", titles: ["經理"] }),
+			findings_json: JSON.stringify([
+				{
+					text: "Edits the journal 期刊.",
+					sources: [{ title: "Journal", url: "https://example.org/journal?a=1&b=名片" }],
+				},
+			]),
+			created_at: at,
+			accepted_json: "[0]",
+		})
+		.execute();
+	await ctx.db
 		.insertInto("setting")
 		.values(
 			["b", "B", "_b", "a-b", "ab", "é", "名片", "😀"].map((key) => ({

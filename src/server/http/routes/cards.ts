@@ -16,6 +16,9 @@ import {
 	cardReprocessSchema,
 	cardSideUploadSchema,
 	cardsQuerySchema,
+	compareReadingsSchema,
+	comparisonQueuedSchema,
+	readingComparisonSchema,
 	readWaitingCardsSchema,
 	readWaitingResultSchema,
 } from "../../../shared/api.ts";
@@ -29,6 +32,13 @@ import {
 } from "../../../shared/confirm.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { isId } from "../../../shared/ids.ts";
+import {
+	acceptResearchSchema,
+	researchAcceptedSchema,
+	researchListSchema,
+	researchQueuedSchema,
+} from "../../../shared/research.ts";
+import { readBlob } from "../../blobs/blobs.ts";
 import type { AppContext } from "../../context.ts";
 import { readTransaction } from "../../db/util.ts";
 import {
@@ -50,7 +60,10 @@ import {
 } from "../../domain/cards.ts";
 import { confirmCard, detachCard, previewConfirm } from "../../domain/confirm.ts";
 import { archiveCard, deleteCard, restoreCard } from "../../domain/lifecycle.ts";
+import { getComparison, queueComparison } from "../../domain/reading-compare.ts";
+import { acceptResearch, listResearch, queueResearch } from "../../domain/research.ts";
 import { checkOrganizationId, requireId } from "../../entity-ids.ts";
+import { enhanceCrop } from "../../imaging/normalize.ts";
 import { type AppEnv, ownerOnly, rejectCrossSite, sessionId } from "../auth.ts";
 
 export async function multipartBody(c: Context<AppEnv>): Promise<unknown> {
@@ -211,11 +224,54 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		return c.json(await detail(id));
 	});
 
+	app.post("/api/cards/:id/sides/:side/undo-adjust", ownerOnly, async (c) => {
+		const id = requireId(c.req.param("id"), "Card");
+		const side = cardImageSchema.shape.side.parse(c.req.param("side"));
+		await adjustCardImage(
+			ctx,
+			id,
+			side,
+			{ undo: true, expected: c.req.query("change") },
+			c.get("principal").actor,
+		);
+		return c.json(await detail(id));
+	});
+
+	app.get("/api/cards/:id/sides/:side/enhanced", rejectCrossSite, async (c) => {
+		const id = requireId(c.req.param("id"), "Card");
+		const side = cardImageSchema.shape.side.parse(c.req.param("side"));
+		const image = await ctx.db
+			.selectFrom("card_image")
+			.select("cropped_sha")
+			.where("card_id", "=", id)
+			.where("side", "=", side)
+			.executeTakeFirst();
+		if (!image?.cropped_sha) throw new AppError("not_found", "No crop available for this side");
+		const crop = await readBlob(ctx, image.cropped_sha);
+		const bytes = await enhanceCrop(crop.bytes);
+		return c.body(new Uint8Array(bytes), 200, {
+			"Content-Type": "image/jpeg",
+			"Content-Length": String(bytes.byteLength),
+			"Cache-Control": "private, no-store",
+			"X-Content-Type-Options": "nosniff",
+		});
+	});
+
 	app.post("/api/cards/:id/reprocess", async (c) => {
 		const id = requireId(c.req.param("id"), "Card");
 		const options = cardReprocessSchema.parse(await jsonBody(c));
 		await reprocessCard(ctx, id, options, () => sessionId(c));
 		return c.json(await detail(id));
+	});
+
+	app.post("/api/cards/readings/compare", rejectCrossSite, ownerOnly, async (c) => {
+		const { cardIds } = compareReadingsSchema.parse(await jsonBody(c));
+		return c.json(comparisonQueuedSchema.parse(await queueComparison(ctx, cardIds)), 202);
+	});
+
+	app.get("/api/cards/readings/compare/:comparisonId", rejectCrossSite, async (c) => {
+		const id = requireId(c.req.param("comparisonId"), "Comparison");
+		return c.json(readingComparisonSchema.parse(await getComparison(ctx, id)));
 	});
 
 	app.post("/api/cards/read-waiting", async (c) => {
@@ -229,6 +285,28 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 		return c.json(cardCandidateListSchema.parse({ items }));
 	});
 
+	app.post("/api/cards/:id/research", ownerOnly, rejectCrossSite, async (c) =>
+		c.json(
+			researchQueuedSchema.parse(await queueResearch(ctx, requireId(c.req.param("id"), "Card"))),
+			202,
+		),
+	);
+	app.get("/api/cards/:id/research", rejectCrossSite, async (c) => {
+		const id = requireId(c.req.param("id"), "Card");
+		return c.json(
+			researchListSchema.parse(await readTransaction(ctx.db, (db) => listResearch(db, id))),
+		);
+	});
+	app.post("/api/cards/:id/research/:researchId/accept", ownerOnly, rejectCrossSite, async (c) => {
+		const id = requireId(c.req.param("id"), "Card");
+		const researchId = requireId(c.req.param("researchId"), "Research");
+		const { findings } = acceptResearchSchema.parse(await jsonBody(c));
+		return c.json(
+			researchAcceptedSchema.parse(
+				await acceptResearch(ctx, id, researchId, findings, c.get("principal").actor),
+			),
+		);
+	});
 	registerConfirmationRoutes(app, ctx, detail);
 }
 

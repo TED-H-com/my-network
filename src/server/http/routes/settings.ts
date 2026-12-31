@@ -12,15 +12,18 @@ import {
 	faceSettingsPutSchema,
 	faceSettingsSchema,
 	faceStatusSchema,
+	followupWordingPutSchema,
 	jsonTextSchema,
 	preferencesPutSchema,
 	preferencesSchema,
 	sameAiServer,
 	settingsSchema,
+	signatureInputSchema,
 	unmatchedFaceSchema,
 } from "../../../shared/api.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { lineDeleteSchema, linePutSchema } from "../../../shared/line.ts";
+import { researchPutSchema, researchSettingSchema } from "../../../shared/research.ts";
 import { AI_PROVIDERS } from "../../../shared/vocab.ts";
 import { DEFAULT_MODELS, SUGGESTED_MODELS } from "../../ai/models.ts";
 import type { AppContext } from "../../context.ts";
@@ -38,11 +41,12 @@ import {
 	resolveLlmSettings,
 	saveAiSettings,
 	saveSettingForm,
+	updateFollowupSignatures,
 } from "../../domain/settings.ts";
 import { requireId } from "../../entity-ids.ts";
 import { checkRelease } from "../../release-check.ts";
 import { appVersion } from "../../version.ts";
-import { type AppEnv, ownerOnly } from "../auth.ts";
+import { type AppEnv, ownerOnly, rejectCrossSite } from "../auth.ts";
 
 const aiModels = Object.fromEntries(
 	AI_PROVIDERS.map((provider) => [
@@ -83,17 +87,19 @@ async function faceStatus(ctx: AppContext) {
 
 export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get("/api/settings", async (c) => {
-		const [preferences, ai, face, line] = await Promise.all([
+		const [preferences, ai, face, line, followupWording] = await Promise.all([
 			readSetting(ctx.db, "preferences"),
 			getAiSettingsView(ctx),
 			readSetting(ctx.db, "face"),
 			lineStatus(ctx),
+			readSetting(ctx.db, "followupWording"),
 		]);
 		return c.json(
 			settingsSchema.parse({
 				version: appVersion(),
 				timeZone: ctx.config.timeZone,
 				line,
+				followupWording,
 				preferences,
 				ai,
 				aiModels,
@@ -106,6 +112,34 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, ctx: AppContext): void
 	app.post("/api/settings/release-check", ownerOnly, async (c) =>
 		c.json(await checkRelease(ctx.config, ctx.now)),
 	);
+
+	app.put("/api/settings/followup-wording", ownerOnly, async (c) => {
+		const { base, ...values } = followupWordingPutSchema.parse(
+			jsonTextSchema.parse(await c.req.text()),
+		);
+		const saved = await saveSettingForm(ctx, "followupWording", values, base);
+		ctx.events.publish({ type: "system" });
+		return c.json(saved);
+	});
+
+	const signatures = "/api/settings/followup-signatures";
+	app.get(signatures, async (c) => c.json(await readSetting(ctx.db, "followupSignatures")));
+	app.post(signatures, ownerOnly, async (c) => {
+		const input = signatureInputSchema.safeParse(jsonTextSchema.parse(await c.req.text()));
+		if (!input.success) throw badRequest("Enter a signature of 1 to 1,000 UTF-16 code units.");
+		return c.json(await updateFollowupSignatures(ctx, input.data.text));
+	});
+	app.delete(signatures, ownerOnly, async (c) => c.json(await updateFollowupSignatures(ctx, null)));
+
+	app.get("/api/settings/research", ownerOnly, rejectCrossSite, async (c) =>
+		c.json(researchSettingSchema.parse(await readSetting(ctx.db, "research"))),
+	);
+	app.put("/api/settings/research", ownerOnly, rejectCrossSite, async (c) => {
+		const { base, ...values } = researchPutSchema.parse(jsonTextSchema.parse(await c.req.text()));
+		const saved = await saveSettingForm(ctx, "research", values, base);
+		ctx.events.publish({ type: "system" });
+		return c.json(researchSettingSchema.parse(saved));
+	});
 
 	app.put("/api/settings/line", ownerOnly, async (c) => {
 		const input = linePutSchema.parse(jsonTextSchema.parse(await c.req.text()));

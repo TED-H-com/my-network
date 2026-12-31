@@ -50,7 +50,7 @@ export async function verifyIdentity(
 	}
 }
 
-function matches(login: Login | null, identity: Identity) {
+function matches(login: Pick<Login, "loginChannelId" | "liffId"> | null, identity: Identity) {
 	return (
 		login !== null &&
 		login.loginChannelId === identity.loginChannelId &&
@@ -75,15 +75,16 @@ function canLink(current: StoredLine, entry: Pending, now: number) {
 	);
 }
 
-// A separate store per app, in memory only. It never holds more than 100 entries, each bounded
-// by the transport's 64 KiB response limit. An expired entry cannot be used and leaves at the
-// next sign-in or read, so no timer is needed.
+// In memory per app, at most 100 entries bounded by the transport's 64 KiB response limit.
+// Only the latest sign-in for a subject on the same login channel and LIFF app can be used.
+// Expired entries leave on the next sign-in or read, so no timer is needed.
 export class PendingLinks {
 	private entries = new Map<string, Pending>();
 
 	add(identity: Identity, now: number) {
 		for (const [id, entry] of this.entries) {
-			if (entry.expires <= now) this.entries.delete(id);
+			if (entry.expires <= now || (entry.sub === identity.sub && matches(identity, entry)))
+				this.entries.delete(id);
 		}
 		if (this.entries.size >= 100) return null;
 		const id = randomUUID();

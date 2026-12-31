@@ -125,6 +125,13 @@ export const DESTINATIONS: readonly Destination[] = [
 		component: CardWallPage,
 	},
 	{
+		path: "/cards/compare/:id",
+		component: lazyPage(() => import("../features/cards/Comparison.tsx")),
+		titleKey: "cards.compare.title",
+		icon: CreditCard,
+		nav: "hidden",
+	},
+	{
 		path: "/cards/:id",
 		component: lazyPage(() => import("../features/cards/CardDetail.tsx")),
 		titleKey: "nav.cardDetail",

@@ -110,7 +110,7 @@ function ScriptInput({
 	};
 	return (
 		<div className={latin ? "flex min-w-0 flex-col gap-1" : "flex flex-col gap-1"}>
-			<label htmlFor={id} className="text-[13px] font-medium text-ink-secondary">
+			<label htmlFor={id} className="text-[0.8125rem] font-medium text-ink-secondary">
 				{t(`bilingual.${script}Label`)}
 			</label>
 			{multiline ? (
@@ -164,7 +164,7 @@ export function BilingualField(props: BilingualFieldProps) {
 				)}
 			</div>
 			{hasError && (
-				<p id={errorId} role="alert" className="m-0 text-[13px] leading-snug text-danger-700">
+				<p id={errorId} role="alert" className="m-0 text-[0.8125rem] leading-snug text-danger-700">
 					{error}
 				</p>
 			)}
@@ -172,7 +172,7 @@ export function BilingualField(props: BilingualFieldProps) {
 				<p
 					id={hintId}
 					hidden={hasError}
-					className="m-0 text-[13px] leading-snug text-ink-secondary"
+					className="m-0 text-[0.8125rem] leading-snug text-ink-secondary"
 				>
 					{hint}
 				</p>

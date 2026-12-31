@@ -33,8 +33,11 @@ export const wallet = {
 		const { status, body } = await upload(input, query ? `${preview}?${query}` : preview, "file");
 		return parseReply(status, () => walletPreviewSchema.parse(body));
 	},
-	rows: (file: Reference, cursor: string) =>
-		request(`${path(file, "/rows")}&cursor=${encodeURIComponent(cursor)}`, walletPageSchema),
+	rows: (file: Reference, cursor: string, onlyUndecided: boolean) =>
+		request(
+			`${path(file, "/rows")}&cursor=${encodeURIComponent(cursor)}${onlyUndecided ? "&only=undecided" : ""}`,
+			walletPageSchema,
+		),
 	async picture(file: Reference, position: number, signal: AbortSignal) {
 		const reply = await requestResponse(path(file, `/rows/${position}/picture`), { signal });
 		return reply.blob();

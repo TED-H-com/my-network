@@ -1,0 +1,215 @@
+import type { Locator, Page } from "@playwright/test";
+import { cardDetailSchema } from "../../src/shared/api.ts";
+import { bilingual } from "../../src/shared/bilingual.ts";
+import { emptyExtraction } from "../../src/shared/extraction.ts";
+import { cardContact, draft, draftIdentity } from "../helpers/drafts.ts";
+import { renderTestCard } from "../helpers/images.ts";
+import { LANGUAGES, setUiLanguage } from "./support/a11y.ts";
+import { expect, type Installation, test } from "./support/fixtures.ts";
+import { expectNoHorizontalOverflow } from "./support/layout.ts";
+
+async function capture({ api }: Installation) {
+	const result = await api.post("/api/cards", {
+		multipart: {
+			front: {
+				name: "ink.jpg",
+				mimeType: "image/jpeg",
+				buffer: await renderTestCard({ lines: ["Ink Test"] }),
+			},
+		},
+	});
+	expect(result.status()).toBe(201);
+	return `/cards/${(await result.json()).id}`;
+}
+
+async function tabTo(page: Page, target: Locator, reverse = false) {
+	await expect(target).toBeVisible();
+	for (let i = 0; i < 90; i++) {
+		if (await target.evaluate((node) => node === document.activeElement)) return;
+		await page.keyboard.press(reverse ? "Shift+Tab" : "Tab");
+	}
+	await expect(target).toBeFocused();
+}
+
+for (const language of LANGUAGES) {
+	const en = language === "en";
+	const title = en ? "The AI reading can fill empty fields" : "AI 讀到的內容可補上空白欄位";
+	const fill = en ? "Fill selected fields" : "補上勾選的欄位";
+	const save = en ? "Save draft" : "儲存草稿";
+	const local = en ? "Local script" : "中文／原文";
+	const latin = en ? "Latin script (English)" : "英文／拉丁字母";
+	const name = en ? "Name" : "姓名";
+	const button = (page: Page, label: string) =>
+		page.getByRole("button", { name: label, exact: true });
+
+	test(`chooses two late reading fields by keyboard before saving and confirming in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await setUiLanguage(page, language);
+		const { control } = installation.mock;
+		const reading = emptyExtraction();
+		reading.person.name = bilingual("誤讀測試", "Ink Test");
+		const first = "+1 202 555 0112";
+		const second = "+1 202 555 0113";
+		reading.identities = [
+			{
+				organization: bilingual("紙鳶測試社"),
+				organizationKind: "company",
+				department: bilingual("測試部"),
+				titles: [],
+				contacts: [cardContact("phone", first), cardContact("phone", second)],
+			},
+			{
+				organization: bilingual("藍星測試社"),
+				organizationKind: "company",
+				department: bilingual(),
+				titles: [bilingual("主任")],
+				contacts: [cardContact("email", "ink@example.org")],
+			},
+		];
+		reading.otherText = ["Ink".repeat(48)];
+		control.enqueue({ value: reading, hold: "late" });
+		const path = await capture(installation);
+		const api = `/api${path}`;
+		const detail = async () =>
+			cardDetailSchema.parse(await (await installation.api.get(api)).json());
+		const owner = draft({}, [draftIdentity(bilingual("紙鳶測試社"), [], { isPrimary: true })]);
+		const group = page.getByRole("group", { name, exact: true });
+		const ownName = group.getByLabel(local, { exact: true });
+		const panel = page.getByRole("region", { name: title });
+		try {
+			await expect.poll(() => control.requests[0]?.hold).toBe("late");
+			const stored = await installation.api.put(`${api}/draft`, { data: { draft: owner } });
+			expect(stored.status()).toBe(200);
+			await page.goto(path);
+			await ownName.pressSequentially("Owner");
+			await expect(panel).toHaveCount(0);
+		} finally {
+			control.release("late");
+		}
+		await expect(panel).toBeVisible({ timeout: 20000 });
+		await expect(ownName).toHaveValue("Owner");
+		await expect(panel).not.toContainText("誤讀測試");
+		await expect(panel).not.toContainText("ink@example.org");
+		const choices = panel.getByRole("checkbox");
+		await expect(choices).toHaveCount(6);
+		await expect(choices.nth(0)).toHaveAccessibleName(`${name} · ${latin} · Ink Test`);
+		await expect(choices.nth(1)).toHaveAccessibleName(
+			en ? /Department · Local script · 測試部/ : /部門 · 中文／原文 · 測試部/,
+		);
+		await expect(choices.nth(2)).toHaveAccessibleName(/0112$/);
+		await expect(choices.nth(3)).toHaveAccessibleName(/0113$/);
+		await expect(choices.nth(4)).toHaveAccessibleName(
+			en ? /Add role · 藍星測試社 \/ 主任/ : /新增身分 · 藍星測試社 \/ 主任/,
+		);
+		await expect(panel.locator(":checked")).toHaveCount(0);
+		await expect(button(page, fill)).toBeDisabled();
+		expect(
+			await panel.locator("label,button").evaluateAll((nodes) =>
+				nodes.every((node) => {
+					const rect = node.getBoundingClientRect();
+					return rect.height >= 44 && rect.width >= 44 && node.scrollWidth <= node.clientWidth + 1;
+				}),
+			),
+		).toBe(true);
+		await expectNoHorizontalOverflow(page);
+		await tabTo(page, choices.first(), true);
+		await page.keyboard.press("Space");
+		await page.keyboard.press("Tab");
+		await expect(choices.nth(1)).toBeFocused();
+		await page.keyboard.press("Space");
+		await tabTo(page, button(page, fill));
+		await page.keyboard.press("Enter");
+		const status = page
+			.getByRole("status")
+			.filter({ hasText: en ? "Fields filled · 2" : "已補上 2 個欄位" });
+		await expect(status).toBeFocused();
+		await expect(status).toHaveAttribute("aria-live", "polite");
+		await expect(choices).toHaveCount(4);
+		await expect(panel.locator(":checked")).toHaveCount(0);
+		await expect(group.getByLabel(latin, { exact: true })).toHaveValue("Ink Test");
+		await expect(
+			page
+				.getByRole("group", { name: en ? "Department" : "部門", exact: true })
+				.getByLabel(local, { exact: true }),
+		).toHaveValue("測試部");
+		await expect(ownName).toHaveValue("Owner");
+		expect((await detail()).draft).toEqual(owner);
+		const saving = page.waitForResponse(
+			(r) => r.url().endsWith(`${api}/draft`) && r.request().method() === "PUT",
+		);
+		await button(page, save).press("Enter");
+		const saved = await saving;
+		expect(saved.status()).toBe(200);
+		expect(saved.request().postDataJSON().base).toEqual(owner);
+		expect((await detail()).draft).toEqual(
+			draft(bilingual("Owner", "Ink Test"), [
+				draftIdentity(bilingual("紙鳶測試社"), [], {
+					isPrimary: true,
+					department: bilingual("測試部"),
+				}),
+			]),
+		);
+		await expect(choices).toHaveCount(4);
+		await button(page, en ? "New contact" : "新聯絡人").press("Enter");
+		await button(page, en ? "Confirm card" : "確認名片").press("Enter");
+		await tabTo(
+			page,
+			page.getByRole("dialog").getByRole("button", { name: en ? "Confirm" : "確認", exact: true }),
+		);
+		await page.keyboard.press("Enter");
+		await expect(page).toHaveURL(/\/people\//);
+		await page.goto(path);
+		await expect(button(page, en ? "Undo confirmation" : "取消確認")).toBeVisible();
+		await expect(panel).toHaveCount(0);
+		expect(control.requests).toHaveLength(1);
+	});
+
+	test(`hides reading drafts and clears suggestions after typing, dismissing or filling the last field in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await setUiLanguage(page, language);
+		const reading = emptyExtraction();
+		reading.person = { name: bilingual("字測試"), reading: "ㄗˋ" };
+		installation.mock.control.enqueue({ value: reading });
+		const path = await capture(installation);
+		await page.goto(path);
+		const input = page.getByRole("textbox", { name: en ? "Pronunciation" : "讀音", exact: true });
+		await expect(input).toHaveValue("ㄗˋ", { timeout: 20000 });
+		await tabTo(page, input);
+		await page.keyboard.press("Control+a");
+		await page.keyboard.press("Backspace");
+		const panel = page.getByRole("region", { name: title });
+		await expect(panel).toHaveCount(0);
+		await button(page, save).press("Enter");
+		await expect(panel).toBeVisible();
+		await input.pressSequentially("Mine");
+		await expect(panel).toHaveCount(0);
+		await page.keyboard.press("Control+a");
+		await page.keyboard.press("Backspace");
+		await tabTo(page, button(page, en ? "Hide suggestions for now" : "暫時隱藏建議"), true);
+		await page.keyboard.press("Enter");
+		await expect(panel).toHaveCount(0);
+		await expect(input).toHaveValue("");
+		await page.reload();
+		await tabTo(page, panel.getByRole("checkbox"));
+		await page.keyboard.press("Space");
+		await page.keyboard.press("Tab");
+		await expect(button(page, fill)).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect(input).toHaveValue("ㄗˋ");
+		await expect(panel).toHaveCount(0);
+		const filled = page
+			.getByRole("status")
+			.filter({ hasText: en ? "Fields filled · 1" : "已補上 1 個欄位" });
+		await expect(filled).toBeFocused();
+		// The line reports this fill only until the draft changes again.
+		await tabTo(page, input);
+		await page.keyboard.press("End");
+		await page.keyboard.type("1");
+		await expect(input).toHaveValue("ㄗˋ1");
+		await expect(filled).toHaveCount(0);
+	});
+}

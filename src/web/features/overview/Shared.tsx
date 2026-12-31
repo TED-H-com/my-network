@@ -18,6 +18,7 @@ import {
 	Skeleton,
 	useConfirm,
 } from "../../ui/index.ts";
+import type { ActionError } from "../../ui/recoveryFocus.tsx";
 import type { Answer } from "./answer.ts";
 
 export function DismissQuestion({ answer }: { answer: Answer }) {
@@ -81,8 +82,10 @@ export function More({
 export function Problem({
 	messages,
 	error,
+	actionError = error,
 	reload,
 }: {
+	actionError?: ActionError;
 	messages?: ErrorMessages | undefined;
 	error: Error | null;
 	reload?: (() => unknown) | undefined;
@@ -95,6 +98,7 @@ export function Problem({
 	return (
 		<ErrorState
 			compact
+			actionError={actionError}
 			title={t("overview.changeError")}
 			description={errorText(t, error, messages)}
 			retryLabel={t("overview.reload")}

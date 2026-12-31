@@ -2,8 +2,10 @@ import { randomBytes } from "node:crypto";
 import { WriteStream } from "node:fs";
 import { readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { arrayBuffer } from "node:stream/consumers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ZipFile } from "yauzl";
+import { ZipFile as ZipWriter } from "yazl";
 import { insertPhoto } from "../../../../test/helpers/faces.ts";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../../test/helpers/images.ts";
@@ -200,21 +202,49 @@ it("rejects damaged archives before changing settings, contacts or files", async
 	expect((await target.ctx.blobs.list()[Symbol.asyncIterator]().next()).done).toBe(true);
 });
 
+it("returns the expansion limit before starting a ZIP download", async () => {
+	source.config.maxRestoreBytes = 1024 ** 2;
+	await source.ctx.db
+		.insertInto("setting")
+		.values({
+			key: "long",
+			value_json: JSON.stringify("a".repeat(4 * 1024 ** 2)),
+			updated_at: at,
+		})
+		.execute();
+	const setTimeout = vi.fn();
+	const response = await client.app.request(
+		"/api/backup?photos=0",
+		{ headers: { Cookie: client.cookie } },
+		{ incoming: { socket: { setTimeout } } },
+	);
+	expect(setTimeout).toHaveBeenCalledWith(0);
+	expect(response.status).toBe(400);
+	expect(response.headers.has("Content-Disposition")).toBe(false);
+	expect(await response.json()).toMatchObject({
+		error: {
+			code: "bad_request",
+			details: { reason: "backup_expanded_size", maxBytes: 4 * 1024 ** 2 },
+		},
+	});
+	expect(await tempDirs()).toEqual([]);
+});
+
 it.each(["backup_expanded_size", "backup_compression_ratio"])(
 	"rejects %s before inflating or writing any backup member",
 	async (reason) => {
-		// Two tables, each under the expanded size limit. Only the combined size exceeds it.
-		const size = reason === "backup_expanded_size";
-		const note = size
-			? randomBytes(128 * 1024).toString("hex") + "a".repeat(2 * 1024 ** 2)
-			: "a".repeat(512 * 1024);
-		await savePerson(source.ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
-		await source.ctx.db.updateTable("person").set({ note }).execute();
-		await source.ctx.db
-			.updateTable("change_log")
-			.set({ after_json: JSON.stringify({ note }) })
-			.execute();
-		const bytes = await (await client.request("/api/backup")).arrayBuffer();
+		// Exercise the reader independently of the writer, which now prevents
+		// both failures. Each table fits the expansion cap on its own.
+		const archive = new ZipWriter();
+		const note =
+			reason === "backup_expanded_size"
+				? randomBytes(128 * 1024).toString("hex") + "a".repeat(2 * 1024 ** 2)
+				: "a".repeat(512 * 1024);
+		for (const table of ["person", "change_log"]) {
+			archive.addBuffer(Buffer.from(`${JSON.stringify({ note })}\n`), `data/${table}.ndjson`);
+		}
+		archive.end();
+		const bytes = await arrayBuffer(archive.outputStream);
 		target.config.maxRestoreBytes = 1024 ** 2;
 		expect(bytes.byteLength).toBeLessThan(target.config.maxRestoreBytes);
 		using reads = vi.spyOn(ZipFile.prototype, "openReadStreamLowLevel");
@@ -368,6 +398,7 @@ it("reports the corrupt source picture once when the download fails", async () =
 	using writing = vi.spyOn(backup, "writeInstallationBackup");
 	const log = vi.spyOn(ctx.log, "error");
 	const response = await client.request("/api/backup");
+	expect(response.status).toBe(200);
 	await expect(response.arrayBuffer()).rejects.toThrow();
 	await expect(writing.mock.results[0]?.value).rejects.toThrow(`Corrupt source blob ${key}`);
 	expect(log).toHaveBeenCalledOnce();
@@ -416,6 +447,7 @@ it("releases a large table snapshot before the first chunk and reports a later s
 	expect(await result.json()).toMatchObject({
 		rows: { person: 1 },
 		missingBlobs: 1,
+		blobsWritten: 0,
 		picturesIncluded: true,
 	});
 	expect(await target.ctx.db.selectFrom("person").select("id").execute()).toEqual([

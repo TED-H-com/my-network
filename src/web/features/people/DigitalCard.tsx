@@ -225,6 +225,7 @@ function CardPreview({ card }: { card: CardOptions }) {
 				onError={() => setBroken(urls.svg)}
 			/>
 			<Problem
+				actionError={null}
 				error={
 					check.error ??
 					(broken === urls.svg ? new AppError("internal", t("common.errorDescription")) : null)
@@ -289,7 +290,7 @@ function AccentField({ card }: { card: CardOptions }) {
 				error={!valid && t("people.hex")}
 				onValueChange={changeAccent}
 			/>
-			<div className="flex flex-wrap">
+			<div className="card-swatches flex flex-wrap rounded-xl">
 				{swatches.map((value) => (
 					<button
 						key={value}

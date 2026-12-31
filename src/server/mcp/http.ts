@@ -1,13 +1,15 @@
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { Hono } from "hono";
 import type { AppContext } from "../context.ts";
 import type { AppEnv } from "../http/auth.ts";
-import { createMcpServer } from "./server.ts";
 
 export function registerMcpRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.post("/api/mcp", async (c) => {
 		const request = c.req.raw;
 		const { signal } = request;
+		const [{ createMcpServer }, { WebStandardStreamableHTTPServerTransport }] = await Promise.all([
+			import("./server.ts"),
+			import("@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"),
+		]);
 		if (signal.aborted) return new Response(null, { status: 499 });
 		const server = createMcpServer(ctx, c.get("principal"));
 		const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });

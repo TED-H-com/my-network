@@ -71,6 +71,21 @@ describe("people over HTTP", () => {
 	const self = async () =>
 		selfSchema.parse(await (await client.request("/api/self")).json()).person;
 
+	it("excludes draft and archived meeting details even if linked to a person", async () => {
+		const { ctx } = runtime;
+		const { id } = await create();
+		const card = await createCard(ctx, { front: await renderTestCard() });
+		for (const status of ["draft", "archived", "confirmed"] as const) {
+			await ctx.db
+				.updateTable("card")
+				.set({ person_id: id, status, occasion: "Test meeting" })
+				.where("id", "=", card.id)
+				.execute();
+			expect((await get(id)).cards.map((c) => c.occasion)).toEqual(
+				status === "confirmed" ? ["Test meeting"] : [],
+			);
+		}
+	});
 	it.each(["GET", "PUT", "contacted", "archive"])(
 		"%s keeps the introduction count with its card",
 		async (method) => {
@@ -162,7 +177,7 @@ describe("people over HTTP", () => {
 			},
 			() => deletePerson(ctx, saved.id, { deleteCards: false }, "owner"),
 		);
-		expect(result).toEqual({ person: saved });
+		expect(result).toEqual({ person: personDetailSchema.parse(saved) });
 	});
 
 	it("serializes competing bulk adds and refuses the stale editor", async () => {

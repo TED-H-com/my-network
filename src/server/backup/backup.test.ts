@@ -25,6 +25,7 @@ import { migrateTo, migrateToLatest, openSqlite, schemaVersion } from "../db/con
 import type { Db, Tx } from "../db/schema.ts";
 import * as fold from "../db/search-fold.ts";
 import { chunk } from "../db/util.ts";
+import { restoreInstallationBackup, writeInstallationBackup } from "../domain/backup.ts";
 import { CARD_JOBS } from "../domain/card-queue.ts";
 import { createCard, createCardWithDraft, reprocessCard } from "../domain/cards.ts";
 import { sweepUnreferencedBlobs } from "../domain/lifecycle.ts";
@@ -33,7 +34,7 @@ import { savePerson } from "../domain/people.ts";
 import { applyPersonEdit } from "../domain/person-edit.ts";
 import { cardJobHandlers, reconcileCards } from "../domain/pipeline.ts";
 import { searchKeysCurrent } from "../domain/search-keys.ts";
-import { writeSetting } from "../domain/settings.ts";
+import { readSetting, writeSetting } from "../domain/settings.ts";
 import { claimJob } from "../jobs/queue.ts";
 import { createJobWorker } from "../jobs/worker.ts";
 import {
@@ -168,6 +169,33 @@ async function seed() {
 		})
 		.execute();
 	await db.insertInto("setting").values(setting("theme", "light")).execute();
+	await writeSetting(db, at, "research", { enabled: true });
+	await db
+		.insertInto("card_research")
+		.values({
+			id: newId(),
+			card_id: card.id,
+			person_id: personId,
+			version: 1,
+			status: "done",
+			reason: null,
+			provider: "openai",
+			model: "mock-gpt-small",
+			query_json: JSON.stringify({
+				name: input.name,
+				organization: input.identities[0]?.organization,
+				titles: input.identities[0]?.titles.map((t) => t.title),
+			}),
+			findings_json: JSON.stringify([
+				{
+					text: "Edits the journal.",
+					sources: [{ title: "Journal", url: "https://example.org/journal" }],
+				},
+			]),
+			created_at: at,
+			accepted_json: "[0]",
+		})
+		.execute();
 	await writeSetting(db, at, "aiLimits", {
 		monthlyCalls: 20,
 		monthlyTokens: 5000,
@@ -289,7 +317,14 @@ it("retains person creation keys and fingerprints across backup and restore", as
 it("covers the migrated tables, ordered columns and binary fields", async () => {
 	const actual = await source.ctx.db.introspection.getTables();
 	expect(actual.map((t) => t.name).sort()).toEqual(
-		[...BACKUP_TABLES.map((t) => t.name), "session", "job", "auth_secret", "google_import"].sort(),
+		[
+			...BACKUP_TABLES.map((t) => t.name),
+			"session",
+			"job",
+			"auth_secret",
+			"google_import",
+			"reading_compare",
+		].sort(),
 	);
 	// What each database calls a column of bytes.
 	const bytes = source.database.dialect === "postgres" ? "bytea" : "blob";
@@ -383,8 +418,9 @@ it("backfills consumed keys when upgrading a 0004 installation", async () => {
 it("settles unfinished readings outside drafts on upgrade and restore from 0006", async () => {
 	const { ctx, database } = source;
 	const schemaVersion = "0006_person_client_key";
-	const front = await renderTestCard();
+	// Write the rows while the current writers' columns still exist.
 	const owner = await savePerson(ctx, null, { edit: wangDaming(), baseUpdatedAt: null }, "owner");
+	const front = await renderTestCard();
 	const confirmed = await createCard(ctx, { front });
 	const archived = await createCard(ctx, { front });
 	const draft = await createCard(ctx, { front });
@@ -473,7 +509,8 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	for await (const entry of check.eachEntry()) {
 		last = entry.fileName;
 		expect(entry.fileName).not.toBe("data/google_import.ndjson");
-		if (entry.fileName.startsWith("blobs/")) expect(entry.compressionMethod).toBe(0);
+		expect(entry.fileName).not.toBe("data/reading_compare.ndjson");
+		expect(entry.compressionMethod).toBe(entry.fileName.startsWith("blobs/") ? 0 : 8);
 		if (entry.fileName === "data/face.ndjson") {
 			const bytes = await buffer(await check.openReadStreamPromise(entry));
 			expect(bytes.at(-1)).toBe(10);
@@ -529,7 +566,13 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	expect(
 		await target.ctx.db.selectFrom("blob").select("sha256").where("sha256", "in", left).execute(),
 	).toEqual([]);
-	for (const table of ["session", "job", "auth_secret", "google_import"] as const) {
+	for (const table of [
+		"session",
+		"job",
+		"auth_secret",
+		"google_import",
+		"reading_compare",
+	] as const) {
 		expect(await target.ctx.db.selectFrom(table).selectAll().execute()).toEqual([]);
 	}
 });
@@ -552,6 +595,16 @@ it("restores a pending Read again as one reading without its old queue dependenc
 	expect(
 		await target.ctx.db.selectFrom("job").select(["kind", "status", "after_job_id"]).execute(),
 	).toEqual([{ kind: CARD_JOBS.read, status: "queued", after_job_id: null }]);
+});
+
+it("restores follow-up wording consent and ordered signatures from a native backup", async () => {
+	const history = { signatures: ["測試署名\nSecond line", "Earlier"] };
+	await writeSetting(source.ctx.db, at, "followupSignatures", history);
+	await writeSetting(source.ctx.db, at, "followupWording", { enabled: true });
+	await writeInstallationBackup(source.ctx, createWriteStream(path));
+	await restoreInstallationBackup(target.ctx, path);
+	expect(await readSetting(target.ctx.db, "followupSignatures")).toEqual(history);
+	expect(await readSetting(target.ctx.db, "followupWording")).toEqual({ enabled: true });
 });
 
 it("keeps local settings, adds absent keys and counts only inserted rows after filtering", async () => {
@@ -809,6 +862,65 @@ it("pages through a repeated first key in a composite primary key", async () => 
 	expect(report.rows.person_tag).toBe(tags.length);
 });
 
+it.each(["person", "organization", "change_log"] as const)(
+	"restores 2,000 repetitive %s records without pictures",
+	async (table) => {
+		const rows = sql`with recursive seq(i) as (select 1 union all select i+1 from seq where i<2000)`;
+		const note = "Follow up. ".repeat(350);
+		const id = sql`cast(i as text)`;
+		const { db } = source.ctx;
+		if (table === "change_log") {
+			await db
+				.insertInto(table)
+				.columns([
+					"id",
+					"group_id",
+					"entity_type",
+					"entity_id",
+					"action",
+					"after_json",
+					"actor",
+					"created_at",
+				])
+				.expression(
+					sql`${rows} select ${id},'batch','person',${id},'update',${JSON.stringify({ note })},'owner',${at} from seq`,
+				)
+				.execute();
+		} else {
+			await db
+				.insertInto(table)
+				.columns(["id", "note", "created_at", "updated_at"])
+				.expression(sql`${rows} select ${id},${note},${at},${at} from seq`)
+				.execute();
+		}
+		// This later table is also over 100:1 alone. Storing the earlier
+		// table leaves enough room to compress it in the aggregate.
+		await db
+			.insertInto("setting")
+			.values(setting("later", "x".repeat(512 * 1024)))
+			.execute();
+		const manifest = await save();
+		expect(manifest.blobs.count).toBe(0);
+		const archive = await openVerifiedBackup(path);
+		try {
+			expect(archive.tables.get(table)?.deflated).toBe(false);
+			expect(archive.tables.get("setting")?.deflated).toBe(true);
+			const report = await restoreBackup(target.ctx, archive, options);
+			expect(report.rows[table]).toBe(2000);
+		} finally {
+			archive.zip.close();
+		}
+		const record = await target.ctx.db
+			.selectFrom(table)
+			.selectAll()
+			.where("id", "=", "2000")
+			.executeTakeFirstOrThrow();
+		expect(record).toMatchObject(
+			table === "change_log" ? { after_json: JSON.stringify({ note }) } : { note },
+		);
+	},
+);
+
 it("backs up and restores 5,000 people", async () => {
 	const db = source.ctx.db;
 	await applyPersonEdit(db, at, null, person({ local: "測試", latin: "Example" }), edit);
@@ -910,7 +1022,7 @@ it("backs up private in-memory SQLite through its original connection", async ()
 		await migrateToLatest(memory);
 		await memory.db.insertInto("setting").values(setting("memory", "kept")).execute();
 		const manifest = await writeBackup(
-			{ ...memory, blobs: source.ctx.blobs },
+			{ ...memory, blobs: source.ctx.blobs, config: source.config },
 			createWriteStream(path),
 			{
 				...options,

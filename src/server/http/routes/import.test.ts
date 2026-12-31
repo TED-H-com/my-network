@@ -437,3 +437,58 @@ it("merging the same vCard twice appends only new note lines under one date", as
 		} else expect(stored.note).toBe(after);
 	}
 });
+
+it.each([
+	["CSV", "Name,Email\r\nOrchid Fiction,orchid@example.test\r\n"],
+	[
+		"vCard",
+		"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Orchid Fiction\r\nEMAIL:orchid@example.test\r\nEND:VCARD\r\n",
+	],
+])(
+	"refreshes a %s merge report after deletion and refuses reuse of the preview",
+	async (_, text) => {
+		const { ctx } = runtime;
+		const bytes = Buffer.from(text);
+		const { id } = await savePerson(
+			ctx,
+			null,
+			{ edit: person({ latin: "Orchid Fiction" }), baseUpdatedAt: null },
+			"owner",
+		);
+		const read = async () =>
+			importPreviewSchema.parse(await (await client.request(preview, upload(bytes))).json());
+		const { fileSha256, contacts } = await read();
+		expect(contacts[0]?.candidates).toMatchObject([{ personId: id }]);
+		const decisions = JSON.stringify([{ position: 1, action: "merge", personId: id }]);
+		const merge = async () =>
+			importReportSchema.parse(
+				await (await client.request(apply, upload(bytes, { fileSha256, decisions }))).json(),
+			);
+		const report = await merge();
+		expect(report.merged).toEqual([{ position: 1, personId: id }]);
+		const refresh = () =>
+			client.request("/api/import/report", { method: "POST", body: JSON.stringify(report.merged) });
+		expect(await (await refresh()).json()).toEqual(report.merged);
+		expect((await client.request(`/api/people/${id}`, { method: "DELETE" })).status).toBe(204);
+		expect((await read()).contacts[0]?.candidates).toEqual([]);
+		expect(await merge()).toMatchObject({
+			merged: [],
+			created: [],
+			failed: [{ position: 1, message: "Person not found" }],
+		});
+		expect(await (await refresh()).json()).toEqual([
+			{ position: 1, personId: null, reason: "deleted" },
+		]);
+		expect(await ctx.db.selectFrom("job").select("id").execute()).toEqual([]);
+	},
+);
+
+it("accepts 500 report positions and rejects 501 and incomplete deletion markers", async () => {
+	const entry = { position: 1, personId: null, reason: "deleted" };
+	const send = (links: unknown[]) =>
+		client.request("/api/import/report", { method: "POST", body: JSON.stringify(links) });
+	const full = Array.from({ length: 500 }, (_, i) => ({ ...entry, position: i + 1 }));
+	expect(await (await send(full)).json()).toEqual(full);
+	expect((await send([...full, entry])).status).toBe(400);
+	expect((await send([{ position: 1, personId: null }])).status).toBe(400);
+});

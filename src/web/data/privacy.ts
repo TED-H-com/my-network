@@ -1,3 +1,5 @@
+import { forgetPlace } from "./place.ts";
+
 export const RECENT_SEARCHES = "my-network.recent-searches";
 
 async function clearEntry(cache: Cache, request: Request) {
@@ -16,11 +18,17 @@ async function clearEntry(cache: Cache, request: Request) {
 }
 
 /**
- * Queries and mutations live only in memory. Recent searches are the only personal web storage
- * entry. Leave the language preference and IndexedDB alone: it holds the original unsent photos.
+ * Remove recent searches and the last place. Keep language, appearance, the resume switch and
+ * IndexedDB (the original unsent photos). Queries and mutations live only in memory.
  * Keep the offline shell and scripts, but remove API responses and images even from older caches.
  */
 export async function clearBrowserData(): Promise<void> {
+	forgetPlace();
+	await clearCachedData();
+}
+
+/** A first visit without a cookie may still resume after sign-in. */
+export async function clearCachedData(): Promise<void> {
 	try {
 		localStorage.removeItem(RECENT_SEARCHES);
 	} catch {

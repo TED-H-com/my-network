@@ -6,9 +6,6 @@ import { expect, PASSPHRASE, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { uncertainName } from "./support/review.ts";
 
-// Playwright must see the answer request even if the worker would claim the page mid-test.
-test.use({ serviceWorkers: "block" });
-
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const confirm = (page: Page, name: string) =>
 	page.getByRole("dialog").getByRole("button", { name, exact: true }).click();

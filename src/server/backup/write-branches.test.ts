@@ -1,13 +1,15 @@
-import { createWriteStream } from "node:fs";
-import { mkdir, truncate } from "node:fs/promises";
+import { createWriteStream, WriteStream } from "node:fs";
+import { mkdir, stat, truncate } from "node:fs/promises";
 import { join } from "node:path";
 import { sql } from "kysely";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import { ZipFile } from "yazl";
 import { embedding, insertFace, insertPhoto } from "../../../test/helpers/faces.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { migrateToLatest, openSqlite, schemaVersion } from "../db/connect.ts";
-import { MAX_BLOB, MAX_LINE, MAX_MANIFEST } from "./format.ts";
-import { writeBackup } from "./index.ts";
+import { MAX_BLOB, MAX_ENTRIES, MAX_LINE, MAX_MANIFEST } from "./format.ts";
+import { BACKUP_TABLES, openVerifiedBackup, restoreBackup, writeBackup } from "./index.ts";
+import { checkEntryCount, fitsCompressionLimit, manifestSizeBound } from "./write.ts";
 
 let runtime: TestRuntime;
 const at = "2026-12-27T00:00:00Z";
@@ -76,11 +78,20 @@ it("bounds the encoded row including JSON escapes at 64 MiB", async () => {
 	});
 });
 
-it("refuses oversized encoded manifest metadata before finalizing the ZIP", async () => {
+it("bounds the all-missing manifest at exactly 144 MiB including quotes and commas", () => {
+	const bytes =
+		MAX_MANIFEST - Buffer.byteLength(JSON.stringify(["a".repeat(64), "b".repeat(64)])) + 2;
+	expect(manifestSizeBound(bytes, 2)).toBe(MAX_MANIFEST);
+	expect(manifestSizeBound(MAX_MANIFEST, 0)).toBe(MAX_MANIFEST);
+	expect(() => manifestSizeBound(bytes + 1, 2)).toThrow("Backup manifest exceeds 144 MiB");
+});
+
+it("refuses oversized encoded manifest metadata before starting the ZIP", async () => {
 	await expect(save("\u0001".repeat(Math.ceil(MAX_MANIFEST / 6)))).rejects.toMatchObject({
 		code: "payload_too_large",
-		message: "Backup manifest too large",
+		message: "Backup manifest exceeds 144 MiB",
 	});
+	expect((await stat(join(runtime.dataDir, "out.zip"))).size).toBe(0);
 });
 
 async function picture() {
@@ -109,6 +120,117 @@ it("rejects an oversized stored picture before comparing its digest", async () =
 	await truncate(path, MAX_BLOB + 1);
 	await expect(save()).rejects.toMatchObject({
 		code: "payload_too_large",
-		message: "Backup exceeds ZIP entry limits",
+		message: "Backup blob exceeds 256 MiB",
 	});
+});
+
+it("allows 99:1 with a one-point margin and stores one byte beyond it", () => {
+	expect(fitsCompressionLimit(9900, 100)).toBe(true);
+	expect(fitsCompressionLimit(9901, 100)).toBe(false);
+});
+
+it("reserves an entry for the manifest and every table at the picture limit", () => {
+	const pictures = MAX_ENTRIES - BACKUP_TABLES.length - 1;
+	expect(() => checkEntryCount(pictures)).not.toThrow();
+	expect(() => checkEntryCount(pictures + 1)).toThrow("Backup exceeds 2000000 ZIP entries");
+});
+
+it("excludes picture reservations for a database-only archive", async () => {
+	await picture();
+	await runtime.ctx.db
+		.updateTable("blob")
+		.set({ size: MAX_BLOB + 1 })
+		.execute();
+	runtime.config.maxRestoreBytes = 1024 ** 2;
+	const manifest = await writeBackup(
+		runtime.ctx,
+		createWriteStream(join(runtime.dataDir, "out.zip")),
+		{
+			appVersion: "0.1.0",
+			createdAt: new Date(at),
+			schemaVersion: schemaVersion(runtime.ctx.dialect),
+			includeBlobs: false,
+		},
+	);
+	expect(manifest.blobs).toEqual({ count: 0, bytes: 0 });
+	expect(manifest.missingBlobs).toEqual([]);
+});
+
+it("stops an oversized snapshot before starting any ZIP entries", async () => {
+	runtime.config.maxRestoreBytes = 1024 ** 2;
+	await runtime.ctx.db
+		.insertInto("setting")
+		.values({
+			key: "oversize",
+			value_json: JSON.stringify("a".repeat(4 * 1024 ** 2)),
+			updated_at: at,
+		})
+		.execute();
+	using entries = vi.spyOn(ZipFile.prototype, "addReadStream");
+	using writes = vi.spyOn(WriteStream.prototype, "write");
+	await expect(save()).rejects.toMatchObject({
+		code: "bad_request",
+		details: { reason: "backup_expanded_size", maxBytes: 4 * 1024 ** 2 },
+	});
+	expect(entries).not.toHaveBeenCalled();
+	expect(writes).not.toHaveBeenCalled();
+});
+
+it("stops the stream if a restored row understates the actual picture length", async () => {
+	await picture();
+	const { ctx, dataDir } = runtime;
+	// Restore verifies the file against its key and the manifest, but copies
+	// the archived blob.size independently. Exercise that path with a bad row.
+	await ctx.db.updateTable("blob").set({ size: 1 }).execute();
+	await save();
+	const file = join(dataDir, "out.zip");
+	const archive = await openVerifiedBackup(file);
+	const limit = archive.expandedBytes - 1;
+	archive.zip.close();
+	const target = await createTestRuntime();
+	try {
+		const schema = schemaVersion(target.ctx.dialect);
+		await restoreBackup(target.ctx, file, { schemaVersion: schema });
+		target.config.maxRestoreBytes = limit / 4;
+		const output = join(target.dataDir, "partial.zip");
+		await expect(
+			writeBackup(target.ctx, createWriteStream(output), {
+				appVersion: "0.1.0",
+				createdAt: new Date(at),
+				schemaVersion: schema,
+			}),
+		).rejects.toMatchObject({
+			code: "bad_request",
+			message: expect.stringContaining(`uncompressed backup size exceeds ${limit} bytes`),
+			details: { reason: "backup_expanded_size", maxBytes: limit },
+		});
+		expect((await stat(output)).size).toBeGreaterThan(0);
+		await expect(openVerifiedBackup(output)).rejects.toThrow();
+	} finally {
+		await target.dispose();
+	}
+});
+
+it("counts the compressed size of earlier tables when deciding whether the next fits", async () => {
+	// The first table fits. The second would only fit if we credited the first
+	// at its uncompressed size or forgot the first table's expanded bytes.
+	for (const [table, count] of [
+		["person", 5],
+		["organization", 11],
+	] as const) {
+		await runtime.ctx.db
+			.insertInto(table)
+			.columns(["id", "note", "created_at", "updated_at"])
+			.expression(sql`with recursive seq(i) as (select 1 union all select i+1 from seq where i<${count})
+				select cast(i as text),${"x".repeat(3900)},${at},${at} from seq`)
+			.execute();
+	}
+	await save();
+	const archive = await openVerifiedBackup(join(runtime.dataDir, "out.zip"));
+	try {
+		expect(archive.tables.get("person")?.deflated).toBe(true);
+		expect(archive.tables.get("organization")?.deflated).toBe(false);
+	} finally {
+		archive.zip.close();
+	}
 });

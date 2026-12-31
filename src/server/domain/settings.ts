@@ -5,7 +5,9 @@ import {
 	type AiSettingsInput,
 	aiLimitsSchema,
 	faceSettingsSchema,
+	followupSignaturesSchema,
 	preferencesSchema,
+	SIGNATURE_COUNT,
 	sameAiServer,
 	sameSettingField,
 } from "../../shared/api.ts";
@@ -74,6 +76,8 @@ const SCHEMAS = {
 		enabled: z.boolean().default(false),
 		includePhotos: z.boolean().default(true),
 	}),
+	followupSignatures: followupSignaturesSchema,
+	followupWording: z.strictObject({ enabled: z.boolean().default(false) }),
 	line: storedLineSchema,
 	googleAuth: z.object({
 		clientEncrypted: z.string().nullable().default(null),
@@ -101,6 +105,7 @@ const SCHEMAS = {
 	preferences: preferencesSchema,
 	ai: storedAiSchema,
 	aiLimits: aiLimitsSchema,
+	research: z.object({ enabled: z.boolean().default(false) }),
 	face: faceSettingsSchema,
 } as const;
 type SettingKey = keyof typeof SCHEMAS;
@@ -144,8 +149,26 @@ export async function writeSetting<K extends SettingKey>(
 		.execute();
 }
 
+/** Serialize the read and write so two hand-offs cannot lose a signature. */
+export function updateFollowupSignatures(ctx: AppContext, text: string | null) {
+	return writeTransaction(ctx.db, async (tx) => {
+		const key = "followupSignatures";
+		const { signatures } = await readSetting(tx, key);
+		const next = {
+			signatures:
+				text === null
+					? []
+					: [text, ...signatures.filter((s) => s !== text)].slice(0, SIGNATURE_COUNT),
+		};
+		await writeSetting(tx, ctx.now().toISOString(), key, next);
+		return next;
+	});
+}
+
 const forms = {
 	scheduledBackups: ["scheduled_backups_changed", "Scheduled backups"],
+	research: ["research_changed", "Background research"],
+	followupWording: ["wording_changed", "Follow-up wording"],
 	aiLimits: ["limits_changed", "AI limits"],
 	ai: ["ai_changed", "AI settings"],
 	face: ["face_changed", "Face thresholds"],

@@ -94,20 +94,31 @@ export function useProvider() {
 
 export function Problem({
 	error,
+	actionError = error,
 	retry,
 }: {
+	actionError?: Error | null;
 	error: Error | null;
 	retry?: (() => void) | undefined;
 }) {
 	const t = useT();
 	const online = useOnline();
 	if (!error) return null;
+
 	if (error instanceof ApiError && error.code === "busy")
-		return <ErrorState compact title={errorText(t, error)} onRetry={online ? retry : undefined} />;
+		return (
+			<ErrorState
+				actionError={actionError}
+				compact
+				title={errorText(t, error)}
+				onRetry={online ? retry : undefined}
+			/>
+		);
 	const quota = error instanceof ApiError && error.code === "quota_exceeded";
 	const missing = error instanceof ApiError && error.code === "not_configured";
 	return (
 		<ErrorState
+			actionError={actionError}
 			compact
 			className="[overflow-wrap:anywhere]"
 			title={t("admin.failed")}
@@ -127,7 +138,7 @@ export function Problem({
 }
 export function Loading({ query }: { query: { error: Error | null; refetch: () => unknown } }) {
 	return query.error ? (
-		<Problem error={query.error} retry={query.refetch} />
+		<Problem actionError={null} error={query.error} retry={query.refetch} />
 	) : (
 		<Skeleton variant="card" />
 	);

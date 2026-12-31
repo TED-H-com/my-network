@@ -482,7 +482,7 @@ it("a collision on undo keeps its own merge through another legacy pair's reconc
 		{
 			entity_type: "merge",
 			entity_id: ann,
-			after_json: JSON.stringify({ keptId: cal, mergedId: ann }),
+			after_json: JSON.stringify({ keptId: null, mergedId: ann }),
 		},
 	]);
 	const next = moved(original, fay, ben);

@@ -1,7 +1,14 @@
 import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import type { CountryCode } from "libphonenumber-js/max";
-import type { ImportDecision, ImportPreview, ImportReport, Preferences } from "../../shared/api.ts";
+import {
+	deletedImportPerson,
+	type ImportDecision,
+	type ImportedPerson,
+	type ImportPreview,
+	type ImportReport,
+	type Preferences,
+} from "../../shared/api.ts";
 import {
 	displayText,
 	EMPTY_BILINGUAL,
@@ -18,7 +25,7 @@ import type { UiLanguage } from "../../shared/vocab.ts";
 import { sha256Hex } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable, TagTable } from "../db/schema.ts";
-import { chunk, readTransaction } from "../db/util.ts";
+import { chunk, inChunks, readTransaction } from "../db/util.ts";
 import {
 	type IMPORT_EXTRA_LABELS,
 	type ImportEncoding,
@@ -35,6 +42,7 @@ import {
 	resolveImportTags,
 } from "./import-people.ts";
 import { currentPersonId } from "./merge.ts";
+import { fillNameParts } from "./name-parts.ts";
 import { normalizeContact } from "./normalize.ts";
 import { loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit, preparePersonEdit } from "./person-edit.ts";
@@ -392,6 +400,14 @@ function contactEdit(
 	});
 	applyRoles(contact, base, outcome);
 	const { edit } = outcome;
+	// Google previews staged before the migration have neither field.
+	if (contact.familyName && contact.givenName) {
+		if (base) fillNameParts(edit, contact);
+		else {
+			edit.familyName = contact.familyName;
+			edit.givenName = contact.givenName;
+		}
+	}
 	const note = importNote(contact, language);
 	if (!base) edit.note = note;
 	else if (note) {
@@ -625,6 +641,21 @@ export async function reportSave(
 	return personId;
 }
 
+// File imports return directly. A previous batch can disappear while a later
+// batch or a photo is saving. The open report uses the same check after a change.
+export async function refreshImportLinks(db: Queryable, links: ImportedPerson[]) {
+	const ids = links.flatMap(({ personId }) => (personId === null ? [] : [personId]));
+	const found = await inChunks(ids, (part) =>
+		db.selectFrom("person").select("id").where("id", "in", part).execute(),
+	);
+	const present = new Set(found.map((row) => row.id));
+	return links.map((row) =>
+		row.personId !== null && present.has(row.personId)
+			? row
+			: { position: row.position, ...deletedImportPerson },
+	);
+}
+
 export async function applyImport(
 	ctx: AppContext,
 	bytes: Uint8Array,
@@ -672,5 +703,9 @@ export async function applyImport(
 		// A person event invalidates the entire people, organizations and tags query families.
 		if (changed) ctx.events.publish({ type: "person", personId: changed });
 	}
-	return report;
+	return readTransaction(ctx.db, async (tx) => ({
+		...report,
+		created: await refreshImportLinks(tx, report.created),
+		merged: await refreshImportLinks(tx, report.merged),
+	}));
 }
