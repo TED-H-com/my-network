@@ -13,6 +13,7 @@ import { googleBusyMessage } from "../../shared/google.ts";
 import { newId } from "../../shared/ids.ts";
 import type { Queryable } from "../db/schema.ts";
 import * as transactions from "../db/util.ts";
+import { archivePerson } from "../domain/lifecycle.ts";
 import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { savePerson } from "../domain/people.ts";
 import * as settings from "../domain/settings.ts";
@@ -389,6 +390,21 @@ function interruptLinks(times: number, created = 3) {
 	});
 	return () => attempts;
 }
+
+it("counts only dispatched creates when a filtered batch cannot commit links", async () => {
+	const { ctx, control } = google();
+	const archived = await ctx.db.selectFrom("person").select("id").executeTakeFirstOrThrow();
+	onReply("/v1/contactGroups", async (response) => {
+		await archivePerson(ctx, archived.id, "owner");
+		return response;
+	});
+	const attempts = interruptLinks(5, 2);
+	expect(await send()).toMatchObject({ created: 0, skipped: 1, failed: 2, error: "busy" });
+	expect(attempts()).toBe(5);
+	expect(await links()).toEqual([]);
+	expect(await run()).toMatchObject({ pending: 2, last: { skipped: 1, failed: 2 } });
+	expect(control.google.contacts.size).toBe(2);
+});
 
 it("counts rolled back links as failed after exhausting local retries", async () => {
 	const attempts = interruptLinks(5);

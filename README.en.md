@@ -633,7 +633,7 @@ Choose **Receive now** or run `mynetwork google receive [--json]`. For active li
 Matching edits need no decision.
 Sending preserves independent Google edits and asks before overwriting conflicting changes.
 On receipt, Review shows previous values alongside changes or removals. Sending can stop automatically after a permanent deletion.
-The unlinked count and date come from the last successful full read.
+The unlinked count and date come from the last successful full read. After you switch accounts, **Last receive** hides the previous account’s preview count and date.
 Importing contacts reduces that count by the number of new links.
 Google may take several minutes to show recent changes. After the first full read, only changes are requested.
 The sync token expires seven days after a full read. My Network then reads all contacts again and reuses
@@ -678,8 +678,9 @@ For selected contacts, My Network sends Google the same data as in Google CSV ex
 This includes bilingual names, readings, nicknames, organization, department, titles,
 current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
-vCard metadata are sent. The first send creates contacts for selected people without links, including CSV imports. Later sends
-update only entries edited here and keep entries added in Google. If Google has changes you have not
+vCard metadata are sent. The first send creates contacts for selected people without links, including CSV imports.
+Before creating each batch, My Network skips anyone who changed, gained a link or is no longer active or selected.
+The next send checks the current selection again. Later sends update only entries edited here and keep entries added in Google. If Google has changes you have not
 reviewed, sending pauses for that person and asks you to review the changes.
 Changing the export language updates
 only entries that still match what My Network sent. It leaves Google edits and versions you kept alone.
@@ -710,7 +711,9 @@ update or ask again about a job change you already declined.
 If Google rejects an entire update batch because a contact changed, My Network reads the contacts again,
 compares the changes and retries any remaining updates once.
 
-When edits conflict, Review shows what **Send mine** would change. **Keep Google’s** remembers your choice
+When edits conflict, Review shows what **Send mine** would change. If the contact, link or question changes
+while My Network checks labels, it stops the update. Reload Review and check any remaining question.
+**Keep Google’s** remembers your choice
 until you edit that entry here again. **Decide later** keeps
 the question open and skips the person on subsequent sends. Matching edits need no decision.
 If you edit an entry by hand to match Google, the next read of that contact closes the question

@@ -1,6 +1,6 @@
 import type { WidenStrings } from "../types.ts";
 export const overviewZh = {
-	googleStale: "請重新載入，核對雙方的最新資料後再決定。",
+	googleStale: "聯絡人、連結或待確認項目已變更。請重新載入，核對雙方的最新資料後再決定。",
 	googleMine: "將傳送的內容",
 	googleMerged: "「{merged}」已併入「{kept}」。要如何處理 Google 中多出來的這筆聯絡人？",
 	googleDeleteExtra: "在 Google 刪除這筆聯絡人",
@@ -305,7 +305,8 @@ export const overviewZh = {
 	tooMany: "一次最多選擇 50 個標籤。",
 } as const;
 export const overviewEn = {
-	googleStale: "Reload and compare both versions again before deciding.",
+	googleStale:
+		"The contact, link or question changed. Reload and compare both versions again before deciding.",
 	googleMine: "What Send mine will write",
 	googleMerged:
 		"You merged “{merged}” into “{kept}”. What should happen to this extra Google contact?",
