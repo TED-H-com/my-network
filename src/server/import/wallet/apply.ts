@@ -5,7 +5,12 @@ import { isEmptyBilingual, matchKey } from "../../../shared/bilingual.ts";
 import { emptyRelationship } from "../../../shared/confirm.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
-import { decisionSchema, type WalletDecision } from "../../../shared/wallet.ts";
+import {
+	decisionSchema,
+	WALLET_EXAMPLES,
+	type WalletDecision,
+	type WalletFailure,
+} from "../../../shared/wallet.ts";
 import type { AppContext } from "../../context.ts";
 import type { Queryable } from "../../db/schema.ts";
 import { readTransaction, writeTransaction } from "../../db/util.ts";
@@ -24,6 +29,7 @@ import { suggested, type WalletRow, type WalletSource } from "./preview.ts";
 const requestSchema = z.strictObject({
 	rest: z.enum(["skip", "suggested"]),
 	decisions: z.array(z.unknown()),
+	retryRun: z.int().positive().optional(),
 });
 export function checkWalletRequest(file: WalletSource, input: unknown) {
 	if (file.requiresNoteChoice)
@@ -62,13 +68,18 @@ export function checkWalletRequest(file: WalletSource, input: unknown) {
 		}
 		checked.set(position, decision);
 	}
-	return { rest, decisions: checked };
+	return { rest, decisions: checked, retryRun: request.data.retryRun };
 }
 
 type State = "idle" | "running" | "cancelling" | "done" | "cancelled";
-type Failure = { position: number; reason: string; message: string; cardId?: string };
-export function walletStatus(total: number, state: State = "idle") {
+const messages = {
+	unsaved: "Could not import this row",
+	draft: "Card saved but confirmation failed",
+	confirmed: "Contact saved but name parts could not be imported",
+};
+export function walletStatus(total: number, state: State = "idle", run = 0) {
 	return {
+		run,
 		state,
 		total,
 		processed: 0,
@@ -83,11 +94,21 @@ export function walletStatus(total: number, state: State = "idle") {
 		},
 		waiting: [] as { position: number; cardId: string }[],
 		undecided: [] as { position: number }[],
-		failed: [] as Failure[],
+		failed: [] as WalletFailure[],
 	};
 }
 export type WalletStatus = ReturnType<typeof walletStatus>;
-const listLimit = 200;
+
+export function statusPage(status: WalletStatus, offset = 0) {
+	const end = offset + WALLET_EXAMPLES;
+	return {
+		...status,
+		unsaved: status.failed.filter((row) => row.step === "unsaved").length,
+		failureOffset: offset,
+		nextFailureCursor: end < status.failed.length ? String(end) : null,
+		failed: status.failed.slice(offset, end),
+	};
+}
 
 function importedContact(row: WalletRow) {
 	const contact = newContact(row.position);
@@ -140,7 +161,7 @@ async function applyRow(
 		counts.skipped[reason]++;
 	}
 	let cardId: string | undefined;
-	let message = "Could not import this row";
+	let step: WalletFailure["step"] = "unsaved";
 	try {
 		if (row.skip) return skip("long_note");
 		if (!row.canImport) return skip("blocked");
@@ -150,7 +171,7 @@ async function applyRow(
 		const action = explicit?.action ?? (request.rest === "skip" ? "skip" : await decide(ctx, row));
 		if (action === "skip") return skip("decision");
 		if (action === "undecided") {
-			if (undecided.length < listLimit) undecided.push({ position });
+			if (undecided.length < WALLET_EXAMPLES) undecided.push({ position });
 			counts.undecided++;
 			return;
 		}
@@ -190,9 +211,9 @@ async function applyRow(
 		);
 		if (!card.created) return skip("already_here");
 		cardId = card.id;
-		message = "Card saved but confirmation failed";
+		step = "draft";
 		if (action === "draft") {
-			if (waiting.length < listLimit) waiting.push({ position, cardId });
+			if (waiting.length < WALLET_EXAMPLES) waiting.push({ position, cardId });
 			counts.cardsWaiting++;
 			return;
 		}
@@ -209,10 +230,10 @@ async function applyRow(
 			},
 			actor,
 		);
+		step = "confirmed";
 		// A wallet "new" with a picture creates a person through confirmation.
 		// Keep the import-only fields out of the card and any later confirmations.
 		if (!isEmptyBilingual(row.familyName)) {
-			message = "Contact saved but name parts could not be imported";
 			await writeTransaction(ctx.db, async (tx) => {
 				const edit = await snapshotPersonEdit(tx, confirmed.personId);
 				if (!edit || !isEmptyBilingual(edit.familyName) || !isEmptyBilingual(edit.givenName))
@@ -234,17 +255,21 @@ async function applyRow(
 		counts.cardsWithContact++;
 	} catch (error) {
 		const app = error instanceof AppError ? error : null;
-		const reason = app?.details?.reason ?? app?.code ?? "internal";
-		if (reason === "capture_deleted") return skip("deleted");
+		const reason = app?.details?.reason;
+		if (reason === "capture_deleted" && step === "unsaved") return skip("deleted");
 		if (!app) ctx.log.error("Could not import wallet row", { position });
 		counts.failed++;
-		if (failed.length < listLimit)
-			failed.push({
-				position,
-				reason: String(reason),
-				message,
-				...(cardId ? { cardId } : {}),
-			});
+		// At most one per staged row. Keep only known codes, never exception or source text.
+		failed.push({
+			position,
+			step,
+			reason:
+				reason === "wallet_picture_changed" || reason === "organization_missing"
+					? reason
+					: (app?.code ?? "internal"),
+			message: messages[step],
+			...(cardId ? { cardId } : {}),
+		});
 	}
 }
 

@@ -7,7 +7,13 @@ import { z } from "zod";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { checkCancelled } from "../../backup/format.ts";
 import type { AppContext } from "../../context.ts";
-import { applyWallet, checkWalletRequest, walletStatus } from "../../import/wallet/apply.ts";
+import {
+	applyWallet,
+	checkWalletRequest,
+	statusPage,
+	type WalletStatus,
+	walletStatus,
+} from "../../import/wallet/apply.ts";
 import { WALLET } from "../../import/wallet/limits.ts";
 import type { Choices } from "../../import/wallet/map.ts";
 import { previewWallet, walletPage } from "../../import/wallet/preview.ts";
@@ -63,6 +69,35 @@ async function upload(ctx: AppContext, request: Request, choices: Choices, signa
 }
 
 type Upload = Awaited<ReturnType<typeof upload>>;
+function requireRun(status: WalletStatus, run: number) {
+	if (status.run !== run)
+		throw new AppError("conflict", "Import results have changed", {
+			details: { reason: "wallet_run" },
+		});
+}
+
+function unsavedRows(status: WalletStatus, run: number) {
+	requireRun(status, run);
+	if (status.state === "running" || status.state === "cancelling")
+		throw new AppError("conflict", "An import is in progress", {
+			details: { reason: "wallet_applying" },
+		});
+	return new Set(status.failed.filter((row) => row.step === "unsaved").map((row) => row.position));
+}
+
+function requestedRun(c: Context<AppEnv>) {
+	return parameter(
+		z.tuple([
+			z
+				.string()
+				.regex(/^[1-9]\d*$/)
+				.pipe(z.coerce.number<string>().int()),
+		]),
+		c.req.queries("run"),
+		"wallet_cursor",
+	)[0];
+}
+
 async function previewResponse(
 	ctx: AppContext,
 	c: Context<AppEnv>,
@@ -146,12 +181,15 @@ function staging(ctx: AppContext) {
 	}
 	// A client can start the next batch as soon as it sees "done". Keep
 	// reporting progress until the reservation has actually been released.
-	function status(file: Upload) {
+	function status(file: Upload): WalletStatus {
 		if (!running) return file.status;
 		return { ...file.status, state: running.stop.signal.aborted ? "cancelling" : "running" };
 	}
 	return {
-		get,
+		rows(c: Context<AppEnv>) {
+			const file = get(c);
+			return { report: file.report, status: status(file) };
+		},
 		status(c: Context<AppEnv>) {
 			return status(get(c));
 		},
@@ -171,10 +209,18 @@ function staging(ctx: AppContext) {
 						details: { reason: "wallet_busy", limit: 1 },
 					});
 				const request = checkWalletRequest(file.report, input);
+				if (request.retryRun !== undefined) {
+					const eligible = unsavedRows(file.status, request.retryRun);
+					if (
+						request.rest !== "skip" ||
+						[...request.decisions.keys()].some((p) => !eligible.has(p))
+					)
+						throw badRequest("Choose only unsaved rows", { reason: "wallet_retry" });
+				}
 				const stop = new AbortController();
 				const signal = AbortSignal.any([stop.signal, shutdown.signal]);
 				// Keep progress and counts in the same object for the whole run.
-				file.status = walletStatus(file.report.rows.length, "running");
+				file.status = walletStatus(file.report.rows.length, "running", file.status.run + 1);
 				clearTimeout(timer);
 				const task = applyWallet(
 					ctx,
@@ -191,7 +237,7 @@ function staging(ctx: AppContext) {
 						touch();
 					});
 				running = { stop, task };
-				return file.status;
+				return statusPage(status(file));
 			} catch (error) {
 				await release();
 				throw error;
@@ -200,7 +246,7 @@ function staging(ctx: AppContext) {
 		stop(c: Context<AppEnv>) {
 			const file = get(c);
 			if (running && file.status.state === "running") running.stop.abort();
-			return status(file);
+			return statusPage(status(file));
 		},
 		async create(c: Context<AppEnv>, choices: Choices) {
 			requireIdle();
@@ -286,7 +332,7 @@ export function registerWalletRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		});
 	});
 	app.get("/api/import/wallet/:token/rows", rejectCrossSite, async (c) => {
-		const { report } = store.get(c);
+		const { report, status } = store.rows(c);
 		const offset = parameter(
 			z.coerce.number().int().min(0).max(report.rows.length),
 			c.req.query("cursor") ?? "0",
@@ -294,11 +340,14 @@ export function registerWalletRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 			{ limit: report.rows.length, min: 0 },
 		);
 		const only = parameter(
-			z.tuple([z.literal("undecided")]).optional(),
+			z.tuple([z.enum(["undecided", "unsaved"])]).optional(),
 			c.req.queries("only"),
 			"wallet_cursor",
 		);
-		return c.json(await walletPage(ctx.db, report, offset, WALLET.page, only?.[0]));
+		const filter = only?.[0] === "unsaved" ? unsavedRows(status, requestedRun(c)) : only?.[0];
+		const page = await walletPage(ctx.db, report, offset, WALLET.page, filter);
+		if (only?.[0] === "unsaved") requireRun(store.status(c), status.run);
+		return c.json(page);
 	});
 	app.get("/api/import/wallet/:token/rows/:position/picture", rejectCrossSite, async (c) => {
 		const picture = await store.picture(c);
@@ -308,7 +357,20 @@ export function registerWalletRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		const input: unknown = await c.req.json().catch(() => null);
 		return c.json(await store.start(c, input), 202);
 	});
-	app.get("/api/import/wallet/:token/apply", rejectCrossSite, (c) => c.json(store.status(c)));
+	app.get("/api/import/wallet/:token/apply", rejectCrossSite, (c) => {
+		const status = store.status(c);
+		const cursor = c.req.queries("cursor");
+		if (!cursor && !c.req.queries("run")) return c.json(statusPage(status));
+		requireRun(status, requestedRun(c));
+		const [offset] = parameter(
+			z.tuple([
+				z.string().regex(/^\d+$/).pipe(z.coerce.number<string>().int().max(status.failed.length)),
+			]),
+			cursor,
+			"wallet_cursor",
+		);
+		return c.json(statusPage(status, offset));
+	});
 	app.delete("/api/import/wallet/:token/apply", (c) => c.json(store.stop(c)));
 	app.delete("/api/import/wallet/:token", async (c) => {
 		await store.cancel(c);

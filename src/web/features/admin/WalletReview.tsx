@@ -54,6 +54,7 @@ export function WalletReview({
 	preview,
 	read,
 	onlyUndecided,
+	unsaved,
 	landing,
 	missing,
 	choices,
@@ -70,6 +71,7 @@ export function WalletReview({
 	preview: WalletPreview;
 	read: (cursor: string, append: boolean, filtered?: boolean) => void;
 	onlyUndecided: boolean;
+	unsaved: boolean;
 	landing: WalletRow | undefined;
 	missing: () => void;
 	choices: Map<number, WalletDecision>;
@@ -106,18 +108,20 @@ export function WalletReview({
 					{t("wallet.back")}
 				</Button>
 			)}
-			<Summary preview={preview} />
+			{unsaved ? <p>{t("wallet.retryHint")}</p> : <Summary preview={preview} />}
 			<fieldset ref={list} disabled={busy || stale} className="grid min-w-0 grid-cols-1 gap-3">
-				<Switch
-					label={
-						<>
-							{t("admin.onlyUndecided")} ({summary.undecided})
-						</>
-					}
-					checked={onlyUndecided}
-					onCheckedChange={(checked) => read("0", false, checked)}
-				/>
-				{!onlyUndecided && summary.total > 0 && (
+				{!unsaved && (
+					<Switch
+						label={
+							<>
+								{t("admin.onlyUndecided")} ({summary.undecided})
+							</>
+						}
+						checked={onlyUndecided}
+						onCheckedChange={(checked) => read("0", false, checked)}
+					/>
+				)}
+				{!unsaved && !onlyUndecided && summary.total > 0 && (
 					<form
 						className="flex flex-wrap items-end gap-3"
 						onSubmit={(event) => {
@@ -145,6 +149,7 @@ export function WalletReview({
 						<RecordRow
 							key={row.position}
 							row={row}
+							unsaved={unsaved}
 							preview={preview}
 							missing={missing}
 							value={decision?.action === "merge" ? decision.personId : (decision?.action ?? "")}
@@ -159,15 +164,17 @@ export function WalletReview({
 						if (nextCursor) read(nextCursor, true, onlyUndecided);
 					}}
 				/>
-				<Radios
-					label={t("wallet.rest")}
-					items={[
-						["suggested", t("wallet.suggested")],
-						["skip", t("wallet.only")],
-					]}
-					value={rest}
-					change={changeRest}
-				/>
+				{!unsaved && (
+					<Radios
+						label={t("wallet.rest")}
+						items={[
+							["suggested", t("wallet.suggested")],
+							["skip", t("wallet.only")],
+						]}
+						value={rest}
+						change={changeRest}
+					/>
+				)}
 			</fieldset>
 			<div className="flex flex-wrap items-center gap-3">
 				{stale || noteChoice ? (

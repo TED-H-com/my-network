@@ -45,7 +45,10 @@ function report(status: WalletStatus) {
 	out(JSON.stringify(status.counts));
 	for (const { position } of status.waiting) out(`Waiting #${position}`);
 	for (const { position } of status.undecided) out(`Undecided #${position}`);
-	for (const { position, reason } of status.failed) out(`Failed #${position} ${reason}`);
+	for (const { position, reason, step } of status.failed)
+		out(
+			`Failed #${position} ${reason} (${step}) ${step === "unsaved" ? "Nothing saved" : step === "draft" ? "Draft saved" : "Contact confirmed"}`,
+		);
 	if (status.counts.failed) process.exitCode = 1;
 }
 
