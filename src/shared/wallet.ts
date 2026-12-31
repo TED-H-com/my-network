@@ -47,14 +47,19 @@ export const walletRowSchema = z.object({
 			limit: count.optional(),
 		}),
 	),
-	reason: z.enum(["wallet_field_limit", "wallet_corners", "wallet_empty_contact"]).nullable(),
+	reason: z
+		.enum(["wallet_field_limit", "wallet_tag_name", "wallet_corners", "wallet_empty_contact"])
+		.nullable(),
 	problems: z.array(
-		z.object({
-			reason: z.literal("wallet_field_limit"),
-			field: z.string(),
-			actual: count,
-			limit: count,
-		}),
+		z.discriminatedUnion("reason", [
+			z.object({
+				reason: z.literal("wallet_field_limit"),
+				field: z.string(),
+				actual: count,
+				limit: count,
+			}),
+			z.object({ reason: z.literal("wallet_tag_name"), field: z.string(), name: z.string() }),
+		]),
 	),
 	uncertain: cardDraftSchema.shape.uncertain,
 	notImported: z.array(z.string()),

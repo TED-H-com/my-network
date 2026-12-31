@@ -58,6 +58,14 @@ it("places composed names by FN script, retaining both printed sides and unused 
 		}).note,
 	).toBe("");
 });
+it("labels only supplied parts on pictured cards and still skips displayed affixes", () => {
+	const fields = { fn: "歐陽娜娜", nameEn: "Dr. Nana Fictional", prefix: "Dr." };
+	expect(plan(fields, {}, original).note).toBe("");
+	expect(plan({ ...fields, lastName: "歐陽" }, {}, original).note).toBe("— 名片快手 —\n姓氏：歐陽");
+	expect(plan({ ...fields, givenNameEn: "Nana" }, {}, null, display).note).toBe(
+		"— 名片快手 —\n英文名字：Nana",
+	);
+});
 it("marks only reconstructed names uncertain and never duplicates used name parts", () => {
 	const result = plan({
 		lastName: "測",
@@ -192,6 +200,14 @@ it("offers dates and unique custom categories only on request", () => {
 	expect(plan({ timestamp: 0 }, { useCreationDate: true }).receivedDate).toBe("1970-01-01");
 	expect(plan({ updatedAt: createdAt }, { useCreationDate: true }).receivedDate).toBeNull();
 });
+it("names each selected category without searchable text and keeps mixed names", () => {
+	const fields = { categories: "★、R&D、---、---研發---" };
+	expect(plan(fields).problems).toEqual([]);
+	expect(plan(fields, { categories: "all" }).problems).toEqual([
+		{ reason: "wallet_tag_name", field: "tags[0].name", name: "★" },
+		{ reason: "wallet_tag_name", field: "tags[2].name", name: "---" },
+	]);
+});
 it("attributes background, legacy sections and sources without importing email drafts", () => {
 	const f = {
 		note: "Meeting",
@@ -254,7 +270,10 @@ it("reports exact lengths at and over each edit limit", () => {
 		);
 		expect(result.canImport).toBe(!n);
 		expect(result.problems).toHaveLength(n ? 209 : 0);
-		for (const issue of result.problems) expect(issue.actual).toBe(issue.limit + 1);
+		for (const issue of result.problems) {
+			expect.assert(issue.reason === "wallet_field_limit");
+			expect(issue.actual).toBe(issue.limit + 1);
+		}
 	}
 });
 it("selects front, supplied crop and fractional corners including orientation fallback", () => {

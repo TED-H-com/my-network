@@ -93,21 +93,30 @@ function Closed({ row }: { row: WalletRow }) {
 	return (
 		<>
 			{row.skip && <p>{t("wallet.skipped")}</p>}
-			{row.reason && <p>{t(`errors.wallet.${row.reason}`)}</p>}
-			{row.problems.map(({ field, actual, limit }) => (
-				<p key={field}>
-					{t("wallet.limit", {
-						field:
-							field === "note"
-								? t("admin.note")
-								: field.startsWith("tags")
-									? t("people.tags")
-									: fieldLabel(field, t, row.draft),
-						actual,
-						limit,
-					})}
-				</p>
-			))}
+			{row.reason && row.reason !== "wallet_tag_name" && <p>{t(`errors.wallet.${row.reason}`)}</p>}
+			{row.problems.map((problem) => {
+				const { field } = problem;
+				if (problem.reason === "wallet_tag_name")
+					return (
+						<p key={`tag:${field}`}>
+							{problem.name} · {t("errors.wallet.wallet_tag_name")}
+						</p>
+					);
+				return (
+					<p key={field}>
+						{t("wallet.limit", {
+							field:
+								field === "note"
+									? t("admin.note")
+									: field.startsWith("tags")
+										? t("people.tags")
+										: fieldLabel(field, t, row.draft),
+							actual: problem.actual,
+							limit: problem.limit,
+						})}
+					</p>
+				);
+			})}
 		</>
 	);
 }
