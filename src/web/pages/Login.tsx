@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useSearch } from "wouter/use-browser-location";
-import type { SessionState } from "../../shared/api.ts";
+import { loginRequestSchema, type SessionState } from "../../shared/api.ts";
 import { ApiError } from "../data/client.ts";
 import { errorText } from "../data/errors.ts";
 import { queryKeys } from "../data/keys.ts";
@@ -9,8 +9,9 @@ import { liffNotice, sessionApi } from "../data/session.ts";
 import { useSubmission } from "../data/submission.ts";
 import { type TranslateFn, useT } from "../i18n/index.tsx";
 import { useFocusOnChange } from "../ui/focus.ts";
-import { Button, TextField, useLiveRegionReady } from "../ui/index.ts";
-import { SignInLayout } from "./SignInLayout.tsx";
+import { TextField, useLiveRegionReady } from "../ui/index.ts";
+import { LimitButton } from "../ui/textLimits.tsx";
+import { SignInForm, SignInLayout } from "./SignInLayout.tsx";
 
 /** The words for a refused sign-in or setup, from the server's error code and details. */
 export function signInError(t: TranslateFn, error: Error, supabase: boolean): string {
@@ -50,8 +51,7 @@ export function Login() {
 	const failed = login.isError && !login.isPending;
 	useFocusOnChange(failed, () => (failed ? password.current : null));
 
-	const submit = (event: FormEvent<HTMLFormElement>) => {
-		event.preventDefault();
+	const submit = () => {
 		if (passphrase === "" || (supabase && email.trim() === "")) return;
 		login.mutate();
 	};
@@ -66,7 +66,7 @@ export function Login() {
 					{ready && t(`auth.${notice}`)}
 				</p>
 			)}
-			<form className="flex flex-col gap-4" onSubmit={submit} noValidate>
+			<SignInForm onSubmit={submit}>
 				{supabase && (
 					<TextField
 						disabled={login.isPending}
@@ -74,6 +74,8 @@ export function Login() {
 						type="email"
 						autoComplete="username"
 						required
+						maxLength={loginRequestSchema.shape.email.unwrap().maxLength ?? undefined}
+						trimForLimit
 						value={email}
 						onValueChange={setEmail}
 					/>
@@ -86,11 +88,12 @@ export function Login() {
 					autoComplete="current-password"
 					required
 					autoFocus
+					maxLength={loginRequestSchema.shape.passphrase.maxLength ?? undefined}
 					value={passphrase}
 					onValueChange={setPassphrase}
 					error={login.isError ? signInError(t, login.error, supabase) : undefined}
 				/>
-				<Button
+				<LimitButton
 					type="submit"
 					variant="primary"
 					fullWidth
@@ -98,8 +101,8 @@ export function Login() {
 					disabled={passphrase === "" || (supabase && email.trim() === "")}
 				>
 					{login.isPending ? t("auth.signingIn") : t("auth.signIn")}
-				</Button>
-			</form>
+				</LimitButton>
+			</SignInForm>
 		</SignInLayout>
 	);
 }

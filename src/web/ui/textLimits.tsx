@@ -67,6 +67,7 @@ interface TextProps<T extends Field> {
 	value?: string | number | readonly string[] | undefined;
 	defaultValue?: string | number | readonly string[] | undefined;
 	maxLength?: number | undefined;
+	trimForLimit?: boolean | undefined;
 	onValueChange?: ((value: string) => void) | undefined;
 	onChange?: ((event: ChangeEvent<T>) => void) | undefined;
 	onCompositionStart?: ((event: CompositionEvent<T>) => void) | undefined;
@@ -82,7 +83,8 @@ export function useTextLimit<T extends Field>(props: TextProps<T>, search = fals
 	const [typed, setTyped] = useState(String(props.defaultValue ?? ""));
 	const [composition, setComposition] = useState<string | null>(null);
 	const value = composition ?? props.value ?? typed;
-	const over = textLimit(String(value).length, props.maxLength, composition !== null);
+	const measured = props.trimForLimit ? String(value).trim() : String(value);
+	const over = textLimit(measured.length, props.maxLength, composition !== null);
 	const message = over && t(search ? "common.searchTooLong" : "common.textTooLong", over);
 	useLayoutEffect(() => {
 		ref.current?.setCustomValidity(message ?? "");

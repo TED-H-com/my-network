@@ -523,15 +523,20 @@ test("server prerequisites refuse incomplete saves while malformed fields block 
 		await press(page, button(page, "取消"));
 	}
 	const list = requests(page);
-	for (const [label, value, message] of [
-		["訊息頻道 ID", "12x", "請輸入 1 至 32 位數字，或留空。"],
-		["LINE 登入頻道 ID", "1".repeat(33), "請輸入 1 至 32 位數字，或留空。"],
-		["LIFF ID", "456-bad", "請輸入 1 至 32 位數字、半形連字號及 8 個半形英數字，或留空。"],
-		["頻道密鑰", "x".repeat(1025), "密鑰最多 1,024 個字元。"],
+	for (const [label, value, message, overLimit] of [
+		["訊息頻道 ID", "12x", "請輸入 1 至 32 位數字，或留空。", false],
+		["LINE 登入頻道 ID", "1".repeat(33), "已輸入 33 個字元，最多 32 個字元。", true],
+		["LIFF ID", "456-bad", "請輸入 1 至 32 位數字、半形連字號及 8 個半形英數字，或留空。", false],
+		["頻道密鑰", "x".repeat(1025), "已輸入 1025 個字元，最多 1024 個字元。", true],
 	] as const) {
 		await field(page, label).fill(value);
 		await expect(field(page, label)).toHaveAccessibleDescription(message);
-		await expect(button(page, "儲存")).toBeDisabled();
+		if (overLimit) {
+			await press(page, button(page, "儲存"));
+			await expect(field(page, label)).toBeFocused();
+		} else {
+			await expect(button(page, "儲存")).toBeDisabled();
+		}
 		await press(page, button(page, "取消"));
 	}
 	expect(list).toEqual([]);

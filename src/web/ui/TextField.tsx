@@ -5,6 +5,8 @@ import { useTextLimit } from "./textLimits.tsx";
 
 export interface TextFieldProps extends InputHTMLAttributes<HTMLInputElement> {
 	readonly ref?: Ref<HTMLInputElement> | undefined;
+	/** Match schemas that trim before validating length, without changing the input. */
+	readonly trimForLimit?: boolean;
 	readonly label?: ReactNode | undefined;
 	readonly hint?: ReactNode | undefined;
 	readonly actionError?: Error | null | undefined;
@@ -25,6 +27,7 @@ export function TextField({
 	value,
 	defaultValue,
 	maxLength,
+	trimForLimit,
 	onCompositionStart,
 	onCompositionEnd,
 	required = false,
@@ -43,6 +46,7 @@ export function TextField({
 			value,
 			defaultValue,
 			maxLength,
+			trimForLimit,
 			onCompositionStart,
 			onCompositionEnd,
 			onChange,

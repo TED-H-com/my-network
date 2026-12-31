@@ -107,3 +107,23 @@ describe("TAG_CATEGORY_STYLES", () => {
 		}
 	});
 });
+
+it("links only the overlong script to its count for a name or address", () => {
+	for (const multiline of [false, true]) {
+		const html = renderToStaticMarkup(
+			createElement(BilingualField, {
+				id: "pair",
+				value: bilingual("字🪪", "ab🪪"),
+				onChange: vi.fn(),
+				multiline,
+				maxLength: 3,
+				hint: "提示",
+			}),
+		);
+		expect(html.match(/aria-invalid="true"/g)).toHaveLength(1);
+		expect(html).toContain('aria-describedby="pair-hint pair-latin-error"');
+		expect(html).toContain('id="pair-latin-error"');
+		expect(html).not.toContain("pair-local-error");
+		expect(html.toLowerCase()).not.toContain("maxlength");
+	}
+});
