@@ -6,7 +6,7 @@ import { cardDetailSchema, cardListSchema, personListSchema } from "../../src/sh
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { walletPreviewSchema } from "../../src/shared/wallet.ts";
 import { identity, person } from "../helpers/people.ts";
-import { walletZip } from "../helpers/wallet.ts";
+import { refuseWalletContacts, walletZip } from "../helpers/wallet.ts";
 import { LANGUAGES, setUiLanguage } from "./support/a11y.ts";
 import { addPerson } from "./support/a11y-seed.ts";
 import { expect, test } from "./support/fixtures.ts";
@@ -1167,7 +1167,9 @@ test("read-only details, blocked fields, changed and permanently deleted cards",
 	])
 		await expect(text(row(page, 1), line)).toBeVisible();
 	await text(row(page, 1), "備註").click();
-	await expect(text(row(page, 1), "Details")).toBeVisible();
+	await expect(
+		text(row(page, 1), "Details\n— 名片快手 —\n姓氏：Paper\n名字：Fiction"),
+	).toBeVisible();
 	await expect(text(row(page, 2), "姓名 · 拉丁字母有 501，上限為 500。")).toBeVisible();
 	await expect(text(row(page, 3), "聯絡人至少要有姓名、組織或一項聯絡方式。")).toBeVisible();
 	// Neither record was left out by a long-note choice, and neither says so.
@@ -1345,16 +1347,65 @@ test("a row that came near and left before the screen heard of it asks for no pi
 	await loaded(row(page, 1));
 });
 
-test("a category that cannot be a tag leaves the card waiting and the report links to it", async ({
+for (const language of LANGUAGES) {
+	test(`preview names the invalid category and imports after deselection in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		const en = language === "en";
+		await setUiLanguage(page, language);
+		await page.goto(path);
+		await pick(page).setInputFiles(
+			await zip([
+				{
+					...picture,
+					fn: "歐陽娜娜",
+					lastName: "歐陽",
+					firstName: "娜娜",
+					categories: "R&D、---",
+				},
+			]),
+		);
+		const every = page.getByRole("checkbox", {
+			name: en ? "Add every category as a tag" : "將所有分類加為標籤",
+		});
+		await every.check();
+		await enter(page, button(page, en ? "Preview" : "預覽"));
+		const warning = text(
+			row(page, 1),
+			en
+				? "--- · This category cannot be used as a tag. Deselect it and preview again."
+				: "--- · 這個分類無法作為標籤，請取消勾選後重新預覽。",
+		);
+		await expect(warning).toBeVisible();
+		await fact(page, en ? "Blocked" : "無法匯入", 1);
+		await expect(select(page, 1)).toHaveCount(0);
+		await enter(page, row(page, 1).locator("summary"));
+		const note = "— 名片快手 —\n姓氏：歐陽\n名字：娜娜";
+		await expect(text(row(page, 1), note)).toBeVisible();
+		await expectNoHorizontalOverflow(page);
+		expect(await cards(api)).toEqual([]);
+		const bad = page.getByRole("checkbox", { name: en ? "--- (1)" : "---（1 筆）", exact: true });
+		await bad.press("Space");
+		await expect(bad).not.toBeChecked();
+		await enter(page, button(page, en ? "Preview again" : "重新預覽"));
+		await expect(select(page, 1)).toBeVisible();
+		await expect(warning).toHaveCount(0);
+		await enter(page, button(page, en ? "Start import" : "開始匯入"));
+		await enter(page, button(page.getByRole("dialog"), en ? "Confirm" : "確認"));
+		await fact(page, en ? "Cards with a new contact" : "新增名片和聯絡人", 1);
+		const card = await stored(api);
+		expect(card.relationship.note).toBe(note);
+		expect(card.draft.tags.map((tag) => tag.name)).toEqual(["R&D"]);
+	});
+}
+
+test("a failed confirmation leaves the card waiting and the report links to it", async ({
 	page,
-	installation: { api },
+	installation: { api, dataDir },
 }) => {
-	// A tag needs a letter or a digit. The preview does not check that, so this record fails at
-	// its last step, after its card was saved.
-	await stage(page, [{ ...picture, fn: "Paper New", categories: "---" }]);
-	await all(page).check();
-	await button(page, "重新預覽").click();
-	await expect(text(row(page, 1), "標籤 · ---")).toBeVisible();
+	await stage(page, [{ ...picture, fn: "Paper New" }]);
+	refuseWalletContacts(dataDir);
 	await apply(page);
 	await fact(page, "匯入失敗", 1);
 	const list = await cards(api);

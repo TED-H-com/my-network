@@ -12,10 +12,13 @@ import {
 	CHECK_REASONS,
 	cardExtractionSchema,
 	checkReason,
+	draftFromExtraction,
 	type ExtractedContact,
 	type ExtractedIdentity,
 	type ExtractedTag,
+	type OmittedQrCode,
 	parseFieldPath,
+	type StoredExtraction,
 } from "../../shared/extraction.ts";
 import { splitExtension } from "../../shared/phone.ts";
 import {
@@ -29,7 +32,15 @@ import {
 	taxIdDigits,
 } from "../../shared/tax-id.ts";
 import { DESCRIPTIVE_TAG_CATEGORIES, PHONE_KINDS, type TagCategory } from "../../shared/vocab.ts";
-import { emptyQrFacts, MAX_OTHER_TEXTS, type QrFacts } from "./qr.ts";
+import { checkLimit, LIMITS, ReadingLimitError } from "./limits.ts";
+import {
+	type CardCode,
+	checkQrLimits,
+	collectQrFacts,
+	emptyQrFacts,
+	type QrFacts,
+	qrIdentities,
+} from "./qr.ts";
 
 /**
  * Turns a model's answer into a reading the rest of the product can rely on.
@@ -47,31 +58,10 @@ import { emptyQrFacts, MAX_OTHER_TEXTS, type QrFacts } from "./qr.ts";
 
 type Holder = Record<string, unknown>;
 
-/** Sizes the rest of the product accepts (see `shared/edit.ts`); a card never comes near them. */
-const LIMITS = {
-	name: 500,
-	reading: 200,
-	label: 100,
-	value: 2000,
-	extension: 20,
-	tag: 60,
-	otherText: 1000,
-	reason: 300,
-	identities: 20,
-	titles: 20,
-	contacts: 50,
-	otherTexts: MAX_OTHER_TEXTS,
-	tags: 8,
-	languages: 10,
-	uncertain: 60,
-} as const;
-
 const TAG_CATEGORIES_FROM_CARD: readonly TagCategory[] = DESCRIPTIVE_TAG_CATEGORIES;
 
 const isHolder = (value: unknown): value is Holder =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
-
-const clip = (text: string, max: number): string => (text.length > max ? text.slice(0, max) : text);
 
 /** One line, single spaces. */
 const oneLine = (text: string): string => text.replace(/\s+/gu, " ").trim();
@@ -174,12 +164,17 @@ function locate(root: unknown, path: string): Array<{ holder: Holder; key: strin
 	return [];
 }
 
-function cleanBilingual(value: Bilingual, doubts: Doubts): void {
+function cleanBilingual(
+	value: Bilingual,
+	doubts: Doubts,
+	field: "name" | "organization" | "department" | "title",
+): void {
 	const before = {
-		local: clip(joinLines(value.local), LIMITS.name),
-		latin: clip(joinLines(value.latin), LIMITS.name),
+		local: joinLines(value.local),
+		latin: joinLines(value.latin),
 	};
 	const after = normalizeBilingualPlacement(before);
+	checkLimit(field, Math.max(after.local.length, after.latin.length));
 	if (after.local !== before.local) {
 		// The text changed sides; a doubt about it moves with it.
 		const from = before.local !== "" ? "local" : "latin";
@@ -195,11 +190,12 @@ const digitsOf = (text: string): string => text.replace(/\D/g, "");
 const isPhone = (contact: ExtractedContact): boolean => PHONE_KINDS.includes(contact.kind);
 
 function cleanContact(contact: ExtractedContact, doubts: Doubts): void {
-	contact.label = clip(oneLine(contact.label), LIMITS.label);
+	contact.label = oneLine(contact.label);
+	checkLimit("label", contact.label.length);
 
 	if (contact.kind === "address") {
-		let value = clip(joinLines(contact.value), LIMITS.value);
-		let latin = clip(joinLines(contact.valueLatin), LIMITS.value);
+		let value = joinLines(contact.value);
+		let latin = joinLines(contact.valueLatin);
 		// An address belongs on the side of its script. One that contains Chinese is the local one,
 		// even with a "5F" in it.
 		if (latin === "" && value !== "" && !hasNonLatinScript(value) && hasLatinLetters(value)) {
@@ -245,8 +241,8 @@ function cleanContact(contact: ExtractedContact, doubts: Doubts): void {
 			}
 		}
 	}
-	contact.extension = clip(extension, LIMITS.extension);
-	contact.value = clip(value, LIMITS.value);
+	contact.extension = extension;
+	contact.value = value;
 }
 
 function contactKey(contact: ExtractedContact): string {
@@ -275,6 +271,8 @@ function cleanContacts(
 	const kept: ExtractedContact[] = [];
 	for (const contact of contacts) {
 		cleanContact(contact, doubts);
+		checkLimit("value", Math.max(contact.value.length, contact.valueLatin.length));
+		checkLimit("extension", contact.extension.length);
 		if (isEmptyContact(contact)) {
 			if (doubts.touches(contact)) kept.push(contact);
 			continue;
@@ -288,14 +286,14 @@ function cleanContacts(
 		seen.set(key, contact);
 		kept.push(contact);
 	}
-	return kept.slice(0, LIMITS.contacts);
+	return kept;
 }
 
 function cleanTitles(titles: Bilingual[], doubts: Doubts): Bilingual[] {
 	const seen = new Map<string, Bilingual>();
 	const kept: Bilingual[] = [];
 	for (const title of titles) {
-		cleanBilingual(title, doubts);
+		cleanBilingual(title, doubts, "title");
 		if (isEmptyBilingual(title)) {
 			if (doubts.touches(title)) kept.push(title);
 			continue;
@@ -309,7 +307,7 @@ function cleanTitles(titles: Bilingual[], doubts: Doubts): Bilingual[] {
 		seen.set(key, title);
 		kept.push(title);
 	}
-	return kept.slice(0, LIMITS.titles);
+	return kept;
 }
 
 /** Two entries for the same organisation and department are one role: their lists are joined. */
@@ -444,11 +442,6 @@ function namesAgree(read: string, code: string): boolean {
 	return small.size > 0 && [...small].every((word) => large.has(word));
 }
 
-const onSide = (text: string): Bilingual =>
-	hasNonLatinScript(text)
-		? { local: clip(text, LIMITS.name), latin: "" }
-		: { local: "", latin: clip(text, LIMITS.name) };
-
 /** Track printed and added contacts by reference as each kind of QR fact is applied. */
 function qrContactMatches(x: CardExtraction, doubts: Doubts) {
 	/** Contact details taken from the code. They are exact, so they are not checked again. */
@@ -467,9 +460,9 @@ function qrContactMatches(x: CardExtraction, doubts: Doubts) {
 		const contact: ExtractedContact = {
 			kind,
 			label: "QR",
-			value: kind === "address" && !hasNonLatinScript(value) ? "" : clip(value, LIMITS.value),
-			valueLatin: kind === "address" && !hasNonLatinScript(value) ? clip(value, LIMITS.value) : "",
-			extension: clip(digitsOf(extension), LIMITS.extension),
+			value: kind === "address" && !hasNonLatinScript(value) ? "" : value,
+			valueLatin: kind === "address" && !hasNonLatinScript(value) ? value : "",
+			extension: digitsOf(extension),
 		};
 		const key = contactKey(contact);
 		if ([...fromCode].some((other) => contactKey(other) === key)) return;
@@ -482,7 +475,7 @@ function qrContactMatches(x: CardExtraction, doubts: Doubts) {
 	};
 	const replace = (contact: ExtractedContact, value: string) => {
 		doubts.set(contact, "value", checkReason(CHECK_REASONS.qrReplaced, contact.value));
-		contact.value = clip(value, LIMITS.value);
+		contact.value = value;
 		settled.add(contact);
 	};
 	const flagMismatch = (contact: ExtractedContact, value: string) => {
@@ -607,7 +600,7 @@ function applyQrNames(x: CardExtraction, qr: QrFacts, doubts: Doubts) {
 			// The print does not show the name in this script, or it could not be read; the code does.
 			const pure = relevant.find((name) => !otherScript(name));
 			if (pure !== undefined) {
-				x.person.name[side] = clip(pure, LIMITS.name);
+				x.person.name[side] = pure;
 				doubts.clear(x.person.name, side);
 			}
 		} else if (relevant.some((name) => namesAgree(read, name))) {
@@ -617,7 +610,7 @@ function applyQrNames(x: CardExtraction, qr: QrFacts, doubts: Doubts) {
 		}
 	}
 	if (x.person.reading === "" && qr.readings[0] !== undefined) {
-		x.person.reading = clip(qr.readings[0], LIMITS.reading);
+		x.person.reading = qr.readings[0];
 	}
 }
 
@@ -625,23 +618,7 @@ function applyQrRoles(x: CardExtraction, roles: QrFacts["roles"], fromCode: Set<
 	// Organisations and titles from the code are used only when the reading found none at all:
 	// which printed organisation a title in the code belongs to is not something the code says.
 	if (x.identities.length === 0 && roles.length > 0) {
-		const byKey = new Map<string, ExtractedIdentity>();
-		for (const role of roles) {
-			const key = `${matchKey(role.organization)}\n${matchKey(role.department)}`;
-			const identity = byKey.get(key) ?? {
-				organization: onSide(role.organization),
-				organizationKind: "other" as const,
-				department: onSide(role.department),
-				titles: [],
-				contacts: [],
-			};
-			byKey.set(key, identity);
-			const known = identity.titles.some(
-				(title) => matchKey(title.local + title.latin) === matchKey(role.title),
-			);
-			if (role.title !== "" && !known) identity.titles.push(onSide(role.title));
-		}
-		x.identities = [...byKey.values()].slice(0, LIMITS.identities);
+		x.identities = qrIdentities(roles);
 		const only = x.identities.length === 1 ? x.identities[0] : undefined;
 		if (only !== undefined) {
 			// One code, one organisation: what the code lists is that organisation's.
@@ -663,14 +640,16 @@ function applyQrFacts(x: CardExtraction, qr: QrFacts, doubts: Doubts): Set<Extra
 	return matches.fromCode;
 }
 
+/** Suggestions are optional: skip invalid tags and offer at most eight complete ones. */
 function cleanTags(tags: ExtractedTag[]): ExtractedTag[] {
 	const seen = new Set<string>();
 	const kept: ExtractedTag[] = [];
 	for (const tag of tags) {
 		const name = oneLine(tag.name);
-		if (name === "" || name.length > LIMITS.tag) continue;
-		if (!TAG_CATEGORIES_FROM_CARD.includes(tag.category)) continue;
-		const key = `${tag.category}\n${matchKey(name)}`;
+		if (name.length > LIMITS.tag || !TAG_CATEGORIES_FROM_CARD.includes(tag.category)) continue;
+		const folded = matchKey(name);
+		if (!folded) continue;
+		const key = `${tag.category}\n${folded}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
 		kept.push({ name, category: tag.category });
@@ -700,7 +679,7 @@ function rebuildUncertain(x: CardExtraction, doubts: Doubts): CardExtraction["un
 		}
 	};
 	visit({ person: x.person, identities: x.identities, sharedContacts: x.sharedContacts }, "");
-	return out.slice(0, LIMITS.uncertain);
+	return out;
 }
 
 /** Only a single role can own a number printed outside the structured details. */
@@ -728,7 +707,10 @@ function assignTaxIds(x: CardExtraction, doubts: Doubts) {
 	return conflicts;
 }
 
-export function finishExtraction(raw: unknown, options: { qr?: QrFacts } = {}): CardExtraction {
+export function finishExtraction(
+	raw: unknown,
+	options: { qr?: QrFacts; codes?: readonly CardCode[] } = {},
+): StoredExtraction {
 	const parsed = cardExtractionSchema.safeParse(raw);
 	if (!parsed.success) {
 		throw new AppError("upstream_failed", "The model's answer does not have the expected shape", {
@@ -742,21 +724,46 @@ export function finishExtraction(raw: unknown, options: { qr?: QrFacts } = {}): 
 			},
 		});
 	}
-	const x = structuredClone(parsed.data);
+	// A code cannot rescue an over-limit model answer. Try each complete addition against the
+	// same original answer so a rejected code cannot leave replacements or cleared doubts behind.
+	let result = normalize(parsed.data, emptyQrFacts());
+	if (options.codes) {
+		const omittedQrCodes: OmittedQrCode[] = [];
+		collectQrFacts(options.codes, omittedQrCodes, (candidate) => {
+			result = normalize(parsed.data, candidate);
+		});
+		if (omittedQrCodes.length) return { ...result, omittedQrCodes };
+	} else if (options.qr) {
+		// Callers without code IDs (including local reset) supply one bundle of facts.
+		try {
+			checkQrLimits(options.qr);
+			result = normalize(parsed.data, options.qr);
+		} catch (error) {
+			if (!(error instanceof ReadingLimitError)) throw error;
+		}
+	}
+	return result;
+}
+
+function normalize(input: CardExtraction, qr: QrFacts): CardExtraction {
+	const x = structuredClone(input);
 
 	const doubts = createDoubts();
+	checkLimit("uncertain", x.uncertain.length);
 	for (const item of x.uncertain) {
 		// A reason that starts with "@" is one of the server's own; a model does not get to write one.
-		const reason = clip(oneLine(item.reason).replace(/^@+/, ""), LIMITS.reason);
+		const reason = oneLine(item.reason).replace(/^@+/, "");
+		checkLimit("reason", reason.length);
 		for (const target of locate(x, item.path)) doubts.add(target.holder, target.key, reason);
 	}
 
-	cleanBilingual(x.person.name, doubts);
-	x.person.reading = clip(oneLine(x.person.reading), LIMITS.reading);
+	cleanBilingual(x.person.name, doubts, "name");
+	x.person.reading = oneLine(x.person.reading);
+	checkLimit("reading", x.person.reading.length);
 
 	for (const identity of x.identities) {
-		cleanBilingual(identity.organization, doubts);
-		cleanBilingual(identity.department, doubts);
+		cleanBilingual(identity.organization, doubts, "organization");
+		cleanBilingual(identity.department, doubts, "department");
 	}
 	x.identities = foldRepeatedIdentities(x.identities, doubts);
 	const inIdentities = new Map<string, ExtractedContact>();
@@ -768,27 +775,29 @@ export function finishExtraction(raw: unknown, options: { qr?: QrFacts } = {}): 
 		for (const [key, contact] of seen) if (!inIdentities.has(key)) inIdentities.set(key, contact);
 	}
 	x.sharedContacts = cleanContacts(x.sharedContacts, doubts, inIdentities);
-	x.identities = x.identities
-		.filter(
-			(identity) =>
-				!isEmptyBilingual(identity.organization) ||
-				!isEmptyBilingual(identity.department) ||
-				identity.titles.length > 0 ||
-				identity.contacts.length > 0 ||
-				doubts.touches(identity.organization) ||
-				doubts.touches(identity.department),
-		)
-		.slice(0, LIMITS.identities);
+	x.identities = x.identities.filter(
+		(identity) =>
+			!isEmptyBilingual(identity.organization) ||
+			!isEmptyBilingual(identity.department) ||
+			identity.titles.length > 0 ||
+			identity.contacts.length > 0 ||
+			doubts.touches(identity.organization) ||
+			doubts.touches(identity.department),
+	);
 
-	const fromCode = applyQrFacts(x, options.qr ?? emptyQrFacts(), doubts);
+	const fromCode = applyQrFacts(x, qr, doubts);
+	checkLimit("identities", x.identities.length);
+	for (const identity of x.identities) {
+		checkLimit("titles", identity.titles.length);
+		checkLimit("contacts", identity.contacts.length);
+	}
+	checkLimit("contacts", x.sharedContacts.length);
 
 	x.otherText = [
-		...new Set(
-			[...x.otherText, ...(options.qr?.taxLines ?? [])]
-				.map((text) => clip(joinLines(text), LIMITS.otherText))
-				.filter((text) => text !== ""),
-		),
-	].slice(0, LIMITS.otherTexts);
+		...new Set([...x.otherText, ...qr.taxLines].map(joinLines).filter((text) => text !== "")),
+	];
+	checkLimit("otherTexts", x.otherText.length);
+	for (const line of x.otherText) checkLimit("otherText", line.length);
 	const conflicts = assignTaxIds(x, doubts);
 	for (const contact of [
 		...x.identities.flatMap((identity) => identity.contacts),
@@ -805,7 +814,10 @@ export function finishExtraction(raw: unknown, options: { qr?: QrFacts } = {}): 
 				.map((tag) => tag.trim())
 				.filter((tag) => /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(tag)),
 		),
-	].slice(0, LIMITS.languages);
-	x.uncertain = [...rebuildUncertain(x, doubts), ...conflicts].slice(0, LIMITS.uncertain);
+	];
+	checkLimit("languages", x.languages.length);
+	x.uncertain = [...rebuildUncertain(x, doubts), ...conflicts];
+	checkLimit("uncertain", x.uncertain.length);
+	checkLimit("draftBytes", Buffer.byteLength(JSON.stringify(draftFromExtraction(x))));
 	return x;
 }

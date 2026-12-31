@@ -25,6 +25,25 @@ it.each([...ERROR_CODES, "network", "unexpected_reply"] as const)(
 	},
 );
 
+it.each([
+	["ask_fallback_length", 200, "縮短問題", "shorter question"],
+	["ask_word_length", 60, "關鍵字", "keyword"],
+	["ask_alternatives", 8, "種寫法", "alternatives"],
+	["ask_tags", 50, "標籤", "tag filters"],
+	["ask_groups", 8, "組", "groups"],
+	["ask_summary_length", 300, "摘要", "summary"],
+] as const)("explains %s and its limit in both languages", (reason, limit, local, english) => {
+	const error = new ApiError(
+		reason === "ask_fallback_length" ? "bad_request" : "upstream_failed",
+		diagnostic,
+		reason === "ask_fallback_length" ? 400 : 502,
+		{ reason, limit },
+	);
+	expect(errorText(zh, error)).toContain(local);
+	expect(errorText(en, error)).toContain(english);
+	for (const t of [zh, en]) expect(errorText(t, error)).toContain(String(limit));
+});
+
 it("explains the tag limit and affected contact count in both languages", () => {
 	const failure = (atLimit: number) =>
 		new ApiError("conflict", diagnostic, 409, { reason: "tag_limit", limit: 200, atLimit });
@@ -242,4 +261,13 @@ it.each([
 		const incomplete = new ApiError("payload_too_large", diagnostic, 413, { reason });
 		expect(errorText(t, incomplete)).toBe(t("errors.tooLarge"));
 	}
+});
+
+it("describes whole draft byte limits without exposing stored diagnostics", () => {
+	const failure = "upstream_failed/too_long: draftBytes > 4194304";
+	expect(storedErrorText(zh, failure)).toContain("整份草稿超過 4 MiB");
+	expect(storedErrorText(en, failure)).toContain("The whole draft exceeds 4 MiB");
+	expect(storedErrorText(en, "upstream_failed/too_long: unknown > 500")).toBe(
+		en("errors.upstreamFailed"),
+	);
 });

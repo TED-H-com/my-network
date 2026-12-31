@@ -73,7 +73,8 @@ export function isRetryable(error: unknown): boolean {
 			return true;
 		case "upstream_failed": {
 			const reason = error.details?.reason;
-			if (reason === "auth" || reason === "refused") return false;
+			// A complete but oversized reading needs an owner decision before another paid call.
+			if (reason === "auth" || reason === "refused" || reason === "too_long") return false;
 			const status = error.details?.status;
 			if (typeof status === "number" && status >= 400 && status < 500) {
 				return PASSING_CLIENT_STATUSES.includes(status);

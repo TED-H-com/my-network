@@ -1,3 +1,4 @@
+import { createWriteStream } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
 import { join } from "node:path";
@@ -16,10 +17,12 @@ import { newId } from "../../../shared/ids.ts";
 import { walletPreviewSchema, walletStatusSchema } from "../../../shared/wallet.ts";
 import { createApiToken } from "../../auth/tokens.ts";
 import * as hashes from "../../blobs/store.ts";
+import { restoreInstallationBackup, writeInstallationBackup } from "../../domain/backup.ts";
 import * as cards from "../../domain/cards.ts";
 import * as confirmation from "../../domain/confirm.ts";
 import { deleteCard } from "../../domain/lifecycle.ts";
 import { getPerson, savePerson } from "../../domain/people.ts";
+import * as personEdits from "../../domain/person-edit.ts";
 import { createCardWork } from "../../domain/pipeline.ts";
 import { normalizePhoto } from "../../imaging/normalize.ts";
 import * as wallet from "../../import/wallet/apply.ts";
@@ -177,7 +180,11 @@ describe("confirmed ZIP", () => {
 			status: "confirmed",
 			processStatus: "ready",
 			extractionStatus: "not_requested",
-			relationship: { ...emptyRelationship(), note: card.note, receivedDate: "2026-08-02" },
+			relationship: {
+				...emptyRelationship(),
+				note: `${card.note}\n— 名片快手 —\n姓氏：測\n名字：虛構`,
+				receivedDate: "2026-08-02",
+			},
 			draft: file.rows[0]?.draft,
 			images: [
 				{
@@ -554,36 +561,204 @@ it("joins a category to the stored tag of that name, whatever its category", asy
 	});
 });
 
-it("leaves the imported draft on a failed confirmation, redacts unexpected errors and continues", async () => {
-	const file = await stage([{ ...first, categories: "---" }, second, { fn }], "?allCategories=1");
-	const errors = vi.spyOn(runtime.ctx.log, "error");
-	const confirm = confirmation.confirmCard;
-	vi.spyOn(confirmation, "confirmCard")
-		.mockImplementationOnce(confirm)
-		.mockRejectedValueOnce(new Error(fn));
+const named = {
+	fn: "歐陽娜娜",
+	lastName: "歐陽",
+	firstName: "娜娜",
+	nameEn: "Nana Fictional",
+	surnameEn: "Fictional",
+	givenNameEn: "Nana",
+};
+const namedNote = "— 名片快手 —\n姓氏：歐陽\n名字：娜娜\n英文姓氏：Fictional\n英文名字：Nana";
+
+it("keeps explicit name parts on a pictured draft", async () => {
+	const file = await stage([{ ...first, ...named }]);
+	const report = await run(file, { rest: "skip", decisions: [{ position: 1, action: "draft" }] });
+	expect(report.counts.cardsWaiting).toBe(1);
+	expect((await stored())[0]?.note).toBe(namedNote);
+	expect(file.rows[0]?.note).toBe(namedNote);
+	const id = report.waiting[0]?.cardId;
+	expect.assert(id);
+	expect((await client.request(url(file, ""), { method: "DELETE" })).status).toBe(204);
+	const path = join(runtime.dataDir, "after-import.zip");
+	await writeInstallationBackup(runtime.ctx, createWriteStream(path));
+	const other = await createTestRuntime();
+	try {
+		await restoreInstallationBackup(other.ctx, path);
+		expect(await cards.getCardDetail(other.ctx.db, id)).toMatchObject({
+			status: "draft",
+			relationship: { note: namedNote },
+		});
+	} finally {
+		await other.dispose();
+	}
+});
+
+it("keeps the split on a possible match without changing the existing person", async () => {
+	const { ctx } = runtime;
+	const edit = person({ local: named.fn, latin: named.nameEn });
+	const existing = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	const file = await stage([{ ...named, displayImageFile }]);
+	expect(file.rows[0]).toMatchObject({
+		suggested: "draft",
+		candidates: [{ personId: existing.id }],
+	});
 	const report = await run(file);
-	expect(report.counts).toMatchObject({ failed: 2, cardsWithContact: 0, contactsCreated: 1 });
+	const id = report.waiting[0]?.cardId;
+	expect.assert(id);
+	const { draft, relationship } = await cards.getCardDetail(ctx.db, id);
+	expect(relationship.note).toBe(namedNote);
+	const before = await getPerson(ctx.db, existing.id);
+	await confirmation.confirmCard(
+		ctx,
+		id,
+		{
+			personId: existing.id,
+			baseUpdatedAt: before.updatedAt,
+			isSelf: false,
+			faceIds: [],
+			draft,
+			relationship,
+		},
+		"owner",
+	);
+	expect(await stored()).toMatchObject([
+		{ status: "confirmed", note: namedNote, person_id: existing.id },
+	]);
+	expect(await people()).toMatchObject([
+		{ id: existing.id, family_local: "", family_latin: "", given_local: "", given_latin: "" },
+	]);
+});
+
+it("retains the card note when the name-part write fails after confirmation", async () => {
+	const file = await stage([{ ...first, ...named }]);
+	const applyEdit = personEdits.applyPersonEdit;
+	vi.spyOn(personEdits, "applyPersonEdit")
+		.mockImplementationOnce(applyEdit)
+		.mockRejectedValueOnce(new Error("Write stopped"));
+	const report = await run(file);
+	expect(report.failed).toMatchObject([
+		{ message: "Contact saved but name parts could not be imported" },
+	]);
+	expect(await stored()).toMatchObject([{ status: "confirmed", note: namedNote }]);
+});
+
+it.each([true, false])(
+	"stores both name pairs on a new contact (pictured %s)",
+	async (pictured) => {
+		const file = await stage([pictured ? { ...first, ...named } : named]);
+		expect(file.rows[0]?.note).toBe(pictured ? namedNote : "");
+		expect((await run(file)).counts.failed).toBe(0);
+		const [saved] = await people();
+		expect.assert(saved);
+		expect(await getPerson(runtime.ctx.db, saved.id)).toMatchObject({
+			familyName: { local: "歐陽", latin: "Fictional" },
+			givenName: { local: "娜娜", latin: "Nana" },
+			note: "",
+		});
+		expect((await stored()).map((card) => card.note)).toEqual(pictured ? [namedNote] : []);
+	},
+);
+
+it("counts the labelled lines at 4000 and 4001 and never drops them with background", async () => {
+	const note = "紙".repeat(4000 - namedNote.length - 1);
+	const exact = { ...first, ...named, note };
+	const rows = [
+		exact,
+		{ ...exact, timestamp: 2, note: `${note}字` },
+		{ ...exact, timestamp: 3, background: "資料" },
+	];
+	const file = await stage(rows);
+	expect(file.rows.map((row) => row.longNote)).toEqual([false, true, true]);
+	expect(file.rows[1]?.problems).toEqual([
+		{ reason: "wallet_field_limit", field: "note", actual: 4001, limit: 4000 },
+	]);
+	await refusal(await client.request(url(file), post()), 409, "wallet_note_choice");
+	const omitted = await stage(rows, "?longNotes=omitBackground");
+	expect(omitted.rows.map((row) => row.canImport)).toEqual([true, false, true]);
+	expect(omitted.rows[1]?.note).toBe(`${note}字\n${namedNote}`);
+	expect((await run(omitted)).counts.skipped.blocked).toBe(1);
+	expect((await stored()).map((card) => card.note)).toEqual(Array(2).fill(`${note}\n${namedNote}`));
+});
+
+it("blocks a selected category without searchable text before saving a card", async () => {
+	const file = await stage([{ ...first, categories: "---" }], "?category=---");
+	const report = await run(file, { rest: "skip", decisions: [{ position: 1, action: "new" }] });
+	expect({
+		cards: (await stored()).length,
+		failed: report.counts.failed,
+		blocked: report.counts.skipped.blocked,
+	}).toEqual({ cards: 0, failed: 0, blocked: 1 });
+	expect(file.rows[0]).toMatchObject({
+		reason: "wallet_tag_name",
+		canImport: false,
+		suggested: null,
+	});
+});
+
+it("blocks all affected rows until only searchable categories are selected", async () => {
+	const categories = "R&D、 --- 、---研發---";
+	const rows = [
+		{ ...first, categories },
+		{ fn: "Other Example", categories },
+	];
+	const file = await stage(rows, "?allCategories=1");
+	expect(walletPreviewSchema.parse(file)).toEqual(file);
+	expect(file.summary.blocked).toBe(2);
+	for (const row of file.rows) {
+		expect(row).toMatchObject({
+			canImport: false,
+			suggested: null,
+			reason: "wallet_tag_name",
+			problems: [{ reason: "wallet_tag_name", field: "tags[1].name", name: "---" }],
+		});
+	}
+	const blocked = await run(file, {
+		rest: "skip",
+		decisions: [
+			{ position: 1, action: "draft" },
+			{ position: 2, action: "new" },
+		],
+	});
+	expect(blocked.counts).toMatchObject({ skipped: { blocked: 2 }, failed: 0 });
+	expect(await stored()).toEqual([]);
+	expect(await people()).toEqual([]);
+	const valid = await stage(rows, "?category=R%26D&category=---研發---");
+	expect(valid.summary.blocked).toBe(0);
+	expect((await run(valid)).counts).toMatchObject({
+		cardsWithContact: 1,
+		contactsCreated: 1,
+		failed: 0,
+	});
+	expect(await stored()).toHaveLength(1);
+	for (const { id } of await people()) {
+		const saved = await getPerson(runtime.ctx.db, id);
+		expect(saved.tags.map((tag) => tag.name).sort()).toEqual(["---研發---", "R&D"]);
+	}
+});
+
+it("leaves the imported draft on a failed confirmation, redacts unexpected errors and continues", async () => {
+	const file = await stage([{ ...first, ...named }, { fn }]);
+	const errors = vi.spyOn(runtime.ctx.log, "error");
+	vi.spyOn(confirmation, "confirmCard").mockRejectedValueOnce(new Error(named.fn));
+	const report = await run(file);
+	expect(report.counts).toMatchObject({ failed: 1, cardsWithContact: 0, contactsCreated: 1 });
 	expect(report.failed).toEqual([
 		{
 			position: 1,
-			reason: "bad_request",
-			message: "Card saved but confirmation failed",
-			cardId: expect.any(String),
-		},
-		{
-			position: 2,
 			reason: "internal",
 			message: "Card saved but confirmation failed",
 			cardId: expect.any(String),
 		},
 	]);
-	expect(errors.mock.calls).toEqual([["Could not import wallet row", { position: 2 }]]);
-	expect(JSON.stringify(report)).not.toContain(fn);
+	expect(errors.mock.calls).toEqual([["Could not import wallet row", { position: 1 }]]);
+	expect(JSON.stringify(report)).not.toContain(named.fn);
 	for (const { cardId, position } of report.failed) {
 		expect.assert(cardId);
 		expect(await cards.getCardDetail(runtime.ctx.db, cardId)).toMatchObject({
 			status: "draft",
 			personId: null,
+			relationship: { note: namedNote },
 			draft: file.rows[position - 1]?.draft,
 		});
 	}
@@ -642,7 +817,8 @@ function gate() {
 it.each(["cancel", "shutdown"])(
 	"finishes the current row on %s and resumes on the same storage",
 	async (mode) => {
-		const file = await stage([{ fn: "x".repeat(501) }, first, second]);
+		const records = [{ fn: "x".repeat(501) }, { ...first, ...named }, { ...second, ...named }];
+		const file = await stage(records);
 		const entered = gate();
 		const release = gate();
 		const confirm = confirmation.confirmCard;
@@ -661,6 +837,7 @@ it.each(["cancel", "shutdown"])(
 		await entered.promise;
 		let closing: Promise<void> | undefined;
 		try {
+			expect(await stored()).toMatchObject([{ status: "draft", note: namedNote }]);
 			await vi.advanceTimersByTimeAsync(3600001);
 			now += 3600001;
 			const current = await (await client.request(`${root}/preview`)).json();
@@ -714,8 +891,8 @@ it.each(["cancel", "shutdown"])(
 				state: "cancelled",
 			});
 		}
-		expect(await stored()).toMatchObject([{ status: "confirmed" }]);
-		const next = closing ? await stage([{ fn: "x".repeat(501) }, first, second]) : file;
+		expect(await stored()).toMatchObject([{ status: "confirmed", note: namedNote }]);
+		const next = closing ? await stage(records) : file;
 		const rows = (await (await client.request(url(next, "/rows"))).json()) as FilePreview;
 		expect(rows.rows.map((r) => r.status)).toEqual(["new", "alreadyHere", "new"]);
 		expect(rows.rows.map((r) => r.suggested)).toEqual([null, null, "draft"]);
@@ -870,7 +1047,10 @@ it("saves both paths at the field and item limits while keeping oversized neighb
 	expect(file.rows.map((row) => row.hasSubstance)).toEqual([true, false, true, false]);
 	for (const row of file.rows.filter((row) => !row.canImport)) {
 		expect(row.problems.length).toBeGreaterThan(210);
-		for (const issue of row.problems) expect(issue.actual).toBe(issue.limit + 1);
+		for (const issue of row.problems) {
+			expect.assert(issue.reason === "wallet_field_limit");
+			expect(issue.actual).toBe(issue.limit + 1);
+		}
 	}
 	const result = await run(file, {
 		rest: "suggested",

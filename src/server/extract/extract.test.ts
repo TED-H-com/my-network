@@ -806,6 +806,16 @@ describe("readCard", () => {
 	}
 	const image = { mime: "image/jpeg" as const, bytes: new Uint8Array([1, 2, 3]) };
 
+	it("omits an oversized QR bundle from the request and the answer even without code IDs", async () => {
+		const { llm, requests } = scripted(emptyExtraction());
+		const qr = emptyQrFacts();
+		qr.emails.push("discard@example.org");
+		qr.links.push({ url: "https://example.org/".padEnd(2001, "a"), kind: "website", handle: "" });
+		const result = await readCard(llm, { images: [image], qr });
+		expect(requests[0]?.prompt).not.toContain("discard@example.org");
+		expect(result.extraction).toEqual(emptyExtraction());
+	});
+
 	it("uses a QR tax line locally without changing the provider prompt", async () => {
 		const { llm, requests } = scripted(reading({ identities: [identity()] }));
 		const qr = qrOf("BEGIN:VCARD\nVERSION:3.0\nNOTE:統編04595257\nEND:VCARD");
@@ -979,7 +989,7 @@ describe("review fields and QR evidence", () => {
 	it("keeps QR script boundaries and adds the reading, social link and Latin address", () => {
 		const qr = emptyQrFacts();
 		qr.names.push("林玉 Yu Lin");
-		qr.readings.push("りん".repeat(120));
+		qr.readings.push("りん".repeat(100));
 		qr.addresses.push("1 Bay Lane");
 		qr.links.push({ kind: "telegram", url: "https://t.me/yu", handle: "yu" });
 		const result = finishExtraction(emptyExtraction(), { qr });
@@ -1128,8 +1138,8 @@ describe("printed tax IDs", () => {
 			for (const count of [30, 31]) {
 				const rows = Array.from({ length: count }, (_, i) => `${prefix}${i}`);
 				const qr = qrOf(["BEGIN:VCARD", "VERSION:3.0", ...rows, "END:VCARD"].join("\n"));
-				expect(qr.taxLines).toHaveLength(30);
-				expect(draftFromQr(qr).otherText).toHaveLength(30);
+				expect(qr.taxLines).toHaveLength(count === 30 ? 30 : 0);
+				expect(draftFromQr(qr).otherText).toHaveLength(count === 30 ? 30 : 0);
 			}
 		}
 	});

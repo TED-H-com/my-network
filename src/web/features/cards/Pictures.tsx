@@ -10,6 +10,7 @@ import {
 import { fullFrameQuad, type Point } from "../../../shared/geometry.ts";
 import { CARD_SIDES, type CardSide } from "../../../shared/vocab.ts";
 import { cardsApi } from "../../data/cards.ts";
+import { qrOmissionText } from "../../data/errors.ts";
 import { joinSentences, useT } from "../../i18n/index.tsx";
 import { topDialog } from "../../ui/focus.ts";
 import {
@@ -501,17 +502,15 @@ export function Pictures(props: PicturesProps) {
 			<PicturePreview pictures={pictures} />
 			{card.status !== "archived" && <PictureActions pictures={pictures} />}
 			{card.codes.map((code) => {
-				const omission = card.extraction?.omittedQrCodes?.find((item) => item.codeId === code.id);
+				const omission =
+					card.extraction?.omittedQrCodes?.find((item) => item.codeId === code.id) ??
+					card.omittedQrCodes?.find((item) => item.codeId === code.id);
 				return (
 					<div key={code.id} className="text-sm border-t border-hairline pt-2">
 						<strong>
 							{t(`capture.${code.side}`)} · {code.format}
 						</strong>
-						{omission && (
-							<p className="my-1 font-medium">
-								{t("cards.qrTextOmitted", { limit: omission.limit })}
-							</p>
-						)}
+						{omission && <p className="my-1 font-medium">{qrOmissionText(t, omission)}</p>}
 						<p className="whitespace-pre-wrap wrap-anywhere">{code.text}</p>
 					</div>
 				);

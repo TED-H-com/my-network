@@ -15,7 +15,14 @@ import { personDetailSchema, tagSchema } from "../../src/shared/model.ts";
 import { cardContact, draft, draftIdentity, relationship } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { insertLegacyTag } from "../helpers/legacy-tags.ts";
-import { contact, identity, person, personWithTags, wangDaming } from "../helpers/people.ts";
+import {
+	contact,
+	everyWord,
+	identity,
+	person,
+	personWithTags,
+	wangDaming,
+} from "../helpers/people.ts";
 import { withSqliteWriter } from "../helpers/sqlite.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
 import { holdReply } from "./support/holdReply.ts";
@@ -866,7 +873,10 @@ test("the phone list remembers no implicit contact when the first row changes", 
 	await expect(list.locator('[aria-current="page"]')).toContainText("Alpha");
 });
 
-function answerAssociationQuestion(installation: Installation) {
+function answerContactQuestion(
+	installation: Installation,
+	overrides: Record<string, unknown> = {},
+) {
 	installation.mock.control.enqueue({
 		value: {
 			isSearch: true,
@@ -882,6 +892,7 @@ function answerAssociationQuestion(installation: Installation) {
 			followup: "any",
 			face: "any",
 			sort: "name",
+			...overrides,
 		},
 	});
 }
@@ -915,7 +926,7 @@ test("confirming after Back leaves People sends no AI request", async ({ page, i
 });
 
 test("a late AI answer cannot navigate a reused People search", async ({ page, installation }) => {
-	answerAssociationQuestion(installation);
+	answerContactQuestion(installation);
 	// Both paths match the same route. Unmounting SearchBar would drop its mutation callback.
 	await page.goto("/people/");
 	const confirm = await askFromList(page);
@@ -936,7 +947,7 @@ test("AI link asks once, shows filters, pages and navigates without rebilling", 
 }) => {
 	await seed(installation, "雲朵測試甲");
 	await seed(installation, "雲朵測試乙");
-	answerAssociationQuestion(installation);
+	answerContactQuestion(installation);
 	await page.goto("/people?limit=1&ask=誰在協會");
 	await expect(page.getByText(/一次付費請求/)).toBeVisible();
 	expect(installation.mock.control.requests).toHaveLength(0);
@@ -1357,27 +1368,65 @@ test("narrow phone and two-pane breakpoint handle long names, role removal and o
 	await layout(page);
 });
 
+test("the contact list requires the thirteenth word", async ({ installation, page }) => {
+	await seed(installation, everyWord.query);
+	await seed(installation, everyWord.other);
+	await page.goto("/people");
+	const list = page.getByRole("region", { name: "聯絡人", exact: true });
+	await expect(list.getByRole("listitem")).toHaveCount(2);
+	await list.getByRole("searchbox").fill(everyWord.query);
+	await button(list, "搜尋").click();
+	await expect(page).toHaveURL(/q=/);
+	await expect(list.getByRole("listitem")).toHaveCount(1);
+	await expect(list.getByRole("listitem")).toContainText(everyWord.query);
+	await layout(page);
+});
+
+for (const language of ["zh-TW", "en"] as const) {
+	test(`a refused question stays editable and can be asked again in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		const en = language === "en";
+		if (en) await page.addInitScript(() => localStorage.setItem("my-network.language", "en"));
+		await seed(installation, "星團");
+		answerContactQuestion(installation, { isSearch: false, organizationKinds: [] });
+		answerContactQuestion(installation, { understood: "星".repeat(301) });
+		answerContactQuestion(installation);
+		await page.goto("/people");
+		const list = page.getByRole("region", { name: en ? "Contacts" : "聯絡人", exact: true });
+		await list
+			.getByRole("switch", { name: en ? "Find people in your own words" : "用一句話找人" })
+			.click();
+		const field = list.getByRole("searchbox");
+		const long = `${"林".repeat(199)}𠮷`;
+		await field.fill(long);
+		await field.press("Enter");
+		await button(page.getByRole("dialog"), en ? "Confirm" : "確認").click();
+		await expect(list.getByText(en ? /Ask a shorter question/ : /請縮短問題/)).toContainText("200");
+		await expect(field).toHaveValue(long);
+		await layout(page);
+		await field.fill("誰在協會");
+		await field.press("Enter");
+		await expect(list.getByText(en ? /AI summary/ : /AI 的搜尋摘要/)).toContainText("300");
+		await expect(field).toHaveValue("誰在協會");
+		await layout(page);
+		await field.fill("協會會員");
+		await field.press("Enter");
+		await expect(list.getByText(/所有測試協會成員/)).toBeVisible();
+		expect(installation.mock.control.requests).toHaveLength(3);
+	});
+}
+
 test("a manual AI fallback searches literally and tag suggestions stay in review", async ({
 	installation,
 	page,
 }) => {
 	const p = await seed(installation, "星光字詞");
-	installation.mock.control.enqueue({
-		value: {
-			isSearch: false,
-			understood: "無法理解",
-			organizationKinds: [],
-			keywords: [],
-			tags: [],
-			receivedFrom: "",
-			receivedTo: "",
-			contactedFrom: "",
-			contactedTo: "",
-			notContactedSince: "",
-			followup: "any",
-			face: "any",
-			sort: "name",
-		},
+	answerContactQuestion(installation, {
+		isSearch: false,
+		understood: "無法理解",
+		organizationKinds: [],
 	});
 	await page.goto("/people");
 	const list = page.getByRole("region", { name: "聯絡人", exact: true });

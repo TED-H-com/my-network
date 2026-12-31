@@ -4,6 +4,8 @@ import { ZodError } from "zod";
 import { databaseBusyError } from "../server/db/errors.ts";
 import { startupPhase } from "../server/startup.ts";
 import { appVersion } from "../server/version.ts";
+import { AppError } from "../shared/errors.ts";
+import { backupWriterLimit } from "../shared/scheduled-backups.ts";
 import { aiCommands } from "./commands/ai.ts";
 import { authCommands } from "./commands/auth.ts";
 import { backupCommands } from "./commands/backup.ts";
@@ -57,7 +59,11 @@ program.parseAsync(process.argv).catch((cause: unknown) => {
 			: error instanceof Error
 				? error.message
 				: String(error);
-	process.stderr.write(`mynetwork: ${message}\n`);
+	const limit =
+		error instanceof AppError && error.code === "payload_too_large"
+			? backupWriterLimit.safeParse(error.details).data
+			: undefined;
+	process.stderr.write(`mynetwork: ${message}${limit ? ` [${limit.reason}]` : ""}\n`);
 	// Let pending writes finish, including JSON reports with failed cases.
 	process.exitCode = 1;
 });

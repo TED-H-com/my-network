@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { type Bilingual, bilingual, hasLatinLetters } from "../../../shared/bilingual.ts";
+import {
+	type Bilingual,
+	bilingual,
+	hasLatinLetters,
+	hasMatchableText,
+} from "../../../shared/bilingual.ts";
 import { relationshipSchema } from "../../../shared/confirm.ts";
 import {
 	contactEditSchema,
@@ -17,6 +22,7 @@ import {
 import { fullFrameQuad, isConvexQuad, quadSignedArea } from "../../../shared/geometry.ts";
 import { localDate } from "../../../shared/ids.ts";
 import { TAX_ID_LABEL } from "../../../shared/tax-id.ts";
+import type { WalletRow } from "../../../shared/wallet.ts";
 import { sha256Hex } from "../../blobs/store.ts";
 import { fullName, hasLocalScript, newRole, structuredName } from "../draft.ts";
 import type { Fields, SourceEntry } from "./parse.ts";
@@ -144,19 +150,20 @@ function details(f: Fields, draft: CardDraft) {
 	if (joined) add("address", joined);
 }
 
-function notes(f: Fields, { local, latin }: CardDraft["person"]["name"]) {
-	const names = [];
-	for (const [label, value] of [
-		["姓氏", f.lastName],
-		["名字", f.firstName],
-		["英文姓氏", f.surnameEn],
-		["英文名字", f.givenNameEn],
-		["中間名", f.middleName],
-		["前綴", f.prefix],
-		["後綴", f.suffix],
-	]) {
-		if (value && !local.includes(value) && !latin.includes(value)) names.push(`${label}：${value}`);
+function notes(f: Fields, { local, latin }: CardDraft["person"]["name"], pictured: boolean) {
+	const names: string[] = [];
+	function add(label: string, value: string | undefined, always = false) {
+		if (value && (always || (!local.includes(value) && !latin.includes(value))))
+			names.push(`${label}：${value}`);
 	}
+	// A card draft has only the display name. Keep the source boundaries even before confirmation.
+	add("姓氏", f.lastName, pictured);
+	add("名字", f.firstName, pictured);
+	add("英文姓氏", f.surnameEn, pictured);
+	add("英文名字", f.givenNameEn, pictured);
+	add("中間名", f.middleName);
+	add("前綴", f.prefix);
+	add("後綴", f.suffix);
 	const background = [];
 	if (f.background) background.push(f.background);
 	if (f.companySummary) background.push("公司摘要", f.companySummary);
@@ -178,8 +185,7 @@ function problemsOf(
 	noteLimit: number | null,
 	parts: { familyName: Bilingual; givenName: Bilingual },
 ) {
-	const problems: { reason: "wallet_field_limit"; field: string; actual: number; limit: number }[] =
-		[];
+	const problems: WalletRow["problems"] = [];
 	function check(field: string, actual: number, limit: number | null) {
 		if (limit !== null && actual > limit)
 			problems.push({ reason: "wallet_field_limit", field, actual, limit });
@@ -208,8 +214,12 @@ function problemsOf(
 		contacts("identities[0].contacts", role.contacts, ROLE_LIMITS.contacts);
 	}
 	check("tags", draft.tags.length, PERSON_LIMITS.tags);
-	for (const [i, tag] of draft.tags.entries())
-		check(`tags[${i}].name`, tag.name.length, tagEditSchema.shape.name.maxLength);
+	for (const [i, tag] of draft.tags.entries()) {
+		const field = `tags[${i}].name`;
+		check(field, tag.name.length, tagEditSchema.shape.name.maxLength);
+		if (!hasMatchableText(tag.name))
+			problems.push({ reason: "wallet_tag_name", field, name: tag.name });
+	}
 	check("note", note.length, noteLimit);
 	return problems;
 }
@@ -254,18 +264,14 @@ export function mapWallet(
 	for (const name of tagNames)
 		if (choices.categories === "all" || choices.categories?.has(name))
 			draft.tags.push({ name, category: "custom" });
-	const { full, withoutBackground } = notes(f, draft.person.name);
-	const noteSchema =
-		original || display ? relationshipSchema.shape.note : personEditSchema.shape.note;
+	const pictured = !!(original || display);
+	const { full, withoutBackground } = notes(f, draft.person.name, pictured);
+	const noteSchema = pictured ? relationshipSchema.shape.note : personEditSchema.shape.note;
 	const longNote = !noteSchema.safeParse(full).success;
 	const note = longNote && choices.longNotes === "omitBackground" ? withoutBackground : full;
 	const pictures = picturePlan(f, original, display);
 	const problems = problemsOf(draft, note, noteSchema.maxLength, parts);
-	const reason = pictures.invalidCorners
-		? "wallet_corners"
-		: problems.length
-			? "wallet_field_limit"
-			: null;
+	const reason = pictures.invalidCorners ? "wallet_corners" : (problems[0]?.reason ?? null);
 	// Only the source contributes to these digests. File names, owner's choices,
 	// foreign mail drafts, thumbnails and unused timestamps are not source content.
 	const {

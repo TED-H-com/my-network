@@ -1,13 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useState } from "react";
-import type { SessionState } from "../../shared/api.ts";
+import { useState } from "react";
+import { type SessionState, setupRequestSchema } from "../../shared/api.ts";
 import { queryKeys } from "../data/keys.ts";
 import { sessionApi } from "../data/session.ts";
 import { useSubmission } from "../data/submission.ts";
 import { useT } from "../i18n/index.tsx";
-import { Button, TextField } from "../ui/index.ts";
+import { TextField } from "../ui/index.ts";
+import { LimitButton } from "../ui/textLimits.tsx";
 import { signInError } from "./Login.tsx";
-import { SignInLayout } from "./SignInLayout.tsx";
+import { SignInForm, SignInLayout } from "./SignInLayout.tsx";
 
 /** What is wrong with the chosen passphrase, before anything is sent. Null when it is fine. */
 export function passphraseProblem(
@@ -39,8 +40,7 @@ export function Setup() {
 		},
 	});
 
-	const submit = (event: FormEvent<HTMLFormElement>) => {
-		event.preventDefault();
+	const submit = () => {
 		setChecked(true);
 		if (code.trim() === "" || problem !== null) return;
 		setup.mutate();
@@ -57,7 +57,7 @@ export function Setup() {
 	return (
 		<SignInLayout title={t("auth.setupTitle")}>
 			<p className="text-sm text-ink-secondary">{t("auth.setupIntro")}</p>
-			<form className="flex flex-col gap-4" onSubmit={submit} noValidate>
+			<SignInForm onSubmit={submit}>
 				<TextField
 					disabled={setup.isPending}
 					label={t("auth.setupCode")}
@@ -68,6 +68,8 @@ export function Setup() {
 					spellCheck={false}
 					required
 					autoFocus
+					maxLength={setupRequestSchema.shape.code.maxLength ?? undefined}
+					trimForLimit
 					value={code}
 					onValueChange={setCode}
 					actionError={setup.error}
@@ -80,6 +82,7 @@ export function Setup() {
 					type="password"
 					autoComplete="new-password"
 					required
+					maxLength={setupRequestSchema.shape.passphrase.maxLength ?? undefined}
 					value={passphrase}
 					onValueChange={setPassphrase}
 					error={
@@ -94,14 +97,15 @@ export function Setup() {
 					type="password"
 					autoComplete="new-password"
 					required
+					maxLength={setupRequestSchema.shape.passphrase.maxLength ?? undefined}
 					value={again}
 					onValueChange={setAgain}
 					error={checked && problem === "mismatch" ? t("auth.passphraseMismatch") : undefined}
 				/>
-				<Button type="submit" variant="primary" fullWidth loading={setup.isPending}>
+				<LimitButton type="submit" variant="primary" fullWidth loading={setup.isPending}>
 					{setup.isPending ? t("auth.finishingSetup") : t("auth.finishSetup")}
-				</Button>
-			</form>
+				</LimitButton>
+			</SignInForm>
 		</SignInLayout>
 	);
 }

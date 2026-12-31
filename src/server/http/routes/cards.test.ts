@@ -388,8 +388,10 @@ describe("card HTTP API", () => {
 				draft: first,
 			});
 		}
+		// The owner edit stays protected until the requested reading succeeds.
 		expect(await detail(`${path}/reprocess`, json({ replaceDraft: true }))).toMatchObject({
-			draftSource: "none",
+			draftSource: "owner",
+			draft: first,
 		});
 	});
 
@@ -769,9 +771,10 @@ describe("card HTTP API", () => {
 			draftSource: "owner",
 			draft: first,
 		});
-		expect((await detail(`${path}/reprocess`, json({ replaceDraft: true }))).draftSource).toBe(
-			"none",
-		);
+		expect(await detail(`${path}/reprocess`, json({ replaceDraft: true }))).toMatchObject({
+			draftSource: "owner",
+			draft: first,
+		});
 		expect(await detail(`${path}/draft`, { method: "DELETE" })).toMatchObject({
 			draftSource: "qr",
 			draft: prepared.draft,

@@ -1,6 +1,8 @@
 import { AppError, badRequest, notFound } from "../../shared/errors.ts";
 import { localDate } from "../../shared/ids.ts";
 import {
+	backupWriterLimit,
+	incompleteReplacement,
 	type ScheduledInput,
 	type ScheduledReplacement,
 	type ScheduledStatus,
@@ -47,8 +49,17 @@ function changed() {
 }
 
 function failureReason(error: unknown, signal: AbortSignal) {
-	if (signal.aborted) return "stopped";
-	return diskFull(error) ? "no_space" : "failed";
+	if (signal.aborted) return { code: "internal", reason: "stopped" } as const;
+	if (diskFull(error)) return { code: "internal", reason: "no_space" } as const;
+	if (error instanceof AppError && error.code === "payload_too_large") {
+		const limit = backupWriterLimit.safeParse(error.details);
+		if (limit.success) return { code: error.code, ...limit.data } as const;
+	}
+	if (error instanceof AppError && error.code === "conflict") {
+		const refusal = incompleteReplacement.safeParse(error.details);
+		if (refusal.success) return { code: error.code, ...refusal.data } as const;
+	}
+	return { code: "internal", reason: "failed" } as const;
 }
 
 function automaticFailure(attempt: StoredAttempt | undefined) {
@@ -131,7 +142,7 @@ function createSchedule(ctx: AppContext) {
 				includePhotos: settings.includePhotos,
 				signal: shutdown.signal,
 				owned: lock.owned,
-				replacing: !!current,
+				replacing: current,
 				async checkSettings() {
 					const latest = await readSetting(ctx.db, "scheduledBackups");
 					if (!latest.enabled || latest.includePhotos !== settings.includePhotos) throw changed();
@@ -140,7 +151,10 @@ function createSchedule(ctx: AppContext) {
 			const { backups } = await listPairs(ctx, dir, shutdown.signal);
 			if (!backups.some((item) => item.name === name))
 				throw new AppError("internal", scheduledFailure);
+			// listPairs orders verified months newest first. A partial ZIP can still contain photos.
+			const complete = backups.find((item) => item.hasPhotos && item.missingPhotos === 0);
 			for (const item of backups.slice(3)) {
+				if (item === complete) continue;
 				await removePair(ctx, dir, item.name, lock.owned);
 				removed.push(item.period);
 			}
@@ -155,12 +169,12 @@ function createSchedule(ctx: AppContext) {
 			result = {
 				at,
 				outcome: "failed",
-				code: "internal",
 				message: scheduledFailure,
 				removed,
-				reason: failureReason(error, shutdown.signal),
+				...failureReason(error, shutdown.signal),
 				...(manual && { automaticFailureAt: automaticFailure(lastAttempt) }),
 			};
+			if (manual && result.code !== "internal") throw error;
 			if (manual)
 				throw new AppError("internal", scheduledFailure, {
 					details: { reason: "scheduled_backup_failed" },

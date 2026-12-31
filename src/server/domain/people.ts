@@ -82,7 +82,8 @@ export function searchTerms(text: string): string[] {
 		.split(/\s+/u)
 		.map(matchKey)
 		.filter((term) => term !== "");
-	return [...new Set(terms)].slice(0, 12);
+	// The length of q bounds the number of terms. Every distinct word is required.
+	return [...new Set(terms)];
 }
 
 /**

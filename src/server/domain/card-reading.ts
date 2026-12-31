@@ -3,12 +3,11 @@ import type { CardSide } from "../../shared/vocab.ts";
 import type { LlmImage, LlmSettings } from "../ai/types.ts";
 import type { AppContext } from "../context.ts";
 import type { CardImageTable, Queryable } from "../db/schema.ts";
-import { hasQrFacts } from "../extract/qr.ts";
 import { readCard } from "../extract/read.ts";
 import { toModelImage } from "../imaging/normalize.ts";
 import type { JobRun } from "../jobs/worker.ts";
 import { meteredLLM } from "./ai-usage.ts";
-import { cardQrFacts } from "./cards.ts";
+import { cardQrCodes } from "./cards.ts";
 import { getAiSettingsView, readSetting } from "./settings.ts";
 
 /** A reading may think and look at two photos; the default of one minute is too short for that. */
@@ -40,7 +39,7 @@ export async function readPreparedCard(
 		const picture = await ctx.blobs.get(side.cropped_sha ?? side.original_sha);
 		images.push({ mime: "image/jpeg", bytes: (await toModelImage(picture)).bytes });
 	}
-	const { facts: qr, omittedQrCodes } = await cardQrFacts(ctx.db, cardId);
+	const codes = await cardQrCodes(ctx.db, cardId);
 	const { language } = await readSetting(ctx.db, "preferences");
 	const llm = meteredLLM(evalOwner ?? ctx, evalOwner ? "eval" : "card_read", {
 		...settings,
@@ -78,16 +77,12 @@ export async function readPreparedCard(
 		// Settings can change while images load. Dispatch only through the already pinned adapter.
 		if (destination && !sameAiServer(await getAiSettingsView(ctx), destination))
 			return "destination_changed" as const;
-		const result = await readCard(llm, {
+		return await readCard(llm, {
 			images,
 			language,
-			...(hasQrFacts(qr) ? { qr } : {}),
+			codes,
 			signal,
 		});
-		return {
-			...result,
-			extraction: { ...result.extraction, ...(omittedQrCodes.length > 0 && { omittedQrCodes }) },
-		};
 	} catch (error) {
 		if (stale.signal.aborted && !run.signal.aborted) return null;
 		throw error;

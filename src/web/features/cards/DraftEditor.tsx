@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from "lucide-react";
-import { DRAFT_LIMITS } from "../../../shared/api.ts";
+import { DRAFT_LIMITS, importDraftSchema } from "../../../shared/api.ts";
 import {
 	type Bilingual,
 	bilingual,
@@ -135,10 +135,7 @@ function draftFields({ draft, edit, t, remove, display, region }: DraftEdits) {
 					onChange={(next) => edit((d) => update(d, next))}
 					localPlaceholder=""
 					latinPlaceholder=""
-					error={
-						(value.latin.length > 500 || value.local.length > 500) &&
-						t("cards.limit", { count: 500 })
-					}
+					maxLength={importDraftSchema.shape.person.shape.name.shape.local.maxLength ?? undefined}
 					collapseLatin={!draft.uncertain.some((mark) => mark.path === `${path}.latin`)}
 					className="[&_input]:min-w-0"
 				/>

@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { insertPhoto } from "../../../test/helpers/faces.ts";
 import { signedInApp } from "../../../test/helpers/http.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { AppError } from "../../shared/errors.ts";
@@ -21,6 +22,7 @@ import { createApiToken } from "../auth/tokens.ts";
 import * as installation from "../domain/backup.ts";
 import { configureSchedule, scheduledBackups } from "../domain/scheduled-backups.ts";
 import { pair, readAttempt, takeLock } from "../domain/scheduled-files.ts";
+import { statusCache } from "../domain/scheduled-status-cache.ts";
 import { readSetting } from "../domain/settings.ts";
 import { startServer } from "../main.ts";
 import { verifyBackup } from "./index.ts";
@@ -1102,4 +1104,182 @@ it("keeps the rollback digest when both the ZIP rename and immediate rollback fa
 	await scheduler().start();
 	expect((await bytes(`${name}.sha256`)).toString()).toBe(`${sha(original)}\n`);
 	expect(await scheduler().status()).toMatchObject({ backups: [{ name }], damaged: [] });
+});
+
+async function twoPhotos() {
+	await configureSchedule(runtime.ctx, { ...options, includePhotos: true });
+	await insertPhoto(runtime.ctx, { shade: 21 });
+	await insertPhoto(runtime.ctx, { shade: 180 });
+	const { sha256 } = await runtime.ctx.db
+		.selectFrom("blob")
+		.select("sha256")
+		.executeTakeFirstOrThrow();
+	const data = await runtime.ctx.blobs.get(sha256);
+	return {
+		drop: () => runtime.ctx.blobs.delete(sha256),
+		restore: () => runtime.ctx.blobs.put(sha256, data, "image/jpeg"),
+	};
+}
+
+it("keeps the last complete photo backup through missing pictures and releases it after recovery", async () => {
+	const photo = await twoPhotos();
+	async function month(n: number) {
+		date = new Date(Date.UTC(2026, n - 1, 15));
+		await scheduler().run();
+		return scheduler().status();
+	}
+	for (const n of [1, 2, 3]) await month(n);
+	const march = await bytes("my-network-2026-03.zip");
+	expect((await verifyBackup(file("my-network-2026-03.zip"))).blobs.count).toBe(2);
+	await photo.drop();
+	const april = await month(4);
+	const zip = "my-network-2026-04.zip";
+	expect((await verifyBackup(file(zip))).missingBlobs).toHaveLength(1);
+	expect
+		.soft({
+			removed: april.lastAttempt?.removed,
+			months: april.backups.map(({ period, hasPhotos, missingPhotos }) => [
+				period,
+				hasPhotos,
+				missingPhotos,
+			]),
+		})
+		.toEqual({
+			removed: ["2026-01"],
+			months: [
+				["2026-04", true, 1],
+				["2026-03", true, 0],
+				["2026-02", true, 0],
+			],
+		});
+	runtime = await runtime.reopen();
+	const cold = await scheduler().status();
+	expect.soft(cold.backups[0]).toMatchObject({ missingPhotos: 1 });
+	expect.soft(statusCache(runtime.ctx).get(zip)?.backup).toMatchObject({ missingPhotos: 1 });
+	expect(await scheduler().status()).toEqual(cold);
+	await month(5);
+	for (const n of [6, 7]) {
+		const status = await month(n);
+		expect(status.backups.map((b) => b.period)).toEqual([
+			`2026-0${n}`,
+			`2026-0${n - 1}`,
+			`2026-0${n - 2}`,
+			"2026-03",
+		]);
+		expect(await bytes("my-network-2026-03.zip")).toEqual(march);
+	}
+	await photo.restore();
+	const august = await month(8);
+	expect(august.backups.map((b) => [b.period, b.missingPhotos])).toEqual([
+		["2026-08", 0],
+		["2026-07", 1],
+		["2026-06", 1],
+	]);
+	expect(august.lastAttempt?.removed).toEqual(["2026-05", "2026-03"]);
+});
+
+it("refuses an incomplete replacement before touching either file or pruning", async () => {
+	const photo = await twoPhotos();
+	await scheduler().run();
+	const original = await bytes(name);
+	const digest = await bytes(`${name}.sha256`);
+	await photo.drop();
+	const { request } = await signedInApp(runtime);
+	const response = await request(run, confirmed(replacement(original, true)));
+	expect(response.status).toBe(409);
+	const details = { reason: "scheduled_backup_incomplete", missingPhotos: 1 };
+	expect(await response.json()).toMatchObject({ error: { code: "conflict", details } });
+	expect(await bytes(name)).toEqual(original);
+	expect(await bytes(`${name}.sha256`)).toEqual(digest);
+	expect((await readdir(dir)).sort()).toEqual([name, `${name}.sha256`, "status.json"]);
+	runtime = await runtime.reopen();
+	expect((await scheduler().status()).lastAttempt).toMatchObject({
+		...details,
+		outcome: "failed",
+		removed: [],
+	});
+});
+
+it("leaves an incomplete month for manual replacement, including after pictures return", async () => {
+	date = new Date("2026-01-12T12:00:00Z");
+	const photo = await twoPhotos();
+	await photo.drop();
+	await scheduler().run();
+	const incomplete = await bytes(name);
+	const writer = vi.spyOn(installation, "writeInstallationBackup");
+	date = new Date(date.getTime() + 24 * hour);
+	await scheduler().run();
+	expect(writer).not.toHaveBeenCalled();
+	await expect(scheduler().run(true, replacement(incomplete, true))).resolves.toBeUndefined();
+	expect((await scheduler().status()).backups[0]).toMatchObject({
+		missingPhotos: 1,
+		hasPhotos: true,
+	});
+	const next = await bytes(name);
+	expect(next).not.toEqual(incomplete);
+	await photo.restore();
+	date = new Date(date.getTime() + 24 * hour);
+	await scheduler().run();
+	expect(writer).toHaveBeenCalledTimes(1);
+	expect(await bytes(name)).toEqual(next);
+	await scheduler().run(true, replacement(next, true));
+	expect((await scheduler().status()).backups[0]).toMatchObject({
+		missingPhotos: 0,
+		hasPhotos: true,
+	});
+	expect((await verifyBackup(file(name))).blobs.count).toBe(2);
+});
+
+it("distinguishes every picture missing from pictures omitted on purpose and protects the latest photo copy", async () => {
+	await twoPhotos();
+	await scheduler().run();
+	for (const row of await runtime.ctx.db.selectFrom("blob").select("sha256").execute()) {
+		await runtime.ctx.blobs.delete(row.sha256);
+	}
+	date = new Date("2026-02-15T12:00:00Z");
+	await scheduler().run();
+	expect((await scheduler().status()).backups[0]).toMatchObject({
+		missingPhotos: 2,
+		hasPhotos: false,
+	});
+	await configureSchedule(runtime.ctx, { ...options, base: null });
+	for (const month of [3, 4, 5]) {
+		date = new Date(Date.UTC(2026, month - 1, 15));
+		await scheduler().run();
+	}
+	const { backups } = await scheduler().status();
+	expect(backups.map((b) => [b.period, b.hasPhotos, b.missingPhotos])).toEqual([
+		["2026-05", false, 0],
+		["2026-04", false, 0],
+		["2026-03", false, 0],
+		["2026-01", true, 0],
+	]);
+	const original = await bytes("my-network-2026-05.zip");
+	await configureSchedule(runtime.ctx, { ...options, includePhotos: true, base: null });
+	await expect(scheduler().run(true, replacement(original, true, "2026-05"))).rejects.toMatchObject(
+		{
+			code: "conflict",
+			details: { reason: "scheduled_backup_incomplete", missingPhotos: 2 },
+		},
+	);
+	expect(await bytes("my-network-2026-05.zip")).toEqual(original);
+});
+
+it("keeps unrecognized writer details and invalid bounds out of status and manual errors", async () => {
+	await enable();
+	for (const details of [
+		{ reason: "contact@example.org", limit: 1 },
+		{ reason: "backup_row_size", maxBytes: -1 },
+		{ reason: "backup_entry_count", maxBytes: 1 },
+	]) {
+		vi.spyOn(installation, "writeInstallationBackup").mockRejectedValueOnce(
+			new AppError("payload_too_large", "contact@example.org", { details }),
+		);
+		await expect(scheduler().run(true)).rejects.toMatchObject({
+			code: "internal",
+			details: { reason: "scheduled_backup_failed" },
+		});
+		expect((await scheduler().status()).lastAttempt).toMatchObject({ reason: "failed" });
+		expect((await bytes("status.json")).toString()).not.toContain("contact@example.org");
+	}
 });
