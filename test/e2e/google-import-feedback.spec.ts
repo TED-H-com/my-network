@@ -7,9 +7,6 @@ import { expect, type Installation, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
 test.use({ google: true });
-// Held status reads and waited requests need Playwright to see each request (the service worker
-// would otherwise send them once it controls the page).
-test.use({ serviceWorkers: "block" });
 const settings = "/settings?section=google";
 
 async function switchAccount(page: Page, { api, mock }: Installation, email: string) {

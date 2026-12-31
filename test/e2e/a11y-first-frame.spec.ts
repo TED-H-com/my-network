@@ -65,9 +65,6 @@ test("without a control in focus the first frame still places focus", async ({
 });
 
 test.describe("slow Contacts navigation", () => {
-	// The service worker can serve the chunk without passing through page.route.
-	test.use({ serviceWorkers: "block" });
-
 	test("Back before Contacts loads cannot restore a discarded card draft", async ({
 		page,
 		installation,

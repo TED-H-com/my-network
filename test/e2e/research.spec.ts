@@ -14,9 +14,6 @@ const fields = draft({ local: "虛構小石", latin: "Pebble Fiction" }, [
 		{ local: "編輯", latin: "Editor" },
 	]),
 ]);
-// Routed and held requests need Playwright to see each request (the service worker
-// would otherwise send them once it controls the page).
-test.use({ serviceWorkers: "block" });
 
 const setting = "/api/settings/research";
 const source = "https://example.org/journal";

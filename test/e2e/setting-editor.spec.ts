@@ -3,8 +3,6 @@ import { adminEn, adminZh } from "../../src/web/i18n/areas/admin.ts";
 import { LANGUAGES, setUiLanguage } from "./support/a11y.ts";
 import { expect, test } from "./support/fixtures.ts";
 
-test.use({ serviceWorkers: "block" });
-
 async function replace(field: Locator, value: string) {
 	await field.press("Control+a");
 	await field.pressSequentially(value);

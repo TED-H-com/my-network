@@ -7,9 +7,6 @@ import { expect, type Installation, test } from "./support/fixtures.ts";
 import { holdReply } from "./support/holdReply.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
-// Request counts, blocked events and held replies all need Playwright to see each request.
-test.use({ serviceWorkers: "block" });
-
 const path = "/api/settings/line",
 	screen = "/settings?section=line",
 	publicUrl = "https://cards.example.test/app";
